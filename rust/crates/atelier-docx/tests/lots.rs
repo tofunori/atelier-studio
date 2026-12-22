@@ -1,0 +1,140 @@
+//! Un lot vaut les mêmes retouches faites une par une, à l'octet près : il se
+//! joue sur des extraits du document (`batch`), jamais autrement que seul.
+
+mod common;
+
+use atelier_docx::Docx;
+use atelier_docx::ops::{Op, apply};
+use common::*;
+use serde_json::{Value, json};
+
+/// Générateur pseudo-aléatoire minimal (xorshift), reproductible.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        if n == 0 { 0 } else { (self.0 % n as u64) as usize }
+    }
+}
+
+fn op(v: &Value) -> Op {
+    serde_json::from_value(v.clone()).unwrap()
+}
+
+/// Une retouche au hasard : presque toujours d'un seul paragraphe, parfois
+/// une qui a besoin de tout le document (note, commentaire, décision).
+fn gesture(rng: &mut Rng, d: &mut Docx, decided: &mut Vec<u32>) -> Option<Value> {
+    let m = d.model().unwrap();
+    // Voisins : une sélection se retouche d'un bout à l'autre.
+    let p = &m.paragraphs[rng.below(m.paragraphs.len())];
+    let n = p.text.chars().count();
+    let (x, y) = (rng.below(n + 1), rng.below(n + 1));
+    let (a, b) = (x.min(y), x.max(y));
+    let text = ["", "glace ", "é", "Albédo\t0,04", "x"][rng.below(5)];
+    let styles = ["Normal", "Heading1", "Titre1"];
+    Some(match rng.below(20) {
+        0..=2 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": "neige"}),
+        3..=6 => json!({"op": "replace_range", "paragraph": p.id, "start": a, "end": b, "with": text}),
+        7..=8 => json!({"op": "split", "paragraph": p.id, "at": a}),
+        9..=11 => json!({"op": "join", "paragraph": p.id}),
+        12 => json!({"op": "format_range", "paragraph": p.id, "start": a, "end": b, "props": {"i": true, "font": "Arial"}}),
+        13 => json!({"op": "format_paragraph", "paragraph": p.id, "props": {"align": "both", "style": styles[rng.below(3)]}}),
+        14 => json!({"op": "insert_runs", "paragraph": p.id, "at": a, "paragraphs": [[{"text": "Un "}, {"text": "gras", "b": true}], [], [{"text": "x", "sup": true}], [{"text": "fin"}]]}),
+        15 => json!({"op": "replace", "paragraph": p.id, "find": p.text.chars().skip(a).take(4).collect::<String>(), "with": text}),
+        16 => json!({"op": "comment_range", "paragraph": p.id, "start": a, "end": b.max(a + 1).min(n), "text": "Note."}),
+        17 => json!({"op": "insert_note", "paragraph": p.id, "at": a, "text": "Une note.", "endnote": rng.below(2) == 0}),
+        _ => {
+            let id = m.changes.get(rng.below(m.changes.len()))?.id;
+            if decided.contains(&id) {
+                return None;
+            }
+            decided.push(id);
+            json!({"op": if rng.below(2) == 0 { "accept" } else { "reject" }, "id": id})
+        }
+    })
+}
+
+fn same_as_one_by_one(name: &str, bytes: Vec<u8>, seed: u64, turns: usize) {
+    let mut rng = Rng(seed);
+    let mut d = Docx::from_bytes(bytes).unwrap();
+    let mut played = 0;
+    for turn in 0..turns {
+        let (author, tracked) = (["Thierry", "Christophe"][rng.below(2)], rng.below(3) != 0);
+        let mut alone = d.clone();
+        let (mut ops, mut results, mut decided) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..6 + rng.below(24) {
+            let Some(v) = gesture(&mut rng, &mut alone, &mut decided) else { continue };
+            let before = alone.clone();
+            match apply(&mut alone, &op(&v), tracked, &sig(author)) {
+                Ok(r) => {
+                    ops.push(v);
+                    results.push(r);
+                }
+                Err(_) => alone = before,
+            }
+        }
+        played += ops.len();
+        let mut lot = d.clone();
+        let said = apply(&mut lot, &op(&json!({"op": "batch", "ops": ops})), tracked, &sig(author)).unwrap_or_else(|e| panic!("{name} lot {turn} : {e}\n{ops:#?}"));
+        assert_eq!(said["results"], json!(results), "{name} lot {turn} : résultats");
+        let (got, want) = (entries(&lot.to_bytes().unwrap()), entries(&alone.to_bytes().unwrap()));
+        assert_eq!(got.iter().map(|e| &e.0).collect::<Vec<_>>(), want.iter().map(|e| &e.0).collect::<Vec<_>>(), "{name} lot {turn} : parties");
+        for ((part, a), (_, b)) in got.iter().zip(&want) {
+            if a != b {
+                let at = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+                let near = |v: &[u8]| String::from_utf8_lossy(&v[at.saturating_sub(150)..(at + 150).min(v.len())]).to_string();
+                panic!("{name} lot {turn}, {part} :\nen lot : {}\nun par un : {}\n{}", near(a), near(b), json!(ops));
+            }
+        }
+        // La suite part tantôt du document retouché, tantôt de l'ancien.
+        if turn % 3 == 0 {
+            d = reopen(&lot);
+        }
+    }
+    assert!(played > turns * 5, "{name} : trop peu de retouches jouées ({played})");
+}
+
+#[test]
+fn en_lot_ou_une_par_une_sur_le_document_de_christophe() {
+    same_as_one_by_one("christophe", build("christophe"), 0x9E37_79B9_7F4A_7C15, 16);
+}
+
+#[test]
+fn en_lot_ou_une_par_une_sur_le_dialecte_libreoffice() {
+    same_as_one_by_one("libreoffice", std::fs::read(fixture_dir("christophe-libreoffice.docx")).unwrap(), 0xD1B5_4A32_D192_ED03, 16);
+}
+
+#[test]
+fn en_lot_ou_une_par_une_sur_un_article_neuf() {
+    same_as_one_by_one("article", atelier_docx::new::create(atelier_docx::new::Template::Article).unwrap(), 0x2545_F491_4F6C_DD1D, 30);
+}
+
+/// Exploration plus longue, à la main :
+/// `LOTS=2000 cargo test -p atelier-docx --test lots -- --ignored`
+#[test]
+#[ignore = "exploration longue, lancée à la main"]
+fn exploration_longue() {
+    let n: usize = std::env::var("LOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+    for seed in 1..=4u64 {
+        let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        same_as_one_by_one("christophe", build("christophe"), seed, n / 8);
+        same_as_one_by_one("libreoffice", std::fs::read(fixture_dir("christophe-libreoffice.docx")).unwrap(), seed ^ 1, n / 8);
+    }
+}
+
+#[test]
+fn un_lot_refuse_dit_pourquoi_et_ne_change_rien() {
+    let mut d = open("christophe");
+    let m = d.model().unwrap();
+    // Un paragraphe loin dans le texte : le message le nomme par son rang.
+    let p = m.paragraphs.iter().rev().find(|p| p.text.chars().count() > 20).unwrap();
+    let mut ops: Vec<Value> = (0..5).map(|k| json!({"op": "insert", "paragraph": p.id, "at": k, "with": "a"})).collect();
+    ops.push(json!({"op": "replace", "paragraph": p.id, "find": "introuvable ici", "with": ""}));
+    let before = d.to_bytes().unwrap();
+    let e = apply(&mut d, &op(&json!({"op": "batch", "ops": ops})), true, &sig("Thierry")).unwrap_err();
+    assert_eq!(e.0, format!("étape 6 (retouche) : passage introuvable dans {} : « introuvable ici »", p.id));
+    assert!(before == d.to_bytes().unwrap(), "le document a changé");
+}

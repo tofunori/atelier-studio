@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     Accept { id: u32 },
@@ -356,31 +356,16 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             json!({"changes": crate::math::replace_math(docx, paragraph, *index, latex, tracked, sig)?})
         }
         Op::InsertMath { paragraph, at, latex, display } => json!(crate::math::insert_math(docx, paragraph, *at, latex, *display, tracked, sig)?),
-        Op::InsertRuns { paragraph, at, paragraphs } => json!(crate::paste::insert_runs(docx, paragraph, *at, paragraphs, tracked, sig)?),
+        Op::InsertRuns { paragraph, at, paragraphs } => match crate::batch::alone(docx, op, tracked, sig)? {
+            Some(done) => done,
+            None => json!(crate::paste::insert_runs(docx, paragraph, *at, paragraphs, tracked, sig)?),
+        },
         Op::InsertCitation { paragraph, at, items } => json!(crate::cite::insert_citation(docx, paragraph, *at, items, tracked, sig)?),
         Op::EditCitation { citation, items } => json!(crate::cite::edit_citation(docx, citation, items, tracked, sig)?),
         Op::InsertBibliography { after } => json!({"entries": crate::cite::insert_bibliography(docx, after)?, "tracked": false}),
         Op::SetCitationStyle { style } => json!({"style": crate::cite::set_style(docx, style)?, "tracked": false}),
         Op::RefreshCitations {} => json!({"updated": crate::cite::refresh_all(docx)?, "tracked": false}),
-        Op::Batch { ops } => {
-            // Sur une copie : une étape qui échoue n'en laisse aucune à moitié.
-            let mut results = Vec::with_capacity(ops.len());
-            let mut work = docx.clone();
-            // Suivis déjà décidés avec un autre (le geste d'une équation).
-            let mut decided: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
-            for (k, op) in ops.iter().enumerate() {
-                if let Op::Accept { id } | Op::Reject { id } = op
-                    && decided.contains(&(*id as u64)) {
-                        results.push(json!({"decided": [], "already": id}));
-                        continue;
-                    }
-                let r = apply(&mut work, op, tracked, sig).map_err(|e| crate::DocxError(format!("étape {} ({}) : {}", k + 1, op.label(), e.0)))?;
-                decided.extend(r.get("decided").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
-                results.push(r);
-            }
-            *docx = work;
-            json!({"results": results})
-        }
+        Op::Batch { ops } => json!({"results": crate::batch::run(docx, ops, tracked, sig)?}),
     })
 }
 

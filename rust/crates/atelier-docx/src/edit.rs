@@ -7,7 +7,7 @@
 use crate::format::{RunProps, typed_rpr};
 use crate::walk::{self, Inline, Kind, Piece, Tok};
 use crate::xml::{self, escape_attr, escape_text};
-use crate::{COMMENTS, Docx, DocxError, Result, Signature, err};
+use crate::{Docx, DocxError, Result, Signature, err};
 use roxmltree::Document;
 use std::ops::Range;
 
@@ -209,9 +209,13 @@ fn attrs(id: u32, sig: &Signature) -> String {
 
 pub(crate) fn next_ids(docx: &mut Docx, n: u32) -> Result<Vec<u32>> {
     // Un seul espace d'identifiants pour toutes les histoires et les commentaires.
-    let mut base = xml::max_w_id(&docx.part(COMMENTS)?.unwrap_or_default());
-    for part in docx.story_parts() {
-        base = base.max(xml::max_w_id(&docx.part(&part)?.unwrap_or_default()));
+    let mut base = 0;
+    if let Some(c) = &docx.census {
+        base = c.top().max(xml::max_w_id(docx.document_xml()));
+    } else {
+        for part in docx.numbered_parts() {
+            base = base.max(xml::max_w_id(&docx.part(&part)?.unwrap_or_default()));
+        }
     }
     Ok((1..=n).map(|k| base + k).collect())
 }
@@ -221,23 +225,17 @@ pub(crate) fn next_ids(docx: &mut Docx, n: u32) -> Result<Vec<u32>> {
 /// auraient sinon reçu le même, ce que Word répare à l'ouverture.
 pub(crate) fn fresh_para_id(docx: &mut Docx, seed: &str) -> Result<String> {
     let mut taken = std::collections::BTreeSet::new();
-    let mut parts = docx.story_parts();
-    parts.push(COMMENTS.to_string());
-    for part in parts {
-        let src = docx.part(&part)?.unwrap_or_default();
-        let mut rest = src.as_str();
-        while let Some(k) = rest.find("w14:paraId=\"") {
-            rest = &rest[k + 12..];
-            if let Some(e) = rest.find('"') {
-                taken.insert(rest[..e].to_ascii_uppercase());
-                rest = &rest[e..];
-            }
+    if docx.census.is_some() {
+        taken.extend(xml::para_ids(docx.document_xml()));
+    } else {
+        for part in docx.numbered_parts() {
+            taken.extend(xml::para_ids(&docx.part(&part)?.unwrap_or_default()));
         }
     }
     let mut salt = 0;
     loop {
         let pid = xml::new_para_id(seed, salt);
-        if !taken.contains(&pid) {
+        if !taken.contains(&pid) && !docx.census.as_ref().is_some_and(|c| c.has_para(&pid)) {
             return Ok(pid);
         }
         salt += 1;

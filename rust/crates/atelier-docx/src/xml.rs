@@ -11,8 +11,16 @@ pub const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 pub const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 pub fn parse(text: &str) -> Result<Document<'_>> {
+    #[cfg(test)]
+    READ.with(|r| r.set(r.get() + text.len()));
     let opts = ParsingOptions { allow_dtd: false, ..ParsingOptions::default() };
     Document::parse_with_options(text, opts).map_err(|e| DocxError(format!("XML illisible : {e}")))
+}
+
+// Octets relus depuis le début de l'essai : ce qu'un geste coûte vraiment.
+#[cfg(test)]
+thread_local! {
+    pub static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Élément `w:<name>` ?
@@ -116,18 +124,26 @@ pub fn require_w_prefix(doc: &Document) -> Result<()> {
     }
 }
 
+/// Les `w:id` numériques d'un texte XML.
+pub fn w_ids(text: &str) -> impl Iterator<Item = u32> + '_ {
+    text.match_indices("w:id=\"").filter_map(|(i, _)| {
+        let rest = &text[i + 6..];
+        rest[..rest.bytes().take_while(u8::is_ascii_digit).count()].parse().ok()
+    })
+}
+
 /// Plus grand `w:id` numérique d'un texte XML (suivis, commentaires,
 /// signets partagent en pratique cet espace chez Word).
 pub fn max_w_id(text: &str) -> u32 {
-    let mut max = 0;
-    for (i, _) in text.match_indices("w:id=\"") {
-        let rest = &text[i + 6..];
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(n) = digits.parse::<u32>() {
-            max = max.max(n);
-        }
-    }
-    max
+    w_ids(text).max().unwrap_or(0)
+}
+
+/// Les `w14:paraId` d'un texte XML, en majuscules.
+pub fn para_ids(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.match_indices("w14:paraId=\"").filter_map(|(i, _)| {
+        let rest = &text[i + 12..];
+        rest.find('"').map(|e| rest[..e].to_ascii_uppercase())
+    })
 }
 
 /// Nouvel identifiant de paragraphe `w14:paraId` (8 chiffres hexadécimaux,

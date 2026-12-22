@@ -226,6 +226,13 @@ pub struct State {
     fields: Vec<FieldFrame>,
 }
 
+impl State {
+    /// Un champ ouvert plus haut court-il encore ?
+    pub(crate) fn in_field(&self) -> bool {
+        !self.fields.is_empty()
+    }
+}
+
 pub struct ParaRef<'a, 'i> {
     pub node: Node<'a, 'i>,
     /// (tableau, ligne, cellule) pour un paragraphe de cellule.

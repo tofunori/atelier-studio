@@ -18,6 +18,7 @@
 //! - [`structure`] : Entrée et retour arrière entre paragraphes.
 //! - [`format`] : police, taille, gras…, style et alignement.
 //! - [`ops`] : une retouche en JSON (panneau et agent), et le texte pour l'agent.
+//! - `batch` : un lot de retouches, sans relire tout le document à chacune.
 //! - [`objects`] : appels de note et figures insérés.
 //! - [`table`] : lignes (en suivi) et colonnes de tableau.
 //! - [`math`] : équations (OMML) ↔ LaTeX, et leur correction dans le document.
@@ -27,6 +28,7 @@
 //! - [`history`] : versions reçues et annuler / rétablir, sur disque.
 //! - [`triage`] : tri des suivis par nature (fond, nombres, ponctuation, espaces).
 
+mod batch;
 pub mod bilan;
 pub mod bookmark;
 pub mod chart;
@@ -165,6 +167,9 @@ pub struct Docx {
     binaries: BTreeMap<String, Vec<u8>>,
     /// Styles, thème et listes déjà lus ; oubliés quand l'un d'eux change.
     sheet: Option<Arc<model::Sheet>>,
+    /// Dans l'extrait où se joue un lot ([`batch`]) : les identifiants pris
+    /// dans le reste du paquet.
+    census: Option<Box<batch::Census>>,
 }
 
 impl Docx {
@@ -187,6 +192,7 @@ impl Docx {
             dirty: BTreeSet::new(),
             binaries: BTreeMap::new(),
             sheet: None,
+            census: None,
         };
         docx.load(DOCUMENT)?;
         Ok(docx)

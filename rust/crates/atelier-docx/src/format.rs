@@ -10,6 +10,7 @@ use crate::xml::{self, W, escape_attr, is_w, w_attr, w_child};
 use crate::{Docx, Result, Signature, err};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Ordre des enfants de `w:rPr` (CT_RPr) : Word refuse un ordre fantaisiste.
@@ -370,33 +371,38 @@ fn new_ppr(src: &str, root_open: &str, p: Node, tracked: Option<(u32, &Signature
 
 /// Styles de paragraphe définis dans le document.
 pub fn styles(docx: &mut Docx) -> Result<Vec<StyleInfo>> {
+    Ok(docx.sheet()?.offered().to_vec())
+}
+
+/// Style qui suit `style` après Entrée (`w:next`), s'il diffère.
+pub(crate) fn next_style(docx: &mut Docx, style: &str) -> Result<Option<String>> {
+    Ok(docx.sheet()?.next_of(style).map(str::to_string))
+}
+
+/// Les styles de paragraphe à proposer, et celui qui suit chaque style.
+pub(crate) fn offered(styles_xml: Option<&str>) -> (Vec<StyleInfo>, HashMap<String, String>) {
     let normal = || StyleInfo { id: "Normal".into(), name: "Normal".into(), heading: None, next: None };
-    let Some(text) = docx.part(crate::STYLES)? else { return Ok(vec![normal()]) };
-    let levels = crate::model::heading_levels(Some(&text));
-    let doc = xml::parse(&text)?;
-    let mut out: Vec<StyleInfo> = doc
-        .root_element()
-        .children()
-        .filter(|n| is_w(*n, "style") && w_attr(*n, "type") == Some("paragraph"))
-        .filter(|n| w_child(*n, "semiHidden").is_none() || w_child(*n, "qFormat").is_some())
-        .filter_map(|n| {
-            let id = w_attr(n, "styleId")?.to_string();
+    let read = styles_xml.and_then(|text| Some((text, xml::parse(text).ok()?)));
+    let Some((text, doc)) = read else { return (vec![normal()], HashMap::new()) };
+    let levels = crate::model::heading_levels(Some(text));
+    let all = || doc.root_element().children().filter(|n| is_w(*n, "style")).filter_map(|n| Some((n, w_attr(n, "styleId")?.to_string())));
+    // Deux styles de même identifiant : le premier compte.
+    let mut next = HashMap::new();
+    for (n, id) in all() {
+        next.entry(id.clone()).or_insert_with(|| next_of(n, &id));
+    }
+    let mut out: Vec<StyleInfo> = all()
+        .filter(|(n, _)| w_attr(*n, "type") == Some("paragraph"))
+        .filter(|(n, _)| w_child(*n, "semiHidden").is_none() || w_child(*n, "qFormat").is_some())
+        .map(|(n, id)| {
             let name = w_child(n, "name").and_then(|x| w_attr(x, "val")).unwrap_or(&id).to_string();
-            Some(StyleInfo { heading: levels.get(&id).copied(), next: next_of(n, &id), id, name })
+            StyleInfo { heading: levels.get(&id).copied(), next: next_of(n, &id), id, name }
         })
         .collect();
     if !out.iter().any(|s| s.id == "Normal") {
         out.insert(0, normal());
     }
-    Ok(out)
-}
-
-/// Style qui suit `style` après Entrée (`w:next`), s'il diffère.
-pub(crate) fn next_style(docx: &mut Docx, style: &str) -> Result<Option<String>> {
-    let Some(text) = docx.part(crate::STYLES)? else { return Ok(None) };
-    let doc = xml::parse(&text)?;
-    let node = doc.root_element().children().find(|n| is_w(*n, "style") && w_attr(*n, "styleId") == Some(style));
-    Ok(node.and_then(|n| next_of(n, style)))
+    (out, next.into_iter().filter_map(|(id, n)| Some((id, n?))).collect())
 }
 
 fn next_of(style: roxmltree::Node, id: &str) -> Option<String> {

@@ -91,6 +91,13 @@ impl Docx {
         Ok((story, src))
     }
 
+    /// Parties qui partagent les identifiants : les histoires et les commentaires.
+    pub(crate) fn numbered_parts(&self) -> Vec<String> {
+        let mut parts = self.story_parts();
+        parts.push(crate::COMMENTS.to_string());
+        parts
+    }
+
     /// Parties qui portent des histoires (corps, notes, en-têtes, pieds).
     pub(crate) fn story_parts(&self) -> Vec<String> {
         let mut out = vec![DOCUMENT.to_string()];
@@ -112,6 +119,11 @@ impl Docx {
 /// Retire les notes dont l'appel a disparu (appel effacé sans suivi, ou
 /// suppression acceptée) : Word ne garde pas de note orpheline.
 pub(crate) fn drop_orphan_notes(docx: &mut Docx) -> Result<()> {
+    // Sur un extrait, presque tous les appels sont ailleurs : à la fin du lot.
+    if let Some(c) = &mut docx.census {
+        c.orphans = true;
+        return Ok(());
+    }
     for (part, tag) in [(FOOTNOTES, "footnote"), (ENDNOTES, "endnote")] {
         let Some(src) = docx.part(part)? else { continue };
         // Tous les appels en un passage : un manuscrit porte des dizaines de notes.

@@ -1,6 +1,7 @@
 //! Vue du document pour l'interface et pour l'agent.
 
 use crate::story::{ENDNOTES, FOOTNOTES, Scope};
+use crate::format::StyleInfo;
 use crate::layout::{Look, Page, Styles};
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
@@ -332,16 +333,30 @@ pub(crate) struct Sheet {
     levels: HashMap<String, u8>,
     /// Styles de légende (identifiants).
     captions: HashSet<String>,
+    /// Styles de paragraphe à proposer, et celui qui suit chaque style.
+    offered: Vec<StyleInfo>,
+    next: HashMap<String, String>,
 }
 
 impl Sheet {
     pub(crate) fn read(styles: Option<&str>, theme: Option<&str>, numbering: Option<&str>) -> Sheet {
+        let (offered, next) = crate::format::offered(styles);
         Sheet {
             styles: Styles::parse(styles, theme, numbering),
             palette: shapes::Palette::read(theme),
             levels: heading_levels(styles),
             captions: crate::figure::caption_styles(styles),
+            offered,
+            next,
         }
+    }
+
+    pub(crate) fn offered(&self) -> &[StyleInfo] {
+        &self.offered
+    }
+
+    pub(crate) fn next_of(&self, style: &str) -> Option<&str> {
+        self.next.get(style).map(String::as_str)
     }
 }
 
