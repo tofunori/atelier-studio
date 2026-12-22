@@ -89,8 +89,10 @@ pub async fn generate_image(
             .insert("image".into(), json!(uri));
     }
 
+    // Une image demande une à trois minutes (≈ 140 s observées) : à 120 s, la
+    // demande tombait alors que BytePlus la finissait, et la facturait.
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(std::time::Duration::from_secs(420))
         .build()
         .map_err(|e| e.to_string())?;
     let res = client

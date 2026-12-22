@@ -1,200 +1,218 @@
-import { useEffect, useRef, useState } from "react";
-import { t } from "../lib/i18n";
-import { Input } from "./shadcn/input";
+// Générateur : une image à partir d'une description. La barre dit avec quoi et
+// à quel prix, la scène montre la dernière image, un seul champ sert à en
+// demander une autre ou à changer celle-ci. Le serveur l'enregistre dans
+// « generated » : la galerie la montre ensuite comme toute autre figure.
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { LayoutGridIcon } from "lucide-react";
+import { getResolvedLanguage } from "../lib/i18n";
+import { formatNumber } from "../lib/formatNumber";
+import { formatRunDuration } from "../lib/notebookRun";
+import { shortcutLabel } from "../lib/shortcutLabel";
+import { Button, EmptyState, IconButton, InlineNotice, RowButton, SegmentedControl, Spinner } from "./ui";
+import { BarGap, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
 import { Textarea } from "./shadcn/textarea";
-import { Button, InlineNotice, SegmentedControl, Spinner } from "./ui";
+import "./GeneratorSurface.css";
 
-type ImageGeneratedMsg = {
-  projectRoot?: string;
-  path: string | null;
-  prompt?: string;
-  model?: string;
-  size?: string;
-  editFrom?: string | null;
-  createdAt?: string;
-  error?: string;
+type Size = "1K" | "2K";
+type Generated = { projectRoot?: string; path: string | null; prompt?: string; error?: string };
+type Run = { startedAt: number; from: string | null };
+
+/** Prix d'une image chez BytePlus (docs.byteplus.com, « model-pricing », lu en
+ *  décembre 2026) : le tarif double au-delà de 2,61 millions de pixels. */
+const PRICE: Record<Size, number> = { "1K": 0.045, "2K": 0.09 };
+
+/** Le vrai signal de fin est le message du serveur ; ceci n'est qu'un filet. */
+const GIVE_UP_MS = 480_000;
+
+const FR = {
+  size: "Taille de l’image",
+  price: (n: string) => `≈ ${n} $ US par image`,
+  field: "Description de l’image",
+  first: "Schéma en coupe d’un glacier, zones d’accumulation et d’ablation…",
+  next: "Décris une autre image, ou ce qu’il faut changer dans celle-ci…",
+  generate: "Générer",
+  another: "Nouvelle image",
+  change: "Modifier l’image",
+  generating: "Génération en cours",
+  changing: "Modification en cours",
+  usual: "une à trois minutes d’ordinaire",
+  open: "Ouvrir dans la galerie",
+  emptyTitle: "Décris une image",
+  emptyText: "Schéma, coupe, illustration : elle est enregistrée dans « generated » et paraît dans la galerie.",
+  timeout: "Pas de réponse après 8 minutes. Réessaie.",
+  offline: "Atelier n’est pas connecté à son serveur. Réessaie dans un instant.",
+  failed: "La génération a échoué.",
+  key: "Il manque la clé BytePlus : variable ARK_API_KEY, ou entrée « byteplus-images » de api_providers.json.",
 };
 
-function send(ws: WebSocket | null, msg: Record<string, unknown>) {
-  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+const EN: typeof FR = {
+  size: "Image size",
+  price: (n) => `≈ US$${n} per image`,
+  field: "Image description",
+  first: "Cross-section of a glacier, accumulation and ablation zones…",
+  next: "Describe another image, or what to change in this one…",
+  generate: "Generate",
+  another: "New image",
+  change: "Change this image",
+  generating: "Generating",
+  changing: "Changing the image",
+  usual: "usually one to three minutes",
+  open: "Open in the gallery",
+  emptyTitle: "Describe an image",
+  emptyText: "Diagram, cross-section, illustration: it is saved in “generated” and shows up in the gallery.",
+  timeout: "No answer after 8 minutes. Try again.",
+  offline: "Atelier is not connected to its server. Try again in a moment.",
+  failed: "The generation failed.",
+  key: "The BytePlus key is missing: ARK_API_KEY variable, or “byteplus-images” entry in api_providers.json.",
+};
+
+function relativeTo(root: string, path: string): string | null {
+  return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : null;
 }
 
-function galleryOrigin(galleryUrl: string): string | null {
+/** Adresse d'un fichier du projet chez la galerie (même origine que ses pages). */
+function galleryAddress(rel: string, galleryUrl: string): string | null {
   try {
-    return new URL(galleryUrl).origin;
+    return `${new URL(galleryUrl).origin}/${rel.split("/").map(encodeURIComponent).join("/")}`;
   } catch {
     return null;
   }
 }
 
-/** Chemin projet absolu → URL servie par la galerie (même origine que l'iframe atelier). */
-function toGalleryImageUrl(absPath: string, projectRoot: string, galleryUrl: string): string | null {
-  const origin = galleryOrigin(galleryUrl);
-  if (!origin || !absPath.startsWith(projectRoot)) return null;
-  const rel = absPath.slice(projectRoot.length).replace(/^\/+/, "");
-  return `${origin}/${rel.split("/").map(encodeURIComponent).join("/")}`;
-}
+/** Le temps qui passe, à la seconde : « 7 s », puis « 1 min 12 s ». */
+const elapsed = (ms: number, lang: string) =>
+  ms < 10_000 ? `${Math.max(0, Math.floor(ms / 1000))} s` : formatRunDuration(ms, lang);
 
-const SIZES: { id: "1K" | "2K"; label: string }[] = [
-  { id: "1K", label: "1K" },
-  { id: "2K", label: "2K" },
-];
-
-type Engine = "seedream" | "codex";
-const ENGINES: { id: Engine; label: string }[] = [
-  { id: "seedream", label: "Seedream 5.0 Pro" },
-  { id: "codex", label: "GPT Image 2" },
-];
-
-export default function GeneratorSurface({
-  ws,
-  projectRoot,
-  galleryUrl,
-}: {
+export default function GeneratorSurface({ ws, projectRoot, galleryUrl }: {
   ws: WebSocket | null;
   projectRoot: string;
   galleryUrl: string;
 }) {
-  const [prompt, setPrompt] = useState("");
-  const [engine, setEngine] = useState<Engine>("seedream");
-  const [size, setSize] = useState<"1K" | "2K">("2K");
-  const [busy, setBusy] = useState(false);
+  // Un projet, un générateur : en changer ne laisse ni image ni attente de l'autre.
+  return <ProjectGenerator key={projectRoot} ws={ws} projectRoot={projectRoot} galleryUrl={galleryUrl} />;
+}
+
+function ProjectGenerator({ ws, projectRoot, galleryUrl }: Parameters<typeof GeneratorSurface>[0]) {
+  const lang = getResolvedLanguage();
+  const s = lang === "en" ? EN : FR;
+  const [text, setText] = useState("");
+  const [size, setSize] = useState<Size>("2K");
+  const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<ImageGeneratedMsg | null>(null);
-  const [editPrompt, setEditPrompt] = useState("");
-  const timeoutRef = useRef<number | null>(null);
+  const [image, setImage] = useState<{ path: string; rel: string; prompt: string } | null>(null);
+  const [pixels, setPixels] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const giveUp = useRef(0);
 
   useEffect(() => {
-    const onGenerated = (e: Event) => {
-      const msg = (e as CustomEvent<ImageGeneratedMsg>).detail;
-      if (msg.projectRoot && msg.projectRoot !== projectRoot) return;
-      if (timeoutRef.current) { window.clearTimeout(timeoutRef.current); timeoutRef.current = null; }
-      setBusy(false);
-      if (msg.error || !msg.path) {
-        setError(msg.error ?? "erreur inconnue");
+    const onGenerated = (event: Event) => {
+      const message = (event as CustomEvent<Generated>).detail;
+      if (message.projectRoot && message.projectRoot !== projectRoot) return;
+      window.clearTimeout(giveUp.current);
+      setRun(null);
+      const rel = message.path ? relativeTo(projectRoot, message.path) : null;
+      if (message.error || !message.path || !rel) {
+        setError(/clé API BytePlus/.test(message.error ?? "") ? s.key : message.error || s.failed);
         return;
       }
       setError(null);
-      setResult(msg);
-      // la galerie tourne sur un serveur Node séparé du sidecar : c'est le
-      // frontend, qui connaît déjà son URL, qui déclenche le rescan.
-      const origin = galleryOrigin(galleryUrl);
-      if (origin) fetch(`${origin}/rescan`, { method: "POST" }).catch(() => {});
+      setPixels(null);
+      setImage({ path: message.path, rel, prompt: message.prompt ?? "" });
+      // C'est la page, qui connaît l'adresse de la galerie, qui lui dit de relire.
+      const rescan = galleryAddress("rescan", galleryUrl);
+      if (rescan) fetch(rescan, { method: "POST" }).catch(() => {});
     };
     window.addEventListener("image-generated", onGenerated);
     return () => window.removeEventListener("image-generated", onGenerated);
-  }, [projectRoot, galleryUrl]);
+  }, [projectRoot, galleryUrl, s]);
 
-  function generate(promptOverride?: string, editFrom?: string) {
-    const p = (promptOverride ?? prompt).trim();
-    if (!p || busy) return;
-    setBusy(true);
+  useEffect(() => () => window.clearTimeout(giveUp.current), []);
+
+  useEffect(() => {
+    if (!run) return;
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [run]);
+
+  const prompt = text.trim();
+
+  function launch(from: string | null) {
+    if (!prompt || run) return;
+    if (ws?.readyState !== WebSocket.OPEN) { setError(s.offline); return; }
+    ws.send(JSON.stringify({ type: "generateImage", prompt, size, editFrom: from ?? undefined, projectRoot }));
+    const startedAt = Date.now();
+    setNow(startedAt);
+    setRun({ startedAt, from });
     setError(null);
-    send(ws, { type: "generateImage", prompt: p, size, engine, editFrom, projectRoot });
-    // Filet de sécurité si le sidecar ne répond jamais (réseau down, etc.).
-    // Seedream 5.0 Pro (deep-reasoning) est lent : ~140 s observés au lancement.
-    // On laisse une marge large — le vrai signal de fin est le message WS.
-    timeoutRef.current = window.setTimeout(() => {
-      setBusy(false);
-      setError(t("generateur.timeout"));
-    }, 480000);
+    window.clearTimeout(giveUp.current);
+    giveUp.current = window.setTimeout(() => { setRun(null); setError(s.timeout); }, GIVE_UP_MS);
   }
 
-  const imageUrl = result?.path ? toGalleryImageUrl(result.path, projectRoot, galleryUrl) : null;
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+    event.preventDefault();
+    launch(null);
+  };
+
+  const src = image && galleryAddress(image.rel, galleryUrl);
+  const openInGallery = () => {
+    if (image) window.dispatchEvent(new CustomEvent("chat-open-file", { detail: { rel: image.rel, line: null } }));
+  };
+  const submitLabel = image ? s.another : s.generate;
 
   return (
-    <div className="generateur-surface">
-      <div className="generateur-form">
-        <div className="generateur-label">{t("generateur.prompt-placeholder")}</div>
-        <Textarea
-          className="generateur-textarea"
-          placeholder={t("generateur.prompt-placeholder")}
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          disabled={busy}
-          rows={6}
-        />
-        <div className="generateur-label">{t("generateur.engine")}</div>
-        <SegmentedControl
-          label={t("generateur.engine")}
-          value={engine}
-          disabled={busy}
-          onChange={(selected) => {
-            if (selected === "seedream" || selected === "codex") setEngine(selected);
-          }}
-          className="generateur-engines"
-          options={ENGINES.map((eng) => ({
-            value: eng.id,
-            label: eng.label,
-            ariaLabel: eng.label,
-            className: `generateur-chip ${engine === eng.id ? "sel" : ""}`,
-          }))}
-        />
-        <div className="generateur-label">{t("generateur.size")}</div>
-        <SegmentedControl
-          label={t("generateur.size")}
-          value={size}
-          disabled={busy}
-          onChange={(selected) => {
-            if (selected === "1K" || selected === "2K") setSize(selected);
-          }}
-          className="generateur-seg"
-          options={SIZES.map((s) => ({
-            value: s.id,
-            label: s.label,
-            ariaLabel: s.label,
-            className: size === s.id ? "on" : "",
-          }))}
-        />
-        <div className="generateur-cost">
-          {engine === "codex" ? t("generateur.cost-codex") : t("generateur.cost-estimate")}
-        </div>
-        <Button variant="primary" className="generateur-generate" loading={busy} disabled={!prompt.trim()} onClick={() => generate()}>
-          {t("generateur.generate")}
-        </Button>
-        {error && <InlineNotice tone="error" className="generateur-error">{error}</InlineNotice>}
-      </div>
+    <div className="gen-surface">
+      <SurfaceBar>
+        <span className="doc-text bar-name">Seedream 5.0 Pro</span>
+        <SegmentedControl label={s.size} value={size} disabled={!!run}
+          onChange={(value) => setSize(value as Size)}
+          options={(["1K", "2K"] as const).map((value) => ({ value, label: value }))} />
+        <span className="bar-count">{s.price(formatNumber(PRICE[size], lang))}</span>
+        <BarGap />
+        <IconButton label={s.open} title={s.open} disabled={!image} onClick={openInGallery}><LayoutGridIcon /></IconButton>
+      </SurfaceBar>
 
-      <div className="generateur-result">
-        {!result && !busy && <div className="generateur-empty">{t("generateur.no-image")}</div>}
-        {busy && (
-          // Génération en cours (SURF-15) : le spinner unique dans la zone de
-          // résultat, la phrase d'aide en --text-muted.
-          <div className="generateur-empty" role="status">
+      <div className="gen-stage" data-busy={run ? "" : undefined}>
+        {src && (
+          <RowButton className="gen-image" aria-label={s.open} title={s.open} onClick={openInGallery}>
+            <img src={src} alt={image?.prompt ?? ""} draggable={false}
+              onLoad={(event) => setPixels(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight}`)} />
+          </RowButton>
+        )}
+        {!image && !run && <EmptyState title={s.emptyTitle} description={s.emptyText} />}
+        {run && (
+          <div className="gen-status">
             <Spinner aria-hidden="true" />
-            {t("generateur.generating")}
-            <div className="generateur-hint">{t("generateur.generating-hint")}</div>
+            <span role="status">{run.from ? s.changing : s.generating}</span>
+            <span className="gen-elapsed">{elapsed(now - run.startedAt, lang)} · {s.usual}</span>
           </div>
         )}
-        {imageUrl && !busy && (
-          <>
-            <div className="generateur-preview">
-              <img src={imageUrl} alt={result?.prompt ?? ""} />
-            </div>
-            <div className="generateur-edit-row">
-              <Input
-                className="generateur-edit-input"
-                placeholder={t("generateur.edit-prompt-placeholder")}
-                value={editPrompt}
-                onChange={(e) => setEditPrompt(e.target.value)}
-                disabled={busy}
-              />
-              <Button
-                variant="secondary"
-                className="generateur-edit-btn"
-                disabled={busy || !editPrompt.trim() || !result?.path}
-                onClick={() => {
-                  if (!result?.path) return;
-                  setPrompt(editPrompt);
-                  generate(editPrompt, result.path);
-                }}
-              >
-                {t("generateur.edit")}
-              </Button>
-            </div>
-          </>
-        )}
       </div>
+
+      <form className="gen-ask" onSubmit={(event: FormEvent) => { event.preventDefault(); launch(null); }}>
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
+        <div className="gen-field">
+          <Textarea variant="bare" aria-label={s.field} placeholder={image ? s.next : s.first}
+            rows={Math.min(8, Math.max(2, text.split("\n").length, Math.ceil(text.length / 80)))}
+            value={text} readOnly={!!run}
+            onChange={(event) => setText(event.target.value)} onKeyDown={onKeyDown} />
+          <div className="gen-actions">
+            {image && (
+              <Button loading={!!run?.from} disabled={run ? !run.from : !prompt} onClick={() => launch(image.path)}>{s.change}</Button>
+            )}
+            <Button type="submit" variant="primary" loading={!!run && !run.from} disabled={run ? !!run.from : !prompt}
+              title={`${submitLabel} (${shortcutLabel("mod+↵")})`}>{submitLabel}</Button>
+          </div>
+        </div>
+      </form>
+
+      {image && (
+        <SurfaceFoot>
+          <span className="doc-where" title={image.path}>{image.rel}</span>
+          <BarGap />
+          {pixels && <span>{pixels}</span>}
+        </SurfaceFoot>
+      )}
     </div>
   );
 }

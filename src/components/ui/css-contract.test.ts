@@ -836,7 +836,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // reste une carte en clair : --surface-rail, repli sur --surface-panel
     expect(appCss).toMatch(/\.rail\s*\{[^}]*background:\s*var\(--surface-rail, var\(--surface-panel\)\)/);
     expect(appCss).toMatch(/\.topbar\s*\{[\s\S]*?background:\s*var\(--surface-header\)/);
-    for (const selector of ["side-fixed", "explorer", "set-nav", "generateur-form", "pnav-header"]) {
+    for (const selector of ["side-fixed", "explorer", "set-nav", "pnav-header"]) {
       expect(appCss, `${selector} doit utiliser --surface-panel`).toMatch(
         new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-panel\\)`),
       );
@@ -1138,7 +1138,6 @@ describe("contrat finitions (icônes, étiquettes, grille de 4)", () => {
     // jetons --fill-* (jamais l'encre depuis 2026-10-21, voir le contrat dédié)
     expect(appCss).not.toMatch(/\.perm-allow\s*\{[^}]*background/);
     expect(appSheets).not.toMatch(/\.git-commit-buttons \.ui-btn--primary/);
-    expect(appCss).not.toMatch(/\.generateur-generate\s*\{[^}]*background/);
     // SET-12 : plus de géométrie de bouton propre aux Réglages
     expect(appCss).not.toMatch(/^\.set-btn\s*\{/m);
     expect(appCss).not.toMatch(/\.set-btn[^{]*\{[^}]*(border-radius|padding|font-size)/);
