@@ -41,7 +41,7 @@ describe("étapes de conversion", () => {
     emit("article-progress", { requestId: id, stage: "converting", seconds: 42 });
     expect(jobs()[0].stage).toBe("converting");
     expect(jobs()[0].stageSeconds).toBe(42);
-    expect(stageLabel(jobs()[0])).toBe("Conversion du PDF — 42 s");
+    expect(stageLabel(jobs()[0])).toBe("Conversion du PDF · 42 s");
   });
 
   it("dit chaque étape en clair, et l'attente est nommée avant la première", () => {
@@ -49,7 +49,7 @@ describe("étapes de conversion", () => {
     const job = jobs()[0];
     // avant toute étape reçue, « conversion en cours » serait un mensonge :
     // le travail n'a pas commencé (file, spawn) — fix 2026-08-16
-    expect(stageLabel({ ...job, startedAt: Date.now() - 8000 })).toMatch(/En attente de la conversion — [78] s/);
+    expect(stageLabel({ ...job, startedAt: Date.now() - 8000 })).toMatch(/En attente de la conversion · [78] s/);
     expect(stageLabel({ ...job, stage: "upload" })).toBe("Envoi du PDF…");
     expect(stageLabel({ ...job, stage: "meta" })).toBe("Métadonnées (Zotero, Crossref)…");
     expect(stageLabel({ ...job, stage: "duplicates" })).toBe("Recherche de doublons…");

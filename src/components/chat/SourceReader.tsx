@@ -1,34 +1,39 @@
 // Lecteur d'une source. LECTURE SEULE : ouvrir ne fait entrer rien nulle part —
-// épingler (dépôt) et attacher (base) restent des gestes distincts, à côté.
+// épingler (dépôt) et joindre (base) restent des gestes distincts, à côté.
 //
-// Deux cibles, une seule vue : une page du dépôt gbrain (par slug) ou une
-// source de la base (par id). Ce qu'il montre est le texte STOCKÉ, celui qui
-// part réellement dans le contexte — pas le fichier sur le disque. L'écart
+// Trois cibles, une seule vue : une page du dépôt Ragdoc ou gbrain (par slug),
+// ou une source de la base (par id). Ce qu'il montre est le texte STOCKÉ, celui
+// qui part réellement dans le contexte — pas le fichier sur le disque. L'écart
 // entre les deux est la raison d'être de ce lecteur : un CSV de 68 ko y entre
-// sous forme de profil de 2 ko, et rien d'autre ne le dit.
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import { MD_COMPONENTS, useMdPlugins } from "./md";
-import { mineruTablesToMarkdown, splitFrontMatter } from "../../lib/mineruTables";
+// sous forme de profil de 2 ko, et le pied le dit.
+//
+// Son anatomie est celle d'un document : la barre commune (SurfaceBar), la page,
+// puis un pied qui dit d'où vient le texte et ce qu'il pèse dans le contexte.
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronLeftIcon, CodeIcon, CopyIcon, PinIcon, TableOfContentsIcon, TextIcon, TypeIcon, XIcon,
+} from "lucide-react";
+import { clearDocumentHighlights, findDocumentRanges, highlightDocumentRanges } from "../../lib/documentSearch";
 import { t } from "../../lib/i18n";
-import { Button } from "../ui/Button";
-import { IconButton } from "../ui/IconButton";
-import { RowButton } from "../ui/RowButton";
-import { normalizeMathDelimiters } from "../../lib/markdown";
-import { Input } from "../shadcn/input";
-import { findDocumentRanges, highlightDocumentRanges, clearDocumentHighlights } from "../../lib/documentSearch";
-import { wsSend } from "../../lib/wsBus";
 import { useIntegrations } from "../../lib/integrations";
-import { ArrowDownIcon, ArrowUpIcon } from "../icons";
-
-import { ChevronLeftIcon, CopyIcon } from "lucide-react";
-// ---- surlignage d'une citation (tâche 6) -----------------------------------
-// Custom Highlight API si `CSS.highlights` existe (mêmes classes que
-// ::highlight(chat-hl), Chat.tsx), sinon classe sur les éléments existants
-// (jsdom, et tout navigateur sans le support). Le match est normalisé (NFKD,
-// minuscules, espaces réduits) sur les ~80 premiers caractères de la citation
-// — le texte RENDU (markdown → DOM) peut différer légèrement de la citation
-// telle qu'émise (espaces, accents perdus au copier-coller, casse).
+import { splitFrontMatter } from "../../lib/mineruTables";
+import { openSettingsAt } from "../../lib/openSettings";
+import { shortcutLabel } from "../../lib/shortcutLabel";
+import { wsSend } from "../../lib/wsBus";
+import { FilePath } from "../FilePath";
+import { ArrowDownIcon, ArrowUpIcon, SearchIcon } from "../icons";
+import { Button } from "../ui/Button";
+import { EmptyState } from "../ui/EmptyState";
+import { IconButton } from "../ui/IconButton";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/Popover";
+import { RowButton } from "../ui/RowButton";
+import { SearchField } from "../ui/SearchField";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { BarGap, SurfaceBar, SurfaceFoot } from "../ui/SurfaceBar";
+import { ArticleSource, ArticleText } from "./ArticleText";
+import { strings } from "./knowledgeModel";
+import { useMdPlugins } from "./md";
+import "./SourceReader.css";
 
 /** Page du dépôt, ou source de la base. */
 export type ReaderTarget =
@@ -38,259 +43,335 @@ export type ReaderTarget =
 
 export type FolderFile = { rel: string; chars: number };
 
-export type SourceReaderProps = {
+type Heading = { id: string; title: string; level: number };
+
+type ReaderState =
+  | { phase: "loading" }
+  /** Ragdoc ou gbrain non configuré : rien n'est demandé, une ligne le dit. */
+  | { phase: "off"; message: string }
+  | { phase: "error"; message: string }
+  | { phase: "ready"; markdown: string; chars: number; title: string; kind: string; origin: string;
+      files: FolderFile[] };
+
+/** Sans réponse au bout de ce délai, le lecteur le dit au lieu d'attendre. */
+const TIMEOUT_MS = 135_000;
+
+/** Ce qu'on demande au serveur pour chaque cible, et l'événement qui répond. */
+const REQUESTS = {
+  ragdoc: { type: "kbRagdocPage", reply: "ragdoc-page" },
+  gbrain: { type: "kbGbrainPage", reply: "gbrain-page" },
+  source: { type: "kbSourceText", reply: "source-text" },
+} as const;
+
+const targetKey = (target: ReaderTarget) => (target.kind === "source" ? target.id : target.slug);
+
+export default function SourceReader(p: {
   target: ReaderTarget;
-  onClose(): void;
+  /** Où ramène le bouton de retour. */
+  backLabel: string;
+  onClose: () => void;
   /** Dépôt : faire entrer la page dans la base. */
-  onPin?(slug: string): void;
-  /** Base : bascule « contenu complet » de cette source. */
-  onToggleFull?(id: string): void;
+  onPin?: (slug: string) => void;
+  /** Base : joindre tout le texte de cette source, ou ses passages utiles. */
+  onToggleFull?: (id: string) => void;
   full?: boolean;
-  /** Citation à défiler et surligner dès que le texte rendu arrive (tâche 6,
-   * carte passage gbrain) — ignorée en vue « source » et pour les dossiers. */
+  /** Citation à montrer et surligner dès que le texte rendu arrive (carte
+   *  passage du chat) ; ignorée en vue « Source » et pour un dossier. */
   highlightQuote?: string;
-};
-
-type Etat =
-  | { phase: "chargement" }
-  | { phase: "erreur"; message: string }
-  /** Ragdoc / gbrain non configuré : rien n'est demandé, une ligne le dit. */
-  | { phase: "desactive"; message: string }
-  | { phase: "prete"; markdown: string; chars: number; title?: string; kind?: string;
-      origin?: string; files?: FolderFile[] };
-
-const nb = (n: number) => n.toLocaleString("fr-CA");
-
-// Search and outline controls must not reparse an unchanged full article.
-const ArticleMarkdown = memo(function ArticleMarkdown({text}: {text: string}) {
-  const plugins = useMdPlugins();
-  return <ReactMarkdown remarkPlugins={plugins.remark} rehypePlugins={plugins.rehype} components={MD_COMPONENTS as never}>{text}</ReactMarkdown>;
-});
-
-export default function SourceReader(p: SourceReaderProps) {
-  const [etat, setEtat] = useState<Etat>({ phase: "chargement" });
+}) {
+  const s = strings();
+  const { target } = p;
+  const key = targetKey(target);
+  const [state, setState] = useState<ReaderState>({ phase: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const [view, setView] = useState<"text" | "source">("text");
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [headings, setHeadings] = useState<Heading[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [matchIndex, setMatchIndex] = useState(0);
   const [matchCount, setMatchCount] = useState(0);
-  const [outlineOpen, setOutlineOpen] = useState(false);
-  const [headings, setHeadings] = useState<Array<{title: string; id: string}>>([]);
-  const [reload, setReload] = useState(0);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [vue, setVue] = useState<"rendu" | "source">("rendu");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const docRef = useRef<HTMLElement | null>(null);
   const plugins = useMdPlugins();
-  const cible = p.target;
-  const clef = cible.kind !== "source" ? cible.slug : cible.id;
-  // Une page du dépôt exige son intégration (Réglages → Intégrations) : sans
-  // elle, aucun kbRagdocPage / kbGbrainPage ne part — une source de la base
-  // locale, elle, se lit toujours.
+
+  // La rangée qui ouvre le lecteur disparaît avec la liste, et le focus avec
+  // elle : le lecteur le reprend, pour que ⌘F et les flèches y répondent. Un
+  // message en cours d'écriture, lui, garde le sien.
+  useEffect(() => {
+    if (document.activeElement === document.body) rootRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  // Une page du dépôt exige son intégration (Réglages › Intégrations) : sans
+  // elle, aucune demande ne part. Une source de la base locale se lit toujours.
   const integrations = useIntegrations().effective;
-  const desactive = cible.kind === "ragdoc" ? !integrations.ragdoc
-    : cible.kind === "gbrain" ? integrations.gbrain === null : false;
+  const off = target.kind === "ragdoc" ? !integrations.ragdoc
+    : target.kind === "gbrain" ? integrations.gbrain === null : false;
 
   useEffect(() => {
-    if (desactive) {
-      setEtat({ phase: "desactive", message: t(cible.kind === "ragdoc" ? "kb.ragdoc-off" : "kb.gbrain-off") });
+    if (off) {
+      setState({ phase: "off", message: t(target.kind === "ragdoc" ? "kb.ragdoc-off" : "kb.gbrain-off") });
       return;
     }
-    setEtat({ phase: "chargement" });
-    setVue("rendu");
-    setQuery(""); setMatchIndex(0);
-    const attendu = cible.kind === "ragdoc" ? "ragdoc-page" : cible.kind === "gbrain" ? "gbrain-page" : "source-text";
-    let timeout: ReturnType<typeof setTimeout>;
-    const onReponse = (event: Event) => {
-      const d = (event as CustomEvent).detail as Record<string, unknown> | undefined;
-      if (!d) return;
-      const recu = String(cible.kind !== "source" ? d.slug ?? "" : d.id ?? "");
-      if (recu !== clef) return;
-      clearTimeout(timeout);
-      if (d.error) { setEtat({ phase: "erreur", message: String(d.error) }); return; }
-      setEtat({
-        phase: "prete",
-        markdown: String(d.markdown ?? d.text ?? ""),
-        chars: Number(d.chars ?? 0),
-        title: d.title ? String(d.title) : undefined,
-        kind: d.kind ? String(d.kind) : undefined,
-        origin: d.origin ? String(d.origin) : undefined,
-        files: Array.isArray(d.files) ? (d.files as FolderFile[]) : undefined,
+    setState({ phase: "loading" });
+    setView("text");
+    setQuery("");
+    setMatchIndex(0);
+    const request = REQUESTS[target.kind];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onReply = (event: Event) => {
+      const reply = (event as CustomEvent).detail as Record<string, unknown> | undefined;
+      if (!reply || String((target.kind === "source" ? reply.id : reply.slug) ?? "") !== key) return;
+      clearTimeout(timer);
+      if (reply.error) {
+        setState({ phase: "error", message: String(reply.error) });
+        return;
+      }
+      setState({
+        phase: "ready",
+        markdown: String(reply.markdown ?? reply.text ?? ""),
+        chars: Number(reply.chars ?? 0),
+        title: String(reply.title ?? ""),
+        kind: String(reply.kind ?? ""),
+        origin: String(reply.origin ?? ""),
+        files: Array.isArray(reply.files) ? (reply.files as FolderFile[]) : [],
       });
     };
-    window.addEventListener(attendu, onReponse);
-    const sent = wsSend(cible.kind === "ragdoc"
-      ? { type: "kbRagdocPage", slug: cible.slug }
-      : cible.kind === "gbrain"
-      ? { type: "kbGbrainPage", slug: cible.slug }
-      : { type: "kbSourceText", id: cible.id });
-    if (!sent) setEtat({phase: "erreur", message: t("biblio.offline")});
-    else timeout = setTimeout(() => setEtat({phase: "erreur", message: "Le document ne répond pas. Réessaie."}), 135000);
-    return () => { clearTimeout(timeout); window.removeEventListener(attendu, onReponse); };
-  }, [cible.kind, clef, reload, desactive]);
+    window.addEventListener(request.reply, onReply);
+    const sent = wsSend(target.kind === "source" ? { type: request.type, id: key } : { type: request.type, slug: key });
+    if (sent) timer = setTimeout(() => setState({ phase: "error", message: strings().noAnswer }), TIMEOUT_MS);
+    else setState({ phase: "error", message: t("biblio.offline") });
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener(request.reply, onReply);
+    };
+  }, [target.kind, key, attempt, off]);
 
-  const page = useMemo(() => {
-    if (etat.phase !== "prete") return null;
-    const { meta, body } = splitFrontMatter(etat.markdown);
-    return { meta, body, rendu: normalizeMathDelimiters(mineruTablesToMarkdown(body)) };
-  }, [etat]);
+  const ready = state.phase === "ready" ? state : null;
+  const page = useMemo(() => (ready ? splitFrontMatter(ready.markdown) : null), [ready]);
+  const isFolder = ready?.kind === "folder";
+  // Un dossier n'a ni source à montrer ni texte à parcourir : il a des fichiers.
+  const isText = ready !== null && !isFolder;
+  const title = page?.meta.title || ready?.title || key;
+  const origin = page?.meta.origin || ready?.origin || "";
+  const facts = page
+    ? [page.meta.year, page.meta.journal, page.meta.doi, page.meta.converter && s.convertedBy(page.meta.converter)].filter(Boolean)
+    : [];
+  // Le titre dit déjà le fichier : le pied le situe, avec son dossier.
+  const where = /^https?:/i.test(origin) ? origin
+    : origin.split("/").slice(-2).join("/") || (target.kind === "source" ? "" : target.slug);
 
-  const dossier = etat.phase === "prete" && etat.kind === "folder" ? etat.files ?? [] : null;
-  const origine = page?.meta.origin ?? (etat.phase === "prete" ? etat.origin ?? "" : "");
-  const nomFichier = origine.split("/").pop() ?? "";
-  const titre = page?.meta.title
-    || (etat.phase === "prete" ? etat.title : undefined)
-    || clef;
-
-  const docRef = useRef<HTMLDivElement>(null);
-  const positionKey = `atelier.reader.position:${cible.kind}:${clef}:${vue}`;
   useEffect(() => {
     const root = docRef.current;
-    if (!root || etat.phase !== "prete") { setHeadings([]); return; }
-    const titles = Array.from(root.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"));
-    titles.forEach((heading, index) => { heading.id = `reader-section-${index}`; });
-    setHeadings(titles.map(h => ({title: h.textContent || "", id: h.id})));
-  }, [etat, vue, plugins]);
+    if (!root || !ready) {
+      setHeadings([]);
+      return;
+    }
+    const found = Array.from(root.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"));
+    const top = Math.min(...found.map((heading) => Number(heading.tagName[1])));
+    found.forEach((heading, index) => { heading.id = `reader-section-${index}`; });
+    setHeadings(found.map((heading) => ({
+      id: heading.id, title: heading.textContent || "", level: Number(heading.tagName[1]) - top,
+    })));
+  }, [ready, view, plugins]);
+
+  const positionKey = `atelier.reader.position:${target.kind}:${key}:${view === "text" ? "rendu" : "source"}`;
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!scroller || etat.phase !== "prete") return;
-    try { scroller.scrollTop = Number(localStorage.getItem(positionKey) || 0); } catch { /* private storage */ }
-    return () => { try { localStorage.setItem(positionKey, String(scroller.scrollTop)); } catch { /* private storage */ } };
-  }, [positionKey, etat.phase]);
+    if (!scroller || !ready) return;
+    if (document.activeElement === rootRef.current) scroller.focus({ preventScroll: true });
+    try { scroller.scrollTop = Number(localStorage.getItem(positionKey) || 0); } catch { /* stockage privé */ }
+    return () => {
+      try { localStorage.setItem(positionKey, String(scroller.scrollTop)); } catch { /* stockage privé */ }
+    };
+  }, [positionKey, ready]);
+
   useEffect(() => {
     const root = docRef.current;
-    if (!root || etat.phase !== "prete" || dossier || vue !== "rendu") return;
+    if (!root || !isText || view !== "text") return;
     clearDocumentHighlights(root, "reader-quote");
-    if (!p.highlightQuote) return;
-    const range = findDocumentRanges(root, p.highlightQuote, 1)[0];
+    const range = p.highlightQuote ? findDocumentRanges(root, p.highlightQuote, 1)[0] : undefined;
     if (!range) return;
-    const target = range.startContainer.parentElement;
+    const passage = range.startContainer.parentElement;
     highlightDocumentRanges(root, "reader-quote", [range]);
-    target?.scrollIntoView?.({block: "center"});
+    passage?.scrollIntoView?.({ block: "center" });
     return () => clearDocumentHighlights(root, "reader-quote");
-  }, [p.highlightQuote, etat, vue, dossier, plugins]);
+  }, [p.highlightQuote, ready, isText, view, plugins]);
+
   useEffect(() => {
     const root = docRef.current;
-    if (!root) { setMatchCount(0); return; }
+    if (!root) {
+      setMatchCount(0);
+      return;
+    }
     clearDocumentHighlights(root, "reader-search");
     const ranges = searchOpen ? findDocumentRanges(root, query) : [];
     setMatchCount(ranges.length);
-    const active = ranges.length ? ranges[matchIndex % ranges.length] : null;
-    const target = active?.startContainer.parentElement;
+    const active = ranges.length ? ranges[matchIndex % ranges.length] : undefined;
+    const passage = active?.startContainer.parentElement;
     highlightDocumentRanges(root, "reader-search", active ? [active] : []);
-    target?.scrollIntoView?.({block: "center"});
+    passage?.scrollIntoView?.({ block: "center" });
     return () => clearDocumentHighlights(root, "reader-search");
-  }, [query, matchIndex, searchOpen, etat, vue, plugins]);
+  }, [query, matchIndex, searchOpen, ready, view, plugins]);
+
+  const step = (by: number) => setMatchIndex((index) => (matchCount ? (index + matchCount + by) % matchCount : 0));
+
+  function openSearch() {
+    setSearchOpen(true);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }
+
+  function closeSearch() {
+    setSearchOpen(false);
+    scrollRef.current?.focus();
+  }
+
+  function goTo(heading: Heading) {
+    docRef.current?.querySelector(`#${heading.id}`)?.scrollIntoView?.({ block: "start" });
+    setOutlineOpen(false);
+  }
 
   return (
-    <div className="gbr" onKeyDown={(event) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
-        event.preventDefault(); setSearchOpen(true); requestAnimationFrame(() => inputRef.current?.focus());
-      }
-      if (event.key === "Escape") { setSearchOpen(false); setOutlineOpen(false); }
-    }}>
-      <div className="gbr-bar">
-        <RowButton className="gbr-back" onClick={p.onClose}>
-          <ChevronLeftIcon size={12} />
-          {t(cible.kind !== "source" ? "gbr.back" : "gbr.back-base")}
-        </RowButton>
-        <span className="gbr-slug" title={clef}>{clef}</span>
-        <span className="gbr-spacer" />
-        {page && !dossier && <>
-          <RowButton className="gbr-tool" aria-label="Rechercher dans l’article" aria-expanded={searchOpen} onClick={() => { setSearchOpen(v => !v); requestAnimationFrame(() => inputRef.current?.focus()); }}>Rechercher</RowButton>
-          {vue === "rendu" && headings.length > 0 && <RowButton className="gbr-tool" aria-expanded={outlineOpen} onClick={() => setOutlineOpen(v => !v)}>Plan</RowButton>}
-        </>}
-        {/* Un dossier n'a pas de « source » à montrer : il a des fichiers. */}
-        {page && !dossier && (
-          <span className="gbr-seg" role="tablist" aria-label={t("gbr.views")}>
-            {(["rendu", "source"] as const).map((cle) => (
-              <RowButton
-                key={cle}
-                role="tab"
-                aria-selected={vue === cle}
-                className={`gbr-seg-tab ${vue === cle ? "on" : ""}`}
-                onClick={() => setVue(cle)}
-              >
-                {t(cle === "rendu" ? "gbr.view-rendered" : "gbr.view-source")}
-              </RowButton>
-            ))}
-          </span>
-        )}
-        {cible.kind !== "source" && p.onPin && (
-          <Button type="button" variant="ghost" className="ghost"
-            onClick={() => p.onPin?.(cible.slug)}>
-            {t("gbr.pin")}
-          </Button>
-        )}
-        {/* Le réglage qui décide combien de la source entre dans le contexte se
-            règle ici, en la lisant — pas dans un menu à trois niveaux. */}
-        {cible.kind === "source" && p.onToggleFull && (
-          <Button type="button" variant="ghost" className={`ghost ${p.full ? "on" : ""}`}
-            onClick={() => p.onToggleFull?.(cible.id)}>
-            {t(p.full ? "gbr.full-on" : "gbr.full-off")}
-          </Button>
-        )}
-        {etat.phase === "prete" && (
-          <IconButton
-            size="s" className="ghost" label={t("gbr.copy")} title={t("gbr.copy")}
-            onClick={() => { void navigator.clipboard?.writeText(etat.markdown); }}
-          >
-            <CopyIcon size={14} />
-          </IconButton>
-        )}
-      </div>
-
-      {searchOpen && <div className="gbr-search" role="search">
-        <Input ref={inputRef} aria-label="Rechercher dans l’article" placeholder="Mot ou passage…" value={query} onChange={event => {setQuery(event.target.value); setMatchIndex(0);}} onKeyDown={event => {if (event.key === "Enter") {event.preventDefault(); setMatchIndex(i => matchCount ? (i + (event.shiftKey ? matchCount - 1 : 1)) % matchCount : 0);}}} />
-        <span role="status">{matchCount ? `${matchIndex % matchCount + 1}/${matchCount}` : query ? "Aucun résultat" : ""}</span>
-        <IconButton size="s" disabled={!matchCount} label="Résultat précédent" onClick={() => setMatchIndex(i => (i + matchCount - 1) % matchCount)}><ArrowUpIcon size={12} /></IconButton>
-        <IconButton size="s" disabled={!matchCount} label="Résultat suivant" onClick={() => setMatchIndex(i => (i + 1) % matchCount)}><ArrowDownIcon size={12} /></IconButton>
-      </div>}
-      {outlineOpen && vue === "rendu" && <nav className="gbr-outline" aria-label="Plan de l’article">{headings.map(h => <RowButton key={h.id} onClick={() => {docRef.current?.querySelector(`#${h.id}`)?.scrollIntoView?.({block:"start"}); setOutlineOpen(false);}}>{h.title}</RowButton>)}</nav>}
-      {etat.phase === "chargement" && <div className="gbr-empty">{t("gbr.loading")}</div>}
-      {etat.phase === "desactive" && <div className="gbr-empty" role="status">{etat.message}</div>}
-      {etat.phase === "erreur" && (
-        <div className="kb-error"><span className="kb-error-text">{etat.message}</span><Button variant="ghost" onClick={() => setReload(v => v + 1)}>Réessayer</Button></div>
-      )}
-
-      {etat.phase === "prete" && (
-        <>
-          <div className="gbr-meta">
-            <h2 className="gbr-title">{titre}</h2>
-            {page?.meta.authors && <div className="gbr-authors">{page.meta.authors}</div>}
-            <div className="gbr-facts">
-              {page?.meta.year ? <span className="gbr-fact"><b>{page.meta.year}</b></span> : null}
-              {page?.meta.journal && <span className="gbr-fact">{page.meta.journal}</span>}
-              {page?.meta.doi && <span className="gbr-fact">doi <b>{page.meta.doi}</b></span>}
-              {page?.meta.converter && (
-                <span className="gbr-fact on">{t("gbr.converted-by", { c: page.meta.converter })}</span>
-              )}
-              {dossier && <span className="gbr-fact"><b>{nb(dossier.length)}</b> {t("gbr.files")}</span>}
-              <span className="gbr-fact"><b>{nb(etat.chars)}</b> {t("gbr.chars-context")}</span>
-              {nomFichier && <span className="gbr-fact" title={origine}>{nomFichier}</span>}
-            </div>
+    <div
+      ref={rootRef}
+      className="kbr"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (isText && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+          event.preventDefault();
+          openSearch();
+        }
+        if (event.key === "Escape" && searchOpen) closeSearch();
+      }}
+    >
+      <SurfaceBar data-finding={searchOpen || undefined}>
+        <IconButton label={p.backLabel} title={p.backLabel} onClick={p.onClose}><ChevronLeftIcon /></IconButton>
+        {searchOpen ? (
+          <div className="kbr-find" role="search">
+            <SearchField
+              ref={inputRef}
+              aria-label={s.find}
+              placeholder={s.findHint}
+              value={query}
+              onChange={(event) => { setQuery(event.target.value); setMatchIndex(0); }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                step(event.shiftKey ? -1 : 1);
+              }}
+            />
+            <span className="doc-count" role="status">
+              {matchCount ? `${(matchIndex % matchCount) + 1}/${matchCount}` : query.trim() ? s.findNone : ""}
+            </span>
+            <IconButton label={s.findPrevious} title={s.findPrevious} disabled={!matchCount} onClick={() => step(-1)}><ArrowUpIcon /></IconButton>
+            <IconButton label={s.findNext} title={s.findNext} disabled={!matchCount} onClick={() => step(1)}><ArrowDownIcon /></IconButton>
+            <IconButton label={s.findClose} title={s.findClose} onClick={closeSearch}><XIcon /></IconButton>
           </div>
+        ) : <span className="bar-title" title={title}>{title}</span>}
+        <BarGap />
+        <div className="doc-group kbr-tools">
+          {isText && !searchOpen && (
+            <IconButton label={s.find} title={`${s.find} (${shortcutLabel("mod+F")})`} onClick={openSearch}><SearchIcon /></IconButton>
+          )}
+          {isText && view === "text" && headings.length > 0 && (
+            <Popover open={outlineOpen} onOpenChange={setOutlineOpen}>
+              <PopoverTrigger render={<IconButton label={s.outline} title={s.outline}><TableOfContentsIcon /></IconButton>} />
+              <PopoverContent align="end" plain className="kbr-outline">
+                <nav aria-label={s.outlineOf}>
+                  {headings.map((heading) => (
+                    <RowButton key={heading.id} data-level={Math.min(heading.level, 3)} onClick={() => goTo(heading)}>
+                      {heading.title}
+                    </RowButton>
+                  ))}
+                </nav>
+              </PopoverContent>
+            </Popover>
+          )}
+          {isText && (
+            <SegmentedControl
+              className="doc-seg"
+              label={s.views}
+              value={view}
+              onChange={(next) => setView(next as typeof view)}
+              options={[
+                { value: "text", ariaLabel: s.renderedHint, title: s.renderedHint, label: <><TypeIcon /><span className="mode-label">{s.rendered}</span></> },
+                { value: "source", ariaLabel: s.sourceHint, title: s.sourceHint, label: <><CodeIcon /><span className="mode-label">{s.source}</span></> },
+              ]}
+            />
+          )}
+          {/* Ce qui part de cette source dans le contexte se règle ici, en la
+              lisant, et pas au fond d'un menu. */}
+          {target.kind === "source" && p.onToggleFull && (
+            <Button variant="ghost" aria-pressed={Boolean(p.full)} title={s.wholeTextHint} onClick={() => p.onToggleFull?.(key)}>
+              <TextIcon /><span className="bar-name">{s.wholeText}</span>
+            </Button>
+          )}
+          {target.kind !== "source" && p.onPin && (
+            <Button variant="ghost" title={s.pinPage} onClick={() => p.onPin?.(key)}>
+              <PinIcon /><span className="bar-name">{s.pinPage}</span>
+            </Button>
+          )}
+          {ready && (
+            <IconButton label={s.copy} title={s.copy} onClick={() => { void navigator.clipboard?.writeText(ready.markdown); }}>
+              <CopyIcon />
+            </IconButton>
+          )}
+        </div>
+      </SurfaceBar>
 
-          <div className="gbr-doc" ref={scrollRef}>
-            {dossier ? (
-              // 103 000 caractères collés bout à bout ne se lisent pas : un
-              // dossier se parcourt par ses fichiers.
-              <div className="gbr-files">
-                {dossier.map((file) => (
-                  <div className="gbr-file" key={file.rel}>
-                    <span className="gbr-file-p" title={file.rel}>{file.rel}</span>
-                    <span className="gbr-file-s">{nb(file.chars)} {t("gbr.chars")}</span>
-                  </div>
-                ))}
-              </div>
-            ) : vue === "rendu" ? (
-              <div className="gbr-md msg typeset" ref={docRef}>
-                <ArticleMarkdown text={page?.rendu ?? ""} />
-              </div>
-            ) : (
-              <pre className="gbr-src" ref={docRef as never}>{etat.markdown}</pre>
+      {state.phase !== "ready" ? (
+        <div className="kbr-state" role="status">
+          {state.phase === "loading" && <EmptyState title={s.reading} />}
+          {state.phase === "off" && (
+            <EmptyState
+              title={state.message}
+              actions={<Button onClick={() => openSettingsAt("integrations")}>{s.openIntegrations}</Button>}
+            />
+          )}
+          {state.phase === "error" && (
+            <EmptyState
+              title={s.unreadable}
+              description={state.message}
+              actions={<Button onClick={() => setAttempt((n) => n + 1)}>{s.retry}</Button>}
+            />
+          )}
+        </div>
+      ) : (
+        <div className="kbr-scroll" ref={scrollRef} tabIndex={-1}>
+          <article className="kbr-page">
+            {(page?.meta.authors || facts.length > 0) && (
+              <header className="kbr-head">
+                <h2>{title}</h2>
+                {page?.meta.authors && <p>{page.meta.authors}</p>}
+                {facts.length > 0 && <p className="kbr-facts">{facts.join(" · ")}</p>}
+              </header>
             )}
-          </div>
-        </>
+            {isFolder ? (
+              // Cent mille caractères collés bout à bout ne se lisent pas : un
+              // dossier se parcourt par ses fichiers.
+              state.files.map((file) => (
+                <div className="kbr-file" key={file.rel}>
+                  <FilePath path={file.rel} />
+                  <span>{s.chars(file.chars)}</span>
+                </div>
+              ))
+            ) : view === "text" ? (
+              <ArticleText text={page?.body ?? ""} ref={(node) => { docRef.current = node; }} />
+            ) : (
+              <ArticleSource text={state.markdown} ref={(node) => { docRef.current = node; }} />
+            )}
+          </article>
+        </div>
       )}
+
+      <SurfaceFoot>
+        <span className="doc-where" title={origin || undefined}>{where}</span>
+        <BarGap />
+        {isFolder && <span>{s.files(ready.files.length)}</span>}
+        {ready && <span>{s.charsInContext(ready.chars)}</span>}
+      </SurfaceFoot>
     </div>
   );
 }

@@ -3608,7 +3608,6 @@ body.dragging iframe { pointer-events: none; }
 .workspace-pane-controls .workspace-pane-menu-anchor { position: fixed; width: 1px; height: 1px; min-width: 0; min-height: 0; padding: 0; opacity: 0; pointer-events: none; }
 .workspace-pane-controls { display: inline-flex; align-items: center; color: var(--text-secondary); }
 .workspace-tab-content { position: absolute; inset: 0; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; }
-.workspace-tab-content > .ksurface,
 .workspace-tab-content > .biblio-surface,
 .workspace-tab-content > .generateur-surface { flex: 1; min-height: 0; }
 .workspace-empty-pane { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--text-muted); }
@@ -4901,10 +4900,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .kb-more { font-size: var(--fs-xs); color: var(--text-muted); padding: 4px 8px 4px 22px;
   border-radius: var(--r-s); }
 .kb-more:hover { color: var(--text-secondary); }
-.kb-coll-menu { display: flex; flex-direction: column; gap: 1px; padding: 2px 6px 6px 26px; }
-.kb-coll-opt { display: flex; align-items: center; gap: 8px; font-size: var(--fs-s);
-  color: var(--text-secondary); padding: 4px 6px; border-radius: var(--r-s); }
-.kb-coll-opt.on { color: var(--text-primary); }
 .kb-foot-archived { color: var(--text-muted); }
 /* plan 052 : mode sélection + barre d'actions groupées */
 .kb-row.sel { background: var(--bg-ctl); }
@@ -4918,7 +4913,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .kb-batch-act.on, .kb-batch-act:hover { color: var(--accent-text);
   border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
 .kb-batch-cancel { border-color: transparent; color: var(--text-muted); }
-.kb-batch-coll { padding-left: 12px; }
 /* citation kb dans les messages : pilule discrète, titre réel de la source */
 .kb-cite { display: inline-flex; align-items: center; gap: 4px; vertical-align: baseline;
   font-size: var(--fs-xs); line-height: 1.3; color: var(--text-muted); background: var(--bg-ctl);
@@ -4999,268 +4993,30 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .user-kb-meta-titles { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   max-width: 340px; }
 .kb-list { max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-/* Surface Connaissances (plan 050) : le même panneau, en pleine hauteur de
-   pane — la liste prend l'espace restant, la recherche s'élargit. */
-.ksurface { height: 100%; overflow: hidden; display: flex; justify-content: center; }
-.ksurface .kb-panel-surface { width: 100%; max-width: 880px; padding: 16px 20px;
-  display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-.ksurface .kb-panel-surface:has(.gbr) { max-width: none; min-width: 0; box-sizing: border-box; }
-.ksurface .kb-panel-surface .kb-list { max-height: none; flex: 1; }
-.ksurface .kb-panel-surface .kb-search { width: 200px; }
 .kb-gbrain-search { height: 24px; font-size: var(--fs-s); margin: 2px 0 4px; }
-/* Destination des ajouts (surface) + dialogue de page directe (plan 050 P4) */
+/* Destination des ajouts (plan 050 P4) */
 .kb-dest { display: flex; background: var(--bg-ctl); border-radius: var(--r-pill, 999px);
   padding: 2px; width: max-content; gap: 0; }
 .kb-dest-opt { font-size: var(--fs-xs); color: var(--text-muted); padding: 2px 12px;
   border: 0; background: transparent; border-radius: var(--r-pill, 999px); cursor: pointer; }
 .kb-dest-opt.on { background: var(--bg-pop); color: var(--text-primary); }
-.kb-page-dialog { display: flex; flex-direction: column; gap: 8px; max-width: 520px; }
-.kb-page-title { font-size: var(--fs-m); font-weight: 500; letter-spacing: -0.01em; }
-.kb-page-source { font-size: var(--fs-s); color: var(--text-secondary); }
-.kb-page-slug-label { font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
-.kb-page-preview { max-height: 260px; overflow: auto; font-size: var(--fs-s);
-  line-height: 1.5; background: var(--bg-ctl); border: 1px solid var(--border2);
-  border-radius: var(--r-s); padding: 8px 12px; white-space: pre-wrap; margin: 0; }
-.kb-page-confirm { color: var(--accent-text); }
-.kb-page-toast { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
-  font-size: var(--fs-s); color: var(--text-primary); background: var(--bg-pop);
-  border-radius: var(--r-m); box-shadow: var(--elev); padding: 6px 16px; }
-/* Import d'article (plan 053) : même grammaire que la page directe — le
-   pointillé accent signale la seule action qui ouvre un flux au lieu
-   d'épingler tout de suite. */
+/* Import d'article (plan 053) : le pointillé signale la seule action qui
+   ouvre un flux au lieu d'épingler tout de suite. */
 .kb-action-article { border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--border));
   color: var(--accent-text); }
 .kb-action-article:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.kb-article-dialog { display: flex; flex-direction: column; gap: 8px; max-width: 560px; }
-/* Pas de fausse zone de dépôt (GAP-17) : un bloc plein, sans pointillés,
-   qui porte le bouton « Choisir un PDF… ». */
-.kb-article-drop { display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 24px 16px; border: 0; border-radius: var(--r-m);
-  background: var(--surface-inset); color: var(--text-muted); }
-.kb-article-hint { font-size: var(--fs-s); color: var(--text-muted); }
-.kb-article-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.kb-article-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.kb-article-field.wide { grid-column: 1 / -1; }
-.kb-article-label { font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
-.kb-article-slug { font-family: var(--code-font); }
-.kb-article-warn { font-size: var(--fs-s); color: var(--text-secondary);
-  background: color-mix(in srgb, var(--status-warning) 8%, transparent);
-  border-radius: var(--r-s); padding: 8px 12px; }
-.kb-article-progress { height: 2px; border-radius: var(--r-pill);
-  background: var(--bg-ctl); overflow: hidden; }
-/* barre indéterminée : la même barre grise que Calculs, jamais l'accent
-   (décision Thierry 2026-09-06, TRANS-29) */
-.kb-article-progress i { display: block; height: 100%; width: 34%; border-radius: var(--r-pill);
-  background: var(--text-muted); animation: kb-article-slide 1400ms ease-in-out infinite; }
-@keyframes kb-article-slide {
-  0% { transform: translateX(-100%); } 100% { transform: translateX(320%); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .kb-article-progress i { animation: none; width: 100%; opacity: .5; }
-}
-.kb-article-check { display: flex; align-items: center; gap: 8px; padding: 4px 0;
-  font-size: var(--fs-m); color: var(--text-secondary); }
-/* SURF-22 : les cases témoins des rangées (.kb-article-box, .kb-pick-box,
-   .kb-check — des <span> décoratifs DANS un bouton, d'où pas de Checkbox
-   interactif imbriqué) ont la géométrie et les couleurs du Checkbox shadcn :
-   16 px, rayon de contrôle, contour --border-interactive, coché = --fill-primary
-   et coche --on-fill-primary. Une seule recette pour les trois. */
-.kb-article-box, .kb-pick-box, .kb-check { position: relative; width: 16px; height: 16px; flex: none;
+/* SURF-22 : la case témoin d'une rangée (.kb-check, un <span> décoratif DANS
+   un bouton, d'où pas de Checkbox interactif imbriqué) a la géométrie et les
+   couleurs du Checkbox shadcn : 16 px, rayon de contrôle, contour
+   --border-interactive, coché = --fill-primary et coche --on-fill-primary. */
+.kb-check { position: relative; width: 16px; height: 16px; flex: none;
   box-sizing: border-box; border: 1px solid var(--border-interactive); border-radius: var(--radius-control);
   transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out); }
-:is(.kb-article-check.on .kb-article-box, .kb-row .kb-pick.on .kb-pick-box, .kb-check.on) {
-  border-color: var(--fill-primary); background: var(--fill-primary); }
-:is(.kb-article-check.on .kb-article-box, .kb-row .kb-pick.on .kb-pick-box, .kb-check.on)::after {
-  content: ""; position: absolute; left: 5px; top: 2px; width: 4px; height: 8px;
+.kb-check.on { border-color: var(--fill-primary); background: var(--fill-primary); }
+.kb-check.on::after { content: ""; position: absolute; left: 5px; top: 2px; width: 4px; height: 8px;
   border: solid var(--on-fill-primary); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
-/* Provenance des métadonnées : Zotero et Crossref font foi, « déduites du
-   texte » signale une fiche à relire — d'où l'accent réservé à ce cas. */
-/* Surface refondue (plan 054) : une barre pleine largeur, des chips de type,
-   une liste plate. Les actions de rangée n'apparaissent qu'au survol — six
-   icônes permanentes rendaient chaque rangée illisible. */
-.kbs .kb-head { gap: 8px; }
-.kbs-spacer { flex: 1; }
-.kbs-add { font-size: var(--fs-s); padding: 2px 12px; }
-/* Segment Base | gbrain : deux territoires, pas deux filtres. Socle enfoncé,
-   onglet actif sur le fond des panneaux — un seul signal, sans ombre ni
-   accent (SURF-11), comme tous les segments de l'app. */
-.kbs-seg { display: inline-flex; align-items: center; gap: 2px; padding: 4px;
-  background: var(--surface-inset); border-radius: var(--radius-pill); }
-.kbs-seg-tab { display: inline-flex; align-items: center; gap: 6px; height: var(--control-height-s);
-  padding: 0 12px; border-radius: var(--radius-pill); background: transparent;
-  color: var(--text-muted); font-size: var(--fs-s); font-weight: 500;
-  transition: background var(--ease), color var(--ease); }
-.kbs-seg-tab:hover { color: var(--text-secondary); }
-.kbs-seg-tab.on { background: var(--surface-panel); color: var(--text-primary); }
-.kbs-seg-n { font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
-  color: var(--text-muted); }
-.kbs-seg-tab.on .kbs-seg-n { color: var(--accent-text); }
-/* Plafond de la liste du dépôt : dit en clair ce qu'on ne montre pas. */
-.kbs-foot { padding: 6px 2px 0; font-size: var(--fs-xs); color: var(--text-muted); }
-.kbs-search { width: 100%; height: var(--control-height-compact); font-size: var(--fs-m); margin: 2px 0 4px; }
-.kbs-hint { font-size: var(--fs-s); color: var(--text-muted); padding: 0 2px 2px; }
-/* Ragdoc non configuré : une ligne à la place des onglets, jamais plus. */
-.kbs-off-hint { min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* ── Redesign de la base (2026-08-22) ────────────────────────────────────
-   Le rail range (vues + dossiers, dépôt par glisser), la case sélectionne
-   sans mode, le trombone joint la conversation, le bandeau rattrape une
-   suppression. Trois gestes qui existaient dans le code mais pas à l'écran. */
-.kbs-body { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 12px;
-  flex: 1; min-height: 0; }
-.kbs-rail { display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow-y: auto;
-  padding-right: 12px; border-right: var(--gutter) solid var(--surface-canvas); }
-.kbs-rail-label { padding: 8px 8px 4px; font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
-.kbs-rail-label:first-child { padding-top: 2px; }
-.kbs-rail-note { margin: 2px 8px 6px; font-size: var(--fs-s); line-height: 1.5;
-  color: var(--text-muted); }
-.kbs-rail-item { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px;
-  border-radius: var(--r-s); font-size: var(--fs-m); color: var(--text-secondary);
-  text-align: left; transition: background var(--ease), color var(--ease); }
-.kbs-rail-item:hover { background: var(--surface-hover); color: var(--text-primary); }
-/* Cible de dépôt : le dossier se signale par l'accent plein, pas par une
-   bordure de plus — on doit voir où la source va tomber en un coup d'œil. */
-.kbs-rail-item.drop { background: var(--drop-fill); box-shadow: var(--drop-ring); }
-.kbs-rail-icon { display: inline-flex; flex: none; color: currentColor; opacity: .85; }
-.kbs-rail-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kbs-rail-n { flex: none; font-size: var(--fs-xs); color: var(--text-muted);
-  font-variant-numeric: tabular-nums; }
-.kbs-rail-item.on .kbs-rail-n { color: var(--text-secondary); }
-.kbs-rail-new { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px;
-  border-radius: var(--r-s); font-size: var(--fs-m); color: var(--text-muted); text-align: left;
-  transition: background var(--ease), color var(--ease); }
-.kbs-rail-new:hover { background: var(--bg-ctl); color: var(--text-secondary); }
-.kbs-rail-input { height: var(--control-height-s); font-size: var(--fs-m); margin: 1px 0; }
-.kbs-rail-sep { height: 1px; margin: 8px 8px; background: var(--border); }
-.kbs-main { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
-.kbs-listhead { display: flex; align-items: center; gap: 8px; padding: 2px 2px 2px 4px;
-  font-size: var(--fs-s); color: var(--text-muted); }
-.kbs-listhead-act { padding: 2px 8px; border-radius: var(--r-s); font-size: var(--fs-s);
-  color: var(--text-muted); transition: background var(--ease), color var(--ease); }
-.kbs-listhead-act:hover { background: var(--bg-ctl); color: var(--text-primary); }
-.kbs-listhead-act:disabled { color: var(--text-disabled); }
-.kbs-listhead-count { color: var(--text-muted); font-variant-numeric: tabular-nums; }
-/* La case de sélection prend la place de l'icône de type au survol : toujours
-   là, jamais en trop. Aucun mode à activer dans un menu. */
-.kb-pick { display: inline-flex; align-items: center; justify-content: center; flex: none;
-  width: 22px; height: 22px; padding: 0; border-radius: var(--r-s); background: transparent;
-  color: var(--text-muted); }
-.kb-pick-kind { display: inline-flex; }
-.kb-pick-box { display: none; }
-.kb-row:hover .kb-pick-kind, .kb-row.sel .kb-pick-kind,
-.kbs-picking .kb-row .kb-pick-kind { display: none; }
-.kb-row:hover .kb-pick-box, .kb-row.sel .kb-pick-box,
-.kbs-picking .kb-row .kb-pick-box { display: block; }
 .kb-row.sel { background: var(--selection-surface); }
-.kb-clip { display: inline-flex; align-items: center; justify-content: center; flex: none;
-  width: 22px; height: 22px; padding: 0; border-radius: var(--r-s); background: transparent;
-  color: var(--text-muted); opacity: 0; transition: opacity var(--ease), color var(--ease); }
-.kb-row:hover .kb-clip, .kb-row:focus-within .kb-clip, .kb-clip.on { opacity: 1; }
-.kb-clip.on { color: var(--accent-text); }
-.kb-clip:hover { color: var(--text-primary); }
-/* Puce de dossier : elle cède AVANT le titre. Sans facteur de rétrécissement
-   propre, une source rangée dans deux dossiers réduisait son propre titre à
-   une initiale — la puce disait alors tout, sauf de quoi il s'agit. */
-.kbs-chip-coll { flex: 0 3 auto; min-width: 6ch; max-width: 128px; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; padding: 1px 8px; border-radius: var(--r-pill);
-  background: var(--bg-ctl); color: var(--text-muted); font-size: var(--fs-xs); }
-.kbs-chip-more { flex: none; font-size: var(--fs-xs); color: var(--text-muted);
-  font-variant-numeric: tabular-nums; }
-.kbs .kb-row-main { overflow: hidden; }
-.kbs .kb-name { flex: 4 1 auto; min-width: 11ch; }
-/* Dans la surface, le fond teinté d'une rangée dit UNE chose : elle est
-   sélectionnée. L'attachement à la conversation, lui, se lit au trombone
-   allumé — deux teintes du même accent pour deux états différents ne se
-   distinguaient pas. */
-.kbs .kb-row.on { background: transparent; }
-.kbs .kb-row.on:hover { background: var(--bg-ctl); }
-.kbs .kb-row.on.sel, .kbs .kb-row.sel { background: var(--selection-surface); }
-.kb-batch-danger { color: var(--status-error); }
-.kb-batch-danger:hover { background: color-mix(in srgb, var(--status-error) 18%, transparent);
-  color: var(--status-error); }
-/* Bandeau d'annulation : la suppression a déjà eu lieu à l'écran, le filet
-   court quelques secondes. Surface élevée = fond + ombre, pas une bordure. */
-.kb-undo { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
-  display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 16px;
-  border-radius: var(--r-pill); background: var(--surface-overlay);
-  box-shadow: var(--elevation-overlay); font-size: var(--fs-m); color: var(--text-primary);
-  z-index: var(--z-toast); }
-.kb-undo-text { font-variant-numeric: tabular-nums; }
-.kb-undo-act { padding: 4px 12px; border-radius: var(--r-pill); color: var(--accent-text);
-  font-size: var(--fs-m); transition: background var(--ease); }
-.kb-undo-act:hover { background: var(--accent-subtle); }
-/* Volet étroit : le rail passe en rangée défilante plutôt que de manger la
-   liste. Les dossiers restent atteignables, le dépôt par glisser cesse. */
-@container (max-width: 660px) {
-  .kbs-chip-coll, .kbs-chip-more { display: none; }
-}
-@container (max-width: 520px) {
-  .kbs-body { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .kbs-rail { flex-direction: row; align-items: center; gap: 4px; overflow-x: auto;
-    padding: 0 0 6px; border-right: 0; border-bottom: 1px solid var(--border); }
-  .kbs-rail-label, .kbs-rail-sep, .kbs-rail-note { display: none; }
-  .kbs-rail-item, .kbs-rail-new { flex: none; white-space: nowrap; }
-}
-/* La place du menu ⋮ est RÉSERVÉE : sans elle, l'âge de la dernière rangée
-   collait au bord (et perdait son « j »), et toute la rangée sursautait au
-   survol quand le bouton apparaissait. */
-.kbs .kb-row-actions { display: inline-flex; opacity: 0; transition: opacity var(--ease); }
-.kbs .kb-row:hover .kb-row-actions,
-.kbs .kb-row:focus-within .kb-row-actions { opacity: 1; }
-/* Rangée vivante : un import en cours occupe sa place dans la liste au lieu
-   d'ouvrir une modale — cliquer dessus rouvre la fiche. */
-.kbs-job .kb-name { color: var(--text-secondary); }
-.kbs-job .kb-kind { color: var(--accent-text); }
-.kbs-flag { font-size: var(--fs-xs); color: var(--accent-text); padding: 1px 8px;
-  border-radius: var(--r-pill); background: color-mix(in srgb, var(--accent) 12%, transparent);
-  white-space: nowrap; flex: none; }
-.kbs-flag-quiet { color: var(--text-muted); background: var(--bg-ctl); }
-.kbs-corpus-cta { margin-top: 8px; padding: 6px 8px; border-top: 1px solid var(--border);
-  border-radius: 0; font-size: var(--fs-m); color: var(--text-muted);
-  transition: color var(--ease); }
-.kbs-corpus-cta:hover { color: var(--accent-text); }
 .kb-article-date { font-variant-numeric: tabular-nums; }
-.kb-article-origin { margin-left: 8px; font-size: var(--fs-xs); color: var(--text-muted); }
-.kb-article-origin.texte { color: var(--accent-text); }
-/* Texte complet : l'aperçu tronqué suffit pour vérifier les métadonnées, la
-   vue longue sert à relire la conversion avant de l'écrire dans le corpus. */
-.kb-article-preview-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.kb-article-expand { font-size: var(--fs-xs); color: var(--text-muted); padding: 2px 8px;
-  border-radius: var(--r-s); transition: color var(--ease), background var(--ease); }
-.kb-article-expand:hover { color: var(--accent-text);
-  background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.kb-page-preview.kb-article-full { max-height: 48vh; white-space: pre-wrap; word-break: break-word; }
-/* Imports simultanés : une rangée d'onglets fins, un par PDF déposé. Un échec
-   ou une conversion longue n'empêche jamais d'en déposer un autre. */
-.kb-article-jobs { display: flex; flex-wrap: wrap; gap: 4px; }
-.kb-article-job { display: inline-flex; align-items: center; gap: 4px; max-width: 190px;
-  padding: 4px 8px; border-radius: var(--r-pill); font-size: var(--fs-xs);
-  color: var(--text-muted); background: var(--bg-ctl);
-  transition: color var(--ease), background var(--ease); }
-.kb-article-job-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kb-article-job-time { font-variant-numeric: tabular-nums; color: var(--text-muted); }
-.kb-article-job:hover { color: var(--text-secondary); }
-.kb-article-job.on { color: var(--text-primary); background: var(--bg-pop); }
-.kb-article-job.converting svg { color: var(--accent-text); }
-.kb-article-job.ready svg { color: var(--status-success); }
-.kb-article-job.error svg { color: var(--status-error); }
-.kb-article-more { margin-right: auto; }
-/* Doublons du corpus : l'avertissement porte la liste, chaque rangée offre le
-   slug existant en un clic — remplacer vaut mieux qu'une page de plus. */
-.kb-article-dups { display: flex; flex-direction: column; gap: 4px; }
-.kb-article-dup { display: flex; align-items: center; gap: 8px; padding: 4px 8px;
-  font-size: var(--fs-m); color: var(--text-secondary); }
-.kb-article-dup-slug { font-family: var(--code-font); font-size: var(--fs-s);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kb-article-dup .kb-article-hint { flex: 1; min-width: 0; }
-.kb-article-dup-use { font-size: var(--fs-xs); color: var(--text-muted); padding: 2px 8px;
-  border-radius: var(--r-s); transition: color var(--ease), background var(--ease); }
-.kb-article-dup-use:hover { color: var(--accent-text);
-  background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.ksurface { position: relative; container-type: inline-size; }
-.ksurface .kb-panel-surface { position: relative; }
 .kb-group-section { margin-top: 8px; border-top: 1px solid var(--border);
   padding-top: 8px; color: var(--text-secondary); }
 /* Rangée de contexte unifiée (plan 050 P2) : pilules fines pour toutes les
@@ -5340,48 +5096,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .kb-foot { display: flex; justify-content: space-between; font-size: var(--fs-s);
   color: var(--text-muted); padding-top: 6px; border-top: 1px solid var(--border); }
 
-/* ── Lecteur de page gbrain ────────────────────────────────────────────
-   Lecture seule d'une page du dépôt. Le corps s'écarte du chrome : plus
-   grand, plus aéré — on ne lit pas un article comme on lit une interface. */
-.gbr { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
-.gbr-bar { display: flex; align-items: center; gap: 8px; min-height: var(--surface-header-height);
-  box-sizing: border-box; padding: 4px 0; }
-.gbr-back { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-s); }
-.gbr-slug { font-family: var(--font-code); font-size: var(--fs-xs);
-  color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gbr-spacer { flex: 1; }
-.gbr-seg { display: inline-flex; align-items: center; gap: 2px; padding: 4px;
-  background: var(--surface-inset); border-radius: var(--radius-pill); }
-.gbr-seg-tab { height: 20px; padding: 0 12px; border-radius: var(--radius-pill); background: transparent;
-  color: var(--text-muted); font-size: var(--fs-xs); font-weight: 500;
-  transition: background var(--ease), color var(--ease); }
-.gbr-seg-tab:hover { color: var(--text-secondary); }
-.gbr-seg-tab.on { background: var(--surface-panel); color: var(--text-primary); }
-/* Fiche d'en-tête : le front matter lisible, pas du YAML à l'écran. */
-.gbr-meta { padding: 4px 0 12px; border-bottom: 1px solid var(--border-subtle); }
-.gbr-title { margin: 0 0 8px; font-size: var(--fs-xl); font-weight: 500;
-  letter-spacing: -0.01em; line-height: 1.3; color: var(--text-primary); }
-.gbr-authors { margin-bottom: 8px; font-size: var(--fs-m); color: var(--text-secondary); }
-.gbr-facts { display: flex; flex-wrap: wrap; gap: 6px; }
-.gbr-fact { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px;
-  border-radius: var(--radius-pill); background: var(--surface-inset); color: var(--text-muted);
-  font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
-.gbr-fact b { color: var(--text-primary); font-weight: 500; }
-.gbr-fact.on { color: var(--accent-text); }
-.gbr-doc { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 16px 0 24px; }
-.gbr-md { width: 100%; max-width: none; box-sizing: border-box; font-size: var(--fs-l); line-height: 1.65; }
-.gbr-md :is(table) { font-variant-numeric: tabular-nums; }
-.gbr-src { margin: 0; font-family: var(--font-code); font-size: var(--fs-s);
-  line-height: 1.7; color: var(--text-secondary); white-space: pre-wrap; word-break: break-word; }
-.gbr-empty { padding: 24px 0; color: var(--text-muted); font-size: var(--fs-m); }
-.gbr-files { display: flex; flex-direction: column; gap: 1px; }
-.gbr-file { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px;
-  border-radius: var(--radius-control); font-size: var(--fs-m); color: var(--text-primary); }
-.gbr-file:hover { background: var(--bg-ctl); }
-.gbr-file-p { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gbr-file-s { color: var(--text-muted); font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums; }
-
 /* Project context actions: compact first level, appearance on demand. */
 .project-context-panel { width: 276px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto; }
 .project-context-heading { display: flex; align-items: center; gap: 8px; padding: 8px 8px 12px; }
@@ -5431,17 +5145,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 }
 
 /* Reading tools occupy space only when requested. */
-.gbr-bar { flex-wrap: wrap; }
-.gbr-search { display:flex;align-items:center;gap:6px;padding:8px 0; }
-.gbr-search input { flex:1;min-width:0; }
-.gbr-search [role=status] { white-space:nowrap;font-size:var(--fs-s);color:var(--text-secondary); }
-.gbr-outline { display:flex;flex-direction:column;max-height:30vh;overflow:auto;padding:8px;background:var(--surface-panel);border-radius:var(--radius-control); }
-.gbr-outline button { text-align:left;white-space:normal;min-height:28px;padding: 4px 8px;font-family:var(--ui-font);font-size:var(--fs-m);line-height:1.45;color:var(--text-secondary);overflow-wrap:anywhere; }
-.gbr-tool { flex:none;min-height:var(--control-height);padding:0 6px;font-family:var(--ui-font);font-size:var(--fs-s);line-height:1.4;color:var(--text-secondary); }
-.gbr-tool[aria-expanded="true"] { color:var(--text-primary);background:var(--surface-inset); }
-.gbr-search button { min-width:28px;min-height:28px;font-size:var(--fs-m); }
-.gbr-md { margin-inline:0; padding-inline:0; }
-.gbr-md .katex-display { overflow-x:auto;overflow-y:hidden; }
 ::highlight(reader-search) { background:rgba(232,154,56,.35); }
 mark.reader-search { background:rgba(232,154,56,.35);color:inherit; }
 

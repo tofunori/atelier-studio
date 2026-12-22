@@ -18,7 +18,7 @@ import { wsSend } from "../../lib/wsBus";
 import { showUndo } from "../ui/toast";
 import { openArticleDialog, resetArticleImportForTests, setAutoWrite } from "../../lib/articleImports";
 import { resetIntegrationsForTests, setIntegrationsForTests } from "../../lib/integrations";
-import ArticleDialog, { duplicateReason, stripFrontMatter } from "./ArticleDialog";
+import ArticleDialog, { duplicateReason } from "./ArticleDialog";
 
 const sent = wsSend as unknown as ReturnType<typeof vi.fn>;
 const undo = showUndo as unknown as ReturnType<typeof vi.fn>;
@@ -101,17 +101,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("stripFrontMatter", () => {
-  it("ne garde que le corps converti", () => {
-    expect(stripFrontMatter(PREVIEW).startsWith("## Abstract")).toBe(true);
-  });
-
-  it("laisse intact un texte sans front-matter", () => {
-    expect(stripFrontMatter("juste du texte")).toBe("juste du texte");
-    expect(stripFrontMatter("---\nsans fin")).toBe("---\nsans fin");
-  });
-});
-
 describe("ArticleDialog", () => {
   it("reste fermé tant qu'on ne l'ouvre pas, et n'envoie rien à l'ouverture", async () => {
     renderUi(<ArticleDialog />);
@@ -133,7 +122,9 @@ describe("ArticleDialog", () => {
     expect(screen.getByDisplayValue("2011")).toBeTruthy();
     expect(screen.getByDisplayValue("10.1029/2010JD015507")).toBeTruthy();
     expect(screen.getByDisplayValue("articles/aoki-2011-snow-albedo-model")).toBeTruthy();
+    // l'aperçu ne garde que le corps converti, sans son en-tête
     expect(screen.getByText(/A physically based snow albedo model/)).toBeTruthy();
+    expect(screen.queryByText(/year: 2011/)).toBeNull();
     expect(sent).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByText("Ajouter à Ragdoc"));

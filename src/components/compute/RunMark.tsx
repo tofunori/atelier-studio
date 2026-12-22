@@ -1,14 +1,16 @@
 // L'état d'un calcul en un cercle de 16 px : pointillé, il attend ; en anneau,
-// il tourne et l'arc dit où il en est ; coché, barré ou interrompu, il a fini.
+// il tourne et l'arc dit où il en est ; coché, barré ou interrompu, il a fini ;
+// avec un point d'exclamation, il attend qu'une personne le regarde.
 // Tout est gris, sauf l'échec. Le mot, lui, est écrit dans la rangée : la
 // marque est décorative.
-import { CircleCheckIcon, CircleDashedIcon, CircleQuestionMarkIcon, CircleSlashIcon, CircleXIcon } from "lucide-react";
+import { CircleAlertIcon, CircleCheckIcon, CircleDashedIcon, CircleQuestionMarkIcon, CircleSlashIcon, CircleXIcon } from "lucide-react";
 import "./RunMark.css";
 
-export type RunTone = "running" | "queued" | "done" | "failed" | "stopped" | "unknown";
+export type RunTone = "running" | "queued" | "review" | "done" | "failed" | "stopped" | "unknown";
 
 const STILL = {
   queued: CircleDashedIcon,
+  review: CircleAlertIcon,
   done: CircleCheckIcon,
   failed: CircleXIcon,
   stopped: CircleSlashIcon,

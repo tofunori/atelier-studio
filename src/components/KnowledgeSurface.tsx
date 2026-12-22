@@ -1,14 +1,12 @@
-import RagdocWorkspace from "./RagdocWorkspace";
-// Surface « Connaissances » (plan 050 P1/P3) : la table de travail de la
-// base — même panneau que le popover du composer (KbPickerPanel) en layout
-// large, mêmes actions (hook partagé), synchrone par construction via
-// lib/kbSources — plus la section « Documents Ragdoc » (recherche du corpus NAS,
-// épinglage à la carte, re-sync).
+// Surface « Connaissances » : ce qui relie la base (chat/KbSurface) et l'espace
+// Ragdoc (RagdocWorkspace) au reste de l'app. Les actions sont celles du
+// popover du compositeur (hook partagé), et la base est synchrone par
+// construction, via lib/kbSources.
 //
 // Ragdoc non configuré (lib/integrations) : AUCUN message Ragdoc ne part
-// (articleList, ragdocSearch, kbRagdocPromote) et sa section disparaît ; la
+// (articleList, ragdocSearch, kbRagdocPromote) et son onglet disparaît ; la
 // base locale (fichiers, dossiers, notes, URL) fonctionne à l'identique.
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { consumeRagdocPromotion } from "../lib/ragdocPromotion";
 import { openArticleDialog } from "../lib/articleImports";
 import { t } from "../lib/i18n";
@@ -22,15 +20,21 @@ import {
   requestKbSources,
   subscribeKbSources,
   type KbBinding,
-  type KbSource,
 } from "../lib/kbSources";
-import { type ArticleRow, type GbrainResult } from "./chat/KbPicker";
+import type { ArticleRow, GbrainResult, GbrainSectionProps } from "./chat/KbPicker";
 import KbSurface from "./chat/KbSurface";
 import { useKbActions } from "./chat/kbActions";
-import { Dialog, DialogContent, DialogTitle } from "./shadcn/dialog";
-import { Input } from "./shadcn/input";
+import { strings } from "./chat/knowledgeModel";
+import RagdocWorkspace from "./RagdocWorkspace";
+import { DialogFooter } from "./shadcn/dialog";
 import { Button } from "./ui/Button";
+import { DialogSurface } from "./ui/DialogSurface";
+import { InlineNotice } from "./ui/InlineNotice";
+import { showSuccess } from "./ui/toast";
+import "./KnowledgeSurface.css";
 
+/** Page de la base sur le point d'entrer dans Ragdoc : rien ne s'écrit avant
+ *  que l'on ait vu l'aperçu et confirmé. */
 type PageDraft = {
   id: string;
   slug: string;
@@ -44,17 +48,15 @@ export default function KnowledgeSurface(p: {
   binding: KbBinding | null;
   threadTitle: string;
   visible: boolean;
-  paneControls?: ReactNode;
   galleryUrl?: string;
 }) {
+  const s = strings();
   const sources = useSyncExternalStore(subscribeKbSources, kbSourcesSnapshot);
   const sourcesLoaded = useSyncExternalStore(subscribeKbSources, kbSourcesLoaded);
   const ragdoc = useIntegrations().effective.ragdoc;
-  const [sourcesStatus, setSourcesStatus] = useState<string | null>(() => t("kbs.status-sources-loading"));
-  const [corpusStatus, setCorpusStatus] = useState<string | null>(() => (ragdoc ? t("kbs.status-articles-loading") : null));
+  const [sourcesStatus, setSourcesStatus] = useState<string | null>(s.loading);
+  const [corpusStatus, setCorpusStatus] = useState<string | null>(ragdoc ? s.articlesLoading : null);
   const archived = useSyncExternalStore(subscribeKbSources, kbArchivedSnapshot);
-  // Les dossiers existaient dans le registre depuis le plan 051 ; la surface
-  // ne les recevait simplement pas — c'est ce qui les rendait invisibles.
   const collections = useSyncExternalStore(subscribeKbSources, kbCollectionsSnapshot);
   const noopBinding = useMemo<KbBinding>(
     () => ({ attached: [], fullContent: [], onChange: () => {} }),
@@ -63,10 +65,11 @@ export default function KnowledgeSurface(p: {
   const binding = p.binding ?? noopBinding;
   const visibleRef = useRef(p.visible);
   visibleRef.current = p.visible;
-  // plan 052 C : la chip-collection active absorbe les nouveaux épinglages
-  const activeCollRef = useRef<string | null>(null);
+  // Ce que l'on ajoute depuis un dossier y entre : sans quoi l'ajout
+  // n'apparaîtrait pas dans la liste que l'on regarde.
+  const folderRef = useRef<string | null>(null);
   const actions = useKbActions(binding, () => visibleRef.current, {
-    activeCollection: () => activeCollRef.current,
+    activeCollection: () => folderRef.current,
   });
 
   // Articles du corpus (plan 053) : rafraîchis à l'ouverture de la surface et
@@ -78,10 +81,7 @@ export default function KnowledgeSurface(p: {
   const [gbrainError, setGbrainError] = useState<string | null>(null);
   const [gbrainSearching, setGbrainSearching] = useState(false);
   const [gbrainSearched, setGbrainSearched] = useState(false);
-  // Page directe (P4) : dialogue slug/aperçu ; l'écriture n'a lieu qu'au clic.
   const [pageDraft, setPageDraft] = useState<PageDraft | null>(null);
-  const [pageWritten, setPageWritten] = useState<{ slug: string; updated: boolean; extra?: string } | null>(null);
-  const promoteNextRef = useRef(0);
   // Import d'article (plan 053) : le dialogue est monté globalement
   // (AppOverlays) et l'état de conversion vit dans lib/articleImports — fermer
   // la surface pendant une conversion ne l'interrompt pas.
@@ -94,22 +94,22 @@ export default function KnowledgeSurface(p: {
     const request = () => {
       if (sent) return;
       if (!wsReady()) {
-        if (ragdoc) setCorpusStatus(t("kbs.status-articles-reconnecting"));
-        setSourcesStatus(t("kbs.status-sources-reconnecting"));
+        if (ragdoc) setCorpusStatus(strings().articlesReconnecting);
+        setSourcesStatus(strings().reconnecting);
         return;
       }
-      setSourcesStatus(t("kbs.status-sources-loading"));
+      setSourcesStatus(strings().loading);
       requestKbSources();
       if (!ragdoc) { sent = true; return; }
       sent = wsSend({type: "articleList", limit: 100, offset: 0});
-      setCorpusStatus(sent ? t("kbs.status-articles-loading") : t("kbs.status-offline"));
+      setCorpusStatus(sent ? strings().articlesLoading : strings().offline);
     };
     request();
     const retry = setInterval(request, 2000);
     const timeout = setTimeout(() => {
       clearInterval(retry);
-      setSourcesStatus(t("kbs.status-sources-timeout"));
-      setCorpusStatus(value => value ? t("kbs.status-articles-timeout") : null);
+      setSourcesStatus(strings().timeout);
+      setCorpusStatus(value => value ? strings().articlesTimeout : null);
     }, 15000);
     return () => {clearInterval(retry); clearTimeout(timeout);};
   }, [p.visible, ragdoc]);
@@ -119,7 +119,7 @@ export default function KnowledgeSurface(p: {
       const detail = (e as CustomEvent).detail as { articles?: ArticleRow[]; error?: string; offset?: number; nextOffset?: number | null; total?: number } | undefined;
       // réponse tardive d'une liste lancée avant la désactivation : ignorée
       if (!ragdocEnabled()) return;
-      setCorpusStatus(detail?.error || (detail?.nextOffset != null ? t("kbs.status-library-progress", { n: detail.nextOffset, total: detail.total ?? "…" }) : null));
+      setCorpusStatus(detail?.error || (detail?.nextOffset != null ? strings().articlesProgress(detail.nextOffset, detail.total ?? "…") : null));
       const incoming = Array.isArray(detail?.articles) ? detail.articles : [];
       setArticles(previous => detail?.offset ? [...previous, ...incoming.filter(item => !previous.some(old => old.slug === item.slug))] : incoming);
       if (!detail?.error && detail?.nextOffset != null) wsSend({type:"articleList", limit:100, offset:detail.nextOffset});
@@ -153,7 +153,7 @@ export default function KnowledgeSurface(p: {
     const onWritten = (e: Event) => {
       const detail = (e as CustomEvent).detail as { slug?: string; updated?: boolean } | undefined;
       setPageDraft(null);
-      if (detail?.slug) setPageWritten({ slug: detail.slug, updated: Boolean(detail.updated) });
+      if (detail?.slug) void showSuccess(t(detail.updated ? "kb.page-updated" : "kb.page-written", { slug: detail.slug }));
     };
     window.addEventListener("kb-page-preview", onPreview);
     window.addEventListener("kb-page-written", onWritten);
@@ -161,28 +161,6 @@ export default function KnowledgeSurface(p: {
       window.removeEventListener("kb-page-preview", onPreview);
       window.removeEventListener("kb-page-written", onWritten);
     };
-  }, []);
-
-  useEffect(() => {
-    if (!pageWritten) return;
-    const timer = setTimeout(() => setPageWritten(null), 3500);
-    return () => clearTimeout(timer);
-  }, [pageWritten]);
-
-  // destination « → Ragdoc » : après un épinglage réussi initié ici,
-  // enchaîner l'aperçu de page directe
-  useEffect(() => {
-    const onAdded = (e: Event) => {
-      const detail = (e as CustomEvent).detail as
-        | { ok?: boolean; source?: KbSource }
-        | undefined;
-      if (!detail?.ok || !detail.source?.id) return;
-      if (promoteNextRef.current <= 0) return;
-      promoteNextRef.current -= 1;
-      if (ragdocEnabled()) wsSend({ type: "kbRagdocPromote", id: detail.source.id });
-    };
-    window.addEventListener("kb-source-added", onAdded);
-    return () => window.removeEventListener("kb-source-added", onAdded);
   }, []);
 
   useEffect(() => {
@@ -239,6 +217,17 @@ export default function KnowledgeSurface(p: {
     }
   }
 
+  const search: GbrainSectionProps = {
+    query: gbrainQuery,
+    results: gbrainResults,
+    error: gbrainError,
+    searching: gbrainSearching,
+    searched: gbrainSearched,
+    onQueryChange: setGbrainQuery,
+    onSearch: searchGbrain,
+    onPin: actions.addRagdoc,
+  };
+
   return (
     <div className="ksurface">
       <KbSurface
@@ -246,13 +235,6 @@ export default function KnowledgeSurface(p: {
         sources={sources}
         attached={binding.attached}
         fullContent={binding.fullContent}
-        ragdoc={ragdoc}
-        articles={ragdoc ? articles : []}
-        corpusStatus={ragdoc ? corpusStatus : null}
-        ragdocWorkspace={ragdoc && <RagdocWorkspace articles={articles} corpusStatus={corpusStatus} galleryUrl={p.galleryUrl}
-          onRead={slug=>window.dispatchEvent(new CustomEvent("kb-open-ragdoc-passage",{detail:{slug}}))}
-          search={{query:gbrainQuery,results:gbrainResults,error:gbrainError,searching:gbrainSearching,searched:gbrainSearched,onQueryChange:setGbrainQuery,onSearch:searchGbrain,onPin:actions.addRagdoc}} />}
-
         sourcesStatus={!sourcesLoaded ? sourcesStatus : null}
         error={actions.error}
         onDismissError={() => actions.setError(null)}
@@ -260,13 +242,13 @@ export default function KnowledgeSurface(p: {
         onToggleFull={actions.toggleFull}
         onRemoveSources={actions.removeMany}
         onPromote={ragdoc ? requestPage : undefined}
-        onPromotePage={ragdoc ? requestPage : undefined}
         onResync={ragdoc ? actions.addRagdoc : undefined}
         onArchive={(ids, off) => (off
           ? ids.forEach((id) => actions.archiveSource(id, true))
           : actions.archiveMany(ids))}
         archived={archived}
         collections={collections}
+        onFolder={(slug) => { folderRef.current = slug; }}
         onCreateCollection={actions.createCollection}
         onTag={(ids, slug, off) => (off
           ? ids.forEach((id) => actions.tagSource(id, slug, true))
@@ -277,58 +259,44 @@ export default function KnowledgeSurface(p: {
         onAddUrl={(url) => actions.addUrl(url)}
         onBatchAttach={actions.attachMany}
         onAddArticle={ragdoc ? () => { actions.setError(null); openArticleDialog(); } : undefined}
-        gbrain={ragdoc ? {
-          query: gbrainQuery,
-          results: gbrainResults,
-          error: gbrainError,
-          searching: gbrainSearching,
-          searched: gbrainSearched,
-          onQueryChange: setGbrainQuery,
-          onSearch: searchGbrain,
-          onPin: actions.addRagdoc,
-        } : undefined}
-        headerEnd={p.paneControls}
+        gbrain={ragdoc ? search : undefined}
+        ragdoc={ragdoc}
+        ragdocCount={articles.length}
+        ragdocWorkspace={ragdoc ? (lead) => (
+          <RagdocWorkspace
+            lead={lead}
+            articles={articles}
+            corpusStatus={corpusStatus}
+            galleryUrl={p.galleryUrl}
+            search={search}
+            onRead={(slug, quote) => window.dispatchEvent(new CustomEvent("kb-open-ragdoc-passage", { detail: { slug, quote } }))}
+          />
+        ) : undefined}
       />
-      {pageWritten && (
-        <div className="kb-page-toast">
-          {t(pageWritten.updated ? "kb.page-updated" : "kb.page-written", { slug: pageWritten.slug })}
-          {pageWritten.extra}
-        </div>
-      )}
-      <Dialog open={pageDraft !== null} onOpenChange={(open) => { if (!open) setPageDraft(null); }}>
+      <DialogSurface
+        open={pageDraft !== null}
+        onOpenChange={(open) => { if (!open) setPageDraft(null); }}
+        title={t("kb.page-direct")}
+        description={pageDraft?.title}
+        className="ksurface-page"
+      >
         {pageDraft && (
-          <DialogContent className="kb-page-dialog" aria-label={t("kb.page-direct")}>
-            <DialogTitle className="kb-page-title">{t("kb.page-direct")}</DialogTitle>
-            <div className="kb-page-source">{pageDraft.title}</div>
-            <label className="kb-page-slug-label" htmlFor="kb-page-slug">{t("kb.page-slug")}</label>
-            <Input
-              id="kb-page-slug"
-              readOnly
-              value={pageDraft.slug}
-              onChange={(e) => setPageDraft({ ...pageDraft, slug: e.target.value })}
-            />
-            {pageDraft.exists && <div className="kb-error">{t("kb.page-exists")}</div>}
-            {actions.error && <div className="kb-error">{actions.error}</div>}
-            <pre className="kb-page-preview">{pageDraft.preview}</pre>
-            <div className="kb-note-actions">
-              <Button type="button" variant="ghost" className="ghost" onClick={() => setPageDraft(null)}>
-                {t("action.cancel")}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                className="ghost kb-page-confirm"
-                disabled={pageDraft.writing || !pageDraft.slug.trim()}
-                onClick={confirmPageWrite}
-              >
+          <>
+            <pre>{pageDraft.preview}</pre>
+            <p>{t("article.slug")}<code>{pageDraft.slug}</code></p>
+            {pageDraft.exists && <InlineNotice tone="info">{t("kb.page-exists")}</InlineNotice>}
+            {actions.error && <InlineNotice tone="error">{actions.error}</InlineNotice>}
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setPageDraft(null)}>{t("action.cancel")}</Button>
+              <Button disabled={pageDraft.writing || !pageDraft.slug.trim()} onClick={confirmPageWrite}>
                 {pageDraft.writing
                   ? t("kb.page-writing")
                   : t(pageDraft.exists ? "kb.page-update" : "kb.page-write")}
               </Button>
-            </div>
-          </DialogContent>
+            </DialogFooter>
+          </>
         )}
-      </Dialog>
+      </DialogSurface>
     </div>
   );
 }

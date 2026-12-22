@@ -170,6 +170,18 @@ describe("Rail — zone d'activité", () => {
     expect(await screen.findByTitle(/muff.pdf — échec/)).toBeTruthy();
     expect(container.querySelector(".rail-act.failed")).toBeTruthy();
   });
+
+  it("ce qui attend un accord ne tourne pas ; la file et les doublons n'y sont pas", async () => {
+    articleState.jobs = [
+      { requestId: "r4", path: "/tmp/warren-1982.pdf", phase: "ready", message: null },
+      { requestId: "r5", path: "/tmp/file.pdf", phase: "queued", message: null },
+      { requestId: "r6", path: "/tmp/double.pdf", phase: "duplicate", message: null },
+    ];
+    const { container } = renderUi(<Rail {...makeProps()} />);
+    expect(await screen.findByTitle("warren-1982.pdf — à vérifier")).toBeTruthy();
+    expect(container.querySelectorAll(".rail-act").length).toBe(1);
+    expect(container.querySelector(".rail-act.running")).toBeNull();
+  });
 });
 
 describe("Rail — menu contextuel d'un projet", () => {

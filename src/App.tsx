@@ -131,6 +131,7 @@ import { demanderMemoire, messageErreur } from "./lib/memoire";
 import type { DetailPropositionMemoire } from "./components/chat/MemoryProposalCard";
 import { THEME_PRESETS } from "./lib/themes";
 import { setLanguage, t } from "./lib/i18n";
+import { OPEN_SETTINGS } from "./lib/openSettings";
 import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
 import { pushEvidencePins, requestEvidencePins } from "./lib/evidencePins";
 import { selectEvictableThreads } from "./lib/threadEviction";
@@ -2449,6 +2450,7 @@ export default function App() {
     };
     const onOpenPalette = () => setPaletteOpen(true);
     const onUsageToggle = () => setUsageOpen((v) => !v);
+    const onOpenSettings = (e: Event) => openSettings((e as CustomEvent<{ section?: string }>).detail?.section);
     // Carte « Proposition de spécialiste » (propose_specialist) : rien n'est
     // enregistré avant ce clic. « Modifier » garde la fiche puis l'ouvre.
     const onSpecialisteProposition = (e: Event) => {
@@ -2494,6 +2496,7 @@ export default function App() {
       "qa-paste-image": onQaPasteImage,
       "notebook-figure-to-chat": onNotebookFigure,
       "usage-toggle": onUsageToggle,
+      [OPEN_SETTINGS]: onOpenSettings,
     });
   }
 

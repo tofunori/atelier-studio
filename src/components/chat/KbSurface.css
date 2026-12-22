@@ -1,0 +1,258 @@
+/* Connaissances : la barre commune, puis le rail (vues et dossiers) et la
+   liste. Le lecteur et l'espace Ragdoc ont chacun leur feuille. */
+.ksurface {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+}
+
+.kbs {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- barre ---------------------------------------------------------------- */
+.kbs-tabs { flex: none; }
+/* Ici le champ reçoit aussi une adresse ou un DOI : il prend de la place. */
+.doc-bar .kbs-search { flex: 1 1 240px; max-width: 360px; }
+
+/* Vues, dossiers et types : au rail et au menu « Type » tant que le panneau est
+   large ; réunis dans un seul menu quand il est étroit. */
+.doc-bar .kbs-where { display: none; min-width: 0; flex: 0 1 auto; }
+.kbs-where .ui-btn-label { min-width: 0; }
+.kbs-where .kbs-item-name { max-width: 160px; }
+
+.kbs-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.kbs-item-n {
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--sp-3);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.kbs-error { flex: none; width: auto; margin: var(--sp-3) var(--sp-3) 0; }
+.kbs-error .ui-iconbtn { margin-left: auto; }
+
+/* ---- rail ----------------------------------------------------------------- */
+.kbs-body { flex: 1; min-height: 0; display: flex; }
+
+.kbs-rail {
+  flex: none;
+  width: 200px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding: var(--sp-2);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.kbs-rail-item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 28px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-s);
+  color: var(--text-secondary);
+  font-size: var(--fs-m);
+  text-align: left;
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+.kbs-rail-item > svg { flex: none; width: 14px; height: 14px; color: var(--text-muted); }
+.kbs-rail-item:hover { background: var(--surface-hover); }
+.kbs-rail-item:is(:hover, .on) { color: var(--text-primary); }
+.kbs-rail-item.drop { background: var(--drop-fill); box-shadow: var(--drop-ring); }
+.kbs-rail-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kbs-rail-n { flex: none; color: var(--text-muted); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+
+.kbs-rail-title {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  margin-top: var(--sp-2);
+  padding-left: var(--sp-2);
+  color: var(--eyebrow-color);
+  font-size: var(--eyebrow-size);
+  font-weight: var(--eyebrow-weight);
+  letter-spacing: var(--eyebrow-tracking);
+}
+
+.kbs-rail-title svg { width: 14px; height: 14px; }
+.kbs-rail-input { flex: none; }
+.kbs-rail-note { margin: 0; padding: 0 var(--sp-2); color: var(--text-muted); font-size: var(--fs-s); line-height: 1.5; }
+
+/* ---- liste ---------------------------------------------------------------- */
+.kbs-list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: var(--sp-2);
+}
+
+.kbs-row,
+.kbs-action {
+  flex: none;
+  display: flex;
+  min-width: 0;
+  border-radius: var(--r-s);
+  color: var(--text-primary);
+  font-size: var(--fs-m);
+  line-height: 20px;
+  text-align: left;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.kbs-row { padding-right: var(--sp-1); }
+.kbs-action { align-items: center; width: 100%; padding: var(--pad-y, 6px) var(--sp-3) var(--pad-y, 6px) 0; }
+:is(.kbs-row, .kbs-action):hover { background: var(--surface-hover); }
+.kbs-row[data-selected] { background: var(--bg-ctl); }
+
+/* La case prend la place de l'icône de type sous le pointeur : toujours là,
+   jamais en trop, et aucun mode à ouvrir pour sélectionner. */
+.kbs-pick,
+.kbs-clip {
+  flex: none;
+  width: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-s);
+  color: var(--text-muted);
+}
+
+.kbs-kind { display: inline-flex; }
+.kbs-pick .kb-check { display: none; }
+:is(.kbs-row:hover, .kbs-row[data-selected], .kbs[data-picking] .kbs-row) .kbs-kind,
+.kbs-pick:focus-visible .kbs-kind { display: none; }
+:is(.kbs-row:hover, .kbs-row[data-selected], .kbs[data-picking] .kbs-row) .kb-check,
+.kbs-pick:focus-visible .kb-check { display: block; }
+
+.kbs-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--pad-y, 6px) var(--sp-1);
+  border-radius: var(--r-s);
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-align: left;
+}
+
+/* Le dossier cède avant le titre : sans quoi une source rangée deux fois
+   n'aurait plus que son initiale. */
+.kbs-name { flex: 1 1 auto; min-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kbs-flag, .kbs-more { flex: none; }
+.kbs-folder { flex: 0 1000 auto; min-width: 6ch; max-width: 128px; overflow: hidden; text-overflow: ellipsis; }
+.kbs-more { margin-left: calc(-1 * var(--sp-2)); }
+.kbs-flag, .kbs-folder, .kbs-more, .kbs-age { color: var(--text-muted); font-size: var(--fs-s); white-space: nowrap; }
+
+.kbs-clip { opacity: 0; transition: opacity var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
+.kbs-clip svg { width: 14px; height: 14px; }
+.kbs-row:hover .kbs-clip,
+.kbs-row > :focus-visible ~ .kbs-clip,
+.kbs-clip:is(:focus-visible, [aria-pressed="true"]) { opacity: 1; }
+.kbs-clip:is(:hover, [aria-pressed="true"]) { color: var(--text-primary); }
+
+.kbs-age { flex: none; align-self: center; width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+
+.kbs-menu.ui-iconbtn { align-self: center; margin-left: var(--sp-1); opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.kbs-row:hover .kbs-menu,
+.kbs-row > :focus-visible ~ .kbs-menu,
+.kbs-menu:is(:focus-visible, [aria-expanded="true"]) { opacity: 1; }
+
+/* Ce que la barre propose de faire de ce qu'on y a mis, et les passages de
+   Ragdoc : la même rangée, l'icône dans la même colonne. */
+.kbs-action-icon { flex: none; width: 28px; display: inline-flex; justify-content: center; color: var(--text-muted); }
+.kbs-action-icon svg { width: 14px; height: 14px; }
+.kbs-action .kbs-name { padding: 0 var(--sp-1); }
+.kbs-action kbd { flex: none; color: var(--text-muted); font: inherit; font-size: var(--fs-s); }
+
+.kbs-status {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: var(--pad-y, 6px) var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-m);
+  line-height: 20px;
+}
+
+.kbs-note {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--r-m);
+  background: var(--bg-ctl);
+}
+
+/* La carte est le champ : le titre et le texte s'y écrivent sans cadre. */
+.kbs-note > input { height: 20px; padding: 0; border: 0; background: none; outline: none; font-size: var(--fs-l); font-weight: 500; }
+.kbs-note > textarea { max-height: 40vh; padding: 0; resize: none; field-sizing: content; line-height: 1.5; }
+
+.kbs-note-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+
+/* ---- annuler une suppression ---------------------------------------------- */
+.kbs-undo {
+  position: absolute;
+  z-index: var(--z-toast);
+  bottom: 44px;
+  left: 50%;
+  max-width: calc(100% - 2 * var(--sp-3));
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  border-radius: var(--r-m);
+  background: var(--surface-overlay);
+  box-shadow: var(--elevation-overlay);
+  color: var(--text-primary);
+  font-size: var(--fs-m);
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+}
+
+.kbs-undo > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- panneau étroit ------------------------------------------------------- */
+@container pane (max-width: 640px) {
+  .kbs-body { flex-direction: column; }
+  .kbs-rail { display: none; }
+  .kbs-rail[data-naming] { display: flex; width: auto; padding-bottom: 0; border-right: 0; }
+  .kbs-rail[data-naming] > :not(.kbs-rail-input) { display: none; }
+  .doc-bar .kbs-type { display: none; }
+  .doc-bar .kbs-where { display: inline-flex; }
+}
+
+@container pane (max-width: 460px) {
+  .kbs-where .kbs-item-name, .kbs-folder, .kbs-more, .kbs-flag { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kbs-rail-item, .kbs-row, .kbs-action, .kbs-clip, .kbs-menu.ui-iconbtn { transition: none; }
+}

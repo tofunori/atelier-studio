@@ -1261,7 +1261,7 @@ describe("contrat lot 2 (socle)", () => {
     // peinte en blanc. Seul un masquage côté hôte l'enlève.
     const shared = stripComments(readFileSync(join(root, "..", "gallery", "assets", "scrollbars.css"), "utf8"));
     expect(shared).toMatch(/iframe:is\(\.atelier,\s*\[data-atelier-role\]\)::-webkit-scrollbar\s*\{\s*display:\s*none/);
-    const ragdoc = readFileSync(join(root, "components", "RagdocWorkspace.tsx"), "utf8");
+    const ragdoc = readFileSync(join(root, "components", "ragdoc", "ReviewPanel.tsx"), "utf8");
     expect(ragdoc).toMatch(/<iframe data-atelier-role="ragdoc-pdf"/);
   });
 
@@ -1355,8 +1355,13 @@ describe("contrat lot 2 (socle)", () => {
     const skeleton = shadcnSources.find(([n]) => n === "skeleton.tsx")?.[1] ?? "";
     expect(skeleton).not.toMatch(/animate-pulse/);
     expect(appCss).toMatch(/@keyframes skeleton-appear/);
-    // la barre de progression ne prend jamais l'accent
-    expect(appCss).not.toMatch(/\.kb-article-progress i\s*\{[^}]*var\(--accent\)/);
+    // une progression ne prend jamais l'accent : l'arc d'un calcul en cours,
+    // la barre d'un calcul à moitié fait
+    for (const part of [".run-mark .run-mark-arc", ".calculs-progress > i"]) {
+      const rule = all.match(new RegExp(`${part.replace(/[.]/g, "\\.")}[^{]*\\{([^}]*)\\}`))?.[1] ?? "";
+      expect(rule, `${part} introuvable`).not.toBe("");
+      expect(rule, part).not.toMatch(/var\(--accent\)/);
+    }
     // aucune transition de géométrie (largeur, hauteur, rangées de grille),
     // hors section effort/modèle (réécrite ailleurs)
     const geometry: string[] = [];

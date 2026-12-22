@@ -86,7 +86,7 @@ describe("AtelierPane — workspace modulaire", () => {
     const pane = container.querySelector<HTMLElement>("[data-pane-id]")!;
     expect(pane).toHaveAttribute("data-pane-chrome", "native");
     await waitFor(() => expect(document.querySelector("[data-pane-controls=\"anchor\"] button")).toBeInTheDocument());
-    expect(container.querySelector(".kb-head .workspace-pane-controls-slot")).toBeNull();
+    expect(container.querySelector(".ksurface .workspace-pane-controls-slot")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: t("workspace.pane-actions") }));
     // Les onglets du pane vivent dans un sous-menu : le menu ne déplie plus

@@ -1,35 +1,20 @@
 // Surface Connaissances refondue (plan 054) : une liste, une barre, un bouton.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderUi, resetTestState } from "../../test/render";
 import { setLanguage, t } from "../../lib/i18n";
 import type { KbSource } from "../../lib/kbSources";
 import { consumePendingPassageOpen, resetPendingPassageOpenForTests, setPendingPassageOpen } from "../../lib/pendingPassageOpen";
 import { resetKbTrashForTests } from "../../lib/kbTrash";
 import { resetIntegrationsForTests, setIntegrationsForTests } from "../../lib/integrations";
-// L'état des imports vit dans un store module : on le pilote depuis les tests
-// plutôt que de simuler tout le cycle websocket.
-const articleState: { jobs: unknown[]; focused: string | null; open: boolean } = {
-  jobs: [], focused: null, open: false,
-};
-vi.mock("../../lib/articleImports", () => ({
-  articleImportSnapshot: () => articleState,
-  subscribeArticleImport: () => () => {},
-  openArticleDialog: vi.fn(),
-  startDoiImport: vi.fn(),
-  fileName: (path: string) => String(path).split("/").pop() ?? path,
-  // Le vrai libellé vit dans le module réel ; ici on veut seulement vérifier
-  // que la rangée montre bien l'étape qu'on lui donne, pas un compteur nu.
-  stageLabel: (job: { stage?: string | null; stageSeconds?: number | null; startedAt: number }) =>
-    (job.stage === "converting"
-      ? `conversion chez MinerU — ${job.stageSeconds} s`
-      : job.stage
-        ? `étape ${job.stage}`
-        : `conversion — ${Math.round((Date.now() - job.startedAt) / 1000)} s`),
-}));
+import { OPEN_SETTINGS } from "../../lib/openSettings";
+vi.mock("../../lib/articleImports", () => ({ startDoiImport: vi.fn(), fileName: vi.fn(), stageLabel: vi.fn() }));
 
-import { openArticleDialog, startDoiImport } from "../../lib/articleImports";
-import KbSurface, { buildCorpusRows, buildRows, filterOf, fmtAge } from "./KbSurface";
+import { startDoiImport } from "../../lib/articleImports";
+import { savedSection, saveSection } from "../ragdoc/ragdocModel";
+import KbSurface from "./KbSurface";
+import { buildRows, filterOf, fmtAge } from "./knowledgeModel";
 
 const NOW = Date.parse("2026-08-14T12:00:00Z");
 
@@ -48,16 +33,13 @@ const SOURCES: KbSource[] = [
   },
 ] as unknown as KbSource[];
 
-const ARTICLES = [
-  { slug: "articles/aoki-2011-snow-albedo", title: "Physically based snow albedo model", date: "2026-08-12" },
-];
-
 function props(over: Partial<Parameters<typeof KbSurface>[0]> = {}) {
   return {
     sources: SOURCES,
     attached: [] as string[],
     fullContent: [] as string[],
-    articles: ARTICLES,
+    // L'espace Ragdoc a ses propres essais : ici, seulement sa place.
+    ragdocWorkspace: (lead: ReactNode) => <div>{lead}Espace Ragdoc</div>,
     threadTitle: "Abstract AGU",
     error: null,
     onToggle: vi.fn(),
@@ -80,7 +62,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   resetIntegrationsForTests();
-  articleState.jobs = [];
   resetKbTrashForTests();
   cleanup();
   resetTestState?.();
@@ -114,23 +95,6 @@ describe("classement", () => {
       "Albedo feedbacks review",      // hier
       "Notes terrain — Saskatchewan", // il y a deux semaines
     ]);
-    expect(rows.some((row) => row.title.includes("snow albedo"))).toBe(false);
-  });
-
-  it("le dépôt montre tous ses articles, et signale ceux déjà dans la base", () => {
-    const pinned = {
-      id: "dddd4444", kind: "ragdoc", title: "Physically based snow albedo model",
-      origin: "articles/aoki-2011-snow-albedo", chars: 3000,
-      addedAt: "2026-08-12T12:00:00Z", updatedAt: "2026-08-12T12:00:00Z",
-      meta: { slug: "articles/aoki-2011-snow-albedo" },
-    } as unknown as KbSource;
-    // épinglée : elle reste visible dans le dépôt, marquée — on lit le dépôt
-    // pour ce qu'il contient, pas pour ce qui lui manque
-    const rows = buildCorpusRows([...SOURCES, pinned], ARTICLES, { now: NOW });
-    expect(rows).toHaveLength(ARTICLES.length);
-    expect(rows.find((row) => row.title.includes("snow albedo"))?.pinned).toBe(true);
-    // non épinglée : elle attend un geste
-    expect(buildCorpusRows(SOURCES, ARTICLES, { now: NOW })[0].pinned).toBe(false);
   });
 });
 
@@ -139,48 +103,46 @@ describe("KbSurface", () => {
     renderUi(<KbSurface {...props()} />);
     expect(screen.getByText("Cuffey & Paterson ch. 5")).toBeTruthy();
     expect(screen.getByText("Albedo feedbacks review")).toBeTruthy();
-    // la page du dépôt n'est PAS dans la base : elle vit dans l'onglet gbrain
-    expect(screen.queryByText("Physically based snow albedo model")).toBeNull();
     // les sections d'avant ont disparu
     expect(screen.queryByText(/Attachées à/)).toBeNull();
     expect(screen.queryByText("Bibliothèque")).toBeNull();
     expect(screen.queryByText("→ gbrain")).toBeNull();
     // le rail : les vues et les dossiers, visibles sans ouvrir de menu
-    expect(screen.getByText("Toutes les sources")).toBeTruthy();
-    expect(screen.getByText("Jointes au fil")).toBeTruthy();
-    expect(screen.getByText("Dossiers")).toBeTruthy();
+    const rail = within(screen.getByRole("navigation", { name: "Vues et dossiers" }));
+    expect(rail.getByText("Toutes les sources")).toBeTruthy();
+    expect(rail.getByText("Jointes au fil")).toBeTruthy();
+    expect(rail.getByText("Dossiers")).toBeTruthy();
   });
 
-  it("sépare la base du dépôt gbrain, et n'y laisse entrer que par un geste", () => {
-    const onPin = vi.fn();
-    renderUi(<KbSurface {...props({
-      gbrain: { query: "", results: [], error: null, searching: false, searched: false,
-        onQueryChange: vi.fn(), onSearch: vi.fn(), onPin },
-    })} />);
+  it("sépare la base de Ragdoc, et garde les mêmes onglets des deux côtés", () => {
+    renderUi(<KbSurface {...props({ ragdocCount: 1204 })} />);
     // onglet Base par défaut : que les sources choisies
-    expect(screen.queryByText("Physically based snow albedo model")).toBeNull();
+    expect(screen.queryByText("Espace Ragdoc")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /Ragdoc/ }));
-    // onglet gbrain : le dépôt, et rien de la base
-    expect(screen.getByText("Physically based snow albedo model")).toBeTruthy();
+    expect(screen.getByText("Espace Ragdoc")).toBeTruthy();
     expect(screen.queryByText("Cuffey & Paterson ch. 5")).toBeNull();
-    // cliquer OUVRE la page ; entrer dans la base reste un geste distinct
-    fireEvent.click(screen.getByText("Physically based snow albedo model"));
-    expect(screen.getByText("Dépôt")).toBeTruthy();
-    expect(onPin).not.toHaveBeenCalled();
+    // l'espace reçoit les onglets pour les poser en tête de sa propre barre
+    fireEvent.click(screen.getByRole("tab", { name: /Base/ }));
+    expect(screen.getByText("Cuffey & Paterson ch. 5")).toBeTruthy();
   });
 
   // Le rail porte ce que l'utilisateur range ; le type, que le système déduit,
   // tient dans un menu — la rangée de puces mangeait une ligne en permanence
   // pour un filtre occasionnel.
   it("les types filtrent depuis un menu, pas depuis une rangée de puces", async () => {
-    renderUi(<KbSurface {...props()} />);
+    const { container } = renderUi(<KbSurface {...props()} />);
     expect(screen.queryByText("Tout · 3")).toBeNull();
     fireEvent.click(screen.getByText("Type"));
-    fireEvent.click(await screen.findByText("PDF · 1"));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /^PDF\s*1$/ }));
     expect(screen.getByText("Cuffey & Paterson ch. 5")).toBeTruthy();
     expect(screen.queryByText("Albedo feedbacks review")).toBeNull();
-    // le déclencheur porte le filtre actif, et « tous les types » y revient
-    fireEvent.click(screen.getByText("PDF"));
+    // le déclencheur porte le filtre actif, et « tous les types » y revient ;
+    // en volet étroit, c'est le bouton des vues qui le porte à sa place
+    const trigger = container.querySelector(".kbs-type")!;
+    expect(trigger.textContent).toBe("PDF");
+    expect(trigger.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".kbs-where")!.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(trigger);
     fireEvent.click(await screen.findByText(/Tous les types/));
     expect(screen.getByText("Albedo feedbacks review")).toBeTruthy();
   });
@@ -199,7 +161,7 @@ describe("KbSurface", () => {
     renderUi(<KbSurface {...props({ onAddUrl })} />);
     const bar = screen.getByPlaceholderText(/Chercher, ou coller une URL/);
     fireEvent.change(bar, { target: { value: "https://eos.org/agu-abstract" } });
-    expect(screen.getByText(/Entrée pour épingler/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Épingler cette page/ })).toBeTruthy();
     fireEvent.keyDown(bar, { key: "Enter" });
     expect(onAddUrl).toHaveBeenCalledWith("https://eos.org/agu-abstract");
   });
@@ -221,7 +183,7 @@ describe("KbSurface", () => {
     expect(onSearch).toHaveBeenCalled();
   });
 
-  it("épingle un résultat du corpus, et une page listée au clic", () => {
+  it("un résultat de Ragdoc entre dans la base au clic", () => {
     const onPin = vi.fn();
     renderUi(<KbSurface {...props({
       gbrain: {
@@ -230,14 +192,8 @@ describe("KbSurface", () => {
         onQueryChange: vi.fn(), onSearch: vi.fn(), onPin,
       },
     })} />);
-    // depuis le lecteur, « Épingler » fait entrer la page dans la base
-    fireEvent.click(screen.getByRole("tab", { name: /Ragdoc/ }));
-    fireEvent.click(screen.getByText("Physically based snow albedo model"));
-    fireEvent.click(screen.getByText("Épingler"));
-    expect(onPin).toHaveBeenCalledWith("articles/aoki-2011-snow-albedo");
-    fireEvent.click(screen.getByText("Dépôt"));
-
-    fireEvent.click(screen.getByRole("tab", { name: /Base/ }));
+    // une recherche répondue ne se montre que sous ses propres mots
+    expect(screen.queryByText("papers/aubry-wake-2022")).toBeNull();
     fireEvent.change(screen.getByPlaceholderText(/Chercher, ou coller une URL/), {
       target: { value: "albédo" },
     });
@@ -245,22 +201,39 @@ describe("KbSurface", () => {
     expect(onPin).toHaveBeenCalledWith("papers/aubry-wake-2022");
   });
 
+  // Depuis Ragdoc, le lecteur s'ouvre par-dessus l'espace et y ramène.
+  it("lit un document de Ragdoc, l'épingle, et revient à l'espace", () => {
+    const onPin = vi.fn();
+    renderUi(<KbSurface {...props({
+      gbrain: { query: "", results: [], error: null, searching: false, searched: false,
+        onQueryChange: vi.fn(), onSearch: vi.fn(), onPin },
+    })} />);
+    fireEvent.click(screen.getByRole("tab", { name: /Ragdoc/ }));
+    act(() => {
+      window.dispatchEvent(new CustomEvent("kb-open-ragdoc-passage", { detail: { slug: "articles/aoki-2011-snow-albedo" } }));
+    });
+    expect(onPin).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Épingler dans la base" }));
+    expect(onPin).toHaveBeenCalledWith("articles/aoki-2011-snow-albedo");
+    fireEvent.click(screen.getByLabelText("Retour à Ragdoc"));
+    expect(screen.getByText("Espace Ragdoc")).toBeTruthy();
+  });
+
   // Un contrôle, un sens : le trombone joint la conversation, la case
   // sélectionne, la rangée ouvre. Le cercle d'avant portait les deux premiers
   // selon un mode invisible — personne ne trouvait ni l'un ni l'autre.
   it("joint par le trombone, ouvre par la rangée, et filtre par la vue « jointes »", () => {
     const onToggle = vi.fn();
-    const { container } = renderUi(<KbSurface {...props({ attached: ["bbbb2222"], onToggle })} />);
+    renderUi(<KbSurface {...props({ attached: ["bbbb2222"], onToggle })} />);
 
-    fireEvent.click(container.querySelectorAll(".kb-clip")[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Joindre au fil" })[0]);
     expect(onToggle).toHaveBeenCalledWith("aaaa1111");
 
     // la rangée ouvre le lecteur, sans rien attacher de plus
     onToggle.mockClear();
     fireEvent.click(screen.getByText("Cuffey & Paterson ch. 5"));
     expect(onToggle).not.toHaveBeenCalled();
-    expect(screen.getByText("Base")).toBeTruthy();
-    fireEvent.click(screen.getByText("Base"));
+    fireEvent.click(screen.getByLabelText("Retour à la base"));
 
     fireEvent.click(screen.getByText("Jointes au fil"));
     expect(screen.getByText("Albedo feedbacks review")).toBeTruthy();
@@ -271,7 +244,7 @@ describe("KbSurface", () => {
     const onToggleFull = vi.fn();
     renderUi(<KbSurface {...props({ onToggleFull })} />);
     // aucune icône d'action visible en dehors du menu
-    expect(screen.queryByLabelText("Créer une page gbrain (directe)")).toBeNull();
+    expect(screen.queryByLabelText("Joindre le texte intégral")).toBeNull();
     fireEvent.click(screen.getAllByLabelText("Actions")[0]);
     fireEvent.click(await screen.findByText("Joindre le texte intégral"));
     expect(onToggleFull).toHaveBeenCalledWith("aaaa1111");
@@ -282,29 +255,37 @@ describe("KbSurface", () => {
     renderUi(<KbSurface {...props({ onAddArticle })} />);
     expect(screen.queryByText("Fichier / PDF…")).toBeNull();
     fireEvent.click(screen.getByText("Ajouter"));
-    expect(await screen.findByText("Article (PDF)…")).toBeTruthy();
-    fireEvent.click(screen.getByText("Article (PDF)…"));
+    saveSection("library");
+    fireEvent.click(await screen.findByText("Article dans Ragdoc…"));
     expect(onAddArticle).toHaveBeenCalled();
+    // l'import se suit dans la file de Ragdoc : c'est là qu'on arrive
+    expect(screen.getByText("Espace Ragdoc")).toBeTruthy();
+    expect(savedSection()).toBe("import");
   });
 
   // Ragdoc non configuré (Réglages → Intégrations) : la base locale reste
   // entière, tout ce qui touche au dépôt disparaît sans message d'erreur.
-  it("sans Ragdoc : ni onglet, ni article, ni promotion — une ligne vers les réglages", async () => {
+  it("sans Ragdoc : ni onglet, ni article, ni promotion ; le menu « … » mène aux réglages", async () => {
     const onAddArticle = vi.fn();
+    const opened = vi.fn();
+    window.addEventListener(OPEN_SETTINGS, opened);
     renderUi(<KbSurface {...props({ ragdoc: false, onPromote: undefined, onAddArticle })} />);
     expect(screen.queryByRole("tab", { name: /Ragdoc/ })).toBeNull();
-    expect(screen.getByText("Ragdoc n’est pas configuré — Réglages → Intégrations.")).toBeTruthy();
     // la base locale est intacte
     expect(screen.getByText("Cuffey & Paterson ch. 5")).toBeTruthy();
     fireEvent.click(screen.getByText("Ajouter"));
     expect(await screen.findByText("Fichier / PDF…")).toBeTruthy();
-    expect(screen.queryByText("Article (PDF)…")).toBeNull();
+    expect(screen.queryByText("Article dans Ragdoc…")).toBeNull();
     // un DOI n'importe rien : il redevient un simple filtre
     const bar = screen.getByPlaceholderText(/Chercher, ou coller une URL/);
     fireEvent.change(bar, { target: { value: "10.1029/2010JD015507" } });
-    expect(screen.queryByText(/Entrée pour importer cette référence/)).toBeNull();
+    expect(screen.queryByText(/Importer cette référence/)).toBeNull();
     fireEvent.keyDown(bar, { key: "Enter" });
     expect(startDoiImport).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("Autres actions"));
+    fireEvent.click(await screen.findByText("Connecter Ragdoc…"));
+    expect((opened.mock.calls[0][0] as CustomEvent).detail).toEqual({ section: "integrations" });
+    window.removeEventListener(OPEN_SETTINGS, opened);
   });
 
   it("sans Ragdoc : le menu de rangée n'offre pas « vers Ragdoc »", async () => {
@@ -320,40 +301,17 @@ describe("KbSurface", () => {
   });
 
   it("un DOI collé importe sa fiche de référence", () => {
-    renderUi(<KbSurface {...props()} />);
+    const onAddUrl = vi.fn();
+    renderUi(<KbSurface {...props({ onAddUrl })} />);
     const bar = screen.getByPlaceholderText(/Chercher, ou coller une URL/);
     fireEvent.change(bar, { target: { value: "https://doi.org/10.1029/2010JD015507" } });
-    expect(screen.getByText(/Entrée pour importer cette référence/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Importer cette référence/ })).toBeTruthy();
     fireEvent.keyDown(bar, { key: "Enter" });
-    expect(startDoiImport).toHaveBeenCalledWith("10.1029/2010JD015507");
+    // il part en arrière-plan : la file de Ragdoc, ouverte, le montre
+    expect(startDoiImport).toHaveBeenCalledWith("10.1029/2010JD015507", { background: true });
+    expect(screen.getByText("Espace Ragdoc")).toBeTruthy();
     // un DOI n'est ni un filtre ni une URL à épingler
-    expect(props().onAddUrl).not.toHaveBeenCalled();
-  });
-
-  it("montre les imports en cours comme des rangées, pas comme une modale", () => {
-    articleState.jobs = [
-      {
-        requestId: "r1", path: "/tmp/rounce-2023.pdf", startedAt: Date.now() - 72_000,
-        phase: "converting", imported: null, message: null,
-        stage: "converting", stageSeconds: 42,
-      },
-      {
-        requestId: "r2", path: "/tmp/muff-2016.pdf", startedAt: Date.now() - 200_000, phase: "ready",
-        imported: { metaSource: "texte", meta: { title: "Marginal or conditional regression models" } },
-        message: null,
-      },
-    ];
-    renderUi(<KbSurface {...props()} />);
-    // une conversion ne concerne pas la base : elle vit dans l'onglet gbrain
-    expect(screen.queryByText("conversion chez MinerU — 42 s")).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: /Ragdoc/ }));
-    // l'étape réelle remplace le compteur muet
-    expect(screen.getByText("conversion chez MinerU — 42 s")).toBeTruthy();
-    expect(screen.getByText("rounce-2023.pdf")).toBeTruthy();
-    // la fiche devinée se signale sur sa rangée, et le clic la rouvre
-    expect(screen.getByText("à relire")).toBeTruthy();
-    fireEvent.click(screen.getByText("Marginal or conditional regression models"));
-    expect(openArticleDialog).toHaveBeenCalledWith("r2");
+    expect(onAddUrl).not.toHaveBeenCalled();
   });
 
   // La sélection n'a plus de mode : la case est là au survol, et le premier
@@ -364,12 +322,12 @@ describe("KbSurface", () => {
     const { container } = renderUi(<KbSurface {...props({ onBatchAttach, onToggle })} />);
     // aucun mode à activer dans un menu
     expect(screen.queryByText("Sélectionner")).toBeNull();
-    const picks = container.querySelectorAll(".kb-pick");
+    const picks = container.querySelectorAll(".kbs-pick");
     fireEvent.click(picks[0]);
     fireEvent.click(picks[2]);
     expect(onToggle).not.toHaveBeenCalled();
     expect(screen.getByText("2 sélectionnées")).toBeTruthy();
-    fireEvent.click(screen.getByText("Attacher"));
+    fireEvent.click(screen.getByText("Joindre"));
     expect(onBatchAttach).toHaveBeenCalledWith(["aaaa1111", "cccc3333"]);
     // la barre se referme après l'action
     expect(screen.queryByText(/sélectionnée/)).toBeNull();
@@ -377,18 +335,19 @@ describe("KbSurface", () => {
 
   it("⇧-clic prend la plage entre l'ancre et la rangée cliquée", () => {
     const { container } = renderUi(<KbSurface {...props()} />);
-    const picks = container.querySelectorAll(".kb-pick");
+    const picks = container.querySelectorAll(".kbs-pick");
     fireEvent.click(picks[0]);
     fireEvent.click(picks[2], { shiftKey: true });
     expect(screen.getByText("3 sélectionnées")).toBeTruthy();
   });
 
-  it("tout sélectionner porte sur ce qui est affiché, pas sur toute la base", () => {
+  it("tout sélectionner porte sur ce qui est affiché, pas sur toute la base", async () => {
     renderUi(<KbSurface {...props()} />);
     fireEvent.change(screen.getByPlaceholderText(/Chercher, ou coller une URL/), {
       target: { value: "albedo" },
     });
-    fireEvent.click(screen.getByText("Tout sélectionner"));
+    fireEvent.click(screen.getByLabelText("Autres actions"));
+    fireEvent.click(await screen.findByText("Tout sélectionner"));
     expect(screen.getByText("1 sélectionnée")).toBeTruthy();
   });
 
@@ -416,7 +375,7 @@ describe("KbSurface", () => {
     try {
       const onRemoveSources = vi.fn();
       const { container } = renderUi(<KbSurface {...props({ onRemoveSources })} />);
-      const picks = container.querySelectorAll(".kb-pick");
+      const picks = container.querySelectorAll(".kbs-pick");
       fireEvent.click(picks[0]);
       fireEvent.click(picks[1]);
       fireEvent.click(screen.getByText("Supprimer"));
@@ -433,7 +392,7 @@ describe("KbSurface", () => {
 
   it("⌫ supprime la sélection sans passer par un menu", () => {
     const { container } = renderUi(<KbSurface {...props()} />);
-    fireEvent.click(container.querySelectorAll(".kb-pick")[0]);
+    fireEvent.click(container.querySelectorAll(".kbs-pick")[0]);
     fireEvent.keyDown(window, { key: "Backspace" });
     expect(screen.queryByText("Cuffey & Paterson ch. 5")).toBeNull();
     expect(screen.getByText(/supprimée/)).toBeTruthy();
@@ -452,13 +411,13 @@ describe("KbSurface", () => {
     const { container } = renderUi(<KbSurface {...props({ sources, collections, onTag })} />);
 
     // le dossier est dans le rail, avec son compte, et la rangée porte sa puce
-    expect(screen.getByText("Chapitre 1", { selector: ".kbs-chip-coll" })).toBeTruthy();
+    expect(screen.getByText("Chapitre 1", { selector: ".kbs-folder" })).toBeTruthy();
     fireEvent.click(screen.getByText("Chapitre 1", { selector: ".kbs-rail-name" }));
     expect(screen.getByText("Cuffey & Paterson ch. 5")).toBeTruthy();
     expect(screen.queryByText("Albedo feedbacks review")).toBeNull();
 
     fireEvent.click(screen.getByText("Toutes les sources", { selector: ".kbs-rail-name" }));
-    fireEvent.click(container.querySelectorAll(".kb-pick")[1]);
+    fireEvent.click(container.querySelectorAll(".kbs-pick")[1]);
     fireEvent.click(screen.getByText("Classer"));
     fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Chapitre 1" }));
     expect(onTag).toHaveBeenCalledWith(["bbbb2222"], "ch1", false);
@@ -470,11 +429,11 @@ describe("KbSurface", () => {
     const onTag = vi.fn();
     const collections = [{ slug: "ch1", title: "Chapitre 1" }];
     const { container } = renderUi(<KbSurface {...props({ collections, onTag })} />);
-    const picks = container.querySelectorAll(".kb-pick");
+    const picks = container.querySelectorAll(".kbs-pick");
     fireEvent.click(picks[0]);
     fireEvent.click(picks[1]);
 
-    const row = container.querySelectorAll(".kb-row")[0];
+    const row = container.querySelectorAll(".kbs-row")[0];
     const folder = screen.getByText("Chapitre 1", { selector: ".kbs-rail-name" }).closest("button");
     const dataTransfer = { effectAllowed: "", setData: vi.fn(), getData: () => "aaaa1111" };
     fireEvent.dragStart(row, { dataTransfer });
@@ -486,11 +445,24 @@ describe("KbSurface", () => {
   it("créer un dossier depuis le rail, sans quitter la liste", () => {
     const onCreateCollection = vi.fn();
     renderUi(<KbSurface {...props({ onCreateCollection })} />);
-    fireEvent.click(screen.getByText("Nouveau dossier"));
+    fireEvent.click(screen.getByLabelText("Nouveau dossier"));
     const input = screen.getByPlaceholderText(/Nom du dossier/);
     fireEvent.change(input, { target: { value: "Chapitre 2" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onCreateCollection).toHaveBeenCalledWith("Chapitre 2");
+    // Entrée ferme le champ, qui perd aussi le focus : un seul dossier créé
+    expect(onCreateCollection).toHaveBeenCalledTimes(1);
+  });
+
+  // Ce que l'on ajoute en regardant un dossier y entre : la surface dit lequel.
+  it("annonce le dossier regardé, et qu'on l'a quitté", () => {
+    const onFolder = vi.fn();
+    renderUi(<KbSurface {...props({ collections: [{ slug: "ch1", title: "Chapitre 1" }], onFolder })} />);
+    expect(onFolder).toHaveBeenLastCalledWith(null);
+    fireEvent.click(screen.getByText("Chapitre 1", { selector: ".kbs-rail-name" }));
+    expect(onFolder).toHaveBeenLastCalledWith("ch1");
+    fireEvent.click(screen.getByText("Toutes les sources", { selector: ".kbs-rail-name" }));
+    expect(onFolder).toHaveBeenLastCalledWith(null);
   });
 
   it("dit quand la recherche ne donne rien", () => {
@@ -498,7 +470,7 @@ describe("KbSurface", () => {
     fireEvent.change(screen.getByPlaceholderText(/Chercher, ou coller une URL/), {
       target: { value: "zzzz" },
     });
-    expect(screen.getByText("Aucune source ne correspond.")).toBeTruthy();
+    expect(screen.getByText("Aucune source ne correspond")).toBeTruthy();
   });
 
   // Carte passage gbrain du chat (tâche 6) : kb-open-gbrain-passage ouvre le

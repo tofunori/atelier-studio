@@ -1,0 +1,77 @@
+/* Import d'un article : la file en onglets fins, puis où en est celui-ci. */
+.article-dialog { max-width: 560px; }
+.article-dialog h3 { margin: 0; color: var(--eyebrow-color); font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight); letter-spacing: var(--eyebrow-tracking); }
+.article-dialog p { margin: 0; }
+.article-dialog small { color: var(--text-muted); font-size: var(--fs-s); }
+.article-note { color: var(--text-muted); font-size: var(--fs-s); line-height: 1.5; }
+
+/* ---- la file ---------------------------------------------------------------- */
+.article-jobs { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px var(--sp-2); }
+
+.article-job {
+  min-width: 0;
+  height: var(--control-height-m);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-s);
+  color: var(--text-muted);
+  font-size: var(--fs-m);
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+.article-job > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.article-job small { flex: none; font-variant-numeric: tabular-nums; }
+.article-job:hover { background: var(--surface-hover); color: var(--text-primary); }
+.article-job[aria-selected="true"] { background: var(--bg-ctl); color: var(--text-primary); }
+
+/* ---- rien encore, ou un import en route ------------------------------------- */
+.article-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-6) var(--sp-4);
+  border-radius: var(--r-m);
+  background: var(--surface-inset);
+  color: var(--text-muted);
+  font-size: var(--fs-m);
+  text-align: center;
+}
+
+.article-auto { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); font-size: var(--fs-m); }
+.article-auto > span { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+
+.article-state { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; column-gap: var(--sp-3); padding: var(--sp-1) 0; }
+.article-state .run-line-meta { overflow: visible; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; white-space: normal; }
+
+/* ---- la fiche --------------------------------------------------------------- */
+.article-fields { display: grid; grid-template-columns: 2fr 1fr; gap: var(--sp-3); }
+.article-fields label { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); color: var(--text-muted); font-size: var(--fs-s); }
+.article-fields :is([data-field="title"], [data-field="slug"]) { grid-column: 1 / -1; }
+.article-fields [data-field="slug"] input { color: var(--text-muted); font-family: var(--font-code); font-size: var(--fs-m); }
+
+.article-dups { display: flex; flex-direction: column; gap: 2px; }
+.article-dup { min-width: 0; display: flex; align-items: center; gap: var(--sp-2); color: var(--text-muted); font-size: var(--fs-s); }
+.article-dup code { min-width: 0; overflow: hidden; color: var(--text-secondary); font: var(--fs-s) / 1.5 var(--font-code); text-overflow: ellipsis; white-space: nowrap; }
+.article-dup > span { flex: 1; white-space: nowrap; }
+
+.article-preview { min-height: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+.article-preview header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.article-preview header .ui-btn { margin-right: calc(-1 * var(--sp-2)); color: var(--text-muted); }
+
+.article-preview .article-text {
+  max-height: 176px;
+  overflow: auto;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-s);
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-m);
+  line-height: 1.5;
+}
+
+.article-preview[data-expanded] .article-text { max-height: 48vh; }
+
+.article-more { margin: 0 auto 0 calc(-1 * var(--sp-3)); color: var(--text-muted); }

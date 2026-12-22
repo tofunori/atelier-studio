@@ -21,7 +21,25 @@ export function RunGroup({ title, action, children }: {
   );
 }
 
-export function RunLine({ tone, part, name, meta, word, time }: {
+/** La marque, le nom et d'où il vient : le début de toute rangée. */
+export function RunIdentity({ tone, part, name, meta }: {
+  tone: RunTone;
+  part?: number | null;
+  name: string;
+  meta: ReactNode;
+}) {
+  return (
+    <>
+      <RunMark tone={tone} part={part} />
+      <span className="run-line-identity">
+        <strong title={name}>{name}</strong>
+        <span className="run-line-meta">{meta}</span>
+      </span>
+    </>
+  );
+}
+
+export function RunLine({ word, time, ...identity }: {
   tone: RunTone;
   part?: number | null;
   name: string;
@@ -31,12 +49,8 @@ export function RunLine({ tone, part, name, meta, word, time }: {
 }) {
   return (
     <>
-      <RunMark tone={tone} part={part} />
-      <span className="run-line-identity">
-        <strong title={name}>{name}</strong>
-        <span className="run-line-meta">{meta}</span>
-      </span>
-      <span className="run-line-times" data-tone={tone}>
+      <RunIdentity {...identity} />
+      <span className="run-line-times" data-tone={identity.tone}>
         <b>{word}</b>
         <small>{time}</small>
       </span>

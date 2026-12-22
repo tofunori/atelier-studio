@@ -7,7 +7,8 @@
   align-items: center;
   justify-content: space-between;
   min-height: var(--control-height-m);
-  padding-left: var(--sp-3);
+  /* À droite, c'est le texte du bouton qui tombe sur celui des rangées. */
+  padding: 0 var(--sp-1) 0 var(--sp-3);
 }
 
 .run-group-head h3 {
