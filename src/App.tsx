@@ -4568,6 +4568,7 @@ export default function App() {
   }, []);
   const topBarNode = (
     <TopBarMemo
+      home={projectsHome != null}
       dividerVisible={layout === "split" && showAtelier && !!activeProject}
       chats={projectChats}
       unreadChatIds={unread}
@@ -4888,7 +4889,7 @@ export default function App() {
       {projectSettingsRoot && <LazyBoundary fallback={null}><ProjectFoldersDialog locked={runningProjects.has(projectSettingsRoot)} root={projectSettingsRoot} value={settings.projectFolders?.[projectSettingsRoot]} onClose={() => setProjectSettingsRoot(null)} onChange={updateProjectFolders}
         card={projMeta[projectSettingsRoot]} onCardChange={(patch) => setProjMeta((prev) => ({ ...prev, [projectSettingsRoot]: { ...prev[projectSettingsRoot], ...patch } }))} /></LazyBoundary>}
       {projectsHome && (
-        <LazyBoundary fallback={null}>
+        <LazyBoundary fallback={<div className="ph-wait" />}>
           <ProjectsHome
             projects={recentRoots}
             meta={projMeta}

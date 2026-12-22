@@ -188,10 +188,26 @@ describe("écran d'ouverture", () => {
     expect(props.onOpen).toHaveBeenCalledWith("/p/Chapitre2-Feux");
     fireEvent.keyDown(window, { code: "Digit4", key: "4", metaKey: true });
     expect(props.onOpen).toHaveBeenCalledWith("/p/atelier-studio");
+    // ⌘0 est « côte à côte » dans l'app : sous l'écran, il ne fait rien
+    fireEvent.keyDown(window, { code: "Digit0", key: "0", metaKey: true });
+    expect(props.onOpen).toHaveBeenCalledTimes(2);
     expect(layout).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
     expect(props.onClose).toHaveBeenCalled();
     window.removeEventListener("keydown", bubble);
+  });
+
+  it("sous Linux, les cartes s'ouvrent avec Ctrl et le disent", () => {
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    try {
+      const props = setup();
+      expect([...document.querySelectorAll(".ph-kbd")].map((el) => el.textContent)).toEqual(["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"]);
+      expect(document.querySelector(".ph-card-open")?.getAttribute("aria-keyshortcuts")).toBe("Control+1");
+      fireEvent.keyDown(window, { code: "Digit2", key: "2", ctrlKey: true });
+      expect(props.onOpen).toHaveBeenCalledWith("/p/Chapitre2-Feux");
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("le dossier choisi devient le projet, le nom tapé sert d'étiquette", async () => {

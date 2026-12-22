@@ -7,11 +7,12 @@
   position: fixed; inset: 38px 0 0 0; z-index: var(--z-popover);
   background: var(--bg); overflow-y: auto;
   font-family: var(--font-chrome);
-  animation: ph-in var(--motion-standard) ease-out;
 }
 .ph-screen:focus { outline: none; }
 @keyframes ph-in { from { opacity: 0; } to { opacity: 1; } }
-.ph-inner { max-width: 1040px; margin: 0 auto; padding: 48px var(--sp-5) var(--sp-6); }
+/* le contenu apparaît, pas l'écran : l'app ne se devine jamais au travers */
+.ph-inner { max-width: 1040px; margin: 0 auto; padding: 48px var(--sp-5) var(--sp-6);
+  animation: ph-in var(--motion-standard) ease-out; }
 
 .ph-head { display: flex; align-items: center; gap: var(--sp-2); padding-bottom: var(--sp-5); }
 .ph-head-text { min-width: 0; }
@@ -47,7 +48,7 @@
 }
 .ph-preview {
   flex: 1; min-height: 0; position: relative; overflow: hidden; display: flex; justify-content: center;
-  padding: var(--sp-4) var(--sp-5) 0; color: var(--text-muted);
+  padding: var(--sp-4) var(--sp-4) 0; color: var(--text-muted);
   background: color-mix(in srgb, var(--text-primary) 4%, var(--bg-pop));
 }
 .ph-page, .ph-docx {
@@ -72,7 +73,7 @@
 .ph-dx-table { border-collapse: collapse; width: 100%; }
 .ph-dx-table td { border: 1px solid currentColor; padding: 2px 6px; vertical-align: top; }
 /* Dossier sans document : ses premiers éléments */
-.ph-preview.is-files { flex-direction: column; justify-content: flex-start; gap: 2px; padding: var(--sp-4) var(--sp-5); }
+.ph-preview.is-files { flex-direction: column; justify-content: flex-start; gap: 2px; padding: var(--sp-4); }
 .ph-file { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; height: 20px;
   font-size: var(--fs-label); line-height: 20px; color: var(--text-muted); }
 .ph-file svg { flex: none; color: var(--mark-neutral); }
@@ -89,7 +90,8 @@
 .ph-card-body .ph-card-rename { height: 24px; width: calc(100% + 2 * var(--sp-2)); margin-inline: calc(-1 * var(--sp-2));
   padding-inline: var(--sp-2); font-size: var(--fs-body); font-weight: 500; }
 .ph-card-hint { font-size: var(--fs-label); line-height: 1.5; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* ⌘n et « ⋯ » en haut à droite : visibles au survol, au focus ou menu ouvert */
+/* « ⋯ » et ⌘n en haut à droite : visibles au survol, au focus ou menu ouvert.
+   La puce tient le bord : le « ⋯ » apparaît à sa gauche sans la déplacer. */
 .ph-card-tools { position: absolute; top: var(--sp-2); right: var(--sp-2); display: flex; align-items: center; gap: var(--sp-1); }
 .ph-card-tools .ph-card-more.ui-iconbtn { background: var(--ground-ctl); color: var(--text-secondary);
   opacity: 0; transition: opacity var(--motion-fast) ease; }
@@ -98,7 +100,7 @@
 .ph-card-tools .ph-card-more.ui-iconbtn:hover { color: var(--text-primary); }
 
 .ph-kbd {
-  flex: none; min-width: 22px; padding: 0 var(--sp-1); border-radius: var(--r-s); text-align: center;
+  flex: none; min-width: 24px; padding: 0 var(--sp-1); border-radius: var(--r-s); text-align: center;
   font-size: var(--fs-caption); line-height: 18px; color: var(--text-muted);
   background: var(--bg-ctl); font-variant-numeric: tabular-nums;
   opacity: 0; transition: opacity var(--motion-fast) ease;
@@ -106,7 +108,7 @@
 .ph-kbd.is-shown, .ph-card:hover .ph-kbd, .ph-card:focus-within .ph-kbd { opacity: 1; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ph-screen { animation: none; }
+  .ph-inner { animation: none; }
   .ph-card, .ph-card:hover, .ph-card:focus-within, .ph-card.is-menu { transition: none; transform: none; }
   .ph-dx-page { transition: none; }
 }

@@ -182,6 +182,14 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .topbar:has(+ .app-row) {
   background: linear-gradient(var(--surface-canvas), var(--surface-canvas)) top / 100% calc(100% - .5px) no-repeat; }
 .topbar + .app-row { padding-top: 0; box-shadow: 0 -1px 0 var(--surface-canvas); }
+/* L'accueil des projets couvre l'app : la barre prend son fond et se tait, ses
+   onglets et ses dispositions agiraient sur ce qu'on ne voit pas. Restent la
+   poignée de la fenêtre et, sous Linux, ses boutons. */
+.topbar[data-home] { background: var(--bg); }
+.topbar[data-home] :is(.topbar-start, .topbar-right) { visibility: hidden; }
+.topbar[data-home] .topbar-linux-win-controls { visibility: visible; }
+/* le temps que l'écran se charge (au lancement), l'app ne se montre pas */
+.ph-wait { position: fixed; inset: 38px 0 0 0; z-index: var(--z-popover); background: var(--bg); }
 .app { height: 100%; }
 
 /* Option 4 (2026-08-16) — le séparateur horizontal naît du DÉFILEMENT : au

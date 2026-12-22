@@ -3,7 +3,7 @@
 // dans App.tsx (primaryMod : ⌘ sur Mac, Ctrl sous Linux et Windows).
 import { t } from "./i18n";
 
-const onMac = () => typeof navigator === "undefined" || !/Linux|Win/i.test(navigator.platform);
+export const onMac = () => typeof navigator === "undefined" || !/Linux|Win/i.test(navigator.platform);
 
 export function shortcutLabel(keys: string, mac = onMac()): string {
   const parts = keys.split("+");
