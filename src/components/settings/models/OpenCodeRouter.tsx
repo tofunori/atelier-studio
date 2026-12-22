@@ -11,9 +11,8 @@
 // n'est en cours. opencode peut publier plusieurs milliers d'identifiants
 // routés (voir l'en-tête de groupRoutes.ts) — afficher mille groupes au
 // hasard serait pire que rien. Le catalogue ne se parcourt pas, il se filtre.
-import type { ChangeEvent } from "react";
 import { useMemo, useState } from "react";
-import { EmptyState, RowButton, SegmentedControl, type SegmentedOption } from "../../ui";
+import { EmptyState, RowButton, SearchField, SegmentedControl, type SegmentedOption } from "../../ui";
 import { t } from "../../../lib/i18n";
 import { filterGroups, type ModelGroup, type Route } from "./groupRoutes";
 
@@ -151,13 +150,12 @@ export function OpenCodeRouter(props: {
   return (
     <div className="ocr-root">
       <div className="ocr-toolbar">
-        <input
-          type="search"
+        <SearchField
           className="ocr-search"
           placeholder={t("settings.opencode-router.search-ph")}
           aria-label={t("settings.opencode-router.search-ph")}
           value={query}
-          onChange={(event: ChangeEvent<HTMLInputElement>) => onQueryChange(event.target.value)}
+          onChange={(event) => onQueryChange(event.target.value)}
         />
         <SegmentedControl
           className="ocr-gateways"

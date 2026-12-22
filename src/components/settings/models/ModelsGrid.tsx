@@ -14,9 +14,9 @@
 // colonne « Modèle » (la plus large, puisqu'elle porte déjà le texte le plus
 // long) au lieu de se battre pour de la place dans une colonne étroite à lui
 // tout seul. Le texte complet reste disponible via `title` en cas de coupure.
-import type { ChangeEvent, KeyboardEvent } from "react";
+import type { KeyboardEvent } from "react";
 import { useRef } from "react";
-import { EmptyState, RowButton, Select, StatusBadge } from "../../ui";
+import { EmptyState, RowButton, SearchField, Select, StatusBadge } from "../../ui";
 import { ProviderIcon, StarIcon } from "../../icons";
 import { t } from "../../../lib/i18n";
 import type { ModelRow } from "./buildModelRows";
@@ -70,13 +70,12 @@ export function ModelsGrid(props: {
   return (
     <div className="mg-root">
       <div className="mg-toolbar">
-        <input
-          type="search"
+        <SearchField
           className="mg-search"
           placeholder={t("settings.models-grid.filter-ph")}
           aria-label={t("settings.models-grid.filter-ph")}
           value={filter}
-          onChange={(event: ChangeEvent<HTMLInputElement>) => onFilterChange(event.target.value)}
+          onChange={(event) => onFilterChange(event.target.value)}
         />
         <span className="mg-count">{countLabel(rows.length)}</span>
       </div>

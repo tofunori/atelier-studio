@@ -967,6 +967,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   border-radius: var(--radius-composer);
   transition: border-color var(--motion-fast) var(--ease-out); }
 .composer-input-group:has(textarea:focus-visible) {
+  outline: none;
   border-color: color-mix(in srgb, var(--border-interactive) 85%, var(--text-muted));
 }
 /* Le bouton Envoyer est normalement disabled lorsque le prompt est vide.
@@ -1044,11 +1045,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    scientifique »). Rien ne cédait, donc l'ordre du DOM choisissait la
    victime — et c'était le seul élément qu'on ne peut pas perdre. */
 .model-pick { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; }
-.bare { background: transparent; border: none; color: var(--text-secondary); font-size: var(--fs-l);
-  cursor: pointer; outline: none; appearance: none; -webkit-appearance: none;
-  padding: 2px 4px; }
-.bare.dim { color: var(--text-muted); }
-.bare:hover { color: var(--text-primary); }
 .custom-select { display: inline-flex; min-width: 0; color: var(--text-secondary); font-size: var(--fs-l); }
 .custom-select-trigger { display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px;
   width: auto; max-width: 100%; min-width: 0; height: auto; min-height: var(--control-height);
@@ -1430,10 +1426,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .pin-menu .pin-unpin:hover { background: color-mix(in srgb, var(--status-error) 20%, transparent);
   color: var(--status-error); }
 .rename { flex: 1; background: var(--bg-ctl); border: 1px solid var(--border2); border-radius: var(--r-s);
-  color: inherit; font-size: var(--fs-l); padding: 2px 6px; outline: none;
-  /* Renommage en place : même focus sobre que les autres champs inline
-     (git, épingles) — bordure forte, pas d'anneau accent. */
-  --focus-ring-color: var(--border-strong); --ring: var(--border-strong); }
+  color: inherit; font-size: var(--fs-l); padding: 2px 6px; }
 .annot-banner { display: flex; align-items: center; gap: 8px; margin: 8px 16px 0;
   padding: 8px 12px; background: color-mix(in srgb, var(--accent) 12%, var(--bg)); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--bg));
   border-radius: var(--r-m); font-size: var(--fs-l); }
@@ -1804,27 +1797,12 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .rail-inbox-main { color: var(--text-primary); }
 .rail-inbox-detail { font-size: var(--fs-s); color: var(--text-muted); }
 .rail-inbox-age { flex: none; font-size: var(--fs-s); color: var(--text-disabled); font-variant-numeric: tabular-nums; }
-/* positionné par le Positioner Base UI (PopoverContent plain) — skin seul */
-.rail-menu { padding: 12px; width: 200px;
-  display: flex; flex-direction: column; gap: 8px;
-  }
-.rail-menu-title { font-size: var(--fs-m); color: var(--text-muted); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
 .swatches { display: flex; flex-wrap: wrap; gap: 6px; }
 .swatch { width: 22px; height: 22px; border-radius: var(--r-s); cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--text-muted); font-size: var(--fs-m); }
 .swatch:hover { outline: 2px solid var(--accent); }
 .swatch.none { background: var(--bg-ctl); }
-.rail-menu input { background: var(--bg-ctl); border: 1px solid var(--border2); border-radius: var(--r-s);
-  color: inherit; padding: 4px 8px; font-size: var(--fs-m); outline: none; }
-/* action destructive du menu contextuel des projets (rail) : rangée pleine
-   largeur, séparée du bloc couleur/icône par un filet interne */
-.rail-menu-remove { border-top: 1px solid var(--border); margin-top: 2px; padding: 8px 4px 2px;
-  text-align: left; font-size: var(--fs-m); color: var(--status-error);
-  border-radius: var(--r-s); cursor: pointer;
-  transition: background var(--motion-standard) var(--ease-out); }
-.rail-menu-remove:hover { background: color-mix(in srgb, var(--status-error) 14%, transparent); }
 .proj-dot { width: 8px; height: 8px; border-radius: var(--r-pill); flex-shrink: 0; }
 .compact-btn { background: transparent; border: none; color: var(--text-muted);
   cursor: pointer; font-size: var(--fs-l); }
@@ -2401,20 +2379,8 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .set-row-title { font-size: var(--fs-l); }
 .set-row-desc { font-size: var(--fs-m); color: var(--text-muted); margin-top: 2px; }
 .set-row-ctl { display: flex; align-items: center; gap: 8px; }
-.set-model-search-field { width: min(360px, 42vw); min-width: 0; }
-.set-model-scroll { max-height: 380px; }
-.set-model-list > .set-row + .set-row { border-top: 1px solid var(--border); }
-.set-model-list .set-row-desc { font-family: var(--code-font); font-size: var(--fs-s); }
-.set-model-list .set-empty { padding: 16px 16px; }
-.set-model-favorite { color: var(--text-disabled); box-shadow: none; appearance: none; -webkit-appearance: none; }
-.set-model-favorite:hover { color: var(--text-primary); }
-.set-model-favorite[aria-pressed="true"] {
-  color: var(--accent-text);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.set-row-ctl select, .set-text { background: var(--bg-ctl); border: 1px solid var(--border2);
-  border-radius: var(--r-m); color: inherit; padding: 6px 12px; font-size: var(--fs-l); outline: none; }
-.set-text { width: 320px; }
+.set-text { width: 320px; background: var(--bg-ctl); border: 1px solid var(--border2);
+  border-radius: var(--r-m); color: inherit; padding: 6px 12px; font-size: var(--fs-l); }
 .set-val { color: var(--text-muted); font-size: var(--fs-m); width: 52px; text-align: right; }
 
 /* ---- Section Consignes (tâche 9) : deux volets, liste + formulaire -----
@@ -2450,10 +2416,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    par un filet d'accent à gauche, jamais par la couleur seule. */
 .mg-root { display: flex; flex-direction: column; gap: 12px; }
 .mg-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.mg-search { flex: 1; max-width: 320px; background: var(--bg-ctl); border: 0;
-  border-radius: var(--r-s); height: var(--control-height); padding: 0 12px; font-size: var(--fs-m); color: inherit; outline: none; }
-.mg-search::placeholder { color: var(--text-muted); }
-.mg-search:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
+.mg-search { flex: 1; max-width: 320px; }
 .mg-count { color: var(--text-muted); font-size: var(--fs-m); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .mg-scroll { max-height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: var(--r-m);
@@ -2537,11 +2500,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    plutôt qu'une liste, jamais un état de chargement ou un tableau tronqué. */
 .ocr-root { display: flex; flex-direction: column; gap: 16px; }
 .ocr-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.ocr-search { flex: 1; min-width: 160px; max-width: 320px; background: var(--bg-ctl);
-  border: 1px solid var(--border2); border-radius: var(--r-s); padding: 6px 12px;
-  font-size: var(--fs-l); color: inherit; outline: none; }
-.ocr-search::placeholder { color: var(--text-muted); }
-.ocr-search:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
+.ocr-search { flex: 1; min-width: 160px; max-width: 320px; }
 
 .ocr-gateways { flex-wrap: wrap; height: auto; }
 .ocr-gateway-pill-label { display: inline-flex; align-items: center; gap: 6px; }
@@ -2721,15 +2680,6 @@ pre, code, .msg pre, .msg code { font-family: var(--code-font); }
 .seg button.on { background: var(--bg); color: var(--text-primary); }
 input[type="color"] { width: 40px; height: var(--control-height-compact); border: 1px solid var(--border2);
   border-radius: var(--r-s); background: transparent; padding: 1px; cursor: pointer; }
-/* sliders fins et sobres */
-input[type="range"].slider { -webkit-appearance: none; appearance: none; width: 170px;
-  height: 4px; border-radius: var(--r-s); outline: none; cursor: pointer;
-  background: linear-gradient(to right, var(--mark-neutral) 0 var(--p, 50%), var(--bg-ctl) var(--p, 50%) 100%); }
-input[type="range"].slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px;
-  /* marque en encre secondaire — exception gelée, voir .dot.claude */
-  height: 14px; border-radius: var(--r-pill); background: var(--fg2); border: none;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.4); transition: transform var(--motion-fast) var(--ease-out); }
-input[type="range"].slider::-webkit-slider-thumb:hover { transform: scale(1.15); }
 .settings-btn { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
 .settings-btn:hover { color: var(--text-primary); }
 /* explorateur de fichiers */
@@ -2791,7 +2741,7 @@ input[type="range"].slider::-webkit-slider-thumb:hover { transform: scale(1.15);
 .model-menu.model-only .model-effort-legacy { display: none; }
 .model-menu.model-only .model-list { position: static; width: 230px; }
 .model-menu.model-only .model-list.has-search { display: flex; flex-direction: column; overflow: hidden; }
-.model-search-field { flex: none; padding: 2px 6px 6px; }
+.model-search-field { flex: none; margin: 2px 6px 6px; }
 .model-options { min-width: 0; }
 .model-list.has-search .model-options { min-height: 0; overflow-y: auto; }
 .model-no-match { color: var(--text-disabled); font-size: var(--fs-m); margin: 0; padding: 12px 8px; }
@@ -2920,9 +2870,6 @@ input[type="range"].slider::-webkit-slider-thumb:hover { transform: scale(1.15);
 /* version sans padding : mêmes métriques que le texte de la textarea */
 .slash-cmd-inline { color: var(--info); background: color-mix(in srgb, var(--info) 12%, transparent);
   border-radius: var(--r-s); }
-.url-input { width: 260px; background: var(--bg-ctl); border: 1px solid var(--border);
-  border-radius: var(--r-s); color: inherit; padding: 4px 12px; font-size: var(--fs-m); outline: none; }
-.plus-wrap { position: relative; }
 /* barre d'outils de la surface (la bascule entre surfaces vit dans le rail) */
 .surface-bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px;
   background: var(--surface-header); }
@@ -2945,8 +2892,7 @@ button.ghost:disabled { opacity: var(--disabled-opacity); cursor: default; }
 /* galerie de thèmes */
 .theme-search { display: block; width: 100%; box-sizing: border-box;
   background: var(--bg-ctl); border: 1px solid var(--border2); border-radius: var(--r-m);
-  color: inherit; padding: 8px 16px; font-size: var(--fs-l); outline: none; margin-bottom: 8px; }
-.theme-search:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
+  color: inherit; padding: 8px 16px; font-size: var(--fs-l); margin-bottom: 8px; }
 .theme-gallery { margin-bottom: 4px; }
 .theme-current { border: 1px solid var(--border2); border-radius: var(--r-m);
   background: var(--bg-card); margin-bottom: 6px; }
@@ -2970,9 +2916,6 @@ button.ghost:disabled { opacity: var(--disabled-opacity); cursor: default; }
   min-height: calc(var(--chat-fs, var(--fs-xl)) * var(--chat-lh, 1.7));
   height: calc(var(--chat-fs, var(--fs-xl)) * var(--chat-lh, 1.7)); overflow-y: hidden; }
 .plus-up { min-width: 240px; }
-/* position: static neutralise le position:fixed/left:56px/z-index:120 hérité
-   de .rail-menu (toujours nécessaire à Rail.tsx, non migré) — le Popup Base UI
-   n'a plus besoin de se positionner lui-même, le Positioner Base UI s'en charge. */
 /* Reprendre une session (SHELL-29) : un panneau de menu ordinaire — titre en
    eyebrow, SegmentedControl, recherche, liste ; Échap ou clic dehors ferme. */
 .resume-pop { width: 340px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -3595,8 +3538,7 @@ body.dragging iframe { pointer-events: none; }
 .sidebar input, .sidebar textarea { user-select: text; -webkit-user-select: text; }
 .pin-rename { margin: 8px 12px 4px; width: calc(100% - 20px); background: var(--bg-ctl);
   border: 1px solid var(--border); border-radius: var(--r-s); color: var(--text-primary);
-  padding: 4px 8px; font-size: var(--fs-m); outline: none; box-sizing: border-box; }
-.pin-rename:focus { border-color: var(--border2); }
+  padding: 4px 8px; font-size: var(--fs-m); box-sizing: border-box; }
 .sidebar li { position: relative; }
 
 /* ===== Typographie de craft (plan 023, étape 3) ===== */
@@ -3638,13 +3580,6 @@ body.dragging iframe { pointer-events: none; }
   .msg.is-streaming > *,
   .msg.is-streaming .sw, .thinking-live-stream .sw { animation: none; }
 }
-
-/* focus visible sur les champs qui neutralisaient l'outline sans remplacement */
-.rename:focus-visible,
-.fly-rename:focus-visible,
-.set-row-ctl select:focus-visible, input[type="range"].slider:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset); }
 
 /* actions révélées au hover : visibles aussi au focus clavier (audit §4) */
 .qa-msg.assistant:focus-within .qa-inject-one, .qa-inject-one:focus-visible { opacity: 1; }
@@ -4267,7 +4202,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .int-input { display: block; width: 100%; margin-top: 4px; padding: 4px 8px; font: inherit;
   font-size: var(--fs-m); color: var(--text-primary); background: var(--bg-side);
   border: 1px solid var(--border2); border-radius: var(--r-s); }
-.int-input:focus { outline: none; border-color: var(--accent); }
 /* raison de la demande, plan à valider, aperçu de modification, consigne
    de refus (Claude Code : mêmes informations que la question du terminal) */
 .int-reason { margin-top: 4px; font-size: var(--fs-s); color: var(--text-muted); white-space: pre-wrap; }
@@ -4361,8 +4295,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
   font-variant-numeric: tabular-nums; }
 .appr-consigne { margin-top: 8px; }
 .appr-consigne .int-input { margin-top: 0; padding: 4px 12px; }
-.appr-consigne .int-input:focus, .appr-consigne .int-input:focus-visible { border-color: var(--selection-border);
-  box-shadow: none; }
 .appr-hint { display: block; margin-top: 4px; font-size: var(--fs-s); color: var(--text-muted); }
 /* répondue : une ligne, pas de carte */
 .int-card.appr.is-done { padding: 0; background: none; box-shadow: none; }
@@ -4452,15 +4384,13 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .goal-editor-hint { color: var(--text-muted); font-size: var(--fs-xs); }
 .goal-editor input { width: 100%; background: var(--bg); border: 1px solid
   color-mix(in srgb, var(--text-primary) 14%, transparent); border-radius: var(--r-s);
-  padding: 8px 8px; color: var(--text-primary); font-size: var(--fs-m); outline: none; }
-.goal-editor input:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
+  padding: 8px 8px; color: var(--text-primary); font-size: var(--fs-m); }
 .goal-editor-actions { display: flex; justify-content: flex-end; align-self: flex-end; gap: 0; }
 .goal-editor button { font-size: var(--fs-s); }
 /* champ lettre du sélecteur d'icônes projet */
 .icon-letter { width: 100%; box-sizing: border-box; margin-top: 6px; background: var(--bg-ctl);
   border: 1px solid var(--border2); border-radius: var(--r-s); color: var(--text-primary);
-  padding: 4px 8px; font: inherit; font-size: var(--fs-m); text-align: center; outline: none; }
-.icon-letter:focus { border-color: var(--accent); }
+  padding: 4px 8px; font: inherit; font-size: var(--fs-m); text-align: center; }
 /* ===== popover effort façon Claude Code desktop (slider glissable) ===== */
 /* .effort-pop supprimé : l'effort vit dans le popover modèle (plan 020) */
 /* Rail fin : l'ACCENT porte la valeur choisie, rien d'autre. L'ambre marquait

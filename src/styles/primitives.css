@@ -14,10 +14,12 @@
   outline-offset: var(--focus-ring-offset);
 }
 /* Un champ où l'on écrit porte déjà son curseur : c'est son propre contour qui
- * se renforce, en gris. L'accent reste à l'action et à la sélection. */
+ * se renforce, un trait gris d'un pixel. L'accent reste à l'action et à la
+ * sélection. */
 :is([data-slot="input"], [data-slot="textarea"], [data-slot="input-group"],
     input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), textarea) {
   --focus-ring-color: var(--focus-field-color);
+  --focus-ring-width: 1px;
   --focus-ring-offset: calc(-1 * var(--focus-ring-width));
 }
 

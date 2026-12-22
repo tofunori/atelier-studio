@@ -14,11 +14,9 @@ import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Tooltip } from "../ui/Tooltip";
 import { LiveContextEye, type LiveContextBinding } from "./LiveContextEye";
-import { RowButton } from "../ui";
+import { RowButton, SearchField } from "../ui";
 import { Kbd } from "../shadcn/kbd";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../shadcn/popover";
-import { Field, FieldLabel } from "../shadcn/field";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "../shadcn/input-group";
 import type { FollowUpMode } from "../../lib/chatDraftStore";
 import { KbPicker, type KbBinding } from "./KbPicker";
 import { ConsigneMenu } from "./ConsigneMenu";
@@ -36,7 +34,7 @@ import type { Specialiste } from "../../lib/specialistes";
 import { codexSupportsFastMode, groupAntigravityModels, modelDisplayLabel } from "../../lib/modelCatalog";
 import { OPENCODE_GO_LOGIN_COMMAND, launchAgentSetupCommand } from "../../lib/setupEnvironment";
 import { wsSend } from "../../lib/wsBus";
-import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RotateCwIcon, SearchIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
+import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RotateCwIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
 import type { DictationPhase } from "./useComposerDictation";
 import { modeApresPlan } from "./modeApresPlan";
 import { MenuChevron, MenuRadio, MenuStar, MenuSwitch, MenuTitle } from "./composerMenuParts";
@@ -716,21 +714,13 @@ export function ComposerControls(p: {
                       </MenuTitle>
                     </div>
                     {menuProvider === "opencode" && (
-                      <Field className="model-search-field">
-                        <FieldLabel className="tw:sr-only">{t("settings.model-search")}</FieldLabel>
-                        <InputGroup>
-                          <InputGroupInput
-                            type="search"
-                            value={modelQuery}
-                            placeholder={t("settings.model-search")}
-                            aria-label={t("settings.model-search")}
-                            onChange={(event) => setModelQuery(event.target.value)}
-                          />
-                          <InputGroupAddon align="inline-end">
-                            <SearchIcon />
-                          </InputGroupAddon>
-                        </InputGroup>
-                      </Field>
+                      <SearchField
+                        className="model-search-field"
+                        value={modelQuery}
+                        placeholder={t("settings.model-search")}
+                        aria-label={t("settings.model-search")}
+                        onChange={(event) => setModelQuery(event.target.value)}
+                      />
                     )}
                     <div className="model-options">
                     <div className="cm-card">

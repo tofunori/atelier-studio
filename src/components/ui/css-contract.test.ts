@@ -896,18 +896,15 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   // Écarts 2026-09-06 (relevé design) : les ombres de surfaces élevées
   // (menus/popovers/modales) passent par --elev, les chips/cartes/petits
   // contrôles flottants par --elev-soft — plus de rgba(0,0,0,…) littéral en
-  // dehors des palettes :root. Trois exceptions JUSTIFIÉES restent : ce ne
-  // sont pas des surfaces (fond+contenu), mais des ombres de PETITS CONTRÔLES
-  // ou de retour visuel ponctuel — allowlist gelée, ne peut que rétrécir.
-  //   - .slider::-webkit-slider-thumb (App.css) : galet de curseur, ombre de
-  //     relief sur un knob de 14px, pas une surface élevée.
+  // dehors des palettes :root. Une exception JUSTIFIÉE reste : ce n'est pas une
+  // surface (fond+contenu), mais un retour visuel ponctuel — allowlist gelée,
+  // ne peut que rétrécir.
   //   - .workspace-drop-preview (App.css) : halo de retour visuel pendant un
   //     drag, combiné à un anneau interne teinté --info — sémantique de
   //     drop-target, pas un rôle d'élévation statique.
   it("box-shadow : aucun rgba() littéral hors :root (App.css + CSS de composants), sauf allowlist gelée", () => {
     const stripRoot = (css: string) => css.replace(/^:root[^{]*\{[^}]*\}/gm, "");
     const rgbaShadowAllow = [
-      { file: "App.css", needle: ".slider::-webkit-slider-thumb", pattern: /\.slider::-webkit-slider-thumb\s*\{[^}]*box-shadow:[^;]*rgba\(/ },
       { file: "App.css", needle: ".workspace-drop-preview", pattern: /^\.workspace-drop-preview \{[^}]*box-shadow:[^;]*rgba\(/m },
     ];
     const appBody = stripRoot(appCss);
@@ -1311,6 +1308,9 @@ describe("contrat lot 2 (socle)", () => {
     for (const [name, src] of shadcnSources) {
       expect(src, name).not.toMatch(/focus-visible:ring-[1-9]|focus-visible:outline-2|outline-ring\b/);
       expect(src, name).not.toMatch(/disabled:opacity-50|opacity-50/);
+      // « outline » seul reprend le style laissé par « outline-none » : l'anneau
+      // disparaissait. Il faut dire « outline-solid ».
+      expect(src, name).not.toMatch(/focus-(?:visible|within)\]?:outline(?=[\s"])/);
     }
     // et dans les feuilles : tout outline posé au focus est l'anneau commun (ou none)
     const offenders: string[] = [];
