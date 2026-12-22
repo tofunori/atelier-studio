@@ -515,11 +515,42 @@ test('docx: après un menu, un zoom ou un clic dans une barre, on continue d\'é
     await settled(page);
     await type(c);
   }
-  await page.locator('#ddView').click();
-  await page.locator('.menu.show .mi', {hasText: 'Lecture'}).click();
-  await settled(page);
-  await type('k');
+  // La vue Original ne s'écrit pas : la page rend le clavier, et le reprend ensuite.
+  for (const [names, c] of [[['Lecture'], 'k'], [['Original', 'Révision'], 'l']] as const) {
+    for (const name of names) {
+      await page.locator('#ddView').click();
+      await page.locator('.menu.show .mi', {hasText: name}).click();
+      await settled(page);
+    }
+    await type(c);
+  }
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+});
+
+test('docx: ⌘↑ montre le haut de la première page, ⌘↓ la dernière ligne sans la coller au bord', async ({page, project}) => {
+  await page.setViewportSize({width: 1240, height: 900});
+  await open(page, project, REVISED);
+  await caretIn(page, LINE);
+  const [start, end] = process.platform === 'darwin' ? ['Meta+ArrowUp', 'Meta+ArrowDown'] : ['Control+Home', 'Control+End'];
+  /** Place du curseur : son paragraphe, et sa ligne depuis les bords de la vue. */
+  const caret = () => page.evaluate(() => {
+    const s = getSelection()!, host = document.getElementById('scroll')!, h = host.getBoundingClientRect();
+    const p = (s.focusNode instanceof HTMLElement ? s.focusNode : s.focusNode!.parentElement!).closest<HTMLElement>('.d-p')!;
+    const r = s.getRangeAt(0).getClientRects()[0] || p.getBoundingClientRect();
+    const body = document.querySelectorAll('#paper .d-k > .d-p');
+    return {first: p === body[0], last: p === body[body.length - 1], above: r.top - h.top, below: h.top + host.clientHeight - r.bottom, top: host.scrollTop};
+  });
+  await page.keyboard.press(start);
+  await expect.poll(async () => (await caret()).top).toBe(0);
+  expect((await caret()).first).toBe(true);
+  await page.keyboard.press(end);
+  await expect.poll(async () => (await caret()).below).toBeGreaterThan(38);
+  const at = await caret();
+  expect(at.last).toBe(true);
+  expect(at.above).toBeGreaterThan(38);
+  // Aller-retour : toujours le haut de la page, jamais la première ligne collée au bord.
+  await page.keyboard.press(start);
+  await expect.poll(async () => (await caret()).top).toBe(0);
 });
 
 test('docx: au clavier dans un menu, le choix s\'applique au passage sélectionné, et la sélection reste', async ({page, project}) => {

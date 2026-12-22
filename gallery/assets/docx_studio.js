@@ -3017,18 +3017,21 @@
     if (!linesFrame) restorePlace();
   }
 
-  /** Référence d'un paragraphe pour la base, dans l'état `m` : son paraId
-   *  (stable quand une Entrée décale les rangs) s'il est unique, sinon son
-   *  rang dans son histoire. */
-  function refFor(m       , idx        )         {
-    const p = m.paragraphs[idx];
-    const st = p.story || "";
-    let start = idx;
-    while (start > 0 && (m.paragraphs[start - 1].story || "") === st) start--;
-    const pid = p.para_id;
-    if (pid && m.paragraphs.filter((q) => q.para_id === pid).length === 1) return `${st ? `${st}.` : ""}id:${pid}`;
-    return refIn(st, start, idx);
+  /** Référence de paragraphes pour la base, dans l'état `m` : leur paraId
+   *  (stable quand une Entrée décale les rangs) s'il est unique, sinon leur
+   *  rang dans leur histoire. Un seul passage, même pour tout le texte. */
+  function refsFor(m       , idxs          )           {
+    const seen = new Map                (), first           = [];
+    m.paragraphs.forEach((p, i) => {
+      if (p.para_id) seen.set(p.para_id, (seen.get(p.para_id) || 0) + 1);
+      first.push(i && (m.paragraphs[i - 1].story || "") === (p.story || "") ? first[i - 1] : i);
+    });
+    return idxs.map((i) => {
+      const st = m.paragraphs[i].story || "", pid = m.paragraphs[i].para_id;
+      return pid && seen.get(pid) === 1 ? `${st ? `${st}.` : ""}id:${pid}` : refIn(st, first[i], i);
+    });
   }
+  const refFor = (m       , idx        ) => refsFor(m, [idx])[0];
   /** Retouche à envoyer pour le geste `x`, sur l'état `m` qui le précède ;
    *  `null` si le paragraphe visé n'est plus celui qu'on croit. */
   function opOf(x      , m       )            {
@@ -3043,7 +3046,8 @@
     if (x.k === "fmt") {
       const rs = x.ranges || [];
       if (rs.some((r) => !m.paragraphs[r.idx] || m.paragraphs[r.idx].text !== r.t)) return null;
-      const ops = rs.map((r) => ({ op: "format_range", paragraph: refFor(m, r.idx), start: r.s, end: r.e, props: x.props }));
+      const to = refsFor(m, rs.map((r) => r.idx));
+      const ops = rs.map((r, i) => ({ op: "format_range", paragraph: to[i], start: r.s, end: r.e, props: x.props }));
       return ops.length === 1 ? ops[0] : { op: "batch", ops };
     }
     const props = x.w && x.props ? { props: x.props } : {};
@@ -4217,6 +4221,8 @@
 
 
   const VIEW_LABEL                       = { revue: "Révision", final: "Lecture", original: "Original" };
+  /** La page avait le clavier quand on est passé à la vue Original. */
+  let typedHere = false;
   function setView(next      ) {
     holdPlace();
     view = next;
@@ -4225,7 +4231,14 @@
     const label = VIEW_LABEL[view];
     const dv = $("ddView").firstElementChild               ;
     if (dv.textContent !== label) dv.textContent = label;
+    // L'original ne s'écrit pas : la page y perd le clavier. Elle le retrouve
+    // en redevenant modifiable, sauf si autre chose l'a pris entre-temps.
+    if (view === "original" && document.activeElement === paper) typedHere = true;
     paper.contentEditable = view === "original" ? "false" : "true";
+    if (view !== "original" && typedHere) {
+      typedHere = false;
+      if (document.activeElement === document.body) paper.focus({ preventScroll: true });
+    }
     hideBubble();
     if (view === "original") figClear(); else figQueue();
     renderCards();
@@ -7840,14 +7853,18 @@
     if (late || !model?.page) askLines();
   });
   // Le bout du texte où ⌘↑, ⌘↓, Ctrl+Origine et Ctrl+Fin envoient le curseur
-  // dort peut-être : on le réveille avant que le navigateur l'y mène. Et ⌘A,
+  // dort peut-être : on le réveille avant que le navigateur l'y mène. Lui
+  // s'arrête dès que la ligne est visible, collée au bord : la vue va jusqu'au
+  // haut de la première feuille, ou suit le curseur comme à la frappe. Et ⌘A,
   // qui chez lui saute ce qui dort, se pose ici : tout le texte où l'on est.
   paper.addEventListener("keydown", (e) => {
     if (!model?.page || e.altKey || composing) return;
     if (e.metaKey ? e.key === "ArrowUp" || e.key === "ArrowDown" : e.ctrlKey && (e.key === "Home" || e.key === "End")) {
       const at = readSel();
       const [a, b] = storySpan(at ? at.a.idx : 0);
-      attend(byRank[e.key === "ArrowUp" || e.key === "Home" ? a : b]);
+      const up = e.key === "ArrowUp" || e.key === "Home";
+      attend(byRank[up ? a : b]);
+      requestAnimationFrame(() => { if (up && !a) scroller.scrollTop = 0; else followCaret(); });
     } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "a") {
       const at = readSel();
       if (!at) return;
