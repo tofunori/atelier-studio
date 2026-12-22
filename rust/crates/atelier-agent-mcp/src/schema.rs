@@ -254,8 +254,8 @@ pub fn docx_tool_definition() -> Value {
             "properties": {
                 "action": { "type": "string", "enum": DOCX_ACTIONS },
                 "path": { "type": "string", "description": "Path of the .docx, relative to the project or absolute" },
-                "from": { "type": "integer", "description": "read / images: first paragraph number" },
-                "to": { "type": "integer", "description": "read / images: last paragraph number" },
+                "from": { "type": "integer", "description": "read / images / format list: first paragraph number" },
+                "to": { "type": "integer", "description": "read / images / format list: last paragraph number" },
                 "start": { "type": "integer", "description": "images: resume at figure N (4 per call); review_progress: at comment N (40 per call)" },
                 "author": { "type": "string", "description": "review_progress: the reviewer (name or initials); default every author but the user" },
                 "since": { "type": "string", "description": "review_progress: a copy of the file as received, if Atelier kept none" },
@@ -281,6 +281,7 @@ pub fn docx_tool_definition() -> Value {
                 "highlight": { "type": "string", "description": "yellow, green, cyan, magenta…; none removes" },
                 "style": { "type": "string", "description": "format: paragraph style id (whole paragraph)" },
                 "align": { "type": "string", "enum": ["left", "center", "right", "both"] },
+                "list": { "type": "string", "enum": ["bullet", "number", "off", "in", "out"], "description": "format: Word list of the whole paragraph, or of paragraphs from..to: bullets, numbers (continue the list just above), none, one level deeper or shallower. Word writes the numbers: never type them" },
                 "query": { "type": "string", "description": "cite_search: author, year or title words, searched in the user's Zotero" },
                 "limit": { "type": "integer", "description": "cite_search: at most N items (8)" },
                 "keys": { "type": "array", "items": { "type": "string" }, "description": "cite: Zotero item keys from cite_search, in citation order; with citation, [] removes it" },

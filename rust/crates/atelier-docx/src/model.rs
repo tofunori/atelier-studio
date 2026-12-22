@@ -2,6 +2,7 @@
 
 use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::layout::{Look, Page, Styles};
+use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
 use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
@@ -62,8 +63,9 @@ pub struct Para {
     /// 0 = titre du document, 1-9 = niveau de titre.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<u8>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub list: bool,
+    /// Numéro ou puce, quand le paragraphe (ou son style) est dans une liste.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num: Option<Num>,
     /// left, center, right, both (justifié)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align: Option<String>,
@@ -398,6 +400,8 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
         let p = pref.node;
         parents.push(p.parent().map(|n| n.id()));
         let id = format!("{prefix}p{index}");
+        // Avant ses zones de texte : elles comptent après lui.
+        let num = draw.number(p);
         let inline = walk::inline(src, p, &mut state);
         let ppr = w_child(p, "pPr");
         let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);
@@ -469,7 +473,7 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
             para_id: p.attribute((W14, "paraId")).map(str::to_string),
             style,
             heading,
-            list: ppr.and_then(|n| w_child(n, "numPr")).is_some(),
+            num,
             align: ppr.and_then(|n| w_child(n, "jc")).and_then(|n| w_attr(n, "val")).map(|v| match v {
                 "start" => "left".to_string(),
                 "end" => "right".to_string(),
@@ -506,7 +510,8 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     let styles = docx.part("word/styles.xml")?;
     let levels = heading_levels(styles.as_deref());
     let theme = docx.part("word/theme/theme1.xml")?;
-    let looks = Styles::parse(styles.as_deref(), theme.as_deref());
+    let numbering = docx.part(crate::NUMBERING)?;
+    let looks = Styles::parse(styles.as_deref(), theme.as_deref(), numbering.as_deref());
     let comments_xml = docx.part(COMMENTS)?;
     let ext_xml = docx.part(COMMENTS_EXT)?;
     let src = docx.document_xml().to_string();
@@ -515,7 +520,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     let mut acc = Acc { captions: crate::figure::caption_styles(styles.as_deref()), ..Acc::default() };
     let page = crate::layout::page_in(&body_doc, &looks);
     let palette = shapes::Palette::read(theme.as_deref());
-    let draw = shapes::Cx { styles: &looks, palette: &palette, page: page.as_ref() };
+    let draw = shapes::Cx { styles: &looks, palette: &palette, page: page.as_ref(), numbers: Default::default() };
     let mut paragraphs = story_paragraphs(&src, &body_doc, &Scope::Body, "", &levels, &draw, &mut acc)?;
 
     // Notes, numérotées dans l'ordre de leurs appels dans le corps.
@@ -523,6 +528,8 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     for (part, tag, label, letter) in [(FOOTNOTES, "footnote", "note", 'n'), (ENDNOTES, "endnote", "note de fin", 'e')] {
         let Some(nsrc) = docx.part(part)? else { continue };
         let ndoc = xml::parse(&nsrc)?;
+        // Chaque partie compte ses listes pour elle.
+        draw.numbers.replace(Numbers::default());
         let mut order: Vec<i64> = Vec::new();
         for p in paragraphs.iter_mut() {
             for s in p.segments.iter_mut().filter(|s| s.kind == "object" && s.label.as_deref() == Some(label)) {
@@ -577,6 +584,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         let part = format!("word/{name}.xml");
         let Some(hsrc) = docx.part(&part)? else { continue };
         let hdoc = xml::parse(&hsrc)?;
+        draw.numbers.replace(Numbers::default());
         let paras = story_paragraphs(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &levels, &draw, &mut acc)?;
         headers.push(HeaderFooter { id: name, kind, which, paragraphs: paras });
     }

@@ -8,6 +8,8 @@
 //! Les entrées du zip non modifiées sont recopiées brutes (`raw_copy_file`).
 //!
 //! - [`model`] : vue du document (paragraphes, segments, suivis, commentaires).
+//! - [`lists`] : numéros et puces des listes, comptés comme Word ;
+//!   [`list_edit`] : les mettre, les retirer, changer de niveau.
 //! - [`review`] : accepter ou refuser un suivi.
 //! - [`edit`] : remplacer un passage, en suivi ou non.
 //! - [`comments`] : ajouter, répondre, résoudre, supprimer un commentaire.
@@ -37,6 +39,8 @@ pub mod edit;
 pub mod feedback;
 pub mod figure;
 pub mod layout;
+pub mod list_edit;
+pub mod lists;
 pub mod math;
 mod math_track;
 pub mod model;
@@ -72,6 +76,7 @@ pub use model::DocModel;
 pub const DOCUMENT: &str = "word/document.xml";
 pub const COMMENTS: &str = "word/comments.xml";
 pub const COMMENTS_EXT: &str = "word/commentsExtended.xml";
+pub(crate) const NUMBERING: &str = "word/numbering.xml";
 pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";
 
 #[derive(Debug)]

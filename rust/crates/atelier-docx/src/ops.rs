@@ -5,6 +5,7 @@
 //! paragraphe : sans paragraphe, le passage doit être unique dans le document.
 
 use crate::format::{self, ParaProps, RunProps};
+use crate::list_edit::{self, ListSet};
 use crate::review::{self, Decision};
 use crate::model::{DocModel, Segment};
 use crate::{Docx, Result, Signature, comments, edit, err, structure};
@@ -43,6 +44,10 @@ pub enum Op {
     FormatRange { paragraph: String, start: usize, end: usize, props: RunProps },
     FormatText { paragraph: Option<String>, find: String, occurrence: Option<usize>, props: RunProps },
     FormatParagraph { paragraph: String, props: ParaProps },
+    /// Puces et numéros des paragraphes : les mettre (`bullet`, `number`),
+    /// les retirer (`off` ; `unmark` laisse le texte en retrait), changer de
+    /// niveau (`in`, `out`).
+    List { paragraphs: Vec<String>, set: ListSet },
     /// Ligne vide au-dessus ou en dessous de celle du paragraphe (cellule).
     InsertRow { paragraph: String, #[serde(default)] above: bool },
     DeleteRow { paragraph: String },
@@ -128,6 +133,7 @@ impl Op {
             Op::Resolve { .. } => "résolution",
             Op::DeleteComment { .. } => "suppression de commentaire",
             Op::FormatRange { .. } | Op::FormatText { .. } | Op::FormatParagraph { .. } => "mise en forme",
+            Op::List { .. } => "liste",
             Op::InsertNote { .. } => "note",
             Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
             Op::InsertImage { .. } | Op::ReplaceImage { .. } | Op::DeleteImage { .. } => "figure",
@@ -314,6 +320,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             format::format_paragraph(docx, paragraph, props, tracked, sig)?;
             json!({})
         }
+        Op::List { paragraphs, set } => json!({"changed": list_edit::set_list(docx, paragraphs, *set, tracked, sig)?}),
         Op::InsertRow { paragraph, above } => {
             crate::table::insert_row(docx, paragraph, *above, tracked, sig)?;
             json!({})
@@ -486,6 +493,14 @@ fn para_line(p: &crate::model::Para) -> String {
         && st != "Normal" {
             let _ = write!(head, " [{st}]");
         }
+    // Le numéro que Word affiche : il n'est écrit nulle part dans le texte.
+    if let Some(n) = p.num.as_ref().filter(|n| !n.label.is_empty()) {
+        let _ = if n.bullet { write!(head, " [puce") } else { write!(head, " [numéro {}", n.label) };
+        if n.level > 0 && p.heading.is_none() {
+            let _ = write!(head, ", niveau {}", n.level + 1);
+        }
+        head.push(']');
+    }
     if let Some([t, r, c]) = p.cell {
         let _ = write!(head, " [tableau {t} ligne {r} cellule {c}]");
     }
@@ -524,6 +539,12 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
         let _ = writeln!(
             out,
             "Zones de texte : {boxes}. L'auteur les a posées sur la page, souvent par-dessus une figure pour y écrire ses propres valeurs : leur texte ({{zone de texte : …}}) fait partie du document au même titre que le reste, et l'action images montre chaque figure avec les zones posées dessus."
+        );
+    }
+    if model.all_paragraphs().any(|p| p.num.is_some()) {
+        let _ = writeln!(
+            out,
+            "Listes : [puce] et [numéro 2.1] devant un paragraphe sont écrits par Word, qui les recompte lui-même ; ne jamais les taper dans le texte. Les mettre, les retirer ou changer de niveau : action format, avec paragraph et list."
         );
     }
     let _ = writeln!(out, "Notation : [+ajout+]#id, [-suppression-]#id, ⟦c#id⟧…⟦/c#id⟧ = passage commenté, {{citation <id> : …}} = citation Zotero vivante (la changer avec l'action cite et son id, jamais à la main), {{équation N : LaTeX}} = équation Word (objet OMML), la N-ième du paragraphe, écrite en LaTeX (la corriger avec l'action equation : paragraph, equation=N, latex) ; {{objet : …}} non retouchable ; {{image N : …}} et {{graphique Excel N : …}} = N-ième figure du paragraphe, à voir avec l'action images, à remplacer (replace_figure : paragraph, image=N, figure) ou effacer (delete_figure) ; {{zone de texte : …}} = texte d'un cadre posé sur la page (lignes séparées par /), non retouchable ici.\n");

@@ -166,7 +166,7 @@ mod tests {
             para_id: Some("1A2B".into()),
             style: None,
             heading: None,
-            list: false,
+            num: None,
             align: None,
             cell: None,
             mark_change: Some(3),
