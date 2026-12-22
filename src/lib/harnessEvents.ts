@@ -516,7 +516,23 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     if (mid) {
       const idx = replay ? replay.messageIndex(mid) : next.findIndex((x) => x.kind === "user" && x.meta?.messageId === mid);
       if (idx >= 0) {
-        putHistoryRow(next, idx, { ...next[idx], meta: ev.meta, ...(ev.context ? { context: ev.context } : {}) }, replay);
+        // Une bulle locale rejouée ne reprend jamais la place du serveur.
+        if (!meta && harnessMeta(next[idx])) {
+          putHistoryRow(next, idx, { ...ev, ...next[idx] } as AgentEvent, replay);
+          return next;
+        }
+        const row = { ...next[idx], meta: ev.meta, ...(ev.context ? { context: ev.context } : {}) } as AgentEvent;
+        // Resté en attente pendant une réponse, un message est réinscrit dans
+        // le tour qui le prend : la bulle quitte la réponse qu'elle coupait et
+        // se pose devant la sienne, là où l'historique la relira.
+        const depasse = meta && next.slice(idx + 1).some((x) => {
+          const suivant = harnessMeta(x);
+          return suivant != null && suivant.turnId !== meta.turnId;
+        });
+        if (depasse) {
+          removeHistoryRow(next, idx, replay);
+          putHistoryRow(next, next.length, row, replay);
+        } else putHistoryRow(next, idx, row, replay);
         return next;
       }
     }

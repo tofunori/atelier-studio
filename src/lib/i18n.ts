@@ -1355,6 +1355,7 @@ const fr = {
   "event.steered": "steer transmis",
   "event.permission-fallback": "mode de permission non reconnu — repli lecture seule",
   "event.session-cleared": "session Codex réinitialisée",
+  "event.session-restored": "conversation reprise : l’agent l’avait oubliée, Atelier lui a redonné l’historique",
   "event.notice": "avis",
   "event.thinking": "réflexion…",
   "git.agent-turn": "Tour agent",
@@ -4295,6 +4296,7 @@ const en: Record<keyof typeof fr, string> = {
   "event.steered": "steer sent",
   "event.permission-fallback": "unrecognized permission mode — read-only fallback",
   "event.session-cleared": "Codex session reset",
+  "event.session-restored": "conversation resumed: the agent had lost it, Atelier gave it the history back",
   "event.notice": "notice",
   "event.thinking": "thinking…",
   "git.agent-turn": "Agent turn",
@@ -5949,6 +5951,7 @@ export function eventLabel(name: string): string {
   if (name === "__steered") return t("event.steered");
   if (name === "__permission-fallback") return t("event.permission-fallback");
   if (name === "__session-cleared") return t("event.session-cleared");
+  if (name === "__session-restored") return t("event.session-restored");
   if (name === "__notice") return t("event.notice");
   if (name.startsWith("__edits:")) {
     const files = name.slice("__edits:".length).trim();

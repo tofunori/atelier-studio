@@ -59,6 +59,38 @@ describe("reduceHarnessEvent — branches", () => {
     expect(three).toHaveLength(2);
   });
 
+  it("un message resté en attente passe dans le tour qui le prend, en direct comme au rejeu", () => {
+    const m = (turnId: string, sequence: number, extra = {}) =>
+      meta({ eventId: `${turnId}-${sequence}`, turnId, sequence, ...extra });
+    const serveur: AgentEvent[] = [
+      { kind: "user", text: "un", meta: m("t1", 1, { messageId: "m-1" }) },
+      { kind: "delta", text: "réponse ", meta: m("t1", 2, { durable: false }) },
+      { kind: "user", text: "deux", meta: m("t1", 3, { messageId: "m-2" }) },
+      { kind: "text", text: "réponse au premier", meta: m("t1", 4) },
+      { kind: "done", ok: true, result: "", meta: m("t1", 5) } as AgentEvent,
+      { kind: "user", text: "deux", meta: m("t2", 6, { messageId: "m-2" }) },
+      { kind: "text", text: "réponse au second", meta: m("t2", 7) },
+    ];
+    // La bulle posée au moment de l'envoi, avec l'image que le serveur n'a pas.
+    const locale: AgentEvent = {
+      kind: "user", text: "deux", ts: FIXED_TS, imageUrl: "data:image/png;base64,xyz",
+      meta: { provisional: true, messageId: "m-2" },
+    };
+    const direct = runLive([...serveur.slice(0, 2), locale, ...serveur.slice(2)]);
+    const textes = (list: AgentEvent[]) => list.filter((e) => "text" in e).map((e) => (e as { text: string }).text);
+    expect(textes(direct)).toEqual(["un", "réponse au premier", "deux", "réponse au second"]);
+    expect(direct.find((e) => e.kind === "user" && e.text === "deux")).toMatchObject({
+      imageUrl: "data:image/png;base64,xyz", meta: { turnId: "t2" },
+    });
+    expect(textes(materializeHarnessHistory(serveur))).toEqual(textes(direct));
+    // Pris en route, il reste là où l'agent l'a lu.
+    expect(textes(runLive([...serveur.slice(0, 2), locale, ...serveur.slice(2, 4)])))
+      .toEqual(["un", "réponse au premier", "deux"]);
+    // Relu après une coupure : la bulle locale n'efface pas la place du serveur.
+    const apres = reduceHarnessEvent(materializeHarnessHistory(serveur.slice(5)), locale);
+    expect(apres[0]).toMatchObject({ imageUrl: "data:image/png;base64,xyz", meta: { turnId: "t2" } });
+  });
+
   it("thinking_delta accumule puis thinking final remplace le bloc live", () => {
     const out = runLive([
       { kind: "thinking_delta", text: "je ", meta: meta({ eventId: "t1", sequence: 1 }) },
