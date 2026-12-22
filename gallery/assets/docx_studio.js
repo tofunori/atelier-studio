@@ -252,7 +252,7 @@
    *  `api` le rejoue sur le dernier modèle reçu et rend `r.model` comme
    *  avant. Base différente (autre onglet, relecture) : modèle complet. */
   const DELTA_URLS = new Set(["/docx/op", "/docx/undo"]);
-  const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks } = AtelierDocxModel;
+  const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
   async function api(url        , body          )               {
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
     const sent = delta ? { ...(body          ), delta: true } : body;
@@ -502,6 +502,58 @@
     if (s.sub) wrap("sub");
     return inner;
   }
+  // ------------------------------------------------ numéros et puces
+  // Le numéro d'un élément de liste (`Para.num`, compté par la base) se
+  // dessine devant le texte sans en faire partie : `::before`, que ni le
+  // curseur, ni la sélection, ni la lecture du texte ne rencontrent.
+  const pen = document.createElement("canvas").getContext("2d") ;
+  const inkWidths = new Map                ();
+  /** Largeur de `text` dans cette police (au sens de `canvas`), pour un corps de 1. */
+  function inkWidth(text        , face        )         {
+    const key = `${face}|${text}`;
+    let w = inkWidths.get(key);
+    if (w === undefined) {
+      pen.font = face;
+      w = pen.measureText(text).width / 100;
+      if (inkWidths.size > 4000) inkWidths.clear();
+      inkWidths.set(key, w);
+    }
+    return w;
+  }
+  /** Pose le numéro d'un paragraphe à la place que Word lui donne, avec ceux
+   *  qu'il a dans les vues Lecture et Original quand ils diffèrent. Rend vrai
+   *  si le texte qui suit commence ailleurs. */
+  function dressNum(el             , num                 , look      )          {
+    const st = el.style, was = st.getPropertyValue("--nw") + st.getPropertyValue("--nw-read") + st.getPropertyValue("--nw-orig");
+    el.classList.toggle("d-num", !!num);
+    for (const k of ["num", "read", "orig"]) delete el.dataset[k];
+    for (const k of ["--nw", "--nx", "--nw-read", "--nx-read", "--nw-orig", "--nx-orig", "--n-font", "--n-size", "--n-b", "--n-i", "--n-caps", "--n-ink"]) st.removeProperty(k);
+    if (num) {
+      const font = num.font || look.font, size = num.size || look.size || 10;
+      const face = `${num.i ?? look.i ? "italic " : ""}${num.b ?? look.b ? "bold " : ""}100px ${font ? `"${font}", ` : ""}"Times New Roman", serif`;
+      const put = (key                         , label        , end        ) => {
+        // Un symbole reste à l'encre du texte, jamais un émoji en couleur.
+        const shown = ((num.caps ?? look.caps) ? label.toUpperCase() : label).replace(/\p{Extended_Pictographic}/gu, "$&\uFE0E");
+        el.dataset[key] = shown;
+        const { back, room } = AtelierDocxPages.numSpot(num, look, inkWidth(shown, face) * size, inkWidth(" ", face) * size);
+        st.setProperty(`--nw${end}`, shU(Math.round(room * 100) / 100));
+        if (back) st.setProperty(`--nx${end}`, shU(-Math.round(back * 100) / 100));
+      };
+      put("num", num.label, "");
+      if (num.read !== undefined) put("read", num.read, "-read");
+      if (num.original !== undefined) put("orig", num.original, "-orig");
+      if (num.font) st.setProperty("--n-font", `"${num.font}", "Times New Roman", serif`);
+      if (num.size) st.setProperty("--n-size", shU(num.size));
+      if (num.b !== undefined) st.setProperty("--n-b", num.b ? "bold" : "normal");
+      if (num.i !== undefined) st.setProperty("--n-i", num.i ? "italic" : "normal");
+      if (num.caps !== undefined) st.setProperty("--n-caps", num.caps ? "uppercase" : "none");
+      if (num.color && num.color !== "000000") st.setProperty("--n-ink", `#${num.color}`);
+      // Sans les feuilles de Word, le retrait se règle au niveau (docx_studio.css).
+      if (!model .page) st.setProperty("--nl", String(num.level + 1));
+    }
+    return was !== st.getPropertyValue("--nw") + st.getPropertyValue("--nw-read") + st.getPropertyValue("--nw-orig");
+  }
+
   // ------------------------------------------- zones de texte et formes
   // Word laisse poser sur la page des zones de texte, des traits et des
   // formes ancrés à un paragraphe : un élève y écrit ses valeurs par-dessus
@@ -533,7 +585,7 @@
     if (l.right) st.paddingRight = shU(l.right);
     if (l.first) st.textIndent = shU(l.first);
     if (l.align && l.align !== "left") el.classList.add(`a-${l.align}`);
-    if (t.num?.label) el.appendChild(document.createTextNode(`${t.num.label} `));
+    dressNum(el, t.num, l);
     for (const r of t.runs) {
       const span = document.createElement("span");
       span.appendChild(styled(r       ));
@@ -695,7 +747,7 @@
     if (p.look && model .page) applyLook(el, p.look);
     else if (p.heading !== undefined && p.heading !== null) el.classList.add(`h${Math.min(p.heading, 3)}`);
     if (p.align && p.align !== "left") el.classList.add(`a-${p.align}`);
-    if (p.num) el.classList.add("list");
+    if (p.num) dressNum(el, p.num, p.look || {});
     const changes = changeById();
     const mark = p.mark_change !== undefined ? changes.get(p.mark_change) : undefined;
     let changed = mark;
@@ -1034,6 +1086,13 @@
     }
     // Beaucoup d'un coup : la passe qui vient les mesure ensemble.
     for (const k of todo) repaint(k, todo.length > 8);
+    // Les éléments de liste comptés autrement : leur numéro seul.
+    const drawn = new Set(todo);
+    for (let k = 0; k < now.length; k++) {
+      const num = N[k].num, was = from[k] >= 0 ? P[from[k]].num : undefined;
+      if (num === was || !num || !was || drawn.has(k) || (num.label === was.label && num.read === was.read && num.original === was.original)) continue;
+      if (dressNum(now[k], num, N[k].look || {})) scheduleLines(k);
+    }
     for (const c of hit) {
       c.exact = false;
       c.tries = 0;
@@ -2165,23 +2224,35 @@
     }
     if (jolt && keep && !composing) setCaret(keep.a, collapsed(keep) ? undefined : keep.b);
   }
-  /** Marge d'un morceau éveillé : numéros de ligne de Word, comptés ligne
-   *  affichée par ligne affichée sur le corps, et barres coupées par feuille. */
+  /** Marge d'un morceau éveillé, sur le calque des numéros : un numéro par
+   *  ligne affichée du corps, comme `w:lnNumType`, et un trait par feuille le
+   *  long d'un paragraphe retouché (d'un seul tenant, il traversait le saut de
+   *  page, 2026-11-16). */
   function decorate(c       , pg      ) {
-    splitBars(c);
     const ln = pg.line_numbers;
-    if (!ln) { c.marge?.remove(); c.marge = null; return; }
     const stride = pg.height * ptPx + GAP;
-    const size = (ln.size || 10) * ptPx;
-    const x = ((pg.left - ln.distance) * ptPx).toFixed(2);
+    const size = (ln?.size || 10) * ptPx;
+    const x = ln ? ((pg.left - ln.distance) * ptPx).toFixed(2) : "";
     let n = c.line, sheet = c.sheet, html = "";
+    let bar                                                                   = null;
+    const close = () => {
+      if (bar) html += `<i style="top:${bar.top.toFixed(2)}px;height:${(bar.bottom - bar.top).toFixed(2)}px;background:${esc(bar.bl.el.style.getPropertyValue("--rev-color"))}"></i>`;
+      bar = null;
+    };
     eachLine(c, (bl, top, bottom) => {
-      if (!bl.num) return;
       const p = Math.floor(top / stride);
+      if (bar && bar.bl === bl && bar.sheet === p) bar.bottom = bottom;
+      else {
+        close();
+        if (bl.el.classList.contains("changed")) bar = { bl, sheet: p, top, bottom };
+      }
+      if (!ln || !bl.num) return;
       if (p !== sheet) { sheet = p; if (ln.restart === "newPage") n = ln.start; }
       if (n % ln.count_by === 0) html += `<span style="left:${x}px;top:${(bottom - size * 1.15).toFixed(2)}px">${n}</span>`;
       n++;
     });
+    close();
+    if (!html) { c.marge?.remove(); c.marge = null; c.sig = ""; return; }
     if (!c.marge) {
       c.marge = document.createElement("div");
       let next                     = null;
@@ -2193,33 +2264,6 @@
     c.sig = sig;
     c.marge.style.fontSize = `${size}px`;
     c.marge.innerHTML = html;
-  }
-  /** Barre de marge d'un paragraphe retouché coupé sur deux feuilles : un
-   *  trait par feuille, rien dans l'intervalle (la barre traversait le saut
-   *  de page, 2026-11-16). La barre (`::before`, de 4 px sous le haut à 4 px
-   *  au-dessus du bas) prend un dégradé à arrêts francs. */
-  function splitBars(c       ) {
-    const want = new Map                     ();
-    c.blocks.forEach((bl, b) => {
-      const own = c.cuts.filter((g) => g.b === b && g.line);
-      if (!own.length || !bl.el.classList.contains("changed")) return;
-      // Une bande par feuille : [haut de sa première ligne, bas de sa dernière], depuis le haut de la barre.
-      const h = bl.h + own.reduce((s, g) => s + g.h, 0) - 8;
-      const px = (y        ) => `${Math.max(0, Math.min(h, y - 4)).toFixed(1)}px`;
-      const stops           = [];
-      let add = 0, end = "0px";
-      own.forEach((g, i) => {
-        const to = px(bl.lines[2 * g.line - 1] + add);
-        add += g.h;
-        const next = px(bl.lines[2 * g.line] + add);
-        stops.push(`var(--rev-color) ${end} ${to}`, `transparent ${to} ${next}`);
-        end = next;
-        if (i === own.length - 1) stops.push(`var(--rev-color) ${next} ${h.toFixed(1)}px`);
-      });
-      want.set(bl.el, `linear-gradient(to bottom, ${stops.join(", ")})`);
-    });
-    for (const el of Array.from(c.el.querySelectorAll             (".d-p[style*='--bar']"))) if (!want.has(el)) el.style.removeProperty("--bar");
-    for (const [el, bar] of want) if (el.style.getPropertyValue("--bar") !== bar) el.style.setProperty("--bar", bar);
   }
   /** Tout ce qui se dessine autour du texte éveillé. */
   function trim(pg      , on                 ) {
@@ -2458,6 +2502,8 @@
       blockAt.set(next, bl);
     }
     if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02) {
+      const bar = (el             ) => el.classList.contains("changed") && el.style.getPropertyValue("--rev-color");
+      if (bar(next) !== bar(old)) decorate(c, model .page );
       c.stale = true;
       later(400);
       return;
@@ -2764,6 +2810,10 @@
       const out = ops.map((o) => moveOp(o, base, fresh));
       return out.every(Boolean) ? { ...op, ops: out         } : null;
     }
+    if (Array.isArray(op.paragraphs)) {
+      const out = (op.paragraphs            ).map((paragraph) => moveOp({ op: "format_paragraph", paragraph }, base, fresh)?.paragraph);
+      return out.every(Boolean) ? { ...op, paragraphs: out } : null;
+    }
     if (op.expect) return op; // visé par identifiant : le serveur vérifie la cible
     const keys = POS_OF[op.op          ];
     if (!keys && !WHOLE_PARA.has(op.op          ) && op.op !== "join") return null;
@@ -2941,13 +2991,15 @@
     if (!p) return m;
     const [L, R] = cutSegs(p.segments, x.s);
     const first = keepMark(p, { ...p, para_id: undefined, mark_change: undefined, pend_mark: x.tracked ? "ins" : undefined, segments: L, text: segsText(L) });
-    let second = keepMark(p, { ...p, id: bumpId(p.id, 1), segments: R, text: segsText(R) });
+    // Le numéro suivant, en attendant que la base ait tout recompté.
+    const num = p.num && { ...p.num, label: nextLabel(p.num.label, p.num.bullet), read: undefined, original: undefined };
+    let second = keepMark(p, { ...p, id: bumpId(p.id, 1), num, segments: R, text: segsText(R) });
     // Entrée en fin de titre ou de légende : la suite prend le style suivant,
     // et l'allure d'un paragraphe qui l'a déjà.
     const next = x.s >= cp(p.text) ? m.styles.find((s) => s.id === (p.style || "Normal")) : undefined;
     if (next?.next) {
       const like = m.paragraphs.find((q) => (q.style || "Normal") === next.next && (q.story || "") === (p.story || "") && !q.cell && !q.num);
-      second = { ...second, style: next.next, heading: m.styles.find((s) => s.id === next.next)?.heading, mark: undefined, ...(like ? { look: like.look, align: like.align } : {}) };
+      second = { ...second, style: next.next, heading: m.styles.find((s) => s.id === next.next)?.heading, mark: undefined, num: undefined, ...(like ? { look: like.look, align: like.align } : {}) };
     }
     const paragraphs = m.paragraphs.slice(0, x.idx).concat([first, second], m.paragraphs.slice(x.idx + 1));
     return withParas(m, paragraphs, x.idx + 2, 1, p.story || "");
@@ -3473,6 +3525,10 @@
     const len = text.length;
     const back = kind.endsWith("Backward");
     if (back && off === 0) {
+      // Comme Word : le numéro s'en va et le texte reste en place, puis le
+      // retrait de la liste, et le paragraphe rejoint enfin le précédent.
+      const p = model.paragraphs[idx];
+      if (p.num || ofList(p)) { setList(p.num ? "unmark" : "off", sel); return; }
       if (idx === storySpan(idx)[0]) return;
       joinAt(idx, { idx: idx - 1, off: cp(model.paragraphs[idx - 1].text) });
       return;
@@ -3527,6 +3583,8 @@
     }
     const { idx, off } = sel.a;
     const p = model.paragraphs[idx];
+    // Sur un élément vide : un niveau de moins, puis la fin de la liste.
+    if (p.num && !virtualText(idx) && (p.heading ?? null) === null) { setList(p.num.level > 0 ? "out" : "off", sel); return; }
     const look = typedFmt(sel.a);
     pushPend({ k: "split", idx, s: off, e: off, w: "", expect: p.text, tracked });
     // On continue d'écrire comme avant l'Entrée, sauf après un titre.
@@ -3535,6 +3593,46 @@
     setCaret({ idx: idx + 1, off: 0 });
     followCaret();
     ship();
+  }
+
+  // ------------------------------------------------------------- listes
+
+  /** Paragraphes que touche une sélection ; finie au tout début d'un
+   *  paragraphe (triple clic), elle ne le prend pas. */
+  function parasOf(sel     )           {
+    const last = sel.b.off === 0 && sel.b.idx > sel.a.idx ? sel.b.idx - 1 : sel.b.idx;
+    return Array.from({ length: last - sel.a.idx + 1 }, (_, k) => sel.a.idx + k);
+  }
+  /** Sans numéro, mais encore au retrait d'un style de liste (« List Paragraph »). */
+  const ofList = (p      ) => !!(p.look?.left || p.look?.first) && /^list( |$)/i.test(model .styles.find((s) => s.id === p.style)?.name || "");
+  /** Met des paragraphes en liste, les en sort ou change leur niveau ; la
+   *  base recompte les numéros de tout le document. */
+  function setList(set         , sel     , idxs = parasOf(sel)) {
+    structural(async () => { await sendOp({ op: "list", paragraphs: refsFor(model , idxs), set }, () => sel); });
+  }
+  /** Les paragraphes choisis sont-ils tous dans une liste de cette sorte ? Les lignes vides ne comptent pas. */
+  function allInList(bullet         )          {
+    const sel = readSel();
+    if (!sel || !model) return false;
+    const rows = parasOf(sel).map((k) => model .paragraphs[k]);
+    const full = rows.length > 1 ? rows.filter((p) => p.text) : rows;
+    return !!full.length && full.every((p) => p.num && !p.num.styled && !!p.num.bullet === bullet);
+  }
+  function toggleList(bullet         ) {
+    const sel = readSel();
+    if (sel && model && view !== "original") setList(allInList(bullet) ? "off" : bullet ? "bullet" : "number", sel);
+  }
+  /** Tabulation : le niveau d'un élément de liste, depuis son début ou sur
+   *  plusieurs à la fois (⇧, de partout) ; ailleurs, le caractère. */
+  function tabKey(back         ) {
+    const sel = readSel();
+    if (!sel || !model) return;
+    if (structBusy) { backlog.push(async () => tabKey(back)); return; }
+    const many = sel.a.idx !== sel.b.idx;
+    const whole = sel.a.off === 0 && (many || sel.b.off === cp(virtualText(sel.a.idx)));
+    const items = parasOf(sel).filter((k) => model .paragraphs[k].num);
+    if (items.length && (back || many || whole || (sel.a.off === 0 && collapsed(sel)))) setList(back ? "out" : "in", sel, items);
+    else if (!back && !many) typeText("\t");
   }
 
   paper.addEventListener("beforeinput", (e            ) => {
@@ -3597,7 +3695,7 @@
       toggleRun(({ b: "b", i: "i", u: "u" }                          )[e.key.toLowerCase()]);
       return;
     }
-    if (e.key === "Tab" && !mod) { e.preventDefault(); if (view !== "original") typeText("\t"); }
+    if (e.key === "Tab" && !mod) { e.preventDefault(); if (view !== "original") tabKey(e.shiftKey); }
   });
 
   paper.addEventListener("copy", (e                ) => {
@@ -3893,7 +3991,7 @@
     if (!sel || !model || view === "original") return;
     structural(async () => {
       const ops       = [];
-      for (let k = sel.a.idx; k <= sel.b.idx; k++) ops.push({ op: "format_paragraph", paragraph: ref(k), props });
+      for (const k of parasOf(sel)) ops.push({ op: "format_paragraph", paragraph: ref(k), props });
       await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, () => sel);
     });
   }
@@ -4121,20 +4219,17 @@
     showMenu(trigger, SIZES.map((n) => ({ label: String(n).replace(".", ","), on: n === cur, run: () => applyRun({ size: n }) })));
   }
   $("ddSize").addEventListener("click", (e) => sizeMenu(e.currentTarget               ));
-  const listStyle = (re        ) => (model?.styles || []).find((s) => re.test(s.name) || re.test(s.id));
   const ALIGN                             = [["left", "Aligner à gauche", ic("alLeft")], ["center", "Centrer", ic("alCenter")], ["right", "Aligner à droite", ic("alRight")], ["both", "Justifier", ic("alBoth")]];
   /** Paragraphe : alignement et listes dans un seul menu. */
   function paraMenu(trigger             ) {
     const cur = currentPara()?.align || "left";
-    const bullets = listStyle(/puce|bullet/i), numbers = listStyle(/num[ée]ro|number/i);
-    const style = currentPara()?.style;
     showMenu(trigger, [
       { label: "Alignement", head: true },
       ...ALIGN.map(([a, label]) => ({ label, on: cur === a, run: () => applyPara({ align: a }) })),
       { label: "", sep: true },
       { label: "Liste", head: true },
-      { label: "Liste à puces", disabled: !bullets, on: !!bullets && style === bullets.id, run: () => bullets && applyPara({ style: bullets.id }) },
-      { label: "Liste numérotée", disabled: !numbers, on: !!numbers && style === numbers.id, run: () => numbers && applyPara({ style: numbers.id }) },
+      { label: "Liste à puces", on: allInList(true), run: () => toggleList(true) },
+      { label: "Liste numérotée", on: allInList(false), run: () => toggleList(false) },
     ]);
   }
   $("btnAlign").addEventListener("click", (e) => paraMenu(e.currentTarget               ));
@@ -7141,7 +7236,7 @@
       // Le titre du document (niveau 0) n'est pas une section du plan.
       if (p.story || p.heading === undefined || p.heading === null || p.heading < 1) return;
       const text = oneLine(virtualText(idx));
-      if (text) heads.push({ idx, text, lvl: p.heading <= 1 ? 1 : 2 });
+      if (text) heads.push({ idx, text, lvl: p.heading <= 1 ? 1 : 2, num: p.num?.label || "" });
     });
     if (document.body.classList.contains("no-side")) return;
     const idxOf = new Map                ();
@@ -7155,7 +7250,7 @@
         const nx = heads.findIndex((x, j) => j > k && x.lvl <= h.lvl);
         const end = nx >= 0 ? heads[nx].idx : model .body ?? 1e9;
         const n = open.filter((i) => i >= h.idx && i < end).length;
-        return `<button class="ol${h.lvl === 2 ? " l2" : ""}" data-i="${h.idx}"><span>${esc(h.text)}</span>${n ? `<i>${nf(n)}</i>` : ""}</button>`;
+        return `<button class="ol${h.lvl === 2 ? " l2" : ""}" data-i="${h.idx}">${h.num ? `<small>${esc(h.num)}</small>` : ""}<span>${esc(h.text)}</span>${n ? `<i>${nf(n)}</i>` : ""}</button>`;
       }).join("") : `<div class="more">Aucun titre dans ce document.</div>`;
     } else {
       let sec                = null;
@@ -7739,6 +7834,8 @@
     if (!s || !node || !s.isCollapsed || !paper.contains(node) || document.activeElement !== paper) return null;
     let r                      = s.getRangeAt(0).getClientRects()[0];
     const el = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)               ;
+    // Paragraphe vide : sa ligne est celle de son `<br>`, après le retrait et le numéro.
+    if (!r || !r.height) r = el.querySelector(":scope > br")?.getBoundingClientRect();
     if (!r || !r.height) {
       const box = el.getBoundingClientRect();
       const cs = getComputedStyle(el);

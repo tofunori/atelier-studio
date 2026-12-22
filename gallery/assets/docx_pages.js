@@ -52,6 +52,8 @@
 
 /** Coupure : avant le bloc `b` (`line` 0) ou avant une de ses lignes ; `h` : hauteur de l'intervalle. */
 
+/** Ce qui place un numéro de liste ; sans `suffix`, une tabulation le sépare du texte. */
+
 
 
 
@@ -198,5 +200,21 @@ function createDocxPagesApi() {
     return { forced, tail };
   }
 
-  return { cut, linesFrom, forcedLines, snap };
+  /** Place d'un numéro de liste, `wide` points de large, et du texte qui le
+   *  suit. Le numéro part d'où commence la première ligne, ou s'y termine
+   *  (`right`), ou s'y centre. Le texte va au taquet d'après : celui de la
+   *  liste ou le retrait de gauche quand la première ligne est en saillie,
+   *  sinon tous les 36 points ; ou juste après une espace, ou collé.
+   *  `back` : recul du numéro ; `room` : de lui au texte. */
+  function numSpot(num         , look                                   , wide        , space        )                                 {
+    const start = (look.left || 0) + (look.first || 0);
+    const back = num.align === "right" ? wide : num.align === "center" ? wide / 2 : 0;
+    const end = start - back + wide;
+    if (num.suffix) return { back, room: wide + (num.suffix === "space" ? space : 0) };
+    const past = [num.tab, (look.first || 0) < 0 ? look.left || 0 : undefined].filter((x)              => x !== undefined && x > end + 0.05);
+    const text = past.length ? Math.min(...past) : (Math.floor((end + 0.05) / 36) + 1) * 36;
+    return { back, room: text - start + back };
+  }
+
+  return { cut, linesFrom, forcedLines, snap, numSpot };
 }

@@ -372,3 +372,45 @@ fn une_entree_au_debut_ne_renvoie_pas_tout_le_document() {
         shown = next;
     }
 }
+
+/// Titres numérotés : un titre de plus au début change le numéro de tous les
+/// suivants, jusqu'au bout du document. Seuls les numéros voyagent.
+#[test]
+fn un_titre_de_plus_au_debut_ne_renvoie_que_les_numeros() {
+    let ns = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let level = |k: usize, text: &str| format!(r#"<w:lvl w:ilvl="{k}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Titre{n}"/><w:lvlText w:val="{text}"/><w:lvlJc w:val="left"/></w:lvl>"#, n = k + 1);
+    let numbering = format!(r#"<w:numbering {ns}><w:abstractNum w:abstractNumId="0">{}{}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#, level(0, "%1"), level(1, "%1.%2"));
+    let style = |k: usize| format!(r#"<w:style w:type="paragraph" w:styleId="Titre{k}"><w:name w:val="heading {k}"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:ilvl w:val="{}"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="{}"/></w:pPr></w:style>"#, k - 1, k - 1);
+    let styles = format!(r#"<w:styles {ns}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>{}{}</w:styles>"#, style(1), style(2));
+    let head = |k: usize, text: String| format!(r#"<w:p><w:pPr><w:pStyle w:val="Titre{k}"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#);
+    let mut body = Vec::new();
+    for k in 0..100 {
+        body.push(head(1, format!("Bassin {k}")));
+        body.push(head(2, "Relevés".into()));
+        body.push("<w:p><w:r><w:t>La neige ancienne fond avant la neige fraîche, et la glace qui paraît dessous fond plus vite encore.</w:t></w:r></w:p>".to_string());
+    }
+    let doc = with_body_and(&body, &[("word/numbering.xml", &numbering), ("word/styles.xml", &styles)]);
+    let (_d, path) = temp_doc(&doc.to_bytes().unwrap());
+    let mut s = Session::open(&path).unwrap();
+    let mut shown = full(&s);
+    let label = |m: &Value, k: usize| m["paragraphs"][k]["num"]["label"].as_str().map(str::to_string);
+    assert_eq!(label(&shown, 298).as_deref(), Some("100.1"));
+    let whole = serde_json::to_vec(&shown).unwrap().len();
+    for (g, last) in [
+        (json!({"op": "format_paragraph", "paragraph": "p2", "props": {"style": "Titre1"}}), "101.1"),
+        (json!({"op": "split", "paragraph": "p0", "at": 3}), "102.1"),
+        (json!({"op": "list", "paragraphs": ["p0"], "set": "off"}), "101.1"),
+        (json!({"op": "accept_all", "author": null}), "101.1"),
+        (json!({"op": "replace_range", "paragraph": "p5", "start": 0, "end": 3, "with": "Un"}), "101.1"),
+    ] {
+        let rev = s.revision().to_string();
+        let a = s.apply(Some(&rev), &g, true, &sig("Thierry")).unwrap_or_else(|e| panic!("{g} : {e}"));
+        let next = apply_delta(&shown, &a.delta).unwrap_or_else(|| panic!("{g} : delta inapplicable"));
+        assert_eq!(next, full(&s), "{g} : delta ≠ modèle complet");
+        let n = next["paragraphs"].as_array().unwrap().len();
+        assert_eq!(label(&next, n - 2).as_deref(), Some(last), "{g}");
+        let sent = serde_json::to_vec(&a.delta).unwrap().len();
+        assert!(sent < 8_000 && sent * 12 < whole, "{g} : {sent} octets renvoyés sur {whole}");
+        shown = next;
+    }
+}

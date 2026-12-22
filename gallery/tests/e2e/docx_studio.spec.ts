@@ -1597,25 +1597,30 @@ test("docx: la barre de marge d'un paragraphe retouché coupé sur deux feuilles
   const para = page.locator(`.d-p[data-idx="${idx}"]`);
   await expect(para).toHaveClass(/changed/, {timeout: 6000});
   await expect(para.locator('span.d-gap')).toHaveCount(1);
-  // Trait mauve hors de l'intervalle entre les feuilles, de chaque côté.
-  const bar = await para.evaluate(el => {
-    const g = getComputedStyle(el, '::before');
+  // Marge des commentaires fermée, la barre se voit : un trait par feuille,
+  // hors de l'intervalle, le long du paragraphe.
+  await page.click('#btnLane');
+  await expect(page.locator('body')).toHaveClass(/no-lane/);
+  await expect(page.locator('body')).not.toHaveClass(/stretching|lane-out|lane-in/);
+  const bar = await para.evaluate((el) => {
     const box = el.getBoundingClientRect();
-    const top = box.top + 4;
-    const sheets = Array.from(document.querySelectorAll('#sheets .sheet')).map(s => s.getBoundingClientRect());
-    const k = sheets.findIndex(s => s.top <= box.top && s.bottom > box.top);
-    // Forme calculée : « couleur position » deux fois par segment.
-    const pts = Array.from(g.backgroundImage.matchAll(/(rgba?\([^)]*\)) ([\d.]+)px/g)).map(x => ({c: x[1], y: top + Number(x[2])}));
-    const stops: {c: string; a: number; b: number}[] = [];
-    for (let i = 0; i + 1 < pts.length; i += 2) stops.push({c: pts[i].c, a: pts[i].y, b: pts[i + 1].y});
-    return {img: g.backgroundImage, stops, gapTop: sheets[k].bottom, gapBottom: sheets[k + 1].top};
+    const sheets = Array.from(document.querySelectorAll('#sheets .sheet')).map((s) => s.getBoundingClientRect());
+    const k = sheets.findIndex((s) => s.top <= box.top && s.bottom > box.top);
+    const traits = Array.from(document.querySelectorAll('#lnums i')).map((i) => i.getBoundingClientRect()).filter((r) => r.bottom > box.top + 1 && r.top < box.bottom - 1);
+    return {box: {top: box.top, bottom: box.bottom, left: box.left}, gap: [sheets[k].bottom, sheets[k + 1].top], edge: sheets[k].left, traits: traits.map((r) => ({top: r.top, bottom: r.bottom, left: r.left, width: r.width}))};
   });
-  expect(bar.img).toContain('linear-gradient');
-  const painted = bar.stops.filter(x => !/rgba\(0, 0, 0, 0\)/.test(x.c));
-  expect(painted.length).toBe(2);
-  for (const seg of painted) expect(seg.b <= bar.gapTop + 0.5 || seg.a >= bar.gapBottom - 0.5).toBe(true);
-  expect(painted[0].b).toBeLessThanOrEqual(bar.gapTop + 0.5);
-  expect(painted[1].a).toBeGreaterThanOrEqual(bar.gapBottom - 0.5);
+  expect(bar.traits).toHaveLength(2);
+  const [up, down] = bar.traits;
+  expect(up.bottom).toBeLessThanOrEqual(bar.gap[0]);
+  expect(down.top).toBeGreaterThanOrEqual(bar.gap[1]);
+  expect(up.top).toBeGreaterThanOrEqual(bar.box.top - 1);
+  expect(down.bottom).toBeLessThanOrEqual(bar.box.bottom + 1);
+  for (const t of bar.traits) {
+    expect(t.bottom - t.top).toBeGreaterThan(10);
+    expect(t.width).toBe(2);
+    expect(t.left).toBeGreaterThan(bar.edge);
+    expect(t.left).toBeLessThan(bar.box.left);
+  }
 });
 
 test('docx: feuilles et numéros de ligne suivent la page quand le panneau change de taille ou revient', async ({page, project}) => {

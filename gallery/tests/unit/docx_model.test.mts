@@ -7,7 +7,7 @@ import type {DocxHunk, DocxModelApi, DocxPara} from "../../src/browser/docx_mode
 const source = await readFile(new URL("../../assets/docx_model.js", import.meta.url), "utf8");
 const module = {exports: {} as DocxModelApi};
 vm.runInThisContext(`(function (module, exports) {${source}\n})`, {filename: "docx_model.js"})(module, module.exports);
-const {applyDelta, inStory, movedPara, same, hunks} = module.exports;
+const {applyDelta, inStory, movedPara, same, hunks, nextLabel} = module.exports;
 
 type Para = DocxPara & {style?: string};
 /** Paragraphes numérotés à leur rang. */
@@ -131,4 +131,34 @@ test("au hasard : rejouer les morceaux redonne toujours le document, au plus pr�
     }
     assert.ok(hs.length <= 2 * touched + 1, `tour ${round} : ${hs.length} morceaux pour ${touched} gestes`);
   }
+});
+
+test("un numéro recompté ne redessine pas son paragraphe", () => {
+  const item = (text: string, label: string, more = {}) => ({text, num: {label, level: 0, ...more}});
+  const P = list([item("Neige.", "1."), item("Glace.", "2."), item("Cendre.", "3.")]);
+  const N = list([item("Neige.", "1."), item("Suie.", "2."), item("Glace.", "3.", {original: "2."}), item("Cendre.", "4.", {original: "3."})]);
+  assert.deepEqual(hunks(P, N), [{from: 1, to: 1, at: 1, end: 2, shape: false}]);
+  assert.ok(same(P[1], N[2]));
+  // Un autre niveau, une autre police : le paragraphe change vraiment.
+  assert.ok(!same(P[1], list([item("Glace.", "2.", {level: 1})])[0]));
+  assert.ok(!same(P[1], list(["Glace."])[0]));
+});
+
+test("le numéro d'un élément neuf se devine, ou reste vide", () => {
+  for (const [label, next] of [["1.", "2."], ["9)", "10)"], ["2.1", "2.2"], ["Article 09 :", "Article 10 :"], ["a)", "b)"], ["(B)", "(C)"], ["①", ""], ["iv.", ""], ["i.", ""], ["c)", "d)"], ["z.", ""], ["", ""]]) {
+    assert.equal(nextLabel(label), next, label);
+  }
+  assert.equal(nextLabel("•", true), "•");
+  assert.equal(nextLabel("o", true), "o");
+});
+
+test("les numéros recomptés arrivent seuls, et rien ne se redessine", () => {
+  const item = (text: string, num: object) => ({text, num: {level: 0, ...num}});
+  const P = list(["Bassin", item("Neige.", {label: "1."}), item("Glace.", {label: "2.", original: "1."}), "Fin."]);
+  const m = {revision: "a", paragraphs: P, changes: [], comments: []};
+  const n = applyDelta(m, {base: "a", revision: "b", shift: {from: 1, by: 1}, paragraphs: {start: 1, remove: 0, insert: [{id: "p1", text: "Suie.", num: {level: 0, label: "1."}}]}, labels: [[2, "2.", null, "1."], [3, "3.", null, null]]});
+  assert.deepEqual(n.paragraphs, list(["Bassin", item("Suie.", {label: "1."}), item("Neige.", {label: "2.", original: "1."}), item("Glace.", {label: "3."}), "Fin."]));
+  assert.deepEqual(hunks(P, n.paragraphs), [{from: 1, to: 1, at: 1, end: 2, shape: false}]);
+  assert.equal(P[1].num!.label, "1.", "le modèle précédent garde ses numéros");
+  assert.equal(applyDelta(m, {base: "a", revision: "b", labels: [[3, "4.", null, null]]}), null, "un numéro pour un paragraphe sans liste ne s'applique pas");
 });

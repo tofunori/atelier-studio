@@ -28,6 +28,8 @@
 
 
 
+
+
 /** Les paragraphes du corps au rang `from` et après ont avancé de `by`. */
 
 /** Les paragraphes [from, to) deviennent [at, end). `shape` : même découpage
@@ -74,13 +76,15 @@ function createDocxModelApi() {
     return q;
   }
 
-  /** Ce qui se dessine d'un paragraphe : tout, sauf son rang et celui de sa légende. */
+  /** Ce qui se dessine d'un paragraphe : tout, sauf son rang, celui de sa
+   *  légende et son numéro de liste, que l'éditeur corrige sur place : un
+   *  élément de plus en tête de liste ne redessine pas les suivants. */
   const drawn = new WeakMap                ();
   function faceOf(p          )         {
     let s = drawn.get(p);
     if (s === undefined) {
       // Le rang du tableau n'est pas dessiné : les blocs disent où il commence.
-      s = JSON.stringify({ ...p, id: "", story: p.story || "", cell: p.cell && p.cell.slice(1), figure: p.figure && {} });
+      s = JSON.stringify({ ...p, id: "", story: p.story || "", cell: p.cell && p.cell.slice(1), figure: p.figure && {}, num: p.num && { ...p.num, label: "", read: undefined, original: undefined } });
       drawn.set(p, s);
     }
     return s;
@@ -95,9 +99,10 @@ function createDocxModelApi() {
 
   // ---- delta du serveur
   /** Rejoue un delta (`{base, revision, shift?, paragraphs?: {start, remove,
-   *  insert}, changes?, comments?, notes?, headers?, …}`) sur le modèle dont
-   *  il part ; `null` s'il part d'une autre révision. Ce qui n'est pas touché
-   *  reste partagé avec le modèle précédent. */
+   *  insert}, labels?: [rang, numéro, en Lecture, en Original][], changes?,
+   *  comments?, notes?, headers?, …}`) sur le modèle dont il part ; `null`
+   *  s'il part d'une autre révision. Ce qui n'est pas touché reste partagé
+   *  avec le modèle précédent. */
   function applyDelta(prev     , d     )             {
     if (!prev || !d || prev.revision !== d.base) return null;
     const next      = { ...prev };
@@ -118,6 +123,16 @@ function createDocxModelApi() {
         tail = tail.map(move);
       }
       next[key] = sp ? head.concat(sp.insert, tail) : head;
+    }
+    if (d.labels) {
+      next.paragraphs = next.paragraphs.slice();
+      for (const [k, label, read, original] of d.labels) {
+        const p = next.paragraphs[k];
+        if (!p?.num) return null;
+        const num = { ...p.num, label, read, original };
+        for (const key of ["read", "original"]) if (num[key] === null) delete num[key];
+        next.paragraphs[k] = link({ ...p, num }, p);
+      }
     }
     for (const key of ["notes", "headers", "authors", "other_parts", "page", "styles"]) {
       if (key in d) next[key] = d[key];
@@ -237,5 +252,16 @@ function createDocxModelApi() {
     return out;
   }
 
-  return { applyDelta, movedRef, movedPara, inStory, rootOf, same, hunks };
+  /** Numéro de l'élément qu'une Entrée vient d'ouvrir, en attendant celui que
+   *  compte le serveur : « 2.1 » → « 2.2 », « b) » → « c) », une puce reste une
+   *  puce. Vide quand il ne se devine pas (« iv. ») : rien plutôt qu'un faux. */
+  function nextLabel(label        , bullet = false)         {
+    if (bullet) return label;
+    const n = /^(.*?)(\d+)(\D*)$/su.exec(label);
+    if (n) return n[1] + String(Number(n[2]) + 1).padStart(n[2].length, "0") + n[3];
+    const a = /^([^\p{L}]*)([a-yA-Y])([^\p{L}]*)$/u.exec(label);
+    return a && !/[ivx]/i.test(a[2]) ? a[1] + String.fromCharCode(a[2].charCodeAt(0) + 1) + a[3] : "";
+  }
+
+  return { applyDelta, movedRef, movedPara, inStory, rootOf, same, hunks, nextLabel };
 }

@@ -158,6 +158,7 @@ body.no-side .side{display:none}
 .ol.l2{padding-left:20px;color:var(--text-muted)}
 .ol.cur{background:var(--surface-hover);color:var(--text-primary);font-weight:500}
 .ol span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ol small{font-size:inherit;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .ol i{font-style:normal;font-size:11px;font-weight:400;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .sect{margin:12px 8px 4px;font-size:11px;font-weight:500;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cl{display:flex;gap:8px;width:100%;padding:8px;border:0;border-radius:6px;background:transparent;text-align:left;cursor:pointer;transition:background-color 120ms ease-out}
@@ -194,6 +195,9 @@ body.blanche #paper .d-p.ink{color:var(--ink)}
 #lnums{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;user-select:none;-webkit-user-select:none;color:var(--text-muted);font-family:"Times New Roman",serif}
 body.blanche #lnums{color:var(--doc-ink)}
 #lnums span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}
+/* Paragraphe retouché : un trait au bord de la feuille, coupé par feuille, quand la marge des commentaires ne le dit pas déjà. */
+#lnums i{display:none;position:absolute;left:12px;width:2px;border-radius:999px}
+body.v-revue.no-lane #lnums i{display:block}
 /* Sélection à la hauteur des lettres (2026-11-12) : la native de WebKit
    remplit toute la hauteur de ligne, une bande épaisse en double interligne.
    Sur la page à l'échelle, elle devient transparente et #selpaint peint
@@ -218,20 +222,23 @@ body.stretching :is(#caret,#leader,#figui,#chatnums){visibility:hidden}
 .d-p.h2{font-size:18px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;margin:20px 0 8px}
 .d-p.h3{font-size:15px;font-weight:600;line-height:1.3;margin:16px 0 8px}
 .d-p.a-center{text-align:center}.d-p.a-right{text-align:right}.d-p.a-both{text-align:justify}
-.d-p.list{padding-left:24px}
-.d-p.list::before{content:'';position:absolute;left:8px;top:.8em;width:4px;height:4px;border-radius:999px;background:currentColor}
+/* Numéros et puces, devant le texte et hors du texte (docx_studio.ts, dressNum) : une case de `--nw`, jusqu'où commence le texte. Hauteur nulle : la ligne garde l'interligne du paragraphe. */
+.d-num::before{content:attr(data-num);display:inline-block;width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
+body.v-final .d-num[data-read]::before{content:attr(data-read);width:var(--nw-read);margin-left:var(--nx-read,0)}
+body.v-original .d-num[data-orig]::before{content:attr(data-orig);width:var(--nw-orig);margin-left:var(--nx-orig,0)}
+body.v-revue .d-num:is(.mark-ins,.mark-del)::before{color:var(--rev-color)}
+body.v-revue .d-num.mark-del::before{text-decoration:line-through}
+/* Sans les feuilles de Word : 24 px par niveau. */
+#paper:not(.pg) .d-p.d-num{padding-left:calc(24px*var(--nl,1));text-indent:-24px}
+#paper:not(.pg) .d-p.d-num::before{width:auto;min-width:24px;margin:0;padding-right:4px}
 .d-p.mark-del::after{content:'¶';color:var(--rev-color);text-decoration:line-through}
 .d-p.mark-ins::after{content:'¶';color:var(--rev-color)}
-.d-p.changed::before{content:'';position:absolute;left:-28px;top:4px;bottom:4px;width:2px;border-radius:999px;background:var(--rev-color,var(--text-muted))}
-.d-p.list.changed::before{left:-28px;top:4px;width:2px;height:auto;border-radius:999px;background:var(--rev-color)}
-/* Paragraphe coupé sur deux feuilles : un trait par feuille (calculé à la mise en page). */
-.d-p.changed[style*='--bar']::before{background:var(--bar)}
-/* Page de Word : le liseré passe au bord de la feuille, à gauche des numéros de ligne. */
-#paper.pg>.d-k>.d-p.changed::before,#paper.pg>.d-k>.d-p.list.changed::before{left:calc(12px - var(--ml,0px))}
+/* Hors des feuilles, le trait longe le paragraphe ; sur les feuilles, il est sur #lnums. */
+.d-p.changed:not(.d-num)::before{content:'';position:absolute;left:-28px;top:4px;bottom:4px;width:2px;border-radius:999px;background:var(--rev-color,var(--text-muted))}
 table.d-t{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:13px}
 table.d-t td{border:1px solid color-mix(in srgb,currentColor 22%,transparent);padding:4px 8px;vertical-align:top}
 table.d-t .d-p{margin:0;min-height:1.5em;line-height:1.5}
-table.d-t .d-p.changed::before{display:none}
+#paper.pg>.d-k .d-p.changed:not(.d-num)::before,table.d-t .d-p.changed:not(.d-num)::before{display:none}
 /* Suivis : l'ajout souligné finement à la teinte de son auteur, la
    suppression barrée et fondue dans le papier. */
 .ins{color:var(--rev-color);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,var(--rev-color) 45%,transparent)}
@@ -316,7 +323,7 @@ body.v-final .chip.fig img,body.v-original .chip.fig img{opacity:1;outline:0}
 .d-note-n{min-width:12px;font-size:10px;line-height:1;padding-top:2px;user-select:none;font-variant-numeric:tabular-nums}
 .d-note-b{flex:1 1 auto;min-width:0}
 .d-note .d-p{margin:0 0 4px;min-height:1.5em}
-.d-note .d-p.changed::before{left:-44px}
+.d-note .d-p.changed:not(.d-num)::before{left:-44px}
 .mi-fig{display:flex;align-items:center;gap:8px;min-width:0}
 .mi-fig img{width:32px;height:24px;object-fit:cover;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));flex-shrink:0}
 .mi-fig span{overflow:hidden;text-overflow:ellipsis;max-width:320px}
@@ -325,7 +332,7 @@ body.v-final .ins,body.v-original .del{color:inherit;text-decoration:none;backgr
 body.v-final .fmt,body.v-original .fmt{text-decoration:none}
 /* Lecture : le texte nu ; seul le passage du commentaire ouvert reste marqué. */
 body.v-final .cmt:not(.on){background:none;box-shadow:none}
-body.v-final .d-p.changed::before,body.v-original .d-p.changed::before,body.v-revue:not(.no-lane) .d-p.changed::before,body.v-final .d-p[class*="mark-"]::after,body.v-original .d-p[class*="mark-"]::after{display:none}
+body.v-final .d-p.changed:not(.d-num)::before,body.v-original .d-p.changed:not(.d-num)::before,body.v-revue:not(.no-lane) .d-p.changed:not(.d-num)::before,body.v-final .d-p[class*="mark-"]::after,body.v-original .d-p[class*="mark-"]::after{display:none}
 .ins.pending{color:var(--rev-color)}
 
 

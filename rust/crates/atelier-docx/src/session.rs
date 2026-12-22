@@ -28,6 +28,7 @@
 //! relu du disque : le panneau les renvoie, la séance les compare.
 
 use crate::history::{self, Chained, Origin};
+use crate::lists::Num;
 use crate::model::{Change, Comment, DocModel, Para};
 use crate::ops::{self, Op};
 use crate::{CONFLICT, Docx, DocxError, Result, Signature, err, format, lock_file, prepare, refuse_if_open_in_word, revision_of, write_atomic};
@@ -662,8 +663,35 @@ fn same_ref(a: &Option<String>, b: &Option<String>, s: Shift) -> bool {
     }
 }
 
+/// Le même numéro de liste, à son compte près : ce que [`recount`] renvoie à part.
+fn same_num(a: &Option<Num>, b: &Option<Num>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a.is_none() && b.is_none() };
+    let Num { id, level, label: _, bullet, styled, read: _, original: _, suffix, align, tab, b: bold, i, caps, size, font, color } = a;
+    *id == b.id
+        && *level == b.level
+        && *bullet == b.bullet
+        && *styled == b.styled
+        && *suffix == b.suffix
+        && *align == b.align
+        && *tab == b.tab
+        && *bold == b.b
+        && *i == b.i
+        && *caps == b.caps
+        && *size == b.size
+        && *font == b.font
+        && *color == b.color
+}
+
+/// `[rang, numéro, en Lecture, en Original]` du paragraphe de `b` gardé de `a`
+/// mais compté autrement ; `None` s'il garde son numéro.
+fn recount(a: &Para, b: &Para, rank: usize) -> Option<Value> {
+    let (x, y) = (a.num.as_ref()?, b.num.as_ref()?);
+    (x.label != y.label || x.read != y.read || x.original != y.original).then(|| json!([rank, y.label, y.read, y.original]))
+}
+
 /// Deux paragraphes identiques, `by` rangs plus loin : leur `id` (`p<rang>`)
-/// et la légende d'une figure, sa voisine, avancent ensemble.
+/// et la légende d'une figure, sa voisine, avancent ensemble. Leur numéro de
+/// liste peut compter autrement ([`recount`]).
 fn same_para(a: &Para, b: &Para, by: isize) -> bool {
     // Déstructuré : un champ ajouté à `Para` ne compile pas tant qu'il n'est pas comparé ici.
     let Para { id: _, para_id, style, heading, num, align, cell, mark_change, text, segments, mark, look, shapes, figure } = a;
@@ -673,7 +701,7 @@ fn same_para(a: &Para, b: &Para, by: isize) -> bool {
         && *segments == b.segments
         && *style == b.style
         && *heading == b.heading
-        && *num == b.num
+        && same_num(num, &b.num)
         && *align == b.align
         && *cell == b.cell
         && *mark_change == b.mark_change
@@ -706,17 +734,27 @@ fn splice<T: Serialize>(b: &[T], [start, remove, insert]: [usize; 3]) -> Value {
 /// paragraphes s'ajoutent ou s'en vont, `shift` (`{from, by}`) dit de
 /// combien avancent les rangs qui suivent, partout où ils sont cités : les
 /// paragraphes eux-mêmes, la légende d'une figure, les suivis et les
-/// commentaires. Une Entrée au début d'une thèse tient ainsi en quelques Ko.
+/// commentaires. `labels` recompte de même les listes : un titre numéroté de
+/// plus change le numéro de tous les suivants, pas leur texte. Une Entrée au
+/// début d'une thèse tient ainsi en quelques Ko.
 pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, base: &str) -> Value {
     let mut d = json!({"base": base, "revision": b.revision});
     let by = b.paragraphs.len() as isize - a.paragraphs.len() as isize;
     let mut shift = Shift { from: a.paragraphs.len(), by };
-    if let Some(s) = span(&a.paragraphs, &b.paragraphs, |x, y| same_para(x, y, 0), |x, y| same_para(x, y, by)) {
+    let changed = span(&a.paragraphs, &b.paragraphs, |x, y| same_para(x, y, 0), |x, y| same_para(x, y, by));
+    if let Some(s) = changed {
         shift.from = s[0] + s[1];
         d["paragraphs"] = splice(&b.paragraphs, s);
         if by != 0 {
             d["shift"] = json!({"from": shift.from, "by": by});
         }
+    }
+    let [start, remove, insert] = changed.unwrap_or([a.paragraphs.len(), 0, 0]);
+    let kept = a.paragraphs[..start].iter().chain(&a.paragraphs[start + remove..]);
+    let ranks = (0..start).chain(start + insert..b.paragraphs.len());
+    let labels: Vec<Value> = kept.zip(ranks).filter_map(|(x, k)| recount(x, &b.paragraphs[k], k)).collect();
+    if !labels.is_empty() {
+        d["labels"] = json!(labels);
     }
     let change = |x: &Change, y: &Change| {
         let Change { id, kind, author, date, paragraph, text, group } = x;
@@ -790,6 +828,17 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
             }
             let insert = s.get("insert")?.as_array()?.clone();
             list.splice(start..start + remove, insert);
+        }
+    }
+    if let Some(labels) = d.get("labels") {
+        for l in labels.as_array()? {
+            let num = m.pointer_mut(&format!("/paragraphs/{}/num", l.get(0)?.as_u64()?))?.as_object_mut()?;
+            for (key, v) in ["label", "read", "original"].iter().zip(&l.as_array()?[1..]) {
+                match v {
+                    Value::Null => num.remove(*key),
+                    v => num.insert(key.to_string(), v.clone()),
+                };
+            }
         }
     }
     for key in ["notes", "headers", "authors", "other_parts", "page", "styles"] {
