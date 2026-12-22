@@ -1972,6 +1972,11 @@ test('docx: dans l\'app, un seul panneau : Plan et Commentaires suivent la surfa
   expect(await page.evaluate(() => (window as unknown as {got: {type: string}[]}).got.some((m) => m.type === 'atelier-docs-panel-count'))).toBe(true);
   await tell(false, 'plan');
   await expect(body).toHaveClass(/\bno-side\b/);
+  // Volet étroit : le panneau se pose sur le document, qui garde sa largeur.
+  await page.locator('#f').evaluate((f: HTMLIFrameElement) => { f.style.width = '520px'; });
+  await tell(true, 'plan');
+  await expect(body).not.toHaveClass(/\bno-side\b/);
+  await expect.poll(async () => (await frame.locator('.main').boundingBox())!.width).toBe(520);
 });
 
 // ---------------------------------------------------------------- tri des suivis

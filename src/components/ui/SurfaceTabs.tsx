@@ -113,13 +113,16 @@ export function SurfaceTabs({ label, tabs, active, onActivate, className }: Surf
 
 /** Les onglets sur leur propre rangée, au-dessus de la barre de ce qui est
  *  ouvert ; `children` : ce qui vaut pour tous, au bord droit. */
-export function TabStrip({ after, children, ...tabs }: SurfaceTabsProps & {
+export function TabStrip({ before, after, children, ...tabs }: SurfaceTabsProps & {
+  /** Avant le premier onglet : montrer ou masquer la colonne de gauche. */
+  before?: ReactNode;
   /** Juste après le dernier onglet : ouvrir le suivant. */
   after?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <PaneBar className="surface-strip">
+      {before}
       <SurfaceTabs {...tabs} />
       {after}
       <BarGap />
