@@ -416,3 +416,77 @@ test('docx: annuler ramène à l\'écran le passage que l\'annulation change', a
   await expect(page.locator('#paper')).not.toContainText(text.trim());
   await expect.poll(seen).toBe(true);
 });
+
+/** Curseur (ou sélection de `len` caractères) après le mot `after`, dans un paragraphe sans suivi. */
+async function caretIn(page: Page, after: string, len = 0) {
+  return page.evaluate(([word, n]) => {
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).find((x) => x.textContent!.includes(word) && !x.querySelector('.ins,.del,.cmt'))!;
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+      const k = t.data.indexOf(word);
+      if (k < 0) continue;
+      document.getElementById('paper')!.focus({preventScroll: true});
+      getSelection()!.setBaseAndExtent(t, k + word.length, t, k + word.length + n);
+      return Number(p.dataset.idx);
+    }
+    throw new Error('mot absent');
+  }, [after, len] as const);
+}
+const LINE = 'Le lac Imaginaire';
+
+test('docx: après un menu, un zoom ou un clic dans une barre, on continue d\'écrire au même endroit', async ({page, project}) => {
+  await page.setViewportSize({width: 1240, height: 900});
+  await open(page, project, REVISED);
+  const idx = await caretIn(page, LINE);
+  const text = page.locator(`.d-p[data-idx="${idx}"]`);
+  let want = LINE;
+  const type = async (c: string) => { await page.keyboard.type(c); want += c; await expect(text).toContainText(want); };
+  const menu = page.locator('.menu.show');
+  await type('a');
+  // Échap, sans et avec un passage dans le menu.
+  await page.locator('#ddStyle').click();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await type('b');
+  await page.locator('#ddStyle').click();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.locator('.mi').first()).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(menu.locator('.mi:not(:disabled)').last()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await type('c');
+  // Une lettre ferme le menu et s'écrit.
+  await page.locator('#ddStyle').click();
+  await expect(menu).toBeVisible();
+  await type('d');
+  await expect(menu).toHaveCount(0);
+  // Zoom, Plan, marge des commentaires, affichage.
+  for (const [button, c] of [['#foot [data-z="in"]', 'e'], ['#foot .z-pct', 'f'], ['#btnNav', 'g'], ['#btnNav', 'h'], ['#btnLane', 'i'], ['#btnLane', 'j']] as const) {
+    await page.locator(button).click();
+    await settled(page);
+    await type(c);
+  }
+  await page.locator('#ddView').click();
+  await page.locator('.menu.show .mi', {hasText: 'Lecture'}).click();
+  await settled(page);
+  await type('k');
+  await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+});
+
+test('docx: au clavier dans un menu, le choix s\'applique au passage sélectionné, et la sélection reste', async ({page, project}) => {
+  await page.setViewportSize({width: 1600, height: 900});
+  await open(page, project, REVISED);
+  const idx = await caretIn(page, 'placée sur la ', 9);
+  const picked = () => page.evaluate(() => getSelection()!.toString());
+  expect(await picked()).toBe('rive nord');
+  await page.locator('#ddSize').click();
+  await expect(page.locator('.menu.show')).toBeVisible();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.menu.show')).toHaveCount(0);
+  await expect.poll(picked).toBe('rive nord');
+  await expect(page.locator('#paper')).toBeFocused();
+  await expect(page.locator('#ddSize')).toContainText('36');
+  await expect(page.locator(`.d-p[data-idx="${idx}"]`)).toContainText('placée sur la rive nord');
+});

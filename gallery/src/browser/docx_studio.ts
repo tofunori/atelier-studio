@@ -3188,13 +3188,31 @@
   let keyboardLast = false;
   document.addEventListener("keydown", () => { keyboardLast = true; }, true);
   document.addEventListener("pointerdown", () => { keyboardLast = false; }, true);
+  // Le clavier reste à la page : on clique un bouton (barre, menu, pied,
+  // Plan, fiche), puis on continue d'écrire là où on était. Un champ, lui,
+  // prend le focus normalement.
+  document.addEventListener("mousedown", (e) => {
+    const b = (e.target as Element).closest?.("button");
+    if (b && !paper.contains(b) && document.activeElement === paper) e.preventDefault();
+  }, true);
+  /** Ce qui avait le clavier à l'ouverture du menu, et qui le reprend. */
+  let menuBack: { el: HTMLElement; sel: Sel | null } | null = null;
   function closeMenu(refocus = false) {
-    if (openMenu) { openMenu.classList.remove("show"); const m = openMenu; setTimeout(() => m.remove(), 150); }
-    openTrigger?.classList.remove("open");
-    openTrigger?.setAttribute("aria-expanded", "false");
-    if (refocus) openTrigger?.focus();
+    const m = openMenu, trigger = openTrigger, back = menuBack;
     openMenu = null;
     openTrigger = null;
+    menuBack = null;
+    if (!m) return;
+    const inside = m.contains(document.activeElement);
+    const sel = back?.el === paper ? readSel() || back.sel : null;
+    m.classList.remove("show");
+    setTimeout(() => m.remove(), 150);
+    trigger?.classList.remove("open");
+    trigger?.setAttribute("aria-expanded", "false");
+    if (back && inside) {
+      back.el.focus({ preventScroll: true });
+      if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    } else if (!back && (refocus || inside)) trigger?.focus({ preventScroll: true });
   }
   type Item = { label: string; html?: string; on?: boolean; danger?: boolean; sep?: boolean; head?: boolean; disabled?: boolean; run?: () => void; row?: Item[] };
   /** Indication grise à droite d'une rangée de menu (raccourci, date). */
@@ -3253,20 +3271,23 @@
     trigger.setAttribute("aria-expanded", "true");
     openMenu = m;
     openTrigger = trigger;
-    // Flèches, Début, Fin ; Échap rend le focus au bouton, Tab ferme.
-    const focusable = () => Array.from(m.querySelectorAll<HTMLButtonElement>(".mi:not(:disabled)"));
-    m.addEventListener("keydown", (e) => {
-      const l = focusable();
-      const k = l.indexOf(document.activeElement as HTMLButtonElement);
-      const go = (i: number) => { e.preventDefault(); l[(i + l.length) % l.length]?.focus(); };
-      if (e.key === "ArrowDown") go(k + 1);
-      else if (e.key === "ArrowUp") go(k < 0 ? l.length - 1 : k - 1);
-      else if (e.key === "Home") go(0);
-      else if (e.key === "End") go(l.length - 1);
-      else if (e.key === "Tab") closeMenu();
-    });
-    if (keyboardLast) focusable()[0]?.focus({ preventScroll: true });
+    const had = document.activeElement as HTMLElement | null;
+    menuBack = had && had !== document.body && had !== trigger ? { el: had, sel: had === paper ? readSel() : null } : null;
+    if (keyboardLast) menuItems()[0]?.focus({ preventScroll: true });
   }
+  const menuItems = () => Array.from(openMenu?.querySelectorAll<HTMLButtonElement>(".mi:not(:disabled)") || []);
+  // Menu ouvert : flèches, Début et Fin y entrent, même quand le clavier est
+  // resté dans la page ; Tab le ferme, et une touche de frappe le ferme puis
+  // s'écrit dans la page. Échap est traité plus bas.
+  document.addEventListener("keydown", (e) => {
+    if (!openMenu || e.metaKey || e.ctrlKey || e.altKey) return;
+    const l = menuItems();
+    const k = l.indexOf(document.activeElement as HTMLButtonElement);
+    const to = e.key === "ArrowDown" ? k + 1 : e.key === "ArrowUp" ? (k < 0 ? l.length : k) - 1 : e.key === "Home" ? 0 : e.key === "End" ? l.length - 1 : null;
+    if (to !== null) { e.preventDefault(); e.stopPropagation(); l[(to + l.length) % l.length]?.focus({ preventScroll: true }); return; }
+    if (e.key === "Tab" || (k < 0 && e.key === "Enter")) { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+    else if (k < 0 && (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete")) closeMenu();
+  }, true);
   document.addEventListener("mousedown", (e) => {
     if (openMenu && !openMenu.contains(e.target as Node) && !(openTrigger && openTrigger.contains(e.target as Node))) closeMenu();
   });
