@@ -222,22 +222,23 @@ function FigureCaption({
       ) : null}
       <span className="nb-figure-actions">
         <Button variant="ghost" size="xs" aria-pressed={annotating} onClick={onAnnotate} title={t("notebook.annotate-fig")}>
-          <PencilIcon size={12} />
+          <PencilIcon size={14} />
           <span>{t("notebook.annotate-fig")}</span>
         </Button>
-        <Button variant="ghost" size="xs" onClick={onExpand} title={t("notebook.expand-fig")}>
-          <Maximize2Icon size={12} />
-          <span>{t("notebook.expand-fig")}</span>
-        </Button>
-        <Button variant="ghost" size="xs" onClick={onSave} title={t("notebook.save-fig")}>
-          {saved ? <CheckIcon size={12} /> : <DownloadIcon size={12} />}
-          <span>{saved ? t("notebook.saved-fig") : t("notebook.save-fig")}</span>
-        </Button>
-        <Button variant="ghost" size="xs" onClick={onCite} title={t("notebook.cite")}>
-          <MessageSquarePlusIcon size={12} />
-          <span>{t("notebook.cite")}</span>
-        </Button>
-        <span className="nb-figure-format">{format.toUpperCase()}</span>
+        <IconButton size="s" onClick={onExpand} label={t("notebook.expand-fig")} title={t("notebook.expand-fig")}>
+          <Maximize2Icon size={14} />
+        </IconButton>
+        <IconButton
+          size="s"
+          onClick={onSave}
+          label={saved ? t("notebook.saved-fig") : t("notebook.save-fig")}
+          title={saved ? t("notebook.saved-fig") : `${t("notebook.save-fig")} (${format.toUpperCase()})`}
+        >
+          {saved ? <CheckIcon size={14} /> : <DownloadIcon size={14} />}
+        </IconButton>
+        <IconButton size="s" onClick={onCite} label={t("notebook.cite")} title={t("notebook.cite")}>
+          <MessageSquarePlusIcon size={14} />
+        </IconButton>
       </span>
     </figcaption>
   );
