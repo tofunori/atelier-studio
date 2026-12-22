@@ -3,7 +3,6 @@
 import { SettingsIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { isAutoWrite, setAutoWrite } from "../../lib/articleImports";
-import { getResolvedLanguage } from "../../lib/i18n";
 import { checkZoteroWatch, setRagdocSettings, type ragdocWorkspaceSnapshot } from "../../lib/ragdocWorkspace";
 import { Select } from "../Select";
 import { Switch } from "../shadcn/switch";
@@ -12,6 +11,7 @@ import { IconButton } from "../ui/IconButton";
 import { InlineNotice } from "../ui/InlineNotice";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/Popover";
 import { CONVERTERS, strings, type Converter } from "./ragdocModel";
+import { clockText } from "../../lib/dateText";
 
 function Setting({ label, hint, children }: { label: string; hint: string; children: ReactNode }) {
   return (
@@ -27,7 +27,7 @@ export function ImportSettings({ prefs }: { prefs: ReturnType<typeof ragdocWorks
   const [open, setOpen] = useState(false);
   const { converter, watch } = prefs.settings;
   const checked = prefs.lastChecked > 0
-    ? new Date(prefs.lastChecked).toLocaleTimeString(getResolvedLanguage() === "en" ? "en-CA" : "fr-CA", { hour: "2-digit", minute: "2-digit" })
+    ? clockText(prefs.lastChecked)
     : null;
   return (
     <Popover open={open} onOpenChange={setOpen}>

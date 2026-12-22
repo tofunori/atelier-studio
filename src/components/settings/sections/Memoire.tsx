@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, Pencil, Plus, Trash2 } from "lucide-react";
 import type { SectionProps } from "../shared";
 import type { Settings } from "../../../lib/settings";
+import { dayText } from "../../../lib/dateText";
 import { t } from "../../../lib/i18n";
 import {
   cibleParDefaut, demanderMemoire, libelleOrigine, messageErreur, nomDeProjet,
@@ -31,11 +32,10 @@ const depuisMenu = (v: string) => (v === GLOBAL ? "" : v);
 
 export type Requete = (type: string, payload?: Record<string, unknown>) => Promise<ReponseMemoire>;
 
-const DATE_COURTE = new Intl.DateTimeFormat("fr-CA", { day: "numeric", month: "short", year: "numeric" });
 /** « 12 oct. 2026 » plutôt que l'ISO brut ; l'ISO reste en infobulle. */
 function dateCourte(iso: string) {
   const d = new Date(iso);
-  return Number.isFinite(d.getTime()) ? DATE_COURTE.format(d) : iso.slice(0, 10);
+  return Number.isFinite(d.getTime()) ? dayText(d) : iso.slice(0, 10);
 }
 
 export function Memoire(p: {

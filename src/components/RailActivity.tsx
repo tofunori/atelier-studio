@@ -137,7 +137,7 @@ export default function RailActivity(p: {
           key={item.id}
           className={`rail-act ${item.state}`}
           style={{ "--act-c": item.projectColor ?? "var(--accent)" } as React.CSSProperties}
-          title={`${item.label} — ${item.detail}`}
+          title={`${item.label} · ${item.detail}`}
           onClick={item.onOpen}
         >
           {ring(item.state)}
@@ -154,7 +154,7 @@ export default function RailActivity(p: {
           trigger={<RowButton className="rail-act-more">+{overflow}</RowButton>}
           items={items.slice(MAX_PASTILLES).map((item) => ({
             key: item.id,
-            label: `${item.label} — ${item.detail}`,
+            label: `${item.label} · ${item.detail}`,
             onSelect: item.onOpen,
           }))}
         />

@@ -127,7 +127,7 @@ function RailProjects(p: RailProjectsProps) {
             className={`rail-proj ${m?.color ? "tinted" : ""} ${active ? "on" : ""} ${dragOver === root && dragRoot !== root ? "drag-over" : ""}`}
             style={{ "--proj-c": m?.color ?? "transparent" } as React.CSSProperties}
             aria-current={active ? "page" : undefined}
-            aria-label={signal ? `${name} — ${signalLabel(signal)}` : name}
+            aria-label={signal ? `${name} · ${signalLabel(signal)}` : name}
             data-signal={signal ?? undefined}
             draggable
             onDragStart={(e) => {

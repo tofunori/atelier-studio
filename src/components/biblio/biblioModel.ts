@@ -10,7 +10,7 @@ const en = (n: number) => formatNumber(n, "en");
 const FR = {
   title: "Bibliothèque",
   tabs: "Bibliothèque et articles ouverts",
-  closeTab: (title: string) => `Fermer — ${title}`,
+  closeTab: (title: string) => `Fermer ${title}`,
 
   // Le rail
   rail: "Collections et favoris",
@@ -32,7 +32,7 @@ const FR = {
 
   // Une rangée et son menu
   actions: "Actions de la référence",
-  on: (action: string, title: string) => `${action} — ${title}`,
+  on: (action: string, title: string) => `${action} · ${title}`,
   openPdf: "Ouvrir le PDF",
   markRead: "Marquer comme lu",
   markUnread: "Marquer comme non lu",
@@ -93,7 +93,7 @@ const FR = {
 const EN: typeof FR = {
   title: "Library",
   tabs: "Library and open articles",
-  closeTab: (title) => `Close — ${title}`,
+  closeTab: (title) => `Close ${title}`,
 
   rail: "Collections and favorites",
   toggleRail: "Show or hide collections",
@@ -112,7 +112,7 @@ const EN: typeof FR = {
   info: "Article information",
 
   actions: "Reference actions",
-  on: (action, title) => `${action} — ${title}`,
+  on: (action, title) => `${action} · ${title}`,
   openPdf: "Open the PDF",
   markRead: "Mark as read",
   markUnread: "Mark as unread",

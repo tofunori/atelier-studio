@@ -7,7 +7,9 @@
 // lecteur PDF et l'éditeur LaTeX.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { createSelectionActions } from "../../gallery/src/studio/features/annotation_ui";
+import { clockText, dayText } from "../lib/dateText";
 import { getResolvedLanguage, t } from "../lib/i18n";
+import { shortcutLabel } from "../lib/shortcutLabel";
 import {
   baseName, kernelCommand, selectionContext, stopKernel, takePendingFocus, useKernelCells, variableSize,
   type ChainCheck, type KernelCell, type KernelEnv, type KernelStatus, type KernelVariable, type ProjectThread,
@@ -45,7 +47,7 @@ const Icon = {
 function clock(iso?: string): string {
   if (!iso) return "";
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return Number.isNaN(d.getTime()) ? "" : clockText(d);
 }
 
 /** L'heure aujourd'hui, sinon le jour et l'heure. */
@@ -54,7 +56,7 @@ function when(iso?: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   if (d.toDateString() === new Date().toDateString()) return clock(iso);
-  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${clock(iso)}`;
+  return `${dayText(d)} ${clock(iso)}`;
 }
 
 /** Message d'erreur du runtime sans son code (`kernel_busy — …`). */
@@ -394,7 +396,7 @@ function FreeCell({ threadId, nextId, disabled, onResume }: {
           placeholder={t("kernel.new-placeholder")} aria-label={t("kernel.new-label")} title={t("kernel.new-note")}
           onChange={(e) => { setCode(e.target.value); fit(e.target); }}
           onKeyDown={(e) => { if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); submit(); } }} />
-        <kbd className="kernel-new-key" aria-hidden="true">⇧↵</kbd>
+        <kbd className="kernel-new-key" aria-hidden="true">{shortcutLabel("shift+↵")}</kbd>
         <IconButton size="s" className="kernel-new-run" label={t("kernel.run-as", { n: nextId })} title={t("kernel.run-as", { n: nextId })}
           disabled={busy || disabled || !code.trim()} onClick={submit}>
           {busy ? <Spinner size={12} aria-hidden="true" /> : Icon.play}

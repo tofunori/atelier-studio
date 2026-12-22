@@ -991,7 +991,7 @@ describe("orchestration App — caractérisation", () => {
     await selectThread(sock,"Fil A — albédo");
     await push(sock,{type:'sendReceipt',clientMessageId:'notice-test',threadId:'thread-A',status:'uncertain'});
     expect(document.querySelector('.chat-notice-line')).not.toBeNull();
-    fireEvent.click(screen.getByRole('button',{name:'Vérifier l’état'}));
+    fireEvent.click(screen.getByRole('button',{name:t('notice.check')}));
     expect(sock.sent.map(value=>JSON.parse(value)).filter(message=>message.type==='receiptStatus').slice(-1)[0]?.clientMessageId).toBe('notice-test');
     expect(sock.sent.map(value=>JSON.parse(value)).some(message=>message.type==='send')).toBe(false);
     await push(sock,{type:'sendReceipt',clientMessageId:'notice-test',threadId:'thread-A',status:'received'});
@@ -1003,7 +1003,7 @@ describe("orchestration App — caractérisation", () => {
     await pushThreads(sock);
     await selectThread(sock,"Fil A — albédo");
     await push(sock,{type:'sendReceipt',clientMessageId:'dismiss-test',threadId:'thread-A',status:'uncertain'});
-    fireEvent.click(screen.getByRole('button',{name:'Retirer l’alerte du chat'}));
+    fireEvent.click(screen.getByRole('button',{name:t('notice.dismiss')}));
     expect(document.querySelector('.chat-notice-line')).toBeNull();
     expect(sock.sent.map(value=>JSON.parse(value)).some(message=>message.type==='send')).toBe(false);
   });

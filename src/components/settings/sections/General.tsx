@@ -23,11 +23,12 @@ import type { SectionProps, SetupStatus } from "../shared";
 import type { Settings } from "../../../lib/settings";
 import { formatFileSize } from "../../../lib/fileSize";
 import { setLanguage, t } from "../../../lib/i18n";
+import { onMac } from "../../../lib/shortcutLabel";
 import { BUILD_IDENTITY, versionWithBuild } from "../../../lib/buildIdentity";
 import { Button, InlineNotice, Select, StatusBadge } from "../../ui";
 import { Textarea } from "../../shadcn/textarea";
-import { RemoteDevicesPanel } from "../../RemoteDevicesPanel";
 import { NotificationsGroup } from "./NotificationsGroup";
+import { RemoteDevicesGroup } from "./RemoteDevicesGroup";
 import { UpdatesGroup } from "./UpdatesGroup";
 
 // Paliers d'effort — non dupliqués côté Models.tsx au sens du bug signalé
@@ -221,9 +222,8 @@ export default function General(p: SectionProps) {
 
       <UpdatesGroup onSaved={p.onSaved} />
 
-      {/* Diagnostic sous le repli : la rangée « Serveur Atelier » (version,
-          pid, port) — l'ancienne rangée « Runtime › Node » d'avant le
-          serveur Rust a disparu (SET-23) —, images collées, appareils distants. */}
+      {/* L'app iPhone envoie ici : « Réglages, Général, Avancé, Appareils
+          distants ». La passerelle n'existe que sur Mac. */}
       <Advanced>
         <Group>
         <Row title={t("settings.additional-dirs")} desc={t("settings.additional-dirs-desc")}>
@@ -231,16 +231,17 @@ export default function General(p: SectionProps) {
             onChange={(e) => save({ additionalDirectories: e.target.value })} />
         </Row>
         </Group>
+        {onMac() && <RemoteDevicesGroup />}
       </Advanced>
+      {/* La rangée « Serveur Atelier » (version, pid, port) et les images
+          collées. */}
       <Advanced label={t("settings.maintenance")}>
-        <Group label={t("settings.setup-runtime")}>
-           <Row title={t("settings.sidecar")} desc={sidecarDesc}>
+        <Group>
+          <Row title={t("settings.sidecar")} desc={sidecarDesc}>
             <StatusBadge status={p.ws?.readyState === 1 ? "success" : "warning"}>
               {p.ws?.readyState === 1 ? t("settings.connected") : t("settings.disconnected")}
             </StatusBadge>
           </Row>
-        </Group>
-        <Group>
           <Row title={t("settings.pasted-images")} desc={status ? t("settings.pasted-images-desc", { count: status.pastedCount, dir: status.pasteDir }) : "…"}>
             <Button variant="ghost" className="set-btn quiet"
               onClick={async () => {
@@ -264,9 +265,6 @@ export default function General(p: SectionProps) {
               ))}
             </div>
           )}
-        </Group>
-        <Group label={t("settings.remote-devices")}>
-          <RemoteDevicesPanel />
         </Group>
       </Advanced>
     </>

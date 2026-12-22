@@ -44,10 +44,10 @@ it("fermer un onglet épinglé d'un autre projet que le premier l'oublie pour de
   fireEvent.click(beta!);
   await settle(); await settle();
 
-  const close = screen.getByRole("button", { name: `${t("action.close-tab")} — notes.html` });
+  const close = screen.getByRole("button", { name: `${t("action.close-tab")} · notes.html` });
   fireEvent.click(close);
   await settle();
 
-  expect(screen.queryByRole("button", { name: `${t("action.close-tab")} — notes.html` })).toBeNull();
+  expect(screen.queryByRole("button", { name: `${t("action.close-tab")} · notes.html` })).toBeNull();
   expect(pinnedStore()["/beta"]).toEqual([]);
 });

@@ -116,7 +116,7 @@ export function SideBottom(p: SideBottomProps) {
     t("usage.title"),
     detail ? `${detail.name} ${Math.round(detail.pct)} %` : null,
     ocUsage ? `OpenCode ${fmtCompactTok(ocUsage.tokens)} tok (${ocUsage.turns})` : null,
-  ].filter(Boolean).join(" — ");
+  ].filter(Boolean).join(" · ");
   const articleJobs = useSyncExternalStore(subscribeArticleImport, articleImportSnapshot).jobs.length;
   const ragdocOn = useIntegrations().effective.ragdoc;
   const discussions = p.signals?.discussions ?? 0;
@@ -151,7 +151,7 @@ export function SideBottom(p: SideBottomProps) {
               key={root}
               className={`scol-row scol-proj ${dragOver === root && dragRoot !== root ? "drag-over" : ""}`}
               title={tip}
-              aria-label={signal ? `${name} — ${signalLabel(signal)}` : name}
+              aria-label={signal ? `${name} · ${signalLabel(signal)}` : name}
               data-signal={signal ?? undefined}
               draggable
               onDragStart={(e) => { setDragRoot(root); e.dataTransfer.effectAllowed = "move"; }}

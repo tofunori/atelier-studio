@@ -120,7 +120,7 @@ describe("Section Général", () => {
     // providerStatus dans le menu par défaut », dont le sujet (le Select
     // codex par défaut) a disparu de cette section.
     renderUi(<General {...props()} />);
-    expect(screen.queryByRole("combobox", { name: "Provider par défaut" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Fournisseur par défaut" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Modèle Claude par défaut" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Modèle Codex par défaut" })).toBeNull();
     // L'effort par défaut du fournisseur reste ICI : réglage différent

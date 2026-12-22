@@ -16,11 +16,9 @@ function props(over: Partial<SectionProps> = {}): SectionProps {
 
 describe("Section Atelier", () => {
   it("réunit la galerie et la revue automatique sur une seule page", () => {
-    // "revue" (mot français du brief) n'existe dans aucune clé i18n réelle
-    // pour l'auto-review — le rendu réel dit "Auto-review" (settings.review).
     renderUi(<Atelier {...props()} />);
     expect(screen.getAllByText(/galerie/i).length).toBeGreaterThan(0);
-    expect(screen.getByText("Auto-review")).toBeInTheDocument();
+    expect(screen.getByText("Vérification des réponses")).toBeInTheDocument();
   });
 
   it("AppSnap explique le vrai raccourci global et sa destination locale", () => {

@@ -5,6 +5,7 @@
 // surface, et non dans i18n.ts : l'entrée JS est pleine.
 import { formatFileSize } from "../../lib/fileSize";
 import { getResolvedLanguage } from "../../lib/i18n";
+import { dateLocale } from "../../lib/dateText";
 
 export type ResultKind = "figure" | "table" | "pdf";
 export type ResultFilter = "all" | ResultKind;
@@ -252,16 +253,12 @@ export function strings(): Strings {
   return getResolvedLanguage() === "en" ? EN : FR;
 }
 
-function locale() {
-  return getResolvedLanguage() === "en" ? "en-CA" : "fr-CA";
-}
-
 // Un formateur par locale et par forme : en construire un par rangée coûte cher.
 const formatters = new Map<string, Intl.DateTimeFormat>();
 function formatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${locale()}|${JSON.stringify(options)}`;
+  const key = `${dateLocale()}|${JSON.stringify(options)}`;
   let found = formatters.get(key);
-  if (!found) { found = new Intl.DateTimeFormat(locale(), options); formatters.set(key, found); }
+  if (!found) { found = new Intl.DateTimeFormat(dateLocale(), options); formatters.set(key, found); }
   return found;
 }
 

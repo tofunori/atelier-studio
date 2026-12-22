@@ -193,9 +193,9 @@ export default function SettingsPage(p: {
       <div ref={bodyRef} className="set-body" tabIndex={-1}>
         <div className="set-body-status"><SavedIndicator visible={saved} /></div>
         {searching ? <div className="set-search-results">
-          <h1>{t("settings.search-title")}</h1>
+          <h1>{t("settings.search-results")}</h1>
           <p className="set-sub" role="status">{t(results.length === 1 ? "settings.search-one" : "settings.search-count", { count: results.length })}</p>
-          {results.length ? results.map((result, index) => <RowButton key={`${result.section}-${index}`} className="set-search-result" aria-label={`${result.label} — ${result.category}`}
+          {results.length ? results.map((result, index) => <RowButton key={`${result.section}-${index}`} className="set-search-result" aria-label={`${result.label} · ${result.category}`}
             onClick={() => {
               setSection(result.section); setQuery("");
               bodyRef.current?.focus({ preventScroll: true });

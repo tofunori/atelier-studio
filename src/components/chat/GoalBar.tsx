@@ -60,11 +60,11 @@ export function GoalBar({ goal, onGoal, onStop }: {
     <div className={`goal-bar ${goal.status}${open ? " open" : ""}`}>
       <div className="goal-head">
         <span className="goal-bar-glyph" title={statusLabel}><GoalGlyph /></span>
-        <RowButton className="goal-bar-summary" title={t("goal.expand")} aria-label={`${t("goal.expand")} — ${statusLabel}`} aria-expanded={open}
+        <RowButton className="goal-bar-summary" title={t("goal.expand")} aria-label={`${t("goal.expand")} · ${statusLabel}`} aria-expanded={open}
           onClick={() => { setOpen(!open); setEditing(false); }}>
           <span className="goal-bar-obj" title={goal.objective}>{goal.objective}</span>
         </RowButton>
-        <span className="goal-bar-time" title={t("goal.time")} aria-label={`${t("goal.time")} : ${fmtGoalTime(elapsed)}`}>{fmtGoalTime(elapsed)}</span>
+        <span className="goal-bar-time" title={t("goal.time")} aria-label={`${t("goal.time")} · ${fmtGoalTime(elapsed)}`}>{fmtGoalTime(elapsed)}</span>
         <span className="goal-bar-actions">
           {(active || resumable) && <RowButton className="goal-bar-control" title={resumable ? t("goal.resume") : t("goal.pause")} aria-label={resumable ? t("goal.resume") : t("goal.pause")}
             onClick={() => onGoal("set", goal.objective, resumable ? "active" : "paused")}>

@@ -337,7 +337,7 @@ export function ContextShelf(p: {
             <FileCode2Icon className="context-pill-glyph" />
             <span className="chip-label">{attachment.name}</span><span className="chip-lines">{latexScope(attachment)}</span>
           </RowButton>
-          <IconButton size="s" className="ghost" label={removeLabel(attachment.name, ` ${latexScope(attachment)}`)} title="Retirer ce passage"
+          <IconButton size="s" className="ghost" label={removeLabel(attachment.name, ` ${latexScope(attachment)}`)} title={t("context.remove-passage")}
             onClick={() => { setLatexPreview(null); p.onRemoveAttachment(index); }}><XIcon className="context-pill-glyph" /></IconButton>
         </span>
       ) : null)}
@@ -345,7 +345,7 @@ export function ContextShelf(p: {
         <div className="context-latex-preview">
           <strong>{latexPreview.name} · {latexScope(latexPreview)}</strong>
           <pre>{latexPreview.text}</pre>
-          <RowButton onClick={() => p.onOpenPaste({name:latexPreview.name, text:latexPreview.text})}>Ouvrir l’aperçu ↗</RowButton>
+          <RowButton onClick={() => p.onOpenPaste({name:latexPreview.name, text:latexPreview.text})}>{t("context.open-preview")}</RowButton>
         </div>
       )}
       {(() => {

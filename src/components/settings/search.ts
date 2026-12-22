@@ -1,5 +1,6 @@
 // Search the real translated labels without mounting every provider panel.
 import { t, type I18nKey } from "../../lib/i18n";
+import { onMac } from "../../lib/shortcutLabel";
 import { SECTIONS, type SectionId } from "./sections";
 
 export const SEARCH_LABELS: Record<SectionId, readonly I18nKey[]> = {
@@ -19,8 +20,6 @@ export const SEARCH_LABELS: Record<SectionId, readonly I18nKey[]> = {
     "settings.notifications-in-app",
     "settings.notifications-test",
     "settings.additional-dirs",
-    "settings.setup-runtime",
-    "settings.setup-node",
     "settings.sidecar",
     "settings.pasted-images",
     "settings.remote-devices",
@@ -121,7 +120,10 @@ export const SEARCH_LABELS: Record<SectionId, readonly I18nKey[]> = {
   ],
 };
 
-const GROUP_LABELS = new Set<I18nKey>(["settings.group.agents", "settings.group.tools", "settings.group.conversations", "settings.setup-runtime", "settings.remote-devices", "settings.interface", "settings.reading", "settings.group.theme", "settings.group.colors", "settings.group.typography", "settings.models-picker-order", "settings.api-providers", "settings.models-slug-group", "settings.group.gallery-exts", "settings.review", "appsnap.group.capture", "appsnap.group.permissions", "settings.integrations-status", "settings.integrations-compute", "settings.integrations-references"]);
+const GROUP_LABELS = new Set<I18nKey>(["settings.group.agents", "settings.group.tools", "settings.group.conversations", "settings.remote-devices", "settings.interface", "settings.reading", "settings.group.theme", "settings.group.colors", "settings.group.typography", "settings.models-picker-order", "settings.api-providers", "settings.models-slug-group", "settings.group.gallery-exts", "settings.review", "appsnap.group.capture", "appsnap.group.permissions", "settings.integrations-status", "settings.integrations-compute", "settings.integrations-references"]);
+
+/** Ces rangées n'existent que sur Mac : ailleurs, la recherche n'y mène pas. */
+const MAC_ONLY = new Set<I18nKey>(["settings.remote-devices"]);
 
 export function searchSettings(query: string) {
   const normalize = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
@@ -129,6 +131,6 @@ export function searchSettings(query: string) {
   if (!words.length) return [];
   return SECTIONS.flatMap(section => [
     { section: section.id, label: t(section.labelKey), category: t(section.labelKey), target: null as string | null },
-    ...SEARCH_LABELS[section.id].map(key => ({ section: section.id, label: t(key), category: t(section.labelKey), target: `${GROUP_LABELS.has(key) ? "group:" : ""}${t(key)}` as string | null })),
+    ...SEARCH_LABELS[section.id].filter(key => onMac() || !MAC_ONLY.has(key)).map(key => ({ section: section.id, label: t(key), category: t(section.labelKey), target: `${GROUP_LABELS.has(key) ? "group:" : ""}${t(key)}` as string | null })),
   ]).filter(entry => words.every(word => normalize(`${entry.label} ${entry.category}`).includes(word)));
 }

@@ -106,6 +106,6 @@ it("summarizeRail : signal le plus fort par projet, une ligne par fil, Discussio
   const attention = { b: { pending: { reason: "paused" as const, label: "Figures", at: null }, failed: false } };
   const out = summarizeRail(threads, attention, new Set(["c"]), null, (root) => root === "__discussions__");
   expect(out.projects).toEqual({ "/Users/t/albedo": "wait" });
-  expect(out.notes["/Users/t/albedo"]).toEqual(["Un agent travaille — « Calibration »", "Figures en pause — « Figures »"]);
+  expect(out.notes["/Users/t/albedo"]).toEqual(["Un agent travaille : « Calibration »", "Figures en pause : « Figures »"]);
   expect(out.discussions).toBe(1);
 });

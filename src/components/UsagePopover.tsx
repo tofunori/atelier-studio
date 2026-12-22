@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Popover, PopoverContent } from "./shadcn/popover";
+import { clockText, dateLocale } from "../lib/dateText";
 import { t } from "../lib/i18n";
 import { wsSend } from "../lib/wsBus";
 import { CloseButton } from "./ui";
@@ -30,14 +31,14 @@ function fmtReset(ts?: number | null): string {
   const d = new Date(ts * 1000);
   const today = d.toDateString() === new Date().toDateString();
   return today
-    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+    ? clockText(d)
+    : d.toLocaleDateString(dateLocale(), { weekday: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 function fmtAgo(s: number): string {
-  if (s < 5400) return `${Math.max(1, Math.round(s / 60))} min`;
-  if (s < 172800) return `${Math.round(s / 3600)} h`;
-  return `${Math.round(s / 86400)} j`;
+  if (s < 5400) return t("home.age.min", { n: Math.max(1, Math.round(s / 60)) });
+  if (s < 172800) return t("home.age.hours", { n: Math.round(s / 3600) });
+  return t("home.age.days", { n: Math.round(s / 86400) });
 }
 
 function fmtTok(n: number): string {

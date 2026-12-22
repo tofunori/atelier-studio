@@ -185,7 +185,7 @@ describe("webview vierge : le miroir disque doit aussi OUVRIR un projet", () => 
     // L'invite « aucun projet ouvert » ne doit plus être là : le premier projet
     // du disque a été adopté, comme le ferait l'initialiseur avec un
     // localStorage sain.
-    expect(screen.queryByText(t("home.no-project-title"))).toBeNull();
+    expect(screen.queryByText(t("projects.none"))).toBeNull();
   });
 
   it("n'arrache PAS un projet déjà ouvert quand le miroir arrive", async () => {
@@ -202,7 +202,7 @@ describe("webview vierge : le miroir disque doit aussi OUVRIR un projet", () => 
     });
 
     // le projet actif reste celui d'avant — pas PROJECT_ROOT, premier du disque
-    expect(screen.queryByText(t("home.no-project-title"))).toBeNull();
+    expect(screen.queryByText(t("projects.none"))).toBeNull();
     expect(JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? "[]"))
       .toEqual([PROJECT_ROOT, OTHER_PROJECT_ROOT]);
   });

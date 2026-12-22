@@ -49,9 +49,9 @@ function fmtSyncAge(syncedAt: unknown): string {
   const ts = typeof syncedAt === "string" ? Date.parse(syncedAt) : NaN;
   if (!Number.isFinite(ts)) return "";
   const minutes = Math.max(0, Math.round((Date.now() - ts) / 60_000));
-  if (minutes < 60) return t("kb.gbrain-sync-age", { age: `${minutes} min` });
-  if (minutes < 60 * 24) return t("kb.gbrain-sync-age", { age: `${Math.round(minutes / 60)} h` });
-  return t("kb.gbrain-sync-age", { age: `${Math.round(minutes / (60 * 24))} j` });
+  if (minutes < 60) return t("kb.gbrain-sync-age", { age: t("home.age.min", { n: minutes }) });
+  if (minutes < 60 * 24) return t("kb.gbrain-sync-age", { age: t("home.age.hours", { n: Math.round(minutes / 60) }) });
+  return t("kb.gbrain-sync-age", { age: t("home.age.days", { n: Math.round(minutes / (60 * 24)) }) });
 }
 
 /** Résultat de recherche du corpus gbrain (plan 050 P3). */
@@ -683,7 +683,7 @@ export function KbPickerPanel(p: {
                 >
                   {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
                   <span>{label}</span>
-                  <span className="kb-group-count">— {group.length}</span>
+                  <span className="kb-group-count">{group.length}</span>
                 </RowButton>
               ) : (
                 <div className="kb-group">{label}</div>
@@ -882,7 +882,7 @@ export function KbPicker({ binding }: { binding: KbBinding }) {
             // le badge donne le compte, le survol donne les titres (les
             // pilules KB du composer ont été retirées — plan 050)
             title={binding.attached.length
-              ? `${t("kb.open")} — ${binding.attached
+              ? `${t("kb.open")} · ${binding.attached
                   .map((id) => ((id === "gbrain" || id === "ragdoc") ? t("kb.gbrain-title") : sources.find((s) => s.id === id)?.title ?? id))
                   .slice(0, 3)
                   .join(", ")}${binding.attached.length > 3 ? ` +${binding.attached.length - 3}` : ""}`

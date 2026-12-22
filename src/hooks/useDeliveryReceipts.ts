@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { requestReceiptStatus } from "../lib/ws";
+import { t } from "../lib/i18n";
 import type { AppBanner } from "../lib/appBanner";
 
 export type DeliveryStatus = "unconfirmed" | "received" | "started" | "completed" | "failed" | "cancelled" | "uncertain" | "unknown";
@@ -125,14 +126,15 @@ export function useDeliveryReceipts(
     } else if ((receiptRetryAttemptsRef.current.get(clientMessageId) ?? 0) > 0 && ws.current?.readyState === 1) {
       scheduleReceiptStatus(clientMessageId, ws.current);
     }
-    const shortId = clientMessageId.slice(0, 8);
     if (status === "uncertain") {
       setAppBanner({
         requestType: "sendReceipt",
         clientMessageId,
         threadId: state.threadId,
-        text: `Envoi ${shortId} : effet fournisseur incertain après redémarrage. Vérifier avant de renvoyer.`,
-        actionLabel: "Vérifier l’état",
+        uncertain: true,
+        title: t("notice.to-check"),
+        text: t("notice.uncertain"),
+        actionLabel: t("notice.check"),
         onAction: () => { if (ws.current?.readyState === 1) requestReceiptStatus(ws.current, clientMessageId); },
         closable: true,
       });
@@ -141,9 +143,8 @@ export function useDeliveryReceipts(
         requestType: "sendReceipt",
         clientMessageId,
         threadId: state.threadId,
-        text: status === "unknown"
-          ? `Envoi ${shortId} : état introuvable après reconnexion ; le renvoi reste manuel.`
-          : `Envoi ${shortId} : ${state.issue || "échec confirmé"}.`,
+        title: t(status === "unknown" ? "notice.to-check" : "delivery.failed"),
+        text: status === "unknown" ? t("notice.lost") : state.issue || t("notice.no-reason"),
         closable: true,
       });
     } else if (status === "completed" || status === "cancelled" || status === "received" || status === "started") {

@@ -264,7 +264,7 @@ function ModelGridRow(props: {
   const favoriteLabel = row.isFavorite
     ? t("settings.models-grid.favorite-remove", { model: row.label })
     : t("settings.models-grid.favorite-add", { model: row.label });
-  const effortLabel = `${t("settings.models-grid.effort")} — ${row.label}`;
+  const effortLabel = `${t("settings.models-grid.effort")} · ${row.label}`;
 
   const defaultRadio = (
     <RowButton

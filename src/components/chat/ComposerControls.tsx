@@ -404,7 +404,7 @@ export function ComposerControls(p: {
       menuClassName="composer-menu cm-panel composer-permission-menu"
       menuLabel={<MenuTitle value={t((PERMISSION_MODES.find((m) => m.id === permissionMode)?.labelKey ?? "action.ask-default") as any)}>{t("permission.menu-title")}</MenuTitle>}
       triggerIcon={<PermissionIcon mode={permissionMode} />}
-      title={`${t("settings.permission-default")} — ${t(
+      title={`${t("settings.permission-default")} · ${t(
         (PERMISSION_MODES.find((m) => m.id === permissionMode)?.labelKey ?? "action.ask-default") as any,
       )}`}
       value={permissionMode}
@@ -1048,7 +1048,7 @@ export function ComposerControls(p: {
                     {alternateFollowUpMode ? (
                       <>
                         <span>{followUpLabel(alternateFollowUpMode)}</span>
-                        <Kbd>⌘ {t("shortcut.enter")}</Kbd>
+                        <Kbd>{shortcutLabel(`mod+${t("shortcut.enter")}`)}</Kbd>
                       </>
                     ) : null}
                   </span>

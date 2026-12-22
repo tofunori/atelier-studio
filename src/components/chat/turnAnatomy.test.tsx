@@ -500,7 +500,7 @@ describe("anatomie du tour — header d'activité", () => {
     expect(liveStatus()?.textContent).toContain("Réflexion en cours");
     view.rerender(<Chat {...base} events={[user,
       { kind: "permission", requestId: "approval", toolName: "Bash", answered: null }]} />);
-    expect(liveStatus()?.textContent).toBe("En attente de votre réponse");
+    expect(liveStatus()?.textContent).toBe("En attente de ta réponse");
     expect(liveStatus()?.classList.contains("turn-working-shimmer")).toBe(true);
     expect(document.querySelectorAll(".active-turn-tail [role=status]")).toHaveLength(1);
   });
@@ -541,7 +541,7 @@ describe("anatomie du tour — header d'activité", () => {
     expect(fold.querySelector(".ui-activity-meta [title]")?.getAttribute("title")).toBe(t("chat.worked-for", { duration: "1 s" }));
     expect(fold.textContent).not.toContain(t("chat.worked-for", { duration: "1 s" }));
     expect(fold.textContent).toContain("1 s"); // durée user→done (600 ms → ≥1 s)
-    expect(fold.textContent).not.toContain(t("chat.activity-steps", { n: 2 }));
+    expect(fold.textContent).not.toMatch(/2 (étapes|steps)/);
     // replié : le détail des outils n'est pas rendu
     expect(document.querySelector(".ui-activity:not(.is-summary)")).toBeNull();
   });
@@ -1288,7 +1288,7 @@ describe("capsule résultat — honnêteté et actions", () => {
   it("l'annulation du tour vit sur la bulle user, pas dans la capsule", () => {
     const onRevert = vi.fn();
     renderUi(<Chat {...chatProps({ events: finishedTurn(), onRevert })} />);
-    expect(screen.queryByText(t("chat.revert-turn"))).toBeNull();
+    expect(screen.queryByText(/^(annuler le tour|undo turn)$/i)).toBeNull();
     const action = document.querySelector(
       `.user-message [aria-label="${t("chat.revert-title")}"], .user-message [title="${t("chat.revert-title")}"]`,
     ) as HTMLElement;

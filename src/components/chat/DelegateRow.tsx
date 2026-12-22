@@ -48,7 +48,7 @@ export function DelegateRow({ name, task, state, reports = 0, since, durationMs,
         className="delegate-row-head"
         onClick={onOpen}
         disabled={!onOpen}
-        aria-label={onOpen ? `${name} ${what}${task ? ` · ${task}` : ""} — ${t("delegate.open", { name })}` : undefined}
+        aria-label={onOpen ? `${name} ${what}${task ? ` · ${task}` : ""} · ${t("delegate.open", { name })}` : undefined}
       >
         <span className="delegate-row-avatar" aria-hidden="true">{initial}</span>
         <span className="delegate-row-line">

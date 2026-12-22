@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 test('settings selection stays compact and usable with a single disclosure chevron', async ({ page }) => {
   await page.goto('/#setbench-opencode');
   await page.getByRole('button', { name: 'Modèles', exact: true }).click();
-  const trigger = page.getByRole('combobox', { name: 'Provider par défaut', exact: true });
+  const trigger = page.getByRole('combobox', { name: 'Fournisseur par défaut', exact: true });
   await expect(trigger).toBeVisible();
   // un seul chevron d'ouverture (finition lot 3) : l'affordance, pas un décor
   expect(await trigger.locator('svg').count()).toBe(1);

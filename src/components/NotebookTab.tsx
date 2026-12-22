@@ -36,6 +36,7 @@ import {
 import { createSelectionActions } from "../../gallery/src/studio/features/annotation_ui";
 import { selectionPillPosition } from "../../gallery/src/studio/features/latex/selection_pill";
 import { getResolvedLanguage, t } from "../lib/i18n";
+import { shortcutLabel } from "../lib/shortcutLabel";
 import {
   applyNotebookEvent,
   formatBytes,
@@ -89,6 +90,7 @@ import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 // Même barre et même ligne d'état que les documents de la galerie.
 import { BarGap, BarSep, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
 import "./NotebookTab.css";
+import { formatNumber } from "../lib/formatNumber";
 
 export const NOTEBOOK_DOC_LIVE_CONTEXT_EVENT = "atelier-doc-live-context";
 
@@ -711,7 +713,7 @@ const OutputBlock = memo(function OutputBlock({
       <>
         {output.omittedLines ? (
           <p className="nb-output-note">
-            {t("notebook.output-lines-hidden", { n: output.omittedLines.toLocaleString() })}
+            {t("notebook.output-lines-hidden", { n: formatNumber(output.omittedLines) })}
           </p>
         ) : null}
         <pre className="nb-stream" data-stream={output.name} data-part="output">
@@ -2012,7 +2014,7 @@ export default function NotebookTab({
                             size="s"
                             className="nb-cell-play"
                             label={t("notebook.run-cell")}
-                            title={`${t("notebook.run-cell")} (⇧↵)`}
+                            title={`${t("notebook.run-cell")} (${shortcutLabel("shift+↵")})`}
                             disabled={isBusy}
                             onClick={() => void handleRunCell(cell, isEditing ? draftSource : undefined)}
                           >
@@ -2241,7 +2243,7 @@ export default function NotebookTab({
           <span className="doc-where">{t("notebook.cell", { n: `${focusedIndex} / ${snapshot.cells.length}` })}</span>
           {mode === "live" && editingCellId !== null ? (
             <span className="nb-foot-keys" aria-hidden="true">
-              <kbd>⇧↵</kbd> {t("notebook.run-hint")}
+              <kbd>{shortcutLabel("shift+↵")}</kbd> {t("notebook.run-hint")}
               <kbd>{getResolvedLanguage() === "fr" ? "Échap" : "Esc"}</kbd> {t("notebook.done-edit")}
             </span>
           ) : null}
@@ -2275,7 +2277,7 @@ export default function NotebookTab({
           className="nb-lightbox"
           role="dialog"
           aria-modal="true"
-          aria-label={`Figure cellule ${lightbox.cellIndex}`}
+          aria-label={t("notebook.figure-of", { n: lightbox.cellIndex })}
           onClick={() => setLightbox(null)}
         >
           <div className="nb-lightbox-dialog" onClick={(e) => e.stopPropagation()}>
@@ -2313,7 +2315,7 @@ export default function NotebookTab({
               ) : (
                 <img
                   src={`data:image/${lightbox.format};base64,${lightbox.payload}`}
-                  alt={`Figure cellule ${lightbox.cellIndex}`}
+                  alt={t("notebook.figure-of", { n: lightbox.cellIndex })}
                 />
               )}
             </div>

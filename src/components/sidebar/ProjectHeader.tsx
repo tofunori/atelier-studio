@@ -122,7 +122,7 @@ export function ProjectHeader(p: {
                   title={p.root ?? undefined}
                   aria-haspopup="menu"
                   aria-expanded={switchOpen}
-                  aria-label={`${p.name} — ${t("projects.switch")}`}
+                  aria-label={`${p.name} · ${t("projects.switch")}`}
                 >
                   <span className="pnav-name">{p.name}</span>
                   <ChevronGlyph />

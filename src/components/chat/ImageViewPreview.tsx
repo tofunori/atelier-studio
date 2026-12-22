@@ -110,9 +110,9 @@ export function ImageViewPreview({ paths, projectRoot, threadId }: { paths: stri
                 className="tw:pointer-events-auto" disabled={!projectRoot || !threadId || saving || saved}
                 onClick={() => void saveImage(expandedPath)}>
                 {saved ? <CheckIcon data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
-                {saved ? "Enregistrée dans la galerie" : saving ? "Enregistrement…" : "Enregistrer dans la galerie du projet"}
+                {t(saved ? "kernel.figure-saved" : saving ? "settings.integrations-saving" : "context.save-to-gallery")}
               </Button>
-              {!projectRoot ? <p role="status">Ce chat n’est associé à aucun projet.</p> : null}
+              {!projectRoot ? <p role="status">{t("context.no-project")}</p> : null}
               {saveError ? <p role="alert" className="tw:pointer-events-auto tw:text-destructive">{saveError}</p> : null}
               <p className="tw:m-0 tw:max-w-[92vw] tw:truncate tw:text-center tw:text-xs tw:text-[var(--on-scrim-viewer)]">
                 {expandedName}{stablePaths.length > 1 ? ` (${expandedIndex + 1}/${stablePaths.length})` : ""}

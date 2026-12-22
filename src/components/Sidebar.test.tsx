@@ -266,13 +266,13 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
     // les fils suivent leur parent, dans l'ordre de lancement, sans s'aligner avec lui
     expect(rows.indexOf("Fil A · Résumé")).toBe(rows.indexOf("Réviser le chapitre 2") + 1);
     expect(document.querySelectorAll(".pnav-child")).toHaveLength(3);
-    expect(screen.getByRole("button", { name: `Fil A · Résumé — ${t("sidebar.child.running")}` })).toBeTruthy();
-    expect(screen.getByRole("button", { name: `Fil B · §2.3 — ${t("sidebar.child.review")}` })).toBeTruthy();
-    expect(screen.getByRole("button", { name: `Fil C · Discussion — ${t("sidebar.child.waiting")}` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `Fil A · Résumé · ${t("sidebar.child.running")}` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `Fil B · §2.3 · ${t("sidebar.child.review")}` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `Fil C · Discussion · ${t("sidebar.child.waiting")}` })).toBeTruthy();
     // les fils ne comptent plus dans la famille ⊶
     expect(screen.queryByRole("button", { name: t("linkedConversation.markerLabel", { count: 4 }) })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: `Fil C · Discussion — ${t("sidebar.child.waiting")}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Fil C · Discussion · ${t("sidebar.child.waiting")}` }));
     expect(p.onSelect).toHaveBeenCalledWith("ccc", PROJECT_ROOT);
 
     fireEvent.click(toggle);

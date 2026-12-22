@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { clockText } from "../lib/dateText";
 import { t } from "../lib/i18n";
 import { AlertIcon, ArrowUpRightIcon, CloseIcon, MinusIcon, ProviderIcon, ReplyIcon, ZapIcon } from "./icons";
 import { wsSend } from "../lib/wsBus";
@@ -585,7 +586,7 @@ export default function QuickAsk({
                 setRecentsOpen(false);
               }}>
                 <span className="qa-recent-q">{r.msgs.find((m) => m.role === "user")?.text.slice(0, 60) ?? "—"}</span>
-                <span className="qa-recent-ts">{new Date(r.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                <span className="qa-recent-ts">{clockText(r.ts)}</span>
               </RowButton>
             ))}
           </div>

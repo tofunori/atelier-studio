@@ -67,9 +67,9 @@ describe("presentStatus — texte accessible", () => {
     expect(p.detail).toBeUndefined();
   });
 
-  it("avec detail : a11y = label + « — » + detail, detail transmis tel quel", () => {
+  it("avec detail : a11y = label + « · » + detail, detail transmis tel quel", () => {
     const p = presentStatus({ kind: "error", detail: "ECONNRESET sur le sidecar" });
-    expect(p.a11y).toBe("erreur — ECONNRESET sur le sidecar");
+    expect(p.a11y).toBe("erreur · ECONNRESET sur le sidecar");
     expect(p.detail).toBe("ECONNRESET sur le sidecar");
   });
 });

@@ -6,7 +6,7 @@ import { IconButton } from "./ui/IconButton";
 import { RowButton } from "./ui";
 import { CloseIcon, DownloadIcon, HighlighterIcon, SidebarIcon } from "./icons";
 import { t } from "../lib/i18n";
-import { hlRelativeDate } from "../lib/highlightsStore";
+import { agoText } from "../lib/dateText";
 
 // panneau de la vue « Surlignés » (lot 2) : carnet de cartes autonomes — cf.
 // docs/superpowers/specs/2026-07-08-surlignes-lot2.md §4. Chaque fiche est
@@ -91,7 +91,7 @@ export function HighlightsPanel(p: {
                 <div className="hl-foot">
                   <span className="hl-dot" style={{ background: p.projMeta[h.projectRoot]?.color || "var(--mark-neutral)" }} />
                   <span className="hl-proj">{h.projectName || t("highlights.no-project")}</span>
-                  <span className="hl-time">{hlRelativeDate(h.createdAt)}</span>
+                  <span className="hl-time">{agoText(h.createdAt)}</span>
                   <IconButton size="s" className="hl-remove" label={t("highlights.remove")} title={t("highlights.remove")}
                     onClick={(e) => { e.stopPropagation(); p.onRemove(h.id); }}>
                     <CloseIcon size={12} />

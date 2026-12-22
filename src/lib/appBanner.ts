@@ -5,7 +5,11 @@ export type AppBanner = {
   clientMessageId?: string;
   threadId?: string;
   projectRoot?: string;
+  /** Titre en tête de la ligne ; sans lui, le texte seul. */
+  title?: string;
   text: string;
+  /** Envoi dont on ne sait pas s’il est arrivé : l’action le vérifie. */
+  uncertain?: boolean;
   actionLabel?: string;
   onAction?: () => void;
   closable?: boolean;

@@ -1349,7 +1349,7 @@ export default function AtelierPane({
               className="atelier"
               style={{ display: active && galleryLoaded ? "block" : "none" }}
               src={gallerySrc}
-              aria-label="Galerie"
+              aria-label={t("atelier.gallery-title")}
               title=""
               onLoad={() => setGalleryLoaded(true)}
             />

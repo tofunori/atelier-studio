@@ -377,9 +377,9 @@ describe("NotebookTab et utilitaires Jupyter", () => {
         visible={true}
       />,
     );
-    await waitFor(() => expect(screen.getByText(/modifié hors d'Atelier/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/a changé hors d’Atelier/)).toBeTruthy());
     expect(screen.getByText(/changements non enregistrés du/)).toBeTruthy();
-    expect(screen.getByText(/Le noyau s'est arrêté \(signal 9\)\. Mémoire probablement épuisée\./)).toBeTruthy();
+    expect(screen.getByText(/Le noyau s’est arrêté \(signal 9\)\. Mémoire probablement épuisée\./)).toBeTruthy();
     expect(screen.getByText(/lignes précédentes masquées/)).toBeTruthy();
     expect(screen.getByText(/image\/png \(20,0 Mo\) trop lourde/)).toBeTruthy();
 
@@ -388,7 +388,7 @@ describe("NotebookTab et utilitaires Jupyter", () => {
     await waitFor(() =>
       expect(wsSendMock).toHaveBeenCalledWith(expect.objectContaining({ op: "save", force: true })),
     );
-    await waitFor(() => expect(screen.queryByText(/modifié hors d'Atelier/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/a changé hors d’Atelier/)).toBeNull());
 
     fireEvent.click(screen.getByText("Ignorer"));
     await waitFor(() => expect(screen.queryByText(/changements non enregistrés du/)).toBeNull());

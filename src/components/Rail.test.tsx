@@ -24,7 +24,7 @@ vi.mock("../lib/articleImports", () => ({
   fileName: (path: string) => String(path).split("/").pop() ?? path,
   stageLabel: (job: { stage?: string | null; stageSeconds?: number | null }) =>
     (job.stage === "converting"
-      ? `conversion chez MinerU — ${job.stageSeconds} s`
+      ? `conversion chez MinerU · ${job.stageSeconds} s`
       : "conversion d'article"),
 }));
 
@@ -98,7 +98,7 @@ describe("Rail — identité et vues", () => {
     expect(screen.queryByRole("button", { name: t("atelier.surface") })).toBeNull();
     expect(screen.queryByRole("button", { name: t("atelier.biblio") })).toBeNull();
     expect(screen.queryByRole("button", { name: t("atelier.calculs") })).toBeNull();
-    expect(screen.queryByRole("button", { name: t("atelier.more") })).toBeNull();
+    expect(screen.queryByRole("button", { name: /autres surfaces|more surfaces/i })).toBeNull();
   });
 
   it("garde les vues dans les actions secondaires", async () => {
@@ -146,9 +146,9 @@ describe("Rail — zone d'activité", () => {
     const { container } = renderUi(
       <Rail {...makeProps({ running: new Set(["/Users/t/thèse"]) })} />,
     );
-    expect(await screen.findByTitle(/rounce-2023.pdf — conversion d'article/)).toBeTruthy();
+    expect(await screen.findByTitle(/rounce-2023.pdf · conversion d'article/)).toBeTruthy();
     expect(container.querySelectorAll(".rail-pinned .rail-act").length).toBe(1);
-    expect(screen.getByRole("button", { name: "thèse — Un agent travaille" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "thèse · Un agent travaille" })).toBeTruthy();
   });
 
   it("l'infobulle dit l'étape en cours, pas seulement « conversion »", async () => {
@@ -159,7 +159,7 @@ describe("Rail — zone d'activité", () => {
       },
     ];
     renderUi(<Rail {...makeProps()} />);
-    expect(await screen.findByTitle("aoki-2011.pdf — conversion chez MinerU — 42 s")).toBeTruthy();
+    expect(await screen.findByTitle("aoki-2011.pdf · conversion chez MinerU · 42 s")).toBeTruthy();
   });
 
   it("un échec se distingue et reste cliquable", async () => {
@@ -167,7 +167,7 @@ describe("Rail — zone d'activité", () => {
       { requestId: "r2", path: "/tmp/muff.pdf", phase: "error", message: "quota" },
     ];
     const { container } = renderUi(<Rail {...makeProps()} />);
-    expect(await screen.findByTitle(/muff.pdf — échec/)).toBeTruthy();
+    expect(await screen.findByTitle(/muff.pdf · échec/)).toBeTruthy();
     expect(container.querySelector(".rail-act.failed")).toBeTruthy();
   });
 
@@ -178,7 +178,7 @@ describe("Rail — zone d'activité", () => {
       { requestId: "r6", path: "/tmp/double.pdf", phase: "duplicate", message: null },
     ];
     const { container } = renderUi(<Rail {...makeProps()} />);
-    expect(await screen.findByTitle("warren-1982.pdf — à vérifier")).toBeTruthy();
+    expect(await screen.findByTitle("warren-1982.pdf · à vérifier")).toBeTruthy();
     expect(container.querySelectorAll(".rail-act").length).toBe(1);
     expect(container.querySelector(".rail-act.running")).toBeNull();
   });
@@ -201,7 +201,7 @@ describe("Rail — favoris globaux", () => {
     const onSetSeal = vi.fn();
     const thread = { id: "other", title: "Discussion", projectRoot: "/Users/t/albedo" } as any;
     renderUi(<Rail {...makeProps({ favorites: { threads: [thread], activeId: null, onOpen: vi.fn(), onToggle: vi.fn(), onReorder: vi.fn(), onSetSeal } })} />);
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Discussion — albedo" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Discussion · albedo" }));
     const submenu = await screen.findByRole("menuitem", { name: "Changer l’icône" });
     submenu.focus();
     fireEvent.keyDown(submenu, { key: "ArrowRight" });
@@ -212,7 +212,7 @@ describe("Rail — favoris globaux", () => {
     const onOpen = vi.fn();
     const thread = { id: "other", title: "Discussion", projectRoot: "/Users/t/albedo" } as any;
     renderUi(<Rail {...makeProps({ favorites: { threads: [thread], activeId: null, onOpen, onToggle: vi.fn(), onReorder: vi.fn() } })} />);
-    const button = screen.getByRole("button", { name: "Discussion — albedo" });
+    const button = screen.getByRole("button", { name: "Discussion · albedo" });
     fireEvent.pointerDown(button, { button: 0 });
     fireEvent.mouseDown(button, { button: 0 });
     fireEvent.mouseUp(button, { button: 0 });
@@ -224,7 +224,7 @@ describe("Rail — favoris globaux", () => {
     const onToggle = vi.fn();
     const thread = { id: "other", title: "Discussion", projectRoot: "/Users/t/albedo" } as any;
     renderUi(<Rail {...makeProps({ favorites: { threads: [thread], activeId: "other", onOpen: vi.fn(), onToggle, onReorder: vi.fn() } })} />);
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Discussion — albedo" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Discussion · albedo" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Désépingler" }));
     expect(onToggle).toHaveBeenCalledWith("other");
   });
@@ -236,11 +236,11 @@ it("ouvre au clavier et affiche tous les favoris sans panneau supplémentaire", 
   const threads = Array.from({ length: 7 }, (_, i) => ({ id: String(i), title: `Chat ${i}`, projectRoot: `/projet${i}` })) as any;
   const { container } = renderUi(<Rail {...makeProps({ favorites: { threads, activeId: "0", onOpen, onToggle: vi.fn(), onReorder: vi.fn() } })} />);
   expect(container.querySelectorAll(".rail-favorite")).toHaveLength(7);
-  fireEvent.keyDown(screen.getByRole("button", { name: "Chat 0 — projet0" }), { key: "Enter" });
+  fireEvent.keyDown(screen.getByRole("button", { name: "Chat 0 · projet0" }), { key: "Enter" });
   expect(onOpen).toHaveBeenCalledWith(threads[0]);
   expect(screen.queryByRole("menu")).toBeNull();
   expect(screen.queryByRole("button", { name: "Gérer les chats épinglés" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Chat 6 — projet6" }));
+  fireEvent.click(screen.getByRole("button", { name: "Chat 6 · projet6" }));
   expect(onOpen).toHaveBeenLastCalledWith(threads[6]);
 });
 
@@ -284,18 +284,18 @@ describe("Rail — signaux et boîte « À traiter »", () => {
     const { container } = renderUi(<Rail {...makeProps({
       signals: { projects: { "/Users/t/albedo": "wait" }, notes: { "/Users/t/albedo": ["Autorisation : Bash — « Calibration »"] }, discussions: 2 },
     })} />);
-    const albedo = screen.getByRole("button", { name: "albedo — Attend ta réponse" });
+    const albedo = screen.getByRole("button", { name: "albedo · Attend ta réponse" });
     expect(albedo.querySelector(".rail-signal.sig-wait")).toBeTruthy();
     // Le détail passe par l'infobulle de l'app, plus par la bulle native (SHELL-13).
     expect(albedo.hasAttribute("title")).toBe(false);
     expect(container.querySelector(".rail-proj.tinted.on")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Discussions libres — 2 à traiter" }).querySelector(".rail-count")?.textContent).toBe("2");
+    expect(screen.getByRole("button", { name: "Discussions libres : 2 à traiter" }).querySelector(".rail-count")?.textContent).toBe("2");
   });
 
   it("la boîte groupe les demandes et ouvre le fil visé", async () => {
     const onOpen = vi.fn();
     renderUi(<Rail {...makeProps({ inbox: inbox({ onOpen }) })} />);
-    const trigger = await screen.findByRole("button", { name: "À traiter — 2 éléments" });
+    const trigger = await screen.findByRole("button", { name: "À traiter : 2 éléments" });
     expect(trigger.querySelector(".rail-count.wait")?.textContent).toBe("2");
     fireEvent.click(trigger);
     expect(await screen.findByRole("group", { name: "Attend ta réponse" })).toBeTruthy();
@@ -308,7 +308,7 @@ describe("Rail — signaux et boîte « À traiter »", () => {
     const onMarkAllRead = vi.fn();
     articleState.jobs = [{ requestId: "r9", path: "/tmp/smith.pdf", phase: "error", message: "quota" }];
     renderUi(<Rail {...makeProps({ inbox: inbox({ signals: { b: "unread" }, attention: {}, onMarkAllRead }) })} />);
-    fireEvent.click(await screen.findByRole("button", { name: "À traiter — 2 éléments" }));
+    fireEvent.click(await screen.findByRole("button", { name: "À traiter : 2 éléments" }));
     expect(await screen.findByRole("group", { name: "Échecs" })).toBeTruthy();
     expect(screen.getByText("smith.pdf")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Tout marquer comme lu" }));
@@ -318,7 +318,7 @@ describe("Rail — signaux et boîte « À traiter »", () => {
 
   it("vide, la boîte le dit sans compteur", async () => {
     renderUi(<Rail {...makeProps({ inbox: inbox({ signals: {}, attention: {}, unread: new Set() }) })} />);
-    const trigger = await screen.findByRole("button", { name: "À traiter — rien en attente" });
+    const trigger = await screen.findByRole("button", { name: "À traiter : rien en attente" });
     expect(trigger.querySelector(".rail-count")).toBeNull();
     fireEvent.click(trigger);
     expect(await screen.findByText("Rien ne t’attend.")).toBeTruthy();
@@ -328,7 +328,7 @@ describe("Rail — signaux et boîte « À traiter »", () => {
     const thread = { id: "pin", title: "Mon chat", projectRoot: "/Users/t/albedo", status: "idle" } as any;
     const { container } = renderUi(<Rail {...makeProps({ favorites: { threads: [thread], activeId: null, signals: { pin: "fail" }, onOpen: vi.fn(), onToggle: vi.fn(), onReorder: vi.fn() } })} />);
     expect(container.querySelector(".rail-favorite .rail-signal.sig-fail")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Mon chat — albedo — Échec" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mon chat · albedo · Échec" })).toBeTruthy();
   });
 });
 
@@ -349,7 +349,7 @@ describe("vide de la barre compacte (option A, 2026-11-12)", () => {
     const marks = container.querySelectorAll(".rail-threads .rail-thread");
     expect(marks.length).toBe(4);
     expect(container.querySelector(".rail-thread.on")?.getAttribute("aria-current")).toBe("page");
-    fireEvent.click(screen.getByRole("button", { name: /^Commentaires — Attend ta réponse/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Commentaires · Attend ta réponse/ }));
     expect(fav.onOpen).toHaveBeenCalledWith(threads[1]);
   });
 
@@ -372,11 +372,11 @@ describe("vide de la barre compacte (option A, 2026-11-12)", () => {
     const { container } = renderUi(<Rail {...makeProps({ threads: [...threads, k1, k2], activeId: "k1", favorites: fav })} />);
     const rows = [...container.querySelectorAll(".rail-subthreads .rail-subthread")];
     expect(rows.map(el => el.getAttribute("data-state"))).toEqual(["running", "review"]);
-    expect(container.querySelector(".rail-subthread.on")?.getAttribute("aria-label")).toBe("Facteur de précip — En cours");
+    expect(container.querySelector(".rail-subthread.on")?.getAttribute("aria-label")).toBe("Facteur de précip · En cours");
     // l'anneau a quitté le parent : il est sur la ligne du sous-fil
     expect(container.querySelector(".rail-thread[aria-label^='Analyse']")?.getAttribute("data-signal")).toBeNull();
     expect(container.querySelector(".rail-thread.on")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Bilan des bandes — À relire" }));
+    fireEvent.click(screen.getByRole("button", { name: "Bilan des bandes · À relire" }));
     expect(fav.onOpen).toHaveBeenCalledWith(k2);
   });
 

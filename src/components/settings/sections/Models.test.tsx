@@ -76,9 +76,9 @@ describe("Section Modèles", () => {
 
   it("garde les fournisseurs API et les slugs sous le repli « Avancé »", () => {
     renderUi(<Models {...props()} />);
-    expect(screen.queryByText(/providers api/i)).toBeNull();
+    expect(screen.queryByText(/fournisseurs par api/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Avancé/ }));
-    expect(screen.getByText(/providers api/i)).toBeInTheDocument();
+    expect(screen.getByText(/fournisseurs par api/i)).toBeInTheDocument();
   });
 
   it("permet de chercher et mettre en favori un modèle depuis le tableau (généralisé, plus seulement opencode)", () => {

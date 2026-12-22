@@ -1,5 +1,6 @@
 // Client WebSocket, types et assainissement HTML/SVG des cahiers Jupyter (.ipynb).
 import { wsSend } from "./wsBus";
+import { t } from "./i18n";
 
 export type CellKind = "code" | "markdown" | "raw";
 
@@ -194,7 +195,7 @@ export function notebookCommand<T = Record<string, unknown>>(
       if (settled) return;
       settled = true;
       window.removeEventListener("notebook-command", onReply);
-      reject(new Error("Délai dépassé sur le cahier Jupyter"));
+      reject(new Error(t("notebook.no-answer")));
     }, timeoutMs);
 
     function onReply(ev: Event) {
@@ -204,7 +205,7 @@ export function notebookCommand<T = Record<string, unknown>>(
       window.clearTimeout(timer);
       window.removeEventListener("notebook-command", onReply);
       if (msg.error) {
-        const errText = typeof msg.error === "string" ? msg.error : (msg.error.message ?? "Erreur cahier");
+        const errText = typeof msg.error === "string" ? msg.error : (msg.error.message ?? t("notebook.refused"));
         reject(new Error(errText));
       } else {
         resolve((msg.data ?? msg) as T);

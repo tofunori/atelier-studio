@@ -3,6 +3,7 @@
 // (lib/researchHome) : aucune requête, aucune donnée inventée ; toutes les
 // actions viennent d'App (vrais workflows uniquement). Composer inchangé
 // en dessous — pas de second champ de saisie ici.
+import { dayText } from "../lib/dateText";
 import { t } from "../lib/i18n";
 import { providerName } from "../lib/providerName";
 import {
@@ -47,13 +48,7 @@ function relLabel(rel: HomeRelativeDate | null, short = false): string | null {
     case "date": {
       const d = new Date(rel.iso);
       if (Number.isNaN(d.getTime())) return rel.iso;
-      // colonne de dates d'une liste : « 7 juil. », l'année seulement si elle change
-      return short
-        ? d.toLocaleDateString(undefined, {
-            day: "numeric", month: "short",
-            ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}),
-          })
-        : d.toLocaleDateString();
+      return dayText(d);
     }
   }
 }
@@ -150,7 +145,7 @@ function AttentionList(p: { items: HomeAttentionItem[]; onResume: ResearchHomeAc
           return (
             <InlineNotice key={it.key} tone="warning">
               <span className="body">
-                <span>{it.title} — {t("home.status.interrupted")}</span>
+                <span>{it.title} · {t("home.status.interrupted")}</span>
                 {it.detail && <span className="d">{it.detail}</span>}
               </span>
               {it.threadId && it.projectRoot && (
@@ -233,7 +228,7 @@ export function ResearchHome(p: ResearchHomeBundle) {
             <RowButton
               key={a.rel}
               className="rh-row"
-              title={`${t("home.open-in-atelier")} — ${a.rel}`}
+              title={`${t("home.open-in-atelier")} · ${a.rel}`}
               onClick={() => actions.onOpenArtefact(a.rel)}
             >
               {/* Le nom d'abord, comme partout ailleurs dans l'app ; le dossier

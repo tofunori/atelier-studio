@@ -22,6 +22,7 @@ import {
   Undo2Icon,
 } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { shortcutLabel } from "../../lib/shortcutLabel";
 import { Button, IconButton, RowButton, showError } from "../ui";
 import {
   NOTEBOOK_FIGURE_TO_CHAT_EVENT,
@@ -520,7 +521,7 @@ export function NotebookFigure({
             <span className="nb-fig-hint">{t("notebook.fig-hint")}</span>
             <Button variant="secondary" size="xs" disabled={!ready.length || busy} onClick={() => void send()}>
               <span>{t("notebook.fig-send")}</span>
-              <kbd>⌘↵</kbd>
+              <kbd>{shortcutLabel("mod+↵")}</kbd>
             </Button>
             <Button variant="ghost" size="xs" onClick={finish}>
               {t("notebook.fig-done")}

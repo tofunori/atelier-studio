@@ -734,7 +734,7 @@ export default function Models(p: SectionProps) {
         <Group label={t("settings.api-providers")}>
           {apiProvs.map((ap) => (
             <Row key={ap.id} title={ap.label}
-              desc={`${ap.baseURL} · ${ap.protocol} · ${ap.models.length} ${t("settings.api-models-count")}${ap.keySet ? "" : " · " + t("settings.key-missing")}`}>
+              desc={`${ap.baseURL} · ${ap.protocol} · ${t("settings.api-models-count", { n: ap.models.length })}${ap.keySet ? "" : " · " + t("settings.key-missing")}`}>
               <Button variant="ghost" className="set-btn quiet" onClick={() => setApiForm({
                 id: ap.id, label: ap.label, baseURL: ap.baseURL, protocol: ap.protocol,
                 apiKey: "", models: ap.models.join(", "),

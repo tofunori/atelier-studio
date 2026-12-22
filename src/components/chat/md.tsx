@@ -604,8 +604,8 @@ export function MarkdownImage({ src, alt, title }: { src?: string; alt?: string;
   }, [src, local]);
   if (!src) return null;
   const current = preview?.source === src ? preview : null;
-  if (local && current?.failed) return <span className="md-image-error">Image indisponible : {alt || src.split("/").pop()}</span>;
-  if (local && !current?.url) return <span role="status">Chargement de l’image…</span>;
+  if (local && current?.failed) return <span className="md-image-error">{t("chat.image-unavailable", { name: alt || src.split("/").pop() })}</span>;
+  if (local && !current?.url) return <span role="status">{t("chat.image-loading")}</span>;
   const img = <img className="md-inline-image" src={local ? current?.url : src} alt={alt || ""} title={title}
     onError={() => { if (local) setPreview({ source: src, failed: true }); }} />;
   // Figure locale d'un fil (graphique du noyau, image produite) : l'ouvrir ou
@@ -667,7 +667,7 @@ export const MD_COMPONENTS = {
         </RowButton>
       );
     const ragdocPassage = parseRagdocPassageRef(href);
-    if (ragdocPassage) return <RowButton className="file-ref" onClick={() => openRagdocPassage(ragdocPassage)} title="Lire dans Ragdoc">{label}</RowButton>;
+    if (ragdocPassage) return <RowButton className="file-ref" onClick={() => openRagdocPassage(ragdocPassage)} title={t("passage.open-ragdoc")}>{label}</RowButton>;
     const gbrainPassage = parseGbrainPassageRef(href);
     if (gbrainPassage)
       return (

@@ -131,6 +131,7 @@ import { demanderMemoire, messageErreur } from "./lib/memoire";
 import type { DetailPropositionMemoire } from "./components/chat/MemoryProposalCard";
 import { THEME_PRESETS } from "./lib/themes";
 import { setLanguage, t } from "./lib/i18n";
+import { providerName } from "./lib/providerName";
 import { OPEN_SETTINGS } from "./lib/openSettings";
 import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
 import { pushEvidencePins, requestEvidencePins } from "./lib/evidencePins";
@@ -507,6 +508,8 @@ export default function App() {
   // ouvre un fil depuis un signal (boîte « À traiter », bandeau) — lu par
   // le gestionnaire WebSocket, d'où la ref tenue à jour à chaque rendu
   const openThreadFromSignalRef = useRef<(threadId: string) => void>(() => {});
+  // « Bash, dans « Calibration » » : la notification dit dans quel fil
+  const inChat = (what: string, chat?: string) => (chat ? t("notify.in-chat", { what, chat }) : what);
   // notification d'un fil : bandeau dans l'app si Atelier montre un autre fil
   // (ne lit que des refs : sûr depuis le gestionnaire WebSocket)
   const notifyThread = (threadId: string, title: string, summary: string, ok = true) => {
@@ -1577,7 +1580,8 @@ export default function App() {
         requestType: "sendReceipt",
         clientMessageId: id || undefined,
         threadId: typeof msg.threadId === "string" ? msg.threadId : undefined,
-        text: "Identifiant d’envoi déjà utilisé pour un contenu différent. Le renvoi a été bloqué.",
+        title: t("delivery.failed"),
+        text: t("notice.id-used"),
         closable: true,
       });
       return;
@@ -1824,15 +1828,15 @@ export default function App() {
           && !notifiedRequestsRef.current.has(msg.event.requestId)) {
           notifiedRequestsRef.current.add(msg.event.requestId);
           const asked = allThreadsRef.current?.find?.((x: any) => x.id === msg.threadId);
-          notifyThread(msg.threadId, "Question de l’agent", `${msg.event.title}${asked?.title ? ` — « ${asked.title} »` : ""}`);
+          notifyThread(msg.threadId, t("signal.question"), inChat(msg.event.title, asked?.title));
         }
         // Un spécialiste au budget d'échanges épuisé retient son message
         // (#94) : il attend un « Continuer », comme une question.
         if (msg.event.kind === "agent_message" && msg.event.direction === "sent" && msg.event.status === "paused"
           && !notifiedRequestsRef.current.has(`paused:${msg.event.messageId}`)) {
           notifiedRequestsRef.current.add(`paused:${msg.event.messageId}`);
-          const name = msg.event.peerTitle?.split(" · ")[0] || msg.event.peerProvider || "Le spécialiste";
-          notifyThread(msg.threadId, `${name} en pause`, "Budget d’échanges atteint : Continuer pour relancer.");
+          const name = msg.event.peerTitle?.split(" · ")[0] || msg.event.peerProvider || t("notify.specialist");
+          notifyThread(msg.threadId, t("signal.paused", { who: name }), t("notify.budget"));
         }
         if (msg.event.kind === "heartbeat") {
           // signal de vie : maintient l'indicateur "Working" ; tokens = sortie
@@ -2178,7 +2182,7 @@ export default function App() {
         }));
         {
           const asked = allThreadsRef.current?.find?.((x: any) => x.id === msg.threadId);
-          notifyThread(msg.threadId, "Autorisation demandée", `${msg.toolName}${asked?.title ? ` dans « ${asked.title} »` : ""}`);
+          notifyThread(msg.threadId, t("notify.permission"), inChat(msg.toolName, asked?.title));
         }
       }
       if (msg.type === "reviewResult") {
@@ -2285,12 +2289,12 @@ export default function App() {
           pendingResend.current = null;
           setEvents((p) => ({ ...p, [pr.threadId]: pr.snapshot }));
           if (activeIdRef.current === pr.threadId) setInjectText(pr.prompt);
-          setAppBanner({ text: String(msg.message ?? "Modification impossible"), closable: true });
+          setAppBanner({ text: String(msg.message ?? t("notice.edit-failed")), closable: true });
         }
         const revert = pendingRevert.current;
         if (actionError && revert && revert.threadId === msg.threadId) {
           pendingRevert.current = null;
-          setAppBanner({ text: String(msg.message ?? "Retour impossible"), closable: true });
+          setAppBanner({ text: String(msg.message ?? t("notice.revert-failed")), closable: true });
         }
       }
   }
@@ -2366,7 +2370,7 @@ export default function App() {
       const prompt = `Un vérificateur indépendant a relevé ces problèmes dans ton dernier travail :\n${lines}\n\nCorrige-les CONCRÈTEMENT dans les fichiers concernés (ne te contente pas d'expliquer). Confirme brièvement chaque correction appliquée.`;
       setEvents((p) => ({
         ...p,
-        [threadId]: [...(p[threadId] ?? []), { kind: "user", text: "⟳ Correction demandée par le vérificateur", ts: Date.now() }],
+        [threadId]: [...(p[threadId] ?? []), { kind: "user", text: t("review.fix-message"), ts: Date.now() }],
       }));
       setWorkingSince((p) => ({ ...p, [threadId]: Date.now() }));
       sendPrompt(ws.current, {
@@ -3517,7 +3521,7 @@ export default function App() {
     }
     if (nativeCommand?.name === "plugins") {
       if (!supportsPlugins) {
-        void showInfo(`${provider} ne fournit pas de plugins dans ce chat.`);
+        void showInfo(t("chat.no-plugins", { agent: providerName(provider) }));
         return;
       }
       setPluginsOpen(true);
@@ -3531,10 +3535,10 @@ export default function App() {
     if (nativeCommand?.name === "status") {
       const currentUsage = activeId ? usageByThread[activeId] : null;
       const context = currentUsage?.context != null
-        ? ` · contexte ${Math.round(currentUsage.context / 1000)}k`
+        ? ` · ${t("chat.context-used", { n: Math.round(currentUsage.context / 1000) })}`
         : "";
       void showInfo(
-        `${activeThread?.provider ?? provider} · ${model || "modèle par défaut"} · ${effort || "effort auto"} · ${permissionMode}${context}`,
+        `${providerName(activeThread?.provider ?? provider)} · ${model || t("chat.default-model")} · ${effort || t("chat.auto-effort")} · ${permissionMode}${context}`,
       );
       return;
     }
@@ -4873,7 +4877,7 @@ export default function App() {
   // `git/GitToolbar.tsx` (5+ booléons `useState` par fichier), le
   // `pageDraft` de `KnowledgeSurface.tsx`, et `expandedIndex` dans
   // `chat/ImageViewPreview.tsx` (une instance par message affiché).
-  // `RemoteDevicesPanel` est écarté aussi, mais pour une autre raison :
+  // `RemoteDevicesGroup` est écarté aussi, mais pour une autre raison :
   // il ne se rend que sous `settings/sections/General.tsx`, donc déjà
   // couvert par `showSettings`.
   const overlayOpen = galleryFullscreen || showSettings || paletteOpen || qaMode === "open" || pluginsOpen
@@ -5233,7 +5237,7 @@ export default function App() {
         promptSource={composerPromptSource}
         count={readingAnnotations.length} disabled={!wsReady || (!activeProject && !activeId)}
         working={activeId ? workingSince[activeId] != null : false}
-        feedback={!wsReady ? "Connexion au chat interrompue. Le brouillon est conservé." : activeBanner?.text}
+        feedback={!wsReady ? t("notice.offline-draft") : activeBanner ? [activeBanner.title, activeBanner.text].filter(Boolean).join(" : ") : undefined}
         onSend={sendFromReading}
         files={attachments.filter(attachment => !attachment.pdfAnnotation).map(attachment => attachment.name)}
         onAttach={() => {

@@ -8,7 +8,8 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { t } from "../lib/i18n";
+import { clockText, dateLocale, dayText } from "../lib/dateText";
+import { getResolvedLanguage, t } from "../lib/i18n";
 import type { Thread } from "../lib/ws";
 import {
   rruleFromSchedule,
@@ -63,11 +64,10 @@ const WEEKDAYS = [
   ["TH", "Jeudi", "Thursday"], ["FR", "Vendredi", "Friday"], ["SA", "Samedi", "Saturday"], ["SU", "Dimanche", "Sunday"],
 ] as const;
 
-const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-
 function relativeTime(timestamp?: number | null) {
   if (!timestamp) return "";
   const delta = timestamp - Date.now();
+  const relativeTimeFormatter = new Intl.RelativeTimeFormat(dateLocale(), { numeric: "auto" });
   if (Math.abs(delta) < 3_600_000) return relativeTimeFormatter.format(Math.round(delta / 60_000), "minute");
   if (Math.abs(delta) < 86_400_000) return relativeTimeFormatter.format(Math.round(delta / 3_600_000), "hour");
   return relativeTimeFormatter.format(Math.round(delta / 86_400_000), "day");
@@ -157,7 +157,7 @@ export default function AutomationsPanel(props: {
         dispatchPending(null); actionRef.current = null; void showSuccess(t("automations.started"));
       }
       if (message.type === "error" && actionRef.current) {
-        dispatchPending(null); actionRef.current = null; void showError(String(message.message ?? "Erreur"));
+        dispatchPending(null); actionRef.current = null; void showError(String(message.message ?? t("automations.failed")));
       }
     };
     ws.addEventListener("message", onMessage);
@@ -338,7 +338,7 @@ export default function AutomationsPanel(props: {
                     <Field><FieldLabel>{t("automations.frequency")}</FieldLabel><Select value={schedule.mode} onChange={(value) => setSchedule({ ...schedule, mode: value as ScheduleMode })} options={modeOptions} /></Field>
                     {schedule.mode === "interval" && <Field><FieldLabel htmlFor="automation-interval">{t("automations.every")}</FieldLabel><div className="tw:flex tw:items-center tw:gap-2"><Input id="automation-interval" type="number" min={1} max={999} value={schedule.intervalMinutes} onChange={(event) => setSchedule({ ...schedule, intervalMinutes: Number(event.target.value) || 1 })} /><FieldDescription className="tw:shrink-0">{t("automations.minutes")}</FieldDescription></div></Field>}
                     {["daily", "weekdays", "weekly"].includes(schedule.mode) && <Field><FieldLabel htmlFor="automation-time">{t("automations.at")}</FieldLabel><Input id="automation-time" type="time" value={schedule.time} onChange={(event) => setSchedule({ ...schedule, time: event.target.value })} /></Field>}
-                    {schedule.mode === "weekly" && <Field><FieldLabel>{t("automations.on")}</FieldLabel><Select value={schedule.weekday} onChange={(value) => setSchedule({ ...schedule, weekday: value })} options={WEEKDAYS.map(([value, fr, en]) => ({ value, label: navigator.language.startsWith("fr") ? fr : en }))} /></Field>}
+                    {schedule.mode === "weekly" && <Field><FieldLabel>{t("automations.on")}</FieldLabel><Select value={schedule.weekday} onChange={(value) => setSchedule({ ...schedule, weekday: value })} options={WEEKDAYS.map(([value, fr, en]) => ({ value, label: getResolvedLanguage() === "fr" ? fr : en }))} /></Field>}
                     {schedule.mode === "custom" && <Field className="tw:sm:col-span-2"><FieldLabel htmlFor="automation-rrule">{t("automations.rrule")}</FieldLabel><Textarea id="automation-rrule" value={schedule.customRrule} onChange={(event) => setSchedule({ ...schedule, customRrule: event.target.value })} /></Field>}
                   </FieldGroup>
                 </FieldSet>
@@ -352,7 +352,7 @@ export default function AutomationsPanel(props: {
                         <div className="tw:flex tw:flex-col tw:divide-y tw:divide-border">
                           {selected.runs.map((run) => {
                             const runThread = threadById.get(run.threadId);
-                            const content = <><span className="tw:min-w-0 tw:flex-1 tw:truncate">{runThread?.title ?? run.threadId}</span><StatusBadge status={run.status === "FAILED" ? "error" : run.status === "IN_PROGRESS" ? "running" : "neutral"}>{run.status === "FAILED" ? t("automations.failed") : run.status === "IN_PROGRESS" ? t("automations.in-progress") : t("automations.completed")}</StatusBadge><span className="tw:shrink-0 tw:text-[length:var(--fs-s)] tw:text-muted-foreground tw:tabular-nums" title={new Date(run.createdAt).toLocaleString()}>{relativeTime(run.createdAt)}</span></>;
+                            const content = <><span className="tw:min-w-0 tw:flex-1 tw:truncate">{runThread?.title ?? run.threadId}</span><StatusBadge status={run.status === "FAILED" ? "error" : run.status === "IN_PROGRESS" ? "running" : "neutral"}>{run.status === "FAILED" ? t("automations.failed") : run.status === "IN_PROGRESS" ? t("automations.in-progress") : t("automations.completed")}</StatusBadge><span className="tw:shrink-0 tw:text-[length:var(--fs-s)] tw:text-muted-foreground tw:tabular-nums" title={`${dayText(run.createdAt)} · ${clockText(run.createdAt)}`}>{relativeTime(run.createdAt)}</span></>;
                             return runThread ? <Button key={run.id} variant="ghost" className="tw:h-auto tw:w-full tw:justify-start tw:rounded-none tw:px-1 tw:py-2 tw:text-left" onClick={() => props.onOpenThread(runThread)}>{content}</Button> : <div key={run.id} className="tw:flex tw:items-center tw:gap-3 tw:px-1 tw:py-2">{content}</div>;
                           })}
                         </div>

@@ -1,5 +1,6 @@
 import type { Thread } from "./ws";
 import type { HighlightEntry } from "../components/Rail";
+import { dateLocale } from "./dateText";
 import { t } from "./i18n";
 import { projectDisplayName } from "./projectStorage";
 
@@ -44,24 +45,6 @@ export function migrateLocalMarks(threadList: Thread[], send: (msg: unknown) => 
   localStorage.setItem(MARKS_MIGRATED_KEY, "1");
 }
 
-// date relative sobre pour le pied des fiches Surlignés (mêmes clés i18n que
-// le "il y a …" des threads dans Sidebar.tsx — dupliqué ici pour rester dans
-// le scope App.tsx sans créer de dépendance croisée nouvelle)
-export function hlRelativeDate(value: string): string {
-  const ts = new Date(value).getTime();
-  if (!Number.isFinite(ts)) return "";
-  const diff = Date.now() - ts;
-  if (diff < 60_000) return t("time.just-now");
-  const min = Math.floor(diff / 60_000);
-  if (min < 60) return t("time.minutes-ago", { count: min });
-  const hours = Math.floor(min / 60);
-  if (hours < 24) return t("time.hours-ago", { count: hours });
-  const days = Math.floor(hours / 24);
-  if (days === 1) return t("time.yesterday");
-  if (days < 7) return `${days} j`;
-  return new Date(ts).toLocaleDateString([], { day: "2-digit", month: "2-digit" });
-}
-
 // export .md groupé par projet puis chat (spec §6) — passage en citation,
 // contexte en italique s'il a été photographié
 export function buildHighlightsMarkdown(list: HighlightEntry[]): string {
@@ -78,8 +61,8 @@ export function buildHighlightsMarkdown(list: HighlightEntry[]): string {
   for (const [proj, chats] of byProject) {
     lines.push(`## ${proj}`, "");
     for (const [chatTitle, items] of chats) {
-      const date = items[0]?.createdAt ? new Date(items[0].createdAt).toLocaleDateString() : "";
-      lines.push(`### ${chatTitle || "—"}${date ? ` — ${date}` : ""}`, "");
+      const date = items[0]?.createdAt ? new Date(items[0].createdAt).toLocaleDateString(dateLocale()) : "";
+      lines.push(`### ${chatTitle || t("tabs.untitled")}${date ? ` · ${date}` : ""}`, "");
       for (const h of items) {
         lines.push(`> ${h.text.split("\n").join("\n> ")}`);
         if (h.context) lines.push("", `*${h.context}*`);

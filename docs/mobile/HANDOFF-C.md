@@ -13,7 +13,7 @@
 - Surface HTTP bornée : health, pair, projects, threads, history (`afterSequence`), send/interrupt/interaction (idempotence), gallery index, files (path policy + range).
 - Refuse par défaut toute route non déclarée ; Host/Origin checks ; rate limit pairing ; bind `0.0.0.0` refusé sans env explicite.
 - Path policy : pas de chemin absolu / `..` / double-encodage ; symlink sortant refusé ; allowlist d'extensions ; taille max.
-- UI Mac minimale : page HTML admin + panneau Réglages → Avancé (`RemoteDevicesPanel`).
+- UI Mac minimale : page HTML admin + panneau Réglages → Avancé (`RemoteDevicesGroup`).
 - Doc Tailscale Serve **sans Funnel** : `docs/mobile/TAILSCALE_SERVE.md`.
 - Suite sécu d'intégration : 13 tests + 4 unit path_policy.
 
@@ -21,7 +21,7 @@
 
 - `rust/crates/atelier-remote/**` — gateway complète
 - `rust/Cargo.toml` — member workspace
-- `src/components/RemoteDevicesPanel.tsx` — UI révocation
+- `src/components/settings/sections/RemoteDevicesGroup.tsx` — UI révocation
 - `src/components/Settings.tsx` — section appareils distants
 - `src/lib/i18n.ts` — clé `settings.remote-devices`
 - `docs/mobile/TAILSCALE_SERVE.md`

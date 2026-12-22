@@ -1,4 +1,5 @@
-import { getResolvedLanguage, t } from "../../lib/i18n";
+import { dateLocale } from "../../lib/dateText";
+import { t } from "../../lib/i18n";
 import type { GitFile, GitGroup, LedgerEntry } from "./types";
 
 export const GIT_GROUPS: GitGroup[] = ["staged", "changes", "untracked"];
@@ -41,13 +42,9 @@ export function isLowSignalFile(path: string) {
   return /\.bak|~$|\.log$|\.aux$/.test(path);
 }
 
-function locale() {
-  return getResolvedLanguage() === "en" ? "en-CA" : "fr-CA";
-}
-
 export function formatCost(cost?: number | null) {
   if (cost == null) return "—";
-  return new Intl.NumberFormat(locale(), {
+  return new Intl.NumberFormat(dateLocale(), {
     style: "currency", currency: "USD", currencyDisplay: "narrowSymbol",
     minimumFractionDigits: 2, maximumFractionDigits: cost < 0.01 ? 4 : 2,
   }).format(cost);
@@ -56,14 +53,14 @@ export function formatCost(cost?: number | null) {
 export function dayKey(ts: string) {
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return t("git.date-unknown");
-  const day = date.toLocaleDateString(locale(), { weekday: "long", month: "long", day: "numeric" });
-  return day.charAt(0).toLocaleUpperCase(locale()) + day.slice(1);
+  const day = date.toLocaleDateString(dateLocale(), { weekday: "long", month: "long", day: "numeric" });
+  return day.charAt(0).toLocaleUpperCase(dateLocale()) + day.slice(1);
 }
 
 export function timeKey(ts: string) {
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return "--:--";
-  return date.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" });
 }
 
 /** Date d'un commit dans la liste : l'heure aujourd'hui, le jour ensuite. */
@@ -71,7 +68,7 @@ export function commitDay(value: string, now = new Date()) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   if (date.toDateString() === now.toDateString()) return timeKey(value);
-  return date.toLocaleDateString(locale(), {
+  return date.toLocaleDateString(dateLocale(), {
     day: "numeric", month: "short",
     ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" as const }),
   });
@@ -81,7 +78,7 @@ export function commitDay(value: string, now = new Date()) {
 export function commitMoment(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(locale(), {
+  return date.toLocaleString(dateLocale(), {
     day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit",
   });
 }

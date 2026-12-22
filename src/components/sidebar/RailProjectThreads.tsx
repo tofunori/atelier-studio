@@ -71,7 +71,7 @@ export function RailProjectThreads(p: RailProjectThreadsProps) {
             label={<span className="rail-tip">{[title, state].filter(Boolean).map((line, i) => <span key={i}>{line}</span>)}</span>}>
             <IconButton
               className={`rail-thread ${on ? "on" : ""}`}
-              label={state ? `${title} — ${state}` : title}
+              label={state ? `${title} · ${state}` : title}
               aria-current={on ? "page" : undefined}
               data-signal={signal ?? undefined}
               onClick={() => p.onOpen(thread)}>
@@ -94,7 +94,7 @@ export function RailProjectThreads(p: RailProjectThreadsProps) {
                     label={<span className="rail-tip"><span>{childTitle}</span><span>{t("rail.child-of", { state: label, title })}</span></span>}>
                     <IconButton
                       className={`rail-subthread ${childOn ? "on" : ""}`}
-                      label={`${childTitle} — ${label}`}
+                      label={`${childTitle} · ${label}`}
                       aria-current={childOn ? "page" : undefined}
                       data-state={childState}
                       onClick={() => p.onOpen(child)}>

@@ -8,13 +8,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+import { dayText } from "../../../lib/dateText";
 import { t } from "../../../lib/i18n";
 import { Button, InlineNotice } from "../../ui";
 import { Input } from "../../shadcn/input";
 import { Group, Row, Toggle } from "../primitives";
 import type { SectionProps } from "../shared";
 import {
-  DATE,
   actionLabel,
   baseName,
   errorText,
@@ -204,7 +204,7 @@ function SecurityGroup({ status, busy, run }: { status: ClaudeStatus; busy: stri
       )}
       <Row
         title={status.client || t("settings.claude-link")}
-        desc={linked ? t("settings.claude-linked", { date: DATE.format(new Date(linked * 1000)) }) : t("settings.claude-unlinked")}
+        desc={linked ? t("settings.claude-linked", { date: dayText(linked * 1000) }) : t("settings.claude-unlinked")}
       >
         <Button
           variant="ghost"

@@ -117,7 +117,7 @@ describe("ResearchHome", () => {
     expect(container.querySelector(".rh-sec-continue h2")).toBeNull();
   });
 
-  it("tour en cours : badge running, durée, « Revenir au thread »", () => {
+  it("tour en cours : badge running, durée, « Revenir au fil »", () => {
     render(
       <ResearchHome
         model={model({
@@ -129,7 +129,7 @@ describe("ResearchHome", () => {
     );
     expect(screen.getByText("en cours")).toBeInTheDocument();
     expect(screen.getByText("depuis 2 min")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Revenir au thread" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revenir au fil" })).toBeInTheDocument();
   });
 
   it("sidecar hors ligne sans bannière hôte : une seule notice, sans badge répété", () => {
@@ -205,7 +205,7 @@ describe("ResearchHome", () => {
       />,
     );
     const region = screen.getByRole("region", { name: "À traiter" });
-    expect(region).toHaveTextContent("Extraction MOD10A1 — interrompu");
+    expect(region).toHaveTextContent("Extraction MOD10A1 · interrompu");
     expect(region).toHaveTextContent("CLI manquant");
     expect(within(region).queryByText("Relecture ch. 3")).toBeNull();
     fireEvent.click(within(region).getByRole("button", { name: "Reprendre" }));

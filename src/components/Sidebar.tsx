@@ -9,6 +9,7 @@ import { confirm as tauriConfirm, message as tauriMessage } from "@tauri-apps/pl
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import { Thread } from "../lib/ws";
 import { wsSend } from "../lib/wsBus";
+import { clockText, dayText } from "../lib/dateText";
 import { t } from "../lib/i18n";
 import { customProjectName } from "../lib/projectsHome";
 const tr = t; // alias historique (t masqué par des variables locales dans les .map)
@@ -76,12 +77,12 @@ export type RecencyRow =
 // titre lisible : un titre qui est un chemin absolu devient "…/nom-de-fichier"
 function niceTitle(value: unknown): string {
   const raw = typeof value === "string" ? value.trim() : "";
-  const title = raw || "Sans titre";
+  const title = raw || t("tabs.untitled");
   const m = /^(\/[\w~. -]+(?:\/[\w~. -]+)+)([\s\S]*)$/.exec(title);
   if (!m) return title;
   const base = m[1].split("/").filter(Boolean).pop() ?? m[1];
   const rest = m[2].trim();
-  return rest ? `${base} — ${rest.slice(0, 40)}` : base;
+  return rest ? `${base} · ${rest.slice(0, 40)}` : base;
 }
 
 function threadRoot(th: Thread): string {
@@ -707,8 +708,7 @@ export default function Sidebar(p: {
                   <span className="resume-title">{s.title}</span>
                   {s.projectRoot && <span className="resume-project">{s.projectRoot.split("/").filter(Boolean).slice(-1)[0]}</span>}
                   <span className="resume-date">
-                    {new Date(s.mtime).toLocaleDateString([], { day: "2-digit", month: "2-digit" })}{" "}
-                    {new Date(s.mtime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    {dayText(s.mtime)} · {clockText(s.mtime)}
                   </span>
                 </MenuPanelItem>
               ))}

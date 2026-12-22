@@ -74,7 +74,7 @@ export function presentStatus(input: {
     kind,
     label,
     tone: TONES[kind],
-    a11y: detail ? `${label} — ${detail}` : label,
+    a11y: detail ? `${label} · ${detail}` : label,
     detail,
   };
 }

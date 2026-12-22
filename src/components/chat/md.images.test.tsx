@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { setLanguage } from "../../lib/i18n";
 import { localImagePreviewUrl } from "../../lib/localImage";
 import { MarkdownImage, MD_COMPONENTS, MdBody } from "./md";
 
@@ -28,6 +29,7 @@ it("releases a late image result after unmounting", async () => {
 
 it("reports an unreadable file instead of leaving a broken image", async () => {
   vi.mocked(localImagePreviewUrl).mockRejectedValue(new Error("missing"));
+  setLanguage("fr");
   render(<MarkdownImage src="/Users/test/missing.png" alt="Figure" />);
   expect(await screen.findByText("Image indisponible : Figure")).toBeVisible();
   expect(screen.queryByRole("img")).toBeNull();

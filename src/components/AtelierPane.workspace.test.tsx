@@ -106,7 +106,7 @@ describe("AtelierPane — workspace modulaire", () => {
     });
     expect(await screen.findByRole("menuitem", { name: t("workspace.split-right") })).toBeInTheDocument();
     expect(screen.getByText("analysis.py", { selector: "[data-slot=dropdown-menu-label]" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: t("atelier.full") })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /pleine largeur|full-width/i })).toBeNull();
     const anchor = document.querySelector<HTMLElement>(".workspace-pane-menu-anchor")!;
     expect(anchor.style.left).toBe("140px");
     expect(anchor.style.top).toBe("36px");

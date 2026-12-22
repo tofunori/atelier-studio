@@ -111,7 +111,7 @@ describe("KbPickerPanel — layout surface (plan 050)", () => {
         {...panelProps({ attached: ["bbbb2222"], layout: "surface", threadTitle: "Abstract AGU" })}
       />,
     );
-    expect(screen.getByText("Attachées à « Abstract AGU » — 1")).toBeTruthy();
+    expect(screen.getByText("Attachées à « Abstract AGU » · 1")).toBeTruthy();
     expect(screen.getByText("Bibliothèque")).toBeTruthy();
     // la source attachée apparaît une seule fois (étage attachées, pas bibliothèque)
     expect(screen.getAllByText("Albedo feedbacks review")).toHaveLength(1);
@@ -125,7 +125,7 @@ describe("KbPickerPanel — layout surface (plan 050)", () => {
     renderUi(
       <KbPickerPanel {...panelProps({ layout: "surface", threadTitle: "" })} />,
     );
-    expect(screen.getByText(/Rien d’attaché à cette conversation/)).toBeTruthy();
+    expect(screen.getByText(/Rien n’est attaché à cette conversation/)).toBeTruthy();
     expect(screen.getAllByText("Bibliothèque Ragdoc")).toHaveLength(1);
   });
 

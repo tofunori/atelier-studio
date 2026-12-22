@@ -22,7 +22,7 @@ function FolderAccess({ folder, locked, onChange }: { folder: ProjectFolder; loc
     <Select
       compact
       disabled={locked}
-      title={`${t("project.folders-access")} — ${folder.name}`}
+      title={`${t("project.folders-access")} · ${folder.name}`}
       value={folder.access}
       onChange={access => {
         if (access === "read" || access === "write") onChange(access);

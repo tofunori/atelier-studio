@@ -177,14 +177,14 @@ describe("BiblioSurface — coche Lu", () => {
     vi.stubGlobal("fetch", request);
     renderUi(<BiblioSurface ws={makeWs()} projectRoot="/project-a" galleryUrl="http://localhost:19000/" />);
     deliver([{ ...fixture({ key: "ARTICLE1", title: "Mon article", hasPdf: true }), pdfKey: "PDF00001", pdfFile: "paper.pdf" }]);
-    const check = screen.getByRole("button", { name: "Marquer comme lu — Mon article" });
+    const check = screen.getByRole("button", { name: "Marquer comme lu · Mon article" });
     await waitFor(() => expect((check as HTMLButtonElement).disabled).toBe(false));
     expect(check.getAttribute("aria-pressed")).toBe("false");
     fireEvent.keyDown(check, { key: "Enter" });
     expect(document.querySelector(".biblio-frame")).toBeNull();
     fireEvent.click(check);
     await waitFor(() => expect(check.getAttribute("aria-pressed")).toBe("true"));
-    expect(check.getAttribute("aria-label")).toBe("Marquer comme non lu — Mon article");
+    expect(check.getAttribute("aria-label")).toBe("Marquer comme non lu · Mon article");
     expect(document.querySelector(".biblio-frame")).toBeNull();
     fireEvent.click(check);
     await waitFor(() => expect(check.getAttribute("aria-pressed")).toBe("false"));
