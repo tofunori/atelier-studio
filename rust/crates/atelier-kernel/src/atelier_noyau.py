@@ -134,9 +134,12 @@ def _prefixes_ignores():
         "/opt/homebrew",
     ]
     vus = []
-    for p in bruts:
-        if p:
-            p = os.path.realpath(p)
+    for brut in bruts:
+        if not brut:
+            continue
+        # Les deux formes : un `.venv` qui est un lien s'ouvre par le lien,
+        # `/tmp` et `/var` sur Mac sont des liens vers `/private`.
+        for p in (os.path.normpath(brut), os.path.realpath(brut)):
             if p not in vus:
                 vus.append(p)
     return tuple(vus)
@@ -161,6 +164,10 @@ def _installer_suivi_fichiers(etat):
             if isinstance(chemin, int) or chemin is None:
                 return
             chemin = os.fsdecode(chemin)
+            # `<unknown>`, `<string>`, `<cellule 3>` : un nom de code, que
+            # Python essaie d'ouvrir pour citer la ligne d'une trace.
+            if chemin.startswith("<"):
+                return
             if not os.path.isabs(chemin):
                 chemin = os.path.join(os.getcwd(), chemin)
             chemin = os.path.normpath(chemin)
@@ -604,28 +611,123 @@ def _racine(noeud):
     return noeud.id if isinstance(noeud, ast.Name) else None
 
 
-def _lire_arbre(arbre):
-    """Noms lus et noms modifiés en place, d'après le code seul."""
-    lus, mutes = set(), set()
-    for noeud in ast.walk(arbre):
-        if isinstance(noeud, ast.Name) and isinstance(noeud.ctx, ast.Load):
-            lus.add(noeud.id)
-        elif isinstance(noeud, (ast.Attribute, ast.Subscript)) and isinstance(noeud.ctx, (ast.Store, ast.Del)):
-            nom = _racine(noeud)
-            if nom:
-                mutes.add(nom)
-        elif isinstance(noeud, ast.AugAssign):
-            nom = _racine(noeud.target)
-            if nom:
-                mutes.add(nom)
-                lus.add(nom)
-        elif isinstance(noeud, ast.Call) and isinstance(noeud.func, ast.Attribute):
-            nom = _racine(noeud.func.value)
-            inplace = any(k.arg == "inplace" and isinstance(k.value, ast.Constant) and k.value.value is True
-                          for k in noeud.keywords)
-            if nom and (noeud.func.attr in _MUTANTES or inplace):
-                mutes.add(nom)
-    return lus, mutes
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_FONCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_ESSAIS = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
+
+
+def _lies(noeuds):
+    """Noms liés sous ces nœuds : `a` et `b` dans `for a, b in …`."""
+    return {n.id for noeud in noeuds if noeud is not None for n in ast.walk(noeud)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
+def _arguments(a):
+    return {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs + [a.vararg, a.kwarg] if x}
+
+
+class _Lecture(object):
+    """Ce qu'une cellule prend à la session, d'après son code seul : les noms
+    qu'elle lit et ceux qu'elle modifie en place.
+
+    Un nom compte s'il désigne la variable d'avant la cellule. Sont masqués le
+    `i` d'une boucle ou d'une compréhension, l'argument d'une fonction et le
+    `bilan` que la cellule vient de refaire ; dans le doute, un nom compte."""
+
+    def __init__(self, arbre):
+        self.lus, self.mutes = set(), set()
+        self.bloc(arbre.body, frozenset())
+
+    def bloc(self, instructions, masques):
+        """Lit des instructions dans l'ordre ; rend les noms masqués ensuite."""
+        for instruction in instructions:
+            masques = masques | self.instruction(instruction, masques)
+        return masques
+
+    def instruction(self, s, masques):
+        """Lit une instruction ; rend les noms qu'elle lie à coup sûr."""
+        if isinstance(s, (ast.For, ast.AsyncFor)):
+            self.expression(s.iter, masques)
+            self.bloc(s.body, masques | _lies([s.target]))
+            self.bloc(s.orelse, masques)
+        elif isinstance(s, ast.While):
+            self.expression(s.test, masques)
+            self.bloc(s.body, masques)
+            self.bloc(s.orelse, masques)
+        elif isinstance(s, ast.If):
+            self.expression(s.test, masques)
+            return self.bloc(s.body, masques) & self.bloc(s.orelse, masques)
+        elif isinstance(s, (ast.With, ast.AsyncWith)):
+            for element in s.items:
+                self.expression(element.context_expr, masques)
+                masques = masques | _lies([element.optional_vars])
+            return self.bloc(s.body, masques)
+        elif isinstance(s, _ESSAIS):
+            lies = self.bloc(s.orelse, self.bloc(s.body, masques))
+            for h in s.handlers:
+                self.expression(h.type, masques)
+                lies = lies & self.bloc(h.body, masques | {h.name})
+            return lies | self.bloc(s.finalbody, masques)
+        elif isinstance(s, _FONCTIONS):
+            for e in s.decorator_list + s.args.defaults + s.args.kw_defaults:
+                self.expression(e, masques)
+            globaux = {nom for n in ast.walk(s) if isinstance(n, ast.Global) for nom in n.names}
+            self.bloc(s.body, masques | ((_arguments(s.args) | _lies(s.body)) - globaux))
+            return {s.name}
+        elif isinstance(s, ast.ClassDef):
+            for e in s.decorator_list + s.bases + [k.value for k in s.keywords]:
+                self.expression(e, masques)
+            self.bloc(s.body, masques)
+            return {s.name}
+        elif isinstance(s, (ast.Import, ast.ImportFrom)):
+            return {(a.asname or a.name).split(".")[0] for a in s.names}
+        else:
+            self.expression(s, masques)
+            if isinstance(s, ast.Assign):
+                return _lies(s.targets)
+            if isinstance(s, ast.AnnAssign) and s.value is not None:
+                return _lies([s.target])
+        return frozenset()
+
+    def expression(self, noeud, masques):
+        """Une expression ou une instruction simple. Sans récursion : une
+        somme de mille termes est un arbre de mille étages."""
+        pile = [(noeud, masques)]
+        while pile:
+            noeud, masques = pile.pop()
+            if noeud is None:
+                continue
+            if isinstance(noeud, _COMPREHENSIONS):
+                propres = masques | _lies([g.target for g in noeud.generators])
+                pile.append((noeud.generators[0].iter, masques))  # évalué dehors
+                for i, g in enumerate(noeud.generators):
+                    pile += [(e, propres) for e in g.ifs + ([g.iter] if i else [])]
+                pile += [(getattr(noeud, champ, None), propres) for champ in ("elt", "key", "value")]
+                continue
+            if isinstance(noeud, ast.Lambda):
+                pile += [(e, masques) for e in noeud.args.defaults + noeud.args.kw_defaults]
+                pile.append((noeud.body, masques | _arguments(noeud.args)))
+                continue
+            if isinstance(noeud, ast.Name) and isinstance(noeud.ctx, ast.Load):
+                if noeud.id not in masques:
+                    self.lus.add(noeud.id)
+            elif isinstance(noeud, (ast.Attribute, ast.Subscript)) and isinstance(noeud.ctx, (ast.Store, ast.Del)):
+                self.mute(_racine(noeud), masques)
+            elif isinstance(noeud, ast.AugAssign):
+                nom = _racine(noeud.target)
+                self.mute(nom, masques)
+                if nom and nom not in masques:
+                    self.lus.add(nom)
+            elif isinstance(noeud, ast.Call) and isinstance(noeud.func, ast.Attribute):
+                inplace = any(k.arg == "inplace" and isinstance(k.value, ast.Constant) and k.value.value is True
+                              for k in noeud.keywords)
+                if noeud.func.attr in _MUTANTES or inplace:
+                    self.mute(_racine(noeud.func.value), masques)
+            pile += [(enfant, masques) for enfant in ast.iter_child_nodes(noeud)]
+
+    def mute(self, nom, masques):
+        if nom and nom not in masques:
+            self.mutes.add(nom)
 
 
 def _forme(valeur):
@@ -720,7 +822,8 @@ class Pilote(object):
                     arbre = ast.parse(_traduire_magies(source), nom, "exec")
                 except SyntaxError:
                     raise erreur_syntaxe
-            lus, mutes = _lire_arbre(arbre)
+            lecture = _Lecture(arbre)
+            lus, mutes = lecture.lus, lecture.mutes
             dernier = None
             # « ; » en fin de cellule masque le résultat, comme dans Jupyter.
             muet = code.rstrip().endswith(";")

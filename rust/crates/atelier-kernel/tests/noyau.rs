@@ -255,6 +255,70 @@ sys.modules["matplotlib.pyplot"] = plt
     m.shutdown_all().await;
 }
 
+/// Un `.venv` qui est un lien (environnement partagé, NAS) : Python ouvre ses
+/// bibliothèques par le lien, elles ne sont pas pour autant des données lues.
+#[cfg(unix)]
+#[tokio::test]
+async fn les_sources_d_un_env_derriere_un_lien_ne_sont_pas_des_donnees_lues() {
+    let Some(py) = python() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    // Hors de /tmp, que le pilote ignore comme dossier temporaire.
+    let lieu = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let projet = lieu.path().join("projet");
+    let env_reel = lieu.path().join("env-partage");
+    std::fs::create_dir_all(&projet).unwrap();
+    let cree = std::process::Command::new(&py)
+        .args(["-m", "venv", "--without-pip"])
+        .arg(&env_reel)
+        .status();
+    if !matches!(cree, Ok(s) if s.success()) {
+        eprintln!("module venv absent : test sauté");
+        return;
+    }
+    let site = std::process::Command::new(env_reel.join("bin/python"))
+        .args(["-c", "import sysconfig; print(sysconfig.get_path('purelib'))"])
+        .output()
+        .unwrap();
+    let site = PathBuf::from(String::from_utf8_lossy(&site.stdout).trim());
+    std::fs::write(site.join("mabib.py"), "def moyenne(v):\n    return sum(v) / len(v)\n").unwrap();
+    std::os::unix::fs::symlink(&env_reel, projet.join(".venv")).unwrap();
+    std::fs::write(projet.join("panel.csv"), "1\n2\n").unwrap();
+    let avant = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(projet.join("panel.csv"))
+        .unwrap()
+        .set_modified(avant)
+        .unwrap();
+
+    let m = KernelManager::new(data.path(), data.path());
+    let r = m
+        .run(req(
+            "fil",
+            &projet,
+            None,
+            concat!(
+                "import ast, mabib\n",
+                "try:\n    ast.parse('a b')\nexcept SyntaxError:\n    pass\n",
+                "mabib.moyenne([int(x) for x in open('panel.csv')])",
+            ),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(r.cell["status"], "ok", "{}", r.cell);
+    let cells = m.journal().list("fil", 1);
+    assert!(cells[0].env.contains(".venv"), "{}", cells[0].env);
+    let lus: Vec<&str> = cells[0]
+        .files_read
+        .iter()
+        .map(|f| f.rsplit('/').next().unwrap())
+        .collect();
+    assert_eq!(lus, vec!["panel.csv"], "{:?}", cells[0].files_read);
+    m.shutdown_all().await;
+}
+
 #[tokio::test]
 async fn lignee_des_variables_et_empreintes_des_donnees() {
     let Some(py) = python() else {
@@ -303,6 +367,58 @@ async fn lignee_des_variables_et_empreintes_des_donnees() {
     m.shutdown_all().await;
 }
 
+/// « utilise i [1] » n'a de sens que si la cellule lit vraiment le `i` d'avant :
+/// ni la variable d'une boucle ou d'une compréhension, ni un argument, ni un nom
+/// que la cellule vient de refaire.
+#[tokio::test]
+async fn une_cellule_n_utilise_que_les_variables_d_avant_elle() {
+    let Some(py) = python() else {
+        return;
+    };
+    let py = py.display().to_string();
+    let data = tempfile::tempdir().unwrap();
+    let m = KernelManager::new(data.path(), data.path());
+    m.run(req("fil", data.path(), Some(&py), "i, base, seuil = 3, 10, 0\nlignes = [1, 2]\nbilan = {'a': 1}\nserie = [5]"))
+        .await
+        .unwrap();
+    let masques = r#"carres = [i * i for i in range(4) if i]
+paires = {i: base for i, base in enumerate('ab')}
+bilan = {'b': 2}
+cles = list(bilan)
+for serie in ([1], [2]):
+    serie.append(0)
+def plus(base, *seuil):
+    i = base + len(lignes)
+    return i, seuil
+trie = sorted(lignes, key=lambda i: -i)
+try:
+    i = plus(1)
+except ValueError as erreur:
+    i = None
+print(i)"#;
+    m.run(req("fil", data.path(), None, masques)).await.unwrap();
+    m.run(req("fil", data.path(), None, "bilan = dict(bilan, c=3)\nif base:\n    seuil = 1\nlignes.append(seuil)\nserie += [1]"))
+        .await
+        .unwrap();
+    // Mille termes : l'arbre a mille étages, la lecture ne s'y perd pas.
+    let somme = format!("total = {}", vec!["base"; 1000].join(" + "));
+    m.run(req("fil", data.path(), None, &somme)).await.unwrap();
+    let cells = m.journal().list("fil", 10);
+    assert!(cells.iter().all(|c| c.status == "ok"), "{cells:?}");
+    let uses = |i: usize| -> Vec<(String, Option<u64>)> {
+        cells[i].lineage.as_ref().unwrap().uses.iter().map(|u| (u.name.clone(), u.cell)).collect()
+    };
+    assert_eq!(uses(1), vec![("lignes".into(), Some(1))]);
+    assert!(cells[1].lineage.as_ref().unwrap().modified.is_empty(), "{:?}", cells[1].lineage);
+    assert_eq!(
+        uses(2),
+        vec![("base".into(), Some(1)), ("bilan".into(), Some(2)), ("lignes".into(), Some(1)), ("serie".into(), Some(2)), ("seuil".into(), Some(1))],
+    );
+    assert_eq!(cells[2].lineage.as_ref().unwrap().modified, vec!["lignes", "serie"]);
+    assert_eq!(uses(3), vec![("base".into(), Some(1))]);
+    m.shutdown_all().await;
+}
+
 #[tokio::test]
 async fn rejouer_a_neuf_compare_et_reconstruit_l_etat() {
     let Some(py) = python() else {
@@ -328,7 +444,7 @@ async fn rejouer_a_neuf_compare_et_reconstruit_l_etat() {
     m.shutdown("fil").await;
 
     let summary = m.replay("fil", projet.path(), |_, _, _| {}).await.unwrap();
-    assert_eq!(summary.total, 4);
+    assert_eq!(summary.total, 3, "la cellule en erreur ne compte pas : {summary:?}");
     assert_eq!(summary.differs, 1, "le tirage aléatoire diffère : {summary:?}");
     assert_eq!(summary.skipped, 1, "la cellule en erreur n'est pas rejouée");
     assert_eq!(summary.same + summary.files, 2, "{summary:?}");

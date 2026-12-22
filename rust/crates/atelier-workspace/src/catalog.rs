@@ -163,7 +163,6 @@ fn git_files_bounded(root: &Path) -> Option<Vec<String>> {
 /// Les `limit` fichiers les plus récemment modifiés, du plus récent au plus
 /// ancien, avec leur date (ms Unix) dans un vecteur parallèle.
 fn recent_project_files(root: &Path, files: &[String], limit: usize) -> (Vec<String>, Vec<u64>) {
-    const HIDDEN: &[&str] = &["figures_index.html", "figures_data.json"];
     const GENERATED_PREFIXES: &[&str] = &[
         "dist/",
         "mobile/dist/",
@@ -193,7 +192,7 @@ fn recent_project_files(root: &Path, files: &[String], limit: usize) -> (Vec<Str
         .filter(|rel| {
             let lower = rel.to_ascii_lowercase();
             !rel.is_empty()
-                && !HIDDEN.contains(&rel.as_str())
+                && !atelier_core::GALLERY_OWN_FILES.contains(&rel.as_str())
                 && !rel.split('/').any(|part| part.starts_with('.'))
                 && !rel.split('/').any(|part| part == "target")
                 && !GENERATED_PREFIXES
