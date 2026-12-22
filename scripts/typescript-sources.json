@@ -77,6 +77,10 @@
       "output": "gallery/assets/sel_pill.js"
     },
     {
+      "source": "gallery/src/browser/docx_model.ts",
+      "output": "gallery/assets/docx_model.js"
+    },
+    {
       "source": "gallery/src/browser/docx_pages.ts",
       "output": "gallery/assets/docx_pages.js"
     },

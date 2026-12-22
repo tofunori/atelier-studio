@@ -28,7 +28,7 @@
 //! relu du disque : le panneau les renvoie, la séance les compare.
 
 use crate::history::{self, Chained, Origin};
-use crate::model::{DocModel, Para};
+use crate::model::{Change, Comment, DocModel, Para};
 use crate::ops::{self, Op};
 use crate::{CONFLICT, Docx, DocxError, Result, Signature, err, format, lock_file, prepare, refuse_if_open_in_word, revision_of, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -609,44 +609,97 @@ pub fn recover_all() {
     }
 }
 
-/// Deux paragraphes identiques, à leur rang près (`id` = `p<rang>`).
-fn same_para(a: &Para, b: &Para) -> bool {
-    if a.id == b.id {
-        return a == b;
-    }
-    a.para_id == b.para_id && a.text == b.text && *a == Para { id: a.id.clone(), ..b.clone() }
+/// Une Entrée décale le rang de tout ce qui suit : les paragraphes du corps
+/// au rang `from` et après ont avancé de `by`.
+#[derive(Clone, Copy)]
+struct Shift {
+    from: usize,
+    by: isize,
 }
 
-/// Ce qui remplace `a` par `b` : `{start, remove, insert}` (préfixe et
+/// `p12` → `p13` ; toute autre référence (note, en-tête) ne bouge pas.
+fn moved(id: &str, s: Shift) -> Option<String> {
+    let n: usize = id.strip_prefix('p')?.parse().ok()?;
+    (n >= s.from).then(|| format!("p{}", n as isize + s.by))
+}
+
+fn same_ref(a: &Option<String>, b: &Option<String>, s: Shift) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => if s.by == 0 { x == y } else { moved(x, s).map_or(x == y, |m| m == *y) },
+        _ => a == b,
+    }
+}
+
+/// Deux paragraphes identiques, `by` rangs plus loin : leur `id` (`p<rang>`)
+/// et la légende d'une figure, sa voisine, avancent ensemble.
+fn same_para(a: &Para, b: &Para, by: isize) -> bool {
+    // Déstructuré : un champ ajouté à `Para` ne compile pas tant qu'il n'est pas comparé ici.
+    let Para { id: _, para_id, style, heading, num, align, cell, mark_change, text, segments, mark, look, shapes, figure } = a;
+    let caption = |p: &Option<crate::figure::FigureBlock>| p.as_ref().map(|f| f.caption.clone());
+    *para_id == b.para_id
+        && *text == b.text
+        && *segments == b.segments
+        && *style == b.style
+        && *heading == b.heading
+        && *num == b.num
+        && *align == b.align
+        && *cell == b.cell
+        && *mark_change == b.mark_change
+        && *mark == b.mark
+        && *look == b.look
+        && *shapes == b.shapes
+        && match (caption(figure), caption(&b.figure)) {
+            (Some(x), Some(y)) => same_ref(&x, &y, Shift { from: 0, by }),
+            (x, y) => x == y,
+        }
+}
+
+/// Ce qui remplace `a` par `b` : `[début, retirés, ajoutés]` (préfixe et
 /// suffixe communs ôtés), ou `None` si rien ne change.
-fn splice<T: Serialize>(a: &[T], b: &[T], same: impl Fn(&T, &T) -> bool) -> Option<Value> {
-    if a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y)) {
+fn span<T>(a: &[T], b: &[T], head: impl Fn(&T, &T) -> bool, tail: impl Fn(&T, &T) -> bool) -> Option<[usize; 3]> {
+    let start = a.iter().zip(b).take_while(|(x, y)| head(x, y)).count();
+    if start == a.len() && start == b.len() {
         return None;
     }
-    let mut start = 0;
-    while start < a.len() && start < b.len() && same(&a[start], &b[start]) {
-        start += 1;
-    }
-    let mut end = 0;
-    while end < a.len() - start && end < b.len() - start && same(&a[a.len() - 1 - end], &b[b.len() - 1 - end]) {
-        end += 1;
-    }
-    Some(json!({"start": start, "remove": a.len() - start - end, "insert": &b[start..b.len() - end]}))
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| tail(x, y)).count();
+    Some([start, a.len() - start - end, b.len() - start - end])
+}
+
+fn splice<T: Serialize>(b: &[T], [start, remove, insert]: [usize; 3]) -> Value {
+    json!({"start": start, "remove": remove, "insert": &b[start..start + insert]})
 }
 
 /// Delta du modèle `a` (révision `base`) au modèle `b` : les listes longues
-/// en plages à remplacer, le reste en entier quand il change. Les
-/// paragraphes du corps se renumérotent (`p<rang>`) après application.
+/// en plages à remplacer, le reste en entier quand il change. Quand des
+/// paragraphes s'ajoutent ou s'en vont, `shift` (`{from, by}`) dit de
+/// combien avancent les rangs qui suivent, partout où ils sont cités : les
+/// paragraphes eux-mêmes, la légende d'une figure, les suivis et les
+/// commentaires. Une Entrée au début d'une thèse tient ainsi en quelques Ko.
 pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, base: &str) -> Value {
     let mut d = json!({"base": base, "revision": b.revision});
-    if let Some(s) = splice(&a.paragraphs, &b.paragraphs, same_para) {
-        d["paragraphs"] = s;
+    let by = b.paragraphs.len() as isize - a.paragraphs.len() as isize;
+    let mut shift = Shift { from: a.paragraphs.len(), by };
+    if let Some(s) = span(&a.paragraphs, &b.paragraphs, |x, y| same_para(x, y, 0), |x, y| same_para(x, y, by)) {
+        shift.from = s[0] + s[1];
+        d["paragraphs"] = splice(&b.paragraphs, s);
+        if by != 0 {
+            d["shift"] = json!({"from": shift.from, "by": by});
+        }
     }
-    if let Some(s) = splice(&a.changes, &b.changes, |x, y| x == y) {
-        d["changes"] = s;
+    let change = |x: &Change, y: &Change| {
+        let Change { id, kind, author, date, paragraph, text, group } = x;
+        *id == y.id && *kind == y.kind && *author == y.author && *date == y.date && same_ref(paragraph, &y.paragraph, shift) && *text == y.text && *group == y.group
+    };
+    if let Some(s) = span(&a.changes, &b.changes, change, change) {
+        d["changes"] = splice(&b.changes, s);
     }
-    if let Some(s) = splice(&a.comments, &b.comments, |x, y| x == y) {
-        d["comments"] = s;
+    let comment = |x: &Comment, y: &Comment| {
+        let Comment { id, author, initials, date, text, parent, done, paragraph, quote } = x;
+        *id == y.id && *author == y.author && *initials == y.initials && *date == y.date && *text == y.text && *parent == y.parent && *done == y.done
+            && same_ref(paragraph, &y.paragraph, shift) && *quote == y.quote
+    };
+    if let Some(s) = span(&a.comments, &b.comments, comment, comment) {
+        d["comments"] = splice(&b.comments, s);
     }
     if a.notes != b.notes {
         d["notes"] = json!(b.notes);
@@ -677,6 +730,24 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
         return None;
     }
     let mut m = model.clone();
+    let shift = d.get("shift").and_then(|s| Some(Shift { from: s.get("from")?.as_u64()? as usize, by: s.get("by")?.as_i64()? as isize }));
+    // Un rang cité par `at` avance avec les autres.
+    let advance = |at: Option<&mut Value>, s: Shift| {
+        if let Some(v) = at && let Some(id) = v.as_str().and_then(|id| moved(id, s)) {
+            *v = json!(id);
+        }
+    };
+    if let Some(s) = shift {
+        for p in m.get_mut("paragraphs")?.as_array_mut()?.iter_mut().skip(s.from) {
+            advance(p.get_mut("id"), s);
+            advance(p.pointer_mut("/figure/caption"), Shift { from: 0, by: s.by });
+        }
+        for key in ["changes", "comments"] {
+            for c in m.get_mut(key)?.as_array_mut()? {
+                advance(c.get_mut("paragraph"), s);
+            }
+        }
+    }
     for key in ["paragraphs", "changes", "comments"] {
         if let Some(s) = d.get(key) {
             let list = m.get_mut(key)?.as_array_mut()?;
@@ -687,11 +758,6 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
             }
             let insert = s.get("insert")?.as_array()?.clone();
             list.splice(start..start + remove, insert);
-        }
-    }
-    if let Some(list) = m.get_mut("paragraphs").and_then(Value::as_array_mut) {
-        for (i, p) in list.iter_mut().enumerate() {
-            p["id"] = json!(format!("p{i}"));
         }
     }
     for key in ["notes", "headers", "authors", "other_parts", "page", "styles"] {

@@ -273,3 +273,55 @@ fn une_resolution_apres_une_longue_lecture_n_est_pas_perdue() {
     assert!(m.comments.iter().find(|c| c.id == 1).unwrap().done);
     assert!(m.paragraphs[1].text.starts_with("Névé "));
 }
+
+/// Un manuscrit de plusieurs sections : texte, figure et sa légende, passage
+/// suivi, passage commenté, le tout répété `n` fois.
+fn long_manuscript(n: usize) -> Vec<u8> {
+    let (_, data) = entries(&build("christophe")).into_iter().find(|(n, _)| n == "word/document.xml").unwrap();
+    let d = String::from_utf8(data).unwrap();
+    let i = d.find("<w:drawing").unwrap();
+    let a = d[..i].rfind("<w:r>").unwrap();
+    let drawing = &d[a..i + d[i..].find("</w:r>").unwrap() + 6];
+    let mut body = Vec::new();
+    for k in 0..n {
+        let id = 1000 + 2 * k;
+        body.push(format!("<w:p><w:r><w:t>Section {k} : la neige ancienne fond avant la neige fraîche.</w:t></w:r></w:p>"));
+        body.push(format!("<w:p>{drawing}</w:p>"));
+        body.push(format!("<w:p><w:pPr><w:pStyle w:val=\"Lgende\"/></w:pPr><w:r><w:t>Figure {k}. Albédo par zone.</w:t></w:r></w:p>"));
+        body.push(format!("<w:p><w:r><w:t xml:space=\"preserve\">Un ajout </w:t></w:r><w:ins w:id=\"{id}\" w:author=\"Marie Roy\" w:date=\"2026-10-19T15:00:00Z\"><w:r><w:t>suivi</w:t></w:r></w:ins><w:r><w:t>.</w:t></w:r></w:p>"));
+    }
+    with_body(&body).to_bytes().unwrap()
+}
+
+/// Thierry, 2026-12-22 : des centaines de pages, et chaque geste reste
+/// immédiat. Une Entrée au début décale le rang de tout ce qui suit (légende
+/// des figures, suivis, commentaires) : le delta dit le décalage, il ne
+/// renvoie pas le document.
+#[test]
+fn une_entree_au_debut_ne_renvoie_pas_tout_le_document() {
+    let (_d, path) = temp_doc(&long_manuscript(200));
+    let mut s = Session::open(&path).unwrap();
+    let mut shown = full(&s);
+    let whole = serde_json::to_vec(&shown).unwrap().len();
+    let gestures = [
+        json!({"op": "comment_range", "paragraph": "p400", "start": 0, "end": 7, "text": "Laquelle ?"}),
+        json!({"op": "comment_range", "paragraph": "p0", "start": 0, "end": 7, "text": "Pourquoi ?"}),
+        json!({"op": "split", "paragraph": "p0", "at": 10}),
+        json!({"op": "insert_paragraph", "after": "p1", "text": "Une ligne de plus."}),
+        // Entre une figure et sa légende : la légende n'est plus sa voisine.
+        json!({"op": "split", "paragraph": "p4", "at": 0}),
+        json!({"op": "join", "paragraph": "p4"}),
+        json!({"op": "join", "paragraph": "p1"}),
+        // Un geste sur tout le document peut le renvoyer, pourvu qu'il soit juste.
+        json!({"op": "reject_all", "author": "Thierry"}),
+    ];
+    for g in gestures {
+        let rev = s.revision().to_string();
+        let a = s.apply(Some(&rev), &g, true, &sig("Thierry")).unwrap_or_else(|e| panic!("{g} : {e}"));
+        let next = apply_delta(&shown, &a.delta).unwrap_or_else(|| panic!("{g} : delta inapplicable"));
+        assert_eq!(next, full(&s), "{g} : delta ≠ modèle complet");
+        let sent = serde_json::to_vec(&a.delta).unwrap().len();
+        assert!(sent < 2_000 || g["op"] == "reject_all", "{g} : {sent} octets renvoyés sur {whole}");
+        shown = next;
+    }
+}

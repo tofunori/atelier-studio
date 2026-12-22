@@ -178,7 +178,7 @@ body.no-side .side{display:none}
 #paper.pg .d-p.lk{margin:0;min-height:0}
 /* Morceaux de deux ou trois feuilles (docx_studio.ts, « mise en page par morceaux ») : seuls ceux qui entourent la vue se mettent en page ; les autres dorment à leur hauteur calculée. */
 .d-k{display:contents}
-#paper.pg>.d-k{display:flow-root}
+#paper.pg>.d-k{display:flow-root;contain:style}
 #paper.pg>.d-k.off{content-visibility:hidden}
 #paper.pg>.d-k>.d-zone{margin:24px 0 0}
 /* Feuilles : le texte passe devant, transparent ; chaque feuille porte le fond et l'ombre. */

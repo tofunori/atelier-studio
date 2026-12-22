@@ -251,6 +251,7 @@
    *  `api` le rejoue sur le dernier modèle reçu et rend `r.model` comme
    *  avant. Base différente (autre onglet, relecture) : modèle complet. */
   const DELTA_URLS = new Set(["/docx/op", "/docx/undo"]);
+  const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks } = AtelierDocxModel;
   async function api(url: string, body?: unknown): Promise<any> {
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
     const sent = delta ? { ...(body as object), delta: true } : body;
@@ -279,29 +280,6 @@
   }
   const enc = encodeURIComponent;
 
-  /** Rejoue un delta du serveur (`{base, revision, paragraphs?: {start,
-   *  remove, insert}, changes?, comments?, notes?, headers?, …}`) sur son
-   *  modèle précédent ; `null` s'il ne part pas de cette révision. Les
-   *  listes non touchées restent partagées : rien ne modifie un modèle reçu. */
-  function applyDelta(prev: any, d: any): any | null {
-    if (!prev || !d || prev.revision !== d.base) return null;
-    const next: any = { ...prev };
-    for (const key of ["paragraphs", "changes", "comments"]) {
-      const sp = d[key];
-      if (!sp) continue;
-      const list: any[] = prev[key] || [];
-      if (sp.start + sp.remove > list.length) return null;
-      next[key] = list.slice(0, sp.start).concat(sp.insert, list.slice(sp.start + sp.remove));
-    }
-    if (d.paragraphs) {
-      next.paragraphs = next.paragraphs.map((p: any, i: number) => (p.id === `p${i}` ? p : { ...p, id: `p${i}` }));
-    }
-    for (const key of ["notes", "headers", "authors", "other_parts", "page", "styles"]) {
-      if (key in d) next[key] = d[key];
-    }
-    next.revision = d.revision;
-    return next;
-  }
   /** Le modèle que rend une réponse de retouche (delta déjà rejoué par
    *  `api`), normalisé ; `null` si elle n'en porte pas. */
   function modelFromResponse(r: any, _base: Model | null): Model | null {
@@ -350,10 +328,10 @@
       lastOpened = m.bookmark.last ?? null;
     }
     if (m.body !== undefined) return m;
-    const body: Para[] = m.paragraphs.map((p) => ({ ...p, story: "" }));
+    const body: Para[] = m.paragraphs.map((p) => inStory(p, ""));
     const rest: Para[] = [];
-    for (const n of m.notes || []) for (const p of n.paragraphs) rest.push({ ...p, story: n.id });
-    for (const h of m.headers || []) for (const p of h.paragraphs) rest.push({ ...p, story: h.id });
+    for (const n of m.notes || []) for (const p of n.paragraphs) rest.push(inStory(p, n.id));
+    for (const h of m.headers || []) for (const p of h.paragraphs) rest.push(inStory(p, h.id));
     return { ...m, body: body.length, paragraphs: body.concat(rest) };
   }
   const storyAt = (idx: number) => (model && model.paragraphs[idx] ? model.paragraphs[idx].story || "" : "");
@@ -418,6 +396,20 @@
       for (const c of list) if (c.kind === "format" && c.paragraph && !formatsBy.has(c.paragraph)) formatsBy.set(c.paragraph, c);
     }
     return changesBy;
+  }
+  /** Ce qu'un suivi apporte au dessin de ses paragraphes sans être dans leur
+   *  texte : qui l'a proposé, et s'il déplace une figure. */
+  let changesDrawn = new Map<number, string>();
+  /** Note ce qui se dessine maintenant ; rend les suivis qui ne se dessinent plus pareil. */
+  function changesRedrawn(): Set<number> {
+    const now = new Map<number, string>(), odd = new Set<number>();
+    for (const c of model?.changes || []) {
+      const face = `${c.kind} ${c.group !== undefined} ${shownAuthor(c)}`, had = changesDrawn.get(c.id);
+      if (had !== undefined && had !== face) odd.add(c.id);
+      now.set(c.id, face);
+    }
+    changesDrawn = now;
+    return odd;
   }
 
   // ------------------------------------------------- paragraphe « virtuel »
@@ -593,7 +585,7 @@
     } else if (part.geom === "image" && part.media) {
       const img = document.createElement("img");
       const size = `&size=${Math.round(part.w / 0.75)}x${Math.round(part.h / 0.75)}`;
-      img.src = `/docx/media?path=${enc(PATH)}&para=${enc(p.id)}&rel=${enc(part.media)}${size}`;
+      img.src = mediaUrl(p, part.media, size);
       img.alt = "";
       img.draggable = false;
       el.appendChild(img);
@@ -669,15 +661,18 @@
     if (s.size) el.style.fontSize = model!.page ? `calc(var(--pt) * ${s.size})` : `${s.size}pt`;
   }
 
+  /** Adresse d'une image : elle nomme l'histoire (corps, note, en-tête), pas
+   *  le rang du paragraphe, qu'une Entrée décale. L'image reste la même. */
+  const mediaUrl = (p: Para, rel: string, more: string) => `/docx/media?path=${enc(PATH)}&para=${enc(p.story ? `${p.story}.p0` : "p0")}&rel=${enc(rel)}${more}`;
   /** Image vide d'un pixel, le temps que la vraie soit utile. */
   const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
   /** Charge les figures d'un endroit qu'on va voir. */
-  function loadFigures(root: Element) {
+  function loadFigures(root: ParentNode) {
     for (const img of Array.from(root.querySelectorAll<HTMLImageElement>("img[data-src]"))) { img.src = img.dataset.src!; delete img.dataset.src; }
   }
   /** Une figure déjà chargée garde son image quand on redessine son
    *  paragraphe : une neuve clignoterait le temps de se décoder. */
-  function keepFigures(olds: Element[], next: Element) {
+  function keepFigures(olds: Element[], next: ParentNode) {
     const fresh = Array.from(next.querySelectorAll<HTMLImageElement>("img[data-src]"));
     if (!fresh.length) return;
     const had = new Map<string, HTMLImageElement>();
@@ -760,7 +755,7 @@
           const crop = s.crop && s.width && s.height ? `&crop=${s.crop.join(",")}` : "";
           // Taille du cadre : un graphique d'Excel se dessine à ses dimensions.
           const size = s.width && s.height ? `&size=${s.width}x${s.height}` : "";
-          const src = `/docx/media?path=${enc(PATH)}&para=${enc(p.id)}&rel=${enc(s.media)}${crop}${size}`;
+          const src = mediaUrl(p, s.media, crop + size);
           img.decoding = "async";
           // Une figure loin de la vue attend son tour : sa place est réservée, `loadFigures` la charge en approchant.
           if (model!.page && s.width && s.height) { img.src = BLANK; img.dataset.src = src; } else img.src = src;
@@ -852,52 +847,73 @@
     return el;
   }
 
-  function renderAll() {
-    if (!model) return;
-    const m = model, paged = !!m.page;
-    let table: HTMLTableElement | null = null;
-    let tIdx = -1;
-    let row: HTMLTableRowElement | null = null;
-    let rIdx = -1;
-    let cell: HTMLTableCellElement | null = null;
-    let cIdx = -1;
-    // Le texte est rangé par morceaux de deux ou trois feuilles (voir « mise
-    // en page par morceaux ») ; un tableau n'est jamais coupé entre deux, ni
-    // un dessin que le texte contourne séparé de ce qui l'entoure.
-    const text: Chunk[] = [], ends: Chunk[] = [];
-    let into: Chunk | null = null;
-    let lines = 0, blocks = 0, calm = 0;
-    const put = (el: HTMLElement) => {
-      if (!into || ((lines >= CHUNK_LINES || blocks >= CHUNK_BLOCKS) && calm <= 0)) {
-        into = newChunk();
-        text.push(into);
-        lines = blocks = 0;
+  /** Bloc du corps (paragraphe, ou tableau entier), et la place qu'il prend à
+   *  peu près, en lignes. `calm` : un dessin que le texte contourne. */
+  type Drawn = { el: HTMLElement; lines: number; calm: boolean };
+  /** Lignes que prendra un paragraphe, à peu près. */
+  const roughLines = (p: Para) => p.segments.reduce((n, g) => n + (g.media ? (g.height || 200) / 20 : g.text.length / 90), 1);
+  /** Dessine les paragraphes [from, to) du corps ; chacun se range dans `into`, à son rang. */
+  function drawBody(from: number, to: number, into: HTMLElement[]): Drawn[] {
+    const out: Drawn[] = [];
+    let table: HTMLTableElement | null = null, row: HTMLTableRowElement | null = null, cell: HTMLTableCellElement | null = null;
+    let tIdx = -1, rIdx = -1, cIdx = -1;
+    for (let idx = from; idx < to; idx++) {
+      const p = model!.paragraphs[idx], el = (into[idx] = renderPara(idx));
+      if (!p.cell) {
+        table = null;
+        out.push({ el, lines: roughLines(p), calm: !!p.shapes?.some((sh) => sh.wrap === "square" && !shFloats(sh)) });
+        continue;
       }
-      into.el.appendChild(el);
-      blocks++;
-      calm--;
-    };
-    /** Lignes que prendra un paragraphe, à peu près. */
-    const size = (p: Para) => p.segments.reduce((n, g) => n + (g.media ? (g.height || 200) / 20 : g.text.length / 90), 1);
-    byRank = new Array(m.paragraphs.length);
-    const draw = (idx: number) => (byRank[idx] = renderPara(idx));
+      const [t, r, c] = p.cell;
+      if (!table || t !== tIdx) {
+        table = document.createElement("table");
+        table.className = "d-t";
+        out.push({ el: table, lines: 0, calm: false });
+        tIdx = t; rIdx = -1;
+      }
+      if (r !== rIdx) { row = table.insertRow(); rIdx = r; cIdx = -1; out[out.length - 1].lines += 2; }
+      if (c !== cIdx) { cell = row!.insertCell(); cIdx = c; }
+      cell!.appendChild(el);
+    }
+    return out;
+  }
+  /** Range des blocs par morceaux de deux ou trois feuilles (voir « mise en
+   *  page par morceaux »). Un tableau n'est jamais coupé entre deux, ni un
+   *  dessin que le texte contourne séparé de ce qui l'entoure. */
+  function pack(blocks: Drawn[]): Chunk[] {
+    const out: Chunk[] = [];
+    let lines = 0, count = 0, calm = 0;
+    for (const b of blocks) {
+      if (!out.length || ((lines >= CHUNK_LINES || count >= CHUNK_BLOCKS) && calm <= 0)) { out.push(newChunk()); lines = count = 0; }
+      out[out.length - 1].el.appendChild(b.el);
+      lines += b.lines;
+      count++;
+      calm = b.calm ? 12 : calm - 1;
+    }
+    return out;
+  }
+  /** Notes, en-têtes et pieds, à la suite du corps : tout ce qui n'est pas lui. */
+  function drawEnds(into: HTMLElement[]) {
+    const m = model!, paged = !!m.page;
+    for (const c of chunks) if (c.end) { c.marge?.remove(); c.el.remove(); }
+    for (const z of Array.from(paper.children)) if (z.classList.contains("d-zone")) z.remove();
+    const ends: Chunk[] = [];
+    const more = () => { const c = newChunk(); c.end = true; ends.push(c); return c.el; };
+    const headers = document.createDocumentFragment(), footers = document.createDocumentFragment();
     const zones = new Map<string, HTMLElement>();
-    let notes: HTMLElement | null = null, noteLines = 0;
+    let notes: HTMLElement | null = null, lines = 0;
     const zone = (story: string): HTMLElement => {
-      let z = zones.get(story);
-      if (z) return z;
-      z = document.createElement("div");
+      const had = zones.get(story);
+      if (had) return had;
+      const z = document.createElement("div");
       const note = (m.notes || []).find((n) => n.id === story);
-      const hf = (m.headers || []).find((h) => h.id === story);
       if (note) {
-        if (!notes || (paged && noteLines >= CHUNK_LINES)) {
-          const c = newChunk();
-          const more = !!notes;
+        if (!notes || (paged && lines >= CHUNK_LINES)) {
+          const cls = notes ? "d-notes more" : "d-notes";
           notes = document.createElement("div");
-          notes.className = more ? "d-notes more" : "d-notes";
-          c.el.appendChild(notes);
-          ends.push(c);
-          noteLines = 0;
+          notes.className = cls;
+          more().appendChild(notes);
+          lines = 0;
         }
         z.className = "d-note";
         z.innerHTML = `<span class="d-note-n" contenteditable="false">${note.number ?? ""}</span><div class="d-note-b"></div>`;
@@ -905,56 +921,127 @@
         zones.set(story, z.lastElementChild as HTMLElement);
         return z.lastElementChild as HTMLElement;
       }
+      const hf = (m.headers || []).find((h) => h.id === story);
       z.className = `d-zone ${hf && hf.kind === "footer" ? "d-ftr" : "d-hdr"}`;
       if (hf && hf.which !== "default") {
         z.innerHTML = `<div class="d-zone-l" contenteditable="false">${hf.kind === "footer" ? "Pied de page" : "En-tête"} ${hf.which === "first" ? "de la première page" : "des pages paires"}</div>`;
       }
       // En pages, l'en-tête et le pied courants sont épinglés dans les marges
       // (et répétés sur chaque feuille) ; les particuliers suivent le texte.
-      if (paged && hf && hf.which !== "default") {
-        const c = newChunk();
-        c.el.appendChild(z);
-        ends.push(c);
-      } else {
+      if (paged && hf && hf.which !== "default") more().appendChild(z);
+      else {
         if (paged && hf) z.classList.add("pinned");
         (hf && hf.kind === "footer" ? footers : headers).appendChild(z);
       }
       zones.set(story, z);
       return z;
     };
-    const headers = document.createDocumentFragment();
-    const footers = document.createDocumentFragment();
-    m.paragraphs.forEach((p, idx) => {
-      if (p.story) {
-        zone(p.story).appendChild(draw(idx));
-        noteLines += size(p);
-        return;
-      }
-      if (!p.cell) {
-        table = null; tIdx = -1;
-        put(draw(idx));
-        lines += size(p);
-        if (p.shapes?.some((sh) => sh.wrap === "square" && !shFloats(sh))) calm = 12;
-        return;
-      }
-      const [t, r, c] = p.cell;
-      if (!table || t !== tIdx) {
-        table = document.createElement("table");
-        table.className = "d-t";
-        put(table);
-        tIdx = t; rIdx = -1;
-      }
-      if (r !== rIdx) { row = table.insertRow(); rIdx = r; cIdx = -1; lines += 2; }
-      if (c !== cIdx) { cell = row!.insertCell(); cIdx = c; }
-      cell!.appendChild(draw(idx));
-    });
-    chunks = text.concat(ends);
+    for (let idx = m.body ?? m.paragraphs.length; idx < m.paragraphs.length; idx++) {
+      const p = m.paragraphs[idx];
+      zone(p.story || "").appendChild((into[idx] = renderPara(idx)));
+      lines += roughLines(p);
+    }
+    chunks = chunks.filter((c) => !c.end).concat(ends);
+    paper.prepend(headers);
+    paper.append(...ends.map((c) => c.el), footers);
+  }
+  function renderAll() {
+    if (!model) return;
+    byRank = new Array(model.paragraphs.length);
+    chunks = pack(drawBody(0, model.body ?? model.paragraphs.length, byRank));
     extra.clear();
     touched.clear();
     lnLayer.replaceChildren();
-    paper.replaceChildren(headers, ...chunks.map((c) => c.el), footers);
+    paper.replaceChildren(...chunks.map((c) => c.el));
+    drawEnds(byRank);
+    changesRedrawn();
     paper.contentEditable = view === "original" ? "false" : "true";
     pageSetup();
+  }
+  /** Ce qui, hors du texte des paragraphes, décide de la forme de la fin :
+   *  les histoires dans l'ordre, et le genre de chaque en-tête. */
+  const endShape = (m: Model) => JSON.stringify([m.paragraphs.slice(m.body ?? m.paragraphs.length).map((p) => p.story), (m.headers || []).map((h) => [h.id, h.kind, h.which])]);
+
+  /** Passe de l'état affiché (`prev`) à `model`, en ne touchant qu'à ce qui a
+   *  changé : les paragraphes retouchés sur place, les blocs ajoutés ou
+   *  retirés, et la fin si une note ou un en-tête s'ajoute. `bars` : les mises
+   *  en forme suivies d'avant, une barre de marge qui n'est pas dans le texte. */
+  function redraw(prev: Model | null, bars: Map<string, Change>) {
+    const next = model!;
+    const P = prev?.paragraphs || [], N = next.paragraphs;
+    const pn = prev?.body ?? P.length, nn = next.body ?? N.length;
+    if (!prev || !pn || !nn || !byRank.length || !chunks.length || JSON.stringify(prev.page) !== JSON.stringify(next.page)) { renderAll(); return; }
+    const list = hunks(P, N, pn, nn);
+    // Presque tout est neuf : repartir de zéro coûte moins.
+    const fresh = list.reduce((n, h) => n + (h.shape ? 0 : h.end - h.at), 0);
+    if (fresh > 400 && fresh > nn / 2) { renderAll(); return; }
+    const old = byRank, now: HTMLElement[] = [];
+    /** Rang d'avant de chaque paragraphe gardé ; −1 : dessiné ici. */
+    const from: number[] = [];
+    const todo: number[] = [];
+    const hit = new Set<Chunk>();
+    const keep = (p: number) => { from[now.length] = p; now.push(old[p]); };
+    const top = (el: Element) => { while (!el.parentElement!.classList.contains("d-k")) el = el.parentElement!; return el as HTMLElement; };
+    let p = 0;
+    for (const h of list) {
+      while (p < h.from) keep(p++);
+      if (h.shape) {
+        while (p < h.to) { if (!alike(P[p], N[now.length])) todo.push(now.length); keep(p++); }
+        continue;
+      }
+      const gone = Array.from(new Set(old.slice(h.from, h.to).map(top)));
+      const mark = document.createComment("");
+      if (gone.length) gone[0].before(mark);
+      else if (h.from) top(old[h.from - 1]).after(mark);
+      else top(old[0]).before(mark);
+      const into = chunkAt.get(mark.parentElement!)!;
+      for (const c of [into, ...gone.map((el) => chunkAt.get(el.parentElement!)!)]) hit.add(c);
+      const frag = document.createDocumentFragment();
+      for (const b of drawBody(h.at, h.end, now)) frag.appendChild(b.el);
+      for (let k = h.at; k < h.end; k++) from[k] = -1;
+      keepFigures(gone, frag);
+      if (!into.off) loadFigures(frag);
+      for (const el of gone) el.remove();
+      mark.replaceWith(frag);
+      p = h.to;
+    }
+    while (p < pn) keep(p++);
+    // La fin : ses paragraphes un à un si sa forme est la même, sinon tout.
+    const sameEnds = endShape(prev) === endShape(next);
+    if (sameEnds) while (p < P.length) { if (!alike(P[p], N[now.length])) todo.push(now.length); keep(p++); }
+    byRank = now;
+    if (!sameEnds) { drawEnds(now); due = true; askLines(); }
+    else for (const [k, n] of (next.notes || []).entries()) {
+      if (n.number === prev.notes?.[k]?.number || !n.paragraphs.length) continue;
+      const at = N.findIndex((q, i) => i >= nn && q.story === n.id);
+      const num = now[at]?.closest(".d-note")?.firstElementChild;
+      if (num) num.textContent = String(n.number ?? "");
+    }
+    for (let k = 0; k < now.length; k++) if (now[k] !== old[k]) now[k].dataset.idx = String(k);
+    changeById();
+    // Ce qui change le dessin d'un paragraphe sans toucher à son texte.
+    const odd = changesRedrawn();
+    if (odd.size || bars.size || formatsBy.size) {
+      const mine = new Set(todo);
+      const moved = (q: Para) => (q.mark_change !== undefined && odd.has(q.mark_change)) || q.segments.some((s) => s.change !== undefined && odd.has(s.change));
+      for (let k = 0; k < now.length; k++) {
+        // Dessiné ici, bloc neuf ou fin refaite : il est à jour.
+        if (!(from[k] >= 0) || mine.has(k)) continue;
+        const a = bars.get(P[from[k]].id), b = formatsBy.get(N[k].id);
+        if (a?.id !== b?.id || (b && odd.has(b.id)) || (odd.size && moved(N[k]))) todo.push(k);
+      }
+    }
+    // Beaucoup d'un coup : la passe qui vient les mesure ensemble.
+    for (const k of todo) repaint(k, todo.length > 8);
+    for (const c of hit) {
+      c.exact = false;
+      c.tries = 0;
+      soon(c);
+      // Vidé : le morceau s'en va (il en reste toujours un).
+      if (chunks.length > 1 && !c.el.querySelector(".d-p")) { c.marge?.remove(); c.el.remove(); chunks.splice(chunks.indexOf(c), 1); due = true; }
+      else if (!composing) halve(c);
+    }
+    if (hit.size) askLines();
   }
 
   // ----------------------------------------------- page à l'échelle de Word
@@ -1519,6 +1606,8 @@
     /** Lignes toutes à refaire (taille, police, vue) : ses intervalles ne tombent plus entre deux lignes. */
     loose: boolean;
     off: boolean;
+    /** Notes et en-têtes particuliers : après le corps. */
+    end?: boolean;
     /** Coupures voulues (`b` depuis son premier bloc), et intervalles posés. */
     cuts: Cut[];
     gaps: Gap[];
@@ -1779,12 +1868,15 @@
   }
   /** Coupe en deux un morceau que des Entrées ont trop grossi. */
   function halve(c: Chunk) {
+    if (c.end || c.el.childElementCount <= 2.5 * CHUNK_BLOCKS) return;
     const n = newChunk();
     const kids = Array.from(c.el.children);
     n.el.append(...kids.slice(kids.length >> 1));
     c.el.after(n.el);
     chunks.splice(chunks.indexOf(c) + 1, 0, n);
     soon(n);
+    halve(c);
+    halve(n);
   }
 
   // ---- couper
@@ -2346,12 +2438,13 @@
   }
 
   /** Redessine un paragraphe. À la même hauteur et sans coupure dedans, rien
-   *  ne bouge en dessous : la mise en page reste valable (presque toutes les frappes). */
-  function repaint(idx: number) {
+   *  ne bouge en dessous : la mise en page reste valable (presque toutes les
+   *  frappes). `quick` : sans mesurer, une passe suit de toute façon. */
+  function repaint(idx: number, quick = false) {
     const old = byRank[idx];
     if (!old || !old.isConnected) { scheduleLines(); return; }
     const c = chunkOf(old), bl = blockAt.get(old);
-    const same = c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
+    const same = !quick && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
     const next = renderPara(idx);
     keepFigures([old], next);
     if (!c?.off) loadFigures(next);
@@ -2497,17 +2590,10 @@
     const prev = model;
     const sel = caret === "keep" ? selIn(next) : caret;
     holdPlace(!outside);
+    changeById();
+    const bars = formatsBy;
     model = next;
-    const sameShape = prev && prev.paragraphs.length === next.paragraphs.length && byRank.length
-      && prev.paragraphs.every((p, i) => p.story === next.paragraphs[i].story && JSON.stringify(p.cell) === JSON.stringify(next.paragraphs[i].cell))
-      && JSON.stringify((prev.notes || []).map((n) => n.number)) === JSON.stringify((next.notes || []).map((n) => n.number));
-    if (sameShape) {
-      next.paragraphs.forEach((p, i) => {
-        if (JSON.stringify(p) !== JSON.stringify(prev!.paragraphs[i])) repaint(i);
-      });
-    } else if (!patchParas(prev, next)) {
-      renderAll();
-    }
+    redraw(prev, bars);
     if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     if (draft) rebaseSeg(draft);
     renderCards();
@@ -2803,11 +2889,16 @@
   }
   /** `p3` → `p4` (décalage d'un rang) ; autre forme inchangée. */
   const bumpId = (id: string, d: number) => id.replace(/p(\d+)$/, (_, n) => `p${Number(n) + d}`);
+  /** `m` avec ces paragraphes, dont la suite (dès `from`) a avancé de `d` :
+   *  les rangs que citent suivis et commentaires avancent avec elle. */
   function withParas(m: Model, paragraphs: Para[], from: number, d: number, story: string): Model {
-    if (d) for (let k = from; k < paragraphs.length; k++) {
-      if ((paragraphs[k].story || "") === story) paragraphs[k] = { ...paragraphs[k], id: bumpId(paragraphs[k].id, d) };
-    }
-    return { ...m, paragraphs, body: m.body !== undefined && !story ? m.body + d : m.body };
+    for (let k = from; k < paragraphs.length; k++) if ((paragraphs[k].story || "") === story) paragraphs[k] = movedPara(paragraphs[k], d);
+    if (story) return { ...m, paragraphs };
+    const move = <T extends { paragraph?: string }>(c: T): T => {
+      const to = c.paragraph && movedRef(c.paragraph, { from: from - d, by: d });
+      return to === c.paragraph ? c : { ...c, paragraph: to };
+    };
+    return { ...m, paragraphs, changes: m.changes.map(move), comments: m.comments.map(move), body: m.body !== undefined ? m.body + d : m.body };
   }
 
   /** Frappe ou effacement : [s, e) remplacé par `w`. En suivi, le texte
@@ -2918,71 +3009,11 @@
     const k = prev.paragraphs.findIndex((p, i) => p !== next.paragraphs[i]);
     const el = k >= 0 ? paraNode(k) : null;
     if (el && (!awake(el) || el.getBoundingClientRect().top < scroller.getBoundingClientRect().top)) holdPlace(true);
+    changeById();
+    const bars = formatsBy;
     model = next;
-    if (prev.paragraphs.length === next.paragraphs.length) {
-      next.paragraphs.forEach((p, i) => { if (p !== prev.paragraphs[i]) repaint(i); });
-    } else if (!patchParas(prev, next)) {
-      renderAll();
-    }
+    redraw(prev, bars);
     if (!linesFrame) restorePlace();
-  }
-
-  /** Le nombre de paragraphes a changé (Entrée, jointure, réponse du
-   *  serveur) : insère ou retire seulement les `.d-p` concernés, renumérote
-   *  la suite et relance la mise en page à partir de là. Rend `false` quand
-   *  la forme ne s'y prête pas (tableau, note renumérotée) : il faut alors
-   *  tout redessiner. `model` vaut déjà `next`. */
-  function patchParas(prev: Model | null, next: Model): boolean {
-    if (!prev || !byRank.length) return false;
-    if (JSON.stringify((prev.notes || []).map((n) => n.number)) !== JSON.stringify((next.notes || []).map((n) => n.number))) return false;
-    const P = prev.paragraphs, N = next.paragraphs;
-    const same = (a: Para, b: Para) => a === b || JSON.stringify(a) === JSON.stringify(b);
-    // La suite garde son contenu mais pas son rang (`p12` → `p13`).
-    const sameShifted = (a: Para, b: Para) => a === b || (a.story === b.story && JSON.stringify({ ...a, id: "" }) === JSON.stringify({ ...b, id: "" }));
-    let i = 0;
-    while (i < P.length && i < N.length && same(P[i], N[i])) i++;
-    let j = 0;
-    while (j < P.length - i && j < N.length - i && sameShifted(P[P.length - 1 - j], N[N.length - 1 - j])) j++;
-    const pe = P.length - j, ne = N.length - j;
-    const plain = (p: Para) => !p.story && !p.cell;
-    for (let k = i; k < pe; k++) if (!plain(P[k])) return false;
-    for (let k = i; k < ne; k++) if (!plain(N[k])) return false;
-    // Un long collage se range mieux en repartant de zéro.
-    if (ne - i > 200) return false;
-    const inText = (el: Element) => !!el.parentElement?.classList.contains("d-k");
-    const els = byRank.slice(i, pe);
-    if (els.some((el) => !inText(el))) return false;
-    // Point d'insertion (repère posé avant de renuméroter) : à la place des
-    // retirés, sinon après le bloc qui précède, sinon avant celui qui suit.
-    const top = (el: Element | null) => { while (el && !inText(el)) el = el.parentElement; return el; };
-    const mark = document.createComment("");
-    if (els.length) els[0].before(mark);
-    else {
-      const a = i > 0 && !P[i - 1].story ? top(byRank[i - 1]) : null;
-      const b = pe < P.length && !P[pe].story ? top(byRank[pe]) : null;
-      if (a) a.after(mark);
-      else if (b) b.before(mark);
-      else return false;
-    }
-    const into = chunkAt.get(mark.parentElement!)!;
-    const hit = new Set<Chunk>([into]);
-    for (const el of els) hit.add(chunkAt.get(el.parentElement!)!);
-    const fresh: HTMLElement[] = [];
-    for (let k = i; k < ne; k++) { const el = renderPara(k); keepFigures(els, el); if (!into.off) loadFigures(el); fresh.push(el); }
-    for (const el of els) el.remove();
-    mark.replaceWith(...fresh);
-    byRank.splice(i, pe - i, ...fresh);
-    if (ne !== pe) for (let k = ne; k < byRank.length; k++) byRank[k].dataset.idx = String(k);
-    for (const c of hit) {
-      c.exact = false;
-      c.tries = 0;
-      soon(c);
-      // Vidé : le morceau s'en va (il en reste toujours un).
-      if (chunks.length > 1 && !c.el.querySelector(".d-p")) { c.marge?.remove(); c.el.remove(); chunks.splice(chunks.indexOf(c), 1); due = true; }
-      else if (c.el.childElementCount > 2.5 * CHUNK_BLOCKS && !composing) halve(c);
-    }
-    askLines();
-    return true;
   }
 
   /** Référence d'un paragraphe pour la base, dans l'état `m` : son paraId
@@ -3771,7 +3802,7 @@
   function showUndone(prev: Model) {
     const a = prev.paragraphs, b = model!.paragraphs;
     let k = 0;
-    while (k < a.length && k < b.length && a[k].text === b[k].text && JSON.stringify(a[k].segments) === JSON.stringify(b[k].segments)) k++;
+    while (k < a.length && k < b.length && alike(a[k], b[k])) k++;
     if (k === a.length && k === b.length) return;
     const idx = Math.min(k, b.length - 1);
     const h = a[k] && b[k] ? diffHunks(Array.from(a[k].text), Array.from(b[k].text)) : null;
@@ -7702,6 +7733,14 @@
     selbar.style.left = `${Math.max(8, Math.min(innerWidth - selbar.offsetWidth - 8, r.left))}px`;
   });
 
+  const wordCount = new WeakMap<object, number>();
+  /** Mots d'un paragraphe, comptés une fois tant qu'il ne change pas. */
+  function wordsOf(p: Para): number {
+    const key = rootOf(p);
+    let n = wordCount.get(key);
+    if (n === undefined) wordCount.set(key, n = (p.text.match(/\S+/g) || []).length);
+    return n;
+  }
   function renderStatus() {
     if (!model) return;
     const pending = model.changes.filter(byAgent);
@@ -7709,7 +7748,7 @@
     const other = model.other_parts.reduce((n, o) => n + o.changes, 0);
     const open = model.comments.filter((c) => !c.done && isTop(c)).length;
     let words = 0;
-    for (let k = 0; k < (model.body ?? model.paragraphs.length); k++) words += (virtualText(k).match(/\S+/g) || []).length;
+    for (let k = 0; k < (model.body ?? model.paragraphs.length); k++) words += wordsOf(model.paragraphs[k]);
     $("ftWords").textContent = pl(words, "mot", "mots");
     $("laneN").textContent = open ? nf(open) : "";
     $("ftOpen").innerHTML = [

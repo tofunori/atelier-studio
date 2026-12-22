@@ -1,0 +1,134 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import vm from "node:vm";
+import type {DocxHunk, DocxModelApi, DocxPara} from "../../src/browser/docx_model.ts";
+
+const source = await readFile(new URL("../../assets/docx_model.js", import.meta.url), "utf8");
+const module = {exports: {} as DocxModelApi};
+vm.runInThisContext(`(function (module, exports) {${source}\n})`, {filename: "docx_model.js"})(module, module.exports);
+const {applyDelta, inStory, movedPara, same, hunks} = module.exports;
+
+type Para = DocxPara & {style?: string};
+/** Paragraphes numérotés à leur rang. */
+const list = (texts: (string | Partial<Para>)[]): Para[] => texts.map((t, i) => ({id: `p${i}`, text: "", ...(typeof t === "string" ? {text: t} : t)}));
+/** Les mêmes, relus du serveur : aucun objet partagé. */
+const reread = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+/** Rejoue des morceaux : ce qu'ils gardent de `P`, ce qu'ils prennent dans `N`. */
+function replay(P: Para[], N: Para[], hs: DocxHunk[]): {out: Para[]; drawn: number} {
+  const out: Para[] = [];
+  let p = 0, drawn = 0;
+  for (const h of hs) {
+    while (p < h.from) out.push(P[p++]);
+    assert.equal(out.length, h.at, "un morceau commence où finit ce qui précède");
+    for (let k = h.at; k < h.end; k++) { out.push(N[k]); if (!h.shape || !same(P[p + k - h.at], N[k])) drawn++; }
+    p = h.to;
+  }
+  while (p < P.length) out.push(P[p++]);
+  return {out, drawn};
+}
+const text = (ps: Para[]) => ps.map((p) => `${p.cell ? `[${p.cell[1]},${p.cell[2]}]` : ""}${p.style || ""}${p.text}`);
+
+test("une Entrée au début ne laisse rien à redessiner dans la suite", () => {
+  const P = list(["Titre", "Un.", {text: "\uFFFC", figure: {caption: "p3"}}, "Figure 1.", "Deux."]);
+  const m = {revision: "a", paragraphs: P, changes: [{id: 1, paragraph: "p4"}, {id: 2, paragraph: "n1.p0"}, {id: 3}], comments: [{id: 9, paragraph: "p0"}, {id: 8, paragraph: "p3"}]};
+  const n = applyDelta(m, {base: "a", revision: "b", shift: {from: 1, by: 1}, paragraphs: {start: 0, remove: 1, insert: [{id: "p0", text: "Ti"}, {id: "p1", text: "tre"}]}});
+  assert.deepEqual(n.paragraphs, list(["Ti", "tre", "Un.", {text: "\uFFFC", figure: {caption: "p4"}}, "Figure 1.", "Deux."]));
+  assert.deepEqual(n.changes.map((c: {paragraph?: string}) => c.paragraph), ["p5", "n1.p0", undefined]);
+  assert.deepEqual(n.comments.map((c: {paragraph?: string}) => c.paragraph), ["p0", "p4"]);
+  assert.equal(n.changes[1], m.changes[1], "ce qui n'a pas bougé reste partagé");
+  assert.deepEqual(hunks(P, n.paragraphs), [{from: 0, to: 1, at: 0, end: 2, shape: false}]);
+  assert.equal(m.paragraphs[1].id, "p1", "l'état d'avant est intact");
+});
+
+test("un delta d'une autre révision, ou qui déborde, ne s'applique pas", () => {
+  const m = {revision: "a", paragraphs: list(["Un."]), changes: [], comments: []};
+  assert.equal(applyDelta(m, {base: "z", revision: "b"}), null);
+  assert.equal(applyDelta(m, {base: "a", revision: "b", paragraphs: {start: 1, remove: 1, insert: []}}), null);
+  assert.equal(applyDelta(null, {base: "a"}), null);
+});
+
+test("deux copies d'un même paragraphe se reconnaissent, deux textes différents non", () => {
+  const [p] = list([{text: "Un.", cell: [2, 0, 1]}]);
+  assert.ok(same(movedPara(p, 7), inStory(p, "")));
+  assert.ok(same(p, reread(p)), "relu du serveur, il est le même");
+  assert.ok(same(p, {...p, cell: [5, 0, 1]}), "le rang du tableau ne se dessine pas");
+  assert.ok(!same(p, {...p, cell: [2, 1, 1]}));
+  assert.ok(!same(p, {...p, style: "Titre"} as Para));
+  assert.ok(!same(inStory(p, ""), inStory(reread(p), "n1")));
+  assert.equal(inStory(p, "n1"), inStory(p, "n1"), "la même copie tant qu'il ne change pas");
+});
+
+test("une retouche sur place garde les blocs ; un tableau se reprend entier quand sa forme change", () => {
+  const cell = (r: number, c: number, t: string, table = 0): Partial<Para> => ({text: t, cell: [table, r, c]});
+  const P = list(["Un.", cell(0, 0, "a"), cell(0, 1, "b"), cell(1, 0, "c"), cell(1, 1, "d"), "Deux."]);
+  const typed = reread(P);
+  typed[3].text = "cc";
+  assert.deepEqual(hunks(P, typed), [{from: 1, to: 5, at: 1, end: 5, shape: true}]);
+  const row = list(["Un.", cell(0, 0, "a"), cell(0, 1, "b"), cell(1, 0, ""), cell(1, 1, ""), cell(2, 0, "c"), cell(2, 1, "d"), "Deux."]);
+  assert.deepEqual(hunks(P, row), [{from: 1, to: 5, at: 1, end: 7, shape: false}]);
+  // Deux tableaux qui se touchent ne se confondent pas.
+  const two = list(["Un.", cell(0, 0, "a"), cell(0, 1, "b"), cell(0, 0, "c", 1), cell(0, 1, "d", 1), "Deux."]);
+  const h = hunks(P, two);
+  assert.equal(h.length, 1);
+  assert.equal(h[0].shape, false);
+});
+
+test("une figure déplacée part d'un endroit et arrive à l'autre, sans toucher à ce qu'elle traverse", () => {
+  const P = list(["A", "FIG", "B", "C", "D", "E", "F"]);
+  const N = reread(list(["A", "B", "C", "D", "E", "FIG", "F"]));
+  const h = hunks(P, N);
+  assert.deepEqual(h, [{from: 1, to: 2, at: 1, end: 1, shape: false}, {from: 6, to: 6, at: 5, end: 6, shape: false}]);
+});
+
+test("des paragraphes vides en nombre ne ralentissent ni ne trompent", () => {
+  const P = list(Array.from({length: 4000}, (_, i) => (i % 3 ? "" : `Texte ${i}`)));
+  const N = reread(P.filter((_, i) => i !== 10 && i !== 3000).map((p, i) => ({...p, id: `p${i}`})));
+  const t0 = performance.now();
+  const h = hunks(P, N);
+  assert.ok(performance.now() - t0 < 1500);
+  const {out, drawn} = replay(P, N, h);
+  assert.deepEqual(text(out), text(N));
+  assert.equal(drawn, 0);
+  assert.equal(h.reduce((n, x) => n + x.to - x.from, 0), 2);
+});
+
+test("au hasard : rejouer les morceaux redonne toujours le document, au plus près", () => {
+  let s = 20261222;
+  const rnd = (n: number) => { s = (s * 1103515245 + 12345) % 2147483648; return Math.floor((s / 2147483648) * n); };
+  for (let round = 0; round < 400; round++) {
+    // Des blocs : paragraphes (souvent vides ou répétés) et tableaux.
+    type Bloc = {rows?: string[][]; t?: string};
+    const bloc = (): Bloc => (rnd(6) ? {t: ["", "Un.", "Deux.", `T${rnd(30)}`][rnd(4)]} : {rows: Array.from({length: 1 + rnd(3)}, () => Array.from({length: 1 + rnd(3)}, () => `c${rnd(9)}`))});
+    const flat = (bs: Bloc[]): Para[] => {
+      let table = -1;
+      const out: Partial<Para>[] = [];
+      for (const b of bs) {
+        if (!b.rows) { out.push({text: b.t}); continue; }
+        table++;
+        b.rows.forEach((r, i) => r.forEach((t, j) => out.push({text: t, cell: [table, i, j]})));
+      }
+      return list(out);
+    };
+    const bs = Array.from({length: 1 + rnd(25)}, bloc);
+    const next = bs.map((b) => reread(b));
+    let touched = 0;
+    for (let k = rnd(4); k >= 0; k--) {
+      const at = rnd(next.length + 1), g = rnd(4);
+      if (g === 0) { next.splice(at, 0, bloc()); touched++; }
+      else if (g === 1 && next.length > 1) { next.splice(Math.min(at, next.length - 1), 1); touched++; }
+      else if (g === 2) { const b = next[Math.min(at, next.length - 1)]; if (b.rows) b.rows.push(["z"]); else b.t += "x"; touched++; }
+      else { const [b] = next.splice(Math.min(at, next.length - 1), 1); next.splice(rnd(next.length + 1), 0, b); touched++; }
+    }
+    const P = flat(bs), N = rnd(2) ? reread(flat(next)) : flat(next);
+    const hs = hunks(P, N);
+    const {out} = replay(P, N, hs);
+    assert.deepEqual(text(out), text(N), `tour ${round}`);
+    // Les tableaux restent entiers : aucun morceau n'en coupe un.
+    for (const h of hs) for (const [ps, i] of [[P, h.from], [P, h.to], [N, h.at], [N, h.end]] as [Para[], number][]) {
+      const a = ps[i - 1]?.cell, b = ps[i]?.cell;
+      assert.ok(!a || !b || a[0] !== b[0], `tour ${round} : tableau coupé`);
+    }
+    assert.ok(hs.length <= 2 * touched + 1, `tour ${round} : ${hs.length} morceaux pour ${touched} gestes`);
+  }
+});
