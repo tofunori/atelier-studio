@@ -100,8 +100,6 @@ export function ChatEmptyState(p: {
   // Premier lancement : aucun agent prêt (faux tant que le serveur n'a rien dit).
   const setupNeeded = useSetupNeeded();
   if (!p.threadId) {
-    // pilote plan 016 : ex-.empty-card → EmptyState + Button (mêmes libellés,
-    // mêmes handlers ; actions empilées alignées à gauche via .ui-empty)
     return (
       <EmptyState
         title={t("chat.empty-ready")}

@@ -87,7 +87,7 @@ import {
 } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 // Même barre et même ligne d'état que les documents de la galerie.
-import "../../gallery/assets/studio_bar.css";
+import { BarGap, BarSep, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
 import "./NotebookTab.css";
 
 export const NOTEBOOK_DOC_LIVE_CONTEXT_EVENT = "atelier-doc-live-context";
@@ -1655,7 +1655,7 @@ export default function NotebookTab({
 
   return (
     <div className="nb-surface" data-notebook-mode={mode}>
-      <header className="nb-toolbar doc-bar">
+      <SurfaceBar className="nb-toolbar">
         <SegmentedControl
           className="doc-seg"
           label={t("notebook.mode-live")}
@@ -1678,7 +1678,7 @@ export default function NotebookTab({
 
         {mode === "live" ? (
           <>
-            <span className="doc-sep" aria-hidden="true" />
+            <BarSep />
             {/* Une seule place : exécuter, ou interrompre ce qui tourne. */}
             {isBusy ? (
               <IconButton size="s" label={t("notebook.interrupt")} title={t("notebook.interrupt")} onClick={handleInterrupt}>
@@ -1707,7 +1707,7 @@ export default function NotebookTab({
           </>
         ) : null}
 
-        <span className="doc-gap" />
+        <BarGap />
 
         {mode === "live" ? (
           <>
@@ -1745,9 +1745,9 @@ export default function NotebookTab({
             </Button>
           </>
         ) : null}
-        {paneControls ? <span className="doc-sep" aria-hidden="true" /> : null}
+        {paneControls ? <BarSep /> : null}
         {paneControls}
-      </header>
+      </SurfaceBar>
 
       {mode === "live" && varsOpen ? (
         <section className="nb-vars-drawer" aria-label={t("notebook.variables")}>
@@ -2239,7 +2239,7 @@ export default function NotebookTab({
       </div>
 
       {snapshot && !loading && !loadError ? (
-        <footer className="nb-foot doc-foot">
+        <SurfaceFoot className="nb-foot">
           <span className="doc-where">{t("notebook.cell", { n: `${focusedIndex} / ${snapshot.cells.length}` })}</span>
           {mode === "live" && editingCellId !== null ? (
             <span className="nb-foot-keys" aria-hidden="true">
@@ -2247,7 +2247,7 @@ export default function NotebookTab({
               <kbd>{getResolvedLanguage() === "fr" ? "Échap" : "Esc"}</kbd> {t("notebook.done-edit")}
             </span>
           ) : null}
-          <span className="doc-gap" />
+          <BarGap />
           {mode === "live" && rssLabel ? <span>{rssLabel}</span> : null}
           {mode === "read" ? <span>{t("notebook.read-only")}</span> : null}
           {mode === "live" && (snapshot.unsaved || editingCellId !== null) ? (
@@ -2269,7 +2269,7 @@ export default function NotebookTab({
               {t("notebook.saved")}
             </span>
           ) : null}
-        </footer>
+        </SurfaceFoot>
       ) : null}
 
       {lightbox ? (

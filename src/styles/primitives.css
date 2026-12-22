@@ -165,34 +165,23 @@
  * qui pose une bordure garde la main. --------------------------------------- */
 :where([data-slot="empty"]) { border: 0; }
 
-/* ---- EmptyState — reprend .empty-card historique, normalisé grille 4
- * (18→20, 14→12, 7→8 : écarts ≤2px, documentés au plan 016).
- * flex: none — le tw:flex-1 de <Empty> (base 0, croissance 1) étirait la
- * carte sur toute la largeur d'un parent flex en ligne (Documents) ou toute
- * la hauteur d'une colonne (Preuves) malgré width: min(360px,100%) (audit
- * SURF-01). Contenu aligné à gauche, comme l'empty-card d'origine. ------- */
+/* ---- EmptyState : UN état vide dans toute l'app (SURF-03 / SET-17) --------
+ * Centré dans ce qui l'entoure, sans cadre ni pastille : un titre 13/500, une
+ * phrase 12, et au plus deux boutons neutres à leur taille.
+ * flex: none — le tw:flex-1 de <Empty> (base 0, croissance 1) étirait l'état
+ * sur toute la largeur d'un parent flex en ligne (Documents) ou toute la
+ * hauteur d'une colonne (Preuves) malgré width: min(360px,100%) (SURF-01). */
 .ui-empty {
-  flex: none; text-align: left;
-  /* Un seul état vide, sans cadre (SURF-03 / SET-17) : la surface autour
-     le porte ; titre 13/500 secondaire, phrase 12 éteinte. */
-  width: min(360px, 100%); margin: auto; border: 0;
-  border-radius: var(--radius-surface); background: transparent;
-  padding: var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3);
-  align-items: stretch; user-select: none; -webkit-user-select: none;
+  flex: none; width: min(360px, 100%); margin: auto; border: 0; background: transparent;
+  padding: var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-4);
+  align-items: center; text-align: center; user-select: none; -webkit-user-select: none;
 }
-.ui-empty [data-slot="empty-header"] { align-items: stretch; max-width: none; }
-/* Variante compacte des listes de réglages et des dialogues (SET-17) :
-   alignée à gauche dans le flux, sans marge automatique. */
-.ui-empty.ui-empty--inline { width: auto; margin: 0; padding: var(--sp-3) 0; }
+.ui-empty [data-slot="empty-header"] { align-items: inherit; max-width: none; gap: var(--sp-1); }
 .ui-empty .title { color: var(--text-secondary); font-size: var(--fs-body); font-weight: 500; letter-spacing: -0.01em; }
-.ui-empty .desc { color: var(--text-muted); font-size: var(--fs-body-s); }
-.ui-empty .actions { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-2); }
-/* actions empilées : look « ligne de menu » de l'empty-card d'origine
- * (aligné à gauche, corps 13px/400) plutôt que bouton centré compact */
-.ui-empty .actions > .ui-btn {
-  justify-content: flex-start; height: auto; padding: var(--sp-2) var(--sp-3);
-  font: 400 var(--fs-body)/1.2 var(--font-chrome);
-}
+.ui-empty .desc { color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; }
+.ui-empty .actions { display: flex; flex-flow: row wrap; align-items: center; justify-content: center; gap: var(--sp-2); max-width: none; }
+/* Variante des listes de réglages et des dialogues : dans le flux, à gauche. */
+.ui-empty.ui-empty--inline { width: auto; margin: 0; padding: var(--sp-3) 0; align-items: flex-start; text-align: left; }
 
 /* ---- InlineNotice --------------------------------------------------------------------- */
 .ui-notice {
@@ -350,7 +339,7 @@
 .ui-activity.is-summary { --activity-fs: var(--fs-m, 12px); color: var(--text-muted); }
 .ui-activity.is-summary .ui-activity-trigger { min-height: 28px; gap: 4px; padding-block: 4px; }
 .ui-activity.is-summary .ui-activity-icon { display: none; }
-.ui-activity.is-summary .ui-activity-label { flex: 0 1 auto; padding-right: 0; margin-right: 0; color: var(--text-muted); }
+.ui-activity.is-summary .ui-activity-label { flex: 0 1 auto; padding-right: 0; margin-right: 0; color: var(--text-muted); text-overflow: ellipsis; }
 .ui-activity.is-summary .ui-activity-meta { order: 0; text-align: left; font-size: inherit; }
 .ui-activity.is-summary .ui-activity-trigger > .tool-tick { order: 0; }
 .ui-activity.is-summary .ui-activity-meta:not(:empty)::before { content: "·"; margin-right: 4px; color: var(--text-disabled); }

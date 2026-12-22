@@ -14,36 +14,8 @@
   color: var(--text-primary);
 }
 
-/* Barre et ligne d'état : l'anatomie est celle de tous les documents
-   (gallery/assets/studio_bar.css, .doc-bar et .doc-foot). Ici, seulement ce
-   que les composants React y apportent. */
-.nb-toolbar,
-.nb-foot {
-  user-select: none;
-}
-
-.nb-toolbar .ui-seg {
-  padding: 0;
-  gap: var(--sp-1);
-  border-radius: 0;
-  background: transparent;
-}
-
-.nb-toolbar .ui-seg button[aria-checked="true"] {
-  padding: 0 var(--sp-2);
-  background: var(--doc-on);
-  color: var(--doc-ink);
-}
-
-.nb-toolbar .ui-seg button[aria-checked="true"] .mode-label {
-  display: inline;
-}
-
-.nb-toolbar .ui-btn-label,
-.nb-foot .ui-btn-label {
-  gap: inherit;
-}
-
+/* Barre et ligne d'état : celles de toutes les surfaces (ui/SurfaceBar, sur
+   l'anatomie des documents). Ici, seulement ce qui est propre au cahier. */
 .nb-toolbar .nb-kernel-trigger {
   gap: 6px;
   min-width: 0;

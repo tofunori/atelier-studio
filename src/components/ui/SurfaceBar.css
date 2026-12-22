@@ -1,0 +1,85 @@
+/* Raccord des primitives React à la barre des documents
+   (gallery/assets/studio_bar.css, .doc-bar et .doc-foot). Aucune mesure n'est
+   redéfinie ici : seulement ce que les composants y apportent de trop. */
+.doc-bar,
+.doc-foot {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Second rang : la tête d'un volet dans la surface. */
+.doc-bar.pane-bar {
+  height: 36px;
+  background: transparent;
+}
+
+.doc-bar .ui-btn { padding: 0 var(--sp-2); }
+
+.doc-bar .ui-btn-label,
+.doc-foot .ui-btn-label {
+  gap: inherit;
+}
+
+/* Choix d'une vue ou d'un filtre : sans piste, la vue ouverte se lit à son
+   fond, comme dans les documents. */
+.doc-bar .ui-seg {
+  flex: none;
+  padding: 0;
+  gap: var(--sp-1);
+  border-radius: 0;
+  background: transparent;
+}
+
+.doc-bar .ui-seg button { padding: 0 var(--sp-2); }
+
+.doc-bar .ui-seg button[aria-checked="true"] {
+  background: var(--doc-on);
+  color: var(--doc-ink);
+}
+
+/* .doc-seg : l'icône partout, le nom sur la vue ouverte seulement. */
+.doc-bar .doc-seg.ui-seg button:not([aria-checked="true"]) { padding: 0; }
+.doc-bar .doc-seg.ui-seg button[aria-checked="true"] .mode-label { display: inline; }
+
+/* Un compte accolé à un nom : même corps, plus éteint. */
+.doc-bar .bar-count { color: var(--doc-ink3); }
+
+/* Champ de recherche : plein, sans contour, à la hauteur des boutons. */
+.doc-bar .ui-search {
+  flex: 0 1 200px;
+  min-width: 88px;
+}
+
+.doc-bar .ui-search .ui-search-input {
+  height: var(--control-height-m);
+  border: 0;
+  background: var(--chrome-fill);
+}
+
+/* Liste déroulante : le même bouton fantôme que ses voisins. */
+.doc-bar .custom-select { min-width: 0; flex: 0 1 auto; }
+
+.doc-bar .custom-select .custom-select-trigger {
+  gap: var(--sp-1);
+  min-width: 0;
+  min-height: 0;
+  padding: 0 var(--sp-2);
+  border: 0;
+  background: transparent;
+  color: var(--doc-ink2);
+}
+
+.doc-bar .custom-select .custom-select-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--doc-hover);
+  color: var(--doc-ink);
+}
+
+/* Panneau étroit : c'est sa largeur qui décide, pas celle de la fenêtre (la
+   feuille des documents parle, elle, de la page qu'elle habille). Un bouton
+   « icône et nom » ne garde que son icône ; le nom reste dans l'infobulle et
+   pour VoiceOver. */
+@container pane (max-width: 460px) {
+  .doc-bar { padding: 0 var(--sp-2); gap: 0; }
+  .doc-bar .ui-seg { gap: 0; }
+  .doc-bar .bar-name { display: none; }
+}
