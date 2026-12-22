@@ -4438,7 +4438,8 @@
   // ------------------------------------------------------- marge de revue
   // À droite de la page : une fiche par commentaire, alignée sur son passage,
   // et une rangée par paragraphe retouché, qui s'ouvre sur ses modifications.
-  type LaneItem = { key: string; kind: "chip" | "comment" | "draft"; idx: number; anchor: HTMLElement | null; ids: number[]; author: string; done?: boolean; move?: boolean };
+  /** `at` : place dans la page (voir `where`) ; `idx` : son paragraphe, 1e9 hors du texte. */
+  type LaneItem = { key: string; kind: "chip" | "comment" | "draft"; idx: number; at: number; anchor?: HTMLElement | null; ids: number[]; author: string; done?: boolean; move?: boolean };
   let lane: LaneItem[] = [];
   let navOrder: string[] = [];
   let changeMap = new Map<number, Change>();
@@ -4499,60 +4500,109 @@
   /** Suivi qui n'est qu'une part d'un geste groupé (son meneur le représente). */
   const follower = (c: Change) => c.group !== undefined && c.group !== c.id;
   /** Suivis comptés et parcourus : un geste groupé compte pour un. */
-  const shownChanges = () => (model ? model.changes.filter((c) => !follower(c)) : []);
+  let shownOf: Change[] | null = null;
+  let shownIs: Change[] = [];
+  function shownChanges(): Change[] {
+    const all = model?.changes || [];
+    if (all !== shownOf) { shownOf = all; shownIs = all.filter((c) => !follower(c)); }
+    return shownIs;
+  }
   const kindLabel = (c: Change) => (c.group !== undefined ? "Figure déplacée" : c.kind === "ins" ? "Insertion" : c.kind === "del" ? "Suppression" : c.kind.startsWith("move") ? "Déplacement" : KIND[c.kind] || c.kind);
+
+  // ---- où sont les suivis et les commentaires
+  // Lu dans le modèle, une fois par état : la page n'est pas parcourue, et ce
+  // qui est loin de l'écran compte comme le reste.
+  /** Une place dans la page, en un nombre qui se compare : partie de la page,
+   *  paragraphe, segment. Hors du texte : `NOWHERE`, après tout le reste. */
+  const PART = 1e13, STEP = 1e6, NOWHERE = 1e15;
+  type Where = {
+    /** Premier passage de chaque suivi (sinon son paragraphe) et de chaque commentaire. */
+    ch: Map<number, { at: number; idx: number }>;
+    com: Map<number, { at: number; idx: number }>;
+    /** Rang de chaque paragraphe, et où il commence. */
+    idx: Map<string, number>;
+    start: number[];
+    /** Suivis de chaque paragraphe, dans l'ordre du texte ; ceux qui ne sont nulle part. */
+    per: Map<number, number[]>;
+    loose: number[];
+  };
+  let whereOf: Model | null = null;
+  let whereIs: Where;
+  function where(): Where {
+    const m = model!;
+    if (whereOf === m) return whereIs;
+    const w: Where = { ch: new Map(), com: new Map(), idx: new Map(), start: [], per: new Map(), loose: [] };
+    const known = changeById(), body = m.body ?? m.paragraphs.length;
+    const zones = new Map((m.headers || []).map((h) => [h.id, h] as const));
+    const meet = (c: Change, k: number, seg: number) => {
+      if (w.ch.has(c.id)) return;
+      w.ch.set(c.id, { at: w.start[k] + seg, idx: k });
+      if (c.group !== undefined) return;
+      const l = w.per.get(k);
+      if (l) l.push(c.id); else w.per.set(k, [c.id]);
+    };
+    m.paragraphs.forEach((p, k) => {
+      if (!w.idx.has(p.id)) w.idx.set(p.id, k);
+      // L'en-tête et le pied courants sont épinglés avant et après le texte.
+      const z = p.story ? zones.get(p.story) : undefined;
+      const part = !z ? (k < body ? 1 : 2) : m.page && z.which !== "default" ? 2 : z.kind === "footer" ? 3 : 0;
+      w.start.push(part * PART + k * STEP);
+      const mark = p.mark_change !== undefined && known.get(p.mark_change);
+      if (mark) meet(mark, k, 0);
+      p.segments.forEach((g, j) => {
+        const c = g.change !== undefined && known.get(g.change);
+        if (c) meet(c, k, j + 1);
+        for (const id of g.comments || []) if (!w.com.has(id)) w.com.set(id, { at: w.start[k] + j + 1, idx: k });
+      });
+    });
+    // Mise en forme, rangée de tableau : rien dans le texte, mais un paragraphe.
+    for (const c of m.changes) {
+      if (w.ch.has(c.id)) continue;
+      const k = c.paragraph ? w.idx.get(c.paragraph) : undefined;
+      if (k !== undefined) meet(c, k, 0); else if (c.group === undefined) w.loose.push(c.id);
+    }
+    whereOf = m;
+    return (whereIs = w);
+  }
 
   function collectLane(): LaneItem[] {
     if (!model) return [];
-    const m = model;
+    const m = model, w = where();
     const items: LaneItem[] = [];
-    const idxOf = new Map<string, number>();
-    m.paragraphs.forEach((p, i) => { if (!idxOf.has(p.id)) idxOf.set(p.id, i); });
-    // Modifications groupées par paragraphe, dans l'ordre du texte.
-    const per = new Map<number, number[]>();
-    const seen = new Set<number>();
     // Figure déplacée : une seule fiche, en face de sa nouvelle place.
     for (const c of m.changes) {
-      if (c.group === undefined) continue;
-      seen.add(c.id);
       if (c.group !== c.id) continue;
-      const idx = m.paragraphs.findIndex((p) => !p.story && p.segments.some((s) => s.change === c.id));
-      items.push({ key: `g${c.id}`, kind: "chip", idx: idx >= 0 ? idx : 1e9, anchor: paraNode(idx), ids: [c.id], author: shownAuthor(c), move: true });
+      const p = w.ch.get(c.id);
+      items.push({ key: `g${c.id}`, kind: "chip", idx: p ? p.idx : 1e9, at: p ? p.at : NOWHERE, ids: [c.id], author: shownAuthor(c), move: true });
     }
-    const add = (idx: number, id: number) => {
-      if (seen.has(id) || !changeMap.has(id)) return;
-      seen.add(id);
-      const l = per.get(idx);
-      if (l) l.push(id); else per.set(idx, [id]);
-    };
-    m.paragraphs.forEach((p, idx) => {
-      if (p.mark_change !== undefined) add(idx, p.mark_change);
-      for (const s of p.segments) if (s.change !== undefined) add(idx, s.change);
-    });
-    const loose: number[] = [];
-    for (const c of m.changes) {
-      if (seen.has(c.id)) continue;
-      const idx = c.paragraph ? idxOf.get(c.paragraph) : undefined;
-      if (idx !== undefined) add(idx, c.id);
-      else { seen.add(c.id); loose.push(c.id); }
-    }
-    for (const [idx, ids] of per) {
+    // Modifications groupées par paragraphe. Un paragraphe copié peut porter
+    // le même identifiant que l'original : chacun garde sa fiche.
+    const taken = new Set<string>();
+    for (const [idx, ids] of w.per) {
       const p = m.paragraphs[idx];
-      items.push({ key: `p${p.para_id || p.id}`, kind: "chip", idx, anchor: paraNode(idx), ids, author: lead(ids) });
+      let key = `p${p.para_id || p.id}`;
+      if (taken.has(key)) key = `p${p.id}`;
+      taken.add(key);
+      items.push({ key, kind: "chip", idx, at: w.start[idx], ids, author: lead(ids) });
     }
-    if (loose.length) items.push({ key: "loose", kind: "chip", idx: 1e9, anchor: null, ids: loose, author: lead(loose) });
-    // Fiches de commentaire : ancrées au premier passage surligné.
-    const first = new Map<number, HTMLElement>();
-    for (const el of Array.from(paper.querySelectorAll<HTMLElement>(".cmt[data-c]"))) {
-      for (const id of el.dataset.c!.split(" ")) if (!first.has(Number(id))) first.set(Number(id), el);
-    }
+    if (w.loose.length) items.push({ key: "loose", kind: "chip", idx: 1e9, at: NOWHERE, ids: w.loose, author: lead(w.loose) });
+    // Fiches de commentaire : en face du premier passage surligné, sinon du paragraphe.
     for (const c of m.comments) {
       if (!isTop(c)) continue;
-      const idx = c.paragraph ? idxOf.get(c.paragraph) ?? -1 : -1;
-      items.push({ key: `c${c.id}`, kind: "comment", idx: idx >= 0 ? idx : 1e9, anchor: first.get(c.id) || paraNode(idx), ids: [c.id], author: c.author, done: c.done });
+      const k = c.paragraph ? w.idx.get(c.paragraph) : undefined;
+      const p = w.com.get(c.id) || (k !== undefined ? { at: w.start[k], idx: k } : { at: NOWHERE, idx: 1e9 });
+      items.push({ key: `c${c.id}`, kind: "comment", idx: p.idx, at: p.at, ids: [c.id], author: c.author, done: c.done });
     }
-    if (draft) items.push({ key: "draft", kind: "draft", idx: draft.idx, anchor: paraNode(draft.idx), ids: [], author });
+    if (draft) items.push({ key: "draft", kind: "draft", idx: draft.idx, at: w.start[draft.idx] ?? NOWHERE, ids: [], author });
     return items;
+  }
+  /** Le passage d'une fiche dans la page, retrouvé si la frappe l'a redessiné
+   *  ou décalé ; sinon son paragraphe. */
+  function anchorOf(it: LaneItem): HTMLElement | null {
+    if (it.anchor?.isConnected) return it.anchor;
+    const id = it.ids[0], now = it.anchor === undefined || it.kind === "draft" ? undefined : where()[it.kind === "chip" ? "ch" : "com"].get(id);
+    const p = paraNode(now ? now.idx : it.idx);
+    return (it.anchor = (it.kind === "comment" && p?.querySelector<HTMLElement>(`.cmt[data-c~="${id}"]`)) || p);
   }
 
   function commentHTML(c: Comment, on: boolean): string {
@@ -4676,10 +4726,7 @@
   }
 
   /** Avant/après dans le document, pour ordonner fiches et navigation. */
-  function byPosition(a: LaneItem, b: LaneItem) {
-    if (a.anchor && b.anchor && a.anchor !== b.anchor) return a.anchor.compareDocumentPosition(b.anchor) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
-    return a.idx - b.idx || (a.ids[0] ?? 0) - (b.ids[0] ?? 0);
-  }
+  const byPosition = (a: LaneItem, b: LaneItem) => a.at - b.at || (a.ids[0] ?? 0) - (b.ids[0] ?? 0);
 
   /** Commentaire de tête du fil : une réponse a son propre ancrage dans la
    *  page, mais c'est la tête qui porte l'état « résolu » (Word comme nous). */
@@ -4692,20 +4739,131 @@
     }
     return c;
   }
+  // ---- les fiches près de la vue
+  // Un long manuscrit en porte des centaines. Toutes ont leur place dans la
+  // marge (`stack`), par le calcul ; seules celles qu'on va voir ont un
+  // élément, que le défilement amène et retire. Un document court les garde toutes.
+  type Slot = { it: LaneItem; y: number; h: number; pos: number };
+  let stack: Slot[] = [];
+  /** Étendue de la marge déjà servie (px sous son haut). */
+  let dealt: [number, number] = [0, 0];
+  /** Les fiches qui ont leur élément, et ce que chacune montre. */
+  const cards = new Map<string, HTMLElement>();
+  const cardHTML = new WeakMap<HTMLElement, string>();
+  /** Défilement des listes ouvertes dont la fiche est loin. */
+  const listTops = new Map<string, number>();
+  /** Sans lui, aucune fiche : une modification ne se montre qu'en Révision. */
+  const laneShown = (it: LaneItem) => it.kind !== "chip" || view === "revue";
+
+  /** Hauteurs mesurées, par genre de fiche : une fiche loin de l'écran prend
+   *  celle de ses semblables, et la sienne en arrivant. */
+  const seenH = new Map<string, number>();
+  /** Fils qui ont des réponses. */
+  let answered = new Set<number>();
+  const ruler = document.createElement("canvas").getContext("2d");
+  const textW = new Map<string, number>();
+  function widthOf(s: string): number {
+    const t = s.slice(0, 160);
+    let w = textW.get(t);
+    if (w === undefined) {
+      if (ruler && !textW.size) ruler.font = `12px ${getComputedStyle(cardsEl).fontFamily}`;
+      if (textW.size > 4000) textW.clear();
+      textW.set(t, (w = ruler ? ruler.measureText(t).width : t.length * 6));
+    }
+    return w;
+  }
+  /** Ce qui décide de la hauteur d'une fiche fermée : son genre et ses lignes. */
+  function shapeOf(it: LaneItem): string {
+    if (it.kind === "chip") return openChips.has(it.key) && !it.move ? `open${Math.min(it.ids.length, 10)}` : "chip";
+    const c = it.kind === "comment" && commentMap.get(it.ids[0]);
+    if (!c || c.done) return "done";
+    const quote = oneLine(c.quote || "") || unread.has(c.id);
+    return `c${quote ? 1 : 0}${widthOf(oneLine(c.text)) > laneW - 24 ? 2 : 1}${answered.has(c.id) ? 1 : 0}`;
+  }
+  function likelyH(it: LaneItem): number {
+    const k = shapeOf(it), h = seenH.get(k);
+    if (h) return h;
+    if (k.startsWith("open")) return 36 + 28 * Math.min(it.ids.length, 9);
+    return k[0] !== "c" || k === "chip" ? 32 : 52 + 24 * Number(k[1]) + 18 * Number(k[2]) + 24 * Number(k[3]);
+  }
+
+  /** Met dans sa fiche ce qu'elle montre ; rien ne se réécrit si rien n'a changé. */
+  function fillCard(el: HTMLElement, it: LaneItem) {
+    const on = it.key === focusKey;
+    const html = it.kind === "chip" ? chipHTML(it, openChips.has(it.key)) : it.kind === "draft" ? draftHTML() : commentHTML(commentMap.get(it.ids[0])!, on);
+    if (cardHTML.get(el) !== html) {
+      const ta = el.querySelector("textarea");
+      const was = ta ? ta.value : "";
+      el.innerHTML = html;
+      cardHTML.set(el, html);
+      const next = el.querySelector<HTMLTextAreaElement>("textarea:not(.c-edit)");
+      const back = it.kind === "draft" ? was : replyDrafts.get(it.key) || "";
+      if (next && back) next.value = back;
+      if (next) fitInput(next);
+      const ed = el.querySelector<HTMLTextAreaElement>("textarea.c-edit");
+      if (ed && editing) { ed.value = editing.text; fitInput(ed); }
+    }
+    el.classList.toggle("on", on);
+    el.classList.toggle("grp", it.kind === "chip");
+    if (it.kind === "chip") {
+      const ids = it.ids.join(" ");
+      if (el.dataset.ids !== ids) el.dataset.ids = ids;
+    }
+  }
+  /** Fiche qui a la main : la marge ne la retire pas sous le clavier. */
+  const heldCard = () => { const a = document.activeElement; return a && cardsEl.contains(a) ? (a.closest(".it") as HTMLElement | null)?.dataset.key : undefined; };
+  /** Donne un élément aux fiches de `near`, le retire aux autres ; ce qui est
+   *  déjà en place n'est pas touché. Rend les nouvelles. */
+  function dealCards(near: (it: LaneItem) => boolean): HTMLElement[] {
+    const want = lane.filter((it) => laneShown(it) && near(it));
+    const keys = new Set(want.map((it) => it.key));
+    for (const [key, el] of Array.from(cards)) {
+      if (keys.has(key)) continue;
+      const l = el.querySelector(".lst");
+      if (l && l.scrollTop) listTops.set(key, l.scrollTop); else listTops.delete(key);
+      cards.delete(key);
+      el.remove();
+    }
+    const news: HTMLElement[] = [];
+    let at = cardsEl.firstElementChild;
+    for (const it of want) {
+      let el = cards.get(it.key);
+      if (el && el === at) { at = at.nextElementSibling; continue; }
+      const fresh = !el;
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "it";
+        el.dataset.key = it.key;
+        // Elle paraît à sa place, sans venir du haut de la marge.
+        el.style.transition = "none";
+        cards.set(it.key, el);
+        news.push(el);
+      }
+      cardsEl.insertBefore(el, at);
+      if (!fresh) continue;
+      fillCard(el, it);
+      const top = listTops.get(it.key), l = top ? el.querySelector(".lst") : null;
+      if (l) l.scrollTop = top!;
+    }
+    if (news.length) requestAnimationFrame(() => { for (const el of news) el.style.transition = ""; });
+    return news;
+  }
+
   function renderCards() {
     if (!model) return;
     changeMap = changeById();
     commentMap = new Map(model.comments.map((c) => [c.id, c] as const));
+    answered = new Set(model.comments.filter((c) => !isTop(c)).map((c) => c.parent!));
     settleChecks();
     lane = collectLane();
     navOrder = lane.filter((it) => it.kind === "comment" && !it.done).sort(byPosition).map((it) => it.key);
-    if (focusKey && !lane.some((it) => it.key === focusKey)) focusKey = "";
-    // Les fiches inchangées gardent leur élément (et leur hauteur mesurée) :
-    // une réponse du disque ne reconstruit que ce qui a bougé.
-    const prev = new Map((Array.from(cardsEl.children) as HTMLElement[]).map((el) => [el.dataset.key!, el]));
+    const byKey = new Map(lane.map((it) => [it.key, it] as const));
+    if (focusKey && !byKey.has(focusKey)) focusKey = "";
+    const open = byKey.get(focusKey);
+    if (open?.kind === "comment") { markSeen(open.ids[0]); noteOpened(open.ids[0]); }
     // Ce que la marge tient en main avant le redessin : réponses en cours,
     // focus et sélection dans une zone de saisie, défilement des listes.
-    for (const [key, el] of prev) {
+    for (const [key, el] of cards) {
       const ta = el.querySelector<HTMLTextAreaElement>("textarea:not(.c-edit)");
       if (ta && key !== "draft") { if (ta.value) replyDrafts.set(key, ta.value); else replyDrafts.delete(key); }
       const ed = el.querySelector<HTMLTextAreaElement>("textarea.c-edit");
@@ -4714,50 +4872,27 @@
     // Une sélection dans le texte d'une bulle survit au redessin de sa fiche.
     const keepBub = readBubbleSel();
     const act = document.activeElement as HTMLElement | null;
-    const keep = act && cardsEl.contains(act) ? { key: (act.closest(".it") as HTMLElement | null)?.dataset.key, ta: act.tagName === "TEXTAREA", s: (act as HTMLTextAreaElement).selectionStart, e: (act as HTMLTextAreaElement).selectionEnd } : null;
-    const lists = new Map<string, number>();
-    for (const [key, el] of prev) { const l = el.querySelector(".lst"); if (l && l.scrollTop) lists.set(key, l.scrollTop); }
-    const frag = document.createDocumentFragment();
-    for (const it of lane) {
-      if (it.kind === "chip" && view !== "revue") continue;
-      const on = it.key === focusKey;
-      if (on && it.kind === "comment") { markSeen(it.ids[0]); noteOpened(it.ids[0]); }
-      const html = it.kind === "chip" ? chipHTML(it, openChips.has(it.key)) : it.kind === "draft" ? draftHTML() : commentHTML(commentMap.get(it.ids[0])!, on);
-      let el = prev.get(it.key);
-      if (!el) {
-        el = document.createElement("div");
-        el.className = "it";
-        el.dataset.key = it.key;
-      }
-      if (el.dataset.html !== html) {
-        const ta = el.querySelector("textarea");
-        const was = ta ? ta.value : "";
-        el.innerHTML = html;
-        el.dataset.html = html;
-        const next = el.querySelector<HTMLTextAreaElement>("textarea:not(.c-edit)");
-        const back = it.kind === "draft" ? was : replyDrafts.get(it.key) || "";
-        if (next && back) next.value = back;
-        if (next) fitInput(next);
-        const ed = el.querySelector<HTMLTextAreaElement>("textarea.c-edit");
-        if (ed && editing) { ed.value = editing.text; fitInput(ed); }
-      }
-      el.classList.toggle("on", on);
-      el.classList.toggle("grp", it.kind === "chip");
-      if (it.kind === "chip") el.dataset.ids = it.ids.join(" ");
-      frag.appendChild(el);
+    const keep = act && cardsEl.contains(act) ? { key: heldCard(), ta: act.tagName === "TEXTAREA", s: (act as HTMLTextAreaElement).selectionStart, e: (act as HTMLTextAreaElement).selectionEnd } : null;
+    // Les fiches en place gardent leur élément : une réponse du disque ne
+    // reconstruit que ce qui a bougé. La fiche ouverte a toujours le sien ;
+    // les autres viennent avec leur place (`placeCards`).
+    for (const [key, el] of cards) {
+      const it = byKey.get(key), l = el.querySelector(".lst"), top = l ? l.scrollTop : 0;
+      if (!it || !laneShown(it)) continue;
+      fillCard(el, it);
+      const now = top ? el.querySelector(".lst") : null;
+      if (now && now.scrollTop !== top) now.scrollTop = top;
     }
-    cardsEl.replaceChildren(frag);
+    dealCards((it) => cards.has(it.key) || it.key === focusKey || it.kind === "draft");
     if (keepBub && !readBubbleSel()) {
       rebaseBub(keepBub);
       const r = bubRange(keepBub);
       const sl = getSelection();
       if (r && sl) { sl.removeAllRanges(); sl.addRange(r); } else bubbar.classList.remove("show");
     }
-    for (const [key, top] of lists) { const l = cardsEl.querySelector(`[data-key="${key}"] .lst`); if (l) l.scrollTop = top; }
-    if (keep?.key) {
-      const host = cardsEl.querySelector(`[data-key="${keep.key}"]`);
-      const t = keep.ta ? host?.querySelector("textarea") : null;
-      if (t) { t.focus({ preventScroll: true }); try { t.setSelectionRange(keep.s, keep.e); } catch { /* zone remplacée */ } }
+    if (keep?.key && keep.ta) {
+      const t = cards.get(keep.key)?.querySelector("textarea");
+      if (t && t !== document.activeElement) { t.focus({ preventScroll: true }); try { t.setSelectionRange(keep.s, keep.e); } catch { /* zone remplacée */ } }
     }
     // Passages commentés : actif en évidence, réglés sans fond.
     const active = focusKey.startsWith("c") ? Number(focusKey.slice(1)) : -1;
@@ -4767,7 +4902,7 @@
       el.classList.toggle("on", ids.some((id) => threadOf(id)?.id === active));
     }
     // Projecteur (2026-11-16) : une fiche ouverte, les autres et leurs passages reculent.
-    document.body.classList.toggle("c-spot", lane.some((it) => it.key === focusKey));
+    document.body.classList.toggle("c-spot", !!focusKey);
     paintDraft();
     layoutCards();
     renderSide();
@@ -4788,29 +4923,24 @@
     const narrow = !holdPt && (innerWidth < 760 || (!!pg && room < pg.width * PT * 0.75));
     if (autoLane && pg && scroller.clientWidth) {
       autoLane = false;
-      if (narrow && !laneOff && parent !== window && cardsEl.childElementCount && !paneWait) window.setTimeout(() => openLane(true));
+      if (narrow && !laneOff && parent !== window && lane.some(laneShown) && !paneWait) window.setTimeout(() => openLane(true));
     }
     if (!narrow) laneOver = false;
     b.toggle("no-lane", laneOff || (narrow && !laneOver));
     b.toggle("lane-over", !laneOff && narrow && laneOver);
     if (!b.contains("no-lane")) { b.remove("lane-pop"); cardsEl.style.removeProperty("width"); cardsEl.style.removeProperty("top"); }
     // Sans fiche à montrer, la marge disparaît : la page reprend la largeur du panneau.
-    b.toggle("no-margin", !cardsEl.childElementCount || b.contains("no-lane"));
+    b.toggle("no-margin", !lane.some(laneShown) || b.contains("no-lane"));
     syncLaneBtn();
     if (fitPage()) return;
     if (!pg && !linesFrame) restorePlace();
     placeCards();
   }
 
-  /** Rectangle du passage d'une fiche ; l'ancrage est retrouvé si la frappe a
-   *  redessiné son paragraphe, et le paragraphe sert de repli quand le passage
-   *  est masqué (Lecture, Original). */
+  /** Rectangle du passage d'une fiche ; le paragraphe sert de repli quand le
+   *  passage est masqué (Lecture, Original). */
   function anchorRect(it: LaneItem, line = false): DOMRect | null {
-    let a = it.anchor;
-    if (a && !a.isConnected) {
-      a = (it.kind === "comment" ? paper.querySelector<HTMLElement>(`.cmt[data-c~="${it.ids[0]}"]`) : null) || paraNode(it.idx);
-      it.anchor = a;
-    }
+    const a = anchorOf(it);
     if (!a) return null;
     if (!awake(a)) return farRect(a, line);
     if (!line) { const q = a.getClientRects()[0]; if (q) return q; }
@@ -4887,73 +5017,121 @@
     gripFrame = requestAnimationFrame(() => { gripFrame = 0; gripScrollX = scroller.scrollLeft; placeLaneGrip(); });
   }, { passive: true });
 
+  /** Hauteur en face de laquelle une fiche veut être, `base` étant le haut de
+   *  la marge ; rien si son passage n'est pas dans la page. */
+  function wantedY(it: LaneItem, base: number, dr: Range | null): number | null {
+    if (it.kind === "draft" && dr) {
+      const q = dr.getClientRects()[0] || dr.getBoundingClientRect();
+      return q.top + q.height / 2 - base - 22;
+    }
+    if (it.kind !== "chip") {
+      const q = anchorRect(it);
+      return q && q.top + Math.min(q.height, 24) / 2 - base - 22;
+    }
+    // Rangée centrée sur la première ligne du paragraphe.
+    const r = anchorRect(it, true);
+    if (!r) return null;
+    if (model!.page) {
+      const l = lookOf(it.anchor!);
+      return r.top + ((l.before || 0) * ptPx + lineOf(l) / 2) * kNow() - base - 16;
+    }
+    const cs = getComputedStyle(it.anchor!);
+    return r.top + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.lineHeight) || 20) / 2 - base - 16;
+  }
+  /** Sans passage à l'écran : au bas de la pile. */
+  const LAST = 1e12;
+  /** Empile les fiches : chacune en face de son passage, jamais l'une sur
+   *  l'autre. Rend le rang de la fiche active, qui reste en face du sien
+   *  pendant que les autres s'écartent. */
+  function pile(): number {
+    const GAP_Y = 8, k = stack.findIndex((r) => r.it.key === focusKey);
+    let bottom = 0;
+    if (k >= 0) {
+      stack[k].pos = stack[k].y === LAST ? 0 : Math.max(0, stack[k].y);
+      let top = stack[k].pos - GAP_Y;
+      for (let i = k - 1; i >= 0; i--) { stack[i].pos = Math.min(stack[i].y, top - stack[i].h); top = stack[i].pos - GAP_Y; }
+      bottom = stack[k].pos + stack[k].h + GAP_Y;
+    }
+    for (let i = k + 1; i < stack.length; i++) { const r = stack[i]; r.pos = r.y === LAST ? bottom : Math.max(r.y, bottom); bottom = r.pos + r.h + GAP_Y; }
+    return k;
+  }
+  /** Amène les fiches qu'on va voir et les pose. Une fiche qui arrive dit sa
+   *  vraie hauteur : la pile se refait si elle surprend. */
+  function settleCards(): number {
+    const far = reach(), held = heldCard();
+    const sr = scroller.getBoundingClientRect(), base = cardsEl.getBoundingClientRect().top;
+    dealt = [sr.top - base - far, sr.bottom - base + far];
+    let k = pile();
+    for (let round = 0; round < 4; round++) {
+      const spot = new Map(stack.map((r) => [r.it, r] as const));
+      const news = dealCards((it) => {
+        const r = spot.get(it);
+        return it.key === focusKey || it.kind === "draft" || it.key === held || (!!r && r.pos + r.h > dealt[0] && r.pos < dealt[1]);
+      });
+      // Une lecture pour toutes, avant d'écrire quoi que ce soit.
+      let odd = false;
+      for (const r of stack) {
+        const el = cards.get(r.it.key);
+        const h = el ? el.offsetHeight : 0;
+        if (!h) continue;
+        if (r.it.key !== focusKey && r.it.kind !== "draft") seenH.set(shapeOf(r.it), h);
+        if (h !== r.h) { r.h = h; odd = true; }
+      }
+      if (!odd && !news.length) break;
+      if (odd) k = pile();
+    }
+    let end = 0;
+    stack.forEach((r, i) => {
+      end = Math.max(end, r.pos + r.h);
+      const el = cards.get(r.it.key);
+      if (!el) return;
+      const t = `translate(${i === k && r.it.kind !== "chip" ? -8 : 0}px, ${Math.round(r.pos)}px)`;
+      if (el.style.transform !== t) el.style.transform = t;
+    });
+    const tall = `${Math.max(0, end)}px`;
+    if (cardsEl.style.height !== tall) cardsEl.style.height = tall;
+    return k;
+  }
+  /** Au défilement : les fiches dont la vue approche. */
+  function dealNear() {
+    const b = document.body.classList, far = reach();
+    if (far === Infinity || !stack.length || b.contains("no-lane") || b.contains("no-margin") || !cardsEl.offsetWidth) return;
+    const sr = scroller.getBoundingClientRect(), base = cardsEl.getBoundingClientRect().top;
+    if (sr.top - base - far / 2 < dealt[0] || sr.bottom - base + far / 2 > dealt[1]) settleCards();
+  }
+
   function placeCards() {
     updateNav();
-    if (document.body.classList.contains("no-lane")) { placePop(); return; }
-    if (document.body.classList.contains("no-margin")) { leader.classList.remove("on"); return; }
-    const els = Array.from(cardsEl.children) as HTMLElement[];
+    const b = document.body.classList;
+    const closed = b.contains("no-lane");
+    if (closed || b.contains("no-margin") || !cardsEl.offsetWidth) {
+      // Marge fermée ou masquée : la fiche active suffit (un document court les garde toutes).
+      const all = reach() === Infinity, held = heldCard();
+      dealCards((it) => all || it.key === focusKey || it.kind === "draft" || it.key === held);
+      stack = [];
+      if (closed) placePop(); else leader.classList.remove("on");
+      return;
+    }
     // La marge reste fixée au bord droit du panneau : seul le document zoome.
     // Elle ne suit la page que si celle-ci, agrandie, déborde jusque-là.
     const left = `${Math.max(paper.offsetLeft + paper.offsetWidth + 24, scroller.clientWidth - 24 - cardsEl.offsetWidth)}px`;
     if (cardsEl.style.left !== left) cardsEl.style.left = left;
     placeLaneGrip();
     // Lectures d'abord, puis toutes les écritures : une seule mise en page
-    // pour toute la marge (des centaines de fiches sur une copie révisée).
+    // pour toute la marge.
     const base = cardsEl.getBoundingClientRect().top;
-    const byKey = new Map(lane.map((c) => [c.key, c]));
     const dr = draft ? draftRange() : null;
-    const rows = els.map((el) => {
-      const it = byKey.get(el.dataset.key!)!;
-      let y = 1e6;
-      if (it.kind === "draft" && dr) {
-        const q = dr.getClientRects()[0] || dr.getBoundingClientRect();
-        y = q.top + q.height / 2 - base - 22;
-      } else if (it.kind === "chip") {
-        // Rangée centrée sur la première ligne du paragraphe.
-        const r = anchorRect(it, true);
-        if (r && model!.page) {
-          const l = lookOf(it.anchor!);
-          y = r.top + ((l.before || 0) * ptPx + lineOf(l) / 2) * kNow() - base - 16;
-        } else if (r) {
-          const cs = getComputedStyle(it.anchor!);
-          const line = parseFloat(cs.lineHeight) || 20;
-          y = r.top + (parseFloat(cs.paddingTop) || 0) + line / 2 - base - 16;
-        }
-      } else {
-        const q = anchorRect(it);
-        if (q) y = q.top + Math.min(q.height, 24) / 2 - base - 22;
-      }
-      return { el, it, y, h: el.offsetHeight, pos: 0 };
-    });
-    rows.sort((a, b) => a.y - b.y || (a.it.kind === "chip" ? -1 : 1) - (b.it.kind === "chip" ? -1 : 1));
-    const GAP_Y = 8;
-    const k = rows.findIndex((r) => r.it.key === focusKey);
-    if (k < 0) {
-      let bottom = 0;
-      for (const r of rows) { r.pos = Math.max(r.y === 1e6 ? bottom : r.y, bottom); bottom = r.pos + r.h + GAP_Y; }
-    } else {
-      // La fiche active reste en face de son passage ; les autres s'écartent.
-      rows[k].pos = Math.max(0, rows[k].y === 1e6 ? 0 : rows[k].y);
-      let bottom = rows[k].pos + rows[k].h + GAP_Y;
-      for (let i = k + 1; i < rows.length; i++) { rows[i].pos = Math.max(rows[i].y === 1e6 ? bottom : rows[i].y, bottom); bottom = rows[i].pos + rows[i].h + GAP_Y; }
-      let top = rows[k].pos - GAP_Y;
-      for (let i = k - 1; i >= 0; i--) { rows[i].pos = Math.min(rows[i].y, top - rows[i].h); top = rows[i].pos - GAP_Y; }
-    }
-    let end = 0;
-    rows.forEach((r, i) => {
-      const t = `translate(${i === k && r.it.kind !== "chip" ? -8 : 0}px, ${Math.round(r.pos)}px)`;
-      if (r.el.style.transform !== t) r.el.style.transform = t;
-      end = Math.max(end, r.pos + r.h);
-    });
-    cardsEl.style.height = `${Math.max(0, end)}px`;
+    stack = lane.filter(laneShown).map((it) => ({ it, y: wantedY(it, base, dr) ?? LAST, h: cards.get(it.key)?.offsetHeight || likelyH(it), pos: 0 }));
+    stack.sort((a, c) => a.y - c.y || (a.it.kind === "chip" ? -1 : 1) - (c.it.kind === "chip" ? -1 : 1));
+    const k = settleCards();
     // Trait de rappel entre le passage et la fiche active.
     const pg = model?.page;
-    if (k >= 0 && rows[k].it.kind !== "chip" && rows[k].y !== 1e6) {
+    if (k >= 0 && stack[k].it.kind !== "chip" && stack[k].y !== LAST) {
       const x0 = paper.offsetLeft + paper.offsetWidth - (pg ? pg.right * ptPx : 64) + 8;
       const x1 = cardsEl.offsetLeft - 12;
       leader.style.left = `${x0}px`;
       leader.style.width = `${Math.max(0, x1 - x0)}px`;
-      leader.style.top = `${cardsEl.offsetTop + rows[k].pos + 22}px`;
+      leader.style.top = `${cardsEl.offsetTop + stack[k].pos + 22}px`;
       leader.classList.add("on");
     } else leader.classList.remove("on");
   }
@@ -4990,7 +5168,7 @@
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   function syncLaneBtn() {
     const laneBtn = $("btnLane");
-    const any = cardsEl.childElementCount > 0;
+    const any = lane.some(laneShown);
     const on = any && !document.body.classList.contains("no-lane");
     laneBtn.classList.toggle("on", on);
     laneBtn.setAttribute("aria-pressed", String(on));
@@ -5177,39 +5355,46 @@
     updateNav();
     step(1);
   }
-  /** Toutes les modifications, dans l'ordre de la page : premier passage de
-   *  chacune, sinon son paragraphe (mise en forme, marque de paragraphe,
-   *  ligne de tableau), sinon à la fin. Le total est celui de la barre d'état. */
-  function changeOrder(): { id: number; el: HTMLElement | null }[] {
-    const first = new Map<number, HTMLElement>();
-    paper.querySelectorAll<HTMLElement>("[data-ch]").forEach((el) => {
-      const id = Number(el.dataset.ch);
-      if (!first.has(id)) first.set(id, el);
-    });
-    const paraOf = new Map<number, number>();
-    for (const it of lane) if (it.kind === "chip") for (const id of it.ids) paraOf.set(id, it.idx);
-    const out = shownChanges().map((c) => c.id).map((id) => {
-      const k = paraOf.get(id);
-      return { id, el: first.get(id) || (k !== undefined ? paraNode(k) : null) };
-    });
-    return out.sort((x, y) => {
-      if (x.el && y.el && x.el !== y.el) return x.el.compareDocumentPosition(y.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
-      if (!x.el !== !y.el) return x.el ? -1 : 1;
-      return x.id - y.id;
-    });
+  /** Toutes les modifications, dans l'ordre de la page ; celles qui ne sont
+   *  nulle part, à la fin. Le total est celui de la barre d'état. */
+  let orderOf: Model | null = null;
+  let orderIs: { id: number; at: number }[] = [];
+  function changeOrder(): { id: number; at: number }[] {
+    if (!model || orderOf === model) return model ? orderIs : [];
+    const w = where();
+    orderOf = model;
+    return (orderIs = shownChanges().map((c) => ({ id: c.id, at: w.ch.get(c.id)?.at ?? NOWHERE })).sort((x, y) => x.at - y.at || x.id - y.id));
+  }
+  /** Une modification dans la page : son premier passage, sinon son paragraphe
+   *  (mise en forme, rangée de tableau). */
+  function changeNode(id: number): HTMLElement | null {
+    const p = model && where().ch.get(id), el = p ? paraNode(p.idx) : null;
+    const sel = `[data-ch="${id}"]`;
+    return el && (el.matches(sel) ? el : el.querySelector<HTMLElement>(sel) || el);
   }
   function setCurCh(id: number) {
     curCh = id;
     markCur();
   }
   /** Le passage courant reste teinté, même après un nouveau rendu de la page. */
+  let curEls: HTMLElement[] = [];
   function markCur() {
-    const want = curCh >= 0 ? `[data-ch="${curCh}"]` : "";
-    paper.querySelectorAll<HTMLElement>(".nav-on").forEach((x) => { if (!want || !x.matches(want)) x.classList.remove("nav-on"); });
-    if (!want) return;
-    const els = paper.querySelectorAll<HTMLElement>(want);
-    if (els.length) els.forEach((x) => x.classList.add("nav-on"));
-    else changeOrder().find((x) => x.id === curCh)?.el?.classList.add("nav-on");
+    const now: HTMLElement[] = [];
+    const p = model && curCh >= 0 ? where().ch.get(curCh) : undefined;
+    if (p) {
+      const sel = `[data-ch="${curCh}"]`, P = model!.paragraphs;
+      // Une modification peut courir sur plusieurs paragraphes de suite.
+      for (let k = p.idx; k < P.length && (P[k].mark_change === curCh || P[k].segments.some((g) => g.change === curCh)); k++) {
+        const el = paraNode(k)!;
+        if (el.matches(sel)) now.push(el);
+        now.push(...Array.from(el.querySelectorAll<HTMLElement>(sel)));
+      }
+      const el = now.length ? null : paraNode(p.idx);
+      if (el) now.push(el);
+    }
+    for (const el of curEls) if (!now.includes(el)) el.classList.remove("nav-on");
+    for (const el of now) el.classList.add("nav-on");
+    curEls = now;
   }
   function updateNav() {
     const el = $("revMenu");
@@ -5222,9 +5407,8 @@
       label = !count ? "Aucun commentaire" : cur ? `Commentaire ${n + 1} sur ${nf(count)}` : pl(count, "commentaire ouvert", "commentaires ouverts");
     } else {
       if (curCh >= 0 && !changeMap.has(curCh)) setCurCh(-1);
-      const order = changeOrder();
-      const n = curCh >= 0 ? order.findIndex((x) => x.id === curCh) : -1;
-      count = order.length;
+      const n = curCh >= 0 ? changeOrder().findIndex((x) => x.id === curCh) : -1;
+      count = shownChanges().length;
       cur = n >= 0;
       html = !count ? "Aucune modification" : cur ? `<b>${n + 1}</b> / ${nf(count)}` : `– / ${nf(count)}`;
       label = !count ? "Aucune modification" : cur ? `Modification ${n + 1} sur ${nf(count)}` : pl(count, "modification", "modifications");
@@ -5281,7 +5465,7 @@
     hideBubble();
     renderCards();
     const it = lane.find((c) => c.key === key);
-    if (it && scroll) reveal(it.anchor);
+    if (it && scroll) reveal(anchorOf(it));
   }
 
   /** Nœud du curseur dans la page, s'il y est. */
@@ -5292,7 +5476,7 @@
   function goCh(id: number) {
     setCurCh(id);
     hideBubble();
-    reveal(paper.querySelector<HTMLElement>(`[data-ch="${id}"]`) || changeOrder().find((x) => x.id === id)?.el || null);
+    reveal(changeNode(id));
     updateNav();
   }
   function step(dir: number) {
@@ -5309,7 +5493,10 @@
     else {
       // Sans modification courante, on part du curseur, comme Word.
       const node = caretNode();
-      const after = node ? order.findIndex((x) => !!x.el && !!(node.compareDocumentPosition(x.el) & Node.DOCUMENT_POSITION_FOLLOWING) && !x.el.contains(node)) : -1;
+      const p = node ? (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(".d-p") : null;
+      const from = p ? where().start[Number(p.dataset.idx)] : NOWHERE;
+      const follows = (el: HTMLElement | null) => !!el && !!(node!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) && !el.contains(node);
+      const after = order.findIndex((x) => x.at >= from && x.at < NOWHERE && (x.at >= from + STEP || follows(changeNode(x.id))));
       if (dir > 0) n = after < 0 ? 0 : after;
       else n = ((after < 0 ? order.length : after) - 1 + order.length) % order.length;
     }
@@ -5646,7 +5833,10 @@
       structural(async () => {
         const ok = await sendOp({ op: "reply", parent: c.id, text });
         if (ok) { clearAgentDraft(c.id); fixBase.delete(c.id); asking.delete(c.id); renderCards(); }
-        if (!ok) { const again = cardsEl.querySelector(`[data-key="${it.key}"] textarea`) as HTMLTextAreaElement | null; if (again && !again.value) again.value = text; }
+        if (!ok) {
+          const again = cards.get(it.key)?.querySelector("textarea");
+          if (!again) replyDrafts.set(it.key, text); else if (!again.value) again.value = text;
+        }
       });
     } else if (act === "del-msg") {
       const mid = Number((t.closest("[data-cid]") as HTMLElement).dataset.cid);
@@ -7073,7 +7263,7 @@
     scrolledAt = performance.now();
     if (bub.classList.contains("show")) placeBubble();
     if (document.body.classList.contains("no-lane")) placePop();
-    if (!spyFrame) spyFrame = requestAnimationFrame(() => { spyFrame = 0; wakeNear(); spy(); });
+    if (!spyFrame) spyFrame = requestAnimationFrame(() => { spyFrame = 0; wakeNear(); dealNear(); spy(); });
   }, { passive: true });
 
   // ---------------------------------------------- chat, commentaire, signature
