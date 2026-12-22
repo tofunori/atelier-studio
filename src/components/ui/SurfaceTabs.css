@@ -68,8 +68,10 @@
 
 .doc-bar .surface-tab > .document-tab-close svg { width: 12px; height: 12px; }
 
+/* Dans la barre, les onglets laissent la place aux boutons. Sur leur propre
+   rangée, ils ne se serrent que les uns les autres. */
 @container pane (max-width: 640px) {
-  .surface-tab { max-width: 144px; }
+  .doc-bar:not(.surface-strip) .surface-tab { max-width: 144px; }
 }
 
 @container pane (max-width: 460px) {

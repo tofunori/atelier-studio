@@ -842,15 +842,11 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       );
     }
     // Les surfaces passent à la barre commune (.doc-bar, studio_bar.css), qui
-    // porte --surface-header une fois pour toutes ; restent ici les en-têtes
-    // qui ont encore leur propre règle.
+    // porte --surface-header une fois pour toutes ; reste ici l'en-tête qui a
+    // encore sa propre règle.
     const bar = readFileSync(join(root, "..", "gallery", "assets", "studio_bar.css"), "utf8");
     expect(bar).toMatch(/\.doc-bar\s*\{[^}]*background:\s*var\(--surface-header/);
-    for (const selector of ["surface-bar", "browser-chrome", "browser-bar"]) {
-      expect(appCss, `${selector} doit utiliser --surface-header`).toMatch(
-        new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-header\\)`),
-      );
-    }
+    expect(appCss).toMatch(/\.surface-bar\s*\{[\s\S]*?background:\s*var\(--surface-header\)/);
   });
 
   it("les séparateurs gardent leur cible de pointage et ne montrent qu'une pastille", () => {

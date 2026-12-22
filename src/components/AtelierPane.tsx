@@ -1364,12 +1364,7 @@ export default function AtelierPane({
       return (
         <div key="surface:browser" className="workspace-tab-content" style={{ display }}>
           <LazyBoundary fallback={<div className="pane-slot" />}>
-            <BrowserTab
-              tabId="main-browser"
-              visible={active && !overlayOpen}
-              onTitle={() => {}}
-              paneControls={renderPaneControls(paneNode, ref)}
-            />
+            <BrowserTab visible={active && !overlayOpen} paneControls={renderPaneControls(paneNode, ref)} />
           </LazyBoundary>
         </div>
       );
