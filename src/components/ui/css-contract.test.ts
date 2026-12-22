@@ -38,6 +38,9 @@ const collectFiles = (dir: string, exts: string[]): string[] => {
 // toutes les feuilles de style de composants (hors gallery/, hors shadcn/ qui
 // n'en a pas) : ProjectFolders.css, ProjectGallery.css, UiBench.css, etc.
 const componentCssFiles = collectFiles(join(root, "components"), [".css"]);
+// App.css ET ces feuilles : les règles d'une surface vivent à côté de son
+// composant, un contrat sur une surface se lit donc dans l'ensemble.
+const appSheets = [appCss, ...componentCssFiles.map((file) => stripComments(readFileSync(file, "utf8")))].join("\n");
 
 describe("contrat Quiet Instrument (sources CSS)", () => {
   it("les rôles visuels utilisés sans fallback possèdent une définition CSS", () => {
@@ -178,12 +181,12 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   });
 
   it("ouvre le diff dans la surface Git et garde les actions de commit compactes", () => {
-    expect(appCss).not.toContain(".git-diff-sheet");
-    expect(appCss).not.toContain(".git-mobile-diff-trigger");
-    expect(appCss).toMatch(
+    expect(appSheets).not.toContain(".git-diff-sheet");
+    expect(appSheets).not.toContain(".git-mobile-diff-trigger");
+    expect(appSheets).toMatch(
       /\.git-commit-buttons\s*\{[^}]*width:\s*auto;[^}]*margin-left:\s*auto;/,
     );
-    expect(appCss).toMatch(
+    expect(appSheets).toMatch(
       /\.git-commit-buttons\s+\.ui-btn\s*\{[^}]*flex:\s*none;/,
     );
   });
@@ -599,7 +602,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       [".ledger-row", /\.ledger-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
       [".set-row", /\.set-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
     ] as const) {
-      expect(appCss, `${name} ne consomme pas --pad-y`).toMatch(rule);
+      expect(appSheets, `${name} ne consomme pas --pad-y`).toMatch(rule);
     }
     // le sélecteur trop large (0,1,1) écrasait .pnav-row-main et les ui/ : parti
     expect(appCss).not.toMatch(/\.sidebar button\s*\{\s*padding:/);
@@ -836,7 +839,12 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
         new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-panel\\)`),
       );
     }
-    for (const selector of ["surface-bar", "term-bar", "browser-chrome", "browser-bar", "git-head", "git-commit", "biblio-reader-head"]) {
+    // Les surfaces passent à la barre commune (.doc-bar, studio_bar.css), qui
+    // porte --surface-header une fois pour toutes ; restent ici les en-têtes
+    // qui ont encore leur propre règle.
+    const bar = readFileSync(join(root, "..", "gallery", "assets", "studio_bar.css"), "utf8");
+    expect(bar).toMatch(/\.doc-bar\s*\{[^}]*background:\s*var\(--surface-header/);
+    for (const selector of ["surface-bar", "term-bar", "browser-chrome", "browser-bar", "biblio-reader-head"]) {
       expect(appCss, `${selector} doit utiliser --surface-header`).toMatch(
         new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-header\\)`),
       );
@@ -1134,7 +1142,7 @@ describe("contrat finitions (icônes, étiquettes, grille de 4)", () => {
     // CHAT-14 / SURF-08 : l'action principale a UN remplissage partout — les
     // jetons --fill-* (jamais l'encre depuis 2026-10-21, voir le contrat dédié)
     expect(appCss).not.toMatch(/\.perm-allow\s*\{[^}]*background/);
-    expect(appCss).not.toMatch(/\.git-commit-buttons \.ui-btn--primary/);
+    expect(appSheets).not.toMatch(/\.git-commit-buttons \.ui-btn--primary/);
     expect(appCss).not.toMatch(/\.generateur-generate\s*\{[^}]*background/);
     // SET-12 : plus de géométrie de bouton propre aux Réglages
     expect(appCss).not.toMatch(/^\.set-btn\s*\{/m);
@@ -1272,7 +1280,7 @@ describe("contrat lot 2 (socle)", () => {
       ".ur-mrow em", ".pasted-thumb figcaption", ".appsnap-local-note", ".calculs-run-hint", ".evidence-group-loc",
     ]) {
       const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const rule = appCss.match(new RegExp(`(^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`, "m"))?.[2] ?? "";
+      const rule = appSheets.match(new RegExp(`(^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`, "m"))?.[2] ?? "";
       expect(rule, `${sel} introuvable`).not.toBe("");
       expect(rule, `${sel} écrit en gris éteint`).not.toContain("--text-disabled");
     }

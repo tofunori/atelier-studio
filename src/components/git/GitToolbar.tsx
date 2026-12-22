@@ -3,14 +3,15 @@ import {
   ArrowDownToLineIcon,
   ArrowUpFromLineIcon,
   CheckIcon,
-  ChevronDownIcon,
+  FileDiffIcon,
+  GitCommitVerticalIcon,
   GitMergeIcon,
-  HistoryIcon,
   PlusIcon,
+  RefreshCwIcon,
   Trash2Icon,
 } from "lucide-react";
 import { t } from "../../lib/i18n";
-import { BranchIcon, LedgerIcon, RefreshIcon, MoreIcon } from "../icons";
+import { BranchIcon, ChevronIcon, LedgerIcon, RefreshIcon, MoreIcon } from "../icons";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,7 +35,20 @@ import { Input } from "../shadcn/input";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { LazyDropdownMenu } from "../ui/LazyDropdownMenu";
+import { SearchField } from "../ui/SearchField";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { BarGap, BarSep, SurfaceBar } from "../ui/SurfaceBar";
+import type { GitMode } from "./types";
 import type { GitSurfaceController } from "./useGitSurfaceController";
+
+const VIEWS = [
+  { value: "git", icon: <FileDiffIcon />, key: "git.group-changes" },
+  { value: "commits", icon: <GitCommitVerticalIcon />, key: "git.commits" },
+  { value: "journal", icon: <LedgerIcon />, key: "git.activity" },
+] as const;
+
+/** « Pull », ou « Pull 2 » quand il y a de quoi faire. */
+const withCount = (label: string, count: number) => (count ? `${label} ${count}` : label);
 
 export function GitToolbar({
   controller,
@@ -54,7 +68,7 @@ export function GitToolbar({
   const [mergeBranchOpen, setMergeBranchOpen] = useState(false);
   const [mergeTarget, setMergeTarget] = useState("");
   const [undoArmed, setUndoArmed] = useState(false);
-  const { mode, status, stagedCount, filesByGroup, files, syncBusy } = controller;
+  const { mode, status, files, syncBusy } = controller;
   const currentBranch = status?.branch ?? t("git.branch-fallback");
   const branches = [...new Set(status?.branches?.length ? status.branches : [currentBranch])]
     .sort((left, right) => {
@@ -70,9 +84,22 @@ export function GitToolbar({
   }, [menuOpen]);
 
   return (
-    <div className="git-head">
-      <div className="git-title">
-        {mode === "git" ? (
+    <>
+      <SurfaceBar className="git-bar">
+        <SegmentedControl
+          className="doc-seg"
+          label={t("git.views")}
+          value={mode}
+          onChange={(value) => controller.setMode(value as GitMode)}
+          options={VIEWS.map(({ value, icon, key }) => ({
+            value,
+            label: <>{icon}<span className="mode-label">{t(key)}</span></>,
+            ariaLabel: t(key),
+            title: t(key),
+          }))}
+        />
+        <BarSep />
+        {mode === "git" && status && (
           <LazyDropdownMenu
             open={branchMenuOpen}
             onOpenChange={setBranchMenuOpen}
@@ -85,11 +112,12 @@ export function GitToolbar({
                 variant="ghost"
                 className="git-branch-btn"
                 aria-label={t("git.switch-branch", { branch: currentBranch })}
+                title={t("git.switch-branch", { branch: currentBranch })}
                 aria-haspopup="menu"
               >
-                <BranchIcon size={14} />
-                <span>{currentBranch}</span>
-                <ChevronDownIcon className="git-branch-chevron" />
+                <BranchIcon />
+                <span className="git-branch-name">{currentBranch}</span>
+                <ChevronIcon open />
               </Button>
             )}
             items={[
@@ -148,65 +176,80 @@ export function GitToolbar({
               }),
             ]}
           />
-        ) : controller.mode === "commits" ? (
-          <><HistoryIcon /><span>{t("git.commits")}</span></>
-        ) : (
-          <><LedgerIcon /><span>{t("git.activity")}</span></>
         )}
-        {mode === "git" && (
-          <span className="git-muted">
-            {t("git.workspace-summary", {
-              staged: stagedCount,
-              changes: filesByGroup.changes.length,
-              untracked: filesByGroup.untracked.length,
-            })}
-          </span>
+        {mode === "commits" && (
+          <>
+            <SearchField
+              value={controller.commitQuery}
+              onChange={(event) => controller.setCommitQuery(event.target.value)}
+              placeholder={t("git.commits-search")}
+              aria-label={t("git.commits-search")}
+            />
+            <Button
+              variant="ghost"
+              aria-label={t("git.all-branches")}
+              title={t("git.all-branches")}
+              aria-pressed={controller.allRefs}
+              onClick={() => controller.setAllRefs(!controller.allRefs)}
+            >
+              <BranchIcon /><span className="bar-name">{t("git.all-branches")}</span>
+            </Button>
+          </>
         )}
-      </div>
-      <span className="git-head-spacer" />
-      <span className="git-view-switcher">
-        <Button variant="ghost" className={`git-history-btn${mode === "git" ? " is-active" : ""}`} aria-label={t("git.open-changes")} onClick={() => controller.setMode("git")}>
-          <BranchIcon size={14} /><span className="git-history-label">{t("git.open-changes")}</span>
-        </Button>
-        <Button variant="ghost" className={`git-history-btn${mode === "commits" ? " is-active" : ""}`} aria-label={t("git.commits")} onClick={() => controller.setMode("commits")}>
-          <HistoryIcon data-icon="inline-start" /><span className="git-history-label">{t("git.commits")}</span>
-        </Button>
-        <Button variant="ghost" className={`git-history-btn${mode === "journal" ? " is-active" : ""}`} aria-label={t("git.activity")} onClick={() => controller.setMode("journal")}>
-          <LedgerIcon /><span className="git-history-label">{t("git.activity")}</span>
-        </Button>
-      </span>
-      {mode === "git" && status && (
-        <span className="git-sync-ctl">
+        {mode === "journal" && (
+          <SearchField
+            value={controller.filter}
+            onChange={(event) => controller.setFilter(event.target.value)}
+            placeholder={t("git.filter-placeholder")}
+            aria-label={t("git.filter-placeholder")}
+          />
+        )}
+        <BarGap />
+        {mode === "git" && status && (
+          <>
+            <Button
+              variant="ghost"
+              loading={syncBusy === "pull"}
+              disabled={syncBusy != null}
+              aria-label={withCount(t("git.pull-short"), status.behind)}
+              title={t("git.pull")}
+              onClick={() => controller.sync("pull")}
+            >
+              <ArrowDownToLineIcon /><span className="bar-name">{t("git.pull-short")}</span>
+              {!!status.behind && <span className="bar-count">{status.behind}</span>}
+            </Button>
+            <Button
+              variant="ghost"
+              loading={syncBusy === "push"}
+              disabled={syncBusy != null || !status.ahead}
+              aria-label={withCount(t("git.push-short"), status.ahead)}
+              title={t("git.push")}
+              onClick={() => controller.sync("push")}
+            >
+              <ArrowUpFromLineIcon /><span className="bar-name">{t("git.push-short")}</span>
+              {!!status.ahead && <span className="bar-count">{status.ahead}</span>}
+            </Button>
+          </>
+        )}
+        {mode === "commits" && (
           <Button
             variant="ghost"
-            className="git-sync-btn"
-            loading={syncBusy === "pull"}
-            disabled={syncBusy != null}
-            onClick={() => controller.sync("pull")}
+            loading={controller.historyBusy === "gitFetch"}
+            disabled={controller.historyBusy != null}
+            aria-label={t("git.fetch")}
+            title={t("git.fetch")}
+            onClick={() => controller.historyAction("gitFetch")}
           >
-            <ArrowDownToLineIcon data-icon="inline-start" />
-            {t("git.pull-short")}{status.behind ? ` ${status.behind}` : ""}
+            <RefreshCwIcon /><span className="bar-name">{t("git.fetch")}</span>
           </Button>
-          <Button
-            variant="ghost"
-            className="git-sync-btn"
-            loading={syncBusy === "push"}
-            disabled={syncBusy != null || !status.ahead}
-            onClick={() => controller.sync("push")}
-          >
-            <ArrowUpFromLineIcon data-icon="inline-start" />
-            {t("git.push-short")}{status.ahead ? ` ${status.ahead}` : ""}
-          </Button>
-        </span>
-      )}
-      <span className="git-headmenu-wrap">
+        )}
         <LazyDropdownMenu
           open={menuOpen}
           onOpenChange={setMenuOpen}
           align="end"
           label={t("project.actions")}
           trigger={
-            <IconButton size="s" className="ghost git-icon-btn" title={t("project.actions")} label={t("project.actions")} aria-haspopup="menu">
+            <IconButton title={t("project.actions")} label={t("project.actions")} aria-haspopup="menu">
               <MoreIcon />
             </IconButton>
           }
@@ -234,7 +277,7 @@ export function GitToolbar({
             },
           ]}
         />
-      </span>
+      </SurfaceBar>
 
       <Dialog open={createBranchOpen} onOpenChange={setCreateBranchOpen}>
         <DialogContent closeLabel={t("action.close")}>
@@ -317,6 +360,6 @@ export function GitToolbar({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </>
   );
 }

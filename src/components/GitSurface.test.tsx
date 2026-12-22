@@ -55,10 +55,18 @@ afterAll(() => {
 beforeEach(resetTestState);
 afterEach(cleanup);
 
+function openView(name: string) {
+  fireEvent.click(screen.getByRole("radio", { name }));
+}
+
 describe("GitSurface staging-first", () => {
   it("affiche le choix du diff avec des icônes accessibles et bascule la disposition", () => {
     const ws = makeSocket();
     renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    status([{ path: "src/changed.ts", status: ".M" }]);
+    // Rien n'est ouvert : le choix de la disposition n'a pas encore de sens.
+    expect(screen.queryByRole("radio", { name: t("git.unified") })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { pressed: false }));
 
     const unified = screen.getByRole("radio", { name: t("git.unified") });
     const split = screen.getByRole("radio", { name: t("git.split") });
@@ -87,14 +95,15 @@ describe("GitSurface staging-first", () => {
       branch: "topic",
     }));
 
-    expect(screen.getByRole("button", { name: t("git.commits") })).toBeEnabled();
-    expect(screen.getByRole("button", { name: t("git.activity") })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: t("git.group-changes") })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: t("git.commits") })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: t("git.activity") })).toBeEnabled();
   });
 
   it("pagine le graphe, ouvre un commit et affiche son fichier en diff unifié ou split", async () => {
     const ws = makeSocket();
     renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
-    fireEvent.click(screen.getByRole("button", { name: t("git.commits") }));
+    openView(t("git.commits"));
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: "gitLog", projectRoot, all: false, query: "", skip: 0, limit: 50 }));
     emit("git-log", { projectRoot, skip: 0, hasMore: true, commits: [
       { sha: "a".repeat(40), shortSha: "aaaaaaa", parents: ["b".repeat(40), "c".repeat(40)], author: "Thierry", authorEmail: "t@example.com", authoredAt: "2026-07-20T12:00:00Z", subject: "Ajoute le log", decorations: ["HEAD -> main"] },
@@ -112,7 +121,7 @@ describe("GitSurface staging-first", () => {
     expect(screen.getByRole("button", { name: t("git.branch-from-commit") })).toBeEnabled();
     expect(screen.getByRole("button", { name: t("git.undo-commit") })).toBeEnabled();
     expect(screen.getByRole("button", { name: t("git.revert-commit") })).toBeDisabled();
-    expect(screen.getByRole("radiogroup", { name: t("git.commits-scope") })).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("git.all-branches") })).toHaveAttribute("aria-pressed", "false");
     const diffView = await screen.findByLabelText("Diff src/App.tsx");
     await waitFor(() => expect(diffView.querySelector(".hljs-keyword")).toBeTruthy());
     fireEvent.click(screen.getByRole("radio", { name: t("git.split") }));
@@ -120,10 +129,51 @@ describe("GitSurface staging-first", () => {
     expect(screen.getByRole("button", { name: t("git.restore-file") })).toBeEnabled();
   });
 
+  it("montre les branches posées sur un commit, et rien quand il n’en a pas", () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    openView(t("git.commits"));
+    const commit = { parents: [], author: "Thierry", authorEmail: "t@example.com", authoredAt: "2026-07-20T12:00:00Z" };
+    emit("git-log", { projectRoot, skip: 0, hasMore: false, commits: [
+      { ...commit, sha: "a".repeat(40), shortSha: "aaaaaaa", subject: "En tête", decorations: ["HEAD -> main", "tag: v2"] },
+      { ...commit, sha: "b".repeat(40), shortSha: "bbbbbbb", subject: "Avant", decorations: [] },
+    ] });
+    const rows = document.querySelectorAll(".git-commit-row");
+    const refs = [...rows[0].querySelectorAll(".git-ref")];
+    expect(refs.map((ref) => ref.textContent)).toEqual(["main", "v2"]);
+    expect(refs[0]).toHaveAttribute("data-current");
+    expect(refs[1]).not.toHaveAttribute("data-current");
+    expect(rows[1].querySelector(".git-ref")).toBeNull();
+  });
+
+  it("filtre les commits de toutes les branches depuis la barre", () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    openView(t("git.commits"));
+    fireEvent.click(screen.getByRole("button", { name: t("git.all-branches") }));
+    expect(screen.getByRole("button", { name: t("git.all-branches") })).toHaveAttribute("aria-pressed", "true");
+    expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: "gitLog", projectRoot, all: true, query: "", skip: 0, limit: 50 }));
+  });
+
+  it("referme un commit pour revenir à la liste", () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    openView(t("git.commits"));
+    const commit = { sha: "a".repeat(40), shortSha: "aaaaaaa", parents: [], author: "Thierry", authorEmail: "t@example.com", authoredAt: "2026-07-20T12:00:00Z", subject: "Une page", decorations: [] };
+    emit("git-log", { projectRoot, skip: 0, hasMore: false, commits: [commit] });
+    fireEvent.click(screen.getByRole("button", { name: /Une page/ }));
+    emit("git-commit-details", { projectRoot, details: { ...commit, body: "", files: [], diff: "+x", head: commit.sha, upstream: null, isHead: true, isPublished: false } });
+    expect(document.querySelector(".git-panes")).toHaveAttribute("data-open");
+
+    fireEvent.click(screen.getByRole("button", { name: t("git.back") }));
+    expect(document.querySelector(".git-panes")).not.toHaveAttribute("data-open");
+    expect(screen.getByRole("button", { name: /Une page/ })).toBeTruthy();
+  });
+
   it("conserve le patch rouge et vert comme repli sans fichier textuel", () => {
     const ws = makeSocket();
     renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
-    fireEvent.click(screen.getByRole("button", { name: t("git.commits") }));
+    openView(t("git.commits"));
     emit("git-log", { projectRoot, skip: 0, hasMore: false, commits: [{ sha: "a".repeat(40), shortSha: "aaaaaaa", parents: [], author: "Thierry", authorEmail: "t@example.com", authoredAt: "2026-07-20T12:00:00Z", subject: "Patch brut", decorations: [] }] });
     fireEvent.click(screen.getByRole("button", { name: /Patch brut/ }));
     emit("git-commit-details", { projectRoot, details: { sha: "a".repeat(40), shortSha: "aaaaaaa", parents: [], author: "Thierry", authorEmail: "t@example.com", authoredAt: "2026-07-20T12:00:00Z", subject: "Patch brut", decorations: [], body: "", files: [], diff: "-ancien\n+nouveau", head: "a".repeat(40), upstream: null, isHead: true, isPublished: false } });
@@ -134,7 +184,7 @@ describe("GitSurface staging-first", () => {
   it("charge le patch brut sur demande et conserve le commit en cas d’erreur", () => {
     const ws = makeSocket();
     renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
-    fireEvent.click(screen.getByRole("button", { name: t("git.commits") }));
+    openView(t("git.commits"));
     const details = { sha: "a".repeat(40), shortSha: "aaaaaaa", parents: [], author: "Thierry", authorEmail: "t@example.com", authoredAt: "2026-07-20T12:00:00Z", subject: "Patch différé", decorations: [], body: "", files: [], diff: "", head: "a".repeat(40), upstream: null, isHead: true, isPublished: false };
     emit("git-commit-details", { projectRoot, details });
     fireEvent.click(screen.getByRole("button", { name: t("git.inspect-diff") }));
@@ -193,12 +243,36 @@ describe("GitSurface staging-first", () => {
     }));
   });
 
-  it("garde la génération IA désactivée quand le dépôt est propre", () => {
+  it("dit que tout est enregistré quand le dépôt est propre, sans formulaire à remplir", () => {
     const ws = makeSocket();
     renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
     status([]);
 
-    expect(screen.getByRole("button", { name: t("git.generate-ai") })).toBeDisabled();
+    expect(screen.getByText(t("git.empty"))).toBeTruthy();
+    expect(screen.getByText(t("git.clean-help", { branch: "main" }))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("git.generate-ai") })).toBeNull();
+    expect(document.querySelector(".git-commit-zone")).toBeNull();
+  });
+
+  it("ne dit pas d’un dossier sans dépôt que son arbre est propre", () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    emit("git-status", { projectRoot, status: null, repo: false });
+
+    expect(screen.getByText(t("git.no-repo"))).toBeTruthy();
+    expect(screen.queryByText(t("git.empty"))).toBeNull();
+    expect(document.querySelector(".git-commit-zone")).toBeNull();
+  });
+
+  it("montre l’échec d’une action hors du compositeur, au pied de la surface", () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    status([], { behind: 1 });
+    expect(document.querySelector(".git-surface > .doc-foot")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: `${t("git.pull-short")} 1` }));
+    emit("git-sync-done", { projectRoot, op: "pull", error: "conflit à résoudre" });
+    expect(document.querySelector(".git-surface > .doc-foot")).toHaveTextContent("conflit à résoudre");
   });
 
   it("ancre le compositeur dans la colonne des fichiers et conserve une seule ligne d’état", () => {
@@ -206,11 +280,11 @@ describe("GitSurface staging-first", () => {
     renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
     status([{ path: "staged.ts", status: "M." }]);
 
-    const workspace = document.querySelector(".git-workspace");
+    const list = document.querySelector(".git-list");
     const composer = document.querySelector(".git-commit-zone");
     const statusLine = document.querySelector(".git-commit-status");
-    expect(composer?.parentElement).toBe(workspace);
-    expect(statusLine).toHaveTextContent(t("git.commit-scope-staged"));
+    expect(composer?.parentElement).toBe(list);
+    expect(statusLine).toHaveTextContent(t("git.ready-n", { n: 1 }));
 
     fireEvent.click(screen.getByRole("button", { name: t("git.generate-ai") }));
     expect(document.querySelector(".git-commit-status")).toBe(statusLine);
@@ -253,7 +327,7 @@ describe("GitSurface staging-first", () => {
       { path: "new.ts", status: "?" },
     ]);
 
-    expect(screen.getByText(t("git.commit-scope-required"))).toBeTruthy();
+    expect(screen.getByText(t("git.ready-stage-required"))).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: t("git.generate-ai") }));
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({
       type: "generateCommitMsg",

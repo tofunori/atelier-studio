@@ -4,6 +4,7 @@
 // actions viennent d'App (vrais workflows uniquement). Composer inchangé
 // en dessous — pas de second champ de saisie ici.
 import { t } from "../lib/i18n";
+import { providerName } from "../lib/providerName";
 import {
   type HomeAttentionItem,
   type HomeContinueItem,
@@ -163,14 +164,6 @@ function AttentionList(p: { items: HomeAttentionItem[]; onResume: ResearchHomeAc
       </div>
     </section>
   );
-}
-
-/** Nom affiché du fournisseur (« Claude », pas l'identifiant brut). */
-const PROVIDER_NAMES: Record<string, string> = {
-  claude: "Claude", codex: "Codex", grok: "Grok", opencode: "OpenCode", kimi: "Kimi", antigravity: "Antigravity",
-};
-function providerName(id: string): string {
-  return PROVIDER_NAMES[id] ?? (id ? id.charAt(0).toUpperCase() + id.slice(1) : id);
 }
 
 export function ResearchHome(p: ResearchHomeBundle) {

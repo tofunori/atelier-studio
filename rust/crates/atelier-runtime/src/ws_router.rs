@@ -1402,6 +1402,13 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                         json!({"type":"gitStatus","projectRoot": root, "status": status}),
                     )]
                 }
+                // Un dossier sans dépôt est un état normal, pas une panne : la
+                // surface Git le dit elle-même au lieu d'afficher un arbre propre.
+                Err(_) if std::path::Path::new(&root).is_dir() && !atelier_workspace::is_repo(&root) => {
+                    vec![json_msg(
+                        json!({"type":"gitStatus","projectRoot": root, "status": null, "repo": false}),
+                    )]
+                }
                 Err(e) => vec![err(e.to_string())],
             }
         }
@@ -2827,6 +2834,24 @@ mod tests {
         assert!(commands
             .iter()
             .any(|c| c["name"] == "ref" && c["source"] == "atelier"));
+    }
+
+    #[tokio::test]
+    async fn git_status_dit_qu_un_dossier_n_est_pas_un_depot() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        let project = dir.path().join("projet");
+        std::fs::create_dir(&project).unwrap();
+        let out = route_ws(&s, &json!({"type":"gitStatus", "projectRoot": project}).to_string()).await;
+        let response: Value = serde_json::from_str(&out[0]).unwrap();
+        // Ni une erreur d'application, ni un arbre propre : un état à part.
+        assert_eq!(response["type"], "gitStatus");
+        assert_eq!(response["repo"], json!(false));
+        assert!(response["status"].is_null());
+
+        let missing = route_ws(&s, &json!({"type":"gitStatus", "projectRoot": dir.path().join("absent")}).to_string()).await;
+        let missing: Value = serde_json::from_str(&missing[0]).unwrap();
+        assert_eq!(missing["type"], "error");
     }
 
     #[tokio::test]
