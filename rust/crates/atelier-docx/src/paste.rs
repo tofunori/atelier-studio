@@ -58,9 +58,18 @@ fn next_rank(id: &str) -> String {
     format!("{prefix}p{}", i + 1)
 }
 
-/// `w:rPr` du run où l'on colle (celui qui contient la position, sinon celui
-/// qui finit ou commence là), et la balise racine de sa partie.
-fn anchor(docx: &mut Docx, paragraph: &str, at: usize) -> Result<(String, String)> {
+/// Ce qui entoure l'endroit où l'on colle.
+struct Spot {
+    /// Balise racine de la partie (espaces de noms).
+    root: String,
+    /// `w:rPr` du run qui contient la position, sinon de celui qui y finit
+    /// ou y commence ; `None` sans texte voisin.
+    near: Option<String>,
+    /// Mise en forme de la marque de paragraphe.
+    mark: String,
+}
+
+fn spot(docx: &mut Docx, paragraph: &str, at: usize) -> Result<Spot> {
     let (_, src) = docx.story_src(paragraph)?;
     let doc = xml::parse(&src)?;
     let root = xml::open_tag(&src, doc.root_element());
@@ -72,7 +81,7 @@ fn anchor(docx: &mut Docx, paragraph: &str, at: usize) -> Result<(String, String
         .find(|&ri| span(ri).is_some_and(|(s, e)| s < at && at < e))
         .or_else(|| (0..n).rev().find(|&ri| span(ri).is_some_and(|(s, e)| e == at && e > s)))
         .or_else(|| (0..n).find(|&ri| span(ri).is_some_and(|(s, _)| s == at)));
-    Ok((root, pick.map(|ri| t.inline.runs[ri].rpr.clone()).unwrap_or_default()))
+    Ok(Spot { root, near: pick.map(|ri| t.inline.runs[ri].rpr.clone()), mark: t.mark_rpr })
 }
 
 /// Colle `paragraphs` (des morceaux par paragraphe) à la position `at` de
@@ -90,6 +99,10 @@ pub fn insert_runs(docx: &mut Docx, paragraph: &str, at: usize, paragraphs: &[Ve
         }
     }
     let first = by_rank(docx, paragraph)?;
+    // Un paragraphe né vide d'une coupe n'a pas de texte voisin : le collage
+    // y garde la mise en forme de l'endroit où l'on colle.
+    let here = spot(docx, &first, at)?;
+    let base = here.near.unwrap_or(here.mark);
     // Les coupes d'abord, dans le texte d'origine (jamais dans le collage
     // qu'on vient d'écrire) : le premier paragraphe garde le début, le
     // dernier la fin, ceux du milieu naissent vides.
@@ -110,7 +123,8 @@ pub fn insert_runs(docx: &mut Docx, paragraph: &str, at: usize, paragraphs: &[Ve
         if runs.iter().all(|r| r.text.is_empty() && r.latex.is_none()) {
             continue;
         }
-        let (root, rpr) = anchor(docx, &p, pos)?;
+        let Spot { root, near, .. } = spot(docx, &p, pos)?;
+        let rpr = near.unwrap_or_else(|| base.clone());
         let mut raw = String::new();
         let mut len = 0;
         for r in runs {

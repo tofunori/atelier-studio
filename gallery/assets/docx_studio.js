@@ -60,6 +60,9 @@
 
 
 
+
+
+
   /** Apparence résolue par la base (styles de Word), en points. */
 
 
@@ -75,6 +78,7 @@
 
   /** `group` : meneur d'un geste fait de plusieurs suivis (figure déplacée :
    *  ancienne place barrée, nouvelle ajoutée) ; ils se décident ensemble. */
+
 
 
 
@@ -635,6 +639,12 @@
     }
   }
 
+  /** Police et taille posées sur un passage, par-dessus celles du style. */
+  function dressFace(el             , s     ) {
+    if (s.font) el.style.fontFamily = `"${s.font}", ${getComputedStyle(paper).fontFamily}`;
+    if (s.size) el.style.fontSize = model .page ? `calc(var(--pt) * ${s.size})` : `${s.size}pt`;
+  }
+
   function renderPara(idx        )              {
     const p = model .paragraphs[idx];
     const el = document.createElement("p");
@@ -739,8 +749,7 @@
       } else {
         node = document.createElement("span");
         node.appendChild(styled(s));
-        if (s.font) node.style.fontFamily = `"${s.font}", ${getComputedStyle(paper).fontFamily}`;
-        if (s.size) node.style.fontSize = model .page ? `calc(var(--pt) * ${s.size})` : `${s.size}pt`;
+        dressFace(node, s);
         if (s.highlight && s.highlight !== "white" && s.highlight !== "black") node.style.backgroundColor = HIGHLIGHT[s.highlight] || `color-mix(in srgb, ${s.highlight} 40%, transparent)`;
       }
       node.dataset.off = String(off);
@@ -782,7 +791,11 @@
       el.style.setProperty("--rev-color", authorColor(shownAuthor(changed)));
     }
     inFlow(segs.length, Infinity);
-    if (!any) el.appendChild(document.createElement("br"));
+    if (!any) {
+      el.appendChild(document.createElement("br"));
+      // Vide, sa ligne (et le curseur) ont la police et la taille de sa marque.
+      if (p.mark) dressFace(el, p.mark);
+    }
     // Dessins flottants : après le texte, dans l'ordre d'empilement de Word.
     const floating = shapes.filter(shFloats).sort((a, b) => a.z - b.z);
     for (const sh of floating) el.appendChild(renderShape(p, sh));
@@ -1063,7 +1076,6 @@
 
 
 
-
   let place               = null;
   /** Ce qui ne bouge pas pendant qu'on zoome ou qu'on tire le panneau : un
    *  point de la vue et le caractère qui s'y trouve. */
@@ -1102,10 +1114,9 @@
   function markAt(p             , at        )               {
     const r = charRect(p, at);
     const idx = Number(p.dataset.idx);
-    const m = model?.paragraphs[idx];
-    if (!r || !m) return null;
+    if (!r || !model?.paragraphs[idx]) return null;
     const y = r.top + r.height / 2 - scroller.getBoundingClientRect().top;
-    return { idx, pid: m.para_id, para: m.text, text: flowString(p), at, y, fix: y, pt: stretchPt || ptPx, from: scroller.scrollTop };
+    return { idx, was: model.paragraphs, text: flowString(p), at, y, fix: y, pt: stretchPt || ptPx, from: scroller.scrollTop };
   }
   /** Repère sur un point du DOM (début d'un passage, curseur). */
   function markNode(node      , offset        )               {
@@ -1153,22 +1164,63 @@
     }
     return markAt(el, 0);
   }
+  /** Rang, dans `now`, du paragraphe qui était au rang `from` de `was` : même
+   *  paraId (Word en donne un à chacun, d'autres logiciels non), sinon sa
+   *  place parmi les paragraphes restés pareils, sinon le texte qui lui
+   *  ressemble le plus entre ceux qui ont changé. */
+  function homeOf(was        , now        , from        )         {
+    const p = was[from];
+    if (was === now || !p) return from;
+    if (p.para_id) for (let d = 0; d < now.length; d++) {
+      if (now[from + d]?.para_id === p.para_id) return from + d;
+      if (now[from - d]?.para_id === p.para_id) return from - d;
+    }
+    const same = (a      , b      ) => a.text === b.text && (a.story || "") === (b.story || "");
+    const most = Math.min(was.length, now.length);
+    let i = 0;
+    while (i < most && same(was[i], now[i])) i++;
+    if (from < i) return from;
+    let j = 0;
+    while (j < most - i && same(was[was.length - 1 - j], now[now.length - 1 - j])) j++;
+    if (from >= was.length - j) return from + now.length - was.length;
+    // Part du texte commune au début et à la fin des deux paragraphes.
+    const alike = (a        , b        ) => {
+      const n = Math.min(a.length, b.length);
+      let s = 0, e = 0;
+      while (s < n && a[s] === b[s]) s++;
+      while (e < n - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+      return (s + e + 1) / (Math.max(a.length, b.length) + 1);
+    };
+    let best = Math.max(0, Math.min(from, now.length - 1 - j)), top = 0;
+    for (let k = i; k < now.length - j; k++) {
+      const v = alike(p.text, now[k].text);
+      if (v > top || (v === top && Math.abs(k - from) < Math.abs(best - from))) { best = k; top = v; }
+    }
+    return best;
+  }
+  /** Rang, dans le texte `B`, du caractère de rang `at` du texte `A`. */
+  function shiftedAt(A          , B          , at        )         {
+    const h = diffHunks(A, B);
+    if (!h) return Math.min(at, B.length);
+    let d = 0, past = 0;
+    for (const { oa, ol, nl } of h) {
+      // Un mot ajouté ou retiré se lit de deux façons (« mot␣ » ou « ␣mot ») :
+      // celle qui finit au curseur.
+      let s = oa;
+      if (!ol !== !nl) while (s + ol > at && s > past && A[s - 1] === (ol ? A[s + ol - 1] : B[s + d + nl - 1])) s--;
+      if (s + ol <= at) d += nl - ol;
+      else if (s < at) return s + d + Math.min(at - s, nl);
+      past = oa + ol;
+    }
+    return at + d;
+  }
   /** Le même caractère, relevé à nouveau : des paragraphes ont pu s'ajouter
    *  avant lui, son texte changer, la page s'étirer. */
   function remark(w       )               {
     if (!model) return null;
     if (w.idx === null) return { ...w, from: scroller.scrollTop };
-    const ps = model.paragraphs, from = w.idx;
-    const near = (ok                      ) => {
-      for (let d = 0; d < ps.length; d++) {
-        if (ps[from + d] && ok(ps[from + d])) return from + d;
-        if (ps[from - d] && ok(ps[from - d])) return from - d;
-      }
-      return -1;
-    };
-    let idx = w.pid ? near((p) => p.para_id === w.pid) : -1;
-    if (idx < 0) idx = near((p) => p.text === w.para);
-    if (idx < 0) idx = Math.min(from, ps.length - 1);
+    const ps = model.paragraphs;
+    const idx = homeOf(w.was, ps, w.idx);
     const p = paraNode(idx);
     if (!p) return null;
     // Paragraphe masqué par la vue (inséré, vu dans l'Original) : son voisin.
@@ -1180,13 +1232,7 @@
       }
     }
     const now = flowString(p);
-    let at = w.at;
-    if (now !== w.text) {
-      const h = diffHunks(w.text.split(""), now.split(""));
-      const moved = h && moveRange(h, at, at);
-      at = moved ? moved[0] : Math.min(at, now.length);
-    }
-    return markAt(p, at);
+    return markAt(p, now === w.text ? w.at : shiftedAt(w.text.split(""), now.split(""), w.at));
   }
   const onScreen = () => !!model && !!scroller.clientWidth && !!paper.offsetWidth && !!paper.querySelector(".d-p");
   /** Repère sur la ligne du curseur, si elle est à l'écran. */
@@ -1201,7 +1247,7 @@
     const w = markCaret();
     if (w) return w;
     const top = scroller.getBoundingClientRect().top;
-    if (paper.getBoundingClientRect().top - top >= paper.offsetTop - 0.5) return { idx: null, para: "", text: "", at: 0, y: 0, fix: 0, pt: ptPx, from: scroller.scrollTop };
+    if (paper.getBoundingClientRect().top - top >= paper.offsetTop - 0.5) return { idx: null, was: [], text: "", at: 0, y: 0, fix: 0, pt: ptPx, from: scroller.scrollTop };
     const mid = scroller.clientHeight / 2;
     const near = (x              ) => !!x && Math.abs(x.y - mid) <= 48;
     let on = kept && Math.abs(scroller.scrollTop - kept.top) < 1 ? remark(kept.on) : null;
@@ -1854,6 +1900,22 @@
     return { a, b };
   }
   const collapsed = (s     ) => s.a.idx === s.b.idx && s.a.off === s.b.off;
+  /** La sélection d'écran, dite dans les rangs de `next` : l'agent a pu
+   *  ajouter des paragraphes ou des mots avant elle. */
+  function selIn(next       )             {
+    const s = readSel();
+    if (!s || !model) return s;
+    const was = model.paragraphs;
+    const at = (pos     )      => {
+      const p = was[pos.idx];
+      if (!p) return pos;
+      const idx = homeOf(was, next.paragraphs, pos.idx);
+      const q = next.paragraphs[idx];
+      return { idx, off: !q || q.text === p.text ? pos.off : shiftedAt(Array.from(p.text), Array.from(q.text), pos.off) };
+    };
+    const a = at(s.a);
+    return { a, b: collapsed(s) ? a : at(s.b) };
+  }
 
   function setCaret(pos     , end      ) {
     const a = domOf(pos);
@@ -1872,11 +1934,14 @@
    *  premier) et les coupes gardent valides les rangs qu'on vise ensuite. */
   const ref = (idx        ) => refIn(storyAt(idx), storySpan(idx)[0], idx);
 
-  /** `outside` : le changement vient de Word ou de l'agent, ce qu'on regarde
+  /** `caret` : la sélection à poser, dans les rangs de `next` ; « keep »
+   *  garde celle de l'écran sur son texte.
+   *  `outside` : le changement vient de Word ou de l'agent, ce qu'on regarde
    *  ne bouge pas. Sinon c'est nous, et c'est ce qui précède la retouche. */
-  function applyModel(next       , caret             , outside = false) {
+  function applyModel(next       , caret                      , outside = false) {
     next = normalize(next);
     const prev = model;
+    const sel = caret === "keep" ? selIn(next) : caret;
     holdPlace(!outside);
     model = next;
     const sameShape = prev && prev.paragraphs.length === next.paragraphs.length && paper.querySelector(".d-p")
@@ -1889,8 +1954,8 @@
     } else if (!patchParas(prev, next)) {
       renderAll();
     }
-    if (caret) setCaret(caret.a, collapsed(caret) ? undefined : caret.b);
-    rebaseDraft();
+    if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    if (draft) rebaseSeg(draft);
     renderCards();
     figSync();
     renderStatus();
@@ -1992,7 +2057,7 @@
           try {
             const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked, op });
             const fresh = modelFromResponse(r, model) ;
-            const sel = caret ? caret(fresh, r.result) : readSel();
+            const sel = caret ? caret(fresh, r.result) : "keep";
             applyModel(fresh, sel);
             if (caret && sel) followCaret();
             status("Enregistré dans le .docx");
@@ -2006,7 +2071,7 @@
               const fresh        = normalize(await api(`/docx/model?path=${enc(PATH)}`));
               const same = expectIdx !== undefined && fresh.paragraphs[expectIdx] && fresh.paragraphs[expectIdx].text === expectText;
               const moved = same ? op : moveOp(op, base, fresh);
-              applyModel(fresh, readSel(), true);
+              applyModel(fresh, "keep", true);
               if (moved) { op = moved; continue; }
               status("Le document a changé pendant ce geste : refais-le sur la version à jour.", true);
               return false;
@@ -2017,7 +2082,7 @@
         return false;
       } catch (e     ) {
         status(e.message || String(e), true);
-        try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), readSel()); } catch { /* le message reste */ }
+        try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
         return false;
       } finally {
         inflight--;
@@ -2117,6 +2182,8 @@
 
 
 
+
+
   let pend         = [];
   let confirmed               = null;
   let stages          = [];
@@ -2126,11 +2193,40 @@
   const removedSeg = (g     ) => g.rev === "del" || g.rev === "moveFrom";
   const segLen = (g     ) => (removedSeg(g) ? 0 : cp(g.text));
   const segsText = (segs       ) => segs.filter((g) => !removedSeg(g)).map((g) => g.text).join("");
+  const FMT = ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight"]         ;
   /** Mise en forme d'un segment, pour la frappe qui le prolonge. */
-  function fmtOf(g            )      {
+  function fmtOf(g             )      {
     const o      = { text: "", kind: "text" };
-    if (g) for (const k of ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight"]         ) if (g[k] !== undefined) (o                           )[k] = g[k];
+    if (g) for (const k of FMT) if (g[k]) (o         )[k] = g[k];
     return o;
+  }
+  /** Le segment avec ces propriétés ; faux ou « none » retire. */
+  function dressed(g     , props        )      {
+    const n = { ...g };
+    for (const [k, v] of Object.entries(props || {})) {
+      if (!v || v === "none") delete (n         )[k];
+      else (n         )[k] = v;
+    }
+    return n;
+  }
+  /** Segment de texte dont la frappe en [s, e) prend la mise en forme : celui
+   *  qui contient la position (en limite, celui de gauche), comme la base. */
+  function hostSeg(segs       , s        , e = s)             {
+    let o = 0;
+    for (const g of segs) {
+      const len = segLen(g);
+      if (len && g.kind === "text" && o <= s && (s === e ? s <= o + len : s < o + len)) return g;
+      o += len;
+    }
+    return null;
+  }
+  const liveText = (segs       ) => segs.filter((g) => g.kind === "text" && segLen(g));
+  /** `q`, tiré de `p` par un geste, en garde la marque de paragraphe : dite
+   *  seulement quand elle n'est pas celle de la fin du texte, comme la base. */
+  function keepMark(p      , q      )       {
+    const mark = fmtOf(p.mark || liveText(p.segments).pop());
+    const end = fmtOf(liveText(q.segments).pop());
+    return { ...q, mark: FMT.some((k) => mark[k] !== end[k]) ? mark : undefined };
   }
   /** Coupe les segments à la position `at` du texte courant ; les segments
    *  vides (suppressions) en limite vont à droite, comme dans la base. */
@@ -2167,18 +2263,10 @@
     if (!p) return m;
     const chs = new Map(m.changes.map((c) => [c.id, c]         ));
     const own = (g     ) => !!g.ghost || (g.rev === "ins" && g.change !== undefined && chs.get(g.change)?.author === author);
-    // Mise en forme de la frappe : le segment de texte qui contient la
-    // position (en limite, celui de gauche), comme la base.
-    let tpl             = null;
-    let o = 0;
-    for (const g of p.segments) {
-      const len = segLen(g);
-      if (len && g.kind === "text" && o <= x.s && (x.s === x.e ? x.s <= o + len : x.s < o + len)) { tpl = g; break; }
-      o += len;
-    }
+    const look = dressed(fmtOf(hostSeg(p.segments, x.s, x.e) || p.mark), x.props);
     const out        = [];
     let placed = !x.w;
-    const put = () => { placed = true; out.push({ ...fmtOf(tpl), text: x.w, ghost: true, rev: "ins" }); };
+    const put = () => { placed = true; out.push({ ...look, text: x.w, ghost: true, rev: "ins" }); };
     let off = 0;
     for (const g of p.segments) {
       const len = segLen(g);
@@ -2196,7 +2284,7 @@
     }
     if (!placed) put();
     const paragraphs = m.paragraphs.slice();
-    paragraphs[x.idx] = { ...p, segments: out, text: segsText(out) };
+    paragraphs[x.idx] = keepMark(p, { ...p, segments: out, text: segsText(out) });
     return { ...m, paragraphs };
   }
 
@@ -2206,12 +2294,14 @@
     const p = m.paragraphs[x.idx];
     if (!p) return m;
     const [L, R] = cutSegs(p.segments, x.s);
-    const first       = { ...p, para_id: undefined, mark_change: undefined, pend_mark: x.tracked ? "ins" : undefined, segments: L, text: segsText(L) };
-    let second       = { ...p, id: bumpId(p.id, 1), segments: R, text: segsText(R) };
-    // Entrée en fin de titre : la suite prend l'allure du texte courant.
-    if (x.s >= cp(p.text) && p.heading !== undefined && p.heading !== null) {
-      const plain = m.paragraphs.find((q) => (q.story || "") === (p.story || "") && !q.cell && !q.list && (q.heading === undefined || q.heading === null));
-      if (plain) second = { ...second, style: plain.style, heading: plain.heading, look: plain.look, align: plain.align };
+    const first = keepMark(p, { ...p, para_id: undefined, mark_change: undefined, pend_mark: x.tracked ? "ins" : undefined, segments: L, text: segsText(L) });
+    let second = keepMark(p, { ...p, id: bumpId(p.id, 1), segments: R, text: segsText(R) });
+    // Entrée en fin de titre ou de légende : la suite prend le style suivant,
+    // et l'allure d'un paragraphe qui l'a déjà.
+    const next = x.s >= cp(p.text) ? m.styles.find((s) => s.id === (p.style || "Normal")) : undefined;
+    if (next?.next) {
+      const like = m.paragraphs.find((q) => (q.style || "Normal") === next.next && (q.story || "") === (p.story || "") && !q.cell && !q.list);
+      second = { ...second, style: next.next, heading: m.styles.find((s) => s.id === next.next)?.heading, mark: undefined, ...(like ? { look: like.look, align: like.align } : {}) };
     }
     const paragraphs = m.paragraphs.slice(0, x.idx).concat([first, second], m.paragraphs.slice(x.idx + 1));
     return withParas(m, paragraphs, x.idx + 2, 1, p.story || "");
@@ -2235,7 +2325,7 @@
     }
     const looks = ownIns && p.style !== q.style ? { style: p.style, heading: p.heading, look: p.look, align: p.align, list: p.list } : {};
     const segments = p.segments.concat(q.segments);
-    const merged       = { ...q, ...looks, id: p.id, segments, text: segsText(segments) };
+    const merged = keepMark(q, { ...q, ...looks, id: p.id, segments, text: segsText(segments) });
     paragraphs.splice(x.idx - 1, 2, merged);
     return withParas(m, paragraphs, x.idx, -1, q.story || "");
   }
@@ -2249,16 +2339,10 @@
       const [A, rest] = cutSegs(p.segments, r.s);
       const [B, C] = cutSegs(rest, r.e - r.s);
       const mid = B.map((g) => {
-        if (removedSeg(g) || g.kind !== "text") return g;
-        const n      = { ...g };
-        for (const [k, v] of Object.entries(x.props || {})) {
-          if (v === false || v === null || v === undefined) delete (n                           )[k];
-          else (n                           )[k] = v;
-        }
-        return n;
+        return removedSeg(g) || g.kind !== "text" ? g : dressed(g, x.props);
       });
       const segments = A.concat(mid, C);
-      paragraphs[r.idx] = { ...p, segments, text: segsText(segments) };
+      paragraphs[r.idx] = keepMark(p, { ...p, segments, text: segsText(segments) });
     }
     return { ...m, paragraphs };
   }
@@ -2369,9 +2453,10 @@
       const ops = rs.map((r) => ({ op: "format_range", paragraph: refFor(m, r.idx), start: r.s, end: r.e, props: x.props }));
       return ops.length === 1 ? ops[0] : { op: "batch", ops };
     }
+    const props = x.w && x.props ? { props: x.props } : {};
     return x.s === x.e
-      ? { op: "insert", paragraph: refFor(m, x.idx), at: x.s, with: x.w }
-      : { op: "replace_range", paragraph: refFor(m, x.idx), start: x.s, end: x.e, with: x.w };
+      ? { op: "insert", paragraph: refFor(m, x.idx), at: x.s, with: x.w, ...props }
+      : { op: "replace_range", paragraph: refFor(m, x.idx), start: x.s, end: x.e, with: x.w, ...props };
   }
 
   function pushPend(x      ) {
@@ -2383,11 +2468,14 @@
 
   /** Remplace [a, b) du paragraphe `idx` (positions affichées) par `t`, à
    *  l'écran tout de suite ; se fond avec le geste précédent s'il touche le
-   *  même passage et n'est pas encore parti. */
-  function textEdit(idx        , a        , b        , t        , seal = false) {
+   *  même passage et n'est pas encore parti. `props` : mise en forme choisie
+   *  avant de taper. */
+  function textEdit(idx        , a        , b        , t        , seal = false, props        ) {
     const n = pend.length;
     const last = pend[n - 1];
-    if (!seal && last && last.k === "text" && !last.sent && !last.seal && last.idx === idx && last.tracked === tracked && a <= last.s + cp(last.w) && b >= last.s) {
+    // Un texte tapé avec sa mise en forme ne la donne qu'à ce qui le prolonge.
+    const alike = !props && (!last?.props || !t || (a === b ? a > last.s : a >= last.s && a < last.s + cp(last.w)));
+    if (!seal && alike && last && last.k === "text" && !last.sent && !last.seal && last.idx === idx && last.tracked === tracked && a <= last.s + cp(last.w) && b >= last.s) {
       const w = Array.from(last.w);
       const left = w.slice(0, Math.max(0, Math.min(w.length, a - last.s))).join("");
       const right = w.slice(Math.max(0, Math.min(w.length, b - last.s))).join("");
@@ -2395,9 +2483,11 @@
       last.s = Math.min(last.s, a);
       last.w = left + t + right;
       if (last.s === last.e && !last.w) {
-        // Sa frappe effacée avant de partir : rien à envoyer.
+        // Sa frappe effacée avant de partir : rien à envoyer. La mise en
+        // forme choisie pour elle attend la suite.
         pend.pop();
         stages.pop();
+        if (last.props) wish = { at: { idx, off: last.s }, props: last.props };
       } else {
         stages[n - 1] = applyPend(n > 1 ? stages[n - 2] : confirmed , last);
       }
@@ -2406,7 +2496,7 @@
       paint(next);
     } else {
       if (a === b && !t) return;
-      pushPend({ k: "text", idx, s: a, e: b, w: t, expect: model .paragraphs[idx].text, tracked, seal });
+      pushPend({ k: "text", idx, s: a, e: b, w: t, expect: model .paragraphs[idx].text, tracked, seal, props });
     }
     clearTimeout(idleTimer);
     idleTimer = window.setTimeout(ship, IDLE_MS);
@@ -2570,16 +2660,15 @@
           if (!rebaseOnto(confirmed , fresh)) throw e;
           confirmed = fresh;
           restage();
-          applyModel(shown(), readSel(), true);
+          applyModel(shown(), "keep", true);
           op = opOf(x, confirmed);
           if (!op) throw e;
         }
       }
       const fresh = serverModelOf(r, confirmed ) || normalize(await api(`/docx/model?path=${enc(PATH)}`));
       pend.shift();
-      const sel = readSel();
-      if (pend.length) { confirmed = fresh; restage(); applyModel(shown(), sel); }
-      else { confirmed = null; stages = []; applyModel(fresh, sel); status(SAVED); }
+      if (pend.length) { confirmed = fresh; restage(); applyModel(shown(), "keep"); }
+      else { confirmed = null; stages = []; applyModel(fresh, "keep"); status(SAVED); }
     } catch (e     ) {
       await fail(e);
     } finally {
@@ -2599,17 +2688,39 @@
     confirmed = null;
     clearTimeout(idleTimer);
     const why = e.status === 409 ? "Le document a changé pendant la frappe." : sentence(e.message || String(e));
-    if (truth) applyModel(truth, readSel());
+    if (truth) applyModel(truth, "keep");
     if (lost.length) rescue(lost, why);
     else status(e.message || String(e), true);
     try {
       const fresh        = normalize(await api(`/docx/model?path=${enc(PATH)}`));
-      if (!pend.length) applyModel(fresh, readSel());
-      else if (truth && rebaseOnto(truth, fresh)) { confirmed = fresh; restage(); applyModel(shown(), readSel()); }
+      if (!pend.length) applyModel(fresh, "keep");
+      else if (truth && rebaseOnto(truth, fresh)) { confirmed = fresh; restage(); applyModel(shown(), "keep"); }
     } catch { /* le message reste */ }
   }
 
   // ------------------------------------------------------------- frappe
+  /** Mise en forme choisie sans sélection (⌘B au bout d'un mot), pour ce
+   *  qu'on va taper ici : elle tombe dès que le curseur va ailleurs. */
+  let wish                                   = null;
+  const wishAt = (at     ) => (wish && wish.at.idx === at.idx && wish.at.off === at.off ? wish.props : undefined);
+  /** Mise en forme que prend le texte tapé à la position `at`. */
+  const typedFmt = (at     )      => dressed(fmtOf(hostSeg(virtualSegments(at.idx), at.off) || model .paragraphs[at.idx].mark), wishAt(at));
+  /** Ce qu'on tape en `at` ressemblera à `want`. */
+  function writeLike(at     , want     ) {
+    wish = null;
+    const base = typedFmt(at)         ;
+    const props        = {};
+    for (const k of FMT) {
+      const v = (want         )[k];
+      if ((v || null) === (base[k] || null)) continue;
+      // « Sans police » ou « sans taille » ne s'écrit pas : le style décide.
+      if (v) props[k] = v;
+      else if (k === "highlight") props[k] = "none";
+      else if (k !== "font" && k !== "size") props[k] = false;
+    }
+    if (Object.keys(props).length) wish = { at, props };
+  }
+
   function typeText(text        ) {
     const sel = readSel();
     if (!sel || !model) return;
@@ -2625,7 +2736,9 @@
       structural(async () => { await replaceSel(sel, text); });
       return;
     }
-    textEdit(sel.a.idx, sel.a.off, sel.a.off, text);
+    const props = wishAt(sel.a);
+    wish = null;
+    textEdit(sel.a.idx, sel.a.off, sel.a.off, text, false, props);
     setCaret({ idx: sel.a.idx, off: sel.a.off + cp(text) });
     followCaret();
   }
@@ -2816,7 +2929,12 @@
       return;
     }
     const { idx, off } = sel.a;
-    pushPend({ k: "split", idx, s: off, e: off, w: "", expect: model.paragraphs[idx].text, tracked });
+    const p = model.paragraphs[idx];
+    const look = typedFmt(sel.a);
+    pushPend({ k: "split", idx, s: off, e: off, w: "", expect: p.text, tracked });
+    // On continue d'écrire comme avant l'Entrée, sauf après un titre.
+    const next = model.paragraphs[idx + 1];
+    if (!next.text && (next.style || "Normal") === (p.style || "Normal")) writeLike({ idx: idx + 1, off: 0 }, look);
     setCaret({ idx: idx + 1, off: 0 });
     followCaret();
     ship();
@@ -3077,7 +3195,7 @@
         try {
           const r = await api("/docx/undo", { path: PATH, revision: model .revision, redo });
           const before = model ;
-          applyModel(r.model, readSel());
+          applyModel(r.model, "keep");
           showUndone(before);
           status(r.label ? `${redo ? "Rétabli" : "Annulé"} : ${r.label}` : redo ? "Rétabli" : "Annulé");
         } catch (e     ) {
@@ -3101,20 +3219,18 @@
   }
 
   // ------------------------------------------------------ mise en forme
-  function segAt(pos     )             {
-    if (!model || !model.paragraphs[pos.idx]) return null;
-    let off = 0;
-    let found             = null;
-    for (const s of virtualSegments(pos.idx)) {
-      if (s.rev === "del" || s.rev === "moveFrom") continue;
-      const len = cp(s.text);
-      if (s.kind === "text" && pos.off >= off && pos.off <= off + len) {
-        found = s;
-        if (pos.off < off + len) break;
-      }
-      off += len;
+  /** Mise en forme au curseur (celle que prendra la frappe), ou celle du
+   *  début de la sélection. */
+  function currentSeg()             {
+    const sel = readSel();
+    if (!sel || !model || !model.paragraphs[sel.b.idx]) return null;
+    if (collapsed(sel)) return typedFmt(sel.a);
+    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
+      const s = k === sel.a.idx ? sel.a.off : 0;
+      const g = hostSeg(virtualSegments(k), s, s + 1);
+      if (g) return g;
     }
-    return found;
+    return null;
   }
 
   function runRanges(sel     )       {
@@ -3128,14 +3244,20 @@
     return ops;
   }
 
-  function applyRun(props                         ) {
+  function applyRun(props       ) {
     let sel = readSel();
     if (!sel || !model || view === "original") return;
     if (collapsed(sel)) {
-      // Comme Word : sans sélection, le mot sous le curseur.
-      const [s, e] = wordBounds(virtualText(sel.a.idx), sel.a.off);
-      if (s === e) return;
-      sel = { a: { idx: sel.a.idx, off: s }, b: { idx: sel.a.idx, off: e } };
+      // Comme Word : dans un mot, le mot ; au bout d'un mot, dans un blanc ou
+      // un paragraphe vide, ce qu'on va taper.
+      const { idx, off } = sel.a;
+      const [s, e] = wordBounds(virtualText(idx), off);
+      if (s === off || off === e) {
+        writeLike(sel.a, dressed(typedFmt(sel.a), props));
+        syncToolbar();
+        return;
+      }
+      sel = { a: { idx, off: s }, b: { idx, off: e } };
     }
     const keep = sel;
     if (structBusy) {
@@ -3162,11 +3284,8 @@
   }
 
   function toggleRun(key        ) {
-    const sel = readSel();
-    if (!sel) return;
-    const seg = segAt(sel.a.off === sel.b.off || sel.a.idx !== sel.b.idx ? sel.a : { idx: sel.a.idx, off: sel.a.off + 1 });
-    const on = !!(seg && (seg                           )[key]);
-    const props                          = { [key]: !on };
+    const on = !!(currentSeg()                )?.[key];
+    const props        = { [key]: !on };
     if (key === "sup" && !on) props.sub = false;
     if (key === "sub" && !on) props.sup = false;
     applyRun(props);
@@ -3392,8 +3511,7 @@
   }
   $("ddStyle").addEventListener("click", (e) => styleMenu(e.currentTarget               ));
   function fontMenu(trigger             ) {
-    const sel = readSel();
-    const cur = sel ? segAt(sel.a)?.font : undefined;
+    const cur = currentSeg()?.font || currentPara()?.look?.font;
     const used = new Set        (FONTS);
     model?.paragraphs.forEach((p) => p.segments.forEach((s) => { if (s.font) used.add(s.font); }));
     showMenu(trigger, Array.from(used).sort().map((f) => ({
@@ -3402,8 +3520,7 @@
   }
   $("ddFont").addEventListener("click", (e) => fontMenu(e.currentTarget               ));
   function sizeMenu(trigger             ) {
-    const sel = readSel();
-    const cur = sel ? segAt(sel.a)?.size : undefined;
+    const cur = currentSeg()?.size || currentPara()?.look?.size;
     showMenu(trigger, SIZES.map((n) => ({ label: String(n).replace(".", ","), on: n === cur, run: () => applyRun({ size: n }) })));
   }
   $("ddSize").addEventListener("click", (e) => sizeMenu(e.currentTarget               ));
@@ -3695,11 +3812,6 @@
     const sel = readSel();
     return sel && model ? model.paragraphs[sel.a.idx] || null : null;
   }
-  /** Mise en forme sous le curseur, ou du premier caractère sélectionné. */
-  function currentSeg() {
-    const sel = readSel();
-    return sel ? segAt(sel.a.off === sel.b.off || sel.a.idx !== sel.b.idx ? sel.a : { idx: sel.a.idx, off: sel.a.off + 1 }) : null;
-  }
 
   function syncToolbar() {
     if (!model) return;
@@ -3742,7 +3854,7 @@
   let commentMap = new Map                 ();
   const openChips = new Set        ();
   /** Commentaire en cours d'écriture, sur un passage d'un paragraphe. */
-  let draft                                                                                           = null;
+  let draft              = null;
   /** Réponses en cours d'écriture, par fiche : un redessin ou Échap ne les perd pas. */
   const replyDrafts = new Map                ();
   /** Message de l'utilisateur rouvert pour être modifié en place (le sien
@@ -4849,7 +4961,7 @@
       else if (act === "post") postDraft();
       else if (act === "ask" && draft) {
         const note = (host.querySelector("textarea")                              )?.value.trim() || "";
-        const q = `${PATH} (${model .paragraphs[draft.idx]?.id ?? draft.pid}) : « ${draft.quote} »`;
+        const q = `${PATH} (${model .paragraphs[draft.idx]?.id ?? `p${draft.idx}`}) : « ${draft.quote} »`;
         toChat(note ? `${q}\n${note}` : q);
         cancelDraft();
       }
@@ -4989,27 +5101,6 @@
     return r;
   }
   const draftRange = () => (draft && !draft.lost ? rangeAt(draft.idx, draft.s, draft.e) : null);
-  /** Après une relecture du fichier, le brouillon retrouve son passage (le
-   *  texte a pu bouger dans le paragraphe, ou le paragraphe changer de rang). */
-  function rebaseDraft() {
-    if (!draft || !model) return;
-    const d = draft;
-    let idx = d.idx;
-    const pidOf = (q      ) => q.para_id || q.id;
-    if (!model.paragraphs[idx] || pidOf(model.paragraphs[idx]) !== d.pid) idx = model.paragraphs.findIndex((q) => pidOf(q) === d.pid);
-    if (idx < 0) { d.lost = true; return; }
-    const text = virtualText(idx);
-    const n = cp(d.quote);
-    let best = -1;
-    if (d.quote) {
-      for (let i = text.indexOf(d.quote); i >= 0; i = text.indexOf(d.quote, i + 1)) {
-        const at = cp(text.slice(0, i));
-        if (best < 0 || Math.abs(at - d.s) < Math.abs(best - d.s)) best = at;
-      }
-    }
-    if (best < 0) { d.lost = true; return; }
-    d.idx = idx; d.s = best; d.e = best + n; d.lost = false;
-  }
   function paintDraft() {
     if (!HL) return;
     const r = draftRange();
@@ -5757,7 +5848,7 @@
       } catch (e     ) {
         status(SAVED);
         if (e.status === 409) {
-          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), readSel()); } catch { /* le message suffit */ }
+          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message suffit */ }
           if (eqAt === t) eqErr.textContent = "Le document a changé entre-temps : vérifie l'équation, puis Remplacer.";
         } else if (eqAt === t) {
           eqErr.textContent = sentence(e.message || String(e));
@@ -6100,7 +6191,7 @@
   }
   function setCiteStyle(st           ) {
     structural(async () => {
-      const ok = await sendOp({ op: "set_citation_style", style: { id: st.id, format: st.format } }      , () => readSel());
+      const ok = await sendOp({ op: "set_citation_style", style: { id: st.id, format: st.format } }      );
       if (ok) { status(`Style : ${st.title}. Citations et bibliographie mises à jour, hors suivi.`); void loadCiteInfo(); }
     });
   }
@@ -6399,8 +6490,7 @@
       // Brouillon dans la marge, en face du passage (un seul paragraphe :
       // un commentaire Word ne couvre pas plus).
       const end = sel.a.idx === sel.b.idx ? sel.b.off : cp(virtualText(sel.a.idx));
-      const p = model.paragraphs[sel.a.idx];
-      draft = { idx: sel.a.idx, s: sel.a.off, e: end, quote: Array.from(virtualText(sel.a.idx)).slice(sel.a.off, end).join(""), pid: p.para_id || p.id };
+      draft = { idx: sel.a.idx, was: model.paragraphs, s: sel.a.off, e: end, quote: Array.from(virtualText(sel.a.idx)).slice(sel.a.off, end).join("") };
       // Un nouveau brouillon part d'une zone vide.
       const old = cardsEl.querySelector('[data-key="draft"] textarea')                              ;
       if (old) old.value = "";
@@ -6432,8 +6522,7 @@
       if (!sel || collapsed(sel)) return;
       const word = WORD_COLOR[name] || "yellow";
       // Même teinte déjà posée : on la retire, comme le surligneur de Word.
-      const seg = segAt({ idx: sel.a.idx, off: sel.a.off + 1 });
-      applyRun({ highlight: seg?.highlight === word ? "none" : word });
+      applyRun({ highlight: currentSeg()?.highlight === word ? "none" : word });
     },
     highlightColor: "amber",
     onMark: () => toggleRun("u"),
@@ -6460,6 +6549,7 @@
   // de l'auteur, dans la marge avec ceux des relecteurs ; « Au chat » (↵)
   // empile le passage et la note dans la boîte du chat. Le passage envoyé
   // garde un pointillé et son numéro tant qu'il attend dans la boîte.
+  /** Passage gardé : son paragraphe (rang dans `was`), ses bornes, ses mots. */
 
   const nbox = document.createElement("div");
   nbox.className = "pop nbox";
@@ -6475,22 +6565,21 @@
 
   let noting                                                      = null;
   let toChatList                                              = [];
-  const pidOfIdx = (idx        ) => model .paragraphs[idx].para_id || model .paragraphs[idx].id;
   function segsOf(sel     )         {
     const out         = [];
     for (let k = sel.a.idx; k <= sel.b.idx; k++) {
       const chars = Array.from(virtualText(k));
       const s = k === sel.a.idx ? sel.a.off : 0, e = k === sel.b.idx ? sel.b.off : chars.length;
-      if (e > s) out.push({ idx: k, s, e, pid: pidOfIdx(k), quote: chars.slice(s, e).join("") });
+      if (e > s) out.push({ idx: k, was: model .paragraphs, s, e, quote: chars.slice(s, e).join("") });
     }
     return out;
   }
-  /** Après une relecture du fichier, le passage retrouve sa place. */
+  /** Après une relecture du fichier, le passage retrouve sa place (le texte a
+   *  pu bouger dans le paragraphe, ou le paragraphe changer de rang) ; perdu,
+   *  il la retrouvera si ses mots reviennent. */
   function rebaseSeg(d      ) {
     if (!model) return;
-    let idx = d.idx;
-    if (!model.paragraphs[idx] || pidOfIdx(idx) !== d.pid) idx = model.paragraphs.findIndex((_, i) => pidOfIdx(i) === d.pid);
-    if (idx < 0) { d.lost = true; return; }
+    const idx = homeOf(d.was, model.paragraphs, d.idx);
     const text = virtualText(idx);
     let best = -1;
     for (let i = text.indexOf(d.quote); d.quote && i >= 0; i = text.indexOf(d.quote, i + 1)) {
@@ -6498,7 +6587,7 @@
       if (best < 0 || Math.abs(at - d.s) < Math.abs(best - d.s)) best = at;
     }
     if (best < 0) { d.lost = true; return; }
-    d.idx = idx; d.s = best; d.e = best + cp(d.quote); d.lost = false;
+    d.idx = idx; d.was = model.paragraphs; d.s = best; d.e = best + cp(d.quote); d.lost = false;
   }
   const segRanges = (segs        ) => segs.filter((g) => !g.lost).map((g) => rangeAt(g.idx, g.s, g.e)).filter(Boolean)           ;
   // ------------------------------------------- texte des bulles (variante A)
@@ -6950,6 +7039,8 @@
   document.addEventListener("selectionchange", () => {
     placeCaret();
     paintSel();
+    // L'IME déplace le curseur en écrivant : on garde le choix jusqu'à la fin.
+    if (wish && !composing) { const at = readSel(); if (!at || !collapsed(at) || !wishAt(at.a)) wish = null; }
     syncToolbar();
     const s = getSelection();
     const bub = readBubbleSel();
@@ -7429,14 +7520,14 @@
       status(SAVING);
       try {
         const r = await api("/docx/decide-set", { path: PATH, revision: model .revision, ids, decision, author });
-        applyModel(r.model, readSel());
+        applyModel(r.model, "keep");
         status(SAVED);
         const left         = r.result?.skipped?.length || 0;
         status(left ? `${note} ; ${pl(left, "laissé", "laissés")} : à traiter dans Word` : note);
       } catch (e     ) {
         ids.forEach((id) => triDone.delete(id));
         if (e.status === 409) {
-          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), readSel()); } catch { /* le message reste */ }
+          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
           status("Le document a changé entre-temps : refais le geste sur la version à jour.", true);
         } else status(e.message || String(e), true);
         renderTri();
@@ -7536,8 +7627,7 @@
       // Un geste parti pendant la lecture : son retour fait foi, pas ce modèle.
       if (pend.length || inflight || structBusy) return;
       if (fresh.revision === model.revision) { model.mtime = fresh.mtime; model.openInWord = fresh.openInWord; notice.classList.toggle("show", fresh.openInWord); return; }
-      const sel = readSel();
-      applyModel(fresh, sel, true);
+      applyModel(fresh, "keep", true);
       status("Document relu : modifié par l'agent ou par Word");
     } catch { /* fichier momentanément remplacé : on réessaie */ }
   }

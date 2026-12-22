@@ -9,7 +9,6 @@ use atelier_docx::ops::{Op, apply};
 use atelier_docx::{Docx, check, revision_of};
 use common::*;
 use serde_json::json;
-use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
@@ -39,27 +38,6 @@ fn edit(path: &Path, v: serde_json::Value, author: &str) -> atelier_docx::Result
     let origin = Origin { source: "panneau", author, label: "frappe" };
     let rev = Docx::open(path)?.revision();
     atelier_docx::edit_file_as(path, Some(&rev), &origin, |d| apply(d, &op(v), true, &s)).map(|(_, r)| r)
-}
-
-/// Paquet de la fixture avec des parties remplacées ou ajoutées.
-fn package_with(name: &str, parts: &[(&str, &str)]) -> Vec<u8> {
-    let base = build(name);
-    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for (n, bytes) in entries(&base) {
-        out.start_file(n.as_str(), opts).unwrap();
-        match parts.iter().find(|(p, _)| *p == n) {
-            Some((_, text)) => out.write_all(text.as_bytes()).unwrap(),
-            None => out.write_all(&bytes).unwrap(),
-        }
-    }
-    for (p, text) in parts {
-        if !entries(&base).iter().any(|(n, _)| n == p) {
-            out.start_file(*p, opts).unwrap();
-            out.write_all(text.as_bytes()).unwrap();
-        }
-    }
-    out.finish().unwrap().into_inner()
 }
 
 fn para_with(d: &mut Docx, needle: &str) -> String {

@@ -172,6 +172,7 @@ mod tests {
             mark_change: Some(3),
             text: segments.iter().map(|s| s.text.clone()).collect(),
             segments,
+            mark: None,
             look: Look::default(),
             shapes: vec![],
             figure: None,

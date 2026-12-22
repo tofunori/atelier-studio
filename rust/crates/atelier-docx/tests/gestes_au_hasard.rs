@@ -51,7 +51,8 @@ fn gesture(rng: &mut Rng, d: &mut Docx) -> Option<Value> {
     let change = (!m.changes.is_empty()).then(|| m.changes[rng.below(m.changes.len())].id);
     let comment = (!m.comments.is_empty()).then(|| m.comments[rng.below(m.comments.len())].id);
     Some(match rng.below(14) {
-        0..=3 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": text}),
+        0..=2 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": text}),
+        3 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": text, "props": {"b": rng.below(2) == 0, "size": 14.0}}),
         4..=5 => json!({"op": "replace_range", "paragraph": p.id, "start": a, "end": b, "with": if rng.below(2) == 0 { String::new() } else { text }}),
         6 => json!({"op": "split", "paragraph": p.id, "at": a}),
         7 => json!({"op": "join", "paragraph": p.id}),

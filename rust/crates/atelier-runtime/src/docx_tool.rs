@@ -630,7 +630,7 @@ fn cite_action(project_root: &str, provider: &str, action: &str, req: &Value, pa
             let model = d.model()?;
             let before = model.all_paragraphs().find(|x| x.id == p).and_then(|x| x.text.chars().nth(at.wrapping_sub(1)));
             if before.is_some_and(|c| !c.is_whitespace() && !"([«“'\u{a0}".contains(c)) {
-                ops::apply(d, &Op::Insert { paragraph: p.clone(), at, with: " ".into() }, true, &sig)?;
+                ops::apply(d, &Op::Insert { paragraph: p.clone(), at, with: " ".into(), props: None }, true, &sig)?;
                 at += 1;
             }
             let mut r = ops::apply(d, &Op::InsertCitation { paragraph: p.clone(), at, items: items.clone() }, true, &sig)?;

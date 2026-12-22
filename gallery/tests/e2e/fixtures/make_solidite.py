@@ -77,15 +77,15 @@ numbering = (f'{HEAD}<w:numbering {W}>'
     f'<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>{level(0, "bullet", "•")}{level(1, "bullet", "–")}{level(2, "bullet", "•")}</w:abstractNum>'
     f'<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>{level(0, "decimal", "%1.")}{level(1, "lowerLetter", "%2.")}{level(2, "lowerRoman", "%3.")}</w:abstractNum>'
     '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>')
-def style(i, name, ppr='', rpr='', based=True):
-    base = '<w:basedOn w:val="Normal"/>' if based else ''
+def style(i, name, ppr='', rpr='', based=True, follow=''):
+    base = ('<w:basedOn w:val="Normal"/>' if based else '') + (f'<w:next w:val="{follow}"/>' if follow else '')
     first = '' if based else ' w:default="1"'
     return f'<w:style w:type="paragraph" w:styleId="{i}"{first}><w:name w:val="{name}"/>{base}<w:qFormat/><w:pPr>{ppr}</w:pPr><w:rPr>{rpr}</w:rPr></w:style>'
 styles = (f'{HEAD}<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>'
     + style('Normal', 'Normal', '<w:spacing w:after="160" w:line="480" w:lineRule="auto"/>', based=False)
-    + style('Title', 'Title', '<w:spacing w:after="240"/>', '<w:b/><w:sz w:val="36"/>')
-    + style('Heading1', 'heading 1', '<w:keepNext/><w:spacing w:before="320" w:after="120"/><w:outlineLvl w:val="0"/>', '<w:b/><w:sz w:val="28"/>')
-    + style('Heading2', 'heading 2', '<w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="1"/>', '<w:b/><w:sz w:val="24"/>')
+    + style('Title', 'Title', '<w:spacing w:after="240"/>', '<w:b/><w:sz w:val="36"/>', follow='Normal')
+    + style('Heading1', 'heading 1', '<w:keepNext/><w:spacing w:before="320" w:after="120"/><w:outlineLvl w:val="0"/>', '<w:b/><w:sz w:val="28"/>', follow='Normal')
+    + style('Heading2', 'heading 2', '<w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="1"/>', '<w:b/><w:sz w:val="24"/>', follow='Normal')
     + style('ListParagraph', 'List Paragraph', '<w:spacing w:after="0"/><w:ind w:left="720"/><w:contextualSpacing/>') + '</w:styles>')
 
 CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml'

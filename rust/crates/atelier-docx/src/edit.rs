@@ -4,6 +4,7 @@
 //! passage qui traverse une citation Zotero, une figure ou le suivi d'un
 //! autre auteur est refusé avec une explication.
 
+use crate::format::{RunProps, typed_rpr};
 use crate::walk::{self, Inline, Kind, Piece, Tok};
 use crate::xml::{self, escape_attr, escape_text};
 use crate::{COMMENTS, Docx, DocxError, Result, Signature, err};
@@ -21,6 +22,9 @@ pub(crate) struct Target {
     pub p_open: String,
     pub ppr_end: Option<usize>,
     pub p_inner_end: Option<usize>,
+    /// Mise en forme de la marque de paragraphe : celle de la frappe quand
+    /// aucun texte n'est là pour la donner (paragraphe vide).
+    pub mark_rpr: String,
     /// Balise ouvrante de la racine (espaces de noms) : pour relire le seul
     /// paragraphe retouché.
     pub root_open: String,
@@ -60,6 +64,7 @@ pub(crate) fn target(src: &str, doc: &Document, paragraph: &str) -> Result<Targe
         p_open: xml::open_tag(src, p),
         ppr_end: xml::w_child(p, "pPr").map(|n| n.range().end),
         p_inner_end: xml::inner_range(p).map(|r| r.end),
+        mark_rpr: walk::mark_rpr(src, p),
         root_open: xml::open_tag(src, doc.root_element()),
     })
 }
@@ -245,6 +250,16 @@ pub struct EditResult {
     pub changes: Vec<u32>,
 }
 
+/// Ce qu'une retouche met à la place du passage.
+#[derive(Clone, Copy)]
+enum Fill<'a> {
+    /// Du texte, dans la mise en forme du passage voisin, ajustée par celle
+    /// choisie avant de taper.
+    Text(&'a str, Option<&'a RunProps>),
+    /// Un run déjà écrit (figure, appel de note).
+    Raw(&'a str),
+}
+
 /// Remplace `find` par `with` dans le paragraphe `paragraph` (`p12` ou un
 /// `w14:paraId`). `with` vide = suppression ; en suivi, signé `sig`.
 pub fn replace(docx: &mut Docx, paragraph: &str, find: &str, occurrence: Option<usize>, with: &str, tracked: bool, sig: &Signature) -> Result<EditResult> {
@@ -254,69 +269,54 @@ pub fn replace(docx: &mut Docx, paragraph: &str, find: &str, occurrence: Option<
     let t = target(&src, &doc, paragraph)?;
     let (s, e) = find_in(&t.text, find, occurrence, paragraph)?;
     drop(doc);
-    replace_span(docx, &story.part, &src, &t, s, e, with, None, tracked, sig)
+    replace_span(docx, &story.part, &src, &t, s, e, Fill::Text(with, None), tracked, sig)
 }
 
 /// Insère `with` à la position `at` (en caractères) du texte courant.
 pub fn insert(docx: &mut Docx, paragraph: &str, at: usize, with: &str, tracked: bool, sig: &Signature) -> Result<EditResult> {
-    let (story, src) = docx.story_src(paragraph)?;
-    let doc = xml::parse(&src)?;
-    xml::require_w_prefix(&doc)?;
-    let t = target(&src, &doc, paragraph)?;
-    if at > t.text.chars().count() {
-        return err("position au-delà de la fin du paragraphe");
-    }
-    drop(doc);
-    replace_span(docx, &story.part, &src, &t, at, at, with, None, tracked, sig)
+    type_over(docx, paragraph, at, at, with, None, tracked, sig)
 }
 
-/// Remplace les caractères `start..end` du texte courant par `with`
-/// (frappe dans le panneau : sélection remplacée, retour arrière, Suppr).
-#[allow(clippy::too_many_arguments)]
+/// Remplace les caractères `start..end` du texte courant par `with`.
 pub fn replace_range(docx: &mut Docx, paragraph: &str, start: usize, end: usize, with: &str, tracked: bool, sig: &Signature) -> Result<EditResult> {
-    let (story, src) = docx.story_src(paragraph)?;
-    let doc = xml::parse(&src)?;
-    xml::require_w_prefix(&doc)?;
-    let t = target(&src, &doc, paragraph)?;
-    if start > end || end > t.text.chars().count() {
-        return err("passage au-delà de la fin du paragraphe");
-    }
-    drop(doc);
-    replace_span(docx, &story.part, &src, &t, start, end, with, None, tracked, sig)
+    type_over(docx, paragraph, start, end, with, None, tracked, sig)
+}
+
+/// La frappe du panneau : `start..end` du texte courant remplacé par `with`
+/// (texte ajouté, sélection remplacée, retour arrière, Suppr). `props` : la
+/// mise en forme choisie avant de taper, posée sur le seul texte ajouté.
+#[allow(clippy::too_many_arguments)]
+pub fn type_over(docx: &mut Docx, paragraph: &str, start: usize, end: usize, with: &str, props: Option<&RunProps>, tracked: bool, sig: &Signature) -> Result<EditResult> {
+    replace_at(docx, paragraph, start, end, Fill::Text(with, props), tracked, sig)
 }
 
 /// Insère un run déjà écrit (figure, appel de note) à la position `at`.
 pub(crate) fn insert_raw(docx: &mut Docx, paragraph: &str, at: usize, raw: &str, tracked: bool, sig: &Signature) -> Result<EditResult> {
-    let (story, src) = docx.story_src(paragraph)?;
-    let doc = xml::parse(&src)?;
-    xml::require_w_prefix(&doc)?;
-    let t = target(&src, &doc, paragraph)?;
-    if at > t.text.chars().count() {
-        return err("position au-delà de la fin du paragraphe");
-    }
-    drop(doc);
-    replace_span(docx, &story.part, &src, &t, at, at, "", Some(raw), tracked, sig)
+    replace_at(docx, paragraph, at, at, Fill::Raw(raw), tracked, sig)
 }
 
 /// Remplace les caractères `start..end` (un objet entier : la figure qu'on
 /// change) par un run déjà écrit : l'ancien effacé, le nouveau ajouté juste
 /// après lui, d'un seul geste.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn replace_raw(docx: &mut Docx, paragraph: &str, start: usize, end: usize, raw: &str, tracked: bool, sig: &Signature) -> Result<EditResult> {
+    replace_at(docx, paragraph, start, end, Fill::Raw(raw), tracked, sig)
+}
+
+fn replace_at(docx: &mut Docx, paragraph: &str, start: usize, end: usize, fill: Fill, tracked: bool, sig: &Signature) -> Result<EditResult> {
     let (story, src) = docx.story_src(paragraph)?;
     let doc = xml::parse(&src)?;
     xml::require_w_prefix(&doc)?;
     let t = target(&src, &doc, paragraph)?;
     if start > end || end > t.text.chars().count() {
-        return err("passage au-delà de la fin du paragraphe");
+        return err(if start == end { "position au-delà de la fin du paragraphe" } else { "passage au-delà de la fin du paragraphe" });
     }
     drop(doc);
-    replace_span(docx, &story.part, &src, &t, start, end, "", Some(raw), tracked, sig)
+    replace_span(docx, &story.part, &src, &t, start, end, fill, tracked, sig)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e: usize, with: &str, raw: Option<&str>, tracked: bool, sig: &Signature) -> Result<EditResult> {
-    let inserting = !with.is_empty() || raw.is_some();
+fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e: usize, fill: Fill, tracked: bool, sig: &Signature) -> Result<EditResult> {
+    let inserting = !matches!(fill, Fill::Text("", _));
     if s == e && !inserting {
         return Ok(EditResult { changes: Vec::new() });
     }
@@ -417,7 +417,9 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
                 .replace("</w:instrText>", "</w:delInstrText>");
             format!("<w:del {}>{inner}</w:del>", attrs(del_id, sig))
         } else {
-            String::new()
+            // Un commentaire ou un signet posé sur l'objet peut finir plus
+            // loin : ses bornes restent.
+            crate::review::kept_markers_in(&t.root_open, &src[u.clone()])?
         };
         edits.push((u.clone(), out));
     }
@@ -425,10 +427,15 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
         made.push(del_id);
     }
 
-    let plain_run = |rpr: &str| -> String { raw.map(str::to_string).unwrap_or_else(|| run_xml("<w:r>", rpr, &toks_of(with), false)) };
-    let new_run = |rpr: &str| -> String {
-        let r = plain_run(rpr);
-        if tracked { format!("<w:ins {}>{r}</w:ins>", attrs(ins_id, sig)) } else { r }
+    let plain_run = |rpr: &str| -> Result<String> {
+        Ok(match fill {
+            Fill::Raw(run) => run.to_string(),
+            Fill::Text(text, props) => run_xml("<w:r>", &typed_rpr(&t.root_open, rpr, props)?, &toks_of(text), false),
+        })
+    };
+    let new_run = |rpr: &str| -> Result<String> {
+        let r = plain_run(rpr)?;
+        Ok(if tracked { format!("<w:ins {}>{r}</w:ins>", attrs(ins_id, sig)) } else { r })
     };
 
     if touched.is_empty() {
@@ -444,17 +451,23 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
                 pieces().rfind(|(_, (ps, pe))| *pe == s && pe > ps).map(|(p, _)| outer(p).end).or_else(|| pieces().find(|(_, (ps, pe))| *ps == s && pe > ps).map(|(p, _)| outer(p).start))
             };
             let at = units.iter().map(|(u, _)| u.end).max().or_else(next_to).or(if s == 0 { t.ppr_end.or(t.p_inner_end) } else { t.p_inner_end });
+            // Aucun texte voisin : la frappe prend la mise en forme de la
+            // marque de paragraphe, comme dans Word.
+            let run = new_run(&t.mark_rpr)?;
             match at {
-                Some(a) => edits.push((a..a, new_run(""))),
+                Some(a) => edits.push((a..a, run)),
                 // `<w:p/>` ou `<w:p></w:p>` : on réécrit le paragraphe entier.
-                None => edits.push((t.p_range.clone(), format!("{}{}</w:p>", t.p_open, new_run("")))),
+                None => edits.push((t.p_range.clone(), format!("{}{run}</w:p>", t.p_open))),
             }
             if tracked {
                 made.push(ins_id);
             }
         }
     } else {
-        let first_rpr = t.inline.runs[touched[0]].rpr.clone();
+        // Accroché devant son propre ajout, le texte se lit à la suite de ce
+        // qui le précède : il en prend la mise en forme.
+        let before = (!anchor_after).then(|| (0..t.inline.runs.len()).rev().find(|&ri| starts[ri].is_some_and(|rs| rs + run_len(t, ri) == s && rs < s))).flatten();
+        let first_rpr = t.inline.runs[before.unwrap_or(touched[0])].rpr.clone();
         let last = *touched.last().unwrap();
         let mut deleted_any = false;
         let mut inserted = false;
@@ -479,14 +492,14 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
             }
             if ri == last && inserting {
                 if mine || (foreign(ri) && !tracked) {
-                    out.push_str(&plain_run(&first_rpr));
+                    out.push_str(&plain_run(&first_rpr)?);
                 } else if foreign(ri) {
                     // Couper l'ajout de l'autre : le sien, puis la suite du sien.
                     let reopen = run.ins_tag.as_deref().map(|tag| with_id(tag, reopen_id)).unwrap_or_default();
-                    out.push_str(&format!("</w:ins>{}{reopen}", new_run(&first_rpr)));
+                    out.push_str(&format!("</w:ins>{}{reopen}", new_run(&first_rpr)?));
                     inserted = true;
                 } else {
-                    out.push_str(&new_run(&first_rpr));
+                    out.push_str(&new_run(&first_rpr)?);
                     inserted = tracked;
                 }
             }

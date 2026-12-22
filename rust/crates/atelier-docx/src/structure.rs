@@ -46,21 +46,6 @@ fn ppr_for_first_half(src: &str, ppr: Option<roxmltree::Node>, mark: Option<&str
     if inner.is_empty() { String::new() } else { format!("<w:pPr>{inner}</w:pPr>") }
 }
 
-/// Style qui suit `style` après Entrée (`w:next`), s'il diffère.
-fn next_style(docx: &mut Docx, style: &str) -> Result<Option<String>> {
-    let Some(styles) = docx.part("word/styles.xml")? else { return Ok(None) };
-    let doc = xml::parse(&styles)?;
-    let next = doc
-        .root_element()
-        .children()
-        .find(|n| is_w(*n, "style") && w_attr(*n, "styleId") == Some(style))
-        .and_then(|st| w_child(st, "next"))
-        .and_then(|n| w_attr(n, "val"))
-        .filter(|v| *v != style)
-        .map(str::to_string);
-    Ok(next)
-}
-
 /// Coupe le paragraphe à la position `at` (en caractères du texte courant).
 pub fn split(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &Signature) -> Result<()> {
     let (story, src) = docx.story_src(paragraph)?;
@@ -167,12 +152,16 @@ pub fn split(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &S
     // en fin de titre : la suite prend le style suivant (Normal).
     let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);
     let next = match (&style, at == len) {
-        (Some(s), true) => next_style(docx, s)?,
+        (Some(s), true) => crate::format::next_style(docx, s)?,
         _ => None,
     };
     let second_ppr = match (ppr, next) {
         (Some(ppr), Some(next)) => {
-            let keep: String = ppr.children().filter(|n| is_w(*n, "sectPr") || is_w(*n, "rPr")).map(|n| &src[n.range()]).collect();
+            // De la marque, il ne reste que son suivi : la mise en forme du
+            // titre (taille, gras posés à la main) ne passe pas à la suite.
+            let revs: String = w_child(ppr, "rPr").iter().flat_map(|r| r.children()).filter(|n| ["ins", "del", "moveFrom", "moveTo"].iter().any(|k| is_w(*n, k))).map(|n| &src[n.range()]).collect();
+            let sect = w_child(ppr, "sectPr").map_or("", |n| &src[n.range()]);
+            let keep = if revs.is_empty() { sect.to_string() } else { format!("<w:rPr>{revs}</w:rPr>{sect}") };
             if next == "Normal" { if keep.is_empty() { String::new() } else { format!("<w:pPr>{keep}</w:pPr>") } } else { format!("<w:pPr><w:pStyle w:val=\"{next}\"/>{keep}</w:pPr>") }
         }
         (Some(ppr), None) => src[ppr.range()].to_string(),

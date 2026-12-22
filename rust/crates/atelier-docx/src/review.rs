@@ -333,6 +333,13 @@ fn kept_markers(src: &str, node: Node) -> String {
     out
 }
 
+/// Les mêmes bornes, d'un fragment relu sous la balise racine de sa partie.
+pub(crate) fn kept_markers_in(root_open: &str, raw: &str) -> Result<String> {
+    let wrapped = xml::under_root(root_open, raw);
+    let doc = xml::parse(&wrapped)?;
+    Ok(kept_markers(&wrapped, doc.root_element()))
+}
+
 /// Supprime la marque de fin du paragraphe : son texte rejoint le suivant,
 /// qui garde ses propriétés (c'est la marque qui porte la mise en forme).
 fn merge_with_next(src: &str, marker: Node) -> Result<Vec<(Range<usize>, String)>> {

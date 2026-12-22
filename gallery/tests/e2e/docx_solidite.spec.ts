@@ -340,6 +340,54 @@ test('docx: une retouche de l\'agent plus haut dans le document ne fait pas boug
   expect(Math.abs(await yOf(page, m, shift) - m.y), m.text).toBeLessThan(3);
 });
 
+test('docx: le curseur reste sur son mot quand l\'agent écrit avant lui, et après une annulation', async ({page, project}) => {
+  await page.setViewportSize({width: 1600, height: 900});
+  await open(page, project, REVISED);
+  const doc = path.join(project.root, REVISED);
+  const word = 'comparons ensuite';
+  const idx = await page.evaluate((w) => {
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).find((x) => x.textContent!.includes(w))!;
+    p.scrollIntoView({block: 'center'});
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let t = walker.nextNode() as Text;
+    while (!t.data.includes(w)) t = walker.nextNode() as Text;
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.collapse(t, t.data.indexOf(w) + w.length);
+    return Number(p.dataset.idx);
+  }, word);
+  // L'agent ajoute des paragraphes plus haut et des mots au début du nôtre.
+  type Model = {revision: string; paragraphs: {id: string; text: string}[]};
+  const model = await (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(doc)}`)).json() as Model;
+  const above = model.paragraphs.findIndex((p) => p.text.length > 60);
+  expect(above).toBeLessThan(idx);
+  const res = await page.request.post(`${project.url}/docx/op`, {data: {path: doc, revision: model.revision, author: 'Claude', tracked: true, op: {op: 'batch', ops: [
+    {op: 'insert', paragraph: model.paragraphs[idx].id, at: 0, with: 'Pour finir, '},
+    {op: 'insert_runs', paragraph: model.paragraphs[above].id, at: 0, paragraphs: [[{text: 'Un ajout.'}], [{text: 'Un autre.'}], [{text: 'Et '}]]},
+  ]}}});
+  expect(res.ok(), await res.text()).toBe(true);
+  await expect(page.locator('#paper')).toContainText('Un ajout.', {timeout: 10_000});
+  await page.keyboard.type(' vraiment');
+  const mine = page.locator(`.d-p[data-idx="${idx + 2}"]`);
+  await expect(mine).toContainText(/^Pour finir, /);
+  await expect(mine).toContainText(`${word} vraiment ces valeurs`);
+  await expect.poll(async () => (await savedParas(page, project, REVISED))[idx + 2].text).toContain(`${word} vraiment ces valeurs`);
+  // Annuler retire ces mots : le curseur revient où ils avaient commencé ;
+  // rétablir le ramène à leur fin.
+  await page.keyboard.press('ControlOrMeta+KeyZ');
+  await expect(mine).not.toContainText('vraiment');
+  await page.keyboard.press('ControlOrMeta+Shift+KeyZ');
+  await expect(mine).toContainText(`${word} vraiment ces valeurs`);
+  await page.keyboard.type(' toutes');
+  await expect(mine).toContainText(`${word} vraiment toutes ces valeurs`);
+  await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+  await page.keyboard.press('ControlOrMeta+KeyZ');
+  await expect(mine).not.toContainText('toutes');
+  await page.keyboard.press('ControlOrMeta+KeyZ');
+  await expect(mine).not.toContainText('vraiment');
+  await page.keyboard.type(' aussi');
+  await expect(mine).toContainText(`${word} aussi ces valeurs`);
+});
+
 test('docx: la vue suit le curseur quand on écrit ou qu\'on passe à la ligne en bas de l\'écran', async ({page, project}) => {
   await page.setViewportSize({width: 1240, height: 800});
   await open(page, project, LONG);
@@ -489,4 +537,88 @@ test('docx: au clavier dans un menu, le choix s\'applique au passage sélectionn
   await expect(page.locator('#paper')).toBeFocused();
   await expect(page.locator('#ddSize')).toContainText('36');
   await expect(page.locator(`.d-p[data-idx="${idx}"]`)).toContainText('placée sur la rive nord');
+});
+
+/** Passages gras du paragraphe, à l'écran puis dans le fichier. */
+const boldOnScreen = (page: Page, idx: number) => page.evaluate((k) => Array.from(document.querySelectorAll(`.d-p[data-idx="${k}"] b`)).map((b) => b.textContent).join('|'), idx);
+type SavedPara = {text: string; style?: string; segments: {text: string; b?: boolean; i?: boolean; size?: number; rev?: string}[]};
+const savedParas = async (page: Page, project: Project, name: string) => (await (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(path.join(project.root, name))}`)).json() as {paragraphs: SavedPara[]}).paragraphs;
+
+test('docx: ⌘B sans sélection met en gras ce qu\'on va taper, et rien d\'autre', async ({page, project}) => {
+  await page.setViewportSize({width: 1600, height: 900});
+  await open(page, project, REVISED);
+  const bold = page.locator('[data-run="b"]');
+  const idx = await caretIn(page, LINE);
+  const text = page.locator(`.d-p[data-idx="${idx}"]`);
+  // Au bout d'un mot : le mot reste tel quel, la suite est grasse.
+  await page.keyboard.press('ControlOrMeta+KeyB');
+  await expect(bold).toHaveClass(/on/);
+  expect(await boldOnScreen(page, idx)).toBe('');
+  await page.keyboard.type(' très froid');
+  await expect(text).toContainText('Le lac Imaginaire très froid occupe');
+  expect(await boldOnScreen(page, idx)).toBe(' très froid');
+  // De nouveau : la suite redevient ordinaire. Italique et taille de même.
+  await page.keyboard.press('ControlOrMeta+KeyB');
+  await expect(bold).not.toHaveClass(/on/);
+  await page.keyboard.type(' et');
+  await page.keyboard.press('ControlOrMeta+KeyI');
+  await page.locator('#ddSize').click();
+  await page.locator('.menu.show .mi', {hasText: /^18$/}).click();
+  await expect(page.locator('#ddSize')).toContainText('18');
+  await page.keyboard.type(' vide');
+  await expect(text).toContainText('Le lac Imaginaire très froid et vide occupe');
+  expect(await boldOnScreen(page, idx)).toBe(' très froid');
+  // Un mot effacé puis retapé garde ce qu'on avait choisi pour lui.
+  await page.keyboard.press('ControlOrMeta+KeyI');
+  await page.keyboard.press('ControlOrMeta+KeyB');
+  await page.keyboard.type('X');
+  await page.keyboard.press('Backspace');
+  await expect(bold).toHaveClass(/on/);
+  // Le choix tombe quand le curseur s'en va.
+  await page.keyboard.press('ArrowRight');
+  await expect(bold).not.toHaveClass(/on/);
+  await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+  await expect.poll(async () => (await savedParas(page, project, REVISED))[idx].text).toContain('Le lac Imaginaire très froid et vide occupe');
+  const p = (await savedParas(page, project, REVISED))[idx];
+  expect(p.segments.filter((s) => s.b).map((s) => s.text).join('')).toBe(' très froid');
+  expect(p.segments.filter((s) => s.i).map((s) => [s.text, s.size])).toEqual([[' vide', 18]]);
+  expect(await boldOnScreen(page, idx)).toBe(' très froid');
+  // Au milieu d'un mot, c'est le mot, comme dans Word.
+  await page.evaluate((k) => {
+    const walker = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${k}"]`)!, NodeFilter.SHOW_TEXT);
+    let t = walker.nextNode() as Text;
+    while (!t.data.includes('occupe')) t = walker.nextNode() as Text;
+    getSelection()!.collapse(t, t.data.indexOf('occupe') + 4);
+  }, idx);
+  await page.keyboard.press('ControlOrMeta+KeyB');
+  await expect.poll(() => boldOnScreen(page, idx)).toBe(' très froid|occupe');
+});
+
+test('docx: après Entrée, on continue d\'écrire dans la même mise en forme, sauf après un titre', async ({page, project}) => {
+  await page.setViewportSize({width: 1600, height: 900});
+  await open(page, project, REVISED);
+  const end = (word: string) => page.evaluate((w) => {
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).find((x) => x.textContent!.includes(w))!;
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.collapse(p, p.childNodes.length);
+    return Number(p.dataset.idx);
+  }, word);
+  let idx = await end('Chaque relevé suit les mêmes étapes');
+  await page.keyboard.press('ControlOrMeta+KeyB');
+  await page.keyboard.type(' Toujours.');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-run="b"]')).toHaveClass(/on/);
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Encore gras');
+  await expect.poll(() => boldOnScreen(page, idx + 2)).toBe('Encore gras');
+  await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+  await expect.poll(async () => (await savedParas(page, project, REVISED))[idx + 2].segments.map((s) => `${s.text}:${!!s.b}`)).toEqual(['Encore gras:true']);
+  // Un titre, lui, laisse la place au texte courant.
+  idx = await end('Le matériel tient dans un seul sac.');
+  await page.keyboard.press('ControlOrMeta+KeyI');
+  await page.keyboard.type(' Ou deux');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-run="i"]')).not.toHaveClass(/on/);
+  await page.keyboard.type('Suite');
+  await expect.poll(async () => { const p = (await savedParas(page, project, REVISED))[idx + 1]; return [p.style ?? 'Normal', p.text, !!p.segments[0]?.i]; }).toEqual(['Normal', 'Suite', false]);
 });

@@ -59,6 +59,46 @@ pub fn entries(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+/// Le paquet d'une fixture, ces parties remplacées ou ajoutées.
+pub fn package_with(name: &str, parts: &[(&str, &str)]) -> Vec<u8> {
+    let base = build(name);
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (n, bytes) in entries(&base) {
+        out.start_file(n.as_str(), opts).unwrap();
+        match parts.iter().find(|(p, _)| *p == n) {
+            Some((_, text)) => out.write_all(text.as_bytes()).unwrap(),
+            None => out.write_all(&bytes).unwrap(),
+        }
+    }
+    for (p, text) in parts {
+        if !entries(&base).iter().any(|(n, _)| n == p) {
+            out.start_file(*p, opts).unwrap();
+            out.write_all(text.as_bytes()).unwrap();
+        }
+    }
+    out.finish().unwrap().into_inner()
+}
+
+/// La fixture « christophe » avec ce corps : chaque `<w:p>` nu reçoit un paraId.
+pub fn with_body(body: &[String]) -> Docx {
+    with_body_and(body, &[])
+}
+
+/// Le même, avec d'autres parties (styles, numérotation).
+pub fn with_body_and(body: &[String], parts: &[(&str, &str)]) -> Docx {
+    let (_, data) = entries(&build("christophe")).into_iter().find(|(n, _)| n == "word/document.xml").unwrap();
+    let d = String::from_utf8(data).unwrap();
+    let mut xml = d[..d.find("<w:body>").unwrap() + 8].to_string();
+    for (k, p) in body.iter().enumerate() {
+        xml.push_str(&p.replacen("<w:p>", &format!("<w:p w14:paraId=\"0000A0{k:02X}\">"), 1));
+    }
+    xml.push_str(&d[d.rfind("<w:sectPr").unwrap()..]);
+    let mut all = vec![("word/document.xml", xml.as_str())];
+    all.extend_from_slice(parts);
+    Docx::from_bytes(package_with("christophe", &all)).unwrap()
+}
+
 pub fn para_text(docx: &mut Docx, id: &str) -> String {
     docx.model().unwrap().paragraphs.into_iter().find(|p| p.id == id).unwrap().text
 }

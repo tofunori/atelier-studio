@@ -52,6 +52,10 @@ pub struct StyleInfo {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<u8>,
+    /// Style du paragraphe qui naît d'Entrée à la fin de celui-ci, s'il
+    /// change (un titre rend la main au texte courant).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// Enfant de propriétés : (nom local, XML brut, espace de noms W ?).
@@ -63,10 +67,7 @@ fn children_of(root_open: &str, raw: &str) -> Result<(Vec<Child>, Option<String>
     if raw.is_empty() {
         return Ok((Vec::new(), None));
     }
-    // Racine de la partie (w:document, w:footnotes, w:hdr…) refermée.
-    let name: String = root_open[1..].chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/').collect();
-    let close = format!("</{name}>");
-    let wrapped = format!("{root_open}{raw}{close}");
+    let wrapped = xml::under_root(root_open, raw);
     let doc = xml::parse(&wrapped)?;
     let el = doc.root_element().first_element_child().ok_or_else(|| crate::DocxError("propriétés illisibles".into()))?;
     let mut kids = Vec::new();
@@ -160,6 +161,21 @@ pub(crate) fn paste_rpr(root_open: &str, rpr: &str, b: bool, i: bool, u: bool, s
     set(&mut kids, "u", u.then(|| "<w:u w:val=\"single\"/>".to_string()));
     let va = if sup { Some("superscript") } else if sub { Some("subscript") } else { None };
     set(&mut kids, "vertAlign", va.map(|v| format!("<w:vertAlign w:val=\"{v}\"/>")));
+    let inner = ordered(kids, RPR_ORDER);
+    Ok(if inner.is_empty() { String::new() } else { format!("<w:rPr>{inner}</w:rPr>") })
+}
+
+/// `w:rPr` d'un texte tapé : celui du passage voisin, ajusté par la mise en
+/// forme choisie avant de taper. Une mise en forme suivie du voisin ne le
+/// suit pas : ce texte est neuf, rien n'y a changé.
+pub(crate) fn typed_rpr(root_open: &str, rpr: &str, props: Option<&RunProps>) -> Result<String> {
+    if props.is_none() && !rpr.contains("<w:rPrChange") {
+        return Ok(rpr.to_string());
+    }
+    let (mut kids, _change) = children_of(root_open, rpr)?;
+    if let Some(p) = props {
+        apply_run(&mut kids, p);
+    }
     let inner = ordered(kids, RPR_ORDER);
     Ok(if inner.is_empty() { String::new() } else { format!("<w:rPr>{inner}</w:rPr>") })
 }
@@ -303,7 +319,8 @@ pub fn format_paragraph(docx: &mut Docx, paragraph: &str, props: &ParaProps, tra
 
 /// Styles de paragraphe définis dans le document.
 pub fn styles(docx: &mut Docx) -> Result<Vec<StyleInfo>> {
-    let Some(text) = docx.part("word/styles.xml")? else { return Ok(vec![StyleInfo { id: "Normal".into(), name: "Normal".into(), heading: None }]) };
+    let normal = || StyleInfo { id: "Normal".into(), name: "Normal".into(), heading: None, next: None };
+    let Some(text) = docx.part("word/styles.xml")? else { return Ok(vec![normal()]) };
     let levels = crate::model::heading_levels(Some(&text));
     let doc = xml::parse(&text)?;
     let mut out: Vec<StyleInfo> = doc
@@ -314,11 +331,23 @@ pub fn styles(docx: &mut Docx) -> Result<Vec<StyleInfo>> {
         .filter_map(|n| {
             let id = w_attr(n, "styleId")?.to_string();
             let name = w_child(n, "name").and_then(|x| w_attr(x, "val")).unwrap_or(&id).to_string();
-            Some(StyleInfo { heading: levels.get(&id).copied(), id, name })
+            Some(StyleInfo { heading: levels.get(&id).copied(), next: next_of(n, &id), id, name })
         })
         .collect();
     if !out.iter().any(|s| s.id == "Normal") {
-        out.insert(0, StyleInfo { id: "Normal".into(), name: "Normal".into(), heading: None });
+        out.insert(0, normal());
     }
     Ok(out)
+}
+
+/// Style qui suit `style` après Entrée (`w:next`), s'il diffère.
+pub(crate) fn next_style(docx: &mut Docx, style: &str) -> Result<Option<String>> {
+    let Some(text) = docx.part("word/styles.xml")? else { return Ok(None) };
+    let doc = xml::parse(&text)?;
+    let node = doc.root_element().children().find(|n| is_w(*n, "style") && w_attr(*n, "styleId") == Some(style));
+    Ok(node.and_then(|n| next_of(n, style)))
+}
+
+fn next_of(style: roxmltree::Node, id: &str) -> Option<String> {
+    w_child(style, "next").and_then(|n| w_attr(n, "val")).filter(|v| *v != id).map(str::to_string)
 }

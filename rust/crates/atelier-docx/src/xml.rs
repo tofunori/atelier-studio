@@ -64,6 +64,13 @@ pub fn open_tag(src: &str, node: Node) -> String {
     if t.ends_with('>') { t.to_string() } else { format!("{t}>") }
 }
 
+/// Fragment refermé dans la balise racine de sa partie (w:document, w:hdr…) :
+/// relu seul, il garde les espaces de noms du document.
+pub fn under_root(root_open: &str, raw: &str) -> String {
+    let name: String = root_open[1..].chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/').collect();
+    format!("{root_open}{raw}</{name}>")
+}
+
 pub fn escape_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

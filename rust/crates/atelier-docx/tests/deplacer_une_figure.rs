@@ -7,40 +7,20 @@ mod common;
 use atelier_docx::check::problems;
 use atelier_docx::ops::{Op, apply};
 use atelier_docx::Docx;
-use common::{build, entries, open, reopen, sig};
+use common::{build, entries, open, reopen, sig, with_body};
 use serde_json::{Value, json};
 
 fn op(v: Value) -> Op {
     serde_json::from_value(v).unwrap()
 }
 
-/// Morceaux de la fixture : balise racine, run de la figure, section.
-fn parts() -> (String, String, String) {
+/// Le run de la figure de la fixture.
+fn drawing() -> String {
     let (_, data) = entries(&build("christophe")).into_iter().find(|(n, _)| n == "word/document.xml").unwrap();
     let d = String::from_utf8(data).unwrap();
-    let head = d[..d.find("<w:body>").unwrap() + 8].to_string();
     let i = d.find("<w:drawing").unwrap();
     let a = d[..i].rfind("<w:r>").unwrap();
-    let b = i + d[i..].find("</w:r>").unwrap() + 6;
-    let sect = d[d.rfind("<w:sectPr").unwrap()..].to_string();
-    (head, d[a..b].to_string(), sect)
-}
-
-/// La fixture avec ce corps (les paragraphes reçoivent un paraId).
-fn doc(body: &[String]) -> Docx {
-    use std::io::Write;
-    let (head, _, sect) = parts();
-    let mut xml = head;
-    for (k, p) in body.iter().enumerate() {
-        xml.push_str(&p.replacen("<w:p>", &format!("<w:p w14:paraId=\"0000A0{k:02X}\">"), 1));
-    }
-    xml.push_str(&sect);
-    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for (name, data) in entries(&build("christophe")) {
-        out.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
-        out.write_all(if name == "word/document.xml" { xml.as_bytes() } else { &data }).unwrap();
-    }
-    Docx::from_bytes(out.finish().unwrap().into_inner()).unwrap()
+    d[a..i + d[i..].find("</w:r>").unwrap() + 6].to_string()
 }
 
 fn text(t: &str) -> String {
@@ -48,7 +28,7 @@ fn text(t: &str) -> String {
 }
 
 fn figure() -> String {
-    format!("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>{}</w:p>", parts().1)
+    format!("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>{}</w:p>", drawing())
 }
 
 /// Légende au style de Word, numérotée par un champ, avec le signet d'un renvoi.
@@ -65,7 +45,7 @@ fn caption() -> String {
 
 /// Un, Deux, [figure], [légende], Trois, Quatre.
 fn sample() -> Docx {
-    doc(&[text("Un."), text("Deux."), figure(), caption(), text("Trois."), text("Quatre.")])
+    with_body(&[text("Un."), text("Deux."), figure(), caption(), text("Trois."), text("Quatre.")])
 }
 
 /// Texte courant de chaque paragraphe (« ▣ » pour une figure).
@@ -93,15 +73,15 @@ fn la_figure_et_sa_legende_sont_reperees() {
     assert!(v["paragraphs"][0].get("figure").is_none());
 
     // Sans style : « Figure 2 – … » est une légende, « Figure 2 montre… » non.
-    let mut d = doc(&[figure(), text("Figure 2 – Bilan de masse."), figure(), text("Figure 3 montre que la glace fond."), figure(), text("Les figures 3 et 4.")]);
+    let mut d = with_body(&[figure(), text("Figure 2 – Bilan de masse."), figure(), text("Figure 3 montre que la glace fond."), figure(), text("Les figures 3 et 4.")]);
     let m = d.model().unwrap();
     let caps: Vec<Option<&str>> = [0, 2, 4].iter().map(|i| m.paragraphs[*i].figure.as_ref().unwrap().caption.as_deref()).collect();
     assert_eq!(caps, [Some("p1"), None, None]);
 
     // Légende au-dessus (style de légende), figure dans une ligne de texte.
     let above = caption().replace("_Ref1", "_Ref2");
-    let inline = format!("<w:p><w:r><w:t xml:space=\"preserve\">Voir </w:t></w:r>{}</w:p>", parts().1);
-    let mut d = doc(&[text("Un."), above, figure(), text("Deux."), inline]);
+    let inline = format!("<w:p><w:r><w:t xml:space=\"preserve\">Voir </w:t></w:r>{}</w:p>", drawing());
+    let mut d = with_body(&[text("Un."), above, figure(), text("Deux."), inline]);
     let m = d.model().unwrap();
     assert_eq!(m.paragraphs[2].figure.as_ref().unwrap().caption.as_deref(), Some("p1"));
     assert!(m.paragraphs[4].figure.is_none(), "une figure dans une ligne de texte ne se déplace pas d'un bloc");
@@ -327,7 +307,7 @@ fn ce_qui_ne_se_deplace_pas_est_refuse_avec_une_explication() {
 
     // Une note appelée dans la légende : pas en suivi (l'appel serait en double).
     let noted = caption().replace("<w:r><w:t>. Albédo par zone.</w:t></w:r>", "<w:r><w:footnoteReference w:id=\"1\"/></w:r>");
-    let mut d = doc(&[text("Un."), figure(), noted, text("Deux.")]);
+    let mut d = with_body(&[text("Un."), figure(), noted, text("Deux.")]);
     let e = apply(&mut d, &op(json!({"op": "move_figure", "paragraph": "p1", "to": "p0"})), true, &thierry).unwrap_err();
     assert!(e.0.contains("note"), "{e}");
     apply(&mut d, &op(json!({"op": "move_figure", "paragraph": "p1", "to": "p0"})), false, &thierry).unwrap();
@@ -341,7 +321,7 @@ fn un_commentaire_qui_deborde_reste_a_sa_place() {
         "<w:r><w:t>. Albédo par zone.</w:t></w:r>",
         "<w:commentRangeStart w:id=\"2\"/><w:r><w:t>. Albédo par zone.</w:t></w:r><w:commentRangeEnd w:id=\"2\"/><w:r><w:commentReference w:id=\"2\"/></w:r><w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r>",
     );
-    let make = || doc(&[first.clone(), figure(), cap.clone(), text("Deux."), text("Trois.")]);
+    let make = || with_body(&[first.clone(), figure(), cap.clone(), text("Deux."), text("Trois.")]);
     let before = problems(&mut make()).unwrap();
     let mut d = make();
     mv(&mut d, "p1", "p4", true, true);
@@ -372,7 +352,7 @@ fn une_zone_de_texte_posee_sur_la_figure_la_suit_sans_defaut() {
     // Zone de texte ancrée dans le paragraphe de la figure (réponse d'un étudiant).
     let boxed = "<w:r><w:pict><v:shape style=\"position:absolute;width:60pt;height:20pt\"><v:textbox><w:txbxContent><w:p><w:r><w:t>0,42</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>";
     let fig = figure().replace("</w:p>", &format!("{boxed}</w:p>"));
-    let mut d = doc(&[text("Un."), fig, caption(), text("Deux.")]);
+    let mut d = with_body(&[text("Un."), fig, caption(), text("Deux.")]);
     let before = problems(&mut d).unwrap();
     assert!(d.model().unwrap().paragraphs[1].figure.is_some());
     let r = mv(&mut d, "p1", "p0", false, true);
@@ -422,13 +402,13 @@ fn une_figure_en_haut_de_page_et_commentee_se_deplace_et_se_regle_aussi() {
     // Le cas de revCK (Thierry, 2026-11-15) : Word glisse la marque de saut
     // de page rendue dans le run de la figure, et un commentaire l'entoure.
     let thierry = sig("Thierry");
-    let run = parts().1;
+    let run = drawing();
     let marked = run.replacen("<w:r>", "<w:r><w:lastRenderedPageBreak/>", 1);
     assert_ne!(marked, run);
     let fig = format!(
         "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:commentRangeStart w:id=\"1\"/>{marked}<w:commentRangeEnd w:id=\"1\"/><w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"1\"/></w:r></w:p>"
     );
-    let mut d = doc(&[text("Un."), text("Deux."), fig, caption(), text("Trois.")]);
+    let mut d = with_body(&[text("Un."), text("Deux."), fig, caption(), text("Trois.")]);
     let before = problems(&mut d).unwrap();
     let m = d.model().unwrap();
     assert_eq!(m.paragraphs[2].figure.as_ref().unwrap().caption.as_deref(), Some("p3"), "seule dans son paragraphe malgré la marque et le commentaire");

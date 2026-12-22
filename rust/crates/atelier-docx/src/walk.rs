@@ -740,6 +740,14 @@ pub fn mark_rev<'a, 'i>(p: Node<'a, 'i>) -> Option<(RevKind, u32, Node<'a, 'i>)>
     rpr.children().find_map(|c| RevKind::of(c).map(|k| (k, id_of(c).unwrap_or(0), c)))
 }
 
+/// Mise en forme de la marque de paragraphe (`w:pPr/w:rPr`), en XML et sans
+/// ses suivis : Word la donne à la frappe d'un paragraphe vide.
+pub(crate) fn mark_rpr(src: &str, p: Node) -> String {
+    let Some(rpr) = w_child(p, "pPr").and_then(|n| w_child(n, "rPr")) else { return String::new() };
+    let kids: String = rpr.children().filter(|n| n.is_element() && RevKind::of(*n).is_none() && !is_w(*n, "rPrChange")).map(|n| &src[n.range()]).collect();
+    if kids.is_empty() { kids } else { format!("<w:rPr>{kids}</w:rPr>") }
+}
+
 /// Contenu du paragraphe sans ses propriétés (`w:pPr`).
 pub fn content_after_ppr(p: Node) -> Option<Range<usize>> {
     let inner = inner_range(p)?;

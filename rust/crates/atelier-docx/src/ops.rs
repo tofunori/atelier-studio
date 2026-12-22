@@ -22,8 +22,10 @@ pub enum Op {
     /// Remplace un passage cité (`with` vide = supprimer).
     Replace { paragraph: Option<String>, find: String, occurrence: Option<usize>, with: String },
     /// Remplace les caractères [start, end) (frappe, retour arrière, Suppr).
-    ReplaceRange { paragraph: String, start: usize, end: usize, with: String },
-    Insert { paragraph: String, at: usize, with: String },
+    /// `props` : mise en forme choisie avant de taper (⌘B sans sélection),
+    /// posée sur le seul texte ajouté.
+    ReplaceRange { paragraph: String, start: usize, end: usize, with: String, #[serde(default)] props: Option<RunProps> },
+    Insert { paragraph: String, at: usize, with: String, #[serde(default)] props: Option<RunProps> },
     /// Entrée : coupe le paragraphe à la position `at`.
     Split { paragraph: String, at: usize },
     /// Retour arrière en début de paragraphe : le recolle au précédent.
@@ -255,10 +257,10 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             let (p, occ) = locate(docx, paragraph.as_deref(), find, *occurrence)?;
             json!({"paragraph": p, "result": edit::replace(docx, &p, find, occ, with, tracked, sig)?})
         }
-        Op::ReplaceRange { paragraph, start, end, with } => {
-            json!(edit::replace_range(docx, paragraph, *start, *end, with, tracked, sig)?)
+        Op::ReplaceRange { paragraph, start, end, with, props } => {
+            json!(edit::type_over(docx, paragraph, *start, *end, with, props.as_ref(), tracked, sig)?)
         }
-        Op::Insert { paragraph, at, with } => json!(edit::insert(docx, paragraph, *at, with, tracked, sig)?),
+        Op::Insert { paragraph, at, with, props } => json!(edit::type_over(docx, paragraph, *at, *at, with, props.as_ref(), tracked, sig)?),
         Op::Split { paragraph, at } => {
             structure::split(docx, paragraph, *at, tracked, sig)?;
             json!({})
