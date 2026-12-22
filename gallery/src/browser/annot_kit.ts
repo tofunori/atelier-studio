@@ -33,8 +33,8 @@ function installAnnotKitApi() {
 
   var CSS =
     '.akBar{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:902;display:none;'
-    +'gap:2px;align-items:center;background:var(--card,rgba(26,29,34,.92));backdrop-filter:blur(10px);border:1px solid var(--border,#333a45);'
-    +'border-radius:10px;padding:4px 6px;font:var(--fs-body, 13px) var(--ui-font,-apple-system,system-ui,sans-serif);color:var(--txt,#dbdfe5)}'
+    +'gap:2px;align-items:center;background:var(--card,#24282d);'
+    +'border-radius:10px;padding:4px 6px;box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)));font:var(--fs-body, 13px) var(--ui-font,-apple-system,system-ui,sans-serif);color:var(--txt,#dbdfe5)}'
     +'.akBar.on{display:flex}'
     +'.akBar button{padding:0;width:26px;height:24px;font-size:var(--fs-body-s, 12px);background:transparent;color:var(--muted,#868d9a);display:inline-flex;align-items:center;justify-content:center;'
     +'border:none;border-radius:6px;cursor:pointer}'
@@ -43,29 +43,27 @@ function installAnnotKitApi() {
     +'.akBar input[type=color]{width:30px;height:28px;border:none;background:none;cursor:pointer;padding:0}'
     +'.akNote{position:fixed;z-index:903;display:none}'
     +'.akPill{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);z-index:902;display:none;'
-    +'align-items:center;gap:12px;background:var(--card,rgba(24,27,34,.97));border:1px solid var(--border,#3a4150);border-radius:999px;'
+    +'align-items:center;gap:12px;background:var(--card,#24282d);border-radius:999px;'
     +'padding:8px 8px 8px 16px;box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)));color:var(--txt,#dbdfe5);font:var(--fs-body, 13px) var(--ui-font,-apple-system,system-ui,sans-serif)}'
     +'.akPill.on{display:flex}'
     +'.akPill button{border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;font-family:inherit}'
-    +'.akPill .x{width:28px;height:28px;border-radius:50%;background:transparent;color:var(--muted,#9aa3b2);'
-    +'border:1px solid var(--border,#3a4150);font-size:var(--fs-body, 13px)}'
-    +'.akPill .x:hover{border-color:var(--border-strong,#5b6575);color:var(--txt,#fff)}'
+    +'.akPill .x{width:28px;height:28px;border-radius:50%;background:transparent;color:var(--muted,#9aa3b2);font-size:var(--fs-body, 13px)}'
+    +'.akPill .x:hover{background:var(--card2,rgba(255,255,255,.06));color:var(--txt,#dadee3)}'
     // Envoyer : aplat --fill-* (tokens.css), jamais l'encre en fond.
     +'.akPill .go{width:32px;height:32px;border-radius:50%;background:var(--fill-primary,var(--border-default,var(--border-strong,var(--border))));color:var(--on-fill-primary,var(--text-primary,var(--txt,#dadee3)));font-size:var(--fs-title, 15px);transition:background-color var(--motion-fast,120ms) var(--ease-out,ease-out)}'
     +'.akPill .go:hover{background:var(--fill-primary-hover,color-mix(in srgb,var(--fill-primary,var(--border-default,var(--border-strong,var(--border)))) 84%,var(--on-fill-primary,var(--text-primary,var(--txt,#dadee3))) 16%))}'
-    +'.akPill .tg{width:28px;height:28px;border-radius:50%;background:transparent;color:var(--muted,#9aa3b2);'
-    +'border:1px solid var(--border,#3a4150);font-size:var(--fs-body, 13px)}'
-    +'.akPill .tg:hover,.akPill .tg.set{border-color:var(--accent,#5b9dff);color:var(--accent,#5b9dff)}'
+    +'.akPill .tg{width:28px;height:28px;border-radius:50%;background:transparent;color:var(--muted,#9aa3b2);font-size:var(--fs-body, 13px)}'
+    +'.akPill .tg:hover,.akPill .tg.set{background:var(--card2,rgba(255,255,255,.06));color:var(--txt,#dadee3)}'
     +'.akTgMenu{position:fixed;z-index:904;display:none;flex-direction:column;min-width:260px;max-width:420px;'
     +'background:var(--card,rgba(24,27,34,.98));border:none;border-radius:10px;padding:4px;'
     +'box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)));font:400 var(--fs-body-s, 12px) var(--ui-font,-apple-system,system-ui,sans-serif);color:var(--txt,#dbdfe5)}'
-    +'.akTgMenu .it{display:flex;gap:8px;align-items:center;padding:6px 8px;border-radius:6px;cursor:pointer}'
+    +'.akTgMenu .it{display:flex;gap:8px;align-items:center;min-height:28px;box-sizing:border-box;padding:4px 8px;border-radius:6px;cursor:pointer}'
     +'.akTgMenu .it:hover{background:var(--card2,rgba(255,255,255,.06))}'
-    +'.akTgMenu .it .app{flex:none;font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;'
-    +'color:var(--accent,#8ab4ff);border:1px solid color-mix(in srgb,var(--accent,#8ab4ff) 40%,transparent);border-radius:6px;padding:1px 5px}'
+    +'.akTgMenu .it .app{flex:none;min-width:44px;font-size:var(--fs-label, 11px);color:var(--text-muted,var(--muted,#9aa3b2))}'
     +'.akTgMenu .it .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-    +'.akTgMenu .it.on .t{color:var(--accent,#8ab4ff)}'
-    +'.akTgMenu .hd{font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted,var(--muted,#9aa3b2));padding:4px 8px}';
+    // La cible choisie porte la coche des menus, à droite (--doc-check : studio_bar.css).
+    +'.akTgMenu .it.on::after{content:"";flex:none;width:12px;height:12px;margin-left:auto;background:currentColor;-webkit-mask:var(--doc-check) center/12px no-repeat;mask:var(--doc-check) center/12px no-repeat}'
+    +'.akTgMenu .hd{font-size:var(--fs-label, 11px);font-weight:500;color:var(--text-muted,var(--muted,#9aa3b2));padding:4px 8px}';
 
   var styleDone = false;
   function ensureStyle(){

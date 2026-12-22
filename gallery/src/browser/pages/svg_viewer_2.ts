@@ -209,8 +209,17 @@ function populateFamilies(){                                // figure's own font
   const seen = new Set();
   (svg as Element).querySelectorAll<HTMLElement>("text,tspan").forEach((t) => { const f = firstFamily(getComputedStyle(t).fontFamily); if(f && !seen.has(f)){ seen.add(f); famOption(f); } });
 }
-// ---- dirty-state (accent dot on the save button + beforeunload guard) ----
-function setDirty(v: boolean){ dirty = v; const b = (document.getElementById("savesvg") as HTMLButtonElement); if(b) b.classList.toggle("dirty", v); }
+// ---- état d'enregistrement (pied) + garde beforeunload ----
+function setDirty(v: boolean){ dirty = v; document.body.classList.toggle("is-dirty", v); showSaveState(v ? "dirty" : "saved"); }
+/** Pied : « Enregistré », « Modifié », ou ce qui se passe (enregistrement, échec). */
+function showSaveState(state: "saved" | "dirty" | "busy" | "err", text = ""){
+  const box = (document.getElementById("docSave") as HTMLSpanElement);
+  if(!box) return;
+  box.dataset.state = state;
+  box.textContent = text || (state === "dirty" ? "Modifié" : "Enregistré");
+  if(state === "dirty") box.insertAdjacentHTML("afterbegin", "<i></i>");
+  if(state === "saved") box.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8.5 3.4 3.4L13 4.8"/></svg>');
+}
 // ---- undo/redo history (two stacks; each entry holds enough to undo AND redo) ----
 // move       : { items:<before snapshot>, after:<after snapshot> } — restoreXf both ways
 // style      : { items:<before styleSnap>, after:<after styleSnap> } — styleRestore both ways
@@ -648,7 +657,7 @@ async function toggleFS(){
 // ==== zoom + pan ====
 // Zoom scales #plot's CSS width; #stagewrap scrolls; overlays (rectIn) follow automatically.
 function clampZoom(z: number){ return Math.min(8, Math.max(0.25, z)); }
-function updateZoomInfo(){ const zi = (document.getElementById("zoominfo") as HTMLSpanElement); if(zi) zi.textContent = (Math.abs(zoom - 1) < 0.001) ? "" : (Math.round(zoom * 100) + " %"); }
+function updateZoomInfo(){ const zi = (document.getElementById("zoominfo") as HTMLSpanElement); if(zi) zi.textContent = Math.round(zoom * 100) + " %"; }
 function afterZoom(){ updateZoomInfo(); hiliteMoveSet(); if(annotOn){ sizeAnnot(); annotApi.redraw(); } }   // keep overlays + annot canvas in sync with the new scale
 function applyZoom(z: number, ax: number, ay: number){                            // ax/ay = client point to keep pinned under the cursor
   z = clampZoom(z);
@@ -696,6 +705,7 @@ document.addEventListener("keydown", e => {
   if(editing) return;
   const t = e.target; if(t && ((t as Element).closest && (t as Element).closest<HTMLDivElement>("#ctxbar") || /^(input|select|textarea)$/i.test((t as Element).tagName || ""))) return;   // any form field (edit bar, dpi select, inline edit) keeps native arrows/space/del
   if(e.key === " " && !e.metaKey && !e.ctrlKey){ if(!spaceDown){ spaceDown = true; document.body.classList.add("panready"); showHover(null); } e.preventDefault(); return; }
+  if((e.metaKey || e.ctrlKey) && (e.key === "s" || e.key === "S")){ e.preventDefault(); saveSVG(); return; }
   if((e.metaKey || e.ctrlKey) && (e.key === "+" || e.key === "=")){ e.preventDefault(); zoomStep(1.25); return; }
   if((e.metaKey || e.ctrlKey) && e.key === "-"){ e.preventDefault(); zoomStep(1 / 1.25); return; }
   if((e.metaKey || e.ctrlKey) && e.key === "0"){ e.preventDefault(); zoomReset(); return; }
@@ -783,12 +793,11 @@ function collectEdits(){                                  // v2 sidecar: transfo
 }
 function saveSVG(){
   if(!svg) return;
-  const b = (document.getElementById("savesvg") as HTMLButtonElement);
-  flash(b, "busy", "Enregistrement…");
+  showSaveState("busy", "Enregistrement…");
   fetch("/save-svg", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rel: file, name: file.split("/").pop(), svg: currentSVGText(), edits: collectEdits() }) })
-    .then(r => r.json()).then(j => { if(j && j.ok) setDirty(false); flash(b, (j && j.ok) ? "ok" : "err", (j && j.ok) ? "Enregistré" : "Échec de l’enregistrement" + (j && j.error ? " : " + j.error : "")); })
-    .catch(() => flash(b, "err", "Échec de l’enregistrement : serveur injoignable"));
+    .then(r => r.json()).then(j => { if(j && j.ok) setDirty(false); else showSaveState("err", "Échec de l’enregistrement" + (j && j.error ? " : " + j.error : "")); })
+    .catch(() => showSaveState("err", "Échec de l’enregistrement : serveur injoignable"));
 }
 function exportPNG(){
   if(!svg) return;
@@ -802,6 +811,10 @@ function exportPNG(){
 }
 (document.getElementById("savesvg") as HTMLButtonElement).onclick = saveSVG;
 (document.getElementById("exportpng") as HTMLButtonElement).onclick = exportPNG;
+(document.getElementById("zoomout") as HTMLButtonElement).onclick = () => zoomStep(1 / 1.25);
+(document.getElementById("zoomin") as HTMLButtonElement).onclick = () => zoomStep(1.25);
+(document.getElementById("zoominfo") as HTMLButtonElement).onclick = zoomReset;
+showSaveState("saved");
 (document.getElementById("undobtn") as HTMLButtonElement).onclick = undo;
 (document.getElementById("redobtn") as HTMLButtonElement).onclick = redo;
 window.addEventListener("beforeunload", e => { if(dirty){ e.preventDefault(); e.returnValue = ""; } });

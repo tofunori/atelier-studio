@@ -35,12 +35,13 @@
 <script src="/.fig_thumbs/cm6/studio_cm6.bundle.js"></script>
 <script src="/.fig_thumbs/editor_factory.js"></script>
 <script src="/.fig_thumbs/studio_surfaces.bundle.js"></script>
+<link rel="stylesheet" href="/.fig_thumbs/studio_bar.css">
 <link rel="stylesheet" href="/.fig_thumbs/csv_table.css">
 <link rel="stylesheet" href="/.fig_thumbs/latex_studio.css">
 <link rel="stylesheet" href="annotation_ui.css">
 </head>
 <body>
-<header aria-label="Outils du document">
+<header class="doc-bar" aria-label="Outils du document">
   <span id="fileIdentity"><b id="fname"></b></span>
   <span class="grp editonly" id="compileActions">
     <button id="build" title="Compiler (&#8984;B)" aria-label="Compiler (Commande B)"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-play" aria-hidden="true" focusable="false"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"></path></svg><span>Compiler</span></button>
@@ -66,7 +67,7 @@
   <span class="sep"></span>
 
   <span class="grp" id="diffGrp">
-    <button id="diffTag" disabled aria-label="Comparer les modifications" title="Historique des modifications — vide pour l’instant (⌘S ou une modif de l’agent crée une version)"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-git-compare-arrows" aria-hidden="true" focusable="false"><circle cx="5" cy="6" r="3"></circle><path d="M12 6h5a2 2 0 0 1 2 2v7"></path><path d="m15 9-3-3 3-3"></path><circle cx="19" cy="18" r="3"></circle><path d="M12 18H7a2 2 0 0 1-2-2V9"></path><path d="m9 15 3 3-3 3"></path></svg><span class="dv-label">Diff</span><span class="diff-switch" aria-hidden="true"><span></span></span><span class="dv-count">0</span></button>
+    <button id="diffTag" class="doc-switch" disabled aria-label="Comparer les modifications" title="Historique des modifications — vide pour l’instant (⌘S ou une modif de l’agent crée une version)"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-git-compare-arrows" aria-hidden="true" focusable="false"><circle cx="5" cy="6" r="3"></circle><path d="M12 6h5a2 2 0 0 1 2 2v7"></path><path d="m15 9-3-3 3-3"></path><circle cx="19" cy="18" r="3"></circle><path d="M12 18H7a2 2 0 0 1-2-2V9"></path><path d="m9 15 3 3-3 3"></path></svg><span class="dv-label">Diff</span><span class="diff-switch" aria-hidden="true"><span></span></span><span class="dv-count">0</span></button>
     <button id="diffPrev" aria-label="Passage précédent" title="Passage précédent (⌥↑)"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up" aria-hidden="true" focusable="false"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg></button>
     <button id="diffNext" aria-label="Passage suivant" title="Passage suivant (⌥↓)"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-down" aria-hidden="true" focusable="false"><path d="M12 5v14"></path><path d="m19 12-7 7-7-7"></path></svg></button>
     <button id="diffRestore" disabled aria-label="Rétablir la version affichée" title="Rétablir la version affichée sur le disque"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-rotate-ccw" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg></button>
@@ -91,13 +92,13 @@
     <button id="texcBtn" aria-label="Annotations" title="Annotations : tes notes et « Réviser avec l’agent »"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 4h14v10l-5 5H5zM14 19v-5h5"/></svg></button>
     <button id="moreBtn" aria-label="Plus d’actions" title="Plus&hellip;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-ellipsis" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg></button>
   </span>
-  <span id="csvTools">
-    <span class="csvMode" aria-label="CSV view mode">
-      <button id="csvTableBtn" type="button" aria-pressed="true">Tableau</button>
-      <button id="csvSourceBtn" type="button" aria-pressed="false">Source</button>
+  <span id="csvTools" class="doc-group">
+    <span class="csvMode doc-seg" role="group" aria-label="Vue du tableau">
+      <button id="csvTableBtn" type="button" aria-pressed="true" title="Vue tableau"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 9v12M3 9h18M3 15h18"/></svg><span class="mode-label">Tableau</span></button>
+      <button id="csvSourceBtn" type="button" aria-pressed="false" title="Vue source"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg><span class="mode-label">Source</span></button>
     </span>
-    <input id="csvSearch" type="search" aria-label="Rechercher dans le CSV" placeholder="Rechercher dans les lignes">
-    <span id="csvMeta" aria-live="polite"></span>
+    <span class="doc-sep"></span>
+    <input id="csvSearch" class="doc-field" type="search" aria-label="Rechercher dans le tableau" placeholder="Rechercher">
   </span>
   <span id="state"></span>
   <button id="helpBtn" title="Raccourcis clavier" style="display:none">?</button>
@@ -190,6 +191,12 @@
   <table id="csvTable"><thead></thead><tbody></tbody></table>
   <button id="csvMore" type="button">Afficher plus de lignes</button>
 </div>
+<footer id="docFoot" class="doc-foot" hidden>
+  <span id="docWhere" class="doc-where"></span>
+  <span id="csvMeta" class="doc-where" aria-live="polite"></span>
+  <span class="doc-gap"></span>
+  <span id="docSave" class="doc-save" role="status" aria-live="polite"></span>
+</footer>
 <div id="picker"><div id="pickerBox">
   <div id="pickerPath"></div>
   <div id="pickerList"></div>

@@ -41,6 +41,22 @@ test("un cache illisible est ignoré sans casser le pont", () => {
   assert.equal(win.document.documentElement.dataset.shadcnContract, "gallery-v1");
 });
 
+test("un raccourci de l'app tapé dans un éditeur part vers l'app, sauf si la page s'en sert", async () => {
+  const win = load();
+  const sent: Array<{ type?: string; code?: string; shift?: boolean }> = [];
+  Object.defineProperty(win, "parent", { value: { postMessage: (data: object) => sent.push(data) }, configurable: true });
+  const press = (init: KeyboardEventInit) => win.document.body.dispatchEvent(
+    new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, metaKey: true, ...init }));
+  press({ code: "KeyK" });
+  press({ code: "KeyP", shiftKey: true });
+  press({ code: "KeyS" });
+  press({ code: "KeyK", metaKey: false });
+  win.addEventListener("keydown", (event) => { if (event.code === "Digit0") event.preventDefault(); });
+  press({ code: "Digit0" });
+  await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual(sent.filter((m) => m.type === "atelier-shortcut").map((m) => [m.code, m.shift]), [["KeyK", false], ["KeyP", true]]);
+});
+
 // ---- pages qui n'éditent pas : galerie, SVG, PDF, Markdown (GAL-03, PDF-24) --
 // Le cache doit gagner sur les palettes historiques (THEMES.Default, figTheme,
 // legacyTheme) : sinon un fond anthracite flashe à chaque ouverture en clair.

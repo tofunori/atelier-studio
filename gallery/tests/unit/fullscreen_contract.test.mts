@@ -76,19 +76,24 @@ test("embedded gallery open actions route supported files to IDE tabs", () => {
   has(gallery, "type:'atelier-open-tab'");
 });
 
-test("embedded gallery header uses the shared canvas", () => {
-  // Fond et hauteur réservée vérifiés séparément (règle scindée le 2026-08-23).
-  has(gallery, "html.emb header{background:var(--bg)}");
-  has(gallery, "html.emb header{padding:4px 12px;height:44px;box-sizing:border-box}");
+test("embedded gallery header is the shared 44 px document bar", () => {
+  // Même hauteur, mêmes marges et même ton que les barres des documents
+  // (studio_bar.css, .doc-bar) : la galerie n'a plus sa barre à elle.
+  has(gallery, '<link rel="stylesheet" href="/.fig_thumbs/studio_bar.css">');
+  has(gallery, "html.emb header{display:flex;align-items:center;padding:0 12px;height:44px;box-sizing:border-box}");
+  hasNot(gallery, "html.emb header{background:var(--bg)}");
 });
 
 test("gallery controls and cards follow the quiet instrument geometry", () => {
   has(gallery, "--control-h:30px");
   has(gallery, ".controls>.csel-btn,.controls>select,.controls>button,.controls>.chip{height:var(--control-h)}");
-  has(gallery, "border-color:color-mix(in srgb,var(--hairline) 78%,transparent)");
+  // La carte n'a pas de boîte : la figure est posée sur la table, avec son nom
+  // dessous. Survol et sélection se lisent au liseré de la feuille, qui ne bouge pas.
+  has(gallery, ".card{border:0;border-radius:0;background:transparent;box-shadow:none;overflow:visible;isolation:isolate}");
+  has(gallery, ".card:hover,.card:focus-within{box-shadow:none;transform:none}");
+  has(gallery, ".card:hover :is(.thumb,.ph,.snip),.card:focus-within :is(.thumb,.ph,.snip){box-shadow:var(--sheet-hover)}");
+  has(gallery, ".card.bulk-selected :is(.thumb,.ph,.snip){box-shadow:var(--sheet-on)}");
   has(gallery, ".hov button{box-shadow:none;background:transparent;border-color:transparent}");
-  has(gallery, "transform:scale(1.006)");
-  has(gallery, "box-shadow:0 3px 10px rgba(0,0,0,.14)");
 });
 
 test("gallery uses the single Atelier scrollbar and a themed canvas", () => {
