@@ -80,6 +80,53 @@ fn les_retouches_se_confirment_sans_ecrire_puis_s_ecrivent_d_un_coup() {
 }
 
 #[test]
+fn annuler_et_retablir_dans_la_seance() {
+    let (_d, path) = temp_doc(&build("christophe"));
+    let mut s = Session::open(&path).unwrap();
+    let start = mem_text(&s);
+    let mut shown = full(&s);
+    let mut follow = |s: &Session, d: &Value, what: &str| {
+        shown = apply_delta(&shown, d).unwrap_or_else(|| panic!("{what} : delta inapplicable"));
+        assert_eq!(shown, full(s), "{what} : delta ≠ modèle complet");
+    };
+    let rev = s.revision().to_string();
+    let a = s.apply(Some(&rev), &json!({"op": "split", "paragraph": "p1", "at": 3}), true, &sig("Thierry")).unwrap();
+    follow(&s, &a.delta, "Entrée");
+    // Une note ajoute des styles : ils partent avec elle, et reviennent.
+    let b = s.apply(Some(&a.revision), &json!({"op": "insert_note", "paragraph": "p2", "at": 2, "text": "Une note."}), true, &sig("Thierry")).unwrap();
+    follow(&s, &b.delta, "note");
+    let done = mem_text(&s);
+
+    // Une révision que le panneau n'affiche plus : rien n'est annulé.
+    assert!(s.undo(&a.revision, false).unwrap_err().is_conflict());
+    let mut rev = s.revision().to_string();
+    for (redo, labels, text) in [(false, 2, &start), (true, 2, &done), (false, 2, &start)] {
+        for _ in 0..labels {
+            let (label, d) = s.undo(&rev, redo).unwrap();
+            assert!(!label.is_empty());
+            assert_eq!(d["base"], json!(rev));
+            follow(&s, &d, &label);
+            rev = s.revision().to_string();
+            assert_eq!(rev, revision_of(&std::fs::read(&path).unwrap()), "la séance tient ce que le fichier contient");
+            assert_eq!(disk_text(&path), mem_text(&s));
+        }
+        assert_eq!(&mem_text(&s), text);
+        let mut read = Docx::open(&path).unwrap();
+        assert_eq!(*s.styles(), json!(atelier_docx::format::styles(&mut read).unwrap()), "les styles du fichier");
+        assert!(s.undo(&rev, redo).is_err(), "plus rien dans ce sens");
+    }
+
+    // Une retouche de l'agent que le panneau n'a pas encore vue : ⌘Z ne
+    // l'annule pas, le panneau relit d'abord.
+    atelier_docx::edit_file_as(&path, Some(&rev), &Origin { source: "agent", author: "Claude", label: "retouche" }, |d| {
+        apply(d, &Op::Insert { paragraph: "p1".into(), at: 0, with: "Agent. ".into(), props: None }, true, &sig("Claude"))
+    }).unwrap();
+    assert!(s.undo(&rev, false).unwrap_err().is_conflict());
+    let (_, _) = s.undo(&s.revision().to_string(), false).unwrap();
+    assert_eq!(mem_text(&s), start);
+}
+
+#[test]
 fn le_journal_est_rejoue_apres_un_arret_brutal() {
     let (_d, path) = temp_doc(&build("christophe"));
     let rev0 = revision_of(&std::fs::read(&path).unwrap());

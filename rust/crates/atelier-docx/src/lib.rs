@@ -328,6 +328,21 @@ impl Docx {
         Ok(sheet)
     }
 
+    /// Reprend les styles, le thème et les listes que `other` a déjà lus, si
+    /// ce sont les mêmes à la lettre (document relu après une écriture).
+    pub(crate) fn share_sheet(&mut self, other: &mut Docx) -> Result<()> {
+        if self.sheet.is_none() && other.sheet.is_some() {
+            for name in [STYLES, THEME, NUMBERING] {
+                other.load(name)?;
+                if self.load(name)? != other.parts.get(name) {
+                    return Ok(());
+                }
+            }
+            self.sheet = other.sheet.clone();
+        }
+        Ok(())
+    }
+
     /// Les deux copies ont-elles les mêmes styles, déjà lus ?
     pub(crate) fn same_sheet(&self, other: &Docx) -> bool {
         matches!((&self.sheet, &other.sheet), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
@@ -425,7 +440,15 @@ impl Docx {
     }
 
     pub fn model(&mut self) -> Result<DocModel> {
-        model::build(self)
+        let (digest, bytes) = (self.digest.clone(), self.bytes.clone());
+        std::thread::scope(|s| {
+            // L'empreinte d'un paquet plein de figures se calcule pendant
+            // la lecture du texte.
+            if digest.get().is_none() {
+                s.spawn(|| digest.get_or_init(|| revision_of(&bytes)));
+            }
+            model::build(self)
+        })
     }
 }
 
@@ -548,9 +571,14 @@ pub(crate) fn commit(path: &Path, docx: &Docx, before: &[u8], before_rev: &str, 
 pub(crate) fn prepare(docx: &Docx, before: &[u8], before_rev: &str) -> Result<(Docx, DocModel)> {
     let bytes = docx.to_bytes()?;
     let mut fresh = Docx::from_bytes(bytes)?;
-    let model = fresh.model()?;
-    check::guard(before, before_rev, &mut fresh)?;
-    Ok((fresh, model))
+    let mut checked = fresh.clone();
+    // La relecture et le contrôle ne dépendent pas l'un de l'autre.
+    let (model, guard) = std::thread::scope(|s| {
+        let guard = s.spawn(|| check::guard(before, before_rev, &mut checked));
+        (fresh.model(), guard.join())
+    });
+    guard.unwrap_or_else(|_| err("contrôle interrompu : le fichier n'a pas été touché"))?;
+    Ok((fresh, model?))
 }
 
 /// Verrou dans le dossier temporaire, nommé d'après le chemin : rien ne

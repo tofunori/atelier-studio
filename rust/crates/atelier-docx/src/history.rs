@@ -15,7 +15,7 @@
 //! par son contenu. Seuls les pas fins d'annulation au-delà de la fenêtre
 //! (`MAX_STEPS`) cèdent leur place.
 
-use crate::{DocxError, Result, err, revision_of, write_atomic, write_atomic_as};
+use crate::{Docx, DocxError, Result, err, revision_of, write_atomic, write_atomic_as};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -422,11 +422,17 @@ pub fn undo(path: &Path, expected: &str, redo: bool) -> Result<Undone> {
     lock.lock()?;
     crate::refuse_if_open_in_word(path)?;
     let current = std::fs::read(path)?;
-    let current_rev = revision_of(&current);
-    if current_rev != expected {
+    if revision_of(&current) != expected {
         return err(crate::CONFLICT);
     }
-    let dir = attach(path, &current_rev);
+    Ok(step_back(path, &current, expected, redo)?.0)
+}
+
+/// [`undo`], sous le verrou du document et quand ce que le fichier contient
+/// est déjà connu (`current`, révision `current_rev`). Rend aussi le
+/// document remis en place.
+pub(crate) fn step_back(path: &Path, current: &[u8], current_rev: &str, redo: bool) -> Result<(Undone, Docx)> {
+    let dir = attach(path, current_rev);
     let mut j = open_journal(&dir);
     let stack = if redo { &mut j.redo } else { &mut j.undo };
     let Some(step) = stack.last().cloned() else {
@@ -436,15 +442,15 @@ pub fn undo(path: &Path, expected: &str, redo: bool) -> Result<Undone> {
         return err("le document a changé hors d'Atelier depuis (Word ou un nouveau tour) : plus rien à annuler ici");
     }
     let bytes = std::fs::read(blob(&dir, &step.before)).map_err(|_| DocxError("la version d'avant manque dans l'historique".into()))?;
-    if revision_of(&bytes) != step.before {
+    let docx = Docx::from_bytes(bytes)?;
+    if docx.revision() != step.before {
         return err("la version d'avant est abîmée dans l'historique : rien n'a été changé");
     }
-    crate::Docx::from_bytes(bytes.clone())?;
     // Le document va être remplacé : sa copie doit tenir seule.
-    keep_blob(&dir, &current_rev, &current, true)?;
-    write_atomic(path, &bytes)?;
+    keep_blob(&dir, current_rev, current, true)?;
+    write_atomic(path, docx.original_bytes())?;
     stack.pop();
-    let back = Step { after: step.before.clone(), before: current_rev, ..step.clone() };
+    let back = Step { after: step.before.clone(), before: current_rev.to_string(), ..step.clone() };
     if redo { j.undo.push(back) } else { j.redo.push(back) }
     j.last = step.before.clone();
     let dropped = trim(&dir, &mut j);
@@ -452,7 +458,7 @@ pub fn undo(path: &Path, expected: &str, redo: bool) -> Result<Undone> {
     store(&dir, &j)?;
     forget(&dir, &j, &old);
     let label = describe(&step);
-    Ok(Undone { revision: step.before, label })
+    Ok((Undone { revision: step.before, label }, docx))
 }
 
 /// Octets d'une version reçue ou d'un jalon gardés (pour les rouvrir ou

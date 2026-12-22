@@ -194,9 +194,8 @@ impl Session {
         let st = stamp(&path);
         drop(held);
         let mut docx = Docx::from_bytes(bytes.to_vec())?;
-        let disk_rev = docx.revision();
-        let mut model = docx.model()?;
-        model.revision = disk_rev.clone();
+        let model = docx.model()?;
+        let disk_rev = model.revision.clone();
         let styles = styles_of(&mut docx)?;
         let nonce = format!("s{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
         let now = Instant::now();
@@ -408,16 +407,21 @@ impl Session {
                 ));
             }
         }
-        self.reload(bytes, now)?;
+        self.restart(Docx::from_bytes(bytes)?, now)?;
         Ok(true)
     }
 
-    fn reload(&mut self, bytes: Vec<u8>, st: Option<Stamp>) -> Result<()> {
-        let mut docx = Docx::from_bytes(bytes)?;
-        let rev = docx.revision();
-        let mut model = docx.model()?;
-        model.revision = rev.clone();
-        self.styles = styles_of(&mut docx)?;
+    /// Les styles à montrer pour `docx` : ceux d'avant s'il a gardé les mêmes.
+    fn styles_for(&self, docx: &mut Docx) -> Result<Value> {
+        if docx.same_sheet(&self.docx) { Ok(self.styles.clone()) } else { styles_of(docx) }
+    }
+
+    /// Repart de `docx`, tel que le fichier le contient maintenant.
+    fn restart(&mut self, mut docx: Docx, st: Option<Stamp>) -> Result<()> {
+        docx.share_sheet(&mut self.docx)?;
+        let model = docx.model()?;
+        let rev = model.revision.clone();
+        self.styles = self.styles_for(&mut docx)?;
         self.disk = docx.bytes.clone();
         self.disk_rev = rev.clone();
         self.stamp = st;
@@ -448,7 +452,7 @@ impl Session {
         let written = write_states(&self.path, &self.disk, &self.disk_rev, &self.pending)?;
         let n = self.pending.len();
         match written {
-            Some((k, fresh, model)) => {
+            Some((k, mut fresh, model)) => {
                 if k < n {
                     let kept = &self.pending[k - 1];
                     self.error = Some(format!(
@@ -464,8 +468,9 @@ impl Session {
                 }
                 self.disk = fresh.bytes.clone();
                 self.disk_rev = fresh.revision();
+                fresh.share_sheet(&mut self.docx)?;
+                self.styles = self.styles_for(&mut fresh)?;
                 self.docx = fresh;
-                self.styles = styles_of(&mut self.docx)?;
                 self.stamp = stamp(&self.path);
                 self.pending.clear();
                 self.first_pending = None;
@@ -475,10 +480,36 @@ impl Session {
                 set_aside(&self.path);
                 let bytes = std::fs::read(&self.path)?;
                 let st = stamp(&self.path);
-                self.reload(bytes, st)?;
+                self.restart(Docx::from_bytes(bytes)?, st)?;
             }
         }
         Ok(())
+    }
+
+    /// Annule (ou rétablit) la dernière retouche d'Atelier, la sienne ou
+    /// celle de l'agent. `expected` : révision affichée par le panneau.
+    /// Rend ce qui a été annulé et le delta du modèle.
+    pub fn undo(&mut self, expected: &str, redo: bool) -> Result<(String, Value)> {
+        self.last_use = Instant::now();
+        // Une fois écrite, chaque retouche est un pas de l'historique.
+        self.flush()?;
+        let lock = self.lock.try_clone()?;
+        let _held = Held::new(&lock)?;
+        refuse_if_open_in_word(&self.path)?;
+        // Relu avant de comparer : sinon ⌘Z annulerait une retouche de
+        // l'agent que le panneau n'a pas encore vue.
+        self.sync_locked()?;
+        if let Some(e) = self.error.take() {
+            return Err(DocxError(format!("{RESET}{e}")));
+        }
+        if self.rev != expected || !self.pending.is_empty() {
+            return err(CONFLICT);
+        }
+        // Le fichier est celui que la séance tient : inutile de le relire.
+        let (done, docx) = history::step_back(&self.path, &self.disk, &self.disk_rev, redo)?;
+        let (model, styles) = (self.model.clone(), self.styles.clone());
+        self.restart(docx, stamp(&self.path))?;
+        Ok((done.label, delta(&model, &self.model, &styles, &self.styles, expected)))
     }
 
     /// Erreur en attente (retour au dernier état sain), rendue une fois.
