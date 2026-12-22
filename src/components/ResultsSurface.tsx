@@ -11,16 +11,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { LazyBoundary, lazyWithRetry } from "./LazyBoundary";
 import { localImagePreviewUrl } from "../lib/localImage";
-import { Button, EmptyState, IconButton, RowButton, SearchField, SegmentedControl, Spinner, showError, showSuccess } from "./ui";
+import { onMac } from "../lib/shortcutLabel";
+import {
+  Button, EmptyState, IconButton, InlineNotice, RowButton, SearchField, SegmentedControl, Spinner, showError, showSuccess,
+} from "./ui";
 import { LazyDropdownMenu, type LazyDropdownMenuItem } from "./ui/LazyDropdownMenu";
+import { BarGap, PaneBar, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
 import {
   countByKind, detailMeta, formatDay, formatStamp, originLabel, reproduceDraft, staleSentence, strings, visibleResults,
   type InputState, type ResultBrief, type ResultDetail, type ResultFilter, type ResultKind, type ResultOrigin,
   type ResultSummary, type ResultView,
 } from "./results/resultsModel";
 import {
-  ChevronDownIcon, ChevronRightIcon, CircleAlertIcon, EllipsisIcon, FileCodeIcon, FileTextIcon, ImageIcon, LayoutGridIcon,
-  ListIcon, MessageSquareIcon, RotateCcwIcon, SquareTerminalIcon, StarIcon, TableIcon, TerminalIcon, type LucideIcon,
+  ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CircleAlertIcon, EllipsisIcon, FileCodeIcon, FileTextIcon, ImageIcon,
+  LayersIcon, LayoutGridIcon, ListIcon, MessageSquareIcon, RotateCcwIcon, SquareTerminalIcon, StarIcon, TableIcon, TerminalIcon, type LucideIcon,
 } from "lucide-react";
 import "./ResultsSurface.css";
 
@@ -39,6 +43,7 @@ const KIND_ICONS: Record<ResultKind, LucideIcon> = { figure: ImageIcon, table: T
 const ORIGIN_ICONS: Record<ResultOrigin["kind"], LucideIcon> = {
   script: FileCodeIcon, cell: SquareTerminalIcon, command: TerminalIcon, turn: MessageSquareIcon,
 };
+const FILTERS: [ResultFilter, LucideIcon][] = [["all", LayersIcon], ["figure", ImageIcon], ["table", TableIcon], ["pdf", FileTextIcon]];
 const LIST_ICON = icon(ListIcon);
 const GRID_ICON = icon(LayoutGridIcon);
 const REPLAY_ICON = icon(RotateCcwIcon, 12);
@@ -157,7 +162,7 @@ function breakable(name: string): React.ReactNode {
 }
 
 function StaleMark() {
-  return <span className="res-stale">{icon(CircleAlertIcon, 12)}{strings().staleMark}</span>;
+  return <span className="res-stale" title={strings().staleMark}>{icon(CircleAlertIcon, 12)}<span>{strings().staleMark}</span></span>;
 }
 
 function Origin({ origin, size = 12 }: { origin: ResultOrigin; size?: number }) {
@@ -212,7 +217,7 @@ function Links({ title, items, onSelect }: { title: string; items: ResultBrief[]
 }
 
 function Detail({
-  ws, summary, detail, loading, error, root, send, resolve, onToggleStar, onSelect, onOpenFile,
+  ws, summary, detail, loading, error, root, send, resolve, onToggleStar, onSelect, onOpenFile, onBack,
 }: {
   ws: WebSocket | null;
   summary: ResultSummary;
@@ -225,6 +230,7 @@ function Detail({
   onToggleStar: (result: ResultSummary) => void;
   onSelect: (path: string) => void;
   onOpenFile: (rel: string) => void;
+  onBack: () => void;
 }) {
   const s = strings();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -280,7 +286,12 @@ function Detail({
 
   return (
     <aside className="res-detail" aria-label={head.name}>
-      <div className="res-preview"><Thumb result={summary} root={root} resolve={resolve} size="big" /></div>
+      <PaneBar className="res-back">
+        <Button variant="ghost" onClick={onBack}><ChevronLeftIcon />{s.title}</Button>
+      </PaneBar>
+      <RowButton className="res-preview" aria-label={s.openNamed(head.name)} title={s.openNamed(head.name)} onClick={() => onOpenFile(summary.path)}>
+        <Thumb result={summary} root={root} resolve={resolve} size="big" />
+      </RowButton>
       <div className="res-detail-title">
         <h3 className="res-detail-name" title={head.path}>{head.name}</h3>
         <Star result={summary} onToggle={onToggleStar} />
@@ -293,9 +304,9 @@ function Detail({
         </div>
       )}
       <div className="res-actions">
-        <Button variant="secondary" disabled={!detail} title={s.reproduceHint} onClick={reproduce}>{REPLAY_ICON}{s.reproduce}</Button>
+        <Button disabled={!detail} title={s.reproduceHint} onClick={reproduce}>{REPLAY_ICON}{s.reproduce}</Button>
         <Button variant="ghost" onClick={() => onOpenFile(summary.path)}>{s.open}</Button>
-        <Button variant="ghost" onClick={reveal}>{s.reveal}</Button>
+        <Button variant="ghost" onClick={reveal}>{onMac() ? s.reveal : s.revealLinux}</Button>
         <span className="res-spacer" />
         <LazyDropdownMenu open={menuOpen} onOpenChange={setMenuOpen} align="end" label={s.more} items={menu}
           trigger={<IconButton size="s" label={s.more} title={s.more}>{MORE_ICON}</IconButton>} />
@@ -424,6 +435,8 @@ function ProjectResults({ ws, projectRoot, visible, onOpenFile, previewUrl = loc
   const [newestFirst, setNewestFirst] = useState(true);
   const [view, setView] = useState<ResultView>(storedView);
   const [selected, setSelected] = useState<string | null>(null);
+  // Volet étroit : la liste OU le détail ; un résultat choisi y prend toute la place.
+  const [reading, setReading] = useState(false);
   const [detail, setDetail] = useState<ResultDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
@@ -525,57 +538,61 @@ function ProjectResults({ ws, projectRoot, visible, onOpenFile, previewUrl = loc
   // Un lien « dépend de » peut pointer hors du filtre en cours : on le lève.
   const select = useCallback((path: string) => {
     setSelected(path);
+    setReading(true);
     setFilter((active) => (active === "all" || results.find((r) => r.path === path)?.kind === active ? active : "all"));
     setQuery("");
   }, [results]);
 
   if (!projectRoot) return <div className="res-surface"><EmptyState title={s.noProject} /></div>;
 
-  const filterLabel = (key: ResultFilter) => (key === "all"
-    ? s.all
-    : <>{s[key]}<span className="res-filter-count">{counts[key]}</span></>);
   const empty = loaded && !error && results.length === 0;
 
   return (
     <div className="res-surface" data-view={view}>
-      <header className="res-head">
-        <h2 className="res-title">{s.title}</h2>
-        {results.length > 0 && (
-          <span className="res-count">{[s.count(results.length), staleCount ? s.staleCount(staleCount) : ""].filter(Boolean).join(" · ")}</span>
-        )}
-        <span className="res-spacer" />
-        {/* Filtres, recherche et bascule n'ont de sens que s'il y a des résultats. */}
+      <SurfaceBar>
+        <SegmentedControl className="seg-fold" label={s.filters} value={filter} onChange={(v) => setFilter(v as ResultFilter)}
+          options={FILTERS.map(([key, Icon]) => ({
+            value: key,
+            label: (
+              <>
+                {icon(Icon, 16)}
+                <span className="seg-name">{s[key]}</span>
+                {key !== "all" && counts[key] > 0 && <span className="bar-count">{counts[key]}</span>}
+              </>
+            ),
+            ariaLabel: s[key],
+            title: s[key],
+          }))} />
+        <BarGap />
+        {/* Chercher et changer de vue n'ont de sens que s'il y a des résultats. */}
         {results.length > 0 && (
           <>
-            <SegmentedControl className="res-seg" label={s.filters} value={filter} onChange={(v) => setFilter(v as ResultFilter)}
-              options={(["all", "figure", "table", "pdf"] as ResultFilter[]).map((key) => ({ value: key, label: filterLabel(key), ariaLabel: key === "all" ? s.all : s[key] }))} />
-            <SearchField className="res-search" value={query} onChange={(e) => setQuery(e.target.value)}
-              placeholder={s.search} aria-label={s.search} />
-            <SegmentedControl className="res-seg" label={s.view} value={view} onChange={changeView}
+            <SearchField value={query} onChange={(e) => setQuery(e.target.value)} placeholder={s.search} aria-label={s.search} />
+            <SegmentedControl label={s.view} value={view} onChange={changeView}
               options={[
                 { value: "list", label: LIST_ICON, ariaLabel: s.list, title: s.list },
                 { value: "grid", label: GRID_ICON, ariaLabel: s.grid, title: s.grid },
               ]} />
           </>
         )}
-      </header>
-      {error && <div className="res-notice">{error}</div>}
-      {truncated && <div className="res-notice">{s.truncated}</div>}
+      </SurfaceBar>
+      {error && <InlineNotice tone="error" className="res-notice">{error}</InlineNotice>}
+      {truncated && <InlineNotice className="res-notice">{s.truncated}</InlineNotice>}
       {!recipes && results.length > 0 && (
-        <div className="res-notice">
-          <span>{s.recipesOffNotice}</span>
-          <Button variant="secondary" size="sm" onClick={turnRecipesOn}>{s.turnOn}</Button>
-        </div>
+        <InlineNotice className="res-notice">
+          <span className="res-spacer">{s.recipesOffNotice}</span>
+          <Button size="sm" onClick={turnRecipesOn}>{s.turnOn}</Button>
+        </InlineNotice>
       )}
       {!loaded && loading && <div className="res-note res-note-pad"><Spinner size={12} />{s.loading}</div>}
       {empty && (
         <EmptyState title={s.emptyTitle} description={recipes ? s.emptyOn : s.emptyOff}
-          actions={recipes ? undefined : <Button variant="secondary" onClick={turnRecipesOn}>{s.turnOn}</Button>} />
+          actions={recipes ? undefined : <Button onClick={turnRecipesOn}>{s.turnOn}</Button>} />
       )}
       {results.length > 0 && (
-        <div className="res-body">
+        <div className="res-body" data-open={reading ? "" : undefined}>
           <div className="res-main">
-            {shown.length === 0 && <div className="res-note res-note-pad">{s.noMatch}</div>}
+            {shown.length === 0 && <EmptyState title={s.noMatch} />}
             {shown.length > 0 && view === "list" && (
               <div className="res-list">
                 <div className="res-list-head">
@@ -590,7 +607,7 @@ function ProjectResults({ ws, projectRoot, visible, onOpenFile, previewUrl = loc
                 {shown.map((result) => (
                   <div key={result.path} className="res-row" data-selected={result.path === currentPath || undefined}>
                     <RowButton className="res-row-main" aria-current={result.path === currentPath ? "true" : undefined}
-                      title={result.path} onClick={() => setSelected(result.path)}>
+                      title={result.path} onClick={() => { setSelected(result.path); setReading(true); }}>
                       <Thumb result={result} root={projectRoot} resolve={previewUrl} size="mini" />
                       <span className="res-name"><span className="res-name-text">{result.name}</span><span className="res-version-tag">v{result.version}</span></span>
                       <Origin origin={result.origin} />
@@ -607,7 +624,7 @@ function ProjectResults({ ws, projectRoot, visible, onOpenFile, previewUrl = loc
                 {shown.map((result) => (
                   <div key={result.path} className="res-card" data-selected={result.path === currentPath || undefined}>
                     <RowButton className="res-card-main" aria-current={result.path === currentPath ? "true" : undefined}
-                      title={result.path} onClick={() => setSelected(result.path)}>
+                      title={result.path} onClick={() => { setSelected(result.path); setReading(true); }}>
                       <Thumb result={result} root={projectRoot} resolve={previewUrl} size="card" />
                       <span className="res-card-name">{breakable(result.name)}</span>
                       <span className="res-card-line"><Origin origin={result.origin} size={12} /></span>
@@ -627,9 +644,12 @@ function ProjectResults({ ws, projectRoot, visible, onOpenFile, previewUrl = loc
           {current && (
             <Detail key={`${current.path}@${current.version}`} ws={ws} summary={current} detail={detail?.path === current.path ? detail : null} loading={detailLoading}
               error={detailError} root={projectRoot} send={send} resolve={previewUrl}
-              onToggleStar={toggleStar} onSelect={select} onOpenFile={onOpenFile} />
+              onToggleStar={toggleStar} onSelect={select} onOpenFile={onOpenFile} onBack={() => setReading(false)} />
           )}
         </div>
+      )}
+      {results.length > 0 && (
+        <SurfaceFoot>{[s.count(results.length), staleCount ? s.staleCount(staleCount) : ""].filter(Boolean).join(" · ")}</SurfaceFoot>
       )}
     </div>
   );
