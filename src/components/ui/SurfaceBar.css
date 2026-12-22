@@ -41,6 +41,15 @@
 .doc-bar .doc-seg.ui-seg button:not([aria-checked="true"]) { padding: 0; }
 .doc-bar .doc-seg.ui-seg button[aria-checked="true"] .mode-label { display: inline; }
 
+/* .seg-fold : les noms tant qu'ils tiennent ; dans un panneau étroit, comme
+   .doc-seg. */
+.doc-bar .seg-fold svg { display: none; }
+
+@container pane (max-width: 520px) {
+  .doc-bar .seg-fold svg { display: block; }
+  .doc-bar .seg-fold button:not([aria-checked="true"]) .seg-name { display: none; }
+}
+
 /* Un compte accolé à un nom : même corps, plus éteint. */
 .doc-bar .bar-count { color: var(--doc-ink3); }
 
@@ -48,6 +57,7 @@
 .doc-bar .ui-search {
   flex: 0 1 200px;
   min-width: 88px;
+  margin-right: var(--sp-1);
 }
 
 .doc-bar .ui-search .ui-search-input {

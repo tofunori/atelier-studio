@@ -7,11 +7,13 @@
 // relayés par sidecarRelays sous l'événement fenêtre `project-history`.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AtelierDiffView from "./AtelierDiffView";
+import { FilePath, FileStats } from "./FilePath";
 import { Input } from "./shadcn/input";
 import {
-  Button, EmptyState, IconButton, Popover, PopoverContent, PopoverTitle, PopoverTrigger, RowButton,
+  Button, EmptyState, IconButton, InlineNotice, Popover, PopoverContent, PopoverTitle, PopoverTrigger, RowButton,
   SegmentedControl, Select, Spinner, showError, showSuccess,
 } from "./ui";
+import { BarGap, BarSep, PaneBar, SurfaceBar } from "./ui/SurfaceBar";
 import {
   churn, compareSha, entryMeta, entryTitle, filterEntries, formatTime, groupByDay, historyPaths,
   momentLabel, restoreLabel, restoreTarget, strings,
@@ -19,7 +21,10 @@ import {
 } from "./history/historyModel";
 import "./HistorySurface.css";
 
-import { ArrowUpDownIcon, BotIcon, ChevronRightIcon, FileIcon, FlagIcon, GitCommitHorizontalIcon, MessageSquareIcon, PencilIcon, RotateCcwIcon, RotateCwIcon } from "lucide-react";
+import {
+  BotIcon, ChevronLeftIcon, ChevronRightIcon, FileInputIcon, FlagIcon, FlagOffIcon, GitCommitHorizontalIcon, GitCompareArrowsIcon,
+  HistoryIcon, MessageSquareIcon, PencilIcon, RotateCcwIcon, RotateCwIcon,
+} from "lucide-react";
 /** Écoute les réponses projectHistory* sur la socket (sans relais dans l'entrée). */
 function listenHistory(ws: WebSocket | null, handler: (msg: any) => void) {
   if (!ws) return () => {};
@@ -39,17 +44,18 @@ let sequence = 0;
 const nextId = () => `h${Date.now().toString(36)}${(sequence++).toString(36)}`;
 
 const ICONS = {
-  turn: <BotIcon size={14} />,
-  edit: <PencilIcon size={14} />,
-  version: <FlagIcon size={14} />,
-  commit: <GitCommitHorizontalIcon size={14} />,
-  restore: <RotateCcwIcon size={14} />,
+  turn: <BotIcon />,
+  edit: <PencilIcon />,
+  version: <FlagIcon />,
+  commit: <GitCommitHorizontalIcon />,
+  restore: <RotateCcwIcon />,
 };
-const FILE_ICON = <FileIcon size={14} />;
-const COMPARE_ICON = <ArrowUpDownIcon size={14} />;
-const REFRESH_ICON = <RotateCwIcon size={14} />;
-const CHAT_ICON = <MessageSquareIcon size={14} />;
-const CHEVRON = <ChevronRightIcon size={12} />;
+const FILTERS: [HistoryFilter, React.ReactNode][] = [
+  ["all", <HistoryIcon />], ["versions", ICONS.version], ["agent", ICONS.turn], ["me", ICONS.edit], ["commits", ICONS.commit],
+];
+const CHEVRON = <ChevronRightIcon className="hist-chevron" aria-hidden="true" />;
+/** Au-delà, les fichiers d'une entrée se montrent à la demande. */
+const FILES_SHOWN = 12;
 
 function send(ws: WebSocket | null, message: Record<string, unknown>) {
   if (ws?.readyState !== WebSocket.OPEN) return false;
@@ -57,34 +63,25 @@ function send(ws: WebSocket | null, message: Record<string, unknown>) {
   return true;
 }
 
-function Churn({ files }: { files: HistoryFile[] }) {
-  const c = churn(files);
-  if (!c.known) return null;
-  return (
-    <span className="hist-churn">
-      {c.add > 0 && <span className="hist-add">+{c.add}</span>}
-      {c.del > 0 && <span className="hist-del">−{c.del}</span>}
-    </span>
-  );
+function Note({ children }: { children: React.ReactNode }) {
+  return <div className="hist-note">{children}</div>;
 }
 
 function DiffBody({ state, path }: { state: DiffState | undefined; path: string }) {
   const s = strings();
-  if (!state || state.loading) return <div className="hist-diff-note"><Spinner size={12} />{s.diffLoading}</div>;
-  if (state.error) return <div className="hist-diff-note">{state.error === "pruned" ? s.pruned : state.error}</div>;
+  if (!state || state.loading) return <Note><Spinner size={12} />{s.diffLoading}</Note>;
+  if (state.error) return <Note>{state.error === "pruned" ? s.pruned : state.error}</Note>;
   const before = state.before, after = state.after;
-  if (before?.state === "binary" || after?.state === "binary") return <div className="hist-diff-note">{s.binary}</div>;
-  if (before?.state === "large" || after?.state === "large") return <div className="hist-diff-note">{s.large}</div>;
+  if (before?.state === "binary" || after?.state === "binary") return <Note>{s.binary}</Note>;
+  if (before?.state === "large" || after?.state === "large") return <Note>{s.large}</Note>;
   const b = before?.state === "text" ? before.text : "";
   const a = after?.state === "text" ? after.text : "";
-  if (b === a) return <div className="hist-diff-note">{s.noChange}</div>;
+  if (b === a) return <Note>{s.noChange}</Note>;
   return (
     <>
-      {before?.state === "missing" && <div className="hist-diff-note">{s.missingBefore}</div>}
-      {after?.state === "missing" && <div className="hist-diff-note">{s.missingAfter}</div>}
-      <div className="hist-diff">
-        <AtelierDiffView before={b} after={a} path={path} compact />
-      </div>
+      {before?.state === "missing" && <Note>{s.missingBefore}</Note>}
+      {after?.state === "missing" && <Note>{s.missingAfter}</Note>}
+      <AtelierDiffView before={b} after={a} path={path} compact />
     </>
   );
 }
@@ -121,73 +118,110 @@ function useDiffs(ws: WebSocket | null, projectRoot: string) {
   return { diffs, request, reset };
 }
 
-function EntryDetail({
-  entry, ws, projectRoot, diffs, requestDiff, onOpenFile, onRestore, onRemoveVersion, busy, repo,
+/** Les fichiers d'une entrée : chacun se déplie sur son diff, et porte alors
+ *  ses gestes. Le premier est ouvert d'office. */
+function EntryFiles({
+  entry, diffs, requestDiff, onOpenFile, onRestore, busy, repo,
 }: {
   entry: HistoryEntry;
-  ws: WebSocket | null;
-  projectRoot: string;
   diffs: Record<string, DiffState>;
   requestDiff: (key: string, path: string, before: HistoryRef, after: HistoryRef) => void;
   onOpenFile: (rel: string) => void;
   onRestore: (entry: HistoryEntry, file: HistoryFile) => void;
-  onRemoveVersion: (entry: HistoryEntry) => void;
   busy: boolean;
   repo: boolean;
 }) {
   const s = strings();
-  const [selected, setSelected] = useState(entry.files[0]?.path ?? "");
+  const [openPath, setOpenPath] = useState(entry.files[0]?.path ?? "");
   const [againstNow, setAgainstNow] = useState(false);
-  const file = entry.files.find((f) => f.path === selected) ?? entry.files[0];
+  const [all, setAll] = useState(false);
+  const file = entry.files.find((f) => f.path === openPath);
   const key = file ? `${entry.id}|${file.path}|${againstNow ? "now" : "change"}` : "";
   useEffect(() => {
-    if (!file || !ws) return;
+    if (!file) return;
     if (againstNow) requestDiff(key, file.path, restoreTarget(entry, file), { disk: true });
     else requestDiff(key, file.path, file.before, file.after);
-  }, [againstNow, entry, file, key, projectRoot, requestDiff, ws]);
-  if (!file) return null;
+  }, [againstNow, entry, file, key, requestDiff]);
+  const restoreName = entry.kind === "restore" ? s.undoRestore : s.restoreFile;
+  const shown = all ? entry.files : entry.files.slice(0, FILES_SHOWN);
   return (
-    <div className="hist-detail">
-      {entry.files.length > 1 && (
-        <div className="hist-files" role="listbox" aria-label={s.files(entry.files.length)}>
-          {entry.files.map((f) => (
-            <RowButton key={f.path} role="option" aria-selected={f.path === file.path} className="hist-file"
-              onClick={() => setSelected(f.path)} title={f.path}>
-              <span className="hist-file-icon">{FILE_ICON}</span>
-              <span className="hist-file-path">{f.path}</span>
-              <Churn files={[f]} />
-            </RowButton>
-          ))}
-        </div>
+    <div className="hist-files">
+      {shown.map((f) => {
+        const open = f === file;
+        return (
+          <div key={f.path} className="hist-file" data-open={open || undefined}>
+            <PaneBar>
+              <RowButton className="hist-file-name" aria-expanded={open} onClick={() => setOpenPath(open ? "" : f.path)}>
+                {CHEVRON}
+                <FilePath path={f.path} />
+                {!(open && againstNow) && <FileStats add={f.add} del={f.del} />}
+              </RowButton>
+              {open && (
+                <>
+                  <BarGap />
+                  <IconButton label={s.compareNow} title={s.compareNow} aria-pressed={againstNow} onClick={() => setAgainstNow((v) => !v)}>
+                    <GitCompareArrowsIcon />
+                  </IconButton>
+                  <IconButton label={s.openFile} title={s.openFile} onClick={() => onOpenFile(f.path)}><FileInputIcon /></IconButton>
+                  {repo && (
+                    <Button variant="ghost" title={restoreName} loading={busy} onClick={() => onRestore(entry, f)}>
+                      {ICONS.restore}<span className="bar-name">{restoreName}</span>
+                    </Button>
+                  )}
+                </>
+              )}
+            </PaneBar>
+            {open && <DiffBody state={diffs[key]} path={f.path} />}
+          </div>
+        );
+      })}
+      {shown.length < entry.files.length && (
+        <RowButton className="hist-more" onClick={() => setAll(true)}>{s.moreFiles(entry.files.length - shown.length)}</RowButton>
       )}
-      <div className="hist-card">
-        <div className="hist-card-head">
-          <span className="hist-file-icon">{FILE_ICON}</span>
-          <span className="hist-card-path" title={file.path}>{file.path}</span>
-          {!againstNow && <Churn files={[file]} />}
-          {againstNow && <span className="hist-card-note">{s.compareNow}</span>}
-        </div>
-        <DiffBody state={diffs[key]} path={file.path} />
-        <div className="hist-actions">
-          {repo && (
-            <Button variant="secondary" loading={busy} onClick={() => onRestore(entry, file)}>
-              {ICONS.restore}{entry.kind === "restore" ? s.undoRestore : s.restoreFile}
-            </Button>
-          )}
-          <Button variant="ghost" onClick={() => setAgainstNow((v) => !v)}>
-            {COMPARE_ICON}{againstNow ? s.thisChange : s.compareNow}
-          </Button>
-          <Button variant="ghost" onClick={() => onOpenFile(file.path)}>{FILE_ICON}{s.openFile}</Button>
-          {entry.kind === "turn" && entry.threadId && (
-            <Button variant="ghost" onClick={() => window.dispatchEvent(new CustomEvent("open-thread", { detail: { threadId: entry.threadId } }))}>
-              {CHAT_ICON}{s.openConversation}
-            </Button>
-          )}
-          {entry.kind === "version" && (
-            <Button variant="ghost" className="hist-remove" onClick={() => onRemoveVersion(entry)}>{s.removeVersion}</Button>
-          )}
-        </div>
-      </div>
+    </div>
+  );
+}
+
+/** Une entrée du fil. Son geste (rouvrir la conversation, retirer la version)
+ *  se montre sous le pointeur ou au clavier. */
+function EntryRow({ entry, open, onToggle, onRemoveVersion, children }: {
+  entry: HistoryEntry;
+  open: boolean;
+  onToggle: () => void;
+  onRemoveVersion: (entry: HistoryEntry) => void;
+  children: React.ReactNode;
+}) {
+  const s = strings();
+  const meta = entryMeta(entry);
+  const total = churn(entry.files);
+  const threadId = entry.kind === "turn" ? entry.threadId : undefined;
+  const tool = Boolean(threadId) || entry.kind === "version";
+  return (
+    <div className="hist-entry" data-kind={entry.kind} data-open={open || undefined} data-tool={tool || undefined}>
+      <RowButton className="hist-row" aria-expanded={open} onClick={onToggle}>
+        <span className="hist-ico">{ICONS[entry.kind]}</span>
+        <span className="hist-text">
+          <span className="hist-title">{entryTitle(entry)}</span>
+          <span className="hist-meta">
+            {meta && <span className="hist-meta-text">{meta}</span>}
+            {entry.kind !== "version" && <FileStats add={total.add} del={total.del} />}
+          </span>
+        </span>
+        <span className="hist-when">{formatTime(entry.ts)}</span>
+        {CHEVRON}
+      </RowButton>
+      {threadId && (
+        <IconButton size="s" className="hist-tool" label={s.openConversation} title={s.openConversation}
+          onClick={() => window.dispatchEvent(new CustomEvent("open-thread", { detail: { threadId } }))}>
+          <MessageSquareIcon />
+        </IconButton>
+      )}
+      {entry.kind === "version" && (
+        <IconButton size="s" className="hist-tool" label={s.removeVersion} title={s.removeVersion} onClick={() => onRemoveVersion(entry)}>
+          <FlagOffIcon />
+        </IconButton>
+      )}
+      {open && children}
     </div>
   );
 }
@@ -209,8 +243,8 @@ function SaveVersion({ disabled, onSave }: { disabled: boolean; onSave: (name: s
   };
   return (
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) window.setTimeout(() => inputRef.current?.focus(), 0); }}>
-      <PopoverTrigger render={<Button variant="secondary" disabled={disabled} />}>
-        {ICONS.version}<span>{s.saveVersion}</span>
+      <PopoverTrigger render={<Button variant="ghost" className="hist-save" disabled={disabled} title={s.saveVersion} />}>
+        {ICONS.version}<span className="bar-name">{s.saveVersion}</span>
       </PopoverTrigger>
       <PopoverContent side="bottom" align="end" plain className="hist-pop">
         <PopoverTitle className="hist-pop-title">{s.saveVersion}</PopoverTitle>
@@ -231,24 +265,28 @@ function SaveVersion({ disabled, onSave }: { disabled: boolean; onSave: (name: s
   );
 }
 
+/** Ce qui a changé entre deux moments : les fichiers à gauche, le diff à droite. */
 function ComparePane({
-  ws, projectRoot, entries, diffs, requestDiff,
+  ws, projectRoot, moments, diffs, requestDiff, onOpenFile, onBack,
 }: {
   ws: WebSocket | null;
   projectRoot: string;
-  entries: HistoryEntry[];
+  moments: HistoryEntry[];
   diffs: Record<string, DiffState>;
   requestDiff: (key: string, path: string, before: HistoryRef, after: HistoryRef) => void;
+  onOpenFile: (rel: string) => void;
+  onBack: () => void;
 }) {
   const s = strings();
-  const moments = useMemo(() => entries.filter((e) => compareSha(e)), [entries]);
   const [from, setFrom] = useState(() => {
     const first = moments.find((e) => e.kind === "version") ?? moments[0];
     return first ? compareSha(first) ?? "" : "";
   });
   const [to, setTo] = useState("");
-  const [result, setResult] = useState<{ files: HistoryFile[]; error?: string; loading: boolean } | null>(null);
+  const [result, setResult] = useState<{ files: HistoryFile[]; error?: string; loading: boolean }>({ files: [], loading: true });
   const [selected, setSelected] = useState("");
+  // Volet étroit : la liste OU le diff ; un fichier choisi y prend toute la place.
+  const [reading, setReading] = useState(false);
   const requestRef = useRef("");
   useEffect(() => {
     const onMessage = (msg: any) => {
@@ -259,6 +297,7 @@ function ComparePane({
       }));
       setResult({ files, error: msg.error ?? msg.message, loading: false });
       setSelected(files[0]?.path ?? "");
+      setReading(false);
     };
     return listenHistory(ws, onMessage);
   }, [from, to, ws]);
@@ -268,41 +307,54 @@ function ComparePane({
     setResult({ files: [], loading: true });
     send(ws, { type: "projectHistoryCompare", projectRoot, requestId: requestRef.current, from, to: to || null });
   }, [from, projectRoot, to, ws]);
-  const file = result?.files.find((f) => f.path === selected);
+  const file = result.files.find((f) => f.path === selected);
   const key = file ? `cmp|${from}|${to}|${file.path}` : "";
   useEffect(() => {
     if (file) requestDiff(key, file.path, file.before, file.after);
   }, [file, key, requestDiff]);
   const options = moments.map((e) => ({ value: compareSha(e)!, label: momentLabel(e) }));
-  if (!options.length) return <EmptyState title={s.compareHint} />;
-  return (
-    <div className="hist-compare">
-      <div className="hist-compare-bar">
-        <span className="hist-label">{s.from}</span>
-        <Select value={from} onChange={setFrom} options={options} ariaLabel={s.from} className="hist-moment" />
-        <span className="hist-label">{s.to}</span>
-        <Select value={to} onChange={setTo} options={[{ value: "", label: s.now }, ...options]} ariaLabel={s.to} className="hist-moment" />
-        {result && !result.loading && !result.error && <span className="hist-meta-inline">{s.between(result.files.length)}</span>}
-      </div>
-      {result?.loading && <div className="hist-diff-note"><Spinner size={12} />{s.diffLoading}</div>}
-      {result?.error && <div className="hist-diff-note">{result.error}</div>}
-      {result && !result.loading && !result.error && result.files.length === 0 && <div className="hist-diff-note">{s.compareEmpty}</div>}
-      {result && result.files.length > 0 && (
-        <div className="hist-compare-body">
-          <div className="hist-files hist-files--side" role="listbox" aria-label={s.between(result.files.length)}>
-            {result.files.map((f) => (
-              <RowButton key={f.path} role="option" aria-selected={f.path === selected} className="hist-file"
-                onClick={() => setSelected(f.path)} title={f.path}>
-                <span className="hist-file-icon">{FILE_ICON}</span>
-                <span className="hist-file-path">{f.path}</span>
-                <Churn files={[f]} />
-              </RowButton>
-            ))}
-          </div>
-          {file && <div className="hist-card hist-card--fill"><DiffBody state={diffs[key]} path={file.path} /></div>}
+
+  function body() {
+    if (result.loading) return <Note><Spinner size={12} />{s.diffLoading}</Note>;
+    if (result.error) return <EmptyState title={result.error} />;
+    if (!file) return <EmptyState title={s.compareEmpty} />;
+    return (
+      <div className="hist-panes" data-open={reading ? "" : undefined}>
+        <div className="hist-pane-list" role="listbox" aria-label={s.between(result.files.length)}>
+          {result.files.map((f) => (
+            <RowButton key={f.path} role="option" aria-selected={f === file} className="hist-pane-file"
+              onClick={() => { setSelected(f.path); setReading(true); }}>
+              <FilePath path={f.path} />
+              <FileStats add={f.add} del={f.del} />
+            </RowButton>
+          ))}
         </div>
-      )}
-    </div>
+        <section className="hist-pane-view" aria-label={file.path}>
+          <PaneBar>
+            <IconButton className="hist-back" label={s.fileList} title={s.fileList} onClick={() => setReading(false)}><ChevronLeftIcon /></IconButton>
+            <FilePath path={file.path} />
+            <BarGap />
+            <IconButton label={s.openFile} title={s.openFile} onClick={() => onOpenFile(file.path)}><FileInputIcon /></IconButton>
+          </PaneBar>
+          <DiffBody state={diffs[key]} path={file.path} />
+        </section>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <SurfaceBar>
+        <IconButton label={s.timeline} title={s.timeline} onClick={onBack}><ChevronLeftIcon /></IconButton>
+        <span className="hist-word">{s.from}</span>
+        <Select value={from} onChange={setFrom} options={options} ariaLabel={s.from} className="hist-moment" />
+        <span className="hist-word">{s.to}</span>
+        <Select value={to} onChange={setTo} options={[{ value: "", label: s.now }, ...options]} ariaLabel={s.to} className="hist-moment" />
+        <BarGap />
+        {result.files.length > 0 && <span className="doc-text hist-between">{s.between(result.files.length)}</span>}
+      </SurfaceBar>
+      {body()}
+    </>
   );
 }
 
@@ -327,7 +379,7 @@ function ProjectHistory({ ws, projectRoot, visible, onOpenFile }: SurfaceProps) 
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [path, setPath] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [mode, setMode] = useState<"timeline" | "compare">("timeline");
+  const [comparing, setComparing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const listRequest = useRef("");
   const actions = useRef(new Map<string, (msg: any) => void>());
@@ -390,74 +442,74 @@ function ProjectHistory({ ws, projectRoot, visible, onOpenFile }: SurfaceProps) 
   }, [act, refresh]);
 
   const paths = useMemo(() => historyPaths(entries), [entries]);
+  const moments = useMemo(() => entries.filter((entry) => compareSha(entry)), [entries]);
   const visibleEntries = useMemo(() => filterEntries(entries, filter, path), [entries, filter, path]);
   const days = useMemo(() => groupByDay(visibleEntries), [visibleEntries]);
 
   if (!projectRoot) return <div className="hist-surface"><EmptyState title={s.noProject} /></div>;
+  if (comparing) {
+    return (
+      <div className="hist-surface">
+        <ComparePane ws={ws} projectRoot={projectRoot} moments={moments} diffs={diffs} requestDiff={requestDiff}
+          onOpenFile={onOpenFile} onBack={() => setComparing(false)} />
+      </div>
+    );
+  }
+
+  function timeline() {
+    if (error) return <EmptyState title={error} />;
+    if (loading && entries.length === 0) return <Note><Spinner size={12} />{s.loading}</Note>;
+    if (visibleEntries.length === 0) {
+      return entries.length > 0
+        ? <EmptyState title={s.noMatch} />
+        : <EmptyState title={s.empty} description={repo ? s.emptyHelp : s.noRepo} />;
+    }
+    return (
+      <div className="hist-scroll">
+        {!repo && <InlineNotice className="hist-notice">{s.noRepo}</InlineNotice>}
+        {days.map(([day, list]) => (
+          <section key={day} className="hist-day" aria-label={day}>
+            <h3 className="hist-day-title">{day}</h3>
+            {list.map((entry) => (
+              <EntryRow key={entry.id} entry={entry} open={expanded === entry.id}
+                onToggle={() => setExpanded(expanded === entry.id ? null : entry.id)} onRemoveVersion={removeVersion}>
+                <EntryFiles entry={entry} diffs={diffs} requestDiff={requestDiff} onOpenFile={onOpenFile} onRestore={restore}
+                  busy={busy === entry.id} repo={repo} />
+              </EntryRow>
+            ))}
+          </section>
+        ))}
+      </div>
+    );
+  }
 
   return (
-    <div className="hist-surface" data-mode={mode}>
-      <div className="hist-bar">
-        {mode === "timeline" ? (
+    <div className="hist-surface">
+      <SurfaceBar>
+        <SegmentedControl
+          className="seg-fold"
+          label={s.filters}
+          value={filter}
+          onChange={(v) => setFilter(v as HistoryFilter)}
+          options={FILTERS.map(([v, icon]) => ({
+            value: v, label: <>{icon}<span className="seg-name">{s[v]}</span></>, ariaLabel: s[v], title: s[v],
+          }))}
+        />
+        {paths.length > 1 && (
           <>
-            <SegmentedControl
-              label={s.filters}
-              value={filter}
-              onChange={(v) => setFilter(v as HistoryFilter)}
-              options={(["all", "versions", "agent", "me", "commits"] as HistoryFilter[]).map((v) => ({ value: v, label: s[v] }))}
-            />
-            {paths.length > 1 && (
-              <Select value={path} onChange={setPath} ariaLabel={s.allFiles} className="hist-path-select"
-                options={[{ value: "", label: s.allFiles }, ...paths.map((p) => ({ value: p, label: p }))]} />
-            )}
+            <BarSep />
+            <Select value={path} onChange={setPath} ariaLabel={s.allFiles} className="hist-path"
+              options={[{ value: "", label: s.allFiles }, ...paths.map((p) => ({ value: p, label: p }))]} />
           </>
-        ) : null}
-        <span className="hist-spacer" />
-        <Button variant="ghost" onClick={() => setMode(mode === "timeline" ? "compare" : "timeline")} disabled={!repo}>
-          {mode === "timeline" ? <>{COMPARE_ICON}{s.compare}</> : s.timeline}
+        )}
+        <BarGap />
+        <Button variant="ghost" className="hist-compare" title={s.compare} onClick={() => setComparing(true)} disabled={!repo || moments.length === 0}>
+          <GitCompareArrowsIcon /><span className="bar-name">{s.compare}</span>
         </Button>
         <SaveVersion disabled={!repo} onSave={saveVersion} />
-        <IconButton label={s.refresh} title={s.refresh} onClick={refresh}>{REFRESH_ICON}</IconButton>
-      </div>
-      {!repo && <div className="hist-notice">{s.noRepo}</div>}
-      {mode === "compare" ? (
-        <ComparePane ws={ws} projectRoot={projectRoot} entries={entries} diffs={diffs} requestDiff={requestDiff} />
-      ) : (
-        <div className="hist-scroll">
-          {error && <div className="hist-notice">{error}</div>}
-          {loading && entries.length === 0 && <div className="hist-diff-note"><Spinner size={12} />{s.loading}</div>}
-          {!loading && !error && visibleEntries.length === 0 && <EmptyState title={s.empty} description={s.emptyHelp} />}
-          {days.map(([day, list]) => (
-            <section key={day} className="hist-day" aria-label={day}>
-              <h3 className="hist-day-title">{day}</h3>
-              {list.map((entry) => {
-                const open = expanded === entry.id;
-                return (
-                  <div key={entry.id} className="hist-entry" data-kind={entry.kind} data-open={open || undefined}>
-                    <RowButton className="hist-row" aria-expanded={open} onClick={() => setExpanded(open ? null : entry.id)}>
-                      <span className="hist-ico" data-kind={entry.kind}>{ICONS[entry.kind]}</span>
-                      <span className="hist-text">
-                        <span className="hist-title">{entryTitle(entry)}</span>
-                        <span className="hist-meta">
-                          <span className="hist-meta-text">{entryMeta(entry)}</span>
-                          {entry.kind !== "version" && <Churn files={entry.files} />}
-                        </span>
-                      </span>
-                      <span className="hist-when">{formatTime(entry.ts)}</span>
-                      <span className="hist-chevron">{CHEVRON}</span>
-                    </RowButton>
-                    {open && (
-                      <EntryDetail entry={entry} ws={ws} projectRoot={projectRoot} diffs={diffs} requestDiff={requestDiff}
-                        onOpenFile={onOpenFile} onRestore={restore} onRemoveVersion={removeVersion}
-                        busy={busy === entry.id} repo={repo} />
-                    )}
-                  </div>
-                );
-              })}
-            </section>
-          ))}
-        </div>
-      )}
+        <IconButton label={s.refresh} title={s.refresh} onClick={refresh}><RotateCwIcon /></IconButton>
+      </SurfaceBar>
+      {timeline()}
     </div>
   );
 }

@@ -28,18 +28,6 @@ export function shortStatus(file: GitFile) {
   return file.status.trim() || "?";
 }
 
-/** Nom et dossier d'un chemin. Un dossier non suivi arrive avec sa barre
- * finale (« figures/essais/ ») : elle reste au nom, qui sinon serait vide. */
-export function splitPath(path: string): { name: string; folder: string } {
-  const isFolder = path.endsWith("/");
-  const clean = isFolder ? path.slice(0, -1) : path;
-  const slash = clean.lastIndexOf("/");
-  return {
-    name: `${clean.slice(slash + 1)}${isFolder ? "/" : ""}`,
-    folder: slash > 0 ? clean.slice(0, slash) : "",
-  };
-}
-
 /** Une référence telle que Git l'écrit (« HEAD -> main », « tag: v1 »). */
 export function commitRef(decoration: string): { name: string; current: boolean } {
   const head = decoration.startsWith("HEAD -> ");

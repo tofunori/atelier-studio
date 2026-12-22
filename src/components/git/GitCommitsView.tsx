@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field, FieldGroup, FieldLabel } from "../shadcn/field";
 import { Input } from "../shadcn/input";
 import { ScrollArea } from "../shadcn/scroll-area";
+import { FilePath } from "../FilePath";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { IconButton } from "../ui/IconButton";
@@ -15,7 +16,6 @@ import { BarGap, PaneBar } from "../ui/SurfaceBar";
 import { buildCommitGraph, CommitGraph, graphLanes } from "./commitGraph";
 import { DiffView, RawPatch } from "./GitDiffPane";
 import { GitBack, GitDiffHead } from "./GitDiffHead";
-import { GitPath } from "./GitPath";
 import { commitDay, commitMoment, commitRef } from "./gitSurfaceModel";
 import type { GitCommitDetails, GitCommitSummary } from "./types";
 import type { GitSurfaceController } from "./useGitSurfaceController";
@@ -113,7 +113,7 @@ export function GitCommitsView({ controller }: { controller: GitSurfaceControlle
                     <RowButton key={`${file.status}:${file.path}`} className={`git-commit-file${chosen ? " is-active" : ""}`}
                       aria-pressed={chosen} onClick={() => controller.selectCommitFile(file)}>
                       <span className="git-status" data-status={file.status[0]}>{file.status[0]}</span>
-                      <GitPath path={file.path} />
+                      <FilePath path={file.path} />
                     </RowButton>
                   );
                 })}

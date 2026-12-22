@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { MinusIcon, PlusIcon } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { FilePath, FileStats } from "../FilePath";
 import { IconButton } from "../ui/IconButton";
 import { RowButton } from "../ui/RowButton";
 import { LazyDropdownMenu, type LazyDropdownMenuItem } from "../ui/LazyDropdownMenu";
 import { isLowSignalFile, shortStatus } from "./gitSurfaceModel";
-import { GitPath } from "./GitPath";
 import type { GitFile, GitGroup } from "./types";
 import { MoreIcon } from "../icons";
 
@@ -50,12 +50,9 @@ export function GitFileRow({
       data-menu={menuOpen || undefined}>
       <RowButton className="git-file-row" onClick={onSelect} aria-pressed={selected}>
         <span className="git-status" data-status={status}>{status}</span>
-        <GitPath path={file.path} />
+        <FilePath path={file.path} />
         {/* Un fichier non suivi n'a pas de compte : sa rubrique dit qu'il est neuf. */}
-        <span className="git-stats">
-          {!!file.add && <em className="plus">+{file.add}</em>}
-          {!!file.del && <em className="minus">−{file.del}</em>}
-        </span>
+        <FileStats add={file.add} del={file.del} />
       </RowButton>
       <span className="git-file-tools">
         <LazyDropdownMenu

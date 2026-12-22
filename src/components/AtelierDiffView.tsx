@@ -56,6 +56,8 @@ function diffTheme(compact: boolean) {
     "&.cm-merge-b .cm-changedLine, .cm-inlineChangedLine": { backgroundColor: "color-mix(in srgb, var(--status-success) 14%, transparent)" },
     "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "color-mix(in srgb, var(--status-error) 28%, transparent)" },
     "&.cm-merge-b .cm-changedText": { background: "color-mix(in srgb, var(--status-success) 28%, transparent)" },
+    "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "color-mix(in srgb, var(--status-error) 60%, transparent)" },
+    "&.cm-merge-b .cm-changedLineGutter, .cm-inlineChangedLineGutter": { background: "color-mix(in srgb, var(--status-success) 60%, transparent)" },
     ".cm-collapsedLines": {
       padding: "4px 12px",
       background: "var(--surface-hover)",

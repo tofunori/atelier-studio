@@ -1276,7 +1276,7 @@ describe("contrat lot 2 (socle)", () => {
     for (const sel of [
       ".row-time", ".sidebar li.thread-recency-label", ".sidebar button.pnav-more", ".pnav-row .prov-ico",
       ".cmdk-footer", ".resume-date", ".tool-duration", ".timeline-stamp", ".msg-actions", ".msg-actions button",
-      ".agent-row-type", ".changed-files-dir", ".git-path-dir", ".hl-foot", ".kb-meta", ".ur-l", ".ur-sub",
+      ".agent-row-type", ".changed-files-dir", ".file-path-dir", ".hl-foot", ".kb-meta", ".ur-l", ".ur-sub",
       ".ur-mrow em", ".pasted-thumb figcaption", ".appsnap-local-note", ".calculs-run-hint", ".evidence-group-loc",
     ]) {
       const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
