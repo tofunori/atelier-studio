@@ -2365,7 +2365,8 @@ const detailColumns: Array<[GalleryColumn, string, number]> =[['name','Nom',190]
 /** Les largeurs choisies à la main, et elles seules : les autres colonnes
  *  gardent celle d'origine et le nom prend la place libre. */
 const detailWidths: Partial<Record<GalleryColumn, number>>={};
-const detailWidth=(key: GalleryColumn): number=>detailWidths[key]??detailColumns.find(([column])=>column===key)[2];
+const ownWidths=Object.fromEntries(detailColumns.map(([key,,width])=>[key,width])) as Record<GalleryColumn, number>;
+const detailWidth=(key: GalleryColumn): number=>detailWidths[key]??ownWidths[key];
 const clampDetailWidth=(width: number): number=>Math.round(Math.max(70,Math.min(2400,width)));
 // Avant, les cinq largeurs étaient enregistrées d'office : celles d'origine ne
 // disent pas un choix.

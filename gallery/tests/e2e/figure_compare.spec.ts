@@ -58,11 +58,13 @@ test('compare slider drags on the compositor only, without rebuilding the stage'
   // Leaving the figure keeps the capture: the slider clamps at the edge.
   await page.mouse.move(box.x+box.width+200,y,{steps:4});
   await expect(handle).toHaveAttribute('aria-valuenow','100');
-  await page.mouse.move(box.x+box.width*.3+6,y,{steps:12});
+  // WebKit reads the pointer in whole pixels: aim at one, and expect exactly that one.
+  const third=Math.round(box.x+box.width*.3);
+  await page.mouse.move(third+6,y,{steps:12});
   await page.mouse.up();
   await expect(handle).toHaveAttribute('aria-valuenow','30');
   expect(await split.evaluate(el=>el.classList.contains('dragging'))).toBe(false);
-  expect(await shift(page,'#lbCompare .lbc-handle')).toBeCloseTo(box.width*.3,0);
+  expect(await shift(page,'#lbCompare .lbc-handle')).toBeCloseTo(third-box.x,0);
   expect(await page.evaluate(()=>window.getSelection()?.toString()??'')).toBe('');
   expect(await split.evaluate(el=>(el as HTMLElement & {_mark?: boolean})._mark===true)).toBe(true);
   // A click away from the handle still sets the split there.
