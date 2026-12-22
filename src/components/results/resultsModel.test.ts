@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLanguage } from "../../lib/i18n";
 import {
-  countByKind, detailMeta, formatSize, formatStamp, originLabel, reproduceDraft, staleSentence, visibleResults,
+  countByKind, detailMeta, formatStamp, originLabel, reproduceDraft, staleSentence, visibleResults,
   type ResultSummary,
 } from "./resultsModel";
 
@@ -35,13 +35,10 @@ describe("resultsModel", () => {
     expect(results[0].name).toBe("main.pdf");
   });
 
-  it("écrit les dates, les tailles et la ligne méta comme la maquette", () => {
+  it("écrit les dates et la ligne méta comme la maquette", () => {
     expect(formatStamp(at(2026, 11, 9, 14, 10), NOW)).toBe("9 nov. 14:10");
     expect(formatStamp(at(2025, 3, 2, 9, 5), NOW)).toBe("2 mars 2025 09:05");
     expect(formatStamp(null)).toBe("");
-    expect(formatSize(212_000)).toBe("212 Ko");
-    expect(formatSize(640)).toBe("640 octets");
-    expect(formatSize(1_500_000)).toBe("1,5 Mo");
     expect(detailMeta({ ...results[1], size: 212_000, width: 2400, height: 1500 }))
       .toBe("v5 · 9 nov. 2026 à 11:40 · PNG 2400 × 1500 · 212 Ko");
     expect(detailMeta({ ...results[0], size: null })).toBe("v1 · 9 nov. 2026 à 14:10 · PDF");

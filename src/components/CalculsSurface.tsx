@@ -1,7 +1,7 @@
-// Surface Calculs (plan 2026-09-06) : les calculs longs de Thierry, tous hôtes
-// confondus (Mac local, NAS docker/systemd/atelier-run, Slurm Narval), dans une
-// seule liste. L'ancienne surface Narval est conservée telle quelle et rendue
-// ici comme « vue Slurm » (bascule par bouton) — aucune réécriture.
+// Surface Calculs (plan 2026-09-06) : les calculs longs, tous hôtes confondus
+// (Mac local, NAS docker/systemd/atelier-run, Slurm Narval), dans une seule
+// liste ; ce qui tourne, puis ce qui a fini. Deux vues s'ouvrent à sa place,
+// sous la même barre : les fiches d'hôtes et la vue Slurm (NarvalSurface).
 //
 // Contrat WS gelé (docs/superpowers/plans/2026-09-06-surface-calculs.md) :
 //   → computeSnapshot { requestId, hosts?, days? }  ← computeSnapshot { data:{ observedAt, runs, errors } }
@@ -15,21 +15,22 @@
 // Narval que s'ils sont configurés, les commandes de terminal viennent de la
 // configuration, et « Tous » ne couvre que les hôtes configurés (le serveur
 // l'impose aussi). Sans aucune grappe, la vue Slurm n'a pas d'entrée.
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRightIcon, Clock3Icon, RefreshCwIcon, ServerIcon, SquareTerminalIcon } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronRightIcon, RefreshCwIcon, ServerIcon, SquareTerminalIcon } from "lucide-react";
 import { t } from "../lib/i18n";
 import { wsSend } from "../lib/wsBus";
 import { clusterSshCommand, useIntegrations, type IntegrationsEffective } from "../lib/integrations";
 import { isSurfaceVisible } from "../lib/surfaceKeyboard";
 import NarvalSurface from "./NarvalSurface";
 import { ComputeHostsView } from "./ComputeHostsView";
-import { Alert, AlertDescription, AlertTitle } from "./shadcn/alert";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "./shadcn/empty";
+import { RunFact, RunFacts, RunGroup, RunLine } from "./compute/RunList";
+import type { RunTone } from "./compute/RunMark";
+import { formatDuration, formatTimestamp, toMs } from "./compute/runTime";
 import { ScrollArea } from "./shadcn/scroll-area";
 import { Skeleton } from "./shadcn/skeleton";
-import { Button } from "./ui/Button";
-import { StatusBadge, type BadgeStatus } from "./ui/StatusBadge";
-import { IconButton, RowButton, SegmentedControl, Tabs, TabsContent, TabsList, TabsTrigger } from "./ui";
+import { BarGap, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
+import { Button, EmptyState, IconButton, InlineNotice, RowButton, SegmentedControl } from "./ui";
+import "./CalculsSurface.css";
 
 export type ComputeHost = "mac" | "nas" | "narval";
 export type HostFilter = "all" | ComputeHost;
@@ -140,42 +141,28 @@ export function isFinished(state: string) {
   return state === "completed" || state === "failed" || state === "unknown";
 }
 
-/** Horodatage du contrat (ISO ou epoch s/ms) → ms, ou null. */
-function toMs(value: string | number | null | undefined): number | null {
-  if (value == null || value === "") return null;
-  if (typeof value === "number") return Number.isFinite(value) ? (value < 1e12 ? value * 1_000 : value) : null;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function formatDuration(ms: number) {
-  const seconds = Math.max(0, Math.round(ms / 1_000));
-  if (seconds < 60) return t("calculs.duration-seconds", { count: seconds });
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return t("calculs.duration-minutes", { count: minutes });
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return t("calculs.duration-hours", { count: hours });
-  return t("calculs.duration-days", { count: Math.round(hours / 24) });
-}
-
-function runDuration(run: ComputeRun, now: number) {
+/** Les temps d'une rangée : depuis quand il tourne, ou ce qu'il a pris et
+ *  quand il a fini. Un calcul en attente n'en a pas encore. */
+function runTimes(run: ComputeRun, now: number) {
   const started = toMs(run.startedAt);
-  if (started == null) return "—";
-  const ended = toMs(run.endedAt);
-  return formatDuration((ended ?? now) - started);
+  if (!isFinished(run.state)) {
+    return started == null ? "" : t("calculs.since", { time: formatDuration(now - started) });
+  }
+  const ended = toMs(run.endedAt) ?? toMs(run.lastActivityAt);
+  const parts: string[] = [];
+  if (started != null && toMs(run.endedAt) != null) parts.push(formatDuration(toMs(run.endedAt)! - started));
+  if (ended != null) parts.push(t("calculs.ago", { time: formatDuration(now - ended) }));
+  return parts.join(" · ");
 }
 
-function activityAgo(run: ComputeRun, now: number) {
-  const last = toMs(run.lastActivityAt);
-  return last == null ? "" : t("calculs.active-ago", { ago: formatDuration(now - last) });
-}
-
-function stateTone(state: string): BadgeStatus {
-  if (state === "running") return "running";
-  if (state === "completed") return "success";
-  if (state === "queued") return "warning";
-  if (state === "failed") return "error";
-  return "neutral";
+function stateTone(state: string): RunTone {
+  switch (state) {
+    case "running":
+    case "queued":
+    case "failed": return state;
+    case "completed": return "done";
+    default: return "unknown";
+  }
 }
 
 function stateLabel(state: string) {
@@ -186,6 +173,23 @@ function stateLabel(state: string) {
     case "failed": return t("calculs.state-failed");
     default: return t("calculs.state-unknown");
   }
+}
+
+function runPart(run: ComputeRun): number | null {
+  return run.progress && run.progress.total > 0
+    ? Math.max(0, Math.min(1, run.progress.current / run.progress.total)) : null;
+}
+
+/** Le mot d'état d'une rangée : l'avancement quand on le connaît, le code de
+ *  sortie d'un échec, sinon l'état lui-même. */
+function runWord(run: ComputeRun) {
+  if (run.lastKnownAt != null) return t("calculs.last-known", { state: stateLabel(run.state) });
+  const part = runPart(run);
+  if (run.state === "running" && part != null) return `${Math.round(part * 100)} %`;
+  if (run.state === "failed" && typeof run.exitCode === "number" && run.exitCode !== 0) {
+    return t("calculs.state-failed-code", { code: run.exitCode });
+  }
+  return stateLabel(run.state);
 }
 
 function hostLabel(host: HostFilter | string) {
@@ -291,7 +295,6 @@ export default function CalculsSurface({ visible, onOpenTerminal, paneControls }
     const set = new Set(hidden);
     return allRuns.filter((run) => !set.has(run.id));
   }, [allRuns, hidden]);
-  const finishedVisible = useMemo(() => runs.filter((run) => isFinished(run.state)), [runs]);
 
   const hideRun = useCallback((id: string) => {
     setHidden((current) => {
@@ -327,9 +330,9 @@ export default function CalculsSurface({ visible, onOpenTerminal, paneControls }
     }
   }, [hideRun, unhideRun]);
 
-  const forgetFinished = () => {
-    for (const run of finishedVisible) forgetRun(run.id);
-  };
+  const forgetFinished = useCallback(() => {
+    for (const run of runs) if (isFinished(run.state)) forgetRun(run.id);
+  }, [forgetRun, runs]);
 
   useEffect(() => {
     const onMessage = (event: Event) => {
@@ -485,17 +488,15 @@ export default function CalculsSurface({ visible, onOpenTerminal, paneControls }
   const slurmEntry = slurmAvailable && (hostFilter === "narval"
     || (hostFilter === "all" && !integrations.clusters.narval));
   const observedMs = observedAt.current;
-  const stale = Boolean(error) || hostErrors.length > 0 || (observedMs != null && now - observedMs > STALE_MS);
-  const observedSeconds = observedMs == null ? null : Math.max(0, Math.round((now - observedMs) / 1_000));
+  const observedAge = observedMs == null ? null : now - observedMs;
+  // Un hôte muet a son propre message ; « périmé » dit que la liste entière date.
+  const stale = Boolean(error) || (observedAge != null && observedAge > STALE_MS);
 
   if (slurmView && slurmAvailable) {
     return (
       <div className="calculs-shell" data-visible={visible}>
-        <div className="calculs-slurm-bar">
-          <Button variant="ghost" onClick={() => setSlurmView(false)}>{t("calculs.back-to-runs")}</Button>
-          <span className="calculs-muted">{t("atelier.narval")}</span>
-        </div>
-        <NarvalSurface visible={visible && slurmView} onOpenTerminal={onOpenTerminal} paneControls={paneControls} />
+        <NarvalSurface visible={visible && slurmView} onOpenTerminal={onOpenTerminal}
+          onBack={() => setSlurmView(false)} paneControls={paneControls} />
       </div>
     );
   }
@@ -503,137 +504,114 @@ export default function CalculsSurface({ visible, onOpenTerminal, paneControls }
   if (hostsView) {
     return (
       <div className="calculs-shell" data-visible={visible}>
-        <div className="calculs-slurm-bar">
-          <Button variant="ghost" onClick={() => setHostsView(false)}>{t("calculs.back-to-runs")}</Button>
-          <span className="calculs-muted">{t("compute.hosts-view")}</span>
-          {paneControls && <div className="workspace-pane-controls-slot">{paneControls}</div>}
-        </div>
-        <ComputeHostsView />
+        <ComputeHostsView onBack={() => setHostsView(false)} paneControls={paneControls} />
       </div>
     );
   }
 
   return (
     <div className="calculs-shell" data-visible={visible} onKeyDown={onSurfaceKeyDown}>
-      <main className="calculs-main">
-        <header className="calculs-toolbar">
-          <h1>{t("calculs.title")}</h1>
-          <SegmentedControl
-            className="calculs-host-filter"
-            label={t("calculs.filter-host")}
-            value={hostFilter}
-            onChange={(value) => changeHost(value as HostFilter)}
-            options={hosts.map((host) => ({ value: host, label: hostLabel(host) }))}
+      <SurfaceBar>
+        <SegmentedControl
+          label={t("calculs.filter-host")}
+          value={hostFilter}
+          onChange={(value) => changeHost(value as HostFilter)}
+          options={hosts.map((host) => ({ value: host, label: hostLabel(host) }))}
+        />
+        <BarGap />
+        {slurmEntry && (
+          <Button variant="ghost" onClick={openSlurmView}>{t("calculs.slurm-view")}</Button>
+        )}
+        <Button variant="ghost" title={t("compute.hosts-view")} aria-label={t("compute.hosts-view")} onClick={() => setHostsView(true)}>
+          <ServerIcon /><span className="bar-name">{t("compute.hosts-view")}</span>
+        </Button>
+        {terminalCommand && (
+          <IconButton label={t("calculs.terminal")} title={t("calculs.terminal")} onClick={() => onOpenTerminal(terminalCommand)}>
+            <SquareTerminalIcon />
+          </IconButton>
+        )}
+        <IconButton
+          className={loading ? "calculs-refresh is-loading" : "calculs-refresh"}
+          label={t("calculs.refresh")}
+          title={t("calculs.refresh")}
+          onClick={() => requestSnapshot(true)}
+        >
+          <RefreshCwIcon />
+        </IconButton>
+        {paneControls && <div className="workspace-pane-controls-slot">{paneControls}</div>}
+      </SurfaceBar>
+
+      {blockingErrors.length > 0 && (
+        <InlineNotice tone="error" className="calculs-alert">
+          {blockingErrors.map((hostError) => (
+            <p key={`${hostError.host}:${hostError.code}`}>
+              {t("calculs.host-error", { host: hostLabel(hostError.host), message: hostError.message })}
+            </p>
+          ))}
+        </InlineNotice>
+      )}
+
+      {error && !snapshot ? (
+        <EmptyState
+          className="calculs-offline"
+          title={t("calculs.offline-title")}
+          description={error.message}
+          actions={<Button variant="secondary" onClick={() => requestSnapshot(true)}>{t("calculs.refresh")}</Button>}
+        />
+      ) : !snapshot ? (
+        <div className="calculs-skeleton"><Skeleton /><Skeleton /><Skeleton /><Skeleton /></div>
+      ) : runs.length === 0 ? (
+        <EmptyState
+          title={t(hostErrors.length ? "calculs.waiting-title" : "calculs.empty-title")}
+          description={t(hostErrors.length ? "calculs.waiting-desc" : "calculs.empty-desc")}
+        />
+      ) : (
+        <ScrollArea className="calculs-list-scroll">
+          <RunList
+            runs={runs}
+            openRunId={openRunId}
+            now={now}
+            forgetErrors={forgetErrors}
+            onToggle={toggleRun}
+            onForget={forgetRun}
+            onForgetFinished={forgetFinished}
+            onOpenTerminal={openTerminal}
+            onSlurmView={openSlurmView}
           />
-          {observedSeconds != null && (
-            <span className="calculs-observed" title={new Date(observedMs!).toLocaleTimeString()}>
-              {t("calculs.observed-ago", { seconds: observedSeconds })}
+        </ScrollArea>
+      )}
+
+      {snapshot && (
+        <SurfaceFoot>
+          <span className="doc-where">{runCounts(runs)}</span>
+          <BarGap />
+          {transientErrors.map((entry) => (
+            <span key={entry.host} role="status" title={entry.message}>
+              {t("calculs.waiting-host", { host: hostLabel(entry.host) })}
+            </span>
+          ))}
+          {observedMs != null && observedAge != null && (
+            <span className="calculs-observed" title={new Date(observedMs).toLocaleTimeString()}>
+              {!stale && observedAge < CLOCK_MS ? t("calculs.observed-now")
+                : t(stale ? "calculs.observed-stale" : "calculs.observed-ago", { time: formatDuration(observedAge) })}
             </span>
           )}
-          {stale && transientErrors.length === 0 && <StatusBadge status="warning">{t("calculs.stale")}</StatusBadge>}
-          {transientErrors.map((entry) => (
-            <StatusBadge key={entry.host} status="warning" role="status" title={entry.message}>
-              {t("calculs.waiting-host", { host: hostLabel(entry.host) })}
-            </StatusBadge>
-          ))}
-          <div className="calculs-toolbar-actions">
-            {slurmEntry && (
-              <Button variant="ghost" onClick={() => setSlurmView(true)}>{t("calculs.slurm-view")}</Button>
-            )}
-            <Button variant="ghost" onClick={() => setHostsView(true)}>{t("compute.hosts-view")}</Button>
-            <Button variant="ghost" disabled={finishedVisible.length === 0} onClick={forgetFinished}>
-              {t("calculs.forget-finished")}
-            </Button>
-            <IconButton
-              className={loading ? "calculs-refresh is-loading" : "calculs-refresh"}
-              size="s"
-              hit40
-              label={t("calculs.refresh")}
-              title={t("calculs.refresh")}
-              onClick={() => requestSnapshot(true)}
-            >
-              <RefreshCwIcon />
-            </IconButton>
-            {terminalCommand && (
-              <IconButton
-                size="s"
-                hit40
-                label={t("calculs.terminal")}
-                title={t("calculs.terminal")}
-                onClick={() => onOpenTerminal(terminalCommand)}
-              >
-                <SquareTerminalIcon />
-              </IconButton>
-            )}
-          </div>
-          {paneControls && <div className="workspace-pane-controls-slot">{paneControls}</div>}
-        </header>
-
-        {blockingErrors.length > 0 && (
-          <Alert variant="destructive" className="calculs-alert">
-            <ServerIcon />
-            <AlertTitle>{t("calculs.host-errors-title")}</AlertTitle>
-            <AlertDescription>
-              <ul className="calculs-host-errors">
-                {blockingErrors.map((hostError) => (
-                  <li key={`${hostError.host}:${hostError.code}`}>
-                    <strong>{hostLabel(hostError.host)}</strong> · {hostError.message}
-                  </li>
-                ))}
-              </ul>
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {error && !snapshot ? (
-          <div className="calculs-offline">
-            <ServerIcon aria-hidden="true" />
-            <strong>{t("calculs.host-errors-title")}</strong>
-            <p>{error.message}</p>
-            <Button variant="secondary" onClick={() => requestSnapshot(true)}>{t("calculs.refresh")}</Button>
-          </div>
-        ) : !snapshot ? (
-          <div className="calculs-skeleton"><Skeleton /><Skeleton /><Skeleton /><Skeleton /></div>
-        ) : runs.length === 0 ? (
-          <Empty className="calculs-empty">
-            <EmptyHeader>
-              <EmptyMedia className="calculs-empty-icon"><Clock3Icon /></EmptyMedia>
-              <EmptyTitle>{t(hostErrors.length ? "calculs.waiting-title" : "calculs.empty-title")}</EmptyTitle>
-              <EmptyDescription>{t(hostErrors.length ? "calculs.waiting-desc" : "calculs.empty-desc")}</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : (
-          <ScrollArea className="calculs-list-scroll">
-            <RunList
-              runs={runs}
-              openRunId={openRunId}
-              now={now}
-              forgetErrors={forgetErrors}
-              onToggle={toggleRun}
-              onForget={forgetRun}
-              onOpenTerminal={openTerminal}
-              onSlurmView={openSlurmView}
-            />
-          </ScrollArea>
-        )}
-      </main>
+        </SurfaceFoot>
+      )}
     </div>
   );
 }
 
-function formatTimestamp(value: string | number | null | undefined) {
-  const ms = toMs(value);
-  if (ms == null) return "—";
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(ms));
-}
-
-function ProgressBar({ current, total }: { current: number; total: number }) {
-  const pct = Math.max(0, Math.min(100, (current / total) * 100));
-  return (
-    <span className="calculs-progress" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={current}>
-      <i style={{ transform: `scaleX(${pct / 100})` }} />
-    </span>
-  );
+/** « 2 en cours · 1 en attente · 3 terminés » : les comptes nuls se taisent. */
+function runCounts(runs: ComputeRun[]) {
+  const running = runs.filter((run) => run.state === "running").length;
+  const queued = runs.filter((run) => run.state === "queued").length;
+  const finished = runs.length - running - queued;
+  return [
+    running && t("calculs.count-running", { count: running }),
+    queued && t("calculs.count-queued", { count: queued }),
+    finished && t("calculs.count-finished", { count: finished, plural: finished > 1 ? "s" : "" }),
+  ].filter(Boolean).join(" · ");
 }
 
 type RowActions = {
@@ -643,28 +621,38 @@ type RowActions = {
   onSlurmView: () => void;
 };
 
-const RunList = memo(function RunList({ runs, openRunId, now, forgetErrors, onToggle, onForget, onOpenTerminal, onSlurmView }: RowActions & {
+/** Ce qui tourne d'abord, ce qui a fini ensuite ; le ménage se fait depuis le
+ *  titre du second groupe. */
+const RunList = memo(function RunList({ runs, openRunId, now, forgetErrors, onForgetFinished, ...actions }: RowActions & {
   runs: ComputeRun[];
   openRunId: string | null;
   now: number;
   forgetErrors: Record<string, string>;
+  onForgetFinished: () => void;
 }) {
   calculsDebug.listRenders += 1;
+  const live = runs.filter((run) => !isFinished(run.state));
+  const finished = runs.filter((run) => isFinished(run.state));
+  const row = (run: ComputeRun) => (
+    <RunRow
+      key={run.id}
+      run={run}
+      open={run.id === openRunId}
+      now={now}
+      forgetError={forgetErrors[run.id]}
+      {...actions}
+    />
+  );
   return (
-    <div className="calculs-list">
-      {runs.map((run) => (
-        <RunRow
-          key={run.id}
-          run={run}
-          open={run.id === openRunId}
-          now={now}
-          forgetError={forgetErrors[run.id]}
-          onToggle={onToggle}
-          onForget={onForget}
-          onOpenTerminal={onOpenTerminal}
-          onSlurmView={onSlurmView}
-        />
-      ))}
+    <div className="run-list">
+      {live.length > 0 && <RunGroup title={t("calculs.group-live")}>{live.map(row)}</RunGroup>}
+      {finished.length > 0 && (
+        <RunGroup title={t("calculs.group-finished")} action={(
+          <Button variant="ghost" size="xs" onClick={onForgetFinished}>{t("calculs.forget-finished")}</Button>
+        )}>
+          {finished.map(row)}
+        </RunGroup>
+      )}
     </div>
   );
 });
@@ -678,51 +666,35 @@ const RunRow = memo(function RunRow({ run, open, now, forgetError, onToggle, onF
   forgetError?: string;
 }) {
   calculsDebug.rowRenders += 1;
-  const displayNow = run.lastKnownAt ?? now;
-  const hasProgress = Boolean(run.progress && run.progress.total > 0);
   const bodyId = `calculs-run-body-${run.id}`;
   return (
-    <div className="calculs-run" data-run-state={run.state} data-open={open || undefined}>
+    <div className="calculs-run" data-run-state={run.state} data-known={run.lastKnownAt != null || undefined} data-open={open || undefined}>
       <RowButton
-        className="calculs-run-head"
+        className="run-line calculs-run-head"
         aria-expanded={open}
         aria-controls={open ? bodyId : undefined}
         onClick={(event) => { event.currentTarget.focus(); onToggle(run.id); }}
       >
-        <StatusBadge status={run.lastKnownAt != null ? "neutral" : stateTone(run.state)}>{run.lastKnownAt != null ? t("calculs.last-known", { state: stateLabel(run.state) }) : stateLabel(run.state)}</StatusBadge>
-        <span className="calculs-run-identity">
-          <strong title={run.label}>{run.label}</strong>
-          <span className="calculs-run-meta">
-            <span>{hostLabel(run.host)} · {run.source}</span>
-            <code title={run.command}>{run.command}</code>
-          </span>
-          {hasProgress && run.state === "running" && (
-            <ProgressBar current={run.progress!.current} total={run.progress!.total} />
-          )}
-        </span>
-        <span className="calculs-run-times">
-          <b>{runDuration(run, displayNow)}</b>
-          <small>{activityAgo(run, now)}</small>
-        </span>
-        <span className="calculs-run-chevron" aria-hidden="true">
-          <ChevronRightIcon size={12} />
-        </span>
+        <RunLine
+          tone={stateTone(run.state)}
+          part={runPart(run)}
+          name={run.label}
+          meta={<><span>{hostLabel(run.host)} · {run.source}</span><code title={run.command}>{run.command}</code></>}
+          word={runWord(run)}
+          time={runTimes(run, run.lastKnownAt ?? now)}
+        />
+        <ChevronRightIcon className="calculs-run-chevron" size={12} aria-hidden="true" />
       </RowButton>
-      <div className="calculs-run-fold">
-        <div>
-          {open && (
-            <RunBody id={bodyId} run={run} forgetError={forgetError} onForget={onForget} onOpenTerminal={onOpenTerminal} onSlurmView={onSlurmView} />
-          )}
-        </div>
-      </div>
+      {open && (
+        <RunBody id={bodyId} run={run} forgetError={forgetError} onForget={onForget} onOpenTerminal={onOpenTerminal} onSlurmView={onSlurmView} />
+      )}
     </div>
   );
 }, (prev, next) => prev.run === next.run && prev.open === next.open && prev.forgetError === next.forgetError
   && prev.onToggle === next.onToggle && prev.onForget === next.onForget
   && prev.onOpenTerminal === next.onOpenTerminal && prev.onSlurmView === next.onSlurmView
   // le tic d'horloge (10 s) ne re-rend une rangée que si son affichage change
-  && runDuration(prev.run, prev.now) === runDuration(next.run, next.now)
-  && activityAgo(prev.run, prev.now) === activityAgo(next.run, next.now));
+  && runTimes(prev.run, prev.now) === runTimes(next.run, next.now));
 
 function detailFact(detail: ComputeRun["detail"]): [string, string] | null {
   switch (detail.kind) {
@@ -734,18 +706,10 @@ function detailFact(detail: ComputeRun["detail"]): [string, string] | null {
   }
 }
 
-function progressStatus(run: ComputeRun, current: number, total: number) {
-  if (run.state === "completed" || run.state === "failed") {
-    return typeof run.exitCode === "number"
-      ? t("calculs.finished-code", { code: run.exitCode })
-      : t("calculs.finished");
-  }
-  return `${Math.round(Math.max(0, Math.min(100, (current / total) * 100)))} %`;
-}
-
-/** Corps déplié : onglets Aperçu / Log (+ Fichiers pour Slurm). L'état du
- *  journal vit ici — monté à l'ouverture, jeté à la fermeture — si bien qu'un
- *  changement d'onglet ne re-rend que cette rangée. */
+/** Corps déplié : où il en est, d'où il vient, ce qu'il écrit. Le journal
+ *  montre d'abord ses dernières lignes, déjà reçues avec la liste ; le reste
+ *  ne se demande qu'au clic. Son état vit ici : monté à l'ouverture, jeté à la
+ *  fermeture. */
 function RunBody({ id, run, forgetError, onForget, onOpenTerminal, onSlurmView }: {
   id: string;
   run: ComputeRun;
@@ -754,28 +718,78 @@ function RunBody({ id, run, forgetError, onForget, onOpenTerminal, onSlurmView }
   onOpenTerminal: (command: string) => void;
   onSlurmView: () => void;
 }) {
-  const [tab, setTab] = useState("overview");
+  const integrations = useIntegrations().effective;
+  // Sans grappe configurée, un run Slurm resté en cache n'ouvre pas la vue Slurm.
+  const slurmAvailable = run.detail.kind === "slurm"
+    && Boolean(integrations.clusters.narval || integrations.clusters.rorqual);
+  const terminalCommand = hostTerminalCommand(run.host, integrations);
+  const progress = run.progress && run.progress.total > 0 ? run.progress : null;
+  const fact = detailFact(run.detail);
+  const finished = isFinished(run.state);
+  const ended = toMs(run.endedAt) != null;
+
+  return (
+    <div id={id} className="calculs-run-body">
+      {run.state === "unknown" && <p className="calculs-run-hint">{t("calculs.unknown-hint")}</p>}
+      {progress && !finished && (
+        <div className="calculs-run-prog">
+          <span>{progress.current} / {progress.total} {progress.unit}</span>
+          <span className="calculs-progress" role="progressbar" aria-label={t("calculs.progress")}
+            aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.current}>
+            <i style={{ transform: `scaleX(${runPart(run)})` }} />
+          </span>
+        </div>
+      )}
+      <RunFacts>
+        <RunFact label={t("calculs.command")} mono full>{run.command}</RunFact>
+        <RunFact label={t("calculs.workdir")} mono full>{run.workDir}</RunFact>
+        {toMs(run.startedAt) != null && <RunFact label={t("calculs.started")}>{formatTimestamp(run.startedAt)}</RunFact>}
+        {ended
+          ? <RunFact label={t("calculs.ended")}>{formatTimestamp(run.endedAt)}</RunFact>
+          : <RunFact label={t("calculs.last-activity")}>{formatTimestamp(run.lastActivityAt)}</RunFact>}
+        {progress && finished && (
+          <RunFact label={t("calculs.progress")}>{progress.current} / {progress.total} {progress.unit}</RunFact>
+        )}
+        {fact && <RunFact label={fact[0]} mono>{fact[1]}</RunFact>}
+      </RunFacts>
+      <RunLog run={run} />
+      <div className="calculs-run-actions">
+        {terminalCommand && (
+          <Button variant="secondary" onClick={() => onOpenTerminal(terminalCommand)}>
+            {t("calculs.terminal-on", { host: hostLabel(run.host) })}
+          </Button>
+        )}
+        {slurmAvailable && <Button variant="secondary" onClick={onSlurmView}>{t("calculs.slurm-view")}</Button>}
+        {finished && <Button variant="secondary" onClick={() => onForget(run.id)}>{t("calculs.forget")}</Button>}
+      </div>
+      {forgetError && <p className="calculs-run-hint calculs-forget-error" role="alert">{forgetError}</p>}
+    </div>
+  );
+}
+
+function RunLog({ run }: { run: ComputeRun }) {
   const [log, setLog] = useState<LogChunk | null>(null);
   const [logError, setLogError] = useState<string | null>(null);
-  const [logLoading, setLogLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
   const logRequest = useRef<string | null>(null);
+  const sheetRef = useRef<HTMLPreElement | null>(null);
 
-  const requestLog = useCallback(() => {
+  const requestLog = () => {
     const requestIdValue = requestId();
     logRequest.current = requestIdValue;
-    setLogLoading(true);
+    setLoading(true);
     setLogError(null);
     if (!wsSend({ type: "computeReadLog", requestId: requestIdValue, runId: run.id, tailLines: LOG_TAIL_LINES })) {
-      setLogLoading(false);
+      setLoading(false);
       setLogError(t("calculs.offline"));
     }
-  }, [run.id]);
+  };
 
   useEffect(() => {
     const onMessage = (event: Event) => {
       const msg = (event as CustomEvent).detail ?? {};
       if (msg.type !== "computeLog" || msg.requestId !== logRequest.current) return;
-      setLogLoading(false);
+      setLoading(false);
       if (msg.error) {
         setLogError(String(msg.error.message ?? msg.error.code ?? ""));
         return;
@@ -791,89 +805,25 @@ function RunBody({ id, run, forgetError, onForget, onOpenTerminal, onSlurmView }
     return () => window.removeEventListener("compute-message", onMessage);
   }, []);
 
-  const changeTab = (next: string) => {
-    setTab(next);
-    if (next === "log" && !log && !logLoading) requestLog();
-  };
+  // Un journal se lit par la fin.
+  useLayoutEffect(() => {
+    if (log && sheetRef.current) sheetRef.current.scrollTop = sheetRef.current.scrollHeight;
+  }, [log]);
 
-  const integrations = useIntegrations().effective;
-  const isSlurm = run.detail.kind === "slurm";
-  // Sans grappe configurée, un run Slurm resté en cache n'ouvre pas la vue Slurm.
-  const slurmAvailable = Boolean(integrations.clusters.narval || integrations.clusters.rorqual);
-  const terminalCommand = hostTerminalCommand(run.host, integrations);
-  const progress = run.progress && run.progress.total > 0 ? run.progress : null;
-  const fact = detailFact(run.detail);
-  const ended = toMs(run.endedAt) != null;
-
+  const lines = log?.lines ?? run.logTail;
   return (
-    <div id={id} className="calculs-run-body">
-      <Tabs value={tab} onValueChange={changeTab} className="calculs-run-tabs">
-        <TabsList className="calculs-run-tabs-list">
-          <TabsTrigger value="overview">{t("calculs.tab-overview")}</TabsTrigger>
-          <TabsTrigger value="log">{t("calculs.tab-log")}</TabsTrigger>
-          {isSlurm && <TabsTrigger value="files">{t("calculs.tab-files")}</TabsTrigger>}
-        </TabsList>
-        <TabsContent value="overview" className="calculs-run-overview">
-          {run.state === "unknown" && <p className="calculs-run-hint">{t("calculs.unknown-hint")}</p>}
-          {progress && (
-            <div className="calculs-run-prog">
-              <div className="calculs-run-prog-line">
-                <span>{progress.current} / {progress.total} {progress.unit}</span>
-                <span>{progressStatus(run, progress.current, progress.total)}</span>
-              </div>
-              <ProgressBar current={progress.current} total={progress.total} />
-            </div>
-          )}
-          <dl className="calculs-run-facts">
-            <div className="calculs-fact"><dt>{t("calculs.started")}</dt><dd>{formatTimestamp(run.startedAt)}</dd></div>
-            {ended
-              ? <div className="calculs-fact"><dt>{t("calculs.ended")}</dt><dd>{formatTimestamp(run.endedAt)}</dd></div>
-              : <div className="calculs-fact"><dt>{t("calculs.last-activity")}</dt><dd>{formatTimestamp(run.lastActivityAt)}</dd></div>}
-            <div className="calculs-fact"><dt>{t("calculs.host")}</dt><dd>{hostLabel(run.host)} · {run.source}</dd></div>
-            {fact && <div className="calculs-fact"><dt>{fact[0]}</dt><dd className="calculs-mono">{fact[1]}</dd></div>}
-            <div className="calculs-fact is-full"><dt>{t("calculs.command")}</dt><dd className="calculs-mono">{run.command || "—"}</dd></div>
-            <div className="calculs-fact is-full"><dt>{t("calculs.workdir")}</dt><dd className="calculs-mono">{run.workDir || "—"}</dd></div>
-          </dl>
-          <pre className="calculs-run-tail">{run.logTail.length ? run.logTail.join("\n") : t("calculs.log-empty")}</pre>
-          <div className="calculs-run-actions">
-            <Button variant="secondary" onClick={() => changeTab("log")}>{t("calculs.log-full")}</Button>
-            {isSlurm && slurmAvailable && <Button variant="secondary" onClick={onSlurmView}>{t("calculs.slurm-view")}</Button>}
-            {terminalCommand && (
-              <Button variant="secondary" onClick={() => onOpenTerminal(terminalCommand)}>
-                {t("calculs.terminal-on", { host: hostLabel(run.host) })}
-              </Button>
-            )}
-            {isFinished(run.state) && (
-              <Button variant="secondary" onClick={() => onForget(run.id)}>{t("calculs.forget")}</Button>
-            )}
-          </div>
-          {forgetError && <p className="calculs-run-hint calculs-forget-error" role="alert">{forgetError}</p>}
-        </TabsContent>
-        <TabsContent value="log" className="calculs-run-log">
-          {logLoading ? (
-            <p className="calculs-run-hint">{t("calculs.log-loading")}</p>
-          ) : logError ? (
-            <p className="calculs-run-hint">{logError}</p>
-          ) : log ? (
-            <>
-              {log.truncated && <p className="calculs-run-hint">{t("calculs.log-truncated", { count: LOG_TAIL_LINES })}</p>}
-              <pre className="calculs-run-tail is-tall">{log.lines.length ? log.lines.join("\n") : t("calculs.log-empty")}</pre>
-            </>
-          ) : (
-            <p className="calculs-run-hint">{t("calculs.log-empty")}</p>
-          )}
-        </TabsContent>
-        {isSlurm && (
-          <TabsContent value="files" className="calculs-run-files">
-            <p className="calculs-run-hint">{t("calculs.files-hint")}</p>
-            {slurmAvailable && (
-              <div className="calculs-run-actions">
-                <Button variant="secondary" onClick={onSlurmView}>{t("calculs.slurm-view")}</Button>
-              </div>
-            )}
-          </TabsContent>
-        )}
-      </Tabs>
-    </div>
+    <section className="calculs-run-log" aria-label={t("calculs.log")}>
+      <div className="calculs-run-log-head">
+        <h4>{t("calculs.log")}</h4>
+        <Button variant="ghost" size="xs" loading={loading} onClick={requestLog}>
+          {t(log ? "calculs.refresh" : "calculs.log-full")}
+        </Button>
+      </div>
+      {logError && <p className="calculs-run-hint" role="status">{logError}</p>}
+      {log?.truncated && <p className="calculs-run-hint">{t("calculs.log-truncated", { count: LOG_TAIL_LINES })}</p>}
+      {lines.length
+        ? <pre ref={sheetRef} className="calculs-run-tail" data-full={log ? "" : undefined}>{lines.join("\n")}</pre>
+        : <p className="calculs-run-hint">{t("calculs.log-empty")}</p>}
+    </section>
   );
 }

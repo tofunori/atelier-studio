@@ -1175,7 +1175,7 @@ describe("figure annotée envoyée depuis la galerie", () => {
       files:[{name:"obs.csv",path:"/u/data/obs.csv",kind:"file"}]}] as AgentEvent[]})} />);
     await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("obs.csv"));
     expect(document.querySelector(".file-card-tag")?.textContent).toBe("CSV");
-    expect(document.querySelector(".file-card-meta")?.textContent).toMatch(/^24\s?(kB|ko)$/);
+    expect(document.querySelector(".file-card-meta")?.textContent).toMatch(/^24 (KB|Ko)$/);
     resetFileCards();
   });
   // 2026-09-04 : le fil n'affichait que le nom du fichier généré (horodaté)

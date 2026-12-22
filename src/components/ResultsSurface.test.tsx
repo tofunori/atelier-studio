@@ -140,9 +140,9 @@ describe("ResultsSurface", () => {
     fireEvent.click(within(filters).getByRole("radio", { name: "Tout" }));
     expect(rowNames()).toHaveLength(3);
 
-    fireEvent.change(screen.getByRole("searchbox", { name: "Chercher" }), { target: { value: "tectonic" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Rechercher…" }), { target: { value: "tectonic" } });
     expect(rowNames()).toEqual(["main.pdf"]);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Chercher" }), { target: { value: "zzz" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Rechercher…" }), { target: { value: "zzz" } });
     expect(screen.getByText("Aucun résultat ne correspond.")).toBeTruthy();
   });
 

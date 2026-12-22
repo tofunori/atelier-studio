@@ -232,7 +232,7 @@ export function ProjectHeader(p: {
           ref={inputRef}
           className="pnav-search"
           aria-label={t("sidebar.search-local")}
-          placeholder={t("sidebar.search")}
+          placeholder={t("action.search")}
           value={p.query}
           onChange={(e) => p.onQueryChange(e.target.value)}
           onKeyDown={(e) => {

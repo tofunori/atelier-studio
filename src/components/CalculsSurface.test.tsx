@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import CalculsSurface, { availableHosts, calculsDebug, hostTerminalCommand, pollIntervalMs, type ComputeRun } from "./CalculsSurface";
 import { resetIntegrationsForTests, setIntegrationsForTests } from "../lib/integrations";
@@ -20,10 +20,12 @@ vi.mock("../lib/wsBus", () => ({
   },
 }));
 
-// La vue Slurm est l'ancienne surface Narval, conservée telle quelle et testée
-// à part : ici un stub suffit pour vérifier la bascule.
+// La vue Slurm est testée à part (NarvalSurface.test.tsx) : ici un stub suffit
+// pour vérifier la bascule et le retour.
 vi.mock("./NarvalSurface", () => ({
-  default: ({ visible }: { visible: boolean }) => <div data-testid="narval-stub" data-visible={visible} />,
+  default: ({ visible, onBack }: { visible: boolean; onBack: () => void }) => (
+    <div data-testid="narval-stub" data-visible={visible}><button onClick={onBack}>Retour aux calculs</button></div>
+  ),
 }));
 
 function deliver(message: Record<string, unknown>) {
@@ -35,6 +37,7 @@ function lastRequest(type: string) {
 }
 
 const NOW = Date.parse("2026-09-06T12:00:00Z");
+const fullLogButton = () => screen.getByRole("button", { name: /tout afficher|show all/i });
 
 function run(overrides: Partial<ComputeRun> & { id: string }): ComputeRun {
   return {
@@ -108,8 +111,8 @@ describe("CalculsSurface", () => {
     expect(rows.map((row) => row.getAttribute("data-run-state"))).toEqual(["running", "queued", "completed"]);
     expect(rows[0].textContent).toContain("Export GEE");
     expect(rows[0].textContent).toContain("NAS · docker");
-    expect(rows[0].querySelector("[role=progressbar]")?.getAttribute("aria-valuenow")).toBe("40");
-    expect(screen.getByText(/observé il y a 0 s|observed 0 s ago/)).toBeTruthy();
+    expect(rows[0].textContent).toContain("40 %");
+    expect(screen.getByText(/actualisé à l’instant|updated just now/i)).toBeTruthy();
     // pas de terminal pour « Tous » : aucun hôte distant ciblé
     expect(screen.queryByRole("button", { name: /^terminal$/i })).toBeNull();
   });
@@ -167,7 +170,7 @@ describe("CalculsSurface", () => {
     expect(container.querySelector(".calculs-alert")).toBeNull();
     expect(screen.getByRole("status").textContent).toMatch(/NAS.*actualisation en attente|NAS.*update pending/);
     expect(screen.getByText(/dernier état|last known/)).toBeTruthy();
-    expect(screen.getByText(/observé il y a 60 s|observed 60 s ago/)).toBeTruthy();
+    expect(screen.getByText(/actualisé il y a 1 min|updated 1 min ago/i)).toBeTruthy();
     deliver(snapshotMessage(lastRequest("computeSnapshot").requestId, { runs: [] }));
     expect(container.querySelectorAll(".calculs-run")).toHaveLength(0);
     expect(screen.queryByRole("status")).toBeNull();
@@ -226,7 +229,7 @@ describe("CalculsSurface", () => {
     expect(calculsDebug.listRenders).toBe(lists);
     // l'étiquette « observé » se rafraîchit au tic d'horloge, pas à la réponse
     act(() => { vi.advanceTimersByTime(10_000); });
-    expect(screen.getByText(/observé il y a 10 s|observed 10 s ago/)).toBeTruthy();
+    expect(screen.getByText(/actualisé il y a 10 s|updated 10 s ago/i)).toBeTruthy();
     // (le tic est le seul re-rendu périodique du conteneur ; seules les rangées
     // dont l'affichage « actif il y a » change se re-rendent)
     expect(calculsDebug.listRenders).toBe(lists + 1);
@@ -256,12 +259,12 @@ describe("CalculsSurface", () => {
     online = true;
     render(<CalculsSurface visible onOpenTerminal={vi.fn()} />);
     deliver(snapshotMessage(lastRequest("computeSnapshot").requestId));
-    expect(screen.queryByText(/périmées|stale/)).toBeNull();
+    expect(screen.queryByText(/périmé|stale/i)).toBeNull();
     act(() => { vi.advanceTimersByTime(70_000); });
-    expect(screen.getByText(/périmées|stale/)).toBeTruthy();
+    expect(screen.getByText(/périmé|stale/i)).toBeTruthy();
   });
 
-  it("l'onglet Log demande computeReadLog 400 lignes et affiche le journal", () => {
+  it("« Tout afficher » demande computeReadLog 400 lignes et affiche le journal", () => {
     const { container } = render(<CalculsSurface visible onOpenTerminal={vi.fn()} />);
     deliver(snapshotMessage(lastRequest("computeSnapshot").requestId));
     const head = container.querySelectorAll(".calculs-run-head")[0];
@@ -272,10 +275,12 @@ describe("CalculsSurface", () => {
     expect(body?.textContent).toContain("/Users/tofunori/Documents/albedo");
     expect(body?.textContent).toContain("gee-export"); // Conteneur (détail docker)
     expect(body?.textContent).toMatch(/40 \/ 100 tuiles/);
-    expect(body?.textContent).toContain("40 %");
+    expect(body?.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow")).toBe("40");
+    // les dernières lignes sont là d'emblée, sans rien demander à l'hôte
+    expect(container.querySelector(".calculs-run-log pre")?.textContent).toBe("epoch 9\ndone");
     expect(lastRequest("computeReadLog")).toBeUndefined();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Log" }));
+    fireEvent.click(fullLogButton());
     const logRequest = lastRequest("computeReadLog");
     expect(logRequest).toMatchObject({ runId: "nas:docker:gee-export", tailLines: 400 });
     deliver({
@@ -283,9 +288,13 @@ describe("CalculsSurface", () => {
       data: { lines: ["tile 39", "tile 40"], truncated: true },
     });
     expect(container.querySelector(".calculs-run-log pre")?.textContent).toBe("tile 39\ntile 40");
-    expect(screen.getByText(/tronqué|truncated/)).toBeTruthy();
+    expect(screen.getByText(/400 dernières lignes|last 400 lines/i)).toBeTruthy();
+    // le journal affiché, le même bouton le relit
+    const again = within(container.querySelector<HTMLElement>(".calculs-run-log")!).getByRole("button", { name: /actualiser|refresh/i });
+    fireEvent.click(again);
+    expect(lastRequest("computeReadLog").requestId).not.toBe(logRequest.requestId);
 
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Log" }), { key: "Escape" });
+    fireEvent.keyDown(again, { key: "Escape" });
     expect(container.querySelector(".calculs-run[data-open]")).toBeNull();
     expect(container.querySelector(".calculs-run-body")).toBeNull();
     expect(head.getAttribute("aria-expanded")).toBe("false");
@@ -301,18 +310,18 @@ describe("CalculsSurface", () => {
       const head = container.querySelector<HTMLButtonElement>(".calculs-run-head")!;
       fireEvent.click(head);
       expect(head).toHaveFocus();
-      fireEvent.keyDown(screen.getByRole("tab", { name: "Log" }), { key: "Escape" });
+      fireEvent.keyDown(fullLogButton(), { key: "Escape" });
       expect(head).toHaveAttribute("aria-expanded", "false");
       expect(head).toHaveFocus();
       expect(interrupt).not.toHaveBeenCalled();
       fireEvent.click(head);
-      const logTab = screen.getByRole("tab", { name: "Log" });
+      const logButton = fullLogButton();
       const childMenuEscape = (event: Event) => { event.preventDefault(); event.stopPropagation(); };
-      logTab.addEventListener("keydown", childMenuEscape);
-      fireEvent.keyDown(logTab, { key: "Escape" });
+      logButton.addEventListener("keydown", childMenuEscape);
+      fireEvent.keyDown(logButton, { key: "Escape" });
       expect(head).toHaveAttribute("aria-expanded", "true");
       expect(interrupt).not.toHaveBeenCalled();
-      logTab.removeEventListener("keydown", childMenuEscape);
+      logButton.removeEventListener("keydown", childMenuEscape);
       fireEvent.keyDown(document.body, { key: "Escape" });
       expect(head).toHaveAttribute("aria-expanded", "true");
       expect(interrupt).toHaveBeenCalledOnce();
@@ -324,14 +333,16 @@ describe("CalculsSurface", () => {
     } finally { window.removeEventListener("keydown", onKey); }
   });
 
-  it("« Log complet » bascule sur l'onglet Log et demande le journal", () => {
+  it("un journal illisible garde ses dernières lignes et dit pourquoi", () => {
     const { container } = render(<CalculsSurface visible onOpenTerminal={vi.fn()} />);
     deliver(snapshotMessage(lastRequest("computeSnapshot").requestId));
     fireEvent.click(container.querySelectorAll(".calculs-run-head")[2]);
-    fireEvent.click(screen.getByRole("button", { name: /log complet|full log/i }));
-    expect(lastRequest("computeReadLog")).toMatchObject({ runId: "mac:old-fit", tailLines: 400 });
-    expect(screen.getByRole("tab", { name: "Log" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByText(/lecture du journal|reading log/i)).toBeTruthy();
+    fireEvent.click(fullLogButton());
+    const request = lastRequest("computeReadLog");
+    expect(request).toMatchObject({ runId: "mac:old-fit", tailLines: 400 });
+    deliver({ type: "computeLog", requestId: request.requestId, runId: "mac:old-fit", error: { code: "not_found", message: "no log" } });
+    expect(screen.getByText("no log")).toBeTruthy();
+    expect(container.querySelector(".calculs-run-log pre")?.textContent).toBe("epoch 9\ndone");
   });
 
   it("une seule rangée ouverte à la fois ; un second clic la replie", () => {
@@ -363,12 +374,11 @@ describe("CalculsSurface", () => {
     fireEvent.click(heads[0]); // NAS docker
     fireEvent.click(screen.getByRole("button", { name: /terminal sur nas|terminal on nas/i }));
     expect(openTerminal).toHaveBeenCalledWith("ssh nas");
-    expect(screen.queryByRole("tab", { name: /fichiers|files/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /vue slurm|slurm view/i })).toBeNull();
     fireEvent.click(heads[2]); // Mac local
     expect(screen.queryByRole("button", { name: /terminal sur|terminal on/i })).toBeNull();
     fireEvent.click(heads[1]); // Narval slurm
-    expect(screen.getByRole("tab", { name: /fichiers|files/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /vue slurm|slurm view/i })).toBeTruthy();
     expect(container.querySelector(".calculs-run-body")?.textContent).toContain("65659188");
     fireEvent.click(screen.getByRole("button", { name: /terminal sur narval|terminal on narval/i }));
     expect(openTerminal).toHaveBeenLastCalledWith("ssh nas -t ssh narval-vpn");
@@ -389,8 +399,8 @@ describe("CalculsSurface", () => {
     deliver(snapshotMessage(request.requestId, { observedAt: new Date(NOW + 5_000).toISOString() }));
     expect(calculsDebug.rowRenders).toBe(rows);
     expect(calculsDebug.listRenders).toBe(lists);
-    // changer d'onglet dans le corps ne re-rend ni la liste ni les rangées
-    fireEvent.click(screen.getByRole("tab", { name: "Log" }));
+    // demander le journal ne re-rend ni la liste ni les rangées
+    fireEvent.click(fullLogButton());
     expect(calculsDebug.rowRenders).toBe(rows);
     expect(calculsDebug.listRenders).toBe(lists);
     // ouvrir B : seules A (qui se replie) et B se re-rendent
@@ -466,7 +476,7 @@ describe("CalculsSurface", () => {
       fireEvent.click(container.querySelectorAll(".calculs-run-head")[index]);
     }
     const forgetButton = () => screen.queryByRole("button", { name: /^retirer$|^remove$/i });
-    const forgetFinishedButton = () => screen.getByRole("button", { name: /retirer les terminés|remove finished/i });
+    const forgetFinishedButton = () => screen.queryByRole("button", { name: /tout retirer|remove all/i });
     const rowIds = (container: HTMLElement) =>
       [...container.querySelectorAll(".calculs-run-head strong")].map((el) => el.textContent);
 
@@ -523,7 +533,7 @@ describe("CalculsSurface", () => {
       expect(container.querySelectorAll(".calculs-run")).toHaveLength(3);
     });
 
-    it("« Retirer les terminés » envoie un message par run terminé visible et les masque", () => {
+    it("« Tout retirer » envoie un message par run terminé visible et les masque", () => {
       const { container } = render(<CalculsSurface visible onOpenTerminal={vi.fn()} />);
       const snap = lastRequest("computeSnapshot").requestId;
       const runs = [...RUNS, run({ id: "mac:failed", label: "Échec M40", state: "failed", exitCode: 1 }),
@@ -531,23 +541,23 @@ describe("CalculsSurface", () => {
       deliver(snapshotMessage(snap, { runs }));
       expect(container.querySelectorAll(".calculs-run")).toHaveLength(5);
       const before = sent.length;
-      fireEvent.click(forgetFinishedButton());
+      fireEvent.click(forgetFinishedButton()!);
       const requests = sent.slice(before).filter((m) => m.type === "computeForgetRun");
       expect(requests.map((m) => m.runId).sort()).toEqual(["mac:failed", "mac:old-fit", "nas:unit:stale"]);
       expect(new Set(requests.map((m) => m.requestId)).size).toBe(3);
       expect(rowIds(container)).toEqual(["Export GEE", "M42a-full"]);
-      expect((forgetFinishedButton() as HTMLButtonElement).disabled).toBe(true);
+      expect(forgetFinishedButton()).toBeNull();
       // le prochain snapshot (encore avec ces runs) reste filtré
       deliver(snapshotMessage(snap, { runs, observedAt: new Date(NOW + 60_000).toISOString() }));
       expect(rowIds(container)).toEqual(["Export GEE", "M42a-full"]);
     });
 
-    it("le bouton de barre est désactivé sans run terminé visible ; le masquage persiste au remontage", () => {
+    it("sans run terminé visible, ni groupe ni bouton ; le masquage persiste au remontage", () => {
       localStorage.setItem("atelier.calculs.hidden", JSON.stringify(["mac:old-fit"]));
       const { container, unmount } = render(<CalculsSurface visible onOpenTerminal={vi.fn()} />);
       deliver(snapshotMessage(lastRequest("computeSnapshot").requestId));
       expect(rowIds(container)).toEqual(["Export GEE", "M42a-full"]);
-      expect((forgetFinishedButton() as HTMLButtonElement).disabled).toBe(true);
+      expect(forgetFinishedButton()).toBeNull();
       unmount();
       // stockage corrompu : ignoré
       localStorage.setItem("atelier.calculs.hidden", "{bad");

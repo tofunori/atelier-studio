@@ -7,8 +7,9 @@
 // Chargé à la demande (budget d'entrée JS) : turns.tsx le monte en lazy.
 import { useEffect, useState } from "react";
 import type { ChatFileRef } from "../../lib/ws";
-import { getResolvedLanguage, t } from "../../lib/i18n";
-import { formatFileSize, useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
+import { t } from "../../lib/i18n";
+import { useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
+import { formatFileSize } from "../../lib/fileSize";
 import { localImagePreviewUrl } from "../../lib/localImage";
 import { RowButton } from "../ui";
 import "./ChatReview.css";
@@ -142,7 +143,6 @@ function PictureTile({ path }: { path: string }) {
 }
 
 function cardText(ref: ChatFileRef, meta: FileCardMeta | null, tag: string | null) {
-  const lang = getResolvedLanguage();
   const title = meta?.title || ref.title;
   const pages = meta?.pages ? t("chat.file-pages", { n: meta.pages }) : null;
   const lines = ref.lines && ref.kind !== "folder" ? `L. ${ref.lines}` : ref.lines ?? null;
@@ -156,7 +156,7 @@ function cardText(ref: ChatFileRef, meta: FileCardMeta | null, tag: string | nul
     return { title, parts: parts.length ? parts : [tag ?? "", ref.name].filter(Boolean) };
   }
   // Le carreau porte déjà le type, et le nom son extension : dessous, le reste.
-  const size = meta?.size != null ? formatFileSize(meta.size, lang) : null;
+  const size = meta?.size != null ? formatFileSize(meta.size) : null;
   return { title: ref.name, parts: [size, pages, lines].filter(Boolean) as string[] };
 }
 

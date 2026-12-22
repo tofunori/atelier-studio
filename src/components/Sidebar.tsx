@@ -685,8 +685,8 @@ export default function Sidebar(p: {
               className="resume-search"
               value={resumeQuery}
               onChange={(event) => setResumeQuery(event.target.value)}
-              placeholder={`${t("sidebar.search")}…`}
-              aria-label={t("sidebar.search")}
+              placeholder={t("action.search")}
+              aria-label={t("action.search")}
             />
             <div className="resume-list">
               {sessions === null && (

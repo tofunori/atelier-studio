@@ -1,32 +1,41 @@
+// Vue Slurm : ouverte depuis Calculs, sous la même barre. Trois colonnes, de
+// gauche à droite : les fichiers de la grappe, ses jobs, le job choisi. En
+// panneau étroit, le job choisi vient par-dessus la liste.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
-  Clock3Icon,
+  CircleCheckIcon,
+  CircleSlashIcon,
+  CircleXIcon,
   FileIcon,
   FolderIcon,
   FolderOpenIcon,
+  ListIcon,
   RefreshCwIcon,
-  SearchIcon,
-  ServerIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
+import { formatFileSize } from "../lib/fileSize";
 import { t } from "../lib/i18n";
 import { wsSend } from "../lib/wsBus";
 import { clusterSshCommand, useIntegrations, type ClusterTarget } from "../lib/integrations";
 import { isSurfaceVisible } from "../lib/surfaceKeyboard";
+import { RunFact, RunFacts, RunGroup, RunLine } from "./compute/RunList";
+import { RunMark, type RunTone } from "./compute/RunMark";
+import { formatDuration, formatTimestamp } from "./compute/runTime";
+import { FilePath } from "./FilePath";
 import { SidebarIcon } from "./icons";
-import { Alert, AlertDescription, AlertTitle } from "./shadcn/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./shadcn/collapsible";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "./shadcn/empty";
-import { Input } from "./shadcn/input";
 import { ScrollArea } from "./shadcn/scroll-area";
 import { Skeleton } from "./shadcn/skeleton";
-import { Button } from "./ui/Button";
-import { StatusBadge } from "./ui/StatusBadge";
-import { IconButton, RowButton, SegmentedControl, Select, Tabs, TabsContent, TabsList, TabsTrigger } from "./ui";
+import { BarGap, PaneBar, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
+import {
+  Button, EmptyState, IconButton, InlineNotice, RowButton, SearchField, SegmentedControl, Tabs, TabsContent, TabsList, TabsTrigger,
+} from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
+import "./NarvalSurface.css";
 
 // Grappes Alliance surveillées (même contrat côté Rust : atelier-workspace
 // narval.rs → PROFILES). L'alias SSH et la passerelle viennent de Réglages →
@@ -41,6 +50,7 @@ const DEFAULT_CLUSTER: ClusterId = "narval";
 const CLUSTER_STORAGE_KEY = "atelier.narval.cluster";
 const POLL_MS = 30_000;
 const RUN_PAGE_SIZE = 25;
+const RUN_PERIODS = [7, 30, 90] as const;
 
 type NarvalError = { code: string; message: string };
 type NarvalStatus = {
@@ -110,14 +120,15 @@ function requestId() {
   return crypto.randomUUID();
 }
 
-function statusTone(state: string): "neutral" | "running" | "success" | "warning" | "error" {
+function runTone(state: string): RunTone {
   const normalized = state.toUpperCase();
   if (["RUNNING", "COMPLETING", "CONFIGURING"].includes(normalized)) return "running";
-  if (["COMPLETED"].includes(normalized)) return "success";
-  if (["PENDING", "SUSPENDED", "REQUEUED"].includes(normalized)) return "warning";
-  // Annulé ou préempté n'est pas un échec (SURF-06) : ton neutre.
-  if (["FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL"].includes(normalized)) return "error";
-  return "neutral";
+  if (["PENDING", "SUSPENDED", "REQUEUED"].includes(normalized)) return "queued";
+  if (normalized === "COMPLETED") return "done";
+  if (["FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL"].includes(normalized)) return "failed";
+  // Annulé ou préempté n'est pas un échec (SURF-06) : il s'est arrêté.
+  if (["CANCELLED", "PREEMPTED"].includes(normalized)) return "stopped";
+  return "unknown";
 }
 
 // Slurm renvoie « None » quand il n'y a rien à signaler : ce n'est pas une
@@ -157,6 +168,28 @@ function runTimestamp(job: SlurmJob) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** « 1-04:12:33 », « 04:12:33 » ou « 12:33 » (Slurm) → ms. */
+function slurmElapsed(raw: string): number | null {
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)(?:\.\d+)?$/.exec(raw.trim());
+  if (!match) return null;
+  const [, days = "0", hours = "0", minutes, seconds] = match;
+  return ((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60_000 + Number(seconds) * 1_000;
+}
+
+/** Les temps d'une rangée, dits comme dans Calculs : ce qui retient un job en
+ *  attente, depuis quand il tourne, ce qu'il a pris et quand il a fini. */
+function jobTimes(job: SlurmJob, now: number) {
+  const elapsed = slurmElapsed(job.elapsed);
+  const tone = runTone(job.state);
+  if (tone === "queued") return meaningfulReason(job.reason);
+  if (tone === "running") return elapsed == null ? job.elapsed : t("calculs.since", { time: formatDuration(elapsed) });
+  const ended = runTimestamp(job);
+  return [
+    elapsed ? formatDuration(elapsed) : "",
+    ended ? t("calculs.ago", { time: formatDuration(now - ended) }) : "",
+  ].filter(Boolean).join(" · ");
+}
+
 function matchesRunState(job: SlurmJob, filter: RunStateFilter) {
   const state = job.state.toUpperCase();
   if (filter === "all") return true;
@@ -171,22 +204,15 @@ function resolvePath(workDir: string, path: string) {
   return `${workDir.replace(/\/$/, "")}/${path}`;
 }
 
-function formatBytes(bytes: number) {
-  if (!bytes) return "—";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-}
-
 function remoteName(path: string) {
   return path.split("/").filter(Boolean).pop() || path;
 }
 
-function formatRemoteTimestamp(seconds: number) {
-  if (!seconds) return "";
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
-    .format(new Date(seconds * 1_000));
+/** Le fichier tel qu'on le lit depuis le dossier de sortie qui le contient. */
+function pathInRun(path: string, roots: RunFileRoot[]) {
+  const root = roots.map((entry) => entry.path.replace(/\/$/, "")).filter((entry) => path.startsWith(`${entry}/`))
+    .sort((a, b) => b.length - a.length)[0];
+  return root ? path.slice(root.length + 1) : path;
 }
 
 /** Le statut du serveur fait foi (il reflète la configuration) ; avant sa
@@ -196,9 +222,11 @@ function sshTerminalCommand(status: NarvalStatus | null, target: ClusterTarget |
   return target ? clusterSshCommand(target) : null;
 }
 
-export default function NarvalSurface({ visible, onOpenTerminal, paneControls }: {
+export default function NarvalSurface({ visible, onOpenTerminal, onBack, paneControls }: {
   visible: boolean;
   onOpenTerminal: (command: string) => void;
+  /** Retour à la liste des calculs, d'où cette vue s'ouvre. */
+  onBack?: () => void;
   /** Contrôles du pane (grip + fermeture) intégrés à la barre : flottants,
       ils se posaient SUR les actions de la surface (chevauchement 2026-08-23). */
   paneControls?: React.ReactNode;
@@ -218,6 +246,7 @@ export default function NarvalSurface({ visible, onOpenTerminal, paneControls }:
     : configured[0]?.id ?? null;
   const target = profile ? integrations.clusters[profile] : null;
   const [clusterMenuOpen, setClusterMenuOpen] = useState(false);
+  const [periodMenuOpen, setPeriodMenuOpen] = useState(false);
   const [status, setStatus] = useState<NarvalStatus | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [directories, setDirectories] = useState<Record<string, RemoteEntry[]>>({});
@@ -539,7 +568,7 @@ export default function NarvalSurface({ visible, onOpenTerminal, paneControls }:
       >
         <FileIcon />
         <span>{entry.name}</span>
-        <small>{formatBytes(entry.size)}</small>
+        <small>{formatFileSize(entry.size)}</small>
       </RowButton>
     );
   };
@@ -553,28 +582,58 @@ export default function NarvalSurface({ visible, onOpenTerminal, paneControls }:
     : null;
   const confirmedFiles = runFiles?.entries.filter((entry) => entry.attribution === "confirmed") ?? [];
   const probableFiles = runFiles?.entries.filter((entry) => entry.attribution === "probable") ?? [];
-  const filteredRecentRuns = useMemo(() => {
+  const matchesFilters = useCallback((job: SlurmJob) => {
     const normalizedQuery = runQuery.trim().toLowerCase();
-    return [...(snapshot?.recent ?? [])]
-      .sort((a, b) => runTimestamp(b) - runTimestamp(a) || b.id.localeCompare(a.id))
-      .filter((job) => matchesRunState(job, runStateFilter))
-      .filter((job) => !normalizedQuery || job.name.toLowerCase().includes(normalizedQuery) || job.id.toLowerCase().includes(normalizedQuery));
-  }, [runQuery, runStateFilter, snapshot]);
+    return matchesRunState(job, runStateFilter)
+      && (!normalizedQuery || job.name.toLowerCase().includes(normalizedQuery) || job.id.toLowerCase().includes(normalizedQuery));
+  }, [runQuery, runStateFilter]);
+  const activeJobs = useMemo(() => (snapshot?.active ?? []).filter(matchesFilters), [matchesFilters, snapshot]);
+  const filteredRecentRuns = useMemo(() => [...(snapshot?.recent ?? [])]
+    .sort((a, b) => runTimestamp(b) - runTimestamp(a) || b.id.localeCompare(a.id))
+    .filter(matchesFilters), [matchesFilters, snapshot]);
   const visibleRecentRuns = filteredRecentRuns.slice(0, visibleRunCount);
+  const filtering = runQuery.trim() !== "" || runStateFilter !== "all";
+  const clusterLabel = CLUSTERS.find((cluster) => cluster.id === profile)?.label ?? "";
   const terminalCommand = sshTerminalCommand(status, target);
   const shownHost = status?.host ?? target?.host ?? "";
   const shownGateway = status ? status.gateway : target?.gateway;
   const openTerminal = () => { if (terminalCommand) onOpenTerminal(terminalCommand); };
+  const backButton = onBack && (
+    <IconButton label={t("calculs.back-to-runs")} title={t("calculs.back-to-runs")} onClick={onBack}><ChevronLeftIcon /></IconButton>
+  );
+  const paneSlot = paneControls && <div className="workspace-pane-controls-slot">{paneControls}</div>;
+  const streams = detail
+    ? [["stdout", detail.stdoutPath], ["stderr", detail.stderrPath]]
+      .flatMap(([label, path]) => (path ? [{ label, value: resolvePath(detail.job.workDir, path) }] : []))
+      .filter((stream, index, all) => all.findIndex((other) => other.value === stream.value) === index)
+    : [];
+
+  // Panneau étroit : tant que le job choisi n'est pas ouvert, rien n'est marqué.
+  const shownJobId = inspectorOpen || !inspectorOverlay ? selectedJobId : null;
+  const now = Date.now();
+  const jobRow = (job: SlurmJob, className: string) => (
+    <RowButton
+      key={job.id}
+      className={`run-line ${className}`}
+      data-state={shownJobId === job.id ? "selected" : undefined}
+      aria-pressed={shownJobId === job.id}
+      onClick={(event) => inspectJob(job, true, event.currentTarget)}
+    >
+      <RunLine
+        tone={runTone(job.state)}
+        name={job.name}
+        meta={<span>{job.id}{job.cpus ? ` · ${job.cpus} CPU` : ""}</span>}
+        word={displayState(job.state)}
+        time={jobTimes(job, now)}
+      />
+    </RowButton>
+  );
 
   if (!profile) {
     return (
       <div className="narval-shell" data-visible={visible}>
-        <Empty>
-          <EmptyHeader>
-            <EmptyMedia className="narval-empty-icon"><ServerIcon /></EmptyMedia>
-            <EmptyDescription>{t("narval.not-configured")}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <SurfaceBar>{backButton}<BarGap />{paneSlot}</SurfaceBar>
+        <EmptyState title={t("narval.not-configured")} description={t("narval.not-configured-desc")} />
       </div>
     );
   }
@@ -583,30 +642,75 @@ export default function NarvalSurface({ visible, onOpenTerminal, paneControls }:
     // La coquille porte le conteneur de requêtes : `@container` interroge
     // toujours un ANCÊTRE, jamais l'élément qui déclare `container-type`.
     <div ref={shellRef} className="narval-shell" data-visible={visible} onKeyDown={onSurfaceKeyDown}>
+      <SurfaceBar>
+        {backButton}
+        <IconButton
+          className="narval-files-toggle"
+          label={t(filesOpen ? "narval.hide-files" : "narval.show-files")}
+          title={t(filesOpen ? "narval.hide-files" : "narval.show-files")}
+          aria-expanded={filesOpen}
+          aria-controls="narval-remote-files"
+          onClick={() => setFilesOpen((open) => !open)}
+        >
+          <SidebarIcon size={16} />
+        </IconButton>
+        <h1 className="narval-title">
+          <LazyDropdownMenu
+            open={clusterMenuOpen}
+            onOpenChange={setClusterMenuOpen}
+            align="start"
+            label={t("narval.choose-cluster")}
+            items={configured.map((cluster) => ({
+              key: cluster.id,
+              label: cluster.label,
+              checked: cluster.id === profile,
+              keepOpen: false,
+              onSelect: () => switchCluster(cluster.id),
+            }))}
+            trigger={<Button variant="ghost" title={t("narval.choose-cluster")}>{clusterLabel}<ChevronDownIcon aria-hidden="true" /></Button>}
+          />
+        </h1>
+        <SegmentedControl
+          className="seg-fold"
+          label={t("narval.filter-state")}
+          value={runStateFilter}
+          onChange={(value) => setRunStateFilter(value as RunStateFilter)}
+          options={([
+            ["all", ListIcon], ["completed", CircleCheckIcon], ["failed", CircleXIcon], ["cancelled", CircleSlashIcon],
+          ] as const).map(([value, Icon]) => ({
+            value,
+            title: t(`narval.filter-${value}`),
+            ariaLabel: t(`narval.filter-${value}`),
+            label: <><Icon aria-hidden="true" /><span className="seg-name">{t(`narval.filter-${value}`)}</span></>,
+          }))}
+        />
+        <BarGap />
+        <SearchField value={runQuery} onChange={(event) => setRunQuery(event.target.value)}
+          placeholder={t("action.search")} aria-label={t("narval.search-runs")} />
+        <IconButton
+          className={loading ? "narval-refresh is-loading" : "narval-refresh"}
+          label={t("narval.refresh")}
+          title={t("narval.refresh")}
+          onClick={refresh}
+        >
+          <RefreshCwIcon />
+        </IconButton>
+        <IconButton label={t("narval.terminal")} title={t("narval.terminal")} onClick={openTerminal}>
+          <SquareTerminalIcon />
+        </IconButton>
+        {paneSlot}
+      </SurfaceBar>
+
       <div
         className="narval-surface"
         data-files-open={filesOpen}
         data-inspector={inspectorOpen ? "open" : "closed"}
       >
         <aside id="narval-remote-files" className="narval-files" aria-label={t("narval.remote-files")}>
-          <header className="narval-files-head">
-            <label className="narval-search">
-              <SearchIcon />
-              <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("narval.search-files")} />
-            </label>
-            <IconButton
-              className="narval-files-toggle"
-              size="s"
-              hit40
-              label={t("narval.hide-files")}
-              title={t("narval.hide-files")}
-              aria-expanded
-              aria-describedby="narval-files-toggle-description"
-              onClick={() => setFilesOpen(false)}
-            >
-              <SidebarIcon size={16} />
-            </IconButton>
-          </header>
+          <PaneBar>
+            <SearchField value={query} onChange={(event) => setQuery(event.target.value)}
+              placeholder={t("narval.search-files")} aria-label={t("narval.search-files")} />
+          </PaneBar>
           <ScrollArea className="narval-tree-scroll">
             <div className="narval-tree">
               {loading && roots.length === 0 && <TreeSkeleton depth={0} />}
@@ -631,343 +735,218 @@ export default function NarvalSurface({ visible, onOpenTerminal, paneControls }:
         </aside>
 
         <main className="narval-main">
-          <header className="narval-toolbar">
-            {!filesOpen && (
-              <IconButton
-                className="narval-files-toggle"
-                size="s"
-                hit40
-                label={t("narval.show-files")}
-                title={t("narval.show-files")}
-                aria-expanded={false}
-                aria-describedby="narval-files-toggle-description"
-                onClick={() => setFilesOpen(true)}
-              >
-                <SidebarIcon size={16} />
-              </IconButton>
-            )}
-            <span id="narval-files-toggle-description" className="sr-only">{t("narval.remote-files")}</span>
-            <LazyDropdownMenu
-              open={clusterMenuOpen}
-              onOpenChange={setClusterMenuOpen}
-              align="start"
-              label={t("narval.choose-cluster")}
-              items={configured.map((cluster) => ({
-                key: cluster.id,
-                label: cluster.label,
-                onSelect: () => switchCluster(cluster.id),
-              }))}
-              trigger={(
-                <RowButton className="narval-cluster" title={t("narval.choose-cluster")}>
-                  <h1>{CLUSTERS.find((cluster) => cluster.id === profile)?.label}</h1>
-                  <ChevronDownIcon aria-hidden="true" />
-                </RowButton>
-              )}
-            />
-            <span
-              className={status?.connected ? "narval-connection connected" : "narval-connection"}
-              title={status?.connected ? t("narval.connected-now") : t("narval.not-connected")}
-            >
-              <i /> {shownGateway ? `${shownGateway} → ` : ""}{shownHost}
-            </span>
-            <div className="narval-toolbar-actions">
-              <IconButton
-                className={loading ? "narval-refresh is-loading" : "narval-refresh"}
-                size="s"
-                hit40
-                label={t("narval.refresh")}
-                title={t("narval.refresh")}
-                onClick={refresh}
-              >
-                <RefreshCwIcon />
-              </IconButton>
-              <IconButton
-                size="s"
-                hit40
-                label={t("narval.terminal")}
-                title={t("narval.terminal")}
-                onClick={openTerminal}
-              >
-                <SquareTerminalIcon />
-              </IconButton>
-            </div>
-            {paneControls && <div className="workspace-pane-controls-slot">{paneControls}</div>}
-          </header>
           {error && snapshot && (
-            <Alert variant="destructive" className="narval-alert">
-              <ServerIcon />
-              <AlertTitle>{t("narval.error-title")}</AlertTitle>
-              <AlertDescription>{error.message}</AlertDescription>
-            </Alert>
+            <InlineNotice tone="error" className="narval-alert">
+              {t("calculs.host-error", { host: clusterLabel, message: error.message })}
+            </InlineNotice>
           )}
           {error && !snapshot ? (
-            <div className="narval-offline">
-              <ServerIcon aria-hidden="true" />
-              <strong>{t("narval.error-title")}</strong>
-              <p>{error.message}</p>
-              <Button variant="secondary" onClick={openTerminal}>
-                <SquareTerminalIcon data-icon="inline-start" /> {t("narval.open-terminal")}
-              </Button>
-            </div>
+            <EmptyState
+              title={t("narval.error-title", { cluster: clusterLabel })}
+              description={error.message}
+              actions={<Button variant="secondary" onClick={openTerminal}>{t("narval.open-terminal")}</Button>}
+            />
+          ) : !snapshot ? (
+            <div className="narval-jobs-skeleton"><Skeleton /><Skeleton /><Skeleton /></div>
           ) : (
-          <ScrollArea className="narval-main-scroll">
-            <section className="narval-section" aria-labelledby="narval-jobs-title">
-              <div className="narval-section-title">
-                <h2 id="narval-jobs-title">{t("narval.jobs")}</h2>
-                <StatusBadge>{snapshot?.active.length ?? 0} {t("narval.jobs-count")}</StatusBadge>
-              </div>
-              {!snapshot && loading ? <JobsSkeleton /> : (snapshot?.active.length ?? 0) === 0 ? (
-                <Empty className="narval-empty">
-                  <EmptyHeader>
-                    <EmptyMedia className="narval-empty-icon"><Clock3Icon /></EmptyMedia>
-                    <EmptyTitle>{t("narval.no-active-jobs")}</EmptyTitle>
-                    <EmptyDescription>{t("narval.no-active-jobs-desc")}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              ) : (
-                <div className="narval-active-jobs">
-                  {snapshot?.active.map((job) => (
-                    <RowButton
-                      key={job.id}
-                      className="narval-job-row"
-                      data-state={selectedJobId === job.id ? "selected" : undefined}
-                      aria-pressed={selectedJobId === job.id}
-                      onClick={(event) => inspectJob(job, true, event.currentTarget)}
-                    >
-                      <span className="narval-job-identity">
-                        <strong title={job.name}>{job.name}</strong>
-                        <code>{job.id}</code>
-                      </span>
-                      <StatusBadge status={statusTone(job.state)}>{displayState(job.state)}</StatusBadge>
-                      <span className="narval-job-metrics">
-                        <span><small>{t("narval.time")}</small><code>{job.elapsed || "—"}</code></span>
-                        <span><small>{t("narval.cpus")}</small><b>{job.cpus || "—"}</b></span>
-                      </span>
-                    </RowButton>
-                  ))}
-                </div>
-              )}
-            </section>
-            <section className="narval-section" aria-labelledby="narval-runs-title">
-              <div className="narval-section-title narval-runs-title">
-                <h2 id="narval-runs-title">{t("narval.recent-runs")}</h2>
-                <span>{filteredRecentRuns.length} / {snapshot?.recent.length ?? 0}</span>
-              </div>
-              {(snapshot?.recent.length ?? 0) > 0 && (
-              <div className="narval-run-controls">
-                <label className="narval-run-search">
-                  <SearchIcon aria-hidden="true" />
-                  <Input
-                    value={runQuery}
-                    onChange={(event) => setRunQuery(event.target.value)}
-                    placeholder={t("narval.search-runs")}
-                    aria-label={t("narval.search-runs")}
-                  />
-                </label>
-                <SegmentedControl
-                  className="narval-run-state-filter"
-                  label={t("narval.filter-state")}
-                  value={runStateFilter}
-                  onChange={(value) => setRunStateFilter(value as RunStateFilter)}
-                  options={[
-                    { value: "all", label: t("narval.filter-all") },
-                    { value: "completed", label: t("narval.filter-completed") },
-                    { value: "failed", label: t("narval.filter-failed") },
-                    { value: "cancelled", label: t("narval.filter-cancelled") },
-                  ]}
-                />
-                <label className="narval-run-period">
-                  <span>{t("narval.period")}</span>
-                  <Select
-                    compact
-                    title={t("narval.period")}
-                    value={String(runDays)}
-                    onChange={(value) => setRunDays(Number(value))}
-                    options={[
-                      { value: "7", label: t("narval.days-7") },
-                      { value: "30", label: t("narval.days-30") },
-                      { value: "90", label: t("narval.days-90") },
-                    ]}
-                  />
-                </label>
-              </div>
-              )}
-              <div className="narval-runs">
-                {visibleRecentRuns.map((job) => (
-                  <RowButton key={job.id} className="narval-run"
-                    data-state={selectedJobId === job.id ? "selected" : undefined}
-                    aria-pressed={selectedJobId === job.id}
-                    onClick={(event) => inspectJob(job, true, event.currentTarget)}>
-                    <StatusBadge status={statusTone(job.state)}>{displayState(job.state)}</StatusBadge>
-                    <strong>{job.name}</strong>
-                    <code>{job.id}</code>
-                    <span>{job.endedAt || job.startedAt || job.elapsed}</span>
-                  </RowButton>
-                ))}
-                {snapshot && snapshot.recent.length === 0 && <p className="narval-muted">{t("narval.no-recent-runs")}</p>}
-                {snapshot && snapshot.recent.length > 0 && filteredRecentRuns.length === 0 && (
-                  <p className="narval-muted">{t("narval.no-matching-runs")}</p>
+            <ScrollArea className="narval-main-scroll">
+              <div className="run-list">
+                {(activeJobs.length > 0 || !filtering) && (
+                  <RunGroup title={t("calculs.group-live")}>
+                    {activeJobs.map((job) => jobRow(job, "narval-job-row"))}
+                    {activeJobs.length === 0 && <p className="narval-muted">{t("narval.no-active-jobs")}</p>}
+                  </RunGroup>
                 )}
+                <RunGroup title={t("calculs.group-finished")} action={(
+                  <LazyDropdownMenu
+                    open={periodMenuOpen}
+                    onOpenChange={setPeriodMenuOpen}
+                    align="end"
+                    label={t("narval.period")}
+                    items={RUN_PERIODS.map((days) => ({
+                      key: String(days),
+                      label: t(`narval.days-${days}`),
+                      checked: days === runDays,
+                      keepOpen: false,
+                      onSelect: () => setRunDays(days),
+                    }))}
+                    trigger={(
+                      <Button variant="ghost" size="xs" title={t("narval.period")}>
+                        {t(`narval.days-${runDays}` as "narval.days-30")}<ChevronDownIcon aria-hidden="true" />
+                      </Button>
+                    )}
+                  />
+                )}>
+                  {visibleRecentRuns.map((job) => jobRow(job, "narval-run"))}
+                  {filteredRecentRuns.length === 0 && (
+                    <p className="narval-muted">{t(snapshot.recent.length === 0 ? "narval.no-recent-runs" : "narval.no-matching-runs")}</p>
+                  )}
+                  {visibleRunCount < filteredRecentRuns.length && (
+                    <Button className="narval-runs-more" variant="ghost" onClick={() => setVisibleRunCount((count) => count + RUN_PAGE_SIZE)}>
+                      {t("narval.show-more-runs", { count: Math.min(RUN_PAGE_SIZE, filteredRecentRuns.length - visibleRunCount) })}
+                    </Button>
+                  )}
+                </RunGroup>
               </div>
-              {visibleRunCount < filteredRecentRuns.length && (
-                <Button className="narval-runs-more" variant="ghost" onClick={() => setVisibleRunCount((count) => count + RUN_PAGE_SIZE)}>
-                  {t("narval.show-more-runs")} · {Math.min(RUN_PAGE_SIZE, filteredRecentRuns.length - visibleRunCount)}
-                </Button>
-              )}
-            </section>
-          </ScrollArea>
+            </ScrollArea>
           )}
         </main>
 
         <aside ref={inspectorRef} className="narval-inspector" aria-label={t("narval.job-inspector")}>
           {!selectedJob ? (
-            <Empty className="narval-inspector-empty">
-              <EmptyHeader>
-                <EmptyMedia className="narval-empty-icon"><ServerIcon /></EmptyMedia>
-                <EmptyTitle>{t("narval.select-job")}</EmptyTitle>
-                <EmptyDescription>{t("narval.select-job-desc")}</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
+            <EmptyState title={t("narval.select-job")} description={t("narval.select-job-desc")} />
           ) : (
             <>
-              <header className="narval-inspector-head">
+              <PaneBar>
                 <IconButton
                   ref={inspectorCloseRef}
                   className="narval-inspector-close"
-                  size="s"
-                  hit40
                   label={t("narval.close-inspector")}
                   title={t("narval.close-inspector")}
                   onClick={closeInspector}
                 >
                   <XIcon />
                 </IconButton>
-                <div><code>{selectedJob.id}</code><span> · </span><strong>{selectedJob.name}</strong></div>
-                <StatusBadge status={statusTone(selectedJob.state)}>{displayState(selectedJob.state)}</StatusBadge>
-                {meaningfulReason(selectedJob.reason) && (
-                  <span className="narval-reason">{meaningfulReason(selectedJob.reason)}</span>
-                )}
-              </header>
+                <h2 className="bar-title">{selectedJob.name}</h2>
+                <BarGap />
+                <span className="narval-inspector-state">
+                  <RunMark tone={runTone(selectedJob.state)} />{displayState(selectedJob.state)}
+                </span>
+              </PaneBar>
               <Tabs value={tab} onValueChange={setTab} className="narval-tabs">
-                <TabsList className="narval-tabs-list">
-                  <TabsTrigger value="overview">{t("narval.overview")}</TabsTrigger>
-                  <TabsTrigger value="logs">{t("narval.logs")}</TabsTrigger>
-                  <TabsTrigger value="files">{t("narval.run-files-tab")}</TabsTrigger>
-                </TabsList>
+                <PaneBar>
+                  <TabsList>
+                    <TabsTrigger value="overview">{t("narval.overview")}</TabsTrigger>
+                    <TabsTrigger value="logs">{t("narval.logs")}</TabsTrigger>
+                    <TabsTrigger value="files">{t("narval.run-files-tab")}</TabsTrigger>
+                  </TabsList>
+                  <BarGap />
+                  {tab === "logs" && streams.length > 1 && (
+                    <SegmentedControl
+                      label={t("narval.log-stream")}
+                      value={streams.some((stream) => stream.value === selectedPath) ? selectedPath! : ""}
+                      onChange={(path) => { if (path) readText(path); }}
+                      options={streams}
+                    />
+                  )}
+                </PaneBar>
                 <TabsContent value="overview">
                   <ScrollArea className="narval-inspector-scroll">
                     {detailLoading ? <DetailSkeleton /> : (
-                      <dl className="narval-detail-list">
-                        <dt>{t("narval.job-id")}</dt><dd><code>{selectedJob.id}</code></dd>
-                        <dt>{t("narval.state")}</dt><dd>{displayState(selectedJob.state)}</dd>
-                        <dt>{t("narval.reason")}</dt><dd>{meaningfulReason(selectedJob.reason) || "—"}</dd>
-                        <dt>{t("narval.work-dir")}</dt><dd><code>{detail?.job.workDir || selectedJob.workDir || "—"}</code></dd>
-                        <dt>{t("narval.submitted")}</dt><dd>{detail?.submittedAt || "—"}</dd>
-                        <dt>{t("narval.partition")}</dt><dd>{detail?.job.partition || selectedJob.partition || "—"}</dd>
-                        <dt>{t("narval.resources")}</dt><dd>{selectedJob.cpus || "—"} CPU · {detail?.requestedMemory || "—"}</dd>
-                        <dt>{t("narval.elapsed")}</dt><dd>{selectedJob.elapsed || "—"}</dd>
-                      </dl>
+                      <div className="narval-inspector-body">
+                        <RunFacts>
+                          <RunFact label={t("calculs.job")} mono>{selectedJob.id}</RunFact>
+                          {meaningfulReason(selectedJob.reason) && <RunFact label={t("narval.reason")}>{meaningfulReason(selectedJob.reason)}</RunFact>}
+                          <RunFact label={t("narval.elapsed")}>{selectedJob.elapsed}</RunFact>
+                          <RunFact label={t("narval.submitted")}>{formatTimestamp(detail?.submittedAt)}</RunFact>
+                          <RunFact label={t("narval.resources")}>
+                            {[selectedJob.cpus ? `${selectedJob.cpus} CPU` : "", detail?.requestedMemory].filter(Boolean).join(" · ")}
+                          </RunFact>
+                          <RunFact label={t("narval.partition")}>{detail?.job.partition || selectedJob.partition}</RunFact>
+                          <RunFact label={t("narval.work-dir")} mono full>{detail?.job.workDir || selectedJob.workDir}</RunFact>
+                        </RunFacts>
+                      </div>
                     )}
                   </ScrollArea>
                 </TabsContent>
                 <TabsContent value="logs">
-                  <div className="narval-log-toolbar">
-                    {detail?.stdoutPath && <Button variant="ghost" onClick={() => readText(resolvePath(detail.job.workDir, detail.stdoutPath))}>stdout</Button>}
-                    {detail?.stderrPath && <Button variant="ghost" onClick={() => readText(resolvePath(detail.job.workDir, detail.stderrPath))}>stderr</Button>}
-                    {selectedPath && <code>{remoteName(selectedPath)}</code>}
-                  </div>
+                  {/* un fichier ouvert depuis l'arbre se lit ici aussi : on dit lequel */}
+                  {selectedPath && !streams.some((stream) => stream.value === selectedPath) && (
+                    <p className="narval-log-name"><FilePath path={selectedPath} /></p>
+                  )}
                   <ScrollArea className="narval-log-scroll">
-                    {previewLoading ? <DetailSkeleton /> : previewError ? (
-                      <p className="narval-muted">{previewError}</p>
-                    ) : preview ? <pre>{preview.content || t("narval.empty-log")}</pre> : (
-                      <p className="narval-muted">{t("narval.no-log")}</p>
-                    )}
+                    {previewLoading ? <DetailSkeleton /> : preview
+                      ? <pre>{preview.content || t("narval.empty-log")}</pre>
+                      : <p className="narval-muted">{previewError ?? t("narval.no-log")}</p>}
                   </ScrollArea>
                 </TabsContent>
                 <TabsContent value="files">
                   <ScrollArea className="narval-inspector-scroll">
-                    <div className="narval-run-files">
-                      {runFilesLoading ? <DetailSkeleton /> : runFilesError ? (
-                        <p className="narval-muted">{runFilesError}</p>
-                      ) : runFiles ? (
-                        <>
-                          <header className="narval-run-files-summary">
-                            <strong>{t("narval.run-files-title", { count: runFiles.entries.length })}</strong>
-                            <p>{t("narval.run-files-help")}</p>
-                          </header>
-                          <div className="narval-run-file-roots">
-                            {runFiles.roots.map((root) => (
-                              <div key={`${root.source}:${root.path}`}>
-                                <span>{root.source === "declared" ? t("narval.run-root-declared") : root.source === "run-root" ? t("narval.run-root-run") : t("narval.run-root-workdir")}</span>
-                                <code title={root.path}>{root.path}</code>
-                              </div>
-                            ))}
-                          </div>
-                          {confirmedFiles.length > 0 && (
-                            <RunFileGroup title={t("narval.run-files-confirmed")} help={t("narval.run-files-confirmed-help")} entries={confirmedFiles} />
-                          )}
-                          {probableFiles.length > 0 && (
-                            <RunFileGroup title={t("narval.run-files-probable")} help={t("narval.run-files-probable-help")} entries={probableFiles} />
-                          )}
-                          {runFiles.entries.length === 0 && (
-                            <div className="narval-run-files-empty">
-                              <FileIcon aria-hidden="true" />
-                              <strong>{t("narval.run-files-none")}</strong>
-                              <p>{t("narval.run-files-none-help")}</p>
-                            </div>
-                          )}
-                          {runFiles.truncated && <p className="narval-run-files-truncated">{t("narval.run-files-truncated")}</p>}
-                        </>
-                      ) : (
-                        <p className="narval-muted">{t("narval.run-files-waiting")}</p>
-                      )}
-                    </div>
+                    {runFilesLoading ? <DetailSkeleton /> : !runFiles || runFilesError ? (
+                      <p className="narval-muted">{runFilesError ?? t("narval.run-files-waiting")}</p>
+                    ) : (
+                      <div className="narval-inspector-body">
+                        <RunFacts>
+                          {runFiles.roots.map((root) => (
+                            <RunFact key={`${root.source}:${root.path}`} label={t(RUN_ROOT_KEYS[root.source])} mono full>{root.path}</RunFact>
+                          ))}
+                        </RunFacts>
+                        <RunFileGroup title={t("narval.run-files-confirmed")} help={t("narval.run-files-confirmed-help")}
+                          entries={confirmedFiles} roots={runFiles.roots} />
+                        <RunFileGroup title={t("narval.run-files-probable")} help={t("narval.run-files-probable-help")}
+                          entries={probableFiles} roots={runFiles.roots} />
+                        {runFiles.entries.length === 0 && (
+                          <EmptyState title={t("narval.run-files-none")} description={t("narval.run-files-none-help")} />
+                        )}
+                        {runFiles.truncated && <p className="narval-hint">{t("narval.run-files-truncated")}</p>}
+                      </div>
+                    )}
                   </ScrollArea>
                 </TabsContent>
               </Tabs>
-              <footer className="narval-inspector-foot">
-                <Button variant="secondary" onClick={openTerminal}>
-                  <SquareTerminalIcon data-icon="inline-start" /> {t("narval.open-terminal")}
-                </Button>
-                <StatusBadge status="neutral">{t("narval.read-only")}</StatusBadge>
-              </footer>
             </>
           )}
         </aside>
       </div>
+
+      <SurfaceFoot>
+        <span className="doc-where">{jobCounts(snapshot)}</span>
+        <BarGap />
+        <span>{t("narval.read-only")}</span>
+        <span className="narval-connection" title={t(status?.connected ? "narval.connected-now" : "narval.not-connected")}>
+          {shownGateway ? `${shownGateway} → ` : ""}{shownHost}
+        </span>
+      </SurfaceFoot>
     </div>
   );
+}
+
+const RUN_ROOT_KEYS = {
+  declared: "narval.run-root-declared",
+  "run-root": "narval.run-root-run",
+  "work-dir": "narval.run-root-workdir",
+} as const;
+
+/** « 1 en cours · 2 en attente · 48 terminés » : les comptes nuls se taisent. */
+function jobCounts(snapshot: Snapshot | null) {
+  if (!snapshot) return "";
+  const running = snapshot.active.filter((job) => runTone(job.state) === "running").length;
+  const queued = snapshot.active.length - running;
+  const finished = snapshot.recent.length;
+  return [
+    running && t("calculs.count-running", { count: running }),
+    queued && t("calculs.count-queued", { count: queued }),
+    finished && t("calculs.count-finished", { count: finished, plural: finished > 1 ? "s" : "" }),
+  ].filter(Boolean).join(" · ");
 }
 
 function TreeSkeleton({ depth }: { depth: number }) {
   return <div className="narval-tree-skeleton" style={{ paddingLeft: depth * 14 + 12 }}><Skeleton /><Skeleton /><Skeleton /></div>;
 }
 
-function JobsSkeleton() {
-  return <div className="narval-jobs-skeleton"><Skeleton /><Skeleton /><Skeleton /></div>;
-}
-
 function DetailSkeleton() {
   return <div className="narval-detail-skeleton"><Skeleton /><Skeleton /><Skeleton /><Skeleton /></div>;
 }
 
-function RunFileGroup({ title, help, entries }: { title: string; help: string; entries: RunFileEntry[] }) {
+function RunFileGroup({ title, help, entries, roots }: {
+  title: string;
+  help: string;
+  entries: RunFileEntry[];
+  roots: RunFileRoot[];
+}) {
+  if (entries.length === 0) return null;
   return (
-    <section className="narval-run-file-group">
-      <header><strong>{title}</strong><span>{entries.length}</span></header>
-      <p>{help}</p>
-      <div className="narval-run-file-list">
+    <section className="narval-run-files">
+      <h3>{title}</h3>
+      <p className="narval-hint">{help}</p>
+      <ul>
         {entries.map((entry) => (
-          <div key={entry.path} className="narval-run-file-row" title={entry.path}>
-            <FileIcon aria-hidden="true" />
-            <span>
-              <strong>{entry.name}</strong>
-              <code>{entry.path}</code>
-            </span>
-            <small>{formatBytes(entry.size)}{entry.modifiedAt ? ` · ${formatRemoteTimestamp(entry.modifiedAt)}` : ""}</small>
-          </div>
+          <li key={entry.path}>
+            <FilePath path={pathInRun(entry.path, roots)} />
+            <small>{[formatFileSize(entry.size), entry.modifiedAt ? formatTimestamp(entry.modifiedAt) : ""].filter(Boolean).join(" · ")}</small>
+          </li>
         ))}
-      </div>
+      </ul>
     </section>
   );
 }

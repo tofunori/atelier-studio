@@ -1,0 +1,162 @@
+/* Vue Slurm : une barre, trois colonnes séparées par un filet, un pied. La
+   liste des jobs est celle de Calculs (compute/RunList.css). Chaque colonne est
+   un « pane » : ses barres et ses faits se plient à SA largeur. */
+.narval-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  container: narval pane / inline-size;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+}
+
+.narval-title { flex: none; margin: 0; font: inherit; }
+.doc-bar .narval-title .ui-btn { color: var(--doc-ink); font-weight: 600; letter-spacing: -0.01em; }
+.doc-bar .narval-title .ui-btn svg { width: 12px; height: 12px; color: var(--doc-ink3); }
+.narval-refresh.is-loading svg { animation: ui-spin var(--motion-spin) linear infinite; }
+
+.narval-surface {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(200px, 24%) minmax(320px, 1fr) minmax(280px, 34%);
+}
+
+.narval-surface[data-files-open="false"] { grid-template-columns: minmax(320px, 1fr) minmax(280px, 34%); }
+.narval-surface[data-files-open="false"] .narval-files { display: none; }
+
+.narval-files,
+.narval-main,
+.narval-inspector { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; container: pane / inline-size; }
+
+/* ---- les fichiers de la grappe ------------------------------------------------ */
+.narval-files { border-right: 1px solid var(--border-subtle); }
+.narval-files .ui-search { flex: 1 1 auto; margin: 0; }
+.narval-tree-scroll { flex: 1; min-height: 0; }
+.narval-tree { padding: var(--sp-2); }
+
+.narval-tree-row {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-right: var(--sp-2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-secondary);
+  font: 400 var(--fs-body-s) / 1.3 var(--font-chrome);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+.narval-tree-row:hover { background: var(--surface-hover); color: var(--text-primary); }
+.narval-tree-row:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: -2px; }
+.narval-tree-row > svg { flex: none; width: 14px; height: 14px; color: var(--text-muted); }
+.narval-tree-row > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.narval-tree-row > small { flex: none; color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+.narval-tree-row > .narval-tree-chevron { width: 12px; height: 12px; transition: transform var(--motion-fast) var(--ease-out); }
+.narval-tree-row > .narval-tree-chevron.open { transform: rotate(90deg); }
+.narval-root { padding-left: var(--sp-2); color: var(--text-primary); }
+
+/* ---- les jobs ------------------------------------------------------------------ */
+.narval-main-scroll { flex: 1; min-height: 0; }
+.narval-main > .narval-alert { flex: none; width: auto; margin: var(--sp-3) var(--sp-3) 0; }
+.narval-job-row:hover { background: var(--surface-hover); }
+.narval-run:hover { background: var(--surface-hover); }
+.narval-muted { margin: 0; padding: var(--sp-2) var(--sp-3); color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; }
+.narval-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-label); line-height: 1.5; }
+.narval-runs-more { width: 100%; margin-top: var(--sp-2); color: var(--text-muted); font-weight: 400; }
+
+/* ---- le job choisi ---------------------------------------------------------------- */
+.narval-inspector { border-left: 1px solid var(--border-subtle); background: var(--surface-panel); }
+.doc-bar .narval-inspector-close { display: none; }
+
+.narval-inspector-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-1);
+  color: var(--doc-ink2);
+}
+
+.narval-tabs { flex: 1; }
+.narval-tabs > [data-slot="tabs-content"] { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.narval-tabs > [data-slot="tabs-content"][hidden] { display: none; }
+.narval-inspector-scroll,
+.narval-log-scroll { flex: 1; min-height: 0; }
+.narval-inspector-body { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-4) var(--sp-4) var(--sp-6); }
+.narval-inspector .run-facts { row-gap: var(--sp-2); }
+
+.narval-log-name { flex: none; margin: 0; padding: var(--sp-2) var(--sp-4) 0; font-size: var(--fs-body-s); }
+
+.narval-log-scroll pre {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4) var(--sp-6);
+  color: var(--text-secondary);
+  font: var(--fs-label) / 1.6 var(--font-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.narval-run-files h3 { margin: 0; color: var(--text-primary); font-size: var(--fs-body-s); font-weight: 500; line-height: 1.5; }
+.narval-run-files ul { display: flex; flex-direction: column; gap: var(--sp-1); margin: var(--sp-2) 0 0; padding: 0; list-style: none; }
+.narval-run-files li { min-width: 0; min-height: 24px; display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); font-size: var(--fs-body-s); }
+.narval-run-files small { flex: none; color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+
+/* ---- attente ------------------------------------------------------------------------ */
+.narval-tree-skeleton,
+.narval-jobs-skeleton,
+.narval-detail-skeleton { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); }
+.narval-tree-skeleton > * { height: 16px; max-width: 192px; }
+.narval-jobs-skeleton > * { height: 48px; }
+.narval-detail-skeleton > * { height: 24px; }
+
+/* ---- largeurs ------------------------------------------------------------------------ */
+/* Le job choisi devient un calque : masqué tant qu'aucun job n'a été ouvert, et
+   refermable, sinon il recouvrirait la liste sans issue. */
+@container narval (max-width: 1080px) {
+  .narval-surface { grid-template-columns: minmax(192px, 28%) minmax(0, 1fr); }
+  .narval-surface[data-files-open="false"] { grid-template-columns: minmax(0, 1fr); }
+
+  .narval-inspector {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 1;
+    width: min(400px, 60%);
+    box-shadow: var(--elevation-overlay);
+    transition: transform var(--motion-fast) var(--ease-out), visibility var(--motion-fast);
+  }
+
+  .narval-surface[data-inspector="closed"] .narval-inspector { visibility: hidden; transform: translateX(100%); }
+  .doc-bar .narval-inspector-close { display: inline-flex; }
+}
+
+@container narval (max-width: 720px) {
+  .narval-surface,
+  .narval-surface[data-files-open="false"] { grid-template-columns: minmax(0, 1fr); }
+  .narval-files,
+  .doc-bar .narval-files-toggle { display: none; }
+}
+
+@container narval (max-width: 520px) {
+  .narval-inspector { width: 100%; border-left: 0; box-shadow: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .narval-refresh.is-loading svg { animation: none; }
+  .narval-inspector,
+  .narval-tree-row,
+  .narval-tree-row > .narval-tree-chevron { transition: none; }
+}

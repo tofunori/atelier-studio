@@ -37,6 +37,10 @@
   color: var(--doc-ink);
 }
 
+/* Des onglets dans une barre se lisent de la même façon. */
+.doc-bar .ui-tabs-trigger { padding: 0 var(--sp-2); }
+.doc-bar .ui-tabs-trigger[data-active] { background: var(--doc-on); color: var(--doc-ink); }
+
 /* .doc-seg : l'icône partout, le nom sur la vue ouverte seulement. */
 .doc-bar .doc-seg.ui-seg button:not([aria-checked="true"]) { padding: 0; }
 .doc-bar .doc-seg.ui-seg button[aria-checked="true"] .mode-label { display: inline; }
@@ -48,6 +52,19 @@
 @container pane (max-width: 520px) {
   .doc-bar .seg-fold svg { display: block; }
   .doc-bar .seg-fold button:not([aria-checked="true"]) .seg-name { display: none; }
+}
+
+/* Le nom d'une vue ouverte depuis la surface, après son bouton de retour. */
+.doc-bar .bar-title {
+  min-width: 0;
+  margin: 0 var(--sp-1);
+  overflow: hidden;
+  color: var(--doc-ink);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+  text-overflow: ellipsis;
 }
 
 /* Un compte accolé à un nom : même corps, plus éteint. */

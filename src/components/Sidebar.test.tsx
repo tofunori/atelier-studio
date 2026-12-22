@@ -428,7 +428,7 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
       ],
     }));
     // le popup Base UI (resume-pop) monte en portal après une microtâche
-    const searchbox = await screen.findByPlaceholderText(`${t("sidebar.search")}…`);
+    const searchbox = await screen.findByRole("searchbox", { name: t("action.search") });
     fireEvent.change(searchbox, { target: { value: "projet-a" } });
     expect(screen.queryByText("Session B")).toBeNull();
     fireEvent.click(screen.getByText("Session A"));

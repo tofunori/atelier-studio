@@ -21,6 +21,7 @@ import { confirm as tauriConfirm } from "@tauri-apps/plugin-dialog";
 import { Advanced, Group, Row, Toggle } from "../primitives";
 import type { SectionProps, SetupStatus } from "../shared";
 import type { Settings } from "../../../lib/settings";
+import { formatFileSize } from "../../../lib/fileSize";
 import { setLanguage, t } from "../../../lib/i18n";
 import { BUILD_IDENTITY, versionWithBuild } from "../../../lib/buildIdentity";
 import { Button, InlineNotice, Select, StatusBadge } from "../../ui";
@@ -252,7 +253,7 @@ export default function General(p: SectionProps) {
           {pasted && pasted.length > 0 && (
             <div className="pasted-grid">
               {pasted.map((f) => (
-                <figure key={f.name} className="pasted-thumb" title={`${f.name} — ${(f.size / 1024).toFixed(0)} KB`}>
+                <figure key={f.name} className="pasted-thumb" title={`${f.name} · ${formatFileSize(f.size)}`}>
                   {f.dataURL ? (
                     <img src={f.dataURL} alt={f.name} loading="lazy" />
                   ) : (

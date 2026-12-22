@@ -224,7 +224,7 @@ describe("BiblioSurface — liste, course de requêtes et clavier", () => {
     expect(rowTitles()).toHaveLength(3);
 
     const before = ws.send.mock.calls.length;
-    act(() => fireEvent.change(screen.getByLabelText("Rechercher"), { target: { value: "neves" } }));
+    act(() => fireEvent.change(screen.getByLabelText("Rechercher…"), { target: { value: "neves" } }));
     act(() => vi.advanceTimersByTime(400));
     expect(ws.send.mock.calls.length).toBe(before);
     expect(rowTitles()).toEqual(["Névés du Québec"]);
@@ -293,7 +293,7 @@ describe("BiblioSurface — liste, course de requêtes et clavier", () => {
   it("« / » met le curseur dans la recherche, Échap la vide", () => {
     mount(makeWs());
     deliver(ITEMS, 1);
-    const input = screen.getByLabelText("Rechercher") as HTMLInputElement;
+    const input = screen.getByLabelText("Rechercher…") as HTMLInputElement;
     act(() => fireEvent.keyDown(document.body, { key: "/" }));
     expect(document.activeElement).toBe(input);
     act(() => fireEvent.change(input, { target: { value: "melt" } }));
@@ -306,7 +306,7 @@ describe("BiblioSurface — liste, course de requêtes et clavier", () => {
     const ws = makeWs();
     const { container, rerender } = renderUi(<BiblioSurface ws={ws} projectRoot="/proj" galleryUrl="" visible={false} />);
     deliver(ITEMS, 1);
-    const input = screen.getByLabelText("Rechercher");
+    const input = screen.getByLabelText("Rechercher…");
     fireEvent.keyDown(document.body, { key: "/" });
     expect(input).not.toHaveFocus();
     rerender(<BiblioSurface ws={ws} projectRoot="/proj" galleryUrl="" visible />);

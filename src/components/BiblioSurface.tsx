@@ -421,7 +421,7 @@ export default function BiblioSurface({
             <IconButton size="s" label={t("biblio.toggle-collections")} aria-pressed={collectionsOpen} onClick={() => setCollectionsOpen(!collectionsOpen)}><PanelIcon /></IconButton>
             <label className="biblio-search"><span className="biblio-search-icon"><SearchIcon /></span>
               <Input ref={searchRef} className="biblio-search-input" value={search}
-                onChange={e => { setPassageTarget(null); setSearch(e.target.value); }} placeholder={t("biblio.search")} aria-label={t("biblio.search")} />
+                onChange={e => { setPassageTarget(null); setSearch(e.target.value); }} placeholder={t("action.search")} aria-label={t("action.search")} />
               <kbd className="biblio-search-kbd" aria-hidden="true">/</kbd>
             </label>
             <Select className="biblio-sort" title={t("biblio.sort-current", { sort: sortLabels[sortBy] })}

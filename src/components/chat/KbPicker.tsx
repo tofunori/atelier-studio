@@ -453,7 +453,7 @@ export function KbPickerPanel(p: {
             <ChevronDownIcon size={12} />
           </RowButton>
         )}
-        {surface ? <Input className="kb-search" aria-label={t("kb.search")} placeholder={t("kb.search")}
+        {surface ? <Input className="kb-search" aria-label={t("action.search")} placeholder={t("action.search")}
           value={query} onChange={(e) => setQuery(e.target.value)} /> :
           <IconButton size="s" label={t("kb.add-source")} title={t("kb.add-source")}
             aria-expanded={addOpen} onClick={() => setAddOpen(v => !v)}><Plus /></IconButton>}
@@ -462,7 +462,7 @@ export function KbPickerPanel(p: {
       </div>
       {!surface && <InputGroup className="kb-search-group">
         <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
-        <InputGroupInput aria-label={t("kb.search")} placeholder={t("kb.search")}
+        <InputGroupInput aria-label={t("action.search")} placeholder={t("action.search")}
           value={query} onChange={e => setQuery(e.target.value)} />
       </InputGroup>}
       {((p.collections?.length ?? 0) > 0 || p.onCreateCollection || (p.archived?.count ?? 0) > 0) && (
