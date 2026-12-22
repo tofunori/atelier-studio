@@ -27,7 +27,7 @@ async fn prepare_inner(state: &AppState, msg: &Value) -> Result<Value, String> {
         return Err("Référence de message invalide".into());
     }
     if state.harness().is_running(from).await {
-        return Err("Attendez la fin de la réponse avant de modifier ce message".into());
+        return Err("Attends la fin de la réponse avant de modifier ce message".into());
     }
     let mut store = state.threads().lock().await;
     if let Some(existing) = store.get(to) {
@@ -54,10 +54,10 @@ async fn prepare_inner(state: &AppState, msg: &Value) -> Result<Value, String> {
     let index = events
         .iter()
         .position(|e| e["meta"]["eventId"].as_str() == Some(event_id))
-        .ok_or("Ce message n’est plus disponible. Rechargez la conversation.")?;
+        .ok_or("Ce message n’est plus disponible. Recharge la conversation.")?;
     let target = &events[index];
     if target["kind"] != "user" || target["text"] != msg["originalText"] {
-        return Err("Le message a changé. Rechargez la conversation avant de le modifier.".into());
+        return Err("Le message a changé. Recharge la conversation avant de le modifier.".into());
     }
     let context = context_before(&events[..index])?;
     let prior = source.extra.get("messageRevision");

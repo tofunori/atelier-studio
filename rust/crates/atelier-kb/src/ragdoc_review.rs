@@ -7,7 +7,7 @@ use std::path::Path;
 pub fn review(dir: &Path, draft: &str) -> Result<Value, String> {
     let markdown = article::read_draft(dir, draft)?;
     if markdown.len() > 20 * 1024 * 1024 {
-        return Err("Extraction supérieure à 20 Mo ; ouvrez le fichier extrait dans un éditeur.".into());
+        return Err("Extraction supérieure à 20 Mo ; ouvre le fichier extrait dans un éditeur.".into());
     }
     let folder = dir.join(article::ARTICLE_DRAFT_DIR);
     let context: Value = serde_json::from_slice(&std::fs::read(folder.join(format!("{draft}.ragdoc.json"))).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
@@ -93,7 +93,7 @@ pub fn zotero() -> Result<Value, String> {
         for offset in (0..20000).step_by(100) {
             let mut url = format!("http://127.0.0.1:23119/api/users/0/items{endpoint}?limit=100&start={offset}");
             if attachments { url.push_str("&itemType=attachment"); }
-            let rows: Vec<Value> = client.get(url).header("Zotero-API-Version","3").send().and_then(|r|r.error_for_status()).map_err(|_|"Zotero indisponible. Ouvrez Zotero et activez son API locale dans les réglages avancés.".to_string())?.json().map_err(|e|e.to_string())?;
+            let rows: Vec<Value> = client.get(url).header("Zotero-API-Version","3").send().and_then(|r|r.error_for_status()).map_err(|_|"Zotero indisponible. Ouvre Zotero et active son API locale dans les réglages avancés.".to_string())?.json().map_err(|e|e.to_string())?;
             let done = rows.len() < 100;
             all.extend(rows);
             if done { return Ok(all); }

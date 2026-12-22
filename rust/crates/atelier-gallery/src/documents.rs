@@ -503,7 +503,7 @@ async fn compile_document(root: &Path, force: bool) -> Value {
             return json!({
                 "ok": false,
                 "reason": "toolchain-missing",
-                "error": "LaTeX introuvable (ni latexmk ni tectonic, et pas de tectonic à télécharger pour cette machine) : installez MacTeX ou tectonic"
+                "error": "LaTeX introuvable (ni latexmk ni tectonic, et pas de tectonic à télécharger pour cette machine) : installe TeX Live (MacTeX sur Mac) ou tectonic"
             });
         }
         // Rien n'a été installé : la prochaine compilation retentera.
@@ -512,7 +512,7 @@ async fn compile_document(root: &Path, force: bool) -> Value {
                 "ok": false,
                 "reason": "toolchain-download-failed",
                 "error": format!(
-                    "Téléchargement de tectonic impossible ({error}). Vérifiez la connexion Internet puis recompilez, ou installez MacTeX (Réglages → Environnement)."
+                    "Téléchargement de tectonic impossible ({error}). Vérifie la connexion Internet puis recompile, ou installe TeX Live (Réglages › Environnement)."
                 )
             });
         }

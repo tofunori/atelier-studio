@@ -557,7 +557,7 @@ pub(super) async fn handle_revert(state: &AppState, msg: &Value) -> Vec<String> 
                         && event.pointer("/meta/turnId").and_then(Value::as_str) == turn_id)
                 {
                     return vec![err_thread(thread_id,
-                        "Ce message a été ajouté pendant une réponse. Modifiez le premier message de ce tour.")];
+                        "Ce message a été ajouté pendant une réponse. Modifie le premier message de ce tour.")];
                 }
                 let native_id = turn_id.and_then(|turn| events.iter().find_map(|event| {
                     (event.pointer("/meta/turnId").and_then(Value::as_str) == Some(turn))

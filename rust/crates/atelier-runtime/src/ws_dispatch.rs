@@ -489,7 +489,7 @@ where
         };
         tokio::select! {
             permits = acquire => Some(permits),
-            _ = tokio::time::sleep(deadline) => return vec![failure(&request, "REQUEST_TIMEOUT", "La lecture n'a pas pu démarrer dans le délai prévu. Réessayez.")],
+            _ = tokio::time::sleep(deadline) => return vec![failure(&request, "REQUEST_TIMEOUT", "La lecture n'a pas pu démarrer dans le délai prévu. Réessaie.")],
             _ = disconnected.wait_for(|value| *value) => return Vec::new(),
         }
     } else {
@@ -567,7 +567,7 @@ where
         result = &mut job => result.unwrap_or_else(|_| vec![failure(&request, "REQUEST_FAILED", "La requête a échoué pendant son exécution.")]),
         _ = tokio::time::sleep(deadline) => {
             let _ = cancel.send(true);
-            vec![failure(&request, "REQUEST_TIMEOUT", "La requête a dépassé son délai. Réessayez dans quelques secondes.")]
+            vec![failure(&request, "REQUEST_TIMEOUT", "La requête a dépassé son délai. Réessaie dans quelques secondes.")]
         }
         _ = disconnected.wait_for(|value| *value), if matches!(class, Class::Read | Class::FastRead | Class::History) => {
             let _ = cancel.send(true);

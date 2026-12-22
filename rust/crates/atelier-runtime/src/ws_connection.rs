@@ -120,7 +120,7 @@ where
                     ws_dispatch::failure(
                         &request,
                         "REQUEST_BUSY",
-                        "Serveur occupé : requête refusée, réessayez dans quelques secondes.",
+                        "Serveur occupé : requête refusée, réessaie dans quelques secondes.",
                     )
                     .into(),
                 ))
@@ -170,7 +170,7 @@ where
                 tokio::select! {
                     replies = &mut task => replies,
                     _ = tokio::time::sleep(deadline) => {
-                        let mut delayed: Value = serde_json::from_str(&ws_dispatch::failure(&request, "REQUEST_DELAYED", "Cette action prend plus de temps que prévu. Elle reste en cours ; ne la renvoyez pas.")).unwrap();
+                        let mut delayed: Value = serde_json::from_str(&ws_dispatch::failure(&request, "REQUEST_DELAYED", "Cette action prend plus de temps que prévu. Elle reste en cours ; ne la renvoie pas.")).unwrap();
                         delayed["type"] = json!("requestDelayed");
                         if out.try_send(Message::Text(delayed.to_string().into())).is_err() { let _ = close.send(true); }
                         task.await
