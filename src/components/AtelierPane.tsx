@@ -1377,7 +1377,7 @@ export default function AtelierPane({
     if (ref.surface === "terminal") {
       return (
         <div key="surface:terminal" className="workspace-tab-content" style={{ display }}>
-          <LazyBoundary fallback={<div className="term-cell" />}>
+          <LazyBoundary fallback={<div className="pane-slot" />}>
             <TerminalSurface
               ws={ws}
               cwd={projectRoot}

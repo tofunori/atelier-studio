@@ -234,7 +234,7 @@ describe("AtelierPane — workspace modulaire", () => {
     expect(nativePane).toBeInTheDocument();
     expect(container.querySelectorAll('[data-pane-chrome="workspace"]')).toHaveLength(1);
     await waitFor(() => expect(document.querySelector("[data-pane-controls=\"anchor\"] button")).toBeInTheDocument());
-    expect(container.querySelector(".term-bar .workspace-pane-controls-slot")).toBeNull();
+    expect(container.querySelector(".term-surface .workspace-pane-controls-slot")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: t("workspace.pane-actions") }));
     fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.close-pane") }));

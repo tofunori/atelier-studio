@@ -26,6 +26,10 @@
 
 .surface-tab[data-home] { flex: none; min-width: 0; }
 
+/* Seul, il n'y a rien à choisir : son nom suffit, et sa croix attend le survol. */
+.surface-tab:only-child:not(:hover) { background: transparent; }
+.surface-tab:only-child:not(:hover, :focus-within) > .document-tab-close { opacity: 0; }
+
 .doc-bar .surface-tab > .surface-tab-main {
   flex: 1 1 auto;
   justify-content: flex-start;

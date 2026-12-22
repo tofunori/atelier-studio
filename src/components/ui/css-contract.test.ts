@@ -14,6 +14,8 @@ const root = join(__dirname, "..", "..");
 const stripComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 const tokens = stripComments(readFileSync(join(root, "styles", "tokens.css"), "utf8"));
 const primitives = stripComments(readFileSync(join(root, "styles", "primitives.css"), "utf8"));
+/** Ce que l'on a ouvert : fichiers, conversations, articles, terminaux. */
+const documentTabs = stripComments(readFileSync(join(root, "styles", "document-tabs.css"), "utf8"));
 const shadcn = stripComments(readFileSync(join(root, "styles", "shadcn.css"), "utf8"));
 const shadcnButton = readFileSync(join(root, "components", "shadcn", "button.tsx"), "utf8");
 const shadcnDialog = readFileSync(join(root, "components", "shadcn", "dialog.tsx"), "utf8");
@@ -777,13 +779,13 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // seconde marque propre au navigateur (audit SHELL-02)
     expect(appCss).not.toMatch(/(^|\n)\.pnav-row\.active::before/);
     expect(appCss).not.toMatch(/\.sidebar li(\.pnav-row)?\.active::before/);
-    expect(primitives).toMatch(/\.ui-tab\s*\{[^}]*height:\s*var\(--control-height-m\)/);
+    expect(documentTabs).toMatch(/\.document-tab-shell\s*\{[^}]*height:\s*var\(--control-height\)/);
     // sélection = fond seul (A5/A13) : plus de soulignement en second signal,
     // et le survol d'un onglet inactif reste plus léger que l'actif
-    expect(primitives).not.toMatch(/\.ui-tab[^{]*::after/);
-    expect(primitives).toMatch(/\.ui-tab:is\(\[data-active\], \.is-active\)\s*\{[^}]*background:\s*var\(--surface-inset\)/);
-    expect(primitives).toMatch(/\.ui-tab:hover:not\(\[data-active\]\):not\(\.is-active\)\s*\{[^}]*background:\s*var\(--surface-hover\)/);
-    expect(primitives).not.toMatch(/\.ui-tab\.is-active[^}]*var\(--selection-line\)/);
+    expect(documentTabs).not.toMatch(/::after/);
+    expect(documentTabs).not.toMatch(/var\(--(accent|selection-line)\)/);
+    expect(documentTabs).toMatch(/\.document-tab-shell\[data-active="true"\],[^{]*\{[^}]*background:\s*var\(--surface-inset\)/);
+    expect(documentTabs).toMatch(/\.document-tab-shell:hover\s*\{[^}]*background:\s*var\(--surface-hover\)/);
   });
 
   it("la consigne active se lit au remplissage, jamais à l'accent de marque", () => {
@@ -797,7 +799,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     for (const legacy of [".atab {", ".jump-pill {", ".tool-group.worklog", ".turn-fold {"]) {
       expect(appCss.includes(legacy), `ancienne implémentation encore présente: ${legacy}`).toBe(false);
     }
-    for (const primitive of [".ui-tab {", ".ui-activity {", ".ui-scroll-to-bottom {"]) {
+    for (const primitive of [".ui-activity {", ".ui-scroll-to-bottom {"]) {
       expect(primitives.includes(primitive), `primitive absente: ${primitive}`).toBe(true);
     }
   });
@@ -807,9 +809,9 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(appCss).toMatch(/box-shadow var\(--motion-standard\) var\(--ease-out\)/);
     // la croix d'onglet : cachée au repos, révélée au survol / focus / actif,
     // dans les durées communes ; fermer n'est pas détruire (jamais rouge)
-    expect(primitives).toMatch(/\.ui-tab-close\s*\{[^}]*opacity:\s*0;[^}]*transition:\s*opacity var\(--motion-fast\)/);
-    expect(primitives).toMatch(/\.ui-tab:hover \.ui-tab-close,[^{]*\{\s*opacity:\s*1/);
-    expect(primitives).not.toMatch(/\.ui-tab-close:hover\s*\{[^}]*--status-error/);
+    expect(documentTabs).toMatch(/\.document-tab-close\s*\{[^}]*opacity:\s*0;[^}]*transition:\s*opacity var\(--motion-fast\)/);
+    expect(documentTabs).toMatch(/\.document-tab-shell:hover \.document-tab-close,[^{]*\{\s*opacity:\s*1/);
+    expect(documentTabs).not.toMatch(/--status-error/);
   });
 
   it("les iframes Atelier ne révèlent jamais un fond blanc dans leur gouttière", () => {
@@ -844,7 +846,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // qui ont encore leur propre règle.
     const bar = readFileSync(join(root, "..", "gallery", "assets", "studio_bar.css"), "utf8");
     expect(bar).toMatch(/\.doc-bar\s*\{[^}]*background:\s*var\(--surface-header/);
-    for (const selector of ["surface-bar", "term-bar", "browser-chrome", "browser-bar"]) {
+    for (const selector of ["surface-bar", "browser-chrome", "browser-bar"]) {
       expect(appCss, `${selector} doit utiliser --surface-header`).toMatch(
         new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-header\\)`),
       );
@@ -1412,15 +1414,14 @@ describe("contrat lot 2 (socle)", () => {
     // barres horizontales : fond seul, sans soulignement
     expect(appCss).not.toMatch(/\.topbar-surface\.on::after/);
     expect(appCss).not.toMatch(/tabs-trigger"\]\[data-active\]\s*\{[^}]*box-shadow:\s*inset 0 -1px/);
-    const docTabs = stripComments(readFileSync(join(root, "styles", "document-tabs.css"), "utf8"));
-    expect(docTabs).not.toMatch(/\[data-active="true"\][^{]*\{[^}]*border-color/);
+    expect(documentTabs).not.toMatch(/\[data-active="true"\][^{]*\{[^}]*border-color/);
     // le survol des listes reste plus léger que la sélection
     const all = sheets.map(([, css]) => css).join("\n");
     for (const row of ["docs-row", "surface-rail-item", "git-commit-row", "set-nav-item", "narval-job-row"]) {
       expect(all, `${row}:hover`).toMatch(new RegExp(`\\.${row}:hover\\s*\\{[^}]*var\\(--surface-hover\\)`));
     }
     // terminal actif et volet actif signalés en vue partagée
-    expect(appCss).toMatch(/\.term-grid:not\(\.single\) \.term-cell\.focus::after\s*\{[^}]*var\(--selection-line\)/);
+    expect(appSheets).toMatch(/\.term-grid:not\(\.single\) \.term-cell\.focus::after\s*\{[^}]*var\(--selection-line\)/);
     expect(appCss).toMatch(/\.workspace-split \.workspace-pane\.is-focused > \.workspace-pane-tabs\s*\{[^}]*var\(--selection-line\)/);
   });
 });

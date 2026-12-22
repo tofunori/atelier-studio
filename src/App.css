@@ -2639,7 +2639,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    positionné ici, le terminal couvrait toute la fenêtre de bienvenue. */
 .setup-inline-term-box { position: relative; height: 212px; border-radius: var(--radius-control); overflow: hidden;
   border: 1px solid var(--border-subtle); background: var(--surface-inset); }
-.setup-inline-term-box .term-host { padding: 8px; background: transparent; }
 @media (prefers-reduced-motion: reduce) { .setup-fallback { animation: none; } }
 /* Boutons des Réglages = variantes de Button, sans géométrie locale (rayon 6,
    12 px, poids 500) : l'ancien .set-btn (rayon 10, 13 px, plein bordé)
@@ -2841,8 +2840,6 @@ input[type="range"].slider::-webkit-slider-thumb:hover { transform: scale(1.15);
 .mp-sep { height: 1px; background: var(--border); margin: 4px 4px; }
 .atab-dot { width: 7px; height: 7px; border-radius: var(--r-pill); flex-shrink: 0; }
 .atab-pin { color: var(--text-muted); font-size: var(--fs-s); }
-.ui-tab[draggable="true"] { cursor: grab; }
-.ui-tab[draggable="true"]:active { cursor: grabbing; }
 /* anneau de contexte + popover */
 .ctx-ring-wrap { position: relative; display: inline-flex; align-items: center;
   padding: 4px; border-radius: var(--r-s); cursor: default; }
@@ -2926,35 +2923,12 @@ input[type="range"].slider::-webkit-slider-thumb:hover { transform: scale(1.15);
 .url-input { width: 260px; background: var(--bg-ctl); border: 1px solid var(--border);
   border-radius: var(--r-s); color: inherit; padding: 4px 12px; font-size: var(--fs-m); outline: none; }
 .plus-wrap { position: relative; }
-/* hôte du terminal : padding généreux + fond thémé (fini le seam #1a1d22 en dur) */
-.term-host { position: absolute; inset: 0; padding: 12px 12px 8px 16px; background: var(--bg-side); }
-.term-host .xterm { height: 100%; }
-.term-host .xterm-viewport { background: transparent !important; }
-/* barre de défilement : la règle unique de gallery/assets/scrollbars.css */
 /* barre d'outils de la surface (la bascule entre surfaces vit dans le rail) */
 .surface-bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px;
   background: var(--surface-header); }
 .surface-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .surface-body .atelier-body { position: relative; flex: 1; min-height: 0; }
 
-/* surfaces terminal */
-.term-surface { flex-direction: column; flex: 1; min-height: 0; }
-.term-bar { min-height: var(--surface-header-height); box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 4px 8px;
-  background: var(--surface-header); }
-.term-bar > .term-tabs { flex-direction: row; flex-wrap: nowrap; min-width: 0; overflow-x: auto;
-  scrollbar-width: none; }
-.term-bar > .term-tabs::-webkit-scrollbar { display: none; }
-/* vue partagée (SURF-20) : la gouttière du sol sépare les cellules, et le
-   terminal qui reçoit la frappe porte un liseré --selection-line en tête */
-.term-grid { flex: 1; min-height: 0; display: grid; gap: var(--gutter); background: var(--surface-canvas); position: relative; }
-.term-grid.single { display: block; background: transparent; }
-.term-grid.cols { grid-auto-flow: column; grid-auto-columns: 1fr; }
-.term-grid.rows { grid-auto-flow: row; grid-auto-rows: 1fr; }
-.term-cell { position: relative; background: var(--bg-side); min-height: 0; }
-.term-grid.single .term-cell { position: absolute; inset: 0; }
-.term-cell.focus { outline: none; }
-.term-grid:not(.single) .term-cell.focus::after { content: ""; position: absolute; inset: 0 0 auto; height: 2px;
-  background: var(--selection-line); pointer-events: none; z-index: 1; }
 /* navigateur */
 .browser-tab { flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .browser-chrome { display: flex; flex-direction: column; min-width: 0;
@@ -3052,7 +3026,7 @@ button.ghost.has-selection:hover { color: var(--accent-hover); }
 .expand-btn:hover { background: var(--bg-ctl); color: var(--text-primary); }
 
 .surface-body .atelier-split { display: flex; flex: 1; min-height: 0; }
-/* ghost générique (surface-bar, term-bar, browser-bar…) — plus de boutons natifs blancs */
+/* ghost générique (surface-bar, browser-bar…) — plus de boutons natifs blancs */
 button.ghost { background: transparent; border: none; color: var(--text-muted);
   cursor: pointer; font-size: var(--fs-l); padding: 4px 8px; border-radius: var(--r-s);
   display: inline-flex; align-items: center; justify-content: center; }
@@ -3993,7 +3967,7 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
    Les durées passent exclusivement par les tokens Quiet Instrument. */
 .sidebar button:not([class*="ui-"]), .sidebar li,
 .rail-btn, .rail-view, .rail-proj,
-.ui-tab, .ui-tab-close, .chip,
+.chip,
 .exp-row, .pnav-row, .set-nav-item,
 .browser-mini-tab, .browser-hub-item,
 .git-file, .git-file-row, .ledger-row,

@@ -1,18 +1,36 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-
-function useRefBool() {
-  return useRef(false);
-}
-import Terminal from "./Terminal";
+// TerminalSurface — les terminaux du projet, sous une seule barre : un onglet
+// chacun, un seul à l'écran, ou tous côte à côte, ou l'un sous l'autre.
+import { useEffect, useRef, useState } from "react";
+import { Columns2Icon, PlusIcon, Rows2Icon } from "lucide-react";
 import { isDiscussionContext } from "../lib/discussions";
+import { getResolvedLanguage } from "../lib/i18n";
+import { terminalShortcutLabel, type TerminalShortcut } from "../lib/terminalShortcuts";
 import { wsSend } from "../lib/wsBus";
-import { t } from "../lib/i18n";
-import { PlusIcon } from "./icons";
-import { Columns2Icon, Rows2Icon, SquareTerminal, Trash2Icon } from "lucide-react";
-import { IconButton, Tab, TabList } from "./ui";
-import type { TerminalShortcut } from "../lib/terminalShortcuts";
+import Terminal from "./Terminal";
+import { IconButton } from "./ui";
+import { BarGap, SurfaceBar } from "./ui/SurfaceBar";
+import { SurfaceTabs } from "./ui/SurfaceTabs";
+import "./TerminalSurface.css";
+
+const FR = {
+  terminals: "Terminaux",
+  name: (n: number) => `Terminal ${n}`,
+  close: (name: string) => `Fermer ${name}`,
+  add: "Nouveau terminal",
+  cols: "Côte à côte",
+  rows: "L’un sous l’autre",
+};
+const EN: typeof FR = {
+  terminals: "Terminals",
+  name: (n) => `Terminal ${n}`,
+  close: (name) => `Close ${name}`,
+  add: "New terminal",
+  cols: "Side by side",
+  rows: "Stacked",
+};
 
 type Term = { id: string; n: number };
+type Layout = "single" | "cols" | "rows";
 
 export default function TerminalSurface(p: {
   ws: WebSocket | null;
@@ -20,11 +38,11 @@ export default function TerminalSurface(p: {
   visible: boolean;
   bootstrapCommand?: string | null;
   onBootstrapHandled?: () => void;
-  paneControls?: ReactNode;
 }) {
+  const s = getResolvedLanguage() === "en" ? EN : FR;
   const [terms, setTerms] = useState<Term[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [layout, setLayout] = useState<"single" | "cols" | "rows">("single");
+  const [layout, setLayout] = useState<Layout>("single");
   const readyTerms = useRef(new Set<string>());
   const bootstrapRef = useRef(p.bootstrapCommand);
   const handledRef = useRef(p.onBootstrapHandled);
@@ -45,51 +63,43 @@ export default function TerminalSurface(p: {
     if (p.visible && activeId) runBootstrap(activeId);
   }, [p.visible, p.bootstrapCommand, activeId]);
 
-  function addTerm(): Term {
-    const n = terms.length ? Math.max(...terms.map((t) => t.n)) + 1 : 1;
-    const t = { id: crypto.randomUUID(), n };
-    setTerms((l) => [...l, t]);
-    setActiveId(t.id);
-    return t;
+  function addTerm() {
+    const term = { id: crypto.randomUUID(), n: Math.max(0, ...terms.map(({ n }) => n)) + 1 };
+    setTerms((list) => [...list, term]);
+    setActiveId(term.id);
   }
 
   // premier affichage : créer Terminal 1 (garde anti-double StrictMode)
-  const booted = useRefBool();
+  const booted = useRef(false);
   useEffect(() => {
-    if (p.visible && !booted.current) {
-      booted.current = true;
-      addTerm();
-    }
+    if (!p.visible || booted.current) return;
+    booted.current = true;
+    addTerm();
   }, [p.visible]);
 
+  /** Le voisin prend la suite ; le dernier fermé laisse un terminal neuf. */
   function closeTerm(termId: string) {
     wsSend({ type: "termClose", termId });
     readyTerms.current.delete(termId);
-    setTerms((l) => {
-      const next = l.filter((t) => t.id !== termId);
-      if (next.length === 0) {
-        const fresh = { id: crypto.randomUUID(), n: 1 };
-        setActiveId(fresh.id);
-        setLayout("single");
-        return [fresh];
-      }
-      setActiveId(next[next.length - 1].id);
-      if (next.length < 2) setLayout("single");
-      return next;
-    });
+    const index = terms.findIndex(({ id }) => id === termId);
+    const left = terms.filter(({ id }) => id !== termId);
+    const next = left.length > 0 ? left : [{ id: crypto.randomUUID(), n: 1 }];
+    setTerms(next);
+    if (termId === activeId) setActiveId(next[Math.min(Math.max(index, 0), next.length - 1)].id);
+    if (next.length < 2) setLayout("single");
   }
 
-  function closeActive() {
-    if (activeId) closeTerm(activeId);
-  }
-
-  function split(dir: "cols" | "rows") {
+  /** Le même geste partage la surface et la rend au terminal actif. */
+  function split(direction: "cols" | "rows") {
     if (terms.length < 2) addTerm();
-    setLayout(dir);
+    setLayout((current) => (current === direction ? "single" : direction));
   }
 
   function runShortcut(termId: string, shortcut: TerminalShortcut) {
     const index = terms.findIndex((term) => term.id === termId);
+    const step = (by: number) => {
+      if (terms.length) setActiveId(terms[(index + by + terms.length) % terms.length].id);
+    };
     switch (shortcut.kind) {
       case "new-tab": addTerm(); break;
       case "close-tab": closeTerm(termId); break;
@@ -98,78 +108,77 @@ export default function TerminalSurface(p: {
         if (target) setActiveId(target.id);
         break;
       }
-      case "previous-tab": {
-        if (terms.length) setActiveId(terms[(index - 1 + terms.length) % terms.length].id);
-        break;
-      }
-      case "next-tab": {
-        if (terms.length) setActiveId(terms[(index + 1) % terms.length].id);
-        break;
-      }
+      case "previous-tab": step(-1); break;
+      case "next-tab": step(1); break;
       case "split-vertical": split("cols"); break;
       case "split-horizontal": split("rows"); break;
     }
   }
 
+  const splits = [
+    { layout: "cols", kind: "split-vertical", icon: <Columns2Icon /> },
+    { layout: "rows", kind: "split-horizontal", icon: <Rows2Icon /> },
+  ] as const;
+
   return (
     <div className="term-surface" style={{ display: p.visible ? "flex" : "none" }}>
-      <div className="term-bar">
-        <TabList
-          className="term-tabs"
-          value={activeId ?? undefined}
-          onValueChange={setActiveId}
-        >
-          {terms.map((term) => {
-            const label = `${t("atelier.terminal")} ${term.n}`;
-            return (
-              <Tab
-                key={term.id}
-                active={activeId === term.id}
-                tabId={term.id}
-                label={label}
-                icon={<SquareTerminal />}
-              >
-                {label}
-              </Tab>
-            );
-          })}
-        </TabList>
-        <IconButton size="s" label={t("action.new-terminal")} title={t("action.new-terminal")} onClick={() => addTerm()}>
+      <SurfaceBar>
+        <SurfaceTabs
+          label={s.terminals}
+          tabs={terms.map(({ id, n }) => ({
+            id,
+            label: s.name(n),
+            tabId: `term-tab-${id}`,
+            panelId: `term-panel-${id}`,
+            close: { label: s.close(s.name(n)), onClose: () => closeTerm(id) },
+          }))}
+          active={activeId ?? ""}
+          onActivate={setActiveId}
+        />
+        <IconButton label={s.add} title={`${s.add} (${terminalShortcutLabel("new-tab")})`} onClick={addTerm}>
           <PlusIcon />
         </IconButton>
-        <span className="flex" />
-        <IconButton size="s" aria-pressed={layout === "cols"} label={t("terminal.split-vertical")} title={t("terminal.split-vertical")} onClick={() => split("cols")}>
-          <Columns2Icon size={14} />
-        </IconButton>
-        <IconButton size="s" aria-pressed={layout === "rows"} label={t("terminal.split-horizontal")} title={t("terminal.split-horizontal")} onClick={() => split("rows")}>
-          <Rows2Icon size={14} />
-        </IconButton>
-        <IconButton size="s" label={t("action.close-active-terminal")} title={t("action.close-active-terminal")} onClick={closeActive}>
-          <Trash2Icon size={14} />
-        </IconButton>
-        {p.paneControls && <div className="workspace-pane-controls-slot">{p.paneControls}</div>}
-      </div>
-      <div className={`term-grid ${layout}`}>
-        {terms.map((t) => (
-          <div
-            key={t.id}
-            className={`term-cell ${activeId === t.id ? "focus" : ""}`}
-            style={{ display: layout === "single" && activeId !== t.id ? "none" : "block" }}
-            onClick={() => setActiveId(t.id)}
+        <BarGap />
+        {splits.map(({ layout: value, kind, icon }) => (
+          <IconButton
+            key={value}
+            aria-pressed={layout === value}
+            label={s[value]}
+            title={`${s[value]} (${terminalShortcutLabel(kind)})`}
+            onClick={() => split(value)}
           >
-            <Terminal
-              termId={t.id}
-              cwd={isDiscussionContext(p.cwd) ? "" : p.cwd}
-              ws={p.ws}
-              visible={p.visible && (layout !== "single" || activeId === t.id)}
-              onShortcut={runShortcut}
-              onReady={(termId) => {
-                readyTerms.current.add(termId);
-                runBootstrap(termId);
-              }}
-            />
-          </div>
+            {icon}
+          </IconButton>
         ))}
+      </SurfaceBar>
+      <div className={`term-grid ${layout}`}>
+        {terms.map(({ id }) => {
+          const active = activeId === id;
+          return (
+            <div
+              key={id}
+              id={`term-panel-${id}`}
+              role="tabpanel"
+              aria-labelledby={`term-tab-${id}`}
+              className={active ? "term-cell focus" : "term-cell"}
+              style={{ display: layout === "single" && !active ? "none" : "block" }}
+              onFocusCapture={() => setActiveId(id)}
+            >
+              <Terminal
+                termId={id}
+                cwd={isDiscussionContext(p.cwd) ? "" : p.cwd}
+                ws={p.ws}
+                visible={p.visible && (layout !== "single" || active)}
+                active={active}
+                onShortcut={runShortcut}
+                onReady={(termId) => {
+                  readyTerms.current.add(termId);
+                  runBootstrap(termId);
+                }}
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );

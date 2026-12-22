@@ -255,11 +255,10 @@
 /* wrapper Tooltip : neutre pour la mise en page (les handlers vivent dessus) */
 .ui-tooltip-wrap { display: inline-flex; }
 
-/* ---- Tabs — façade Base UI riche + navigation dockée compacte ------------
- * Les wrappers ui-tabs-* sont la surface produit des panneaux riches. Les
- * sélecteurs métier peuvent encore préciser leur disposition dans App.css;
- * ils ne repeignent donc pas la mécanique Base UI. .ui-tab reste la façade
- * compacte de TabList et partage seulement les mêmes rôles de couleur. */
+/* ---- Tabs — les vues d'un panneau (façade Base UI) ------------------------
+ * Les sélecteurs métier peuvent encore préciser leur disposition ; ils ne
+ * repeignent pas la mécanique Base UI. Ce que l'on a OUVERT (fichiers,
+ * articles, terminaux) a une autre forme : styles/document-tabs.css. */
 .ui-tabs-root { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .ui-tabs-list { display: flex; align-items: center; min-width: 0; gap: var(--sp-1); }
 .ui-tabs-trigger {
@@ -278,26 +277,6 @@
 .ui-tabs-trigger:disabled { cursor: default; opacity: var(--disabled-opacity); }
 .ui-tabs-content { min-width: 0; min-height: 0; }
 
-/* ---- Tabs — navigation dockée compacte, neutre ------------------------- */
-.ui-tabs { display: flex; align-items: center; gap: var(--sp-1); }
-.ui-tab { position: relative; display: inline-flex; align-items: center; height: var(--control-height-m); max-width: 168px;
-  gap: 4px; padding: 0 var(--sp-2); border: 0; border-radius: var(--radius-control); background: transparent;
-  color: var(--text-muted); font: 400 var(--fs-body-s)/1 var(--font-chrome); cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
-/* sélection = fond seul (plus de soulignement en second signal) ; le survol
- * d'un onglet inactif reste plus léger que l'onglet actif (PRIM-18) */
-.ui-tab:hover:not([data-active]):not(.is-active) { color: var(--text-secondary); background: var(--surface-hover); }
-.ui-tab:is([data-active], .is-active) { color: var(--text-primary); background: var(--surface-inset); }
-.ui-tab.is-compact { width: var(--control-height-m); min-width: var(--control-height-m); padding: 0; justify-content: center; }
-.ui-tab-icon, .ui-tab-close { display: inline-flex; align-items: center; justify-content: center; flex: none; }
-.ui-tab-label { min-width: 0; display: inline-flex; align-items: center; gap: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* croix : la même que CloseButton, --text-muted, jamais rouge (fermer n'est
- * pas détruire) ; visible sur l'onglet actif, au survol et au focus */
-.ui-tab-close { width: 16px; height: 16px; color: var(--text-muted); opacity: 0; border-radius: var(--radius-control);
-  transition: opacity var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
-.ui-tab:hover .ui-tab-close, .ui-tab:focus-visible .ui-tab-close, .ui-tab:is([data-active], .is-active) .ui-tab-close { opacity: 1; }
-.ui-tab-close:hover { color: var(--text-primary); background: var(--surface-hover); }
-.ui-tab.drop-target { box-shadow: inset 2px 0 0 var(--drop-line); }
 
 /* ---- ActivityDisclosure — journal sans carte --------------------------- */
 /* Activity typography follows the user's chat scale. Details remain ordinary

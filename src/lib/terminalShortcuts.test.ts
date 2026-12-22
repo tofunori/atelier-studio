@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { terminalShortcutFor } from "./terminalShortcuts";
+import { t } from "./i18n";
+import { terminalShortcutFor, terminalShortcutLabel } from "./terminalShortcuts";
 
 function shortcut(overrides: Partial<KeyboardEvent>) {
   return terminalShortcutFor({
@@ -41,5 +42,15 @@ describe("terminalShortcutFor", () => {
     expect(shortcut({ metaKey: false, ctrlKey: true, shiftKey: true, code: "KeyV", key: "V" })).toEqual({ kind: "paste" });
     expect(shortcut({ metaKey: false, ctrlKey: true, shiftKey: true, code: "KeyT", key: "T" })).toEqual({ kind: "new-tab" });
     expect(shortcut({ metaKey: false, ctrlKey: true, shiftKey: true, code: "KeyW", key: "W" })).toEqual({ kind: "close-tab" });
+    expect(shortcut({ metaKey: false, ctrlKey: true, shiftKey: true, code: "KeyD", key: "D" })).toEqual({ kind: "split-vertical" });
+    expect(shortcut({ metaKey: false, ctrlKey: true, shiftKey: true, code: "KeyO", key: "O" })).toEqual({ kind: "split-horizontal" });
+  });
+
+  it("écrit chaque raccourci comme il se tape sur la plateforme", () => {
+    const shift = t("shortcut.shift");
+    expect(terminalShortcutLabel("new-tab", true)).toBe("⌘T");
+    expect(terminalShortcutLabel("split-horizontal", true)).toBe("⇧⌘D");
+    expect(terminalShortcutLabel("new-tab", false)).toBe(`Ctrl+${shift}+T`);
+    expect(terminalShortcutLabel("split-horizontal", false)).toBe(`Ctrl+${shift}+O`);
   });
 });

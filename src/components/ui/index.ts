@@ -32,9 +32,6 @@ export {
   TabsContent,
   TabsList,
   TabsTrigger,
-  TabList,
-  Tab,
-  type TabProps,
 } from "./Tabs";
 export { ActivityDisclosure } from "./ActivityDisclosure";
 export { AppOverlays } from "./AppOverlays";
