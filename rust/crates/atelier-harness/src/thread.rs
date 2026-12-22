@@ -5,12 +5,12 @@ use crate::EmitFn;
 use atelier_store::{HarnessJournal, JournalError};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnStatus {
     Active,
-    Queued,
     Done,
 }
 
@@ -19,6 +19,23 @@ struct Turn {
     terminal: bool,
     native_turn_id: Option<String>,
 }
+
+/// Message visible dans le fil, que le tour en cours n'a pas encore pris.
+struct EnAttente {
+    message_id: String,
+    event: Value,
+    place: Weak<()>,
+}
+
+impl EnAttente {
+    fn attend_encore(&self) -> bool {
+        self.place.strong_count() > 0
+    }
+}
+
+/// Place d'un message dans la file de son fil. La lâcher l'en retire, quelle
+/// que soit la raison : un message abandonné ne bloque jamais les suivants.
+pub struct Place(#[allow(dead_code)] Arc<()>);
 
 pub struct HarnessThread {
     thread_id: String,
@@ -33,10 +50,13 @@ pub struct HarnessThread {
     // dans 100 % des cas.
     journal: HarnessJournal,
     active: Option<String>,
+    en_attente: Vec<EnAttente>,
     turns: HashMap<String, Turn>,
     // Event ids are freshly allocated by decorate(), never replayed into dispatch.
     // Retaining them cannot deduplicate provider messages and grows on every delta.
     completed_turns: std::collections::VecDeque<String>,
+    /// Fil supprimé : plus rien ne s'écrit ni ne s'affiche.
+    closed: bool,
 }
 
 impl HarnessThread {
@@ -52,9 +72,19 @@ impl HarnessThread {
             emit,
             journal,
             active: None,
+            en_attente: Vec::new(),
             turns: HashMap::new(),
             completed_turns: std::collections::VecDeque::new(),
+            closed: false,
         }
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.closed = true;
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
     }
 
     pub fn thread_id(&self) -> &str {
@@ -140,6 +170,7 @@ impl HarnessThread {
     }
 
     fn dispatch(&mut self, out: Value) -> Result<(), JournalError> {
+        if self.closed { return Ok(()); }
         let durable = out
             .pointer("/meta/durable")
             .and_then(|v| v.as_bool())
@@ -214,55 +245,63 @@ impl HarnessThread {
                 return Err(error);
             }
         }
+        self.reinscrire_l_attente(&id, message_id);
         Ok(id)
     }
 
-    pub fn steer(&mut self, message_id: Option<&str>, user_event: Option<Value>) -> Result<Option<String>, JournalError> {
-        let Some(id) = self.active.clone() else { return Ok(None); };
-        if let Some(user) = user_event {
-            let decorated = self.decorate(user, &id, message_id, None, "atelier", Some(true));
+    /// Un tour tourne, ou des messages attendent le leur.
+    pub fn occupe(&self) -> bool {
+        self.active.is_some() || self.en_attente.iter().any(EnAttente::attend_encore)
+    }
+
+    /// Met un message derrière le tour en cours et ceux qui attendent déjà. Il
+    /// s'inscrit tout de suite dans le tour en cours : on le voit à sa place,
+    /// et il survit à une fermeture. `None` quand rien n'occupe le fil : le
+    /// message n'a personne à attendre, il ouvre son tour.
+    pub fn attendre(&mut self, message_id: &str, user_event: Value) -> Result<Option<Place>, JournalError> {
+        if !self.occupe() {
+            return Ok(None);
+        }
+        if let Some(turn) = self.active.clone() {
+            let decorated = self.decorate(user_event.clone(), &turn, Some(message_id), None, "atelier", Some(true));
             self.dispatch(decorated)?;
         }
-        Ok(Some(id))
+        let place = Arc::new(());
+        self.en_attente.push(EnAttente {
+            message_id: message_id.to_string(),
+            event: user_event,
+            place: Arc::downgrade(&place),
+        });
+        Ok(Some(Place(place)))
     }
 
-    pub fn queue(
-        &mut self,
-        turn_id: Option<&str>,
-        message_id: Option<&str>,
-        user_event: Option<Value>,
-    ) -> Result<String, JournalError> {
-        let id = turn_id
-            .map(str::to_string)
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-        self.turns.insert(
-            id.clone(),
-            Turn {
-                status: TurnStatus::Queued,
-                terminal: false,
-                native_turn_id: None,
-            },
-        );
-        if let Some(user) = user_event {
-            let decorated = self.decorate(user, &id, message_id, None, "atelier", Some(true));
-            if let Err(error) = self.dispatch(decorated) {
-                self.turns.remove(&id);
-                return Err(error);
+    /// Plus personne devant : à ce message d'être pris, ou d'ouvrir le tour
+    /// suivant.
+    pub fn est_le_premier(&self, message_id: &str) -> bool {
+        self.en_attente
+            .iter()
+            .find(|message| message.attend_encore())
+            .is_some_and(|message| message.message_id == message_id)
+    }
+
+    /// Les messages que le tour fini n'a pas pris suivent dans celui qui
+    /// s'ouvre, dans l'ordre. Même identité de message : l'affichage déplace
+    /// la bulle au lieu d'en ajouter une.
+    fn reinscrire_l_attente(&mut self, turn_id: &str, ouvert_par: Option<&str>) {
+        self.en_attente
+            .retain(|message| message.attend_encore() && Some(message.message_id.as_str()) != ouvert_par);
+        let suivants: Vec<(String, Value)> = self
+            .en_attente
+            .iter()
+            .map(|message| (message.message_id.clone(), message.event.clone()))
+            .collect();
+        for (message_id, event) in suivants {
+            let decorated = self.decorate(event, turn_id, Some(&message_id), None, "atelier", Some(true));
+            // Un échec d'écriture s'affiche déjà ; la bulle garde sa place.
+            if self.dispatch(decorated).is_err() {
+                break;
             }
         }
-        Ok(id)
-    }
-
-    pub fn activate_queued(&mut self, turn_id: &str) -> bool {
-        let Some(t) = self.turns.get_mut(turn_id) else {
-            return false;
-        };
-        if t.status != TurnStatus::Queued {
-            return false;
-        }
-        t.status = TurnStatus::Active;
-        self.active = Some(turn_id.to_string());
-        true
     }
 
     pub fn emit(&mut self, turn_id: &str, event: Value, item_id: Option<&str>) -> Result<(), JournalError> {
@@ -509,6 +548,51 @@ mod tests {
             .collect();
         assert_eq!(apres, ["tool"], "{ui:?}");
         assert!(ui.iter().any(|e| e["kind"] == "heartbeat"), "la note d'avant le terminal passe");
+    }
+
+    fn textes(journal: &HarnessJournal, fil: &str) -> Vec<(String, String)> {
+        journal
+            .materialize(fil)
+            .into_iter()
+            .map(|e| (e["text"].as_str().unwrap_or("").into(), e["meta"]["turnId"].as_str().unwrap_or("").into()))
+            .collect()
+    }
+
+    /// Deux messages envoyés pendant une réponse qui ne les prend pas : le
+    /// premier ouvre le tour suivant, le second suit, chacun une seule fois et
+    /// dans l'ordre d'envoi.
+    #[test]
+    fn les_messages_en_attente_suivent_dans_le_tour_suivant_sans_doublon() {
+        let dir = tempdir().unwrap();
+        let journal = HarnessJournal::new(dir.path());
+        let mut h = HarnessThread::new("t", "claude", Arc::new(|_| {}), journal.clone());
+        let user = |texte: &str| json!({"kind":"user","text":texte});
+        assert!(!h.occupe());
+        assert!(h.attendre("m0", user("a")).unwrap().is_none(), "rien à attendre : le message ouvre son tour");
+        h.start_turn(Some("t1"), Some("m1"), Some(user("a"))).unwrap();
+        let deuxieme = h.attendre("m2", user("b")).unwrap().expect("un tour tourne");
+        let troisieme = h.attendre("m3", user("c")).unwrap().expect("un tour tourne");
+        assert_eq!(
+            textes(&journal, "t"),
+            ["a", "b", "c"].map(|texte| (texte.to_string(), "t1".to_string())),
+            "chaque message se voit dès l'envoi"
+        );
+        assert!(h.est_le_premier("m2") && !h.est_le_premier("m3"));
+
+        h.terminal("t1", json!({"kind":"done"})).unwrap();
+        assert!(h.active_turn_id().is_none());
+        assert!(h.occupe(), "un message arrivé maintenant passe après les deux autres");
+        h.start_turn(Some("t2"), Some("m2"), Some(user("b"))).unwrap();
+        drop(deuxieme);
+        assert!(h.est_le_premier("m3"));
+        let attendu = [("a", "t1"), ("", "t1"), ("b", "t2"), ("c", "t2")];
+        assert_eq!(textes(&journal, "t"), attendu.map(|(a, b)| (a.to_string(), b.to_string())));
+
+        drop(troisieme);
+        h.terminal("t2", json!({"kind":"done"})).unwrap();
+        assert!(!h.occupe(), "un message pris ou abandonné libère le fil");
+        h.start_turn(Some("t3"), Some("m4"), Some(user("d"))).unwrap();
+        assert_eq!(textes(&journal, "t").len(), 6, "rien ne se réinscrit une fois la place lâchée");
     }
 
     #[test]

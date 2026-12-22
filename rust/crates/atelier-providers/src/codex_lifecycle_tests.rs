@@ -30,7 +30,6 @@ fn request(
         fast_mode: false,
         permission_mode: None,
         fork_pending: false,
-        mode: SendMode::Normal,
         on_event: Arc::new(move |e| events.lock().unwrap().push(e)),
         on_session_opened: None,
         on_interaction: None,
@@ -447,6 +446,56 @@ async fn resumed_session_is_bound_before_turn_start() {
     let requests = fake.requests();
     assert_eq!(requests.iter().filter(|request| request["method"] == "thread/resume").count(), 1);
     assert!(!requests.iter().any(|request| request["method"] == "thread/start"));
+}
+
+/// Codex n'a plus la conversation (rollout effacé, autre machine) : le tour
+/// n'a pas commencé, rien ne s'affiche en échec, le runtime la rouvre.
+#[tokio::test]
+async fn une_conversation_perdue_est_signalee_sans_echec_affiche() {
+    let fake = FakeCodex::new("thread-gone");
+    let events = Arc::new(StdMutex::new(vec![]));
+    let mut req = request(events.clone(), Arc::default(), Arc::default());
+    req.session_id = Some("0199-perdue".into());
+    let result = provider(&fake).send(req).await;
+    assert!(result.is_session_gone(), "{result:?}");
+    assert_eq!(result.session_id.as_deref(), Some("0199-perdue"));
+    let events = events.lock().unwrap();
+    assert!(!events.iter().any(|e| matches!(e["kind"].as_str(), Some("error" | "done"))), "{events:?}");
+    let requests = fake.requests();
+    assert!(!requests.iter().any(|r| matches!(r["method"].as_str(), Some("thread/start" | "turn/start"))));
+}
+
+/// Un message pendant un tour est offert à CE tour, jamais à un autre : trop
+/// tôt il attend, à l'identifiant périmé il vise le bon, refusé il le dit.
+#[tokio::test]
+async fn un_message_en_route_vise_le_tour_vivant_et_n_en_ouvre_aucun() {
+    let steer = |prompt: &str| SteerRequest {
+        thread_id: "ui".into(), prompt: prompt.into(), inputs: None, consigne: None,
+    };
+    for (mode, attendu) in [("turn-hang", SteerOutcome::Taken), ("turn-hang-review", SteerOutcome::Closed)] {
+        let fake = FakeCodex::new(mode);
+        let provider = Arc::new(provider(&fake));
+        assert_eq!(provider.steer(&steer("trop tôt")).await, SteerOutcome::NoTurn);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let req = request(Arc::default(), Arc::default(), cancelled.clone());
+        let p = provider.clone();
+        let send = tokio::spawn(async move { p.send(req).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while provider.active.lock().unwrap().get("ui").is_none_or(|tour| tour.turn_id.is_none()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(provider.steer(&steer("précision")).await, attendu, "{mode}");
+        if attendu == SteerOutcome::Taken {
+            provider.active.lock().unwrap().get_mut("ui").unwrap().turn_id = Some("périmé".into());
+            assert_eq!(provider.steer(&steer("encore")).await, SteerOutcome::Taken);
+            provider.active.lock().unwrap().get_mut("ui").unwrap().turn_id = Some("turn".into());
+        }
+        cancelled.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(2), send).await.unwrap().unwrap();
+        assert_eq!(provider.steer(&steer("trop tard")).await, SteerOutcome::NoTurn);
+        assert_eq!(fake.requests().iter().filter(|r| r["method"] == "turn/start").count(), 1);
+    }
 }
 
 #[tokio::test]

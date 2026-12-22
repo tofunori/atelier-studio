@@ -14,10 +14,12 @@
 - **Thread** : conversation durable Atelier, possiblement reprise chez un provider.
 - **Turn** : unité d'exécution agentique — commence avec un prompt normal ou un
   prompt dépilé de la queue, finit par exactement un terminal `done` ou `error`.
-- **Steer** : message utilisateur injecté dans le turn actif. `messageId` propre,
-  `turnId` du turn actif, AUCUN nouveau snapshot Git ni ledger turn.
-- **Queue** : message accepté pendant un run, visible immédiatement `queued`,
-  `turnId` NOUVEAU réservé, activé seulement après le terminal du turn précédent.
+- **Steer** : message utilisateur pris par l'agent dans le turn actif.
+  `messageId` propre, `turnId` du turn actif, AUCUN nouveau snapshot Git ni
+  ledger turn, et JAMAIS de nouveau turn.
+- **Message en attente** : tout message envoyé pendant un turn. Journalisé et
+  visible tout de suite dans le turn actif, puis pris en route (steer) ou
+  tour suivant. Un fil n'a jamais deux turns ouverts.
 - **Item** : action interne d'un turn (raisonnement, commande, patch, outil MCP,
   sous-agent, interaction…), identifiée par `itemId` unique dans le turn.
 - **Durable event** : nécessaire pour reconstruire le transcript final.
@@ -128,18 +130,46 @@ legacy.
 
 _(matrice remplie tranche par tranche — voir sections ci-dessous)_
 
-### user prompt / steer / queue
+### user prompt / steer / message en attente (2026-12-22)
 
-Le routeur est l'unique autorité : `turnId` créé AVANT l'appel provider,
-`messageId` = `clientMessageId` du frontend, bulle user émise par le sidecar
+Le runtime est l'unique autorité : `turnId` créé AVANT l'appel provider,
+`messageId` = `clientMessageId` du frontend, bulle user émise par le serveur
 (`origin:"atelier"`) et dédupliquée côté client par `messageId`.
 
-| Cas | Claude (Agent SDK) | Codex (app-server) | durable / terminal | reload |
-|---|---|---|---|---|
-| prompt (idle) | `query()` streaming input, 1er `push(userMsg)` ; sessionId via `system/init` | `thread/start` ou `thread/resume` + `turn/start` (porte `clientUserMessageId`) ; `nativeTurnId` via `turn/started` | `user` durable / non | bulle user rejouée depuis le journal (tranche C) |
-| steer (running) | `s.push(userMsg(prompt,"now"))` — le dispatcher de session est STABLE, jamais réattribué | `turn/steer` avec `expectedTurnId` ; chip `__steered` | `user` durable, MÊME `turnId`, `messageId` propre ; AUCUN snapshot/ledger | idem |
-| queue (running) | file EXPLICITE du routeur (plus de `priority:"next"` invisible) ; provider rappelé au terminal | refus de steer → même chemin ; chip `__queued` | `user` durable immédiat, `turnId` NEUF réservé ; snapshot au démarrage réel | idem |
-| steer refusé | n/a (SDK accepte toujours) | `turn/steer` → false → devient queue avec le MÊME `messageId`, sans double bulle | — | — |
+Deux appels, sans recouvrement, dans `Provider` :
+
+- `send` ouvre TOUJOURS un turn et ne rend la main qu'à sa fin ;
+- `steer` n'en ouvre JAMAIS : `Taken` (pris dans le turn actif), `NoTurn`
+  (aucun turn ouvert côté agent, à retenter), `Closed` (ce turn ne prendra rien :
+  agent sans cette capacité, relecture ou compaction Codex).
+
+Vie d'un message (`send.rs`, `send/pendant.rs`, `HarnessThread`) :
+
+1. Les envois d'un même fil passent un par un (`HarnessManager::entrer`).
+   Fil libre : un turn s'ouvre.
+2. Fil occupé : le message est journalisé dans le turn actif et prend place
+   dans la file du fil (`HarnessThread::attendre`). L'ordre d'envoi est tenu.
+3. Le premier de la file est proposé à l'agent (`steer`), sauf `mode:"queue"`
+   et les messages entre agents, qui attendent toujours leur propre turn.
+   `Taken` : reçu `completed` et annotation `__steered`.
+4. Turn terminé sans l'avoir pris : il ouvre le turn suivant. Son événement
+   `user` est journalisé de nouveau, même `messageId`, dans ce turn ; à la
+   relecture, seule la dernière place compte (`materialize_events`).
+5. Stop annule le turn actif ET tous les messages en attente, pas ceux
+   envoyés après lui (drapeau par message, `suivre_l_arret`).
+
+### session native disparue
+
+Claude Code efface ses transcripts après 30 jours, un rollout Codex peut être
+archivé, un fichier de session supprimé. Le provider répond
+`SendResult::session_gone` SANS émettre de terminal. Le runtime oublie cette
+session, en ouvre une neuve avec l'historique visible du fil en tête du
+message, et pose l'annotation `__session-restored`. Même règle pour un fil sans
+session mais avec un historique.
+
+Une session se lie au fil dès son ouverture (`SendRequest::lier_session`),
+jamais seulement à la fin : un turn coupé net se reprend. Un turn qui n'est
+plus celui du fil n'écrit plus rien sur la fiche du fil (`send/cloture.rs`).
 
 ### text / delta, thinking / delta
 

@@ -497,6 +497,15 @@ impl AppState {
         self
     }
 
+    /// Installe un fournisseur écrit par le test lui-même.
+    #[cfg(test)]
+    pub(crate) fn with_test_dyn(mut self, provider: Arc<dyn atelier_providers::Provider>) -> Self {
+        let inner = Arc::get_mut(&mut self.inner)
+            .expect("test providers must be installed before AppState is cloned");
+        inner.providers.get_mut().unwrap().insert(provider.id().to_string(), provider);
+        self
+    }
+
     /// Variante lente du provider de test : le tour dure assez longtemps pour
     /// qu'un `interrupt` arrive PENDANT le stream (le fake par défaut finit en
     /// ~20 ms, avant même le premier tour du watcher d'annulation à 50 ms).

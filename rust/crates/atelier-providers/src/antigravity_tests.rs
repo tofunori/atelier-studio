@@ -1,7 +1,6 @@
 //! Tests du provider Antigravity contre `tests/fixtures/fake_agy_acp.mts`.
 
 use super::*;
-use crate::traits::SendMode;
 
 fn node_bin() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("ATELIER_TEST_NODE") {
@@ -102,7 +101,6 @@ async fn run(
         fast_mode: false,
         permission_mode: t.mode.map(str::to_string),
         fork_pending: false,
-        mode: SendMode::Normal,
         on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
         on_session_opened: None,
         on_interaction,
@@ -563,7 +561,7 @@ async fn version_trop_ancienne() {
 }
 
 #[tokio::test]
-async fn session_disparue_puis_nouvelle_session() {
+async fn session_disparue_signalee_sans_echec_affiche() {
     let Some(p) = fixture_provider("nominal") else {
         return;
     };
@@ -571,12 +569,9 @@ async fn session_disparue_puis_nouvelle_session() {
         session_id: Some("agy_inconnue".into()),
         ..Default::default()
     };
-    let out = run(&p, "bonjour", t.clone(), None, None).await;
-    assert!(!out.result.ok);
-    assert!(out.errors()[0].contains("n'existe plus"));
     let out = run(&p, "bonjour", t, None, None).await;
-    assert!(out.result.ok, "{:?}", out.errors());
-    assert_ne!(out.result.session_id.as_deref(), Some("agy_inconnue"));
+    assert!(out.result.is_session_gone(), "{:?}", out.result);
+    assert!(out.errors().is_empty(), "{:?}", out.errors());
 }
 
 #[tokio::test]

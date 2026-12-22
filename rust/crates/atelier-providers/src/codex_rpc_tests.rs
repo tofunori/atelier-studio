@@ -86,6 +86,9 @@ for line in sys.stdin:
     elif method in ['thread/start', 'thread/resume']:
         if method == 'thread/resume':
             resumes += 1
+            if mode == 'thread-gone':
+                emit({'id': req['id'], 'error': {'code': -32600, 'message': 'no rollout found for thread id ' + p.get('threadId', '')}})
+                continue
             if mode == 'rewind-race' and rewind_started_empty:
                 emit({'id': req['id'], 'error': {'message': 'no rollout found for thread id new'}})
                 continue
@@ -138,6 +141,14 @@ for line in sys.stdin:
             emit({'method':'codex/event/task_complete','params':{'msg':{'turn_id':'turn','last_agent_message':'OK'}}})
             if mode == 'legacy-complete': continue
         note('turn/completed', turn_thread_id, turn={'id': 'turn', 'status': 'completed'})
+    elif method == 'turn/steer':
+        refus = None
+        if mode == 'turn-hang-review': refus = 'cannot steer a review turn'
+        elif p.get('expectedTurnId') != 'turn':
+            refus = 'expected active turn id `' + p.get('expectedTurnId', '') + '` but found `turn`'
+        elif not active_turn: refus = 'no active turn to steer'
+        if refus: emit({'id': req['id'], 'error': {'code': -32600, 'message': refus}})
+        else: reply(req, {'turnId': 'turn'})
     elif method == 'turn/interrupt':
         if mode == 'turn-hang-no-ack': continue
         reply(req, {})

@@ -26,7 +26,7 @@ use crate::acp_rpc::{
 };
 use crate::acp_session::{
     find_config_option_by, has_image_block, iso8601_to_epoch_ms, option_values, permission_outcome,
-    remember_config_snapshot, set_session_mode, spawn_cancel_watcher, ConfigCache, SessionBook,
+    remember_config_snapshot, set_session_mode, spawn_cancel_watcher, ConfigCache, Ouverture, SessionBook,
     SessionModes, StopEscalation,
 };
 use crate::antigravity_map::{
@@ -745,19 +745,12 @@ impl AntigravityProvider {
         }
     }
 
-    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<String, String> {
+    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<Ouverture, String> {
         let servers = atelier_mcp_servers(req.atelier_mcp.as_ref());
         let empreinte = atelier_mcp_fingerprint(&servers);
-        let requested = req
-            .session_id
-            .as_ref()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .filter(|sid| !self.state.lock().unwrap().is_invalid(sid));
-
-        if let Some(sid) = requested {
+        if let Some(sid) = req.session_id.clone().filter(|s| !s.is_empty()) {
             if self.state.lock().unwrap().is_open_with(&sid, empreinte) {
-                return Ok(sid);
+                return Ok(Ouverture::Prete(sid));
             }
             match self
                 .acp
@@ -771,15 +764,9 @@ impl AntigravityProvider {
                 Ok(result) => {
                     self.state.lock().unwrap().mark_open(&sid, empreinte);
                     self.remember_session(&sid, &result);
-                    return Ok(sid);
+                    return Ok(Ouverture::Prete(sid));
                 }
-                Err(e) if is_session_gone(&e) => {
-                    self.state.lock().unwrap().mark_invalid(&sid);
-                    return Err(format!(
-                        "La session Antigravity {sid} n'existe plus : renvoie ton message pour \
-                         en démarrer une nouvelle."
-                    ));
-                }
+                Err(e) if is_session_gone(&e) => return Ok(Ouverture::Perdue(sid)),
                 Err(e) => return Err(user_error(&e)),
             }
         }
@@ -800,7 +787,7 @@ impl AntigravityProvider {
             .to_string();
         self.state.lock().unwrap().mark_open(&sid, empreinte);
         self.remember_session(&sid, &result);
-        Ok(sid)
+        Ok(Ouverture::Prete(sid))
     }
 
     /// Aligne une option de session (`model`, `thought_level`). Un refus
@@ -1049,7 +1036,11 @@ impl AntigravityProvider {
             return Err("Antigravity n'annonce pas la capacité image.".into());
         }
 
-        let sid = self.open_session(req, &cwd).await?;
+        let sid = match self.open_session(req, &cwd).await? {
+            Ouverture::Prete(sid) => sid,
+            Ouverture::Perdue(sid) => return Ok(SendResult::session_gone(sid)),
+        };
+        req.lier_session(&sid).await?;
         self.align_session(&sid, req).await?;
 
         let state = Arc::new(StdMutex::new((

@@ -1,8 +1,8 @@
 //! Deterministic fake provider for contract tests and Porte 5 soak.
 
 use crate::traits::{
-    Provider, ProviderCaps, ReviewError, ReviewRequest, ReviewResponse, SendMode, SendRequest,
-    SendResult,
+    Provider, ProviderCaps, ReviewError, ReviewRequest, ReviewResponse, SendRequest, SendResult,
+    SteerOutcome, SteerRequest,
 };
 use async_trait::async_trait;
 use serde_json::json;
@@ -106,18 +106,11 @@ impl Provider for FakeProvider {
         Some(json!({"models":["discovered-model"],"defaultModel":"discovered-model"}))
     }
 
+    async fn steer(&self, _req: &SteerRequest) -> SteerOutcome {
+        SteerOutcome::Taken
+    }
+
     async fn send(&self, req: SendRequest) -> SendResult {
-        if req.mode == SendMode::Steer {
-            (req.on_event)(json!({"kind":"tool","name":"__steered"}));
-            (req.on_event)(json!({"kind":"text","text":"steered reply"}));
-            return SendResult {
-                session_id: req
-                    .session_id
-                    .or_else(|| Some(format!("fake-{}", req.thread_id))),
-                ok: true,
-                error: None,
-            };
-        }
         let chunks = ["Hello ", "from ", "fake ", "provider."];
         for chunk in chunks {
             if (req.is_cancelled)() {
@@ -191,7 +184,6 @@ mod tests {
             fast_mode: false,
             permission_mode: None,
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |v| e2.lock().unwrap().push(v)),
             on_session_opened: None,
             on_interaction: None,

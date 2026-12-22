@@ -1,12 +1,16 @@
 //! OpenAI-compatible chat providers from `api_providers.json` (plan 033 Porte 8).
 
+use crate::acp_map::TurnEmitter;
 use crate::traits::{Provider, ProviderCaps, SendRequest, SendResult};
+use crate::turn_idle;
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -161,67 +165,153 @@ fn resolve_api_key(cfg: &ApiProviderConfig) -> Option<String> {
     cfg.api_key.clone().filter(|s| !s.is_empty())
 }
 
-/// Parse OpenAI SSE chunk.
-pub fn parse_sse_chunk(chunk: &str, carry: &str) -> (Vec<Value>, String) {
-    let text = format!("{carry}{chunk}");
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    let rest = lines.pop().unwrap_or("").to_string();
-    let mut events = Vec::new();
-    for line in lines {
-        let line = line.trim_end_matches('\r');
-        if !line.starts_with("data:") {
-            continue;
-        }
-        let data = line[5..].trim();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
-        }
-        let Ok(obj) = serde_json::from_str::<Value>(data) else {
-            continue;
+/// Message d'un refus d'API : `{"error":{"message":…}}` ou `{"error":"…"}`.
+fn motif_du_refus(corps: &Value) -> Option<String> {
+    match &corps["error"] {
+        Value::Null => None,
+        Value::String(texte) => Some(texte.clone()),
+        erreur => Some(erreur["message"].as_str().unwrap_or("erreur sans détail").to_string()),
+    }
+}
+
+/// Réponse reconstruite au fil du flux SSE, au format OpenAI (Chat
+/// Completions) ou Anthropic (Messages).
+#[derive(Default)]
+struct Reponse {
+    /// Octets d'une ligne pas encore complète.
+    reste: Vec<u8>,
+    texte: String,
+    contexte: u64,
+    sortie: u64,
+    cout: Value,
+    /// Motif d'arrêt du modèle. Absent à la fin du flux : la réponse est coupée.
+    arret: Option<String>,
+    erreur: Option<String>,
+}
+
+impl Reponse {
+    /// Un paquet du réseau ; rend ce qui s'affiche. Le réseau coupe n'importe
+    /// où, même au milieu d'une lettre accentuée : seules les lignes
+    /// complètes sont lues.
+    fn recevoir(&mut self, paquet: &[u8]) -> Vec<Value> {
+        self.reste.extend_from_slice(paquet);
+        let Some(fin) = self.reste.iter().rposition(|octet| *octet == b'\n') else {
+            return Vec::new();
         };
-        let delta = obj
-            .pointer("/choices/0/delta")
-            .cloned()
-            .unwrap_or(json!({}));
-        if let Some(r) = delta
-            .get("reasoning")
-            .or_else(|| delta.get("reasoning_content"))
-            .and_then(|v| v.as_str())
-        {
-            if !r.is_empty() {
-                events.push(json!({"kind":"thinking_delta","text": r}));
+        let lignes = self.reste.drain(..=fin).collect::<Vec<u8>>();
+        String::from_utf8_lossy(&lignes)
+            .lines()
+            .filter_map(|ligne| ligne.strip_prefix("data:"))
+            .flat_map(|donnee| self.lire(donnee.trim()))
+            .collect()
+    }
+
+    fn lire(&mut self, donnee: &str) -> Vec<Value> {
+        if donnee == "[DONE]" {
+            self.arret.get_or_insert_with(|| "stop".into());
+            return Vec::new();
+        }
+        let Ok(ev) = serde_json::from_str::<Value>(donnee) else {
+            return Vec::new();
+        };
+        for usage in [&ev["usage"], &ev["message"]["usage"]] {
+            let lu = |cle: &str| usage[cle].as_u64();
+            let contexte = lu("prompt_tokens").unwrap_or_else(|| {
+                ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                    .iter()
+                    .filter_map(|cle| lu(cle))
+                    .sum()
+            });
+            let sortie = lu("completion_tokens").or_else(|| lu("output_tokens")).unwrap_or(0);
+            self.contexte = self.contexte.max(contexte);
+            self.sortie = self.sortie.max(sortie);
+            if !usage["cost"].is_null() {
+                self.cout = usage["cost"].clone();
             }
         }
-        if let Some(c) = delta.get("content").and_then(|v| v.as_str()) {
-            if !c.is_empty() {
-                events.push(json!({"kind":"delta","text": c}));
+        let arret = ev["choices"][0]["finish_reason"].as_str().or_else(|| ev["delta"]["stop_reason"].as_str());
+        if let Some(arret) = arret {
+            self.arret = Some(arret.to_string());
+        }
+        if let Some(motif) = motif_du_refus(&ev) {
+            self.erreur.get_or_insert(motif);
+        }
+        let premier = |chemins: &[&str]| {
+            chemins
+                .iter()
+                .filter_map(|chemin| ev.pointer(chemin)?.as_str())
+                .find(|texte| !texte.is_empty())
+                .map(str::to_string)
+        };
+        let mut affiche = Vec::new();
+        if let Some(pensee) = premier(&[
+            "/choices/0/delta/reasoning",
+            "/choices/0/delta/reasoning_content",
+            "/delta/thinking",
+        ]) {
+            affiche.push(json!({"kind":"thinking_delta","text": pensee}));
+        }
+        if let Some(texte) = premier(&["/choices/0/delta/content", "/delta/text"]) {
+            self.texte.push_str(&texte);
+            affiche.push(json!({"kind":"delta","text": texte}));
+        }
+        affiche
+    }
+
+    /// Fin que le lecteur doit connaître : sans elle, une réponse tronquée
+    /// passe pour complète.
+    fn avis(&self) -> Option<&'static str> {
+        match self.arret.as_deref()? {
+            "length" | "max_tokens" | "model_context_window_exceeded" => {
+                Some("Réponse coupée : le modèle a atteint sa longueur maximale. Demandez-lui de continuer.")
             }
-        }
-        if let Some(u) = obj.get("usage") {
-            events.push(json!({
-                "kind": "usage",
-                "usage": {
-                    "context": u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
-                    "output": u.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
-                    "cost": u.get("cost"),
-                    "turns": null,
-                }
-            }));
-        }
-        if let Some(err) = obj.get("error") {
-            events.push(json!({
-                "kind": "error",
-                "message": err.get("message").and_then(|v| v.as_str()).unwrap_or("API error"),
-            }));
+            "content_filter" | "refusal" => Some("Le fournisseur a arrêté cette réponse (filtre de contenu)."),
+            _ => None,
         }
     }
-    (events, rest)
+}
+
+/// Messages tels que le fournisseur les accepte : rôle et texte seulement,
+/// aucun vide, et deux messages de suite du même côté n'en font qu'un (un
+/// tour échoué laisse une question sans réponse).
+fn a_envoyer(historique: &[Value]) -> Vec<Value> {
+    let mut messages: Vec<Value> = Vec::new();
+    for message in historique {
+        let (Some(role), Some(texte)) = (message["role"].as_str(), message["content"].as_str()) else {
+            continue;
+        };
+        if texte.trim().is_empty() {
+            continue;
+        }
+        match messages.last_mut() {
+            Some(dernier) if dernier["role"] == role => {
+                dernier["content"] = json!(format!("{}\n\n{texte}", dernier["content"].as_str().unwrap_or("")));
+            }
+            _ => messages.push(json!({"role": role, "content": texte})),
+        }
+    }
+    messages
+}
+
+/// Refus passager, à retenter : quota à la minute, serveur saturé ou en panne.
+fn passager(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504 | 529)
+}
+
+/// Le fournisseur refuse ce message-là, pas le compte ni le moment.
+fn message_refuse(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 400 | 413 | 422)
 }
 
 pub struct ApiChatProvider {
     cfg: ApiProviderConfig,
     sessions_dir: PathBuf,
     aborts: Mutex<HashMap<String, Arc<AtomicBoolFlag>>>,
+    /// Silence toléré avant de conclure à un serveur figé. Une longue réponse
+    /// n'est jamais coupée : seul le silence compte.
+    idle: Duration,
+    /// Attente avant de retenter un refus passager.
+    relance: Duration,
 }
 
 struct AtomicBoolFlag(tokio::sync::watch::Sender<bool>);
@@ -229,7 +319,6 @@ struct AtomicBoolFlag(tokio::sync::watch::Sender<bool>);
 impl AtomicBoolFlag {
     fn new() -> Self { Self(tokio::sync::watch::channel(false).0) }
     fn set(&self) { self.0.send_replace(true); }
-    fn get(&self) -> bool { *self.0.borrow() }
     async fn cancelled(&self, probe: &Arc<dyn Fn() -> bool + Send + Sync>) {
         let mut receiver = self.0.subscribe();
         loop {
@@ -249,6 +338,8 @@ impl ApiChatProvider {
             sessions_dir: app_dir.join("api_sessions"),
             cfg,
             aborts: Mutex::new(HashMap::new()),
+            idle: turn_idle::idle_from_env(),
+            relance: Duration::from_secs(1),
         }
     }
 
@@ -256,29 +347,238 @@ impl ApiChatProvider {
         self.sessions_dir.join(format!("{session_id}.jsonl"))
     }
 
-    fn load_history(&self, session_id: &str) -> Vec<Value> {
-        let Ok(text) = std::fs::read_to_string(self.history_path(session_id)) else {
-            return Vec::new();
-        };
-        text.lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect()
+    /// `None` : aucun fichier pour cette conversation.
+    fn load_history(&self, session_id: &str) -> Option<Vec<Value>> {
+        let texte = std::fs::read_to_string(self.history_path(session_id)).ok()?;
+        Some(texte.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
     }
 
-    fn append_history(&self, session_id: &str, messages: &[Value]) {
-        let _ = std::fs::create_dir_all(&self.sessions_dir);
+    /// Ajoute un message ; rend la taille d'avant, pour pouvoir le retirer.
+    fn append_history(&self, session_id: &str, message: &Value) -> Option<u64> {
         use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
+        std::fs::create_dir_all(&self.sessions_dir).ok()?;
+        let mut fichier = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.history_path(session_id))
-        {
-            for m in messages {
-                if let Ok(s) = serde_json::to_string(m) {
-                    let _ = writeln!(f, "{s}");
-                }
-            }
+            .ok()?;
+        let avant = fichier.metadata().ok()?.len();
+        writeln!(fichier, "{message}").ok()?;
+        Some(avant)
+    }
+
+    fn retirer_apres(&self, session_id: &str, taille: Option<u64>) {
+        let Some(taille) = taille else { return };
+        let fichier = std::fs::OpenOptions::new().write(true).open(self.history_path(session_id));
+        let _ = fichier.and_then(|fichier| fichier.set_len(taille));
+    }
+
+    fn requete(
+        &self,
+        client: &reqwest::Client,
+        cle: &str,
+        modele: &str,
+        messages: &[Value],
+    ) -> reqwest::RequestBuilder {
+        let base = self.cfg.base_url.trim_end_matches('/');
+        if self.cfg.protocol.as_deref() == Some("anthropic") {
+            // Plafond obligatoire ici, réflexion comprise. Les services
+            // compatibles qui ne servent pas Claude plafonnent parfois à 8192.
+            let plafond = if modele.contains("claude") { 32_000 } else { 8_192 };
+            return client
+                .post(format!("{base}/v1/messages"))
+                .header("x-api-key", cle)
+                .header("anthropic-version", "2023-06-01")
+                .json(&json!({"model": modele, "max_tokens": plafond, "messages": messages, "stream": true}));
         }
+        let url = if base.ends_with("/v1") {
+            format!("{base}/chat/completions")
+        } else {
+            format!("{base}/v1/chat/completions")
+        };
+        client.post(url).bearer_auth(cle).json(&json!({
+            "model": modele,
+            "messages": messages,
+            "stream": true,
+            "stream_options": { "include_usage": true },
+        }))
+    }
+
+    /// Envoie la demande ; un refus passager est retenté deux fois.
+    async fn appeler(&self, requete: reqwest::RequestBuilder) -> Result<reqwest::Response, Refus> {
+        let mut attente = self.relance;
+        let mut essais = 0;
+        loop {
+            essais += 1;
+            let Some(copie) = requete.try_clone() else { return Err(Refus::default()) };
+            let refus = match copie.send().await {
+                Ok(reponse) if reponse.status().is_success() => return Ok(reponse),
+                Ok(reponse) => {
+                    let status = reponse.status();
+                    if let Some(secondes) = reponse
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|valeur| valeur.to_str().ok()?.trim().parse::<u64>().ok())
+                    {
+                        attente = Duration::from_secs(secondes.min(20));
+                    }
+                    let detail = reponse.text().await.unwrap_or_default();
+                    let motif = serde_json::from_str::<Value>(&detail)
+                        .ok()
+                        .and_then(|corps| motif_du_refus(&corps))
+                        .unwrap_or(detail);
+                    Refus {
+                        message: format!(
+                            "{} HTTP {status}: {}",
+                            self.cfg.label,
+                            motif.chars().take(300).collect::<String>()
+                        ),
+                        passager: passager(status),
+                        message_refuse: message_refuse(status),
+                    }
+                }
+                Err(erreur) => Refus {
+                    message: format!("{} : {}", self.cfg.label, reseau(&erreur)),
+                    passager: erreur.is_connect(),
+                    message_refuse: false,
+                },
+            };
+            if !refus.passager || essais == 3 {
+                return Err(refus);
+            }
+            tokio::time::sleep(attente).await;
+            attente *= 4;
+        }
+    }
+
+    async fn repondre(&self, req: &SendRequest, abort: &AtomicBoolFlag) -> SendResult {
+        let echec = |session_id: Option<String>, message: String| {
+            (req.on_event)(json!({"kind":"error","message": message}));
+            SendResult { session_id, ok: false, error: Some(message) }
+        };
+        let Some(cle) = resolve_api_key(&self.cfg) else {
+            let message = format!(
+                "clé API manquante pour {} ({})",
+                self.cfg.label,
+                self.cfg.api_key_env.as_deref().unwrap_or("apiKey")
+            );
+            return echec(req.session_id.clone(), message);
+        };
+        // Pas de délai total : une réponse peut durer. Le délai de lecture
+        // repart à chaque paquet.
+        let mut client = reqwest::Client::builder().connect_timeout(Duration::from_secs(30));
+        if !self.idle.is_zero() {
+            client = client.read_timeout(self.idle);
+        }
+        let client = match client.build() {
+            Ok(client) => client,
+            Err(erreur) => return echec(req.session_id.clone(), erreur.to_string()),
+        };
+
+        let reprise = req.session_id.clone().filter(|sid| !sid.is_empty());
+        let sid = reprise.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let mut historique = match self.load_history(&sid) {
+            Some(historique) => historique,
+            None if reprise.is_some() => return SendResult::session_gone(sid),
+            None => Vec::new(),
+        };
+        // Le message est gardé avant l'envoi : un tour échoué ou coupé net
+        // laisse au modèle la question que l'utilisateur voit dans le fil.
+        let message = json!({"role":"user","content": req.prompt});
+        let avant = self.append_history(&sid, &message);
+        historique.push(message);
+        if let Err(erreur) = req.lier_session(&sid).await {
+            return echec(Some(sid), erreur);
+        }
+
+        let modele = req
+            .model
+            .clone()
+            .filter(|modele| !modele.is_empty())
+            .unwrap_or_else(|| self.default_model());
+        let requete = self.requete(&client, &cle, &modele, &a_envoyer(&historique));
+        let mut emetteur = TurnEmitter::new(req.on_event.clone());
+        let mut reponse = Reponse::default();
+        let coupure = {
+            let echange = async {
+                let http = self.appeler(requete).await?;
+                let mut flux = http.bytes_stream();
+                while let Some(paquet) = flux.next().await {
+                    let paquet = paquet.map_err(|erreur| Refus {
+                        message: format!("Réponse coupée : {}.", reseau(&erreur)),
+                        ..Refus::default()
+                    })?;
+                    for ev in reponse.recevoir(&paquet) {
+                        emetteur.emit(ev);
+                    }
+                }
+                for ev in reponse.recevoir(b"\n") {
+                    emetteur.emit(ev);
+                }
+                Ok::<(), Refus>(())
+            };
+            tokio::select! {
+                biased;
+                _ = abort.cancelled(&req.is_cancelled) => None,
+                fin = echange => Some(fin),
+            }
+        };
+
+        if coupure.as_ref().is_some_and(|fin| matches!(fin, Err(refus) if refus.message_refuse)) {
+            // Gardé, il ferait échouer tous les messages suivants.
+            self.retirer_apres(&sid, avant);
+        }
+        if !reponse.texte.is_empty() {
+            self.append_history(&sid, &json!({"role":"assistant","content": reponse.texte}));
+        }
+        let usage = json!({
+            "context": reponse.contexte,
+            "output": reponse.sortie,
+            "cost": reponse.cout,
+            "turns": null,
+        });
+        let Some(fin) = coupure else {
+            emetteur.emit(json!({"kind":"done","ok":false,"result": reponse.texte,"usage": usage}));
+            return SendResult { session_id: Some(sid), ok: false, error: Some("interrupted".into()) };
+        };
+        // Un serveur qui raccroche mal après la fin du message n'est pas un échec.
+        let motif = match (reponse.erreur.take(), reponse.arret.is_some(), fin) {
+            (Some(motif), _, _) => Some(format!("{} : {motif}", self.cfg.label)),
+            (None, true, _) => None,
+            (None, false, Err(refus)) => Some(refus.message),
+            (None, false, Ok(())) => {
+                Some(format!("{} a fermé la connexion avant la fin de la réponse.", self.cfg.label))
+            }
+        };
+        if let Some(motif) = motif {
+            emetteur.emit(json!({"kind":"error","message": motif}));
+            return SendResult { session_id: Some(sid), ok: false, error: Some(motif) };
+        }
+        if let Some(avis) = reponse.avis() {
+            emetteur.emit(json!({"kind":"tool","name":"__notice","detail": avis,"tone":"warning"}));
+        }
+        emetteur.emit(json!({"kind":"done","ok":true,"result": reponse.texte,"usage": usage}));
+        SendResult { session_id: Some(sid), ok: true, error: None }
+    }
+}
+
+/// Échange qui n'a pas abouti.
+#[derive(Default)]
+struct Refus {
+    message: String,
+    passager: bool,
+    message_refuse: bool,
+}
+
+/// Cause d'un échec réseau, en mots : l'erreur de reqwest ne dit que « error
+/// decoding response body ».
+fn reseau(erreur: &reqwest::Error) -> &'static str {
+    if erreur.is_timeout() {
+        "le serveur ne répond plus"
+    } else if erreur.is_connect() {
+        "connexion impossible"
+    } else {
+        "la connexion a été interrompue"
     }
 }
 
@@ -314,212 +614,11 @@ impl Provider for ApiChatProvider {
     }
 
     async fn send(&self, req: SendRequest) -> SendResult {
-        let api_key = match resolve_api_key(&self.cfg) {
-            Some(k) => k,
-            None => {
-                let message = format!(
-                    "clé API manquante pour {} ({})",
-                    self.cfg.label,
-                    self.cfg.api_key_env.as_deref().unwrap_or("apiKey")
-                );
-                (req.on_event)(json!({"kind":"error","message": message}));
-                return SendResult {
-                    session_id: req.session_id,
-                    ok: false,
-                    error: Some(message),
-                };
-            }
-        };
-
-        let sid = req
-            .session_id
-            .clone()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let history = self.load_history(&sid);
-        let user_message = json!({"role":"user","content": req.prompt});
-        let mut messages = history;
-        messages.push(user_message.clone());
-
-        let model = req
-            .model
-            .clone()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.default_model());
-
-        let base = self.cfg.base_url.trim_end_matches('/');
-        let anthropic = self.cfg.protocol.as_deref() == Some("anthropic");
-        let url = if anthropic {
-            format!("{base}/v1/messages")
-        } else if base.ends_with("/v1") {
-            format!("{base}/chat/completions")
-        } else {
-            format!("{base}/v1/chat/completions")
-        };
-
-        let body = if anthropic {
-            json!({
-                "model": model,
-                "max_tokens": 8192,
-                "messages": messages,
-                "stream": true,
-            })
-        } else {
-            json!({
-                "model": model,
-                "messages": messages,
-                "stream": true,
-                "stream_options": { "include_usage": true },
-            })
-        };
-
         let abort = Arc::new(AtomicBoolFlag::new());
-        self.aborts
-            .lock()
-            .await
-            .insert(req.thread_id.clone(), Arc::clone(&abort));
-
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(300))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                (req.on_event)(json!({"kind":"error","message": e.to_string()}));
-                return SendResult {
-                    session_id: Some(sid),
-                    ok: false,
-                    error: Some(e.to_string()),
-                };
-            }
-        };
-
-        let mut request = client.post(&url).json(&body);
-        if anthropic {
-            request = request
-                .header("x-api-key", &api_key)
-                .header("anthropic-version", "2023-06-01");
-        } else {
-            request = request.bearer_auth(&api_key);
-        }
-
-        let response = tokio::select! {
-            biased;
-            _ = abort.cancelled(&req.is_cancelled) => {
-                self.aborts.lock().await.remove(&req.thread_id);
-                (req.on_event)(json!({"kind":"done","ok":false,"result":""}));
-                return SendResult { session_id: Some(sid), ok:false, error:Some("interrupted".into()) };
-            },
-            response = request.send() => response,
-        };
-        let res = match response {
-            Ok(r) => r,
-            Err(e) => {
-                self.aborts.lock().await.remove(&req.thread_id);
-                let message = e.to_string();
-                (req.on_event)(json!({"kind":"error","message": message}));
-                return SendResult {
-                    session_id: Some(sid),
-                    ok: false,
-                    error: Some(message),
-                };
-            }
-        };
-
-        if !res.status().is_success() {
-            let status = res.status();
-            let detail = tokio::select! {
-                _ = abort.cancelled(&req.is_cancelled) => {
-                    self.aborts.lock().await.remove(&req.thread_id);
-                    (req.on_event)(json!({"kind":"done","ok":false,"result":""}));
-                    return SendResult { session_id:Some(sid), ok:false, error:Some("interrupted".into()) };
-                },
-                detail = res.text() => detail.unwrap_or_default(),
-            };
-            let message = format!(
-                "{} HTTP {}: {}",
-                self.cfg.label,
-                status,
-                detail.chars().take(300).collect::<String>()
-            );
-            self.aborts.lock().await.remove(&req.thread_id);
-            (req.on_event)(json!({"kind":"error","message": message}));
-            return SendResult {
-                session_id: Some(sid),
-                ok: false,
-                error: Some(message),
-            };
-        }
-
-        let mut full_text = String::new();
-        let mut full_thinking = String::new();
-        let mut usage = json!({"context":0,"output":0,"cost":null,"turns":null});
-        let mut carry = String::new();
-
-        use futures_util::StreamExt;
-        let mut stream = res.bytes_stream();
-        loop {
-            let chunk = tokio::select! {
-                biased;
-                _ = abort.cancelled(&req.is_cancelled) => break,
-                chunk = stream.next() => match chunk { Some(chunk) => chunk, None => break },
-            };
-            let Ok(bytes) = chunk else { break };
-            let text = String::from_utf8_lossy(&bytes);
-            let (events, rest) = parse_sse_chunk(&text, &carry);
-            carry = rest;
-            for ev in events {
-                let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                if kind == "delta" {
-                    if let Some(t) = ev.get("text").and_then(|v| v.as_str()) {
-                        full_text.push_str(t);
-                    }
-                }
-                if kind == "thinking_delta" {
-                    if let Some(t) = ev.get("text").and_then(|v| v.as_str()) {
-                        full_thinking.push_str(t);
-                    }
-                }
-                if kind == "usage" {
-                    if let Some(u) = ev.get("usage") {
-                        usage = u.clone();
-                    }
-                    continue;
-                }
-                if kind == "error" {
-                    (req.on_event)(ev);
-                    self.aborts.lock().await.remove(&req.thread_id);
-                    return SendResult {
-                        session_id: Some(sid),
-                        ok: false,
-                        error: Some("API error".into()),
-                    };
-                }
-                (req.on_event)(ev);
-            }
-        }
-
-        let assistant = json!({
-            "role": "assistant",
-            "content": full_text,
-            "reasoning": if full_thinking.is_empty() { Value::Null } else { json!(full_thinking) },
-        });
-        self.append_history(&sid, &[user_message, assistant]);
-        if !full_text.is_empty() {
-            (req.on_event)(json!({"kind":"text","text": full_text}));
-        }
-        let ok = !abort.get() && !(req.is_cancelled)();
-        (req.on_event)(json!({
-            "kind": "done",
-            "ok": ok,
-            "result": full_text,
-            "usage": usage,
-        }));
+        self.aborts.lock().await.insert(req.thread_id.clone(), Arc::clone(&abort));
+        let resultat = self.repondre(&req, &abort).await;
         self.aborts.lock().await.remove(&req.thread_id);
-        SendResult {
-            session_id: Some(sid),
-            ok,
-            error: if ok { None } else { Some("interrupted".into()) },
-        }
+        resultat
     }
 
     async fn interrupt(&self, thread_id: &str) -> bool {
@@ -555,7 +654,7 @@ mod tests {
         let task = tokio::spawn(async move { worker.send(SendRequest {
             thread_id:"thread".into(), turn_id:"turn".into(), prompt:"test".into(), inputs:None,
             project_root:String::new(), additional_directories:vec![], session_id:None, model:None, effort:None, fast_mode:false,
-            permission_mode:None, fork_pending:false, mode:crate::SendMode::Normal, on_event:Arc::new(|_| {}),
+            permission_mode:None, fork_pending:false, on_event:Arc::new(|_| {}),
             on_session_opened:None, on_interaction:None, is_cancelled:Arc::new(|| false), atelier_mcp:None, consigne:None,
         }).await });
         waiting.await.unwrap();
@@ -571,14 +670,179 @@ mod tests {
     #[tokio::test]
     async fn interrupt_wakes_waiting_http_body() { assert_interrupt_silent_http(true).await; }
 
+    const OPENAI: &str = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Étape 1\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"L’été, \"},\"finish_reason\":null}],\"error\":null}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"la névé fond.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":25,\"completion_tokens\":9,\"cost\":0.01}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    const ANTHROPIC: &str = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":5,\"cache_read_input_tokens\":20,\"output_tokens\":1}}}\n\n",
+        "event: ping\ndata: {\"type\": \"ping\"}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Étape 1\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"L’été, \"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"la névé fond.\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    );
+
+    /// Le réseau coupe où il veut : une lettre accentuée à cheval sur deux
+    /// paquets s'affichait « Ã‰ » ou « �� », et le format Anthropic, rien.
     #[test]
-    fn parse_sse_delta() {
-        let (ev, _) = parse_sse_chunk(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
-            "",
-        );
-        assert_eq!(ev[0]["kind"], "delta");
-        assert_eq!(ev[0]["text"], "hi");
+    fn un_flux_coupe_n_importe_ou_se_lit_entier_dans_les_deux_formats() {
+        for flux in [OPENAI, ANTHROPIC] {
+            for taille in [1, 2, 7, flux.len()] {
+                let mut reponse = Reponse::default();
+                let affiche = flux.as_bytes().chunks(taille).flat_map(|p| reponse.recevoir(p)).collect::<Vec<_>>();
+                assert_eq!(affiche[0], json!({"kind":"thinking_delta","text":"Étape 1"}));
+                assert_eq!(affiche.len(), 3, "{affiche:?}");
+                assert_eq!(reponse.texte, "L’été, la névé fond.");
+                assert_eq!((reponse.contexte, reponse.sortie), (25, 9));
+                assert!(reponse.arret.is_some() && reponse.erreur.is_none() && reponse.avis().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn les_messages_partent_sans_champ_en_trop_ni_vide_ni_doublon_de_role() {
+        let envoyes = a_envoyer(&[
+            json!({"role":"user","content":"un"}),
+            json!({"role":"assistant","content":"","reasoning":null}),
+            json!({"role":"user","content":"deux"}),
+            json!({"role":"assistant","content":"réponse","reasoning":"pensée"}),
+            json!({"role":"user","content":"trois"}),
+        ]);
+        assert_eq!(envoyes, [
+            json!({"role":"user","content":"un\n\ndeux"}),
+            json!({"role":"assistant","content":"réponse"}),
+            json!({"role":"user","content":"trois"}),
+        ]);
+    }
+
+    fn ok(corps: &str) -> String {
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{corps}")
+    }
+
+    fn refus(status: &str) -> String {
+        let corps = r#"{"error":{"message":"motif lisible"}}"#;
+        format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corps}", corps.len())
+    }
+
+    /// Faux fournisseur : une réponse par demande, dans l'ordre ; garde les
+    /// corps reçus.
+    struct Banc {
+        provider: ApiChatProvider,
+        demandes: Arc<std::sync::Mutex<Vec<Value>>>,
+        _dossier: tempfile::TempDir,
+    }
+
+    impl Banc {
+        async fn new(reponses: Vec<String>) -> Self {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let demandes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recues = demandes.clone();
+            tokio::spawn(async move {
+                for reponse in reponses {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut lu = Vec::new();
+                    let corps = loop {
+                        let mut morceau = [0; 4096];
+                        let n = stream.read(&mut morceau).await.unwrap();
+                        lu.extend_from_slice(&morceau[..n]);
+                        let texte = String::from_utf8_lossy(&lu).into_owned();
+                        if let Some((_, corps)) = texte.split_once("\r\n\r\n") {
+                            if let Ok(corps) = serde_json::from_str::<Value>(corps) { break corps; }
+                        }
+                    };
+                    recues.lock().unwrap().push(corps);
+                    stream.write_all(reponse.as_bytes()).await.unwrap();
+                }
+            });
+            let dossier = tempfile::tempdir().unwrap();
+            let mut provider = ApiChatProvider::new(ApiProviderConfig {
+                id: "test".into(), label: "Test".into(), base_url, protocol: None, models: vec!["m".into()],
+                default_model: None, api_key: Some("cle".into()), api_key_env: None,
+            }, dossier.path());
+            provider.relance = Duration::from_millis(1);
+            Self { provider, demandes, _dossier: dossier }
+        }
+
+        async fn envoyer(&self, prompt: &str, session_id: Option<String>) -> (SendResult, Vec<Value>) {
+            let evenements = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recus = evenements.clone();
+            let resultat = self.provider.send(SendRequest {
+                thread_id: "fil".into(), turn_id: "tour".into(), prompt: prompt.into(), inputs: None,
+                project_root: String::new(), additional_directories: vec![], session_id, model: None, effort: None,
+                fast_mode: false, permission_mode: None, fork_pending: false,
+                on_event: Arc::new(move |ev| recus.lock().unwrap().push(ev)), on_session_opened: None,
+                on_interaction: None, is_cancelled: Arc::new(|| false), atelier_mcp: None, consigne: None,
+            }).await;
+            let evenements = evenements.lock().unwrap().iter()
+                .filter(|ev| !ev["kind"].as_str().unwrap().ends_with("delta")).cloned().collect();
+            (resultat, evenements)
+        }
+
+        fn demande(&self, n: usize) -> Value { self.demandes.lock().unwrap()[n]["messages"].clone() }
+    }
+
+    #[tokio::test]
+    async fn une_reponse_coupee_est_un_echec_et_la_suite_s_en_souvient() {
+        let coupee = OPENAI.split("la névé").next().unwrap();
+        let banc = Banc::new(vec![ok(coupee), ok(OPENAI)]).await;
+        let (premier, vus) = banc.envoyer("Pourquoi ?", None).await;
+        assert!(!premier.ok);
+        assert_eq!(vus.iter().map(|ev| ev["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["thinking", "text", "error"]);
+        assert_eq!(vus[1]["text"], "L’été, ");
+        assert_eq!(vus[2]["message"], "Test a fermé la connexion avant la fin de la réponse.");
+        let (second, vus) = banc.envoyer("Continue", premier.session_id).await;
+        assert!(second.ok);
+        assert_eq!(vus.last().unwrap()["usage"]["context"], 25);
+        assert_eq!(banc.demande(1), json!([
+            {"role":"user","content":"Pourquoi ?"},
+            {"role":"assistant","content":"L’été, "},
+            {"role":"user","content":"Continue"},
+        ]));
+    }
+
+    #[tokio::test]
+    async fn un_refus_passager_est_retente_sans_rien_afficher() {
+        let banc = Banc::new(vec![refus("529 Overloaded"), refus("503 Unavailable"), ok(OPENAI)]).await;
+        let (resultat, vus) = banc.envoyer("Bonjour", None).await;
+        assert!(resultat.ok, "{resultat:?}");
+        assert!(!vus.iter().any(|ev| ev["kind"] == "error"));
+        assert_eq!(banc.demande(2), json!([{"role":"user","content":"Bonjour"}]));
+    }
+
+    /// Une clé refusée garde la question ; un message refusé la retire, sinon
+    /// tous les suivants échoueraient avec lui.
+    #[tokio::test]
+    async fn un_message_refuse_ne_bloque_pas_la_conversation() {
+        let banc = Banc::new(vec![refus("401 Unauthorized"), refus("400 Bad Request"), ok(OPENAI)]).await;
+        let (premier, vus) = banc.envoyer("gardé", None).await;
+        assert_eq!(vus[0]["message"], "Test HTTP 401 Unauthorized: motif lisible");
+        let (second, _) = banc.envoyer("trop long", premier.session_id).await;
+        assert!(!second.ok);
+        banc.envoyer("suite", second.session_id).await;
+        assert_eq!(banc.demande(2), json!([{"role":"user","content":"gardé\n\nsuite"}]));
+    }
+
+    #[tokio::test]
+    async fn une_conversation_effacee_est_signalee_sans_appeler_le_fournisseur() {
+        let banc = Banc::new(vec![]).await;
+        let (resultat, vus) = banc.envoyer("Bonjour", Some("effacee".into())).await;
+        assert!(resultat.is_session_gone() && vus.is_empty(), "{vus:?}");
+    }
+
+    #[test]
+    fn une_reponse_a_bout_de_longueur_le_dit() {
+        let mut reponse = Reponse::default();
+        reponse.recevoir(b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n");
+        assert!(reponse.avis().unwrap().contains("longueur maximale"));
     }
 
     #[test]

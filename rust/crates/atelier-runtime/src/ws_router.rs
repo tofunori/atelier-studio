@@ -374,6 +374,19 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 .await
                 .get(id)
                 .map(|thread| thread.provider.clone());
+            // Un chat supprimé ne travaille plus : sans arrêt, l'agent
+            // continuait de modifier le projet sans que rien ne le montre. Le
+            // fournisseur a une seconde pour l'entendre, la suppression
+            // n'attend pas plus.
+            if state.harness().is_running(id).await {
+                let arret = json!({"threadId": id});
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    crate::send::handle_interrupt(state, &arret),
+                )
+                .await;
+            }
+            state.harness().close_thread(id).await;
             if let Some(provider) = provider_id.as_deref().and_then(|id| state.provider(id)) {
                 provider.stop_session(id).await;
             }

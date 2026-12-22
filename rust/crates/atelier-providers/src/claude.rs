@@ -8,7 +8,7 @@
 use crate::claude_parse::{flush_pending, parse_line, ClaudeStreamState};
 use crate::traits::{
     prompts_reformulation_with_options, CommitMessageDetails, Provider, ProviderCaps,
-    ReviewError, ReviewRequest, ReviewResponse, RewriteOptions, SendMode, SendRequest, SendResult,
+    ReviewError, ReviewRequest, ReviewResponse, RewriteOptions, SendRequest, SendResult, SteerOutcome, SteerRequest,
     REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_PROVIDER_TIMEOUT, REVIEW_READ_TOOLS,
     REVIEW_SYSTEM_PROMPT, REVIEW_TOOLS_SYSTEM_PROMPT,
 };
@@ -338,6 +338,26 @@ impl ClaudeProvider {
             .await
             .map_err(|_| ReviewError::Timeout)?
             .map_err(|error| ReviewError::Provider(format!("relecture Claude : {error}")))
+    }
+
+    /// Attend la sortie d'un CLI qui a conclu (stdin refermé), 2 s au plus.
+    /// Un CLI encore au travail n'est pas attendu : l'appelant le remplace.
+    async fn laisser_sortir(&self, thread_id: &str) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            {
+                let mut runs = self.runs.lock().await;
+                let Some(run) = runs.get_mut(thread_id) else { return };
+                if run.stdin.lock().await.pipe.is_some() {
+                    return;
+                }
+                if !matches!(run.child.try_wait(), Ok(None)) {
+                    runs.remove(thread_id);
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
     }
 
     async fn reap_after_eof(&self, thread_id: &str, pid: Option<u32>) {
@@ -1145,33 +1165,26 @@ impl Provider for ClaudeProvider {
         ]
     }
 
-    async fn send(&self, req: SendRequest) -> SendResult {
-        // VRAI steer (plan phase E) : le message s'écrit sur le stdin du tour
-        // EN COURS, qui le prend dans le tour courant (sonde 2026-09-04 : un
-        // seul `result`, `num_turns: 2`). Aucun kill, aucun `--resume`, donc
-        // aucun second terminal à avaler. À tester AVANT le nettoyage
-        // ci-dessous, qui tuerait justement le process qu'on veut infléchir.
-        // Pas de run vivant, ou stdin déjà refermé (`result` reçu, EOF pas
-        // encore traité) : chemin normal, comme le repli Codex.
-        if req.mode == SendMode::Steer {
-            let stdin = self
-                .runs
-                .lock()
-                .await
-                .get(&req.thread_id)
-                .map(|run| Arc::clone(&run.stdin));
-            if let Some(stdin) = stdin {
-                if write_user(&stdin, &req.prompt).await {
-                    (req.on_event)(json!({"kind":"tool","name":"__steered"}));
-                    return SendResult {
-                        session_id: req.session_id,
-                        ok: true,
-                        error: None,
-                    };
-                }
-            }
+    /// Le message s'écrit sur le stdin du tour EN COURS, qui le prend en route
+    /// (sonde 2026-09-04 : un seul `result`, `num_turns: 2`). Pas encore de
+    /// CLI, ou stdin déjà refermé (`result` reçu) : aucun tour à infléchir.
+    async fn steer(&self, req: &SteerRequest) -> SteerOutcome {
+        let stdin = self
+            .runs
+            .lock()
+            .await
+            .get(&req.thread_id)
+            .map(|run| Arc::clone(&run.stdin));
+        match stdin {
+            Some(stdin) if write_user(&stdin, &req.prompt).await => SteerOutcome::Taken,
+            _ => SteerOutcome::NoTurn,
         }
+    }
 
+    async fn send(&self, req: SendRequest) -> SendResult {
+        // La réponse précédente s'affiche avant que son CLI soit sorti : il
+        // finit d'écrire sa session et ses hooks, on le laisse faire.
+        self.laisser_sortir(&req.thread_id).await;
         // Kill any previous child for this thread
         self.interrupted.lock().await.remove(&req.thread_id);
         {
@@ -1284,6 +1297,10 @@ impl Provider for ClaudeProvider {
         let mut reader = BufReader::new(stdout).lines();
         let mut ok = true;
         let mut err_msg = None;
+        // Session à inscrire dans le fil dès qu'elle se reprend, pas à la
+        // sortie du CLI : un message envoyé entre-temps la retrouve.
+        let mut a_inscrire = req.on_session_opened.clone();
+        let mut session_perdue = false;
 
         // Demandes de permission encore ouvertes : le tour fini, plus
         // personne ne lira leur réponse — elles sont closes (carte expirée).
@@ -1398,7 +1415,24 @@ impl Provider for ClaudeProvider {
                         {
                             continue;
                         }
+                        let annoncee = state.session_announced;
                         let mut events = parse_line(&mut state, &line);
+                        // `--resume` d'une conversation que le CLI n'a plus : le
+                        // tour n'a pas commencé, le runtime en rouvre une.
+                        if req.session_id.is_some() && events.iter().any(conversation_introuvable) {
+                            session_perdue = true;
+                            close_stdin(&live_stdin).await;
+                            continue;
+                        }
+                        // La ligne qui suit l'annonce : le CLI a alors écrit le
+                        // message sur le disque, sa session se reprend.
+                        if annoncee {
+                            if let (Some(inscrire), Some(sid)) = (a_inscrire.take(), state.session_id.clone()) {
+                                if let Err(error) = inscrire(sid).await {
+                                    eprintln!("[claude] session non inscrite : {error}");
+                                }
+                            }
+                        }
                         if !state.replayed.is_empty() {
                             accuses = true;
                             let mut guard = live_stdin.lock().await;
@@ -1566,6 +1600,10 @@ impl Provider for ClaudeProvider {
             }
         }
 
+        if session_perdue {
+            return SendResult::session_gone(req.session_id.unwrap_or_default());
+        }
+
         if !state.saw_terminal {
             let mut flush = Vec::new();
             flush_pending(&mut state, &mut flush);
@@ -1582,6 +1620,8 @@ impl Provider for ClaudeProvider {
             } else {
                 err_msg
                     .clone()
+                    .or_else(|| state.usage_limit.take())
+                    .or_else(|| state.api_error.take())
                     .unwrap_or_else(|| "session terminée sans résultat".into())
             };
             err_msg = Some(message.clone());
@@ -1903,6 +1943,14 @@ impl Provider for ClaudeProvider {
     }
 }
 
+fn conversation_introuvable(event: &Value) -> bool {
+    event.get("kind").and_then(Value::as_str) == Some("error")
+        && event
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| message.contains("No conversation found with session ID"))
+}
+
 fn kill_process_group(pid: u32) {
     #[cfg(unix)]
     {
@@ -1965,7 +2013,6 @@ fn append_log(dir: &std::path::Path, line: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod drapeaux_tests {
     use super::*;
-    use crate::traits::SendMode;
 
     fn req(session: Option<&str>, fork: bool) -> SendRequest {
         SendRequest {
@@ -1981,7 +2028,6 @@ mod drapeaux_tests {
             fast_mode: false,
             permission_mode: Some("default".into()),
             fork_pending: fork,
-            mode: SendMode::Normal,
             on_event: std::sync::Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
@@ -2298,7 +2344,7 @@ mod title_tests {
         build_args, clean_conversation_title, commit_message_prompts, compact_commit_context,
         memory_extraction_prompts, parse_commit_message_details, parse_memory_notes, ULTRACODE,
     };
-    use crate::traits::{SendMode, SendRequest};
+    use crate::traits::SendRequest;
     use std::sync::Arc;
 
     fn request(permission_mode: &str) -> SendRequest {
@@ -2315,7 +2361,6 @@ mod title_tests {
             fast_mode: false,
             permission_mode: Some(permission_mode.into()),
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
@@ -2472,7 +2517,6 @@ mod title_tests {
 #[cfg(test)]
 mod interrupt_tests {
     use super::*;
-    use crate::traits::SendMode;
 
     /// Un stop direct (interrupt) doit terminer le tour en « interrupted »,
     /// même quand le flag is_cancelled asynchrone n'a pas encore été propagé
@@ -2520,7 +2564,6 @@ mod interrupt_tests {
             fast_mode: false,
             permission_mode: Some("acceptEdits".into()),
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: {
                 let seen = Arc::clone(&events_seen);
                 Arc::new(move |ev| seen.lock().unwrap().push(ev))
@@ -2568,7 +2611,6 @@ mod interrupt_tests {
 #[cfg(test)]
 mod idle_tests {
     use super::*;
-    use crate::traits::SendMode;
 
     /// Fenêtre d'inactivité des tests. PAS 1 s : le premier `exec` d'un faux
     /// CLI fraîchement écrit passe par le contrôle de politique système de
@@ -2605,7 +2647,6 @@ mod idle_tests {
             fast_mode: false,
             permission_mode: Some("acceptEdits".into()),
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event,
             on_session_opened: None,
             on_interaction: None,
@@ -2723,7 +2764,6 @@ mod idle_tests {
 #[cfg(test)]
 mod session_vivante_tests {
     use super::*;
-    use crate::traits::SendMode;
 
     struct FauxCli {
         bin: PathBuf,
@@ -2768,7 +2808,6 @@ mod session_vivante_tests {
 
     fn req(
         thread_id: &str,
-        mode: SendMode,
         prompt: &str,
         on_event: Arc<dyn Fn(Value) + Send + Sync>,
         on_interaction: Option<crate::traits::InteractionFn>,
@@ -2786,7 +2825,6 @@ mod session_vivante_tests {
             fast_mode: false,
             permission_mode: Some("acceptEdits".into()),
             fork_pending: false,
-            mode,
             on_event,
             on_session_opened: None,
             on_interaction,
@@ -2794,6 +2832,10 @@ mod session_vivante_tests {
             consigne: None,
             atelier_mcp: None,
         }
+    }
+
+    fn infl(thread_id: &str, prompt: &str) -> SteerRequest {
+        SteerRequest { thread_id: thread_id.into(), prompt: prompt.into(), inputs: None, consigne: None }
     }
 
     /// Fenêtre d'inactivité LARGE : ces tests mesurent le protocole, pas le
@@ -2826,6 +2868,113 @@ mod session_vivante_tests {
         ))
     }
 
+    /// Sessions inscrites dans le fil, dans l'ordre.
+    fn registre() -> (crate::traits::SessionBindingFn, Arc<std::sync::Mutex<Vec<String>>>) {
+        let vues: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let note = Arc::clone(&vues);
+        let inscrire: crate::traits::SessionBindingFn = Arc::new(move |sid| {
+            note.lock().unwrap().push(sid);
+            Box::pin(async { Ok(()) })
+        });
+        (inscrire, vues)
+    }
+
+    /// La session est inscrite dès que le CLI travaille : un message envoyé
+    /// avant sa sortie la retrouve. L'annonce d'`init` seule ne suffit pas, il
+    /// n'a encore rien écrit sur le disque.
+    #[tokio::test]
+    async fn la_session_est_inscrite_des_le_debut_du_travail() {
+        let cli = FauxCli::nouveau(&format!(
+            "#!/bin/sh\n\
+             IFS= read -r prompt\n\
+             printf '%s\\n' '{INIT}'\n\
+             touch \"$0.init\"; echo ok > \"$0.init\"\n\
+             while [ ! -e \"$0.go\" ]; do sleep 0.02; done\n\
+             printf '%s\\n' '{{\"type\":\"stream_event\",\"event\":{{\"type\":\"message_start\",\"message\":{{\"usage\":{{}}}}}}}}'\n\
+             IFS= read -r suite\n\
+             printf '%s\\n' '{RESULT}'\n"
+        ));
+        let provider = Arc::new(provider_pour(&cli));
+        let (on_event, _) = collecteur();
+        let (inscrire, vues) = registre();
+        let mut demande = req("t-inscription", "salut", on_event.clone(), None);
+        demande.on_session_opened = Some(inscrire);
+        let p = Arc::clone(&provider);
+        let tour = tokio::spawn(async move { p.send(demande).await });
+        cli.attendre_recu("init", std::time::Duration::from_secs(5)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        assert!(vues.lock().unwrap().is_empty(), "inscrite avant d'être reprenable");
+        std::fs::write(cli.bin.with_extension("go"), "x").unwrap();
+        for _ in 0..200 {
+            if !vues.lock().unwrap().is_empty() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(*vues.lock().unwrap(), ["0199aaaa-bbbb-4ccc-8ddd-eeeeffff0000"]);
+        assert!(!tour.is_finished(), "le tour tourne encore");
+        // Le CLI attend une ligne avant de conclure.
+        assert_eq!(provider.steer(&infl("t-inscription", "suite")).await, SteerOutcome::Taken);
+        let res = tour.await.unwrap();
+        assert!(res.ok, "{:?}", res.error);
+        assert_eq!(vues.lock().unwrap().len(), 1, "inscrite une seule fois");
+    }
+
+    /// `--resume` d'une conversation effacée (30 jours par défaut) : aucun
+    /// échec affiché, le runtime apprend que la session n'existe plus. Lignes
+    /// du vrai CLI, qui rend un identifiant neuf avec son refus.
+    #[tokio::test]
+    async fn une_conversation_effacee_est_signalee_sans_echec_affiche() {
+        let cli = FauxCli::nouveau(
+            "#!/bin/sh\n\
+             IFS= read -r prompt\n\
+             printf '%s\\n' 'No conversation found with session ID: vieille'\n\
+             printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"session_id\":\"neuve\",\"errors\":[\"No conversation found with session ID: vieille\"]}'\n\
+             exit 1\n",
+        );
+        let provider = provider_pour(&cli);
+        let (on_event, vus) = collecteur();
+        let (inscrire, sessions) = registre();
+        let mut demande = req("t-effacee", "suite", on_event, None);
+        demande.session_id = Some("vieille".into());
+        demande.on_session_opened = Some(inscrire);
+        let res = provider.send(demande).await;
+        assert!(res.is_session_gone(), "{:?}", res.error);
+        assert!(sessions.lock().unwrap().is_empty(), "l'identifiant du refus n'est pas une session");
+        let fins: Vec<Value> = vus.lock().unwrap().iter()
+            .filter(|ev| matches!(ev["kind"].as_str(), Some("done" | "error")))
+            .cloned().collect();
+        assert!(fins.is_empty(), "{fins:?}");
+    }
+
+    /// Le CLI du tour précédent a répondu et finit d'écrire : le message
+    /// suivant l'attend au lieu de le tuer.
+    #[tokio::test]
+    async fn un_message_suivant_laisse_sortir_le_cli_precedent() {
+        let cli = FauxCli::nouveau(&format!(
+            "#!/bin/sh\n\
+             IFS= read -r prompt\n\
+             printf '%s\\n' '{INIT}'\n\
+             printf '%s\\n' '{RESULT}'\n\
+             cat > /dev/null\n\
+             sleep 0.4\n\
+             echo fini >> \"$0.sorties\"\n"
+        ));
+        let provider = Arc::new(provider_pour(&cli));
+        let (on_event, vus) = collecteur();
+        let p = Arc::clone(&provider);
+        let premier = tokio::spawn({
+            let demande = req("t-suite", "un", on_event.clone(), None);
+            async move { p.send(demande).await }
+        });
+        for _ in 0..200 {
+            if vus.lock().unwrap().iter().any(|ev| ev["kind"] == "done") { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let second = provider.send(req("t-suite", "deux", on_event, None)).await;
+        assert!(second.ok, "{:?}", second.error);
+        assert!(premier.await.unwrap().ok);
+        assert_eq!(cli.recu("sorties").lines().count(), 2, "le premier CLI a été tué avant d'avoir fini");
+    }
+
     /// Le prompt part bien sur stdin, en NDJSON, dès le début du tour.
     #[tokio::test]
     async fn le_prompt_arrive_sur_stdin_en_ndjson() {
@@ -2838,7 +2987,6 @@ mod session_vivante_tests {
             std::time::Duration::from_secs(10),
             provider.send(req(
                 "t-prompt",
-                SendMode::Normal,
                 "salut claude",
                 on_event,
                 Some(relais),
@@ -2872,7 +3020,6 @@ mod session_vivante_tests {
             std::time::Duration::from_secs(10),
             provider.send(req(
                 "t-perm-ok",
-                SendMode::Normal,
                 "écris",
                 on_event,
                 Some(relais),
@@ -2925,7 +3072,7 @@ mod session_vivante_tests {
         let (on_event, _vus) = collecteur();
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            provider.send(req("t-perm-non", SendMode::Normal, "écris", on_event, None)),
+            provider.send(req("t-perm-non", "écris", on_event, None)),
         )
         .await
         .expect("le tour doit se conclure");
@@ -2960,7 +3107,7 @@ mod session_vivante_tests {
         let (on_event, _vus) = collecteur();
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            provider.send(req("t-ctrl", SendMode::Normal, "salut", on_event, None)),
+            provider.send(req("t-ctrl", "salut", on_event, None)),
         )
         .await
         .expect("le tour doit se conclure");
@@ -2995,7 +3142,7 @@ mod session_vivante_tests {
         let premier = tokio::spawn({
             let on_event = Arc::clone(&on_event);
             async move {
-                p2.send(req("t-steer", SendMode::Normal, "premier", on_event, None))
+                p2.send(req("t-steer", "premier", on_event, None))
                     .await
             }
         });
@@ -3015,16 +3162,7 @@ mod session_vivante_tests {
         }
 
         let debut = std::time::Instant::now();
-        let steer = provider
-            .send(req(
-                "t-steer",
-                SendMode::Steer,
-                "en fait, arrête",
-                Arc::clone(&on_event),
-                None,
-            ))
-            .await;
-        assert!(steer.ok, "steer refusé : {:?}", steer.error);
+        assert_eq!(provider.steer(&infl("t-steer", "en fait, arrête")).await, SteerOutcome::Taken);
         assert!(
             debut.elapsed() < std::time::Duration::from_millis(500),
             "le steer doit rendre la main tout de suite : {:?}",
@@ -3049,12 +3187,6 @@ mod session_vivante_tests {
         assert!(
             events
                 .iter()
-                .any(|v| v["kind"] == "tool" && v["name"] == "__steered"),
-            "marqueur de steer absent : {events:?}"
-        );
-        assert!(
-            events
-                .iter()
                 .any(|v| v["kind"] == "delta" || v.to_string().contains("STEER RECU")),
             "la réponse du tour infléchi doit arriver dans le PREMIER tour : {events:?}"
         );
@@ -3065,43 +3197,15 @@ mod session_vivante_tests {
         );
     }
 
-    /// Sans tour vivant, un steer redevient un tour normal (nouveau process).
+    /// Sans tour vivant, un steer n'ouvre rien : c'est le runtime qui fait du
+    /// message le tour suivant.
     #[tokio::test]
-    async fn un_steer_sans_tour_vivant_repart_en_tour_normal() {
-        let cli = FauxCli::nouveau(&format!(
-            "#!/bin/sh\n\
-             IFS= read -r prompt\n\
-             printf '%s\\n' \"$prompt\" > \"$0.prompt\"\n\
-             printf '%s\\n' '{INIT}'\n\
-             printf '%s\\n' '{RESULT}'\n"
-        ));
+    async fn un_steer_sans_tour_vivant_n_ouvre_aucun_cli() {
+        let cli = FauxCli::nouveau("#!/bin/sh\necho lancé > \"$0.lance\"\n");
         let provider = provider_pour(&cli);
-        let (on_event, vus) = collecteur();
-        let res = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            provider.send(req(
-                "t-orphelin",
-                SendMode::Steer,
-                "tout seul",
-                on_event,
-                None,
-            )),
-        )
-        .await
-        .expect("le tour doit se conclure");
-        assert!(res.ok, "{:?}", res.error);
-        assert!(
-            cli.recu("prompt").contains("tout seul"),
-            "le message devait partir comme un tour normal"
-        );
-        let events = vus.lock().unwrap();
-        assert!(
-            !events
-                .iter()
-                .any(|v| v["kind"] == "tool" && v["name"] == "__steered"),
-            "aucun steer n'a eu lieu : {events:?}"
-        );
-        assert_eq!(events.iter().filter(|v| v["kind"] == "done").count(), 1);
+        assert_eq!(provider.steer(&infl("t-orphelin", "tout seul")).await, SteerOutcome::NoTurn);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(cli.recu("lance"), "");
     }
 
     /// Le CLI ne sort que si son stdin se ferme : après le `result`, Atelier
@@ -3120,7 +3224,7 @@ mod session_vivante_tests {
         let debut = std::time::Instant::now();
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(8),
-            provider.send(req("t-stdin", SendMode::Normal, "salut", on_event, None)),
+            provider.send(req("t-stdin", "salut", on_event, None)),
         )
         .await
         .expect("sans fermeture de stdin, le tour resterait bloqué sur `cat`");
@@ -3155,7 +3259,7 @@ mod session_vivante_tests {
         let (on_event, vus) = collecteur();
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            provider.send(req("t-fond", SendMode::Normal, "salut", on_event, None)),
+            provider.send(req("t-fond", "salut", on_event, None)),
         )
         .await
         .expect("le tour doit se conclure après la tâche de fond");
@@ -3185,7 +3289,7 @@ mod session_vivante_tests {
         let (on_event, vus) = collecteur();
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(8),
-            provider.send(req("t-ambiante", SendMode::Normal, "salut", on_event, None)),
+            provider.send(req("t-ambiante", "salut", on_event, None)),
         )
         .await
         .expect("une tâche ambiante ne doit pas retenir le tour");
@@ -3215,7 +3319,7 @@ mod session_vivante_tests {
         let (on_event, vus) = collecteur();
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(8),
-            provider.send(req("t-fond-seul", SendMode::Normal, "salut", on_event, None)),
+            provider.send(req("t-fond-seul", "salut", on_event, None)),
         )
         .await
         .expect("le filet du tour retenu doit conclure");
@@ -3254,7 +3358,7 @@ mod session_vivante_tests {
             let provider = Arc::clone(&provider);
             tokio::spawn(async move {
                 provider
-                    .send(req("t-tardif", SendMode::Normal, "écris", on_event, None))
+                    .send(req("t-tardif", "écris", on_event, None))
                     .await
             })
         };
@@ -3264,11 +3368,7 @@ mod session_vivante_tests {
             assert!(debut.elapsed() < std::time::Duration::from_secs(5), "pas de texte");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        let (on_steer, _) = collecteur();
-        let steer = provider
-            .send(req("t-tardif", SendMode::Steer, "et kiwi", on_steer, None))
-            .await;
-        assert!(steer.ok, "{:?}", steer.error);
+        assert_eq!(provider.steer(&infl("t-tardif", "et kiwi")).await, SteerOutcome::Taken);
         let res = tokio::time::timeout(std::time::Duration::from_secs(8), principal)
             .await
             .expect("le tour doit se conclure")
@@ -3298,7 +3398,7 @@ mod session_vivante_tests {
         let (on_event, vus) = collecteur();
         let p2 = Arc::clone(&provider);
         let tour = tokio::spawn(async move {
-            p2.send(req("t-stop-doux", SendMode::Normal, "salut", on_event, None)).await
+            p2.send(req("t-stop-doux", "salut", on_event, None)).await
         });
         // Laisse le faux CLI lire le prompt et émettre son init.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -3359,7 +3459,7 @@ mod session_vivante_tests {
         });
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            provider.send(req("t-q-close", SendMode::Normal, "salut", on_event, Some(relais))),
+            provider.send(req("t-q-close", "salut", on_event, Some(relais))),
         )
         .await
         .expect("le tour conclut malgré la question en suspens");

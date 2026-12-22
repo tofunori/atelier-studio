@@ -14,7 +14,7 @@ use crate::acp_map::TurnCtx;
 use crate::acp_rpc::{AcpRpcError, AcpServer};
 use base64::Engine as _;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,10 +30,14 @@ pub(crate) struct SessionBook {
     /// l'empreinte des `mcpServers` déclarés à l'ouverture : la session n'a
     /// besoin d'être rouverte que si cette déclaration a changé.
     opened: HashMap<String, u64>,
-    /// Sessions refusées au resume (session disparue) : le tour suivant
-    /// repart sur `session/new` (jamais de création silencieuse dans le MÊME
-    /// tour).
-    invalid: HashSet<String>,
+}
+
+/// Issue de l'ouverture de la session d'un tour.
+pub(crate) enum Ouverture {
+    Prete(String),
+    /// L'agent ne connaît plus cette session : le tour rend
+    /// `SendResult::session_gone`, le runtime en rouvre une avec l'historique.
+    Perdue(String),
 }
 
 impl SessionBook {
@@ -68,14 +72,6 @@ impl SessionBook {
     /// la rouvrira au lieu de prendre la voie rapide.
     pub(crate) fn forget(&mut self, sid: &str) {
         self.opened.remove(sid);
-    }
-
-    pub(crate) fn mark_invalid(&mut self, sid: &str) {
-        self.invalid.insert(sid.to_string());
-    }
-
-    pub(crate) fn is_invalid(&self, sid: &str) -> bool {
-        self.invalid.contains(sid)
     }
 }
 
@@ -631,10 +627,8 @@ mod tests {
         let mut book = SessionBook::default();
         assert!(book.reset_if_respawned(1));
         book.mark_open("s1", 42);
-        book.mark_invalid("s2");
         assert!(book.is_open_with("s1", 42));
         assert!(!book.is_open_with("s1", 43));
-        assert!(book.is_invalid("s2"));
         assert!(
             !book.reset_if_respawned(1),
             "même génération : rien ne bouge"
@@ -645,7 +639,6 @@ mod tests {
         book.mark_open("s1", 42);
         assert!(book.reset_if_respawned(2));
         assert!(!book.is_open_with("s1", 42));
-        assert!(!book.is_invalid("s2"));
     }
 
     #[test]

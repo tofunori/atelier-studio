@@ -347,6 +347,9 @@ async fn execute(state: &AppState, id: &str, scheduled: bool) -> Result<String, 
         "prompt":prompt,
         "title":item.name,
         "clientMessageId":Uuid::new_v4().to_string(),
+        // Toujours son propre tour : glissée dans une réponse en cours, elle
+        // hériterait de ses droits d'écriture.
+        "mode":"queue",
         "displayEvent":{"kind":"user","text":item.prompt,"label":"Automatisation"}
     });
     if let Some(value) = model {

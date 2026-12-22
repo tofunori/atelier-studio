@@ -17,7 +17,7 @@ use crate::acp_rpc::{
 };
 use crate::acp_session::{
     find_config_option, option_current_value, option_values, remember_config_snapshot,
-    spawn_cancel_watcher, ConfigCache, SessionBook,
+    spawn_cancel_watcher, ConfigCache, Ouverture, SessionBook,
 };
 use crate::acp_session::{has_image_block, iso8601_to_epoch_ms};
 use crate::kimi_map::{map_kimi_prompt_result, map_kimi_session_update};
@@ -429,26 +429,18 @@ impl KimiProvider {
 
     /// Ouvre la session du tour : `session/new` sans sessionId ; `session/
     /// resume` pour un thread Atelier qui a déjà son transcript (décision 11 —
-    /// jamais de replay ici). `-32602` ⇒ erreur actionnable et le PROCHAIN
-    /// tour créera une session neuve.
-    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<String, String> {
+    /// jamais de replay ici).
+    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<Ouverture, String> {
         let servers = atelier_mcp_servers(req.atelier_mcp.as_ref());
         let empreinte = atelier_mcp_fingerprint(&servers);
-        let requested = req
-            .session_id
-            .as_ref()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .filter(|sid| !self.state.lock().unwrap().is_invalid(sid));
-
-        if let Some(sid) = requested {
+        if let Some(sid) = req.session_id.clone().filter(|s| !s.is_empty()) {
             // Voie rapide : session déjà ouverte AVEC la même déclaration MCP.
             // La condition portait sur `req.atelier_mcp.is_none()`, morte
             // depuis que le serveur atelier part sur tout fil — un
             // `session/resume` par envoi, dont l'échec FAIT ÉCHOUER le tour là
             // où le cache répondait.
             if self.state.lock().unwrap().is_open_with(&sid, empreinte) {
-                return Ok(sid);
+                return Ok(Ouverture::Prete(sid));
             }
             match self
                 .acp
@@ -462,15 +454,9 @@ impl KimiProvider {
                 Ok(result) => {
                     self.state.lock().unwrap().mark_open(&sid, empreinte);
                     self.remember_snapshot(&sid, &result);
-                    return Ok(sid);
+                    return Ok(Ouverture::Prete(sid));
                 }
-                Err(e) if e.is_session_gone() => {
-                    self.state.lock().unwrap().mark_invalid(&sid);
-                    return Err(format!(
-                        "La session Kimi {sid} n'existe plus côté CLI — renvoie ton message \
-                         pour démarrer une nouvelle session Kimi."
-                    ));
-                }
+                Err(e) if e.is_session_gone() => return Ok(Ouverture::Perdue(sid)),
                 Err(e) => return Err(user_error(&e)),
             }
         }
@@ -491,7 +477,7 @@ impl KimiProvider {
             .to_string();
         self.state.lock().unwrap().mark_open(&sid, empreinte);
         self.remember_snapshot(&sid, &result);
-        Ok(sid)
+        Ok(Ouverture::Prete(sid))
     }
 
     /// Aligne UN axe via `session/set_config_option`. Un refus N'EST PAS
@@ -636,7 +622,11 @@ impl KimiProvider {
             return Err("Kimi n'annonce pas la capacité image (promptCapabilities.image).".into());
         }
 
-        let sid = self.open_session(req, &cwd).await?;
+        let sid = match self.open_session(req, &cwd).await? {
+            Ouverture::Prete(sid) => sid,
+            Ouverture::Perdue(sid) => return Ok(SendResult::session_gone(sid)),
+        };
+        req.lier_session(&sid).await?;
         self.align_config(&sid, req).await?;
 
         let state = Arc::new(StdMutex::new((
@@ -1101,7 +1091,6 @@ impl Provider for KimiProvider {
 mod tests {
     use super::*;
     use base64::Engine as _;
-    use crate::traits::SendMode;
 
     #[test]
     fn replay_sanitizes_injected_blocks_and_drops_pure_reminders() {
@@ -1215,7 +1204,6 @@ mod tests {
             fast_mode: false,
             permission_mode: permission_mode.map(str::to_string),
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction,
@@ -1487,47 +1475,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_inconnue_differe_la_nouvelle_session() {
+    async fn session_inconnue_signalee_sans_echec_affiche() {
         let Some(p) = fixture_provider("nominal") else {
             return;
         };
-        // Tour 1 avec une session inexistante : erreur actionnable, pas de
-        // création silencieuse dans le même tour.
-        let out1 = run_turn(
-            &p,
-            "a",
-            Some("session_disparue".into()),
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
-        assert!(!out1.result.ok);
-        assert!(
-            out1.errors().join(" ").contains("n'existe plus"),
-            "erreurs: {:?}",
-            out1.errors()
-        );
-        assert!(out1.done().is_none());
-        // Tour 2 avec le MÊME sessionId : nouvelle session créée.
-        let out2 = run_turn(
-            &p,
-            "b",
-            Some("session_disparue".into()),
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
-        assert!(out2.result.ok, "erreurs: {:?}", out2.errors());
-        assert!(out2
-            .result
-            .session_id
-            .as_deref()
-            .unwrap()
-            .starts_with("session_fake_"));
+        let perdue = Some("session_disparue".to_string());
+        let out = run_turn(&p, "a", perdue, None, None, None, None).await;
+        assert!(out.result.is_session_gone(), "{:?}", out.result);
+        assert!(out.errors().is_empty() && out.done().is_none(), "{:?}", out.errors());
     }
 
     fn launch_atelier(jeton: &str) -> crate::traits::AtelierMcpLaunch {
@@ -1562,7 +1517,6 @@ mod tests {
             fast_mode: false,
             permission_mode: None,
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,
@@ -1648,7 +1602,6 @@ mod tests {
             fast_mode: false,
             permission_mode: None,
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,
@@ -1855,7 +1808,6 @@ mod tests {
             fast_mode: false,
             permission_mode: None,
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,

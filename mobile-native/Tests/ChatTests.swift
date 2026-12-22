@@ -187,6 +187,16 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(chat.rows.count, 1)
         XCTAssertFalse(chat.running)
     }
+    @MainActor func testWaitingMessageKeepsOneBubbleInTheTurnThatTakesIt() {
+        let chat = RemoteChatModel()
+        chat.apply(["kind":"user","text":"Un","meta":["turnId":"t1","eventId":"1","messageId":"m1"]])
+        chat.apply(["kind":"user","text":"Deux","meta":["turnId":"t1","eventId":"2","messageId":"m2"]])
+        chat.apply(["kind":"text","text":"Réponse","meta":["turnId":"t1","eventId":"3"]])
+        chat.apply(["kind":"done","meta":["turnId":"t1","eventId":"4"]])
+        chat.apply(["kind":"user","text":"Deux","meta":["turnId":"t2","eventId":"5","messageId":"m2"]])
+        XCTAssertEqual(chat.rows.map(\.text), ["Un", "Réponse", "Deux"])
+        XCTAssertEqual(chat.rows.last?.turn, "t2")
+    }
     @MainActor func testCompletedHistoryRejectsBufferedStream() {
         let chat = RemoteChatModel()
         chat.apply(["kind":"text","text":"Final","meta":["turnId":"t","eventId":"final"]])

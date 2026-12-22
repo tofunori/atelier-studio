@@ -9,12 +9,12 @@ use crate::acp_map::TurnEmitter;
 use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
+use crate::acp_session::Ouverture;
 use crate::grok_parse::{map_prompt_result_for_model, map_session_update};
 
 use crate::traits::{
-    atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, Provider, ProviderCaps, SendMode,
-    SendRequest,
-    SendResult,
+    atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, Provider, ProviderCaps, SendRequest,
+    SendResult, SteerOutcome, SteerRequest,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -293,7 +293,7 @@ impl GrokProvider {
         // `None` = l'appelant ne déclare rien de neuf (compact) : toute session
         // déjà ouverte lui convient, quelle que soit sa déclaration MCP.
         mcp_servers: Option<Value>,
-    ) -> Result<String, String> {
+    ) -> Result<Ouverture, String> {
         let declares = mcp_servers.clone().unwrap_or_else(|| json!([]));
         let empreinte = atelier_mcp_fingerprint(&declares);
         if let Some(sid) = requested.filter(|sid| !sid.is_empty()) {
@@ -314,7 +314,7 @@ impl GrokProvider {
                 None => false,
             };
             if deja_bonne {
-                return Ok(sid.to_string());
+                return Ok(Ouverture::Prete(sid.to_string()));
             }
 
             // Grok rejoue l'historique pendant session/load. Un handler de
@@ -345,13 +345,13 @@ impl GrokProvider {
             match loaded {
                 Ok(result) => {
                     remember_session_result(runtime, sid, &result, &self.catalog, empreinte);
-                    return Ok(sid.to_string());
+                    return Ok(Ouverture::Prete(sid.to_string()));
                 }
-                Err(error) if !error.transport => {
-                    // Session supprimée ou déplacée vers un cwd incompatible :
-                    // le process est sain, on crée une nouvelle session ACP.
+                Err(error) if error.transport || error.is_auth_required() => {
+                    return Err(grok_user_error(&error));
                 }
-                Err(error) => return Err(grok_user_error(&error)),
+                // Session supprimée ou déplacée vers un cwd incompatible.
+                Err(_) => return Ok(Ouverture::Perdue(sid.to_string())),
             }
         }
 
@@ -371,7 +371,7 @@ impl GrokProvider {
             .ok_or("session/new Grok sans sessionId")?
             .to_string();
         remember_session_result(runtime, &sid, &result, &self.catalog, empreinte);
-        Ok(sid)
+        Ok(Ouverture::Prete(sid))
     }
 
     async fn align_selection(
@@ -548,13 +548,18 @@ impl GrokProvider {
             // tolérée sans modifier le wire de façon implicite.
         }
 
-        let sid = self
+        let sid = match self
             .open_session(
                 &runtime,
                 req.session_id.as_deref(),
                 Some(atelier_mcp_servers(req.atelier_mcp.as_ref())),
             )
-            .await?;
+            .await?
+        {
+            Ouverture::Prete(sid) => sid,
+            Ouverture::Perdue(sid) => return Ok(SendResult::session_gone(sid)),
+        };
+        req.lier_session(&sid).await?;
         let selection = self
             .align_selection(&runtime, &sid, req.model.as_deref(), req.effort.as_deref())
             .await?;
@@ -709,36 +714,6 @@ impl GrokProvider {
                     error: Some(error.to_string()),
                 })
             }
-        }
-    }
-
-    /// Interjection en plein tour (`x.ai/interject`). Retourne `None` si
-    /// aucun tour n'est en vol pour ce fil — l'appelant retombe alors sur un
-    /// envoi normal.
-    async fn interject(&self, req: &SendRequest) -> Option<SendResult> {
-        let runtime = self.runtimes.lock().await.get(&req.thread_id).cloned()?;
-        let session_id = runtime.active_session.lock().unwrap().clone()?;
-        let text = build_prompt(&req.prompt, req.inputs.as_ref()).ok()?;
-        match runtime
-            .acp
-            .request(
-                "_x.ai/interject",
-                json!({"sessionId": session_id, "text": text}),
-                Some(15_000),
-            )
-            .await
-        {
-            Ok(_) => {
-                (req.on_event)(json!({"kind":"tool","name":"__steered"}));
-                Some(SendResult {
-                    session_id: Some(session_id),
-                    ok: true,
-                    error: None,
-                })
-            }
-            // Grok a refusé (session inconnue, tour déjà clos) : ne pas
-            // avaler le message, laisser l'envoi normal le porter.
-            Err(_) => None,
         }
     }
 
@@ -912,14 +887,30 @@ impl Provider for GrokProvider {
         }
     }
 
-    async fn send(&self, req: SendRequest) -> SendResult {
-        if req.mode == SendMode::Steer {
-            if let Some(result) = self.interject(&req).await {
-                return result;
+    /// Interjection en plein tour (`x.ai/interject`).
+    async fn steer(&self, req: &SteerRequest) -> SteerOutcome {
+        let runtime = self.runtimes.lock().await.get(&req.thread_id).cloned();
+        let session = runtime
+            .as_ref()
+            .and_then(|runtime| runtime.active_session.lock().unwrap().clone());
+        let (Some(runtime), Some(session)) = (runtime, session) else {
+            return SteerOutcome::NoTurn;
+        };
+        // Pièce jointe que Grok ne lit pas : le tour suivant le dira.
+        let Ok(text) = build_prompt(&req.prompt, req.inputs.as_ref()) else {
+            return SteerOutcome::Closed;
+        };
+        let params = json!({"sessionId": session, "text": text});
+        match runtime.acp.request("_x.ai/interject", params, Some(15_000)).await {
+            Ok(_) => SteerOutcome::Taken,
+            Err(refus) => {
+                eprintln!("[grok] message non pris en route : {refus}");
+                SteerOutcome::Closed
             }
-            // Aucun tour en vol : l'interjection devient un envoi normal
-            // plutôt que d'être perdue.
         }
+    }
+
+    async fn send(&self, req: SendRequest) -> SendResult {
         match self.send_acp(&req).await {
             Ok(result) => result,
             Err(message) => {
@@ -995,13 +986,19 @@ impl Provider for GrokProvider {
         self.ensure_runtime(&runtime)
             .await
             .map_err(|error| grok_user_error(&error))?;
-        let sid = self
+        let sid = match self
             .open_session(
                 &runtime,
                 params.get("sessionId").and_then(Value::as_str),
                 None,
             )
-            .await?;
+            .await?
+        {
+            Ouverture::Prete(sid) => sid,
+            Ouverture::Perdue(_) => {
+                return Err("Grok n'a plus cette conversation : il n'y a rien à compacter.".into())
+            }
+        };
         *runtime.active_session.lock().unwrap() = Some(sid.clone());
         let result = runtime
             .acp
@@ -1818,7 +1815,6 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::SendMode;
 
     fn node_bin() -> Option<PathBuf> {
         let output = std::process::Command::new("which")
@@ -1862,7 +1858,6 @@ mod tests {
             fast_mode: false,
             permission_mode: Some("default".into()),
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |event| events.lock().unwrap().push(event)),
             on_session_opened: None,
             on_interaction: None,
@@ -2055,9 +2050,6 @@ mod tests {
         assert!(dynamic["modelLabels"].get("aucun-modele").is_none());
     }
 
-    /// Le steering déclaré doit être réel : sans tour en vol, l'interjection
-    /// ne doit pas être avalée mais repartir en envoi normal (sinon le
-    /// message de Thierry disparaît sans trace).
     #[test]
     fn le_steering_est_declare_dans_les_capacites() {
         let provider = GrokProvider::with_command(
@@ -2070,36 +2062,20 @@ mod tests {
         );
     }
 
-    /// Sans runtime pour ce fil, `interject` renvoie None — l'appelant
-    /// bascule alors sur `send_acp`, jamais de message perdu.
     #[tokio::test]
-    async fn une_interjection_sans_tour_en_vol_ne_prend_pas_la_main() {
+    async fn une_interjection_sans_tour_en_vol_n_ouvre_rien() {
         let provider = GrokProvider::with_command(
             PathBuf::from("/bin/true"),
             vec!["agent".into(), "--no-leader".into(), "stdio".into()],
         );
-        let req = SendRequest {
-            additional_directories: Vec::new(),
+        let req = SteerRequest {
             thread_id: "fil-sans-tour".into(),
-            turn_id: "t1".into(),
             prompt: "attends, change d'approche".into(),
             inputs: None,
-            project_root: "/tmp".into(),
-            session_id: None,
-            model: None,
-            effort: None,
-            fast_mode: false,
-            permission_mode: Some("default".into()),
-            fork_pending: false,
-            mode: SendMode::Steer,
-            on_event: Arc::new(|_| {}),
-            on_session_opened: None,
-            on_interaction: None,
-            is_cancelled: Arc::new(|| false),
             consigne: None,
-            atelier_mcp: None,
         };
-        assert!(provider.interject(&req).await.is_none());
+        assert_eq!(provider.steer(&req).await, SteerOutcome::NoTurn);
+        assert!(provider.runtimes.lock().await.is_empty());
     }
 
     /// Grok annonce son catalogue dès `initialize`. S'en remettre au seul

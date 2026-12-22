@@ -3,6 +3,7 @@
 
 use crate::acp_map::{map_prompt_result, map_session_update, TurnCtx, TurnEmitter};
 use crate::acp_rpc::{AcpServer, ServerRequestHandler, SessionUpdateHandler};
+use crate::acp_session::Ouverture;
 use crate::opencode_parse::parse_opencode_jsonl;
 
 use crate::traits::{
@@ -578,7 +579,11 @@ impl OpenCodeProvider {
             }
         }
 
-        let sid = self.open_session(req, &cwd).await?;
+        let sid = match self.open_session(req, &cwd).await? {
+            Ouverture::Prete(sid) => sid,
+            Ouverture::Perdue(sid) => return Ok(SendResult::session_gone(sid)),
+        };
+        req.lier_session(&sid).await?;
         self.align_model(&sid, req.model.as_deref()).await;
         // req.effort : pas d'équivalent ACP (décision 3 du plan 045) — ignoré.
 
@@ -694,10 +699,10 @@ impl OpenCodeProvider {
         })
     }
 
-    /// session/load si un sessionId existe (repli session/new si refusé avec
-    /// process vivant — thread déplacé/cwd différent, même règle que
-    /// openGrokSession grok.mjs:719-748), sinon session/new.
-    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<String, String> {
+    /// session/load si un sessionId existe, sinon session/new. Refusé avec le
+    /// process vivant (fil déplacé, session effacée), la session est perdue :
+    /// en rouvrir une ici rendait l'agent amnésique sans le dire.
+    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<Ouverture, String> {
         let servers = atelier_mcp_servers(req.atelier_mcp.as_ref());
         let empreinte = atelier_mcp_fingerprint(&servers);
         if let Some(sid) = req.session_id.as_ref().filter(|s| !s.is_empty()) {
@@ -714,7 +719,7 @@ impl OpenCodeProvider {
                 .get(sid.as_str())
                 == Some(&empreinte);
             if already {
-                return Ok(sid.clone());
+                return Ok(Ouverture::Prete(sid.clone()));
             }
             match self
                 .acp
@@ -735,17 +740,16 @@ impl OpenCodeProvider {
                     if !opts.is_empty() {
                         st.session_options.insert(sid.clone(), opts);
                     }
-                    return Ok(sid.clone());
+                    return Ok(Ouverture::Prete(sid.clone()));
                 }
                 Err(e) => {
-                    // Repli session/new UNIQUEMENT sur une erreur applicative
-                    // non-auth (session inconnue/cwd différent) — plan 046
-                    // §2.1 : auth, réseau ou process mort ne créent jamais
-                    // une nouvelle session en silence.
+                    // Auth, réseau ou process mort ne disent rien de la
+                    // session (plan 046 §2.1) : elle se reprendra.
                     if e.transport || e.is_auth_required() || !self.acp.is_alive().await {
                         return Err(format!("session/load: {e}"));
                     }
-                    eprintln!("[opencode] session/load refusé ({sid}), repli session/new: {e}");
+                    eprintln!("[opencode] session/load refusé ({sid}) : {e}");
+                    return Ok(Ouverture::Perdue(sid.clone()));
                 }
             }
         }
@@ -771,7 +775,7 @@ impl OpenCodeProvider {
         if !opts.is_empty() {
             st.session_options.insert(sid.clone(), opts);
         }
-        Ok(sid)
+        Ok(Ouverture::Prete(sid))
     }
 
     /// Alignement modèle best-effort — `modelId` = chaîne catalogue telle
@@ -1424,7 +1428,6 @@ mod tests {
         // Le défaut vise la passerelle qui répond, pas celle qui est HS.
         assert_eq!(provider.default_model(), "opencode-go/kimi-k3");
     }
-    use crate::traits::SendMode;
 
     /// Politique plan 045 portée par OpenCode (déplacée du client générique,
     /// plan 046 §2.4) — mêmes cas que les anciens tests d'acp_rpc.
@@ -1492,7 +1495,6 @@ mod tests {
             fast_mode: false,
             permission_mode: None,
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,
@@ -1607,7 +1609,6 @@ mod tests {
             fast_mode: false,
             permission_mode: None,
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,
@@ -1681,7 +1682,6 @@ mod tests {
             fast_mode: false,
             permission_mode: None,
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,

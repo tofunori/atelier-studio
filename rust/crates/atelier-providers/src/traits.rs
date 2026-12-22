@@ -45,11 +45,10 @@ pub struct SendRequest {
     /// Claude Code exprime ça par `--fork-session` au moment de la reprise —
     /// il n'a pas d'appel de fork hors tour, contrairement à Grok.
     pub fork_pending: bool,
-    pub mode: SendMode,
     /// Called with each provider-native event (undecorated kind payload).
     pub on_event: Arc<dyn Fn(Value) + Send + Sync>,
-    /// Durable native-session acknowledgement. Providers without an early
-    /// session-open phase keep the compatibility default `None`.
+    /// Durable native-session acknowledgement, called through
+    /// [`SendRequest::lier_session`]. `None` outside a thread (quick ask).
     pub on_session_opened: Option<SessionBindingFn>,
     /// Provider server request → interaction utilisateur. `None` signifie
     /// refus sûr ou absence d'interface interactive.
@@ -63,6 +62,43 @@ pub struct SendRequest {
     /// Texte brut, sans balise — chaque adaptateur choisit son enveloppe.
     /// `None` = aucune consigne active sur ce fil.
     pub consigne: Option<String>,
+}
+
+impl SendRequest {
+    /// Inscrit la session native sur le fil dès qu'elle existe, avant tout
+    /// travail : un tour coupé net (app quittée, CLI tué) se reprend.
+    pub(crate) async fn lier_session(&self, sid: &str) -> Result<(), String> {
+        match &self.on_session_opened {
+            Some(lier) => lier(sid.to_string())
+                .await
+                .map_err(|error| format!("Session ouverte, mais liaison Atelier non sauvegardée : {error}")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Message envoyé pendant qu'un tour tourne.
+#[derive(Clone)]
+pub struct SteerRequest {
+    pub thread_id: String,
+    pub prompt: String,
+    pub inputs: Option<Vec<Value>>,
+    /// Consigne du fil, comme dans [`SendRequest`].
+    pub consigne: Option<String>,
+}
+
+/// Ce que l'agent a fait d'un message envoyé pendant son tour. Dans les deux
+/// refus rien n'est parti : le runtime garde le message et réessaie, ou en
+/// fait le tour suivant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerOutcome {
+    /// Pris dans le tour en cours.
+    Taken,
+    /// Aucun tour ouvert côté agent : pas encore parti, ou déjà conclu.
+    NoTurn,
+    /// Ce tour ne prendra aucun message (agent sans steer, revue ou
+    /// compaction Codex).
+    Closed,
 }
 
 /// MCP subprocess config for a single thread (plan 057).
@@ -143,17 +179,30 @@ pub(crate) fn atelier_mcp_fingerprint(servers: &Value) -> u64 {
     hasher.finish()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SendMode {
-    Normal,
-    Steer,
-}
-
 #[derive(Debug, Clone)]
 pub struct SendResult {
     pub session_id: Option<String>,
     pub ok: bool,
     pub error: Option<String>,
+}
+
+/// Motif d'un tour que le CLI refuse parce qu'il n'a plus la conversation :
+/// Claude Code efface ses transcripts après 30 jours par défaut, un rollout
+/// Codex peut avoir été archivé. Lisible, car il sert aussi de message si
+/// personne ne reprend le tour.
+const SESSION_GONE: &str = "L'agent n'a plus cette conversation de son côté.";
+
+impl SendResult {
+    /// La session native `session_id` n'existe plus. Le provider n'émet AUCUN
+    /// terminal : le runtime rouvre une session et lui redonne l'historique
+    /// qu'Atelier a gardé.
+    pub fn session_gone(session_id: impl Into<String>) -> Self {
+        Self { session_id: Some(session_id.into()), ok: false, error: Some(SESSION_GONE.into()) }
+    }
+
+    pub fn is_session_gone(&self) -> bool {
+        !self.ok && self.error.as_deref() == Some(SESSION_GONE)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,7 +381,14 @@ pub trait Provider: Send + Sync {
     fn default_model(&self) -> String;
     fn efforts(&self) -> Vec<String>;
 
+    /// Ouvre un tour, toujours.
     async fn send(&self, req: SendRequest) -> SendResult;
+
+    /// Remet un message au tour EN COURS, sans jamais en ouvrir un. Défaut :
+    /// cet agent ne prend rien avant la fin de son tour.
+    async fn steer(&self, _req: &SteerRequest) -> SteerOutcome {
+        SteerOutcome::Closed
+    }
 
     /// Optional lightweight semantic title generation for a new conversation.
     /// Providers that do not expose a cheap title path keep the UI fallback.
@@ -392,11 +448,6 @@ pub trait Provider: Send + Sync {
     ) -> Option<String> {
         self.reformuler_consigne(nom, description, texte, model, project_root)
             .await
-    }
-
-    /// Optional native steer (Codex). Default: not supported.
-    async fn steer(&self, _req: SendRequest) -> bool {
-        false
     }
 
     async fn interrupt(&self, _thread_id: &str) -> bool {

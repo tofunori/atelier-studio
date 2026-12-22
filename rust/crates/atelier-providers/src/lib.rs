@@ -32,7 +32,7 @@ mod traits;
 mod turn_idle;
 
 pub use api::{
-    load_api_configs, load_api_provider_list, parse_sse_chunk, write_api_configs, ApiChatProvider, ApiProviderConfig,
+    load_api_configs, load_api_provider_list, write_api_configs, ApiChatProvider, ApiProviderConfig,
 };
 pub use antigravity::{
     interaction_spec as antigravity_interaction_spec, AntigravityProvider,
@@ -61,7 +61,7 @@ pub use registry::{
 };
 pub use traits::{
     AtelierMcpLaunch, CommitMessageDetails, RestrictionMcp, RestrictionSkills, InteractionFn, Provider, ProviderCaps, ReviewError,
-    ReviewAccess, ReviewAnnotations, ReviewRequest, ReviewResponse, RewriteOptions, SendMode,
-    SendRequest, SendResult, SessionBindingFn, REVIEW_ANNOTATIONS_READONLY_ENV,
+    ReviewAccess, ReviewAnnotations, ReviewRequest, ReviewResponse, RewriteOptions,
+    SendRequest, SendResult, SessionBindingFn, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_READONLY_ENV,
     REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_READ_TOOLS,
 };

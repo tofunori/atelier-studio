@@ -147,6 +147,14 @@ pub struct ClaudeStreamState {
     /// premier signe de tour jusqu'à son `result`.
     pub turn_active: bool,
     pub saw_terminal: bool,
+    /// `init` reçu : `session_id` est celui de CE processus (une branche en
+    /// reçoit un nouveau), pas celui demandé à `--resume`.
+    pub session_announced: bool,
+    /// Quota épuisé annoncé par le CLI, en clair : la raison de l'échec si la
+    /// requête est refusée ensuite.
+    pub usage_limit: Option<String>,
+    /// Refus de l'API que le CLI a écrit comme une réponse.
+    pub api_error: Option<String>,
     /// Liste de tâches connue de ce processus (TaskCreate/TaskUpdate). Le
     /// disque du CLI fait foi quand il est lisible (tâches des tours
     /// précédents comprises) ; cette copie sert de repli.
@@ -228,6 +236,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
         if subtype == "init" {
             if let Some(sid) = msg.get("session_id").and_then(|v| v.as_str()) {
                 state.session_id = Some(sid.to_string());
+                state.session_announced = true;
             }
             // Occupe l'attente : la session (potentiellement volumineuse en
             // --resume) vient d'être chargée, la requête part ensuite.
@@ -728,44 +737,48 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
         return out;
     }
 
-    // Fenêtre de quota annoncée à chaque tour. Sans elle, la limite se
-    // découvre en la heurtant.
+    // Fenêtre de quota annoncée à chaque réponse. C'est un état, jamais une
+    // fin de tour : seul le `result` dit si la requête a été refusée. Émise en
+    // `error`, elle terminait le tour alors que la réponse arrivait (« Échec
+    // après 6 s », 2026-08-25), et à chaque message de qui a dépassé son quota
+    // avec l'usage supplémentaire (`rejected` + `isUsingOverage`, CLI 2.1.356).
     if ty == "rate_limit_event" {
         let info = msg.get("rate_limit_info").cloned().unwrap_or(json!({}));
         let statut = info.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        state.usage_limit = None;
         // `allowed` est le cas normal : ne rien afficher tant que tout va bien.
         if statut.is_empty() || statut == "allowed" {
             return out;
         }
-        let fenetre = info
-            .get("rateLimitType")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let fenetre = match info.get("rateLimitType").and_then(|v| v.as_str()).unwrap_or("") {
+            "" => String::new(),
+            "five_hour" => " (fenêtre de 5 h)".to_string(),
+            "seven_day" => " (fenêtre de 7 jours)".to_string(),
+            autre => format!(" (fenêtre {autre})"),
+        };
         let delai = info
             .get("resetsAt")
             .and_then(|v| v.as_u64())
             .and_then(delai_jusqua);
-        // `allowed_warning` (et tout autre `allowed_*`) : la fenêtre approche
-        // MAIS la requête passe. Une note d'avancement, jamais une erreur —
-        // un événement `error` termine le tour (« Échec après 6 s » affiché
-        // le 2026-08-25 alors que la réponse était bien arrivée).
-        if statut.starts_with("allowed") {
+        let supplement = ["isUsingOverage", "overageInUse"]
+            .iter()
+            .any(|cle| info.get(cle).and_then(Value::as_bool) == Some(true));
+        let note = if statut.starts_with("allowed") {
             let remise = delai
                 .map(|d| format!(" — remise à zéro dans {d}"))
                 .unwrap_or_default();
-            out.push(json!({
-                "kind": "heartbeat",
-                "note": format!("quota Claude bientôt atteint (fenêtre {fenetre}){remise}"),
-            }));
-            return out;
-        }
-        let reprise = delai
-            .map(|d| format!(" — reprise dans {d}"))
-            .unwrap_or_default();
-        out.push(json!({
-            "kind": "error",
-            "message": format!("Limite d'usage Claude ({statut}, fenêtre {fenetre}){reprise}"),
-        }));
+            format!("quota Claude bientôt atteint{fenetre}{remise}")
+        } else if supplement {
+            format!("quota Claude dépassé{fenetre} — usage supplémentaire en cours")
+        } else {
+            let reprise = delai
+                .map(|d| format!(" — reprise dans {d}"))
+                .unwrap_or_default();
+            let limite = format!("Limite d'usage Claude atteinte{fenetre}{reprise}");
+            state.usage_limit = Some(limite.clone());
+            limite
+        };
+        out.push(json!({"kind": "heartbeat", "note": note}));
         return out;
     }
 
@@ -901,6 +914,16 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                     }
                 }
             }
+            return out;
+        }
+        // Refus de l'API (quota, surcharge, connexion) : le CLI l'écrit comme
+        // une réponse, puis le répète dans son `result`. C'est lui qui
+        // l'affiche ; le montrer ici le dirait deux fois.
+        if msg.get("is_api_error_message").and_then(Value::as_bool) == Some(true) {
+            state.api_error = msg
+                .pointer("/message/content/0/text")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             return out;
         }
         if let Some(au) = msg.pointer("/message/usage") {
@@ -1341,7 +1364,16 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string)
                 .or(errors)
+                .or_else(|| state.api_error.take())
                 .unwrap_or_else(|| "claude error".to_string());
+            // Le quota épuisé se dit en clair, avec le délai jusqu'à la reprise.
+            let refus_de_quota = msg.get("api_error_status").and_then(Value::as_u64) == Some(429)
+                || message.to_lowercase().contains("limit");
+            let message = state
+                .usage_limit
+                .take()
+                .filter(|_| refus_de_quota)
+                .unwrap_or(message);
             // Prefer done with ok:false to match Node when subtype success+is_error
             if subtype == "success" {
                 out.push(json!({
@@ -1890,10 +1922,65 @@ mod tests {
             &json!({"type":"rate_limit_event","rate_limit_info":{
                 "status":"rejected","rateLimitType":"five_hour","resetsAt":epoch}}),
         );
-        assert_eq!(alerte[0]["kind"], "error");
-        let texte = alerte[0]["message"].as_str().unwrap();
-        assert!(texte.contains("five_hour"), "{texte}");
-        assert!(texte.contains("30 min"), "{texte}");
+        // Une annonce, pas une fin : le `result` dira si la requête est refusée.
+        assert_eq!(alerte[0]["kind"], "heartbeat");
+        assert!(!state.saw_terminal);
+        let fin = parse_message(
+            &mut state,
+            &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,
+                "result":"You've hit your limit · resets 9:35pm (UTC)"}),
+        );
+        assert_eq!(fin.last().unwrap()["ok"], false);
+        let texte = fin.last().unwrap()["result"].as_str().unwrap();
+        assert_eq!(texte, "Limite d'usage Claude atteinte (fenêtre de 5 h) — reprise dans 30 min");
+    }
+
+    /// Quota dépassé mais couvert par l'usage supplémentaire : le CLI annonce
+    /// `rejected` à chaque réponse, et la réponse arrive (lignes relevées sur
+    /// le CLI 2.1.356). Le tour affichait un échec à tous les coups.
+    #[test]
+    fn l_usage_supplementaire_ne_fait_pas_echouer_le_tour() {
+        let mut state = ClaudeStreamState::default();
+        let annonce = json!({"type":"rate_limit_event","rate_limit_info":{
+            "status":"rejected","resetsAt":1797975303u64,"rateLimitType":"five_hour",
+            "overageStatus":"allowed","isUsingOverage":true,"overageInUse":true}});
+        let evs = parse_message(&mut state, &annonce);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0]["kind"], "heartbeat");
+        assert!(evs[0]["note"].as_str().unwrap().contains("usage supplémentaire"));
+        let fin = parse_message(
+            &mut state,
+            &json!({"type":"result","subtype":"success","is_error":false,"result":"Voilà."}),
+        );
+        assert_eq!(fin.last().unwrap()["ok"], true);
+        // Un échec d'une autre nature garde sa propre raison.
+        parse_message(&mut state, &json!({"type":"rate_limit_event","rate_limit_info":{
+            "status":"rejected","rateLimitType":"seven_day_opus"}}));
+        let autre = parse_message(
+            &mut state,
+            &json!({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["disque plein"]}),
+        );
+        assert_eq!(autre.last().unwrap()["message"], "disque plein");
+    }
+
+    /// Le refus de l'API arrive deux fois : en réponse, puis dans le
+    /// `result`. Le fil ne le montre qu'une fois, comme un échec.
+    #[test]
+    fn un_refus_de_l_api_ne_s_affiche_pas_comme_une_reponse() {
+        let mut state = ClaudeStreamState::default();
+        let refus = parse_message(
+            &mut state,
+            &json!({"type":"assistant","error":"server_error","is_api_error_message":true,"api_error_status":529,
+                "message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: 529 Overloaded."}]}}),
+        );
+        assert!(refus.is_empty(), "{refus:?}");
+        let fin = parse_message(
+            &mut state,
+            &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":529,
+                "result":"API Error: 529 Overloaded."}),
+        );
+        assert_eq!(fin.last().unwrap()["ok"], false);
+        assert_eq!(fin.last().unwrap()["result"], "API Error: 529 Overloaded.");
     }
 
     /// `allowed_warning` = « tu approches de ta fenêtre 7 jours », la requête
@@ -1915,7 +2002,7 @@ mod tests {
         assert_eq!(avert.len(), 1);
         assert_eq!(avert[0]["kind"], "heartbeat");
         let note = avert[0]["note"].as_str().unwrap();
-        assert!(note.contains("seven_day"), "{note}");
+        assert!(note.contains("7 jours"), "{note}");
         assert!(note.contains("30 min"), "{note}");
     }
 

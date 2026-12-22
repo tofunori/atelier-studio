@@ -716,6 +716,17 @@ impl HarnessJournal {
                 }
                 continue;
             }
+            // Un message qui a attendu la fin d'un tour s'est inscrit dans les
+            // deux : il n'est qu'à sa dernière place.
+            if kind == "user" {
+                if let Some(id) = e.pointer("/meta/messageId").and_then(|v| v.as_str()) {
+                    if let Some(idx) = slots.insert(format!("message:{id}"), out.len()) {
+                        out[idx] = None;
+                    }
+                }
+                out.push(Some(e));
+                continue;
+            }
             if SINGLETON.contains(&kind) {
                 let key = format!("single:{kind}");
                 if let Some(&idx) = slots.get(&key) {

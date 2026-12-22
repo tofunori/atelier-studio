@@ -634,7 +634,7 @@ pub async fn arreter_les_delegues(state: &AppState, parent_id: &str) -> Vec<Stri
             }
         }
         if state.harness().is_running(&enfant.id).await {
-            state.harness().request_cancel(&enfant.id).await;
+            state.harness().request_cancel(&enfant.id);
             if let Some(p) = state.provider(&enfant.provider) {
                 let _ = p.interrupt(&enfant.id).await;
             }

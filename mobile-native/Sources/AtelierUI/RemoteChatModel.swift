@@ -556,7 +556,12 @@ import SwiftUI
             } else { rows.append(Row(id: id, kind: thinking ? "thinking" : "text", text: text, turn: turn, isStreaming: true)) }
             return
         }
-        if kind == "user", let message = meta["messageId"] as? String { rows.removeAll { $0.id == "pending:\(message)" }; replayIndex?.synchronize(rows) }
+        if kind == "user", let message = meta["messageId"] as? String {
+            // Resté en attente pendant une réponse, un message est réinscrit
+            // dans le tour qui le prend : une seule bulle, à sa dernière place.
+            rows.removeAll { $0.id == "pending:\(message)" || ($0.kind == "user" && $0.messageID == message) }
+            replayIndex?.synchronize(rows)
+        }
         let label = text.isEmpty ? (event["name"] as? String ?? event["title"] as? String ?? kind) : text
         guard ["user", "text", "thinking", "error", "tool", "tool_update", "interaction", "edit"].contains(kind) else { return }
         let id = kind == "interaction", requestID = event["requestId"] as? String

@@ -3,11 +3,20 @@
 use crate::agent_mcp::journal_mcp;
 use crate::state::AppState;
 use atelier_harness::EmitFn;
-use atelier_providers::{provider_status_list, InteractionFn, SendMode, SendRequest, SessionBindingFn};
+use atelier_providers::{
+    provider_status_list, InteractionFn, Provider, SendRequest, SendResult, SessionBindingFn,
+};
 use atelier_store::{request_fingerprint, CommandReceipt, ReceiptReservation};
+use futures_util::FutureExt;
 use serde_json::{json, Value};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+mod cloture;
+mod compose;
+mod pendant;
+mod reprise;
 
 fn receipt_message(receipt: &CommandReceipt) -> String {
     crate::ws_router::json_msg(json!({
@@ -566,38 +575,7 @@ fn should_auto_title(
 }
 
 fn handoff_context(events: &[Value], provider: &str) -> Option<String> {
-    let mut lines = Vec::new();
-    for event in events {
-        let Some(text) = event
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        match event.get("kind").and_then(Value::as_str) {
-            Some("user") => lines.push(format!("Utilisateur : {text}")),
-            Some("text") => lines.push(format!("Agent ({provider}) : {text}")),
-            _ => {}
-        }
-    }
-    let mut transcript = lines.join("\n\n");
-    if transcript.is_empty() {
-        return None;
-    }
-    const MAX_CONTEXT_CHARS: usize = 400_000;
-    if transcript.chars().count() > MAX_CONTEXT_CHARS {
-        let tail = transcript
-            .chars()
-            .rev()
-            .take(MAX_CONTEXT_CHARS)
-            .collect::<String>();
-        transcript = format!(
-            "[…début tronqué…]\n{}",
-            tail.chars().rev().collect::<String>()
-        );
-    }
+    let transcript = reprise::transcrire(events, &format!("Agent ({provider})"))?;
     Some(format!(
         "Tu reprends une conversation commencée avec un autre agent. Voici le fil jusqu'ici — prends-le comme contexte acquis, ne le résume pas, ne le répète pas :\n\n---\n{transcript}\n=== fin du fil transmis — message réel ci-dessous ===\n\n"
     ))
@@ -1357,8 +1335,16 @@ fn native_session_binding(
                         "liaison de session périmée: le fil Atelier {thread_id} a déjà changé de session"
                     ));
                 }
+                let mut patch = json!({"id":thread_id,"sessionId":native_id});
+                // La branche a maintenant sa propre session : la reprendre
+                // encore avec `--fork-session` en créerait une de plus.
+                if existing.extra.get("forkPending").and_then(Value::as_bool) == Some(true)
+                    && current.as_deref() != Some(native_id.as_str())
+                {
+                    patch["forkPending"] = Value::Bool(false);
+                }
                 store
-                .upsert_durable(json!({"id":thread_id,"sessionId":native_id}), true)
+                .upsert_durable(patch, true)
                     .map_err(|error| format!("impossible de sauvegarder la session native: {error}"))?;
                 state.threads_snapshot_locked(&store)
             };
@@ -1368,8 +1354,87 @@ fn native_session_binding(
     })
 }
 
+/// Message accepté : ce que disait la requête du client, vérifié et possédé.
+/// Il peut donc attendre la fin d'un tour sans retenir la requête.
+struct Envoi {
+    msg: Value,
+    thread_id: String,
+    /// Identité du message dans le fil, celle du client quand il en donne une.
+    message_id: Option<String>,
+    provider: String,
+    provider_impl: Arc<dyn Provider>,
+    /// Demande après expansion de `/ref`, sans les instructions d'Atelier.
+    prompt: String,
+    project_root: String,
+    client_mid: Option<String>,
+    folder_settings: Value,
+    additional_directories: Vec<String>,
+    title: Option<String>,
+    first_message: String,
+    /// Levé par Stop : l'envoi s'arrête où qu'il en soit.
+    arrete: Arc<AtomicBool>,
+}
+
+impl Envoi {
+    fn vient_d_un_agent(&self) -> bool {
+        self.msg.get("origin").and_then(Value::as_str) == Some("agent_link")
+    }
+
+    fn demande<'a>(&'a self, tour: Option<&'a str>) -> compose::Demande<'a> {
+        compose::Demande {
+            msg: &self.msg,
+            thread_id: &self.thread_id,
+            tour,
+            provider: &self.provider,
+            prompt: &self.prompt,
+            project_root: &self.project_root,
+            folder_settings: &self.folder_settings,
+        }
+    }
+
+    /// Le message tel que le fil le garde et l'affiche.
+    async fn evenement(&self, state: &AppState, semis: &compose::PromptDuTour) -> Value {
+        // Linked-agent deliveries must not create a second user bubble.
+        if self.vient_d_un_agent() {
+            // L'expéditeur voyage avec la remise : le fil qui la reçoit sait de
+            // qui elle vient (un parent range ainsi le rapport de son
+            // spécialiste dans la rangée de celui-ci au lieu d'une bulle
+            // « Agent »).
+            let from = self.msg.get("agentFromThreadId").and_then(Value::as_str).unwrap_or("");
+            let from_provider = state.threads().lock().await.get(from).map(|t| t.provider.clone()).unwrap_or_default();
+            let mut ev = json!({"kind":"agent_message","text": self.prompt, "status":"delivering", "direction":"received"});
+            if !from.is_empty() {
+                ev["peerThreadId"] = json!(from);
+                ev["peerProvider"] = json!(from_provider);
+            }
+            return ev;
+        }
+        let mut ev = normalize_display_event(&self.msg);
+        // Server-authored snapshot: never accept a client's claim of delivery.
+        ev["context"] = semis.context_receipt.clone();
+        if let Some(trace) = crate::live_context::trace(compose::contexte_vivant(&self.msg)) {
+            ev["liveContext"] = trace;
+        }
+        ev
+    }
+
+    async fn recu(&self, state: &AppState, status: &str, turn_id: Option<&str>, issue: Option<&str>) {
+        update_receipt(state, self.client_mid.as_deref(), status, turn_id, None, issue).await;
+    }
+
+    /// Réponse au client une fois le message placé : la liste des fils et où
+    /// en est son envoi.
+    async fn reponses(state: &AppState, client_mid: Option<&str>) -> Vec<String> {
+        let mut replies = threads_reply(state).await;
+        if let Some(receipt) = client_mid.and_then(|id| state.receipts().get(id)) {
+            replies.insert(0, receipt_message(&receipt));
+        }
+        replies
+    }
+}
+
 pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
-    let preparation_cancelled = crate::ws_dispatch::send_cancel_flag();
+    let arrete = crate::ws_dispatch::send_cancel_flag();
     let thread_id = msg
         .get("threadId")
         .and_then(|v| v.as_str())
@@ -1385,7 +1450,6 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let inputs = msg.get("inputs").and_then(Value::as_array).cloned();
     let project_root = msg
         .get("projectRoot")
         .and_then(|v| v.as_str())
@@ -1411,6 +1475,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     if thread_id.is_empty() {
         return vec![err_json("threadId requis")];
     }
+    state.harness().suivre_l_arret(&thread_id, &arrete);
 
     // /ref : expansion après le titre (le fil garde « /ref … » comme titre,
     // pas le prompt structuré) et avant toute instruction ambiante.
@@ -1518,6 +1583,53 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
             "provider immuable pour ce fil ({current}); créer un handoff vers {provider}"
         ))];
     }
+    pendant::placer(
+        state,
+        Envoi {
+            msg: msg.clone(),
+            thread_id,
+            message_id: client_mid.clone(),
+            provider,
+            provider_impl,
+            prompt,
+            project_root,
+            client_mid,
+            folder_settings,
+            additional_directories,
+            title,
+            first_message,
+            arrete,
+        },
+    )
+    .await
+}
+
+/// Ouvre le tour d'un message. `_entree` : l'entrée du fil, tenue jusqu'à ce
+/// que le tour soit inscrit, pour qu'aucun autre ne s'ouvre à côté.
+async fn ouvrir_un_tour(
+    state: &AppState,
+    envoi: Envoi,
+    _entree: tokio::sync::OwnedMutexGuard<()>,
+) -> Vec<String> {
+    let previous = state.threads().lock().await.get(&envoi.thread_id).cloned();
+    let semis = compose::composer(state, &envoi.demande(None), previous.as_ref(), false).await;
+    let user_event = envoi.evenement(state, &semis).await;
+    let origin_agent = envoi.vient_d_un_agent();
+    let Envoi {
+        msg,
+        thread_id,
+        message_id,
+        provider,
+        provider_impl,
+        prompt,
+        project_root,
+        client_mid,
+        folder_settings,
+        additional_directories,
+        title,
+        first_message,
+        arrete: preparation_cancelled,
+    } = envoi;
     let auto_title = should_auto_title(previous.as_ref(), title.as_deref());
     let last_turn = previous
         .as_ref()
@@ -1532,247 +1644,12 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         .or_else(|| last_turn.get("permissionMode").and_then(Value::as_str))
         .map(str::to_string);
     let provisional_title = first_message.chars().take(40).collect::<String>();
-
-    let provider_prompt = previous
-        .as_ref()
-        .and_then(|thread| thread.extra.get("forkContext"))
-        .and_then(Value::as_str)
-        .filter(|context| !context.is_empty())
-        .map(|context| format!("{context}{prompt}"))
-        .unwrap_or_else(|| prompt.clone());
-    let provider_prompt = format!(
-        "{}{}",
-        provider_prompt,
-        crate::project_folders::context(&project_root, &folder_settings)
-    );
-    let provider_prompt = with_file_scope_instruction(provider_prompt);
-    let provider_prompt = if provider == "claude" {
-        with_command_description_instruction(provider_prompt)
-    } else {
-        provider_prompt
-    };
-    // Consigne changée d'un fil Claude : le prompt système de la session est
-    // figé, elle part donc aussi dans le message. Pas pendant un tour : un
-    // steer ne la porte pas (reçu `consigneDeferred`).
-    let consigne_courante = consigne_du_fil(previous.as_ref());
-    let provider_prompt = match (provider == "claude"
-        && !state.harness().is_running(&thread_id).await)
-        .then(|| consigne_a_annoncer(previous.as_ref(), consigne_courante.as_deref()))
-        .flatten()
-    {
-        Some(bloc) => format!("{provider_prompt}{bloc}"),
-        None => provider_prompt,
-    };
-    // Noyau Python persistant (chantier 5) : allumé ou coupé en cours de
-    // session, l'agent l'apprend dans le message, une fois par changement.
-    let kernel_announced = (!state.harness().is_running(&thread_id).await)
-        .then(|| crate::kernel::announcement(previous.as_ref(), &provider))
-        .flatten();
-    let provider_prompt = match &kernel_announced {
-        Some((bloc, _)) => format!("{provider_prompt}{bloc}"),
-        None => provider_prompt,
-    };
-    let kernel_announced = kernel_announced.map(|(_, on)| on);
-    // Cellules modifiées et relancées à la main depuis le panneau : l'agent
-    // les apprend au tour suivant, une fois chacune.
-    let kernel_user_cells = (!state.harness().is_running(&thread_id).await)
-        .then(|| crate::kernel::user_cells_block(state, &thread_id, previous.as_ref(), &provider))
-        .flatten();
-    let provider_prompt = match &kernel_user_cells {
-        Some((bloc, _)) => format!("{provider_prompt}{bloc}"),
-        None => provider_prompt,
-    };
-    let kernel_user_cells = kernel_user_cells.map(|(_, last)| last);
-    let discussion_document = msg
-        .get("discussionDocument")
-        .and_then(Value::as_str)
-        .or_else(|| previous.as_ref().and_then(|thread| {
-            thread.extra.get("discussionDocument").and_then(Value::as_str)
-        }));
-    let provider_prompt = with_discussion_workspace_instruction(
-        provider_prompt,
-        &project_root,
-        discussion_document,
-    );
-    // Cadence d'injection (2026-07-19) : ces blocs étaient REcollés à chaque
-    // message alors que l'historique natif du provider les conserve tous — une
-    // conversation Kimi à 7 sources a dépassé les 2 Mo de la limite API. Les
-    // instructions statiques (galerie, zotero) ne partent qu'au PREMIER tour de
-    // la session provider ; le bloc KB repart seulement si son hash change.
-    // blocksSeededFor suit la session réellement utilisée : une session neuve
-    // (repli provider) re-sème tout au tour suivant.
-    let prev_session = previous
-        .as_ref()
-        .and_then(|t| t.session_id.clone())
-        .filter(|s| !s.is_empty());
-    let seeded = prev_session.is_some()
-        && previous
-            .as_ref()
-            .and_then(|t| t.extra.get("blocksSeededFor"))
-            .and_then(Value::as_str)
-            == prev_session.as_deref();
-    let provider_prompt = if seeded {
-        provider_prompt
-    } else {
-        let p = with_gallery_tool_instruction(provider_prompt, &project_root, state.server_dir());
-        let p = with_zotero_passage_instruction(p, state.server_dir());
-        let p = with_figure_qc_instruction(p, state.server_dir());
-        let p = with_widget_tool_instruction(p, &provider);
-        let p = with_revision_instruction(p);
-        with_compute_instruction(p, &provider)
-    };
-    let reply_voice = atelier_docx::marks::preferred_reply_voice(std::path::Path::new(&project_root));
-    let provider_prompt = with_docx_instruction(provider_prompt, &provider, reply_voice.as_deref());
-    let provider_prompt = with_pdf_pages_instruction(provider_prompt, &provider);
-    let provider_prompt = with_notebook_instruction(provider_prompt, &provider);
-    let turn_tools_stamp = crate::agent_mcp::should_launch_mcp(&provider)
-        .then(|| crate::agent_mcp::tools_stamp(state.server_dir()))
-        .flatten();
-    let provider_prompt = with_tools_updated_notice(
-        provider_prompt,
-        prev_session.is_some(),
-        previous.as_ref().and_then(|t| t.extra.get("mcpToolsStamp")).and_then(Value::as_str),
-        turn_tools_stamp.as_deref(),
-    );
-    // Spécialistes (plan specialistes-2026-10-18) : l'agent doit savoir ce
-    // que l'utilisateur appelle « spécialiste » et lesquels existent. Même
-    // cadence que le bloc KB : premier tour de la session, puis seulement
-    // quand la liste change (fiche ajoutée, renommée, masquée).
-    let bloc_specialistes = crate::specialists::bloc_contexte(
-        &folder_settings,
-        &provider,
-        previous.as_ref().map_or(true, |t| t.agent_link.is_none()),
-    );
-    let turn_specialists_hash = bloc_specialistes
-        .as_deref()
-        .map(crate::specialists::empreinte_bloc);
-    let provider_prompt = match bloc_specialistes {
-        Some(bloc)
-            if !seeded
-                || previous
-                    .as_ref()
-                    .and_then(|t| t.extra.get("specialistesHash"))
-                    .and_then(Value::as_str)
-                    != turn_specialists_hash.as_deref() =>
-        {
-            format!("{provider_prompt}{bloc}")
-        }
-        _ => provider_prompt,
-    };
-    // Mémoire de projet (chantier 3c) : les souvenirs du projet qui partagent
-    // les mots rares de la demande, jamais deux fois dans la même session.
-    let memoires_avant = if seeded {
-        crate::memory::deja_donnes(previous.as_ref())
-    } else {
-        std::collections::HashSet::new()
-    };
-    let (provider_prompt, turn_memory_ids) = match crate::memory::bloc_du_tour(
-        state,
-        &folder_settings,
-        &project_root,
+    let provider_prompt = semis.texte.clone();
+    let inputs = enrich_structured_inputs(
+        msg.get("inputs").and_then(Value::as_array).cloned(),
         &prompt,
-        &memoires_avant,
-        &provider,
-    )
-    .await
-    {
-        Some((bloc, ids)) => (format!("{provider_prompt}{bloc}"), ids),
-        None => (provider_prompt, Vec::new()),
-    };
-    // Bloc base de connaissances (plan 049 T4) : sources attachées au thread —
-    // ne bloque jamais un envoi (dégrade en prompt inchangé / fiches).
-    let pre_kb = provider_prompt.clone();
-    let prepared_kb = crate::kb_block::prepare_knowledge(
-        state.app_dir(),
-        state.server_dir(),
-        previous.as_ref().map(|thread| &thread.extra),
+        &provider_prompt,
     );
-    let kb_enriched = format!("{provider_prompt}{}", prepared_kb.block);
-    let mut turn_kb_hash: Option<String> = None;
-    let provider_prompt = if kb_enriched.len() > pre_kb.len() {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        kb_enriched[pre_kb.len()..].hash(&mut hasher);
-        let hash = format!("{:016x}", hasher.finish());
-        let prev_hash = previous
-            .as_ref()
-            .and_then(|t| t.extra.get("kbBlockHash"))
-            .and_then(Value::as_str);
-        let inject = !seeded || prev_hash != Some(hash.as_str());
-        turn_kb_hash = Some(hash);
-        if inject {
-            kb_enriched
-        } else {
-            pre_kb.clone()
-        }
-    } else {
-        kb_enriched
-    };
-    let kb_injected = provider_prompt.len() > pre_kb.len();
-    let consigne_deferred = provider == "claude"
-        && msg.get("mode").and_then(Value::as_str) != Some("queue")
-        && state.harness().is_running(&thread_id).await;
-    let context_receipt = json!({
-        "version":1,
-        "provider":provider,
-        "consigne":if matches!(provider.as_str(), "codex" | "claude") && !consigne_deferred { consigne_du_fil(previous.as_ref()) } else { None },
-        "consigneDeferred":consigne_deferred,
-        "sources":prepared_kb.sources,
-        "delivery":if prepared_kb.block.is_empty() { "none" } else if kb_injected { "this_turn" } else { "session" },
-        "knowledgeText":if kb_injected { prepared_kb.block.trim_start() } else { "" },
-    });
-
-    // Plan 057: first-turn envelope for linked child (not shown in user bubble).
-    let needs_agent_seed = previous
-        .as_ref()
-        .and_then(|t| t.agent_link.as_ref())
-        .is_some()
-        && previous
-            .as_ref()
-            .and_then(|t| t.extra.get("agentContextSeededAt"))
-            .is_none();
-    let provider_prompt = if needs_agent_seed {
-        if let Some(env) = crate::agent_mcp::maybe_child_envelope(state, &thread_id).await {
-            format!("{env}{provider_prompt}")
-        } else {
-            provider_prompt
-        }
-    } else {
-        provider_prompt
-    };
-
-    // Contexte vivant : ce que l'utilisateur regarde en envoyant. Repart à
-    // chaque tour (il change d'un message à l'autre) ; jamais pour un
-    // message d'agent lié.
-    let live_context = (msg.get("origin").and_then(Value::as_str) != Some("agent_link"))
-        .then(|| msg.get("liveContext"))
-        .flatten();
-    let provider_prompt = match crate::live_context::block(live_context, &project_root) {
-        Some(bloc) => format!("{provider_prompt}{bloc}"),
-        None => provider_prompt,
-    };
-
-    let inputs = enrich_structured_inputs(inputs, &prompt, &provider_prompt);
-
-    // Provider change while running: refuse
-    if state.harness().is_running(&thread_id).await {
-        if let Some(running_p) = state.harness().run_provider(&thread_id).await {
-            if running_p != provider {
-                update_receipt(
-                    state,
-                    client_mid.as_deref(),
-                    "failed",
-                    None,
-                    None,
-                    Some("changement de provider pendant un run"),
-                )
-                .await;
-                return vec![err_json(format!(
-                    "changement de provider ({running_p} → {provider}) impossible pendant un run"
-                ))];
-            }
-        }
-    }
 
     if preparation_cancelled.load(Ordering::SeqCst) {
         update_receipt(
@@ -1784,7 +1661,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
             Some("Envoi annulé avant son démarrage."),
         )
         .await;
-        return vec![crate::ws_dispatch::failure(msg, "REQUEST_CANCELLED", "Envoi annulé avant son démarrage.")];
+        return vec![crate::ws_dispatch::failure(&msg, "REQUEST_CANCELLED", "Envoi annulé avant son démarrage.")];
     }
     // Upsert thread — le titre retenu ressort du bloc : la provenance des
     // figures le recopie tel quel (spec 2026-08-27 B, `threadTitle`), et c'est
@@ -1819,212 +1696,18 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         .harness_for(&thread_id, &provider, emit)
         .await;
 
-    let mode = msg.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-    let running = state.harness().is_running(&thread_id).await;
-    let origin_agent = msg.get("origin").and_then(|v| v.as_str()) == Some("agent_link");
-    // Linked-agent deliveries must not create a second user bubble.
-    let mut user_event = if origin_agent {
-        // L'expéditeur voyage avec la remise : le fil qui la reçoit sait de
-        // qui elle vient (un parent range ainsi le rapport de son spécialiste
-        // dans la rangée de celui-ci au lieu d'une bulle « Agent »).
-        let from = msg.get("agentFromThreadId").and_then(Value::as_str).unwrap_or("");
-        let from_provider = state.threads().lock().await.get(from).map(|t| t.provider.clone()).unwrap_or_default();
-        let mut ev = json!({"kind":"agent_message","text": prompt, "status":"delivering", "direction":"received"});
-        if !from.is_empty() {
-            ev["peerThreadId"] = json!(from);
-            ev["peerProvider"] = json!(from_provider);
-        }
-        ev
-    } else {
-        normalize_display_event(msg)
-    };
-    // Server-authored snapshot: never accept a client's claim of delivery.
-    if !origin_agent {
-        user_event["context"] = context_receipt;
-        if let Some(trace) = crate::live_context::trace(live_context) {
-            user_event["liveContext"] = trace;
-        }
-    }
     // Channel for provider → harness (async-safe; avoids try_lock races).
     // Bound the dedicated persistence workers and their aggregate queue budget.
     // Controls use separate WS admission and can still interrupt active providers.
     let pump_slot = tokio::select! {
         permit = state.provider_workers().acquire_owned() => permit.expect("provider worker budget"),
         _ = async { while !preparation_cancelled.load(Ordering::SeqCst) { tokio::time::sleep(std::time::Duration::from_millis(25)).await; } } => {
-            if !running { let _ = state.threads().lock().await.upsert(json!({"id":thread_id,"status":"idle"}),true); }
+            let _ = state.threads().lock().await.upsert(json!({"id":thread_id,"status":"idle"}),true);
             update_receipt(state, client_mid.as_deref(), "cancelled", None, None, Some("Envoi annulé avant son démarrage.")).await;
-            return vec![crate::ws_dispatch::failure(msg,"REQUEST_CANCELLED","Envoi annulé avant son démarrage.")];
+            return vec![crate::ws_dispatch::failure(&msg,"REQUEST_CANCELLED","Envoi annulé avant son démarrage.")];
         },
     };
     let (ev_tx, ev_rx) = provider_event_queue(4 * 1024 * 1024);
-
-    // Steer on active run
-    //
-    // Claude prend désormais le chemin GÉNÉRIQUE, comme codex et grok. Le
-    // détour qui vivait ici (request_cancel + interrupt + attente, puis
-    // départ en tour normal) datait du CLI lancé en one-shot avec stdin
-    // FERMÉ : son seul steer possible était un kill + `--resume`, et l'EOF du
-    // process tué consommait l'unique terminal du tour — « session terminée
-    // sans résultat », chrono infini, file de relances bloquée, Stop
-    // inopérant (Thierry 2026-08-23). Depuis la session vivante (plan phase E),
-    // `claude.rs` garde stdin ouvert pendant le tour : un steer n'y ÉCRIT
-    // qu'une ligne, sans toucher au process — plus de second EOF, donc plus
-    // de terminal volé, et le message est pris dans le tour courant au lieu
-    // d'en démarrer un nouveau. Sans run vivant, le provider retombe
-    // lui-même sur le tour normal avec `--resume`.
-    if running && mode != "queue" {
-        let turn_id = {
-            let mut guard = h.lock().await;
-            guard.steer(client_mid.as_deref(), Some(user_event.clone()))
-        };
-        let turn_id = match turn_id {
-            Ok(turn_id) => turn_id,
-            Err(error) => {
-                update_receipt(state, client_mid.as_deref(), "failed", None, None, Some(&error.to_string())).await;
-                let message = format!("Impossible de sauvegarder le message avant son envoi: {error}");
-                return vec![crate::ws_dispatch::failure(
-                    msg,
-                    "JOURNAL_STORAGE_UNAVAILABLE",
-                    &message,
-                )];
-            }
-        };
-        if let Some(turn_id) = turn_id {
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let cancelled_probe = Arc::clone(&cancelled);
-            let pimpl = Arc::clone(&provider_impl);
-            let session_id = state
-                .threads()
-                .lock()
-                .await
-                .get(&thread_id)
-                .and_then(|t| t.session_id.clone());
-            let tx = ev_tx.clone();
-            let interaction =
-                make_interaction_relay(state.clone(), thread_id.clone(), ev_tx.clone());
-            // Un steer codex qui échoue retombe sur thread/resume DANS le
-            // provider : sans cette capacité, le fil était repris sans les
-            // serveurs MCP d'Atelier (outils disparus en cours de session,
-            // 2026-08-29). Calculée AVANT la requête — `session_id` y est
-            // déplacé.
-            let steer_mcp = atelier_mcp_for_turn(
-                state,
-                &thread_id,
-                &project_root,
-                &provider,
-                session_id.clone(),
-                &turn_id,
-                previous.as_ref(),
-            )
-            .await;
-            let session_binding = native_session_binding(
-                state.clone(),
-                thread_id.clone(),
-                session_id.clone(),
-            );
-            let events_done = ev_tx.clone();
-            let req = SendRequest {
-                additional_directories: additional_directories.clone(),
-                thread_id: thread_id.clone(),
-                turn_id: turn_id.clone(),
-                prompt: provider_prompt.clone(),
-                inputs: inputs.clone(),
-                project_root: project_root.clone(),
-                session_id,
-                model: msg
-                    .get("model")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                effort: msg
-                    .get("effort")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                fast_mode: msg
-                    .get("fastMode")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                permission_mode: msg
-                    .get("permissionMode")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                fork_pending: false,
-                mode: SendMode::Steer,
-                on_event: Arc::new(move |ev| {
-                    let _ = tx.send(ev);
-                }),
-                on_session_opened: Some(session_binding),
-                on_interaction: Some(interaction),
-                is_cancelled: Arc::new(move || cancelled_probe.load(Ordering::SeqCst)),
-                consigne: consigne_du_fil(previous.as_ref()),
-                atelier_mcp: steer_mcp,
-            };
-            // Pump events into harness
-            let h_pump = Arc::clone(&h);
-            let turn_pump = turn_id.clone();
-            let persistence_failure = Arc::new(std::sync::Mutex::new(None::<String>));
-            let persistence_pump = persistence_failure.clone();
-            let persistence_cancel = cancelled.clone();
-            let pump = tokio::task::spawn_blocking(move || {
-                let _slot = pump_slot;
-                while let Some(mut queued) = ev_rx.recv() {
-                    let ev = queued.value.take().expect("queued event");
-                    let mut g = h_pump.blocking_lock();
-                    let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                    let persisted = if kind == "done" || kind == "error" {
-                        g.terminal(&turn_pump, ev)
-                    } else {
-                        g.emit(&turn_pump, ev, None).map(|_| true)
-                    };
-                    if let Err(error) = persisted {
-                        *persistence_pump.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
-                        persistence_cancel.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                }
-            });
-            let state_c = state.clone();
-            let tid_c = thread_id.clone();
-            tokio::spawn(async move {
-                // wire cancel flag from harness manager
-                loop {
-                    if state_c.harness().is_cancelled(&tid_c).await {
-                        cancelled.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    if !state_c.harness().is_running(&tid_c).await {
-                        break;
-                    }
-                }
-            });
-            let receipt_state = state.clone();
-            let receipt_id = client_mid.clone();
-            let receipt_turn_id = turn_id.clone();
-            tokio::spawn(async move {
-                let result = pimpl.send(req).await;
-                events_done.close();
-                let _ = pump.await;
-                let persistence_error = persistence_failure
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone();
-                update_receipt(
-                    &receipt_state,
-                    receipt_id.as_deref(),
-                    if result.ok && persistence_error.is_none() { "completed" } else { "failed" },
-                    Some(&receipt_turn_id),
-                    None,
-                    persistence_error.as_deref().or(result.error.as_deref()),
-                )
-                .await;
-            });
-            let mut replies = threads_reply(state).await;
-            if let Some(id) = client_mid.as_deref().and_then(|id| state.receipts().get(id)) {
-                replies.insert(0, receipt_message(&id));
-            }
-            return replies;
-        }
-    }
 
     // Start new turn. Pas de verrou d'écrivain par projet : plusieurs chats
     // tournent en même temps sur le même projet, comme Claude Code (décision
@@ -2051,7 +1734,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         )
         .await;
         let mut replies = threads_reply(state).await;
-        replies.push(crate::ws_dispatch::failure(msg, "REQUEST_CANCELLED", "Envoi annulé avant son démarrage."));
+        replies.push(crate::ws_dispatch::failure(&msg, "REQUEST_CANCELLED", "Envoi annulé avant son démarrage."));
         return replies;
     }
     if let Some(snapshot) = snapshot_sha.as_ref() {
@@ -2063,7 +1746,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     }
     let turn_id = match {
         let mut guard = h.lock().await;
-        guard.start_turn(None, client_mid.as_deref(), Some(user_event))
+        guard.start_turn(None, message_id.as_deref(), Some(user_event))
     } {
         Ok(turn_id) => turn_id,
         Err(error) => {
@@ -2071,7 +1754,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
             update_receipt(state, client_mid.as_deref(), "failed", None, None, Some(&error.to_string())).await;
             let message = format!("Impossible de sauvegarder le message avant son envoi: {error}");
             return vec![crate::ws_dispatch::failure(
-                msg,
+                &msg,
                 "JOURNAL_STORAGE_UNAVAILABLE",
                 &message,
             )];
@@ -2090,6 +1773,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         .harness()
         .set_running(&thread_id, &turn_id, &provider)
         .await;
+    cloture::reaffirmer(state, &thread_id).await;
 
     let cancelled = preparation_cancelled;
     let cancelled_probe = Arc::clone(&cancelled);
@@ -2127,7 +1811,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
                 .flatten()
         })
         .map(str::to_string);
-    let fast_mode = turn_fast_mode(msg, &last_turn, same_provider);
+    let fast_mode = turn_fast_mode(&msg, &last_turn, same_provider);
     if msg.get("permissionMode").and_then(Value::as_str).is_some() {
         let _ = state.threads().lock().await.upsert(
             json!({
@@ -2301,23 +1985,6 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         }
     });
 
-    // Cancel watcher
-    let state_w = state.clone();
-    let tid_w = thread_id.clone();
-    let cancelled_w = Arc::clone(&cancelled);
-    tokio::spawn(async move {
-        loop {
-            if state_w.harness().is_cancelled(&tid_w).await {
-                cancelled_w.store(true, Ordering::SeqCst);
-                break;
-            }
-            if !state_w.harness().is_running(&tid_w).await {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    });
-
     // Plan 057 : capacité MCP scopée. Jusqu'au 2026-08-28 elle n'était émise
     // que pour les fils LIÉS ; `atelier_widget` (spec widgets-chat) a changé
     // la donne — le cas d'usage moteur est un fil NORMAL à qui on demande un
@@ -2342,6 +2009,8 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     // Le tour suivant les renverra.
     let compacte = Arc::new(AtomicBool::new(false));
     let compacte_vu = Arc::clone(&compacte);
+    // Le message d'origine resservira si la session à reprendre a disparu.
+    let msg_du_tour = session_id.is_some().then_some(msg);
     tokio::spawn(async move {
         let fallback_root = project_root.clone();
         let fallback_snapshot = snapshot_sha.clone();
@@ -2353,48 +2022,89 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         // entrées d'historique pour un seul tour.
         let prov_fallback = prov_turn;
         let interaction = make_interaction_relay(state2.clone(), tid.clone(), ev_tx.clone());
-        let session_binding = native_session_binding(
-            state2.clone(),
-            tid.clone(),
-            session_id.clone(),
-        );
         let events_done = ev_tx.clone();
-        let req = SendRequest {
-            additional_directories: additional_directories.clone(),
-            thread_id: tid.clone(),
-            turn_id: turn_id.clone(),
-            prompt: provider_prompt,
-            inputs,
-            project_root,
-            session_id,
-            model,
-            effort,
-            fast_mode,
-            permission_mode,
-            // Posé par le fork pour les providers sans fork hors tour
-            // (Claude) : le premier envoi reprend la session source avec
-            // `--fork-session` au lieu de l'écraser.
-            fork_pending: previous
-                .as_ref()
-                .and_then(|thread| thread.extra.get("forkPending"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            mode: SendMode::Normal,
-            on_event: Arc::new(move |ev| {
-                if ev.get("kind").and_then(Value::as_str) == Some("tool")
-                    && ev.get("name").and_then(Value::as_str) == Some("__compacted")
-                {
-                    compacte_vu.store(true, Ordering::SeqCst);
-                }
-                let _ = ev_tx.send(ev);
-            }),
-            on_session_opened: Some(session_binding),
-            on_interaction: Some(interaction),
-            is_cancelled: Arc::new(move || cancelled_probe.load(Ordering::SeqCst)),
-            consigne: consigne_du_fil(previous.as_ref()),
-            atelier_mcp,
+        let on_event: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |ev: Value| {
+            if ev.get("kind").and_then(Value::as_str) == Some("tool")
+                && ev.get("name").and_then(Value::as_str) == Some("__compacted")
+            {
+                compacte_vu.store(true, Ordering::SeqCst);
+            }
+            let _ = ev_tx.send(ev);
+        });
+        let session_liee = Arc::new(std::sync::Mutex::new(None::<String>));
+        let requete = |prompt, inputs, session_id: Option<String>, fork_pending, atelier_mcp| {
+            let lier = native_session_binding(state2.clone(), tid.clone(), session_id.clone());
+            let liee = Arc::clone(&session_liee);
+            let cancelled_probe = Arc::clone(&cancelled_probe);
+            SendRequest {
+                additional_directories: additional_directories.clone(),
+                thread_id: tid.clone(),
+                turn_id: turn_id.clone(),
+                prompt,
+                inputs,
+                project_root: project_root.clone(),
+                session_id,
+                model: model.clone(),
+                effort: effort.clone(),
+                fast_mode,
+                permission_mode: permission_mode.clone(),
+                fork_pending,
+                on_event: Arc::clone(&on_event),
+                on_session_opened: Some(Arc::new(move |sid: String| {
+                    let (attente, liee) = (lier(sid.clone()), Arc::clone(&liee));
+                    Box::pin(async move {
+                        attente.await?;
+                        *liee.lock().unwrap_or_else(|e| e.into_inner()) = Some(sid);
+                        Ok(())
+                    })
+                })),
+                on_interaction: Some(interaction.clone()),
+                is_cancelled: Arc::new(move || cancelled_probe.load(Ordering::SeqCst)),
+                consigne: consigne_du_fil(previous.as_ref()),
+                atelier_mcp,
+            }
         };
-        let result = pimpl.send(req).await;
+        // Posé par le fork pour les providers sans fork hors tour (Claude) :
+        // le premier envoi reprend la session source avec `--fork-session` au
+        // lieu de l'écraser.
+        let fork_pending = previous
+            .as_ref()
+            .and_then(|thread| thread.extra.get("forkPending"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut semis = semis;
+        let mut session_au_depart = session_id.clone();
+        let mut result =
+            sans_planter(pimpl.send(requete(provider_prompt, inputs, session_id, fork_pending, atelier_mcp))).await;
+        if result.is_session_gone() && cancelled_finish.load(Ordering::SeqCst) {
+            result.error = Some("interrupted".into());
+        } else if let (true, Some(msg)) = (result.is_session_gone(), msg_du_tour.as_ref()) {
+            let perdue = session_au_depart.as_deref();
+            if let Some(fil) = reprise::oublier_la_session(&state2, &tid, perdue).await {
+                on_event(json!({"kind":"tool","name":"__session-restored"}));
+                let demande = compose::Demande {
+                    msg,
+                    thread_id: &tid,
+                    tour: Some(&turn_id),
+                    provider: &provider,
+                    prompt: &memoire_prompt,
+                    project_root: &project_root,
+                    folder_settings: &folder_settings,
+                };
+                semis = compose::composer(&state2, &demande, Some(&fil), false).await;
+                let inputs = enrich_structured_inputs(
+                    msg.get("inputs").and_then(Value::as_array).cloned(),
+                    &memoire_prompt,
+                    &semis.texte,
+                );
+                let mcp = atelier_mcp_for_turn(
+                    &state2, &tid, &project_root, &provider, None, &turn_id, Some(&fil),
+                )
+                .await;
+                session_au_depart = None;
+                result = sans_planter(pimpl.send(requete(semis.texte.clone(), inputs, None, false, mcp))).await;
+            }
+        }
         events_done.close();
         // Close admission after send returns, then drain every accepted event.
         // Retained late callbacks cannot keep this pump alive or beat the fallback.
@@ -2454,73 +2164,26 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
             persistence_error.as_deref().or(result.error.as_deref()),
         )
         .await;
-        if succeeded && needs_agent_seed {
-            crate::agent_mcp::mark_context_seeded(&state2, &tid).await;
-        }
-        if let Some(sid) = result.session_id {
-            let mut store = state2.threads().lock().await;
-            let current_session = store.get(&tid).and_then(|thread| thread.session_id.clone());
-            let codex_binding_is_current = pimpl.id() != "codex" || current_session.as_deref() == Some(sid.as_str());
-            if codex_binding_is_current {
-                let mut patch = json!({"id": tid, "status": "idle",
-                    "blocksSeededFor": sid, "kbBlockHash": turn_kb_hash,
-                    "specialistesHash": turn_specialists_hash});
-                if turn_tools_stamp.is_some() {
-                    patch["mcpToolsStamp"] = json!(turn_tools_stamp);
-                }
-                let avant = if prev_session.as_deref() == Some(sid.as_str()) {
-                    memoires_avant.clone()
-                } else {
-                    std::collections::HashSet::new()
-                };
-                if !avant.is_empty() || !turn_memory_ids.is_empty() {
-                    patch["memoiresDonnees"] =
-                        crate::memory::donnes_apres(&sid, &avant, &turn_memory_ids);
-                }
-                if compacte.load(Ordering::SeqCst) {
-                    patch["blocksSeededFor"] = Value::Null;
-                    patch["kbBlockHash"] = Value::Null;
-                    patch["specialistesHash"] = Value::Null;
-                    patch["memoiresDonnees"] = Value::Null;
-                }
-                if let (true, Some(on)) = (succeeded, kernel_announced.as_ref()) {
-                    patch[crate::kernel::ANNOUNCED_KEY] =
-                        json!({"session": sid.clone(), "on": on});
-                }
-                if let (true, Some(last)) = (succeeded, kernel_user_cells) {
-                    patch[crate::kernel::USER_CELLS_KEY] = json!(last);
-                }
-                if compacte.load(Ordering::SeqCst) {
-                    // Le résumé ne garantit pas la consigne du noyau.
-                    patch[crate::kernel::ANNOUNCED_KEY] = Value::Null;
-                }
-                if succeeded && pimpl.id() == "claude" {
-                    patch["consigneClaude"] =
-                        json!({"session": sid.clone(), "texte": consigne_courante});
-                }
-                patch["sessionId"] = json!(sid.clone());
-                if succeeded {
-                    patch["forkContext"] = Value::Null;
-                    patch["forkPending"] = Value::Bool(false);
-                }
-                let _ = store.upsert(patch, false);
-            }
-        } else {
-            let mut store = state2.threads().lock().await;
-            // A thread deleted while the provider was running must remain
-            // deleted; completion is not an authorization to recreate it.
-            if store.get(&tid).is_some() {
-                let mut patch = json!({"id": tid, "status": "idle"});
-                if succeeded {
-                    patch["forkContext"] = Value::Null;
-                    patch["forkPending"] = Value::Bool(false);
-                }
-                let _ = store.upsert(patch, false);
-            }
-        }
-        // Seulement SON tour : un tour plus récent du même fil a pu démarrer
-        // pendant que celui-ci finissait (son `done` déjà émis).
-        state2.harness().clear_running_turn(&tid, &turn_id).await;
+        let session_connue = session_liee
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .or(session_au_depart);
+        let fil_existe = cloture::cloturer(
+            &state2,
+            cloture::Cloture {
+                provider: &provider,
+                thread_id: &tid,
+                turn_id: &turn_id,
+                session: result.session_id,
+                session_connue,
+                succeeded,
+                compacte: compacte.load(Ordering::SeqCst),
+                semis: &semis,
+            },
+        )
+        .await;
+        let succeeded = succeeded && fil_existe;
         // Plan 057: schedule mailbox drain on a detached task (handle_send is re-entrant).
         let drain_state = state2.clone();
         tokio::spawn(async move {
@@ -2563,11 +2226,21 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         }
     });
 
-    let mut replies = threads_reply(state).await;
-    if let Some(id) = client_mid.as_deref().and_then(|id| state.receipts().get(id)) {
-        replies.insert(0, receipt_message(&id));
-    }
-    replies
+    Envoi::reponses(state, client_mid.as_deref()).await
+}
+
+/// Un adaptateur qui plante fait échouer SON tour. Sans ce filet, le terminal
+/// ne viendrait jamais : le fil resterait « en cours » et chaque message
+/// suivant attendrait derrière lui jusqu'au redémarrage du serveur.
+async fn sans_planter(envoi: impl Future<Output = SendResult>) -> SendResult {
+    std::panic::AssertUnwindSafe(envoi).catch_unwind().await.unwrap_or_else(|_| {
+        tracing::error!("panique dans l'adaptateur de l'agent");
+        SendResult {
+            session_id: None,
+            ok: false,
+            error: Some("Une erreur interne d'Atelier a interrompu ce tour. Renvoyez votre message pour continuer.".into()),
+        }
+    })
 }
 
 pub async fn handle_interrupt(state: &AppState, msg: &Value) -> Vec<String> {
@@ -2584,7 +2257,7 @@ pub async fn handle_interrupt(state: &AppState, msg: &Value) -> Vec<String> {
         Err(error) => tracing::warn!(thread_id, %error, "receipt cancellation failed"),
     }
     if !crate::ws_dispatch::interruption_admitted() { state.ws_budget().cancel_sends(thread_id); }
-    state.harness().request_cancel(thread_id).await;
+    state.harness().request_cancel(thread_id);
     // Stop arrête aussi les spécialistes que ce fil a mis au travail.
     crate::delegation::arreter_les_delegues(state, thread_id).await;
     let provider = state.threads().lock().await.get(thread_id).map(|t| t.provider.clone());
@@ -2923,36 +2596,6 @@ async fn threads_reply(state: &AppState) -> Vec<String> {
 fn err_json(message: impl Into<String>) -> String {
     serde_json::to_string(&json!({"type":"error","message": message.into()}))
         .unwrap_or_else(|_| r#"{"type":"error","message":"error"}"#.into())
-}
-
-#[cfg(test)]
-mod steer_capacite_tests {
-    /// Contrat de source (même patron que css-contract côté front) : le test
-    /// de comportement vit dans atelier-providers (`thread_opts` déclare bien
-    /// mcp_servers), mais RIEN là-bas ne verrait un retour de `send.rs` à
-    /// `atelier_mcp: None` sur le chemin steer — or c'est exactement la
-    /// régression qui a coûté ses outils à l'agent le 2026-08-29 : un steer
-    /// refusé retombe sur thread/resume DANS le provider, et le fil repartait
-    /// sans les serveurs MCP d'Atelier.
-    #[test]
-    fn le_chemin_steer_transmet_la_capacite_mcp() {
-        let source = include_str!("send.rs");
-        let bloc = source
-            .split("mode: SendMode::Steer,")
-            .nth(1)
-            .expect("le chemin steer doit exister");
-        // On regarde la requête construite juste après le marqueur de mode.
-        let requete = &bloc[..bloc.find("};").unwrap_or(bloc.len())];
-        assert!(
-            !requete.contains("atelier_mcp: None"),
-            "le steer ne doit PAS partir sans capacité MCP : son repli reprend \
-             le fil et l'agent perdrait atelier_widget / atelier_sessions"
-        );
-        assert!(
-            requete.contains("atelier_mcp: steer_mcp"),
-            "le steer doit transmettre la capacité calculée par atelier_mcp_for_turn"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -4613,3 +4256,7 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
         assert!(!s.contains("q0_opt_1"));
     }
 }
+
+#[cfg(test)]
+#[path = "send_turn_tests.rs"]
+mod turn_tests;

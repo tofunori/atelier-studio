@@ -4,7 +4,7 @@ use crate::codex_parse::{answer_from_interaction, map_turn_notification, TurnMap
 use crate::codex_rpc::{CodexAppServer, ThreadConnection};
 use crate::traits::{
     prompts_reformulation_with_options, Provider, ProviderCaps, ReviewError, ReviewRequest,
-    ReviewResponse, RewriteOptions, SendMode, SendRequest, SendResult, REVIEW_ANNOTATIONS_SERVER,
+    ReviewResponse, RewriteOptions, SendRequest, SendResult, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_SERVER,
     REVIEW_PROVIDER_TIMEOUT, REVIEW_SYSTEM_PROMPT, REVIEW_TOOLS_SYSTEM_PROMPT,
 };
 use async_trait::async_trait;
@@ -425,9 +425,7 @@ async fn resolve_plan_mode(server: &CodexAppServer) -> Option<Value> {
 /// Items d'entrée d'un tour codex. Prend la requête entière (et non
 /// `prompt` + `inputs`) pour que la consigne du fil ne puisse pas être
 /// oubliée sur l'un des quatre sites d'appel : le compilateur l'impose.
-fn build_input(req: &SendRequest) -> Value {
-    let prompt = req.prompt.as_str();
-    let inputs = req.inputs.as_deref();
+fn build_input(prompt: &str, inputs: Option<&[Value]>, consigne: Option<&str>) -> Value {
     let clean = inputs
         .unwrap_or_default()
         .iter()
@@ -464,12 +462,7 @@ fn build_input(req: &SendRequest) -> Value {
     };
     // codex n'a pas d'équivalent d'`--append-system-prompt` : la consigne
     // voyage en tête des items, balisée pour rester lisible dans le rollout.
-    if let Some(texte) = req
-        .consigne
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-    {
+    if let Some(texte) = consigne.map(str::trim).filter(|c| !c.is_empty()) {
         items.insert(
             0,
             json!({
@@ -684,9 +677,15 @@ fn steer_turn_reel(err: &str) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
-/// Refus de `turn/steer` qui ne doivent PAS devenir un tour normal : le tour
-/// en vol est une revue ou une compaction, en démarrer un second le
-/// doublerait. Messages relevés en direct sur codex 0.149.0 — le serveur ne
+/// `thread/resume` d'une conversation que Codex n'a plus (rollout effacé, autre
+/// machine). Le texte est la seule marque : le code est celui de toute requête
+/// refusée.
+fn conversation_introuvable(err: &str, sid: &str) -> bool {
+    err.contains("no rollout found for thread id") && err.contains(sid)
+}
+
+/// Refus de `turn/steer` qui valent pour tout le tour en vol : c'est une revue
+/// ou une compaction. Messages relevés en direct sur codex 0.149.0 — le serveur ne
 /// renvoie qu'un texte nu (code -32600), sans `data` structuré.
 fn steer_refus_definitif(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
@@ -694,8 +693,7 @@ fn steer_refus_definitif(err: &str) -> bool {
         || e.contains("cannot steer a compact turn")
         || e.contains("notsteerable")
         || e.contains("not-steerable")
-        // refus AVEC tour actif, relevé dans le binaire : lui aussi doublerait
-        // le tour en vol si on retombait en tour normal
+        // refus avec tour actif, relevé dans le binaire
         || e.contains("different output schema")
         || e.contains("not steerable")
 }
@@ -1021,6 +1019,42 @@ impl Provider for CodexProvider {
         }))
     }
 
+    async fn steer(&self, req: &SteerRequest) -> SteerOutcome {
+        let tour = self
+            .active
+            .lock()
+            .ok()
+            .and_then(|tours| tours.get(&req.thread_id).cloned());
+        // Tant que `turn/start` n'a pas répondu, le tour n'a pas d'identifiant.
+        let Some(ActiveTurn { codex_id, turn_id: Some(mut attendu) }) = tour else {
+            return SteerOutcome::NoTurn;
+        };
+        let input = build_input(&req.prompt, req.inputs.as_deref(), req.consigne.as_deref());
+        loop {
+            let refus = match self
+                .server
+                .request(
+                    "turn/steer",
+                    json!({"threadId": codex_id, "input": input, "expectedTurnId": attendu}),
+                )
+                .await
+            {
+                Ok(_) => return SteerOutcome::Taken,
+                Err(refus) => refus,
+            };
+            match steer_turn_reel(&refus) {
+                // Identifiant périmé : le serveur donne le bon, on réessaie
+                // avec lui, comme le ferait le CLI.
+                Some(reel) if reel != attendu => attendu = reel,
+                _ if steer_refus_definitif(&refus) => return SteerOutcome::Closed,
+                _ => {
+                    eprintln!("[codex] message non pris en route : {refus}");
+                    return SteerOutcome::NoTurn;
+                }
+            }
+        }
+    }
+
     async fn send(&self, req: SendRequest) -> SendResult {
         if let Err(e) = self.server.ensure().await {
             (req.on_event)(json!({"kind":"error","message": e}));
@@ -1031,120 +1065,13 @@ impl Provider for CodexProvider {
             };
         }
 
-        // Native steer
-        if req.mode == SendMode::Steer {
-            let snap = self
-                .active
-                .lock()
-                .ok()
-                .and_then(|g| g.get(&req.thread_id).cloned());
-            if let Some(t) = snap {
-                if let Some(turn_id) = t.turn_id {
-                    match self
-                        .server
-                        .request(
-                            "turn/steer",
-                            json!({
-                                "threadId": t.codex_id,
-                                "input": build_input(&req),
-                                "expectedTurnId": turn_id,
-                            }),
-                        )
-                        .await
-                    {
-                        Ok(_) => {
-                            (req.on_event)(json!({"kind":"tool","name":"__steered"}));
-                            return SendResult {
-                                session_id: Some(t.codex_id),
-                                ok: true,
-                                error: None,
-                            };
-                        }
-                        // Identifiant périmé : le tour a changé d'id entre notre
-                        // lecture et l'appel. Le serveur nous donne le bon —
-                        // on réessaie UNE fois, comme le ferait le CLI.
-                        Err(ref e) if steer_turn_reel(e).is_some() => {
-                            let reel = steer_turn_reel(e).unwrap();
-                            if self
-                                .server
-                                .request(
-                                    "turn/steer",
-                                    json!({
-                                        "threadId": t.codex_id,
-                                        "input": build_input(&req),
-                                        "expectedTurnId": reel,
-                                    }),
-                                )
-                                .await
-                                .is_ok()
-                            {
-                                (req.on_event)(json!({"kind":"tool","name":"__steered"}));
-                                return SendResult {
-                                    session_id: Some(t.codex_id),
-                                    ok: true,
-                                    error: None,
-                                };
-                            }
-                            eprintln!("codex: réessai de steer refusé — repli en tour normal");
-                        }
-                        // Un tour de revue ou de compaction n'est JAMAIS
-                        // infléchissable, et enchaîner un tour normal en
-                        // démarrerait un second en parallèle. Le protocole a
-                        // exactement la primitive qu'il faut : `thread/queue/add`
-                        // (paramètres sondés le 2026-08-29 : threadId, input,
-                        // clientUserMessageId). Le message attend son tour au
-                        // lieu d'être perdu OU de doubler celui en vol.
-                        //
-                        // On n'émet PAS d'event `error` ici : la pompe le
-                        // traiterait comme terminal et marquerait Done le tour
-                        // qui tourne encore côté codex.
-                        Err(e) if steer_refus_definitif(&e) => {
-                            let queued = self
-                                .server
-                                .request(
-                                    "thread/queue/add",
-                                    json!({
-                                        "threadId": t.codex_id,
-                                        "input": build_input(&req),
-                                        "clientUserMessageId": uuid::Uuid::new_v4().to_string(),
-                                    }),
-                                )
-                                .await;
-                            match queued {
-                                Ok(_) => {
-                                    (req.on_event)(json!({"kind":"tool","name":"__queued"}));
-                                    return SendResult {
-                                        session_id: Some(t.codex_id),
-                                        ok: true,
-                                        error: None,
-                                    };
-                                }
-                                Err(qe) => {
-                                    eprintln!("codex: mise en file refusée ({qe})");
-                                    (req.on_event)(json!({"kind":"error","message": e}));
-                                    return SendResult {
-                                        session_id: Some(t.codex_id),
-                                        ok: false,
-                                        error: Some(e),
-                                    };
-                                }
-                            }
-                        }
-                        // Les autres refus (« no active turn to steer » : le tour
-                        // s'est terminé entre-temps) deviennent un tour normal
-                        // plutôt que de perdre le message — même choix que grok.
-                        Err(e) => {
-                            eprintln!("codex: steer refusé ({e}) — repli en tour normal");
-                        }
-                    }
-                }
-            }
-        }
-
         let opts = thread_opts(&req);
         let (codex_id, actual_sandbox, connection) = match open_bound_thread(&self.server, req.session_id.as_deref(), opts).await {
             Ok(result) => result,
             Err(e) => {
+                if let Some(sid) = req.session_id.clone().filter(|sid| conversation_introuvable(&e, sid)) {
+                    return SendResult::session_gone(sid);
+                }
                 (req.on_event)(json!({"kind":"error","message": e}));
                 return SendResult {
                     session_id: req.session_id,
@@ -1153,16 +1080,13 @@ impl Provider for CodexProvider {
                 };
             }
         };
-        if let Some(bind) = req.on_session_opened.as_ref() {
-            if let Err(error) = bind(codex_id.clone()).await {
-                let message = format!("Session Codex ouverte mais liaison Atelier non sauvegardée: {error}");
-                (req.on_event)(json!({"kind":"error","message":message}));
-                return SendResult {
-                    session_id: req.session_id,
-                    ok: false,
-                    error: Some(message),
-                };
-            }
+        if let Err(message) = req.lier_session(&codex_id).await {
+            (req.on_event)(json!({"kind":"error","message":message}));
+            return SendResult {
+                session_id: req.session_id,
+                ok: false,
+                error: Some(message),
+            };
         }
         {
             let mut owners = self.goal_owners.lock().unwrap();
@@ -1326,7 +1250,7 @@ impl Provider for CodexProvider {
 
         let mut turn_params = json!({
             "threadId": codex_id,
-            "input": build_input(&req),
+            "input": build_input(&req.prompt, req.inputs.as_deref(), req.consigne.as_deref()),
             "sandboxPolicy": folder_sandbox(&req, &actual_sandbox),
             "approvalPolicy": codex_safety(req.permission_mode.as_deref()).1,
         });
@@ -1886,7 +1810,6 @@ mod command_tests {
 #[cfg(test)]
 mod service_tier_tests {
     use super::*;
-    use crate::traits::SendMode;
     use std::sync::Arc;
 
     fn request(effort: &str, fast_mode: bool) -> SendRequest {
@@ -1903,7 +1826,6 @@ mod service_tier_tests {
             fast_mode,
             permission_mode: Some("bypassPermissions".into()),
             fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
@@ -2065,7 +1987,7 @@ mod service_tier_tests {
         sans.prompt = "salut".into();
         sans.inputs = None;
         sans.consigne = Some("Réponds directement.".into());
-        let items = build_input(&sans);
+        let items = build_input(&sans.prompt, sans.inputs.as_deref(), sans.consigne.as_deref());
         let items = items.as_array().expect("tableau d'items");
         assert_eq!(items.len(), 2, "consigne + message — {items:?}");
         assert!(
@@ -2083,7 +2005,7 @@ mod service_tier_tests {
             "type": "mention", "name": "note.md", "path": "/tmp/note.md",
         })]);
         avec.consigne = Some("Réponds directement.".into());
-        let items = build_input(&avec);
+        let items = build_input(&avec.prompt, avec.inputs.as_deref(), avec.consigne.as_deref());
         let items = items.as_array().expect("tableau d'items");
         assert!(
             items[0]["text"]
@@ -2102,7 +2024,7 @@ mod service_tier_tests {
         r.prompt = "salut".into();
         r.inputs = None;
         r.consigne = None;
-        let items = build_input(&r);
+        let items = build_input(&r.prompt, r.inputs.as_deref(), r.consigne.as_deref());
         assert_eq!(
             items,
             serde_json::json!([{ "type": "text", "text": "salut", "text_elements": [] }]),
@@ -2249,7 +2171,7 @@ mod steer_mismatch_tests {
 #[cfg(test)]
 mod steer_mcp_repli_tests {
     use super::*;
-    use crate::traits::{AtelierMcpLaunch, SendMode};
+    use crate::traits::AtelierMcpLaunch;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -2267,9 +2189,6 @@ mod steer_mcp_repli_tests {
             fast_mode: false,
             permission_mode: Some("default".into()),
             fork_pending: false,
-            // C'est le mode qui compte : un steer refusé retombe sur
-            // open_thread(session_id) → thread/resume avec CES options.
-            mode: SendMode::Steer,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
@@ -2293,17 +2212,16 @@ mod steer_mcp_repli_tests {
         }
     }
 
-    /// Le repli d'un steer refusé reprend le fil par thread/resume. S'il part
-    /// sans mcp_servers, l'agent PERD atelier_widget et atelier_sessions pour
-    /// le reste de la session (incident du 2026-08-29). Ce test tient la
-    /// chaîne : capacité présente dans la requête ⇒ serveurs déclarés au
-    /// resume.
+    /// Une reprise (`thread/resume`) partie sans mcp_servers fait PERDRE à
+    /// l'agent atelier_widget et atelier_sessions pour le reste de la session
+    /// (incident du 2026-08-29). Ce test tient la chaîne : capacité présente
+    /// dans la requête ⇒ serveurs déclarés au resume.
     #[test]
-    fn un_steer_qui_retombe_garde_les_serveurs_mcp() {
+    fn une_reprise_garde_les_serveurs_mcp() {
         let opts = thread_opts(&request(Some(launch())));
         let serveurs = opts["config"]["mcp_servers"]
             .as_object()
-            .expect("le resume du repli doit déclarer mcp_servers");
+            .expect("le resume doit déclarer mcp_servers");
         let atelier = &serveurs["atelier-sessions"];
         assert_eq!(atelier["command"], json!("/tmp/atelier-agent-mcp"));
         assert_eq!(atelier["env"]["ATELIER_MCP_CAPABILITY"], json!("jeton"));
@@ -2337,10 +2255,9 @@ mod steer_mcp_repli_tests {
         assert!(thread_opts(&request(Some(launch())))["config"].get("skills.config").is_none());
     }
 
-    /// Le témoin : sans capacité, aucun serveur — c'était l'état du chemin
-    /// steer avant le correctif, et ce que ce test empêche de revenir.
+    /// Le témoin : sans capacité, aucun serveur.
     #[test]
-    fn sans_capacite_le_repli_ne_declare_aucun_serveur() {
+    fn sans_capacite_la_reprise_ne_declare_aucun_serveur() {
         let opts = thread_opts(&request(None));
         assert!(
             opts.get("config")

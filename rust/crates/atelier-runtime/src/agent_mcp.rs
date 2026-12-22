@@ -883,13 +883,6 @@ pub fn should_launch_mcp(provider: &str) -> bool {
     is_mcp_compatible_provider(provider)
 }
 
-/// Mark envelope as seeded after successful provider open.
-pub async fn mark_context_seeded(state: &AppState, thread_id: &str) {
-    let now = atelier_store::iso_now();
-    let mut store = state.threads().lock().await;
-    let _ = store.upsert(json!({"id": thread_id, "agentContextSeededAt": now}), true);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
