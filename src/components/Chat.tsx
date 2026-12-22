@@ -41,7 +41,7 @@ import {
   type AgentDisplay,
 } from "./chat/AgentActivity";
 import { SubagentView } from "./chat/SubagentView";
-import { mentionLabel } from "./chat/mentions";
+import { mentionLabel, TYPED_MENTION } from "./chat/mentions";
 import { modelDisplayLabel, replaceRetiredModel } from "../lib/modelCatalog";
 import { pluginCanAttach, type PluginCatalogEntry } from "../lib/plugins";
 import { sendMotion } from "../lib/chat/sendMotion";
@@ -730,7 +730,7 @@ export default function Chat(p: {
   let suggestions: Suggestion[] = [];
   // "/" accepté aussi en plein milieu du message (après un espace), comme "@"
   const slashMatch = /(^|\s)\/([\w:-]*)$/.exec(text);
-  const atMatch = /(^|\s)@([\w./:-]*)$/.exec(text);
+  const atMatch = TYPED_MENTION.exec(text);
   if (slashMatch) {
     const q = slashMatch[2].toLowerCase();
     const slashBase = text.slice(0, slashMatch.index) + slashMatch[1];
@@ -752,7 +752,7 @@ export default function Chat(p: {
       section: groups.length > 1 ? section : undefined,
     })));
   } else if (atMatch) {
-    const q = atMatch[2].toLowerCase();
+    const q = atMatch[2].slice(1).toLowerCase();
     const base = text.slice(0, atMatch.index) + atMatch[1];
     suggestions = [];
     suggestions.push(
@@ -874,7 +874,7 @@ export default function Chat(p: {
       if (picked) {
         const arr = Array.isArray(picked) ? picked : [picked];
         // retirer le @… en cours puis attacher les fichiers choisis
-        setText((cur) => cur.replace(/(^|\s)@[\w./:-]*$/, "$1"));
+        setText((cur) => cur.replace(TYPED_MENTION, "$1"));
         for (const path of arr) p.onAttachPath?.(path as string);
       }
       setSelIdx(0);
@@ -887,7 +887,7 @@ export default function Chat(p: {
       if (s.attachPath) p.onAttachPath?.(s.attachPath);
       if (s.attachFolder) p.onAttachFolder?.(s.attachFolder);
       if (s.attachZoteroKey) p.onAttachZotero?.(s.attachZoteroKey);
-      setText((cur) => cur.replace(/(^|\s)@[\w./:-]*$/, "$1"));
+      setText((cur) => cur.replace(TYPED_MENTION, "$1"));
       setSelIdx(0);
       return;
     }

@@ -6,7 +6,7 @@ import { BotIcon, ChartSplineIcon, PlugIcon } from "lucide-react";
 import { t } from "../../lib/i18n";
 import { ProviderIcon } from "../icons";
 import { FileTypeIcon } from "./toolPresentation";
-import { mentionLabel, isValidSkill } from "./mentions";
+import { ANY_MENTION, isValidSkill, MENTION_PILL, mentionLabel, PILLS } from "./mentions";
 import { InputGroupTextarea } from "../shadcn/input-group";
 
 export type Suggestion = {
@@ -92,16 +92,16 @@ export function PromptTextarea(p: {
         <div className={`ta-wrap ${(() => {
           const m = /(^|\s)(\/[\w:-]+)/.exec(text);
           if (m && isValidSkill(m[2], p.commands)) return "slash-active";
-          if (/(^|\s)@[\w./:-]+/.test(text)) return "slash-active";
+          if (ANY_MENTION.test(text)) return "slash-active";
           return "";
         })()}`}>
         <div className="ta-backdrop" data-not-typeset aria-hidden="true">
           {(() => {
             // pilules : /skill (début OU plein texte) et mentions @fichier
-            const parts = text.split(/((?:^|\s)@[\w./:-]+|(?:^|\s)\/[\w:-]+)/g);
+            const parts = text.split(PILLS);
             if (parts.length > 1) {
               return parts.map((seg, k) => {
-                const ma = /^(\s?)(@[\w./:-]+)$/.exec(seg);
+                const ma = MENTION_PILL.exec(seg);
                 if (ma) return <React.Fragment key={k}>{ma[1]}<span className="at-mention">{mentionLabel(ma[2])}</span></React.Fragment>;
                 const ms = /^(\s?)(\/[\w:-]+)$/.exec(seg);
                 if (ms && isValidSkill(ms[2], p.commands))

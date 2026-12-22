@@ -141,6 +141,16 @@ describe("composer — caractérisation", () => {
     expect(screen.getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
   });
 
+  it("« @ » suit un nom accentué, dans le menu comme dans la pilule", () => {
+    // un nom écrit par le Mac : « é » = « e » suivi de son accent
+    const summer = "données/bilan_été.csv".normalize("NFD");
+    renderUi(<Chat {...chatProps({ files: ["données/bilan_hiver.csv", summer] })} />);
+    fireEvent.change(ta(), { target: { value: "@été" } });
+    expect(screen.getAllByRole("option").map((row) => row.textContent?.normalize())).toEqual(["bilan_été.csvdonnées"]);
+    fireEvent.change(ta(), { target: { value: `voir @${summer} ` } });
+    expect(document.querySelector(".at-mention")?.textContent?.normalize()).toBe("@bilan_été.csv");
+  });
+
   it("« / » range les commandes d'Atelier avant les compétences, sous leur titre", () => {
     renderUi(<Chat {...chatProps({ commands: [
       { name: "albedo", source: "user" }, { name: "figures", source: "project" }, { name: "plan", source: "builtin" },
