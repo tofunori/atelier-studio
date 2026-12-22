@@ -495,7 +495,10 @@ test('annotate: SVG viewer posts save and PNG export payloads', async ({ page })
     await expect(page.locator('#plot svg')).toBeVisible();
     await expect(page.locator('#plot')).toContainText('Alpha snow');
 
-    await page.locator('#savesvg').click();
+    // Sans modification, la ligne d'état dit « Enregistré » : le bouton n'attend
+    // personne, mais ⌘S enregistre quand même.
+    await expect(page.locator('#savesvg')).toBeHidden();
+    await page.keyboard.press('ControlOrMeta+s');
     await expect.poll(() => calls.save && calls.save.rel).toBe('plot-alpha.svg');
     expect(calls.save.svg).toContain('alpha_curve');
     // format v2 : objet d'édits structuré (vide) plutôt que l'ancien tableau
@@ -531,7 +534,7 @@ test('annotate: SVG viewer strips active content before showing a project SVG', 
     const live = await page.locator('#plot').innerHTML();
     expect(live).not.toMatch(/onload|onerror|<script|foreignObject|javascript:/i);
 
-    await page.locator('#savesvg').click();
+    await page.keyboard.press('ControlOrMeta+s');
     await expect.poll(() => saved && saved.rel).toBe('trap.svg');
     expect(saved.svg).toContain('trap_curve');
     expect(saved.svg).not.toMatch(/onload|onerror|<script|javascript:/i);
@@ -654,7 +657,7 @@ test('folder button: embedded, it fits in the command bar with a folder chosen',
     for (const width of [375, 768, 1280]) {
       await page.setViewportSize({ width, height: 800 });
       const controls = frame.locator('.gallery-command-bar[data-gallery-toolbar-state="normal"] button');
-      await expect(controls).toHaveCount(11);
+      await expect(controls).toHaveCount(10);
       const boxes = await controls.evaluateAll(elements => elements.map(el => { const r=el.getBoundingClientRect();return {x:r.x,right:r.right}; }));
       for(let i=1;i<boxes.length;i++) expect(boxes[i].x).toBeGreaterThanOrEqual(boxes[i-1].right);
       for(const b of boxes){expect(b.x).toBeGreaterThanOrEqual(0);expect(b.right).toBeLessThanOrEqual(width);}
@@ -858,14 +861,27 @@ test('embedded command bar: folder and controls never overlap', async ({ page })
     await page.setContent(`<body style="margin:0"><iframe title="gallery" src="${url}${url.includes('?') ? '&' : '?'}embedded=atelier" style="border:0;width:100vw;height:100vh"></iframe></body>`);
     const frame = page.frameLocator('iframe');
     await expect(frame.locator('.gallery-command-bar')).toBeVisible();
-    await page.evaluate(() => document.querySelector('iframe').contentWindow.postMessage({ type:'atelier-folder-state', state:{ folders:[{path:'/chapter',name:'Chapitre1-Albedo'}], selected:'/chapter', label:'Dossiers', manageLabel:'Gérer les dossiers' } }, '*'));
-    for (const width of [375, 768, 1280]) {
-      await page.setViewportSize({ width, height: 800 });
-      const controls = frame.locator('.gallery-command-bar[data-gallery-toolbar-state="normal"] button');
-      await expect(controls).toHaveCount(10);
-      const boxes = await controls.evaluateAll(elements => elements.map(el => { const r=el.getBoundingClientRect();return {x:r.x,right:r.right}; }));
-      for(let i=1;i<boxes.length;i++) expect(boxes[i].x).toBeGreaterThanOrEqual(boxes[i-1].right);
-      for(const b of boxes){expect(b.x).toBeGreaterThanOrEqual(0);expect(b.right).toBeLessThanOrEqual(width);}
+    const folders = [{path:'/chapter',name:'Chapitre1-Albedo'},{path:'/data',name:'Donnees'}];
+    const attach = (count: number) => page.evaluate(attached => document.querySelector('iframe').contentWindow.postMessage({ type:'atelier-folder-state', state:{ folders:attached, selected:'/chapter', label:'Dossiers', manageLabel:'Gérer les dossiers' } }, '*'), folders.slice(0, count));
+    // Un seul dossier rattaché : rien à choisir, la barre ne montre pas de bouton
+    // et leur gestion attend dans « Autres actions ». Deux dossiers : le bouton est là.
+    for (const count of [1, 2]) {
+      await attach(count);
+      for (const width of [375, 768, 1280]) {
+        await page.setViewportSize({ width, height: 800 });
+        const controls = frame.locator('.gallery-command-bar[data-gallery-toolbar-state="normal"] button');
+        await expect(controls).toHaveCount(8 + count);
+        const boxes = await controls.evaluateAll(elements => elements.map(el => { const r=el.getBoundingClientRect();return {x:r.x,right:r.right}; }));
+        for(let i=1;i<boxes.length;i++) expect(boxes[i].x).toBeGreaterThanOrEqual(boxes[i-1].right);
+        for(const b of boxes){expect(b.x).toBeGreaterThanOrEqual(0);expect(b.right).toBeLessThanOrEqual(width);}
+      }
+      if (count === 1) {
+        await expect(frame.getByRole('button', {name:'Dossiers'})).toHaveCount(0);
+        await frame.getByRole('button', {name:'Autres actions'}).click();
+        await expect(frame.getByRole('menuitem', {name:'Gérer les dossiers…'})).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(frame.getByRole('menu')).toBeHidden();
+      }
     }
     await frame.getByRole('button', {name:'Dossiers'}).click();
     // The embedded gallery does not define the desktop's legacy --bg-pop.
@@ -1176,12 +1192,31 @@ test('detailed list: real files, shared selection, sorting, resizing and present
     await expect(page.locator('#grid')).toHaveClass('gallery-detail-list');
     expect(await page.locator('#grid .card').evaluateAll(els=>els.map(el=>el.dataset.card).sort())).toEqual(rels);
     await expect(page.getByRole('columnheader')).toHaveCount(5);
+    // D'origine, le nom prend toute la place libre : la table finit au bord.
+    const column=(label:string)=>page.getByRole('columnheader').filter({hasText:label});
+    const edge=(label:string)=>column(label).evaluate(el=>Math.round(el.getBoundingClientRect().right));
+    const tableEdge=await page.locator('.gallery-detail-header').evaluate(el=>Math.round(el.getBoundingClientRect().right));
+    expect(await edge('Statut')).toBe(tableEdge);
+    // Le bord d'une colonne suit le pointeur, celui du nom comme les autres.
+    for(const [label,dx] of [['Type',40],['Nom',-120]] as Array<[string,number]>){
+      const handle=page.getByRole('separator',{name:'Largeur : '+label});
+      const from=await edge(label),box=await handle.boundingBox();
+      await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
+      await page.mouse.move(box.x+box.width/2+dx,box.y+box.height/2,{steps:4});await page.mouse.up();
+      expect(await edge(label)).toBe(from+dx);
+    }
+    // Double-clic : largeurs d'origine, le nom reprend la place libre.
+    await page.getByRole('separator',{name:'Largeur : Type'}).dblclick();
     const resize=page.getByRole('separator',{name:'Largeur : Nom'});
-    await resize.focus();await page.keyboard.press('ArrowRight');
-    await expect(resize).toHaveAttribute('aria-valuenow','310');
+    await resize.dblclick();
+    expect(await edge('Statut')).toBe(tableEdge);
+    await resize.focus();
+    const wide=String(Number(await resize.getAttribute('aria-valuenow'))+10);
+    await page.keyboard.press('ArrowRight');
+    await expect(resize).toHaveAttribute('aria-valuenow',wide);
     await page.locator('[data-detail-sort="name"]').click();
     expect(await page.locator('#grid .card').evaluateAll(els=>els.map(el=>el.dataset.card))).toEqual([...rels].sort());
-    await expect(resize).toHaveAttribute('aria-valuenow','310');
+    await expect(resize).toHaveAttribute('aria-valuenow',wide);
     await page.locator('#grid .card').first().locator('[data-act="sel"]').click();
     await expect(page.locator('[data-gallery-toolbar-state="selection"]')).toBeVisible();
     await page.getByRole('button',{name:'Grille',exact:true}).click();
@@ -1196,7 +1231,7 @@ test('detailed list: real files, shared selection, sorting, resizing and present
     await expect.poll(async()=> (await (await page.request.get(new URL('/state',url).href)).json()).presentation?.rows).toBe('compact');
     await page.reload();
     await expect(page.locator('#grid')).toHaveClass('gallery-detail-list');
-    await expect(page.getByRole('separator',{name:'Largeur : Nom'})).toHaveAttribute('aria-valuenow','310');
+    await expect(page.getByRole('separator',{name:'Largeur : Nom'})).toHaveAttribute('aria-valuenow',wide);
     await page.locator('#grid [data-act="lb"][data-rel="preview-alpha.png"]').click();
     await expect(page.locator('#lb')).toHaveClass(/show/);
   });

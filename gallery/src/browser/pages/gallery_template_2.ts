@@ -23,7 +23,9 @@
     '--status-success','--status-warning','--status-error','--font-chrome','--ui-font','--code-font',
     // remplissage des actions (tokens.css) : jamais l'encre en fond de bouton
     '--fill-primary','--fill-primary-hover','--on-fill-primary',
-    '--fill-secondary','--fill-secondary-hover','--fill-secondary-ring'];
+    '--fill-secondary','--fill-secondary-hover','--fill-secondary-ring',
+    // le cadre (en-tête et pied) : ton de l'onglet, ses filets, ses fonds
+    '--surface-app','--surface-header','--surface-inset','--surface-hover','--chrome-line','--chrome-fill'];
   function apply(message: {vars?: Record<string, string>; colorScheme?: string}){
     var v = (message && message.vars) || {};
     var root = document.documentElement.style;

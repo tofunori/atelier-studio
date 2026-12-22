@@ -31,6 +31,13 @@ import type {GalleryRow, GalleryColumn, GalleryPresentation, FigureStroke, Annot
   document.addEventListener('pointerdown', notifyPaneFocus, true);
   document.addEventListener('focusin', notifyPaneFocus, true);
   window.addEventListener('focus', notifyPaneFocus);
+  /* ⌘K, ⌘P, ⌘1, ⌘2, ⌘0 : même relais que atelier_theme.js pour les éditeurs.
+     Ne part que la touche dont la galerie ne s'est pas servie. */
+  var onMac=!/Linux|Win/i.test(navigator.platform);
+  window.addEventListener('keydown',function(e){
+    if(window.parent===window||!(e.metaKey||(!onMac&&e.ctrlKey))||!/^(Key[AKP]|Digit[012]|Backslash)$/.test(e.code)) return;
+    setTimeout(function(){ if(!e.defaultPrevented) window.__atelierPost({type:'atelier-shortcut',code:e.code,shift:e.shiftKey,alt:e.altKey}); },0);
+  });
   /* réadoption : le sessionStorage des iframes peut être purgé par WKWebView →
      nonce perdu = clics muets. Les messages du parent (thème, activation)
      portent le nonce : on le réadopte quand le nôtre a disparu. */
@@ -218,6 +225,17 @@ function fileNameLabel(name: string){
     +'<span class="nm-tail"><span>'+esc(stem.slice(split))+'</span></span>'
     +'<span class="nm-ext">'+esc(ext)+'</span>';
 }
+/** La date comme on la dit : l'heure pour aujourd'hui et hier, le jour et le mois
+ *  pour l'année en cours, l'année au-delà. La date complète reste dans l'infobulle. */
+function shortDate(mtime: number){
+  const date=new Date(mtime*1000); if(!mtime||Number.isNaN(date.getTime())) return '';
+  const now=new Date(), day=(d: Date)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime();
+  const days=Math.round((day(now)-day(date))/86400000);
+  const time=date.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+  if(days===0) return "aujourd’hui, "+time;
+  if(days===1) return 'hier, '+time;
+  return date.toLocaleDateString('fr-CA',date.getFullYear()===now.getFullYear()?{day:'numeric',month:'short'}:{day:'numeric',month:'short',year:'numeric'});
+}
 function esc(s: string){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function escA(s: string){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function chatAttachment(rel: string){
@@ -276,7 +294,7 @@ const HOV_ICONS={
   src:'<path d="M5.6 4.8 2.4 8l3.2 3.2"/><path d="M10.4 4.8 13.6 8l-3.2 3.2"/>',
   board:'<rect x="2.4" y="2.9" width="11.2" height="10.2" rx="1.2"/><path d="M2.4 6.6h11.2M8 6.6v6.5"/>',
   fav:'<path class="fill" d="M8 2.2l1.75 3.6 3.95.57-2.85 2.8.67 3.94L8 11.25l-3.52 1.86.67-3.94-2.85-2.8 3.95-.57z"/>',
-  more:'<circle cx="3.2" cy="8" r=".65" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".65" fill="currentColor" stroke="none"/><circle cx="12.8" cy="8" r=".65" fill="currentColor" stroke="none"/>',
+  more:'<circle cx="3.4" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="12.6" cy="8" r="1" fill="currentColor" stroke="none"/>',
   ok:'<path d="M3.2 8.4 6.4 11.6 12.8 4.8"/>',
   ko:'<path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2"/>',
   wait:'<circle cx="8" cy="8" r="5.4"/><path d="M8 5.2V8l1.9 1.4"/>'
@@ -1342,10 +1360,10 @@ async function lbShow(i: number){
   else{img.src=f.rel+'?v='+f.mtime;pdf.src='';img.onload=()=>{const d=(document.getElementById('lbDims') as HTMLDivElement);if(d&&img.naturalWidth)d.innerHTML=`<b>Image</b><span>${img.naturalWidth} × ${img.naturalHeight} px · ${esc((f.ext||'').toUpperCase())}</span>`;};}
   (document.getElementById('lbCap') as HTMLDivElement).innerHTML=`<b>${esc(f.name)}</b>`;
   lbInfoBtn.title=f.name;
-  const infoRows=[['Dossier',f.folder||'—'],['Modifié',f.mdate||'—'],['Taille',f.size?fmtSize(f.size):'—']];
+  const infoRows=[['Dossier',f.folder||'—'],['Modifié',f.mtime?shortDate(f.mtime):(f.mdate||'—')],['Taille',f.size?fmtSize(f.size):'—']];
   (document.getElementById('lbInfo') as HTMLDivElement).innerHTML=infoRows.map(([k,v])=>`<div class="lb-row"><b>${esc(k)}</b><span>${esc(String(v))}</span></div>`).join('')+'<div class="lb-row" id="lbDims"></div>';
   lbSheetToggle(false);
-  lbNameToast(f.name);
+  if(!EMB&&lb().classList.contains('fs'))lbNameToast(f.name); // ailleurs, le nom se lit dans le pied
   (document.getElementById('lbOriginal') as HTMLAnchorElement).href=f.rel;
   (document.getElementById('lbMore') as HTMLDetailsElement).open=false;
   document.getElementById('lbPosition').textContent=(i+1)+' / '+lbList.length;
@@ -1681,8 +1699,9 @@ function lbFitImage(){
   if(scale<=0)return;
   wrap.style.width=Math.round(img.naturalWidth*scale*lbZoomLevel)+'px';
   wrap.style.height=Math.round(img.naturalHeight*scale*lbZoomLevel)+'px';
-  (document.getElementById('lbFit') as HTMLButtonElement).textContent=lbZoomLevel===1?'Ajuster':Math.round(scale*lbZoomLevel*100)+' %';
-  (document.getElementById('lbFit') as HTMLButtonElement).setAttribute('aria-label','Ajuster toute l’image à la fenêtre');
+  // Le pied dit toujours l'échelle réelle ; « Ajuster » reste un choix du menu.
+  const zoomLabel=document.getElementById('lbZoomLabel');if(zoomLabel)zoomLabel.textContent=Math.round(scale*lbZoomLevel*100)+' %';
+  (document.getElementById('lbFit') as HTMLButtonElement).setAttribute('aria-pressed',String(lbZoomLevel===1));
   if(lb().classList.contains('annot')||lb().classList.contains('notes')){annotLayout();annotRedraw();}
 }
 // Le point sous le curseur (ou, sans curseur, le milieu de la vue) reste à sa
@@ -2006,7 +2025,7 @@ function figureMemberState(f: GalleryRow, members: GalleryRow[]){
   if(!chat && members.some(m=>m.ext===f.ext&&m.mtime-f.mtime>SAME_VERSION_SECONDS)) return {label:'en retard',tone:'warn'};
   return {label:chat?'copie du chat':'plus ancienne',tone:''};
 }
-const fmtSize = (b) => b>1048576?(b/1048576).toFixed(1)+' MB':b>1024?(b/1024).toFixed(0)+' KB':b+' B';
+const fmtSize = (b) => b>1048576?(b/1048576).toFixed(1).replace('.',',')+' Mo':b>1024?(b/1024).toFixed(0)+' Ko':b+' o';
 const imgExt = (e) => e==='png'||e==='jpg'||e==='jpeg'||e==='svg';
 const videoExt = (e) => e==='mp4'||e==='m4v'||e==='mov'||e==='webm';
 const appExt = (e) => e==='docx'||e==='xlsx'||e==='xls'||e==='csv';
@@ -2016,7 +2035,7 @@ const textExt = (e) => codeExt(e)||e==='txt';
 // Cahier Jupyter : s'ouvre dans l'éditeur de cahiers d'Atelier ; la carte montre sa première figure.
 const nbExt = (e) => e==='ipynb';
 // All file types live in this one menu (PNG/PDF/SVG/Video are no longer standalone chips).
-const TYPE_LIST: Array<[string, string]> = [['png','PNG'],['jpg','JPG'],['svg','SVG'],['mp4','Video (mp4/mov/webm)'],['pdf','PDF'],['html','HTML'],['docx','DOCX'],['xlsx','XLSX'],['csv','CSV'],['md','Markdown'],['py','Python'],['ipynb','Jupyter'],['r','R'],['jl','Julia'],['tex','LaTeX'],['sh','Shell'],['txt','Texte']];
+const TYPE_LIST: Array<[string, string]> = [['png','PNG'],['jpg','JPG'],['svg','SVG'],['mp4','Vidéo'],['pdf','PDF'],['html','HTML'],['docx','DOCX'],['xlsx','XLSX'],['csv','CSV'],['md','Markdown'],['py','Python'],['ipynb','Jupyter'],['r','R'],['jl','Julia'],['tex','LaTeX'],['sh','Shell'],['txt','Texte']];
 const DEFAULT_PINNED_TYPES=['png','svg','pdf','html','tex','py','ipynb','jl'];
 const BUILTIN_FILE_PRESETS=[
   {id:'figures',label:'Figures',extensions:['png','svg','pdf']},
@@ -2342,16 +2361,30 @@ let presentationTouched=false;
 const presentationKey=galleryProjectStorageKey('galleryPresentationV1');
 const storedPresentation=readGalleryJson(presentationKey,{});
 let galleryPresentation: GalleryPresentation={mode:storedPresentation?.mode==='list'?'list':'grid',size:Math.max(150,Math.min(320,Number(storedPresentation?.size)||185)),rows:storedPresentation?.rows==='compact'?'compact':'comfortable'};
-const detailColumns: Array<[GalleryColumn, string, number]> =[['name','Nom',300],['type','Type',90],['size','Taille',100],['mtime','Modification',145],['status','Statut',115]];
+const detailColumns: Array<[GalleryColumn, string, number]> =[['name','Nom',190],['type','Type',84],['size','Taille',84],['mtime','Modification',132],['status','Statut',82]];
+/** Les largeurs choisies à la main, et elles seules : les autres colonnes
+ *  gardent celle d'origine et le nom prend la place libre. */
 const detailWidths: Partial<Record<GalleryColumn, number>>={};
-for(const [key,,width] of detailColumns) detailWidths[key]=Math.max(70,Math.min(800,Number(storedPresentation?.widths?.[key])||width));
+const detailWidth=(key: GalleryColumn): number=>detailWidths[key]??detailColumns.find(([column])=>column===key)[2];
+const clampDetailWidth=(width: number): number=>Math.round(Math.max(70,Math.min(2400,width)));
+// Avant, les cinq largeurs étaient enregistrées d'office : celles d'origine ne
+// disent pas un choix.
+const FORMER_DETAIL_WIDTHS: Record<GalleryColumn, number>={name:300,type:90,size:100,mtime:145,status:115};
+function restoreDetailWidths(widths?: Partial<Record<GalleryColumn, number>>){
+  for(const [key] of detailColumns){
+    const width=widths?.[key];
+    if(typeof width==='number'&&Number.isFinite(width)&&width!==FORMER_DETAIL_WIDTHS[key]) detailWidths[key]=clampDetailWidth(width);
+    else delete detailWidths[key];
+  }
+}
+restoreDetailWidths(storedPresentation?.widths);
 function persistPresentation(){presentationTouched=true;try{localStorage.setItem(presentationKey,JSON.stringify({...galleryPresentation,widths:detailWidths}));}catch{}pushState();}
 function restorePresentation(value: Partial<GalleryPresentation> & {widths?: Partial<Record<GalleryColumn, number>>}){
   if(!value||typeof value!=='object')return;
   if(value.mode==='grid'||value.mode==='list')galleryPresentation.mode=value.mode;
   if(Number.isFinite(value.size))galleryPresentation.size=Math.max(150,Math.min(320,value.size));
   if(value.rows==='compact'||value.rows==='comfortable')galleryPresentation.rows=value.rows;
-  for(const [key] of detailColumns)if(Number.isFinite(value.widths?.[key]))detailWidths[key]=Math.max(70,Math.min(800,value.widths[key]));
+  restoreDetailWidths(value.widths);
   applyPresentation();window.dispatchEvent(new CustomEvent('atelier-gallery-presentation-change'));
 }
 function applyPresentation(){
@@ -2361,7 +2394,23 @@ function applyPresentation(){
   document.documentElement.style.setProperty('--card-min',galleryPresentation.size+'px');
   document.documentElement.style.setProperty('--thumb-h',Math.round(galleryPresentation.size*.72)+'px');
   grid.style.setProperty('--detail-row-height',galleryPresentation.rows==='compact'?'34px':'46px');
-  grid.style.setProperty('--detail-columns',detailColumns.map(([key])=>detailWidths[key]+'px').join(' '));
+  // Le nom prend la place libre tant qu'on ne lui a pas choisi une largeur.
+  grid.style.setProperty('--detail-columns',detailColumns.map(([key])=>key==='name'&&!detailWidths.name?`minmax(${detailWidth(key)}px,1fr)`:detailWidth(key)+'px').join(' '));
+  grid.style.setProperty('--detail-min',detailColumns.reduce((sum,[key])=>sum+detailWidth(key),0)+'px');
+  const size=document.getElementById('galSize') as HTMLInputElement|null;
+  if(size){ size.value=String(galleryPresentation.size); size.hidden=galleryPresentation.mode==='list'; }
+}
+// Le pied : la taille suit le geste, l'état ne s'enregistre qu'au relâchement.
+(document.getElementById('galSize') as HTMLInputElement|null)?.addEventListener('input',e=>{galleryPresentation.size=Number((e.target as HTMLInputElement).value);applyPresentation();});
+(document.getElementById('galSize') as HTMLInputElement|null)?.addEventListener('change',e=>window.__galleryPresentation.set({size:Number((e.target as HTMLInputElement).value)}));
+/** « 25 fichiers », ou « 25 sur 40 fichiers » quand les formats ou un filtre en
+ *  retiennent (une pile compte pour tous ses fichiers). */
+function paintCount(list: GalleryRow[], folder: string){
+  const where=document.getElementById('galCount'); if(!where) return;
+  const shown=list.reduce((n,f)=>n+(figureGroups.get(f.rel)?.length||1),0);
+  const total=FILES.filter(f=>(showArch||!f.archive||!!folder)&&(showHidden||!(hidden.has(f.rel)||matchesRule(f.rel)))&&(!folder||inFolderScope(f.folder,folder))).length;
+  const number=(n: number)=>n.toLocaleString('fr-CA');
+  where.textContent=shown<total?`${number(shown)} sur ${number(total)} fichiers`:`${number(shown)} fichier${shown>1?'s':''}`;
 }
 window.__galleryPresentation={
   getState(){return {...galleryPresentation};},
@@ -2383,16 +2432,34 @@ function detailHeader(sort: string){
   return '<div class="gallery-detail-header" role="row">'+detailColumns.map(([key,label])=>{
     const active=sort===key||sort===key+'_desc'||sort===key+'_asc';
     const descending=sort.endsWith('_desc')||(key==='mtime'||key==='size')&&!sort.endsWith('_asc');
-    return '<div role="columnheader" aria-sort="'+(active?(descending?'descending':'ascending'):'none')+'"><button data-detail-sort="'+key+'">'+label+(active?(descending?' ↓':' ↑'):'')+'</button><span class="gallery-column-resize" role="separator" tabindex="0" aria-label="Largeur : '+label+'" aria-orientation="vertical" aria-valuemin="70" aria-valuemax="800" aria-valuenow="'+detailWidths[key]+'" data-detail-resize="'+key+'"></span></div>';
+    return '<div role="columnheader" aria-sort="'+(active?(descending?'descending':'ascending'):'none')+'"><button data-detail-sort="'+key+'">'+label+(active?(descending?' ↓':' ↑'):'')+'</button><span class="gallery-column-resize" role="separator" tabindex="0" aria-label="Largeur : '+label+'" aria-orientation="vertical" aria-valuemin="70" aria-valuemax="2400" aria-valuenow="'+detailWidth(key)+'" data-detail-resize="'+key+'"></span></div>';
   }).join('')+'</div>';
 }
 function bindDetailHeader(grid: HTMLElement){
   grid.querySelectorAll<HTMLElement>('[data-detail-sort]').forEach((button)=>button.onclick=()=>{const key=button.dataset.detailSort;detailSort(key);(grid.querySelector('[data-detail-sort="'+key+'"]') as HTMLElement).focus();});
+  const nameCell=grid.querySelector<HTMLElement>('.gallery-detail-header>[role=columnheader]');
   grid.querySelectorAll<HTMLElement>('[data-detail-resize]').forEach((handle)=>{
-    const key=handle.dataset.detailResize;
-    const resize=(width)=>{detailWidths[key]=Math.max(70,Math.min(800,width));handle.setAttribute('aria-valuenow',detailWidths[key]);applyPresentation();persistPresentation();};
-    handle.onkeydown=(e)=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();e.stopPropagation();resize(detailWidths[key]+(e.key==='ArrowRight'?10:-10));}};
-    handle.onpointerdown=(e)=>{e.preventDefault();e.stopPropagation();const x=e.clientX,width=detailWidths[key];handle.setPointerCapture(e.pointerId);handle.onpointermove=(ev)=>resize(width+ev.clientX-x);handle.onpointerup=handle.onpointercancel=()=>{handle.onpointermove=null;};};
+    const key=handle.dataset.detailResize as GalleryColumn;
+    const shown=()=>Math.round(handle.parentElement.getBoundingClientRect().width);
+    const announce=()=>handle.setAttribute('aria-valuenow',String(shown()));
+    const resize=(width: number)=>{
+      // Tant que le nom prend la place libre, le bord des autres colonnes ne peut
+      // pas suivre le pointeur : au premier geste, il garde la largeur qu'il a.
+      if(!detailWidths.name) detailWidths.name=clampDetailWidth(nameCell.getBoundingClientRect().width);
+      detailWidths[key]=clampDetailWidth(width);
+      applyPresentation();persistPresentation();announce();
+    };
+    handle.onfocus=announce;
+    handle.onkeydown=(e)=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();e.stopPropagation();resize(shown()+(e.key==='ArrowRight'?10:-10));}};
+    handle.onpointerdown=(e)=>{
+      e.preventDefault();e.stopPropagation();
+      const x=e.clientX,width=shown();let moved=false;
+      handle.setPointerCapture(e.pointerId);
+      handle.onpointermove=(ev)=>{moved=moved||Math.abs(ev.clientX-x)>2;if(moved)resize(width+ev.clientX-x);};
+      handle.onpointerup=handle.onpointercancel=()=>{handle.onpointermove=null;};
+    };
+    // Double-clic : la colonne reprend sa largeur d'origine.
+    handle.ondblclick=(e)=>{e.stopPropagation();delete detailWidths[key];applyPresentation();persistPresentation();announce();};
   });
 }
 (document.getElementById('grid') as HTMLElement).addEventListener('dblclick',e=>{const row=(e.target as Element).closest<HTMLDivElement>('.gallery-detail-row');if(row&&!(e.target as Element).closest<HTMLButtonElement>('button'))lbOpenAny(row.dataset.card);});
@@ -2453,6 +2520,7 @@ function render(){
     return b.mtime-a.mtime;
   });
   list = groupFigureVersions(list);
+  paintCount(list,fld);
   lbList = list.filter(f=>imgExt(f.ext)||videoExt(f.ext)||f.ext==='pdf'||f.ext==='md'||textExt(f.ext)||nbExt(f.ext));
   lbListSaved=null; // la vue vient d'être rebâtie : plus rien à restaurer
   const grid=(document.getElementById('grid') as HTMLElement);
@@ -2473,27 +2541,30 @@ function render(){
   }
   const MAX=600;
   const slice=list.slice(0,MAX);
+  // Deux tailles de vignette en cache : au-delà des petites cartes, 480 px
+  // étaient agrandis sur un écran Retina et la figure devenait floue.
+  const thumbWidth = galleryPresentation.size>205 ? 960 : 480;
   renderedRels = slice.map(f=>f.rel);   // display order for Shift-click range selection
   grid.innerHTML = (galleryPresentation.mode==='list'?detailHeader(sort):'') + slice.map(f=>{
     if(galleryPresentation.mode==='list'){
       const selected=selSet.has(f.rel), wf=workflowLabel(workflow[f.rel]);
       return `<div class="card gallery-detail-row ${selectedRel===f.rel?'sel2':''} ${selected?'bulk-selected':''}" data-card="${escA(f.rel)}" role="row" aria-selected="${selected}">
         <div class="gallery-detail-name" role="gridcell"><button class="selbox ${selected?'on':''}" data-act="sel" data-rel="${escA(f.rel)}" aria-label="Sélectionner ${escA(f.name)}" aria-pressed="${selected}">${selGlyph(selected)}</button><button class="gallery-detail-open" data-act="${imgExt(f.ext)||videoExt(f.ext)||f.ext==='pdf'||f.ext==='md'||textExt(f.ext)||nbExt(f.ext)?'lb':'open'}" data-rel="${escA(f.rel)}" title="${escA(f.rel)}">${esc(f.name)}</button>${figureGroups.has(f.rel)?`<span class="stackn" title="${figureGroups.get(f.rel).length} fichiers pour cette figure">${figureGroups.get(f.rel).length}</span>`:''}${favs.has(f.rel)?'<span class="fv">★</span>':''}</div>
-        <div role="gridcell">${esc(f.ext.toUpperCase())}</div><div role="gridcell">${fmtSize(f.size)}</div><div role="gridcell">${esc(f.mdate)}</div><div role="gridcell" class="gallery-detail-status"><span>${esc(wf)}</span><button data-act="more" data-rel="${escA(f.rel)}" aria-label="Actions pour ${escA(f.name)}">${hovIco('more')}</button></div>
+        <div role="gridcell">${esc(f.ext.toUpperCase())}</div><div role="gridcell">${fmtSize(f.size)}</div><div role="gridcell" title="${escA(f.mdate)}">${esc(shortDate(f.mtime))}</div><div role="gridcell" class="gallery-detail-status"><span>${esc(wf)}</span><button data-act="more" data-rel="${escA(f.rel)}" aria-label="Actions pour ${escA(f.name)}">${hovIco('more')}</button></div>
       </div>`;
     }
     const isImg = imgExt(f.ext);
     const isHtml = f.ext === 'html' || f.ext === 'htm';
     // images: light downscaled thumbnail from the server (full-res stays in the lightbox);
     // html: headless-Chrome render of the page; pdf/office: build-time qlmanage thumb.
-    const tsrc = (isImg || isHtml) ? '/thumb?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&w=480&v='+f.mtime : (f.thumb||null);
+    const tsrc = (isImg || isHtml) ? '/thumb?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&w='+thumbWidth+'&v='+f.mtime : (f.thumb||null);
     const imgTag = isImg
       ? `<img loading="lazy" decoding="async" src="${escA(tsrc)}" data-full="${escA(f.rel)}?v=${f.mtime}" onerror="this.onerror=null;this.src=this.dataset.full" alt="">`
       : isHtml
       ? `<img loading="lazy" decoding="async" src="${escA(tsrc)}" alt="" onerror="this.onerror=null;this.remove()">`
       : `<img loading="lazy" decoding="async" src="${escA(tsrc)}" alt="">`;
     const thumb = nbExt(f.ext)
-      ? `<div class="thumb"><img loading="lazy" decoding="async" src="${escA('/thumb?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&w=480&v='+f.mtime)}" data-nb="${escA(f.rel)}" alt="" onerror="galleryNotebookNoFigure(this)"></div>`
+      ? `<div class="thumb"><img loading="lazy" decoding="async" src="${escA('/thumb?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&w='+thumbWidth+'&v='+f.mtime)}" data-nb="${escA(f.rel)}" alt="" onerror="galleryNotebookNoFigure(this)"></div>`
       : f.code
       ? `<div class="snip" data-snip="${escA(f.rel)}"></div>`
       : f.ext === 'docx'
@@ -2527,10 +2598,10 @@ function render(){
       </div>
       <div class="meta">
         <div class="nm" title="${escA(cardName)}" aria-label="${escA(cardName)}">${fileNameLabel(cardName)}</div>
-        <div class="row2">${isFav?'<span class="fv">★</span>':''}${rt?`<span class="rt">★${rt}</span>`:''}${arch}${hidTag}${wfTag}<span class="mf" title="${escA(f.rel)} · ${fmtSize(f.size)}">${esc(pile?pileExts.join(' · '):f.ext.toUpperCase())}</span><span class="md" title="${escA(f.rel)} · ${fmtSize(f.size)} · créé le ${escA(f.bdate)} · modifié le ${escA(f.mdate)}">${esc((sort.startsWith('btime')?f.bdate:f.mdate).slice(0,10))}</span></div>
+        <div class="row2">${isFav?'<span class="fv">★</span>':''}${rt?`<span class="rt">★${rt}</span>`:''}${arch}${hidTag}${wfTag}<span class="md" title="${escA(f.rel)} · ${fmtSize(f.size)} · créé le ${escA(f.bdate)} · modifié le ${escA(f.mdate)}">${esc(shortDate(sort.startsWith('btime')?f.btime:f.mtime))}</span>${pile&&pileExts.length>1?`<span class="mf" title="${escA(f.rel)} · ${fmtSize(f.size)}">${esc(pileExts.join(' · '))}</span>`:''}</div>
       </div>
     </div>`;
-  }).join('') + (list.length>MAX?`<div class="empty">… and ${list.length-MAX} more. Refine your search to see them.</div>`:'');
+  }).join('') + (list.length>MAX?`<div class="empty">Encore ${(list.length-MAX).toLocaleString('fr-CA')} fichier${list.length-MAX>1?'s':''}. Préciser la recherche pour les voir.</div>`:'');
   if(galleryPresentation.mode==='list') bindDetailHeader(grid);
   grid.querySelectorAll<HTMLDivElement>('.snip[data-snip]').forEach(el=>snipObserver.observe(el));
   grid.querySelectorAll<HTMLDivElement>('.docx-page[data-docx]').forEach(el=>docxObserver.observe(el));
@@ -2703,11 +2774,9 @@ const lbPosition=document.createElement('span');lbPosition.id='lbPosition';(docu
 // affiche une version, « Comparer » met deux versions face à face.
 const lbFigureNavigation=document.createElement('div');lbFigureNavigation.id='lbFigureNavigation';
 lbFigureNavigation.setAttribute('role','group');lbFigureNavigation.setAttribute('aria-label','Parcourir les figures');
-lbFigureNavigation.append('Figures ',(document.getElementById('lbPrev') as HTMLButtonElement),lbPosition,(document.getElementById('lbNext') as HTMLButtonElement));
-lbSheet.append(lbFigureNavigation);
-const lbNavStyle=document.createElement('style');
-lbNavStyle.textContent='#lbFigureNavigation{display:flex;align-items:center;gap:4px;margin-top:8px;color:var(--muted);font-size:11px}#lb #lbFigureNavigation .lbBtn{position:static;display:inline-flex;align-items:center;justify-content:center}';
-document.head.appendChild(lbNavStyle);
+lbFigureNavigation.append((document.getElementById('lbPrev') as HTMLButtonElement),lbPosition,(document.getElementById('lbNext') as HTMLButtonElement));
+// Posée dans le pied par gallery_viewer_toolbar.ts : ‹ 3 / 22 ›, comme les pages d'un PDF.
+lb().append(lbFigureNavigation);
 const HISTORY_EXTS=['png','jpg','jpeg'];
 const HIST_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 12a7.8 7.8 0 1 0 2.3-5.5"/><path d="M3.9 3.9v3.9h3.9"/><path d="M12 8v4l2.7 2"/></svg>';
 const CMP_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 4.5v15"/></svg>';
