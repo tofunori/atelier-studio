@@ -160,8 +160,9 @@ export default function TopBar({
   const chatVisible = layout !== "atelier";
   // Tout ce que l'atelier ouvre commence par une barre (--surface-header) :
   // l'onglet actif en prend le ton pour s'y fondre (Graphite, 2026-11-15).
-  // Seul l'accueil de l'éditeur, une page sans barre, garde le fond du panneau.
-  const atelierTopBar = showAtelier && (documentActive || !ideActive);
+  // Seuls l'accueil de l'éditeur et les Preuves, des pages sans barre, gardent
+  // le fond du panneau.
+  const atelierTopBar = showAtelier && (documentActive || (!ideActive && activeSurface !== "preuves"));
   const handleTopBarMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !isNonMacTauriWindow()) return;
     const target = e.target as HTMLElement | null;

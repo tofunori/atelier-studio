@@ -19,10 +19,12 @@ import { wsSend } from "../lib/wsBus";
 import { evidencePinsSnapshot, subscribeEvidencePins, type EvidencePin } from "../lib/evidencePins";
 import { openGbrainPassage, openRagdocPassage, openZoteroPassage } from "./chat/md";
 import { CopyIcon } from "./icons";
-import { EmptyState, IconButton, RowButton, SurfaceHeader } from "./ui";
+import { EmptyState, IconButton, RowButton } from "./ui";
+import { SurfaceFoot } from "./ui/SurfaceBar";
 import { showSuccess } from "./ui/toast";
+import "./EvidenceSurface.css";
 
-import { LucidePin } from "lucide-react";
+import { PinOffIcon } from "lucide-react";
 type EvidenceGroup = { key: string | null; pins: EvidencePin[] };
 
 /** Groupe les épingles par phrase appuyée (`supports.text`, `null` = « Sans
@@ -47,12 +49,6 @@ function groupPins(pins: EvidencePin[]): EvidenceGroup[] {
     return b.pins[0].ts - a.pins[0].ts;
   });
   return groups;
-}
-
-function PinIcon() {
-  return (
-    <LucidePin size={12} />
-  );
 }
 
 function openPin(pin: EvidencePin) {
@@ -83,6 +79,9 @@ function copyCitation(pin: EvidencePin) {
   });
 }
 
+/** Une source autre que Zotero se nomme ; Zotero va de soi. */
+const ORIGIN: Partial<Record<EvidencePin["source"], string>> = { gbrain: "gbrain", ragdoc: "Ragdoc" };
+
 /** Raison pour laquelle une épingle ne peut pas s'ouvrir, sinon null. */
 function pinUnavailable(pin: EvidencePin, integrations: IntegrationsEffective): string | null {
   if (pin.source === "ragdoc" && !integrations.ragdoc) return t("kb.ragdoc-off");
@@ -109,28 +108,24 @@ function EvidenceRow({ pin, onUnpin, unavailable }: {
           {hasQuote ? pin.quote : t("preuves.open-source", { source: pin.citeLabel })}
         </span>
         <span className="evidence-row-meta">
-          <span
-            className={isGbrain ? "evidence-meta-kind is-gbrain" : "evidence-meta-kind"}
-            aria-hidden="true"
-          />
-          <span className="evidence-meta-src">{pin.citeLabel}</span>
-          {pin.source !== "gbrain" && pin.page > 0 && <span className="evidence-meta-page">p. {pin.page}</span>}
+          {[
+            hasQuote && <span key="src" className="evidence-meta-src">{pin.citeLabel}</span>,
+            pin.source !== "gbrain" && pin.page > 0 && <span key="page" className="evidence-meta-page">p. {pin.page}</span>,
+            ORIGIN[pin.source] && <span key="origin" className="evidence-meta-page">{ORIGIN[pin.source]}</span>,
+          ]}
         </span>
       </RowButton>
       <span className="evidence-actions">
         <IconButton
-          className="evidence-copy"
+          size="s"
           label={t(isGbrain ? "preuves.copy-quote" : "preuves.copy-cite")}
+          title={t(isGbrain ? "preuves.copy-quote" : "preuves.copy-cite")}
           onClick={() => copyCitation(pin)}
         >
-          <CopyIcon size={12} />
+          <CopyIcon size={14} />
         </IconButton>
-        <IconButton
-          className="evidence-unpin"
-          label={t("passage.unpin")}
-          onClick={() => onUnpin(pin)}
-        >
-          <PinIcon />
+        <IconButton size="s" label={t("passage.unpin")} title={t("passage.unpin")} onClick={() => onUnpin(pin)}>
+          <PinOffIcon size={14} />
         </IconButton>
       </span>
     </div>
@@ -154,28 +149,33 @@ export default function EvidenceSurface({ projectRoot }: { projectRoot: string |
     wsSend({ type: "unpinPassage", projectRoot, pinId: pin.id });
   }
 
+  if (groups.length === 0) {
+    return (
+      <div className="evidence-surface">
+        <EmptyState title={t("preuves.empty")} description={t("preuves.empty-help")} />
+      </div>
+    );
+  }
+  const count = store.pins.length;
   return (
     <div className="evidence-surface">
-      <SurfaceHeader title={t("atelier.preuves")} />
       <div className="evidence-body">
-        {groups.length === 0 && <EmptyState title={t("preuves.empty")} />}
-        {groups.map((group) => (
-          <div key={group.key ?? "sans-ancrage"} className="evidence-group" data-testid="evidence-group">
-            <div className="evidence-group-title">
-              <span className="evidence-group-quote">{group.key ?? t("preuves.sans-ancrage")}</span>
-              {group.key !== null && group.pins[0].supports
-                && (group.pins[0].supports.file || group.pins[0].supports.lines) && (
-                <span className="evidence-group-loc">
-                  {[group.pins[0].supports.file, group.pins[0].supports.lines].filter(Boolean).join(" · ")}
-                </span>
-              )}
-            </div>
-            {group.pins.map((pin) => (
-              <EvidenceRow key={pin.id} pin={pin} onUnpin={unpin} unavailable={pinUnavailable(pin, integrations)} />
-            ))}
-          </div>
-        ))}
+        {groups.map((group) => {
+          const place = [group.pins[0].supports?.file, group.pins[0].supports?.lines].filter(Boolean).join(" · ");
+          return (
+            <section key={group.key ?? "sans-ancrage"} className="evidence-group" data-testid="evidence-group">
+              <h3 className="evidence-group-title" data-loose={group.key === null || undefined}>
+                <span className="evidence-group-quote">{group.key ?? t("preuves.sans-ancrage")}</span>
+                {place && <span className="evidence-group-loc">{place}</span>}
+              </h3>
+              {group.pins.map((pin) => (
+                <EvidenceRow key={pin.id} pin={pin} onUnpin={unpin} unavailable={pinUnavailable(pin, integrations)} />
+              ))}
+            </section>
+          );
+        })}
       </div>
+      <SurfaceFoot>{t(count === 1 ? "preuves.count-one" : "preuves.count", { n: count })}</SurfaceFoot>
     </div>
   );
 }

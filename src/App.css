@@ -5539,7 +5539,7 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .passage-card-source svg { flex: none; color: var(--info); }
 .passage-card-source .evidence-meta-src { min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
-.passage-card-meta .evidence-meta-page { flex: none; color: var(--text-muted); }
+.passage-card-meta .evidence-meta-page { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .passage-card-meta .evidence-meta-page::before { content: "·"; margin-right: 4px; }
 .passage-card .passage-card-collapse { flex: none; padding: 0; font-size: var(--fs-m); color: var(--text-muted); }
 .passage-card-tools { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: none;
@@ -5563,45 +5563,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
     color: var(--info); background: transparent; }
 }
 @media (prefers-reduced-motion: reduce) { .passage-card, .passage-card-tools { transition: none; } }
-
-/* Surface Preuves (plan Preuves, tâche 7) : panneau par projet des passages
-   épinglés (PassageCard, tâches 5+6) — groupés par phrase de manuscrit
-   appuyée (pin.supports.text) ; « Sans ancrage » (pins sans supports) ferme
-   toujours la liste. Rangée = citation ellipsée + méta, deux actions
-   (copier la citation, retirer l'épingle). */
-.evidence-surface { height: 100%; overflow: hidden; display: flex; flex-direction: column; }
-.evidence-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px;
-  display: flex; flex-direction: column; gap: 20px; }
-.evidence-group { display: flex; flex-direction: column; gap: 4px; }
-.evidence-group-title { display: flex; align-items: baseline; gap: 8px; padding: 0 4px 2px;
-  min-width: 0; }
-.evidence-group-quote { font-size: var(--fs-m); font-weight: 500;
-  color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  min-width: 0; }
-.evidence-group-loc { flex: none; font-size: var(--fs-xs); color: var(--text-muted);
-  font-variant-numeric: tabular-nums; }
-.evidence-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px;
-  border-radius: var(--r-s); }
-.evidence-row:hover { background: var(--bg-ctl); }
-.evidence-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-/* même voix citée que la carte du chat (SURF-25) : serif romain, 13/1.5 */
-.evidence-row-quote { font-family: var(--quote-font); font-size: var(--fs-l); color: var(--text-primary);
-  line-height: 1.5; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical; overflow: hidden; }
-.evidence-row-quote.is-absent { font-family: inherit; color: var(--text-secondary); }
-.evidence-row-meta { display: flex; align-items: baseline; gap: 6px; min-width: 0;
-  font-size: var(--fs-s); color: var(--text-muted); font-variant-numeric: tabular-nums; }
-/* vocabulaire commun aux deux surfaces (Preuves + carte du chat) — plan 066 */
-.evidence-meta-src { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.evidence-meta-page { flex: none; font-variant-numeric: tabular-nums; color: var(--text-muted); }
-.evidence-meta-kind { flex: none; width: 5px; height: 5px; border-radius: var(--r-pill);
-  background: var(--text-disabled); }
-.evidence-meta-kind.is-gbrain { background: var(--accent); }
-.evidence-actions { flex: none; display: flex; gap: 2px; opacity: 0;
-  transition: opacity var(--motion-fast) var(--ease-out); }
-.evidence-row:hover .evidence-actions, .evidence-row:focus-within .evidence-actions { opacity: 1; }
-.evidence-copy { flex: none; color: var(--text-muted); }
-.evidence-unpin { flex: none; color: var(--accent-text); }
 
 /* épinglage depuis le browser : coche accent (réussi) / rouge sémantique (échec) */
 .browser-bar .kb-flash-ok, .browser-bar .kb-flash-ok:hover,
