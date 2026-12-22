@@ -22,7 +22,7 @@ const OPTIONS_MODELE_REFORMULATION: { value: string; label: string }[] = [
   { value: "codex:gpt-5.6-sol", label: "GPT-5.6 sol" },
   { value: "codex:gpt-5.5", label: "GPT-5.5" },
   { value: "claude:claude-haiku-5-5", label: "Haiku 5.5 · rapide" },
-  { value: "claude:claude-sonnet-5-5", label: "Sonnet 5.5" },
+  { value: "claude:claude-sonnet-5-6", label: "Sonnet 5.6" },
 ];
 
 const EVENT_CONSIGNE_REFORMULEE = "consigne-reformulee";

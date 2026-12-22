@@ -98,7 +98,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // modèle et un effort qui tiennent dans un abonnement d'entrée de gamme.
   // Opus · 1M en xhigh reste un choix d'un clic dans le sélecteur. Un profil
   // existant garde ses valeurs enregistrées : aucune promotion ne l'accompagne.
-  defaultModel: { claude: "claude-sonnet-5-5", codex: "gpt-5.6-sol" },
+  defaultModel: { claude: "claude-sonnet-5-6", codex: "gpt-5.6-sol" },
   defaultEffort: { claude: "high", codex: "medium", grok: "high", opencode: "medium" },
   defaultPermissionMode: "acceptEdits",
   threadOrder: "recent",
@@ -152,9 +152,9 @@ const KEY = "atelier-studio.settings";
 const LEGACY_FAVORITE_MODELS_KEY = "atelier-studio.favModels";
 const CLAUDE_DEFAULTS_MIGRATION_KEY = "atelier-studio.defaults.claude-opus-5-1m";
 /** Cible des deux promotions Claude historiques (Sonnet 5 puis Opus 5 → Opus
- * 5.5 · 1M). Figée ici : elles suivent un ANCIEN défaut enregistré et ne
+ * courant · 1M). Figée ici : elles suivent un ANCIEN défaut enregistré et ne
  * doivent pas se mettre à viser le défaut des profils neufs quand il change. */
-const CLAUDE_PROMOTED_FROM_OLD_DEFAULT = "claude-opus-5-5[1m]";
+const CLAUDE_PROMOTED_FROM_OLD_DEFAULT = "claude-opus-5-6[1m]";
 const DEFAULT_MIGRATIONS_KEY = "atelier-studio.defaults.applied";
 
 /** Promotions de défauts déjà appliquées à CE profil, par id. */
@@ -293,8 +293,8 @@ function promoteDefaults(stored: Partial<Settings>): Partial<Settings> {
   return promoted;
 }
 
-/** Migre les modèles Claude retirés du catalogue (Fable 5, Fable 5.1, Opus 5, Opus 4.8,
- * Sonnet 5, Haiku 4.5) vers leur remplaçant, partout où un choix est
+/** Migre les modèles Claude retirés du catalogue (anciens Fable, Opus,
+ * Sonnet et Haiku, voir RETIRED_CLAUDE_MODELS) vers leur remplaçant, partout où un choix est
  * enregistré : défaut, favoris (sans doublon), efforts par modèle, relecture
  * automatique, reformulation des consignes. Idempotente, et rend le MÊME objet
  * quand rien ne change : elle passe au chargement ET sur chaque miroir disque
