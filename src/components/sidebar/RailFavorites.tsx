@@ -5,7 +5,8 @@ import type { Thread } from "../../lib/ws";
 import { CHAT_SEALS, ChatSeal, chatSealFor, type ChatSealId } from "./ChatSeal";
 import { IconButton } from "../ui/IconButton";
 import { LazyDropdownMenu } from "../ui/LazyDropdownMenu";
-import { RailSignalMark, signalLabel } from "../RailSignalMark";
+import { RailSignalMark } from "../RailSignalMark";
+import { signalLabel } from "../../lib/railSignalLabel";
 import type { RailSignal } from "../../lib/railSignals";
 
 export type RailFavoritesProps = {

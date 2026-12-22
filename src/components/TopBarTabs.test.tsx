@@ -125,6 +125,15 @@ describe("TopBarTabs", () => {
     expect(container.querySelector(".topbar-tabs")).toBeNull();
   });
 
+  it("suit la largeur de la barre dès le premier document ouvert", () => {
+    const observe = vi.spyOn(ResizeObserver.prototype, "observe");
+    const { rerender } = renderUi(<TopBarTabs {...props({ tabs: [] })} />);
+    expect(observe).not.toHaveBeenCalled();
+    rerender(<TopBarTabs {...props()} />);
+    expect(observe).toHaveBeenCalledTimes(1);
+    observe.mockRestore();
+  });
+
   it("écrit le nom complet de chaque onglet et marque l'actif", () => {
     const { container } = renderUi(<TopBarTabs {...props()} />);
     expect(container.querySelectorAll(".topbar-tab").length).toBe(4);

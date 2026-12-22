@@ -237,6 +237,10 @@ export default function TopBarTabs(p: {
     if (next < tabs.length) { setFit(next === 0 && getComputedStyle(tabs[0]).display === "none" ? 0 : Math.max(1, next)); return; }
     if (!same(fits, sizes.fits)) setSizes({ widths: known, fits });
   });
+  // Sans document, rien n'est rendu : la barre se surveille dès le premier
+  // ouvert. Posé au montage seulement, l'observateur ne trouvait rien à suivre
+  // et resserrer la fenêtre coupait les derniers onglets et leur « +N ».
+  const empty = documents.length === 0;
   useLayoutEffect(() => {
     const element = strip.current;
     const host = element?.closest(".topbar-right") ?? element?.parentElement;
@@ -253,11 +257,11 @@ export default function TopBarTabs(p: {
     });
     observer.observe(host);
     return () => observer.disconnect();
-  }, []);
+  }, [empty]);
 
   // aucun document ouvert : le ruban DISPARAÎT au lieu d'afficher un vide —
   // la barre retrouve exactement sa forme d'avant le lot 068
-  if (documents.length === 0) return null;
+  if (empty) return null;
 
   // l'onglet actif reste toujours dans la barre, à la dernière place visible
   const shown = Math.min(fit, MAX_TABS);

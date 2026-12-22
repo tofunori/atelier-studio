@@ -77,10 +77,11 @@ export function fileSearch(paths: readonly string[]) {
     files(query: string, limit: number, recent: readonly string[] = []): Scored<string>[] {
       files ??= paths.filter((path) => !GENERATED.test(path)).map(entryOf).sort(shortFirst);
       const terms = termsOf(query);
+      const near = new Set(recent);
       const found: Scored<string>[] = [];
       for (const { path, name, whole } of files) {
         const value = score(terms, name, whole);
-        if (value) found.push({ item: path, score: value > LOOSE && recent.includes(path) ? value + 4 : value });
+        if (value) found.push({ item: path, score: value > LOOSE && near.has(path) ? value + 4 : value });
       }
       return best(found, limit);
     },

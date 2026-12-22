@@ -1,9 +1,7 @@
 // Coin d'une puce du rail (piste B, 2026-10-21) : l'anneau tourne pour un
 // agent, un point pour le reste (lib/railSignals). Classes préfixées sig- :
 // `.dot.unread` existe déjà ailleurs (vert) et repeignait le point.
-import { signalLabel, type RailSignal } from "../lib/railSignalLabel";
-
-export { signalLabel };
+import type { RailSignal } from "../lib/railSignalLabel";
 
 export function RailSignalMark({ signal }: { signal: RailSignal | null | undefined }) {
   if (!signal) return null;
