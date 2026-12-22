@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import AtelierPane, { type AtelierTab } from "./AtelierPane";
@@ -31,7 +31,13 @@ describe("AtelierPane — bouton de pane d'un cahier", () => {
       onOpenExplorer={vi.fn()} layout="split" onToggleExpand={vi.fn()}
     /></>);
     const nb = await screen.findByTestId("nb");
-    const button = nb.querySelector<HTMLButtonElement>("button")!;
+    // Base UI pose `aria-expanded` quand le bouton est branché au menu, un rendu
+    // après son apparition : un clic plus tôt est perdu (CI rouge par moments).
+    const button = await waitFor(() => {
+      const found = nb.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      expect(found).not.toBeNull();
+      return found!;
+    });
     fireEvent.pointerDown(button, { button: 0, ctrlKey: false });
     fireEvent.click(button);
     expect(await screen.findAllByRole("menuitem", { name: t("workspace.split-right") })).toHaveLength(1);
