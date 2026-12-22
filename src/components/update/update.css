@@ -31,6 +31,3 @@
   transition: transform var(--motion-fast) var(--ease-out);
 }
 @media (prefers-reduced-motion: reduce) { .upd-bar > b { transition: none; } }
-/* bouton neutre plein, sans contour (maquette : --bg-ctl, --fg) */
-.upd-actions .ui-btn--secondary.ui-btn { background: var(--bg-ctl); border-color: transparent; color: var(--text-primary); }
-.upd-actions .ui-btn--secondary.ui-btn:hover { background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-ctl)); }

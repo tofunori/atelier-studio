@@ -17,7 +17,7 @@ const buttonVariants = cva(
         outline:
           "tw:border-border tw:bg-background tw:hover:bg-[var(--surface-hover)] tw:hover:text-foreground tw:aria-expanded:bg-muted tw:aria-expanded:text-foreground tw:data-[popup-open]:bg-muted tw:data-[popup-open]:text-foreground tw:aria-pressed:bg-muted tw:aria-pressed:text-foreground",
         secondary:
-          "tw:border-fill-secondary-ring tw:bg-fill-secondary tw:text-secondary-foreground tw:hover:bg-fill-secondary-hover tw:aria-expanded:bg-fill-secondary-hover tw:aria-expanded:text-secondary-foreground tw:data-[popup-open]:bg-fill-secondary-hover tw:data-[popup-open]:text-secondary-foreground tw:aria-pressed:bg-fill-secondary-hover tw:aria-pressed:text-secondary-foreground",
+          "tw:border-fill-secondary-ring tw:bg-fill-secondary tw:hover:bg-fill-secondary-hover tw:aria-expanded:bg-fill-secondary-hover tw:data-[popup-open]:bg-fill-secondary-hover tw:aria-pressed:bg-fill-secondary-hover",
         ghost:
           "tw:bg-transparent tw:hover:bg-[var(--surface-hover)] tw:hover:text-foreground tw:aria-expanded:bg-muted tw:aria-expanded:text-foreground tw:data-[popup-open]:bg-muted tw:data-[popup-open]:text-foreground tw:aria-pressed:bg-muted tw:aria-pressed:text-foreground",
         destructive:

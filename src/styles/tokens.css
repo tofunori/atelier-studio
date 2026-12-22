@@ -95,7 +95,8 @@
    * d'option = changer ces valeurs, rien d'autre. La galerie les reçoit par
    * atelier_theme.js (liste ROLES).
    * Option A « relief » (retenue) : aplat du ton des bordures, texte encre ;
-   *   le secondaire devient un contour pour rester distinct du principal.
+   *   le secondaire est le même gris, un cran plus éteint, sans contour. Il est
+   *   translucide pour tenir aussi sur un menu ou une carte.
    * Option B « accent plein » :
    *   --fill-primary: var(--accent);
    *   --fill-primary-hover: var(--accent-hover);
@@ -111,9 +112,9 @@
   --fill-primary: var(--border-default);
   --fill-primary-hover: color-mix(in srgb, var(--border-default) 84%, var(--text-primary) 16%);
   --on-fill-primary: var(--text-primary);
-  --fill-secondary: transparent;
-  --fill-secondary-hover: var(--surface-inset);
-  --fill-secondary-ring: var(--border-default);
+  --fill-secondary: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  --fill-secondary-hover: color-mix(in srgb, var(--text-primary) 13%, transparent);
+  --fill-secondary-ring: transparent;
   /* Interrupteur allumé : piste à 22 % d'accent, pastille accent (option C du
    * lot 3, 2026-12-22). Une piste pleine faisait du moindre réglage le point
    * le plus coloré de l'écran. */
