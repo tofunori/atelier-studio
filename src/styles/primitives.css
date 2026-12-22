@@ -71,6 +71,12 @@
  * zone invisible étendue, sans chevauchement géré par l'espacement appelant */
 .ui-iconbtn--hit40::after { content: ""; position: absolute; inset: 50% auto auto 50%;
   width: 40px; height: 40px; transform: translate(-50%, -50%); }
+/* La croix d'une fenêtre ou d'un volet tient dans son coin. Règle hors couche :
+ * le `position: relative` d'un .ui-iconbtn l'emportait sur la classe utilitaire
+ * et la croix retombait sous le contenu, à gauche. */
+:is([data-slot="dialog-content"], [data-slot="sheet-content"]) > .ui-close {
+  position: absolute; top: var(--sp-3); right: var(--sp-3);
+}
 
 /* ---- Tooltip ----------------------------------------------------------------
  * Le Positioner de Base UI place la bulle : ni position ni z-index ici (un
@@ -186,12 +192,13 @@
 /* ---- InlineNotice --------------------------------------------------------------------- */
 .ui-notice {
   --notice-tone: var(--text-muted);
-  display: flex; align-items: flex-start; gap: var(--sp-2);
+  display: flex; align-items: baseline; gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-control); border: 0;
   background: color-mix(in srgb, var(--notice-tone) 8%, transparent);
   font-size: var(--fs-body-s); line-height: 1.5; color: var(--text-secondary);
 }
-.ui-notice-icon { flex: none; width: 14px; height: 14px; margin-top: 2px; translate: none; color: var(--notice-tone); }
+/* L'icône suit la première ligne, qu'un bouton la hausse ou non. */
+.ui-notice-icon { flex: none; width: 14px; height: 14px; translate: 0 2px; color: var(--notice-tone); }
 .ui-notice-body { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); overflow-wrap: anywhere; }
 .ui-notice--info { --notice-tone: var(--text-muted); }
 .ui-notice--success { --notice-tone: var(--status-success); }

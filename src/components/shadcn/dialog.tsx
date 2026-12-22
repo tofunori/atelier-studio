@@ -104,7 +104,8 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("tw:flex tw:flex-col tw:gap-2", className)}
+      // à droite, la place de la croix
+      className={cn("tw:flex tw:flex-col tw:gap-2 tw:pr-6", className)}
       {...props}
     />
   )

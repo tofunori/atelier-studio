@@ -115,9 +115,9 @@
   --fill-secondary: color-mix(in srgb, var(--text-primary) 8%, transparent);
   --fill-secondary-hover: color-mix(in srgb, var(--text-primary) 13%, transparent);
   --fill-secondary-ring: transparent;
-  /* Interrupteur allumé : piste à 22 % d'accent, pastille accent (option C du
-   * lot 3, 2026-12-22). Une piste pleine faisait du moindre réglage le point
-   * le plus coloré de l'écran. */
+  /* Contour d'une case vide : le seul signe qu'elle est là, donc 3:1 au moins
+   * sur tous les fonds. */
+  --control-edge: color-mix(in srgb, var(--text-muted) 72%, transparent);
   /* Sélection de texte (TRANS-16) : une seule teinte, l'accent à 28 %. */
   --selection-text: color-mix(in srgb, var(--accent) 28%, transparent);
   /* Cible de dépôt (GAP-27) : une zone se remplit (fond + liseré inset 1 px),
@@ -125,6 +125,9 @@
   --drop-fill: color-mix(in srgb, var(--accent) 12%, transparent);
   --drop-ring: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
   --drop-line: var(--accent);
+  /* Interrupteur allumé : piste à 22 % d'accent, pastille accent (option C du
+   * lot 3, 2026-12-22). Une piste pleine faisait du moindre réglage le point
+   * le plus coloré de l'écran. */
   --switch-on-track: color-mix(in srgb, var(--accent) 22%, transparent);
   --switch-on-thumb: var(--accent);
   --switch-off-thumb: var(--muted);

@@ -115,4 +115,3 @@
 .ph-dialog-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-4); }
 
 .ph-dialog { width: min(440px, 100%); padding: var(--sp-5); }
-.ph-dialog > .ui-close.ui-iconbtn { position: absolute; top: var(--sp-3); right: var(--sp-3); }

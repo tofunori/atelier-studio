@@ -4598,7 +4598,7 @@ if (window.self !== window.top) {
     n = Math.min(total, Math.max(1, Number(n) | 0));
     if (window.__readingMode?.isOn()) window.__readingMode.leave();
     const pg = document.querySelector('#pages .pg[data-page="' + n + '"]'); if (!pg) return;
-    (document.scrollingElement || document.documentElement).scrollTop = (pg as HTMLElement).offsetTop - headerHeight() + 12;
+    (document.scrollingElement || document.documentElement).scrollTop = (pg as HTMLElement).offsetTop - headerHeight() - 12;
     schedulePageNav();
   }
   pageNav.querySelector<HTMLButtonElement>("#pgPrev").onclick = (e: { stopPropagation: () => void; }) => { e.stopPropagation(); gotoPage(currentPage() - 1); };

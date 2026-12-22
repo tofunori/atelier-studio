@@ -16,7 +16,6 @@
 .narval-title { flex: none; margin: 0; font: inherit; }
 .doc-bar .narval-title .ui-btn { color: var(--doc-ink); font-weight: 600; letter-spacing: -0.01em; }
 .doc-bar .narval-title .ui-btn svg { width: 12px; height: 12px; color: var(--doc-ink3); }
-.narval-refresh.is-loading svg { animation: ui-spin var(--motion-spin) linear infinite; }
 
 .narval-surface {
   position: relative;
@@ -155,7 +154,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .narval-refresh.is-loading svg { animation: none; }
   .narval-inspector,
   .narval-tree-row,
   .narval-tree-row > .narval-tree-chevron { transition: none; }

@@ -1060,7 +1060,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   border-color: transparent; padding: 2px 4px; }
 .custom-select-trigger:hover, .custom-select-trigger[aria-expanded="true"] { background: var(--bg-ctl); color: var(--text-primary); }
 .custom-select-trigger:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
-.custom-select-label { min-width: 0; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; }
+.custom-select-label { min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; }
 .custom-select-label span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .custom-select-icon, .custom-select-option-icon { display: inline-flex; align-items: center; justify-content: center;
   flex: none; color: var(--text-muted); }

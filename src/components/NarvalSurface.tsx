@@ -688,7 +688,7 @@ export default function NarvalSurface({ visible, onOpenTerminal, onBack, paneCon
         <SearchField value={runQuery} onChange={(event) => setRunQuery(event.target.value)}
           placeholder={t("action.search")} aria-label={t("narval.search-runs")} />
         <IconButton
-          className={loading ? "narval-refresh is-loading" : "narval-refresh"}
+          className={loading ? "is-loading" : undefined}
           label={t("narval.refresh")}
           title={t("narval.refresh")}
           onClick={refresh}

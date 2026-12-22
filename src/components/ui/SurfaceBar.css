@@ -20,6 +20,11 @@
   gap: inherit;
 }
 
+/* Ce que la barre attend de vous (approuver, ajouter à la file) : le seul
+   bouton plein, un par barre au plus, et seulement quand il peut servir. */
+.doc-bar .ui-btn.bar-act:not(:disabled) { background: var(--fill-secondary); color: var(--doc-ink); }
+.doc-bar .ui-btn.bar-act:is(:hover, :active):not(:disabled) { background: var(--fill-secondary-hover); }
+
 /* Choix d'une vue ou d'un filtre : sans piste, la vue ouverte se lit à son
    fond, comme dans les documents. */
 .doc-bar .ui-seg {
@@ -51,7 +56,7 @@
 
 @container pane (max-width: 520px) {
   .doc-bar .seg-fold svg { display: block; }
-  .doc-bar .seg-fold button:not([aria-checked="true"]) .seg-name { display: none; }
+  .doc-bar .seg-fold button:not([aria-checked="true"], [data-active]) .seg-name { display: none; }
 }
 
 /* Le nom d'une vue ouverte depuis la surface, après son bouton de retour. */
@@ -141,6 +146,9 @@
 .bar-drawer .is-num { text-align: right; }
 .bar-drawer td.is-repr { color: var(--text-muted); font-family: var(--font-code); font-size: var(--fs-label); }
 
+/* Actualiser : l'icône tourne tant que la lecture dure. */
+.doc-bar .is-loading svg { animation: ui-spin var(--motion-spin) linear infinite; }
+
 /* Champ de recherche : plein, sans contour, à la hauteur des boutons. */
 .doc-bar .ui-search {
   flex: 0 1 200px;
@@ -158,6 +166,8 @@
 .doc-bar .custom-select { min-width: 0; flex: 0 1 auto; }
 
 .doc-bar .custom-select .custom-select-trigger {
+  flex: 0 1 auto;
+  justify-content: flex-start;
   gap: var(--sp-1);
   min-width: 0;
   min-height: 0;
@@ -166,6 +176,9 @@
   background: transparent;
   color: var(--doc-ink2);
 }
+
+/* Un choix trop long pour la barre s'abrège ; son chevron reste. */
+.doc-bar .custom-select [data-slot="select-value"] { min-width: 0; overflow: hidden; }
 
 .doc-bar .custom-select .custom-select-trigger:is(:hover, [aria-expanded="true"]) {
   background: var(--doc-hover);
@@ -184,4 +197,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .bar-dot { animation: none; transition: none; }
+  .doc-bar .is-loading svg { animation: none; }
 }
