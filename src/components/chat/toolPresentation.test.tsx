@@ -122,6 +122,23 @@ describe("Codex-style activity presentation", () => {
     setLanguage("en");
   });
 
+  it("un fichier en cours de lecture se nomme par son nom, comme une fois lu", () => {
+    setLanguage("fr");
+    const path = "/u/projet/scripts/trace.py";
+    expect(activeToolLabel(tool("r1", "Read", `…${path}`, { status: "inProgress", input: { file_path: path } }))).toBe("Lit trace.py");
+    setLanguage("en");
+  });
+
+  it("un fichier modifié n'est pas redit « consulté »", () => {
+    setLanguage("fr");
+    const read = (id: string, path: string) => tool(id, "Read", path, { input: { path } });
+    const edit = tool("e1", "apply_patch", "scripts/trace.py", { input: { path: "scripts/trace.py" } });
+    expect(summarizeActivity([read("r1", "/p/scripts/trace.py"), edit]).label).toBe("trace.py modifié");
+    // un AUTRE fichier lu reste dit
+    expect(summarizeActivity([read("r1", "/p/data/albedo.csv"), edit]).label).toBe("trace.py modifié, albedo.csv consulté");
+    setLanguage("en");
+  });
+
   // Variante A « rangées calmes » (2026-11-14) : un groupe se résume en
   // comptes par catégorie, sans verbe, dans l'ordre sémantique du bilan.
   it("donne aussi un bilan court, des comptes par catégorie", () => {

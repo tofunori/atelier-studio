@@ -114,9 +114,9 @@
   --fill-secondary: transparent;
   --fill-secondary-hover: var(--surface-inset);
   --fill-secondary-ring: var(--border-default);
-  /* Interrupteur (choix ouvert, lot 3) — option A par défaut : piste accent,
-   * pastille de la couleur du fond (jamais d'encre blanche). B : piste
-   * --fill-primary, pastille --accent. C : piste accent à 22 %, pastille --accent. */
+  /* Interrupteur allumé : piste à 22 % d'accent, pastille accent (option C du
+   * lot 3, 2026-12-22). Une piste pleine faisait du moindre réglage le point
+   * le plus coloré de l'écran. */
   /* Sélection de texte (TRANS-16) : une seule teinte, l'accent à 28 %. */
   --selection-text: color-mix(in srgb, var(--accent) 28%, transparent);
   /* Cible de dépôt (GAP-27) : une zone se remplit (fond + liseré inset 1 px),
@@ -124,8 +124,8 @@
   --drop-fill: color-mix(in srgb, var(--accent) 12%, transparent);
   --drop-ring: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
   --drop-line: var(--accent);
-  --switch-on-track: var(--accent);
-  --switch-on-thumb: var(--bg);
+  --switch-on-track: color-mix(in srgb, var(--accent) 22%, transparent);
+  --switch-on-thumb: var(--accent);
   --switch-off-thumb: var(--muted);
 
   /* sélection : même signal visuel dans le shell, les listes et la galerie */
@@ -165,12 +165,13 @@
   --fs-title: var(--fs-xl);     /* 15 — titre local    */
   /* display — décision B (014, approuvée) : Research Home et VRAIS titres de
    * page uniquement ; jamais TopBar, panneaux, cartes ni chips. */
-  /* étiquette de section en capitales (2026-09-29) : UN style pour tous les
-   * petits titres de groupe (Réglages, inspecteur, menus, palette, panneaux).
-   * Les pastilles de type en capitales en reprennent la taille et l'approche. */
-  --eyebrow-size: var(--fs-caption);
+  /* titre de groupe (2026-09-29, relu 2026-12-22) : UN style pour tous les
+   * petits titres (Réglages, inspecteur, menus, palette, panneaux) et les
+   * pastilles de type : 11 px, sans capitales. À 10 px en capitales espacées,
+   * le titre criait plus fort que les rangées qu'il présente. */
+  --eyebrow-size: var(--fs-label);
   --eyebrow-weight: 500;
-  --eyebrow-tracking: .06em;
+  --eyebrow-tracking: 0;
   --eyebrow-color: var(--text-muted);
   /* icônes (lot 3) : TROIS tailles, un trait rendu constant quelle que soit
    * la taille ou la grille d'origine (Lucide 24, maison 16) — primitives.css */
@@ -246,6 +247,8 @@
   --focus-ring-color: color-mix(in srgb, var(--accent) 70%, transparent);
   --focus-ring-width: 2px;
   --focus-ring-offset: 1px;
+  /* champ où l'on écrit : le curseur dit déjà où l'on est, l'anneau est neutre */
+  --focus-field-color: color-mix(in srgb, var(--text-muted) 70%, transparent);
 
   /* -- élévation (menus/popovers/surfaces temporaires UNIQUEMENT) ----------- */
   --elevation-overlay: var(--elev);

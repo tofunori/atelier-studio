@@ -829,7 +829,7 @@ describe("orchestration App — caractérisation", () => {
       await flushMicrotasks(4);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Autres actions" }));
+    fireEvent.click(within(document.querySelector(".rail") as HTMLElement).getByRole("button", { name: t("rail.more") }));
     await act(async () => {
       await vi.dynamicImportSettled();
       await flushMicrotasks(4);
@@ -1179,7 +1179,7 @@ describe("orchestration App — caractérisation", () => {
     // L'overlay est chargé à la première ouverture ; laisser terminer l'import
     // et le rendu Suspense avec les minuteries simulées de cette suite.
     await act(async()=>{await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(300);});
-    const input=screen.getByRole('textbox',{name:'Écrire au chat depuis la lecture'});
+    const input=screen.getByRole('textbox',{name:t('reading.write-label')});
     fireEvent.change(input,{target:{value:'@codex Vérifie ce passage'}});
     fireEvent.submit(input.closest('form')!);
     await act(async()=>{await flushMicrotasks(4);});

@@ -4,6 +4,7 @@ import { ChatHeaderSlot } from "./ChatHeaderSlot";
 import { syncTabEdges, useToolbarDividerAlignment } from "./useToolbarDividerAlignment";
 import "../styles/local-headers.css";
 import { t } from "../lib/i18n";
+import { shortcutLabel } from "../lib/shortcutLabel";
 import { IconButton, SegmentedControl } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import TopBarSurfaces, { SurfacesMenu, buildTargets } from "./TopBarSurfaces";
@@ -72,9 +73,6 @@ function LayoutAtelierIcon() {
   );
 }
 
-/** Surfaces dont le haut est une barre d'outils pleine largeur. */
-const TOOLBAR_FIRST_SURFACES: ReadonlySet<Surface> = new Set<Surface>(["atelier", "browser", "terminal"]);
-
 type Layout = "chat" | "split" | "atelier";
 
 /**
@@ -91,6 +89,7 @@ type Layout = "chat" | "split" | "atelier";
  * panneau carré quand l'onglet en part (syncTabEdges).
  */
 export default function TopBar({
+  home = false,
   dividerVisible,
   chatTabControls,
   chatTabActions,
@@ -118,6 +117,9 @@ export default function TopBar({
   onSelectTab,
   onCloseTab,
 }: {
+  /** L'accueil des projets couvre l'app : la barre se tait (elle agirait sur
+   *  ce qu'on ne voit pas) et ne garde que la fenêtre. */
+  home?: boolean;
   dividerVisible?: boolean;
   chatTabControls?: ChatTabControls;
   chatTabActions?: ChatTabActions;
@@ -156,11 +158,10 @@ export default function TopBar({
   const surfaces = { activeSurface, showAtelier, ideActive, showExplorer, onSelectSurface, onSelectIde, onToggleExplorer, onToggleAnnots };
   const documentActive = showAtelier && tabs.some((tab) => tab.id === activeTab && isDocumentTab(tab));
   const chatVisible = layout !== "atelier";
-  // Surfaces qui commencent par une barre d'outils (--surface-header) : l'onglet
-  // actif de l'atelier prend alors le ton de cette barre pour s'y fondre
-  // (variante Graphite, 2026-11-15). Les autres gardent le fond du panneau.
-  // Un document actif (LaTeX, PDF, Word, code) ouvre toujours sur sa barre.
-  const atelierTopBar = showAtelier && (documentActive || TOOLBAR_FIRST_SURFACES.has(activeSurface));
+  // Tout ce que l'atelier ouvre commence par une barre (--surface-header) :
+  // l'onglet actif en prend le ton pour s'y fondre (Graphite, 2026-11-15).
+  // Seul l'accueil de l'éditeur, une page sans barre, garde le fond du panneau.
+  const atelierTopBar = showAtelier && (documentActive || !ideActive);
   const handleTopBarMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !isNonMacTauriWindow()) return;
     const target = e.target as HTMLElement | null;
@@ -173,7 +174,7 @@ export default function TopBar({
     void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().startDragging()).catch(() => {});
   };
   return (
-    <div ref={barRef} className="topbar" data-tauri-drag-region data-layout={split ? "split" : layout}
+    <div ref={barRef} className="topbar" data-tauri-drag-region data-home={home ? "" : undefined} data-layout={split ? "split" : layout}
       onMouseDown={handleTopBarMouseDown}
       data-chat-attached={chatVisible ? "" : undefined} data-atelier-attached={showAtelier && layout !== "chat" ? "" : undefined}
       data-atelier-top={atelierTopBar ? "bar" : undefined}>
@@ -198,9 +199,9 @@ export default function TopBar({
           value={layout}
           onChange={(v) => onSetLayout(v as Layout)}
           options={[
-            { value: "chat", label: <LayoutChatIcon />, ariaLabel: t("layout.chat"), title: `${t("layout.chat")} (⌘1)` },
-            { value: "split", label: <LayoutSplitIcon />, ariaLabel: t("layout.split"), title: `${t("layout.split")} (⌘0)` },
-            { value: "atelier", label: <LayoutAtelierIcon />, ariaLabel: t("layout.atelier"), title: `${t("layout.atelier")} (⌘2)` },
+            { value: "chat", label: <LayoutChatIcon />, ariaLabel: t("layout.chat"), title: `${t("layout.chat")} (${shortcutLabel("mod+1")})` },
+            { value: "split", label: <LayoutSplitIcon />, ariaLabel: t("layout.split"), title: `${t("layout.split")} (${shortcutLabel("mod+0")})` },
+            { value: "atelier", label: <LayoutAtelierIcon />, ariaLabel: t("layout.atelier"), title: `${t("layout.atelier")} (${shortcutLabel("mod+2")})` },
           ]}
         />
         </div>

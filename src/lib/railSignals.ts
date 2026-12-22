@@ -12,9 +12,10 @@ import { useSyncExternalStore } from "react";
 import type { AgentEvent, Thread } from "./ws";
 import type { ThreadEvents } from "./threadEventStore";
 
-import { SIGNAL_LABEL, type RailSignal } from "./railSignalLabel";
+import { t } from "./i18n";
+import { signalLabel, type RailSignal } from "./railSignalLabel";
 
-export { SIGNAL_LABEL, type RailSignal };
+export { signalLabel, type RailSignal };
 
 /** Priorité d'une puce qui agrège plusieurs fils : ce qui t'attend d'abord. */
 const RANK: Record<RailSignal, number> = { wait: 4, fail: 3, run: 2, unread: 1 };
@@ -66,9 +67,9 @@ export function scanThreadEvents(events: readonly AgentEvent[] | undefined): Thr
 
 /** Libellé d'une demande, pour l'infobulle d'un projet et la boîte. */
 export function pendingTitle(pending: PendingRequest): string {
-  if (pending.reason === "permission") return `Autorisation : ${pending.label}`;
-  if (pending.reason === "paused") return `${pending.label} en pause`;
-  return pending.label || "Question de l’agent";
+  if (pending.reason === "permission") return t("signal.permission", { what: pending.label });
+  if (pending.reason === "paused") return t("signal.paused", { who: pending.label });
+  return pending.label || t("signal.question");
 }
 
 export type AttentionMap = Record<string, ThreadAttention>;
@@ -164,8 +165,8 @@ export function summarizeRail(
     }
     (byProject[th.projectRoot] ??= []).push(signal);
     const pending = attention[th.id]?.pending;
-    const what = pending ? pendingTitle(pending) : SIGNAL_LABEL[signal];
-    (notes[th.projectRoot] ??= []).push(`${what} — « ${th.title?.trim() || "Sans titre"} »`);
+    const what = pending ? pendingTitle(pending) : signalLabel(signal);
+    (notes[th.projectRoot] ??= []).push(t("signal.note", { what, title: th.title?.trim() || t("tabs.untitled") }));
   }
   const projects: Record<string, RailSignal> = {};
   for (const [root, list] of Object.entries(byProject)) projects[root] = strongest(list)!;

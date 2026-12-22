@@ -14,14 +14,22 @@
   color: var(--text-primary);
 }
 
-.nb-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-height: var(--surface-header-height);
-  padding: 0 var(--sp-4);
-  background: var(--surface-header);
-  user-select: none;
+/* Barre et ligne d'état : celles de toutes les surfaces (ui/SurfaceBar, sur
+   l'anatomie des documents). Ici, seulement ce qui est propre au cahier. */
+.nb-toolbar .nb-kernel-trigger {
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.nb-toolbar .nb-kernel-trigger svg {
+  width: 12px;
+  height: 12px;
+}
+
+.nb-kernel-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nb-toolbar-group {
@@ -30,23 +38,18 @@
   gap: var(--sp-1);
 }
 
-.nb-toolbar-sep {
-  width: 1px;
-  height: 14px;
-  background: var(--border-subtle);
+.nb-foot-keys {
   flex: none;
 }
 
-.nb-toolbar-spacer {
-  flex: 1;
+.nb-foot-keys kbd {
+  margin-left: var(--sp-2);
+  font: inherit;
+  color: var(--doc-ink2);
 }
 
-.nb-kernel-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-body-s);
-  color: var(--text-secondary);
+.nb-foot-keys kbd:first-child {
+  margin-left: 0;
 }
 
 .nb-status-dot {
@@ -96,33 +99,57 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Tiroir mémoire et variables (replié par défaut) */
+/* Tiroir des variables (replié par défaut) : une ligne par variable. */
 .nb-vars-drawer {
-  padding: var(--sp-3) var(--sp-6);
-  background: var(--surface-inset);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.nb-vars-inner {
-  max-width: 660px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
-
-.nb-vars-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  font-size: var(--fs-label);
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
+  flex: none;
+  max-height: 45%;
+  overflow-y: auto;
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  background: var(--surface-header);
+  border-bottom: 1px solid var(--chrome-line);
 }
 
 .nb-vars-empty {
+  padding: var(--sp-1) 0;
   font-size: var(--fs-body-s);
+  color: var(--text-muted);
+}
+
+.nb-vars-table {
+  table-layout: fixed;
+}
+
+.nb-vars-table th,
+.nb-vars-table td {
+  height: 24px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-color: var(--chrome-line);
+}
+
+.nb-vars-table th {
+  font-size: var(--fs-label);
+  font-weight: 400;
+}
+
+.nb-vars-table th:nth-child(1) { width: 22%; }
+.nb-vars-table th:nth-child(2) { width: 18%; }
+.nb-vars-table th:nth-child(3) { width: 14%; }
+.nb-vars-table th:nth-child(4) { width: 12%; }
+
+.nb-vars-table :is(th, td):is(:nth-child(2), :last-child) {
+  text-align: left;
+}
+
+.nb-vars-table td:first-child {
+  font-family: var(--font-code);
+  color: var(--text-primary);
+}
+
+.nb-vars-table td:last-child {
+  font-family: var(--font-code);
+  font-size: var(--fs-label);
   color: var(--text-muted);
 }
 
@@ -134,7 +161,8 @@
   overflow-y: auto;
   /* Ancrage fait en JS (lib/cellScrollAnchor) : le même sur WebKit et Chromium. */
   overflow-anchor: none;
-  padding: var(--sp-6) var(--sp-6) var(--sp-8);
+  container-type: inline-size;
+  padding: var(--sp-6) var(--sp-6) var(--sp-8) var(--sp-3);
 }
 
 .nb-outline-rail {
@@ -148,7 +176,8 @@
   user-select: none;
 }
 
-@media (max-width: 920px) {
+/* Pas de repères quand la page n'a pas de marge pour eux. */
+@container (max-width: 760px) {
   .nb-outline-rail {
     display: none;
   }
@@ -195,20 +224,44 @@
 /* Cellules : zéro barre verticale orange en marge */
 .nb-cell {
   display: flex;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   min-width: 0;
 }
 
+/* Gouttière : le numéro d'exécution ; au survol, le bouton Exécuter. */
 .nb-cell-gutter {
-  width: 22px;
+  position: relative;
+  width: 28px;
   flex: none;
   display: flex;
   justify-content: flex-end;
-  padding-top: var(--sp-1);
   user-select: none;
 }
 
+.nb-cell-play {
+  position: absolute;
+  top: 0;
+  right: 0;
+  opacity: 0;
+}
+
+.nb-cell:hover .nb-cell-play,
+.nb-cell-play:focus-visible {
+  opacity: 1;
+}
+
+.nb-cell:hover .nb-cell-play:disabled {
+  opacity: 0;
+}
+
+.nb-cell[data-kind="code"]:hover .nb-cell-play:not(:disabled) ~ .nb-cell-num {
+  opacity: 0;
+}
+
+/* Le numéro ne prend jamais le clic : caché au survol, il reste peint
+   par-dessus le bouton qu'il laisse voir. */
 .nb-cell-num {
+  pointer-events: none;
   font-family: var(--font-code);
   font-size: var(--fs-label);
   font-variant-numeric: tabular-nums;
@@ -224,6 +277,7 @@
 }
 
 .nb-cell-body {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -231,29 +285,17 @@
   gap: var(--sp-2);
 }
 
+/* Titre de cellule (métadonnée), ou première ligne d'une cellule repliée. */
 .nb-cell-head {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  min-height: 24px;
+  min-height: 32px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-surface);
   font-size: var(--fs-body-s);
-  user-select: none;
-}
-
-.nb-cell-fold-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 2px var(--sp-1);
-  margin-left: calc(-1 * var(--sp-1));
-  border-radius: var(--radius-control);
   color: var(--text-primary);
-  font-weight: 500;
-}
-
-.nb-cell-fold-btn:hover {
-  background: var(--surface-hover);
+  user-select: none;
 }
 
 .nb-cell-fold-title {
@@ -263,6 +305,7 @@
 }
 
 .nb-chevron {
+  flex: none;
   color: var(--text-muted);
   transition: transform var(--motion-fast) var(--ease-out);
 }
@@ -271,19 +314,59 @@
   transform: rotate(-90deg);
 }
 
+/* Actions : posées au coin, au survol. Aucune rangée ne leur est réservée,
+   et leur fond est celui de la zone qu'elles couvrent. */
 .nb-cell-actions {
-  margin-left: auto;
+  position: absolute;
+  z-index: 1;
+  top: 2px;
+  right: 2px;
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
+  border-radius: var(--radius-control);
+  background: var(--surface-app);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--motion-fast) var(--ease-out);
 }
 
 .nb-cell:hover .nb-cell-actions,
-.nb-cell[data-focused="true"] .nb-cell-actions,
 .nb-cell-actions:focus-within {
   opacity: 1;
+  pointer-events: auto;
+}
+
+/* Ajouter une cellule : au survol de l'intervalle (ou au clavier), et toujours
+   en fin de cahier. Le « + » tombe à l'aplomb du bord des cellules. */
+.nb-insert {
+  display: flex;
+  align-items: center;
+  height: var(--sp-6);
+  margin-bottom: calc(-1 * var(--sp-6));
+  padding-left: 28px;
+}
+
+.nb-insert .nb-add {
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out),
+              background-color var(--motion-fast) var(--ease-out),
+              color var(--motion-fast) var(--ease-out);
+}
+
+.nb-insert:hover .nb-add,
+.nb-insert:focus-within .nb-add {
+  opacity: 1;
+}
+
+.nb-add {
+  height: 20px;
+  padding: 0 var(--sp-2);
+  font: 400 var(--fs-label) / 1 var(--font-chrome);
+  color: var(--text-muted);
+}
+
+.nb-add .ui-btn-label {
+  gap: var(--sp-1);
 }
 
 
@@ -292,13 +375,6 @@
   font-size: var(--fs-body);
   line-height: 1.65;
   color: var(--text-primary);
-}
-
-.nb-prose-head {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  min-height: 20px;
 }
 
 /* Puits de code sans bordure latérale, retour à la ligne intégral */
@@ -455,7 +531,7 @@
 .nb-plain-out,
 .nb-error-out {
   margin: 0;
-  padding: 0 var(--sp-1);
+  padding: 0;
   font-family: var(--font-code);
   font-size: var(--fs-body-s);
   line-height: 1.55;
@@ -549,9 +625,6 @@
 .nb-figure {
   position: relative;
   margin: 0;
-  padding: var(--sp-4);
-  border-radius: var(--radius-surface);
-  background: var(--surface-inset);
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
@@ -581,6 +654,7 @@
   display: block;
   max-width: 100%;
   height: auto;
+  border-radius: var(--radius-control);
 }
 
 .nb-figure-caption {
@@ -593,21 +667,26 @@
   color: var(--text-muted);
 }
 
-.nb-figure-out,
-.nb-figure-format {
+.nb-figure-out {
   font-variant-numeric: tabular-nums;
-}
-
-.nb-figure-format {
-  min-width: 28px;
-  text-align: right;
 }
 
 .nb-figure-actions {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
-  margin-left: auto;
+  margin: 0 -6px 0 auto;
+}
+
+.nb-figure-actions .ui-btn {
+  height: var(--control-height-s);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-body-s);
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.nb-figure-actions .ui-btn:hover {
+  color: var(--text-primary);
 }
 
 .nb-figure-actions [aria-pressed="true"] {
@@ -819,10 +898,14 @@
 
 /* Pied d'ajout de cellule */
 .nb-add-bar {
-  padding-left: 34px;
+  padding-left: 28px;
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+}
+
+.nb-add-bar .nb-add {
+  height: 28px;
+  font-size: var(--fs-body-s);
 }
 
 /* Vue Diff Git cellule par cellule */
@@ -923,7 +1006,7 @@
 /* Note discrète au-dessus d'une sortie raccourcie pour l'écran */
 .nb-output-note {
   margin: 0;
-  padding: 0 var(--sp-1);
+  padding: 0;
   font-size: var(--fs-caption);
   line-height: 1.5;
   color: var(--text-muted);
@@ -970,71 +1053,99 @@
 }
 
 /* ------------------------------------------------------------------
- * Relief (maquette 2026-11-18, revue par Fable) : chaque cellule de code
- * est une carte posée sur la page (--panel-float), le code est creusé dans
- * la carte (ton du sol), la prose reste à plat. Aucune bordure ajoutée,
- * aucune barre orange : l'état se lit dans l'en-tête de la carte.
+ * Relief (maquette 2026-11-18, resserrée le 2026-12-22) : une cellule de code
+ * est UNE carte posée sur la page (--panel-float). Le code en occupe le haut,
+ * bord à bord et dans son ton ; l'état et les sorties suivent, sur le ton de
+ * la carte. Plus de cadre dans le cadre ni de rangée vide au-dessus du code.
  * ------------------------------------------------------------------ */
-.nb-cell[data-kind="code"] .nb-cell-gutter {
-  padding-top: var(--sp-2);
-}
-
 .nb-cell[data-kind="code"] .nb-cell-num {
+  padding: var(--sp-3) 0 0;
+  line-height: 20px;
   color: var(--text-muted);
   opacity: 1;
 }
 
+.nb-cell[data-kind="code"] .nb-cell-play {
+  top: 6px;
+}
+
+.nb-cell[data-kind="code"][data-folded="true"] .nb-cell-num {
+  padding-top: 6px;
+}
+
+.nb-cell[data-kind="code"][data-folded="true"] .nb-cell-play {
+  top: 2px;
+}
+
 .nb-cell[data-kind="code"] .nb-cell-num:not(:empty)::before { content: "["; }
 .nb-cell[data-kind="code"] .nb-cell-num:not(:empty)::after { content: "]"; }
+
+.nb-cell[data-kind="code"][data-focused="true"] .nb-cell-num {
+  color: var(--text-primary);
+}
 
 .nb-cell[data-kind="code"][data-run="error"] .nb-cell-num {
   color: var(--status-error);
 }
 
 .nb-cell[data-kind="code"] .nb-cell-body {
+  --nb-code-bg: var(--surface-raised);
+  --nb-out-bg: color-mix(in srgb, var(--surface-raised) 40%, var(--surface-app));
   gap: 0;
-  padding: 0 var(--sp-2) var(--sp-2);
   border-radius: var(--radius-surface);
-  background: var(--surface-raised);
+  background: var(--nb-out-bg);
   box-shadow: var(--panel-float);
   transition: box-shadow var(--motion-fast) var(--ease-out);
 }
 
+/* Thème sombre : le code a son propre fond, plus clair que la page (réglable
+   dans Réglages, Apparence ; --code-lift posé par applyAppearance). */
 :root:not([data-theme="light"]) .nb-cell[data-kind="code"] .nb-cell-body {
-  box-shadow: var(--panel-float), inset 0 1px 0 color-mix(in srgb, var(--text-primary) 6%, transparent);
+  --nb-code-bg: color-mix(in srgb, var(--text-primary) var(--code-lift, 9%), var(--surface-app));
+  --nb-out-bg: var(--surface-raised);
 }
 
-/* Cellule en édition : un cran plus haut. */
+/* Cellule en édition : un liseré, et l'ombre d'un cran plus haut. */
 .nb-cell[data-kind="code"][data-editing="true"] .nb-cell-body {
-  box-shadow: var(--elev);
+  box-shadow: var(--elev), 0 0 0 1px var(--border-strong);
 }
 
-.nb-cell[data-kind="code"] .nb-cell-head {
-  min-height: 28px;
-  padding-left: var(--sp-1);
+.nb-cell[data-kind="code"] .nb-cell-actions {
+  top: 6px;
+  right: 6px;
+  background: var(--nb-code-bg);
 }
 
-.nb-cell[data-kind="code"] .nb-cell-fold-btn {
-  margin-left: -4px;
-  padding: 2px;
+.nb-cell[data-kind="code"][data-folded="true"] .nb-cell-actions {
+  top: 2px;
+  background: var(--nb-out-bg);
+}
+
+.nb-cell-actions .ui-iconbtn[aria-expanded]:not(:hover) {
+  background: transparent;
+  color: var(--text-muted);
 }
 
 .nb-cell[data-kind="code"] .nb-well {
-  --nb-well-pad-y: var(--sp-2);
+  --nb-well-pad-y: var(--sp-3);
   --nb-well-line: 1.6em;
   position: relative;
   /* La ligne fautive (z-index -1) passe sous le texte, au-dessus du fond. */
   isolation: isolate;
-  padding: var(--nb-well-pad-y) var(--sp-3);
-  border-radius: var(--radius-control);
-  background: var(--surface-app);
+  padding: var(--nb-well-pad-y) var(--sp-4);
+  border-radius: var(--radius-surface) var(--radius-surface) 0 0;
+  background: var(--nb-code-bg);
   color: var(--text-primary);
 }
 
-/* Thème sombre : le code a son propre fond, plus clair que la page (réglable
-   dans Réglages, Apparence ; --code-lift posé par applyAppearance). */
-:root[data-theme="dark"] .nb-cell[data-kind="code"] .nb-well {
-  background: color-mix(in srgb, var(--text-primary) var(--code-lift, 9%), var(--surface-app));
+.nb-cell-body > :last-child > .nb-well {
+  border-radius: var(--radius-surface);
+}
+
+.nb-cell-head ~ .nb-well-zone > .nb-well,
+.nb-cell-head ~ .nb-code-edit > .nb-well {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
 .nb-cell[data-kind="code"][data-focused="true"] .nb-well {
@@ -1045,6 +1156,18 @@
   cursor: text;
 }
 
+/* État d'exécution, entre le code et ses sorties : l'apparition de la ligne
+   pousse les sorties, jamais le code. */
+.nb-cell-state {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 var(--sp-4);
+}
+
+.nb-cell-head .nb-run {
+  margin-left: auto;
+}
 
 /* Ligne fautive surlignée dans le code. */
 .nb-err-line {
@@ -1107,41 +1230,9 @@
   opacity: 0.6;
 }
 
-.nb-cell-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  margin-left: auto;
-  font-size: var(--fs-label);
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.nb-cell-hint kbd {
-  padding: 0 var(--sp-1);
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-  color: var(--text-secondary);
-  font-family: var(--font-code);
-  font-size: var(--fs-caption);
-}
-
-.nb-cell-hint-dot {
-  padding: 0 var(--sp-1);
-  color: var(--text-muted);
-}
-
-.nb-cell-hint + .nb-cell-actions {
-  margin-left: var(--sp-2);
-}
-
 /* Édition au clic : la zone de saisie transparente épouse le code coloré. */
 .nb-code-edit {
   position: relative;
-}
-
-.nb-cell[data-kind="code"] .nb-code-edit .nb-well {
-  box-shadow: inset 0 0 0 1px var(--border-default);
 }
 
 .nb-code-input {
@@ -1150,7 +1241,7 @@
   width: 100%;
   height: 100%;
   margin: 0;
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--nb-well-pad-y) var(--sp-4);
   border: 0;
   outline: none;
   resize: none;
@@ -1173,13 +1264,17 @@
 
 /* Sorties dans la carte. */
 .nb-cell[data-kind="code"] .nb-outputs {
-  padding: var(--sp-2) var(--sp-1) 0;
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+}
+
+.nb-cell-state + .nb-outputs {
+  padding-top: 0;
 }
 
 /* Erreur : zone pleine largeur en bas de la carte. */
 .nb-error {
-  margin: 0 calc(-1 * var(--sp-3)) calc(-1 * var(--sp-2));
-  padding: var(--sp-3);
+  margin: 0 calc(-1 * var(--sp-4)) calc(-1 * var(--sp-4));
+  padding: var(--sp-3) var(--sp-4);
   border-top: 1px solid var(--border-subtle);
   border-radius: 0 0 var(--radius-surface) var(--radius-surface);
   background: color-mix(in srgb, var(--status-error) 6%, var(--surface-raised));
@@ -1286,10 +1381,6 @@
     animation: none;
     left: 35%;
   }
-}
-
-.nb-cell[data-editing="true"] .nb-cell-actions {
-  opacity: 1;
 }
 
 /* Au clavier, la zone de code reçoit le focus (Entrée ouvre l'édition). */

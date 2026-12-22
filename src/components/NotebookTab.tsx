@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  BookOpenIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -21,12 +22,13 @@ import {
   CpuIcon,
   HistoryIcon,
   MessageSquareIcon,
+  MessageSquarePlusIcon,
   DownloadIcon,
+  NotebookIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
   RotateCwIcon,
-  SaveIcon,
   SquareIcon,
   Trash2Icon,
   XIcon,
@@ -84,6 +86,8 @@ import {
   showSuccess,
 } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
+// Même barre et même ligne d'état que les documents de la galerie.
+import { BarGap, BarSep, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
 import "./NotebookTab.css";
 
 export const NOTEBOOK_DOC_LIVE_CONTEXT_EVENT = "atelier-doc-live-context";
@@ -578,6 +582,33 @@ function CellStatus({ state }: { state: CellRunState }) {
         </span>
       );
   }
+}
+
+function AddCellButtons({ onInsert }: { onInsert: (kind: CellKind) => void }) {
+  return (
+    <>
+      <Button variant="ghost" size="xs" className="nb-add" onClick={() => onInsert("code")}>
+        <PlusIcon size={12} />
+        <span>{t("notebook.add-code")}</span>
+      </Button>
+      <Button variant="ghost" size="xs" className="nb-add" onClick={() => onInsert("markdown")}>
+        <PlusIcon size={12} />
+        <span>{t("notebook.add-prose")}</span>
+      </Button>
+    </>
+  );
+}
+
+/** Entre deux cellules : l'ajout paraît sous le pointeur, ou au clavier sous la
+ *  cellule choisie. Les boutons ne sont montés que là : un long cahier n'en
+ *  porte pas deux par cellule. */
+function InsertGap({ reachable, onInsert }: { reachable: boolean; onInsert: (kind: CellKind) => void }) {
+  const [hovered, setHovered] = useState(false);
+  return (
+    <div className="nb-insert" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+      {hovered || reachable ? <AddCellButtons onInsert={onInsert} /> : null}
+    </div>
+  );
 }
 
 /** Erreur Python : titre, ligne en cause, trace repliée, deux actions neutres. */
@@ -1563,12 +1594,18 @@ export default function NotebookTab({
 
   const modeOptions = useMemo(
     () => [
-      { value: "live", label: t("notebook.mode-live") },
-      { value: "read", label: t("notebook.mode-read") },
-      { value: "diff", label: t("notebook.mode-diff") },
+      { value: "live", title: t("notebook.mode-live"), ariaLabel: t("notebook.mode-live"),
+        label: <><NotebookIcon size={16} /><span className="mode-label">{t("notebook.mode-live")}</span></> },
+      { value: "read", title: t("notebook.mode-read"), ariaLabel: t("notebook.mode-read"),
+        label: <><BookOpenIcon size={16} /><span className="mode-label">{t("notebook.mode-read")}</span></> },
     ],
     [],
   );
+
+  const changeMode = (next: NotebookMode) => {
+    if (next !== "live" && editingCellId) void commitActiveEdit();
+    setMode(next);
+  };
 
   const kernelMenuItems = useMemo(() => {
     const items = kernels.map((k) => ({
@@ -1592,7 +1629,7 @@ export default function NotebookTab({
         checked: false,
         label: (
           <span className="nb-kernel-menu-row">
-            <span className="nb-kernel-menu-name">{t("notebook.kernel-off")}</span>
+            <span className="nb-kernel-menu-name">{t("notebook.kernel-stop")}</span>
           </span>
         ),
         onSelect: () => {
@@ -1618,55 +1655,62 @@ export default function NotebookTab({
 
   return (
     <div className="nb-surface" data-notebook-mode={mode}>
-      <header className="nb-toolbar">
+      <SurfaceBar className="nb-toolbar">
         <SegmentedControl
+          className="doc-seg"
           label={t("notebook.mode-live")}
           options={modeOptions}
-          value={mode}
+          value={mode === "read" ? "read" : "live"}
           onChange={(next) => {
-            if (next === "live" || next === "read" || next === "diff") {
-              if (next !== "live" && editingCellId) void commitActiveEdit();
-              setMode(next);
-            }
+            if (next === "live" || next === "read") changeMode(next);
           }}
         />
-
-        <span className="nb-toolbar-sep" aria-hidden="true" />
+        <Button
+          variant="ghost"
+          size="xs"
+          className="doc-switch"
+          aria-pressed={mode === "diff"}
+          onClick={() => changeMode(mode === "diff" ? "live" : "diff")}
+        >
+          <span className="diff-switch" aria-hidden="true"><span /></span>
+          <span>{t("notebook.mode-diff")}</span>
+        </Button>
 
         {mode === "live" ? (
           <>
-            <div className="nb-toolbar-group">
+            <BarSep />
+            {/* Une seule place : exécuter, ou interrompre ce qui tourne. */}
+            {isBusy ? (
+              <IconButton size="s" label={t("notebook.interrupt")} title={t("notebook.interrupt")} onClick={handleInterrupt}>
+                <SquareIcon size={16} />
+              </IconButton>
+            ) : (
               <IconButton
                 size="s"
                 label={t("notebook.run-all")}
                 title={t("notebook.run-all")}
-                disabled={isBusy || !snapshot?.cells.length}
+                disabled={!snapshot?.cells.length}
                 onClick={() => void handleRunAll()}
               >
-                <PlayIcon size={14} />
+                <PlayIcon size={16} />
               </IconButton>
-              <IconButton
-                size="s"
-                label={t("notebook.interrupt")}
-                title={t("notebook.interrupt")}
-                disabled={!isBusy}
-                onClick={handleInterrupt}
-              >
-                <SquareIcon size={14} />
-              </IconButton>
-              <IconButton
-                size="s"
-                label={t("notebook.restart")}
-                title={t("notebook.restart")}
-                disabled={status.state === "starting"}
-                onClick={() => void handleRestart()}
-              >
-                <RotateCwIcon size={14} />
-              </IconButton>
-            </div>
+            )}
+            <IconButton
+              size="s"
+              label={t("notebook.restart")}
+              title={t("notebook.restart")}
+              disabled={status.state === "starting"}
+              onClick={() => void handleRestart()}
+            >
+              <RotateCwIcon size={16} />
+            </IconButton>
+          </>
+        ) : null}
 
-            <span className="nb-toolbar-sep" aria-hidden="true" />
+        <BarGap />
 
+        {mode === "live" ? (
+          <>
             <LazyDropdownMenu
               open={kernelMenuOpen}
               onOpenChange={(open) => {
@@ -1679,69 +1723,37 @@ export default function NotebookTab({
               }}
               label={t("notebook.kernels-header")}
               header={t("notebook.kernels-header")}
-              align="start"
+              align="end"
               items={kernelMenuItems}
               trigger={
-                <Button variant="ghost" size="xs" className="nb-kernel-trigger">
+                <Button variant="ghost" size="xs" className="nb-kernel-trigger doc-text">
                   <span className="nb-status-dot" data-state={status.state} aria-hidden="true" />
-                  <span>{kernelLabel}</span>
-                  {rssLabel ? <span className="nb-vars-count">· {rssLabel}</span> : null}
+                  <span className="nb-kernel-name">{kernelLabel}</span>
                   <ChevronDownIcon size={12} />
                 </Button>
               }
             />
-
             <Button
               variant="ghost"
               size="xs"
+              className="nb-vars-trigger doc-text"
               aria-expanded={varsOpen}
               onClick={() => setVarsOpen((o) => !o)}
             >
               <span>{t("notebook.variables")}</span>
-              <span className="nb-vars-count">{snapshot?.variables.length ?? 0}</span>
+              {snapshot?.variables.length ? <span className="nb-vars-count">{snapshot.variables.length}</span> : null}
             </Button>
-
-            {snapshot?.unsaved || editingCellId !== null ? (
-              <Button
-                variant="secondary"
-                size="xs"
-                loading={saving}
-                onClick={() => void handleSave()}
-                title={t("notebook.save")}
-              >
-                <SaveIcon size={12} />
-                <span>{t("notebook.unsaved")}</span>
-              </Button>
-            ) : null}
           </>
-        ) : mode === "read" ? (
-          <span className="nb-kernel-trigger">
-            <span className="nb-status-dot" data-state="off" aria-hidden="true" />
-            <span>{t("notebook.read-only")}</span>
-          </span>
         ) : null}
-
-        <span className="nb-toolbar-spacer" />
+        {paneControls ? <BarSep /> : null}
         {paneControls}
-      </header>
+      </SurfaceBar>
 
       {mode === "live" && varsOpen ? (
         <section className="nb-vars-drawer" aria-label={t("notebook.variables")}>
           <div className="nb-vars-inner">
-            <div className="nb-vars-meta">
-              <span>
-                {rssLabel
-                  ? t("notebook.memory", { size: rssLabel })
-                  : status.displayName ?? t("notebook.kernel-off")}
-              </span>
-              {status.backend ? (
-                <span>
-                  {status.backend === "zmq_kernelspec" ? "ZeroMQ ZMTP 3.x (5 canaux)" : "Python Atelier"}
-                </span>
-              ) : null}
-            </div>
             {snapshot?.variables.length ? (
-              <table className="nb-booktabs">
+              <table className="nb-booktabs nb-vars-table">
                 <thead>
                   <tr>
                     <th>{t("notebook.var-name")}</th>
@@ -1758,7 +1770,7 @@ export default function NotebookTab({
                       <td>{v.type}</td>
                       <td>{v.shape || "—"}</td>
                       <td>{formatBytes(v.sizeBytes, getResolvedLanguage()) || "—"}</td>
-                      <td>{v.preview}</td>
+                      <td title={v.preview}>{v.preview}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1891,39 +1903,26 @@ export default function NotebookTab({
                         <div className="nb-cell-gutter" aria-hidden="true" />
                         <div className="nb-cell-body">
                           {mode === "live" ? (
-                            <div className="nb-prose-head">
-                              <div className="nb-cell-actions">
-                                {isEditing ? (
-                                  <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    onClick={() => void commitActiveEdit()}
-                                  >
-                                    <CheckIcon size={12} />
-                                    <span>{t("notebook.done-edit")}</span>
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    onClick={() => startEditing(cell)}
-                                  >
-                                    <PencilIcon size={12} />
-                                    <span>{t("notebook.edit-cell")}</span>
-                                  </Button>
-                                )}
-                                <Button variant="ghost" size="xs" onClick={() => citeCell(cell)}>
-                                  <span>{t("notebook.cite")}</span>
-                                </Button>
-                                <IconButton
-                                  size="s"
-                                  label={t("notebook.delete-cell")}
-                                  title={t("notebook.delete-cell")}
-                                  onClick={() => void handleDeleteCell(cell.id)}
-                                >
-                                  <Trash2Icon size={12} />
-                                </IconButton>
-                              </div>
+                            <div className="nb-cell-actions">
+                              <IconButton
+                                size="s"
+                                label={t(isEditing ? "notebook.done-edit" : "notebook.edit-cell")}
+                                title={t(isEditing ? "notebook.done-edit" : "notebook.edit-cell")}
+                                onClick={() => (isEditing ? void commitActiveEdit() : void startEditing(cell))}
+                              >
+                                {isEditing ? <CheckIcon size={14} /> : <PencilIcon size={14} />}
+                              </IconButton>
+                              <IconButton size="s" label={t("notebook.cite")} title={t("notebook.cite")} onClick={() => citeCell(cell)}>
+                                <MessageSquarePlusIcon size={14} />
+                              </IconButton>
+                              <IconButton
+                                size="s"
+                                label={t("notebook.delete-cell")}
+                                title={t("notebook.delete-cell")}
+                                onClick={() => void handleDeleteCell(cell.id)}
+                              >
+                                <Trash2Icon size={14} />
+                              </IconButton>
                             </div>
                           ) : null}
 
@@ -1976,6 +1975,7 @@ export default function NotebookTab({
                           onDiscard={(id) => void handleDiscardProposal(id)}
                         />
                       ))}
+                      {mode === "live" && cell.id !== lastCellId ? <InsertGap reachable={isFocused} onInsert={(kind) => void handleInsertCell(kind, cell.id)} /> : null}
                     </div>
                   );
                 }
@@ -2009,89 +2009,69 @@ export default function NotebookTab({
                       onClick={() => setFocusedCellId(cell.id)}
                     >
                       <div className="nb-cell-gutter">
+                        {mode === "live" ? (
+                          <IconButton
+                            size="s"
+                            className="nb-cell-play"
+                            label={t("notebook.run-cell")}
+                            title={`${t("notebook.run-cell")} (⇧↵)`}
+                            disabled={isBusy}
+                            onClick={() => void handleRunCell(cell, isEditing ? draftSource : undefined)}
+                          >
+                            <PlayIcon size={14} />
+                          </IconButton>
+                        ) : null}
                         <span className="nb-cell-num">
                           {isRunningCell ? "*" : (cell.executionCount ?? "")}
                         </span>
                       </div>
 
                       <div className="nb-cell-body">
-                        <div className="nb-cell-head">
+                        {/* Un titre qui n'est que la première ligne du code ne se
+                            répète pas ; repliée, la cellule dit ce qu'elle cache. */}
+                        {isFolded || (cell.title && !firstLine(cell.source).includes(cell.title)) ? (
                           <RowButton
-                            className="nb-cell-fold-btn"
+                            className="nb-cell-head"
                             aria-expanded={!isFolded}
                             onClick={() => toggleFold(cell.id)}
                           >
                             <ChevronDownIcon size={12} className="nb-chevron" />
-                            {/* Un seul numéro par cellule (celui d'exécution, en
-                                gouttière) : le titre ne s'affiche que s'il existe,
-                                ou repliée, pour savoir ce qui est caché. */}
-                            {cell.title || isFolded ? (
-                              <span className="nb-cell-fold-title">
-                                {cell.title || firstLine(cell.source)}
-                              </span>
-                            ) : null}
+                            <span className="nb-cell-fold-title">{cell.title || firstLine(cell.source)}</span>
+                            {isFolded ? <CellStatus state={runState} /> : null}
                           </RowButton>
+                        ) : null}
 
-                          <CellStatus state={runState} />
-
-                          {isEditing ? (
-                            <span className="nb-cell-hint" aria-hidden="true">
-                              <kbd>⇧↵</kbd> {t("notebook.run-hint")}
-                              <span className="nb-cell-hint-dot">·</span>
-                              <kbd>Échap</kbd> {t("notebook.done-edit")}
-                            </span>
-                          ) : null}
-
-                          <div className="nb-cell-actions">
-                            {mode === "live" && cell.cellType === "code" ? (
-                              <IconButton
-                                size="s"
-                                label={t("notebook.run-cell")}
-                                title={`${t("notebook.run-cell")} (⇧↵)`}
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleRunCell(
-                                    cell,
-                                    isEditing ? draftSource : undefined,
-                                  )
-                                }
-                              >
-                                <PlayIcon size={12} />
-                              </IconButton>
-                            ) : null}
-
+                        <div className="nb-cell-actions">
+                          <IconButton
+                            size="s"
+                            label={t(isFolded ? "passage.expand" : "passage.collapse")}
+                            title={t(isFolded ? "passage.expand" : "passage.collapse")}
+                            aria-expanded={!isFolded}
+                            onClick={() => toggleFold(cell.id)}
+                          >
+                            <ChevronDownIcon size={14} className="nb-chevron" />
+                          </IconButton>
+                          <IconButton
+                            size="s"
+                            label={t("notebook.copy")}
+                            title={copiedCellId === cell.id ? t("notebook.copied") : t("notebook.copy")}
+                            onClick={() => copyCellSource(cell)}
+                          >
+                            {copiedCellId === cell.id ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+                          </IconButton>
+                          <IconButton size="s" label={t("notebook.cite")} title={t("notebook.cite")} onClick={() => citeCell(cell)}>
+                            <MessageSquarePlusIcon size={14} />
+                          </IconButton>
+                          {mode === "live" ? (
                             <IconButton
                               size="s"
-                              label={t("notebook.copy")}
-                              title={
-                                copiedCellId === cell.id
-                                  ? t("notebook.copied")
-                                  : t("notebook.copy")
-                              }
-                              onClick={() => copyCellSource(cell)}
+                              label={t("notebook.delete-cell")}
+                              title={t("notebook.delete-cell")}
+                              onClick={() => void handleDeleteCell(cell.id)}
                             >
-                              {copiedCellId === cell.id ? (
-                                <CheckIcon size={12} />
-                              ) : (
-                                <CopyIcon size={12} />
-                              )}
+                              <Trash2Icon size={14} />
                             </IconButton>
-
-                            <Button variant="ghost" size="xs" onClick={() => citeCell(cell)}>
-                              <span>{t("notebook.cite")}</span>
-                            </Button>
-
-                            {mode === "live" ? (
-                              <IconButton
-                                size="s"
-                                label={t("notebook.delete-cell")}
-                                title={t("notebook.delete-cell")}
-                                onClick={() => void handleDeleteCell(cell.id)}
-                              >
-                                <Trash2Icon size={12} />
-                              </IconButton>
-                            ) : null}
-                          </div>
+                          ) : null}
                         </div>
 
                         {editProposals.map((prop) => (
@@ -2179,6 +2159,10 @@ export default function NotebookTab({
                               </div>
                             )}
 
+                            {runState.kind !== "idle" ? (
+                              <div className="nb-cell-state"><CellStatus state={runState} /></div>
+                            ) : null}
+
                             {cell.outputs.length > 0 || isRunningCell ? (
                               <HeldOutputs running={isRunningCell}>
                                 {cell.outputs.map((out, oi) =>
@@ -2228,28 +2212,14 @@ export default function NotebookTab({
                         onDiscard={(id) => void handleDiscardProposal(id)}
                       />
                     ))}
+                    {mode === "live" && cell.id !== lastCellId ? <InsertGap reachable={isFocused} onInsert={(kind) => void handleInsertCell(kind, cell.id)} /> : null}
                   </div>
                 );
               })}
 
               {mode === "live" ? (
                 <div className="nb-add-bar">
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => void handleInsertCell("code", focusedCellId ?? lastCellId)}
-                  >
-                    <PlusIcon size={12} />
-                    <span>{t("notebook.add-code")}</span>
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => void handleInsertCell("markdown", focusedCellId ?? lastCellId)}
-                  >
-                    <PlusIcon size={12} />
-                    <span>{t("notebook.add-prose")}</span>
-                  </Button>
+                  <AddCellButtons onInsert={(kind) => void handleInsertCell(kind, lastCellId)} />
                 </div>
               ) : null}
             </div>
@@ -2267,6 +2237,40 @@ export default function NotebookTab({
         ) : null}
         {notes.noteEditor}
       </div>
+
+      {snapshot && !loading && !loadError ? (
+        <SurfaceFoot className="nb-foot">
+          <span className="doc-where">{t("notebook.cell", { n: `${focusedIndex} / ${snapshot.cells.length}` })}</span>
+          {mode === "live" && editingCellId !== null ? (
+            <span className="nb-foot-keys" aria-hidden="true">
+              <kbd>⇧↵</kbd> {t("notebook.run-hint")}
+              <kbd>{getResolvedLanguage() === "fr" ? "Échap" : "Esc"}</kbd> {t("notebook.done-edit")}
+            </span>
+          ) : null}
+          <BarGap />
+          {mode === "live" && rssLabel ? <span>{rssLabel}</span> : null}
+          {mode === "read" ? <span>{t("notebook.read-only")}</span> : null}
+          {mode === "live" && (snapshot.unsaved || editingCellId !== null) ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="doc-save"
+              data-state="dirty"
+              loading={saving}
+              title={t("notebook.save")}
+              onClick={() => void handleSave()}
+            >
+              <i aria-hidden="true" />
+              <span>{t("notebook.unsaved")}</span>
+            </Button>
+          ) : mode === "live" ? (
+            <span className="doc-save" data-state="saved">
+              <CheckIcon size={12} strokeWidth={1.6} />
+              {t("notebook.saved")}
+            </span>
+          ) : null}
+        </SurfaceFoot>
+      ) : null}
 
       {lightbox ? (
         <div

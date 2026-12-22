@@ -42,8 +42,8 @@ describe("DeliveryStatusAnnouncer", () => {
     const region = container.querySelector(".sr-only")!;
     expect(region.getAttribute("aria-live")).toBe("polite");
     expect(region.getAttribute("data-delivery-status")).toBe("received");
-    expect(region.textContent).toBe("Envoi reçu par Atelier");
+    expect(region.textContent).toBe(t("delivery.received"));
     rerender(<DeliveryStatusAnnouncer status="uncertain" />);
-    expect(region.textContent).toBe("Effet fournisseur incertain, vérification requise");
+    expect(region.textContent).toBe(t("delivery.uncertain"));
   });
 });

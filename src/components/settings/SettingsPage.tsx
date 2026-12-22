@@ -143,7 +143,7 @@ export default function SettingsPage(p: {
   };
   const searchField = (
     <SearchField className="set-search" ref={searchRef} aria-label={t("settings.search")}
-        placeholder={t("settings.search")} value={query}
+        placeholder={t("settings.search-title")} value={query}
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event => {
           if (event.key === "Escape" && query) {

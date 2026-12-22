@@ -537,7 +537,9 @@ describe("anatomie du tour — header d'activité", () => {
     const fold = document.querySelector(".ui-activity.is-summary .ui-activity-trigger") as HTMLButtonElement;
     expect(fold).toBeTruthy();
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.textContent).toContain(t("chat.worked-for", { duration: "1 s" }));
+    // À côté du bilan, la durée se suffit ; la phrase complète est l'infobulle.
+    expect(fold.querySelector(".ui-activity-meta [title]")?.getAttribute("title")).toBe(t("chat.worked-for", { duration: "1 s" }));
+    expect(fold.textContent).not.toContain(t("chat.worked-for", { duration: "1 s" }));
     expect(fold.textContent).toContain("1 s"); // durée user→done (600 ms → ≥1 s)
     expect(fold.textContent).not.toContain(t("chat.activity-steps", { n: 2 }));
     // replié : le détail des outils n'est pas rendu
@@ -1155,14 +1157,25 @@ describe("figure annotée envoyée depuis la galerie", () => {
     expect((opened.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ rel: "/u/Downloads/s41561.pdf", line: null });
     resetFileCards();
   });
-  it("sans titre connu, la carte montre le nom, le type et la taille", async () => {
+  it("une image jointe montre sa vignette à la place du carreau de type", async () => {
+    renderUi(<Chat {...chatProps({events:[{kind:"user",text:"Mets-la à jour",label:"fig1.png",ts:FIXED_TS,
+      files:[{name:"fig1.png",path:"/u/figures/fig1.png",kind:"file"}]}] as AgentEvent[]})} />);
+    await waitFor(() => expect(document.querySelector(".file-card-tile.is-picture img")).toBeTruthy());
+    expect(document.querySelector(".file-card-tag")).toBeNull();
+    // illisible : le carreau revient, la carte reste
+    fireEvent.error(document.querySelector(".file-card-tile.is-picture img") as HTMLImageElement);
+    expect(document.querySelector(".file-card-tile.is-picture svg")).toBeTruthy();
+    expect(document.querySelector(".file-card-title")?.textContent).toBe("fig1.png");
+  });
+  it("sans titre connu, la carte montre le nom et la taille : le carreau dit déjà le type", async () => {
     const { receiveFileCards, resetFileCards } = await import("../../lib/chatFileCards");
     resetFileCards();
     receiveFileCards([{ path: "/u/data/obs.csv", size: 24_000 }]);
     renderUi(<Chat {...chatProps({events:[{kind:"user",text:"",label:"obs.csv",ts:FIXED_TS,
       files:[{name:"obs.csv",path:"/u/data/obs.csv",kind:"file"}]}] as AgentEvent[]})} />);
     await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("obs.csv"));
-    expect(document.querySelector(".file-card-meta")?.textContent).toMatch(/^CSV·24\s?(kB|ko)$/);
+    expect(document.querySelector(".file-card-tag")?.textContent).toBe("CSV");
+    expect(document.querySelector(".file-card-meta")?.textContent).toMatch(/^24\s?(kB|ko)$/);
     resetFileCards();
   });
   // 2026-09-04 : le fil n'affichait que le nom du fichier généré (horodaté)
@@ -1215,6 +1228,33 @@ describe("capsule résultat — honnêteté et actions", () => {
     expect(capsule.querySelector(".capsule-meta")).toBeNull();
     expect(capsule.querySelector(".capsule-head.is-success-minimal")).toBeTruthy();
     expect(capsule.querySelector(".capsule-status")).toBeNull();
+  });
+
+  // Pied unique (2026-12-22) : heure, fichiers du tour et actions sur la même
+  // ligne, dans la rangée de la réponse ; plus de rangée « 1 fichier modifié »
+  // perdue entre deux tours.
+  it("la fin de tour vit dans la ligne de pied de sa réponse", () => {
+    const turn = (n: number, files: string[]): AgentEvent[] => [
+      events.user(`Question ${n}`, FIXED_TS + n * 1000),
+      events.text(`Réponse ${n}`),
+      events.done({ filesChanged: files, ts: FIXED_TS + n * 1000 + 500 }),
+    ];
+    renderUi(<Chat {...chatProps({ events: [...turn(1, ["a.py"]), ...turn(2, ["b.py", "c.py"])] })} />);
+    const answers = [...document.querySelectorAll(".assistant-message")];
+    expect(answers).toHaveLength(2);
+    const [first, second] = answers.map((answer) => answer.querySelector(".msg-actions.is-persistent") as HTMLElement);
+    // tour passé : un repli ; dernier tour : le compte, puis ses rangées dessous
+    expect(first.querySelector(".turn-diff-toggle")?.textContent).toBe(t("chat.files-modified-one"));
+    expect(second.querySelector(".changed-files-count")?.textContent).toBe(t("chat.files-modified", { count: 2 }));
+    expect(answers[1].querySelectorAll(".changed-files-row")).toHaveLength(2);
+    expect(answers[1].querySelector(".changed-files-head")).toBeNull();
+    // aucune rangée à part pour la fin de tour
+    expect(document.querySelectorAll(".timeline-virtual-row")).toHaveLength(4);
+    expect(document.querySelector("#last-done")?.closest(".assistant-message")).toBe(answers[1]);
+    // le message ouvre un tour : la rangée porte l'air qui le sépare du précédent
+    const opening = [...document.querySelectorAll(".timeline-virtual-row.opens-turn")];
+    expect(opening).toHaveLength(2);
+    expect(opening.map((row) => row.classList.contains("is-first"))).toEqual([true, false]);
   });
 
   it("done sans usage : aucune ligne de télémétrie vide", () => {

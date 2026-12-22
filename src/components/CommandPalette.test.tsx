@@ -22,7 +22,7 @@ describe("CommandPalette", () => {
       <CommandPalette
         open
         onClose={onClose}
-        items={[{ id: "open", section: "actions", label: "Ouvrir", run }]}
+        items={[{ id: "open", section: "actions", start: true, label: "Ouvrir", run }]}
       />,
     );
     const search = screen.getByRole("combobox", { name: t("palette.placeholder") });
@@ -47,8 +47,8 @@ describe("CommandPalette", () => {
         open
         onClose={vi.fn()}
         items={[
-          { id: "open", section: "actions", label: "Ouvrir", run: first },
-          { id: "settings", section: "actions", label: "Réglages", run: second },
+          { id: "open", section: "actions", start: true, label: "Ouvrir", run: first },
+          { id: "settings", section: "actions", start: true, label: "Réglages", run: second },
         ]}
       />,
     );
@@ -60,5 +60,25 @@ describe("CommandPalette", () => {
     fireEvent.change(search, { target: { value: "ouvrir" } });
     expect(screen.getByText("Ouvrir")).toBeInTheDocument();
     expect(screen.queryByText("Réglages")).toBeNull();
+  });
+
+  it("mêle les fichiers du projet aux commandes, la section du meilleur résultat en tête", () => {
+    const open = vi.fn();
+    const searchFiles = vi.fn(() => [
+      { item: { id: "file:figures/fig1.png", section: "fichiers" as const, label: "fig1.png", hint: "figures", run: open }, score: 58 },
+    ]);
+    render(
+      <CommandPalette
+        open
+        onClose={vi.fn()}
+        searchFiles={searchFiles}
+        items={[{ id: "layout", section: "layout", label: "Configurer la fenêtre", run: vi.fn() }]}
+      />,
+    );
+    const search = screen.getByRole("combobox");
+    fireEvent.change(search, { target: { value: "fig" } });
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["fig1.pngfigures", "Configurer la fenêtre"]);
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });

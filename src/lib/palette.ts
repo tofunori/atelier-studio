@@ -1,13 +1,21 @@
-import type { ReactNode } from "react";
+import { fold, score, termsOf, type Scored } from "./fileSearch";
 
-export type PaletteSection = "actions" | "fichiers" | "chats" | "surfaces" | "references";
+export type PaletteSection = "recents" | "actions" | "layout" | "surfaces" | "fichiers" | "chats" | "references";
 
 export type PaletteItem = {
   id: string;
   label: string;
+  /** Ce qui situe la rangée, écrit juste après le nom : dossier, projet, auteurs. */
   hint?: string;
+  /** Mots que la recherche retrouve, jamais écrits dans la rangée. */
+  keywords?: string;
+  /** Raccourci clavier réel (« mod+1 »), seul contenu admis au bord droit. */
+  shortcut?: string;
+  /** Fournisseur de la conversation, pour son icône. */
+  provider?: string;
   section: PaletteSection;
-  icon?: ReactNode;
+  /** Proposée avant toute frappe. */
+  start?: boolean;
   run: () => void;
 };
 
@@ -28,6 +36,8 @@ type PaletteZoteroItem = {
 
 export type PaletteContext = {
   files: string[];
+  /** Derniers fichiers modifiés, le plus récent d'abord. */
+  recentFiles?: string[];
   threads: PaletteThread[];
   zotero?: PaletteZoteroItem[];
   t: (key: any, vars?: Record<string, string | number | null | undefined>) => string;
@@ -49,30 +59,27 @@ export type PaletteContext = {
   };
 };
 
-function isWordStart(label: string, index: number): boolean {
-  if (index === 0) return true;
-  return /[\s/_\-.:()[\]{}]/.test(label[index - 1]);
+/** Rangées connues d'avance (commandes, surfaces, chats, références). */
+export function searchItems(query: string, items: readonly PaletteItem[]): Scored<PaletteItem>[] {
+  const terms = termsOf(query);
+  return items
+    .filter((item) => item.section !== "recents")
+    .map((item) => ({ item, score: score(terms, fold(item.label), fold(item.keywords ?? item.hint ?? "")) }))
+    .filter((entry) => entry.score > 0);
 }
 
-export function fuzzyScore(query: string, label: string): number {
-  const q = query.trim().toLowerCase();
-  if (!q) return 1;
-  const l = label.toLowerCase();
-  let score = 0;
-  let qi = 0;
-  let last = -2;
-  for (let i = 0; i < l.length && qi < q.length; i++) {
-    if (l[i] !== q[qi]) continue;
-    score += 1;
-    if (i === 0) score += 3;
-    else if (isWordStart(l, i)) score += 2;
-    if (i === last + 1) score += 2;
-    if (i === qi) score += 1;
-    last = i;
-    qi++;
-  }
-  if (qi !== q.length) return 0;
-  return score + Math.max(0, 12 - label.length / 4);
+/** Nom du dossier d'un chemin, sans le nom du fichier. */
+const folderOf = (path: string) => path.split("/").slice(0, -1).join("/");
+
+/** La rangée d'un fichier : son nom, puis son dossier. */
+export function fileItem(file: string, { actions }: Pick<PaletteContext, "actions">): PaletteItem {
+  return {
+    id: `file:${file}`,
+    label: file.split("/").pop() || file,
+    hint: folderOf(file) || undefined,
+    section: "fichiers",
+    run: () => actions.openFile(file),
+  };
 }
 
 export function buildItems(ctx: PaletteContext): PaletteItem[] {
@@ -80,106 +87,103 @@ export function buildItems(ctx: PaletteContext): PaletteItem[] {
   const actionItems: PaletteItem[] = [
     {
       id: "action:new-chat",
+      start: true,
       label: t("palette.action.new-chat"),
-      hint: t("palette.hint.chat"),
+      keywords: t("palette.hint.chat"),
       section: "actions",
       run: actions.newChat,
     },
     {
       id: "action:resume",
+      start: true,
       label: t("palette.action.resume-session"),
-      hint: t("palette.hint.session"),
+      keywords: t("palette.hint.session"),
       section: "actions",
       run: actions.openResume,
-    },
-    {
-      id: "action:settings",
-      label: t("palette.action.settings"),
-      hint: t("palette.hint.app"),
-      section: "actions",
-      run: actions.openSettings,
     },
     ...(actions.allProjects
       ? [{
           id: "action:all-projects",
+          start: true,
           label: t("projects.all"),
-          hint: "⇧⌘P",
+          shortcut: "mod+shift+P",
           section: "actions" as const,
           run: actions.allProjects,
         }]
       : []),
-    ...(actions.guidedTour
-      ? [{
-          id: "action:guided-tour",
-          label: t("tour.row"),
-          hint: t("palette.hint.app"),
-          section: "actions" as const,
-          run: actions.guidedTour,
-        }]
-      : []),
     {
-      id: "action:retitle",
-      label: t("palette.action.retitle"),
-      hint: t("palette.hint.sidecar"),
+      id: "action:settings",
+      start: true,
+      label: t("palette.action.settings"),
+      keywords: t("palette.hint.app"),
       section: "actions",
-      run: actions.retitleAll,
+      run: actions.openSettings,
     },
     {
       id: "action:next-theme",
       label: t("palette.action.next-theme"),
-      hint: t("palette.hint.theme"),
+      keywords: t("palette.hint.theme"),
       section: "actions",
       run: actions.nextTheme,
     },
     {
-      id: "layout:chat",
-      label: t("palette.action.layout-chat"),
-      hint: t("palette.hint.layout"),
+      id: "action:retitle",
+      label: t("palette.action.retitle"),
+      keywords: t("palette.hint.sidecar"),
       section: "actions",
-      run: () => actions.setLayout("chat"),
+      run: actions.retitleAll,
     },
-    {
-      id: "layout:split",
-      label: t("palette.action.layout-split"),
-      hint: t("palette.hint.layout"),
-      section: "actions",
-      run: () => actions.setLayout("split"),
-    },
-    {
-      id: "layout:atelier",
-      label: t("palette.action.layout-atelier"),
-      hint: t("palette.hint.layout"),
-      section: "actions",
-      run: () => actions.setLayout("atelier"),
-    },
+    ...(actions.guidedTour
+      ? [{
+          id: "action:guided-tour",
+          label: t("tour.row"),
+          keywords: t("palette.hint.app"),
+          section: "actions" as const,
+          run: actions.guidedTour,
+        }]
+      : []),
   ];
 
-  const surfaceItems: PaletteItem[] = [
-    ["atelier", "atelier.surface"],
+  const layoutItems: PaletteItem[] = ([
+    ["chat", "palette.action.layout-chat", "mod+1"],
+    ["split", "palette.action.layout-split", "mod+0"],
+    ["atelier", "palette.action.layout-atelier", "mod+2"],
+  ] as const).map(([layout, labelKey, shortcut]) => ({
+    id: `layout:${layout}`,
+    label: t(labelKey),
+    keywords: `${t("palette.hint.layout")} layout ${layout}`,
+    shortcut,
+    section: "layout",
+    start: true,
+    run: () => actions.setLayout(layout),
+  }));
+
+  const surfaceItems: PaletteItem[] = ([
+    ["atelier", "atelier.gallery-title"],
     ["browser", "atelier.browser"],
     ["terminal", "atelier.terminal"],
     ["git", "atelier.git"],
     ["biblio", "atelier.biblio"],
-  ].map(([surface, labelKey]) => ({
+  ] as const).map(([surface, labelKey]) => ({
     id: `surface:${surface}`,
-    label: t("palette.action.switch-surface", { surface: t(labelKey) }),
-    hint: t("palette.hint.surface"),
+    label: t(labelKey),
+    keywords: t("palette.hint.surface"),
     section: "surfaces",
-    run: () => actions.switchSurface(surface as "atelier" | "browser" | "terminal" | "git" | "biblio"),
+    run: () => actions.switchSurface(surface),
   }));
 
-  const fileItems: PaletteItem[] = ctx.files.slice(0, 300).map((file) => ({
-    id: `file:${file}`,
-    label: file.split("/").pop() || file,
-    hint: file,
-    section: "fichiers",
-    run: () => actions.openFile(file),
-  }));
+  const recentItems = (ctx.recentFiles ?? []).slice(0, 4)
+    .map((file) => ({ ...fileItem(file, ctx), section: "recents" as const, start: true }));
 
+  // Le projet ne se dit que s'il y en a plusieurs : répété à chaque rangée,
+  // il n'apprend rien.
+  const manyProjects = new Set(ctx.threads.map((thread) => thread.projectRoot ?? "")).size > 1;
   const threadItems: PaletteItem[] = ctx.threads.map((thread) => ({
     id: `chat:${thread.id}`,
     label: thread.title || thread.id,
-    hint: thread.provider,
+    hint: manyProjects ? thread.projectRoot?.split("/").filter(Boolean).pop() : undefined,
+    keywords: thread.provider,
+    provider: thread.provider,
     section: "chats",
     run: () => actions.openThread(thread.id, thread.projectRoot),
   }));
@@ -187,10 +191,11 @@ export function buildItems(ctx: PaletteContext): PaletteItem[] {
   const zoteroItems: PaletteItem[] = (ctx.zotero ?? []).map((item) => ({
     id: `reference:${item.key}`,
     label: item.title || item.key,
-    hint: [item.creators, item.year, item.citeKey ? `@${item.citeKey}` : null].filter(Boolean).join(" · "),
+    hint: [item.creators, item.year].filter(Boolean).join(", ") || undefined,
+    keywords: [item.creators, item.year, item.citeKey ? `@${item.citeKey}` : null].filter(Boolean).join(" "),
     section: "references",
     run: () => actions.selectZotero(item.key),
   }));
 
-  return [...actionItems, ...surfaceItems, ...fileItems, ...threadItems, ...zoteroItems];
+  return [...recentItems, ...actionItems, ...layoutItems, ...surfaceItems, ...threadItems, ...zoteroItems];
 }

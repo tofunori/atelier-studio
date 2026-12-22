@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { setLanguage } from '../lib/i18n';
 import { ReadingChatOverlay } from './ReadingChatOverlay';
 import { createThreadEventStore } from '../lib/threadEventStore';
+beforeAll(() => setLanguage('fr'));
 afterEach(cleanup);
 const setup = (extra = {}) => {
   const props = {threadId:'a',store:createThreadEventStore({a:[{kind:'text',text:'Réponse initiale'}]}),topLayer:false,prompt:'',onPromptChange:vi.fn(),count:2,disabled:false,working:false,onSend:vi.fn(),onClear:vi.fn(),...extra};

@@ -23,6 +23,8 @@ function __ct(){try{return JSON.parse(localStorage.getItem('claudeTargetV1')||'n
   /* PDF-23 : jetons d'Atelier avec repli, plus de palette sombre en dur. Le
      rapport n'a pas le pont de thème (il peindrait SES variables) : le thème
      en cache de la galerie est posé sur nos seuls éléments (themeScope). */
+  // La coche des menus d'Atelier (grille 16, trait 1,4), en masque.
+  var CHECK = 'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%271.4%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27m3.5 8.5 3 3 6-7%27/%3E%3C/svg%3E")';
   var css = '#csel-pill{position:fixed;z-index:2147483000;display:none;align-items:center;gap:8px;min-width:320px;max-width:460px;'
     +'background:var(--surface-overlay,#24282d);border:0;border-radius:999px;padding:8px 8px 8px 16px;'
     +'box-shadow:var(--elevation-overlay,0 4px 16px rgba(0,0,0,.25));color:var(--text-primary,#dadee3);'
@@ -43,13 +45,13 @@ function __ct(){try{return JSON.parse(localStorage.getItem('claudeTargetV1')||'n
     +'background:var(--surface-overlay,#24282d);border:none;border-radius:10px;padding:4px;'
     +'box-shadow:var(--elevation-overlay,0 4px 16px rgba(0,0,0,.25));color:var(--text-primary,#dadee3);'
     +'font:400 12px var(--ui-font,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)}'
-    +'#csel-tgmenu .hd{font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted,#90969d);padding:4px 8px}'
-    +'#csel-tgmenu .it{display:flex;gap:8px;align-items:center;padding:6px 8px;border-radius:6px;cursor:pointer}'
+    +'#csel-tgmenu .hd{font-size:var(--fs-label, 11px);font-weight:500;color:var(--text-muted,#90969d);padding:4px 8px}'
+    +'#csel-tgmenu .it{display:flex;gap:8px;align-items:center;min-height:28px;box-sizing:border-box;padding:4px 8px;border-radius:6px;cursor:pointer}'
     +'#csel-tgmenu .it:hover{background:var(--surface-hover,#2c2f34)}'
-    +'#csel-tgmenu .it .app{flex:none;font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;'
-    +'color:var(--text-secondary,#b9bec4);background:color-mix(in srgb,var(--text-primary,#dadee3) 8%,transparent);border-radius:6px;padding:0 4px}'
+    +'#csel-tgmenu .it .app{flex:none;min-width:44px;font-size:var(--fs-label, 11px);color:var(--text-muted,#90969d)}'
     +'#csel-tgmenu .it .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-    +'#csel-tgmenu .it.on .t{color:var(--accent,#e77f3e)}';
+    // La cible choisie porte la coche des menus, à droite (page quelconque : l'image est ici).
+    +'#csel-tgmenu .it.on::after{content:"";flex:none;width:12px;height:12px;margin-left:auto;background:currentColor;-webkit-mask:'+CHECK+' center/12px no-repeat;mask:'+CHECK+' center/12px no-repeat}';
   var st = document.createElement('style'); st.textContent = css;
   document.head.appendChild(st);
 

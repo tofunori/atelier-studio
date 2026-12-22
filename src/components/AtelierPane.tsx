@@ -23,6 +23,7 @@ const EvidenceSurface = lazyWithRetry(() => import("./EvidenceSurface"));
 const NotebookTab = lazyWithRetry(() => import("./NotebookTab"));
 import { notebookPathFromTabUrl } from "../lib/notebook";
 import { t } from "../lib/i18n";
+import { replayFrameShortcut } from "../lib/frameShortcuts";
 import { loadGalleryFavorites, setGalleryFavorite } from "../lib/galleryFavorites";
 import { GallerySkeleton } from "./GallerySkeleton";
 import { Button, IconButton, RowButton } from "./ui";
@@ -791,7 +792,8 @@ export default function AtelierPane({
 
   useEffect(() => {
     const onFrameFocus = (event: MessageEvent) => {
-      if (event.data?.type !== "atelier-pane-focus") return;
+      const shortcut = event.data?.type === "atelier-shortcut";
+      if (!shortcut && event.data?.type !== "atelier-pane-focus") return;
       const frames = workspaceRootRef.current?.querySelectorAll<HTMLIFrameElement>("iframe");
       for (const frame of frames ?? []) {
         if (frame.contentWindow !== event.source) continue;
@@ -801,6 +803,7 @@ export default function AtelierPane({
           const nonce = new URLSearchParams(frameUrl.hash.slice(1)).get("atelier_nonce");
           if (nonce && event.data.nonce !== nonce) return;
         } catch { return; }
+        if (shortcut) { replayFrameShortcut(event.data); return; }
         const layer = frame.closest<HTMLElement>("[data-owner-pane]");
         const pane = layer?.dataset.ownerPane ? findWorkspacePane(workspace.root, layer.dataset.ownerPane) : null;
         if (pane && pane.activeTabId === layer?.dataset.workspaceContent) focusPane(pane.id);

@@ -211,7 +211,10 @@ fn parse_commit_records(output: &str) -> Vec<GitCommitSummary> {
             sha: fields[0].into(), short_sha: fields[1].into(),
             parents: fields[2].split_whitespace().map(str::to_string).collect(),
             author: fields[3].into(), author_email: fields[4].into(), authored_at: fields[5].into(),
-            subject: fields[6].into(), decorations: fields[7].split(", ").filter(|s| !s.is_empty()).map(str::to_string).collect(),
+            subject: fields[6].into(),
+            // `git log` finit chaque enregistrement par un saut de ligne : sans
+            // trim, un commit sans référence en portait une, vide.
+            decorations: fields[7].trim().split(", ").filter(|s| !s.is_empty()).map(str::to_string).collect(),
         })
     }).collect()
 }
@@ -2148,6 +2151,11 @@ mod tests {
         git_ok(dir.path(), &["add", "."]).unwrap(); git_ok(dir.path(), &["commit", "-m", "second commit"]).unwrap();
         let page = log(root, false, 0, 1, "").unwrap();
         assert_eq!(page.commits.len(), 1); assert!(page.has_more);
+        // `git log` finit chaque fiche par un saut de ligne : un commit sans
+        // branche ni étiquette n'en porte aucune, pas une étiquette vide.
+        let both = log(root, false, 0, 10, "").unwrap();
+        assert!(both.commits[0].decorations[0].starts_with("HEAD -> "));
+        assert!(both.commits[1].decorations.is_empty(), "{:?}", both.commits[1].decorations);
         let details = commit_details(root, &page.commits[0].sha).unwrap();
         assert_eq!(details.commit.subject, "second commit"); assert!(details.diff.contains("+second"));
         let summary = commit_summary(root, &page.commits[0].sha).unwrap();

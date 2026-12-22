@@ -41,7 +41,7 @@
 .context-inspector .ci-section + .ci-section { margin-top: var(--sp-5); }
 .context-inspector .ci-section > h3 {
   margin: 0; font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking); text-transform: uppercase; color: var(--eyebrow-color); }
+  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
 
 /* rangée méta : label éteint au-dessus, valeur en corps */
 .context-inspector .ci-row { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }

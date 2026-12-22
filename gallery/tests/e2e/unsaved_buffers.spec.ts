@@ -125,7 +125,8 @@ test('md_studio.html: Toast UI follows the app theme and its prose uses the toke
       vars: {'--surface-app': '#1e2124', '--text-primary': '#dadee3'}}, '*'));
     await expect(page.locator('#ed .toastui-editor-defaultUI')).toHaveClass(/toastui-editor-dark/);
     await expect(prose).toHaveCSS('color', 'rgb(218, 222, 227)');
-    await page.locator('#ed .toastui-editor-mode-switch .tab-item').first().click();
+    await page.locator('#mdSource').click();
+    await expect(page.locator('#mdSource')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#ed .toastui-editor-defaultUI')).toHaveClass(/toastui-editor-dark/);
   });
 });

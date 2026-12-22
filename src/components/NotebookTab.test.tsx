@@ -298,7 +298,7 @@ describe("NotebookTab et utilitaires Jupyter", () => {
 
       // Bascule en mode Diff Git cellule par cellule.
       await act(async () => {
-        fireEvent.click(screen.getByText("Diff Git"));
+        fireEvent.click(screen.getByText("Diff"));
       });
       await waitFor(() => {
         expect(screen.getByText("Comparaison Git cellule par cellule")).toBeTruthy();

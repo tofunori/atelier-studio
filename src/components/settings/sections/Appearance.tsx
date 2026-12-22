@@ -5,12 +5,16 @@ import { useEffect, useState } from "react";
 import { Advanced, Group, Row, Toggle } from "../primitives";
 import type { SectionProps } from "../shared";
 import type { Settings } from "../../../lib/settings";
-import { t } from "../../../lib/i18n";
+import { getResolvedLanguage, t } from "../../../lib/i18n";
 import { followsAppearanceMode, resolveAppearanceTheme, THEME_PRESETS } from "../../../lib/themes";
 import { Button, Select, SegmentedControl } from "../../ui";
 import { CheckIcon, ChevronIcon } from "../../icons";
 import { Input } from "../../shadcn/input";
 import { Slider as ShadcnSlider } from "../../shadcn/slider";
+
+/** « 13,5 px » en français, « 13.5 px » en anglais. */
+const measure = (value: number, digits = 0) =>
+  value.toLocaleString(getResolvedLanguage(), { minimumFractionDigits: digits, maximumFractionDigits: 2, useGrouping: false });
 
 // Curseur de réglage numérique — copié tel quel de Settings.tsx:136-150.
 function SettingSlider(p: {
@@ -132,7 +136,7 @@ export default function Appearance(p: SectionProps) {
         </Row>
         <Row title={t("settings.base-size")} desc={t("settings.base-size-desc")}>
           <SettingSlider label={t("settings.base-size")} min={12} max={18} step={0.5} value={s.baseFontSize} onChange={(v) => save({ baseFontSize: v })} />
-          <span className="set-val">{s.baseFontSize}px</span>
+          <span className="set-val">{measure(s.baseFontSize)} px</span>
         </Row>
         <Row title={t("settings.density")} desc={t("settings.density-desc")}>
           <SegmentedControl
@@ -150,15 +154,15 @@ export default function Appearance(p: SectionProps) {
       <Group label={t("settings.reading")}>
         <Row title={t("settings.chat-text-size")}>
           <SettingSlider label={t("settings.chat-text-size")} min={12} max={19} step={0.5} value={s.chatFontSize} onChange={(v) => save({ chatFontSize: v })} />
-          <span className="set-val">{s.chatFontSize}px</span>
+          <span className="set-val">{measure(s.chatFontSize)} px</span>
         </Row>
         <Row title={t("settings.reading-width")}>
           <SettingSlider label={t("settings.reading-width")} min={560} max={1600} step={20} value={s.chatWidth} onChange={(v) => save({ chatWidth: v })} />
-          <span className="set-val">{s.chatWidth}px</span>
+          <span className="set-val">{measure(s.chatWidth)} px</span>
         </Row>
         <Row title={t("settings.interline")}>
           <SettingSlider label={t("settings.interline")} min={1.4} max={2.0} step={0.05} value={s.chatLineHeight} onChange={(v) => save({ chatLineHeight: v })} />
-          <span className="set-val">{s.chatLineHeight.toFixed(2)}</span>
+          <span className="set-val">{measure(s.chatLineHeight, 2)}</span>
         </Row>
         <Row title={t("settings.code-contrast")} desc={t("settings.code-contrast-desc")}>
           <SettingSlider label={t("settings.code-contrast")} min={0} max={16} step={1} value={s.codeContrast ?? 9} onChange={(v) => save({ codeContrast: v })} />

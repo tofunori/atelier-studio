@@ -1,25 +1,13 @@
 import { lazy, Suspense } from "react";
-import { Columns2Icon, FileTextIcon, Rows3Icon } from "lucide-react";
 import { t } from "../../lib/i18n";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../shadcn/empty";
 import { Skeleton } from "../shadcn/skeleton";
-import { SegmentedControl } from "../ui/SegmentedControl";
+import { EmptyState } from "../ui/EmptyState";
 import { diffClass } from "./gitSurfaceModel";
+import { GitDiffHead } from "./GitDiffHead";
+import type { GitDiffContents } from "./types";
 import type { GitSurfaceController } from "./useGitSurfaceController";
 
 const AtelierDiffView = lazy(() => import("../AtelierDiffView"));
-
-function DiffEmpty({ title, description }: { title: string; description?: string }) {
-  return (
-    <Empty className="git-diff-empty">
-      <EmptyHeader>
-        <EmptyMedia variant="icon"><FileTextIcon /></EmptyMedia>
-        <EmptyTitle>{title}</EmptyTitle>
-        {description && <EmptyDescription>{description}</EmptyDescription>}
-      </EmptyHeader>
-    </Empty>
-  );
-}
 
 function DiffLoading() {
   return (
@@ -32,26 +20,10 @@ function DiffLoading() {
   );
 }
 
-function DiffBody({ controller }: { controller: GitSurfaceController }) {
-  const { selected, diffLoading, diff, diffContents, splitView } = controller;
-  if (!selected) return <DiffEmpty title={t("git.select-file")} description={t("git.select-file-help")} />;
-  if (diffLoading) return <DiffLoading />;
-  if (!diff && !diffContents) return <DiffEmpty title={t("git.diff-empty")} />;
-  if (diffContents?.binary) return <DiffEmpty title={t("git.binary-changed")} />;
-  if (diffContents) {
-    return (
-      <Suspense fallback={<DiffLoading />}>
-        <AtelierDiffView
-          before={diffContents.before}
-          after={diffContents.after}
-          path={selected.path}
-          layout={splitView ? "split" : "unified"}
-        />
-      </Suspense>
-    );
-  }
+/** Le patch de Git tel quel, quand il n'y a pas deux textes à comparer. */
+export function RawPatch({ diff, label }: { diff: string; label?: string }) {
   return (
-    <pre className="git-diff git-diff-pane-content">
+    <pre className="git-patch" aria-label={label}>
       {diff.split("\n").map((line, index) => (
         <span key={`${index}-${line}`} className={diffClass(line)}>{line || " "}</span>
       ))}
@@ -59,38 +31,39 @@ function DiffBody({ controller }: { controller: GitSurfaceController }) {
   );
 }
 
-function DiffHeader({ controller }: { controller: GitSurfaceController }) {
+/** Deux textes comparés ; à défaut, le patch brut, ou la raison de son absence. */
+export function DiffView({ path, split, loading, contents, patch }: {
+  path: string;
+  split: boolean;
+  loading: boolean;
+  contents: GitDiffContents | null;
+  patch: string;
+}) {
+  if (loading) return <DiffLoading />;
+  if (!patch && !contents) return <EmptyState title={t("git.diff-empty")} />;
+  if (contents?.binary) return <EmptyState title={t("git.binary-changed")} />;
+  if (!contents) return <RawPatch diff={patch} />;
   return (
-    <div className="git-diff-pane-head">
-      <span className="git-diff-path">{controller.selected?.path ?? t("git.select-file")}</span>
-      <SegmentedControl
-        label={t("git.diff-view")}
-        value={controller.splitView ? "split" : "unified"}
-        onChange={(value) => controller.setSplitView(value === "split")}
-        options={[
-          {
-            value: "unified",
-            label: <Rows3Icon aria-hidden="true" />,
-            ariaLabel: t("git.unified"),
-            title: t("git.unified"),
-          },
-          {
-            value: "split",
-            label: <Columns2Icon aria-hidden="true" />,
-            ariaLabel: t("git.split"),
-            title: t("git.split"),
-          },
-        ]}
-      />
-    </div>
+    <Suspense fallback={<DiffLoading />}>
+      <AtelierDiffView before={contents.before} after={contents.after} path={path} layout={split ? "split" : "unified"} />
+    </Suspense>
   );
 }
 
 export function GitDiffPane({ controller }: { controller: GitSurfaceController }) {
+  const { selected } = controller;
   return (
-    <section className="git-diff-pane" aria-label={t("git.diff-pane")}>
-      <DiffHeader controller={controller} />
-      <div className="git-diff-pane-body"><DiffBody controller={controller} /></div>
+    <section className="git-view" aria-label={t("git.diff-pane")}>
+      {selected ? (
+        <>
+          <GitDiffHead controller={controller} path={selected.path}
+            onBack={() => controller.selectFile(selected.path, selected.group)} />
+          <div className="git-diff-body">
+            <DiffView path={selected.path} split={controller.splitView}
+              loading={controller.diffLoading} contents={controller.diffContents} patch={controller.diff} />
+          </div>
+        </>
+      ) : <EmptyState title={t("git.select-file")} />}
     </section>
   );
 }

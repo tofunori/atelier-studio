@@ -44,6 +44,8 @@ export function useGitSurfaceController({
 }) {
   const [mode, setMode] = useState<GitMode>("git");
   const [status, setStatus] = useState<GitStatus | null>(null);
+  // Faux quand le serveur répond que ce dossier n'est pas un dépôt Git.
+  const [repo, setRepo] = useState(true);
   const [selected, setSelectedState] = useState<SelectedFile | null>(null);
   const [diff, setDiff] = useState("");
   const [diffContents, setDiffContents] = useState<GitDiffContents | null>(null);
@@ -129,6 +131,8 @@ export function useGitSurfaceController({
     const onStatus = (event: Event) => {
       const message = (event as CustomEvent).detail;
       if (message.projectRoot !== projectRoot) return;
+      setRepo(message.repo !== false);
+      if (message.repo === false) { setStatus(null); return; }
       const incoming = message.status as GitStatus;
       setStatus(incoming);
       const reconciled = nextSelection(incoming, selectedRef.current);
@@ -322,8 +326,8 @@ export function useGitSurfaceController({
 
   useEffect(() => {
     if (mode === "journal") refreshLedger();
-    if (mode === "commits") refreshCommits(false);
-  }, [mode, refreshCommits, refreshLedger]);
+    if (mode === "commits" && repo) refreshCommits(false);
+  }, [mode, refreshCommits, refreshLedger, repo]);
 
   const files = status?.files ?? EMPTY_FILES;
   const filesByGroup = useMemo(() => groupFiles(files), [files]);
@@ -460,9 +464,13 @@ export function useGitSurfaceController({
     }
   }
 
-  function selectCommit(sha: string) {
-    setHistoryBusy("details"); setCommitError(null); setCommitDetails(null);
+  function closeCommit() {
+    setCommitError(null); setCommitDetails(null);
     selectedCommitFileRef.current = null; setSelectedCommitFileState(null); setCommitDiffContents(null);
+  }
+
+  function selectCommit(sha: string) {
+    closeCommit(); setHistoryBusy("details");
     send(ws, { type: "gitCommitDetails", projectRoot, sha });
   }
 
@@ -487,7 +495,7 @@ export function useGitSurfaceController({
   }
 
   return {
-    mode, setMode, status, files, filesByGroup, stagedCount,
+    mode, setMode, repo, status, files, filesByGroup, stagedCount,
     selected, selectFile, diff, diffContents, diffLoading,
     splitView, setSplitView, closedGroups, toggleGroup,
     syncBusy, syncNote, sync, switchBranch, createBranch, deleteBranch, mergeBranch, refreshGit, refreshLedger,
@@ -496,7 +504,7 @@ export function useGitSurfaceController({
     commitError, generationScope, generateCommitMessage, createCommit, commitInputRef,
     updateStage, groupedEntries, filter, setFilter, expanded, setExpanded,
     commits, commitDetails, commitsLoading, commitsHasMore, commitQuery, setCommitQuery, allRefs, setAllRefs,
-    refreshCommits, selectCommit, selectedCommitFile, selectCommitFile, commitDiffContents, commitDiffLoading,
+    refreshCommits, selectCommit, closeCommit, selectedCommitFile, selectCommitFile, commitDiffContents, commitDiffLoading,
     historyAction, historyBusy, loadCommitPatch,
   };
 }

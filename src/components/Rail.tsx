@@ -1,6 +1,7 @@
 import { isDiscussionContext } from "../lib/discussions";
 import { Fragment, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { t } from "../lib/i18n";
+import { shortcutLabel } from "../lib/shortcutLabel";
 import { projectName } from "../lib/projectsHome";
 import { ChatsIcon, PlusIcon, SettingsIcon, SidebarIcon, MoreIcon } from "./icons";
 import { ProjIcon } from "./sidebar/projectIcons";
@@ -12,7 +13,8 @@ import { RowButton } from "./ui";
 import { Tooltip } from "./ui/Tooltip";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import type { RailFavoritesProps } from "./sidebar/RailFavorites";
-import { RailSignalMark, SIGNAL_LABEL } from "./RailSignalMark";
+import { RailSignalMark } from "./RailSignalMark";
+import { signalLabel } from "../lib/railSignalLabel";
 import type { RailInboxProps } from "./RailInbox";
 import type { RailSignal } from "../lib/railSignals";
 import { LazyBoundary, lazyWithRetry } from "./LazyBoundary";
@@ -106,7 +108,7 @@ function RailProjects(p: RailProjectsProps) {
   const [dragRoot, setDragRoot] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
   return (
-    <div className="rail-projects" role="group" aria-label="Projets">
+    <div className="rail-projects" role="group" aria-label={t("sidebar.projects")}>
       {p.projects.map((root) => {
         const m = p.meta[root];
         const active = root === p.activeRoot;
@@ -116,7 +118,7 @@ function RailProjects(p: RailProjectsProps) {
           : p.signals ? p.signals.projects[root] ?? null : (p.running.has(root) ? "run" : null);
         const name = projectName(root, m);
         const notes = p.signals?.notes[root] ?? [];
-        const tip = [name, ...(notes.length ? notes : signal ? [SIGNAL_LABEL[signal]] : [])];
+        const tip = [name, ...(notes.length ? notes : signal ? [signalLabel(signal)] : [])];
         return (
           <Fragment key={root}>
           <Tooltip placement="right"
@@ -125,7 +127,7 @@ function RailProjects(p: RailProjectsProps) {
             className={`rail-proj ${m?.color ? "tinted" : ""} ${active ? "on" : ""} ${dragOver === root && dragRoot !== root ? "drag-over" : ""}`}
             style={{ "--proj-c": m?.color ?? "transparent" } as React.CSSProperties}
             aria-current={active ? "page" : undefined}
-            aria-label={signal ? `${name} — ${SIGNAL_LABEL[signal]}` : name}
+            aria-label={signal ? `${name} — ${signalLabel(signal)}` : name}
             data-signal={signal ?? undefined}
             draggable
             onDragStart={(e) => {
@@ -178,7 +180,7 @@ function RailProjects(p: RailProjectsProps) {
 
 /** Discussions libres, avec le nombre de fils qui demandent un geste. */
 function RailDiscussions({ active, count, onOpen }: { active: boolean; count: number; onOpen: () => void }) {
-  const label = count > 0 ? `${t("discussions.title")} — ${count} à traiter` : t("discussions.title");
+  const label = count > 0 ? t("rail.discussions-count", { n: count }) : t("discussions.title");
   return (
     <div className="rail-views" role="group" aria-label={t("discussions.title")}>
       <Tooltip label={label} placement="right">
@@ -294,7 +296,7 @@ export default function Rail(p: {
   );
 
   return (
-    <nav className="rail rail-clean" aria-label="Navigation principale"
+    <nav className="rail rail-clean" aria-label={t("rail.nav")}
       onDoubleClick={e => { if (isVoid(e)) p.onExpand(); }}
       onContextMenu={e => {
         if (!isVoid(e)) return;
@@ -303,7 +305,7 @@ export default function Rail(p: {
         setVoidMenu(e.clientY - top);
       }}>
       <div className="rail-scroll">
-        <div className="rail-top" role="group" aria-label="Commandes">
+        <div className="rail-top" role="group" aria-label={t("rail.commands")}>
           <Tooltip label={p.compact ? t("action.expand-sidebar") : t("action.collapse-sidebar")} placement="right">
             <IconButton className="rail-btn"
               aria-expanded={!p.compact}
@@ -317,14 +319,14 @@ export default function Rail(p: {
             </LazyBoundary>
           )}
           {p.onAllProjects && (
-            <Tooltip label={`${t("projects.all")} (⇧⌘P)`} placement="right">
+            <Tooltip label={`${t("projects.all")} (${shortcutLabel("mod+shift+P")})`} placement="right">
               <IconButton className="rail-btn rail-all-projects" label={t("projects.all")} onClick={p.onAllProjects}>
                 <AllProjectsGlyph size={19} />
               </IconButton>
             </Tooltip>
           )}
           <LazyDropdownMenu open={actionsOpen} onOpenChange={setActionsOpen} side="right"
-            trigger={<IconButton className="rail-btn" label="Autres actions" aria-haspopup="menu"><MoreIcon /></IconButton>}
+            trigger={<IconButton className="rail-btn" label={t("rail.more")} aria-haspopup="menu"><MoreIcon /></IconButton>}
             items={[
               { key: "new", label: t("action.new-chat"), onSelect: p.onNewChat },
               { key: "automations", label: t("automations.title"), onSelect: () => p.onSelectView("automations") },
@@ -367,14 +369,14 @@ export default function Rail(p: {
         />
       </div>{/* fin rail-scroll */}
       <LazyDropdownMenu open={voidMenu != null} onOpenChange={open => { if (!open) setVoidMenu(null); }}
-        side="right" align="start" label="Barre"
-        trigger={<RowButton className="rail-void-anchor" tabIndex={-1} aria-label="Actions de la barre"
+        side="right" align="start" label={t("rail.bar-actions")}
+        trigger={<RowButton className="rail-void-anchor" tabIndex={-1} aria-label={t("rail.bar-actions")}
           style={{ top: voidMenu ?? 0 }} />}
         items={[
           { key: "new", label: <span className="rail-void-item"><MessageSquarePlus size={14} aria-hidden="true" />{t("action.new-chat")}</span>, onSelect: p.onNewChat },
           { key: "project", label: <span className="rail-void-item"><FolderPlus size={14} aria-hidden="true" />{t("action.add-project")}</span>, onSelect: p.onAddProject },
           { key: "expand", separatorBefore: true, onSelect: p.onExpand,
-            label: <span className="rail-void-item"><PanelLeft size={14} aria-hidden="true" />Déplier la barre<kbd className="rail-void-kbd">⌘\</kbd></span> },
+            label: <span className="rail-void-item"><PanelLeft size={14} aria-hidden="true" />{t("rail.expand")}<kbd className="rail-void-kbd">{shortcutLabel("mod+\\")}</kbd></span> },
         ]} />
       <RailPinned meta={p.meta} onSelectProject={p.onSelectProject} onSettings={p.onSettings} />
       {menu && (

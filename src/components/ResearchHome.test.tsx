@@ -108,6 +108,15 @@ describe("ResearchHome", () => {
     expect(a.onResume).toHaveBeenCalledWith("a", PROJ);
   });
 
+  it("Continuer : « inactif » n'est pas affiché, l'heure suffit", () => {
+    const { container } = render(
+      <ResearchHome model={model({ threads: [thread({ id: "a", title: "Relecture ch. 3" })] })} actions={actions()} />,
+    );
+    expect(container.querySelector(".rh-continue .meta")).toHaveTextContent(/^Claude·il y a 30 min$/);
+    // le nom de la conversation ouvre la page : aucun titre « Reprendre » au-dessus
+    expect(container.querySelector(".rh-sec-continue h2")).toBeNull();
+  });
+
   it("tour en cours : badge running, durée, « Revenir au thread »", () => {
     render(
       <ResearchHome
@@ -216,10 +225,13 @@ describe("ResearchHome", () => {
       />,
     );
     const row = screen.getByRole("button", { name: /albedo_saisonnier_2024_final_v3\.pdf/ });
-    // « dossier/nom » d'un seul trait, puis quand ; le glyphe dit le type
-    expect(row.querySelector(".path")).toHaveTextContent("figs/albedo_saisonnier_2024_final_v3.pdf");
-    expect(row.querySelector(".dir")).toHaveTextContent("figs/");
-    expect(row.querySelector(".when")).toHaveTextContent("il y a 12 min");
+    // le nom d'abord, son dossier en retrait, puis l'âge : le titre de la
+    // section dit déjà « Modifiés récemment », la colonne n'en fait pas une phrase
+    expect(row.querySelector(".path")!.firstElementChild).toHaveTextContent("albedo_saisonnier_2024_final_v3.pdf");
+    expect(row.querySelector(".path")!.lastElementChild).toHaveTextContent(/^figs$/);
+    expect(row.querySelector(".when")).toHaveTextContent(/^12 min$/);
+    // le glyphe est celui des onglets : un PDF n'est pas dessiné comme une image
+    expect(row.querySelector("svg")).toHaveAttribute("data-file-kind", "pdf");
     expect(row.querySelector(".when")).toHaveAttribute("title", new Date(NOW - 12 * 60_000).toISOString());
     expect(row).not.toHaveTextContent("figure");
     // sans date connue (ancien backend) : aucune colonne inventée

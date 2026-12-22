@@ -5,59 +5,41 @@
 <link rel="stylesheet" href="/.fig_thumbs/scrollbars.css">
 <script defer src="/.fig_thumbs/atelier_tooltip.js"></script>
 <meta charset="utf-8">
+<link rel="stylesheet" href="/.fig_thumbs/studio_bar.css">
 <title>Éditeur SVG</title>
 <style>
   button,input,select,textarea{font-family:var(--ui-font)}
   :root{--ui-font:-apple-system,'SF Pro Text','Inter Variable',sans-serif;--code-font:ui-monospace,'SF Mono',Menlo,monospace;--bg:#1e2124;--card:#24282d;--txt:#dadee3;--muted:#90969d;--accent:#e77f3e;--border:#2a2d31;--figure-paper:#fff;--figure-ink:#111;--media-bg:#000;--overlay-hover:var(--accent);--overlay-move:var(--accent)}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);
             font-family:var(--ui-font);display:flex;flex-direction:column;overflow:hidden}
-  /* GAL-06 : même barre que le visionneur de figures — 48 px, boutons fantômes
-     de 32, icônes SVG, actif = teinte primaire 13 % sans changement de graisse. */
-  header{background:var(--bg);border-bottom:1px solid var(--border);min-height:48px;box-sizing:border-box;padding:8px 84px 8px 16px;
-         display:flex;gap:4px;align-items:center;font-size:var(--fs-body, 13px);flex-shrink:0;flex-wrap:wrap}
-  #fname{font-weight:500;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:42%;min-width:0;flex:1 1 0}
-  #msinfo{color:var(--text-muted,var(--muted));font-size:var(--fs-body-s, 12px);white-space:nowrap}
-  #zoominfo{color:var(--muted);font-size:var(--fs-body-s, 12px);white-space:nowrap;font-variant-numeric:tabular-nums}
+  /* Barre et pied : studio_bar.css. Ici, seulement ce qui est propre à la figure. */
+  #dpi{margin-right:-4px}
+  @media (max-width:460px){#dpi{margin-right:0}}
+  #sanitized{color:var(--doc-ink3);white-space:nowrap}
+  #savesvg{display:none}
+  body.is-dirty #savesvg{display:inline-flex}
   /* space-held pan: grab cursor, grabbing while dragging (wins over the move/crosshair rules) */
   body.panready #stagewrap, body.panready #stagewrap *{cursor:grab}
   body.panning #stagewrap, body.panning #stagewrap *{cursor:grabbing}
-  /* uniform "pro" toolbar: every control the same height + style */
-  header button,header select{height:32px;min-width:32px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:8px;
-        background:transparent;color:var(--txt);border:0;border-radius:6px;padding:0 8px;
-        font-size:var(--fs-body, 13px);font-weight:400;font-family:inherit;cursor:pointer;white-space:nowrap;
-        transition:background-color var(--motion-fast,120ms) ease-out,color var(--motion-fast,120ms) ease-out}
-  header select{background:color-mix(in srgb,var(--txt) 4%,transparent)}
-  header button:hover,header select:hover{background:color-mix(in srgb,var(--txt) 6%,transparent)}
-  @media (prefers-reduced-motion:reduce){header button,header select{transition:none}}
-  header button:focus-visible,header select:focus-visible,#ctxbar button:focus-visible,#ctxbar input:focus-visible,#ctxbar select:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-  header select{padding:0 8px}
-  header button svg{display:block}
-  /* icon-only buttons: a homogeneous visual square */
-  #clearsel,#delsel,#lassotoggle,#undobtn,#redobtn,#savesvg,#exportpng,#annotbtn,#fsbtn{padding:0 8px}
-  /* toolbar group divider */
-  .tsep{width:1px;height:16px;background:var(--border);margin:0 4px;flex-shrink:0}
-  /* single active-state style for every toggle button */
-  #lassotoggle.on,#addtext.on,#annotbtn.on{background:color-mix(in srgb,var(--accent) 13%,transparent);color:var(--accent)}
-  #undobtn:disabled,#redobtn:disabled{opacity:.45;cursor:default;background:transparent}
   /* état d'action (GAL-20) : l'icône change, jamais la largeur */
-  header button[data-state=ok]{color:var(--status-success,#98c379)}
-  header button[data-state=err]{color:var(--status-error,#e06c75)}
+  .doc-bar button[data-state=ok]{color:var(--status-success,#98c379)}
+  .doc-bar button[data-state=err]{color:var(--status-error,#e06c75)}
   .state-spin{animation:state-spin var(--motion-spin,.9s) linear infinite}
   @keyframes state-spin{to{transform:rotate(360deg)}}
   @media (prefers-reduced-motion:reduce){.state-spin{animation:none;opacity:.6}}
-  #savesvg{position:relative}
-  #savesvg.dirty::after{content:"";position:absolute;top:-2px;right:-2px;width:6px;height:6px;border-radius:999px;background:var(--accent)}
-  #delsel:hover{background:color-mix(in srgb,var(--status-error,#e06c75) 12%,transparent);color:var(--status-error,#e06c75)}
+  .doc-bar #delsel:hover{background:color-mix(in srgb,var(--status-error,#e06c75) 12%,transparent);color:var(--status-error,#e06c75)}
   #annotcv{position:absolute;touch-action:none;pointer-events:none;z-index:60}
   body.addmode #plot svg, body.addmode #plot svg *{cursor:text}
   .txtedit{position:absolute;z-index:50;pointer-events:auto;font:13px -apple-system,BlinkMacSystemFont,sans-serif;padding:2px 6px;border:2px solid var(--accent);border-radius:6px;background:var(--figure-paper);color:var(--figure-ink);box-shadow:var(--elev,0 4px 16px rgba(0,0,0,.25))}
-  #stagewrap{flex:1;overflow:auto;padding:16px;box-sizing:border-box}
-  #stage{position:relative;width:100%}
+  /* la figure au centre de la table, comme une page */
+  #stagewrap{flex:1;min-height:0;display:flex;overflow:auto;padding:24px;box-sizing:border-box;background:var(--doc-table)}
+  #stage{position:relative;flex:1 0 100%;width:100%;margin:auto 0}
   #plot{width:100%;line-height:0}
   #plot svg{width:100%;height:auto;display:block;background:var(--figure-paper);border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.18);touch-action:none}
   #plot svg *{cursor:move}
   body.lasso #plot svg *{cursor:crosshair}
   body.fs-mode header{display:none}
+  body.fs-mode .doc-foot{display:none}
   body.fs-mode #stagewrap{padding:0;background:var(--media-bg)}
   body.fs-mode #plot svg{border-radius:0;box-shadow:none}
   #ov{position:absolute;inset:0;pointer-events:none}
@@ -70,7 +52,7 @@
   /* contextual edit bar: docked under the toolbar, adapts to the selection (text / shape) */
   /* GAL-19 : barre contextuelle en surimpression sous l'en-tête — elle ne
      pousse plus la figure ; seuls opacité et transform s'animent. */
-  #ctxbar{position:absolute;left:50%;top:var(--ctx-top,56px);z-index:70;display:flex;gap:8px;align-items:center;
+  #ctxbar{position:absolute;left:50%;top:var(--ctx-top,52px);z-index:70;display:flex;gap:8px;align-items:center;
          width:max-content;max-width:calc(100% - 16px);box-sizing:border-box;padding:4px 8px;overflow-x:auto;
          background:var(--surface-overlay,var(--card));border-radius:10px;box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)));
          opacity:0;visibility:hidden;transform:translate(-50%,-4px);
@@ -80,22 +62,22 @@
   body.fs-mode #ctxbar{display:none}
   #ctxbar .cgroup{display:inline-flex;align-items:center;gap:8px;flex-shrink:0}
   #ctxbar .lbl{font-size:var(--fs-label, 11px);color:var(--muted);white-space:nowrap}
-  #ctxbar input{font-size:var(--fs-body-s, 12px);height:24px;box-sizing:border-box;border-radius:6px;background:var(--bg);
-         border:1px solid var(--border);color:var(--txt);font-family:inherit}
+  #ctxbar input{font-size:var(--fs-body-s, 12px);height:24px;box-sizing:border-box;border-radius:6px;background:color-mix(in srgb,var(--txt) 6%,transparent);
+         border:0;color:var(--txt);font-family:inherit}
   #ctxbar input[type=number]{width:60px;padding:0 8px;font-variant-numeric:tabular-nums}
   #ctxbar input[type=color]{width:32px;padding:2px;cursor:pointer}
   #ctxbar input[type=range]{width:88px;padding:0}
   #ctxbar .pnone{height:24px;width:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;
-         background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--muted);cursor:pointer;
+         background:transparent;border:0;border-radius:6px;color:var(--muted);cursor:pointer;
          font-size:var(--fs-body, 13px);line-height:1}
   #ctxbar .pnone:hover{color:var(--txt)}
-  #ctxbar select{font-size:var(--fs-body-s, 12px);height:24px;box-sizing:border-box;border-radius:6px;background:var(--bg);
-         border:1px solid var(--border);color:var(--txt);font-family:inherit;max-width:130px;padding:0 4px}
+  #ctxbar select{font-size:var(--fs-body-s, 12px);height:24px;box-sizing:border-box;border-radius:6px;background:color-mix(in srgb,var(--txt) 6%,transparent);
+         border:0;color:var(--txt);font-family:inherit;max-width:130px;padding:0 4px}
   #ctxbar .ptog{height:24px;width:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;
-         background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--muted);cursor:pointer;
+         background:transparent;border:0;border-radius:6px;color:var(--muted);cursor:pointer;
          font-size:var(--fs-body-s, 12px);line-height:1;font-family:inherit}
   #ctxbar .ptog:hover{color:var(--txt)}
-  #ctxbar .ptog.on{background:color-mix(in srgb,var(--accent) 13%,transparent);border-color:transparent;color:var(--accent)}
+  #ctxbar .ptog.on{background:color-mix(in srgb,var(--txt) 10%,transparent);color:var(--txt)}
   #ctxbar .ptog[data-prop="font-style"]{font-style:italic}
   #ctxbar .ptog[data-prop="font-weight"]{font-weight:600}
   /* GAL-18 : un état = titre 13/600 + ligne 12 en gris secondaire */
@@ -104,7 +86,6 @@
   .state span{font-size:var(--fs-body-s, 12px);color:var(--text-muted,var(--muted))}
   #err b{color:var(--status-error,#e06c75)}
   /* contenu actif retiré du SVG (script, on*, javascript:) : dit, jamais bloquant */
-  #sanitized{color:var(--muted);font-size:var(--fs-body-s, 12px);white-space:nowrap;font-variant-numeric:tabular-nums}
 </style>
 <script data-atelier-source="gallery/src/browser/pages/svg_viewer_1.ts">(function(){var T={'Encre':{bg:'#1a1917',card:'#232220',card2:'#121110',txt:'#e8e5db',muted:'#948f85',accent:'#cc785c',border:'#332f2a'},'Profond':{bg:'#1e1d1b',card:'#292724',card2:'#161513',txt:'#ece9e1',muted:'#9a968c',accent:'#d97757',border:'#37342e'},'Charbon':{bg:'#211f1c',card:'#2b2926',card2:'#1a1815',txt:'#eae7de',muted:'#9d988d',accent:'#e08a63',border:'#38352f'},'Neutre chaud':{bg:'#1c1c1a',card:'#272623',card2:'#151513',txt:'#e9e7df',muted:'#98958c',accent:'#d97757',border:'#34322d'},'Très foncé':{bg:'#171614',card:'#201f1c',card2:'#100f0d',txt:'#e6e3d9',muted:'#8f8b81',accent:'#d97757',border:'#2e2b26'},'Default':{bg:'#1e2124',card:'#24282d',txt:'#dadee3',muted:'#90969d',accent:'#e77f3e',border:'#2a2d31'},'Codex':{bg:'#282c34',card:'#2f343f',txt:'#abb2bf',muted:'#7f848e',accent:'#4d78cc',border:'#3e4451'},'Dracula':{bg:'#282a36',card:'#343746',txt:'#f8f8f2',muted:'#9aa0b3',accent:'#bd93f9',border:'#44475a'},'Nord':{bg:'#2e3440',card:'#3b4252',txt:'#e5e9f0',muted:'#9aa3b2',accent:'#88c0d0',border:'#434c5e'}};/* Catalogue local réservé à la page ouverte seule : embarquée, ou thème de l'hôte déjà posé par atelier_theme.js (cache), il écraserait ce thème d'une palette sombre étrangère jusqu'au message de l'hôte. */if(window.self!==window.top||document.documentElement.dataset.atelierTheme)return;var t;try{t=T[localStorage.getItem('figTheme')];}catch(e){}t=t||T['Default'];var r=document.documentElement.style;for(var k in t)r.setProperty('--'+k,t[k]);})();
 </script>
@@ -113,24 +94,19 @@
 <script src="svg_sanitize.js"></script>
 </head>
 <body>
-<header>
-  <b id="fname"></b>
-  <span id="msinfo"></span>
-  <span id="zoominfo" title="Zoom — ⌘+ / ⌘- / ⌘0, ou ⌘+molette"></span>
-  <span id="sanitized" role="status" hidden></span>
-  <button id="clearsel" title="Désélectionner (Échap)" aria-label="Désélectionner" style="display:none"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-  <button id="delsel" aria-label="Supprimer la sélection" title="Supprimer la sélection (Suppr · ⌫) — ⌘Z pour annuler ; le .svg garde un .orig.bak jusqu'au Save" style="display:none"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.8 9.5h6.4L12 4M6.5 7v4M9.5 7v4"/></svg></button>
-  <span class="tsep" id="sep-sel" style="display:none"></span>
-  <button id="addtext" title="Ajouter un texte — clique ici puis clique sur la figure (double-clic sur un texte pour l'éditer)">T+</button>
+<header class="doc-bar" aria-label="Outils de la figure">
   <button id="lassotoggle" aria-label="Polygone de sélection" title="Polygone — clique des sommets autour des éléments ; double-clic / Entrée pour fermer · Échap annule"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2.5 2"><path d="M8 2.5L13.5 6.5L11.5 13H4.5L2.5 6.5Z"/></svg></button>
-  <span class="tsep"></span>
+  <button id="addtext" aria-label="Ajouter un texte" title="Ajouter un texte : clique ici puis sur la figure (double-clic sur un texte pour le modifier)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5V3h8v1.5M6.5 3v9.5M5 12.5h3M12.5 8.5v4M10.5 10.5h4"/></svg></button>
+  <span class="doc-sep"></span>
   <button id="undobtn" aria-label="Annuler" title="Annuler la dernière action — déplacement / suppression / édition / ajout (⌘Z)" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5H9.5a3 3 0 0 1 0 6H7"/><path d="M6.5 4L4 6.5L6.5 9"/></svg></button>
   <button id="redobtn" aria-label="Rétablir" title="Rétablir l'action annulée (⌘⇧Z)" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5H6.5a3 3 0 0 0 0 6H9"/><path d="M9.5 4L12 6.5L9.5 9"/></svg></button>
-  <span class="tsep"></span>
-  <button id="savesvg" aria-label="Enregistrer le SVG" title="Enregistrer les modifications dans le .svg (garde un .orig.bak)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7M5 6.5l3 3l3-3M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg></button>
-  <select id="dpi" title="Résolution d'export"><option value="300">300 dpi</option><option value="450">450 dpi</option><option value="600">600 dpi</option></select>
+  <span class="doc-sep" id="sep-sel" style="display:none"></span>
+  <button id="clearsel" title="Désélectionner (Échap)" aria-label="Désélectionner" style="display:none"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  <button id="delsel" aria-label="Supprimer la sélection" title="Supprimer la sélection (Suppr ou ⌫) ; ⌘Z pour annuler" style="display:none"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.8 9.5h6.4L12 4M6.5 7v4M9.5 7v4"/></svg></button>
+  <span class="doc-gap"></span>
+  <select id="dpi" title="Résolution d'export" aria-label="Résolution d'export"><option value="300">300 dpi</option><option value="450">450 dpi</option><option value="600">600 dpi</option></select>
   <button id="exportpng" aria-label="Exporter en PNG" title="Exporter la vue en .png (rsvg-convert)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="1"/><circle cx="5.5" cy="6.5" r="1"/><path d="M3 12l3.5-3.5l2 2L11 7l2.5 2.5"/></svg></button>
-  <span class="tsep"></span>
+  <span class="doc-sep"></span>
   <button id="annotbtn" aria-label="Annoter" title="Annoter — dessine sur la figure puis envoie à Claude"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2.5l3 3M11.5 3.5L4 11l-1.5 3.5L6 13l7.5-7.5z"/></svg></button>
   <button id="fsbtn" title="Plein écran (F)" aria-label="Plein écran"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5H2.5V6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
 </header>
@@ -140,7 +116,7 @@
     <input type="number" id="p-fontsize" step="1" min="1" title="Taille (px)">
     <button type="button" class="ptog" data-prop="font-weight" title="Gras (⌘B pendant l'édition)">B</button>
     <button type="button" class="ptog" data-prop="font-style" title="Italique (⌘I pendant l'édition)">I</button>
-    <span class="tsep"></span>
+    <span class="doc-sep"></span>
   </span>
   <span class="cgroup">
     <span class="lbl" id="lbl-fill">Fond</span><input type="color" id="p-fill" title="Couleur de remplissage"><button type="button" class="pnone" data-prop="fill" title="Aucun (fill:none)">×</button>
@@ -150,7 +126,7 @@
     <span class="lbl">Épaisseur</span><input type="number" id="p-strokew" step="0.25" min="0" title="Épaisseur de contour">
   </span>
   <span class="cgroup">
-    <span class="tsep"></span>
+    <span class="doc-sep"></span>
     <span class="lbl">Opacité</span><input type="range" id="p-opacity" min="0" max="1" step="0.05" title="Opacité">
   </span>
 </div>
@@ -158,6 +134,15 @@
   <div id="plot"><div class="state" id="loading"><span>Chargement…</span></div></div>
   <div id="ov"></div>
 </div></div>
+<footer class="doc-foot">
+  <span id="fname" hidden></span>
+  <span id="msinfo" class="doc-where"></span>
+  <span id="sanitized" role="status" hidden></span>
+  <span class="doc-gap"></span>
+  <button id="savesvg" type="button" title="Enregistrer les modifications dans le .svg (⌘S) ; garde un .orig.bak">Enregistrer</button>
+  <span id="docSave" class="doc-save" role="status"></span>
+  <span class="doc-zoom" role="group" aria-label="Zoom"><button id="zoomout" type="button" aria-label="Réduire" title="Réduire (⌘-)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h9"/></svg></button><button id="zoominfo" class="doc-pct" type="button" title="Ajuster à la largeur (⌘0)">100 %</button><button id="zoomin" type="button" aria-label="Agrandir" title="Agrandir (⌘+)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h9M8 3.5v9"/></svg></button></span>
+</footer>
 <script data-atelier-source="gallery/src/browser/pages/svg_viewer_2.ts">
 const file = new URLSearchParams(location.search).get("file") || "";
 document.getElementById("fname").textContent = file.split("/").pop();
@@ -369,8 +354,17 @@ function populateFamilies(){                                // figure's own font
   const seen = new Set();
   (svg           ).querySelectorAll             ("text,tspan").forEach((t) => { const f = firstFamily(getComputedStyle(t).fontFamily); if(f && !seen.has(f)){ seen.add(f); famOption(f); } });
 }
-// ---- dirty-state (accent dot on the save button + beforeunload guard) ----
-function setDirty(v         ){ dirty = v; const b = (document.getElementById("savesvg")                     ); if(b) b.classList.toggle("dirty", v); }
+// ---- état d'enregistrement (pied) + garde beforeunload ----
+function setDirty(v         ){ dirty = v; document.body.classList.toggle("is-dirty", v); showSaveState(v ? "dirty" : "saved"); }
+/** Pied : « Enregistré », « Modifié », ou ce qui se passe (enregistrement, échec). */
+function showSaveState(state                                    , text = ""){
+  const box = (document.getElementById("docSave")                   );
+  if(!box) return;
+  box.dataset.state = state;
+  box.textContent = text || (state === "dirty" ? "Modifié" : "Enregistré");
+  if(state === "dirty") box.insertAdjacentHTML("afterbegin", "<i></i>");
+  if(state === "saved") box.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8.5 3.4 3.4L13 4.8"/></svg>');
+}
 // ---- undo/redo history (two stacks; each entry holds enough to undo AND redo) ----
 // move       : { items:<before snapshot>, after:<after snapshot> } — restoreXf both ways
 // style      : { items:<before styleSnap>, after:<after styleSnap> } — styleRestore both ways
@@ -808,7 +802,7 @@ async function toggleFS(){
 // ==== zoom + pan ====
 // Zoom scales #plot's CSS width; #stagewrap scrolls; overlays (rectIn) follow automatically.
 function clampZoom(z        ){ return Math.min(8, Math.max(0.25, z)); }
-function updateZoomInfo(){ const zi = (document.getElementById("zoominfo")                   ); if(zi) zi.textContent = (Math.abs(zoom - 1) < 0.001) ? "" : (Math.round(zoom * 100) + " %"); }
+function updateZoomInfo(){ const zi = (document.getElementById("zoominfo")                   ); if(zi) zi.textContent = Math.round(zoom * 100) + " %"; }
 function afterZoom(){ updateZoomInfo(); hiliteMoveSet(); if(annotOn){ sizeAnnot(); annotApi.redraw(); } }   // keep overlays + annot canvas in sync with the new scale
 function applyZoom(z        , ax        , ay        ){                            // ax/ay = client point to keep pinned under the cursor
   z = clampZoom(z);
@@ -856,6 +850,7 @@ document.addEventListener("keydown", e => {
   if(editing) return;
   const t = e.target; if(t && ((t           ).closest && (t           ).closest                ("#ctxbar") || /^(input|select|textarea)$/i.test((t           ).tagName || ""))) return;   // any form field (edit bar, dpi select, inline edit) keeps native arrows/space/del
   if(e.key === " " && !e.metaKey && !e.ctrlKey){ if(!spaceDown){ spaceDown = true; document.body.classList.add("panready"); showHover(null); } e.preventDefault(); return; }
+  if((e.metaKey || e.ctrlKey) && (e.key === "s" || e.key === "S")){ e.preventDefault(); saveSVG(); return; }
   if((e.metaKey || e.ctrlKey) && (e.key === "+" || e.key === "=")){ e.preventDefault(); zoomStep(1.25); return; }
   if((e.metaKey || e.ctrlKey) && e.key === "-"){ e.preventDefault(); zoomStep(1 / 1.25); return; }
   if((e.metaKey || e.ctrlKey) && e.key === "0"){ e.preventDefault(); zoomReset(); return; }
@@ -943,12 +938,11 @@ function collectEdits(){                                  // v2 sidecar: transfo
 }
 function saveSVG(){
   if(!svg) return;
-  const b = (document.getElementById("savesvg")                     );
-  flash(b, "busy", "Enregistrement…");
+  showSaveState("busy", "Enregistrement…");
   fetch("/save-svg", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rel: file, name: file.split("/").pop(), svg: currentSVGText(), edits: collectEdits() }) })
-    .then(r => r.json()).then(j => { if(j && j.ok) setDirty(false); flash(b, (j && j.ok) ? "ok" : "err", (j && j.ok) ? "Enregistré" : "Échec de l’enregistrement" + (j && j.error ? " : " + j.error : "")); })
-    .catch(() => flash(b, "err", "Échec de l’enregistrement : serveur injoignable"));
+    .then(r => r.json()).then(j => { if(j && j.ok) setDirty(false); else showSaveState("err", "Échec de l’enregistrement" + (j && j.error ? " : " + j.error : "")); })
+    .catch(() => showSaveState("err", "Échec de l’enregistrement : serveur injoignable"));
 }
 function exportPNG(){
   if(!svg) return;
@@ -962,6 +956,10 @@ function exportPNG(){
 }
 (document.getElementById("savesvg")                     ).onclick = saveSVG;
 (document.getElementById("exportpng")                     ).onclick = exportPNG;
+(document.getElementById("zoomout")                     ).onclick = () => zoomStep(1 / 1.25);
+(document.getElementById("zoomin")                     ).onclick = () => zoomStep(1.25);
+(document.getElementById("zoominfo")                     ).onclick = zoomReset;
+showSaveState("saved");
 (document.getElementById("undobtn")                     ).onclick = undo;
 (document.getElementById("redobtn")                     ).onclick = redo;
 window.addEventListener("beforeunload", e => { if(dirty){ e.preventDefault(); e.returnValue = ""; } });

@@ -18,7 +18,7 @@
 .docs-search input { padding-left: 28px; }
 .docs-lists { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 16px; }
 .docs-heading { padding: 16px 8px 4px; font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking); text-transform: uppercase; color: var(--eyebrow-color); }
+  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
 .docs-none { padding: 16px 8px; font-size: var(--fs-m); color: var(--text-muted); }
 
 .docs-row { display: flex; align-items: flex-start; gap: 8px; width: 100%; min-width: 0; padding: 8px; border-radius: var(--r-s); background: transparent; color: var(--text-primary); text-align: left; transition: background-color var(--motion-fast) var(--ease-out); }

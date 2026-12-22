@@ -100,8 +100,6 @@ export function ChatEmptyState(p: {
   // Premier lancement : aucun agent prêt (faux tant que le serveur n'a rien dit).
   const setupNeeded = useSetupNeeded();
   if (!p.threadId) {
-    // pilote plan 016 : ex-.empty-card → EmptyState + Button (mêmes libellés,
-    // mêmes handlers ; actions empilées alignées à gauche via .ui-empty)
     return (
       <EmptyState
         title={t("chat.empty-ready")}
@@ -400,6 +398,12 @@ export const AssistantText = memo(function AssistantText(p: {
    * quand le done la remplace par ce texte final (relais anti-« tout d'un
    * coup », 2026-08-25). Absente ou sans relais → texte entier, zéro coût. */
   streamKey?: string;
+  /** Fin de tour posée sous CETTE réponse (2026-12-22) : heure, fichiers
+   * modifiés et actions tiennent dans une seule ligne de pied, au lieu de
+   * trois rangées séparées. Absente : réponse au milieu d'un tour. */
+  closing?: { event: DoneEvent; isLastDone: boolean; threadId: string | null; changedFiles?: ChangedFile[] } | null;
+  /** ce qui se lit entre le texte et le pied : sources, relecture */
+  children?: ReactNode;
 }) {
   const e = p.event;
   const i = p.index;
@@ -407,6 +411,21 @@ export const AssistantText = memo(function AssistantText(p: {
   const lisse = useSmoothedStream(e.text, false, p.streamKey);
   const enFinition = lisse !== e.text;
   const kbCiteSources = useKbCiteSources(e.text);
+  const foot = (count: ReactNode) => (
+    <MessageFooter className="msg-actions is-persistent tw:px-0">
+      {"ts" in e && e.ts && (
+        <span className="msg-time">
+          {fmtTime(e.ts, p.timeFormat)}
+        </span>
+      )}
+      {count}
+      <CopyMessageAction text={e.text} />
+      <MessageAction label={t("action.fork")} onClick={() => p.onFork(i)}>
+        <ForkIcon />
+      </MessageAction>
+      <PinBtn pinned={p.pinned} onClick={() => p.onTogglePin(i, e.text.replace(/[#*>`]/g, "").trim().slice(0, 44))} />
+    </MessageFooter>
+  );
   return (
     <Message id={`msg-${i}`} align="start" className="chat-message assistant-message">
     <MessageContent className="msg-wrap">
@@ -421,18 +440,10 @@ export const AssistantText = memo(function AssistantText(p: {
         />
       </BubbleContent>
       </Bubble>
-      {p.showActions !== false && !enFinition && <MessageFooter className="msg-actions is-persistent tw:px-0">
-        {"ts" in e && e.ts && (
-          <span className="msg-time">
-            {fmtTime(e.ts, p.timeFormat)}
-          </span>
-        )}
-        <CopyMessageAction text={e.text} />
-        <MessageAction label={t("action.fork")} onClick={() => p.onFork(i)}>
-          <ForkIcon />
-        </MessageAction>
-        <PinBtn pinned={p.pinned} onClick={() => p.onTogglePin(i, e.text.replace(/[#*>`]/g, "").trim().slice(0, 44))} />
-      </MessageFooter>}
+      {p.children}
+      {p.closing && !enFinition
+        ? <ResultCapsule {...p.closing} line={foot} />
+        : p.showActions !== false && !enFinition ? foot(null) : null}
     </MessageContent>
     </Message>
   );
@@ -450,6 +461,8 @@ export function ResultCapsule(p: {
   /** carte enrichie « N fichiers modifiés » — dérivée par l'appelant depuis
    * les events `edit` du tour, rendue seulement pour le dernier tour terminé. */
   changedFiles?: ChangedFile[];
+  /** ligne de pied de la réponse, qui accueille le compte des fichiers */
+  line?: (count: ReactNode) => ReactNode;
 }) {
   const e = p.event;
   const minimalSuccess = e.ok;
@@ -475,7 +488,7 @@ export function ResultCapsule(p: {
             bulle du message user, qui flottait en absolu par-dessus la carte
             des fichiers. L'annulation FICHIERS vit dans cette carte. */}
       </div>
-      <DoneDiffToggle event={e} threadId={p.threadId} changedFiles={p.isLastDone ? p.changedFiles : undefined} />
+      <DoneDiffToggle event={e} threadId={p.threadId} changedFiles={p.isLastDone ? p.changedFiles : undefined} line={p.line} />
     </div>
   );
 }
@@ -519,7 +532,9 @@ export function ActivityFold(p: {
       onToggle={p.onToggle}
       status={p.fold.status === "failed" ? "failed" : "completed"}
       icon={activity?.icon}
-      meta={p.stamp ?? (activity ? label : undefined)}
+      // À côté d'un résumé, la durée se suffit ; un échec garde sa phrase.
+      meta={p.stamp ?? (!activity ? undefined
+        : p.fold.status === "worked" && p.duration ? <span title={label}>{p.duration}</span> : label)}
       label={<span className="turn-fold-label">{activity?.label ?? label}</span>}
     />
   );

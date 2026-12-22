@@ -267,7 +267,7 @@ export function ContextShelf(p: {
           <DialogContent
             showCloseButton={false}
             aria-label={t("context.expanded-image-preview")}
-            overlayClassName="tw:bg-[var(--scrim-viewer)] tw:backdrop-blur-none"
+            overlayClassName="tw:bg-[var(--scrim-viewer)]"
             className="tw:inset-0 tw:top-0 tw:left-0 tw:isolate tw:flex tw:h-dvh tw:w-dvw tw:max-w-none tw:translate-x-0 tw:translate-y-0 tw:flex-col tw:items-center tw:justify-center tw:gap-2 tw:rounded-none tw:bg-transparent tw:p-4 tw:ring-0 tw:shadow-none"
             style={{ inset: 0, top: 0, left: 0, width: "100dvw", height: "100dvh", maxWidth: "none", transform: "none", translate: "none" }}
           >

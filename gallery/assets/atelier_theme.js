@@ -23,12 +23,33 @@
   document.addEventListener("pointerdown", notifyPaneFocus, true);
   document.addEventListener("focusin", notifyPaneFocus, true);
   window.addEventListener("focus", notifyPaneFocus);
+
+  // Une touche tapée dans une iframe n'atteint jamais l'app : ⌘K, ⌘P et les
+  // dispositions (⌘1, ⌘2, ⌘0) y étaient muets. La page garde la priorité : on
+  // attend que tous ses écouteurs soient passés, et ne part que la touche dont
+  // aucun ne s'est servi.
+  function sendShortcut(code        , shift         , alt         ) {
+    if (window.parent === window) return;
+    try { window.parent.postMessage({ type: "atelier-shortcut", nonce: nonce, code: code, shift: shift, alt: alt }, "*"); } catch (_) {}
+  }
+  var onMac = !/Linux|Win/i.test(navigator.platform);
+  window.addEventListener("keydown", function (event) {
+    if (!(event.metaKey || (!onMac && event.ctrlKey)) || !/^(Key[AKP]|Digit[012]|Backslash)$/.test(event.code)) return;
+    setTimeout(function () {
+      if (!event.defaultPrevented) sendShortcut(event.code, event.shiftKey, event.altKey);
+    }, 0);
+  });
+
   window.addEventListener("message", function (event) {
-    if (event.origin !== location.origin || event.data?.type !== "atelier-pane-focus") return;
+    var type = event.data?.type;
+    if (event.origin !== location.origin || (type !== "atelier-pane-focus" && type !== "atelier-shortcut")) return;
     // Un PDF imbriqué transmet à travers son document hôte. Ne relayer que
     // les enfants réels, jamais un message arbitraire d'une autre fenêtre.
     for (var i = 0; i < window.frames.length; i++) {
-      if (event.source === window.frames[i]) { notifyPaneFocus(); return; }
+      if (event.source !== window.frames[i]) continue;
+      if (type === "atelier-shortcut") sendShortcut(event.data.code, event.data.shift, event.data.alt);
+      else notifyPaneFocus();
+      return;
     }
   });
 

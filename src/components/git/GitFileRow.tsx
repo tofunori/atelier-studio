@@ -5,6 +5,7 @@ import { IconButton } from "../ui/IconButton";
 import { RowButton } from "../ui/RowButton";
 import { LazyDropdownMenu, type LazyDropdownMenuItem } from "../ui/LazyDropdownMenu";
 import { isLowSignalFile, shortStatus } from "./gitSurfaceModel";
+import { GitPath } from "./GitPath";
 import type { GitFile, GitGroup } from "./types";
 import { MoreIcon } from "../icons";
 
@@ -36,82 +37,68 @@ export function GitFileRow({
   const [restoreArmed, setRestoreArmed] = useState(false);
   const status = shortStatus(file);
   const directory = file.path.includes("/") ? `${file.path.split("/")[0]}/` : null;
-  const slash = file.path.lastIndexOf("/");
-  const name = slash >= 0 ? file.path.slice(slash + 1) : file.path;
-  const parent = slash >= 0 ? file.path.slice(0, slash + 1) : "";
+  const stageLabel = group === "staged"
+    ? t("git.unstage-file", { path: file.path })
+    : t("git.stage-file", { path: file.path });
 
   useEffect(() => {
     if (!menuOpen) setRestoreArmed(false);
   }, [menuOpen]);
 
   return (
-    <div className={`git-file ${selected ? "selected" : ""} ${isLowSignalFile(file.path) ? "dim" : ""}`}>
-      <div className="git-file-line">
-        <RowButton className="git-file-row" onClick={onSelect} aria-pressed={selected}>
-          <span className={`git-status s-${status.replace("U", "untracked")}`}>{status}</span>
-          <span className="git-path" title={file.path}>
-            <span className="git-path-name">{name}</span>
-            {parent && <span className="git-path-dir">{parent}</span>}
-          </span>
-          <span className="git-stats">
-            {file.status === "?" ? t("git.new-file") : (
-              <>
-                {file.add != null && <em className="plus">+{file.add}</em>}
-                {file.del != null && file.del > 0 && <em className="minus">−{file.del}</em>}
-              </>
-            )}
-          </span>
-        </RowButton>
-        <IconButton
-          size="s"
-          className="git-row-stage"
-          label={group === "staged"
-            ? t("git.unstage-file", { path: file.path })
-            : t("git.stage-file", { path: file.path })}
-          onClick={onUpdateStage}
-        >
+    <div className={`git-file ${selected ? "selected" : ""} ${isLowSignalFile(file.path) ? "dim" : ""}`}
+      data-menu={menuOpen || undefined}>
+      <RowButton className="git-file-row" onClick={onSelect} aria-pressed={selected}>
+        <span className="git-status" data-status={status}>{status}</span>
+        <GitPath path={file.path} />
+        {/* Un fichier non suivi n'a pas de compte : sa rubrique dit qu'il est neuf. */}
+        <span className="git-stats">
+          {!!file.add && <em className="plus">+{file.add}</em>}
+          {!!file.del && <em className="minus">−{file.del}</em>}
+        </span>
+      </RowButton>
+      <span className="git-file-tools">
+        <LazyDropdownMenu
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          align="end"
+          label={t("project.actions")}
+          trigger={
+            <IconButton size="s" label={t("project.actions")} aria-haspopup="menu">
+              <MoreIcon />
+            </IconButton>
+          }
+          items={[
+            {
+              key: "restore",
+              label: <span>{restoreLabel(file, restoreArmed)}</span>,
+              destructive: restoreArmed,
+              keepOpen: !restoreArmed,
+              onSelect: () => {
+                if (!restoreArmed) {
+                  setRestoreArmed(true);
+                  return;
+                }
+                setRestoreArmed(false);
+                onRevert();
+              },
+            },
+            {
+              key: "ignore-file",
+              label: <span>{t("git.ignore-file")}</span>,
+              onSelect: () => onIgnore(file.path),
+            },
+            ...(directory ? ([{
+              key: "ignore-dir",
+              label: <span>{t("git.ignore-dir", { dir: directory })}</span>,
+              onSelect: () => onIgnore(directory),
+            }] as LazyDropdownMenuItem[]) : []),
+          ]}
+        />
+        <IconButton size="s" label={stageLabel} title={stageLabel} onClick={onUpdateStage}>
           {group === "staged" ? <MinusIcon /> : <PlusIcon />}
         </IconButton>
-        <span className="git-file-menu-wrap">
-          <LazyDropdownMenu
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            align="end"
-            label={t("project.actions")}
-            trigger={
-              <IconButton size="s" className="git-file-menu git-icon-btn" label={t("project.actions")} aria-haspopup="menu">
-                <MoreIcon />
-              </IconButton>
-            }
-            items={[
-              {
-                key: "restore",
-                label: <span>{restoreLabel(file, restoreArmed)}</span>,
-                destructive: restoreArmed,
-                keepOpen: !restoreArmed,
-                onSelect: () => {
-                  if (!restoreArmed) {
-                    setRestoreArmed(true);
-                    return;
-                  }
-                  setRestoreArmed(false);
-                  onRevert();
-                },
-              },
-              {
-                key: "ignore-file",
-                label: <span>{t("git.ignore-file")}</span>,
-                onSelect: () => onIgnore(file.path),
-              },
-              ...(directory ? ([{
-                key: "ignore-dir",
-                label: <span>{t("git.ignore-dir", { dir: directory })}</span>,
-                onSelect: () => onIgnore(directory),
-              }] as LazyDropdownMenuItem[]) : []),
-            ]}
-          />
-        </span>
-      </div>
+      </span>
     </div>
   );
 }

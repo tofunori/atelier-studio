@@ -23,9 +23,9 @@ function usePresentation() {
 }
 export function GalleryViewSwitch() {
   const {state, set} = usePresentation()
-  return <ToggleGroup value={[state.mode]} onValueChange={value => { if(value[0]) set({mode:value[0] as Presentation["mode"]}) }} className="gallery-view-switch" aria-label="Mode d’affichage">
-    <Tooltip label="Grille"><ToggleGroupItem value="grid" aria-label="Grille" data-gallery-command="grid"><LayoutGrid/></ToggleGroupItem></Tooltip>
-    <Tooltip label="Liste détaillée"><ToggleGroupItem value="list" aria-label="Liste détaillée" data-gallery-command="list"><List/></ToggleGroupItem></Tooltip>
+  return <ToggleGroup value={[state.mode]} onValueChange={value => { if(value[0]) set({mode:value[0] as Presentation["mode"]}) }} className="gallery-view-switch doc-seg" aria-label="Mode d’affichage">
+    <Tooltip label="Grille"><ToggleGroupItem value="grid" aria-label="Grille" data-gallery-command="grid"><LayoutGrid/><span className="mode-label">Grille</span></ToggleGroupItem></Tooltip>
+    <Tooltip label="Liste détaillée"><ToggleGroupItem value="list" aria-label="Liste détaillée" data-gallery-command="list"><List/><span className="mode-label">Liste</span></ToggleGroupItem></Tooltip>
   </ToggleGroup>
 }
 export function GalleryPresentation() {

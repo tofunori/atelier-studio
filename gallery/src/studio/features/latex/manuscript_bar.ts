@@ -1,3 +1,4 @@
+import {cursorLabel} from "../../core/document_foot";
 import type {StudioEditor} from "../../core/editor_contract";
 
 /** Barre du bas de l'éditeur LaTeX : position du curseur, nombre de choses
@@ -199,10 +200,11 @@ export function createManuscriptBar(options: ManuscriptBarOptions): ManuscriptBa
 
   const bar = doc.createElement("div");
   bar.id = "msBar";
-  bar.className = "editonly";
-  bar.innerHTML = `<span id="msPos">Ln 1, Col 1</span><span class="ms-sp"></span>`
+  bar.className = "doc-foot editonly";
+  bar.innerHTML = `<span id="msPos" class="doc-where">Ln 1, Col 1</span><span class="doc-gap"></span>`
     + `<button type="button" id="msTodo" class="ms-b" aria-expanded="false" aria-controls="msTodoPanel" title="Ce qu'il reste à faire dans le manuscrit" hidden>${SVG_LIST}<span id="msTodoTxt"></span></button>`
-    + `<button type="button" id="msWords" class="ms-b" aria-expanded="false" aria-controls="msWordsCard" title="Mots du manuscrit (texte seul)" hidden><span id="msWordsTxt"></span></button>`;
+    + `<button type="button" id="msWords" class="ms-b" aria-expanded="false" aria-controls="msWordsCard" title="Mots du manuscrit (texte seul)" hidden><span id="msWordsTxt"></span></button>`
+    + '<span id="docSave" class="doc-save" role="status" aria-live="polite"></span>';
   const todoPanel = doc.createElement("div");
   todoPanel.id = "msTodoPanel";
   todoPanel.setAttribute("role", "dialog");
@@ -419,7 +421,7 @@ export function createManuscriptBar(options: ManuscriptBarOptions): ManuscriptBa
     const editor = options.getEditor();
     if (!editor) return;
     const cursor = editor.getCursor();
-    position.textContent = `Ln ${cursor.line + 1}, Col ${cursor.ch + 1}`;
+    position.textContent = cursorLabel(cursor);
     // Le reste attend le repos du curseur (§15).
     if (cursorTimer !== null) win.clearTimeout(cursorTimer);
     cursorTimer = win.setTimeout(() => { cursorTimer = null; void countSelection(); }, 200);

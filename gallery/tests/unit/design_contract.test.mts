@@ -24,6 +24,8 @@ const CHROME_FILES = [
   "assets/md_studio.html",
   "assets/svg_viewer.html",
   "assets/csv_table.css",
+  // barre et pied communs à tous les documents
+  "assets/studio_bar.css",
   "assets/diff_viewer.html",
   "assets/latex_cm6.html",
   "assets/annotation_ui.css",
@@ -60,9 +62,6 @@ const OUT_OF_SCOPE_SELECTOR = /\.atelier-selection|\.atelier-capsule/;
 // Rayon 2px : réservé aux surlignages de texte et micro-marqueurs, listés par
 // sélecteur (fichier → sélecteurs exacts).
 const RADIUS_2PX: Record<string, string[]> = {
-  "assets/gallery_template.html": [
-    ".card.sel2::after", // barre de sélection 2px en bord de carte
-  ],
   "assets/latex_studio.css": [
     // surlignages de mots du diff
     ".cm-editor.cm-merge-b .cm-changedText",
