@@ -13,6 +13,7 @@
 use crate::xml::{id_of, is_w, w_attr};
 use crate::{DOCUMENT, Docx, Result, err};
 use roxmltree::{Document, Node};
+use std::collections::HashSet;
 
 pub const FOOTNOTES: &str = "word/footnotes.xml";
 pub const ENDNOTES: &str = "word/endnotes.xml";
@@ -113,19 +114,19 @@ impl Docx {
 pub(crate) fn drop_orphan_notes(docx: &mut Docx) -> Result<()> {
     for (part, tag) in [(FOOTNOTES, "footnote"), (ENDNOTES, "endnote")] {
         let Some(src) = docx.part(part)? else { continue };
-        let mut refs = String::new();
+        // Tous les appels en un passage : un manuscrit porte des dizaines de notes.
+        let call = format!("{tag}Reference w:id=\"");
+        let mut called: HashSet<String> = HashSet::new();
         for p in docx.story_parts().into_iter().filter(|p| p != part) {
-            refs.push_str(&docx.part(&p)?.unwrap_or_default());
+            let text = docx.part(&p)?.unwrap_or_default();
+            called.extend(text.match_indices(&call).filter_map(|(i, _)| text[i + call.len()..].split_once('"')).map(|(id, _)| id.to_string()));
         }
         let doc = crate::xml::parse(&src)?;
         let edits: Vec<_> = doc
             .root_element()
             .children()
             .filter(|n| is_w(*n, tag) && is_real_note(*n))
-            .filter(|n| {
-                let id = w_attr(*n, "id").unwrap_or("").trim();
-                !refs.contains(&format!("{tag}Reference w:id=\"{id}\""))
-            })
+            .filter(|n| !called.contains(w_attr(*n, "id").unwrap_or("").trim()))
             .map(|n| (n.range(), String::new()))
             .collect();
         if edits.is_empty() {

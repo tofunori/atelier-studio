@@ -7,11 +7,9 @@ use crate::layout::Styles;
 use crate::lists::NumPr;
 use crate::walk::ParaRef;
 use crate::xml::{self, is_w, w_attr, w_child};
-use crate::{Docx, DocxError, NUMBERING, Result, Signature, err, story, walk};
+use crate::{Docx, DocxError, NUMBERING, Result, STYLES, Signature, err, story, walk};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
-
-const STYLES: &str = "word/styles.xml";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

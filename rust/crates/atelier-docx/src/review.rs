@@ -3,8 +3,8 @@
 use crate::model::change_kind;
 use crate::walk::content_after_ppr;
 use crate::xml::{self, W, id_of, inner_range, is_w, open_tag, w_attr, w_child};
-use crate::{Docx, Result, err};
-use roxmltree::Node;
+use crate::{DOCUMENT, Docx, Result, err};
+use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -32,73 +32,125 @@ pub fn decide(docx: &mut Docx, id: u32, decision: Decision) -> Result<()> {
 /// [`decide`], qui rend les suivis décidés avec `id` (son geste dans une
 /// équation, `id` compris) : une suite de décisions saute ceux-là.
 pub fn decide_group(docx: &mut Docx, id: u32, decision: Decision) -> Result<Vec<u32>> {
-    // Figure déplacée : l'ancienne place et la nouvelle se décident ensemble.
-    if let Some(ids) = crate::figure::settle(docx, id, decision)? {
-        return Ok(ids);
-    }
-    let mut group = math_group(docx, id)?;
-    decide_one(docx, id, decision)?;
-    for other in group.iter().copied().filter(|o| *o != id) {
-        // Disparue avec la structure qui la portait : rien à faire.
-        if let Err(e) = decide_one(docx, other, decision)
-            && !e.0.contains("introuvable") {
-                return Err(e);
-            }
-    }
-    if group.is_empty() {
-        group.push(id);
-    }
-    Ok(group)
-}
-
-/// Marques du même geste que `id` dans son équation (vide hors équation).
-fn math_group(docx: &mut Docx, id: u32) -> Result<Vec<u32>> {
+    // Une seule lecture du XML dans le cas courant : dans un gros manuscrit,
+    // chacune coûte plus que la décision elle-même.
     for part in docx.story_parts() {
         let Some(src) = docx.part(&part)? else { continue };
         let doc = xml::parse(&src)?;
-        let Some(node) = doc.descendants().find(|n| n.is_element() && id_of(*n) == Some(id) && change_kind(*n).is_some()) else { continue };
-        let Some(eq) = node.ancestors().find(|a| a.tag_name().namespace() == Some(xml::M) && matches!(a.tag_name().name(), "oMath" | "oMathPara")) else { return Ok(Vec::new()) };
-        let same = |n: Node| w_attr(n, "author") == w_attr(node, "author") && w_attr(n, "date") == w_attr(node, "date");
-        return Ok(eq.descendants().filter(|n| n.is_element() && n.tag_name().namespace() == Some(W) && change_kind(*n).is_some() && same(*n)).filter_map(id_of).collect());
+        let marks = marks_of(&doc, id);
+        let Some(&node) = marks.first() else { continue };
+        // Figure déplacée : l'ancienne place et la nouvelle se décident ensemble.
+        if part == DOCUMENT
+            && crate::figure::near_drawing(node)
+            && let Some(ids) = crate::figure::settle(docx, id, decision)?
+        {
+            return Ok(ids);
+        }
+        let mut group = math_group(node);
+        let out = settle_marks(&src, &marks, decision)?;
+        docx.set_part(&part, out);
+        crate::story::drop_orphan_notes(docx)?;
+        for other in group.iter().copied().filter(|o| *o != id) {
+            // Disparue avec la structure qui la portait : rien à faire.
+            if let Err(e) = decide_one(docx, other, decision)
+                && !e.0.contains("introuvable") {
+                    return Err(e);
+                }
+        }
+        if group.is_empty() {
+            group.push(id);
+        }
+        return Ok(group);
     }
-    Ok(Vec::new())
+    err(format!("suivi {id} introuvable (déjà traité ?)"))
+}
+
+/// Éléments qui portent le suivi `id`, dans l'ordre du texte.
+fn marks_of<'a, 'i>(doc: &'a Document<'i>, id: u32) -> Vec<Node<'a, 'i>> {
+    doc.descendants().filter(|n| n.is_element() && id_of(*n) == Some(id) && change_kind(*n).is_some()).collect()
+}
+
+/// Marques du même geste que `node` dans son équation (vide hors équation).
+fn math_group(node: Node) -> Vec<u32> {
+    let Some(eq) = node.ancestors().find(|a| a.tag_name().namespace() == Some(xml::M) && matches!(a.tag_name().name(), "oMath" | "oMathPara")) else { return Vec::new() };
+    let same = |n: Node| w_attr(n, "author") == w_attr(node, "author") && w_attr(n, "date") == w_attr(node, "date");
+    eq.descendants().filter(|n| n.is_element() && n.tag_name().namespace() == Some(W) && change_kind(*n).is_some() && same(*n)).filter_map(id_of).collect()
 }
 
 pub(crate) fn decide_one(docx: &mut Docx, id: u32, decision: Decision) -> Result<()> {
     // La partie (corps, note, en-tête) qui porte ce suivi.
-    let mut found = None;
     for part in docx.story_parts() {
-        if let Some(src) = docx.part(&part)?
-            && xml::parse(&src)?.descendants().any(|n| n.is_element() && id_of(n) == Some(id) && change_kind(n).is_some()) {
-                found = Some((part, src));
-                break;
-            }
+        let Some(src) = docx.part(&part)? else { continue };
+        let doc = xml::parse(&src)?;
+        let marks = marks_of(&doc, id);
+        if marks.is_empty() {
+            continue;
+        }
+        let out = settle_marks(&src, &marks, decision)?;
+        docx.set_part(&part, out);
+        return crate::story::drop_orphan_notes(docx);
     }
-    let Some((part, src)) = found else {
-        return err(format!("suivi {id} introuvable (déjà traité ?)"));
-    };
-    let doc = xml::parse(&src)?;
-    xml::require_w_prefix(&doc)?;
-    let node = doc.descendants().find(|n| n.is_element() && id_of(*n) == Some(id) && change_kind(*n).is_some()).unwrap();
-    let kind = change_kind(node);
-    let edits = plan(&src, node, decision)?;
-    let mut out = xml::splice(&src, edits)?;
-    drop(doc);
-    // Une mise en forme appliquée d'un geste couvre plusieurs runs sous le
-    // même identifiant : on les traite tous.
+    err(format!("suivi {id} introuvable (déjà traité ?)"))
+}
+
+/// Le texte de la partie `src` une fois décidé le suivi que portent `marks`.
+///
+/// Une mise en forme appliquée d'un geste couvre plusieurs runs sous le même
+/// identifiant : on les traite tous, d'un coup si leurs retouches ne se
+/// touchent pas, sinon l'un après l'autre (paragraphes fusionnés à la suite).
+fn settle_marks(src: &str, marks: &[Node], decision: Decision) -> Result<String> {
+    let doc = marks[0].document();
+    xml::require_w_prefix(doc)?;
+    // Même genre seulement : LibreOffice réutilise des identifiants.
+    let kind = change_kind(marks[0]);
+    let marks: Vec<Node> = marks.iter().copied().filter(|n| change_kind(*n) == kind).collect();
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    // Paragraphes touchés, à nettoyer ensuite.
+    let mut zones: Vec<Range<usize>> = Vec::new();
+    for node in &marks {
+        let plan = plan(src, *node, decision)?;
+        let p = node.ancestors().find(|a| is_w(*a, "p")).unwrap_or(*node).range();
+        zones.push(plan.iter().fold(p, |z, (r, _)| z.start.min(r.start)..z.end.max(r.end)));
+        edits.extend(plan);
+    }
+    edits.sort_by_key(|(r, _)| (r.start, r.end));
+    if edits.windows(2).any(|w| w[0].0.end > w[1].0.start) {
+        return settle_in_turn(src, marks[0], decision);
+    }
+    zones.sort_by_key(|z| z.start);
+    zones.dedup_by(|z, before| {
+        let touch = z.start < before.end;
+        if touch {
+            before.end = before.end.max(z.end);
+        }
+        touch
+    });
+    let moved = |at: usize| at.wrapping_add_signed(edits.iter().take_while(|(r, _)| r.end <= at).map(|(r, t)| t.len() as isize - r.len() as isize).sum());
+    let zones: Vec<Range<usize>> = zones.iter().map(|z| moved(z.start)..moved(z.end)).collect();
+    let mut out = xml::splice(src, edits)?;
+    // Un suivi imbriqué traité (effacement d'un autre dans un ajout) peut
+    // laisser l'ajout vide. De la fin vers le début : ce qui précède ne
+    // bouge pas.
+    let root = xml::start_tag(src, doc.root_element());
+    for zone in zones.into_iter().rev() {
+        out = crate::edit::drop_empty_revisions_in(out, zone, root)?;
+    }
+    Ok(out)
+}
+
+/// [`settle_marks`], un élément après l'autre, chacun relu dans le texte que
+/// laisse le précédent.
+fn settle_in_turn(src: &str, first: Node, decision: Decision) -> Result<String> {
+    let (id, kind) = (id_of(first).unwrap_or(0), change_kind(first));
+    let mut out = src.to_string();
     for _ in 0..10_000 {
         let doc = xml::parse(&out)?;
-        // Même genre seulement : LibreOffice réutilise des identifiants.
-        let Some(node) = doc.descendants().find(|n| n.is_element() && id_of(*n) == Some(id) && change_kind(*n) == kind) else { break };
+        let Some(node) = marks_of(&doc, id).into_iter().find(|n| change_kind(*n) == kind) else { break };
         let next = xml::splice(&out, plan(&out, node, decision)?)?;
         drop(doc);
         out = next;
     }
-    // Un suivi imbriqué traité (effacement d'un autre dans un ajout) peut
-    // laisser l'ajout vide.
-    let out = crate::edit::drop_empty_revisions(&out)?;
-    docx.set_part(&part, out);
-    crate::story::drop_orphan_notes(docx)
+    crate::edit::drop_empty_revisions(&out)
 }
 
 /// Tous les suivis (d'un auteur, si précisé).
@@ -123,19 +175,26 @@ pub fn decide_all(docx: &mut Docx, decision: Decision, author: Option<&str>) -> 
 /// Un identifiant introuvable est rendu dans `skipped`.
 pub fn decide_set(docx: &mut Docx, ids: &[u32], decision: Decision) -> Result<Batch> {
     let mut wanted: BTreeSet<u32> = ids.iter().copied().collect();
-    for id in ids {
-        wanted.extend(math_group(docx, *id)?);
-    }
     // Genre du premier élément de chaque suivi (LibreOffice réutilise des
-    // identifiants d'un genre à l'autre).
+    // identifiants d'un genre à l'autre), et les gestes entiers dans les
+    // équations.
     let mut kinds: BTreeMap<u32, String> = BTreeMap::new();
     for part in docx.story_parts() {
         let Some(src) = docx.part(&part)? else { continue };
         let doc = xml::parse(&src)?;
+        let mut first: BTreeMap<u32, (Node, String)> = BTreeMap::new();
         for n in doc.descendants().filter(|n| n.is_element()) {
-            if let (Some(id), Some(kind)) = (id_of(n), change_kind(n))
-                && wanted.contains(&id)
-            {
+            if let (Some(id), Some(kind)) = (id_of(n), change_kind(n)) {
+                first.entry(id).or_insert((n, kind));
+            }
+        }
+        for id in ids.iter().filter(|id| !kinds.contains_key(id)) {
+            if let Some((n, _)) = first.get(id) {
+                wanted.extend(math_group(*n));
+            }
+        }
+        for (id, (_, kind)) in first {
+            if wanted.contains(&id) {
                 kinds.entry(id).or_insert(kind);
             }
         }

@@ -371,7 +371,7 @@ fn new_ppr(src: &str, root_open: &str, p: Node, tracked: Option<(u32, &Signature
 /// Styles de paragraphe définis dans le document.
 pub fn styles(docx: &mut Docx) -> Result<Vec<StyleInfo>> {
     let normal = || StyleInfo { id: "Normal".into(), name: "Normal".into(), heading: None, next: None };
-    let Some(text) = docx.part("word/styles.xml")? else { return Ok(vec![normal()]) };
+    let Some(text) = docx.part(crate::STYLES)? else { return Ok(vec![normal()]) };
     let levels = crate::model::heading_levels(Some(&text));
     let doc = xml::parse(&text)?;
     let mut out: Vec<StyleInfo> = doc
@@ -393,7 +393,7 @@ pub fn styles(docx: &mut Docx) -> Result<Vec<StyleInfo>> {
 
 /// Style qui suit `style` après Entrée (`w:next`), s'il diffère.
 pub(crate) fn next_style(docx: &mut Docx, style: &str) -> Result<Option<String>> {
-    let Some(text) = docx.part("word/styles.xml")? else { return Ok(None) };
+    let Some(text) = docx.part(crate::STYLES)? else { return Ok(None) };
     let doc = xml::parse(&text)?;
     let node = doc.root_element().children().find(|n| is_w(*n, "style") && w_attr(*n, "styleId") == Some(style));
     Ok(node.and_then(|n| next_of(n, style)))

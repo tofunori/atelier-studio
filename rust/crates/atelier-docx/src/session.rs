@@ -298,7 +298,8 @@ impl Session {
         let rev = self.next_rev();
         let built = self.docx.model().and_then(|mut m| {
             m.revision = rev.clone();
-            Ok((m, styles_of(&mut self.docx)?))
+            let styles = if self.docx.same_sheet(&before) { self.styles.clone() } else { styles_of(&mut self.docx)? };
+            Ok((m, styles))
         });
         let (model, styles) = match built {
             Ok(x) => x,

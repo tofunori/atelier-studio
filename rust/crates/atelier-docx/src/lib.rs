@@ -68,6 +68,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -77,6 +78,8 @@ pub const DOCUMENT: &str = "word/document.xml";
 pub const COMMENTS: &str = "word/comments.xml";
 pub const COMMENTS_EXT: &str = "word/commentsExtended.xml";
 pub(crate) const NUMBERING: &str = "word/numbering.xml";
+pub(crate) const STYLES: &str = "word/styles.xml";
+pub(crate) const THEME: &str = "word/theme/theme1.xml";
 pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";
 
 #[derive(Debug)]
@@ -149,7 +152,10 @@ pub fn word_now() -> String {
 pub struct Docx {
     /// Le paquet tel qu'ouvert, partagé entre les copies (états gardés
     /// pour annuler dans une séance du panneau).
-    bytes: std::sync::Arc<Vec<u8>>,
+    bytes: Arc<Vec<u8>>,
+    /// Empreinte de `bytes`, calculée une fois pour toutes les copies : des
+    /// figures en font des dizaines de mégaoctets.
+    digest: Arc<OnceLock<String>>,
     /// Compteur de retouches effectives (une partie qui change vraiment).
     edits: u64,
     names: Vec<String>,
@@ -157,6 +163,8 @@ pub struct Docx {
     dirty: BTreeSet<String>,
     /// Parties binaires ajoutées (figures insérées).
     binaries: BTreeMap<String, Vec<u8>>,
+    /// Styles, thème et listes déjà lus ; oubliés quand l'un d'eux change.
+    sheet: Option<Arc<model::Sheet>>,
 }
 
 impl Docx {
@@ -170,7 +178,16 @@ impl Docx {
         if !names.iter().any(|n| n == DOCUMENT) {
             return err("ce fichier n'est pas un document Word (.docx) : word/document.xml manque");
         }
-        let mut docx = Docx { bytes: std::sync::Arc::new(bytes), edits: 0, names, parts: BTreeMap::new(), dirty: BTreeSet::new(), binaries: BTreeMap::new() };
+        let mut docx = Docx {
+            bytes: Arc::new(bytes),
+            digest: Arc::default(),
+            edits: 0,
+            names,
+            parts: BTreeMap::new(),
+            dirty: BTreeSet::new(),
+            binaries: BTreeMap::new(),
+            sheet: None,
+        };
         docx.load(DOCUMENT)?;
         Ok(docx)
     }
@@ -178,7 +195,7 @@ impl Docx {
     /// Empreinte du fichier tel qu'ouvert : sert à refuser une retouche
     /// calculée sur une version que Word ou l'agent a remplacée depuis.
     pub fn revision(&self) -> String {
-        revision_of(&self.bytes)
+        self.digest.get_or_init(|| revision_of(&self.bytes)).clone()
     }
 
     /// Révision qu'aurait le paquet enregistré tel qu'il est maintenant.
@@ -293,7 +310,27 @@ impl Docx {
             self.edits += 1;
             self.parts.insert(name.to_string(), text);
             self.dirty.insert(name.to_string());
+            if [STYLES, THEME, NUMBERING].contains(&name) {
+                self.sheet = None;
+            }
         }
+    }
+
+    /// Styles, thème et listes, lus une seule fois tant qu'ils ne changent
+    /// pas : ce sont les mêmes d'une retouche du texte à l'autre.
+    pub(crate) fn sheet(&mut self) -> Result<Arc<model::Sheet>> {
+        if let Some(s) = &self.sheet {
+            return Ok(s.clone());
+        }
+        let (styles, theme, numbering) = (self.part(STYLES)?, self.part(THEME)?, self.part(NUMBERING)?);
+        let sheet = Arc::new(model::Sheet::read(styles.as_deref(), theme.as_deref(), numbering.as_deref()));
+        self.sheet = Some(sheet.clone());
+        Ok(sheet)
+    }
+
+    /// Les deux copies ont-elles les mêmes styles, déjà lus ?
+    pub(crate) fn same_sheet(&self, other: &Docx) -> bool {
+        matches!((&self.sheet, &other.sheet), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
     }
 
     /// Nombre de retouches effectives depuis l'ouverture : deux valeurs

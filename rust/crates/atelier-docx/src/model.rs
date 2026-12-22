@@ -8,7 +8,7 @@ use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
 use crate::{COMMENTS, COMMENTS_EXT, Docx, Result};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct DocModel {
@@ -324,6 +324,27 @@ fn seg_of(p: &walk::Piece, styles: &Styles) -> Segment {
     }
 }
 
+/// Ce que le modèle tire des styles, du thème et des listes du document.
+pub(crate) struct Sheet {
+    styles: Styles,
+    palette: shapes::Palette,
+    /// Niveau de titre de chaque style.
+    levels: HashMap<String, u8>,
+    /// Styles de légende (identifiants).
+    captions: HashSet<String>,
+}
+
+impl Sheet {
+    pub(crate) fn read(styles: Option<&str>, theme: Option<&str>, numbering: Option<&str>) -> Sheet {
+        Sheet {
+            styles: Styles::parse(styles, theme, numbering),
+            palette: shapes::Palette::read(theme),
+            levels: heading_levels(styles),
+            captions: crate::figure::caption_styles(styles),
+        }
+    }
+}
+
 /// Ce que les histoires partagent pendant la lecture : suivis (numérotés
 /// une seule fois), passages commentés et ancrages.
 #[derive(Default)]
@@ -332,13 +353,11 @@ struct Acc {
     by_id: HashMap<u32, usize>,
     quotes: BTreeMap<u32, String>,
     anchors: HashMap<u32, String>,
-    /// Styles de légende (identifiants).
-    captions: std::collections::HashSet<String>,
 }
 
 /// Paragraphes d'une histoire (corps, note, en-tête), suivis compris.
-fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, levels: &HashMap<String, u8>, draw: &shapes::Cx, acc: &mut Acc) -> Result<Vec<Para>> {
-    let styles = draw.styles;
+fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, sheet: &Sheet, draw: &shapes::Cx, acc: &mut Acc) -> Result<Vec<Para>> {
+    let styles = &sheet.styles;
     let Some(root) = crate::story::container(doc, scope) else { return Ok(Vec::new()) };
     // Le corps compte aussi les suivis de sections (sectPr hors de body).
     let scan = if *scope == Scope::Body { doc.root_element() } else { root };
@@ -405,7 +424,7 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
         let inline = walk::inline(src, p, &mut state);
         let ppr = w_child(p, "pPr");
         let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);
-        let heading = style.as_ref().and_then(|s| levels.get(s).copied()).or_else(|| {
+        let heading = style.as_ref().and_then(|s| sheet.levels.get(s).copied()).or_else(|| {
             ppr.and_then(|n| w_child(n, "outlineLvl")).and_then(|o| w_attr(o, "val")).and_then(|v| v.parse::<u8>().ok()).filter(|v| *v < 9).map(|v| v + 1)
         });
         let mark_change = walk::mark_rev(p).map(|(_, rid, _)| rid);
@@ -491,7 +510,7 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
         });
     }
     if *scope == Scope::Body {
-        crate::figure::blocks(&mut paragraphs, &parents, &acc.captions, &acc.changes);
+        crate::figure::blocks(&mut paragraphs, &parents, &sheet.captions, &acc.changes);
         crate::figure::pair(&paragraphs, &mut acc.changes);
     }
     // Espacement contextuel : rien entre deux paragraphes du même style.
@@ -507,21 +526,16 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
 }
 
 pub fn build(docx: &mut Docx) -> Result<DocModel> {
-    let styles = docx.part("word/styles.xml")?;
-    let levels = heading_levels(styles.as_deref());
-    let theme = docx.part("word/theme/theme1.xml")?;
-    let numbering = docx.part(crate::NUMBERING)?;
-    let looks = Styles::parse(styles.as_deref(), theme.as_deref(), numbering.as_deref());
+    let sheet = docx.sheet()?;
     let comments_xml = docx.part(COMMENTS)?;
     let ext_xml = docx.part(COMMENTS_EXT)?;
     let src = docx.document_xml().to_string();
     // Chaque partie n'est analysée qu'une fois : c'est l'essentiel du coût.
     let body_doc = xml::parse(&src)?;
-    let mut acc = Acc { captions: crate::figure::caption_styles(styles.as_deref()), ..Acc::default() };
-    let page = crate::layout::page_in(&body_doc, &looks);
-    let palette = shapes::Palette::read(theme.as_deref());
-    let draw = shapes::Cx { styles: &looks, palette: &palette, page: page.as_ref(), numbers: Default::default() };
-    let mut paragraphs = story_paragraphs(&src, &body_doc, &Scope::Body, "", &levels, &draw, &mut acc)?;
+    let mut acc = Acc::default();
+    let page = crate::layout::page_in(&body_doc, &sheet.styles);
+    let draw = shapes::Cx { styles: &sheet.styles, palette: &sheet.palette, page: page.as_ref(), numbers: Default::default() };
+    let mut paragraphs = story_paragraphs(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &mut acc)?;
 
     // Notes, numérotées dans l'ordre de leurs appels dans le corps.
     let mut notes = Vec::new();
@@ -550,7 +564,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
         for id in ids {
             let prefix = format!("{letter}{id}.");
-            let paras = story_paragraphs(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &levels, &draw, &mut acc)?;
+            let paras = story_paragraphs(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &mut acc)?;
             let number = order.iter().position(|x| *x == id).map(|i| i + 1);
             notes.push(Note { id: format!("{letter}{id}"), kind: tag, number, paragraphs: paras });
         }
@@ -585,7 +599,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         let Some(hsrc) = docx.part(&part)? else { continue };
         let hdoc = xml::parse(&hsrc)?;
         draw.numbers.replace(Numbers::default());
-        let paras = story_paragraphs(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &levels, &draw, &mut acc)?;
+        let paras = story_paragraphs(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &mut acc)?;
         headers.push(HeaderFooter { id: name, kind, which, paragraphs: paras });
     }
 
