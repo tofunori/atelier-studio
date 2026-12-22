@@ -120,6 +120,9 @@
   color: var(--text-primary); font-size: var(--fs-body-s); box-shadow: none;
 }
 .ui-search .ui-search-input::placeholder { color: var(--text-muted); }
+/* La touche qui mène au champ : elle s'efface dès qu'on y écrit. */
+.ui-search-key { position: absolute; right: var(--sp-2); color: var(--text-muted); font: 400 var(--fs-label)/1 var(--font-chrome); pointer-events: none; }
+.ui-search-input:is(:focus, :not(:placeholder-shown)) + .ui-search-key { display: none; }
 
 /* ---- SegmentedControl ------------------------------------------------------------
  * Rayon externe 10 = rayon interne 6 + marge 4. Les segments texte ont leur

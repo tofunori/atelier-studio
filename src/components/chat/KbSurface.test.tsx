@@ -141,7 +141,7 @@ describe("KbSurface", () => {
     const trigger = container.querySelector(".kbs-type")!;
     expect(trigger.textContent).toBe("PDF");
     expect(trigger.getAttribute("aria-pressed")).toBe("true");
-    expect(container.querySelector(".kbs-where")!.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".surface-rail-where")!.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByText(/Tous les types/));
     expect(screen.getByText("Albedo feedbacks review")).toBeTruthy();
@@ -412,11 +412,11 @@ describe("KbSurface", () => {
 
     // le dossier est dans le rail, avec son compte, et la rangée porte sa puce
     expect(screen.getByText("Chapitre 1", { selector: ".kbs-folder" })).toBeTruthy();
-    fireEvent.click(screen.getByText("Chapitre 1", { selector: ".kbs-rail-name" }));
+    fireEvent.click(screen.getByText("Chapitre 1", { selector: ".surface-rail-name" }));
     expect(screen.getByText("Cuffey & Paterson ch. 5")).toBeTruthy();
     expect(screen.queryByText("Albedo feedbacks review")).toBeNull();
 
-    fireEvent.click(screen.getByText("Toutes les sources", { selector: ".kbs-rail-name" }));
+    fireEvent.click(screen.getByText("Toutes les sources", { selector: ".surface-rail-name" }));
     fireEvent.click(container.querySelectorAll(".kbs-pick")[1]);
     fireEvent.click(screen.getByText("Classer"));
     fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Chapitre 1" }));
@@ -434,7 +434,7 @@ describe("KbSurface", () => {
     fireEvent.click(picks[1]);
 
     const row = container.querySelectorAll(".kbs-row")[0];
-    const folder = screen.getByText("Chapitre 1", { selector: ".kbs-rail-name" }).closest("button");
+    const folder = screen.getByText("Chapitre 1", { selector: ".surface-rail-name" }).closest("button");
     const dataTransfer = { effectAllowed: "", setData: vi.fn(), getData: () => "aaaa1111" };
     fireEvent.dragStart(row, { dataTransfer });
     fireEvent.dragOver(folder as Element, { dataTransfer });
@@ -459,9 +459,9 @@ describe("KbSurface", () => {
     const onFolder = vi.fn();
     renderUi(<KbSurface {...props({ collections: [{ slug: "ch1", title: "Chapitre 1" }], onFolder })} />);
     expect(onFolder).toHaveBeenLastCalledWith(null);
-    fireEvent.click(screen.getByText("Chapitre 1", { selector: ".kbs-rail-name" }));
+    fireEvent.click(screen.getByText("Chapitre 1", { selector: ".surface-rail-name" }));
     expect(onFolder).toHaveBeenLastCalledWith("ch1");
-    fireEvent.click(screen.getByText("Toutes les sources", { selector: ".kbs-rail-name" }));
+    fireEvent.click(screen.getByText("Toutes les sources", { selector: ".surface-rail-name" }));
     expect(onFolder).toHaveBeenLastCalledWith(null);
   });
 

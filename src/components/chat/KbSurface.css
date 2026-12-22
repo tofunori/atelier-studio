@@ -24,76 +24,12 @@
 /* Ici le champ reçoit aussi une adresse ou un DOI : il prend de la place. */
 .doc-bar .kbs-search { flex: 1 1 240px; max-width: 360px; }
 
-/* Vues, dossiers et types : au rail et au menu « Type » tant que le panneau est
-   large ; réunis dans un seul menu quand il est étroit. */
-.doc-bar .kbs-where { display: none; min-width: 0; flex: 0 1 auto; }
-.kbs-where .ui-btn-label { min-width: 0; }
-.kbs-where .kbs-item-name { max-width: 160px; }
-
-.kbs-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-
-.kbs-item-n {
-  flex: none;
-  margin-left: auto;
-  padding-left: var(--sp-3);
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .kbs-error { flex: none; width: auto; margin: var(--sp-3) var(--sp-3) 0; }
 .kbs-error .ui-iconbtn { margin-left: auto; }
 
 /* ---- rail ----------------------------------------------------------------- */
 .kbs-body { flex: 1; min-height: 0; display: flex; }
 
-.kbs-rail {
-  flex: none;
-  width: 200px;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  overflow-y: auto;
-  padding: var(--sp-2);
-  border-right: 1px solid var(--border-subtle);
-}
-
-.kbs-rail-item {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  height: 28px;
-  padding: 0 var(--sp-2);
-  border-radius: var(--r-s);
-  color: var(--text-secondary);
-  font-size: var(--fs-m);
-  text-align: left;
-  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
-}
-
-.kbs-rail-item > svg { flex: none; width: 14px; height: 14px; color: var(--text-muted); }
-.kbs-rail-item:hover { background: var(--surface-hover); }
-.kbs-rail-item:is(:hover, .on) { color: var(--text-primary); }
-.kbs-rail-item.drop { background: var(--drop-fill); box-shadow: var(--drop-ring); }
-.kbs-rail-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kbs-rail-n { flex: none; color: var(--text-muted); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
-
-.kbs-rail-title {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 28px;
-  margin-top: var(--sp-2);
-  padding-left: var(--sp-2);
-  color: var(--eyebrow-color);
-  font-size: var(--eyebrow-size);
-  font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking);
-}
-
-.kbs-rail-title svg { width: 14px; height: 14px; }
 .kbs-rail-input { flex: none; }
 .kbs-rail-note { margin: 0; padding: 0 var(--sp-2); color: var(--text-muted); font-size: var(--fs-s); line-height: 1.5; }
 
@@ -242,17 +178,15 @@
 /* ---- panneau étroit ------------------------------------------------------- */
 @container pane (max-width: 640px) {
   .kbs-body { flex-direction: column; }
-  .kbs-rail { display: none; }
-  .kbs-rail[data-naming] { display: flex; width: auto; padding-bottom: 0; border-right: 0; }
-  .kbs-rail[data-naming] > :not(.kbs-rail-input) { display: none; }
+  .kbs-body > .surface-rail[data-naming] { display: flex; width: auto; padding-bottom: 0; border-right: 0; }
+  .surface-rail[data-naming] > :not(.kbs-rail-input) { display: none; }
   .doc-bar .kbs-type { display: none; }
-  .doc-bar .kbs-where { display: inline-flex; }
 }
 
 @container pane (max-width: 460px) {
-  .kbs-where .kbs-item-name, .kbs-folder, .kbs-more, .kbs-flag { display: none; }
+  .kbs-folder, .kbs-more, .kbs-flag { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .kbs-rail-item, .kbs-row, .kbs-action, .kbs-clip, .kbs-menu.ui-iconbtn { transition: none; }
+  .kbs-row, .kbs-action, .kbs-clip, .kbs-menu.ui-iconbtn { transition: none; }
 }

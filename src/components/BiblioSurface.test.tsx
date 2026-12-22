@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null) }));
 
-import { setLanguage, t } from "../lib/i18n";
+import { setLanguage } from "../lib/i18n";
+import { strings } from "./biblio/biblioModel";
 import { renderUi } from "../test/render";
 import { resetPendingPassageOpenForTests, setPendingPassageOpen } from "../lib/pendingPassageOpen";
 import BiblioSurface, { pdfViewerUrl, summarizeZoteroAddResults } from "./BiblioSurface";
@@ -34,7 +35,7 @@ describe("BiblioSurface Zotero add feedback", () => {
   it("distingue un délai dépassé d’un Zotero fermé pour éviter un nouvel import aveugle", () => {
     expect(
       summarizeZoteroAddResults([{ name: "paper.pdf", ok: false, error: "zotero-timeout" }]),
-    ).toContain("vérifiez la bibliothèque avant de réessayer");
+    ).toContain("vérifie la bibliothèque avant de réessayer");
   });
 });
 
@@ -44,8 +45,7 @@ describe("BiblioSurface Zotero add feedback", () => {
 // listener n'existe pas encore (premier clic perdu). openZoteroPassage pose
 // une entrée dans pendingPassageOpen AVANT le dispatch ; au montage,
 // BiblioSurface doit la consommer et rouvrir le lecteur comme s'il venait de
-// recevoir l'événement — ici vérifié par le flag localStorage qu'ouvrir le
-// lecteur bascule, sans dépendre d'une liste d'items Zotero simulée.
+// recevoir l'événement : l'onglet de l'article s'ouvre dès que la liste arrive.
 describe("BiblioSurface — passage zotero pending (finding 1, revue finale de branche)", () => {
   beforeEach(() => {
     setLanguage("fr");
@@ -63,10 +63,10 @@ describe("BiblioSurface — passage zotero pending (finding 1, revue finale de b
     // le texte « Chargement… » est devenu un squelette de six rangées
     expect(screen.getByLabelText("Chargement des références…")).toBeTruthy();
     expect(document.querySelectorAll(".biblio-skeleton")).toHaveLength(6);
-    expect(screen.queryByText("Aucune référence.")).toBeNull();
+    expect(screen.queryByText("Aucune référence")).toBeNull();
     act(() => window.dispatchEvent(new CustomEvent("zotero-items", {detail: {items: []}})));
     expect(screen.queryByLabelText("Chargement des références…")).toBeNull();
-    expect(screen.getByText("Aucune référence.")).toBeTruthy();
+    expect(screen.getByText("Aucune référence")).toBeTruthy();
   });
 
   it("Zotero introuvable : message lisible qui renvoie aux réglages, jamais le code brut", () => {
@@ -74,32 +74,44 @@ describe("BiblioSurface — passage zotero pending (finding 1, revue finale de b
     renderUi(<BiblioSurface ws={ws} projectRoot="/proj" galleryUrl="" />);
     act(() => window.dispatchEvent(new CustomEvent("zotero-items", {detail: {items: [], error: "zotero-introuvable"}})));
     expect(screen.queryByText("zotero-introuvable")).toBeNull();
-    expect(screen.getByText(t("biblio.zotero-missing"))).toBeTruthy();
-    expect(t("biblio.zotero-missing")).toContain("Intégrations");
+    expect(screen.getByText(strings().zoteroMissing)).toBeTruthy();
+    expect(screen.queryByText("Aucune référence")).toBeNull();
+    const opened = vi.fn();
+    window.addEventListener("atelier-open-settings", opened);
+    fireEvent.click(screen.getByRole("button", { name: "Réglages" }));
+    window.removeEventListener("atelier-open-settings", opened);
+    expect(opened).toHaveBeenCalledTimes(1);
   });
 
   it("distingue une déconnexion d’une bibliothèque vide", () => {
     renderUi(<BiblioSurface ws={null} projectRoot="/proj" galleryUrl="" />);
     expect(screen.getByText("Indisponible hors connexion à Atelier.")).toBeTruthy();
-    expect(screen.queryByText("Aucune référence.")).toBeNull();
+    expect(screen.queryByText("Aucune référence")).toBeNull();
   });
 
-  it("un passage pending (event perdu avant montage) rouvre le lecteur au montage", () => {
-    localStorage.setItem("atelier-studio.biblio.reader", "0");
+  const ITEM1 = {
+    key: "ITEM1", dateAdded: "", title: "Suie et albédo", creators: "Durand", year: "2020", publication: "",
+    tags: [], hasPdf: true, pdfKey: "PDF1", pdfFile: "paper.pdf", citeKey: "", fav: false,
+  };
+
+  it("un passage pending (event perdu avant montage) ouvre l'article dès que la liste arrive", () => {
     setPendingPassageOpen({
       kind: "zotero",
       detail: { key: "ITEM1", pdfKey: "PDF1", pdfFile: "paper.pdf", page: 7, quote: "resultat important" },
       ts: Date.now(),
     });
-    renderUi(<BiblioSurface ws={null} projectRoot="/proj" galleryUrl="" />);
-    expect(localStorage.getItem("atelier-studio.biblio.reader")).toBe("1");
+    renderUi(<BiblioSurface ws={null} projectRoot="/proj" galleryUrl="http://gallery" />);
+    expect(screen.queryByRole("tab")).toBeNull();
+    act(() => window.dispatchEvent(new CustomEvent("zotero-items", { detail: { items: [ITEM1] } })));
+    expect(screen.getByRole("tab", { name: "Suie et albédo" })).toHaveAttribute("aria-selected", "true");
+    expect(document.querySelector(".biblio-frame")?.getAttribute("src")).toContain("page=7");
   });
 
   it("une entrée pending d'un autre kind (gbrain) est ignorée par BiblioSurface", () => {
-    localStorage.setItem("atelier-studio.biblio.reader", "0");
     setPendingPassageOpen({ kind: "gbrain", detail: { slug: "s-1", quote: "q" }, ts: Date.now() });
-    renderUi(<BiblioSurface ws={null} projectRoot="/proj" galleryUrl="" />);
-    expect(localStorage.getItem("atelier-studio.biblio.reader")).toBe("0");
+    renderUi(<BiblioSurface ws={null} projectRoot="/proj" galleryUrl="http://gallery" />);
+    act(() => window.dispatchEvent(new CustomEvent("zotero-items", { detail: { items: [ITEM1] } })));
+    expect(screen.queryByRole("tab")).toBeNull();
   });
 });
 
@@ -142,6 +154,11 @@ const ITEMS = [
 
 function deliver(items: unknown[], requestId?: number, extra: Record<string, unknown> = {}) {
   act(() => window.dispatchEvent(new CustomEvent("zotero-items", { detail: { items, requestId, ...extra } })));
+}
+
+/** Le rail des collections ; la barre a aussi son bouton « où l'on est ». */
+function rail(name: string): HTMLElement {
+  return within(document.querySelector<HTMLElement>(".surface-rail")!).getByRole("button", { name });
 }
 
 function rowTitles(): string[] {
@@ -206,7 +223,7 @@ describe("BiblioSurface — liste, course de requêtes et clavier", () => {
   it("ignore une réponse périmée arrivant après la plus récente", () => {
     const ws = mount(makeWs());
     // la portée change : une seconde requête part, la première est périmée
-    act(() => fireEvent.click(screen.getByRole("button", { name: "Favoris" })));
+    act(() => fireEvent.click(rail("Favoris")));
     const ids = sent(ws, "zoteroSearch").map((msg) => msg.requestId as number);
     expect(ids).toEqual([1, 2]);
 
@@ -234,7 +251,7 @@ describe("BiblioSurface — liste, course de requêtes et clavier", () => {
     const ws = mount(makeWs());
     deliver(ITEMS, 1);
     expect(sent(ws, "zoteroSearch")).toHaveLength(1);
-    act(() => fireEvent.click(screen.getByRole("button", { name: "Favoris" })));
+    act(() => fireEvent.click(rail("Favoris")));
     expect(sent(ws, "zoteroSearch")).toHaveLength(2);
   });
 
@@ -259,7 +276,7 @@ describe("BiblioSurface — liste, course de requêtes et clavier", () => {
     act(() => fireEvent.click(screen.getByLabelText("Seulement avec PDF")));
     expect(rowTitles()).toEqual(["Névés du Québec"]);
     act(() => fireEvent.click(screen.getByLabelText("Seulement avec PDF")));
-    act(() => fireEvent.click(screen.getByRole("button", { name: "Favoris" })));
+    act(() => fireEvent.click(rail("Favoris")));
     deliver(ITEMS, 2);
     expect(rowTitles()).toEqual(["Melt ponds"]);
   });
@@ -375,48 +392,67 @@ describe("BiblioSurface — liste, course de requêtes et clavier", () => {
     expect(screen.getByText(/favori n’a pas pu être enregistré/)).toBeTruthy();
   });
 
-  it("la rangée expose l'action PDF et une année en chiffres alignés", () => {
+  it("la rangée d'une référence qui a un PDF offre de l'ouvrir, l'année fait colonne", () => {
     mount(makeWs());
     deliver(ITEMS, 1);
-    expect(screen.getAllByRole("button", { name: /Ouvrir le PDF/ })).toHaveLength(3);
-    expect(document.querySelectorAll(".biblio-table-year")).toHaveLength(3);
+    // l'icône dit qu'il y a un PDF : une référence sans PDF n'en montre pas
+    expect(screen.getAllByRole("button", { name: /Ouvrir le PDF/ })).toHaveLength(1);
+    expect(document.querySelectorAll(".biblio-row-year")).toHaveLength(3);
   });
 
-  // ── Raffinement 2026-09-06 : une barre, des années, un rail ──
+  // ── une barre, un pied, un rail ──
 
   it("une SEULE barre : plus de seconde ligne de filtres, et le raccourci « / » s'affiche", () => {
     mount(makeWs());
     deliver(ITEMS, 1);
-    expect(document.querySelector(".biblio-filters")).toBeNull();
-    expect(document.querySelectorAll(".biblio-bar")).toHaveLength(1);
-    expect(document.querySelector(".biblio-search-kbd")?.textContent).toBe("/");
+    expect(document.querySelectorAll(".doc-bar")).toHaveLength(1);
+    expect(document.querySelector(".ui-search-key")?.textContent).toBe("/");
     // le rail expose la portée active à la techno d'assistance
-    expect(screen.getByRole("button", { name: "Favoris" }).getAttribute("aria-current")).toBeNull();
-    act(() => fireEvent.click(screen.getByRole("button", { name: "Favoris" })));
-    expect(screen.getByRole("button", { name: "Favoris" }).getAttribute("aria-current")).toBe("true");
+    expect(rail("Favoris").getAttribute("aria-current")).toBeNull();
+    act(() => fireEvent.click(rail("Favoris")));
+    expect(rail("Favoris").getAttribute("aria-current")).toBe("true");
   });
 
-  it("la ligne de portée annonce la collection, le nombre de références et de PDF", () => {
+  it("le pied annonce la collection, le nombre de références et de PDF", async () => {
     mount(makeWs());
     deliver(ITEMS, 1);
-    const scope = document.querySelector(".biblio-scope") as HTMLElement;
-    expect(scope).toBeTruthy();
-    expect(scope.textContent).toContain("Tous les articles");
-    expect(scope.textContent).toContain("3 références");
-    expect(scope.textContent).toContain("1 PDF");
+    const where = () => document.querySelector(".doc-foot .doc-where")!.textContent;
+    expect(where()).toBe("Tous les articles · 3 références · 1 PDF");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "melt" } });
+    await waitFor(() => expect(where()).toBe("Tous les articles · 1 sur 3"));
   });
 
-  it("les surtitres d'année n'apparaissent que sur un tri par date ou année", () => {
-    localStorage.setItem("atelier-studio.biblio.sort", "year");
+  it("une liste vide dit pourquoi, et comment en sortir", async () => {
     mount(makeWs());
     deliver(ITEMS, 1);
-    expect(document.querySelectorAll(".biblio-year")).toHaveLength(0);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "introuvable" } });
+    expect(await screen.findByText(strings().emptyMatch)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: strings().clearSearch }));
+    await waitFor(() => expect(rowTitles()).toHaveLength(3));
+    fireEvent.click(rail("Favoris"));
+    deliver([], 2);
+    expect(screen.getByText(strings().emptyFavorites)).toBeTruthy();
+  });
+
+  it("le délai dépassé se dit, et « Réessayer » redemande la liste", () => {
+    vi.useFakeTimers();
+    const ws = mount(makeWs());
+    act(() => vi.advanceTimersByTime(15000));
+    expect(screen.getByText(strings().timeout)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Réessayer" }));
+    expect(screen.queryByText(strings().timeout)).toBeNull();
+    expect(sent(ws, "zoteroSearch").map((msg) => msg.requestId)).toEqual([1, 2]);
+  });
+
+  it("le rail se masque ; la barre dit alors où l'on est", () => {
+    mount(makeWs());
+    const toggle = screen.getByRole("button", { name: strings().toggleRail });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(toggle);
+    expect(document.querySelector(".biblio-surface")).toHaveAttribute("data-rail", "off");
     cleanup();
-    localStorage.setItem("atelier-studio.biblio.sort", "title");
     mount(makeWs());
-    deliver(ITEMS, 1);
-    expect(document.querySelectorAll(".biblio-year")).toHaveLength(0);
-    expect(rowTitles()).toHaveLength(3);
+    expect(document.querySelector(".biblio-surface")).toHaveAttribute("data-rail", "off");
   });
 
   it("la sélection est un rail porté par aria-selected, jamais un bloc « on »", () => {
@@ -432,16 +468,18 @@ describe("BiblioSurface — liste, course de requêtes et clavier", () => {
     const marker = css.slice(css.indexOf("Repère de sélection (A13)"));
     expect(marker).toContain('.biblio-row[aria-selected="true"]');
     expect(marker).toMatch(/::before\s*\{[^}]*background:\s*var\(--selection-line\)/);
-    expect(css).not.toMatch(/\.biblio-row\.on\b/);
+    expect(readFileSync(join(__dirname, "BiblioSurface.css"), "utf8")).not.toMatch(/\.biblio-row\.on\b/);
   });
 
-  it("le badge PDF et l'étoile partagent le côté droit de la rangée", () => {
+  it("PDF, étoile et coche partagent le côté droit de la rangée", () => {
     mount(makeWs());
     deliver(ITEMS, 1);
     const side = document.querySelectorAll(".biblio-row-side");
     expect(side).toHaveLength(3);
     expect(side[2].querySelector('[aria-label^="Ouvrir le PDF"]')).toBeTruthy();
     expect(side[2].querySelector(".biblio-star")).toBeTruthy();
+    // trois places fixes : les colonnes restent alignées sans PDF
+    for (const slots of side) expect(slots.children).toHaveLength(3);
   });
 
   it("le panneau d'information expose Épingler et Citer en icônes discrètes", () => {
@@ -449,10 +487,10 @@ describe("BiblioSurface — liste, course de requêtes et clavier", () => {
     deliver(ITEMS, 1);
     fireEvent.click(document.querySelector(".biblio-main-button") as HTMLElement);
     fireEvent.click(screen.getByRole("button", { name: "Informations de l’article" }));
-    const panel = document.querySelector(".biblio-information") as HTMLElement;
-    expect(panel.querySelector('[aria-label="Ajouter à la base de connaissances"]')).toBeTruthy();
-    expect(panel.querySelector('[aria-label="Citer"]')).toBeTruthy();
-    expect(panel.querySelector(".ui-btn")).toBeNull();
+    const panel = within(document.querySelector<HTMLElement>(".biblio-information")!);
+    for (const name of [strings().pin, strings().cite]) {
+      expect(panel.getByRole("button", { name })).toHaveClass("ui-iconbtn");
+    }
   });
 
   it("conserve le même iframe quand on revient à la bibliothèque puis à l'article", () => {
@@ -569,7 +607,7 @@ describe("BiblioSurface — large catalogue", () => {
     await waitFor(() => expect(document.querySelectorAll(".biblio-row").length).toBeGreaterThan(0));
     expect(document.querySelectorAll(".biblio-row").length).toBeLessThan(150);
     const list = screen.getByRole("listbox");
-    const search = screen.getByRole("textbox");
+    const search = screen.getByRole("searchbox");
     search.focus();
     fireEvent.keyDown(search, { key: "Escape" });
     expect(list).toHaveFocus();

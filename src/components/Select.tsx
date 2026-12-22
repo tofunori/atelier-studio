@@ -43,6 +43,8 @@ export type SelectProps = {
   tooltip?: boolean;
   className?: string;
   triggerIcon?: ReactNode;
+  /** Dans une barre étroite, cette icône remplace le libellé (SurfaceBar.css). */
+  foldIcon?: ReactNode;
   menuLabel?: ReactNode;
   menuClassName?: string;
   portalContainer?: ComponentProps<typeof SelectContent>["portalContainer"] | null;
@@ -79,7 +81,7 @@ export function Select(p: SelectProps) {
   return (
     <span
       ref={portalContainer}
-      className={cn("custom-select", p.compact && "compact", p.triggerIcon && "icon-only", p.className)}
+      className={cn("custom-select", p.compact && "compact", p.triggerIcon && "icon-only", p.foldIcon && "folds", p.className)}
       data-value={p.value}
     >
       <ShadcnSelect
@@ -99,6 +101,7 @@ export function Select(p: SelectProps) {
         aria-label={p.ariaLabel ?? p.title}
         className={cn("custom-select-trigger", p.compact && "compact", p.triggerIcon && "icon-only")}
       >
+        {p.foldIcon && <span className="custom-select-fold" aria-hidden="true">{p.foldIcon}</span>}
         {p.triggerIcon ? (
           <span className="custom-select-trigger-icon" aria-hidden="true">{p.triggerIcon}</span>
         ) : (

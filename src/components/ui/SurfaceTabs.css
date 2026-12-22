@@ -1,0 +1,74 @@
+/* Les onglets d'une surface (SurfaceTabs.tsx). La forme d'un onglet est commune
+   à toute l'app (styles/document-tabs.css) ; ici, leur rangée seulement. */
+
+/* Une rangée d'onglets et la barre de ce qu'elle ouvre : un seul en-tête. */
+.doc-bar.pane-bar.surface-strip { border-bottom: 0; background: var(--surface-header); }
+
+.surface-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.surface-tabs::-webkit-scrollbar { display: none; }
+
+.surface-tab {
+  flex: 0 1 auto;
+  min-width: 96px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.surface-tab[data-home] { flex: none; min-width: 0; }
+
+.doc-bar .surface-tab > .surface-tab-main {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--sp-2);
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+/* Le survol appartient à l'onglet entier, croix comprise. */
+.doc-bar .surface-tab > .surface-tab-main:hover:not(:disabled) { background: transparent; color: inherit; }
+.doc-bar .surface-tab > .surface-tab-main > svg { width: 14px; height: 14px; }
+.surface-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* L'onglet ouvert est en gras : sa place est réservée d'avance, ses voisins ne
+   bougent pas quand on change d'onglet. */
+.surface-tab-name::after {
+  content: attr(data-name);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  font-weight: 500;
+  visibility: hidden;
+}
+
+.doc-bar .surface-tab > .document-tab-close {
+  width: var(--control-height-s);
+  min-width: var(--control-height-s);
+  height: var(--control-height-s);
+  margin: 0 2px 0 calc(-1 * var(--sp-1));
+}
+
+.doc-bar .surface-tab > .document-tab-close svg { width: 12px; height: 12px; }
+
+@container pane (max-width: 640px) {
+  .surface-tab { max-width: 144px; }
+}
+
+@container pane (max-width: 460px) {
+  .surface-tabs { gap: 2px; }
+  .surface-tab[data-home] .surface-tab-name { display: none; }
+}

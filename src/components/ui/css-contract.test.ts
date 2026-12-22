@@ -834,7 +834,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // reste une carte en clair : --surface-rail, repli sur --surface-panel
     expect(appCss).toMatch(/\.rail\s*\{[^}]*background:\s*var\(--surface-rail, var\(--surface-panel\)\)/);
     expect(appCss).toMatch(/\.topbar\s*\{[\s\S]*?background:\s*var\(--surface-header\)/);
-    for (const selector of ["side-fixed", "explorer", "set-nav", "biblio-left", "generateur-form", "pnav-header"]) {
+    for (const selector of ["side-fixed", "explorer", "set-nav", "generateur-form", "pnav-header"]) {
       expect(appCss, `${selector} doit utiliser --surface-panel`).toMatch(
         new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-panel\\)`),
       );
@@ -844,7 +844,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // qui ont encore leur propre règle.
     const bar = readFileSync(join(root, "..", "gallery", "assets", "studio_bar.css"), "utf8");
     expect(bar).toMatch(/\.doc-bar\s*\{[^}]*background:\s*var\(--surface-header/);
-    for (const selector of ["surface-bar", "term-bar", "browser-chrome", "browser-bar", "biblio-reader-head"]) {
+    for (const selector of ["surface-bar", "term-bar", "browser-chrome", "browser-bar"]) {
       expect(appCss, `${selector} doit utiliser --surface-header`).toMatch(
         new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-header\\)`),
       );
@@ -1248,10 +1248,10 @@ describe("contrat lot 2 (socle)", () => {
     // WebKit montre le fond de l'élément iframe sous la piste transparente de la
     // barre de la fenêtre du document : un #fff donnait une barre blanche en
     // sombre (lecteur PDF de la bibliothèque, Thierry, 2026-10-28).
-    const app = stripComments(readFileSync(join(root, "App.css"), "utf8"));
-    const rule = (sel: string) => app.match(new RegExp(`(^|\\})\\s*${sel.replace(".", "\\.")}\\s*\\{([^}]*)\\}`))?.[2] ?? "";
+    const css = stripComments(readFileSync(join(root, "components", "BiblioSurface.css"), "utf8"));
+    const rule = (sel: string) => css.match(new RegExp(`(^|\\})\\s*${sel.replace(".", "\\.")}\\s*\\{([^}]*)\\}`))?.[2] ?? "";
     expect(rule(".biblio-frame")).toMatch(/background:\s*transparent/);
-    expect(rule(".biblio-frame-wrap")).toMatch(/background:\s*var\(--surface-canvas\)/);
+    expect(rule(".biblio-reader")).toMatch(/background:\s*var\(--surface-canvas\)/);
   });
 
   it("cadres d'Atelier : la barre que la page masque ne retombe pas sur le style de l'iframe hôte", () => {
@@ -1416,7 +1416,7 @@ describe("contrat lot 2 (socle)", () => {
     expect(docTabs).not.toMatch(/\[data-active="true"\][^{]*\{[^}]*border-color/);
     // le survol des listes reste plus léger que la sélection
     const all = sheets.map(([, css]) => css).join("\n");
-    for (const row of ["docs-row", "biblio-folder", "kbs-rail-item", "git-commit-row", "set-nav-item", "narval-job-row"]) {
+    for (const row of ["docs-row", "surface-rail-item", "git-commit-row", "set-nav-item", "narval-job-row"]) {
       expect(all, `${row}:hover`).toMatch(new RegExp(`\\.${row}:hover\\s*\\{[^}]*var\\(--surface-hover\\)`));
     }
     // terminal actif et volet actif signalés en vue partagée

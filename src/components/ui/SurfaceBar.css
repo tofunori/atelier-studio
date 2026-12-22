@@ -179,6 +179,7 @@
 
 /* Un choix trop long pour la barre s'abrège ; son chevron reste. */
 .doc-bar .custom-select [data-slot="select-value"] { min-width: 0; overflow: hidden; }
+.custom-select-fold { display: none; }
 
 .doc-bar .custom-select .custom-select-trigger:is(:hover, [aria-expanded="true"]) {
   background: var(--doc-hover);
@@ -193,6 +194,9 @@
   .doc-bar { padding: 0 var(--sp-2); gap: 0; }
   .doc-bar .ui-seg { gap: 0; }
   .doc-bar .bar-name { display: none; }
+  .doc-bar .custom-select.folds { flex: none; }
+  .doc-bar .custom-select-fold { display: inline-flex; }
+  .doc-bar .custom-select-fold ~ [data-slot="select-value"] { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

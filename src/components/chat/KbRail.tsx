@@ -2,16 +2,13 @@
 // glissée sur un dossier s'y range. Dans un volet étroit, le rail s'efface : le
 // menu « Vue » de la barre dit la même chose, et seul le champ qui nomme un
 // nouveau dossier reste ici.
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { ArchiveIcon, FolderIcon, LayersIcon, PaperclipIcon, PlusIcon } from "lucide-react";
 import type { KbCollection } from "../../lib/kbSources";
 import { Input } from "../shadcn/input";
 import { IconButton } from "../ui/IconButton";
-import { RowButton } from "../ui/RowButton";
+import { RailItem, RailTitle, SurfaceRail } from "../ui/SurfaceRail";
 import { strings, type KbView } from "./knowledgeModel";
-
-/** Un compte à zéro ne dit rien : la rangée reste nue. */
-const count = (n: number) => (n > 0 ? <span className="kbs-rail-n">{n}</span> : null);
 
 function FolderNameField(p: { onDone: (title: string) => void }) {
   const s = strings();
@@ -58,43 +55,44 @@ export function KbRail(p: {
   const s = strings();
   const [over, setOver] = useState<string | null>(null);
 
-  function item(view: KbView, label: string, icon: ReactNode, n: number, slug?: string) {
-    const droppable = slug !== undefined && p.onDrop;
-    return (
-      <RowButton
-        key={view}
-        className={`kbs-rail-item${p.view === view ? " on" : ""}${over === view ? " drop" : ""}`}
-        aria-pressed={p.view === view}
-        title={slug === undefined ? undefined : label}
-        onClick={() => p.onView(view)}
-        onDragOver={droppable ? (event) => { event.preventDefault(); setOver(view); } : undefined}
-        onDragLeave={droppable ? () => setOver((current) => (current === view ? null : current)) : undefined}
-        onDrop={droppable ? (event) => {
-          event.preventDefault();
-          setOver(null);
-          p.onDrop?.(slug);
-        } : undefined}
-      >
-        {icon}
-        <span className="kbs-rail-name">{label}</span>
-        {count(n)}
-      </RowButton>
-    );
+  const item = (view: KbView, label: string, icon: ReactNode, n: number, drop?: ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <RailItem
+      key={view}
+      icon={icon}
+      label={label}
+      count={n}
+      current={p.view === view}
+      className={over === view ? "drop" : undefined}
+      onClick={() => p.onView(view)}
+      {...drop}
+    />
+  );
+
+  function folder({ slug, title, count }: KbCollection & { count: number }) {
+    const view: KbView = `coll:${slug}`;
+    return item(view, title, <FolderIcon />, count, p.onDrop && {
+      onDragOver: (event) => { event.preventDefault(); setOver(view); },
+      onDragLeave: () => setOver((current) => (current === view ? null : current)),
+      onDrop: (event) => {
+        event.preventDefault();
+        setOver(null);
+        p.onDrop?.(slug);
+      },
+    });
   }
 
   return (
-    <nav className="kbs-rail" aria-label={s.rail} data-naming={p.naming || undefined}>
+    <SurfaceRail aria-label={s.rail} data-naming={p.naming || undefined}>
       {item("all", s.all, <LayersIcon />, p.counts.all)}
       {item("attached", s.attached, <PaperclipIcon />, p.counts.attached)}
       {item("archived", s.archived, <ArchiveIcon />, p.counts.archived)}
-      <div className="kbs-rail-title">
-        <span>{s.folders}</span>
-        {p.onCreate && (
-          <IconButton size="s" label={s.newFolder} title={s.newFolder} onClick={() => p.onNaming(true)}>
-            <PlusIcon />
-          </IconButton>
-        )}
-      </div>
+      <RailTitle action={p.onCreate && (
+        <IconButton size="s" label={s.newFolder} title={s.newFolder} onClick={() => p.onNaming(true)}>
+          <PlusIcon />
+        </IconButton>
+      )}>
+        {s.folders}
+      </RailTitle>
       {p.naming && (
         <FolderNameField
           onDone={(title) => {
@@ -103,8 +101,8 @@ export function KbRail(p: {
           }}
         />
       )}
-      {p.folders.map((folder) => item(`coll:${folder.slug}`, folder.title, <FolderIcon />, folder.count, folder.slug))}
+      {p.folders.map(folder)}
       {p.folders.length === 0 && !p.naming && <p className="kbs-rail-note">{s.foldersEmpty}</p>}
-    </nav>
+    </SurfaceRail>
   );
 }

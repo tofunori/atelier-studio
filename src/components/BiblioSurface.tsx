@@ -1,30 +1,41 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+// Bibliothèque : les références de Zotero, et les articles qu'on y a ouverts.
+// La liste vit entre le rail des collections et le panneau de l'article choisi ;
+// chaque article ouvert a son onglet et garde son lecteur monté (page, zoom,
+// annotations en cours).
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { resetFrameVisibility, syncFrameVisibility } from "../lib/frameVisibility";
-import { isSurfaceVisible, moveDocumentTabFocus } from "../lib/surfaceKeyboard";
-import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, FilePlus2Icon, FileTextIcon, FolderIcon, FolderOpenIcon, InfoIcon, LibraryIcon, PinIcon, QuoteIcon } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { t } from "../lib/i18n";
+import { ArrowUpDownIcon, FilePlus2Icon, FileTextIcon, InfoIcon, LibraryIcon } from "lucide-react";
+import { resetFrameVisibility, syncFrameVisibility } from "../lib/frameVisibility";
 import { zoteroDataDir, zoteroStoragePath } from "../lib/integrations";
-import { CloseIcon, PanelIcon, SearchIcon, StarIcon } from "./icons";
-import { Input } from "./shadcn/input";
-import { Spinner } from "./shadcn/spinner";
-import { IconButton, InlineNotice, RowButton, Select, showError, showSuccess } from "./ui";
-import { ContextMenuTrigger } from "./shadcn/context-menu";
-import { BiblioRowMenu, type BiblioRowMenuActions } from "./biblio/BiblioRowMenu";
-import { useBiblioList, send, summarizeZoteroAddResults } from "./biblio/useBiblioList";
-import { useBiblioReader } from "./biblio/useBiblioReader";
-import { useBiblioTabs } from "./biblio/useBiblioTabs";
-import { useBiblioReadState } from "./biblio/useBiblioReadState";
-import { buildCollectionTree, type CollectionTreeNode } from "./biblio/collections";
-import "./biblio/BiblioWorkspace.css";
-import type { PassageTarget, SortBy, ZoteroItem } from "./biblio/types";
 import { articleLiveContext, publishSurfaceLiveContext } from "../lib/liveContext";
+import { openSettingsAt } from "../lib/openSettings";
+import { isSurfaceVisible } from "../lib/surfaceKeyboard";
+import { BiblioInfo } from "./biblio/BiblioInfo";
+import { strings } from "./biblio/biblioModel";
+import { BiblioPlaceMenu, BiblioRail, type BiblioPlace } from "./biblio/BiblioRail";
+import { BiblioRow, type ReadMark } from "./biblio/BiblioRow";
+import type { BiblioRowMenuActions } from "./biblio/BiblioRowMenu";
+import type { PassageTarget, SortBy, ZoteroItem } from "./biblio/types";
+import { send, summarizeZoteroAddResults, useBiblioList } from "./biblio/useBiblioList";
+import { useBiblioReadState } from "./biblio/useBiblioReadState";
+import { useBiblioTabs } from "./biblio/useBiblioTabs";
+import { CloseIcon, SidebarIcon } from "./icons";
+import { Button, EmptyState, IconButton, InlineNotice, SearchField, Select, showError, showSuccess } from "./ui";
+import { BarGap, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
+import { TabStrip, type SurfaceTab } from "./ui/SurfaceTabs";
+import { t } from "../lib/i18n";
+import "./BiblioSurface.css";
 
 export type { ZoteroAddResult } from "./biblio/types";
 export { summarizeZoteroAddResults };
 
+const RAIL_KEY = "atelier-studio.biblio.rail";
 const SKELETON_ROWS = 6;
+/** Au-delà, seules les rangées visibles sont montées. */
+const VIRTUAL_FROM = 100;
+/** L'onglet de la liste, à côté des clés Zotero des articles ouverts. */
+const LIBRARY = "library";
 
 function galleryOrigin(galleryUrl: string): string | null {
   try {
@@ -73,65 +84,117 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable === true;
 }
 
-export default function BiblioSurface({
-  ws,
-  galleryUrl,
-  paneControls,
-  visible = true,
-}: {
+/** Ce que le fil reçoit quand on cite : tout est là, l'agent n'ouvre rien. */
+function citationText(item: ZoteroItem): string {
+  // dossier de données résolu par le serveur (Réglages → Intégrations), lu
+  // au moment de citer : la configuration a pu changer depuis le montage
+  const pdfPath = item.pdfKey && item.pdfFile ? zoteroStoragePath(zoteroDataDir(), item.pdfKey, item.pdfFile) : null;
+  return [
+    `Référence (bibliothèque Zotero locale — tout est déjà ici, n'ouvre PAS Zotero) :`,
+    `- Titre : ${item.title}`,
+    `- Auteurs : ${item.creators}${item.year ? ` (${item.year})` : ""}`,
+    item.publication ? `- Revue : ${item.publication}` : null,
+    item.doi ? `- DOI : ${item.doi}` : null,
+    `- Clé de citation : @${item.citeKey || item.key}`,
+    pdfPath ? `- PDF (lisible directement avec Read) : ${pdfPath}` : `- Pas de PDF attaché`,
+    item.abstract ? `- Résumé : ${item.abstract.slice(0, 900)}` : null,
+  ].filter(Boolean).join("\n");
+}
+
+function cite(item: ZoteroItem) {
+  void showSuccess(strings().cited);
+  window.dispatchEvent(new CustomEvent("atelier-add-to-chat-citation", {
+    detail: { text: citationText(item), key: item.key, citeKey: item.citeKey, title: item.title },
+  }));
+}
+
+/** Épingler la pièce jointe Zotero dans la base de connaissances (plan 051) :
+ *  kind "zotero", le serveur résout ~/Zotero/storage et garde itemKey pour les
+ *  liens profonds de citation. Le retour vit dans l'icône et dans un toast. */
+function usePinToKb(ws: WebSocket | null) {
+  const [pinned, setPinned] = useState(false);
+  const waiting = useRef(false);
+  useEffect(() => {
+    const onAdded = (event: Event) => {
+      const detail = (event as CustomEvent).detail as { ok?: boolean } | undefined;
+      if (!detail || !waiting.current) return;
+      waiting.current = false;
+      setPinned(detail.ok === true);
+      void (detail.ok ? showSuccess(strings().pinned) : showError(strings().pinFailed));
+    };
+    window.addEventListener("kb-source-added", onAdded);
+    return () => window.removeEventListener("kb-source-added", onAdded);
+  }, []);
+  useEffect(() => {
+    if (!pinned) return;
+    const timer = window.setTimeout(() => setPinned(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [pinned]);
+  const pin = useCallback((item: ZoteroItem) => {
+    if (!item.pdfKey || !item.pdfFile) return;
+    waiting.current = true;
+    const origin = `zotero://${item.pdfKey}/${encodeURIComponent(item.pdfFile)}#${item.key}`;
+    send(ws, { type: "kbAdd", kind: "zotero", origin, title: item.title });
+  }, [ws]);
+  return { pinned, pin };
+}
+
+export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   ws: WebSocket | null;
   projectRoot: string;
   galleryUrl: string;
-  paneControls?: ReactNode;
   visible?: boolean;
 }) {
-  const reader = useBiblioReader();
-  const { openReader: markReaderOpen } = reader;
+  const s = strings();
   const tabs = useBiblioTabs();
-  const activeTabId = tabs.isLibraryActive ? "biblio-library-tab" : `biblio-tab-${tabs.activeTabKey}`;
-  const [focusedTabId, setFocusedTabId] = useState(activeTabId);
-  const rovingTabId = focusedTabId === "biblio-library-tab" || tabs.tabs.some(tab => `biblio-tab-${tab.item.key}` === focusedTabId)
-    ? focusedTabId : activeTabId;
-  useEffect(() => { setFocusedTabId(activeTabId); }, [activeTabId]);
+  const { openArticle, activateLibrary, isLibraryActive } = tabs;
   const reading = useBiblioReadState(galleryUrl);
+  const { refresh } = reading;
   useEffect(() => {
-    if (tabs.isLibraryActive) reading.refresh();
-  }, [tabs.isLibraryActive, reading.refresh]);
+    if (isLibraryActive) refresh();
+  }, [isLibraryActive, refresh]);
+
+  // Un lien du chat demande un article avant que la liste soit arrivée.
   const [readerRequested, setReaderRequested] = useState(false);
-  const openReader = useCallback(() => {
-    markReaderOpen();
-    setReaderRequested(true);
-  }, [markReaderOpen]);
-  const [infoOpen, setInfoOpen] = useState(false);
-  const [collectionsOpen, setCollectionsOpen] = useState(true);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const openReader = useCallback(() => setReaderRequested(true), []);
   const list = useBiblioList({ ws, openReader });
   const {
-    search, setSearch, visibleItems, collections,
+    search, setSearch, query, items, scopedItems, visibleItems, collections,
     filter, setFilter, collectionId, setCollectionId,
     selectedKey, setSelectedKey, selected, passageTarget, setPassageTarget,
-    loading, error, pdfOnly, togglePdfOnly, sortBy, changeSort,
+    loading, error, retry, dismissError, pdfOnly, togglePdfOnly, sortBy, changeSort,
     toggleFav, adding, addNote, addPdfs,
   } = list;
-
-  const surfaceRef = useRef<HTMLDivElement | null>(null);
-  const virtualListRef = useRef<LegendListRef>(null);
-  const virtualized = visibleItems.length > 100;
-  const activeRows = useMemo(() => ({ keys: selected ? [selected.key] : [] }), [selected?.key]);
-  const rowState = useMemo(() => ({ selectedKey, readKeys: reading.readKeys,
-    pending: reading.pending, ready: reading.ready }), [selectedKey, reading.readKeys, reading.pending, reading.ready]);
-  // Tab state is owned here: a child update does not rerender AtelierPane.
-  useEffect(() => { syncFrameVisibility(surfaceRef.current); }, [tabs.activeTabKey, tabs.tabs, galleryUrl]);
-  const searchRef = useRef<HTMLInputElement | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const rowRefs = useRef(new Map<string, HTMLElement>());
-
-  const { openArticle } = tabs;
   useEffect(() => {
     if (!readerRequested || !selected) return;
     openArticle(selected, passageTarget);
     setReaderRequested(false);
   }, [readerRequested, selected, passageTarget, openArticle]);
+
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [railOpen, setRailOpen] = useState(() => localStorage.getItem(RAIL_KEY) !== "0");
+  function toggleRail() {
+    localStorage.setItem(RAIL_KEY, railOpen ? "0" : "1");
+    setRailOpen(!railOpen);
+  }
+
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const virtualListRef = useRef<LegendListRef>(null);
+  const rowRefs = useRef(new Map<string, HTMLElement>());
+  // Tab state is owned here: a child update does not rerender AtelierPane.
+  useEffect(() => { syncFrameVisibility(surfaceRef.current); }, [tabs.activeTabKey, tabs.tabs, galleryUrl]);
+
+  // Le dernier article fermé, la rangée d'onglets s'en va avec le bouton qui
+  // avait le clavier : la liste le reprend.
+  const openCount = tabs.tabs.length;
+  const hadArticles = useRef(false);
+  useEffect(() => {
+    if (hadArticles.current && !openCount && document.activeElement === document.body) listRef.current?.focus();
+    hadArticles.current = openCount > 0;
+  }, [openCount]);
+
   // Même citation recliquée dans le chat (2026-10-10) : la cible est un objet
   // neuf mais l'URL du lecteur est identique, donc l'iframe ne se recharge pas
   // et rien ne bougeait. On poste alors la cible au lecteur, qui y retourne.
@@ -149,106 +212,48 @@ export default function BiblioSurface({
     }
     for (const key of [...shown.keys()]) if (!tabs.tabs.some((tab) => tab.key === key)) shown.delete(key);
   }, [tabs.tabs, galleryUrl]);
-  const collectionTree = useMemo(() => buildCollectionTree(collections), [collections]);
-  const detailItem = tabs.activeTab?.item ?? selected;
-  // « Le chat sait ce que tu regardes » (2026-11-09) : l'article ouvert (ou
-  // sélectionné dans la liste). AtelierPane ne le publie que si la
-  // bibliothèque est l'onglet actif.
+
+  // L'article dont on parle : celui qu'on lit, sinon celui qu'on a choisi.
+  // L'onglet garde la fiche du moment où il s'est ouvert ; la liste a la bonne.
+  const openTab = tabs.activeTab;
+  const detail = openTab ? items.find((item) => item.key === openTab.key) ?? openTab.item : selected;
+  // « Le chat sait ce que tu regardes » (2026-11-09). AtelierPane ne le publie
+  // que si la bibliothèque est l'onglet actif.
   useEffect(() => {
-    publishSurfaceLiveContext("biblio", detailItem ? articleLiveContext(detailItem) : null);
-  }, [detailItem]);
+    publishSurfaceLiveContext("biblio", detail ? articleLiveContext(detail) : null);
+  }, [detail]);
   useEffect(() => () => publishSurfaceLiveContext("biblio", null), []);
 
-  const sortLabels: Record<SortBy, string> = {
-    added: t("biblio.sort-added"),
-    year: t("biblio.sort-year"),
-    author: t("biblio.sort-author"),
-    title: t("biblio.sort-title"),
-  };
-
-  // Épingler la pièce jointe Zotero dans la base de connaissances (plan 051) :
-  // kind "zotero" — le backend résout ~/Zotero/storage et garde itemKey pour
-  // les liens profonds de citation.
-  const [kbPinned, setKbPinned] = useState<"ok" | "err" | null>(null);
-  const kbPinnedPendingRef = useRef(false);
-  useEffect(() => {
-    const onAdded = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { ok?: boolean } | undefined;
-      if (detail && kbPinnedPendingRef.current) {
-        kbPinnedPendingRef.current = false;
-        setKbPinned(detail.ok ? "ok" : "err");
-        // Le retour vit dans l'icône (accent 2 s) et dans un toast : plus de
-        // libellé qui change de largeur dans l'en-tête (maquette 2026-09-06).
-        void (detail.ok ? showSuccess(t("biblio.pinned-toast")) : showError(t("biblio.pin-error")));
-      }
-    };
-    window.addEventListener("kb-source-added", onAdded);
-    return () => window.removeEventListener("kb-source-added", onAdded);
-  }, []);
-  useEffect(() => {
-    if (!kbPinned) return;
-    const timer = window.setTimeout(() => setKbPinned(null), 2000);
-    return () => window.clearTimeout(timer);
-  }, [kbPinned]);
-
-  const pinToKb = useCallback((item: ZoteroItem) => {
-    if (!item.pdfKey || !item.pdfFile) return;
-    kbPinnedPendingRef.current = true;
-    const origin = `zotero://${item.pdfKey}/${encodeURIComponent(item.pdfFile)}#${item.key ?? ""}`;
-    send(ws, { type: "kbAdd", kind: "zotero", origin, title: item.title ?? "" });
-  }, [ws]);
-
-  const [cited, setCited] = useState(false);
-  const cite = useCallback((item: ZoteroItem | null) => {
-    setCited(true);
-    window.setTimeout(() => setCited(false), 1600);
-    if (!item) return;
-    void showSuccess(t("biblio.cited-toast"));
-    const label = item.citeKey ? `@${item.citeKey}` : `@${item.key}`;
-    // dossier de données résolu par le serveur (Réglages → Intégrations), lu
-    // au moment de citer : la configuration a pu changer depuis le montage
-    const pdfPath = item.pdfKey && item.pdfFile ? zoteroStoragePath(zoteroDataDir(), item.pdfKey, item.pdfFile) : null;
-    const lines = [
-      `Référence (bibliothèque Zotero locale — tout est déjà ici, n'ouvre PAS Zotero) :`,
-      `- Titre : ${item.title}`,
-      `- Auteurs : ${item.creators}${item.year ? ` (${item.year})` : ""}`,
-      item.publication ? `- Revue : ${item.publication}` : null,
-      item.doi ? `- DOI : ${item.doi}` : null,
-      `- Clé de citation : ${label}`,
-      pdfPath ? `- PDF (lisible directement avec Read) : ${pdfPath}` : `- Pas de PDF attaché`,
-      item.abstract ? `- Résumé : ${item.abstract.slice(0, 900)}` : null,
-    ].filter(Boolean).join("\n");
-    window.dispatchEvent(new CustomEvent("atelier-add-to-chat-citation", {
-      detail: { text: lines, key: item.key, citeKey: item.citeKey, title: item.title },
-    }));
-  }, []);
-
-  const selectItem = useCallback((item: ZoteroItem, { openPdf = false } = {}) => {
+  // ---- ce que l'on fait d'une référence ------------------------------------
+  const { pinned, pin } = usePinToKb(ws);
+  const select = useCallback((item: ZoteroItem) => {
     setSelectedKey(item.key);
     setPassageTarget(null);
-    if (openPdf) {
-      markReaderOpen();
+  }, [setSelectedKey, setPassageTarget]);
+  const markOf = (item: ZoteroItem): ReadMark => ({
+    on: reading.readKeys.has(item.key), ready: reading.ready, pending: reading.pending.has(item.key),
+  });
+  const actions: BiblioRowMenuActions = {
+    openPdf: (item) => {
+      select(item);
       setReaderRequested(false);
       openArticle(item);
-    }
-  }, [setSelectedKey, setPassageTarget, markReaderOpen, openArticle]);
-
-  const rowActions: BiblioRowMenuActions = {
-    openPdf: (item) => selectItem(item, { openPdf: true }),
-    cite: (item) => cite(item),
-    pinToKb,
+    },
+    cite,
+    pinToKb: pin,
     toggleFav,
+    toggleRead: (item) => void reading.setRead(item.key, !reading.readKeys.has(item.key)),
     copyKey: (item) => { void navigator.clipboard?.writeText(item.key); },
-    // window.open sur un schéma zotero:// ne fait rien dans la WebView —
+    // window.open sur un schéma zotero:// ne fait rien dans la WebView :
     // l'ouverture externe passe par le helper Tauri (comme Sidebar/Terminal).
     revealInZotero: (item) => { void openUrl(`zotero://select/library/items/${item.key}`).catch(() => {}); },
   };
 
-  const focusList = useCallback(() => {
-    listRef.current?.focus();
-  }, []);
+  // ---- clavier -------------------------------------------------------------
+  const focusList = () => listRef.current?.focus();
+  const virtualized = visibleItems.length > VIRTUAL_FROM;
 
-  const moveSelection = useCallback((delta: number) => {
+  function moveSelection(delta: number) {
     if (!visibleItems.length) return;
     const current = visibleItems.findIndex((item) => item.key === selectedKey);
     const next = current < 0
@@ -256,20 +261,21 @@ export default function BiblioSurface({
       : Math.min(visibleItems.length - 1, Math.max(0, current + delta));
     const item = visibleItems[next];
     if (!item) return;
-    setSelectedKey(item.key);
-    setPassageTarget(null);
+    select(item);
     const row = rowRefs.current.get(item.key);
-    if (virtualized) {
-      const viewport = listRef.current?.getBoundingClientRect();
-      const bounds = row?.getBoundingClientRect();
-      if (!viewport || !bounds || bounds.top < viewport.top || bounds.bottom > viewport.bottom) {
-        void virtualListRef.current?.scrollToIndex({ index: next, animated: false, viewPosition: delta > 0 ? 1 : 0 });
-      }
-    } else row?.scrollIntoView?.({ block: "nearest" });
-  }, [visibleItems, selectedKey, setSelectedKey, setPassageTarget, virtualized]);
+    if (!virtualized) {
+      row?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    const viewport = listRef.current?.getBoundingClientRect();
+    const bounds = row?.getBoundingClientRect();
+    if (!viewport || !bounds || bounds.top < viewport.top || bounds.bottom > viewport.bottom) {
+      void virtualListRef.current?.scrollToIndex({ index: next, animated: false, viewPosition: delta > 0 ? 1 : 0 });
+    }
+  }
 
   // « / » depuis n'importe où dans la surface (hors champ de saisie) amène le
-  // curseur dans la recherche — les autres raccourcis restent portés par la
+  // curseur dans la recherche. Les autres raccourcis restent portés par la
   // surface elle-même pour ne pas capturer le clavier des panneaux voisins.
   useEffect(() => {
     if (!visible) return;
@@ -285,204 +291,280 @@ export default function BiblioSurface({
         if (pane && !pane.classList.contains("is-focused")) return;
       }
       e.preventDefault();
-      if (tabs.isLibraryActive) searchRef.current?.focus();
-      else { tabs.activateLibrary(); requestAnimationFrame(() => {
+      if (isLibraryActive) {
+        searchRef.current?.focus();
+        return;
+      }
+      activateLibrary();
+      requestAnimationFrame(() => {
         if (isSurfaceVisible(searchRef.current)) searchRef.current?.focus();
-      }); }
+      });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tabs.activateLibrary, tabs.isLibraryActive, visible]);
+  }, [activateLibrary, isLibraryActive, visible]);
 
   function onSurfaceKeyDown(e: React.KeyboardEvent) {
-    if (e.defaultPrevented || !visible || e.metaKey || e.ctrlKey || e.altKey || !tabs.isLibraryActive) return;
+    if (e.defaultPrevented || !visible || e.metaKey || e.ctrlKey || e.altKey || !isLibraryActive) return;
     // Tab and toolbar buttons retain their native Enter/Space activation.
     if ((e.target as HTMLElement).closest('button:not([role="option"]):not(.biblio-main-button), [role="tablist"]')) return;
     const editable = isEditableTarget(e.target);
     if (editable && e.key !== "Escape") return;
-    if (e.key === "ArrowDown") { e.preventDefault(); moveSelection(1); return; }
-    if (e.key === "ArrowUp") { e.preventDefault(); moveSelection(-1); return; }
-    if (e.key === "Escape") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      moveSelection(e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       if (search) setSearch("");
       focusList();
-      return;
-    }
-    if (e.key === "Enter") {
-      if (!selected) return;
+    } else if (e.key === "Enter" && selected) {
       e.preventDefault();
-      selectItem(selected, { openPdf: true });
-      return;
-    }
-    if (!editable && (e.key === "f" || e.key === "F")) {
-      if (!selected) return;
+      actions.openPdf(selected);
+    } else if ((e.key === "f" || e.key === "F") && selected) {
       e.preventDefault();
       toggleFav(selected);
     }
   }
 
-  // Geste 1 : les favoris sont un interrupteur de la barre, plus un segment
-  // « Tous / Favoris » — la portée revient à la collection en cours si elle
-  // existe, sinon à toute la bibliothèque.
-  const favOnly = filter === "fav";
-
-  const pdfCount = visibleItems.reduce((n, item) => n + (item.hasPdf ? 1 : 0), 0);
-  function chooseCollection(id: string | null) {
-    setCollectionId(id);
-    setFilter(id ? "collection" : "all");
+  // ---- où l'on est ---------------------------------------------------------
+  const place: BiblioPlace = filter === "collection" && collectionId
+    ? { kind: "collection", id: collectionId } : { kind: filter === "fav" ? "fav" : "all" };
+  function goTo(next: BiblioPlace) {
+    setCollectionId(next.kind === "collection" ? next.id : null);
+    setFilter(next.kind);
     setPassageTarget(null);
   }
+  const placeName = place.kind === "collection"
+    ? collections.find((collection) => String(collection.id) === place.id)?.name ?? s.collections
+    : place.kind === "fav" ? s.favorites : s.all;
 
-  function renderCollection(node: CollectionTreeNode, depth = 0): ReactNode {
-    const id = String(node.id);
-    const expanded = !collapsed.has(id);
-    return <li key={id}>
-      <div className="biblio-folder-row" style={{ paddingLeft: depth * 14 }}>
-        {node.children.length > 0 ? <IconButton size="s"
-          label={`${expanded ? t("biblio.collapse") : t("biblio.expand")} ${node.collection.name}`}
-          aria-expanded={expanded} onClick={() => setCollapsed(previous => {
-            const next = new Set(previous);
-            if (next.has(id)) next.delete(id); else next.add(id);
-            return next;
-          })}><ChevronRightIcon className={expanded ? "is-expanded" : ""} /></IconButton>
-          : <span className="biblio-folder-spacer" />}
-        <RowButton className="biblio-folder" aria-current={filter === "collection" && collectionId === id ? "true" : undefined}
-          onClick={() => chooseCollection(id)} title={node.collection.name}>
-          {expanded && node.children.length ? <FolderOpenIcon /> : <FolderIcon />}<span>{node.collection.name}</span>
-        </RowButton>
-      </div>
-      {expanded && node.children.length > 0 && <ul>{node.children.map(child => renderCollection(child, depth + 1))}</ul>}
-    </li>;
+  const shown = visibleItems.length;
+  const known = !loading && (items.length > 0 || !error);
+  const pdfCount = pdfOnly ? 0 : visibleItems.reduce((n, item) => n + (item.hasPdf ? 1 : 0), 0);
+  const where = [
+    placeName,
+    known && (shown === scopedItems.length ? s.refs(shown) : s.refsOf(shown, scopedItems.length)),
+    known && pdfCount > 0 && s.pdfs(pdfCount),
+  ].filter(Boolean).join(" · ");
+
+  function nothing() {
+    if (query) return <EmptyState title={s.emptyMatch} actions={<Button onClick={() => setSearch("")}>{s.clearSearch}</Button>} />;
+    if (pdfOnly && items.length) return <EmptyState title={s.emptyPdf} actions={<Button onClick={togglePdfOnly}>{s.showAll}</Button>} />;
+    if (place.kind === "fav") return <EmptyState title={s.emptyFavorites} description={s.emptyFavoritesText} />;
+    if (place.kind === "collection") return <EmptyState title={s.emptyCollection} />;
+    return <EmptyState title={s.empty} description={s.emptyText} actions={<Button onClick={addPdfs} disabled={adding}>{s.add}</Button>} />;
   }
 
-  function renderRow(item: ZoteroItem, index?: number) {
-    return <BiblioRowMenu key={item.key} item={item} actions={rowActions}>
-      <ContextMenuTrigger id={`biblio-row-${item.key}`} role="option"
-        aria-selected={selected?.key === item.key} aria-setsize={visibleItems.length} aria-posinset={index === undefined ? undefined : index + 1} className="biblio-row"
-        ref={(el: HTMLElement | null) => {
-          if (el) rowRefs.current.set(item.key, el); else rowRefs.current.delete(item.key);
-        }}>
-        <RowButton className="biblio-main-button" onClick={() => selectItem(item)}
-          onDoubleClick={() => selectItem(item, { openPdf: true })} title={item.title}>
-          <span className="biblio-title">{item.title}</span>
-          <span className="biblio-table-author" title={item.creators}>{item.creators || t("common.unknown-author")}</span>
-          <span className="biblio-table-year">{item.year}</span>
-          <span className="biblio-table-publication" title={item.publication}>{item.publication}</span>
-        </RowButton>
-        <span className="biblio-row-side">
-          <IconButton size="s" label={`${t("biblio.open-pdf")} — ${item.title}`} disabled={!item.hasPdf}
-            onClick={() => selectItem(item, { openPdf: true })}><FileTextIcon /></IconButton>
-          <IconButton className={`biblio-star ${item.fav ? "on" : ""}`}
-            label={item.fav ? t("action.remove-favorite") : t("action.add-favorite")} onClick={() => toggleFav(item)}><StarIcon /></IconButton>
-          <IconButton size="s" className="biblio-read"
-            label={`${t(reading.readKeys.has(item.key) ? "biblio.mark-unread" : "biblio.mark-read")} — ${item.title}`}
-            title={t(reading.readKeys.has(item.key) ? "biblio.mark-unread" : "biblio.mark-read")}
-            aria-pressed={reading.readKeys.has(item.key)} aria-busy={reading.pending.has(item.key)}
-            disabled={!reading.ready || reading.pending.has(item.key)}
-            onKeyDown={event => event.stopPropagation()}
-            onClick={() => void reading.setRead(item.key, !reading.readKeys.has(item.key))}><CheckIcon /></IconButton>
-        </span>
-      </ContextMenuTrigger>
-    </BiblioRowMenu>;
-  }
+  const renderRow = (item: ZoteroItem, index: number) => (
+    <BiblioRow
+      key={item.key}
+      item={item}
+      selected={selected?.key === item.key}
+      position={index + 1}
+      total={shown}
+      read={markOf(item)}
+      actions={actions}
+      onSelect={select}
+      rowRef={(key, element) => {
+        if (element) rowRefs.current.set(key, element); else rowRefs.current.delete(key);
+      }}
+    />
+  );
+  const rowState = useMemo(
+    () => ({ selectedKey, readKeys: reading.readKeys, pending: reading.pending, ready: reading.ready }),
+    [selectedKey, reading.readKeys, reading.pending, reading.ready],
+  );
+  const alwaysRender = useMemo(() => ({ keys: selected ? [selected.key] : [] }), [selected?.key]);
+  const activeRow = selected ? `biblio-row-${selected.key}` : undefined;
 
-  return <div ref={surfaceRef} className="biblio-surface biblio-workspace" onKeyDown={onSurfaceKeyDown}>
-    <div className="biblio-tabs-bar">
-      <div className="biblio-tabs" role="tablist" aria-label={t("biblio.open-tabs")}
-        onFocus={event => { if ((event.target as HTMLElement).getAttribute("role") === "tab") setFocusedTabId(event.target.id); }}
-        onKeyDown={event => moveDocumentTabFocus(event, '[role="tab"]')}>
-        <RowButton role="tab" tabIndex={rovingTabId === "biblio-library-tab" ? 0 : -1} id="biblio-library-tab" aria-selected={tabs.isLibraryActive}
-          aria-controls="biblio-library-panel" className="biblio-tab biblio-library-tab document-tab-shell" onClick={() => { tabs.activateLibrary(); reading.refresh(); }}>
-          <LibraryIcon /><span>{t("biblio.title")}</span>
-        </RowButton>
-        {tabs.tabs.map(tab => <div className="biblio-document-tab document-tab-shell" key={tab.item.key} data-active={tabs.activeTabKey === tab.item.key}>
-          <RowButton role="tab" tabIndex={rovingTabId === `biblio-tab-${tab.item.key}` ? 0 : -1} id={`biblio-tab-${tab.item.key}`} aria-selected={tabs.activeTabKey === tab.item.key}
-            aria-controls={`biblio-panel-${tab.item.key}`} className="biblio-tab" title={tab.item.title}
-            onClick={() => tabs.activateArticle(tab.item.key)}><FileTextIcon /><span>{tab.item.title}</span></RowButton>
-          <IconButton size="s" className="document-tab-close" label={`${t("action.close-reader")} — ${tab.item.title}`} onClick={() => tabs.closeArticle(tab.item.key)}><CloseIcon /></IconButton>
-        </div>)}
-      </div>
-      <IconButton size="s" label={t("biblio.information")} aria-pressed={infoOpen} disabled={!detailItem} onClick={() => setInfoOpen(!infoOpen)}><InfoIcon /></IconButton>
-      {paneControls && <div className="workspace-pane-controls-slot">{paneControls}</div>}
-    </div>
-    <div className={`biblio-workspace-body ${infoOpen && detailItem ? "has-info" : ""}`}>
-      <div id="biblio-library-panel" role="tabpanel" aria-labelledby="biblio-library-tab" hidden={!tabs.isLibraryActive}
-        className={`biblio-library-panel ${collectionsOpen ? "" : "collections-hidden"}`}>
-        <aside className="biblio-collections" aria-label={t("biblio.collection-aria")}>
-          <div className="biblio-collections-heading">Zotero</div>
-          <RowButton className="biblio-folder" aria-current={filter === "all" ? "true" : undefined} onClick={() => chooseCollection(null)}><LibraryIcon />{t("biblio.all-items")}</RowButton>
-          <RowButton className="biblio-folder" aria-current={favOnly ? "true" : undefined} onClick={() => { setCollectionId(null); setFilter("fav"); }}><StarIcon />{t("biblio.favorites")}</RowButton>
-          <div className="biblio-collections-heading">{t("biblio.collections")}</div>
-          <ul className="biblio-collection-tree">{collectionTree.map(node => renderCollection(node))}</ul>
-        </aside>
-        <section className="biblio-left">
-          <div className="biblio-bar">
-            <IconButton size="s" label={t("biblio.toggle-collections")} aria-pressed={collectionsOpen} onClick={() => setCollectionsOpen(!collectionsOpen)}><PanelIcon /></IconButton>
-            <label className="biblio-search"><span className="biblio-search-icon"><SearchIcon /></span>
-              <Input ref={searchRef} className="biblio-search-input" value={search}
-                onChange={e => { setPassageTarget(null); setSearch(e.target.value); }} placeholder={t("action.search")} aria-label={t("action.search")} />
-              <kbd className="biblio-search-kbd" aria-hidden="true">/</kbd>
-            </label>
-            <Select className="biblio-sort" title={t("biblio.sort-current", { sort: sortLabels[sortBy] })}
-              value={sortBy} onChange={value => changeSort(value as SortBy)} triggerIcon={<ArrowUpDownIcon />}
-              menuLabel={t("biblio.sort-menu")} alignItemWithTrigger={false}
-              options={Object.entries(sortLabels).map(([value, label]) => ({ value, label }))} />
-            <IconButton size="s" aria-pressed={pdfOnly} onClick={togglePdfOnly} label={t("biblio.pdf-only")}><FileTextIcon /></IconButton>
-            <IconButton size="s" onClick={addPdfs} disabled={adding} label={t("biblio.add-pdf")}>
-              {adding ? <Spinner /> : <FilePlus2Icon />}
+  const infoButton = (
+    <IconButton label={s.info} title={s.info} aria-pressed={infoOpen} disabled={!detail} onClick={() => setInfoOpen(!infoOpen)}>
+      <InfoIcon />
+    </IconButton>
+  );
+  const open: SurfaceTab[] = [
+    { id: LIBRARY, label: s.title, icon: <LibraryIcon />, tabId: "biblio-library-tab", panelId: "biblio-library-panel" },
+    ...tabs.tabs.map(({ key, item }) => ({
+      id: key,
+      label: item.title,
+      icon: <FileTextIcon />,
+      tabId: `biblio-tab-${key}`,
+      panelId: `biblio-panel-${key}`,
+      close: { label: s.closeTab(item.title), onClose: () => tabs.closeArticle(key) },
+    })),
+  ];
+
+  return (
+    <div
+      ref={surfaceRef}
+      className="biblio-surface"
+      data-rail={railOpen ? undefined : "off"}
+      data-info={infoOpen && detail ? "" : undefined}
+      onKeyDown={onSurfaceKeyDown}
+    >
+      {tabs.tabs.length > 0 && (
+        <TabStrip
+          label={s.tabs}
+          tabs={open}
+          active={tabs.activeTabKey ?? LIBRARY}
+          onActivate={(id) => (id === LIBRARY ? activateLibrary() : tabs.activateArticle(id))}
+        >
+          {!isLibraryActive && infoButton}
+        </TabStrip>
+      )}
+      <div className="biblio-body">
+        <section
+          id="biblio-library-panel"
+          className="biblio-library"
+          role={tabs.tabs.length ? "tabpanel" : undefined}
+          aria-label={s.title}
+          hidden={!isLibraryActive}
+        >
+          <SurfaceBar>
+            <IconButton className="surface-rail-toggle" label={s.toggleRail} title={s.toggleRail} aria-pressed={railOpen} onClick={toggleRail}>
+              <SidebarIcon />
             </IconButton>
+            <BiblioPlaceMenu place={place} onPlace={goTo} collections={collections} name={placeName} />
+            <SearchField
+              ref={searchRef}
+              className="biblio-search"
+              shortcut="/"
+              value={search}
+              onChange={(event) => { setPassageTarget(null); setSearch(event.target.value); }}
+              placeholder={t("action.search")}
+              aria-label={t("action.search")}
+            />
+            <Select
+              className="biblio-sort"
+              value={sortBy}
+              onChange={(value) => changeSort(value as SortBy)}
+              title={s.sortBy(s.sorts[sortBy])}
+              menuLabel={s.sortMenu}
+              foldIcon={<ArrowUpDownIcon />}
+              options={Object.entries(s.sorts).map(([value, label]) => ({ value, label }))}
+            />
+            <Button variant="ghost" aria-label={s.pdfOnly} title={s.pdfOnly} aria-pressed={pdfOnly} onClick={togglePdfOnly}>PDF</Button>
+            <BarGap />
+            <IconButton
+              className={adding ? "is-loading" : undefined}
+              label={adding ? s.adding : s.add}
+              title={s.add}
+              disabled={adding}
+              onClick={addPdfs}
+            >
+              <FilePlus2Icon />
+            </IconButton>
+            {infoButton}
+          </SurfaceBar>
+          <div className="biblio-main">
+            <BiblioRail place={place} onPlace={goTo} collections={collections} />
+            <div className="biblio-left">
+              {/* Erreurs de surface : un bandeau, jamais un état vide (SURF-23). */}
+              {error && (
+                <InlineNotice tone="error" className="biblio-notice">
+                  <span>{error.text}</span>
+                  {error.fix === "retry" && <Button size="sm" onClick={retry}>{s.retry}</Button>}
+                  {error.fix === "settings" && <Button size="sm" onClick={() => openSettingsAt("integrations")}>{s.settings}</Button>}
+                  {!error.fix && ws && (
+                    <IconButton size="s" label={s.dismiss} title={s.dismiss} onClick={dismissError}><CloseIcon /></IconButton>
+                  )}
+                </InlineNotice>
+              )}
+              {reading.error && (
+                <InlineNotice tone="error" className="biblio-notice">
+                  <span>{reading.error}</span>
+                  <Button size="sm" onClick={refresh}>{s.retry}</Button>
+                </InlineNotice>
+              )}
+              {!loading && virtualized ? (
+                <LegendList
+                  ref={virtualListRef}
+                  refScrollView={(node) => {
+                    const element = node instanceof HTMLElement ? node : node?.getScrollableNode();
+                    listRef.current = element instanceof HTMLDivElement ? element : null;
+                  }}
+                  className="biblio-list biblio-virtual-list"
+                  contentContainerStyle={{ paddingTop: 8, paddingBottom: 8 }}
+                  data={visibleItems}
+                  extraData={rowState}
+                  itemsAreEqual={(a, b) => a === b}
+                  keyExtractor={(item) => item.key}
+                  estimatedItemSize={48}
+                  estimatedListSize={{ height: 600, width: 800 }}
+                  recycleItems={false}
+                  alwaysRender={alwaysRender}
+                  maintainVisibleContentPosition
+                  role="listbox"
+                  tabIndex={0}
+                  aria-label={s.title}
+                  aria-activedescendant={activeRow}
+                  renderItem={({ item, index }) => <div className="biblio-virtual-row">{renderRow(item, index)}</div>}
+                />
+              ) : (
+                <div
+                  className="biblio-list"
+                  role={shown && !loading ? "listbox" : "group"}
+                  tabIndex={0}
+                  ref={listRef}
+                  aria-label={s.title}
+                  aria-activedescendant={activeRow}
+                >
+                  {loading ? (
+                    <div className="biblio-skeletons" role="status" aria-label={s.loading}>
+                      {Array.from({ length: SKELETON_ROWS }, (_, i) => (
+                        <div className="biblio-skeleton" key={i} aria-hidden="true"><span /><span /></div>
+                      ))}
+                    </div>
+                  ) : shown ? visibleItems.map(renderRow) : !error && nothing()}
+                </div>
+              )}
+            </div>
           </div>
-          <div className="biblio-scope"><span>{filter === "collection" ? collections.find(c => String(c.id) === collectionId)?.name : favOnly ? t("biblio.favorites") : t("biblio.all-items")}</span>
-            <span className="biblio-scope-count">{t("biblio.scope-refs", { count: visibleItems.length })} · {t("biblio.scope-pdf", { count: pdfCount })}</span></div>
-          {addNote && <div className="biblio-add-note" role="status">{addNote}</div>}
-          {/* Erreurs de surface : InlineNotice d'erreur, jamais un état vide (SURF-23). */}
-          {error && <InlineNotice tone="error" className="biblio-notice">{error}</InlineNotice>}
-          {reading.error && <InlineNotice tone="error" className="biblio-notice">{reading.error}</InlineNotice>}
-          <div className="biblio-table-head" aria-hidden="true"><span>{t("biblio.column-title")}</span><span>{t("biblio.column-author")}</span><span>{t("biblio.column-year")}</span><span>{t("biblio.column-publication")}</span><span className="biblio-table-actions"><span>PDF</span><span /><span>{t("biblio.column-read")}</span></span></div>
-          {!loading && virtualized ? <LegendList
-            ref={virtualListRef} refScrollView={node => { const element = node instanceof HTMLElement ? node : node?.getScrollableNode(); listRef.current = element instanceof HTMLDivElement ? element : null; }}
-            data={visibleItems} extraData={rowState} itemsAreEqual={(a, b) => a === b}
-            keyExtractor={item => item.key} estimatedItemSize={58}
-            estimatedListSize={{ height: 600, width: 800 }} recycleItems={false}
-            alwaysRender={activeRows} maintainVisibleContentPosition
-            className="biblio-list biblio-virtual-list" role="listbox" tabIndex={0}
-            aria-label={t("biblio.title")} aria-activedescendant={selected ? `biblio-row-${selected.key}` : undefined}
-            renderItem={({ item, index }) => <div className="biblio-virtual-row">{renderRow(item, index)}</div>}
-          /> : <div className="biblio-list" role="listbox" tabIndex={0} ref={listRef} aria-label={t("biblio.title")}
-            aria-activedescendant={selected ? `biblio-row-${selected.key}` : undefined}>
-            {loading && <div className="biblio-skeletons" role="status" aria-label={t("biblio.loading")}>
-              {Array.from({ length: SKELETON_ROWS }, (_, i) => <div className="biblio-skeleton" key={i} aria-hidden="true"><span className="biblio-skeleton-title" /><span className="biblio-skeleton-meta" /></div>)}
-            </div>}
-            {!error && !loading && !visibleItems.length && <div className="biblio-empty">{t("biblio.empty")}</div>}
-            {!loading && visibleItems.map(renderRow)}
-          </div>}
+          <SurfaceFoot>
+            <span className="doc-where">{where}</span>
+            <BarGap />
+            {addNote && <span className="biblio-add-note" role="status">{addNote}</span>}
+          </SurfaceFoot>
         </section>
+        {tabs.tabs.map(({ key, item, passageTarget: target }) => {
+          const url = item.hasPdf && galleryUrl ? pdfViewerUrl(item, galleryUrl, target) : null;
+          return (
+            <section
+              key={key}
+              id={`biblio-panel-${key}`}
+              className={url ? "biblio-reader" : "biblio-reader is-empty"}
+              role="tabpanel"
+              aria-labelledby={`biblio-tab-${key}`}
+              hidden={tabs.activeTabKey !== key}
+            >
+              {url ? (
+                <iframe
+                  className="biblio-frame atelier"
+                  data-atelier-role="biblio-pdf"
+                  src={url}
+                  title=""
+                  aria-label={item.title}
+                  onLoad={(event) => {
+                    resetFrameVisibility(event.currentTarget);
+                    syncFrameVisibility(surfaceRef.current);
+                  }}
+                />
+              ) : item.hasPdf ? <EmptyState title={s.noProject} /> : <EmptyState title={s.noPdf} description={s.noPdfText} />}
+            </section>
+          );
+        })}
+        {infoOpen && detail && (
+          <BiblioInfo
+            item={detail}
+            open={!isLibraryActive}
+            read={markOf(detail)}
+            pinned={pinned}
+            actions={actions}
+            onClose={() => setInfoOpen(false)}
+          />
+        )}
       </div>
-      {tabs.tabs.map(tab => {
-        const url = tab.item.hasPdf && galleryUrl ? pdfViewerUrl(tab.item, galleryUrl, tab.passageTarget) : null;
-        return <section key={tab.item.key} id={`biblio-panel-${tab.item.key}`} role="tabpanel" aria-labelledby={`biblio-tab-${tab.item.key}`}
-          hidden={tabs.activeTabKey !== tab.item.key} className="biblio-reader">
-          <div className="biblio-frame-wrap">
-            {!tab.item.hasPdf && <div className="biblio-placeholder">{t("biblio.no-pdf")}</div>}
-            {tab.item.hasPdf && !url && <div className="biblio-placeholder">{t("biblio.no-project")}</div>}
-            {url && <iframe className="biblio-frame atelier" data-atelier-role="biblio-pdf" onLoad={event => {
-              resetFrameVisibility(event.currentTarget);
-              syncFrameVisibility(surfaceRef.current);
-            }} src={url} aria-label={tab.item.title} title="" />}
-          </div>
-        </section>;
-      })}
-      {infoOpen && detailItem && <aside className="biblio-information">
-        <div className="biblio-information-heading"><span>{t("biblio.information")}</span><IconButton size="s" label={t("biblio.close-information")} onClick={() => setInfoOpen(false)}><CloseIcon /></IconButton></div>
-        <h2>{detailItem.title}</h2><p>{detailItem.creators}</p>
-        <dl><dt>{t("biblio.column-publication")}</dt><dd>{detailItem.publication || "—"}</dd><dt>{t("biblio.column-year")}</dt><dd>{detailItem.year || "—"}</dd>{detailItem.doi && <><dt>DOI</dt><dd>{detailItem.doi}</dd></>}</dl>
-        <div className="biblio-info-actions"><IconButton label={t("biblio.cite-action")} onClick={() => cite(detailItem)}>{cited ? <CheckIcon /> : <QuoteIcon />}</IconButton>
-          <IconButton label={t("biblio.add-kb")} disabled={!detailItem.pdfKey || !detailItem.pdfFile} onClick={() => pinToKb(detailItem)} className={kbPinned === "ok" ? "is-on" : ""}><PinIcon /></IconButton>
-        </div>
-        {!!detailItem.tags.length && <div className="biblio-tags">{detailItem.tags.map(tag => <span key={tag}>{tag}</span>)}</div>}
-        {detailItem.abstract && <p className="biblio-abstract">{detailItem.abstract}</p>}
-      </aside>}
     </div>
-  </div>;
+  );
 }

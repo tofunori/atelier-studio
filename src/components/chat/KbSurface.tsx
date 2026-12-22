@@ -42,6 +42,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { IconButton } from "../ui/IconButton";
 import { InlineNotice } from "../ui/InlineNotice";
 import { LazyDropdownMenu, type LazyDropdownMenuItem } from "../ui/LazyDropdownMenu";
+import { RailChoice, RailMenu } from "../ui/SurfaceRail";
 import { RowButton } from "../ui/RowButton";
 import { SearchField } from "../ui/SearchField";
 import { Spinner } from "../ui/Spinner";
@@ -396,19 +397,16 @@ export default function KbSurface(p: {
     : view === "attached" ? s.attached
       : view === "archived" ? s.archived
         : folderTitle(view.slice(5));
-  const withCount = (label: string, n: number) => (
-    <><span className="kbs-item-name">{label}</span>{n > 0 && <span className="kbs-item-n">{n}</span>}</>
-  );
   const viewItem = (key: KbView, label: string, n: number): LazyDropdownMenuItem => ({
-    key, label: withCount(label, n), checked: view === key, keepOpen: false, onSelect: () => show(key),
+    key, label: <RailChoice label={label} count={n} />, checked: view === key, keepOpen: false, onSelect: () => show(key),
   });
   const typeItems: LazyDropdownMenuItem[] = [
     {
-      key: "type-all", label: withCount(s.allTypes, inView.length), checked: type === "all", keepOpen: false,
+      key: "type-all", label: <RailChoice label={s.allTypes} count={inView.length} />, checked: type === "all", keepOpen: false,
       onSelect: () => setType("all"),
     },
     ...TYPES.filter((key) => typeCounts.has(key) || type === key).map((key) => ({
-      key: `type-${key}`, label: withCount(s.types[key], typeCounts.get(key) ?? 0), checked: type === key, keepOpen: false,
+      key: `type-${key}`, label: <RailChoice label={s.types[key]} count={typeCounts.get(key)} />, checked: type === key, keepOpen: false,
       onSelect: () => setType(key),
     })),
   ];
@@ -492,20 +490,13 @@ export default function KbSurface(p: {
     <SurfaceBar>
       {tabs}
       {tabs && <BarSep />}
-      <LazyDropdownMenu
+      <RailMenu
         {...menuState("view")}
-        align="start"
+        icon={<LayersIcon />}
+        name={type === "all" ? viewLabel : s.types[type]}
+        title={s.rail}
+        filtered={view !== "all" || type !== "all"}
         label={s.view}
-        trigger={(
-          <Button
-            variant="ghost" className="kbs-where" aria-haspopup="menu" title={s.rail}
-            aria-pressed={view !== "all" || type !== "all"}
-          >
-            <LayersIcon />
-            <span className="kbs-item-name">{type === "all" ? viewLabel : s.types[type]}</span>
-            <ChevronIcon open />
-          </Button>
-        )}
         groups={[
           {
             key: "views",

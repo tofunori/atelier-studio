@@ -4,7 +4,9 @@ for (const theme of ["dark", "light"]) {
   test(`compact tabs share shape and selection in ${theme}`, async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 700 });
     await page.goto(`/#wsbench-compact-tabs${theme === "light" ? "-light" : ""}`);
-    await expect(page.locator('.biblio-tabs')).toBeVisible();
+    // Rien d'ouvert : la bibliothèque n'a pas de rangée d'onglets.
+    await expect(page.locator('.biblio-list')).toBeVisible();
+    await expect(page.locator('#biblio-library-tab')).toHaveCount(0);
     const title = 'Radiative forcing by light-absorbing particles in snow — a very long title';
     await page.evaluate(title => window.dispatchEvent(new CustomEvent('zotero-items', { detail: { items: [{
       key: 'ARTICLE1', title, creators: 'Skiles', year: '2018', publication: '', tags: [],
@@ -13,16 +15,29 @@ for (const theme of ["dark", "light"]) {
     await page.locator('.biblio-main-button').dblclick();
     const active = page.locator('.document-tab-shell[data-active="true"]');
     await expect(active).toHaveCount(3);
+    // L'onglet d'un article est posé sur la barre de sa surface : allumé, il a le
+    // fond de tout ce qui y est allumé, et ceux du haut ont le même entre eux.
+    const article = page.locator('.surface-tab.document-tab-shell[data-active="true"]');
+    const lit = await page.locator('.surface-strip').evaluate(bar => {
+      const probe = bar.appendChild(document.createElement('i'));
+      probe.style.backgroundColor = 'var(--bg-ctl)';
+      const color = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return color;
+    });
+    await expect(article).toHaveCSS('background-color', lit);
+    const top = page.locator('.document-tab-shell[data-active="true"]:not(.surface-tab)');
+    await expect(top).toHaveCount(2);
     // Theme transitions can briefly serialize the same border in oklab vs sRGB,
     // and leave one tab's background a unit off until the light theme settles.
-    await expect.poll(() => active.evaluateAll(tabs => [
-      new Set(tabs.map(tab => getComputedStyle(tab).borderColor)).size,
-      new Set(tabs.map(tab => getComputedStyle(tab).backgroundColor)).size,
-    ])).toEqual([1, 1]);
+    await expect.poll(async () => [
+      await active.evaluateAll(tabs => new Set(tabs.map(tab => getComputedStyle(tab).borderColor)).size),
+      await top.evaluateAll(tabs => new Set(tabs.map(tab => getComputedStyle(tab).backgroundColor)).size),
+    ]).toEqual([1, 1]);
     const styles = await active.evaluateAll(tabs => tabs.map(tab => {
       const s = getComputedStyle(tab);
       return { width: tab.getBoundingClientRect().width, height: s.height,
-        radius: s.borderRadius, background: s.backgroundColor, border: s.borderColor };
+        radius: s.borderRadius, border: s.borderColor };
     }));
     for (const style of styles) {
       expect(style.width).toBeLessThanOrEqual(168);
@@ -30,7 +45,6 @@ for (const theme of ["dark", "light"]) {
       expect(style.height).toBe('28px');
       // A13 : rayon de contrôle, actif au fond seul (bordure inchangée)
       expect(style.radius).toBe('6px');
-      expect(style.background).toBe(styles[0].background);
       expect(style.border).toBe(styles[0].border);
     }
     // Short titles hug their content rather than occupying a fixed-width slot.
@@ -48,7 +62,7 @@ for (const theme of ["dark", "light"]) {
     const fileName = page.locator('.topbar-tab-name').first();
     await expect(fileName).toHaveText(/…\.tex$/);
     expect(await fileName.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    for (const selector of ['.project-chat-tab-label', '.biblio-document-tab .biblio-tab span']) {
+    for (const selector of ['.project-chat-tab-label', '.surface-tab:not([data-home]) .surface-tab-name']) {
       const label = page.locator(selector).first();
       expect(await label.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
       await expect(label).toHaveCSS('text-overflow', 'ellipsis');
@@ -65,10 +79,12 @@ for (const theme of ["dark", "light"]) {
     await expect(page.getByRole('tab', { name: title })).toHaveAttribute('aria-selected', 'false');
     await page.keyboard.press('Space');
     await expect(page.getByRole('tab', { name: title })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.biblio-document-tab .document-tab-close')).toHaveCSS('opacity', '1');
+    await expect(page.locator('.surface-tab:not([data-home]) .document-tab-close')).toHaveCSS('opacity', '1');
     await page.setViewportSize({ width: 400, height: 700 });
-    expect((await page.locator('.biblio-document-tab').boundingBox())!.width).toBeLessThanOrEqual(144);
-    await page.locator('.biblio-document-tab .document-tab-close').click();
-    await expect(page.locator('#biblio-library-tab')).toHaveAttribute('aria-selected', 'true');
+    expect((await page.locator('.surface-tab:not([data-home])').boundingBox())!.width).toBeLessThanOrEqual(144);
+    await page.locator('.surface-tab:not([data-home]) .document-tab-close').click();
+    // Le dernier article fermé rend la liste, sa rangée d'onglets s'en va.
+    await expect(page.locator('.biblio-list')).toBeVisible();
+    await expect(page.locator('#biblio-library-tab')).toHaveCount(0);
   });
 }
