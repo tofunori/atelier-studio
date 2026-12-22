@@ -131,9 +131,9 @@ export function parseZoteroPassageRef(href: string): ZoteroPassageRef | null {
 /** Le lien dit où il mène : une section numérotée, une page, ou l'article
  *  entier quand il ne porte que sa clé Zotero. */
 export function zoteroPassageTitle(ref: ZoteroPassageRef): string {
-  if (ref.section) return `Ouvrir le PDF à la section ${ref.section}`;
-  if (ref.page) return `Ouvrir le PDF à la page ${ref.page}`;
-  return "Ouvrir le PDF dans le lecteur";
+  if (ref.section) return t("passage.open-section", { section: ref.section });
+  if (ref.page) return t("passage.open-page", { page: ref.page });
+  return t("passage.open");
 }
 
 export function openZoteroPassage(ref: ZoteroPassageRef) {

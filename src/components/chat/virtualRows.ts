@@ -21,6 +21,10 @@ export function sameVirtualRow(a: TimelineVirtualItem, b: TimelineVirtualItem): 
   const fa = (a as { beforeActiveTail?: boolean }).beforeActiveTail;
   const fb = (b as { beforeActiveTail?: boolean }).beforeActiveTail;
   if (fa !== fb) return false;
+  // Fin de tour portée par la rangée de sa réponse : même règle.
+  const da = (a as { done?: { event: unknown; index: number } }).done;
+  const db = (b as { done?: { event: unknown; index: number } }).done;
+  if (da?.event !== db?.event || da?.index !== db?.index) return false;
   const ia = (a as { item?: Record<string, unknown> }).item;
   const ib = (b as { item?: Record<string, unknown> }).item;
   if (!ia || !ib) return ia === ib;

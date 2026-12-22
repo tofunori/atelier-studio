@@ -3,6 +3,7 @@
 // stop/queue. JSX déplacé verbatim ; états et catalogues restent chez Chat.
 import React, { Fragment, useEffect, useRef, useState } from "react";
 import { t } from "../../lib/i18n";
+import { shortcutLabel } from "../../lib/shortcutLabel";
 import { Select } from "../Select";
 import { PlusIcon, ProviderIcon, ZapIcon } from "../icons";
 import { ProviderInfo } from "../../lib/providers";
@@ -522,7 +523,7 @@ export function ComposerControls(p: {
                   {
                     key: "quick-ask",
                     className: "mp-item cm-tile",
-                    label: <><ZapIcon /><span>{t("qa.open")}</span><Kbd>⌥⌘K</Kbd></>,
+                    label: <><ZapIcon /><span>{t("qa.open")}</span><Kbd>{shortcutLabel("mod+alt+K")}</Kbd></>,
                     onSelect: () => window.dispatchEvent(new CustomEvent("quick-ask-toggle")),
                   },
                 ] },

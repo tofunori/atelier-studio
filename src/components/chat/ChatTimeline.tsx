@@ -78,6 +78,8 @@ const MAINTAIN_END_INSTANT = { animated: false } as const;
 // App.css, déplacé ici pour que LegendList le compte dans son contenu.
 const MESSAGES_VERTICAL_PADDING = { paddingTop: 24, paddingBottom: 8 } as const;
 
+type ClosingEvent = { event: Extract<AgentEvent, { kind: "done" }>; index: number };
+
 type RenderedItem =
   | ProjectedTimelineItem
   | { type: "actions"; actions: ToolAction[]; index: number; key: string }
@@ -90,7 +92,9 @@ export type TimelineVirtualItem =
   // rangée elle-même (pas par `item`, dont la forme vient de renderedEvents/
   // turnViewModel) pour rester un changement local à ce fichier ; sameVirtualRow
   // (virtualRows.ts) le compare explicitement pour qu'un flip invalide le cache.
-  | { type: "rendered"; key: string; item: RenderedItem; beforeActiveTail?: boolean }
+  // done : fin de tour qui suit directement une réponse — elle se lit dans la
+  // ligne de pied de cette réponse, pas dans une rangée à part.
+  | { type: "rendered"; key: string; item: RenderedItem; beforeActiveTail?: boolean; done?: ClosingEvent }
   | { type: "working"; key: "message-working" }
   // Statut vivant du tour quand aucune étape d'activité ne peut le porter
   // (réflexion seule, tout début de tour) : il vit DANS le flux, plus dans un
@@ -495,6 +499,13 @@ export function ChatTimeline(p: {
       if (item.type === "event" && delegatePlan.rows.get(item.index) === null) continue;
       // Carte d'un spécialiste : posée sous sa rangée (plus bas).
       if (item.type === "event" && attachedCards.has(item.index)) continue;
+      // Fin de tour juste après une réponse : une seule ligne de pied.
+      const last = rows[rows.length - 1];
+      if (item.type === "event" && item.event.kind === "done" && last?.type === "rendered"
+        && last.item.type === "event" && last.item.event.kind === "text") {
+        rows[rows.length - 1] = { ...last, done: { event: item.event, index: item.index } };
+        continue;
+      }
       rows.push({ type: "rendered", key: timelineRowKey(item), item });
       if (item.type === "event") {
         for (const card of cardsUnderRow.get(item.index) ?? []) rows.push({ type: "rendered", key: timelineRowKey(card), item: card });
@@ -558,7 +569,9 @@ export function ChatTimeline(p: {
   // ligne LiveThinking en cours — n'importe quelle valeur lue par renderItem
   // depuis cette fermeture doit être une dépendance ici, sinon LegendList
   // réutilise l'identité de la rangée et fige la lecture (thought périmé).
+  const firstRowKey = virtualItems[0]?.key ?? null;
   const listExtraData = React.useMemo(() => ({
+    firstRowKey,
     editing,
     openFolds,
     toolDetails,
@@ -573,7 +586,7 @@ export function ChatTimeline(p: {
     activeStatusLabel: activeStatus?.label ?? null,
     delegateKey,
     delegatePlan,
-  }), [editing, openFolds, toolDetails, thinkingCollapsed, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, lastThinkingIndex, activeStepKey, activeStatus?.label, delegateKey, delegatePlan]);
+  }), [firstRowKey, editing, openFolds, toolDetails, thinkingCollapsed, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, lastThinkingIndex, activeStepKey, activeStatus?.label, delegateKey, delegatePlan]);
   // Marge annotée : dérivée des événements déjà projetés. L'ancienne référence
   // est conservée quand la marge ne change pas (les deltas de stream ne créent
   // jamais d'entrée) — même discipline d'identité que listExtraData.
@@ -857,6 +870,24 @@ export function ChatTimeline(p: {
     return () => window.clearInterval(id);
   }, [autoFollow, messagesRef, workingSince]);
 
+  // À l'ouverture d'un fil, la dernière carte grandit encore (fichiers lus
+  // ≈ 300 ms après) et LegendList ne suivait que six fois sur dix : le fil
+  // s'ouvrait 60 px trop haut, ses fichiers cachés sous le compositeur
+  // (2026-12-22). On ne suit que si la lecture était restée tout en bas.
+  React.useEffect(() => {
+    const native = messagesRef.current;
+    if (!native || !hasTimelineEvents) return;
+    let height = native.scrollHeight;
+    const observer = new ResizeObserver(() => {
+      const wasAtEnd = Math.abs(height - native.clientHeight - native.scrollTop) <= 2;
+      if (wasAtEnd && native.scrollHeight > height) native.scrollTop = native.scrollHeight;
+      height = native.scrollHeight;
+    });
+    for (const child of native.children) observer.observe(child);
+    const stop = window.setTimeout(() => observer.disconnect(), 5000);
+    return () => { window.clearTimeout(stop); observer.disconnect(); };
+  }, [hasTimelineEvents, messagesRef, threadId]);
+
   // Envoi (« B · Envol », 2026-11-09). La bulle optimiste naissait sous le
   // composeur ; maintainScrollAtEnd ne la suivait pas et seul le filet
   // ci-dessus la rattrapait ≈ 600 ms après Entrée, le bouton « Aller en bas »
@@ -1008,9 +1039,12 @@ export function ChatTimeline(p: {
           // before-active-tail : posée par virtualItems (adjacence à
           // active-turn-tail) — remplace les deux :has() d'App.css ~216.
           const beforeActiveTail = row.type === "rendered" && row.beforeActiveTail === true;
+          // Un message de la personne ouvre un tour : plus d'air AVANT lui
+          // qu'entre lui et sa réponse. La première rangée n'a rien au-dessus.
+          const opensTurn = item.type === "event" && item.event.kind === "user";
           return (
           <div
-            className={`timeline-virtual-row${isLiveStream ? " is-live-stream" : ""}${beforeActiveTail ? " before-active-tail" : ""}`}
+            className={`timeline-virtual-row${isLiveStream ? " is-live-stream" : ""}${beforeActiveTail ? " before-active-tail" : ""}${opensTurn ? " opens-turn" : ""}${opensTurn && row.key === firstRowKey ? " is-first" : ""}`}
             id={messageId}
             data-message-id={messageId}
           >
@@ -1151,22 +1185,28 @@ export function ChatTimeline(p: {
             );
           if (e.kind === "streaming")
             return <StreamingText key={i} text={e.text} threadId={threadId} working={workingSince != null} streamKey={`${threadId ?? "home"}:${item.key}`} />;
-          if (e.kind === "text")
+          if (e.kind === "text") {
+            const closing = row.type === "rendered" ? row.done : undefined;
+            const isLastDone = closing != null && closing.index === lastDoneIndex;
             return (
-              <React.Fragment key={i}>
-                <AssistantText
-                  event={e}
-                  showActions={activeMessageStart == null || activeMessageEnd == null || i < activeMessageStart || i >= activeMessageEnd}
-                  index={i}
-                  streamKey={`${threadId ?? "home"}:${item.key}`}
-                  timeFormat={defaults.timeFormat}
-                  pinned={pins.some((c) => c.index === i)}
-                  onFork={onFork}
-                  onTogglePin={onTogglePin}
-                />
+              <AssistantText
+                key={i}
+                event={e}
+                showActions={activeMessageStart == null || activeMessageEnd == null || i < activeMessageStart || i >= activeMessageEnd}
+                index={i}
+                streamKey={`${threadId ?? "home"}:${item.key}`}
+                timeFormat={defaults.timeFormat}
+                pinned={pins.some((c) => c.index === i)}
+                onFork={onFork}
+                onTogglePin={onTogglePin}
+                closing={closing ? { event: closing.event, isLastDone, threadId,
+                  changedFiles: isLastDone ? lastDoneChangedFiles : undefined } : null}
+              >
                 {tourACherche(events, i) ? <SourcesCard markdown={e.text} /> : null}
-              </React.Fragment>
+                {closing ? reviewLine(closing.event) : null}
+              </AssistantText>
             );
+          }
           if ((e.kind === "thinking_live" || e.kind === "thinking") && (doublonsPensee.has(i) || penseeMasquee))
             return null;
           if (e.kind === "thinking_live" || e.kind === "thinking") {

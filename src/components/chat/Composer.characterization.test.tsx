@@ -128,6 +128,29 @@ describe("composer — caractérisation", () => {
     expect(screen.queryByRole("listbox", { name: "Suggestions" })).toBeNull();
   });
 
+  it("« @ » ne liste un fichier récent qu'une fois, et la première rangée est la choisie", () => {
+    renderUi(<Chat {...chatProps({
+      files: ["figures/carte.png", "figures/fig1.png", "notes/fig-notes.md"],
+      recentFiles: ["figures/fig1.png"],
+    })} />);
+    const rows = () => screen.getAllByRole("option").map((row) => row.textContent);
+    fireEvent.change(ta(), { target: { value: "@" } });
+    expect(rows().filter((row) => row?.startsWith("fig1.png"))).toHaveLength(1);
+    fireEvent.change(ta(), { target: { value: "@fig" } });
+    expect(rows()).toEqual(["figures", "fig1.pngfigures", "fig-notes.mdnotes", "carte.pngfigures"]);
+    expect(screen.getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("« / » range les commandes d'Atelier avant les compétences, sous leur titre", () => {
+    renderUi(<Chat {...chatProps({ commands: [
+      { name: "albedo", source: "user" }, { name: "figures", source: "project" }, { name: "plan", source: "builtin" },
+    ] })} />);
+    fireEvent.change(ta(), { target: { value: "/" } });
+    expect([...document.querySelectorAll(".suggest > li")].map((row) => row.textContent)).toEqual([
+      "Commands", "/planPlan before acting", "Project skills", "/figures", "My skills", "/albedo",
+    ]);
+  });
+
   it("@Agent apparaît avant les références et s'insère au clavier", () => {
     const onSubmit = vi.fn();
     renderUi(<Chat {...chatProps({

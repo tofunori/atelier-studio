@@ -616,7 +616,12 @@ function actionTarget(action: ToolAction): string {
 }
 
 function conciseActionTarget(name: string, target: string, kind: ToolCat): string {
-  if (!shellTool(name)) return target;
+  // Pendant comme après : un fichier se nomme par son nom, jamais par un
+  // chemin coupé en tête (« Lit …e/Documents/projet/scripts/trace.py »).
+  if (!shellTool(name)) {
+    if ((kind !== "read" && kind !== "edit") || target.includes("\n")) return target;
+    return target.split(/[/\\]/u).pop() || target;
+  }
   const command = shellCommand(target);
   if (kind === "command") return significantCommand(target);
   if (kind !== "read" && kind !== "list") return command;
@@ -842,10 +847,19 @@ export function activityPartKind(action: ToolAction): SummaryPartKind {
   return partKind(semanticActivity(action).kind);
 }
 
+/** Un fichier modifié a forcément été lu : le bilan ne le nomme qu'une fois
+ * (« trace.py modifié », jamais « trace.py modifié, trace.py consulté »). */
+function withoutReadsOfEdited(items: SemanticToolActivity[]): SemanticToolActivity[] {
+  const edited = items.flatMap((item) => (item.kind === "edit" && item.target ? [item.target] : []));
+  if (!edited.length) return items;
+  const same = (a: string, b: string) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+  return items.filter((item) => item.kind !== "read" || !item.target || !edited.some((target) => same(target, item.target)));
+}
+
 export function summarizeActivity(actions: ToolAction[], plugins: PluginCatalogEntry[] = []): ToolActivitySummary {
   const items = distinctToolActions(actions).map(semanticActivity);
   const byPart = new Map<SummaryPartKind, SemanticToolActivity[]>();
-  for (const item of items) {
+  for (const item of withoutReadsOfEdited(items)) {
     const part = partKind(item.kind);
     const existing = byPart.get(part);
     if (existing) existing.push(item);

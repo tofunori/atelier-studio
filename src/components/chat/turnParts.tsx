@@ -11,7 +11,7 @@ import { fmtClock } from "./clock";
 
 export { LiveClock } from "./LiveClock";
 import { ActivityDisclosure, IconButton, RowButton, Tooltip } from "../ui";
-import { ChangedFilesCard } from "./ChangedFilesCard";
+import { ChangedFilesCard, ChangedFilesCount } from "./ChangedFilesCard";
 import { useSmoothedStream } from "./useSmoothedStream";
 import type { ChangedFile } from "./changedFiles";
 import { countChanges, diffLines, parseUnifiedDiff, type DiffRow } from "../../lib/chat/lineDiff";
@@ -20,9 +20,12 @@ import { ExternalLinkIcon, LucideFilePlus, LucidePencil, PinIcon } from "lucide-
 const FileDiff = lazy(() => import("./FileDiff"));
 type ChatDiffPayload = { diff: string; before?: string; after?: string; binary?: boolean; error?: string };
 
-export function DoneDiffToggle({ event, threadId, changedFiles }: {
+export function DoneDiffToggle({ event, threadId, changedFiles, line }: {
   event: Extract<AgentEvent, { kind: "done" }>;
   threadId: string | null;
+  /** Pied d'une réponse (2026-12-22) : le compte des fichiers entre dans SA
+   * ligne, entre l'heure et les actions ; les rangées restent dessous. */
+  line?: (count: ReactNode) => ReactNode;
   /** carte enrichie « N fichiers modifiés » (icône + nom + +/−), rendue
    * au-dessus du repli — partage le même mécanisme d'ouverture/fetch, aucune
    * requête gitDiff dupliquée (plan hermes-work-display, tâche 5). */
@@ -76,7 +79,7 @@ export function DoneDiffToggle({ event, threadId, changedFiles }: {
   // suffisent) — le repli/toggle historique ne rend rien tant qu'aucun
   // chemin git n'est disponible pour ouvrir un diff (plan hermes-work-display
   // phase 2, F4/F3).
-  if (!hasGitFiles && !showCard) return null;
+  if (!hasGitFiles && !showCard) return line ? <>{line(null)}</> : null;
   // fetch des diffs manquants — une seule demande gitDiff par fichier, quel
   // que soit le point d'entrée (ligne de la carte, « Voir le diff », repli).
   const requestDiffs = (paths: string[]) => {
@@ -139,10 +142,25 @@ export function DoneDiffToggle({ event, threadId, changedFiles }: {
   // « Annuler les fichiers » retiré (Thierry 2026-08-21) : l'annulation du
   // TOUR, portée par la bulle du message user, restaure déjà les fichiers
   // (elle envoie le checkpoint) — c'en était un sous-ensemble.
+  const toggle = (
+    <RowButton
+      className="turn-diff-toggle"
+      aria-expanded={open}
+      onClick={() => {
+        if (open) { setOpenPaths(new Set()); return; }
+        openDiffs();
+      }}
+    >
+      <span>{(files.length === 1 ? t("chat.files-modified-one") : t("chat.files-modified", { count: files.length }))}</span>
+      <Tick open={open} />
+    </RowButton>
+  );
   return (
     <>
+    {line?.(showCard ? <ChangedFilesCount count={changedFiles!.length} /> : toggle)}
     {showCard && (
       <ChangedFilesCard
+        headless={!!line}
         files={changedFiles!}
         // Un chemin absent de `filesChanged` (gitignoré, hors projectRoot,
         // réécrit à l'identique) ne recevra JAMAIS de réponse gitDiff : le
@@ -157,19 +175,7 @@ export function DoneDiffToggle({ event, threadId, changedFiles }: {
     <div className="turn-diff">
       {/* Repli historique : il ne sert que si la carte est absente (aucun
           fichier dérivé) — sinon le compte serait dit deux fois. */}
-      {!showCard && (
-        <RowButton
-          className="turn-diff-toggle"
-          aria-expanded={open}
-          onClick={() => {
-            if (open) { setOpenPaths(new Set()); return; }
-            openDiffs();
-          }}
-        >
-          <span>{(files.length === 1 ? t("chat.files-modified-one") : t("chat.files-modified", { count: files.length }))}</span>
-          <Tick open={open} />
-        </RowButton>
-      )}
+      {!showCard && !line && toggle}
       {/* Repli historique (sans carte) : la liste complète des diffs ouverts.
           Avec la carte, chaque diff vit sous SA ligne. */}
       {!showCard && open && <div className="turn-diff-files">
