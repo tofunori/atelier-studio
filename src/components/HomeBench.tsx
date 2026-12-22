@@ -126,7 +126,8 @@ export function HomeBench() {
   const model = deriveResearchHomeModel({ ...BASE, ...STATES[key] });
   return (
     <div style={{ minHeight: "100vh", background: "var(--surface-app)", display: "flex", flexDirection: "column" }}>
-      <div style={{ flex: 1, overflowY: "auto", display: "flex" }}>
+      {/* mêmes gouttières que le fil (.messages) : l'accueil n'en a pas à lui */}
+      <div style={{ flex: 1, overflowY: "auto", display: "flex", padding: "24px 40px" }}>
         <ResearchHome model={model} actions={ACTIONS} />
       </div>
     </div>

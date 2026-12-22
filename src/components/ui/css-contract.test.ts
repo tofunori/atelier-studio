@@ -1072,16 +1072,16 @@ describe("contrat finitions (icônes, étiquettes, grille de 4)", () => {
     expect(tokens).toMatch(/@layer base\s*\{\s*:where\(svg\.lucide\[stroke-width="2"\]\)\s*\{\s*stroke-width:\s*1\.4;?\s*\}/);
   });
 
-  it("toute étiquette en capitales prend l'espacement unique --eyebrow-tracking", () => {
+  it("aucune étiquette en capitales : un titre de groupe ne crie pas plus fort que ses rangées", () => {
     const offenders: string[] = [];
     for (const [name, css] of chromeSheets()) {
       for (const r of rules(css)) {
-        if (!/text-transform:\s*uppercase/.test(r.body)) continue;
-        if (!/letter-spacing:\s*var\(--eyebrow-tracking\)/.test(r.body)) offenders.push(`${name} → ${r.selector}`);
+        if (/text-transform:\s*uppercase/.test(r.body)) offenders.push(`${name} → ${r.selector}`);
       }
     }
     expect(offenders, offenders.join(" · ")).toEqual([]);
-    expect(tokens).toContain("--eyebrow-tracking: .06em");
+    expect(tokens).toMatch(/--eyebrow-size:\s*var\(--fs-label\)/);
+    expect(tokens).toMatch(/--eyebrow-tracking:\s*0;/);
   });
 
   it("espacements sur la grille de 4 (2 et 6 tolérés comme demi-pas)", () => {
@@ -1108,7 +1108,7 @@ describe("contrat finitions (icônes, étiquettes, grille de 4)", () => {
     expect(appCss).not.toMatch(/\.cmdk-dialog-overlay\s*\{/);
     const palette = appCss.match(/^\.cmdk-panel\s*\{[^}]*\}/m)?.[0] ?? "";
     expect(palette).toContain("align-self: flex-start");
-    expect(palette).toMatch(/max-width:\s*min\(520px/);
+    expect(palette).toMatch(/max-width:\s*min\(600px/);
     expect(palette).not.toMatch(/[\s;{]top:|translate/);
     // PRIM-01 : le Positioner de Base UI place la bulle — jamais de position
     // ni de z-index sur le Popup, ni de flèche couleur texte
@@ -1374,11 +1374,14 @@ describe("contrat lot 2 (socle)", () => {
     const marker = [...appCss.matchAll(/:is\(([^{]*)\)::before\s*\{([^}]*)\}/g)]
       .find((m) => /--selection-marker-h/.test(m[2]));
     expect(marker, "règle de repère commune").toBeTruthy();
-    for (const sel of [".sidebar li.active", ".rail-view.on", ".rail-proj.on", '.cmdk-item[data-selected="true"]', ".set-nav-item.on",
+    for (const sel of [".sidebar li.active", ".rail-view.on", ".rail-proj.on", ".set-nav-item.on",
       '.biblio-row[aria-selected="true"]', ".git-file.selected", '.narval-run[data-state="selected"]', '.exp-row[data-open="true"]']) {
       expect(marker![1], sel).toContain(sel);
     }
     expect(marker![2]).toMatch(/background:\s*var\(--selection-line\)/);
+    // le repère dit où l'on EST ; le curseur de la palette, qui bouge à chaque
+    // flèche, se lit à son fond seul
+    expect(marker![1]).not.toContain(".cmdk-item");
     // aucune autre marque de sélection : ni pseudo-élément accent sur un état
     // actif, ni liseré inset 2 px (hors la sélection de modèle, réécrite ailleurs)
     const strays: string[] = [];

@@ -77,7 +77,7 @@ it("signale une réponse non lue, puis retire le point à l'ouverture", async ()
   const thread = { id: "finished", title: "Résultats", projectRoot: "/albedo", status: "done" } as any;
   const favorites = { threads: [thread], activeId: null as string | null, unread: new Set([thread.id]), seals: { finished: "disk" }, onOpen: vi.fn(), onToggle: vi.fn(), onReorder: vi.fn() };
   const { container, rerender } = renderUi(<Rail {...makeProps({ favorites })} />);
-  expect(await screen.findByRole("button", { name: /Réponse terminée · non lue/ })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /Réponse terminée, non lue/ })).toBeTruthy();
   expect(container.querySelector(".rail-favorite-unread")).toBeTruthy();
   expect(container.querySelector('.rail-favorite [data-seal="disk"]')).toBeTruthy();
   rerender(<Rail {...makeProps({ favorites: { ...favorites, activeId: thread.id } })} />);

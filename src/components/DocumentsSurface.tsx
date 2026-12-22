@@ -170,7 +170,7 @@ export default function DocumentsSurface({
   useEffect(() => {
     if (!visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === "\\") { e.preventDefault(); toggleList(); }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "\\" || e.code === "Backslash")) { e.preventDefault(); toggleList(); }
     };
     // Le raccourci tapé dans un document arrive de son iframe, comme ses
     // choix d'onglet et son compte de commentaires.
@@ -188,9 +188,10 @@ export default function DocumentsSurface({
         setComments((cur) => (cur[path] === e.data.comments ? cur : { ...cur, [path]: e.data.comments }));
       }
     };
-    window.addEventListener("keydown", onKey);
+    // En capture : avant le ⌘\ de l'app, qui replie la barre des projets.
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("message", onMessage);
-    return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("message", onMessage); };
+    return () => { window.removeEventListener("keydown", onKey, true); window.removeEventListener("message", onMessage); };
   }, [visible, origins, toggleList, setPanelTab]);
 
   // Changement de projet : ses propres récents et onglets.

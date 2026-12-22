@@ -4,6 +4,7 @@ import { ChatHeaderSlot } from "./ChatHeaderSlot";
 import { syncTabEdges, useToolbarDividerAlignment } from "./useToolbarDividerAlignment";
 import "../styles/local-headers.css";
 import { t } from "../lib/i18n";
+import { shortcutLabel } from "../lib/shortcutLabel";
 import { IconButton, SegmentedControl } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import TopBarSurfaces, { SurfacesMenu, buildTargets } from "./TopBarSurfaces";
@@ -198,9 +199,9 @@ export default function TopBar({
           value={layout}
           onChange={(v) => onSetLayout(v as Layout)}
           options={[
-            { value: "chat", label: <LayoutChatIcon />, ariaLabel: t("layout.chat"), title: `${t("layout.chat")} (⌘1)` },
-            { value: "split", label: <LayoutSplitIcon />, ariaLabel: t("layout.split"), title: `${t("layout.split")} (⌘0)` },
-            { value: "atelier", label: <LayoutAtelierIcon />, ariaLabel: t("layout.atelier"), title: `${t("layout.atelier")} (⌘2)` },
+            { value: "chat", label: <LayoutChatIcon />, ariaLabel: t("layout.chat"), title: `${t("layout.chat")} (${shortcutLabel("mod+1")})` },
+            { value: "split", label: <LayoutSplitIcon />, ariaLabel: t("layout.split"), title: `${t("layout.split")} (${shortcutLabel("mod+0")})` },
+            { value: "atelier", label: <LayoutAtelierIcon />, ariaLabel: t("layout.atelier"), title: `${t("layout.atelier")} (${shortcutLabel("mod+2")})` },
           ]}
         />
         </div>

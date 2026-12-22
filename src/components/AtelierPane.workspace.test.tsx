@@ -277,4 +277,23 @@ describe("AtelierPane — workspace modulaire", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.close-pane") }));
     expect(props.onCloseTab).toHaveBeenCalledWith(frame.dataset.atelierTab);
   });
+
+  it("rejoue les raccourcis de l'app tapés dans une iframe, et eux seuls", () => {
+    const { container } = renderWorkspace();
+    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-atelier-tab]")!;
+    const seen: string[] = [];
+    const onKey = (event: KeyboardEvent) => seen.push(`${event.metaKey ? "⌘" : ""}${event.shiftKey ? "⇧" : ""}${event.code}`);
+    window.addEventListener("keydown", onKey);
+    const send = (data: object, origin = ORIGIN) => act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "atelier-shortcut", ...data }, source: frame.contentWindow, origin,
+      }));
+    });
+    send({ code: "KeyK" }, "https://unrelated.example");
+    send({ code: "KeyK" });
+    send({ code: "KeyP", shift: true });
+    send({ code: "Escape" });
+    window.removeEventListener("keydown", onKey);
+    expect(seen).toEqual(["⌘KeyK", "⌘⇧KeyP"]);
+  });
 });

@@ -54,15 +54,20 @@
 .settings-refined .set-row-ctl { flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 58%; gap: 8px; }
 .settings-refined .set-row-ctl > .custom-select { max-width: 100%; }
 .settings-refined .set-row .custom-select-trigger { min-height: var(--control-height); width: auto; border-color: transparent; box-shadow: none; font-size: var(--settings-small); }
+/* UN fond pour tout ce qui se règle (liste, champ, recherche) : quatre tons se
+   suivaient dans une même page, le champ vide à 1,07:1 ne se voyait pas. */
+.settings-refined .set-row .custom-select:not(.compact) .custom-select-trigger, .settings-refined .set-text,
+.settings-refined .set-consignes-textarea, .settings-refined .set-consignes-form [data-slot="input"] { background: var(--bg-ctl); }
+.settings-refined .set-row .custom-select:not(.compact) .custom-select-trigger:is(:hover, [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-ctl)); }
+/* une action sans fond finit au bord de la colonne par son texte, pas par sa marge */
+.settings-refined :is(.set-row-ctl, .set-headline, .set-headline-actions) > .set-btn.quiet:last-child { margin-right: calc(-1 * var(--set-quiet-pad, 12px)); }
 .settings-refined .custom-select-menu { max-width: min(300px, var(--available-width)); font-size: var(--settings-small); }
-.settings-refined .set-text { width: 250px; max-width: 100%; border-color: transparent; border-radius: var(--radius-control); background: var(--surface-raised); box-shadow: none; font-size: var(--settings-label); }
+.settings-refined .set-text { width: 250px; max-width: 100%; border-color: transparent; border-radius: var(--radius-control); box-shadow: none; font-size: var(--settings-label); }
 .settings-refined .set-val { min-width: 42px; width: auto; font-size: var(--settings-small); font-variant-numeric: tabular-nums; }
 .settings-refined [data-slot="slider"] { width: 128px; min-width: 76px; }
 .settings-refined [data-slot="slider"] > div { min-height: 32px; }
 .settings-refined [data-slot="slider"] > div > div { height: 2px; }
-.settings-refined [data-slot="slider"] [role="slider"] { width: 10px; height: 10px; border: 0; background: var(--text-secondary); }
-/* géométrie (rayon 10 = 6 + 4, segments 24 px, marge 8) : celle de la primitive */
-.settings-refined .ui-seg { background: var(--settings-rail); }
 .settings-refined .set-advanced { border-top: 1px solid var(--border-subtle); margin: 0; }
 .settings-refined .set-advanced-trigger { width: 100%; min-height: 48px; justify-content: space-between; padding: 8px 0; font-size: var(--settings-label); font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--text-secondary); }
 .settings-refined .set-advanced-trigger > .ui-btn-label { display: contents; }
@@ -75,8 +80,8 @@
 .settings-refined .set-consignes-list { flex-direction: row; flex-wrap: wrap; gap: 4px; width: 100%; }
 .settings-refined .set-consignes-item { max-width: 240px; min-height: 36px; font-size: var(--settings-small); border-radius: var(--radius-control); font-weight: 400; }
 .settings-refined .set-consignes-form { width: 100%; }
-.settings-refined .set-consignes-textarea { font-family: var(--font-chrome); font-size: var(--settings-label); line-height: var(--lh-prose); background: var(--surface-raised); border-color: transparent; }
-.settings-refined .set-consignes-form [data-slot="input"] { background: var(--surface-raised); border-color: transparent; box-shadow: none; font-size: var(--fs-body); }
+.settings-refined .set-consignes-textarea { font-family: var(--font-chrome); font-size: var(--settings-label); line-height: var(--lh-prose); border-color: transparent; }
+.settings-refined .set-consignes-form [data-slot="input"] { border-color: transparent; box-shadow: none; font-size: var(--fs-body); }
 .settings-refined .set-consignes-field-header { flex-wrap: wrap; }
 .settings-refined .set-empty { color: var(--text-muted); font-size: var(--settings-small); }
 .settings-refined .set-sub ~ .set-sub { margin: 4px 0 16px; text-transform: none; letter-spacing: 0; font-size: var(--settings-small); }
@@ -103,7 +108,7 @@
 .set-preview-chat p { margin: 12px 0; max-width: min(100%, var(--preview-reading-width)); font-size: var(--preview-chat-size); line-height: var(--preview-line-height); }
 .set-preview-chat strong { font-weight: 500; }
 .set-preview-composer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; margin-top: auto; border: 1px solid var(--border-interactive); border-radius: var(--radius-control); color: var(--text-muted); font-size: var(--preview-chat-size); line-height: var(--preview-line-height); }
-.set-preview-composer svg { width: 18px; height: 18px; padding: 4px; border-radius: var(--radius-control); background: var(--accent); color: var(--text-on-accent); }
+.set-preview-composer svg { width: 20px; height: 20px; padding: 4px; border-radius: var(--radius-pill); background: var(--fill-primary); color: var(--on-fill-primary); }
 .set-preview-caption { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; color: var(--text-muted); font-size: var(--settings-meta); }
 .settings-page.settings-refined.narrow .set-nav-compact { flex-direction: column; align-items: stretch; gap: 12px; padding: 12px 22px; background: var(--settings-rail); flex: none; }
 .set-compact-heading { display: flex; align-items: center; gap: 8px; font-size: var(--settings-small); }
@@ -114,7 +119,6 @@
 .settings-refined .set-body-status { min-height: 0; height: 0; overflow: visible; position: relative; }
 .settings-refined .set-body-status .set-saved { position: absolute; top: -19px; right: 0; font-size: var(--settings-meta); }
 .settings-sheet.settings-sheet-refined { width: min(1040px, 94vw); max-width: min(1040px, 94vw); height: min(820px, 92vh); }
-.settings-sheet-overlay { backdrop-filter: none; }
 @media (max-width: 560px) {
   .settings-sheet.settings-sheet-refined { width: calc(100vw - 20px); max-width: calc(100vw - 20px); height: calc(100dvh - 24px); }
   .settings-page.settings-refined.narrow:is(.embedded, :not(.embedded)) .set-body { padding: 20px 20px 28px; }

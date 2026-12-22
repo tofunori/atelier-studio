@@ -84,10 +84,15 @@ export function folderPrefixes(tabs: PaneTab[]): Map<string, string> {
   return out;
 }
 
+/** Le TITRE d'abord : un document s'ouvre dans la page de son éditeur, donc
+ *  son URL finit par `latex_studio.html` ou `docx_studio.html` et donnait à
+ *  tous les onglets la même icône « code ». L'URL ne sert que pour un titre
+ *  sans extension. */
 export function extensionOf(tab: PaneTab): string {
-  if (/\s—\sPDF$/.test(String(tab.title ?? ""))) return "pdf";
-  const source = tab.url && tab.url.includes(".") ? tab.url : tab.title;
-  return (/\.([a-z0-9]+)(?:[?#].*)?$/i.exec(String(source ?? ""))?.[1] ?? "").toLowerCase();
+  const title = String(tab.title ?? "");
+  if (/\s—\sPDF$/.test(title)) return "pdf";
+  const read = (source: string) => (/\.([a-z0-9]+)(?:[?#].*)?$/i.exec(source)?.[1] ?? "").toLowerCase();
+  return read(title) || read(String(tab.url ?? ""));
 }
 
 /** Type de glyphe : le même classement que l'explorateur (fileKind), pour
@@ -131,37 +136,62 @@ export function isDocumentTab(tab: PaneTab): boolean {
 
 let ruler: CanvasRenderingContext2D | null = null;
 
-/** Abrège le TRONC de chaque nom qui ne tient pas, au caractère près :
- *  `supplem….tex`. L'ellipse CSS (`text-overflow`) laissait un trou entre
- *  « … » et l'extension (la place du dernier caractère retiré), d'où le
- *  « supple…  .tex » de la barre. On mesure le texte avec la police réelle
- *  de l'onglet et on garde le plus long début qui tient. */
-function shortenStems(tabs: HTMLElement[]): Record<string, string> {
-  const out: Record<string, string> = {};
+/** Règle de mesure à la police des onglets, au gras de l'onglet ACTIF pour
+ *  tous : changer d'onglet ne change ni une largeur ni une lettre. Nulle sans
+ *  canvas (jsdom). */
+function rulerFor(name: HTMLElement): CanvasRenderingContext2D | null {
+  ruler ??= document.createElement("canvas").getContext("2d");
+  if (!ruler) return null;
+  const style = getComputedStyle(name);
+  ruler.font = `500 ${style.fontSize} ${style.fontFamily}`;
+  return ruler;
+}
+
+/** Ce que l'onglet porte autour du nom : 8 + icône 14 + 6 à gauche, et à
+ *  droite la place de la croix. */
+const TAB_CHROME = 54;
+/** Place de la croix : elle se rend la première quand la barre se remplit. */
+const CLOSE_ROOM = 18;
+
+type TabFit = { stem?: string; tight?: boolean };
+
+/** Deux mesures par onglet, à la police réelle :
+ *  - `width`, sa largeur voulue : le nom entier et la place de la croix. Elle
+ *    ne dépend jamais de l'onglet actif, donc cliquer ne déplace rien ;
+ *  - `fits`, ce qu'il faut céder quand la barre l'a resserré : la place de la
+ *    croix d'abord (`tight`, elle ne se montre plus qu'au survol), puis les
+ *    lettres du TRONC, au caractère près (`supplem….tex`). L'ellipse CSS
+ *    laissait un trou entre « … » et l'extension. */
+function measureTabs(tabs: HTMLElement[]): { widths: Record<string, number>; fits: Record<string, TabFit> } {
+  const widths: Record<string, number> = {};
+  const fits: Record<string, TabFit> = {};
   for (const tab of tabs) {
     const id = tab.dataset.tabId;
     const name = tab.querySelector<HTMLElement>(".topbar-tab-name");
-    const stemNode = name?.querySelector<HTMLElement>(".topbar-tab-stem");
-    const stem = stemNode?.dataset.stem ?? "";
-    if (!id || !name || !stemNode || stem.length < 2) continue;
-    ruler ??= document.createElement("canvas").getContext("2d");
-    if (!ruler) return out;
-    const style = getComputedStyle(name);
-    ruler.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const stem = name?.querySelector<HTMLElement>(".topbar-tab-stem")?.dataset.stem ?? "";
+    if (!id || !name || !stem) continue;
+    const measure = rulerFor(name);
+    if (!measure) break;
     const folder = name.querySelector(".topbar-tab-folder")?.textContent ?? "";
     const ext = name.querySelector(".topbar-tab-ext")?.textContent ?? "";
+    const width = (text: string) => measure.measureText(folder + text + ext).width;
+    const whole = width(stem);
+    widths[id] = Math.ceil(whole) + TAB_CHROME;
     const room = name.clientWidth - 1;
-    const width = (text: string) => ruler!.measureText(folder + text + ext).width;
-    if (width(stem) <= room) continue;
+    if (whole + CLOSE_ROOM <= room + 1) continue;
+    fits[id] = { tight: true };
+    if (whole <= room || stem.length < 2) continue;
     let low = 1, high = stem.length - 1;
     while (low < high) {
       const mid = Math.ceil((low + high) / 2);
       if (width(`${stem.slice(0, mid)}…`) <= room) low = mid; else high = mid - 1;
     }
-    out[id] = `${stem.slice(0, low).trimEnd()}…`;
+    fits[id].stem = `${stem.slice(0, low).trimEnd()}…`;
   }
-  return out;
+  return { widths, fits };
 }
+
+const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
 
 export default function TopBarTabs(p: {
   tabs: PaneTab[];
@@ -173,15 +203,14 @@ export default function TopBarTabs(p: {
   const [menuOpen, setMenuOpen] = useState(false);
   const documents = p.tabs.filter(isDocumentTab);
   const strip = useRef<HTMLDivElement>(null);
-  // Comme un navigateur : les onglets se partagent la place et rétrécissent
-  // ensemble (CSS) ; arrivés à leur largeur minimale, ceux qui ne tiennent
-  // plus passent dans le menu ⌄ au lieu d'être coupés au bord de la barre.
+  // Chaque onglet a la largeur de son nom. Quand la place manque, seuls les
+  // noms longs cèdent (min-width en CSS) ; arrivés à leur minimum, les derniers
+  // onglets passent dans le menu « +N » au lieu d'être coupés au bord.
   // `fit` = combien d'onglets on montre ; il redescend tant que le dernier
   // déborde, et repart du maximum quand la place disponible change.
   const [fit, setFit] = useState(MAX_TABS);
   const [, setResized] = useState(0);
-  // tronc abrégé par onglet (id → « supplem… ») quand le nom ne tient pas
-  const [stems, setStems] = useState<Record<string, string>>({});
+  const [sizes, setSizes] = useState<ReturnType<typeof measureTabs>>({ widths: {}, fits: {} });
   const counted = useRef(p.tabs.length);
   useLayoutEffect(() => {
     const element = strip.current;
@@ -194,6 +223,9 @@ export default function TopBarTabs(p: {
     const tabs = Array.from(element.querySelectorAll<HTMLElement>(".topbar-tab"));
     const bounds = element.getBoundingClientRect();
     if (!bounds.width || tabs.length === 0) return;
+    const { widths, fits } = measureTabs(tabs);
+    const known = { ...sizes.widths, ...widths };
+    if (!same(known, sizes.widths)) { setSizes({ widths: known, fits }); return; }
     // une barre très étroite masque les onglets inactifs (@container dans
     // local-headers.css) : masqué compte comme « ne tient pas »
     const outside = (node: Element) => getComputedStyle(node).display === "none"
@@ -203,8 +235,7 @@ export default function TopBarTabs(p: {
     const next = first >= 0 ? first : more && outside(more) ? tabs.length - 1 : tabs.length;
     // même l'actif masqué (barre minuscule) : tout passe dans le compteur
     if (next < tabs.length) { setFit(next === 0 && getComputedStyle(tabs[0]).display === "none" ? 0 : Math.max(1, next)); return; }
-    const cut = shortenStems(tabs);
-    if (Object.keys(cut).length !== Object.keys(stems).length || Object.entries(cut).some(([id, stem]) => stems[id] !== stem)) setStems(cut);
+    if (!same(fits, sizes.fits)) setSizes({ widths: known, fits });
   });
   useLayoutEffect(() => {
     const element = strip.current;
@@ -246,8 +277,12 @@ export default function TopBarTabs(p: {
         const ref = parseWorkspaceTabId(tab.id);
         const label = tabLabel(tab.title);
         const on = tab.id === p.activeTab;
+        const width = sizes.widths[tab.id];
+        const cut = sizes.fits[tab.id];
         return (
           <span key={tab.id} className={`topbar-tab document-tab-shell ${on ? "on" : ""}`} data-active={on} data-tab-id={tab.id}
+            data-tight={cut?.tight ? "" : undefined}
+            style={width ? { "--tab-w": `${width}px` } as React.CSSProperties : undefined}
             // clic droit = actions de CE document (scinder, épingler, couleur,
             // fermer le pane) ; l'icône isolée qui les portait est partie
             onContextMenu={(event) => {
@@ -286,7 +321,7 @@ export default function TopBarTabs(p: {
                 {prefixes.get(tab.id) && (
                   <span className="topbar-tab-folder">{prefixes.get(tab.id)}/</span>
                 )}
-                <span className="topbar-tab-stem" data-stem={splitLabel(label).stem}>{stems[tab.id] ?? splitLabel(label).stem}</span>
+                <span className="topbar-tab-stem" data-stem={splitLabel(label).stem}>{cut?.stem ?? splitLabel(label).stem}</span>
                 {splitLabel(label).ext && (
                   <span className="topbar-tab-ext">{splitLabel(label).ext}</span>
                 )}

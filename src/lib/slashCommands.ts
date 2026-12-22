@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 export const ATELIER_NATIVE_SLASH_COMMANDS = [
   "goal",
   "loop",
@@ -25,6 +27,14 @@ export type ParsedSlashCommand = {
 };
 
 const NATIVE_COMMANDS = new Set<string>(ATELIER_NATIVE_SLASH_COMMANDS);
+
+const isDescribed = (name: string): name is AtelierNativeSlashCommand | "ref" =>
+  name === "ref" || NATIVE_COMMANDS.has(name);
+
+/** Ce que fait une commande livrée avec Atelier, en une ligne ; rien pour les
+ *  compétences du projet ou de l'utilisateur, que l'app ne connaît que de nom. */
+export const slashCommandHint = (name: string): string | undefined =>
+  isDescribed(name) ? t(`slash.${name}`) : undefined;
 
 /** Parse uniquement les commandes natives Atelier. Les skills `/nom` restent
  * du texte destiné au provider et ne sont donc jamais interceptés ici. */

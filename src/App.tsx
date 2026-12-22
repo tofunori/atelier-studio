@@ -220,6 +220,7 @@ const SideNav = lazyWithRetry<import("./components/sidebar/SideColumnParts").Sid
 const SideBottom = lazyWithRetry<import("./components/sidebar/SideColumnParts").SideBottomProps>(() => import("./components/sidebar/SideColumnParts").then((m) => ({ default: m.SideBottom })));
 const RailSignalsSource = lazyWithRetry(() => import("./components/RailSignalsSource"));
 const NO_SIGNALS = {};
+const FIGURE_FILE = /\.(?:png|jpe?g|gif|webp)$/i;
 
 // Le localStorage WKWebView peut perdre ses toutes dernières écritures si le
 // process est tué (kill -9, protocole de relance) — c'est pour ça que
@@ -1415,7 +1416,12 @@ export default function App() {
         switchToSurface("atelier");
         setActiveTab("gallery");
       },
-      onEmpty: () => { void showInfo(t("atelier.gallery-no-match")); },
+      onEmpty: (result) => {
+        // Image que la galerie n'indexe pas (format ou dossier exclu) : la montrer telle quelle.
+        const missing = result.action === "open" ? result.missing?.[0] : null;
+        if (missing && FIGURE_FILE.test(missing)) openFileTabRef.current(missing, null, { raw: true });
+        else void showInfo(t("atelier.gallery-no-match"));
+      },
     });
     galleryBridgeRef.current = bridge;
 
@@ -2833,9 +2839,27 @@ export default function App() {
       [clean, ...current.filter((item) => item !== clean)].slice(0, 24));
   }
 
+  // Une figure du projet s'ouvre dans la visionneuse de la galerie (annoter,
+  // comparer, versions), d'où que vienne le clic : chat, accueil, palette.
+  // En layout « chat » l'AtelierPane n'est pas monté : aucune iframe galerie,
+  // le bridge échouait (gallery-frame-unavailable) AVANT d'avoir pu ouvrir le
+  // panneau et la pilule ne faisait rien (vécu 2026-09-11). Ouvrir le panneau
+  // d'abord, attendre que la galerie ait chargé (idem après bascule de projet :
+  // iframe remontée), puis envoyer la commande.
+  function openFigure(projectRoot: string, rel: string) {
+    switchToSurface("atelier");
+    setActiveTab("gallery");
+    void whenGalleryFrameReady(15_000).then(() => {
+      if (activeProjectRef.current !== projectRoot) return;
+      window.dispatchEvent(new CustomEvent("atelier-gallery-command", {
+        detail: { action: "open", mode: "viewer", projectRoot, requestId: crypto.randomUUID(), rels: [rel] } satisfies GalleryCommandRequest,
+      }));
+    });
+  }
+
   // `source` : une page HTML s'ouvre RENDUE ; seul « Voir le code source »
   // (menu de l'onglet) demande l'éditeur de code.
-  type OpenFileTabOptions = { diff?: boolean; baseSha?: string | null; page?: number | null; source?: boolean };
+  type OpenFileTabOptions = { diff?: boolean; baseSha?: string | null; page?: number | null; source?: boolean; raw?: boolean };
 
   function openFileTab(rel: string, line?: string | null, options: OpenFileTabOptions = {}) {
     const associated = activeProject && resolveAssociatedFile(activeProject, settingsRef.current.projectFolders?.[activeProject], rel);
@@ -2865,9 +2889,11 @@ export default function App() {
       void showError(t("chat.open-file-no-project", { name: rel.split("/").pop() ?? rel }));
       return;
     }
+    // Serveur pas encore prêt : le fichier demandé s'ouvre tout seul dès qu'il l'est.
     if (!atelierUrl) {
       hardReloadAtelier();
-      void showError(t("chat.open-file-server-starting", { name: rel.split("/").pop() ?? rel }));
+      setPendingOpen({ root: activeProject, rel, line, options, at: Date.now() });
+      void showInfo(t("chat.open-file-server-starting", { name: rel.split("/").pop() ?? rel }));
       return;
     }
     // chemin absolu (ou ~/) venant du chat : sous le projet actif → relatif ;
@@ -2884,6 +2910,11 @@ export default function App() {
       }
     }
     const ext = (outside ?? rel).split(".").pop()?.toLowerCase() ?? "";
+    if (!outside && !options.raw && FIGURE_FILE.test(rel)) {
+      rememberFile(rel);
+      openFigure(activeProject, rel.replace(/^\.\//, ""));
+      return;
+    }
     // figures_index.html à la racine EST la galerie (coquille live servie par
     // le serveur) : l'ouvrir dans un onglet empilait une deuxième galerie
     // par-dessus la première, et le clic semblait sans effet (Thierry
@@ -2940,7 +2971,7 @@ export default function App() {
       url = `${origin}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(`${activeProject}/${rel}`)}${lineQ}`;
     } else if (ext === "ipynb" && !options.source && !line) {
       url = `${origin}/.fig_thumbs/ipynb_studio.html?path=${encodeURIComponent(`${activeProject}/${rel}`)}${diffQ}${baseQ}`;
-    } else if (["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) {
+    } else if (options.raw) {
       url = `${origin}/${rel}`;
     } else if (renderHtml) {
       // pages web : rendu direct (comme les ouvertures depuis la galerie),
@@ -2983,13 +3014,16 @@ export default function App() {
     // fichier — pas la galerie (voir revealAtelierTab).
     revealAtelierTab(focusId);
   }
-  const [pendingDiscussionDocument, setPendingDiscussionDocument] = useState<{ root: string; file: string } | null>(null);
+  const [pendingOpen, setPendingOpen] = useState<{
+    root: string; rel: string; line?: string | null; options?: OpenFileTabOptions; at?: number;
+  } | null>(null);
   useEffect(() => {
-    const pending = pendingDiscussionDocument;
-    if (!pending || pending.root !== activeProject || !atelierUrl) return;
-    setPendingDiscussionDocument(null);
-    openFileTab(pending.file);
-  }, [pendingDiscussionDocument, activeProject, atelierUrl]);
+    if (!pendingOpen || pendingOpen.root !== activeProject || !atelierUrl) return;
+    setPendingOpen(null);
+    // Une minute plus tard, la personne est passée à autre chose.
+    if (pendingOpen.at && Date.now() - pendingOpen.at > 60_000) return;
+    openFileTab(pendingOpen.rel, pendingOpen.line, pendingOpen.options);
+  }, [pendingOpen, activeProject, atelierUrl]);
 
   async function openSourceFile(sourceRoot: string, rel: string, line?: string | null, options: OpenFileTabOptions = {}) {
     if (sourceRoot === activeProject) { openFileTab(rel, line, options); return; }
@@ -3052,7 +3086,7 @@ export default function App() {
         discussionDocumentsRef.current.add(key);
         patchDiscussionThread(current, { discussionDocument: file });
         requestFileCatalogWithRecovery(root);
-        setPendingDiscussionDocument({ root, file });
+        setPendingOpen({ root, rel: file });
         return file;
       })
       .catch((error) => {
@@ -3075,33 +3109,8 @@ export default function App() {
       if (projectRoot && galleryRel.startsWith(projectRoot + "/")) {
         galleryRel = galleryRel.slice(projectRoot.length + 1);
       }
-      const ext = galleryRel.split(".").pop()?.toLowerCase() ?? "";
-      if (
-        projectRoot &&
-        !galleryRel.startsWith("/") &&
-        !galleryRel.startsWith("~/") &&
-        ext === "png"
-      ) {
-        // En layout « chat » l'AtelierPane n'est pas monté : aucune iframe
-        // galerie, le bridge échouait (gallery-frame-unavailable) AVANT
-        // d'avoir pu ouvrir le panneau et la pilule ne faisait rien (vécu
-        // 2026-09-11). Ouvrir le panneau d'abord, attendre que la galerie
-        // ait chargé (idem après bascule de projet : iframe remontée), puis
-        // envoyer la commande.
-        switchToSurface("atelier");
-        setActiveTab("gallery");
-        void whenGalleryFrameReady(15_000).then(() => {
-          if (activeProjectRef.current !== projectRoot) return;
-          window.dispatchEvent(new CustomEvent("atelier-gallery-command", {
-            detail: {
-              action: "open",
-              mode: "viewer",
-              projectRoot,
-              requestId: crypto.randomUUID(),
-              rels: [galleryRel],
-            } satisfies GalleryCommandRequest,
-          }));
-        });
+      if (projectRoot && !/^(?:\/|~\/)/.test(galleryRel) && FIGURE_FILE.test(galleryRel)) {
+        openFigure(projectRoot, galleryRel);
         return;
       }
       openFileTabRef.current(target, line, options);
@@ -3241,6 +3250,13 @@ export default function App() {
       if (primaryMod && !e.shiftKey && ["KeyK", "KeyP"].includes(e.code)) {
         e.preventDefault();
         setPaletteOpen((open) => !open);
+        return;
+      }
+      // ⌘\ : la barre des projets, étroite ou large. L'onglet Documents prend
+      // la touche avant (phase de capture) pour son propre panneau.
+      if (primaryMod && !e.shiftKey && !e.altKey && (e.code === "Backslash" || e.key === "\\")) {
+        e.preventDefault();
+        setCompact((c) => !c);
         return;
       }
       if (e.key === "Escape") setPaletteOpen(false);
@@ -4406,6 +4422,7 @@ export default function App() {
 
   const paletteContext = useMemo((): PaletteContext => ({
     files,
+    recentFiles: diskRecents,
     threads: allThreads,
     zotero: zoteroItems,
     t,
@@ -4441,7 +4458,7 @@ export default function App() {
         }, 0);
       },
     },
-  }), [activeProject, allThreads, files, zoteroItems]);
+  }), [activeProject, allThreads, diskRecents, files, zoteroItems]);
 
   // Onglets du pane focalisé, publiés par AtelierPane (plan 057).
   // Historique (lot A, tâche 3) : ces hooks étaient placés ici parce qu'un

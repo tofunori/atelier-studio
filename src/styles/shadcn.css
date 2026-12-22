@@ -310,7 +310,6 @@
   font: var(--eyebrow-weight) var(--eyebrow-size)/1.45 var(--ui-font);
   color: var(--eyebrow-color);
   letter-spacing: var(--eyebrow-tracking);
-  text-transform: uppercase;
 }
 :is([data-slot="dropdown-menu-separator"], [data-slot="context-menu-separator"]) { margin: 4px 4px; }
 :is([data-slot="dropdown-menu-shortcut"], [data-slot="context-menu-shortcut"], .dropdown-surface-footer) {

@@ -19,7 +19,7 @@
 .biblio-library-panel { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: 0; min-width: 0; }
 .biblio-collections { overflow: auto; padding: 8px; border-right: var(--gutter) solid var(--surface-canvas); background: var(--surface-panel); }
 .biblio-collections-heading { padding: 12px 8px 8px; font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking); text-transform: uppercase; color: var(--eyebrow-color); }
+  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
 .biblio-collection-tree, .biblio-collection-tree ul { list-style: none; padding: 0; margin: 0; }
 .biblio-folder-row { display: flex; align-items: center; min-width: 0; }
 .biblio-folder-row > .ui-iconbtn { flex: none; width: 22px; min-width: 22px; }

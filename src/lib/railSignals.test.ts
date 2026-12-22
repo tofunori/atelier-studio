@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { setLanguage } from "./i18n";
 import { attentionFromEvents, pendingTitle, scanThreadEvents, strongest, summarizeRail, threadSignal } from "./railSignals";
 import { buildInbox, shortAge } from "./railInbox";
 import type { AgentEvent, Thread } from "./ws";
+
+beforeAll(() => setLanguage("fr"));
 
 const ev = (e: unknown) => e as AgentEvent;
 const thread = (over: Partial<Thread>): Thread => ({
