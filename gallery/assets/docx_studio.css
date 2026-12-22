@@ -169,7 +169,8 @@ body.no-side .side{display:none}
 .more{margin:12px 8px 0;font-size:11px;color:var(--text-muted)}
 
 /* ---- page ---- */
-#scroll{position:relative;flex:1 1 auto;min-width:0;overflow:auto;padding:24px calc(var(--lane,312px) + 48px) 72px 24px;background:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--scroll-track:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset))}
+/* Le texte garde sa place par le code (docx_studio.ts, holdPlace), pas par l'ancrage du navigateur : deux mécanismes se corrigeraient l'un l'autre. */
+#scroll{position:relative;flex:1 1 auto;min-width:0;overflow:auto;overflow-anchor:none;padding:24px calc(var(--lane,312px) + 48px) 72px 24px;background:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--scroll-track:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset))}
 #paper{position:relative;max-width:760px;min-height:calc(100% - 24px);margin:0 auto;padding:48px 64px;border-radius:6px;background:var(--surface-raised,var(--card));color:var(--text-primary);box-shadow:var(--lift);font:400 15px/1.7 'Times New Roman',Georgia,'Iowan Old Style',serif;outline:none;caret-color:transparent;word-wrap:break-word}
 /* Curseur dessiné : fin, couleur de l'encre, à la hauteur des lettres (le curseur natif de WebKit prend toute la hauteur de ligne). */
 /* Page à l'échelle du document (format, marges, styles de Word) : --pt = un point. */
@@ -202,8 +203,9 @@ body.blanche #caret{background:var(--doc-ink)}
 #caret.on{display:block;animation:caret-blink 1s steps(1) infinite}
 @keyframes caret-blink{50%{opacity:0}}
 body.blanche #paper{background:var(--doc-paper);color:var(--doc-ink);--text-primary:var(--doc-ink);--text-muted:var(--doc-ink-muted);--text-secondary:var(--doc-ink-muted)}
-/* Panneau redimensionné : la page et ses calques s’étirent au compositeur (docx_studio.ts, stretchTo). */
-body.stretching #paper,body.stretching #sheets,body.stretching #lnums{will-change:transform}
+/* Panneau redimensionné ou zoom : la page et ses calques s’étirent au compositeur (docx_studio.ts, stretchTo) ; ce qui n’est pas dans la page (curseur, trait de rappel, cadre de figure, numéros du chat) attend la fin du geste. */
+body.stretching #paper,body.stretching #sheets,body.stretching #lnums,body.stretching #selpaint{will-change:transform}
+body.stretching :is(#caret,#leader,#figui,#chatnums){visibility:hidden}
 #paper .loading{font:400 13px/1.5 var(--ui-font);color:var(--text-muted)}
 .d-p{position:relative;margin:0 0 12px;white-space:pre-wrap;min-height:1.7em}
 .d-p.h0{font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;margin:24px 0 16px}

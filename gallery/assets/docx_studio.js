@@ -458,6 +458,7 @@
   /** Les équations dessinées avant l'arrivée de KaTeX, redessinées ; leur
    *  paragraphe repasse à la mise en page (hauteur mesurée après rendu). */
   function upgradeEquations() {
+    holdPlace(true);
     const touched = new Set        ();
     for (const el of Array.from(document.querySelectorAll             (".chip.eq[data-wait]"))) {
       delete el.dataset.wait;
@@ -467,6 +468,7 @@
       if (p && p.dataset.idx !== undefined) touched.add(Number(p.dataset.idx));
     }
     for (const idx of touched) scheduleLines(idx);
+    if (!linesFrame) restorePlace();
   }
 
   // ------------------------------------------------------------------ rendu
@@ -888,52 +890,79 @@
       return v >= ZOOM_MIN && v <= ZOOM_MAX ? v : null;
     } catch { return null; }
   })();
-  function fitPage(force = false) {
+  /** Met la page à l'échelle du panneau, ou du zoom, et la recoupe tout de
+   *  suite : jamais une image peinte entre les deux. `force` : la page vient
+   *  d'être redessinée, l'appelant demande la coupe. Rend vrai si elle est faite. */
+  function fitPage(force = false)          {
     const pg = model?.page;
-    if (!pg) return;
+    if (!pg) return false;
     const cs = getComputedStyle(scroller);
     const room = scroller.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     const next = holdPt || (zoom ? PT * zoom / 100 : PT * Math.max(0.4, Math.min(1.5, room / (pg.width * PT))));
     showZoom(next);
     const cw = scroller.clientWidth;
-    if (!force && Math.abs(next - ptPx) < 1e-3) { endStretch(); fitW = cw ? room : 0; fitCW = cw; followPaper(); return; }
+    const w = cw ? room : 0;
+    if (!force && Math.abs(next - ptPx) < 1e-3) { pivot = null; endStretch(); fitW = w; fitCW = cw; followPaper(); return false; }
     // Panneau tiré par l'app (séparateur) : la page s'étire au compositeur,
     // la vraie mise en page attend la fin du geste (comme le PDF).
     // Étirement : panneau qui bouge (séparateur tiré ou changements en
     // rafale) ou marge des fiches tirée ; une marge qui s'ouvre ou se ferme
-    // (même largeur de panneau) se met en page tout de suite.
-    const w = cw ? room : 0;
-    if (!force && zoom === null && !holdPt && fitW && w && w !== fitW && !laidOutHidden
-      && (paneDragging || (cw !== fitCW && liveWidth()))) { stretchTo(next, room); return; }
+    // (même largeur de panneau) se met en page tout de suite. Le zoom, qui
+    // pose son `pivot`, passe aussi par l'étirement.
+    if (!force && w && !laidOutHidden && (pivot || (zoom === null && !holdPt && fitW && w !== fitW
+      && (paneDragging || (cw !== fitCW && liveWidth()))))) {
+      pivot ||= gazeSpot();
+      if (pivot) { stretchTo(next, room, pivot); return false; }
+    }
+    if (!force) holdPlace();
+    pivot = null;
     endStretch();
     fitW = w;
     fitCW = cw;
     ptPx = next;
     document.documentElement.style.setProperty("--pt", `${next.toFixed(4)}px`);
     scheduleLines();
+    if (!force) flushLines();
+    return !force;
   }
-  function setZoom(next               ) {
-    zoom = next === null ? null : Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(next)));
-    try {
-      if (zoom === null) localStorage.removeItem("docxZoom");
-      else localStorage.setItem("docxZoom", String(zoom));
-    } catch { /* stockage indisponible : le zoom vaut pour cette session */ }
+  /** Change le zoom sans bouger ce qu'on regarde : le point `at` (pincement,
+   *  molette), sinon la ligne du curseur ou celle du milieu de la vue. */
+  function setZoom(next               , at       ) {
+    zoom = next === null ? null : clamp(next, ZOOM_MIN, ZOOM_MAX);
+    clearTimeout(zoomSave);
+    zoomSave = window.setTimeout(saveZoom, 200);
+    pivot ||= at ? pointerSpot(at) : gazeSpot();
     fitPage();
   }
-  const zoomPct = () => Math.round((stretchPt || ptPx) / PT * 100);
+  let zoomSave = 0;
+  function saveZoom() {
+    clearTimeout(zoomSave);
+    zoomSave = 0;
+    try {
+      if (zoom === null) localStorage.removeItem("docxZoom");
+      else localStorage.setItem("docxZoom", String(Math.round(zoom * 10) / 10));
+    } catch { /* stockage indisponible : le zoom vaut pour cette session */ }
+  }
+  window.addEventListener("pagehide", () => { if (zoomSave) saveZoom(); });
+  /** Zoom affiché en ce moment, en pour cent (étirement compris). */
+  const zoomNow = () => (stretchPt || ptPx) / PT * 100;
+  const zoomPct = () => Math.round(zoomNow());
   // Redimensionnement en direct. Refaire la coupe d'un long manuscrit à
   // chaque image coûte des centaines de ms (6 images/s sur 65 pages) : tant
   // que la largeur du panneau bouge, la page et ses calques gardent leur mise
-  // en page et suivent par une transformation (zoom autour du haut visible),
-  // puis la page se recoupe une fois, au lâcher du séparateur (l'app le
-  // signale) ou 160 ms après le dernier changement. Un changement isolé
-  // (ouverture, panneau qui apparaît) se met en page tout de suite.
+  // en page et suivent par une transformation (autour de la ligne regardée,
+  // le `pivot`), puis la page se recoupe une fois, au lâcher du séparateur
+  // (l'app le signale) ou 160 ms après le dernier changement. Un changement
+  // isolé (ouverture, panneau qui apparaît) se met en page tout de suite. Le
+  // zoom suit le même chemin : une page de 136 feuilles répond à l'image
+  // suivante au lieu d'attendre une demi-seconde.
   // `fitW` : largeur utile du panneau (sans la marge des fiches) à la
   // dernière mise à l'échelle réelle.
   let fitW = 0;
   let fitCW = 0;
   let stretchTimer = 0;
-  let stretchY = -1;
+  /** Pivot de l'étirement, depuis le coin de la page (px, taille d'avant) ; null : page à sa taille réelle. */
+  let stretch              = null;
   let stretchPt = 0;
   let paneDragging = false;
   let widthChangedAt = -1e9;
@@ -941,7 +970,7 @@
     const now = performance.now();
     const burst = now - widthChangedAt < 250;
     widthChangedAt = now;
-    return paneDragging || burst || stretchY >= 0;
+    return paneDragging || burst || !!stretch;
   }
   window.addEventListener("message", (e) => {
     const d = e.data                                          ;
@@ -949,57 +978,273 @@
     paneDragging = d.on === true;
     if (!paneDragging) settleStretch();
   });
-  const stretchLayers = () => [paper, sheets, lnLayer];
-  function stretchTo(next        , room        ) {
+  const stretchLayers = () => [paper, sheets, lnLayer, $("selpaint")];
+  const clamp = (v        , lo        , hi        ) => Math.max(lo, Math.min(hi, v));
+  function stretchTo(next        , room        , around      ) {
     const k = next / ptPx;
     stretchPt = next;
     followPaper();
-    // La page se centre dans le panneau, comme après la mise en page réelle.
-    const left = parseFloat(getComputedStyle(scroller).paddingLeft) + Math.max(0, (room - paper.offsetWidth * k) / 2);
-    const dx = left - paper.offsetLeft;
-    if (stretchY < 0) {
-      stretchY = Math.max(0, scroller.scrollTop - paper.offsetTop);
+    const cs = getComputedStyle(scroller);
+    const padL = parseFloat(cs.paddingLeft), padR = parseFloat(cs.paddingRight), padB = parseFloat(cs.paddingBottom);
+    const w = paper.offsetWidth * k, h = paper.offsetHeight * k;
+    const x0 = paper.offsetLeft - scroller.scrollLeft, y0 = paper.offsetTop - scroller.scrollTop;
+    if (!stretch) {
+      stretch = { x: around.x - x0, y: around.y - y0 };
       document.body.classList.add("stretching");
     }
+    // Le pivot reste sous les yeux ; la page se centre et s'arrête aux bornes
+    // du défilement, comme après la mise en page réelle.
+    const fx = x0 + stretch.x * (1 - k), fy = y0 + stretch.y * (1 - k);
+    const left = w <= room ? padL + (room - w) / 2 : clamp(fx, scroller.clientWidth - padR - w, padL);
+    const top = clamp(fy, Math.min(paper.offsetTop, scroller.clientHeight - padB - h), paper.offsetTop);
     for (const l of stretchLayers()) {
-      l.style.transformOrigin = `0 ${stretchY}px`;
-      l.style.transform = `translateX(${dx.toFixed(1)}px) scale(${k.toFixed(4)})`;
+      l.style.transformOrigin = `${(stretch.x + paper.offsetLeft - l.offsetLeft).toFixed(2)}px ${(stretch.y + paper.offsetTop - l.offsetTop).toFixed(2)}px`;
+      l.style.transform = `translate(${(left - fx).toFixed(2)}px, ${(top - fy).toFixed(2)}px) scale(${k.toFixed(6)})`;
     }
     clearTimeout(stretchTimer);
-    // Fin du geste : la page reprend sa taille réelle, à la largeur atteinte.
-    // Le bloc en haut de l'écran y reste : la coupe refaite ne fait pas sauter la lecture.
-    stretchTimer = window.setTimeout(settleStretch, paneDragging ? 1000 : 160);
+    // Fin du geste : la page reprend sa taille réelle, là où l'étirement l'a
+    // laissée : la coupe refaite ne fait pas sauter la lecture.
+    stretchTimer = window.setTimeout(settleStretch, paneDragging || pinch ? 1000 : 160);
   }
   function settleStretch() {
-    if (stretchY < 0) return;
+    if (!stretch) return;
+    // Repère relevé sur la page étirée : ce qu'on voit à la fin du geste est
+    // ce qui reste.
+    place = pivot && remark(pivot.on);
+    if (place) {
+      place.from = undefined;
+      place.left = paper.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
+    }
+    pivot = null;
     fitW = 0;
-    keepTop = topBlock();
     endStretch();
     layoutCards();
-    if (!linesFrame) keepTop = null;
-  }
-  let keepTop                                        = null;
-  function topBlock() {
-    const blocks = flowBlocks();
-    const top = scroller.getBoundingClientRect().top;
-    let lo = 0, hi = blocks.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (blocks[mid].getBoundingClientRect().bottom <= top) lo = mid + 1; else hi = mid;
-    }
-    const el = blocks[lo];
-    return el ? { el, y: el.getBoundingClientRect().top - top } : null;
+    flushLines();
+    restorePlace();
   }
   function endStretch() {
-    if (stretchY < 0) return;
+    if (!stretch) return;
     clearTimeout(stretchTimer);
     stretchTimer = 0;
-    stretchY = -1;
+    stretch = null;
     stretchPt = 0;
     document.body.classList.remove("stretching");
     for (const l of stretchLayers()) { l.style.removeProperty("transform"); l.style.removeProperty("transform-origin"); }
     // Une coupe demandée pendant l'étirement (frappe, relecture) passe maintenant.
     if (dirtyAll) scheduleLines();
+  }
+
+  // ------------------------------------------- le texte garde sa place
+  // Zoom, marge des commentaires, Plan, vue, retouche de l'agent plus haut :
+  // les lignes et les feuilles se refont, et ce qu'on lisait partait de 150 à
+  // 800 px (2026-12-22). Avant le changement, on retient un caractère et sa
+  // hauteur à l'écran ; la coupe finie, la vue le remet au même endroit. Le
+  // premier repère pris vaut jusqu'à cette mise en page. Le navigateur, lui,
+  // n'ancre rien (`overflow-anchor: none`) : un seul mécanisme, le même sous
+  // WebKit et Chromium.
+  /** Point de la vue, depuis le coin du panneau. */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  let place               = null;
+  /** Ce qui ne bouge pas pendant qu'on zoome ou qu'on tire le panneau : un
+   *  point de la vue et le caractère qui s'y trouve. */
+  let pivot                                = null;
+  /** Dernier repère remis : tant qu'on n'a pas défilé, c'est encore lui
+   *  (zoomer puis revenir retombe exactement au même endroit). */
+  let kept                                    = null;
+
+  /** Texte du fil d'un paragraphe, nœud par nœud (sans les zones de texte posées dessus). */
+  function flowText(p             )         {
+    const out         = [];
+    const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode()               ; t; t = walk.nextNode()               ) if (t.data && !t.parentElement?.closest(".d-sh")) out.push(t);
+    return out;
+  }
+  const flowString = (p             ) => flowText(p).map((t) => t.data).join("");
+  /** Rectangle du caractère de rang `at` ; masqué (Lecture, Original), celui
+   *  du texte visible le plus proche, sinon le haut du paragraphe. */
+  function charRect(p             , at        )                 {
+    const nodes = flowText(p);
+    const range = document.createRange();
+    const look = (t      , k        ) => {
+      range.setStart(t, k);
+      range.setEnd(t, k + 1);
+      const r = range.getClientRects()[0];
+      return r && r.height ? r : null;
+    };
+    let k = 0, left = at;
+    while (k < nodes.length && left >= nodes[k].length) left -= nodes[k++].length;
+    for (let j = k; j < nodes.length; j++) { const r = look(nodes[j], j === k ? left : 0); if (r) return r; }
+    for (let j = k - 1; j >= 0; j--) { const r = look(nodes[j], nodes[j].length - 1); if (r) return r; }
+    const b = p.getBoundingClientRect();
+    return b.height ? new DOMRect(b.left, b.top, b.width, 0) : null;
+  }
+  /** Repère sur le caractère de rang `at` du paragraphe `p`, là où il est maintenant. */
+  function markAt(p             , at        )               {
+    const r = charRect(p, at);
+    const idx = Number(p.dataset.idx);
+    const m = model?.paragraphs[idx];
+    if (!r || !m) return null;
+    const y = r.top + r.height / 2 - scroller.getBoundingClientRect().top;
+    return { idx, pid: m.para_id, para: m.text, text: flowString(p), at, y, fix: y, pt: stretchPt || ptPx, from: scroller.scrollTop };
+  }
+  /** Repère sur un point du DOM (début d'un passage, curseur). */
+  function markNode(node      , offset        )               {
+    const p = paraEl(node);
+    if (!p || !paper.contains(p)) return null;
+    const r = document.createRange();
+    r.setStart(p, 0);
+    r.setEnd(node, offset);
+    let at = 0;
+    for (const t of flowText(p)) {
+      if (t === node) { at += offset; break; }
+      if (r.comparePoint(t, 0) > 0) break;
+      at += t.length;
+    }
+    return markAt(p, at);
+  }
+  /** Repère sur le premier caractère de la ligne affichée à la hauteur `y` (écran), sinon de la suivante. */
+  function markLine(y        )               {
+    const blocks = flowBlocks().filter((x) => x.offsetHeight > 0);
+    if (!blocks.length) return null;
+    let lo = 0, hi = blocks.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (blocks[mid].getBoundingClientRect().bottom <= y) lo = mid + 1; else hi = mid;
+    }
+    let el = blocks[lo];
+    if (el.tagName === "TR") {
+      const cells = Array.from(el.querySelectorAll(".d-p"))                 ;
+      el = cells.find((x) => x.getBoundingClientRect().bottom > y) || cells[0] || el;
+    }
+    const range = document.createRange();
+    let at = 0;
+    for (const t of flowText(el)) {
+      range.selectNodeContents(t);
+      const b = range.getBoundingClientRect();
+      if (!b.height || b.bottom <= y) { at += t.length; continue; }
+      let i = 0, z = t.length - 1;
+      while (i < z) {
+        const mid = (i + z) >> 1;
+        range.setStart(t, mid);
+        range.setEnd(t, mid + 1);
+        if (range.getBoundingClientRect().bottom <= y) i = mid + 1; else z = mid;
+      }
+      return markAt(el, at + i);
+    }
+    return markAt(el, 0);
+  }
+  /** Le même caractère, relevé à nouveau : des paragraphes ont pu s'ajouter
+   *  avant lui, son texte changer, la page s'étirer. */
+  function remark(w       )               {
+    if (!model) return null;
+    if (w.idx === null) return { ...w, from: scroller.scrollTop };
+    const ps = model.paragraphs, from = w.idx;
+    const near = (ok                      ) => {
+      for (let d = 0; d < ps.length; d++) {
+        if (ps[from + d] && ok(ps[from + d])) return from + d;
+        if (ps[from - d] && ok(ps[from - d])) return from - d;
+      }
+      return -1;
+    };
+    let idx = w.pid ? near((p) => p.para_id === w.pid) : -1;
+    if (idx < 0) idx = near((p) => p.text === w.para);
+    if (idx < 0) idx = Math.min(from, ps.length - 1);
+    const p = paraNode(idx);
+    if (!p) return null;
+    // Paragraphe masqué par la vue (inséré, vu dans l'Original) : son voisin.
+    if (!p.offsetHeight) {
+      for (let d = 1; d < ps.length; d++) {
+        const after = paraNode(idx + d), before = paraNode(idx - d);
+        if (after?.offsetHeight) return markAt(after, 0);
+        if (before?.offsetHeight) return markAt(before, flowString(before).length);
+      }
+    }
+    const now = flowString(p);
+    let at = w.at;
+    if (now !== w.text) {
+      const h = diffHunks(w.text.split(""), now.split(""));
+      const moved = h && moveRange(h, at, at);
+      at = moved ? moved[0] : Math.min(at, now.length);
+    }
+    return markAt(p, at);
+  }
+  const onScreen = () => !!model && !!scroller.clientWidth && !!paper.offsetWidth && !!paper.querySelector(".d-p");
+  /** Repère sur la ligne du curseur, si elle est à l'écran. */
+  function markCaret()               {
+    const s = getSelection();
+    const w = s && s.rangeCount && s.focusNode ? markNode(s.focusNode, s.focusOffset) : null;
+    return w && w.y >= 0 && w.y <= scroller.clientHeight ? w : null;
+  }
+  /** Ce qu'on regarde : la ligne du curseur si elle est à l'écran, sinon celle
+   *  du milieu de la vue ; tout en haut du document, le haut de la page. */
+  function gaze()               {
+    const w = markCaret();
+    if (w) return w;
+    const top = scroller.getBoundingClientRect().top;
+    if (paper.getBoundingClientRect().top - top >= paper.offsetTop - 0.5) return { idx: null, para: "", text: "", at: 0, y: 0, fix: 0, pt: ptPx, from: scroller.scrollTop };
+    const mid = scroller.clientHeight / 2;
+    const near = (x              ) => !!x && Math.abs(x.y - mid) <= 48;
+    let on = kept && Math.abs(scroller.scrollTop - kept.top) < 1 ? remark(kept.on) : null;
+    if (!near(on)) on = markLine(top + mid);
+    if (on && !near(on)) on.fix = mid;
+    return on;
+  }
+  /** À appeler avant tout ce qui déplace le texte. `own` : on écrit dans la
+   *  page ; ce qui précède la retouche ne bouge pas, donc le haut de la vue. */
+  function holdPlace(own = false) {
+    if (place || !onScreen()) return;
+    if (aim && performance.now() < aimUntil) place = aim;
+    else place = own ? markLine(scroller.getBoundingClientRect().top) : gaze();
+  }
+  /** Remet le repère à sa hauteur ; sans effet si rien n'a bougé. */
+  function restorePlace() {
+    const w = place;
+    place = null;
+    if (!w || w.idx === null || !onScreen()) return;
+    const now = remark(w);
+    if (!now) return;
+    const dy = now.y - (w.fix + (w.y - w.fix) * (ptPx / w.pt));
+    if (w === aim) { glide(dy); return; }
+    if (Math.abs(dy) >= 0.5) scroller.scrollTop += dy;
+    if (w.left !== undefined) {
+      const dx = paper.getBoundingClientRect().left - scroller.getBoundingClientRect().left - w.left;
+      if (Math.abs(dx) >= 0.5) scroller.scrollLeft += dx;
+    }
+    kept = { on: w, top: scroller.scrollTop };
+  }
+  /** Pivot sous le pointeur (pincement, molette) : la ligne qui s'y trouve. */
+  function pointerSpot(at      ) {
+    const on = onScreen() ? markLine(scroller.getBoundingClientRect().top + at.y) : null;
+    return on && { ...at, on };
+  }
+  /** Pivot sans pointeur : ce qu'on regarde. */
+  function gazeSpot() {
+    const on = onScreen() ? gaze() : null;
+    if (!on) return null;
+    const host = scroller.getBoundingClientRect(), b = paper.getBoundingClientRect();
+    const r = on.idx !== null && markCaret() ? charRect(paraNode(on.idx) , on.at) : null;
+    const mid = (Math.max(b.left, host.left) + Math.min(b.right, host.left + scroller.clientWidth)) / 2;
+    return { x: (r ? r.left : mid) - host.left, y: on.idx === null ? b.top - host.top : on.fix, on };
   }
   // Feuilles et numéros de ligne sont dessinés par
   // rapport au coin de la page ; leurs calques suivent la page quand elle
@@ -1030,6 +1275,25 @@
   zoomEl.querySelector('[data-z="out"]') .addEventListener("click", () => setZoom(zoomPct() - ZOOM_STEP));
   zoomEl.querySelector('[data-z="in"]') .addEventListener("click", () => setZoom(zoomPct() + ZOOM_STEP));
   zoomLabel.addEventListener("click", () => setZoom(null));
+  // Pincer sur le pavé tactile, ou molette avec ⌘ ou ⌃ : la page grandit sous
+  // le pointeur. WebKit (macOS) envoie ses gestes, Chromium et WebKitGTK une
+  // molette avec ⌃.
+  let pinch                                   = null;
+  const spotOf = (e            )       => { const b = scroller.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
+  scroller.addEventListener("wheel", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !model?.page) return;
+    e.preventDefault();
+    const d = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? e.deltaY * 16 : e.deltaY;
+    if (!pinch && d) setZoom(zoomNow() * Math.exp(-clamp(d, -12, 12) * 0.01), spotOf(e));
+  }, { passive: false });
+  const onGesture = (type        , run                                             ) => scroller.addEventListener(type, (e) => {
+    if (!model?.page) return;
+    e.preventDefault();
+    run(e                                  );
+  });
+  onGesture("gesturestart", (e) => { pinch = { pct: zoomNow(), at: spotOf(e) }; });
+  onGesture("gesturechange", (e) => { if (pinch) setZoom(pinch.pct * e.scale, pinch.at); });
+  onGesture("gestureend", () => { pinch = null; settleStretch(); });
   document.addEventListener("keydown", (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     if (e.key === "=" || e.key === "+") { e.preventDefault(); setZoom(zoomPct() + ZOOM_STEP); }
@@ -1073,19 +1337,27 @@
     if (typeof from === "number") { dirtyFrom = dirtyFrom === null ? from : Math.min(dirtyFrom, from); dirtyTo = Math.max(dirtyTo, from); }
     else dirtyAll = true;
     if (linesFrame) return;
-    linesFrame = requestAnimationFrame(() => {
-      linesFrame = 0;
-      // Page étirée : ses mesures sont faussées, la coupe attend la fin du geste.
-      if (stretchY >= 0) { dirtyAll = true; return; }
-      const from = dirtyAll ? null : dirtyFrom;
-      const to = dirtyTo;
-      dirtyAll = false;
-      dirtyFrom = null;
-      dirtyTo = -1;
-      layoutPages(from, to);
-      paintSel();
-      paintNotes();
-    });
+    linesFrame = requestAnimationFrame(runLines);
+  }
+  function runLines() {
+    linesFrame = 0;
+    // Page étirée : ses mesures sont faussées, la coupe attend la fin du geste.
+    if (stretch) { dirtyAll = true; return; }
+    const from = dirtyAll ? null : dirtyFrom;
+    const to = dirtyTo;
+    dirtyAll = false;
+    dirtyFrom = null;
+    dirtyTo = -1;
+    layoutPages(from, to);
+    paintSel();
+    paintNotes();
+    if (chase) followCaret();
+  }
+  /** La mise en page en attente, tout de suite : avant de mesurer où aller. */
+  function flushLines() {
+    if (!linesFrame) return;
+    cancelAnimationFrame(linesFrame);
+    runLines();
   }
   /** Blocs du flux, dans l'ordre : paragraphes, lignes de tableau, notes,
    *  en-têtes et pieds particuliers ; les en-tête et pied courants sont épinglés. */
@@ -1101,11 +1373,20 @@
   }
   function layoutPages(from                = null, to = -1) {
     const pg = model?.page;
-    if (!pg) return;
+    if (!pg) { restorePlace(); return; }
     // Surface masquée (autre onglet, autre surface) : rien ne se mesure, la
     // coupe attend que la page revienne à l'écran.
     if (!scroller.clientWidth || !paper.offsetWidth) { laidOutHidden = true; return; }
     laidOutHidden = false;
+    // Sans repère, la ligne du haut de la vue : la coupe retire un instant la
+    // hauteur de la page, et la fin d'un document défilerait toute seule.
+    holdPlace(true);
+    if (place && place.from !== undefined) {
+      const d = place.from - scroller.scrollTop;
+      place.y += d;
+      place.fix += d;
+      place.from = scroller.scrollTop;
+    }
     const s = getSelection();
     const keep = s && s.rangeCount && paper.contains(s.anchorNode) ? readSel() : null;
     const blocks = flowBlocks();
@@ -1145,12 +1426,8 @@
     placePageShapes(pg);
     if (keep) setCaret(keep.a, collapsed(keep) ? undefined : keep.b);
     followPaper();
-    if (keepTop && from === null) {
-      const k = keepTop;
-      keepTop = null;
-      if (k.el.isConnected) scroller.scrollTop += k.el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - k.y;
-    }
     drawSheets(pg, pages);
+    restorePlace();
     drawLines(pg);
     splitBars(pg);
     pageCount = pages;
@@ -1595,9 +1872,12 @@
    *  premier) et les coupes gardent valides les rangs qu'on vise ensuite. */
   const ref = (idx        ) => refIn(storyAt(idx), storySpan(idx)[0], idx);
 
-  function applyModel(next       , caret             ) {
+  /** `outside` : le changement vient de Word ou de l'agent, ce qu'on regarde
+   *  ne bouge pas. Sinon c'est nous, et c'est ce qui précède la retouche. */
+  function applyModel(next       , caret             , outside = false) {
     next = normalize(next);
     const prev = model;
+    holdPlace(!outside);
     model = next;
     const sameShape = prev && prev.paragraphs.length === next.paragraphs.length && paper.querySelector(".d-p")
       && prev.paragraphs.every((p, i) => p.story === next.paragraphs[i].story && JSON.stringify(p.cell) === JSON.stringify(next.paragraphs[i].cell))
@@ -1623,6 +1903,7 @@
       notice.innerHTML = `${ICON.warn}<span>Ce document est aussi ouvert dans Word. Ferme-le dans Word avant de le retoucher ici : Word écraserait ces retouches à son prochain enregistrement.</span>`;
     }
     triSync();
+    if (!linesFrame) restorePlace();
   }
 
   /** État d'enregistrement dans le pied ; tout autre message passe en toast. */
@@ -1713,6 +1994,7 @@
             const fresh = modelFromResponse(r, model) ;
             const sel = caret ? caret(fresh, r.result) : readSel();
             applyModel(fresh, sel);
+            if (caret && sel) followCaret();
             status("Enregistré dans le .docx");
             return true;
           } catch (e     ) {
@@ -1724,7 +2006,7 @@
               const fresh        = normalize(await api(`/docx/model?path=${enc(PATH)}`));
               const same = expectIdx !== undefined && fresh.paragraphs[expectIdx] && fresh.paragraphs[expectIdx].text === expectText;
               const moved = same ? op : moveOp(op, base, fresh);
-              applyModel(fresh, readSel());
+              applyModel(fresh, readSel(), true);
               if (moved) { op = moved; continue; }
               status("Le document a changé pendant ce geste : refais-le sur la version à jour.", true);
               return false;
@@ -1993,12 +2275,18 @@
   /** Dessine un état local : seuls les paragraphes qui ont changé. */
   function paint(next       ) {
     const prev = model ;
+    // Un paragraphe qui commence au-dessus de la vue va changer de hauteur :
+    // la première ligne visible garde sa place.
+    const k = prev.paragraphs.findIndex((p, i) => p !== next.paragraphs[i]);
+    const el = k >= 0 ? paraNode(k) : null;
+    if (el && el.getBoundingClientRect().top < scroller.getBoundingClientRect().top) holdPlace(true);
     model = next;
     if (prev.paragraphs.length === next.paragraphs.length) {
       next.paragraphs.forEach((p, i) => { if (p !== prev.paragraphs[i]) repaint(i); });
     } else if (!patchParas(prev, next)) {
       renderAll();
     }
+    if (!linesFrame) restorePlace();
   }
 
   /** Le nombre de paragraphes a changé (Entrée, jointure, réponse du
@@ -2282,7 +2570,7 @@
           if (!rebaseOnto(confirmed , fresh)) throw e;
           confirmed = fresh;
           restage();
-          applyModel(shown(), readSel());
+          applyModel(shown(), readSel(), true);
           op = opOf(x, confirmed);
           if (!op) throw e;
         }
@@ -2331,6 +2619,7 @@
         const [s, e] = expandWhole(sel.a.idx, sel.a.off, sel.b.off);
         textEdit(sel.a.idx, s, e, text, s !== sel.a.off || e !== sel.b.off);
         setCaret({ idx: sel.a.idx, off: s + cp(text) });
+        followCaret();
         return;
       }
       structural(async () => { await replaceSel(sel, text); });
@@ -2338,6 +2627,7 @@
     }
     textEdit(sel.a.idx, sel.a.off, sel.a.off, text);
     setCaret({ idx: sel.a.idx, off: sel.a.off + cp(text) });
+    followCaret();
   }
 
   /** Fermeture du panneau : la file ne tournera plus. Tout geste qui n'est
@@ -2449,6 +2739,7 @@
     }
     pushPend({ k: "join", idx, s: 0, e: 0, w: "", expect: q.text, expectPrev: p.text, tracked });
     setCaret(caret);
+    followCaret();
     ship();
   }
 
@@ -2461,6 +2752,7 @@
         const [s, e] = expandWhole(sel.a.idx, sel.a.off, sel.b.off);
         textEdit(sel.a.idx, s, e, "", s !== sel.a.off || e !== sel.b.off);
         setCaret({ idx: sel.a.idx, off: s });
+        followCaret();
         return;
       }
       structural(() => replaceSel(sel, ""));
@@ -2501,6 +2793,7 @@
     const chip = s2 !== s || e2 !== e || segsIn(idx, s2, e2).some((g) => g.kind !== "text");
     textEdit(idx, s2, e2, "", chip);
     setCaret({ idx, off: s2 });
+    followCaret();
   }
   /** Segments (non effacés) qui touchent [s, e) du paragraphe affiché. */
   function segsIn(idx        , s        , e        )        {
@@ -2525,6 +2818,7 @@
     const { idx, off } = sel.a;
     pushPend({ k: "split", idx, s: off, e: off, w: "", expect: model.paragraphs[idx].text, tracked });
     setCaret({ idx: idx + 1, off: 0 });
+    followCaret();
     ship();
   }
 
@@ -2782,13 +3076,28 @@
       await enqueue(async () => {
         try {
           const r = await api("/docx/undo", { path: PATH, revision: model .revision, redo });
+          const before = model ;
           applyModel(r.model, readSel());
+          showUndone(before);
           status(r.label ? `${redo ? "Rétabli" : "Annulé"} : ${r.label}` : redo ? "Rétabli" : "Annulé");
         } catch (e     ) {
           status(e.message || String(e), true);
         }
       });
     });
+  }
+
+  /** Après Annuler ou Rétablir, le passage touché vient à l'écran s'il n'y
+   *  est pas : un geste défait hors de la vue passait inaperçu. */
+  function showUndone(prev       ) {
+    const a = prev.paragraphs, b = model .paragraphs;
+    let k = 0;
+    while (k < a.length && k < b.length && a[k].text === b[k].text && JSON.stringify(a[k].segments) === JSON.stringify(b[k].segments)) k++;
+    if (k === a.length && k === b.length) return;
+    const idx = Math.min(k, b.length - 1);
+    const h = a[k] && b[k] ? diffHunks(Array.from(a[k].text), Array.from(b[k].text)) : null;
+    const off = Math.max(0, Math.min(h ? h[0].oa : 0, cp(b[idx].text) - 1));
+    reveal(rangeAt(idx, off, off + 1) || paraNode(idx));
   }
 
   // ------------------------------------------------------ mise en forme
@@ -3178,6 +3487,7 @@
 
   const VIEW_LABEL                       = { revue: "Révision", final: "Lecture", original: "Original" };
   function setView(next      ) {
+    holdPlace();
     view = next;
     document.body.classList.remove("v-revue", "v-final", "v-original");
     document.body.classList.add(`v-${view}`);
@@ -3747,8 +4057,10 @@
     // la poser par-dessus la page (lane-over) ; pendant que l'app élargit le
     // panneau (holdPt), elle reste ouverte et se dévoile avec lui.
     const pg = model?.page;
+    if (!pg) holdPlace();
     const room = scroller.clientWidth - 24 - laneW - 48;
-    const narrow = !holdPt && (innerWidth < 760 || (!!pg && zoom === null && room < pg.width * PT * 0.75));
+    // La règle ne regarde pas le zoom : zoomer n'ouvre ni ne ferme la marge.
+    const narrow = !holdPt && (innerWidth < 760 || (!!pg && room < pg.width * PT * 0.75));
     if (autoLane && pg && scroller.clientWidth) {
       autoLane = false;
       if (narrow && !laneOff && parent !== window && cardsEl.childElementCount && !paneWait) window.setTimeout(() => openLane(true));
@@ -3760,7 +4072,8 @@
     // Sans fiche à montrer, la marge disparaît : la page reprend la largeur du panneau.
     b.toggle("no-margin", !cardsEl.childElementCount || b.contains("no-lane"));
     syncLaneBtn();
-    fitPage();
+    if (fitPage()) return;
+    if (!pg && !linesFrame) restorePlace();
     placeCards();
   }
 
@@ -4097,14 +4410,15 @@
     try { localStorage.removeItem(LANE_KEY); } catch { /* choix gardé pour la session */ }
     const pg = model?.page;
     // À l'ouverture, la page vise 85 % ; au bouton, elle garde sa taille
-    // (au moins les 75 % sous lesquels la marge ne tient pas).
-    const base = auto ? PT * OPEN_ZOOM : Math.max(ptPx, PT * 0.75);
+    // (au moins les 75 % sous lesquels la marge ne tient pas). Un zoom choisi
+    // reste tel quel, sans demander plus de place qu'une page à 120 %.
+    const base = zoom !== null ? clamp(ptPx, PT * 0.75, PT * 1.2) : auto ? PT * OPEN_ZOOM : Math.max(ptPx, PT * 0.75);
     let need = Math.max(0, 760 - innerWidth);
-    if (pg && zoom === null) need = Math.max(need, base * pg.width + 24 + laneW + 48 - scroller.clientWidth);
+    if (pg) need = Math.max(need, base * pg.width + 24 + laneW + 48 - scroller.clientWidth);
     need = Math.ceil(need);
     if (need > 0 && parent === window) laneOver = true;
     else if (need > 0) {
-      holdPt = zoom === null ? base : 0;
+      holdPt = zoom === null ? base : ptPx;
       if (!reduced()) b.add("lane-in");
       askPane("widen", need);
     }
@@ -4198,14 +4512,30 @@
   }
 
   const smooth = ()                 => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
-  /** Amène un passage dans la vue s'il en est sorti. */
-  function reveal(el                        ) {
+  /** Passage en route vers l'écran : une mise en page en chemin (réponse du
+   *  serveur, marge qui s'ouvre) corrige son arrivée au lieu de l'arrêter.
+   *  Tout geste de l'utilisateur reprend la main. */
+  let aim               = null;
+  let aimUntil = 0;
+  for (const ev of ["wheel", "pointerdown", "keydown"]) window.addEventListener(ev, () => { aim = null; }, { capture: true, passive: true });
+  function glide(dy        ) {
+    aimUntil = performance.now() + 700;
+    if (Math.abs(dy) >= 1) scroller.scrollTo({ top: scroller.scrollTop + dy, behavior: smooth() });
+  }
+  /** Amène un passage dans la vue s'il en est sorti, au tiers de la hauteur ;
+   *  avec `at`, son haut se pose toujours à cette hauteur. */
+  function reveal(el                        , at         ) {
     if (!el) return;
+    flushLines();
     // Passage masqué (Lecture, Original) : son paragraphe.
     if (el instanceof Element && !el.getClientRects().length) el = el.closest(".d-p");
     if (!el || !el.getClientRects().length) return;
     const q = el.getBoundingClientRect(), sr = scroller.getBoundingClientRect();
-    if (q.top < sr.top + 80 || q.bottom > sr.bottom - 160) scroller.scrollBy({ top: q.top - sr.top - sr.height / 3, behavior: smooth() });
+    if (at === undefined && q.top >= sr.top + 80 && q.bottom <= sr.bottom - 160) return;
+    const dy = q.top - sr.top - (at ?? sr.height / 3);
+    const on = el instanceof Element ? markNode(el, 0) : markNode(el.startContainer, el.startOffset);
+    aim = on && { ...on, y: on.y - dy, fix: on.y - dy, from: undefined };
+    glide(dy);
   }
 
   function focusCard(key        , scroll         ) {
@@ -5969,8 +6299,7 @@
     const f = t.closest(".tf .f")                      ;
     if (f) { ribbonFilter = f.dataset.tab || ""; renderSide(); return; }
     if (o) {
-      const el = paper.querySelector(`.d-p[data-idx="${o.dataset.i}"]`);
-      if (el) scroller.scrollBy({ top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 32, behavior: smooth() });
+      reveal(paraNode(Number(o.dataset.i)), 32);
     } else if (c) focusCard(c.dataset.key , true);
   });
   /** Section en cours dans le plan, page en cours dans le pied. */
@@ -6464,18 +6793,43 @@
   // Curseur dessiné à la place du natif : WebKit lui donne toute la hauteur
   // de ligne (1,7), Word le garde à la hauteur des lettres.
   const caret = $("caret");
-  function placeCaret() {
+  /** Où est le curseur, et dans quel élément ; null hors de la page ou sur une sélection. */
+  function caretNow()                                         {
     const s = getSelection();
     const node = s && s.rangeCount ? s.focusNode : null;
-    if (!s || !node || !s.isCollapsed || !paper.contains(node) || document.activeElement !== paper) { caret.classList.remove("on"); return; }
-    const range = s.getRangeAt(0);
-    let r                      = range.getClientRects()[0];
+    if (!s || !node || !s.isCollapsed || !paper.contains(node) || document.activeElement !== paper) return null;
+    let r                      = s.getRangeAt(0).getClientRects()[0];
     const el = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)               ;
     if (!r || !r.height) {
       const box = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
       r = new DOMRect(box.left + parseFloat(cs.paddingLeft || "0"), box.top + parseFloat(cs.paddingTop || "0"), 0, parseFloat(cs.lineHeight) || box.height);
     }
+    return { r, el };
+  }
+  // La vue suit le curseur : après une frappe, une Entrée, un effacement ou
+  // un collage, sa ligne reste à 40 px au moins des bords (écrite en bas de
+  // l'écran, elle en sortait, 2026-12-22). Jamais après une relecture.
+  const EDGE = 40;
+  let chase = false;
+  function followCaret() {
+    if (linesFrame || stretch) { chase = true; return; }
+    chase = false;
+    const c = caretNow();
+    if (!c) return;
+    const host = scroller.getBoundingClientRect();
+    const slip = (from        , to        , size        , edge        ) => (from < edge ? from - edge : to > size - edge ? to - size + edge : 0);
+    let dy = slip(c.r.top - host.top, c.r.bottom - host.top, scroller.clientHeight, EDGE);
+    // Loin de la vue : la ligne revient au tiers, avec ce qui l'entoure.
+    if (Math.abs(dy) > scroller.clientHeight) dy = c.r.top - host.top - scroller.clientHeight / 3;
+    const dx = slip(c.r.left - host.left, c.r.right - host.left, scroller.clientWidth, EDGE);
+    if (Math.abs(dy) >= 1) scroller.scrollTop += dy;
+    if (Math.abs(dx) >= 1) scroller.scrollLeft += dx;
+  }
+  function placeCaret() {
+    const box = caretNow();
+    if (!box) { caret.classList.remove("on"); return; }
+    const { r, el } = box;
     const fs = parseFloat(getComputedStyle(el).fontSize) || 15;
     const h = Math.min(r.height, Math.round(fs * 1.25));
     const host = scroller.getBoundingClientRect();
@@ -6629,6 +6983,7 @@
       author = v;
       hidePop();
       api("/docx/prefs", { author: v }).catch(() => undefined);
+      holdPlace(true);
       renderAll();
       renderCards();
       renderStatus();
@@ -7136,7 +7491,7 @@
 
   // ------------------------------------------------- relecture du disque
   async function poll() {
-    if (document.hidden || !model || pend.length || inflight || structBusy) return;
+    if (document.hidden || !model || pend.length || inflight || structBusy || stretch) return;
     try {
       const s = await api(`/docx/stat?path=${enc(PATH)}`);
       const sig = JSON.stringify(s.drafts || {});
@@ -7161,7 +7516,7 @@
       if (pend.length || inflight || structBusy) return;
       if (fresh.revision === model.revision) { model.mtime = fresh.mtime; model.openInWord = fresh.openInWord; notice.classList.toggle("show", fresh.openInWord); return; }
       const sel = readSel();
-      applyModel(fresh, sel);
+      applyModel(fresh, sel, true);
       status("Document relu : modifié par l'agent ou par Word");
     } catch { /* fichier momentanément remplacé : on réessaie */ }
   }
@@ -7172,7 +7527,8 @@
   function revealPara(idx        ) {
     let at = -1;
     const go = () => {
-      const el = paper.querySelector(`.d-p[data-idx="${idx}"]`);
+      flushLines();
+      const el = paraNode(idx);
       if (!el || (at >= 0 && scroller.scrollTop !== at)) return;
       scroller.scrollBy({ top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 32 });
       at = scroller.scrollTop;

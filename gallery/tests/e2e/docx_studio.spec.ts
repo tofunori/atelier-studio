@@ -1679,8 +1679,9 @@ test('docx: pendant que le panneau change de taille, la page s\'étire sans se r
   await page.waitForTimeout(300);
   const state = () => page.evaluate(() => {
     const sc = document.getElementById('scroll')!;
-    const top = sc.getBoundingClientRect().top;
-    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p')).find((b) => b.getBoundingClientRect().bottom > top)!;
+    const mid = sc.getBoundingClientRect().top + sc.clientHeight / 2;
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p')).find((b) => b.getBoundingClientRect().bottom > mid)!;
+    const b = p.getBoundingClientRect();
     const paper = document.getElementById('paper')!;
     const sheet = document.querySelector('#sheets .sheet')!.getBoundingClientRect();
     const pr = paper.getBoundingClientRect();
@@ -1689,8 +1690,8 @@ test('docx: pendant que le panneau change de taille, la page s\'étire sans se r
       stretching: document.body.classList.contains('stretching'),
       transform: paper.style.transform,
       gaps: document.querySelectorAll('#paper .d-gap').length,
-      top: p.textContent!.slice(0, 40),
-      y: p.getBoundingClientRect().top - top,
+      read: p.textContent!.slice(0, 40),
+      part: (mid - b.top) / b.height,
       aligned: Math.abs(sheet.left - pr.left) < 1 && Math.abs(sheet.width - pr.width) < 1,
     };
   });
@@ -1705,15 +1706,15 @@ test('docx: pendant que le panneau change de taille, la page s\'étire sans se r
   expect(during.stretching).toBe(true);
   expect(during.transform).toContain('scale(');
   expect(during.pt).toBe(before.pt);
-  // Lâcher : une seule vraie mise à l'échelle, le passage lu reste en haut.
+  // Lâcher : une seule vraie mise à l'échelle, le passage lu reste au milieu.
   await drag(false);
   await expect.poll(async () => (await state()).stretching).toBe(false);
   await expect.poll(async () => (await state()).aligned).toBe(true);
   const after = await state();
   expect(after.transform).toBe('');
   expect(after.pt).not.toBe(before.pt);
-  expect(after.top).toBe(before.top);
-  expect(Math.abs(after.y - before.y)).toBeLessThan(6);
+  expect(after.read).toBe(before.read);
+  expect(Math.abs(after.part - before.part)).toBeLessThan(0.05);
   // Un changement de taille isolé (sans séparateur tiré) se met en page tout de suite.
   await page.waitForTimeout(300);
   await page.setViewportSize({width: 1200, height: 900});
@@ -1795,7 +1796,8 @@ test('docx: zoom au curseur et aux touches, retour à la largeur du panneau', as
   const before = Number((await label.textContent())!.replace(/\D/g, ''));
   await page.locator('#foot [data-z="in"]').click();
   await expect(label).toHaveText(`${before + 10} %`);
-  expect(await pt()).toBeCloseTo((4 / 3) * (before + 10) / 100, 3);
+  // La page s'étire tout de suite, puis se met en page une fois le zoom posé.
+  await expect.poll(pt).toBeCloseTo((4 / 3) * (before + 10) / 100, 3);
   await page.keyboard.press('ControlOrMeta+Minus');
   await expect(label).toHaveText(`${before} %`);
   // Le pourcentage remet la page à la largeur du panneau.

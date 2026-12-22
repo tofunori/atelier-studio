@@ -1,0 +1,418 @@
+import {test as base, expect, type Page} from '@playwright/test';
+import {copyFile, mkdtemp} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
+import {removeTempRoot} from './temp-root.ts';
+
+// Panneau .docx, solidité : la page ne bouge jamais toute seule. Chaque essai
+// mesure la place d'une ligne à l'écran avant et après le geste.
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
+const REVISED = 'Solidite.docx';
+const LONG = 'Bibliographie.docx';
+
+const test = base.extend<{project: {root: string; url: string}}>({
+  project: async ({}, use) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'atelier-docx-'));
+    await copyFile(path.join(FIXTURES, 'solidite.docx'), path.join(root, REVISED));
+    await copyFile(path.join(FIXTURES, 'bibliographie.docx'), path.join(root, LONG));
+    const port = await freePort();
+    const server = spawnGalleryServer({root, port, watch: false});
+    try {
+      await waitForServer(port, {child: server});
+      await use({root, url: `http://127.0.0.1:${port}`});
+    } finally {
+      await stopGalleryServer(server);
+      await removeTempRoot(root);
+    }
+  },
+});
+
+type Project = {root: string; url: string};
+
+async function open(page: Page, project: Project, name: string) {
+  await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
+  await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, name))}`);
+  await expect(page.locator('#sheets .sheet').nth(1)).toBeAttached();
+  await settled(page);
+}
+
+/** Deux images sans étirement ni mise en page en attente. */
+async function settled(page: Page) {
+  await expect(page.locator('body')).not.toHaveClass(/stretching|lane-out|lane-in/);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+  await expect(page.locator('body')).not.toHaveClass(/stretching/);
+}
+
+type Mark = {idx: number; at: number; y: number; text: string};
+/** Repère : la première lettre (hors suivi) de la ligne à `part` de la hauteur de la vue. */
+const mark = (page: Page, part = 0.5): Promise<Mark> => page.evaluate((f) => {
+  const host = document.getElementById('scroll')!.getBoundingClientRect();
+  const want = host.top + host.height * f;
+  let best: {idx: number; at: number; y: number; text: string; d: number} | null = null;
+  for (const p of Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p'))) {
+    const b = p.getBoundingClientRect();
+    if (b.bottom < want - 60 || b.top > want + 60) continue;
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let seen = 0;
+    for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+      const r = document.createRange();
+      for (let k = t.parentElement!.closest('.ins,.del') ? t.length : 0; k < t.length; k++) {
+        if (!/\p{L}/u.test(t.data[k])) continue;
+        r.setStart(t, k);
+        r.setEnd(t, k + 1);
+        const q = r.getClientRects()[0];
+        if (!q || !q.height) continue;
+        const y = q.top + q.height / 2;
+        const d = Math.abs(y - want);
+        if (!best || d < best.d - 0.5) best = {idx: Number(p.dataset.idx), at: seen + k, y: y - host.top, text: t.data.slice(k, k + 24), d};
+      }
+      seen += t.length;
+    }
+  }
+  if (!best) throw new Error('aucun texte à cette hauteur');
+  return {idx: best.idx, at: best.at, y: best.y, text: best.text};
+}, part);
+/** Hauteur actuelle du même texte, depuis le haut de la vue. */
+const yOf = (page: Page, m: Mark, shift = 0): Promise<number> => page.evaluate(([idx, at]) => {
+  const p = document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`)!;
+  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  let seen = 0;
+  for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+    if (at < seen + t.length) {
+      const r = document.createRange();
+      r.setStart(t, at - seen);
+      r.setEnd(t, at - seen + 1);
+      const q = r.getClientRects()[0];
+      return q.top + q.height / 2 - document.getElementById('scroll')!.getBoundingClientRect().top;
+    }
+    seen += t.length;
+  }
+  throw new Error('texte perdu');
+}, [m.idx + shift, m.at] as const);
+/** Pire écart du texte repéré sur toutes les images peintes pendant `run`.
+ *  La sonde change de taille à chaque image : son observateur passe après les
+ *  requestAnimationFrame et la mise en page, juste avant la peinture. */
+async function worst(page: Page, m: Mark, run: () => Promise<void>): Promise<number> {
+  await page.evaluate(([idx, at, y0]) => {
+    const w = window as unknown as {__worst: number; __stop: boolean};
+    w.__worst = 0;
+    w.__stop = false;
+    const probe = document.body.appendChild(document.createElement('div'));
+    probe.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;visibility:hidden';
+    const read = () => {
+      const p = document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`);
+      if (!p) return;
+      const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+      let seen = 0;
+      for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+        if (at < seen + t.length) {
+          const r = document.createRange();
+          r.setStart(t, at - seen);
+          r.setEnd(t, at - seen + 1);
+          const q = r.getClientRects()[0];
+          if (q) w.__worst = Math.max(w.__worst, Math.abs(q.top + q.height / 2 - document.getElementById('scroll')!.getBoundingClientRect().top - y0));
+          return;
+        }
+        seen += t.length;
+      }
+    };
+    new ResizeObserver(read).observe(probe);
+    let k = 0;
+    const tick = () => { if (w.__stop) { probe.remove(); return; } probe.style.width = `${1 + (++k % 2)}px`; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }, [m.idx, m.at, m.y] as const);
+  await run();
+  return page.evaluate(() => { const w = window as unknown as {__worst: number; __stop: boolean}; w.__stop = true; return w.__worst; });
+}
+const middle = (page: Page, part = 0.5) => page.evaluate((f) => { const s = document.getElementById('scroll')!; s.scrollTop = (s.scrollHeight - s.clientHeight) * f; }, part);
+const pt = (page: Page) => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pt')));
+
+test('docx: le zoom garde à sa place la ligne qu\'on lit, ou celle du curseur', async ({page, project}) => {
+  await page.setViewportSize({width: 1400, height: 900});
+  await open(page, project, LONG);
+  await middle(page);
+  await settled(page);
+  const m = await mark(page);
+  const before = await pt(page);
+  // Boutons et touches, dans les deux sens, puis retour à la largeur.
+  for (const go of [
+    () => page.locator('#foot [data-z="in"]').click(),
+    () => page.locator('#foot [data-z="in"]').click(),
+    () => page.keyboard.press('ControlOrMeta+Minus'),
+    () => page.locator('#foot [data-z="out"]').click(),
+    () => page.locator('#foot [data-z="out"]').click(),
+    () => page.keyboard.press('ControlOrMeta+0'),
+  ]) {
+    await go();
+    await settled(page);
+    expect(Math.abs(await yOf(page, m) - m.y), m.text).toBeLessThan(3);
+  }
+  expect(await pt(page)).toBeCloseTo(before, 3);
+  // Curseur à l'écran : c'est sa ligne qui ne bouge pas, où qu'elle soit.
+  const c = await mark(page, 0.2);
+  await page.evaluate(([idx, at]) => {
+    const p = document.querySelector(`.d-p[data-idx="${idx}"]`)!;
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let seen = 0;
+    for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+      if (at <= seen + t.length) { document.getElementById('paper')!.focus({preventScroll: true}); getSelection()!.collapse(t, at - seen); return; }
+      seen += t.length;
+    }
+  }, [c.idx, c.at] as const);
+  for (let i = 0; i < 4; i++) await page.locator('#foot [data-z="in"]').click();
+  await settled(page);
+  expect(await pt(page)).toBeGreaterThan(before * 1.2);
+  expect(Math.abs(await yOf(page, c) - c.y), c.text).toBeLessThan(3);
+});
+
+test('docx: pincer sur le pavé tactile zoome sous le pointeur, dans les deux sens', async ({page, project}) => {
+  await page.setViewportSize({width: 1400, height: 900});
+  await open(page, project, LONG);
+  await middle(page);
+  await settled(page);
+  const m = await mark(page, 0.3);
+  // Le pointeur sur le premier mot de cette ligne.
+  const box = (await page.locator('#scroll').boundingBox())!;
+  const x = () => page.evaluate(([idx, at]) => {
+    const p = document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`)!;
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let seen = 0;
+    for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+      if (at < seen + t.length) { const r = document.createRange(); r.setStart(t, at - seen); r.setEnd(t, at - seen + 1); return r.getClientRects()[0].left; }
+      seen += t.length;
+    }
+    throw new Error('texte perdu');
+  }, [m.idx, m.at] as const);
+  const x0 = await x();
+  const before = await pt(page);
+  await page.mouse.move(x0, box.y + m.y);
+  // Chromium et WebKitGTK : une molette avec ⌃, pas à pas.
+  const wheel = async (d: number) => {
+    await page.keyboard.down('Control');
+    for (let i = 0; i < 6; i++) await page.mouse.wheel(0, d);
+    await page.keyboard.up('Control');
+    await settled(page);
+  };
+  const off = await worst(page, m, () => wheel(-5));
+  expect(await pt(page)).toBeCloseTo(before * Math.exp(0.3), 2);
+  expect(Math.abs(await yOf(page, m) - m.y), 'molette').toBeLessThan(3);
+  expect(off, 'molette, en chemin').toBeLessThan(3);
+  // La page déborde maintenant du panneau : le mot reste aussi sous le pointeur.
+  expect(Math.abs(await x() - x0), 'molette, en largeur').toBeLessThan(3);
+  await wheel(5);
+  expect(await pt(page)).toBeCloseTo(before, 2);
+  expect(Math.abs(await yOf(page, m) - m.y), 'molette, retour').toBeLessThan(3);
+  // WebKit sur Mac : ses gestes, avec l'échelle depuis le début du pincement.
+  const gesture = (type: string, scale: number) => page.evaluate(([name, k, cx, cy]) => {
+    const e = new MouseEvent(name, {clientX: cx, clientY: cy, bubbles: true, cancelable: true});
+    Object.defineProperty(e, 'scale', {value: k});
+    document.getElementById('paper')!.dispatchEvent(e);
+    return e.defaultPrevented;
+  }, [type, scale, x0, box.y + m.y] as const);
+  await gesture('gesturestart', 1);
+  for (const k of [1.05, 1.12, 1.2, 1.3]) expect(await gesture('gesturechange', k)).toBe(true);
+  await expect(page.locator('body')).toHaveClass(/stretching/);
+  await gesture('gestureend', 1.3);
+  await settled(page);
+  expect(await pt(page)).toBeCloseTo(before * 1.3, 2);
+  expect(Math.abs(await yOf(page, m) - m.y), 'pincement').toBeLessThan(3);
+});
+
+test('docx: zoomer de plusieurs pas puis revenir ramène exactement la même vue', async ({page, project}) => {
+  await page.setViewportSize({width: 1400, height: 900});
+  await open(page, project, LONG);
+  await middle(page, 0.6);
+  await settled(page);
+  // Un premier pas pose le zoom sur un chiffre rond.
+  await page.locator('#foot [data-z="out"]').click();
+  await settled(page);
+  const top = () => page.evaluate(() => document.getElementById('scroll')!.scrollTop);
+  const y = await top();
+  for (const side of ['in', 'out']) for (let i = 0; i < 5; i++) { await page.locator(`#foot [data-z="${side}"]`).click(); await settled(page); }
+  expect(Math.abs(await top() - y)).toBeLessThan(2);
+});
+
+test('docx: dans un panneau étroit, zoomer n\'ouvre pas la marge des commentaires', async ({page, project}) => {
+  await page.setViewportSize({width: 900, height: 900});
+  await open(page, project, REVISED);
+  const body = page.locator('body');
+  await expect(body).toHaveClass(/no-lane/);
+  for (const side of ['in', 'in', 'out', 'out', 'out']) {
+    await page.locator(`#foot [data-z="${side}"]`).click();
+    await settled(page);
+    await expect(body).toHaveClass(/no-lane/);
+  }
+  // Le bouton l'ouvre toujours, par-dessus la page faute d'app pour élargir le panneau.
+  await page.locator('#btnLane').click();
+  await expect(body).toHaveClass(/lane-over/);
+  await expect(page.locator('#cards .it').first()).toBeVisible();
+});
+
+test('docx: tout en haut du document, zoomer laisse le haut de la page à sa place', async ({page, project}) => {
+  await page.setViewportSize({width: 1400, height: 900});
+  await open(page, project, LONG);
+  const top = () => page.evaluate(() => document.getElementById('paper')!.getBoundingClientRect().top - document.getElementById('scroll')!.getBoundingClientRect().top);
+  const y = await top();
+  for (let i = 0; i < 3; i++) await page.locator('#foot [data-z="in"]').click();
+  await settled(page);
+  expect(await top()).toBeCloseTo(y, 0);
+  expect(await page.evaluate(() => document.getElementById('scroll')!.scrollTop)).toBe(0);
+});
+
+test('docx: fermer puis rouvrir la marge des commentaires, ouvrir puis fermer le Plan, ne déplacent pas la ligne lue', async ({page, project}) => {
+  await page.setViewportSize({width: 1240, height: 900});
+  await open(page, project, REVISED);
+  await expect(page.locator('#cards .it').first()).toBeVisible();
+  await middle(page);
+  await settled(page);
+  const m = await mark(page);
+  const start = await pt(page);
+  // La ligne lue reste en place à la fin, et sur chaque image en chemin.
+  const press = async (name: string, button: string, body: RegExp, on: boolean) => {
+    const off = await worst(page, m, async () => {
+      await page.locator(button).click();
+      if (on) await expect(page.locator('body')).toHaveClass(body);
+      else await expect(page.locator('body')).not.toHaveClass(body);
+      await settled(page);
+    });
+    expect(Math.abs(await yOf(page, m) - m.y), name).toBeLessThan(3);
+    expect(off, `${name}, en chemin`).toBeLessThan(3);
+  };
+  await press('marge fermée', '#btnLane', /no-lane/, true);
+  const wide = await pt(page);
+  expect(wide).toBeGreaterThan(start * 1.1);
+  await press('Plan ouvert', '#btnNav', /no-side/, false);
+  expect(await pt(page)).toBeLessThan(wide);
+  await press('Plan fermé', '#btnNav', /no-side/, true);
+  await press('marge rouverte', '#btnLane', /no-lane/, false);
+  expect(await pt(page)).toBeCloseTo(start, 3);
+});
+
+test('docx: passer de Révision à Lecture, puis à Original, garde la ligne lue à l\'écran', async ({page, project}) => {
+  await page.setViewportSize({width: 1240, height: 900});
+  await open(page, project, REVISED);
+  // Un paragraphe sans suivi au milieu de la vue, des suivis avant et après lui.
+  await page.evaluate(() => {
+    const all = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p'));
+    const clean = (p: HTMLElement) => !p.querySelector('.ins,.del') && p.textContent!.length > 200;
+    const k = all.findIndex((p, i) => i > all.length / 2 && clean(p) && all.slice(Math.max(0, i - 4), i).some((q) => q.querySelector('.del')));
+    if (k < 0) throw new Error('aucun paragraphe sans suivi');
+    const s = document.getElementById('scroll')!, b = all[k].getBoundingClientRect(), h = s.getBoundingClientRect();
+    s.scrollTop += b.top + b.height / 2 - h.top - h.height / 2;
+  });
+  await settled(page);
+  const m = await mark(page);
+  const above = () => page.evaluate((idx) => document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`)!.offsetTop, m.idx);
+  const start = await above();
+  for (const name of ['Lecture', 'Original', 'Révision']) {
+    await page.locator('#ddView').click();
+    await page.locator('.menu.show .mi', {hasText: name}).click();
+    await settled(page);
+    expect(Math.abs(await yOf(page, m) - m.y), name).toBeLessThan(3);
+    // Ce qui précède a bien changé de hauteur : l'essai mesure quelque chose.
+    if (name !== 'Révision') expect(Math.abs(await above() - start), `texte avant, ${name}`).toBeGreaterThan(20);
+  }
+  expect(await above()).toBe(start);
+});
+
+test('docx: une retouche de l\'agent plus haut dans le document ne fait pas bouger la ligne lue', async ({page, project}) => {
+  await page.setViewportSize({width: 1240, height: 900});
+  await open(page, project, LONG);
+  await middle(page);
+  await settled(page);
+  const m = await mark(page);
+  const doc = path.join(project.root, LONG);
+  const model = await (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(doc)}`)).json() as {revision: string; paragraphs: {id: string; text: string}[]};
+  // Trois paragraphes de plus au début : tout le texte lu descend d'autant.
+  const target = model.paragraphs.findIndex((p) => p.text.length > 60);
+  expect(target).toBeLessThan(m.idx);
+  const long = 'Phrase ajoutée par l’agent, assez longue pour remplir plusieurs lignes de la page. '.repeat(6).trim();
+  const at = Array.from(model.paragraphs[target].text).length;
+  const res = await page.request.post(`${project.url}/docx/op`, {data: {path: doc, revision: model.revision, author: 'Claude', tracked: true, op: {op: 'insert_runs', paragraph: model.paragraphs[target].id, at, paragraphs: [[{text: ` ${long}`}], [{text: long}], [{text: long}]]}}});
+  expect(res.ok(), await res.text()).toBe(true);
+  const after = await (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(doc)}`)).json() as {paragraphs: unknown[]};
+  const shift = after.paragraphs.length - model.paragraphs.length;
+  expect(shift).toBe(2);
+  await expect(page.locator('#paper')).toContainText('Phrase ajoutée par l’agent', {timeout: 10_000});
+  await settled(page);
+  expect(Math.abs(await yOf(page, m, shift) - m.y), m.text).toBeLessThan(3);
+});
+
+test('docx: la vue suit le curseur quand on écrit ou qu\'on passe à la ligne en bas de l\'écran', async ({page, project}) => {
+  await page.setViewportSize({width: 1240, height: 800});
+  await open(page, project, LONG);
+  await middle(page, 0.2);
+  await settled(page);
+  const m = await mark(page, 0.93);
+  await page.evaluate(([idx, at]) => {
+    const p = document.querySelector(`.d-p[data-idx="${idx}"]`)!;
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let seen = 0;
+    for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+      if (at <= seen + t.length) { document.getElementById('paper')!.focus({preventScroll: true}); getSelection()!.collapse(t, at - seen); return; }
+      seen += t.length;
+    }
+  }, [m.idx, m.at] as const);
+  const caret = () => page.evaluate(() => {
+    const c = document.getElementById('caret')!.getBoundingClientRect(), s = document.getElementById('scroll')!.getBoundingClientRect();
+    return {top: c.top - s.top, bottom: s.bottom - c.bottom, on: document.getElementById('caret')!.classList.contains('on')};
+  });
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await caret()).bottom, `Entrée ${i + 1}`).toBeGreaterThan(8);
+  }
+  await page.keyboard.type('Un paragraphe écrit tout en bas de la vue, assez long pour passer à la ligne plusieurs fois pendant la frappe, sans jamais perdre le curseur de vue.');
+  await expect.poll(async () => (await caret()).bottom, 'frappe').toBeGreaterThan(8);
+  expect((await caret()).on).toBe(true);
+  // Vers le haut aussi : le retour arrière remonte avec le curseur.
+  await page.evaluate(() => { const s = document.getElementById('scroll')!; s.scrollTop += 5000; });
+  await page.keyboard.press('Backspace');
+  await expect.poll(async () => (await caret()).top, 'retour arrière').toBeGreaterThan(8);
+  await expect.poll(async () => (await caret()).bottom).toBeGreaterThan(8);
+});
+
+test('docx: écrire à la toute fin du document ne fait pas sauter la page', async ({page, project}) => {
+  await page.setViewportSize({width: 1240, height: 800});
+  await open(page, project, REVISED);
+  await middle(page, 1);
+  await settled(page);
+  const last = await page.evaluate(() => {
+    const all = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).filter((p) => p.textContent!.trim());
+    const host = document.getElementById('scroll')!.getBoundingClientRect();
+    const seen = all.filter((p) => { const b = p.getBoundingClientRect(); return b.top > host.top + 40 && b.bottom < host.bottom - 40; });
+    return Number(seen[seen.length - 1]?.dataset.idx ?? -1);
+  });
+  expect(last).toBeGreaterThan(0);
+  const m = await mark(page, 0.15);
+  await page.evaluate((idx) => { const p = document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`)!; document.getElementById('paper')!.focus({preventScroll: true}); getSelection()!.collapse(p, p.childNodes.length); }, last);
+  await page.keyboard.press('Enter');
+  await settled(page);
+  expect(Math.abs(await yOf(page, m) - m.y), m.text).toBeLessThan(3);
+});
+
+test('docx: annuler ramène à l\'écran le passage que l\'annulation change', async ({page, project}) => {
+  await page.setViewportSize({width: 1240, height: 800});
+  await open(page, project, LONG);
+  const text = 'Phrase tapée puis annulée. ';
+  await page.evaluate(() => {
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).find((x) => x.textContent!.length > 60 && !x.querySelector('[data-chip]'))!;
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.collapse(p, 0);
+  });
+  await page.keyboard.type(text);
+  await expect(page.locator('#paper')).toContainText(text.trim());
+  await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+  const idx = await page.evaluate((t) => Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).findIndex((p) => p.textContent!.includes(t)), text.trim());
+  await middle(page, 0.8);
+  await settled(page);
+  const seen = () => page.evaluate((k) => {
+    const b = document.querySelectorAll<HTMLElement>('#paper > .d-p')[k].getBoundingClientRect(), s = document.getElementById('scroll')!.getBoundingClientRect();
+    return b.bottom > s.top && b.top < s.bottom;
+  }, idx);
+  expect(await seen()).toBe(false);
+  await page.keyboard.press('ControlOrMeta+KeyZ');
+  await expect(page.locator('#paper')).not.toContainText(text.trim());
+  await expect.poll(seen).toBe(true);
+});
