@@ -47,6 +47,9 @@ export function longDocx(sections: number): Buffer {
   const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
   const say = (n: number) => { const s = Array.from({length: n}, () => WORDS[rnd(WORDS.length)]).join(' '); return `${s[0].toUpperCase()}${s.slice(1)}.`; };
   const run = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
+  let paras = 0;
+  // Word donne un identifiant à chaque paragraphe qu'il enregistre.
+  const para = (inner: string) => `<w:p w14:paraId="${(0x1A000000 + ++paras).toString(16).toUpperCase()}" w14:textId="77777777">${inner}</w:p>`;
   const by = (id: number) => `w:id="${id}" w:author="Marie Roy" w:date="2026-10-0${1 + id % 9}T10:00:00Z"`;
   const style = (s: string) => `<w:pPr><w:pStyle w:val="${s}"/></w:pPr>`;
   const body: string[] = [];
@@ -54,20 +57,20 @@ export function longDocx(sections: number): Buffer {
   const media: Array<[string, Buffer]> = [];
   let id = 100, k = 0;
   for (let s = 1; s <= sections; s++) {
-    body.push(`<w:p>${style('Heading1')}${run(`Bassin ${s}`)}</w:p>`);
+    body.push(para(`${style('Heading1')}${run(`Bassin ${s}`)}`));
     for (let i = 0; i < 7; i++, k++) {
       const c = k % 10 === 4 ? comments.length : -1;
-      if (c >= 0) comments.push(`<w:comment w:id="${c}" w:author="Marie Roy" w:date="2026-10-12T09:00:00Z" w:initials="MR"><w:p>${run(`Préciser le bassin ${s}.`)}</w:p></w:comment>`);
+      if (c >= 0) comments.push(`<w:comment w:id="${c}" w:author="Marie Roy" w:date="2026-10-12T09:00:00Z" w:initials="MR">${para(run(`Préciser le bassin ${s}.`))}</w:comment>`);
       const [a, b] = c < 0 ? ['', ''] : [`<w:commentRangeStart w:id="${c}"/>`, `<w:commentRangeEnd w:id="${c}"/><w:r><w:commentReference w:id="${c}"/></w:r>`];
       const edits = k % 2 ? '' : `<w:del ${by(id++)}><w:r><w:delText xml:space="preserve">environ </w:delText></w:r></w:del><w:ins ${by(id++)}>${run('exactement ')}</w:ins>`;
-      body.push(`<w:p>${a}${run(`${say(12)} `)}${b}${run(`${say(30)} `)}${edits}${run(say(50 + rnd(20)))}</w:p>`);
+      body.push(para(`${a}${run(`${say(12)} `)}${b}${run(`${say(30)} `)}${edits}${run(say(50 + rnd(20)))}`));
     }
     media.push([`word/media/figure${s}.png`, png(s)]);
     const cx = 5486400, cy = 3086100;
-    body.push(`<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${s}" name="Figure ${s}"/>`
+    body.push(para(`<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${s}" name="Figure ${s}"/>`
       + `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${s}" name="figure${s}.png"/><pic:cNvPicPr/></pic:nvPicPr>`
       + `<pic:blipFill><a:blip r:embed="rFig${s}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`
-      + `</wp:inline></w:drawing></w:r></w:p><w:p>${style('Caption')}${run(`Figure ${s}. Albédo moyen du bassin ${s}, de 2003 à 2024.`)}</w:p>`);
+      + '</wp:inline></w:drawing></w:r>'), para(`${style('Caption')}${run(`Figure ${s}. Albédo moyen du bassin ${s}, de 2003 à 2024.`)}`));
   }
   const part = (name: string, text: string): [string, Buffer] => [name, Buffer.from(HEAD + text)];
   return zip([

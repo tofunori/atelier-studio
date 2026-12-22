@@ -3071,16 +3071,29 @@
 
   /** Référence de paragraphes pour la base, dans l'état `m` : leur paraId
    *  (stable quand une Entrée décale les rangs) s'il est unique, sinon leur
-   *  rang dans leur histoire. Un seul passage, même pour tout le texte. */
+   *  rang dans leur histoire. Un seul passage, même pour tout le texte ; pour
+   *  une frappe ou une Entrée, on ne compte que l'identifiant visé. */
   function refsFor(m       , idxs          )           {
+    const P = m.paragraphs, few = idxs.length < 5;
     const seen = new Map                (), first           = [];
-    m.paragraphs.forEach((p, i) => {
+    if (!few) P.forEach((p, i) => {
       if (p.para_id) seen.set(p.para_id, (seen.get(p.para_id) || 0) + 1);
-      first.push(i && (m.paragraphs[i - 1].story || "") === (p.story || "") ? first[i - 1] : i);
+      first.push(i && (P[i - 1].story || "") === (p.story || "") ? first[i - 1] : i);
     });
+    const sole = (pid        ) => {
+      if (!few) return seen.get(pid) === 1;
+      let n = 0;
+      for (const p of P) if (p.para_id === pid && ++n > 1) return false;
+      return n === 1;
+    };
+    const head = (i        , st        ) => {
+      if (!few) return first[i];
+      while (i && (P[i - 1].story || "") === st) i--;
+      return i;
+    };
     return idxs.map((i) => {
-      const st = m.paragraphs[i].story || "", pid = m.paragraphs[i].para_id;
-      return pid && seen.get(pid) === 1 ? `${st ? `${st}.` : ""}id:${pid}` : refIn(st, first[i], i);
+      const st = P[i].story || "", pid = P[i].para_id;
+      return pid && sole(pid) ? `${st ? `${st}.` : ""}id:${pid}` : refIn(st, head(i, st), i);
     });
   }
   const refFor = (m       , idx        ) => refsFor(m, [idx])[0];

@@ -318,15 +318,15 @@ pub(crate) fn rewrite_paragraphs(docx: &mut Docx, refs: &[String], tracked: bool
         let doc = xml::parse(&src)?;
         xml::require_w_prefix(&doc)?;
         let open = xml::open_tag(&src, doc.root_element());
-        let mut listed: Option<(&Scope, Vec<ParaRef>)> = None;
+        let mut listed: Option<(&Scope, Vec<ParaRef>, story::Seats)> = None;
         let mut edits = Vec::new();
         for (k, s) in here() {
-            let paras = match listed.take() {
-                Some((scope, paras)) if *scope == s.scope => paras,
-                _ => walk::paragraphs_in(&doc, &s.scope),
+            let (paras, mut seats) = match listed.take() {
+                Some((scope, paras, seats)) if *scope == s.scope => (paras, seats),
+                _ => (walk::paragraphs_in(&doc, &s.scope), story::Seats::default()),
             };
-            let p = story::local_index(&paras, &s.local).map(|i| paras[i].node).ok_or_else(|| missing(k))?;
-            listed = Some((&s.scope, paras));
+            let p = seats.find(&paras, &s.local).map(|i| paras[i].node).ok_or_else(|| missing(k))?;
+            listed = Some((&s.scope, paras, seats));
             edits.extend(new_ppr(&src, &open, p, tracked.then(|| (ids[k], sig)), |kids| change(k, kids))?);
         }
         drop(listed);

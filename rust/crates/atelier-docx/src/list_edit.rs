@@ -215,13 +215,14 @@ fn each(docx: &mut Docx, refs: &[String], mut see: impl FnMut(Node, Option<Node>
         let src = docx.part(&here.part)?.ok_or_else(|| missing(&refs[k]))?;
         let doc = xml::parse(&src)?;
         let paras: Vec<ParaRef> = walk::paragraphs_in(&doc, &here.scope);
+        let mut seats = story::Seats::default();
         // La même histoire, lue une fois, sert aux paragraphes qui suivent.
         while k < refs.len() {
             let r = story::parse_ref(&refs[k])?;
             if r.part != here.part || r.scope != here.scope {
                 break;
             }
-            let i = story::local_index(&paras, &r.local).ok_or_else(|| missing(&refs[k]))?;
+            let i = seats.find(&paras, &r.local).ok_or_else(|| missing(&refs[k]))?;
             let p = paras[i].node;
             let before = i.checked_sub(1).map(|j| paras[j].node).filter(|q| q.parent() == p.parent());
             see(p, before);

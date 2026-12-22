@@ -17,6 +17,7 @@
 
 use crate::ops::{self, Op};
 use crate::story::Scope;
+use crate::xml::W14;
 use crate::{DOCUMENT, Docx, DocxError, Result, Signature, walk, xml};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -40,11 +41,11 @@ pub(crate) fn run(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature) -
                 continue;
             }
         let quick = match aim(op).filter(|_| many) {
-            Some(rank) => {
+            Some(at) => {
                 if body.is_none() {
                     body = Body::cut(&mut work)?;
                 }
-                body.as_mut().and_then(|b| b.play(rank, op, tracked, sig))
+                body.as_mut().and_then(|b| b.play(at, op, tracked, sig))
             }
             None => None,
         };
@@ -69,9 +70,9 @@ pub(crate) fn alone(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) ->
     if docx.census.is_some() || !long_paste(op) {
         return Ok(None);
     }
-    let Some(rank) = aim(op) else { return Ok(None) };
+    let Some(at) = aim(op) else { return Ok(None) };
     let Some(mut body) = Body::cut(docx)? else { return Ok(None) };
-    let Some(r) = body.play(rank, op, tracked, sig) else { return Ok(None) };
+    let Some(r) = body.play(at, op, tracked, sig) else { return Ok(None) };
     close(&mut Some(body), docx)?;
     Ok(Some(r))
 }
@@ -80,9 +81,17 @@ fn long_paste(op: &Op) -> bool {
     matches!(op, Op::InsertRuns { paragraphs, .. } if paragraphs.len() >= FEW)
 }
 
-/// Rang, dans le corps, du seul paragraphe que touche `op` (`p12`) ; `None`
-/// si la retouche a besoin du reste du document.
-fn aim(op: &Op) -> Option<usize> {
+/// Un paragraphe du corps : son rang (`p12`), ou son `w14:paraId`, que Word
+/// donne à chacun et que le panneau préfère (il ne bouge pas).
+#[derive(Clone, Copy)]
+enum At {
+    Rank(usize),
+    Id(u32),
+}
+
+/// Le seul paragraphe que touche `op` ; `None` si la retouche a besoin du
+/// reste du document.
+fn aim(op: &Op) -> Option<At> {
     let p = match op {
         Op::ReplaceRange { paragraph, .. }
         | Op::Insert { paragraph, .. }
@@ -94,7 +103,12 @@ fn aim(op: &Op) -> Option<usize> {
         Op::Replace { paragraph: Some(paragraph), .. } | Op::FormatText { paragraph: Some(paragraph), .. } => paragraph,
         _ => return None,
     };
-    rank_of(p)
+    rank_of(p).map(At::Rank).or_else(|| para_id(p.strip_prefix("id:").unwrap_or(p)).map(At::Id))
+}
+
+/// Un `w14:paraId` tel que Word l'écrit : huit chiffres hexadécimaux.
+fn para_id(v: &str) -> Option<u32> {
+    (v.len() == 8 && v.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(v, 16).ok()).flatten()
 }
 
 fn rank_of(p: &str) -> Option<usize> {
@@ -172,8 +186,8 @@ impl Census {
 /// Un bloc du corps : paragraphe, tableau, contrôle de contenu…
 struct Block {
     xml: String,
-    /// Nombre de paragraphes, cellules comprises.
-    paras: usize,
+    /// Ses paragraphes, cellules comprises : leur `w14:paraId`, s'ils en ont un.
+    paras: Vec<Option<u32>>,
     /// Un champ ouvert plus haut court encore ici (table des matières,
     /// bibliographie) : ce qu'on peut y toucher dépend de ce qui précède.
     inside: bool,
@@ -186,6 +200,9 @@ struct Body {
     head: String,
     tail: String,
     blocks: Vec<Block>,
+    /// Pour chaque `w14:paraId` : combien de paragraphes le portent, et un
+    /// bloc proche de celui du dernier vu (les retouches d'avant décalent).
+    seats: HashMap<u32, (u32, usize)>,
     /// Le paquet, dont le corps n'est que l'extrait retouché.
     small: Docx,
     /// Figures ajoutées avant ce lot.
@@ -225,25 +242,53 @@ impl Body {
         let mut small = docx.clone();
         small.census = Some(Box::new(census));
         let binaries = small.binaries.len();
-        Ok(Some(Body { head, tail, blocks, small, binaries }))
+        let mut body = Body { head, tail, blocks, seats: HashMap::new(), small, binaries };
+        body.seat(0..body.blocks.len());
+        Ok(Some(body))
     }
 
-    /// Joue `op` sur le paragraphe `rank` et rend son résultat ; `None` si
-    /// elle ne se joue pas ici (le chemin ordinaire dira pourquoi). Les blocs
-    /// ne changent que si elle réussit.
-    fn play(&mut self, rank: usize, op: &Op, tracked: bool, sig: &Signature) -> Option<Value> {
-        let mut before = 0;
-        let last = self.blocks.iter().position(|b| {
-            let here = rank < before + b.paras;
-            before += if here { 0 } else { b.paras };
-            here
-        })?;
+    /// Note où sont les paragraphes de ces blocs.
+    fn seat(&mut self, blocks: std::ops::Range<usize>) {
+        for k in blocks {
+            for id in self.blocks[k].paras.iter().flatten() {
+                let seat = self.seats.entry(*id).or_insert((0, k));
+                *seat = (seat.0 + 1, k);
+            }
+        }
+    }
+
+    /// Le bloc du paragraphe visé, et son rang dans ce bloc.
+    fn find(&self, at: At) -> Option<(usize, usize)> {
+        match at {
+            At::Rank(rank) => {
+                let mut left = rank;
+                let k = self.blocks.iter().position(|b| {
+                    let here = left < b.paras.len();
+                    left -= if here { 0 } else { b.paras.len() };
+                    here
+                })?;
+                Some((k, left))
+            }
+            At::Id(id) => {
+                // Porté par deux paragraphes : le chemin ordinaire prend le premier.
+                let (_, near) = self.seats.get(&id).copied().filter(|(n, _)| *n == 1)?;
+                let here = |k: usize| self.blocks.get(k)?.paras.iter().position(|p| *p == Some(id)).map(|i| (k, i));
+                (0..self.blocks.len()).find_map(|d| near.checked_sub(d).and_then(here).or_else(|| here(near + d)))
+            }
+        }
+    }
+
+    /// Joue `op` sur le paragraphe `at` et rend son résultat ; `None` si elle
+    /// ne se joue pas ici (le chemin ordinaire dira pourquoi). Les blocs ne
+    /// changent que si elle réussit.
+    fn play(&mut self, at: At, op: &Op, tracked: bool, sig: &Signature) -> Option<Value> {
+        let (last, mut rank) = self.find(at)?;
         // Une jointure touche aussi le paragraphe d'avant, par-dessus les
         // balises de plage qui les séparent.
         let mut first = last;
-        while matches!(op, Op::Join { .. }) && first > 0 && (first == last || self.blocks[first].paras == 0) {
+        while matches!(op, Op::Join { .. }) && first > 0 && (first == last || self.blocks[first].paras.is_empty()) {
             first -= 1;
-            before -= self.blocks[first].paras;
+            rank += self.blocks[first].paras.len();
         }
         if self.blocks[first].inside {
             return None;
@@ -257,7 +302,7 @@ impl Body {
         text.push_str(&self.tail);
         self.small.dirty.clear();
         self.small.parts.insert(DOCUMENT.to_string(), text);
-        let mut result = ops::apply(&mut self.small, &aimed(op, rank - before), tracked, sig).ok()?;
+        let mut result = ops::apply(&mut self.small, &aimed(op, rank), tracked, sig).ok()?;
         // Rien d'autre que le corps ne change ici.
         if self.small.dirty.iter().any(|p| p != DOCUMENT) || self.small.binaries.len() != self.binaries {
             return None;
@@ -276,12 +321,27 @@ impl Body {
         }
         let census = self.small.census.as_mut()?;
         fresh.iter().for_each(|b| census.count(&b.xml));
-        self.blocks.splice(first..=last, fresh);
-        // Le paragraphe où finit un collage, dans le document entier.
-        if let Some(p) = result.get_mut("paragraph")
-            && let Some(k) = p.as_str().and_then(rank_of) {
-                *p = json!(format!("p{}", k + before));
+        let seats = first..first + fresh.len();
+        for b in self.blocks.splice(first..=last, fresh) {
+            for id in b.paras.iter().flatten() {
+                if let Some(seat) = self.seats.get_mut(id) {
+                    seat.0 -= 1;
+                }
             }
+        }
+        self.seat(seats);
+        match (result.get_mut("paragraph"), op) {
+            // Le paragraphe où l'on a remplacé, tel qu'on l'a désigné.
+            (Some(p), Op::Replace { paragraph, .. }) => *p = json!(paragraph),
+            // Celui où finit un collage, dans le document entier.
+            (Some(p), _) => {
+                if let Some(k) = p.as_str().and_then(rank_of) {
+                    let before: usize = self.blocks[..first].iter().map(|b| b.paras.len()).sum();
+                    *p = json!(format!("p{}", k + before));
+                }
+            }
+            _ => {}
+        }
         Some(result)
     }
 }
@@ -301,10 +361,10 @@ fn blocks_of(src: &str, doc: &roxmltree::Document, mut open: bool) -> (Vec<Block
     let mut out = Vec::with_capacity(starts.len());
     for (k, &start) in starts.iter().enumerate() {
         let end = starts.get(k + 1).copied().unwrap_or(inner.end);
-        let mut block = Block { xml: src[start..end].to_string(), paras: 0, inside: open };
+        let mut block = Block { xml: src[start..end].to_string(), paras: Vec::new(), inside: open };
         let fields = open || block.xml.contains("fldChar");
         while let Some(p) = paras.next_if(|p| p.node.range().start < end) {
-            block.paras += 1;
+            block.paras.push(p.node.attribute((W14, "paraId")).and_then(para_id));
             if fields {
                 walk::inline(src, p.node, &mut state);
             }
@@ -320,12 +380,13 @@ mod tests {
     use super::*;
     use crate::xml::READ;
 
-    /// Un document inventé de `n` paragraphes.
+    /// Un document inventé de `n` paragraphes, chacun avec l'identifiant que
+    /// Word lui donne à l'enregistrement.
     fn long(n: usize) -> Docx {
         let mut d = Docx::from_bytes(crate::new::create(crate::new::Template::Article).unwrap()).unwrap();
         let text = d.document_xml().to_string();
         let at = text.find("<w:body>").unwrap() + 8;
-        let paras: String = (0..n).map(|k| format!("<w:p><w:r><w:t xml:space=\"preserve\">Le glacier numéro {k} a perdu de la masse pendant tout l'été, comme les autres.</w:t></w:r></w:p>")).collect();
+        let paras: String = (0..n).map(|k| format!("<w:p xmlns:w14=\"{W14}\" w14:paraId=\"{:08X}\"><w:r><w:t xml:space=\"preserve\">Le glacier numéro {k} a perdu de la masse pendant tout l'été, comme les autres.</w:t></w:r></w:p>", 0x4A00_0000 + k)).collect();
         d.set_part(DOCUMENT, format!("{}{paras}{}", &text[..at], &text[at..]));
         d
     }
@@ -343,9 +404,14 @@ mod tests {
     fn un_geste_sur_tout_le_document_ne_le_relit_pas_a_chaque_paragraphe() {
         let d = long(600);
         let all = |op: &dyn Fn(usize) -> Value| (0..600).rev().map(op).collect::<Vec<_>>();
+        // Le panneau désigne un paragraphe par l'identifiant de Word, qui ne
+        // bouge pas, ou par son rang quand il n'en a pas.
+        let id = |k: usize| format!("id:{:08X}", 0x4A00_0000 + k);
         // Une par une, chacune de ces listes relirait le document 600 fois ou plus.
         for (what, ops) in [
             ("police", all(&|k| json!({"op": "format_range", "paragraph": format!("p{k}"), "start": 0, "end": 30, "props": {"font": "Arial"}}))),
+            ("police, par identifiant", all(&|k| json!({"op": "format_range", "paragraph": id(k), "start": 0, "end": 30, "props": {"font": "Arial"}}))),
+            ("effacer, par identifiant", (100..400).flat_map(|k| [json!({"op": "replace_range", "paragraph": id(k), "start": 0, "end": 40, "with": ""}), json!({"op": "join", "paragraph": id(k)})]).collect()),
             ("alignement", all(&|k| json!({"op": "format_paragraph", "paragraph": format!("p{k}"), "props": {"align": "both"}}))),
             ("remplacer", all(&|k| json!({"op": "replace_range", "paragraph": format!("p{k}"), "start": 3, "end": 10, "with": "névé"}))),
             ("effacer", all(&|k| json!({"op": "replace_range", "paragraph": format!("p{k}"), "start": 0, "end": 40, "with": ""})).into_iter().chain((100..400).rev().map(|k| json!({"op": "join", "paragraph": format!("p{k}")}))).collect()),

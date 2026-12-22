@@ -35,17 +35,23 @@ fn gesture(rng: &mut Rng, d: &mut Docx, decided: &mut Vec<u32>) -> Option<Value>
     let (a, b) = (x.min(y), x.max(y));
     let text = ["", "glace ", "é", "Albédo\t0,04", "x"][rng.below(5)];
     let styles = ["Normal", "Heading1", "Titre1"];
+    // Désigné par son rang ou, comme le fait le panneau, par l'identifiant
+    // que Word donne à chaque paragraphe.
+    let to = match &p.para_id {
+        Some(id) if rng.below(2) == 0 => format!("id:{id}"),
+        _ => p.id.clone(),
+    };
     Some(match rng.below(20) {
-        0..=2 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": "neige"}),
-        3..=6 => json!({"op": "replace_range", "paragraph": p.id, "start": a, "end": b, "with": text}),
-        7..=8 => json!({"op": "split", "paragraph": p.id, "at": a}),
-        9..=11 => json!({"op": "join", "paragraph": p.id}),
-        12 => json!({"op": "format_range", "paragraph": p.id, "start": a, "end": b, "props": {"i": true, "font": "Arial"}}),
-        13 => json!({"op": "format_paragraph", "paragraph": p.id, "props": {"align": "both", "style": styles[rng.below(3)]}}),
-        14 => json!({"op": "insert_runs", "paragraph": p.id, "at": a, "paragraphs": [[{"text": "Un "}, {"text": "gras", "b": true}], [], [{"text": "x", "sup": true}], [{"text": "fin"}]]}),
-        15 => json!({"op": "replace", "paragraph": p.id, "find": p.text.chars().skip(a).take(4).collect::<String>(), "with": text}),
-        16 => json!({"op": "comment_range", "paragraph": p.id, "start": a, "end": b.max(a + 1).min(n), "text": "Note."}),
-        17 => json!({"op": "insert_note", "paragraph": p.id, "at": a, "text": "Une note.", "endnote": rng.below(2) == 0}),
+        0..=2 => json!({"op": "insert", "paragraph": to, "at": a, "with": "neige"}),
+        3..=6 => json!({"op": "replace_range", "paragraph": to, "start": a, "end": b, "with": text}),
+        7..=8 => json!({"op": "split", "paragraph": to, "at": a}),
+        9..=11 => json!({"op": "join", "paragraph": to}),
+        12 => json!({"op": "format_range", "paragraph": to, "start": a, "end": b, "props": {"i": true, "font": "Arial"}}),
+        13 => json!({"op": "format_paragraph", "paragraph": to, "props": {"align": "both", "style": styles[rng.below(3)]}}),
+        14 => json!({"op": "insert_runs", "paragraph": to, "at": a, "paragraphs": [[{"text": "Un "}, {"text": "gras", "b": true}], [], [{"text": "x", "sup": true}], [{"text": "fin"}]]}),
+        15 => json!({"op": "replace", "paragraph": to, "find": p.text.chars().skip(a).take(4).collect::<String>(), "with": text}),
+        16 => json!({"op": "comment_range", "paragraph": to, "start": a, "end": b.max(a + 1).min(n), "text": "Note."}),
+        17 => json!({"op": "insert_note", "paragraph": to, "at": a, "text": "Une note.", "endnote": rng.below(2) == 0}),
         _ => {
             let id = m.changes.get(rng.below(m.changes.len()))?.id;
             if decided.contains(&id) {
