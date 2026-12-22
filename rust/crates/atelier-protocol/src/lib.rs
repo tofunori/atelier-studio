@@ -272,14 +272,14 @@ pub fn builtin_providers() -> Vec<ProviderStatus> {
             kind: "cli".into(),
             models: vec![
                 "claude-fable-5-2".into(),
-                "claude-opus-5-5".into(),
-                "claude-sonnet-5-5".into(),
+                "claude-opus-5-6".into(),
+                "claude-sonnet-5-6".into(),
                 "claude-haiku-5-5".into(),
             ],
             model_reasoning: Value::Object(Default::default()),
             model_labels: Value::Object(Default::default()),
             routes: Value::Array(Default::default()),
-            default_model: "claude-opus-5-5[1m]".into(),
+            default_model: "claude-opus-5-6[1m]".into(),
             efforts: vec![
                 "low".into(),
                 "medium".into(),
@@ -635,8 +635,8 @@ mod tests {
             claude.models,
             vec![
                 "claude-fable-5-2",
-                "claude-opus-5-5",
-                "claude-sonnet-5-5",
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
                 "claude-haiku-5-5"
             ]
         );

@@ -1008,12 +1008,20 @@ fn claude_additional_models() -> Vec<(String, Option<String>)> {
     let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
         return Vec::new();
     };
-    parsed
+    additional_models_from(&parsed)
+}
+
+/// Écarte les entrées `disabled` : le CLI y annonce un modèle qu'il ne peut
+/// pas lancer, sous un faux id (`cc-update-required-1`, « Opus 5.6
+/// (disabled) », vécu le 2026-12-22). Le choisir ferait échouer le tour.
+fn additional_models_from(config: &Value) -> Vec<(String, Option<String>)> {
+    config
         .get("additionalModelOptionsCache")
         .and_then(Value::as_array)
         .map(|entries| {
             entries
                 .iter()
+                .filter(|entry| entry.get("disabled").and_then(Value::as_bool) != Some(true))
                 .filter_map(|entry| {
                     let id = entry
                         .get("value")
@@ -1031,14 +1039,17 @@ fn claude_additional_models() -> Vec<(String, Option<String>)> {
         .unwrap_or_default()
 }
 
-/// Modèles Claude retirés du sélecteur (2026-10-31 ; Fable 5.1 le 2026-11-10) : Atelier les migre vers
+/// Modèles Claude retirés du sélecteur (2026-10-31 ; Fable 5.1 le 2026-11-10 ;
+/// Opus 5.5 et Sonnet 5.5 le 2026-12-22) : Atelier les migre vers
 /// leur remplaçant côté interface (`RETIRED_CLAUDE_MODELS`, modelCatalog.ts).
 /// Le cache du CLI les annonce encore pour certains comptes.
 const RETIRED_CLAUDE_MODELS: &[&str] = &[
     "claude-fable-5-1",
     "claude-fable-5",
+    "claude-opus-5-5",
     "claude-opus-5",
     "claude-opus-4-8",
+    "claude-sonnet-5-5",
     "claude-sonnet-5",
     "claude-sonnet-4-5",
     "claude-haiku-4-5",
@@ -1086,13 +1097,13 @@ impl Provider for ClaudeProvider {
     fn models(&self) -> Vec<String> {
         vec![
             "claude-fable-5-2".into(),
-            "claude-opus-5-5".into(),
-            "claude-sonnet-5-5".into(),
+            "claude-opus-5-6".into(),
+            "claude-sonnet-5-6".into(),
             "claude-haiku-5-5".into(),
         ]
     }
     fn default_model(&self) -> String {
-        "claude-opus-5-5[1m]".into()
+        "claude-opus-5-6[1m]".into()
     }
 
     /// Jeu intégré + droits du compte. Sans ce complément, un modèle ouvert
@@ -3630,6 +3641,20 @@ mod modeles_tests {
     use super::*;
 
     #[test]
+    fn options_du_cache_sans_les_modeles_desactives() {
+        let config = json!({"additionalModelOptionsCache": [
+            {"value": "cc-update-required-1", "label": "Opus 5.6 (disabled)",
+             "description": "Update to 2.1.354+ to use Opus 5.6", "disabled": true},
+            {"value": "claude-mythos-5-1", "label": "Mythos 5.1"},
+        ]});
+        assert_eq!(
+            additional_models_from(&config),
+            vec![("claude-mythos-5-1".to_string(), Some("Mythos 5.1".to_string()))]
+        );
+        assert!(additional_models_from(&json!({"additionalModelOptionsCache": null})).is_empty());
+    }
+
+    #[test]
     fn options_du_cache_sans_doublon_ni_alias_ni_retire() {
         let builtin = ClaudeProvider::with_bin("claude".into()).models();
         // alias de gamme sans version : la rangée « Fable » du 2026-10-31
@@ -3637,9 +3662,11 @@ mod modeles_tests {
         assert!(!keep_additional_model("opus[1m]", &builtin));
         // déjà listé, avec ou sans [1m]
         assert!(!keep_additional_model("claude-fable-5-2", &builtin));
-        assert!(!keep_additional_model("claude-opus-5-5[1m]", &builtin));
+        assert!(!keep_additional_model("claude-opus-5-6[1m]", &builtin));
         // retiré du sélecteur
         assert!(!keep_additional_model("claude-fable-5-1", &builtin));
+        assert!(!keep_additional_model("claude-opus-5-5", &builtin));
+        assert!(!keep_additional_model("claude-sonnet-5-5[1m]", &builtin));
         assert!(!keep_additional_model("claude-opus-4-8", &builtin));
         assert!(!keep_additional_model("claude-haiku-4-5-20251001", &builtin));
         // un vrai modèle ouvert au compte reste visible

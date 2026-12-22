@@ -788,7 +788,7 @@ export function ComposerControls(p: {
                           return menuModels.map((m, idx) => {
                             const key = menuProvider + ":" + m.id;
                             const baseModelId = resolvedModelId(menuProvider, m.id)
-                              || (menuProvider === "claude" ? "claude-sonnet-5-5" : "");
+                              || (menuProvider === "claude" ? "claude-sonnet-5-6" : "");
                             const selectedModelId = menuProvider === "claude" && !baseModelId.endsWith("[1m]")
                               ? `${baseModelId}[1m]`
                               : baseModelId;
