@@ -1482,7 +1482,6 @@ export default function AtelierPane({
           <LazyBoundary fallback={<div className="pane-slot" />}>
             <KernelSurface
               threadId={activeThreadId ?? null}
-              threadTitle={kbThreadTitle}
               enabled={!!kernelEnabled}
               projectRoot={projectRoot}
               visible={active && layout !== "chat" && !overlayOpen}

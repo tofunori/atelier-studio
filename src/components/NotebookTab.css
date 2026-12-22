@@ -16,22 +16,6 @@
 
 /* Barre et ligne d'état : celles de toutes les surfaces (ui/SurfaceBar, sur
    l'anatomie des documents). Ici, seulement ce qui est propre au cahier. */
-.nb-toolbar .nb-kernel-trigger {
-  gap: 6px;
-  min-width: 0;
-  flex: 0 1 auto;
-}
-
-.nb-toolbar .nb-kernel-trigger svg {
-  width: 12px;
-  height: 12px;
-}
-
-.nb-kernel-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .nb-toolbar-group {
   display: inline-flex;
   align-items: center;
@@ -52,30 +36,6 @@
   margin-left: 0;
 }
 
-.nb-status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--text-disabled);
-  flex: none;
-  transition: background-color var(--motion-standard) var(--ease-out),
-              opacity var(--motion-standard) var(--ease-out);
-}
-
-.nb-status-dot[data-state="idle"] {
-  background: var(--status-success);
-}
-
-.nb-status-dot[data-state="starting"],
-.nb-status-dot[data-state="busy"] {
-  background: var(--text-secondary);
-}
-
-.nb-status-dot[data-state="error"],
-.nb-status-dot[data-state="dead"] {
-  background: var(--status-error);
-}
-
 .nb-kernel-menu-row {
   display: flex;
   flex-direction: column;
@@ -94,64 +54,11 @@
   color: var(--text-muted);
 }
 
-.nb-vars-count {
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Tiroir des variables (replié par défaut) : une ligne par variable. */
-.nb-vars-drawer {
-  flex: none;
-  max-height: 45%;
-  overflow-y: auto;
-  padding: var(--sp-2) var(--sp-4) var(--sp-3);
-  background: var(--surface-header);
-  border-bottom: 1px solid var(--chrome-line);
-}
-
-.nb-vars-empty {
-  padding: var(--sp-1) 0;
-  font-size: var(--fs-body-s);
-  color: var(--text-muted);
-}
-
-.nb-vars-table {
-  table-layout: fixed;
-}
-
-.nb-vars-table th,
-.nb-vars-table td {
-  height: 24px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  border-color: var(--chrome-line);
-}
-
-.nb-vars-table th {
-  font-size: var(--fs-label);
-  font-weight: 400;
-}
-
-.nb-vars-table th:nth-child(1) { width: 22%; }
-.nb-vars-table th:nth-child(2) { width: 18%; }
-.nb-vars-table th:nth-child(3) { width: 14%; }
-.nb-vars-table th:nth-child(4) { width: 12%; }
-
-.nb-vars-table :is(th, td):is(:nth-child(2), :last-child) {
-  text-align: left;
-}
-
-.nb-vars-table td:first-child {
-  font-family: var(--font-code);
-  color: var(--text-primary);
-}
-
-.nb-vars-table td:last-child {
-  font-family: var(--font-code);
-  font-size: var(--fs-label);
-  color: var(--text-muted);
-}
+/* Tiroir des variables : celui des surfaces (.bar-drawer), ses colonnes ici. */
+.nb-vars th:nth-child(1) { width: 22%; }
+.nb-vars th:nth-child(2) { width: 18%; }
+.nb-vars th:nth-child(3) { width: 14%; }
+.nb-vars th:nth-child(4) { width: 12%; }
 
 /* Zone de lecture éditoriale */
 .nb-scroll {
@@ -562,25 +469,15 @@
   font-size: var(--fs-body-s);
 }
 
-/* Un DataFrame garde sa largeur naturelle ; seul le tableau des variables
-   occupe toute la ligne. */
+/* Un DataFrame garde sa largeur naturelle. */
 .nb-html-out table {
   width: auto;
-}
-
-.nb-booktabs {
-  width: 100%;
-}
-
-.nb-html-out table,
-.nb-booktabs {
   border-collapse: collapse;
   font-size: var(--fs-body-s);
   font-variant-numeric: tabular-nums;
 }
 
-.nb-html-out th,
-.nb-booktabs th {
+.nb-html-out th {
   font-weight: 500;
   color: var(--text-muted);
   padding: var(--sp-1) var(--sp-3) 6px 0;
@@ -590,15 +487,12 @@
 }
 
 .nb-html-out th:first-child,
-.nb-html-out td:first-child,
-.nb-booktabs th:first-child,
-.nb-booktabs td:first-child {
+.nb-html-out td:first-child {
   text-align: left;
   padding-left: 0;
 }
 
-.nb-html-out td,
-.nb-booktabs td {
+.nb-html-out td {
   padding: var(--sp-1) var(--sp-3) var(--sp-1) 0;
   text-align: right;
   color: var(--text-secondary);
@@ -616,8 +510,7 @@
 }
 
 .nb-html-out tr:last-child th,
-.nb-html-out tr:last-child td,
-.nb-booktabs tr:last-child td {
+.nb-html-out tr:last-child td {
   border-bottom: 1px solid var(--border-subtle);
 }
 

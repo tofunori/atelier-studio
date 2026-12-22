@@ -1,46 +1,46 @@
 // Surface « Noyau Python » (chantier 5) : le noyau persistant du fil actif,
-// ouvert comme onglet du panneau droit. Cellules dans l'ordre, code coloré
-// comme les blocs du chat, figures captées, variables en mémoire ; on y
+// ouvert comme onglet du panneau droit. La barre dit l'environnement et ce que
+// l'on fait du noyau, le pied dit où il tourne et son état ; entre les deux, les
+// cellules dans l'ordre : code coloré comme les blocs du chat, sorties, figures
+// captées, puis en une ligne ce que chacune a lu, utilisé, créé et écrit. On y
 // sélectionne du code ou une sortie pour l'envoyer au chat, comme dans le
 // lecteur PDF et l'éditeur LaTeX.
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { createSelectionActions } from "../../gallery/src/studio/features/annotation_ui";
-import { t } from "../lib/i18n";
+import { getResolvedLanguage, t } from "../lib/i18n";
 import {
   baseName, kernelCommand, selectionContext, stopKernel, takePendingFocus, useKernelCells, variableSize,
   type ChainCheck, type KernelCell, type KernelEnv, type KernelStatus, type KernelVariable, type ProjectThread,
   type ReplayState, type ResumeState,
 } from "../lib/kernel";
 import { localImagePreviewUrl } from "../lib/localImage";
+import { formatRunDuration } from "../lib/notebookRun";
 import { FigureGalleryBar } from "./FigureGalleryBar";
 import { highlightCode } from "./chat/md";
-import { Button, IconButton, RowButton, Spinner, showError, showSuccess } from "./ui";
+import {
+  Button, EmptyState, IconButton, InlineNotice, Popover, PopoverContent, PopoverTitle, PopoverTrigger, RowButton, Spinner,
+  showError, showSuccess, type NoticeTone,
+} from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
+import { BarGap, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
 import { FigureViewer } from "./FigureViewer";
 import { FIGURE_SAVED_EVENT, figuresIn, rememberSavedFigure, savedFigure, type ShownFigure } from "../lib/kernelFigures";
+import "./KernelSurface.css";
 
-import { ArrowDownToLineIcon, ArrowUpFromLineIcon, CheckIcon, ChevronDownIcon, CircleAlertIcon, CopyIcon, Maximize2Icon, PencilIcon, PlayIcon, RotateCcwIcon, RotateCwIcon, SquareIcon, UserIcon } from "lucide-react";
+import {
+  CheckIcon, ChevronDownIcon, CircleAlertIcon, CopyIcon, DownloadIcon, ListRestartIcon, Maximize2Icon, PencilIcon, PlayIcon,
+  RotateCwIcon, SquareIcon,
+} from "lucide-react";
 const Icon = {
   chevron: <ChevronDownIcon size={12} />,
-  restart: <RotateCwIcon size={14} />,
-  stop: <SquareIcon size={14} />,
   copy: <CopyIcon size={14} />,
   check: <CheckIcon size={12} />,
-  read: <ArrowDownToLineIcon size={14} />,
-  written: <ArrowUpFromLineIcon size={14} />,
-  replay: <RotateCcwIcon size={14} />,
-  export: <ArrowDownToLineIcon size={14} />,
+  replay: <ListRestartIcon size={14} />,
   edit: <PencilIcon size={14} />,
   play: <PlayIcon size={14} />,
-  user: <UserIcon size={14} />,
-  warn: <CircleAlertIcon size={14} />,
+  warn: <CircleAlertIcon size={12} />,
   expand: <Maximize2Icon size={14} />,
 };
-
-function duration(ms?: number): string {
-  if (ms == null) return "";
-  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
-}
 
 function clock(iso?: string): string {
   if (!iso) return "";
@@ -73,11 +73,27 @@ function shortCwd(cwd: string): string {
   return cwd.replace(/^\/(?:Users|home)\/[^/]+/u, "~");
 }
 
-function stateOf(enabled: boolean, status: KernelStatus | null): { key: "off" | "idle" | "on" | "busy"; label: string } {
+type Counted = "kernel.cells-count" | "kernel.lines-changed" | "kernel.packages" | "kernel.replay-summary-differs" | "kernel.resume-run";
+
+/** « 1 cellule », « 12 cellules » : une clé au singulier, une au pluriel. */
+function count(key: Counted, n: number): string {
+  return t(n === 1 ? `${key}-one` : key, { n });
+}
+
+type KernelState = { key: "off" | "on" | "busy"; label: string };
+
+function stateOf(enabled: boolean, status: KernelStatus | null, replay: ReplayState | null, resume: ResumeState | null): KernelState {
+  if (replay?.state === "running") return { key: "busy", label: t("kernel.replaying", { done: replay.done, total: replay.total }) };
+  if (resume?.state === "running") return { key: "busy", label: t("kernel.resuming", { done: resume.done, total: resume.total }) };
   if (!enabled) return { key: "off", label: t("kernel.state-off") };
   if (status?.busyCell != null) return { key: "busy", label: t("kernel.state-busy", { n: status.busyCell }) };
   if (status?.running) return { key: "on", label: t("kernel.state-on") };
-  return { key: "idle", label: t("kernel.state-idle") };
+  return { key: "off", label: t("kernel.state-idle") };
+}
+
+/** Commande lancée d'un bouton : son échec se dit, sans le code du runtime. */
+function command(threadId: string, op: Parameters<typeof kernelCommand>[1], args?: Record<string, unknown>): Promise<unknown> {
+  return kernelCommand(threadId, op, args).catch((e: Error) => void showError(plain(e.message)));
 }
 
 /** Secondes écoulées depuis le début d'une cellule en cours, rafraîchies. */
@@ -138,7 +154,7 @@ export function KernelFigure({ path, threadId, cell }: { path: string; threadId:
         {/* Remontée quand la figure entre au projet : la barre relit la copie faite. */}
         <FigureGalleryBar key={saved ?? ""} path={path} threadId={threadId} cell={cell} saved={saved}
           onSaved={(rel) => { rememberSavedFigure(path, rel); setSaved(rel); }}>
-          {url ? <IconButton size="s" className="ghost" label={t("kernel.figure-expand")} title={t("kernel.figure-expand")}
+          {url ? <IconButton size="s" label={t("kernel.figure-expand")} title={t("kernel.figure-expand")}
             onClick={openViewer}>{Icon.expand}</IconButton> : null}
         </FigureGalleryBar>
       </div>
@@ -149,47 +165,71 @@ export function KernelFigure({ path, threadId, cell }: { path: string; threadId:
   );
 }
 
-function shortSha(sha?: string): string {
-  return sha ? sha.slice(0, 8) : "";
-}
-
+/** Ligne qui résume un code sans but énoncé : ni commentaire ni import. */
 function firstLine(code: string): string {
-  return code.split("\n").find((l) => l.trim() && !l.trim().startsWith("#"))?.trim() ?? code.trim();
+  const lines = code.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  return lines.find((l) => !/^(?:import|from)\s/u.test(l)) ?? lines[0] ?? code.trim();
 }
 
-function Files({ cell, projectRoot }: { cell: KernelCell; projectRoot?: string }) {
+/** Renvoi à une cellule : un clic la déplie et l'amène à l'écran. */
+function CellRef({ n }: { n: number }) {
+  return (
+    <RowButton className="kernel-ref" title={t("kernel.cite-open", { n })}
+      onClick={() => window.dispatchEvent(new CustomEvent("kernel-cell-focus", { detail: { cell: n } }))}>[{n}]</RowButton>
+  );
+}
+
+const TRACE_MAX = 6;
+
+/** Une famille de la ligne de provenance : un verbe, puis des noms. */
+function TraceGroup({ verb, names }: { verb: string; names: ReactElement[] }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? names : names.slice(0, TRACE_MAX);
+  return <>
+    {verb}{shown.map((name, i) => <Fragment key={name.key}>{i ? ", " : " "}{name}</Fragment>)}
+    {shown.length < names.length ? <> <RowButton className="kernel-ref" title={t("kernel.show-all-plain")}
+      onClick={() => setAll(true)}>+{names.length - shown.length}</RowButton></> : null}
+  </>;
+}
+
+/** Provenance d'une cellule, en une ligne : ce qu'elle a lu et utilisé, puis ce
+ *  qu'elle a créé, modifié et écrit. Un fichier du projet s'ouvre au clic, son
+ *  empreinte est dans l'infobulle ; son état ne se dit que s'il a changé. */
+function Trace({ cell, projectRoot }: { cell: KernelCell; projectRoot?: string }) {
+  const lineage = cell.lineage;
   const prints = new Map((cell.prints ?? []).map((p) => [p.path, p]));
   const stale = new Map((cell.stale ?? []).map((s) => [s.path, s]));
-  const entries = [
-    ...(cell.filesRead ?? []).map((file) => ({ kind: "read" as const, file })),
-    ...(cell.filesWritten ?? []).map((file) => ({ kind: "written" as const, file })),
-  ];
-  if (!entries.length) return null;
+  const file = (path: string) => {
+    const rel = projectRel(path, projectRoot);
+    const sha = prints.get(path)?.sha256;
+    const change = stale.get(path);
+    const title = sha ? `${path}\nsha256 ${sha}` : path;
+    return (
+      <span key={path} className="kernel-trace-item">
+        {rel
+          ? <RowButton className="kernel-trace-file" title={title}
+              onClick={() => window.dispatchEvent(new CustomEvent("chat-open-file", { detail: { rel, line: null } }))}>{baseName(path)}</RowButton>
+          : <code title={title}>{baseName(path)}</code>}
+        {change ? <> <span className="kernel-trace-change">{change.state === "missing" ? t("kernel.file-missing")
+          : t("kernel.file-modified", { time: clock(change.mtimeMs ? new Date(change.mtimeMs).toISOString() : undefined) })}</span></> : null}
+      </span>
+    );
+  };
+  const name = (n: string) => <code key={n}>{n}</code>;
+  const groups = [
+    { verb: t("kernel.reads"), names: (cell.filesRead ?? []).map(file) },
+    { verb: t("kernel.uses"), names: (lineage?.uses ?? []).map((u) => (
+      <span key={u.name} className="kernel-trace-item"><code>{u.name}</code>{u.cell != null ? <> <CellRef n={u.cell} /></> : null}</span>
+    )) },
+    { verb: t("kernel.creates"), names: (lineage?.created ?? []).map(name) },
+    { verb: t("kernel.modifies"), names: (lineage?.modified ?? []).map(name) },
+    { verb: t("kernel.writes"), names: (cell.filesWritten ?? []).map(file) },
+  ].filter((group) => group.names.length);
+  if (!groups.length) return null;
   return (
-    <div className="kernel-files">
-      {entries.map(({ kind, file }) => {
-        const rel = projectRel(file, projectRoot);
-        const label = t(kind === "read" ? "kernel.read-one" : "kernel.written-one");
-        const print = kind === "read" ? prints.get(file) : undefined;
-        const change = kind === "read" ? stale.get(file) : undefined;
-        const content = <>
-          {Icon[kind]}<span className="kernel-file-kind">{label}</span><span className="kernel-file-name">{baseName(file)}</span>
-          {print?.sha256 ? <span className="kernel-file-sha" title={print.sha256}>sha {shortSha(print.sha256)}</span> : null}
-          {print ? (
-            <span className="kernel-file-state" data-state={change?.state ?? "same"}>
-              {change?.state === "missing" ? t("kernel.file-missing")
-                : change?.state === "modified" ? t("kernel.file-modified", { time: clock(change.mtimeMs ? new Date(change.mtimeMs).toISOString() : undefined) })
-                : t("kernel.file-same")}
-            </span>
-          ) : null}
-        </>;
-        const title = print?.sha256 ? `${file}\nsha256 ${print.sha256}` : file;
-        return rel
-          ? <RowButton key={`${kind}:${file}`} className="kernel-file" title={title}
-              onClick={() => window.dispatchEvent(new CustomEvent("chat-open-file", { detail: { rel, line: null } }))}>{content}</RowButton>
-          : <span key={`${kind}:${file}`} className="kernel-file" title={title}>{content}</span>;
-      })}
-    </div>
+    <p className="kernel-trace">
+      {groups.map((group, i) => <Fragment key={group.verb}>{i ? " · " : null}<TraceGroup {...group} /></Fragment>)}
+    </p>
   );
 }
 
@@ -201,7 +241,7 @@ function ReplayBadge({ cell }: { cell: KernelCell }) {
     : mark.status === "files" ? "kernel.replay-files"
     : mark.status === "differs" ? "kernel.replay-differs" : "kernel.replay-error");
   return (
-    <span className="kernel-badge" data-tone={mark.status === "same" ? "ok" : mark.status === "files" ? "muted" : "warn"}
+    <span className="kernel-badge" data-tone={mark.status === "same" ? "ok" : mark.status === "files" ? undefined : "warn"}
       title={[t("kernel.replay-at", { time: clock(mark.at) }), mark.detail].filter(Boolean).join("\n")}>
       {mark.status === "same" ? Icon.check : Icon.warn}{label}
     </span>
@@ -213,63 +253,54 @@ type CellActions = {
   onEdit: (id: number | null) => void;
 };
 
-function CellHead({ cell, threadId, canEdit, actions }: { cell: KernelCell; threadId: string; canEdit: boolean; actions: CellActions }) {
+/** D'où vient une cellule qui n'est pas de l'agent, si le titre de son groupe
+ *  ne le dit pas déjà. */
+function CellNote({ cell }: { cell: KernelCell }) {
+  const from = cell.resumedFrom;
+  if (from) {
+    return <span className="kernel-cell-note" title={t("kernel.resumed-from", { title: from.title || t("kernel.untitled"), n: from.cell })}>
+      {t("kernel.resumed-short", { n: from.cell })}</span>;
+  }
+  if (cell.author === "user" && cell.fromCell != null) return <span className="kernel-cell-note">{t("kernel.user-from", { n: cell.fromCell })}</span>;
+  return null;
+}
+
+function CellTime({ cell }: { cell: KernelCell }) {
+  return (
+    <span className="kernel-cell-time">
+      <span>{clock(cell.startedAt)}</span>
+      {cell.durationMs != null ? <span>{formatRunDuration(cell.durationMs, getResolvedLanguage())}</span> : null}
+    </span>
+  );
+}
+
+function CellHead({ cell, canEdit, actions }: { cell: KernelCell; canEdit: boolean; actions: CellActions }) {
   const running = cell.status === "running";
   const elapsed = useElapsed(cell.startedAt, running);
   const [copied, setCopied] = useState(false);
   const copyLabel = copied ? t("kernel.copied") : t("kernel.copy");
-  const stale = !!cell.stale?.length;
   return (
     <div className="kernel-cell-head">
-      <RowButton className="kernel-cell-title" aria-expanded="true" disabled={running}
+      {/* Le numéro est dans la gouttière : sans but énoncé, la tête ne le répète pas. */}
+      <RowButton className="kernel-cell-title" aria-label={cell.purpose || t("kernel.cell-n", { n: cell.id })} aria-expanded="true" disabled={running}
         title={t("kernel.fold")} onClick={() => actions.onToggle(cell.id)}>
-        {Icon.chevron}<span>{cell.purpose || t("kernel.cell-n", { n: cell.id })}</span>
+        {Icon.chevron}{cell.purpose ? <span>{cell.purpose}</span> : null}
       </RowButton>
-      {cell.author === "user" ? (
-        <span className="kernel-badge" data-tone="muted" title={cell.resumedFrom
-          ? t("kernel.resumed-from", { title: cell.resumedFrom.title || t("kernel.untitled"), n: cell.resumedFrom.cell }) : undefined}>
-          {Icon.user}{cell.resumedFrom ? t("kernel.resumed-short", { n: cell.resumedFrom.cell })
-            : cell.fromCell != null ? t("kernel.user-from", { n: cell.fromCell }) : t("kernel.user-own")}</span>
-      ) : null}
-      {stale ? <span className="kernel-badge" data-tone="warn">{Icon.warn}{t("kernel.stale")}</span> : null}
+      <CellNote cell={cell} />
+      {cell.stale?.length ? <span className="kernel-badge" data-tone="warn">{Icon.warn}{t("kernel.stale")}</span> : null}
       <ReplayBadge cell={cell} />
-      {running ? <>
-        <span className="kernel-cell-live" title={t("kernel.running-for", { s: elapsed })}>{elapsed} s</span>
-        <IconButton size="s" className="ghost kernel-interrupt" label={t("kernel.interrupt")} title={t("kernel.interrupt")}
-          onClick={() => void kernelCommand(threadId, "interrupt").catch(() => {})}>
-          {Icon.stop}
+      <span className="kernel-cell-tools">
+        {canEdit && !running ? (
+          <IconButton size="s" label={t("kernel.edit")} title={t("kernel.edit")} onClick={() => actions.onEdit(cell.id)}>{Icon.edit}</IconButton>
+        ) : null}
+        <IconButton size="s" label={copyLabel} title={copyLabel}
+          onClick={() => { void navigator.clipboard?.writeText(cell.code).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }); }}>
+          {copied ? Icon.check : Icon.copy}
         </IconButton>
-      </> : <>
-        {cell.status === "error" ? <span className="kernel-cell-error">{t("kernel.error")}</span> : null}
-        <span className="kernel-cell-time">{clock(cell.startedAt)}</span>
-        <span>{duration(cell.durationMs)}</span>
-      </>}
-      {canEdit && !running ? (
-        <Button variant="ghost" size="xs" className="kernel-reveal" onClick={() => actions.onEdit(cell.id)}>{Icon.edit}{t("kernel.edit")}</Button>
-      ) : null}
-      <IconButton size="s" className="ghost kernel-copy kernel-reveal" label={copyLabel} title={copyLabel}
-        onClick={() => { void navigator.clipboard?.writeText(cell.code).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }); }}>
-        {copied ? Icon.check : Icon.copy}
-      </IconButton>
-    </div>
-  );
-}
-
-/** Ce que la cellule a lu, créé et modifié parmi les variables du noyau. */
-function LineageRow({ cell }: { cell: KernelCell }) {
-  const l = cell.lineage;
-  const uses = l?.uses ?? [];
-  const created = l?.created ?? [];
-  const modified = l?.modified ?? [];
-  if (!uses.length && !created.length && !modified.length) return null;
-  const chips = (names: string[]) => names.slice(0, 8).map((n) => <span key={n} className="kernel-chip">{n}</span>);
-  return (
-    <div className="kernel-lineage">
-      {uses.length ? <><span>{t("kernel.uses")}</span>{uses.slice(0, 8).map((u) => (
-        <span key={u.name} className="kernel-chip">{u.name}{u.cell != null ? <span className="kernel-chip-cell"> [{u.cell}]</span> : null}</span>
-      ))}</> : null}
-      {created.length ? <><span>{t("kernel.creates")}</span>{chips(created)}</> : null}
-      {modified.length ? <><span>{t("kernel.modifies")}</span>{chips(modified)}</> : null}
+      </span>
+      {running
+        ? <span className="kernel-cell-time" title={t("kernel.running-for", { s: elapsed })}>{elapsed} s</span>
+        : <CellTime cell={cell} />}
     </div>
   );
 }
@@ -283,7 +314,7 @@ function DiffRow({ cell }: { cell: KernelCell }) {
     <div className="kernel-diff">
       {[...new Set([...diff.removed.slice(0, 3).map((l) => `− ${l.trim()}`), ...diff.added.slice(0, 3).map((l) => `+ ${l.trim()}`)])]
         .map((line) => <code key={line} data-kind={line.startsWith("+") ? "add" : "del"}>{line}</code>)}
-      <span>{t("kernel.lines-changed", { n: lines })}</span>
+      <span>{count("kernel.lines-changed", lines)}</span>
     </div>
   );
 }
@@ -307,7 +338,7 @@ function CellEditor({ cell, threadId, nextId, onDone }: { cell: KernelCell; thre
     setError(null);
     kernelCommand(threadId, "rerun", { code, fromCell: cell.id })
       .then(onDone)
-      .catch((e: Error) => { setBusy(false); setError(e.message.replace(/^[a-z_]+ — /u, "")); });
+      .catch((e: Error) => { setBusy(false); setError(plain(e.message)); });
   };
   return (
     <div className="kernel-editor">
@@ -364,7 +395,7 @@ function FreeCell({ threadId, nextId, disabled, onResume }: {
           onChange={(e) => { setCode(e.target.value); fit(e.target); }}
           onKeyDown={(e) => { if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); submit(); } }} />
         <kbd className="kernel-new-key" aria-hidden="true">⇧↵</kbd>
-        <IconButton size="s" className="ghost kernel-new-run" label={t("kernel.run-as", { n: nextId })} title={t("kernel.run-as", { n: nextId })}
+        <IconButton size="s" className="kernel-new-run" label={t("kernel.run-as", { n: nextId })} title={t("kernel.run-as", { n: nextId })}
           disabled={busy || disabled || !code.trim()} onClick={submit}>
           {busy ? <Spinner size={12} aria-hidden="true" /> : Icon.play}
         </IconButton>
@@ -444,7 +475,7 @@ function CellOutputs({ cell }: { cell: KernelCell }) {
     ) : null}
     {cell.error ? (
       <Clamped text={traceback} max={OUT_LINES}>
-        <pre className="kernel-out kernel-error" data-part="output">
+        <pre className="kernel-out" data-part="output">
           <span className="kernel-ename">{cell.error.ename}</span>{cell.error.evalue ? `: ${cell.error.evalue}` : ""}
           {traceback ? <span className="kernel-traceback">{`\n${traceback}`}</span> : null}
         </pre>
@@ -462,31 +493,32 @@ export const KernelCellView = memo(function KernelCellView({ cell, threadId, pro
   // Même raison que dans CellOutputs : le chrono d'une cellule en cours
   // rerend chaque seconde.
   const code = useMemo(() => ({ __html: highlightCode(cell.code, "python") }), [cell.code]);
+  const running = cell.status === "running";
+  const num = <span className="kernel-cell-num" aria-hidden="true">{running ? <Spinner size={12} aria-hidden="true" /> : cell.id}</span>;
   if (folded) {
     return (
       <article className="kernel-cell" data-status={cell.status} data-cell={cell.id} data-folded="true" data-testid="kernel-cell">
+        {num}
         <RowButton className="kernel-cell-fold" aria-expanded="false" title={t("kernel.unfold")} onClick={() => actions.onToggle(cell.id)}>
           {Icon.chevron}
-          <span className="kernel-cell-num">{cell.id}</span>
-          <span className="kernel-cell-fold-title">{cell.purpose || firstLine(cell.code)}</span>
-          {cell.author === "user" ? <span className="kernel-badge" data-tone="muted">{Icon.user}</span> : null}
+          <span className="kernel-cell-fold-title" data-named={!!cell.purpose}>{cell.purpose || firstLine(cell.code)}</span>
+          <CellNote cell={cell} />
           <ReplayBadge cell={cell} />
-          {cell.status === "error" ? <span className="kernel-cell-error">{t("kernel.error")}</span>
-            : cell.replay && cell.replay.status !== "skipped" ? null : <span className="kernel-ok">{Icon.check}</span>}
-          <span className="kernel-cell-time">{clock(cell.startedAt)}</span>
-          <span>{duration(cell.durationMs)}</span>
+          {cell.status === "error" ? <span className="kernel-cell-error">{t("kernel.error")}</span> : null}
+          <CellTime cell={cell} />
         </RowButton>
       </article>
     );
   }
   return (
     <article className="kernel-cell" data-status={cell.status} data-cell={cell.id} data-testid="kernel-cell">
-      <span className="kernel-cell-num" aria-hidden="true">{cell.status === "running" ? <Spinner size={12} aria-hidden="true" /> : cell.id}</span>
+      {num}
       <div className="kernel-cell-body">
-        {editing ? <span className="kernel-cell-head kernel-editing">{cell.purpose ? <span className="kernel-cell-title-text">{cell.purpose}</span> : null}<span className="kernel-meta-end">{t("kernel.editing")}</span></span>
-          : <CellHead cell={cell} threadId={threadId} canEdit={!!canEdit} actions={actions} />}
+        {editing
+          ? <div className="kernel-cell-head">{cell.purpose ? <span className="kernel-cell-title"><span>{cell.purpose}</span></span> : null}
+              <span className="kernel-cell-time">{t("kernel.editing")}</span></div>
+          : <CellHead cell={cell} canEdit={!!canEdit} actions={actions} />}
         <DiffRow cell={cell} />
-        <LineageRow cell={cell} />
         {editing
           ? <CellEditor cell={cell} threadId={threadId} nextId={nextId ?? cell.id + 1} onDone={() => actions.onEdit(null)} />
           : <Clamped text={cell.code} max={CODE_LINES}><pre className="kernel-code hljs" data-part="code"><code dangerouslySetInnerHTML={code} /></pre></Clamped>}
@@ -496,7 +528,7 @@ export const KernelCellView = memo(function KernelCellView({ cell, threadId, pro
             {cell.figures.map((path) => <KernelFigure key={path} path={path} threadId={threadId} cell={cell.id} />)}
           </div>
         ) : null}
-        <Files cell={cell} projectRoot={projectRoot} />
+        <Trace cell={cell} projectRoot={projectRoot} />
       </div>
     </article>
   );
@@ -578,74 +610,99 @@ function SelectionBar({ picked, onDone }: { picked: Picked; onDone: () => void }
   return <div ref={ref} className="sel-toolbar kernel-selection" style={{ left: picked.x, top: picked.y - 44 }} />;
 }
 
-function EnvMenu({ threadId, current, disabled }: { threadId: string; current?: string; disabled: boolean }) {
+/** Origine d'un environnement, là où son nom ne la dit pas déjà. */
+const ENV_ORIGIN: Record<string, string> = { conda: "conda", "claude-science": "Claude Science" };
+
+/** L'environnement du noyau, en tête de barre comme dans un cahier : son point
+ *  dit l'état, son menu en change ou arrête le noyau. */
+function EnvMenu({ threadId, state, current, running }: {
+  threadId: string; state: KernelState; current?: string; running: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [envs, setEnvs] = useState<KernelEnv[] | null>(null);
   useEffect(() => {
     if (!open || envs) return;
     void kernelCommand<{ envs: KernelEnv[] }>(threadId, "envs").then((r) => setEnvs(r.envs)).catch(() => setEnvs([]));
   }, [open, envs, threadId]);
+  // Le temps de les chercher sur le disque, celui en service est déjà connu.
+  const known = envs ?? (current ? [{ name: current, source: "" }] : []);
   return (
     <LazyDropdownMenu
       open={open}
       onOpenChange={setOpen}
       align="start"
-      sideOffset={6}
-      className="kernel-env-menu"
       label={t("kernel.env")}
       header={t("kernel.env")}
       footer={<span className="kernel-env-note">{t("kernel.env-note")}</span>}
-      items={(envs ?? []).map((env) => ({
-        key: env.name,
-        label: <span className="kernel-env-row"><span>{env.name}</span><span className="kernel-env-source">{env.source}</span></span>,
-        checked: env.name === current,
-        onSelect: () => { if (env.name !== current) void kernelCommand(threadId, "restart", { env: env.name }).catch(() => {}); },
-      }))}
+      items={[
+        ...known.map((env) => ({
+          key: env.name,
+          label: <span className="kernel-env-row"><span>{env.name}</span>{ENV_ORIGIN[env.source] ? <small>{ENV_ORIGIN[env.source]}</small> : null}</span>,
+          checked: env.name === current,
+          keepOpen: false,
+          disabled: state.key === "busy",
+          onSelect: () => { if (env.name !== current) void command(threadId, "restart", { env: env.name }); },
+        })),
+        ...(running ? [{ key: "__stop__", label: t("kernel.stop"), separatorBefore: known.length > 0, onSelect: () => stopKernel(threadId) }] : []),
+      ]}
       trigger={(
-        <Button variant="ghost" size="xs" className="kernel-env" disabled={disabled}>
-          <span>{current ?? t("kernel.env-default")}</span>{Icon.chevron}
+        <Button variant="ghost" size="xs" className="bar-env doc-text" title={`${t("kernel.env")} · ${state.label}`}>
+          <span className="bar-dot" data-state={state.key} aria-hidden="true" />
+          <span className="bar-env-name">{current ?? t("kernel.env-default")}</span>{Icon.chevron}
         </Button>
       )}
     />
   );
 }
 
-/** Monté seulement noyau en marche, avec une clé par démarrage : la liste
- *  repart de zéro à chaque redémarrage sans effet de remise à zéro. */
-function Variables({ threadId, live, refreshKey }: { threadId: string; live: boolean; refreshKey: string }) {
-  const [open, setOpen] = useState(true);
-  const [vars, setVars] = useState<KernelVariable[] | null>(null);
+/** Variables en mémoire, relues après chaque cellule ; un noyau redémarré
+ *  (`session`) repart d'une liste inconnue. */
+function useVariables(threadId: string, session: string | null, live: boolean, refreshKey: string): KernelVariable[] | null {
+  const [read, setRead] = useState<{ session: string; variables: KernelVariable[] } | null>(null);
   useEffect(() => {
-    if (!open || !live) return;
+    if (session == null || !live) return;
     let cancelled = false;
     void kernelCommand<{ variables: KernelVariable[] }>(threadId, "variables")
-      .then((r) => { if (!cancelled) setVars(r.variables); })
+      .then((r) => { if (!cancelled) setRead({ session, variables: r.variables }); })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [open, live, threadId, refreshKey]);
+  }, [session, live, threadId, refreshKey]);
+  return read && read.session === session ? read.variables : null;
+}
+
+/** Tiroir des variables, sous la barre : le même que dans un cahier, plus la
+ *  cellule qui a créé chacune et celle qui l'a changée en dernier. */
+function Variables({ variables }: { variables: KernelVariable[] | null }) {
   return (
-    <section className="kernel-vars" data-open={open}>
-      <RowButton className="kernel-vars-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {Icon.chevron}<span>{t("kernel.variables")}</span>{vars ? <span className="kernel-vars-count">{vars.length}</span> : null}
-      </RowButton>
-      {open && vars?.length ? (
-        <div className="kernel-vars-list">
-          <table aria-label={t("kernel.variables")}>
-            <tbody>
-              {vars.map((v) => (
-                <tr key={v.name} title={v.repr}>
-                  <td className="kernel-var-name">{v.name}</td>
-                  <td className="kernel-var-type">{v.type.split(".").pop()}</td>
-                  <td className="kernel-var-size">{variableSize(v)}</td>
-                  <td className="kernel-var-origin">{v.origin?.created != null ? t("kernel.created-in", { n: v.origin.created }) : ""}
-                    {v.origin?.modified != null ? <span className="kernel-var-modified"> · {t("kernel.modified-in", { n: v.origin.modified })}</span> : null}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-      {open && vars && !vars.length ? <p className="kernel-vars-empty">{t("kernel.variables-empty")}</p> : null}
+    <section className="bar-drawer kernel-vars" aria-label={t("kernel.variables")}>
+      {variables?.length ? (
+        <table>
+          <thead>
+            <tr>
+              <th>{t("notebook.var-name")}</th>
+              <th>{t("notebook.var-type")}</th>
+              <th>{t("notebook.var-shape")}</th>
+              <th className="is-repr">{t("notebook.var-preview")}</th>
+              <th>{t("kernel.var-cell")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {variables.map((v) => (
+              <tr key={v.name}>
+                <td><code>{v.name}</code></td>
+                <td>{v.type.split(".").pop()}</td>
+                <td>{variableSize(v)}</td>
+                <td className="is-repr" title={v.repr}>{v.repr}</td>
+                <td title={[v.origin?.created != null ? t("kernel.created-in", { n: v.origin.created }) : "",
+                  v.origin?.modified != null ? t("kernel.modified-in", { n: v.origin.modified }) : ""].filter(Boolean).join(" · ")}>
+                  {v.origin?.created != null ? <CellRef n={v.origin.created} /> : null}
+                  {v.origin?.modified != null ? <> → <CellRef n={v.origin.modified} /></> : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : <p>{variables ? t("kernel.variables-empty") : <Spinner size={12} />}</p>}
     </section>
   );
 }
@@ -658,21 +715,20 @@ function ExportMenu({ threadId }: { threadId: string }) {
         void showSuccess(t("kernel.exported", { path: r.rel }));
         window.dispatchEvent(new CustomEvent("chat-open-file", { detail: { rel: r.rel, line: null } }));
       })
-      .catch((e: Error) => void showError(e.message.replace(/^[a-z_]+ — /u, "")));
+      .catch((e: Error) => void showError(plain(e.message)));
   };
   return (
     <LazyDropdownMenu
       open={open}
       onOpenChange={setOpen}
       align="end"
-      sideOffset={6}
       label={t("kernel.export")}
       header={t("kernel.export-header")}
       items={[
         { key: "py", label: t("kernel.export-py"), onSelect: () => run("py") },
         { key: "ipynb", label: t("kernel.export-ipynb"), onSelect: () => run("ipynb") },
       ]}
-      trigger={<Button variant="ghost" size="xs">{Icon.export}{t("kernel.export")}</Button>}
+      trigger={<Button variant="ghost" title={t("kernel.export")}><DownloadIcon /><span className="bar-name">{t("kernel.export")}</span></Button>}
     />
   );
 }
@@ -708,14 +764,14 @@ function ResumeRow({ threadId, source, open, onToggle, disabled, onStarted }: {
     <li className="kernel-resume-row">
       <RowButton className="kernel-resume-head" aria-expanded={open} onClick={onToggle}>
         {Icon.chevron}<span className="kernel-resume-name">{source.title || t("kernel.untitled")}</span>
-        <span className="kernel-resume-meta">{t("kernel.resume-meta", { n: source.cells, when: when(source.lastAt) })}</span>
+        <span className="kernel-resume-meta">{count("kernel.cells-count", source.cells)} · {when(source.lastAt)}</span>
       </RowButton>
       {open ? (
         <div className="kernel-resume-body">
           <ol className="kernel-resume-cells">
             {cells.map((c) => (
               <li key={c.id} data-status={c.status}>
-                <span className="kernel-resume-n">[{c.id}]</span>
+                <span className="kernel-resume-n">{c.id}</span>
                 <span className="kernel-resume-what">{c.purpose || firstLine(c.code)}</span>
                 {c.status === "error" ? <span className="kernel-cell-error">{t("kernel.error")}</span> : null}
               </li>
@@ -723,7 +779,7 @@ function ResumeRow({ threadId, source, open, onToggle, disabled, onStarted }: {
           </ol>
           <div className="kernel-editor-bar">
             <Button variant="secondary" size="xs" loading={busy} disabled={disabled || !source.ok} onClick={start}>
-              {Icon.replay}{t("kernel.resume-run", { n: source.ok })}
+              {Icon.replay}{count("kernel.resume-run", source.ok)}
             </Button>
             <span className="kernel-editor-note">{t("kernel.resume-note")}</span>
           </div>
@@ -755,71 +811,89 @@ function ResumeList({ threadId, threads, disabled, onStarted }: {
 function StartButton({ threadId }: { threadId: string }) {
   const [busy, setBusy] = useState(false);
   return (
-    <Button variant="secondary" size="xs" loading={busy} onClick={() => {
+    <Button variant="ghost" title={t("kernel.start")} loading={busy} onClick={() => {
       setBusy(true);
-      kernelCommand(threadId, "restart")
-        .catch((e: Error) => void showError(plain(e.message)))
-        .finally(() => setBusy(false));
-    }}>{Icon.play}{t("kernel.start")}</Button>
+      void command(threadId, "restart").finally(() => setBusy(false));
+    }}><PlayIcon /><span className="bar-name">{t("kernel.start")}</span></Button>
   );
 }
 
-function KernelHeader({ threadId, threadTitle, enabled, status, hasCells, replay, resume }: {
-  threadId: string; threadTitle?: string; enabled: boolean; status: KernelStatus | null; hasCells: boolean;
+function KernelBar({ threadId, enabled, state, status, hasCells, replay, resume, variables, varsOpen, onToggleVars }: {
+  threadId: string; enabled: boolean; state: KernelState; status: KernelStatus | null; hasCells: boolean;
   replay: ReplayState | null; resume: ResumeState | null;
+  variables: KernelVariable[] | null; varsOpen: boolean; onToggleVars: () => void;
 }) {
-  const state = stateOf(enabled, status);
   const resuming = resume?.state === "running";
-  const replaying = replay?.state === "running" || resuming;
+  const replaying = replay?.state === "running";
+  const running = enabled && !!status?.running;
+  const settled = !replaying && !resuming;
   return (
-    <header className="kernel-head">
-      <div className="kernel-titles">
-        <h2>{t("kernel.panel-title")}</h2>
-        {threadTitle ? <p>{t("kernel.thread", { title: threadTitle })}</p> : null}
-      </div>
-      <span className="kernel-state" data-state={replaying ? "busy" : state.key} role="status"><span className="kernel-dot" />
-        {replay?.state === "running" ? t("kernel.replaying", { done: replay.done, total: replay.total })
-          : resuming ? t("kernel.resuming", { done: resume.done, total: resume.total }) : state.label}</span>
+    <SurfaceBar>
+      {enabled
+        ? <EnvMenu threadId={threadId} state={state} running={running} current={running ? status?.kernel?.env.name : undefined} />
+        : <span className="bar-env"><span className="bar-dot" data-state={state.key} aria-hidden="true" />{state.label}</span>}
+      {/* Au même endroit : démarrer, ou interrompre ce qui tourne. */}
+      {enabled && status && !running && settled ? <StartButton threadId={threadId} /> : null}
+      {running && status?.busyCell != null ? (
+        <IconButton label={t("kernel.interrupt")} title={t("kernel.interrupt")} onClick={() => void command(threadId, "interrupt")}><SquareIcon /></IconButton>
+      ) : null}
+      {running && settled ? (
+        <IconButton label={t("kernel.restart")} title={t("kernel.restart")} onClick={() => void command(threadId, "restart")}><RotateCwIcon /></IconButton>
+      ) : null}
+      <BarGap />
       {enabled && hasCells && !resuming ? (replaying
-        ? <Button variant="ghost" size="xs" onClick={() => void kernelCommand(threadId, "cancelReplay").catch(() => {})}>{Icon.stop}{t("kernel.replay-stop")}</Button>
-        : <Button variant="ghost" size="xs" disabled={status?.busyCell != null} title={t("kernel.replay-hint")}
-            onClick={() => void kernelCommand(threadId, "replay").catch((e: Error) => void showError(e.message.replace(/^[a-z_]+ — /u, "")))}>
-            {Icon.replay}{t("kernel.replay")}
-          </Button>) : null}
+        ? <Button variant="ghost" title={t("kernel.replay-stop")} onClick={() => void command(threadId, "cancelReplay")}>
+            <SquareIcon /><span className="bar-name">{t("kernel.replay-stop")}</span></Button>
+        : <Button variant="ghost" title={t("kernel.replay-hint")} aria-label={t("kernel.replay")} disabled={status?.busyCell != null}
+            onClick={() => void command(threadId, "replay")}>
+            <ListRestartIcon /><span className="bar-name">{t("kernel.replay")}</span></Button>) : null}
       {hasCells ? <ExportMenu threadId={threadId} /> : null}
-      {enabled && status && !status.running && !replaying ? <StartButton threadId={threadId} /> : null}
-      {enabled && status?.running && !replaying ? <>
-        <Button variant="ghost" size="xs" onClick={() => void kernelCommand(threadId, "restart").catch(() => {})}>{Icon.restart}{t("kernel.restart")}</Button>
-        <Button variant="ghost" size="xs" onClick={() => stopKernel(threadId)}>{Icon.stop}{t("kernel.stop-short")}</Button>
-      </> : null}
-    </header>
+      {running ? (
+        <Button variant="ghost" className="doc-text" aria-expanded={varsOpen} onClick={onToggleVars}>
+          {t("kernel.variables")}{variables?.length ? <span className="bar-count">{variables.length}</span> : null}
+        </Button>
+      ) : null}
+    </SurfaceBar>
   );
 }
 
-/** Versions des paquets chargés : les premiers, puis « +N paquets ». */
-const PACKAGES_SHOWN = 3;
-
-function KernelMeta({ threadId, status, cellCount }: { threadId: string; status: KernelStatus | null; cellCount: number }) {
-  const kernel = status?.running ? status.kernel : undefined;
-  const packages = status?.packages ?? [];
-  const shown = packages.slice(0, PACKAGES_SHOWN);
-  const more = Math.max(0, (status?.packagesTotal ?? packages.length) - shown.length);
-  const all = packages.map((p) => `${p.name} ${p.version}`).join("\n");
+/** Python et son environnement ; au clic, les paquets importés et l'empreinte
+ *  de l'ensemble : ce qu'il faut pour refaire le calcul ailleurs. */
+function Packages({ status, version }: { status: KernelStatus; version: string }) {
+  const imported = status.packages ?? [];
+  if (status.packagesTotal == null) return <span>Python {version}</span>;
   return (
-    <div className="kernel-meta">
-      <EnvMenu threadId={threadId} current={kernel?.env.name} disabled={status?.busyCell != null} />
-      {kernel ? <>
-        <span>Python {kernel.pythonVersion}</span>
-        {shown.map((p) => <span key={p.name} className="kernel-pkg">· {p.name} {p.version}</span>)}
-        {more ? <span className="kernel-pkg-more" title={[all, status?.envSha256 ? `env sha256 ${status.envSha256}` : ""].filter(Boolean).join("\n")}>
-          {t("kernel.packages-more", { n: more })}</span> : null}
-        <span aria-hidden="true">·</span>
-        <span className="kernel-cwd" title={kernel.cwd}>{shortCwd(kernel.cwd)}</span>
+    <Popover>
+      <PopoverTrigger render={<Button variant="ghost" size="xs" />}>
+        <span>Python {version}</span><span>· {count("kernel.packages", status.packagesTotal)}</span>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" plain className="kernel-packages">
+        {imported.length ? <>
+          <PopoverTitle className="kernel-packages-title">{t("kernel.packages-title")}</PopoverTitle>
+          <dl>{imported.map((p) => <div key={p.name}><dt>{p.name}</dt><dd>{p.version}</dd></div>)}</dl>
+        </> : null}
+        {status.envSha256 ? <p title={status.envSha256}>{t("kernel.env-print", { sha: status.envSha256.slice(0, 12) })}</p> : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Où tourne le noyau à gauche, son état à droite. Coupé, la barre le dit déjà. */
+function KernelFoot({ enabled, status, state, cells }: {
+  enabled: boolean; status: KernelStatus | null; state: KernelState; cells: number;
+}) {
+  const kernel = enabled && status?.running ? status.kernel : undefined;
+  if (!enabled && !cells) return null;
+  return (
+    <SurfaceFoot>
+      {status && kernel ? <>
+        <span className="doc-where" title={kernel.cwd}>{shortCwd(kernel.cwd)}</span>
+        <Packages status={status} version={kernel.pythonVersion} />
       </> : null}
-      <span className="kernel-meta-end">
-        {t("kernel.cells-count", { n: cellCount })}{kernel ? ` · ${t("kernel.started-at", { time: clock(kernel.startedAt) })}` : ""}
-      </span>
-    </div>
+      <BarGap />
+      {cells ? <span>{count("kernel.cells-count", cells)}</span> : null}
+      {enabled ? <span role="status" title={kernel?.startedAt ? t("kernel.started-at", { time: when(kernel.startedAt) }) : undefined}>{state.label}</span> : null}
+    </SurfaceFoot>
   );
 }
 
@@ -827,41 +901,40 @@ function KernelMeta({ threadId, status, cellCount }: { threadId: string; status:
 function KernelNotices({ replay, chain, resume, threads }: {
   replay: ReplayState | null; chain: ChainCheck | null; resume: ResumeState | null; threads: ProjectThread[];
 }) {
-  const lines: { tone: "ok" | "warn"; text: string }[] = [];
+  const lines: { tone: NoticeTone; text: string }[] = [];
   if (resume?.state === "done") {
     const title = threads.find((s) => s.threadId === resume.fromThread)?.title || t("kernel.untitled");
-    lines.push({ tone: resume.error ? "warn" : "ok", text: [t("kernel.resume-done", { title, n: resume.done }), resume.error ? plain(resume.error) : ""].filter(Boolean).join(" · ") });
+    lines.push({
+      tone: resume.error ? "warning" : "success",
+      text: [t(resume.done === 1 ? "kernel.resume-done-one" : "kernel.resume-done", { title, n: resume.done }), resume.error ? plain(resume.error) : ""].filter(Boolean).join(" · "),
+    });
   }
-  if (chain?.brokenAt != null) lines.push({ tone: "warn", text: t("kernel.chain-broken", { n: chain.brokenAt }) });
+  if (chain?.brokenAt != null) lines.push({ tone: "warning", text: t("kernel.chain-broken", { n: chain.brokenAt }) });
   if (replay?.state === "done") {
-    if (replay.error) lines.push({ tone: "warn", text: replay.error.replace(/^[a-z_]+ — /u, "") });
+    if (replay.error) lines.push({ tone: "warning", text: plain(replay.error) });
     else if (replay.summary) {
       const s = replay.summary;
       const off = s.differs + s.error;
       const parts = [t("kernel.replay-summary", { same: s.same + s.files, total: s.total })];
-      if (s.differs) parts.push(t("kernel.replay-summary-differs", { n: s.differs }));
+      if (s.differs) parts.push(count("kernel.replay-summary-differs", s.differs));
       if (s.error) parts.push(t("kernel.replay-summary-error", { n: s.error }));
       if (s.cancelled) parts.push(t("kernel.replay-summary-cancelled"));
       if (s.adopted) parts.push(t("kernel.replay-summary-adopted"));
-      lines.push({ tone: off || s.cancelled ? "warn" : "ok", text: parts.join(" · ") });
+      lines.push({ tone: off || s.cancelled ? "warning" : "success", text: parts.join(" · ") });
     }
   }
   if (!lines.length) return null;
-  return <>{lines.map((l) => (
-    <p key={l.text} className="kernel-notice" data-tone={l.tone} role="status">{l.tone === "ok" ? Icon.check : Icon.warn}{l.text}</p>
-  ))}</>;
+  return <div className="kernel-notices">{lines.map((l) => <InlineNotice key={l.text} tone={l.tone}>{l.text}</InlineNotice>)}</div>;
 }
 
 function KernelEmpty({ enabled }: { enabled: boolean }) {
-  return (
-    <div className="kernel-empty">
-      <p>{t(enabled ? "kernel.empty" : "kernel.empty-off")}</p>
-      {!enabled ? <Button variant="secondary" size="sm" onClick={() => window.dispatchEvent(new CustomEvent("kernel-toggle"))}>{t("kernel.turn-on")}</Button> : null}
-    </div>
-  );
+  return enabled
+    ? <EmptyState title={t("kernel.empty-title")} description={t("kernel.empty")} />
+    : <EmptyState title={t("kernel.empty-off-title")} description={t("kernel.empty-off")}
+        actions={<Button variant="secondary" onClick={() => window.dispatchEvent(new CustomEvent("kernel-toggle"))}>{t("kernel.turn-on")}</Button>} />;
 }
 
-type SurfaceProps = { threadTitle?: string; enabled: boolean; projectRoot?: string; visible: boolean };
+type SurfaceProps = { enabled: boolean; projectRoot?: string; visible: boolean };
 
 type CellGroup = { key: string; turnId?: string | null; prompt?: string | null; user: boolean; resumed?: string; cells: KernelCell[] };
 
@@ -897,7 +970,7 @@ function GroupHead({ group, folded, onToggleAll }: { group: CellGroup; folded: b
         {!group.user && group.prompt ? <span className="kernel-group-prompt"> « {group.prompt} »</span> : null}
       </span>
       {group.cells.length > 1 || folded ? (
-        <Button variant="ghost" size="xs" onClick={onToggleAll}>{folded ? t("kernel.unfold-all") : t("kernel.fold-all")}</Button>
+        <Button variant="ghost" size="xs" className="kernel-group-fold" onClick={onToggleAll}>{folded ? t("kernel.unfold-all") : t("kernel.fold-all")}</Button>
       ) : null}
     </div>
   );
@@ -905,17 +978,20 @@ function GroupHead({ group, folded, onToggleAll }: { group: CellGroup; folded: b
 
 /** Noyau d'un fil ; remonté (clé) quand on change de fil, la sélection et le
  *  défilement repartent donc à neuf. */
-function KernelThread({ threadId, threadTitle, enabled, projectRoot, visible }: SurfaceProps & { threadId: string }) {
+function KernelThread({ threadId, enabled, projectRoot, visible }: SurfaceProps & { threadId: string }) {
   const { cells, status, chain, replay, resume } = useKernelCells(threadId, visible);
   const threads = useProjectThreads(threadId, enabled && visible);
   const [showResume, setShowResume] = useState(false);
-  const busy = status?.busyCell != null || replay?.state === "running" || resume?.state === "running";
+  const [varsOpen, setVarsOpen] = useState(false);
+  const state = stateOf(enabled, status, replay, resume);
+  const busy = state.key === "busy";
   const scroller = useRef<HTMLDivElement | null>(null);
   const { picked, setPicked } = useKernelSelection(scroller);
   const clearPicked = useCallback(() => setPicked(null), [setPicked]);
   const last = cells[cells.length - 1];
   const refreshKey = `${last?.id ?? 0}:${last?.status ?? ""}`;
   const running = enabled && !!status?.running;
+  const variables = useVariables(threadId, running ? status?.kernel?.startedAt ?? "" : null, status?.busyCell == null, refreshKey);
   const groups = useMemo(() => groupCells(cells), [cells]);
   const nextId = (last?.id ?? 0) + 1;
 
@@ -966,12 +1042,10 @@ function KernelThread({ threadId, threadTitle, enabled, projectRoot, visible }: 
 
   return (
     <div className="kernel-surface" aria-label={t("kernel.panel-title")}>
-      <KernelHeader threadId={threadId} threadTitle={threadTitle} enabled={enabled} status={status}
-        hasCells={cells.length > 0} replay={replay} resume={resume} />
-      {enabled ? <KernelMeta threadId={threadId} status={status} cellCount={cells.length} /> : null}
+      <KernelBar threadId={threadId} enabled={enabled} state={state} status={status} hasCells={cells.length > 0}
+        replay={replay} resume={resume} variables={variables} varsOpen={varsOpen} onToggleVars={() => setVarsOpen((v) => !v)} />
+      {running && varsOpen ? <Variables variables={variables} /> : null}
       <KernelNotices replay={replay} chain={chain} resume={resume} threads={threads} />
-      {running ? <Variables key={status?.kernel?.startedAt ?? "on"} threadId={threadId}
-        live={status?.busyCell == null} refreshKey={refreshKey} /> : null}
       <div className="kernel-scroll" ref={scroller}
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -1010,13 +1084,19 @@ function KernelThread({ threadId, threadTitle, enabled, projectRoot, visible }: 
           onResume={cells.length > 0 && threads.length ? () => setShowResume((v) => !v) : undefined} /> : null}
         {picked ? <SelectionBar picked={picked} onDone={clearPicked} /> : null}
       </div>
+      <KernelFoot enabled={enabled} status={status} state={state} cells={cells.length} />
     </div>
   );
 }
 
 export default function KernelSurface({ threadId, ...rest }: SurfaceProps & { threadId: string | null }) {
   if (!threadId) {
-    return <div className="kernel-surface"><p className="kernel-empty">{t("kernel.no-thread")}</p></div>;
+    return (
+      <div className="kernel-surface">
+        <SurfaceBar />
+        <EmptyState title={t("kernel.no-thread-title")} description={t("kernel.no-thread")} />
+      </div>
+    );
   }
   return <KernelThread key={threadId} threadId={threadId} {...rest} />;
 }

@@ -27,7 +27,7 @@ function emit(name: string, detail: unknown) {
 }
 
 function open(enabled = true) {
-  renderUi(<KernelSurface threadId="fil" threadTitle="Albédo 2024" enabled={enabled} projectRoot="/p" visible />);
+  renderUi(<KernelSurface threadId="fil" enabled={enabled} projectRoot="/p" visible />);
   return sent.find((m) => m.type === "kernelCells");
 }
 
@@ -50,14 +50,16 @@ describe("KernelSurface", () => {
     expect(cells[0].querySelector("pre.kernel-code .hljs-string")?.textContent).toBe("'albedo.csv'");
     expect(cells[1].getAttribute("data-status")).toBe("error");
     expect(cells[1].querySelector(".kernel-ename")?.textContent).toBe("ZeroDivisionError");
-    // Fichier du projet : une puce qui l'ouvre.
+    // Fichier du projet : son nom l'ouvre, dans la ligne de provenance.
+    expect(cells[0].querySelector(".kernel-trace")!.textContent).toBe("lit albedo.csv");
     const opened = vi.fn();
     window.addEventListener("chat-open-file", (e) => opened((e as CustomEvent).detail));
     fireEvent.click(screen.getAllByTitle("/p/albedo.csv")[0]);
     expect(opened).toHaveBeenCalledWith({ rel: "albedo.csv", line: null });
     expect(screen.getByText("En marche")).toBeTruthy();
+    expect(screen.getByText("pymc-albedo")).toBeTruthy();
     expect(screen.getByText("Python 3.12.4")).toBeTruthy();
-    expect(screen.getByText("Fil « Albédo 2024 »")).toBeTruthy();
+    expect(screen.getByText("2 cellules")).toBeTruthy();
   });
 
   it("un seul défilement : code et sortie longs coupés, « Tout afficher » puis « Réduire »", () => {
@@ -94,7 +96,8 @@ describe("KernelSurface", () => {
     fireEvent.click(screen.getByLabelText("Interrompre"));
     expect(sent[sent.length - 1]).toMatchObject({ type: "kernelCommand", threadId: "fil", op: "interrupt" });
     emit("kernel-cell", { threadId: "fil", phase: "finished", cell: cell({ id: 3, status: "ok", code: "fit()", durationMs: 40 }) });
-    expect(screen.getByText("40 ms")).toBeTruthy();
+    expect(screen.getByText("0,04 s")).toBeTruthy();
+    expect(screen.queryByLabelText("Interrompre")).toBeNull();
   });
 
   it("ne réécrit pas le code coloré d'une cellule quand une autre change (la sélection survit)", () => {
@@ -106,23 +109,33 @@ describe("KernelSurface", () => {
     expect(after).toBe(before);
   });
 
-  it("liste les variables, redémarre et arrête", async () => {
+  it("compte les variables, les liste dans le tiroir, redémarre et arrête", async () => {
     const req = open();
     emit("kernel-cells", { requestId: req.requestId, threadId: "fil", cells: [cell()], status: RUNNING });
     const ask = sent.find((m) => m.type === "kernelCommand" && m.op === "variables");
     expect(ask).toBeTruthy();
     emit("kernel-command", { requestId: ask.requestId, result: { variables: [
-      { name: "df", type: "pandas.DataFrame", shape: [365, 4] },
+      { name: "df", type: "pandas.DataFrame", shape: [365, 4], origin: { created: 1 } },
       { name: "sites", type: "list", len: 3 },
     ] } });
     await act(async () => {});
+    // Fermé par défaut : le bouton ne dit que leur nombre.
+    const toggle = screen.getByText("Variables").closest("button")!;
+    expect(toggle.textContent).toBe("Variables2");
+    expect(screen.queryByText("(365, 4)")).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("df")).toBeTruthy();
+    expect(screen.getByTitle("Ouvrir la cellule 1").textContent).toBe("[1]");
     expect(screen.getByText("DataFrame")).toBeTruthy();
     expect(screen.getByText("(365, 4)")).toBeTruthy();
     expect(screen.getByText("3 élém.")).toBeTruthy();
-    fireEvent.click(screen.getByText("Redémarrer"));
+    fireEvent.click(screen.getByLabelText("Redémarrer"));
     expect(sent[sent.length - 1]).toMatchObject({ type: "kernelCommand", op: "restart" });
-    fireEvent.click(screen.getByText("Arrêter"));
+    // Arrêter vit dans le menu de l'environnement, comme dans un cahier.
+    fireEvent.click(screen.getByText("pymc-albedo"));
+    await act(async () => {});
+    fireEvent.click(await screen.findByText("Arrêter le noyau"));
     expect(sent[sent.length - 1]).toEqual({ type: "kernelStop", threadId: "fil" });
   });
 
@@ -168,10 +181,10 @@ describe("KernelSurface : preuves et suivi", () => {
     expect(cells.map((c) => c.getAttribute("data-folded"))).toEqual(["true", null, null]);
     expect(screen.getByText("Données modifiées depuis")).toBeTruthy();
     expect(screen.getByText(/modifié à/u)).toBeTruthy();
-    expect(screen.getByText("sha 4e1a09c2")).toBeTruthy();
-    // Lignée de la dernière cellule.
-    const lineage = cells[2].querySelector(".kernel-lineage")!;
-    expect(lineage.textContent).toBe("utilised [1]créecolsmodified");
+    // L'empreinte n'est que dans l'infobulle.
+    expect(screen.getByTitle("/p/albedo.csv sha256 4e1a09c2aaaabbbb").textContent).toBe("albedo.csv");
+    // Provenance de la dernière cellule, en une phrase.
+    expect(cells[2].querySelector(".kernel-trace")!.textContent).toBe("lit albedo.csv · utilise d [1] · crée cols · modifie d");
     // Tout déplier le premier tour.
     fireEvent.click(screen.getByText("Tout déplier"));
     expect(screen.getAllByTestId("kernel-cell").map((c) => c.getAttribute("data-folded"))).toEqual([null, null, null]);
@@ -183,7 +196,7 @@ describe("KernelSurface : preuves et suivi", () => {
   it("modifier une cellule la relance comme nouvelle cellule liée à l'originale", () => {
     const req = open();
     emit("kernel-cells", { requestId: req.requestId, threadId: "fil", status: RUNNING, cells: [cell({ id: 31, code: "scatter(s=9)", purpose: "Tracer la figure" })] });
-    fireEvent.click(screen.getByText("Modifier"));
+    fireEvent.click(screen.getByLabelText("Modifier"));
     const area = screen.getByLabelText("Code de la cellule 31") as HTMLTextAreaElement;
     fireEvent.change(area, { target: { value: "scatter(s=14)" } });
     expect(screen.getByText("Relancer comme cellule 32")).toBeTruthy();
@@ -217,7 +230,7 @@ describe("KernelSurface : preuves et suivi", () => {
     await act(async () => {});
     expect(area.value).toBe("");
     emit("kernel-cell", { threadId: "fil", phase: "finished", cell: cell({ id: 1, code: "x = 2 + 2", author: "user", stdout: "4\n" }) });
-    expect(screen.getByText("écrite par toi")).toBeTruthy();
+    expect(screen.getByText("Tes cellules")).toBeTruthy();
     expect(screen.getByLabelText("Lancer comme cellule 2")).toBeTruthy();
   });
 
@@ -263,7 +276,7 @@ describe("KernelSurface : preuves et suivi", () => {
   it("Échap annule la modification", () => {
     const req = open();
     emit("kernel-cells", { requestId: req.requestId, threadId: "fil", status: RUNNING, cells: [cell()] });
-    fireEvent.click(screen.getByText("Modifier"));
+    fireEvent.click(screen.getByLabelText("Modifier"));
     fireEvent.keyDown(screen.getByLabelText("Code de la cellule 1"), { key: "Escape" });
     expect(screen.queryByLabelText("Code de la cellule 1")).toBeNull();
     expect(sent.some((m) => m.op === "rerun")).toBe(false);
@@ -284,13 +297,24 @@ describe("KernelSurface : preuves et suivi", () => {
     expect(screen.getByText("Sortie différente")).toBeTruthy();
   });
 
-  it("signale un journal retouché et montre les versions des paquets", () => {
+  it("signale un journal retouché et donne les versions des paquets importés", async () => {
     const req = open();
     emit("kernel-cells", { requestId: req.requestId, threadId: "fil", chain: { checked: 3, brokenAt: 2 }, cells: [cell()],
       status: { ...RUNNING, packages: [{ name: "numpy", version: "2.1.3" }], packagesTotal: 40 } });
     expect(screen.getByText(/modifié hors d’Atelier à partir de la cellule 2/u)).toBeTruthy();
-    expect(screen.getByText("· numpy 2.1.3")).toBeTruthy();
-    expect(screen.getByText("+39 paquets")).toBeTruthy();
+    fireEvent.click(screen.getByText("· 40 paquets"));
+    await act(async () => {});
+    expect((await screen.findByText("numpy")).parentElement!.textContent).toBe("numpy2.1.3");
+  });
+
+  it("une longue provenance se coupe à six noms, le reste au clic", () => {
+    const req = open();
+    const created = Array.from({ length: 9 }, (_, i) => `v${i + 1}`);
+    emit("kernel-cells", { requestId: req.requestId, threadId: "fil", status: RUNNING, cells: [cell({ filesRead: [], lineage: { created, modified: [], uses: [] } })] });
+    const trace = document.querySelector(".kernel-trace")!;
+    expect(trace.textContent).toBe("crée v1, v2, v3, v4, v5, v6 +3");
+    fireEvent.click(screen.getByText("+3"));
+    expect(trace.textContent).toBe("crée v1, v2, v3, v4, v5, v6, v7, v8, v9");
   });
 
   it("exporte en .py et ouvre le fichier", async () => {

@@ -70,6 +70,77 @@
 /* Un compte accolé à un nom : même corps, plus éteint. */
 .doc-bar .bar-count { color: var(--doc-ink3); }
 
+/* L'environnement d'un noyau : son état en un point, son nom, un chevron. */
+.doc-bar .bar-env {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--sp-2);
+}
+
+.doc-bar .bar-env > svg, .doc-bar .bar-env .ui-btn-label > svg { width: 12px; height: 12px; }
+.bar-env-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.bar-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--text-disabled);
+  transition: background-color var(--motion-standard) var(--ease-out);
+}
+
+.bar-dot:is([data-state="idle"], [data-state="on"]) { background: var(--status-success); }
+
+.bar-dot:is([data-state="starting"], [data-state="busy"]) {
+  background: var(--text-secondary);
+  animation: bar-pulse calc(var(--motion-spin) * 2) ease-in-out infinite;
+}
+
+.bar-dot:is([data-state="error"], [data-state="dead"]) { background: var(--status-error); }
+
+@keyframes bar-pulse { 50% { opacity: .35; } }
+
+/* Le tiroir sous la barre (variables d'un noyau) : replié par défaut, il prend
+   au plus la moitié de la hauteur et défile seul. */
+.bar-drawer {
+  flex: none;
+  max-height: 45%;
+  overflow-y: auto;
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  border-bottom: 1px solid var(--chrome-line);
+  background: var(--surface-header);
+  color: var(--text-secondary);
+  font-size: var(--fs-body-s);
+}
+
+.bar-drawer > p { margin: 0; padding: var(--sp-1) 0; color: var(--text-muted); }
+
+.bar-drawer table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.bar-drawer :is(th, td) {
+  height: 24px;
+  overflow: hidden;
+  padding: 0 var(--sp-3) 0 0;
+  border-bottom: 1px solid var(--chrome-line);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bar-drawer tr:last-child td { border-bottom: 0; }
+.bar-drawer th { color: var(--text-muted); font-size: var(--fs-label); font-weight: 400; }
+.bar-drawer code { color: var(--text-primary); font-family: var(--font-code); font-size: inherit; }
+.bar-drawer .is-num { text-align: right; }
+.bar-drawer td.is-repr { color: var(--text-muted); font-family: var(--font-code); font-size: var(--fs-label); }
+
 /* Champ de recherche : plein, sans contour, à la hauteur des boutons. */
 .doc-bar .ui-search {
   flex: 0 1 200px;
@@ -109,4 +180,8 @@
   .doc-bar { padding: 0 var(--sp-2); gap: 0; }
   .doc-bar .ui-seg { gap: 0; }
   .doc-bar .bar-name { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar-dot { animation: none; transition: none; }
 }

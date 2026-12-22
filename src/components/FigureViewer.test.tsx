@@ -25,7 +25,7 @@ function emit(name: string, detail: unknown) {
 
 /** Deux cellules, trois figures, comme un fil où l'on itère sur une figure. */
 async function openWithFigures() {
-  renderUi(<KernelSurface threadId="fil" threadTitle="Figure S" enabled projectRoot="/p" visible />);
+  renderUi(<KernelSurface threadId="fil" enabled projectRoot="/p" visible />);
   const req = sent.find((m) => m.type === "kernelCells");
   emit("kernel-cells", {
     requestId: req.requestId, threadId: "fil", status: RUNNING,

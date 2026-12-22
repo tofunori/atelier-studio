@@ -1726,9 +1726,9 @@ export default function NotebookTab({
               align="end"
               items={kernelMenuItems}
               trigger={
-                <Button variant="ghost" size="xs" className="nb-kernel-trigger doc-text">
-                  <span className="nb-status-dot" data-state={status.state} aria-hidden="true" />
-                  <span className="nb-kernel-name">{kernelLabel}</span>
+                <Button variant="ghost" size="xs" className="bar-env doc-text">
+                  <span className="bar-dot" data-state={status.state} aria-hidden="true" />
+                  <span className="bar-env-name">{kernelLabel}</span>
                   <ChevronDownIcon size={12} />
                 </Button>
               }
@@ -1736,12 +1736,12 @@ export default function NotebookTab({
             <Button
               variant="ghost"
               size="xs"
-              className="nb-vars-trigger doc-text"
+              className="doc-text"
               aria-expanded={varsOpen}
               onClick={() => setVarsOpen((o) => !o)}
             >
               <span>{t("notebook.variables")}</span>
-              {snapshot?.variables.length ? <span className="nb-vars-count">{snapshot.variables.length}</span> : null}
+              {snapshot?.variables.length ? <span className="bar-count">{snapshot.variables.length}</span> : null}
             </Button>
           </>
         ) : null}
@@ -1750,35 +1750,33 @@ export default function NotebookTab({
       </SurfaceBar>
 
       {mode === "live" && varsOpen ? (
-        <section className="nb-vars-drawer" aria-label={t("notebook.variables")}>
-          <div className="nb-vars-inner">
-            {snapshot?.variables.length ? (
-              <table className="nb-booktabs nb-vars-table">
-                <thead>
-                  <tr>
-                    <th>{t("notebook.var-name")}</th>
-                    <th>{t("notebook.var-type")}</th>
-                    <th>{t("notebook.var-shape")}</th>
-                    <th>{t("notebook.var-size")}</th>
-                    <th>{t("notebook.var-preview")}</th>
+        <section className="bar-drawer nb-vars" aria-label={t("notebook.variables")}>
+          {snapshot?.variables.length ? (
+            <table>
+              <thead>
+                <tr>
+                  <th>{t("notebook.var-name")}</th>
+                  <th>{t("notebook.var-type")}</th>
+                  <th className="is-num">{t("notebook.var-shape")}</th>
+                  <th className="is-num">{t("notebook.var-size")}</th>
+                  <th>{t("notebook.var-preview")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {snapshot.variables.map((v) => (
+                  <tr key={v.name}>
+                    <td><code>{v.name}</code></td>
+                    <td>{v.type}</td>
+                    <td className="is-num">{v.shape || "—"}</td>
+                    <td className="is-num">{formatBytes(v.sizeBytes, getResolvedLanguage()) || "—"}</td>
+                    <td className="is-repr" title={v.preview}>{v.preview}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {snapshot.variables.map((v) => (
-                    <tr key={v.name}>
-                      <td>{v.name}</td>
-                      <td>{v.type}</td>
-                      <td>{v.shape || "—"}</td>
-                      <td>{formatBytes(v.sizeBytes, getResolvedLanguage()) || "—"}</td>
-                      <td title={v.preview}>{v.preview}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <p className="nb-vars-empty">{t("notebook.variables-empty")}</p>
-            )}
-          </div>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p>{t("notebook.variables-empty")}</p>
+          )}
         </section>
       ) : null}
 
