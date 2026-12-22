@@ -51,7 +51,7 @@ const mark = (page: Page, part = 0.5): Promise<Mark> => page.evaluate((f) => {
   const host = document.getElementById('scroll')!.getBoundingClientRect();
   const want = host.top + host.height * f;
   let best: {idx: number; at: number; y: number; text: string; d: number} | null = null;
-  for (const p of Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p'))) {
+  for (const p of Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p'))) {
     const b = p.getBoundingClientRect();
     if (b.bottom < want - 60 || b.top > want + 60) continue;
     const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
@@ -295,7 +295,7 @@ test('docx: passer de Révision à Lecture, puis à Original, garde la ligne lue
   await open(page, project, REVISED);
   // Un paragraphe sans suivi au milieu de la vue, des suivis avant et après lui.
   await page.evaluate(() => {
-    const all = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p'));
+    const all = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p'));
     const clean = (p: HTMLElement) => !p.querySelector('.ins,.del') && p.textContent!.length > 200;
     const k = all.findIndex((p, i) => i > all.length / 2 && clean(p) && all.slice(Math.max(0, i - 4), i).some((q) => q.querySelector('.del')));
     if (k < 0) throw new Error('aucun paragraphe sans suivi');
@@ -346,7 +346,7 @@ test('docx: le curseur reste sur son mot quand l\'agent écrit avant lui, et apr
   const doc = path.join(project.root, REVISED);
   const word = 'comparons ensuite';
   const idx = await page.evaluate((w) => {
-    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).find((x) => x.textContent!.includes(w))!;
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).find((x) => x.textContent!.includes(w))!;
     p.scrollIntoView({block: 'center'});
     const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
     let t = walker.nextNode() as Text;
@@ -427,7 +427,7 @@ test('docx: écrire à la toute fin du document ne fait pas sauter la page', asy
   await middle(page, 1);
   await settled(page);
   const last = await page.evaluate(() => {
-    const all = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).filter((p) => p.textContent!.trim());
+    const all = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).filter((p) => p.textContent!.trim());
     const host = document.getElementById('scroll')!.getBoundingClientRect();
     const seen = all.filter((p) => { const b = p.getBoundingClientRect(); return b.top > host.top + 40 && b.bottom < host.bottom - 40; });
     return Number(seen[seen.length - 1]?.dataset.idx ?? -1);
@@ -445,18 +445,18 @@ test('docx: annuler ramène à l\'écran le passage que l\'annulation change', a
   await open(page, project, LONG);
   const text = 'Phrase tapée puis annulée. ';
   await page.evaluate(() => {
-    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).find((x) => x.textContent!.length > 60 && !x.querySelector('[data-chip]'))!;
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).find((x) => x.textContent!.length > 60 && !x.querySelector('[data-chip]'))!;
     document.getElementById('paper')!.focus({preventScroll: true});
     getSelection()!.collapse(p, 0);
   });
   await page.keyboard.type(text);
   await expect(page.locator('#paper')).toContainText(text.trim());
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
-  const idx = await page.evaluate((t) => Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).findIndex((p) => p.textContent!.includes(t)), text.trim());
+  const idx = await page.evaluate((t) => Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).findIndex((p) => p.textContent!.includes(t)), text.trim());
   await middle(page, 0.8);
   await settled(page);
   const seen = () => page.evaluate((k) => {
-    const b = document.querySelectorAll<HTMLElement>('#paper > .d-p')[k].getBoundingClientRect(), s = document.getElementById('scroll')!.getBoundingClientRect();
+    const b = document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')[k].getBoundingClientRect(), s = document.getElementById('scroll')!.getBoundingClientRect();
     return b.bottom > s.top && b.top < s.bottom;
   }, idx);
   expect(await seen()).toBe(false);
@@ -468,7 +468,7 @@ test('docx: annuler ramène à l\'écran le passage que l\'annulation change', a
 /** Curseur (ou sélection de `len` caractères) après le mot `after`, dans un paragraphe sans suivi. */
 async function caretIn(page: Page, after: string, len = 0) {
   return page.evaluate(([word, n]) => {
-    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).find((x) => x.textContent!.includes(word) && !x.querySelector('.ins,.del,.cmt'))!;
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).find((x) => x.textContent!.includes(word) && !x.querySelector('.ins,.del,.cmt'))!;
     const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
     for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
       const k = t.data.indexOf(word);
@@ -598,7 +598,7 @@ test('docx: après Entrée, on continue d\'écrire dans la même mise en forme, 
   await page.setViewportSize({width: 1600, height: 900});
   await open(page, project, REVISED);
   const end = (word: string) => page.evaluate((w) => {
-    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper > .d-p')).find((x) => x.textContent!.includes(w))!;
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).find((x) => x.textContent!.includes(w))!;
     document.getElementById('paper')!.focus({preventScroll: true});
     getSelection()!.collapse(p, p.childNodes.length);
     return Number(p.dataset.idx);

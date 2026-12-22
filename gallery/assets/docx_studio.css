@@ -176,6 +176,11 @@ body.no-side .side{display:none}
 /* Page à l'échelle du document (format, marges, styles de Word) : --pt = un point. */
 #paper.pg{box-sizing:border-box;max-width:none;flex:none;font-size:calc(var(--pt) * 10);line-height:1.15}
 #paper.pg .d-p.lk{margin:0;min-height:0}
+/* Morceaux de deux ou trois feuilles (docx_studio.ts, « mise en page par morceaux ») : seuls ceux qui entourent la vue se mettent en page ; les autres dorment à leur hauteur calculée. */
+.d-k{display:contents}
+#paper.pg>.d-k{display:flow-root}
+#paper.pg>.d-k.off{content-visibility:hidden}
+#paper.pg>.d-k>.d-zone{margin:24px 0 0}
 /* Feuilles : le texte passe devant, transparent ; chaque feuille porte le fond et l'ombre. */
 body #paper.pg,body.blanche #paper.pg{z-index:1;background:transparent;box-shadow:none;border-radius:0}
 #sheets{position:absolute;left:0;top:0;width:0;height:0;z-index:0}
@@ -188,7 +193,7 @@ body.blanche #sheets .sheet{background:var(--doc-paper);color:var(--doc-ink)}
 body.blanche #paper .d-p.ink{color:var(--ink)}
 #lnums{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;user-select:none;-webkit-user-select:none;color:var(--text-muted);font-family:"Times New Roman",serif}
 body.blanche #lnums{color:var(--doc-ink)}
-#lnums>span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}
+#lnums span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}
 /* Sélection à la hauteur des lettres (2026-11-12) : la native de WebKit
    remplit toute la hauteur de ligne, une bande épaisse en double interligne.
    Sur la page à l'échelle, elle devient transparente et #selpaint peint
@@ -222,7 +227,7 @@ body.stretching :is(#caret,#leader,#figui,#chatnums){visibility:hidden}
 /* Paragraphe coupé sur deux feuilles : un trait par feuille (calculé à la mise en page). */
 .d-p.changed[style*='--bar']::before{background:var(--bar)}
 /* Page de Word : le liseré passe au bord de la feuille, à gauche des numéros de ligne. */
-#paper.pg>.d-p.changed::before,#paper.pg>.d-p.list.changed::before{left:calc(12px - var(--ml,0px))}
+#paper.pg>.d-k>.d-p.changed::before,#paper.pg>.d-k>.d-p.list.changed::before{left:calc(12px - var(--ml,0px))}
 table.d-t{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:13px}
 table.d-t td{border:1px solid color-mix(in srgb,currentColor 22%,transparent);padding:4px 8px;vertical-align:top}
 table.d-t .d-p{margin:0;min-height:1.5em;line-height:1.5}
@@ -305,6 +310,8 @@ body.v-final .chip.fig img,body.v-original .chip.fig img{opacity:1;outline:0}
 .d-zone-l{font:400 10px/1.5 var(--ui-font);color:var(--text-muted);user-select:none}
 .d-notes{margin-top:32px;font-size:12px;line-height:1.5}
 .d-notes::before{content:'';display:block;width:160px;height:1px;margin-bottom:8px;background:currentColor;opacity:.3}
+/* Suite des notes, dans le morceau d'après : ni marge ni filet. */
+.d-notes.more{margin-top:0}.d-notes.more::before{display:none}
 .d-note{display:flex;gap:4px}
 .d-note-n{min-width:12px;font-size:10px;line-height:1;padding-top:2px;user-select:none;font-variant-numeric:tabular-nums}
 .d-note-b{flex:1 1 auto;min-width:0}

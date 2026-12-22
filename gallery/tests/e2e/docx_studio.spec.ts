@@ -1765,7 +1765,7 @@ test('docx: une bibliographie Zotero passe à la ligne et se coupe en feuilles p
     // Chaque ligne affichée tombe dans la zone de texte d'une feuille.
     const out: string[] = [];
     const range = document.createRange();
-    for (const el of Array.from(paper.querySelectorAll(':scope > .d-p'))) {
+    for (const el of Array.from(paper.querySelectorAll(':scope > .d-k > .d-p'))) {
       const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       for (let t = w.nextNode(); t; t = w.nextNode()) {
         range.selectNodeContents(t);
