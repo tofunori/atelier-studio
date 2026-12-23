@@ -157,6 +157,24 @@ fn ses_propres_retouches_ne_s_empilent_pas() {
     // Rendue à ce qu'elle était, plus rien n'est en suivi.
     play(&mut d, to("p0", "x+1"), true, "Thierry");
     assert_eq!((changes(&mut d).len(), page(&mut d)), (0, page(&mut inline("x+1", false, "Thierry"))));
+    // Corrigée, puis centrée, déplacée ou effacée : c'est celle d'origine qui se
+    // barre, sans les signes qu'il venait d'y mettre.
+    for (op, want) in [
+        (json!({"op": "replace_math", "paragraph": "p0", "index": 0, "latex": "x+2", "display": true}), vec!["Un ", "[x+2]", "deux.", "Trois."]),
+        (json!({"op": "move_math", "paragraph": "p0", "index": 0, "to": "p1", "at": 0}), vec!["Un deux.", "{x+2}Trois."]),
+        (json!({"op": "delete_range", "paragraph": "p0", "start": 3, "to": "p0", "end": 6}), vec!["Un deux.", "Trois."]),
+    ] {
+        let mut d = corrected("Thierry");
+        play(&mut d, op.clone(), true, "Thierry");
+        assert_eq!(lines(&mut d), want, "{op}");
+        let old: Vec<_> = d.model().unwrap().paragraphs.iter().flat_map(|p| p.segments.clone()).filter(|s| s.rev == Some("del")).filter_map(|s| s.latex).collect();
+        assert_eq!(old, ["x+1"], "{op}");
+        for (decision, page_of) in [("reject_all", inline("x+1", false, "Thierry")), ("accept_all", d.clone())] {
+            let mut d = d.clone();
+            play(&mut d, json!({"op": decision}), true, "Thierry");
+            assert_eq!((changes(&mut d).len(), lines(&mut d)), (0, lines(&mut page_of.clone())), "{decision} {op}");
+        }
+    }
     // Celle d'un autre attend sa décision, avec ou sans suivi pour une retouche.
     for (d, tracked) in [(inline("x+1", true, "Marie Roy"), true), (corrected("Marie Roy"), true), (corrected("Marie Roy"), false)] {
         let e = refused(&d, to("p0", "z"), tracked, "Thierry");

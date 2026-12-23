@@ -171,6 +171,22 @@ fn settle_in_turn(src: &str, first: Node, decision: Decision) -> Result<String> 
     drop_empty_tables(crate::edit::drop_empty_revisions(&out)?, &|_| false)
 }
 
+/// L'équation `eq` telle qu'elle était avant ce que `author` y a changé en
+/// suivi. Ce qu'un autre y a noté reste en attente.
+pub(crate) fn math_before(src: &str, eq: Node, author: &str) -> Result<String> {
+    let root = xml::open_tag(src, eq.document().root_element());
+    let mut whole = xml::under_root(&root, &src[eq.range()]);
+    for _ in 0..10_000 {
+        let doc = xml::parse(&whole)?;
+        let Some(mark) = doc.descendants().find(|n| n.is_element() && change_kind(*n).is_some() && w_attr(*n, "author") == Some(author)) else { break };
+        let next = xml::splice(&whole, plan(&whole, mark, Decision::Reject)?)?;
+        drop(doc);
+        whole = next;
+    }
+    let doc = xml::parse(&whole)?;
+    Ok(doc.root_element().first_element_child().map_or_else(String::new, |n| whole[n.range()].to_string()))
+}
+
 /// Tous les suivis (d'un auteur, si précisé).
 ///
 /// En quelques passes sur le XML, pas une par suivi : chaque passe relit la

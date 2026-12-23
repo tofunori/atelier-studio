@@ -18,7 +18,7 @@ use crate::edit::{self, Fill, Target, rev_attrs, run_len, run_starts, span_edits
 use crate::moving::deleted_run;
 use crate::math::{View, added_by, is_equation};
 use crate::paste::{self, Ink, RunIn};
-use crate::review::{Kept, kept, kept_but};
+use crate::review::{Kept, kept, kept_but, math_before};
 use crate::story::{local_index, parse_ref, ranked};
 use crate::structure::{has_section, holds, is_anchor, is_idle, is_range_mark, mark_struck, marker, merged_ppr, own_mark, reads, strike_mark};
 use crate::tables;
@@ -253,7 +253,9 @@ impl Pen<'_> {
         if is_w(c, "fldSimple") {
             return self.long_field(c);
         }
-        (is_equation(c) && !self.own(c)).then(|| self.src[c.range()].to_string())
+        // Barrer une équation qu'il a retouchée barre celle d'avant lui : ses
+        // propres signes partent sans trace, comme ceux d'un texte.
+        (is_equation(c) && !self.own(c)).then(|| math_before(self.src, c, &self.sig.author).unwrap_or_else(|_| self.src[c.range()].to_string()))
     }
 
     /// Un champ simple n'a pas sa place dans un `w:del` : il y entre sous sa
