@@ -27,12 +27,23 @@ swiftc -O clic.swift -o /tmp/clic || exit 1
 node seed.cjs
 rm -f $NOTES $ORDRES
 
-titre "Premier lancement et permission"
-lance; sleep 9; notes; cat $ERR | grep -i notif | head; echo "devant : $(devant)"
-nc arbre | head -60; photo permission
-for motif in "Allow" "Autoriser"; do nc action "Atelier" "^(Name:)?$motif"; done
-sleep 1.5; grep -iE "badge|notif" $ERR | head; nc arbre | head -30
-ordre "js $etat"; notes
+arrete() { killall tauri-app 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -x tauri-app > /dev/null || break; sleep 0.3; done; }
+statut() { grep -oE "authorization=UNAuthorizationStatus\([0-9]\)|granted=[a-z]+|authorization error" $ERR | tail -2 | tr '\n' ' '; echo; }
+demande() { # lance, répond « Autoriser » à la demande si elle paraît
+  lance; sleep 7; notes; nc arbre | head -40; photo "$1"
+  for motif in "Allow" "Autoriser"; do nc action "Atelier" "^(Name:)?$motif"; done; sleep 1.5; statut
+}
+titre "Avant tout"; bash permission.sh etat
+titre "Premier lancement et permission"; demande permission; bash permission.sh etat; bash permission.sh journal 1m
+osascript -e 'display notification "bonjour" with title "Essai osascript"'; sleep 1.5; photo osascript; nc arbre | head -12
+titre "Centre de notifications réveillé, demande refaite"
+arrete; bash permission.sh reveille; bash permission.sh oublie; bash permission.sh etat
+demande permission2; bash permission.sh journal 30s
+arrete; lance; sleep 6; statut
+if ! grep -q "granted=true" $ERR; then
+  titre "Permission donnée par les réglages"; arrete; bash permission.sh force; bash permission.sh etat; lance; sleep 7; statut; bash permission.sh journal 20s | tail -12
+fi
+notes; echo "devant : $(devant)"; ordre "js $etat"; notes
 
 titre "Clic, Atelier ouvert derrière le Finder"
 finder; ordre "envoie thread:th-fig3 Refaire la figure 3"; notes; nc arbre | head -30; photo banniere
