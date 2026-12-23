@@ -544,9 +544,16 @@ impl Docx {
         Ok(out.finish()?.into_inner())
     }
 
-    /// Écrit à côté puis renomme : jamais de .docx à moitié écrit.
+    /// Le paquet tel qu'il s'écrirait, relu et contrôlé contre celui d'où il
+    /// part : un défaut ajouté le fait refuser.
+    pub fn proof(&self) -> Result<(Docx, DocModel)> {
+        prepare(self, &self.bytes, &self.revision())
+    }
+
+    /// Écrit à côté puis renomme : jamais de .docx à moitié écrit. Sans
+    /// retouche, le fichier garde sa révision.
     pub fn save(&self, path: &Path) -> Result<()> {
-        write_atomic(path, &self.to_bytes()?)
+        if self.is_dirty() { write_atomic(path, &self.to_bytes()?) } else { write_atomic(path, &self.bytes) }
     }
 
     /// Famille du document, et qui l'a enregistré en dernier.

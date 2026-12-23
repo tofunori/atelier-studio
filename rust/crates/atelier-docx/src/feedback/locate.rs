@@ -7,7 +7,7 @@
 //! réponse.
 
 use super::align;
-use super::latex::{Form, Known, Run};
+use super::latex::{Form, Known, Run, worded};
 use super::tex::{Kind, TexText};
 use super::word::{Doc, Unit, exact, loose, words_of};
 use std::collections::HashMap;
@@ -40,7 +40,8 @@ struct Sign {
     wide: bool,
 }
 
-struct Finder<'a> {
+/// Pose les signes de Word sur ceux du .tex.
+pub(super) struct Finder<'a> {
     units: &'a [Unit],
     loose: Vec<String>,
     tex: &'a TexText,
@@ -57,32 +58,11 @@ pub(super) fn is_break(tex: &TexText, k: usize) -> bool {
     let source = tex.source(a);
     let lines = source.matches('\n').count();
     let after_comment = || k > 0 && tex.atoms[k - 1].kind == Kind::Silent && tex.atoms[k - 1].end == a.start && tex.source(&tex.atoms[k - 1]).ends_with('\n');
-    a.kind == Kind::Space && (source.starts_with("\\\\") || lines > 1 || (lines == 1 && after_comment()))
+    a.kind == Kind::Space && (source.contains("\\\\") || lines > 1 || (lines == 1 && after_comment()))
 }
 
 pub(super) fn locate(doc: &Doc, tex: &TexText) -> Located {
-    let units = &doc.units;
-    let signs: Vec<Sign> = tex
-        .atoms
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| a.printed())
-        .map(|(k, a)| {
-            let exact = if a.kind == Kind::Cite { a.shown.clone() } else { exact(a.kind, &a.shown) };
-            Sign { atom: k, kind: a.kind, loose: loose(a.kind, &exact), exact, wide: is_break(tex, k) }
-        })
-        .collect();
-    let known = Known::new(tex);
-    let mut runs: HashMap<usize, Vec<Run>> = HashMap::new();
-    for p in doc.para_start.windows(2) {
-        for end in p[0] + 1..=p[1] {
-            let found = known.authors.runs_ending(units, p[0], end);
-            if !found.is_empty() {
-                runs.insert(end, found);
-            }
-        }
-    }
-    let mut finder = Finder { units, loose: units.iter().map(Unit::loose).collect(), tex, signs, runs, known, atom: vec![None; units.len()] };
+    let mut finder = Finder::new(doc, tex);
     finder.run(&doc.para_start);
     let mut back: HashMap<usize, Range<usize>> = HashMap::new();
     for (u, a) in finder.atom.iter().enumerate() {
@@ -94,7 +74,47 @@ pub(super) fn locate(doc: &Doc, tex: &TexText) -> Located {
     Located { atom: finder.atom, units: back, known: finder.known }
 }
 
-impl Finder<'_> {
+impl<'a> Finder<'a> {
+    pub fn new(doc: &'a Doc, tex: &'a TexText) -> Finder<'a> {
+        let units = &doc.units;
+        let signs: Vec<Sign> = tex
+            .atoms
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.printed())
+            .map(|(k, a)| {
+                let exact = if a.kind == Kind::Cite { a.shown.clone() } else { exact(a.kind, &a.shown) };
+                Sign { atom: k, kind: a.kind, loose: loose(a.kind, &exact), exact, wide: is_break(tex, k) }
+            })
+            .collect();
+        let known = Known::new(tex);
+        let mut runs: HashMap<usize, Vec<Run>> = HashMap::new();
+        for p in doc.para_start.windows(2) {
+            for end in p[0] + 1..=p[1] {
+                let found = known.authors.runs_ending(units, p[0], end);
+                if !found.is_empty() {
+                    runs.insert(end, found);
+                }
+            }
+        }
+        Finder { units, loose: units.iter().map(Unit::loose).collect(), tex, signs, runs, known, atom: vec![None; units.len()] }
+    }
+
+    /// Les signes de deux passages qui se répondent, sans regarder ailleurs :
+    /// (signe de Word, atome). `None` : trop longs pour les comparer.
+    pub fn pairs(&mut self, units: Range<usize>, atoms: &Range<usize>) -> Option<Vec<(usize, usize)>> {
+        let rank = |k: usize| self.signs.partition_point(|s| s.atom < k);
+        let signs = rank(atoms.start)..rank(atoms.end);
+        if units.len() * signs.len() > CELLS {
+            return None;
+        }
+        self.atom[units.clone()].fill(None);
+        if !units.is_empty() && !signs.is_empty() {
+            self.compare(units.clone(), signs);
+        }
+        Some(units.filter_map(|u| Some((u, self.atom[u]?))).collect())
+    }
+
     /// `paras` : premier signe de chaque paragraphe, puis la fin.
     fn run(&mut self, paras: &[usize]) {
         // Un titre et le paragraphe qui le suit ne font pas un seul mot.
@@ -173,7 +193,6 @@ impl Finder<'_> {
             // Une équation récrite par Word reste une équation.
             (Kind::Math, Kind::Math) => 8,
             (Kind::Math, Kind::Word) | (Kind::Word, Kind::Math) if bare_script(&unit.exact) == bare_script(&s.exact) => 12,
-            (Kind::Word, Kind::Ref) if s.exact.is_empty() && number(&unit.text) => 20,
             _ => return None,
         })
     }
@@ -182,10 +201,10 @@ impl Finder<'_> {
     /// .tex : une citation, « S4 » ou « 2.1 » pour un renvoi, « δ¹⁸ ».
     fn wide_scores(&self, from: usize, end: usize, s: &Sign, mut offer: impl FnMut(usize, i32)) {
         let text = |back: usize| if end >= from + back { self.units[end - back].text.as_str() } else { "" };
+        let source = self.tex.source(&self.tex.atoms[s.atom]);
         match s.kind {
             Kind::Cite => {
                 let keys: Vec<&str> = s.exact.split(',').collect();
-                let command = self.tex.source(&self.tex.atoms[s.atom]);
                 for run in self.runs.get(&end).into_iter().flatten().filter(|r| r.units.start >= from) {
                     let named = keys.iter().filter(|k| run.items.iter().any(|i| self.known.agrees(i, k))).count();
                     // Aucun de ses ouvrages : l'auteur a cité autre chose.
@@ -194,24 +213,31 @@ impl Finder<'_> {
                     }
                     let apart = run.items.len().abs_diff(keys.len());
                     let form = match run.form {
-                        Form::Paren => command.starts_with("\\citep") || command.starts_with("\\parencite"),
-                        Form::Narrative => command.starts_with("\\citet") || command.starts_with("\\textcite"),
-                        Form::Bare => command.starts_with("\\citeal"),
+                        Form::Paren => source.starts_with("\\citep") || source.starts_with("\\parencite"),
+                        Form::Narrative => source.starts_with("\\citet") || source.starts_with("\\textcite"),
+                        Form::Bare => source.starts_with("\\citeal"),
                     };
                     offer(run.units.len(), 40 + run.units.len().min(40) as i32 + 15 * named as i32 + 5 * i32::from(form) - 5 * apart.min(4) as i32);
                 }
             }
             Kind::Ref if s.exact.is_empty() => {
                 let digits = |back: usize| number(text(back));
+                let mut offer = |back: usize, score: i32| {
+                    offer(back, score);
+                    // « \cref{fig:map} » dit « Fig. 3 » d'un seul tenant.
+                    if let Some(at) = worded(self.units, end - back, source).filter(|&at| at >= from) {
+                        offer(end - at, score + (end - at) as i32);
+                    }
+                };
+                if digits(1) {
+                    offer(1, 20);
+                }
                 if digits(1) && text(2) == "S" {
                     offer(2, 22);
                 }
-                if digits(1) && text(2) == "." && digits(3) {
-                    offer(3, 24);
-                    if text(4) == "." && digits(5) {
-                        offer(5, 28);
-                    }
-                }
+                // « 2.1 », jusqu'à « 1.0.0.6 ».
+                let deep = (1..4).take_while(|n| text(2 * n) == "." && digits(2 * n + 1)).count();
+                (1..=deep).filter(|_| digits(1)).for_each(|n| offer(2 * n + 1, 20 + 4 * n as i32));
                 if text(1) == ")" && digits(2) {
                     if text(3) == "(" {
                         offer(3, 26);
@@ -223,13 +249,14 @@ impl Finder<'_> {
             // Un texte fixe imprimé par une macro, une équation que Word a
             // écrite en plusieurs morceaux.
             Kind::Ref | Kind::Math => {
+                let whole = s.exact.replace(' ', "");
                 let mut joined = String::new();
-                for back in 1..=8.min(end - from) {
+                for back in 1..=end - from {
                     joined.insert_str(0, self.units[end - back].exact.trim());
-                    if back > 1 && joined == s.exact.replace(' ', "") {
-                        offer(back, 24);
+                    if (back > 1 || s.kind == Kind::Ref) && joined == whole {
+                        offer(back, 24.max(whole.len().min(40) as i32));
                     }
-                    if joined.len() > s.exact.len() {
+                    if !whole.ends_with(&joined) {
                         break;
                     }
                 }
@@ -307,7 +334,9 @@ impl Finder<'_> {
                 }
                 Kind::Ref if a.shown.is_empty() => {
                     let source = self.tex.source(a);
-                    self.known.learn_ref(self.units, units.clone(), source);
+                    // « Fig. 3 » : le numéro seul.
+                    let from = units.clone().rfind(|&u| self.units[u].blank()).map_or(units.start, |u| u + 1);
+                    self.known.learn_ref(self.units, from..units.end, source);
                 }
                 _ => {}
             }
@@ -366,6 +395,18 @@ mod tests {
             pairs("dark (soot, Ren et al. 2021; Fig. 1b and S4) ice (Eq. (3))", "dark (soot, \\citealp{Ren_2021}; Fig.~\\ref{fig:map}b and \\ref{fig:s}) ice (Eq.~\\eqref{e})"),
             "Ren et al. 2021=\\citealp{Ren_2021} | 1=\\ref{fig:map} | S4=\\ref{fig:s} | (3)=\\eqref{e}"
         );
+    }
+
+    #[test]
+    fn what_a_package_prints_is_one_sign() {
+        assert_eq!(
+            pairs("warmed by 1.3\u{a0}°C and 12 m s⁻¹ there", "warmed by \\SI{1.3}{\\celsius} and \\SI{12}{\\metre\\per\\second} there"),
+            "1.3\u{a0}°C=\\SI{1.3}{\\celsius} | 12 m s⁻¹=\\SI{12}{\\metre\\per\\second}"
+        );
+        // Le mot fait partie du renvoi, sauf si le .tex l'écrit.
+        assert_eq!(pairs("melt in Fig. 3 and in Fig. 4", "melt in \\cref{fig:a} and in Fig.~\\ref{fig:b}"), "Fig. 3=\\cref{fig:a} | 4=\\ref{fig:b}");
+        assert_eq!(pairs("see Figs. 2, 3 and 4 there", "see \\cref{fig:a,fig:b,fig:c} there"), "Figs. 2, 3 and 4=\\cref{fig:a,fig:b,fig:c}");
+        assert_eq!(pairs("the « long » summer", "the \\og long\\fg{} summer"), "« =\\og  |  »=\\fg{}");
     }
 
     #[test]

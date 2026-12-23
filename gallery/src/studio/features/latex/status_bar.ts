@@ -415,7 +415,8 @@ export function createStudioStatusBar(options: StudioStatusBarOptions): StudioSt
     if (action === "poppdf") doc.getElementById("popPdf")?.click();
     if (action === "save") doc.getElementById("saveBtn")?.click();
     if (action === "open") doc.getElementById("openFile")?.click();
-    // Retour d'un relecteur en Word : annotations.ts ouvre le sélecteur.
+    // Aller-retour en Word (reviewer_step.ts) : renvoyer, lire un retour.
+    if (action === "reviewsend") doc.dispatchEvent(new CustomEvent("atelier-review-send"));
     if (action === "reviewimport") doc.dispatchEvent(new CustomEvent("atelier-review-import"));
     if (action === "rewrap") doc.getElementById("rewrapBtn")?.click();
     if (action === "rewrapall") {

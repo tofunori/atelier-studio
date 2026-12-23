@@ -58,3 +58,15 @@ test("le bouton dit la prochaine étape", () => {
   assert.equal(round.reviewStep([here("a1", "agenda")], null).kind, "idle", "un point à voir avec lui n'attend pas Thierry dans le texte");
   assert.equal(round.reviewStep([here("a1"), here("a2", "todo", "Lou Tremblay")], null).name, "Relecteurs");
 });
+
+test("la ronde faite, le Word peut repartir ; il est chez elle jusqu'à son prochain retour", () => {
+  const done = [here("a1", "done")], step = (walk: object[], status: object, arrival: object | null = null) => round.reviewStep(walk, arrival, status);
+  assert.deepEqual(step(done, {rounds: [first]}), {kind: "send", name: "Camille", left: 0, total: 1});
+  assert.equal(step([], {rounds: []}).kind, "idle", "jamais allé en Word : l'entrée du menu « … » suffit");
+  const sent = {at: 1500, to: "Camille Roy"};
+  assert.deepEqual(step(done, {rounds: [first], sent}), {kind: "away", name: "Camille", left: 0, total: 1});
+  assert.deepEqual(step([], {rounds: [], sent: {at: 1500, to: null}}), {kind: "away", name: "", left: 0, total: 0}, "premier envoi : on ne sait pas encore chez qui");
+  assert.equal(step(done, {rounds: [first, second], sent}).kind, "send", "elle a répondu depuis");
+  assert.equal(step([here("a1")], {rounds: [first], sent}).kind, "open", "parti avec des points ouverts : ils restent à faire");
+  assert.equal(step(done, {rounds: [first], sent}, {id: "x", name: "Article_CR2.docx", author: "Camille Roy"}).kind, "arrived");
+});

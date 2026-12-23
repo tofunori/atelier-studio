@@ -54,7 +54,7 @@ export const LATEX_TOOLBAR_ITEMS: readonly ToolbarItemSpec[] = [
 ];
 
 /** Entrées de « … » qui n'ont pas de sens hors d'un .tex. */
-const TEX_ONLY_ACTS = ["poppdf", "reviewimport", "reviewdismiss", "console", "autocompile", "rewrapall", "autorewrap", "outline", "read", "visual"];
+const TEX_ONLY_ACTS = ["poppdf", "reviewsend", "reviewimport", "reviewdismiss", "console", "autocompile", "rewrapall", "autorewrap", "outline", "read", "visual"];
 
 const specOf = (key: string): ToolbarItemSpec | undefined => LATEX_TOOLBAR_ITEMS.find(item => item.key === key);
 

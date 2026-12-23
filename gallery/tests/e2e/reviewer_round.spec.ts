@@ -3,7 +3,9 @@
 // seule, même rangée à côté du projet, et montre ce qu'elle a changé sans
 // suivi. Le bouton de la barre compte ses points sur tout le document et mène
 // au prochain, d'un fichier à l'autre. Son retour suivant s'annonce de
-// lui-même et n'apporte que du neuf.
+// lui-même et n'apporte que du neuf. Tout est traité : le même bouton écrit le
+// Word à lui renvoyer, et son retour sur ce Word-là ouvre la ronde d'après.
+// Ce que le renvoi demande avant d'écrire : reviewer_send.spec.ts.
 import {test, expect} from '@playwright/test';
 import {spawnGalleryServer, freePort, stopGalleryServer as stop} from '../gallery_server.mts';
 import {mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync} from 'node:fs';
@@ -11,6 +13,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {removeTempRoot} from './temp-root.ts';
 import {del, ins, roundDocx, text, under, type Hand} from './round_docx.ts';
+import {unzipText} from './zip.ts';
 
 const CAMILLE: Hand = ['Camille Roy', '2026-12-18T14:20:00Z'];
 const LATER: Hand = ['Camille Roy', '2026-12-22T15:40:00Z'];
@@ -98,9 +101,9 @@ test('one round at a time: the toolbar button follows the Word file out and back
     await open(introduction);
     await expect(place).toHaveText('1 / 3');
     await expect(bubble.locator('.texv-pop-note')).toHaveText('How small?');
-    // Réglé : plus rien à faire, le bouton s'en va.
+    // Réglé : plus rien à faire ici, le Word peut repartir.
     await bubble.locator('.texv-tick').click();
-    await expect(button).toBeHidden();
+    await expect(button).toHaveText('Envoyer en Word');
 
     // Quatre jours plus tard, elle renvoie le même document, avec un point de plus.
     const second = [...FIRST.slice(0, 2), text('Clouds hid the glacier in ') + under(2, 'one week out of five') + text('.')];
@@ -143,5 +146,31 @@ test('one round at a time: the toolbar button follows the Word file out and back
     await open(results);
     expect((await (await looked).json()).arrival).toBeNull();
     await expect(button).toHaveText('Camille1');
+
+    // Son dernier point réglé, un Word à jour s'écrit à côté du .tex.
+    await button.click();
+    await bubble.locator('.texv-tick').click();
+    await expect(button).toHaveText('Envoyer en Word');
+    await button.click();
+    const card = page.locator('.tb-say');
+    await card.getByRole('menuitem', {name: 'Texte propre'}).click();
+    await expect(button).toHaveText('Chez Camille');
+    const name = (await card.locator('.tb-title').textContent())!;
+    expect(name).toMatch(/^Article_\d{4}-\d\d-\d\d\.docx$/);
+    const xml = unzipText(readFileSync(path.join(root, name)), 'word/document.xml');
+    expect(xml.replace(/<[^>]+>/g, '').trim()).toBe([SENT[0], 'The snow line climbed by 4.2 m per year.', SENT[2]].join(''));
+
+    // Elle y corrige un mot et le renvoie : il ne reste que ce mot à voir.
+    const third: Hand = ['Camille Roy', new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z')];
+    drop(name.replace('.docx', '_CR.docx'), roundDocx(third, [
+      FIRST[0]!, text('The snow line climbed by 4.2 m ') + del(21, third, 'per') + ins(22, third, 'each') + text(' year.'),
+      text('Clouds hide the glacier in ') + under(2, 'one week out of five') + text('.'),
+    ], [[1, CAMILLE, 'How small?'], [2, LATER, 'In summer only?']]), third[1]);
+    await open(results);
+    await expect(button).toHaveText('Retour de Camille');
+    await button.click();
+    await expect(button).toHaveText('Camille1');
+    await expect(button).toHaveAttribute('title', `0 sur 1 traité : aller au prochain\nComparé à ${name}`);
+    await expect(bubble.locator('.texv-his s')).toHaveText('per');
   } finally { await stop(server); await removeTempRoot(dir); }
 });
