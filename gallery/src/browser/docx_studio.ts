@@ -4671,6 +4671,7 @@
   /** Copie à côté du document : nouvelle version, version reçue, ou une version d'avant. */
   async function copyAside(kind: "new" | "received" | "past", past?: DocxState) {
     try {
+      if (kind === "new") await quiet();
       const r = await api("/docx/version", { path: PATH, kind, ...past });
       const name = baseName(r.path);
       status(kind === "new"
@@ -9091,13 +9092,13 @@
   }
 
   /** Attend que tout ce qui est écrit soit enregistré : une version prend la
-   *  place d'un document au repos. Faux si ça ne vient pas. */
-  async function quiet(): Promise<boolean> {
+   *  place d'un document au repos, et une copie comprend ce qu'on vient de taper. */
+  async function quiet() {
     for (const end = performance.now() + 4000; performance.now() < end; await new Promise((r) => setTimeout(r, 20))) {
       await ship();
-      if (!pend.length && !inflight && !structBusy) return true;
+      if (!pend.length && !inflight && !structBusy) return;
     }
-    return false;
+    throw new Error("des retouches ne sont pas encore enregistrées, réessaie dans un instant");
   }
   /** Dernière version demandée : une réponse en retard ne remplace rien. */
   let peekTurn = 0;
@@ -9105,7 +9106,7 @@
    *  null si une autre demande est passée devant. */
   async function showVersion(state: DocxState, show: DocxShow, step: boolean): Promise<DocxShow | null> {
     const turn = ++peekTurn;
-    const rest = async () => { if (!peek && !(await quiet())) throw new Error("des retouches ne sont pas encore enregistrées, réessaie dans un instant"); };
+    const rest = async () => { if (!peek) await quiet(); };
     await rest();
     // Sans `api`, qui y verrait un nouvel état du document.
     const res = await fetch(`/docx/versions/model?path=${enc(PATH)}&rev=${enc(state.rev)}&at=${enc(state.at)}&show=${show}${step ? "&step=true" : ""}`);

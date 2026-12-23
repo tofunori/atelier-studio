@@ -282,6 +282,13 @@ test('docx: ce qu\'on vient de taper s\'écrit avant qu\'une version prenne la p
   expect((await doc.text()).some((t) => t.includes('Ici '))).toBe(true);
   await bar(page, 'back').click();
   await expect(page.locator('#paper .ins', {hasText: 'Ici'})).toBeInViewport();
+
+  // Une copie aussi comprend ce qu'on vient de taper.
+  await page.keyboard.type('même ');
+  await page.locator('#revMenu').click();
+  await page.locator('.menu.show .mi', {hasText: 'Enregistrer une nouvelle version'}).click();
+  await expect(page).toHaveURL(/Rapport_v2\.docx/);
+  expect((await doc.text(path.join(project.root, 'Rapport_v2.docx'))).some((t) => t.includes('Ici même '))).toBe(true);
 });
 
 test('docx: devant une version, aucun geste n\'écrit dans le document', async ({page, project}) => {
