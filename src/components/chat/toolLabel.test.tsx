@@ -75,7 +75,7 @@ describe("libellé d'une étape pendant une rafale", () => {
     expect(document.querySelector(".ui-activity")).toHaveClass("is-completed");
     const state = document.querySelector(".ui-activity-state") as HTMLElement;
     expect(state.querySelector(".tool-state-ring")).toBeTruthy();
-    expect(state).toHaveAttribute("title", "1 action sans succès, l'agent a continué");
+    expect(state).toHaveAttribute("title", "1 action sans succès, l’agent a continué");
     expect(document.querySelector(".tool-state-dot")).toBeNull();
     expect(document.querySelector(".activity-cluster-live")).toBeNull();
   });

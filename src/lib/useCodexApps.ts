@@ -21,14 +21,14 @@ export function useCodexApps(socket: WebSocket | null | undefined, projectRoot: 
   const load = useCallback((next: string | null = null) => {
     pending.current?.();
     requestedCursor.current = next;
-    if (!socket || socket.readyState !== 1) { setError(t("plugins.disconnected")); setLoading(false); return; }
+    if (!socket || socket.readyState !== 1) { setError(t("common.offline")); setLoading(false); return; }
     const requestId = crypto.randomUUID();
     setLoading(true); setError(null);
     const finish = () => {
       clearTimeout(timer); socket.removeEventListener("message", receive); socket.removeEventListener("close", closed);
       pending.current = null;
     };
-    const closed = () => { finish(); setLoading(false); setError(t("plugins.disconnected")); };
+    const closed = () => { finish(); setLoading(false); setError(t("common.offline")); };
     const receive = (event: MessageEvent) => {
       let message;
       try { message = JSON.parse(event.data); } catch { return; }

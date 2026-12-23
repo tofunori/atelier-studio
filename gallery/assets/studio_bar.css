@@ -1,0 +1,140 @@
+/* ============================================================================
+   Barre de document : UNE anatomie pour tous les documents de l'atelier
+   (LaTeX, code, tableau CSV, Markdown, figure, PDF), sur le modèle de Word.
+
+   En haut, 44 px, au ton de l'onglet qui ouvre le document :
+     à gauche  comment je le regarde (vues, Diff) ;
+     au milieu les outils du moment ;
+     à droite  ce que j'en fais (annoter, ajouter au chat, compiler, « … »).
+   En bas, 28 px : où je suis à gauche, l'état et le zoom à droite.
+
+   Un seul bouton (fantôme, 28 px, icône 16 px), un seul filet
+   (1 × 16 px), aucun contour : ce qui est allumé se lit à son fond, jamais à
+   une couleur. Les pages gardent leurs identifiants ; elles n'ajoutent ici que
+   les classes doc-*, et ne redéfinissent aucune mesure.
+   ========================================================================== */
+/* UN trait d'icône : 1,25 px à l'écran à toutes les tailles, le même que dans le
+   reste d'Atelier (--icon-stroke, primitives.css). Les pages dessinaient les
+   leurs entre 0,9 et 1,5 px selon la grille d'origine (16 ou 24). Seuls les
+   contrôles et les menus sont visés : une figure n'est pas une icône. */
+:is(button,summary,[role=button],[role=menuitem],.mi,.doc-bar,.doc-foot) svg:not([data-icon-stroke=keep])
+  :is(path,line,polyline,polygon,circle,ellipse,rect){vector-effect:non-scaling-stroke;stroke-width:var(--icon-stroke,1.25px)}
+.doc-bar,.doc-foot,.doc-tray{
+  --border:var(--chrome-line);--border-subtle:var(--chrome-line);
+  --bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill);--card2:var(--chrome-fill);
+  --doc-ink:var(--text-primary,var(--txt,var(--fg)));--doc-ink2:var(--text-secondary,var(--muted));--doc-ink3:var(--text-muted,var(--muted));
+  --doc-hover:var(--surface-hover,color-mix(in srgb,var(--doc-ink) 6%,transparent));
+  --doc-on:color-mix(in srgb,var(--doc-ink) 10%,transparent);
+  display:flex;align-items:center;flex:none;box-sizing:border-box;white-space:nowrap;
+  font-family:var(--ui-font);font-variant-numeric:tabular-nums}
+.doc-bar{height:var(--surface-header-height,44px);min-height:0;padding:0 12px;gap:4px;flex-wrap:nowrap;overflow:hidden;
+  background:var(--surface-header,var(--card));border:0;border-bottom:1px solid var(--chrome-line,var(--border));
+  color:var(--doc-ink2);font-size:var(--fs-body-s,12px);line-height:1.3}
+.doc-gap{flex:1 1 auto;min-width:4px}
+.doc-sep{flex:none;width:1px;height:16px;margin:0 4px;background:var(--chrome-line,var(--border))}
+.doc-group{display:inline-flex;align-items:center;gap:4px;flex:none}
+
+/* Les menus : la même règle que la barre. En sombre, la rangée visée (--card2)
+   n'y était qu'à 1,05:1 du fond : on ne voyait pas où l'on était. */
+.menu,.csel-menu,#csel-tgmenu,#tgMenu,#codeMenu,.code-menu,#morePop,#wrapMenu,.pop,
+.pdf-toolbar-menu,.pdf-tool-pop,.fmt-menu,.viewer-menu,#lbMore>div,#lbOverflow{
+  --border:var(--chrome-line);--border-subtle:var(--chrome-line);
+  --bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill);--card2:var(--chrome-fill);--surface-hover:var(--chrome-fill)}
+
+/* le bouton */
+.doc-bar button,.doc-bar summary,.doc-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;box-sizing:border-box;
+  min-width:28px;height:28px;margin:0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--doc-ink2);
+  font:400 var(--fs-body-s,12px)/1 var(--ui-font);letter-spacing:0;white-space:nowrap;cursor:pointer;
+  transition:background-color var(--motion-fast,120ms) var(--ease-out,ease-out),color var(--motion-fast,120ms) var(--ease-out,ease-out)}
+.doc-bar button:hover:not(:disabled),.doc-bar summary:hover,.doc-btn:hover:not(:disabled){background:var(--doc-hover);color:var(--doc-ink)}
+.doc-bar button:active:not(:disabled),.doc-bar button.on:not(:disabled),.doc-bar button[aria-pressed=true]:not(:disabled),
+.doc-bar button[aria-expanded=true]:not(:disabled),.doc-bar details[open]>summary{background:var(--doc-on);color:var(--doc-ink)}
+.doc-bar button:disabled,.doc-btn:disabled{opacity:.45;cursor:default}
+.doc-bar button:focus-visible,.doc-bar summary:focus-visible,.doc-bar select:focus-visible,.doc-btn:focus-visible,.doc-foot button:focus-visible{
+  outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+.doc-bar button svg,.doc-bar summary svg,.doc-btn svg{display:block;flex:none;width:16px;height:16px}
+.doc-bar .doc-text{padding:0 8px}
+
+/* le plateau : une petite barre posée sur le document pour ce qu'on a en main
+   (le style d'une sélection). Boutons .doc-btn, champs sans contour. */
+.doc-tray{padding:4px;gap:4px;border-radius:10px;background:var(--surface-overlay,var(--card));box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)));
+  color:var(--doc-ink2);font-size:var(--fs-body-s,12px);line-height:1.3}
+.doc-tray .doc-btn:is(.on,[aria-pressed=true]){background:var(--doc-on);color:var(--doc-ink)}
+.doc-tray select,.doc-tray input[type=number]{-webkit-appearance:none;appearance:none;flex:none;box-sizing:border-box;height:28px;margin:0;padding:0 8px;border:0;border-radius:6px;
+  background:var(--doc-hover);color:var(--doc-ink);font:400 var(--fs-body-s,12px)/28px var(--ui-font);font-variant-numeric:tabular-nums}
+.doc-tray select{padding-right:24px;background-image:var(--doc-chevron);background-repeat:no-repeat;background-position:right 8px center;background-size:12px 12px;text-overflow:ellipsis;cursor:pointer}
+.doc-tray input[type=number]{-moz-appearance:textfield;appearance:textfield}
+.doc-tray input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+/* une couleur : sa pastille dans une cible de 28 ; « sans couleur » n'est plus qu'un anneau */
+.doc-tray input[type=color]{-webkit-appearance:none;appearance:none;flex:none;box-sizing:border-box;width:28px;height:28px;margin:0;padding:6px;border:0;border-radius:6px;background:transparent;cursor:pointer}
+.doc-tray input[type=color]:hover{background:var(--doc-hover)}
+.doc-tray input[type=color]::-webkit-color-swatch-wrapper{padding:0}
+.doc-tray input[type=color]::-webkit-color-swatch{border:0;border-radius:999px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--doc-ink) 24%,transparent)}
+.doc-tray input[type=color][data-none]::-webkit-color-swatch{background:transparent!important}
+.doc-tray :is(select,input):focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
+/* la glissière : un filet, un point, jamais une couleur */
+.doc-range{-webkit-appearance:none;appearance:none;flex:none;width:96px;height:20px;margin:0;padding:0;border:0;background:transparent;cursor:pointer}
+.doc-range::-webkit-slider-runnable-track{height:2px;border-radius:999px;background:color-mix(in srgb,var(--doc-ink) 18%,transparent)}
+.doc-range::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;margin-top:-4px;border-radius:999px;background:var(--doc-ink2);transition:background-color var(--motion-fast,120ms) var(--ease-out,ease-out)}
+.doc-range:hover::-webkit-slider-thumb{background:var(--doc-ink)}
+.doc-range:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px);border-radius:6px}
+
+/* le choix d'une vue : l'icône partout, le nom sur la vue ouverte */
+.doc-seg{display:inline-flex;align-items:center;gap:4px;flex:none}
+.doc-bar .doc-seg button .mode-label{display:none}
+.doc-bar .doc-seg button.on,.doc-bar .doc-seg button[aria-pressed=true]{padding:0 8px}
+.doc-bar .doc-seg button.on .mode-label,.doc-bar .doc-seg button[aria-pressed=true] .mode-label{display:inline}
+
+/* l'interrupteur (Diff ici, Suivi dans Word) */
+.doc-bar .doc-switch{gap:8px;padding:0 8px}
+.doc-bar .doc-switch[aria-pressed=true]:not(:disabled):not(:hover){background:transparent}
+.doc-switch .diff-switch{order:-1;display:block;flex:none;position:relative;box-sizing:border-box;width:28px;height:16px;margin:0;padding:0;border-radius:999px;
+  background:transparent;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--doc-ink3) 60%,transparent);
+  transition:background-color var(--motion-standard,140ms) var(--ease-out,ease-out),box-shadow var(--motion-standard,140ms) var(--ease-out,ease-out)}
+.doc-switch .diff-switch>span{position:absolute;top:3px;left:3px;width:10px;height:10px;border-radius:999px;background:var(--doc-ink3);
+  transition:transform var(--motion-standard,140ms) var(--ease-out,ease-out),background-color var(--motion-standard,140ms) var(--ease-out,ease-out)}
+.doc-switch[aria-pressed=true] .diff-switch{background:var(--fill-primary,var(--border-strong,var(--border)));box-shadow:none}
+.doc-switch[aria-pressed=true] .diff-switch>span{transform:translateX(12px);background:var(--on-fill-primary,var(--doc-ink))}
+
+/* les autres pièces : compteur, champ, liste déroulante */
+.doc-count{min-width:40px;text-align:center;font-size:var(--fs-body-s,12px);color:var(--doc-ink3);font-variant-numeric:tabular-nums}
+.doc-bar input.doc-field{box-sizing:border-box;height:28px;min-width:0;padding:0 8px 0 28px;border:0;border-radius:6px;outline-offset:0;
+  background:var(--chrome-fill) var(--doc-loupe) no-repeat 8px center/14px 14px;color:var(--doc-ink);font:400 var(--fs-body-s,12px)/28px var(--ui-font)}
+.doc-bar input.doc-field::placeholder{color:var(--doc-ink3);opacity:1}
+.doc-bar input.doc-field:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+.doc-bar select{appearance:none;-webkit-appearance:none;box-sizing:border-box;height:28px;margin:0;padding:0 24px 0 8px;border:0;border-radius:6px;
+  background:var(--doc-chevron) no-repeat right 8px center/12px 12px;color:var(--doc-ink2);font:400 var(--fs-body-s,12px)/28px var(--ui-font);cursor:pointer}
+.doc-bar select:hover{background-color:var(--doc-hover);color:var(--doc-ink)}
+
+/* la ligne d'état */
+.doc-foot{height:28px;padding:0 12px;gap:16px;background:var(--surface-header,var(--card));border-top:1px solid var(--chrome-line,var(--border));
+  font-size:var(--fs-label,11px);line-height:1.3;color:var(--doc-ink3);overflow:hidden}
+.doc-foot button{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;box-sizing:border-box;height:20px;min-width:20px;margin:0;padding:0 4px;
+  border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer;
+  transition:background-color var(--motion-fast,120ms) var(--ease-out,ease-out),color var(--motion-fast,120ms) var(--ease-out,ease-out)}
+.doc-foot button:hover:not(:disabled),.doc-foot button.on{background:var(--doc-hover);color:var(--doc-ink)}
+.doc-foot button:disabled{opacity:.45;cursor:default}
+.doc-foot button svg{display:block;width:12px;height:12px;flex:none}
+.doc-foot .doc-where{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* rien à dire à gauche : la note qui suit part du bord, pas après un espace vide */
+.doc-foot .doc-where:empty{margin-right:-16px}
+.doc-zoom{display:inline-flex;align-items:center;gap:2px;margin-right:-4px}
+.doc-zoom .doc-pct{min-width:40px}
+
+/* l'état d'enregistrement, toujours au même endroit : à droite du pied */
+.doc-save{display:inline-flex;align-items:center;gap:4px;flex:none}
+.doc-save svg{width:12px;height:12px;color:var(--status-success,#98c379)}
+.doc-save i{width:6px;height:6px;margin:0 2px;border-radius:999px;background:currentColor}
+.doc-save[data-state=dirty]{color:var(--doc-ink2)}
+.doc-bar[hidden],.doc-foot[hidden]{display:none}
+
+/* loupe et chevron (grille 16, trait 1,4) : une image de fond ne lit pas les
+   variables ; ce gris tient sur les deux thèmes */
+/* --doc-table : la table sur laquelle se posent les pages (Word, PDF, figure) */
+:root{--doc-table:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset,var(--card2,var(--card))));
+  --doc-loupe:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238f8d86' stroke-width='1.4' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.6'/%3E%3Cpath d='m13.6 13.6-3.3-3.3'/%3E%3C/svg%3E");
+  --doc-check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.5 8.5 3 3 6-7'/%3E%3C/svg%3E");
+  --doc-chevron:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238f8d86' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E")}
+
+@media (max-width:460px){.doc-bar{padding:0 8px;gap:0}.doc-seg,.doc-group{gap:0}.doc-bar .doc-seg button .mode-label{display:none!important}.doc-bar .doc-seg button.on{padding:0}}
+@media (prefers-reduced-motion:reduce){.doc-bar button,.doc-bar summary,.doc-btn,.doc-foot button,.doc-switch .diff-switch,.doc-switch .diff-switch>span{transition:none}}

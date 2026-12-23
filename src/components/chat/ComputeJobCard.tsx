@@ -93,7 +93,7 @@ export function ComputeJobCard({ event }: { event: ComputeJobEvent }) {
     setFailure(null);
     const ok = wsSend({ type: "computeJobDecision", jobId: event.jobId, decision, always: decision === "launch" && always });
     if (ok) setPending({ decision, status: event.status });
-    else setFailure({ text: t("compute.unavailable"), status: event.status });
+    else setFailure({ text: t("common.offline"), status: event.status });
   };
 
   const host = job?.hostLabel ?? "";

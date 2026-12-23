@@ -1,27 +1,14 @@
 // Lignes grises des cartes de l'écran d'ouverture (échéance, activité).
 // Hors de l'entrée : seul l'écran, chargé à la demande, les importe.
-import { t, getResolvedLanguage } from "./i18n";
+import { t } from "./i18n";
 import type { ProjectDue } from "./projectsHome";
+import { agoText, dayText } from "./dateText";
 
 const DAY = 86_400_000;
 
-function shortDate(at: Date, now: Date): string {
-  const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short" };
-  if (at.getFullYear() !== now.getFullYear()) opts.year = "numeric";
-  return at.toLocaleDateString(getResolvedLanguage() === "en" ? "en" : "fr-CA", opts);
-}
-
 /** « il y a 2 h », « hier », « 12 nov. » — null quand on ne sait rien. */
-export function activityText(at: number, now: Date): string | null {
-  if (!at) return null;
-  const ms = now.getTime() - at;
-  if (ms < 60_000) return t("home.rel.now");
-  if (ms < 3_600_000) return t("home.rel.min", { n: Math.floor(ms / 60_000) });
-  if (ms < DAY) return t("home.rel.hours", { n: Math.floor(ms / 3_600_000) });
-  if (ms < 2 * DAY) return t("projects.yesterday");
-  if (ms < 7 * DAY) return t("home.rel.days", { n: Math.floor(ms / DAY) });
-  return shortDate(new Date(at), now);
-}
+export const activityText = (at: number, now: Date): string | null =>
+  at ? agoText(at, now.getTime()) : null;
 
 /** Jours calendaires entre aujourd'hui et la date (AAAA-MM-JJ), en heure locale. */
 function daysUntil(date: string, now: Date): number | null {
@@ -39,7 +26,7 @@ export function dueText(due: ProjectDue | undefined, now: Date): string | null {
   if (days == null) return null;
   const label = due.label?.trim() || t("projects.due");
   const [y, mo, d] = due.date.split("-").map(Number);
-  const date = shortDate(new Date(y, mo - 1, d), now);
+  const date = dayText(new Date(y, mo - 1, d), now);
   if (days < 0) return t("projects.due-past", { label, date });
   if (days === 0) return t("projects.due-today", { label });
   if (days === 1) return t("projects.due-tomorrow", { label });

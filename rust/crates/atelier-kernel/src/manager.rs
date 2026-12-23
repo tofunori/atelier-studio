@@ -994,7 +994,7 @@ impl KernelManager {
         };
         let figures = self.driver_dir.join("replay-figures").join(&key);
         let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let mut summary = ReplaySummary { total: cells.len(), ..Default::default() };
+        let mut summary = ReplaySummary { total: ok.len(), ..Default::default() };
         let mut origins: HashMap<String, Origin> = HashMap::new();
         let session = session.clone();
         let mut imports = Vec::new();

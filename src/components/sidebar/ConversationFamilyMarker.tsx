@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Unlink2Icon } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { providerName } from "../../lib/providerName";
 import type {
   ConversationFamily,
   ContinuityTreeNode,
@@ -35,11 +36,6 @@ function familyRows(root: ContinuityTreeNode): FamilyRow[] {
   };
   visit(root, 0, null);
   return rows;
-}
-
-function providerLabel(provider: string): string {
-  if (provider === "opencode") return "OpenCode";
-  return provider.charAt(0).toUpperCase() + provider.slice(1);
 }
 
 function title(thread: Thread): string {
@@ -130,7 +126,7 @@ export function ConversationFamilyMarker(p: {
                   </span>
                   <span className="pnav-family-copy">
                     <span>{title(thread)}</span>
-                    <span>{providerLabel(thread.provider)}</span>
+                    <span>{providerName(thread.provider)}</span>
                   </span>
                 </Button>
                 {parent && p.onUnlinkThread ? (

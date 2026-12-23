@@ -2,6 +2,7 @@
 
 use base64::Engine;
 use serde::Serialize;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn paste_dir(app_dir: &Path) -> PathBuf {
@@ -19,16 +20,34 @@ pub struct PastedFile {
 }
 
 pub fn save_image(app_dir: &Path, ext: &str, base64: &str) -> Result<PathBuf, String> {
-    let dir = paste_dir(app_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let ext = if ext == "jpeg" { "jpg" } else { ext };
-    let name = format!("coller-{}.{}", now_ms(), ext);
-    let path = dir.join(&name);
+    // Le type annoncé devient l'extension du fichier : un mot, jamais un chemin.
+    let ext = match ext {
+        "jpeg" => "jpg",
+        "svg+xml" => "svg",
+        ext if !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()) => ext,
+        _ => return Err("type d'image inconnu".into()),
+    };
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64.trim())
         .map_err(|e| format!("base64: {e}"))?;
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    Ok(path)
+    let dir = paste_dir(app_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Deux images collées ensemble arrivent dans la même milliseconde : la
+    // seconde prend un numéro au lieu d'écraser la première.
+    let stamp = now_ms();
+    let mut n = 1;
+    loop {
+        let name = if n == 1 { format!("coller-{stamp}.{ext}") } else { format!("coller-{stamp}-{n}.{ext}") };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(&bytes).map_err(|e| e.to_string())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
 }
 
 pub fn list_pasted(app_dir: &Path) -> Vec<PastedFile> {
@@ -95,4 +114,32 @@ fn now_ms() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_pasted_together_keep_one_file_each() {
+        let app = tempfile::tempdir().unwrap();
+        let saved: Vec<PathBuf> = (0..5)
+            .map(|_| save_image(app.path(), "jpeg", "YXRlbGllcg==").unwrap())
+            .collect();
+        let mut names: Vec<_> = saved.iter().map(|p| p.file_name().unwrap().to_owned()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 5);
+        assert!(saved.iter().all(|p| p.extension().unwrap() == "jpg" && std::fs::read(p).unwrap() == b"atelier"));
+    }
+
+    #[test]
+    fn the_announced_type_never_leaves_the_pasted_folder() {
+        let app = tempfile::tempdir().unwrap();
+        for ext in ["../../evil", "png/../x", "", "x-y"] {
+            assert!(save_image(app.path(), ext, "YXRlbGllcg==").is_err(), "{ext}");
+        }
+        assert!(!paste_dir(app.path()).exists());
+        assert_eq!(save_image(app.path(), "svg+xml", "YXRlbGllcg==").unwrap().extension().unwrap(), "svg");
+    }
 }

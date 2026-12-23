@@ -1,0 +1,15 @@
+/* L'image (ou le diagramme) posée dans la vue commune (Viewer.css) : elle grandit
+   depuis son aperçu, se zoome vers le pointeur et se glisse. */
+.picture-viewer-img { position: absolute; left: 50%; top: 50%; max-width: none; pointer-events: auto;
+  transform-origin: center; user-select: none; -webkit-user-select: none; touch-action: none; cursor: zoom-in;
+  border-radius: calc(var(--r-m) / var(--picture-scale, 1)); box-shadow: var(--elev); }
+.picture-viewer-img[data-zoomed] { cursor: grab; }
+.picture-viewer-img[data-dragging] { cursor: grabbing; }
+.picture-viewer-img[data-animate] { transition: transform var(--motion-standard) var(--ease-out); }
+.viewer[data-state="closing"] .picture-viewer-img[data-animate] {
+  transition-duration: var(--motion-fast); transition-timing-function: ease-in; }
+/* Un dessin n'a pas de fond : la carte de son bloc le suit. */
+.picture-viewer-drawing { box-sizing: border-box; padding: 24px; background: var(--bg-side); }
+.picture-viewer-drawing > svg { display: block; }
+.picture-viewer-missing { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  margin: 0; color: var(--text-muted); font-size: var(--fs-m); }

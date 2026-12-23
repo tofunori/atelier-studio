@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { sortEffortLevels } from "./effortOrder";
+import { effortLevelsFor, effortName, sortEffortLevels } from "./effortOrder";
+
+describe("effortName", () => {
+  it("donne le nom que les CLI affichent, et garde un palier inconnu tel quel", () => {
+    expect(["low", "xhigh", "ultracode", "none"].map(effortName)).toEqual(["Low", "Extra High", "Ultracode", "Off"]);
+    expect(effortName("turbo")).toBe("turbo");
+  });
+});
 
 describe("sortEffortLevels", () => {
   it("redresse une liste annoncée du plus fort au plus faible (cas Grok)", () => {
@@ -54,5 +61,33 @@ describe("sortEffortLevels", () => {
     const sorted = sortEffortLevels(levels);
     expect(sorted).toHaveLength(levels.length);
     expect([...sorted].sort()).toEqual([...levels].sort());
+  });
+});
+
+describe("effortLevelsFor", () => {
+  it("propose Auto puis les paliers de l'agent, sauf chez Grok qui en exige un", () => {
+    const info = { kind: "cli" as const, efforts: ["high", "low"] };
+    expect(effortLevelsFor(info, "codex", "m")).toEqual(["", "low", "high"]);
+    expect(effortLevelsFor(info, "grok", "m")).toEqual(["low", "high"]);
+  });
+
+  it("suit ce que l'agent annonce pour CE modèle", () => {
+    const info = { kind: "cli" as const, efforts: ["low"], modelReasoning: { k2: { supported_efforts: ["on", "off"] } } };
+    expect(effortLevelsFor(info, "kimi", "k2")).toEqual(["", "off", "on"]);
+    expect(effortLevelsFor(info, "kimi", "autre")).toEqual(["", "low"]);
+  });
+
+  it("chez un fournisseur par API, ajoute l'arrêt du raisonnement sauf s'il est obligatoire", () => {
+    const info = { kind: "api" as const, efforts: [], modelReasoning: {
+      libre: { supported_efforts: ["high", "low", "inventé"] },
+      oblige: { supported_efforts: ["high", "low"], mandatory: true },
+    } };
+    expect(effortLevelsFor(info, "zai", "libre")).toEqual(["", "none", "low", "high"]);
+    expect(effortLevelsFor(info, "zai", "oblige")).toEqual(["", "low", "high"]);
+    expect(effortLevelsFor(info, "zai", "sans-detail")).toEqual(["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  });
+
+  it("ne promet rien avant la détection", () => {
+    expect(effortLevelsFor(undefined, "codex", "m")).toEqual([""]);
   });
 });

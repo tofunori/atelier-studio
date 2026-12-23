@@ -9,7 +9,7 @@ const textareaVariants = cva(
     variants: {
       variant: {
         default:
-          "tw:border-input tw:bg-background tw:focus-visible:outline tw:focus-visible:outline-[length:var(--focus-ring-width)] tw:focus-visible:outline-[var(--focus-ring-color)] tw:focus-visible:outline-offset-[var(--focus-ring-offset)]",
+          "tw:border-transparent tw:bg-fill-secondary tw:focus-visible:outline-solid tw:focus-visible:outline-[length:var(--focus-ring-width)] tw:focus-visible:outline-[var(--focus-ring-color)] tw:focus-visible:outline-offset-[var(--focus-ring-offset)]",
         bare:
           "tw:rounded-none tw:border-transparent tw:bg-transparent tw:p-0 tw:focus-visible:border-transparent tw:focus-visible:ring-0",
       },

@@ -8,11 +8,12 @@
 // ambre, point bleu, coche). L'anneau quitte alors le parent.
 import { Fragment } from "react";
 import { Check } from "lucide-react";
+import { t, type I18nKey } from "../../lib/i18n";
 import type { Thread } from "../../lib/ws";
 import {
   railChildThreads, rowSignal, type RailChildState, type RailProjectThread,
 } from "../../lib/railProjectThreads";
-import { SIGNAL_LABEL, type RailSignal } from "../../lib/railSignals";
+import { signalLabel, type RailSignal } from "../../lib/railSignals";
 import { activityText } from "../../lib/projectsHomeText";
 import { ChatSeal, chatSealFor } from "./ChatSeal";
 import { IconButton } from "../ui/IconButton";
@@ -32,13 +33,13 @@ export type RailProjectThreadsProps = {
   onExpand?: () => void;
 };
 
-const CHILD_LABEL: Record<RailChildState, string> = {
-  running: "En cours",
-  queued: "En file",
-  waiting: "Attend ta réponse",
-  review: "À relire",
-  done: "Terminé",
-  fail: SIGNAL_LABEL.fail,
+const CHILD_LABEL: Record<RailChildState, I18nKey> = {
+  running: "sidebar.child.running",
+  queued: "sidebar.child.queued",
+  waiting: "sidebar.child.waiting",
+  review: "sidebar.child.review",
+  done: "sidebar.child.done",
+  fail: "signal.fail",
 };
 
 /** Marque d'un sous-fil : son état, rien d'autre. L'anneau est celui des
@@ -54,23 +55,23 @@ export function RailProjectThreads(p: RailProjectThreadsProps) {
   const now = new Date();
   const name = p.root.split("/").filter(Boolean).pop() ?? p.root;
   return (
-    <div className="rail-threads" role="group" aria-label={`Fils récents de ${name}`}>
+    <div className="rail-threads" role="group" aria-label={t("rail.recent-of", { name })}>
       {p.rows.map((row) => {
         const { thread, children, at } = row;
-        const title = thread.title?.trim() || "Sans titre";
+        const title = thread.title?.trim() || t("tabs.untitled");
         const family = railChildThreads(row, { activeId: p.activeId, signals: p.signals });
         const signal = rowSignal(row, p.signals, new Set(family.shown.map((child) => child.thread.id)));
         // un sous-fil ouvert prend le fond sur sa ligne ; caché, il le laisse au parent
         const on = thread.id === p.activeId || (children.some((child) => child.id === p.activeId)
           && !family.shown.some((child) => child.thread.id === p.activeId));
         const when = activityText(at, now);
-        const state = [signal ? SIGNAL_LABEL[signal] : null, when].filter(Boolean).join(" · ");
+        const state = [signal ? signalLabel(signal) : null, when].filter(Boolean).join(" · ");
         const mark = (
           <Tooltip placement="right"
             label={<span className="rail-tip">{[title, state].filter(Boolean).map((line, i) => <span key={i}>{line}</span>)}</span>}>
             <IconButton
               className={`rail-thread ${on ? "on" : ""}`}
-              label={state ? `${title} — ${state}` : title}
+              label={state ? `${title} · ${state}` : title}
               aria-current={on ? "page" : undefined}
               data-signal={signal ?? undefined}
               onClick={() => p.onOpen(thread)}>
@@ -83,17 +84,17 @@ export function RailProjectThreads(p: RailProjectThreadsProps) {
         return (
           <Fragment key={thread.id}>
             {mark}
-            <div className="rail-subthreads" role="group" aria-label={`Fils de « ${title} »`}>
+            <div className="rail-subthreads" role="group" aria-label={t("rail.children-of", { title })}>
               {family.shown.map(({ thread: child, state: childState }) => {
-                const childTitle = child.title?.trim() || "Sans titre";
-                const label = CHILD_LABEL[childState];
+                const childTitle = child.title?.trim() || t("tabs.untitled");
+                const label = t(CHILD_LABEL[childState]);
                 const childOn = child.id === p.activeId;
                 return (
                   <Tooltip key={child.id} placement="right"
-                    label={<span className="rail-tip"><span>{childTitle}</span><span>{`${label} · fil de ${title}`}</span></span>}>
+                    label={<span className="rail-tip"><span>{childTitle}</span><span>{t("rail.child-of", { state: label, title })}</span></span>}>
                     <IconButton
                       className={`rail-subthread ${childOn ? "on" : ""}`}
-                      label={`${childTitle} — ${label}`}
+                      label={`${childTitle} · ${label}`}
                       aria-current={childOn ? "page" : undefined}
                       data-state={childState}
                       onClick={() => p.onOpen(child)}>
@@ -103,9 +104,9 @@ export function RailProjectThreads(p: RailProjectThreadsProps) {
                 );
               })}
               {family.hidden > 0 && p.onExpand && (
-                <Tooltip placement="right" label={`${family.hidden} autre${family.hidden > 1 ? "s" : ""} fil${family.hidden > 1 ? "s" : ""} : déplier la barre`}>
+                <Tooltip placement="right" label={t("rail.more-threads", { n: family.hidden })}>
                   <IconButton className="rail-subthread rail-sub-more"
-                    label={`Déplier la barre pour voir ${family.hidden} autre${family.hidden > 1 ? "s" : ""} fil${family.hidden > 1 ? "s" : ""}`}
+                    label={t("rail.more-threads", { n: family.hidden })}
                     onClick={p.onExpand}>
                     <span className="rail-sub-count">+{family.hidden}</span>
                   </IconButton>

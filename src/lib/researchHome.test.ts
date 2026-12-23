@@ -96,6 +96,19 @@ describe("deriveResearchHomeModel", () => {
     expect(m.continueItem?.runningForMs).toBe(125_000);
   });
 
+  it("une conversation ouverte puis laissée vide ne passe pas devant un vrai travail", () => {
+    const vide = thread({ id: "vide", title: "Nouveau chat", sessionId: null, updatedAt: "2026-07-09T17:58:00Z" });
+    const m = deriveResearchHomeModel(
+      inputs({ threads: [vide, thread({ id: "vraie", sessionId: "s-1", updatedAt: "2026-07-09T16:00:00Z" })] }),
+    );
+    if (m.state !== "project") throw new Error("attendu project");
+    expect(m.continueItem?.threadId).toBe("vraie");
+    // seule au monde, elle reste proposée : l'accueil n'est jamais sans issue
+    const seule = deriveResearchHomeModel(inputs({ threads: [vide] }));
+    if (seule.state !== "project") throw new Error("attendu project");
+    expect(seule.continueItem?.threadId).toBe("vide");
+  });
+
   it("erreur enregistrée → À traiter, avec le message du record ; jamais de doublon avec Continuer", () => {
     // cas 1 : le thread interrompu est AUSSI le plus récent → il vit dans
     // Continuer (statut interrompu) et n'occupe PAS un emplacement À traiter

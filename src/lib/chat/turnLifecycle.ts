@@ -132,7 +132,6 @@ function normalizeStatus(status: string | undefined): string {
 function contentHint(event: AgentEvent): string {
   switch (event.kind) {
     case "error": return event.message;
-    case "permission": return event.requestId;
     case "interaction": return event.requestId;
     case "tool_update": return `${event.id}:${event.name}`;
     case "tool": return event.name;
@@ -180,8 +179,7 @@ export function lifecycleEventIdentity(event: AgentEvent, index = 0, fallbackTur
   if (!itemId) {
     switch (event.kind) {
       case "tool_update": itemId = event.id; break;
-      case "interaction":
-      case "permission": itemId = event.requestId; break;
+      case "interaction": itemId = event.requestId; break;
       case "activity":
       case "widget":
       case "specialist_proposal":
@@ -294,8 +292,7 @@ function isRunningTool(event: LifecycleToolAction): boolean {
 }
 
 function isPendingInteraction(event: AgentEvent): boolean {
-  return (event.kind === "interaction" && event.state === "pending") ||
-    (event.kind === "permission" && event.answered == null);
+  return event.kind === "interaction" && event.state === "pending";
 }
 
 function isStoppedTerminal(event: AgentEvent): boolean {
@@ -367,7 +364,7 @@ function latestPendingInteraction(
   const byRequest = new Map<string, { index: number; pending: boolean }>();
   for (const index of indexes) {
     const event = events[index];
-    if (!event || (event.kind !== "interaction" && event.kind !== "permission")) continue;
+    if (event?.kind !== "interaction") continue;
     const requestId = event.requestId;
     const previous = byRequest.get(requestId);
     if (!previous || compareOrder(events[previous.index]!, previous.index, event, index) <= 0) {

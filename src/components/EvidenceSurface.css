@@ -1,0 +1,107 @@
+/* Preuves : les passages épinglés d'un projet, sous la phrase du manuscrit
+   qu'ils appuient. Une page, sans barre : l'onglet garde le ton du panneau. */
+.evidence-surface {
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.evidence-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-5) var(--sp-3) var(--sp-6);
+}
+
+.evidence-group { max-width: 760px; margin: 0 auto; }
+.evidence-group + .evidence-group { margin-top: var(--sp-6); }
+
+.evidence-group-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0 var(--sp-3) var(--sp-1);
+  font-size: var(--fs-l);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.5;
+}
+
+.evidence-group-title[data-loose] {
+  color: var(--eyebrow-color);
+  font-size: var(--eyebrow-size);
+  font-weight: var(--eyebrow-weight);
+  letter-spacing: var(--eyebrow-tracking);
+}
+
+.evidence-group-quote { min-width: 0; }
+
+.evidence-group-loc {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--fs-s);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.evidence-row { position: relative; border-radius: var(--r-s); transition: background-color var(--motion-fast) var(--ease-out); }
+.evidence-row:hover { background: var(--surface-hover); }
+
+.evidence-row-main {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-2) 72px var(--sp-2) var(--sp-3);
+  text-align: left;
+}
+
+/* Même voix citée que la carte du chat (SURF-25). */
+.evidence-row-quote {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--quote-font);
+  font-size: var(--fs-l);
+  line-height: 1.5;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.evidence-row:hover .evidence-row-quote { color: var(--text-primary); }
+.evidence-row-quote.is-absent { font-family: inherit; }
+
+.evidence-row-meta {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  color: var(--text-muted);
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.evidence-row-meta > * + *::before { content: "·"; margin: 0 4px; }
+.evidence-meta-src { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.evidence-meta-page { flex: none; }
+
+.evidence-actions {
+  position: absolute;
+  top: var(--sp-1);
+  right: var(--sp-1);
+  display: flex;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.evidence-row:hover > .evidence-actions,
+.evidence-row:focus-within > .evidence-actions { opacity: 1; }
+
+@media (hover: none) { .evidence-actions { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .evidence-row, .evidence-actions { transition: none; } }

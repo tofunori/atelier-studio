@@ -196,10 +196,10 @@ describe("turn lifecycle projection", () => {
 
   it("waits for a current interaction and clears it when answered", () => {
     const pending: AgentEvent = {
-      kind: "permission", requestId: "approval", toolName: "Bash", answered: null,
+      kind: "interaction", requestId: "approval", interactionType: "approval", title: "Exécution de commande", state: "pending",
       meta: meta("pending", "turn-a", 2, "approval"),
     };
-    const answered: AgentEvent = { ...pending, answered: true, meta: meta("answered", "turn-a", 3, "approval") };
+    const answered: AgentEvent = { ...pending, state: "answered", meta: meta("answered", "turn-a", 3, "approval") };
     const waiting = deriveTurnLifecycle([pending], [0], { turnId: "turn-a", active: true });
     const resumed = deriveTurnLifecycle([pending, answered], [0, 1], { turnId: "turn-a", active: true });
     expect(waiting.activeState).toMatchObject({ kind: "waiting", eventIndex: 0 });

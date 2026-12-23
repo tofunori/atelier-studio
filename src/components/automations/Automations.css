@@ -1,0 +1,58 @@
+/* La rangée est dans SideView.css ; ici, le formulaire. */
+.automation-days { display: flex; gap: 2px; }
+
+.automation-day.ui-rowbtn {
+  width: 28px;
+  height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  color: var(--text-muted);
+  font-size: var(--fs-body-s);
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+.automation-day.ui-rowbtn:hover { background: var(--surface-hover); color: var(--text-primary); }
+.automation-day.ui-rowbtn[aria-pressed="true"] { background: var(--fill-primary); color: var(--on-fill-primary); }
+.automation-window .automation-rule { font-family: var(--font-code); }
+
+.automation-note { margin: 0; color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; }
+
+.automation-runs { display: flex; flex-direction: column; }
+
+.automation-runs > h3 {
+  margin: 0 0 var(--sp-1);
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+/* Une exécution : sa marque, quand, ce qu'elle a donné ; la raison dessous. */
+.automation-run.ui-rowbtn {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--sp-2);
+  min-height: 32px;
+  margin: 0 calc(-1 * var(--sp-2));
+  padding: 6px var(--sp-2);
+  border-radius: var(--radius-control);
+  font-size: var(--fs-body-s);
+  text-align: left;
+}
+
+.automation-run.ui-rowbtn:hover:not(:disabled) { background: var(--surface-hover); }
+.automation-run-when { font-variant-numeric: tabular-nums; }
+.automation-run-state { color: var(--text-muted); }
+
+.automation-run-error {
+  grid-column: 2 / -1;
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-muted);
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}

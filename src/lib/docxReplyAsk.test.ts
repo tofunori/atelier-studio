@@ -43,12 +43,12 @@ describe("docxReplyAsk", () => {
   });
 
   it("la bulle garde le chemin et porte la citation", () => {
-    const fields = userBubbleAttachmentFields([{ name: "Chapitre1 revCK.docx", lines: null, text: ask("commentaire c7, p17"), path: PATH, kind: "file" }]);
+    const fields = userBubbleAttachmentFields([{ name: "Chapitre1 revCK.docx", lines: null, text: ask("commentaire c7, p17"), path: PATH, kind: "file" }], "");
     expect(fields.files).toEqual([{
       name: "Chapitre1 revCK.docx", path: PATH, kind: "file",
       reply: { author: "Christophe Kinnard", comment: "Pourquoi 0,6 et pas 0,5 ?\nUne courte analyse serait la bienvenue.", where: "¶ 17" },
     }]);
-    const plain = userBubbleAttachmentFields([{ name: "a.docx", lines: null, text: "/x/a.docx", path: "/x/a.docx", kind: "file" }]);
+    const plain = userBubbleAttachmentFields([{ name: "a.docx", lines: null, text: "/x/a.docx", path: "/x/a.docx", kind: "file" }], "");
     expect(plain.files?.[0]).not.toHaveProperty("reply");
   });
 });

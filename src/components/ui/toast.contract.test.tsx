@@ -16,6 +16,7 @@ vi.mock("sonner", () => ({
   ),
 }));
 
+import { setLanguage } from "../../lib/i18n";
 import { AppOverlays } from "./AppOverlays";
 import { showError, showInfo, showSuccess, showUndo } from "./toast";
 
@@ -47,6 +48,7 @@ describe("toasts produit", () => {
   });
 
   it("expose une action Annuler fonctionnelle", async () => {
+    setLanguage("fr");
     const onUndo = vi.fn();
     toastMock.mockImplementation((_message: string, options: { action: { label: string; onClick: () => void } }) => {
       return options.action;

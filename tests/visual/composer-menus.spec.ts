@@ -70,7 +70,7 @@ for (const theme of ['dark', 'light']) {
       await main(kb.getByPlaceholder('Contenu…'));
       await close();
 
-      const style = page.getByRole('button', { name: 'Spécialiste du fil', exact: true });
+      const style = page.getByRole('button', { name: 'Spécialiste du chat', exact: true });
       await style.click();
       await panel('.composer-style-menu', 'style');
       await main(page.locator('.consigne-nom').first());
@@ -150,8 +150,8 @@ test('Codex effort, Fast and goal editor remain usable', async ({ page }) => {
   await expect(fast).toHaveAttribute('aria-pressed', 'false');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Ajouter une image / un fichier', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Objectif (goal)…' }).click();
-  const goal = page.getByPlaceholder('Objectif à poursuivre (goal Codex)');
+  await page.getByRole('menuitem', { name: 'Objectif…' }).click();
+  const goal = page.getByPlaceholder('Objectif à poursuivre');
   await expect(goal).toBeVisible();
   await expect(goal).toHaveCSS('font-size', '12px');
   await expect(page.locator('.goal-editor-title')).toHaveCSS('font-size', '13px');

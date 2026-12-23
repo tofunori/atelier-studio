@@ -83,7 +83,7 @@ describe("Réglages › Claude", () => {
     vi.mocked(open).mockResolvedValue(`${HOME}/Documents/atelier-manuscrit-copie`);
     renderUi(<ClaudePanel action={action} />);
     await screen.findByText("atelier-mcp-essai-tex");
-    await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Ajouter un dossier…" })[0]); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Choisir…" })); });
     expect(vi.mocked(open)).toHaveBeenCalledWith({ directory: true, multiple: false });
     expect(await screen.findByText("atelier-manuscrit-copie")).toBeTruthy();
     expect(calls).toContainEqual(["addRoot", { path: `${HOME}/Documents/atelier-manuscrit-copie` }]);
@@ -92,7 +92,7 @@ describe("Réglages › Claude", () => {
     // Sélecteur fermé sans choix : rien n'est envoyé.
     vi.mocked(open).mockResolvedValue(null);
     const before = calls.length;
-    await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Ajouter un dossier…" })[0]); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Choisir…" })); });
     expect(calls.length).toBe(before);
   });
 
@@ -111,7 +111,7 @@ describe("Réglages › Claude", () => {
     expect(await screen.findByText("Code enregistré. Claude devra se relier avec lui.")).toBeTruthy();
     expect(screen.queryByPlaceholderText("8 caractères au moins")).toBeNull();
     expect(screen.getByText("Pas encore relié")).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Déconnecter" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Déconnecter" })).toBeNull();
   });
 
   it("coupe le connecteur avec l'interrupteur", async () => {

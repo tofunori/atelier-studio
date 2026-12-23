@@ -3,20 +3,22 @@
 // son état, et l'action qui débloque (installer, se connecter, télécharger).
 //
 // Une commande part par runSetupCommand : dans le terminal intégré quand un
-// projet est ouvert (App ferme alors ce qui le couvre), sinon elle s'affiche
-// ici, à copier dans Terminal de macOS — c'est le cas du tout premier
-// lancement, sans projet.
+// projet est ouvert (App ferme alors ce qui le couvre) ; sinon, au tout
+// premier lancement, elle tourne dans un terminal posé sous sa rangée, ou s'y
+// affiche à copier si le moteur ne répond pas.
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { X } from "lucide-react";
 import { Row } from "../settings/primitives/Row";
-import { Button, IconButton, StatusBadge, type BadgeStatus } from "../ui";
+import { Button, CopyTextButton, IconButton, StatusBadge, type BadgeStatus } from "../ui";
 import { t } from "../../lib/i18n";
+import { onMac } from "../../lib/shortcutLabel";
 import { wsReady, wsSend } from "../../lib/wsBus";
 import {
   OPENCODE_GO_LOGIN_COMMAND,
   OPENCODE_PROVIDER_LOGIN_COMMAND,
   agentLabel,
+  agentStateLabel,
   consumePendingAgentCommand,
   installPlan,
   recheckAll,
@@ -29,6 +31,8 @@ import {
   type SetupOrigin,
   type SetupProviderStatus,
 } from "../../lib/setupEnvironment";
+import { BookIcon, ProviderIcon } from "../icons";
+import "./SetupRows.css";
 
 const LazyTerminal = lazy(() => import("../Terminal"));
 
@@ -88,7 +92,7 @@ export function useSetupCommand(origin: SetupOrigin) {
 /** Terminal PTY intégré directement sous la rangée quand aucun projet n'est
  *  encore ouvert (premier lancement) : lance la commande en direct et relance
  *  automatiquement `recheckAll()` dès que le processus réussit. */
-export function SetupInlineTerminal(p: { command: string; onClose: () => void }) {
+function SetupInlineTerminal(p: { command: string; onClose: () => void }) {
   const [termId] = useState(() => `setup-${crypto.randomUUID()}`);
   const sent = useRef(false);
   const onCloseRef = useRef(p.onClose);
@@ -138,14 +142,8 @@ export function SetupInlineTerminal(p: { command: string; onClose: () => void })
   );
 }
 
-/** Commande à coller dans Terminal quand le terminal intégré n'existe pas. */
-export function SetupCommandFallback(p: { command: string; onHide: () => void }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-    if (!clipboard) return;
-    void clipboard.writeText(p.command).then(() => setCopied(true), () => setCopied(false));
-  };
+/** Commande à coller dans un terminal quand celui d'Atelier ne répond pas. */
+function SetupCommandFallback(p: { command: string; onHide: () => void }) {
   return (
     <div className="setup-fallback" role="group" aria-label={t("setup.fallback-label")}>
       <p className="setup-fallback-hint">{t("setup.fallback-hint")}</p>
@@ -156,29 +154,37 @@ export function SetupCommandFallback(p: { command: string; onHide: () => void })
         </IconButton>
       </div>
       <div className="setup-fallback-actions">
-        <Button variant="secondary" onClick={copy}>
-          {copied ? t("setup.copied") : t("action.copy")}
-        </Button>
-        <Button
-          variant="ghost"
-          className="set-btn quiet"
-          onClick={() => { void openPath(MACOS_TERMINAL_APP).catch(() => {}); }}
-        >
-          {t("setup.open-terminal")}
-        </Button>
+        <CopyTextButton variant="secondary" text={p.command} />
+        {onMac() && (
+          <Button
+            variant="ghost"
+            className="set-btn quiet"
+            onClick={() => { void openPath(MACOS_TERMINAL_APP).catch(() => {}); }}
+          >
+            {t("setup.open-terminal")}
+          </Button>
+        )}
       </div>
     </div>
   );
 }
 
+/** La commande lancée depuis une rangée, posée juste en dessous d'elle. */
+export function SetupCommandOutput({ command }: { command: ReturnType<typeof useSetupCommand> }) {
+  const { inlineRun, fallback, hide } = command;
+  if (inlineRun) {
+    return <SetupInlineTerminal key={`${inlineRun.nonce}:${inlineRun.command}`} command={inlineRun.command} onClose={hide} />;
+  }
+  return fallback ? <SetupCommandFallback key={fallback} command={fallback} onHide={hide} /> : null;
+}
+
 function agentBadge(provider: SetupProviderStatus | null): { status: BadgeStatus; label: string } {
   if (!provider) return { status: "neutral", label: t("settings.checking") };
-  if (provider.auth === "ready") return { status: "success", label: t("setup.ready") };
-  if (provider.auth === "login_needed") return { status: "warning", label: t("setup.login-needed") };
-  if (provider.auth === "not_installed" || !provider.installed) {
-    return { status: "neutral", label: t("settings.setup-auth-not-installed") };
-  }
-  return { status: "warning", label: t("settings.setup-auth-unknown") };
+  const { auth } = provider;
+  return {
+    status: auth === "ready" ? "success" : auth === "not_installed" ? "neutral" : "warning",
+    label: agentStateLabel(auth),
+  };
 }
 
 /** Claude Code, Codex ou OpenCode : prêt, connexion requise ou non installé. */
@@ -204,7 +210,8 @@ export function AgentSetupRow(p: {
 
   return (
     <>
-      <Row title={agentLabel(p.id, provider)} desc={t(AGENT_DESC[p.id])}>
+      <Row title={agentLabel(p.id, provider)} desc={t(AGENT_DESC[p.id])}
+        icon={p.origin === "welcome" && <ProviderIcon provider={p.id} size={16} />}>
         {provider?.version && provider.auth !== "not_installed" && (
           <span className="setup-version">{provider.version}</span>
         )}
@@ -249,16 +256,7 @@ export function AgentSetupRow(p: {
           </Button>
         )}
       </Row>
-      {command.inlineRun && (
-        <SetupInlineTerminal
-          key={`${command.inlineRun.nonce}:${command.inlineRun.command}`}
-          command={command.inlineRun.command}
-          onClose={command.hide}
-        />
-      )}
-      {command.fallback && (
-        <SetupCommandFallback key={command.fallback} command={command.fallback} onHide={command.hide} />
-      )}
+      <SetupCommandOutput command={command} />
     </>
   );
 }
@@ -281,11 +279,10 @@ function toolBadge(tool: EnvironmentTool): { status: BadgeStatus; label: string 
 }
 
 function toolDesc(tool: EnvironmentTool): string {
-  const parts = [t(TOOL_DESC[tool.id])];
-  if (tool.found && tool.path) parts.push(tool.path);
-  if (onDemand(tool)) parts.push(t("setup.tex-on-demand"));
-  if (!tool.found && tool.id === "zotero") parts.push(t("setup.zotero-hint"));
-  return parts.join(" — ");
+  const desc = t(TOOL_DESC[tool.id]);
+  if (onDemand(tool)) return `${desc} ${t("setup.tex-on-demand")}`;
+  if (!tool.found && tool.id === "zotero") return `${desc} ${t("setup.zotero-hint")}`;
+  return desc;
 }
 
 /** Un outil externe : trouvé ou non, et de quoi l'installer. */
@@ -306,7 +303,8 @@ export function ToolSetupRow(p: {
   const download = !tool.found && !tool.installCommand && !onDemand(tool) ? tool.installUrl : null;
   return (
     <>
-      <Row title={toolTitle(tool.id)} desc={toolDesc(tool)}>
+      <Row title={toolTitle(tool.id)} desc={toolDesc(tool)} detail={(tool.found && tool.path) || undefined}
+        icon={p.origin === "welcome" && <BookIcon size={16} />}>
         <StatusBadge status={badge.status}>{badge.label}</StatusBadge>
         {texUpgrade && (
           <Button
@@ -328,16 +326,7 @@ export function ToolSetupRow(p: {
           </Button>
         )}
       </Row>
-      {command.inlineRun && (
-        <SetupInlineTerminal
-          key={`${command.inlineRun.nonce}:${command.inlineRun.command}`}
-          command={command.inlineRun.command}
-          onClose={command.hide}
-        />
-      )}
-      {command.fallback && (
-        <SetupCommandFallback key={command.fallback} command={command.fallback} onHide={command.hide} />
-      )}
+      <SetupCommandOutput command={command} />
     </>
   );
 }

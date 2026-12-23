@@ -1,5 +1,6 @@
 // Client WebSocket, types et assainissement HTML/SVG des cahiers Jupyter (.ipynb).
 import { wsSend } from "./wsBus";
+import { t } from "./i18n";
 
 export type CellKind = "code" | "markdown" | "raw";
 
@@ -24,6 +25,13 @@ export type UiOutput =
   | { kind: "error"; ename: string; evalue: string; traceback: string };
 
 export type OmittedMime = { mime: string; bytes: number };
+
+/** Rang d'une sortie parmi les figures de sa cellule, à partir de 1 : deux
+ *  figures d'une même cellule s'enregistrent sous deux noms. */
+export function figureRank(outputs: UiOutput[], at: number): number {
+  return outputs.slice(0, at + 1).filter((output) =>
+    output.kind === "data" && Boolean(output.imageSvg || output.imagePng || output.imageJpeg)).length;
+}
 
 export type UiCell = {
   index: number;
@@ -194,7 +202,7 @@ export function notebookCommand<T = Record<string, unknown>>(
       if (settled) return;
       settled = true;
       window.removeEventListener("notebook-command", onReply);
-      reject(new Error("Délai dépassé sur le cahier Jupyter"));
+      reject(new Error(t("notebook.no-answer")));
     }, timeoutMs);
 
     function onReply(ev: Event) {
@@ -204,7 +212,7 @@ export function notebookCommand<T = Record<string, unknown>>(
       window.clearTimeout(timer);
       window.removeEventListener("notebook-command", onReply);
       if (msg.error) {
-        const errText = typeof msg.error === "string" ? msg.error : (msg.error.message ?? "Erreur cahier");
+        const errText = typeof msg.error === "string" ? msg.error : (msg.error.message ?? t("notebook.refused"));
         reject(new Error(errText));
       } else {
         resolve((msg.data ?? msg) as T);

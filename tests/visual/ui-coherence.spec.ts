@@ -36,9 +36,9 @@ test('submenu motion follows its parent and reduced motion disables surface spin
   await expect(submenu).toHaveCSS('transform', /^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
   const animations = await page.evaluate(() => {
     const sample = document.createElement('div');
-    sample.innerHTML = '<button class="calculs-refresh is-loading"><svg></svg></button><span class="kbs-spin"></span>';
+    sample.innerHTML = '<header class="doc-bar"><button class="is-loading"><svg></svg></button></header><span class="ui-spin"></span>';
     document.body.append(sample);
-    const names = [...sample.querySelectorAll('svg,.kbs-spin')].map(el => getComputedStyle(el).animationName);
+    const names = [...sample.querySelectorAll('svg,.ui-spin')].map(el => getComputedStyle(el).animationName);
     sample.remove();
     return names;
   });

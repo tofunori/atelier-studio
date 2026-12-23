@@ -4,6 +4,8 @@
 // note, retirer une source de la base. La bibliothèque est globale ; l'attache
 // est par conversation — portée « ce message » et Zotero viendront ensuite.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ageText } from "../../lib/dateText";
+import { compactNumber } from "../../lib/formatNumber";
 import { t } from "../../lib/i18n";
 import { useIntegrations } from "../../lib/integrations";
 import {
@@ -19,7 +21,7 @@ import {
 import { useKbActions } from "./kbActions";
 import { Popover, PopoverContent, PopoverTrigger } from "../shadcn/popover";
 import { Checkbox, CheckboxIndicator } from "../shadcn/checkbox";
-import { ArchiveIcon, ArrowUpFromLineIcon, BookOpen, ChevronDownIcon, ChevronRightIcon, FileIcon, FilePlusIcon, FileTextIcon, FolderIcon, GlobeIcon, ListFilterIcon, MaximizeIcon, NotepadTextIcon, Plus, RotateCwIcon, Search, SquarePlayIcon, type LucideIcon, WaypointsIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpFromLineIcon, BookOpen, ChevronDownIcon, ChevronRightIcon, FileIcon, FilePlusIcon, FileTextIcon, FolderIcon, GlobeIcon, ListFilterIcon, MaximizeIcon, NotepadTextIcon, Plus, RefreshCwIcon, Search, SquarePlayIcon, type LucideIcon, WaypointsIcon } from "lucide-react";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../shadcn/input-group";
 import { Input } from "../shadcn/input";
 import { Button } from "../ui/Button";
@@ -44,16 +46,6 @@ const GROUP_LABELS: Record<string, Parameters<typeof t>[0]> = {
 };
 const GROUP_ORDER = ["file", "folder", "pdf", "zotero", "web", "youtube", "note", "gbrain", "ragdoc"];
 
-// Âge de la dernière synchro NAS d'une page gbrain épinglée.
-function fmtSyncAge(syncedAt: unknown): string {
-  const ts = typeof syncedAt === "string" ? Date.parse(syncedAt) : NaN;
-  if (!Number.isFinite(ts)) return "";
-  const minutes = Math.max(0, Math.round((Date.now() - ts) / 60_000));
-  if (minutes < 60) return t("kb.gbrain-sync-age", { age: `${minutes} min` });
-  if (minutes < 60 * 24) return t("kb.gbrain-sync-age", { age: `${Math.round(minutes / 60)} h` });
-  return t("kb.gbrain-sync-age", { age: `${Math.round(minutes / (60 * 24))} j` });
-}
-
 /** Résultat de recherche du corpus gbrain (plan 050 P3). */
 export type GbrainResult = { slug: string; snippet?: string; title?: string; page?: number | null; chunkId?: string };
 export type ArticleRow = { slug: string; title?: string; date?: string };
@@ -69,9 +61,12 @@ export type GbrainSectionProps = {
   onPin: (slug: string) => void;
 };
 
-function fmtChars(chars: number): string {
-  if (!Number.isFinite(chars) || chars <= 0) return "";
-  return chars < 1000 ? String(chars) : `${Math.round(chars / 1000)}k`;
+/** Ce que pèse une source : l'âge de sa dernière copie quand elle vient du NAS,
+ *  sinon son nombre de caractères. */
+function sourceMeta(source: KbSource): string {
+  if (source.kind !== "gbrain" && source.kind !== "ragdoc") return source.chars > 0 ? compactNumber(source.chars) : "";
+  const age = typeof source.meta?.syncedAt === "string" ? ageText(source.meta.syncedAt) : "";
+  return age ? t("kb.gbrain-sync-age", { age }) : "";
 }
 
 const KIND_GLYPHS: Record<string, LucideIcon> = {
@@ -329,7 +324,7 @@ export function KbPickerPanel(p: {
           <span className="kb-kind"><KindIcon kind={source.kind} /></span>
           <span className="kb-name">{source.title}</span>
           <span className="kb-meta">
-            {(source.kind === "gbrain" || source.kind === "ragdoc") ? fmtSyncAge(source.meta?.syncedAt) : fmtChars(source.chars)}
+            {sourceMeta(source)}
           </span>
         </RowButton>
         <span className="kb-row-actions" style={selectMode ? { display: "none" } : undefined}>
@@ -341,7 +336,7 @@ export function KbPickerPanel(p: {
               title={t("kb.gbrain-resync")}
               onClick={() => p.onResync?.(source.meta?.slug as string)}
             >
-              <RotateCwIcon size={12} />
+              <RefreshCwIcon size={12} />
             </IconButton>
           )}
           {p.onPromote && (
@@ -453,7 +448,7 @@ export function KbPickerPanel(p: {
             <ChevronDownIcon size={12} />
           </RowButton>
         )}
-        {surface ? <Input className="kb-search" aria-label={t("kb.search")} placeholder={t("kb.search")}
+        {surface ? <Input className="kb-search" aria-label={t("action.search")} placeholder={t("action.search")}
           value={query} onChange={(e) => setQuery(e.target.value)} /> :
           <IconButton size="s" label={t("kb.add-source")} title={t("kb.add-source")}
             aria-expanded={addOpen} onClick={() => setAddOpen(v => !v)}><Plus /></IconButton>}
@@ -462,7 +457,7 @@ export function KbPickerPanel(p: {
       </div>
       {!surface && <InputGroup className="kb-search-group">
         <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
-        <InputGroupInput aria-label={t("kb.search")} placeholder={t("kb.search")}
+        <InputGroupInput aria-label={t("action.search")} placeholder={t("action.search")}
           value={query} onChange={e => setQuery(e.target.value)} />
       </InputGroup>}
       {((p.collections?.length ?? 0) > 0 || p.onCreateCollection || (p.archived?.count ?? 0) > 0) && (
@@ -683,7 +678,7 @@ export function KbPickerPanel(p: {
                 >
                   {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
                   <span>{label}</span>
-                  <span className="kb-group-count">— {group.length}</span>
+                  <span className="kb-group-count">{group.length}</span>
                 </RowButton>
               ) : (
                 <div className="kb-group">{label}</div>
@@ -882,7 +877,7 @@ export function KbPicker({ binding }: { binding: KbBinding }) {
             // le badge donne le compte, le survol donne les titres (les
             // pilules KB du composer ont été retirées — plan 050)
             title={binding.attached.length
-              ? `${t("kb.open")} — ${binding.attached
+              ? `${t("kb.open")} · ${binding.attached
                   .map((id) => ((id === "gbrain" || id === "ragdoc") ? t("kb.gbrain-title") : sources.find((s) => s.id === id)?.title ?? id))
                   .slice(0, 3)
                   .join(", ")}${binding.attached.length > 3 ? ` +${binding.attached.length - 3}` : ""}`

@@ -1,112 +1,130 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { Thread } from "../lib/ws";
-import type { HighlightEntry, ProjMeta } from "./Rail";
-import { Button } from "./ui/Button";
-import { IconButton } from "./ui/IconButton";
-import { RowButton } from "./ui";
-import { CloseIcon, DownloadIcon, HighlighterIcon, SidebarIcon } from "./icons";
+import type { HighlightEntry } from "./Rail";
+import { agoText } from "../lib/dateText";
 import { t } from "../lib/i18n";
-import { hlRelativeDate } from "../lib/highlightsStore";
+import { CloseIcon, DownloadIcon } from "./icons";
+import { Select } from "./Select";
+import { Button } from "./ui/Button";
+import { EmptyState } from "./ui/EmptyState";
+import { IconButton } from "./ui/IconButton";
+import { RowButton } from "./ui/RowButton";
+import "./SideView.css";
 
-// panneau de la vue « Surlignés » (lot 2) : carnet de cartes autonomes — cf.
-// docs/superpowers/specs/2026-07-08-surlignes-lot2.md §4. Chaque fiche est
-// déjà une photographie complète (texte, contexte, projet, chat, provider,
-// date) : ce panneau ne fait QUE filtrer/trier/afficher, jamais de lookup
-// live dans un chat pour reconstituer une donnée manquante.
-export function HighlightsPanel(p: {
+const ALL = "*";
+const projectKey = (h: HighlightEntry) => h.projectRoot || h.projectName || "";
+const found = (h: HighlightEntry, needle: string) =>
+  `${h.text}\n${h.context}\n${h.threadTitle}\n${h.projectName}`.toLocaleLowerCase().includes(needle);
+
+/** Le passage dans son paragraphe ; seul quand le paragraphe n'a pas été gardé. */
+function Passage({ entry, open }: { entry: HighlightEntry; open: boolean }) {
+  const at = open && entry.context ? entry.context.indexOf(entry.text) : -1;
+  if (at < 0) return <>{entry.text}</>;
+  return (
+    <>
+      <span className="hl-around">{entry.context.slice(0, at)}</span>
+      {entry.text}
+      <span className="hl-around">{entry.context.slice(at + entry.text.length)}</span>
+    </>
+  );
+}
+
+/** Vue « Surlignés » de la colonne : un carnet de passages. Chaque fiche est
+ *  une photographie complète (passage, paragraphe, projet, chat, date) : la vue
+ *  filtre et montre, sans jamais relire un chat pour retrouver ce qui manque. */
+export default function HighlightsPanel(p: {
   highlights: HighlightEntry[];
   threads: Thread[];
-  projMeta: Record<string, ProjMeta>;
+  /** ce qui est tapé dans la recherche de la colonne */
+  query: string;
+  projectName: (root: string) => string;
   filterProject: string | null;
   onSetFilterProject: (root: string | null) => void;
   onRemove: (id: string) => void;
   onOpenChat: (threadId: string, projectRoot: string) => void;
   onExport: () => void;
-  onCompact: () => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
-  const groups = useMemo(() => {
-    const map = new Map<string, { key: string; projectRoot: string; projectName: string; count: number }>();
-    for (const h of p.highlights) {
-      const key = h.projectRoot || h.projectName || "";
-      const existing = map.get(key);
-      if (existing) existing.count += 1;
-      else map.set(key, { key, projectRoot: h.projectRoot, projectName: h.projectName, count: 1 });
-    }
-    return [...map.values()];
-  }, [p.highlights]);
-  const filtered = p.filterProject != null
-    ? p.highlights.filter((h) => (h.projectRoot || h.projectName || "") === p.filterProject)
-    : p.highlights;
+  const nameOf = (h: HighlightEntry) =>
+    (h.projectRoot ? p.projectName(h.projectRoot) : h.projectName) || t("highlights.no-project");
+  const projects = new Map<string, { name: string; count: number }>();
+  for (const h of p.highlights) {
+    const seen = projects.get(projectKey(h));
+    if (seen) seen.count += 1;
+    else projects.set(projectKey(h), { name: nameOf(h), count: 1 });
+  }
+
+  if (!p.highlights.length) {
+    return <EmptyState title={t("highlights.empty-title")} description={t("highlights.empty")} />;
+  }
+
+  // Un projet sans surligné reste choisi : la liste le nomme et dit qu'elle est vide.
+  const filter = p.filterProject;
+  const shown = filter == null ? p.highlights : p.highlights.filter((h) => projectKey(h) === filter);
+  const needle = p.query.trim().toLocaleLowerCase();
+  const rows = needle ? shown.filter((h) => found(h, needle)) : shown;
+  const choices = [
+    { value: ALL, label: `${t("highlights.all-projects")} · ${p.highlights.length}` },
+    ...[...projects].map(([key, project]) => ({ value: key, label: `${project.name} · ${project.count}` })),
+    ...(filter != null && !projects.has(filter) ? [{ value: filter, label: `${p.projectName(filter)} · 0` }] : []),
+  ];
 
   return (
-    <div className="sidebar hl-panel">
-      <div className="side-top" data-tauri-drag-region>
-        <span className="flex" />
-        <IconButton className="mini compact-btn" label={t("action.collapse-sidebar")} title={t("action.collapse-sidebar")} onClick={p.onCompact}>
-          <SidebarIcon size={16} />
-        </IconButton>
-      </div>
-      <div className="hl-head">
-        <span className="hl-head-title">{t("view.highlights")}</span>
-        <span className="hl-count">{p.highlights.length}</span>
-        <IconButton className="mini hl-export-btn" label={t("highlights.export")} title={t("highlights.export")}
-          disabled={!p.highlights.length} onClick={p.onExport}>
+    <>
+      <div className="side-view-head">
+        {choices.length > 2 ? (
+          <Select
+            compact
+            value={filter ?? ALL}
+            onChange={(value) => p.onSetFilterProject(value === ALL ? null : value)}
+            options={choices}
+            ariaLabel={t("highlights.filter")}
+          />
+        ) : (
+          <span className="side-view-count">{t("highlights.count", { n: p.highlights.length })}</span>
+        )}
+        <IconButton label={t("highlights.export")} title={t("highlights.export")} onClick={p.onExport}>
           <DownloadIcon size={14} />
         </IconButton>
       </div>
-      {!!groups.length && (
-        <div className="hl-chips">
-          <RowButton className={`chip ${p.filterProject == null ? "on" : ""}`}
-            onClick={() => p.onSetFilterProject(null)}>
-            {t("highlights.all-count", { n: p.highlights.length })}
-          </RowButton>
-          {groups.map((g) => (
-            <RowButton key={g.key} className={`chip ${p.filterProject === g.key ? "on" : ""}`}
-              onClick={() => p.onSetFilterProject(p.filterProject === g.key ? null : g.key)}>
-              <span className="hl-dot" style={{ background: p.projMeta[g.projectRoot]?.color || "var(--mark-neutral)" }} />
-              {g.projectName || t("highlights.no-project")} · {g.count}
-            </RowButton>
-          ))}
-        </div>
-      )}
-      {filtered.length ? (
-        <div className="hl-list side-scroll">
-          {filtered.map((h) => {
+      {rows.length > 0 ? (
+        <ul className="side-view-list side-scroll">
+          {rows.map((h) => {
             const open = openId === h.id;
-            const threadAlive = !!h.threadId && p.threads.some((th) => th.id === h.threadId);
+            const thread = h.threadId ? p.threads.find((candidate) => candidate.id === h.threadId) : undefined;
+            // le chat suffit quand la liste ne montre qu'un projet
+            const from = filter == null && projects.size > 1
+              ? nameOf(h)
+              : thread?.title || h.threadTitle || t("tabs.untitled");
             return (
-              <div key={h.id} className={`hl-card ${h.kind} ${open ? "open" : ""}`}
-                onClick={() => setOpenId(open ? null : h.id)}>
-                {/* SURF-18 : l'en-tête est le bouton qui déplie la carte (Entrée /
-                    Espace au clavier) ; son clic remonte au onClick de la carte */}
-                <RowButton className="hl-text" aria-expanded={open}>{h.text}</RowButton>
-                {open && h.context && <div className="hl-context">{h.context}</div>}
-                {open && threadAlive && (
-                  <Button variant="ghost" className="hl-open-chat"
-                    onClick={(e) => { e.stopPropagation(); p.onOpenChat(h.threadId, h.projectRoot); }}>
+              <li key={h.id} className="side-view-row hl-row" data-kind={h.kind} data-open={open || undefined}>
+                <RowButton className="side-view-open" aria-expanded={open} onClick={() => setOpenId(open ? null : h.id)}>
+                  <span className="side-view-sign" aria-hidden="true" />
+                  <span className="hl-passage"><Passage entry={h} open={open} /></span>
+                  <span className="side-view-meta">
+                    <span className="side-view-cut">{from}</span>
+                    <span>{agoText(h.createdAt)}</span>
+                  </span>
+                </RowButton>
+                {open && thread && (
+                  <Button variant="ghost" className="hl-open-chat" onClick={() => p.onOpenChat(h.threadId, h.projectRoot)}>
                     {t("highlights.open-chat")}
                   </Button>
                 )}
-                <div className="hl-foot">
-                  <span className="hl-dot" style={{ background: p.projMeta[h.projectRoot]?.color || "var(--mark-neutral)" }} />
-                  <span className="hl-proj">{h.projectName || t("highlights.no-project")}</span>
-                  <span className="hl-time">{hlRelativeDate(h.createdAt)}</span>
-                  <IconButton size="s" className="hl-remove" label={t("highlights.remove")} title={t("highlights.remove")}
-                    onClick={(e) => { e.stopPropagation(); p.onRemove(h.id); }}>
+                <span className="side-view-acts">
+                  <IconButton size="s" label={t("highlights.remove")} title={t("highlights.remove")} onClick={() => p.onRemove(h.id)}>
                     <CloseIcon size={12} />
                   </IconButton>
-                </div>
-              </div>
+                </span>
+              </li>
             );
           })}
-        </div>
+        </ul>
       ) : (
-        <div className="view-placeholder">
-          <HighlighterIcon size={22} />
-          <p>{t("highlights.empty")}</p>
-        </div>
+        <p className="pnav-empty">
+          {needle ? t("sidebar.no-results", { q: p.query.trim() }) : t("highlights.none-in-project")}
+        </p>
       )}
-    </div>
+    </>
   );
 }

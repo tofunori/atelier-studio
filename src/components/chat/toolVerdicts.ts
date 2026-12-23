@@ -84,7 +84,7 @@ function declinedApproval(event: AgentEvent): string | null {
 /** Événements qui ne disent rien du travail de l'agent : on les enjambe pour
  * trouver ce qu'il faisait quand le tour s'est arrêté. */
 const SILENT = new Set<AgentEvent["kind"]>([
-  "interaction", "permission", "usage", "heartbeat", "activity", "started", "drafting", "todos", "goal",
+  "interaction", "usage", "heartbeat", "activity", "started", "drafting", "todos", "goal",
   "error", "done", "thinking_progress",
 ]);
 

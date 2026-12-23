@@ -1,7 +1,7 @@
 import * as annotationUI from "../annotation_ui";
 interface AnnotationKitInstance {
   enabled: boolean;
-  redraw(): void;
+  fit(width: number, height: number): void;
   toggle(): boolean;
 }
 
@@ -34,19 +34,23 @@ export function createMarkdownAnnotationsController(
 
   const cssVariable = (name: string, fallback: string): string =>
     win.getComputedStyle(doc.documentElement).getPropertyValue(name).trim() || fallback;
+  const previewSize = () => ({
+    width: Math.max(previewPane.scrollWidth, previewPane.clientWidth),
+    height: Math.min(20_000, Math.max(previewPane.scrollHeight, previewPane.clientHeight)),
+  });
   const ensureOverlay = (): HTMLCanvasElement => {
     if (!overlay) {
       overlay = doc.createElement("canvas");
       overlay.id = "annotOverlay";
       previewPane.appendChild(overlay);
     }
-    const width = Math.max(previewPane.scrollWidth, previewPane.clientWidth);
-    const height = Math.min(20_000, Math.max(previewPane.scrollHeight, previewPane.clientHeight));
-    overlay.width = width;
-    overlay.height = height;
-    overlay.style.width = `${width}px`;
-    overlay.style.height = `${height}px`;
-    if (kit?.enabled) kit.redraw();
+    if (kit?.enabled) {
+      // Mesuré sans le calque : il empêcherait l'aperçu de rétrécir.
+      overlay.style.display = "none";
+      const {width, height} = previewSize();
+      overlay.style.display = "";
+      kit.fit(width, height);
+    }
     return overlay;
   };
   const composedImage = (width: number, height: number): Promise<HTMLImageElement> =>
@@ -63,9 +67,7 @@ export function createMarkdownAnnotationsController(
       image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     });
   const exportBase = async (): Promise<{src: HTMLCanvasElement; w: number; h: number}> => {
-    const activeOverlay = ensureOverlay();
-    const width = activeOverlay.width;
-    const height = activeOverlay.height;
+    const {width, height} = previewSize();
     const background = cssVariable("--bg", "#1e2124");
     const text = cssVariable("--txt", "#dadee3");
     const composition = doc.createElement("canvas");
@@ -119,14 +121,20 @@ export function createMarkdownAnnotationsController(
         const activeOverlay = ensureOverlay();
         const factory = annotationKit();
         if (!factory) throw new Error("annot_kit missing after load");
-        kit = factory.create({overlay: activeOverlay, name: () => `${options.name}-annot`, exportBase});
-      } else ensureOverlay();
-      const enabled = kit.toggle();
-      button.classList.toggle("on", enabled);
-      return enabled;
-    } catch {
-      button.textContent = "✎ !";
-      win.setTimeout(() => { button.textContent = "✎ Annoter"; }, 1600);
+        kit = factory.create({
+          overlay: activeOverlay, name: () => options.name, exportBase,
+          top: () => previewPane.getBoundingClientRect().top + 8,
+          onToggle(on: boolean) {
+            button.classList.toggle("on", on);
+            button.setAttribute("aria-pressed", String(on));
+            if (on) ensureOverlay();
+          },
+        });
+      }
+      return kit.toggle();
+    } catch (error) {
+      console.warn("annotation", error);
+      button.title = "Annotation indisponible, réessaie";
       return false;
     }
   };

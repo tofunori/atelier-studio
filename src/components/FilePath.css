@@ -1,0 +1,21 @@
+.file-path { flex: 0 1 auto; min-width: 0; display: flex; align-items: baseline; gap: var(--sp-2); }
+.file-path-name { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Le nom d'abord ; le dossier prend ce qui reste. Trop long, il se coupe par le
+   début : c'est la fin qui situe. */
+.file-path-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-s);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+}
+
+.file-stats { flex: none; display: inline-flex; gap: var(--sp-1); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.file-stats em { font-style: normal; }
+.file-stats .plus { color: var(--status-success); }
+.file-stats .minus { color: var(--status-error); }

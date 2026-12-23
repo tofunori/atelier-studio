@@ -158,25 +158,25 @@ describe("OpenCodeRouter — règle n°4 : les épinglées sont visibles en têt
     expect(screen.getByText(/répartis sur/)).toBeInTheDocument();
     // ...mais la route épinglée est visible, hors catalogue, avec son id complet.
     expect(screen.getByText("opencode/glm-5.2")).toBeInTheDocument();
-    expect(screen.getByText(/remontent en tête du sélecteur du chat/i)).toBeInTheDocument();
+    expect(screen.getByText(/en tête du sélecteur du chat/i)).toBeInTheDocument();
   });
 
   it("désépingler depuis la carte « épinglées » retire la route de la tête de liste", () => {
     renderUi(<Fixture initialPinned={["opencode/glm-5.2"]} />);
     fireEvent.click(screen.getByRole("button", { name: /désépingler la route opencode\/glm-5\.2/i }));
-    expect(screen.queryByText(/remontent en tête du sélecteur du chat/i)).toBeNull();
+    expect(screen.queryByText(/en tête du sélecteur du chat/i)).toBeNull();
   });
 
   it("sans aucune route épinglée, la carte « épinglées » ne s'affiche pas du tout", () => {
     renderUi(<Fixture />);
-    expect(screen.queryByText(/remontent en tête du sélecteur du chat/i)).toBeNull();
+    expect(screen.queryByText(/en tête du sélecteur du chat/i)).toBeNull();
   });
 });
 
 describe("OpenCodeRouter — accessibilité", () => {
   it("le champ de recherche a un rôle et un nom accessible", () => {
     renderUi(<Fixture />);
-    expect(screen.getByRole("searchbox", { name: /filtrer les routes opencode/i })).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: /filtrer les routes/i })).toBeInTheDocument();
   });
 
   it("les puces de passerelle forment un groupe de contrôles nommés", () => {

@@ -1,5 +1,5 @@
-// EmptyState (plan 016) — état vide sobre d'une surface (parité visuelle avec
-// la .empty-card historique : carte min(360px,100%), actions empilées).
+// EmptyState (plan 016) — l'état vide de toute surface : centré, sans cadre ni
+// pastille d'icône ; un titre, une phrase, au plus deux boutons à leur taille.
 import React from "react";
 import { cx } from "./internal";
 import {

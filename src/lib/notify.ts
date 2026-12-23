@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isInAppEnabled, isSystemEnabled } from "./notifyPrefs";
+import { t } from "./i18n";
 
 /** Ce que le clic sur une notification du système doit montrer (lu par
  *  notificationClicks.ts) ; vide quand il suffit de ramener Atelier devant. */
@@ -62,7 +63,7 @@ async function emitNotification(args: EmitNotificationArgs): Promise<boolean> {
 export async function notifyRunDone(args: NotifyRunDoneArgs): Promise<boolean> {
   const title = truncateText(args.title, 60);
   const summary = truncateText(args.summary, 100);
-  const body = args.ok ? summary : `Échec — ${summary}`;
+  const body = args.ok ? summary : t("notify.failed", { summary });
 
   return emitNotification({
     target: `thread:${args.threadId}`,
@@ -80,7 +81,7 @@ export async function notifyReview(args: NotifyReviewArgs): Promise<boolean> {
 
   return emitNotification({
     target: `thread:${args.threadId}`,
-    title: `Vérification : ${count} incohérence(s)`,
+    title: t("notify.review", { n: count }),
     body,
     respectAttention: true,
   });
@@ -96,8 +97,8 @@ export async function notifyArticleReady(args: NotifyArticleArgs): Promise<boole
   const file = truncateText(args.file, 60);
   return emitNotification({
     target: `article:${args.requestId}`,
-    title: args.ok ? "Article converti" : "Conversion échouée",
-    body: args.detail ? truncateText(`${file} — ${args.detail}`, 100) : file,
+    title: t(args.ok ? "notify.article-ready" : "notify.article-failed"),
+    body: args.detail ? truncateText(`${file} · ${args.detail}`, 100) : file,
     respectAttention: true,
   });
 }
@@ -111,8 +112,8 @@ export async function notifyUpdateFound(body: string): Promise<boolean> {
 export async function demoNotification(): Promise<boolean> {
   return emitNotification({
     target: "",
-    title: "Atelier Studio",
-    body: "Notification de test",
+    title: "Atelier",
+    body: t("notify.test"),
     respectAttention: false,
   });
 }

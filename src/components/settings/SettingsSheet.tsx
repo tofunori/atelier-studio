@@ -55,7 +55,6 @@ export function SettingsSheet(p: {
     >
       <DialogContent
         className="settings-sheet settings-sheet-refined"
-        overlayClassName="settings-sheet-overlay"
         showCloseButton={false}
         aria-label={t("settings.title")}
       >

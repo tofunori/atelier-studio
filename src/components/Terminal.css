@@ -1,0 +1,17 @@
+/* L'hôte d'un terminal (Terminal.tsx) : il remplit son cadre, au ton du thème
+   que xterm reçoit (xtermThemeFor). La barre de défilement : scrollbars.css. */
+
+.term-host { position: absolute; inset: 0; background: var(--bg-side); }
+
+/* Le retrait est sur .xterm, jamais sur l'hôte : l'addon qui compte lignes et
+   colonnes ne retire que celui-là, et le texte débordait à droite et en bas. */
+.term-host .xterm {
+  box-sizing: border-box;
+  height: 100%;
+  /* à droite, l'addon garde déjà 14 px pour la barre de défilement */
+  padding: var(--sp-3) 2px var(--sp-2) var(--sp-4);
+}
+.term-host .xterm-viewport { background: transparent !important; }
+
+.setup-inline-term-box .term-host { background: transparent; }
+.setup-inline-term-box .term-host .xterm { padding: var(--sp-2); }

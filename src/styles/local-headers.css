@@ -13,8 +13,15 @@
 /* Sur ce cadre éclairci (barre du haut, colonne, barres d'outils), un filet
    ou un fond de contrôle plein se confondait avec le fond : les rôles
    --chrome-line / --chrome-fill (translucides en sombre, pleins en clair)
-   suivent le ton de la surface. Les menus sont portés hors de ces blocs. */
-.topbar, .rail, .atelier-bar, .atelier-surface-header.ui-surface-header {
+   suivent le ton de la surface. Les menus et les fenêtres, portés hors de ces
+   blocs, suivent la même règle : en sombre, la rangée visée (--bg-ctl) n'y
+   était qu'à 1,05:1 du fond (--bg-pop), on ne voyait pas où l'on était. */
+.topbar, .rail, .atelier-bar, .atelier-surface-header.ui-surface-header,
+[data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"],
+[data-slot="context-menu-content"], [data-slot="context-menu-sub-content"],
+[data-slot="select-content"], [data-slot="popover-content"],
+[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"],
+.ui-menu-surface, .composer-menu, .suggest, .sel-toolbar, .goal-bar-details {
   --border: var(--chrome-line);
   --border-subtle: var(--chrome-line);
   --sh-border: var(--chrome-line);
@@ -56,7 +63,7 @@
 .chat-surface-header.has-project-tabs > .spacer { display: none; }
 .chat-surface-header.has-project-tabs > .actions { flex: none; }
 .project-chat-tabs { display: flex; align-items: center; gap: var(--sp-1); min-width: 0; flex: 1; }
-.project-chat-tabs > :not(.project-chat-tabs-list) { flex: none; }
+.project-chat-tabs > :not(.project-chat-tabs-list):not(.project-chat-tabs-spring) { flex: none; }
 .project-chat-tabs-list { display: flex; align-items: center; gap: var(--sp-1); min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; }
 .project-chat-tabs-list::-webkit-scrollbar { display: none; }
 .project-chat-tab.ui-btn {
@@ -91,6 +98,8 @@
 .topbar-right { container-type: inline-size; container-name: topbar-documents; }
 .topbar-window-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .topbar-window-overflow { display: none; }
+/* question rapide repliée : la réponse est là, pas encore lue */
+.topbar-qa-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--accent); }
 .topbar-linux-win-controls { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; flex: none; }
 .topbar-linux-win-close.ui-iconbtn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--status-error) 20%, transparent);
@@ -184,7 +193,7 @@
 .topbar[data-atelier-attached] .topbar-right .document-tab-shell {
   position: relative; height: 30px; flex: none; border: 0; border-radius: var(--r-m) var(--r-m) 0 0;
   background: transparent; font-weight: 400; transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
-.topbar[data-chat-attached] .topbar-start .document-tab-shell { flex: 0 1 auto; }
+.topbar[data-chat-attached] .topbar-start .document-tab-shell { flex: 0 1 auto; min-width: 72px; max-width: 240px; }
 .topbar[data-atelier-attached] .topbar-right .topbar-tab.document-tab-shell { flex: var(--topbar-tab-flex); }
 .topbar[data-chat-attached] .topbar-start .document-tab-shell:hover,
 .topbar[data-atelier-attached] .topbar-right .document-tab-shell:hover { background: var(--surface-hover); }
@@ -206,7 +215,8 @@
    ainsi continu du panneau à l'onglet, sans dégradé à lisser. La boîte de
    rognage déborde de 1 px sur l'onglet (son liseré de flanc s'arrête où le
    pied commence, même quand l'onglet a une largeur fractionnaire) et de 1 px
-   sous la barre (le liseré haut du panneau aussi). */
+   sous la barre (le liseré haut du panneau aussi) ; elle s'arrête 1 px avant
+   le bout du pied, sinon le liseré y dessinait un trait vertical (2026-12-22). */
 .topbar[data-chat-attached] .topbar-start .document-tab-shell[data-active="true"]::before,
 .topbar[data-chat-attached] .topbar-start .document-tab-shell[data-active="true"]::after,
 .topbar[data-atelier-attached] .topbar-right .document-tab-shell[data-active="true"]::before,
@@ -215,11 +225,11 @@
   --ear: 0 .5px 0 .5px var(--panel-hi), 0 0 0 var(--r-m) var(--tab-bg); }
 .topbar[data-chat-attached] .topbar-start .document-tab-shell[data-active="true"]::before,
 .topbar[data-atelier-attached] .topbar-right .document-tab-shell[data-active="true"]::before {
-  left: auto; right: 100%; border-bottom-right-radius: 100%; clip-path: inset(0 -1px -1px 0);
+  left: auto; right: 100%; border-bottom-right-radius: 100%; clip-path: inset(0 -1px -1px 1px);
   box-shadow: inset -.5px -.5px 0 var(--panel-ring), var(--ear); }
 .topbar[data-chat-attached] .topbar-start .document-tab-shell[data-active="true"]::after,
 .topbar[data-atelier-attached] .topbar-right .document-tab-shell[data-active="true"]::after {
-  left: 100%; border-bottom-left-radius: 100%; clip-path: inset(0 0 -1px -1px);
+  left: 100%; border-bottom-left-radius: 100%; clip-path: inset(0 1px -1px -1px);
   box-shadow: inset .5px -.5px 0 var(--panel-ring), var(--ear); }
 /* onglet collé au bord du panneau : pas de pied gauche. Le ::before devient
    le pixel de liseré que la couture couvrirait sur le flanc du panneau (une
@@ -237,9 +247,25 @@
   content: ""; position: absolute; left: 0; top: 9px; width: 1px; height: 12px; background: var(--border); }
 .topbar[data-chat-attached] .project-chat-tab-wrap[data-active="true"] + .project-chat-tab-wrap::before,
 .topbar[data-atelier-attached] .topbar-tab[data-active="true"] + .topbar-tab::before { display: none; }
+/* Un seul axe pour toute la barre : la ligne de texte des onglets, à 23 px du
+   haut (onglet de 30 px posé en bas d'une barre de 38). Tout le reste s'y
+   centre, quelle que soit sa hauteur, attaché ou non : ⌄, compteur « +N »,
+   séparateur, disposition. Les feux de macOS visent le même axe
+   (trafficLightPosition dans tauri.conf.json). */
+.topbar { --tb-line: 30px; }
+/* En clair, la barre est plus foncée que le papier : un fond de contrôle plein
+   y paraissait plus pâle que la barre. Voile du texte, comme en sombre. */
+:root[data-theme="light"] .topbar {
+  --chrome-fill: color-mix(in srgb, var(--fg) 7%, transparent);
+  --chrome-line: color-mix(in srgb, var(--fg) 14%, transparent); }
 .topbar[data-chat-attached] .topbar-start > .project-chat-tabs > :not(.project-chat-tabs-list):not(.project-chat-tabs-spring),
-.topbar[data-atelier-attached] .topbar-right > :not(.topbar-atelier-tabs):not(.flex) { align-self: flex-end; margin-bottom: 1px; }
-.topbar[data-atelier-attached] .topbar-right > .topbar-div { margin-bottom: 6px; }
+.topbar[data-atelier-attached] .topbar-right > :not(.topbar-atelier-tabs):not(.flex),
+.topbar-tabs .topbar-tab-more { align-self: flex-end; margin-bottom: calc((var(--tb-line) - var(--tb-h, var(--control-height))) / 2); }
+.topbar .topbar-tab-more, .topbar :is(.topbar-layout-controls, .topbar-linux-win-controls) { --tb-h: var(--control-height-s); }
+.topbar .topbar-div { --tb-h: 16px; }
+.topbar:not([data-chat-attached]) .topbar-start,
+.topbar:not([data-atelier-attached]) .topbar-right { box-sizing: border-box; padding-top: 8px; }
+.topbar:not([data-atelier-attached]) .topbar-tabs .topbar-tab-more { align-self: center; margin-bottom: 0; }
 @media (prefers-reduced-motion: reduce) {
   .topbar .document-tab-shell { transition: none; }
 }

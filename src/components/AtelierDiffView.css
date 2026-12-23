@@ -1,0 +1,19 @@
+/* Un diff, partout le même : Git, Historique, Résultats, autorisations. */
+.atelier-diff-view {
+  width: 100%;
+  height: 100%;
+  min-height: 120px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.atelier-diff-view > .cm-editor { height: 100%; }
+.atelier-diff-view > .cm-mergeView { height: 100%; overflow: auto; }
+.atelier-diff-view .cm-mergeViewEditors { min-width: 720px; }
+.atelier-diff-view .cm-mergeViewEditor { min-width: 0; }
+
+/* Version courte, dans une rangée qui se déplie. */
+.atelier-diff-view.is-compact { height: auto; max-height: 320px; min-height: 72px; }
+
+.atelier-diff-view.is-compact > .cm-editor,
+.atelier-diff-view.is-compact > .cm-mergeView { max-height: 320px; overflow: auto; }

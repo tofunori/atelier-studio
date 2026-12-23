@@ -2632,7 +2632,7 @@ impl NotebookManager {
                 .insert(0, proposal);
             *ws.disk_changed.lock().unwrap_or_else(|e| e.into_inner()) = true;
             return Err(
-                "le fichier a changé hors d'Atelier : rechargez-le ou gardez votre version d'abord"
+                "le fichier a changé hors d'Atelier : recharge-le ou garde ta version d'abord"
                     .into(),
             );
         }

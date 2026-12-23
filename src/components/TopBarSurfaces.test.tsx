@@ -85,10 +85,10 @@ describe("TopBarSurfaces", () => {
 
   it("l'IDE ne se nomme que sans document actif, et rien quand l'atelier est masqué", () => {
     const { unmount } = renderUi(<TopBarSurfaces {...props({ ideActive: true })} />);
-    expect(screen.getByRole("button", { name: "IDE" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("atelier.ide") })).toBeTruthy();
     unmount();
     const again = renderUi(<TopBarSurfaces {...props({ ideActive: true })} documentActive />);
-    expect(screen.queryByRole("button", { name: "IDE" })).toBeNull();
+    expect(screen.queryByRole("button", { name: t("atelier.ide") })).toBeNull();
     again.unmount();
     renderUi(<TopBarSurfaces {...props({ activeSurface: "calculs", showAtelier: false })} />);
     expect(screen.queryByRole("button", { name: t("atelier.calculs") })).toBeNull();
