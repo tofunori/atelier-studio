@@ -1015,7 +1015,7 @@ impl Provider for CodexProvider {
             .ok()
             .and_then(|tours| tours.get(&req.thread_id).cloned());
         // Tant que `turn/start` n'a pas répondu, le tour n'a pas d'identifiant.
-        let Some(ActiveTurn { codex_id, turn_id: Some(mut attendu), .. }) = tour else {
+        let Some(ActiveTurn { codex_id, turn_id: Some(mut attendu), on_event, .. }) = tour else {
             return SteerOutcome::NoTurn;
         };
         let input = build_input(&req.prompt, req.inputs.as_deref(), req.consigne.as_deref());
@@ -1028,7 +1028,14 @@ impl Provider for CodexProvider {
                 )
                 .await
             {
-                Ok(_) => return SteerOutcome::Taken,
+                Ok(_) => {
+                    if let Some(objectif) = req.goal.as_deref().map(|objectif| self.goals.announce(&codex_id, objectif)) {
+                        if let Err(refus) = self.server.request("thread/goal/set", objectif.params.clone()).await {
+                            on_event(self.goals.refused(objectif, &refus));
+                        }
+                    }
+                    return SteerOutcome::Taken;
+                }
                 Err(refus) => refus,
             };
             match steer_turn_reel(&refus) {
@@ -1366,6 +1373,7 @@ impl Provider for CodexProvider {
             "compact" => "thread/compact/start",
             "goalClear" => "thread/goal/clear",
             "goalSet" => {
+                args["origin"] = json!("user");
                 args["status"] = params.get("status").cloned().unwrap_or(json!("active"));
                 // Absents, Codex les garde ; nuls, il les efface.
                 for key in ["objective", "tokenBudget"] {
@@ -1628,6 +1636,7 @@ mod service_tier_tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         }
     }
@@ -1991,6 +2000,7 @@ mod steer_mcp_repli_tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: mcp,
         }
     }

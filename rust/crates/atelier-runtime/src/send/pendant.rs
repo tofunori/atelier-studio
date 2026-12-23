@@ -55,6 +55,7 @@ pub(super) async fn placer(state: &AppState, mut envoi: Envoi) -> Vec<String> {
         ),
         prompt: semis.texte.clone(),
         consigne: semis.consigne.clone(),
+        goal: envoi.objectif(),
     };
     let message_id = envoi
         .message_id

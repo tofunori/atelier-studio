@@ -62,6 +62,9 @@ pub struct SendRequest {
     /// Texte brut, sans balise — chaque adaptateur choisit son enveloppe.
     /// `None` = aucune consigne active sur ce fil.
     pub consigne: Option<String>,
+    /// Objectif que ce message fixe : l'agent continue de lui-même jusqu'à
+    /// l'atteindre.
+    pub goal: Option<String>,
 }
 
 /// Une requête muette, que rien n'arrête.
@@ -86,6 +89,7 @@ impl Default for SendRequest {
             is_cancelled: Arc::new(|| false),
             atelier_mcp: None,
             consigne: None,
+            goal: None,
         }
     }
 }
@@ -111,6 +115,8 @@ pub struct SteerRequest {
     pub inputs: Option<Vec<Value>>,
     /// Consigne du fil, comme dans [`SendRequest`].
     pub consigne: Option<String>,
+    /// Objectif que ce message fixe, comme dans [`SendRequest`].
+    pub goal: Option<String>,
 }
 
 /// Ce que l'agent a fait d'un message envoyé pendant son tour. Dans les deux

@@ -102,6 +102,7 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
             on_interaction: None,
             is_cancelled: std::sync::Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         };
         let result = p.send(req).await;

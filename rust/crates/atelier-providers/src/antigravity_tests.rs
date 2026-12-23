@@ -106,6 +106,7 @@ async fn run(
         on_interaction,
         is_cancelled: is_cancelled.unwrap_or_else(|| Arc::new(|| false)),
         consigne: t.consigne.map(str::to_string),
+        goal: None,
         atelier_mcp: None,
     };
     let result = p.send(req).await;

@@ -784,6 +784,49 @@ async fn les_messages_refuses_en_route_deviennent_les_tours_suivants() {
     assert_eq!(banc.fournisseur.tours_en_parallele(), 1);
 }
 
+/// Un message garde son objectif jusqu'à l'agent : glissé dans la réponse en
+/// cours, en tête de la suivante, ou repris après une session perdue.
+#[tokio::test]
+async fn un_message_porte_son_objectif_jusqu_a_l_agent() {
+    let vus: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let (glisse, ouvert) = (vus.clone(), vus.clone());
+    let fin = Arc::new(Notify::new());
+    let porte = fin.clone();
+    let banc = Banc::nouveau(Scripte::qui_prend(
+        "codex",
+        move |_, message| {
+            glisse.lock().unwrap().push(format!("glissé {:?}", message.goal));
+            SteerOutcome::Closed
+        },
+        move |rang, req| {
+            ouvert.lock().unwrap().push(format!("tour {rang} {:?}", req.goal));
+            let porte = porte.clone();
+            Box::pin(async move {
+                match rang {
+                    0 => {
+                        porte.notified().await;
+                        reussi("vieille")
+                    }
+                    1 => SendResult::session_gone("vieille"),
+                    _ => reussi("neuve"),
+                }
+            })
+        },
+    ));
+    banc.envoie("bonjour", "m1").await;
+    let mut message = banc.message("finir la figure", "m2");
+    message["goal"] = json!("  finir la figure ");
+    handle_send(&banc.state, &message).await;
+    banc.attends("la proposition", |b| b.fournisseur.propositions() == 1).await;
+    fin.notify_one();
+    banc.attends("la réponse", |b| b.recu("m2") == "completed").await;
+    let objectif = r#"Some("finir la figure")"#;
+    assert_eq!(
+        *vus.lock().unwrap(),
+        ["tour 0 None".to_string(), format!("glissé {objectif}"), format!("tour 1 {objectif}"), format!("tour 2 {objectif}")]
+    );
+}
+
 /// « En file » veut dire un tour à soi, et le message d'un autre agent n'entre
 /// pas dans la réponse que l'utilisateur attend : aucun n'est proposé en route.
 #[tokio::test]

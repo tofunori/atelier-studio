@@ -655,7 +655,7 @@ mod tests {
             thread_id:"thread".into(), turn_id:"turn".into(), prompt:"test".into(), inputs:None,
             project_root:String::new(), additional_directories:vec![], session_id:None, model:None, effort:None, fast_mode:false,
             permission_mode:None, fork_pending:false, on_event:Arc::new(|_| {}),
-            on_session_opened:None, on_interaction:None, is_cancelled:Arc::new(|| false), atelier_mcp:None, consigne:None,
+            on_session_opened:None, on_interaction:None, is_cancelled:Arc::new(|| false), atelier_mcp:None, consigne:None, goal:None,
         }).await });
         waiting.await.unwrap();
         assert!(provider.interrupt("thread").await);
@@ -780,7 +780,7 @@ mod tests {
                 project_root: String::new(), additional_directories: vec![], session_id, model: None, effort: None,
                 fast_mode: false, permission_mode: None, fork_pending: false,
                 on_event: Arc::new(move |ev| recus.lock().unwrap().push(ev)), on_session_opened: None,
-                on_interaction: None, is_cancelled: Arc::new(|| false), atelier_mcp: None, consigne: None,
+                on_interaction: None, is_cancelled: Arc::new(|| false), atelier_mcp: None, consigne: None, goal: None,
             }).await;
             let evenements = evenements.lock().unwrap().iter()
                 .filter(|ev| !ev["kind"].as_str().unwrap().ends_with("delta")).cloned().collect();

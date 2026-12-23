@@ -1856,6 +1856,7 @@ mod tests {
             on_interaction: None,
             is_cancelled: Arc::new(move || cancelled.load(Ordering::Relaxed)),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         }
     }
@@ -2066,6 +2067,7 @@ mod tests {
             prompt: "attends, change d'approche".into(),
             inputs: None,
             consigne: None,
+            goal: None,
         };
         assert_eq!(provider.steer(&req).await, SteerOutcome::NoTurn);
         assert!(provider.runtimes.lock().await.is_empty());

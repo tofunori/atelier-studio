@@ -31,6 +31,7 @@ fn request(
             cancel.load(Ordering::SeqCst)
         }),
         consigne: None,
+        goal: None,
         atelier_mcp: None,
     }
 }
@@ -484,7 +485,7 @@ async fn une_conversation_perdue_est_signalee_sans_echec_affiche() {
 #[tokio::test]
 async fn un_message_en_route_vise_le_tour_vivant_et_n_en_ouvre_aucun() {
     let steer = |prompt: &str| SteerRequest {
-        thread_id: "ui".into(), prompt: prompt.into(), inputs: None, consigne: None,
+        thread_id: "ui".into(), prompt: prompt.into(), inputs: None, consigne: None, goal: None,
     };
     for (mode, attendu) in [("turn-hang", SteerOutcome::Taken), ("turn-hang-review", SteerOutcome::Closed)] {
         let fake = FakeCodex::new(mode);
@@ -719,7 +720,7 @@ async fn un_message_pendant_un_objectif_vise_le_tour_natif_qui_suit() {
     let p = provider.clone();
     let send = tokio::spawn(async move { p.send(req).await });
     attends("la suite", || textes(&events).len() == 2).await;
-    let message = SteerRequest { thread_id: "ui".into(), prompt: "précision".into(), inputs: None, consigne: None };
+    let message = SteerRequest { thread_id: "ui".into(), prompt: "précision".into(), inputs: None, consigne: None, goal: None };
     assert_eq!(provider.steer(&message).await, SteerOutcome::Taken);
     let steer = fake.requests().into_iter().find(|r| r["method"] == "turn/steer").unwrap();
     assert_eq!(steer["params"]["expectedTurnId"], "suite");
@@ -964,6 +965,116 @@ async fn stop_l_emporte_sur_le_message_qui_attend() {
     assert_eq!(pauses(&fake), 1);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!provider.native_turn("native"), "la poursuite continue après Stop");
+}
+
+fn objectifs(fake: &FakeCodex) -> Vec<Value> {
+    fake.requests().into_iter().filter(|r| r["method"] == "thread/goal/set").map(|r| r["params"].clone()).collect()
+}
+
+/// `/goal …` est un message comme un autre. Son objectif se fixe une fois que
+/// Codex l'a pris, avec ses droits, et la poursuite tient dans sa réponse même
+/// quand le premier tour natif finit tout de suite.
+#[tokio::test]
+async fn un_message_fixe_son_objectif_et_sa_reponse_le_poursuit() {
+    let fake = FakeCodex::new("fidele");
+    let provider = provider(&fake);
+    let annonces = annonces(&provider);
+    let events = Arc::new(StdMutex::new(vec![]));
+    let mut req = request(events.clone(), Arc::default(), Arc::default());
+    req.session_id = Some("native".into());
+    req.goal = Some("finir la figure".into());
+    let result = provider.send(req).await;
+    assert!(result.ok, "{result:?}");
+    assert_eq!(textes(&events), ["Réponse", "Travail 1", "Travail 2"]);
+    assert_eq!(fins(&events).len(), 1);
+    assert_eq!(demandes(&fake), ["thread/resume", "turn/start", "thread/goal/set"]);
+    assert_eq!(objectifs(&fake), [json!({"threadId":"native", "objective":"finir la figure", "status":"active", "origin":"user"})]);
+    assert!(tours_seuls(&annonces).is_empty());
+}
+
+/// Codex limite un objectif à quatre mille caractères. Le message, lui, part en
+/// entier : l'objectif y renvoie.
+#[tokio::test]
+async fn un_objectif_trop_long_renvoie_au_message() {
+    let fake = FakeCodex::new("fidele");
+    let mut req = request(Arc::default(), Arc::default(), Arc::default());
+    req.session_id = Some("native".into());
+    req.goal = Some("é".repeat(5000));
+    assert!(provider(&fake).send(req).await.ok);
+    let objectif = objectifs(&fake)[0]["objective"].as_str().unwrap().to_string();
+    assert!(objectif.starts_with("ééé") && objectif.ends_with("message."), "{objectif}");
+    assert!((3900..=4000).contains(&objectif.chars().count()), "{}", objectif.chars().count());
+}
+
+/// Un objectif refusé n'empêche pas la réponse : elle dit pourquoi, et finit.
+#[tokio::test]
+async fn un_objectif_refuse_se_dit_dans_la_reponse() {
+    let fake = FakeCodex::new("fidele-refus");
+    let provider = provider(&fake);
+    let events = Arc::new(StdMutex::new(vec![]));
+    let mut req = request(events.clone(), Arc::default(), Arc::default());
+    req.session_id = Some("native".into());
+    req.goal = Some("finir".into());
+    let result = provider.send(req).await;
+    assert!(result.ok, "{result:?}");
+    assert!(!provider.goals.is_active("native"));
+    let events = events.lock().unwrap();
+    let avis = events.iter().position(|e| e["name"] == "__notice").expect("refus tu");
+    assert_eq!(events[avis]["tone"], "warning");
+    assert!(events[avis]["detail"].as_str().unwrap().contains("goal objective must not be empty"), "{}", events[avis]);
+    assert_eq!(events.last().unwrap()["kind"], "done");
+}
+
+/// Un message que Codex n'a pas pris ne fixe rien.
+#[tokio::test]
+async fn un_message_refuse_ne_fixe_pas_d_objectif() {
+    let fake = FakeCodex::new("depart-refuse");
+    let mut req = request(Arc::default(), Arc::default(), Arc::default());
+    req.goal = Some("finir".into());
+    assert!(!provider(&fake).send(req).await.ok);
+    assert_eq!(objectifs(&fake), [] as [Value; 0]);
+}
+
+/// Stop pendant que l'objectif se fixe : il finit en pause, et rien ne repart.
+#[tokio::test]
+async fn stop_vaut_pour_un_objectif_a_peine_fixe() {
+    let fake = FakeCodex::new("fidele-long");
+    let provider = provider(&fake);
+    let annonces = annonces(&provider);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut req = request(Arc::default(), Arc::default(), cancel.clone());
+    req.session_id = Some("native".into());
+    req.goal = Some("finir".into());
+    req.on_event = Arc::new(move |event| if event["kind"] == "text" { cancel.store(true, Ordering::SeqCst) });
+    let result = tokio::time::timeout(Duration::from_secs(3), provider.send(req)).await.expect("Stop sans effet");
+    assert!(!result.ok, "{result:?}");
+    let statuts: Vec<_> = objectifs(&fake).iter().map(|o| o["status"].as_str().unwrap().to_string()).collect();
+    assert_eq!(statuts, ["active", "paused"]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!provider.native_turn("native"), "{:?}", tours_seuls(&annonces));
+}
+
+/// Glissé dans une réponse en cours, le message fixe son objectif une fois pris.
+#[tokio::test]
+async fn un_message_pris_en_route_fixe_aussi_son_objectif() {
+    let fake = FakeCodex::new("objectif-long");
+    let provider = Arc::new(provider(&fake));
+    let events = Arc::new(StdMutex::new(vec![]));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let req = request(events.clone(), Arc::default(), cancelled.clone());
+    let p = provider.clone();
+    let send = tokio::spawn(async move { p.send(req).await });
+    let message = SteerRequest { thread_id: "ui".into(), prompt: "autre chose".into(), inputs: None, consigne: None, goal: Some("autre chose".into()) };
+    let ailleurs = SteerRequest { thread_id: "absent".into(), ..message.clone() };
+    assert_eq!(provider.steer(&ailleurs).await, SteerOutcome::NoTurn);
+    attends("la suite", || textes(&events).len() == 2).await;
+    assert_eq!(objectifs(&fake), [] as [Value; 0]);
+    assert_eq!(provider.steer(&message).await, SteerOutcome::Taken);
+    let demandes = demandes(&fake);
+    assert_eq!(demandes[demandes.len() - 2..], ["turn/steer", "thread/goal/set"]);
+    assert_eq!(objectifs(&fake)[0]["objective"], "autre chose");
+    cancelled.store(true, Ordering::SeqCst);
+    send.await.unwrap();
 }
 
 /// Codex tarde à enchaîner : la réponse est finie, la suite en ouvre une autre.

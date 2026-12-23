@@ -1459,6 +1459,7 @@ mod tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         };
         let res = p.send(req).await;
@@ -1573,6 +1574,7 @@ mod tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         };
         let res = p.send(req).await;
@@ -1649,6 +1651,7 @@ mod tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         };
         let res = p.send_legacy(req).await;

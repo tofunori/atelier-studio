@@ -1188,6 +1188,7 @@ mod tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         }
     }
@@ -1523,6 +1524,7 @@ mod tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: Some(launch),
         };
         let result = p.send(req).await;
@@ -1813,6 +1815,7 @@ mod tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         };
         let result = p.send(req).await;

@@ -1993,6 +1993,7 @@ mod drapeaux_tests {
             on_interaction: None,
             is_cancelled: std::sync::Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         }
     }
@@ -2326,6 +2327,7 @@ mod title_tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         }
     }
@@ -2547,6 +2549,7 @@ mod interrupt_tests {
             // par interrupt() doit suffire.
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         };
         let p2 = Arc::clone(&provider);
@@ -2626,6 +2629,7 @@ mod idle_tests {
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         }
     }
@@ -2804,12 +2808,13 @@ mod session_vivante_tests {
             on_interaction,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
         }
     }
 
     fn infl(thread_id: &str, prompt: &str) -> SteerRequest {
-        SteerRequest { thread_id: thread_id.into(), prompt: prompt.into(), inputs: None, consigne: None }
+        SteerRequest { thread_id: thread_id.into(), prompt: prompt.into(), inputs: None, consigne: None, goal: None }
     }
 
     /// Fenêtre d'inactivité LARGE : ces tests mesurent le protocole, pas le

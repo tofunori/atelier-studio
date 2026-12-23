@@ -69,6 +69,8 @@ class Fidele:
             self.ouverte = True
             reply(req, {'thread': {'id': 'native'}, 'sandbox': {'type': 'readOnly'}})
             self.travaille()
+        elif method == 'thread/goal/set' and mode == 'fidele-refus':
+            emit({'id': req['id'], 'error': {'message': 'goal objective must not be empty'}})
         elif method == 'thread/goal/set':
             self.objectif = {**(self.objectif or {}), **{k: v for k, v in p.items() if k != 'threadId' and (v or k == 'tokenBudget')}}
             reply(req, {'goal': self.objectif})

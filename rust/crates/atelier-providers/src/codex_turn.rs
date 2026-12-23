@@ -25,6 +25,9 @@ const DEJA_DECIDEE: Duration = Duration::from_millis(150);
 /// Attente de `turn/completed` quand seule l'ancienne annonce de fin est venue.
 const ANCIENNE_FIN: Duration = Duration::from_millis(750);
 const ANNULE: &str = "annulation demandée";
+/// Codex refuse un objectif plus long.
+const OBJECTIF_MAX: usize = 4000;
+const RENVOI: &str = "…\n\nL'objectif entier est dans ce que l'utilisateur a écrit : relis son message.";
 
 fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -37,6 +40,7 @@ pub struct ActiveTurn {
     pub turn_id: Option<String>,
     /// Un message attend la fin de cette réponse.
     pub makes_way: bool,
+    pub on_event: Arc<dyn Fn(Value) + Send + Sync>,
 }
 pub type ActiveTurns = Arc<Mutex<HashMap<String, ActiveTurn>>>;
 
@@ -45,13 +49,30 @@ pub type ActiveTurns = Arc<Mutex<HashMap<String, ActiveTurn>>>;
 pub struct Goals(Arc<Mutex<HashMap<String, Value>>>);
 
 impl Goals {
-    pub fn note(&self, session: &str, goal: &Value) {
+    /// Rend celui qu'il remplace.
+    pub fn note(&self, session: &str, goal: &Value) -> Value {
         let mut goals = verrou(&self.0);
-        if goal.is_null() {
-            goals.remove(session);
-        } else {
-            goals.insert(session.to_string(), goal.clone());
+        let avant = if goal.is_null() { goals.remove(session) } else { goals.insert(session.to_string(), goal.clone()) };
+        avant.unwrap_or_default()
+    }
+
+    /// L'utilisateur fixe un objectif. Il compte avant que Codex le confirme : ni
+    /// la fin du tour en cours ni un Stop ne doivent le devancer.
+    pub fn announce(&self, session: &str, objectif: &str) -> NewGoal {
+        let mut objectif = objectif.to_string();
+        if objectif.chars().count() > OBJECTIF_MAX {
+            objectif = objectif.chars().take(OBJECTIF_MAX - RENVOI.chars().count()).chain(RENVOI.chars()).collect();
         }
+        let params = json!({"threadId": session, "objective": objectif, "status": "active", "origin": "user"});
+        NewGoal { avant: self.note(session, &params), session: session.to_string(), params }
+    }
+
+    /// Codex n'en veut pas : l'ancien objectif reprend sa place, et la réponse
+    /// en cours dit pourquoi.
+    pub fn refused(&self, goal: NewGoal, refus: &str) -> Value {
+        self.note(&goal.session, &goal.avant);
+        json!({"kind":"tool", "name":"__notice", "tone":"warning", "status":"completed",
+            "detail": format!("Codex n'a pas gardé l'objectif : {refus}")})
     }
 
     fn status(&self, session: &str) -> String {
@@ -73,6 +94,13 @@ impl Goals {
     fn is_alive(&self, session: &str) -> bool {
         matches!(self.status(session).as_str(), "active" | "paused")
     }
+}
+
+/// Objectif en route vers Codex, et celui qu'il remplace.
+pub struct NewGoal {
+    session: String,
+    avant: Value,
+    pub params: Value,
 }
 
 /// Demande à Codex de ne plus poursuivre l'objectif, sans le perdre.
@@ -117,6 +145,8 @@ pub struct Turn {
     thread_id: String,
     /// Un tour de plan ne fait pas avancer l'objectif.
     plan: bool,
+    /// Celui que porte le message.
+    objectif: Option<String>,
     is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     active: ActiveTurns,
     goals: Goals,
@@ -135,6 +165,7 @@ impl Turn {
             codex_id: codex_id.to_string(),
             turn_id: None,
             makes_way: false,
+            on_event: Arc::clone(&req.on_event),
         });
         Self {
             codex_id: codex_id.to_string(),
@@ -142,6 +173,7 @@ impl Turn {
             activity: TurnActivity::new(),
             thread_id: req.thread_id.clone(),
             plan,
+            objectif: req.goal.clone(),
             is_cancelled: Arc::clone(&req.is_cancelled),
             active, goals, suite,
             etat: Mutex::default(),
@@ -386,8 +418,14 @@ impl Turn {
         };
         match reponse {
             Some(Ok(reponse)) => {
+                // Plus tôt, la poursuite partirait avec les droits de la réponse
+                // d'avant.
+                let objectif = self.objectif.as_deref().map(|objectif| self.goals.announce(&self.codex_id, objectif));
                 self.prendre(reponse.pointer("/turn/id").and_then(Value::as_str));
-                Ok(())
+                match objectif {
+                    Some(objectif) => self.fixer(connection, objectif).await,
+                    None => Ok(()),
+                }
             }
             // Refusé, rien n'a commencé : il n'y a rien à arrêter.
             Some(Err(refus)) => {
@@ -397,6 +435,21 @@ impl Turn {
             }
             None => Err("Codex turn/start: délai dépassé".into()),
         }
+    }
+
+    async fn fixer(&self, connection: &ThreadConnection, objectif: NewGoal) -> Result<(), String> {
+        let reponse = tokio::select! {
+            biased;
+            reponse = connection.request("thread/goal/set", objectif.params.clone()) => reponse,
+            _ = self.annulation() => return Err(ANNULE.into()),
+        };
+        if let Err(refus) = reponse {
+            (self.on_event)(self.goals.refused(objectif, &refus));
+            if !self.goals.is_active(&self.codex_id) {
+                self.conclure();
+            }
+        }
+        Ok(())
     }
 
     /// Suit Codex d'un tour natif au suivant, jusqu'à la fin de la réponse.
@@ -446,8 +499,10 @@ impl Turn {
         let arret = async {
             let objectif = self.goals.is_alive(&self.codex_id);
             let pause = async {
-                if self.goals.is_active(&self.codex_id) {
-                    let _ = connection.request("thread/goal/set", pause_goal(&self.codex_id)).await;
+                if self.goals.is_active(&self.codex_id)
+                    && connection.request("thread/goal/set", pause_goal(&self.codex_id)).await.is_err()
+                {
+                    self.goals.note(&self.codex_id, &Value::Null);
                 }
             };
             tokio::join!(pause, self.interrompre(connection));

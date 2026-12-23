@@ -1307,6 +1307,12 @@ impl Envoi {
         self.msg.get("origin").and_then(Value::as_str) == Some("agent_link")
     }
 
+    /// Objectif que le message fixe en même temps qu'il le demande.
+    fn objectif(&self) -> Option<String> {
+        let objectif = self.msg.get("goal").and_then(Value::as_str)?.trim();
+        (!objectif.is_empty()).then(|| objectif.to_string())
+    }
+
     fn demande<'a>(&'a self, tour: Option<&'a str>) -> compose::Demande<'a> {
         compose::Demande {
             msg: &self.msg,
@@ -1555,6 +1561,7 @@ async fn ouvrir_un_tour(
         None => None,
     };
     let origin_agent = envoi.vient_d_un_agent();
+    let objectif = envoi.objectif();
     let Envoi {
         msg,
         thread_id,
@@ -2031,6 +2038,7 @@ async fn ouvrir_un_tour(
                 on_interaction: Some(interaction.clone()),
                 is_cancelled: Arc::new(move || cancelled_probe.load(Ordering::SeqCst)),
                 consigne: consigne_du_fil(previous.as_ref()),
+                goal: objectif.clone(),
                 atelier_mcp,
             }
         };
