@@ -625,8 +625,8 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
       transition:none}
   }
 
-  /* barre de coupe : bouton (zone de clic élargie, barre visible en ::before) —
-     un clic déplie le texte supprimé en barré au début du bloc */
+  /* barre de coupe : bouton (zone de clic élargie, barre visible en ::before),
+     une par bloc ; un clic déplie, barrés et à leur place, les textes supprimés */
   .tr-cut{position:absolute;left:-19px;top:.14em;width:13px;height:1.4em;
     cursor:pointer;opacity:.85;background:none;border:0;padding:0}
   .tr-cut::before{content:"";position:absolute;left:5px;top:.14em;bottom:.11em;width:3px;

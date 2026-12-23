@@ -823,6 +823,8 @@ lisant déjà la suite : ils portent la ligne du paragraphe d'après.
 - Un passage déjà sous les yeux ne fait défiler personne, et le PDF qu'on vient
   de cliquer ne suit pas le curseur que ce clic a posé : la main qui continue de
   faire défiler se faisait ramener en arrière 350 ms plus tard.
+- Le suivi du curseur part tout seul, 350 ms après un déplacement : il ne coupe
+  jamais un clic dont SyncTeX cherche encore la ligne (`gesture`, `pdf_sync.ts`).
 - Un fichier que LaTeX fabrique (`.toc`, `.bbl`, `.aux`…) ne s'ouvre jamais.
 - Côté serveur (`synctex.rs`), un point de l'en-tête ou du pied n'est rendu que
   si la ligne n'a rien d'autre (`left_behind`, `page_body`).
@@ -1052,6 +1054,52 @@ Chromium n'en montrait presque rien : ces gels se mesurent dans WebKitGTK.
 Pour vérifier : `latex_reading_rest.spec.ts` filme ce qui est peint et compare la page
 finale à celle qu'on aurait eue sans attendre. `latex_reading_rest.test.mts` rejoue les
 mêmes gestes sur une mise en page imitée.
+
+## 34. La Lecture lit le LaTeX, et ses mots mènent à la source (2026-12-23)
+
+Symptômes : du texte disparaissait ou sortait dans le désordre (130 et 1 275
+passages sur 995 vrais fichiers), une ligne de `%%%%%` figeait la page, une note
+posée en Lecture tombait trois fois sur dix sur un autre mot.
+
+**Le lecteur** (`reading_source.ts` coupe la source en blocs, `reading_commands.ts`
+connaît les commandes, `reading_render.ts` écrit la page)
+- Un argument se lit accolade par accolade (`argumentsAt`), jamais avec une
+  expression régulière : elle s'arrête à la première accolade fermée. Une
+  répétition où deux branches se recouvrent (`(?:\s|%.*)*`) ne finit jamais sur une
+  ligne de `%`.
+- Une commande inconnue se montre telle qu'elle est écrite, avec ses arguments ; d'un
+  environnement inconnu, le contenu se lit entre ses deux bornes. Rien ne disparaît.
+- Un élément porte la ligne d'où il vient (`data-line`), en ordre croissant dans la
+  page : `lineIndex` y cherche par moitiés.
+- Les étiquettes des autres chapitres viennent de `reading_context.ts` (300 fichiers
+  au plus, chacun lu une fois).
+
+**Du mot affiché au mot écrit, et retour** (`reading_words.ts`)
+- La page et la source se coupent en mots avec la MÊME règle, puis se comparent
+  comme deux versions d'un texte (`diffLists`). Chercher les mots affichés dans la
+  source tombe sur la première occurrence, souvent la mauvaise.
+- Une citation, une formule, un renvoi se prennent en entier.
+- Une marque du diff porte sa place et le texte pour lequel elle est faite. Entre une
+  écriture et son nouveau rendu, celles d'avant restent : rien ne clignote.
+- Une barre de coupe et ce qu'elle a déplié restent d'un rendu à l'autre
+  (`reading_cuts.ts`) ; seul un paragraphe réécrit perd la sienne.
+
+**Les notes dans l'éditeur** (`annotations.ts`)
+- Après une écriture de l'agent, une note se cherche d'abord là où sa marque a suivi
+  le texte, puis à sa place gardée, puis au plus près. Au chargement, ou quand le
+  serveur vient de la replacer, sa place gardée passe d'abord.
+- Une note dont le paragraphe n'a pas bougé n'est pas refaite : la refaire volait le
+  clic en route et la réponse qu'on tapait. Refaite, elle reprend cette réponse, le
+  curseur et le clavier.
+- Cent marques se posent en un geste (`marksTogether`) : une mise à jour de
+  l'éditeur, pas quatre par note.
+- Dans WebKit, une image où la mise en page change repasse sur TOUS les
+  `CSS.highlights`, même loin de l'écran (400 plages : 40 à 50 ms de plus). Défiler
+  n'en souffre pas.
+
+Pour vérifier : `latex_reading_render.test.mts`, `latex_reading_words.test.mts`,
+`latex_notes.spec.ts`. Un changement du lecteur s'essaie sur de vrais fichiers, pas
+sur les exemples qu'on a en tête.
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

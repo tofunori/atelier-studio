@@ -2,16 +2,7 @@
 // garde les mots choisis, ou elle disparaît avec eux : elle ne prend jamais la
 // phrase, le paragraphe ou le chapitre qu'on n'a pas choisi.
 import {test, expect, type Page, type Frame} from '@playwright/test';
-import {spawnGalleryServer, serveHostPage, freePort, waitForServer, stopGalleryServer} from '../gallery_server.mts';
-import {mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import path from 'node:path';
-import {removeTempRoot} from './temp-root.ts';
-
-type Point = {x: number; y: number};
-type Place = {line: number; ch: number};
-type StudioWindow = Window & {cm: {getValue(): string; getSelection(): string; posFromIndex(index: number): Place;
-  scrollIntoView(place: Place, margin: number): void; charCoords(place: Place, mode: string): {left: number; top: number; bottom: number}}};
+import {openFile, textOf, type Point, type StudioWindow} from './open-file.ts';
 
 /** Quarante paragraphes sous des titres, un sur trois avec une note de bas de page. */
 const PARAGRAPHS = Array.from({length: 40}, (_, index) => {
@@ -21,47 +12,6 @@ const PARAGRAPHS = Array.from({length: 40}, (_, index) => {
 const chapter = (paragraphs: readonly string[]) => paragraphs.map((text, index) => index % 5 ? text : `\\section{Bassin ${index / 5 + 1}}\n\n${text}`).join('\n\n') + '\n';
 /** Ce que l'agent met à la place : aucune phrase commune avec l'ancien texte. */
 const REWRITTEN = 'Chaque été, des particules transportées sur des centaines de kilomètres se déposent ici ; elles absorbent davantage de lumière et amincissent la neige.';
-
-/** Le texte du document, tel que la page le tient. */
-const textOf = (frame: Frame) => frame.evaluate(() => typeof cm === 'undefined' ? document.body.innerText : (window as unknown as StudioWindow).cm.getValue());
-
-async function openFile(page: Page, [asset, name, text]: readonly [string, string, string], run: (open: {
-  frame: Frame;
-  /** L'agent change ce passage sur le disque. */
-  agent(was: string, is: string): void;
-  /** Presser, passer par ces points, relâcher (ou pas encore). */
-  drag(points: readonly Point[], hold?: boolean): Promise<void>;
-}) => Promise<void>, notes: Record<string, unknown[]> = {}) {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'atelier-choisir-'))), file = path.join(root, name);
-  writeFileSync(file, text);
-  mkdirSync(path.join(root, '.fig_thumbs'));
-  writeFileSync(path.join(root, '.fig_thumbs', 'pdf_annots.json'), JSON.stringify(Object.fromEntries(Object.entries(notes).map(([kind, list]) => [`${kind}:${file}`, list]))));
-  const port = await freePort(), server = spawnGalleryServer({root, port});
-  try {
-    await waitForServer(port, {child: server});
-    await page.addInitScript(() => localStorage.setItem('texPdfVisible', '0'));
-    // Le chat à gauche, le document à droite.
-    await page.goto(await serveHostPage(page, port, `<!doctype html><body style="margin:0"><iframe id="e" src="/.fig_thumbs/${asset}?path=${encodeURIComponent(file)}#atelier_nonce=n" style="position:absolute;left:120px;top:0;width:1100px;height:700px;border:0"></iframe>`));
-    await expect.poll(() => page.frames().length).toBe(2);
-    const frame = page.frames()[1]!;
-    await expect.poll(() => textOf(frame).catch(() => '')).toContain(text.trim());
-    await run({
-      frame,
-      agent(was, is) {
-        const now = readFileSync(file, 'utf8');
-        expect(now).toContain(was);
-        writeFileSync(file, now.replace(was, is));
-      },
-      async drag([start, ...points], hold = false) {
-        let at = start!;
-        await page.mouse.move(at.x, at.y);
-        await page.mouse.down();
-        for (const next of points) { await page.mouse.move((at.x + next.x) / 2, (at.y + next.y) / 2); await page.mouse.move(next.x, next.y); at = next; }
-        if (!hold) await page.mouse.up();
-      },
-    });
-  } finally { await stopGalleryServer(server); await removeTempRoot(root); }
-}
 
 /** Les deux bouts de ces mots dans l'éditeur, amenés à l'écran. */
 async function wordsInEditor(page: Page, frame: Frame, words: string): Promise<[Point, Point]> {
