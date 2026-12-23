@@ -116,7 +116,7 @@ fn un_latex_qui_ne_se_convertit_pas_est_refuse_sans_toucher_au_fichier() {
     let xml = d.part("word/document.xml").unwrap().unwrap();
     for (bad, why) in [
         (r"\frac{a}{b", "accolade"),
-        (r"\mathcal{L}", "commande inconnue"),
+        (r"\foo{L}", "commande inconnue"),
         (r"\left( x", "\\left sans \\right"),
         (r"\begin{array}{cc} a \end{array}", "environnement"),
         ("x^", "exposant"),

@@ -2578,7 +2578,7 @@ test('docx: une équation se lit en KaTeX et se corrige en LaTeX, en suivi sign�
   await expect(page.locator('#eqOk')).toHaveAttribute('aria-label', 'Remplacer');
 
   // Un LaTeX sans équivalent Word est refusé, message dans la fenêtre.
-  await page.locator('#eqSrc').fill('\\mathcal{L}');
+  await page.locator('#eqSrc').fill('\\foo{L}');
   await page.keyboard.press('Control+Enter');
   await expect(page.locator('#eqErr')).toContainText('commande inconnue');
   await expect(pop).toHaveClass(/\bshow\b/);
