@@ -73,6 +73,7 @@ mod moving;
 pub mod new;
 pub mod margins;
 mod numbering;
+mod recount;
 pub mod objects;
 pub mod picture;
 pub mod place;

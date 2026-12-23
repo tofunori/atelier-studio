@@ -317,13 +317,13 @@ fn un_champ_sur_plusieurs_paragraphes_garde_sa_structure() {
 
 #[test]
 fn un_champ_simple_se_barre_sous_sa_forme_longue() {
-    let seq = format!("<w:fldSimple w:instr=\" SEQ Figure \">{}</w:fldSimple>", t("3"));
+    let seq = format!("<w:fldSimple w:instr=\" SEQ Figure \">{}</w:fldSimple>", t("1"));
     let doc = [p("", &(t("Figure ") + &seq + &t(". Carte"))), para("Fin.")];
     let case = |sel, want: &str, at| (sel, "", want.to_string(), at);
     play(&doc, &[case("0:7 0:8", "Figure . Carte / Fin.", "0:7"), case("0:0 1:0", "Fin.", "0:0"), case("0:3 1:1", "Figin.", "0:3")]);
     // Un `w:del` ne peut pas contenir de `w:fldSimple`.
     let (seen, mut d) = marked(&doc, "0:7 0:8", "");
-    assert_eq!(seen, "Figure -3-. Carte / Fin.");
+    assert_eq!(seen, "Figure -1-. Carte / Fin.");
     let x = d.document_xml();
     assert!(!x.contains("w:fldSimple") && x.contains("<w:delInstrText xml:space=\"preserve\"> SEQ Figure </w:delInstrText>"), "{x}");
     go(&mut d, json!({"op": "reject_all"}), true).unwrap();

@@ -16,7 +16,7 @@ use crate::story::{Scope, local_index, parse_ref};
 use crate::structure::{has_section, is_range_mark, marker, own_mark};
 use crate::walk::{self, ParaRef, RevKind};
 use crate::xml::{self, W, W14, id_of, is_w, open_tag, w_attr, w_child, w_in};
-use crate::{DOCUMENT, Docx, DocxError, Result, Signature, edit, err, figure, table_move};
+use crate::{DOCUMENT, Docx, DocxError, Result, Signature, edit, err, figure, recount, table_move};
 use roxmltree::{Node, NodeId};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
@@ -632,11 +632,14 @@ impl<'a, 'i> Move<'a, 'i> {
         (out.is_empty() || old.len() == new.len()).then_some(out)
     }
 
-    /// Le texte et les images que le geste a barrés, ou ajoutés, case par case.
+    /// Le texte et les images que le geste a barrés, ou ajoutés, case par case,
+    /// sans les numéros qui ont suivi.
     fn said(&self, blocks: &[Node], kind: &str) -> String {
         let mut out = String::new();
+        let numbers: Vec<Range<usize>> = blocks.iter().flat_map(|b| recount::told(*b)).collect();
         for (b, n) in blocks.iter().flat_map(|b| b.descendants().map(move |n| (*b, n))) {
             let text = match n.tag_name().name() {
+                "t" | "delText" if numbers.iter().any(|r| r.contains(&n.range().start)) => continue,
                 "tr" => "\n",
                 "tc" => "\t",
                 "t" | "delText" => n.text().unwrap_or_default(),

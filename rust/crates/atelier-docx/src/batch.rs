@@ -23,7 +23,7 @@ use crate::paste::Pasted;
 use crate::story::Scope;
 use crate::structure::{is_range_mark, mark_struck, reads};
 use crate::xml::W14;
-use crate::{DOCUMENT, Docx, DocxError, Result, Signature, walk, xml};
+use crate::{DOCUMENT, Docx, DocxError, Result, Signature, recount, walk, xml};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -41,6 +41,7 @@ pub(crate) fn steps(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature)
     let whole = |e: DocxError| (ops.len(), e);
     // Sur une copie : une étape qui échoue n'en laisse aucune à moitié.
     let mut work = docx.clone();
+    let before = recount::trace(&mut work).map_err(whole)?;
     let mut body: Option<Body> = None;
     let many = ops.iter().filter(|o| aim(o).is_some()).count() >= FEW;
     let mut results = Vec::with_capacity(ops.len());
@@ -65,7 +66,7 @@ pub(crate) fn steps(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature)
             Some(r) => r,
             None => {
                 close(&mut body, &mut work).map_err(whole)?;
-                ops::apply(&mut work, op, tracked, sig).map_err(|e| (k, e))?
+                ops::play(&mut work, op, tracked, sig).map_err(|e| (k, e))?
             }
         };
         // Une note partie avec son appel rend ses identifiants : la suite les
@@ -77,6 +78,11 @@ pub(crate) fn steps(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature)
         results.push(r);
     }
     close(&mut body, &mut work).map_err(whole)?;
+    // Les numéros de figures suivent à la fin seulement : chaque étape vise le
+    // texte tel qu'il était.
+    if recount::trace(&mut work).map_err(whole)? != before {
+        recount::settle(&mut work).map_err(whole)?;
+    }
     *docx = work;
     Ok(results)
 }
