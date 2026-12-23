@@ -399,11 +399,14 @@ impl Styles {
     /// son style. `None` si la liste n'est pas définie : Word n'écrit rien.
     pub(crate) fn numbering(&self, p: Node) -> Option<(u32, u8)> {
         let ppr = w_child(p, "pPr");
-        let direct = NumPr::read(ppr).unwrap_or_default();
+        self.numbered(self.style_of(ppr), NumPr::read(ppr).unwrap_or_default())
+    }
+
+    fn numbered(&self, style: Option<&str>, direct: NumPr) -> Option<(u32, u8)> {
         let (num, level) = match direct.id {
             Some(num) => (num, direct.level.unwrap_or(0)),
             None => {
-                let (num, level) = self.numbering_of_style(self.style_of(ppr)?)?;
+                let (num, level) = self.numbering_of_style(style?)?;
                 (num, direct.level.unwrap_or(level))
             }
         };
@@ -438,20 +441,32 @@ impl Styles {
     /// Apparence d'un paragraphe (`w:p`).
     pub fn paragraph(&self, p: Node) -> Look {
         let ppr = w_child(p, "pPr");
-        let direct = NumPr::read(ppr).unwrap_or_default().id;
-        let mut acc = self.defaults.clone();
-        if let Some(s) = self.style_of(ppr) {
-            // Une liste retirée à la main emporte ses retraits.
-            acc.over(&self.chain(s, direct != Some(0)));
-        }
-        if direct.is_some()
-            && let Some((num, level)) = self.numbering(p)
-        {
-            acc.list(&self.lists, num, level);
-        }
+        let mut acc = self.base(self.style_of(ppr), NumPr::read(ppr).unwrap_or_default());
         // Propriétés directes ; le `w:rPr` de `w:pPr` ne vaut que pour la marque ¶.
         acc.over(&partial_of(ppr, None, &Theme::default()));
         acc.look()
+    }
+
+    /// Ce qu'un paragraphe reçoit de son style et de sa liste (`direct` : le
+    /// `w:numPr` qu'il porte), avant ses propres réglages.
+    fn base(&self, style: Option<&str>, direct: NumPr) -> Partial {
+        let mut acc = self.defaults.clone();
+        if let Some(s) = style {
+            // Une liste retirée à la main emporte ses retraits.
+            acc.over(&self.chain(s, direct.id != Some(0)));
+        }
+        if direct.id.is_some()
+            && let Some((num, level)) = self.numbered(style, direct)
+        {
+            acc.list(&self.lists, num, level);
+        }
+        acc
+    }
+
+    /// L'apparence qu'aurait un paragraphe de ce style et de cette liste sans
+    /// aucun réglage à lui.
+    pub(crate) fn received(&self, style: Option<&str>, direct: NumPr) -> Look {
+        self.base(style.or(self.default_para.as_deref()), direct).look()
     }
 
     /// Mise en forme de la marque ¶ (`w:pPr/w:rPr`), style de caractère compris.

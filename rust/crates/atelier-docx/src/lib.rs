@@ -85,6 +85,7 @@ pub const COMMENTS: &str = "word/comments.xml";
 pub const COMMENTS_EXT: &str = "word/commentsExtended.xml";
 pub(crate) const NUMBERING: &str = "word/numbering.xml";
 pub(crate) const STYLES: &str = "word/styles.xml";
+pub(crate) const SETTINGS: &str = "word/settings.xml";
 pub(crate) const THEME: &str = "word/theme/theme1.xml";
 pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";
 

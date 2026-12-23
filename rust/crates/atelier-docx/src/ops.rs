@@ -61,6 +61,9 @@ pub enum Op {
     /// les retirer (`off` ; `unmark` laisse le texte en retrait), changer de
     /// niveau (`in`, `out`).
     List { paragraphs: Vec<String>, set: ListSet },
+    /// Un cran de retrait de plus (`by` = 1) ou de moins (-1) : le niveau
+    /// d'un élément de liste, sinon le taquet par défaut suivant.
+    Indent { paragraphs: Vec<String>, by: i8 },
     /// Ligne vide au-dessus ou en dessous de celle du paragraphe (cellule).
     InsertRow { paragraph: String, #[serde(default)] above: bool },
     DeleteRow { paragraph: String },
@@ -147,7 +150,7 @@ impl Op {
             Op::Comment { .. } | Op::CommentRange { .. } | Op::Reply { .. } | Op::EditComment { .. } => "commentaire",
             Op::Resolve { .. } => "résolution",
             Op::DeleteComment { .. } => "suppression de commentaire",
-            Op::FormatRange { .. } | Op::FormatText { .. } | Op::FormatParagraph { .. } => "mise en forme",
+            Op::FormatRange { .. } | Op::FormatText { .. } | Op::FormatParagraph { .. } | Op::Indent { .. } => "mise en forme",
             Op::List { .. } => "liste",
             Op::InsertNote { .. } => "note",
             Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
@@ -339,6 +342,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             json!({})
         }
         Op::List { paragraphs, set } => json!({"changed": list_edit::set_list(docx, paragraphs, *set, tracked, sig)?}),
+        Op::Indent { paragraphs, by } => json!({"changed": list_edit::indent(docx, paragraphs, *by, tracked, sig)?}),
         Op::InsertRow { paragraph, above } => {
             crate::table::insert_row(docx, paragraph, *above, tracked, sig)?;
             json!({})

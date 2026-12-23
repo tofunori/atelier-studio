@@ -129,7 +129,7 @@ fn style_et_alignement_de_paragraphe() {
     let mut d = open("christophe");
     let names: Vec<String> = styles(&mut d).unwrap().into_iter().map(|s| s.id).collect();
     assert!(names.contains(&"Titre2".to_string()) && names.contains(&"Normal".to_string()));
-    format_paragraph(&mut d, "p2", &ParaProps { style: Some("Titre2".into()), align: Some("center".into()) }, true, &me).unwrap();
+    format_paragraph(&mut d, "p2", &ParaProps { style: Some("Titre2".into()), align: Some("center".into()), ..Default::default() }, true, &me).unwrap();
     let m = d.model().unwrap();
     assert_eq!((m.paragraphs[2].heading, m.paragraphs[2].align.as_deref()), (Some(2), Some("center")));
     assert!(d.document_xml().contains("<w:pPr><w:pStyle w:val=\"Titre2\"/><w:jc w:val=\"center\"/><w:pPrChange"));

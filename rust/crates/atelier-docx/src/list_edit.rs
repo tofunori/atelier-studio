@@ -1,13 +1,14 @@
-//! Mettre, retirer et changer de niveau une puce ou un numéro, comme les
-//! boutons et les touches de Word. En suivi, l'ancien état du paragraphe
-//! reste dans `w:pPrChange`, à accepter ou refuser comme toute mise en forme.
+//! Mettre, retirer et changer de niveau une puce, un numéro ou un retrait,
+//! comme les boutons et les touches de Word. En suivi, l'ancien état du
+//! paragraphe reste dans `w:pPrChange`, à accepter ou refuser comme toute
+//! mise en forme.
 
-use crate::format::{Child, rewrite_paragraphs, set, set_style};
+use crate::format::{Child, ParaProps, apply_para, rewrite_paragraphs, set, set_style};
 use crate::layout::Styles;
 use crate::lists::NumPr;
 use crate::walk::ParaRef;
 use crate::xml::{self, is_w, w_attr, w_child};
-use crate::{Docx, DocxError, NUMBERING, Result, STYLES, Signature, err, story, walk};
+use crate::{Docx, DocxError, NUMBERING, Result, SETTINGS, STYLES, Signature, err, story, walk};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
@@ -68,20 +69,56 @@ pub fn set_list(docx: &mut Docx, refs: &[String], how: ListSet, tracked: bool, s
         }
         _ => None,
     };
-    let styles = read_styles(docx)?;
-    let mut plans: Vec<Plan> = Vec::with_capacity(refs.len());
-    each(docx, refs, |p, _| {
-        plans.push(match (how, &into) {
+    let sheet = docx.sheet()?;
+    let styles = sheet.styles();
+    rewrite_paragraphs(docx, refs, tracked, sig, |p, kids| {
+        match (how, &into) {
             // Word ne met rien devant les lignes vides d'une sélection.
             (ListSet::Bullet | ListSet::Number, Some(_)) if refs.len() > 1 && blank(p) => Plan::default(),
-            (ListSet::Bullet | ListSet::Number, Some((id, style))) => enter(&styles, p, *id, style.as_deref()),
-            (ListSet::In, _) => step(&styles, p, 1),
-            (ListSet::Out, _) => step(&styles, p, -1),
-            (ListSet::Unmark, _) => unmark(&styles, p),
-            _ => leave(&styles, p),
-        });
-    })?;
-    rewrite_paragraphs(docx, refs, tracked, sig, |k, kids| plans[k].apply(kids))
+            (ListSet::Bullet | ListSet::Number, Some((id, style))) => enter(styles, p, *id, style.as_deref()),
+            (ListSet::In, _) => step(styles, p, 1),
+            (ListSet::Out, _) => step(styles, p, -1),
+            (ListSet::Unmark, _) => unmark(styles, p),
+            _ => leave(styles, p),
+        }
+        .apply(kids)
+    })
+}
+
+/// Un cran de retrait de plus (`by` = 1) ou de moins (-1), comme les deux
+/// boutons de Word : un élément de liste change de niveau, tout autre
+/// paragraphe va au taquet par défaut suivant ou précédent.
+pub fn indent(docx: &mut Docx, refs: &[String], by: i8, tracked: bool, sig: &Signature) -> Result<usize> {
+    if refs.is_empty() {
+        return err("aucun paragraphe à décaler");
+    }
+    let tab = default_tab(docx)?;
+    let sheet = docx.sheet()?;
+    let styles = sheet.styles();
+    rewrite_paragraphs(docx, refs, tracked, sig, |p, kids| {
+        if styles.numbering(p).is_some() {
+            return step(styles, p, by).apply(kids);
+        }
+        let look = styles.paragraph(p);
+        let twips = |v: Option<f32>| (v.unwrap_or(0.0) * 20.0).round() as i32;
+        let left = twips(look.left);
+        let to = if by > 0 {
+            (left.div_euclid(tab) + 1) * tab
+        } else {
+            // Ni au-delà de la marge, ni une première ligne suspendue dehors.
+            ((left + tab - 1).div_euclid(tab) - 1).max(0).saturating_mul(tab).max(-twips(look.first)).min(left)
+        };
+        apply_para(kids, &ParaProps { left: Some(to as f32 / 20.0), ..Default::default() }, styles);
+    })
+}
+
+/// Écart des taquets par défaut du document, en vingtièmes de point : un
+/// demi-pouce, sauf réglage contraire.
+fn default_tab(docx: &mut Docx) -> Result<i32> {
+    let Some(src) = docx.part(SETTINGS)? else { return Ok(720) };
+    let doc = xml::parse(&src)?;
+    let own = w_child(doc.root_element(), "defaultTabStop").and_then(|n| w_attr(n, "val")).and_then(|v| v.trim().parse().ok());
+    Ok(own.filter(|v| *v > 0).unwrap_or(720))
 }
 
 /// Le paragraphe entre dans la liste `id`, au niveau où il était déjà.
@@ -193,7 +230,8 @@ fn blank(p: Node) -> bool {
 /// Liste où continuer : celle du paragraphe lui-même, sinon celle du
 /// paragraphe juste au-dessus, si elle est du même genre.
 fn list_above(docx: &mut Docx, first: &str, bullet: bool) -> Result<Option<u32>> {
-    let styles = read_styles(docx)?;
+    let sheet = docx.sheet()?;
+    let styles = sheet.styles();
     let mut found = None;
     each(docx, &[first.to_string()], |p, before| {
         let of = |p: Node| {
@@ -232,15 +270,10 @@ fn each(docx: &mut Docx, refs: &[String], mut see: impl FnMut(Node, Option<Node>
     Ok(())
 }
 
-fn read_styles(docx: &mut Docx) -> Result<Styles> {
-    let styles = docx.part(STYLES)?;
-    let numbering = docx.part(NUMBERING)?;
-    Ok(Styles::parse(styles.as_deref(), None, numbering.as_deref()))
-}
-
 /// Style des paragraphes de liste (`List Paragraph`), créé s'il manque.
 fn list_paragraph(docx: &mut Docx) -> Result<Option<String>> {
-    let styles = read_styles(docx)?;
+    let sheet = docx.sheet()?;
+    let styles = sheet.styles();
     if let Some(id) = styles.named("list paragraph") {
         return Ok(Some(id.to_string()));
     }
@@ -257,8 +290,7 @@ fn list_paragraph(docx: &mut Docx) -> Result<Option<String>> {
 /// Une liste neuve, aux niveaux de Word : • ○ ▪, ou 1. a. i. Des puces n'ont
 /// rien à compter : celles du document resservent.
 fn new_list(docx: &mut Docx, bullet: bool) -> Result<u32> {
-    let styles = read_styles(docx)?;
-    if bullet && let Some(id) = styles.lists.plain_bullets() {
+    if bullet && let Some(id) = docx.sheet()?.styles().lists.plain_bullets() {
         return Ok(id);
     }
     let src = match docx.part(NUMBERING)? {

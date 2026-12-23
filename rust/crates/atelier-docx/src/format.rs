@@ -1,15 +1,19 @@
 //! Mise en forme de base : caractères (gras, italique, souligné, barré,
 //! exposant, indice, police, taille, couleur) et paragraphes (style,
-//! alignement).
-//! En suivi, l'ancienne mise en forme est gardée dans `w:rPrChange` ou
-//! `w:pPrChange`, comme le fait Word.
+//! alignement, retraits, interligne, espaces, enchaînements).
+//!
+//! Comme chez Word, un passage ou un paragraphe n'écrit que ce qui le
+//! distingue de ses styles : remettre la valeur du style, c'est retirer la
+//! sienne. En suivi, l'ancienne mise en forme est gardée dans `w:rPrChange`
+//! ou `w:pPrChange`.
 
 use crate::edit::{cut, find_in, run_len, run_starts, run_xml, target};
-use crate::layout::{Look, Run};
+use crate::layout::{Look, Run, Styles};
+use crate::lists::{LEVELS, NumPr};
 use crate::story::{self, Scope};
-use crate::walk::{self, ParaRef};
+use crate::walk::{self, ParaRef, RevKind};
 use crate::xml::{self, W, escape_attr, is_w, w_attr, w_child};
-use crate::{Docx, Result, Signature, err};
+use crate::{Docx, DocxError, Result, Signature, err};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -17,12 +21,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// Ordre des enfants de `w:rPr` (CT_RPr) : Word refuse un ordre fantaisiste.
-const RPR_ORDER: &[&str] = &[
-    "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", "w", "kern",
+/// D'abord les marques de suivi, que seule porte la marque ¶.
+pub(crate) const RPR_ORDER: &[&str] = &[
+    "ins", "del", "moveFrom", "moveTo", "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", "w", "kern",
     "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath",
 ];
 /// Ordre des enfants de `w:pPr` (CT_PPr).
-const PPR_ORDER: &[&str] = &[
+pub(crate) const PPR_ORDER: &[&str] = &[
     "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct",
     "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment",
     "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr",
@@ -58,12 +63,30 @@ impl RunProps {
     }
 }
 
+/// Réglages d'un paragraphe ; toutes les mesures sont en points.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ParaProps {
     /// Identifiant de style (`Titre1`, `Normal`…), voir [`styles`].
     pub style: Option<String>,
     /// left, center, right, both
     pub align: Option<String>,
+    /// Retraits gauche, droit et de première ligne (négatif : suspendu).
+    pub left: Option<f32>,
+    pub right: Option<f32>,
+    pub first: Option<f32>,
+    /// Espaces avant et après.
+    pub before: Option<f32>,
+    pub after: Option<f32>,
+    /// Interligne : multiple (1 ; 1,5 ; 2), sinon exact ou minimum.
+    pub line: Option<f32>,
+    pub line_exact: Option<f32>,
+    pub line_min: Option<f32>,
+    /// Paragraphes solidaires, lignes solidaires, saut de page avant,
+    /// contrôle des veuves et orphelines.
+    pub keep_next: Option<bool>,
+    pub keep_lines: Option<bool>,
+    pub page_break_before: Option<bool>,
+    pub widow: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -84,13 +107,13 @@ pub(crate) type Child = (String, String, bool);
 
 /// Découpe un `w:rPr`/`w:pPr` brut en enfants. Le fragment est relu dans
 /// la balise racine du document pour hériter de ses espaces de noms.
-fn children_of(root_open: &str, raw: &str) -> Result<(Vec<Child>, Option<String>)> {
+pub(crate) fn children_of(root_open: &str, raw: &str) -> Result<(Vec<Child>, Option<String>)> {
     if raw.is_empty() {
         return Ok((Vec::new(), None));
     }
     let wrapped = xml::under_root(root_open, raw);
     let doc = xml::parse(&wrapped)?;
-    let el = doc.root_element().first_element_child().ok_or_else(|| crate::DocxError("propriétés illisibles".into()))?;
+    let el = doc.root_element().first_element_child().ok_or_else(|| DocxError("propriétés illisibles".into()))?;
     let mut kids = Vec::new();
     let mut change = None;
     for c in el.children().filter(|n| n.is_element()) {
@@ -113,11 +136,53 @@ pub(crate) fn set(kids: &mut Vec<Child>, name: &str, value: Option<String>) {
     }
 }
 
-fn val(kids: &[Child], name: &str) -> Option<String> {
-    kids.iter().find(|(n, _, w)| *w && n == name).and_then(|(_, raw, _)| raw.split("w:val=\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string))
+pub(crate) fn raw<'a>(kids: &'a [Child], name: &str) -> Option<&'a str> {
+    kids.iter().find(|(n, _, w)| *w && n == name).map(|k| k.1.as_str())
 }
 
-fn ordered(mut kids: Vec<Child>, order: &[&str]) -> String {
+pub(crate) fn val(kids: &[Child], name: &str) -> Option<String> {
+    attr(raw(kids, name)?, "w:val").map(str::to_string)
+}
+
+/// Attributs de la première balise de `raw`, tels qu'écrits.
+fn attrs(raw: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    let mut rest = raw.trim_start_matches('<');
+    while let Some(eq) = rest.find('=') {
+        let (head, tail) = (&rest[..eq], rest[eq + 1..].trim_start());
+        let name = head.split_whitespace().next_back().filter(|_| !head.contains('>'));
+        let Some((name, quote)) = name.zip(tail.chars().next().filter(|c| matches!(c, '"' | '\''))) else { break };
+        let Some(end) = tail[1..].find(quote) else { break };
+        out.push((name, &tail[1..end + 1]));
+        rest = &tail[end + 2..];
+    }
+    out
+}
+
+fn attr<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
+    attrs(raw).into_iter().find(|(n, _)| *n == name).map(|(_, v)| v)
+}
+
+/// Ajuste les attributs de l'enfant `name` (`w:ind`, `w:spacing`) : `gone`
+/// s'en vont, `put` les remplacent. Sans attribut, l'enfant part aussi.
+pub(crate) fn merge(kids: &mut Vec<Child>, name: &str, gone: &[&str], put: &[(&str, String)]) {
+    if gone.is_empty() {
+        return;
+    }
+    let old = raw(kids, name).unwrap_or_default().to_string();
+    let kept = attrs(&old).into_iter().filter(|(n, _)| !n.strip_prefix("w:").is_some_and(|n| gone.contains(&n)));
+    let all: String = kept.map(|(n, v)| format!(" {n}=\"{}\"", v.replace('"', "&quot;"))).chain(put.iter().map(|(n, v)| format!(" w:{n}=\"{v}\""))).collect();
+    set(kids, name, (!all.is_empty()).then(|| format!("<w:{name}{all}/>")));
+}
+
+/// La liste et le niveau (`w:numPr`) que disent ces propriétés de paragraphe.
+fn num_pr(kids: &[Child]) -> NumPr {
+    let raw = raw(kids, "numPr").unwrap_or_default();
+    let int = |tag: &str| attr(&raw[raw.find(tag)?..], "w:val")?.trim().parse::<u32>().ok();
+    NumPr { id: int("<w:numId"), level: int("<w:ilvl").map(|v| v.min(LEVELS as u32 - 1) as u8) }
+}
+
+pub(crate) fn ordered(mut kids: Vec<Child>, order: &[&str]) -> String {
     let rank = |k: &Child| if k.2 { order.iter().position(|o| *o == k.0).unwrap_or(order.len()) } else { order.len() };
     kids.sort_by_key(rank);
     kids.into_iter().map(|k| k.1).collect()
@@ -329,23 +394,34 @@ pub fn format_text(docx: &mut Docx, paragraph: &str, find: &str, occurrence: Opt
     format_range(docx, paragraph, s, e, props, tracked, sig)
 }
 
-/// Style et alignement d'un paragraphe.
+/// Style, alignement, retraits, interligne et espaces d'un paragraphe.
 pub fn format_paragraph(docx: &mut Docx, paragraph: &str, props: &ParaProps, tracked: bool, sig: &Signature) -> Result<()> {
     if let Some(a) = &props.align
         && !["left", "center", "right", "both"].contains(&a.as_str()) {
             return err(format!("alignement inconnu : {a}"));
         }
-    if let Some(s) = &props.style
-        && !styles(docx)?.iter().any(|x| &x.id == s) {
-            return err(format!("style absent du document : {s}"));
+    let sheet = docx.sheet()?;
+    let styles = sheet.styles();
+    let wanted = match &props.style {
+        Some(s) => Some(sheet.offered().iter().find(|x| &x.id == s).ok_or_else(|| DocxError(format!("style absent du document : {s}")))?),
+        None => None,
+    };
+    rewrite(docx, &[paragraph.to_string()], tracked, sig, |here, kids| {
+        let mut edits = Vec::new();
+        if let Some(s) = wanted {
+            // D'abord le style : le reste se compare à ce qu'il donne.
+            let ordinary = Some(s.id.as_str()) == styles.default_style().or(Some("Normal"));
+            set_style(kids, Some(s.id.as_str()).filter(|_| !ordinary));
+            // Le numéro d'un titre vient de son style ; un titre ou le style
+            // ordinaire sortent le paragraphe de sa liste.
+            let numbered = styles.numbering_of_style(&s.id).is_some();
+            if numbered || (ordinary || s.heading.is_some()) && num_pr(kids).id.is_some_and(|id| id != 0) {
+                set(kids, "numPr", None);
+            }
+            edits = restyle(here, kids);
         }
-    rewrite_paragraphs(docx, &[paragraph.to_string()], tracked, sig, |_, kids| {
-        if let Some(s) = &props.style {
-            set_style(kids, Some(s.as_str()).filter(|s| *s != "Normal"));
-        }
-        if let Some(a) = &props.align {
-            set(kids, "jc", Some(format!("<w:jc w:val=\"{a}\"/>")));
-        }
+        apply_para(kids, props, styles);
+        Ok(edits)
     })?;
     Ok(())
 }
@@ -355,11 +431,141 @@ pub(crate) fn set_style(kids: &mut Vec<Child>, style: Option<&str>) {
     set(kids, "pStyle", style.map(|s| format!("<w:pStyle w:val=\"{}\"/>", escape_attr(s))));
 }
 
+/// Des points aux vingtièmes de point du fichier.
+fn twentieths(pt: f32) -> i32 {
+    (pt * 20.0).round() as i32
+}
+
+/// Pose les réglages `p`, style à part, sur les propriétés d'un paragraphe :
+/// seul s'écrit ce que son style et sa liste ne donnent pas déjà.
+pub(crate) fn apply_para(kids: &mut Vec<Child>, p: &ParaProps, styles: &Styles) {
+    let base = styles.received(val(kids, "pStyle").as_deref(), num_pr(kids));
+    if let Some(a) = &p.align {
+        let same = base.align.as_deref().unwrap_or("left") == a;
+        set(kids, "jc", (!same).then(|| format!("<w:jc w:val=\"{a}\"/>")));
+    }
+    // Retraits : Word ne dépasse pas 22 pouces.
+    const FAR: f32 = 1584.0;
+    let (mut gone, mut put) = (Vec::new(), Vec::new());
+    for (wanted, given, names) in [
+        (p.left, base.left, ["left", "start", "leftChars", "startChars"]),
+        (p.right, base.right, ["right", "end", "rightChars", "endChars"]),
+        (p.first, base.first, ["firstLine", "hanging", "firstLineChars", "hangingChars"]),
+    ] {
+        let Some(v) = wanted.map(|v| twentieths(v.clamp(-FAR, FAR))) else { continue };
+        gone.extend(names);
+        if v != twentieths(given.unwrap_or(0.0)) {
+            // La première ligne : avancée, ou suspendue.
+            let hangs = names[1] == "hanging" && v < 0;
+            put.push(if hangs { ("hanging", (-v).to_string()) } else { (names[0], v.to_string()) });
+        }
+    }
+    merge(kids, "ind", &gone, &put);
+    let (mut gone, mut put) = (Vec::new(), Vec::new());
+    for (wanted, given, names) in [
+        (p.before, base.before, ["before", "beforeLines", "beforeAutospacing"]),
+        (p.after, base.after, ["after", "afterLines", "afterAutospacing"]),
+    ] {
+        let Some(v) = wanted.map(|v| twentieths(v.clamp(0.0, FAR))) else { continue };
+        gone.extend(names);
+        if v != twentieths(given.unwrap_or(0.0)) {
+            put.push((names[0], v.to_string()));
+            // L'espace automatique d'un style (14 points) l'emporterait.
+            if given == Some(14.0) {
+                put.push((names[2], "0".into()));
+            }
+        }
+    }
+    let rule = |line: Option<f32>, exact: Option<f32>, min: Option<f32>| match (line, exact, min) {
+        (Some(m), ..) => Some(((m.clamp(0.06, 132.0) * 240.0).round() as i32, "auto")),
+        (_, Some(pt), _) => Some((twentieths(pt.clamp(0.7, FAR)), "exact")),
+        (.., Some(pt)) => Some((twentieths(pt.clamp(0.0, FAR)), "atLeast")),
+        _ => None,
+    };
+    if let Some((v, how)) = rule(p.line, p.line_exact, p.line_min) {
+        gone.extend(["line", "lineRule"]);
+        if (v, how) != rule(base.line, base.line_exact, base.line_min).unwrap_or((240, "auto")) {
+            put.extend([("line", v.to_string()), ("lineRule", how.to_string())]);
+        }
+    }
+    merge(kids, "spacing", &gone, &put);
+    toggle(kids, "keepNext", p.keep_next, Some(base.keep_next));
+    toggle(kids, "keepLines", p.keep_lines, Some(base.keep_lines));
+    toggle(kids, "pageBreakBefore", p.page_break_before, Some(base.page_break_before));
+    toggle(kids, "widowControl", p.widow, Some(!base.widow_off));
+}
+
+/// Un paragraphe qu'on réécrit, dans sa partie.
+pub(crate) struct Here<'a, 'i> {
+    src: &'a str,
+    /// La balise racine, pour ses espaces de noms.
+    open: &'a str,
+    pub(crate) p: Node<'a, 'i>,
+    /// Identifiant et signature du suivi.
+    tracked: Option<(u32, &'a Signature)>,
+}
+
+type Edits = Vec<(Range<usize>, String)>;
+
+/// Ce qu'un style de paragraphe reprend à son texte, tel que mesuré dans Word
+/// par wordcraft (`crates/engine/src/cmd/para/styles.rs`, licence MIT) : la
+/// police, la taille, la couleur… Le surlignage, l'exposant, la langue et le
+/// style de caractère restent.
+const RESTYLED: &[&str] = &[
+    "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "vanish", "color", "spacing", "kern", "position", "sz", "szCs", "u", "em",
+];
+
+/// Un style vient d'être donné au paragraphe : chaque réglage de caractère
+/// posé à la main sur au moins la moitié de son texte (la marque ¶ compte
+/// pour un caractère) lui rend la main. Un mot en gras garde son gras.
+fn restyle(here: &Here, kids: &mut Vec<Child>) -> Edits {
+    let own = |r: &Node| {
+        let above = || r.ancestors().skip(1).take_while(|a| *a != here.p);
+        !above().any(|a| is_w(a, "p") || RevKind::of(a).is_some_and(RevKind::removes))
+    };
+    let runs: Vec<Node> = here.p.descendants().filter(|n| is_w(*n, "r")).filter(own).collect();
+    let chars = |r: Node| r.children().filter(|c| is_w(*c, "t")).filter_map(|c| c.text()).map(|t| t.chars().count()).sum::<usize>();
+    let mark = w_child(here.p, "pPr").and_then(|n| w_child(n, "rPr"));
+    let direct: Vec<(Node, usize)> = runs.iter().filter_map(|r| Some((w_child(*r, "rPr")?, chars(*r)))).chain(mark.map(|m| (m, 1))).collect();
+    let total = 1 + runs.iter().map(|r| chars(*r)).sum::<usize>();
+    let gone: Vec<&str> = RESTYLED.iter().copied().filter(|name| 2 * direct.iter().filter(|(rpr, _)| w_child(*rpr, name).is_some()).map(|(_, n)| n).sum::<usize>() >= total).collect();
+    let mut edits = Edits::new();
+    for (rpr, _) in direct {
+        let Some(new) = without(here, rpr, &gone) else { continue };
+        if Some(rpr) == mark { set(kids, "rPr", Some(new).filter(|n| !n.is_empty())) } else { edits.push((rpr.range(), new)) }
+    }
+    edits
+}
+
+/// `rpr` sans les réglages `gone`, ou `None` s'il n'en a aucun.
+fn without(here: &Here, rpr: Node, gone: &[&str]) -> Option<String> {
+    let kids: Vec<Node> = rpr.children().filter(|n| n.is_element()).collect();
+    let kept = |out: &[&str]| kids.iter().filter(|n| !out.iter().any(|o| is_w(**n, o))).map(|n| &here.src[n.range()]).collect::<String>();
+    let mut inner = kept(gone);
+    if inner == kept(&[]) {
+        return None;
+    }
+    // Le premier état d'origine reste la référence, comme chez Word.
+    if let Some((id, sig)) = here.tracked.filter(|_| w_child(rpr, "rPrChange").is_none()) {
+        inner.push_str(&format!("<w:rPrChange {}><w:rPr>{}</w:rPr></w:rPrChange>", change_attrs(id, sig), kept(&["ins", "del", "moveFrom", "moveTo"])));
+    }
+    Some(if inner.is_empty() { inner } else { format!("<w:rPr>{inner}</w:rPr>") })
+}
+
 /// Réécrit les propriétés (`w:pPr`) de paragraphes, en une seule lecture par
-/// partie : `change(k, propriétés)` ajuste celles du k-ième de `refs`. En
+/// partie : `change(paragraphe, propriétés)` ajuste celles de chacun. En
 /// suivi, l'ancien état va dans `w:pPrChange`. Rend le nombre de paragraphes
 /// qui ont changé.
-pub(crate) fn rewrite_paragraphs(docx: &mut Docx, refs: &[String], tracked: bool, sig: &Signature, mut change: impl FnMut(usize, &mut Vec<Child>)) -> Result<usize> {
+pub(crate) fn rewrite_paragraphs(docx: &mut Docx, refs: &[String], tracked: bool, sig: &Signature, mut change: impl FnMut(Node, &mut Vec<Child>)) -> Result<usize> {
+    rewrite(docx, refs, tracked, sig, |here, kids| {
+        change(here.p, kids);
+        Ok(Edits::new())
+    })
+}
+
+/// [`rewrite_paragraphs`], dont le geste touche aussi au texte : `change` rend
+/// les retouches à faire hors des propriétés du paragraphe.
+fn rewrite(docx: &mut Docx, refs: &[String], tracked: bool, sig: &Signature, mut change: impl FnMut(&Here, &mut Vec<Child>) -> Result<Edits>) -> Result<usize> {
     let stories = refs.iter().map(|r| story::parse_ref(r)).collect::<Result<Vec<_>>>()?;
     let ids = if tracked { crate::edit::next_ids(docx, refs.len() as u32)? } else { Vec::new() };
     let mut parts: Vec<&str> = Vec::new();
@@ -371,13 +577,13 @@ pub(crate) fn rewrite_paragraphs(docx: &mut Docx, refs: &[String], tracked: bool
     let mut done = 0;
     for part in parts {
         let here = || stories.iter().enumerate().filter(|(_, s)| s.part == part);
-        let missing = |k: usize| crate::DocxError(format!("paragraphe {} introuvable", refs[k]));
+        let missing = |k: usize| DocxError(format!("paragraphe {} introuvable", refs[k]));
         let Some(src) = docx.part(part)? else { return Err(missing(here().next().map_or(0, |(k, _)| k))) };
         let doc = xml::parse(&src)?;
         xml::require_w_prefix(&doc)?;
         let open = xml::open_tag(&src, doc.root_element());
         let mut listed: Option<(&Scope, Vec<ParaRef>, story::Seats)> = None;
-        let mut edits = Vec::new();
+        let mut edits = Edits::new();
         for (k, s) in here() {
             let (paras, mut seats) = match listed.take() {
                 Some((scope, paras, seats)) if *scope == s.scope => (paras, seats),
@@ -385,12 +591,14 @@ pub(crate) fn rewrite_paragraphs(docx: &mut Docx, refs: &[String], tracked: bool
             };
             let p = seats.find(&paras, &s.local).map(|i| paras[i].node).ok_or_else(|| missing(k))?;
             listed = Some((&s.scope, paras, seats));
-            edits.extend(new_ppr(&src, &open, p, tracked.then(|| (ids[k], sig)), |kids| change(k, kids))?);
+            let here = Here { src: &src, open: &open, p, tracked: tracked.then(|| (ids[k], sig)) };
+            let new = rewritten(&here, &mut change)?;
+            done += usize::from(!new.is_empty());
+            edits.extend(new);
         }
         drop(listed);
         drop(doc);
         if !edits.is_empty() {
-            done += edits.len();
             let out = xml::splice(&src, edits)?;
             docx.set_part(part, out);
         }
@@ -398,33 +606,37 @@ pub(crate) fn rewrite_paragraphs(docx: &mut Docx, refs: &[String], tracked: bool
     Ok(done)
 }
 
-/// L'épissure qui donne au paragraphe `p` ses propriétés ajustées par
-/// `change`, ou `None` si rien n'a bougé.
-fn new_ppr(src: &str, root_open: &str, p: Node, tracked: Option<(u32, &Signature)>, change: impl FnOnce(&mut Vec<Child>)) -> Result<Option<(Range<usize>, String)>> {
+/// Les épissures qui donnent au paragraphe ses propriétés ajustées par
+/// `change` ; aucune si rien n'a bougé.
+fn rewritten(here: &Here, change: &mut impl FnMut(&Here, &mut Vec<Child>) -> Result<Edits>) -> Result<Edits> {
+    let &Here { src, open, p, tracked } = here;
     // La marque ¶ et le saut de section ne sont pas des propriétés suivies.
     let props = |kids: &[Child]| kids.iter().filter(|k| !(k.2 && (k.0 == "rPr" || k.0 == "sectPr"))).map(|k| k.1.as_str()).collect::<String>();
+    let mark = |kids: &[Child]| raw(kids, "rPr").map(str::to_string);
     let ppr = w_child(p, "pPr");
-    let (mut kids, before) = children_of(root_open, ppr.map_or("", |n| &src[n.range()]))?;
-    let old = props(&kids);
-    change(&mut kids);
-    if props(&kids) == old {
-        return Ok(None);
+    let (mut kids, before) = children_of(open, ppr.map_or("", |n| &src[n.range()]))?;
+    let (old, old_mark) = (props(&kids), mark(&kids));
+    let mut edits = change(here, &mut kids)?;
+    let same = props(&kids) == old;
+    if same && mark(&kids) == old_mark {
+        return Ok(edits);
     }
     let mut inner = ordered(kids, PPR_ORDER);
     match (before, tracked) {
         // Le premier état d'origine reste la référence, comme chez Word.
         (Some(c), _) => inner.push_str(&c),
-        (None, Some((id, sig))) => inner.push_str(&format!("<w:pPrChange {}><w:pPr>{old}</w:pPr></w:pPrChange>", change_attrs(id, sig))),
-        (None, None) => {}
+        (None, Some((id, sig))) if !same => inner.push_str(&format!("<w:pPrChange {}><w:pPr>{old}</w:pPr></w:pPrChange>", change_attrs(id, sig))),
+        _ => {}
     }
     let new = if inner.is_empty() { String::new() } else { format!("<w:pPr>{inner}</w:pPr>") };
-    Ok(Some(match ppr {
+    edits.push(match ppr {
         Some(n) => (n.range(), new),
         None => match p.first_child() {
             Some(c) => (c.range().start..c.range().start, new),
             None => (p.range(), format!("{}{new}</w:p>", xml::open_tag(src, p))),
         },
-    }))
+    });
+    Ok(edits)
 }
 
 /// Styles de paragraphe définis dans le document.
