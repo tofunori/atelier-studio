@@ -164,10 +164,8 @@
   #ed :is(.toastui-editor-md-delimiter,.toastui-editor-md-code.toastui-editor-md-delimiter,.toastui-editor-md-list-item-bullet,.toastui-editor-md-table,.toastui-editor-md-thematic-break){color:var(--text-muted,var(--muted))}
   #ed :is(.toastui-editor-md-link,.toastui-editor-md-link-url,.toastui-editor-md-link-desc){color:var(--text-secondary,var(--muted))}
   .markdown-selection-actions{position:fixed;z-index:9999}
-  .markdown-annotation-editor{position:fixed;z-index:10000;width:min(560px,calc(100vw - 16px));
-    padding:12px;border:0;border-radius:10px;
-    background:var(--selection-surface,#363b41);box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)))}
-  ::highlight(markdown-amber){background-color:rgba(255,213,74,.40)}
+  .markdown-annotation-editor{position:fixed;z-index:10000}
+  ::highlight(markdown-note),::highlight(markdown-amber){background-color:rgba(255,213,74,.40)}
   ::highlight(markdown-green){background-color:rgba(120,220,140,.40)}
   ::highlight(markdown-blue){background-color:rgba(120,170,255,.40)}
   ::highlight(markdown-red){background-color:rgba(255,140,160,.40)}

@@ -21,10 +21,6 @@ const markIcons = {
 type MarkKind = "hl" | "ul" | "st";
 const markLabels: Record<MarkKind, string> = {hl: "Surligner", ul: "Souligner", st: "Barrer"};
 const selectionColors = new WeakMap<Document, string>();
-const trash = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>';
-const arrowUp = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
-const enterKey = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 5v7a3 3 0 0 1-3 3H6M10 11l-4 4 4 4"/></svg>';
-const chatBubble = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/></svg>';
 /** Dessins partagés par la capsule et la barre du lecteur PDF (PDF-07) : la
  *  bulle ronde veut toujours dire « chat », le post-it plié « note ». Grille
  *  24, trait 1,5 ; la barre PDF les rend à 14 px avec un trait de 2,4. */
@@ -33,65 +29,71 @@ export const annotationIcons = {
   ul: markIcons.ul,
   st: markIcons.st,
   note: '<path d="M5 4h14v10l-5 5H5zM14 19v-5h5"/>',
-  chatAdd: '<path d="M21 12c0 4.5-4 7.8-9 7.8-1.2 0-2.4-.15-3.45-.6L3.75 21l1.5-3.9C3.9 15.75 3 13.95 3 12c0-4.5 4-7.8 9-7.8S21 7.5 21 12zM12 8.7v6.6M8.7 12h6.6"/>',
+  chat: '<path d="M21 12c0 4.5-4 7.8-9 7.8-1.2 0-2.4-.15-3.45-.6L3.75 21l1.5-3.9C3.9 15.75 3 13.95 3 12c0-4.5 4-7.8 9-7.8S21 7.5 21 12z"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>',
 } as const;
 const icon24 = (body: string) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+body+'</svg>';
 const escapeText = (text: string) => text.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]!);
-/** `memo` ajoute, au-dessus du champ du chat, une note personnelle gardée avec
- *  le passage et jamais envoyée au chat (lecteur PDF). Sans `memo`, la bulle
- *  reste celle des éditeurs : un seul champ. `mark` ajoute en tête une rangée
- *  surligner / souligner / barrer et les teintes, pour changer le style d'un marquage
- *  existant (lecteur PDF). `heading` titre la bulle comme une fiche
- *  (« Annotation 3 · p. 12 ») et y range la corbeille, loin des envois. */
+/** Les mots de l'annotation, les mêmes sur toutes les surfaces. Les boutons
+ *  n'ont pas de texte : ces mots sont dans l'infobulle, avec leur touche. */
+export const noteWords = {annotate: "Annoter", keep: "Garder la note", chat: "Joindre au chat", drop: "Supprimer la note"} as const;
+const chatKeys = /Linux|Win/i.test(globalThis.navigator?.platform || "") ? "Ctrl+↵" : "⌘↵";
+/** La boîte de note, unique : un champ d'une ligne qui grandit et deux
+ *  sorties (Thierry 2026-12-23, « Une boîte, deux sorties »). Entrée ou ✓
+ *  garde la note sur le passage ; ⌘Entrée ou la bulle la joint à la boîte du
+ *  chat, sans rien envoyer. Échap et un clic à côté gardent ce qui est écrit :
+ *  l'hôte le fait dans `onDismiss`. Sans `onKeep` (le chat, où rien ne se
+ *  range ailleurs), Entrée joint au chat.
+ *  `kept` : la note existe déjà, la corbeille se montre. `mark` ajoute en tête
+ *  surligner / souligner / barrer et les teintes d'un marquage existant (lecteur
+ *  PDF). `heading` titre la boîte pour répondre à la note d'un agent. */
 export function createNoteEditor(host: HTMLElement, options: {
-  value?: string; onSubmit(value: string): void; onDelete(): void;
-  onDismiss?(): void; onChange?(value: string): void; onSendDirect?(value: string): void;
-  placeholder?: string; memo?: {value?: string}; heading?: {title: string; meta?: string};
-  /** Libellé de l'envoi (Entrée) quand il ne va pas au brouillon du chat
-   *  (commentaire Word dans l'éditeur .docx). */
-  submitLabel?: string;
+  value?: string; onKeep?(value: string): void; onChat?(value: string): void;
+  onDismiss?(value: string): void; onDelete?(): void; onChange?(value: string): void;
+  kept?: boolean; placeholder?: string; label?: string; keepLabel?: string; chatLabel?: string;
+  heading?: {title: string; meta?: string};
   mark?: {kind: string; color: string; colors: readonly AnnotationColor[]; onChange(kind: MarkKind, color: string): void};
 }) {
   host.classList.add("atelier-note");
-  const deleteButton = '<button type="button" class="delete-note" title="Supprimer l’annotation" aria-label="Supprimer l’annotation">'+trash+'</button>';
+  const button = (className: string, icon: string, label: string, keys = "") => '<button type="button" class="'+className+'" title="'
+    + escapeText(label)+(keys && " ("+keys+")")+'" aria-label="'+escapeText(label)+'">'+icon24(icon)+'</button>';
   const heading = options.heading
     ? '<div class="atelier-note-head"><span class="atelier-note-title">'+escapeText(options.heading.title)+'</span>'
-      + (options.heading.meta ? '<span class="atelier-note-meta">'+escapeText(options.heading.meta)+'</span>' : '')
-      + '<span class="atelier-note-gap"></span>'+deleteButton+'</div>'
+      + (options.heading.meta ? '<span class="atelier-note-meta">'+escapeText(options.heading.meta)+'</span>' : '')+'</div>'
     : '';
   const mark = options.mark
     ? '<div class="atelier-mark-style" role="group" aria-label="Style du marquage">'
       + (["hl", "ul", "st"] as const).map(kind => '<button type="button" class="atelier-mark-kind" data-kind="'+kind+'" title="'
-        + markLabels[kind] + '" aria-label="' + markLabels[kind]
-        + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">'+markIcons[kind]+'</svg></button>').join("")
+        + markLabels[kind] + '" aria-label="' + markLabels[kind] + '">'+icon24(markIcons[kind])+'</button>').join("")
       + '<span class="atelier-mark-gap"></span>'
       + options.mark.colors.map(c => '<button type="button" class="atelier-mark-swatch" data-color="'+c.value+'" title="'+c.label+'" aria-label="'
         + c.label + '" style="--annotation-color:'+c.value.replace(".40","1")+'"></button>').join("")
       + '</div>'
     : '';
-  const memo = options.memo
-    ? '<div class="atelier-memo"><textarea class="atelier-memo-input" aria-label="Note personnelle, jamais envoyée au chat" title="Note personnelle, jamais envoyée au chat" placeholder="Note personnelle…" rows="1"></textarea></div>'
-    : '';
-  // Fiche d'un seul tenant (Thierry 2026-10-19, maquette A) : la carte est le
-  // champ ; en pied, la corbeille à gauche, loin de l'envoi à droite.
-  host.innerHTML = heading + mark + memo + '<div class="atelier-note-row"><div class="atelier-note-field"><textarea class="atelier-note-input" aria-label="Commentaire sur le passage" placeholder="'
-    + (options.placeholder || "Ajouter une note…") + '" rows="1"></textarea>'
-    + '<div class="atelier-note-actions">' + (options.heading ? '' : deleteButton)
-    + '<span class="atelier-note-gap"></span><span class="atelier-note-hint" aria-hidden="true">'+enterKey+escapeText(options.submitLabel || "Ajouter")+'</span>'
-    + (options.onSendDirect ? '<button type="button" class="send-direct" title="Envoyer au chat" aria-label="Envoyer au chat">'+chatBubble+'</button>' : '')
-    + '<button type="button" class="send2" title="'+escapeText(options.submitLabel ? options.submitLabel+" (Entrée)" : "Ajouter au brouillon (Entrée)")+'" aria-label="'+escapeText(options.submitLabel || "Ajouter l’annotation au chat")+'">'+arrowUp+'</button>'
-    + '</div></div></div><div class="annotation-status" role="status"></div>';
+  host.innerHTML = heading + mark + '<div class="atelier-note-row"><textarea class="atelier-note-input" aria-label="'
+    + escapeText(options.label || "Note sur le passage")+'" placeholder="'+escapeText(options.placeholder || "Ta note…")+'" rows="1"></textarea>'
+    + '<div class="atelier-note-actions">'
+    + (options.onDelete ? button("delete-note", annotationIcons.trash, noteWords.drop) : '')
+    + (options.onChat ? button("note-chat", annotationIcons.chat, options.chatLabel || noteWords.chat, options.onKeep ? chatKeys : "↵") : '')
+    + (options.onKeep ? button("note-keep", annotationIcons.check, options.keepLabel || noteWords.keep, "↵") : '')
+    + '</div></div><div class="annotation-status" role="status"></div>';
   const input = host.querySelector<HTMLTextAreaElement>("textarea.atelier-note-input")!;
-  const memoInput = host.querySelector<HTMLTextAreaElement>("textarea.atelier-memo-input");
   const status = host.querySelector<HTMLElement>(".annotation-status")!;
-  input.value = options.value || "";
-  if(memoInput) memoInput.value = options.memo?.value || "";
+  const dropButton = host.querySelector<HTMLButtonElement>(".delete-note");
+  /** La même boîte sert à la note suivante : son texte, et si elle existe déjà. */
+  const setKept = (kept: boolean) => {if(dropButton) dropButton.hidden = !kept;};
+  const load = (value: string, kept: boolean) => {
+    input.value = value;
+    status.textContent = "";
+    setKept(kept);
+  };
+  load(options.value || "", options.kept ?? Boolean(options.value));
   // Largeur fixe (Thierry 2026-10-19) : un texte long passe à la ligne et
   // la bulle grandit en hauteur, jamais en largeur.
   const sizeHeight = () => {
-    input.style.height="24px";
-    const maxHeight = parseFloat(host.ownerDocument.defaultView?.getComputedStyle(input).maxHeight || "") || 244;
+    input.style.height="28px";
+    const maxHeight = parseFloat(host.ownerDocument.defaultView?.getComputedStyle(input).maxHeight || "") || 248;
     input.style.height=Math.min(maxHeight,input.scrollHeight)+"px";
   };
   const fit = () => {sizeHeight();keepInView();};
@@ -112,16 +114,19 @@ export function createNoteEditor(host: HTMLElement, options: {
     const dy=Math.max(8-rect.top,Math.min(0,(host.ownerDocument.defaultView?.innerHeight || view.clientHeight)-8-rect.bottom));
     if(dx||dy)host.style.translate=`${Math.round(dx)}px ${Math.round(dy)}px`;
   };
-  input.oninput = () => {fit();options.onChange?.(input.value);};
+  input.oninput = () => {status.textContent="";fit();options.onChange?.(input.value);};
   input.onkeydown = event => {
     event.stopPropagation();
-    if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();options.onSubmit(input.value);}
-    if(event.key==="Escape"){event.preventDefault();options.onDismiss?.();}
+    if(event.key==="Enter"&&!event.shiftKey&&!event.isComposing){
+      event.preventDefault();
+      const send = (event.metaKey||event.ctrlKey) && options.onChat || options.onKeep || options.onChat;
+      send?.(input.value);
+    }
+    if(event.key==="Escape"){event.preventDefault();options.onDismiss?.(input.value);}
   };
-  host.querySelector<HTMLButtonElement>(".send2")!.onclick=()=>options.onSubmit(input.value);
-  const directButton = host.querySelector<HTMLButtonElement>(".send-direct");
-  if(directButton) directButton.onclick=()=>options.onSendDirect?.(input.value);
-  host.querySelector<HTMLButtonElement>(".delete-note")!.onclick=options.onDelete;
+  host.querySelector<HTMLButtonElement>(".note-keep")?.addEventListener("click",()=>options.onKeep?.(input.value));
+  host.querySelector<HTMLButtonElement>(".note-chat")?.addEventListener("click",()=>options.onChat?.(input.value));
+  dropButton?.addEventListener("click",()=>options.onDelete?.());
   if(options.mark){
     const markOptions=options.mark;
     const asKind=(value: string|undefined): MarkKind|null=>value==="hl"||value==="ul"||value==="st"?value:null;
@@ -141,15 +146,17 @@ export function createNoteEditor(host: HTMLElement, options: {
     });
     paint();
   }
-  return {input,memoInput,status,fit,focus(){fit();input.focus({preventScroll:true});},busy(value:boolean){
-    input.disabled=value;if(memoInput)memoInput.disabled=value;host.querySelectorAll("button").forEach(button=>button.disabled=value);
+  return {input,status,fit,load,setKept,focus(){fit();input.focus({preventScroll:true});},busy(value:boolean){
+    input.disabled=value;host.querySelectorAll("button").forEach(button=>button.disabled=value);
   }};
 }
+/** La capsule d'une sélection : surligner ▾, annoter, et « ⋯ » pour le reste
+ *  (souligner, barrer, coder, question rapide, joindre le passage seul). Une
+ *  surface qui ne garde rien (noyau) montre directement ses gestes de chat. */
 export function createSelectionActions(host: HTMLElement, options: {
-  onColor?(name: string, value: string): void; onAdd?(): void; onAnnotate(): void; onAsk?(): void;
-  onCode?(): void;
+  onAdd?(): void; onAnnotate?(): void; onAsk?(): void; onCode?(): void;
   onHighlight?(color: string): void; highlightColor?: string; colors?: readonly AnnotationColor[];
-  /** Souligner / barrer à côté du surligneur (éditeur .docx). */
+  /** Souligner / barrer (éditeur .docx). */
   onMark?(kind: "ul" | "st"): void; marks?: readonly ("ul" | "st")[];
 }) {
   host.classList.add("atelier-selection");host.replaceChildren();
@@ -160,52 +167,95 @@ export function createSelectionActions(host: HTMLElement, options: {
     button.setAttribute("aria-label",label);button.title=label;button.innerHTML=html;
     button.onmousedown=e=>e.preventDefault();button.onclick=e=>{e.stopPropagation();action();};host.appendChild(button);return button;
   };
-  // « Ajouter au chat » porte son état (data-state busy / done / error), que
-  // l'hôte pose pendant l'envoi : la capsule ne reste plus muette (PDF-05).
-  if(options.onAdd) add("Ajouter au chat",icon24(annotationIcons.chatAdd)+'<svg class="atelier-capsule-done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+annotationIcons.check+'</svg>',options.onAdd,"atelier-capsule","add");
-  add("Annoter",icon24(annotationIcons.note),options.onAnnotate,"atelier-capsule","annotate");
-  // Codage qualitatif (lecteur PDF) : étiquette, ouvre le menu des codes.
-  if(options.onCode) add("Coder",'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg>',options.onCode);
-  // Question rapide : la bulle du chat avec « ? » (variante A, 2026-11-09).
-  if(options.onAsk) add("Question rapide",icon24(annotationIcons.chatAdd.replace("M12 8.7v6.6M8.7 12h6.6","M9.7 9.8a2.3 2.3 0 1 1 3.3 2c-.6.3-1 .8-1 1.4v.4M12 16.3v.1")),options.onAsk);
+  /** Un volet de la capsule (teintes, « ⋯ ») : ouvert au clic, fermé par Échap,
+   *  un choix ou la perte du clavier ; toujours entier dans la fenêtre. */
+  const flyout=(group:HTMLElement,toggle:HTMLButtonElement,panel:HTMLElement)=>{
+    // Le clavier peut être resté dans le texte (Safari ne le donne pas à un
+    // bouton cliqué) : ouvert, le volet écoute toute la page.
+    const away=(event:Event)=>{if(!group.contains(event.target as Node))close();};
+    const escape=(event:KeyboardEvent)=>{
+      if(event.key!=="Escape")return;
+      event.preventDefault();event.stopPropagation();
+      if(group.contains(doc.activeElement))toggle.focus();
+      close();
+    };
+    const close=()=>{
+      panel.hidden=true;toggle.setAttribute("aria-expanded","false");
+      doc.removeEventListener("pointerdown",away,true);doc.removeEventListener("keydown",escape,true);
+    };
+    toggle.setAttribute("aria-expanded","false");panel.hidden=true;
+    toggle.onclick=event=>{
+      event.stopPropagation();
+      if(!panel.hidden){close();return;}
+      panel.hidden=false;toggle.setAttribute("aria-expanded","true");
+      doc.addEventListener("pointerdown",away,true);doc.addEventListener("keydown",escape,true);
+      panel.style.top="";panel.style.bottom="";panel.style.translate="0px 0";
+      const rect=panel.getBoundingClientRect(), width=doc.documentElement.clientWidth;
+      panel.style.translate=`${Math.max(0,8-rect.left)-Math.max(0,rect.right-width+8)}px 0`;
+      if(rect.top<8){panel.style.bottom="auto";panel.style.top="calc(100% + 8px)";}
+      else if(rect.bottom>(doc.defaultView?.innerHeight || Infinity)-8){panel.style.top="auto";panel.style.bottom="calc(100% + 8px)";}
+      if(event.detail===0)panel.querySelector("button")?.focus();
+    };
+    group.addEventListener("keydown",event=>{
+      if(panel.hidden)return;
+      const step=event.key==="ArrowDown"||event.key==="ArrowRight"?1:event.key==="ArrowUp"||event.key==="ArrowLeft"?-1:0;
+      if(!step)return;
+      event.preventDefault();event.stopPropagation();
+      const items=[...panel.querySelectorAll("button")], at=items.indexOf(doc.activeElement as HTMLButtonElement);
+      items[(at+step+items.length)%items.length]?.focus();
+    });
+    group.addEventListener("focusout",event=>{if(event.relatedTarget&&!group.contains(event.relatedTarget as Node))close();});
+    return close;
+  };
+  const chevron='<path d="m7 10 5 5 5-5"/>';
   if(options.onHighlight) {
     const colors=options.colors || annotationColors;
     let color=colors.find(c=>c.name===(selectionColors.get(doc) || options.highlightColor))?.name || "amber";
     const group=doc.createElement("div");group.className="atelier-highlight-actions";
-    const mark=add("Surligner",'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m9 11 8-8 4 4-8 8M9 11l4 4-3 3-4-4zM6 14l-3 6h6l1-2"/></svg>',()=>apply(color));
-    const toggle=add("Choisir la couleur du surlignage",'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>',()=>{
-      palette.hidden=!palette.hidden;toggle.setAttribute("aria-expanded",String(!palette.hidden));
-      if(!palette.hidden){
-        palette.style.top="";palette.style.bottom="";
-        palette.style.translate="0px 0";
-        const rect=palette.getBoundingClientRect(), width=doc.documentElement.clientWidth;
-        palette.style.translate=`${Math.max(0,8-rect.left)-Math.max(0,rect.right-width+8)}px 0`;
-        if(rect.top<8){palette.style.bottom="auto";palette.style.top="calc(100% + 6px)";}
-      }
-    },"atelier-capsule atelier-color-toggle");
-    toggle.setAttribute("aria-expanded","false");
-    const palette=doc.createElement("div");palette.className="atelier-color-palette";palette.hidden=true;
+    const mark=add("Surligner",icon24(markIcons.hl),()=>apply(color),"atelier-capsule","highlight");
+    const toggle=add("Choisir la couleur du surlignage",icon24(chevron),()=>{},"atelier-capsule atelier-color-toggle");
+    const palette=doc.createElement("div");palette.className="atelier-color-palette";
     palette.setAttribute("role","group");palette.setAttribute("aria-label","Couleur du surlignage");
+    const close=flyout(group,toggle,palette);
     function paint(){
       const selected=colors.find(c=>c.name===color)!;
       mark.style.setProperty("--annotation-color",selected.value.replace(".40","1"));
       mark.title=`Surligner — ${selected.label}`;
       palette.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.color===color)));
     }
-    function apply(name:string){color=name;selectionColors.set(doc,color);paint();palette.hidden=true;toggle.setAttribute("aria-expanded","false");options.onHighlight?.(color);}
+    function apply(name:string){color=name;selectionColors.set(doc,color);paint();close();options.onHighlight?.(color);}
     for(const entry of colors){
       const swatch=add(`Surligner en ${entry.label.toLowerCase()}`,"",()=>apply(entry.name),"atelier-swatch");
       swatch.dataset.color=entry.name;swatch.style.setProperty("--annotation-color",entry.value.replace(".40","1"));palette.append(swatch);
     }
     group.append(mark,toggle,palette);host.append(group);paint();
-    if(options.onMark) for(const kind of options.marks || ["ul"] as const){
-      const button=add(markLabels[kind],'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">'+markIcons[kind]+'</svg>',()=>options.onMark?.(kind));
-      button.dataset.mark=kind;group.append(button);
-    }
-    group.addEventListener("keydown",event=>{if(event.key==="Escape"&&!palette.hidden){event.stopPropagation();palette.hidden=true;toggle.setAttribute("aria-expanded","false");toggle.focus();}});
-    group.addEventListener("focusout",event=>{if(!group.contains(event.relatedTarget as Node|null)){palette.hidden=true;toggle.setAttribute("aria-expanded","false");}});
   }
+  if(options.onAnnotate) add(noteWords.annotate,icon24(annotationIcons.note),options.onAnnotate,"atelier-capsule","annotate");
+  const code='<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.2"/>';
+  const ask=annotationIcons.chat+'<path d="M9.7 9.8a2.3 2.3 0 1 1 3.3 2c-.6.3-1 .8-1 1.4v.4M12 16.3v.1"/>';
+  const rest: {label: string; icon: string; act: string; run(): void}[] = [];
+  if(options.onMark) for(const kind of options.marks || ["ul"] as const) rest.push({label:markLabels[kind],icon:markIcons[kind],act:kind,run:()=>options.onMark?.(kind)});
+  if(options.onCode) rest.push({label:"Coder",icon:code,act:"code",run:options.onCode});
+  if(options.onAsk) rest.push({label:"Question rapide",icon:ask,act:"ask",run:options.onAsk});
+  if(options.onAdd) rest.push({label:noteWords.chat,icon:annotationIcons.chat,act:"add",run:options.onAdd});
+  if(!options.onAnnotate && !options.onHighlight) {
+    for(const item of rest.reverse()) add(item.label,icon24(item.icon),item.run,"atelier-capsule",item.act);
+    return;
+  }
+  if(!rest.length) return;
+  // « ⋯ » porte l'état d'un ajout au chat (data-state busy / done / error),
+  // que l'hôte pose pendant l'envoi : la capsule ne reste pas muette (PDF-05).
+  const group=doc.createElement("div");group.className="atelier-more-actions";
+  const more=add("Autres actions",icon24('<circle cx="5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="19" cy="12" r=".9"/>')
+    + '<svg class="atelier-capsule-done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+annotationIcons.check+'</svg>',()=>{},"atelier-capsule","more");
+  more.setAttribute("aria-haspopup","menu");
+  const menu=doc.createElement("div");menu.className="atelier-more-menu";menu.setAttribute("role","menu");
+  const close=flyout(group,more,menu);
+  for(const item of rest){
+    const row=add(item.label,icon24(item.icon)+"<span>"+item.label+"</span>",()=>{close();item.run();},"atelier-more-row",item.act);
+    row.setAttribute("role","menuitem");row.removeAttribute("title");menu.append(row);
+  }
+  group.append(more,menu);host.append(group);
 }
 export * from "./annotation_notes";
-export * from "./note_card";
 export {passageAt} from "./latex/sync_words";

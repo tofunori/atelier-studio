@@ -18,7 +18,7 @@ perte silencieuse du `localStorage` de l'iframe entre deux lancements.
 
 **Règle** : toute donnée d'éditeur qui doit survivre au redémarrage se persiste
 **côté serveur** (`GET/POST /versions` → `.fig_thumbs/dv_versions/<md5>.v3.json`,
-§24). Le `localStorage` ne tient qu'un brouillon : ce que le serveur n'a pas
+§25). Le `localStorage` ne tient qu'un brouillon : ce que le serveur n'a pas
 encore reçu, pour une page rechargée entre-temps. Jamais la source de vérité.
 
 ## 2. `if(dirty) return` dans le poll de rechargement externe DÉTRUIT le travail de l'agent
@@ -647,7 +647,25 @@ chaque mise à l'échelle : 13 clics sur 60 y étaient perdus.
 Verrouillé par `gallery/tests/e2e/docx_studio.spec.ts` et
 `gallery/tests/unit/docx_versions.test.mts`.
 
-## 24. À la 96e sauvegarde d'un chapitre, l'historique refusait tout, en silence (2026-12-23)
+## 24. WebKit peut traiter la réponse du serveur au milieu d'une mise en page
+
+Quand une réponse arrive juste avant une image où rien d'autre n'attend, la suite
+d'un `await fetch` peut tourner entre deux annonces de `ResizeObserver`. Ce
+qu'elle change alors dans la page est annoncé une image trop tard, et WebKit
+lance « ResizeObserver loop completed with undelivered notifications. » Mesuré
+dans WebKitGTK 2.52.6 : 3 réponses sur 18 768. Dans le Word, c'était le pied, qui
+passe de « Enregistrement… » à « Enregistré ».
+
+- Une réponse qui change la page se traite dans une tâche neuve : `freshTask()`,
+  dans `api()` de `docx_studio.ts`. Pas `setTimeout`, qui attend une seconde quand
+  le panneau est caché, ni `requestAnimationFrame`, qui n'y tourne pas.
+- Le message ne nomme personne. Les essais du Word disent quel élément a changé,
+  et ses deux tailles (`nameLateSizes`).
+
+Verrouillé par `gallery/tests/e2e/docx_studio.spec.ts`, qui rend chaque réponse à
+ce moment précis, dans les deux moteurs.
+
+## 25. À la 96e sauvegarde d'un chapitre, l'historique refusait tout, en silence (2026-12-23)
 
 **Symptôme** : sur un gros `.tex`, l'historique et les décisions de la revue
 s'arrêtaient un jour, sans message ; et chaque ⌘S gelait un peu plus longtemps
@@ -685,7 +703,7 @@ l'étage A de `diff_suite.mts` (le vrai journal contre le vrai serveur,
 keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
 (`versions_server.mts`) est comparé au vrai, réponse par réponse.
 
-## 25. Enregistrer, sonder, montrer une vieille version : trois gestes qui se croisent (2026-12-23)
+## 26. Enregistrer, sonder, montrer une vieille version : trois gestes qui se croisent (2026-12-23)
 
 **Symptômes**, tous reproduits dans la vraie page :
 - compiler (⌘B, ou la compilation automatique) pendant qu'une vieille version
@@ -722,7 +740,7 @@ keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
 agent, disque lent, réponses perdues, vieilles versions) et compte chaque mot ;
 la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
 
-## 26. Une erreur LaTeX se lit dans `main.log`, pas dans ce que latexmk affiche (2026-12-23)
+## 27. Une erreur LaTeX se lit dans `main.log`, pas dans ce que latexmk affiche (2026-12-23)
 
 **Symptômes**, sur une thèse en chapitres :
 - la faute du chapitre 3 soulignait la même ligne du chapitre 5, seul ouvert ;
@@ -752,7 +770,7 @@ la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
 (faux latexmk, deuxième compilation « Nothing to do ») et
 `latex_compile_errors.spec.ts` (deux chapitres, une seule ligne soulignée).
 
-## 27. « Texte fluide » : le curseur ne doit jamais se trouver dans un blanc caché (2026-12-23)
+## 28. « Texte fluide » : le curseur ne doit jamais se trouver dans un blanc caché (2026-12-23)
 
 Symptôme : en mode « texte fluide » (réglage de départ des `.tex`), taper
 « ␣Ajout. » à la fin d'une ligne de source donnait `Phrase une. \nAjout.Phrase
@@ -794,7 +812,7 @@ prenait plus de temps que la frappe : jusqu'à trois secondes de retard à l'éc
 (17 ms après la correction). Un chapitre de 80 Ko ne montre rien de tout cela :
 essayer aussi un manuscrit entier, et taper vers sa fin.
 
-## 28. Du texte au PDF et retour : SyncTeX dit seulement où chercher (2026-12-23)
+## 29. Du texte au PDF et retour : SyncTeX dit seulement où chercher (2026-12-23)
 
 Symptôme : un clic dans le PDF posait le curseur sur la bonne ligne une fois sur
 deux et presque jamais sur le mot cliqué ; du texte ajouté sans recompiler
@@ -834,7 +852,7 @@ sens, à jour puis avec des lignes ajoutées sans recompiler. Un document de deu
 pages ne montre rien. WebKit aussi : c'est lui qui a montré le PDF ramené en
 arrière.
 
-## 29. Le diff te laisse où tu lis : une rangée tenue, jamais un `scrollTop` (2026-12-23)
+## 30. Le diff te laisse où tu lis : une rangée tenue, jamais un `scrollTop` (2026-12-23)
 
 Symptôme : accepter ou refuser un passage au milieu d'un chapitre renvoyait au
 tout premier passage, compteur bloqué à « 1 / 63 ». Quand l'agent écrivait, la
@@ -872,7 +890,7 @@ Pour vérifier : `latex_diff_place.spec.ts` (Chromium et WebKit), et des décisi
 au hasard dans un long chapitre, la hauteur du texte au-dessus relevée à chaque
 image.
 
-## 30. Un passage : un paragraphe entier, un seul alignement, et seul ce passage se relit (2026-12-23)
+## 31. Un passage : un paragraphe entier, un seul alignement, et seul ce passage se relit (2026-12-23)
 
 Symptôme : une figure ajoutée avant une autre se lisait à cheval sur les deux
 (de son `\centering` au `\begin{figure}` suivant). Un paragraphe retiré se mêlait
@@ -913,7 +931,7 @@ hasard, avec des phrases répétées et des figures bâties pareil. Un texte où
 les lignes sont différentes ne montre rien. Changer la graine après une retouche.
 Reste ambigu : deux paragraphes identiques qui se suivent, dont l'un s'en va.
 
-## 31. Une sélection garde les mots choisis, ou disparaît avec eux (2026-12-23)
+## 32. Une sélection garde les mots choisis, ou disparaît avec eux (2026-12-23)
 
 Symptôme (Thierry) : « quand l'agent a fait une modification au texte et que je
 retourne dans latex et je sélectionne du texte, ça va sélectionner tout le texte ou
@@ -969,7 +987,7 @@ Pour vérifier : `latex_selection.spec.ts` et `latex_pdf_selection.spec.ts` trac
 la vraie souris, avant, pendant et après une écriture de l'agent. Un test qui pose la
 sélection par programme ne voit ni la cause 2, ni la 4, ni la 5.
 
-## 32. D'une vue à l'autre, la même phrase à la même hauteur (2026-12-23)
+## 33. D'une vue à l'autre, la même phrase à la même hauteur (2026-12-23)
 
 Symptôme, sur une thèse de 357 pages : le volet PDF s'ouvrait à la page 316 quand on
 écrivait la page 174, et revenait à la page 1 après la Lecture. La Lecture, elle,
@@ -1019,7 +1037,7 @@ Pour cela, mesurer dans `requestAnimationFrame` puis de nouveau dans son propre
 `ResizeObserver`, créé en dernier : la première mesure seule montre des places que
 personne n'a vues.
 
-## 33. Une thèse entière dans la Lecture : l'écran d'abord, le reste par tranches (2026-12-23)
+## 34. Une thèse entière dans la Lecture : l'écran d'abord, le reste par tranches (2026-12-23)
 
 Ouvrir la Lecture d'une thèse d'un seul fichier (877 Ko, 1 300 blocs) figeait la
 fenêtre 2,7 secondes dans WebKit, la rouvrir 2 secondes ; un chapitre, 0,5 et 0,3.
@@ -1055,7 +1073,7 @@ Pour vérifier : `latex_reading_rest.spec.ts` filme ce qui est peint et compare 
 finale à celle qu'on aurait eue sans attendre. `latex_reading_rest.test.mts` rejoue les
 mêmes gestes sur une mise en page imitée.
 
-## 34. La Lecture lit le LaTeX, et ses mots mènent à la source (2026-12-23)
+## 35. La Lecture lit le LaTeX, et ses mots mènent à la source (2026-12-23)
 
 Symptômes : du texte disparaissait ou sortait dans le désordre (130 et 1 275
 passages sur 995 vrais fichiers), une ligne de `%%%%%` figeait la page, une note

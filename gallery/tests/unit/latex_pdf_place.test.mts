@@ -1,5 +1,5 @@
 // Le volet du PDF compilé et la page qu'on y lisait : à l'ouverture, au retour
-// de la Lecture, après une recompilation. PIEGES_CONNUS §32.
+// de la Lecture, après une recompilation. PIEGES_CONNUS §33.
 // pdf.js et SyncTeX sont imités ; les feuilles ont une vraie hauteur, l'une
 // sous l'autre. Les mêmes gestes dans un vrai navigateur : e2e/latex_place.spec.ts.
 import test from "node:test";

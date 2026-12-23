@@ -400,6 +400,8 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
   /* EDIT-13 : une palette d'annotation — remplissage à 40 %, pastille à 85 %
      de la même teinte (celles d'annotation_ui.ts et du lecteur PDF). */
   :root{--annot-amber:255,213,74;--annot-red:255,140,160;--annot-blue:120,170,255;--annot-green:120,220,140;--annot-purple:185,150,255}
+  .texc-draft{background:rgba(var(--annot-amber),.40)}
+  ::highlight(texc-read-draft){background:rgba(var(--annot-amber),.40)}
   .texc-c-amber{background:rgba(var(--annot-amber),.40);border-bottom-color:rgba(var(--annot-amber),.9)}
   .texc-c-red{background:rgba(var(--annot-red),.40);border-bottom-color:rgba(var(--annot-red),.9)}
   .texc-c-blue{background:rgba(var(--annot-blue),.40);border-bottom-color:rgba(var(--annot-blue),.9)}
@@ -749,7 +751,7 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
 #texread .katex-display{overflow-x:auto;overflow-y:hidden;padding:5px 0}
 /* Chaque bloc est indépendant de ses voisins : quand l'un d'eux raccourcit (un
    paragraphe réécrit, une image introuvable), WebKit remettait en page presque
-   tous les suivants (PIEGES_CONNUS §33). Les blancs qui sortaient d'un bloc, une
+   tous les suivants (PIEGES_CONNUS §34). Les blancs qui sortaient d'un bloc, une
    puce ou une équation au bord, sont donc portés par lui (reading.ts). */
 #texread > :is(p,ul,ol,figure):not(:empty){display:flow-root;width:100%;box-sizing:border-box}
 #texread > :is(ul,ol){margin-top:4px}

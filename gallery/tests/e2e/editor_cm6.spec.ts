@@ -402,9 +402,9 @@ test('latex anchored comments persist through the typed controller in CM6', asyn
         from: {line: 1, ch: 0}, to: {line: 1, ch: 8}, text: 'Anchored',
       }));
       await expect(page.locator('#texcPop')).toBeVisible();
-      const direct = page.locator('#texcPop').getByRole('button', {name:'Envoyer au chat', exact:true});
+      const direct = page.locator('#texcPop').getByRole('button', {name:'Joindre au chat', exact:true});
       await expect(direct).toBeVisible();
-      await expect(direct).toHaveText('Envoyer au chat');
+      await expect(direct).toHaveText('');
       await expect(direct.locator('svg')).toBeVisible();
       // Texte long : la bulle garde sa largeur, passe à la ligne et grandit
       // en hauteur sans rogner ni déborder (Thierry 2026-10-19).
@@ -420,7 +420,7 @@ test('latex anchored comments persist through the typed controller in CM6', asyn
       expect((await pop.boundingBox())!.height).toBeCloseTo(narrow.height, 1);
       const saved = page.waitForResponse(response => response.url().includes('/pdfannot')
         && response.request().method() === 'POST');
-      await page.locator('#texcPop .send2').click();
+      await page.locator('#texcPop .note-keep').click();
       expect((await saved).ok()).toBe(true);
       await expect(page.locator('.texc-hl')).toBeVisible();
       // Annotations a son icône dans la barre (2026-11-08).
@@ -451,20 +451,34 @@ test('latex note bubble keeps one width and wraps long notes', async ({page}) =>
       ta.scrollWidth <= ta.clientWidth && ta.scrollHeight <= ta.clientHeight);
     await page.evaluate(() => texcOpen({from:{line:1,ch:0},to:{line:1,ch:20},text:'Between 2000 and 202'}));
     await expect(pop).toBeVisible();
+    // Le passage reste allumé pendant qu'on écrit, puis laisse la place à la note.
+    await expect(page.locator('.texc-draft')).toHaveText('Between 2000 and 202');
     const empty = (await pop.boundingBox())!;
     await input.pressSequentially("je pense ici on pourrait ameliorer la phrase d'intro et la suite");
     const typed = (await pop.boundingBox())!;
     expect(typed.width).toBeCloseTo(empty.width, 1);
     expect(typed.height).toBeGreaterThan(empty.height);
     expect(await fits()).toBe(true);
-    await pop.locator('.send2').click();
+    await pop.locator('.note-keep').click();
+    await expect(pop).toBeHidden();
+    await expect(page.locator('.texc-draft')).toHaveCount(0);
+    // Choisir des mots dans une note montre la capsule, sans rouvrir la note.
+    const noted = (await page.locator('.texc-hl').first().boundingBox())!;
+    const y = noted.y + noted.height / 2;
+    await page.mouse.move(noted.x + 4, y);
+    await page.mouse.down();
+    await page.mouse.move(noted.x + noted.width - 8, y, {steps: 5});
+    await page.mouse.up();
+    await expect(page.locator('#selPill')).toBeVisible();
     await expect(pop).toBeHidden();
     for (let round = 0; round < 2; round++) {
       await page.locator('.atelier-annotation-number').first().click();
       await expect(pop).toBeVisible();
       const reopened = (await pop.boundingBox())!;
       expect(reopened.width).toBeCloseTo(empty.width, 1);
-      expect(reopened.height).toBeCloseTo(typed.height, 1);
+      // La corbeille d'une note gardée prend 32 px au texte : une ligne de plus, au pire.
+      expect(reopened.height).toBeGreaterThanOrEqual(typed.height - 0.1);
+      expect(reopened.height).toBeLessThanOrEqual(typed.height + 20.1);
       expect(await fits()).toBe(true);
       await page.keyboard.press('Escape');
       await expect(pop).toBeHidden();

@@ -367,14 +367,31 @@ export function ChatTimeline(p: {
   const annoEditorRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{
     if(!noteDraft || !annoEditorRef.current)return;
+    const editor=annoEditorRef.current;
     const close=()=>{setNoteDraft(null);setQuote(null);};
-    const ui=createNoteEditor(annoEditorRef.current,{
+    // Une seule sortie ici : la boîte du chat. Échap ou un clic à côté gardent
+    // ce qui est écrit, comme dans les documents.
+    const join=(value:string)=>{addAnnotation(noteDraft.text,value);close();};
+    const leave=()=>{
+      const value=ui.input.value;
+      if(value.trim()&&value.trim()!==noteDraft.note.trim())join(value);else close();
+    };
+    const ui=createNoteEditor(editor,{
       value:noteDraft.note,
-      onSubmit:value=>{addAnnotation(noteDraft.text,value);close();},
+      kept:marks.some(m=>m.text===noteDraft.text.trim()),
+      onChat:join,
       onDelete:()=>{removeAnnotation(noteDraft.text);close();},
-      onDismiss:close,
+      onDismiss:leave,
     });
     ui.focus();
+    const onDown=(event:MouseEvent)=>{if(!editor.contains(event.target as Node))leave();};
+    window.addEventListener("mousedown",onDown,true);
+    // le passage reste allumé pendant qu'on écrit
+    const registry=(globalThis.CSS as unknown as {highlights?:Map<string,unknown>}|undefined)?.highlights;
+    const Painted=(window as unknown as {Highlight?:new(...ranges:Range[])=>unknown}).Highlight;
+    const passage=messagesRef.current ? findTextRanges(messagesRef.current,noteDraft.text.trim())[0] : undefined;
+    if(registry&&Painted&&passage)registry.set("chat-note",new Painted(passage));
+    return ()=>{window.removeEventListener("mousedown",onDown,true);registry?.delete("chat-note");};
   },[noteDraft?.text]);
   useLayoutEffect(()=>{
     if(!quote || noteDraft || !selToolbarRef.current)return;

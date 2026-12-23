@@ -1,4 +1,4 @@
-import {createNoteCard, createSelectionActions} from "../annotation_ui";
+import {createNoteEditor, createSelectionActions} from "../annotation_ui";
 import {requestChatAttachment} from "../../core/chat_attach";
 
 type MarkdownMark = {
@@ -135,7 +135,7 @@ export function createMarkdownWysiwygSelection(
   let quotePending = false;
   const quoteDeliveries = new WeakMap<SelectionSnapshot, {requestId: string; message?: string}>();
   type NoteDraft = {snapshot: SelectionSnapshot; mark?: MarkdownMark; saved: boolean;
-    requestId?: string; direct?: boolean; pending: boolean};
+    requestId?: string; pending: boolean};
   let noteDraft: NoteDraft | null = null;
   let marks: MarkdownMark[] = [];
   let refreshTimer: number | null = null;
@@ -179,12 +179,26 @@ export function createMarkdownWysiwygSelection(
       post(message);
     }});
   const place = (element: HTMLElement, rect: DOMRect): void => {
-    element.style.display = "flex";
+    element.style.display = element === note ? "block" : "flex";
     const width = element.offsetWidth;
     const height = element.offsetHeight;
     element.style.left = `${Math.max(8, Math.min(win.innerWidth - width - 8, rect.left + rect.width / 2 - width / 2))}px`;
     const below = rect.bottom + 8;
     element.style.top = `${below + height < win.innerHeight - 8 ? below : Math.max(8, rect.top - height - 8)}px`;
+  };
+  /** Le passage reste allumé pendant qu'on écrit sa note : la sélection du
+   *  navigateur s'éteint dès que le champ prend le clavier. */
+  const paintDraft = (): void => {
+    const registry = ((win as Window & {CSS?: typeof CSS & {highlights?: Map<string, unknown>}}).CSS)?.highlights;
+    const HighlightClass = (win as Window & {Highlight?: new (...ranges: Range[]) => unknown}).Highlight;
+    if (!registry || !HighlightClass) return;
+    if (noteDraft) registry.set("markdown-note", new HighlightClass(noteDraft.snapshot.range));
+    else registry.delete("markdown-note");
+  };
+  const closeNote = (): void => {
+    note.style.display = "none";
+    noteDraft = null;
+    paintDraft();
   };
   const save = async (): Promise<boolean> => {
     if (!(await ensureLoaded())) return false;
@@ -204,6 +218,7 @@ export function createMarkdownWysiwygSelection(
     return saveQueue;
   };
   const paint = (): void => {
+    paintDraft();
     const highlightRegistry = ((win as Window & {CSS?: typeof CSS & {highlights?: Map<string, unknown>}}).CSS)?.highlights;
     const HighlightClass = (win as Window & {Highlight?: new (...ranges: Range[]) => unknown}).Highlight;
     const rendered = root();
@@ -264,18 +279,37 @@ export function createMarkdownWysiwygSelection(
       if (!destroyed) setQuoteBusy(false);
     }
   };
-  // Variante A (Thierry 2026-11-09) : Entrée enregistre la note sur le
-  // passage, sans rien envoyer ; la pilule « Envoyer au chat » l'envoie.
-  const noteUI = createNoteCard(note, {
-    head: {title: "Note"}, placeholder: "Ta note sur ce passage…",
-    onSave: (value) => { void submitNote(value, null); },
-    onSend: (value) => { void submitNote(value, true); },
+  const openNote = (draft: NoteDraft, value: string): void => {
+    hide();
+    noteDraft = draft;
+    noteUI.busy(false);
+    note.setAttribute("aria-busy", "false");
+    noteUI.load(value, draft.saved);
+    paintDraft();
+    place(note, draft.snapshot.rect);
+    noteUI.focus();
+  };
+  /** Un envoi ou une suppression qui échoue garde la boîte ouverte, et la
+   *  rouvre si elle a été quittée entre-temps : rien d'écrit ne se perd. */
+  const noteFailed = (draft: NoteDraft, value: string, error: unknown, fallback: string): void => {
+    if (destroyed) return;
+    if (!noteDraft) openNote(draft, value);
+    if (noteDraft === draft) {
+      noteUI.setKept(true); // la corbeille permet d'en sortir
+      noteUI.status.textContent = error instanceof Error ? error.message : fallback;
+    }
+  };
+  // Échap ou un clic à côté : ce qui est écrit est gardé, une note vide s'en va.
+  const leaveNote = (): void => {
+    if (!noteDraft) return;
+    if (!noteDraft.pending && noteUI.input.value.trim()) void submitNote(noteUI.input.value, false);
+    else closeNote();
+  };
+  const noteUI = createNoteEditor(note, {
+    onKeep: (value) => { if (value.trim() || noteDraft?.mark) void submitNote(value, false); else leaveNote(); },
+    onChat: (value) => { void submitNote(value, true); },
     onDelete: () => { void deleteNote(); },
-    // Échap garde ce qui est écrit ; une note vide s'en va.
-    onDismiss: () => {
-      if (noteUI.input.value.trim()) { void submitNote(noteUI.input.value, null); return; }
-      note.style.display = "none"; noteDraft = null;
-    },
+    onDismiss: leaveNote,
   });
   const deleteNote = async (): Promise<void> => {
     const draft = noteDraft;
@@ -300,15 +334,12 @@ export function createMarkdownWysiwygSelection(
         if (!saved) throw new Error("Suppression non enregistrée. Réessaie.");
       }
       if (!destroyed && noteDraft === draft) {
-        note.style.display = "none";
-        noteDraft = null;
+        closeNote();
         clearSelection(draft.snapshot);
         if (win.getSelection()?.rangeCount) capture();
       }
     } catch (error) {
-      if (!destroyed && noteDraft === draft) {
-        noteUI.status.textContent = error instanceof Error ? error.message : "Suppression impossible.";
-      }
+      noteFailed(draft, draft.mark?.comment || "", error, "Suppression impossible.");
     } finally {
       draft.pending = false;
       if (!destroyed && (!noteDraft || noteDraft === draft)) {
@@ -317,21 +348,18 @@ export function createMarkdownWysiwygSelection(
       }
     }
   };
-  /** `direct` : true = envoyée au chat tout de suite ; null = seulement
-   *  enregistrée (Entrée, variante A). */
-  const submitNote = async (value: string, direct: boolean | null): Promise<void> => {
+  /** `chat` : la note gardée va aussi dans la boîte du chat, sans partir. */
+  const submitNote = async (value: string, chat: boolean): Promise<void> => {
     const draft = noteDraft;
     if (!draft || draft.pending || destroyed) return;
     const snapshot = draft.snapshot;
     const comment = value.trim();
     if (!draft.mark || draft.mark.comment !== comment) {
       draft.mark = {id: draft.mark?.id || win.crypto.randomUUID(), text: snapshot.text, page: snapshot.page,
-        comment, kind: "comment", color: "blue", occurrence: snapshot.occurrence};
+        comment, kind: "comment", color: "amber", occurrence: snapshot.occurrence};
       draft.saved = false;
       draft.requestId = undefined;
     }
-    if (draft.direct !== (direct ?? undefined)) draft.requestId = undefined;
-    draft.direct = direct ?? undefined;
     draft.requestId ||= win.crypto.randomUUID();
     draft.pending = true;
     noteUI.busy(true);
@@ -341,21 +369,18 @@ export function createMarkdownWysiwygSelection(
     try {
       if (!draft.saved) draft.saved = await addMark(mark);
       if (!draft.saved) throw new Error("Enregistrement impossible.");
-      if (direct) await deliver(draft.requestId, {type: "atelier-add-to-chat", direct,
+      if (chat) await deliver(draft.requestId, {type: "atelier-add-to-chat",
         text: `${options.path}${snapshot.page ? ` (${snapshot.page})` : ""} : « ${snapshot.text} »\nCommentaire : ${mark.comment || "(voir passage)"}`,
         pdfAnnotation: {rel: relation, id: mark.id}});
       if (!destroyed && noteDraft === draft) {
-        note.style.display = "none";
-        noteDraft = null;
+        closeNote();
         clearSelection(snapshot);
         // capture() is suspended while the note is open. A newer DOM selection
         // kept by clearSelection must regain its actions after the ACK.
         if (win.getSelection()?.rangeCount) capture();
       }
     } catch (error) {
-      if (!destroyed && noteDraft === draft) {
-        noteUI.status.textContent = error instanceof Error ? error.message : "Ajout impossible. Réessaie.";
-      }
+      noteFailed(draft, comment, error, "Ajout impossible. Réessaie.");
     } finally {
       draft.pending = false;
       if (!destroyed && (!noteDraft || noteDraft === draft)) {
@@ -367,16 +392,7 @@ export function createMarkdownWysiwygSelection(
   createSelectionActions(actions, {
     onAdd: () => { void sendQuote(); },
     onAnnotate: () => {
-      if (!selected) return;
-      hide();
-      noteDraft = {snapshot: selected, saved: false, pending: false};
-      noteUI.busy(false);
-      note.setAttribute("aria-busy", "false");
-      noteUI.status.textContent = "";
-      noteUI.input.value = "";
-      noteUI.setHead({title: "Note", color: "blue", meta: selected.page || "", quote: selected.text});
-      place(note, selected.rect);
-      noteUI.focus();
+      if (selected) openNote({snapshot: selected, saved: false, pending: false}, "");
     },
     onAsk: () => {
       if (!selected) return;
@@ -392,7 +408,7 @@ export function createMarkdownWysiwygSelection(
           else if (!destroyed && selected === snapshot) status.textContent = "Surlignage non enregistré. Réessaie.";
         });
     },
-    highlightColor: "blue",
+    highlightColor: "amber",
   });
   const status = doc.createElement("span");
   status.className = "markdown-selection-status";
@@ -438,12 +454,32 @@ export function createMarkdownWysiwygSelection(
     }, event.type === "selectionchange" ? 30 : 0);
   };
   const onKeydown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape") { hide(); note.style.display = "none"; noteDraft = null; }
+    if (event.key === "Escape") { hide(); leaveNote(); }
+  };
+  const onPointerDown = (event: Event): void => {
+    if (!note.contains(event.target as Node | null)) leaveNote();
+  };
+  /** Un clic sur une note gardée la rouvre, pour la relire, la changer ou la
+   *  supprimer. */
+  const onClick = (event: Event): void => {
+    const selection = win.getSelection();
+    const rendered = root(event.target as Node | null);
+    if (noteDraft || !selection?.isCollapsed || !selection.anchorNode || !rendered?.contains(event.target as Node | null)) return;
+    for (const mark of marks) {
+      if (mark.kind !== "comment") continue;
+      const range = findRenderedRange(rendered, mark.text, mark.occurrence || 0, doc);
+      if (!range?.isPointInRange(selection.anchorNode, selection.anchorOffset)) continue;
+      openNote({snapshot: {text: mark.text, page: mark.page, range, rect: range.getBoundingClientRect(),
+        occurrence: mark.occurrence || 0}, mark, saved: true, pending: false}, mark.comment);
+      return;
+    }
   };
   doc.addEventListener("mouseup", scheduleCapture, true);
   doc.addEventListener("keyup", scheduleCapture, true);
   doc.addEventListener("selectionchange", scheduleCapture);
   doc.addEventListener("keydown", onKeydown);
+  doc.addEventListener("mousedown", onPointerDown, true);
+  doc.addEventListener("click", onClick);
   const hydrate = (): Promise<boolean> => win.fetch(`/pdfannot?rel=${encodeURIComponent(relation)}`)
     .then((response) => {
       if (!response.ok) throw new Error("annotation load failed");
@@ -491,6 +527,8 @@ export function createMarkdownWysiwygSelection(
       doc.removeEventListener("keyup", scheduleCapture, true);
       doc.removeEventListener("selectionchange", scheduleCapture);
       doc.removeEventListener("keydown", onKeydown);
+      doc.removeEventListener("mousedown", onPointerDown, true);
+      doc.removeEventListener("click", onClick);
       win.removeEventListener("message", consumed);
       actions.remove(); note.remove();
     },

@@ -1,7 +1,7 @@
 // Une thèse entière dans la Lecture : l'écran se met en forme d'abord, le reste
 // par petites tranches, et rien de ce qu'on lit ne bouge pendant ce temps.
 // On compte des blocs et on suit un mot à l'écran, jamais des millisecondes.
-// PIEGES_CONNUS §33.
+// PIEGES_CONNUS §34.
 import {test, expect, type Page, type Frame} from '@playwright/test';
 import {spawnGalleryServer, serveHostPage, freePort, waitForServer, stopGalleryServer} from '../gallery_server.mts';
 import {mkdtempSync, realpathSync, writeFileSync} from 'node:fs';

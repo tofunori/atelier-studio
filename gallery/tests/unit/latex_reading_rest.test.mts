@@ -1,5 +1,5 @@
 // Le texte loin de l'écran attend son tour, et rien ne bouge pendant ce temps.
-// PIEGES_CONNUS §33.
+// PIEGES_CONNUS §34.
 // La mise en page est imitée : des blocs l'un sous l'autre, leur vraie hauteur,
 // et celle qu'on leur écrit tant qu'ils dorment. Les mêmes gestes dans un vrai
 // navigateur : e2e/latex_reading_rest.spec.ts.

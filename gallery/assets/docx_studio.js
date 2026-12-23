@@ -142,6 +142,9 @@
 
 
 
+
+
+
    ;
   const Q = new URLSearchParams(location.search);
   const PATH = Q.get("path") || Q.get("file") || "";
@@ -325,6 +328,13 @@
    *  dans le document, des paragraphes et des commentaires qu'on ne voit pas. */
   const PEEK_URLS = new Set(["/docx/versions/name", "/docx/versions/restore", "/docx/version", "/docx/prefs"]);
   const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
+  /** Une tâche neuve, hors de la mise en page en cours. WebKit peut livrer la
+   *  réponse du serveur pendant que la page annonce ses tailles : ce qu'elle
+   *  changerait alors arriverait en retard (docs/PIEGES_CONNUS.md, §24). Pas
+   *  de minuterie : elle attend une seconde quand le panneau est caché. */
+  const relay = new MessageChannel(), relayed                 = [];
+  relay.port1.onmessage = () => relayed.shift()?.();
+  const freshTask = () => new Promise      ((go) => { relayed.push(go); relay.port2.postMessage(0); });
   async function api(url        , body          )               {
     if (peek && body !== undefined && !PEEK_URLS.has(url)) throw new Error("Une version d’avant ne se modifie pas.");
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
@@ -334,6 +344,7 @@
     });
     let data      = null;
     try { data = await res.json(); } catch { /* corps vide */ }
+    await freshTask();
     if (!res.ok) {
       const msg = (data && data.error) || `erreur ${res.status}`;
       // Écriture refusée par le garde-fou : la séance est revenue au dernier
@@ -8786,8 +8797,7 @@
   for (const end of ["pointerup", "pointercancel", "dragend"]         ) document.addEventListener(end, released, true);
   const WORD_COLOR                         = { amber: "yellow", green: "green", blue: "cyan", red: "magenta" };
   UI?.createSelectionActions(selbar, {
-    // Les deux gestes ouvrent la même boîte de note (variante A, 2026-11-12).
-    onAdd: openNote,
+    onAdd: () => { const at = passageAt(); if (at) { letGo(); joinChat(at, ""); } },
     onAnnotate: openNote,
     onAsk: W.__atelierPost ? () => {
       const sel = readSel();
@@ -8811,8 +8821,8 @@
   bubbar.id = "bubbar";
   document.body.appendChild(bubbar);
   UI?.createSelectionActions(bubbar, {
-    onAdd: () => openBubbleNote(),
-    onAnnotate: () => openBubbleNote(),
+    onAdd: () => { const at = bubbleSelAt(); if (at) { letGo(); joinChat({ segs: [], bub: at.bub }, ""); } },
+    onAnnotate: openBubbleNote,
     onAsk: W.__atelierPost ? () => {
       const bub = bubbleSelAt()?.bub;
       const c = bub ? commentMap.get(bub.cid) : undefined;
@@ -8821,12 +8831,13 @@
       W.__atelierPost ({ type: "atelier-quick-ask", text: bub.quote, path: PATH, page: bubPara(c) || undefined });
     } : undefined,
   });
-  // ------------------------------------- note sur un passage (variante A)
-  // Annoter et Ajouter au chat ouvrent la même boîte sous la sélection : un
-  // champ, deux sorties. « Annotation » (⌘↵) pose un commentaire Word signé
-  // de l'auteur, dans la marge avec ceux des relecteurs ; « Au chat » (↵)
-  // empile le passage et la note dans la boîte du chat. Le passage envoyé
-  // garde un pointillé et son numéro tant qu'il attend dans la boîte.
+  // ------------------------------------------------- note sur un passage
+  // « Annoter » ouvre la boîte commune d'Atelier sous la sélection : une
+  // ligne, deux sorties (Thierry 2026-12-23). ✓ (↵) pose un commentaire Word
+  // signé de l'auteur, dans la marge avec ceux des relecteurs ; la bulle (⌘↵)
+  // joint le passage et la note à la boîte du chat, sans rien envoyer. Échap
+  // et un clic à côté gardent ce qui est écrit. Le passage joint porte un
+  // pointillé et son numéro tant qu'il attend dans la boîte du chat.
   /** Passage gardé : son paragraphe (rang dans `was`), ses bornes, ses mots. */
 
   const nbox = document.createElement("div");
@@ -8841,7 +8852,14 @@
   /** Passage choisi dans le texte d'une bulle (tête ou réponse) : bornes en
    *  unités de chaîne dans le texte du message. */
 
-  let noting                                                      = null;
+
+  let noting                = null;
+  /** Notes écrites que le document ne peut pas recevoir tout de suite (vue
+   *  d'origine, réponse pas encore envoyée, écriture refusée) : elles
+   *  reviennent quand on annote de nouveau leur passage. `stray` : le passage
+   *  a changé, son paragraphe suffit. */
+
+  let heldNotes         = [];
   let toChatList                                              = [];
   function segsOf(sel     )         {
     const out         = [];
@@ -8870,9 +8888,9 @@
   const segRanges = (segs        ) => segs.filter((g) => !g.lost).map((g) => rangeAt(g.idx, g.s, g.e)).filter(Boolean)           ;
   // ------------------------------------------- texte des bulles (variante A)
   // Le texte d'une bulle ouverte se sélectionne comme la page : même capsule
-  // (sans surligneur, propre au document), même boîte de note. « Au chat »
-  // empile le passage et la note dans la boîte du chat ; « Répondre » poste
-  // la note dans le fil en citant le passage (2026-11-14).
+  // (sans surligneur, propre au document), même boîte de note. La bulle joint
+  // le passage et la note au chat ; ✓ répond dans le fil en citant le passage
+  // (2026-11-14).
   const txOf = (cid        ) => cardsEl.querySelector             (`p.tx[data-cid="${cid}"]`);
   function txOffset(tx             , node      , off        )         {
     const r = document.createRange();
@@ -9031,131 +9049,184 @@
     paintNotes();
     paintDraftMarks();
   }
-  function openNote() {
-    const s = getSelection();
-    const sel = readSel();
-    if (!s || !s.rangeCount || !sel || collapsed(sel) || !model || peek) return;
-    const segs = segsOf(sel);
-    if (!segs.length) return;
-    const rect = s.getRangeAt(0).getBoundingClientRect();
+  /** La sélection a servi : la capsule et elle s'en vont. */
+  function letGo() {
     hideSelbar();
-    s.removeAllRanges();
-    noting = { sel, segs };
-    nbox.classList.remove("line");
-    // Même repère que dans la boîte du chat : le numéro du paragraphe.
-    const n = /p(\d+)$/.exec(model.paragraphs[segs[0].idx].id)?.[1] ?? String(segs[0].idx + 1);
-    const word = !locked();
-    nbox.innerHTML = `<div class="nb-src">${ic("note", 12)}<span>¶ ${n} · « ${esc(clip(oneLine(selectionText(sel)), 90))} »</span></div>
-      <textarea class="c-input" rows="2" placeholder="Ta note…" aria-label="Ta note"></textarea>
-      <div class="ac"><button class="btn q" data-act="doc"${word ? "" : " disabled"} data-tooltip="${word ? "Garder comme commentaire Word, avec ceux des relecteurs" : "Passe en vue Révision pour commenter"}">${ic("note", 14)}Annotation<kbd>⌘↵</kbd></button>
-      <button class="btn p" data-act="chat" data-tooltip="Ajouter le passage et ta note à la boîte du chat">${ic("chat", 14)}Au chat<kbd>↵</kbd></button></div>`;
-    showNbox(rect);
+    bubbar.classList.remove("show");
+    getSelection()?.removeAllRanges();
   }
+  /** Le passage choisi dans la page, avec son rectangle, ou rien. */
+  function passageAt()                                                {
+    const s = getSelection(), sel = readSel();
+    if (!s || !s.rangeCount || !sel || collapsed(sel) || !model || peek) return null;
+    const segs = segsOf(sel);
+    return segs.length ? { sel, segs, rect: s.getRangeAt(0).getBoundingClientRect() } : null;
+  }
+  const noteText = () => nbox.querySelector("textarea")?.value.trim() || "";
+  const noteQuote = (t        ) => t.bub ? t.bub.quote : t.segs.map((g) => g.quote).join("\n");
+  /** Où vit la note : le message d'une bulle, ou le paragraphe du passage. */
+  function noteHome(t        )         {
+    if (t.bub) return `c${t.bub.cid}`;
+    const para = t.segs[0].was[t.segs[0].idx];
+    return para.para_id || para.id;
+  }
+  function holdNote(t        , text        , stray = false) {
+    if (text) heldNotes.push({ where: noteHome(t), quote: noteQuote(t), text, stray });
+  }
+  function takeHeld(t        )         {
+    const where = noteHome(t), quote = noteQuote(t);
+    const found = heldNotes.find((h) => h.where === where && h.quote === quote) || heldNotes.find((h) => h.where === where && h.stray);
+    heldNotes = heldNotes.filter((h) => h !== found);
+    return found?.text || "";
+  }
+  /** On quitte la boîte sans choisir (Échap, clic à côté) : ce qui est écrit
+   *  devient un commentaire Word, sans ouvrir sa fiche. Là où ✓ écrirait à un
+   *  relecteur (bulle) ou n'existe pas (vue d'origine, `keep` faux), la note
+   *  attend sur son passage. */
+  function leaveNote(keep = true) {
+    if (!noting) return;
+    const text = noteText();
+    if (text && keep && !noting.bub && !locked() && !noting.segs[0].lost) { keepNote(noting, text, true); return; }
+    if (text) {
+      holdNote(noting, text, noting.segs.some((g) => g.lost));
+      status("Note mise de côté : annote de nouveau ce passage pour la reprendre.");
+    }
+    closeNote();
+  }
+  /** Échap rend le clavier à ce qu'on annotait : le curseur au bout du passage,
+   *  ou le brouillon de l'agent. `paper.focus()` seul le mettrait au début du
+   *  document, et la frappe suivante s'y écrirait. */
+  function escapeNote() {
+    const end = noting?.segs.at(-1), draft = noting?.bub?.draft ? draftField() : null;
+    if (end) rebaseSeg(end);
+    // Avant de quitter la boîte : la note gardée repeint le paragraphe.
+    if (end && !end.lost) { paper.focus({ preventScroll: true }); setCaret({ idx: end.idx, off: end.e }); }
+    leaveNote();
+    draft?.focus({ preventScroll: true });
+  }
+  /** La boîte commune, sous le passage. */
+  function askNote(t        , rect         , o                                         ) {
+    noting = t;
+    nbox.classList.remove("line");
+    const editor = UI .createNoteEditor(nbox, {
+      value: takeHeld(t),
+      label: `Ta note sur « ${clip(oneLine(noteQuote(t)), 60)} »`,
+      keepLabel: o.keepLabel,
+      onKeep: o.onKeep,
+      onChat: () => commitNote("chat"),
+      onDismiss: escapeNote,
+    });
+    showNbox(rect);
+    editor.focus();
+  }
+  function openNote() {
+    const at = passageAt();
+    if (!at) return;
+    letGo();
+    // Vue d'origine : rien ne s'écrit, il reste le chat.
+    askNote({ sel: at.sel, segs: at.segs }, at.rect, { onKeep: locked() ? undefined : () => commitNote("doc") });
+  }
+  /** Sous le passage ; faute de place, au-dessus, le bas fixe : la boîte
+   *  grandit alors vers le haut sans couvrir le passage. */
   function showNbox(rect         ) {
     nbox.classList.add("show");
     const h = nbox.offsetHeight, w = nbox.offsetWidth;
-    const below = rect.bottom + 8;
-    nbox.style.top = `${below + h + 8 <= innerHeight ? below : Math.max(8, rect.top - h - 8)}px`;
+    const above = rect.bottom + h + 16 > innerHeight && rect.top - h - 16 > 0;
+    nbox.style.top = above ? "auto" : `${Math.min(rect.bottom + 8, innerHeight - h - 8)}px`;
+    nbox.style.bottom = above ? `${innerHeight - rect.top + 8}px` : "auto";
     nbox.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, rect.left))}px`;
     paintNotes();
-    requestAnimationFrame(() => (nbox.querySelector("textarea")                              )?.focus({ preventScroll: true }));
   }
   function openBubbleNote() {
     const at = bubbleSelAt();
     const bub = at?.bub;
     const c = bub ? commentMap.get(bub.cid) : undefined;
     if (!at || !bub || !c || !model) return;
-    const rect = at.rect;
-    bubbar.classList.remove("show");
-    if (!bub.draft) getSelection()?.removeAllRanges();
-    noting = { sel: null, segs: [], bub };
-    const n = /p(\d+)$/.exec(bubPara(c))?.[1];
-    if (bub.draft) {
-      // Brouillon de l'agent (variante A, 2026-11-15) : une ligne et deux
-      // icônes, le passage reste sélectionné dans le champ. Le robot (↵)
-      // fait retoucher le brouillon ; la bulle (⌘↵) l'envoie au chat.
-      nbox.classList.add("line");
-      nbox.innerHTML = `<textarea class="c-input" rows="1" placeholder="Ta note…" aria-label="${esc(`Ta note sur « ${clip(oneLine(bub.quote), 60)} »`)}"></textarea><span class="sep" aria-hidden="true"></span>`
-        + `<button class="mini on" data-act="doc" aria-label="Faire retoucher par Claude" data-tooltip="Faire retoucher par Claude ↵">${ic("bot", 14)}</button>`
-        + `<button class="mini" data-act="chat" aria-label="Ajouter au chat" data-tooltip="Ajouter le passage et ta note au chat ⌘↵">${ic("chat", 14)}</button>`;
-      const f = draftField()?.closest(".cc")?.getBoundingClientRect();
-      showNbox(f || rect);
-      paintDraftMarks();
+    if (!bub.draft) {
+      letGo();
+      askNote({ segs: [], bub }, at.rect, { onKeep: () => commitNote("doc"), keepLabel: `Répondre à ${firstName(threadOf(bub.cid)?.author || c.author)}` });
       return;
     }
-    nbox.classList.remove("line");
-    nbox.innerHTML = `<div class="nb-src">${ic("chat", 12)}<span>Bulle de ${esc(firstName(c.author))}${n ? ` · ¶ ${n}` : ""} · « ${esc(clip(oneLine(bub.quote), 90))} »</span></div>
-      <textarea class="c-input" rows="2" placeholder="Ta note…" aria-label="Ta note"></textarea>
-      <div class="ac"><button class="btn q" data-act="doc" data-tooltip="Répondre dans ce fil en citant le passage">${ic("undo", 14)}Répondre<kbd>⌘↵</kbd></button>
-      <button class="btn p" data-act="chat" data-tooltip="Ajouter le passage et ta note à la boîte du chat">${ic("chat", 14)}Au chat<kbd>↵</kbd></button></div>`;
-    showNbox(rect);
+    // Brouillon de l'agent (variante A, 2026-11-15) : la même ligne, mais le
+    // passage reste sélectionné dans le champ et Entrée (le robot) fait
+    // retoucher le brouillon ; la bulle (⌘↵) le joint au chat.
+    bubbar.classList.remove("show");
+    noting = { segs: [], bub };
+    nbox.classList.remove("atelier-note");
+    nbox.classList.add("line");
+    nbox.style.translate = "";
+    nbox.innerHTML = `<textarea class="c-input" rows="1" placeholder="Ta note…" aria-label="${esc(`Ta note sur « ${clip(oneLine(bub.quote), 60)} »`)}">${esc(takeHeld(noting))}</textarea><span class="sep" aria-hidden="true"></span>`
+      + kb(`<button class="mini" data-act="chat" aria-label="Joindre au chat" data-tooltip="Joindre au chat ⌘↵">${ic("chat", 14)}</button>`)
+      + `<button class="mini on" data-act="doc" aria-label="Faire retoucher par l'agent" data-tooltip="Faire retoucher par l'agent ↵">${ic("bot", 14)}</button>`;
+    // Sous la fiche ouverte, sans la couvrir (#303).
+    showNbox(draftField()?.closest(".cc")?.getBoundingClientRect() || at.rect);
+    const ta = nbox.querySelector("textarea") ;
+    fitInput(ta);
+    ta.focus({ preventScroll: true });
+    paintDraftMarks();
+  }
+  /** La note devient un commentaire Word sur son passage. `quiet` : on est
+   *  déjà parti ailleurs, sa fiche ne s'ouvre pas et le curseur reste. */
+  function keepNote(t        , note        , quiet = false) {
+    // Un commentaire Word couvre un seul paragraphe : le premier.
+    const g = t.segs[0];
+    closeNote();
+    structural(async () => {
+      rebaseSeg(g);
+      if (g.lost) { holdNote(t, note, true); status("Le passage a changé : sélectionne-le de nouveau, ta note t'attend.", true); return; }
+      const before = new Set(model .comments.map((c) => c.id));
+      const ok = await sendOp({ op: "comment_range", paragraph: ref(g.idx), start: g.s, end: g.e, text: note }, quiet ? undefined : () => null);
+      if (!ok) { holdNote(t, note, true); return; }
+      const made = model .comments.find((c) => !before.has(c.id) && isTop(c));
+      if (!quiet) focusKey = made ? `c${made.id}` : "";
+      renderCards();
+      status("Note gardée");
+    });
+  }
+  /** Le passage, sa note et leur repère, dans la boîte du chat. */
+  function joinChat(t        , note        ) {
+    const c = t.bub ? commentMap.get(t.bub.cid) : undefined;
+    if (t.bub ? !c : !t.sel) return;
+    const para = c ? bubPara(c) : "";
+    const head = c
+      ? `${PATH} (${para ? `${para}, ` : ""}${t.bub .draft ? "brouillon de réponse à" : "bulle de"} ${firstName(c.author)}) : « ${t.bub .quote} »`
+      : quoteOf(t.sel );
+    const text = `${head}\nCommentaire : ${note || "(voir passage)"}`;
+    if (!toChatList.some((it) => it.text === text)) toChatList.push({ text, segs: t.segs.map((g) => ({ ...g })), bub: t.bub && { ...t.bub } });
+    paintNotes();
+    toChat(text);
   }
   function commitNote(dest                ) {
     if (!noting || !model) return;
-    const ta = nbox.querySelector("textarea")                       ;
-    const note = ta.value.trim();
-    const { sel, segs, bub } = noting;
-    if (bub) {
-      const c = commentMap.get(bub.cid);
-      const head = threadOf(bub.cid);
-      if (!c || !head) { closeNote(); return; }
-      if (bub.draft && dest === "doc") {
-        // Retoucher : le brouillon tel qu'il est dans le champ repart à l'agent,
-        // avec le passage visé et la note pour consigne.
-        if (!note) { ta.focus(); status("Écris ta note pour la retouche."); return; }
-        closeNote();
-        const key = `c${head.id}`;
-        const field = cardsEl.querySelector                     (`[data-key="${key}"] .c-field.ad textarea`);
-        const previous = field?.value || agentDrafts[String(head.id)]?.text;
-        if (field) field.value = "";
-        replyDrafts.delete(key);
-        clearAgentDraft(head.id);
-        proposeReply(head, previous, `Dans ton brouillon, le passage « ${oneLine(bub.quote)} » : ${note}`, true);
-        return;
-      }
-      if (dest === "doc") {
-        // Réponse dans le fil, signée de l'auteur, qui cite le passage visé.
-        if (!note) { ta.focus(); status("Écris ta note pour la réponse."); return; }
-        closeNote();
-        structural(async () => {
-          const ok = await sendOp({ op: "reply", parent: head.id, text: `« ${oneLine(bub.quote)} » : ${note}` });
-          if (ok) { renderCards(); status("Réponse ajoutée"); }
-        });
-        return;
-      }
-      const para = bubPara(c);
-      const where = bub.draft ? `brouillon de réponse à ${firstName(c.author)}` : `bulle de ${firstName(c.author)}`;
-      const text = `${PATH} (${para ? `${para}, ` : ""}${where}) : « ${bub.quote} »\nCommentaire : ${note || "(voir passage)"}`;
+    const t = noting, note = noteText(), { bub } = t;
+    if (dest === "chat") { closeNote(); joinChat(t, note); return; }
+    // Rien d'écrit : rien à garder.
+    if (!note && !bub?.draft) { closeNote(); return; }
+    if (!bub) { keepNote(t, note); return; }
+    const head = threadOf(bub.cid);
+    if (!head) { leaveNote(false); return; }
+    if (bub.draft) {
+      // Retoucher : le brouillon tel qu'il est dans le champ repart à l'agent,
+      // avec le passage visé et la note pour consigne.
+      if (!note) { nbox.querySelector("textarea")?.focus(); status("Écris ta note pour la retouche."); return; }
       closeNote();
-      if (!toChatList.some((it) => it.text === text)) toChatList.push({ text, segs: [], bub: { ...bub } });
-      paintNotes();
-      toChat(text);
+      const key = `c${head.id}`;
+      const field = cardsEl.querySelector                     (`[data-key="${key}"] .c-field.ad textarea`);
+      const previous = field?.value || agentDrafts[String(head.id)]?.text;
+      if (field) field.value = "";
+      replyDrafts.delete(key);
+      clearAgentDraft(head.id);
+      proposeReply(head, previous, `Dans ton brouillon, le passage « ${oneLine(bub.quote)} » : ${note}`, true);
       return;
     }
-    if (!sel) return;
-    if (dest === "doc") {
-      if (locked()) return;
-      if (!note) { ta.focus(); status("Écris ta note pour l'annotation."); return; }
-      // Un commentaire Word couvre un seul paragraphe : le premier.
-      const g = segs[0];
-      if (g.lost) { status("Le passage a changé : sélectionne-le de nouveau.", true); return; }
-      closeNote();
-      const before = new Set(model.comments.map((c) => c.id));
-      structural(async () => {
-        const ok = await sendOp({ op: "comment_range", paragraph: ref(g.idx), start: g.s, end: g.e, text: note }, () => null);
-        if (!ok) return;
-        const made = model .comments.find((c) => !before.has(c.id) && isTop(c));
-        focusKey = made ? `c${made.id}` : "";
-        renderCards();
-        status("Annotation ajoutée");
-      });
-      return;
-    }
-    const text = `${quoteOf(sel)}\nCommentaire : ${note || "(voir passage)"}`;
+    // Réponse dans le fil, signée de l'auteur, qui cite le passage visé.
     closeNote();
-    if (!toChatList.some((it) => it.text === text)) toChatList.push({ text, segs: segs.map((g) => ({ ...g })) });
-    paintNotes();
-    toChat(text);
+    structural(async () => {
+      const ok = await sendOp({ op: "reply", parent: head.id, text: `« ${oneLine(bub.quote)} » : ${note}` });
+      if (!ok) { holdNote(t, note); return; }
+      renderCards();
+      status("Réponse ajoutée");
+    });
   }
   nbox.addEventListener("mousedown", (e) => e.stopPropagation());
   nbox.addEventListener("click", (e) => {
@@ -9166,16 +9237,16 @@
     const ta = e.target               ;
     if (ta.classList.contains("c-input")) fitInput(ta                       );
   });
+  // Le champ commun a son propre clavier ; reste la ligne du brouillon, et
+  // Échap depuis un bouton.
   nbox.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeNote(); paper.focus({ preventScroll: true }); return; }
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); escapeNote(); return; }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target instanceof HTMLTextAreaElement) {
       e.preventDefault();
-      // Une ligne (brouillon) : Entrée fait retoucher, ⌘Entrée part au chat.
-      const cmd = e.metaKey || e.ctrlKey;
-      commitNote(nbox.classList.contains("line") ? (cmd ? "chat" : "doc") : (cmd ? "doc" : "chat"));
+      commitNote(e.metaKey || e.ctrlKey ? "chat" : "doc");
     }
   });
-  document.addEventListener("mousedown", (e) => { if (noting && !nbox.contains(e.target        )) closeNote(); });
+  document.addEventListener("mousedown", (e) => { if (noting && !nbox.contains(e.target        )) leaveNote(); });
   // La boîte du chat dit quels passages y attendent encore : envoyés ou
   // retirés, ils perdent leur pointillé ; l'ordre suit ses rangées.
   window.addEventListener("message", (e) => {
@@ -10075,7 +10146,7 @@
     hidePop(false);
     hideBubble();
     hideSelbar();
-    closeNote();
+    leaveNote(false);
     bubbar.classList.remove("show");
   }
   /** Le premier changement à l'écran devient le courant ; s'il n'y en a pas,
