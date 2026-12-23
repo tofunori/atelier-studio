@@ -8,10 +8,12 @@
 //! panneau .docx ou dans Word.
 
 use atelier_docx::ops::{self, Op};
+use atelier_docx::picture::{Picture, Place};
 use atelier_docx::unread::Mark;
 use atelier_docx::{Docx, Signature};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::state::AppState;
 use atelier_protocol::agent_mcp_limits as lim;
@@ -820,12 +822,11 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let paragraph = str_arg(req, "paragraph").ok_or("paragraph manquant : le paragraphe de la figure à remplacer (p65)")?.to_string();
         let index = figure_index(req)?;
         let fig = str_arg(req, "figure").ok_or("figure manquant : chemin de la nouvelle image dans le projet")?;
-        let bytes = figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?;
+        let bytes = Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?);
         let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: "figure" };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
-            let mut op = Op::ReplaceImage { paragraph: paragraph.clone(), index, path: fig.to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: None };
-            op.load_images(&mut |_| Ok(bytes.clone()))?;
-            let mut r = ops::apply(d, &op, true, &sig)?;
+            let picture = Picture { path: fig.to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: Some(bytes.clone()) };
+            let mut r = ops::apply(d, &Op::ReplaceImage { paragraph: paragraph.clone(), index, picture }, true, &sig)?;
             r["paragraph"] = json!(paragraph);
             Ok(r)
         })
@@ -836,18 +837,18 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let mut bytes = None;
         if action == "insert_figure" {
             let fig = str_arg(req, "figure").ok_or("figure manquant : chemin de l'image dans le projet")?;
-            bytes = Some(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?);
+            bytes = Some(Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?));
         }
         let (paragraph, occurrence) = (str_arg(req, "paragraph").map(str::to_string), usize_arg(req, "occurrence"));
         let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: if action == "insert_note" { "note" } else { "figure" } };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
             let (p, at) = ops::place_after(d, paragraph.as_deref(), &find, occurrence)?;
-            let mut op = if action == "insert_note" {
+            let op = if action == "insert_note" {
                 Op::InsertNote { paragraph: p.clone(), at, text: str_arg(req, "text").unwrap_or("").to_string(), endnote: false }
             } else {
-                Op::InsertImage { paragraph: p.clone(), at, path: str_arg(req, "figure").unwrap_or("").to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: None }
+                let picture = Picture { path: str_arg(req, "figure").unwrap_or("").to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: bytes.clone() };
+                Op::InsertImage { paragraph: p.clone(), at, place: Place::Line, picture }
             };
-            op.load_images(&mut |_| Ok(bytes.clone().unwrap_or_default()))?;
             let mut r = ops::apply(d, &op, true, &sig)?;
             r["paragraph"] = json!(p);
             Ok(r)

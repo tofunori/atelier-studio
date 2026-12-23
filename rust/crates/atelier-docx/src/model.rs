@@ -640,6 +640,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
         crate::figure::blocks(&mut paragraphs, &parents, &sheet.captions, &acc.changes);
         crate::figure::pair(&paragraphs, &mut acc.changes);
     }
+    crate::figure::pair_shifted(&paragraphs, &mut acc.changes);
     if rows {
         // Un tableau déplacé : son ancienne place et la nouvelle, d'un geste.
         let moved = crate::table_move::moves(root, &sheet.captions);

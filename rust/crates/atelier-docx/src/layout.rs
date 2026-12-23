@@ -582,7 +582,11 @@ pub fn page(document_xml: &str, styles: &Styles) -> Option<Page> {
 /// Comme [`page`], sur le corps déjà analysé.
 pub(crate) fn page_in(doc: &roxmltree::Document, styles: &Styles) -> Option<Page> {
     let body = w_child(doc.root_element(), "body")?;
-    let sect = body.children().rfind(|n| is_w(*n, "sectPr"))?;
+    body.children().rfind(|n| is_w(*n, "sectPr")).map(|sect| page_of(sect, styles))
+}
+
+/// La page que décrit une section (`w:sectPr`).
+pub(crate) fn page_of(sect: Node, styles: &Styles) -> Page {
     // Lettre US par défaut, marges de 1 po, comme Word.
     let size = w_child(sect, "pgSz");
     let mar = w_child(sect, "pgMar");
@@ -599,7 +603,7 @@ pub(crate) fn page_in(doc: &roxmltree::Document, styles: &Styles) -> Option<Page
             size: run.size,
         }
     });
-    Some(Page {
+    Page {
         width: get(size, "w", 612.0),
         height: get(size, "h", 792.0),
         top: get(mar, "top", 72.0).abs(),
@@ -609,5 +613,5 @@ pub(crate) fn page_in(doc: &roxmltree::Document, styles: &Styles) -> Option<Page
         header: get(mar, "header", 36.0),
         footer: get(mar, "footer", 36.0),
         line_numbers,
-    })
+    }
 }

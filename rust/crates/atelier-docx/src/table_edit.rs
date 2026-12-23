@@ -6,7 +6,7 @@ use crate::edit::{END, fresh_para_ids, next_ids, target};
 use crate::erase::neighbour;
 use crate::layout::{Look, Page, Styles, page_in};
 use crate::story::ranked;
-use crate::structure::{has_section, marker};
+use crate::structure::{has_section, marker, open_at};
 use crate::table::{At, Landed, rework};
 use crate::table_draft::{Draft, Rect, Row, attr};
 use crate::table_style::TableStyles;
@@ -71,17 +71,14 @@ pub fn insert_table(docx: &mut Docx, paragraph: &str, at: usize, rows: usize, co
     let before = if len == 0 { !table(neighbour(p, false, &|_| false)) || has_section(p) } else { at == 0 };
     let cut = !before && (at < len || has_section(p));
     drop(doc);
-    if cut {
-        // Le paragraphe s'ouvre : le tableau vient devant sa seconde moitié.
-        crate::structure::split(docx, paragraph, if at < len { at } else { END }, tracked, sig)?;
-    }
+    // Le paragraphe s'ouvre : le tableau vient devant sa seconde moitié.
+    let opened = if cut { Some(open_at(docx, paragraph, if at < len { at } else { END }, tracked, sig)?.0) } else { None };
+    let paragraph = opened.as_deref().unwrap_or(paragraph);
     let (story, src) = docx.story_src(paragraph)?;
     let sheet = docx.sheet()?;
     let doc = xml::parse(&src)?;
     let paras = walk::paragraphs_in(&doc, &story.scope);
     let Some(k) = crate::story::local_index(&paras, &story.local) else { return err(format!("paragraphe {paragraph} introuvable")) };
-    // `split` laisse son rang à la première moitié et son identité à la seconde.
-    let k = if cut && story.local.starts_with('p') { k + 1 } else { k };
     let p = paras[k].node;
     let before = before || cut;
     let next = neighbour(p, true, &|_| false);

@@ -449,19 +449,20 @@ pub(crate) fn move_blocks(docx: &mut Docx, thing: Thing, paragraph: &str, to: &s
     let (from, dest) = (rank(&from.local, paragraph)?, rank(&dest.local, to)?);
     let Picked { nodes, main } = pick(&model, &paras, from, dest)?;
     let target = paras[dest].node;
-    if nodes.iter().any(|n| n.parent() != target.parent()) {
-        return err(format!("{the} reste dans son conteneur (le corps du texte, ou sa cellule de tableau) : pour l'en sortir, {it} couper-coller dans Word"));
-    }
-    if nodes.iter().any(|n| has_section(*n)) {
-        return err(format!("ce paragraphe porte un saut de section : déplacer {the} dans Word"));
-    }
     let (first, last) = (nodes[0], nodes[nodes.len() - 1]);
     let span = first.range().start..last.range().end;
     let at = if after { target.range().end } else { target.range().start };
     let rank_at = |at: usize| paras.partition_point(|p| p.node.range().start < at);
     let (start, home, slot) = (rank_at(span.start), rank_at(nodes[main].range().start), rank_at(at));
+    // Déjà là, même dit par la cellule du tableau voisin.
     if (start..=rank_at(span.end)).contains(&slot) {
         return Ok(json!({"moved": false, "paragraph": format!("p{home}"), "changes": []}));
+    }
+    if nodes.iter().any(|n| n.parent() != target.parent()) {
+        return err(format!("{the} reste dans son conteneur (le corps du texte, ou sa cellule de tableau) : pour l'en sortir, {it} couper-coller dans Word"));
+    }
+    if nodes.iter().any(|n| has_section(*n)) {
+        return err(format!("ce paragraphe porte un saut de section : déplacer {the} dans Word"));
     }
 
     // Ce qui part tel quel : tout, hors suivi ; sinon ses propres ajouts.

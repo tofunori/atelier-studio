@@ -354,10 +354,10 @@ fn inserer_une_note_et_une_figure() {
     png.extend_from_slice(&1200u32.to_be_bytes());
     png.extend_from_slice(&600u32.to_be_bytes());
     png.extend_from_slice(&[8, 6, 0, 0, 0]);
-    let mut o = op(json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "figures/albedo.png", "alt": "Albédo 2019"}));
-    assert!(apply(&mut d, &o, false, &me).is_err());
-    o.load_images(&mut |p| { assert_eq!(p, "figures/albedo.png"); Ok(png.clone()) }).unwrap();
-    let r = apply(&mut d, &o, false, &me).unwrap();
+    let mut raw = json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "figures/albedo.png", "alt": "Albédo 2019"});
+    assert!(apply(&mut d, &op(raw.clone()), false, &me).is_err());
+    atelier_docx::picture::fill(&mut raw, &mut |p| { assert_eq!(p, "figures/albedo.png"); Ok(png.clone()) }).unwrap();
+    let r = apply(&mut d, &op(raw), false, &me).unwrap();
     let rel = r["id"].as_str().unwrap().to_string();
     let mut d = reopen(&d);
     let m = d.model().unwrap();
@@ -377,9 +377,9 @@ fn effacer_sa_propre_figure_ou_note_en_suivi_ne_laisse_pas_de_trace() {
     let mut d = open("christophe");
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     png.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 10, 8, 6, 0, 0, 0]);
-    let mut o = op(json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "f.png"}));
-    o.load_images(&mut |_| Ok(png.clone())).unwrap();
-    apply(&mut d, &o, true, &claude).unwrap();
+    let mut raw = json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "f.png"});
+    atelier_docx::picture::fill(&mut raw, &mut |_| Ok(png.clone())).unwrap();
+    apply(&mut d, &op(raw), true, &claude).unwrap();
     // Un autre auteur ne l'efface pas : il refuse l'ajout.
     let e = apply(&mut d, &op(json!({"op": "replace_range", "paragraph": "p2", "start": 0, "end": 1, "with": ""})), true, &me).unwrap_err();
     assert!(e.0.contains("ajouté en suivi par Claude"), "{}", e.0);

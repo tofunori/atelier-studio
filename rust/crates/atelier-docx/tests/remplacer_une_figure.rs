@@ -4,6 +4,7 @@
 
 mod common;
 use atelier_docx::ops::{Op, apply, outline};
+use atelier_docx::picture;
 use common::{build, entries, open, reopen, sig};
 use serde_json::json;
 
@@ -38,13 +39,13 @@ fn figure_paragraph(d: &mut atelier_docx::Docx) -> String {
 }
 
 fn replace(paragraph: &str, image: usize, bytes: Vec<u8>, alt: &str) -> Op {
-    let mut o = op(json!({"op": "replace_image", "paragraph": paragraph, "index": image, "path": "figures/nouvelle.png", "alt": alt}));
-    o.load_images(&mut |p| {
+    let mut raw = json!({"op": "replace_image", "paragraph": paragraph, "index": image, "path": "figures/nouvelle.png", "alt": alt});
+    picture::fill(&mut raw, &mut |p| {
         assert_eq!(p, "figures/nouvelle.png");
         Ok(bytes.clone())
     })
     .unwrap();
-    o
+    op(raw)
 }
 
 #[test]
@@ -137,9 +138,9 @@ fn effacer_une_figure_en_suivi_et_numeros_hors_limites() {
 fn remplacer_sa_propre_figure_toute_neuve_ne_laisse_pas_de_trace() {
     let claude = sig("Claude");
     let mut d = open("christophe");
-    let mut o = op(json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "a.png"}));
-    o.load_images(&mut |_| Ok(png(10, 10))).unwrap();
-    apply(&mut d, &o, true, &claude).unwrap();
+    let mut raw = json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "a.png"});
+    picture::fill(&mut raw, &mut |_| Ok(png(10, 10))).unwrap();
+    apply(&mut d, &op(raw), true, &claude).unwrap();
     let before = d.model().unwrap().changes.len();
     apply(&mut d, &replace("p2", 0, png(20, 10), ""), true, &claude).unwrap();
     let m = reopen(&d).model().unwrap();

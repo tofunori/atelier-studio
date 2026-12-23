@@ -10,6 +10,7 @@ use crate::lists::ListFormat;
 use crate::margins::{self, Margins};
 use crate::review::{self, Decision};
 use crate::model::{DocModel, Segment};
+use crate::picture::{self, Picture, Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
 use crate::{Docx, Result, Signature, comments, edit, err, link, structure};
 use std::fmt::Write as _;
@@ -118,29 +119,19 @@ pub enum Op {
     TableStyle { paragraph: String, style: String },
     /// Appel de note à la position `at`, et la note qui porte `text`.
     InsertNote { paragraph: String, at: usize, text: String, #[serde(default)] endnote: bool },
-    /// Figure du projet (`path`, chargé par l'appelant via [`Op::load_images`]).
-    InsertImage {
-        paragraph: String,
-        at: usize,
-        path: String,
-        #[serde(default)]
-        alt: String,
-        #[serde(skip)]
-        bytes: Option<Vec<u8>>,
-    },
-    /// Remplace la `index`-ième figure (depuis 0) du paragraphe par celle du
-    /// projet (`path`, chargée via [`Op::load_images`]) : même place, même
-    /// largeur, même paragraphe (et donc même style). En suivi, l'ancienne
+    /// Image à la position `at` : dans la ligne, ou seule dans son paragraphe
+    /// (`place`). L'appelant en charge les octets ([`picture::fill`]).
+    InsertImage { paragraph: String, at: usize, #[serde(default)] place: Place, #[serde(flatten)] picture: Picture },
+    /// Plusieurs images d'un geste, l'une après l'autre.
+    InsertImages { paragraph: String, at: usize, #[serde(default)] place: Place, images: Vec<Picture> },
+    /// Remplace la `index`-ième figure (depuis 0) du paragraphe : même place,
+    /// même largeur, même paragraphe (et donc même style). En suivi, l'ancienne
     /// barrée et la nouvelle ajoutée. `alt` vide : celui de l'ancienne.
-    ReplaceImage {
-        paragraph: String,
-        index: usize,
-        path: String,
-        #[serde(default)]
-        alt: String,
-        #[serde(skip)]
-        bytes: Option<Vec<u8>>,
-    },
+    ReplaceImage { paragraph: String, index: usize, #[serde(flatten)] picture: Picture },
+    /// Porte la `index`-ième figure du paragraphe à un autre endroit du texte,
+    /// dans une ligne ou seule. Une figure seule dans son paragraphe se déplace
+    /// plutôt avec lui et sa légende : [`Op::MoveFigure`].
+    MoveImage { paragraph: String, index: usize, #[serde(flatten)] to: Shift },
     /// Efface la `index`-ième figure (depuis 0) du paragraphe d'un bloc.
     DeleteImage { paragraph: String, index: usize },
     /// Déplace la figure du paragraphe `paragraph`, avec sa légende, devant
@@ -213,8 +204,8 @@ impl Op {
             Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
             Op::InsertTable { .. } | Op::MergeCells { .. } | Op::SplitCell { .. } | Op::TableBorders { .. } => "tableau",
             Op::TableHeader { .. } | Op::ColumnWidths { .. } | Op::TableStyle { .. } => "tableau",
-            Op::InsertImage { .. } | Op::ReplaceImage { .. } | Op::DeleteImage { .. } => "figure",
-            Op::MoveFigure { .. } => "déplacement de figure",
+            Op::InsertImage { .. } | Op::InsertImages { .. } | Op::ReplaceImage { .. } | Op::DeleteImage { .. } => "figure",
+            Op::MoveFigure { .. } | Op::MoveImage { .. } => "déplacement de figure",
             Op::MoveTable { .. } => "déplacement de tableau",
             Op::ResizeImage { .. } => "taille de figure",
             Op::SetImageAlt { .. } => "texte de remplacement",
@@ -236,21 +227,6 @@ impl Op {
             Op::Accept { id } | Op::Reject { id } => Some((true, *id)),
             _ => None,
         }
-    }
-
-    /// Charge les figures à insérer : `read` valide le chemin (dans le
-    /// projet) et rend ses octets. Le moteur ne lit jamais le disque seul.
-    pub fn load_images(&mut self, read: &mut dyn FnMut(&str) -> Result<Vec<u8>>) -> Result<()> {
-        match self {
-            Op::InsertImage { path, bytes, .. } | Op::ReplaceImage { path, bytes, .. } => *bytes = Some(read(path)?),
-            Op::Batch { ops } => {
-                for op in ops {
-                    op.load_images(read)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
     }
 }
 
@@ -427,16 +403,10 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::ColumnWidths { paragraph, widths, shift } => json!(table_edit::column_widths(docx, paragraph, widths, *shift)?),
         Op::TableStyle { paragraph, style } => json!(table_edit::table_style(docx, paragraph, style)?),
         Op::InsertNote { paragraph, at, text, endnote } => json!(crate::objects::insert_note(docx, paragraph, *at, text, *endnote, tracked, sig)?),
-        Op::InsertImage { paragraph, at, path, alt, bytes } => {
-            let Some(b) = bytes else { return err("figure non chargée") };
-            let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("figure");
-            json!(crate::objects::insert_image(docx, paragraph, *at, b.clone(), name, alt, tracked, sig)?)
-        }
-        Op::ReplaceImage { paragraph, index, path, alt, bytes } => {
-            let Some(b) = bytes else { return err("figure non chargée") };
-            let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("figure");
-            json!(crate::objects::replace_image(docx, paragraph, *index, b.clone(), name, alt, tracked, sig)?)
-        }
+        Op::InsertImage { paragraph, at, place, picture } => json!(picture::insert(docx, paragraph, *at, *place, picture, tracked, sig)?),
+        Op::InsertImages { paragraph, at, place, images } => json!({"images": picture::insert_all(docx, paragraph, *at, *place, images, tracked, sig)?}),
+        Op::ReplaceImage { paragraph, index, picture } => json!(picture::replace(docx, paragraph, *index, picture, tracked, sig)?),
+        Op::MoveImage { paragraph, index, to } => picture::shift(docx, paragraph, *index, to, tracked, sig)?,
         Op::DeleteImage { paragraph, index } => json!(crate::objects::delete_image(docx, paragraph, *index, tracked, sig)?),
         Op::MoveFigure { paragraph, to, after } => crate::figure::move_figure(docx, paragraph, to, *after, tracked, sig)?,
         Op::MoveTable { paragraph, to, after } => crate::table_move::move_table(docx, paragraph, to, *after, tracked, sig)?,

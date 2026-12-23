@@ -3,7 +3,7 @@
 use crate::erase::{drop_empty_tables, neighbour, row_rev};
 use crate::math::View;
 use crate::model::change_kind;
-use crate::structure::{has_section, head_edit, holds, is_range_mark, merged_ppr, reads};
+use crate::structure::{has_section, head_edit, holds, is_range_mark, mark_revs, merged_ppr, reads};
 use crate::tables;
 use crate::walk::{RevKind, content_after_ppr};
 use crate::xml::{self, W, id_of, inner_range, is_w, open_tag, w_attr, w_child};
@@ -55,6 +55,12 @@ pub fn decide_group(docx: &mut Docx, id: u32, decision: Decision) -> Result<Vec<
         if let Some(rows) = crate::table::row_gesture_of(node, &docx.sheet()?.captions) {
             decide_set(docx, &rows.ids, decision)?;
             return Ok(rows.ids);
+        }
+        // Une image passée d'une ligne à une autre : barrée ici, ajoutée là.
+        let both = crate::figure::shifted(docx, node, id)?;
+        if !both.is_empty() {
+            decide_set(docx, &both, decision)?;
+            return Ok(both);
         }
         let mut group = math_group(node);
         let out = settle_marks(&src, &marks, decision)?;
@@ -459,7 +465,12 @@ fn drops_mark(node: Node, decision: Decision) -> bool {
 /// Une marque de paragraphe qui part devant un tableau attend son tour : ce
 /// que deviennent son texte et les tableaux qui l'entourent (`open` : les
 /// suivis à décider) dit s'il reste un paragraphe, et lequel vient ensuite.
+/// L'ancien état d'un paragraphe attend que parte l'Entrée qui le précède.
 fn waits(node: Node, decision: Decision, open: &dyn Fn(Node) -> bool) -> bool {
+    let after_break = |p| neighbour(p, false, &|_| false).is_some_and(|q| is_w(q, "p") && mark_revs(q).any(|(_, n)| drops_mark(n, decision) && open(n)));
+    if is_w(node, "pPrChange") {
+        return decision == Decision::Reject && node.ancestors().find(|n| is_w(*n, "p")).is_some_and(after_break);
+    }
     if !drops_mark(node, decision) {
         return false;
     }
@@ -498,7 +509,8 @@ fn take_away(src: &str, b: Node, decision: Decision) -> Vec<(Range<usize>, Strin
 /// suivant, dont il prend la marque. Comme dans Word, il garde sa mise en
 /// forme (un titre reste un titre) s'il lui reste du texte une fois tout
 /// décidé, sinon celle du suivant. Vides tous les deux, une Entrée refusée
-/// rend au paragraphe celle d'avant.
+/// rend au paragraphe celle d'avant. Une Entrée n'a rien changé à la mise en
+/// forme : refusée, celle du suivant garde l'ancien état qu'elle note.
 fn merge_with_next(src: &str, marker: Node, decision: Decision) -> Result<Vec<(Range<usize>, String)>> {
     let p = marker.ancestors().find(|n| is_w(*n, "p")).ok_or_else(|| DocxError("paragraphe introuvable".into()))?;
     let next = neighbour(p, true, &|_| false);
@@ -517,7 +529,12 @@ fn merge_with_next(src: &str, marker: Node, decision: Decision) -> Result<Vec<(R
         return err("cette marque porte un saut de section : à traiter dans Word");
     }
     let view = Some(if decision == Decision::Accept { View::Now } else { View::Before });
-    let look = if reads(p, view) || decision == Decision::Reject && !reads(next, view) { p } else { next };
+    let own = |n: Node| w_child(n, "pPr").into_iter().flat_map(|x| x.children()).filter(|c| c.is_element() && !["rPr", "sectPr", "pPrChange"].iter().any(|k| is_w(*c, k))).map(|c| &src[c.range()]).collect::<String>();
+    let mine = match decision {
+        Decision::Accept => reads(p, view),
+        Decision::Reject => (reads(p, view) || !reads(next, view)) && own(p) != own(next),
+    };
+    let look = if mine { p } else { next };
     let mut out = open_tag(src, next);
     out.push_str(&merged_ppr(src, look, next, None));
     if let Some(r) = content_after_ppr(p) {

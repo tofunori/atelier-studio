@@ -14,6 +14,7 @@
 use crate::model::{Change, DocModel, Para, Segment};
 use crate::moving::{Move, Picked, Thing, attr_edit, move_blocks};
 use crate::objects::EMU_PX;
+use crate::picture::{EMU_PT, room};
 use crate::walk::{self, ParaRef, mark_rev};
 use crate::xml::{self, escape_attr, is_w, w_attr, w_child};
 use crate::{Docx, Result, Signature, edit, err};
@@ -243,6 +244,50 @@ pub(crate) fn pair(paragraphs: &[Para], changes: &mut [Change]) {
     }
 }
 
+/// Donne le même `group` aux deux suivis d'une image passée d'un endroit du
+/// texte à un autre : barrée ici, ajoutée là par le même auteur, chaque fois
+/// seule dans son suivi.
+pub(crate) fn pair_shifted(paragraphs: &[Para], changes: &mut [Change]) {
+    // L'image que porte chaque suivi, s'il ne porte qu'elle.
+    let mut held: HashMap<u32, Option<&str>> = HashMap::new();
+    for p in paragraphs {
+        for s in &p.segments {
+            if let Some(id) = s.change {
+                held.entry(id).and_modify(|h| *h = None).or_insert(s.media.as_deref());
+            }
+        }
+        held.extend(p.mark_change.map(|id| (id, None)));
+    }
+    held.retain(|_, h| h.is_some());
+    let mut same: HashMap<(&str, &str), [Vec<u32>; 2]> = HashMap::new();
+    for c in changes.iter().filter(|c| c.group.is_none()) {
+        let side = match c.kind.as_str() {
+            "ins" => 0,
+            "del" => 1,
+            _ => continue,
+        };
+        if let Some(Some(rel)) = held.get(&c.id) {
+            same.entry((&c.author, rel)).or_default()[side].push(c.id);
+        }
+    }
+    let twins: Vec<[u32; 2]> = same.values().filter_map(|[new, old]| Some([*new.first()?, *old.first()?]).filter(|_| new.len() + old.len() == 2)).collect();
+    for ids in twins {
+        changes.iter_mut().filter(|c| ids.contains(&c.id)).for_each(|c| c.group = Some(ids[0]));
+    }
+}
+
+/// Les suivis du même geste que le suivi `id`, posé par `node`, s'il porte une
+/// image passée d'un endroit du texte à un autre.
+pub(crate) fn shifted(docx: &mut Docx, node: Node, id: u32) -> Result<Vec<u32>> {
+    let image = |n: Node| is_w(n, "drawing") || is_w(n, "pict");
+    if !(is_w(node, "ins") || is_w(node, "del")) || !node.descendants().any(image) {
+        return Ok(Vec::new());
+    }
+    let changes = docx.model()?.changes;
+    let group = changes.iter().find(|c| c.id == id).and_then(|c| c.group);
+    Ok(changes.iter().filter(|c| group.is_some() && c.group == group).map(|c| c.id).collect())
+}
+
 /// Les figures déplacées en suivi, avec leurs paragraphes dans le corps.
 pub(crate) fn moves<'a, 'i>(model: &DocModel, paras: &[ParaRef<'a, 'i>]) -> Vec<Move<'a, 'i>> {
     let nodes = |r: RangeInclusive<usize>| paras.get(r).map(|p| p.iter().map(|p| p.node).collect());
@@ -289,10 +334,11 @@ fn nth_drawing<'a, 'i>(src: &str, doc: &'a roxmltree::Document<'i>, paragraph: &
 }
 
 /// Donne à la `index`-ième figure du paragraphe la largeur `width` (pixels
-/// à 96 ppp), proportions gardées, sans dépasser la largeur du texte.
+/// à 96 ppp), proportions gardées, sans dépasser la place qu'elle a (sa colonne,
+/// sa cellule), à moins de la dépasser déjà.
 pub fn resize(docx: &mut Docx, paragraph: &str, index: usize, width: u32) -> Result<Value> {
     let (story, src) = docx.story_src(paragraph)?;
-    let max = crate::objects::text_width(docx)?;
+    let max = (room(docx, paragraph)?.0 * EMU_PT) as u64;
     let doc = xml::parse(&src)?;
     let node = nth_drawing(&src, &doc, paragraph, index)?;
     let num = |n: Node, a: &str| n.attribute(a).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
@@ -304,7 +350,7 @@ pub fn resize(docx: &mut Docx, paragraph: &str, index: usize, width: u32) -> Res
         return err("taille de la figure illisible : la changer dans Word");
     }
     let floor = 24 * EMU_PX;
-    let new_cx = (width as u64 * EMU_PX).clamp(floor, max.max(floor));
+    let new_cx = (width as u64 * EMU_PX).clamp(floor, max.max(cx).max(floor));
     let scale = |v: u64| ((v as u128 * new_cx as u128 / cx as u128) as u64).max(1);
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     let set = |n: Node, edits: &mut Vec<(Range<usize>, String)>| {

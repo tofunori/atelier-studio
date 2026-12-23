@@ -8,6 +8,7 @@
 use crate::edit::{END, Target, cut, rev_attrs, run_len, run_starts, run_xml, target};
 use crate::erase::{is_struck_table, neighbour};
 use crate::math::{self, View};
+use crate::story::{parse_ref, ranked};
 use crate::walk::{Piece, RevKind, content_after_ppr};
 use crate::xml::{self, W, W14, inner_range, is_w, open_tag, w_attr, w_child};
 use crate::{Docx, DocxError, Result, Signature, err};
@@ -153,6 +154,16 @@ pub(crate) fn cut_point(src: &str, p: Node, t: &Target, at: usize) -> Result<Cut
     }
     let wraps = open.iter().filter_map(|n| Some(Wrap { name: kind(n)?, open: open_tag(src, *n), id: w_attr(*n, "id").filter(|_| is_w(*n, "ins")).map(str::to_string) })).collect();
     Ok(CutPoint { pos, run, wraps })
+}
+
+/// [`split`], pour qu'un bloc neuf (un tableau, une image seule) se pose entre
+/// les deux moitiés : rend la référence de la seconde, devant laquelle il va,
+/// et le suivi de la coupe.
+pub(crate) fn open_at(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &Signature) -> Result<(String, Option<u32>)> {
+    let mark = split(docx, paragraph, at, tracked, sig)?;
+    // Le rang reste à la première moitié, l'identité passe à la seconde.
+    let rank = parse_ref(paragraph)?.local.strip_prefix('p').and_then(|k| k.parse::<usize>().ok());
+    Ok((rank.map_or_else(|| paragraph.to_string(), |k| ranked(paragraph, k + 1)), mark))
 }
 
 /// Coupe le paragraphe à la position `at` (en caractères du texte courant),

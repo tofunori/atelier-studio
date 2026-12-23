@@ -238,6 +238,20 @@ pub(crate) fn cell_of<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
     p.ancestors().take_while(|n| !is_w(*n, "txbxContent")).find(|n| is_w(*n, "tc"))
 }
 
+/// Largeur que sa cellule laisse à un paragraphe, en points.
+pub(crate) fn room(p: Node, frame: &Frame) -> Option<f32> {
+    let tc = cell_of(p)?;
+    let tr = tc.ancestors().find(|n| is_w(*n, "tr"))?;
+    let tbl = tr.ancestors().find(|n| is_w(*n, "tbl"))?;
+    let table = read(tbl, frame);
+    let row = table.rows.get(walk::rows(tbl).iter().position(|n| *n == tr)?)?;
+    let k = walk::cells(tr).iter().position(|n| *n == tc)?;
+    let cell = row.cells.get(k)?;
+    let first = row.before + row.cells[..k].iter().map(|c| c.cols).sum::<usize>();
+    let pad = table.looks[cell.look].pad;
+    Some(table.grid.get(first..first + cell.cols)?.iter().sum::<f32>() - pad[LEFT] - pad[RIGHT])
+}
+
 /// Ce que le style de son tableau donne au texte d'un paragraphe.
 pub(crate) fn around(p: Node, styles: &TableStyles) -> Option<Partial> {
     let tc = cell_of(p)?;
