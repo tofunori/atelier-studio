@@ -1711,8 +1711,9 @@ test('docx: pendant que le panneau change de taille, la page s\'étire sans se r
   const drag = (on: boolean) => page.evaluate((v) => postMessage({type: 'atelier-pane-resize', on: v}, '*'), on);
   await drag(true);
   for (const width of [1300, 1180, 1060, 960]) await page.setViewportSize({width, height: 900});
+  // La page n'apprend sa nouvelle largeur qu'à l'image suivante.
+  await expect.poll(async () => (await state()).stretching).toBe(true);
   const during = await state();
-  expect(during.stretching).toBe(true);
   expect(during.transform).toContain('scale(');
   expect(during.pt).toBe(before.pt);
   // Lâcher : une seule vraie mise à l'échelle, le passage lu reste au milieu.
@@ -1813,6 +1814,38 @@ test('docx: zoom au curseur et aux touches, retour à la largeur du panneau', as
   await label.click();
   await page.locator('.menu.show .mi', {hasText: 'Largeur de page'}).click();
   await expect(label).toHaveClass(/on/);
+});
+
+// WebKit perd le clic d'un bouton dont le texte est réécrit pendant l'appui, même à l'identique.
+test('docx: un clic dans le pied compte, même si la page se remet à jour pendant l\'appui', async ({page, project}) => {
+  await page.setViewportSize({width: 1500, height: 800});
+  await open(page, project);
+  const press = async (button: string, meanwhile: () => Promise<unknown>) => {
+    await page.locator(button).hover();
+    await page.mouse.down();
+    await meanwhile();
+    await page.mouse.up();
+  };
+  // La page se remet à l'échelle.
+  await press('#foot .z-pct', () => page.evaluate(() => dispatchEvent(new Event('resize'))));
+  await expect(page.locator('.menu.show')).toBeVisible();
+  await page.keyboard.press('Escape');
+  // Le serveur répond à une frappe.
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/docx/op', async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({response});
+  });
+  await caretAfter(page, 2, 'retenu ici');
+  await page.keyboard.type('a');
+  await expect(page.locator('#ftSave')).toHaveText('Enregistrement…');
+  await press('#who', async () => {
+    answer();
+    await expect(page.locator('#ftSave')).toHaveText('Enregistré');
+  });
+  await expect(page.getByLabel('Nom sur tes retouches')).toBeVisible();
 });
 
 test('docx: au zoom, seule la page change de taille, la marge de revue reste en place', async ({page, project}) => {

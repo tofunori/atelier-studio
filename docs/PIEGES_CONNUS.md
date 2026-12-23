@@ -619,6 +619,20 @@ les millisecondes où Atelier l'enregistre. Sa version était effacée sans un m
 Verrouillé par `rust/crates/atelier-notebook/tests/cahier_ecrit_par_un_agent.rs`
 et `src/components/NotebookTab.test.tsx`.
 
+## 23. Réécrire le texte d'un bouton pendant l'appui fait perdre le clic à WebKit
+
+Quand le texte sous le pointeur est remplacé entre l'appui et le relâché, WebKit
+n'envoie pas de `click`, même si le nouveau texte est identique. Chromium
+l'envoie. Le pied du Word se remet à jour à chaque réponse du serveur et à
+chaque mise à l'échelle : 13 clics sur 60 y étaient perdus.
+
+- Un bouton que la page remet à jour toute seule ne réécrit son texte que s'il
+  change : `say(id, texte)` dans `docx_studio.ts`. React le fait déjà.
+- Un essai appuie (`mouse.down`), fait changer la page, puis relâche. Il se joue
+  dans WebKit (`webkit-docx`) : dans Chromium, il passe aussi sur le code fautif.
+
+Verrouillé par `gallery/tests/e2e/docx_studio.spec.ts`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 
