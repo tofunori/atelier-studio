@@ -560,6 +560,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       onProseSelectionCleared: () => ensureSelectionPill().hide(),
       hasProsePill: () => selectionPill?.isOpen() ?? false,
       getAnnotations: () => ensureAnnotations().annotations(),
+      getDraft: () => ensureAnnotations().draft(),
       onAnnotationClick: (id, anchor) => ensureAnnotations().focus(id, anchor),
       // Édition d'un paragraphe depuis la Lecture : même chemin de sauvegarde
       // que ⌘S (rewrap auto compris), pour ne pas laisser un buffer dirty

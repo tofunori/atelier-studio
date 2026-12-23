@@ -767,7 +767,7 @@ test("LaTeX notes persist exact passages, keep their mark until authenticated de
   // GET : liste du serveur (vide) ; seule base d'écriture admise
   win.fetch=async(_url,options?: { body: string; })=>{if(!options)return {ok:true,json:async()=>({annots:[]})};writes.push(JSON.parse(options.body));return {ok:!fail,json:async()=>fail?{error:'disk'}:{ok:true}};};
   const passage='Un passage très long '.repeat(40), from={line:4,ch:2},to={line:8,ch:5};
-  const editor={charCoords:()=>({left:40,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
+  const editor={getValue:()=>passage,getRange:()=>passage,charCoords:()=>({left:40,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
   const notes=latex.createLatexAnnotationsController({path:'paper.tex',getEditor:()=>editor,popover:doc.getElementById('pop'),panel:doc.getElementById('panel'),button:doc.getElementById('notes'),postToHost:(p)=>sends.push(p),document:doc,window:win});
   notes.open({text:passage,from,to});
   const input=doc.querySelector('textarea');input.value='Pourquoi ce seuil?\nAvec sa référence.';
@@ -797,7 +797,7 @@ test("LaTeX: the chat icon waits for persistence and preserves draft actions", a
   let finish;
   win.fetch=(_url,options?)=>options?new Promise(resolve=>{finish=(ok)=>resolve({ok,json:async()=>ok?{ok:true}:{error:'disk'}});}):Promise.resolve({ok:true,json:async()=>({annots:[]})});
   const from={line:0,ch:0},to={line:0,ch:7};
-  const editor={charCoords:()=>({left:100,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
+  const editor={getValue:()=>'Passage',getRange:()=>'Passage',charCoords:()=>({left:100,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
   const notes=latex.createLatexAnnotationsController({path:'paper.tex',getEditor:()=>editor,popover:doc.getElementById('pop'),panel:doc.getElementById('panel'),button:doc.getElementById('notes'),postToHost:(p)=>sends.push(p),document:doc,window:win});
   const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   await notes.load();
@@ -852,7 +852,7 @@ test("LaTeX: an explicit Enter on an empty fresh comment keeps it (deliberate bl
   const win = dom.window, doc = win.document, writes = [];
   win.fetch = async (_url, options?: { body: string; }) => { if (!options) return {ok: true, json: async () => ({annots: []})}; writes.push(JSON.parse(options.body)); return {ok: true, json: async () => ({ok: true})}; };
   const passage = 'Un passage marqué sans commentaire.', from = {line: 5, ch: 0}, to = {line: 5, ch: passage.length};
-  const editor = {charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => ({clear(..._args){}, find: () => ({from, to})})};
+  const editor = {getValue: () => passage, getRange: () => passage, charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => ({clear(..._args){}, find: () => ({from, to})})};
   const notes = latex.createLatexAnnotationsController({path: 'paper.tex', getEditor: () => editor, popover: doc.getElementById('pop'), panel: doc.getElementById('panel'), button: doc.getElementById('notes'), postToHost(..._args){}, document: doc, window: win});
   notes.open({text: passage, from, to});
   const input = doc.querySelector('textarea');
@@ -1323,7 +1323,7 @@ test("LaTeX : Échap et un clic à côté gardent la note sans rien mettre dans 
   const win=dom.window, doc=win.document, sends=[], writes=[];
   win.fetch=async(_url,options?: {body: string})=>{ if(!options) return {ok:true,json:async()=>({annots:[]})}; writes.push(JSON.parse(options.body)); return {ok:true,json:async()=>({ok:true})}; };
   const from={line:4,ch:0},to={line:4,ch:7};
-  const editor={charCoords:()=>({left:100,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
+  const editor={getValue:()=>'Passage',getRange:()=>'Passage',charCoords:()=>({left:100,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
   const notes=latex.createLatexAnnotationsController({path:'paper.tex',getEditor:()=>editor,popover:doc.getElementById('pop'),panel:doc.getElementById('panel'),button:doc.getElementById('notes'),postToHost:(p)=>sends.push(p),document:doc,window:win});
   const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   await notes.load();

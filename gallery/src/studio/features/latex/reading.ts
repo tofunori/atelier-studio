@@ -71,6 +71,9 @@ export interface LatexReadingOptions {
   /** Annotations du fichier (texte source + couleur) : la Lecture les surligne
    *  dans la prose rendue. Absent = pas de surlignage. */
   getAnnotations?(): readonly {id?:string; text: string; from: StudioPosition; color?: string;kind?:string;number?:number}[];
+  /** La note qu'on est en train d'écrire : son passage reste allumé quand la
+   *  prose est refaite sous elle. */
+  getDraft?(): {text: string; from: StudioPosition} | null;
   onAnnotationClick?(id:string, anchor:{left:number;top:number;bottom:number}):void;
   /** Un paragraphe édité sur place vient d'être appliqué au buffer : l'hôte
    *  déclenche sa sauvegarde habituelle. Absent = pas d'édition en Lecture. */
@@ -776,6 +779,8 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     }
     badgeLayer.replaceChildren(...badges);
     for (const [color, list] of byColor) registry.set(`texc-read-${color}`, new HighlightCtor(...list));
+    const draft = options.getDraft?.(), lit = draft && locateAnnotation(draft);
+    if (lit) registry.set("texc-read-draft", new HighlightCtor(lit));
   };
   reading.addEventListener("click",event=>{
     if(win.getSelection()?.toString().trim()) return;

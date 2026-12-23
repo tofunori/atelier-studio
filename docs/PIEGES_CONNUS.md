@@ -1109,6 +1109,8 @@ connaît les commandes, `reading_render.ts` écrit la page)
 - Une note dont le paragraphe n'a pas bougé n'est pas refaite : la refaire volait le
   clic en route et la réponse qu'on tapait. Refaite, elle reprend cette réponse, le
   curseur et le clavier.
+- Une note neuve se pose sur ce qui est resté allumé (`draft()`), pas sur les lignes
+  relevées quand la boîte s'est ouverte : l'agent a pu écrire au-dessus entre-temps.
 - Cent marques se posent en un geste (`marksTogether`) : une mise à jour de
   l'éditeur, pas quatre par note.
 - Dans WebKit, une image où la mise en page change repasse sur TOUS les

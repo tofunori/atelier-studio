@@ -138,6 +138,8 @@ export interface LatexAnnotationsController {
   syncFromMarks(): void;
   togglePanel(force?: boolean): void;
   annotations(): readonly LatexAnnotation[];
+  /** La première note sur un passage, pendant qu'on l'écrit. */
+  draft(): LatexAnnotation | null;
   marks(): Readonly<Record<string, StudioTextMarker>>;
   /** Recolorer / retirer un commentaire depuis ailleurs que le popover —
    *  la marge de la Lecture traite ses marques toutes pareilles. */
@@ -1644,7 +1646,15 @@ export function createLatexAnnotationsController(
   };
   // Le passage reste allumé pendant qu'on écrit sa première note : le champ
   // prend le clavier et la sélection s'efface.
-  let lit: {clear(): void} | null = null;
+  let lit: StudioTextMarker | null = null;
+  /** Cette première note, sur ce qui est allumé : la marque a suivi ce que
+   *  l'agent a écrit au-dessus, ou dans le passage même. */
+  const draft = (): LatexAnnotation | null => {
+    if (!current || !lit) return null;
+    const place = lit.find(), text = place && editor()?.getRange(place.from, place.to);
+    if (place && text) Object.assign(current, {from: {...place.from}, to: {...place.to}, text});
+    return current;
+  };
   const readingRegistry = (): Map<string, unknown> | undefined =>
     (win as unknown as {CSS?: {highlights?: Map<string, unknown>}}).CSS?.highlights;
   const closeNote = (): void => {
@@ -1696,12 +1706,15 @@ export function createLatexAnnotationsController(
   let saving = false;
   const persistCurrent = async (chat = false): Promise<void> => {
     if(!current || saving) return;
-    const annotation=current;
+    const annotation=draft() ?? current, activeEditor=editor();
     annotation.comment=textarea.value.trim();
     annotation.kind="comment";
     annotation.number ||= 1 + Math.max(0,...all.map(a=>a.number || 0));
     if(!all.some(a=>a.id===annotation.id)) all.push(annotation);
-    clearMark(annotation.id);mark(annotation);refreshNumbers();
+    const found=activeEditor && !annotation.loose ? anchor(annotation,activeEditor,activeEditor.getValue()) : "lost";
+    clearMark(annotation.id);
+    if(found!=="lost") mark(annotation);
+    refreshNumbers();
     saving=true;noteUI.busy(true);
     const saved=await save();
     saving=false;noteUI.busy(false);
@@ -2064,6 +2077,7 @@ export function createLatexAnnotationsController(
     setColor,
     drop: remove,
     annotations: () => all.filter(annotation => !isPast(annotation)),
+    draft,
     marks: () => marks,
     refreshPdfNotes: async (fresh = false) => { await loadPdfNotes(fresh); await locateTexNotes(); },
     layerNotes: () => notes().flatMap((annotation): LatexPdfLayerNote[] => {

@@ -36,6 +36,35 @@ test('latex notes: a reply being typed survives everything the agent writes mean
   }, {'tex-comments': [QUESTION]});
 });
 
+for (const view of ['source', 'reading']) test(`latex notes: a new note lands on the passage that stayed lit while the agent wrote (${view})`, async ({page}) => {
+  const twice = ['Smoke lowers albedo.', 'Glaciers retreat quickly in Canada.', 'Glaciers retreat quickly in the Alps.', ''].join('\n\n');
+  await openFile(page, ['latex_studio.html', 'main.tex', twice], async ({frame, agent, annotate, drag}) => {
+    if (view === 'reading') { await frame.locator('#readBtn').click(); await expect(frame.locator('#texread p')).toHaveCount(3); }
+    // Les mots de la deuxième phrase : la première dit les mêmes.
+    const words = await frame.locator(view === 'reading' ? '#texread p' : '.cm-line').filter({hasText: 'Alps'}).evaluate((line) => {
+      const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT), range = document.createRange();
+      for (let node; (node = walk.nextNode() as Text | null);) if (node.data.includes('retreat')) { range.setStart(node, node.data.indexOf('retreat')); range.setEnd(node, node.data.indexOf(' in the')); }
+      const {left, right, top, bottom} = range.getBoundingClientRect();
+      return {left, right, y: (top + bottom) / 2};
+    });
+    const {x, y} = (await page.locator('#e').boundingBox())!;
+    await drag([{x: x + words.left + 1, y: y + words.y}, {x: x + words.right - 1, y: y + words.y}]);
+    await frame.locator('#selPill [data-act="annotate"]').click();
+    const lit = () => frame.evaluate((view) => view === 'source' ? document.querySelector('.texc-draft')?.textContent
+      : String([...(CSS as unknown as {highlights: Map<string, Iterable<Range>>}).highlights.get('texc-read-draft') ?? []]), view);
+    // Au-dessus, puis dans la phrase même : la page est refaite sous la note.
+    for (const [was, is, typed] of [['Smoke', 'Un paragraphe de l’agent.\n\nSmoke', 'Depuis'], ['the Alps', 'the Alps since 1850', ' quand ?']] as const) {
+      await page.keyboard.type(typed);
+      agent(was, is);
+      await reads(frame, is);
+      await page.waitForTimeout(SETTLED);
+      expect(await lit()).toBe('retreat quickly');
+    }
+    await page.keyboard.press('Enter');
+    await expect.poll(() => annotate('tex-comments').map(({from, text, comment}) => [from.line, text, comment])).toEqual([[6, 'retreat quickly', 'Depuis quand ?']]);
+  });
+});
+
 test('latex notes: a button pressed just after the agent wrote below keeps its click', async ({page}) => {
   await openFile(page, ['latex_studio.html', 'main.tex', TEXT], async ({frame, agent}) => {
     await frame.locator('.texa-resolve').hover();
