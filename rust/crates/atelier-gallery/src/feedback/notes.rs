@@ -157,8 +157,48 @@ pub fn mark_of(note: &Value) -> String {
     key_halves(&key)[1].map_or_else(|| key.clone(), str::to_string)
 }
 
+/// Ce que l'auteur ou l'agent font d'une note : le champ de `review` qui date
+/// le geste, et ce qu'il écrit.
+const GESTURES: [(&str, &[&str]); 5] = [
+    ("/stateAt", &["state", "stateAt", "settled"]),
+    ("/chatAt", &["chatAt"]),
+    ("/refused", &["refused"]),
+    ("/accepted", &["accepted"]),
+    ("/likely/at", &["likely"]),
+];
+
+fn date(note: &Value, field: &str) -> u64 {
+    note["review"].pointer(field).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// La même note, relue : sa place, sa proposition et ce qu'on sait du .docx
+/// sont ceux de `read` ; ce qu'on en a fait reste.
+pub fn renew(note: &mut Value, read: &Value) {
+    for field in ["from", "to", "text", "comment", "author"] {
+        note[field] = read[field].clone();
+    }
+    let gesture = |field: &str| GESTURES.iter().any(|(_, fields)| fields.contains(&field));
+    for (field, value) in read["review"].as_object().into_iter().flatten().filter(|(f, _)| !gesture(f)) {
+        note["review"][field] = value.clone();
+    }
+}
+
+/// La copie de l'éditeur et celle du store : la lecture la plus récente, et de
+/// chaque geste le dernier.
+pub fn reconcile(note: &mut Value, stored: &Value) {
+    if date(stored, "/readAt") > date(note, "/readAt") {
+        renew(note, stored);
+    }
+    for (at, fields) in GESTURES {
+        if date(stored, at) > date(note, at) {
+            for field in fields {
+                note["review"][field] = stored["review"][field].clone();
+            }
+        }
+    }
+}
+
 /// L'auteur, l'éditeur ou l'agent y ont déjà fait quelque chose.
 pub fn is_touched(note: &Value) -> bool {
-    let review = ["stateAt", "chatAt", "refused", "accepted", "likely"];
-    note.get("thread").and_then(Value::as_array).is_some_and(|t| !t.is_empty()) || review.iter().any(|f| note["review"].get(f).is_some_and(|v| !v.is_null()))
+    note["thread"].as_array().is_some_and(|t| !t.is_empty()) || GESTURES.iter().any(|(at, _)| date(note, at) > 0)
 }

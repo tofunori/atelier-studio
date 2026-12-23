@@ -37,7 +37,7 @@ mod round;
 mod samples;
 mod sent;
 
-use desk::{Desk, NOTES, Refusal};
+use desk::{Desk, NOTES, ROUNDS, Refusal};
 use round::{Against, Ask, Received};
 
 /// Valeur de `by` des notes du relecteur.
@@ -348,6 +348,29 @@ fn ordered(store: &Map<String, Value>, root_key: &str) -> Vec<(String, Value)> {
 
 fn is_reviewer(note: &Value) -> bool {
     note["by"] == REVIEWER_BY
+}
+
+/// L'éditeur enregistre les notes d'un fichier. Celles d'un relecteur ne vont
+/// et viennent que par ses retours, lus ici : l'écran ne ramène pas celle que
+/// le serveur vient de retirer ou de déplacer, n'efface pas celle qu'il n'a
+/// pas encore montrée, et ne défait rien de plus récent que lui.
+pub fn keep_reviewer_notes(store: &Value, rel: &str, saved: &mut Vec<Value>) {
+    let stored: Vec<&Value> = store[rel].as_array().into_iter().flatten().filter(|n| is_reviewer(n)).collect();
+    let rounds = || store.as_object().into_iter().flatten().filter(|(key, _)| key.starts_with(ROUNDS)).flat_map(|(_, list)| list.as_array().into_iter().flatten());
+    saved.retain_mut(|note| {
+        if !is_reviewer(note) {
+            return true;
+        }
+        match stored.iter().find(|n| n["id"] == note["id"]) {
+            Some(known) => notes::reconcile(note, known),
+            // Un store refait à neuf ne connaît plus ce retour : l'écran a
+            // la dernière copie de ses notes.
+            None => return !rounds().any(|r| r["rev"] == note["review"]["rev"]),
+        }
+        true
+    });
+    let missing: Vec<Value> = stored.into_iter().filter(|n| !saved.iter().any(|s| s["id"] == n["id"])).cloned().collect();
+    saved.extend(missing);
 }
 
 fn state_of(note: &Value) -> &str {

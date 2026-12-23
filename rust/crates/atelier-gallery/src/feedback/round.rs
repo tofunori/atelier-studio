@@ -12,7 +12,7 @@
 //! Une note que l'auteur a touchée n'est jamais effacée.
 
 use super::desk::{Desk, NOTES, Refusal};
-use super::notes::{Origin, is_touched, is_written, key_of, mark_of, minute, notes_of, round_id, said, text};
+use super::notes::{Origin, is_touched, is_written, key_of, mark_of, minute, notes_of, renew, round_id, said, text};
 use super::sent::{self, Found, Return};
 use super::{is_edit, is_reviewer, now_ms, project, safe_name, state_of};
 use atelier_core::pdf_annots;
@@ -299,24 +299,6 @@ fn place_of(note: &Value) -> String {
     note.pointer("/review/cid").map_or_else(|| key_of(note), Value::to_string)
 }
 
-/// Une note relue : sa place et sa proposition sont neuves, le reste demeure.
-fn renewed(mut note: Value, fresh: Value) -> Value {
-    let decided = note.pointer("/review/stateAt").is_some();
-    let Value::Object(fresh) = fresh else { return note };
-    for (field, value) in fresh {
-        match (field.as_str(), value) {
-            ("id" | "at", _) => {}
-            ("review", Value::Object(review)) => {
-                for (field, value) in review.into_iter().filter(|(f, _)| !(decided && f == "state")) {
-                    note["review"][field] = value;
-                }
-            }
-            (_, value) => note[field] = value,
-        }
-    }
-    note
-}
-
 /// L'auteur a-t-il renvoyé une autre copie entre ces deux rondes ?
 fn sent_between(old: &Value, new: &Value) -> bool {
     let copy = text(new, "/sent/print");
@@ -355,11 +337,17 @@ fn weave(store: &mut Map<String, Value>, rounds_key: &str, reading: Reading) -> 
             match again.get(text(note, "/id")).and_then(|&i| fresh[i].take()) {
                 Some((home, new)) => {
                     out.known += 1;
-                    if state_of(note) == "done" && note.pointer("/review/stateAt").is_some() {
+                    let decided = note["review"]["stateAt"].is_u64();
+                    if decided && state_of(note) == "done" {
                         continue;
                     }
-                    let note_now = renewed(note.take(), new);
-                    if home == *key { *note = note_now } else { moved.push((home, note_now)) }
+                    renew(note, &new);
+                    if !decided {
+                        note["review"]["state"] = new["review"]["state"].clone();
+                    }
+                    if home != *key {
+                        moved.push((home, note.take()));
+                    }
                 }
                 None if only_renew || is_touched(note) => {}
                 None => {
@@ -430,7 +418,7 @@ fn others(store: &Map<String, Value>, since: &HashMap<String, bool>) -> Vec<Othe
             edit: is_edit(n),
             open: state_of(n) == "todo",
             touched: is_touched(n),
-            settled: n.pointer("/review/settled").is_some(),
+            settled: !text(n, "/review/settled").is_empty(),
             resent,
             twin: false,
         })

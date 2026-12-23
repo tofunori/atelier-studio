@@ -5,6 +5,10 @@ use atelier_core::{find_tex_root, safe_project_path};
 use axum::http::StatusCode;
 use std::path::{Path, PathBuf};
 
+/// Entrées du store : les notes d'un fichier, les retours d'un document.
+pub const NOTES: &str = "tex-comments:";
+pub const ROUNDS: &str = "tex-review:";
+
 /// Pourquoi une demande n'aboutit pas : le code HTTP et ce qu'on en dit.
 pub type Refusal = (StatusCode, String);
 
@@ -47,7 +51,7 @@ impl Desk {
 
     /// Entrée du store où sont inscrits les retours du document.
     pub fn rounds_key(&self) -> String {
-        format!("tex-review:{}", self.shown(&self.root))
+        format!("{ROUNDS}{}", self.shown(&self.root))
     }
 
     /// Dossier du store et des copies gardées.
@@ -56,4 +60,3 @@ impl Desk {
     }
 }
 
-pub const NOTES: &str = "tex-comments:";
