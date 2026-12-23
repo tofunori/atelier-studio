@@ -716,7 +716,17 @@ header button.on:not(:disabled){background:var(--toolbar-active);color:var(--too
 .pdfpage .textLayer .markedContent span:not(.markedContent){--font-height:0;font-size:calc(var(--text-scale-factor) * var(--font-height));--scale-x:1;--rotate:0deg;transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
 .pdfpage .textLayer .markedContent{display:contents}
 .pdfpage .textLayer ::selection{background:var(--cm-selection)}
-@media(max-width:760px){#split:not(:has(#right.reading)){flex-direction:column}#split:not(:has(#right.reading)) #left{width:100%!important;min-height:52%;flex:1}#split:not(:has(#right.reading)) #right{min-height:40%;flex:1;border-top:1px solid var(--border)}}
+@media(max-width:760px){#split:not(:has(#right.reading)){flex-direction:column}#split:not(:has(#right.reading)) #left{width:100%!important;min-height:var(--stack-text,52%);flex:1}#split:not(:has(#right.reading)) #right{min-height:var(--stack-page,40%);flex:1;border-top:1px solid var(--border)}}
+/* Volet étroit : la colonne Annotations passe sous le texte, sur toute la largeur.
+   En lecture (côte à côte), la même base fait sa largeur. */
+@media(max-width:760px){#texcPanel{width:auto;flex:0 0 320px}#texcPanel.open~*{--stack-text:0;--stack-page:0}}
+/* Volet étroit ou bas : les fiches du relecteur défilent avec la liste, sinon il
+   n'en reste rien. */
+@media(max-width:760px),(max-height:760px){
+  #texcPanel[data-view="reviewer"]{overflow-y:auto}
+  #texcPanel[data-view="reviewer"] .tp-list{flex:none;overflow:visible}
+  #texcPanel[data-view="reviewer"] .tp-head{position:sticky;top:0;z-index:1;background:inherit}
+}
 .pdf-load-status select{display:block;max-width:100%;min-width:0;margin-top:12px;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--txt);font:12px var(--ui-font)}
 .pdf-variants{border-top:1px solid var(--border);margin-top:4px;padding-top:4px}
 .pdf-variants[hidden]{display:none}
@@ -921,6 +931,8 @@ header button.on:not(:disabled){background:var(--toolbar-active);color:var(--too
 #toolbarActions>#outlineBtn,#toolbarActions>#rewrapAllBtn,#toolbarActions>#texcBtn,#compileActions>#popPdf{display:none}
 #morePop>button{width:100%;height:auto;min-height:28px;padding:4px 8px;border-radius:6px;font-size:var(--fs-body-s, 12px);font-weight:400;display:flex;align-items:center;justify-content:space-between;gap:16px;text-align:left}
 #morePop>button:hover{background:var(--surface-hover,var(--card2))}
+#morePop>button[hidden]{display:none}
+#morePop>#moreReviewDismiss:not([hidden]){display:block;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:420px){#build span{display:none}#build{width:28px;padding:0}#revisionMenu summary{padding-inline:5px}}
 
 /* Single-row LaTeX toolbar: views, review, wrapping, then output actions. */
@@ -1404,6 +1416,29 @@ body.tbx #diffGrp.tb-diff-off #dvNav>:not(#diffTag),
 body.tbx #diffGrp.tb-diff-off #diffPrev,
 body.tbx #diffGrp.tb-diff-off #diffNext,
 body.tbx #diffGrp.tb-diff-off #diffAcceptAll{display:none!important}
+
+/* L'aller-retour Word (reviewer_step.ts) : la prochaine étape, en toutes
+   lettres. Un point bleu quand un retour attend ; pendant la ronde, l'anneau
+   dit ce qui est fait et le nombre ce qui reste. Barre étroite : le nom cède
+   sa place avant les outils. */
+#reviewBtn{display:inline-flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;height:28px;padding:0 8px;overflow:hidden;
+  background:var(--doc-on,color-mix(in srgb,var(--txt) 10%,transparent));color:var(--text-primary,var(--txt));
+  font:var(--fs-body-s, 12px)/1 var(--ui-font);white-space:nowrap}
+#reviewBtn[hidden]{display:none}
+#reviewBtn:hover{background:color-mix(in srgb,var(--txt) 14%,transparent);color:var(--text-primary,var(--txt))}
+#reviewBtn.is-reading{color:var(--text-secondary,var(--muted));cursor:default}
+#reviewBtn.is-drop{box-shadow:inset 0 0 0 1px var(--status-info,var(--accent))}
+#reviewBtn .tb-who{min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:1.5}
+#reviewBtn .tb-new{flex:none;width:6px;height:6px;border-radius:999px;background:var(--status-info,var(--accent))}
+#reviewBtn .tb-left{flex:none;color:var(--text-secondary,var(--muted));font-variant-numeric:tabular-nums}
+#reviewBtn .tb-ring{width:14px;height:14px;stroke-width:3}
+/* Une phrase sous le bouton après une lecture, quand il y a quelque chose à dire. */
+.tb-say{position:fixed;z-index:400;box-sizing:border-box;max-width:min(320px,calc(100vw - 16px));padding:12px 16px;border-radius:10px;
+  background:var(--bg-pop,var(--surface-overlay,var(--card)));box-shadow:var(--elevation-overlay,var(--elev));
+  font:var(--fs-body-s, 12px)/1.5 var(--ui-font);color:var(--text-primary,var(--txt));animation:pop-fade var(--motion-fast,120ms) ease-out}
+.tb-say .texr-ghost{display:block;margin:4px 0 0 -8px}
+.tb-say .texr-ghost:last-child{margin-bottom:-4px}
+@media (prefers-reduced-motion:reduce){.tb-say{animation:none}}
 
 #tbCustom{position:fixed;z-index:400;display:none;width:320px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow-y:auto;box-sizing:border-box;padding:4px;
   background:var(--surface-overlay,var(--card));border:0;border-radius:10px;box-shadow:var(--elevation-overlay,var(--elev));

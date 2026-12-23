@@ -84,6 +84,7 @@
   </span>
   <span class="grp" id="chatActions"><button id="chatAdd" aria-label="Ajouter au chat" title="Ajouter ce fichier au chat"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-6l-5 4v-4H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z"/><path d="M12 7.6v4.8M9.6 10h4.8"/></svg></button></span>
   <span class="grp editonly" id="toolbarActions">
+    <button type="button" id="reviewBtn" hidden></button>
     <button id="outlineBtn" aria-label="Plan du document" title="Plan du document (&#8984;&#8679;O)"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list-tree" aria-hidden="true" focusable="false"><path d="M8 5h13"></path><path d="M13 12h8"></path><path d="M13 19h8"></path><path d="M3 10a2 2 0 0 0 2 2h3"></path><path d="M3 5v12a2 2 0 0 0 2 2h3"></path></svg></button>
     <button id="findBtn" style="display:none" title="Rechercher (&#8984;F)" aria-label="Rechercher"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" aria-hidden="true" focusable="false"><path d="m21 21-4.34-4.34"></path><circle cx="11" cy="11" r="8"></circle></svg></button>
     <button id="rewrapAllBtn" aria-label="Reformater les lignes du document" title="Reformater les lignes du document (&#8679;&#8997;Q)"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-text-wrap" aria-hidden="true" focusable="false"><path d="m16 16-3 3 3 3"></path><path d="M3 12h14.5a1 1 0 0 1 0 7H13"></path><path d="M3 19h6"></path><path d="M3 5h18"></path></svg><span id="rewrapAutoDot"></span></button>
@@ -107,6 +108,7 @@
     <button type="button" role="menuitem" data-act="open">Ouvrir un fichier&hellip;</button>
     <button type="button" role="menuitem" data-act="poppdf">Ouvrir le PDF dans un onglet</button>
     <button type="button" role="menuitem" data-act="reviewimport" id="moreReviewImport">Importer un retour Word (.docx)&hellip;</button>
+    <button type="button" role="menuitem" data-act="reviewdismiss" id="moreReviewDismiss" hidden></button>
     <div class="mp-sep" role="separator"></div>
     <div class="mp-head">Compilation</div>
     <button type="button" role="menuitem" data-act="console">Console de compilation</button>
