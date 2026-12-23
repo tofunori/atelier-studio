@@ -21,7 +21,7 @@
 [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"],
 [data-slot="select-content"], [data-slot="popover-content"],
 [data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"],
-.ui-menu-surface, .composer-menu, .suggest, .sel-toolbar, .anno-editor, .goal-bar-details {
+.ui-menu-surface, .composer-menu, .suggest, .sel-toolbar, .goal-bar-details {
   --border: var(--chrome-line);
   --border-subtle: var(--chrome-line);
   --sh-border: var(--chrome-line);

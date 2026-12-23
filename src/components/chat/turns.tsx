@@ -27,7 +27,7 @@ import { ActivityDisclosure, Button, EmptyState, IconButton, RowButton, Tooltip,
 import { Bubble, BubbleContent } from "../shadcn/bubble";
 import { Message, MessageContent, MessageFooter } from "../shadcn/message";
 import { Textarea } from "../shadcn/textarea";
-import { rewordedText, sentMessage, sentMessageName, type UserEvent } from "../../lib/sentMessage";
+import { passageQuestion, rewordedText, sentMessage, sentMessageName, type UserEvent } from "../../lib/sentMessage";
 import { AnnotationCard } from "./AnnotationCard";
 import { PictureThumbs } from "../Pictures";
 import { sendMotion } from "../../lib/chat/sendMotion";
@@ -130,6 +130,7 @@ export const UserTurn = memo(function UserTurn(p: {
   const e = p.event;
   const i = p.index;
   const sent = useMemo(() => sentMessage(e), [e]);
+  const question = useMemo(() => passageQuestion(e.text), [e.text]);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   // Envoi « B · Envol » (2026-11-09) : la bulle d'un message qu'on vient
   // d'envoyer reçoit le texte qui vole depuis le composeur. Au montage
@@ -158,7 +159,10 @@ export const UserTurn = memo(function UserTurn(p: {
     p.onEditSend(i, e.text, rewordedText(e.text, p.editingText));
     p.onEditingChange(null);
   };
-  const passages = sent.passages.map((passage, index) => <AnnotationCard key={index} annotation={passage} />);
+  // La question d'un passage se retouche dans le champ : sa carte ne la répète pas.
+  const passages = sent.passages.map((passage, index) => (
+    <AnnotationCard key={index} annotation={question && p.editingText != null ? { ...passage, comment: "" } : passage} />
+  ));
   return (
     <Message id={`msg-${i}`} align="end" className="chat-message user-message" data-pictures="">
     <MessageContent className="user-wrap">
@@ -282,7 +286,7 @@ export const UserTurn = memo(function UserTurn(p: {
           </span>
         )}
         {e.text.trim() && <CopyMessageAction text={e.text} />}
-        <MessageAction label={t("action.edit-resend")} onClick={() => p.onEditingChange(sent.text)}>
+        <MessageAction label={t("action.edit-resend")} onClick={() => p.onEditingChange(question ?? sent.text)}>
           <PencilIcon />
         </MessageAction>
         <MessageAction label={t("chat.revert-title")} onClick={() => setRevertAsked(true)}>

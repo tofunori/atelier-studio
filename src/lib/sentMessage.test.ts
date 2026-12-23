@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { promptWithAttachments } from "./turnPayload";
-import { resentMessage, rewordedText, sentMessage, sentMessageName, type UserEvent } from "./sentMessage";
+import { passageQuestion, resentMessage, rewordedText, sentMessage, sentMessageName, type UserEvent } from "./sentMessage";
 
 const PREVIEW = ".fig_thumbs/annotation-previews/pente_annot_1792458432.png";
 const ENVELOPE = `${PREVIEW}
@@ -83,8 +83,19 @@ describe("rewordedText", () => {
   it("change les mots et garde ce qui les suit", () => {
     expect(rewordedText("Avant", " Après ")).toBe("Après");
     expect(rewordedText(`Avant\n\n${PASSAGE}`, "Après")).toBe(`Après\n\n${PASSAGE}`);
-    expect(rewordedText(PASSAGE, "Après")).toBe(`Après\n\n${PASSAGE}`);
     expect(rewordedText(`Avant\n\n${ENVELOPE}\n\n${PASSAGE}`, "Après")).toBe(`Après\n\n${ENVELOPE}\n\n${PASSAGE}`);
+  });
+
+  it("change la question posée sur un passage seul", () => {
+    expect(passageQuestion(PASSAGE)).toBe("Pourquoi 0,6 ?");
+    expect(rewordedText(PASSAGE, "D'où vient 0,6 ?")).toBe(PASSAGE.replace("Pourquoi 0,6 ?", "D'où vient 0,6 ?"));
+    const emptied = rewordedText(PASSAGE, " ");
+    expect(sentMessage(user({ text: emptied })).passages[0]).toMatchObject({ quote: "Le seuil vaut 0,6", comment: "" });
+    // Sans question, avec des mots ou à côté d'une autre annotation : les mots se tapent au-dessus.
+    expect(rewordedText(emptied, "Après")).toBe(`Après\n\n${emptied}`);
+    for (const text of [emptied, `Avant\n\n${PASSAGE}`, `${PASSAGE}\n\n${PASSAGE}`, `${ENVELOPE}\n\n${PASSAGE}`]) {
+      expect(passageQuestion(text)).toBeNull();
+    }
   });
 });
 

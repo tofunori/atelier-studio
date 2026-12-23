@@ -2,7 +2,7 @@
 // cités, les figures annotées, les images et les cartes de fichiers. Les
 // formes anciennes (archives d'avant le 2026-12-23) et celles de l'iPhone ou
 // des automatisations se lisent ici, nulle part ailleurs.
-import { annotationCards, isAnnotationLabel, type AnnotationCard } from "./annotationCards";
+import { annotationCards, isAnnotationLabel, NO_COMMENT, type AnnotationCard } from "./annotationCards";
 import type { DraftAttachment } from "./chatDraftStore";
 import { splitFigureEnvelopes } from "./figureEnvelope";
 import { isPastedName, pictureName } from "./pictures";
@@ -70,9 +70,19 @@ export function sentMessage(event: UserEvent): SentMessage {
   return { text, passages, figures: [...inEnvelopes, ...annotated], pictures, files, automated };
 }
 
+/** Question posée sur un seul passage cité, quand rien d'autre n'a été tapé :
+ *  c'est elle qu'on retouche, pas un champ vide au-dessus. */
+export function passageQuestion(text: string): string | null {
+  if (splitFigureEnvelopes(text).figures.length) return null;
+  const { prompt, cards } = annotationCards(text);
+  return !prompt.trim() && cards.length === 1 ? cards[0].comment || null : null;
+}
+
 /** Texte d'un message dont on a changé les mots : les passages cités et les
  *  figures annotées, écrits à leur suite, restent tels quels. */
 export function rewordedText(text: string, words: string): string {
+  const question = passageQuestion(text);
+  if (question) return text.trimEnd().slice(0, -question.length) + (words.trim() || NO_COMMENT);
   const { prompt, cards } = annotationCards(text);
   const envelope = splitFigureEnvelopes(text).figures[0];
   const start = Math.min(cards.length ? prompt.length : text.length, envelope ? text.indexOf(envelope.text) : text.length);
