@@ -30,7 +30,9 @@
 
 
 
-/** Les paragraphes du corps au rang `from` et après ont avancé de `by`. */
+
+
+/** Les paragraphes du corps au rang `from` et après ont avancé de `by`, et leurs tableaux de `tables`. */
 
 /** Les paragraphes [from, to) deviennent [at, end). `shape` : même découpage
  *  (mêmes blocs, mêmes cellules), seul leur contenu change. */
@@ -59,10 +61,12 @@ function createDocxModelApi() {
     const n = /^p(\d+)$/.exec(ref);
     return n && Number(n[1]) >= s.from ? `p${Number(n[1]) + s.by}` : ref;
   }
-  /** Le paragraphe `by` rangs plus loin : sa légende, sa voisine, avance avec lui. */
-  function movedPara                    (p   , by        )    {
-    if (!by) return p;
+  /** Le paragraphe `by` rangs et `tables` tableaux plus loin : sa légende, sa
+   *  voisine, avance avec lui. */
+  function movedPara                    (p   , by        , tables = 0)    {
+    if (!by && !(tables && p.cell)) return p;
     const q = { ...p, id: p.id.replace(/p(\d+)$/, (_, n) => `p${Number(n) + by}`) };
+    if (p.cell) q.cell = [p.cell[0] + tables, p.cell[1], p.cell[2]];
     if (p.figure?.caption) q.figure = { ...p.figure, caption: p.figure.caption.replace(/p(\d+)$/, (_, n) => `p${Number(n) + by}`) };
     return link(q, p);
   }
@@ -113,7 +117,7 @@ function createDocxModelApi() {
       if (sp && sp.start + sp.remove > list.length) return null;
       if (!sp && !shift) continue;
       let head = sp ? list.slice(0, sp.start) : list, tail = sp ? list.slice(sp.start + sp.remove) : [];
-      if (shift && key === "paragraphs") tail = tail.map((p) => movedPara(p, shift.by));
+      if (shift && key === "paragraphs") tail = tail.map((p) => movedPara(p, shift.by, shift.tables));
       else if (shift) {
         const move = (c     ) => {
           const to = c.paragraph ? movedRef(c.paragraph, shift) : c.paragraph;
@@ -180,6 +184,8 @@ function createDocxModelApi() {
       for (let k = 0; k < len; k++) {
         const c = P[p + k].cell, e = N[n + k].cell;
         if (!c !== !e || (c && e && (c[1] !== e[1] || c[2] !== e[2]))) return false;
+        // Une rangée se cache quand tout y est caché : redessinée avec son tableau.
+        if (c && (P[p + k].no_read !== N[n + k].no_read || P[p + k].no_original !== N[n + k].no_original)) return false;
       }
       return true;
     };

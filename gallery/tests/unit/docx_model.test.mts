@@ -41,6 +41,19 @@ test("une Entrée au début ne laisse rien à redessiner dans la suite", () => {
   assert.equal(m.paragraphs[1].id, "p1", "l'état d'avant est intact");
 });
 
+test("un tableau de moins au début décale les suivants sans rien redessiner", () => {
+  const cell = (table: number, r: number, t: string): Partial<Para> => ({text: t, cell: [table, r, 0]});
+  const P = list(["Un.", cell(0, 0, "a"), cell(0, 1, "b"), "Deux.", cell(1, 0, "c"), "Trois.", cell(2, 0, "d")]);
+  const m = {revision: "a", paragraphs: P, changes: [{id: 1, paragraph: "p4"}], comments: []};
+  const n = applyDelta(m, {base: "a", revision: "b", shift: {from: 3, by: -2, tables: -1}, paragraphs: {start: 1, remove: 2, insert: []}});
+  assert.deepEqual(n.paragraphs, list(["Un.", "Deux.", cell(0, 0, "c"), "Trois.", cell(1, 0, "d")]));
+  assert.equal(n.changes[0].paragraph, "p2");
+  assert.deepEqual(hunks(P, n.paragraphs), [{from: 1, to: 3, at: 1, end: 1, shape: false}]);
+  // Un tableau de plus, autant de paragraphes : le rang seul change encore.
+  const k = applyDelta(m, {base: "a", revision: "b", shift: {from: 3, by: 0, tables: 1}, paragraphs: {start: 1, remove: 2, insert: list(["", cell(0, 0, "a"), cell(1, 0, "b")]).slice(1)}});
+  assert.deepEqual(k.paragraphs.map((p: Para) => p.cell?.[0]), [undefined, 0, 1, undefined, 2, undefined, 3]);
+});
+
 test("un delta d'une autre révision, ou qui déborde, ne s'applique pas", () => {
   const m = {revision: "a", paragraphs: list(["Un."]), changes: [], comments: []};
   assert.equal(applyDelta(m, {base: "z", revision: "b"}), null);
@@ -67,6 +80,14 @@ test("une retouche sur place garde les blocs ; un tableau se reprend entier quan
   assert.deepEqual(hunks(P, typed), [{from: 1, to: 5, at: 1, end: 5, shape: true}]);
   const row = list(["Un.", cell(0, 0, "a"), cell(0, 1, "b"), cell(1, 0, ""), cell(1, 1, ""), cell(2, 0, "c"), cell(2, 1, "d"), "Deux."]);
   assert.deepEqual(hunks(P, row), [{from: 1, to: 5, at: 1, end: 7, shape: false}]);
+  // Une rangée barrée disparaît de la Lecture : le tableau se redessine entier.
+  const struck = reread(P);
+  struck[3].no_read = struck[4].no_read = true;
+  assert.deepEqual(hunks(P, struck), [{from: 1, to: 5, at: 1, end: 5, shape: false}]);
+  // Un paragraphe ordinaire barré garde sa place : lui seul se reprend.
+  const gone = reread(P);
+  gone[5].no_read = true;
+  assert.deepEqual(hunks(P, gone), [{from: 5, to: 6, at: 5, end: 6, shape: true}]);
   // Deux tableaux qui se touchent ne se confondent pas.
   const two = list(["Un.", cell(0, 0, "a"), cell(0, 1, "b"), cell(0, 0, "c", 1), cell(0, 1, "d", 1), "Deux."]);
   const h = hunks(P, two);

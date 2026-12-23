@@ -82,6 +82,9 @@ function createDocxPagesApi() {
     let page = 0;
     let force = false;
     const topAt = (b: number) => blocks[b].y + shift[b];
+    // Rien à l'écran (barré en entier, vu en Lecture) : il ne compte pas, et
+    // ne sépare pas un titre du texte qu'il garde avec lui.
+    const hidden = (b: number) => !blocks[b].h && !blocks[b].lines.length;
     // Pousse le bloc `b`, et ce qui part avec lui, jusqu'à la hauteur `target`.
     const push = (b: number, target: number) => {
       const h = snap(target - (blocks[b].y - blocks[b].lead + shift[b]));
@@ -90,14 +93,14 @@ function createDocxPagesApi() {
       shift[b] = sum;
       page++;
     };
-    const chained = (j: number, box: number) => !blocks[j].row && !!blocks[j].next && blocks[j].box === box;
+    const chained = (j: number, box: number) => hidden(j) || (!blocks[j].row && !!blocks[j].next && blocks[j].box === box);
     // Une chaîne « garder avec le suivant » plus longue qu'une feuille (une
     // bibliographie entière) se coupe comme du texte courant.
     const tooLong = (b: number) => {
       const box = blocks[b].box;
       let head = b, tail = b;
       while (head > 0 && chained(head - 1, box)) head--;
-      while (tail + 1 < n && chained(tail, box) && blocks[tail + 1].box === box) tail++;
+      while (tail + 1 < n && chained(tail, box) && (hidden(tail + 1) || blocks[tail + 1].box === box)) tail++;
       const t = blocks[tail], lines = t.lines;
       const reach = lines.length ? lines[Math.min(lines.length - 1, 3)] : t.h;
       return t.y + reach - blocks[head].y > room;
@@ -106,6 +109,7 @@ function createDocxPagesApi() {
     for (let b = 0; b < n; b++) {
       const bl = blocks[b];
       shift[b] = sum;
+      if (hidden(b)) continue;
       if (bl.row) {
         const top = topAt(b);
         page = Math.max(page, pageAt(top));
@@ -114,7 +118,6 @@ function createDocxPagesApi() {
         continue;
       }
       const lines = bl.lines, m = lines.length >> 1;
-      // Rien à l'écran (paragraphe masqué par la vue) : il ne compte pas.
       if (!m) continue;
       page = Math.max(page, pageAt(topAt(b) + lines[0]));
       if ((force || (bl.fresh && b > 0)) && topAt(b) > topOf(page) + 1) push(b, topOf(page + 1));
@@ -142,6 +145,7 @@ function createDocxPagesApi() {
           let k = b;
           while (k > 0 && chained(k - 1, bl.box) && topAt(k - 1) > topOf(page) + 1) k--;
           if (k !== b && tooLong(b)) k = b;
+          while (hidden(k)) k++;
           if (topAt(k) > topOf(page) + 1) {
             // Comme Word, l'espace avant disparaît en haut d'une feuille après un saut naturel.
             push(k, topOf(page + 1) - blocks[k].before);

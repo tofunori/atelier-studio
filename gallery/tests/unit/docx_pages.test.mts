@@ -109,8 +109,17 @@ test("sauts forcés : dans un paragraphe, à sa fin, et avant un paragraphe", ()
   assert.equal(tail.pages, 2);
   // En tête de document, « saut de page avant » ne crée pas de feuille vide.
   assert.deepEqual(cutsOf(run([{n: 2, fresh: true}, {n: 2}])), []);
-  // Un paragraphe masqué par la vue ne consomme pas le saut.
+  // Un paragraphe ou une rangée masqués par la vue ne consomment pas le saut.
   assert.deepEqual(cutsOf(run([{n: 5, tail: true}, {n: 0}, {n: 1}])), [[2, 0]]);
+  assert.deepEqual(cutsOf(run([{n: 5, tail: true}, {n: 0, row: true}, {n: 0, fresh: true}, {n: 1}])), [[3, 0]]);
+});
+
+test("ce que la vue masque ne sépare pas un titre de son texte", () => {
+  // Le titre part avec son texte ; la coupure se pose devant un bloc à l'écran.
+  assert.deepEqual(cutsOf(run([{n: 31}, {n: 1, next: true}, {n: 0}, {n: 0, row: true}, {n: 6}])), [[1, 0]]);
+  const r = run([{n: 32}, {n: 0}, {n: 6, before: 24}]);
+  assert.deepEqual(cutsOf(r), [[2, 0]]);
+  assert.equal(placed(r)[2][0][0], TOP(1) + 2);
 });
 
 test("une rangée de tableau passe entière, avec ou sans saut forcé avant elle", () => {

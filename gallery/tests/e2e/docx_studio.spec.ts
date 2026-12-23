@@ -95,10 +95,11 @@ test('docx: la frappe, Entrée et le retour arrière arrivent en suivi signé da
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   await open(page, project);
-  // Marge de revue : une pastille par paragraphe modifié, une fiche par commentaire.
-  await expect(page.locator('#cards .it.grp')).toHaveCount(9);
+  // Marge de revue : une pastille par paragraphe modifié (une seule pour la
+  // rangée ajoutée et ses deux cellules), une fiche par commentaire.
+  await expect(page.locator('#cards .it.grp')).toHaveCount(7);
   await expect(page.locator('#cards .it[data-key="c1"]')).toContainText('Pourquoi 0,6');
-  await expect(page.locator('#foot')).toContainText('11 modifications');
+  await expect(page.locator('#foot')).toContainText('9 modifications');
 
   await caretAfter(page, 2, 'retenu ici');
   await page.keyboard.type(', fixé a priori,');
@@ -1303,11 +1304,11 @@ test("docx: une figure se déplace à la main avec sa légende, en suivi, et se 
   // Lecture : l'ancienne place ne laisse ni figure ni ligne vide.
   await page.locator('#ddView').click();
   await page.locator('.menu.show .mi', {hasText: 'Lecture'}).click();
-  await expect(page.locator('#paper .d-p.mv-old').first()).toBeHidden();
+  await expect(page.locator('#paper .d-p.no-read').first()).toBeHidden();
   await expect(page.locator('#paper .chip.fig img:visible')).toHaveCount(1);
   await page.locator('#ddView').click();
   await page.locator('.menu.show .mi', {hasText: 'Révision'}).click();
-  await expect(page.locator('#paper .d-p.mv-old').first()).toBeVisible();
+  await expect(page.locator('#paper .d-p.no-read').first()).toBeVisible();
 
   // Refuser la fiche la remet à sa place, sans trace.
   await page.locator('#cards .ch.mv [data-act="rejectAll"]').click();

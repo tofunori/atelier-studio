@@ -24,13 +24,15 @@ export type DocxPara = {
   story?: string;
   /** Tableau, rangée, cellule. */
   cell?: [number, number, number];
+  /** Absent de la Lecture, de l'Original : barré ou ajouté en entier. */
+  no_read?: boolean; no_original?: boolean;
   /** `caption` : rang de la légende voisine. */
   figure?: { caption?: string };
   /** Numéro de liste : compté, il change sans que le paragraphe change. */
   num?: { label: string; read?: string; original?: string };
 };
-/** Les paragraphes du corps au rang `from` et après ont avancé de `by`. */
-export type DocxShift = { from: number; by: number };
+/** Les paragraphes du corps au rang `from` et après ont avancé de `by`, et leurs tableaux de `tables`. */
+export type DocxShift = { from: number; by: number; tables?: number };
 /** Les paragraphes [from, to) deviennent [at, end). `shape` : même découpage
  *  (mêmes blocs, mêmes cellules), seul leur contenu change. */
 export type DocxHunk = { from: number; to: number; at: number; end: number; shape: boolean };
@@ -58,10 +60,12 @@ function createDocxModelApi() {
     const n = /^p(\d+)$/.exec(ref);
     return n && Number(n[1]) >= s.from ? `p${Number(n[1]) + s.by}` : ref;
   }
-  /** Le paragraphe `by` rangs plus loin : sa légende, sa voisine, avance avec lui. */
-  function movedPara<P extends DocxPara>(p: P, by: number): P {
-    if (!by) return p;
+  /** Le paragraphe `by` rangs et `tables` tableaux plus loin : sa légende, sa
+   *  voisine, avance avec lui. */
+  function movedPara<P extends DocxPara>(p: P, by: number, tables = 0): P {
+    if (!by && !(tables && p.cell)) return p;
     const q = { ...p, id: p.id.replace(/p(\d+)$/, (_, n) => `p${Number(n) + by}`) };
+    if (p.cell) q.cell = [p.cell[0] + tables, p.cell[1], p.cell[2]];
     if (p.figure?.caption) q.figure = { ...p.figure, caption: p.figure.caption.replace(/p(\d+)$/, (_, n) => `p${Number(n) + by}`) };
     return link(q, p);
   }
@@ -112,7 +116,7 @@ function createDocxModelApi() {
       if (sp && sp.start + sp.remove > list.length) return null;
       if (!sp && !shift) continue;
       let head = sp ? list.slice(0, sp.start) : list, tail = sp ? list.slice(sp.start + sp.remove) : [];
-      if (shift && key === "paragraphs") tail = tail.map((p) => movedPara(p, shift.by));
+      if (shift && key === "paragraphs") tail = tail.map((p) => movedPara(p, shift.by, shift.tables));
       else if (shift) {
         const move = (c: any) => {
           const to = c.paragraph ? movedRef(c.paragraph, shift) : c.paragraph;
@@ -179,6 +183,8 @@ function createDocxModelApi() {
       for (let k = 0; k < len; k++) {
         const c = P[p + k].cell, e = N[n + k].cell;
         if (!c !== !e || (c && e && (c[1] !== e[1] || c[2] !== e[2]))) return false;
+        // Une rangée se cache quand tout y est caché : redessinée avec son tableau.
+        if (c && (P[p + k].no_read !== N[n + k].no_read || P[p + k].no_original !== N[n + k].no_original)) return false;
       }
       return true;
     };
