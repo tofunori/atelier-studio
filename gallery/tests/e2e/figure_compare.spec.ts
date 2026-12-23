@@ -68,6 +68,12 @@ test('compare slider drags on the compositor only, without rebuilding the stage'
   // A click away from the handle still sets the split there.
   await page.mouse.click(box.x+box.width*.25,y);
   await expect(handle).toHaveAttribute('aria-valuenow','25');
+  // The handle is caught while it still glides to where a key sent it: the split comes to the pointer.
+  await split.evaluate(el=>el.style.setProperty('--motion-fast','600s'));
+  await handle.focus();await page.keyboard.press('End');await expect(handle).toHaveAttribute('aria-valuenow','100');
+  await page.mouse.click(box.x+box.width*.25+1,y);
+  await expect(handle).toHaveAttribute('aria-valuenow','25');
+  await split.evaluate(el=>el.style.removeProperty('--motion-fast'));
   // Keyboard: arrows by 5 %, Shift by 1 %, Home and End.
   await handle.focus();
   await page.keyboard.press('ArrowRight');await expect(handle).toHaveAttribute('aria-valuenow','30');

@@ -6873,6 +6873,8 @@
   function openLane(auto = false) {
     if (auto && (laneOff || paneWait || !document.body.classList.contains("no-lane"))) return;
     settleStretch();
+    // Les feuilles d'abord : leur barre de défilement compte dans la place à demander.
+    flushLines();
     const b = document.body.classList;
     laneOff = false;
     laneHere = true;

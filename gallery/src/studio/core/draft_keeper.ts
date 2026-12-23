@@ -91,12 +91,14 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
 
   const write = (): Promise<void> => enqueue(async () => {
     if (!path || discarded || !options.isDirty()) return;
-    const response = await fetchImpl("/draft", {
+    // Dès l'envoi, pas à la réponse : un enregistrement fait pendant le trajet
+    // doit effacer ce brouillon, sinon il reviendrait à la prochaine ouverture.
+    mayExist = true;
+    await fetchImpl("/draft", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: payload(),
     });
-    if (response.ok) mayExist = true;
   });
 
   const clear = (): Promise<void> => enqueue(async () => {

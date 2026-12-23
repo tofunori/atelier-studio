@@ -159,15 +159,12 @@ export async function openReleasesPage() {
   try { await invoke("update_open_releases"); } catch { /* rien à faire */ }
 }
 
+/** Muette quand Atelier est devant : la carte suffit. */
 async function notifyAway(info: UpdateInfo) {
-  if (!document.hidden && document.hasFocus()) return;
   try {
-    const [{ init }, { sendNotification }, { t }] = await Promise.all([
-      import("./notify"), import("@tauri-apps/plugin-notification"), import("./i18n"),
-    ]);
-    if (!(await init())) return;
-    sendNotification({ title: "Atelier", body: t("update.notification", { version: info.version }), autoCancel: true });
-  } catch { /* notifications indisponibles : la carte suffit */ }
+    const [{ notifyUpdateFound }, { t }] = await Promise.all([import("./notify"), import("./i18n")]);
+    await notifyUpdateFound(t("update.notification", { version: info.version }));
+  } catch { /* chargement impossible : la carte suffit */ }
 }
 
 let started = false;
