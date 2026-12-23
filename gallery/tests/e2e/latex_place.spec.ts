@@ -240,6 +240,33 @@ test('latex place: the PDF opens on the passage you write and keeps its page aft
   });
 });
 
+test('latex place: going to a line as the PDF pane or Reading opens or closes gets there', async ({page}) => {
+  await openChapter(page, async ({frame, read, click, heightOf}) => {
+    /** Le bouton et le saut d'un même geste, avant que l'écran ne soit repeint. */
+    const jump = (button: string, n: number) => frame.evaluate(([button, line]) => {
+      const {cm} = window as unknown as StudioWindow;
+      document.getElementById(button as string)!.click();
+      cm.setCursor({line: line as number, ch: 0});
+      cm.scrollIntoView({line: line as number, ch: 0}, 200);
+    }, [button, lineOf(n)] as const);
+    // On lit loin du curseur, puis avec lui.
+    for (const caret of [2, 20]) for (const [button, before] of [['togglePdf', []], ['editBtn', ['togglePdf']], ['readBtn', ['readBtn']]] as const) {
+      await click('editBtn');
+      await read(20, 300, caret);
+      for (const open of before) { await click(open); await page.waitForTimeout(400); }
+      await jump(button, 55);
+      await page.waitForTimeout(400);
+      expect(await heightOf('source', 55), `${button}, curseur en ${caret}`).not.toBeNull();
+      // La ligne se voit déjà : rien ne bouge.
+      if (button === 'readBtn') continue;
+      const top = (await heightOf('source', 55))!;
+      await jump(button === 'togglePdf' ? 'editBtn' : 'togglePdf', 55);
+      await page.waitForTimeout(400);
+      still([await heightOf('source', 55)], top);
+    }
+  });
+});
+
 test('latex place: a figure of Reading opens in the PDF on its page, and Reading is still there afterwards', async ({page}) => {
   await openChapter(page, async ({frame, read, click, heightOf}) => {
     await read(FIGURE, 300);

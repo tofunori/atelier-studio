@@ -242,14 +242,14 @@ test('latex diff place: Reading mode starts from what it shows, and the key deci
 });
 
 test('latex diff place: another line width or the visual editor keep the line in place', async ({page}) => {
-  await withChapter(page, async ({show, painted, editor}) => {
+  await withChapter(page, async ({show, painted, top, editor}) => {
     const line = 'Paragraphe 30 :';
     await show(line, 380, true);
-    for (const width of ['70', 'off', 'win', 'fluid']) still(await painted(line, async () => {
+    const start = await top(line), gestures = [...['70', 'off', 'win', 'fluid'].map((width) => async () => {
       await editor.locator('#moreBtn').click();
       await editor.locator('#morePop [data-act="wrap"]').click();
       await editor.locator(`#wrapMenu .wm-it[data-wrap="${width}"]`).click();
-    }), 380);
-    for (const button of ['#toolbarVisual', '#toolbarVisual']) still(await painted(line, () => editor.locator(button).click()), 380);
+    }), ...Array(2).fill(() => editor.locator('#toolbarVisual').click())];
+    for (const gesture of gestures) still(await painted(line, gesture), start);
   });
 });

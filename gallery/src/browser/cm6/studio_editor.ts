@@ -1092,8 +1092,7 @@ export function createStudioEditor(parent, opts) {
         : toOffset(normalized.from);
       const requestedMargin = Number.isFinite(Number(margin)) ? Number(margin) : 5;
       const yMargin = Math.max(0, Math.min(requestedMargin, Math.max(0, view.scrollDOM.clientHeight - 1)));
-      place.settle();
-      view.dispatch({effects: EditorView.scrollIntoView(scrollTarget, {y: "nearest", yMargin})});
+      place.go(() => view.dispatch({effects: EditorView.scrollIntoView(scrollTarget, {y: "nearest", yMargin})}));
     },
     charCoords: (pos, _mode?:string) => {
       const offset = toOffset(pos);
@@ -1309,9 +1308,8 @@ export function createStudioEditor(parent, opts) {
     passageOnScreen: (k: number) => { const chunk = passagesOf(view.state)[k]; return !!chunk && isOnScreen(view, chunk); },
     /** Amène ce passage sous les yeux ; rien ne bouge s'il s'y trouve déjà. */
     revealPassage: (k: number, room?: {above?: number; below?: number; part?: boolean}) => {
-      place.settle();
       const chunk = passagesOf(view.state)[k];
-      if (chunk) showPassage(view, chunk, room);
+      if (chunk) place.go(() => showPassage(view, chunk, room));
     },
     /** Variante C : décide le bloc qui contient (ou suit) l'offset `ch` du
      * document courant, sans bouton dans le texte. Renvoie la décision

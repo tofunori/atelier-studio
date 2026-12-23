@@ -24,7 +24,10 @@ export interface HeldPlace {
   pin(from: number, to: number): () => void;
   /** Met la rangée de ce signe à cette hauteur de la fenêtre. */
   bring(position: number, top: number): void;
-  /** Sans attendre : avant d'aller ailleurs, ou de lire l'écran. */
+  /** Va ailleurs. Quand un volet s'ouvre ou se ferme dans la même image, y
+   *  retourne une fois la largeur connue. */
+  go(move: () => void): void;
+  /** Sans attendre : avant de lire l'écran. */
   settle(): void;
 }
 
@@ -63,10 +66,12 @@ export function measureNow(view: EditorView): void {
   view.lineBlockAtHeight(0);
 }
 
-/** Fait défiler l'éditeur ; faux quand il ne peut pas aller plus loin. */
+/** Fait défiler l'éditeur, au pixel entier le plus proche : WebKit coupe ce qui
+ *  dépasse, et ces restes s'ajoutaient d'un geste à l'autre. Faux quand il y est
+ *  déjà, ou qu'il ne peut pas aller plus loin. */
 function scrollBy(view: EditorView, pixels: number): boolean {
-  const before = view.scrollDOM.scrollTop;
-  view.scrollDOM.scrollTop = before + pixels / view.scaleY;
+  const before = view.scrollDOM.scrollTop, by = Math.round(pixels / view.scaleY);
+  if (by) view.scrollDOM.scrollTop = before + by;
   return view.scrollDOM.scrollTop !== before;
 }
 
@@ -125,6 +130,13 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
    *  regarder : le texte s'est déjà replié autrement. */
   let last: Place | null = null;
   let ours = Number.NaN;
+  /** Le saut qu'on vient de demander, tant qu'une image ne l'a pas montré. */
+  let going: (() => void) | null = null;
+  let note = (): void => {};
+  /** La même rangée à moins d'un pixel de là où on la voulait : elle garde cette
+   *  hauteur-là, et les restes ne s'ajoutent pas d'un geste à l'autre. */
+  const steady = (place: Place | null): Place | null => place && last && place.position === last.position
+    && Math.abs(place.top - last.top) < 1 ? {...place, top: last.top} : place;
 
   /** Au-dessus du passage qu'on décide, rien ne change ; en dessous, le texte
    *  remonte. S'il commence plus haut que l'écran, c'est l'inverse. */
@@ -139,7 +151,7 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
       if (top === null) {
         const position = place.caret ? view.state.selection.main.head : place.position;
         view.dispatch({effects: EditorView.scrollIntoView(EditorSelection.cursor(position, place.side), {y: "start", yMargin: place.top - screenOf(view).top})});
-      } else if (Math.abs(top - place.top) < 1 || !scrollBy(view, top - place.top)) break;
+      } else if (!scrollBy(view, top - place.top)) break;
     }
     restoreAround();
   };
@@ -158,7 +170,7 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
       key: settle,
       read: () => view.state.doc === doc && view.state.selection.eq(selection) && view.scrollDOM.scrollTop === scrolled
         ? (topOf(view, place) ?? place.top) - place.top : 0,
-      write: off => { if (Math.abs(off) >= 1) scrollBy(view, off); },
+      write: off => { if (scrollBy(view, off)) ours = view.scrollDOM.scrollTop; },
     });
   };
 
@@ -167,10 +179,12 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
   const onResize = ViewPlugin.define(view => {
     const {scrollDOM} = view;
     let width = scrollDOM.clientWidth, hidden = !width;
-    const note = (): void => view.requestMeasure({
+    note = () => view.requestMeasure({
       key: onResize,
-      read: () => scrollDOM.clientWidth === width ? readingPlace(view) : last,
-      write: place => { last = place; },
+      // La page a déjà changé, et la place n'est pas encore remise : ce qu'on
+      // voit n'est pas ce qu'on lit.
+      read: () => !hidden && scrollDOM.clientWidth === width && {place: readingPlace(view)},
+      write: seen => { if (seen) { last = steady(seen.place); going = null; } },
     });
     const onScroll = (): void => {
       if (scrollDOM.scrollTop === ours) return;
@@ -183,7 +197,12 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
       hidden = !now;
       if (hidden || (now === width && !back)) return;
       width = now;
-      if (last) { pending ??= {...last}; settle(); } else note();
+      const again = going;
+      going = null;
+      if (!last) { note(); return; }
+      pending ??= {...last};
+      settle();
+      if (again) { again(); measureNow(view); }
     }) : null;
     observer?.observe(scrollDOM);
     scrollDOM.addEventListener("scroll", onScroll, {passive: true});
@@ -207,7 +226,7 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
       // est celle d'avant le premier.
       if (!pending && view.scrollDOM.clientHeight) {
         measureNow(view);
-        pending = aroundPassage(view) || readingPlace(view);
+        pending = aroundPassage(view) || steady(readingPlace(view));
         if (pending) queueMicrotask(settle);
       }
       const restoreAround = keepAround(view);
@@ -222,6 +241,12 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
       const {top: high, bottom} = screenOf(getView());
       pending = {position, side: 1, top: Math.max(high, Math.min(bottom - getView().defaultLineHeight, top))};
       settle();
+    },
+    go(move) {
+      settle();
+      going = move;
+      move();
+      note();
     },
     settle,
   };

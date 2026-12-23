@@ -2737,6 +2737,8 @@ fn compile_publishes_live_progress_and_flags_a_kept_pdf() {
     )
     .unwrap();
     fs::remove_file(srv.root.join("main.log")).unwrap();
+    // Le serveur connaît sa racine sans lien symbolique (`/private/var` sur Mac).
+    let chapter = fs::canonicalize(&chapter).unwrap();
     for (request, same) in [
         (r#"{"path":"main.tex"}"#, false),
         (r#"{"path":"chapitres/un.tex"}"#, true),

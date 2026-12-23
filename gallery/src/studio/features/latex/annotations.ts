@@ -1700,6 +1700,9 @@ export function createLatexAnnotationsController(
       text: String(selection.text), comment: "", kind:"comment",
       number:1 + Math.max(0,...all.map(a=>a.number || 0)),
     };
+    // La capsule date d'un instant : l'agent a pu écrire au-dessus depuis.
+    const activeEditor = editor();
+    if (activeEditor) anchor(current, activeEditor, activeEditor.getValue());
     light(current, Boolean(selection.anchor));
     show(current, true, selection.anchor);
   };

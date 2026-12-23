@@ -831,7 +831,7 @@ test("LaTeX: a fresh Annoter left empty and closed via Escape leaves no mark, no
   win.fetch = async (_url, options?: { body: string; }) => { if (!options) return {ok: true, json: async () => ({annots: []})}; writes.push(JSON.parse(options.body)); return {ok: true, json: async () => ({ok: true})}; };
   const passage = 'Un passage à annoter puis abandonner.', from = {line: 2, ch: 0}, to = {line: 2, ch: passage.length};
   let marked = 0;
-  const editor = {charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => { marked += 1; return {clear(..._args){ marked -= 1; }, find: () => ({from, to})}; }};
+  const editor = {getValue: () => passage, getRange: () => passage, charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => { marked += 1; return {clear(..._args){ marked -= 1; }, find: () => ({from, to})}; }};
   const notes = latex.createLatexAnnotationsController({path: 'paper.tex', getEditor: () => editor, popover: doc.getElementById('pop'), panel: doc.getElementById('panel'), button: doc.getElementById('notes'), postToHost(..._args){}, document: doc, window: win});
   notes.open({text: passage, from, to});
   assert.equal(doc.getElementById('pop').style.display, 'block');

@@ -986,6 +986,9 @@ Cinq causes, dont deux propres au mode Lecture et une au PDF :
 Pour vérifier : `latex_selection.spec.ts` et `latex_pdf_selection.spec.ts` tracent à
 la vraie souris, avant, pendant et après une écriture de l'agent. Un test qui pose la
 sélection par programme ne voit ni la cause 2, ni la 4, ni la 5.
+Vider la sélection avant chaque nouveau tracé : appuyer dans du texte déjà choisi
+commence le glisser-déposer du navigateur, et la sélection ne bouge pas (Linux) ou se
+vide (Mac).
 
 ## 33. D'une vue à l'autre, la même phrase à la même hauteur (2026-12-23)
 
@@ -1024,6 +1027,14 @@ Quatre causes :
   toucher un bloc.
 - L'éditeur retient à chaque défilement la rangée qu'on lit (`onResize` de
   `held_place.ts`) et la remet quand sa largeur change.
+- Aller à une ligne passe par `place.go`. Demandé dans la même image qu'un volet qui
+  s'ouvre ou se ferme, un `scrollIntoView` ordinaire était défait aussitôt : la
+  largeur changeait, et l'ancienne place revenait. Trouvé par la CI du Mac, d'où
+  l'air d'un essai instable.
+- Corriger un défilement par un nombre ENTIER de pixels, arrondi au plus proche.
+  WebKit coupe les fractions : à chaque écriture de l'agent il manquait un demi-pixel,
+  toujours du même côté, et la phrase descendait. Ce qui reste se rend à la
+  correction suivante (`steady`, `owed`).
 - Corriger dans un `ResizeObserver`, jamais dans un `requestAnimationFrame` : il passe
   après la mise en page et avant le dessin, donc le mauvais endroit n'est jamais peint.
 - `overflow-anchor: none` sur `#right`. Chromium corrige de lui-même, WebKit non : sans

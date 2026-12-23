@@ -100,10 +100,13 @@ test('latex selection: in Reading mode a drag over a note, a badge, the outline 
       expect(chosen.length, `${what} : ${chosen.length} signes choisis, ${shown} à l'écran`).toBeLessThanOrEqual(shown);
       return chosen;
     };
+    // Presser dans du texte choisi l'emporterait (le glisser-déposer du navigateur).
+    const none = () => frame.evaluate(() => getSelection()!.removeAllRanges());
     // La note en marge et la pastille sont à la hauteur du paragraphe.
     const beside = await frame.evaluate((top) => [...document.querySelectorAll('.tex-sidenote')].map((one) => one.getBoundingClientRect()).filter((box) => box.top > top - 60)
       .map((box) => ({x: box.left + box.width / 2, y: box.top + 8}))[0]!, y);
     for (const [what, to] of [['une note en marge', {x: beside.x + 120, y: beside.y}], ['une pastille', await middle('.texread-annotation-number')]] as const) {
+      await none();
       await drag([start, to]);
       const chosen = await inside(what);
       expect(chosen.length, what).toBeGreaterThan(5);
@@ -117,10 +120,11 @@ test('latex selection: in Reading mode a drag over a note, a badge, the outline 
       throw new Error('barre pleine');
     });
     for (const [what, to] of [['le plan', await middle('.tr-marge')], ['la barre du haut', {x: bar.x + 120, y: bar.y}]] as const) {
+      await none();
       await drag([start, to]);
       expect((await inside(what)).length, what).toBeGreaterThan(5);
       // Dans l'autre sens, un geste parti de là ne choisit rien.
-      await frame.evaluate(() => getSelection()!.removeAllRanges());
+      await none();
       await drag([to, start]);
       expect(await inside(what), `depuis ${what}`).toBe('');
     }

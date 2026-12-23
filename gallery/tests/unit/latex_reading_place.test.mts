@@ -21,10 +21,11 @@ function openProse(t: test.TestContext, heights: readonly number[]) {
   t.after(() => window.close());
   const doc = window.document, pane = doc.getElementById("pane")!, prose = doc.getElementById("prose")!;
   const sizes = new Map<Element, number>(), source: string[] = [];
-  let scroll = 0, writes = 0, visible = true, whole = false;
+  let scroll = 0, writes = 0, visible = true;
   Object.defineProperties(pane, {
     clientHeight: {get: () => visible ? SCREEN : 0},
-    scrollTop: {get: () => scroll, set(value: number) { writes += 1; scroll = Math.max(0, whole ? Math.trunc(value) : value); }},
+    // WebKit défile par pixels entiers et coupe ce qui dépasse.
+    scrollTop: {get: () => scroll, set(value: number) { writes += 1; scroll = Math.max(0, Math.trunc(value)); }},
   });
   const rect = (top: number, height: number) => ({top, height, bottom: top + height, left: 0, right: 600, width: 600, x: 0, y: top, toJSON: () => ({})});
   window.Element.prototype.getBoundingClientRect = function (this: Element) {
@@ -57,11 +58,11 @@ function openProse(t: test.TestContext, heights: readonly number[]) {
     scrollTo(value: number) { scroll = value; place.note(); writes = 0; },
     top: (node: Element) => node.getBoundingClientRect().top,
     show(on: boolean) { visible = on; },
-    /** Le défilement de WebKit. */
-    wholePixels() { whole = true; },
     writes: () => writes,
   };
 }
+
+const close = (top: number, wanted: number) => assert.ok(Math.abs(top - wanted) <= .5, `${top} au lieu de ${wanted}`);
 
 test("les mots qui suivent se retrouvent malgré une commande, une citation ou une formule", () => {
   const source = "La neige \\emph{fraîche} renvoie~\\cite{warren1982} presque toute la lumière du soleil, soit $\\alpha = 0{,}85$ au printemps.";
@@ -107,10 +108,10 @@ test("la page a changé de taille pendant que la Lecture était fermée : la phr
   const {place, sizes, nodes, scrollTo, top} = openProse(t, Array(30).fill(100));
   scrollTo(1050);
   sizes.set(nodes()[2]!, 300);
-  place.show({position: {line: 20, ch: 0}, top: 317.4});
-  assert.equal(top(nodes()[10]!), 317.4);
+  place.show({position: {line: 20, ch: 0}, top: 317.6});
+  close(top(nodes()[10]!), 317.6);
   place.settle();
-  assert.equal(top(nodes()[10]!), 317.4);
+  close(top(nodes()[10]!), 317.6);
 });
 
 test("ce qu'on vient de toucher reste sous la main jusqu'au prochain défilement", (t) => {
@@ -141,12 +142,20 @@ test("rien n'a bougé : le défilement n'est pas réécrit, ce qui arrêterait u
 });
 
 test("des images qui arrivent une à une : les fractions de pixel ne s'ajoutent pas", (t) => {
-  const {place, sizes, nodes, scrollTo, top, wholePixels} = openProse(t, Array(30).fill(100));
-  wholePixels();
+  const {place, sizes, nodes, scrollTo, top} = openProse(t, Array(30).fill(100));
   scrollTo(1550);
   const read = nodes()[18]!, was = top(read);
-  for (let k = 0; k < 15; k += 1) { sizes.set(nodes()[k]!, k % 2 ? 160.6 : 100.6); place.settle(); }
-  assert.ok(Math.abs(top(read) - was) < 1, `${top(read) - was} px`);
+  for (let k = 0; k < 15; k += 1) { sizes.set(nodes()[k]!, k % 2 ? 160.6 : 100.6); place.settle(); close(top(read), was); }
+});
+
+test("l'agent réécrit sans arrêt le paragraphe qu'on lit : les fractions de pixel ne s'ajoutent pas non plus", (t) => {
+  const {place, sizes, nodes, scrollTo, top, block} = openProse(t, Array(30).fill(100));
+  scrollTo(1050);
+  const above = nodes()[12]!, was = top(above);
+  for (let k = 0; k < 12; k += 1) {
+    place.hold(() => { sizes.set(nodes()[k % 9]!, 100 + (k + 1) * .4); nodes()[13]!.replaceWith(block(`Bloc 13, version ${k}`, 120)); return new Set(); });
+    close(top(above), was);
+  }
 });
 
 test("onglet caché : la place attend le retour", (t) => {
@@ -165,9 +174,9 @@ test("onglet caché : la place attend le retour", (t) => {
 test("aller et retour sans rien toucher : exactement la place d'avant", (t) => {
   const {place, setCaret, scrollTo, nodes, top} = openProse(t, Array(30).fill(100));
   setCaret(20);
-  place.show({position: {line: 20, ch: 0}, top: 317.4});
-  assert.equal(top(nodes()[10]!), 317.4);
-  assert.deepEqual(place.here(), {position: {line: 20, ch: 0}, top: 317.4});
+  place.show({position: {line: 20, ch: 0}, top: 317.6});
+  close(top(nodes()[10]!), 317.6);
+  assert.deepEqual(place.here(), {position: {line: 20, ch: 0}, top: 317.6});
   // On a lu plus loin : le curseur n'est plus à l'écran, c'est le milieu qui compte.
   scrollTo(2050);
   assert.deepEqual(place.here(), {position: {line: 46, ch: 0}, top: top(nodes()[23]!)});

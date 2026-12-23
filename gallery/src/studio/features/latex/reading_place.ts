@@ -101,11 +101,12 @@ export function createReadingPlace({prose, pane, getEditor, blocks, attend}: Rea
     const {node} = list[rankAt((top + bottom) / 2)]!, start = boxOf(node).top;
     return markOf(node, start >= top && start < bottom ? start : (top + bottom) / 2);
   };
+  /** WebKit défile par pixels entiers et coupe ce qui dépasse : on va au plus
+   *  près. Écrire `scrollTop`, même à sa valeur, arrête un défilement doux. */
   const scrollBy = (pixels: number): boolean => {
-    // Écrire `scrollTop`, même à sa valeur, arrête un défilement doux.
-    if (Math.abs(pixels) < 1) return false;
-    pane.scrollTop += pixels;
-    return true;
+    const by = Math.round(pixels);
+    if (by) pane.scrollTop += by;
+    return by !== 0;
   };
 
   /** Les lignes du source que ce bloc montre. */
@@ -173,8 +174,8 @@ export function createReadingPlace({prose, pane, getEditor, blocks, attend}: Rea
     if (!mark?.node.isConnected) { mark = readingMark(); return false; }
     const still = shown && Math.abs(pane.scrollTop - shown.scroll) < 1;
     const at = heightOf(mark), off = at - mark.at, before = pane.scrollTop, moved = scrollBy(off);
-    // WebKit défile par pixels entiers : ce reste se rattrape la fois d'après.
-    // Un défilement qui bute sur le bord de la page, non.
+    // Ce qui manque au pixel près se rattrape la fois d'après ; ce qui bute sur
+    // le bord de la page, non.
     const rest = off - (pane.scrollTop - before);
     mark.at = Math.abs(rest) < 1 ? at - rest : at;
     if (still) shown!.scroll = pane.scrollTop;
@@ -212,7 +213,9 @@ export function createReadingPlace({prose, pane, getEditor, blocks, attend}: Rea
       // la page ne garde que ceux dont le texte n'a pas changé.
       const rank = first ? list.findIndex(({node}) => node === first.node) : -1;
       const near = rank < 0 ? [] : [...list.slice(Math.max(0, rank - 40), rank).reverse(), ...list.slice(rank + 1, rank + 10)];
-      const marks = first ? [first, ...near.map(({node}) => markOf(node, -Infinity))] : [];
+      // Ce qui manquait déjà au premier leur manque aussi.
+      const owed = first ? heightOf(first) - first.at : 0;
+      const marks = first ? [first, ...near.map(({node}) => { const one = markOf(node, -Infinity); return {...one, at: one.at - owed}; })] : [];
       const rewritten = redraw();
       mark = marks.find(({node}) => node.isConnected && !rewritten.has(node)) ?? null;
       return settle();
