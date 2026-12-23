@@ -44,12 +44,15 @@ pub mod erase;
 pub mod feedback;
 pub mod figure;
 pub mod layout;
+pub mod link;
 pub mod list_edit;
 pub mod lists;
 pub mod math;
 mod math_track;
 pub mod model;
 pub mod new;
+pub mod margins;
+mod numbering;
 pub mod objects;
 pub mod review;
 pub mod session;
@@ -85,6 +88,7 @@ pub const COMMENTS: &str = "word/comments.xml";
 pub const COMMENTS_EXT: &str = "word/commentsExtended.xml";
 pub(crate) const NUMBERING: &str = "word/numbering.xml";
 pub(crate) const STYLES: &str = "word/styles.xml";
+pub(crate) const SETTINGS: &str = "word/settings.xml";
 pub(crate) const THEME: &str = "word/theme/theme1.xml";
 pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";
 
@@ -254,6 +258,23 @@ impl Docx {
         let rel = format!(r#"<Relationship Id="{id}" Type="{rel_type}" Target="{}"/>"#, xml::escape_attr(target));
         let close = rels.rfind("</Relationships>").ok_or_else(|| DocxError(format!("{rels_name} illisible")))?;
         self.set_part(&rels_name, format!("{}{rel}{}", &rels[..close], &rels[close..]));
+        Ok(id)
+    }
+
+    /// Relation de `part` vers une adresse hors du paquet : celle qui y mène
+    /// déjà, sinon une neuve.
+    pub(crate) fn add_address(&mut self, part: &str, rel_type: &str, url: &str) -> Result<String> {
+        if let Some(rels) = self.part(&rels_of(part))? {
+            let doc = xml::parse(&rels)?;
+            let same = |n: &roxmltree::Node| n.attribute("Target") == Some(url) && n.attribute("Type") == Some(rel_type) && n.attribute("TargetMode") == Some("External");
+            if let Some(id) = doc.root_element().children().find(same).and_then(|n| n.attribute("Id")) {
+                return Ok(id.to_string());
+            }
+        }
+        let id = self.add_rel(part, rel_type, url)?;
+        let name = rels_of(part);
+        let rels = self.part(&name)?.unwrap_or_default().replacen(&format!("<Relationship Id=\"{id}\""), &format!("<Relationship Id=\"{id}\" TargetMode=\"External\""), 1);
+        self.set_part(&name, rels);
         Ok(id)
     }
 

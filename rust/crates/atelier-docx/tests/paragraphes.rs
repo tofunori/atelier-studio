@@ -1,0 +1,243 @@
+//! Réglages de paragraphe comme dans Word : retraits, interligne, espaces,
+//! enchaînements, cran de retrait, et ce qu'un style reprend au texte.
+
+mod common;
+
+use atelier_docx::format::{ParaProps, format_paragraph};
+use atelier_docx::ops::{self, Op};
+use atelier_docx::review::{Decision, decide_all};
+use atelier_docx::layout::Look;
+use atelier_docx::Docx;
+use common::*;
+use serde_json::{Value, json};
+
+/// « Normal » justifié à 8 points après et 1,15 d'interligne ; un titre
+/// numéroté, un corps en retrait, une bibliographie suspendue, un style à
+/// l'espace automatique.
+const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Titre1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:numPr><w:numId w:val="2"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Titre2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:i/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Corps"><w:name w:val="Body Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="120" w:line="480" w:lineRule="auto"/><w:ind w:left="567" w:firstLine="284"/><w:jc w:val="both"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="Bibliographie"><w:name w:val="Bibliography"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720" w:hanging="720"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="Web"><w:name w:val="Normal (Web)"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="100" w:beforeAutospacing="1" w:after="100" w:afterAutospacing="1"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="Paragraphedeliste"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720"/></w:pPr></w:style>
+</w:styles>"#;
+
+const NUMBERING: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl><w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="multilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Titre1"/><w:lvlText w:val="%1"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="432" w:hanging="432"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#;
+
+fn doc(body: &[&str]) -> Docx {
+    with_body_and(&body.iter().map(|p| p.to_string()).collect::<Vec<_>>(), &[("word/styles.xml", STYLES), ("word/numbering.xml", NUMBERING)])
+}
+
+fn para(ppr: &str, text: &str) -> String {
+    let ppr = if ppr.is_empty() { String::new() } else { format!("<w:pPr>{ppr}</w:pPr>") };
+    format!("<w:p>{ppr}<w:r><w:t>{text}</w:t></w:r></w:p>")
+}
+
+fn style(id: &str) -> String {
+    format!("<w:pStyle w:val=\"{id}\"/>")
+}
+
+/// Pose `props` (en JSON, comme le panneau) sur le paragraphe `p`.
+fn set(d: &mut Docx, p: &str, props: Value, tracked: bool) {
+    let op: Op = serde_json::from_value(json!({"op": "format_paragraph", "paragraph": p, "props": props})).unwrap();
+    ops::apply(d, &op, tracked, &sig("Thierry")).unwrap();
+}
+
+fn look(d: &mut Docx, i: usize) -> Look {
+    d.model().unwrap().paragraphs[i].look.clone()
+}
+
+/// Le `w:pPr` du `i`-ième paragraphe, sans son suivi.
+fn ppr(d: &Docx, i: usize) -> String {
+    let p = d.document_xml().split("<w:p ").nth(i + 1).unwrap().split("</w:p>").next().unwrap();
+    let Some(inner) = p.split_once("><w:pPr>").and_then(|(_, r)| r.split("</w:pPr><w:r>").next()) else { return String::new() };
+    inner.split("<w:pPrChange").next().unwrap().to_string()
+}
+
+#[test]
+fn un_retrait_s_ecrit_s_il_n_est_pas_celui_du_style() {
+    let mut d = doc(&[&para("", "Libre."), &para(&style("Corps"), "Corps.")]);
+    set(&mut d, "p0", json!({"left": 36.0, "right": 18, "first": 14.2}), false);
+    assert_eq!(ppr(&d, 0), r#"<w:ind w:left="720" w:right="360" w:firstLine="284"/>"#);
+    let l = look(&mut d, 0);
+    assert_eq!((l.left, l.right, l.first), (Some(36.0), Some(18.0), Some(14.2)));
+    // Suspendu : l'attribut change de nom, les autres restent.
+    set(&mut d, "p0", json!({"first": -18.0}), false);
+    assert_eq!(ppr(&d, 0), r#"<w:ind w:left="720" w:right="360" w:hanging="360"/>"#);
+    set(&mut d, "p0", json!({"left": 0, "right": 0, "first": 0}), false);
+    assert_eq!(ppr(&d, 0), "", "les valeurs du style ne s'écrivent pas");
+
+    // Sous un style en retrait : zéro s'écrit, la valeur du style non.
+    set(&mut d, "p1", json!({"left": 0, "first": 0}), false);
+    assert!(ppr(&d, 1).ends_with(r#"<w:ind w:left="0" w:firstLine="0"/>"#), "{}", ppr(&d, 1));
+    assert_eq!((look(&mut d, 1).left, look(&mut d, 1).first), (Some(0.0), Some(0.0)));
+    set(&mut d, "p1", json!({"left": 28.35, "first": 14.2}), false);
+    assert_eq!(ppr(&d, 1), style("Corps"));
+    // Une mesure folle est ramenée à ce que Word accepte.
+    set(&mut d, "p0", json!({"left": 1e9}), false);
+    assert_eq!(look(&mut d, 0).left, Some(1584.0));
+}
+
+#[test]
+fn interligne_et_espaces_se_comparent_au_style() {
+    let mut d = doc(&[&para("", "Libre."), &para(&style("Corps"), "Corps."), &para(&style("Web"), "Page.")]);
+    set(&mut d, "p0", json!({"line": 1.5}), false);
+    assert_eq!(ppr(&d, 0), r#"<w:spacing w:line="360" w:lineRule="auto"/>"#);
+    set(&mut d, "p0", json!({"line_exact": 14, "before": 6}), false);
+    assert_eq!(ppr(&d, 0), r#"<w:spacing w:before="120" w:line="280" w:lineRule="exact"/>"#);
+    let l = look(&mut d, 0);
+    assert_eq!((l.line, l.line_exact, l.before, l.after), (None, Some(14.0), Some(6.0), Some(8.0)));
+    set(&mut d, "p0", json!({"line_min": 12, "after": 0}), false);
+    assert_eq!(ppr(&d, 0), r#"<w:spacing w:before="120" w:after="0" w:line="240" w:lineRule="atLeast"/>"#);
+    set(&mut d, "p0", json!({"line": 1.15, "before": 0, "after": 8}), false);
+    assert_eq!(ppr(&d, 0), "");
+    // Interligne simple sous un style à 1,15 ou double : il s'écrit.
+    set(&mut d, "p0", json!({"line": 1}), false);
+    assert_eq!(ppr(&d, 0), r#"<w:spacing w:line="240" w:lineRule="auto"/>"#);
+    set(&mut d, "p1", json!({"line": 2, "align": "both"}), false);
+    assert_eq!(ppr(&d, 1), style("Corps"));
+    set(&mut d, "p1", json!({"align": "left"}), false);
+    assert_eq!(ppr(&d, 1), format!("{}<w:jc w:val=\"left\"/>", style("Corps")));
+    // L'espace automatique d'une page Web cède à une vraie mesure.
+    assert_eq!(look(&mut d, 2).before, Some(14.0));
+    set(&mut d, "p2", json!({"before": 6}), false);
+    assert!(ppr(&d, 2).ends_with(r#"<w:spacing w:before="120" w:beforeAutospacing="0"/>"#), "{}", ppr(&d, 2));
+    assert_eq!((look(&mut d, 2).before, look(&mut d, 2).after), (Some(6.0), Some(14.0)));
+}
+
+#[test]
+fn les_enchainements_se_posent_et_se_retirent() {
+    let mut d = doc(&[&para("", "Texte."), &para(&style("Titre2"), "Titre")]);
+    set(&mut d, "p0", json!({"keep_next": true, "keep_lines": true, "page_break_before": true, "widow": false}), false);
+    assert_eq!(ppr(&d, 0), r#"<w:keepNext/><w:keepLines/><w:pageBreakBefore/><w:widowControl w:val="0"/>"#);
+    let l = look(&mut d, 0);
+    assert!(l.keep_next && l.keep_lines && l.page_break_before && l.widow_off);
+    set(&mut d, "p0", json!({"keep_next": false, "keep_lines": false, "page_break_before": false, "widow": true}), false);
+    assert_eq!(ppr(&d, 0), "");
+    set(&mut d, "p1", json!({"keep_next": false}), false);
+    assert!(ppr(&d, 1).ends_with(r#"<w:keepNext w:val="0"/>"#) && !look(&mut d, 1).keep_next);
+}
+
+#[test]
+fn en_suivi_un_reglage_se_refuse() {
+    let own = r#"<w:spacing w:after="0"/><w:ind w:left="284"/>"#;
+    let mut d = doc(&[&para(own, "Texte.")]);
+    set(&mut d, "p0", json!({"left": 36, "line": 2}), true);
+    set(&mut d, "p0", json!({"after": 12}), true);
+    assert!(d.document_xml().contains(&format!("<w:pPr>{own}</w:pPr></w:pPrChange>")), "le premier état reste la référence");
+    assert_eq!(d.document_xml().matches("<w:pPrChange").count(), 1);
+    decide_all(&mut d, Decision::Reject, None).unwrap();
+    assert_eq!(ppr(&d, 0), own);
+}
+
+/// Un style reprend ce qui couvre au moins la moitié du texte, marque ¶
+/// comprise ; un mot en gras garde son gras, un surlignage aussi.
+#[test]
+fn un_style_reprend_la_mise_en_forme_de_tout_le_texte() {
+    let big = r#"<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:b/><w:sz w:val="40"/><w:highlight w:val="yellow"/><w:lang w:val="fr-CA"/></w:rPr>"#;
+    let title = format!(r#"<w:p><w:pPr><w:rPr><w:sz w:val="40"/></w:rPr></w:pPr><w:r>{big}<w:t xml:space="preserve">Zone d'étude </w:t></w:r><w:r><w:rPr><w:i/><w:sz w:val="40"/></w:rPr><w:t>et sites</w:t></w:r></w:p>"#);
+    for tracked in [false, true] {
+        let mut d = doc(&[&title]);
+        set(&mut d, "p0", json!({"style": "Titre2"}), tracked);
+        let m = d.model().unwrap();
+        let p = &m.paragraphs[0];
+        assert_eq!(p.heading, Some(2));
+        // Taille, police et gras (la moitié du texte ou plus) sont ceux du
+        // style ; l'italique du reste, le surlignage et la langue restent.
+        let of = |i: usize| (p.segments[i].size, p.segments[i].font.as_deref(), p.segments[i].b, p.segments[i].i, p.segments[i].highlight.as_deref());
+        assert_eq!(of(0), (None, None, None, None, Some("yellow")));
+        assert_eq!(of(1), (None, None, None, Some(true), None));
+        assert!(p.mark.is_none() || p.mark.as_ref().unwrap().size.is_none());
+        assert_eq!(d.document_xml().matches("<w:lang ").count(), if tracked { 2 } else { 1 });
+        if tracked {
+            // Un seul geste dans la marge, qui se refuse d'un clic.
+            let here = m.changes.iter().filter(|c| c.paragraph.as_deref() == Some("p0"));
+            assert_eq!(here.map(|c| (c.kind.as_str(), c.text.as_str())).collect::<Vec<_>>(), [("format", "Zone d'étude et sites")]);
+            decide_all(&mut d, Decision::Reject, None).unwrap();
+            assert_eq!(d.document_xml().matches(r#"<w:sz w:val="40"/>"#).count(), 3);
+            assert!(!d.document_xml().contains("Change ") && d.document_xml().contains(big), "tout revient");
+        }
+    }
+    // Un seul mot en gras : le style ne le touche pas.
+    let word = r#"<w:p><w:r><w:t xml:space="preserve">Le bilan de masse est </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>négatif</w:t></w:r><w:r><w:t>.</w:t></w:r></w:p>"#;
+    let mut d = doc(&[word]);
+    set(&mut d, "p0", json!({"style": "Corps"}), false);
+    assert_eq!(d.model().unwrap().paragraphs[0].segments[1].b, Some(true));
+    assert_eq!(ppr(&d, 0), style("Corps"));
+    // Redonner le même style suffit à reprendre la main.
+    let mut d = doc(&[&format!(r#"<w:p><w:pPr>{}<w:rPr><w:sz w:val="40"/></w:rPr></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>Titre</w:t></w:r></w:p>"#, style("Titre2"))]);
+    set(&mut d, "p0", json!({"style": "Titre2"}), false);
+    assert!(!d.document_xml().contains("w:sz"));
+}
+
+/// Un titre ou le style ordinaire sortent le paragraphe de sa liste ; un
+/// titre numéroté reprend son numéro, même éteint à la main.
+#[test]
+fn un_style_regle_aussi_le_numero() {
+    let item = format!(r#"{}<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, style("Paragraphedeliste"));
+    let quiet = format!(r#"{}<w:numPr><w:ilvl w:val="0"/><w:numId w:val="0"/></w:numPr>"#, style("Titre1"));
+    let mut d = doc(&[&para(&item, "Un."), &para(&item, "Deux."), &para(&item, "Trois."), &para(&quiet, "Titre")]);
+    set(&mut d, "p0", json!({"style": "Normal"}), false);
+    set(&mut d, "p1", json!({"style": "Titre2"}), false);
+    set(&mut d, "p2", json!({"style": "Corps"}), false);
+    set(&mut d, "p3", json!({"style": "Titre1"}), false);
+    let m = d.model().unwrap();
+    let labels: Vec<Option<&str>> = m.paragraphs.iter().map(|p| p.num.as_ref().map(|n| n.label.as_str())).collect();
+    assert_eq!(labels, [None, None, Some("1."), Some("1")]);
+    assert_eq!((ppr(&d, 0), ppr(&d, 1), ppr(&d, 3)), (String::new(), style("Titre2"), style("Titre1")));
+}
+
+fn indent(d: &mut Docx, refs: &[&str], by: i8, tracked: bool) -> i64 {
+    let op: Op = serde_json::from_value(json!({"op": "indent", "paragraphs": refs, "by": by})).unwrap();
+    ops::apply(d, &op, tracked, &sig("Thierry")).unwrap()["changed"].as_i64().unwrap()
+}
+
+#[test]
+fn les_boutons_de_retrait_vont_au_taquet_suivant() {
+    let item = format!(r#"{}<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, style("Paragraphedeliste"));
+    let mut d = doc(&[&para("", "Libre."), &para(&style("Corps"), "Corps."), &para(&item, "Un."), &para(&style("Bibliographie"), "Cuffey, 2010.")]);
+    let all = ["p0", "p1", "p2", "p3"];
+    let lefts = |d: &mut Docx| (0..4).map(|i| look(d, i).left.unwrap_or(0.0)).collect::<Vec<_>>();
+    assert_eq!(indent(&mut d, &all, 1, false), 4);
+    // 28,35 points vont à 36 ; l'élément de liste passe au niveau suivant.
+    assert_eq!(lefts(&mut d), [36.0, 36.0, 72.0, 72.0]);
+    assert_eq!(d.model().unwrap().paragraphs[2].num.as_ref().map(|n| (n.level, n.label.clone())), Some((1, "a.".into())));
+    assert_eq!(look(&mut d, 3).first, Some(-36.0));
+    assert_eq!(indent(&mut d, &all, -1, false), 4);
+    assert_eq!(lefts(&mut d), [0.0, 0.0, 36.0, 36.0]);
+    assert_eq!(ppr(&d, 0), "");
+    assert_eq!(ppr(&d, 3), style("Bibliographie"), "au retrait du style, plus rien à écrire");
+    // Au bout : ni au-delà de la marge, ni première ligne dehors.
+    assert_eq!(indent(&mut d, &all, -1, false), 0);
+    assert_eq!(indent(&mut d, &["p0"], 1, true), 1);
+    decide_all(&mut d, Decision::Reject, None).unwrap();
+    assert_eq!(look(&mut d, 0).left, None);
+}
+
+#[test]
+fn les_boutons_de_retrait_suivent_les_taquets_du_document() {
+    let settings = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:defaultTabStop w:val="708"/></w:settings>"#;
+    let mut d = with_body_and(&[para("", "Libre.")], &[("word/styles.xml", STYLES), ("word/settings.xml", settings)]);
+    for left in ["708", "1416", "2124"] {
+        indent(&mut d, &["p0"], 1, false);
+        assert_eq!(ppr(&d, 0), format!(r#"<w:ind w:left="{left}"/>"#));
+    }
+    indent(&mut d, &["p0"], -1, false);
+    assert_eq!(ppr(&d, 0), r#"<w:ind w:left="1416"/>"#);
+}
+
+#[test]
+fn un_style_inconnu_ou_un_alignement_inconnu_se_refusent() {
+    let mut d = doc(&[&para("", "Texte.")]);
+    let before = d.document_xml().to_string();
+    for props in [ParaProps { style: Some("Absent".into()), ..Default::default() }, ParaProps { align: Some("milieu".into()), left: Some(10.0), ..Default::default() }] {
+        assert!(format_paragraph(&mut d, "p0", &props, false, &sig("Thierry")).is_err());
+    }
+    assert!(ops::apply(&mut d, &Op::Indent { paragraphs: vec![], by: 1 }, false, &sig("Thierry")).is_err());
+    assert_eq!(d.document_xml(), before);
+}
