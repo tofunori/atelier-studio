@@ -28,6 +28,8 @@ describe("ouvrir une image", () => {
     openPicture(second);
     expect(opened).toHaveBeenCalledWith({
       pictures: [{ name: "a.png", thumb: first }, { name: "b.png", thumb: second }], start: 1, opener: second,
+      // personne n'avait la main : en fermant, elle va à la vignette
+      focus: second,
     });
     stop();
     openPicture(first);
