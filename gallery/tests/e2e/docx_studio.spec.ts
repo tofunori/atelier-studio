@@ -2352,6 +2352,61 @@ test("docx: en suivi, effacer le texte d'origine le barre aussitôt ; effacer sa
   expect(errors).toEqual([]);
 });
 
+/** Sélection de la fin de `from` (paragraphe `a`) à la fin de `to` (paragraphe `b`). */
+async function selectAcross(page: Page, a: number, from: string, b: number, to: string) {
+  await page.evaluate(([i, x, j, y]) => {
+    const end = (idx: number, needle: string) => {
+      const walker = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${idx}"]`)!, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+        const k = t.data.indexOf(needle);
+        if (k >= 0) return [t, k + needle.length] as const;
+      }
+      throw new Error(`introuvable : ${needle}`);
+    };
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.setBaseAndExtent(...end(i, x), ...end(j, y));
+  }, [a, from, b, to] as const);
+}
+
+test("docx: ce qu'on tape pendant qu'un geste attend le serveur se fait à son tour, sans figer la page", async ({page, project}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await open(page, project);
+  await page.locator('#btnTrack').click(); // sans suivi : le texte part vraiment
+  await expect(page.locator('#btnTrack')).toHaveAttribute('aria-pressed', 'false');
+  const hold = await holdOps(page);
+  await selectAcross(page, 2, 'retenu ici', 3, 'Ces valeurs');
+  await page.keyboard.press('Backspace');
+  await expect.poll(hold.count).toBe(1);
+  // Chaque touche part de la place que laisse la précédente.
+  for (const key of ['Enter', 'a', 'Backspace', 'b', 'Delete', 'Tab']) await page.keyboard.press(key);
+  hold.release();
+  await expect(page.locator('.d-p[data-idx="3"]')).toContainText('sont systématiquement');
+  await expect.poll(async () => (await disk(page, project)).paragraphs.slice(2, 4).map(p => p.text)).toEqual([
+    'Le seuil de 0,6 retenu ici',
+    'b\tsont systématiquement inférieures à celles du produit MCD43A3,',
+  ]);
+  await expect(page.locator('#foot')).toContainText('Enregistré');
+  expect(errors).toEqual([]);
+});
+
+test('docx: couper puis coller aussitôt remet le texte tel quel, même si le serveur tarde', async ({page, project}) => {
+  await open(page, project);
+  await page.locator('#btnTrack').click();
+  await expect(page.locator('#btnTrack')).toHaveAttribute('aria-pressed', 'false');
+  const texts = async () => (await disk(page, project)).paragraphs.map(p => p.text);
+  const before = await texts();
+  const hold = await holdOps(page);
+  await selectAcross(page, 2, 'retenu ici', 3, 'Ces valeurs');
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    for (const type of ['cut', 'paste']) document.querySelector('#paper')!.dispatchEvent(new ClipboardEvent(type, {clipboardData: dt, bubbles: true, cancelable: true}));
+  });
+  hold.release();
+  await expect.poll(hold.count).toBe(2);
+  await expect(page.locator('#foot')).toContainText('Enregistré');
+  await expect.poll(texts).toEqual(before);
+});
 test("docx: un refus du serveur (409, Word ouvert) rend la saisie et remet l'écran à l'état du fichier", async ({page, project}) => {
   await open(page, project);
   const before = (await disk(page, project)).paragraphs[2].text;
@@ -2377,6 +2432,8 @@ test("docx: un refus du serveur (409, Word ouvert) rend la saisie et remet l'éc
   await expect(page.locator('#toast')).toHaveClass(/err/);
   await expect.poll(() => shownText(page, 2)).toBe(before);
   expect((await disk(page, project)).paragraphs[2].text).toBe(before);
+  // Plus rien n'est en route : le pied ne reste pas sur « Enregistrement… ».
+  await expect(page.locator('#ftSave')).toHaveText('Enregistré');
   // Word ouvert (423) sur une Entrée suivie de frappe : même chose.
   status = 423;
   hold();
