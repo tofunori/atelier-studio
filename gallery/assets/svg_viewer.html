@@ -129,7 +129,7 @@
   <button id="undobtn" aria-label="Annuler" title="Annuler la dernière action — déplacement / suppression / édition / ajout (⌘Z)" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5H9.5a3 3 0 0 1 0 6H7"/><path d="M6.5 4L4 6.5L6.5 9"/></svg></button>
   <button id="redobtn" aria-label="Rétablir" title="Rétablir l'action annulée (⌘⇧Z)" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5H6.5a3 3 0 0 0 0 6H9"/><path d="M9.5 4L12 6.5L9.5 9"/></svg></button>
   <span class="tsep"></span>
-  <button id="savesvg" aria-label="Enregistrer le SVG" title="Enregistrer les modifications dans le .svg (garde un .orig.bak)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7M5 6.5l3 3l3-3M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg></button>
+  <button id="savesvg" aria-label="Enregistrer le SVG" title="Enregistrer les modifications dans le .svg, l'original reste en .orig.bak (⌘S)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7M5 6.5l3 3l3-3M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg></button>
   <select id="dpi" title="Résolution d'export"><option value="300">300 dpi</option><option value="450">450 dpi</option><option value="600">600 dpi</option></select>
   <button id="exportpng" aria-label="Exporter en PNG" title="Exporter la vue en .png (rsvg-convert)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="1"/><circle cx="5.5" cy="6.5" r="1"/><path d="M3 12l3.5-3.5l2 2L11 7l2.5 2.5"/></svg></button>
   <span class="tsep"></span>
@@ -868,6 +868,14 @@ stagewrap.addEventListener("pointercancel", endPan);
 document.addEventListener("keyup", e => { if(e.key === " "){ spaceDown = false; document.body.classList.remove("panready", "panning"); panning = null; } });
 window.addEventListener("blur", () => { spaceDown = false; panning = null; document.body.classList.remove("panready", "panning"); });   // a lost keyup (blur) must not leave pan stuck on
 
+// ⌘S / Ctrl+S enregistre d'où qu'on soit. En phase de capture : un champ garde ses touches pour lui,
+// et ce qu'on vient d'y taper ne s'applique à la figure qu'en le quittant.
+document.addEventListener("keydown", e => {
+  if(!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
+  e.preventDefault(); e.stopPropagation();
+  (document.activeElement                      )?.closest             ("#ctxbar input, .txtedit")?.blur();
+  saveSVG();
+}, true);
 document.addEventListener("keydown", e => {
   if(editing) return;
   const t = e.target; if(t && ((t           ).closest && (t           ).closest                ("#ctxbar") || /^(input|select|textarea)$/i.test((t           ).tagName || ""))) return;   // any form field (edit bar, dpi select, inline edit) keeps native arrows/space/del
@@ -927,6 +935,7 @@ async function postJSON(url        , body        ){
 async function saveSVG(){
   if(!svg || saving) return;
   const b = (document.getElementById("savesvg")                     );
+  if(!dirty){ flash(b, "ok", "Rien à enregistrer"); return; }   // une figure inchangée n'est pas réécrite
   flash(b, "busy", "Enregistrement…");
   saving = true; nudgeState = null;
   const edits = layer.collect(), sent = lastEntry();

@@ -706,6 +706,14 @@ stagewrap.addEventListener("pointercancel", endPan);
 document.addEventListener("keyup", e => { if(e.key === " "){ spaceDown = false; document.body.classList.remove("panready", "panning"); panning = null; } });
 window.addEventListener("blur", () => { spaceDown = false; panning = null; document.body.classList.remove("panready", "panning"); });   // a lost keyup (blur) must not leave pan stuck on
 
+// ⌘S / Ctrl+S enregistre d'où qu'on soit. En phase de capture : un champ garde ses touches pour lui,
+// et ce qu'on vient d'y taper ne s'applique à la figure qu'en le quittant.
+document.addEventListener("keydown", e => {
+  if(!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
+  e.preventDefault(); e.stopPropagation();
+  (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#ctxbar input, .txtedit")?.blur();
+  saveSVG();
+}, true);
 document.addEventListener("keydown", e => {
   if(editing) return;
   const t = e.target; if(t && ((t as Element).closest && (t as Element).closest<HTMLDivElement>("#ctxbar") || /^(input|select|textarea)$/i.test((t as Element).tagName || ""))) return;   // any form field (edit bar, dpi select, inline edit) keeps native arrows/space/del
@@ -765,6 +773,7 @@ async function postJSON(url: string, body: object){
 async function saveSVG(){
   if(!svg || saving) return;
   const b = (document.getElementById("savesvg") as HTMLButtonElement);
+  if(!dirty){ flash(b, "ok", "Rien à enregistrer"); return; }   // une figure inchangée n'est pas réécrite
   flash(b, "busy", "Enregistrement…");
   saving = true; nudgeState = null;
   const edits = layer.collect(), sent = lastEntry();

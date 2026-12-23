@@ -3,7 +3,7 @@
 // script la refasse. Contre le vrai serveur galerie Rust, avec des figures
 // écrites comme matplotlib les écrit. Les règles pour retrouver un élément sont
 // dans unit/svg_layer.test.mts.
-import { test, expect, type FrameLocator, type Locator, type Page } from '@playwright/test';
+import { test, expect, type FrameLocator, type Locator, type Page, type Request } from '@playwright/test';
 import { existsSync, mkdtempSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -76,11 +76,24 @@ async function nudge(page: Page, scope: Scope, id: string, key: string, times: n
 }
 async function save(page: Page, status = 200) {
   const answer = page.waitForResponse((r) => r.url().endsWith('/save-svg'));
-  await saveButton(page).click();
+  await page.keyboard.press('ControlOrMeta+s');
   expect((await answer).status()).toBe(status);
 }
-const clean = (scope: Scope) => expect(saveButton(scope)).not.toHaveClass(/dirty/);
-const dirty = (scope: Scope) => expect(saveButton(scope)).toHaveClass(/dirty/);
+/** ⌘S sur une figure inchangée : rien n'est envoyé, le fichier reste celui du script à l'octet près. */
+async function saveNothing(page: Page, figure: Figure) {
+  const before = figure.source(), sent: string[] = [];
+  const watch = (request: Request) => { if (request.url().endsWith('/save-svg')) sent.push(request.url()); };
+  page.on('request', watch);
+  await page.keyboard.press('ControlOrMeta+s');
+  await page.evaluate(() => new Promise((next) => requestAnimationFrame(next)));
+  page.off('request', watch);
+  expect(sent).toEqual([]);
+  expect(figure.source()).toBe(before);
+}
+/** « À enregistrer » : dit par le bouton, ou par la page quand la barre est celle des autres documents. */
+const unsaved = (scope: Scope) => scope.locator('#savesvg.dirty, body.is-dirty');
+const clean = (scope: Scope) => expect(unsaved(scope)).toHaveCount(0);
+const dirty = (scope: Scope) => expect(unsaved(scope)).toHaveCount(1);
 const moves = (figure: Figure) => (figure.edits()?.transforms ?? []).map((entry) => [entry.text, entry.delta]);
 const expectShift = (target: Locator, dx: number) => expect(target).toHaveAttribute('transform', new RegExp(`^translate\\(${dx},0\\)`));
 const setInput = (page: Page, selector: string, value: string) => page.locator(selector).evaluate((el, next) => {
@@ -105,9 +118,8 @@ test('rouvrir une figure et retoucher autre chose garde les retouches précéden
     expect(moves(figure)).toEqual([['Année', 'translate(7,0)'], [TITLE, 'translate(12,0)']]);
 
     await open(page, figure);
-    await save(page);
-    await clean(page);
-    expect(moves(figure), 'enregistrer sans rien changer n’efface pas le calque').toHaveLength(2);
+    await saveNothing(page, figure);
+    expect(moves(figure)).toHaveLength(2);
     await expect(note(page), 'rien à signaler sur une figure inchangée').toBeEmpty();
   });
 });
@@ -198,6 +210,22 @@ test('un texte corrigé revient sur la figure refaite', async ({ page }) => {
   });
 });
 
+test('⌘S enregistre aussi ce qu’on est en train d’écrire', async ({ page }) => {
+  const source = matplotlibSvg([{ title: 'Albedo d’été' }], { live: true });
+  await withFigure(source, async (figure) => {
+    await open(page, figure);
+    await saveNothing(page, figure);
+    await click(page, page, labelId(source, 'Albedo d’été'), 2);
+    await page.locator('#txtedit-input').fill(TITLE);
+    await save(page);
+    expect(figure.source(), 'un texte, sans Entrée').toContain(TITLE);
+    await page.locator('#p-fontsize').fill('19');
+    await save(page);
+    expect(figure.source(), 'une taille, sans quitter le champ').toContain('font-size: 19px');
+    await clean(page);
+  });
+});
+
 test('ce que le script a retiré est signalé, et gardé pour la version suivante', async ({ page }) => {
   const source = matplotlibSvg(SUMMER), without = matplotlibSvg([{ ...SUMMER[0], notes: [] }]);
   await withFigure(source, async (figure) => {
@@ -240,8 +268,10 @@ test('colorer un titre colore tout le titre et rien d’autre ; l’annuler ne l
     expect(await colours('Année sèche')).toEqual(['rgb(214, 39, 40)']);
     expect(await colours('Année'), '« Année » emploie les mêmes glyphes').toEqual(['rgb(0, 0, 0)']);
     await dirty(page);
+    await save(page);
+    expect(figure.edits().styles, 'une retouche, pas une par lettre').toHaveLength(1);
     await page.locator('#undobtn').click();
-    await clean(page);
+    await dirty(page);
     await save(page);
     expect(figure.edits(), 'ni retouche fantôme, ni calque').toBeNull();
     expect(figure.source()).not.toContain('data-atelier-retouches');
