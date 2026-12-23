@@ -904,6 +904,68 @@ async fn un_message_rejoint_le_travail_que_codex_a_repris_seul() {
     assert!(!provider.native_turn("native"));
 }
 
+/// Suit le travail que Codex a commencé seul ; `pendant` se joue avant que son
+/// premier tour natif finisse.
+async fn suit_et(provider: &Arc<CodexProvider>, pendant: impl Fn(&CodexProvider) + Send + Sync + 'static, cancel: Arc<AtomicBool>)
+    -> (SendResult, Arc<StdMutex<Vec<Value>>>) {
+    let events = Arc::new(StdMutex::new(vec![]));
+    let mut req = request(events.clone(), Arc::default(), cancel);
+    req.session_id = Some("native".into());
+    let codex = provider.clone();
+    req.on_interaction = Some(Arc::new(move |_, _| {
+        pendant(&codex);
+        Box::pin(async { Some(json!({"allow":true})) })
+    }));
+    let result = tokio::time::timeout(Duration::from_secs(3), provider.follow(req)).await.expect("suivi sans fin");
+    (result, events)
+}
+
+/// Un message attend la fin de la réponse : elle lui laisse la place dès que
+/// Codex passe d'un tour natif au suivant, sans aller au bout de l'objectif.
+#[tokio::test]
+async fn une_poursuite_laisse_la_place_au_message_qui_attend() {
+    let fake = FakeCodex::new("fidele-accord");
+    let provider = Arc::new(provider(&fake));
+    let _annonces = annonces(&provider);
+    provider.native_command("goalSet", commande(json!({"objective":"o"}))).await.unwrap();
+    attends("le tour seul", || provider.native_turn("native")).await;
+    let (result, events) = suit_et(&provider, |codex| codex.make_way("ui"), Arc::default()).await;
+    assert!(result.ok, "{result:?}");
+    assert_eq!(textes(&events), ["Travail 1"]);
+    assert_eq!((fins(&events).len(), pauses(&fake)), (1, 0));
+    // Le message accompagne la suite, que Codex a commencée sans l'attendre.
+    attends("la suite", || provider.native_turn("native")).await;
+    let events = Arc::new(StdMutex::new(vec![]));
+    let mut req = request(events.clone(), Arc::default(), Arc::default());
+    req.session_id = Some("native".into());
+    let result = provider.send(req).await;
+    assert!(result.ok, "{result:?}");
+    let mut textes = textes(&events);
+    textes.sort();
+    assert_eq!(textes, ["Réponse", "Travail 2"]);
+}
+
+/// Stop l'emporte sur le message qui attendait : l'objectif se met en pause,
+/// même si Codex passe justement d'un tour natif au suivant.
+#[tokio::test]
+async fn stop_l_emporte_sur_le_message_qui_attend() {
+    let fake = FakeCodex::new("fidele-accord");
+    let provider = Arc::new(provider(&fake));
+    let _annonces = annonces(&provider);
+    provider.native_command("goalSet", commande(json!({"objective":"o"}))).await.unwrap();
+    attends("le tour seul", || provider.native_turn("native")).await;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    let (result, _) = suit_et(&provider, move |codex| {
+        codex.make_way("ui");
+        stop.store(true, Ordering::SeqCst);
+    }, cancel).await;
+    assert!(!result.ok, "{result:?}");
+    assert_eq!(pauses(&fake), 1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!provider.native_turn("native"), "la poursuite continue après Stop");
+}
+
 /// Codex tarde à enchaîner : la réponse est finie, la suite en ouvre une autre.
 #[tokio::test]
 async fn une_suite_trop_tardive_ouvre_une_autre_reponse() {

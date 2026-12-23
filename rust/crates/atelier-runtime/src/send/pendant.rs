@@ -155,7 +155,7 @@ async fn accompagner(
                     SteerOutcome::Closed => ferme = Some(tour),
                 }
             }
-            Some(_) => {}
+            Some(_) => envoi.provider_impl.make_way(&envoi.thread_id),
             None => {
                 let entree = state.harness().entrer(&envoi.thread_id).await;
                 if fil.lock().await.active_turn_id().is_none() {

@@ -25,6 +25,8 @@ struct Scripte {
     interruptions: AtomicUsize,
     /// L'agent travaille de lui-même, et personne ne le suit encore.
     seul: AtomicBool,
+    /// On lui a demandé de laisser la place à un message.
+    cede: AtomicBool,
     annonce: std::sync::Mutex<Option<Annonce>>,
     /// Tours ouverts en ce moment, et le plus grand nombre jamais vu.
     ouverts: Arc<(AtomicUsize, AtomicUsize)>,
@@ -51,6 +53,7 @@ impl Scripte {
             propositions: AtomicUsize::new(0),
             interruptions: AtomicUsize::new(0),
             seul: AtomicBool::new(false),
+            cede: AtomicBool::new(false),
             annonce: Default::default(),
             ouverts: Arc::default(),
             scenario: Box::new(scenario),
@@ -108,6 +111,9 @@ impl Provider for Scripte {
     }
     fn native_turn(&self, _session: &str) -> bool {
         self.seul.load(Ordering::SeqCst)
+    }
+    fn make_way(&self, _thread_id: &str) {
+        self.cede.store(true, Ordering::SeqCst);
     }
     /// Joue le tour suivant du scénario, comme `send`.
     fn follow<'a, 'b>(&'a self, req: SendRequest) -> Pin<Box<dyn Future<Output = SendResult> + Send + 'b>>
@@ -687,6 +693,7 @@ async fn un_message_envoye_trop_tot_est_pris_des_que_l_agent_ecoute() {
     banc.attends("la fin", |b| b.recu("m1") == "completed")
         .await;
     assert_eq!(banc.fournisseur.propositions(), 3);
+    assert!(!banc.fournisseur.cede.load(Ordering::SeqCst), "un message pris n'attend plus la fin");
     assert_eq!(
         banc.fournisseur.appels(),
         1,
@@ -802,6 +809,7 @@ async fn un_message_en_file_n_est_jamais_glisse_dans_la_reponse_en_cours() {
     handle_send(&banc.state, &suivant).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(banc.fournisseur.propositions(), 0);
+    assert!(banc.fournisseur.cede.load(Ordering::SeqCst), "un objectif irait à son terme avant ce message");
     assert_eq!(
         banc.fournisseur.appels(),
         1,
@@ -1262,7 +1270,8 @@ async fn un_travail_commence_seul_devient_une_reponse() {
     banc.fournisseur.commence_seul("s1", json!("finir"));
     banc.attends("la suite", |b| b.evenements("done").len() == 2).await;
     banc.au_repos().await;
-    assert_eq!(banc.recit(), ["> bonjour", "réponse 0", "[done]", "réponse 1", "[done]"]);
+    // Une ligne dit d'abord pourquoi une réponse vient sans question.
+    assert_eq!(banc.recit(), ["> bonjour", "réponse 0", "[done]", "__notice", "réponse 1", "[done]"]);
     let tours: std::collections::HashSet<_> =
         banc.evenements("text").iter().map(|e| e["meta"]["turnId"].to_string()).collect();
     assert_eq!(tours.len(), 2);
@@ -1351,6 +1360,7 @@ async fn une_compaction_fait_repartir_les_instructions() {
     let fiche = banc.fiche().await;
     assert!(fiche.extra["blocksSeededFor"].is_null(), "{:?}", fiche.extra);
     assert_eq!(fiche.session_id.as_deref(), Some("s1"));
+    assert_eq!(banc.recit(), ["> bonjour", "[done]", "__compacted", "[done]"]);
 }
 
 /// La conversation a changé de session, ou n'existe plus : personne ne verrait

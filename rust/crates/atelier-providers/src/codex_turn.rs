@@ -35,6 +35,8 @@ fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct ActiveTurn {
     pub codex_id: String,
     pub turn_id: Option<String>,
+    /// Un message attend la fin de cette réponse.
+    pub makes_way: bool,
 }
 pub type ActiveTurns = Arc<Mutex<HashMap<String, ActiveTurn>>>;
 
@@ -129,7 +131,11 @@ pub struct Turn {
 
 impl Turn {
     pub fn new(req: &SendRequest, codex_id: &str, plan: bool, active: ActiveTurns, goals: Goals, suite: Duration) -> Self {
-        verrou(&active).insert(req.thread_id.clone(), ActiveTurn { codex_id: codex_id.to_string(), turn_id: None });
+        verrou(&active).insert(req.thread_id.clone(), ActiveTurn {
+            codex_id: codex_id.to_string(),
+            turn_id: None,
+            makes_way: false,
+        });
         Self {
             codex_id: codex_id.to_string(),
             on_event: Arc::clone(&req.on_event),
@@ -230,6 +236,11 @@ impl Turn {
         true
     }
 
+    /// Un message attend la suite. Un Stop passe avant : il l'a retiré.
+    fn laisse_la_place(&self) -> bool {
+        verrou(&self.active).get(&self.thread_id).is_some_and(|tour| tour.makes_way) && !(self.is_cancelled)()
+    }
+
     /// La fin d'un tour natif est celle de la réponse, sauf si Codex enchaîne.
     fn juger(&self, etat: &mut Etat, fin: Value) -> Option<Value> {
         if !etat.pris {
@@ -240,7 +251,7 @@ impl Turn {
         // Un Stop met l'objectif en pause pendant que Codex enchaîne peut-être.
         let enchaine = self.goals.is_active(&self.codex_id)
             || (self.goals.is_alive(&self.codex_id) && (self.is_cancelled)());
-        if fin["ok"] == true && !self.plan && enchaine {
+        if fin["ok"] == true && !self.plan && enchaine && !self.laisse_la_place() {
             etat.retenue = Some(fin);
             etat.echeance = Some(Instant::now() + self.suite);
             self.viser(None);

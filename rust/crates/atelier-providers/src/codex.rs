@@ -1015,7 +1015,7 @@ impl Provider for CodexProvider {
             .ok()
             .and_then(|tours| tours.get(&req.thread_id).cloned());
         // Tant que `turn/start` n'a pas répondu, le tour n'a pas d'identifiant.
-        let Some(ActiveTurn { codex_id, turn_id: Some(mut attendu) }) = tour else {
+        let Some(ActiveTurn { codex_id, turn_id: Some(mut attendu), .. }) = tour else {
             return SteerOutcome::NoTurn;
         };
         let input = build_input(&req.prompt, req.inputs.as_deref(), req.consigne.as_deref());
@@ -1139,6 +1139,13 @@ impl Provider for CodexProvider {
         self.server.attend(session)
     }
 
+    fn make_way(&self, thread_id: &str) {
+        let Ok(mut tours) = self.active.lock() else { return };
+        if let Some(tour) = tours.get_mut(thread_id) {
+            tour.makes_way = true;
+        }
+    }
+
     async fn follow(&self, req: SendRequest) -> SendResult {
         let session = req.session_id.clone().unwrap_or_default();
         match self.server.rejoindre(&session) {
@@ -1153,7 +1160,7 @@ impl Provider for CodexProvider {
 
     async fn interrupt(&self, thread_id: &str) -> bool {
         let tour = self.active.lock().ok().and_then(|tours| tours.get(thread_id).cloned());
-        let Some(ActiveTurn { codex_id, turn_id }) = tour else {
+        let Some(ActiveTurn { codex_id, turn_id, .. }) = tour else {
             return false;
         };
         // Un objectif resté actif ferait repartir Codex au tour suivant.

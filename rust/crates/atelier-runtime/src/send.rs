@@ -2044,6 +2044,14 @@ async fn ouvrir_un_tour(
             .unwrap_or(false);
         let mut semis = semis;
         let mut session_au_depart = session_id.clone();
+        // Une réponse que personne n'a demandée dit d'abord d'où elle vient. Une
+        // compaction se nomme elle-même.
+        if natif && !memoire_prompt.is_empty() {
+            on_event(json!({
+                "kind":"tool", "name":"__notice", "tone":"info", "status":"completed",
+                "detail":"Codex poursuit l'objectif.",
+            }));
+        }
         let demande = requete(provider_prompt, inputs, session_id, fork_pending, atelier_mcp);
         let mut result = sans_planter(if natif { pimpl.follow(demande) } else { pimpl.send(demande) }).await;
         if result.is_session_gone() && cancelled_finish.load(Ordering::SeqCst) {

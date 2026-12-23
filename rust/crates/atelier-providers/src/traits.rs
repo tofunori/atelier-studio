@@ -487,6 +487,10 @@ pub trait Provider: Send + Sync {
         SendResult { session_id: req.session_id, ok: false, error: Some("rien à suivre".into()) }
     }
 
+    /// Un message attend la fin de la réponse en cours. Un agent qui enchaîne
+    /// de lui-même lui laisse la place dès qu'il finit une étape.
+    fn make_way(&self, _thread_id: &str) {}
+
     async fn interrupt(&self, _thread_id: &str) -> bool {
         true
     }
