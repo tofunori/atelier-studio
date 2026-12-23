@@ -6,10 +6,11 @@
 //! plus ici. Le texte qu'on écrit ou qu'on change avec le lien, lui, est suivi
 //! comme une frappe.
 //!
-//! La lecture du champ `HYPERLINK` (ses commutateurs, ses guillemets) reprend
-//! celle de wordcraft (`hyperlink_target`, licence MIT).
+//! La lecture du champ `HYPERLINK` (ses commutateurs) reprend celle de
+//! wordcraft (`hyperlink_target`, licence MIT).
 
 use crate::edit::{self, LinkSpan, Target, obstacle, target};
+use crate::field::words;
 use crate::format::{RunProps, format_range};
 use crate::structure::{Wrap, cut_point};
 use crate::walk::{Kind, Link};
@@ -93,36 +94,6 @@ pub(crate) fn of_field(instr: &str) -> Option<Link> {
         }
     }
     Some(Link { at: None, rel: None, to: Some(joined(url, anchor)?) })
-}
-
-/// Les mots du code d'un champ, et s'ils étaient entre guillemets (une barre
-/// oblique inverse y protège le caractère suivant).
-fn words(instr: &str) -> Vec<(String, bool)> {
-    let mut out = Vec::new();
-    let mut chars = instr.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c.is_whitespace() {
-            continue;
-        }
-        let mut word = String::new();
-        let quoted = c == '"';
-        if quoted {
-            while let Some(c) = chars.next() {
-                match c {
-                    '"' => break,
-                    '\\' => word.extend(chars.next()),
-                    _ => word.push(c),
-                }
-            }
-        } else {
-            word.push(c);
-            while let Some(c) = chars.next_if(|c| !c.is_whitespace() && *c != '"') {
-                word.push(c);
-            }
-        }
-        out.push((word, quoted));
-    }
-    out
 }
 
 /// L'adresse à écrire dans le fichier, d'après ce qu'on a tapé ou collé : un

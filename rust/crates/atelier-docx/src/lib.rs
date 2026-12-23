@@ -28,6 +28,7 @@
 //! - [`math`] : équations (OMML) ↔ LaTeX.
 //! - [`equation`] : équations posées dans le texte, corrigées, déplacées.
 //! - `gesture` : les suivis d'une image ou d'une équation, réunis par geste.
+//! - `field` : champs de Word et signets (numéros, renvois, tables) : lus, écrits.
 //! - [`paste`] : collage riche (mise en forme de base, équations).
 //! - [`story`] : corps, notes, en-têtes et pieds de page, chacun dans sa partie.
 //! - [`check`] : contrôle à chaque écriture (ce que Word refuserait).
@@ -57,6 +58,7 @@ pub mod edit;
 pub mod equation;
 pub mod erase;
 pub mod feedback;
+mod field;
 pub mod figure;
 pub mod float;
 mod gesture;
