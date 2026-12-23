@@ -7,7 +7,7 @@
 //! réponse.
 
 use super::align;
-use super::latex::{Form, Known, Run};
+use super::latex::{Form, Known, Run, worded};
 use super::tex::{Kind, TexText};
 use super::word::{Doc, Unit, exact, loose, words_of};
 use std::collections::HashMap;
@@ -193,7 +193,6 @@ impl<'a> Finder<'a> {
             // Une équation récrite par Word reste une équation.
             (Kind::Math, Kind::Math) => 8,
             (Kind::Math, Kind::Word) | (Kind::Word, Kind::Math) if bare_script(&unit.exact) == bare_script(&s.exact) => 12,
-            (Kind::Word, Kind::Ref) if s.exact.is_empty() && number(&unit.text) => 20,
             _ => return None,
         })
     }
@@ -202,10 +201,10 @@ impl<'a> Finder<'a> {
     /// .tex : une citation, « S4 » ou « 2.1 » pour un renvoi, « δ¹⁸ ».
     fn wide_scores(&self, from: usize, end: usize, s: &Sign, mut offer: impl FnMut(usize, i32)) {
         let text = |back: usize| if end >= from + back { self.units[end - back].text.as_str() } else { "" };
+        let source = self.tex.source(&self.tex.atoms[s.atom]);
         match s.kind {
             Kind::Cite => {
                 let keys: Vec<&str> = s.exact.split(',').collect();
-                let command = self.tex.source(&self.tex.atoms[s.atom]);
                 for run in self.runs.get(&end).into_iter().flatten().filter(|r| r.units.start >= from) {
                     let named = keys.iter().filter(|k| run.items.iter().any(|i| self.known.agrees(i, k))).count();
                     // Aucun de ses ouvrages : l'auteur a cité autre chose.
@@ -214,15 +213,25 @@ impl<'a> Finder<'a> {
                     }
                     let apart = run.items.len().abs_diff(keys.len());
                     let form = match run.form {
-                        Form::Paren => command.starts_with("\\citep") || command.starts_with("\\parencite"),
-                        Form::Narrative => command.starts_with("\\citet") || command.starts_with("\\textcite"),
-                        Form::Bare => command.starts_with("\\citeal"),
+                        Form::Paren => source.starts_with("\\citep") || source.starts_with("\\parencite"),
+                        Form::Narrative => source.starts_with("\\citet") || source.starts_with("\\textcite"),
+                        Form::Bare => source.starts_with("\\citeal"),
                     };
                     offer(run.units.len(), 40 + run.units.len().min(40) as i32 + 15 * named as i32 + 5 * i32::from(form) - 5 * apart.min(4) as i32);
                 }
             }
             Kind::Ref if s.exact.is_empty() => {
                 let digits = |back: usize| number(text(back));
+                let mut offer = |back: usize, score: i32| {
+                    offer(back, score);
+                    // « \cref{fig:map} » dit « Fig. 3 » d'un seul tenant.
+                    if let Some(at) = worded(self.units, end - back, source).filter(|&at| at >= from) {
+                        offer(end - at, score + (end - at) as i32);
+                    }
+                };
+                if digits(1) {
+                    offer(1, 20);
+                }
                 if digits(1) && text(2) == "S" {
                     offer(2, 22);
                 }
@@ -244,7 +253,7 @@ impl<'a> Finder<'a> {
                 let mut joined = String::new();
                 for back in 1..=end - from {
                     joined.insert_str(0, self.units[end - back].exact.trim());
-                    if back > 1 && joined == whole {
+                    if (back > 1 || s.kind == Kind::Ref) && joined == whole {
                         offer(back, 24.max(whole.len().min(40) as i32));
                     }
                     if !whole.ends_with(&joined) {
@@ -325,7 +334,9 @@ impl<'a> Finder<'a> {
                 }
                 Kind::Ref if a.shown.is_empty() => {
                     let source = self.tex.source(a);
-                    self.known.learn_ref(self.units, units.clone(), source);
+                    // « Fig. 3 » : le numéro seul.
+                    let from = units.clone().rfind(|&u| self.units[u].blank()).map_or(units.start, |u| u + 1);
+                    self.known.learn_ref(self.units, from..units.end, source);
                 }
                 _ => {}
             }
@@ -384,6 +395,18 @@ mod tests {
             pairs("dark (soot, Ren et al. 2021; Fig. 1b and S4) ice (Eq. (3))", "dark (soot, \\citealp{Ren_2021}; Fig.~\\ref{fig:map}b and \\ref{fig:s}) ice (Eq.~\\eqref{e})"),
             "Ren et al. 2021=\\citealp{Ren_2021} | 1=\\ref{fig:map} | S4=\\ref{fig:s} | (3)=\\eqref{e}"
         );
+    }
+
+    #[test]
+    fn what_a_package_prints_is_one_sign() {
+        assert_eq!(
+            pairs("warmed by 1.3\u{a0}°C and 12 m s⁻¹ there", "warmed by \\SI{1.3}{\\celsius} and \\SI{12}{\\metre\\per\\second} there"),
+            "1.3\u{a0}°C=\\SI{1.3}{\\celsius} | 12 m s⁻¹=\\SI{12}{\\metre\\per\\second}"
+        );
+        // Le mot fait partie du renvoi, sauf si le .tex l'écrit.
+        assert_eq!(pairs("melt in Fig. 3 and in Fig. 4", "melt in \\cref{fig:a} and in Fig.~\\ref{fig:b}"), "Fig. 3=\\cref{fig:a} | 4=\\ref{fig:b}");
+        assert_eq!(pairs("see Figs. 2, 3 and 4 there", "see \\cref{fig:a,fig:b,fig:c} there"), "Figs. 2, 3 and 4=\\cref{fig:a,fig:b,fig:c}");
+        assert_eq!(pairs("the « long » summer", "the \\og long\\fg{} summer"), "« =\\og  |  »=\\fg{}");
     }
 
     #[test]

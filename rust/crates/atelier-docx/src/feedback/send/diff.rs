@@ -9,8 +9,8 @@ use super::blocks::Block;
 use super::formula::{canonical, formula_source};
 use super::pairs::Pair;
 use super::signs::{Look, Said, Says, Script, Sign, said, signs};
-use super::voice::{Doubt, Tok, Voice};
-use crate::feedback::latex::command_name;
+use super::voice::{Doubt, Tok, Voice, number_in};
+use crate::feedback::latex::{command_name, is_worded};
 use crate::feedback::locate::Finder;
 use crate::feedback::merge::Page;
 use crate::feedback::tex::{Kind, target};
@@ -144,7 +144,7 @@ impl Differ<'_, '_> {
                 continue;
             };
             let sign = &page.tex.atoms[signs[i].atoms.start];
-            if sign.kind == Kind::Ref && !said[words.clone()].iter().any(|s| self.script.raw(s.para, s.at.clone()).contains(char::is_alphanumeric)) {
+            if sign.kind == Kind::Ref && sign.shown.is_empty() && !said[words.clone()].iter().any(|s| self.script.raw(s.para, s.at.clone()).contains(char::is_alphanumeric)) {
                 doubts.push(Doubt { kind: "ref", text: page.tex.source(sign).into(), atom: signs[i].atoms.start });
             }
             for j in words.clone() {
@@ -282,8 +282,10 @@ impl Differ<'_, '_> {
             Kind::Word | Kind::Math => shown == exact(a.kind, &a.shown) || bare_script(&shown) == bare_script(&a.shown),
             Kind::Mark => shown == exact(a.kind, &a.shown) || self.voice.usual(a).is_some_and(|usual| usual == raw()),
             Kind::Cite => self.cites(units, said, a.shown.split(',').collect(), tex.source(a)),
+            // « Figure 2 » et « Fig. 2 » : le même numéro.
+            Kind::Ref if is_worded(tex.source(a)) => self.voice.number(a).is_none_or(|n| number_in(&n) == number_in(&raw())),
             Kind::Ref if a.shown.is_empty() => self.voice.number(a).is_none_or(|n| n.split_whitespace().collect::<String>() == raw().split_whitespace().collect::<String>()),
-            Kind::Ref => shown.replace(' ', "") == a.shown.replace(' ', ""),
+            Kind::Ref => shown.replace(' ', "") == exact(a.kind, &a.shown).replace(' ', ""),
             _ => false,
         }
     }

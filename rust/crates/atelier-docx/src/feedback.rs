@@ -40,6 +40,7 @@ mod labels;
 mod latex;
 mod locate;
 mod merge;
+mod packages;
 mod round;
 mod send;
 mod tex;

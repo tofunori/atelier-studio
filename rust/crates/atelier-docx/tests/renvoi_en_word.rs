@@ -496,6 +496,35 @@ fn a_cross_reference_takes_its_number_from_the_last_build() {
 }
 
 #[test]
+fn what_packages_print_is_not_written_again() {
+    let paras = [
+        "# Results",
+        "The surface mass balance (SMB) falls by 1.3\u{a0}°C per year, and the SMB follows the wind, 12 m s⁻¹ in a gust.",
+        "Snow traps CO_{2} for a long time (Fig. 2), “the long winter” of the camp, as Fig. 3 says of the whole valley.",
+    ];
+    let body = |value: &str, more: &str| {
+        format!(
+            "\\newacronym{{smb}}{{SMB}}{{surface mass balance}}\n\\newcommand{{\\degC}}[1]{{\\SI{{#1}}{{\\celsius}}}}\n\\section{{Results}}\n\
+             The \\gls{{smb}} falls by \\degC{{{value}}} per year, and the \\gls{{smb}} follows the wind, \\SI{{12}}{{\\metre\\per\\second}} in a gust.\n\n\
+             Snow traps \\ce{{CO2}} for a long time (\\cref{{fig:map}}), \\enquote{{the long winter}} of the camp, as \\cref{{fig:days}} says of the whole valley{more}.\n"
+        )
+    };
+    let tex = |value: &str, more: &str| {
+        let mut tex = tex(&body(value, more));
+        tex.labels = numbers(&[("fig:map", "2"), ("fig:days", "3"), ("fig:rain", "4")]);
+        tex
+    };
+    let mut c = carry(word(&paras), &tex("1.3", ""));
+    assert_eq!(shown(&mut c.tracked), paras.map(|p| p.trim_start_matches("# ").to_string()));
+    assert_eq!(left(&c), []);
+    let mut c = carry(word(&paras), &tex("1.4", " and \\cref{fig:rain} of \\ce{H2O} at \\degC{5} and \\SI{9}{\\metre\\per\\second}, or \\enquote{ice}"));
+    let now = shown(&mut c.tracked);
+    assert_eq!(now[1], paras[1].replace("1.3", "[-1.3-][+1.4+]"));
+    assert_eq!(now[2].replace('\u{a0}', " "), paras[2].replace("valley", "valley[+ and Fig. 4 of H_{2}O at 5 °C and 9 m s−1, or “ice”+]"));
+    assert_eq!(left(&c), []);
+}
+
+#[test]
 fn a_passage_word_does_not_let_go_stays_whole_and_is_told() {
     let mut paras = TEXT;
     paras[2] = "Snow covers the ice ‹in early› June. Melt starts late in the north.";

@@ -362,7 +362,8 @@ struct Class {
     /// « fig » pour « Figs. 2a and 3 » (vu du 3), « s-fig » pour
     /// « Supplementary Fig. 4 ».
     name: String,
-    /// Signe où commence ce mot.
+    /// Le mot, et le signe où commence ce qui l'annonce (« Supplementary »).
+    word: usize,
     from: usize,
     /// Rien ne permet d'y voir un nombre ordinaire : il suit le mot, ou le mot
     /// en annonce plusieurs.
@@ -395,7 +396,7 @@ fn class_of(units: &[Unit], at: usize) -> Option<Class> {
                 _ => None,
             });
             let from = before.filter(|_| kind.is_some()).unwrap_or(k);
-            return Some(Class { name: format!("{}{class}", kind.unwrap_or("")), from, sure: next || word.ends_with('s') });
+            return Some(Class { name: format!("{}{class}", kind.unwrap_or("")), word: k, from, sure: next || word.ends_with('s') });
         }
         let digits = is_number(&word);
         next &= !digits;
@@ -460,6 +461,19 @@ fn pointer_at(units: &[Unit], at: usize) -> Option<Pointer> {
     let class = class_of(units, at)?;
     let panel = units.get(number.end).is_some_and(|u| u.kind == Kind::Word && u.text.len() == 1 && u.text.starts_with(|c: char| c.is_ascii_lowercase()));
     (class.sure || panel).then_some(Pointer { number, to: (class.name, name), from: class.from })
+}
+
+/// Commandes qui impriment aussi le mot : « Fig. 3 ».
+pub(super) fn is_worded(source: &str) -> bool {
+    matches!(command_name(source), "cref" | "Cref" | "autoref")
+}
+
+/// Le signe où commence ce mot, si le numéro écrit en `at` le suit : juste
+/// derrière, ou dans une liste si la commande en désigne plusieurs.
+pub(super) fn worded(units: &[Unit], at: usize, source: &str) -> Option<usize> {
+    let many = label_in(source).filter(|_| is_worded(source))?.contains(',');
+    let word = class_of(units, at)?.word;
+    (units[word..at].iter().any(|u| is_number(&u.text)) == many).then_some(word)
 }
 
 /// « \ref{fig:map} » → « fig:map ».
@@ -530,7 +544,7 @@ impl Known {
             let count = |(free, held): &mut (usize, usize)| if hard { *held += 1 } else { *free += 1 };
             match w[2].kind {
                 Kind::Cite if tex.source(&w[2]).starts_with(paren) => count(&mut cites),
-                Kind::Ref => count(&mut refs),
+                Kind::Ref if w[2].shown.is_empty() && !is_worded(tex.source(&w[2])) => count(&mut refs),
                 Kind::Word if hard && is_number(&w[0].shown) => {
                     tied.insert(w[2].shown.clone());
                 }
@@ -573,6 +587,10 @@ impl Known {
 
     /// Ces signes de Word répondent à ce renvoi du .tex.
     pub fn learn_ref(&mut self, units: &[Unit], at: Range<usize>, source: &str) {
+        // « \cref{fig:map,fig:dose} » : lequel des deux ?
+        if label_in(source).is_some_and(|l| l.contains(',')) {
+            return;
+        }
         let number: String = units[at.clone()].iter().map(|u| u.text.as_str()).collect();
         let Some(class) = class_of(units, at.start) else { return };
         let source = closed(source);
@@ -736,7 +754,8 @@ pub(super) fn said_of<'a>(atoms: impl IntoIterator<Item = &'a Atom>, source: imp
             Kind::Word | Kind::Mark | Kind::Math => out.push_str(&exact(a.kind, &a.shown)),
             Kind::Space => out.push(' '),
             Kind::Cite => out.push_str(&said_cite(&a.shown)),
-            Kind::Ref => out.push_str(&said_ref(source(a))),
+            Kind::Ref if a.shown.is_empty() => out.push_str(&said_ref(source(a))),
+            Kind::Ref => out.push_str(&exact(a.kind, &a.shown)),
             _ => {}
         }
     }
@@ -892,7 +911,9 @@ pub(super) fn render(units: &[Unit], range: Range<usize>, known: &Known, in_math
             i = run.units.end;
             continue;
         }
-        if let Some(found) = reference(i) {
+        // « \cref{fig:map} » écrit lui-même le mot qui annonce son numéro.
+        let named = || (i + 1..range.end.min(i + 5)).find_map(|k| reference(k).filter(|r| matches!(r, Ok((source, _)) if worded(units, k, source) == Some(i))));
+        if let Some(found) = reference(i).or_else(named) {
             let (source, end) = found?;
             w.text(source);
             w.said.push_str(&said_ref(source));
@@ -1121,6 +1142,18 @@ mod tests {
         // Des nombres qui ne sont pas des renvois.
         assert_eq!(latex("(Fig. 2 and 20 sites; Fig. 1), or 16.5% of 4", &k).as_deref(), Some("(Fig. \\ref{fig:zones} and 20 sites; Fig. \\ref{fig:map}), or 16.5\\% of 4"));
         assert_eq!(latex("Fig. 2a and 1b", &k).as_deref(), Some("Fig. \\ref{fig:zones}a and \\ref{fig:map}b"));
+    }
+
+    #[test]
+    fn a_command_that_says_fig_replaces_the_word_too() {
+        let mut k = Known::default();
+        let seen = units_in("Fig. 1 and Fig. 2");
+        for (at, source) in [("1", "\\cref{fig:map}"), ("2", "\\cref{fig:zones}")] {
+            let i = seen.iter().position(|u| u.text == at).unwrap();
+            k.learn_ref(&seen, i..i + 1, source);
+        }
+        assert_eq!(latex("see Fig. 2c, or Figs. 1 and 2", &k).as_deref(), Some("see \\cref{fig:zones}c, or \\cref{fig:map} and \\cref{fig:zones}"));
+        assert_eq!(written("see Fig. 7", &k), Err(Why::new("ref", "Fig. 7")));
     }
 
     #[test]

@@ -15,6 +15,7 @@
 use super::Label;
 use super::bib::Reference;
 use super::latex::command_name;
+use super::packages::{Packages, arity, declares};
 use crate::math;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -98,6 +99,7 @@ pub struct TexText {
     pub lost: Vec<String>,
     pub(super) atoms: Vec<Atom>,
     macros: HashMap<String, Macro>,
+    packages: Packages,
 }
 
 impl TexText {
@@ -124,7 +126,7 @@ impl TexText {
 
     /// Un passage de LaTeX lu avec les macros du projet.
     pub(super) fn reread(&self, latex: &str) -> Vec<Atom> {
-        let mut reader = Reader { macros: self.macros.clone(), ..Reader::alone(&|_| None) };
+        let mut reader = Reader { macros: self.macros.clone(), packages: self.packages.clone(), ..Reader::alone(&|_| None) };
         reader.text(0, latex, 0, latex.len(), Path::new(""));
         reader.atoms
     }
@@ -209,8 +211,8 @@ const SKIP_ARGS: [(&str, usize); 48] = [
     ("crefname", 3),
     ("Crefname", 3),
 ];
-const REFS: [&str; 9] = [
-    "ref", "eqref", "autoref", "cref", "Cref", "pageref", "nameref", "vref", "labelcref",
+const REFS: [&str; 13] = [
+    "ref", "eqref", "autoref", "cref", "Cref", "pageref", "nameref", "vref", "Vref", "labelcref", "cpageref", "crefrange", "Crefrange",
 ];
 /// Commandes dont les premiers arguments règlent la mise en forme du dernier.
 const LEADING_ARGS: [(&str, usize); 14] = [
@@ -260,7 +262,7 @@ const REGISTERS: [&str; 24] = [
     "kern",
 ];
 /// Commandes de texte qui impriment un signe.
-const SIGNS: [(&str, &str); 38] = [
+const SIGNS: [(&str, &str); 53] = [
     ("textdegree", "°"),
     ("degree", "°"),
     ("textmu", "μ"),
@@ -299,6 +301,21 @@ const SIGNS: [(&str, &str); 38] = [
     ("L", "Ł"),
     ("LaTeX", "LaTeX"),
     ("TeX", "TeX"),
+    ("og", "«\u{a0}"),
+    ("fg", "\u{a0}»"),
+    ("guillemotleft", "«"),
+    ("guillemotright", "»"),
+    ("textperthousand", "‰"),
+    ("textcelsius", "°C"),
+    ("degres", "°"),
+    ("textohm", "Ω"),
+    ("textperiodcentered", "·"),
+    ("textbullet", "•"),
+    ("textbackslash", "\\"),
+    ("textunderscore", "_"),
+    ("textasciicircum", "^"),
+    ("dag", "†"),
+    ("ddag", "‡"),
 ];
 /// Mises en forme en mode mathématique : leur argument se lit tel quel.
 const MATH_STYLES: [&str; 17] = [
@@ -384,12 +401,16 @@ pub(super) fn is_cite(name: &str) -> bool {
         )
 }
 
+/// « 0123456789-+ » en exposant, et en indice.
+pub(super) const SUPERSCRIPTS: &str = "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺";
+pub(super) const SUBSCRIPTS: &str = "₀₁₂₃₄₅₆₇₈₉₋₊";
+
 pub(super) fn is_superscript(c: char) -> bool {
-    "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺".contains(c)
+    SUPERSCRIPTS.contains(c)
 }
 
 pub(super) fn is_subscript(c: char) -> bool {
-    "₀₁₂₃₄₅₆₇₈₉₋₊".contains(c)
+    SUBSCRIPTS.contains(c)
 }
 
 /// Caractères sans largeur que Word glisse dans son texte et ses équations.
@@ -449,10 +470,8 @@ pub(super) fn bare(latex: &str) -> String {
 
 /// Exposants et indices Unicode (« ⁻² ») comme LaTeX les écrit : (« ^ », « -2 »).
 pub(super) fn script_run(run: &str) -> (char, String) {
-    const SUP: &str = "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺";
-    const SUB: &str = "₀₁₂₃₄₅₆₇₈₉₋₊";
     let plain = |set: &str| -> String { run.chars().filter_map(|c| set.chars().position(|s| s == c)).filter_map(|k| "0123456789-+".chars().nth(k)).collect() };
-    if run.starts_with(is_subscript) { ('_', plain(SUB)) } else { ('^', plain(SUP)) }
+    if run.starts_with(is_subscript) { ('_', plain(SUBSCRIPTS)) } else { ('^', plain(SUPERSCRIPTS)) }
 }
 
 fn skip_spaces(b: &[u8], mut i: usize) -> usize {
@@ -494,10 +513,16 @@ fn closing(b: &[u8], i: usize, open: u8, close: u8, comments: bool) -> usize {
     b.len()
 }
 
+/// Ce que tient le groupe `from..to`, même resté ouvert.
+pub(super) fn inside(text: &str, from: usize, to: usize) -> &str {
+    let inner = &text[(from + 1).min(to)..to];
+    inner.strip_suffix(['}', ']']).unwrap_or(inner)
+}
+
 /// Où mène ce lien : « \url{…} », « \href{…}{ ».
 pub(super) fn target(source: &str) -> Option<String> {
     let at = source.find('{').filter(|_| matches!(command_name(source), "url" | "href"))?;
-    Some(address(&source[at + 1..closing(source.as_bytes(), at, b'{', b'}', false).saturating_sub(1).max(at + 1)]))
+    Some(address(inside(source, at, closing(source.as_bytes(), at, b'{', b'}', false))))
 }
 
 /// Une adresse telle qu'elle s'imprime : « a\_b » dit « a_b ».
@@ -600,7 +625,7 @@ fn accent(text: &str, i: usize) -> Option<(char, usize)> {
 }
 
 /// Tient la place d'un argument dans le texte d'une macro.
-const ARGUMENT: &str = "\u{e000}";
+pub(super) const ARGUMENT: &str = "\u{e000}";
 
 /// Ce que lit le relecteur d'une macro du projet.
 #[derive(Debug, Clone)]
@@ -615,6 +640,10 @@ enum Macro {
     Around(Vec<bool>, (String, String)),
 }
 
+fn shown(atoms: &[Atom]) -> String {
+    atoms.iter().map(|a| a.shown.as_str()).collect()
+}
+
 struct Reader<'a> {
     files: Vec<TexFile>,
     atoms: Vec<Atom>,
@@ -625,6 +654,7 @@ struct Reader<'a> {
     root: PathBuf,
     seen: HashSet<PathBuf>,
     macros: HashMap<String, Macro>,
+    packages: Packages,
 }
 
 impl<'a> Reader<'a> {
@@ -638,7 +668,9 @@ impl<'a> Reader<'a> {
             read,
             root: PathBuf::new(),
             seen: HashSet::new(),
-            macros: HashMap::new(),
+            // csquotes
+            macros: HashMap::from([("enquote".into(), Macro::Around(vec![true], ("“".into(), "”".into())))]),
+            packages: Packages::default(),
         }
     }
 
@@ -708,7 +740,7 @@ impl<'a> Reader<'a> {
                 let s = skip_spaces(b, k);
                 if b.get(s) == Some(&b'{') {
                     let e = group_end(b, s, b'{', b'}');
-                    let inner = &text[s + 1..e.saturating_sub(1).max(s + 1)];
+                    let inner = inside(text, s, e);
                     if let Some(path) = self.resolve(base, inner)
                         && let Some(more) = (self.read)(&path)
                     {
@@ -720,6 +752,10 @@ impl<'a> Reader<'a> {
             }
             if matches!(name, "newcommand" | "renewcommand" | "providecommand" | "def" | "DeclareMathOperator") {
                 i = self.definition(text, name, k);
+                continue;
+            }
+            if let Some(n) = declares(name) {
+                i = self.declaration(text, name, n, k);
                 continue;
             }
             i = k.max(i + 2);
@@ -764,7 +800,7 @@ impl<'a> Reader<'a> {
         j = skip_spaces(b, j);
         if b.get(j) == Some(&b'[') {
             let e = group_end(b, j, b'[', b']');
-            args = text[j + 1..e.saturating_sub(1).max(j + 1)].trim().parse().unwrap_or(0);
+            args = inside(text, j, e).trim().parse().unwrap_or(0);
             j = skip_spaces(b, e);
             if b.get(j) == Some(&b'[') {
                 j = skip_spaces(b, group_end(b, j, b'[', b']'));
@@ -774,10 +810,51 @@ impl<'a> Reader<'a> {
             return j;
         }
         let e = group_end(b, j, b'{', b'}');
-        let body = text[j + 1..e.saturating_sub(1).max(j + 1)].to_string();
+        let body = inside(text, j, e).to_string();
         let meaning = self.meaning(&body, args);
         self.macros.insert(name, meaning);
         e
+    }
+
+    /// Une déclaration à `n` arguments, qui commencent après `k` ; renvoie où
+    /// reprendre.
+    fn declaration(&mut self, text: &str, name: &str, n: usize, k: usize) -> usize {
+        let b = text.as_bytes();
+        let (mut args, mut option, mut j) = (Vec::new(), None, k);
+        while args.len() < n {
+            let s = skip_spaces(b, j);
+            match b.get(s) {
+                Some(b'[') => {
+                    j = group_end(b, s, b'[', b']');
+                    option = Some(inside(text, s, j));
+                }
+                Some(b'{') => {
+                    j = group_end(b, s, b'{', b'}');
+                    args.push(inside(text, s, j));
+                }
+                // « \DeclareSIUnit\year{yr} »
+                Some(b'\\') if args.is_empty() => {
+                    j = text[s + 1..].find(|c: char| !c.is_ascii_alphabetic()).map_or(text.len(), |x| s + 1 + x);
+                    args.push(&text[s..j]);
+                }
+                _ => break,
+            }
+        }
+        let mut packages = std::mem::take(&mut self.packages);
+        packages.declare(name, &args, option, |latex| {
+            let atoms = self.said(latex);
+            let plain = atoms.iter().all(|a| !matches!(a.kind, Kind::Cite | Kind::Math) && !(a.kind == Kind::Ref && a.shown.is_empty()));
+            plain.then(|| shown(&atoms))
+        });
+        self.packages = packages;
+        j.max(k)
+    }
+
+    /// Ce que lit le relecteur d'un bout de LaTeX.
+    fn said(&self, latex: &str) -> Vec<Atom> {
+        let mut inner = Reader { macros: self.macros.clone(), packages: self.packages.clone(), ..Reader::alone(&|_| None) };
+        inner.text(0, latex, 0, latex.len(), Path::new(""));
+        inner.atoms.into_iter().filter(Atom::printed).collect()
     }
 
     fn meaning(&self, body: &str, args: usize) -> Macro {
@@ -793,12 +870,6 @@ impl<'a> Reader<'a> {
         if REFS.iter().any(|r| plain.contains(&format!("\\{r}{{"))) {
             return Macro::Ref(args, plain);
         }
-        let said = |text: &str| -> Vec<Atom> {
-            let mut inner = Reader { macros: self.macros.clone(), ..Reader::alone(&|_| None) };
-            inner.text(0, text, 0, text.len(), Path::new(""));
-            inner.atoms.into_iter().filter(Atom::printed).collect()
-        };
-        let shown = |atoms: &[Atom]| -> String { atoms.iter().map(|a| a.shown.as_str()).collect() };
         if args > 0 {
             let read: Vec<bool> = (1..=args).map(|k| plain.contains(&format!("#{k}"))).collect();
             if !read.contains(&true) {
@@ -806,20 +877,16 @@ impl<'a> Reader<'a> {
             }
             // « [[#1]] » : ce qu'elle imprime autour de son argument.
             let body = (1..=args).fold(plain, |text, k| text.replace(&format!("#{k}"), ARGUMENT));
-            let atoms = said(&body);
-            let at = |a: &Atom| a.shown == ARGUMENT;
-            let frame = match (atoms.iter().position(at), atoms.iter().rposition(at)) {
-                (Some(first), Some(last)) if first == last => (shown(&atoms[..first]), shown(&atoms[last + 1..])),
-                _ => Default::default(),
-            };
-            return Macro::Around(read, frame);
+            let text = shown(&self.said(&body));
+            let frame = text.split_once(ARGUMENT).filter(|(_, after)| !after.contains(ARGUMENT));
+            return Macro::Around(read, frame.map(|(before, after)| (before.into(), after.into())).unwrap_or_default());
         }
-        let atoms = said(&plain);
+        let atoms = self.said(&plain);
         if atoms.iter().any(|a| matches!(a.kind, Kind::Cite | Kind::Math)) {
             return Macro::Ref(0, plain);
         }
-        let shown = shown(&atoms);
-        if shown.trim().is_empty() { Macro::Silent(0) } else { Macro::Text(shown) }
+        let text = shown(&atoms);
+        if text.trim().is_empty() { Macro::Silent(0) } else { Macro::Text(text) }
     }
 
     /// Un morceau d'équation d'un seul tenant.
@@ -1105,7 +1172,7 @@ impl<'a> Reader<'a> {
                 self.push(Kind::Silent, file, i, j, "");
                 return j;
             };
-            let env = text[s + 1..e.saturating_sub(1).max(s + 1)].trim();
+            let env = inside(text, s, e).trim();
             if MATH_ENVS.contains(&env) {
                 let close = format!("\\end{{{env}}}");
                 let end = find_from(text, e, &close).map_or(to, |x| x + close.len()).min(to);
@@ -1131,7 +1198,7 @@ impl<'a> Reader<'a> {
             };
             let mut keys = Vec::new();
             let mut offset = s + 1;
-            for key in text[s + 1..e.saturating_sub(1).max(s + 1)].split(',') {
+            for key in inside(text, s, e).split(',') {
                 if key.chars().any(char::is_alphanumeric) {
                     let start = offset + key.len() - key.trim_start().len();
                     keys.push((start, start + key.trim().len()));
@@ -1154,7 +1221,7 @@ impl<'a> Reader<'a> {
                 return j;
             };
             self.push(Kind::Silent, file, i, e, "");
-            let called = &text[s + 1..e.saturating_sub(1).max(s + 1)];
+            let called = inside(text, s, e);
             match self.resolve(base, called) {
                 Some(path) => self.file(&path, false),
                 None => self.lost.push(called.trim().to_string()),
@@ -1163,11 +1230,17 @@ impl<'a> Reader<'a> {
         }
         if REFS.contains(&name) {
             let end = arg(skip_options(j)).map_or(j, |(_, e)| e);
+            let end = if name.ends_with("range") { skip_args(end, 1) } else { end };
             self.push(Kind::Ref, file, i, end, "");
             return end;
         }
         if matches!(name, "newcommand" | "renewcommand" | "providecommand" | "def") {
             let end = self.definition(text, name, k).clamp(j, to);
+            self.push(Kind::Silent, file, i, end, "");
+            return end;
+        }
+        if let Some(n) = declares(name) {
+            let end = self.declaration(text, name, n, j).clamp(j, to);
             self.push(Kind::Silent, file, i, end, "");
             return end;
         }
@@ -1196,9 +1269,32 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        if let Some(n) = arity(name) {
+            let (mut args, mut end) = (Vec::new(), j);
+            while args.len() < n && let Some((s, e)) = arg(skip_options(end)) {
+                args.push(inside(text, s, e));
+                end = e;
+            }
+            if let Some(shown) = self.packages.print(name, &args) {
+                self.print(file, i, end, &shown, None);
+                return end;
+            }
+        }
+        if matches!(name, "glsresetall" | "acresetall") {
+            self.packages.forget();
+        }
+        // « \verb|a_b| »
+        if matches!(name, "verb" | "lstinline")
+            && let s = if name == "verb" { j } else { skip_options(j) }
+            && let Some(mark) = text[s..to].chars().next()
+            && let Some(end) = find_from(text, s + mark.len_utf8(), if mark == '{' { "}" } else { &text[s..s + mark.len_utf8()] }).filter(|e| *e < to)
+        {
+            self.print(file, i, end + mark.len_utf8(), &text[s + mark.len_utf8()..end], None);
+            return end + mark.len_utf8();
+        }
         // Une adresse se lit d'un seul tenant.
         if link && name != "href" && let Some((s, e)) = arg(j) {
-            self.print(file, i, e, &address(&text[s + 1..e.saturating_sub(1).max(s + 1)]), None);
+            self.print(file, i, e, &address(inside(text, s, e)), None);
             return e;
         }
         if matches!(name, "textsuperscript" | "textsubscript") {
@@ -1236,9 +1332,12 @@ impl<'a> Reader<'a> {
             && let end = group_end(b, s, b'[', b']').min(to)
             && end > s + 2
         {
+            let last = s + 1 + inside(text, s, end).len();
             self.push(Kind::Silent, file, i, s + 1, "");
-            self.text(file, text, s + 1, end - 1, base);
-            self.push(Kind::Silent, file, end - 1, end, "");
+            self.text(file, text, s + 1, last, base);
+            if last < end {
+                self.push(Kind::Silent, file, last, end, "");
+            }
             return end;
         }
         // Ce qui s'imprime, puis le même texte pour le signet du PDF.
@@ -1296,7 +1395,7 @@ impl<'a> Reader<'a> {
                 '{' => {
                     let end = group_end(b, i, b'{', b'}').min(to);
                     let after = scripts_end(text, end, to);
-                    let inner = (i + 1, end.saturating_sub(1).max(i + 1));
+                    let inner = (i + 1, i + 1 + inside(text, i, end).len());
                     let number = !text[inner.0..inner.1].is_empty() && text[inner.0..inner.1].chars().all(|c| c.is_ascii_digit());
                     if after > end && !number {
                         self.whole(file, text, i, after, whole);
@@ -1305,7 +1404,9 @@ impl<'a> Reader<'a> {
                     }
                     self.push_in(Kind::Open, file, i, i + 1, "", whole);
                     self.math(file, text, inner.0, inner.1, whole);
-                    self.push_in(Kind::Close, file, inner.1, end, "", whole);
+                    if inner.1 < end {
+                        self.push_in(Kind::Close, file, inner.1, end, "", whole);
+                    }
                     self.whole(file, text, end, after, whole);
                     i = after;
                 }
@@ -1404,9 +1505,12 @@ impl<'a> Reader<'a> {
                     self.whole(file, text, i, after, whole);
                     return after;
                 }
+                let last = s + 1 + inside(text, s, e).len();
                 self.push_in(Kind::Open, file, i, s + 1, "", whole);
-                self.math(file, text, s + 1, e - 1, whole);
-                self.push_in(Kind::Close, file, e - 1, e, "", whole);
+                self.math(file, text, s + 1, last, whole);
+                if last < e {
+                    self.push_in(Kind::Close, file, last, e, "", whole);
+                }
                 return e;
             }
             // « \mathbf R » : la lettre qui suit, dans ce style.
@@ -1561,6 +1665,7 @@ pub fn read_tex(main: &Path, read: &dyn Fn(&Path) -> Option<String>) -> TexText 
         lost: reader.lost,
         atoms: reader.atoms,
         macros: reader.macros,
+        packages: reader.packages,
     }
 }
 
@@ -1652,6 +1757,14 @@ mod tests {
             "é–à “q” `r' ``s'' t---u m⁻² CO₂ 10\u{a0}km",
             "\\texorpdfstring{$\\alpha$ now}{alpha} \\texorpdfstring{b} \\texorpdfstring{c \\addcontentsline{toc}{section}{d}",
             "\\url{https://example.org/a%20b} \\href{https://example.org/%7E}{c} \\url d \\path{e} \\url{} \\url{f",
+            "\\SI{1.3}{\\celsius} \\SI{x}{\\unknown} \\num{5} \\gls{ice} \\verb|a_b| \\crefrange{a}{b} \\DeclareSIUnit\\year{yr} \\SI{4",
+            // Un groupe resté ouvert, fini par une lettre accentuée.
+            "\\url{é",
+            "\\cite{é",
+            "\\item[é",
+            "\\SI{4}{é",
+            "$\\text{é$",
+            "${é$",
         ] {
             covers(latex(t));
         }
@@ -1685,6 +1798,17 @@ mod tests {
         let link = "at \\url{https://example.org/snow\\_line%20map} or \\href{https://example.org/%7Ecamille}{her page} now";
         assert_eq!(seen(link), "at https://example.org/snow_line%20map or her page now");
         assert_eq!(read_piece(link).iter().filter(|a| a.kind == Kind::Ref).count(), 1);
+    }
+
+    #[test]
+    fn packages_print_what_the_reader_sees() {
+        let reads = |latex: &str, said: &str| assert_eq!(seen(latex).replace('\u{a0}', " "), said, "{latex}");
+        reads("warmed by \\SI{1.3}{\\celsius} in \\SI{12}{\\metre\\per\\second}, or \\num{12000}", "warmed by 1.3 °C in 12 m s⁻¹, or 12000");
+        reads("\\DeclareSIUnit\\year{yr}\\SI{9}{\\mm\\per\\year} of \\ce{CO2}", "9 mm yr⁻¹ of CO₂");
+        reads("\\newacronym{smb}{SMB}{mass balance}The \\gls{smb}, the \\gls{smb}. \\glsresetall\\Gls{smb}", "The mass balance (SMB), the SMB. Mass balance (SMB)");
+        reads("\\verb|snow_line| in \\og neige\\fg{} of \\Cref{fig:a,fig:b}", "snow_line in « neige » of [r]");
+        // Une unité inconnue ne s'invente pas ; une macro du projet passe devant.
+        reads("\\SI{5}{\\smoot} \\newcommand{\\ce}[1]{\\emph{#1}}\\ce{CO2}", "5 CO2");
     }
 
     #[test]

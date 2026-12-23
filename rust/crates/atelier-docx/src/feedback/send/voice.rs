@@ -9,7 +9,7 @@ use super::formula::{canonical, formula_source};
 use super::signs::{Look, Says, Script, Sign, looks};
 use super::works::{Entry, cited, entries};
 use crate::feedback::bib::Reference;
-use crate::feedback::latex::{Form, Item, Known, command_name, label_in};
+use crate::feedback::latex::{Form, Item, Known, command_name, is_worded, label_in};
 use crate::feedback::merge::Page;
 use crate::feedback::tex::{Atom, Kind, TexText, bare};
 use crate::feedback::word::{exact, units_in};
@@ -101,6 +101,8 @@ pub(super) struct Voice<'a, 'p> {
     pub list: Vec<Entry>,
     /// Étiquette → numéro.
     numbers: HashMap<String, String>,
+    /// (commande, genre) → ce qui entoure le numéro : « Fig. 3 », « Eqs. (2) ».
+    words: HashMap<(String, String), (String, String)>,
 }
 
 /// Ce qu'on n'a pas su écrire à coup sûr : son genre, et ce qui l'a écrit.
@@ -119,7 +121,7 @@ impl<'a, 'p> Voice<'a, 'p> {
         let formula = |r: &Range<usize>| page.doc.units[r.clone()].iter().any(|u| u.formula.is_some());
         let look = |u: usize| script.segments(page.doc.para_of(u), page.doc.spans[u].clone()).next().map_or(Look::default(), |(s, _)| Look { i: s.i == Some(true), sup: s.sup, sub: s.sub, ..Look::default() });
         let (mut signs, mut blanks, mut whole, mut spaced) = (Votes::new(), Votes::new(), Votes::new(), Votes::new());
-        let mut numbers: Votes<String, String> = Votes::new();
+        let (mut numbers, mut words): (Votes<String, String>, Votes<_, _>) = (Votes::new(), Votes::new());
         let (mut slanted, mut upright) = (0, 0);
         for (k, a) in tex.atoms.iter().enumerate() {
             let source = tex.source(a);
@@ -144,11 +146,15 @@ impl<'a, 'p> Voice<'a, 'p> {
                     }
                 }
                 Kind::Word if a.math.is_some() && a.shown.chars().all(char::is_alphabetic) => *(if look(r.start).i { &mut slanted } else { &mut upright }) += 1,
-                Kind::Ref => {
+                Kind::Ref if a.shown.is_empty() => {
                     let said = units.iter().map(|u| u.text.as_str()).collect::<String>();
-                    // « ?? » n'est pas un numéro.
-                    if let Some(label) = label_in(source).filter(|_| said.contains(char::is_alphanumeric)) {
-                        numbers.add(label.to_string(), said.trim_matches(['(', ')']).to_string());
+                    let number = number_in(&said);
+                    // « ?? » n'est pas un numéro, « 3 and 4 » en sont deux.
+                    if let Some(label) = label_in(source).filter(|l| number.contains(char::is_alphanumeric) && !l.contains(',')) {
+                        numbers.add(label.to_string(), number.to_string());
+                        if let Some((before, after)) = said.rsplit_once(number).filter(|_| is_worded(source)) {
+                            words.add(target_of(source, label), (before.to_string(), after.to_string()));
+                        }
                     }
                 }
                 _ => {}
@@ -170,6 +176,7 @@ impl<'a, 'p> Voice<'a, 'p> {
             citing,
             list,
             numbers,
+            words: words.settle(),
         }
     }
 
@@ -187,7 +194,9 @@ impl<'a, 'p> Voice<'a, 'p> {
         let equation = |s: &Sign| atoms[s.atoms.start].math;
         let source = sign.blank.map(|k| self.page.tex.source(&atoms[k]));
         if equation(sign).is_none() || equation(sign) != equation(last) || self.page.tex.atoms[last.atoms.start].file != atoms[sign.atoms.start].file {
-            return source.map_or(String::new(), |s| self.blank(s));
+            // « \og » imprime aussi le blanc qui suit son guillemet.
+            let text = if let Says::Literal(text) = &last.says { text } else { &atoms[last.atoms.start].shown };
+            return source.map_or_else(|| text[text.trim_end().len()..].into(), |s| self.blank(s));
         }
         // Dans une équation, un blanc de la source ne s'imprime pas.
         if let Some(s) = source.filter(|s| s.contains(['\\', '~'])) {
@@ -223,7 +232,7 @@ impl<'a, 'p> Voice<'a, 'p> {
             }
             Says::Atom => self.atom(k, look, doubts),
         };
-        if let Some(first) = out.first_mut() {
+        if let Some(first) = out.first_mut().filter(|t| t.before.is_empty()) {
             first.before = before;
         }
         out
@@ -307,11 +316,12 @@ impl<'a, 'p> Voice<'a, 'p> {
     }
 
     fn printed(&self, source: &str) -> Option<String> {
-        let number = self.numbers.get(label_in(source)?)?;
+        let label = label_in(source)?;
+        let number = self.numbers.get(label)?;
         match command_name(source) {
             "ref" | "labelcref" => Some(number.clone()),
             "eqref" => Some(format!("({number})")),
-            _ => None,
+            _ => self.words.get(&target_of(source, label)).map(|(before, after)| format!("{before}{number}{after}")),
         }
     }
 
@@ -362,6 +372,16 @@ pub(super) fn is_numbered(page: &Page) -> bool {
     numbers > 1 && numbers > names
 }
 
+/// Le numéro de « Fig. 3 », de « (3) ».
+pub(super) fn number_in(said: &str) -> &str {
+    said.rsplit(char::is_whitespace).next().unwrap_or(said).trim_matches(['(', ')'])
+}
+
+/// La commande, et le genre de ce qu'elle désigne : « fig » dans « fig:map ».
+fn target_of(source: &str, label: &str) -> (String, String) {
+    (command_name(source).into(), label.split_once(':').map_or(label, |l| l.0).into())
+}
+
 /// Le texte d'un bout, signe par signe, comme Word le lirait.
 fn toks(text: &str, look: Look, atom: usize) -> Vec<Tok> {
     let mut out: Vec<Tok> = Vec::new();
@@ -371,7 +391,12 @@ fn toks(text: &str, look: Look, atom: usize) -> Vec<Tok> {
             before = u.text;
             continue;
         }
-        out.push(Tok { before: std::mem::take(&mut before), text: u.text, look, latex: None, end: false, atom, form: (u.kind, u.exact), own: false });
+        // « m⁻² » : l'exposant de Word plutôt que des lettres à part.
+        let (text, look) = match (u.kind, u.exact.split_at_checked(1)) {
+            (Kind::Math, Some((mark @ ("^" | "_"), script))) => (script.into(), Look { sup: mark == "^", sub: mark == "_", ..look }),
+            _ => (u.text, look),
+        };
+        out.push(Tok { before: std::mem::take(&mut before), text, look, latex: None, end: false, atom, form: (u.kind, u.exact), own: false });
     }
     out
 }

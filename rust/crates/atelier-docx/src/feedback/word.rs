@@ -6,7 +6,7 @@
 //! deux, ou deux phrases réunies, restent une seule retouche. Rien ici ne
 //! regarde le .tex : une retouche garde son rang d'une lecture à l'autre.
 
-use super::tex::{self, Kind, Piece, bare, is_invisible, is_subscript, is_superscript, plain_letter, script_run};
+use super::tex::{self, Kind, Piece, SUPERSCRIPTS, bare, is_invisible, is_subscript, is_superscript, plain_letter, script_run};
 use crate::model::{DocModel, Para};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -57,8 +57,8 @@ pub(super) fn exact(kind: Kind, shown: &str) -> String {
             "º" | "∘" => "°".into(),
             _ => shown.into(),
         },
-        // Un texte d'un seul tenant (une adresse), signe par signe.
-        Kind::Ref => shown.chars().map(|c| if c.is_alphanumeric() { plain_letter(c).to_string() } else { exact(Kind::Mark, c.encode_utf8(&mut [0; 4])) }).collect(),
+        // Un texte d'un seul tenant (une adresse, « 5 m s⁻¹ »), signe par signe.
+        Kind::Ref => units_in(shown).into_iter().map(|u| u.exact).collect(),
         _ => shown.chars().map(plain_letter).collect(),
     }
 }
@@ -251,7 +251,7 @@ pub(super) fn pretty(bare: &str) -> String {
     if bare.contains('\\') || bare.chars().count() > 16 {
         return "[équation]".into();
     }
-    let raised = |c: char| "0123456789−+".chars().position(|d| d == c).and_then(|k| "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺".chars().nth(k));
+    let raised = |c: char| "0123456789−+".chars().position(|d| d == c).and_then(|k| SUPERSCRIPTS.chars().nth(k));
     match bare.strip_prefix('^') {
         Some(rest) if !rest.is_empty() => rest.chars().map(raised).collect::<Option<String>>().unwrap_or_else(|| rest.into()),
         _ => bare.trim_start_matches('_').into(),
