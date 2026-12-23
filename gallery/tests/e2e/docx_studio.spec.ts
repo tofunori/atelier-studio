@@ -2407,6 +2407,24 @@ test('docx: couper puis coller aussitôt remet le texte tel quel, même si le se
   await expect(page.locator('#foot')).toContainText('Enregistré');
   await expect.poll(texts).toEqual(before);
 });
+test('docx: « Remplacer » pressé deux fois sans attendre change deux passages et rien autour', async ({page, project}) => {
+  await open(page, project);
+  const texts = async () => (await disk(page, project)).paragraphs.map(p => p.text);
+  let left = 2;
+  const want = (await texts()).map(t => t.replace(/pixels/gi, w => (left-- > 0 ? 'px' : w)));
+  const hold = await holdOps(page);
+  await page.locator('#paper').focus();
+  await page.keyboard.press('ControlOrMeta+f');
+  await page.keyboard.type('pixels');
+  await expect(page.locator('#fN')).toHaveText(/^1 sur \d+$/);
+  await page.locator('#fMore').click();
+  await page.locator('#fR').fill('px');
+  for (let k = 0; k < 2; k++) await page.locator('#fR').press('Enter');
+  hold.release();
+  await expect.poll(hold.count).toBe(2);
+  await expect(page.locator('#foot')).toContainText('Enregistré');
+  await expect.poll(texts).toEqual(want);
+});
 test("docx: un refus du serveur (409, Word ouvert) rend la saisie et remet l'écran à l'état du fichier", async ({page, project}) => {
   await open(page, project);
   const before = (await disk(page, project)).paragraphs[2].text;

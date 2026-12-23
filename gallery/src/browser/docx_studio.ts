@@ -4499,6 +4499,7 @@
   $("btnMore").addEventListener("click", (e) => moreMenu(e.currentTarget as HTMLElement));
   $("btnComment").addEventListener("click", () => askComment());
   function insertNote() {
+    if (waits(insertNote)) return;
     const sel = readSel();
     if (!sel || !model || view === "original") return;
     if (storyAt(sel.a.idx)) { status("Une note s'appelle depuis le corps du texte.", true); return; }
@@ -6325,6 +6326,7 @@
     renderCards();
   }
   function postDraft() {
+    if (waits(postDraft)) return;
     const ta = cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null;
     const text = ta ? ta.value.trim() : "";
     if (!draft || !text) { ta?.focus(); return; }
@@ -8552,14 +8554,17 @@
   }
   const replacement = () => fR.value.replace(/[\r\n]+/g, " ");
   const tracedNote = () => (tracked ? "en suivi" : "sans suivi");
+  // Les résultats se relisent au tour du geste : ce qu'on vient de taper ou de
+  // remplacer les a déplacés.
   function replaceOne() {
-    const h = hits[hitK];
-    if (!h) return;
     if (view === "original") { status("Repasser en Révision pour remplacer."); return; }
-    if (h.locked === "field") { status("Ce passage est dans une citation ou un champ : à modifier dans Word.", true); return; }
-    if (h.locked === "rev") { status("Ce passage est un déplacement en suivi d'un autre auteur : l'accepter ou le refuser d'abord.", true); return; }
     const w = replacement();
     structural(async () => {
+      runFind(false);
+      const h = hits[hitK];
+      if (!h) return;
+      if (h.locked === "field") { status("Ce passage est dans une citation ou un champ : à modifier dans Word.", true); return; }
+      if (h.locked === "rev") { status("Ce passage est un déplacement en suivi d'un autre auteur : l'accepter ou le refuser d'abord.", true); return; }
       const ok = await sendOp({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: w }, () => null);
       if (!ok) return;
       // Le résultat suivant vient après le texte qu'on vient d'écrire.
@@ -8570,18 +8575,20 @@
     });
   }
   function replaceAll() {
-    if (!hits.length) return;
     if (view === "original") { status("Repasser en Révision pour remplacer."); return; }
-    const free = hits.filter((h) => !h.locked);
-    const inField = hits.filter((h) => h.locked === "field").length;
-    const inRev = hits.filter((h) => h.locked === "rev").length;
-    if (!free.length) { status("Tous ces passages sont dans des champs ou des déplacements en suivi d'un autre auteur : rien à remplacer ici.", true); return; }
-    const left = [inField ? pl(inField, "laissé dans un champ", "laissés dans des champs") : "", inRev ? pl(inRev, "laissé dans un suivi", "laissés dans des suivis") : ""].filter(Boolean).join(", ");
-    // Du dernier au premier dans chaque paragraphe : les positions qui
-    // précèdent restent justes.
-    const ops = free.slice().sort((a, b) => a.idx - b.idx || b.s - a.s)
-      .map((h) => ({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: replacement() }));
+    const w = replacement();
     structural(async () => {
+      runFind(false);
+      if (!hits.length) return;
+      const free = hits.filter((h) => !h.locked);
+      const inField = hits.filter((h) => h.locked === "field").length;
+      const inRev = hits.filter((h) => h.locked === "rev").length;
+      if (!free.length) { status("Tous ces passages sont dans des champs ou des déplacements en suivi d'un autre auteur : rien à remplacer ici.", true); return; }
+      const left = [inField ? pl(inField, "laissé dans un champ", "laissés dans des champs") : "", inRev ? pl(inRev, "laissé dans un suivi", "laissés dans des suivis") : ""].filter(Boolean).join(", ");
+      // Du dernier au premier dans chaque paragraphe : les positions qui
+      // précèdent restent justes.
+      const ops = free.slice().sort((a, b) => a.idx - b.idx || b.s - a.s)
+        .map((h) => ({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: w }));
       const ok = await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, () => null);
       if (ok) status(`${pl(free.length, "passage remplacé", "passages remplacés")} ${tracedNote()}${left ? ` · ${left}` : ""}`);
     });
