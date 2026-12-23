@@ -405,14 +405,10 @@ fn renew_all(store: &mut Map<String, Value>, rev: &str, read: Vec<(String, Value
             match pairs.get(text(note, "/id")).and_then(|&i| read[i].take()) {
                 Some((home, new)) => {
                     out.known += 1;
-                    let decided = note["review"]["stateAt"].is_u64();
-                    if decided && state_of(note) == "done" {
+                    if note["review"]["stateAt"].is_u64() && state_of(note) == "done" {
                         continue;
                     }
                     renew(note, &new);
-                    if !decided {
-                        note["review"]["state"] = new["review"]["state"].clone();
-                    }
                     if home != *key {
                         placed.push((home, note.take()));
                     }

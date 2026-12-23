@@ -172,7 +172,8 @@ fn date(note: &Value, field: &str) -> u64 {
 }
 
 /// La même note, relue : sa place, sa proposition et ce qu'on sait du .docx
-/// sont ceux de `read` ; ce qu'on en a fait reste.
+/// sont ceux de `read` ; ce qu'on en a fait reste. Même règle dans l'éditeur
+/// (`mergeReview`, reviewer_notes.ts).
 pub fn renew(note: &mut Value, read: &Value) {
     for field in ["from", "to", "text", "comment", "author"] {
         note[field] = read[field].clone();
@@ -180,6 +181,11 @@ pub fn renew(note: &mut Value, read: &Value) {
     let gesture = |field: &str| GESTURES.iter().any(|(_, fields)| fields.contains(&field));
     for (field, value) in read["review"].as_object().into_iter().flatten().filter(|(f, _)| !gesture(f)) {
         note["review"][field] = value.clone();
+    }
+    // Déjà dans le texte ou non : la lecture le dit, tant que l'auteur n'a
+    // rien décidé.
+    if date(note, "/stateAt") == 0 {
+        note["review"]["state"] = read["review"]["state"].clone();
     }
 }
 

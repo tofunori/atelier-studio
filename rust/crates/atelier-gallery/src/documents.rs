@@ -1749,7 +1749,7 @@ mod tests {
         let rel = "tex-comments:/p/main.tex";
         let note = |text: &str, line: u64, read: u64, state_at: u64| {
             json!({"id": "rv1-ea", "by": "reviewer", "text": text, "comment": format!("{text}!"), "from": {"line": line, "ch": 0}, "to": {"line": line, "ch": 4},
-                "review": {"rev": "r1", "readAt": read, "stateAt": state_at, "state": "agenda", "edit": {"base": text}}})
+                "review": {"rev": "r1", "readAt": read, "stateAt": state_at, "state": "done", "edit": {"base": text}}})
         };
         let store = json!({rel: [note("neuf", 9, 200, 0)], "tex-review:/p/main.tex": [{"rev": "r1"}]});
         let saved = |sent: Value, known: Value| updated_annotations(&store, rel, &json!({"annots": sent, "known": known})).unwrap();
@@ -1759,6 +1759,11 @@ mod tests {
         let merged = saved(json!([older]), json!(["rv1-ea"]));
         assert_eq!((&merged[0]["text"], &merged[0]["from"]["line"], &merged[0]["review"]["edit"]["base"]), (&json!("neuf"), &json!(9), &json!("neuf")));
         assert_eq!((&merged[0]["review"]["stateAt"], &merged[0]["number"]), (&json!(150), &json!(4)));
+        // Sa version est dans le texte depuis : rien n'a été décidé à l'écran,
+        // qui ne la rouvre pas.
+        let mut older = note("vieux", 3, 100, 0);
+        older["review"]["state"] = json!("todo");
+        assert_eq!(saved(json!([older]), json!(["rv1-ea"]))[0]["review"]["state"], "done");
         // Même lecture : l'écran suit le texte qu'on tape.
         let merged = saved(json!([note("neuf et tapé", 10, 200, 0)]), json!(["rv1-ea"]));
         assert_eq!((&merged[0]["text"], &merged[0]["review"]["edit"]["base"]), (&json!("neuf et tapé"), &json!("neuf et tapé")));
