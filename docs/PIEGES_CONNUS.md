@@ -599,6 +599,26 @@ va à `<svg>`, jamais au libellé. On le compte donc à la main (`press`, dans
 
 Verrouillé par `gallery/tests/e2e/svg_retouches.spec.ts`.
 
+## 22. Un fichier qu'un agent écrit aussi ne s'enregistre pas d'un simple `write`
+
+LaTeX, Markdown, code, figure ou cahier : un agent peut écrire le fichier dans
+les millisecondes où Atelier l'enregistre. Sa version était effacée sans un mot
+(mesuré : 84 fois sur 198 pour un petit cahier, 94 pour un gros).
+
+- **Écrire** par `replace_durable` (`atelier-store`) ou `atomic_replace_text`
+  (`atelier-core`) : ils revérifient le fichier juste avant de prendre sa place,
+  et rendent la date de NOTRE version. Ne jamais la relire sur le disque après
+  coup : ce serait parfois celle de l'agent.
+- **Lire** la date d'abord, le texte ensuite.
+- **Un texte tapé** part avec celui d'où l'on est parti (`base`, dans
+  `NotebookTab.tsx`). Sinon, refermer une cellule que l'agent vient de changer
+  remettait l'ancien code par-dessus le sien.
+- Un essai fait écrire l'agent pendant la lecture ou l'écriture d'Atelier, pas
+  après un délai fixe : avec un délai, il passe aussi sur le code fautif.
+
+Verrouillé par `rust/crates/atelier-notebook/tests/cahier_ecrit_par_un_agent.rs`
+et `src/components/NotebookTab.test.tsx`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 
