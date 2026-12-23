@@ -1,5 +1,6 @@
 import type {StudioEditor, StudioPosition} from "../../core/editor_contract";
 import {findAnnotationRange} from "./annotations";
+import {createProseSelection, rangeOf} from "./prose_selection";
 
 export interface KatexRenderer {
   renderToString(source: string, options: Record<string, unknown>): string;
@@ -62,6 +63,9 @@ export interface LatexReadingOptions {
   }): void;
   /** Appelé quand la sélection de prose disparaît, pour retirer la pastille. */
   onProseSelectionCleared?(): void;
+  /** La pastille est-elle affichée ? Quand la page se redessine sous la
+   *  sélection elle suit ; celle qu'on a refermée ne revient pas. */
+  hasProsePill?(): boolean;
   /** Annotations du fichier (texte source + couleur) : la Lecture les surligne
    *  dans la prose rendue. Absent = pas de surlignage. */
   getAnnotations?(): readonly {id?:string; text: string; from: StudioPosition; color?: string;kind?:string;number?:number}[];
@@ -743,7 +747,6 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       const list = reusable.get(block.signature) || []; list.push(block); reusable.set(block.signature, list);
     }
     const next: typeof renderedBlocks = [];
-    let cursor: ChildNode | null = reading.firstChild;
     for (const html of htmlBlocks) {
       const signature = blockSignature(html);
       const previous = reusable.get(signature)?.shift();
@@ -766,12 +769,18 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
         const template = doc.createElement("template"); template.innerHTML = html;
         node = template.content.firstElementChild as HTMLElement;
       }
-      if (node !== cursor) reading.insertBefore(node, cursor);
-      cursor = node.nextSibling;
       next.push({html, signature, node});
     }
+    // Retirer d'abord : un bloc intact ne quitte jamais la page. Pour un seul
+    // paragraphe réécrit, tous les suivants étaient retirés puis reposés, et une
+    // sélection posée dans l'un d'eux en choisissait alors des dizaines.
     const keep = new Set(next.map(block => block.node));
     for (const block of renderedBlocks) if (!keep.has(block.node)) block.node.remove();
+    let cursor = reading.firstChild;
+    for (const {node} of next) {
+      if (node === cursor) cursor = node.nextSibling;
+      else reading.insertBefore(node, cursor);
+    }
     renderedBlocks = next;
     lineIndex = [...reading.querySelectorAll<HTMLElement>("[data-line]")]
       .map(node => ({line: Number(node.dataset.line), node})).filter(entry => Number.isFinite(entry.line));
@@ -896,9 +905,13 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     layoutSideNotes();
   };
 
+  let late = false;
   const render = (): void => {
     frame = 0;
     if (editing) return;
+    // Pas sous la main : le texte neuf attend que le bouton soit relâché.
+    late = prose.choosing();
+    if (late) return;
     const source = options.getEditor()?.getValue() || "";
     const context = options.getContext?.() || {};
     const contextKey = JSON.stringify(context);
@@ -908,13 +921,15 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     const anchorLine = anchor?.dataset.line;
     const offset = anchor ? anchor.getBoundingClientRect().top - viewportTop : 0;
     reading.querySelectorAll(".tr-cut, .tr-cut-text, .tex-sidenote").forEach(node => node.remove());
+    let moved = false;
+    const show = (blocks: string[]): void => { moved = prose.keep(() => renderedBlocks.map(({node}) => node), () => updateBlocks(blocks)); };
     // Césure : la langue du document (babel, polyglossia), l'anglais sinon.
     reading.lang = /\\(?:usepackage\[[^\]]*\b(?:french|francais|frenchb)\b[^\]]*\]\{babel\}|setmainlanguage\{french\}|selectlanguage\{french\})/.test(source) ? "fr" : "en";
     try {
-      updateBlocks(renderLatexReadingBlocks(source, options.katex, context));
+      show(renderLatexReadingBlocks(source, options.katex, context));
       lastSource = source; lastContext = contextKey;
     } catch (error) {
-      updateBlocks([`<p style="color:var(--status-error,#e0726a)">Rendu impossible : ${escapeHtml(String(error))}</p>`]);
+      show([`<p style="color:var(--status-error,#e0726a)">Rendu impossible : ${escapeHtml(String(error))}</p>`]);
       lastSource = null;
     }
     finishRender();
@@ -925,9 +940,11 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     const off = restored ? restored.getBoundingClientRect().top - viewportTop - offset : 0;
     // Écrire `scrollTop`, même à sa valeur, arrête un défilement doux : la
     // Lecture restait en chemin vers le passage suivant.
-    if (Math.abs(off) < 1) return;
-    options.right.scrollTop += off;
-    if (heading) revealSourceLine(heading.line);
+    if (Math.abs(off) >= 1) {
+      options.right.scrollTop += off;
+      if (heading) revealSourceLine(heading.line);
+    }
+    if (moved && options.hasProsePill?.()) proseSelection();
   };
   const syncMode = (): void => {
     editButton.classList.toggle("on", options.right.style.display === "none" && !enabled);
@@ -1054,7 +1071,14 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       },
     });
   };
-  reading.addEventListener("mouseup", () => win.setTimeout(proseSelection, 0));
+  // À la fin du geste : d'abord le texte neuf qui attendait, puis la pastille.
+  let gesture = 0;
+  const chosen = (): void => {
+    win.clearTimeout(gesture);
+    gesture = win.setTimeout(() => { if (late) render(); proseSelection(); }, 0);
+  };
+  const prose = createProseSelection({prose: reading, pane: options.right, window: win, isReading: () => enabled, onChosen: chosen});
+  reading.addEventListener("mouseup", chosen);
   reading.addEventListener("keyup", (event) => {
     if ((event as KeyboardEvent).shiftKey) win.setTimeout(proseSelection, 0);
   });
@@ -1071,24 +1095,6 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       if (lineIndex[mid]!.line <= line) lo = mid + 1; else hi = mid;
     }
     return lo ? lineIndex[lo - 1]!.node : null;
-  };
-  const rangeFromOffsets = (block: HTMLElement, start: number, end: number): Range | null => {
-    const walker = doc.createTreeWalker(block, 4 /* NodeFilter.SHOW_TEXT */);
-    let offset = 0;
-    let range: Range | null = null;
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const length = (node.textContent || "").length;
-      if (!range && start < offset + length) {
-        range = doc.createRange();
-        range.setStart(node, Math.max(0, start - offset));
-      }
-      if (range && end <= offset + length) {
-        range.setEnd(node, Math.max(0, end - offset));
-        return range;
-      }
-      offset += length;
-    }
-    return null;
   };
   /** Retrouve un texte SOURCE dans un bloc rendu. Le rendu est irréversible
    *  mot à mot (citations, math, commandes) : on cherche donc les suites de
@@ -1108,7 +1114,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       const at = blockText.indexOf(runs[index] || "", start);
       if (at >= 0) { end = at + (runs[index] || "").length; break; }
     }
-    return end > start ? rangeFromOffsets(block, start, end) : null;
+    return end > start ? rangeOf([block], {from: start, to: end}) : null;
   };
   const locateAnnotation = (annotation: {text: string; from: StudioPosition}): Range | null => {
     const block = blockForLine(annotation.from.line + 1);
@@ -1282,7 +1288,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
         for (const run of proseRuns(context)) {
           const at = (block.textContent || "").indexOf(run);
           if (at < 0) continue;
-          const anchor = rangeFromOffsets(block, at, at);
+          const anchor = rangeOf([block], {from: at, to: at});
           if (anchor) { anchor.insertNode(body); return; }
         }
         block.insertBefore(body, cut.nextSibling);
@@ -1313,7 +1319,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       const blockText = block.textContent || "";
       const bucket = mark.kind === "bridge" ? bridged : added;
       for (const segment of proseRunRanges(blockText, proseRuns(mark.text))) {
-        const range = rangeFromOffsets(block, segment.start, segment.end);
+        const range = rangeOf([block], {from: segment.start, to: segment.end});
         if (range) bucket.push(range);
       }
     }

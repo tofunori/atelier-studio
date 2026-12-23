@@ -485,7 +485,7 @@ Cause : deux mécanismes distincts, à ne pas confondre.
 
 **Règles** :
 - Restaurer une ANCRE DE TEXTE, pas des pixels. Depuis le 2026-12-23 c'est
-  `place.hold(…)` (`cm6/held_place.ts`, piège n°25) qui le fait, sans attendre
+  `place.hold(…)` (`cm6/held_place.ts`, piège n°28) qui le fait, sans attendre
   deux images : `scrollSnapshot` et `reconfigurePreservingViewport` ont disparu.
 - Différer TOUTE reconfiguration tant qu'un geste de sélection est en cours
   (`pointerdown` → `pointerup`, plus `pointercancel`) : remplacer le buffer ET
@@ -873,6 +873,50 @@ Pour vérifier : `review_passages.test.mts` joue la vraie revue sur des histoire
 hasard, avec des phrases répétées et des figures bâties pareil. Un texte où toutes
 les lignes sont différentes ne montre rien. Changer la graine après une retouche.
 Reste ambigu : deux paragraphes identiques qui se suivent, dont l'un s'en va.
+
+## 30. Une sélection garde les mots choisis, ou disparaît avec eux (2026-12-23)
+
+Symptôme (Thierry) : « quand l'agent a fait une modification au texte et que je
+retourne dans latex et je sélectionne du texte, ça va sélectionner tout le texte ou
+le paragraphe ». Rejoué à la souris : 33 lettres choisies en devenaient 424 dans
+l'éditeur, et 82 000 en mode Lecture (tout le chapitre).
+
+Quatre causes, dont deux propres au mode Lecture :
+1. **CodeMirror suit une plage par ses deux bouts** (`SelectionRange.map`). Prise à
+   l'intérieur d'un texte remplacé, elle se retourne et couvre tout le texte neuf.
+   Un écart lettre à lettre n'aide pas : deux phrases sans rapport ont toujours
+   quelques lettres communes, où un bout s'accroche.
+2. **Le texte de l'agent arrivait après le retour dans la page.** Un onglet caché
+   ne sonde pas le disque, et le rythme est de deux secondes : le premier geste
+   était déjà commencé.
+3. **En Lecture, la sélection tient aux nœuds de la page.** Retirer un nœud, ou
+   seulement le déplacer, renvoie le bout qu'il portait au niveau du dessus. Pour un
+   paragraphe réécrit, `updateBlocks` retirait et reposait tous les suivants.
+4. **En Lecture, ce qui n'est pas la prose est au bout du document.** Une note en
+   marge, une pastille, le plan, la barre : la souris passe dessus, et le navigateur
+   choisit tout jusque-là.
+
+**Règles**
+- Une seule règle dans les deux vues, `keptRange` (`core/kept_range.ts`) : il reste
+  au moins la moitié du texte choisi, et il fait au moins la moitié de la plage.
+  Sinon un curseur. L'éditeur la pose par `selectionKeeper` (un
+  `transactionFilter`), la Lecture par `prose.keep`.
+- Un texte venu d'ailleurs se compare mot à mot (`diffTokens`), jamais lettre à
+  lettre : les deux morceaux restent justes, et cinq paragraphes réécrits coûtaient
+  125 ms d'arrêt.
+- Relire le disque passe par `watchDisk` : au rythme, et dès qu'on revient (onglet,
+  fenêtre, souris qui entre).
+- En Lecture, un bloc intact ne quitte jamais la page : retirer d'abord les blocs
+  périmés, insérer ensuite. Rien ne se redessine bouton enfoncé.
+- Un élément qui flotte sur la prose laisse passer la souris pendant un geste
+  (`html.tex-choosing`, dans `latex_studio.css`) : l'ajouter à cette liste. Hors de
+  la prose, la sélection va au texte affiché le plus proche (`settle`).
+- `user-select: none` ne protège pas un geste qui PART de la barre : WebKit commence
+  alors au texte le plus proche. C'est `mousedown` qu'il faut empêcher.
+
+Pour vérifier : `latex_selection.spec.ts` trace à la vraie souris, avant, pendant et
+après une écriture de l'agent. Un test qui pose la sélection par programme ne voit
+ni la cause 2 ni la cause 4.
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

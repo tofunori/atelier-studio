@@ -2,29 +2,28 @@
  * les retouches qui les séparent, une par une. Ce qui vit ENTRE deux d'entre
  * elles, curseur, sélection ou repère, garde sa place. Pur.
  *
- * Les lignes d'abord, les lettres ensuite et seulement dans les lignes
- * touchées : comparer lettre à lettre les 900 Ko d'une thèse arrêtait l'écran
- * 400 ms à chaque écriture de l'agent. */
-import {diff} from "@codemirror/merge";
-import type {LineDiff, TextChange} from "../../studio/core/text_diff.ts";
+ * Les lignes d'abord, les mots ensuite et seulement dans les lignes touchées.
+ * Lettre à lettre, l'écran s'arrêtait 125 ms pour cinq paragraphes réécrits, et
+ * deux phrases sans rapport avaient toujours quelques lettres « communes ». */
+import {diffTokens, type LineDiff, type TextChange} from "../../studio/core/text_diff.ts";
 
 export interface ValueChange { from: number; to: number; insert: string }
-export type Compare = (a: string, b: string, config: {scanLimit: number; timeout: number}) => readonly TextChange[];
+export type Compare = (a: string, b: string) => readonly TextChange[];
 
-/** Temps accordé aux lettres, tout le document compris. */
+/** Temps accordé aux mots, tout le document compris. */
 const PATIENCE = 250;
 
-export function valueChanges({a: before, b: after, changes: lines}: LineDiff, compare: Compare = diff): ValueChange[] {
+export function valueChanges({a: before, b: after, changes: lines}: LineDiff, compare: Compare = diffTokens): ValueChange[] {
   const limit = Date.now() + PATIENCE, changes: ValueChange[] = [];
-  const put = (c: TextChange): void => { changes.push({from: c.fromA, to: c.toA, insert: after.slice(c.fromB, c.toB)}); };
-  for (const block of lines) {
-    const left = limit - Date.now();
-    if (block.fromA === block.toA || block.fromB === block.toB || left <= 0) { put(block); continue; }
-    const was = before.slice(block.fromA, block.toA), is = after.slice(block.fromB, block.toB);
-    for (const c of compare(was, is, {scanLimit: 100_000, timeout: left})) {
-      if (c.fromA === c.toA && c.fromB === c.toB) continue;
-      put({fromA: block.fromA + c.fromA, toA: block.fromA + c.toA, fromB: block.fromB + c.fromB, toB: block.fromB + c.toB});
-    }
+  const put = (fromA: number, toA: number, fromB: number, toB: number): void => {
+    if (fromA === toA && fromB === toB) return;
+    // « glacier » devenu « glaciers » : un « s » de plus, le mot reste en place.
+    const {from, to, insert} = betweenEnds(before.slice(fromA, toA), after.slice(fromB, toB));
+    changes.push({from: fromA + from, to: fromA + to, insert});
+  };
+  for (const {fromA, toA, fromB, toB} of lines) {
+    if (fromA === toA || fromB === toB || Date.now() > limit) { put(fromA, toA, fromB, toB); continue; }
+    for (const c of compare(before.slice(fromA, toA), after.slice(fromB, toB))) put(fromA + c.fromA, fromA + c.toA, fromB + c.fromB, fromB + c.toB);
   }
   return gives(before, after, changes) ? changes : [betweenEnds(before, after)];
 }

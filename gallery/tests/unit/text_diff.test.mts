@@ -10,8 +10,9 @@ type Change = {fromA: number; toA: number; fromB: number; toB: number};
 const bundle = await readFile(new URL("../../assets/studio_core.bundle.js", import.meta.url), "utf8");
 const context = vm.createContext({console});
 vm.runInContext(bundle, context);
-const {diffWords, diffLines, diffBlocks, sentenceBounds, countWords}: {
+const {diffWords, diffTokens, diffLines, diffBlocks, sentenceBounds, countWords}: {
   diffWords(a: string, b: string): Change[];
+  diffTokens(a: string, b: string): Change[];
   diffLines(a: string, b: string): Change[];
   diffBlocks(a: string, b: string): Change[];
   sentenceBounds(text: string): number[];
@@ -36,6 +37,13 @@ const told = (a: string, b: string, changes = diffWords(a, b)): string[] =>
 test("un mot changé est seul montré, en entier", () => {
   assert.deepEqual(told("The albedo fell by 12% over the decade.\n", "The albedo dropped by 12% over the decade.\n"), ["fell → dropped"]);
   assert.deepEqual(told("the last decades here\n", "the last decade here\n"), ["decades → decade"]);
+});
+
+test("pour suivre une position, un mot commun garde sa place même seul entre deux passages réécrits", () => {
+  const a = "Smoke darkens the snow quickly.", b = "Soot covers the ice slowly.";
+  assert.deepEqual(told(a, b, diffTokens(a, b)), ["Smoke → Soot", "darkens → covers", "snow → ice", "quickly → slowly"]);
+  // Pour un lecteur, « the » tout seul ne dit rien : un seul passage.
+  assert.deepEqual(told(a, b), ["Smoke darkens the snow quickly. → Soot covers the ice slowly."]);
 });
 
 test("un paragraphe ajouté ne se mêle pas à son voisin", () => {

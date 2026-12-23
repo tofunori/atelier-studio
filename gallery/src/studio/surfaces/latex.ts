@@ -76,6 +76,7 @@ import {
   type StudioEditorFactory,
   type StudioLineFollower,
   type StudioPosition,
+  watchDisk,
 } from "../core";
 
 interface LatexSurfaceEditor extends StudioEditor {
@@ -555,6 +556,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       onProseSelection: (selection) => ensureSelectionPill()
         .show(selection.from, selection.to, selection.text, selection.anchor),
       onProseSelectionCleared: () => ensureSelectionPill().hide(),
+      hasProsePill: () => selectionPill?.isOpen() ?? false,
       getAnnotations: () => ensureAnnotations().annotations(),
       onAnnotationClick: (id, anchor) => ensureAnnotations().focus(id, anchor),
       // Édition d'un paragraphe depuis la Lecture : même chemin de sauvegarde
@@ -1188,10 +1190,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   createLatexToolbarLayout({document: doc, window: win, storage: win.localStorage, kind: isTex ? "tex" : isBib ? "bib" : "code"});
 
   if (!isTex) configureNonTexCompatibility();
-  win.setInterval(() => {
-    if (win.document.hidden) return; // onglet masqué : aucune sonde
-    if (editor) void ensureSession().pollOnce();
-  }, 2000);
+  watchDisk(win, () => { if (editor) void ensureSession().pollOnce(); });
   if (path && isPdfMode) {
     doc.body.classList.add("pdfmode");
     setState("hint", "clic dans le PDF → ligne source dans l'éditeur");

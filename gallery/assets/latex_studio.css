@@ -788,6 +788,10 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
 @keyframes texr-turn{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){.atelier-annotation-number.is-busy,.texr-spin,.texr-block{animation:none}}
 .texread-annotation-number{position:absolute;z-index:6}
+/* Pendant qu'on choisit du texte, ce qui flotte dessus ou à côté laisse passer
+   la souris (prose_selection.ts) : sinon la sélection file au bout du document,
+   et le plan se déplie sur la ligne visée. */
+html.tex-choosing :is(.tr-marge,#texreadFs,#selPill,.dv-review-bar,.texread-annotation-number,.tex-sidenote:not(.choosing)){pointer-events:none}
 /* Notes de l'agent (agent_notes.ts) : pastille pleine grise, ses mots et
    ceux de Thierry en fil sous la note, aucune couleur de plus. */
 .atelier-annotation-number.is-agent{--annotation-number-bg:var(--fill-primary,var(--card2));--annotation-number-ink:var(--text-secondary,var(--txt));box-shadow:none}

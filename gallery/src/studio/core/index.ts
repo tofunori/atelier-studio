@@ -2,6 +2,7 @@ export * from "./chat_attach";
 export * from "./commands";
 export * from "./diff_controller";
 export * from "./disk_merge";
+export * from "./disk_watch";
 export * from "./document_foot";
 export * from "./editor_contract";
 export * from "./editor_wrap";

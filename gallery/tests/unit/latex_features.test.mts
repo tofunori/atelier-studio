@@ -1054,6 +1054,116 @@ test("reading keeps unchanged DOM and source anchors after insertion", () => {
   dom.window.close();
 });
 
+// Le mode Lecture tient sa sélection par les nœuds de la page : la redessiner
+// sous elle, c'était choisir la moitié du chapitre.
+function openProse(paragraphs: string[]) {
+  const dom = new JSDOM('<header class="doc-bar"><span id="who">Agent</span><button id="split"></button></header><div id="host"><div class="tr-marge"><button id="mark"></button></div><div id="right"></div></div>', {url: "http://localhost"});
+  const {window: win} = dom, {document: doc} = win;
+  win.fetch = async () => ({json: async () => ({})});
+  let source = paragraphs.join("\n\n"), open = false;
+  const pills: string[] = [];
+  const reader = latex.createLatexReadingController({getEditor: () => ({getValue: () => source, refresh() {}, posFromIndex: () => ({line: 0, ch: 0}), indexFromPos: () => 0}),
+    right: doc.getElementById("right"), splitButton: doc.getElementById("split"), setPdfVisible() {}, revealLine() {}, katex, document: doc, window: win,
+    hasProsePill: () => open, onProseSelection() { open = true; pills.push("posée"); }, onProseSelectionCleared() { open = false; pills.push("retirée"); }});
+  reader.setRead(true);
+  // jsdom ne mesure rien : une sélection y a la taille qu'on lui donne.
+  win.Range.prototype.getBoundingClientRect = () => ({left: 0, right: 40, top: 0, bottom: 20, width: 40, height: 20});
+  const prose = doc.getElementById("texread"), blocks = (): any[] => [...prose.querySelectorAll("p")];
+  const text = (block: any): any => doc.createTreeWalker(block, 4).nextNode();
+  return {win, doc, reader, prose, blocks, pills,
+    chosen: (): string => String(win.getSelection()),
+    /** Choisir ces mots, à l'endroit ou à l'envers. */
+    pick(words: string, backwards = false) {
+      const node = blocks().map(text).find(one => one?.data.includes(words)), from = node.data.indexOf(words), to = from + words.length;
+      win.getSelection().setBaseAndExtent(node, backwards ? to : from, node, backwards ? from : to);
+    },
+    /** L'agent remplace ces mots dans le fichier ; la page se redessine. */
+    write(was: string, is: string) { assert.ok(source.includes(was), was); source = source.replace(was, is); reader.render(); },
+    press: (at: any, type: string, init = {}) => at.dispatchEvent(new win.MouseEvent(type, {bubbles: true, cancelable: true, button: 0, ...init})),
+    settled: () => new Promise(resolve => win.setTimeout(resolve, 5)),
+  };
+}
+const PROSE = Array.from({length: 30}, (_, k) => `Paragraph ${k} says that smoke darkens the snow of glacier ${k} every single summer.`);
+
+test("reading: un paragraphe réécrit est le seul à quitter la page, la sélection plus bas ne bouge pas", async () => {
+  const {win, chosen, pick, write, blocks, prose} = openProse(PROSE);
+  pick("snow of glacier 20");
+  const removed: any[] = [], watcher = new win.MutationObserver(list => list.forEach(({removedNodes}) => removed.push(...removedNodes)));
+  watcher.observe(prose, {childList: true});
+  const before = blocks();
+  write("Paragraph 3 says", "Paragraph 3 no longer says");
+  write("Paragraph 5 says that smoke darkens the snow of glacier 5 every single summer.", "Every word of this one is new.");
+  await Promise.resolve();
+  assert.deepEqual(removed, [before[3], before[5]]);
+  assert.equal(chosen(), "snow of glacier 20");
+  assert.equal(blocks()[20], before[20]);
+  // Un paragraphe ajouté au-dessus, un autre retiré : pareil.
+  write("Paragraph 8 says", "A paragraph more.\n\nParagraph 8 says");
+  write(`${PROSE[12]}\n\n`, "");
+  assert.equal(chosen(), "snow of glacier 20");
+  win.close();
+});
+
+test("reading: la sélection suit une retouche de son paragraphe, et disparaît s'il est réécrit", () => {
+  for (const backwards of [false, true]) {
+    const {win, chosen, pick, write, pills} = openProse(PROSE);
+    pick("darkens the snow of glacier 7", backwards);
+    write("Paragraph 7 says that smoke darkens the snow", "Paragraph 7 says, again, that smoke darkens the old snow");
+    assert.equal(chosen(), "darkens the old snow of glacier 7");
+    const {anchorOffset, focusOffset} = win.getSelection();
+    assert.equal(anchorOffset > focusOffset, backwards, "dans le même sens");
+    write("Paragraph 7 says, again, that smoke darkens the old snow of glacier 7 every single summer.", "Nothing here is what it was, not even one word.");
+    assert.equal(chosen(), "");
+    assert.deepEqual(pills, [], "une pastille refermée ne revient pas toute seule");
+    win.close();
+  }
+});
+
+test("reading: la pastille suit la sélection quand la page se redessine dessous", async () => {
+  const {win, chosen, pick, write, press, prose, pills, settled} = openProse(PROSE);
+  pick("smoke darkens the snow of glacier 7");
+  press(prose, "mouseup");
+  await settled();
+  assert.deepEqual(pills, ["posée"]);
+  write("Paragraph 7 says", "Paragraph 7 now says");
+  assert.equal(chosen(), "smoke darkens the snow of glacier 7");
+  assert.deepEqual(pills, ["posée", "posée"]);
+  write("Paragraph 7 now says that smoke darkens the snow of glacier 7 every single summer.", "Gone.");
+  assert.deepEqual(pills, ["posée", "posée", "retirée"]);
+  win.close();
+});
+
+test("reading: bouton enfoncé, le texte neuf attend la fin du geste", async () => {
+  const {win, doc, chosen, pick, write, press, blocks, settled} = openProse(PROSE);
+  const [, , held] = blocks(), root = doc.documentElement.classList;
+  press(held, "pointerdown", {buttons: 1});
+  assert.ok(root.contains("tex-choosing"));
+  pick("smoke darkens the snow of glacier 2");
+  write("Paragraph 2 says", "Paragraph 2 now says");
+  press(held, "pointermove", {buttons: 1});
+  assert.equal(blocks()[2], held);
+  assert.equal(held.textContent, PROSE[2]);
+  press(win, "pointerup");
+  assert.ok(!root.contains("tex-choosing"));
+  await settled();
+  assert.match(blocks()[2].textContent, /^Paragraph 2 now says/);
+  assert.equal(chosen(), "smoke darkens the snow of glacier 2");
+  // Relâché hors de la fenêtre : le premier mouvement sans bouton finit le geste.
+  press(blocks()[2], "pointerdown", {buttons: 1});
+  press(blocks()[2], "pointermove", {buttons: 0});
+  assert.ok(!root.contains("tex-choosing"));
+  win.close();
+});
+
+test("reading: la barre et le plan ne sont pas du texte, leurs commandes répondent toujours", () => {
+  const {win, doc, reader, prose, press} = openProse(PROSE);
+  const [who, split, mark] = ["who", "split", "mark"].map(id => doc.getElementById(id));
+  assert.deepEqual([who, mark, split, prose.firstChild].map(at => press(at, "mousedown")), [false, false, true, true]);
+  reader.setRead(false);
+  assert.deepEqual([who, mark].map(at => press(at, "mousedown")), [true, true]);
+  win.close();
+});
+
 test("reading context bounds concurrent reads and preserves label/macro order", async () => {
   const files = {"/p/main.tex": Array.from({length:10}, (_,i)=>`\\input{c${i}}`).join("\n")};
   for(let i=0;i<10;i++) files[`/p/c${i}.tex`] = `\\renewcommand{\\value}{${i}}\n\\label{same}`;

@@ -354,6 +354,13 @@ function settle(changes: TextChange[], a: readonly string[], b: readonly string[
   });
 }
 
+/** Écart mot à mot, sans rien regrouper ni déplacer : chaque mot commun garde
+ * sa place, même seul entre deux passages réécrits. */
+export function diffTokens(a: string, b: string): TextChange[] {
+  const ta = tokenize(a), tb = tokenize(b);
+  return toOffsets(diffLists(ta, tb), offsets(ta), offsets(tb));
+}
+
 /** Écart mot à mot de deux blocs. Des mots communs isolés entre deux passages
  * réécrits (« le », une virgule) ne les séparent pas. */
 function diffBlock(a: string, b: string): TextChange[] {

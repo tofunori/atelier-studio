@@ -50,7 +50,7 @@ test("au hasard : le texte reçu, au caractère près, et chaque ligne intacte �
   }
 });
 
-test("un manuscrit entier : seules les lignes touchées se comparent lettre à lettre", () => {
+test("un manuscrit entier : seules les lignes touchées se comparent mot à mot", () => {
   const line = (k: number): string => `Line ${k} describes the albedo of the glacier in season ${(k * 7) % 23}, with some more detail.`;
   const before = Array.from({length: 9000}, (_, k) => line(k)).join("\n") + "\n";
   const after = Array.from({length: 9000}, (_, k) => k % 30 ? line(k) : line(k).replace("glacier", "ice cap")).join("\n") + "\n";
@@ -59,6 +59,11 @@ test("un manuscrit entier : seules les lignes touchées se comparent lettre à l
   assert.equal(apply(before, changes), after);
   assert.equal(changes.length, 300);
   assert.ok(letters < before.length / 10, `${letters} lettres comparées pour ${before.length}`);
+});
+
+test("un mot allongé garde sa place, un mot remplacé l'est en entier", () => {
+  assert.deepEqual(between("Le glacier fond.\n", "Le glaciers fond.\n"), [{from: 10, to: 10, insert: "s"}]);
+  assert.deepEqual(between("Snow melts early.\n", "Fires burn all night.\n"), [{from: 0, to: 4, insert: "Fires"}, {from: 5, to: 10, insert: "burn"}, {from: 11, to: 16, insert: "all night"}]);
 });
 
 test("un écart faux ne coûte jamais un mot", () => {

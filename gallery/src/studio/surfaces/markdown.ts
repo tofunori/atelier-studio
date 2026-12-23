@@ -14,6 +14,7 @@ import {
   keys,
   type StudioEditor,
   type StudioEditorFactory,
+  watchDisk,
 } from "../core";
 
 export interface MarkdownSurfaceDependencies {
@@ -158,10 +159,7 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     toggleMode: () => preview.setMode(preview.mode() === "prev" ? "split" : "prev"),
     escape: () => preview.clearSelection(),
   });
-  win.setInterval(() => {
-    if (win.document.hidden) return; // onglet masqué : aucune sonde
-    if (path) void ensureSession().pollOnce();
-  }, 2000);
+  watchDisk(win, () => { if (path) void ensureSession().pollOnce(); });
   const load = async (): Promise<void> => {
     if (!path) {
       try {

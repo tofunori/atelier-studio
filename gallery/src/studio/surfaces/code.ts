@@ -20,6 +20,7 @@ import {
   type StudioDiffJournal,
   type StudioEditor,
   type StudioEditorFactory,
+  watchDisk,
 } from "../core";
 
 export interface CodeSurfaceDependencies {
@@ -262,10 +263,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     window: win,
     storage: win.localStorage,
   });
-  win.setInterval(() => {
-    if (win.document.hidden) return; // onglet masqué : aucune sonde
-    if (editor) void ensureSession().pollOnce();
-  }, 2000);
+  watchDisk(win, () => { if (editor) void ensureSession().pollOnce(); });
   const load = async (): Promise<unknown> => {
     if (!path) return null;
     const snapshot = await ensureSession().load();

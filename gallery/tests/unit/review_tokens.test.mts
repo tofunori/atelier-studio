@@ -87,6 +87,20 @@ test("une micro-égalité entre deux changements est absorbée", () => {
   assert.deepEqual(byLine(a, b), [["remains, clearly,", "is now"]]);
 });
 
+test("un paragraphe entièrement réécrit se dit d'un bloc, sans aligner ses lettres", () => {
+  const letters = (a: string, b: string): {changes: string[][]; compared: number} => {
+    let compared = 0;
+    const changes = reviewDiffByLine(a, b, (x, y) => { compared += x.length + y.length; return diff(x, y); });
+    return {changes: changes.map((c) => [a.slice(c.fromA, c.toA), b.slice(c.fromB, c.toB)]), compared};
+  };
+  const was = "Smoke from distant fires darkens the snow and speeds up the melt.", is = "Every summer, soot carried over hundreds of kilometres makes glaciers thinner.";
+  assert.deepEqual(letters(`${was}\n`, `${is}\n`), {changes: [[was, is]], compared: 0});
+  // Une espace oubliée colle deux mots : ce sont bien les mêmes.
+  const glued = letters("uses the differentpackage here\n", "uses the different package here\n");
+  assert.ok(glued.compared > 0);
+  assert.deepEqual(glued.changes, [["", " "]]);
+});
+
 test("une retouche de mot reste au mot, sur sa ligne", () => {
   const a = "x\nles pixels contaminés ont\ny\n";
   const b = "x\nles pixels nuageux ont\ny\n";

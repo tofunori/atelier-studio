@@ -9,7 +9,7 @@
 // au texte commun qui le touche tant que sa frontière coupe un mot ou une
 // commande, puis on fusionne les changements qui se rejoignent.
 
-import {changedParagraphs, compareFacing, diffLines, facingParagraphs, followLines, toParagraphs, type LineDiff, type TextChange} from "../../studio/core/text_diff.ts";
+import {changedParagraphs, compareFacing, diffLines, facingParagraphs, followLines, tokenize, toParagraphs, type LineDiff, type TextChange} from "../../studio/core/text_diff.ts";
 
 export interface ReviewChange { fromA: number; toA: number; fromB: number; toB: number }
 
@@ -126,18 +126,37 @@ function mergeSmallGaps(changes: ReviewChange[], a: string): ReviewChange[] {
 
 const nonSpace = (text: string) => text.replace(/\s+/g, "").length;
 
+/** Lettres, hors blancs, que deux blocs peuvent avoir en commun, au plus : les
+ * mots de l'un qu'on retrouve dans l'autre, entiers ou dans un mot plus long
+ * (une espace oubliée colle deux mots), et dans n'importe quel ordre. */
+function atMostCommon(a: string, b: string): number {
+  const left = new Map<string, number>(), glued = a.replace(/\s+/g, "");
+  for (const word of tokenize(a)) left.set(word, (left.get(word) ?? 0) + 1);
+  let letters = 0;
+  for (const word of tokenize(b)) {
+    if (!word.trim()) continue;
+    const count = left.get(word);
+    if (count) left.set(word, count - 1);
+    if (count || (count === undefined && glued.includes(word))) letters += word.length;
+  }
+  return letters;
+}
+
 /** Diff fin d'un bloc de lignes remplacées, positions relatives au bloc. */
 function blockDiff(blockA: string, blockB: string, diff: DiffFn): ReviewChange[] {
-  const changes = mergeSmallGaps(snapChangesToTokens(diff(blockA, blockB), blockA, blockB), blockA);
-  const common = nonSpace(blockA) - changes.reduce((sum, c) => sum + nonSpace(blockA.slice(c.fromA, c.toA)), 0);
-  const size = Math.max(nonSpace(blockA), nonSpace(blockB));
-  if (size && common / size < REWRITE_RATIO) {
-    // Réécriture : un seul remplacement, sans la fin de ligne commune.
+  const lettersA = nonSpace(blockA), size = Math.max(lettersA, nonSpace(blockB));
+  const rewritten = (common: number): boolean => size > 0 && common / size < REWRITE_RATIO;
+  // Un seul remplacement, sans la fin de ligne commune.
+  const whole = (): ReviewChange[] => {
     let end = 0;
     while (end < Math.min(blockA.length, blockB.length) && blockA[blockA.length - 1 - end] === "\n" && blockB[blockB.length - 1 - end] === "\n") end++;
     return [{fromA: 0, toA: blockA.length - end, fromB: 0, toB: blockB.length - end}];
-  }
-  return changes;
+  };
+  // Aligner lettre à lettre deux textes sans rapport est ce qui coûte le plus
+  // (20 ms par paragraphe réécrit), et ne changerait pas la réponse.
+  if (rewritten(atMostCommon(blockA, blockB))) return whole();
+  const changes = mergeSmallGaps(snapChangesToTokens(diff(blockA, blockB), blockA, blockB), blockA);
+  return rewritten(lettersA - changes.reduce((sum, c) => sum + nonSpace(blockA.slice(c.fromA, c.toA)), 0)) ? whole() : changes;
 }
 
 /** Diff de revue LaTeX. Les lignes intactes de côté, chaque paragraphe changé

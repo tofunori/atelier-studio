@@ -68,6 +68,7 @@ import {linter, lintGutter, setDiagnostics as setLintDiagnostics} from "@codemir
 import {ghostAiExtension} from "./ghost_ai.ts";
 import {fluidText} from "./fluid_text.ts";
 import {heldPlace, measureNow} from "./held_place.ts";
+import {selectionKeeper} from "./kept_selection.ts";
 import {isOnScreen, nearestPassage, passagesOf, showPassage, stepPassage} from "./review_place.ts";
 import {clickGesture} from "./click_gesture.ts";
 import {latexVisual} from "./latex_visual.ts";
@@ -856,6 +857,9 @@ export function createStudioEditor(parent, opts) {
       doc: opts.value || "",
       extensions: [
         FRENCH_PHRASES, followers.extension, place.extension,
+        // Un texte réécrit sous une sélection ne se retrouve pas sélectionné
+        // en entier (PIEGES_CONNUS §30).
+        selectionKeeper((transaction) => transaction.annotation(setValueAnno) === true),
         ...(opts.ext === "tex" ? [autocompletion({override: [bibliographyCompletion]}), keymap.of([{key:"Ctrl-Space", run:startCompletion}]), latexDiagnosticsExtension(), todoKeywords] : []),
         // Pas de fond de ligne active en .tex : une ligne logique y est un
         // paragraphe entier (texte fluide ou non), donc un clic grisait tout
@@ -995,11 +999,9 @@ export function createStudioEditor(parent, opts) {
     const lines = {a: before, b: after, changes: diffLines(before, after)};
     if (opts.ext === "tex") reviewDiff.hear(lines);
     const changes = valueChanges(lines);
-    // Pas de sélection explicite : le remappage naturel de CM6 fait le bon
-    // travail dès lors que le changement est borné. Une sélection hors zone
-    // couvre toujours le même texte ; une sélection dans la zone se replie
-    // localement, jamais aux extrémités du document. Une liste de changements
-    // conserve aussi les zones inchangées entre deux retouches éloignées.
+    // Pas de sélection explicite : hors des retouches elle couvre toujours le
+    // même texte, dedans `selectionKeeper` la garde ou la replie sur place. Une
+    // liste de changements conserve aussi ce qui sépare deux retouches éloignées.
     // La ligne qu'on lit reste à sa hauteur, où que l'agent ait écrit. Remettre
     // le même `scrollTop` la laissait partir avec le texte ajouté au-dessus.
     place.hold(() => view.dispatch({changes, annotations: setValueAnno.of(true)}));

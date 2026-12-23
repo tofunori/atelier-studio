@@ -48,6 +48,7 @@ export interface LatexSelectionPillController {
   hide(): void;
   cancel(): void;
   current(): LatexPillSelection | null;
+  isOpen(): boolean;
 }
 
 export function selectionPillPosition(
@@ -136,8 +137,9 @@ export function createLatexSelectionPill(
       });
     },
   });
+  const isOpen = (): boolean => pill.style.display === "flex";
   const show = (from: StudioPosition, to: StudioPosition, text: string, anchor?: PillAnchor): void => {
-    if (pill.style.display === "flex" && (doc.activeElement === textarea || textarea.value)) return;
+    if (isOpen() && (doc.activeElement === textarea || textarea.value)) return;
     api.renewSelection();
     lastSelection = {
       text,
@@ -165,5 +167,5 @@ export function createLatexSelectionPill(
     pill.style.left = `${position.left}px`;
     pill.style.top = `${position.top}px`;
   };
-  return {show, hide: api.hide, cancel: api.cancel, current: () => lastSelection};
+  return {show, hide: api.hide, cancel: api.cancel, current: () => lastSelection, isOpen};
 }
