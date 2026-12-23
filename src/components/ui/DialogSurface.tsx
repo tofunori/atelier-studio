@@ -1,4 +1,5 @@
-// Une fenêtre, partout la même : un titre, un corps qui défile seul, un pied.
+// Une fenêtre, partout la même : un titre, au besoin de quoi filtrer, un corps
+// qui défile seul, un pied.
 // `onSubmit` en fait un formulaire : Entrée vaut alors l'action du pied.
 import type { ReactNode } from "react"
 import {
@@ -21,6 +22,8 @@ export type DialogSurfaceProps = {
   /** s : une question, m : un formulaire, l : une liste */
   size?: "s" | "m" | "l"
   className?: string
+  /** ce qui filtre ou choisit la liste : reste en place quand elle défile */
+  toolbar?: ReactNode
   children?: ReactNode
   /** à droite du pied : renoncer, puis une seule action pleine */
   footer?: ReactNode
@@ -47,6 +50,7 @@ export function DialogSurface(props: DialogSurfaceProps) {
             <DialogDescription>{props.description}</DialogDescription>
           )}
         </DialogHeader>
+        {props.toolbar != null && <div className="ui-window-bar">{props.toolbar}</div>}
         {props.onSubmit ? (
           <form
             className="ui-window-form"

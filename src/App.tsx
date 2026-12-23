@@ -125,7 +125,7 @@ import { init as initNotify, notifyRunDone, notifyReview } from "./lib/notify";
 import { railViewStore } from "./lib/railViewStore";
 import { CloseIcon } from "./components/icons";
 import { loadSettings, saveSettings, withBootPromotions, migrateRetiredModels, Settings, ProviderId, DEFAULT_SETTINGS, ViewId } from "./lib/settings";
-import { ProviderInfo, linkableAgentProviders } from "./lib/providers";
+import { ProviderInfo, linkableAgentProviders, newChatAgents } from "./lib/providers";
 import type { ConsigneDuFil } from "./lib/consignes";
 import { garderProposition, mentionSpecialiste, ouvrirFicheSpecialiste, specialisteAJour, type PropositionSpecialiste } from "./lib/specialistes";
 import { demanderMemoire, messageErreur } from "./lib/memoire";
@@ -134,7 +134,7 @@ import { THEME_PRESETS } from "./lib/themes";
 import { setClockFormat } from "./lib/dateText";
 import { setLanguage, t } from "./lib/i18n";
 import { providerName } from "./lib/providerName";
-import { OPEN_SETTINGS } from "./lib/openSettings";
+import { OPEN_SETTINGS, openSettingsAt } from "./lib/openSettings";
 import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
 import { pushEvidencePins, requestEvidencePins } from "./lib/evidencePins";
 import { selectEvictableThreads } from "./lib/threadEviction";
@@ -5011,7 +5011,11 @@ export default function App() {
       {pluginsOpen &&
         <LazyBoundary fallback={null}>
           <PluginPanel plugins={plugins} loading={pluginsLoading} error={pluginsError} socket={ws.current} projectRoot={activeProject ?? ""}
-            onRetry={() => requestPlugins(activeProject ?? "")} onClose={() => setPluginsOpen(false)} />
+            onReload={() => requestPlugins(activeProject ?? "")} onClose={() => setPluginsOpen(false)}
+            onMention={(name) => {
+              setPluginsOpen(false);
+              window.dispatchEvent(new CustomEvent("chat-compose-append", { detail: { text: `@${name} `, inline: true } }));
+            }} />
         </LazyBoundary>
       }
     </>
@@ -5289,8 +5293,10 @@ export default function App() {
       />
       {newChatRequest && (
         <NewChatProviderDialog
-          providers={providerList}
+          agents={newChatAgents(providerList, settings)}
+          usual={settings.defaultProvider}
           onCreate={(provider) => createChat(newChatRequest.projectRoot, provider)}
+          onSetUp={() => { setNewChatRequest(null); openSettingsAt("modeles"); }}
           onClose={() => setNewChatRequest(null)}
         />
       )}

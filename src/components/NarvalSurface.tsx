@@ -307,7 +307,7 @@ export default function NarvalSurface({ visible, onOpenTerminal, onBack, paneCon
     setError(null);
     if (!wsSend({ type: "narvalStatus", profile, requestId: id })) {
       setLoading(false);
-      setError({ code: "sidecar", message: t("narval.sidecar-offline") });
+      setError({ code: "sidecar", message: t("common.offline") });
     }
   }, [profile]);
 
@@ -384,7 +384,7 @@ export default function NarvalSurface({ visible, onOpenTerminal, onBack, paneCon
     runFilesRequest.current = filesId;
     if (!wsSend({ type: "narvalRunFiles", profile, jobId: job.id, requestId: filesId })) {
       setRunFilesLoading(false);
-      setRunFilesError(t("narval.sidecar-offline"));
+      setRunFilesError(t("common.offline"));
     }
   }, [profile]);
 

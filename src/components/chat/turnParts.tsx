@@ -121,7 +121,7 @@ export function DoneDiffToggle({ event, threadId, changedFiles, line }: {
   const fileDiffBody = (path: string) => {
     const payload = diffs[path];
     if (loading.has(path) && (!payload || payload.error)) {
-      return <div className="turn-diff-body"><span className="muted">{t("common.loading")}</span></div>;
+      return <div className="turn-diff-body"><span className="muted">{t("action.loading")}</span></div>;
     }
     if (payload?.error) return <div className="turn-diff-body" role="alert">{payload.error}</div>;
     if (payload?.binary) {
@@ -131,7 +131,7 @@ export function DoneDiffToggle({ event, threadId, changedFiles, line }: {
     if (rows?.length) {
       return (
         <div className="turn-diff-body is-file-diff">
-          <Suspense fallback={<span className="muted">{t("common.loading")}</span>}>
+          <Suspense fallback={<span className="muted">{t("action.loading")}</span>}>
             <FileDiff rows={rows} path={path} />
           </Suspense>
         </div>
@@ -335,7 +335,7 @@ function EditFileLine({ file, event, threadId }: {
 
 /** Ce que montre la carte tant qu'aucune ligne de diff n'est disponible. */
 function diffFallback(git: { diff: ChatDiffPayload | null; loading: boolean; error: string | null }): string {
-  if (git.loading) return t("common.loading");
+  if (git.loading) return t("action.loading");
   if (git.error) return git.error;
   return git.diff?.binary ? t("git.binary-changed") : t("git.diff-empty");
 }
@@ -375,7 +375,7 @@ function EditLineCard({ path, baseSha, created, view, git }: {
       </div>
       <div className="edit-line-card-body">
         {view && lineCount ? (
-          <Suspense fallback={<DiffStatus text={t("common.loading")} />}>
+          <Suspense fallback={<DiffStatus text={t("action.loading")} />}>
             <FileDiff rows={view.rows} path={path} created={created} numbered={view.numbered} />
           </Suspense>
         ) : <DiffStatus text={diffFallback(git)} alert={!git.loading && git.error != null} />}

@@ -111,7 +111,7 @@ export function useGitSurfaceController({
       previousPath: file.previousPath,
     })) {
       setCommitDiffLoading(false);
-      setCommitError(t("git.connection-unavailable"));
+      setCommitError(t("common.offline"));
     }
   }, [projectRoot, ws]);
 
@@ -121,7 +121,7 @@ export function useGitSurfaceController({
     setDiffLoading(true);
     if (!send(ws, { type: "gitDiff", projectRoot, path: selection.path, scope: selection.group })) {
       setDiffLoading(false);
-      setCommitError(t("git.connection-unavailable"));
+      setCommitError(t("common.offline"));
     }
   }, [projectRoot, ws]);
 
@@ -362,7 +362,7 @@ export function useGitSurfaceController({
     if (!paths.length) return;
     setCommitError(null);
     const type = group === "staged" ? "gitUnstage" : "gitStage";
-    if (!send(ws, { type, projectRoot, paths })) setCommitError(t("git.connection-unavailable"));
+    if (!send(ws, { type, projectRoot, paths })) setCommitError(t("common.offline"));
   }
 
   function generateCommitMessage() {
@@ -371,7 +371,7 @@ export function useGitSurfaceController({
     setCommitError(null);
     if (!send(ws, { type: "generateCommitMsg", projectRoot, scope: generationScope })) {
       setGenerating(false);
-      setCommitError(t("git.connection-unavailable"));
+      setCommitError(t("common.offline"));
       return;
     }
     if (generationTimeout.current != null) window.clearTimeout(generationTimeout.current);
@@ -402,7 +402,7 @@ export function useGitSurfaceController({
       setCommitBusy(false);
       setCommitAndPush(false);
       commitAndPushRef.current = false;
-      setCommitError(t("git.connection-unavailable"));
+      setCommitError(t("common.offline"));
     }
   }
 
@@ -411,7 +411,7 @@ export function useGitSurfaceController({
     setCommitError(null);
     if (!send(ws, { type: nextOperation === "pull" ? "gitPull" : "gitPush", projectRoot })) {
       setSyncBusy(null);
-      setCommitError(t("git.connection-unavailable"));
+      setCommitError(t("common.offline"));
     }
   }
 
@@ -425,7 +425,7 @@ export function useGitSurfaceController({
     setCommitError(null);
     if (!send(ws, { type: "gitSwitchBranch", projectRoot, branch })) {
       setSyncBusy(null);
-      setCommitError(t("git.connection-unavailable"));
+      setCommitError(t("common.offline"));
     }
   }
 
@@ -436,7 +436,7 @@ export function useGitSurfaceController({
     setCommitError(null);
     if (!send(ws, { type: "gitCreateBranch", projectRoot, branch: name })) {
       setSyncBusy(null);
-      setCommitError(t("git.connection-unavailable"));
+      setCommitError(t("common.offline"));
     }
   }
 
@@ -446,7 +446,7 @@ export function useGitSurfaceController({
     setCommitError(null);
     if (!send(ws, { type: "gitDeleteBranch", projectRoot, branch })) {
       setSyncBusy(null);
-      setCommitError(t("git.connection-unavailable"));
+      setCommitError(t("common.offline"));
     }
   }
 
@@ -460,7 +460,7 @@ export function useGitSurfaceController({
     setCommitError(null);
     if (!send(ws, { type: "gitMergeBranch", projectRoot, branch })) {
       setSyncBusy(null);
-      setCommitError(t("git.connection-unavailable"));
+      setCommitError(t("common.offline"));
     }
   }
 
@@ -478,7 +478,7 @@ export function useGitSurfaceController({
     if (!commitDetails) return;
     setHistoryBusy("patch");
     if (!send(ws, { type: "gitCommitDetails", projectRoot, sha: commitDetails.sha, includeDiff: true })) {
-      setHistoryBusy(null); setCommitError(t("git.connection-unavailable"));
+      setHistoryBusy(null); setCommitError(t("common.offline"));
     }
   }
 
@@ -490,7 +490,7 @@ export function useGitSurfaceController({
   function historyAction(type: string, payload: Record<string, unknown> = {}) {
     setHistoryBusy(type); setCommitError(null);
     if (!send(ws, { type, projectRoot, expectedHead: commitDetails?.head, ...payload })) {
-      setHistoryBusy(null); setCommitError(t("git.connection-unavailable"));
+      setHistoryBusy(null); setCommitError(t("common.offline"));
     }
   }
 

@@ -13,6 +13,7 @@ import { useMdPlugins } from "./chat/md";
 import type { ProviderInfo } from "../lib/providers";
 import { modelDisplayLabel } from "../lib/modelCatalog";
 import { effortName } from "../lib/effortOrder";
+import { agentStateLabel } from "../lib/setupEnvironment";
 import { Textarea } from "./shadcn/textarea";
 import { Button, IconButton, RowButton, Select as ProductSelect } from "./ui";
 import { Field, FieldGroup, FieldLabel } from "./shadcn/field";
@@ -526,7 +527,7 @@ export default function QuickAsk({
                     value={activeSelection.provider}
                     options={catalog.map((info) => ({
                       value: info.id,
-                      label: `${info.label}${!info.ok ? ` · ${t("app.provider-unavailable")}` : ""}`,
+                      label: `${info.label}${!info.ok ? ` · ${agentStateLabel("not_installed")}` : ""}`,
                       icon: <ProviderIcon provider={info.id} />,
                     }))}
                     onChange={(providerId) => {

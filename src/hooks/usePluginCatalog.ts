@@ -24,7 +24,7 @@ export function usePluginCatalog(
     setPluginsError(null);
     if (ws.current?.readyState !== 1) {
       setPluginsLoading(false);
-      setPluginsError(t("plugins.disconnected"));
+      setPluginsError(t("common.offline"));
       return;
     }
     setPluginsLoading(true);
@@ -38,7 +38,7 @@ export function usePluginCatalog(
       ++pluginRequestId.current;
       setPlugins([]);
       setPluginsLoading(false);
-      setPluginsError(wsReady ? null : t("plugins.disconnected"));
+      setPluginsError(wsReady ? null : t("common.offline"));
     }
   }, [activeProject, activeProviderId, wsReady, requestPlugins]);
 

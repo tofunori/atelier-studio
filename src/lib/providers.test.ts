@@ -25,14 +25,19 @@ describe("linkableAgentProviders", () => {
 });
 
 describe("newChatAgents", () => {
-  it("nomme les six agents et n'écarte que ceux qui ont été cherchés en vain", () => {
+  it("nomme les six agents et range à la fin ceux qui ont été cherchés en vain", () => {
     expect(newChatAgents([provider("claude"), provider("kimi", { ok: false })])).toEqual([
       { id: "claude", label: "Claude", ok: true },
       { id: "codex", label: "Codex", ok: true },
       { id: "grok", label: "Grok", ok: true },
-      { id: "kimi", label: "Kimi", ok: false },
       { id: "opencode", label: "OpenCode", ok: true },
       { id: "antigravity", label: "Antigravity", ok: true },
+      { id: "kimi", label: "Kimi", ok: false },
     ]);
+  });
+
+  it("suit l'ordre des réglages et oublie les agents masqués", () => {
+    const agents = newChatAgents([], { providerOrder: ["codex", "opencode"], hiddenProviders: ["grok", "kimi"] });
+    expect(agents.map((agent) => agent.id)).toEqual(["codex", "opencode", "claude", "antigravity"]);
   });
 });

@@ -105,12 +105,23 @@ export function orderedVisibleProviders(
 
 const AGENT_IDS = ["claude", "codex", "grok", "kimi", "opencode", "antigravity"];
 
-/** Agents avec qui ouvrir un chat. Tant que la détection n'a rien dit d'un
- *  agent, il passe pour disponible. */
-export function newChatAgents(providers: ProviderInfo[]): { id: string; label: string; ok: boolean }[] {
-  return AGENT_IDS.map((id) => ({
-    id, label: providerName(id), ok: providers.find((entry) => entry.id === id)?.ok !== false,
-  }));
+export type ChatAgent = { id: string; label: string; ok: boolean };
+
+/** Agents avec qui ouvrir un chat, dans l'ordre et sans les masqués des
+ *  réglages, ceux qui manquent à la fin. Tant que la détection n'a rien dit
+ *  d'un agent, il passe pour disponible. */
+export function newChatAgents(
+  providers: ProviderInfo[],
+  settings: Partial<Pick<Settings, "providerOrder" | "hiddenProviders">> = {},
+): ChatAgent[] {
+  const order: string[] = settings.providerOrder ?? [];
+  const hidden: string[] = settings.hiddenProviders ?? [];
+  const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length + AGENT_IDS.indexOf(id));
+  return AGENT_IDS
+    .filter((id) => !hidden.includes(id))
+    .sort((a, b) => rank(a) - rank(b))
+    .map((id) => ({ id, label: providerName(id), ok: providers.find((entry) => entry.id === id)?.ok !== false }))
+    .sort((a, b) => Number(b.ok) - Number(a.ok));
 }
 
 /** Agents qu'on peut lier à une conversation (mention Atelier, « continuer

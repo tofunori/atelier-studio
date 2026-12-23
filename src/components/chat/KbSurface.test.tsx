@@ -485,7 +485,7 @@ describe("KbSurface", () => {
     // la liste a laissé place au lecteur, ouvert sur ce slug précis
     expect(screen.queryByText("Cuffey & Paterson ch. 5")).toBeNull();
     expect(screen.getByTitle("articles/aoki-2011-snow-albedo")).toBeTruthy();
-    expect(screen.getByText(t("biblio.offline"))).toBeTruthy();
+    expect(screen.getByText(t("common.offline"))).toBeTruthy();
   });
 
   // Revue finale de branche, finding 1 : kb-open-gbrain-passage part de façon

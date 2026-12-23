@@ -327,7 +327,7 @@ export default function CalculsSurface({ visible, onOpenTerminal, paneControls }
     if (!wsSend({ type: "computeForgetRun", requestId: requestIdValue, runId: id })) {
       forgetPending.current.delete(requestIdValue);
       unhideRun(id);
-      setForgetErrors((current) => ({ ...current, [id]: t("calculs.offline") }));
+      setForgetErrors((current) => ({ ...current, [id]: t("common.offline") }));
     }
   }, [hideRun, unhideRun]);
 
@@ -374,7 +374,7 @@ export default function CalculsSurface({ visible, onOpenTerminal, paneControls }
         setLoading(false);
       }
       hasError.current = true;
-      setError({ code: "offline", message: t("calculs.offline") });
+      setError({ code: "offline", message: t("common.offline") });
     }
   }, [hostFilter]);
 
@@ -782,7 +782,7 @@ function RunLog({ run }: { run: ComputeRun }) {
     setLogError(null);
     if (!wsSend({ type: "computeReadLog", requestId: requestIdValue, runId: run.id, tailLines: LOG_TAIL_LINES })) {
       setLoading(false);
-      setLogError(t("calculs.offline"));
+      setLogError(t("common.offline"));
     }
   };
 

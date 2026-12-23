@@ -51,7 +51,7 @@ export function ComputeHostsView({ onBack, paneControls }: {
     pending.current.set(requestId, { kind, host });
     if (!wsSend({ ...payload, requestId })) {
       pending.current.delete(requestId);
-      setNotice({ text: t("compute.unavailable"), error: true });
+      setNotice({ text: t("common.offline"), error: true });
       if (kind === "import") setImporting(false);
     }
   };
@@ -97,7 +97,7 @@ export function ComputeHostsView({ onBack, paneControls }: {
     pending.current.set(requestId, { kind: "load" });
     if (!wsSend({ type: "computeHosts", requestId })) {
       pending.current.delete(requestId);
-      setNotice({ text: t("compute.unavailable"), error: true });
+      setNotice({ text: t("common.offline"), error: true });
     }
   }, []);
 

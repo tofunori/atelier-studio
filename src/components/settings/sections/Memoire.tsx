@@ -193,7 +193,7 @@ function EditeurSouvenir(p: { texte: string; onTexte: (t: string) => void; onEnr
         placeholder={t("memoire.text-placeholder")} onChange={(e) => p.onTexte(e.target.value)} />
       <div className="memoire-editeur-actions">
         <Button variant="primary" disabled={!p.texte.trim()} onClick={p.onEnregistrer}>{t("memoire.save")}</Button>
-        <Button variant="ghost" onClick={p.onAnnuler}>{t("common.cancel")}</Button>
+        <Button variant="ghost" onClick={p.onAnnuler}>{t("action.cancel")}</Button>
       </div>
     </div>
   );

@@ -63,6 +63,28 @@ export function AntigravityIcon({ size = 13 }: { size?: number }) {
   );
 }
 
+export function KimiIcon({ size = 13 }: { size?: number }) {
+  // K et son point (monochrome)
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 2.75v10.5M3.5 9.5l5.75-6M6.25 6.75l5 6.5" />
+      <circle cx="13" cy="3.25" r="1.1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function OpenCodeIcon({ size = 13 }: { size?: number }) {
+  // cadre et bloc (monochrome)
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.35" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.25 2.25h9.5v11.5h-9.5z" />
+      <path d="M6.25 7h3.5v3.75h-3.5z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 // globe générique pour les providers API (OpenRouter, GLM, MiniMax…)
 export function ApiProviderIcon({ size = 14 }: IconProps) {
   return <GlobeIcon size={grid(size)} />;
@@ -73,6 +95,8 @@ export function ProviderIcon({ provider, size = 13 }: { provider: string; size?:
   if (provider === "claude") return <ClaudeIcon size={size} />;
   if (provider === "grok") return <GrokIcon size={size} />;
   if (provider === "antigravity") return <AntigravityIcon size={size} />;
+  if (provider === "kimi") return <KimiIcon size={size} />;
+  if (provider === "opencode") return <OpenCodeIcon size={size} />;
   return <ApiProviderIcon size={size} />;
 }
 

@@ -3101,21 +3101,6 @@ body.dragging iframe { pointer-events: none; }
 .usage-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px;
   border-radius: var(--r-pill); background: transparent; }
 
-.plugin-panel { width: min(720px, 100%); max-width: 720px; max-height: min(720px, calc(100vh - 48px)); display: flex; flex-direction: column; overflow: hidden; }
-.plugin-list { overflow: auto; padding: 8px; }
-.plugin-row { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 12px 16px; border-radius: var(--r-m); }
-.plugin-row:hover { background: var(--bg-ctl); }
-.plugin-icon { width: 34px; height: 34px; padding: 4px; object-fit: contain; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--r-s); }
-.plugin-icon-fallback { display: grid; place-items: center; color: var(--text-muted); background: transparent; border: 0; }
-.plugin-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
-.plugin-title strong { font-size: var(--fs-body, 13px); font-weight: 500; }
-.plugin-title code, .plugin-panel-foot code { color: var(--text-secondary); font: var(--fs-label, 11px) var(--code-font); }
-.plugin-copy p { margin: 4px 0; color: var(--text-secondary); font-size: var(--fs-body-s, 12px); line-height: 1.35; }
-.plugin-copy small { color: var(--text-muted); font-size: var(--fs-caption, 10px); }
-.plugin-ready { margin-top: 2px; color: var(--text-secondary); font-size: var(--fs-caption, 10px); font-weight: 500; }
-.plugin-ready[data-ready="true"] { color: var(--status-success); }
-.plugin-empty { padding: 28px; color: var(--text-muted); text-align: center; }
-.plugin-panel-foot { padding: 12px 22px 16px; color: var(--text-muted); border-top: 1px solid var(--border); font-size: var(--fs-label, 11px); }
 /* chrome (fond/bordure/ombre/position) fourni par la primitive Popover
  * (Base UI) — ici seulement la géométrie interne et les couleurs de statut */
 .ur-pop { width: 290px; padding: 16px; font-size: var(--fs-m); }
@@ -4185,20 +4170,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .lazy-error-detail { flex-basis: 100%; font-size: var(--fs-s); color: var(--text-muted); }
 .lazy-error-detail pre { margin: 4px 0 0; font: var(--fs-s)/1.5 var(--code-font); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 
-/* Création : le provider est choisi une fois, avant que le chat existe.
- * Le portail, le scrim et le focus sont gérés par shadcn Dialog; cette règle
- * ne conserve que le contrat de largeur propre à la surface Atelier. */
-.provider-new-dialog { width: min(430px, 100%); padding: 16px; border: 0;
-  border-radius: var(--radius-surface); background: var(--surface-overlay); box-shadow: var(--elevation-overlay); }
-.provider-new-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.provider-new-card { min-height: 92px; padding: 12px 8px; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 8px; border: 0;
-  border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
-.provider-new-card:hover:not(:disabled) { background: var(--surface-inset); color: var(--text-primary); }
-.provider-new-card small { color: var(--text-muted); font-size: var(--fs-label); font-weight: 400; }
-.provider-new-card:disabled { opacity: var(--disabled-opacity); cursor: default; }
-@media (max-width: 520px) { .provider-new-grid { grid-template-columns: 1fr; } .provider-new-card { min-height: 62px; } }
 /* Fenêtre de bienvenue (premier lancement) : surface élevée = fond + ombre,
  * sans bordure ; les rangées sont celles de Réglages > Environnement. */
 .setup-welcome-dialog { width: min(600px, calc(100vw - 32px)); max-width: min(600px, calc(100vw - 32px));
@@ -5313,4 +5284,3 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
 :root:not([data-theme="light"]) .rail .rail-inbox-btn.on .rail-count {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-primary) 10%, var(--surface-rail)); }
 
-.plugin-notice { margin: 8px 16px; }

@@ -142,7 +142,7 @@ export default function SourceReader(p: {
     window.addEventListener(request.reply, onReply);
     const sent = wsSend(target.kind === "source" ? { type: request.type, id: key } : { type: request.type, slug: key });
     if (sent) timer = setTimeout(() => setState({ phase: "error", message: strings().noAnswer }), TIMEOUT_MS);
-    else setState({ phase: "error", message: t("biblio.offline") });
+    else setState({ phase: "error", message: t("common.offline") });
     return () => {
       clearTimeout(timer);
       window.removeEventListener(request.reply, onReply);

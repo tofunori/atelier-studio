@@ -1064,11 +1064,11 @@ describe("anatomie du tour — header d'activité", () => {
       expect(send).toHaveBeenCalledTimes(1);
       act(() => window.dispatchEvent(new CustomEvent("git-diff", { detail: { type: "gitDiff", projectRoot: "/p", path: "a.rs", error: "Serveur occupé", diff: "" } })));
       expect(screen.getByRole("alert").textContent).toBe("Serveur occupé");
-      expect(screen.queryByText(t("common.loading"))).toBeNull();
+      expect(screen.queryByText(t("action.loading"))).toBeNull();
       fireEvent.click(toggle);
       fireEvent.click(toggle);
       expect(send).toHaveBeenCalledTimes(2);
-      expect(screen.getByText(t("common.loading"))).toBeTruthy();
+      expect(screen.getByText(t("action.loading"))).toBeTruthy();
     } finally { setWs(null); }
   });
 
@@ -1084,7 +1084,7 @@ describe("anatomie du tour — header d'activité", () => {
       path: "scripts/plot.py", diff: "", error: "diff indisponible",
     } })));
     expect(screen.getByText("diff indisponible")).toBeTruthy();
-    expect(screen.queryByText(t("common.loading"))).toBeNull();
+    expect(screen.queryByText(t("action.loading"))).toBeNull();
   });
 
   // Façon Claude Code desktop (2026-08-22) : le diff porté par l'événement

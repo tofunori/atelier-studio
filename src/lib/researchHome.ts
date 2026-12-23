@@ -171,8 +171,9 @@ export function artefactKind(rel: string): HomeArtefactKind {
   return EXT_KINDS[ext] ?? "other";
 }
 
-function shortPath(root: string): string {
-  return root.replace(/^\/Users\/[^/]+/, "~");
+/** « ~/Documents/… » : le dossier personnel raccourci, sur Mac comme sous Linux. */
+export function shortPath(root: string): string {
+  return root.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
 }
 
 export function deriveResearchHomeModel(inputs: ResearchHomeInputs): ResearchHomeModel {

@@ -11,6 +11,10 @@
 .ui-window[data-size="l"] { max-width: 640px; }
 .ui-window-form { display: contents; }
 
+.ui-window-bar { flex: none; display: flex; align-items: center; gap: var(--sp-2); }
+.ui-window-bar > .ui-search { flex: 1 1 auto; }
+.ui-window-bar .is-loading svg { animation: ui-spin var(--motion-spin) linear infinite; }
+
 /* La marge de la fenêtre passe dans le corps : la barre de défilement va au
    bord, et un contour de champ n'est pas coupé. */
 .ui-window-body {

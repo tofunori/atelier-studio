@@ -177,7 +177,7 @@ function Context({ e }: { e: InteractionEvent }) {
       ) : null}
       {e.preview ? (
         <div className="int-preview">
-          <Suspense fallback={<span className="muted">{t("common.loading")}</span>}>
+          <Suspense fallback={<span className="muted">{t("action.loading")}</span>}>
             <AtelierDiffView before={e.preview.oldText} after={e.preview.newText} path={e.preview.path} compact />
           </Suspense>
         </div>

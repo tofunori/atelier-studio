@@ -714,12 +714,13 @@ export default function Chat(p: {
 
   // Un widget du fil propose un message : on PRÉ-REMPLIT le composeur et on
   // rend la main. Un widget ne déclenche jamais un tour tout seul, et il
-  // n'écrase pas ce qui est déjà tapé.
+  // n'écrase pas ce qui est déjà tapé. `inline` : à la suite, sur la même
+  // ligne (la mention d'un plugin).
   useEffect(() => {
     function onAppend(e: Event) {
-      const text = (e as CustomEvent).detail?.text;
+      const { text, inline } = (e as CustomEvent).detail ?? {};
       if (typeof text !== "string" || !text) return;
-      setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}\n${text}` : text));
+      setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}${inline ? " " : "\n"}${text}` : text));
       taRef.current?.focus();
     }
     window.addEventListener("chat-compose-append", onAppend);
