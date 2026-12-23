@@ -301,7 +301,8 @@ test('docx: devant une version, aucun geste n\'écrit dans le document', async (
   await open(page, doc);
   const before = await readFile(doc.file);
   const sent: string[] = [];
-  page.on('request', (r) => { if (r.method() === 'POST') sent.push(new URL(r.url()).pathname); });
+  // La fenêtre qui perd le clavier (WebKit : aussi quand on glisse un passage) écrit ce qui attendait déjà, rien ici.
+  page.on('request', (r) => { const to = new URL(r.url()).pathname; if (r.method() === 'POST' && to !== '/docx/flush') sent.push(to); });
   await openList(page);
   await look(page, CLAUDE);
   const text = await page.locator('#paper').innerText();
@@ -311,12 +312,14 @@ test('docx: devant une version, aucun geste n\'écrit dans le document', async (
   await page.mouse.click(paper.x + 300, 400);
   await page.keyboard.type('abc');
   await expect(page.locator('#toast')).toContainText('Cette version est en lecture seule.');
-  // Puis deux cents gestes au hasard, les mêmes à chaque essai.
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  // Puis deux cents gestes au hasard sur la page, les mêmes à chaque essai. Ceux qui en sortent n'y sont pas :
+  // ⇥ mène à la liste, ⇧⌘M rend sa place à la marge, et l'avis du bas a un bouton pour revenir.
   let seed = 11;
-  const pick = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
-  const keys = ['x', 'Enter', 'Backspace', 'Delete', 'Tab', 'ArrowDown', 'ArrowRight', 'Shift+ArrowRight', 'End', 'ControlOrMeta+a', 'ControlOrMeta+b', 'ControlOrMeta+i', 'ControlOrMeta+u', 'ControlOrMeta+x', 'ControlOrMeta+v', 'ControlOrMeta+z', 'ControlOrMeta+Shift+z', 'ControlOrMeta+k', 'ControlOrMeta+Enter', 'ControlOrMeta+Shift+m'];
+  const pick = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  const keys = ['x', 'Enter', 'Backspace', 'Delete', 'ArrowDown', 'ArrowRight', 'Shift+ArrowRight', 'End', 'ControlOrMeta+a', 'ControlOrMeta+b', 'ControlOrMeta+i', 'ControlOrMeta+u', 'ControlOrMeta+x', 'ControlOrMeta+v', 'ControlOrMeta+z', 'ControlOrMeta+Shift+z', 'ControlOrMeta+k', 'ControlOrMeta+Enter'];
   for (let k = 0; k < 200; k++) {
-    const x = paper.x + 120 + pick(560), y = 100 + pick(700);
+    const x = paper.x + 120 + pick(560), y = 120 + pick(480);
     const what = pick(6);
     if (what === 0) await page.mouse.click(x, y);
     else if (what === 1) await page.mouse.dblclick(x, y);
