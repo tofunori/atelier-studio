@@ -54,6 +54,8 @@ export function ProjectHeader(p: {
   meta?: ProjMetaLite;
   query: string;
   onQueryChange: (q: string) => void;
+  /** nom du champ de recherche quand il ne cherche pas dans les chats */
+  searchLabel?: string;
   onNew: () => void;
   onOpenResume: (provider: "claude" | "codex", anchor?: Element | null) => void;
   onRevealFinder?: () => void;
@@ -231,7 +233,7 @@ export function ProjectHeader(p: {
         <SearchField
           ref={inputRef}
           className="pnav-search"
-          aria-label={t("sidebar.search-local")}
+          aria-label={p.searchLabel ?? t("sidebar.search-local")}
           placeholder={t("action.search")}
           value={p.query}
           onChange={(e) => p.onQueryChange(e.target.value)}

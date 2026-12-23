@@ -1805,8 +1805,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .swatch:hover { outline: 2px solid var(--accent); }
 .swatch.none { background: var(--bg-ctl); }
 .proj-dot { width: 8px; height: 8px; border-radius: var(--r-pill); flex-shrink: 0; }
-.compact-btn { background: transparent; border: none; color: var(--text-muted);
-  cursor: pointer; font-size: var(--fs-l); }
 .working-stack { display: flex; flex-direction: column; align-items: stretch;
   gap: 4px; min-width: 0; color: var(--text-muted); }
 .working-row { display: flex; align-items: center; gap: 12px; min-width: 0; width: 100%; }
@@ -2380,8 +2378,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .set-row-title { font-size: var(--fs-l); }
 .set-row-desc { font-size: var(--fs-m); color: var(--text-muted); margin-top: 2px; }
 .set-row-ctl { display: flex; align-items: center; gap: 8px; }
-.set-text { width: 320px; background: var(--bg-ctl); border: 1px solid var(--border2);
-  border-radius: var(--r-m); color: inherit; padding: 6px 12px; font-size: var(--fs-l); }
 .set-val { color: var(--text-muted); font-size: var(--fs-m); width: 52px; text-align: right; }
 
 /* ---- Section Consignes (tâche 9) : deux volets, liste + formulaire -----
@@ -2620,47 +2616,6 @@ input[type="color"] { width: 40px; height: var(--control-height-compact); border
   box-shadow: var(--elev); color: var(--text-secondary); }
 /* Base UI owns positioning and visibility; the popup is portalled outside
    .ctx-ring-wrap, so a descendant :hover/.is-open rule cannot reveal it. */
-/* la zone titre est l'unique drag region désormais — side-top garde son
-   rôle visuel (bouton replier) mais ne drague plus la fenêtre */
-.side-top { display: flex; align-items: center; min-height: 26px; padding-left: 12px; }
-.side-top .flex { flex: 1; }
-.side-top .compact-btn { display: inline-flex; padding: 4px 6px; }
-/* panneau de vue « Surlignés » (placeholder lot 1) */
-.view-placeholder { flex: 1; min-height: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 8px; color: var(--text-muted);
-  text-align: center; padding: 20px; }
-.view-placeholder p { margin: 0; font-size: var(--fs-l); max-width: 200px; line-height: 1.5; }
-/* ===== panneau « Surlignés » (lot 2) : carnet de cartes ===== */
-.hl-head { display: flex; align-items: center; gap: 8px; padding: 0 2px; flex: none; }
-.hl-head-title { font-size: var(--fs-l); font-weight: 500; color: var(--text-primary); letter-spacing: -0.01em; }
-.hl-count { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: var(--fs-m); }
-.hl-export-btn { margin-left: auto; display: inline-flex; }
-.hl-chips { display: flex; flex-wrap: wrap; gap: 6px; flex: none; }
-.chip.on { color: var(--text-primary); border-color: var(--accent); background: var(--bg-card); }
-.hl-dot { width: 7px; height: 7px; border-radius: var(--r-pill); flex-shrink: 0; }
-.hl-card { position: relative; display: flex; flex-direction: column; gap: 6px;
-  background: var(--bg-card); border: 1px solid var(--border2); border-radius: var(--r-m);
-  padding: 8px 12px 8px 16px; cursor: pointer; transition: background-color var(--ease); }
-.hl-card::before { content: ""; position: absolute; left: 5px; top: 9px; bottom: 9px;
-  width: 3px; border-radius: var(--r-s); background: var(--hl-line); }
-.hl-card.ul::before { background: var(--accent); }
-.hl-card:hover { background: var(--surface-hover); }
-.hl-text { width: 100%; text-align: left; font-size: var(--fs-m); color: var(--text-primary); line-height: 1.5;
-  display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
-.hl-card.open .hl-text { -webkit-line-clamp: unset; overflow: visible; }
-.hl-context { font-size: var(--fs-s); color: var(--text-muted); line-height: 1.5; font-style: italic; }
-.hl-foot { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text-muted); }
-.hl-proj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
-.hl-time { flex: none; font-variant-numeric: tabular-nums; }
-.hl-remove { margin-left: auto; flex: none; opacity: 0; pointer-events: none; background: transparent;
-  border: none; color: var(--text-muted); padding: 2px; border-radius: var(--r-s); display: inline-flex;
-  transition: opacity var(--ease), color var(--ease), background var(--ease); }
-.hl-card:hover .hl-remove, .hl-card:focus-within .hl-remove { opacity: 1; pointer-events: auto; }
-.hl-remove:hover { color: var(--text-primary); background: var(--bg-ctl); }
-.hl-open-chat { align-self: flex-start; font-size: var(--fs-s); color: var(--text-muted); background: transparent;
-  border: 1px solid var(--border2); border-radius: var(--r-s); padding: 4px 8px; cursor: pointer;
-  transition: color var(--ease), background var(--ease); }
-.hl-open-chat:hover { color: var(--text-primary); background: var(--bg-ctl); }
 .mp-hd { display: flex; align-items: center; gap: 6px; }
 .mp-end { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
 .mp-check { margin-left: 0; }
@@ -5235,7 +5190,6 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
 .scol { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .scol-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .scol-main > * { flex: 1; min-height: 0; }
-.scol-top { flex: none; padding: 8px 8px 0; }
 .app-row.unified > .side-fixed { background: transparent; box-shadow: none; border-radius: 0; }
 .app-row.unified .sidebar, .app-row.unified .pnav-header { background: transparent; }
 .app-row.unified .side-scroll { --shade-bg: var(--surface-canvas); }
@@ -5253,9 +5207,8 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
 .app-row.unified .pnav-home:hover { color: var(--text-primary);
   background: color-mix(in srgb, var(--text-primary) 6%, var(--ground-ctl)); }
 .pnav-collapse { margin-left: -4px; }
-/* champ et « + » gris pleins, sans contour : la colonne n'a qu'un relief, celui
-   des tuiles ; jamais de bouton clair (consigne de Thierry) */
-.app-row.unified .pnav-search .ui-search-input { background: var(--surface-hover); border-color: transparent; }
+/* « + » gris plein, sans contour : la colonne n'a qu'un relief, celui des
+   tuiles ; jamais de bouton clair (consigne de Thierry) */
 .app-row.unified .pnav-cta .pnav-new.ui-btn { background: var(--ground-ctl); border-color: transparent;
   color: var(--text-secondary); box-shadow: var(--card-lift); }
 .app-row.unified .pnav-cta .pnav-new.ui-btn:hover { color: var(--text-primary);
@@ -5360,9 +5313,4 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
 :root:not([data-theme="light"]) .rail .rail-inbox-btn.on .rail-count {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-primary) 10%, var(--surface-rail)); }
 
-/* Automatisations (GAP-13) : rangées sans cadre, survol --bg-ctl. */
-.automation-row { padding: 4px 8px; border-radius: var(--radius-control);
-  transition: background var(--motion-fast) var(--ease-out); }
-.automation-row:hover { background: var(--bg-ctl); }
-@media (prefers-reduced-motion: reduce) { .automation-row { transition: none; } }
 .plugin-notice { margin: 8px 16px; }

@@ -17,6 +17,7 @@ import { isStoppedTerminal, timelineRowKey } from "../../lib/chat/turnViewModel"
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { transitionScrollPolicy } from "../../lib/chat/scrollPolicy";
 import { loadSendMotion, sendMotion } from "../../lib/chat/sendMotion";
+import type { ClockFormat } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import { prefersReducedMotion, useReducedMotion } from "../../lib/motion";
 import { findTextRanges } from "../../lib/markRanges";
@@ -145,7 +146,7 @@ export type TimelineMsg = {
   setPasteView: (v: { name: string; text: string } | null) => void;
   commands: { name: string; source: string }[];
   defaults: {
-    timeFormat?: "system" | "24h" | "12h";
+    timeFormat?: ClockFormat;
     transcriptView?: "normal" | "reflexion" | "detaille" | "resume";
     displayTimestamps?: boolean;
   };

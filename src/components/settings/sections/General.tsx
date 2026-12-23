@@ -1,4 +1,4 @@
-// Réglages › Général : la langue, les choix de départ des agents, les
+// Réglages › Général : la langue et l'heure, les choix de départ des agents, les
 // conversations, les notifications, les mises à jour ; en replis, les
 // appareils distants, puis l'état du serveur Atelier et les images collées.
 //
@@ -12,6 +12,7 @@ import type { SectionProps, SetupStatus } from "../shared";
 import type { Settings } from "../../../lib/settings";
 import { formatFileSize } from "../../../lib/fileSize";
 import { effortName } from "../../../lib/effortOrder";
+import { clockText } from "../../../lib/dateText";
 import { setLanguage, t } from "../../../lib/i18n";
 import { onMac } from "../../../lib/shortcutLabel";
 import { BUILD_IDENTITY, versionWithBuild } from "../../../lib/buildIdentity";
@@ -23,6 +24,8 @@ import { UpdatesGroup } from "./UpdatesGroup";
 
 const CLAUDE_EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
 const CODEX_EFFORTS = ["", "low", "medium", "high", "xhigh"];
+/** L'heure qui sert d'exemple aux deux formats : « 14 h 05 », « 2 h 05 p.m. ». */
+const SAMPLE_TIME = new Date(2026, 0, 1, 14, 5);
 const effortOption = (level: string) => ({ value: level, label: level ? effortName(level) : t("common.auto-default") });
 
 export default function General(p: SectionProps) {
@@ -87,6 +90,18 @@ export default function General(p: SectionProps) {
               { value: "fr", label: t("language.fr") },
               { value: "en", label: t("language.en") },
               { value: "system", label: t("language.system") },
+            ]}
+          />
+        </Row>
+        <Row title={t("settings.time-format")}>
+          <Select
+            title={t("settings.time-format")}
+            value={s.timeFormat}
+            onChange={(value) => save({ timeFormat: value as Settings["timeFormat"] })}
+            options={[
+              { value: "system", label: t("settings.time-format-auto") },
+              { value: "24h", label: clockText(SAMPLE_TIME, "24h") },
+              { value: "12h", label: clockText(SAMPLE_TIME, "12h") },
             ]}
           />
         </Row>

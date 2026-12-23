@@ -4,7 +4,8 @@
 // paresseux de la surface, et non dans i18n.ts : l'entrée JS est pleine.
 import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
-import { dateLocale } from "../../lib/dateText";
+import { clockText, dateLocale } from "../../lib/dateText";
+import { providerName } from "../../lib/providerName";
 
 export type HistoryRef =
   | { git: string }
@@ -193,10 +194,6 @@ function formatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   return found;
 }
 
-export function formatTime(ts: number): string {
-  return formatter({ hour: "2-digit", minute: "2-digit" }).format(new Date(ts));
-}
-
 function dayKey(ts: number) {
   const d = new Date(ts);
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
@@ -248,13 +245,6 @@ export function historyPaths(entries: HistoryEntry[]): string[] {
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([path]) => path);
 }
 
-export function providerName(provider?: string | null): string {
-  const p = (provider ?? "").trim();
-  if (!p) return strings().agentLabel;
-  const known: Record<string, string> = { claude: "Claude", codex: "Codex", grok: "Grok", opencode: "OpenCode", kimi: "Kimi", antigravity: "Antigravity" };
-  return known[p.toLowerCase()] ?? p.charAt(0).toUpperCase() + p.slice(1);
-}
-
 export function entryTitle(entry: HistoryEntry): string {
   const s = strings();
   if (entry.kind === "edit") return s.yourChanges;
@@ -281,11 +271,11 @@ export function entryMeta(entry: HistoryEntry): string {
   const s = strings();
   switch (entry.kind) {
     case "turn":
-      return [providerName(entry.provider), entry.threadTitle ? s.conversation(entry.threadTitle) : "", fileNames(entry.files)]
+      return [entry.provider ? providerName(entry.provider) : s.agentLabel, entry.threadTitle ? s.conversation(entry.threadTitle) : "", fileNames(entry.files)]
         .filter(Boolean).join(" · ");
     case "edit":
       return [fileNames(entry.files),
-        `${s.saves(entry.saves ?? 0)}, ${s.range(formatTime(entry.start ?? entry.ts), formatTime(entry.ts))}`].join(" · ");
+        `${s.saves(entry.saves ?? 0)}, ${s.range(clockText(entry.start ?? entry.ts), clockText(entry.ts))}`].join(" · ");
     case "commit":
       return [`${s.commit} ${entry.shortSha ?? ""}`.trim(), s.files(entry.files.length)].join(" · ");
     case "version":
@@ -297,7 +287,7 @@ export function entryMeta(entry: HistoryEntry): string {
 
 /** Libellé court d'un moment, pour les menus De / À et la restauration. */
 export function momentLabel(entry: HistoryEntry): string {
-  const when = `${dayLabel(entry.ts)} ${formatTime(entry.ts)}`;
+  const when = `${dayLabel(entry.ts)} ${clockText(entry.ts)}`;
   const s = strings();
   if (entry.kind === "version") return `${entry.title} · ${when}`;
   if (entry.kind === "commit") return `${entry.title} · ${entry.shortSha ?? ""}`;
@@ -319,5 +309,5 @@ export function restoreTarget(entry: HistoryEntry, file: HistoryFile): HistoryRe
 }
 
 export function restoreLabel(entry: HistoryEntry): string {
-  return `${entryTitle(entry)}, ${dayLabel(entry.ts).toLowerCase()} ${formatTime(entry.ts)}`;
+  return `${entryTitle(entry)}, ${dayLabel(entry.ts).toLowerCase()} ${clockText(entry.ts)}`;
 }

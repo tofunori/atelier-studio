@@ -14,8 +14,9 @@ import {
   SegmentedControl, Select, Spinner, showError, showSuccess,
 } from "./ui";
 import { BarGap, BarSep, PaneBar, SurfaceBar } from "./ui/SurfaceBar";
+import { clockText } from "../lib/dateText";
 import {
-  churn, compareSha, entryMeta, entryTitle, filterEntries, formatTime, groupByDay, historyPaths,
+  churn, compareSha, entryMeta, entryTitle, filterEntries, groupByDay, historyPaths,
   momentLabel, restoreLabel, restoreTarget, strings,
   type HistoryEntry, type HistoryFile, type HistoryFilter, type HistoryRef, type HistoryText,
 } from "./history/historyModel";
@@ -207,7 +208,7 @@ function EntryRow({ entry, open, onToggle, onRemoveVersion, children }: {
             {entry.kind !== "version" && <FileStats add={total.add} del={total.del} />}
           </span>
         </span>
-        <span className="hist-when">{formatTime(entry.ts)}</span>
+        <span className="hist-when">{clockText(entry.ts)}</span>
         {CHEVRON}
       </RowButton>
       {threadId && (

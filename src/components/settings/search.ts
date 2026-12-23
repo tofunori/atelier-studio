@@ -6,6 +6,7 @@ import { SECTIONS, type SectionId } from "./sections";
 export const SEARCH_LABELS: Record<SectionId, readonly I18nKey[]> = {
   general: [
     "language.label",
+    "settings.time-format",
     "settings.group.agents",
     "settings.default-claude-effort",
     "settings.default-codex-effort",
@@ -62,7 +63,6 @@ export const SEARCH_LABELS: Record<SectionId, readonly I18nKey[]> = {
     "settings.ui-font",
     "settings.code-font",
     "settings.smoothing",
-    "settings.time-format",
     "chat.transcript-view",
     "settings.stream-fade",
     "settings.display-timestamps",

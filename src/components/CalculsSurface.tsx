@@ -17,7 +17,7 @@
 // l'impose aussi). Sans aucune grappe, la vue Slurm n'a pas d'entrée.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRightIcon, RefreshCwIcon, ServerIcon, SquareTerminalIcon } from "lucide-react";
-import { dateLocale } from "../lib/dateText";
+import { clockText } from "../lib/dateText";
 import { t } from "../lib/i18n";
 import { wsSend } from "../lib/wsBus";
 import { clusterSshCommand, useIntegrations, type IntegrationsEffective } from "../lib/integrations";
@@ -592,7 +592,7 @@ export default function CalculsSurface({ visible, onOpenTerminal, paneControls }
             </span>
           ))}
           {observedMs != null && observedAge != null && (
-            <span className="calculs-observed" title={new Date(observedMs).toLocaleTimeString(dateLocale())}>
+            <span className="calculs-observed" title={clockText(observedMs)}>
               {!stale && observedAge < CLOCK_MS ? t("calculs.observed-now")
                 : t(stale ? "calculs.observed-stale" : "calculs.observed-ago", { time: formatDuration(observedAge) })}
             </span>

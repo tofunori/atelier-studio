@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Popover, PopoverContent } from "./shadcn/popover";
-import { clockText, dateLocale } from "../lib/dateText";
+import { clockParts, clockText, dateLocale } from "../lib/dateText";
 import { t } from "../lib/i18n";
 import { wsSend } from "../lib/wsBus";
 import { CloseButton } from "./ui";
@@ -32,7 +32,7 @@ function fmtReset(ts?: number | null): string {
   const today = d.toDateString() === new Date().toDateString();
   return today
     ? clockText(d)
-    : d.toLocaleDateString(dateLocale(), { weekday: "short", hour: "2-digit", minute: "2-digit" });
+    : d.toLocaleDateString(dateLocale(), { weekday: "short", ...clockParts() });
 }
 
 function fmtAgo(s: number): string {

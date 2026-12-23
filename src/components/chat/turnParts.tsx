@@ -405,13 +405,6 @@ export function PencilIcon() {
 // bloc `pre` du message final : language-mermaid → diagramme (jamais en
 // streaming, cf. MD_COMPONENTS_STREAMING plus bas), sinon bloc de code coloré
 // habituel.
-export function fmtTime(ts: number, fmt?: "system" | "24h" | "12h") {
-  const opts: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
-  if (fmt === "24h") opts.hour12 = false;
-  if (fmt === "12h") opts.hour12 = true;
-  return new Date(ts).toLocaleTimeString([], opts);
-}
-
 /** « Williamson et al. - 2025 - Temperature… .pdf » → « Williamson et al. 2025 » ; sinon nom court. */
 export function citeLabel(name: string): string {
   const base = name.replace(/\.[a-z0-9]+$/i, "");

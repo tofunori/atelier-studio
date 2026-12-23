@@ -7,6 +7,7 @@ import { shortcutLabel } from "../../lib/shortcutLabel";
 import { Select } from "../Select";
 import { PlusIcon, ProviderIcon, ZapIcon } from "../icons";
 import { ProviderInfo } from "../../lib/providers";
+import { providerName } from "../../lib/providerName";
 import { ButtonGroup, ButtonGroupSeparator } from "../shadcn/button-group";
 import { Toggle } from "../shadcn/toggle";
 import { LazyDropdownMenu } from "../ui/LazyDropdownMenu";
@@ -604,11 +605,7 @@ export function ComposerControls(p: {
               const menuProvider = provider;
               const menuInfo = providerInfo(menuProvider) ?? {
                 id: menuProvider as ProviderInfo["id"],
-                label: menuProvider === "claude"
-                  ? "Claude Code"
-                  : menuProvider === "opencode"
-                    ? "OpenCode"
-                    : menuProvider.charAt(0).toUpperCase() + menuProvider.slice(1),
+                label: providerName(menuProvider),
                 kind: "cli" as const,
                 version: null,
                 ok: true,

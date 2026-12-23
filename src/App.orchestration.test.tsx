@@ -37,6 +37,7 @@ vi.mock("./lib/notify", () => ({
 
 import App from "./App";
 import { t } from "./lib/i18n";
+import { automationText } from "./components/automations/automationText";
 import { renderUi, resetTestState } from "./test/render";
 import { FakeWS, flushMicrotasks } from "./test/fixtures/sidecar";
 import {
@@ -792,8 +793,8 @@ describe("orchestration App — caractérisation", () => {
     expect(screen.queryByText(t("highlights.empty"))).toBeNull();
   });
 
-  it("ouvre les automatisations dans le panneau latéral sans remplacer le workspace", async () => {
-    await mountApp();
+  it("ouvre les automatisations dans la colonne sans remplacer le workspace", async () => {
+    const { sock } = await mountApp();
 
     // colonne unifiée : Automatisations est une rangée nommée en tête de colonne
     await act(async () => {
@@ -806,14 +807,17 @@ describe("orchestration App — caractérisation", () => {
       await flushMicrotasks(4);
     });
 
-    expect(document.querySelector(".automation-panel")).toBeTruthy();
+    // rien tant que le serveur n'a pas répondu : une liste pas encore lue n'est pas vide
+    expect(screen.queryByText(automationText().empty)).toBeNull();
+    await push(sock, { type: "automations", automations: [] });
+    expect(screen.getByText(automationText().empty)).toBeTruthy();
+    // la colonne n'a pas bougé : le projet, la recherche et les rangées y sont
+    expect(document.querySelector(".side-fixed .pnav-search")).toBeTruthy();
     expect(document.querySelector(".main-card .app")).toBeTruthy();
-    expect(screen.getByText(t("automations.empty"))).toBeTruthy();
 
-    fireEvent.click(screen.getAllByRole("button", { name: t("automations.create") })[0]);
+    fireEvent.click(screen.getByRole("button", { name: automationText().create }));
     await act(async () => { await flushMicrotasks(4); });
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByText(t("automations.new"))).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: automationText().create })).toBeTruthy();
     expect(document.querySelector(".main-card .app")).toBeTruthy();
     expect(document.querySelector("#workspace-inspector-host")).toBeNull();
   });
@@ -835,7 +839,10 @@ describe("orchestration App — caractérisation", () => {
       await flushMicrotasks(4);
     });
     fireEvent.click(screen.getByRole("menuitem", { name: t("view.highlights") }));
-    await act(async () => { await flushMicrotasks(2); });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await flushMicrotasks(4);
+    });
 
     expect(document.querySelector(".side-fixed")).toBeTruthy();
     expect(screen.getByText(t("highlights.empty"))).toBeTruthy();

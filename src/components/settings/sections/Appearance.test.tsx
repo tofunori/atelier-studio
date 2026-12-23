@@ -84,10 +84,4 @@ describe("Section Apparence", () => {
     expect(screen.queryByRole("switch", { name: "Lissage de police" })).toBeNull();
     vi.restoreAllMocks();
   });
-
-  it("le format d'heure est disponible dans Affichage du chat", () => {
-    renderUi(<Appearance {...props()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Affichage du chat" }));
-    expect(screen.getByText(/Format d’heure/)).toBeInTheDocument();
-  });
 });

@@ -112,6 +112,15 @@ describe("miroir disque des réglages — le disque fait foi, pas d'union résur
     expect(restored).not.toContain(OTHER_PROJECT_ROOT);
   });
 
+  it("la vue ouverte dans la colonne reste celle de cette session, pas celle du disque", async () => {
+    localStorage.setItem(PROJECTS_KEY, JSON.stringify([PROJECT_ROOT]));
+    const { sock } = await mountApp();
+    await push(sock, { type: "settingsFile", settings: { projects: [PROJECT_ROOT], activeView: "highlights" } });
+    await act(async () => { await vi.dynamicImportSettled(); await flushMicrotasks(4); });
+    expect(screen.queryByText(t("highlights.empty-title"))).toBeNull();
+    expect(screen.getByRole("searchbox", { name: t("sidebar.search-local") })).toBeTruthy();
+  });
+
   it("une suppression de projet écrit le miroir disque en 200ms, pas 600ms", async () => {
     localStorage.setItem(PROJECTS_KEY, JSON.stringify([PROJECT_ROOT]));
     const { sock } = await mountApp();

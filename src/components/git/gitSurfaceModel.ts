@@ -1,4 +1,4 @@
-import { dateLocale } from "../../lib/dateText";
+import { clockText, dateLocale, momentText } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import type { GitFile, GitGroup, LedgerEntry } from "./types";
 
@@ -60,7 +60,7 @@ export function dayKey(ts: string) {
 export function timeKey(ts: string) {
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return "--:--";
-  return date.toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" });
+  return clockText(date);
 }
 
 /** Date d'un commit dans la liste : l'heure aujourd'hui, le jour ensuite. */
@@ -78,9 +78,7 @@ export function commitDay(value: string, now = new Date()) {
 export function commitMoment(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(dateLocale(), {
-    day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit",
-  });
+  return momentText(date);
 }
 
 export function filterLedgerEntries(entries: LedgerEntry[], query: string) {

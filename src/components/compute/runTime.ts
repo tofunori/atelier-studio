@@ -1,4 +1,5 @@
 // Les temps d'un calcul, dits de la même façon par Calculs et par la vue Slurm.
+import { momentText } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 
 /** Horodatage du contrat (ISO ou epoch s/ms) → ms, ou null. */
@@ -22,5 +23,5 @@ export function formatDuration(ms: number) {
 export function formatTimestamp(value: string | number | null | undefined) {
   const ms = toMs(value);
   if (ms == null) return "—";
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(ms));
+  return momentText(ms);
 }

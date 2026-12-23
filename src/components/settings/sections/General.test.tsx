@@ -51,6 +51,18 @@ describe("Section Général", () => {
     expect(screen.getByText("Serveur Atelier")).toBeInTheDocument();
   });
 
+  it("propose l’heure par des exemples, sous la langue", async () => {
+    const set = vi.fn();
+    renderUi(<General {...props({ set })} />);
+    const format = screen.getByRole("combobox", { name: "Format d’heure" });
+    expect(format).toHaveTextContent("Selon la langue");
+    fireEvent.click(format);
+    const option = await screen.findByRole("option", { name: "14 h 05" });
+    fireEvent.pointerDown(option);
+    fireEvent.click(option);
+    expect(set).toHaveBeenCalledWith({ timeFormat: "24h" });
+  });
+
   it("changer un réglage appelle set ET onSaved", () => {
     const set = vi.fn();
     const onSaved = vi.fn();

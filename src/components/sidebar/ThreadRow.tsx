@@ -7,6 +7,7 @@
 // seule l'ellipse du titre recule, la hauteur de la rangée ne bouge pas.
 import { agoText } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
+import { providerName } from "../../lib/providerName";
 import type { ConversationFamily } from "../../lib/threadLinks";
 import type { Thread } from "../../lib/ws";
 import { ForkBranchIcon, ProviderIcon, SessionBridgeIcon } from "../icons";
@@ -38,11 +39,6 @@ function shortTime(value?: string): string {
   if (d < 7) return t("time.short.d", { n: d });
   if (d < 30) return t("time.short.w", { n: Math.floor(d / 7) });
   return t("time.short.mo", { n: Math.floor(d / 30) });
-}
-
-function providerLabel(provider: string): string {
-  if (provider === "opencode") return "OpenCode";
-  return provider.charAt(0).toUpperCase() + provider.slice(1);
 }
 
 function MoreGlyph() {
@@ -151,7 +147,7 @@ export function ThreadRow(p: {
             <span className="pnav-title-row">
               {/* Le sceau reste au rail ; la rangée garde l'icône du fournisseur (SHELL-10),
                   devant le titre — le nom du fournisseur n'est pas répété. */}
-              <span className="prov-ico" aria-hidden="true" title={providerLabel(p.thread.provider)}>
+              <span className="prov-ico" aria-hidden="true" title={providerName(p.thread.provider)}>
                 <ProviderIcon provider={p.thread.provider} size={12} />
               </span>
               <span className="title">

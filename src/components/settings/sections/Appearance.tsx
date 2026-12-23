@@ -199,18 +199,6 @@ export default function Appearance(p: SectionProps) {
       </Advanced>
       <Advanced label={t("settings.conversation-display")}>
         <Group>
-          <Row title={t("settings.time-format")} desc={t("settings.time-format-desc")}>
-            <Select
-              title={t("settings.time-format")}
-              value={s.timeFormat}
-              onChange={(value) => save({ timeFormat: value as Settings["timeFormat"] })}
-              options={[
-                { value: "system", label: t("language.system") },
-                { value: "24h", label: "24 h" },
-                { value: "12h", label: "12 h (AM/PM)" },
-              ]}
-            />
-          </Row>
           <Row title={t("chat.transcript-view")} desc={t("settings.transcript-view-desc")}>
             <Select
               title={t("chat.transcript-view")}

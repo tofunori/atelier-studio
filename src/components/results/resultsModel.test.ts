@@ -6,6 +6,8 @@ import {
 } from "./resultsModel";
 
 const at = (y: number, m: number, d: number, h = 12, min = 0) => new Date(y, m - 1, d, h, min).getTime();
+/** L'heure s'écrit avec des espaces insécables. */
+const plain = (text: string) => text.replace(/\s/g, " ");
 const NOW = at(2026, 11, 10, 9);
 
 const result = (path: string, kind: ResultSummary["kind"], ts: number, extra: Partial<ResultSummary> = {}): ResultSummary => ({
@@ -36,22 +38,22 @@ describe("resultsModel", () => {
   });
 
   it("écrit les dates et la ligne méta comme la maquette", () => {
-    expect(formatStamp(at(2026, 11, 9, 14, 10), NOW)).toBe("9 nov. 14:10");
-    expect(formatStamp(at(2025, 3, 2, 9, 5), NOW)).toBe("2 mars 2025 09:05");
+    expect(plain(formatStamp(at(2026, 11, 9, 14, 10), NOW))).toBe("9 nov. 14 h 10");
+    expect(plain(formatStamp(at(2025, 3, 2, 9, 5), NOW))).toBe("2 mars 2025 09 h 05");
     expect(formatStamp(null)).toBe("");
-    expect(detailMeta({ ...results[1], size: 212_000, width: 2400, height: 1500 }))
-      .toBe("v5 · 9 nov. 2026 à 11:40 · PNG 2400 × 1500 · 212 Ko");
-    expect(detailMeta({ ...results[0], size: null })).toBe("v1 · 9 nov. 2026 à 14:10 · PDF");
+    expect(plain(detailMeta({ ...results[1], size: 212_000, width: 2400, height: 1500 })))
+      .toBe("v5 · 9 nov. 2026 à 11 h 40 · PNG 2400 × 1500 · 212 Ko");
+    expect(plain(detailMeta({ ...results[0], size: null }))).toBe("v1 · 9 nov. 2026 à 14 h 10 · PDF");
     expect(originLabel(results[2].origin)).toBe("cellule 29");
     expect(originLabel(results[0].origin)).toBe("tectonic main.tex");
   });
 
   it("dit quelle entrée a changé, et quand", () => {
     const changedAt = at(new Date().getFullYear(), 11, 9, 13, 10);
-    expect(staleSentence({ input: "data/panel.parquet", name: "panel.parquet", changedAt, count: 1 }))
-      .toBe("panel.parquet a changé le 9 nov. à 13:10, après cette version.");
-    expect(staleSentence({ input: "data/panel.parquet", name: "panel.parquet", changedAt, count: 3 }))
-      .toBe("panel.parquet a changé le 9 nov. à 13:10, après cette version, ainsi que 2 autres entrées.");
+    expect(plain(staleSentence({ input: "data/panel.parquet", name: "panel.parquet", changedAt, count: 1 })))
+      .toBe("panel.parquet a changé le 9 nov. à 13 h 10, après cette version.");
+    expect(plain(staleSentence({ input: "data/panel.parquet", name: "panel.parquet", changedAt, count: 3 })))
+      .toBe("panel.parquet a changé le 9 nov. à 13 h 10, après cette version, ainsi que 2 autres entrées.");
     expect(staleSentence({ input: "a.csv", name: "a.csv", changedAt: null, count: 1 })).toBe("a.csv a changé depuis cette version.");
     setLanguage("en");
     expect(staleSentence({ input: "a.csv", name: "a.csv", changedAt: null, count: 1 })).toBe("a.csv changed since this version.");

@@ -78,7 +78,7 @@ import { deriveResearchHomeModel } from "./lib/researchHome";
 import { focusComposer, type ResearchHomeBundle } from "./components/ResearchHome";
 import { useWorkspaceEvents } from "./hooks/useWorkspaceEvents";
 import WorkspaceShell from "./components/shell/WorkspaceShell";
-import Sidebar from "./components/Sidebar";
+import Sidebar, { type SideView } from "./components/Sidebar";
 import type { ProjMeta, HighlightEntry } from "./components/Rail";
 import TopBar from "./components/TopBar";
 import type { Surface } from "./components/surfaces";
@@ -98,7 +98,8 @@ const ReadingChatOverlay = lazyWithRetry<Parameters<(typeof import("./components
 );
 const CommandPalette = lazyWithRetry(() => import("./components/CommandPaletteFromContext"));
 const GuidedTour = lazyWithRetry(() => import("./components/tour/GuidedTour"));
-const AutomationsPanel = lazyWithRetry(() => import("./components/Automations"));
+const AutomationsPanel = lazyWithRetry(() => import("./components/automations/AutomationsPanel"));
+const HighlightsPanel = lazyWithRetry(() => import("./components/HighlightsPanel"));
 const QuickAsk = lazyWithRetry(() => import("./components/QuickAsk"));
 const PluginPanel = lazyWithRetry(() => import("./components/PluginPanel"));
 // SettingsSheet n'a pas d'export par défaut (export nommé) : on adapte le
@@ -130,6 +131,7 @@ import { garderProposition, mentionSpecialiste, ouvrirFicheSpecialiste, speciali
 import { demanderMemoire, messageErreur } from "./lib/memoire";
 import type { DetailPropositionMemoire } from "./components/chat/MemoryProposalCard";
 import { THEME_PRESETS } from "./lib/themes";
+import { setClockFormat } from "./lib/dateText";
 import { setLanguage, t } from "./lib/i18n";
 import { providerName } from "./lib/providerName";
 import { OPEN_SETTINGS } from "./lib/openSettings";
@@ -192,7 +194,6 @@ import {
 } from "./lib/projectStorage";
 import { buildHighlightsMarkdown, migrateLocalMarks } from "./lib/highlightsStore";
 import { applyAppearance, themeMessage } from "./lib/appTheme";
-import { HighlightsPanel } from "./components/HighlightsPanel";
 import { DeliveryStatusAnnouncer } from "./components/DeliveryStatusAnnouncer";
 import { NewChatProviderDialog } from "./components/NewChatProviderDialog";
 import { UnsavedDocumentsGuard } from "./components/UnsavedDocumentsGuard";
@@ -293,10 +294,10 @@ export default function App() {
   // fiches « Surlignés » (lot 2) : source de vérité = sidecar (highlights.json),
   // synchronisée par broadcast — jamais recalculée depuis les chats en mémoire
   const [highlights, setHighlights] = useState<HighlightEntry[]>([]);
-  const [automations, setAutomations] = useState<Automation[]>([]);
+  const [automations, setAutomations] = useState<Automation[] | null>(null);
   const heartbeatThreadIds = useMemo(
     () => new Set(
-      automations.flatMap((automation) =>
+      (automations ?? []).flatMap((automation) =>
         automation.kind === "heartbeat"
           && automation.status === "ACTIVE"
           && automation.targetThreadId
@@ -486,6 +487,7 @@ export default function App() {
   useEffect(() => {
     settingsRef.current = settings;
     saveSettings(settings);
+    setClockFormat(settings.timeFormat);
     setLanguage(settings.language);
     const disposeAppearance = applyAppearance(settings, atelierNonce);
     // miroir disque via sidecar : les réglages survivent au redémarrage/mise à jour
@@ -605,14 +607,9 @@ export default function App() {
   // Deps exactes restantes : activeView, activeProject, lastThreadByProject
   // (lus dans le corps) + setActiveView (déjà stabilisé plus haut) ; refs et
   // setters useState omis (stables garantis par React).
-  const selectProject = useCallback((root: string) => {
+  const openProject = useCallback((root: string) => {
     discussionNavigation.current = false;
     markProjectOpened(root);
-    if (activeView === "highlights") {
-      setActiveProject(root);
-      setHlFilterProject((cur) => (cur === root ? null : root));
-      return;
-    }
     // Le clic ordinaire RESTAURE le dernier fil du projet ; le re-clic sur le
     // projet déjà actif bascule vers son accueil, qui reste ainsi accessible
     // sans relance (c'était la raison du setActiveId(null) inconditionnel).
@@ -643,7 +640,16 @@ export default function App() {
       }
     }
     setActiveView("chats");
-  }, [activeView, activeProject, lastThreadByProject, setActiveView, markProjectOpened]);
+  }, [activeProject, lastThreadByProject, setActiveView, markProjectOpened]);
+  // Dans les surlignés, changer de projet change ce que la liste montre ; elle
+  // reste ouverte, et le chat affiché à côté aussi.
+  const selectProject = useCallback((root: string) => {
+    if (activeView !== "highlights") { openProject(root); return; }
+    discussionNavigation.current = false;
+    markProjectOpened(root);
+    setActiveProject(root);
+    setHlFilterProject(root);
+  }, [activeView, openProject, markProjectOpened]);
   const [projectSettingsRoot, setProjectSettingsRoot] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1658,7 +1664,7 @@ export default function App() {
           // réglages simples aussi, mais sans piétiner la vue actuellement
           // affichée (activeView reste local) NI les promotions de ce boot —
           // le miroir, antérieur à elles, les écraserait définitivement.
-          setSettings((current) => migrateRetiredModels(withBootPromotions({ ...current, ...diskSettings })));
+          setSettings((current) => migrateRetiredModels(withBootPromotions({ ...current, ...diskSettings, activeView: current.activeView })));
         }
         // Remplacement (pas fusion) pour chaque clé miroitée présente sur
         // disque : une fusion additive/union ne peut jamais représenter une
@@ -3296,7 +3302,7 @@ export default function App() {
   const tourContext = useRef<TourAppContext | null>(null);
   useLayoutEffect(() => {
     tourContext.current = {
-      activeProject, atelierUrl, openFileTab, selectProject, selectSurfaceFromBar, switchToSurface, addProject,
+      activeProject, atelierUrl, openFileTab, selectProject: openProject, selectSurfaceFromBar, switchToSurface, addProject,
       closeOverlays: () => { setShowSettings(false); setProjectsHome(null); setPaletteOpen(false); setGalleryFullscreen(false); closeSetupWelcome(); },
       setProjects, setActiveView, setLayout, setActiveTab,
     };
@@ -3384,6 +3390,7 @@ export default function App() {
     setEvents((p) => ({ ...p, [id]: [] }));
     discussionNavigation.current = isDiscussionRoot(projectRoot);
     if (projectRoot) setActiveProject(projectRoot);
+    setActiveView("chats");
     setNewChatRequest(null);
   }
 
@@ -4365,11 +4372,11 @@ export default function App() {
   const projectMenu = useMemo(() => ({
     recents: recentRoots.filter((root) => root !== activeProject).slice(0, 5)
       .map((root) => ({ root, name: projectName(root, projMeta[root]) })),
-    onSelect: (root: string) => { setActiveView("chats"); selectProject(root); },
+    onSelect: openProject,
     onAll: openProjectsHome,
     onOpenFolder: () => { void addProject(); },
     onNew: () => setProjectsHome("new"),
-  }), [recentRoots, activeProject, projMeta, selectProject, addProject, setActiveView, openProjectsHome]);
+  }), [recentRoots, activeProject, projMeta, openProject, addProject, openProjectsHome]);
 
   // Research Home (plan 017) : modèle dérivé pur + vrais workflows, calculés
   // uniquement quand aucun thread n'est actif (la timeline monte l'accueil à
@@ -4742,8 +4749,9 @@ export default function App() {
         </LazyBoundary>}
       </>
   );
-  // Colonne unifiée (variante A, 2026-11-08) : rangées nommées en haut,
-  // autres projets et réglages en bas, autour du panneau de vue.
+  // Colonne unifiée (variante A, 2026-11-08) : le projet, la recherche et les
+  // rangées nommées en haut, les autres projets et les réglages en bas. Entre
+  // les deux, les chats ou la vue choisie : rien d'autre ne bouge.
   const discussionsActive = activeView === "chats" && isDiscussionContext(activeProject);
   const sideNavNode = (
     <LazyBoundary fallback={<div className="scol-nav scol-nav-skel" aria-hidden="true" />}>
@@ -4755,7 +4763,7 @@ export default function App() {
       <SideBottom
         projects={projects}
         meta={projMeta}
-        headerProject={activeView === "chats" && !discussionsActive ? activeProject : null}
+        headerProject={isDiscussionContext(activeProject) ? null : activeProject}
         discussionsActive={discussionsActive}
         signals={railView?.signals}
         running={runningProjects}
@@ -4771,44 +4779,57 @@ export default function App() {
       />
     </LazyBoundary>
   );
-  const viewPanelNode = compact ? null : activeView === "highlights" ? (
-          <HighlightsPanel
-            highlights={highlights}
-            threads={allThreads}
-            projMeta={projMeta}
-            filterProject={hlFilterProject}
-            onSetFilterProject={setHlFilterProject}
-            onRemove={(id) => {
-              setHighlights((list) => list.filter((h) => h.id !== id));
-              if (ws.current?.readyState === 1) {
-                ws.current.send(JSON.stringify({ type: "removeHighlight", id }));
-              }
-            }}
-            onOpenChat={(threadId, projectRoot) => {
-              setActiveView("chats");
-              selectThread(threadId, projectRoot);
-            }}
-            onExport={async () => {
-              const md = buildHighlightsMarkdown(highlights);
-              try {
-                await navigator.clipboard.writeText(md);
-                showSuccess(t("highlights.export-copied"));
-              } catch {
-                void showError(t("action.copy-failed"));
-              }
-            }}
-            onCompact={() => setCompact(true)}
-          />
-  ) : activeView === "automations" ? (
-      <LazyBoundary fallback={<div className="sidebar" />}>
+  const sideView: SideView | undefined = activeView === "highlights" ? {
+    id: "highlights",
+    searchLabel: t("highlights.search"),
+    render: (query) => (
+      <LazyBoundary fallback={null}>
+        <HighlightsPanel
+          highlights={highlights}
+          threads={allThreads}
+          query={query}
+          projectName={(root) => projectName(root, projMeta[root])}
+          filterProject={hlFilterProject}
+          onSetFilterProject={setHlFilterProject}
+          onRemove={(id) => {
+            setHighlights((list) => list.filter((h) => h.id !== id));
+            if (ws.current?.readyState === 1) {
+              ws.current.send(JSON.stringify({ type: "removeHighlight", id }));
+            }
+          }}
+          onOpenChat={(threadId, projectRoot) => {
+            setActiveView("chats");
+            selectThread(threadId, projectRoot);
+          }}
+          onExport={async () => {
+            const md = buildHighlightsMarkdown(highlights);
+            try {
+              await navigator.clipboard.writeText(md);
+              showSuccess(t("highlights.export-copied"));
+            } catch {
+              void showError(t("action.copy-failed"));
+            }
+          }}
+        />
+      </LazyBoundary>
+    ),
+  } : activeView === "automations" ? {
+    id: "automations",
+    searchLabel: t("automations.search"),
+    render: (query) => (
+      <LazyBoundary fallback={null}>
         <AutomationsPanel
           ws={ws.current}
+          automations={automations}
+          query={query}
           threads={allThreads.filter((thread) => !thread.agentLink)}
           favorites={favorites}
           projects={projects}
+          projectName={(root) => projectName(root, projMeta[root])}
+          providers={providerList}
+          defaultProvider={settings.defaultProvider}
           preferredThreadId={activeId}
           preferredProjectRoot={activeProject}
-          onCompact={() => setCompact(true)}
           onOpenThread={(thread) => {
             setActiveView("chats");
             selectThread(thread.id, thread.projectRoot);
@@ -4816,11 +4837,14 @@ export default function App() {
           }}
         />
       </LazyBoundary>
-  ) : (
+    ),
+  } : undefined;
+  const viewPanelNode = compact ? null : (
         <Sidebar
           nav={sideNavNode}
+          view={sideView}
           onCollapse={() => setCompact(true)}
-          onHome={activeProject && !isDiscussionContext(activeProject) ? () => selectProject(activeProject) : undefined}
+          onHome={activeProject && !isDiscussionContext(activeProject) ? () => openProject(activeProject) : undefined}
           projectMenu={projectMenu}
           onProjectSettings={setProjectSettingsRoot}
           projects={projects}
@@ -4838,7 +4862,10 @@ export default function App() {
           onSelect={selectThread}
           onNew={newThread}
           onNewChat={newChat}
-          onImportSession={threadActions.importSession}
+          onImportSession={(...session) => {
+            setActiveView("chats");
+            threadActions.importSession(...session);
+          }}
           onRemoveProject={(root) => {
             setProjects((prev) => prev.filter((r) => r !== root));
             if (activeProject === root) setActiveProject(null);
@@ -4906,9 +4933,9 @@ export default function App() {
             onOpen={(root) => {
               setProjectsHome(null);
               // déjà ouvert (premier projet au lancement) : on garde son fil
+              if (root !== activeProject) { openProject(root); return; }
               setActiveView("chats");
-              if (root === activeProject) markProjectOpened(root);
-              else selectProject(root);
+              markProjectOpened(root);
             }}
             onProjectSettings={(root) => { setProjectsHome(null); setProjectSettingsRoot(root); }}
             onRemoveProject={handleRemoveProject}
@@ -5006,7 +5033,6 @@ export default function App() {
       rail={<RenderBoundary>{railNode}</RenderBoundary>}
       viewPanel={viewPanelNode == null ? null : (
         <div className="scol">
-          {activeView !== "chats" && <div className="scol-top"><RenderBoundary>{sideNavNode}</RenderBoundary></div>}
           <div className="scol-main"><RenderBoundary>{viewPanelNode}</RenderBoundary></div>
           <RenderBoundary>{sideBottomNode}</RenderBoundary>
         </div>

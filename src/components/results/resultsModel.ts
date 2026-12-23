@@ -6,7 +6,7 @@
 import { formatFileSize } from "../../lib/fileSize";
 import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
-import { dateLocale } from "../../lib/dateText";
+import { clockText, dateLocale } from "../../lib/dateText";
 
 export type ResultKind = "figure" | "table" | "pdf";
 export type ResultFilter = "all" | ResultKind;
@@ -270,24 +270,19 @@ export function formatDay(ts: number, now = Date.now()): string {
     .format(new Date(ts));
 }
 
-/** « 14:10 », toujours sur 24 heures. */
-export function formatTime(ts: number): string {
-  return formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ts)).replace(/\s?h\s?/, ":");
-}
-
-/** « 9 nov. 14:10 » : la colonne « Modifié » de la liste. */
+/** « 9 nov. 14 h 10 » : la colonne « Modifié » de la liste. */
 export function formatStamp(ts: number | null, now = Date.now()): string {
-  return ts == null ? "" : `${formatDay(ts, now)} ${formatTime(ts)}`;
+  return ts == null ? "" : `${formatDay(ts, now)} ${clockText(ts)}`;
 }
 
-/** « 9 nov. 2026 à 11:40 » : la ligne méta du détail. */
+/** « 9 nov. 2026 à 11 h 40 » : la ligne méta du détail. */
 export function formatFull(ts: number | null): string {
   if (ts == null) return "";
   const date = formatter({ day: "numeric", month: "short", year: "numeric" }).format(new Date(ts));
-  return strings().at(date, formatTime(ts));
+  return strings().at(date, clockText(ts));
 }
 
-/** Ligne méta du détail : « v5 · 9 nov. 2026 à 11:40 · PNG 2400 × 1500 · 212 Ko ». */
+/** Ligne méta du détail : « v5 · 9 nov. 2026 à 11 h 40 · PNG 2400 × 1500 · 212 Ko ». */
 export function detailMeta(result: ResultSummary & { width?: number | null; height?: number | null }): string {
   const type = result.ext.toUpperCase();
   const dims = result.width && result.height ? `${type} ${result.width} × ${result.height}` : type;
@@ -302,7 +297,7 @@ export function originLabel(origin: ResultOrigin): string {
 export function staleSentence(stale: ResultStale): string {
   const s = strings();
   if (stale.changedAt == null) return s.staleNoDate(stale.name);
-  const when = s.on(formatDay(stale.changedAt), formatTime(stale.changedAt));
+  const when = s.on(formatDay(stale.changedAt), clockText(stale.changedAt));
   return stale.count > 1 ? s.staleMany(stale.name, stale.count - 1, when) : s.staleOne(stale.name, when);
 }
 

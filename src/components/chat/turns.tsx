@@ -10,6 +10,7 @@ import { BookIcon, CheckIcon, EyeIcon, FileTextIcon, Undo2Icon, XIcon } from "lu
 import { AgentEvent } from "../../lib/ws";
 import { isStoppedTerminal, type ChatTurnViewModel, type ToolAction } from "../../lib/chat/turnViewModel";
 import type { PluginCatalogEntry } from "../../lib/plugins";
+import { type ClockFormat, clockText } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import { pasteLineCountLabel } from "../../lib/pasteView";
 import { liveContextWhere } from "../../lib/liveContext";
@@ -19,7 +20,7 @@ import { kbSourcesSnapshot, requestKbSources, subscribeKbSources } from "../../l
 import { openSetupWelcome, useSetupNeeded } from "../../lib/setupEnvironment";
 import { CopyIcon, ForkIcon, ResumeIcon } from "../icons";
 import { MD_COMPONENTS, MD_COMPONENTS_STREAMING, MdBody, useMdPlugins } from "./md";
-import { DoneDiffToggle, fmtTime, PencilIcon, PinBtn, Working } from "./turnParts";
+import { DoneDiffToggle, PencilIcon, PinBtn, Working } from "./turnParts";
 import type { ChangedFile } from "./changedFiles";
 import { summarizeActivity } from "./toolPresentation";
 import { ActivityDisclosure, Button, EmptyState, IconButton, RowButton, Tooltip, showError, showSuccess } from "../ui";
@@ -37,7 +38,6 @@ const FigureAnnotationCard = lazy(() => import("./FigureAnnotationCard").then((m
 const ChatFileCards = lazy(() => import("./ChatFileCards").then((m) => ({ default: m.ChatFileCards })));
 import { RevertConfirmDialog } from "./RevertConfirmDialog";
 
-type TimeFormat = "system" | "24h" | "12h" | undefined;
 type UserEvent = Extract<AgentEvent, { kind: "user" }>;
 type DoneEvent = Extract<AgentEvent, { kind: "done" }>;
 function MessageAction(p: {
@@ -134,7 +134,7 @@ export function ChatEmptyState(p: {
 export const UserTurn = memo(function UserTurn(p: {
   event: UserEvent;
   index: number;
-  timeFormat: TimeFormat;
+  timeFormat?: ClockFormat;
   pinned: boolean;
   /** rend le texte de la bulle (slash-command mis en évidence) — logique Chat */
   renderBubbleText: (text: string) => ReactNode;
@@ -323,7 +323,7 @@ export const UserTurn = memo(function UserTurn(p: {
       {p.editingText == null && <MessageFooter className="msg-actions tw:px-0">
         {e.ts && (
           <span className="msg-time">
-            {fmtTime(e.ts, p.timeFormat)}
+            {clockText(e.ts, p.timeFormat)}
           </span>
         )}
         <CopyMessageAction text={e.text} />
@@ -389,7 +389,7 @@ export function StreamingText(p: { text: string; working: boolean; streamKey?: s
 export const AssistantText = memo(function AssistantText(p: {
   event: Extract<AgentEvent, { kind: "text" }>;
   index: number;
-  timeFormat: TimeFormat;
+  timeFormat?: ClockFormat;
   pinned: boolean;
   showActions?: boolean;
   onFork: (index: number) => void;
@@ -415,7 +415,7 @@ export const AssistantText = memo(function AssistantText(p: {
     <MessageFooter className="msg-actions is-persistent tw:px-0">
       {"ts" in e && e.ts && (
         <span className="msg-time">
-          {fmtTime(e.ts, p.timeFormat)}
+          {clockText(e.ts, p.timeFormat)}
         </span>
       )}
       {count}

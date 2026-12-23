@@ -1,3 +1,4 @@
+import { providerName } from "./providerName";
 import { ProviderId, Settings } from "./settings";
 
 /** Capacités annoncées par le sidecar (plan 025, step 9) — le composer ne
@@ -102,16 +103,21 @@ export function orderedVisibleProviders(
     .sort((a, b) => rank(a.id) - rank(b.id));
 }
 
-const LINKABLE_AGENT_IDS = ["claude", "codex", "kimi", "grok", "opencode", "antigravity"];
+const AGENT_IDS = ["claude", "codex", "grok", "kimi", "opencode", "antigravity"];
+
+/** Agents avec qui ouvrir un chat. Tant que la détection n'a rien dit d'un
+ *  agent, il passe pour disponible. */
+export function newChatAgents(providers: ProviderInfo[]): { id: string; label: string; ok: boolean }[] {
+  return AGENT_IDS.map((id) => ({
+    id, label: providerName(id), ok: providers.find((entry) => entry.id === id)?.ok !== false,
+  }));
+}
 
 /** Agents qu'on peut lier à une conversation (mention Atelier, « continuer
  * avec ») : CLI détecté dont le harnais Rust confirme le MCP atelier-sessions. */
 export function linkableAgentProviders(providers: ProviderInfo[]): { id: string; label: string }[] {
   return providers
     .filter((entry) => entry.ok && entry.kind !== "api" && entry.capabilities?.atelierSessionsMcp === true)
-    .filter((entry) => LINKABLE_AGENT_IDS.includes(entry.id))
-    .map((entry) => ({
-      id: entry.id,
-      label: entry.id === "opencode" ? "OpenCode" : entry.label.replace(/ Code$/i, ""),
-    }));
+    .filter((entry) => AGENT_IDS.includes(entry.id))
+    .map(({ id }) => ({ id, label: providerName(id) }));
 }

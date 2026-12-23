@@ -9,6 +9,7 @@ import { ToolVerdictsContext, useToolVerdicts } from './chat/toolVerdicts';
 import { open } from "@tauri-apps/plugin-dialog";
 import { AgentEvent } from "../lib/ws";
 import { wsSend } from "../lib/wsBus";
+import type { ClockFormat } from "../lib/dateText";
 import { eventLabel, t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import { fileSearch } from "../lib/fileSearch";
@@ -183,7 +184,7 @@ export default function Chat(p: {
     defaultModel: Record<string, string>;
     defaultEffort: Record<string, string>;
     defaultPermissionMode: string;
-    timeFormat?: "system" | "24h" | "12h";
+    timeFormat?: ClockFormat;
     transcriptView?: "normal" | "reflexion" | "detaille" | "resume";
     displayTimestamps?: boolean;
     customModels?: { provider: string; id: string }[];

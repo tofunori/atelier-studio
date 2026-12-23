@@ -1,18 +1,18 @@
-import { fmtTime } from "./turnParts";
+import { type ClockFormat, clockParts, clockText, dateLocale } from "../../lib/dateText";
 
 export function formatStampRange(startMs: number, endMs: number | null,
-  fmt?: "system" | "24h" | "12h"): string {
-  const start = fmtTime(startMs, fmt);
+  fmt?: ClockFormat): string {
+  const start = clockText(startMs, fmt);
   if (endMs == null) return start;
-  const end = fmtTime(endMs, fmt);
+  const end = clockText(endMs, fmt);
   return end === start ? start : `${start} → ${end}`;
 }
 
 export function TimelineStamp({ startMs, endMs, fmt }:
-  { startMs: number; endMs: number | null; fmt?: "system" | "24h" | "12h" }) {
+  { startMs: number; endMs: number | null; fmt?: ClockFormat }) {
   // l'infobulle porte la DATE (fil de plusieurs jours, GAP-30)
-  const precise = (ms: number) => new Date(ms).toLocaleString([], {
-    weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  const precise = (ms: number) => new Date(ms).toLocaleString(dateLocale(), {
+    weekday: "long", day: "numeric", month: "long", ...clockParts(fmt), second: "2-digit",
   });
   return (
     <span className="timeline-stamp"

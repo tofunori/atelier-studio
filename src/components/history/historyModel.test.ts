@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLanguage } from "../../lib/i18n";
 import {
-  churn, compareSha, entryMeta, entryTitle, filterEntries, groupByDay, historyPaths, providerName, restoreTarget,
+  churn, compareSha, entryMeta, entryTitle, filterEntries, groupByDay, historyPaths, restoreTarget,
   type HistoryEntry,
 } from "./historyModel";
 
@@ -54,8 +54,7 @@ describe("historique du projet : modèle", () => {
     expect(entryMeta(entries[1])).toMatch(/^results\.tex, references\.bib · 9 sauvegardes, 13 h 50 à 14 h 20$/);
     expect(entryMeta(entries[2])).toBe("Version · 4 fichiers depuis la précédente");
     expect(entryMeta(entries[3])).toBe("Commit a3f91c2 · 1 fichier");
-    expect(providerName("claude")).toBe("Claude");
-    expect(providerName("")).toBe("Agent");
+    expect(entryMeta({ ...entries[0], provider: undefined })).toMatch(/^Agent · /);
   });
 
   it("additionne les lignes et ignore les ± inconnus", () => {

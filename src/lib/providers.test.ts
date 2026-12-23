@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { linkableAgentProviders, type ProviderInfo } from "./providers";
+import { linkableAgentProviders, newChatAgents, type ProviderInfo } from "./providers";
 
 function provider(id: string, over: Partial<ProviderInfo> = {}): ProviderInfo {
   return {
@@ -20,6 +20,19 @@ describe("linkableAgentProviders", () => {
     ])).toEqual([
       { id: "claude", label: "Claude" },
       { id: "opencode", label: "OpenCode" },
+    ]);
+  });
+});
+
+describe("newChatAgents", () => {
+  it("nomme les six agents et n'écarte que ceux qui ont été cherchés en vain", () => {
+    expect(newChatAgents([provider("claude"), provider("kimi", { ok: false })])).toEqual([
+      { id: "claude", label: "Claude", ok: true },
+      { id: "codex", label: "Codex", ok: true },
+      { id: "grok", label: "Grok", ok: true },
+      { id: "kimi", label: "Kimi", ok: false },
+      { id: "opencode", label: "OpenCode", ok: true },
+      { id: "antigravity", label: "Antigravity", ok: true },
     ]);
   });
 });

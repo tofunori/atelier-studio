@@ -8,9 +8,35 @@ type At = Date | number | string;
 /** La langue des formats Intl, avec les usages du Canada. */
 export const dateLocale = () => (getResolvedLanguage() === "en" ? "en-CA" : "fr-CA");
 
-/** « 14 h 05 ». */
-export const clockText = (at: At) =>
-  new Date(at).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" });
+/** Réglages › Général › Format d'heure ; « system » suit l'usage de la langue. */
+export type ClockFormat = "system" | "24h" | "12h";
+let clockFormat: ClockFormat = "system";
+export function setClockFormat(next: ClockFormat) {
+  clockFormat = next;
+}
+
+/** L'heure dans un format Intl qui porte aussi une date. */
+export function clockParts(format: ClockFormat = clockFormat): Intl.DateTimeFormatOptions {
+  const half = format === "12h" || (format === "system" && getResolvedLanguage() === "en");
+  return { hour: half ? "numeric" : "2-digit", minute: "2-digit", hourCycle: half ? "h12" : "h23" };
+}
+
+// Une liste écrit une heure par rangée, et construire un formateur coûte cher.
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+/** « 09 h 05 », « 9:05 a.m. » : la même heure écrite pareil dans toute l'app. */
+export function clockText(at: At, format?: ClockFormat): string {
+  const parts = clockParts(format);
+  const key = `${dateLocale()} ${parts.hourCycle}`;
+  let clock = clocks.get(key);
+  if (!clock) clocks.set(key, clock = new Intl.DateTimeFormat(dateLocale(), parts));
+  return clock.format(new Date(at));
+}
+
+/** « 22 décembre 2026 à 14 h 05 » : la date et l'heure en entier. */
+export const momentText = (at: At) => new Date(at).toLocaleString(dateLocale(), {
+  day: "numeric", month: "long", year: "numeric", ...clockParts(),
+});
 
 /** « 7 juil. » ; l'année s'ajoute quand ce n'est pas celle en cours. */
 export function dayText(at: At, now: At = Date.now()): string {
@@ -33,4 +59,12 @@ export function agoText(at: At | undefined, now = Date.now()): string {
   const days = Math.floor(hours / 24);
   if (days === 1) return t("time.yesterday");
   return days < 7 ? t("time.days-ago", { count: days }) : dayText(ts, now);
+}
+
+/** « dans 12 min », « dans 3 h », « dans 2 j » ; jamais moins d'une minute. */
+export function soonText(at: At, now = Date.now()): string {
+  const minutes = Math.max(1, Math.ceil((new Date(at).getTime() - now) / 60_000));
+  if (minutes < 60) return t("time.in-minutes", { count: minutes });
+  const hours = Math.round(minutes / 60);
+  return hours < 24 ? t("time.in-hours", { count: hours }) : t("time.in-days", { count: Math.round(hours / 24) });
 }
