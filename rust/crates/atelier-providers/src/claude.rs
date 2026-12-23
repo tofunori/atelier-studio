@@ -2520,12 +2520,7 @@ mod interrupt_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-claude");
         // Faux CLI : silence prolongé, comme une phase de réflexion.
-        std::fs::write(&bin, script).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::faux_programme::ecrire(&bin, script);
         let provider = Arc::new(ClaudeProvider::with_bin(bin));
         let events_seen: Arc<std::sync::Mutex<Vec<Value>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2605,12 +2600,7 @@ mod idle_tests {
         let dir = std::env::temp_dir().join(format!("claude-fake-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-claude");
-        std::fs::write(&bin, script).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::faux_programme::ecrire(&bin, script);
         bin
     }
 
@@ -2757,12 +2747,7 @@ mod session_vivante_tests {
             let dir = std::env::temp_dir().join(format!("claude-fake-{}", Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
             let bin = dir.join("fake-claude");
-            std::fs::write(&bin, script).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::faux_programme::ecrire(&bin, script);
             Self { bin }
         }
 
@@ -3490,12 +3475,7 @@ mod review_tests {
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\npwd > \"$0.cwd\"\n\
              printf '%s' \"$CLAUDE_CODE_DISABLE_CLAUDE_MDS\" > \"$0.env\"\ncat > \"$0.stdin\"\n{body}\n"
         );
-        std::fs::write(&bin, script).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::faux_programme::ecrire(&bin, &script);
         bin
     }
 

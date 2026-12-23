@@ -22,10 +22,8 @@ fn agents(bin: &Path) -> Vec<Box<dyn Provider>> {
 }
 
 fn programme(dossier: &Path, script: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dossier.join("agent");
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    faux_programme::ecrire(&bin, script);
     bin
 }
 

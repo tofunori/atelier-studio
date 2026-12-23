@@ -35,7 +35,9 @@ export function useDocxPaneRequests(
       if (matchMedia("(prefers-reduced-motion: reduce)").matches) { handle.resize(to); done(); return; }
       const t0 = performance.now();
       const step = (now: number) => {
-        const k = Math.min(1, (now - t0) / MS);
+        // `now` est le début de l'image, parfois avant la demande : sans le 0,
+        // le premier pas partait à reculons.
+        const k = Math.max(0, Math.min(1, (now - t0) / MS));
         handle.resize(from + (to - from) * (1 - (1 - k) ** 3));
         if (k < 1) raf = requestAnimationFrame(step);
         else done();

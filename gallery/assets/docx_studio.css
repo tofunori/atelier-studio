@@ -120,8 +120,8 @@ body.hosted #btnNav,body.hosted #btnNav+.vs,.bar2:not(.in-table) .tbl{display:no
 .fold1 .far1,.fold2 .far2,.fold3 .far3,.fold4 .far4,.fold5 .far5,.fold6 .far6,.fold7 .far7,.fold8 .far8{display:none}
 .fold1 .w-style>span{width:64px}.fold1 .w-font>span{width:80px}
 /* Un mot cède la place à son dessin. */
-.dd>.alt,.fold1 #ddTable>span,.fold4 #ddView>span:not(.alt){display:none}
-.fold1 #ddTable>.alt,.fold4 #ddView>.alt{display:flex}
+.dd>.alt,.fold1 #ddTable>span,.fold6 #ddView>span:not(.alt){display:none}
+.fold1 #ddTable>.alt,.fold6 #ddView>.alt{display:flex}
 .dd>.alt svg{color:var(--text-secondary)}
 
 /* ---- boutons ---- */
@@ -229,7 +229,8 @@ body.no-side .side{display:none}
 .cl .x{flex:1;min-width:0}
 .cl .x p{margin:0;font-size:12px;line-height:1.5;color:var(--text-secondary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .cl .x small{display:block;margin-top:2px;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
-.cl.done .x p{color:var(--text-disabled,var(--text-muted));text-decoration:line-through;text-decoration-color:var(--border-strong,var(--border))}
+.cl.done .x p{-webkit-line-clamp:1;color:var(--text-muted)}
+.cl .ck{display:flex;justify-content:center;width:18px;padding-top:2px;color:var(--text-muted)}
 .more{margin:12px 8px 0;font-size:11px;color:var(--text-muted)}
 
 /* ---- page ---- */
@@ -324,6 +325,7 @@ table.d-t .d-p{margin:0;min-height:1.5em;line-height:1.5}
 .fmt{text-decoration:underline dotted;text-decoration-color:var(--rev-color);text-underline-offset:3px}
 /* Passages commentés : fond discret et filet dessous ; l'actif s'allume, les réglés s'effacent. */
 .cmt{background:var(--doc-note);box-shadow:0 1px 0 color-mix(in srgb,var(--doc-note-line) 60%,transparent);cursor:pointer;transition:background-color 140ms ease-out,box-shadow 140ms ease-out}
+.cmt.hov{background:color-mix(in srgb,var(--doc-note-on) 60%,transparent)}
 .cmt.on{background:var(--doc-note-on)}
 .cmt.done{background:none;box-shadow:none;cursor:text}
 /* Projecteur (2026-11-16) : une fiche ouverte, les autres passages pâlissent */
@@ -454,10 +456,14 @@ body.lane-over .ch.mv:not(:is(:hover,:focus-within)) .row::after{content:"1";fon
 /* Projecteur : les autres fiches reculent, le survol en ramène une */
 body.c-spot #cards .it:not(.on){opacity:.5}
 body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-within{opacity:.85}
-.cc{position:relative;padding:12px;border-radius:10px;background:var(--card-up);box-shadow:var(--lift-up);font-size:12px;line-height:1.5;cursor:pointer;transition:box-shadow 140ms ease-out}
-.cc:hover,.it.on .cc{box-shadow:var(--lift-on)}
-/* Rappel du passage commenté, pastille à la couleur de l'auteur. */
-.cc .qt{display:flex;align-items:center;gap:6px;height:16px;margin-bottom:8px;font-size:11px;color:var(--text-muted);white-space:nowrap}
+/* Une fiche au repos est une note dans la marge : ni cadre ni ombre. Seule
+   celle qu'on ouvre se lève. L'avatar tient sa colonne (20 + 8 px), tout le
+   reste s'aligne sous le nom. */
+.cc{position:relative;padding:8px 12px;border-radius:10px;font-size:12px;line-height:1.5;cursor:pointer;transition:background-color 140ms ease-out,box-shadow 140ms ease-out}
+.cc:hover{background:color-mix(in srgb,var(--surface-hover) 60%,transparent)}
+.it.on .cc{padding:12px 12px 0;background:var(--card-up);box-shadow:var(--lift-on)}
+/* Le passage, cité seulement quand il n'est plus dans la page. */
+.cc .qt{margin:4px 0 0 28px;font-size:11px;font-style:italic;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Point « pas encore lu » (2026-11-14) : seulement sur un fil que l'agent a
    touché ; la couleur de l'auteur reste à l'avatar. */
 .nl{flex:none;display:inline-block;width:6px;height:6px;border-radius:999px;background:var(--accent);animation:nl-in 140ms ease-out}
@@ -467,11 +473,11 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
    de la carte, comme le signet d'un livre. Un seul par document ; au survol
    d'une autre carte, son contour propose de le déplacer là. Gris du texte,
    jamais l'accent (déjà pris par le point « non lu »). */
-.cc .rb{position:absolute;top:-4px;right:16px;width:12px;height:20px;padding:0;border:0;border-radius:0;background:var(--tab,var(--text-secondary));clip-path:polygon(0 0,100% 0,100% 100%,50% 72%,0 100%);cursor:pointer;opacity:0;transition:opacity 120ms ease-out}
+.cc .rb{position:absolute;top:8px;right:16px;width:12px;height:20px;padding:0;border:0;border-radius:0;background:var(--tab,var(--text-secondary));clip-path:polygon(0 0,100% 0,100% 100%,50% 72%,0 100%);cursor:pointer;opacity:0;transition:opacity 120ms ease-out}
+.it.on .cc .rb{top:-4px}
 .cc:hover .rb,.cc .rb:focus-visible{opacity:.3}
 .cc .rb:hover{opacity:.6}
 .cc .rb.on{opacity:1}
-.cc .qt,.cc.nq .hd{padding-right:24px}
 .cc.dn .rb{display:none}
 .cl .x small .sgl{display:inline-block;width:8px;height:12px;margin-left:6px;vertical-align:-2px;background:var(--tab,var(--text-secondary));clip-path:polygon(0 0,100% 0,100% 100%,50% 72%,0 100%)}
 [data-tab="gris"]{--tab:var(--tab-gris)}[data-tab="rouge"]{--tab:var(--tab-rouge)}[data-tab="jaune"]{--tab:var(--tab-jaune)}[data-tab="vert"]{--tab:var(--tab-vert)}[data-tab="bleu"]{--tab:var(--tab-bleu)}
@@ -488,36 +494,37 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 .tf .f.on{background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary)}
 .tf .f .sw{width:8px;height:8px}
 .lanebtn.unread::after{content:"";position:absolute;top:4px;right:3px;width:6px;height:6px;border-radius:999px;background:var(--accent);box-shadow:0 0 0 2px var(--surface-header,var(--bg))}
-.cc .qt span{min-width:0;overflow:hidden;text-overflow:ellipsis;font-style:italic}
 .it.on .cc{cursor:default}
 .cc .hd{display:flex;align-items:center;gap:8px;height:20px}
-.cc .nm{font-weight:500;color:var(--text-primary);white-space:nowrap}
-.cc .dt{margin-left:auto;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-/* Icônes d'un message (envoyer au chat, modifier, supprimer) : posées sur la
-   date au survol du message, au clavier ; rien ne se décale. */
-.cc .hd{position:relative}
-.cc .hd .mo{position:absolute;right:-4px;top:-2px;display:flex;gap:0;padding-left:8px;background:var(--card-up);opacity:0;pointer-events:none;transition:opacity 120ms ease-out}
-.cc.nq > .hd .mo{right:20px}
-.cc .hd .mo .mini{width:24px;height:24px}
-.it.on .cc:hover > .hd .mo,.cc .rp:hover .mo,.cc .hd .mo:focus-within{opacity:1;pointer-events:auto}
-.it.on .cc:has(.rp:hover) > .hd .mo:not(:focus-within){opacity:0;pointer-events:none}
-.it.on .cc:hover > .hd .dt,.cc .rp:hover .dt,.cc .hd:focus-within .dt{opacity:0}
-.it.on .cc:has(.rp:hover) > .hd:not(:focus-within) .dt{opacity:1}
+.cc .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:500;color:var(--text-primary);white-space:nowrap}
+.cc .dt{font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.cc .end{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:11px;color:var(--text-muted);white-space:nowrap}
+.it.on .cc .end{position:relative;gap:0;margin-right:-4px}
+.cc.bm>.hd .end,.it.on .cc.bm>.hd .end{margin-right:20px}
+.it.on .cc{container-type:inline-size}
+/* Gestes d'un message (envoyer au chat, modifier, supprimer) : au bout de sa
+   ligne, au survol ou au clavier. La place est libre : rien ne se décale. */
+.cc .mo{display:flex;opacity:0;pointer-events:none;transition:opacity 120ms ease-out}
+.it.on .cc>.hd:hover .mo,.it.on .cc:hover:not(:has(.rp:hover,.c-field:hover))>.hd .mo,.cc .rp:hover .mo,.cc .mo:focus-within{opacity:1;pointer-events:auto}
+@media (hover:none){.cc .mo{opacity:1;pointer-events:auto}}
+/* Colonne resserrée : les gestes prennent la place de la date. */
+@container (max-width:264px){
+.cc .mo{position:absolute;right:100%;top:0}
 .cc .dt{transition:opacity 120ms ease-out}
-@media (hover:none){.cc .hd .mo{opacity:1;pointer-events:auto}.cc .dt{opacity:0}}
-.cc .tx{margin:8px 0 0;color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere}
+.cc>.hd:hover .dt,.cc:hover:not(:has(.rp:hover,.c-field:hover))>.hd .dt,.cc .rp:hover .dt,.cc .hd:focus-within .dt{opacity:0}
+}
+.cc .rs{color:var(--text-secondary)}
+.cc .rs:hover,.cc .rs.on{color:var(--status-success)}
+.cc .fx{width:auto;gap:4px;padding:0 4px;font-size:11px;font-variant-numeric:tabular-nums}
+.cc .tx{margin:2px 0 0 28px;color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere}
 .it:not(.on) .cc .tx{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
 .it.on .cc .tx{color:var(--text-primary);cursor:text;user-select:text;-webkit-user-select:text}
-.cc .meta{margin-top:8px;font-size:11px;color:var(--text-muted)}
-.cc .rp{margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle,var(--border))}
+.cc .rp{margin-top:12px}
 .cc .ac{display:flex;align-items:center;gap:4px;margin-top:8px}
-/* Colonne resserrée (240 px) : « Résoudre » garde son icône, « Répondre » reste dans la fiche. */
-.it.on .cc{container-type:inline-size}
-@container (max-width:240px){.cc .ac .btn{padding:0 8px}.cc .ac [data-act="resolve"] .lb{display:none}}
 /* Son propre commentaire : l'icône « Vérifier dans le chat » à côté du texte. */
 .c-line{display:flex;align-items:flex-start;gap:4px}
 .c-line .tx{flex:1;min-width:0}
-.cc .vf{flex:none;display:grid;place-items:center;width:24px;height:24px;margin:6px -4px 0 0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--text-muted);cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+.cc .vf{flex:none;display:grid;place-items:center;width:24px;height:24px;margin:0 -4px 0 0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--text-muted);cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
 .cc .vf:hover,.cc .vf:focus-visible{background:var(--surface-hover);color:var(--text-primary)}
 .cc .vf.busy{cursor:default}
 .cc .vf .dots{display:inline-flex;gap:2px}
@@ -529,67 +536,62 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 @keyframes c-glow{0%{background:transparent}10%,85%{background:color-mix(in srgb,var(--text-primary) 12%,transparent)}100%{background:transparent}}
 @media (prefers-reduced-motion: reduce){.cc .hd .mo,.cc .dt{transition:none}.cc .vf .dots i{animation:none;opacity:.6}.cc .tx .chg{animation:none}.nl{animation:none}.cc .rb{transition:none}.tf .f{transition:none}}
 /* Ses propres messages s'ouvrent d'un clic pour être modifiés. */
-.cc .tx.mine{margin-left:-4px;margin-right:-4px;padding:0 4px;border-radius:6px;cursor:text;transition:background-color 120ms ease-out}
+.cc .tx.mine{margin-left:24px;margin-right:-4px;padding:0 4px;border-radius:6px;cursor:text;transition:background-color 120ms ease-out}
 .cc .tx.mine:hover{background:var(--surface-hover)}
-.c-edit{margin-top:8px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text-primary) 24%,transparent)}
 .c-input{display:block;width:100%;min-height:36px;margin-top:12px;padding:8px;border:0;border-radius:6px;outline:0;resize:none;background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary);font:400 12px/1.5 var(--ui-font)}
 .c-input::placeholder{color:var(--text-muted)}
-/* Brouillon de réponse de l'agent (Proposer) : le geste vit dans le champ,
-   la rangée Résoudre / Répondre ne change pas. */
-.c-field{position:relative;margin-top:12px}
-.c-field .c-input{margin-top:0}
-.c-field .c-input{padding-right:44px}
-.c-field.ask .c-input:not(:placeholder-shown){padding-right:76px}
-/* Envoyer et Proposer : icônes seules, accolées au bord du champ derrière un filet.
-   La flèche n'apparaît qu'avec du texte ; le robot reste et prend ce texte pour consigne. */
-.cc .in.ic{display:flex;align-items:center;gap:4px;padding:0}
-.cc .in.ic::before{content:"";position:absolute;left:-6px;top:6px;bottom:6px;width:1px;background:color-mix(in srgb,var(--text-primary) 14%,transparent)}
-.cc .in.ic .mini{width:28px;height:28px;color:var(--text-primary)}
-.cc .in.ic .up{background:var(--press)}
-.c-field .c-input:placeholder-shown + .ic .up{display:none}
-.c-field:not(.ask) .c-input:placeholder-shown + .ic{display:none}
-.cc .in{position:absolute;top:4px;right:4px;height:28px;padding:0 8px;gap:6px;font-size:12px;transition:opacity 120ms ease-out,background-color 120ms ease-out,color 120ms ease-out}
-.c-wait{position:relative;display:flex;align-items:center;gap:8px;min-height:36px;margin-top:12px;padding:0 8px;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));color:var(--text-muted);font-size:12px}
-.c-wait{padding-right:44px}
-.c-wait .in{top:4px}
-/* Arrêter le brouillon : carré plein sur fond neutre, à la place du robot. */
-.cc .in.ic .sp{background:var(--press)}
-.cc .in.ic .sp:hover,.cc .in.ic .sp:focus-visible{background:color-mix(in srgb,var(--text-primary) 16%,transparent)}
+/* Dans la fiche, on écrit là où le message se lit : même place, même corps,
+   sans boîte dans la boîte. */
+.cc .c-input:focus-visible{outline:0;box-shadow:none}
+.cc .c-input{min-height:20px;padding:0;border-radius:0;background:transparent;caret-color:var(--text-primary)}
+.cc>.c-input,.cc .rp>.c-input,.c-line .c-input{width:calc(100% - 28px);margin:2px 0 0 28px}
+.cc:has(>.ac),.it.on .cc:has(.ac){padding-bottom:12px}
+.cc .ac{margin-left:16px}
+/* Le pied de la fiche : un filet, puis la réponse, alignée sur les messages.
+   La flèche ne paraît qu'avec du texte ; le robot reste, et prend ce texte
+   pour consigne. Dès qu'on écrit, les gestes passent sous le texte. */
+.c-field,.c-wait{position:relative;margin:12px -12px 0;padding:12px 12px 12px 40px;border-top:1px solid var(--border-subtle,var(--border))}
+.c-field:focus-within{border-top-color:var(--border-strong,var(--border))}
+.cc .c-field .c-input{margin:0;padding-right:32px}
+.cc .in{position:absolute;right:8px;top:8px;display:flex;align-items:center;gap:4px}
+.cc .in .mini{width:28px;height:28px}
+.cc .in .up,.cc .in .sp,.cc .btn.p{background:var(--press);color:var(--text-primary)}
+.cc .in .up:hover,.cc .in .sp:hover,.cc .in .sp:focus-visible,.cc .btn.p:hover{background:color-mix(in srgb,var(--text-primary) 16%,transparent)}
+.c-field .c-input:placeholder-shown~.in .up{display:none}
+.c-field .c-input:not(:placeholder-shown){padding-right:0}
+.c-field:has(.c-input:not(:placeholder-shown)){padding-bottom:44px}
+.c-field .c-input:not(:placeholder-shown)~.in{top:auto;bottom:8px}
+.c-field .by{position:absolute;left:40px;bottom:12px;font-size:11px;line-height:20px;color:var(--text-muted)}
+.c-field .c-input:placeholder-shown~.by{display:none}
+.c-field.ad .c-input:placeholder-shown{padding-right:64px}
+.c-wait{display:flex;align-items:center;gap:8px;color:var(--text-muted)}
 .c-wait .dots{display:inline-flex;gap:4px}
 .c-wait .dots i{width:4px;height:4px;border-radius:999px;background:currentColor;opacity:.3;animation:c-dot 1.2s ease-in-out infinite}
 .c-wait .dots i:nth-child(2){animation-delay:.2s}
 .c-wait .dots i:nth-child(3){animation-delay:.4s}
 @keyframes c-dot{0%,100%{opacity:.3}40%{opacity:.9}}
-/* Brouillon de l'agent : ↻ (autre formulation) reste visible même champ vidé. */
-.c-field.ad .c-input{padding-right:76px}
-.c-field.ad .c-input:placeholder-shown + .ic{display:flex}
-/* Dès qu'il y a du texte, il prend toute la largeur : les icônes descendent
-   en bas à droite du champ, sans filet. Vide, le champ reste sur une ligne. */
-.c-field .c-input:not(:placeholder-shown),.c-field.ask .c-input:not(:placeholder-shown),.c-field.ad .c-input:not(:placeholder-shown){padding:8px 8px 40px}
-.c-field .c-input:not(:placeholder-shown) + .in.ic{top:auto;bottom:4px}
-.c-field .c-input:not(:placeholder-shown) + .in.ic::before{display:none}
-.cc .in.ic .ag{color:var(--text-muted)}
-.cc .in.ic .ag:hover,.cc .in.ic .ag:focus-visible{color:var(--text-primary)}
-/* Corrections de l'agent en suivi : crayon + nombre au bout de la rangée. */
-.cc .ac .fx{width:auto;gap:4px;margin-left:auto;padding:0 6px;font-size:11px;font-variant-numeric:tabular-nums}
 @media (prefers-reduced-motion: reduce){.c-wait .dots i{animation:none;opacity:.6}}
-/* Commentaire réglé : une ligne, coche verte. */
-.cc.dn{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;background:transparent;box-shadow:none;color:var(--text-muted)}
-.cc.dn svg{color:var(--status-success)}
-.cc.dn:hover{background:var(--surface-hover);box-shadow:none}
-.cc.dn span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Commentaire réglé : une ligne éteinte. */
+.cc.dn{display:flex;align-items:center;gap:8px;height:28px;padding:0 12px 0 15px;color:var(--text-muted)}
+.cc.dn svg{margin-right:3px}
+.cc.dn>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Rangée des modifications d'un paragraphe. */
 .ch{border-radius:10px;transition:background-color 140ms ease-out,box-shadow 140ms ease-out}
 .ch:hover{background:var(--surface-hover)}
 .ch.open{background:var(--card-up);box-shadow:var(--lift-up)}
-.ch .row{display:flex;align-items:center;gap:8px;height:32px;padding:0 4px 0 8px;border-radius:10px;font-size:12px;color:var(--text-muted);cursor:pointer}
-.ch .row .lbl{white-space:nowrap}
-.ch .row b{font-weight:500;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ch .row{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px 0 12px;border-radius:10px;font-size:12px;color:var(--text-muted);cursor:pointer}
+.ch .row .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ch.d .row .lbl{text-decoration:line-through;text-decoration-color:var(--border-strong,var(--border))}
+/* Le signe, à la teinte de l'auteur, tient la colonne des avatars. */
+.ch .row .k{width:20px;flex-shrink:0;text-align:center;font-size:13px;font-weight:500;color:var(--who,var(--text-muted))}
+.ch .row b{font-weight:400;color:inherit;font-variant-numeric:tabular-nums}
 .ch .gr,.cr .gr{display:flex;gap:2px;margin-left:auto;opacity:0;transition:opacity 120ms ease-out}
 .ch:hover .row .gr,.ch.open .row .gr,.cr:hover .gr,.ch .row:focus-within .gr,.cr:focus-within .gr{opacity:1}
-.ch .cv{display:flex;color:var(--text-muted);transition:transform 140ms ease-out}
+.ch .cv{display:flex;color:var(--text-muted);opacity:0;transition:transform 140ms ease-out,opacity 120ms ease-out}
+.ch:hover .cv,.ch.open .cv,.ch .row:focus-visible .cv{opacity:1}
 .ch.open .cv{transform:rotate(180deg)}
 .ch .lst{max-height:264px;overflow-y:auto;padding:0 4px 4px}
+.ch .lst .cr{padding-left:12px;gap:12px}
 .cr{display:flex;align-items:center;gap:8px;height:28px;padding:0 4px 0 8px;border-radius:6px;font-size:12px;cursor:pointer;transition:background-color 120ms ease-out}
 .cr:hover{background:var(--surface-hover)}
 .cr .k{width:12px;text-align:center;font-weight:600;color:var(--who,var(--text-muted))}
@@ -793,7 +795,8 @@ body.triage #scroll,body.triage.no-margin #scroll,body.triage.lane-over #scroll{
 .tri-cur{cursor:default}
 .tri-cur .tx{color:var(--text-secondary)}
 /* Passage en revue : la teinte de son auteur, comme une sélection. */
-#paper .tri-on,#paper .nav-on{background:color-mix(in srgb,var(--rev-color,var(--text-muted)) 14%,transparent);box-shadow:0 0 0 2px color-mix(in srgb,var(--rev-color,var(--text-muted)) 14%,transparent);border-radius:0;transition:background-color 120ms ease-out}
+/* Débord en haut et en bas seulement : sur les côtés, le mot barré et celui qui le remplace se couvriraient. */
+#paper .tri-on,#paper .nav-on{--on:color-mix(in srgb,var(--rev-color,var(--text-muted)) 14%,transparent);background:var(--on);box-shadow:0 -2px 0 var(--on),0 2px 0 var(--on);border-radius:0;transition:background-color 120ms ease-out}
 #paper .d-p.tri-on,#paper .d-p.nav-on{box-shadow:none;border-radius:6px}
 .rbar{position:absolute;bottom:16px;left:0;z-index:4;display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font-size:12px;line-height:1.3;color:var(--text-primary);white-space:nowrap;outline:none;animation:rbar-in 140ms ease-out both}
 .rbar[hidden]{display:none}
@@ -889,7 +892,5 @@ body.v-revue #paper .d-p.fg-old .chip.fig img{width:auto!important;height:72px}
 /* Fiche unique d'un geste (figure déplacée, rangées de tableau ajoutées ou
    barrées) : ✕ ✓ toujours visibles. */
 .ch.mv .row{cursor:pointer}
-.ch.mv .lbl b{color:var(--text-primary)}
 .ch.mv .lbl small{margin-left:8px;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
-.ch.mv .gr{opacity:1}
 @media (prefers-reduced-motion:reduce){#figui,#figui.on,.fg-ghost,.fg-tip,#paper .d-p.fg-from{transition:none}}

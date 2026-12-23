@@ -144,12 +144,10 @@ pub(crate) async fn opencode_probe(bin: &Path) -> Value {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn fake_cli(dir: &Path, script: &str) -> std::path::PathBuf {
         let path = dir.join("cli");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::faux_programme::ecrire(&path, &format!("#!/bin/sh\n{script}\n"));
         path
     }
 

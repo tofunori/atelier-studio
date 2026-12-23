@@ -27,6 +27,8 @@ mod failure_text;
 #[cfg(all(test, unix))]
 mod failure_tests;
 mod fake;
+#[cfg(test)]
+mod faux_programme;
 mod grok;
 mod grok_parse;
 mod images;

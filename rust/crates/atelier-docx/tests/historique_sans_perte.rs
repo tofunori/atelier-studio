@@ -5,7 +5,7 @@ mod common;
 
 use atelier_docx::history::{self, Origin};
 use atelier_docx::ops::{Op, apply};
-use atelier_docx::{Docx, revision_of};
+use atelier_docx::{Docx, revision_of, trail};
 use common::*;
 use serde_json::json;
 use std::io::{Cursor, Write};
@@ -33,6 +33,12 @@ fn edit(path: &Path, v: serde_json::Value) -> String {
     let rev = Docx::open(path).unwrap().revision();
     let op: Op = serde_json::from_value(v).unwrap();
     atelier_docx::edit_file_as(path, Some(&rev), &origin, |d| apply(d, &op, true, &s)).unwrap().1
+}
+
+/// Les états de toutes les retouches que montre le panneau Versions.
+fn toutes_les_retouches(path: &Path) -> Vec<String> {
+    let rev = Docx::open(path).unwrap().revision();
+    trail::list(path, &rev, 100).rows.iter().flat_map(|r| trail::steps(path, &r.rev, &r.at)).map(|m| m.rev).collect()
 }
 
 /// Une nouvelle ronde « de Word », au contenu propre à `n`.
@@ -73,8 +79,8 @@ fn la_fin_de_seance_reste_quand_word_remplace_le_document() {
 /// 2026-11-14 : quand un programme remplaçait le document, les pas
 /// d'Atelier d'avant étaient retirés de la pile ET leurs versions effacées ;
 /// seul le dernier état restait. Une résolution suivie d'une autre retouche
-/// ne se retrouvait plus nulle part. Les pas sortis vont dans l'archive,
-/// leurs versions restent sur le disque.
+/// ne se retrouvait plus nulle part. Les pas sortis des piles restent dans le
+/// fil des versions, et leurs états sur le disque.
 #[test]
 fn les_pas_d_avant_un_remplacement_gardent_leurs_versions() {
     let (_d, path) = temp_doc(&build("christophe"));
@@ -84,20 +90,21 @@ fn les_pas_d_avant_un_remplacement_gardent_leurs_versions() {
     std::fs::write(&path, word_round(2)).unwrap();
     edit(&path, json!({"op": "reject", "id": 101}));
 
-    let j = history::load(&path);
-    assert!(j.archive.iter().any(|s| s.after == resolu), "le pas « résolution » est archivé : {:?}", j.archive);
-    assert!(j.archive.iter().any(|s| s.after == ensuite));
-    let gardee = history::dir_for(&path).join(format!("{resolu}.docx"));
-    let mut d = Docx::from_bytes(std::fs::read(&gardee).expect("la version résolue reste sur le disque")).unwrap();
+    let fil: Vec<String> = toutes_les_retouches(&path);
+    assert!(fil.contains(&resolu), "le pas « résolution » reste dans le fil : {fil:?}");
+    assert!(fil.contains(&ensuite));
+    let gardee = history::state_bytes(&path, &resolu).expect("la version résolue reste sur le disque");
+    let mut d = Docx::from_bytes(gardee).unwrap();
     assert!(d.model().unwrap().comments.iter().find(|c| c.id == 1).unwrap().done);
 
-    // Annuler puis retoucher : le pas « rétablir » écrasé est archivé aussi.
+    // Annuler puis retoucher : le pas « rétablir » écrasé reste aussi.
     let (_d2, p2) = temp_doc(&build("christophe"));
     let r1 = edit(&p2, json!({"op": "resolve", "id": 1, "done": true}));
     let cur = Docx::open(&p2).unwrap().revision();
     history::undo(&p2, &cur, false).unwrap();
     edit(&p2, json!({"op": "accept", "id": 102}));
-    assert!(history::dir_for(&p2).join(format!("{r1}.docx")).is_file(), "la version annulée puis écrasée reste");
+    assert!(toutes_les_retouches(&p2).contains(&r1));
+    assert!(history::state_bytes(&p2, &r1).is_ok(), "la version annulée puis écrasée reste");
 }
 
 #[test]
@@ -124,17 +131,19 @@ fn un_journal_illisible_est_mis_de_cote_sans_rien_effacer() {
     let (_d, path) = temp_doc(&original);
     edit(&path, json!({"op": "accept", "id": 101}));
     let dir = history::dir_for(&path);
-    let avant: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().ends_with(".docx")).collect();
-    assert!(!avant.is_empty());
+    let avant = toutes_les_retouches(&path);
+    assert!(avant.contains(&revision_of(&original)) && avant.len() == 2, "{avant:?}");
     std::fs::write(dir.join("journal.json"), b"{ abime").unwrap();
 
     edit(&path, json!({"op": "accept", "id": 102}));
-    for n in &avant {
-        assert!(dir.join(n).is_file(), "{n:?} effacé");
+    let apres = toutes_les_retouches(&path);
+    for rev in &avant {
+        assert!(history::keeps(&path, rev), "{rev} effacé");
+        assert!(apres.contains(rev), "{rev} absent du panneau");
     }
     let mis_de_cote = std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("journal-illisible-"));
     assert!(mis_de_cote, "l'ancien journal est gardé à part");
-    assert_eq!(std::fs::read(dir.join(avant.iter().find(|n| n.to_string_lossy().starts_with(&revision_of(&original))).unwrap())).unwrap(), original);
+    assert_eq!(history::state_bytes(&path, &revision_of(&original)).unwrap(), original);
 }
 
 #[test]
