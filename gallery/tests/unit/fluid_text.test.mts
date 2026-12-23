@@ -12,6 +12,9 @@ test('joins prose only, including inline math and citations, without changing of
   assert.equal(projected(source), 'A fire effect of $-0.003$ is observed \\citep{Smith}.\n\nAnother paragraph continues here.');
   for (const {from, to} of fluidJoins(source)) assert.match(source.slice(from, to), /^\s+$/);
 });
+test('keeps the blanks typed at the end of a line apart from the hidden line break', () => {
+  assert.deepEqual(fluidJoins('One. \n  Two.\nThree.'), [{from: 4, lineEnd: 5, to: 8}, {from: 12, lineEnd: 12, to: 13}]);
+});
 test('preserves structural and ambiguous LaTeX lines', () => {
   for (const source of [
     'Text % comment\nnext line', 'Text\\\\\nnext line',

@@ -672,6 +672,31 @@ la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
 (faux latexmk, deuxième compilation « Nothing to do ») et
 `latex_compile_errors.spec.ts` (deux chapitres, une seule ligne soulignée).
 
+## 23. « Texte fluide » : le curseur ne doit jamais se trouver dans un blanc caché (2026-12-23)
+
+Symptôme : en mode « texte fluide » (réglage de départ des `.tex`), taper
+« ␣Ajout. » à la fin d'une ligne de source donnait `Phrase une. \nAjout.Phrase
+deux.` ; écrire « Ajout ici. » au-dessus d'une ligne coupait la phrase en deux
+dans le fichier ; effacer le premier mot d'une ligne puis en écrire un autre le
+collait au suivant. Chromium et WebKit pareil.
+
+Cause : le raccord entre deux lignes cachait TOUS les blancs entre leurs mots.
+L'espace qu'on venait de frapper y entrait, le curseur de l'éditeur se trouvait
+à l'intérieur d'un morceau remplacé, le navigateur posait le sien de l'autre
+côté, et la lettre suivante partait là.
+
+**Règles** (`cm6/fluid_text.ts`) :
+- Seuls le saut de ligne et le retrait de la ligne suivante sont remplacés. Les
+  blancs en fin de ligne restent du texte ordinaire.
+- Un curseur laissé dans un blanc par un effacement (`held`) garde visibles les
+  blancs qui le suivent, jusqu'à ce qu'il parte.
+- `atomicRanges` est un ensemble à part : une touche passe ou efface ce qui se
+  lit comme un seul espace.
+- Un widget qui remplace du texte rend `ignoreEvent() { return false; }` : sinon
+  un clic dessus échappe à l'éditeur et le curseur n'arrive qu'après coup.
+- Pour vérifier un changement ici : des gestes au hasard au clavier dans la
+  vraie page, et après chaque lettre `source = avant + lettre au curseur`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

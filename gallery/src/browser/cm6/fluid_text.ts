@@ -1,14 +1,24 @@
-import {StateField, Text} from "@codemirror/state";
-import {Decoration, EditorView, WidgetType} from "@codemirror/view";
+import {RangeSet, RangeValue, StateField, type EditorSelection} from "@codemirror/state";
+import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
+
+/** Two source lines read as one: the blanks between their words. */
+export interface FluidJoin {
+  /** End of the first line's words. */
+  from: number;
+  /** End of the first line, its trailing blanks included. */
+  lineEnd: number;
+  /** First word of the next line. */
+  to: number;
+}
 
 // Conservative prose-only projection. The document, clipboard and source
 // coordinates remain unchanged; only whitespace between source lines hides.
-export function fluidJoins(text: string) {
+export function fluidJoins(text: string): FluidJoin[] {
   const lines = text.split("\n");
-  const joins = [];
+  const joins: FluidJoin[] = [];
   const environments: string[] = [];
   let offset = 0;
-  let previous = null;
+  let previous: {from: number; lineEnd: number} | null = null;
   let math = null;
   let braces = 0;
   let protectedGroup = false;
@@ -73,9 +83,9 @@ export function fluidJoins(text: string) {
       && !beforeProtected && !protectedGroup;
     if (safe && previous) {
       const leading = line.length - line.trimStart().length;
-      joins.push({from: previous.end, to: offset + leading});
+      joins.push({...previous, to: offset + leading});
     }
-    previous = safe ? {end: offset + line.trimEnd().length} : null;
+    previous = safe ? {from: offset + line.trimEnd().length, lineEnd: offset + line.length} : null;
     if (!braces) protectedGroup = false;
     offset += line.length + 1;
   }
@@ -84,6 +94,8 @@ export function fluidJoins(text: string) {
 
 class ProseSpace extends WidgetType {
   eq() { return true; }
+  // A click on this space is a click in the text, like any other.
+  ignoreEvent() { return false; }
   toDOM() {
     const span = document.createElement("span");
     span.className = "cm-fluid-space";
@@ -91,18 +103,48 @@ class ProseSpace extends WidgetType {
     return span;
   }
 }
-const space = new ProseSpace();
-function decorations(doc: Text) {
-  return Decoration.set(fluidJoins(doc.toString()).map(({from, to}) =>
-    Decoration.replace({widget: space, inclusive: false}).range(from, to)));
+const space = Decoration.replace({widget: new ProseSpace(), inclusive: false});
+// Blanks at the end of a line stay ordinary text: they are what the author has
+// just typed, and the caret must be able to stand after them.
+const typedSpace = Decoration.replace({inclusive: false});
+class Whole extends RangeValue {}
+const whole = new Whole();
+
+interface Projection {
+  joins: FluidJoin[];
+  /** Caret left between two blanks by an edit: those after it stay visible. */
+  held: number;
+  decorations: DecorationSet;
+  // One key crosses or erases what reads as one space: the last blank of the
+  // line, the line break and the indentation of the next line.
+  atoms: RangeSet<Whole>;
 }
+function projection(joins: FluidJoin[], held: number): Projection {
+  const end = ({lineEnd, to}: FluidJoin) => lineEnd < held && held < to ? held : to;
+  return {
+    joins, held,
+    decorations: Decoration.set(joins.map((join) => (join.from < join.lineEnd ? typedSpace : space).range(join.lineEnd, end(join)))),
+    atoms: RangeSet.of(joins.map((join) => whole.range(Math.max(join.from, join.lineEnd - 1), end(join)))),
+  };
+}
+// Erasing the first word of a source line leaves "\n| next": the blank after the
+// caret is not indentation, and the word typed next must not stick to "next".
+const heldAt = (joins: FluidJoin[], {main}: EditorSelection) =>
+  main.empty && joins.some(({lineEnd, to}) => lineEnd < main.head && main.head < to) ? main.head : -1;
+
 // Must be supplied by state, not a viewport plugin: these decorations change
 // line layout, which CodeMirror must know before measuring its viewport.
-export const fluidText = StateField.define({
-  create: (state) => decorations(state.doc),
-  update: (value, transaction) => transaction.docChanged ? decorations(transaction.newDoc) : value,
+export const fluidText = StateField.define<Projection>({
+  create: (state) => projection(fluidJoins(state.doc.toString()), -1),
+  update(value, transaction) {
+    if (transaction.docChanged) {
+      const joins = fluidJoins(transaction.newDoc.toString());
+      return projection(joins, heldAt(joins, transaction.newSelection));
+    }
+    return value.held < 0 || transaction.newSelection.main.head === value.held ? value : projection(value.joins, -1);
+  },
   provide: (field) => [
-    EditorView.decorations.from(field),
-    EditorView.atomicRanges.of((view) => view.state.field(field)),
+    EditorView.decorations.from(field, ({decorations}) => decorations),
+    EditorView.atomicRanges.of((view) => view.state.field(field).atoms),
   ],
 });

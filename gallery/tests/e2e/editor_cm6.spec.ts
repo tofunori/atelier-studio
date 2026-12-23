@@ -652,6 +652,42 @@ test('latex fluid text preserves source through resize edit selection and reload
   });
 });
 
+// Un espace frappé en fin de ligne était avalé par le raccord avec la ligne
+// suivante : le curseur sautait après lui, et le mot suivant se collait à
+// « Phrase deux. ». Écrire « Ajout ici. » au-dessus d'une ligne le coupait en deux.
+test('latex fluid text writes what is typed where the caret is, at both ends of a source line', async ({page}) => {
+  await withProject({'fluid.tex': 'départ\n'}, async ({url}) => {
+    await page.goto(url('latex_studio.html', 'fluid.tex'));
+    await expectEngine(page, 'cm6');
+    const write = async (source: string, line: number, ch: number, keys: string[]) => {
+      await page.evaluate(([source, line, ch]) => { cm.setValue(source); cm.setCursor({line, ch}); cm.focus(); }, [source, line, ch] as const);
+      for (const key of keys) await (/^(Enter|Backspace|Delete|ArrowRight)$/.test(key) ? page.keyboard.press(key) : page.keyboard.type(key));
+      return page.evaluate(() => ({source: cm.getValue(), screen: [...document.querySelectorAll('.cm-line')].map((row) => {
+        const shown = row.cloneNode(true) as HTMLElement;
+        shown.querySelector('.cm-ghostText')?.remove();
+        return shown.textContent;
+      }).join('\n')}));
+    };
+    expect(await write('Phrase une.\nPhrase deux.\n', 0, 11, [' Ajout.']))
+      .toEqual({source: 'Phrase une. Ajout.\nPhrase deux.\n', screen: 'Phrase une. Ajout. Phrase deux.\n'});
+    expect((await write('un mot\nautre mot\n', 0, 6, [', puis'])).source).toBe('un mot, puis\nautre mot\n');
+    expect((await write('Phrase une.\n\nPhrase deux.\n', 1, 0, ['Enter', 'Ajout ici.'])).source).toBe('Phrase une.\n\nAjout ici.\nPhrase deux.\n');
+    // Effacer le premier mot d'une ligne, puis en écrire un autre.
+    expect(await write('Il recule\nà grande vitesse\n', 1, 1, ['Backspace', 'en']))
+      .toEqual({source: 'Il recule\nen grande vitesse\n', screen: 'Il recule en grande vitesse\n'});
+    // Une touche passe ou efface un seul espace, que la ligne finisse par un blanc ou non.
+    for (const source of ['Phrase une.\nPhrase deux.\n', 'Phrase une. \n  Phrase deux.\n']) {
+      expect((await write(source, 0, 11, ['ArrowRight', 'X'])).screen).toBe('Phrase une. XPhrase deux.\n');
+      expect((await write(source, 0, 11, ['ArrowRight', 'Backspace'])).screen).toBe('Phrase une.Phrase deux.\n');
+      expect((await write(source, 0, 11, ['Delete'])).screen).toBe('Phrase une.Phrase deux.\n');
+    }
+    // Un clic sur l'espace du raccord pose le curseur tout de suite.
+    await write('Phrase une.\nPhrase deux.\n', 1, 5, []);
+    const space = (await page.locator('.cm-fluid-space').boundingBox())!;
+    await page.mouse.click(space.x + 1, space.y + space.height / 2);
+    expect(await page.evaluate(() => cm.getCursor())).toEqual({line: 0, ch: 11});
+  });
+});
 
 test('latex individual review automatically opens, accepts, rejects and protects disk conflicts', async ({page}) => {
   const before = '\\section{Results}\nOriginal first paragraph.\n\nUnchanged context.\n\nOriginal second paragraph.\n';
