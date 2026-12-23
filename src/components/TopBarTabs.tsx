@@ -212,6 +212,28 @@ export default function TopBarTabs(p: {
   const [, setResized] = useState(0);
   const [sizes, setSizes] = useState<ReturnType<typeof measureTabs>>({ widths: {}, fits: {} });
   const counted = useRef(p.tabs.length);
+  // Sans SF Pro (Linux), la police de l'interface est Inter, qui arrive parfois
+  // après la première mesure. La barre garde sa largeur, les lettres non : un
+  // nom abrégé trop tôt restait coupé. WebKit n'envoie jamais « loadingdone » :
+  // on attend `ready`, que chaque nouveau chargement renouvelle.
+  useLayoutEffect(() => {
+    const fonts = document.fonts as FontFaceSet | undefined;
+    if (!fonts) return;
+    let gone = false;
+    const measureWhenReady = () => {
+      void fonts.ready.then(() => {
+        if (gone) return;
+        setFit(MAX_TABS);
+        setResized(count => count + 1);
+      });
+    };
+    measureWhenReady();
+    fonts.addEventListener("loading", measureWhenReady);
+    return () => {
+      gone = true;
+      fonts.removeEventListener("loading", measureWhenReady);
+    };
+  }, []);
   useLayoutEffect(() => {
     const element = strip.current;
     if (!element) return;

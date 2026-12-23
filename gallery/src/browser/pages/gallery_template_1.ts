@@ -3201,8 +3201,10 @@ function lbComparePaint(){
     if(e.button!==0||!lbHistory.compare)return;
     e.preventDefault();
     box=split.getBoundingClientRect();
-    // Prise sur la poignée : on garde l'écart au trait, rien ne saute.
-    grab=(e.target as Element).closest('.lbc-handle')?e.clientX-(box.left+lbHistory.compare.pos*box.width):0;
+    // Prise sur la poignée : on garde l'écart au trait, rien ne saute. Attrapée pendant qu'elle glisse encore vers
+    // sa place (flèche, Début, Fin), elle en est loin : la coupure vient au pointeur au lieu de filer au bout.
+    grab=e.clientX-(box.left+lbHistory.compare.pos*box.width);
+    if(!(e.target as Element).closest('.lbc-handle')||Math.abs(grab)>12)grab=0;   // 12 px : sa demi-largeur
     split.setPointerCapture(e.pointerId);split.classList.remove('glide');split.classList.add('dragging');lbcDragging=true;
     lbCompareSlide(at(e.clientX));
   });
