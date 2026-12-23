@@ -667,6 +667,42 @@ test("docx: une note sur un passage part dans la boîte du chat, le passage gard
   expect(errors).toEqual([]);
 });
 
+// Le curseur allait au début du document : la frappe suivante s'y écrivait.
+test("docx: Échap dans la boîte de note rend le curseur au bout du passage", async ({page, project}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await open(page, project);
+  const before = (await disk(page, project)).paragraphs.map(p => p.text);
+  const note = page.locator('.nbox.show textarea');
+  for (const [idx, words, text] of [[2, 'compromis', ''], [4, "fin d'été", 'Une note']] as const) {
+    await select(page, idx, words);
+    await page.locator('#selbar [aria-label="Annoter"]').click();
+    await note.fill(text);
+    await note.press('Escape');
+    await expect(note).toHaveCount(0);
+    if (text) await expect.poll(async () => (await disk(page, project)).comments.map(c => c.text)).toContain(text);
+    await page.keyboard.type(' ici');
+    before[idx] = before[idx].replace(words, `${words} ici`);
+    await expect.poll(async () => (await disk(page, project)).paragraphs.map(p => p.text)).toEqual(before);
+  }
+  // Un clic à côté, dans le même paragraphe : le curseur reste au clic.
+  await select(page, 3, 'Ces valeurs');
+  await page.locator('#selbar [aria-label="Annoter"]').click();
+  await note.fill('Notée en passant');
+  const spot = await page.locator('.d-p[data-idx="3"]').evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const last = Array.from(r.getClientRects()).pop()!;
+    return {x: last.right + 4, y: last.top + last.height / 2};
+  });
+  await page.mouse.click(spot.x, spot.y);
+  await expect.poll(async () => (await disk(page, project)).comments.map(c => c.text)).toContain('Notée en passant');
+  await page.keyboard.type(' ici');
+  before[3] += ' ici';
+  await expect.poll(async () => (await disk(page, project)).paragraphs.map(p => p.text)).toEqual(before);
+  expect(errors).toEqual([]);
+});
+
 // Thierry, 2026-12-23 : « une boîte, deux sorties ». Avant, un clic à côté ou
 // Échap jetait la note.
 test("docx: une note écrite ne se perd pas, ni par Échap, ni par un clic à côté, ni dans une vue qui n'écrit pas", async ({page, project}) => {

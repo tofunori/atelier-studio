@@ -9092,6 +9092,17 @@
     }
     closeNote();
   }
+  /** Échap rend le clavier à ce qu'on annotait : le curseur au bout du passage,
+   *  ou le brouillon de l'agent. `paper.focus()` seul le mettrait au début du
+   *  document, et la frappe suivante s'y écrirait. */
+  function escapeNote() {
+    const end = noting?.segs.at(-1), draft = noting?.bub?.draft ? draftField() : null;
+    if (end) rebaseSeg(end);
+    // Avant de quitter la boîte : la note gardée repeint le paragraphe.
+    if (end && !end.lost) { paper.focus({ preventScroll: true }); setCaret({ idx: end.idx, off: end.e }); }
+    leaveNote();
+    draft?.focus({ preventScroll: true });
+  }
   /** La boîte commune, sous le passage. */
   function askNote(t: Target, rect: DOMRect, o: { onKeep?(): void; keepLabel?: string }) {
     noting = t;
@@ -9102,7 +9113,7 @@
       keepLabel: o.keepLabel,
       onKeep: o.onKeep,
       onChat: () => commitNote("chat"),
-      onDismiss: () => { leaveNote(); paper.focus({ preventScroll: true }); },
+      onDismiss: escapeNote,
     });
     showNbox(rect);
     editor.focus();
@@ -9154,7 +9165,7 @@
     paintDraftMarks();
   }
   /** La note devient un commentaire Word sur son passage. `quiet` : on est
-   *  déjà parti ailleurs, sa fiche ne s'ouvre pas. */
+   *  déjà parti ailleurs, sa fiche ne s'ouvre pas et le curseur reste. */
   function keepNote(t: Target, note: string, quiet = false) {
     // Un commentaire Word couvre un seul paragraphe : le premier.
     const g = t.segs[0];
@@ -9163,7 +9174,7 @@
       rebaseSeg(g);
       if (g.lost) { holdNote(t, note, true); status("Le passage a changé : sélectionne-le de nouveau, ta note t'attend.", true); return; }
       const before = new Set(model!.comments.map((c) => c.id));
-      const ok = await sendOp({ op: "comment_range", paragraph: ref(g.idx), start: g.s, end: g.e, text: note }, () => null);
+      const ok = await sendOp({ op: "comment_range", paragraph: ref(g.idx), start: g.s, end: g.e, text: note }, quiet ? undefined : () => null);
       if (!ok) { holdNote(t, note, true); return; }
       const made = model!.comments.find((c) => !before.has(c.id) && isTop(c));
       if (!quiet) focusKey = made ? `c${made.id}` : "";
@@ -9228,7 +9239,7 @@
   // Le champ commun a son propre clavier ; reste la ligne du brouillon, et
   // Échap depuis un bouton.
   nbox.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); leaveNote(); paper.focus({ preventScroll: true }); return; }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); escapeNote(); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target instanceof HTMLTextAreaElement) {
       e.preventDefault();
       commitNote(e.metaKey || e.ctrlKey ? "chat" : "doc");
