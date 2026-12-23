@@ -9,7 +9,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::io::Write;
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -895,30 +894,6 @@ impl NotebookDocument {
             "nbformat_minor": self.nbformat_minor.max(5),
         });
         Ok(serde_json::to_string_pretty(&doc)? + "\n")
-    }
-
-    /// Écriture atomique sur disque (fichier temporaire voisin + `rename`).
-    pub fn save_atomic(&self, path: &Path) -> Result<()> {
-        let serialized = self.to_ipynb_string()?;
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("notebook.ipynb");
-        let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
-        {
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(serialized.as_bytes())?;
-            file.sync_all()?;
-        }
-        if let Ok(meta) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&tmp, meta.permissions());
-        }
-        if let Err(err) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(NotebookError::Io(err));
-        }
-        Ok(())
     }
 
     /// Empreinte de contenu (indépendante du formatage JSON) pour détecter les conflits d'édition.
