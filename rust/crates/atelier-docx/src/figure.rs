@@ -271,7 +271,7 @@ fn splice_within(src: &str, range: Range<usize>, edits: Vec<(Range<usize>, Strin
 
 /// Run effacé en suivi : son texte devient `w:delText` (celui d'une zone
 /// de texte posée sur la figure, dans le dessin, reste tel quel).
-fn deleted_run(src: &str, r: Node) -> String {
+pub(crate) fn deleted_run(src: &str, r: Node) -> String {
     let mut out = open_tag(src, r);
     for c in r.children() {
         let text = &src[c.range()];

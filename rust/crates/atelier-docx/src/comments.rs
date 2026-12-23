@@ -320,6 +320,10 @@ pub fn add_range(docx: &mut Docx, paragraph: &str, s: usize, e: usize, text: &st
             _ => merged.push((r, txt)),
         }
     }
+    // `<w:p/>` ou `<w:p></w:p>` : on réécrit le paragraphe entier.
+    if t.p_inner_end.is_none() {
+        merged = merged.into_iter().map(|(_, marks)| (t.p_range.clone(), format!("{}{marks}</w:p>", t.p_open))).collect();
+    }
     drop(doc);
     let out = xml::splice(&src, merged)?;
     docx.set_part(&story.part, out);

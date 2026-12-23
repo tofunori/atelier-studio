@@ -8,7 +8,7 @@ use crate::format::{RunProps, typed_rpr};
 use crate::walk::{self, Inline, Kind, Piece, Tok};
 use crate::xml::{self, escape_attr, escape_text};
 use crate::{Docx, DocxError, Result, Signature, err};
-use roxmltree::Document;
+use roxmltree::{Document, Node};
 use std::ops::Range;
 
 /// Paragraphe ciblé, avec son contenu et la position de chaque morceau
@@ -30,6 +30,24 @@ pub(crate) struct Target {
     pub root_open: String,
 }
 
+/// La toute fin d'un paragraphe, après son texte barré.
+pub(crate) const END: usize = usize::MAX;
+
+impl Target {
+    /// Du texte barré, et rien d'autre, après la position `at` ?
+    pub(crate) fn struck_after(&self, at: usize) -> bool {
+        let last = self.inline.pieces.iter().zip(&self.spans).rfind(|(p, _)| !p.text.is_empty());
+        at == self.text.chars().count() && last.is_some_and(|(_, span)| span.is_none())
+    }
+
+    /// Le champ ou l'objet au milieu duquel tombe la position `at`, même
+    /// entre deux de ses morceaux : on n'y écrit pas, on n'y coupe pas.
+    pub(crate) fn inside_unit(&self, at: usize) -> Option<&Piece> {
+        let spans = || self.inline.pieces.iter().zip(&self.spans).filter_map(|(p, s)| Some((p, (*s)?)));
+        spans().find(|(p, (a, _))| p.unit.is_some() && *a < at && spans().any(|(q, (_, b))| q.unit == p.unit && at < b)).map(|(p, _)| p)
+    }
+}
+
 pub(crate) fn target(src: &str, doc: &Document, paragraph: &str) -> Result<Target> {
     let story = crate::story::parse_ref(paragraph)?;
     let paras = walk::paragraphs_in(doc, &story.scope);
@@ -41,8 +59,13 @@ pub(crate) fn target(src: &str, doc: &Document, paragraph: &str) -> Result<Targe
     for p in &paras[..index] {
         walk::inline(src, p.node, &mut state);
     }
-    let p = paras[index].node;
-    let inline = walk::inline(src, p, &mut state);
+    Ok(target_at(src, paras[index].node, &mut state))
+}
+
+/// [`target`] pour le paragraphe `p`, le parcours en étant à `state`
+/// (commentaires et champs ouverts plus haut).
+pub(crate) fn target_at(src: &str, p: Node, state: &mut walk::State) -> Target {
+    let inline = walk::inline(src, p, state);
     let mut spans = Vec::with_capacity(inline.pieces.len());
     let mut text = String::new();
     let mut at = 0;
@@ -56,7 +79,7 @@ pub(crate) fn target(src: &str, doc: &Document, paragraph: &str) -> Result<Targe
         at += n;
         text.push_str(&piece.text);
     }
-    Ok(Target {
+    Target {
         inline,
         spans,
         text,
@@ -65,8 +88,8 @@ pub(crate) fn target(src: &str, doc: &Document, paragraph: &str) -> Result<Targe
         ppr_end: xml::w_child(p, "pPr").map(|n| n.range().end),
         p_inner_end: xml::inner_range(p).map(|r| r.end),
         mark_rpr: walk::mark_rpr(src, p),
-        root_open: xml::open_tag(src, doc.root_element()),
-    })
+        root_open: xml::open_tag(src, p.document().root_element()),
+    }
 }
 
 /// Position (en caractères) de la `occurrence`-ième apparition de `find`.
@@ -86,12 +109,10 @@ pub(crate) fn find_in(text: &str, find: &str, occurrence: Option<usize>, paragra
 }
 
 fn obstacle(p: &Piece) -> String {
-    if p.rev.is_some() {
-        return "un passage déplacé ou un ajout imbriqué en suivi d'un autre auteur (l'accepter ou le refuser d'abord)".into();
-    }
     match &p.kind {
         Kind::Field(k) if k.starts_with("zotero") => "une citation Zotero".into(),
         Kind::Field(_) => "un champ (renvoi, numéro…)".into(),
+        _ if p.rev.is_some() => "un passage déplacé ou un ajout imbriqué en suivi d'un autre auteur (l'accepter ou le refuser d'abord)".into(),
         Kind::Object(k) => format!("un objet ({k})"),
         _ => "un passage qu'on ne sait pas découper sans risque".into(),
     }
@@ -203,7 +224,8 @@ fn with_id(tag: &str, id: u32) -> String {
     }
 }
 
-fn attrs(id: u32, sig: &Signature) -> String {
+/// `w:id`, `w:author` et `w:date` d'un suivi.
+pub(crate) fn rev_attrs(id: u32, sig: &Signature) -> String {
     format!("w:id=\"{id}\" w:author=\"{}\" w:date=\"{}\"", escape_attr(&sig.author), escape_attr(&sig.date))
 }
 
@@ -250,7 +272,7 @@ pub struct EditResult {
 
 /// Ce qu'une retouche met à la place du passage.
 #[derive(Clone, Copy)]
-enum Fill<'a> {
+pub(crate) enum Fill<'a> {
     /// Du texte, dans la mise en forme du passage voisin, ajustée par celle
     /// choisie avant de taper.
     Text(&'a str, Option<&'a RunProps>),
@@ -288,7 +310,8 @@ pub fn type_over(docx: &mut Docx, paragraph: &str, start: usize, end: usize, wit
     replace_at(docx, paragraph, start, end, Fill::Text(with, props), tracked, sig)
 }
 
-/// Insère un run déjà écrit (figure, appel de note) à la position `at`.
+/// Insère un run déjà écrit (figure, appel de note) à la position `at`, ou
+/// à la toute fin du paragraphe ([`END`]).
 pub(crate) fn insert_raw(docx: &mut Docx, paragraph: &str, at: usize, raw: &str, tracked: bool, sig: &Signature) -> Result<EditResult> {
     replace_at(docx, paragraph, at, at, Fill::Raw(raw), tracked, sig)
 }
@@ -305,7 +328,7 @@ fn replace_at(docx: &mut Docx, paragraph: &str, start: usize, end: usize, fill: 
     let doc = xml::parse(&src)?;
     xml::require_w_prefix(&doc)?;
     let t = target(&src, &doc, paragraph)?;
-    if start > end || end > t.text.chars().count() {
+    if start > end || end != END && end > t.text.chars().count() {
         return err(if start == end { "position au-delà de la fin du paragraphe" } else { "passage au-delà de la fin du paragraphe" });
     }
     drop(doc);
@@ -314,10 +337,38 @@ fn replace_at(docx: &mut Docx, paragraph: &str, start: usize, end: usize, fill: 
 
 #[allow(clippy::too_many_arguments)]
 fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e: usize, fill: Fill, tracked: bool, sig: &Signature) -> Result<EditResult> {
-    let inserting = !matches!(fill, Fill::Text("", _));
-    if s == e && !inserting {
+    if s == e && matches!(fill, Fill::Text("", _)) {
         return Ok(EditResult { changes: Vec::new() });
     }
+    let ids = next_ids(docx, 3)?;
+    let Span { edits, made, lost } = span_edits(src, t, s, e, fill, tracked, sig, [ids[0], ids[1], ids[2]])?;
+    // Toutes les épissures tombent dans le paragraphe : seul lui peut
+    // garder une enveloppe de suivi vidée.
+    let grow: isize = edits.iter().map(|(r, t)| t.len() as isize - r.len() as isize).sum();
+    let p_after = t.p_range.start..(t.p_range.end as isize + grow) as usize;
+    let out = drop_empty_revisions_in(xml::splice(src, edits)?, p_after, &t.root_open)?;
+    docx.set_part(part, out);
+    if lost {
+        crate::story::drop_orphan_notes(docx)?;
+    }
+    Ok(EditResult { changes: made })
+}
+
+/// Les retouches d'un passage dans le XML de sa partie.
+pub(crate) struct Span {
+    pub edits: Vec<(Range<usize>, String)>,
+    /// Suivis posés, sans doublon.
+    pub made: Vec<u32>,
+    /// Un objet entier est parti sans trace : peut-être un appel de note.
+    pub lost: bool,
+}
+
+/// Ce qu'il faut réécrire pour mettre `fill` à la place des caractères
+/// `s..e` du paragraphe. `ids` : trois identifiants neufs (le passage
+/// effacé, l'ajout, et la suite d'un ajout d'autrui qu'on coupe).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn span_edits(src: &str, t: &Target, s: usize, e: usize, fill: Fill, tracked: bool, sig: &Signature, ids: [u32; 3]) -> Result<Span> {
+    let inserting = !matches!(fill, Fill::Text("", _));
     // Tout ce qui est couvert doit être retouchable par cet auteur, ou un
     // objet entier (figure, note, citation, équation) qu'on efface d'un bloc.
     // Son propre ajout se retouche sans trace ; dans l'ajout d'un autre, on
@@ -349,6 +400,11 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
         }
         return err(format!("le passage touche {} : retouche refusée", obstacle(piece)));
     }
+    if s == e
+        && let Some(piece) = t.inside_unit(s)
+    {
+        return err(format!("le passage coupe {} : écrire avant ou après", obstacle(piece)));
+    }
     for (u, _, _) in &unit_spans {
         // Bornes de l'objet entier dans le texte (tous ses morceaux).
         let (us, ue) = t.inline.pieces.iter().zip(&t.spans).filter(|(p, _)| p.unit.as_ref() == Some(u)).filter_map(|(_, sp)| *sp).fold((usize::MAX, 0), |(a, b), (x, y)| (a.min(x), b.max(y)));
@@ -356,12 +412,7 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
             let piece = t.inline.pieces.iter().find(|p| p.unit.as_ref() == Some(u)).unwrap();
             return err(format!("le passage coupe {} : le sélectionner en entier pour l'effacer", obstacle(piece)));
         }
-        let own = t.inline.pieces.iter().any(|p| p.unit.as_ref() == Some(u) && p.unit_ins.is_some());
-        // Sa propre équation ajoutée en suivi s'efface sans trace, comme sa frappe.
-        if tracked && !own && src[u.clone()].contains("<m:") {
-            return err("une équation s'efface sans suivi des modifications (désactiver le suivi, ou la supprimer dans Word)");
-        }
-        units.push((u.clone(), own));
+        units.push((u.clone(), t.inline.pieces.iter().any(|p| p.unit.as_ref() == Some(u) && p.unit_ins.is_some())));
     }
     let starts = run_starts(t);
     let mut touched: Vec<usize> = (0..t.inline.runs.len())
@@ -401,28 +452,25 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
             anchor_after = false;
         }
     }
-    let ids = next_ids(docx, 3)?;
-    let (del_id, ins_id, reopen_id) = (ids[0], ids[1], ids[2]);
+    let [del_id, ins_id, reopen_id] = ids;
     let mut made = Vec::new();
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let mut lost = false;
     for (u, own) in &units {
         let out = if tracked && !own {
-            let inner = src[u.clone()]
-                .replace("<w:t>", "<w:delText>")
-                .replace("<w:t ", "<w:delText ")
-                .replace("</w:t>", "</w:delText>")
-                .replace("<w:instrText", "<w:delInstrText")
-                .replace("</w:instrText>", "</w:delInstrText>");
-            format!("<w:del {}>{inner}</w:del>", attrs(del_id, sig))
+            let (text, struck) = crate::erase::strike_raw(&t.root_open, &src[u.clone()], del_id, sig)?;
+            if struck {
+                made.push(del_id);
+            }
+            lost |= !struck;
+            text
         } else {
             // Un commentaire ou un signet posé sur l'objet peut finir plus
             // loin : ses bornes restent.
+            lost = true;
             crate::review::kept_markers_in(&t.root_open, &src[u.clone()])?
         };
         edits.push((u.clone(), out));
-    }
-    if tracked && units.iter().any(|(_, own)| !own) {
-        made.push(del_id);
     }
 
     let plain_run = |rpr: &str| -> Result<String> {
@@ -433,7 +481,7 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
     };
     let new_run = |rpr: &str| -> Result<String> {
         let r = plain_run(rpr)?;
-        Ok(if tracked { format!("<w:ins {}>{r}</w:ins>", attrs(ins_id, sig)) } else { r })
+        Ok(if tracked { format!("<w:ins {}>{r}</w:ins>", rev_attrs(ins_id, sig)) } else { r })
     };
 
     if touched.is_empty() {
@@ -486,7 +534,7 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
             let mine = own(ri);
             if !mid.is_empty() && tracked && !mine {
                 deleted_any = true;
-                out.push_str(&format!("<w:del {}>{}</w:del>", attrs(del_id, sig), run_xml(&run.start_tag, &run.rpr, &mid, true)));
+                out.push_str(&format!("<w:del {}>{}</w:del>", rev_attrs(del_id, sig), run_xml(&run.start_tag, &run.rpr, &mid, true)));
             }
             if ri == last && inserting {
                 if mine || (foreign(ri) && !tracked) {
@@ -513,18 +561,9 @@ fn replace_span(docx: &mut Docx, part: &str, src: &str, t: &Target, s: usize, e:
             made.push(ins_id);
         }
     }
-    // Toutes les épissures tombent dans le paragraphe : seul lui peut
-    // garder une enveloppe de suivi vidée.
-    let grow: isize = edits.iter().map(|(r, t)| t.len() as isize - r.len() as isize).sum();
-    let p_after = t.p_range.start..(t.p_range.end as isize + grow) as usize;
-    let out = drop_empty_revisions_in(xml::splice(src, edits)?, p_after, &t.root_open)?;
-    docx.set_part(part, out);
-    if units.iter().any(|(_, own)| !tracked || *own) {
-        crate::story::drop_orphan_notes(docx)?;
-    }
     made.sort_unstable();
     made.dedup();
-    Ok(EditResult { changes: made })
+    Ok(Span { edits, made, lost })
 }
 
 /// Retire les enveloppes de suivi vidées par une retouche (pas les marques
@@ -538,9 +577,6 @@ pub(crate) fn drop_empty_revisions(text: &str) -> Result<String> {
     xml::splice(text, edits)
 }
 
-/// Comme [`drop_empty_revisions`], en ne relisant que `range` (un
-/// paragraphe) sous la balise racine `root_open`, qui déclare les espaces de
-/// noms ; relit tout le texte si ce fragment ne s'analyse pas seul.
 /// Suivi vide (dans un paragraphe, un lien ou une équation), ou équation
 /// que les décisions ont vidée (un ajout refusé) : le plus haut des deux.
 fn droppable(n: roxmltree::Node) -> bool {
@@ -560,6 +596,9 @@ fn droppable(n: roxmltree::Node) -> bool {
         })
 }
 
+/// Comme [`drop_empty_revisions`], en ne relisant que `range` (un
+/// paragraphe) sous la balise racine `root_open`, qui déclare les espaces de
+/// noms ; relit tout le texte si ce fragment ne s'analyse pas seul.
 pub(crate) fn drop_empty_revisions_in(text: String, range: Range<usize>, root_open: &str) -> Result<String> {
     let Some(slice) = text.get(range.clone()) else { return drop_empty_revisions(&text) };
     if !slice.contains("<w:ins") && !slice.contains("<w:del") && !slice.contains("oMath") {

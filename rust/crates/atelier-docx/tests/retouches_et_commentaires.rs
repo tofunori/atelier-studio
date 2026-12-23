@@ -137,6 +137,19 @@ fn commenter_repondre_resoudre_supprimer() {
 // garde la dernière, la résolution doit donc les mettre toutes à jour,
 // sinon le fil résolu revient ouvert à la réouverture.
 #[test]
+fn commenter_un_paragraphe_vide_reste_dedans() {
+    for empty in ["<w:p></w:p>", "<w:p/>", "<w:p><w:pPr/></w:p>"] {
+        let mut d = with_body(&[empty.into(), "<w:p><w:r><w:t>Suite.</w:t></w:r></w:p>".into()]);
+        let base = check::problems(&mut d).unwrap();
+        let id = comments::add_range(&mut d, "p0", 0, 0, "À remplir.", &sig("Claude")).unwrap().id;
+        let mut d = reopen(&d);
+        assert_eq!(check::problems(&mut d).unwrap(), base, "{empty}");
+        let m = d.model().unwrap();
+        assert_eq!(m.comments.iter().find(|c| c.id == id).unwrap().paragraph.as_deref(), Some("p0"), "{empty}");
+    }
+}
+
+#[test]
 fn resoudre_tient_meme_avec_une_entree_commentsextended_en_double() {
     use std::io::Write;
     let one = "<w15:commentEx w15:paraId=\"5C000001\" w15:done=\"0\"/>";

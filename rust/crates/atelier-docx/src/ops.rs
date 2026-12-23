@@ -26,6 +26,19 @@ pub enum Op {
     /// `props` : mise en forme choisie avant de taper (⌘B sans sélection),
     /// posée sur le seul texte ajouté.
     ReplaceRange { paragraph: String, start: usize, end: usize, with: String, #[serde(default)] props: Option<RunProps> },
+    /// Efface de `start` dans `paragraph` à `end` dans `to`, par-dessus les
+    /// paragraphes et les tableaux, puis écrit `with` (`\n` : un paragraphe
+    /// de plus, `\u{b}` : à la ligne) ou le collage `paragraphs`.
+    DeleteRange {
+        paragraph: String,
+        start: usize,
+        to: String,
+        end: usize,
+        #[serde(default)]
+        with: String,
+        #[serde(default)]
+        paragraphs: Vec<Vec<crate::paste::RunIn>>,
+    },
     Insert { paragraph: String, at: usize, with: String, #[serde(default)] props: Option<RunProps> },
     /// Entrée : coupe le paragraphe à la position `at`.
     Split { paragraph: String, at: usize },
@@ -51,6 +64,8 @@ pub enum Op {
     /// Ligne vide au-dessus ou en dessous de celle du paragraphe (cellule).
     InsertRow { paragraph: String, #[serde(default)] above: bool },
     DeleteRow { paragraph: String },
+    /// Tout le tableau de la cellule `paragraph`.
+    DeleteTable { paragraph: String },
     /// Colonne vide à gauche ou à droite (jamais en suivi).
     InsertColumn { paragraph: String, #[serde(default)] left: bool },
     DeleteColumn { paragraph: String },
@@ -127,7 +142,7 @@ impl Op {
             Op::Reject { .. } => "refuser",
             Op::AcceptAll { .. } => "tout accepter",
             Op::RejectAll { .. } => "tout refuser",
-            Op::Replace { .. } | Op::ReplaceRange { .. } | Op::Insert { .. } => "retouche",
+            Op::Replace { .. } | Op::ReplaceRange { .. } | Op::DeleteRange { .. } | Op::Insert { .. } => "retouche",
             Op::Split { .. } | Op::Join { .. } | Op::InsertParagraph { .. } => "paragraphe",
             Op::Comment { .. } | Op::CommentRange { .. } | Op::Reply { .. } | Op::EditComment { .. } => "commentaire",
             Op::Resolve { .. } => "résolution",
@@ -135,7 +150,7 @@ impl Op {
             Op::FormatRange { .. } | Op::FormatText { .. } | Op::FormatParagraph { .. } => "mise en forme",
             Op::List { .. } => "liste",
             Op::InsertNote { .. } => "note",
-            Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
+            Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
             Op::InsertImage { .. } | Op::ReplaceImage { .. } | Op::DeleteImage { .. } => "figure",
             Op::MoveFigure { .. } => "déplacement de figure",
             Op::ResizeImage { .. } => "taille de figure",
@@ -266,6 +281,9 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::ReplaceRange { paragraph, start, end, with, props } => {
             json!(edit::type_over(docx, paragraph, *start, *end, with, props.as_ref(), tracked, sig)?)
         }
+        Op::DeleteRange { paragraph, start, to, end, with, paragraphs } => {
+            json!(crate::erase::delete_range(docx, paragraph, *start, to, *end, with, paragraphs, tracked, sig)?)
+        }
         Op::Insert { paragraph, at, with, props } => json!(edit::type_over(docx, paragraph, *at, *at, with, props.as_ref(), tracked, sig)?),
         Op::Split { paragraph, at } => {
             structure::split(docx, paragraph, *at, tracked, sig)?;
@@ -325,10 +343,8 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             crate::table::insert_row(docx, paragraph, *above, tracked, sig)?;
             json!({})
         }
-        Op::DeleteRow { paragraph } => {
-            crate::table::delete_row(docx, paragraph, tracked, sig)?;
-            json!({})
-        }
+        Op::DeleteRow { paragraph } => json!(crate::table::delete_row(docx, paragraph, tracked, sig)?),
+        Op::DeleteTable { paragraph } => json!(crate::table::delete_table(docx, paragraph, tracked, sig)?),
         Op::InsertColumn { paragraph, left } => {
             crate::table::insert_column(docx, paragraph, *left)?;
             json!({"tracked": false})

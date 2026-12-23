@@ -317,10 +317,14 @@ fn figures_notes_citations_et_equations_s_effacent_d_un_bloc() {
     assert!(m.notes.is_empty());
     assert!(!d.part("word/footnotes.xml").unwrap().unwrap().contains("w:id=\"1\""));
 
-    // Équation : on ne peut pas l'effacer en suivi, mais bien sans.
+    // Équation : barrée d'un bloc en suivi, elle revient si on refuse.
     let (p, at, n) = seg(&mut d, |s| s.whole && s.label.as_deref() == Some("équation"));
-    assert!(apply(&mut d, &op(json!({"op": "replace_range", "paragraph": p, "start": at, "end": at + n, "with": ""})), true, &me).is_err());
-    apply(&mut d, &op(json!({"op": "replace_range", "paragraph": p, "start": at, "end": at + n, "with": ""})), false, &me).unwrap();
+    let away = op(json!({"op": "replace_range", "paragraph": p, "start": at, "end": at + n, "with": ""}));
+    apply(&mut d, &away, true, &me).unwrap();
+    let (_, _, struck) = seg(&mut d, |s| s.label.as_deref() == Some("équation") && s.rev == Some("del"));
+    assert_eq!(struck, n);
+    apply(&mut d, &op(json!({"op": "reject_all"})), true, &me).unwrap();
+    apply(&mut d, &away, false, &me).unwrap();
     assert_eq!(d.part("word/document.xml").unwrap().unwrap().matches("<m:oMath>").count(), 0);
     reopen(&d);
 }

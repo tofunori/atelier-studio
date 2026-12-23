@@ -5,7 +5,7 @@
 
 use crate::story::Scope;
 use crate::xml::{M, W, id_of, inner_range, is_w, start_tag, w_attr, w_child};
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Node, NodeId};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,10 +334,28 @@ struct Ctx<'s> {
 pub fn inline(src: &str, p: Node, state: &mut State) -> Inline {
     let mut out = Inline::default();
     let mut ctx = Ctx { src, revs: Vec::new(), rev_authors: Vec::new(), simple_field: None, top: 0..0, editable_parent: true };
+    for mark in marks_before(p) {
+        visit(mark, &mut ctx, state, &mut out);
+    }
     for child in p.children().filter(|n| n.is_element()) {
         ctx.top = child.range();
         visit(child, &mut ctx, state, &mut out);
     }
+    out
+}
+
+/// Bornes de commentaire posées entre le paragraphe d'avant et `p` : Word en
+/// met entre deux blocs, et un tableau supprimé y laisse les siennes. Sans
+/// elles, un commentaire fini là courrait jusqu'au bout du document.
+fn marks_before<'a, 'i>(p: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    let doc = p.document();
+    let mut out: Vec<Node> = (0..p.id().get())
+        .rev()
+        .filter_map(|k| doc.get_node(NodeId::new(k)))
+        .take_while(|n| !n.ancestors().any(|a| is_w(a, "p")))
+        .filter(|n| is_w(*n, "commentRangeStart") || is_w(*n, "commentRangeEnd"))
+        .collect();
+    out.reverse();
     out
 }
 
@@ -355,8 +373,9 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
                 // Accepter ou refuser l'une décide tout le geste (`review::decide`) :
                 // sans marque de ce genre, la version porte la première du geste.
                 let rid = mine.first().map(|(id, _)| *id).unwrap_or(inner[0].id);
-                // Équation neuve : rien avant elle à montrer barré.
-                if view == View::Before && mine.is_empty() && crate::math::text_view(node, view).is_empty() {
+                // Équation neuve : rien avant elle à montrer barré. Équation
+                // effacée symbole par symbole : rien après elle.
+                if mine.is_empty() && crate::math::text_view(node, view).is_empty() {
                     continue;
                 }
                 push(ctx, state, out, crate::math::text_view(node, view), Kind::Object("équation".into()), Fmt::default(), None);
@@ -365,6 +384,10 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
                 last.math_display = name == "oMathPara";
                 last.rev = Some((rk, rid));
                 last.inner_revs = mine;
+                // Elle s'efface d'un bloc comme une autre, ses suivis avec elle.
+                if view == View::Now && ctx.top == node.range() {
+                    last.unit = Some(node.range());
+                }
             }
             return;
         }

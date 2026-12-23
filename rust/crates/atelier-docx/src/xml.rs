@@ -115,6 +115,12 @@ pub fn splice(src: &str, mut edits: Vec<(Range<usize>, String)>) -> Result<Strin
     Ok(out)
 }
 
+/// Où tombe la position `at` du texte d'origine une fois ces retouches
+/// disjointes appliquées.
+pub fn moved(edits: &[(Range<usize>, String)], at: usize) -> usize {
+    at.wrapping_add_signed(edits.iter().filter(|(r, _)| r.end <= at).map(|(r, t)| t.len() as isize - r.len() as isize).sum())
+}
+
 /// Le document utilise-t-il le préfixe `w` ? (Word, LibreOffice et Google
 /// Docs : toujours.) Nos fragments écrits en dépendent.
 pub fn require_w_prefix(doc: &Document) -> Result<()> {

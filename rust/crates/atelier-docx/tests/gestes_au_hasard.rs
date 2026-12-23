@@ -1,6 +1,6 @@
 //! 1 200 gestes au hasard (frappe, effacement, Entrée, retour arrière,
-//! commentaires, mise en forme, accepter / refuser) par trois auteurs, en
-//! suivi ou non, sur chaque document d'essai. Après chaque geste réussi le
+//! tableaux, commentaires, mise en forme, accepter / refuser) par trois
+//! auteurs, en suivi ou non, sur chaque document d'essai. Après chaque geste réussi le
 //! paquet doit se rouvrir, se lire, et ne porter aucun défaut que le
 //! document d'origine n'avait pas ; un geste refusé ne doit rien changer.
 
@@ -37,7 +37,8 @@ const BITS: [&str; 10] = ["a", "é", "glace ", "Albédo", " ", "\t", ",", "0,04"
 fn gesture(rng: &mut Rng, d: &mut Docx) -> Option<Value> {
     let m = d.model().ok()?;
     let paras: Vec<_> = m.paragraphs.iter().filter(|p| !p.id.contains('.')).collect();
-    let p = *rng.pick(&paras);
+    let k = rng.below(paras.len());
+    let p = paras[k];
     let n = p.text.chars().count();
     let (a, b) = {
         let x = rng.below(n + 1);
@@ -50,7 +51,7 @@ fn gesture(rng: &mut Rng, d: &mut Docx) -> Option<Value> {
     }
     let change = (!m.changes.is_empty()).then(|| m.changes[rng.below(m.changes.len())].id);
     let comment = (!m.comments.is_empty()).then(|| m.comments[rng.below(m.comments.len())].id);
-    Some(match rng.below(16) {
+    Some(match rng.below(20) {
         0..=2 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": text}),
         3 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": text, "props": {"b": rng.below(2) == 0, "size": 14.0}}),
         4..=5 => json!({"op": "replace_range", "paragraph": p.id, "start": a, "end": b, "with": if rng.below(2) == 0 { String::new() } else { text }}),
@@ -73,7 +74,22 @@ fn gesture(rng: &mut Rng, d: &mut Docx) -> Option<Value> {
         13 => json!({"op": if rng.below(2) == 0 { "accept_all" } else { "reject_all" }, "author": rng.pick(&AUTHORS)}),
         // Ceux-ci touchent aussi aux styles et aux listes du document.
         14 => json!({"op": "list", "paragraphs": [p.id], "set": rng.pick(&["bullet", "number", "in", "out", "off", "unmark"])}),
-        _ => json!({"op": "insert_note", "paragraph": p.id, "at": a, "text": "Une note.", "endnote": rng.below(2) == 0}),
+        15 => json!({"op": "insert_note", "paragraph": p.id, "at": a, "text": "Une note.", "endnote": rng.below(2) == 0}),
+        16 | 17 => {
+            let q = paras[(k + 1 + rng.below(5)).min(paras.len() - 1)];
+            let (start, end) = (if rng.below(2) == 0 { 0 } else { a }, rng.below(q.text.chars().count() + 1));
+            let with = [String::new(), format!("{text}\n{text}"), "\n".into(), text][rng.below(4)].clone();
+            json!({"op": "delete_range", "paragraph": p.id, "start": start, "to": q.id, "end": end, "with": with})
+        }
+        _ => {
+            let cells: Vec<_> = paras.iter().filter(|p| p.cell.is_some()).collect();
+            let p = (!cells.is_empty()).then(|| *rng.pick(&cells))?;
+            match rng.below(5) {
+                0 => json!({"op": "delete_table", "paragraph": p.id}),
+                1 | 2 => json!({"op": "delete_row", "paragraph": p.id}),
+                _ => json!({"op": "insert_row", "paragraph": p.id, "above": rng.below(2) == 0}),
+            }
+        }
     })
 }
 

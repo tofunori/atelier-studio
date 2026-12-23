@@ -67,6 +67,15 @@ pub(crate) fn local_index(paras: &[ParaRef], local: &str) -> Option<usize> {
     }
 }
 
+/// La référence, par son rang, du `k`-ième paragraphe de la même histoire
+/// que `paragraph` : `p7`, `n3.p7`…
+pub(crate) fn ranked(paragraph: &str, k: usize) -> String {
+    match paragraph.rsplit_once('.') {
+        Some((story, _)) => format!("{story}.p{k}"),
+        None => format!("p{k}"),
+    }
+}
+
 fn rank(local: &str) -> Option<usize> {
     local.strip_prefix('p').and_then(|n| n.parse().ok())
 }

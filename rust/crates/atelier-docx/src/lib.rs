@@ -16,6 +16,7 @@
 //! - [`drafts`] : brouillons de réponse de l'agent, hors du document.
 //! - [`feedback`] : retour d'un relecteur posé sur le .tex dont le .docx est issu.
 //! - [`structure`] : Entrée et retour arrière entre paragraphes.
+//! - [`erase`] : effacer d'un geste des paragraphes et des tableaux.
 //! - [`format`] : police, taille, gras…, style et alignement.
 //! - [`ops`] : une retouche en JSON (panneau et agent), et le texte pour l'agent.
 //! - `batch` : un lot de retouches, sans relire tout le document à chacune.
@@ -38,6 +39,7 @@ pub mod comments;
 pub mod drafts;
 pub mod marks;
 pub mod edit;
+pub mod erase;
 pub mod feedback;
 pub mod figure;
 pub mod layout;

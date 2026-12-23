@@ -6,8 +6,9 @@
 //! signée, comme la frappe ; chaque nouveau paragraphe naît d'une coupe
 //! suivie (Entrée).
 
-use crate::edit::{insert_raw, run_len, run_starts, run_xml, target, toks_of};
-use crate::{Docx, Result, Signature, err, math, structure, xml};
+use crate::edit::{END, insert_raw, run_len, run_starts, run_xml, target, toks_of};
+use crate::story::{local_index, ranked};
+use crate::{Docx, Result, Signature, err, math, structure, walk, xml};
 use serde::{Deserialize, Serialize};
 
 /// Un morceau collé : du texte et sa mise en forme, ou une équation.
@@ -30,6 +31,13 @@ pub struct RunIn {
     pub latex: Option<String>,
 }
 
+impl RunIn {
+    /// Rien à écrire.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.text.is_empty() && self.latex.is_none()
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Pasted {
     /// Paragraphe et position juste après le collage (pour le curseur).
@@ -40,22 +48,18 @@ pub struct Pasted {
 
 /// `p12` (ou `n1.p0`) : la forme par rang, seule à suivre une coupe.
 fn by_rank(docx: &mut Docx, paragraph: &str) -> Result<String> {
-    let local = paragraph.rsplit('.').next().unwrap_or(paragraph);
-    if local.strip_prefix('p').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
-        return Ok(paragraph.to_string());
-    }
-    let model = docx.model()?;
-    match model.all_paragraphs().find(|p| p.para_id.as_deref() == Some(paragraph)) {
-        Some(p) => Ok(p.id.clone()),
+    let (story, src) = docx.story_src(paragraph)?;
+    let doc = xml::parse(&src)?;
+    match local_index(&walk::paragraphs_in(&doc, &story.scope), &story.local) {
+        Some(k) => Ok(ranked(paragraph, k)),
         None => err(format!("paragraphe {paragraph} introuvable")),
     }
 }
 
-/// Paragraphe suivant (celui qu'une coupe vient de créer).
-fn next_rank(id: &str) -> String {
-    let (prefix, local) = id.rsplit_once('.').map(|(a, b)| (format!("{a}."), b.to_string())).unwrap_or((String::new(), id.to_string()));
-    let i: usize = local.trim_start_matches('p').parse().unwrap_or(0);
-    format!("{prefix}p{}", i + 1)
+/// Paragraphe suivant (celui qu'une coupe vient de créer), d'après son rang.
+pub(crate) fn next_rank(id: &str) -> String {
+    let k: usize = id.rsplit(['.', 'p']).next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    ranked(id, k + 1)
 }
 
 /// Ce qui entoure l'endroit où l'on colle.
@@ -84,47 +88,74 @@ fn spot(docx: &mut Docx, paragraph: &str, at: usize) -> Result<Spot> {
     Ok(Spot { root, near: pick.map(|ri| t.inline.runs[ri].rpr.clone()), mark: t.mark_rpr })
 }
 
+fn struck_after(docx: &mut Docx, paragraph: &str, at: usize) -> Result<bool> {
+    let (_, src) = docx.story_src(paragraph)?;
+    let doc = xml::parse(&src)?;
+    Ok(target(&src, &doc, paragraph)?.struck_after(at))
+}
+
 /// Colle `paragraphs` (des morceaux par paragraphe) à la position `at` de
 /// `paragraph` : le premier se glisse à cet endroit, chacun des suivants
 /// naît d'une coupe. Toutes les équations sont vérifiées avant d'écrire.
 pub fn insert_runs(docx: &mut Docx, paragraph: &str, at: usize, paragraphs: &[Vec<RunIn>], tracked: bool, sig: &Signature) -> Result<Pasted> {
-    if paragraphs.is_empty() || paragraphs.iter().all(|p| p.iter().all(|r| r.text.is_empty() && r.latex.is_none())) && paragraphs.len() < 2 {
+    if paragraphs.iter().flatten().all(RunIn::is_blank) && paragraphs.len() < 2 {
         return err("rien à coller");
     }
-    let mut eqs = 0;
-    for r in paragraphs.iter().flatten() {
-        if let Some(l) = &r.latex {
-            eqs += 1;
-            math::check_latex(l).map_err(|e| crate::DocxError(format!("équation {eqs} du collage : {e}")))?;
-        }
-    }
     let first = by_rank(docx, paragraph)?;
+    lay(docx, &first, at, paragraphs, Ink::Near, tracked, sig)
+}
+
+/// La mise en forme sur laquelle on écrit.
+#[derive(Clone, Copy)]
+pub(crate) enum Ink<'a> {
+    /// Celle du texte voisin.
+    Near,
+    /// Celle du texte qu'on vient de remplacer. En suivi, il est encore là,
+    /// barré : on écrit après lui. `typed` : une frappe, qui la garde telle
+    /// quelle ; un collage y pose son gras, son italique…
+    Over { rpr: &'a str, typed: bool },
+}
+
+/// [`insert_runs`] à partir du paragraphe `first`, désigné par son rang.
+pub(crate) fn lay(docx: &mut Docx, first: &str, at: usize, paragraphs: &[Vec<RunIn>], ink: Ink, tracked: bool, sig: &Signature) -> Result<Pasted> {
+    for (n, l) in paragraphs.iter().flatten().filter_map(|r| r.latex.as_ref()).enumerate() {
+        math::check_latex(l).map_err(|e| crate::DocxError(format!("équation {} du collage : {e}", n + 1)))?;
+    }
     // Un paragraphe né vide d'une coupe n'a pas de texte voisin : le collage
     // y garde la mise en forme de l'endroit où l'on colle.
-    let here = spot(docx, &first, at)?;
-    let base = here.near.unwrap_or(here.mark);
+    let base = match ink {
+        Ink::Over { rpr, .. } => rpr.to_string(),
+        Ink::Near => {
+            let here = spot(docx, first, at)?;
+            here.near.unwrap_or(here.mark)
+        }
+    };
+    let place = match ink {
+        Ink::Over { .. } if tracked && struck_after(docx, first, at)? => END,
+        _ => at,
+    };
     // Les coupes d'abord, dans le texte d'origine (jamais dans le collage
     // qu'on vient d'écrire) : le premier paragraphe garde le début, le
     // dernier la fin, ceux du milieu naissent vides.
-    let mut ids = vec![first.clone()];
+    let mut ids = vec![first.to_string()];
+    let mut changes = Vec::new();
     for k in 1..paragraphs.len() {
         let prev = ids[k - 1].clone();
-        structure::split(docx, &prev, if k == 1 { at } else { 0 }, tracked, sig)?;
+        changes.extend(structure::split(docx, &prev, if k == 1 { place } else { 0 }, tracked, sig)?);
         ids.push(next_rank(&prev));
     }
-    let mut p = first;
+    let mut p = first.to_string();
     let mut pos = at;
-    let mut changes = Vec::new();
     for (k, runs) in paragraphs.iter().enumerate() {
         if k > 0 {
             p = ids[k].clone();
             pos = 0;
         }
-        if runs.iter().all(|r| r.text.is_empty() && r.latex.is_none()) {
+        if runs.iter().all(RunIn::is_blank) {
             continue;
         }
         let Spot { root, near, .. } = spot(docx, &p, pos)?;
-        let rpr = near.unwrap_or_else(|| base.clone());
+        let rpr = near.filter(|_| matches!(ink, Ink::Near)).unwrap_or_else(|| base.clone());
         let mut raw = String::new();
         let mut len = 0;
         for r in runs {
@@ -133,10 +164,13 @@ pub fn insert_runs(docx: &mut Docx, paragraph: &str, at: usize, paragraphs: &[Ve
                 len += math::text_of(&omml).chars().count();
                 raw.push_str(&omml);
             } else if !r.text.is_empty() {
-                // Une fin de ligne isolée devient une espace : les paragraphes
-                // viennent de la liste, pas du texte.
-                let text = r.text.replace(['\r', '\n'], " ");
-                let props = crate::format::paste_rpr(&root, &rpr, r.b, r.i, r.u, r.sup, r.sub && !r.sup)?;
+                let (props, text) = match ink {
+                    // Un passage à la ligne tapé reste dans le paragraphe.
+                    Ink::Over { typed: true, .. } => (rpr.clone(), r.text.clone()),
+                    // Une fin de ligne isolée devient une espace : les
+                    // paragraphes viennent de la liste, pas du texte.
+                    _ => (crate::format::paste_rpr(&root, &rpr, r.b, r.i, r.u, r.sup, r.sub && !r.sup)?, r.text.replace(['\r', '\n'], " ")),
+                };
                 raw.push_str(&run_xml("<w:r>", &props, &toks_of(&text), false));
                 len += text.chars().count();
             }
@@ -144,7 +178,7 @@ pub fn insert_runs(docx: &mut Docx, paragraph: &str, at: usize, paragraphs: &[Ve
         if raw.is_empty() {
             continue;
         }
-        changes.extend(insert_raw(docx, &p, pos, &raw, tracked, sig)?.changes);
+        changes.extend(insert_raw(docx, &p, if k == 0 { place } else { pos }, &raw, tracked, sig)?.changes);
         pos += len;
     }
     changes.sort_unstable();
