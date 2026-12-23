@@ -1868,7 +1868,15 @@ test('docx: le bouton Commentaires ferme la marge, le choix tient au rechargemen
   await expect(body).not.toHaveClass(/lane-over/);
 });
 
-test('docx: dans l\'app, le bouton Commentaires élargit le panneau de la place de la marge et le rend en la fermant', async ({page, project}) => {
+for (const late of [false, true]) test(`docx: dans l'app, le bouton Commentaires élargit le panneau de la place de la marge et le rend en la fermant${late ? ', même quand les feuilles tardent' : ''}`, async ({page, project}) => {
+  // Document puis images en retard : la place se demande avant que la page soit coupée en feuilles.
+  if (late) {
+    await page.route('**/docx/model?*', async (route) => { await new Promise((r) => setTimeout(r, 400)); await route.continue(); });
+    await page.addInitScript(() => {
+      const frame = window.requestAnimationFrame;
+      window.requestAnimationFrame = (run) => frame(() => window.setTimeout(() => run(performance.now()), 60));
+    });
+  }
   // L'hôte joue le rôle de l'app : il élargit l'iframe de ce qu'elle demande.
   const src = `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(project.doc)}`;
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
