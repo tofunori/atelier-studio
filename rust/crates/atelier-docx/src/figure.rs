@@ -79,16 +79,23 @@ pub(crate) fn numbered(text: &str, words: &[&str], strict: bool) -> bool {
     })
 }
 
+/// Un paragraphe qui se lit comme la légende d'une figure ; `styled` : il en a
+/// le style.
+pub(crate) fn is_legend(text: &str, styled: bool) -> bool {
+    styled && !text.trim_start().to_lowercase().starts_with("tab") || numbered(text, &FIGURE, true)
+}
+
 fn live(s: &Segment) -> bool {
     !matches!(s.rev, Some("del" | "moveFrom"))
 }
 
 /// Paragraphe de figure : `Some(true)` si la figure y est seule,
-/// `Some(false)` si sa légende est écrite dans le même paragraphe.
+/// `Some(false)` si sa légende est écrite dans le même paragraphe. Une image
+/// que les mots contournent n'est qu'ancrée à ceux du sien.
 fn figure_kind(p: &Para) -> Option<bool> {
-    if !p.segments.iter().any(|s| live(s) && s.media.is_some()) {
-        return None;
-    }
+    let mut images = p.segments.iter().filter(|s| live(s) && s.media.is_some()).peekable();
+    images.peek()?;
+    let inline = images.any(|s| s.float.is_none());
     let mut other = String::new();
     for s in p.segments.iter().filter(|s| live(s) && s.media.is_none() && s.shape.is_none()) {
         // Une équation, une note : du contenu, pas un blanc.
@@ -96,7 +103,7 @@ fn figure_kind(p: &Para) -> Option<bool> {
     }
     if other.trim().is_empty() {
         Some(true)
-    } else if numbered(&other, &FIGURE, true) {
+    } else if inline && numbered(&other, &FIGURE, true) {
         Some(false)
     } else {
         None
@@ -123,10 +130,7 @@ pub(crate) fn blocks(paragraphs: &mut [Para], parents: &[Option<NodeId>], captio
                 let q = &paragraphs[j];
                 parents.get(j) == parents.get(i) && q.cell == p.cell && !gone(q) && figure_kind(q).is_none() && !q.text.trim().is_empty()
             };
-            if i + 1 < n && near(i + 1) && {
-                let q = &paragraphs[i + 1];
-                (styled(q) && !q.text.trim_start().to_lowercase().starts_with("tab")) || numbered(&q.text, &FIGURE, true)
-            } {
+            if i + 1 < n && near(i + 1) && is_legend(&paragraphs[i + 1].text, styled(&paragraphs[i + 1])) {
                 caption = Some(i + 1);
             } else if i > 0 && taken != Some(i - 1) && near(i - 1) && styled(&paragraphs[i - 1]) && numbered(&paragraphs[i - 1].text, &FIGURE, false) {
                 caption = Some(i - 1);

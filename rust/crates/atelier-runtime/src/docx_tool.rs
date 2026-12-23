@@ -827,7 +827,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let bytes = Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?);
         let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: "image" };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
-            let picture = Picture { path: fig.to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: Some(bytes.clone()) };
+            let picture = Picture { path: fig.to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: Some(bytes.clone()), ..Picture::default() };
             let mut r = ops::apply(d, &Op::ReplaceImage { paragraph: paragraph.clone(), index, picture }, true, &sig)?;
             r["paragraph"] = json!(paragraph);
             Ok(r)
@@ -848,7 +848,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
             let op = if action == "insert_note" {
                 Op::InsertNote { paragraph: p.clone(), at, text: str_arg(req, "text").unwrap_or("").to_string(), endnote: false }
             } else {
-                let picture = Picture { path: str_arg(req, "figure").unwrap_or("").to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: bytes.clone() };
+                let picture = Picture { path: str_arg(req, "figure").unwrap_or("").to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: bytes.clone(), ..Picture::default() };
                 Op::InsertImage { paragraph: p.clone(), at, place: Place::Line, picture }
             };
             let mut r = ops::apply(d, &op, true, &sig)?;

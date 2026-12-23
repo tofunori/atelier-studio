@@ -39,6 +39,9 @@ pub struct Picture {
     pub alt: String,
     #[serde(default, rename = "data", deserialize_with = "octets")]
     pub bytes: Option<Arc<Vec<u8>>>,
+    /// Plus large que cela, en pixels, elle s'y ramène.
+    #[serde(default)]
+    pub max_width: Option<f32>,
 }
 
 fn octets<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Option<Arc<Vec<u8>>>, D::Error> {
@@ -226,7 +229,7 @@ fn write(docx: &mut Docx, paragraph: &str, picture: &Picture, old: Option<(f32, 
     let (wide, high) = room(docx, paragraph)?;
     let size = match old {
         Some((w, h)) => fit((w, own.1 * w / own.0), (wide, high.max(h))),
-        None => fit(own, (wide, high)),
+        None => fit(own, (picture.max_width.map_or(wide, |px| wide.min(px.max(1.0) * 0.75)), high)),
     };
     let name = std::path::Path::new(&picture.path).file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let descr = if picture.alt.trim().is_empty() { name } else { picture.alt.trim() };

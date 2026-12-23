@@ -15,10 +15,11 @@
 
 use crate::edit::{next_ids, target};
 use crate::erase::{needs_stand_in, neighbour};
-use crate::figure::{move_figure, resize};
+use crate::figure::{is_legend, move_figure, resize};
 use crate::format::{rewrite_paragraphs, set};
 use crate::layout::{Page, twips};
 use crate::math::{View, is_m};
+use crate::model::Segment;
 use crate::moving::{attr_edit, own_runs};
 use crate::objects::nth_figure;
 use crate::picture::{self, EMU_PT, TALL};
@@ -189,6 +190,10 @@ impl Side {
             Side::Right => "right",
         }
     }
+
+    fn named(name: &str) -> Side {
+        [Side::Center, Side::Right].into_iter().find(|s| s.name() == name).unwrap_or(Side::Left)
+    }
 }
 
 /// Un habillage. Ce qu'il ne dit pas reste comme c'était ; une image dans la
@@ -209,12 +214,33 @@ pub struct Wrap {
     pub width: Option<u32>,
 }
 
+impl Wrap {
+    /// La même demande ; sans place dans la colonne, celle que l'image avait.
+    fn held(&self, was: Option<&Float>) -> Wrap {
+        let mut ask = self.clone();
+        if let (Some(f), None, None) = (was, ask.align, ask.x) {
+            (ask.align, ask.x) = (f.align.map(Side::named), f.align.is_none().then_some(f.x));
+        }
+        ask
+    }
+}
+
 /// Habille la `index`-ième image du paragraphe, avec sa légende si elle en a
 /// une. Rend où elle est désormais.
 pub fn wrap(docx: &mut Docx, paragraph: &str, index: usize, ask: &Wrap, tracked: bool, sig: &Signature) -> Result<Value> {
     let (at, media) = nth_figure(docx, paragraph, index)?;
-    let me = Me::read(docx, paragraph, &media.at)?;
+    let me = Me::read(docx, paragraph, index, &media.at)?;
     let way = ask.wrap.unwrap_or(if me.now == Way::Inline { Way::Square } else { me.now });
+    if me.in_note && way != Way::Inline {
+        return err("dans une note, Word garde une image dans la ligne");
+    }
+    if me.parted && matches!(way, Way::Square | Way::TopAndBottom) {
+        // Elle retrouve sa légende : d'abord sa ligne, au-dessus, puis un cadre
+        // pour les deux.
+        let ask = Wrap { wrap: Some(way), ..ask.held(me.float.as_ref()) };
+        let seat = settle(docx, paragraph, index, None, sig)?;
+        return wrap(docx, &seat.paragraph, seat.index, &ask, tracked, sig);
+    }
     let to = ask.to.as_deref().map(|to| me.away(docx, to)).transpose()?.flatten();
     let mut seat = Seat { paragraph: me.id.clone(), index, at, changes: vec![], own: false };
     if way == Way::Inline {
@@ -234,10 +260,14 @@ pub fn wrap(docx: &mut Docx, paragraph: &str, index: usize, ask: &Wrap, tracked:
             // Tirée du fil du texte, un peu loin : cela se suit, sauf un ajout
             // de l'auteur, qui en reste un là où il va.
             Some(to) if tracked && me.now == Way::Inline && to.far && me.by.as_ref() != Some(&sig.author) => seat = carry(docx, seat, &media, to, sig)?,
+            // Posée ailleurs dans son propre texte, elle s'y ancre en tête : au
+            // milieu des mots, son ancre peut être sur une autre feuille qu'elle.
+            None if ask.to.is_some() && me.inside => (seat.paragraph, seat.index) = lift(docx, paragraph, index, Some(&me.id), true)?,
             None if media.floats => {}
-            to => (seat.paragraph, seat.index) = lift(docx, paragraph, index, to.as_ref().map(|t| t.id.as_str()))?,
+            to => (seat.paragraph, seat.index) = lift(docx, paragraph, index, to.as_ref().map(|t| t.id.as_str()), media.floats)?,
         }
-        redraw(docx, &seat.paragraph, seat.index, |host| host.anchored(way, ask, me.align))?;
+        let ask = ask.held(me.float.as_ref().filter(|_| me.framed));
+        redraw(docx, &seat.paragraph, seat.index, |host| host.anchored(way, &ask, me.align))?;
     }
     if let Some(width) = ask.width {
         resize(docx, &seat.paragraph, seat.index, width)?;
@@ -249,16 +279,24 @@ pub fn wrap(docx: &mut Docx, paragraph: &str, index: usize, ask: &Wrap, tracked:
 struct Me {
     id: String,
     now: Way,
+    /// Son habillage, ou celui de son cadre.
+    float: Option<Float>,
     /// Dans un cadre, seule ou avec sa légende.
     framed: bool,
-    /// Sa légende a son paragraphe, juste à côté.
+    /// Sa légende est juste à côté, ou sous elle dans le même paragraphe.
     captioned: bool,
+    /// Devant ou derrière le texte, elle s'ancre à sa légende sans y tenir.
+    parted: bool,
     /// Son paragraphe et celui de sa légende, ou tous ceux de son cadre.
     block: Range<usize>,
     /// Dans le corps du document, hors d'un tableau : un cadre y a sa place.
     in_body: bool,
-    /// Seule dans son paragraphe.
+    /// Dans une note de bas de page ou de fin.
+    in_note: bool,
+    /// Seule dans son paragraphe, ou avec sa légende.
     alone: bool,
+    /// Des mots de son paragraphe la précèdent.
+    inside: bool,
     /// Qui l'a ajoutée, si cela se suit encore.
     by: Option<String>,
     /// Alignement de son paragraphe.
@@ -273,8 +311,9 @@ struct To {
 }
 
 impl Me {
-    fn read(docx: &mut Docx, paragraph: &str, media: &Range<usize>) -> Result<Me> {
+    fn read(docx: &mut Docx, paragraph: &str, index: usize, media: &Range<usize>) -> Result<Me> {
         let model = docx.model()?;
+        let sheet = docx.sheet()?;
         let (story, src) = docx.story_src(paragraph)?;
         let doc = xml::parse(&src)?;
         xml::require_w_prefix(&doc)?;
@@ -295,13 +334,29 @@ impl Me {
             (_, Some(f)) => Way::named(frame_wrap(f)),
             _ => Way::Inline,
         };
-        let align = match p.look.align.as_deref() {
-            Some("center") => Side::Center,
-            Some("right") => Side::Right,
-            _ => Side::Left,
-        };
+        let align = Side::named(p.look.align.as_deref().unwrap_or_default());
+        let alone = p.text.trim() == "\u{FFFC}";
+        let legend = is_legend(&p.text.replace('\u{FFFC}', ""), p.style.as_ref().is_some_and(|s| sheet.captions.contains(s)));
+        let live = |s: &&Segment| s.media.is_some() && !matches!(s.rev, Some("del" | "moveFrom"));
+        let me = p.segments.iter().filter(live).nth(index);
+        let inside = p.segments.iter().take_while(|s| me.is_some_and(|me| !std::ptr::eq(*s, me))).any(|s| s.media.is_none() && !s.text.trim().is_empty());
+        let float = p.frame.clone().or_else(|| me?.float.clone());
         let by = node.ancestors().find(|a| RevKind::of(*a).is_some_and(|k| !k.removes())).and_then(|a| w_attr(a, "author")).map(str::to_string);
-        Ok(Me { id, by, now, framed: frame.is_some(), captioned: caption.is_some(), block, in_body: story.scope == Scope::Body && p.cell.is_none(), alone: p.text.trim() == "\u{FFFC}", align })
+        Ok(Me {
+            id,
+            by,
+            now,
+            float,
+            framed: frame.is_some(),
+            captioned: caption.is_some() || p.figure.is_some() && !alone,
+            parted: legend && matches!(now, Way::Behind | Way::Front),
+            block,
+            in_body: story.scope == Scope::Body && p.cell.is_none(),
+            in_note: matches!(story.scope, Scope::Note(..)),
+            alone: alone || p.figure.is_some(),
+            inside,
+            align,
+        })
     }
 
     /// Le paragraphe `to`, s'il n'est pas de ceux de l'image.
@@ -532,13 +587,13 @@ fn may_go(p: Node, run: Node) -> bool {
     !breaks && !has_section(p) && !mark_struck(p) && !p.descendants().any(|n| is_m(n, "oMath")) && own_runs(p).all(|r| r == run || idle(r)) && !needs_stand_in(p, &[p])
 }
 
-/// Retire le paragraphe `p`, que son image quitte, et laisse `rest` à sa place.
-/// Une Entrée encore en suivi à la fin du texte d'avant l'avait ouvert : elle
-/// part avec lui, sinon la refuser mêlerait ce texte au suivant.
-fn vacate(p: Node, rest: String) -> Vec<(Range<usize>, String)> {
+/// Retire le paragraphe `p`, que son image quitte. Une Entrée encore en suivi à
+/// la fin du texte d'avant l'avait ouvert : elle part avec lui, sinon la refuser
+/// mêlerait ce texte au suivant.
+fn vacate(p: Node) -> Vec<(Range<usize>, String)> {
     let born = |n: Node| mark_revs(n).find(|(k, _)| !k.removes()).map(|(_, m)| m.range());
     let enter = neighbour(p, false, &|_| false).filter(|q| is_w(*q, "p") && born(p).is_none() && reads(*q, Some(View::Before))).and_then(born);
-    enter.map(|r| (r, String::new())).into_iter().chain([(p.range(), rest)]).collect()
+    enter.into_iter().chain([p.range()]).map(|r| (r, String::new())).collect()
 }
 
 /// Le run `run`, avec ce qui n'entoure que lui (son suivi, un lien) : ce qu'il
@@ -560,9 +615,10 @@ fn unit(src: &str, run: Node, id: u32) -> (Range<usize>, String) {
 
 /// Ancre l'image au paragraphe `to`, en tête de son texte : hors de la ligne,
 /// sa place parmi les mots ne compte plus. Sans `to`, une image qui a un
-/// paragraphe pour elle seule va au texte voisin. Le paragraphe qu'elle laisse
-/// vide s'en va. Jamais suivi.
-fn lift(docx: &mut Docx, paragraph: &str, index: usize, to: Option<&str>) -> Result<(String, usize)> {
+/// paragraphe pour elle seule va au texte voisin. La ligne qu'elle y prenait
+/// s'en va ; celle où une image `floats` ne faisait que s'ancrer reste. `to`
+/// peut être son propre paragraphe. Jamais suivi.
+fn lift(docx: &mut Docx, paragraph: &str, index: usize, to: Option<&str>, floats: bool) -> Result<(String, usize)> {
     let id = next_ids(docx, 1)?[0];
     let (story, src) = docx.story_src(paragraph)?;
     let doc = xml::parse(&src)?;
@@ -570,15 +626,15 @@ fn lift(docx: &mut Docx, paragraph: &str, index: usize, to: Option<&str>) -> Res
     let from = local_index(&paras, &story.local).ok_or_else(|| lost(paragraph))?;
     let (run, _) = run_of(&src, &doc, paragraph, index)?;
     let p = paras[from].node;
-    let goes = may_go(p, run);
+    let goes = !floats && may_go(p, run);
     let dest = match to {
         Some(to) => Some(local_index(&paras, &parse_ref(to)?.local).ok_or_else(|| lost(to))?),
         None => beside(&paras, &(from..from + 1)).filter(|_| goes),
     };
-    let Some(dest) = dest.filter(|d| *d != from) else { return Ok((ranked(paragraph, from), index)) };
+    let Some(dest) = dest.filter(|d| *d != from || to.is_some()) else { return Ok((ranked(paragraph, from), index)) };
     // Ses signets et ses commentaires partent avec elle.
     let (mut edits, text) = if goes {
-        (vacate(p, String::new()), kept(&src, p, &|n| n == run).all)
+        (vacate(p), kept(&src, p, &|n| n == run).all)
     } else {
         let (cut, text) = unit(&src, run, id);
         (vec![(cut, String::new())], text)
@@ -632,7 +688,7 @@ pub(crate) fn settle(docx: &mut Docx, paragraph: &str, index: usize, to: Option<
     let (run, _) = run_of(&src, &doc, paragraph, index)?;
     let p = paras[from].node;
     let tall = media.cy as f32 / EMU_PT > TALL;
-    let (mut dest, mut spot, place) = match to {
+    let (dest, mut spot, place) = match to {
         Some(to) => {
             let there = parse_ref(&to.to)?;
             if there.part != story.part || there.scope != story.scope {
@@ -653,10 +709,7 @@ pub(crate) fn settle(docx: &mut Docx, paragraph: &str, index: usize, to: Option<
     let line = flat(&src, run)?;
     let added = run.ancestors().take_while(|n| *n != p).find(|n| RevKind::of(*n).is_some_and(|k| !k.removes()));
     let who = added.map(|n| Signature { date: w_attr(n, "date").unwrap_or_default().to_string(), ..Signature::now(w_attr(n, "author").unwrap_or_default()) });
-    let goes = dest != from && may_go(p, run) && !own_runs(p).any(|r| w_child(r, "commentReference").is_some());
-    let cut = if goes { vacate(p, kept(&src, p, &|_| false).marks) } else { vec![(unit(&src, run, 0).0, String::new())] };
-    let out = xml::splice(&src, cut)?;
-    dest -= usize::from(goes && from < dest);
+    let out = xml::splice(&src, vec![(unit(&src, run, 0).0, String::new())])?;
     spot -= usize::from(dest == from && spot > at);
     drop(paras);
     drop(doc);
@@ -692,7 +745,7 @@ fn frame(docx: &mut Docx, mut seat: Seat, me: &Me, way: Way, to: Option<To>, ask
         redraw(docx, &seat.paragraph, seat.index, |host| host.inline())?;
         media = nth_figure(docx, &seat.paragraph, seat.index)?.1;
     }
-    let block = Me::read(docx, &seat.paragraph, &media.at)?.block;
+    let block = Me::read(docx, &seat.paragraph, seat.index, &media.at)?.block;
     let new = old.asked(way, ask, me.align, media.cx as f32 / EMU_PT);
     reframe(docx, &block, Some(new))?;
     Ok(seat)

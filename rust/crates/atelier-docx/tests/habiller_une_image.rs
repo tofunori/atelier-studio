@@ -133,6 +133,27 @@ fn elle_s_ancre_au_paragraphe_ou_on_la_pose() {
 }
 
 #[test]
+fn posee_ailleurs_dans_son_texte_elle_s_y_ancre_en_tete() {
+    // Entre deux mots, puis habillée sur place : son ancre reste où elle était.
+    let mut d = doc(&[text("Un deux trois."), text("Quatre.")]);
+    play(&mut d, json!({"op": "insert_image", "paragraph": "p0", "at": 8, "place": "line", "data": data(20, 20)}), false, "Thierry");
+    let line = d.clone();
+    wrap(&mut d, "p0", 0, json!({"wrap": "square"}));
+    assert_eq!(texts(&mut d), ["Un deux ▣trois.", "Quatre."]);
+    // Un long paragraphe continue sur la feuille suivante : lâchée plus haut,
+    // elle ne doit pas y rester avec le mot qui la portait.
+    for mut d in [d, line] {
+        let r = wrap(&mut d, "p0", 0, json!({"wrap": "square", "to": "p0", "x": 12.0, "y": 30.0}));
+        assert_eq!((texts(&mut d), r["index"].clone()), (vec!["▣Un deux trois.".into(), "Quatre.".into()], json!(0)));
+        assert_eq!(told_by(&float(&mut d, "p0", 0).unwrap()), ("square", Err(12.0), 30.0));
+        // Déjà en tête, elle n'en bouge plus ; sans le dire, sa place seule change.
+        let was = d.document_xml().len();
+        wrap(&mut d, "p0", 0, json!({"to": "p0", "x": 13.0}));
+        assert_eq!((texts(&mut d)[0].as_str(), d.document_xml().len()), ("▣Un deux trois.", was));
+    }
+}
+
+#[test]
 fn tiree_du_fil_du_texte_jusqu_a_un_autre_paragraphe_elle_se_suit() {
     let body = [text("Un."), text("Deux."), text("Trois."), text("Quatre.")];
     let mut d = laid(&body, "p0", 3);
@@ -194,6 +215,34 @@ fn une_figure_garde_sa_legende_avec_elle() {
         assert_eq!((frames(&mut d).iter().flatten().count(), changes(&mut d).len()), (0, 0));
         assert_eq!(texts(&mut d).iter().filter(|t| *t == LEGEND).count(), 1);
     }
+}
+
+#[test]
+fn separee_de_sa_legende_une_figure_la_retrouve() {
+    // Derrière ou devant le texte, l'image va seule ; de nouveau dans le texte,
+    // les deux se rejoignent. Chaque fois, elle garde sa place dans la colonne.
+    for way in ["behind", "front"] {
+        let mut d = captioned(&[text("Trois quatre.")]);
+        wrap(&mut d, "p1", 0, json!({"wrap": "square", "align": "right"}));
+        wrap(&mut d, "p1", 0, json!({"wrap": way}));
+        assert_eq!(texts(&mut d), ["Un deux.", &format!("▣{LEGEND}"), "Trois quatre."]);
+        assert_eq!(told_by(&float(&mut d, "p1", 0).unwrap()), (way, Ok("right"), 0.0));
+        assert!(d.model().unwrap().paragraphs[1].figure.is_none(), "ancrée à sa légende, elle ne tient plus à elle");
+        let r = wrap(&mut d, "p1", 0, json!({"wrap": "square"}));
+        assert_eq!((texts(&mut d), &r["paragraph"]), (["Un deux.", "▣", LEGEND, "Trois quatre."].map(String::from).to_vec(), &json!("p1")));
+        let f = frames(&mut d);
+        assert_eq!((told_by(f[1].as_ref().unwrap()), &f[1] == &f[2], f[3].is_none()), (("square", Ok("right"), 0.05), true, true));
+    }
+    // Une légende tapée dans le paragraphe de l'image : un seul paragraphe, un
+    // seul cadre.
+    let mut d = doc(&[text("Un deux."), text(LEGEND), text("Trois quatre.")]);
+    play(&mut d, json!({"op": "insert_image", "paragraph": "p1", "at": 0, "place": "line", "data": data(300, 200)}), false, "Thierry");
+    let start = page(&mut d);
+    wrap(&mut d, "p1", 0, json!({"wrap": "square", "align": "left"}));
+    let f = frames(&mut d);
+    assert_eq!((page(&mut d), told_by(f[1].as_ref().unwrap()), f.iter().flatten().count()), (start.clone(), ("square", Ok("left"), 0.05), 1));
+    wrap(&mut d, "p1", 0, json!({"wrap": "inline"}));
+    assert_eq!((page(&mut d), frames(&mut d).iter().flatten().count()), (start, 0));
 }
 
 #[test]
@@ -311,20 +360,51 @@ fn une_autre_image_a_sa_place_garde_son_habillage() {
 }
 
 #[test]
-fn dans_une_cellule_une_note_ou_un_en_tete() {
+fn lachee_dans_un_paragraphe_elle_y_entre_d_un_seul_geste() {
+    for tracked in [false, true] {
+        let mut d = doc(&[text("Un deux."), text("Trois quatre cinq.")]);
+        let (was, before) = (changes(&mut d).len(), problems(&mut d).unwrap());
+        let r = play(
+            &mut d,
+            json!({"op": "batch", "ops": [
+                {"op": "insert_images", "paragraph": "p1", "at": 0, "place": "line", "images": [{"alt": "Carte", "data": data(300, 200), "max_width": 240}]},
+                {"op": "wrap_image", "paragraph": "p1", "index": 0, "wrap": "square", "align": "right", "y": 14.0},
+            ]}),
+            tracked,
+            "Thierry",
+        );
+        assert_eq!((&r["results"][1]["paragraph"], &r["results"][1]["index"]), (&json!("p1"), &json!(0)));
+        assert_eq!(texts(&mut d), ["Un deux.", "▣Trois quatre cinq."]);
+        assert_eq!(told_by(&float(&mut d, "p1", 0).unwrap()), ("square", Ok("right"), 14.0));
+        let image = d.model().unwrap().paragraphs[1].segments.iter().find_map(|s| s.width.zip(s.height));
+        assert_eq!((image, problems(&mut d).unwrap()), (Some((240, 160)), before.clone()));
+        // Un ajout, pas deux ; le refuser rend la page d'avant.
+        let added: Vec<_> = changes(&mut d).split_off(was);
+        assert_eq!(added.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), if tracked { vec!["ins"] } else { vec![] });
+        for c in added {
+            play(&mut d, json!({"op": "reject", "id": c.id}), false, "Thierry");
+            assert_eq!((texts(&mut d), problems(&mut d).unwrap()), (vec!["Un deux.".into(), "Trois quatre cinq.".into()], before.clone()));
+        }
+    }
+}
+
+#[test]
+fn dans_une_cellule_ou_une_note() {
     let mut d = doc(&[text("Un."), table(&["Zone", ""], 3000), text("Fin.")]);
     play(&mut d, json!({"op": "insert_image", "paragraph": "p1", "at": 0, "data": data(60, 60)}), false, "Thierry");
     wrap(&mut d, "p1", 0, json!({"wrap": "square", "align": "right"}));
     assert_eq!((texts(&mut d)[1].as_str(), float(&mut d, "p1", 0).unwrap().align), ("▣Zone", Some("right")));
     let e = refused(&d, json!({"op": "wrap_image", "paragraph": "p1", "index": 1, "wrap": "square"}), false, "Thierry");
     assert!(e.contains("p1 n'a que 1 figure"), "{e}");
-    // La note de la fixture : une image s'y ancre, et n'en sort pas.
     let note = d.model().unwrap().notes[0].paragraphs[0].id.clone();
-    play(&mut d, json!({"op": "insert_image", "paragraph": &note, "at": 0, "data": data(20, 20)}), false, "Thierry");
-    let r = play(&mut d, json!({"op": "wrap_image", "paragraph": &note, "index": 0, "wrap": "square"}), false, "Thierry");
-    assert_eq!(r["paragraph"], json!(&note));
-    let e = refused(&d, json!({"op": "wrap_image", "paragraph": &note, "index": 0, "to": "p0"}), false, "Thierry");
+    let e = refused(&d, json!({"op": "wrap_image", "paragraph": "p1", "index": 0, "to": &note}), false, "Thierry");
     assert!(e.contains("pas du corps à une note"), "{e}");
+    // Une image y reste dans la ligne, comme dans Word.
+    play(&mut d, json!({"op": "insert_image", "paragraph": &note, "at": 0, "data": data(20, 20)}), false, "Thierry");
+    for wrap in ["square", "topAndBottom", "behind", "front"] {
+        let e = refused(&d, json!({"op": "wrap_image", "paragraph": &note, "index": 0, "wrap": wrap}), false, "Thierry");
+        assert!(e.contains("dans une note"), "{e}");
+    }
     let e = refused(&d, json!({"op": "wrap_image", "paragraph": "p1", "index": 0, "to": "p9999"}), false, "Thierry");
     assert!(e.contains("introuvable"), "{e}");
 }
@@ -366,6 +446,22 @@ fn l_habillage_ecrit_par_word_se_lit_et_se_garde() {
     assert_eq!(left(&at("page", 100)), Err(28.0), "la marge fait 72 points");
     assert_eq!(left("relativeFrom=\"margin\"><wp:align>center</wp:align>"), Ok("center".into()));
     assert_eq!(left("relativeFrom=\"page\"><wp:align>right</wp:align>"), Err(612.0 - 100.0 - 72.0));
+}
+
+#[test]
+fn la_ligne_vide_ou_elle_s_ancrait_reste() {
+    // Hors du fil du texte, elle n'y prenait pas de place : le texte ne remonte
+    // pas quand elle s'en va, comme dans Word.
+    let at = |from: &str| format!("relativeFrom=\"{from}\"><wp:posOffset>0</wp:posOffset>");
+    let square = r#"<wp:wrapSquare wrapText="bothSides"/>"#;
+    let start = doc(&[text("Un."), format!("<w:p>{}</w:p>", by_word(&at("column"), &at("paragraph"), square)), text("Deux."), text("Trois.")]);
+    let mut d = start.clone();
+    assert_eq!(texts(&mut d), ["Un.", "▣", "Deux.", "Trois."]);
+    wrap(&mut d, "p1", 0, json!({"to": "p2", "x": 20.0}));
+    assert_eq!(texts(&mut d), ["Un.", "", "▣Deux.", "Trois."]);
+    let mut d = start;
+    play(&mut d, json!({"op": "move_image", "paragraph": "p1", "index": 0, "to": "p3", "at": 0, "place": "own"}), true, "Thierry");
+    assert_eq!(texts(&mut d), ["Un.", "", "Deux.", "▣", "Trois."]);
 }
 
 #[test]
