@@ -147,6 +147,11 @@
 
   let model: Model | null = null;
   let view: "revue" | "final" | "original" = "revue";
+  /** Une version d'avant, montrée à la place du document (panneau Versions),
+   *  avec de quoi retrouver celui-ci tel qu'on l'a laissé. */
+  let peek: Peek | null = null;
+  /** La page ne s'écrit pas : l'Original, ou une version d'avant. */
+  const locked = () => view === "original" || peek !== null;
   let tracked = true;
   let author = "";
   let page = "blanche";
@@ -172,6 +177,8 @@
   let laneHere: boolean | null = null;
   let holdPt = 0;
   let widened = false;
+  /** Panneau Versions ouvert ; `verWide` : c'est pour lui que l'app a élargi. */
+  let verOn = false, verWide = false;
   // Ouverture d'un document annoté dans l'app (2026-11-13) : la marge s'ouvre
   // d'elle-même et le panneau s'élargit pour que la page (85 %, la proportion
   // retenue par Thierry) et les fiches tiennent entières côte à côte. Une fois
@@ -246,6 +253,13 @@
     pen: '<path d="M12 20h9"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.4 18.6a2 2 0 0 1-.9.5l-2.9.8.8-2.9a2 2 0 0 1 .5-.9z"/>',
     stop: '<rect width="12" height="12" x="6" y="6" rx="2.5" fill="currentColor" stroke="none"/>',
     trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+    // Versions du document : le panneau, sa liste et sa barre.
+    hist: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2.2"/>',
+    back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+    got: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+    tag: '<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r=".6" fill="currentColor"/>',
+    turn: '<path d="M3 12a9 9 0 1 0 9-9 9.7 9.7 0 0 0-6.7 2.7L3 8"/><path d="M3 3v5h5"/>',
+    copy: '<rect width="13" height="13" x="8" y="8" rx="2"/><path d="M4 16a2 2 0 0 1-1-1.7V5a2 2 0 0 1 2-2h9.3a2 2 0 0 1 1.7 1"/>',
   };
   const ic = (k: keyof typeof PATHS, size = 16) => svg(PATHS[k], size);
   const ICON = { check: ic("check", 14), warn: ic("warn", 14) };
@@ -260,8 +274,12 @@
    *  `api` le rejoue sur le dernier modèle reçu et rend `r.model` comme
    *  avant. Base différente (autre onglet, relecture) : modèle complet. */
   const DELTA_URLS = new Set(["/docx/op", "/docx/undo"]);
+  /** Ce qui s'envoie encore devant une version d'avant : le reste viserait,
+   *  dans le document, des paragraphes et des commentaires qu'on ne voit pas. */
+  const PEEK_URLS = new Set(["/docx/versions/name", "/docx/versions/restore", "/docx/version", "/docx/prefs"]);
   const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
   async function api(url: string, body?: unknown): Promise<any> {
+    if (peek && body !== undefined && !PEEK_URLS.has(url)) throw new Error("Une version d’avant ne se modifie pas.");
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
     const sent = delta ? { ...(body as object), delta: true } : body;
     const res = await fetch(url, sent === undefined ? undefined : {
@@ -423,7 +441,7 @@
   /** Rangées de tableau ajoutées ou barrées d'un geste, avec leur contenu. */
   const isRows = (c: Change) => c.group !== undefined && !!changeById().get(c.group)?.kind.startsWith("row-");
   /** Figure déplacée : l'ancienne place et la nouvelle. */
-  const isMove = (c: Change) => c.group !== undefined && !isRows(c);
+  const isMove = (c: Change) => c.group !== undefined && c.kind !== "format" && !isRows(c);
   /** Le suivi qui représente le geste de `id` : le sien, s'il est seul. */
   const headOf = (id: number) => changeById().get(id)?.group ?? id;
   /** Ce qu'un suivi apporte au dessin de ses paragraphes sans être dans leur
@@ -780,7 +798,8 @@
     const mark = p.mark_change !== undefined ? changes.get(p.mark_change) : undefined;
     let changed = mark;
     if (mark) {
-      el.classList.add(mark.kind === "paragraph-del" ? "mark-del" : "mark-ins");
+      // Entre deux versions, un paragraphe parti en entier porte sa marque aussi.
+      el.classList.add(mark.kind === "paragraph-del" || (p.no_read && /^(del|edit)$/.test(mark.kind)) ? "mark-del" : "mark-ins");
       el.dataset.ch = String(mark.id);
     }
     el.classList.toggle("no-read", !!p.no_read);
@@ -1049,7 +1068,7 @@
     paper.replaceChildren(...chunks.map((c) => c.el));
     drawEnds(byRank);
     changesRedrawn();
-    paper.contentEditable = view === "original" ? "false" : "true";
+    paper.contentEditable = locked() ? "false" : "true";
     pageSetup();
   }
   /** Ce qui, hors du texte des paragraphes, décide de la forme de la fin :
@@ -2685,21 +2704,23 @@
     return { a, b };
   }
   const collapsed = (s: Sel) => s.a.idx === s.b.idx && s.a.off === s.b.off;
-  /** La sélection d'écran, dite dans les rangs de `next` : l'agent a pu
-   *  ajouter des paragraphes ou des mots avant elle. */
-  function selIn(next: Model): Sel | null {
-    const s = readSel();
-    if (!s || !model) return s;
-    const was = model.paragraphs;
+  /** La sélection `s`, prise dans `was`, dite dans les rangs de `now` : l'agent
+   *  a pu ajouter des paragraphes ou des mots avant elle. */
+  function selFrom(s: Sel, was: Para[], now: Para[]): Sel {
     const at = (pos: Pos): Pos => {
       const p = was[pos.idx];
       if (!p) return pos;
-      const idx = homeOf(was, next.paragraphs, pos.idx);
-      const q = next.paragraphs[idx];
+      const idx = homeOf(was, now, pos.idx);
+      const q = now[idx];
       return { idx, off: !q || q.text === p.text ? pos.off : shiftedAt(Array.from(p.text), Array.from(q.text), pos.off) };
     };
     const a = at(s.a);
     return { a, b: collapsed(s) ? a : at(s.b) };
+  }
+  /** La sélection d'écran, dans les rangs de `next`. */
+  function selIn(next: Model): Sel | null {
+    const s = readSel();
+    return s && model ? selFrom(s, model.paragraphs, next.paragraphs) : s;
   }
 
   /** La marque du paragraphe est barrée : il se joindra au suivant. */
@@ -2748,7 +2769,12 @@
    *  `outside` : le changement vient de Word ou de l'agent, ce qu'on regarde
    *  ne bouge pas. Sinon c'est nous, et c'est ce qui précède la retouche. */
   function applyModel(next: Model, caret?: Sel | null | "keep", outside = false) {
-    next = normalize(next);
+    // Une version d'avant est à l'écran : le document avance derrière elle.
+    if (peek) { peek.next = next; return; }
+    drawModel(normalize(next), caret, outside);
+  }
+  /** Passe la page à `next`, déjà normalisé : seul ce qui change se redessine. */
+  function drawModel(next: Model, caret?: Sel | null | "keep", outside = false) {
     const prev = model;
     const sel = caret === "keep" ? selIn(next) : caret;
     holdPlace(!outside);
@@ -2779,13 +2805,18 @@
   function status(text: string, err = false) {
     const sv = $("ftSave");
     if (text === SAVING || text === SAVED) {
-      const busy = text === SAVING;
+      const busy = text === SAVING && !peek;
       sv.classList.toggle("busy", busy);
-      sv.innerHTML = busy ? "Enregistrement…" : `${ic("check", 12)}Enregistré`;
-      sv.dataset.tooltip = busy ? "Écriture dans le .docx" : SAVED;
+      sv.innerHTML = peek ? "Lecture seule" : busy ? "Enregistrement…" : `${ic("check", 12)}Enregistré`;
+      sv.dataset.tooltip = peek ? "Une version d’avant ne se modifie pas" : busy ? "Écriture dans le .docx" : SAVED;
       return;
     }
     toast(text, err);
+  }
+  /** Un geste d'écriture devant une version d'avant : dire pourquoi rien ne
+   *  bouge, et comment revenir au document. */
+  function refuse() {
+    toast("Cette version est en lecture seule.", false, 5000, { label: "Revenir au document", kbd: "Échap", run: () => void versions.escape() });
   }
   const toastEl = $("toast");
   let toastTimer = 0;
@@ -2848,6 +2879,7 @@
   }
 
   async function sendOp(op: Op, caret?: (m: Model, result: any) => Sel | null): Promise<boolean> {
+    if (peek) { refuse(); return false; }
     op = withExpect(op);
     return enqueue(async () => {
       inflight++;
@@ -3255,6 +3287,7 @@
   }
 
   function pushPend(x: Pend) {
+    if (peek) { refuse(); return; }
     if (!pend.length) { confirmed = model; stages = []; }
     pend.push(x);
     stages.push(applyPend(stages.length ? stages[stages.length - 1] : confirmed!, x));
@@ -3566,6 +3599,7 @@
    *  paragraphes, revue…) : les gestes en attente partent d'abord, et les
    *  suivants attendent son résultat (les positions en dépendent). */
   function structural(fn: () => Promise<void>) {
+    if (peek) { refuse(); return; }
     if (structBusy) { backlog.push(fn); return; }
     structBusy = true;
     (async () => {
@@ -3758,7 +3792,7 @@
   }
   function toggleList(bullet: boolean) {
     const sel = readSel();
-    if (sel && model && view !== "original") setList(allInList(bullet) ? "off" : bullet ? "bullet" : "number", sel);
+    if (sel && model && !locked()) setList(allInList(bullet) ? "off" : bullet ? "bullet" : "number", sel);
   }
   /** Tabulation dans un tableau : le texte de la cellule suivante (⇧ : de la
    *  précédente) est choisi ; après la dernière, une ligne de plus. */
@@ -3817,7 +3851,7 @@
   }
 
   paper.addEventListener("beforeinput", (e: InputEvent) => {
-    if (view === "original") { e.preventDefault(); return; }
+    if (locked()) { e.preventDefault(); return; }
     const t = e.inputType;
     if (t === "insertCompositionText") return; // l'IME écrit, on reprend à compositionend
     e.preventDefault();
@@ -3868,14 +3902,14 @@
   const writes = (n: Node | null | undefined) => !!(n instanceof HTMLElement ? n : n?.parentElement)?.isContentEditable;
   paper.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
-    if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && view !== "original") {
+    if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && !locked()) {
       const eq = selectedEq();
       if (eq) { e.preventDefault(); openEq(eq); return; }
     }
     // Curseur dans un passage barré, sélection qui commence ou finit dans une
     // citation : le navigateur n'y écrirait rien. On se met au bord, et la
     // touche fait son effet.
-    if (view !== "original" && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || (!mod && [...e.key].length === 1))) {
+    if (!locked() && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || (!mod && [...e.key].length === 1))) {
       const s = getSelection();
       const r = s && s.rangeCount ? s.getRangeAt(0) : null;
       const sel = r && (!writes(r.startContainer) || !writes(r.endContainer)) ? readSel() : null;
@@ -3895,7 +3929,7 @@
     }
     if (e.key === "Tab" && !e.metaKey) {
       e.preventDefault();
-      if (view === "original") return;
+      if (locked()) return;
       // ⌥Tab (Ctrl+Tab sous Linux) : le caractère, même dans un tableau ou une liste.
       if (!e.altKey && !e.ctrlKey) tabKey(e.shiftKey);
       else if (structBusy) backlog.push(async () => typeText("\t"));
@@ -3924,13 +3958,13 @@
     e.preventDefault();
     e.clipboardData?.setData("text/plain", selectionText(sel));
     e.clipboardData?.setData("text/html", selectionHtml(sel));
-    if (view === "original") return;
+    if (locked()) return;
     if (!structBusy) { eraseSel(sel); return; }
     backlog.push(async () => { const now = readSel(); if (now && !collapsed(now)) eraseSel(now); });
   });
   paper.addEventListener("paste", (e: ClipboardEvent) => {
     e.preventDefault();
-    if (view === "original" || !model || !e.clipboardData) return;
+    if (locked() || !model || !e.clipboardData) return;
     const sel = readSel();
     if (sel) pasteFrom(sel, e.clipboardData);
   });
@@ -4178,7 +4212,7 @@
 
   function applyRun(props: Props) {
     let sel = readSel();
-    if (!sel || !model || view === "original") return;
+    if (!sel || !model || locked()) return;
     if (collapsed(sel)) {
       // Comme Word : dans un mot, le mot ; au bout d'un mot, dans un blanc ou
       // un paragraphe vide, ce qu'on va taper.
@@ -4225,7 +4259,7 @@
 
   function applyPara(props: Record<string, unknown>) {
     const sel = readSel();
-    if (!sel || !model || view === "original") return;
+    if (!sel || !model || locked()) return;
     structural(async () => {
       const ops: Op[] = [];
       for (const k of parasOf(sel)) ops.push({ op: "format_paragraph", paragraph: ref(k), props });
@@ -4415,6 +4449,7 @@
     <span class="vs"></span>
     <button class="ib hide3" id="btnComment" aria-label="Commenter" data-tooltip="Commenter la sélection (⌥⌘A)">${ic("msgPlus")}</button>
     <button class="track on" id="btnTrack" aria-pressed="true" data-tooltip="Suivi des modifications (⇧⌘E) : chaque retouche reste visible dans Word"><span class="sw"><i></i></span>Suivi</button>
+    <button class="ib hide4" id="btnVer" aria-label="Versions" aria-pressed="false" data-tooltip="Versions du document">${ic("hist")}</button>
     <button class="ib lanebtn" id="btnLane" aria-label="Marge de révision" aria-pressed="false" data-tooltip="Afficher la marge (⇧⌘M)">${ic("marge")}<span class="n" id="laneN"></span></button>`;
 
   // Les boutons ne prennent pas le focus : la sélection reste dans la page.
@@ -4501,7 +4536,7 @@
   $("btnComment").addEventListener("click", () => askComment());
   function insertNote() {
     const sel = readSel();
-    if (!sel || !model || view === "original") return;
+    if (!sel || !model || locked()) return;
     if (storyAt(sel.a.idx)) { status("Une note s'appelle depuis le corps du texte.", true); return; }
     const at = collapsed(sel) ? sel.a : sel.b;
     structural(async () => {
@@ -4516,7 +4551,7 @@
   function tableItems(): Item[] {
     const sel = readSel();
     const p = sel && model ? model.paragraphs[sel.a.idx] : null;
-    if (!sel || !p || !p.cell || view === "original") return [];
+    if (!sel || !p || !p.cell || locked()) return [];
     const [t, r, c] = p.cell;
     // Curseur dans la première cellule de la ligne voulue, après le geste.
     const toCell = (row: number, col: number) => (m: Model) => cellAt(m, p.story || "", t, row, col);
@@ -4538,7 +4573,7 @@
   }
   async function figureMenu(trigger: HTMLElement) {
     const sel = readSel();
-    if (!sel || !model || view === "original") return;
+    if (!sel || !model || locked()) return;
     let list: { path: string }[] = [];
     try { list = (await api("/docx/figures")).figures || []; } catch (err: any) { status(err.message || String(err), true); return; }
     const at = collapsed(sel) ? sel.a : sel.b;
@@ -4554,7 +4589,7 @@
   function insertMenu(trigger: HTMLElement) {
     const sel = readSel();
     const p = currentPara();
-    const off = !sel || view === "original";
+    const off = !sel || locked();
     const rows = tableItems();
     showMenu(trigger, [
       { label: "Note de bas de page", disabled: off || !!(p && p.story), run: insertNote },
@@ -4571,19 +4606,23 @@
   const VIEW_LABEL: Record<View, string> = { revue: "Révision", final: "Lecture", original: "Original" };
   /** La page avait le clavier quand on est passé à la vue Original. */
   let typedHere = false;
-  function setView(next: View) {
-    holdPlace();
+  /** Habille la page pour la vue `next` ; sa mise en page reste à demander. */
+  function dressView(next: View) {
     view = next;
     document.body.classList.remove("v-revue", "v-final", "v-original");
     document.body.classList.add(`v-${view}`);
     const label = VIEW_LABEL[view];
     const dv = $("ddView").firstElementChild as HTMLElement;
     if (dv.textContent !== label) dv.textContent = label;
+  }
+  function setView(next: View) {
+    holdPlace();
+    dressView(next);
     // L'original ne s'écrit pas : la page y perd le clavier. Elle le retrouve
     // en redevenant modifiable, sauf si autre chose l'a pris entre-temps.
-    if (view === "original" && document.activeElement === paper) typedHere = true;
-    paper.contentEditable = view === "original" ? "false" : "true";
-    if (view !== "original" && typedHere) {
+    if (locked() && document.activeElement === paper) typedHere = true;
+    paper.contentEditable = locked() ? "false" : "true";
+    if (!locked() && typedHere) {
       typedHere = false;
       if (document.activeElement === document.body) paper.focus({ preventScroll: true });
     }
@@ -4592,7 +4631,7 @@
     if (sel && model && [sel.a, sel.b].some((p) => veiled(p.idx))) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     hideBubble();
     laneHere = null;
-    if (view === "original") figClear(); else figQueue();
+    if (locked()) figClear(); else figQueue();
     renderCards();
     if (findOpen()) runFind(false);
     scheduleLines();
@@ -4621,24 +4660,41 @@
     else location.href = `${location.pathname}?path=${encodeURIComponent(path)}`;
   }
   const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
-  /** Copie à côté du document : nouvelle version ou version reçue. */
-  async function copyAside(kind: "new" | "received") {
+  /** Copie à côté du document : nouvelle version, version reçue, ou une version d'avant. */
+  async function copyAside(kind: "new" | "received" | "past", past?: DocxState) {
     try {
-      const r = await api("/docx/version", { path: PATH, kind });
+      const r = await api("/docx/version", { path: PATH, kind, ...past });
       const name = baseName(r.path);
       status(kind === "new"
         ? `Nouvelle version enregistrée : ${name}. ${baseName(PATH)} reste tel quel.`
-        : `Version reçue rouverte en copie : ${name}.`);
+        : `${past ? "Version ouverte" : "Version reçue rouverte"} en copie : ${name}.`);
       openDocx(r.path);
     } catch (e) {
       status(`Copie impossible : ${(e as Error).message}`, true);
     }
   }
+  type DocHistory = { received?: { at: string } | null; nextVersion?: string | null };
+  /** La section « Versions » du menu de la révision. */
+  function versionItems(hist: DocHistory | null): Item[] {
+    const next = "Enregistrer une nouvelle version", who = reviewer();
+    const items: Item[] = [
+      { label: "", sep: true },
+      { label: "Versions", head: true },
+      { label: "Toutes les versions…", run: () => openVersions(true) },
+      { label: next, html: `<span>${next}</span>${hist?.nextVersion ? hint(hist.nextVersion.replace(/^.*(_v\d+\.docx)$/, "…$1")) : ""}`, run: () => copyAside("new") },
+    ];
+    if (hist?.received) {
+      const label = `Ouvrir la version reçue${who ? ` de ${firstName(who)}` : ""}`;
+      items.push({ label, html: `<span>${esc(label)}</span>${hint(dateFr(hist.received.at))}`, run: () => copyAside("received") });
+    }
+    return items;
+  }
   /** Menu de la révision : décisions d'ensemble, versions, affichage et page. */
   async function reviewMenu(trigger: HTMLElement) {
-    if (!model) return;
+    // Une version d'avant se lit : ses modifications n'attendent pas de décision.
+    if (!model || peek) return;
     // Ce que l'historique sait (version reçue, prochain nom) ; jamais bloquant.
-    const hist: { received?: { at: string } | null; nextVersion?: string | null } | null = openTrigger === trigger
+    const hist: DocHistory | null = openTrigger === trigger
       ? null : await fetch(`/docx/history?path=${enc(PATH)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     const items: Item[] = [
       { label: "Parcourir", head: true },
@@ -4658,17 +4714,7 @@
         items.push({ label: `Refuser celles de ${a.name}`, run: () => decideAll("reject_all", a.name) });
       }
     }
-    const who = reviewer();
-    items.push(
-      { label: "", sep: true },
-      { label: "Versions", head: true },
-      { label: "Enregistrer une nouvelle version", html: `<span>Enregistrer une nouvelle version</span>${hist?.nextVersion ? hint(hist.nextVersion.replace(/^.*(_v\d+\.docx)$/, "…$1")) : ""}`, run: () => copyAside("new") },
-    );
-    if (hist?.received) {
-      const label = `Ouvrir la version reçue${who ? ` de ${firstName(who)}` : ""}`;
-      items.push({ label, html: `<span>${esc(label)}</span>${hint(dateFr(hist.received.at))}`, run: () => copyAside("received") });
-    }
-    showMenu(trigger, items, true);
+    showMenu(trigger, items.concat(versionItems(hist)), true);
   }
   $("revMenu").addEventListener("click", (e) => reviewMenu(e.currentTarget as HTMLElement));
   $("revSide").addEventListener("click", (e) => reviewMenu(e.currentTarget as HTMLElement));
@@ -4734,6 +4780,7 @@
       items.push({ label: "Rechercher", html: `<span>Rechercher</span>${hint("⌘F")}`, run: () => openFind() });
       items.push({ label: "Commenter la sélection", html: `<span>Commenter la sélection</span>${hint("⌥⌘A")}`, run: () => askComment() });
     }
+    if (b.contains("w4")) items.push({ label: "Versions", on: verOn, run: () => (verOn ? closeVersions() : openVersions(true)) });
     // La barre d'état étroite cache le bouton : il reste ici.
     if (w1) items.push({ label: "", sep: true }, { label: "Ouvrir dans Word", run: () => void openInWord() });
     showMenu(trigger, items.filter((it, i) => !(it.sep && i === 0)));
@@ -4751,12 +4798,14 @@
     b.toggle("w1", w < 1320);
     b.toggle("w2", w < 1040);
     b.toggle("w3", w < 720);
+    b.remove("w4");
     $("btnOver").classList.toggle("show", b.contains("w1"));
     const over = () => fmtbar.scrollWidth > fmtbar.clientWidth + 1;
     if (!b.contains("w1") && over()) b.add("w1");
     $("btnOver").classList.toggle("show", b.contains("w1"));
     if (!b.contains("w2") && over()) b.add("w2");
     if (!b.contains("w3") && over()) b.add("w3");
+    if (over()) b.add("w4");
   }
   $("btnNav").addEventListener("click", () => {
     sidePref = document.body.classList.contains("no-side") ? "1" : "0";
@@ -4851,7 +4900,7 @@
 
   const KIND: Record<string, string> = {
     ins: "Insertion", del: "Suppression", moveTo: "Déplacé ici", moveFrom: "Déplacement", "paragraph-ins": "Paragraphe ajouté",
-    "paragraph-del": "Paragraphes fusionnés", "row-ins": "Ligne ajoutée", "row-del": "Ligne supprimée", format: "Mise en forme", cell: "Cellule",
+    "paragraph-del": "Paragraphes fusionnés", "row-ins": "Ligne ajoutée", "row-del": "Ligne supprimée", format: "Mise en forme", cell: "Cellule", edit: "Retouche",
   };
   const MONTHS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juill.", "août", "sept.", "oct.", "nov.", "déc."];
   // Word inscrit l'heure locale suivie de « Z » : on la lit telle quelle.
@@ -4877,7 +4926,7 @@
     if (all !== shownOf) { shownOf = all; shownIs = all.filter((c) => !follower(c)); }
     return shownIs;
   }
-  const kindLabel = (c: Change) => (c.group !== undefined ? gestureOf(c).name : c.kind === "ins" ? "Insertion" : c.kind === "del" ? "Suppression" : c.kind.startsWith("move") ? "Déplacement" : KIND[c.kind] || c.kind);
+  const kindLabel = (c: Change) => (c.group !== undefined && c.kind !== "format" ? gestureOf(c).name : c.kind === "ins" ? "Insertion" : c.kind === "del" ? "Suppression" : c.kind.startsWith("move") ? "Déplacement" : KIND[c.kind] || c.kind);
   /** Les mots d'un geste de plusieurs suivis : son nom, ce que font ✕ et ✓, et
    *  ce qui s'est passé ensuite. */
   function gestureOf(c: Change): { name: string; no: string; yes: string; refused: string; accepted: string } {
@@ -4990,8 +5039,10 @@
 
   function commentHTML(c: Comment, on: boolean): string {
     if (c.done && !on) return `<div class="cc dn" role="button" tabindex="0">${ic("circleCheck", 14)}<span>Réglé · ${esc(oneLine(c.text))}</span></div>`;
+    // Dans une version d'avant, le fil se lit seulement.
+    const write = on && !peek;
     const head = (who: string, ini: string, d: string, id: number) =>
-      `<div class="hd">${avatar(who, false, ini)}<span class="nm">${esc(firstName(who))}</span><span class="dt">${d}</span>${on ? tools(id) : ""}</div>`;
+      `<div class="hd">${avatar(who, false, ini)}<span class="nm">${esc(firstName(who))}</span><span class="dt">${d}</span>${write ? tools(id) : ""}</div>`;
     const replies = model!.comments.filter((r) => r.parent === c.id);
     // Carte ouverte : au survol d'un message, ses icônes prennent la place de
     // la date. Ce qu'on y supprime est ce message-là ; la poubelle du
@@ -5018,24 +5069,24 @@
     const nl = unread.has(c.id) && !on ? `<i class="nl" data-tooltip="Touchée par l'agent, pas encore lue"></i>` : "";
     // Ruban au bord haut : plein et coloré sur un fil marqué, fantôme au survol des autres.
     const col = ribbons.get(c.id);
-    let h = col
+    let h = peek ? "" : col
       ? `<button class="rb on" data-act="bookmark" data-tab="${col}" aria-haspopup="menu" aria-label="Ruban ${tabName(col).toLowerCase()} : changer la couleur ou retirer" data-tooltip="Couleur du ruban"></button>`
       : `<button class="rb" data-act="bookmark" aria-label="Poser un ruban" data-tooltip="Poser un ruban (⌘D)"></button>`;
     h += q ? `<div class="qt">${nl}<span>« ${esc(clip(q, 120))} »</span></div>` : nl ? `<div class="qt">${nl}</div>` : "";
     // Ses propres messages s'ouvrent d'un clic pour être modifiés en place.
     const text = (x: Comment) => {
-      if (on && editing?.id === x.id) {
+      if (write && editing?.id === x.id) {
         return `<textarea class="c-input c-edit" rows="2" aria-label="Modifier ton message">${esc(x.text.trim())}</textarea>
           <div class="ac"><button class="btn q" data-act="edit-cancel">Annuler</button><button class="btn p" data-act="edit-save">Enregistrer</button></div>`;
       }
       const body = glowing.has(x.id) ? marked(glowing.get(x.id)!, x.text.trim()) : esc(x.text.trim());
-      if (on && !c.done && x.author === author) return `<p class="tx mine" data-act="edit" data-cid="${x.id}" role="button" tabindex="0" aria-label="Modifier ton message">${body}</p>`;
+      if (write && !c.done && x.author === author) return `<p class="tx mine" data-act="edit" data-cid="${x.id}" role="button" tabindex="0" aria-label="Modifier ton message">${body}</p>`;
       return `<p class="tx" data-cid="${x.id}">${body}</p>`;
     };
     h += head(c.author, c.initials, dateFr(c.date), c.id);
     // Son propre commentaire : une icône à côté du texte le fait vérifier
     // dans le chat ; trois points tant que l'agent n'a pas fini.
-    const mineTop = on && !c.done && c.author === author && editing?.id !== c.id;
+    const mineTop = write && !c.done && c.author === author && editing?.id !== c.id;
     if (mineTop) {
       const busy = checking.has(c.id) && !checking.get(c.id)!.done;
       const vf = busy
@@ -5046,7 +5097,7 @@
     if (on) for (const r of replies) h += `<div class="rp">${head(r.author, r.initials, dateFr(r.date) || "À l'instant", r.id)}${text(r)}</div>`;
     else if (replies.length) h += `<div class="meta">${pl(replies.length, "réponse", "réponses")}</div>`;
     const inEdit = on && editing !== null && (editing.id === c.id || replies.some((r) => r.id === editing!.id));
-    if (on && !inEdit) {
+    if (write && !inEdit) {
       const field = `<textarea class="c-input" rows="1" placeholder="Répondre…" aria-label="Répondre à ${esc(firstName(c.author))}"></textarea>`;
       // Dans le champ : la flèche envoie la réponse (dès qu'il y a du texte) ;
       // le robot demande un brouillon à l'agent, ce qui est tapé lui servant de consigne.
@@ -5241,7 +5292,7 @@
     changeMap = changeById();
     commentMap = new Map(model.comments.map((c) => [c.id, c] as const));
     answered = new Set(model.comments.filter((c) => !isTop(c)).map((c) => c.parent!));
-    settleChecks();
+    if (!peek) settleChecks();
     lane = collectLane();
     navOrder = lane.filter((it) => it.kind === "comment" && !it.done).sort(byPosition).map((it) => it.key);
     const byKey = new Map(lane.map((it) => [it.key, it] as const));
@@ -5310,13 +5361,18 @@
     const narrow = !holdPt && (innerWidth < 760 || (!!pg && room < pg.width * PT * 0.75));
     if (autoLane && pg && scroller.clientWidth) {
       autoLane = false;
-      if (narrow && !laneOff && parent !== window && lane.some(laneShown) && !paneWait) window.setTimeout(() => openLane(true));
+      if (narrow && !laneOff && !verOn && parent !== window && lane.some(laneShown) && !paneWait) window.setTimeout(() => openLane(true));
     }
     if (!narrow) laneOver = false;
     const any = lane.some(laneShown);
     if (model) laneHere ??= any;
-    b.toggle("no-lane", laneOff || (any && !laneHere) || (narrow && !laneOver));
-    b.toggle("lane-over", !laneOff && !!laneHere && narrow && laneOver);
+    // Le panneau Versions prend la colonne de la marge, avec la même règle de
+    // place (faute de place, il passe sous la page) ; la marge, qui n'a rien
+    // oublié, la retrouve quand il se ferme.
+    b.remove("ver-wait");
+    b.toggle("ver-under", verOn && narrow);
+    b.toggle("no-lane", verOn || b.contains("ver-out") || laneOff || (any && !laneHere) || (narrow && !laneOver));
+    b.toggle("lane-over", !verOn && !laneOff && !!laneHere && narrow && laneOver);
     if (!b.contains("no-lane")) { b.remove("lane-pop"); cardsEl.style.removeProperty("width"); cardsEl.style.removeProperty("top"); }
     // Sans fiche à montrer, la marge disparaît : la page reprend la largeur du panneau.
     b.toggle("no-margin", !laneHere || b.contains("no-lane"));
@@ -5587,7 +5643,7 @@
   /** Pose, recolore ou retire (`null`) le ruban d'un fil. */
   let ribbonSeq = 0;
   function setRibbon(id: number, color: string | null) {
-    if ((ribbons.get(id) ?? null) === color) return;
+    if (peek || (ribbons.get(id) ?? null) === color) return;
     const prev = ribbons.get(id) ?? null;
     const apply = (c: string | null) => { if (c) ribbons.set(id, c); else ribbons.delete(id); };
     apply(color);
@@ -5637,13 +5693,14 @@
   }
   /** Dernier fil ouvert : là où ⇧⌘D ramène quand aucun ruban n'est posé. */
   function noteOpened(id: number) {
-    if (lastOpened === id) return;
+    if (lastOpened === id || peek) return;
     lastOpened = id;
     api("/docx/bookmark", { path: PATH, action: "opened", comment: id }).catch(() => { /* simple repli : rien de perdu */ });
   }
   /** ⇧⌘D : ruban suivant dans l'ordre du document (de la couleur filtrée,
    *  s'il y en a une), sinon le dernier fil ouvert. */
   function goBookmark() {
+    if (peek) return;
     const marked = lane
       .filter((it) => it.kind === "comment" && !it.done && ribbons.has(it.ids[0]) && (!ribbonFilter || ribbons.get(it.ids[0]) === ribbonFilter))
       .sort(byPosition);
@@ -5674,9 +5731,9 @@
     paneWait = 0;
     paneAction = "";
     holdPt = 0;
-    document.body.classList.remove("lane-in");
+    document.body.classList.remove("lane-in", "ver-out");
     // Ouverte d'elle-même, la marge ne couvre pas le texte : sans la place, elle reste fermée.
-    if (action === "widen") { widened = ok; laneOver = ok || !paneWhole; }
+    if (action === "widen") { widened = ok; if (verOn) verWide = ok; else laneOver = ok || !paneWhole; }
     layoutCards();
   }
   window.addEventListener("message", (e) => {
@@ -5685,7 +5742,7 @@
     if (paneWait && d.action === paneAction) paneDone(d.action, d.ok === true);
     // Réponse arrivée après l'attente : le panneau a quand même été élargi,
     // il faudra le rendre en fermant la marge.
-    else if (!paneWait && d.action === "widen" && d.ok === true && !laneOff) { widened = true; layoutCards(); }
+    else if (!paneWait && d.action === "widen" && d.ok === true && (verOn || !laneOff)) { widened = true; verWide = verOn; layoutCards(); }
   });
   function closeLane() {
     settleStretch();
@@ -5706,21 +5763,25 @@
     b.add("lane-out");
     window.setTimeout(finish, 120);
   }
+  /** Ce qui manque au panneau pour une page à `base` et la colonne de droite. */
+  function lacking(base: number): number {
+    const pg = model?.page;
+    return Math.ceil(Math.max(0, 760 - innerWidth, pg ? base * pg.width + 24 + laneW + 48 - scroller.clientWidth : 0));
+  }
   function openLane(auto = false) {
-    if (auto && (laneOff || paneWait || !document.body.classList.contains("no-lane"))) return;
+    if (auto && (laneOff || verOn || paneWait || !document.body.classList.contains("no-lane"))) return;
+    // Même colonne : la marge prend la suite du panneau Versions, et sa place.
+    if (verOn) closeVersions(true);
     settleStretch();
     const b = document.body.classList;
     laneOff = false;
     laneHere = true;
     try { localStorage.removeItem(LANE_KEY); } catch { /* choix gardé pour la session */ }
-    const pg = model?.page;
     // À l'ouverture, la page vise 85 % ; au bouton, elle garde sa taille
     // (au moins les 75 % sous lesquels la marge ne tient pas). Un zoom choisi
     // reste tel quel, sans demander plus de place qu'une page à 120 %.
     const base = zoom !== null ? clamp(ptPx, PT * 0.75, PT * 1.2) : auto ? PT * OPEN_ZOOM : Math.max(ptPx, PT * 0.75);
-    let need = Math.max(0, 760 - innerWidth);
-    if (pg) need = Math.max(need, base * pg.width + 24 + laneW + 48 - scroller.clientWidth);
-    need = Math.ceil(need);
+    const need = lacking(base);
     if (need > 0 && parent === window) laneOver = true;
     else if (need > 0) {
       holdPt = zoom === null ? base : ptPx;
@@ -5777,11 +5838,15 @@
     markCur();
   }
   /** Les passages d'une modification dans la page ; pour des rangées ajoutées
-   *  ou barrées d'un geste, ceux de toutes leurs cellules. */
+   *  ou barrées d'un geste, ceux de toutes leurs cellules ; pour une mise en
+   *  forme sur plusieurs paragraphes de suite, tous ces paragraphes. */
   function passagesOf(id: number): HTMLElement[] {
     const P = model!.paragraphs, w = where(), c = changeMap.get(id), out: HTMLElement[] = [];
-    const ids = new Set(c && isRows(c) ? model!.changes.filter((x) => x.group === c.group).map((x) => x.id) : [id]);
+    const wide = !!c && c.group !== undefined && !isMove(c);
+    const ids = new Set(wide ? model!.changes.filter((x) => x.group === c.group).map((x) => x.id) : [id]);
     const at = Array.from(ids, (x) => w.ch.get(x)?.idx).filter((k): k is number => k !== undefined);
+    // Une mise en forme n'a rien dans le texte : ses paragraphes en entier.
+    if (wide && c.kind === "format") return at.map(paraNode).filter((el): el is HTMLElement => !!el);
     const last = Math.max(...at), has = (x: number | undefined) => x !== undefined && ids.has(x);
     // Une modification peut courir sur plusieurs paragraphes de suite.
     for (let k = Math.min(...at); P[k] && (k <= last || has(P[k].mark_change) || P[k].segments.some((g) => has(g.change))); k++) {
@@ -5822,8 +5887,9 @@
     el.setAttribute("aria-label", `${label} : parcourir, trier, tout accepter, versions`);
     ($("navPrev") as HTMLButtonElement).disabled = !count;
     ($("navNext") as HTMLButtonElement).disabled = !count;
-    ($("btnAccept") as HTMLButtonElement).disabled = !count || view === "original";
-    ($("btnReject") as HTMLButtonElement).disabled = !count || navMode === "com" || view === "original";
+    ($("btnAccept") as HTMLButtonElement).disabled = !count || locked();
+    ($("btnReject") as HTMLButtonElement).disabled = !count || navMode === "com" || locked();
+    if (peek) versions.count(curCh >= 0 ? changeOrder().findIndex((x) => x.id === curCh) : -1, count);
     $("btnAccept").dataset.tooltip = navMode === "com" ? "Régler le commentaire en cours (⌥⌘↩)" : "Accepter la modification en cours (⌥⌘↩)";
     $("btnAccept").setAttribute("aria-label", navMode === "com" ? "Régler le commentaire" : "Accepter la modification");
   }
@@ -5838,6 +5904,17 @@
   function glide(dy: number) {
     aimUntil = performance.now() + 700;
     if (Math.abs(dy) >= 1) scroller.scrollTo({ top: scroller.scrollTop + dy, behavior: smooth() });
+  }
+  /** Arrête là un défilement en route. Le navigateur en fait encore une image
+   *  ou deux : la vue reste où on la met, sauf si un autre défilement part. */
+  function endGlide() {
+    if (performance.now() >= aimUntil) return;
+    aim = null;
+    aimUntil = 0;
+    scroller.scrollTo({ top: scroller.scrollTop });
+    let left = 3;
+    const hold = () => { if (performance.now() < aimUntil) return; keepStill(); if (--left) requestAnimationFrame(hold); };
+    hold();
   }
   /** Amène un passage dans la vue s'il en est sorti, au tiers de la hauteur ;
    *  avec `at`, son haut se pose toujours à cette hauteur. */
@@ -5924,7 +6001,7 @@
   }
   /** ✓ / ✕ de la barre : décide et passe à la suivante, comme Word. */
   function decideCurrent(act: "accept" | "reject") {
-    if (view === "original") return;
+    if (locked()) return;
     if (navMode === "com") {
       if (act === "reject") return;
       const c = focusKey.startsWith("c") ? commentMap.get(Number(focusKey.slice(1))) : undefined;
@@ -6353,15 +6430,16 @@
     const id = Number(el.dataset.ch);
     const c = changeMap.get(id);
     if (!c) return;
-    const mine = c.author === author;
+    // Entre deux versions, on lit qui l'a faite ; il n'y a rien à décider.
+    const by = peek ? shownAuthor(c) : c.author, mine = by === author;
     pickChange(id);
     const at = c.date ? `${dateFr(c.date)}, ${timeFr(c.date)}` : "";
     // Thierry, 2026-11-15 : « juste un crochet et un x », sur toutes les
     // modifications, les siennes comprises (elles n'avaient qu'un ✕
     // « Retirer », lu comme « fermer », et pas d'Accepter). La bulle se
     // ferme d'un clic ailleurs ou avec Échap.
-    const acts = `<button class="mini no" data-act="reject" aria-label="${mine ? "Retirer ma retouche" : "Refuser"}" data-tooltip="${mine ? "Retirer" : "Refuser"} (⌥⌘⌫)">${ic("x", 14)}</button><button class="mini ok" data-act="accept" aria-label="Accepter" data-tooltip="Accepter (⌥⌘↩)">${ic("check", 14)}</button>`;
-    bub.innerHTML = `${avatar(c.author, true)}<span class="w"><b>${esc(mine ? "Toi" : firstName(c.author))}</b> · ${kindLabel(c)}${at ? `<small>${at}</small>` : ""}</span>${acts}`;
+    const acts = peek ? "" : `<button class="mini no" data-act="reject" aria-label="${mine ? "Retirer ma retouche" : "Refuser"}" data-tooltip="${mine ? "Retirer" : "Refuser"} (⌥⌘⌫)">${ic("x", 14)}</button><button class="mini ok" data-act="accept" aria-label="Accepter" data-tooltip="Accepter (⌥⌘↩)">${ic("check", 14)}</button>`;
+    bub.innerHTML = `${avatar(by, true)}<span class="w"><b>${esc(mine ? "Toi" : firstName(by))}</b> · ${kindLabel(c)}${at ? `<small>${at}</small>` : ""}</span>${acts}`;
     bub.dataset.ch = String(id);
     bubAnchor = el;
     bub.classList.add("show");
@@ -6574,7 +6652,7 @@
     setCaret({ idx: fig.idx, off: Number(chip.dataset.off) });
   }
   function figSelect(idx: number, index: number) {
-    if (!model || !model.paragraphs[idx] || view === "original") return;
+    if (!model || !model.paragraphs[idx] || locked()) return;
     fig = { idx, index, key: figKey(idx) };
     document.body.classList.add("fig-on");
     figWatch.observe(paper, { childList: true, subtree: true });
@@ -6598,7 +6676,7 @@
     let idx = fig.idx;
     if (!model.paragraphs[idx] || figKey(idx) !== fig.key) idx = figIdxOf(fig.key);
     const p = idx >= 0 ? paraNode(idx) : null;
-    if (!p || !figChips(p)[fig.index] || view === "original") { figClear(); return; }
+    if (!p || !figChips(p)[fig.index] || locked()) { figClear(); return; }
     fig.idx = idx;
     if ((document.activeElement === paper || document.activeElement === document.body) && !caretNode()) figCaret();
     figDraw();
@@ -6876,7 +6954,7 @@
     });
   }
   function figDelete() {
-    if (!fig || !model || view === "original") return;
+    if (!fig || !model || locked()) return;
     const at = { idx: fig.idx, index: fig.index };
     figClear();
     structural(async () => {
@@ -6886,7 +6964,7 @@
   }
 
   paper.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || view === "original" || !model) return;
+    if (e.button !== 0 || locked() || !model) return;
     const chip = figChipAt(e.target);
     const p = chip ? (chip.closest(".d-p") as HTMLElement | null) : null;
     if (!chip || !p || p.dataset.idx === undefined) return;
@@ -6999,7 +7077,7 @@
     eqPop.style.top = `${Math.round(below + h > innerHeight - 8 && r.top - 8 - h > 8 ? r.top - 8 - h : Math.min(below, innerHeight - h - 8))}px`;
   }
   function openEq(el: HTMLElement) {
-    if (!model || view === "original") return;
+    if (!model || locked()) return;
     const p = el.closest(".d-p") as HTMLElement | null;
     if (!p || p.dataset.idx === undefined) return;
     const idx = Number(p.dataset.idx);
@@ -7305,7 +7383,7 @@
   }
   /** Ouvre la palette : au curseur (`el` absent) ou sur une citation. */
   async function openCite(el: HTMLElement | null) {
-    if (!model || view === "original") return;
+    if (!model || locked()) return;
     closeMenu();
     hideBubble();
     let at: { idx: number; off: number } | null = null;
@@ -7473,7 +7551,7 @@
   citeStyleBtn.addEventListener("click", (e) => void citeStyleMenu(e.currentTarget as HTMLElement));
   paper.addEventListener("click", (e) => {
     const el = citeChip(e.target);
-    if (!el || view === "original") return;
+    if (!el || locked()) return;
     e.preventDefault();
     if (el.classList.contains("bibl")) biblMenu(e.clientX, e.clientY); else void openCite(el);
   });
@@ -7536,7 +7614,7 @@
     $("revCh").textContent = pl(shownChanges().length, "modif", "modifs");
     $("tabComN").textContent = tops.length - done ? String(tops.length - done) : "";
     // L'onglet Commentaires de la surface Documents affiche le même compte.
-    if (HOSTED && sentCount !== tops.length - done) {
+    if (HOSTED && !peek && sentCount !== tops.length - done) {
       sentCount = tops.length - done;
       parent.postMessage({ type: "atelier-docs-panel-count", comments: sentCount }, "*");
     }
@@ -7719,7 +7797,7 @@
   function askComment() {
     const sel = readSel();
     if (!sel || collapsed(sel) || !model) { status("Sélectionne d'abord le passage à commenter."); return; }
-    if (view === "original") return;
+    if (locked()) return;
     {
       // Brouillon dans la marge, en face du passage (un seul paragraphe :
       // un commentaire Word ne couvre pas plus).
@@ -7756,7 +7834,7 @@
   }
   /** Sélection de la page qui a droit à la capsule. */
   function selRange(): Range | null {
-    const s = getSelection(), at = readSel();
+    const s = getSelection(), at = peek ? null : readSel();
     return s && s.rangeCount && at && !collapsed(at) && paper.contains(s.anchorNode) ? s.getRangeAt(0) : null;
   }
   /** Au-dessus du passage ; faute de place, dessous ; un passage plus haut que
@@ -7974,6 +8052,7 @@
   }
   /** Sélection de bulle (message ou brouillon) et son rectangle d'ancrage. */
   function bubbleSelAt(): { bub: Bub; rect: DOMRect } | null {
+    if (peek) return null;
     const bub = readBubbleSel();
     const sl = getSelection();
     if (bub && sl && sl.rangeCount) return { bub, rect: sl.getRangeAt(0).getBoundingClientRect() };
@@ -8009,6 +8088,13 @@
   /** Repère d'une bulle : le paragraphe de sa tête de fil (`p12`). */
   const bubPara = (c: Comment) => c.paragraph || threadOf(c.id)?.paragraph || "";
   function paintNotes() {
+    // Les passages qui attendent dans le chat sont ceux du document : ils
+    // reviennent avec lui.
+    if (peek) {
+      if (HL) for (const key of ["docx-note", "docx-tochat"]) highlights().delete(key);
+      chatNums.replaceChildren();
+      return;
+    }
     for (const g of noting ? noting.segs : []) rebaseSeg(g);
     for (const it of toChatList) for (const g of it.segs) rebaseSeg(g);
     if (HL) {
@@ -8046,7 +8132,7 @@
   function openNote() {
     const s = getSelection();
     const sel = readSel();
-    if (!s || !s.rangeCount || !sel || collapsed(sel) || !model) return;
+    if (!s || !s.rangeCount || !sel || collapsed(sel) || !model || peek) return;
     const segs = segsOf(sel);
     if (!segs.length) return;
     const rect = s.getRangeAt(0).getBoundingClientRect();
@@ -8056,7 +8142,7 @@
     nbox.classList.remove("line");
     // Même repère que dans la boîte du chat : le numéro du paragraphe.
     const n = /p(\d+)$/.exec(model.paragraphs[segs[0].idx].id)?.[1] ?? String(segs[0].idx + 1);
-    const word = view !== "original";
+    const word = !locked();
     nbox.innerHTML = `<div class="nb-src">${ic("note", 12)}<span>¶ ${n} · « ${esc(clip(oneLine(selectionText(sel)), 90))} »</span></div>
       <textarea class="c-input" rows="2" placeholder="Ta note…" aria-label="Ta note"></textarea>
       <div class="ac"><button class="btn q" data-act="doc"${word ? "" : " disabled"} data-tooltip="${word ? "Garder comme commentaire Word, avec ceux des relecteurs" : "Passe en vue Révision pour commenter"}">${ic("note", 14)}Annotation<kbd>⌘↵</kbd></button>
@@ -8146,7 +8232,7 @@
     }
     if (!sel) return;
     if (dest === "doc") {
-      if (view === "original") return;
+      if (locked()) return;
       if (!note) { ta.focus(); status("Écris ta note pour l'annotation."); return; }
       // Un commentaire Word couvre un seul paragraphe : le premier.
       const g = segs[0];
@@ -8427,7 +8513,7 @@
     for (let k = 0; k < (model.body ?? model.paragraphs.length); k++) words += wordsOf(model.paragraphs[k]);
     $("ftWords").textContent = pl(words, "mot", "mots");
     $("laneN").textContent = open ? nf(open) : "";
-    $("ftOpen").innerHTML = [
+    $("ftOpen").innerHTML = peek ? "" : [
       pl(open, "commentaire ouvert", "commentaires ouverts"),
       pl(shownChanges().length, "modification", "modifications"),
       ...(pending.length ? [`${nf(pending.length)} de ${esc(agentNames.join(", "))} en attente`] : []),
@@ -8531,7 +8617,7 @@
   function openFind() {
     hideBubble();
     closeMenu();
-    const r = fmtbar.getBoundingClientRect();
+    const r = (peek ? $("verbar") : fmtbar).getBoundingClientRect();
     findEl.style.top = `${r.bottom + 8}px`;
     findEl.classList.add("show");
     $("btnFind").classList.add("on");
@@ -8559,7 +8645,7 @@
   function replaceOne() {
     const h = hits[hitK];
     if (!h) return;
-    if (view === "original") { status("Repasser en Révision pour remplacer."); return; }
+    if (locked()) { status(peek ? "Revenir au document pour remplacer." : "Repasser en Révision pour remplacer."); return; }
     if (h.locked === "field") { status("Ce passage est dans une citation ou un champ : à modifier dans Word.", true); return; }
     if (h.locked === "rev") { status("Ce passage est un déplacement en suivi d'un autre auteur : l'accepter ou le refuser d'abord.", true); return; }
     const w = replacement();
@@ -8575,7 +8661,7 @@
   }
   function replaceAll() {
     if (!hits.length) return;
-    if (view === "original") { status("Repasser en Révision pour remplacer."); return; }
+    if (locked()) { status(peek ? "Revenir au document pour remplacer." : "Repasser en Révision pour remplacer."); return; }
     const free = hits.filter((h) => !h.locked);
     const inField = hits.filter((h) => h.locked === "field").length;
     const inRev = hits.filter((h) => h.locked === "rev").length;
@@ -8624,6 +8710,7 @@
     else if (findOpen()) closeFind();
     else if (focusKey === "draft") cancelDraft();
     else if (focusKey) { focusKey = ""; renderCards(); }
+    else if (verOn) versions.escape();
   });
 
   // ------------------------------------------- tri des suivis et revue au clavier
@@ -8755,6 +8842,7 @@
   new ResizeObserver(() => placeTri()).observe(scroller);
 
   function openTri() {
+    closeVersions(true);
     triOpen = true;
     document.body.classList.add("triage");
     triEl.hidden = false;
@@ -8851,7 +8939,7 @@
     rbar.hidden = true;
     rbar.innerHTML = "";
     paper.querySelectorAll(".tri-on").forEach((x) => x.classList.remove("tri-on"));
-    paper.contentEditable = view === "original" ? "false" : "true";
+    paper.contentEditable = locked() ? "false" : "true";
     renderTri();
     if (refocus) (triEl.querySelector<HTMLElement>(key === "mineurs" ? "#triSee" : `[data-g="${key}"]`) || triBtn).focus({ preventScroll: true });
   }
@@ -8964,34 +9052,284 @@
     if (rev) { renderBar(); markCurrent(); }
   }
 
+  // ------------------------------------------------- versions du document
+  // Le panneau Versions (docx_versions.ts) tient la liste, à droite, dans la
+  // colonne de la marge. Ici : une version d'avant prend la place du document,
+  // dessinée comme lui, ses changements en suivi, sans rien à y écrire ; puis
+  // le document revient, avec sa place, sa sélection et le commentaire commencé.
+  type DocxState = import("./docx_versions").DocxState;
+  type DocxShow = import("./docx_versions").DocxShow;
+  type Peek = {
+    /** Le document tel qu'on l'a laissé, et tel que le serveur l'a rendu depuis. */
+    live: Model; next: Model | null;
+    at: Place | null; sel: Sel | null;
+    view: View; nav: NavMode; cur: number; focus: string;
+    /** Commentaire en cours, et ce qui y est déjà écrit. */
+    draft: Span | null; note: string;
+    marks: Record<string, string>; unread: Set<number>; ribbons: Map<number, string>; last: number | null;
+  };
+  const verEl = $("ver"), verBar = $("verbar"), verBtn = $("btnVer");
+  /** La sélection de la page quand le clavier l'a quittée pour la liste. */
+  let textSel: { sel: Sel; was: Para[] } | null = null;
+  const pageSel = (): Sel | null => readSel() || (textSel && model ? selFrom(textSel.sel, textSel.was, model.paragraphs) : null);
+  function leaveSel(sel = readSel()) { if (sel && model) textSel = { sel, was: model.paragraphs }; }
+  /** Rend le clavier à la page, là où on écrivait ; faux si elle ne l'avait pas. */
+  function backToText(sel: Sel | null): boolean {
+    if (!sel || locked()) return false;
+    paper.focus({ preventScroll: true });
+    setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    return true;
+  }
+
+  /** Attend que tout ce qui est écrit soit enregistré : une version prend la
+   *  place d'un document au repos. Faux si ça ne vient pas. */
+  async function quiet(): Promise<boolean> {
+    for (const end = performance.now() + 4000; performance.now() < end; await new Promise((r) => setTimeout(r, 20))) {
+      await ship();
+      if (!pend.length && !inflight && !structBusy) return true;
+    }
+    return false;
+  }
+  /** Dernière version demandée : une réponse en retard ne remplace rien. */
+  let peekTurn = 0;
+  /** Montre une version à la place du document ; rend ce qui est montré, ou
+   *  null si une autre demande est passée devant. */
+  async function showVersion(state: DocxState, show: DocxShow, step: boolean): Promise<DocxShow | null> {
+    const turn = ++peekTurn;
+    const rest = async () => { if (!peek && !(await quiet())) throw new Error("des retouches ne sont pas encore enregistrées, réessaie dans un instant"); };
+    await rest();
+    // Sans `api`, qui y verrait un nouvel état du document.
+    const res = await fetch(`/docx/versions/model?path=${enc(PATH)}&rev=${enc(state.rev)}&at=${enc(state.at)}&show=${show}${step ? "&step=true" : ""}`);
+    const got = await res.json().catch(() => null) as (Model & { show: DocxShow; error?: string }) | null;
+    if (turn !== peekTurn) return null;
+    if (!res.ok || !got) throw new Error(got?.error || `erreur ${res.status}`);
+    if (hasMath(got)) await loadKatex();
+    await rest();
+    if (turn !== peekTurn) return null;
+    // La page allait à un changement de la version d'avant : elle s'arrête.
+    endGlide();
+    if (!peek) enterPeek();
+    drawModel(normalize({ ...got, mtime: 0, openInWord: peek!.live.openInWord }), null, true);
+    flushLines();
+    if (got.show !== "whole") meetChange();
+    updateNav();
+    return got.show;
+  }
+  /** Le document laisse la page à une version : ce qu'on y faisait attend. */
+  function enterPeek() {
+    flushLines();
+    const ta = cardsEl.querySelector<HTMLTextAreaElement>('[data-key="draft"] textarea');
+    peek = {
+      live: model!, next: null, at: onScreen() ? gaze() : null, sel: pageSel(), view, nav: navMode, cur: curCh, focus: focusKey,
+      draft, note: ta?.value || "", marks: agentMarks, unread, ribbons, last: lastOpened,
+    };
+    putAway();
+    place = peek.at && { ...peek.at };
+    draft = lastOpened = null;
+    focusKey = "";
+    navMode = "ch";
+    curCh = -1;
+    unread = new Set();
+    ribbons = new Map();
+    document.body.classList.add("ver-past");
+    getSelection()?.removeAllRanges();
+    if (document.activeElement === paper) paper.blur();
+    paper.contentEditable = "false";
+    figClear();
+    if (view !== "revue") { dressView("revue"); scheduleLines(); }
+  }
+  /** Ferme ce qui flotte au-dessus de la page : son passage s'en va. */
+  function putAway() {
+    closeMenu();
+    hidePop();
+    hideBubble();
+    hideSelbar();
+    closeNote();
+    bubbar.classList.remove("show");
+  }
+  /** Le premier changement à l'écran devient le courant ; s'il n'y en a pas,
+   *  la page va au premier de tous. */
+  function meetChange() {
+    const v = scroller.getBoundingClientRect(), end = v.top + scroller.clientHeight, order = changeOrder(), w = where();
+    const seen = order.find(({ id }) => {
+      const p = paraNode(w.ch.get(id)?.idx ?? -1);
+      const r = p && awake(p) ? changeNode(id)?.getBoundingClientRect() : null;
+      return !!r && r.height > 0 && r.top < end - 16 && r.bottom > v.top + 16;
+    });
+    if (seen) setCurCh(seen.id);
+    else if (order.length) goCh(order[0].id);
+  }
+  /** Le document revient : sur le passage qu'on regarde, ou là où on l'avait
+   *  laissé ; avec ce que Word ou l'agent y ont écrit pendant ce temps. */
+  function leavePeek(to: import("./docx_versions").DocxReturn) {
+    peekTurn++;
+    const p = peek;
+    if (!p) return;
+    putAway();
+    flushLines();
+    endGlide();
+    if (to === "here") holdPlace();
+    else place = p.at && { ...p.at, from: undefined };
+    peek = null;
+    ({ draft, ribbons, unread } = p);
+    agentMarks = p.marks;
+    lastOpened = p.last;
+    focusKey = p.focus;
+    navMode = p.nav;
+    curCh = p.cur;
+    document.body.classList.remove("ver-past");
+    if (view !== p.view) { dressView(p.view); scheduleLines(); }
+    paper.contentEditable = locked() ? "false" : "true";
+    const now = p.next ? normalize(p.next) : p.live;
+    drawModel(now, null, true);
+    updateNav();
+    const ta = p.note ? cardsEl.querySelector<HTMLTextAreaElement>('[data-key="draft"] textarea') : null;
+    if (ta) { ta.value = p.note; fitInput(ta); }
+    // La barre était cachée : ce qui y tient n'a pas pu se mesurer.
+    responsive();
+    figQueue();
+    flushLines();
+    if (to !== "here" && p.at?.idx === null) nudge(-scroller.scrollTop);
+    const sel = p.sel && selFrom(p.sel, p.live.paragraphs, now.paragraphs);
+    if (to !== "type" || !backToText(sel)) leaveSel(sel);
+  }
+  /** Remet le document dans un état d'avant : une retouche de plus, que ⌘Z annule. */
+  function restoreVersion(state: DocxState): Promise<boolean> {
+    return enqueue(async () => {
+      inflight++;
+      let done = "";
+      try {
+        for (let again = true; !done; again = false) {
+          const revision = (peek ? peek.next ?? peek.live : model!).revision;
+          try {
+            const r = await api("/docx/versions/restore", { path: PATH, revision, rev: state.rev, at: state.at, author });
+            applyModel(r.model, "keep", true);
+            done = r.label;
+          } catch (e: any) {
+            // Word ou l'agent a écrit entre-temps : son état est gardé, on part de lui.
+            if (e.status !== 409 || !again) throw e;
+            applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep", true);
+          }
+        }
+        leavePeek("here");
+      } catch (e: any) {
+        status(`Restauration impossible : ${e.message}`, true);
+      } finally {
+        inflight--;
+      }
+      if (!done) return false;
+      status(SAVED);
+      toast(`${done.charAt(0).toUpperCase()}${done.slice(1)}`, false, 6000, { label: "Annuler", kbd: "⌘Z", run: () => void undo(false) });
+      return true;
+    });
+  }
+
+  const versions = AtelierDocxVersions.create({
+    panel: verEl, bar: verBar, me: () => author, color: uiColor, icon: ic,
+    list: async (limit) => { await ship(); return api(`/docx/versions?path=${enc(PATH)}&limit=${limit}`); },
+    steps: async ({ rev, at }) => (await api(`/docx/versions/steps?path=${enc(PATH)}&rev=${enc(rev)}&at=${enc(at)}`)).steps,
+    show: showVersion,
+    leave: leavePeek,
+    name: async (state, name) => { await ship(); await api("/docx/versions/name", { path: PATH, ...state, name }); },
+    restore: restoreVersion,
+    copy: (state) => copyAside("past", state),
+    menu: (trigger, items) => showMenu(trigger, items, true),
+    walk: step,
+    tell: status,
+    close: () => closeVersions(),
+  });
+  function showVerBtn() {
+    verBtn.classList.toggle("on", verOn);
+    verBtn.setAttribute("aria-pressed", String(verOn));
+  }
+  /** `focus` : le clavier entre dans la liste ; sinon il reste où il est. */
+  function openVersions(focus: boolean) {
+    if (!model || (paneWait && !verOn)) return;
+    leaveSel();
+    if (!verOn) {
+      settleStretch();
+      closeMenu();
+      if (triOpen) closeTri();
+      verOn = true;
+      const b = document.body.classList;
+      b.add("ver-on");
+      showVerBtn();
+      // Comme la marge : la page garde sa taille, et l'app élargit s'il le faut,
+      // mais de tout ou de rien : la liste se passe d'une part (elle va dessous).
+      const base = zoom !== null ? clamp(ptPx, PT * 0.75, PT * 1.2) : Math.max(ptPx, PT * 0.75), need = lacking(base);
+      if (need > 0 && parent !== window) {
+        // Rien ne bouge avant la réponse, ou le premier pas du volet qui s'élargit.
+        b.add("ver-wait");
+        document.body.style.setProperty("--ver-w", `${innerWidth}px`);
+        holdPt = zoom === null ? base : ptPx;
+        if (!reduced()) b.add("lane-in");
+        askPane("widen", need, true);
+      } else layoutCards();
+    }
+    void versions.open(focus);
+  }
+  /** `keep` : une autre colonne prend sa place, et la largeur que l'app a donnée. */
+  function closeVersions(keep = false) {
+    if (!verOn || (paneWait && !keep)) return;
+    settleStretch();
+    const held = [verEl, verBar].some((el) => el.contains(document.activeElement)), away = !!peek;
+    const b = document.body.classList;
+    // Le volet se resserre sur la liste ; la page, elle, ne bouge pas.
+    if (verWide && !keep && parent !== window) { widened = false; holdPt = ptPx; b.add("ver-out"); askPane("restore", 0); }
+    verOn = verWide = false;
+    b.remove("ver-on", "ver-under", "ver-wait");
+    showVerBtn();
+    versions.closed();
+    if (away) leavePeek(keep ? "back" : "type"); else layoutCards();
+    if (held && !keep && document.activeElement !== paper && !backToText(pageSel())) verBtn.focus({ preventScroll: true });
+    textSel = null;
+  }
+  verBtn.addEventListener("click", () => (verOn ? closeVersions() : openVersions(keyboardLast)));
+  // Écrire devant une version : la page n'a pas le clavier, mais on dit pourquoi.
+  document.addEventListener("keydown", (e) => {
+    const t = e.target as Element | null;
+    if (!peek || openMenu || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    if (t && t !== document.body && t !== document.documentElement) return;
+    if (/^(Enter|Backspace|Delete)$/.test(e.key) || (e.key !== " " && [...e.key].length === 1)) refuse();
+  });
+
   // ------------------------------------------------- relecture du disque
+  /** Ce que l'agent a posé pour les fiches : brouillons, vérifications finies. */
+  function pollCards(s: { drafts?: Record<string, AgentDraft>; checks?: Record<string, number> }) {
+    const sig = JSON.stringify(s.drafts || {});
+    if (sig !== agentDraftsSig) { agentDraftsSig = sig; takeAgentDrafts(s.drafts || {}); }
+    // L'agent a fini une vérification (atelier_docx checked).
+    const done = s.checks || {};
+    let ended = false;
+    for (const [id, st] of checking) {
+      const at = done[String(id)];
+      if (!st.done && typeof at === "number" && at >= st.at - 1000) { st.done = Date.now(); ended = true; }
+    }
+    if (ended) renderCards();
+    for (const [id, since] of asking) {
+      if (Date.now() - since > ASK_TIMEOUT_MS) { asking.delete(id); renderCards(); status("Aucun brouillon reçu : voir la réponse dans le chat", true); }
+    }
+  }
   async function poll() {
     if (document.hidden || !model || pend.length || inflight || structBusy || stretch) return;
     try {
       const s = await api(`/docx/stat?path=${enc(PATH)}`);
-      const sig = JSON.stringify(s.drafts || {});
-      if (sig !== agentDraftsSig) { agentDraftsSig = sig; takeAgentDrafts(s.drafts || {}); }
-      // L'agent a fini une vérification (atelier_docx checked).
-      const done: Record<string, number> = s.checks || {};
-      let ended = false;
-      for (const [id, st] of checking) {
-        const at = done[String(id)];
-        if (!st.done && typeof at === "number" && at >= st.at - 1000) { st.done = Date.now(); ended = true; }
-      }
-      if (ended) renderCards();
-      for (const [id, since] of asking) {
-        if (Date.now() - since > ASK_TIMEOUT_MS) { asking.delete(id); renderCards(); status("Aucun brouillon reçu : voir la réponse dans le chat", true); }
-      }
+      if (!peek) pollCards(s);
+      // Le document, aussi quand une version est à sa place.
+      const here = () => (peek ? peek.next ?? peek.live : model!);
+      // La liste des versions suit ce qui est enregistré, pas chaque frappe.
+      if (verOn && !(s.pending > 0)) versions.saved(typeof s.revision === "string" ? s.revision : here().revision);
       // En séance, le serveur donne sa révision : le fichier réécrit d'un
       // coup (nouvelle date) n'est pas un document changé.
-      if ((typeof s.revision === "string" ? s.revision === model.revision : s.mtime === model.mtime) && s.openInWord === model.openInWord) return;
+      if ((typeof s.revision === "string" ? s.revision === here().revision : s.mtime === here().mtime) && s.openInWord === here().openInWord) return;
       if (pend.length || inflight || structBusy) return;
       const fresh: Model = await api(`/docx/model?path=${enc(PATH)}`);
       // Un geste parti pendant la lecture : son retour fait foi, pas ce modèle.
       if (pend.length || inflight || structBusy) return;
-      if (fresh.revision === model.revision) { model.mtime = fresh.mtime; model.openInWord = fresh.openInWord; notice.classList.toggle("show", fresh.openInWord); return; }
+      const now = here();
+      if (fresh.revision === now.revision) { now.mtime = fresh.mtime; now.openInWord = fresh.openInWord; if (!peek) notice.classList.toggle("show", fresh.openInWord); return; }
       applyModel(fresh, "keep", true);
-      status("Document relu : modifié par l'agent ou par Word");
+      if (!peek) status("Document relu : modifié par l'agent ou par Word");
     } catch { /* fichier momentanément remplacé : on réessaie */ }
   }
 
@@ -9047,10 +9385,11 @@
   const liveCore = W.AtelierStudioCore;
   const live = W.__atelierPost && liveCore?.createLiveContextPublisher ? liveCore.createLiveContextPublisher({
     build: () => {
-      if (!model || !PATH.startsWith("/")) return null;
-      const sel = readSel();
+      const m = peek ? peek.next ?? peek.live : model;
+      if (!m || !PATH.startsWith("/")) return null;
+      const sel = peek ? null : readSel();
       const inPaper = !!sel && paper.contains(getSelection()?.anchorNode ?? null);
-      const open = model.comments.filter((c) => !c.done && (c.parent === undefined || c.parent === null) && c.text.trim());
+      const open = m.comments.filter((c) => !c.done && (c.parent === undefined || c.parent === null) && c.text.trim());
       const comments = open.slice(0, 10).map((c) => ({ text: c.text.slice(0, 600), ...(c.quote ? { quote: c.quote.slice(0, 300) } : {}) }));
       return {
         path: PATH, name: NAME, kind: "docx",
