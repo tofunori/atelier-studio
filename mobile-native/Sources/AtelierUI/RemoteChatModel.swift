@@ -508,10 +508,14 @@ import SwiftUI
         defer { if !["heartbeat", "usage"].contains(kind) { scheduleSave() } }
         let text = event["text"] as? String ?? event["message"] as? String ?? event["result"] as? String ?? ""
         if kind == "started" { if !completedTurns.contains(turn) { activeTurns.insert(turn); running = true }; return }
-        if kind == "done" {
+        let stopped = event["stopped"] as? Bool == true
+        if kind == "done" || (kind == "error" && stopped) {
             let wasRunning = running
             if meta["turnId"] == nil { completedTurns.formUnion(activeTurns); activeTurns.removeAll() }
             completedTurns.insert(turn); activeTurns.remove(turn); running = !activeTurns.isEmpty
+            // Une réponse arrêtée à la demande n’a pas échoué : ni erreur ni
+            // alerte. La file attend un geste, comme après « Arrêter » ici.
+            if stopped, wasRunning, let selected { pausedQueues.insert(selected.id) }
             // A completion can arrive while the socket is reconnecting or while
             // a send response is replayed. Publish the revision in both cases;
             // the document view uses it to refresh the remote file. Suppress
@@ -519,10 +523,10 @@ import SwiftUI
             // response.
             if wasRunning, !failedTurns.contains(turn) {
                 if replayingHistory {
-                    replayCompletionPending = true
+                    replayCompletionPending = replayCompletionPending || !stopped
                 } else {
                     completedResponse = UUID()
-                    if live, !isPreview, let selected {
+                    if live, !isPreview, !stopped, let selected {
                         NativeNotifications.received(thread: selected.id, title: selected.title)
                     }
                 }

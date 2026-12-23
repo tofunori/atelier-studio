@@ -46,6 +46,18 @@ final class NativeExperienceTests: XCTestCase {
         XCTAssertEqual(workspace.chat.completedResponse,completion)
         XCTAssertTrue(workspace.chat.pausedQueues.contains("t"))
     }
+    @MainActor func testStoppedResponseIsNotAnErrorAndHoldsTheQueue() {
+        for end in [["kind":"error","message":"interrupted"],["kind":"done","ok":false,"result":"tour interrompu"]] as [[String:Any]] {
+            let workspace = WorkspaceModel(), chat = workspace.chat
+            chat.select(.init(id:"t",title:"T",provider:"claude",model:nil,projectId:nil,status:"running"),workspace:workspace)
+            chat.apply(["kind":"started","meta":["turnId":"t1"]])
+            chat.apply(end.merging(["stopped":true,"meta":["turnId":"t1","eventId":"fin"]]) { $1 })
+            XCTAssertNil(chat.error)
+            XCTAssertFalse(chat.running)
+            XCTAssertTrue(chat.rows.isEmpty)
+            XCTAssertTrue(chat.pausedQueues.contains("t"))
+        }
+    }
     @MainActor func testDocumentResumePreservesUnsavedSourceAndPosition() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:directory) }
