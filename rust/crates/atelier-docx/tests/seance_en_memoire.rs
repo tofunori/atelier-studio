@@ -373,6 +373,42 @@ fn une_entree_au_debut_ne_renvoie_pas_tout_le_document() {
     }
 }
 
+/// Un tableau de moins au début change le rang de tous les tableaux suivants,
+/// que porte chacune de leurs cellules : seul le décalage voyage.
+#[test]
+fn un_tableau_de_moins_au_debut_ne_renvoie_pas_les_suivants() {
+    let para = |text: String| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let row = |k: usize| format!("<w:tr><w:tc><w:tcPr/>{}</w:tc><w:tc><w:tcPr/>{}</w:tc></w:tr>", para(format!("Bande {k}")), para("0,42".into()));
+    let mut body = Vec::new();
+    for k in 0..100 {
+        body.push(para(format!("Bassin {k}, albédo moyen de la fin de l'été.")));
+        body.push(format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>{}{}</w:tbl>", row(1), row(2)));
+    }
+    body.push(para("Fin.".into()));
+    let (_d, path) = temp_doc(&with_body(&body).to_bytes().unwrap());
+    let mut s = Session::open(&path).unwrap();
+    let mut shown = full(&s);
+    let whole = serde_json::to_vec(&shown).unwrap().len();
+    let table = |m: &Value| m["paragraphs"].as_array().unwrap().iter().rev().find_map(|p| p["cell"][0].as_u64());
+    assert_eq!(table(&shown), Some(99));
+    for (g, tracked, last) in [
+        (json!({"op": "delete_table", "paragraph": "p1"}), true, 99),
+        (json!({"op": "delete_table", "paragraph": "p6"}), false, 98),
+        (json!({"op": "delete_range", "paragraph": "p5", "start": 3, "to": "p11", "end": 0, "with": ""}), false, 97),
+        (json!({"op": "accept_all", "author": null}), true, 96),
+    ] {
+        let rev = s.revision().to_string();
+        let a = s.apply(Some(&rev), &g, tracked, &sig("Thierry")).unwrap_or_else(|e| panic!("{g} : {e}"));
+        let next = apply_delta(&shown, &a.delta).unwrap_or_else(|| panic!("{g} : delta inapplicable"));
+        assert_eq!(next, full(&s), "{g} : delta ≠ modèle complet");
+        assert_eq!(table(&next), Some(last), "{g}");
+        let sent = serde_json::to_vec(&a.delta).unwrap().len();
+        assert!(sent < 5_000, "{g} : {sent} octets renvoyés sur {whole}");
+        println!("{g} : {sent} octets sur {whole}");
+        shown = next;
+    }
+}
+
 /// Titres numérotés : un titre de plus au début change le numéro de tous les
 /// suivants, jusqu'au bout du document. Seuls les numéros voyagent.
 #[test]

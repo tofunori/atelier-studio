@@ -1146,7 +1146,7 @@ mod tests {
         // Thierry accepte une retouche de Christophe : elle disparaît du fichier...
         let origin = atelier_docx::history::Origin { source: "panneau", author: "Thierry", label: "accepter" };
         let sig = atelier_docx::Signature::now("Thierry");
-        atelier_docx::edit_file_as(&path, None, &origin, |d| ops::apply(d, &Op::Accept { id: 106 }, true, &sig)).unwrap();
+        atelier_docx::edit_file_as(&path, None, &origin, |d| ops::apply(d, &Op::Accept { id: 101 }, true, &sig)).unwrap();
         // ... mais le bilan part de la version reçue, gardée par l'historique.
         let out = run(root, "claude", "review_progress", &json!({"path": "article.docx"})).unwrap();
         let text = out["text"].as_str().unwrap();

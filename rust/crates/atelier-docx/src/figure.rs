@@ -677,7 +677,7 @@ pub(crate) fn settle_all(docx: &mut Docx, decision: Decision, author: Option<&st
             break;
         }
         let model = docx.model()?;
-        let next = model.changes.iter().find(|c| c.group == Some(c.id) && !tried.contains(&c.id) && author.is_none_or(|a| c.author == a));
+        let next = model.changes.iter().find(|c| c.group == Some(c.id) && !c.kind.starts_with("row-") && !tried.contains(&c.id) && author.is_none_or(|a| c.author == a));
         let Some(lead) = next.map(|c| c.id) else { break };
         tried.insert(lead);
         if let Some((ids, old, new)) = group_of(&model, lead)

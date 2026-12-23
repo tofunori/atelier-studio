@@ -28,12 +28,13 @@ pub struct Batch {
 /// Accepte ou refuse le suivi `id` du corps du document. Dans une
 /// équation, le geste entier : les marques posées en même temps par le
 /// même auteur (une correction en LaTeX barre et ajoute en plusieurs).
+/// De même pour des rangées de tableau ajoutées ou barrées ensemble.
 pub fn decide(docx: &mut Docx, id: u32, decision: Decision) -> Result<()> {
     decide_group(docx, id, decision).map(|_| ())
 }
 
-/// [`decide`], qui rend les suivis décidés avec `id` (son geste dans une
-/// équation, `id` compris) : une suite de décisions saute ceux-là.
+/// [`decide`], qui rend les suivis décidés avec `id` (son geste, `id`
+/// compris) : une suite de décisions saute ceux-là.
 pub fn decide_group(docx: &mut Docx, id: u32, decision: Decision) -> Result<Vec<u32>> {
     // Une seule lecture du XML dans le cas courant : dans un gros manuscrit,
     // chacune coûte plus que la décision elle-même.
@@ -48,6 +49,11 @@ pub fn decide_group(docx: &mut Docx, id: u32, decision: Decision) -> Result<Vec<
             && let Some(ids) = crate::figure::settle(docx, id, decision)?
         {
             return Ok(ids);
+        }
+        // Des rangées entières, avec ce qu'elles contiennent.
+        if let Some(rows) = crate::table::row_gesture_of(node) {
+            decide_set(docx, &rows.ids, decision)?;
+            return Ok(rows.ids);
         }
         let mut group = math_group(node);
         let out = settle_marks(&src, &marks, decision)?;

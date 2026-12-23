@@ -252,7 +252,7 @@ fn runs_on(mut p: Node, below: bool) -> bool {
 }
 
 /// Suivis posés sur la marque du paragraphe.
-fn mark_revs<'a, 'i>(p: Node<'a, 'i>) -> impl Iterator<Item = (RevKind, Node<'a, 'i>)> {
+pub(crate) fn mark_revs<'a, 'i>(p: Node<'a, 'i>) -> impl Iterator<Item = (RevKind, Node<'a, 'i>)> {
     w_child(p, "pPr").and_then(|n| w_child(n, "rPr")).into_iter().flat_map(|n| n.children()).filter_map(|n| Some((RevKind::of(n)?, n)))
 }
 

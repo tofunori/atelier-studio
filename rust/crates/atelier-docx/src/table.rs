@@ -5,12 +5,90 @@
 //! directement : Word ne les suit pas de façon fiable d'une version à l'autre.
 
 use crate::edit::{next_ids, rev_attrs};
-use crate::erase::{Erased, Eraser, own_row, row_rev};
+use crate::erase::{Erased, Eraser, own_row, row_rev, rows_of};
+use crate::model::change_kind;
 use crate::story::parse_ref;
-use crate::xml::{self, is_w, w_attr, w_child};
+use crate::xml::{self, id_of, is_w, w_attr, w_child};
 use crate::{Docx, Result, Signature, err, walk};
 use roxmltree::{Document, Node};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+
+/// Des rangées voisines ajoutées, ou barrées, d'un même geste, avec ce qu'il
+/// a touché dedans : un tableau supprimé se lit et se décide d'un coup, pas
+/// cellule par cellule.
+pub(crate) struct RowGesture {
+    /// Ses suivis, dans l'ordre du texte : celui de sa première rangée d'abord.
+    pub ids: Vec<u32>,
+    /// « tableau », « ligne de tableau » ou « 3 lignes de tableau ».
+    pub name: String,
+}
+
+/// La marque d'une rangée barrée (d'abord) ou ajoutée.
+fn row_mark<'a, 'i>(tr: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    row_rev(tr, "del").or_else(|| row_rev(tr, "ins"))
+}
+
+/// Les gestes sur des rangées entières sous `root`, dans l'ordre du texte.
+pub(crate) fn row_gestures(root: Node) -> Vec<RowGesture> {
+    let uses = |nodes: &[Node]| {
+        let mut n: HashMap<u32, usize> = HashMap::new();
+        for id in nodes.iter().flat_map(|n| n.descendants()).filter(|n| change_kind(*n).is_some()).filter_map(id_of) {
+            *n.entry(id).or_default() += 1;
+        }
+        n
+    };
+    let everywhere = uses(&[root]);
+    let alike = |a: Node, b: Node| match (row_mark(a), row_mark(b)) {
+        (Some(m), Some(n)) => m.tag_name() == n.tag_name() && ["author", "date"].iter().all(|k| w_attr(m, k) == w_attr(n, k)),
+        _ => false,
+    };
+    let mut out: Vec<RowGesture> = Vec::new();
+    // Rangées déjà prises : un tableau logé dans l'une d'elles part avec elle.
+    let mut taken: Vec<Range<usize>> = Vec::new();
+    for tbl in root.descendants().filter(|n| is_w(*n, "tbl")) {
+        if taken.iter().any(|r| r.contains(&tbl.range().start)) {
+            continue;
+        }
+        let rows = rows_of(tbl);
+        for run in rows.chunk_by(|a, b| alike(*a, *b)) {
+            let Some(first) = row_mark(run[0]) else { continue };
+            // Ce qu'on ajoute dans une rangée ajoutée part ou reste avec
+            // elle ; dans une rangée barrée, ce qui l'était déjà garde son sort.
+            let added = is_w(first, "ins");
+            let same = |n: Node| w_attr(n, "author") == w_attr(first, "author") && (added || w_attr(n, "date") == w_attr(first, "date"));
+            let kinds: &[&str] = if added { &["ins", "moveTo", "paragraph-ins", "row-ins"] } else { &["del", "moveFrom", "paragraph-del", "row-del"] };
+            // Un identifiant qui sert aussi ailleurs (LibreOffice en
+            // réutilise) reste à part : rien ne doit être caché.
+            let here = uses(run);
+            let mut ids: Vec<u32> = Vec::new();
+            let mut seen: HashSet<u32> = HashSet::new();
+            for n in run.iter().flat_map(|tr| tr.descendants()) {
+                let Some(id) = id_of(n).filter(|_| change_kind(n).is_some_and(|k| kinds.contains(&k.as_str())) && same(n)) else { continue };
+                if here.get(&id) == everywhere.get(&id) && seen.insert(id) {
+                    ids.push(id);
+                }
+            }
+            if ids.first().copied() != id_of(first) {
+                continue;
+            }
+            taken.extend(run.iter().map(|tr| tr.range()));
+            let name = match run.len() {
+                n if n == rows.len() => "tableau".into(),
+                1 => "ligne de tableau".into(),
+                n => format!("{n} lignes de tableau"),
+            };
+            out.push(RowGesture { ids, name });
+        }
+    }
+    out
+}
+
+/// Le geste sur des rangées entières dont fait partie le suivi `node`.
+pub(crate) fn row_gesture_of(node: Node) -> Option<RowGesture> {
+    let id = id_of(node).filter(|_| node.ancestors().any(|a| is_w(a, "tr") && row_mark(a).is_some()))?;
+    row_gestures(node.document().root_element()).into_iter().find(|g| g.ids.contains(&id))
+}
 
 /// Le paragraphe `paragraph`, s'il est dans une cellule : sa cellule, sa
 /// ligne et son tableau (le plus proche).

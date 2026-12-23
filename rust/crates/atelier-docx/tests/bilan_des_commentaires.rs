@@ -49,10 +49,11 @@ fn chaque_commentaire_du_relecteur_retrouve_son_passage_d_alors_et_d_aujourd_hui
     // Un mois de corrections dans Atelier.
     thierry(&path, Op::Accept { id: 101 });
     thierry(&path, Op::Accept { id: 102 });
+    // La rangée ajoutée part avec ses deux cellules : les rangs suivants reculent.
     thierry(&path, Op::Reject { id: 106 });
     thierry(&path, Op::Resolve { id: 1, done: Some(true) });
     thierry(&path, Op::Reply { parent: id_of(&path, "Quelle version"), text: "Celle de 2009, précisé.".into() });
-    thierry(&path, Op::Replace { paragraph: Some("p12".into()), find: "Sirguey et al.".into(), occurrence: None, with: "Sirguey et al. (2009)".into() });
+    thierry(&path, Op::Replace { paragraph: Some("p10".into()), find: "Sirguey et al.".into(), occurrence: None, with: "Sirguey et al. (2009)".into() });
     thierry(&path, Op::DeleteComment { id: id_of(&path, "mois exact") });
 
     let keep = reviewer_filter(Some("christophe"), "Thierry");
@@ -79,9 +80,9 @@ fn chaque_commentaire_du_relecteur_retrouve_son_passage_d_alors_et_d_aujourd_hui
     assert!(phrase.now.as_ref().is_some_and(|c| !c.done));
 
     // Ses suivis : les deux de p1 acceptés (même « On », trop court seul :
-    // jugé avec le texte autour), Z3 refusé dans une cellule désormais vide
-    // (rien ne la retrouve : décidé), les huit autres en attente.
-    assert_eq!((r.marks.accepted, r.marks.rejected, r.marks.pending, r.marks.decided), (2, 0, 8, 1), "{:?}", r.marks);
+    // jugé avec le texte autour), la rangée de Z3 refusée avec ses deux
+    // cellules (rien ne les retrouve : décidés), les six autres en attente.
+    assert_eq!((r.marks.accepted, r.marks.rejected, r.marks.pending, r.marks.decided), (2, 0, 6, 3), "{:?}", r.marks);
 
     let text = bilan::render(&r, "Chap_revCK.docx", &label, 1);
     println!("{text}");

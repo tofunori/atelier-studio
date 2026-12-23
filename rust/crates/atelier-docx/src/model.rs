@@ -1,13 +1,15 @@
 //! Vue du document pour l'interface et pour l'agent.
 
+use crate::math::View;
 use crate::story::{ENDNOTES, FOOTNOTES, Scope};
+use crate::erase::row_rev;
 use crate::format::StyleInfo;
 use crate::layout::{Look, Page, Styles};
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
 use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
-use crate::{COMMENTS, COMMENTS_EXT, Docx, Result};
+use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, views};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -73,6 +75,12 @@ pub struct Para {
     /// [tableau, ligne, cellule]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell: Option<[u32; 3]>,
+    /// Absent de la Lecture : barré en entier, ou sa ligne de tableau l'est.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_read: bool,
+    /// Absent de l'Original : ajouté en entier, ou sa ligne de tableau l'est.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_original: bool,
     /// Suivi sur la marque de paragraphe (paragraphe inséré ou fusionné).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark_change: Option<u32>,
@@ -108,6 +116,9 @@ pub struct Segment {
     /// ins, del, moveTo, moveFrom
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rev: Option<&'static str>,
+    /// Barré, mais ajouté d'abord : l'Original ne le montre pas non plus.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_original: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub editable: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -179,9 +190,11 @@ pub struct Change {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paragraph: Option<String>,
     pub text: String,
-    /// Figure déplacée : l'ancienne place barrée et la nouvelle ajoutée ne
-    /// font qu'un geste. Tous ses suivis portent l'identifiant du premier
-    /// de la nouvelle place, et se décident ensemble.
+    /// Plusieurs suivis d'un seul geste, décidés ensemble : tous portent
+    /// l'identifiant de l'un d'eux. Une figure déplacée (ancienne place
+    /// barrée, nouvelle ajoutée) : le premier de la nouvelle place. Des
+    /// rangées de tableau ajoutées ou barrées, avec leur contenu : celui de
+    /// la première rangée, dont `text` dit combien il y en a.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<u32>,
 }
@@ -309,6 +322,7 @@ fn seg_of(p: &walk::Piece, styles: &Styles) -> Segment {
         label,
         change: p.rev.map(|r| r.1),
         rev: p.rev.map(|r| r.0.name()),
+        no_original: p.added_first,
         editable: p.run.is_some(),
         comments: p.comments.clone(),
         whole: p.unit.is_some(),
@@ -376,8 +390,10 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
     let Some(root) = crate::story::container(doc, scope) else { return Ok(Vec::new()) };
     // Le corps compte aussi les suivis de sections (sectPr hors de body).
     let scan = if *scope == Scope::Body { doc.root_element() } else { root };
+    let mut rows = false;
     for node in scan.descendants().filter(|n| n.is_element()) {
         if let Some(kind) = change_kind(node) {
+            rows |= kind.starts_with("row-");
             let id = id_of(node).unwrap_or(0);
             if acc.by_id.contains_key(&id) {
                 continue;
@@ -426,10 +442,21 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
             }
     }
 
+    // Rangées de tableau : rattachées à leur premier paragraphe.
+    for tr in root.descendants().filter(|n| rows && is_w(*n, "tr")) {
+        let Some(pi) = tr.descendants().find_map(|n| para_index.get(&n.id())) else { continue };
+        for mark in ["ins", "del"].iter().filter_map(|k| row_rev(tr, k)) {
+            if let Some(&i) = id_of(mark).and_then(|id| acc.by_id.get(&id)) {
+                acc.changes[i].paragraph.get_or_insert_with(|| format!("{prefix}p{pi}"));
+            }
+        }
+    }
+
     let mut paragraphs = Vec::new();
     // Conteneur de chaque paragraphe : une figure et sa légende partagent le leur.
     let mut parents: Vec<Option<roxmltree::NodeId>> = Vec::new();
     let mut state = walk::State::default();
+    let (no_read, no_original) = (views::hidden(&para_nodes, View::Now), views::hidden(&para_nodes, View::Before));
     for (index, pref) in para_nodes.into_iter().enumerate() {
         let p = pref.node;
         parents.push(p.parent().map(|n| n.id()));
@@ -515,6 +542,8 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
                 v => v.to_string(),
             }),
             cell: pref.cell.map(|(t, r, c)| [t, r, c]),
+            no_read: no_read[index],
+            no_original: no_original[index],
             mark_change,
             text,
             mark: mark_of(ppr, &segments, styles),
@@ -527,6 +556,19 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
     if *scope == Scope::Body {
         crate::figure::blocks(&mut paragraphs, &parents, &sheet.captions, &acc.changes);
         crate::figure::pair(&paragraphs, &mut acc.changes);
+    }
+    if rows {
+        for g in crate::table::row_gestures(root) {
+            let at: Vec<usize> = g.ids.iter().filter_map(|id| acc.by_id.get(id).copied()).collect();
+            // Une figure déplacée depuis une rangée barrée garde son geste.
+            if at.iter().any(|i| acc.changes[*i].group.is_some()) {
+                continue;
+            }
+            acc.changes[at[0]].text = g.name;
+            for i in at {
+                acc.changes[i].group = Some(g.ids[0]);
+            }
+        }
     }
     // Espacement contextuel : rien entre deux paragraphes du même style.
     for k in 1..paragraphs.len() {

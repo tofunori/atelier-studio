@@ -588,7 +588,14 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
     if !model.changes.is_empty() {
         out.push_str("\nSuivis :\n");
         for c in &model.changes {
-            let _ = writeln!(out, "#{} {} {} {}{} « {} »", c.id, c.kind, c.author, c.date.get(..10).unwrap_or(""), c.paragraph.as_deref().map(|p| format!(" ({p})")).unwrap_or_default(), c.text);
+            // Des rangées de tableau ajoutées ou barrées d'un geste : une ligne pour toutes.
+            let rows = c.group.filter(|g| model.changes.iter().any(|x| x.id == *g && x.kind.starts_with("row-")));
+            if rows.is_some_and(|g| g != c.id) {
+                continue;
+            }
+            let with: Vec<String> = model.changes.iter().filter(|x| rows.is_some() && x.group == rows && x.id != c.id).map(|x| format!("#{}", x.id)).collect();
+            let with = if with.is_empty() { String::new() } else { format!(", d'un seul geste avec {}", with.join(" ")) };
+            let _ = writeln!(out, "#{} {} {} {}{} « {} »{with}", c.id, c.kind, c.author, c.date.get(..10).unwrap_or(""), c.paragraph.as_deref().map(|p| format!(" ({p})")).unwrap_or_default(), c.text);
         }
     }
     if !model.comments.is_empty() {

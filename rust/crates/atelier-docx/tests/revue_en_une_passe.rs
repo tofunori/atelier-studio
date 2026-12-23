@@ -6,6 +6,7 @@
 mod common;
 
 use atelier_docx::Docx;
+use atelier_docx::model::Change;
 use atelier_docx::ops::{Op, apply};
 use atelier_docx::review::{Decision, decide, decide_all, decide_all_one_by_one, decide_set};
 use common::*;
@@ -90,7 +91,11 @@ fn tout_accepter_ou_refuser_donne_le_meme_paquet_qu_un_par_un() {
 fn un_lot_de_suivis_comme_un_par_un() {
     for (name, d) in docs() {
         let mut m = d.clone();
-        let ids: Vec<u32> = m.model().unwrap().changes.iter().map(|c| c.id).step_by(2).collect();
+        // Un suivi sur deux ; un geste de plusieurs suivis (rangées de tableau,
+        // figure déplacée) y est en entier ou pas du tout, comme dans le tri.
+        let m = m.model().unwrap();
+        let picked = |x: &Change| m.changes.iter().step_by(2).any(|c| c.id == x.id || (c.group.is_some() && c.group == x.group));
+        let ids: Vec<u32> = m.changes.iter().filter(|c| picked(c)).map(|c| c.id).collect();
         if ids.is_empty() {
             continue;
         }

@@ -7,11 +7,13 @@
 //! - le fichier ne prend aucun défaut, et se relit pareil ;
 //! - effacer en suivi puis tout accepter vaut effacer sans suivi ;
 //! - effacer en suivi puis refuser ses suivis rend le document d'avant ;
+//! - la Lecture et l'Original ont les lignes vides qu'aura le document, tout
+//!   accepté ou tout refusé, et rien d'autre ;
 //! - joué sur un extrait du document (`batch`), le geste donne le même fichier.
 
 mod common;
 
-use atelier_docx::model::DocModel;
+use atelier_docx::model::{DocModel, Para, Segment};
 use atelier_docx::ops::{Op, apply};
 use atelier_docx::review::{Decision, decide_all, decide_set};
 use atelier_docx::{Docx, check};
@@ -236,6 +238,31 @@ fn text(m: &DocModel) -> Vec<String> {
     m.paragraphs.iter().map(|p| p.text.clone()).collect()
 }
 
+/// Le texte d'une vue, coupé seulement à ses lignes vides et à ses cellules :
+/// deux paragraphes que la vue joindrait s'y lisent encore l'un sous l'autre.
+/// Les lignes vides qui séparent deux tableaux n'y sont pas : le moteur en
+/// garde une quand rien d'autre ne les sépare plus.
+fn lines(m: &DocModel, hidden: impl Fn(&Para) -> bool, gone: impl Fn(&Segment) -> bool) -> Vec<String> {
+    let mut out: Vec<(Option<u32>, String)> = Vec::new();
+    let mut cell = None;
+    for p in m.paragraphs.iter().filter(|p| !hidden(p)) {
+        let text: String = p.segments.iter().filter(|s| !gone(s)).map(|s| s.text.as_str()).collect();
+        let table = p.cell.map(|c| c[0]);
+        if table.is_some() && cell.is_none() {
+            let blank = out.iter().rev().take_while(|(t, text)| t.is_none() && text.is_empty()).count();
+            if blank < out.len() && out[out.len() - blank - 1].0.is_some() {
+                out.truncate(out.len() - blank);
+            }
+        }
+        match out.last_mut().filter(|(_, t)| !t.is_empty() && !text.is_empty() && p.cell == cell) {
+            Some((_, t)) => t.push_str(&text),
+            None => out.push((table, text)),
+        }
+        cell = p.cell;
+    }
+    out.into_iter().map(|(_, text)| text).collect()
+}
+
 /// `xml` où les paragraphes nés du geste (absents de `before`) portent tous
 /// le même identifiant : seul compte qu'ils en aient un neuf.
 fn named(xml: &str, before: &str) -> String {
@@ -339,8 +366,15 @@ fn try_one(seed: u64, authors: &[&'static str], fresh: bool) -> bool {
     if stand_in || d.document_xml().contains("<w:sdt>") {
         return true;
     }
-    let during = seen(&tracked.model().unwrap());
+    let shown = tracked.model().unwrap();
+    let during = seen(&shown);
+    let mut refused = tracked.clone();
+    decide_all(&mut refused, Decision::Reject, None).unwrap();
+    let original = lines(&shown, |p| p.no_original, |s| s.rev == Some("ins") || s.no_original);
+    assert_eq!(original, lines(&refused.model().unwrap(), |_| false, |_| false), "{ctx}\nl'Original (à gauche) n'est pas le document refusé ; en suivi : {during:#?}");
     decide_all(&mut tracked, Decision::Accept, None).unwrap();
+    let read = lines(&shown, |p| p.no_read, |s| s.rev == Some("del"));
+    assert_eq!(read, lines(&tracked.model().unwrap(), |_| false, |_| false), "{ctx}\nla Lecture (à gauche) n'est pas le document accepté ; en suivi : {during:#?}");
     decide_all(&mut direct, Decision::Accept, None).unwrap();
     for (k, n) in check::problems(&mut reopen(&tracked)).unwrap() {
         assert!(n <= base.get(&k).copied().unwrap_or(0), "{ctx}\naccepté : défaut « {k} »");

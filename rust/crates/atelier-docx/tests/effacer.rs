@@ -469,6 +469,80 @@ fn commentaires_signets_et_notes_restent() {
 }
 
 #[test]
+fn le_modele_dit_ce_que_la_lecture_et_l_original_ne_montrent_pas() {
+    // Par paragraphe : `.` partout, `L` absent de la Lecture, `O` de l'Original, `x` des deux.
+    let seen = |d: &mut Docx| {
+        let sign = |p: &atelier_docx::model::Para| match (p.no_read, p.no_original) {
+            (false, false) => '.',
+            (true, false) => 'L',
+            (false, true) => 'O',
+            (true, true) => 'x',
+        };
+        d.model().unwrap().paragraphs.iter().map(sign).collect::<String>()
+    };
+    let mut d = with_body(&page());
+    assert_eq!(seen(&mut d), "........");
+    go(&mut d, json!({"op": "insert_row", "paragraph": "p2"}), true).unwrap();
+    assert_eq!(seen(&mut d), "....OO....");
+    // Tout le tableau s'en va : la ligne qu'on vient d'ajouter, sans trace.
+    go(&mut d, json!({"op": "delete_table", "paragraph": "p2"}), true).unwrap();
+    assert_eq!(seen(&mut d), "..LLLL..");
+    // Barrée par l'un, ajoutée par l'autre : ni en Lecture, ni dans l'Original.
+    let both = row(&format!("<w:trPr>{}{}</w:trPr>", rev("ins", 95, "Marie Roy", ""), rev("del", 96, "Thierry", "")), &["a1", "b1"]);
+    assert_eq!(seen(&mut with_body(&[table_of(&both), para("Fin.")])), "xx.");
+
+    let text = ["Un.", "Deux.", "Trois.", "Quatre."].map(para);
+    for (sel, want) in [
+        // De la fin d'un paragraphe à la fin d'un autre : pas de ligne vide de trop.
+        ("0:3 2:6", ".LL."),
+        ("0:1 1:5", ".L.."),
+        // Des paragraphes entiers, sans la dernière marque : sa ligne vide reste.
+        ("1:0 2:6", ".L.."),
+        ("1:0 3:0", ".LL."),
+        // Tout le document : il en reste une ligne vide.
+        ("0:0 3:7", "LLL."),
+    ] {
+        let mut d = with_body(&text);
+        go(&mut d, cut(sel, ""), true).unwrap();
+        assert_eq!(seen(&mut d), want, "{sel}");
+    }
+    // Une Entrée en fin de paragraphe, puis du texte : l'Original n'a pas de ligne vide.
+    let mut d = with_body(&text);
+    go(&mut d, cut("1:5 1:5", "\nNeuf.\nEncore."), true).unwrap();
+    assert_eq!(seen(&mut d), "..OO..");
+    // Le texte barré autour d'un tableau barré n'en fait qu'un, pas autour d'un tableau gardé.
+    let mut d = with_body(&page());
+    go(&mut d, cut("1:2 6:6", ""), true).unwrap();
+    assert_eq!(seen(&mut d).replace("LLLL", "T"), "..TL.");
+    // La fin d'un champ ne se voit pas, mais demande un paragraphe : devant un
+    // tableau elle garde sa ligne vide, ailleurs elle rejoint le suivant.
+    let refs = |after: String| [p("", &(BEGIN.to_string() + &t("Ref un"))), p("", &(t("Ref deux") + END)), after, para("Fin.")];
+    for (after, want, accepted) in [(table(), ".......", "Ref un /  / ["), (para("Suite."), ".L..", "Ref un / Suite. / Fin.")] {
+        let mut d = with_body(&refs(after));
+        go(&mut d, cut("1:0 2:0", ""), true).unwrap();
+        assert_eq!(seen(&mut d), want);
+        go(&mut d, json!({"op": "accept_all"}), true).unwrap();
+        let now = lines(&mut d);
+        assert!(now.starts_with(accepted), "{now}");
+    }
+}
+
+#[test]
+fn plusieurs_lignes_au_curseur_prennent_la_mise_en_forme_de_gauche() {
+    let bold = "<w:r><w:rPr><w:b/></w:rPr><w:t>gras</w:t></w:r>";
+    let body = [p("", &(bold.to_string() + &t(" maigre"))), para("Fin.")];
+    for tracked in [false, true] {
+        for (sel, want) in [("0:4 0:4", "[gras][X] / [Y] maigre / Fin."), ("0:0 0:0", "[X] / [Y][gras] maigre / Fin."), ("0:7 0:7", "[gras] maX / Yigre / Fin."), ("0:4 0:6", "[gras]X / Yaigre / Fin.")] {
+            let mut d = with_body(&body);
+            let done = go(&mut d, cut(sel, "X\nY"), tracked).unwrap();
+            assert_eq!(caret(&done), "1:1", "{sel}");
+            let shown: Vec<String> = d.model().unwrap().paragraphs.iter().map(|p| p.segments.iter().filter(|s| s.rev != Some("del")).map(|s| if s.b { format!("[{}]", s.text) } else { s.text.clone() }).collect()).collect();
+            assert_eq!(shown.join(" / ").replace("][", ""), want.replace("][", ""), "{sel}, suivi : {tracked}");
+        }
+    }
+}
+
+#[test]
 fn ce_qui_est_refuse_l_est_avec_sa_raison() {
     let mut d = open("christophe");
     let op = |a: &str, s: usize, b: &str, e: usize| json!({"op": "delete_range", "paragraph": a, "start": s, "to": b, "end": e});

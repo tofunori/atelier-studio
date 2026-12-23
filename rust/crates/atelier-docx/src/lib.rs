@@ -28,6 +28,7 @@
 //! - [`check`] : contrôle à chaque écriture (ce que Word refuserait).
 //! - [`history`] : versions reçues et annuler / rétablir, sur disque.
 //! - [`triage`] : tri des suivis par nature (fond, nombres, ponctuation, espaces).
+//! - `views` : ce que la Lecture et l'Original ne montrent pas.
 
 mod batch;
 pub mod bilan;
@@ -64,6 +65,7 @@ pub mod story;
 pub mod table;
 pub mod triage;
 pub mod unread;
+mod views;
 mod walk;
 mod xml;
 

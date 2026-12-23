@@ -643,11 +643,13 @@ pub fn recover_all() {
 }
 
 /// Une Entrée décale le rang de tout ce qui suit : les paragraphes du corps
-/// au rang `from` et après ont avancé de `by`.
+/// au rang `from` et après ont avancé de `by`, et leurs tableaux de `tables`
+/// (un tableau supprimé avant eux : −1).
 #[derive(Clone, Copy)]
 struct Shift {
     from: usize,
     by: isize,
+    tables: i64,
 }
 
 /// `p12` → `p13` ; toute autre référence (note, en-tête) ne bouge pas.
@@ -689,12 +691,12 @@ fn recount(a: &Para, b: &Para, rank: usize) -> Option<Value> {
     (x.label != y.label || x.read != y.read || x.original != y.original).then(|| json!([rank, y.label, y.read, y.original]))
 }
 
-/// Deux paragraphes identiques, `by` rangs plus loin : leur `id` (`p<rang>`)
-/// et la légende d'une figure, sa voisine, avancent ensemble. Leur numéro de
-/// liste peut compter autrement ([`recount`]).
-fn same_para(a: &Para, b: &Para, by: isize) -> bool {
+/// Deux paragraphes identiques, `by` rangs et `tables` tableaux plus loin :
+/// leur `id` (`p<rang>`) et la légende d'une figure, sa voisine, avancent
+/// ensemble. Leur numéro de liste peut compter autrement ([`recount`]).
+fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
     // Déstructuré : un champ ajouté à `Para` ne compile pas tant qu'il n'est pas comparé ici.
-    let Para { id: _, para_id, style, heading, num, align, cell, mark_change, text, segments, mark, look, shapes, figure } = a;
+    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure } = a;
     let caption = |p: &Option<crate::figure::FigureBlock>| p.as_ref().map(|f| f.caption.clone());
     *para_id == b.para_id
         && *text == b.text
@@ -703,13 +705,14 @@ fn same_para(a: &Para, b: &Para, by: isize) -> bool {
         && *heading == b.heading
         && same_num(num, &b.num)
         && *align == b.align
-        && *cell == b.cell
+        && cell.map(|[t, r, c]| (i64::from(t) + tables, r, c)) == b.cell.map(|[t, r, c]| (i64::from(t), r, c))
+        && (*no_read, *no_original) == (b.no_read, b.no_original)
         && *mark_change == b.mark_change
         && *mark == b.mark
         && *look == b.look
         && *shapes == b.shapes
         && match (caption(figure), caption(&b.figure)) {
-            (Some(x), Some(y)) => same_ref(&x, &y, Shift { from: 0, by }),
+            (Some(x), Some(y)) => same_ref(&x, &y, Shift { from: 0, by, tables }),
             (x, y) => x == y,
         }
 }
@@ -731,22 +734,24 @@ fn splice<T: Serialize>(b: &[T], [start, remove, insert]: [usize; 3]) -> Value {
 
 /// Delta du modèle `a` (révision `base`) au modèle `b` : les listes longues
 /// en plages à remplacer, le reste en entier quand il change. Quand des
-/// paragraphes s'ajoutent ou s'en vont, `shift` (`{from, by}`) dit de
+/// paragraphes s'ajoutent ou s'en vont, `shift` (`{from, by, tables}`) dit de
 /// combien avancent les rangs qui suivent, partout où ils sont cités : les
 /// paragraphes eux-mêmes, la légende d'une figure, les suivis et les
-/// commentaires. `labels` recompte de même les listes : un titre numéroté de
+/// commentaires ; et ceux des tableaux. `labels` recompte de même les listes : un titre numéroté de
 /// plus change le numéro de tous les suivants, pas leur texte. Une Entrée au
 /// début d'une thèse tient ainsi en quelques Ko.
 pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, base: &str) -> Value {
     let mut d = json!({"base": base, "revision": b.revision});
     let by = b.paragraphs.len() as isize - a.paragraphs.len() as isize;
-    let mut shift = Shift { from: a.paragraphs.len(), by };
-    let changed = span(&a.paragraphs, &b.paragraphs, |x, y| same_para(x, y, 0), |x, y| same_para(x, y, by));
+    let last_table = |m: &DocModel| m.paragraphs.iter().rev().find_map(|p| p.cell).map_or(0, |[t, ..]| i64::from(t));
+    let tables = last_table(b) - last_table(a);
+    let mut shift = Shift { from: a.paragraphs.len(), by, tables };
+    let changed = span(&a.paragraphs, &b.paragraphs, |x, y| same_para(x, y, 0, 0), |x, y| same_para(x, y, by, tables));
     if let Some(s) = changed {
         shift.from = s[0] + s[1];
         d["paragraphs"] = splice(&b.paragraphs, s);
-        if by != 0 {
-            d["shift"] = json!({"from": shift.from, "by": by});
+        if by != 0 || tables != 0 {
+            d["shift"] = json!({"from": shift.from, "by": by, "tables": tables});
         }
     }
     let [start, remove, insert] = changed.unwrap_or([a.paragraphs.len(), 0, 0]);
@@ -800,7 +805,7 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
         return None;
     }
     let mut m = model.clone();
-    let shift = d.get("shift").and_then(|s| Some(Shift { from: s.get("from")?.as_u64()? as usize, by: s.get("by")?.as_i64()? as isize }));
+    let shift = d.get("shift").and_then(|s| Some(Shift { from: s.get("from")?.as_u64()? as usize, by: s.get("by")?.as_i64()? as isize, tables: s.get("tables")?.as_i64()? }));
     // Un rang cité par `at` avance avec les autres.
     let advance = |at: Option<&mut Value>, s: Shift| {
         if let Some(v) = at && let Some(id) = v.as_str().and_then(|id| moved(id, s)) {
@@ -810,7 +815,10 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
     if let Some(s) = shift {
         for p in m.get_mut("paragraphs")?.as_array_mut()?.iter_mut().skip(s.from) {
             advance(p.get_mut("id"), s);
-            advance(p.pointer_mut("/figure/caption"), Shift { from: 0, by: s.by });
+            advance(p.pointer_mut("/figure/caption"), Shift { from: 0, ..s });
+            if let Some(t) = p.pointer_mut("/cell/0") {
+                *t = json!(t.as_i64()? + s.tables);
+            }
         }
         for key in ["changes", "comments"] {
             for c in m.get_mut(key)?.as_array_mut()? {
