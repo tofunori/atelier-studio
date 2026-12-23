@@ -2502,16 +2502,11 @@ async fn handle_setup_status(state: &AppState, only: Option<&[String]>) -> Vec<S
 
 async fn handle_get_usage(state: &AppState) -> Vec<String> {
     let entries = get_all_ledgers(&state.ledger_dir(), 500);
-    let today = iso_now().chars().take(10).collect::<String>(); // YYYY-MM-DD
+    let now = chrono::Local::now();
     let mut models = serde_json::Map::new();
     for e in entries {
         let ts = e.get("ts").and_then(|v| v.as_str()).unwrap_or("");
-        if !ts.starts_with(&today) && !ts.is_empty() {
-            // also accept Date.toDateString-ish by checking calendar day via ISO only
-            continue;
-        }
-        // Node uses toDateString local; we use UTC day of ISO — acceptable R9 PARTIAL.
-        if ts.is_empty() {
+        if !crate::usage::same_day(ts, &now) {
             continue;
         }
         let key = e

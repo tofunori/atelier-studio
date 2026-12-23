@@ -18,6 +18,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRightIcon, RefreshCwIcon, ServerIcon, SquareTerminalIcon } from "lucide-react";
 import { clockText } from "../lib/dateText";
+import { fmtSpan } from "../lib/duration";
+import { formatPercent } from "../lib/formatNumber";
 import { t } from "../lib/i18n";
 import { wsSend } from "../lib/wsBus";
 import { clusterSshCommand, useIntegrations, type IntegrationsEffective } from "../lib/integrations";
@@ -26,7 +28,7 @@ import NarvalSurface from "./NarvalSurface";
 import { ComputeHostsView } from "./ComputeHostsView";
 import { RunFact, RunFacts, RunGroup, RunLine } from "./compute/RunList";
 import type { RunTone } from "./compute/RunMark";
-import { formatDuration, formatTimestamp, toMs } from "./compute/runTime";
+import { formatTimestamp, toMs } from "./compute/runTime";
 import { ScrollArea } from "./shadcn/scroll-area";
 import { Skeleton } from "./shadcn/skeleton";
 import { BarGap, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
@@ -147,12 +149,12 @@ export function isFinished(state: string) {
 function runTimes(run: ComputeRun, now: number) {
   const started = toMs(run.startedAt);
   if (!isFinished(run.state)) {
-    return started == null ? "" : t("calculs.since", { time: formatDuration(now - started) });
+    return started == null ? "" : t("calculs.since", { time: fmtSpan(now - started) });
   }
   const ended = toMs(run.endedAt) ?? toMs(run.lastActivityAt);
   const parts: string[] = [];
-  if (started != null && toMs(run.endedAt) != null) parts.push(formatDuration(toMs(run.endedAt)! - started));
-  if (ended != null) parts.push(t("calculs.ago", { time: formatDuration(now - ended) }));
+  if (started != null && toMs(run.endedAt) != null) parts.push(fmtSpan(toMs(run.endedAt)! - started));
+  if (ended != null) parts.push(t("calculs.ago", { time: fmtSpan(now - ended) }));
   return parts.join(" · ");
 }
 
@@ -186,7 +188,7 @@ function runPart(run: ComputeRun): number | null {
 function runWord(run: ComputeRun) {
   if (run.lastKnownAt != null) return t("calculs.last-known", { state: stateLabel(run.state) });
   const part = runPart(run);
-  if (run.state === "running" && part != null) return `${Math.round(part * 100)} %`;
+  if (run.state === "running" && part != null) return formatPercent(part * 100);
   if (run.state === "failed" && typeof run.exitCode === "number" && run.exitCode !== 0) {
     return t("calculs.state-failed-code", { code: run.exitCode });
   }
@@ -594,7 +596,7 @@ export default function CalculsSurface({ visible, onOpenTerminal, paneControls }
           {observedMs != null && observedAge != null && (
             <span className="calculs-observed" title={clockText(observedMs)}>
               {!stale && observedAge < CLOCK_MS ? t("calculs.observed-now")
-                : t(stale ? "calculs.observed-stale" : "calculs.observed-ago", { time: formatDuration(observedAge) })}
+                : t(stale ? "calculs.observed-stale" : "calculs.observed-ago", { time: fmtSpan(observedAge) })}
             </span>
           )}
         </SurfaceFoot>

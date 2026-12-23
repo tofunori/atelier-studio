@@ -111,7 +111,7 @@ describe("CalculsSurface", () => {
     expect(rows.map((row) => row.getAttribute("data-run-state"))).toEqual(["running", "queued", "completed"]);
     expect(rows[0].textContent).toContain("Export GEE");
     expect(rows[0].textContent).toContain("NAS · docker");
-    expect(rows[0].textContent).toContain("40 %");
+    expect(rows[0].textContent).toContain("40%");
     expect(screen.getByText(/actualisé à l’instant|updated just now/i)).toBeTruthy();
     // pas de terminal pour « Tous » : aucun hôte distant ciblé
     expect(screen.queryByRole("button", { name: /^terminal$/i })).toBeNull();

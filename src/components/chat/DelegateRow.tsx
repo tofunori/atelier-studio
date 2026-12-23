@@ -1,7 +1,7 @@
 import { RowButton } from "../ui/RowButton";
 import { t } from "../../lib/i18n";
 import type { DelegatedState } from "../../lib/threadLinks";
-import { fmtClock } from "./clock";
+import { fmtClock } from "../../lib/duration";
 import { LiveClock } from "./LiveClock";
 import { Tick, ToolStateGlyph } from "./toolPresentation";
 

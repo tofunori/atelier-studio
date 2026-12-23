@@ -6,6 +6,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, MessageSquareIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { useLocalImage } from "../hooks/useLocalImage";
+import { formatPercent } from "../lib/formatNumber";
 import type { OpenedPictures, ShownPicture } from "../lib/pictures";
 import { FigureGalleryBar } from "./FigureGalleryBar";
 import { IconButton, RowButton } from "./ui";
@@ -235,7 +236,7 @@ export function PictureViewer({ pictures, start, over, onClose }: Pick<OpenedPic
 
   const fitted = view == null;
   const several = pictures.length > 1;
-  const zoomLabel = fitted ? text.fit : `${Math.round(current.scale * 100)} %`;
+  const zoomLabel = fitted ? text.fit : formatPercent(current.scale * 100);
   const actions = picture.actions ? picture.actions(close) : path && threadId ? (
     <>
       <IconButton label={text.chat} title={text.chat} onClick={cite}>{Icon.chat}</IconButton>

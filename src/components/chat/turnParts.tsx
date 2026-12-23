@@ -7,7 +7,8 @@ import { wsSend } from "../../lib/wsBus";
 import { t } from "../../lib/i18n";
 import { openFileRef } from "./md";
 import { Tick, ToolGlyph } from "./toolPresentation";
-import { fmtClock } from "./clock";
+import { fmtClock } from "../../lib/duration";
+import { compactNumber } from "../../lib/formatNumber";
 
 export { LiveClock } from "./LiveClock";
 import { ActivityDisclosure, IconButton, RowButton, Tooltip } from "../ui";
@@ -413,14 +414,6 @@ export function citeLabel(name: string): string {
   return base.length > 34 ? base.slice(0, 33) + "…" : base;
 }
 
-export function formatPermInput(tool: string, input: Record<string, unknown>): { lang: string; text: string } {
-  const one = (v: unknown) => String(v ?? "").slice(0, 400);
-  if (tool === "Bash") return { lang: "bash", text: one((input as any).command) };
-  if ((input as any).file_path) return { lang: "", text: one((input as any).file_path) };
-  const s = JSON.stringify(input, null, 1);
-  return { lang: "json", text: s.length > 400 ? s.slice(0, 400) + "…" : s };
-}
-
 /** Puce ou numéro en tête de ligne — le raisonnement des modèles est écrit en
  * listes, et les rendre en bloc brut laissait les marqueurs traîner dans le
  * texte au lieu de structurer la lecture (comparaison Hermes 2026-08-21). */
@@ -605,16 +598,6 @@ export function ReasoningTrace({ texts }: { texts: string[] }) {
   );
 }
 
-const workDuration = fmtClock;
-
-/** 842 → « 842 », 8 214 → « 8.2k », 128 400 → « 128k » (tabular-nums en CSS,
- * point décimal quel que soit le locale — même rendu que Claude Code). */
-function fmtTokenCount(n: number): string {
-  if (n < 1000) return String(n);
-  const k = n / 1000;
-  return `${k >= 100 ? String(Math.round(k)) : k.toFixed(1).replace(/\.0$/, "")}k`;
-}
-
 /** Révélation différée d'une note d'attente (façon Hermes DRAFTING_REVEAL_MS) :
  *  assez longue pour qu'un appel dont les arguments arrivent en quelques frames
  *  ne strobose jamais une ligne, assez courte pour qu'une vraie attente soit
@@ -640,16 +623,16 @@ export function Working(
     const id = setTimeout(() => setNoteShown(note), NOTE_REVEAL_MS);
     return () => clearTimeout(id);
   }, [note]);
-  const duration = workDuration(Math.max(0, Date.now() - since));
+  const duration = fmtClock(Math.max(0, Date.now() - since));
   if (compact) return <span className="turn-activity-elapsed" title={t("chat.total-turn-duration", { duration })} aria-label={t("chat.total-turn-duration", { duration })}>{duration}</span>;
   return (
     <div className="working working-header">
       {/* Façon Hermes : le pulse + le temps suffisent — « Travaille depuis »
           ne disait rien que le pulse ne dise déjà (demande Thierry 2026-08-21). */}
-      <span className="working-label" aria-label={t("chat.working")}>
+      <span className="working-label">
         {duration}
         {tokens != null && tokens > 0 ? (
-          <span className="working-tokens">{t("chat.working-tokens", { n: fmtTokenCount(tokens) })}</span>
+          <span className="working-tokens">{t("chat.working-tokens", { n: compactNumber(tokens) })}</span>
         ) : null}
         {noteShown ? <span className="working-note">{noteShown}</span> : null}
       </span>
@@ -726,7 +709,7 @@ export function LiveThinking(
       return (
         <div className="thinking-live-indicator" role="status" aria-live="polite"
           title={t("chat.thinking-progress-hint")}>
-          <span className="turn-quiet">{t("chat.quiet-wait", { s: quietSeconds })}</span>
+          <span className="turn-quiet">{t("chat.quiet-wait", { time: fmtClock(quietSeconds * 1000) })}</span>
         </div>
       );
     }
@@ -742,7 +725,7 @@ export function LiveThinking(
         <span className="thinking-icon" aria-hidden="true"><ToolGlyph icon={{ cat: "thinking" }} /></span>
         <span className="thinking-label">{t(live ? "chat.thinking-live" : "chat.thinking")}</span>
         <Tick open={!replie} />
-        {live && showElapsed && penseeSecs > 0 && <span className="thinking-elapsed">{penseeSecs} s</span>}
+        {live && showElapsed && penseeSecs > 0 && <span className="thinking-elapsed">{fmtClock(penseeSecs * 1000)}</span>}
       </RowButton>
       {/* Réduit = petite fenêtre de quelques lignes calée sur la fin (demande
           Thierry 2026-08-21) ; déplié = flux complet façon Hermes. */}
@@ -798,7 +781,7 @@ export function PinBtn({ pinned, onClick }: { pinned: boolean; onClick: () => vo
         aria-pressed={pinned}
         className={`msg-action${pinned ? " is-active" : ""}`}
       >
-        <PinIcon size={12} data-icon="inline-start" />
+        <PinIcon size={12} fill={pinned ? "currentColor" : "none"} />
       </IconButton>
     </Tooltip>
   );

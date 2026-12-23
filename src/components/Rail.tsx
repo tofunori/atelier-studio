@@ -1,5 +1,6 @@
 import { isDiscussionContext } from "../lib/discussions";
 import { Fragment, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { formatPercent } from "../lib/formatNumber";
 import { t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import { projectName } from "../lib/projectsHome";
@@ -204,7 +205,7 @@ function RailUsage() {
   const detail = worstDetailOf(useSyncExternalStore(subscribeUsage, readUsageSnapshot));
   if (!detail) return null;
   const pct = Math.max(0, Math.min(100, detail.pct));
-  const label = `${t("usage.title")} · ${detail.name} ${Math.round(pct)} %`;
+  const label = `${t("usage.title")} · ${detail.name} ${formatPercent(pct)}`;
   return (
     <Tooltip label={label} placement="right">
       <RowButton className={`rail-usage ${pct >= 80 ? "high" : ""}`} aria-label={label}

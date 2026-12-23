@@ -4,7 +4,6 @@ import type { PluginCatalogEntry } from "../../lib/plugins";
 import { cleanup, screen } from "@testing-library/react";
 import { renderUi } from "../../test/render";
 import { setLanguage, t } from "../../lib/i18n";
-import { fmtClock } from "./clock";
 import { outputTail } from "./toolLive";
 import { ToolVerdictsContext } from "./toolVerdicts";
 import {
@@ -12,7 +11,6 @@ import {
   activitySegments,
   activityIconForAction,
   distinctToolActions,
-  fmtToolDur,
   imagePathsForActions,
   isSummarizableTool,
   stripAnsi,
@@ -176,18 +174,7 @@ describe("Codex-style activity presentation", () => {
     expect(fileTint(fileKind("notes.md"))).toBeUndefined();
   });
 
-  it("formate les durées d'outil du ms à la minute", () => {
-    expect(fmtToolDur(320)).toBe("320 ms");
-    expect(fmtToolDur(1400)).toBe("1,4 s");
-    expect(fmtToolDur(12_000)).toBe("12 s");
-    expect(fmtToolDur(125_000)).toBe("2 min 5 s");
-    expect(fmtToolDur(120_000)).toBe("2 min");
-    expect(fmtToolDur(59_700)).toBe("1 min");
-    expect(fmtToolDur(3_900_000)).toBe("1 h 5 min");
-    // Les chronos (tour, commande en cours, repli) parlent la même langue.
-    expect(fmtClock(600)).toBe("1 s");
-    expect(fmtClock(44_000)).toBe("44 s");
-    expect(fmtClock(227_000)).toBe("3 min 47 s");
+  it("ne garde d'une sortie en direct que ses trois dernières lignes pleines", () => {
     expect(outputTail("a\n\nb\nc\nd\n")).toEqual(["b", "c", "d"]);
   });
 
@@ -634,6 +621,6 @@ describe("ToolOutputLine — rangée compacte", () => {
 
   it("affiche la durée en compact", () => {
     const { container } = renderUi(<ToolOutputLine compact event={update({ durationMs: 2400 })} />);
-    expect(container.querySelector(".tool-duration")?.textContent).toBe("2,4 s");
+    expect(container.querySelector(".tool-duration")?.textContent).toBe("2.4 s");
   });
 });

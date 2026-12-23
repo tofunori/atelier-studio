@@ -5,6 +5,7 @@
 // bas (autres projets, Discussions libres, réglages, quota). Chargé à part de
 // l'entrée (budget JS plein, cf. scripts/check_entry_budget.mts).
 import { useState, useSyncExternalStore } from "react";
+import { compactNumber, formatPercent } from "../../lib/formatNumber";
 import { t } from "../../lib/i18n";
 import { shortcutLabel } from "../../lib/shortcutLabel";
 import { isDiscussionContext } from "../../lib/discussions";
@@ -105,17 +106,15 @@ export function SideBottom(p: SideBottomProps) {
   const usage = useSyncExternalStore(subscribeUsage, readUsageSnapshot);
   const detail = worstDetailOf(usage);
   const ocUsage = openCodeSummaryOf(usage);
-  const fmtCompactTok = (n: number) =>
-    n >= 1e6 ? `${(n / 1e6).toFixed(1)} M` : n >= 1000 ? `${Math.round(n / 1000)} k` : `${n}`;
   const usageLabel = detail
-    ? `${detail.name} · ${Math.round(detail.pct)} %`
+    ? `${detail.name} · ${formatPercent(detail.pct)}`
     : ocUsage
-      ? `OpenCode · ${fmtCompactTok(ocUsage.tokens)} tok`
+      ? `OpenCode · ${compactNumber(ocUsage.tokens)} tok`
       : t("usage.title");
   const usageTip = [
     t("usage.title"),
-    detail ? `${detail.name} ${Math.round(detail.pct)} %` : null,
-    ocUsage ? `OpenCode ${fmtCompactTok(ocUsage.tokens)} tok (${ocUsage.turns})` : null,
+    detail ? `${detail.name} ${formatPercent(detail.pct)}` : null,
+    ocUsage ? `OpenCode ${compactNumber(ocUsage.tokens)} tok` : null,
   ].filter(Boolean).join(" · ");
   const articleJobs = useSyncExternalStore(subscribeArticleImport, articleImportSnapshot).jobs.length;
   const ragdocOn = useIntegrations().effective.ragdoc;

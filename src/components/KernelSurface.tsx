@@ -9,15 +9,15 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { createSelectionActions } from "../../gallery/src/studio/features/annotation_ui";
 import { useLocalImage } from "../hooks/useLocalImage";
 import { clockText, dayText } from "../lib/dateText";
+import { fmtClock, fmtRunDur } from "../lib/duration";
 import { useGalleryCopy } from "../lib/galleryCopies";
-import { getResolvedLanguage, t } from "../lib/i18n";
+import { t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import {
   baseName, kernelCommand, selectionContext, stopKernel, takePendingFocus, useKernelCells, variableSize,
   type ChainCheck, type KernelCell, type KernelEnv, type KernelStatus, type KernelVariable, type ProjectThread,
   type ReplayState, type ResumeState,
 } from "../lib/kernel";
-import { formatRunDuration } from "../lib/notebookRun";
 import { FigureGalleryBar } from "./FigureGalleryBar";
 import { EnlargeButton, PictureButton } from "./Pictures";
 import { highlightCode } from "./chat/md";
@@ -96,7 +96,7 @@ function command(threadId: string, op: Parameters<typeof kernelCommand>[1], args
   return kernelCommand(threadId, op, args).catch((e: Error) => void showError(plain(e.message)));
 }
 
-/** Secondes écoulées depuis le début d'une cellule en cours, rafraîchies. */
+/** Temps écoulé (ms) depuis le début d'une cellule en cours, rafraîchi. */
 function useElapsed(startedAt: string | undefined, running: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -105,7 +105,7 @@ function useElapsed(startedAt: string | undefined, running: boolean): number {
     return () => window.clearInterval(timer);
   }, [running]);
   const start = startedAt ? new Date(startedAt).getTime() : NaN;
-  return Number.isNaN(start) ? 0 : Math.max(0, Math.round((now - start) / 1000));
+  return Number.isNaN(start) ? 0 : Math.max(0, now - start);
 }
 
 /** Figure captée : aperçu qui s'agrandit au clic, et au survol « agrandir »,
@@ -236,14 +236,14 @@ function CellTime({ cell }: { cell: KernelCell }) {
   return (
     <span className="kernel-cell-time">
       <span>{clock(cell.startedAt)}</span>
-      {cell.durationMs != null ? <span>{formatRunDuration(cell.durationMs, getResolvedLanguage())}</span> : null}
+      {cell.durationMs != null ? <span>{fmtRunDur(cell.durationMs)}</span> : null}
     </span>
   );
 }
 
 function CellHead({ cell, canEdit, actions }: { cell: KernelCell; canEdit: boolean; actions: CellActions }) {
   const running = cell.status === "running";
-  const elapsed = useElapsed(cell.startedAt, running);
+  const elapsed = fmtClock(useElapsed(cell.startedAt, running));
   return (
     <div className="kernel-cell-head">
       {/* Le numéro est dans la gouttière : sans but énoncé, la tête ne le répète pas. */}
@@ -261,7 +261,7 @@ function CellHead({ cell, canEdit, actions }: { cell: KernelCell; canEdit: boole
         <CopyButton text={cell.code} label={t("kernel.copy")} />
       </span>
       {running
-        ? <span className="kernel-cell-time" title={t("kernel.running-for", { s: elapsed })}>{elapsed} s</span>
+        ? <span className="kernel-cell-time" title={t("kernel.running-for", { time: elapsed })}>{elapsed}</span>
         : <CellTime cell={cell} />}
     </div>
   );

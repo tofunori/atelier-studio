@@ -242,14 +242,13 @@ describe("reduceHarnessEvent — branches", () => {
     expect(reduceHarnessEvent(list, events.usage())).toBe(list);
   });
 
-  it("permission/tool/edit/goal : simple ajout en fin de fil", () => {
+  it("tool/edit/goal : simple ajout en fin de fil", () => {
     const out = runLive([
-      { kind: "permission", requestId: "p1", toolName: "Bash", answered: null, ts: FIXED_TS },
       { kind: "tool", name: "Read" },
       { kind: "edit", files: [{ path: "a.py", add: 3, del: 1 }], ts: FIXED_TS + 1 },
       { kind: "goal", goal: { objective: "finir", status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0 }, ts: FIXED_TS + 2 },
     ]);
-    expect(kinds(out)).toEqual(["permission", "tool", "edit", "goal"]);
+    expect(kinds(out)).toEqual(["tool", "edit", "goal"]);
   });
 
   it("normalise un ancien edit dont files est une liste de chemins", () => {

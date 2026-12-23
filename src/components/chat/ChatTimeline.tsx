@@ -30,15 +30,14 @@ import {
 } from "./turns";
 import type { Review } from "./useReviews";
 import { ResearchHome, type ResearchHomeBundle } from "../ResearchHome";
-import { EditLine, ActivityCard, LiveThinking, Working, formatPermInput } from "./turnParts";
+import { EditLine, ActivityCard, LiveThinking, Working } from "./turnParts";
 import { deriveChangedFiles } from "./changedFiles";
 import { doublonsDePensee } from "../../lib/chat/thinkingDedup";
-import { highlightCode } from "./md";
 import { HarnessInteraction } from "./HarnessInteraction";
 import { SpecialistProposalCard } from "./SpecialistProposalCard";
 import { MemoryProposalCard } from "./MemoryProposalCard";
 import { ProposedPlanCard } from "./ProposedPlanCard";
-import { Button, CopyTextButton, RowButton, ScrollToBottomButton } from "../ui";
+import { CopyTextButton, RowButton, ScrollToBottomButton } from "../ui";
 import { activeMargeIndex, createMarkIndexCache, deriveMargeEntries, margeMode, sameMargeEntries, type MargeEntry } from "../../lib/marge";
 import type { Pin } from "../../lib/pins";
 import type { QaContext } from "../../lib/quickAskContext";
@@ -58,7 +57,7 @@ import type { DelegatedState, LinkedAgentSummary } from "../../lib/threadLinks";
 import { wsSend } from "../../lib/wsBus";
 import { Deferred, RenderBoundary } from "../RenderBoundary";
 import { TimelineStamp } from "./TimelineStamp";
-import { CheckIcon, ListChecksIcon, ShieldIcon, TriangleAlertIcon } from "lucide-react";
+import { CheckIcon, ListChecksIcon, TriangleAlertIcon } from "lucide-react";
 import { ActivityStep } from './ActivityBatch';
 import { activeTurnStatus } from './activeTurnStatus';
 // Carte de calcul (rare) : chargée à la première tâche proposée, hors de l'entrée.
@@ -1203,31 +1202,6 @@ export function ChatTimeline(p: {
           }
           if (e.kind === "activity")
             return <ActivityCard key={e.id} event={e} live={workingSince != null && e.status === "running"} />;
-          if (e.kind === "permission")
-            return (
-              <div key={i} className={`perm-card ${e.answered != null ? "answered" : ""}`}>
-                <div className="perm-head">
-                  <ShieldIcon size={14} />
-                  <span>{t("perm.ask", { tool: e.toolName })}</span>
-                </div>
-                {e.input ? (() => {
-                  const { lang, text } = formatPermInput(e.toolName, e.input);
-                  return lang ? (
-                    <pre className="perm-input"><code className="hljs" dangerouslySetInnerHTML={{ __html: highlightCode(text, lang) }} /></pre>
-                  ) : (
-                    <pre className="perm-input">{text}</pre>
-                  );
-                })() : null}
-                {e.answered == null ? (
-                  <div className="perm-actions">
-                    <Button variant="primary" className="perm-allow" onClick={() => window.dispatchEvent(new CustomEvent("permission-answer", { detail: { threadId: threadId, requestId: e.requestId, allow: true } }))}>{t("perm.allow")}</Button>
-                    <Button variant="secondary" className="perm-deny" onClick={() => window.dispatchEvent(new CustomEvent("permission-answer", { detail: { threadId: threadId, requestId: e.requestId, allow: false } }))}>{t("perm.deny")}</Button>
-                  </div>
-                ) : (
-                  <div className="perm-verdict">{e.answered ? t("perm.allowed") : t("perm.denied")}</div>
-                )}
-              </div>
-            );
           if (e.kind === "interaction")
             return <HarnessInteraction key={e.requestId} event={e} threadId={threadId} />;
           if (e.kind === "proposed_plan")

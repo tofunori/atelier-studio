@@ -20,16 +20,14 @@ import { buildAnnotationBlock, migrateMarks, snapSelectionToWords, type Mark } f
 import { findTextRanges } from "../lib/markRanges";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
-import { CloseIcon } from "./icons";
-import { classifyPaste, pasteMetaLabel } from "../lib/pasteView";
-import { CopyButton, IconButton, RowButton } from "./ui";
+import { RowButton } from "./ui";
 import { ProviderInfo, providerAllowsCommand } from "../lib/providers";
 import { effortLevelsFor } from "../lib/effortOrder";
 import { MdThreadContext } from "./chat/mdThread";
 import { PictureThumbs } from "./Pictures";
 import { pictureAt } from "../lib/pictures";
 import { ToolOutputLine, distinctToolActions, imagePathsForActions, isSummarizableTool, Tick, toolCategory } from "./chat/toolPresentation";
-import { fmtClock } from "./chat/clock";
+import { fmtClock } from "../lib/duration";
 import { ChatTimeline } from "./chat/ChatTimeline";
 import { useReviews } from "./chat/useReviews";
 import { ChatHeader } from "./chat/ChatHeader";
@@ -102,6 +100,7 @@ type ChatZoteroItem = {
 // `Chat` pour ne pas toucher les imports d'App, tout en clarifiant le rôle.
 // Barre de la revue un par un d'un relecteur : chargée seulement quand une revue est en cours.
 const ReviewStrip = lazy(() => import("./chat/ReviewStrip"));
+const PastedText = lazy(() => import("./chat/PastedText"));
 
 export default function Chat(p: {
   events: AgentEvent[];
@@ -439,14 +438,6 @@ export default function Chat(p: {
   const [quote, setQuote] = useState<{ x: number; y: number; text: string; messageIndex: number | null } | null>(null);
   const rev = useReviews(p.threadId);
   const [pasteView, setPasteView] = useState<{ name: string; text: string } | null>(null);
-  // lecture choisie par le contenu (Source / Texte) — cf. lib/pasteView
-  const pasteContent = useMemo(() => classifyPaste(pasteView?.text ?? ""), [pasteView]);
-  useEffect(() => {
-    if (!pasteView) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPasteView(null); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [pasteView]);
   const [pinMenu, setPinMenu] = useState<{ index: number; x: number; y: number } | null>(null);
 
   // ---- annotations persistantes sur les réponses ----
@@ -1276,42 +1267,11 @@ export default function Chat(p: {
           <span><kbd className="ui-kbd">{shortcutLabel("mod+V")}</kbd>{t("home.hint.paste")}</span>
         </div>
       )}
-      {/* DANS le panneau, délibérément : la webview NATIVE du navigateur peint
-          au-dessus de tout le DOM — un overlay pleine fenêtre (portail body,
-          essayé le 2026-08-27) passait SOUS elle et se faisait couper. Le
-          `container-type` de .chat-primary fait du panneau le bloc conteneur
-          du `position: fixed` : inset 0 = le panneau, seul espace garanti
-          visible. La largeur de la modale est en % pour la même raison. */}
-      {pasteView && (
-        <div className="paste-overlay" onClick={() => setPasteView(null)}>
-          <div className="paste-modal" role="dialog" aria-labelledby="paste-modal-title" onClick={(e) => e.stopPropagation()}>
-            <div className="paste-modal-head">
-              <span className="paste-modal-title" id="paste-modal-title">{pasteView.name}</span>
-              <span className="paste-modal-meta">{pasteMetaLabel(pasteContent)}</span>
-              <CopyButton size="m" text={pasteView.text} />
-              <IconButton label={t("action.close")} title={t("action.close")} onClick={() => setPasteView(null)}>
-                <CloseIcon />
-              </IconButton>
-            </div>
-            <div className="paste-modal-body">
-              {pasteContent.mode === "source" ? (
-                <ol className="paste-source">
-                  {pasteContent.lines.map((line, i) => (
-                    <li key={i}>
-                      <span className="paste-ln" aria-hidden="true">{i + 1}</span>
-                      <span className="paste-tx">{line}</span>
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <div className="paste-prose">
-                  {pasteContent.paragraphs.map((paragraph, i) => <p key={i}>{paragraph}</p>)}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {pasteView ? (
+        <Suspense fallback={null}>
+          <PastedText name={pasteView.name} text={pasteView.text} onClose={() => setPasteView(null)} />
+        </Suspense>
+      ) : null}
       {viewedAgent ? <SubagentView agent={viewedAgent}
         events={p.eventsByThreadId?.get(viewedAgent.threadId) ?? []}
         threadTitle={p.threadTitle || t("app.new-chat-title")}

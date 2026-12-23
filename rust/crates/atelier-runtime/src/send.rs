@@ -845,7 +845,7 @@ fn describe_acp_permission(params: &Value) -> Option<Value> {
             .collect();
         return Some(json!({
             "interactionType": "user_input",
-            "title": "Kimi — question",
+            "title": "Kimi a une question",
             "fields": [{
                 "id": "q0",
                 "question": if detail.is_empty() { title.to_string() } else { detail },

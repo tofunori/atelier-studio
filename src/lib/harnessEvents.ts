@@ -742,7 +742,7 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     return next;
   }
 
-  // permission, tool, edit, streaming (déjà matérialisé)… : simple ajout
+  // tool, edit, streaming (déjà matérialisé)… : simple ajout
   putHistoryRow(next, next.length, { ...ev, ts: stamp(ev) } as AgentEvent, replay);
   return next;
 }
@@ -891,7 +891,6 @@ export function replaceHarnessHistory(
 function legacyContent(ev: AgentEvent): string {
   switch (ev.kind) {
     case "error": return ev.message;
-    case "permission": return ev.requestId;
     case "interaction": return ev.requestId;
     case "tool_update": return `${ev.id}:${ev.name}`;
     case "activity": return `${ev.id}:${ev.title}`;

@@ -9,11 +9,12 @@ import {
 } from "lucide-react";
 import type { ChatTurnViewModel } from "../../lib/chat/turnViewModel";
 import { AgentEvent } from "../../lib/ws";
-import { eventLabel, getResolvedLanguage, t } from "../../lib/i18n";
+import { fmtToolDur } from "../../lib/duration";
+import { compactNumber } from "../../lib/formatNumber";
+import { eventLabel, t } from "../../lib/i18n";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { highlightCode } from "./md";
 import { RowButton } from "../ui";
-import { fmtClock } from "./clock";
 import { FileGlyph } from "../fileGlyphs";
 import { lastOutputLine, setbackReason, ToolVerdictsContext, toolFailed, toolSetback, type ToolSetback } from "./toolVerdicts";
 
@@ -97,24 +98,12 @@ export function completedTurnActions(turn: ChatTurnViewModel): ToolAction[] {
   return turnToolActivity(turn).completed;
 }
 
-const KILO_FORMATS = new Map<string, Intl.NumberFormat>();
-function kiloFormat(lang: string): Intl.NumberFormat {
-  let format = KILO_FORMATS.get(lang);
-  if (!format) {
-    format = new Intl.NumberFormat(lang === "en" ? "en" : "fr-CA", { maximumFractionDigits: 1 });
-    KILO_FORMATS.set(lang, format);
-  }
-  return format;
-}
-
 export function toolOutputSummary(output: string) {
   const clean = output.trim();
   if (!clean) return "";
   const lines = clean.split(/\r?\n/).length;
   const chars = clean.length;
-  // libellés traduits, virgule décimale en français (CHAT-30)
-  const kilo = kiloFormat(getResolvedLanguage()).format(Math.round(chars / 100) / 10);
-  const size = chars >= 1000 ? t("tools.size-kchars", { n: kilo }) : t("tools.size-chars", { n: chars });
+  const size = t("tools.size-chars", { n: compactNumber(chars) });
   return lines > 1 ? t("tools.size-lines", { n: lines, size }) : size;
 }
 
@@ -189,20 +178,6 @@ function isJsonText(text: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** Durée d'un appel d'outil : lisible du ms à l'heure, virgule française
- * sous 10 s (le seul régime où la décimale change la lecture). */
-export function fmtToolDur(ms: number): string {
-  // Une heure de départ absente (0) donnait « 497943 h 22 min » (CHAT-29).
-  if (ms > 24 * 3600_000) return "> 24 h";
-  if (ms < 1000) return `${Math.max(1, Math.round(ms))} ms`;
-  const s = ms / 1000;
-  if (s < 10) {
-    const short = s.toFixed(1);
-    return short.endsWith(".0") ? `${Math.round(s)} s` : `${short.replace(".", ",")} s`;
-  }
-  return fmtClock(ms);
 }
 
 /** Phrase que l'agent a écrite pour décrire sa commande (`description` de

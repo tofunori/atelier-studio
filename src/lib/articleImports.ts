@@ -9,6 +9,7 @@ import type { ZoteroPDF } from "./ragdocWorkspace";
 // aucun articleImport* / articleWrite / kbAdd ragdoc ne part — le serveur les
 // refuserait de toute façon, sans connexion SSH.
 import { showUndo } from "../components/ui/toast";
+import { fmtClock } from "./duration";
 import { t } from "./i18n";
 import { ragdocEnabled } from "./integrations";
 import { notifyArticleReady } from "./notify";
@@ -154,11 +155,11 @@ export function stageLabel(job: ArticleJob, now = Date.now()) {
     case "converting":
       // le compteur du script est plus juste que le nôtre : il ne compte que
       // le temps passé chez MinerU, pas l'attente d'envoi
-      return t("article.stage-converting", { s: job.stageSeconds ?? seconds });
+      return t("article.stage-converting", { time: fmtClock((job.stageSeconds ?? seconds) * 1000) });
     default:
       // aucune étape reçue : le travail n'a pas encore commencé (file, spawn)
       // — dire « conversion en cours » serait un mensonge (vécu 2026-08-16).
-      return t("article.waiting", { s: seconds });
+      return t("article.waiting", { time: fmtClock(seconds * 1000) });
   }
 }
 

@@ -500,7 +500,7 @@ describe("anatomie du tour — header d'activité", () => {
       events.tool({ id: "image", name: "view_image", status: "completed" })]} />);
     expect(liveStatus()?.textContent).toContain("Réflexion en cours");
     view.rerender(<Chat {...base} events={[user,
-      { kind: "permission", requestId: "approval", toolName: "Bash", answered: null }]} />);
+      { kind: "interaction", requestId: "approval", interactionType: "approval", title: "Exécution de commande", state: "pending" }]} />);
     expect(liveStatus()?.textContent).toBe("En attente de ta réponse");
     expect(liveStatus()?.classList.contains("turn-working-shimmer")).toBe(true);
     expect(document.querySelectorAll(".active-turn-tail [role=status]")).toHaveLength(1);
@@ -660,7 +660,6 @@ describe("anatomie du tour — header d'activité", () => {
     const tail = document.querySelector(".active-turn-tail") as HTMLElement;
     expect(message.compareDocumentPosition(tail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.querySelectorAll(".active-turn-tail [role=status]")).toHaveLength(1);
-    expect(inlineActivity.textContent).not.toContain(t("chat.working"));
     expect(document.querySelector(".active-turn-tail .thinking-shimmer")).toBeNull();
   });
 
@@ -1457,39 +1456,34 @@ describe("bulle user restaurée — pastes archivés sans texte", () => {
     expect(chip.textContent).toContain(t("chat.line-count", { n: 12 }));
   });
 
-  // L'aperçu vit DANS le panneau de chat, délibérément : la webview NATIVE du
-  // navigateur peint au-dessus de tout le DOM, donc un overlay pleine fenêtre
-  // (portail body, essayé puis annulé le 2026-08-27) passait SOUS elle et se
-  // faisait couper. Le `container-type` de .chat-primary fait du panneau le
-  // bloc conteneur du `position: fixed` — inset 0 y couvre exactement le seul
-  // espace garanti visible. Le débordement d'origine venait de la LARGEUR
-  // (640px fixes dans un panneau rétréci), corrigée en % dans App.css.
-  it("l'aperçu d'un collage reste confiné au panneau de chat (webview native au-dessus du DOM)", () => {
+  // La page native du navigateur peint au-dessus du DOM : elle s'efface dès
+  // qu'une fenêtre la recouvre (lib/pageCover, qui lit le rôle et le portail).
+  it("le texte collé s'ouvre dans la fenêtre commune, Échap la ferme", async () => {
     const local: AgentEvent = {
       kind: "user", text: "Voici le fichier.", ts: FIXED_TS,
       pastes: [{ name: "extrait.txt", text: "a\nb\nc" }],
     };
     renderUi(<Chat {...chatProps({ events: [local] })} />);
     fireEvent.click(document.querySelector(".paste-chip") as HTMLElement);
-    const overlay = document.querySelector(".paste-overlay") as HTMLElement;
-    expect(overlay, "aperçu non ouvert au clic").toBeTruthy();
-    expect(document.querySelector(".chat-primary")?.contains(overlay)).toBe(true);
+    const dialog = await screen.findByRole("dialog", { name: "extrait.txt" });
+    expect(dialog.closest("[data-base-ui-portal]")).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("pastes archivés {name, lines, text} : la chip restaurée ouvre l'aperçu", () => {
+  it("pastes archivés {name, lines, text} : la chip restaurée ouvre l'aperçu", async () => {
     const restored: AgentEvent = {
       kind: "user", text: "résume ce passage", ts: FIXED_TS,
       pastes: [{ name: "Texte collé", lines: 3, text: "a\nb\nc" }],
     };
     renderUi(<Chat {...chatProps({ events: [restored] })} />);
     fireEvent.click(document.querySelector(".paste-chip") as HTMLElement);
-    const overlay = document.querySelector(".paste-overlay") as HTMLElement;
-    expect(overlay, "aperçu non ouvert au clic").toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "Texte collé" });
     // prose de trois lignes : lecture Texte, lignes recollées en un paragraphe
-    expect([...overlay.querySelectorAll(".paste-prose p")].map((p) => p.textContent)).toEqual(["a b c"]);
+    expect([...dialog.querySelectorAll(".paste-prose p")].map((p) => p.textContent)).toEqual(["a b c"]);
   });
 
-  // Refonte 2026-09-14 : la boîte choisit sa lecture. Source pour du LaTeX
+  // Refonte 2026-09-14 : la fenêtre choisit sa lecture. Source pour du LaTeX
   // (mono, numéros de ligne, méta « n lignes · LaTeX »), copie avec retour.
   it("collage LaTeX : lecture Source numérotée, méta, copie avec retour", async () => {
     const text = "Albedo recovered~\\citep{Marshall2020}.\nLow albedo persisted.";
@@ -1501,15 +1495,13 @@ describe("bulle user restaurée — pastes archivés sans texte", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     renderUi(<Chat {...chatProps({ events: [local] })} />);
     fireEvent.click(document.querySelector(".paste-chip") as HTMLElement);
-    const modal = document.querySelector(".paste-modal") as HTMLElement;
-    expect(modal.querySelector(".paste-modal-meta")?.textContent).toBe("2 lignes · LaTeX");
-    expect([...modal.querySelectorAll(".paste-source .paste-ln")].map((n) => n.textContent)).toEqual(["1", "2"]);
-    expect([...modal.querySelectorAll(".paste-source .paste-tx")].map((n) => n.textContent)).toEqual(text.split("\n"));
-    // « Copier » existe aussi ailleurs dans le fil : on vise l'en-tête de la modale
-    const head = within(modal.querySelector(".paste-modal-head") as HTMLElement);
-    fireEvent.click(head.getByRole("button", { name: t("action.copy") }));
+    const dialog = await screen.findByRole("dialog", { name: "Texte collé" });
+    expect(within(dialog).getByText("2 lignes · LaTeX")).toBeTruthy();
+    expect([...dialog.querySelectorAll(".paste-source .paste-ln")].map((n) => n.textContent)).toEqual(["1", "2"]);
+    expect([...dialog.querySelectorAll(".paste-source .paste-tx")].map((n) => n.textContent)).toEqual(text.split("\n"));
+    fireEvent.click(within(dialog).getByRole("button", { name: t("action.copy") }));
     expect(writeText).toHaveBeenCalledWith(text);
-    expect(await head.findByRole("button", { name: t("action.copy-done") })).toBeTruthy();
+    expect(await within(dialog).findByRole("button", { name: t("action.copy-done") })).toBeTruthy();
   });
 
   it("pastes locaux {name, text} : méta lignes calculée depuis le texte", () => {

@@ -4,6 +4,7 @@
 // replié ; l'historique complet vit dans le fil de la conversation.
 import { useRef, useState, type ReactElement } from "react";
 import { LazyDropdownMenu, type LazyDropdownMenuGroup } from "../ui/LazyDropdownMenu";
+import { agoText } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import type { LinkedAgentSummary } from "../../lib/threadLinks";
 import { AgentDuration, AgentRowGlyph, type AgentDisplay } from "./AgentActivity";
@@ -28,16 +29,6 @@ function splitSubagents(all: HeaderSubagent[], now: number) {
     (fresh ? visible : done).push(agent);
   }
   return { visible, done };
-}
-
-function ago(iso: string | undefined, now: number): string | null {
-  const at = iso ? Date.parse(iso) : NaN;
-  if (!Number.isFinite(at)) return null;
-  const minutes = Math.floor(Math.max(0, now - at) / 60000);
-  if (minutes < 1) return t("home.rel.now");
-  if (minutes < 60) return t("home.rel.min", { n: minutes });
-  if (minutes < 60 * 24) return t("home.rel.hours", { n: Math.floor(minutes / 60) });
-  return t("home.rel.days", { n: Math.floor(minutes / (60 * 24)) });
 }
 
 const outcome = (agent: AgentDisplay) => agent.status === "working" ? "running"
@@ -78,7 +69,7 @@ function SpecialistRow({ entry, now }: { entry: LinkedAgentSummary; now: number 
       </span>
       {entry.running && entry.since != null
         ? <LiveClock since={entry.since} className="tool-duration" />
-        : <span className="tool-duration">{entry.running ? null : ago(entry.updatedAt, now)}</span>}
+        : <span className="tool-duration">{entry.running ? null : agoText(entry.updatedAt, now)}</span>}
       <span className="tool-status">{entry.running ? <ToolStateGlyph outcome="running" /> : null}</span>
     </span>
   );

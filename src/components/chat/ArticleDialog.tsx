@@ -6,6 +6,7 @@
 // ici est corrigé dans l'espace Ragdoc aussi : c'est la même fiche.
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { fmtClock } from "../../lib/duration";
 import { t } from "../../lib/i18n";
 import { splitFrontMatter } from "../../lib/mineruTables";
 import { wsSend } from "../../lib/wsBus";
@@ -246,7 +247,7 @@ export default function ArticleDialog() {
             >
               <RunMark tone={jobTone(entry)} />
               <span>{fileName(entry.path)}</span>
-              {entry.phase === "converting" && <small title={stageLabel(entry, now)}>{elapsedSeconds(entry, now)} s</small>}
+              {entry.phase === "converting" && <small title={stageLabel(entry, now)}>{fmtClock(elapsedSeconds(entry, now) * 1000)}</small>}
             </RowButton>
           ))}
         </div>

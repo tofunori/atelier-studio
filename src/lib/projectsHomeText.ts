@@ -2,21 +2,13 @@
 // Hors de l'entrée : seul l'écran, chargé à la demande, les importe.
 import { t } from "./i18n";
 import type { ProjectDue } from "./projectsHome";
-import { dayText } from "./dateText";
+import { agoText, dayText } from "./dateText";
 
 const DAY = 86_400_000;
 
 /** « il y a 2 h », « hier », « 12 nov. » — null quand on ne sait rien. */
-export function activityText(at: number, now: Date): string | null {
-  if (!at) return null;
-  const ms = now.getTime() - at;
-  if (ms < 60_000) return t("home.rel.now");
-  if (ms < 3_600_000) return t("home.rel.min", { n: Math.floor(ms / 60_000) });
-  if (ms < DAY) return t("home.rel.hours", { n: Math.floor(ms / 3_600_000) });
-  if (ms < 2 * DAY) return t("projects.yesterday");
-  if (ms < 7 * DAY) return t("home.rel.days", { n: Math.floor(ms / DAY) });
-  return dayText(at, now);
-}
+export const activityText = (at: number, now: Date): string | null =>
+  at ? agoText(at, now.getTime()) : null;
 
 /** Jours calendaires entre aujourd'hui et la date (AAAA-MM-JJ), en heure locale. */
 function daysUntil(date: string, now: Date): number | null {

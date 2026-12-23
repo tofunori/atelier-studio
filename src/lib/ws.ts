@@ -54,7 +54,6 @@ type AgentEventBody =
   | { kind: "thinking_progress"; count: number; ts?: number }
   | { kind: "thinking"; text: string; ts?: number }
   | { kind: "thinking_live"; text: string; ts?: number }
-  | { kind: "permission"; requestId: string; toolName: string; input?: Record<string, unknown>; answered: boolean | null; ts?: number }
   | {
       // événement interactif générique (plan 025, step 5) : approvals Codex,
       // request_user_input, MCP elicitation — mises à jour ré-émises avec le

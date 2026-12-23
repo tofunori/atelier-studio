@@ -34,23 +34,14 @@ import type { Consigne, ConsigneDuFil } from "../../lib/consignes";
 import type { Specialiste } from "../../lib/specialistes";
 import { codexSupportsFastMode, groupAntigravityModels, modelDisplayLabel, splitModelLabel } from "../../lib/modelCatalog";
 import { effortName } from "../../lib/effortOrder";
+import { compactNumber, formatCost, formatPercent } from "../../lib/formatNumber";
+import { PERMISSION_MODES, permissionName } from "../../lib/permissionModes";
 import { OPENCODE_GO_LOGIN_COMMAND, launchAgentSetupCommand } from "../../lib/setupEnvironment";
 import { wsSend } from "../../lib/wsBus";
 import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RefreshCwIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
 import type { DictationPhase } from "./useComposerDictation";
 import { modeApresPlan } from "./modeApresPlan";
 import { MenuChevron, MenuRadio, MenuStar, MenuSwitch, MenuTitle } from "./composerMenuParts";
-
-const PERMISSION_MODES = [
-  // mode auto du CLI Claude (2026-11-10) : un classifieur approuve le courant
-  // et arrête le risqué. Seul Claude le déclare dans ses capabilities ; en
-  // tête, il occupe toute la largeur du menu (5 tuiles, cf. App.css).
-  { id: "auto", labelKey: "permission.auto", descKey: "permission.auto-desc" },
-  { id: "bypassPermissions", labelKey: "permission.full", descKey: "permission.full-desc" },
-  { id: "acceptEdits", labelKey: "permission.accept-edits", descKey: "permission.accept-edits-desc" },
-  { id: "default", labelKey: "action.ask-default", descKey: "permission.ask-desc" },
-  { id: "plan", labelKey: "permission.plan", descKey: "permission.plan-desc" },
-] as const;
 
 /** Signe du mode de permission — même icône dans le déclencheur et dans le
  *  menu. Monochrome et fine comme tout le jeu d'icônes : c'est la
@@ -351,9 +342,6 @@ export function ComposerControls(p: {
   // visible et un secteur plein, jamais l'arc ouvert d'un spinner.
   const contextRadius = 2.75;
   const contextCircumference = 2 * Math.PI * contextRadius;
-  const contextWindowLabel = contextWindow >= 1_000_000
-    ? `${(contextWindow / 1_000_000).toFixed(contextWindow % 1_000_000 === 0 ? 0 : 1)}M`
-    : `${Math.round(contextWindow / 1000)}k`;
   const consigneNode = (
     <ConsigneMenu
       consignes={p.defaults.consignes ?? []}
@@ -382,16 +370,14 @@ export function ComposerControls(p: {
       compact
       className="permission-select"
       menuClassName="composer-menu cm-panel composer-permission-menu"
-      menuLabel={<MenuTitle value={t((PERMISSION_MODES.find((m) => m.id === permissionMode)?.labelKey ?? "action.ask-default") as any)}>{t("permission.menu-title")}</MenuTitle>}
+      menuLabel={<MenuTitle value={permissionName(permissionMode)}>{t("permission.menu-title")}</MenuTitle>}
       triggerIcon={<PermissionIcon mode={permissionMode} />}
-      title={`${t("settings.permission-default")} · ${t(
-        (PERMISSION_MODES.find((m) => m.id === permissionMode)?.labelKey ?? "action.ask-default") as any,
-      )}`}
+      title={`${t("settings.permission-default")} · ${permissionName(permissionMode)}`}
       value={permissionMode}
       onChange={setPermissionMode}
       options={permissionOptions.map((m) => ({
         value: m.id,
-        label: t(m.labelKey as any),
+        label: t(m.labelKey),
         // variante C (2026-11-09) : tuiles 2 × 2, chacune dit ce
         // que le mode autorise
         description: t(m.descKey),
@@ -425,14 +411,14 @@ export function ComposerControls(p: {
       <PopoverContent plain side="top" align="end" sideOffset={8} className="composer-menu cm-panel ctx-pop">
         {/* Variante C (2026-11-09) : titre + pourcentage, jauge et
             chiffres alignés dans un encart. */}
-        <PopoverTitle aria-label={t("chat.context-window")}><MenuTitle value={`${contextPct} %`}>{t("chat.context-window")}</MenuTitle></PopoverTitle>
+        <PopoverTitle aria-label={t("chat.context-window")}><MenuTitle value={formatPercent(contextPct)}>{t("chat.context-window")}</MenuTitle></PopoverTitle>
         <div className="cm-card ctx-card">
           <span className="ctx-meter" aria-hidden="true"><i style={{ width: `${Math.max(contextPct, 1)}%` }} /></span>
           <dl className="ctx-kv">
-            <dt>{t("chat.ctx-used")}</dt><dd>{Math.round(p.usage.context / 1000)}k / {contextWindowLabel}</dd>
-            <dt>{t("chat.ctx-last-output")}</dt><dd>{Math.round(p.usage.output / 1000 * 10) / 10}k</dd>
+            <dt>{t("chat.ctx-used")}</dt><dd>{compactNumber(p.usage.context)} / {compactNumber(contextWindow)}</dd>
+            <dt>{t("chat.ctx-last-output")}</dt><dd>{compactNumber(p.usage.output)}</dd>
             {p.usage.turns != null && <><dt>{t("chat.ctx-turns")}</dt><dd>{p.usage.turns}</dd></>}
-            {p.usage.cost != null && <><dt>{t("chat.ctx-cost")}</dt><dd>${p.usage.cost.toFixed(2)}</dd></>}
+            {p.usage.cost != null && <><dt>{t("chat.ctx-cost")}</dt><dd>{formatCost(p.usage.cost)}</dd></>}
           </dl>
         </div>
       </PopoverContent>

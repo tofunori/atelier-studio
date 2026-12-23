@@ -17,6 +17,7 @@ import {
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
+import { fmtSpan } from "../lib/duration";
 import { formatFileSize } from "../lib/fileSize";
 import { t } from "../lib/i18n";
 import { wsSend } from "../lib/wsBus";
@@ -24,7 +25,7 @@ import { clusterSshCommand, useIntegrations, type ClusterTarget } from "../lib/i
 import { isSurfaceVisible } from "../lib/surfaceKeyboard";
 import { RunFact, RunFacts, RunGroup, RunLine } from "./compute/RunList";
 import { RunMark, type RunTone } from "./compute/RunMark";
-import { formatDuration, formatTimestamp } from "./compute/runTime";
+import { formatTimestamp } from "./compute/runTime";
 import { FilePath } from "./FilePath";
 import { SidebarIcon } from "./icons";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./shadcn/collapsible";
@@ -182,11 +183,11 @@ function jobTimes(job: SlurmJob, now: number) {
   const elapsed = slurmElapsed(job.elapsed);
   const tone = runTone(job.state);
   if (tone === "queued") return meaningfulReason(job.reason);
-  if (tone === "running") return elapsed == null ? job.elapsed : t("calculs.since", { time: formatDuration(elapsed) });
+  if (tone === "running") return elapsed == null ? job.elapsed : t("calculs.since", { time: fmtSpan(elapsed) });
   const ended = runTimestamp(job);
   return [
-    elapsed ? formatDuration(elapsed) : "",
-    ended ? t("calculs.ago", { time: formatDuration(now - ended) }) : "",
+    elapsed ? fmtSpan(elapsed) : "",
+    ended ? t("calculs.ago", { time: fmtSpan(now - ended) }) : "",
   ].filter(Boolean).join(" · ");
 }
 

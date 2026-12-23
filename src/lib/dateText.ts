@@ -61,6 +61,22 @@ export function agoText(at: At | undefined, now = Date.now()): string {
   return days < 7 ? t("time.days-ago", { count: days }) : dayText(ts, now);
 }
 
+/** Au bout d'une rangée, en très court : « maint. », « 5 min », « 3 h », « 2 j »,
+ *  « 3 sem. », « 4 mois ». L'espace y est fine et insécable. */
+export function ageText(at: At | null | undefined, now = Date.now()): string {
+  const ts = at == null ? NaN : new Date(at).getTime();
+  if (!Number.isFinite(ts)) return "";
+  const min = Math.floor((now - ts) / 60_000);
+  if (min < 1) return t("time.short.now");
+  if (min < 60) return t("time.short.min", { n: min });
+  const h = Math.floor(min / 60);
+  if (h < 24) return t("time.short.h", { n: h });
+  const d = Math.floor(h / 24);
+  if (d < 7) return t("time.short.d", { n: d });
+  if (d < 30) return t("time.short.w", { n: Math.floor(d / 7) });
+  return t("time.short.mo", { n: Math.floor(d / 30) });
+}
+
 /** « dans 12 min », « dans 3 h », « dans 2 j » ; jamais moins d'une minute. */
 export function soonText(at: At, now = Date.now()): string {
   const minutes = Math.max(1, Math.ceil((new Date(at).getTime() - now) / 60_000));

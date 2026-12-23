@@ -61,8 +61,6 @@ import {
   cellRunState,
   errorFixRequest,
   errorLocation,
-  formatRunClock,
-  formatRunDuration,
   type CellRun,
   type CellRunState,
   type ErrorLocation,
@@ -91,6 +89,8 @@ import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 // Même barre et même ligne d'état que les documents de la galerie.
 import { BarGap, BarSep, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
 import "./NotebookTab.css";
+import { clockText, momentText } from "../lib/dateText";
+import { fmtClock, fmtRunDur } from "../lib/duration";
 import { formatNumber } from "../lib/formatNumber";
 
 export const NOTEBOOK_DOC_LIVE_CONTEXT_EVENT = "atelier-doc-live-context";
@@ -436,10 +436,7 @@ function NotebookBanners({
         <InlineNotice tone="info" className="nb-banner">
           <span className="nb-banner-text">
             {t("notebook.recovery-found", {
-              time: new Date(snapshot.recovery.savedAtMs).toLocaleString(getResolvedLanguage(), {
-                dateStyle: "medium",
-                timeStyle: "short",
-              }),
+              time: momentText(snapshot.recovery.savedAtMs),
             })}
           </span>
           <span className="nb-banner-actions">
@@ -532,7 +529,6 @@ const HighlightedCode = memo(function HighlightedCode({ html }: { html: string }
 
 /** État d'exécution en tête de cellule : ✓ durée · heure, chrono, attente… */
 function CellStatus({ state }: { state: CellRunState }) {
-  const lang = getResolvedLanguage();
   switch (state.kind) {
     case "idle":
       return null;
@@ -541,7 +537,7 @@ function CellStatus({ state }: { state: CellRunState }) {
         <span className="nb-run" data-state="running" role="status">
           <Spinner size={12} />
           <b>{t("notebook.run-running")}</b>
-          <span className="nb-run-time">· {formatRunDuration(state.elapsedMs, lang).replace(/,\d+ s$/, " s")}</span>
+          <span className="nb-run-time">· {fmtClock(state.elapsedMs)}</span>
         </span>
       );
     case "queued":
@@ -555,8 +551,8 @@ function CellStatus({ state }: { state: CellRunState }) {
       return (
         <span className="nb-run" data-state="done" title={t("notebook.run-done")}>
           <CheckIcon size={12} strokeWidth={1.6} />
-          <b>{formatRunDuration(state.durationMs, lang)}</b>
-          <span className="nb-run-time">· {formatRunClock(state.finishedAt, lang)}</span>
+          <b>{fmtRunDur(state.durationMs)}</b>
+          <span className="nb-run-time">· {clockText(state.finishedAt)}</span>
         </span>
       );
     case "error":
@@ -565,7 +561,7 @@ function CellStatus({ state }: { state: CellRunState }) {
           <XIcon size={12} strokeWidth={1.6} />
           <b>{t("notebook.run-error")}</b>
           {state.durationMs !== undefined ? (
-            <span className="nb-run-time">· {formatRunDuration(state.durationMs, lang)}</span>
+            <span className="nb-run-time">· {fmtRunDur(state.durationMs)}</span>
           ) : null}
         </span>
       );

@@ -14,7 +14,6 @@ const DRAWN: Record<string, number> = {
   "icons.tsx": 7, // signes des six agents et pont entre sessions
   "RailActivity.tsx": 1, // anneau de progression
   "RailSignalMark.tsx": 1, // signal du rail (repère, pas une icône)
-  "UsagePopover.tsx": 1, // anneau d'usage
   "ChatBench.tsx": 2, // vignettes d'exemple du banc (data URL)
   "chat/ChatTimeline.tsx": 1, // repère de la marge
   "chat/ComposerControls.tsx": 1, // anneau de contexte

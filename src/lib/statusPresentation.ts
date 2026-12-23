@@ -3,6 +3,7 @@
 // JAMAIS un concept scientifique avec le succès technique : « terminé » décrit
 // le record d'exécution, pas la validité du résultat — d'où un ton neutre pour
 // done (aucun vert « résultat correct »).
+import { fmtDuration } from "./duration";
 import { t } from "./i18n";
 import type { BadgeStatus } from "../components/ui";
 
@@ -26,14 +27,6 @@ export type PresentedStatus = {
   /** détail du record (message d'erreur, durée) — jamais reformulé */
   detail?: string;
 };
-
-export function fmtDuration(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s} s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m} min`;
-  return `${Math.floor(m / 60)} h ${m % 60} min`;
-}
 
 const TONES: Record<UiStatusKind, BadgeStatus> = {
   idle: "neutral",

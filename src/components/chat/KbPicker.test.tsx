@@ -57,7 +57,7 @@ describe("KbPickerPanel", () => {
     expect(screen.getByText("Web")).toBeTruthy();
     expect(screen.getByText("Notes")).toBeTruthy();
     expect(screen.getByText("Cuffey & Paterson ch. 5")).toBeTruthy();
-    expect(screen.getByText("118k")).toBeTruthy();
+    expect(screen.getByText("118 k")).toBeTruthy();
   });
 
   it("cliquer une rangée bascule l'attache ; la recherche filtre", () => {

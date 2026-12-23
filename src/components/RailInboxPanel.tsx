@@ -2,7 +2,8 @@
 import { isDiscussionContext } from "../lib/discussions";
 import { t, type I18nKey } from "../lib/i18n";
 import { dismissArticleImport, fileName, openArticleDialog, type ArticleJob } from "../lib/articleImports";
-import { buildInbox, shortAge, type InboxGroup, type InboxItem } from "../lib/railInbox";
+import { ageText } from "../lib/dateText";
+import { buildInbox, type InboxGroup, type InboxItem } from "../lib/railInbox";
 import { MenuPanelItem } from "./ui/MenuPanel";
 import { RowButton } from "./ui/RowButton";
 import type { RailInboxProps } from "./RailInbox";
@@ -67,7 +68,7 @@ export default function RailInboxPanel(p: RailInboxProps & {
                 <span className="rail-inbox-main">{item.title}</span>
                 <span className="rail-inbox-detail">{item.detail}</span>
               </span>
-              {item.at != null && <time className="rail-inbox-age">{shortAge(item.at)}</time>}
+              {item.at != null && <time className="rail-inbox-age">{ageText(item.at)}</time>}
             </MenuPanelItem>
           ))}
         </div>

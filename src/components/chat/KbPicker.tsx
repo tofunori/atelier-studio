@@ -4,6 +4,8 @@
 // note, retirer une source de la base. La bibliothèque est globale ; l'attache
 // est par conversation — portée « ce message » et Zotero viendront ensuite.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ageText } from "../../lib/dateText";
+import { compactNumber } from "../../lib/formatNumber";
 import { t } from "../../lib/i18n";
 import { useIntegrations } from "../../lib/integrations";
 import {
@@ -44,16 +46,6 @@ const GROUP_LABELS: Record<string, Parameters<typeof t>[0]> = {
 };
 const GROUP_ORDER = ["file", "folder", "pdf", "zotero", "web", "youtube", "note", "gbrain", "ragdoc"];
 
-// Âge de la dernière synchro NAS d'une page gbrain épinglée.
-function fmtSyncAge(syncedAt: unknown): string {
-  const ts = typeof syncedAt === "string" ? Date.parse(syncedAt) : NaN;
-  if (!Number.isFinite(ts)) return "";
-  const minutes = Math.max(0, Math.round((Date.now() - ts) / 60_000));
-  if (minutes < 60) return t("kb.gbrain-sync-age", { age: t("home.age.min", { n: minutes }) });
-  if (minutes < 60 * 24) return t("kb.gbrain-sync-age", { age: t("home.age.hours", { n: Math.round(minutes / 60) }) });
-  return t("kb.gbrain-sync-age", { age: t("home.age.days", { n: Math.round(minutes / (60 * 24)) }) });
-}
-
 /** Résultat de recherche du corpus gbrain (plan 050 P3). */
 export type GbrainResult = { slug: string; snippet?: string; title?: string; page?: number | null; chunkId?: string };
 export type ArticleRow = { slug: string; title?: string; date?: string };
@@ -69,9 +61,12 @@ export type GbrainSectionProps = {
   onPin: (slug: string) => void;
 };
 
-function fmtChars(chars: number): string {
-  if (!Number.isFinite(chars) || chars <= 0) return "";
-  return chars < 1000 ? String(chars) : `${Math.round(chars / 1000)}k`;
+/** Ce que pèse une source : l'âge de sa dernière copie quand elle vient du NAS,
+ *  sinon son nombre de caractères. */
+function sourceMeta(source: KbSource): string {
+  if (source.kind !== "gbrain" && source.kind !== "ragdoc") return source.chars > 0 ? compactNumber(source.chars) : "";
+  const age = typeof source.meta?.syncedAt === "string" ? ageText(source.meta.syncedAt) : "";
+  return age ? t("kb.gbrain-sync-age", { age }) : "";
 }
 
 const KIND_GLYPHS: Record<string, LucideIcon> = {
@@ -329,7 +324,7 @@ export function KbPickerPanel(p: {
           <span className="kb-kind"><KindIcon kind={source.kind} /></span>
           <span className="kb-name">{source.title}</span>
           <span className="kb-meta">
-            {(source.kind === "gbrain" || source.kind === "ragdoc") ? fmtSyncAge(source.meta?.syncedAt) : fmtChars(source.chars)}
+            {sourceMeta(source)}
           </span>
         </RowButton>
         <span className="kb-row-actions" style={selectMode ? { display: "none" } : undefined}>

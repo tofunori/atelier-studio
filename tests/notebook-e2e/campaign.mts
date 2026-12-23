@@ -398,7 +398,7 @@ async function main() {
     await run(page, C.print);
     check("exécution enchaînée : y = 42", await until(async () => (await outputs(page, C.print)).includes("y = 42"), 15000));
     const doneTag = await cell(page, C.print).locator('.nb-run[data-state="done"]').innerText().catch(() => "");
-    check("état visible : ✓ durée · heure", /\d s\s*· \d{2}:\d{2}/.test(doneTag), doneTag.replace(/\s+/g, " "));
+    check("état visible : ✓ durée · heure", /\d s\s*· \d{2}\s?[h:]\s?\d{2}/.test(doneTag), doneTag.replace(/\s+/g, " "));
 
     // 2. Cellule longue : la sortie arrive au fil de l'eau.
     await run(page, C.long);

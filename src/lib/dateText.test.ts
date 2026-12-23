@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { agoText, clockText, dayText, momentText, setClockFormat, soonText } from "./dateText";
+import { ageText, agoText, clockText, dayText, momentText, setClockFormat, soonText } from "./dateText";
 import { setLanguage } from "./i18n";
 
 const now = new Date(2026, 11, 22, 15, 30).getTime();
@@ -17,6 +17,14 @@ it("dit une date passée du plus proche au plus lointain", () => {
   expect(agoText(now - 30 * d, now)).toBe("22 nov.");
   expect(agoText(undefined, now)).toBe("");
   expect(agoText("pas une date", now)).toBe("");
+});
+
+it("dit un âge en très court au bout d’une rangée", () => {
+  const ages = [20_000, 5 * min, 3 * h, 2 * d, 15 * d, 130 * d].map((age) => ageText(now - age, now).replace(/\u202f/g, " "));
+  expect(ages).toEqual(["maint.", "5 min", "3 h", "2 j", "2 sem.", "4 mois"]);
+  setLanguage("en");
+  expect(ageText(now - 2 * d, now).replace(/\u202f/g, " ")).toBe("2 d");
+  expect(ageText(null, now)).toBe("");
 });
 
 it("dit le temps qu’il reste, jamais moins d’une minute", () => {

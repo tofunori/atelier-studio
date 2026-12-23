@@ -117,7 +117,7 @@ const SettingsSheet = lazyWithRetry<SettingsSheetProps>(() =>
 import { Button } from "./components/ui/Button";
 import { IconButton } from "./components/ui/IconButton";
 import { showError, showInfo, showSuccess } from "./components/ui/toast";
-import { worstOf, writeUsageSnapshot, type Usage } from "./lib/usageSummary";
+import { writeUsageSnapshot, type Usage } from "./lib/usageSummary";
 const UsagePopover = lazyWithRetry(() => import("./components/UsagePopover"));
 const ProjectsHome = lazyWithRetry(() => import("./components/ProjectsHome"));
 import { pluginSkillsForPrompt, revalidateQueuedPluginSkills } from "./lib/plugins";
@@ -125,6 +125,7 @@ import { parseLinkedAgentMention } from "./lib/linkedAgents";
 import { linkedAgentSummaries, linkedConversationForProvider, nestingParentId } from "./lib/threadLinks";
 import { catalogSkillForPrompt } from "./lib/skills";
 import { init as initNotify, notifyRunDone, notifyReview } from "./lib/notify";
+import { requestTitle } from "./lib/requestText";
 import { railViewStore } from "./lib/railViewStore";
 import { CloseIcon } from "./components/icons";
 import { loadSettings, saveSettings, withBootPromotions, migrateRetiredModels, Settings, ProviderId, DEFAULT_SETTINGS, ViewId } from "./lib/settings";
@@ -136,6 +137,9 @@ import type { DetailPropositionMemoire } from "./components/chat/MemoryProposalC
 import { THEME_PRESETS } from "./lib/themes";
 import { setClockFormat } from "./lib/dateText";
 import { setLanguage, t } from "./lib/i18n";
+import { effortName } from "./lib/effortOrder";
+import { compactNumber } from "./lib/formatNumber";
+import { permissionName } from "./lib/permissionModes";
 import { providerName } from "./lib/providerName";
 import { OPEN_SETTINGS, openSettingsAt } from "./lib/openSettings";
 import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
@@ -1822,8 +1826,7 @@ export default function App() {
         // Le chat traite `workingSince` comme l'horloge autoritaire :
         // sans ce signal, le pending interaction reste un événement inerte et
         // sa carte d'approbation ne peut pas être rendue.
-        if ((msg.event.kind === "interaction" && msg.event.state === "pending")
-          || (msg.event.kind === "permission" && msg.event.answered == null)) {
+        if (msg.event.kind === "interaction" && msg.event.state === "pending") {
           setWorkingSince((p) => (p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() }));
         }
         // Une question de l'agent (AskUserQuestion, approbation Codex, plan à
@@ -1834,7 +1837,8 @@ export default function App() {
           && !notifiedRequestsRef.current.has(msg.event.requestId)) {
           notifiedRequestsRef.current.add(msg.event.requestId);
           const asked = allThreadsRef.current?.find?.((x: any) => x.id === msg.threadId);
-          notifyThread(msg.threadId, t("signal.question"), inChat(msg.event.title, asked?.title));
+          notifyThread(msg.threadId, t(msg.event.interactionType === "approval" ? "notify.permission" : "signal.question"),
+            inChat(requestTitle(msg.event.title), asked?.title));
         }
         // Un spécialiste au budget d'échanges épuisé retient son message
         // (#94) : il attend un « Continuer », comme une question.
@@ -2129,13 +2133,6 @@ export default function App() {
       }
       if (msg.type === "usage") {
         writeUsageSnapshot(msg as unknown as Usage);
-        window.dispatchEvent(new CustomEvent("usage-data", { detail: msg }));
-        const worst = worstOf(msg as any);
-        const dot = document.getElementById("usage-dot");
-        if (dot) {
-          dot.style.background = worst == null ? "transparent"
-            : worst >= 85 ? "var(--status-error)" : worst >= 60 ? "var(--status-warning)" : "var(--status-success)";
-        }
       }
       if (msg.type === "providerStatus") {
         setProviderList(msg.providers ?? []);
@@ -2171,19 +2168,6 @@ export default function App() {
         } else {
           setAppBanner((b) => b && b.text === cliBannerText.current ? null : b);
           cliBannerText.current = null;
-        }
-      }
-      if (msg.type === "permissionRequest") {
-        setEvents((p) => ({
-          ...p,
-          [msg.threadId]: [...(p[msg.threadId] ?? []), {
-            kind: "permission", requestId: msg.requestId, toolName: msg.toolName,
-            input: msg.input, answered: null, ts: Date.now(),
-          } as any],
-        }));
-        {
-          const asked = allThreadsRef.current?.find?.((x: any) => x.id === msg.threadId);
-          notifyThread(msg.threadId, t("notify.permission"), inChat(msg.toolName, asked?.title));
         }
       }
       if (msg.type === "reviewResult") {
@@ -2384,15 +2368,6 @@ export default function App() {
         prompt,
       });
     };
-    const onPermAnswer = (e: Event) => {
-      const { threadId, requestId, allow } = (e as CustomEvent).detail ?? {};
-      ws.current?.send(JSON.stringify({ type: "permissionResponse", requestId, allow }));
-      setEvents((p) => ({
-        ...p,
-        [threadId]: (p[threadId] ?? []).map((ev: any) =>
-          ev.kind === "permission" && ev.requestId === requestId ? { ...ev, answered: allow } : ev),
-      }));
-    };
     const onInteractionAnswer = (e: Event) => {
       // réponse à un événement interaction (plan 025, step 5) : la réponse —
       // y compris toute valeur secrète — part UNIQUEMENT dans ce message WS ;
@@ -2492,7 +2467,6 @@ export default function App() {
       "kernel-panel-open": onKernelPanel,
       "kernel-add-to-chat": onKernelAddToChat,
       "results-recipes-on": onResultsRecipesOn,
-      "permission-answer": onPermAnswer,
       "interaction-answer": onInteractionAnswer,
       "correct-issues": onCorrectIssues,
       "request-review": onRequestReview,
@@ -3539,10 +3513,10 @@ export default function App() {
     if (nativeCommand?.name === "status") {
       const currentUsage = activeId ? usageByThread[activeId] : null;
       const context = currentUsage?.context != null
-        ? ` · ${t("chat.context-used", { n: Math.round(currentUsage.context / 1000) })}`
+        ? ` · ${t("chat.context-used", { n: compactNumber(currentUsage.context) })}`
         : "";
       void showInfo(
-        `${providerName(activeThread?.provider ?? provider)} · ${model || t("chat.default-model")} · ${effort || t("chat.auto-effort")} · ${permissionMode}${context}`,
+        `${providerName(activeThread?.provider ?? provider)} · ${model || t("chat.default-model")} · ${effort ? effortName(effort) : t("chat.auto-effort")} · ${permissionName(permissionMode)}${context}`,
       );
       return;
     }

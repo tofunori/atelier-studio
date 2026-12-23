@@ -5,7 +5,7 @@
 // (ouvrir / renommer / menu contextuel) + boutons d'actions SIBLINGS (jamais
 // imbriqués), superposés en haut à droite et révélés au survol ou au focus —
 // seule l'ellipse du titre recule, la hauteur de la rangée ne bouge pas.
-import { agoText } from "../../lib/dateText";
+import { ageText, agoText } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import { providerName } from "../../lib/providerName";
 import type { ConversationFamily } from "../../lib/threadLinks";
@@ -24,21 +24,6 @@ import { ConversationFamilyMarker } from "./ConversationFamilyMarker";
 
 function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
-}
-
-function shortTime(value?: string): string {
-  const ts = value ? new Date(value).getTime() : NaN;
-  if (!Number.isFinite(ts)) return "";
-  const min = Math.floor((Date.now() - ts) / 60_000);
-  // unités courtes traduites, espace fine insécable (audit SHELL-22)
-  if (min < 1) return t("time.short.now");
-  if (min < 60) return t("time.short.min", { n: min });
-  const h = Math.floor(min / 60);
-  if (h < 24) return t("time.short.h", { n: h });
-  const d = Math.floor(h / 24);
-  if (d < 7) return t("time.short.d", { n: d });
-  if (d < 30) return t("time.short.w", { n: Math.floor(d / 7) });
-  return t("time.short.mo", { n: Math.floor(d / 30) });
 }
 
 function MoreGlyph() {
@@ -161,7 +146,7 @@ export function ThreadRow(p: {
                   <Spinner className="arc" size={10} label={status.label} />
                 ) : (
                   <span className="row-time" aria-label={agoText(p.thread.updatedAt)}>
-                    {shortTime(p.thread.updatedAt)}
+                    {ageText(p.thread.updatedAt)}
                   </span>
                 )}
               </span>

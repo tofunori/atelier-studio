@@ -123,12 +123,12 @@ describe("Visionneuse d'images, sur les figures du noyau", () => {
     expect(fit.textContent).toBe("Ajustée");
     expect((within(viewer).getByLabelText("Dézoomer") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.doubleClick(img);
-    expect(fit.textContent).toBe("200 %");
+    expect(fit.textContent).toBe("200\u00a0%");
     expect(img.style.transform).toContain("scale(2)");
     fireEvent.click(within(viewer).getByLabelText("Zoomer"));
-    expect(fit.textContent).toBe("250 %");
+    expect(fit.textContent).toBe("250\u00a0%");
     fireEvent.keyDown(window, { key: "-" });
-    expect(fit.textContent).toBe("200 %");
+    expect(fit.textContent).toBe("200\u00a0%");
     fireEvent.keyDown(window, { key: "0" });
     expect(fit.textContent).toBe("Ajustée");
     fireEvent.doubleClick(img);

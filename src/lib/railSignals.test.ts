@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { setLanguage } from "./i18n";
 import { attentionFromEvents, pendingTitle, scanThreadEvents, strongest, summarizeRail, threadSignal } from "./railSignals";
-import { buildInbox, shortAge } from "./railInbox";
+import { buildInbox } from "./railInbox";
 import type { AgentEvent, Thread } from "./ws";
 
 beforeAll(() => setLanguage("fr"));
@@ -12,19 +12,28 @@ const thread = (over: Partial<Thread>): Thread => ({
   status: "idle", updatedAt: "2026-10-21T18:00:00Z", ...over,
 }) as Thread;
 
+const approval = {
+  kind: "interaction", requestId: "r", interactionType: "approval", title: "Exécution de commande",
+  detail: "cd /Users/t/projet && npm test\nnpm run build", state: "pending", ts: 5,
+};
+
 describe("scanThreadEvents", () => {
   it("une autorisation sans réponse depuis le dernier tour attend", () => {
-    const a = scanThreadEvents([ev({ kind: "user", text: "go" }), ev({ kind: "permission", requestId: "r", toolName: "Bash", answered: null, ts: 5 })]);
-    expect(a.pending).toEqual({ reason: "permission", label: "Bash", at: 5 });
+    const a = scanThreadEvents([ev({ kind: "user", text: "go" }), ev(approval)]);
+    // ce qu'on autorise, en un mot : la première ligne de la commande
+    expect(a.pending).toEqual({ reason: "permission", label: "cd ~/projet && npm test", at: 5 });
+    expect(pendingTitle(a.pending!)).toBe("Autorisation : cd ~/projet && npm test");
+    // sans détail, le titre de la demande
+    expect(scanThreadEvents([ev({ ...approval, title: "Outil gbrain", detail: undefined })]).pending?.label).toBe("Outil gbrain");
   });
   it("une question en attente attend ; répondue, plus rien", () => {
     const pending = ev({ kind: "interaction", requestId: "q", interactionType: "user_input", title: "Quelle région ?", state: "pending" });
-    expect(scanThreadEvents([pending]).pending?.reason).toBe("question");
+    expect(scanThreadEvents([pending]).pending).toEqual({ reason: "question", label: "Quelle région ?", at: null });
     expect(scanThreadEvents([ev({ ...(pending as object), state: "answered" })]).pending).toBeNull();
   });
-  it("une autorisation restée null AVANT la fin d'un tour est périmée", () => {
+  it("une autorisation restée sans réponse AVANT la fin d'un tour est périmée", () => {
     const a = scanThreadEvents([
-      ev({ kind: "permission", requestId: "r", toolName: "Bash", answered: null }),
+      ev(approval),
       ev({ kind: "done", ok: true, result: "" }),
     ]);
     expect(a).toEqual({ pending: null, failed: false });
@@ -89,14 +98,6 @@ describe("buildInbox", () => {
   });
 });
 
-it("shortAge reste court", () => {
-  const now = Date.parse("2026-10-21T18:00:00Z");
-  expect(shortAge(now - 20_000, now)).toBe("à l’instant");
-  expect(shortAge(now - 6 * 60_000, now)).toBe("6 min");
-  expect(shortAge(now - 3 * 3_600_000, now)).toBe("3 h");
-  expect(shortAge(null, now)).toBe("");
-});
-
 it("summarizeRail : signal le plus fort par projet, une ligne par fil, Discussions à part", () => {
   const threads = [
     thread({ id: "a", status: "running" }),
@@ -106,6 +107,6 @@ it("summarizeRail : signal le plus fort par projet, une ligne par fil, Discussio
   const attention = { b: { pending: { reason: "paused" as const, label: "Figures", at: null }, failed: false } };
   const out = summarizeRail(threads, attention, new Set(["c"]), null, (root) => root === "__discussions__");
   expect(out.projects).toEqual({ "/Users/t/albedo": "wait" });
-  expect(out.notes["/Users/t/albedo"]).toEqual(["Un agent travaille : « Calibration »", "Figures en pause : « Figures »"]);
+  expect(out.notes["/Users/t/albedo"]).toEqual(["« Calibration » · Un agent travaille", "« Figures » · Figures en pause"]);
   expect(out.discussions).toBe(1);
 });

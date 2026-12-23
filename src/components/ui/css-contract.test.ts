@@ -1275,8 +1275,8 @@ describe("contrat lot 2 (socle)", () => {
     for (const sel of [
       ".row-time", ".sidebar li.thread-recency-label", ".sidebar button.pnav-more", ".pnav-row .prov-ico",
       ".cmdk-footer", ".resume-date", ".tool-duration", ".timeline-stamp", ".msg-actions", ".msg-actions button",
-      ".agent-row-type", ".changed-files-dir", ".file-path-dir", ".side-view-meta", ".kb-meta", ".ur-l", ".ur-sub",
-      ".ur-mrow em", ".pasted-thumb figcaption", ".calculs-run-hint", ".evidence-group-loc",
+      ".agent-row-type", ".changed-files-dir", ".file-path-dir", ".side-view-meta", ".kb-meta", ".ur-reset", ".ur-note",
+      ".pasted-thumb figcaption", ".calculs-run-hint", ".evidence-group-loc",
     ]) {
       const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const rule = appSheets.match(new RegExp(`(^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`, "m"))?.[2] ?? "";

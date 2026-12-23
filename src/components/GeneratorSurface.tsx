@@ -6,8 +6,8 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { LayoutGridIcon } from "lucide-react";
 import { french } from "../lib/frenchSpaces";
 import { getResolvedLanguage } from "../lib/i18n";
-import { formatNumber } from "../lib/formatNumber";
-import { formatRunDuration } from "../lib/notebookRun";
+import { fmtClock } from "../lib/duration";
+import { formatCost } from "../lib/formatNumber";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import { Button, EmptyState, IconButton, InlineNotice, RowButton, SegmentedControl, Spinner } from "./ui";
 import { BarGap, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
@@ -27,7 +27,7 @@ const GIVE_UP_MS = 480_000;
 
 const FR = french({
   size: "Taille de l’image",
-  price: (n: string) => `≈ ${n} $ US par image`,
+  price: (cost: string) => `≈ ${cost} par image`,
   field: "Description de l’image",
   first: "Schéma en coupe d’un glacier, zones d’accumulation et d’ablation…",
   next: "Décris une autre image, ou ce qu’il faut changer dans celle-ci…",
@@ -48,7 +48,7 @@ const FR = french({
 
 const EN: typeof FR = {
   size: "Image size",
-  price: (n) => `≈ US$${n} per image`,
+  price: (cost) => `≈ ${cost} per image`,
   field: "Image description",
   first: "Cross-section of a glacier, accumulation and ablation zones…",
   next: "Describe another image, or what to change in this one…",
@@ -79,10 +79,6 @@ function galleryAddress(rel: string, galleryUrl: string): string | null {
     return null;
   }
 }
-
-/** Le temps qui passe, à la seconde : « 7 s », puis « 1 min 12 s ». */
-const elapsed = (ms: number, lang: string) =>
-  ms < 10_000 ? `${Math.max(0, Math.floor(ms / 1000))} s` : formatRunDuration(ms, lang);
 
 export default function GeneratorSurface({ ws, projectRoot, galleryUrl }: {
   ws: WebSocket | null;
@@ -168,7 +164,7 @@ function ProjectGenerator({ ws, projectRoot, galleryUrl }: Parameters<typeof Gen
         <SegmentedControl label={s.size} value={size} disabled={!!run}
           onChange={(value) => setSize(value as Size)}
           options={(["1K", "2K"] as const).map((value) => ({ value, label: value }))} />
-        <span className="bar-count">{s.price(formatNumber(PRICE[size], lang))}</span>
+        <span className="bar-count">{s.price(formatCost(PRICE[size], 3))}</span>
         <BarGap />
         <IconButton label={s.open} title={s.open} disabled={!image} onClick={openInGallery}><LayoutGridIcon /></IconButton>
       </SurfaceBar>
@@ -185,7 +181,7 @@ function ProjectGenerator({ ws, projectRoot, galleryUrl }: Parameters<typeof Gen
           <div className="gen-status">
             <Spinner aria-hidden="true" />
             <span role="status">{run.from ? s.changing : s.generating}</span>
-            <span className="gen-elapsed">{elapsed(now - run.startedAt, lang)} · {s.usual}</span>
+            <span className="gen-elapsed">{fmtClock(now - run.startedAt)} · {s.usual}</span>
           </div>
         )}
       </div>

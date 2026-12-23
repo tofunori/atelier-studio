@@ -161,6 +161,14 @@ export function modelDisplayLabel(
   return `${words.join(" ")}${free ? " · Free" : ""}` || model;
 }
 
+/** Le nom d'un modèle dont on n'a que l'identifiant, sans son fournisseur
+ *  (relevés d'usage). Un modèle inconnu garde le sien. */
+export function modelName(model: string): string {
+  const base = model.replace(/\[1m\]$/, "");
+  const known = Object.values(BUILTIN_MODEL_LABELS).find((labels) => labels[base])?.[base];
+  return known ?? (base.includes("/") ? modelDisplayLabel("opencode", base) : base);
+}
+
 /** Antigravity compte Claude et GPT sur un quota séparé de celui de Gemini :
  * le menu des modèles les range en deux groupes, Gemini d'abord. L'ordre de
  * chaque groupe (favoris en tête) est celui reçu. */
