@@ -372,10 +372,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             json!({"changes": crate::math::replace_math(docx, paragraph, *index, latex, tracked, sig)?})
         }
         Op::InsertMath { paragraph, at, latex, display } => json!(crate::math::insert_math(docx, paragraph, *at, latex, *display, tracked, sig)?),
-        Op::InsertRuns { paragraph, at, paragraphs } => match crate::batch::alone(docx, op, tracked, sig)? {
-            Some(done) => done,
-            None => json!(crate::paste::insert_runs(docx, paragraph, *at, paragraphs, tracked, sig)?),
-        },
+        Op::InsertRuns { paragraph, at, paragraphs } => json!(crate::paste::insert_runs(docx, paragraph, *at, paragraphs, tracked, sig)?),
         Op::InsertCitation { paragraph, at, items } => json!(crate::cite::insert_citation(docx, paragraph, *at, items, tracked, sig)?),
         Op::EditCitation { citation, items } => json!(crate::cite::edit_citation(docx, citation, items, tracked, sig)?),
         Op::InsertBibliography { after } => json!({"entries": crate::cite::insert_bibliography(docx, after)?, "tracked": false}),

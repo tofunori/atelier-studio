@@ -4,6 +4,7 @@
 mod common;
 
 use atelier_docx::Docx;
+use atelier_docx::model::Para;
 use atelier_docx::ops::{Op, apply};
 use common::*;
 use serde_json::{Value, json};
@@ -29,7 +30,8 @@ fn op(v: &Value) -> Op {
 fn gesture(rng: &mut Rng, d: &mut Docx, decided: &mut Vec<u32>) -> Option<Value> {
     let m = d.model().unwrap();
     // Voisins : une sélection se retouche d'un bout à l'autre.
-    let p = &m.paragraphs[rng.below(m.paragraphs.len())];
+    let k = rng.below(m.paragraphs.len());
+    let p = &m.paragraphs[k];
     let n = p.text.chars().count();
     let (x, y) = (rng.below(n + 1), rng.below(n + 1));
     let (a, b) = (x.min(y), x.max(y));
@@ -37,11 +39,12 @@ fn gesture(rng: &mut Rng, d: &mut Docx, decided: &mut Vec<u32>) -> Option<Value>
     let styles = ["Normal", "Heading1", "Titre1"];
     // Désigné par son rang ou, comme le fait le panneau, par l'identifiant
     // que Word donne à chaque paragraphe.
-    let to = match &p.para_id {
+    let named = |rng: &mut Rng, p: &Para| match &p.para_id {
         Some(id) if rng.below(2) == 0 => format!("id:{id}"),
         _ => p.id.clone(),
     };
-    Some(match rng.below(20) {
+    let to = named(rng, p);
+    Some(match rng.below(24) {
         0..=2 => json!({"op": "insert", "paragraph": to, "at": a, "with": "neige"}),
         3..=6 => json!({"op": "replace_range", "paragraph": to, "start": a, "end": b, "with": text}),
         7..=8 => json!({"op": "split", "paragraph": to, "at": a}),
@@ -51,6 +54,12 @@ fn gesture(rng: &mut Rng, d: &mut Docx, decided: &mut Vec<u32>) -> Option<Value>
         14 => json!({"op": "insert_runs", "paragraph": to, "at": a, "paragraphs": [[{"text": "Un "}, {"text": "gras", "b": true}], [], [{"text": "x", "sup": true}], [{"text": "fin"}]]}),
         15 => json!({"op": "replace", "paragraph": to, "find": p.text.chars().skip(a).take(4).collect::<String>(), "with": text}),
         16 => json!({"op": "comment_range", "paragraph": to, "start": a, "end": b.max(a + 1).min(n), "text": "Note."}),
+        18..=21 => {
+            let q = &m.paragraphs[(k + rng.below(6)).min(m.paragraphs.len() - 1)];
+            let end = if p.id == q.id { b } else { rng.below(q.text.chars().count() + 1) };
+            let with = [text, "\n", "Neuf\nDeux", ""][rng.below(4)];
+            json!({"op": "delete_range", "paragraph": to, "start": if rng.below(2) == 0 { 0 } else { a }, "to": named(rng, q), "end": end, "with": with})
+        }
         17 => json!({"op": "insert_note", "paragraph": to, "at": a, "text": "Une note.", "endnote": rng.below(2) == 0}),
         _ => {
             let id = m.changes.get(rng.below(m.changes.len()))?.id;

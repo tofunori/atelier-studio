@@ -6,7 +6,8 @@
 //!   tombe juste après ce qu'on a écrit ;
 //! - le fichier ne prend aucun défaut, et se relit pareil ;
 //! - effacer en suivi puis tout accepter vaut effacer sans suivi ;
-//! - effacer en suivi puis refuser ses suivis rend le document d'avant.
+//! - effacer en suivi puis refuser ses suivis rend le document d'avant ;
+//! - joué sur un extrait du document (`batch`), le geste donne le même fichier.
 
 mod common;
 
@@ -235,6 +236,27 @@ fn text(m: &DocModel) -> Vec<String> {
     m.paragraphs.iter().map(|p| p.text.clone()).collect()
 }
 
+/// `xml` où les paragraphes nés du geste (absents de `before`) portent tous
+/// le même identifiant : seul compte qu'ils en aient un neuf.
+fn named(xml: &str, before: &str) -> String {
+    let mark = "w14:paraId=\"";
+    let mut parts = xml.split(mark);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let (id, rest) = part.split_at(8);
+        let known = before.contains(&format!("{mark}{id}\""));
+        out.push_str(&format!("{mark}{}{rest}", if known { id } else { "neuf" }));
+    }
+    out
+}
+
+/// Ce qui entoure la première différence de deux textes.
+fn differ(a: &str, b: &str) -> Option<(String, String)> {
+    let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).or_else(|| (a.len() != b.len()).then(|| a.len().min(b.len())))?;
+    let near = |t: &str| String::from_utf8_lossy(&t.as_bytes()[at.saturating_sub(200)..(at + 200).min(t.len())]).to_string();
+    Some((near(a), near(b)))
+}
+
 /// Un geste au hasard sur le document `seed` ; rend `false` s'il est refusé.
 fn try_one(seed: u64, authors: &[&'static str], fresh: bool) -> bool {
     let mut rng = Rng(seed.wrapping_mul(0xD134_2543_DE82_EF95) | 1);
@@ -254,7 +276,8 @@ fn try_one(seed: u64, authors: &[&'static str], fresh: bool) -> bool {
         (start, end) = (end, start);
     }
     let with = if rng.one_in(2) { "" } else { rng.pick(&["Neuf", "Un\nDeux", "Un\n\nTrois", "Fin\n", "\u{b}suite"]) };
-    let op: Op = serde_json::from_value(json!({"op": "delete_range", "paragraph": format!("p{i}"), "start": start, "to": format!("p{j}"), "end": end, "with": with})).unwrap();
+    let gesture = json!({"op": "delete_range", "paragraph": format!("p{i}"), "start": start, "to": format!("p{j}"), "end": end, "with": with});
+    let op: Op = serde_json::from_value(gesture.clone()).unwrap();
     let ctx = format!("document {seed}, de p{i}:{start} à p{j}:{end}, « {with} »\navant : {:#?}", seen(&before));
 
     // Ce qu'on doit lire, bout à bout.
@@ -275,6 +298,12 @@ fn try_one(seed: u64, authors: &[&'static str], fresh: bool) -> bool {
                 return false;
             }
         };
+        // Dans un lot assez long, le même geste se joue sur un extrait.
+        let idle = json!({"op": "replace_range", "paragraph": "p0", "start": 0, "end": 0, "with": ""});
+        let mut part = d.clone();
+        let lot = apply(&mut part, &serde_json::from_value(json!({"op": "batch", "ops": [gesture, idle, idle, idle]})).unwrap(), tracked, &me).unwrap();
+        let near = differ(&named(part.document_xml(), d.document_xml()), &named(x.document_xml(), d.document_xml()));
+        assert!(lot["results"][0] == r && near.is_none(), "{ctx}\nsuivi {tracked} : dans un lot, {} au lieu de {r}, {near:?}", lot["results"][0]);
         let mut again = reopen(&x);
         let m = again.model().unwrap();
         let mut kept = x.model().unwrap();

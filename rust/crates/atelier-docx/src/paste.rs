@@ -8,7 +8,7 @@
 
 use crate::edit::{END, insert_raw, run_len, run_starts, run_xml, target, toks_of};
 use crate::story::{local_index, ranked};
-use crate::{Docx, Result, Signature, err, math, structure, walk, xml};
+use crate::{Docx, Result, Signature, batch, err, math, structure, walk, xml};
 use serde::{Deserialize, Serialize};
 
 /// Un morceau collé : du texte et sa mise en forme, ou une équation.
@@ -118,6 +118,11 @@ pub(crate) enum Ink<'a> {
 
 /// [`insert_runs`] à partir du paragraphe `first`, désigné par son rang.
 pub(crate) fn lay(docx: &mut Docx, first: &str, at: usize, paragraphs: &[Vec<RunIn>], ink: Ink, tracked: bool, sig: &Signature) -> Result<Pasted> {
+    if paragraphs.len() >= batch::FEW
+        && let Some(done) = batch::near(docx, first, |small, here| lay(small, here, at, paragraphs, ink, tracked, sig))?
+    {
+        return Ok(done);
+    }
     for (n, l) in paragraphs.iter().flatten().filter_map(|r| r.latex.as_ref()).enumerate() {
         math::check_latex(l).map_err(|e| crate::DocxError(format!("équation {} du collage : {e}", n + 1)))?;
     }

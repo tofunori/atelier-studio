@@ -158,7 +158,7 @@ pub fn split(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &S
     // Seconde moitié : garde l'identité du paragraphe et sa marque. Entrée
     // en fin de titre : la suite prend le style suivant (Normal).
     let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);
-    let next = match (&style, at >= len && !runs_on(p)) {
+    let next = match (&style, at >= len && !runs_on(p, docx.census.as_ref().is_some_and(|c| c.below))) {
         (Some(s), true) => crate::format::next_style(docx, s)?,
         _ => None,
     };
@@ -233,13 +233,20 @@ pub fn join(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature) ->
 }
 
 /// Le texte de `p` continue-t-il après lui ? Sa marque est barrée, et il reste
-/// à lire dans le paragraphe auquel il se joindra.
-fn runs_on(mut p: Node) -> bool {
-    while mark_struck(p) && let Some(next) = neighbour(p, true, &is_struck_table).filter(|n| is_w(*n, "p")) {
-        if reads(next, Some(View::Now)) {
-            return true;
+/// à lire dans le paragraphe auquel il se joindra. `below` : la réponse pour
+/// ce qui suit la fin du corps, quand on n'en a qu'un extrait (`batch`).
+fn runs_on(mut p: Node, below: bool) -> bool {
+    while mark_struck(p) {
+        match neighbour(p, true, &is_struck_table) {
+            Some(next) if is_w(next, "p") => {
+                if reads(next, Some(View::Now)) {
+                    return true;
+                }
+                p = next;
+            }
+            Some(_) => return false,
+            None => return below && p.parent().is_some_and(|n| is_w(n, "body")),
         }
-        p = next;
     }
     false
 }

@@ -233,6 +233,9 @@ pub(crate) fn next_ids(docx: &mut Docx, n: u32) -> Result<Vec<u32>> {
     // Un seul espace d'identifiants pour toutes les histoires et les commentaires.
     let mut base = 0;
     if let Some(c) = &docx.census {
+        if c.orphans {
+            return err("une note vient de partir avec son appel : à jouer sur le document entier");
+        }
         base = c.top().max(xml::max_w_id(docx.document_xml()));
     } else {
         for part in docx.numbered_parts() {
