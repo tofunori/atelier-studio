@@ -32,6 +32,7 @@ import ThreadAgent from "./chat/ThreadAgent";
 import type { ThreadEventStore } from "../lib/threadEventStore";
 import type { AgentEvent } from "../lib/ws";
 import { LazyDropdownMenu, type LazyDropdownMenuGroup, type LazyDropdownMenuItem } from "./ui/LazyDropdownMenu";
+import { showError } from "./ui/toast";
 import { SURFACES, type Surface } from "./surfaces";
 import { resetFrameVisibility, syncFrameVisibility } from "../lib/frameVisibility";
 import {
@@ -94,6 +95,8 @@ const TAB_COLORS = ["#e05d5d", "#e8823a", "#8b5cf6", "#3b82f6", "#22b07d", "#e0b
 // Nom lu par VoiceOver à la place du code hex (SURF-30).
 const TAB_COLOR_KEYS = ["color.red", "color.orange", "color.violet", "color.blue", "color.green", "color.amber"] as const;
 const NOOP_SURFACE_CHANGE = (_surface: Surface) => {};
+/** Au-delà, l'éditeur est tenu pour muet : l'onglet reste ouvert. */
+const SAVE_TIMEOUT_MS = 10_000;
 
 type PaneBounds = { left: number; top: number; width: number; height: number };
 type DropTarget = { paneId: string; zone: WorkspaceDropZone; preview: PaneBounds };
@@ -737,18 +740,28 @@ export default function AtelierPane({
     };
     const unsaved = ref.kind === "document" ? unsavedDocument(ref.tabId) : null;
     if (!unsaved) { close(); return; }
+    const frame = documentFrame(unsaved.tabId);
+    // « Enregistrer » : l'éditeur enregistre comme sur ⌘S. L'onglet
+    // ne part que s'il répond que c'est fait et se dit propre ; sinon il reste,
+    // au premier plan, avec le motif que l'éditeur affiche.
+    const saveAndClose = async (editor: HTMLIFrameElement) => {
+      const saved = await requestFrame(editor, "atelier-save-document", "atelier-document-saved", SAVE_TIMEOUT_MS);
+      if (saved && !isDocumentUnsaved(unsaved.tabId)) { close(); return; }
+      setWorkspace((current) => activateWorkspaceTab(current, ref));
+      onSelectTab(unsaved.tabId);
+      void showError(t("unsaved.save-failed", { name: unsaved.title }));
+    };
     // Document modifié : confirmation (audit 2026-10-18, problème 1). « Fermer
     // sans enregistrer » efface aussi son brouillon de secours — l'éditeur
     // d'abord (il cesse d'en écrire), le serveur ensuite en filet.
-    void confirmDiscard("close", [unsaved]).then(async (ok) => {
+    void confirmDiscard("close", [unsaved], frame ? () => void saveAndClose(frame) : undefined).then(async (ok) => {
       if (!ok) return;
-      const frame = documentFrame(unsaved.tabId);
       if (frame) await requestFrame(frame, "atelier-discard-draft", "atelier-draft-discarded");
       setDocumentUnsaved(unsaved, false);
       close();
       window.setTimeout(() => { void discardServerDraft(unsaved.url); }, 300);
     });
-  }, [documentFrame, onCloseAgent, onCloseTab, updateWorkspaceWithFlip]);
+  }, [documentFrame, onCloseAgent, onCloseTab, onSelectTab, updateWorkspaceWithFlip]);
 
   // Ligne reciblée sur un document déjà chargé : message, pas rechargement.
   useEffect(() => {

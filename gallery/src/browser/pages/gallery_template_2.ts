@@ -19,7 +19,7 @@
   // tels quels, pour que l'infobulle et les anneaux de focus de la galerie
   // soient ceux de l'app. Liste fermée.
   var ROLES = ['--text-primary','--text-secondary','--text-muted','--text-disabled','--surface-overlay',
-    '--elevation-overlay','--focus-ring-color','--focus-ring-width','--focus-ring-offset',
+    '--elevation-overlay','--scrim','--focus-ring-color','--focus-ring-width','--focus-ring-offset',
     '--status-success','--status-warning','--status-error','--font-chrome','--ui-font','--code-font',
     // remplissage des actions (tokens.css) : jamais l'encre en fond de bouton
     '--fill-primary','--fill-primary-hover','--on-fill-primary',

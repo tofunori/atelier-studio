@@ -620,6 +620,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     getText: () => editor?.getValue() || "",
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
+    save: () => save(),
     postToHost: dependencies.postToHost,
     window: win,
   });

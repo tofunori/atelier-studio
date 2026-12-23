@@ -83,6 +83,7 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     getText: () => editor?.getValue() || preview.source(),
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
+    save: () => save(),
     postToHost: (payload) => (win as Window & {__atelierPost?(p: Record<string, unknown>): void}).__atelierPost?.(payload),
     window: win,
   });

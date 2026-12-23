@@ -110,6 +110,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     getText: () => editor?.getValue() || "",
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
+    save: () => save(),
     postToHost,
     window: win,
   });

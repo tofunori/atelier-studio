@@ -130,6 +130,29 @@ test("the host can discard the draft (close without saving) and is acknowledged"
   assert.equal(h.requests.length, 1, "plus aucun brouillon après l'abandon");
 });
 
+test("the host can save the document, and hears the truth about it", async () => {
+  for (const [label, save, stillDirty, ok] of [
+    ["saved", async () => true, false, true],
+    ["refused", async () => false, true, false],
+    ["typed meanwhile", async () => true, true, false],
+    ["failed", async () => { throw new Error("disque plein"); }, true, false],
+    ["cannot save", undefined, true, false],
+  ] as const) {
+    const h = harness();
+    createDraftKeeper({
+      path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "base", mtime: 7}),
+      isDirty: () => stillDirty, save, postToHost: (payload: any) => h.posted.push(payload),
+      fetchImpl: h.fetchImpl, window: h.win,
+    });
+    h.fire("message", {source: {}, data: {type: "atelier-save-document"}});
+    await h.settle();
+    assert.equal(h.posted.length, 0, "seule la fenêtre parente est obéie");
+    h.fire("message", {source: h.parent, data: {type: "atelier-save-document"}});
+    await h.settle();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.posted)), [{type: "atelier-document-saved", path: "/p/a.tex", ok}], label);
+  }
+});
+
 test("the host can ask for an immediate write before reloading the frame", async () => {
   const h = harness();
   const keeper = createDraftKeeper({

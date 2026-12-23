@@ -31,6 +31,7 @@ const drafts = studioCore ? studioCore.createDraftKeeper({
   getText: () => editor ? editor.getMarkdown() : "",
   getBase: () => ({text: baseText, mtime: diskMtime}),
   isDirty: () => dirty,
+  save: () => save(),
   postToHost: (payload) => { if(window.__atelierPost) window.__atelierPost(payload); },
 }) : {
   noteChange(){}, setDirty(_dirty: boolean){}, announce(){},
@@ -178,8 +179,8 @@ async function loadDocument(){
 (document.getElementById("loadRetry") as HTMLButtonElement).onclick = loadDocument;
 void loadDocument();
 
-async function save(){
-  if(!editor || loading || saving) return;
+async function save(): Promise<boolean> {
+  if(!editor || loading || saving) return false;
   const text = editor.getMarkdown();
   const button = (document.getElementById("save") as HTMLButtonElement);
   saving = true; button.disabled = true; button.setAttribute("aria-busy", "true");
@@ -192,16 +193,18 @@ async function save(){
     const j = await r.json();
     if(j.error === "conflit"){
       if(Number.isFinite(j.mtime)) diskMtime = j.mtime;
-      setDirty(true); setState("dirty err", "Conflit avec le disque — ⌘S pour écraser"); return;
+      setDirty(true); setState("dirty err", "Conflit avec le disque — ⌘S pour écraser"); return false;
     }
     if(!r.ok || j.error || !Number.isFinite(j.mtime)) throw new Error(j.error || ("Réponse invalide (HTTP " + r.status + ")"));
     diskMtime = j.mtime; localRevision += 1; baseText = text;
     // Une retouche faite pendant l'écriture n'appartient pas au texte confirmé.
     setDirty(editor.getMarkdown() !== text);
     setState(dirty ? "dirty" : "", dirty ? "Modifié" : "Enregistré à " + savedAt());
+    return true;
   } catch(error) {
     setDirty(true);
     setState("dirty err", "Échec de l'enregistrement : " + (error.name === "AbortError" ? "délai dépassé — réessayer" : error.message));
+    return false;
   } finally {
     clearTimeout(timeout); saving = false; button.disabled = false; button.removeAttribute("aria-busy");
   }
