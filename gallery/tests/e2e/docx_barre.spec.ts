@@ -122,7 +122,7 @@ test('docx: une couleur se pose du bouton ou du menu, se voit tout de suite, et 
 test("docx: sur un passage à moitié gras, G met tout en gras, puis l'enlève", async ({page, project}) => {
   await open(page, project);
   await select(page, BAR.bold, "mesure l'albédo toutes");
-  const bold = page.locator('[data-run="b"]');
+  const bold = page.locator('#fmtbar [data-run="b"]');
   await expect(bold).toHaveAttribute('aria-pressed', 'false');
   await page.keyboard.press(`${MOD}+b`);
   await expect(bold).toHaveAttribute('aria-pressed', 'true');
@@ -214,7 +214,7 @@ test('docx: Annuler et Rétablir nomment leur geste ; éteints, ils ne prennent 
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   expect(await focus(page)).toEqual({on: 'paper', idx: BAR.bold, chars: 0});
   await select(page, BAR.bold, 'station');
-  await page.click('[data-run="i"]');
+  await page.click('#fmtbar [data-run="i"]');
   await expect(undo).toBeEnabled();
   await expect(undo).toHaveAttribute('data-tooltip', /^Annuler : mise en forme/);
   await expect(redo).toBeDisabled();
@@ -347,6 +347,53 @@ test("docx: le pied mène à une page, et la frappe y reprend", async ({page, pr
   expect(box.y + box.height).toBeGreaterThan(view.y);
   expect(box.y).toBeLessThan(view.y + 200);
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+});
+
+test("docx: la capsule d'un passage a les outils de la barre, et ses menus partent de son bord", async ({page, project}) => {
+  await open(page, project);
+  const capsule = page.locator('#selbar'), shown = () => capsule.evaluate((el) => Array.from(el.querySelectorAll<HTMLElement>('button')).filter((b) => b.offsetWidth).map((b) => b.getAttribute('aria-label')!));
+  await select(page, BAR.color, 'couverts');
+  await expect(capsule).toHaveClass(/show/);
+  expect((await shown()).filter((name) => name !== 'Demander à Claude')).toEqual(['Style : Normal', 'Gras', 'Italique', 'Souligné', 'Couleur du texte', 'Choisir la couleur du texte', 'Surlignage', 'Choisir la couleur du surlignage', 'Annoter', 'Commenter']);
+  await capsule.locator('[data-run="b"]').click();
+  await expect(capsule.locator('[data-run="b"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#fmtbar [data-run="b"]')).toHaveAttribute('aria-pressed', 'true');
+  expect((await look(page, BAR.color, 'couverts')).bold).toBe(true);
+  // Le menu s'ouvre à 4 px de la capsule, sans la couvrir ; le clavier y entre et elle reste.
+  await page.click('#cpInkMenu');
+  await expect(menu(page)).toBeVisible();
+  const cap = (await capsule.boundingBox())!;
+  await expect.poll(async () => { const m = (await menu(page).boundingBox())!; return Math.round(Math.min(Math.abs(m.y - cap.y - cap.height), Math.abs(cap.y - m.y - m.height))); }).toBe(4);
+  await page.keyboard.press('ArrowDown');
+  await expect(menu(page).locator('.mi').first()).toBeFocused();
+  await page.waitForTimeout(260);
+  await expect(capsule).toHaveClass(/show/);
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);
+  await expect(capsule).toHaveClass(/show/);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
+  await pick(page, '#cpStyle', 'Titre 2');
+  await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.color].heading).toBe(2);
+  await expect(page.locator('#cpStyle')).toHaveAttribute('aria-label', 'Style : Titre 2');
+  // Un menu de la barre prend sa place ; dans l'Original, qui ne s'écrit pas, elle n'a plus que la note.
+  await page.click('#ddView');
+  await expect(capsule).not.toHaveClass(/show/);
+  await menu(page).getByRole('menuitem', {name: 'Original', exact: true}).click();
+  await select(page, BAR.two, 'niveau');
+  await expect(capsule).toHaveClass(/show/);
+  expect((await shown()).filter((name) => name !== 'Demander à Claude')).toEqual(['Annoter']);
+});
+
+test("docx: dans un volet étroit, la capsule tient sans dépasser", async ({page, project}) => {
+  await open(page, project, 420);
+  await select(page, BAR.one, 'dôme');
+  const capsule = page.locator('#selbar');
+  await expect(capsule).toHaveClass(/show/);
+  const box = (await capsule.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(8);
+  expect(box.x + box.width).toBeLessThanOrEqual(412);
+  for (const id of ['#cpStyle', '#cpInk', '#cpMark']) await expect(page.locator(id)).toBeHidden();
+  for (const name of ['Gras', 'Italique', 'Souligné', 'Annoter', 'Commenter']) await expect(capsule.locator(`[aria-label="${name}"]`)).toBeVisible();
 });
 
 test("docx: le pied compte les mots choisis, et ceux du document", async ({page, project}) => {

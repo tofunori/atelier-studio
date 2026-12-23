@@ -91,7 +91,7 @@ button:focus-visible,[role="button"]:focus-visible,[contenteditable]:focus-visib
 #inkWell{position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}
 /* La couleur que pose le bouton, sous son dessin. */
 .tint{position:absolute;left:0;right:0;bottom:-3px;height:3px;border-radius:999px;background:color-mix(in srgb,var(--c) 70%,var(--text-muted))}
-#btnInk .ic svg{transform:translateY(-1px)}
+:is(#btnInk,#cpInk) .ic svg{transform:translateY(-1px)}
 /* Navigation des suivis : ⌃ compteur ⌄, puis refuser / accepter. */
 .cnt{height:28px;min-width:52px;margin:0 -2px;padding:0 4px;text-align:center;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;flex-shrink:0;transition:background-color 120ms ease-out,color 120ms ease-out}
 .cnt b{font-weight:500;color:var(--text-primary)}
@@ -600,7 +600,7 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 
 /* ---- menus (modèle commun d'Atelier : sans bordure, ombre douce) ---- */
 /* En sombre, un fond de contrôle plein se confond avec une surface élevée : filets et fonds y sont translucides, comme sur la barre. */
-.menu,.pop,.find{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
+.menu,.pop,.find,#selbar{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
 .menu{position:fixed;z-index:var(--z-popover,120);min-width:180px;max-height:60vh;overflow:auto;padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);opacity:0;transform:translateY(-4px);transition:opacity 120ms ease-out,transform 120ms ease-out;pointer-events:none}
 .menu.show{opacity:1;transform:none;pointer-events:auto}
 .mi{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;font-weight:400;color:var(--text-primary);text-align:left;cursor:pointer;white-space:nowrap}
@@ -638,6 +638,15 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 /* ---- surfaces élevées : bulle, recherche, signature, toast ---- */
 #selbar,#bubbar{position:fixed;z-index:var(--z-popover,120)}
 #selbar:not(.show),#bubbar:not(.show){display:none}
+/* La capsule d'un passage : les outils de la barre, sur la surface d'un menu. */
+#selbar{display:flex;align-items:center;gap:2px;height:36px;padding:0 4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);white-space:nowrap;animation:atelier-pop-in 120ms ease-out}
+#selbar .cp-g{display:flex;gap:2px}
+#selbar .dd{padding:0 6px 0 8px}
+#cpStyle>span{max-width:112px}
+#selbar button:focus-visible{outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
+/* L'Original ne s'écrit pas ; un curseur seul n'a rien à annoter. */
+body.v-original #selbar :is(.cp-f,#cpComment),#selbar.bare .cp-p{display:none}
+@media (max-width:439px){#selbar .cp-w{display:none}}
 .d-note-editor{position:fixed;z-index:var(--z-popover,120)}
 .d-note-editor:not(.show){display:none}
 .pop{position:fixed;z-index:var(--z-popover,120);width:300px;padding:12px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);visibility:hidden;opacity:0;transform:translateY(4px);pointer-events:none;transition:opacity 120ms ease-out,transform 120ms ease-out,visibility 0s linear 120ms}

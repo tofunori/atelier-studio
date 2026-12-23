@@ -657,7 +657,7 @@ const savedParas = async (page: Page, project: Project, name: string) => (await 
 test('docx: ⌘B sans sélection met en gras ce qu\'on va taper, et rien d\'autre', async ({page, project}) => {
   await page.setViewportSize({width: 1600, height: 900});
   await open(page, project, REVISED);
-  const bold = page.locator('[data-run="b"]');
+  const bold = page.locator('#fmtbar [data-run="b"]');
   const idx = await caretIn(page, LINE);
   const text = page.locator(`.d-p[data-idx="${idx}"]`);
   // Au bout d'un mot : le mot reste tel quel, la suite est grasse.
@@ -717,7 +717,7 @@ test('docx: après Entrée, on continue d\'écrire dans la même mise en forme, 
   await page.keyboard.press('ControlOrMeta+KeyB');
   await page.keyboard.type(' Toujours.');
   await page.keyboard.press('Enter');
-  await expect(page.locator('[data-run="b"]')).toHaveClass(/on/);
+  await expect(page.locator('#fmtbar [data-run="b"]')).toHaveClass(/on/);
   await page.keyboard.press('Enter');
   await page.keyboard.type('Encore gras');
   await expect.poll(() => boldOnScreen(page, idx + 2)).toBe('Encore gras');
@@ -728,7 +728,7 @@ test('docx: après Entrée, on continue d\'écrire dans la même mise en forme, 
   await page.keyboard.press('ControlOrMeta+KeyI');
   await page.keyboard.type(' Ou deux');
   await page.keyboard.press('Enter');
-  await expect(page.locator('[data-run="i"]')).not.toHaveClass(/on/);
+  await expect(page.locator('#fmtbar [data-run="i"]')).not.toHaveClass(/on/);
   await page.keyboard.type('Suite');
   await expect.poll(async () => { const p = (await savedParas(page, project, REVISED))[idx + 1]; return [p.style ?? 'Normal', p.text, !!p.segments[0]?.i]; }).toEqual(['Normal', 'Suite', false]);
 });
@@ -798,11 +798,11 @@ test('docx: la capsule attend la fin de la sélection, reste là quand on s\'en 
   expect(a.y + a.h, 'au-dessus du passage').toBeLessThanOrEqual(a.top);
   // Une couleur, puis le gras : la capsule ne clignote pas pendant que la page se redessine.
   await capsules(page);
-  await bar.locator('[aria-label="Surligner"]').click();
+  await bar.locator('[aria-label="Surlignage"]').click();
   await expect(page.locator('#paper [style*="background-color"]').first()).toBeVisible();
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
   await page.keyboard.press('ControlOrMeta+KeyB');
-  await expect(page.locator('[data-run="b"]')).toHaveClass(/on/);
+  await expect(bar.locator('[data-run="b"]')).toHaveClass(/on/);
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
   await settled(page);
   expect(await capsules(page), 'pendant qu\'on met en forme').toEqual([`${Math.round(await page.evaluate(() => parseFloat(document.getElementById('selbar')!.style.left)))},${Math.round(a.y)}`]);

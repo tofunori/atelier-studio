@@ -287,7 +287,7 @@
   const ic = (k                    , size = 16) => svg(PATHS[k], size);
   const MAC = /Mac|iP/.test(navigator.platform);
   const HELD = ["⌘", "⌥", "⇧"];
-  const KEYS                         = { "⌘": "Ctrl", "⌥": "Alt", "⇧": "Maj", "↩": "Entrée", "⌫": "Retour arrière" };
+  const KEYS                         = { "⌘": "Ctrl", "⌥": "Alt", "⇧": "Maj", "↩": "Entrée", "↵": "Entrée", "⌫": "Retour arrière" };
   /** Un raccourci comme on le lit sur ce clavier : ⇧⌘C, ou Ctrl+Maj+C hors du Mac. */
   function keys(k        )         {
     if (MAC) return k;
@@ -4547,7 +4547,7 @@
     if (trigger && openTrigger === trigger) { closeMenu(); return; }
     lastTrigger = trigger;
     closeMenu();
-    hideSelbar(); // la capsule laisse la place au menu
+    if (!trigger || !selbar.contains(trigger)) hideSelbar(); // la capsule laisse la place au menu, sauf au sien
     const m = document.createElement("div");
     m.className = "menu";
     m.setAttribute("role", "menu");
@@ -4598,9 +4598,11 @@
       }
       if (!m.isConnected) document.body.appendChild(m);
       const r = trigger ? anchor(trigger).getBoundingClientRect() : new DOMRect((at                 ).x, (at                 ).y, 0, 0);
+      // Un menu de la capsule part de son bord à elle, pas de celui du bouton.
+      const { top: over, bottom: under } = trigger && selbar.contains(trigger) ? selbar.getBoundingClientRect() : r;
       const w = m.offsetWidth, h = m.offsetHeight, gap = trigger ? 4 : 0;
       // Pas de place dessous : le menu s'ouvre au-dessus de son bouton.
-      const top = r.bottom + gap + h <= innerHeight - 8 ? r.bottom + gap : r.top - gap - h > 8 ? r.top - gap - h : Math.max(8, innerHeight - 8 - h);
+      const top = under + gap + h <= innerHeight - 8 ? under + gap : over - gap - h > 8 ? over - gap - h : Math.max(8, innerHeight - 8 - h);
       m.style.top = `${top}px`;
       m.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, alignRight ? r.right - w : r.left))}px`;
       m.scrollTop = 0;
@@ -4717,6 +4719,13 @@
     `<button class="ib drop ${far}" id="${id}" aria-label="${name}" aria-haspopup="menu" data-tooltip="${name}">${icon}${chev}</button>`;
   /** Un dessin souligné de la couleur que pose le bouton. */
   const inked = (icon        ) => `<span class="ic">${icon}<i class="tint"></i></span>`;
+  // Les outils que la barre et la capsule d'un passage ont en commun : les
+  // mêmes dessins, les mêmes noms, les mêmes menus.
+  const GIS = `<button class="ib" data-run="b" aria-label="Gras" data-tooltip="Gras (⌘B)"><span class="g">G</span></button>
+    <button class="ib" data-run="i" aria-label="Italique" data-tooltip="Italique (⌘I)"><span class="g i">I</span></button>
+    <button class="ib" data-run="u" aria-label="Souligné" data-tooltip="Souligné (⌘U)"><span class="g u">S</span></button>`;
+  const colors = (id        , far        ) => `${duo(`${id}Ink`, far, "Couleur du texte", inked(ic("ink")), "Choisir la couleur du texte")}
+    ${duo(`${id}Mark`, far, "Surlignage", inked(ic("marker")), "Choisir la couleur du surlignage")}`;
   fmtbar.innerHTML = kb(`<div class="bar bar1">
     <button class="ib on" id="btnNav" aria-label="Plan et commentaires" aria-pressed="true" data-tooltip="Plan et commentaires">${ic("plan")}</button>
     <span class="vs far4"></span>
@@ -4740,13 +4749,10 @@
     <button class="dd w-font far3" id="ddFont" aria-haspopup="menu" data-tooltip="Police"><span></span>${ic("down", 12)}</button>
     <button class="dd w-size far4" id="ddSize" aria-haspopup="menu" data-tooltip="Taille"><span></span>${ic("down", 12)}</button>
     <span class="vs"></span>
-    <button class="ib" data-run="b" aria-label="Gras" data-tooltip="Gras (⌘B)"><span class="g">G</span></button>
-    <button class="ib" data-run="i" aria-label="Italique" data-tooltip="Italique (⌘I)"><span class="g i">I</span></button>
-    <button class="ib" data-run="u" aria-label="Souligné" data-tooltip="Souligné (⌘U)"><span class="g u">S</span></button>
+    ${GIS}
     <button class="ib chev-only" id="btnMore" aria-label="Autres mises en forme" aria-haspopup="menu" data-tooltip="Barré, exposant, indice">${chev}</button>
     <span class="vs far6"></span>
-    ${duo("btnInk", "far6", "Couleur du texte", inked(ic("ink")), "Choisir la couleur du texte")}
-    ${duo("btnMark", "far6", "Surlignage", inked(ic("marker")), "Choisir la couleur du surlignage")}
+    ${colors("btn", "far6")}
     <span class="vs far7"></span>
     ${duo("btnBullets", "far7", "Liste à puces", ic("bullets"), "Choisir une puce")}
     ${duo("btnNumbers", "far7", "Liste numérotée", ic("numbers"), "Choisir une numérotation")}
@@ -4762,11 +4768,24 @@
     <button class="ib" id="btnOver" aria-label="Autres outils" aria-haspopup="menu" data-tooltip="Ce qui ne tient pas dans la barre">${ic("more")}</button>
   </div>`);
   const [row1, row2] = Array.from(fmtbar.children)                 ;
-  // La barre ne prend jamais le clavier : la sélection reste dans la page.
-  fmtbar.addEventListener("mousedown", (e) => e.preventDefault());
+  // La capsule d'un passage choisi (et du clic droit) : ce qu'on fait le plus
+  // souvent à un passage, sans aller à la barre ; puis la note, le commentaire
+  // et Claude. Un volet étroit n'en garde que l'essentiel (`cp-w`).
+  const selbar = $("selbar");
+  selbar.setAttribute("role", "toolbar");
+  selbar.setAttribute("aria-label", "Passage choisi");
+  selbar.innerHTML = kb(`<button class="dd cp-f cp-w" id="cpStyle" aria-haspopup="menu" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
+    <span class="vs cp-f cp-w"></span><span class="cp-g cp-f">${GIS}</span><span class="cp-g cp-f cp-w">${colors("cp", "")}</span><span class="vs cp-f cp-p"></span>
+    <button class="ib cp-p" id="cpNote" aria-label="Annoter" data-tooltip="Annoter le passage, ou l'ajouter au chat">${ic("note")}</button>
+    <button class="ib cp-p" id="cpComment" aria-label="Commenter" data-tooltip="Commenter (⌥⌘A)">${ic("msgPlus")}</button>
+    <button class="ib cp-p" id="cpAsk" aria-label="Demander à Claude" data-tooltip="Demander à Claude"${W.__atelierPost ? "" : " hidden"}>${ic("bot")}</button>`);
   /** `go` reçoit le bouton, sous lequel s'ouvre son menu. */
   const tool = (id        , go                           ) => $(id).addEventListener("click", () => go($(id)));
-  fmtbar.querySelectorAll             ("[data-run]").forEach((b) => b.addEventListener("click", () => toggleRun(b.dataset.run )));
+  for (const el of [fmtbar, selbar]) {
+    // Ni l'une ni l'autre ne prend le clavier : la sélection reste dans la page.
+    el.addEventListener("mousedown", (e) => e.preventDefault());
+    el.querySelectorAll             ("[data-run]").forEach((b) => b.addEventListener("click", () => toggleRun(b.dataset.run )));
+  }
   tool("btnUndo", () => undo(false));
   tool("btnRedo", () => undo(true));
   tool("btnComment", () => askComment());
@@ -4862,7 +4881,7 @@
       { label: "Effacer la mise en forme", icon: ic("plain", 14), run: () => applyRun({ plain: true }) },
     ];
   }
-  tool("ddStyle", (at) => showMenu(at, styleItems(), false, 248));
+  for (const id of ["ddStyle", "cpStyle"]) tool(id, (at) => showMenu(at, styleItems(), false, 248));
   tool("ddFont", (at) => showMenu(at, fontItems()));
   tool("ddSize", (at) => showMenu(at, sizeItems(), false, 88));
   tool("btnMore", (at) => showMenu(at, moreItems()));
@@ -4939,16 +4958,22 @@
       ...(here.length ? [{ label: "Dans ce document", head: true }, { label: "Dans ce document", grid: "pal sq", row: here.map((c) => cell(c, c)) }] : []),
     ];
   }
+  /** Le trait sous la lettre et le surligneur : la couleur qu'ils posent. */
   function tintBar() {
-    ($("btnInk").querySelector(".tint")               ).style.setProperty("--c", blackish(lastInk) ? "var(--text-primary)" : `#${lastInk}`);
-    ($("btnMark").querySelector(".tint")               ).style.setProperty("--c", markTint(lastMark));
+    const tint = (id        , c        ) => ($(id).querySelector(".tint")               ).style.setProperty("--c", c);
+    for (const at of ["btn", "cp"]) {
+      tint(`${at}Ink`, blackish(lastInk) ? "var(--text-primary)" : `#${lastInk}`);
+      tint(`${at}Mark`, markTint(lastMark));
+    }
   }
   tintBar();
-  tool("btnInk", () => inkIn(lastInk));
-  tool("btnInkMenu", (at) => showMenu(at, inkItems(), false, 224));
-  // Comme dans Word : le même surlignage, posé deux fois, s'en va.
-  tool("btnMark", () => markIn(currentFace()?.highlight === lastMark ? "none" : lastMark));
-  tool("btnMarkMenu", (at) => showMenu(at, markItems(), false, 224));
+  for (const at of ["btn", "cp"]) {
+    tool(`${at}Ink`, () => inkIn(lastInk));
+    tool(`${at}InkMenu`, (b) => showMenu(b, inkItems(), false, 224));
+    // Comme dans Word : le même surlignage, posé deux fois, s'en va.
+    tool(`${at}Mark`, () => markIn(currentFace()?.highlight === lastMark ? "none" : lastMark));
+    tool(`${at}MarkMenu`, (b) => showMenu(b, markItems(), false, 224));
+  }
 
   // ---- listes et paragraphes
   /** Les formats de liste, montrés par leurs trois premières lignes. */
@@ -5448,6 +5473,8 @@
   /** Ce que la barre dit déjà. Elle se relit à chaque pas du curseur : on n'écrit que ce qui change. */
   const said = new Map                 ();
   const news = (key        , v         ) => said.get(key) !== v && !!said.set(key, v);
+  /** Gras, italique, souligné : leur bouton de la barre et celui de la capsule. */
+  const runs = ["b", "i", "u"].map((k) => [k, [fmtbar, selbar].map((el) => el.querySelector             (`[data-run="${k}"]`) )]         );
   function syncToolbar() {
     if (!model) return;
     // Le clavier est ailleurs (recherche, fiche) : la barre reste comme elle
@@ -5460,18 +5487,18 @@
         ($(id).firstElementChild               ).textContent = v;
         $(id).setAttribute("aria-label", `${name} : ${v}`);
       };
-      const press = (b             , key        , on         ) => {
-        if (!news(key, on)) return;
-        b.classList.toggle("on", on);
-        b.setAttribute("aria-pressed", String(on));
+      const press = (key        , on         , ...buttons               ) => {
+        if (news(key, on)) for (const b of buttons) { b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
       };
-      field("ddStyle", "Style", c?.style ? styleLabel(model.styles.find((s) => s.id === c.style)?.name || c.style) : "–");
+      const style = c?.style ? styleLabel(model.styles.find((s) => s.id === c.style)?.name || c.style) : "–";
+      field("ddStyle", "Style", style);
+      field("cpStyle", "Style", style);
       field("ddFont", "Police", face?.font === null ? "–" : face?.font || "Police du style");
       field("ddSize", "Taille", face?.size ? frNum(face.size) : "–");
-      for (const b of fmtbar.querySelectorAll             ("[data-run]")) press(b, b.dataset.run , !!(face                )?.[b.dataset.run ]);
+      for (const [k, both] of runs) press(k, !!(face                )?.[k], ...both);
       if (news("more", !!(face?.strike || face?.sup || face?.sub))) $("btnMore").classList.toggle("on", !!said.get("more"));
-      press($("btnBullets"), "bullets", allInList(true, sel));
-      press($("btnNumbers"), "numbers", allInList(false, sel));
+      press("bullets", allInList(true, sel), $("btnBullets"));
+      press("numbers", allInList(false, sel), $("btnNumbers"));
       const al = ALIGN.find(([a]) => a === c?.align) || ALIGN[0];
       if (news("align", al[0])) $("btnAlign").firstElementChild .innerHTML = al[2];
       if (news("table", !!at && !!model.paragraphs[at.a.idx]?.cell)) { row2.classList.toggle("in-table", !!said.get("table")); foldBars(); }
@@ -7068,7 +7095,7 @@
     // modifications, les siennes comprises (elles n'avaient qu'un ✕
     // « Retirer », lu comme « fermer », et pas d'Accepter). La bulle se
     // ferme d'un clic ailleurs ou avec Échap.
-    const acts = `<button class="mini no" data-act="reject" aria-label="${mine ? "Retirer ma retouche" : "Refuser"}" data-tooltip="${mine ? "Retirer" : "Refuser"} (⌥⌘⌫)">${ic("x", 14)}</button><button class="mini ok" data-act="accept" aria-label="Accepter" data-tooltip="Accepter (⌥⌘↩)">${ic("check", 14)}</button>`;
+    const acts = `<button class="mini no" data-act="reject" aria-label="${mine ? "Retirer ma retouche" : "Refuser"}" data-tooltip="${mine ? "Retirer" : "Refuser"} (${keys("⌥⌘⌫")})">${ic("x", 14)}</button><button class="mini ok" data-act="accept" aria-label="Accepter" data-tooltip="Accepter (${keys("⌥⌘↩")})">${ic("check", 14)}</button>`;
     bub.innerHTML = `${avatar(c.author, true)}<span class="w"><b>${esc(mine ? "Toi" : firstName(c.author))}</b> · ${kindLabel(c)}${at ? `<small>${at}</small>` : ""}</span>${acts}`;
     bub.dataset.ch = String(id);
     bubAnchor = el;
@@ -7850,7 +7877,7 @@
       <label for="citeSuf">Suffixe</label><input id="citeSuf" type="text" autocomplete="off" placeholder="fig. 2">
       <label class="cchk"><input id="citeNoAuth" type="checkbox">Sans l'auteur, seulement l'année</label>
     </div>
-    <div class="cfoot"><button type="button" class="btn q danger" id="citeDel" hidden>Retirer</button><span class="ck" id="citeHint">↵ ajouter · ⌘↵ insérer</span><button type="button" class="btn q cst" id="citeStyle" aria-haspopup="menu"><span></span>${ic("down", 12)}</button><button type="button" class="btn" id="citeOk">Insérer</button></div>`;
+    <div class="cfoot"><button type="button" class="btn q danger" id="citeDel" hidden>Retirer</button><span class="ck" id="citeHint">↵ ajouter · ${keys("⌘↵")} insérer</span><button type="button" class="btn q cst" id="citeStyle" aria-haspopup="menu"><span></span>${ic("down", 12)}</button><button type="button" class="btn" id="citeOk">Insérer</button></div>`;
   document.body.appendChild(citePop);
   const citeQ = citePop.querySelector("#citeQ")                    ;
   const citeList = citePop.querySelector("#citeList")               ;
@@ -8564,10 +8591,7 @@
     }
   }
 
-  // Capsule de sélection commune à Atelier (PDF, LaTeX, Markdown, code).
-  // Surligner et souligner deviennent une mise en forme Word, en suivi si actif.
-  const selbar = $("selbar");
-  // Elle attend que le geste soit fini : pendant qu'on glisse, elle sautait
+  // La capsule attend que le geste soit fini : pendant qu'on glisse, elle sautait
   // d'une ligne à l'autre sous le pointeur. Un repos de 200 ms sépare aussi le
   // double clic du triple. Ensuite elle suit son passage, page défilée ou non.
   const REST = 200;
@@ -8580,6 +8604,7 @@
     selbarTimer = 0;
     selbarOn = false;
     selbar.classList.remove("show");
+    if (openTrigger && selbar.contains(openTrigger)) closeMenu();
   }
   /** Sélection de la page qui a droit à la capsule. */
   function selRange()               {
@@ -8592,14 +8617,20 @@
     selbarTimer = 0;
     const range = selRange(), r = range && selBox(range);
     if (!r) { hideSelbar(); return; }
+    // Un double clic dans une modification ouvre sa bulle, puis choisit le mot : la capsule prend la place.
+    if (!selbarOn) hideBubble();
     selbarOn = true;
     const v = scroller.getBoundingClientRect(), top = v.top + 8, end = v.top + scroller.clientHeight - 8;
     selbar.classList.toggle("show", r.bottom > v.top && r.top < end);
     const h = selbar.offsetHeight, w = selbar.offsetWidth;
     if (!h) return;
-    const y = r.top - h - 8 >= top ? r.top - h - 8 : r.bottom + 8 + h <= end ? r.bottom + 8 : top;
+    const y = Math.round(r.top - h - 8 >= top ? r.top - h - 8 : r.bottom + 8 + h <= end ? r.bottom + 8 : top);
+    const x = Math.round(Math.max(8, Math.min(innerWidth - w - 8, r.left)));
+    const moved = selbar.style.top !== `${y}px` || selbar.style.left !== `${x}px`;
     selbar.style.top = `${y}px`;
-    selbar.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left))}px`;
+    selbar.style.left = `${x}px`;
+    // Son menu ne la suit pas : page défilée, il se ferme.
+    if (moved && openTrigger && selbar.contains(openTrigger)) closeMenu();
   }
   /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un repos.
    *  D'une cellule à l'autre avec Tab, la cellule choisie est une étape, pas un passage. */
@@ -8631,29 +8662,19 @@
     if (drag) placeSelbar(); else askSelbar();
   };
   for (const end of ["pointerup", "pointercancel", "dragend"]         ) document.addEventListener(end, released, true);
-  const WORD_COLOR                         = { amber: "yellow", green: "green", blue: "cyan", red: "magenta" };
-  UI?.createSelectionActions(selbar, {
-    // Les deux gestes ouvrent la même boîte de note (variante A, 2026-11-12).
-    onAdd: openNote,
-    onAnnotate: openNote,
-    onAsk: W.__atelierPost ? () => {
-      const sel = readSel();
-      if (!sel || collapsed(sel)) return;
-      hideSelbar();
-      W.__atelierPost ({ type: "atelier-quick-ask", text: selectionText(sel), path: PATH, page: model .paragraphs[sel.a.idx].id });
-    } : undefined,
-    onHighlight: (name        ) => {
-      const sel = readSel();
-      if (!sel || collapsed(sel)) return;
-      const word = WORD_COLOR[name] || "yellow";
-      // Même teinte déjà posée : on la retire, comme le surligneur de Word.
-      applyRun({ highlight: currentFace()?.highlight === word ? "none" : word });
-    },
-    highlightColor: "amber",
-    onMark: () => toggleRun("u"),
-    marks: ["ul"],
-  });
-  // Capsule du texte des bulles : les gestes vers Claude, pas la mise en forme.
+  /** Pose une question à Claude sur le passage choisi, dans la petite boîte du chat. */
+  function askClaude() {
+    const sel = readSel();
+    if (!sel || collapsed(sel) || !model) return;
+    hideSelbar();
+    W.__atelierPost?.({ type: "atelier-quick-ask", text: selectionText(sel), path: PATH, page: model.paragraphs[sel.a.idx].id });
+  }
+  // La boîte de note a ses deux sorties, le commentaire et le chat (variante A, 2026-11-12).
+  tool("cpNote", () => openNote());
+  tool("cpComment", () => askComment());
+  tool("cpAsk", askClaude);
+  // Capsule du texte des bulles : celle, commune, d'Atelier (PDF, LaTeX,
+  // Markdown). Les gestes vers Claude, pas la mise en forme.
   const bubbar = document.createElement("div");
   bubbar.id = "bubbar";
   document.body.appendChild(bubbar);
@@ -8886,7 +8907,7 @@
     const word = !locked();
     nbox.innerHTML = `<div class="nb-src">${ic("note", 12)}<span>¶ ${n} · « ${esc(clip(oneLine(selectionText(sel)), 90))} »</span></div>
       <textarea class="c-input" rows="2" placeholder="Ta note…" aria-label="Ta note"></textarea>
-      <div class="ac"><button class="btn q" data-act="doc"${word ? "" : " disabled"} data-tooltip="${word ? "Garder comme commentaire Word, avec ceux des relecteurs" : "Passe en vue Révision pour commenter"}">${ic("note", 14)}Annotation<kbd>⌘↵</kbd></button>
+      <div class="ac"><button class="btn q" data-act="doc"${word ? "" : " disabled"} data-tooltip="${word ? "Garder comme commentaire Word, avec ceux des relecteurs" : "Passe en vue Révision pour commenter"}">${ic("note", 14)}Annotation<kbd>${keys("⌘↵")}</kbd></button>
       <button class="btn p" data-act="chat" data-tooltip="Ajouter le passage et ta note à la boîte du chat">${ic("chat", 14)}Au chat<kbd>↵</kbd></button></div>`;
     showNbox(rect);
   }
@@ -8916,7 +8937,7 @@
       nbox.classList.add("line");
       nbox.innerHTML = `<textarea class="c-input" rows="1" placeholder="Ta note…" aria-label="${esc(`Ta note sur « ${clip(oneLine(bub.quote), 60)} »`)}"></textarea><span class="sep" aria-hidden="true"></span>`
         + `<button class="mini on" data-act="doc" aria-label="Faire retoucher par Claude" data-tooltip="Faire retoucher par Claude ↵">${ic("bot", 14)}</button>`
-        + `<button class="mini" data-act="chat" aria-label="Ajouter au chat" data-tooltip="Ajouter le passage et ta note au chat ⌘↵">${ic("chat", 14)}</button>`;
+        + `<button class="mini" data-act="chat" aria-label="Ajouter au chat" data-tooltip="Ajouter le passage et ta note au chat ${keys("⌘↵")}">${ic("chat", 14)}</button>`;
       const f = draftField()?.getBoundingClientRect();
       showNbox(f ? new DOMRect(f.left - 4, f.top, f.width, f.height) : rect);
       paintDraftMarks();
@@ -8925,7 +8946,7 @@
     nbox.classList.remove("line");
     nbox.innerHTML = `<div class="nb-src">${ic("chat", 12)}<span>Bulle de ${esc(firstName(c.author))}${n ? ` · ¶ ${n}` : ""} · « ${esc(clip(oneLine(bub.quote), 90))} »</span></div>
       <textarea class="c-input" rows="2" placeholder="Ta note…" aria-label="Ta note"></textarea>
-      <div class="ac"><button class="btn q" data-act="doc" data-tooltip="Répondre dans ce fil en citant le passage">${ic("undo", 14)}Répondre<kbd>⌘↵</kbd></button>
+      <div class="ac"><button class="btn q" data-act="doc" data-tooltip="Répondre dans ce fil en citant le passage">${ic("undo", 14)}Répondre<kbd>${keys("⌘↵")}</kbd></button>
       <button class="btn p" data-act="chat" data-tooltip="Ajouter le passage et ta note à la boîte du chat">${ic("chat", 14)}Au chat<kbd>↵</kbd></button></div>`;
     showNbox(rect);
   }

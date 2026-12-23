@@ -261,11 +261,11 @@ test('docx: accepter, refuser, commenter, répondre et annuler depuis la marge',
   await expect(page.locator('#paper .cmt[data-c~="1"]').first()).toHaveClass(/\bdone\b/);
   await expect(page.locator('#paper .cmt:not(.done)')).toHaveCount(0);
 
-  // Annoter depuis la capsule commune d'Atelier : une boîte s'ouvre sous le
-  // passage, ⌘Entrée en fait un commentaire Word signé dans la marge.
+  // Annoter depuis la capsule du passage : une boîte s'ouvre dessous,
+  // ⌘Entrée en fait un commentaire Word signé dans la marge.
   await page.locator('.d-p[data-idx="4"]').scrollIntoViewIfNeeded();
   await select(page, 4, "fin d'été");
-  await expect(page.locator('#selbar.atelier-selection')).toBeVisible();
+  await expect(page.locator('#selbar')).toBeVisible();
   await page.locator('#selbar [aria-label="Annoter"]').click();
   const note = page.locator('.nbox.show textarea');
   await expect(note).toBeFocused();
@@ -591,9 +591,9 @@ test("docx: une note sur un passage part dans la boîte du chat, le passage gard
     w.AtelierStudioCore = {...(w.AtelierStudioCore || {}), requestChatAttachment: (o: {payload: Record<string, unknown>}) => { w.__sent!.push(o.payload); return Promise.resolve(); }};
   });
   const before = (await disk(page, project)).comments.length;
-  // Ajouter au chat ouvre la même boîte ; Entrée envoie au chat.
+  // La boîte d'une note mène aussi au chat : Entrée l'y envoie.
   await select(page, 2, 'compromis');
-  await page.locator('#selbar [aria-label="Ajouter au chat"]').click();
+  await page.locator('#selbar [aria-label="Annoter"]').click();
   const note = page.locator('.nbox.show textarea');
   await expect(note).toBeFocused();
   await note.fill('Trop vague, lequel ?');
@@ -730,15 +730,15 @@ test('docx: la capsule surligne et souligne en suivi', async ({page, project}) =
   await open(page, project);
   await select(page, 2, 'compromis');
   await page.locator('#selbar [aria-label="Choisir la couleur du surlignage"]').click();
-  await page.locator('#selbar [aria-label="Surligner en vert"]').click();
+  await page.locator('.menu.show [aria-label="Vert"]').click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[2].segments.find(s => s.text === 'compromis')?.highlight).toBe('green');
   await expect(page.locator('.d-p[data-idx="2"] span', {hasText: /^compromis$/})).toHaveCSS('background-color', 'rgba(120, 220, 140, 0.4)');
   await select(page, 2, 'compromis');
-  await page.locator('#selbar [aria-label="Souligner"]').click();
+  await page.locator('#selbar [aria-label="Souligné"]').click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[2].segments.find(s => s.text === 'compromis')?.u).toBe(true);
   // Même teinte une seconde fois : le surlignage part.
   await select(page, 2, 'compromis');
-  await page.locator('#selbar [aria-label="Surligner"]').click();
+  await page.locator('#selbar [aria-label="Surlignage"]').click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[2].segments.find(s => s.text === 'compromis')?.highlight ?? null).toBe(null);
   const m = await disk(page, project);
   expect(m.changes.some(c => c.author === 'Thierry' && c.kind === 'format')).toBe(true);
@@ -747,7 +747,7 @@ test('docx: la capsule surligne et souligne en suivi', async ({page, project}) =
 test('docx: barre de mise en forme, vues et page blanche', async ({page, project}) => {
   await open(page, project);
   await select(page, 2, 'compromis');
-  await page.locator('[data-run="b"]').click();
+  await page.locator('#fmtbar [data-run="b"]').click();
   // Le gras se voit tout de suite, puis arrive dans le fichier en suivi.
   await expect(page.locator('.d-p[data-idx="2"] b', {hasText: 'compromis'})).toHaveCount(1);
   await expect.poll(async () => (await disk(page, project)).changes.some(c => c.author === 'Thierry' && c.kind === 'format')).toBe(true);
