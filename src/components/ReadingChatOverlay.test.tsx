@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { ReadingChatOverlay } from './ReadingChatOverlay';
 import { createThreadEventStore } from '../lib/threadEventStore';
+import { openUrl } from '@tauri-apps/plugin-opener';
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => undefined) }));
 afterEach(cleanup);
 const setup = (extra = {}) => {
   const props = {threadId:'a',store:createThreadEventStore({a:[{kind:'text',text:'Réponse initiale'}]}),topLayer:false,prompt:'',onPromptChange:vi.fn(),count:2,disabled:false,working:false,onSend:vi.fn(),onClear:vi.fn(),...extra};
@@ -13,9 +15,18 @@ it('keeps response collapsed until requested and follows the active conversation
   fireEvent.click(screen.getByRole('button',{name:'Dernière réponse'}));
   expect(screen.getByText('Réponse initiale')).toBeTruthy();
   act(()=>props.store.update(prev=>({...prev,a:[{kind:'streaming',text:'Nouvelle réponse'}]})));
-  expect(screen.getByText('Nouvelle réponse')).toBeTruthy();
+  expect(screen.getByRole('region',{name:'Dernière réponse'}).textContent).toBe('Nouvelle réponse');
   rerender(<ReadingChatOverlay {...props} threadId="b"/>);
-  expect(screen.queryByText('Nouvelle réponse')).toBeNull();
+  expect(screen.queryByRole('region',{name:'Dernière réponse'})).toBeNull();
+});
+it('renders a table and a link like the conversation does', () => {
+  const text = '| Méthode | Source |\n| --- | --- |\n| Dilution | [Khan](https://example.org/khan) |';
+  setup({store:createThreadEventStore({a:[{kind:'text',text}]})});
+  fireEvent.click(screen.getByRole('button',{name:'Dernière réponse'}));
+  expect(screen.getByRole('table').closest('.chat-md .md-table')).toBeTruthy();
+  // un <a> nu remplaçait toute l'app par la page du lien
+  expect(fireEvent.click(screen.getByRole('link',{name:'Khan'}))).toBe(false);
+  expect(openUrl).toHaveBeenCalledWith('https://example.org/khan');
 });
 it('separates annotation-only sends, normal sends and removal from draft', () => {
   const {props}=setup();
