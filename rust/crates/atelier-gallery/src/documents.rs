@@ -286,6 +286,14 @@ impl Drop for ProgressGuard {
     }
 }
 
+/// LaTeX travaille en ce moment sur ce document.
+pub fn compiling(root: &Path) -> bool {
+    compile_progress_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(root)
+}
+
 /// Lit un flux du compilateur : tout est gardé pour le journal, et ce qui
 /// arrive fait avancer la progression de `root`. Les octets restent bruts (un
 /// journal TeX n'est pas toujours de l'UTF-8).
@@ -1126,51 +1134,6 @@ fn keep_stored_thread_messages(stored: Option<&Value>, mut annots: Value) -> Val
     annots
 }
 
-/// Commentaire d'un relecteur importé de Word : son état et l'avis de l'agent
-/// s'écrivent aussi hors de l'éditeur (le chat, `atelier_annotate assess`).
-/// Chaque champ daté garde la version la plus récente, pour qu'une copie
-/// ancienne de l'éditeur ne défasse pas un geste fait ailleurs.
-fn keep_stored_review(stored: Option<&Value>, mut annots: Value) -> Value {
-    let Some(stored) = stored.and_then(Value::as_array) else {
-        return annots;
-    };
-    let Some(list) = annots.as_array_mut() else {
-        return annots;
-    };
-    let stamp = |review: Option<&Value>, pointer: &str| {
-        review.and_then(|r| r.pointer(pointer)).and_then(Value::as_u64).unwrap_or(0)
-    };
-    for annot in list.iter_mut() {
-        if annot.get("by").and_then(Value::as_str) != Some("reviewer") {
-            continue;
-        }
-        let Some(id) = annotation_id(annot) else { continue };
-        let Some(old) = stored
-            .iter()
-            .find(|a| annotation_id(a).as_deref() == Some(id.as_str()))
-            .and_then(|a| a.get("review"))
-        else {
-            continue;
-        };
-        let Some(review) = annot.get_mut("review").and_then(Value::as_object_mut) else { continue };
-        let mine = Value::Object(review.clone());
-        if stamp(Some(old), "/stateAt") > stamp(Some(&mine), "/stateAt") {
-            for key in ["state", "stateAt"] {
-                if let Some(v) = old.get(key) {
-                    review.insert(key.into(), v.clone());
-                }
-            }
-        }
-        if stamp(Some(old), "/chatAt") > stamp(Some(&mine), "/chatAt") {
-            review.insert("chatAt".into(), old["chatAt"].clone());
-        }
-        if stamp(Some(old), "/likely/at") > stamp(Some(&mine), "/likely/at") {
-            review.insert("likely".into(), old["likely"].clone());
-        }
-    }
-    annots
-}
-
 fn updated_annotations(store: &Value, rel: &str, body: &Value) -> Result<Value, String> {
     if let Some(ids) = body.get("removeIds") {
         let Some(ids) = ids
@@ -1195,8 +1158,10 @@ fn updated_annotations(store: &Value, rel: &str, body: &Value) -> Result<Value, 
                 .collect::<Vec<_>>()
         ));
     }
-    let annots = keep_stored_thread_messages(store.get(rel), body.get("annots").cloned().unwrap_or_else(|| json!([])));
-    let annots = keep_stored_review(store.get(rel), annots);
+    let mut annots = keep_stored_thread_messages(store.get(rel), body.get("annots").cloned().unwrap_or_else(|| json!([])));
+    if let Some(list) = annots.as_array_mut() {
+        crate::feedback::keep_reviewer_notes(store, rel, list);
+    }
     let Some(known) = body.get("known") else {
         return Ok(annots);
     };
@@ -1783,7 +1748,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("main.tex");
         assert_eq!(progress_json(&root)["running"], json!(false));
+        assert!(!compiling(&root));
         let guard = ProgressGuard::start(&root);
+        assert!(compiling(&root));
         let stream: &[u8] = b"Run number 1 of rule 'pdflatex'\n[1] [2]\n";
         let log = pump_compiler_stream(Some(stream), root.clone()).await;
         assert_eq!(log, stream);
@@ -1930,6 +1897,47 @@ mod tests {
         let body = json!({"annots": [{"id": "rv1-1", "by": "reviewer", "review": {"state": "agenda", "stateAt": 25}}], "known": ["rv1-1"]});
         let merged = updated_annotations(&store, "tex-comments:/p/main.tex", &body).unwrap();
         assert_eq!(merged[0]["review"]["state"], "agenda");
+    }
+
+    #[test]
+    fn a_reviewer_note_read_again_is_not_undone_by_an_older_screen() {
+        let rel = "tex-comments:/p/main.tex";
+        let note = |text: &str, line: u64, read: u64, state_at: u64| {
+            json!({"id": "rv1-ea", "by": "reviewer", "text": text, "comment": format!("{text}!"), "from": {"line": line, "ch": 0}, "to": {"line": line, "ch": 4},
+                "review": {"rev": "r1", "readAt": read, "stateAt": state_at, "state": "done", "edit": {"base": text}}})
+        };
+        let store = json!({rel: [note("neuf", 9, 200, 0)], "tex-review:/p/main.tex": [{"rev": "r1"}]});
+        let saved = |sent: Value, known: Value| updated_annotations(&store, rel, &json!({"annots": sent, "known": known})).unwrap();
+        // L'écran montre encore la lecture d'avant, et vient de la classer.
+        let mut older = note("vieux", 3, 100, 150);
+        older["number"] = json!(4);
+        let merged = saved(json!([older]), json!(["rv1-ea"]));
+        assert_eq!((&merged[0]["text"], &merged[0]["from"]["line"], &merged[0]["review"]["edit"]["base"]), (&json!("neuf"), &json!(9), &json!("neuf")));
+        assert_eq!((&merged[0]["review"]["stateAt"], &merged[0]["number"]), (&json!(150), &json!(4)));
+        // Sa version est dans le texte depuis : rien n'a été décidé à l'écran,
+        // qui ne la rouvre pas.
+        let mut older = note("vieux", 3, 100, 0);
+        older["review"]["state"] = json!("todo");
+        assert_eq!(saved(json!([older]), json!(["rv1-ea"]))[0]["review"]["state"], "done");
+        // Même lecture : l'écran suit le texte qu'on tape.
+        let merged = saved(json!([note("neuf et tapé", 10, 200, 0)]), json!(["rv1-ea"]));
+        assert_eq!((&merged[0]["text"], &merged[0]["review"]["edit"]["base"]), (&json!("neuf et tapé"), &json!("neuf et tapé")));
+    }
+
+    #[test]
+    fn reviewer_notes_come_and_go_with_his_returns_only() {
+        let rel = "tex-comments:/p/main.tex";
+        let note = |id: &str| json!({"id": id, "by": "reviewer", "review": {"rev": "r1"}});
+        let store = json!({rel: [note("ici")], "tex-review:/p/main.tex": [{"rev": "r1"}]});
+        let ids = |store: &Value, body: Value| -> Vec<String> {
+            updated_annotations(store, rel, &body).unwrap().as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap().to_string()).collect()
+        };
+        // Partie dans un autre fichier ou retirée : l'écran ne la ramène pas.
+        // Revenue sans qu'il l'ait vu : il ne l'efface pas.
+        let mine = json!({"id": "a", "by": "user"});
+        assert_eq!(ids(&store, json!({"annots": [mine, note("partie")], "known": ["a", "ici", "partie"]})), ["a", "ici"]);
+        // Le store a été refait : l'écran a la seule copie.
+        assert_eq!(ids(&json!({}), json!({"annots": [note("ici")], "known": ["ici"]})), ["ici"]);
     }
 
     #[test]

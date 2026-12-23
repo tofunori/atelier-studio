@@ -1,5 +1,5 @@
 // De la Lecture au .tex et retour, au mot près : ce qu'on choisit, une note, ce
-// que l'agent a retiré ou ajouté. PIEGES_CONNUS §33.
+// que l'agent a retiré ou ajouté. PIEGES_CONNUS §34.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {fileURLToPath} from "node:url";

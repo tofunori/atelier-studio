@@ -21,8 +21,9 @@ Ce qui est vérifié : exécution simple et enchaînée, sortie progressive d'un
 cellule longue, erreur Python lisible, figure matplotlib, la vue qui reste sur
 la cellule relancée (ancrage du défilement coupé, comme WKWebView sur Mac),
 sélection envoyée au chat avec la capsule commune, `input()`, interruption,
-redémarrage, « Tout exécuter » qui s'arrête à l'erreur, `display(HTML)`,
-aucune erreur JS.
+redémarrage, « Tout exécuter » qui s'arrête à l'erreur, `display(HTML)`, un
+agent qui réécrit le fichier pendant qu'une cellule est ouverte, aucune erreur
+JS.
 
 Puis un second projet dont le `.venv` n'a ni ipykernel ni IPython (ses paquets
 sont reliés à ceux du premier) : Atelier y prend son noyau de secours

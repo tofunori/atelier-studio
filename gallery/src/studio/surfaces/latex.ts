@@ -331,6 +331,8 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       },
       onError: (message) => showStickyNotice("err", message),
       revealSource: () => { if (reader?.isReading()) reader.setRead(false); },
+      saveSource: async () => !ensureSession().state.dirty || save(),
+      compile: async () => { await compile(); return Boolean(lastCompile?.ok); },
       // Notes posées sur le PDF compilé : même liste, mêmes numéros (variante B).
       pdfNotes: isTex ? {
         pdfRel: async () => {

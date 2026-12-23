@@ -43,24 +43,43 @@ describe("useDocxPaneRequests", () => {
     renderHook(() => useDocxPaneRequests({ current: handle }, `${ORIGIN}/figures_index.html`, true));
     send({ action: "widen", px: 150 });
     expect(size).toBeCloseTo(55);
-    expect(replies[replies.length - 1]).toEqual({ type: "atelier-docx-pane-done", action: "widen", ok: true });
+    expect(replies[replies.length - 1]).toEqual({ type: "atelier-docx-pane-done", action: "widen", ok: true, moved: true });
     send({ action: "restore", px: 0 });
     expect(size).toBeCloseTo(40);
-    expect(replies[replies.length - 1]).toEqual({ type: "atelier-docx-pane-done", action: "restore", ok: true });
+    expect(replies[replies.length - 1]).toEqual({ type: "atelier-docx-pane-done", action: "restore", ok: true, moved: true });
+  });
+
+  it("ne part jamais à reculons, même quand l'image a commencé avant la demande", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+    const seen: number[] = [];
+    const watched = { ...handle, resize: (next: number) => { seen.push(next); handle.resize(next); } };
+    renderHook(() => useDocxPaneRequests({ current: watched }, `${ORIGIN}/`, true));
+    const start = performance.now();
+    send({ action: "widen", px: 150 });
+    for (const at of [-12, 60, 5000]) frames.shift()!(start + at);
+    expect(seen[0]).toBe(40);
+    expect(seen[1]).toBeGreaterThan(40);
+    expect(seen[2]).toBeCloseTo(55);
+    expect(replies).toEqual([{ type: "atelier-docx-pane-done", action: "widen", ok: true, moved: true }]);
   });
 
   it("laisse la conversation à son minimum et dit que la place manque", () => {
     renderHook(() => useDocxPaneRequests({ current: handle }, `${ORIGIN}/`, true));
     send({ action: "widen", px: 500 });
     expect(size).toBe(70);
-    expect(replies[replies.length - 1]).toMatchObject({ action: "widen", ok: false });
+    // Une part a été donnée : la marge doit savoir qu'elle a quelque chose à rendre.
+    expect(replies[replies.length - 1]).toMatchObject({ action: "widen", ok: false, moved: true });
+    send({ action: "restore", px: 0 });
+    expect(size).toBe(40);
   });
 
   it("ne bouge pas le panneau quand la marge veut toute la place ou rien et qu'elle manque", () => {
     renderHook(() => useDocxPaneRequests({ current: handle }, `${ORIGIN}/`, true));
     send({ action: "widen", px: 500, whole: true });
     expect(size).toBe(40);
-    expect(replies[replies.length - 1]).toMatchObject({ action: "widen", ok: false });
+    expect(replies[replies.length - 1]).toMatchObject({ action: "widen", ok: false, moved: false });
     send({ action: "widen", px: 150, whole: true });
     expect(size).toBeCloseTo(55);
     expect(replies[replies.length - 1]).toMatchObject({ action: "widen", ok: true });

@@ -21,7 +21,6 @@ import { remoteDevicesText } from "./remoteDevicesText";
 import "./RemoteDevicesGroup.css";
 
 const LS_URL = "atelier-studio.remote-gateway-url";
-const LS_ADMIN = "atelier-studio.remote-admin-token";
 
 function DeviceRow({ device, onForget }: { device: RemoteDevice; onForget: () => void }) {
   const text = remoteDevicesText();
@@ -91,7 +90,8 @@ export function RemoteDevicesGroup({ defaultUrl = "http://127.0.0.1:18765" }: { 
   const text = remoteDevicesText();
   const inApp = isTauri();
   const [url, setUrl] = useState(() => localStorage.getItem(LS_URL) || defaultUrl);
-  const [admin, setAdmin] = useState(() => localStorage.getItem(LS_ADMIN) || "");
+  // en mémoire seulement : il donne la main sur tous les appareils reliés
+  const [admin, setAdmin] = useState("");
   const [devices, setDevices] = useState<RemoteDevice[] | null>(null);
   const [failure, setFailure] = useState("");
   const [adding, setAdding] = useState(false);
@@ -177,7 +177,7 @@ export function RemoteDevicesGroup({ defaultUrl = "http://127.0.0.1:18765" }: { 
           </Row>
           <Row title={text.adminToken} desc={text.adminHint}>
             <Input aria-label={text.adminToken} className="set-text" type="password" autoComplete="off" value={admin}
-              onChange={(event) => { setAdmin(event.target.value); localStorage.setItem(LS_ADMIN, event.target.value); }} />
+              onChange={(event) => setAdmin(event.target.value)} />
           </Row>
         </>
       )}

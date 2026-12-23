@@ -1,7 +1,8 @@
 // Barre d'outils LaTeX épurée et personnalisable (Thierry, 2026-11-08).
 //
 // Par défaut : vues + éditeur visuel + Diff à gauche ; Références, Annotations,
-// Ajouter au chat et Compiler à droite, puis « … ». Le reste (PDF en onglet,
+// Ajouter au chat et Compiler à droite, puis « … » (et, avant eux, l'aller-
+// retour Word quand il y a une étape à faire). Le reste (PDF en onglet,
 // console, retour à la ligne, plan, recherche, reformatage) attend dans « … »
 // et revient dans la barre depuis « Personnaliser la barre… » (menu « … » ou
 // clic droit sur la barre). On n'y déplace aucun nœud : les groupes de la
@@ -40,6 +41,7 @@ export const LATEX_TOOLBAR_ITEMS: readonly ToolbarItemSpec[] = [
   {key: "visual", id: "toolbarVisual", label: "Éditeur visuel", zone: "left", on: true, menuAct: "visual", only: ["tex"]},
   {key: "diff", id: "diffGrp", label: "Diff et versions", zone: "left", on: true},
   {key: "wrap", id: "toolbarWrap", label: "Retour à la ligne", zone: "left", on: false},
+  {key: "review", id: "reviewBtn", label: "Aller-retour Word", zone: "right", on: true, only: ["tex"]},
   {key: "references", id: "bibBtn", label: "Références (Crossref)", zone: "right", on: true, menuAct: "references", only: ["tex", "bib"]},
   {key: "annotations", id: "texcBtn", label: "Annotations", zone: "right", on: true, menuAct: "comments"},
   {key: "chat", id: "chatAdd", label: "Ajouter au chat", zone: "right", on: true},
@@ -52,7 +54,7 @@ export const LATEX_TOOLBAR_ITEMS: readonly ToolbarItemSpec[] = [
 ];
 
 /** Entrées de « … » qui n'ont pas de sens hors d'un .tex. */
-const TEX_ONLY_ACTS = ["poppdf", "reviewimport", "console", "autocompile", "rewrapall", "autorewrap", "outline", "read", "visual"];
+const TEX_ONLY_ACTS = ["poppdf", "reviewsend", "reviewimport", "reviewdismiss", "console", "autocompile", "rewrapall", "autorewrap", "outline", "read", "visual"];
 
 const specOf = (key: string): ToolbarItemSpec | undefined => LATEX_TOOLBAR_ITEMS.find(item => item.key === key);
 
@@ -142,6 +144,7 @@ const ICONS = {
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   views: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
   console: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+  review: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/><path d="m8.6 12.4 1.5 5 1.9-4.4 1.9 4.4 1.5-5"/>',
 };
 
 export interface LatexToolbarLayoutOptions {
@@ -286,7 +289,7 @@ export function createLatexToolbarLayout(options: LatexToolbarLayoutOptions = {}
   doc.body.appendChild(panel);
 
   const iconFor = (spec: ToolbarItemSpec): string => {
-    if (spec.key === "console") return SVG(ICONS.console);
+    if (spec.key === "console" || spec.key === "review") return SVG(ICONS[spec.key]);
     const source = spec.key === "diff" ? doc.querySelector("#diffTag svg") : doc.querySelector(`#${spec.id} svg`);
     if (!source) return SVG("");
     const copy = source.cloneNode(true) as SVGElement;

@@ -1,18 +1,18 @@
-//! Retour d'un relecteur en Word, posé dans le LaTeX (`POST /review/import`).
+//! Retour d'un relecteur en Word, posé dans le LaTeX (`/review/*`).
 //!
-//! Le relecteur (le directeur de Thierry) commente dans Word le .docx tiré
-//! du .tex. L'éditeur LaTeX envoie ce .docx ; ses commentaires deviennent des
-//! notes du .tex (`tex-comments:<chemin>`, `by: "reviewer"`), chacune sur
-//! son passage (`atelier_docx::feedback`). Le .tex n'est jamais modifié.
+//! Le relecteur (le directeur de Thierry) commente et retouche dans Word le
+//! .docx tiré du .tex. Ses commentaires et ses retouches deviennent des notes
+//! du .tex (`tex-comments:<chemin>`, `by: "reviewer"`), chacune sur son
+//! passage (`atelier_docx::feedback`) ; le .tex ne change que si l'auteur
+//! accepte.
 //!
-//! Réimporter le même fichier n'ajoute rien : l'identifiant d'une note tient
-//! à la révision du .docx et au numéro du commentaire. Une copie du .docx est
-//! gardée dans `.fig_thumbs/retours/` (le renvoi en aura besoin), et chaque
-//! import est noté dans l'entrée `tex-review:<racine>` du store.
+//! - `round` : un retour, comparé à la copie envoyée (`sent`), entre dans les
+//!   notes ; chaque ronde est inscrite dans l'entrée `tex-review:<racine>` du
+//!   store, et le .docx gardé dans `.fig_thumbs/retours/` ;
+//! - `arrival` : le prochain retour, repéré dès qu'il arrive ;
+//! - `send` : le Word à lui renvoyer, remis au texte du .tex.
 
-use atelier_core::{find_tex_root, pdf_annots, safe_project_path};
-use atelier_docx::Docx;
-use atelier_docx::feedback::{self, Feedback, Fit};
+use atelier_core::{pdf_annots, safe_project_path};
 use axum::{
     Json,
     body::Bytes,
@@ -28,6 +28,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{AppState, request_allowed};
 
+mod arrival;
+mod desk;
+mod notes;
+mod papers;
+mod project;
+mod round;
+#[cfg(test)]
+mod samples;
+mod send;
+mod sent;
+mod start;
+
+use desk::{Desk, NOTES, ROUNDS, Refusal};
+use round::{Against, Ask, Part, Received, part_of};
+
 /// Valeur de `by` des notes du relecteur.
 pub const REVIEWER_BY: &str = "reviewer";
 pub const MAX_DOCX_BYTES: usize = 64 * 1024 * 1024;
@@ -36,29 +51,39 @@ fn json_error(status: StatusCode, message: impl Into<String>) -> axum::response:
     (status, Json(json!({"error": message.into()}))).into_response()
 }
 
+/// Fait `job`, qui lit et écrit sur le disque ; `Err` : ce qu'il faut répondre.
+async fn run<T: Send + 'static>(
+    state: AppState,
+    headers: HeaderMap,
+    job: impl FnOnce(&Path) -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, axum::response::Response> {
+    if !request_allowed(&headers, &state) {
+        return Err(json_error(StatusCode::FORBIDDEN, "cross-origin blocked"));
+    }
+    match tokio::task::spawn_blocking(move || job(&state.root)).await {
+        Ok(done) => done.map_err(|(status, message)| json_error(status, message)),
+        Err(_) => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "opération interrompue")),
+    }
+}
+
+/// Répond avec ce que rend `job`.
+async fn answer(
+    state: AppState,
+    headers: HeaderMap,
+    job: impl FnOnce(&Path) -> Result<Value, Refusal> + Send + 'static,
+) -> axum::response::Response {
+    run(state, headers, job).await.map_or_else(|refused| refused, |value| (StatusCode::OK, Json(value)).into_response())
+}
+
+fn read_store(desk: &Desk) -> Result<Map<String, Value>, Refusal> {
+    pdf_annots::read(&desk.store()).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-#[derive(Deserialize)]
-pub struct ImportQuery {
-    /// Fichier ouvert dans l'éditeur (son chemin tel que l'éditeur le garde).
-    path: String,
-    /// Nom du .docx choisi.
-    #[serde(default)]
-    name: String,
-}
-
-fn fit_name(fit: Fit) -> &'static str {
-    match fit {
-        Fit::Exact => "exact",
-        Fit::Changed => "changed",
-        Fit::Paragraph => "paragraph",
-        Fit::Near => "near",
-    }
 }
 
 /// Nom de fichier sûr pour la copie gardée du .docx.
@@ -84,445 +109,285 @@ fn safe_name(name: &str) -> String {
     }
 }
 
-/// Notes du store, par entrée `tex-comments:`, tirées du retour.
-pub fn notes_of(
-    feedback: &Feedback,
-    keys: &[String],
-    source: &str,
-    rev: &str,
-    imported: u64,
-) -> BTreeMap<String, Vec<Value>> {
-    let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for c in &feedback.comments {
-        let Some(key) = keys.get(c.place.file) else {
-            continue;
-        };
-        let replies: Vec<Value> = c
-            .replies
-            .iter()
-            .map(|r| json!({"id": r.id, "author": r.author, "date": r.date, "text": r.text}))
-            .collect();
-        let note = json!({
-            "id": format!("rv{}-{}", &rev[..rev.len().min(8)], c.id),
-            "from": {"line": c.place.from.0, "ch": c.place.from.1},
-            "to": {"line": c.place.to.0, "ch": c.place.to.1},
-            "text": c.place.text,
-            "comment": c.text,
-            "by": REVIEWER_BY,
-            "author": c.author,
-            "at": imported,
-            "review": {
-                "source": source,
-                "rev": rev,
-                "cid": c.id,
-                "date": c.date,
-                "initials": c.initials,
-                "quote": c.quote,
-                "on": c.on,
-                "kind": c.kind,
-                "fit": fit_name(c.place.fit),
-                "state": if c.done { "done" } else { "todo" },
-                "replies": replies,
-            },
-        });
-        out.entry(key.clone()).or_default().push(note);
-    }
-    // Ses modifications suivies, phrase par phrase (lot 2) : `kind: edit`,
-    // sa version en LaTeX prête à accepter quand le .tex n'a pas bougé ; ce
-    // qu'il a tapé en français devient un commentaire.
-    let short = &rev[..rev.len().min(8)];
-    for e in &feedback.edits {
-        let Some(key) = keys.get(e.place.file) else {
-            continue;
-        };
-        let initials = feedback
-            .comments
-            .iter()
-            .find(|c| c.author == e.author)
-            .map(|c| c.initials.clone())
-            .unwrap_or_else(|| {
-                e.author
-                    .split_whitespace()
-                    .filter_map(|w| w.chars().next())
-                    .collect()
-            });
-        let note_only = e.status == "note";
-        let mut review = json!({
-            "source": source,
-            "rev": rev,
-            "eid": e.n,
-            "date": e.date,
-            "initials": initials,
-            "quote": e.before,
-            "on": if note_only { "inserted" } else { "text" },
-            "kind": if note_only { "remark" } else { "edit" },
-            "fit": fit_name(e.place.fit),
-            "state": if e.status == "done" { "done" } else { "todo" },
-            "replies": [],
-        });
-        if !note_only {
-            review["edit"] = json!({
-                "status": e.status,
-                "before": e.before,
-                "after": e.after,
-                "diff": e.diff.iter().map(|(op, t)| json!([op, t])).collect::<Vec<_>>(),
-                "latex": e.latex,
-            });
-        }
-        let note = json!({
-            "id": format!("rv{short}-e{}", e.n),
-            "from": {"line": e.place.from.0, "ch": e.place.from.1},
-            "to": {"line": e.place.to.0, "ch": e.place.to.1},
-            "text": e.place.text,
-            "comment": e.after,
-            "by": REVIEWER_BY,
-            "author": e.author,
-            "at": imported,
-            "review": review,
-        });
-        out.entry(key.clone()).or_default().push(note);
-    }
-    out
-}
-
-/// Ajoute les notes absentes du store ; renvoie (ajoutées, déjà là).
-pub fn merge(
-    store: &mut Map<String, Value>,
-    notes: BTreeMap<String, Vec<Value>>,
-) -> Result<(usize, usize), String> {
-    let (mut added, mut known) = (0, 0);
-    for (key, fresh) in notes {
-        let list = store
-            .entry(key.clone())
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .ok_or_else(|| format!("annotations de {key} illisibles"))?;
-        for note in fresh {
-            let id = note.get("id").and_then(Value::as_str).unwrap_or("");
-            if list
-                .iter()
-                .any(|n| n.get("id").and_then(Value::as_str) == Some(id))
-            {
-                known += 1;
-            } else {
-                list.push(note);
-                added += 1;
-            }
-        }
-    }
-    Ok((added, known))
-}
-
-/// Chemin d'un fichier tel que l'éditeur le nomme : celui qu'il a donné pour
-/// le fichier ouvert, le dossier du projet tel qu'Atelier le nomme pour les
-/// autres (les clés du store en dépendent).
-fn shown_path(
-    project: &Path,
-    real_project: &Path,
-    current: &Path,
-    editor_path: &str,
-    p: &Path,
-) -> PathBuf {
-    if p == current {
-        PathBuf::from(editor_path)
-    } else {
-        match p.strip_prefix(real_project) {
-            Ok(rel) => project.join(rel),
-            Err(_) => p.to_path_buf(),
-        }
-    }
-}
-
-/// Entrée `tex-review:<racine>` des retours importés pour le document du
-/// fichier ouvert.
-fn review_key(project: &Path, editor_path: &str) -> Result<String, String> {
-    let current =
-        safe_project_path(project, editor_path).map_err(|_| "outside the project".to_string())?;
-    let root = find_tex_root(&current);
-    let root = safe_project_path(project, &root.to_string_lossy())
-        .map_err(|_| "outside the project".to_string())?;
-    let real_project = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
-    Ok(format!(
-        "tex-review:{}",
-        shown_path(project, &real_project, &current, editor_path, &root).to_string_lossy()
-    ))
-}
-
-/// Les retours du document et l'état de chacun de leurs commentaires, tous
-/// fichiers confondus : avancement et ordre du jour du panneau.
+/// Les retours du document et l'état de chacune de leurs notes, tous fichiers
+/// confondus, dans l'ordre de lecture : avancement et ordre du jour du
+/// panneau. Les comptes sont ceux de la ronde en cours.
 pub fn status_of(store: &Map<String, Value>, root_key: &str) -> Value {
-    let rounds = store
-        .get(root_key)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let revs: Vec<&str> = rounds
-        .iter()
-        .filter_map(|r| r.get("rev").and_then(Value::as_str))
-        .collect();
-    let mut notes = Vec::new();
-    for (key, list) in store {
-        let Some(path) = key.strip_prefix("tex-comments:") else {
-            continue;
-        };
-        for note in list.as_array().into_iter().flatten() {
-            if note.get("by").and_then(Value::as_str) != Some(REVIEWER_BY) {
-                continue;
-            }
-            let review = note.get("review").cloned().unwrap_or(Value::Null);
-            if !revs.contains(&review.get("rev").and_then(Value::as_str).unwrap_or("")) {
-                continue;
-            }
-            let thread = note
-                .get("thread")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            notes.push(json!({
-                "path": path,
-                "id": note.get("id"),
-                "number": note.get("number"),
-                "line": note.pointer("/from/line").and_then(Value::as_u64).map(|l| l + 1),
-                "comment": note.get("comment"),
-                "author": note.get("author"),
-                "text": note.get("text"),
-                "state": review.get("state").and_then(Value::as_str).unwrap_or("todo"),
-                "kind": review.get("kind"),
-                "edit": review.pointer("/edit/status"),
-                "refused": review.get("refused").is_some_and(|v| v.as_u64().unwrap_or(0) > 0),
-                "accepted": review.get("accepted").is_some_and(|v| v.as_u64().unwrap_or(0) > 0),
-                "fit": review.get("fit"),
-                "rev": review.get("rev"),
-                "thread": thread,
-                "quote": review.get("quote"),
-                "likely": likely_settled(note),
-                "assessed": review.get("likely").is_some(),
-                "chat": review.get("chatAt").is_some(),
-            }));
-        }
-    }
-    // Ses retouches de texte se comptent à part (« Ses modifications »).
-    let (edits, comments): (Vec<&Value>, Vec<&Value>) =
-        notes.iter().partition(|n| n["kind"] == "edit");
-    let edit_count = |status: &str| {
-        edits
-            .iter()
-            .filter(|n| n["state"] == "todo" && n["edit"] == status)
-            .count()
+    let rounds = round::rounds(store, root_key);
+    let row = |(path, note): (String, Value)| {
+        let review = &note["review"];
+        json!({
+            "path": path,
+            "id": note["id"],
+            "number": note["number"],
+            "line": note.pointer("/from/line").and_then(Value::as_u64).map(|l| l + 1),
+            "comment": note["comment"],
+            "author": note["author"],
+            "text": note["text"],
+            "state": state_of(&note),
+            // Les dates disent lequel des gestes a tranché (`editOutcome`,
+            // reviewer_notes.ts).
+            "stateAt": review["stateAt"],
+            "refused": review["refused"],
+            "accepted": review["accepted"],
+            "part": part_of(&note, &rounds),
+            "kind": review["kind"],
+            "edit": review["edit"]["status"],
+            "why": review["edit"]["why"],
+            "fit": review["fit"],
+            "rev": review["rev"],
+            "thread": note["thread"].as_array().map_or(0, Vec::len),
+            "quote": review["quote"],
+            "likely": likely_settled(&note),
+            "assessed": !review["likely"].is_null(),
+            "chat": !review["chatAt"].is_null(),
+        })
     };
-    let edit_counts = json!({
-        "total": edits.len(),
-        "apply": edit_count("apply"),
-        "changed": edit_count("changed"),
-        "done": edits.iter().filter(|n| n["state"] == "done").count(),
-        "todo": edits.iter().filter(|n| n["state"] == "todo").count(),
-    });
-    let notes_all = notes.clone();
-    let notes: Vec<Value> = comments.into_iter().cloned().collect();
-    let count = |state: &str| notes.iter().filter(|n| n["state"] == state).count();
+    let notes: Vec<Value> = ordered(store, root_key).into_iter().map(row).collect();
+    // Ses retouches de texte se comptent à part (« Ses modifications »).
+    let (edits, comments): (Vec<&Value>, Vec<&Value>) = notes.iter().filter(|n| n["part"] != "past").partition(|n| n["kind"] == "edit");
+    let of = |list: &[&Value], wanted: &dyn Fn(&Value) -> bool| list.iter().filter(|n| wanted(n)).count();
+    let todo = |n: &Value| n["state"] == "todo";
     let counts = json!({
-        "edits": edit_counts,
-        "total": notes.len(),
-        "todo": count("todo"),
-        "agenda": count("agenda"),
-        "done": count("done"),
-        "discussing": notes.iter().filter(|n| n["state"] == "todo" && n["thread"].as_u64().unwrap_or(0) > 0).count(),
-        "likely": notes.iter().filter(|n| n["state"] == "todo" && n["likely"] == true).count(),
-        // passages retouchés depuis son retour que Claude n'a pas encore jugés
-        "unassessed": notes.iter().filter(|n| n["state"] == "todo" && n["fit"] == "changed" && n["assessed"] == false).count(),
+        "edits": {
+            "total": edits.len(),
+            "apply": of(&edits, &|n| todo(n) && n["edit"] == "apply"),
+            "changed": of(&edits, &|n| todo(n) && n["edit"] == "changed"),
+            "done": of(&edits, &|n| n["state"] == "done"),
+            "todo": of(&edits, &todo),
+        },
+        "total": comments.len(),
+        "todo": of(&comments, &todo),
+        "agenda": of(&comments, &|n| n["state"] == "agenda"),
+        "done": of(&comments, &|n| n["state"] == "done"),
+        "discussing": of(&comments, &|n| todo(n) && n["thread"].as_u64().unwrap_or(0) > 0),
+        "likely": of(&comments, &|n| todo(n) && n["likely"] == true),
+        // Passages retouchés depuis son retour que Claude n'a pas encore jugés.
+        "unassessed": of(&comments, &|n| todo(n) && n["fit"] == "changed" && n["assessed"] == false),
     });
-    json!({"ok": true, "rounds": rounds, "notes": notes_all, "counts": counts})
+    json!({"ok": true, "rounds": rounds, "notes": notes, "counts": counts})
 }
 
+/// Le document ouvert dans l'éditeur, par le fichier qu'il montre.
 #[derive(Deserialize)]
-pub struct StatusQuery {
+pub struct DeskQuery {
     path: String,
 }
 
 /// `GET /review/status?path=` — retours importés pour le document du fichier
-/// ouvert, avec l'état de chaque commentaire.
-pub async fn status(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<StatusQuery>,
-) -> impl IntoResponse {
-    if !request_allowed(&headers, &state) {
-        return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
-    }
-    let project = state.root.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
-        let key = review_key(&project, &q.path).map_err(|e| (StatusCode::FORBIDDEN, e))?;
-        let store = pdf_annots::read(&project.join(".fig_thumbs"))
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        Ok(status_of(&store, &key))
+/// ouvert, avec l'état de chaque note, et le dernier Word renvoyé.
+pub async fn status(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let desk = Desk::open(project, &q.path)?;
+        let store = read_store(&desk)?;
+        let mut out = status_of(&store, &desk.rounds_key());
+        out["sent"] = send::last(&store, &desk);
+        Ok(out)
     })
-    .await;
-    match result {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err((status, message))) => json_error(status, message),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "lecture interrompue"),
-    }
+    .await
 }
 
-struct Imported {
-    feedback: Feedback,
-    keys: Vec<String>,
-    added: usize,
-    known: usize,
-    rev: String,
-    root_key: String,
+#[derive(Deserialize)]
+pub struct ImportQuery {
+    path: String,
+    /// Nom du .docx choisi.
+    #[serde(default)]
+    name: String,
+    /// Le retour que `/review/arrival` a repéré : le serveur le lit lui-même.
+    #[serde(default)]
+    arrival: String,
+    /// Prendre aussi ce qui est signé de l'auteur du manuscrit.
+    #[serde(default)]
+    everyone: bool,
 }
 
-fn run(
-    project: &Path,
-    editor_path: &str,
-    name: &str,
-    bytes: Vec<u8>,
-) -> Result<Imported, (StatusCode, String)> {
-    let forbid = |_| (StatusCode::FORBIDDEN, "outside the project".to_string());
-    let current = safe_project_path(project, editor_path).map_err(forbid)?;
-    let root = find_tex_root(&current);
-    let root = safe_project_path(project, &root.to_string_lossy()).map_err(forbid)?;
-    let real_project = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
-    let mut docx = Docx::from_bytes(bytes).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("fichier .docx illisible : {}", e.0),
-        )
-    })?;
-    let rev = docx.revision();
-    let read = |p: &Path| -> Option<String> {
-        let safe = safe_project_path(project, &p.to_string_lossy()).ok()?;
-        std::fs::read_to_string(safe).ok()
-    };
-    let tex = feedback::read_tex(&root, &read);
-    if tex.tokens.is_empty() {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "aucun texte LaTeX lisible à partir de ce fichier".into(),
-        ));
-    }
-    let fb = feedback::import(&mut docx, &tex).map_err(|e| (StatusCode::BAD_REQUEST, e.0))?;
-    let key_of = |p: &Path| {
-        format!(
-            "tex-comments:{}",
-            shown_path(project, &real_project, &current, editor_path, p).to_string_lossy()
-        )
-    };
-    let keys: Vec<String> = fb.files.iter().map(|p| key_of(p)).collect();
-    let root_key = review_key(project, editor_path).map_err(|e| (StatusCode::FORBIDDEN, e))?;
-    let imported = now_ms();
-    let source = safe_name(name);
-    let notes = notes_of(&fb, &keys, &source, &rev, imported);
-    let store_dir = project.join(".fig_thumbs");
-    // Copie du .docx (le renvoi repartira de ses commentaires).
-    let copies = store_dir.join("retours");
-    let copy = copies.join(format!("{}-{source}", &rev[..8.min(rev.len())]));
-    if !copy.exists() {
-        let _ = std::fs::create_dir_all(&copies);
-        let _ = std::fs::write(&copy, docx.to_bytes().unwrap_or_default());
-    }
-    let counts = serde_json::to_value(&fb.counts).unwrap_or(Value::Null);
-    let record = json!({
-        "id": format!("rv{}", &rev[..8.min(rev.len())]),
-        "rev": rev,
-        "source": source,
-        "reviewer": fb.reviewer,
-        "date": fb.last_date,
-        "imported": imported,
-        "counts": counts,
-        "changes": fb.changes,
-        "copy": copy.strip_prefix(project).map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        // ordre de lecture du document : « Suivant » parcourt ses commentaires dans cet ordre
-        "files": keys.iter().map(|k| k.trim_start_matches("tex-comments:")).collect::<Vec<_>>(),
-    });
-    let (added, known) = pdf_annots::with_store(
-        &store_dir,
-        |store| -> Result<((usize, usize), bool), String> {
-            let (added, known) = merge(store, notes)?;
-            let rounds = store
-                .entry(root_key.clone())
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .ok_or("historique des retours illisible")?;
-            let fresh_round = !rounds
-                .iter()
-                .any(|r| r.get("rev").and_then(Value::as_str) == Some(rev.as_str()));
-            if fresh_round {
-                rounds.push(record);
-            }
-            Ok(((added, known), added > 0 || fresh_round))
-        },
-    )
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Imported {
-        feedback: fb,
-        keys,
-        added,
-        known,
-        rev,
-        root_key,
-    })
-}
-
-/// `POST /review/import?path=&name=` — corps : le .docx du relecteur.
+/// `POST /review/import?path=&name=` — corps : le .docx du relecteur, ou rien
+/// si `arrival` le désigne.
 pub async fn import(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<ImportQuery>,
     body: Bytes,
 ) -> impl IntoResponse {
-    if !request_allowed(&headers, &state) {
-        return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
-    }
-    if body.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "aucun fichier reçu");
-    }
-    if body.len() > MAX_DOCX_BYTES {
-        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "fichier trop gros");
-    }
-    let project = state.root.clone();
-    let result =
-        tokio::task::spawn_blocking(move || run(&project, &q.path, &q.name, body.to_vec())).await;
-    match result {
-        Ok(Ok(done)) => {
-            let fb = &done.feedback;
-            let mut per_file: BTreeMap<&str, usize> = BTreeMap::new();
-            for c in &fb.comments {
-                if let Some(k) = done.keys.get(c.place.file) {
-                    *per_file
-                        .entry(k.trim_start_matches("tex-comments:"))
-                        .or_default() += 1;
-                }
-            }
-            let kinds = |on: &str| fb.comments.iter().filter(|c| c.on == on).count();
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "ok": true,
-                    "review": format!("rv{}", &done.rev[..8.min(done.rev.len())]),
-                    "reviewer": fb.reviewer,
-                    "date": fb.last_date,
-                    "counts": fb.counts,
-                    "added": done.added,
-                    "known": done.known,
-                    "changes": fb.changes,
-                    "moves": fb.moves,
-                    "formats": fb.formats,
-                    "edits": {
-                        "apply": fb.edits.iter().filter(|e| e.status == "apply").count(),
-                        "changed": fb.edits.iter().filter(|e| e.status == "changed").count(),
-                        "done": fb.edits.iter().filter(|e| e.status == "done").count(),
-                        "notes": fb.edits.iter().filter(|e| e.status == "note").count(),
-                    },
-                    "on": {"equation": kinds("equation"), "figure": kinds("figure"), "inserted": kinds("inserted"), "point": kinds("point")},
-                    "files": per_file.into_iter().map(|(path, notes)| json!({"path": path, "notes": notes})).collect::<Vec<_>>(),
-                    "rounds": done.root_key,
-                })),
-            )
-                .into_response()
+    answer(state, headers, move |project| {
+        let desk = Desk::open(project, &q.path)?;
+        let (name, bytes) = if q.arrival.is_empty() {
+            (q.name, body.to_vec())
+        } else {
+            let paper = arrival::find(&desk, &q.arrival)?;
+            (paper.name(), std::fs::read(&paper.path).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?)
+        };
+        if bytes.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "aucun fichier reçu".into()));
         }
-        Ok(Err((status, message))) => json_error(status, message),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "import interrompu"),
+        let ask = Ask { name: &name, bytes, rev: None, against: Against::Find, everyone: q.everyone, text: None };
+        Ok(report(&round::receive(&desk, ask)?))
+    })
+    .await
+}
+
+/// Ce que l'import a trouvé, pour l'éditeur.
+fn report(done: &Received) -> Value {
+    let fb = &done.feedback;
+    let mut per_file: BTreeMap<&str, usize> = BTreeMap::new();
+    for path in fb.comments.iter().filter_map(|c| done.round["files"][c.place.file].as_str()) {
+        *per_file.entry(path).or_default() += 1;
+    }
+    let on = |on: &str| fb.comments.iter().filter(|c| c.on == on).count();
+    let edits = |status: &str| fb.edits.iter().filter(|e| e.status == status).count();
+    json!({
+        "ok": true,
+        "review": done.round["id"],
+        "reviewer": fb.reviewer,
+        "date": fb.last_date,
+        "counts": fb.counts,
+        "added": done.woven.added,
+        "known": done.woven.known,
+        "settled": done.woven.settled,
+        "gone": done.woven.gone,
+        "yours": done.yours,
+        "changes": fb.changes,
+        "moves": fb.moves,
+        "formats": fb.formats,
+        "edits": {"apply": edits("apply"), "changed": edits("changed"), "done": edits("done"), "notes": edits("note")},
+        "on": {"equation": on("equation"), "figure": on("figure"), "inserted": on("inserted"), "point": on("point")},
+        "files": per_file.into_iter().map(|(path, notes)| json!({"path": path, "notes": notes})).collect::<Vec<_>>(),
+        "round": done.round,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct CompareQuery {
+    path: String,
+    /// Révision du retour à relire.
+    rev: String,
+    /// Nom de l'autre copie.
+    #[serde(default)]
+    name: String,
+}
+
+/// `POST /review/compare?path=&rev=&name=` — relit un retour contre une autre
+/// copie envoyée (le corps) ; corps vide : celle à laquelle il est comparé est
+/// bien la bonne.
+pub async fn compare(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CompareQuery>,
+    body: Bytes,
+) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let desk = Desk::open(project, &q.path)?;
+        let rounds = round::rounds(&read_store(&desk)?, &desk.rounds_key());
+        let known = rounds.iter().find(|r| r["rev"] == q.rev).ok_or((StatusCode::NOT_FOUND, "Ce retour n'est pas inscrit.".to_string()))?;
+        let against = if body.is_empty() { Against::Confirmed } else { Against::Chosen { name: q.name, bytes: body.to_vec() } };
+        Ok(report(&round::reread(&desk, known, against, None)?))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct RefreshBody {
+    path: String,
+    /// Texte du fichier ouvert, s'il n'est peut-être pas enregistré.
+    text: Option<String>,
+}
+
+/// `POST /review/refresh` — recalcule, sur le texte d'aujourd'hui, la place
+/// et la proposition des notes encore ouvertes.
+pub async fn refresh(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<RefreshBody>) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let read = round::refresh(&Desk::open(project, &body.path)?, body.text.as_deref())?;
+        Ok(json!({"ok": true, "notes": read}))
+    })
+    .await
+}
+
+/// `GET /review/arrival?path=` — le retour d'un relecteur qu'on n'a pas encore
+/// lu, s'il y en a un dans le projet ou à côté.
+pub async fn arrival(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let desk = Desk::open(project, &q.path)?;
+        let store = read_store(&desk)?;
+        let found = arrival::waiting(&desk, &round::rounds(&store, &desk.rounds_key()), &send::sends(&store, &desk), &round::my_names(&desk));
+        Ok(json!({"ok": true, "arrival": found.map(|a| json!({"id": a.id, "name": a.name, "author": a.author, "date": a.date}))}))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct DismissBody {
+    path: String,
+    arrival: String,
+}
+
+/// `POST /review/dismiss` — ce fichier n'est pas un retour : ne plus
+/// l'annoncer.
+pub async fn dismiss(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<DismissBody>) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let desk = Desk::open(project, &body.path)?;
+        if let Some(rev) = arrival::find(&desk, &body.arrival)?.revision() {
+            round::pass(&desk, rev)?;
+        }
+        Ok(json!({"ok": true}))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct SendQuery {
+    path: String,
+    /// Montrer en suivi ce qui a changé depuis ce que le relecteur a lu.
+    #[serde(default)]
+    tracked: bool,
+    /// Le Word d'où partir, quand la réponse a demandé de choisir (`between`).
+    #[serde(default)]
+    from: String,
+    /// Son nom, s'il est dans le corps.
+    #[serde(default)]
+    name: String,
+    /// Partir du texte enregistré, quand la réponse dit qu'il en reste à
+    /// enregistrer (`unsaved`).
+    #[serde(default)]
+    as_saved: bool,
+    /// Ce que la compilation a donné, quand la réponse l'a demandée
+    /// (`compile`).
+    #[serde(default)]
+    numbers: send::Numbers,
+}
+
+/// `POST /review/send?path=&tracked=` — écrit le Word à renvoyer au relecteur,
+/// à côté du fichier principal. Corps : le .docx d'où partir, ou rien : on le
+/// trouve.
+pub async fn send(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SendQuery>,
+    body: Bytes,
+) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let from = match () {
+            _ if !body.is_empty() => send::From::File(q.name, body.to_vec()),
+            _ if !q.from.is_empty() => send::From::Known(q.from),
+            _ => send::From::Find,
+        };
+        send::send(&Desk::open(project, &q.path)?, send::Order { from, tracked: q.tracked, as_saved: q.as_saved, numbers: q.numbers })
+    })
+    .await
+}
+
+/// `POST /review/show?path=` — montre dans son dossier le dernier Word
+/// renvoyé.
+pub async fn show(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
+    let found = run(state, headers, move |project| {
+        let desk = Desk::open(project, &q.path)?;
+        send::last(&read_store(&desk)?, &desk)["path"].as_str().map(PathBuf::from).ok_or((StatusCode::NOT_FOUND, "Ce fichier n’est plus là.".into()))
+    });
+    match found.await {
+        Ok(path) => {
+            crate::gallery::reveal(&path).await;
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(refused) => refused,
     }
 }
 
@@ -534,60 +399,51 @@ fn likely_settled(note: &Value) -> bool {
         == Some(true)
 }
 
-/// Les commentaires du relecteur dans l'ordre du document : fichiers dans
-/// l'ordre de lecture du dernier import, puis ligne et colonne.
+/// Les notes du relecteur dans l'ordre du document : fichiers dans l'ordre de
+/// lecture du dernier import, puis ligne et colonne.
 fn ordered(store: &Map<String, Value>, root_key: &str) -> Vec<(String, Value)> {
-    let rounds = store
-        .get(root_key)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let revs: Vec<String> = rounds
-        .iter()
-        .filter_map(|r| r.get("rev").and_then(Value::as_str).map(str::to_string))
-        .collect();
-    let files: Vec<String> = rounds
-        .iter()
-        .rev()
-        .find_map(|r| r.get("files").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|f| f.as_str().map(str::to_string))
-        .collect();
+    let rounds = round::rounds(store, root_key);
+    let files = rounds.iter().rev().find_map(|r| r["files"].as_array()).map(Vec::as_slice).unwrap_or_default();
     let mut out = Vec::new();
     for (key, list) in store {
-        let Some(path) = key.strip_prefix("tex-comments:") else {
-            continue;
-        };
+        let Some(path) = key.strip_prefix(NOTES) else { continue };
+        let rank = files.iter().position(|f| f == path).unwrap_or(usize::MAX);
         for note in list.as_array().into_iter().flatten() {
-            let rev = note
-                .pointer("/review/rev")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if note.get("by").and_then(Value::as_str) == Some(REVIEWER_BY)
-                && revs.iter().any(|r| r == rev)
-            {
-                out.push((path.to_string(), note.clone()));
+            if is_reviewer(note) && rounds.iter().any(|r| r["rev"] == note["review"]["rev"]) {
+                let at = |field: &str| note["from"][field].as_u64().unwrap_or(0);
+                out.push(((rank, path, at("line"), at("ch")), note));
             }
         }
     }
-    let rank = |path: &str| files.iter().position(|f| f == path).unwrap_or(usize::MAX);
-    let at = |note: &Value, field: &str| note.pointer(field).and_then(Value::as_u64).unwrap_or(0);
-    out.sort_by(|(pa, a), (pb, b)| {
-        (
-            rank(pa),
-            pa.as_str(),
-            at(a, "/from/line"),
-            at(a, "/from/ch"),
-        )
-            .cmp(&(
-                rank(pb),
-                pb.as_str(),
-                at(b, "/from/line"),
-                at(b, "/from/ch"),
-            ))
+    out.sort_by_key(|(at, _)| *at);
+    out.into_iter().map(|((_, path, ..), note)| (path.to_string(), note.clone())).collect()
+}
+
+fn is_reviewer(note: &Value) -> bool {
+    note["by"] == REVIEWER_BY
+}
+
+/// L'éditeur enregistre les notes d'un fichier. Celles d'un relecteur ne vont
+/// et viennent que par ses retours, lus ici : l'écran ne ramène pas celle que
+/// le serveur vient de retirer ou de déplacer, n'efface pas celle qu'il n'a
+/// pas encore montrée, et ne défait rien de plus récent que lui.
+pub fn keep_reviewer_notes(store: &Value, rel: &str, saved: &mut Vec<Value>) {
+    let stored: Vec<&Value> = store[rel].as_array().into_iter().flatten().filter(|n| is_reviewer(n)).collect();
+    let rounds = || store.as_object().into_iter().flatten().filter(|(key, _)| key.starts_with(ROUNDS)).flat_map(|(_, list)| list.as_array().into_iter().flatten());
+    saved.retain_mut(|note| {
+        if !is_reviewer(note) {
+            return true;
+        }
+        match stored.iter().find(|n| n["id"] == note["id"]) {
+            Some(known) => notes::reconcile(note, known),
+            // Un store refait à neuf ne connaît plus ce retour : l'écran a
+            // la dernière copie de ses notes.
+            None => return !rounds().any(|r| r["rev"] == note["review"]["rev"]),
+        }
+        true
     });
-    out
+    let missing: Vec<Value> = stored.into_iter().filter(|n| !saved.iter().any(|s| s["id"] == n["id"])).cloned().collect();
+    saved.extend(missing);
 }
 
 fn state_of(note: &Value) -> &str {
@@ -617,7 +473,7 @@ fn comment_payload(path: &str, note: &Value, n: usize, total: usize) -> Value {
             "status": e.get("status"),
             "before": e.get("before"),
             "after": e.get("after"),
-            "ready": e.get("latex").is_some_and(|l| !l.is_null()),
+            "ready": his_version(note).is_some(),
         })),
     })
 }
@@ -636,26 +492,22 @@ pub fn next_of(
     at: &str,
     mode: &str,
 ) -> Value {
-    // Ses retouches (`edit`) et ses commentaires se parcourent séparément.
+    let rounds = round::rounds(store, root_key);
     let all = ordered(store, root_key);
-    let edits = match all
-        .iter()
-        .find(|(_, n)| !at.is_empty() && n.get("id").and_then(Value::as_str) == Some(at))
-    {
-        Some((_, n)) => is_edit(n),
-        None => mode == "edit",
-    };
-    let list: Vec<(String, Value)> = all
-        .into_iter()
-        .filter(|(_, n)| is_edit(n) == edits)
-        .collect();
-    let total = list.len();
     let id_of = |note: &Value| {
         note.get("id")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string()
     };
+    let asked = all.iter().find(|(_, n)| !at.is_empty() && id_of(n) == at);
+    // Ses retouches (`edit`) et ses commentaires se parcourent séparément.
+    let edits = asked.map_or(mode == "edit", |(_, n)| is_edit(n));
+    // Le compte est celui de la ronde en cours, sauf pour une note d'avant.
+    let walked = |n: &Value| part_of(n, &rounds) == Part::Walk;
+    let past = asked.is_some_and(|(_, n)| !walked(n));
+    let list: Vec<&(String, Value)> = all.iter().filter(|(_, n)| is_edit(n) == edits && (past || walked(n))).collect();
+    let total = list.len();
     if !at.is_empty() {
         return match list.iter().position(|(_, note)| id_of(note) == at) {
             Some(i) => {
@@ -704,27 +556,12 @@ pub struct NextQuery {
 
 /// `GET /review/next?path=&after=&at=&mode=` — le commentaire à discuter
 /// ensuite (ou celui demandé), pour le chat.
-pub async fn next(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<NextQuery>,
-) -> impl IntoResponse {
-    if !request_allowed(&headers, &state) {
-        return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
-    }
-    let project = state.root.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
-        let key = review_key(&project, &q.path).map_err(|e| (StatusCode::FORBIDDEN, e))?;
-        let store = pdf_annots::read(&project.join(".fig_thumbs"))
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        Ok(next_of(&store, &key, &q.after, &q.at, &q.mode))
+pub async fn next(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<NextQuery>) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let desk = Desk::open(project, &q.path)?;
+        Ok(next_of(&read_store(&desk)?, &desk.rounds_key(), &q.after, &q.at, &q.mode))
     })
-    .await;
-    match result {
-        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
-        Ok(Err((status, message))) => json_error(status, message),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "lecture interrompue"),
-    }
+    .await
 }
 
 #[derive(Deserialize)]
@@ -798,41 +635,19 @@ pub fn set_state(
 
 /// `POST /review/state` — Réglé / À voir avec lui / à faire, depuis le chat
 /// ou le panneau, pour un commentaire de n'importe quel fichier du document.
-pub async fn set_review_state(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<StateBody>,
-) -> impl IntoResponse {
-    if !request_allowed(&headers, &state) {
-        return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
-    }
-    let project = state.root.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
-        let key = review_key(&project, &body.path).map_err(|e| (StatusCode::FORBIDDEN, e))?;
-        pdf_annots::with_store(&project.join(".fig_thumbs"), |store| {
-            set_state(
-                store,
-                &key,
-                &body.file,
-                &body.id,
-                body.state.as_deref(),
-                body.chat,
-            )
-            .map(|changed| {
-                if body.refused {
-                    stamp(store, &body.file, &body.id, "refused");
-                }
-                (json!({"ok": true}), changed || body.refused)
-            })
+pub async fn set_review_state(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<StateBody>) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let desk = Desk::open(project, &body.path)?;
+        pdf_annots::with_store(&desk.store(), |store| -> Result<(Value, bool), String> {
+            let changed = set_state(store, &desk.rounds_key(), &body.file, &body.id, body.state.as_deref(), body.chat)?;
+            if body.refused {
+                stamp(store, &body.file, &body.id, "refused");
+            }
+            Ok((json!({"ok": true}), changed || body.refused))
         })
         .map_err(|e| (StatusCode::BAD_REQUEST, e))
     })
-    .await;
-    match result {
-        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
-        Ok(Err((status, message))) => json_error(status, message),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "écriture interrompue"),
-    }
+    .await
 }
 
 /// Octet de (ligne, colonne UTF-16) dans `text`.
@@ -873,22 +688,25 @@ fn stamp(store: &mut Map<String, Value>, file: &str, id: &str, field: &str) {
     }
 }
 
+/// Sa version, prête à écrire : elle s'applique telle quelle, et l'auteur n'a
+/// pas changé le passage depuis qu'on l'a calculée (elle effacerait ses mots).
+fn his_version(note: &Value) -> Option<&str> {
+    let edit = &note["review"]["edit"];
+    let moved = edit["base"].is_string() && edit["base"] != note["text"];
+    edit["latex"].as_str().filter(|_| edit["status"] == "apply" && !moved)
+}
+
 /// Ce qu'« Accepter » écrit, comme l'éditeur (`reviewerSuggestion`) : la
-/// dernière correction de Claude non refusée (une fusion), sinon sa version
-/// prête à appliquer, sauf si elle a été refusée.
+/// dernière variante de Claude, sinon sa version quand il n'y en a pas ou
+/// qu'elle est refusée. Une retouche réglée n'a plus rien à écrire.
 fn edit_text(note: &Value) -> Option<String> {
-    let refused = note.pointer("/review/refused").and_then(Value::as_u64).unwrap_or(0);
-    let thread = note.get("thread").and_then(Value::as_array);
-    if let Some(message) = thread.and_then(|t| t.iter().rev().find(|m| m.pointer("/suggest/text").and_then(Value::as_str).is_some())) {
-        if refused >= message.get("at").and_then(Value::as_u64).unwrap_or(0) {
-            return None;
-        }
-        return message.pointer("/suggest/text").and_then(Value::as_str).map(str::to_string);
-    }
-    if refused > 0 {
+    if state_of(note) == "done" {
         return None;
     }
-    note.pointer("/review/edit/latex").and_then(Value::as_str).map(str::to_string)
+    let refused = note["review"]["refused"].as_u64().unwrap_or(0);
+    let variant = |message: &Value| message["suggest"]["text"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+    let last = note["thread"].as_array().and_then(|thread| thread.iter().rev().find(|m| variant(m).is_some()));
+    last.filter(|m| m["at"].as_u64().unwrap_or(0) > refused).and_then(variant).or_else(|| his_version(note).map(str::to_string))
 }
 
 /// Accepte une de ses retouches dans un fichier que l'éditeur n'a pas
@@ -915,7 +733,7 @@ pub fn apply_edit(
                 .find(|n| n.get("id").and_then(Value::as_str) == Some(id))
         })
         .ok_or("retouche introuvable")?;
-    let latex = edit_text(note).ok_or("cette retouche demande une fusion : rien à appliquer tel quel")?;
+    let latex = edit_text(note).ok_or("rien à appliquer tel quel : le passage a changé, ou cette retouche demande une fusion")?;
     let quoted = note
         .get("text")
         .and_then(Value::as_str)
@@ -964,43 +782,34 @@ pub struct ApplyBody {
 
 /// `POST /review/apply` — « Accepter » une retouche du relecteur depuis le
 /// chat, quand son fichier n'est pas celui de l'éditeur qui la porte.
-pub async fn apply(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<ApplyBody>,
-) -> impl IntoResponse {
-    if !request_allowed(&headers, &state) {
-        return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
-    }
-    let project = state.root.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
-        let key = review_key(&project, &body.path).map_err(|e| (StatusCode::FORBIDDEN, e))?;
-        let target = safe_project_path(&project, &body.file)
-            .map_err(|_| (StatusCode::FORBIDDEN, "outside the project".to_string()))?;
-        let text =
-            std::fs::read_to_string(&target).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-        let mut written = String::new();
-        pdf_annots::with_store(&project.join(".fig_thumbs"), |store| {
-            written = apply_edit(store, &key, &body.file, &body.id, &text)?;
-            Ok((json!({"ok": true}), true))
+pub async fn apply(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<ApplyBody>) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let desk = Desk::open(project, &body.path)?;
+        let target = safe_project_path(project, &body.file).map_err(|_| (StatusCode::FORBIDDEN, "outside the project".to_string()))?;
+        let text = std::fs::read_to_string(&target).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+        let written = pdf_annots::with_store(&desk.store(), |store| -> Result<(String, bool), String> {
+            Ok((apply_edit(store, &desk.rounds_key(), &body.file, &body.id, &text)?, true))
         })
         .map_err(|e| (StatusCode::CONFLICT, e))?;
-        std::fs::write(&target, &written)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        std::fs::write(&target, &written).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         Ok(json!({"ok": true}))
     })
-    .await;
-    match result {
-        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
-        Ok(Err((status, message))) => json_error(status, message),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "écriture interrompue"),
-    }
+    .await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::notes::{round_id, text};
     use super::*;
     use std::io::Write;
+    use std::path::PathBuf;
+
+    /// Importe un retour, comme l'éditeur ; rend aussi l'entrée des rondes.
+    fn run(root: &Path, main: &str, name: &str, bytes: Vec<u8>) -> Result<(Received, String), Refusal> {
+        let desk = Desk::open(root, main)?;
+        let ask = Ask { name, bytes, rev: None, against: Against::Find, everyone: false, text: None };
+        Ok((round::receive(&desk, ask)?, desk.rounds_key()))
+    }
 
     /// Le .docx de test d'atelier-docx (`tests/fixtures/retour`), zippé.
     fn fixture_docx() -> Vec<u8> {
@@ -1038,6 +847,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("sections")).unwrap();
+        std::fs::create_dir_all(root.join(".fig_thumbs")).unwrap();
+        std::fs::write(root.join(".fig_thumbs/docx_prefs.json"), "{\"author\": \"Thierry\"}").unwrap();
         std::fs::write(
             root.join("main.tex"),
             "\\documentclass{article}\n\\begin{document}\n\\section{Methods}\n\\input{sections/methods}\n\\begin{figure}\n\\caption{Observed and modelled albedo.}\n\\end{figure}\n\\end{document}\n",
@@ -1056,10 +867,9 @@ mod tests {
         let dir = project();
         let root = dir.path();
         let main = root.join("main.tex").to_string_lossy().to_string();
-        let done = run(root, &main, "revCK.docx", fixture_docx()).unwrap();
-        // 5 commentaires + 2 de ses retouches, changées depuis dans le .tex
-        assert_eq!(done.added, 7);
-        assert_eq!(done.known, 0);
+        let (done, key) = run(root, &main, "revCK.docx", fixture_docx()).unwrap();
+        // 5 commentaires + 2 de ses retouches
+        assert_eq!((done.woven.added, done.woven.known), (7, 0));
         let store = pdf_annots::read(&root.join(".fig_thumbs")).unwrap();
         let section = format!(
             "tex-comments:{}",
@@ -1072,28 +882,27 @@ mod tests {
             .filter(|n| n["review"]["kind"] == "edit")
             .collect();
         assert_eq!(edits.len(), 2);
-        // ses mots autour d'une équation Word : prêt à accepter, l'équation
-        // du .tex gardée telle quelle ; « 70° » contre `$70^\circ$` : à fusionner
-        assert_eq!(edits[0]["review"]["edit"]["status"], "changed");
-        assert!(edits[0]["review"]["edit"]["latex"].is_null());
-        assert_eq!(edits[1]["review"]["edit"]["status"], "apply");
+        // Ses mots autour d'une citation, d'un degré, d'une équation Word :
+        // prêts à accepter, les commandes du .tex gardées telles quelles.
+        let proposed: Vec<&Value> = edits.iter().map(|n| &n["review"]["edit"]["latex"]).collect();
         assert_eq!(
-            edits[1]["review"]["edit"]["latex"],
-            "The model is $x = a + b$ with care fitted to all zones."
+            proposed,
+            [
+                "Following \\citet{stroeve2006}, we remove images with a solar zenith angle above $70^\\circ$.",
+                "The model is $x = a + b$ with care fitted to all zones.",
+            ]
         );
-        assert_eq!(
-            edits[0]["id"],
-            format!(
-                "{}-e1",
-                notes[0]["id"].as_str().unwrap().split('-').next().unwrap()
-            )
-        );
+        for edit in &edits {
+            assert_eq!(edit["review"]["edit"]["status"], "apply");
+            assert_eq!(edit["review"]["edit"]["base"], edit["text"]);
+            let id = format!("{}-e{}", round_id(text(edit, "/review/rev")), text(edit, "/review/key"));
+            assert_eq!(edit["id"], id);
+        }
         let first = notes.iter().find(|n| n["review"]["cid"] == 1).unwrap();
         assert_eq!(first["by"], REVIEWER_BY);
         assert_eq!(first["author"], "Christophe Kinnard");
         assert_eq!(first["text"], "solar zenith angle");
         assert_eq!(first["review"]["fit"], "exact");
-        assert_eq!(first["review"]["state"], "todo");
         assert_eq!(first["review"]["replies"][0]["author"], "Thierry");
         // la note de la figure va dans le fichier ouvert, sous la clé de l'éditeur
         assert_eq!(
@@ -1103,24 +912,26 @@ mod tests {
                 .len(),
             1
         );
-        let rounds = store[&done.root_key].as_array().unwrap();
+        let rounds = store[&key].as_array().unwrap();
         assert_eq!(rounds.len(), 1);
         assert_eq!(rounds[0]["reviewer"], "Christophe Kinnard");
         let copy = root.join(rounds[0]["copy"].as_str().unwrap());
         assert!(copy.is_file());
-        let status = status_of(&store, &done.root_key);
+        // celui auquel Thierry a déjà répondu dans Word est réglé
+        let status = status_of(&store, &key);
         assert_eq!(status["counts"]["total"], 5);
-        assert_eq!(status["counts"]["todo"], 5);
-        assert_eq!(status["notes"].as_array().unwrap().len(), 7);
-        assert_eq!(status["counts"]["edits"]["apply"], 1);
-        assert_eq!(status["counts"]["edits"]["changed"], 1);
-        assert_eq!(review_key(root, &main).unwrap(), done.root_key);
+        assert_eq!(status["counts"]["todo"], 4);
+        assert_eq!(status["counts"]["done"], 1);
+        assert_eq!(first["review"]["state"], "done");
+        assert_eq!(status["counts"]["edits"], json!({"total": 2, "apply": 2, "changed": 0, "done": 0, "todo": 2}));
+        let still: Vec<&Value> = status["notes"].as_array().unwrap().iter().filter(|n| n["part"] == "still").map(|n| &n["id"]).collect();
+        assert_eq!(still, [&first["id"]]);
         // réimporter n'ajoute rien
-        let again = run(root, &main, "revCK.docx", fixture_docx()).unwrap();
-        assert_eq!((again.added, again.known), (0, 7));
+        let (again, _) = run(root, &main, "revCK.docx", fixture_docx()).unwrap();
+        assert_eq!((again.woven.added, again.woven.known), (0, 7));
         let store = pdf_annots::read(&root.join(".fig_thumbs")).unwrap();
         assert_eq!(store[&section].as_array().unwrap().len(), 6);
-        assert_eq!(store[&done.root_key].as_array().unwrap().len(), 1);
+        assert_eq!(store[&key].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -1132,9 +943,11 @@ mod tests {
             .join("sections/methods.tex")
             .to_string_lossy()
             .to_string();
-        let done = run(root, &main, "revCK.docx", fixture_docx()).unwrap();
+        // Thierry a déjà repris les mots que Christophe change : à fusionner
+        let mine = std::fs::read_to_string(&methods).unwrap().replace("greater than", "over");
+        std::fs::write(&methods, mine).unwrap();
+        let (_, key) = run(root, &main, "revCK.docx", fixture_docx()).unwrap();
         let mut store = pdf_annots::read(&root.join(".fig_thumbs")).unwrap();
-        let key = done.root_key.clone();
         // le parcours des retouches ne montre qu'elles, numérotées entre elles
         let first = next_of(&store, &key, "", "", "edit");
         assert_eq!(first["note"]["total"], 2);
@@ -1180,6 +993,11 @@ mod tests {
         assert_eq!(note["from"]["line"], 7);
         // une seconde fois : le passage n'est plus le sien
         assert!(apply_edit(&mut store, &key, &methods, &id, &shifted).is_err());
+        // le panneau lit ce qu'elle est devenue, et pourquoi l'autre attend
+        let rows = status_of(&store, &key)["notes"].clone();
+        let row = |id: &Value| rows.as_array().unwrap().iter().find(|n| n["id"] == *id).unwrap().clone();
+        assert_eq!(row(&json!(id))["accepted"], note["review"]["accepted"]);
+        assert_eq!(row(&first["note"]["id"])["why"]["kind"], "mine");
         // à fusionner : la correction de Claude s'applique, pas sa version
         let merge = first["note"]["id"].as_str().unwrap().to_string();
         if let Some(n) = store
@@ -1197,6 +1015,25 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(apply_edit(&mut store, &key, &methods, &comment, &text).is_err());
+    }
+
+    #[test]
+    fn a_refused_variant_gives_his_version_back_and_a_settled_edit_writes_nothing() {
+        let his = "The snow line rose at the end of summer.";
+        let note = json!({"text": "The snow line rose.", "review": {"kind": "edit", "state": "todo",
+            "edit": {"status": "apply", "latex": his, "base": "The snow line rose."}}});
+        assert_eq!(edit_text(&note).as_deref(), Some(his));
+        // l'auteur a changé le passage depuis : sa version effacerait ses mots
+        let mut moved = note.clone();
+        moved["text"] = json!("The snow line rose by 4 m.");
+        assert_eq!(edit_text(&moved), None);
+        let mut discussed = note;
+        discussed["thread"] = json!([{"at": 100, "suggest": {"text": "It rose in late summer."}}, {"at": 110, "text": "Merci."}]);
+        assert_eq!(edit_text(&discussed).as_deref(), Some("It rose in late summer."));
+        discussed["review"]["refused"] = json!(200);
+        assert_eq!(edit_text(&discussed).as_deref(), Some(his));
+        discussed["review"]["state"] = json!("done");
+        assert_eq!(edit_text(&discussed), None);
     }
 
     #[test]
@@ -1238,9 +1075,8 @@ mod tests {
             .join("sections/methods.tex")
             .to_string_lossy()
             .to_string();
-        let done = run(root, &main, "revCK.docx", fixture_docx()).unwrap();
+        let (_, key) = run(root, &main, "revCK.docx", fixture_docx()).unwrap();
         let mut store = pdf_annots::read(&root.join(".fig_thumbs")).unwrap();
-        let key = done.root_key.clone();
         // ordre du document : fichiers dans l'ordre de lecture, puis lignes
         let order: Vec<(String, u64)> = ordered(&store, &key)
             .iter()
@@ -1262,13 +1098,14 @@ mod tests {
 
         let first = next_of(&store, &key, "", "", "");
         assert_eq!(first["note"]["n"], 1);
-        assert_eq!(first["note"]["total"], 5);
-        assert_eq!(first["remaining"], 5);
+        // Thierry a déjà répondu au cinquième dans Word.
+        assert_eq!(first["note"]["total"], 4);
+        assert_eq!(first["remaining"], 4);
         let first_id = first["note"]["id"].as_str().unwrap().to_string();
         let first_file = first["note"]["path"].as_str().unwrap().to_string();
         let second = next_of(&store, &key, &first_id, "", "");
         assert_eq!(second["note"]["n"], 2);
-        assert_eq!(second["remaining"], 4);
+        assert_eq!(second["remaining"], 3);
         // `at` rend le commentaire demandé, quel que soit son état
         assert_eq!(
             next_of(&store, &key, "", &first_id, "")["note"]["id"],
@@ -1318,7 +1155,7 @@ mod tests {
             .push(json!({"id": "c1", "by": "user", "text": "x", "comment": "à moi"}));
         assert!(set_state(&mut store, &key, &methods, "c1", Some("done"), false).is_err());
         assert_eq!(next_of(&store, &key, "", "", "")["note"]["n"], 2);
-        assert_eq!(next_of(&store, &key, "", "", "")["remaining"], 4);
+        assert_eq!(next_of(&store, &key, "", "", "")["remaining"], 3);
 
         // L'agent en juge un déjà réglé : « open » le saute, « likely » ne voit que lui
         let likely_id = second["note"]["id"].as_str().unwrap().to_string();

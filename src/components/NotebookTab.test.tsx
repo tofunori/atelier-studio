@@ -23,6 +23,9 @@ vi.mock("../lib/wsBus", () => ({
   wsSend: (payload: Record<string, unknown>) => wsSendMock(payload),
 }));
 
+const toast = vi.hoisted(() => ({ showSuccess: vi.fn(), showError: vi.fn() }));
+vi.mock("./ui/toast", async (original) => ({ ...(await original<object>()), ...toast }));
+
 const SAMPLE_SNAPSHOT: NotebookSnapshot = {
   path: "/tmp/projet/analyse_albedo.ipynb",
   revision: "rev-1",
@@ -126,6 +129,8 @@ describe("NotebookTab et utilitaires Jupyter", () => {
   beforeEach(() => {
     setLanguage("fr");
     wsSendMock.mockReset();
+    toast.showSuccess.mockReset();
+    toast.showError.mockReset();
     resetUnsavedDocumentsForTests();
   });
 
@@ -494,5 +499,72 @@ describe("NotebookTab et utilitaires Jupyter", () => {
       window.removeEventListener("kernel-add-to-chat", cited);
       vi.unstubAllGlobals();
     }
+  });
+
+  describe("un agent écrit le cahier pendant qu'une cellule est ouverte", () => {
+    const MINE = "df_m80 = load_panel(bande=2)";
+    const AGENT = "df_m80 = load_panel(version=3)";
+    const before: NotebookSnapshot = { ...SAMPLE_SNAPSHOT, proposals: [] };
+    const after: NotebookSnapshot = {
+      ...before,
+      cells: before.cells.map((c) => (c.id === "cell-code-2" ? { ...c, source: AGENT } : c)),
+    };
+    const sent = (op: string) => wsSendMock.mock.calls.map(([payload]) => payload).filter((p) => p.op === op);
+
+    /** Ouvre la cellule 2, y tape `typed`, puis reçoit l'annonce du serveur. */
+    async function openCell({ typed, event = { event: "snapshotReplaced", snapshot: after }, replies = {} }: {
+      typed?: string;
+      event?: Record<string, unknown>;
+      replies?: Record<string, NotebookSnapshot>;
+    } = {}) {
+      wsSendMock.mockImplementation(({ op, requestId }) => {
+        queueMicrotask(() => replyWs(requestId, { snapshot: replies[String(op)] ?? before, kernels: [] }));
+        return true;
+      });
+      render(
+        <NotebookTab tabId="doc-nb4" url="http://127.0.0.1:19992/.fig_thumbs/ipynb_studio.html?path=x" title="analyse_albedo.ipynb"
+          path={before.path} projectRoot="/tmp/projet" visible={true} />,
+      );
+      fireEvent.keyDown(await screen.findByRole("textbox", { name: "Cellule 2" }), { key: "Enter" });
+      const editor = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Code cellule 2" });
+      if (typed) fireEvent.change(editor, { target: { value: typed } });
+      act(() => {
+        window.dispatchEvent(new CustomEvent("notebook-event", { detail: { data: { path: before.path, ...event } } }));
+      });
+      return editor;
+    }
+
+    it.each([
+      ["Échap", "updateCell", { key: "Escape" }],
+      ["⇧↵", "runCell", { key: "Enter", shiftKey: true }],
+    ])("rien de tapé : elle montre le code de l'agent, et %s ne renvoie pas l'ancien", async (_, op, key) => {
+      const editor = await openCell();
+      expect(editor.value).toBe(AGENT);
+      await act(async () => { fireEvent.keyDown(editor, key); });
+      expect(sent(op).filter((payload) => "source" in payload)).toEqual([]);
+    });
+
+    it.each([
+      ["Échap", "updateCell", { key: "Escape" }],
+      ["⇧↵", "runCell", { key: "Enter", shiftKey: true }],
+    ])("texte tapé : il reste, et %s l'envoie avec le code d'où il part", async (_, op, key) => {
+      const editor = await openCell({ typed: MINE });
+      expect(editor.value).toBe(MINE);
+      await act(async () => { fireEvent.keyDown(editor, key); });
+      expect(sent(op)).toEqual([expect.objectContaining({ source: MINE, base: before.cells[1].source })]);
+    });
+
+    it("« Recharger le fichier » abandonne le texte tapé", async () => {
+      const editor = await openCell({ typed: MINE, event: { event: "diskChanged", changed: true }, replies: { reload: after } });
+      await act(async () => { fireEvent.click(screen.getByText("Recharger le fichier")); });
+      expect(editor.value).toBe(AGENT);
+    });
+
+    it("« Garder ma version » dit si une version plus récente l'a empêché", async () => {
+      await openCell({ event: { event: "diskChanged", changed: true }, replies: { save: { ...before, diskChanged: true } } });
+      await act(async () => { fireEvent.click(screen.getByText("Garder ma version")); });
+      expect(toast.showSuccess).not.toHaveBeenCalled();
+      expect(toast.showError).toHaveBeenCalledWith("Rien n’a été enregistré : le fichier a changé hors d’Atelier.");
+    });
   });
 });

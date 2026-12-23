@@ -3397,6 +3397,171 @@ fn une_ecriture_de_l_agent_entre_deux_sondages_rend_la_revision_du_panneau_perim
     assert!(m.paragraphs.iter().any(|p| p.text.contains("Ajout de l'agent.")));
 }
 
+/// Le même paquet, une entrée remplacée ou ajoutée.
+fn with_entry(docx: &[u8], name: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut from = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..from.len() {
+        let f = from.by_index(i).unwrap();
+        if f.name() != name {
+            z.raw_copy_file(f).unwrap();
+        }
+    }
+    z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+    z.write_all(bytes).unwrap();
+    z.finish().unwrap().into_inner()
+}
+
+/// Le panneau Versions, d'un bout à l'autre : la liste, le détail, l'aperçu
+/// (images d'un état d'avant comprises), un nom, une copie, un retour en
+/// arrière et son annulation.
+#[test]
+fn le_panneau_versions_liste_montre_nomme_et_remet() {
+    let srv = start_server();
+    let target = srv.root.join("Chapitre 2.docx");
+    // Seul de son espèce : l'historique d'un fichier disparu suit sa copie.
+    let received = with_entry(&christophe_docx(), "customXml/essai.xml", b"<panneau-versions/>");
+    fs::write(&target, &received).unwrap();
+    let get = |route: &str| {
+        let (st, body) = http(srv.port, "GET", &format!("/docx/{route}path=Chapitre%202.docx"), None);
+        assert_eq!(st, 200, "{route} : {body}");
+        json_of(&body)
+    };
+    let post = |route: &str, mut v: serde_json::Value| {
+        v["path"] = "Chapitre 2.docx".into();
+        let (st, body) = http(srv.port, "POST", &format!("/docx/{route}"), Some(&v.to_string()));
+        (st, json_of(&body))
+    };
+    let s = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+
+    // Jamais retouché : rien à montrer.
+    let rev0 = s(&get("model?")["revision"]);
+    let list = get("versions?");
+    assert_eq!((list["rows"].as_array().unwrap().len(), s(&list["revision"])), (0, rev0.clone()));
+
+    // Une retouche encore en mémoire : la liste l'écrit d'abord.
+    let (st, v) = post("op", serde_json::json!({"revision": rev0, "author": "Thierry", "delta": true, "op": {"op": "insert", "paragraph": "p1", "at": 0, "with": "Sérac "}}));
+    assert_eq!(st, 200, "{v}");
+    let list = get("versions?");
+    assert_eq!(list["revision"], v["revision"], "la liste vaut pour ce que le panneau affiche");
+    let rows = list["rows"].as_array().unwrap().clone();
+    assert_eq!(rows.iter().map(|r| s(&r["kind"])).collect::<Vec<_>>(), ["travail", "dehors"]);
+    let place = |r: &serde_json::Value| format!("rev={}&at={}&", s(&r["rev"]), s(&r["at"]));
+    let (work, word) = (place(&rows[0]), place(&rows[1]));
+    assert_eq!(rows[0]["current"], true);
+    assert_eq!(get(&format!("versions/steps?{work}"))["steps"][0]["text"], "Sérac");
+    assert_eq!(get("versions?limit=1&")["more"], 1);
+
+    // Ce que la version a changé ; ce qui a changé depuis la première ; et la
+    // première, qui n'a rien avant elle, telle qu'elle était.
+    let texts = |v: &serde_json::Value| v["changes"].as_array().unwrap().iter().map(|c| s(&c["text"])).collect::<Vec<_>>();
+    let m = get(&format!("versions/model?{work}"));
+    assert_eq!((s(&m["show"]), texts(&m)), ("changes".into(), vec!["Sérac ".to_string()]));
+    let m = get(&format!("versions/model?{word}show=since&"));
+    assert_eq!((s(&m["show"]), texts(&m)), ("since".into(), vec!["Sérac ".to_string()]));
+    let m = get(&format!("versions/model?{word}"));
+    assert_eq!(m["show"], "whole");
+    assert_eq!(m["comments"], serde_json::json!(atelier_docx::Docx::from_bytes(received.clone()).unwrap().model().unwrap().comments));
+    assert!(m["styles"].is_array() && m["agentChanges"].is_object());
+
+    // Word change l'image à la même place : l'aperçu montre l'ancienne.
+    let original = {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&received)).unwrap();
+        let mut b = Vec::new();
+        z.by_name("word/media/image1.png").unwrap().read_to_end(&mut b).unwrap();
+        b
+    };
+    let mut other = original.clone();
+    other.extend_from_slice(b"autre");
+    fs::write(&target, with_entry(&fs::read(&target).unwrap(), "word/media/image1.png", &other)).unwrap();
+    let m = get(&format!("versions/model?{word}"));
+    let (para, media) = m["paragraphs"].as_array().unwrap().iter().find_map(|p| Some((s(&p["id"]), p["segments"].as_array()?.iter().find_map(|x| Some(x["media"].as_str()?.to_string()))?))).unwrap();
+    assert!(media.contains('@'), "{media}");
+    let size = |rel: &str| http(srv.port, "GET", &format!("/docx/media?path=Chapitre%202.docx&para={para}&rel={rel}"), None);
+    assert_eq!((size(&media).0, size(media.split('@').next().unwrap()).0), (200, 200));
+    assert_ne!(size(&media).1, size(media.split('@').next().unwrap()).1, "deux images différentes");
+    assert_ne!(size("rId1@../../etc/passwd").0, 200);
+
+    // Un nom, une copie datée à côté, à l'octet près.
+    let at = serde_json::json!({"rev": rows[1]["rev"], "at": rows[1]["at"]});
+    let with = |more: serde_json::Value| {
+        let mut v = at.clone();
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        v
+    };
+    assert_eq!(post("versions/name", with(serde_json::json!({"name": " Reçue de  Christophe "}))).0, 200);
+    let list = get("versions?");
+    assert_eq!(list["rows"].as_array().unwrap().last().unwrap()["name"], "Reçue de Christophe");
+    let (st, v) = post("version", with(serde_json::json!({"kind": "past"})));
+    assert_eq!(st, 200, "{v}");
+    let copy = PathBuf::from(s(&v["path"]));
+    assert_eq!(fs::read(&copy).unwrap(), received);
+    assert_eq!(copy.parent(), fs::canonicalize(&target).unwrap().parent());
+
+    // Revenir à la première version, puis l'annuler.
+    let shown = s(&list["revision"]);
+    let worked = fs::read(&target).unwrap();
+    let (st, v) = post("versions/restore", with(serde_json::json!({"revision": rev0, "author": "Thierry"})));
+    assert_eq!(st, 409, "une révision périmée : {v}");
+    let (st, v) = post("versions/restore", with(serde_json::json!({"revision": shown, "author": "Thierry"})));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["label"], "retour à « Reçue de Christophe »");
+    assert!(v["delta"]["mtime"].is_number());
+    assert_eq!(fs::read(&target).unwrap(), received);
+    assert_eq!(get("versions?")["rows"][0]["kind"], "retour");
+    let (st, v) = post("undo", serde_json::json!({"revision": v["revision"], "delta": true}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(fs::read(&target).unwrap(), worked);
+
+    // Une version inconnue, un autre fichier, une autre origine : refusés.
+    let unknown = format!("/docx/versions/model?path=Chapitre%202.docx&rev={}&at=", "0".repeat(24));
+    assert_eq!(http(srv.port, "GET", &unknown, None).0, 422);
+    assert_eq!(http(srv.port, "GET", "/docx/versions?path=notes.md", None).0, 400);
+    let body = with(serde_json::json!({"path": "Chapitre 2.docx", "revision": shown})).to_string();
+    assert_eq!(http_with_origin(srv.port, "POST", "/docx/versions/restore", Some(&body), Some("https://evil.example")).0, 403);
+    assert_eq!(fs::read(&target).unwrap(), worked);
+}
+
+/// On travaille dans Word, le panneau ouvert à côté et sans y toucher : chaque
+/// enregistrement qu'il a montré se retrouve dans les versions.
+#[test]
+fn ce_que_word_enregistre_sous_les_yeux_du_panneau_est_garde() {
+    let srv = start_server();
+    atelier_docx::history::set_root(std::env::temp_dir().join(format!("atelier-http-smoke-historique-{}", std::process::id())));
+    let target = srv.root.join("cote a cote.docx");
+    let save = |n: u32| {
+        let bytes = with_entry(&christophe_docx(), "customXml/essai.xml", format!("<cote-a-cote n=\"{n}\"/>").as_bytes());
+        fs::write(&target, &bytes).unwrap();
+        atelier_docx::revision_of(&bytes)
+    };
+    let read = || assert_eq!(http(srv.port, "GET", "/docx/model?path=cote%20a%20cote.docx", None).0, 200);
+    let versions = || atelier_docx::trail::list(&target, "", 100).rows;
+
+    // Un document que l'on ne fait que lire n'a pas d'historique.
+    save(0);
+    read();
+    let named = serde_json::json!({"path": "cote a cote.docx", "name": "Départ"}).to_string();
+    let first = save(1);
+    read();
+    assert!(versions().is_empty());
+    assert_eq!(http(srv.port, "POST", "/docx/versions/name", Some(&named)).0, 200);
+
+    let mut seen = vec![first];
+    for n in 2..5 {
+        let rev = save(n);
+        read();
+        let limit = Instant::now() + Duration::from_secs(5);
+        while versions().first().is_none_or(|r| r.rev != rev) {
+            assert!(Instant::now() < limit, "l'enregistrement {n} n'est pas dans les versions");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        seen.push(rev);
+    }
+    let rows = versions();
+    assert_eq!(rows.iter().map(|r| (r.kind, r.steps)).collect::<Vec<_>>(), [("dehors", 3), ("dehors", 0)], "une suite d'enregistrements, une version");
+    assert!(seen.iter().all(|rev| atelier_docx::history::keeps(&target, rev)));
+}
+
 /// Arrêt brutal du serveur pendant une séance : le journal tient les gestes
 /// confirmés, et la reprise (celle du démarrage) les écrit dans le fichier.
 #[test]

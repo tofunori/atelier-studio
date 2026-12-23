@@ -1,0 +1,137 @@
+/* Panneau Versions du .docx (docx_versions.ts) : la liste, à la place de la
+   marge, et la barre pendant qu'on regarde une version. Après docx_studio.css,
+   dont il reprend les jetons, les boutons et la barre. */
+
+/* ---------- sa place : celle de la marge, pour que la page ne bouge pas ---------- */
+.ver{position:absolute;top:0;right:0;bottom:0;z-index:4;display:none;flex-direction:column;width:calc(var(--lane,312px) + 24px);max-width:100%;background:var(--surface-panel,var(--bg));box-shadow:inset 1px 0 0 var(--border-subtle,var(--border));animation:ver-in 140ms ease-out both}
+@keyframes ver-in{from{opacity:0;transform:translateX(8px)}to{opacity:1;transform:none}}
+body.ver-on .ver{display:flex}
+/* Elle entre du bord : amener une rangée à l'écran ne fait pas glisser la fenêtre vers elle. */
+body.ver-on .main{overflow:clip}
+/* L'app dit d'abord si elle élargit le volet (large de `--ver-w`) : la liste
+   attend, et ce qu'il gagne avant que la page se cale va à droite. */
+body.ver-wait .ver{opacity:0;animation:none}
+body.ver-wait:is(.no-margin,.lane-over) #scroll{padding-right:calc(24px + 100vw - var(--ver-w))}
+body.ver-on:not(.ver-under,.ver-wait) #scroll,body.ver-out #scroll{padding-right:calc(var(--lane,312px) + 48px)}
+/* Fermée, elle garde sa colonne le temps que le volet se resserre. */
+body.ver-out #scroll{overflow-x:hidden}
+body.ver-out .ver{display:flex;pointer-events:none;animation:ver-out 120ms ease-out both}
+@keyframes ver-out{to{opacity:0}}
+body.ver-on #laneGrip{display:none}
+/* La recherche s'ouvre sur la page, pas sur la liste. */
+body.ver-on:not(.ver-under) .find{right:calc(var(--lane,312px) + 40px)}
+/* Volet trop étroit pour la page et la liste côte à côte : la liste passe
+   dessous. La page garde sa largeur, sa taille et sa place, et rien ne la couvre. */
+body.ver-under{--ver-h:clamp(168px,40vh,360px)}
+body.ver-under #scroll{margin-bottom:var(--ver-h)}
+body.ver-under .ver{top:auto;left:0;width:auto;height:var(--ver-h);box-shadow:inset 0 1px 0 var(--border-subtle,var(--border));animation-name:ver-up}
+@keyframes ver-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+.ver-hd{display:flex;align-items:center;gap:4px;flex:none;height:44px;padding:0 8px 0 16px}
+.ver-hd h2{flex:1;margin:0;font-size:13px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:var(--text-primary)}
+
+/* ---------- la liste ---------- */
+.ver-l{flex:1;min-height:0;overflow-y:auto;padding:0 8px 16px;--scroll-track:var(--surface-panel,var(--bg));-webkit-user-select:none;user-select:none}
+.ver-j{margin:16px 8px 4px 32px;font-size:11px;color:var(--text-muted)}
+.ver-r,.ver-p{position:relative;display:flex;border-radius:6px;outline:none;cursor:pointer;transition:background-color 120ms ease-out}
+.ver-r:hover,.ver-p:hover{background:var(--surface-hover)}
+.ver-r.sel,.ver-p.sel{background:var(--press)}
+/* Clavier : l'anneau neutre des champs, sur la rangée où l'on est. */
+.ver-r:focus-visible,.ver-p:focus-visible{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text-primary) 24%,transparent)}
+.ver-r{align-items:flex-start;gap:12px;padding:8px}
+
+/* Le fil relie les versions d'un même jour ; un point dit la main. */
+.ver-g{position:relative;flex:none;align-self:stretch;width:12px}
+.ver-g::before{content:'';position:absolute;left:5.5px;top:-8px;bottom:-8px;width:1px;background:var(--border-strong,var(--border))}
+.ver-r.un .ver-g::before{top:10px}
+.ver-r.fin .ver-g::before{bottom:auto;height:18px}
+.ver-r.un.fin .ver-g::before{display:none}
+.ver-g i{position:absolute;left:1px;top:5px;width:10px;height:10px;border-radius:999px;background:var(--surface-panel,var(--bg));transition:background-color 120ms ease-out}
+.ver-g i::before,.ver-g i::after{content:'';position:absolute;inset:1.5px;border-radius:999px;background:var(--who,var(--text-muted))}
+.ver-g i::after{display:none}
+/* Deux mains en même temps : deux points. */
+.duo .ver-g i{left:-1px;width:14px}
+.duo .ver-g i::before,.duo .ver-g i::after{inset:2px auto auto 0;width:6px;height:6px}
+.duo .ver-g i::after{display:block;left:8px;background:var(--who2)}
+.now .ver-g i::before{inset:.5px;background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-primary)}
+.ver-g svg{position:absolute;left:-1px;top:2px;padding:1px;border-radius:999px;background:var(--surface-panel,var(--bg));color:var(--text-secondary);transition:background-color 120ms ease-out}
+/* Le trait commun des icônes (studio_bar.css), qui ne vise que les boutons et les menus. */
+.ver-g svg :is(path,line,polyline,circle,rect){vector-effect:non-scaling-stroke;stroke-width:var(--icon-stroke,1.25px)}
+.ver-r.sel .ver-g i,.ver-r.sel .ver-g svg,.ver-r:hover .ver-g i,.ver-r:hover .ver-g svg{background:transparent}
+
+.ver-x{flex:1;min-width:0;font-size:12px;line-height:20px}
+/* Sans flèche à droite, l'heure reste sous celle des autres. */
+.ver-x:last-child{margin-right:20px}
+.ver-x:last-child .ver-d{margin-right:-20px}
+.ver-t{display:flex;align-items:center;gap:8px;height:20px;color:var(--text-primary)}
+.ver-t b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.ver-t time,.ver-p time{flex:none;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
+.ver-d{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ver-c{display:flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;margin:0 -4px 0 -8px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--text-muted);cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+.ver-c:hover{background:var(--press);color:var(--text-primary)}
+
+/* Une retouche d'une version dépliée. */
+.ver-p{align-items:center;gap:8px;height:28px;padding:0 8px 0 32px;font-size:12px;color:var(--text-secondary)}
+.ver-p::before{content:'';position:absolute;left:13.5px;top:0;bottom:0;width:1px;background:var(--border-strong,var(--border))}
+.ver-p.fin::before{bottom:14px}
+.ver-p::after{content:'';position:absolute;left:12px;top:12px;width:4px;height:4px;border-radius:999px;background:var(--who,var(--text-muted));box-shadow:0 0 0 2px var(--surface-panel,var(--bg))}
+.ver-p.sel::after,.ver-p:hover::after{box-shadow:none}
+.ver-p.sel{color:var(--text-primary)}
+.ver-p span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ver-p s{text-decoration-color:var(--text-muted)}
+
+.ver-n{flex:1;min-width:0;width:100%;height:20px;margin-left:-8px;padding:0 8px;border:0;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));font:500 12px/1.5 var(--ui-font);color:var(--text-primary)}
+.ver-n:focus-visible{outline:0;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text-primary) 24%,transparent)}
+.ver-n::placeholder{font-weight:400;color:var(--text-muted)}
+.ver-end{padding:12px 8px 0 32px;font-size:12px;line-height:1.5;color:var(--text-muted)}
+.ver-end p{margin:0}
+.ver-end .btn{margin-left:-12px}
+/* Une lecture qui se voit : la liste est longue à venir. */
+.ver-end .wait{animation:ver-wait 140ms ease-out 400ms both}
+@keyframes ver-wait{from{opacity:0}to{opacity:1}}
+
+/* Sous la page, elle est large et basse : une version par ligne. */
+.ver-l{container-type:inline-size}
+@container (min-width:480px){
+  .ver-j{margin-top:12px}
+  .ver-r{padding:4px 8px}
+  .ver-r .ver-g i{top:5px}
+  .ver-x{display:flex;align-items:center;gap:12px}
+  .ver-t{display:contents}
+  .ver-t b{flex:0 1 auto}
+  .ver-d,.ver-x:last-child .ver-d{flex:1 1 0;min-width:0;margin-right:0}
+  .ver-t time{order:1;margin-left:auto}
+}
+
+/* ---------- la barre, pendant qu'on regarde une version ---------- */
+/* Elle prend la place des deux rangées d'outils d'un coup, avec la page : même
+   hauteur, rien ne saute. En haut, la version ; en bas, comment la lire. */
+body.ver-past #fmtbar,body:not(.ver-past) .ver-bar,.ver-bar[hidden]{display:none}
+/* WebKit mesure d'abord à vide ce qui porte `container-type` : sans hauteur, la vue
+   grandissait un instant, et tout au bout du document la page glissait de 80 px. */
+.ver-bar{flex-shrink:0;min-height:calc(var(--surface-header-height,44px) + 36px);container-type:inline-size;background:var(--surface-header,transparent)}
+.ver-bar h1{flex:0 1 auto;min-width:64px;margin:0 0 0 4px;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:600;line-height:28px;letter-spacing:-0.01em;color:var(--text-primary);font-variant-numeric:tabular-nums}
+.ver-bar .qui{display:inline-flex;align-items:center;gap:8px;flex:0 1000 auto;min-width:0;margin-left:12px;font-size:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ver-bar .qui i{flex:none;width:7px;height:7px;border-radius:999px;background:var(--who,var(--text-muted))}
+.ver-bar .qui span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* D'une version à l'autre, les flèches ne bougent pas sous la souris. */
+.ver-bar .dd{min-width:112px;justify-content:space-between}
+.ver-bar .cnt{min-width:60px;margin:0;line-height:28px;cursor:default}
+.ver-bar .cnt:hover{background:transparent;color:var(--text-muted)}
+.ver-bar .btn{flex-shrink:0;gap:8px;margin-left:4px}
+.ver-bar .btn[data-a="restore"]{gap:0}
+/* Éteint, il dit pourquoi au survol. */
+.ver-bar .btn:disabled{background:var(--bg-ctl,var(--surface-inset));pointer-events:auto;cursor:default}
+.ver-bar .btn[data-a="copy"] svg{display:none}
+/* Étroite, elle garde ses gestes et perd ses mots. */
+@container (max-width:760px){.ver-bar .btn[data-a="copy"]{padding:0 8px}.ver-bar .btn[data-a="copy"] svg{display:block}.ver-bar .btn[data-a="copy"] span{display:none}}
+@container (max-width:560px){.ver-bar .btn[data-a="restore"] span{display:none}}
+@container (max-width:420px){.ver-bar .qui{display:none}}
+/* La règle montre la page de cette version ; rien ne s'y prend. */
+body.ver-past #ruler{pointer-events:none}
+body.ver-past #ruler .rl-h{display:none}
+
+/* La page montrée n'est pas à toucher : ni crayon, ni ✕ ✓, ni réponse, ni
+   signature, et c'est le document que Word ouvrirait, pas cette version. */
+body.ver-past #paper{cursor:default}
+body.ver-past :is(#who,#ftWord,#selbar,#bubbar){display:none}

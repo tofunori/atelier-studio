@@ -59,10 +59,54 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
 @keyframes latex-compiling{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){#build[data-compile=run] svg{animation:none}#build::after{transition:none}}
 
+/* L'aller-retour Word (reviewer_step.ts) : la prochaine étape, en toutes
+   lettres. Un point bleu quand un retour attend ; pendant la ronde, l'anneau
+   dit ce qui est fait et le nombre ce qui reste. Son fond dit qu'il y a à
+   faire ; éteint, le Word est chez le relecteur. Barre étroite : le nom cède
+   sa place avant les outils. */
+#reviewBtn{gap:8px;flex:0 1 auto;min-width:0;padding:0 8px;overflow:hidden;color:var(--doc-ink)}
+#reviewBtn[hidden]{display:none}
+#reviewBtn:is([data-step=arrived],[data-step=open],[data-step=working]){background:var(--doc-on)}
+#reviewBtn:is([data-step=arrived],[data-step=open]):hover{background:color-mix(in srgb,var(--doc-ink) 14%,transparent)}
+#reviewBtn[data-step=working]{color:var(--doc-ink2);cursor:default}
+#reviewBtn[data-step=away]:not(:hover,[aria-expanded=true]){color:var(--doc-ink3)}
+#reviewBtn.is-drop{box-shadow:inset 0 0 0 1px var(--status-info,var(--accent))}
+#reviewBtn .tb-who{min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:1.5}
+#reviewBtn .tb-new{flex:none;width:6px;height:6px;border-radius:999px;background:var(--status-info,var(--accent))}
+#reviewBtn .tb-left{flex:none;color:var(--doc-ink2)}
+#reviewBtn svg{width:14px;height:14px}
+#reviewBtn .tb-ring{stroke-width:3}
+/* La fiche sous le bouton (reviewer_card.ts) : ce qu'elle dit, puis un geste
+   par rangée, comme dans un menu. */
+.tb-say{position:fixed;z-index:400;box-sizing:border-box;min-width:220px;max-width:min(320px,calc(100vw - 16px));max-height:calc(100vh - var(--tex-header-h) - 16px);overflow-y:auto;
+  padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay,var(--card)));box-shadow:var(--elevation-overlay,var(--elev));
+  font:var(--fs-body-s,12px)/1.5 var(--ui-font);color:var(--text-primary,var(--txt));overflow-wrap:anywhere;animation:pop-fade var(--motion-fast,120ms) ease-out}
+.tb-say p{margin:0;padding:4px 8px;color:var(--text-secondary,var(--txt))}
+.tb-say p:first-child{padding-top:8px}
+.tb-say p:last-child{padding-bottom:8px}
+.tb-say .tb-title{font-weight:500;color:inherit}
+.tb-say .tb-title+p{padding-top:0}
+.tb-say .tb-head{padding-top:8px;font-size:var(--fs-label,11px);font-weight:500;color:var(--text-muted,var(--muted))}
+/* un nom de fichier passe à la ligne entier, tant qu'il y tient */
+.tb-say .tb-file{display:inline-block;max-width:100%}
+.tb-say .tb-list{max-height:40vh;overflow-y:auto}
+.tb-say hr{height:1px;margin:4px 8px;border:0;background:var(--border-subtle,var(--border))}
+.tb-row{display:flex;flex-direction:column;justify-content:center;box-sizing:border-box;width:100%;min-height:28px;margin:0;padding:4px 8px;border:0;border-radius:6px;
+  background:transparent;color:inherit;font:400 var(--fs-body-s,12px)/1.5 var(--ui-font);letter-spacing:0;text-align:left}
+.tb-row small{font-size:var(--fs-label,11px);line-height:1.3;color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums}
+.tb-link{margin:0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--text-primary,var(--txt));font:inherit;letter-spacing:0;
+  text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--border-strong,var(--border))}
+button.tb-row,.tb-link{cursor:pointer;transition:background-color var(--motion-fast,120ms) ease-out,text-decoration-color var(--motion-fast,120ms) ease-out}
+button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,var(--card2));outline:0}
+.tb-link:hover,.tb-link:focus-visible{text-decoration-color:currentColor;outline:0}
+@media (prefers-reduced-motion:reduce){.tb-say{animation:none}button.tb-row,.tb-link{transition:none}}
+
 /* Messages : seule l'erreur parle, en toast (plus bas). */
 #state:not(.err){display:none}
 #morePop>button{width:100%;height:auto;min-height:28px;padding:4px 8px;border-radius:6px;font-size:var(--fs-body-s,12px);font-weight:400;display:flex;align-items:center;justify-content:space-between;gap:16px;text-align:left}
 #morePop>button:hover{background:var(--surface-hover,var(--card2))}
+#morePop>button[hidden]{display:none}
+#morePop>#moreReviewDismiss:not([hidden]){display:block;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* Sous 460 px il ne reste que l'essentiel : l'ajout au chat (la capsule de
    sélection l'offre encore) et l'éditeur visuel (il est dans « … ») se
@@ -705,7 +749,7 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
 #texread .katex-display{overflow-x:auto;overflow-y:hidden;padding:5px 0}
 /* Chaque bloc est indépendant de ses voisins : quand l'un d'eux raccourcit (un
    paragraphe réécrit, une image introuvable), WebKit remettait en page presque
-   tous les suivants (PIEGES_CONNUS §32). Les blancs qui sortaient d'un bloc, une
+   tous les suivants (PIEGES_CONNUS §33). Les blancs qui sortaient d'un bloc, une
    puce ou une équation au bord, sont donc portés par lui (reading.ts). */
 #texread > :is(p,ul,ol,figure):not(:empty){display:flow-root;width:100%;box-sizing:border-box}
 #texread > :is(ul,ol){margin-top:4px}
@@ -766,7 +810,17 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
 .pdfpage .textLayer .markedContent span:not(.markedContent){--font-height:0;font-size:calc(var(--text-scale-factor) * var(--font-height));--scale-x:1;--rotate:0deg;transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
 .pdfpage .textLayer .markedContent{display:contents}
 .pdfpage .textLayer ::selection{background:var(--cm-selection)}
-@media(max-width:760px){#split:not(:has(#right.reading)){flex-direction:column}#split:not(:has(#right.reading)) #left{width:100%!important;min-height:52%;flex:1}#split:not(:has(#right.reading)) #right{min-height:40%;flex:1;border-top:1px solid var(--border)}}
+@media(max-width:760px){#split:not(:has(#right.reading)){flex-direction:column}#split:not(:has(#right.reading)) #left{width:100%!important;min-height:var(--stack-text,52%);flex:1}#split:not(:has(#right.reading)) #right{min-height:var(--stack-page,40%);flex:1;border-top:1px solid var(--border)}}
+/* Volet étroit : la colonne Annotations passe sous le texte, sur toute la largeur.
+   En lecture (côte à côte), la même base fait sa largeur. */
+@media(max-width:760px){#texcPanel{width:auto;flex:0 0 320px}#texcPanel.open~*{--stack-text:0;--stack-page:0}}
+/* Volet étroit ou bas : les fiches du relecteur défilent avec la liste, sinon il
+   n'en reste rien. */
+@media(max-width:760px),(max-height:760px){
+  #texcPanel[data-view="reviewer"]{overflow-y:auto}
+  #texcPanel[data-view="reviewer"] .tp-list{flex:none;overflow:visible}
+  #texcPanel[data-view="reviewer"] .tp-head{position:sticky;top:0;z-index:1;background:inherit}
+}
 .pdf-load-status select{display:block;max-width:100%;min-width:0;margin-top:12px;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--txt);font:12px var(--ui-font)}
 .pdf-variants{border-top:1px solid var(--border);margin-top:4px;padding-top:4px}
 .pdf-variants[hidden]{display:none}

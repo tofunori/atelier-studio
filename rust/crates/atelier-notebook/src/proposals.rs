@@ -60,10 +60,8 @@ impl CellProposal {
         };
         let (upstream_summary, downstream_summary) = summarize_context(doc, cell_idx, &diagnostics);
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let id = format!(
-            "prop-{}",
-            &sha256_hex(format!("{}:{}:{now}", cell.id, proposed_source).as_bytes())[..10]
-        );
+        let seed = format!("{}:{}:{proposed_source}:{now}", cell.id, cell.source);
+        let id = format!("prop-{}", &sha256_hex(seed.as_bytes())[..10]);
         Some(Self {
             id,
             kind: ProposalKind::Edit,
@@ -133,6 +131,25 @@ impl CellProposal {
             diagnostics,
             upstream_summary,
             downstream_summary: "Nouvelle cellule".into(),
+        }
+    }
+
+    /// La proposition une fois le cahier relu, ou `None` s'il n'y a plus rien à
+    /// proposer : cellule disparue, ou qui porte déjà ce texte. Si la cellule a
+    /// changé, le mini-diff est refait sous un autre identifiant : accepter
+    /// l'ancienne carte effacerait un texte qu'elle ne montrait pas.
+    pub(crate) fn after_reload(self, doc: &NotebookDocument) -> Option<Self> {
+        if self.target_cell_id.is_empty() {
+            return Some(self);
+        }
+        let idx = doc.cells.iter().position(|c| c.id == self.target_cell_id)?;
+        let source = &doc.cells[idx].source;
+        if self.kind != ProposalKind::Edit || *source == self.original_source {
+            Some(self)
+        } else if *source == self.proposed_source {
+            None
+        } else {
+            Self::build_edit(doc, idx, self.proposed_source, self.purpose, self.author)
         }
     }
 

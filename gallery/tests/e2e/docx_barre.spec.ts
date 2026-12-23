@@ -258,13 +258,13 @@ test('docx: les menus de la barre au clavier, et le curseur qui revient à sa pl
 
 // Ce qu'un volet étroit replie : le bouton, et sa rangée dans « … ».
 const TOOLS: [string, string][] = [
-  ['#btnUndo', 'Annuler'], ['#btnRedo', 'Rétablir'], ['#btnFind', 'Rechercher'], ['#btnComment', 'Commenter la sélection'], ['#btnTrack', 'Suivi des modifications'],
+  ['#btnUndo', 'Annuler'], ['#btnRedo', 'Rétablir'], ['#btnFind', 'Rechercher'], ['#btnComment', 'Commenter la sélection'], ['#btnTrack', 'Suivi des modifications'], ['#btnVer', 'Versions'],
   ['#ddFont', 'Police'], ['#ddSize', 'Taille'], ['#btnInk', 'Couleur du texte'], ['#btnMark', 'Surlignage'], ['#btnBullets', 'Puces'], ['#btnNumbers', 'Numéros'],
   ['#btnOutdent', 'Diminuer le retrait'], ['#btnIndent', 'Augmenter le retrait'], ['#btnAlign', 'Alignement'], ['#btnLine', 'Interligne'], ['#btnInsert', 'Insérer'],
 ];
 test('docx: trop étroite, la barre se replie : tout tient, et « … » rend ce qui manque', async ({page, project}) => {
   await open(page, project, 1400);
-  for (const width of [1400, 900, 760, 640, 520, 440, 380]) {
+  for (const width of [1400, 900, 760, 640, 600, 570, 540, 520, 440, 380]) {
     await page.setViewportSize({width, height: 900});
     for (const cell of [false, true]) {
       await select(page, cell ? BAR.cell : BAR.one, cell ? 'Neige' : 'dôme', 1);
