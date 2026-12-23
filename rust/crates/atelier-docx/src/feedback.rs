@@ -30,6 +30,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+mod diff;
 mod edits;
 mod labels;
 mod latex;

@@ -13,6 +13,7 @@
 //!
 //! Rien n'est écrit dans le .tex ici.
 
+use super::diff::word_diff;
 use super::latex::render;
 use super::merge::{Merge, Page};
 use super::round::UNTRACKED_FROM;
@@ -86,54 +87,6 @@ pub(super) fn fold(text: &str) -> String {
         };
         if c.is_ascii_alphanumeric() {
             out.push(c);
-        }
-    }
-    out
-}
-
-/// Mots retirés (-) et ajoutés (+) entre ses deux phrases, espaces compris
-/// (plus longue sous-suite commune) : ce que montrent l'éditeur et le chat.
-fn word_diff(before: &str, after: &str) -> Vec<(&'static str, String)> {
-    let split = |t: &str| -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for c in t.chars() {
-            match out.last_mut() {
-                Some(last) if last.chars().last().is_some_and(char::is_whitespace) == c.is_whitespace() => last.push(c),
-                _ => out.push(c.to_string()),
-            }
-        }
-        out
-    };
-    let (a, b) = (split(before), split(after));
-    let mut out: Vec<(&'static str, String)> = Vec::new();
-    let mut push = |op: &'static str, t: &str| match out.last_mut() {
-        Some((o, prev)) if *o == op => prev.push_str(t),
-        _ => out.push((op, t.to_string())),
-    };
-    if a.len() * b.len() > 250_000 {
-        push("-", before);
-        push("+", after);
-        return out;
-    }
-    let mut lcs = vec![vec![0u16; b.len() + 1]; a.len() + 1];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
-        }
-    }
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && a[i] == b[j] {
-            push("", &a[i]);
-            i += 1;
-            j += 1;
-        } else if i < a.len() && (j == b.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
-            // le mot retiré d'abord, puis celui qui le remplace
-            push("-", &a[i]);
-            i += 1;
-        } else {
-            push("+", &b[j]);
-            j += 1;
         }
     }
     out
