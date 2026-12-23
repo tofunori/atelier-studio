@@ -446,7 +446,8 @@ body.no-lane #cards .it.on .cc{box-shadow:var(--elev)}
 /* Bouton « Commentaires » (2026-11-12) : la marge se dévoile pendant que le
    panneau s'élargit, se retire avant qu'il se resserre ; faute de place, elle
    passe par-dessus le bord de la page (lane-over). */
-body.lane-in #scroll,body.lane-out #scroll{overflow-x:hidden}
+body.lane-in #scroll,body.lane-out #scroll,body.lane-gone #scroll{overflow-x:hidden}
+body.lane-gone #scroll{padding-right:calc(var(--lane,312px) + 48px)}
 body.lane-in #cards{animation:lane-in 150ms cubic-bezier(.2,.8,.2,1) 60ms both}
 body.lane-out #cards,body.lane-out #leader{opacity:0;transform:translateX(12px);transition:opacity 120ms ease-out,transform 120ms ease-out}
 @keyframes lane-in{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:none}}
