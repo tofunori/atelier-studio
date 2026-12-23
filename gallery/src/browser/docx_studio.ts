@@ -172,9 +172,19 @@
   let chain: Promise<unknown> = Promise.resolve();
   let inflight = 0;
   let structBusy = false;
-  let backlog: (() => void)[] = [];
+  /** Un geste qui attend son tour. `at` : d'où il part, si l'on était allé
+   *  ailleurs depuis le geste d'avant ; sinon, de là où celui-ci laisse le curseur. */
+  type Turn = { run: () => void; at: Sel | null };
+  let backlog: Turn[] = [];
   let focusKey = "";
-  let composing: Pos | null = null;
+  /** Où se compose une lettre (^ puis e, ou une méthode de saisie), et ce que
+   *  le navigateur en a écrit lui-même dans la page. Si la page changeait sous
+   *  elle, il la perdrait, et celles d'après avec : les réponses du serveur et
+   *  les gestes attendent qu'elle soit finie. Elle prend alors son tour parmi
+   *  eux : son rang, `slot`, et d'où elle part, `at`. */
+  let composing: (Pos & { text: string; slot: number; at: Sel | null; over?: boolean }) | null = null;
+  let afterLetter: (() => void)[] = [];
+  const letterDone = async () => { while (composing) await new Promise<void>((go) => afterLetter.push(go)); };
   // Marge des commentaires à la demande (bouton « Commentaires », 2026-11-12).
   // laneOff : marge fermée par Thierry (retenu par document) ; laneOver :
   // panneau trop étroit et non élargi, la marge passe par-dessus la page ;
@@ -337,11 +347,9 @@
     if (peek && body !== undefined && !PEEK_URLS.has(url)) throw new Error("Une version d’avant ne se modifie pas.");
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
     const sent = delta ? { ...(body as object), delta: true } : body;
-    const res = await fetch(url, sent === undefined ? undefined : {
+    const [res, data]: [Response, any] = await fetch(url, sent === undefined ? undefined : {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sent),
-    });
-    let data: any = null;
-    try { data = await res.json(); } catch { /* corps vide */ }
+    }).then(async (r): Promise<[Response, any]> => [r, await r.json().catch(() => null /* corps vide */)]).finally(letterDone);
     if (!res.ok) {
       const msg = (data && data.error) || `erreur ${res.status}`;
       // Écriture refusée par le garde-fou : la séance est revenue au dernier
@@ -1608,6 +1616,19 @@
     }
     return best;
   }
+  /** Un paragraphe coupé en deux (Entrée, un collage) : c'est sa fin, de rang
+   *  `idx`, qui garde l'identité. Rend le paragraphe neuf où est resté son
+   *  début, et la longueur de ce début ; `null` : il n'a pas été coupé. */
+  function cutFrom(was: Para[], now: Para[], from: number, idx: number): { idx: number; len: number } | null {
+    const text = was[from]?.text, tail = now[idx]?.text;
+    if (text === undefined || tail === undefined || text === tail) return null;
+    const first = from ? homeOf(was, now, from - 1) + 1 : 0;
+    if (first >= idx) return null;
+    const head = now[first].text;
+    let len = 0;
+    while (len < head.length && head[len] === text[len]) len++;
+    return len && tail.endsWith(text.slice(len)) ? { idx: first, len } : null;
+  }
   /** Rang, dans le texte `B`, du caractère de rang `at` du texte `A`. */
   function shiftedAt(A: string[], B: string[], at: number): number {
     const h = diffHunks(A, B);
@@ -1624,13 +1645,19 @@
     }
     return at + d;
   }
+  /** Rang du paragraphe où est maintenant le repère `w`. */
+  function rankOf(w: Place): number {
+    const now = model!.paragraphs, idx = homeOf(w.was, now, w.idx!), head = cutFrom(w.was, now, w.idx!, idx), p = head && paraNode(head.idx);
+    // Son texte à l'écran peut en dire plus que le document : ce qui est barré.
+    return p && w.text.startsWith(flowString(p).slice(0, w.at + 1)) && flowString(p).length > w.at ? head!.idx : idx;
+  }
   /** Le même caractère, relevé à nouveau : des paragraphes ont pu s'ajouter
    *  avant lui, son texte changer, la page s'étirer. */
   function remark(w: Place): Place | null {
     if (!model) return null;
     if (w.idx === null) return { ...w, from: scroller.scrollTop };
     const ps = model.paragraphs;
-    const idx = homeOf(w.was, ps, w.idx);
+    const idx = rankOf(w);
     const p = paraNode(idx);
     if (!p) return null;
     const c = chunkOf(p);
@@ -2652,7 +2679,7 @@
       for (let k = Math.max(0, i - 1); k <= i + 1 && k < chunks.length; k++) out.add(chunks[k]);
     }
     const now = performance.now();
-    const going = aim && aim.idx !== null && now < aimUntil ? byRank[homeOf(aim.was, model!.paragraphs, aim.idx)] : null;
+    const going = aim && aim.idx !== null && now < aimUntil ? byRank[rankOf(aim)] : null;
     for (const el of [home, going, fig ? byRank[fig.idx] : null]) { const c = chunkOf(el); if (c) out.add(c); }
     for (const [c, until] of extra) if (c.el.isConnected && until > now) out.add(c); else extra.delete(c);
     return out;
@@ -2675,7 +2702,7 @@
     const ends = keep ? [byRank[keep.a.idx], byRank[keep.b.idx]] : [];
     let jolt = false;
     const hurt = (p: Element) => { if (ends.includes(p as HTMLElement)) jolt = true; };
-    const home = place && place.idx !== null ? byRank[homeOf(place.was, model!.paragraphs, place.idx)] : null;
+    const home = place && place.idx !== null ? byRank[rankOf(place)] : null;
     for (let turn = 0; turn < 12; turn++) {
       if (due) cutAll(pg);
       const near = wanted(far, home), on = Array.from(near);
@@ -3116,14 +3143,16 @@
     }
     if (!p || !paper.contains(p)) return null;
     const idx = Number(p.dataset.idx);
+    // La lettre qui se compose est dans la page, pas dans le document : elle ne compte pas.
+    const ink = composing?.idx === idx ? composing : null;
     if (node === p) {
       let child = p.childNodes[offset] as HTMLElement | null | undefined;
       if (child?.classList?.contains("d-gap")) child = child.nextSibling as HTMLElement | null;
-      return { idx, off: child && child.dataset && child.dataset.off !== undefined ? Number(child.dataset.off) : Number(p.dataset.len) };
+      return { idx, off: child && child.dataset && child.dataset.off !== undefined ? Number(child.dataset.off) : ink && child?.nodeType === 3 ? ink.off : Number(p.dataset.len) };
     }
     const el = node.nodeType === 3 ? node.parentElement! : (node as HTMLElement);
     const span = el.closest("[data-off]") as HTMLElement | null;
-    if (!span || !p.contains(span)) return { idx, off: Number(p.dataset.len) };
+    if (!span || !p.contains(span)) return { idx, off: ink ? ink.off : Number(p.dataset.len) };
     const base = Number(span.dataset.off);
     const len = Number(span.dataset.len);
     if (span.dataset.chip || span.dataset.del) {
@@ -3132,7 +3161,9 @@
     const r = document.createRange();
     r.selectNodeContents(span);
     try { r.setEnd(node, offset); } catch { return { idx, off: base }; }
-    return { idx, off: base + Math.min(len, cp(r.toString())) };
+    let n = cp(r.toString());
+    if (ink && n > ink.off - base) n = Math.max(ink.off - base, n - Math.max(0, cp(span.textContent!) - len));
+    return { idx, off: base + clamp(n, 0, len) };
   }
 
   function domOf(pos: Pos): { node: Node; offset: number } | null {
@@ -3166,6 +3197,7 @@
   }
 
   function readSel(): Sel | null {
+    if (ghost) return ghost.sel;
     const s = getSelection();
     if (!s || !s.rangeCount) return null;
     const r = s.getRangeAt(0);
@@ -3191,7 +3223,8 @@
     const at = (pos: Pos): Pos => {
       const p = was[pos.idx];
       if (!p || was === now) return pos;
-      const idx = homeOf(was, now, pos.idx);
+      const idx = homeOf(was, now, pos.idx), head = cutFrom(was, now, pos.idx, idx);
+      if (head && pos.off < cp(p.text.slice(0, head.len))) return { idx: head.idx, off: pos.off };
       const q = now[idx];
       return { idx, off: !q || q.text === p.text ? pos.off : shiftedAt(Array.from(p.text), Array.from(q.text), pos.off) };
     };
@@ -3221,6 +3254,11 @@
     const r = document.createRange();
     r.setStart(a.node, a.offset);
     const b = end ? domOf(onView(end)) : null;
+    if (ghost) {
+      const from = posOf(a.node, a.offset) || pos;
+      ghost.sel = { a: from, b: (b && posOf(b.node, b.offset)) || from };
+      return;
+    }
     if (b) r.setEnd(b.node, b.offset); else r.collapse(true);
     const s = getSelection();
     // Déjà là : au pli d'une ligne, le navigateur sait de quel côté du pli il est, et l'oublierait.
@@ -3253,14 +3291,17 @@
   }
   /** Passe la page à `next`, déjà normalisé : seul ce qui change se redessine. */
   function drawModel(next: Model, caret?: Sel | null | "keep", outside = false) {
-    const prev = model;
+    const prev = model, waiting = structBusy || backlog.length > 0;
+    if (waiting && caret === "keep") observe();
     const sel = caret === "keep" ? selIn(next) : caret;
     holdPlace(!outside);
     changeById();
     const bars = formatsBy;
     model = next;
+    if (waiting && prev) carry(prev.paragraphs, next.paragraphs);
     redraw(prev, bars);
     if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    if (waiting) { if (caret === "keep") glance(); else stay(); }
     if (draft) rebaseSeg(draft);
     if (popOn) { paintHeld(); seatPop(); }
     renderCards();
@@ -3362,21 +3403,21 @@
     return op;
   }
 
-  async function sendOp(op: Op, caret?: (m: Model, result: any) => Sel | null): Promise<boolean> {
-    if (peek) { refuse(); return false; }
+  /** Envoie une retouche ; faux : refusée. Un refus se dit aussitôt : la
+   *  relecture qui le suit ne retient que les gestes d'après. */
+  function sendOp(op: Op, caret?: (m: Model, result: any) => Sel | null): Promise<boolean> {
+    if (peek) { refuse(); return Promise.resolve(false); }
     op = withExpect(op);
-    return enqueue(async () => {
+    return new Promise((answer) => void enqueue(async () => {
       saving(1);
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
           const base = model!;
           try {
             const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked, op });
-            const fresh = modelFromResponse(r, model)!;
-            const sel = caret ? caret(fresh, r.result) : "keep";
-            applyModel(fresh, sel);
-            if (caret && sel) followCaret();
-            return true;
+            land(modelFromResponse(r, model)!, caret && ((m) => caret(m, r.result)));
+            answer(true);
+            return;
           } catch (e: any) {
             if (e.status === 409 && attempt < 2) {
               // Word ou l'agent a écrit entre-temps : relire, et refaire le
@@ -3388,20 +3429,20 @@
               applyModel(fresh, "keep", true);
               if (moved) { op = moved; continue; }
               status("Le document a changé pendant ce geste : refais-le sur la version à jour.", true);
-              return false;
+              return;
             }
             throw e;
           }
         }
-        return false;
       } catch (e: any) {
         status(e.message || String(e), true);
+        answer(false);
         try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
-        return false;
       } finally {
         saving(-1);
+        answer(false);
       }
-    });
+    }));
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF: Record<string, string[]> = {
@@ -3759,6 +3800,7 @@
     changeById();
     const bars = formatsBy;
     model = next;
+    if (turning) carry(prev.paragraphs, next.paragraphs);
     redraw(prev, bars);
     if (!linesFrame) restorePlace();
   }
@@ -4081,6 +4123,7 @@
 
   function typeText(text: string) {
     if (waits(() => typeText(text))) return;
+    if (opened()) { document.execCommand("insertText", false, text); return; }
     const sel = readSel();
     if (!sel || !model) return;
     if (!collapsed(sel)) {
@@ -4126,16 +4169,87 @@
     } catch { /* page déjà déchargée */ }
   }
 
-  /** Un geste attend-il sa réponse ? `again` se fera alors à son tour. Tout
-   *  ce qui part de la sélection le demande d'abord : la réponse la change. */
-  const waits = (again: () => void) => structBusy && backlog.push(again) > 0;
-  /** Un geste que la page ne sait pas montrer d'avance (collage, plusieurs
-   *  paragraphes, revue…) : les gestes en attente partent d'abord, et les
-   *  suivants attendent son résultat (les positions en dépendent). */
+  // ---- la file des gestes
+  // La page ne sait pas montrer d'avance ce que font certains gestes (collage,
+  // plusieurs paragraphes, revue…). Jusqu'à la réponse, ce qu'on fait se met en
+  // file, puis se rejoue dans l'ordre. L'écran montre toujours où l'on est, soi :
+  // la réponse et ce qui se rejoue n'y ramènent pas le curseur si l'on est allé
+  // ailleurs, et chaque geste part d'où on l'a fait (des lettres tapées après un
+  // clic allaient à la place d'avant, 2026-12-23).
+  /** Où l'on était au dernier regard, dans la page ou dans un champ ; `moved` : on y est allé depuis le dernier geste. */
+  const user = { sel: null as Sel | null, field: null as HTMLElement | null, moved: false };
+  /** Où le dernier geste fini laisse le curseur. */
+  let landing: Sel | null = null;
+  /** Des gestes se rejouent ; ceux qu'ils font en route passent avant la suite. */
+  let turning = false, nested = 0;
+  /** On est ailleurs : la sélection des gestes rejoués, qui n'est pas celle de l'écran. */
+  let ghost: { sel: Sel | null } | null = null;
+  /** Le champ qui a le clavier, s'il n'est pas à la page. */
+  const fieldNow = () => {
+    const el = document.activeElement;
+    return el instanceof HTMLElement && el.matches("input, textarea, select") ? el : null;
+  };
+  /** Le champ qu'un geste vient d'ouvrir en se rejouant (⌘K pressé pendant l'attente) : la suite s'y tape. */
+  const opened = () => { const on = turning ? fieldNow() : null; return on !== user.field ? on : null; };
+  const sameSel = (p: Sel | null, q: Sel | null) => (p && q ? spanKey(p) === spanKey(q) : p === q);
+  /** Relève où l'on est, sans en déduire qu'on y est allé : c'est la page qui a bougé. */
+  function glance() { user.sel = readSel(); user.field = fieldNow(); }
+  /** On est là où le geste laisse le curseur. */
+  function stay() { glance(); user.moved = false; landing = user.sel; }
+  /** Est-on allé ailleurs depuis le dernier geste ? */
+  function observe(): boolean {
+    const { sel, field } = user;
+    glance();
+    return user.moved ||= user.field !== field || (!field && !sameSel(user.sel, sel));
+  }
+  /** D'où part le geste qu'on fait maintenant. */
+  function whence(): Sel | null {
+    const at = observe() ? user.sel : null;
+    if (!user.field) user.moved = false;
+    return at;
+  }
+  /** Ces places suivent leur texte quand le document change. */
+  function carry(was: Para[], now: Para[]) {
+    const to = (s: Sel | null) => s && selFrom(was, now, s);
+    user.sel = to(user.sel);
+    landing = to(landing);
+    for (const t of backlog) t.at = to(t.at);
+  }
+  /** Remet le clavier et la sélection où l'on est, si un geste les en a ôtés. */
+  function giveBack() {
+    const { sel, field } = user, on = fieldNow();
+    if (field) { if (on !== field) field.focus({ preventScroll: true }); return; }
+    if (!sel) return;
+    if (on) paper.focus({ preventScroll: true });
+    if (!sameSel(readSel(), sel)) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    user.sel = readSel();
+  }
+  /** Un geste attend-il sa réponse ? `run` se fera alors à son tour. Tout ce
+   *  qui part de la sélection le demande d'abord : la réponse la change. */
+  function waits(run: () => void): boolean {
+    if (!structBusy && !composing) return false;
+    if (turning) backlog.splice(nested++, 0, { run, at: null });
+    else backlog.push({ run, at: whence() });
+    return true;
+  }
+  /** La réponse d'un geste : `caret`, où il laisse le curseur. Si l'on est
+   *  allé ailleurs, seule sa suite partira de là. */
+  function land(next: Model, caret?: (m: Model) => Sel | null) {
+    const away = structBusy && (observe() || backlog.some((t) => t.at));
+    // Lu même alors : il peut fermer la fenêtre d'où le geste est parti.
+    const sel = caret ? caret(next) : "keep";
+    if (!away) { applyModel(next, sel); if (caret && sel) followCaret(); return; }
+    giveBack();
+    applyModel(next, "keep", true);
+    if (sel && sel !== "keep") landing = sel;
+  }
+  /** Un geste que la page ne sait pas montrer d'avance : ceux qui sont partis
+   *  arrivent d'abord, et les suivants attendent son résultat. */
   function structural(fn: () => Promise<void>) {
     if (peek) { refuse(); return; }
     if (waits(() => structural(fn))) return;
     structBusy = true;
+    if (turning) landing = readSel(); else stay();
     (async () => {
       try {
         await ship();
@@ -4150,9 +4264,38 @@
   /** Ce qu'on a fait pendant l'attente, un geste après l'autre, chacun comme
    *  s'il venait d'être fait ; le premier qui attend à son tour retient la suite. */
   function resume() {
-    const next = structBusy ? undefined : backlog.shift();
-    if (!next) return;
-    try { next(); } finally { resume(); }
+    if (structBusy || composing || turning || !backlog.length) return;
+    ghost = observe() || backlog.some((t) => t.at) ? { sel: landing } : null;
+    turning = true;
+    while (!structBusy && !composing && backlog.length) {
+      const t = backlog.shift()!;
+      nested = 0;
+      if (ghost && t.at) {
+        ghost.sel = t.at;
+        // Fait dans la page, et non dans la fenêtre qu'un geste d'avant vient d'ouvrir.
+        if (opened()) paper.focus({ preventScroll: true });
+      }
+      try { t.run(); } catch (e) { reportError(e); }
+    }
+    turning = false;
+    const last = ghost;
+    ghost = null;
+    if (user.moved || backlog.some((t) => t.at)) giveBack();
+    else {
+      if (last?.sel && !fieldNow()) { paper.focus({ preventScroll: true }); setCaret(last.sel.a, collapsed(last.sel) ? undefined : last.sel.b); }
+      stay();
+      if (last) followCaret();
+    }
+    if (last) syncToolbar();
+  }
+
+  /** Envoie ce que dit une petite fenêtre. La page a le clavier aussitôt, en
+   *  `at` : la suite s'y écrit, au lieu de se perdre dans un champ qui va
+   *  disparaître. Refusé, `back` le rend au champ, sauf si l'on a déjà continué. */
+  function submitFrom(at: Sel | null, send: () => Promise<boolean>, back: () => void) {
+    paper.focus({ preventScroll: true });
+    if (at) setCaret(at.a, collapsed(at) ? undefined : at.b);
+    structural(async () => { if (!(await send()) && !observe() && !backlog.length) back(); });
   }
 
   /** Met `text` (une fin de ligne : un paragraphe de plus), ou le collage
@@ -4239,6 +4382,7 @@
 
   function deleteKey(kind: string) {
     if (waits(() => deleteKey(kind))) return;
+    if (opened()) { document.execCommand(kind.endsWith("Forward") ? "forwardDelete" : "delete"); return; }
     const sel = readSel();
     if (!sel || !model) return;
     if (!collapsed(sel)) { eraseSel(sel); return; }
@@ -4292,6 +4436,8 @@
 
   function enterKey() {
     if (waits(enterKey)) return;
+    const into = opened();
+    if (into) { into.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); return; }
     const sel = readSel();
     if (!sel || !model) return;
     if (!collapsed(sel)) {
@@ -4407,14 +4553,24 @@
   paper.addEventListener("beforeinput", (e: InputEvent) => {
     if (locked()) { e.preventDefault(); return; }
     const t = e.inputType;
-    if (t === "insertCompositionText") return; // l'IME écrit, on reprend à compositionend
-    e.preventDefault();
     keepStill();
+    // Une lettre se compose : le navigateur l'écrit, puis la retire pour la
+    // lettre faite. Ce n'est pas un effacement : la lettre d'après s'en allait,
+    // ou la fin du paragraphe (2026-12-23).
+    if (t === "insertCompositionText") return;
+    if (t === "deleteCompositionText") { if (composing) composing.text = ""; return; }
+    e.preventDefault();
+    if (t === "deleteByComposition") { clearFor(); return; }
+    // Sous Linux, elle vient après une première fin, vide. Sur le Mac, abandonnée
+    // par un clic, elle est vide, et ce qui en est écrit reste dans la page.
+    if (t === "insertFromComposition") { if (composing) letter(e.data || composing.text); else if (e.data) typeText(e.data); return; }
+    // Le navigateur ne la compose plus, sans l'avoir dit : ce qui suit vient après elle.
+    if (composing) letter(composing.text);
     if (t === "insertText" || t === "insertReplacementText") {
       const data = e.data ?? e.dataTransfer?.getData("text/plain") ?? "";
       if (!data) return;
       // La correction vise un mot qu'un geste en cours peut déplacer : il reste alors comme tapé.
-      if (t === "insertReplacementText") { if (!structBusy) replaceWord(e, data); return; }
+      if (t === "insertReplacementText") { if (!structBusy && !composing) replaceWord(e, data); return; }
       typeText(data);
     } else if (t === "insertParagraph") {
       enterKey();
@@ -4438,21 +4594,52 @@
     else if (t === "formatSubscript") toggleRun("sub");
   });
 
+  /** Une lettre va se composer sur un passage choisi : il s'en va d'abord,
+   *  comme sous une lettre ordinaire, et elle s'écrit à son début. */
+  function clearFor() {
+    closeLetter();
+    const sel = readSel();
+    if (!sel || collapsed(sel)) return;
+    deleteKey("deleteByComposition");
+    const left = readSel();
+    if (left && !collapsed(left)) { setCaret(left.a); glance(); }
+  }
+  // WebKit annonce que le passage choisi s'en va, puis le quitte ; Chromium commence sans le dire.
   paper.addEventListener("compositionstart", () => {
-    composing = readSel()?.a || null;
+    clearFor();
+    const pos = readSel()?.a, waiting = structBusy || backlog.length > 0, at = waiting ? whence() : (stay(), null);
+    composing = pos ? { ...pos, text: "", slot: backlog.length, at } : null;
     // Ses lignes bougent pendant qu'on compose, sa coupure non : rien n'y est masqué.
-    if (composing) byRank[composing.idx]?.style.removeProperty("clip-path");
+    if (pos) byRank[pos.idx]?.style.removeProperty("clip-path");
   });
-  paper.addEventListener("compositionend", (e: CompositionEvent) => {
-    const at = composing;
+  paper.addEventListener("compositionupdate", (e: CompositionEvent) => { if (composing) composing.text = e.data || ""; });
+  /** La lettre est finie. Le navigateur est encore dans l'événement qui le dit,
+   *  ou en train de passer le clavier à un champ : la page change juste après. */
+  function letter(text: string) {
+    composing!.text = text;
+    if (composing!.over) return;
+    composing!.over = true;
+    queueMicrotask(closeLetter);
+  }
+  /** Ce que le navigateur a écrit de la lettre s'en va, et elle se tape comme
+   *  une autre, à son tour, là où on l'a commencée. Puis vient ce qui l'attendait. */
+  function closeLetter() {
+    const c = composing;
+    if (!c) return;
+    observe();
     composing = null;
-    if (!at || !model) return;
-    const data = e.data || "";
-    // Effacer ce que l'IME a écrit directement dans la page.
-    repaint(at.idx);
-    setCaret(at);
-    if (data) typeText(data);
-  });
+    repaint(c.idx);
+    // Son paragraphe vient d'être redessiné : la sélection a pu y rester.
+    if (!user.field && !fieldNow()) giveBack();
+    backlog.splice(c.slot, 0, { run: () => { if (c.text) typeText(c.text); }, at: c.at });
+    for (const go of afterLetter.splice(0)) go();
+    resume();
+  }
+  // Chromium ne dit la lettre qu'ici. Sur le Mac, si le clavier est passé à un
+  // champ, c'est ce champ qui reçoit la fin, vide.
+  document.addEventListener("compositionend", (e) => { if (composing) letter((paper.contains(e.target as Node) && e.data) || composing.text); }, true);
+  // Le clavier est parti sans que la fin soit dite.
+  paper.addEventListener("focusout", () => setTimeout(() => { if (composing && document.activeElement !== paper) letter(composing.text); }));
 
   /** Vrai là où le navigateur écrit : ni dans une citation, ni dans une figure. */
   const writes = (n: Node | null | undefined) => !!(n instanceof HTMLElement ? n : n?.parentElement)?.isContentEditable;
@@ -4466,7 +4653,7 @@
     // Curseur dans un passage barré, sélection qui commence ou finit dans une
     // citation : le navigateur n'y écrirait rien. On se met au bord, et la
     // touche fait son effet.
-    if (!locked() && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || (!mod && [...e.key].length === 1))) {
+    if (!locked() && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || e.keyCode === 229 || (!mod && [...e.key].length === 1))) {
       const s = getSelection();
       const r = s && s.rangeCount ? s.getRangeAt(0) : null;
       const sel = r && (!writes(r.startContainer) || !writes(r.endContainer)) ? readSel() : null;
@@ -5613,21 +5800,20 @@
       if (bad) { bad.setAttribute("aria-invalid", "true"); bad.focus(); bad.select(); return; }
       if (!Object.keys(want).length) { hidePop(); return; }
       sent = true;
-      structural(async () => {
+      const end = on().b;
+      submitFrom(popSel() || { a: end, b: end }, async () => {
         const { a, b } = on();
         const op = paraOp(Array.from({ length: b.idx - a.idx + 1 }, (_, k) => a.idx + k), (p) => {
           const had = propsOf(formOf(p));
           return Object.fromEntries(Object.entries(propsOf({ ...formOf(p), ...want })).filter(([key, v]) => had[key] !== v));
         });
-        if (!op) { hidePop(); return; }
-        sent = await sendOp(op, () => {
+        if (!op) { hidePop(); return true; }
+        return sent = await sendOp(op, () => {
           const back = popSel();
           hidePop(false);
-          paper.focus({ preventScroll: true });
           return back;
         });
-        if (!sent) fields[0].focus();
-      });
+      }, () => fields[0].focus());
     };
     const button = (x: string) => pop.querySelector<HTMLButtonElement>(`[data-x="${x}"]`)!;
     button("send").addEventListener("click", apply);
@@ -5782,21 +5968,20 @@
       if (sent) return;
       sent = true;
       const words = as && next && (as.value !== shown || s === e) && as.value.trim() ? { text: as.value } : {};
-      structural(async () => {
+      // Posé, on écrit à la suite ; retiré, ou sur plusieurs paragraphes, rien ne bouge.
+      const after = one && !!next, end = on().b;
+      submitFrom(after ? { a: end, b: end } : popSel(), async () => {
         const { a, b } = on(), ops: Op[] = [];
         for (let k = a.idx; k <= b.idx; k++) {
           const start = k === a.idx ? a.off : 0, end = k === b.idx ? b.off : cp(virtualText(k));
           if (one || start < end) ops.push({ op: "link", paragraph: ref(k), start, end, url: next, ...words });
         }
-        sent = await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, (m, r) => {
-          // Posé, on écrit à la suite ; retiré, ou sur plusieurs paragraphes, rien ne bouge.
-          const back = one && next ? { a: { idx: a.idx, off: r.end }, b: { idx: a.idx, off: r.end } } : popSel();
+        return sent = await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, (m, r) => {
+          const back = after ? { a: { idx: a.idx, off: r.end }, b: { idx: a.idx, off: r.end } } : popSel();
           hidePop(false);
-          paper.focus({ preventScroll: true });
           return back;
         });
-        if (!sent) { to!.focus(); to!.select(); }
-      });
+      }, () => { to!.focus(); to!.select(); });
     };
     const save = () => { if (to!.value.trim()) put(old && to!.value === url ? old.url : to!.value); };
     button("send")!.addEventListener("click", save);
@@ -8426,23 +8611,25 @@
     if (latex === t.latex.trim()) { closeEq(true); return; }
     eqOk.disabled = true;
     eqErr.textContent = "";
-    structural(() => enqueue(async () => {
+    const at = { idx: t.idx, off: t.off + t.len };
+    submitFrom({ a: at, b: at }, () => enqueue(async () => {
       saving(1);
       try {
         const r = await api("/docx/op", { path: PATH, revision: model!.revision, author, tracked, op: { op: "replace_math", paragraph: ref(t.idx), index: t.index, latex } });
-        if (eqAt === t) closeEq(false);
-        applyModel(normalize(r.model), null);
-        // Curseur après la nouvelle équation (la dernière de ce rang).
-        const p = model!.paragraphs[t.idx];
-        let off = 0, after = t.off + t.len;
-        let k = -1;
-        for (const g of p ? p.segments : []) {
-          const removed = g.rev === "del" || g.rev === "moveFrom";
-          if (g.latex !== undefined && !removed && ++k === t.index) { after = off + cp(g.text); break; }
-          off += removed ? 0 : cp(g.text);
-        }
-        paper.focus({ preventScroll: true });
-        setCaret({ idx: t.idx, off: after });
+        land(normalize(r.model), (m) => {
+          if (eqAt === t) closeEq(false);
+          // Curseur après la nouvelle équation (la dernière de ce rang).
+          const p = m.paragraphs[t.idx];
+          let off = 0, after = t.off + t.len;
+          let k = -1;
+          for (const g of p ? p.segments : []) {
+            const removed = g.rev === "del" || g.rev === "moveFrom";
+            if (g.latex !== undefined && !removed && ++k === t.index) { after = off + cp(g.text); break; }
+            off += removed ? 0 : cp(g.text);
+          }
+          return { a: { idx: t.idx, off: after }, b: { idx: t.idx, off: after } };
+        });
+        return true;
       } catch (e: any) {
         if (e.status === 409) {
           try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message suffit */ }
@@ -8450,11 +8637,12 @@
         } else if (eqAt === t) {
           eqErr.textContent = sentence(e.message || String(e));
         } else status(e.message || String(e), true);
-        if (eqAt === t) { eqOk.disabled = false; eqSrc.focus(); }
+        if (eqAt === t) eqOk.disabled = false;
+        return false;
       } finally {
         saving(-1);
       }
-    }) as Promise<void>);
+    }), () => { if (eqAt === t) eqSrc.focus(); });
   }
   eqSrc.addEventListener("input", () => {
     eqErr.textContent = "";
@@ -8739,7 +8927,8 @@
     if (!t || !model) return;
     if (!remove && !picks.length) { if (t.citation) remove = true; else return; }
     const items = remove ? [] : pickOps();
-    closeCite(false);
+    // La page a le clavier avant le geste : la suite s'écrira après la citation.
+    closeCite(true);
     structural(async () => {
       if (t.citation) {
         await sendOp({ op: "edit_citation", citation: t.citation, items } as Op, () => ({ a: { idx: t.idx, off: t.off }, b: { idx: t.idx, off: t.off } }));
@@ -9259,7 +9448,7 @@
   function unstack() { if (stacked !== null) hideSelbar(); }
   /** Sélection de la page qui a droit à la capsule. */
   function selRange(): Range | null {
-    const s = getSelection(), at = peek ? null : readSel();
+    const s = getSelection(), at = peek || pop.classList.contains("show") ? null : readSel();
     return s && s.rangeCount && at && !collapsed(at) && paper.contains(s.anchorNode) ? s.getRangeAt(0) : null;
   }
   /** Au-dessus du passage ; faute de place, dessous ; un passage plus haut que
@@ -10024,6 +10213,7 @@
   const EDGE = 40;
   let chase = false;
   function followCaret() {
+    if (ghost) return;
     if (linesFrame || stretch) { chase = true; return; }
     chase = false;
     undoReveal();
@@ -10111,7 +10301,7 @@
     }
     for (let k = line ? -1 : beside(from, way); !line && k >= 0; k = beside(k, way)) reach(byRank[k]);
     // Au bout du texte, le curseur reste où il est.
-    if (line) { putOn(line, x + left()); followCaret(); }
+    if (line) putOn(line, x + left());
     goal = { x, at: readSel()?.a || sel.a };
     return true;
   }
@@ -10126,16 +10316,42 @@
     s!.collapse(el.parentNode, Array.prototype.indexOf.call(el.parentNode!.childNodes, el) + (way > 0 ? 1 : 0));
     return true;
   }
+  /** Le pas d'une flèche, à faire à son tour : tant qu'un geste n'a pas fini,
+   *  on ne sait pas d'où elle part. `null` : elle va à une place connue, aussitôt. */
+  function arrowTurn(e: KeyboardEvent, way: -1 | 1): (() => void) | null {
+    const mods = [e.metaKey && "meta", e.ctrlKey && "ctrl", e.altKey && "alt"].filter(Boolean).join(), grow = e.shiftKey;
+    const side: Record<string, string> = { "": "character", [MAC ? "alt" : "ctrl"]: "word", ...(MAC ? { meta: "lineboundary" } : {}) };
+    const unit = /^Arrow(Left|Right)$/.test(e.key) ? side[mods] : mods ? "" : /^Arrow/.test(e.key) ? "line" : "lineboundary";
+    if (!unit) return null;
+    return () => {
+      const sel = readSel(), was = ghost;
+      if (!sel || opened()) return;
+      // Le pas se fait dans la page : si l'on est ailleurs, elle prête sa sélection un instant.
+      ghost = null;
+      if (was) { if (fieldNow()) paper.focus({ preventScroll: true }); setCaret(sel.a, collapsed(sel) ? undefined : sel.b); }
+      attend(byRank[sel.b.idx]);
+      lean = null;
+      gesture = unit === "lineboundary" && way > 0 ? () => true : null;
+      if (unit !== "line") goal = null;
+      const done = unit === "line" ? !grow && stepLine(way) : leave(way) && !grow && unit === "character";
+      if (!done) getSelection()!.modify(grow ? "extend" : "move", way > 0 ? "forward" : "backward", unit);
+      if (was) { was.sel = readSel(); ghost = was; } else followCaret();
+    };
+  }
   paper.addEventListener("keydown", (e) => {
     // Sur le Mac, Début et Fin font défiler la page, sans le curseur.
     if (e.defaultPrevented || e.isComposing || fig || (MAC && /^(Home|End)$/.test(e.key))) return;
     const bare = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
     const way = /^(ArrowDown|ArrowRight|End)$/.test(e.key) ? 1 : /^(ArrowUp|ArrowLeft|Home)$/.test(e.key) ? -1 : 0;
     if (!way) return;
-    if (/^Arrow(Up|Down)$/.test(e.key)) { if (bare && stepLine(way)) e.preventDefault(); return; }
+    const turn = (structBusy || composing) && !locked() ? arrowTurn(e, way) : null;
+    if (turn && !observe()) { e.preventDefault(); waits(turn); return; }
+    if (/^Arrow(Up|Down)$/.test(e.key)) { if (bare && stepLine(way)) { e.preventDefault(); followCaret(); } return; }
     if (leave(way) && bare && /^Arrow/.test(e.key)) e.preventDefault();
   });
   window.addEventListener("keydown", (e) => {
+    // Le navigateur ne la compose plus, sans l'avoir dit : on ne l'attend pas.
+    if (composing && !e.isComposing && e.keyCode !== 229) letter(composing.text);
     if (/^(Shift|Control|Alt|Meta)$/.test(e.key)) return;
     if (!/^Arrow(Up|Down)$/.test(e.key)) goal = null;
     gesture = null;
@@ -10627,7 +10843,9 @@
     // Avec ou sans Maj, sur les deux systèmes : la touche 8 n'écrit rien d'autre ici.
     if (mod && !e.altKey && e.code === "Digit8") { e.preventDefault(); toggleSigns(); return; }
     if (e.key !== "Escape" || e.defaultPrevented) return;
-    if (bub.classList.contains("show")) hideBubble();
+    if (pop.classList.contains("show")) hidePop();
+    else if (eqAt) closeEq(false);
+    else if (bub.classList.contains("show")) hideBubble();
     else if (findOpen()) closeFind();
     else if (focusKey === "draft") cancelDraft();
     else if (focusKey) { focusKey = ""; renderCards(); }
@@ -11004,7 +11222,7 @@
    *  place d'un document au repos, et une copie comprend ce qu'on vient de taper. */
   async function quiet(end = performance.now() + 4000): Promise<void> {
     await ship();
-    if (!pend.length && !inflight && !structBusy) return;
+    if (!pend.length && !inflight && !structBusy && !composing && !backlog.length) return;
     if (performance.now() > end) throw new Error("des retouches ne sont pas encore enregistrées, réessaie dans un instant");
     await new Promise((r) => setTimeout(r, 20));
     return quiet(end);

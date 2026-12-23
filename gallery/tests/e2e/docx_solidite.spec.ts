@@ -1,9 +1,10 @@
 import {test as base, expect, type Page} from '@playwright/test';
-import {copyFile, mkdtemp} from 'node:fs/promises';
+import {copyFile, mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
+import {BAR, barDocx} from './bar_docx.ts';
 import {removeTempRoot} from './temp-root.ts';
 
 // Panneau .docx, solidité : la page ne bouge jamais toute seule. Chaque essai
@@ -517,6 +518,43 @@ test('docx: écrire à la toute fin du document ne fait pas sauter la page', asy
   await page.keyboard.press('Enter');
   await settled(page);
   expect(Math.abs(await yOf(page, m) - m.y), m.text).toBeLessThan(3);
+});
+
+test('docx: couper en deux un long paragraphe qui commence au-dessus de la vue ne fait pas bouger la page', async ({page, project}) => {
+  await page.setViewportSize({width: 900, height: 520});
+  await writeFile(path.join(project.root, 'Barre.docx'), barDocx());
+  await open(page, project, 'Barre.docx');
+  const cut = async (idx: number, act: () => Promise<void>) => {
+    // Le haut de la vue est à la 2e ligne du paragraphe ; on le coupe dans la 4e.
+    const at = await page.evaluate(async (i) => {
+      const host = document.getElementById('scroll')!, top = () => host.getBoundingClientRect().top;
+      const p = document.querySelector<HTMLElement>(`.d-p[data-idx="${i}"]`)!;
+      const text = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode() as Text;
+      const box = (k: number) => { const r = document.createRange(); r.setStart(text, k); r.setEnd(text, k + 1); return r.getClientRects()[0]; };
+      const next = (k: number) => { const y = box(k).top; while (Math.abs(box(k).top - y) < 4) k++; return k; };
+      p.scrollIntoView({block: 'start'});
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const second = next(0);
+      host.scrollTop += box(second).top - top() - 4;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const third = next(second), q = box(next(third) + 8);
+      return {x: q.left + 1, y: q.top + q.height / 2};
+    }, idx);
+    await page.mouse.click(at.x, at.y);
+    await settled(page);
+    const m = await mark(page, 0.08);
+    expect(await worst(page, m, async () => { await act(); await settled(page); }), m.text).toBeLessThan(1.5);
+  };
+  await cut(BAR.links + 2, () => page.keyboard.press('Enter'));
+  await cut(BAR.links + 7, async () => {
+    const saved = page.waitForResponse('**/docx/op');
+    await page.evaluate(() => {
+      const data = new DataTransfer();
+      data.setData('text/plain', 'Un.\nDeux.\nTrois. ');
+      document.getElementById('paper')!.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+    });
+    await (await saved).finished();
+  });
 });
 
 test('docx: annuler ramène à l\'écran le passage que l\'annulation change', async ({page, project}) => {
