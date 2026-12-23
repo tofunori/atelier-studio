@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseAttachment } from "./composerAttachments";
-import { cellRunState, errorFixRequest, errorLocation, formatRunDuration } from "./notebookRun";
+import { cellRunState, errorFixRequest, errorLocation } from "./notebookRun";
 
 const TB = [
   "---------------------------------------------------------------------------",
@@ -43,14 +43,6 @@ describe("cellRunState", () => {
   it("erreur lue dans les sorties, même chargée du fichier", () => {
     const failed = { ...cell, outputs: [{ kind: "error" as const, ename: "E", evalue: "v", traceback: "" }] };
     expect(cellRunState({ cell: failed, running: false, queued: false, generation: 0, now: 0 })).toEqual({ kind: "error", durationMs: undefined });
-  });
-});
-
-describe("formatRunDuration", () => {
-  it("formate en français", () => {
-    expect(formatRunDuration(840)).toBe("0,84 s");
-    expect(formatRunDuration(12_400)).toBe("12 s");
-    expect(formatRunDuration(125_000)).toBe("2 min 05 s");
   });
 });
 

@@ -17,6 +17,7 @@ pub const BACKUP_MAX_BYTES: u64 = 2 << 30;
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplaySummary {
+    /// Cellules à rejouer : celles qui avaient réussi.
     pub total: usize,
     pub same: usize,
     /// Sortie identique, mais un fichier écrit diffère (souvent une date

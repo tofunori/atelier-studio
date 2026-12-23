@@ -5,13 +5,14 @@ import { syncTabEdges, useToolbarDividerAlignment } from "./useToolbarDividerAli
 import "../styles/local-headers.css";
 import { t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
-import { IconButton, SegmentedControl } from "./ui";
+import type { QuickAskSign } from "../lib/quickAskTurn";
+import { IconButton, SegmentedControl, Spinner } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import TopBarSurfaces, { SurfacesMenu, buildTargets } from "./TopBarSurfaces";
 import TopBarTabs, { isDocumentTab, type PaneTab } from "./TopBarTabs";
 import { WorkspacePaneMenuSlot } from "./WorkspacePaneMenuSlot";
 import type { Surface } from "./surfaces";
-import { MoreIcon } from "./icons";
+import { MoreIcon, ZapIcon } from "./icons";
 
 
 import { Columns2Icon, MinusIcon, PanelRightIcon, SquareIcon, XIcon } from "lucide-react";
@@ -104,6 +105,7 @@ export default function TopBar({
   onSetLayout,
   onOpenPalette,
   onQuickAsk,
+  quickAsk = null,
   activeSurface,
   showAtelier,
   showExplorer,
@@ -134,6 +136,8 @@ export default function TopBar({
   onSetLayout: (layout: Layout) => void;
   onOpenPalette: () => void;
   onQuickAsk: () => void;
+  /** Une question rapide attend, repliée : sans signe, on l'oublierait. */
+  quickAsk?: QuickAskSign | null;
   activeSurface: Surface;
   showAtelier: boolean;
   showExplorer: boolean;
@@ -160,8 +164,9 @@ export default function TopBar({
   const chatVisible = layout !== "atelier";
   // Tout ce que l'atelier ouvre commence par une barre (--surface-header) :
   // l'onglet actif en prend le ton pour s'y fondre (Graphite, 2026-11-15).
-  // Seul l'accueil de l'éditeur, une page sans barre, garde le fond du panneau.
-  const atelierTopBar = showAtelier && (documentActive || !ideActive);
+  // Seuls l'accueil de l'éditeur et les Preuves, des pages sans barre, gardent
+  // le fond du panneau.
+  const atelierTopBar = showAtelier && (documentActive || (!ideActive && activeSurface !== "preuves"));
   const handleTopBarMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !isNonMacTauriWindow()) return;
     const target = e.target as HTMLElement | null;
@@ -191,6 +196,17 @@ export default function TopBar({
         </span>
         <WorkspacePaneMenuSlot />
         <span className="flex" data-tauri-drag-region />
+        {quickAsk && (
+          <IconButton
+            className="topbar-qa"
+            label={quickAsk === "answered" ? `${t("qa.open")} · ${t("qa.answered")}` : t("qa.open")}
+            title={`${t(quickAsk === "answered" ? "qa.answered" : "qa.open")} (${shortcutLabel("mod+alt+K")})`}
+            onClick={onQuickAsk}
+          >
+            {quickAsk === "busy" ? <Spinner size={14} aria-hidden="true" /> : <ZapIcon />}
+            {quickAsk === "answered" && <span className="topbar-qa-dot" aria-hidden="true" />}
+          </IconButton>
+        )}
         <SurfacesMenu {...surfaces} />
         <span className="topbar-div" />
         <div className="topbar-layout-controls" data-tour="layout">

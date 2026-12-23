@@ -1,3 +1,4 @@
+import type { ClockFormat } from "./dateText";
 import type { ProjectFolders } from "./projectFolders";
 import { CONSIGNES_LIVREES, type Consigne } from "./consignes";
 import type { Specialiste } from "./specialistes";
@@ -56,7 +57,7 @@ export type Settings = {
   baseFontSize: number;
   fontSmoothing: boolean;
   streamFade: boolean;
-  timeFormat: "system" | "24h" | "12h";
+  timeFormat: ClockFormat;
   /** Héritée (2026-08-21) : remplacée par `transcriptView` — conservée pour que
    * les miroirs disque/localStorage existants restent valides, plus consommée. */
   thinkingCollapsed: boolean;

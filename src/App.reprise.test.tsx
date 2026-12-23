@@ -18,7 +18,7 @@ vi.mock("./lib/notify", () => ({
   notifyReview: vi.fn(async () => {}),
 }));
 
-import { fmtClock } from "./components/chat/clock";
+import { fmtClock } from "./lib/duration";
 import { t } from "./lib/i18n";
 import {
   THREAD_A, THREAD_B, bubbles, click, comeBack, cut, installAppHarness, mountApp, openThread, parsed, push, pushEvent,

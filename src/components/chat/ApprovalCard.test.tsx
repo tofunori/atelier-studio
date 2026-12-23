@@ -5,6 +5,7 @@
 import { render, screen, fireEvent, cleanup, within } from "@testing-library/react";
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import { HarnessInteraction, type InteractionEvent } from "./HarnessInteraction";
+import { approvalWords } from "./approvalWords";
 import { commandLines } from "./commandLines";
 import { setLanguage, t } from "../../lib/i18n";
 
@@ -54,13 +55,12 @@ async function pick(trigger: string, item: string) {
 }
 
 describe("ApprovalCard — en attente", () => {
-  it("deux lignes : action, commande sur une ligne, raison ; plus d'étiquette « approbation »", async () => {
+  it("deux lignes : action, commande sur une ligne, raison", async () => {
     render(<HarnessInteraction event={claudeEvent()} threadId={THREAD} />);
     expect(await screen.findByText(t("interaction.run"))).toBeInTheDocument();
     // chemin personnel raccourci, commande sur une ligne
     expect(screen.getByText("cd ~/projet; npm test")).toBeInTheDocument();
     expect(screen.getByText("Commande hors des règles du projet")).toBeInTheDocument();
-    expect(screen.queryByText(t("interaction.type-approval"))).toBeNull();
     // la consigne n'est pas visible tant qu'on ne la demande pas
     expect(screen.queryByLabelText(t("interaction.feedback-placeholder"))).toBeNull();
   });
@@ -284,6 +284,48 @@ describe("ApprovalCard — répondue (historique)", () => {
     render(<HarnessInteraction event={makeEvent({ state: "answered", answerSummary: "autorisé une fois" })} threadId={THREAD} />);
     expect(await screen.findByText(t("interaction.cmd-allowed"))).toBeInTheDocument();
     expect(screen.queryByText("autorisé une fois")).toBeNull();
+  });
+});
+
+describe("ApprovalCard — app en anglais (le serveur écrit en français)", () => {
+  beforeEach(() => setLanguage("en"));
+
+  it("en attente : titre, boutons et menus en anglais ; l'optionId part tel quel", async () => {
+    const cap = captureAnswers();
+    try {
+      render(<HarnessInteraction event={claudeEvent()} threadId={THREAD} />);
+      expect(await screen.findByText("Run")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+      const rows = (await screen.findAllByRole("menuitem")).map((row) => row.textContent);
+      expect(rows).toEqual(["Deny3", "Say what to do instead…", "Deny and stop4"]);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      await pick(t("interaction.more-allow"), "Don’t ask again for “npm test:*”");
+      expect(cap.details[0].response).toEqual({ optionId: "allow_always" });
+    } finally {
+      cap.dispose();
+    }
+  });
+
+  it.each([
+    ["Oui, et ne plus demander pour « npm test:* »", "Command allowed", "don’t ask again for “npm test:*”"],
+    ["Refuser · « lis le README »", "Command denied", "“lis le README”"],
+    ["Refuser et arrêter · tour annulé", "Command denied", "turn stopped"],
+  ])("répondue « %s »", async (answerSummary, verdict, sub) => {
+    render(<HarnessInteraction event={claudeEvent({ state: "answered", answerSummary })} threadId={THREAD} />);
+    expect(await screen.findByText(verdict)).toBeInTheDocument();
+    expect(screen.getByText(sub)).toBeInTheDocument();
+  });
+});
+
+describe("approvalWords", () => {
+  it("laisse une réponse inconnue et le français intacts", () => {
+    expect(approvalWords("Refuser et arrêter")).toBe("Refuser et arrêter");
+    setLanguage("en");
+    expect(approvalWords("Reject and Exit")).toBe("Reject and Exit");
+    expect(approvalWords("Toujours dans ce chat")).toBe("Always in this chat");
+    expect(approvalWords("Oui, et accepter toutes les modifications ; autoriser ~/figures")).toBe(
+      "Yes, and accept all edits; allow ~/figures");
   });
 });
 

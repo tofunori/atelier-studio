@@ -46,6 +46,13 @@ pub fn written_since(root: &Path, since: SystemTime) -> Vec<PathBuf> {
                 }
                 continue;
             }
+            // La galerie récrit son index dès qu'un fichier change : pendant
+            // une cellule, ce n'est pas la cellule qui l'a écrit.
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if atelier_core::is_gallery_own_file(&name) || name == ".DS_Store" {
+                continue;
+            }
             let modified = entry.metadata().and_then(|m| m.modified());
             if matches!(modified, Ok(t) if t >= since) {
                 found.push(path);
@@ -75,6 +82,15 @@ mod tests {
         std::fs::write(dir.path().join("sorties/fig.png"), "x").unwrap();
         std::fs::create_dir_all(dir.path().join("__pycache__")).unwrap();
         std::fs::write(dir.path().join("__pycache__/m.pyc"), "x").unwrap();
+        // Ce que d'autres écrivent au même moment n'est pas de la cellule.
+        for autre in [
+            "figures_index.html",
+            "figures_data.json",
+            ".fig_state.json",
+            ".DS_Store",
+        ] {
+            std::fs::write(dir.path().join(autre), "x").unwrap();
+        }
         let found = written_since(dir.path(), debut);
         assert_eq!(found, vec![dir.path().join("sorties/fig.png")]);
     }

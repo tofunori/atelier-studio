@@ -19,7 +19,7 @@
    contrôles et les menus sont visés : une figure n'est pas une icône. */
 :is(button,summary,[role=button],[role=menuitem],.mi,.doc-bar,.doc-foot) svg:not([data-icon-stroke=keep])
   :is(path,line,polyline,polygon,circle,ellipse,rect){vector-effect:non-scaling-stroke;stroke-width:var(--icon-stroke,1.25px)}
-.doc-bar,.doc-foot{
+.doc-bar,.doc-foot,.doc-tray{
   --border:var(--chrome-line);--border-subtle:var(--chrome-line);
   --bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill);--card2:var(--chrome-fill);
   --doc-ink:var(--text-primary,var(--txt,var(--fg)));--doc-ink2:var(--text-secondary,var(--muted));--doc-ink3:var(--text-muted,var(--muted));
@@ -54,6 +54,30 @@
   outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
 .doc-bar button svg,.doc-bar summary svg,.doc-btn svg{display:block;flex:none;width:16px;height:16px}
 .doc-bar .doc-text{padding:0 8px}
+
+/* le plateau : une petite barre posée sur le document pour ce qu'on a en main
+   (le style d'une sélection). Boutons .doc-btn, champs sans contour. */
+.doc-tray{padding:4px;gap:4px;border-radius:10px;background:var(--surface-overlay,var(--card));box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)));
+  color:var(--doc-ink2);font-size:var(--fs-body-s,12px);line-height:1.3}
+.doc-tray .doc-btn:is(.on,[aria-pressed=true]){background:var(--doc-on);color:var(--doc-ink)}
+.doc-tray select,.doc-tray input[type=number]{-webkit-appearance:none;appearance:none;flex:none;box-sizing:border-box;height:28px;margin:0;padding:0 8px;border:0;border-radius:6px;
+  background:var(--doc-hover);color:var(--doc-ink);font:400 var(--fs-body-s,12px)/28px var(--ui-font);font-variant-numeric:tabular-nums}
+.doc-tray select{padding-right:24px;background-image:var(--doc-chevron);background-repeat:no-repeat;background-position:right 8px center;background-size:12px 12px;text-overflow:ellipsis;cursor:pointer}
+.doc-tray input[type=number]{-moz-appearance:textfield;appearance:textfield}
+.doc-tray input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+/* une couleur : sa pastille dans une cible de 28 ; « sans couleur » n'est plus qu'un anneau */
+.doc-tray input[type=color]{-webkit-appearance:none;appearance:none;flex:none;box-sizing:border-box;width:28px;height:28px;margin:0;padding:6px;border:0;border-radius:6px;background:transparent;cursor:pointer}
+.doc-tray input[type=color]:hover{background:var(--doc-hover)}
+.doc-tray input[type=color]::-webkit-color-swatch-wrapper{padding:0}
+.doc-tray input[type=color]::-webkit-color-swatch{border:0;border-radius:999px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--doc-ink) 24%,transparent)}
+.doc-tray input[type=color][data-none]::-webkit-color-swatch{background:transparent!important}
+.doc-tray :is(select,input):focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
+/* la glissière : un filet, un point, jamais une couleur */
+.doc-range{-webkit-appearance:none;appearance:none;flex:none;width:96px;height:20px;margin:0;padding:0;border:0;background:transparent;cursor:pointer}
+.doc-range::-webkit-slider-runnable-track{height:2px;border-radius:999px;background:color-mix(in srgb,var(--doc-ink) 18%,transparent)}
+.doc-range::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;margin-top:-4px;border-radius:999px;background:var(--doc-ink2);transition:background-color var(--motion-fast,120ms) var(--ease-out,ease-out)}
+.doc-range:hover::-webkit-slider-thumb{background:var(--doc-ink)}
+.doc-range:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px);border-radius:6px}
 
 /* le choix d'une vue : l'icône partout, le nom sur la vue ouverte */
 .doc-seg{display:inline-flex;align-items:center;gap:4px;flex:none}

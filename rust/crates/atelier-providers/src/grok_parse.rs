@@ -94,7 +94,7 @@ pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
                 Some("plan_approval") => "approbation du plan",
                 Some("permission") => "autorisation demandée",
                 _ if resolue => "autorisation",
-                _ => "en attente de votre réponse",
+                _ => "en attente de ta réponse",
             };
             vec![json!({
                 "kind": "tool_update",

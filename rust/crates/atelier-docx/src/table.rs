@@ -4,11 +4,91 @@
 //! `w:ins`/`w:del` dans `w:trPr`, contenu barré). Les colonnes changent
 //! directement : Word ne les suit pas de façon fiable d'une version à l'autre.
 
+use crate::edit::{next_ids, rev_attrs};
+use crate::erase::{Erased, Eraser, own_row, row_rev, rows_of};
+use crate::model::change_kind;
 use crate::story::parse_ref;
-use crate::xml::{self, escape_attr, is_w, w_attr, w_child};
+use crate::xml::{self, id_of, is_w, w_attr, w_child};
 use crate::{Docx, Result, Signature, err, walk};
 use roxmltree::{Document, Node};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+
+/// Des rangées voisines ajoutées, ou barrées, d'un même geste, avec ce qu'il
+/// a touché dedans : un tableau supprimé se lit et se décide d'un coup, pas
+/// cellule par cellule.
+pub(crate) struct RowGesture {
+    /// Ses suivis, dans l'ordre du texte : celui de sa première rangée d'abord.
+    pub ids: Vec<u32>,
+    /// « tableau », « ligne de tableau » ou « 3 lignes de tableau ».
+    pub name: String,
+}
+
+/// La marque d'une rangée barrée (d'abord) ou ajoutée.
+fn row_mark<'a, 'i>(tr: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    row_rev(tr, "del").or_else(|| row_rev(tr, "ins"))
+}
+
+/// Les gestes sur des rangées entières sous `root`, dans l'ordre du texte.
+pub(crate) fn row_gestures(root: Node) -> Vec<RowGesture> {
+    let uses = |nodes: &[Node]| {
+        let mut n: HashMap<u32, usize> = HashMap::new();
+        for id in nodes.iter().flat_map(|n| n.descendants()).filter(|n| change_kind(*n).is_some()).filter_map(id_of) {
+            *n.entry(id).or_default() += 1;
+        }
+        n
+    };
+    let everywhere = uses(&[root]);
+    let alike = |a: Node, b: Node| match (row_mark(a), row_mark(b)) {
+        (Some(m), Some(n)) => m.tag_name() == n.tag_name() && ["author", "date"].iter().all(|k| w_attr(m, k) == w_attr(n, k)),
+        _ => false,
+    };
+    let mut out: Vec<RowGesture> = Vec::new();
+    // Rangées déjà prises : un tableau logé dans l'une d'elles part avec elle.
+    let mut taken: Vec<Range<usize>> = Vec::new();
+    for tbl in root.descendants().filter(|n| is_w(*n, "tbl")) {
+        if taken.iter().any(|r| r.contains(&tbl.range().start)) {
+            continue;
+        }
+        let rows = rows_of(tbl);
+        for run in rows.chunk_by(|a, b| alike(*a, *b)) {
+            let Some(first) = row_mark(run[0]) else { continue };
+            // Ce qu'on ajoute dans une rangée ajoutée part ou reste avec
+            // elle ; dans une rangée barrée, ce qui l'était déjà garde son sort.
+            let added = is_w(first, "ins");
+            let same = |n: Node| w_attr(n, "author") == w_attr(first, "author") && (added || w_attr(n, "date") == w_attr(first, "date"));
+            let kinds: &[&str] = if added { &["ins", "moveTo", "paragraph-ins", "row-ins"] } else { &["del", "moveFrom", "paragraph-del", "row-del"] };
+            // Un identifiant qui sert aussi ailleurs (LibreOffice en
+            // réutilise) reste à part : rien ne doit être caché.
+            let here = uses(run);
+            let mut ids: Vec<u32> = Vec::new();
+            let mut seen: HashSet<u32> = HashSet::new();
+            for n in run.iter().flat_map(|tr| tr.descendants()) {
+                let Some(id) = id_of(n).filter(|_| change_kind(n).is_some_and(|k| kinds.contains(&k.as_str())) && same(n)) else { continue };
+                if here.get(&id) == everywhere.get(&id) && seen.insert(id) {
+                    ids.push(id);
+                }
+            }
+            if ids.first().copied() != id_of(first) {
+                continue;
+            }
+            taken.extend(run.iter().map(|tr| tr.range()));
+            let name = match run.len() {
+                n if n == rows.len() => "tableau".into(),
+                1 => "ligne de tableau".into(),
+                n => format!("{n} lignes de tableau"),
+            };
+            out.push(RowGesture { ids, name });
+        }
+    }
+    out
+}
+
+/// Le geste sur des rangées entières dont fait partie le suivi `node`.
+pub(crate) fn row_gesture_of(node: Node) -> Option<RowGesture> {
+    let id = id_of(node).filter(|_| node.ancestors().any(|a| is_w(a, "tr") && row_mark(a).is_some()))?;
+    row_gestures(node.document().root_element()).into_iter().find(|g| g.ids.contains(&id))
+}
 
 /// Le paragraphe `paragraph`, s'il est dans une cellule : sa cellule, sa
 /// ligne et son tableau (le plus proche).
@@ -57,14 +137,10 @@ fn tcpr_of(src: &str, tc: Node) -> String {
     format!("<w:tcPr>{inner}</w:tcPr>")
 }
 
-fn rev_attrs(id: u32, sig: &Signature) -> String {
-    format!(r#"w:id="{id}" w:author="{}" w:date="{}""#, escape_attr(&sig.author), escape_attr(&sig.date))
-}
-
 /// Ligne vide au-dessus ou en dessous de celle du paragraphe.
 pub fn insert_row(docx: &mut Docx, paragraph: &str, above: bool, tracked: bool, sig: &Signature) -> Result<()> {
     let (story, src) = docx.story_src(paragraph)?;
-    let id = crate::edit::next_ids(docx, 1)?[0];
+    let id = next_ids(docx, 1)?[0];
     let doc = xml::parse(&src)?;
     xml::require_w_prefix(&doc)?;
     let (_, tr, _) = cell_of(&doc, paragraph)?;
@@ -91,75 +167,45 @@ pub fn insert_row(docx: &mut Docx, paragraph: &str, above: bool, tracked: bool, 
 }
 
 /// Supprime la ligne du paragraphe. En suivi : marquée supprimée, son texte
-/// barré ; une ligne que l'auteur avait lui-même ajoutée part sans trace.
-pub fn delete_row(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature) -> Result<()> {
+/// barré ; une ligne que l'auteur avait lui-même ajoutée part sans trace. La
+/// dernière ligne emporte le tableau.
+pub fn delete_row(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature) -> Result<Erased> {
+    erase(docx, paragraph, tracked, sig, |eraser, tr, _| {
+        if row_rev(tr, "del").is_some() {
+            return err("cette ligne est déjà supprimée en suivi : accepter ou refuser la suppression");
+        }
+        if let Some(i) = row_rev(tr, "ins").filter(|_| !own_row(tr, sig)) {
+            return err(format!("ligne ajoutée en suivi par {} : refuser cet ajout plutôt que la supprimer", w_attr(i, "author").unwrap_or("un autre auteur")));
+        }
+        eraser.drop_row(tr);
+        Ok(tr)
+    })
+}
+
+/// Supprime tout le tableau du paragraphe (celui qui le contient de plus
+/// près). En suivi, ses lignes sont barrées.
+pub fn delete_table(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature) -> Result<Erased> {
+    erase(docx, paragraph, tracked, sig, |eraser, _, tbl| {
+        if !eraser.drop_table(tbl) {
+            return err("ce tableau est déjà supprimé en suivi : accepter ou refuser la suppression");
+        }
+        Ok(tbl)
+    })
+}
+
+/// Efface ce que `drop` désigne : elle reçoit la ligne et le tableau du
+/// paragraphe, et rend le bloc effacé, où tombe le curseur.
+fn erase(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature, drop: impl for<'a, 'i> Fn(&mut Eraser<'a, 'i>, Node<'a, 'i>, Node<'a, 'i>) -> Result<Node<'a, 'i>>) -> Result<Erased> {
     let (story, src) = docx.story_src(paragraph)?;
-    // Une marque pour la ligne, une par run barré (comme Word).
-    let ids = crate::edit::next_ids(docx, 1 + src.matches("<w:r").count() as u32)?;
-    let id = ids[0];
-    let mut text_ids = ids[1..].iter();
+    let id = next_ids(docx, 1)?[0];
     let doc = xml::parse(&src)?;
     xml::require_w_prefix(&doc)?;
     let (_, tr, tbl) = cell_of(&doc, paragraph)?;
-    let trpr = w_child(tr, "trPr");
-    let row_ins = trpr.and_then(|p| w_child(p, "ins"));
-    if trpr.and_then(|p| w_child(p, "del")).is_some() {
-        return err("cette ligne est déjà supprimée en suivi : accepter ou refuser la suppression");
-    }
-    let own = row_ins.is_some_and(|i| w_attr(i, "author") == Some(sig.author.as_str()));
-    if let Some(i) = row_ins.filter(|_| !own) {
-        return err(format!("ligne ajoutée en suivi par {} : refuser cet ajout plutôt que la supprimer", w_attr(i, "author").unwrap_or("un autre auteur")));
-    }
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    if !tracked || own {
-        let rows = tbl.children().filter(|n| is_w(*n, "tr")).count();
-        // La dernière ligne emporte le tableau, avec un paragraphe à sa place
-        // si rien ne le suit dans la cellule ou le corps.
-        if rows == 1 {
-            let needs_p = tbl.next_sibling_element().is_none_or(|n| !is_w(n, "p"));
-            edits.push((tbl.range(), if needs_p { "<w:p/>".into() } else { String::new() }));
-        } else {
-            edits.push((tr.range(), String::new()));
-        }
-    } else {
-        let mark = format!("<w:del {}/>", rev_attrs(id, sig));
-        match trpr {
-            Some(p) => {
-                let end = xml::inner_range(p).map_or(p.range().end, |r| r.end);
-                if xml::inner_range(p).is_some() {
-                    edits.push((end..end, mark));
-                } else {
-                    edits.push((p.range(), format!("<w:trPr>{mark}</w:trPr>")));
-                }
-            }
-            None => {
-                let after = tr.children().find(|n| is_w(*n, "tblPrEx")).map_or_else(|| xml::inner_range(tr).map_or(tr.range().end, |r| r.start), |n| n.range().end);
-                edits.push((after..after, format!("<w:trPr>{mark}</w:trPr>")));
-            }
-        }
-        // Le texte de la ligne, barré : runs hors suivi seulement.
-        for r in tr.descendants().filter(|n| is_w(*n, "r")) {
-            let parent = r.parent().unwrap();
-            if !(is_w(parent, "p") || is_w(parent, "hyperlink") || is_w(parent, "smartTag")) {
-                continue;
-            }
-            let raw = &src[r.range()];
-            let inner = raw
-                .replace("<w:t>", "<w:delText>")
-                .replace("<w:t ", "<w:delText ")
-                .replace("</w:t>", "</w:delText>")
-                .replace("<w:instrText", "<w:delInstrText")
-                .replace("</w:instrText>", "</w:delInstrText>");
-            edits.push((r.range(), format!("<w:del {}>{inner}</w:del>", rev_attrs(*text_ids.next().unwrap_or(&id), sig))));
-        }
-    }
-    let out = xml::splice(&src, edits)?;
-    drop(doc);
-    docx.set_part(&story.part, out);
-    if !tracked || own {
-        crate::story::drop_orphan_notes(docx)?;
-    }
-    Ok(())
+    let paras = walk::paragraphs_in(&doc, &story.scope);
+    let mut eraser = Eraser::new(&src, &paras, id, tracked, sig);
+    let block = drop(&mut eraser, tr, tbl)?;
+    let from = eraser.rank_at(block.range().start);
+    eraser.finish(docx, &story.part, paragraph, (from, 0))
 }
 
 /// Index de la cellule `tc` dans sa ligne.

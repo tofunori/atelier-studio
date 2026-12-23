@@ -287,6 +287,37 @@ impl Integrations {
         self.zotero().0
     }
 
+    /// Services dont une variable d'environnement passe avant le fichier : les
+    /// champs des réglages n'y changent rien, l'interface doit pouvoir le dire.
+    /// Une variable vide ne compte que là où elle a un sens (gbrain sur cette
+    /// machine, grappe sans passerelle).
+    fn from_env(&self) -> Vec<&'static str> {
+        const FILLED: &[(&str, &[&str])] = &[
+            ("ragdoc", &["ATELIER_RAGDOC_HOST", "ATELIER_RAGDOC_ROOT"]),
+            ("gbrain", &["ATELIER_TEST_GBRAIN"]),
+            ("nas", &["ATELIER_NAS_HOST"]),
+            ("narval", &["ATELIER_NARVAL_HOST"]),
+            ("rorqual", &["ATELIER_RORQUAL_HOST"]),
+            ("crossref", &["ATELIER_CROSSREF_MAILTO"]),
+            ("zotero", &["ATELIER_ZOTERO_DIR"]),
+        ];
+        const PRESENT: &[(&str, &str)] = &[
+            ("gbrain", "ATELIER_GBRAIN_SSH_HOST"),
+            ("narval", "ATELIER_NARVAL_GATEWAY"),
+            ("rorqual", "ATELIER_RORQUAL_GATEWAY"),
+        ];
+        FILLED
+            .iter()
+            .filter(|(service, keys)| {
+                keys.iter().any(|key| self.env_value(key).is_some())
+                    || PRESENT
+                        .iter()
+                        .any(|(id, key)| id == service && self.env_set(key).is_some())
+            })
+            .map(|(service, _)| *service)
+            .collect()
+    }
+
     /// Ce qui s'applique vraiment, pour l'interface (message `integrations`).
     pub fn effective_json(&self) -> Value {
         let (zotero_dir, source) = self.zotero();
@@ -308,6 +339,7 @@ impl Integrations {
             "zoteroDir": zotero_dir.display().to_string(),
             "zoteroFound": zotero_dir.join("zotero.sqlite").is_file(),
             "zoteroSource": source.as_str(),
+            "fromEnv": self.from_env(),
         })
     }
 }
@@ -647,6 +679,24 @@ mod tests {
         assert_eq!(effective["gbrain"], Value::Null);
         assert_eq!(effective["zoteroSource"], "default");
         assert_eq!(effective["zoteroDir"], "/nonexistent-home/Zotero");
+        assert_eq!(effective["fromEnv"], json!([]));
+    }
+
+    #[test]
+    fn the_interface_learns_which_services_the_environment_decides() {
+        let from_env = |env: &[(&str, &str)]| with(json!({}), env).effective_json()["fromEnv"].clone();
+        assert_eq!(
+            from_env(&[
+                ("ATELIER_ZOTERO_DIR", "/z"),
+                ("ATELIER_RAGDOC_HOST", "nas"),
+                ("ATELIER_NARVAL_GATEWAY", ""),
+            ]),
+            json!(["ragdoc", "narval", "zotero"])
+        );
+        // vide = gbrain sur cette machine : la variable décide quand même
+        assert_eq!(from_env(&[("ATELIER_GBRAIN_SSH_HOST", "")]), json!(["gbrain"]));
+        // vide ailleurs = absente : le fichier reste maître
+        assert_eq!(from_env(&[("ATELIER_NAS_HOST", " "), ("ATELIER_RAGDOC_LOCAL_ROOT", "/r")]), json!([]));
     }
 
     #[test]

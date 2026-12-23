@@ -47,7 +47,9 @@ test("svg viewer skips native fullscreen in embedded shells", () => {
   has(viewer, guard);
   has(viewer, nativeCall);
   assert.ok(viewer.indexOf(guard) < viewer.indexOf(nativeCall), "la garde précède l'appel natif");
-  has(viewer, "body.fs-mode header{display:none}");
+  // il ne reste de la barre que de quoi sortir : le bouton, et Échap
+  has(viewer, "body.fs-mode header > :not(#fsbtn){display:none!important}");
+  has(viewer, 'else if(document.body.classList.contains("fs-mode")) leaveFS();');
   has(viewer, "if(window.self!==window.top) return false;");
   has(viewer.split("function nativeFsAllowed()")[1], "return false;");
 });

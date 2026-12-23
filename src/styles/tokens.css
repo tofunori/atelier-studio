@@ -95,7 +95,8 @@
    * d'option = changer ces valeurs, rien d'autre. La galerie les reçoit par
    * atelier_theme.js (liste ROLES).
    * Option A « relief » (retenue) : aplat du ton des bordures, texte encre ;
-   *   le secondaire devient un contour pour rester distinct du principal.
+   *   le secondaire est le même gris, un cran plus éteint, sans contour. Il est
+   *   translucide pour tenir aussi sur un menu ou une carte.
    * Option B « accent plein » :
    *   --fill-primary: var(--accent);
    *   --fill-primary-hover: var(--accent-hover);
@@ -111,12 +112,12 @@
   --fill-primary: var(--border-default);
   --fill-primary-hover: color-mix(in srgb, var(--border-default) 84%, var(--text-primary) 16%);
   --on-fill-primary: var(--text-primary);
-  --fill-secondary: transparent;
-  --fill-secondary-hover: var(--surface-inset);
-  --fill-secondary-ring: var(--border-default);
-  /* Interrupteur allumé : piste à 22 % d'accent, pastille accent (option C du
-   * lot 3, 2026-12-22). Une piste pleine faisait du moindre réglage le point
-   * le plus coloré de l'écran. */
+  --fill-secondary: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  --fill-secondary-hover: color-mix(in srgb, var(--text-primary) 13%, transparent);
+  --fill-secondary-ring: transparent;
+  /* Contour d'une case vide : le seul signe qu'elle est là, donc 3:1 au moins
+   * sur tous les fonds. */
+  --control-edge: color-mix(in srgb, var(--text-muted) 72%, transparent);
   /* Sélection de texte (TRANS-16) : une seule teinte, l'accent à 28 %. */
   --selection-text: color-mix(in srgb, var(--accent) 28%, transparent);
   /* Cible de dépôt (GAP-27) : une zone se remplit (fond + liseré inset 1 px),
@@ -124,6 +125,9 @@
   --drop-fill: color-mix(in srgb, var(--accent) 12%, transparent);
   --drop-ring: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
   --drop-line: var(--accent);
+  /* Interrupteur allumé : piste à 22 % d'accent, pastille accent (option C du
+   * lot 3, 2026-12-22). Une piste pleine faisait du moindre réglage le point
+   * le plus coloré de l'écran. */
   --switch-on-track: color-mix(in srgb, var(--accent) 22%, transparent);
   --switch-on-thumb: var(--accent);
   --switch-off-thumb: var(--muted);
@@ -254,11 +258,6 @@
   --elevation-overlay: var(--elev);
   /* voile derrière un tiroir superposé — même famille que l'ombre douce */
   --scrim: rgba(0, 0, 0, 0.25);
-  /* Visionneuse d'images (CHAT-22) : voile sombre de « table lumineuse »,
-   * identique dans les deux thèmes, et le texte clair qui s'y pose. */
-  --scrim-viewer: rgba(0, 0, 0, 0.75);
-  --on-scrim-viewer: rgba(255, 255, 255, 0.82);
-  --on-scrim-viewer-hover: rgba(255, 255, 255, 0.1);
 
   /* -- z-index --------------------------------------------------------------
    * échelle unique ; les valeurs historiques (30/50/60/90/120/260) migrent
@@ -269,7 +268,6 @@
   --z-modal: 200;
   --z-toast: 260;
   --z-quick-ask: 300;
-  --z-quick-ask-popover: 320;
 }
 
 /* contraste renforcé (réglage système « Augmenter le contraste ») : le gris

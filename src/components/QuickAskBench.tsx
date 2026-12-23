@@ -1,4 +1,4 @@
-// Banc visuel déterministe du Quick Ask. Activé uniquement par
+// Banc visuel déterministe de la question rapide. Activé uniquement par
 // VITE_VISUAL_BENCH=1 + #qabench; aucun sidecar requis.
 import "../styles/tokens.css";
 import "../styles/primitives.css";
@@ -17,7 +17,6 @@ export function QuickAskBench() {
   return (
     <div style={{ minHeight: "100vh", background: "var(--bg)", color: "var(--text-primary)" }}>
       <QuickAsk
-        open
         minimized={false}
         draft=""
         providers={PROVIDERS}
@@ -26,7 +25,8 @@ export function QuickAskBench() {
         onMinimize={() => {}}
         onClose={() => {}}
         onInject={() => {}}
-        onPromote={() => {}}
+        onPromote={() => true}
+        onPromoted={() => {}}
         saveImage={async (image) => ({ path: `/collees/${image.name}`, name: image.name })}
       />
     </div>

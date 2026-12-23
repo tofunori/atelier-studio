@@ -93,6 +93,45 @@ pub fn write_api_configs(app_dir: &Path, providers: &[Value]) -> Result<(), Stri
     Ok(())
 }
 
+/// Identifiant d'un modèle : le texte lui-même, ou le champ `id` (`name`) d'un
+/// objet. Vide : aucun.
+pub fn model_id(model: &Value) -> Option<&str> {
+    model
+        .as_str()
+        .or_else(|| model.get("id").and_then(Value::as_str))
+        .or_else(|| model.get("name").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+/// Modèles d'un fournisseur enregistré, toujours en liste. Le formulaire des
+/// réglages envoie « a, b » avec, à côté, ce que la détection a appris de
+/// chacun (`modelMetadata`) ; ce texte a longtemps été écrit tel quel dans le
+/// fichier, et le fournisseur n'apparaissait nulle part. Ces entrées-là se
+/// relisent aussi.
+pub fn provider_models(provider: &Value) -> Vec<Value> {
+    match provider.get("models") {
+        Some(Value::Array(models)) => models.clone(),
+        Some(Value::String(text)) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                let reasoning = provider
+                    .get("modelMetadata")
+                    .and_then(|metadata| metadata.get(id))
+                    .and_then(|model| model.get("reasoning"))
+                    .filter(|reasoning| !reasoning.is_null());
+                match reasoning {
+                    Some(reasoning) => json!({"id": id, "reasoning": reasoning}),
+                    None => json!(id),
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn normalize_config(p: Value) -> Option<ApiProviderConfig> {
     let id = p.get("id").and_then(|v| v.as_str())?.trim().to_string();
     if id.is_empty() {
@@ -108,20 +147,10 @@ fn normalize_config(p: Value) -> Option<ApiProviderConfig> {
     if base.is_empty() {
         return None;
     }
-    let models_raw = p.get("models").and_then(|v| v.as_array())?;
-    let models: Vec<String> = models_raw
+    let models: Vec<String> = provider_models(&p)
         .iter()
-        .filter_map(|m| {
-            if let Some(s) = m.as_str() {
-                Some(s.to_string())
-            } else {
-                m.get("id")
-                    .or_else(|| m.get("name"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-            }
-        })
-        .filter(|s| !s.is_empty())
+        .filter_map(model_id)
+        .map(str::to_string)
         .collect();
     if models.is_empty() {
         return None;
@@ -163,6 +192,17 @@ fn resolve_api_key(cfg: &ApiProviderConfig) -> Option<String> {
         }
     }
     cfg.api_key.clone().filter(|s| !s.is_empty())
+}
+
+/// Une adresse sur cette machine (Ollama, LM Studio) répond sans clé ; toute
+/// autre en demande une.
+pub fn needs_api_key(base_url: &str) -> bool {
+    let host = reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(|host| host.trim_matches(['[', ']']).to_string()));
+    !host.is_some_and(|host| {
+        host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 /// Message d'un refus d'API : `{"error":{"message":…}}` ou `{"error":"…"}`.
@@ -263,7 +303,7 @@ impl Reponse {
     fn avis(&self) -> Option<&'static str> {
         match self.arret.as_deref()? {
             "length" | "max_tokens" | "model_context_window_exceeded" => {
-                Some("Réponse coupée : le modèle a atteint sa longueur maximale. Demandez-lui de continuer.")
+                Some("Réponse coupée : le modèle a atteint sa longueur maximale. Demande-lui de continuer.")
             }
             "content_filter" | "refusal" => Some("Le fournisseur a arrêté cette réponse (filtre de contenu)."),
             _ => None,
@@ -376,7 +416,7 @@ impl ApiChatProvider {
     fn requete(
         &self,
         client: &reqwest::Client,
-        cle: &str,
+        cle: Option<&str>,
         modele: &str,
         messages: &[Value],
     ) -> reqwest::RequestBuilder {
@@ -385,18 +425,24 @@ impl ApiChatProvider {
             // Plafond obligatoire ici, réflexion comprise. Les services
             // compatibles qui ne servent pas Claude plafonnent parfois à 8192.
             let plafond = if modele.contains("claude") { 32_000 } else { 8_192 };
-            return client
-                .post(format!("{base}/v1/messages"))
-                .header("x-api-key", cle)
-                .header("anthropic-version", "2023-06-01")
-                .json(&json!({"model": modele, "max_tokens": plafond, "messages": messages, "stream": true}));
+            let requete = client.post(format!("{base}/v1/messages")).header("anthropic-version", "2023-06-01");
+            return match cle {
+                Some(cle) => requete.header("x-api-key", cle),
+                None => requete,
+            }
+            .json(&json!({"model": modele, "max_tokens": plafond, "messages": messages, "stream": true}));
         }
         let url = if base.ends_with("/v1") {
             format!("{base}/chat/completions")
         } else {
             format!("{base}/v1/chat/completions")
         };
-        client.post(url).bearer_auth(cle).json(&json!({
+        let requete = client.post(url);
+        match cle {
+            Some(cle) => requete.bearer_auth(cle),
+            None => requete,
+        }
+        .json(&json!({
             "model": modele,
             "messages": messages,
             "stream": true,
@@ -456,14 +502,15 @@ impl ApiChatProvider {
             (req.on_event)(json!({"kind":"error","message": message}));
             SendResult { session_id, ok: false, error: Some(message) }
         };
-        let Some(cle) = resolve_api_key(&self.cfg) else {
+        let cle = resolve_api_key(&self.cfg);
+        if cle.is_none() && needs_api_key(&self.cfg.base_url) {
             let message = format!(
                 "clé API manquante pour {} ({})",
                 self.cfg.label,
                 self.cfg.api_key_env.as_deref().unwrap_or("apiKey")
             );
             return echec(req.session_id.clone(), message);
-        };
+        }
         // Pas de délai total : une réponse peut durer. Le délai de lecture
         // repart à chaque paquet.
         let mut client = reqwest::Client::builder().connect_timeout(Duration::from_secs(30));
@@ -496,7 +543,7 @@ impl ApiChatProvider {
             .clone()
             .filter(|modele| !modele.is_empty())
             .unwrap_or_else(|| self.default_model());
-        let requete = self.requete(&client, &cle, &modele, &a_envoyer(&historique));
+        let requete = self.requete(&client, cle.as_deref(), &modele, &a_envoyer(&historique));
         let mut emetteur = TurnEmitter::new(req.on_event.clone());
         let mut reponse = Reponse::default();
         let coupure = {
@@ -839,10 +886,38 @@ mod tests {
     }
 
     #[test]
+    fn only_an_address_on_this_machine_goes_without_a_key() {
+        for local in ["http://localhost:11434/v1", "http://127.0.0.1:1234", "http://[::1]:8080/v1"] {
+            assert!(!needs_api_key(local), "{local}");
+        }
+        for remote in ["https://openrouter.ai/api/v1", "http://localhost.exemple.test", "http://192.168.1.4:11434", "pas une adresse"] {
+            assert!(needs_api_key(remote), "{remote}");
+        }
+    }
+
+    #[test]
     fn une_reponse_a_bout_de_longueur_le_dit() {
         let mut reponse = Reponse::default();
         reponse.recevoir(b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n");
         assert!(reponse.avis().unwrap().contains("longueur maximale"));
+    }
+
+    #[test]
+    fn a_comma_separated_model_list_is_a_list() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config_path(dir.path()),
+            r#"[{"id":"or","label":"OR","baseURL":"https://openrouter.ai/api/v1","models":"m1, m2 ,","modelMetadata":{"m2":{"reasoning":{"default_effort":"low"}},"m1":{"reasoning":null}}}]"#,
+        )
+        .unwrap();
+        let cfgs = load_api_configs(dir.path());
+        assert_eq!(cfgs[0].models, ["m1", "m2"]);
+        assert_eq!(cfgs[0].default_model.as_deref(), Some("m1"));
+        let raw = load_api_provider_list(dir.path()).unwrap();
+        assert_eq!(
+            provider_models(&raw[0]),
+            [json!("m1"), json!({"id":"m2","reasoning":{"default_effort":"low"}})]
+        );
     }
 
     #[test]

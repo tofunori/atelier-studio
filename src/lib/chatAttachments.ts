@@ -15,25 +15,20 @@ export function isLocalImageAttachment(attachment: DraftAttachment): boolean {
   return Boolean(attachment.path) && LOCAL_IMAGE_EXTENSIONS.has(extension(attachment.path!));
 }
 
-/** Nom d'un fichier collé (« coller-1787605830634.png », `pasted.rs`) :
- *  l'horodatage n'apprend rien à personne, un libellé le remplace à l'écran.
- *  Une image NOMMÉE (figure du projet) garde le sien. */
-export function isPastedName(name: string): boolean {
-  return /^(?:coller|paste[dr]?)[-_]\d{10,}/i.test(name);
+/** Image que l'app sait montrer : celles que lit un agent, et le SVG. */
+function isPictureFile(attachment: DraftAttachment): boolean {
+  return isLocalImageAttachment(attachment) || extension(attachment.path ?? "") === "svg";
 }
 
-/** Images du presse-papiers. Une capture y est parfois offerte en deux formats,
- *  tous deux nommés « image » : c'est la même. Des fichiers ont chacun leur nom.
- *  Un tableau copié d'un tableur vient avec son portrait : c'est le texte qu'on
- *  veut, l'agent le lit mieux. */
-export function pastedImages(clipboard: DataTransfer): File[] {
-  if (clipboard.getData("text/plain").trim() && /<table[\s>]/i.test(clipboard.getData("text/html"))) return [];
-  const images = [...clipboard.items].flatMap((item) => (item.type.startsWith("image/") && item.getAsFile()) || []);
-  const named = images.filter((image) => !/^image\.\w+$/i.test(image.name));
-  return named.length ? named : images.slice(0, 1);
+/** Pièce qui se montre en image. Un brouillon relu a perdu son aperçu : le
+ *  fichier suffit. Une image prise avec « Joindre un fichier » reste une
+ *  carte, qui porte déjà sa vignette. */
+export function isPicture(attachment: DraftAttachment): boolean {
+  return !attachment.card && (Boolean(attachment.imageUrl || attachment.notes?.length)
+    || (attachment.kind !== "file" && isPictureFile(attachment)));
 }
 
-function resolveFromProject(path: string, projectRoot: string): string {
+export function resolveFromProject(path: string, projectRoot: string): string {
   if (path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\")) {
     return path;
   }
@@ -43,20 +38,11 @@ function resolveFromProject(path: string, projectRoot: string): string {
   return `${root}/${relative}`;
 }
 
-function resolvedPaths(attachments: DraftAttachment[], projectRoot: string): string[] {
-  return [...new Set(attachments.map((attachment) => resolveFromProject(attachment.path!, projectRoot)))];
-}
-
 /** Chemins image prets pour les providers : images seulement, absolus et dedupliques. */
 export function localImagePathsForAttachments(
   attachments: DraftAttachment[],
   projectRoot: string,
 ): string[] {
-  return resolvedPaths(attachments.filter(isLocalImageAttachment), projectRoot);
-}
-
-/** Images à revoir dans la conversation : les mêmes, et les figures SVG. */
-export function picturePathsForAttachments(attachments: DraftAttachment[], projectRoot: string): string[] {
-  return resolvedPaths(attachments.filter((attachment) =>
-    isLocalImageAttachment(attachment) || extension(attachment.path ?? "") === "svg"), projectRoot);
+  return [...new Set(attachments.filter(isLocalImageAttachment)
+    .map((attachment) => resolveFromProject(attachment.path!, projectRoot)))];
 }

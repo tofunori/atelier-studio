@@ -164,6 +164,7 @@ export default function SettingsPage(p: {
       {narrow ? (
         <div className="set-nav-compact">
           <div className="set-compact-heading">{closeInNav && close}<span>{t("settings.title")}</span>
+            <SavedIndicator visible={saved} />
             <Select compact title={t("settings.section")} value={section}
               onChange={value => chooseSection(value as SectionId)}
               options={SECTIONS.map(sec => ({ value: sec.id, label: t(sec.labelKey) }))} />
@@ -184,18 +185,18 @@ export default function SettingsPage(p: {
             })}
           </nav>
           <div className="set-nav-footer">
-            <span>{t("settings.autosave-note")}</span>
+            {/* Intégrations a son propre « Enregistrer » */}
+            {section !== "integrations" && <span>{t("settings.autosave-note")}</span>}
             <Button variant="ghost" className="set-restore" onClick={restore}><RotateCcw aria-hidden="true" />{t("action.restore-defaults")}</Button>
           </div>
         </div>
       )}
-      {!closeInNav && <div className="set-close-corner">{close}</div>}
+      {!narrow && <div className="set-corner"><SavedIndicator visible={saved} />{!closeInNav && close}</div>}
       <div ref={bodyRef} className="set-body" tabIndex={-1}>
-        <div className="set-body-status"><SavedIndicator visible={saved} /></div>
         {searching ? <div className="set-search-results">
-          <h1>{t("settings.search-title")}</h1>
+          <h1>{t("settings.search-results")}</h1>
           <p className="set-sub" role="status">{t(results.length === 1 ? "settings.search-one" : "settings.search-count", { count: results.length })}</p>
-          {results.length ? results.map((result, index) => <RowButton key={`${result.section}-${index}`} className="set-search-result" aria-label={`${result.label} — ${result.category}`}
+          {results.length ? results.map((result, index) => <RowButton key={`${result.section}-${index}`} className="set-search-result" aria-label={`${result.label} · ${result.category}`}
             onClick={() => {
               setSection(result.section); setQuery("");
               bodyRef.current?.focus({ preventScroll: true });

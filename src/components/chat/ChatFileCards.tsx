@@ -6,8 +6,9 @@
 // taille et les pages. Clic : ouvrir le fichier dans Atelier.
 // Chargé à la demande (budget d'entrée JS) : turns.tsx le monte en lazy.
 import type { ChatFileRef } from "../../lib/ws";
-import { getResolvedLanguage, t } from "../../lib/i18n";
-import { formatFileSize, useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
+import { t } from "../../lib/i18n";
+import { useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
+import { formatFileSize } from "../../lib/fileSize";
 import { useLocalImage } from "../../hooks/useLocalImage";
 import { RowButton } from "../ui";
 import "./ChatReview.css";
@@ -116,18 +117,15 @@ const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 /** Une figure jointe se montre : sa vignette tient lieu de carreau. Tant
  *  qu'elle n'est pas lue, ou si elle ne se lit pas, le carreau ordinaire. */
 function PictureTile({ path }: { path: string }) {
-  const { url, onError } = useLocalImage(path);
+  const { url, broken } = useLocalImage(path);
   return (
     <span className="file-card-tile is-picture" aria-hidden="true">
-      {url
-        ? <img src={url} alt="" draggable={false} onError={onError} />
-        : <ImageIcon size={14} />}
+      {url ? <img src={url} alt="" draggable={false} onError={broken} /> : <ImageIcon size={14} />}
     </span>
   );
 }
 
 function cardText(ref: ChatFileRef, meta: FileCardMeta | null, tag: string | null) {
-  const lang = getResolvedLanguage();
   const title = meta?.title || ref.title;
   const pages = meta?.pages ? t("chat.file-pages", { n: meta.pages }) : null;
   const lines = ref.lines && ref.kind !== "folder" ? `L. ${ref.lines}` : ref.lines ?? null;
@@ -141,7 +139,7 @@ function cardText(ref: ChatFileRef, meta: FileCardMeta | null, tag: string | nul
     return { title, parts: parts.length ? parts : [tag ?? "", ref.name].filter(Boolean) };
   }
   // Le carreau porte déjà le type, et le nom son extension : dessous, le reste.
-  const size = meta?.size != null ? formatFileSize(meta.size, lang) : null;
+  const size = meta?.size != null ? formatFileSize(meta.size) : null;
   return { title: ref.name, parts: [size, pages, lines].filter(Boolean) as string[] };
 }
 

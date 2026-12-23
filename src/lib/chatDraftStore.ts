@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { parseAnnotationBlock } from "./annotations";
 import { parseLiveContext, type LiveContext } from "./liveContext";
 import type { ChatReviewRef } from "./reviewSession";
+import type { ChatFileRef } from "./ws";
 
 const STORAGE_KEY = "atelier-studio.chat-drafts:v1";
 const SCHEMA_VERSION = 1;
@@ -28,6 +29,8 @@ export type DraftAttachment = {
   /** Figure annotée depuis la galerie : badges numérotés de l'image. */
   notes?: { n: number; text: string }[];
   preview?: { title: string; rows: { label: string; value: string }[] };
+  /** Pièce reprise d'un message déjà envoyé : la carte qu'elle y avait. */
+  card?: ChatFileRef;
 };
 
 export type QueuedTurn = {

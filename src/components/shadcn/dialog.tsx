@@ -73,7 +73,7 @@ function DialogContent({
         <DialogPrimitive.Popup
           data-slot="dialog-content"
           className={cn(
-            "tw:relative tw:grid tw:max-h-full tw:min-h-0 tw:w-full tw:max-w-[calc(100%-2rem)] tw:gap-4 tw:rounded-[var(--radius-surface)] tw:bg-popover tw:p-4 tw:text-[length:var(--fs-body-s)] tw:text-popover-foreground tw:ring-1 tw:ring-foreground/10 tw:duration-[var(--motion-fast)] tw:outline-none tw:sm:max-w-sm",
+            "tw:relative tw:grid tw:max-h-full tw:min-h-0 tw:w-full tw:max-w-[calc(100%-2rem)] tw:gap-4 tw:rounded-[var(--radius-surface)] tw:bg-popover tw:p-5 tw:text-[length:var(--fs-body-s)] tw:text-popover-foreground tw:shadow-[var(--elevation-overlay)] tw:duration-[var(--motion-fast)] tw:outline-none tw:sm:max-w-sm",
             className
           )}
           {...props}
@@ -104,37 +104,30 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("tw:flex tw:flex-col tw:gap-2", className)}
+      // à droite, la place de la croix
+      className={cn("tw:flex tw:flex-col tw:gap-1 tw:pr-6", className)}
       {...props}
     />
   )
 }
 
+/** Le pied d'une fenêtre. À droite, renoncer puis agir : une seule action
+ *  pleine. À gauche, `start` : ce qui n'engage à rien. */
 function DialogFooter({
   className,
-  showCloseButton = false,
-  closeLabel = t("action.close"),
+  start,
   children,
   ...props
-}: React.ComponentProps<"div"> & {
-  showCloseButton?: boolean
-  closeLabel?: React.ReactNode
-}) {
+}: React.ComponentProps<"div"> & { start?: React.ReactNode }) {
   return (
     <div
       data-slot="dialog-footer"
-      className={cn(
-        "tw:flex tw:flex-col-reverse tw:gap-2 tw:pt-1 tw:sm:flex-row tw:sm:justify-end",
-        className
-      )}
+      className={cn("tw:flex tw:flex-wrap tw:items-center tw:justify-end tw:gap-2", className)}
       {...props}
     >
+      {/* le mot d'un bouton fantôme tombe sur le bord du texte, pas son retrait */}
+      {start && <div className="tw:mr-auto tw:flex tw:min-w-0 tw:items-center tw:[&>button:first-child]:-ml-3">{start}</div>}
       {children}
-      {showCloseButton && (
-        <DialogPrimitive.Close render={<Button variant="secondary" />}>
-          {closeLabel}
-        </DialogPrimitive.Close>
-      )}
     </div>
   )
 }
@@ -160,7 +153,7 @@ function DialogDescription({
     <DialogPrimitive.Description
       data-slot="dialog-description"
       className={cn(
-        "tw:text-[length:var(--fs-body-s)] tw:text-muted-foreground tw:*:[a]:underline tw:*:[a]:underline-offset-3 tw:*:[a]:hover:text-foreground",
+        "tw:text-[length:var(--fs-body-s)] tw:leading-[1.5] tw:text-pretty tw:text-muted-foreground tw:*:[a]:underline tw:*:[a]:underline-offset-3 tw:*:[a]:hover:text-foreground",
         className
       )}
       {...props}

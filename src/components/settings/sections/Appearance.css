@@ -1,0 +1,26 @@
+/* Réglages › Apparence : la pastille de couleur et la liste des thèmes. */
+
+/* La couleur est dans le rond ; le bouton, lui, est celui des autres réglages. */
+.color-field { position: relative; display: inline-flex; align-items: center; gap: 8px; height: var(--control-height);
+  padding: 0 12px 0 8px; border-radius: var(--r-s); background: var(--fill-secondary); color: var(--text-primary);
+  font-family: var(--code-font); font-size: var(--fs-s); cursor: pointer;
+  transition: background var(--motion-standard) var(--ease-out); }
+.color-field:hover { background: var(--fill-secondary-hover); }
+.color-field:focus-within { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
+.color-field input[type="color"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.color-field-dot { flex: none; width: 14px; height: 14px; border-radius: 50%;
+  outline: 1px solid var(--control-edge); outline-offset: -1px; }
+
+/* Une rangée par thème : son nom, ses couleurs, une coche. Le survol déborde
+   de 12 px pour que le nom reste sur la colonne de la page. */
+.theme-row { display: flex; align-items: center; gap: 12px; width: calc(100% + 24px); min-height: 40px;
+  margin-inline: -12px; padding: 4px 12px; border-radius: var(--r-s); text-align: left; cursor: pointer;
+  transition: background var(--motion-standard) var(--ease-out); }
+.theme-row:hover { background: var(--surface-hover); }
+.theme-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--settings-label); }
+.theme-strip { flex: none; display: flex; width: 160px; height: 16px; border-radius: var(--r-s); overflow: hidden;
+  outline: 1px solid var(--border-interactive); outline-offset: -1px; }
+.theme-strip span { flex: 1; }
+.theme-check { flex: none; display: inline-flex; width: 16px; color: var(--text-primary); }
+.theme-search { margin-bottom: 8px; }

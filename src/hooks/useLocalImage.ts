@@ -1,32 +1,41 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { localImagePreviewUrl } from "../lib/localImage";
 
-/** Adresse où montrer une image : son aperçu encore en mémoire, sinon le
- *  fichier, lu sur le disque. `missing` : ni l'un ni l'autre ne s'affiche. */
-export function useLocalImage(path: string | undefined, preview?: string) {
-  const [read, setRead] = useState<{ path: string; url?: string } | null>(null);
-  // Adresses que le navigateur n'a pas su afficher (galerie relancée ailleurs, fichier abîmé).
-  const [dead, setDead] = useState<string[]>([]);
-  const known = preview && !dead.includes(preview) ? preview : undefined;
+/** Adresse affichable d'une image du disque, ou celle qu'on a déjà en main.
+ *  `broken` se branche sur `onError` : une adresse empruntée qui ne répond plus
+ *  fait relire le fichier ; `failed` quand il ne reste rien à montrer. */
+export function useLocalImage(path: string | null | undefined, known?: string | null): {
+  url: string | null;
+  failed: boolean;
+  broken: () => void;
+} {
+  const [lost, setLost] = useState<string | null>(null);
+  const [read, setRead] = useState<{ path: string; url: string | null } | null>(null);
+  const borrowed = known && known !== lost ? known : null;
+
   useEffect(() => {
-    if (known || !path) return;
-    let alive = true;
-    let made: string | undefined;
-    localImagePreviewUrl(path).then((url) => {
-      if (url.startsWith("blob:")) made = url;
-      if (alive) setRead({ path, url });
-      else if (made) URL.revokeObjectURL(made);
-    }, () => { if (alive) setRead({ path }); });
+    if (borrowed || !path) return;
+    let disposed = false;
+    let owned: string | null = null;
+    void localImagePreviewUrl(path).then((url) => {
+      if (url.startsWith("blob:")) owned = url;
+      if (disposed) { if (owned) URL.revokeObjectURL(owned); return; }
+      setRead({ path, url });
+    }).catch(() => { if (!disposed) setRead({ path, url: null }); });
     return () => {
-      alive = false;
-      if (made) URL.revokeObjectURL(made);
+      disposed = true;
+      if (owned) URL.revokeObjectURL(owned);
     };
-  }, [known, path]);
-  const done = read?.path === path ? read : null;
-  const url = known ?? (done?.url && !dead.includes(done.url) ? done.url : undefined);
+  }, [borrowed, path]);
+
+  const mine = path && read?.path === path ? read : null;
+  const broken = useCallback(() => {
+    if (borrowed) setLost(borrowed);
+    else if (path) setRead({ path, url: null });
+  }, [borrowed, path]);
   return {
-    url,
-    missing: !url && (!path || done !== null),
-    onError: () => { if (url) setDead((urls) => [...urls, url]); },
+    url: borrowed ?? mine?.url ?? null,
+    failed: !borrowed && (!path || mine?.url === null),
+    broken,
   };
 }

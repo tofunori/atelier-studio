@@ -33,8 +33,9 @@ import { materializeHarnessHistory, mergeHarnessHistory, replaceHarnessHistory, 
 import { rebuildReplayQuotePastes } from "./lib/replayQuotes";
 import { pickActiveProjectFromDisk } from "./lib/projectHydration";
 import { stylePin, togglePin } from "./lib/pins";
-import { atelierTabIdentity, stableTabId } from "./lib/workspaceLayout";
+import { atelierTabIdentity, externalTabRef, stableTabId, workspaceTabId } from "./lib/workspaceLayout";
 import type { QaContext } from "./lib/quickAskContext";
+import type { QuickAskSign } from "./lib/quickAskTurn";
 import {
   mergeReorderedTabs,
   pickActiveTabForProject,
@@ -64,8 +65,8 @@ import { SetupWelcomeHost } from "./components/setup/SetupWelcomeHost";
 import { launchGuidedTour, provideTourContext, useGuidedTourActive } from "./lib/guidedTour";
 import type { TourAppContext } from "./lib/tourDriver";
 import { usageFromHistory } from "./lib/historyUsage";
+import { resentAttachments } from "./lib/sentMessage";
 import {
-  attachmentsOfMessage,
   outgoingTurn,
   parseGoalCommand,
   promptWithAttachments,
@@ -81,7 +82,7 @@ import { deriveResearchHomeModel } from "./lib/researchHome";
 import { focusComposer, type ResearchHomeBundle } from "./components/ResearchHome";
 import { useWorkspaceEvents } from "./hooks/useWorkspaceEvents";
 import WorkspaceShell from "./components/shell/WorkspaceShell";
-import Sidebar from "./components/Sidebar";
+import Sidebar, { type SideView } from "./components/Sidebar";
 import type { ProjMeta, HighlightEntry } from "./components/Rail";
 import TopBar from "./components/TopBar";
 import type { Surface } from "./components/surfaces";
@@ -101,7 +102,8 @@ const ReadingChatOverlay = lazyWithRetry<Parameters<(typeof import("./components
 );
 const CommandPalette = lazyWithRetry(() => import("./components/CommandPaletteFromContext"));
 const GuidedTour = lazyWithRetry(() => import("./components/tour/GuidedTour"));
-const AutomationsPanel = lazyWithRetry(() => import("./components/Automations"));
+const AutomationsPanel = lazyWithRetry(() => import("./components/automations/AutomationsPanel"));
+const HighlightsPanel = lazyWithRetry(() => import("./components/HighlightsPanel"));
 const QuickAsk = lazyWithRetry(() => import("./components/QuickAsk"));
 const PluginPanel = lazyWithRetry(() => import("./components/PluginPanel"));
 // SettingsSheet n'a pas d'export par défaut (export nommé) : on adapte le
@@ -116,23 +118,30 @@ const SettingsSheet = lazyWithRetry<SettingsSheetProps>(() =>
 import { Button } from "./components/ui/Button";
 import { IconButton } from "./components/ui/IconButton";
 import { showError, showInfo, showSuccess } from "./components/ui/toast";
-import { worstOf, writeUsageSnapshot, type Usage } from "./lib/usageSummary";
+import { writeUsageSnapshot, type Usage } from "./lib/usageSummary";
 const UsagePopover = lazyWithRetry(() => import("./components/UsagePopover"));
 const ProjectsHome = lazyWithRetry(() => import("./components/ProjectsHome"));
 import { pluginSkillsForPrompt, revalidateQueuedPluginSkills } from "./lib/plugins";
 import { parseLinkedAgentMention } from "./lib/linkedAgents";
 import { linkedAgentSummaries, linkedConversationForProvider, nestingParentId } from "./lib/threadLinks";
 import { init as initNotify, notifyRunDone, notifyReview } from "./lib/notify";
+import { requestTitle } from "./lib/requestText";
 import { railViewStore } from "./lib/railViewStore";
 import { CloseIcon } from "./components/icons";
 import { loadSettings, saveSettings, withBootPromotions, migrateRetiredModels, Settings, ProviderId, DEFAULT_SETTINGS, ViewId } from "./lib/settings";
-import { ProviderInfo, linkableAgentProviders } from "./lib/providers";
+import { ProviderInfo, linkableAgentProviders, newChatAgents } from "./lib/providers";
 import type { ConsigneDuFil } from "./lib/consignes";
 import { garderProposition, mentionSpecialiste, ouvrirFicheSpecialiste, specialisteAJour, type PropositionSpecialiste } from "./lib/specialistes";
 import { demanderMemoire, messageErreur } from "./lib/memoire";
 import type { DetailPropositionMemoire } from "./components/chat/MemoryProposalCard";
 import { THEME_PRESETS } from "./lib/themes";
+import { setClockFormat } from "./lib/dateText";
 import { setLanguage, t } from "./lib/i18n";
+import { effortName } from "./lib/effortOrder";
+import { compactNumber } from "./lib/formatNumber";
+import { permissionName } from "./lib/permissionModes";
+import { providerName } from "./lib/providerName";
+import { OPEN_SETTINGS, openSettingsAt } from "./lib/openSettings";
 import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
 import { pushEvidencePins, requestEvidencePins } from "./lib/evidencePins";
 import { selectEvictableThreads } from "./lib/threadEviction";
@@ -177,6 +186,7 @@ import {
   addAttachment, fileAttachment, folderAttachment, galleryFileContext, parseAttachment, pastedTextAttachment,
   quoteAttachment, webExcerptAttachment, withZoteroDigest, zoteroAttachment, zoteroLabel, pdfChatTarget,
 } from "./lib/composerAttachments";
+import type { NotebookFigureToChat } from "./components/notebook/figureMarks";
 import { playAppSnapSound } from "./lib/appSnapSound";
 import { arrivalAttachments, arrivalFilesToOpen, drainInbox, onInboxArrival, type InboxArrival } from "./lib/inbox";
 import {
@@ -193,9 +203,9 @@ import {
 } from "./lib/projectStorage";
 import { buildHighlightsMarkdown, migrateLocalMarks } from "./lib/highlightsStore";
 import { applyAppearance, themeMessage } from "./lib/appTheme";
-import { HighlightsPanel } from "./components/HighlightsPanel";
 import { DeliveryStatusAnnouncer } from "./components/DeliveryStatusAnnouncer";
 import { NewChatProviderDialog } from "./components/NewChatProviderDialog";
+import { PictureHost } from "./components/PictureHost";
 import { UnsavedDocumentsGuard } from "./components/UnsavedDocumentsGuard";
 import { pruneUnsavedDocuments } from "./lib/unsavedDocuments";
 // tokens → shadcn/Typeset → primitives → App.css : les alias sémantiques et les classes ui-*
@@ -317,10 +327,10 @@ export default function App() {
   // fiches « Surlignés » (lot 2) : source de vérité = sidecar (highlights.json),
   // synchronisée par broadcast — jamais recalculée depuis les chats en mémoire
   const [highlights, setHighlights] = useState<HighlightEntry[]>([]);
-  const [automations, setAutomations] = useState<Automation[]>([]);
+  const [automations, setAutomations] = useState<Automation[] | null>(null);
   const heartbeatThreadIds = useMemo(
     () => new Set(
-      automations.flatMap((automation) =>
+      (automations ?? []).flatMap((automation) =>
         automation.kind === "heartbeat"
           && automation.status === "ACTIVE"
           && automation.targetThreadId
@@ -527,6 +537,7 @@ export default function App() {
   useEffect(() => {
     settingsRef.current = settings;
     saveSettings(settings);
+    setClockFormat(settings.timeFormat);
     setLanguage(settings.language);
     const disposeAppearance = applyAppearance(settings, atelierNonce);
     // miroir disque via sidecar : les réglages survivent au redémarrage/mise à jour
@@ -549,6 +560,8 @@ export default function App() {
   // ouvre un fil depuis un signal (boîte « À traiter », bandeau) — lu par
   // le gestionnaire WebSocket, d'où la ref tenue à jour à chaque rendu
   const openThreadFromSignalRef = useRef<(threadId: string) => void>(() => {});
+  // « Bash, dans « Calibration » » : la notification dit dans quel fil
+  const inChat = (what: string, chat?: string) => (chat ? t("notify.in-chat", { what, chat }) : what);
   // notification d'un fil : bandeau dans l'app si Atelier montre un autre fil
   // (ne lit que des refs : sûr depuis le gestionnaire WebSocket)
   const notifyThread = (threadId: string, title: string, summary: string, ok = true) => {
@@ -559,6 +572,7 @@ export default function App() {
     }).catch(() => {});
   };
   const [qaMode, setQaMode] = useState<"closed" | "open" | "min">("closed");
+  const [qaSign, setQaSign] = useState<QuickAskSign>("idle");
   const qaModeRef = useRef<"closed" | "open" | "min">("closed");
   qaModeRef.current = qaMode;
   const [usageOpen, setUsageOpen] = useState(false);
@@ -644,14 +658,9 @@ export default function App() {
   // Deps exactes restantes : activeView, activeProject, lastThreadByProject
   // (lus dans le corps) + setActiveView (déjà stabilisé plus haut) ; refs et
   // setters useState omis (stables garantis par React).
-  const selectProject = useCallback((root: string) => {
+  const openProject = useCallback((root: string) => {
     discussionNavigation.current = false;
     markProjectOpened(root);
-    if (activeView === "highlights") {
-      setActiveProject(root);
-      setHlFilterProject((cur) => (cur === root ? null : root));
-      return;
-    }
     // Le clic ordinaire RESTAURE le dernier fil du projet ; le re-clic sur le
     // projet déjà actif bascule vers son accueil, qui reste ainsi accessible
     // sans relance (c'était la raison du setActiveId(null) inconditionnel).
@@ -682,7 +691,16 @@ export default function App() {
       }
     }
     setActiveView("chats");
-  }, [activeView, activeProject, lastThreadByProject, setActiveView, markProjectOpened]);
+  }, [activeProject, lastThreadByProject, setActiveView, markProjectOpened]);
+  // Dans les surlignés, changer de projet change ce que la liste montre ; elle
+  // reste ouverte, et le chat affiché à côté aussi.
+  const selectProject = useCallback((root: string) => {
+    if (activeView !== "highlights") { openProject(root); return; }
+    discussionNavigation.current = false;
+    markProjectOpened(root);
+    setActiveProject(root);
+    setHlFilterProject(root);
+  }, [activeView, openProject, markProjectOpened]);
   const [projectSettingsRoot, setProjectSettingsRoot] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1255,6 +1273,10 @@ export default function App() {
   const switchToSurface = useCallback((surface: Surface) => {
     setLayout((l) => (l === "chat" ? "split" : l));
     setActiveSurface(surface);
+    // La surface « atelier », c'est la galerie : l'app et le workspace doivent
+    // désigner le même onglet. Sans quoi la barre du haut annonçait « Fichiers
+    // ouverts » au-dessus de la galerie. Un FICHIER s'ouvre par revealAtelierTab.
+    if (surface === "atelier") setActiveTab("gallery");
     setSurfaceRequest((request) => ({ surface, sequence: (request?.sequence ?? 0) + 1 }));
   }, []);
   // Barre du haut : l'icône Galerie ramène aussi à la grille. switchToSurface
@@ -1329,7 +1351,7 @@ export default function App() {
   useEffect(() => {
     if (!showAtelier || !tabRequest) return;
     // le workspace parle en `document:<id>` / `surface:atelier`, pas en id brut
-    const id = tabRequest.id.startsWith("agent:") ? tabRequest.id : `document:${tabRequest.id}`;
+    const id = workspaceTabId(externalTabRef(tabRequest.id));
     window.dispatchEvent(new CustomEvent("workspace-select-tab", { detail: { id } }));
   }, [showAtelier, tabRequest]);
   useEffect(() => {
@@ -1432,7 +1454,7 @@ export default function App() {
             projectRoot: activeProjectRef.current ?? undefined,
           }]);
           setActiveTab(tabId);
-          switchToSurface("atelier");
+          revealAtelierTab(tabId);
           return;
         }
         openLocal(source.origin);
@@ -1495,20 +1517,20 @@ export default function App() {
   // ouvert) sans passer par la Galerie ; sans fichier ouvert, montre l'écran
   // d'accueil IDE (onglet sentinelle "ide" : fichiers récents + explorateur).
   // Task 25 (fix) : useCallback — passé nommé (`onSelectIde`) à TopBarMemo.
-  // Deps exactes : switchToSurface (déjà stabilisé) + activeTab (lu dans le
-  // corps) ; visibleAtelierTabsRef (ref) et setters useState omis (stables).
+  // Aucune dep : refs et setters useState seulement (stables).
+  const lastFileTabRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (visibleAtelierTabsRef.current.some((tb) => tb.id === activeTab)) lastFileTabRef.current = activeTab;
+  }, [activeTab]);
   const goToIde = useCallback(() => {
-    switchToSurface("atelier");
     const fileTabs = visibleAtelierTabsRef.current.filter((tb) => tb.kind !== "term");
-    if (fileTabs.length) {
-      // garder l'onglet fichier actif s'il y en a un, sinon le dernier ouvert
-      const keep = fileTabs.find((tb) => tb.id === activeTab) ?? fileTabs[fileTabs.length - 1];
-      setActiveTab(keep.id);
-    } else {
-      setActiveTab("ide");
-      setShowExplorer(true);
-    }
-  }, [switchToSurface, activeTab]);
+    // le dernier fichier regardé s'il est encore ouvert, sinon le dernier ouvert
+    const keep = fileTabs.find((tb) => tb.id === lastFileTabRef.current) ?? fileTabs[fileTabs.length - 1];
+    if (!keep) setShowExplorer(true);
+    const id = keep?.id ?? "ide";
+    setActiveTab(id);
+    revealAtelierTab(id);
+  }, []);
   // explorateur de fichiers : togglé depuis la TopBar (l'état vit ici pour que
   // le bouton reflète son état actif). Fermé par défaut à chaque démarrage —
   // pas de persistance : il ne se rouvre plus tout seul, on l'ouvre au besoin.
@@ -1524,7 +1546,7 @@ export default function App() {
         id,
         projectRoot,
         title: title || t("app.context-chat-title"),
-        provider: "claude" as const,
+        provider: settingsRef.current.defaultProvider,
         sessionId: null,
         status: "idle" as const,
         updatedAt: new Date().toISOString(),
@@ -1565,7 +1587,7 @@ export default function App() {
           kind: "file",
           imageUrl: file.previewUrl,
         }
-      : parsed;
+      : { ...parsed, name: file?.name || parsed.name };
     if (file?.pdfAnnotation) attachment.pdfAnnotation = file.pdfAnnotation;
     const threadId = ensureThreadForContext(attachment.name || t("app.context-chat-title"));
     lastInjected.current = text;
@@ -1676,7 +1698,8 @@ export default function App() {
         requestType: "sendReceipt",
         clientMessageId: id || undefined,
         threadId: typeof msg.threadId === "string" ? msg.threadId : undefined,
-        text: "Identifiant d’envoi déjà utilisé pour un contenu différent. Le renvoi a été bloqué.",
+        title: t("delivery.failed"),
+        text: t("notice.id-used"),
         closable: true,
       });
       return;
@@ -1753,7 +1776,7 @@ export default function App() {
           // réglages simples aussi, mais sans piétiner la vue actuellement
           // affichée (activeView reste local) NI les promotions de ce boot —
           // le miroir, antérieur à elles, les écraserait définitivement.
-          setSettings((current) => migrateRetiredModels(withBootPromotions({ ...current, ...diskSettings })));
+          setSettings((current) => migrateRetiredModels(withBootPromotions({ ...current, ...diskSettings, activeView: current.activeView })));
         }
         // Remplacement (pas fusion) pour chaque clé miroitée présente sur
         // disque : une fusion additive/union ne peut jamais représenter une
@@ -1917,8 +1940,7 @@ export default function App() {
         // Le chat traite `workingSince` comme l'horloge autoritaire :
         // sans ce signal, le pending interaction reste un événement inerte et
         // sa carte d'approbation ne peut pas être rendue.
-        if ((msg.event.kind === "interaction" && msg.event.state === "pending")
-          || (msg.event.kind === "permission" && msg.event.answered == null)) {
+        if (msg.event.kind === "interaction" && msg.event.state === "pending") {
           setWorkingSince((p) => (p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() }));
         }
         // Une question de l'agent (AskUserQuestion, approbation Codex, plan à
@@ -1929,15 +1951,16 @@ export default function App() {
           && !notifiedRequestsRef.current.has(msg.event.requestId)) {
           notifiedRequestsRef.current.add(msg.event.requestId);
           const asked = allThreadsRef.current?.find?.((x: any) => x.id === msg.threadId);
-          notifyThread(msg.threadId, "Question de l’agent", `${msg.event.title}${asked?.title ? ` — « ${asked.title} »` : ""}`);
+          notifyThread(msg.threadId, t(msg.event.interactionType === "approval" ? "notify.permission" : "signal.question"),
+            inChat(requestTitle(msg.event.title), asked?.title));
         }
         // Un spécialiste au budget d'échanges épuisé retient son message
         // (#94) : il attend un « Continuer », comme une question.
         if (msg.event.kind === "agent_message" && msg.event.direction === "sent" && msg.event.status === "paused"
           && !notifiedRequestsRef.current.has(`paused:${msg.event.messageId}`)) {
           notifiedRequestsRef.current.add(`paused:${msg.event.messageId}`);
-          const name = msg.event.peerTitle?.split(" · ")[0] || msg.event.peerProvider || "Le spécialiste";
-          notifyThread(msg.threadId, `${name} en pause`, "Budget d’échanges atteint : Continuer pour relancer.");
+          const name = msg.event.peerTitle?.split(" · ")[0] || msg.event.peerProvider || t("notify.specialist");
+          notifyThread(msg.threadId, t("signal.paused", { who: name }), t("notify.budget"));
         }
         if (msg.event.kind === "heartbeat") {
           // signal de vie : maintient l'indicateur "Working" ; tokens = sortie
@@ -2085,7 +2108,7 @@ export default function App() {
         for (const [requestId, mention] of [...pendingAgentMentions.current]) {
           if (mention.threadId !== msg.threadId || mention.sock === ws.current) continue;
           if (returnMention(requestId)) {
-            setAppBanner({ threadId: msg.threadId, text: t("app.send-refused", { reason: t("app.send-never-arrived") }), closable: true });
+            setAppBanner({ threadId: msg.threadId, text: t("app.send-refused", { reason: t("notice.lost") }), closable: true });
           }
         }
         const histEvents = (msg.events ?? []) as AgentEvent[];
@@ -2200,13 +2223,6 @@ export default function App() {
       }
       if (msg.type === "usage") {
         writeUsageSnapshot(msg as unknown as Usage);
-        window.dispatchEvent(new CustomEvent("usage-data", { detail: msg }));
-        const worst = worstOf(msg as any);
-        const dot = document.getElementById("usage-dot");
-        if (dot) {
-          dot.style.background = worst == null ? "transparent"
-            : worst >= 85 ? "var(--status-error)" : worst >= 60 ? "var(--status-warning)" : "var(--status-success)";
-        }
       }
       if (msg.type === "providerStatus") {
         setProviderList(msg.providers ?? []);
@@ -2242,19 +2258,6 @@ export default function App() {
         } else {
           setAppBanner((b) => b && b.text === cliBannerText.current ? null : b);
           cliBannerText.current = null;
-        }
-      }
-      if (msg.type === "permissionRequest") {
-        setEvents((p) => ({
-          ...p,
-          [msg.threadId]: [...(p[msg.threadId] ?? []), {
-            kind: "permission", requestId: msg.requestId, toolName: msg.toolName,
-            input: msg.input, answered: null, ts: Date.now(),
-          } as any],
-        }));
-        {
-          const asked = allThreadsRef.current?.find?.((x: any) => x.id === msg.threadId);
-          notifyThread(msg.threadId, "Autorisation demandée", `${msg.toolName}${asked?.title ? ` dans « ${asked.title} »` : ""}`);
         }
       }
       if (msg.type === "reviewResult") {
@@ -2339,7 +2342,7 @@ export default function App() {
           const previousRunContinues = msg.requestType === "send" && ["REQUEST_BUSY", "REQUEST_CANCELLED"].includes(msg.code) &&
             (confirmedRunsRef.current.has(refusedId) || (msg.code === "REQUEST_BUSY" && threadsRef.current.some((thread) => thread.id === refusedId && thread.status === "running")));
           if (!previousRunContinues) setWorkingSince((p) => (p[refusedId] == null ? p : { ...p, [refusedId]: null }));
-          setAppBanner({ text: String(msg.message ?? t("app.send-reason-unknown")), closable: true,
+          setAppBanner({ text: String(msg.message ?? t("notice.no-reason")), closable: true,
             requestType: msg.requestType, threadId: refusedId, projectRoot: msg.projectRoot || undefined });
         }
         const failedLink = actionError && [...pendingLinkedCreations.current.entries()].find(
@@ -2361,12 +2364,12 @@ export default function App() {
           pendingResend.current = null;
           setEvents((p) => ({ ...p, [pr.threadId]: pr.snapshot }));
           returnToComposer(pr.threadId, pr.turn);
-          setAppBanner({ text: String(msg.message ?? "Modification impossible"), closable: true });
+          setAppBanner({ text: String(msg.message ?? t("notice.edit-failed")), closable: true });
         }
         const revert = pendingRevert.current;
         if (actionError && revert && revert.threadId === msg.threadId) {
           pendingRevert.current = null;
-          setAppBanner({ text: String(msg.message ?? "Retour impossible"), closable: true });
+          setAppBanner({ text: String(msg.message ?? t("notice.revert-failed")), closable: true });
         }
       }
   }
@@ -2401,10 +2404,10 @@ export default function App() {
     };
     const onQaOpen = (e: Event) => {
       const d = (e as CustomEvent).detail ?? {};
-      // un Quick Ask vit déjà (ouvert ou minimisé) : y ajouter le contexte
-      // au lieu d'écraser la conversation
-      if (qaModeRef.current !== "closed" && d.context) {
-        window.dispatchEvent(new CustomEvent("qa-add-context", { detail: { context: d.context } }));
+      // une question rapide vit déjà (ouverte ou repliée) : on y ajoute ce
+      // qui arrive au lieu d'écraser la conversation
+      if (qaModeRef.current !== "closed") {
+        window.dispatchEvent(new CustomEvent("qa-add-context", { detail: { context: d.context, draft: d.draft } }));
         setQaMode("open");
         return;
       }
@@ -2422,8 +2425,8 @@ export default function App() {
     const onKernelPanel = () => switchToSurface("noyau");
     // Sélection dans la surface Noyau → contexte du chat, comme le lecteur PDF.
     const onKernelAddToChat = (e: Event) => {
-      const text = (e as CustomEvent).detail?.text;
-      if (typeof text === "string" && text.trim()) attachContextToChat(text);
+      const { text, name } = (e as CustomEvent<{ text?: string; name?: string } | undefined>).detail ?? {};
+      if (typeof text === "string" && text.trim()) attachContextToChat(text, { name });
     };
     const onAutoReviewToggle = () => {
       setSettings((s) => ({ ...s, autoReview: { ...s.autoReview, enabled: !s.autoReview.enabled } }));
@@ -2443,7 +2446,7 @@ export default function App() {
       const turn: QueuedTurn = {
         id: crypto.randomUUID(),
         prompt,
-        display: "⟳ Correction demandée par le vérificateur",
+        display: t("review.fix-message"),
         provider: th.provider,
         model: "",
         effort: "",
@@ -2469,17 +2472,6 @@ export default function App() {
     const refuseAnswer = (detail: { accepted?: boolean }) => {
       detail.accepted = false;
       sayOffline(t("app.answer-not-sent"));
-    };
-    const onPermAnswer = (e: Event) => {
-      const detail = (e as CustomEvent).detail ?? {};
-      const { threadId, requestId, allow } = detail;
-      if (ws.current?.readyState !== 1) return refuseAnswer(detail);
-      ws.current.send(JSON.stringify({ type: "permissionResponse", requestId, allow }));
-      setEvents((p) => ({
-        ...p,
-        [threadId]: (p[threadId] ?? []).map((ev: any) =>
-          ev.kind === "permission" && ev.requestId === requestId ? { ...ev, answered: allow } : ev),
-      }));
     };
     const onInteractionAnswer = (e: Event) => {
       // réponse à un événement interaction (plan 025, step 5) : la réponse —
@@ -2531,14 +2523,15 @@ export default function App() {
       setQaMode("open");
     };
     const onNotebookFigure = (e: Event) => {
-      const d = (e as CustomEvent).detail ?? {};
-      if (typeof d.dataURL !== "string" || ws.current?.readyState !== 1) return;
-      pastedImages.attach(composerDraftKey(activeIdRef.current, activeProjectRef.current), d.dataURL,
-        { name: String(d.name ?? ""), text: String(d.text ?? "") });
-      d.accepted = true;
+      const detail = (e as CustomEvent<NotebookFigureToChat>).detail;
+      if (ws.current?.readyState !== 1) return;
+      const { dataURL, name, text, notes } = detail;
+      pastedImages.attach(composerDraftKey(activeIdRef.current, activeProjectRef.current), dataURL, { name, text, notes });
+      detail.accepted = true;
     };
     const onOpenPalette = () => setPaletteOpen(true);
     const onUsageToggle = () => setUsageOpen((v) => !v);
+    const onOpenSettings = (e: Event) => openSettings((e as CustomEvent<{ section?: string }>).detail?.section);
     // Carte « Proposition de spécialiste » (propose_specialist) : rien n'est
     // enregistré avant ce clic. « Modifier » garde la fiche puis l'ouvre.
     const onSpecialisteProposition = (e: Event) => {
@@ -2575,7 +2568,6 @@ export default function App() {
       "kernel-panel-open": onKernelPanel,
       "kernel-add-to-chat": onKernelAddToChat,
       "results-recipes-on": onResultsRecipesOn,
-      "permission-answer": onPermAnswer,
       "interaction-answer": onInteractionAnswer,
       "correct-issues": onCorrectIssues,
       "request-review": onRequestReview,
@@ -2583,6 +2575,7 @@ export default function App() {
       "quick-ask-toggle": onQaToggle,
       "notebook-figure-to-chat": onNotebookFigure,
       "usage-toggle": onUsageToggle,
+      [OPEN_SETTINGS]: onOpenSettings,
     });
   }
 
@@ -2809,13 +2802,12 @@ export default function App() {
         // on lit l'état courant via la ref pour décider, puis on commit les deux.
         const existing = atelierTabsRef.current.find((t) => t.url === abs);
         if (existing) {
-          // Fichier DÉJÀ ouvert : setActiveTab ne suffit pas. Revenir à la
-          // galerie par le rail (switchToSurface) ne touche pas `activeTab` —
-          // l'app croit encore être sur ce document pendant que la galerie est
-          // à l'écran. Re-poser la même valeur est alors un no-op React :
-          // l'effet de réconciliation ne rejoue pas et RIEN ne se passe
-          // (vécu 2026-08-24). On demande donc l'activation au workspace par
-          // le même canal que la barre d'onglets, qui agit à id inchangé.
+          // Fichier DÉJÀ ouvert : setActiveTab ne suffit pas. Une autre surface
+          // peut être devant sans que `activeTab` ait bougé. Re-poser la même
+          // valeur est alors un no-op React : l'effet de réconciliation ne
+          // rejoue pas et RIEN ne se passe (vécu 2026-08-24). On demande donc
+          // l'activation au workspace par le même canal que la barre
+          // d'onglets, qui agit à id inchangé.
           setActiveTab(existing.id);
           setLayout((l) => (l === "chat" ? "split" : l));
           window.dispatchEvent(new CustomEvent("workspace-select-tab", {
@@ -3378,7 +3370,7 @@ export default function App() {
   const tourContext = useRef<TourAppContext | null>(null);
   useLayoutEffect(() => {
     tourContext.current = {
-      activeProject, atelierUrl, openFileTab, selectProject, selectSurfaceFromBar, switchToSurface, addProject,
+      activeProject, atelierUrl, openFileTab, selectProject: openProject, selectSurfaceFromBar, switchToSurface, addProject,
       closeOverlays: () => { setShowSettings(false); setProjectsHome(null); setPaletteOpen(false); setGalleryFullscreen(false); closeSetupWelcome(); },
       setProjects, setActiveView, setLayout, setActiveTab,
     };
@@ -3416,6 +3408,7 @@ export default function App() {
     setEvents((p) => ({ ...p, [id]: [] }));
     discussionNavigation.current = isDiscussionRoot(projectRoot);
     if (projectRoot) setActiveProject(projectRoot);
+    setActiveView("chats");
     setNewChatRequest(null);
   }
 
@@ -3695,7 +3688,7 @@ export default function App() {
   /** Message que le serveur n'a pas pris : la bulle quitte la conversation, son
    *  texte et ses fichiers reviennent au champ, et un seul avis dit pourquoi. */
   function onSendRefused({ threadId, payload, turn }: OutgoingMessage, reason: string | null) {
-    const why = reason ?? t("app.send-never-arrived");
+    const why = reason ?? t("notice.lost");
     const running = confirmedRunsRef.current.has(threadId)
       || threadsRef.current.some((thread) => thread.id === threadId && thread.status === "running");
     if (!running) settleRuns([threadId]);
@@ -3704,7 +3697,7 @@ export default function App() {
       && !("provisional" in event.meta) && event.meta.messageId === turn.id);
     if (taken) {
       // Déjà écrit dans la conversation : il s'y lit, il n'y a rien à rendre.
-      setAppBanner({ requestType: "send", threadId, text: t("app.send-failed", { reason: why }), closable: true });
+      setAppBanner({ requestType: "send", threadId, title: t("delivery.failed"), text: why, closable: true });
       return;
     }
     // Changement d'agent refusé : la nouvelle conversation n'existe nulle part
@@ -3749,7 +3742,7 @@ export default function App() {
       provider, model: "", effort: "",
       permissionMode: settings?.permissionMode ?? settingsRef.current.defaultPermissionMode,
     };
-    const { liveContext, ...turn } = newTurn(text, choice, attachmentsOfMessage(original));
+    const { liveContext, ...turn } = newTurn(text, choice, resentAttachments(original));
     // Le contexte vivant ne s'invite pas dans un message qui n'en avait pas.
     return liveContext && original?.kind === "user" && original.liveContext ? { ...turn, liveContext } : turn;
   }
@@ -3932,7 +3925,7 @@ export default function App() {
     if (nativeCommand?.name === "plugins") {
       const capabilities = providerList.find((entry) => entry.id === provider)?.capabilities;
       if (!(capabilities?.plugins ?? provider === "codex")) {
-        void showInfo(`${provider} ne fournit pas de plugins dans ce chat.`);
+        void showInfo(t("chat.no-plugins", { agent: providerName(provider) }));
         return true;
       }
       setPluginsOpen(true);
@@ -3946,10 +3939,10 @@ export default function App() {
     if (nativeCommand?.name === "status") {
       const currentUsage = activeId ? usageByThread[activeId] : null;
       const context = currentUsage?.context != null
-        ? ` · contexte ${Math.round(currentUsage.context / 1000)}k`
+        ? ` · ${t("chat.context-used", { n: compactNumber(currentUsage.context) })}`
         : "";
       void showInfo(
-        `${activeThread?.provider ?? provider} · ${model || "modèle par défaut"} · ${effort || "effort auto"} · ${permissionMode}${context}`,
+        `${providerName(activeThread?.provider ?? provider)} · ${model || t("chat.default-model")} · ${effort ? effortName(effort) : t("chat.auto-effort")} · ${permissionName(permissionMode)}${context}`,
       );
       return true;
     }
@@ -4261,11 +4254,11 @@ export default function App() {
   const projectMenu = useMemo(() => ({
     recents: recentRoots.filter((root) => root !== activeProject).slice(0, 5)
       .map((root) => ({ root, name: projectName(root, projMeta[root]) })),
-    onSelect: (root: string) => { setActiveView("chats"); selectProject(root); },
+    onSelect: openProject,
     onAll: openProjectsHome,
     onOpenFolder: () => { void addProject(); },
     onNew: () => setProjectsHome("new"),
-  }), [recentRoots, activeProject, projMeta, selectProject, addProject, setActiveView, openProjectsHome]);
+  }), [recentRoots, activeProject, projMeta, openProject, addProject, openProjectsHome]);
 
   // Research Home (plan 017) : modèle dérivé pur + vrais workflows, calculés
   // uniquement quand aucun thread n'est actif (la timeline monte l'accueil à
@@ -4522,6 +4515,7 @@ export default function App() {
       onSetLayout={setLayout}
       onOpenPalette={handleOpenPalette}
       onQuickAsk={handleQuickAsk}
+      quickAsk={qaMode === "min" ? qaSign : null}
       activeSurface={activeSurface}
       showAtelier={showAtelier}
       showExplorer={showExplorer}
@@ -4650,8 +4644,9 @@ export default function App() {
         </LazyBoundary>}
       </>
   );
-  // Colonne unifiée (variante A, 2026-11-08) : rangées nommées en haut,
-  // autres projets et réglages en bas, autour du panneau de vue.
+  // Colonne unifiée (variante A, 2026-11-08) : le projet, la recherche et les
+  // rangées nommées en haut, les autres projets et les réglages en bas. Entre
+  // les deux, les chats ou la vue choisie : rien d'autre ne bouge.
   const discussionsActive = activeView === "chats" && isDiscussionContext(activeProject);
   const sideNavNode = (
     <LazyBoundary fallback={<div className="scol-nav scol-nav-skel" aria-hidden="true" />}>
@@ -4663,7 +4658,7 @@ export default function App() {
       <SideBottom
         projects={projects}
         meta={projMeta}
-        headerProject={activeView === "chats" && !discussionsActive ? activeProject : null}
+        headerProject={isDiscussionContext(activeProject) ? null : activeProject}
         discussionsActive={discussionsActive}
         signals={railView?.signals}
         running={runningProjects}
@@ -4679,44 +4674,57 @@ export default function App() {
       />
     </LazyBoundary>
   );
-  const viewPanelNode = compact ? null : activeView === "highlights" ? (
-          <HighlightsPanel
-            highlights={highlights}
-            threads={allThreads}
-            projMeta={projMeta}
-            filterProject={hlFilterProject}
-            onSetFilterProject={setHlFilterProject}
-            onRemove={(id) => {
-              setHighlights((list) => list.filter((h) => h.id !== id));
-              if (ws.current?.readyState === 1) {
-                ws.current.send(JSON.stringify({ type: "removeHighlight", id }));
-              }
-            }}
-            onOpenChat={(threadId, projectRoot) => {
-              setActiveView("chats");
-              selectThread(threadId, projectRoot);
-            }}
-            onExport={async () => {
-              const md = buildHighlightsMarkdown(highlights);
-              try {
-                await navigator.clipboard.writeText(md);
-                showSuccess(t("highlights.export-copied"));
-              } catch {
-                void showError(t("action.copy-failed"));
-              }
-            }}
-            onCompact={() => setCompact(true)}
-          />
-  ) : activeView === "automations" ? (
-      <LazyBoundary fallback={<div className="sidebar" />}>
+  const sideView: SideView | undefined = activeView === "highlights" ? {
+    id: "highlights",
+    searchLabel: t("highlights.search"),
+    render: (query) => (
+      <LazyBoundary fallback={null}>
+        <HighlightsPanel
+          highlights={highlights}
+          threads={allThreads}
+          query={query}
+          projectName={(root) => projectName(root, projMeta[root])}
+          filterProject={hlFilterProject}
+          onSetFilterProject={setHlFilterProject}
+          onRemove={(id) => {
+            setHighlights((list) => list.filter((h) => h.id !== id));
+            if (ws.current?.readyState === 1) {
+              ws.current.send(JSON.stringify({ type: "removeHighlight", id }));
+            }
+          }}
+          onOpenChat={(threadId, projectRoot) => {
+            setActiveView("chats");
+            selectThread(threadId, projectRoot);
+          }}
+          onExport={async () => {
+            const md = buildHighlightsMarkdown(highlights);
+            try {
+              await navigator.clipboard.writeText(md);
+              showSuccess(t("highlights.export-copied"));
+            } catch {
+              void showError(t("action.copy-failed"));
+            }
+          }}
+        />
+      </LazyBoundary>
+    ),
+  } : activeView === "automations" ? {
+    id: "automations",
+    searchLabel: t("automations.search"),
+    render: (query) => (
+      <LazyBoundary fallback={null}>
         <AutomationsPanel
           ws={ws.current}
+          automations={automations}
+          query={query}
           threads={allThreads.filter((thread) => !thread.agentLink)}
           favorites={favorites}
           projects={projects}
+          projectName={(root) => projectName(root, projMeta[root])}
+          providers={providerList}
+          defaultProvider={settings.defaultProvider}
           preferredThreadId={activeId}
           preferredProjectRoot={activeProject}
-          onCompact={() => setCompact(true)}
           onOpenThread={(thread) => {
             setActiveView("chats");
             selectThread(thread.id, thread.projectRoot);
@@ -4724,11 +4732,14 @@ export default function App() {
           }}
         />
       </LazyBoundary>
-  ) : (
+    ),
+  } : undefined;
+  const viewPanelNode = compact ? null : (
         <Sidebar
           nav={sideNavNode}
+          view={sideView}
           onCollapse={() => setCompact(true)}
-          onHome={activeProject && !isDiscussionContext(activeProject) ? () => selectProject(activeProject) : undefined}
+          onHome={activeProject && !isDiscussionContext(activeProject) ? () => openProject(activeProject) : undefined}
           projectMenu={projectMenu}
           onProjectSettings={setProjectSettingsRoot}
           projects={projects}
@@ -4746,7 +4757,10 @@ export default function App() {
           onSelect={selectThread}
           onNew={newThread}
           onNewChat={newChat}
-          onImportSession={threadActions.importSession}
+          onImportSession={(...session) => {
+            setActiveView("chats");
+            threadActions.importSession(...session);
+          }}
           onRemoveProject={(root) => {
             setProjects((prev) => prev.filter((r) => r !== root));
             if (activeProject === root) setActiveProject(null);
@@ -4774,20 +4788,15 @@ export default function App() {
   // ask, plugins, dialogue « nouveau chat », import d'article) doit forcer
   // la fermeture des webviews natives enfants de l'atelier (navigateur…) —
   // aucun z-index HTML ne peut les couvrir. `qaMode === "open"` seulement :
-  // "min" est un état volontaire et persistant (Quick Ask réduit en
-  // arrière-plan pendant qu'on travaille dans l'atelier) qui ne rend rien à
-  // l'écran (QuickAsk.tsx : `if (minimized) return null`) — le compter
-  // comme surcouche cacherait le navigateur/terminal sans raison.
+  // "min" est un état volontaire et persistant (question rapide repliée
+  // pendant qu'on travaille dans l'atelier) qui ne montre qu'un signe dans la
+  // barre du haut — le compter comme surcouche cacherait le
+  // navigateur/terminal sans raison.
   //
-  // Passés en revue et ÉCARTÉS (même voile Base UI plein écran, mais état
-  // profondément local, pas branché ici — voir fix-finale-report.md pour le
-  // détail) : les dialogues de `git/GitCommitsView.tsx` et
-  // `git/GitToolbar.tsx` (5+ booléons `useState` par fichier), le
-  // `pageDraft` de `KnowledgeSurface.tsx`, et `expandedIndex` dans
-  // `chat/ImageViewPreview.tsx` (une instance par message affiché).
-  // `RemoteDevicesPanel` est écarté aussi, mais pour une autre raison :
-  // il ne se rend que sous `settings/sections/General.tsx`, donc déjà
-  // couvert par `showSettings`.
+  // Les fenêtres dont l'état reste local (dialogues de Git, brouillon de page,
+  // image en grand) ne sont pas listées : la page du navigateur les suit
+  // elle-même (lib/pageCover.ts). `RemoteDevicesGroup` ne se rend que dans les
+  // réglages, déjà couverts par `showSettings`.
   const overlayOpen = galleryFullscreen || showSettings || paletteOpen || qaMode === "open" || pluginsOpen
     || newChatRequest != null || articleDialogOpen || projectSettingsRoot != null || setupWelcomeOpen
     || projectsHome != null;
@@ -4814,9 +4823,9 @@ export default function App() {
             onOpen={(root) => {
               setProjectsHome(null);
               // déjà ouvert (premier projet au lancement) : on garde son fil
+              if (root !== activeProject) { openProject(root); return; }
               setActiveView("chats");
-              if (root === activeProject) markProjectOpened(root);
-              else selectProject(root);
+              markProjectOpened(root);
             }}
             onProjectSettings={(root) => { setProjectsHome(null); setProjectSettingsRoot(root); }}
             onRemoveProject={handleRemoveProject}
@@ -4858,6 +4867,7 @@ export default function App() {
         </LazyBoundary>
       )}
       <UnsavedDocumentsGuard />
+      <PictureHost />
       {paletteOpen && (
         <LazyBoundary fallback={null}>
           <CommandPalette context={paletteContext} onClose={() => setPaletteOpen(false)} />
@@ -4866,13 +4876,14 @@ export default function App() {
       {qaMode !== "closed" && (
         <LazyBoundary fallback={null}>
           <QuickAsk
-            open={qaMode === "open"}
             minimized={qaMode === "min"}
             draft={qaDraft}
             context={qaContext}
             activeThreadId={activeId}
             activeProject={activeProject}
             providers={providerList}
+            providerOrder={settings.providerOrder}
+            hiddenProviders={settings.hiddenProviders}
             customModels={settings.customModels}
             defaultModels={settings.defaultModel}
             defaultEfforts={settings.defaultEffort}
@@ -4880,10 +4891,18 @@ export default function App() {
             onMinimize={() => setQaMode("min")}
             onClose={() => setQaMode("closed")}
             onInject={(text) => {
-              setAttachments((l) => addAttachment(l, { name: "Quick Ask", lines: null, text }));
+              setAttachments((l) => addAttachment(l, { name: t("qa.title"), lines: null, text }));
             }}
+            onSign={setQaSign}
             onPromote={threadActions.promoteQuickAsk}
             saveImage={pastedImages.save}
+            onPromoted={(threadId) => {
+              const thread = allThreadsRef.current.find((entry) => entry.id === threadId);
+              setQaMode("closed");
+              setActiveView("chats");
+              selectThread(threadId, thread?.projectRoot ?? activeProjectRef.current ?? "");
+              setLayout((current) => current === "atelier" ? "split" : current);
+            }}
           />
         </LazyBoundary>
       )}
@@ -4893,7 +4912,11 @@ export default function App() {
       {pluginsOpen &&
         <LazyBoundary fallback={null}>
           <PluginPanel plugins={plugins} loading={pluginsLoading} error={pluginsError} socket={ws.current} projectRoot={activeProject ?? ""}
-            onRetry={() => requestPlugins(activeProject ?? "")} onClose={() => setPluginsOpen(false)} />
+            onReload={() => requestPlugins(activeProject ?? "")} onClose={() => setPluginsOpen(false)}
+            onMention={(name) => {
+              setPluginsOpen(false);
+              window.dispatchEvent(new CustomEvent("chat-compose-append", { detail: { text: `@${name} `, inline: true } }));
+            }} />
         </LazyBoundary>
       }
     </>
@@ -4915,7 +4938,6 @@ export default function App() {
       rail={<RenderBoundary>{railNode}</RenderBoundary>}
       viewPanel={viewPanelNode == null ? null : (
         <div className="scol">
-          {activeView !== "chats" && <div className="scol-top"><RenderBoundary>{sideNavNode}</RenderBoundary></div>}
           <div className="scol-main"><RenderBoundary>{viewPanelNode}</RenderBoundary></div>
           <RenderBoundary>{sideBottomNode}</RenderBoundary>
         </div>
@@ -5158,7 +5180,7 @@ export default function App() {
         promptSource={composerPromptSource}
         count={readingAnnotations.length} disabled={!wsReady || (!activeProject && !activeId)}
         working={activeId ? workingSince[activeId] != null : false}
-        feedback={!wsReady ? "Connexion au chat interrompue. Le brouillon est conservé." : activeBanner?.text}
+        feedback={!wsReady ? t("notice.offline-draft") : activeBanner ? [activeBanner.title, activeBanner.text].filter(Boolean).join(" : ") : undefined}
         onSend={sendFromReading}
         files={attachments.filter(attachment => !attachment.pdfAnnotation).map(attachment => attachment.name)}
         onAttach={() => {
@@ -5173,19 +5195,22 @@ export default function App() {
           attachments: draft.attachments.filter(attachment => !attachment.pdfAnnotation),
         }))}
       /></LazyBoundary>}
-      <RevertConfirmDialog
-        open={revertQuestion != null}
-        title={t(revertQuestion?.reason === "unknown" ? "chat.revert-unknown-title" : "chat.revert-modified-title")}
-        description={t(revertQuestion?.reason === "unknown" ? "chat.revert-unknown-help" : "chat.revert-modified-help")}
-        confirmLabel={t("chat.revert-anyway")}
-        paths={revertQuestion?.paths}
-        onCancel={() => { setRevertQuestion(null); threadActions.cancelRevert(); }}
-        onConfirm={() => { setRevertQuestion(null); threadActions.confirmRevert(); }}
-      />
+      {revertQuestion && (
+        <RevertConfirmDialog
+          title={t(revertQuestion.reason === "unknown" ? "chat.revert-unknown-title" : "chat.revert-modified-title")}
+          description={t(revertQuestion.reason === "unknown" ? "chat.revert-unknown-help" : "chat.revert-modified-help")}
+          confirmLabel={t("chat.revert-anyway")}
+          paths={revertQuestion.paths}
+          onCancel={() => { setRevertQuestion(null); threadActions.cancelRevert(); }}
+          onConfirm={() => { setRevertQuestion(null); threadActions.confirmRevert(); }}
+        />
+      )}
       {newChatRequest && (
         <NewChatProviderDialog
-          providers={providerList}
+          agents={newChatAgents(providerList, settings)}
+          usual={settings.defaultProvider}
           onCreate={(provider) => createChat(newChatRequest.projectRoot, provider)}
+          onSetUp={() => { setNewChatRequest(null); openSettingsAt("modeles"); }}
           onClose={() => setNewChatRequest(null)}
         />
       )}

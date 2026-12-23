@@ -13,7 +13,7 @@ import {
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import { RowButton } from "./ui/RowButton";
 
-import { CheckIcon, FileIcon, MessageSquareIcon, XIcon } from "lucide-react";
+import { CheckIcon, FileIcon, ListChecksIcon, MessageSquareIcon, XIcon } from "lucide-react";
 export const MAX_PASTILLES = 5;
 /** Un succès s'efface ; un échec attend qu'on le regarde. */
 export const DONE_LINGER_MS = 10_000;
@@ -22,33 +22,28 @@ export type ActivityItem = {
   id: string;
   kind: "agent" | "article";
   label: string;
-  /** null = indéterminé (l'anneau tourne au lieu de se remplir) */
-  ratio: number | null;
-  state: "running" | "done" | "failed";
+  /** Seul ce qui tourne a un arc ; le reste est un cercle fermé, immobile. */
+  state: "running" | "review" | "done" | "failed";
   projectColor?: string;
   detail: string;
   onOpen: () => void;
 };
 
-function ring(ratio: number | null, state: ActivityItem["state"]) {
-  const circumference = 2 * Math.PI * 15;
-  const stroke = state === "failed"
-    ? "color-mix(in srgb, var(--status-error) 60%, transparent)"
-    : state === "done"
-      ? "color-mix(in srgb, var(--status-success) 60%, transparent)"
-      : "var(--accent)";
-  const dash = ratio === null
-    ? `${circumference * 0.22} ${circumference}`
-    : `${circumference * Math.min(1, Math.max(0, ratio))} ${circumference}`;
+const RING = 2 * Math.PI * 15;
+const RING_STROKE: Record<ActivityItem["state"], string> = {
+  running: "var(--bg-ctl)",
+  review: "var(--border-strong)",
+  done: "color-mix(in srgb, var(--status-success) 60%, transparent)",
+  failed: "color-mix(in srgb, var(--status-error) 60%, transparent)",
+};
+
+function ring(state: ActivityItem["state"]) {
   return (
     <svg className="rail-act-ring" viewBox="0 0 34 34" aria-hidden="true">
-      <circle cx="17" cy="17" r="15" fill="none" stroke="var(--bg-ctl)" strokeWidth="1.5" />
-      {state !== "done" && state !== "failed" && (
-        <circle cx="17" cy="17" r="15" fill="none" stroke={stroke} strokeWidth="1.5"
-          strokeLinecap="round" strokeDasharray={dash} />
-      )}
-      {(state === "done" || state === "failed") && (
-        <circle cx="17" cy="17" r="15" fill="none" stroke={stroke} strokeWidth="1.5" />
+      <circle cx="17" cy="17" r="15" fill="none" stroke={RING_STROKE[state]} strokeWidth="1.5" />
+      {state === "running" && (
+        <circle cx="17" cy="17" r="15" fill="none" stroke="var(--accent)" strokeWidth="1.5"
+          strokeLinecap="round" strokeDasharray={`${RING * 0.22} ${RING}`} />
       )}
     </svg>
   );
@@ -56,31 +51,42 @@ function ring(ratio: number | null, state: ActivityItem["state"]) {
 
 function glyph(item: ActivityItem) {
   const Glyph = item.state === "failed" ? XIcon : item.state === "done" ? CheckIcon
-    : item.kind === "article" ? FileIcon : MessageSquareIcon;
+    : item.state === "review" ? ListChecksIcon
+      : item.kind === "article" ? FileIcon : MessageSquareIcon;
   return <Glyph className="rail-act-glyph" />;
 }
 
-/** Les conversions d'article, converties en pastilles. Exporté pour les tests. */
-export function articleItems(jobs: ArticleJob[]): ActivityItem[] {
-  return jobs.map((job) => ({
-    id: job.requestId,
-    kind: "article" as const,
-    label: fileName(job.path),
-    // MinerU ne compte pas les pages : la conversion est indéterminée, mais
-    // l'écriture qui suit est brève et se montre pleine.
-    ratio: job.phase === "writing" ? 0.9 : job.phase === "done" ? 1 : null,
-    state: job.phase === "error" ? "failed" : job.phase === "done" ? "done" : "running",
-    // L'infobulle du rail dit l'étape en cours : c'est souvent le seul endroit
-    // regardé pendant qu'une conversion tourne en arrière-plan.
-    detail: job.phase === "error"
-      ? t("rail.act-failed")
-      : job.phase === "done"
-        ? t("kbs.job-done")
-        : job.phase === "converting"
-          ? stageLabel(job)
-          : t("rail.act-converting"),
-    onOpen: () => openArticleDialog(job.requestId),
-  }));
+/** Ce qu'un import a à dire ici : il tourne, il attend un accord, il a échoué
+ *  ou il vient d'aboutir. Un PDF encore en file, un doublon ou un brouillon
+ *  écarté ne tournent pas : la file de Ragdoc les montre. */
+const ARTICLE_STATE: Partial<Record<ArticleJob["phase"], ActivityItem["state"]>> = {
+  converting: "running", writing: "running", ready: "review", error: "failed", done: "done",
+};
+
+/** L'infobulle dit l'étape en cours : c'est souvent le seul endroit regardé
+ *  pendant qu'une conversion tourne en arrière-plan. */
+function articleDetail(job: ArticleJob) {
+  switch (job.phase) {
+    case "error": return t("rail.act-failed");
+    case "done": return t("kbs.job-done");
+    case "ready": return t("rail.act-review");
+    case "converting": return stageLabel(job);
+    default: return t("rail.act-converting");
+  }
+}
+
+function articleItems(jobs: ArticleJob[]): ActivityItem[] {
+  return jobs.flatMap((job) => {
+    const state = ARTICLE_STATE[job.phase];
+    return state ? [{
+      id: job.requestId,
+      kind: "article" as const,
+      label: fileName(job.path),
+      state,
+      detail: articleDetail(job),
+      onOpen: () => openArticleDialog(job.requestId),
+    }] : [];
+  });
 }
 
 export default function RailActivity(p: {
@@ -100,7 +106,6 @@ export default function RailActivity(p: {
     id: `agent:${root}`,
     kind: "agent" as const,
     label: root.split("/").pop() ?? root,
-    ratio: null,
     state: "running" as const,
     projectColor: p.meta[root]?.color,
     detail: t("rail.act-agent"),
@@ -132,10 +137,10 @@ export default function RailActivity(p: {
           key={item.id}
           className={`rail-act ${item.state}`}
           style={{ "--act-c": item.projectColor ?? "var(--accent)" } as React.CSSProperties}
-          title={`${item.label} — ${item.detail}`}
+          title={`${item.label} · ${item.detail}`}
           onClick={item.onOpen}
         >
-          {ring(item.ratio, item.state)}
+          {ring(item.state)}
           {glyph(item)}
           {item.projectColor && <span className="rail-act-tick" />}
         </RowButton>
@@ -149,7 +154,7 @@ export default function RailActivity(p: {
           trigger={<RowButton className="rail-act-more">+{overflow}</RowButton>}
           items={items.slice(MAX_PASTILLES).map((item) => ({
             key: item.id,
-            label: `${item.label} — ${item.detail}`,
+            label: `${item.label} · ${item.detail}`,
             onSelect: item.onOpen,
           }))}
         />

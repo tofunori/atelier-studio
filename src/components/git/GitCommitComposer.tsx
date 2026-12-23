@@ -10,12 +10,12 @@ import {
 import { Spinner } from "../shadcn/spinner";
 import { Textarea } from "../shadcn/textarea";
 import { Button } from "../ui/Button";
+import { gitText } from "./gitText";
 import type { GitSurfaceController } from "./useGitSurfaceController";
 
 export function GitCommitComposer({ controller }: { controller: GitSurfaceController }) {
   const {
     stagedCount,
-    status,
     commitMsg,
     commitDescription,
     generationScope,
@@ -40,7 +40,7 @@ export function GitCommitComposer({ controller }: { controller: GitSurfaceContro
       ? t("git.regenerate-ai")
       : t("git.generate-ai");
   const descriptionLabel = showDescription ? t("git.hide-description") : t("git.add-description");
-  const commitLabel = t("git.commit-branch", { branch: status?.branch ?? t("git.branch-fallback") });
+  const commitLabel = gitText().commitOn(controller.branch);
 
   return (
     <form className="git-commit-zone" onSubmit={(event) => {

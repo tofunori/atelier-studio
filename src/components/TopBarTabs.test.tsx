@@ -163,7 +163,7 @@ describe("TopBarTabs", () => {
   it("ferme par la croix, qui nomme le fichier qu'elle ferme", () => {
     const onCloseTab = vi.fn();
     renderUi(<TopBarTabs {...props({ onCloseTab })} />);
-    const croix = screen.getByRole("button", { name: `${t("action.close-tab")} — intro_en.tex` });
+    const croix = screen.getByRole("button", { name: `${t("action.close-tab")} · intro_en.tex` });
     fireEvent.click(croix);
     expect(onCloseTab).toHaveBeenCalledWith("document:t2");
   });

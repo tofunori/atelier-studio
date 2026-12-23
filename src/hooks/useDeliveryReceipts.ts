@@ -274,14 +274,15 @@ export function useDeliveryReceipts(
     } else if ((receiptRetryAttemptsRef.current.get(clientMessageId) ?? 0) > 0 && ws.current?.readyState === 1) {
       scheduleReceiptStatus(clientMessageId, ws.current);
     }
-    const shortId = clientMessageId.slice(0, 8);
     if (status === "uncertain") {
       setAppBanner({
         requestType: "sendReceipt",
         clientMessageId,
         threadId: state.threadId,
-        text: `Envoi ${shortId} : effet fournisseur incertain après redémarrage. Vérifier avant de renvoyer.`,
-        actionLabel: "Vérifier l’état",
+        uncertain: true,
+        title: t("notice.to-check"),
+        text: t("notice.uncertain"),
+        actionLabel: t("notice.check"),
         onAction: () => { if (ws.current?.readyState === 1) requestReceiptStatus(ws.current, clientMessageId); },
         closable: true,
       });
@@ -290,9 +291,8 @@ export function useDeliveryReceipts(
         requestType: "sendReceipt",
         clientMessageId,
         threadId: state.threadId,
-        text: status === "unknown"
-          ? t("app.send-never-arrived")
-          : t("app.send-failed", { reason: state.issue || t("app.send-reason-unknown") }),
+        title: t(status === "unknown" ? "notice.to-check" : "delivery.failed"),
+        text: status === "unknown" ? t("notice.lost") : state.issue || t("notice.no-reason"),
         closable: true,
       });
     } else {

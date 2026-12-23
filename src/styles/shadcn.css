@@ -117,45 +117,27 @@
  * attributes. Keep motion in the Atelier token system instead of importing
  * a second animation preset or hard-coded durations. */
 @layer components {
+  /* Une fenêtre, un volet et leur voile : même fondu à l'entrée qu'à la sortie.
+   * Base UI pose data-open dès la première image ; sans la règle de
+   * data-starting-style, la fenêtre apparaissait d'un coup. */
   [data-slot="dialog-overlay"],
   [data-slot="alert-dialog-overlay"],
   [data-slot="sheet-overlay"] {
-    opacity: 0;
     transition: opacity var(--motion-fast) var(--ease-out);
   }
 
-  [data-slot="dialog-overlay"][data-open],
-  [data-slot="alert-dialog-overlay"][data-open],
-  [data-slot="sheet-overlay"][data-open] {
-    opacity: 1;
-  }
-
-  [data-slot="sheet-content"] {
-    opacity: 1;
-  }
-
-  [data-slot="dialog-content"] {
-    opacity: 0;
-    transform: scale(0.98);
-    transition: opacity var(--motion-fast) var(--ease-out),
-      transform var(--motion-fast) var(--ease-out);
-  }
-
+  [data-slot="dialog-content"],
   [data-slot="alert-dialog-content"] {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(0.98);
     transition: opacity var(--motion-fast) var(--ease-out),
       transform var(--motion-fast) var(--ease-out);
   }
 
-  [data-slot="dialog-content"][data-open] {
-    opacity: 1;
-    transform: scale(1);
+  :is([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"], [data-slot="dialog-content"], [data-slot="alert-dialog-content"]):is([data-starting-style], [data-ending-style]) {
+    opacity: 0;
   }
 
-  [data-slot="alert-dialog-content"][data-open] {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
+  :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]):is([data-starting-style], [data-ending-style]) {
+    transform: scale(0.98);
   }
 
   /* A11 (TRANS-12 / PRIM-20) : UNE entrée pour toutes les surfaces ancrées —
@@ -208,14 +190,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    [data-slot="dialog-content"] {
-      transform: none;
-    }
-
-    [data-slot="alert-dialog-content"] {
-      transform: translate(-50%, -50%);
-    }
-
+    :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]):is([data-starting-style], [data-ending-style]),
     [data-slot="popover-content"],
     [data-slot="dropdown-menu-content"],
     [data-slot="dropdown-menu-sub-content"],

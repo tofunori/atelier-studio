@@ -3,6 +3,8 @@
 // (lib/researchHome) : aucune requête, aucune donnée inventée ; toutes les
 // actions viennent d'App (vrais workflows uniquement). Composer inchangé
 // en dessous — pas de second champ de saisie ici.
+import { dayText } from "../lib/dateText";
+import { fmtDuration } from "../lib/duration";
 import { t } from "../lib/i18n";
 import { providerName } from "../lib/providerName";
 import {
@@ -40,30 +42,16 @@ export type ResearchHomeActions = {
 function relLabel(rel: HomeRelativeDate | null, short = false): string | null {
   if (!rel) return null;
   switch (rel.kind) {
-    case "now": return t("home.rel.now");
-    case "minutes": return t(short ? "home.age.min" : "home.rel.min", { n: rel.n });
-    case "hours": return t(short ? "home.age.hours" : "home.rel.hours", { n: rel.n });
-    case "days": return t(short ? "home.age.days" : "home.rel.days", { n: rel.n });
+    case "now": return t(short ? "time.short.now" : "time.just-now");
+    case "minutes": return short ? t("time.short.min", { n: rel.n }) : t("time.minutes-ago", { count: rel.n });
+    case "hours": return short ? t("time.short.h", { n: rel.n }) : t("time.hours-ago", { count: rel.n });
+    case "days": return short ? t("time.short.d", { n: rel.n }) : t("time.days-ago", { count: rel.n });
     case "date": {
       const d = new Date(rel.iso);
       if (Number.isNaN(d.getTime())) return rel.iso;
-      // colonne de dates d'une liste : « 7 juil. », l'année seulement si elle change
-      return short
-        ? d.toLocaleDateString(undefined, {
-            day: "numeric", month: "short",
-            ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}),
-          })
-        : d.toLocaleDateString();
+      return dayText(d);
     }
   }
-}
-
-function fmtDuration(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s} s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m} min`;
-  return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
 // maps EXHAUSTIVES (le compilateur exige chaque variante — pas de clé i18n
@@ -150,7 +138,7 @@ function AttentionList(p: { items: HomeAttentionItem[]; onResume: ResearchHomeAc
           return (
             <InlineNotice key={it.key} tone="warning">
               <span className="body">
-                <span>{it.title} — {t("home.status.interrupted")}</span>
+                <span>{it.title} · {t("home.status.interrupted")}</span>
                 {it.detail && <span className="d">{it.detail}</span>}
               </span>
               {it.threadId && it.projectRoot && (
@@ -233,7 +221,7 @@ export function ResearchHome(p: ResearchHomeBundle) {
             <RowButton
               key={a.rel}
               className="rh-row"
-              title={`${t("home.open-in-atelier")} — ${a.rel}`}
+              title={`${t("home.open-in-atelier")} · ${a.rel}`}
               onClick={() => actions.onOpenArtefact(a.rel)}
             >
               {/* Le nom d'abord, comme partout ailleurs dans l'app ; le dossier

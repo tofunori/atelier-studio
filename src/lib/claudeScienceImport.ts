@@ -11,13 +11,13 @@ const EVENT_IMPORT = "claude-science-import";
 
 export type ReponseImport = { requestId?: string; ok?: boolean; error?: string; specialistes?: SpecialisteClaudeScience[] };
 
-type CleEchec = "specialistes.import-offline" | "specialistes.import-timeout";
+type CleEchec = "common.offline" | "specialistes.import-timeout";
 
 function demander<R extends { requestId?: string }>(
   ws: WebSocket | null, type: string, evenement: string, echec: (cle: CleEchec) => R, delai: number,
   extra: Record<string, unknown> = {},
 ): Promise<R> {
-  if (!ws || ws.readyState !== SOCKET_OPEN) return Promise.resolve(echec("specialistes.import-offline"));
+  if (!ws || ws.readyState !== SOCKET_OPEN) return Promise.resolve(echec("common.offline"));
   return new Promise((resolve) => {
     const requestId = crypto.randomUUID();
     const finish = (r: R) => {
@@ -32,7 +32,7 @@ function demander<R extends { requestId?: string }>(
     const timer = window.setTimeout(() => finish(echec("specialistes.import-timeout")), delai);
     window.addEventListener(evenement, onEvent);
     try { ws.send(JSON.stringify({ ...extra, type, requestId })); }
-    catch { finish(echec("specialistes.import-offline")); }
+    catch { finish(echec("common.offline")); }
   });
 }
 

@@ -21,7 +21,7 @@
 [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"],
 [data-slot="select-content"], [data-slot="popover-content"],
 [data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"],
-.ui-menu-surface, .composer-menu, .suggest, .sel-toolbar, .anno-editor, .goal-bar-details {
+.ui-menu-surface, .composer-menu, .suggest, .sel-toolbar, .goal-bar-details {
   --border: var(--chrome-line);
   --border-subtle: var(--chrome-line);
   --sh-border: var(--chrome-line);
@@ -98,6 +98,8 @@
 .topbar-right { container-type: inline-size; container-name: topbar-documents; }
 .topbar-window-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .topbar-window-overflow { display: none; }
+/* question rapide repliée : la réponse est là, pas encore lue */
+.topbar-qa-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--accent); }
 .topbar-linux-win-controls { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; flex: none; }
 .topbar-linux-win-close.ui-iconbtn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--status-error) 20%, transparent);
@@ -259,7 +261,7 @@
 .topbar[data-chat-attached] .topbar-start > .project-chat-tabs > :not(.project-chat-tabs-list):not(.project-chat-tabs-spring),
 .topbar[data-atelier-attached] .topbar-right > :not(.topbar-atelier-tabs):not(.flex),
 .topbar-tabs .topbar-tab-more { align-self: flex-end; margin-bottom: calc((var(--tb-line) - var(--tb-h, var(--control-height))) / 2); }
-.topbar .topbar-tab-more, .topbar .topbar-layout-controls { --tb-h: var(--control-height-s); }
+.topbar .topbar-tab-more, .topbar :is(.topbar-layout-controls, .topbar-linux-win-controls) { --tb-h: var(--control-height-s); }
 .topbar .topbar-div { --tb-h: 16px; }
 .topbar:not([data-chat-attached]) .topbar-start,
 .topbar:not([data-atelier-attached]) .topbar-right { box-sizing: border-box; padding-top: 8px; }

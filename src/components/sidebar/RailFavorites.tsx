@@ -51,7 +51,7 @@ export default function RailFavorites(p: RailFavoritesProps) {
       ]}
       trigger={<IconButton
           className={`rail-favorite ${p.activeId === th.id ? "on" : ""}`}
-          label={`${title(th)} — ${project(th)}${stateText(th) ? ` — ${stateText(th)}` : ""}`} title={`${title(th)}\n${project(th)}${stateText(th) ? `\n${stateText(th)}` : ""}`} aria-pressed={p.activeId === th.id}
+          label={`${title(th)} · ${project(th)}${stateText(th) ? ` · ${stateText(th)}` : ""}`} title={`${title(th)}\n${project(th)}${stateText(th) ? `\n${stateText(th)}` : ""}`} aria-pressed={p.activeId === th.id}
           draggable onDragStart={e => { setDrag(th.id); e.dataTransfer.setData("text/plain", th.id); }}
           onDragEnd={() => setDrag(null)}
           onDragOver={e => { if (drag && drag !== th.id) e.preventDefault(); }}

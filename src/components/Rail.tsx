@@ -1,5 +1,6 @@
 import { isDiscussionContext } from "../lib/discussions";
 import { Fragment, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { formatPercent } from "../lib/formatNumber";
 import { t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import { projectName } from "../lib/projectsHome";
@@ -127,7 +128,7 @@ function RailProjects(p: RailProjectsProps) {
             className={`rail-proj ${m?.color ? "tinted" : ""} ${active ? "on" : ""} ${dragOver === root && dragRoot !== root ? "drag-over" : ""}`}
             style={{ "--proj-c": m?.color ?? "transparent" } as React.CSSProperties}
             aria-current={active ? "page" : undefined}
-            aria-label={signal ? `${name} — ${signalLabel(signal)}` : name}
+            aria-label={signal ? `${name} · ${signalLabel(signal)}` : name}
             data-signal={signal ?? undefined}
             draggable
             onDragStart={(e) => {
@@ -204,7 +205,7 @@ function RailUsage() {
   const detail = worstDetailOf(useSyncExternalStore(subscribeUsage, readUsageSnapshot));
   if (!detail) return null;
   const pct = Math.max(0, Math.min(100, detail.pct));
-  const label = `${t("usage.title")} · ${detail.name} ${Math.round(pct)} %`;
+  const label = `${t("usage.title")} · ${detail.name} ${formatPercent(pct)}`;
   return (
     <Tooltip label={label} placement="right">
       <RowButton className={`rail-usage ${pct >= 80 ? "high" : ""}`} aria-label={label}

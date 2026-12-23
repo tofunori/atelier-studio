@@ -1,19 +1,14 @@
 // Thread-level goal: compact controls stay attached to the prompt;
 // the complete objective remains available without truncation in the disclosure.
 import { useEffect, useRef, useState } from "react";
+import { fmtClock } from "../../lib/duration";
+import { formatNumber } from "../../lib/formatNumber";
 import { t } from "../../lib/i18n";
 import type { AgentEvent } from "../../lib/ws";
 import { Button, RowButton } from "../ui";
 
 import { ChevronDownIcon, PauseIcon, PencilIcon, PlayIcon, SquareIcon, TargetIcon } from "lucide-react";
 export type GoalInfo = NonNullable<Extract<AgentEvent, { kind: "goal" }>["goal"]>;
-
-export function fmtGoalTime(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
-  const m = Math.floor(s / 60);
-  return m < 60 ? `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`
-    : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-}
 
 export const GoalGlyph = ({ size = 16 }: { size?: number }) => (
   <TargetIcon size={size} />
@@ -65,10 +60,10 @@ export function GoalBar({ goal, working, open, onOpen, onGoal, onStop }: {
     <div className={`goal-bar ${state}${open ? " open" : ""}`}>
       <div className="goal-head">
         <span className="goal-bar-glyph" title={statusLabel}><GoalGlyph /></span>
-        <RowButton className="goal-bar-summary" title={t("goal.expand")} aria-label={`${t("goal.expand")} — ${statusLabel}`} aria-expanded={open} onClick={toggle}>
+        <RowButton className="goal-bar-summary" title={t("goal.expand")} aria-label={`${t("goal.expand")} · ${statusLabel}`} aria-expanded={open} onClick={toggle}>
           <span className="goal-bar-obj" title={goal.objective}>{goal.objective}</span>
         </RowButton>
-        <span className="goal-bar-time" title={t("goal.time")} aria-label={`${t("goal.time")} : ${fmtGoalTime(elapsed)}`}>{fmtGoalTime(elapsed)}</span>
+        <span className="goal-bar-time" title={t("goal.time")} aria-label={`${t("goal.time")} · ${fmtClock(elapsed * 1000)}`}>{fmtClock(elapsed * 1000)}</span>
         <span className="goal-bar-actions">
           {(active || resumable) && <RowButton className="goal-bar-control" title={resumable ? t("goal.resume") : t("goal.pause")} aria-label={resumable ? t("goal.resume") : t("goal.pause")}
             onClick={() => onGoal("set", goal.objective, resumable ? "active" : "paused")}>
@@ -96,7 +91,7 @@ export function GoalBar({ goal, working, open, onOpen, onGoal, onStop }: {
         </div> : <p className="goal-bar-objective">{goal.objective}</p>}
         <div className="goal-bar-meta">
           <span>{statusLabel}</span>
-          {(goal.tokensUsed > 0 || goal.tokenBudget != null) && <span>{t("goal.tokens")} : {new Intl.NumberFormat().format(goal.tokensUsed || 0)}{goal.tokenBudget != null ? ` / ${new Intl.NumberFormat().format(goal.tokenBudget)}` : ""}</span>}
+          {(goal.tokensUsed > 0 || goal.tokenBudget != null) && <span>{t("goal.tokens", { n: `${formatNumber(goal.tokensUsed || 0)}${goal.tokenBudget != null ? ` / ${formatNumber(goal.tokenBudget)}` : ""}` })}</span>}
         </div>
       </div>}
     </div>

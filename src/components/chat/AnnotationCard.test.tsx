@@ -7,14 +7,15 @@ import { t } from '../../lib/i18n';
 
 afterEach(cleanup);
 const text = '/Documents/Mon projet/methods_en.tex (L122-123) : « providing a lower bound on the organic\ncontribution). »\nCommentaire : ca veut dire quoi ca';
-function renderTurn(value = text, label = 'methods_en.tex (lines 122-123)') {
+function renderTurn(value = text, label = 'methods_en.tex (lines 122-123)', editingText: string | null = null) {
   const onEditingChange = vi.fn();
+  const onEditSend = vi.fn();
   renderUi(<UserTurn event={{kind:'user',text:value,label}} index={0} timeFormat="24h" pinned={false}
-    renderBubbleText={value=>value} editingText={null} onEditingChange={onEditingChange}
-    onEditSend={vi.fn()} onRevert={vi.fn()} onTogglePin={vi.fn()} onOpenPaste={vi.fn()} />);
-  return { onEditingChange };
+    renderBubbleText={value=>value} editingText={editingText} onEditingChange={onEditingChange}
+    onEditSend={onEditSend} onRevert={vi.fn()} onTogglePin={vi.fn()} onOpenPaste={vi.fn()} />);
+  return { onEditingChange, onEditSend };
 }
-it('renders one source and preserves the original message for editing and navigation', () => {
+it('renders one source, opens it, and edits the question asked on it', () => {
   const { onEditingChange } = renderTurn();
   expect(document.querySelectorAll('.chat-annotation-card')).toHaveLength(1);
   expect(document.querySelector('.user-file-attachment')).toBeNull();
@@ -26,7 +27,14 @@ it('renders one source and preserves the original message for editing and naviga
   fireEvent.click(screen.getByRole('button',{name:/methods_en.tex/}));
   expect((opened.mock.calls[0][0] as CustomEvent).detail).toMatchObject({rel:'/Documents/Mon projet/methods_en.tex',line:'122-123'});
   fireEvent.click(screen.getByRole('button',{name:t('action.edit-resend')}));
-  expect(onEditingChange).toHaveBeenCalledWith(text);
+  expect(onEditingChange).toHaveBeenCalledWith('ca veut dire quoi ca');
+});
+it('edits the question in the field, once, and keeps its source and passage', () => {
+  const { onEditSend } = renderTurn(text, undefined, 'que veut dire « lower bound » ?');
+  expect(screen.queryByText('ca veut dire quoi ca')).toBeNull();
+  expect(document.querySelector('.chat-annotation-quote')?.textContent).toContain('providing a lower bound');
+  fireEvent.click(screen.getByRole('button',{name:t('action.send')}));
+  expect(onEditSend).toHaveBeenCalledWith(0, text, text.replace('ca veut dire quoi ca', 'que veut dire « lower bound » ?'));
 });
 it('keeps the prompt, multiple annotations and unrelated attachments, and opens the PDF page', async () => {
   renderTurn(`Vérifie ces passages\n\n${text}\n\npaper.pdf (p.7) : « Autre passage »\nCommentaire : Pourquoi ?`, 'methods_en.tex (lines 122-123) · paper.pdf (lines 7) · data.csv');

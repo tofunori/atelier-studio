@@ -61,20 +61,23 @@ export function createImageSaves(send: (request: SaveRequest) => boolean) {
       });
     },
 
-    /** Réponse du serveur ; `false` si elle ne parle pas d'une image. */
-    answer(msg: { type?: string; requestType?: string; requestId?: string; retryable?: boolean; path?: string; message?: string }): boolean {
-      const refused = msg.type === "error" && msg.requestType === "saveImage";
-      if (!refused && msg.type !== "imageSaved") return false;
+    /** Réponse du serveur ; `false` si elle ne parle pas d'une image. Un refus
+     *  vient dans `imageSaved` ou, d'un serveur occupé ou plus ancien, en `error`. */
+    answer(msg: {
+      type?: string; requestType?: string; requestId?: string; retryable?: boolean;
+      path?: string; error?: string; message?: string;
+    }): boolean {
+      const failed = msg.type === "error" && msg.requestType === "saveImage";
+      if (!failed && msg.type !== "imageSaved") return false;
       const first = queue[0];
       if (!first?.sent || (msg.requestId && msg.requestId !== first.request.requestId)) return true;
-      if (refused && msg.retryable) {
+      if (failed && msg.retryable) {
         first.sent = false;
         window.setTimeout(() => { if (queue[0] === first && !first.sent) start(); }, BUSY_DELAY_MS);
-      } else if (refused) {
-        next().refuse(new Error(msg.message));
+      } else if (msg.path) {
+        next().done({ path: msg.path, name: msg.path.split("/").pop() || msg.path });
       } else {
-        const path = String(msg.path);
-        next().done({ path, name: path.split("/").pop() || path });
+        next().refuse(new Error(msg.error ?? msg.message ?? t("app.image-unsaved")));
       }
       return true;
     },

@@ -3,7 +3,7 @@
 // record technique d'exécution, jamais une validation scientifique.
 import { describe, it, expect, beforeEach } from "vitest";
 import { setLanguage } from "./i18n";
-import { presentStatus, fmtDuration, type UiStatusKind } from "./statusPresentation";
+import { presentStatus, type UiStatusKind } from "./statusPresentation";
 
 beforeEach(() => {
   setLanguage("fr");
@@ -67,23 +67,9 @@ describe("presentStatus — texte accessible", () => {
     expect(p.detail).toBeUndefined();
   });
 
-  it("avec detail : a11y = label + « — » + detail, detail transmis tel quel", () => {
+  it("avec detail : a11y = label + « · » + detail, detail transmis tel quel", () => {
     const p = presentStatus({ kind: "error", detail: "ECONNRESET sur le sidecar" });
-    expect(p.a11y).toBe("erreur — ECONNRESET sur le sidecar");
+    expect(p.a11y).toBe("erreur · ECONNRESET sur le sidecar");
     expect(p.detail).toBe("ECONNRESET sur le sidecar");
-  });
-});
-
-describe("fmtDuration", () => {
-  it("45000 → « 45 s »", () => {
-    expect(fmtDuration(45_000)).toBe("45 s");
-  });
-
-  it("300000 → « 5 min »", () => {
-    expect(fmtDuration(300_000)).toBe("5 min");
-  });
-
-  it("7380000 → « 2 h 3 min »", () => {
-    expect(fmtDuration(7_380_000)).toBe("2 h 3 min");
   });
 });

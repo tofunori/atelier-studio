@@ -3,10 +3,11 @@
 //!
 //! On compte les défauts du paquet (identifiants en double, bornes de
 //! commentaire ou de signet orphelines, relations ou types de contenu
-//! manquants, texte mal emboîté…) avant et après la retouche, et l'on
+//! manquants, texte ou tableau mal formé…) avant et après la retouche, et l'on
 //! refuse toute retouche qui en AJOUTE : un fichier un peu irrégulier à
 //! l'arrivée reste retouchable, mais Atelier ne l'abîme jamais davantage.
 
+use crate::structure::is_range_mark;
 use crate::xml::{self, W, W14, W15, is_w};
 use crate::{COMMENTS, COMMENTS_EXT, CONTENT_TYPES, Docx, DocxError, Result};
 use roxmltree::Node;
@@ -79,6 +80,8 @@ pub fn problems(docx: &mut Docx) -> Result<Problems> {
         let story = part != COMMENTS;
         let mut b_start: BTreeSet<String> = BTreeSet::new();
         let mut b_end: BTreeSet<String> = BTreeSet::new();
+        // Champs ouverts : un champ peut courir sur plusieurs paragraphes.
+        let mut fields = 0;
         let rel_ids = rel_ids(docx, part)?;
         for n in doc.descendants().filter(|n| n.is_element()) {
             if let Some(pid) = n.attribute((W14, "paraId")) {
@@ -101,10 +104,23 @@ pub fn problems(docx: &mut Docx) -> Result<Problems> {
                 // Un déplacement garde des w:t ; seule la suppression exige w:delText.
                 "t" if inside(n, &["del"]) => bump(&mut p, "texte ordinaire dans une suppression"),
                 "delText" if !inside(n, &["del", "moveFrom"]) => bump(&mut p, "texte effacé hors d'une suppression"),
-                "r" if n.ancestors().skip(1).take_while(|a| !is_w(*a, "p")).any(|a| is_w(a, "r") && !has_txbx_between(n, a)) => {
-                    bump(&mut p, "run dans un run")
-                }
+                "r" => match n.ancestors().skip(1).find(|a| is_w(*a, "p") || is_w(*a, "r") && !has_txbx_between(n, *a)) {
+                    Some(a) if is_w(a, "r") => bump(&mut p, "run dans un run"),
+                    Some(_) => {}
+                    None => bump(&mut p, "run hors d'un paragraphe"),
+                },
                 "p" if n.ancestors().skip(1).any(|a| is_w(a, "p") && !has_txbx_between(n, a)) => bump(&mut p, "paragraphe dans un paragraphe"),
+                "tbl" if !n.descendants().any(|r| is_w(r, "tr")) => bump(&mut p, "tableau sans ligne"),
+                "tr" if !n.descendants().any(|c| is_w(c, "tc")) => bump(&mut p, "ligne de tableau sans cellule"),
+                "tc" if !n.children().rfind(|c| c.is_element() && !is_range_mark(*c)).is_some_and(|c| ["p", "sdt", "customXml"].iter().any(|k| is_w(c, k))) => {
+                    bump(&mut p, "cellule qui ne finit pas par un paragraphe")
+                }
+                "fldChar" => match xml::w_attr(n, "fldCharType") {
+                    Some("begin") => fields += 1,
+                    Some("end") if fields == 0 => bump(&mut p, &format!("champ sans début ({part})")),
+                    Some("end") => fields -= 1,
+                    _ => {}
+                },
                 "ins" | "del" | "moveFrom" | "moveTo" | "rPrChange" | "pPrChange" | "sectPrChange" | "tblPrChange" | "trPrChange" | "tcPrChange"
                 | "numberingChange" | "cellIns" | "cellDel" => {
                     if let Some(id) = xml::id_of(n) {
@@ -122,6 +138,9 @@ pub fn problems(docx: &mut Docx) -> Result<Problems> {
         }
         for _ in b_start.symmetric_difference(&b_end) {
             bump(&mut p, &format!("signet sans début ou sans fin ({part})"));
+        }
+        for _ in 0..fields {
+            bump(&mut p, &format!("champ sans fin ({part})"));
         }
     }
     for who in rev_ids.values().filter(|w| w.len() > 1) {

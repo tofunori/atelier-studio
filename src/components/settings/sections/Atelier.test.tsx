@@ -1,4 +1,4 @@
-// Section Atelier (lot 1) : atelier + review + appsnap fusionnées.
+// Section Atelier : la galerie, la vérification des réponses et AppSnap.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderUi, resetTestState } from "../../../test/render";
@@ -16,24 +16,44 @@ function props(over: Partial<SectionProps> = {}): SectionProps {
 
 describe("Section Atelier", () => {
   it("réunit la galerie et la revue automatique sur une seule page", () => {
-    // "revue" (mot français du brief) n'existe dans aucune clé i18n réelle
-    // pour l'auto-review — le rendu réel dit "Auto-review" (settings.review).
     renderUi(<Atelier {...props()} />);
     expect(screen.getAllByText(/galerie/i).length).toBeGreaterThan(0);
-    expect(screen.getByText("Auto-review")).toBeInTheDocument();
+    expect(screen.getByText("Vérification des réponses")).toBeInTheDocument();
   });
 
-  it("AppSnap explique le vrai raccourci global et sa destination locale", () => {
-    // Contrat conservé de Settings.test.tsx:69 — le texte ne doit pas se
-    // perdre dans la fusion.
+  it("AppSnap dit le raccourci global, où va l'image, et qu'elle reste ici", () => {
     renderUi(<Atelier {...props()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Avancé/ }));
-    expect(screen.getAllByText(/AppSnap/).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: /AppSnap/ }));
+    const row = screen.getByRole("group", { name: "Activer AppSnap" });
+    expect(row).toHaveTextContent(/⌥/);
+    expect(row).toHaveTextContent(/chat/);
+    expect(screen.getByText("Autorisations macOS")).toBeInTheDocument();
+  });
+
+  it("hors du Mac, AppSnap ne se propose pas", () => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    renderUi(<Atelier {...props()} />);
+    expect(screen.queryByRole("button", { name: /AppSnap/ })).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it("les types de fichiers se règlent pour tous, puis projet par projet", () => {
+    const set = vi.fn();
+    renderUi(<Atelier {...props({ set, projects: ["/t/Glacier", "/t/Neige"],
+      s: { ...DEFAULT_SETTINGS, galleryExtsByProject: { "/t/Neige": "png" } } })} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Types de fichiers de la galerie" }), { target: { value: "png, svg" } });
+    expect(set).toHaveBeenLastCalledWith({ galleryExts: "png, svg" });
+    fireEvent.click(screen.getByRole("button", { name: "Types de fichiers par projet" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Glacier" }), { target: { value: "pdf" } });
+    expect(set).toHaveBeenLastCalledWith({ galleryExtsByProject: { "/t/Neige": "png", "/t/Glacier": "pdf" } });
+    // vider le champ rend la règle commune
+    fireEvent.change(screen.getByRole("textbox", { name: "Neige" }), { target: { value: " " } });
+    expect(set).toHaveBeenLastCalledWith({ galleryExtsByProject: {} });
   });
 
   it("activer le rafraîchissement automatique appelle set et onSaved", () => {
     // "rafraîchir" (brief) ne correspond à aucune clé réelle — le rendu dit
-    // "Rechargement auto" (settings.auto-refresh).
+    // "Rechargement automatique" (settings.auto-refresh).
     const set = vi.fn(); const onSaved = vi.fn();
     renderUi(<Atelier {...props({ s: { ...DEFAULT_SETTINGS, autoRefreshAtelier: false }, set, onSaved })} />);
     fireEvent.click(screen.getByRole("switch", { name: /rechargement/i }));
@@ -62,7 +82,7 @@ describe("Section Atelier", () => {
     expect(toggle).toHaveAttribute("aria-checked", "false");
   });
 
-  it("ne rend pas RemoteDevicesPanel (déjà migré dans General.tsx, éviter le doublon)", () => {
+  it("laisse les appareils distants à Général", () => {
     renderUi(<Atelier {...props()} />);
     fireEvent.click(screen.getByRole("button", { name: /Avancé/ }));
     expect(screen.queryByText(/Appareils distants/i)).toBeNull();

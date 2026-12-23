@@ -4,7 +4,7 @@ import { t } from "../../lib/i18n";
 import { BarGap, PaneBar } from "../ui/SurfaceBar";
 import { IconButton } from "../ui/IconButton";
 import { SegmentedControl } from "../ui/SegmentedControl";
-import { GitPath } from "./GitPath";
+import { FilePath } from "../FilePath";
 import type { GitSurfaceController } from "./useGitSurfaceController";
 
 /** Retour à la liste : visible seulement quand un volet étroit n'en montre
@@ -27,7 +27,7 @@ export function GitDiffHead({ controller, path, onBack, children }: {
   return (
     <PaneBar className="git-diff-head">
       {onBack && <GitBack onClick={onBack} />}
-      <GitPath path={path} />
+      <FilePath path={path} />
       <BarGap />
       {children}
       <SegmentedControl

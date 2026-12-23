@@ -4,7 +4,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  "tw:group/button tw:inline-flex tw:shrink-0 tw:items-center tw:justify-center tw:rounded-[var(--radius-control)] tw:border tw:border-transparent tw:bg-clip-padding tw:text-[length:var(--fs-body-s)] tw:text-foreground tw:font-medium tw:whitespace-nowrap tw:transition-[background-color,color,border-color,opacity,transform] tw:duration-[var(--motion-fast)] tw:ease-[var(--ease-out)] tw:outline-none tw:select-none tw:focus-visible:outline tw:focus-visible:outline-[length:var(--focus-ring-width)] tw:focus-visible:outline-[var(--focus-ring-color)] tw:focus-visible:outline-offset-[var(--focus-ring-offset)] tw:active:not-aria-[haspopup]:scale-[0.98] tw:disabled:pointer-events-none tw:disabled:opacity-[var(--disabled-opacity)] tw:aria-invalid:border-destructive tw:aria-invalid:outline tw:aria-invalid:outline-[var(--status-error)] tw:[&_svg]:pointer-events-none tw:[&_svg]:shrink-0 tw:[&_svg:not([class*=size-])]:size-[var(--icon-m)]",
+  "tw:group/button tw:inline-flex tw:shrink-0 tw:items-center tw:justify-center tw:rounded-[var(--radius-control)] tw:border tw:border-transparent tw:text-[length:var(--fs-body-s)] tw:text-foreground tw:font-medium tw:whitespace-nowrap tw:transition-[background-color,color,border-color,opacity,transform] tw:duration-[var(--motion-fast)] tw:ease-[var(--ease-out)] tw:outline-none tw:select-none tw:focus-visible:outline-solid tw:focus-visible:outline-[length:var(--focus-ring-width)] tw:focus-visible:outline-[var(--focus-ring-color)] tw:focus-visible:outline-offset-[var(--focus-ring-offset)] tw:active:not-aria-[haspopup]:scale-[0.98] tw:disabled:pointer-events-none tw:disabled:opacity-[var(--disabled-opacity)] tw:aria-invalid:border-destructive tw:aria-invalid:outline tw:aria-invalid:outline-[var(--status-error)] tw:[&_svg]:pointer-events-none tw:[&_svg]:shrink-0 tw:[&_svg:not([class*=size-])]:size-[var(--icon-m)]",
   {
     variants: {
       variant: {
@@ -15,9 +15,9 @@ const buttonVariants = cva(
         // (aria-pressed) — et un survol jamais plus marqué que cet état.
         default: "tw:bg-fill-primary tw:text-on-fill-primary tw:hover:bg-fill-primary-hover tw:aria-expanded:bg-fill-primary-hover tw:data-[popup-open]:bg-fill-primary-hover tw:aria-pressed:bg-fill-primary-hover",
         outline:
-          "tw:border-border tw:bg-background tw:hover:bg-[var(--surface-hover)] tw:hover:text-foreground tw:aria-expanded:bg-muted tw:aria-expanded:text-foreground tw:data-[popup-open]:bg-muted tw:data-[popup-open]:text-foreground tw:aria-pressed:bg-muted tw:aria-pressed:text-foreground",
+          "tw:border-border tw:bg-background tw:bg-clip-padding tw:hover:bg-[var(--surface-hover)] tw:hover:text-foreground tw:aria-expanded:bg-muted tw:aria-expanded:text-foreground tw:data-[popup-open]:bg-muted tw:data-[popup-open]:text-foreground tw:aria-pressed:bg-muted tw:aria-pressed:text-foreground",
         secondary:
-          "tw:border-fill-secondary-ring tw:bg-fill-secondary tw:text-secondary-foreground tw:hover:bg-fill-secondary-hover tw:aria-expanded:bg-fill-secondary-hover tw:aria-expanded:text-secondary-foreground tw:data-[popup-open]:bg-fill-secondary-hover tw:data-[popup-open]:text-secondary-foreground tw:aria-pressed:bg-fill-secondary-hover tw:aria-pressed:text-secondary-foreground",
+          "tw:border-fill-secondary-ring tw:bg-fill-secondary tw:hover:bg-fill-secondary-hover tw:aria-expanded:bg-fill-secondary-hover tw:data-[popup-open]:bg-fill-secondary-hover tw:aria-pressed:bg-fill-secondary-hover",
         ghost:
           "tw:bg-transparent tw:hover:bg-[var(--surface-hover)] tw:hover:text-foreground tw:aria-expanded:bg-muted tw:aria-expanded:text-foreground tw:data-[popup-open]:bg-muted tw:data-[popup-open]:text-foreground tw:aria-pressed:bg-muted tw:aria-pressed:text-foreground",
         destructive:

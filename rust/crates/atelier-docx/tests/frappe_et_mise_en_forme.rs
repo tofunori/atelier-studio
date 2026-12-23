@@ -2,7 +2,9 @@ mod common;
 
 use atelier_docx::format::{ParaProps, RunProps, format_paragraph, format_range, format_text, styles};
 use atelier_docx::review::{Decision, decide, decide_all};
-use atelier_docx::{edit, structure};
+use atelier_docx::model::Segment;
+use atelier_docx::paste::{RunIn, insert_runs};
+use atelier_docx::{Docx, edit, structure};
 use common::*;
 
 #[test]
@@ -139,5 +141,134 @@ fn style_et_alignement_de_paragraphe() {
     assert_eq!(d.model().unwrap().paragraphs[2].heading, None);
     if let Some(txt) = libreoffice_text(&d.to_bytes().unwrap()) {
         assert!(txt.contains("compromis"));
+    }
+}
+
+// --------------------------------- mise en forme choisie avant de taper
+
+const BOLD: RunProps = RunProps { b: Some(true), ..NONE };
+const NONE: RunProps = RunProps { b: None, i: None, u: None, strike: None, sup: None, sub: None, font: None, size: None, highlight: None };
+
+fn typed(d: &mut Docx, p: &str, at: usize, text: &str, props: Option<&RunProps>, tracked: bool) {
+    edit::type_over(d, p, at, at, text, props, tracked, &sig("Thierry")).unwrap();
+}
+
+/// Les textes gras d'un paragraphe, suppressions exclues.
+fn bolds(d: &mut Docx, i: usize) -> Vec<String> {
+    d.model().unwrap().paragraphs[i].segments.iter().filter(|s| s.b && s.rev != Some("del")).map(|s| s.text.clone()).collect()
+}
+
+fn mark(d: &mut Docx, i: usize) -> Option<Segment> {
+    d.model().unwrap().paragraphs[i].mark.clone()
+}
+
+/// ⌘B sans sélection : seul ce qu'on tape ensuite est gras, avec ou sans
+/// suivi, en fin de mot, au milieu et à la toute fin.
+#[test]
+fn la_mise_en_forme_choisie_avant_de_taper_ne_touche_que_l_ajout() {
+    for tracked in [false, true] {
+        let mut d = with_body(&["<w:p><w:r><w:t xml:space=\"preserve\">La glace fond ici.</w:t></w:r></w:p>".into()]);
+        typed(&mut d, "p0", 8, " nue", Some(&BOLD), tracked);
+        assert_eq!(para_text(&mut d, "p0"), "La glace nue fond ici.");
+        assert_eq!(bolds(&mut d, 0), [" nue"], "suivi : {tracked}");
+        // La suite de la frappe, sans rien choisir, prolonge ce gras…
+        typed(&mut d, "p0", 12, " grise", None, tracked);
+        assert_eq!(bolds(&mut d, 0).concat(), " nue grise");
+        // …et ⌘B de nouveau l'arrête.
+        typed(&mut d, "p0", 18, ", l'été,", Some(&RunProps { b: Some(false), ..NONE }), tracked);
+        assert_eq!(bolds(&mut d, 0).concat(), " nue grise");
+        let end = para_text(&mut d, "p0").chars().count();
+        typed(&mut d, "p0", end, " Fin.", Some(&RunProps { i: Some(true), size: Some(14.0), ..NONE }), tracked);
+        let m = reopen(&d).model().unwrap();
+        assert_eq!(m.paragraphs[0].text, "La glace nue grise, l'été, fond ici. Fin.");
+        let last = m.paragraphs[0].segments.last().unwrap();
+        assert_eq!((last.text.as_str(), last.i, last.b, last.size), (" Fin.", true, false, Some(14.0)));
+        // Du texte neuf : aucune mise en forme suivie à décider en plus.
+        let mine: Vec<_> = m.changes.iter().filter(|c| c.author == "Thierry").map(|c| c.kind.as_str()).collect();
+        assert!(mine.iter().all(|k| *k == "ins"), "{mine:?}");
+        assert_eq!(mine.is_empty(), !tracked);
+        assert!(!d.document_xml().contains("w:rPrChange"));
+    }
+}
+
+/// Une sélection remplacée par du texte gras : l'ancien effacé, le neuf gras.
+#[test]
+fn la_selection_remplacee_prend_la_mise_en_forme_choisie() {
+    let mut d = with_body(&["<w:p><w:r><w:t>La glace fond.</w:t></w:r></w:p>".into()]);
+    edit::type_over(&mut d, "p0", 3, 8, "neige", Some(&BOLD), true, &sig("Thierry")).unwrap();
+    assert_eq!(para_text(&mut d, "p0"), "La neige fond.");
+    assert_eq!(bolds(&mut d, 0), ["neige"]);
+}
+
+/// Taper à côté d'un mot mis en gras « en suivi » par un autre ne recopie pas
+/// sa mise en forme suivie sur le texte neuf.
+#[test]
+fn la_frappe_ne_copie_pas_la_mise_en_forme_suivie_du_voisin() {
+    let mut d = open("christophe");
+    let before = d.document_xml().matches("<w:rPrChange").count();
+    // Juste après « 0,04 » (gras suivi de Christophe).
+    typed(&mut d, "p4", 23, "5", None, true);
+    assert_eq!(para_text(&mut d, "p4"), "l'écart atteignant 0,045 en fin d'été.");
+    assert_eq!(bolds(&mut d, 4).concat(), "0,045");
+    assert_eq!(d.document_xml().matches("<w:rPrChange").count(), before);
+}
+
+/// Un paragraphe vide : la frappe prend la mise en forme de sa marque, et le
+/// modèle la dit au panneau.
+#[test]
+fn un_paragraphe_vide_garde_la_police_de_sa_marque() {
+    let empty = "<w:p><w:pPr><w:jc w:val=\"center\"/><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\"/><w:b/><w:sz w:val=\"28\"/></w:rPr></w:pPr></w:p>";
+    let mut d = with_body(&[empty.into(), "<w:p><w:r><w:t>Texte.</w:t></w:r></w:p>".into(), "<w:p/>".into()]);
+    let m = mark(&mut d, 0).expect("la marque dit sa mise en forme");
+    assert_eq!((m.b, m.size, m.font.as_deref()), (true, Some(14.0), Some("Arial")));
+    assert!(mark(&mut d, 1).is_none() && mark(&mut d, 2).is_none(), "rien à dire quand tout est ordinaire");
+    typed(&mut d, "p0", 0, "Résumé", None, false);
+    let m = d.model().unwrap();
+    let s = &m.paragraphs[0].segments[0];
+    assert_eq!((s.text.as_str(), s.b, s.size, s.font.as_deref()), ("Résumé", true, Some(14.0), Some("Arial")));
+    assert!(m.paragraphs[0].mark.is_none(), "la marque suit la fin du texte");
+    // En suivi, la marque ajoutée d'un autre ne passe pas dans le texte.
+    let inserted = "<w:p><w:pPr><w:rPr><w:ins w:id=\"900\" w:author=\"Marie Roy\" w:date=\"2026-10-14T09:05:00Z\"/><w:i/></w:rPr></w:pPr></w:p>";
+    let mut d = with_body(&[inserted.into(), "<w:p><w:r><w:t>Texte.</w:t></w:r></w:p>".into()]);
+    typed(&mut d, "p0", 0, "Note", None, true);
+    let m = reopen(&d).model().unwrap();
+    assert!(m.paragraphs[0].segments[0].i);
+    assert_eq!(d.document_xml().matches("w:id=\"900\"").count(), 1);
+}
+
+/// Entrée à la fin d'un titre grossi à la main : la suite est un paragraphe
+/// ordinaire, sans la taille ni le gras du titre.
+#[test]
+fn entree_apres_un_titre_ne_garde_pas_sa_mise_en_forme() {
+    let title = "<w:p><w:pPr><w:pStyle w:val=\"Titre1\"/><w:rPr><w:sz w:val=\"40\"/></w:rPr></w:pPr><w:r><w:rPr><w:sz w:val=\"40\"/></w:rPr><w:t>Résultats</w:t></w:r></w:p>";
+    for tracked in [false, true] {
+        let mut d = with_body(&[title.into(), "<w:p><w:r><w:t>Texte.</w:t></w:r></w:p>".into()]);
+        structure::split(&mut d, "p0", 9, tracked, &sig("Thierry")).unwrap();
+        assert!(mark(&mut d, 1).is_none(), "suivi : {tracked}");
+        typed(&mut d, "p1", 0, "Suite", None, tracked);
+        let m = d.model().unwrap();
+        assert_eq!((m.paragraphs[0].heading, m.paragraphs[1].heading), (Some(1), None));
+        assert_eq!((m.paragraphs[1].segments[0].size, m.paragraphs[1].segments[0].b), (None, false));
+    }
+    // Dans un paragraphe ordinaire, la suite garde la mise en forme : on
+    // continue d'écrire en gras.
+    let bold = "<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Gras</w:t></w:r></w:p>";
+    let mut d = with_body(&[bold.into()]);
+    structure::split(&mut d, "p0", 4, true, &sig("Thierry")).unwrap();
+    typed(&mut d, "p1", 0, "suite", None, true);
+    assert_eq!(bolds(&mut d, 1), ["suite"]);
+}
+
+/// Coller trois lignes dans un paragraphe vide : toutes prennent sa police.
+#[test]
+fn coller_dans_un_paragraphe_vide_prend_la_police_de_sa_marque() {
+    let empty = "<w:p><w:pPr><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\"/></w:rPr></w:pPr></w:p>";
+    let mut d = with_body(&[empty.into()]);
+    let line = |t: &str| vec![RunIn { text: t.into(), ..RunIn::default() }];
+    insert_runs(&mut d, "p0", 0, &[line("Un"), line("Deux"), line("Trois")], false, &sig("Thierry")).unwrap();
+    let m = d.model().unwrap();
+    for (i, t) in ["Un", "Deux", "Trois"].iter().enumerate() {
+        let s = &m.paragraphs[i].segments[0];
+        assert_eq!((s.text.as_str(), s.font.as_deref()), (*t, Some("Arial")));
     }
 }

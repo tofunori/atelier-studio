@@ -9,6 +9,7 @@ import { ToolVerdictsContext, useToolVerdicts } from './chat/toolVerdicts';
 import { open } from "@tauri-apps/plugin-dialog";
 import { AgentEvent } from "../lib/ws";
 import { wsSend } from "../lib/wsBus";
+import type { ClockFormat } from "../lib/dateText";
 import { eventLabel, t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import { fileSearch } from "../lib/fileSearch";
@@ -22,15 +23,14 @@ import { useThreadOverlay, useThreadState } from "../hooks/useThreadState";
 import { findTextRanges } from "../lib/markRanges";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
-import { CheckIcon, CloseIcon, CopyIcon } from "./icons";
-import { classifyPaste, pasteMetaLabel } from "../lib/pasteView";
-import { IconButton, RowButton } from "./ui";
+import { RowButton } from "./ui";
 import { ProviderInfo, providerAllowsCommand } from "../lib/providers";
-import { effortOptionsFor, sortEffortLevels } from "../lib/effortOrder";
-import { ImageViewPreview } from "./chat/ImageViewPreviewLazy";
+import { effortLevelsFor } from "../lib/effortOrder";
 import { MdThreadContext } from "./chat/mdThread";
+import { PictureThumbs } from "./Pictures";
+import { pictureAt } from "../lib/pictures";
 import { ToolOutputLine, distinctToolActions, imagePathsForActions, isSummarizableTool, Tick, toolCategory } from "./chat/toolPresentation";
-import { fmtClock } from "./chat/clock";
+import { fmtClock } from "../lib/duration";
 import { ChatTimeline, type OpenToolGroups } from "./chat/ChatTimeline";
 import { useWorkFolds } from "./chat/useWorkFolds";
 import { useReviews } from "./chat/useReviews";
@@ -69,14 +69,6 @@ import {
 
 
 import { ArrowLeftIcon, InfoIcon, TriangleAlertIcon } from "lucide-react";
-// Cas particulier documenté (plan 025, step 9) : le harnais Grok n'a PAS
-// d'effort « Auto » ("") — il exige un effort explicite (défaut "high" dans
-// DEFAULT_SETTINGS) et son catalogue liste déjà minimal…max au complet. Le
-// registry sidecar n'expose pas (encore) de donnée « effort par défaut vide »,
-// donc la nuance reste keyed par id de provider — NO_AUTO_EFFORT vit dans
-// lib/effortOrder.ts (source unique, aussi consommée par buildModelRows.ts
-// pour la colonne Effort du tableau de réglages, lot B1 correction C1).
-const API_REASONING_LEVELS = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 // réf. fichier type "main.tex:31", "sections/method.tex:60-74", "script.py"
 type Suggestion = {
@@ -116,6 +108,7 @@ type ChatZoteroItem = {
 // `Chat` pour ne pas toucher les imports d'App, tout en clarifiant le rôle.
 // Barre de la revue un par un d'un relecteur : chargée seulement quand une revue est en cours.
 const ReviewStrip = lazy(() => import("./chat/ReviewStrip"));
+const PastedText = lazy(() => import("./chat/PastedText"));
 
 export default function Chat(p: {
   events: AgentEvent[];
@@ -194,7 +187,7 @@ export default function Chat(p: {
     defaultModel: Record<string, string>;
     defaultEffort: Record<string, string>;
     defaultPermissionMode: string;
-    timeFormat?: "system" | "24h" | "12h";
+    timeFormat?: ClockFormat;
     transcriptView?: "normal" | "reflexion" | "detaille" | "resume";
     displayTimestamps?: boolean;
     customModels?: { provider: string; id: string }[];
@@ -335,26 +328,7 @@ export default function Chat(p: {
   }
 
   function levelsFor(pv: string, modelId: string) {
-    const info = providerInfo(pv);
-    if (info?.kind !== "api") {
-      // Thinking annoncé PAR MODÈLE par le harnais (Kimi : off/on seulement,
-      // uniquement quand le modèle actif le supporte — plan 046). Absent =
-      // contrôle masqué (1 seul niveau), jamais de niveaux inventés.
-      const meta = info?.modelReasoning?.[modelId];
-      if (Array.isArray(meta?.supported_efforts)) {
-        return sortEffortLevels(["", ...meta.supported_efforts]);
-      }
-      // Catalogue sidecar = source des efforts. "" (Auto — le CLI décide)
-      // en tête, sauf providers sans Auto (NO_AUTO_EFFORT, lib/effortOrder.ts).
-      // Catalogue pas encore chargé : [""] dégradé (Auto seul), comme avant
-      // pour les providers hors liste.
-      return effortOptionsFor(pv, info?.efforts ?? []);
-    }
-    const meta = info.modelReasoning?.[modelId];
-    const supported = Array.isArray(meta?.supported_efforts) && meta.supported_efforts.length
-      ? meta.supported_efforts.filter((lvl) => API_REASONING_LEVELS.includes(lvl))
-      : API_REASONING_LEVELS.slice(2);
-    return sortEffortLevels(["", ...(meta?.mandatory ? [] : ["none"]), ...supported.filter((lvl) => lvl !== "none")]);
+    return effortLevelsFor(providerInfo(pv), pv, modelId);
   }
 
   function effortFor(pv: string, modelId: string): string {
@@ -476,22 +450,6 @@ export default function Chat(p: {
   const [quote, setQuote] = useThreadOverlay<{ x: number; y: number; text: string; messageIndex: number | null }>(p.threadId);
   const rev = useReviews(p.threadId);
   const [pasteView, setPasteView] = useState<{ name: string; text: string } | null>(null);
-  const [pasteCopied, setPasteCopied] = useState(false);
-  // lecture choisie par le contenu (Source / Texte) — cf. lib/pasteView
-  const pasteContent = useMemo(() => classifyPaste(pasteView?.text ?? ""), [pasteView]);
-  useEffect(() => {
-    if (!pasteView) return;
-    setPasteCopied(false);
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPasteView(null); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [pasteView]);
-  // retour de copie : la coche revient à l'icône après 1,2 s
-  useEffect(() => {
-    if (!pasteCopied) return;
-    const timer = window.setTimeout(() => setPasteCopied(false), 1200);
-    return () => window.clearTimeout(timer);
-  }, [pasteCopied]);
   const [pinMenu, setPinMenu] = useThreadOverlay<{ index: number; x: number; y: number }>(p.threadId);
 
   // ---- annotations persistantes sur les réponses ----
@@ -711,12 +669,13 @@ export default function Chat(p: {
 
   // Un widget du fil propose un message : on PRÉ-REMPLIT le composeur et on
   // rend la main. Un widget ne déclenche jamais un tour tout seul, et il
-  // n'écrase pas ce qui est déjà tapé.
+  // n'écrase pas ce qui est déjà tapé. `inline` : à la suite, sur la même
+  // ligne (la mention d'un plugin).
   useEffect(() => {
     function onAppend(e: Event) {
-      const text = (e as CustomEvent).detail?.text;
+      const { text, inline } = (e as CustomEvent).detail ?? {};
       if (typeof text !== "string" || !text) return;
-      setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}\n${text}` : text));
+      setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}${inline ? " " : "\n"}${text}` : text));
       taRef.current?.focus();
     }
     window.addEventListener("chat-compose-append", onAppend);
@@ -1093,27 +1052,25 @@ export default function Chat(p: {
   const quoteCtx = quoteContext(quote, p.events, p.threadTitle ?? "");
 
   function renderToolLine(e: Extract<AgentEvent, { kind: "tool" | "tool_update" }>, key: React.Key) {
-    const imagePaths = imagePathsForActions([e]);
+    const pictures = imagePathsForActions([e]).map(pictureAt);
     const receipt = e.kind === "tool_update" ? fused.shields.get(e.id) : undefined;
     const authorized = receipt && t(receipt.title === "Exécution de commande" ? "interaction.cmd-allowed" : "interaction.req-allowed");
     const detailKey = `${p.threadId}:${actionId(e, Number(key) || 0)}`;
-    if (imagePaths.length > 0 && e.kind === "tool_update") {
+    if (pictures.length > 0 && e.kind === "tool_update") {
       if (isImageGenerationAction(e)) {
-        return <div key={key} className="tool-image-deliverable">
-          <ImageViewPreview paths={imagePaths} projectRoot={p.imageProjectRoot ?? undefined} threadId={p.threadId ?? undefined} />
-        </div>;
+        return <div key={key} className="tool-image-deliverable"><PictureThumbs pictures={pictures} whole /></div>;
       }
       return <ToolOutputLine key={detailKey} event={e} expanded={toolDetails[detailKey]}
         compact={p.defaults.transcriptView !== 'detaille'} authorized={authorized}
-        preview={<ImageViewPreview paths={imagePaths} projectRoot={p.imageProjectRoot ?? undefined} threadId={p.threadId ?? undefined} />}
+        preview={<PictureThumbs pictures={pictures} />}
         onExpandedChange={(expanded) => {
           setToolDetails(prev => ({ ...prev, [detailKey]: expanded }));
         }} />;
     }
-    if (imagePaths.length > 0) {
+    if (pictures.length > 0) {
       return <div key={key} className="tool tool-image-line">
         <Tick /> <span>{eventLabel(e.name)}</span>
-        <ImageViewPreview paths={imagePaths} projectRoot={p.imageProjectRoot ?? undefined} threadId={p.threadId ?? undefined} />
+        <PictureThumbs pictures={pictures} />
       </div>;
     }
     // Annotation de fin de tour « bloqué » (`__waiting`) : la question de
@@ -1275,6 +1232,7 @@ export default function Chat(p: {
           attachments: p.attachments, onRemoveAttachment: p.onRemoveAttachment,
           liveContext: p.liveContext,
           onOpenPaste: setPasteView,
+          projectRoot: p.imageProjectRoot,
           annotations: offeredMarks, onRemoveAnnotation: removeAnnotation, onClearAnnotations: clearAnnotations,
         }}
         kb={p.onKbChange ? {
@@ -1325,49 +1283,11 @@ export default function Chat(p: {
           <span><kbd className="ui-kbd">{shortcutLabel("mod+V")}</kbd>{t("home.hint.paste")}</span>
         </div>
       )}
-      {/* DANS le panneau, délibérément : la webview NATIVE du navigateur peint
-          au-dessus de tout le DOM — un overlay pleine fenêtre (portail body,
-          essayé le 2026-08-27) passait SOUS elle et se faisait couper. Le
-          `container-type` de .chat-primary fait du panneau le bloc conteneur
-          du `position: fixed` : inset 0 = le panneau, seul espace garanti
-          visible. La largeur de la modale est en % pour la même raison. */}
-      {pasteView && (
-        <div className="paste-overlay" onClick={() => setPasteView(null)}>
-          <div className="paste-modal" role="dialog" aria-labelledby="paste-modal-title" onClick={(e) => e.stopPropagation()}>
-            <div className="paste-modal-head">
-              <span className="paste-modal-title" id="paste-modal-title">{pasteView.name}</span>
-              <span className="paste-modal-meta">{pasteMetaLabel(pasteContent)}</span>
-              <IconButton label={pasteCopied ? t("action.copied") : t("action.copy")}
-                title={pasteCopied ? t("action.copied") : t("action.copy")}
-                onClick={() => {
-                  void navigator.clipboard?.writeText(pasteView.text);
-                  setPasteCopied(true);
-                }}>
-                {pasteCopied ? <CheckIcon /> : <CopyIcon />}
-              </IconButton>
-              <IconButton label={t("action.close")} title={t("action.close")} onClick={() => setPasteView(null)}>
-                <CloseIcon />
-              </IconButton>
-            </div>
-            <div className="paste-modal-body">
-              {pasteContent.mode === "source" ? (
-                <ol className="paste-source">
-                  {pasteContent.lines.map((line, i) => (
-                    <li key={i}>
-                      <span className="paste-ln" aria-hidden="true">{i + 1}</span>
-                      <span className="paste-tx">{line}</span>
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <div className="paste-prose">
-                  {pasteContent.paragraphs.map((paragraph, i) => <p key={i}>{paragraph}</p>)}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {pasteView ? (
+        <Suspense fallback={null}>
+          <PastedText name={pasteView.name} text={pasteView.text} onClose={() => setPasteView(null)} />
+        </Suspense>
+      ) : null}
       {viewedAgent ? <SubagentView agent={viewedAgent}
         events={p.eventsByThreadId?.get(viewedAgent.threadId) ?? []}
         threadTitle={p.threadTitle || t("app.new-chat-title")}

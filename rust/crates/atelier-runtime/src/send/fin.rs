@@ -52,10 +52,10 @@ pub(crate) fn lire(mut event: Value, demande: bool) -> (Value, Option<Fin>) {
 fn raison(dit: &str) -> &str {
     match dit.trim() {
         "" | "failed" | "échec" => {
-            "L'agent s'est arrêté sur une erreur, sans dire laquelle. Envoyez un message pour reprendre."
+            "L'agent s'est arrêté sur une erreur, sans dire laquelle. Envoie un message pour reprendre."
         }
         "interrupted" | "tour interrompu" => {
-            "L'agent s'est arrêté de lui-même avant la fin de sa réponse. Envoyez un message pour reprendre."
+            "L'agent s'est arrêté de lui-même avant la fin de sa réponse. Envoie un message pour reprendre."
         }
         "budget_limited" => "Codex s'est arrêté : le budget de jetons de l'objectif est épuisé.",
         clair => clair,

@@ -11,7 +11,7 @@ import { FIXED_TS, makeCapabilities, makeProviderInfo } from "../../test/fixture
 import { t } from "../../lib/i18n";
 import type { AgentEvent } from "../../lib/ws";
 import { buildAnnotationBlock, type Mark } from "../../lib/annotations";
-import { splitModelLabel } from "./ComposerControls";
+import { splitModelLabel } from "../../lib/modelCatalog";
 
 function chatProps(over: Partial<Parameters<typeof Chat>[0]> = {}): Parameters<typeof Chat>[0] {
   return {

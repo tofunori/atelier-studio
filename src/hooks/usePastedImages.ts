@@ -2,6 +2,7 @@
 // on l'a collée, et y reçoit son fichier quand le serveur l'a écrite.
 import { useEffect, useState } from "react";
 import type { DraftAttachment, useChatDraftStore } from "../lib/chatDraftStore";
+import { savedImageAttachment, type AnnotatedFigure } from "../lib/composerAttachments";
 import { t } from "../lib/i18n";
 import { createImageSaves } from "../lib/imageSaves";
 
@@ -20,8 +21,7 @@ export function usePastedImages({ ws, ready, updateDraft, adoptPreview, onRefuse
   }));
   useEffect(() => { if (ready) saves.resume(); }, [ready, saves]);
 
-  /** `figure` : figure annotée d'un cahier, avec son nom et ses notes. */
-  function attach(draftKey: string, image: Blob | string, figure?: { name: string; text: string }) {
+  function attach(draftKey: string, image: Blob | string, figure?: AnnotatedFigure) {
     const imageUrl = typeof image === "string" ? image : URL.createObjectURL(image);
     if (typeof image !== "string") adoptPreview(imageUrl);
     const pending: DraftAttachment = {
@@ -32,13 +32,7 @@ export function usePastedImages({ ws, ready, updateDraft, adoptPreview, onRefuse
       attachments: draft.attachments.flatMap((entry) => entry !== pending ? [entry] : saved ? [saved] : []),
     }));
     updateDraft(draftKey, (draft) => ({ ...draft, attachments: [...draft.attachments, pending] }));
-    saves.save(image).then(({ path, name }) => replace({
-      name: figure?.name || name,
-      lines: null,
-      text: `${figure ? `${figure.text}\nFigure annotée` : "Image collée par l'utilisateur"} : ${path}\nLis ce fichier image (outil Read) avant de répondre.`,
-      imageUrl,
-      path,
-    }), (reason: unknown) => {
+    saves.save(image).then(({ path }) => replace(savedImageAttachment(imageUrl, path, figure)), (reason: unknown) => {
       replace();
       onRefused(reason instanceof Error ? reason.message : String(reason));
     });

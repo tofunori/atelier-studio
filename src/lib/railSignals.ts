@@ -15,6 +15,7 @@ import type { ThreadEvents } from "./threadEventStore";
 
 import { t } from "./i18n";
 import { signalLabel, type RailSignal } from "./railSignalLabel";
+import { requestSubject, requestTitle } from "./requestText";
 
 export { signalLabel, type RailSignal };
 
@@ -36,7 +37,7 @@ const FAILED: ThreadAttention = { pending: null, failed: true };
 const SCAN_LIMIT = 400;
 
 /** Lit la queue d'un fil : une demande sans réponse depuis le dernier tour,
- * ou un dernier tour en échec. Une autorisation restée `null` AVANT la fin
+ * ou un dernier tour en échec. Une autorisation restée sans réponse AVANT la fin
  * d'un tour est périmée (le tour a continué ou s'est arrêté sans elle).
  * Un message retenu (budget d'échanges d'un spécialiste épuisé, #94) part
  * pendant le tour et reste « paused » après sa fin : on le cherche jusqu'au
@@ -54,11 +55,14 @@ export function scanThreadEvents(events: readonly AgentEvent[] | undefined): Thr
     }
     if (event.kind === "user") break;
     if (ended) continue;
-    if (event.kind === "permission" && event.answered == null) {
-      return { pending: { reason: "permission", label: event.toolName, at: event.ts ?? null }, failed: false };
-    }
     if (event.kind === "interaction" && event.state === "pending") {
-      return { pending: { reason: "question", label: event.title, at: event.ts ?? null }, failed: false };
+      const at = event.ts ?? null;
+      return {
+        pending: event.interactionType === "approval"
+          ? { reason: "permission", label: requestSubject(event), at }
+          : { reason: "question", label: requestTitle(event.title), at },
+        failed: false,
+      };
     }
     if (isTurnEnd(event)) ended = failureText(event) == null ? QUIET : FAILED;
   }

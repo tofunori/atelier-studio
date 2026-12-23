@@ -126,6 +126,44 @@
 @keyframes atelier-pop-in{from{opacity:0;transform:translateY(4px)}}
 @media(prefers-reduced-motion:reduce){.atelier-selection,.atelier-note,.atelier-selection .atelier-color-palette{animation:none}.atelier-note .atelier-mark-swatch{transition:none}}
 
+/* ===== Dessiner sur un document (annot_kit.js) =====
+   Figure SVG, rapport HTML, aperçu Markdown. Le plateau flotte sous la barre
+   du document, avec les boutons de 28 px des barres et un seul bouton plein,
+   l'envoi. Un rapport a ses propres règles pour `button` et ne charge pas
+   studio_bar.css : chaque propriété est dite ici, avec son repli. */
+.atelier-draw,.atelier-draw-targets{--draw-ink:var(--text-primary,var(--txt,#dadee3));--draw-ink2:var(--text-secondary,var(--muted,#b8bec7));position:fixed;box-sizing:border-box;margin:0;padding:4px;border:0;border-radius:var(--radius-surface,10px);background:var(--surface-overlay,var(--card,#24282d));color:var(--draw-ink2);box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px #0004));font:400 var(--fs-body-s,12px)/1.3 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif);user-select:none;-webkit-user-select:none}
+.atelier-draw{left:50%;z-index:902;display:none;align-items:center;gap:4px;max-width:calc(100vw - 16px);translate:-50%}
+.atelier-draw.on{display:flex}
+.atelier-draw button,.atelier-draw-targets button{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;width:28px;height:28px;min-width:0;min-height:0;margin:0;padding:0;border:0;border-radius:var(--radius-control,6px);background:transparent;color:inherit;box-shadow:none;font:inherit;white-space:nowrap;cursor:pointer;transition:background var(--motion-fast,120ms),color var(--motion-fast,120ms)}
+.atelier-draw svg{display:block;flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.atelier-draw button:hover,.atelier-draw-targets button:hover{background:color-mix(in srgb,var(--draw-ink) 6%,transparent);color:var(--draw-ink)}
+.atelier-draw button[aria-pressed=true]{background:color-mix(in srgb,var(--draw-ink) 10%,transparent);color:var(--draw-ink)}
+.atelier-draw button:disabled{opacity:.35;background:transparent;color:inherit;cursor:default}
+.atelier-draw button:focus-visible,.atelier-draw-targets button:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+.atelier-draw>i{flex:none;width:1px;height:16px;margin:0 4px;background:color-mix(in srgb,var(--draw-ink) 14%,transparent)}
+/* L'envoi garde sa largeur d'un état à l'autre : le plateau, centré, ne bouge pas. */
+.atelier-draw .atelier-draw-send{width:auto;min-width:136px;margin-left:4px;padding:0 12px;background:var(--fill-primary,#43474c);color:var(--on-fill-primary,#dadee3);font-weight:500}
+.atelier-draw .atelier-draw-send:hover{background:var(--fill-primary-hover,var(--fill-primary,#4d5156));color:var(--on-fill-primary,#dadee3)}
+.atelier-draw .atelier-draw-send:disabled{background:var(--fill-primary,#43474c);color:var(--on-fill-primary,#dadee3)}
+.atelier-draw .atelier-draw-send:disabled:is([data-state=busy],[data-state=ok],[data-state=err]){opacity:1}
+.atelier-draw .atelier-draw-send svg{display:none;width:14px;height:14px}
+.atelier-draw .atelier-draw-send[data-state=ok] .ok,.atelier-draw .atelier-draw-send[data-state=err] .err{display:block}
+.atelier-draw .atelier-draw-send .err{color:var(--status-error,#e06c75)}
+@media(max-width:460px){.atelier-draw{gap:0}.atelier-draw>i{margin:0 2px}.atelier-draw .atelier-draw-send{min-width:0}}
+/* La note d'une marque, sous le point où l'on vient de lâcher. */
+.atelier-draw-note{position:fixed;z-index:903}
+.atelier-draw-note:not(.on){display:none}
+/* Page seule, hors d'Atelier : la session Claude qui reçoit l'envoi. */
+.atelier-draw-targets{z-index:904;display:none;flex-direction:column;min-width:240px;max-width:min(400px,calc(100vw - 16px));color:var(--draw-ink)}
+.atelier-draw-targets.on{display:flex}
+.atelier-draw-targets button{width:100%;justify-content:flex-start;gap:8px;padding:0 8px;text-align:left}
+.atelier-draw-targets .hd{padding:4px 8px;font-size:var(--fs-label,11px);font-weight:500;color:var(--text-muted,var(--muted,#90969d))}
+.atelier-draw-targets .app{flex:none;min-width:44px;font-size:var(--fs-label,11px);color:var(--text-muted,var(--muted,#90969d))}
+.atelier-draw-targets .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.atelier-draw-targets button[aria-checked=true]::after{--check:var(--doc-check,url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.5 8.5 3 3 6-7'/%3E%3C/svg%3E"));content:"";flex:none;width:12px;height:12px;background:currentColor;-webkit-mask:var(--check) center/12px no-repeat;mask:var(--check) center/12px no-repeat}
+.atelier-draw.on,.atelier-draw-targets.on{animation:atelier-pop-in var(--motion-standard,140ms) var(--ease-out,cubic-bezier(.16,1,.3,1))}
+@media(prefers-reduced-motion:reduce){.atelier-draw.on,.atelier-draw-targets.on{animation:none}.atelier-draw button,.atelier-draw-targets button{transition:none}}
+
 /* ===== Notes : mêmes teintes, même colonne en LaTeX et dans le PDF =====
    Variante B (Thierry 2026-11-09). `--note-veil` = voile du passage,
    `--note-ink` = trait, anneau et filet de la citation (triplets RVB). */

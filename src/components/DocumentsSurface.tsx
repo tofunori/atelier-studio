@@ -1,33 +1,39 @@
-// Surface Documents : un traitement de texte .docx autonome. À gauche, les
-// documents du projet (récents d'abord) et « Nouveau » ; à droite, les
-// documents ouverts en onglets, chacun dans le panneau .docx de la galerie
-// (docx_studio.html : suivis signés, commentaires, pages comme dans Word).
-// Les fichiers sont créés par le serveur galerie (POST /docx/new, en Rust).
-// Un seul panneau à gauche, sous l'icône des onglets (⌘\) : Documents (ici),
-// Plan et Commentaires (dessinés par le document ouvert, même place, même
-// largeur), comme un seul panneau à trois onglets.
+// Surface Documents : un traitement de texte .docx autonome. Rien d'ouvert, elle
+// est la liste des documents Word du projet, sur toute la largeur. Un document
+// ouvert, elle a une rangée d'onglets et, dessous, un seul panneau à gauche à
+// côté du document (docx_studio.html de la galerie : suivis signés,
+// commentaires, pages comme dans Word).
+// Ce panneau (⌘\) a trois onglets : Documents, dessiné ici ; Plan et
+// Commentaires, dessinés par le document ouvert, à la même place et à la même
+// largeur (docx_studio.css, body.hosted .side).
+// Volet étroit : le panneau se pose sur le document au lieu de le serrer.
 // Les dossiers rattachés au projet (réglages du projet) sont listés aussi :
 // chacun a son serveur galerie, démarré comme pour sa galerie, et ses
 // documents s'y ouvrent par chemin absolu (comme openSourceFile d'App).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "../lib/i18n";
 import type { ProjectFolder } from "../lib/projectFolders";
+import { shortcutLabel } from "../lib/shortcutLabel";
 import { shortDate } from "./documentsDate";
-import { CloseIcon, PlusIcon, SearchIcon, SidebarIcon } from "./icons";
-import { Input } from "./shadcn/input";
-import { Button, EmptyState, IconButton, Popover, PopoverContent, PopoverTitle, PopoverTrigger, RowButton, SegmentedControl, Select, showError } from "./ui";
+import { NewDocument } from "./documents/NewDocument";
+import { docsText } from "./documents/text";
+import { SidebarIcon } from "./icons";
+import { EmptyState, IconButton, RowButton, SearchField, SegmentedControl } from "./ui";
+import { BarGap, SurfaceBar } from "./ui/SurfaceBar";
+import { TabStrip } from "./ui/SurfaceTabs";
 import "./DocumentsSurface.css";
 
-import { FileIcon } from "lucide-react";
 type DocEntry = { path: string; mtime: number; changes: number };
 /** Un serveur galerie : celui du projet (`root` absent) ou d'un dossier rattaché. */
 type Source = { root?: string; name?: string; url: string };
-type Template = "blank" | "article" | "copy";
 /** Onglet du panneau de gauche. */
 type PanelTab = "docs" | "plan" | "com";
 
 const MAX_RECENT = 6;
+/** Au plus : le panneau et le document ne tiennent pas côte à côte. La page du
+ *  document a la même limite (docx_studio.css). */
+const NARROW = 640;
 const NO_FOLDERS: ProjectFolder[] = [];
 const LIST_HIDDEN_KEY = "atelier-studio.documents.list-hidden";
 const PANEL_TAB_KEY = "atelier-studio.documents.panel-tab";
@@ -91,10 +97,6 @@ function frameUrl(galleryUrl: string, path: string): string | null {
   }
 }
 
-const FILE_ICON = (
-  <FileIcon size={14} />
-);
-
 export default function DocumentsSurface({
   galleryUrl,
   projectRoot,
@@ -111,6 +113,7 @@ export default function DocumentsSurface({
   galleryExts?: string;
   visible?: boolean;
 }) {
+  const s = docsText();
   const origin = useMemo(() => {
     try { return galleryUrl ? new URL(galleryUrl).origin : null; } catch { return null; }
   }, [galleryUrl]);
@@ -152,11 +155,26 @@ export default function DocumentsSurface({
   const [listHidden, setListHidden] = useState(() => {
     try { return localStorage.getItem(LIST_HIDDEN_KEY) === "1"; } catch { return false; }
   });
-  const toggleList = useCallback(() => {
-    const next = !listHidden;
-    setListHidden(next);
-    try { localStorage.setItem(LIST_HIDDEN_KEY, next ? "1" : "0"); } catch { /* vaut pour cette session */ }
-  }, [listHidden]);
+  // Volet étroit : fermé d'abord, et ce choix-là ne se retient pas.
+  const root = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  const [overDocument, setOverDocument] = useState(false);
+  useLayoutEffect(() => {
+    const surface = root.current;
+    if (!surface || typeof ResizeObserver === "undefined") return;
+    // Onglet caché : largeur nulle, on garde la dernière mesure.
+    const measure = () => { if (surface.offsetWidth) setNarrow(surface.offsetWidth <= NARROW); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(surface);
+    return () => observer.disconnect();
+  }, []);
+  const panelOpen = narrow ? overDocument : !listHidden;
+  const togglePanel = useCallback(() => {
+    if (narrow) { setOverDocument(!panelOpen); return; }
+    setListHidden(panelOpen);
+    try { localStorage.setItem(LIST_HIDDEN_KEY, panelOpen ? "1" : "0"); } catch { /* vaut pour cette session */ }
+  }, [narrow, panelOpen]);
   const [panelTab, setPanelTabState] = useState<PanelTab>(() => {
     try { const v = localStorage.getItem(PANEL_TAB_KEY); return v === "plan" || v === "com" ? v : "docs"; } catch { return "docs"; }
   });
@@ -167,10 +185,12 @@ export default function DocumentsSurface({
   // Commentaires ouverts du document actif (compte envoyé par son iframe).
   const [comments, setComments] = useState<Record<string, number>>({});
   const framesRef = useRef<HTMLDivElement>(null);
+  const reading = active !== null;
   useEffect(() => {
-    if (!visible) return;
+    // Rien d'ouvert, pas de panneau : le raccourci reste à l'app.
+    if (!visible || !reading) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "\\" || e.code === "Backslash")) { e.preventDefault(); toggleList(); }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "\\" || e.code === "Backslash")) { e.preventDefault(); togglePanel(); }
     };
     // Le raccourci tapé dans un document arrive de son iframe, comme ses
     // choix d'onglet et son compte de commentaires.
@@ -179,7 +199,7 @@ export default function DocumentsSurface({
       if (!origins.has(e.origin) || typeof type !== "string" || !type.startsWith("atelier-docs-")) return;
       const frame = Array.from(framesRef.current?.querySelectorAll("iframe") ?? []).find((f) => f.contentWindow === e.source);
       if (!frame) return;
-      if (type === "atelier-docs-toggle-list") toggleList();
+      if (type === "atelier-docs-toggle-list") togglePanel();
       else if (type === "atelier-docs-panel-tab") {
         const tab = e.data.tab;
         if (tab === "docs" || tab === "plan" || tab === "com") setPanelTab(tab);
@@ -192,7 +212,7 @@ export default function DocumentsSurface({
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("message", onMessage);
     return () => { window.removeEventListener("keydown", onKey, true); window.removeEventListener("message", onMessage); };
-  }, [visible, origins, toggleList, setPanelTab]);
+  }, [visible, reading, origins, togglePanel, setPanelTab]);
 
   // Changement de projet : ses propres récents et onglets.
   const lastRoot = useRef(projectRoot);
@@ -242,10 +262,13 @@ export default function DocumentsSurface({
     setTabs(nextTabs);
     writeList(storageKey("tabs", projectRoot), nextTabs);
     setActive(path);
+    setOverDocument(false);
+    // Venu de la liste entière : le panneau la montre entière aussi.
+    if (!reading) setQuery("");
     const nextRecent = [path, ...recent.filter((p) => p !== path)].slice(0, MAX_RECENT);
     setRecent(nextRecent);
     writeList(storageKey("recent", projectRoot), nextRecent);
-  }, [projectRoot, tabs, recent]);
+  }, [projectRoot, tabs, recent, reading]);
 
   const close = useCallback((path: string) => {
     const at = tabs.indexOf(path);
@@ -255,15 +278,12 @@ export default function DocumentsSurface({
     if (active === path) setActive(next[Math.min(at, next.length - 1)] ?? null);
   }, [projectRoot, tabs, active]);
 
-  // Sans document ouvert, Plan et Commentaires n'ont rien à montrer.
-  const shownTab: PanelTab = active ? panelTab : "docs";
-  const panelOpen = !listHidden;
   const tellFrame = useCallback((frame: HTMLIFrameElement) => {
     try {
       const origin = new URL(frame.src).origin;
-      frame.contentWindow?.postMessage({ type: "atelier-docs-panel", open: panelOpen, tab: shownTab }, origin);
+      frame.contentWindow?.postMessage({ type: "atelier-docs-panel", open: panelOpen, tab: panelTab }, origin);
     } catch { /* iframe sans adresse valide : rien à piloter */ }
-  }, [panelOpen, shownTab]);
+  }, [panelOpen, panelTab]);
   useEffect(() => {
     // Seulement les documents chargés : avant, l'iframe est encore about:blank.
     framesRef.current?.querySelectorAll<HTMLIFrameElement>("iframe[data-ready]").forEach(tellFrame);
@@ -276,74 +296,79 @@ export default function DocumentsSurface({
   const recentSet = new Set(recentDocs.map((d) => d.path));
   const otherDocs = docs.filter((d) => !recentSet.has(d.path) && matches(d.path));
 
-  const row = (d: DocEntry) => (
-    <RowButton key={d.path} className="docs-row" aria-current={active === d.path ? "true" : undefined} title={d.path} onClick={() => open(d.path)}>
-      <span className="docs-row-icon">{FILE_ICON}</span>
-      <span className="docs-row-text">
+  const row = (d: DocEntry) => {
+    const where = whereOf(d.path, sources);
+    return (
+      <RowButton key={d.path} className="docs-row" aria-current={active === d.path ? "true" : undefined} title={d.path} onClick={() => open(d.path)}>
         <span className="docs-row-name">{baseName(d.path)}</span>
         <span className="docs-row-meta">
-          <span className="docs-row-where">{[whereOf(d.path, sources), shortDate(d.mtime)].filter(Boolean).join(" · ")}</span>
-          {d.changes > 0 && <span className="docs-pill">{t("docs.changes", { count: d.changes })}</span>}
+          {where && <span className="docs-row-where">{where}</span>}
+          {d.changes > 0 && <span className="docs-row-changes">{s.changes(d.changes)}</span>}
+          <span className="docs-row-date">{shortDate(d.mtime)}</span>
         </span>
-      </span>
-    </RowButton>
+      </RowButton>
+    );
+  };
+
+  // Un titre sépare deux groupes ; seul, il ne dirait que ce qu'on voit déjà.
+  const grouped = recentDocs.length > 0 && otherDocs.length > 0;
+  const list = (
+    <div className="docs-lists">
+      {grouped && <div className="docs-heading">{s.recent}</div>}
+      {recentDocs.map(row)}
+      {grouped && <div className="docs-heading">{s.inProject}</div>}
+      {otherDocs.map(row)}
+      {needle && !recentDocs.length && !otherDocs.length && <div className="docs-none">{s.noMatch(query.trim())}</div>}
+    </div>
+  );
+  const search = (className?: string) => (
+    <SearchField className={className} value={query} placeholder={t("action.search")} aria-label={t("action.search")}
+      onChange={(event) => setQuery(event.target.value)} />
+  );
+  const create = (compact?: boolean) => (
+    <NewDocument compact={compact} origin={origin} paths={docs.map((d) => d.path)} onCreated={(path) => { open(path); void refresh(); }} />
   );
 
-  const openComments = active ? comments[active] : undefined;
-  const panelTabs = (
-    <SegmentedControl
-      className="docs-panel-tabs"
-      label={t("docs.panel")}
-      value={shownTab}
-      onChange={(v) => setPanelTab(v as PanelTab)}
-      options={[
-        { value: "docs", label: t("atelier.documents") },
-        { value: "plan", label: t("docs.plan"), disabled: !active },
-        { value: "com", label: <>{t("docs.comments")}{openComments ? <i className="docs-panel-count">{openComments}</i> : null}</>, ariaLabel: t("docs.comments"), disabled: !active },
-      ]}
-    />
-  );
-
-  return (
-    <div className="docs-surface" data-list={listHidden ? "hidden" : undefined} data-panel={panelOpen ? shownTab : "closed"}>
-      <div className="docs-tabs">
-        <IconButton size="s" className="docs-list-toggle" label={t(listHidden ? "docs.show-list" : "docs.hide-list")} title={t(listHidden ? "docs.show-list" : "docs.hide-list")}
-          aria-expanded={!listHidden} onClick={toggleList}><SidebarIcon size={14} /></IconButton>
-        <div className="docs-tablist" role="tablist" aria-label={t("atelier.documents")}>
-          {tabs.map((path) => (
-            <div key={path} className="docs-tab document-tab-shell" data-active={active === path}>
-              <RowButton role="tab" aria-selected={active === path} className="docs-tab-label" title={path} onClick={() => setActive(path)}>
-                <span>{baseName(path)}</span>
-              </RowButton>
-              <IconButton size="s" className="document-tab-close" label={t("docs.close", { name: baseName(path) })} onClick={() => close(path)}><CloseIcon /></IconButton>
-            </div>
-          ))}
-        </div>
+  if (!reading) {
+    return (
+      <div className="docs-surface" ref={root}>
+        <SurfaceBar>
+          {docs.length > 0 && search()}
+          <BarGap />
+          {create()}
+        </SurfaceBar>
+        {loaded && docs.length === 0 ? <EmptyState title={s.emptyTitle} description={s.emptyText} /> : list}
       </div>
+    );
+  }
+
+  const openComments = comments[active];
+  const toggleLabel = `${panelOpen ? s.hidePanel : s.showPanel} (${shortcutLabel("mod+\\")})`;
+  return (
+    <div className="docs-surface" ref={root} data-narrow={narrow ? "" : undefined} data-panel={panelOpen ? panelTab : "closed"}>
+      <TabStrip label={s.documents} active={active} onActivate={setActive}
+        tabs={tabs.map((path) => ({
+          id: path,
+          label: baseName(path),
+          title: path,
+          close: { label: s.close(baseName(path)), onClose: () => close(path) },
+        }))}
+        before={<IconButton label={toggleLabel} title={toggleLabel} aria-expanded={panelOpen} onClick={togglePanel}><SidebarIcon /></IconButton>}
+        after={create(true)} />
       <div className="docs-body">
-        <aside className="docs-side" hidden={listHidden || shownTab !== "docs"} aria-label={t("docs.panel")}>
-          {panelTabs}
-          <div className="docs-side-head">
-            <label className="docs-search">
-              <span className="docs-search-icon"><SearchIcon /></span>
-              <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("docs.search")} aria-label={t("docs.search")} />
-            </label>
-            <NewDocument origin={origin} docs={docs} onCreated={(path) => { open(path); void refresh(); }} />
-          </div>
-          <div className="docs-lists">
-            {recentDocs.length > 0 && <>
-              <div className="docs-heading">{t("docs.recent")}</div>
-              {recentDocs.map(row)}
-            </>}
-            {otherDocs.length > 0 && <>
-              <div className="docs-heading">{t("docs.in-project")}</div>
-              {otherDocs.map(row)}
-            </>}
-            {loaded && docs.length === 0 && <div className="docs-none">{t("docs.empty-list")}</div>}
-          </div>
+        <aside className="docs-side" hidden={!panelOpen || panelTab !== "docs"} aria-label={s.panel}>
+          <SurfaceBar className="docs-panel-bar">
+            <SegmentedControl label={s.panel} value={panelTab} onChange={(value) => setPanelTab(value as PanelTab)}
+              options={[
+                { value: "docs", label: s.documents },
+                { value: "plan", label: s.plan },
+                { value: "com", label: <>{s.comments}{openComments ? <i className="docs-panel-count">{openComments}</i> : null}</>, ariaLabel: s.comments },
+              ]} />
+          </SurfaceBar>
+          {search("docs-find")}
+          {list}
         </aside>
         <div className="docs-frames" ref={framesRef}>
-          {tabs.length === 0 && <EmptyState title={t("docs.empty-title")} description={t("docs.empty")} />}
           {tabs.map((path) => {
             const source = sourceOf(path, sources);
             const src = source && frameUrl(source.url, path);
@@ -355,90 +380,5 @@ export default function DocumentsSurface({
         </div>
       </div>
     </div>
-  );
-}
-
-function NewDocument({ origin, docs, onCreated }: { origin: string | null; docs: DocEntry[]; onCreated: (path: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [template, setTemplate] = useState<Template>("article");
-  const [from, setFrom] = useState("");
-  const [dir, setDir] = useState("documents");
-  const [busy, setBusy] = useState(false);
-  const nameRef = useRef<HTMLInputElement>(null);
-
-  const templates: { id: Template; label: string; hint: string }[] = [
-    { id: "blank", label: t("docs.blank"), hint: t("docs.blank-hint") },
-    { id: "article", label: t("docs.article"), hint: t("docs.article-hint") },
-    { id: "copy", label: t("docs.copy"), hint: t("docs.copy-hint") },
-  ];
-  const source = from || docs[0]?.path || "";
-
-  async function create() {
-    if (!origin || busy) return;
-    setBusy(true);
-    try {
-      const res = await fetch(`${origin}/docx/new`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: name.trim() || t("docs.untitled"), dir: dir.trim().replace(/\/+$/, ""), template, from: template === "copy" ? source : undefined }),
-      });
-      const data = await res.json() as { path?: string; error?: string };
-      if (!res.ok || !data.path) throw new Error(data.error || res.statusText);
-      setOpen(false);
-      setName("");
-      onCreated(data.path);
-    } catch (error) {
-      showError(t("docs.create-failed", { error: error instanceof Error ? error.message : String(error) }));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) window.setTimeout(() => nameRef.current?.focus(), 0); }}>
-      <PopoverTrigger render={<Button variant="secondary" className="docs-new" aria-label={t("docs.new-title")} title={t("docs.new-title")} disabled={!origin} />}>
-        <PlusIcon size={14} />
-      </PopoverTrigger>
-      <PopoverContent side="bottom" align="start" plain className="docs-pop">
-        <PopoverTitle className="docs-pop-title">{t("docs.new-title")}</PopoverTitle>
-        <form onSubmit={(e) => { e.preventDefault(); void create(); }}>
-          <label className="docs-field">
-            <span className="docs-label">{t("docs.name")}</span>
-            <span className="docs-name">
-              <Input ref={nameRef} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("docs.untitled")} aria-label={t("docs.name")} />
-              <span className="docs-ext">.docx</span>
-            </span>
-          </label>
-          <div className="docs-field">
-            <span className="docs-label">{t("docs.template")}</span>
-            <div className="docs-templates" role="radiogroup" aria-label={t("docs.template")}>
-              {templates.map((tp) => (
-                <RowButton key={tp.id} role="radio" aria-checked={template === tp.id} className="docs-template" data-kind={tp.id}
-                  disabled={tp.id === "copy" && docs.length === 0} onClick={() => setTemplate(tp.id)}>
-                  <span className="docs-thumb" aria-hidden="true"><i /><i /><i /><i /></span>
-                  <span className="docs-template-label">{tp.label}</span>
-                  <span className="docs-template-hint">{tp.hint}</span>
-                </RowButton>
-              ))}
-            </div>
-          </div>
-          {template === "copy" && (
-            <div className="docs-field">
-              <span className="docs-label">{t("docs.copy-from")}</span>
-              <Select value={source} onChange={setFrom} title={t("docs.copy-from")} options={docs.map((d) => ({ value: d.path, label: d.path }))} />
-            </div>
-          )}
-          <label className="docs-field">
-            <span className="docs-label">{t("docs.location")}</span>
-            <Input value={dir} onChange={(e) => setDir(e.target.value)} aria-label={t("docs.location")} />
-          </label>
-          <div className="docs-actions">
-            <Button variant="secondary" onClick={() => setOpen(false)}>{t("docs.cancel")}</Button>
-            <Button variant="primary" type="submit" loading={busy}>{t("docs.create")}</Button>
-          </div>
-        </form>
-      </PopoverContent>
-    </Popover>
   );
 }

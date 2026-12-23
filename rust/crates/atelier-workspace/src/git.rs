@@ -110,14 +110,26 @@ pub(crate) fn git_ok(root: &Path, args: &[&str]) -> Result<String> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        Err(msg(if !err.trim().is_empty() {
-            err.trim().to_string()
-        } else {
-            stdout.trim().to_string()
-        }))
+        Err(refusal(&out))
     }
+}
+
+/// Ce que Git a répondu en refusant : son erreur, ou à défaut sa sortie (une
+/// fusion en conflit écrit sur la sortie standard).
+fn refusal(out: &std::process::Output) -> GitError {
+    let err = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    msg(if err.trim().is_empty() { stdout.trim() } else { err.trim() })
+}
+
+/// Un échange avec le dépôt distant raconte ce qu'il fait sur les deux sorties.
+fn exchange(root: &Path, args: &[&str]) -> Result<String> {
+    let out = git(root, args, &[])?;
+    if !out.status.success() {
+        return Err(refusal(&out));
+    }
+    let said = [out.stdout, out.stderr].concat();
+    Ok(String::from_utf8_lossy(&said).trim().to_string())
 }
 
 pub(crate) fn has_head(root: &Path) -> bool {
@@ -167,6 +179,8 @@ pub struct GitStatus {
     pub branches: Vec<String>,
     pub ahead: i64,
     pub behind: i64,
+    /// La branche n'existe pas encore sur le dépôt distant, qui, lui, existe.
+    pub unsent: bool,
     pub files: Vec<GitFile>,
 }
 
@@ -225,11 +239,19 @@ fn parse_commit_records(output: &str) -> Vec<GitCommitSummary> {
 fn head_sha(root: &Path) -> Result<String> { Ok(git_ok(root, &["rev-parse", "HEAD"])?.trim().into()) }
 fn upstream_sha(root: &Path) -> Option<String> { git_ok(root, &["rev-parse", "--verify", "@{upstream}"]).ok().map(|s| s.trim().into()) }
 fn is_ancestor(root: &Path, a: &str, b: &str) -> bool { git(root, &["merge-base", "--is-ancestor", a, b], &[]).map(|o| o.status.success()).unwrap_or(false) }
-fn assert_clean(root: &Path) -> Result<()> { if !status(&root.to_string_lossy())?.files.is_empty() { Err(msg("opération refusée : l’arbre de travail doit être propre")) } else { Ok(()) } }
+/// La surface Git reconnaît cette phrase et la suivante (gitText.ts).
+const PENDING_CHANGES: &str = "Des changements sont en cours : enregistre-les d’abord dans un commit.";
+fn assert_clean(root: &Path) -> Result<()> { if !status(&root.to_string_lossy())?.files.is_empty() { Err(msg(PENDING_CHANGES)) } else { Ok(()) } }
 fn assert_expected_head(root: &Path, expected: Option<&str>) -> Result<String> {
     let head = head_sha(root)?;
-    if expected.is_some_and(|value| value != head) { return Err(msg("opération refusée : HEAD a changé, actualise l’historique")); }
+    if expected.is_some_and(|value| value != head) { return Err(msg("L’historique a changé entre-temps : actualise-le, puis recommence.")); }
     Ok(head)
+}
+
+/// L'index, les vignettes et les notes que la galerie tient à la racine du
+/// projet : ni un changement de l'utilisateur, ni l'ouvrage d'un tour.
+fn is_gallery_own(path: &str) -> bool {
+    atelier_core::is_gallery_own_file(path.split('/').next().unwrap_or(path))
 }
 
 fn parse_status(output: &str) -> GitStatus {
@@ -308,6 +330,13 @@ pub fn status(root: &str) -> Result<GitStatus> {
     // porcelain -z mixes nulls; include stderr empty path
     let text = String::from_utf8_lossy(&out.stdout);
     let mut parsed = parse_status(&text);
+    // Sans règle d'exclusion, les fichiers de la galerie passeraient pour un
+    // travail en cours et bloqueraient toute branche. Suivis, ils se montrent.
+    parsed.files.retain(|file| file.status != "?" || !is_gallery_own(&file.path));
+    parsed.unsent = has_head(&real)
+        && parsed.branch.as_deref().is_some_and(|branch| branch != "(detached)")
+        && !text.contains("\0# branch.upstream ")
+        && git_ok(&real, &["remote"]).is_ok_and(|remotes| !remotes.trim().is_empty());
     if let Ok(branches) = git_ok(
         &real,
         &[
@@ -357,6 +386,21 @@ pub fn log(root: &str, all: bool, skip: usize, limit: usize, query: &str) -> Res
     Ok(GitLogPage { commits, has_more, skip })
 }
 
+/// `--name-status -z` : l'état puis le chemin, et l'ancien chemin d'abord pour
+/// un fichier renommé ou copié.
+fn parse_name_status(output: &str) -> Vec<GitCommitFile> {
+    let mut fields = output.split_terminator('\0').map(str::to_string);
+    let mut files = Vec::new();
+    while let (Some(status), Some(first)) = (fields.next(), fields.next()) {
+        let renamed = if status.starts_with(['R', 'C']) { fields.next() } else { None };
+        files.push(match renamed {
+            Some(path) => GitCommitFile { status, path, previous_path: Some(first) },
+            None => GitCommitFile { status, path: first, previous_path: None },
+        });
+    }
+    files
+}
+
 pub fn commit_details(root: &str, sha: &str) -> Result<GitCommitDetails> {
     commit_details_with_patch(root, sha, true)
 }
@@ -371,10 +415,7 @@ fn commit_details_with_patch(root: &str, sha: &str, include_patch: bool) -> Resu
     let cref = format!("{sha}^{{commit}}"); git_ok(&real, &["cat-file", "-e", &cref])?;
     let commit = parse_commit_records(&git_ok(&real, &["show", "-s", "--format=%x1e%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%D", sha])?).into_iter().next().ok_or_else(|| msg("commit invalide"))?;
     let body = git_ok(&real, &["show", "-s", "--format=%B", sha])?.trim().into();
-    let files = git_ok(&real, &["diff-tree", "--root", "--no-commit-id", "--name-status", "-r", "-M", sha])?.lines().filter_map(|line| {
-        let fields: Vec<_> = line.split('\t').collect(); if fields.len() < 2 { return None; }
-        Some(GitCommitFile { status: fields[0].into(), path: fields.last()?.to_string(), previous_path: (fields.len() > 2).then(|| fields[1].into()) })
-    }).collect();
+    let files = parse_name_status(&git_ok(&real, &["diff-tree", "--root", "--no-commit-id", "--name-status", "-z", "-r", "-M", sha])?);
     let diff = if include_patch {
         // Binary bodies are never useful in a text preview. Exact contents
         // remain available through commit_file_contents.
@@ -422,21 +463,21 @@ pub fn restore_file_from_commit(root: &str, sha: &str, path: &str, expected: Opt
 
 pub fn revert_commit(root: &str, sha: &str, expected: Option<&str>) -> Result<String> {
     let real = confined_root(root)?; ensure_repo(&real)?; assert_clean(&real)?; assert_expected_head(&real, expected)?; if !valid_sha(sha) { return Err(msg("sha invalide")); }
-    if git_ok(&real, &["show", "-s", "--format=%P", sha])?.split_whitespace().count() > 1 { return Err(msg("revert d’un commit de fusion non pris en charge")); }
+    if git_ok(&real, &["show", "-s", "--format=%P", sha])?.split_whitespace().count() > 1 { return Err(msg("Un commit de fusion n’a pas de commit inverse simple.")); }
     if let Err(error) = git_ok(&real, &["revert", "--no-edit", sha]) { let _ = git_ok(&real, &["revert", "--abort"]); return Err(error); }
     head_sha(&real)
 }
 
 pub fn undo_last_commit(root: &str, expected: Option<&str>) -> Result<String> {
     let real = confined_root(root)?; ensure_repo(&real)?; assert_clean(&real)?; let head = assert_expected_head(&real, expected)?;
-    if upstream_sha(&real).as_deref().is_some_and(|up| is_ancestor(&real, &head, up)) { return Err(msg("annulation refusée : ce commit est déjà publié, utilise Revert")); }
+    if upstream_sha(&real).as_deref().is_some_and(|up| is_ancestor(&real, &head, up)) { return Err(msg("Ce commit est déjà envoyé : crée plutôt un commit inverse.")); }
     git_ok(&real, &["rev-parse", "--verify", "HEAD^"])?; git_ok(&real, &["reset", "--mixed", "HEAD^"])?; head_sha(&real)
 }
 
 pub fn reset_to_commit(root: &str, sha: &str, mode: &str, expected: Option<&str>) -> Result<(String, String)> {
     let real = confined_root(root)?; ensure_repo(&real)?; assert_clean(&real)?; let head = assert_expected_head(&real, expected)?;
     if !valid_sha(sha) { return Err(msg("sha invalide")); } if !matches!(mode, "soft" | "mixed" | "hard") { return Err(msg("mode reset invalide")); }
-    if upstream_sha(&real).as_deref().is_some_and(|up| !is_ancestor(&real, up, sha)) { return Err(msg("reset refusé avant le dernier commit publié, utilise Revert")); }
+    if upstream_sha(&real).as_deref().is_some_and(|up| !is_ancestor(&real, up, sha)) { return Err(msg("Des commits plus récents sont déjà envoyés : la branche ne peut pas revenir ici.")); }
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(); let safety = format!("refs/atelier/safety/reset-{stamp}");
     git_ok(&real, &["update-ref", &safety, &head])?; let flag = format!("--{mode}"); git_ok(&real, &["reset", &flag, sha])?; Ok((head_sha(&real)?, safety))
 }
@@ -451,15 +492,13 @@ pub fn switch_branch(root: &str, branch: &str) -> Result<String> {
     }
     let current = status(root)?;
     if !current.files.is_empty() {
-        return Err(msg(
-            "changement de branche refusé : l’arbre de travail doit être propre",
-        ));
+        return Err(msg(PENDING_CHANGES));
     }
     git_ok(&real, &["check-ref-format", "--branch", branch])?;
     let reference = format!("refs/heads/{branch}");
     let exists = git(&real, &["show-ref", "--verify", "--quiet", &reference], &[])?;
     if !exists.status.success() {
-        return Err(msg(format!("branche locale introuvable : {branch}")));
+        return Err(msg(format!("La branche {branch} n’existe plus.")));
     }
     if current.branch.as_deref() == Some(branch) {
         return Ok(branch.to_string());
@@ -478,7 +517,7 @@ pub fn create_branch(root: &str, branch: &str) -> Result<String> {
     let reference = format!("refs/heads/{branch}");
     let exists = git(&real, &["show-ref", "--verify", "--quiet", &reference], &[])?;
     if exists.status.success() {
-        return Err(msg(format!("branche locale déjà existante : {branch}")));
+        return Err(msg(format!("La branche {branch} existe déjà.")));
     }
     git_ok(&real, &["switch", "-c", branch])?;
     Ok(branch.to_string())
@@ -493,12 +532,12 @@ pub fn delete_branch(root: &str, branch: &str) -> Result<String> {
     let current = status(root)?;
     git_ok(&real, &["check-ref-format", "--branch", branch])?;
     if current.branch.as_deref() == Some(branch) {
-        return Err(msg("suppression de la branche active refusée"));
+        return Err(msg("La branche active ne peut pas être supprimée."));
     }
     let reference = format!("refs/heads/{branch}");
     let exists = git(&real, &["show-ref", "--verify", "--quiet", &reference], &[])?;
     if !exists.status.success() {
-        return Err(msg(format!("branche locale introuvable : {branch}")));
+        return Err(msg(format!("La branche {branch} n’existe plus.")));
     }
     git_ok(&real, &["branch", "-d", "--", branch])?;
     Ok(branch.to_string())
@@ -512,16 +551,16 @@ pub fn merge_branch(root: &str, branch: &str) -> Result<String> {
     }
     let current = status(root)?;
     if !current.files.is_empty() {
-        return Err(msg("fusion refusée : l’arbre de travail doit être propre"));
+        return Err(msg(PENDING_CHANGES));
     }
     git_ok(&real, &["check-ref-format", "--branch", branch])?;
     if current.branch.as_deref() == Some(branch) {
-        return Err(msg("fusion de la branche active avec elle-même refusée"));
+        return Err(msg("Une branche ne se fusionne pas avec elle-même."));
     }
     let reference = format!("refs/heads/{branch}");
     let exists = git(&real, &["show-ref", "--verify", "--quiet", &reference], &[])?;
     if !exists.status.success() {
-        return Err(msg(format!("branche locale introuvable : {branch}")));
+        return Err(msg(format!("La branche {branch} n’existe plus.")));
     }
     git_ok(&real, &["merge", "--no-edit", branch])?;
     Ok(branch.to_string())
@@ -1021,30 +1060,15 @@ pub fn commit(root: &str, message: &str, files: Option<&[String]>) -> Result<Str
 pub fn push(root: &str) -> Result<String> {
     let real = confined_root(root)?;
     ensure_repo(&real)?;
-    let out = git(&real, &["push"], &[])?;
-    Ok(format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
-    .trim()
-    .to_string())
+    // Une branche créée ici n'a pas encore de branche distante : le premier
+    // envoi la crée et l'y relie.
+    exchange(&real, &["-c", "push.autoSetupRemote=true", "push"])
 }
 
 pub fn pull(root: &str) -> Result<String> {
     let real = confined_root(root)?;
     ensure_repo(&real)?;
-    let out = git(&real, &["pull", "--ff-only"], &[])?;
-    if !out.status.success() {
-        return Err(msg(String::from_utf8_lossy(&out.stderr).trim().to_string()));
-    }
-    Ok(format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
-    .trim()
-    .to_string())
+    exchange(&real, &["pull", "--ff-only"])
 }
 
 pub fn ignore_pattern(root: &str, pattern: &str) -> Result<String> {
@@ -1252,7 +1276,7 @@ pub fn changed_since_stats_and_tree(root: &str, sha: &str) -> Result<(Vec<Change
             let add = cols.next()?.trim();
             let del = cols.next()?.trim();
             let path = cols.next()?.trim();
-            if path.is_empty() {
+            if path.is_empty() || is_gallery_own(path) {
                 return None;
             }
             Some(ChangedStat {
@@ -1269,6 +1293,37 @@ pub fn changed_since_stats_and_tree(root: &str, sha: &str) -> Result<(Vec<Change
 
 fn is_hex_id(value: &str) -> bool {
     (4..=64).contains(&value.len()) && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Les chemins d'un snapshot, sans ceux de la galerie : un rembobinage ne
+/// ramène jamais ses notes ni son historique en arrière.
+fn snapshot_paths(real: &Path, tree: &str) -> Result<std::collections::HashSet<String>> {
+    let out = git(real, &["ls-tree", "-r", "--name-only", "-z", tree], &[])?;
+    if !out.status.success() {
+        return Err(msg("snapshot inconnu"));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty() && !is_gallery_own(path))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Les chemins qui diffèrent entre un arbre et le projet tel qu'il est.
+fn changed_from(real: &Path, tree: &str) -> Result<Vec<String>> {
+    let now = worktree_tree(real)?;
+    let out = git(real, &["diff-tree", "-r", "--name-only", "-z", tree, &now], &[])?;
+    if !out.status.success() {
+        return Err(msg("comparaison avec le snapshot impossible"));
+    }
+    let mut paths: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
 }
 
 /// Fichiers qu'un rembobinage vers le snapshot `sha` écraserait alors qu'ils
@@ -1298,20 +1353,7 @@ pub fn revert_conflicts(
         return Ok(None);
     }
     let tree_ref = format!("{sha}^{{tree}}");
-    let snap_out = git(&real, &["ls-tree", "-r", "--name-only", "-z", &tree_ref], &[])?;
-    if !snap_out.status.success() {
-        return Err(msg("snapshot inconnu"));
-    }
-    let snap_paths: std::collections::HashSet<String> = String::from_utf8_lossy(&snap_out.stdout)
-        .split('\0')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    let now_tree = worktree_tree(&real)?;
-    let out = git(&real, &["diff-tree", "-r", "--name-only", "-z", &end_ref, &now_tree], &[])?;
-    if !out.status.success() {
-        return Err(msg("diff de fin de tour impossible"));
-    }
+    let snap_paths = snapshot_paths(&real, &tree_ref)?;
     let targets: Option<std::collections::HashSet<String>> = match paths {
         Some(list) => Some(
             list.iter()
@@ -1320,15 +1362,11 @@ pub fn revert_conflicts(
         ),
         None => None,
     };
-    let mut conflicts: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .filter(|p| snap_paths.contains(*p))
-        .filter(|p| targets.as_ref().is_none_or(|t| t.contains(*p)))
-        .map(str::to_string)
+    let conflicts = changed_from(&real, &end_ref)?
+        .into_iter()
+        .filter(|p| snap_paths.contains(p))
+        .filter(|p| targets.as_ref().is_none_or(|t| t.contains(p)))
         .collect();
-    conflicts.sort();
-    conflicts.dedup();
     Ok(Some(conflicts))
 }
 
@@ -1356,38 +1394,25 @@ fn set_aside_before_rewind_with_trash(
         return Err(msg("sha invalide"));
     }
     let tree_ref = format!("{sha}^{{tree}}");
-    let snap_out = git(&real, &["ls-tree", "-r", "--name-only", "-z", &tree_ref], &[])?;
-    if !snap_out.status.success() {
-        return Err(msg("snapshot inconnu"));
-    }
-    let snap_paths: std::collections::HashSet<String> = String::from_utf8_lossy(&snap_out.stdout)
-        .split('\0')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
+    let snap_paths = snapshot_paths(&real, &tree_ref)?;
     let targets: Option<std::collections::HashSet<String>> = match paths {
         Some(list) => Some(
             list.iter()
                 .map(|p| assert_relative(&real, p))
                 .collect::<Result<_>>()?,
         ),
-        None => None,
+        None => {
+            // `restore` refusera : ne rien copier pour rien.
+            refuse_new_files(&real, &snap_paths)?;
+            None
+        }
     };
-    let now_tree = worktree_tree(&real)?;
-    let out = git(&real, &["diff-tree", "-r", "--name-only", "-z", &tree_ref, &now_tree], &[])?;
-    if !out.status.success() {
-        return Err(msg("diff avant rembobinage impossible"));
-    }
-    let mut overwritten: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .filter(|p| snap_paths.contains(*p))
-        .filter(|p| targets.as_ref().is_none_or(|t| t.contains(*p)))
+    let overwritten: Vec<String> = changed_from(&real, &tree_ref)?
+        .into_iter()
+        .filter(|p| snap_paths.contains(p))
+        .filter(|p| targets.as_ref().is_none_or(|t| t.contains(p)))
         .filter(|p| std::fs::symlink_metadata(real.join(p)).is_ok())
-        .map(str::to_string)
         .collect();
-    overwritten.sort();
-    overwritten.dedup();
     if overwritten.is_empty() {
         return Ok(None);
     }
@@ -1437,23 +1462,29 @@ fn copy_rel_files(real: &Path, rels: &[String], dest: &Path) -> std::io::Result<
     Ok(())
 }
 
+/// Revenir au projet entier d'un snapshot exige qu'aucun fichier n'ait été créé
+/// depuis : Atelier ne supprime jamais un fichier neuf.
+fn refuse_new_files(real: &Path, snap_paths: &std::collections::HashSet<String>) -> Result<()> {
+    let now = git(real, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"], &[])?;
+    let now = String::from_utf8_lossy(&now.stdout);
+    let created: Vec<&str> = now
+        .split('\0')
+        .filter(|path| !path.is_empty() && !is_gallery_own(path) && !snap_paths.contains(*path))
+        .collect();
+    if created.is_empty() {
+        return Ok(());
+    }
+    let more = if created.len() > 3 { ", …" } else { "" };
+    let names = created[..created.len().min(3)].join(", ");
+    Err(msg(format!("Des fichiers ont été créés depuis ce tour ({names}{more}) : range-les d’abord. Rien n’a été modifié.")))
+}
+
 pub fn restore(root: &str, sha: &str, paths: Option<&[String]>) -> Result<()> {
     let real = confined_root(root)?;
     ensure_repo(&real)?;
     if !sha.chars().all(|c| c.is_ascii_hexdigit()) || sha.len() < 4 {
         return Err(msg("sha invalide"));
     }
-    // Périmètre CONNU (même vide : un tour qui n'a touché aucun fichier) →
-    // restauration ciblée, jamais le mode complet. `None` = périmètre inconnu
-    // (annulation globale, événements legacy) → mode complet.
-    let scoped: Option<Vec<String>> = match paths {
-        Some(list) => Some(
-            list.iter()
-                .map(|p| assert_relative(&real, p))
-                .collect::<Result<Vec<_>>>()?,
-        ),
-        None => None,
-    };
     let dir = tempfile::tempdir().map_err(|e| msg(e.to_string()))?;
     let index = dir.path().join("index");
     let env = [
@@ -1469,81 +1500,38 @@ pub fn restore(root: &str, sha: &str, paths: Option<&[String]>) -> Result<()> {
         return Err(msg("snapshot inconnu"));
     }
     let tree_ref = format!("{sha}^{{tree}}");
-    let snap_out = git(
-        &real,
-        &["ls-tree", "-r", "--name-only", "-z", &tree_ref],
-        &env,
-    )?;
-    let snap_paths: std::collections::HashSet<_> = String::from_utf8_lossy(&snap_out.stdout)
-        .split('\0')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    if let Some(targets) = scoped {
-        // Restauration CIBLÉE (annulation d'un tour : fichiers du checkpoint) —
-        // les créations d'autres sessions ailleurs dans le dépôt ne bloquent
-        // plus l'annulation. Fichiers créés PAR le tour (absents du snapshot) :
-        // laissés en place, jamais supprimés (même politique que le mode complet).
-        let mut keep: Vec<String> = targets
-            .into_iter()
-            .filter(|p| snap_paths.contains(p))
-            .collect();
-        keep.sort();
-        keep.dedup();
-        let out = git(&real, &["read-tree", &tree_ref], &env)?;
-        if !out.status.success() {
-            return Err(msg("read-tree failed"));
-        }
-        for chunk in keep.chunks(50) {
-            let mut args: Vec<&str> = vec!["checkout-index", "-f", "--"];
-            args.extend(chunk.iter().map(String::as_str));
-            let out = git(&real, &args, &env)?;
-            if !out.status.success() {
-                return Err(msg("checkout-index failed"));
-            }
-        }
-        return Ok(());
-    }
-    let now_out = git(
-        &real,
-        &[
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ],
-        &[],
-    )?;
-    let now_paths: Vec<_> = String::from_utf8_lossy(&now_out.stdout)
-        .split('\0')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    let new_paths: Vec<_> = now_paths
-        .into_iter()
-        .filter(|p| !snap_paths.contains(p))
-        .collect();
-    if !new_paths.is_empty() {
-        let shown = new_paths
+    let snap_paths = snapshot_paths(&real, &tree_ref)?;
+    let mut keep = match paths {
+        // Périmètre CONNU, même vide (annulation d'un tour : fichiers du
+        // checkpoint) : les créations d'autres sessions ailleurs dans le dépôt
+        // ne bloquent pas l'annulation. Fichiers créés PAR le tour (absents du
+        // snapshot) : laissés en place, jamais supprimés.
+        Some(list) => list
             .iter()
-            .take(10)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(msg(format!(
-            "restauration refusée : {} chemin(s) créé(s) après le snapshot ({shown}{}). Rien n'a été modifié.",
-            new_paths.len(),
-            if new_paths.len() > 10 { ", …" } else { "" }
-        )));
-    }
+            .map(|p| assert_relative(&real, p))
+            .collect::<Result<Vec<_>>>()?,
+        // Périmètre inconnu (annulation globale, événements legacy) : tout le
+        // projet, mais seulement ce qui a bougé. Réécrire chaque fichier d'un
+        // gros dépôt dépasserait le délai de Git et s'arrêterait au milieu.
+        None => {
+            refuse_new_files(&real, &snap_paths)?;
+            changed_from(&real, &tree_ref)?
+        }
+    };
+    keep.retain(|p| snap_paths.contains(p));
+    keep.sort();
+    keep.dedup();
     let out = git(&real, &["read-tree", &tree_ref], &env)?;
     if !out.status.success() {
         return Err(msg("read-tree failed"));
     }
-    let out = git(&real, &["checkout-index", "-a", "-f"], &env)?;
-    if !out.status.success() {
-        return Err(msg("checkout-index failed"));
+    for chunk in keep.chunks(50) {
+        let mut args: Vec<&str> = vec!["checkout-index", "-f", "--"];
+        args.extend(chunk.iter().map(String::as_str));
+        let out = git(&real, &args, &env)?;
+        if !out.status.success() {
+            return Err(msg("checkout-index failed"));
+        }
     }
     Ok(())
 }
@@ -2006,7 +1994,7 @@ mod tests {
         let sha = snapshot(root).unwrap();
         std::fs::write(dir.path().join("appeared.txt"), b"keep me").unwrap();
         let err = restore(root, &sha, None).unwrap_err().to_string();
-        assert!(err.contains("refus"), "{err}");
+        assert!(err.contains("créés depuis ce tour (appeared.txt)"), "{err}");
         assert_eq!(
             std::fs::read(dir.path().join("appeared.txt")).unwrap(),
             b"keep me"
@@ -2039,7 +2027,7 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), b"dirty").unwrap();
         let error = switch_branch(root, &original).unwrap_err().to_string();
         assert!(
-            error.contains("arbre de travail doit être propre"),
+            error.contains("changements sont en cours"),
             "{error}"
         );
         assert_eq!(status(root).unwrap().branch.as_deref(), Some("topic"));
@@ -2092,7 +2080,7 @@ mod tests {
         assert!(merge_branch(root, "topic")
             .unwrap_err()
             .to_string()
-            .contains("arbre de travail doit être propre"));
+            .contains("changements sont en cours"));
     }
 
     #[test]
@@ -2193,6 +2181,125 @@ mod tests {
     }
 
     #[test]
+    fn accented_and_renamed_files_keep_their_real_names() {
+        let dir = init_repo(); let root = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("résumé.md"), "albédo\nneige\nglace\n").unwrap();
+        git_ok(dir.path(), &["add", "."]).unwrap(); git_ok(dir.path(), &["commit", "-m", "résumé"]).unwrap();
+        let added = commit_summary(root, &head_sha(dir.path()).unwrap()).unwrap().files;
+        assert_eq!((added[0].status.as_str(), added[0].path.as_str()), ("A", "résumé.md"));
+
+        std::fs::create_dir(dir.path().join("été 2026")).unwrap();
+        git_ok(dir.path(), &["mv", "résumé.md", "été 2026/synthèse.md"]).unwrap();
+        git_ok(dir.path(), &["commit", "-m", "déplacé"]).unwrap();
+        let sha = head_sha(dir.path()).unwrap();
+        let moved = commit_summary(root, &sha).unwrap().files.remove(0);
+        assert_eq!(moved.path, "été 2026/synthèse.md");
+        assert_eq!(moved.previous_path.as_deref(), Some("résumé.md"));
+        assert!(moved.status.starts_with('R'));
+        let contents = commit_file_contents(root, &sha, &moved.path, moved.previous_path.as_deref()).unwrap();
+        assert_eq!(contents.before, contents.after);
+
+        // Les comptes de lignes se rattachent au fichier par son nom.
+        std::fs::write(dir.path().join(&moved.path), "albédo\nneige\nglace\nfonte\n").unwrap();
+        let file = status(root).unwrap().files.remove(0);
+        assert_eq!((file.path.as_str(), file.add), ("été 2026/synthèse.md", Some(1)));
+    }
+
+    /// Un envoi refusé n'est pas un envoi : il était rendu comme une réussite.
+    #[test]
+    fn push_links_a_new_branch_then_reports_a_refusal() {
+        let remote = tempdir().unwrap();
+        sh(remote.path(), &["init", "--bare", "-b", "main"]);
+        let dir = init_repo(); let root = dir.path().to_str().unwrap();
+        assert!(!status(root).unwrap().unsent, "sans dépôt distant, il n'y a nulle part où envoyer");
+        assert!(push(root).is_err());
+
+        git_ok(dir.path(), &["remote", "add", "origin", remote.path().to_str().unwrap()]).unwrap();
+        assert!(status(root).unwrap().unsent);
+        push(root).unwrap();
+        assert!(!status(root).unwrap().unsent);
+        assert_eq!(git_ok(dir.path(), &["rev-parse", "@{upstream}"]).unwrap(), git_ok(dir.path(), &["rev-parse", "HEAD"]).unwrap());
+
+        // Un commit arrive d'ailleurs : notre envoi suivant est refusé.
+        let other = tempdir().unwrap();
+        sh(other.path(), &["clone", "-q", remote.path().to_str().unwrap(), "."]);
+        for (at, name) in [(other.path(), "ailleurs"), (dir.path(), "ici")] {
+            std::fs::write(at.join(name), name).unwrap();
+            sh(at, &["add", "."]);
+            sh(at, &["-c", "user.name=t", "-c", "user.email=t@test", "commit", "-qm", name]);
+        }
+        sh(other.path(), &["push", "-q"]);
+        let refused = push(root).unwrap_err().to_string();
+        assert!(refused.contains("[rejected]"), "{refused}");
+        // Les deux ont avancé : recevoir échoue aussi, et le dit.
+        assert!(pull(root).unwrap_err().to_string().contains("Not possible to fast-forward"));
+    }
+
+    #[test]
+    fn a_full_rewind_refused_for_new_files_leaves_nothing_behind() {
+        let dir = init_repo(); let root = dir.path().to_str().unwrap();
+        let corbeille = tempdir().unwrap();
+        let sha = snapshot(root).unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"retouche").unwrap();
+        std::fs::write(dir.path().join("neuf.txt"), b"neuf").unwrap();
+        let refused = set_aside_before_rewind_with_trash(root, &sha, None, Some(corbeille.path())).unwrap_err().to_string();
+        assert!(refused.contains("créés depuis ce tour (neuf.txt)"), "{refused}");
+        assert_eq!(restore(root, &sha, None).unwrap_err().to_string(), refused);
+        assert_eq!(std::fs::read_dir(corbeille.path()).unwrap().count(), 0);
+        assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"retouche");
+    }
+
+    #[test]
+    fn the_gallery_never_makes_a_project_look_dirty() {
+        let dir = init_repo(); let root = dir.path().to_str().unwrap();
+        git_ok(dir.path(), &["branch", "essai"]).unwrap();
+        std::fs::create_dir_all(dir.path().join(".fig_thumbs")).unwrap();
+        for own in [".fig_thumbs/pdf_annots.json", ".fig_state.json", "figures_index.html", "figures_data.json"] {
+            std::fs::write(dir.path().join(own), b"{}").unwrap();
+        }
+        assert!(status(root).unwrap().files.is_empty());
+        assert_eq!(switch_branch(root, "essai").unwrap(), "essai");
+        // ailleurs qu'à la racine, le même nom est un fichier comme un autre
+        std::fs::create_dir_all(dir.path().join("annexes")).unwrap();
+        std::fs::write(dir.path().join("annexes/figures_index.html"), b"page").unwrap();
+        assert_eq!(status(root).unwrap().files.len(), 1);
+        std::fs::remove_dir_all(dir.path().join("annexes")).unwrap();
+        // suivi par Git, il se montre quand il change
+        git_ok(dir.path(), &["add", "figures_data.json"]).unwrap();
+        git_ok(dir.path(), &["commit", "-m", "index de la galerie"]).unwrap();
+        std::fs::write(dir.path().join("figures_data.json"), b"[]").unwrap();
+        assert_eq!(status(root).unwrap().files[0].path, "figures_data.json");
+    }
+
+    #[test]
+    fn a_full_rewind_leaves_the_gallery_and_unchanged_files_alone() {
+        let dir = init_repo(); let root = dir.path().to_str().unwrap();
+        let write = |rel: &str, text: &str| std::fs::write(dir.path().join(rel), text).unwrap();
+        let read = |rel: &str| std::fs::read_to_string(dir.path().join(rel)).unwrap();
+        std::fs::create_dir_all(dir.path().join(".fig_thumbs")).unwrap();
+        write(".fig_thumbs/pdf_annots.json", "avant");
+        write("intact.txt", "intact");
+        write("efface.txt", "à ramener");
+        let sha = snapshot(root).unwrap();
+        let untouched = std::fs::metadata(dir.path().join("intact.txt")).unwrap().modified().unwrap();
+
+        write("a.txt", "écrit par le tour");
+        std::fs::remove_file(dir.path().join("efface.txt")).unwrap();
+        write(".fig_thumbs/pdf_annots.json", "note prise depuis");
+        write(".fig_thumbs/vignette.png", "vignette");
+        write("figures_data.json", "[]");
+        assert_eq!(changed_since(root, &sha).unwrap(), ["a.txt", "efface.txt"]);
+
+        std::thread::sleep(Duration::from_millis(20));
+        restore(root, &sha, None).unwrap();
+        assert_eq!(read("a.txt"), "hello");
+        assert_eq!(read("efface.txt"), "à ramener");
+        assert_eq!(read(".fig_thumbs/pdf_annots.json"), "note prise depuis");
+        assert_eq!(read(".fig_thumbs/vignette.png"), "vignette");
+        assert_eq!(std::fs::metadata(dir.path().join("intact.txt")).unwrap().modified().unwrap(), untouched);
+    }
+
+    #[test]
     fn branch_from_commit_preserves_the_original_branch_tip() {
         let dir = init_repo(); let root = dir.path().to_str().unwrap(); let old = head_sha(dir.path()).unwrap(); let original = status(root).unwrap().branch.unwrap();
         std::fs::write(dir.path().join("a.txt"), b"new").unwrap(); git_ok(dir.path(), &["add", "."]).unwrap(); git_ok(dir.path(), &["commit", "-m", "new"]).unwrap();
@@ -2207,7 +2314,7 @@ mod tests {
         let dir = init_repo(); let root = dir.path().to_str().unwrap();
         std::fs::write(dir.path().join("a.txt"), b"published").unwrap(); git_ok(dir.path(), &["add", "."]).unwrap(); git_ok(dir.path(), &["commit", "-m", "published"]).unwrap();
         let published = head_sha(dir.path()).unwrap(); let original = status(root).unwrap().branch.unwrap(); git_ok(dir.path(), &["branch", "published-tip", &published]).unwrap(); git_ok(dir.path(), &["branch", "--set-upstream-to=published-tip", &original]).unwrap();
-        assert!(undo_last_commit(root, Some(&published)).unwrap_err().to_string().contains("déjà publié"));
+        assert!(undo_last_commit(root, Some(&published)).unwrap_err().to_string().contains("déjà envoyé"));
         let reverted = revert_commit(root, &published, Some(&published)).unwrap();
         assert_ne!(reverted, published); assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"hello");
     }
@@ -2226,8 +2333,8 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), b"published").unwrap(); git_ok(dir.path(), &["add", "."]).unwrap(); git_ok(dir.path(), &["commit", "-m", "published"]).unwrap();
         let published = head_sha(dir.path()).unwrap(); let original = status(root).unwrap().branch.unwrap(); git_ok(dir.path(), &["branch", "published-tip", &published]).unwrap(); git_ok(dir.path(), &["branch", "--set-upstream-to=published-tip", &original]).unwrap();
         std::fs::write(dir.path().join("a.txt"), b"local").unwrap(); git_ok(dir.path(), &["add", "."]).unwrap(); git_ok(dir.path(), &["commit", "-m", "local"]).unwrap(); let head = head_sha(dir.path()).unwrap();
-        assert!(reset_to_commit(root, &initial, "hard", Some(&head)).unwrap_err().to_string().contains("avant le dernier commit publié"));
-        assert!(reset_to_commit(root, &published, "mixed", Some(&"f".repeat(40))).unwrap_err().to_string().contains("HEAD a changé"));
+        assert!(reset_to_commit(root, &initial, "hard", Some(&head)).unwrap_err().to_string().contains("déjà envoyés"));
+        assert!(reset_to_commit(root, &published, "mixed", Some(&"f".repeat(40))).unwrap_err().to_string().contains("historique a changé"));
         assert_eq!(head_sha(dir.path()).unwrap(), head);
     }
 }

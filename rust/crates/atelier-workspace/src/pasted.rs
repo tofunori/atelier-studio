@@ -20,12 +20,18 @@ pub struct PastedFile {
 }
 
 pub fn save_image(app_dir: &Path, ext: &str, base64: &str) -> Result<PathBuf, String> {
-    let dir = paste_dir(app_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Le type annoncé devient l'extension du fichier : un mot, jamais un chemin.
+    let ext = match ext {
+        "jpeg" => "jpg",
+        "svg+xml" => "svg",
+        ext if !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()) => ext,
+        _ => return Err("type d'image inconnu".into()),
+    };
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64.trim())
         .map_err(|e| format!("base64: {e}"))?;
-    let ext = extension(ext);
+    let dir = paste_dir(app_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Deux images collées dans la même milliseconde : deux fichiers.
     for stamp in now_ms().. {
         let path = dir.join(format!("coller-{stamp}.{ext}"));
@@ -42,15 +48,6 @@ pub fn save_image(app_dir: &Path, ext: &str, base64: &str) -> Result<PathBuf, St
         }
     }
     unreachable!("la suite des millisecondes ne finit pas")
-}
-
-/// « image/svg+xml » donne « svg » ; rien d'autre qu'une extension ne passe.
-fn extension(subtype: &str) -> &str {
-    match subtype.split('+').next().unwrap_or("") {
-        "jpeg" => "jpg",
-        ext if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => ext,
-        _ => "png",
-    }
 }
 
 pub fn list_pasted(app_dir: &Path) -> Vec<PastedFile> {
@@ -124,6 +121,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn images_pasted_together_keep_one_file_each() {
+        let app = tempfile::tempdir().unwrap();
+        let saved: Vec<PathBuf> = (0..5)
+            .map(|_| save_image(app.path(), "jpeg", "YXRlbGllcg==").unwrap())
+            .collect();
+        let mut names: Vec<_> = saved.iter().map(|p| p.file_name().unwrap().to_owned()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 5);
+        assert!(saved.iter().all(|p| p.extension().unwrap() == "jpg" && std::fs::read(p).unwrap() == b"atelier"));
+    }
+
+    #[test]
     fn chaque_image_collee_a_son_fichier() {
         let dir = tempfile::tempdir().unwrap();
         let encode = |octets: &[u8]| base64::engine::general_purpose::STANDARD.encode(octets);
@@ -136,10 +146,12 @@ mod tests {
     }
 
     #[test]
-    fn le_type_de_l_image_ne_choisit_que_l_extension() {
-        assert_eq!(extension("jpeg"), "jpg");
-        assert_eq!(extension("svg+xml"), "svg");
-        assert_eq!(extension("../../autre"), "png");
-        assert_eq!(extension(""), "png");
+    fn the_announced_type_never_leaves_the_pasted_folder() {
+        let app = tempfile::tempdir().unwrap();
+        for ext in ["../../evil", "png/../x", "", "x-y"] {
+            assert!(save_image(app.path(), ext, "YXRlbGllcg==").is_err(), "{ext}");
+        }
+        assert!(!paste_dir(app.path()).exists());
+        assert_eq!(save_image(app.path(), "svg+xml", "YXRlbGllcg==").unwrap().extension().unwrap(), "svg");
     }
 }

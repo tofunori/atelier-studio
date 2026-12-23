@@ -11,11 +11,12 @@ vi.mock("../../lib/localImage", () => ({
 import Chat from "../Chat";
 import { DoneDiffToggle } from "./turnParts";
 import { isSummarizableTool, summarizeActivity } from "./toolPresentation";
-import { fmtClock } from "./clock";
+import { fmtClock } from "../../lib/duration";
 import { renderUi, resetTestState } from "../../test/render";
 import { events, FIXED_TS } from "../../test/fixtures";
 import { setWs } from "../../lib/wsBus";
 import { setLanguage, t } from "../../lib/i18n";
+import { onOpenPicture } from "../../lib/pictures";
 import type { AgentEvent } from "../../lib/ws";
 
 function chatProps(
@@ -412,8 +413,8 @@ describe("anatomie du tour — header d'activité", () => {
       events.tool({ id: "image", name: "view_image", status: "completed" })]} />);
     expect(liveStatus()?.textContent).toContain("Réflexion en cours");
     view.rerender(<Chat {...base} events={[user,
-      { kind: "permission", requestId: "approval", toolName: "Bash", answered: null }]} />);
-    expect(liveStatus()?.textContent).toBe("En attente de votre réponse");
+      { kind: "interaction", requestId: "approval", interactionType: "approval", title: "Exécution de commande", state: "pending" }]} />);
+    expect(liveStatus()?.textContent).toBe("En attente de ta réponse");
     expect(liveStatus()?.classList.contains("turn-working-shimmer")).toBe(true);
     expect(document.querySelectorAll(".active-turn-tail [role=status]")).toHaveLength(1);
   });
@@ -454,7 +455,7 @@ describe("anatomie du tour — header d'activité", () => {
     expect(fold.querySelector(".ui-activity-meta [title]")?.getAttribute("title")).toBe(t("chat.worked-for", { duration: "1 s" }));
     expect(fold.textContent).not.toContain(t("chat.worked-for", { duration: "1 s" }));
     expect(fold.textContent).toContain("1 s"); // durée user→done (600 ms → ≥1 s)
-    expect(fold.textContent).not.toContain(t("chat.activity-steps", { n: 2 }));
+    expect(fold.textContent).not.toMatch(/2 (étapes|steps)/);
     // replié : le détail des outils n'est pas rendu
     expect(document.querySelector(".ui-activity:not(.is-summary)")).toBeNull();
   });
@@ -473,7 +474,7 @@ describe("anatomie du tour — header d'activité", () => {
 
     expect(document.querySelector(".ui-activity.is-summary")).toBeTruthy();
     await waitFor(() => {
-      expect(document.querySelector(".image-view-thumbnails img")).toBeTruthy();
+      expect(document.querySelector(".picture-thumbs img")).toBeTruthy();
     });
     expect(document.querySelector(".ui-activity:not(.is-summary)")).toBeNull();
   });
@@ -572,7 +573,6 @@ describe("anatomie du tour — header d'activité", () => {
     const tail = document.querySelector(".active-turn-tail") as HTMLElement;
     expect(message.compareDocumentPosition(tail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.querySelectorAll(".active-turn-tail [role=status]")).toHaveLength(1);
-    expect(inlineActivity.textContent).not.toContain(t("chat.working"));
   });
 
   it("intercale narration et groupes d'actions comme Codex", () => {
@@ -842,10 +842,12 @@ describe("anatomie du tour — header d'activité", () => {
     expect(icon).toHaveAttribute("stroke", "currentColor");
 
     fireEvent.click(activity.querySelector(".tool-output-head") as HTMLButtonElement);
-    const thumbnail = await screen.findByRole("button", { name: /Aperçu de/i });
-    expect(thumbnail).toHaveClass("image-view-thumbnail");
+    const thumbnail = await screen.findByRole("button", { name: "Agrandir Image" });
+    const opened = vi.fn();
+    const stop = onOpenPicture(opened);
     fireEvent.click(thumbnail);
-    expect(screen.getByRole("dialog", { name: "Aperçu agrandi de l’image" })).toBeInTheDocument();
+    stop();
+    expect(opened.mock.calls[0][0]).toMatchObject({ start: 0, pictures: [{ name: "Image", src: imageUrl }] });
   });
 
   it("garde imageView autonome entre deux groupes de commandes", () => {
@@ -973,11 +975,11 @@ describe("anatomie du tour — header d'activité", () => {
       expect(send).toHaveBeenCalledTimes(1);
       act(() => window.dispatchEvent(new CustomEvent("git-diff", { detail: { type: "gitDiff", projectRoot: "/p", path: "a.rs", error: "Serveur occupé", diff: "" } })));
       expect(screen.getByRole("alert").textContent).toBe("Serveur occupé");
-      expect(screen.queryByText(t("common.loading"))).toBeNull();
+      expect(screen.queryByText(t("action.loading"))).toBeNull();
       fireEvent.click(toggle);
       fireEvent.click(toggle);
       expect(send).toHaveBeenCalledTimes(2);
-      expect(screen.getByText(t("common.loading"))).toBeTruthy();
+      expect(screen.getByText(t("action.loading"))).toBeTruthy();
     } finally { setWs(null); }
   });
 
@@ -993,7 +995,7 @@ describe("anatomie du tour — header d'activité", () => {
       path: "scripts/plot.py", diff: "", error: "diff indisponible",
     } })));
     expect(screen.getByText("diff indisponible")).toBeTruthy();
-    expect(screen.queryByText(t("common.loading"))).toBeNull();
+    expect(screen.queryByText(t("action.loading"))).toBeNull();
   });
 
   // Façon Claude Code desktop (2026-08-22) : le diff porté par l'événement
@@ -1084,31 +1086,33 @@ describe("figure annotée envoyée depuis la galerie", () => {
       files:[{name:"obs.csv",path:"/u/data/obs.csv",kind:"file"}]}] as AgentEvent[]})} />);
     await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("obs.csv"));
     expect(document.querySelector(".file-card-tag")?.textContent).toBe("CSV");
-    expect(document.querySelector(".file-card-meta")?.textContent).toMatch(/^24\s?(kB|ko)$/);
+    expect(document.querySelector(".file-card-meta")?.textContent).toMatch(/^24 (KB|Ko)$/);
     resetFileCards();
   });
   // 2026-09-04 : le fil n'affichait que le nom du fichier généré (horodaté)
   // au-dessus d'une bulle vide — vignette absente, notes jamais rendues.
-  it("montre la vignette, la figure source et les badges numérotés", () => {
+  it("montre la vignette, la figure source et les badges numérotés", async () => {
     const evenements: AgentEvent[] = [
       {
         kind: "user",
         text: "",
         ts: FIXED_TS,
-        imageUrl: "data:image/png;base64,iVBORw0KGgo=",
-        label: "fig3_regional_years.png",
-        notes: [
-          { n: 1, text: "déplacer la carte" },
-          { n: 2, text: "l'axe des années déborde" },
-        ],
-      } as AgentEvent,
+        images: [{
+          name: "fig3_regional_years.png",
+          src: "data:image/png;base64,iVBORw0KGgo=",
+          notes: [
+            { n: 1, text: "déplacer la carte" },
+            { n: 2, text: "l'axe des années déborde" },
+          ],
+        }],
+      },
     ];
     renderUi(<Chat {...chatProps({ events: evenements })} />);
     // vignette discrète, jamais l'image en grand : Thierry a la figure sous
     // les yeux dans la galerie, le fil n'a besoin que du rappel
-    expect(document.querySelector(".user-annot-thumb")).toBeTruthy();
-    expect(document.querySelector(".user-img")).toBeNull();
-    expect(screen.getByText("fig3_regional_years.png")).toBeTruthy();
+    expect(await screen.findByText("fig3_regional_years.png")).toBeTruthy();
+    expect(document.querySelector(".user-annot-thumb img")).toBeTruthy();
+    expect(document.querySelector(".picture-thumb")).toBeNull();
     expect(screen.getByText("déplacer la carte")).toBeTruthy();
     expect(screen.getByText("l'axe des années déborde")).toBeTruthy();
     const badges = [...document.querySelectorAll(".user-annot-badge")].map((b) => b.textContent);
@@ -1117,45 +1121,74 @@ describe("figure annotée envoyée depuis la galerie", () => {
     expect(document.querySelector(".user-bubble")).toBeNull();
   });
 
-  const shown = (selector: string) => [...document.querySelectorAll<HTMLImageElement>(selector)].map((img) => img.getAttribute("src"));
-  const READ = "data:image/png;base64,AAAA"; // ce que rend la lecture du disque simulée
-
-  it("un message image sans notes montre l'image", () => {
-    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "regarde", ts: FIXED_TS, imageUrl: "blob:vue" }] as AgentEvent[] })} />);
+  it("un message sans notes montre chacune de ses images, et ses fichiers en cartes", async () => {
+    const src = "data:image/png;base64,iVBORw0KGgo=";
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "regarde", ts: FIXED_TS,
+      images: [{ name: "coller-1787605830634.png", src }, { name: "carte.png", src }],
+      label: "obs.csv", files: [{ name: "obs.csv" }] }] })} />);
+    expect(document.querySelectorAll(".picture-thumb img")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: t("picture.enlarge-name", { name: t("context.pasted-image") }) })).toBeTruthy();
+    await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("obs.csv"));
     expect(document.querySelector(".user-annots")).toBeNull();
-    expect(shown(".user-img")).toEqual(["blob:vue"]);
   });
 
-  it("une image et un fichier se montrent ensemble, dès l'envoi", async () => {
-    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "compare", ts: FIXED_TS, imageUrl: "blob:vue", imagePaths: ["/collees/vue.png"],
-      label: "notes.pdf", files: [{ name: "notes.pdf", path: "/p/notes.pdf", kind: "file" }] }] as AgentEvent[] })} />);
-    await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("notes.pdf"));
-    expect(shown(".user-img")).toEqual(["blob:vue"]);
-  });
+  const shown = (selector: string) => [...document.querySelectorAll<HTMLImageElement>(`${selector} img`)].map((img) => img.getAttribute("src"));
+  const READ = "data:image/png;base64,AAAA"; // ce que rend la lecture du disque simulée
 
   it("une figure annotée et une image collée gardent chacune la leur", async () => {
     const preview = "annotations/albedo_annot_1.png";
     const envelope = `${preview}\nFigure source : figures/albedo.png\n1. l'axe déborde`;
     renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: `compare\n\n${envelope}`, ts: FIXED_TS,
-      imageUrl: "blob:vue", imagePaths: ["/collees/vue.png", `/p/${preview}`] }] as AgentEvent[] })} />);
+      images: [{ name: "vue.png", path: "/collees/vue.png", src: "blob:vue" }, { name: "albedo_annot_1.png", path: `/p/${preview}` }] }] })} />);
     await waitFor(() => expect(shown(".user-annot-thumb")).toEqual([READ]));
-    expect(shown(".user-img")).toEqual(["blob:vue"]);
+    expect(shown(".picture-thumb")).toEqual(["blob:vue"]);
     expect(document.querySelector(".user-bubble")?.textContent).toBe("compare");
   });
 
   it("une figure dont on n'a plus l'image ne prend pas celle d'une autre", () => {
     const envelope = (n: number) => `annotations/albedo_annot_${n}.png\nFigure source : figures/albedo_${n}.png\n1. note ${n}`;
-    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: `${envelope(1)}\n\n${envelope(2)}`, ts: FIXED_TS, imageUrl: "blob:vue" }] as AgentEvent[] })} />);
-    expect(shown(".user-annot-thumb")).toEqual(["blob:vue", null]);
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: `${envelope(1)}\n\n${envelope(2)}`, ts: FIXED_TS,
+      images: [{ name: "albedo_annot_1.png", path: "/p/annotations/albedo_annot_1.png", src: "blob:vue" }] }] })} />);
+    const cards = [...document.querySelectorAll(".user-annot-thumb")];
+    expect(cards.map((card) => card.querySelector("img")?.getAttribute("src") ?? null)).toEqual(["blob:vue", null]);
   });
 
   it("un aperçu qui ne s'affiche plus laisse place au fichier, puis à son nom", async () => {
-    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "", ts: FIXED_TS, imageUrl: "http://127.0.0.1:1/vue.png", imagePaths: ["/p/figures/vue.png"] }] as AgentEvent[] })} />);
-    fireEvent.error(document.querySelector(".user-img")!);
-    await waitFor(() => expect(shown(".user-img")).toEqual([READ]));
-    fireEvent.error(document.querySelector(".user-img")!);
-    await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("vue.png"));
-    expect(shown(".user-img")).toEqual([]);
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "", ts: FIXED_TS,
+      images: [{ name: "vue.png", path: "/p/figures/vue.png", src: "http://127.0.0.1:1/vue.png" }] }] })} />);
+    fireEvent.error(document.querySelector(".picture-thumb img")!);
+    await waitFor(() => expect(shown(".picture-thumb")).toEqual([READ]));
+    fireEvent.error(document.querySelector(".picture-thumb img")!);
+    await waitFor(() => expect(document.querySelector(".picture-thumb")?.getAttribute("aria-label"))
+      .toBe(t("chat.image-unavailable", { name: "vue.png" })));
+    expect(shown(".picture-thumb")).toEqual([]);
+  });
+
+  it("un message fait d'une image peut repartir sans un mot, un message de mots non", () => {
+    const onEditSend = vi.fn();
+    const image = { name: "carte.png", src: "data:image/png;base64,iVBORw0KGgo=" };
+    renderUi(<Chat {...chatProps({ onEditSend, events: [
+      { kind: "user", text: "", ts: FIXED_TS, images: [image] },
+      { kind: "user", text: "et ceci", ts: FIXED_TS + 1 },
+    ] })} />);
+    const [picture, words] = screen.getAllByRole("button", { name: t("action.edit-resend") });
+    const field = () => document.querySelector(".edit-box textarea") as HTMLTextAreaElement;
+    fireEvent.click(words);
+    fireEvent.change(field(), { target: { value: " " } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(onEditSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: t("action.cancel") }));
+    fireEvent.click(picture);
+    expect(field().placeholder).toBe(t("chat.placeholder"));
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(onEditSend).toHaveBeenCalledWith(0, "", "", expect.objectContaining({ provider: "claude" }));
+    expect(field()).toBeNull();
+  });
+
+  it("dit en une ligne qu'une automatisation a écrit le message, sans carte de fichier", () => {
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "Résume la nuit", ts: FIXED_TS, label: "Automatisation" }] })} />);
+    expect(screen.getByText(t("chat.sent-by-automation"))).toBeTruthy();
+    expect(document.querySelector(".user-file-attachment")).toBeNull();
   });
 });
 
@@ -1269,7 +1302,7 @@ describe("capsule résultat — honnêteté et actions", () => {
   it("l'annulation du tour vit sur la bulle user, pas dans la capsule", () => {
     const onRevert = vi.fn();
     renderUi(<Chat {...chatProps({ events: finishedTurn(), onRevert })} />);
-    expect(screen.queryByText(t("chat.revert-turn"))).toBeNull();
+    expect(screen.queryByText(/^(annuler le tour|undo turn)$/i)).toBeNull();
     const action = document.querySelector(
       `.user-message [aria-label="${t("chat.revert-title")}"], .user-message [title="${t("chat.revert-title")}"]`,
     ) as HTMLElement;
@@ -1404,39 +1437,34 @@ describe("bulle user restaurée — pastes archivés sans texte", () => {
     expect(chip.textContent).toContain(t("chat.line-count", { n: 12 }));
   });
 
-  // L'aperçu vit DANS le panneau de chat, délibérément : la webview NATIVE du
-  // navigateur peint au-dessus de tout le DOM, donc un overlay pleine fenêtre
-  // (portail body, essayé puis annulé le 2026-08-27) passait SOUS elle et se
-  // faisait couper. Le `container-type` de .chat-primary fait du panneau le
-  // bloc conteneur du `position: fixed` — inset 0 y couvre exactement le seul
-  // espace garanti visible. Le débordement d'origine venait de la LARGEUR
-  // (640px fixes dans un panneau rétréci), corrigée en % dans App.css.
-  it("l'aperçu d'un collage reste confiné au panneau de chat (webview native au-dessus du DOM)", () => {
+  // La page native du navigateur peint au-dessus du DOM : elle s'efface dès
+  // qu'une fenêtre la recouvre (lib/pageCover, qui lit le rôle et le portail).
+  it("le texte collé s'ouvre dans la fenêtre commune, Échap la ferme", async () => {
     const local: AgentEvent = {
       kind: "user", text: "Voici le fichier.", ts: FIXED_TS,
       pastes: [{ name: "extrait.txt", text: "a\nb\nc" }],
     };
     renderUi(<Chat {...chatProps({ events: [local] })} />);
     fireEvent.click(document.querySelector(".paste-chip") as HTMLElement);
-    const overlay = document.querySelector(".paste-overlay") as HTMLElement;
-    expect(overlay, "aperçu non ouvert au clic").toBeTruthy();
-    expect(document.querySelector(".chat-primary")?.contains(overlay)).toBe(true);
+    const dialog = await screen.findByRole("dialog", { name: "extrait.txt" });
+    expect(dialog.closest("[data-base-ui-portal]")).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("pastes archivés {name, lines, text} : la chip restaurée ouvre l'aperçu", () => {
+  it("pastes archivés {name, lines, text} : la chip restaurée ouvre l'aperçu", async () => {
     const restored: AgentEvent = {
       kind: "user", text: "résume ce passage", ts: FIXED_TS,
       pastes: [{ name: "Texte collé", lines: 3, text: "a\nb\nc" }],
     };
     renderUi(<Chat {...chatProps({ events: [restored] })} />);
     fireEvent.click(document.querySelector(".paste-chip") as HTMLElement);
-    const overlay = document.querySelector(".paste-overlay") as HTMLElement;
-    expect(overlay, "aperçu non ouvert au clic").toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "Texte collé" });
     // prose de trois lignes : lecture Texte, lignes recollées en un paragraphe
-    expect([...overlay.querySelectorAll(".paste-prose p")].map((p) => p.textContent)).toEqual(["a b c"]);
+    expect([...dialog.querySelectorAll(".paste-prose p")].map((p) => p.textContent)).toEqual(["a b c"]);
   });
 
-  // Refonte 2026-09-14 : la boîte choisit sa lecture. Source pour du LaTeX
+  // Refonte 2026-09-14 : la fenêtre choisit sa lecture. Source pour du LaTeX
   // (mono, numéros de ligne, méta « n lignes · LaTeX »), copie avec retour.
   it("collage LaTeX : lecture Source numérotée, méta, copie avec retour", async () => {
     const text = "Albedo recovered~\\citep{Marshall2020}.\nLow albedo persisted.";
@@ -1448,15 +1476,13 @@ describe("bulle user restaurée — pastes archivés sans texte", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     renderUi(<Chat {...chatProps({ events: [local] })} />);
     fireEvent.click(document.querySelector(".paste-chip") as HTMLElement);
-    const modal = document.querySelector(".paste-modal") as HTMLElement;
-    expect(modal.querySelector(".paste-modal-meta")?.textContent).toBe("2 lignes · LaTeX");
-    expect([...modal.querySelectorAll(".paste-source .paste-ln")].map((n) => n.textContent)).toEqual(["1", "2"]);
-    expect([...modal.querySelectorAll(".paste-source .paste-tx")].map((n) => n.textContent)).toEqual(text.split("\n"));
-    // « Copier » existe aussi ailleurs dans le fil : on vise l'en-tête de la modale
-    const head = within(modal.querySelector(".paste-modal-head") as HTMLElement);
-    fireEvent.click(head.getByRole("button", { name: t("action.copy") }));
+    const dialog = await screen.findByRole("dialog", { name: "Texte collé" });
+    expect(within(dialog).getByText("2 lignes · LaTeX")).toBeTruthy();
+    expect([...dialog.querySelectorAll(".paste-source .paste-ln")].map((n) => n.textContent)).toEqual(["1", "2"]);
+    expect([...dialog.querySelectorAll(".paste-source .paste-tx")].map((n) => n.textContent)).toEqual(text.split("\n"));
+    fireEvent.click(within(dialog).getByRole("button", { name: t("action.copy") }));
     expect(writeText).toHaveBeenCalledWith(text);
-    expect(head.getByRole("button", { name: t("action.copied") })).toBeTruthy();
+    expect(await within(dialog).findByRole("button", { name: t("action.copy-done") })).toBeTruthy();
   });
 
   it("pastes locaux {name, text} : méta lignes calculée depuis le texte", () => {

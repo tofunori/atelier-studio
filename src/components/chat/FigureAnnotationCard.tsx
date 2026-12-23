@@ -2,18 +2,23 @@
 // badges numérotés, rien d'autre : le texte envoyé à l'agent (chemins, version,
 // consignes) reste hors de l'écran (piste A choisie par Thierry, 2026-10-20).
 import { useMemo } from "react";
-import { parseFigureNotes } from "../../lib/figureAnnotation";
-import type { FigureEnvelope } from "../../lib/figureEnvelope";
 import { useLocalImage } from "../../hooks/useLocalImage";
+import { parseFigureNotes } from "../../lib/figureAnnotation";
+import type { SentFigure } from "../../lib/sentMessage";
+import { PictureButton } from "../Pictures";
 
-export function FigureAnnotationCard(p: { envelope: FigureEnvelope; imageUrl?: string; imagePath?: string }) {
-  const notes = useMemo(() => parseFigureNotes(p.envelope.text), [p.envelope.text]);
-  const { url: thumb, onError } = useLocalImage(p.imagePath, p.imageUrl);
+export function FigureAnnotationCard({ figure }: { figure: SentFigure }) {
+  const notes = useMemo(() => figure.notes ?? parseFigureNotes(figure.envelope ?? ""), [figure]);
+  const { url, broken } = useLocalImage(figure.image?.path, figure.image?.src);
   return (
     <div className="user-annot">
-      {thumb ? <img className="user-annot-thumb" src={thumb} alt="" onError={onError} /> : <span className="user-annot-thumb" aria-hidden="true" />}
+      {url ? (
+        <PictureButton className="user-annot-thumb" picture={{ name: figure.name, path: figure.image?.path, threadId: null }}>
+          <img src={url} alt="" draggable={false} onError={broken} />
+        </PictureButton>
+      ) : <span className="user-annot-thumb" aria-hidden="true" />}
       <div className="user-annot-body">
-        <div className="user-annot-title" title={p.envelope.name}>{p.envelope.name}</div>
+        <div className="user-annot-title" title={figure.name}>{figure.name}</div>
         {notes.length > 0 && (
           <ul className="user-annots">
             {notes.map((note) => (

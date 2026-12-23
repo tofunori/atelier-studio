@@ -89,7 +89,7 @@
 /* Des rangées comme les autres, sur le même axe : le ton reste dans le glyphe,
    pas dans un fond teinté ni dans une boîte. */
 .rh-attention { display: flex; flex-direction: column; margin-inline: calc(-1 * var(--rh-bleed)); }
-.rh-attention .ui-notice { align-items: flex-start; padding: 6px var(--rh-bleed); background: transparent;
+.rh-attention .ui-notice { padding: 6px var(--rh-bleed); background: transparent;
   font-size: var(--fs-body); }
 .rh-attention .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .rh-attention .body .d { font-size: var(--fs-body-s); color: var(--text-muted);
@@ -115,3 +115,10 @@
   padding: var(--sp-6); }
 /* un vrai titre d'accueil : 15 px, pas une ligne de liste */
 .rh-noproject .ui-empty .title { font-size: var(--fs-title); font-weight: 600; line-height: 1.3; }
+
+/* ---- « Fichiers ouverts » quand rien n'est ouvert (OpenFilesHome) -------- */
+.open-files { position: absolute; inset: 0; overflow: auto; display: flex; padding: var(--sp-6);
+  background: var(--bg); font-family: var(--font-chrome); }
+.open-files-body { --rh-bleed: var(--sp-2); width: min(360px, 100%); margin: auto;
+  display: flex; flex-direction: column; gap: var(--sp-3); }
+.open-files .ui-empty { margin: 0; }

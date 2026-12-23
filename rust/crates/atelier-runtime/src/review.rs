@@ -1252,11 +1252,12 @@ pub async fn handle_get_reviews(state: &AppState, msg: &Value) -> Vec<String> {
     if thread_id.is_empty() {
         return vec![err_thread("", "getReviews: threadId requis")];
     }
+    // Un chat neuf n'est pas encore enregistré quand l'app le lit : il n'a pas
+    // de relecture, ce n'est pas une erreur à montrer dans le chat.
     let thread = state.threads().lock().await.get(thread_id).cloned();
-    let Some(thread) = thread else {
-        return vec![err_thread(thread_id, "getReviews: chat absent")];
-    };
-    if let Some(project_root) = msg.get("projectRoot").and_then(Value::as_str) {
+    if let (Some(thread), Some(project_root)) =
+        (thread, msg.get("projectRoot").and_then(Value::as_str))
+    {
         if thread.project_root != project_root {
             return vec![err_thread(
                 thread_id,
@@ -1771,6 +1772,14 @@ mod tests {
         assert_eq!(msg["reviews"][0]["turnId"], "turn-1");
         let reopened = atelier_store::ReviewStore::open(state.app_dir().join("reviews"));
         assert_eq!(reopened.list_thread("thread-a", None, 20).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_chat_not_saved_yet_has_no_review_and_no_error() {
+        let state = test_state();
+        let replies = handle_get_reviews(&state, &json!({"requestId":"g1","threadId":"neuf"})).await;
+        let msg: Value = serde_json::from_str(&replies[0]).unwrap();
+        assert_eq!(msg, json!({"type":"reviews","requestId":"g1","threadId":"neuf","reviews":[]}));
     }
 
     #[tokio::test]

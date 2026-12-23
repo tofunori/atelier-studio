@@ -25,9 +25,8 @@ pub(crate) enum Class {
 
 pub(crate) fn classify(kind: &str) -> Class {
     match kind {
-        "interrupt" | "notebookInterrupt" | "permissionResponse" | "interactionResponse" => {
-            Class::Control
-        }
+        "interrupt" | "notebookInterrupt" | "quickAskStop" | "permissionResponse"
+        | "interactionResponse" => Class::Control,
         "termOpen" | "termInput" | "termResize" | "termClose" => Class::Terminal,
         "providerStatus" | "status" | "receiptStatus" | "setupStatus" | "listThreads"
         | "getSettings" | "listHighlights" | "listAutomations"
@@ -116,6 +115,9 @@ pub(crate) fn classify(kind: &str) -> Class {
         | "projectResults"
         | "projectResultDetail"
         | "projectResultStar"
+        // Attend que l'agent rende la main, puis crée un fil neuf : rien ne
+        // peut encore le viser, donc pas de barrière globale.
+        | "qaPromote"
         // N'ajoute que les CLI absents du registre (RwLock) : aucune session
         // vivante n'est touchée, donc pas de barrière globale.
         | "refreshProviders" => Class::Read,
@@ -164,7 +166,7 @@ pub(crate) fn too_large(kind: &str, bytes: usize) -> Option<String> {
     (bytes > max).then(|| match kind {
         // Le codage en texte ajoute un tiers au poids de l'image.
         "saveImage" => format!("Cette image pèse {} Mo, la limite est de {} Mo.", mega(bytes / 4 * 3), mega(max / 4 * 3)),
-        _ => format!("Ce message pèse {} Mo, la limite est de {} Mo. Joignez plutôt un fichier.", mega(bytes), mega(max)),
+        _ => format!("Ce message pèse {} Mo, la limite est de {} Mo. Joins plutôt un fichier.", mega(bytes), mega(max)),
     })
 }
 
@@ -523,7 +525,7 @@ where
         };
         tokio::select! {
             permits = acquire => Some(permits),
-            _ = tokio::time::sleep(deadline) => return vec![failure(&request, "REQUEST_TIMEOUT", "La lecture n'a pas pu démarrer dans le délai prévu. Réessayez.")],
+            _ = tokio::time::sleep(deadline) => return vec![failure(&request, "REQUEST_TIMEOUT", "La lecture n'a pas pu démarrer dans le délai prévu. Réessaie.")],
             _ = disconnected.wait_for(|value| *value) => return Vec::new(),
         }
     } else {
@@ -601,7 +603,7 @@ where
         result = &mut job => result.unwrap_or_else(|_| vec![failure(&request, "REQUEST_FAILED", "La requête a échoué pendant son exécution.")]),
         _ = tokio::time::sleep(deadline) => {
             let _ = cancel.send(true);
-            vec![failure(&request, "REQUEST_TIMEOUT", "La requête a dépassé son délai. Réessayez dans quelques secondes.")]
+            vec![failure(&request, "REQUEST_TIMEOUT", "La requête a dépassé son délai. Réessaie dans quelques secondes.")]
         }
         _ = disconnected.wait_for(|value| *value), if matches!(class, Class::Read | Class::FastRead | Class::History) => {
             let _ = cancel.send(true);
@@ -706,7 +708,6 @@ mod tests {
             "retitleAll",
             "requestReview",
             "quickAsk",
-            "qaPromote",
             "codexCompact",
             "codexClear",
             "goalSet",

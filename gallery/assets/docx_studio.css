@@ -127,14 +127,17 @@ body.w1 .hide1,body.w2 .hide2,body.w3 .hide3{display:none}
 
 /* ---- plan et commentaires ---- */
 .side{width:240px;flex-shrink:0;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border-subtle,var(--border))}
-/* Dans Atelier, le panneau prolonge celui de la liste des documents :
-   même largeur, même fond, onglets en tête. */
-body.hosted .side{width:264px;background:var(--surface-panel,var(--bg));border-right:4px solid var(--surface-canvas,var(--bg))}
-/* Onglets du panneau : le même segment que celui de la liste (ui-seg d'Atelier). */
-body.hosted .side .tabs{order:-1;margin:12px 12px 8px;padding:4px;border-radius:10px;background:var(--surface-inset,var(--bg-ctl))}
-body.hosted .tabs button{padding:0 8px}
-body.hosted .tabs button:hover{color:var(--text-secondary)}
-body.hosted .tabs button[aria-selected="true"]{background:var(--surface-app,var(--bg));font-weight:400}
+/* Dans Atelier, le panneau tient la place de la liste des documents : même
+   largeur, même filet, et la même barre en tête (.doc-bar, à la hauteur de
+   celle du document). La surface règle les mêmes mesures dans
+   src/components/DocumentsSurface.css (.docs-side). */
+body.hosted .side{width:264px;background:var(--surface-panel,var(--bg))}
+body.hosted .side .tabs{order:-1;flex:none;align-items:center;gap:4px;height:var(--surface-header-height,44px);margin:0;padding:0 8px;border-radius:0;background:var(--surface-header,transparent);border-bottom:1px solid var(--chrome-line,var(--border-subtle,var(--border)))}
+body.hosted .tabs button{flex:none;height:28px;padding:0 8px;color:var(--text-secondary)}
+body.hosted .tabs button:hover{background:var(--surface-hover);color:var(--text-primary)}
+body.hosted .tabs button[aria-selected="true"]{background:color-mix(in srgb,var(--text-primary,var(--txt)) 10%,transparent);font-weight:400}
+/* Volet étroit : le panneau se pose sur le document au lieu de le serrer. */
+@media (max-width:640px){body.hosted .side{position:absolute;inset:0 auto 0 0;z-index:5;border-right:0;box-shadow:var(--elevation-overlay,var(--elev))}}
 body:not(.hosted) #tabDocs{display:none}
 body.no-side .side{display:none}
 .rev{padding:12px 16px}
@@ -158,6 +161,7 @@ body.no-side .side{display:none}
 .ol.l2{padding-left:20px;color:var(--text-muted)}
 .ol.cur{background:var(--surface-hover);color:var(--text-primary);font-weight:500}
 .ol span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ol small{font-size:inherit;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .ol i{font-style:normal;font-size:11px;font-weight:400;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .sect{margin:12px 8px 4px;font-size:11px;font-weight:500;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cl{display:flex;gap:8px;width:100%;padding:8px;border:0;border-radius:6px;background:transparent;text-align:left;cursor:pointer;transition:background-color 120ms ease-out}
@@ -169,12 +173,18 @@ body.no-side .side{display:none}
 .more{margin:12px 8px 0;font-size:11px;color:var(--text-muted)}
 
 /* ---- page ---- */
-#scroll{position:relative;flex:1 1 auto;min-width:0;overflow:auto;padding:24px calc(var(--lane,312px) + 48px) 72px 24px;background:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--scroll-track:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset))}
+/* Le texte garde sa place par le code (docx_studio.ts, holdPlace), pas par l'ancrage du navigateur : deux mécanismes se corrigeraient l'un l'autre. */
+#scroll{position:relative;flex:1 1 auto;min-width:0;overflow:auto;overflow-anchor:none;padding:24px calc(var(--lane,312px) + 48px) 72px 24px;background:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--scroll-track:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset))}
 #paper{position:relative;max-width:760px;min-height:calc(100% - 24px);margin:0 auto;padding:48px 64px;border-radius:6px;background:var(--surface-raised,var(--card));color:var(--text-primary);box-shadow:var(--lift);font:400 15px/1.7 'Times New Roman',Georgia,'Iowan Old Style',serif;outline:none;caret-color:transparent;word-wrap:break-word}
 /* Curseur dessiné : fin, couleur de l'encre, à la hauteur des lettres (le curseur natif de WebKit prend toute la hauteur de ligne). */
 /* Page à l'échelle du document (format, marges, styles de Word) : --pt = un point. */
 #paper.pg{box-sizing:border-box;max-width:none;flex:none;font-size:calc(var(--pt) * 10);line-height:1.15}
 #paper.pg .d-p.lk{margin:0;min-height:0}
+/* Morceaux de deux ou trois feuilles (docx_studio.ts, « mise en page par morceaux ») : seuls ceux qui entourent la vue se mettent en page ; les autres dorment à leur hauteur calculée. */
+.d-k{display:contents}
+#paper.pg>.d-k{display:flow-root;contain:style}
+#paper.pg>.d-k.off{content-visibility:hidden}
+#paper.pg>.d-k>.d-zone{margin:24px 0 0}
 /* Feuilles : le texte passe devant, transparent ; chaque feuille porte le fond et l'ombre. */
 body #paper.pg,body.blanche #paper.pg{z-index:1;background:transparent;box-shadow:none;border-radius:0}
 #sheets{position:absolute;left:0;top:0;width:0;height:0;z-index:0}
@@ -187,7 +197,10 @@ body.blanche #sheets .sheet{background:var(--doc-paper);color:var(--doc-ink)}
 body.blanche #paper .d-p.ink{color:var(--ink)}
 #lnums{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;user-select:none;-webkit-user-select:none;color:var(--text-muted);font-family:"Times New Roman",serif}
 body.blanche #lnums{color:var(--doc-ink)}
-#lnums>span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}
+#lnums span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}
+/* Paragraphe retouché : un trait au bord de la feuille, coupé par feuille, quand la marge des commentaires ne le dit pas déjà. */
+#lnums i{display:none;position:absolute;left:12px;width:2px;border-radius:999px}
+body.v-revue.no-lane #lnums i{display:block}
 /* Sélection à la hauteur des lettres (2026-11-12) : la native de WebKit
    remplit toute la hauteur de ligne, une bande épaisse en double interligne.
    Sur la page à l'échelle, elle devient transparente et #selpaint peint
@@ -202,8 +215,9 @@ body.blanche #caret{background:var(--doc-ink)}
 #caret.on{display:block;animation:caret-blink 1s steps(1) infinite}
 @keyframes caret-blink{50%{opacity:0}}
 body.blanche #paper{background:var(--doc-paper);color:var(--doc-ink);--text-primary:var(--doc-ink);--text-muted:var(--doc-ink-muted);--text-secondary:var(--doc-ink-muted)}
-/* Panneau redimensionné : la page et ses calques s’étirent au compositeur (docx_studio.ts, stretchTo). */
-body.stretching #paper,body.stretching #sheets,body.stretching #lnums{will-change:transform}
+/* Panneau redimensionné ou zoom : la page et ses calques s’étirent au compositeur (docx_studio.ts, stretchTo) ; ce qui n’est pas dans la page (curseur, trait de rappel, cadre de figure, numéros du chat) attend la fin du geste. */
+body.stretching #paper,body.stretching #sheets,body.stretching #lnums,body.stretching #selpaint{will-change:transform}
+body.stretching :is(#caret,#leader,#figui,#chatnums,#selbar){visibility:hidden}
 #paper .loading{font:400 13px/1.5 var(--ui-font);color:var(--text-muted)}
 .d-p{position:relative;margin:0 0 12px;white-space:pre-wrap;min-height:1.7em}
 .d-p.h0{font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;margin:24px 0 16px}
@@ -211,20 +225,26 @@ body.stretching #paper,body.stretching #sheets,body.stretching #lnums{will-chang
 .d-p.h2{font-size:18px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;margin:20px 0 8px}
 .d-p.h3{font-size:15px;font-weight:600;line-height:1.3;margin:16px 0 8px}
 .d-p.a-center{text-align:center}.d-p.a-right{text-align:right}.d-p.a-both{text-align:justify}
-.d-p.list{padding-left:24px}
-.d-p.list::before{content:'';position:absolute;left:8px;top:.8em;width:4px;height:4px;border-radius:999px;background:currentColor}
+/* Traits et fonds s'arrêtent au bord du texte (docx_studio.ts, renderPara) : le blanc où la ligne se coupe pend dans la marge. L'italique y déborde un peu, de lui-même. */
+#paper .d-trim{clip-path:inset(-9999px calc(var(--pr,0px) - 1px) -9999px -9999px)}
+#paper .d-trim.d-lean{clip-path:inset(-9999px calc(var(--pr,0px) - .15em) -9999px -9999px)}
+/* Numéros et puces, devant le texte et hors du texte (docx_studio.ts, dressNum) : une case de `--nw`, jusqu'où commence le texte. Hauteur nulle : la ligne garde l'interligne du paragraphe. */
+.d-num::before{content:attr(data-num);display:inline-block;width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
+body.v-final .d-num[data-read]::before{content:attr(data-read);width:var(--nw-read);margin-left:var(--nx-read,0)}
+body.v-original .d-num[data-orig]::before{content:attr(data-orig);width:var(--nw-orig);margin-left:var(--nx-orig,0)}
+body.v-revue .d-num:is(.mark-ins,.mark-del)::before{color:var(--rev-color)}
+body.v-revue .d-num.mark-del::before{text-decoration:line-through}
+/* Sans les feuilles de Word : 24 px par niveau. */
+#paper:not(.pg) .d-p.d-num{padding-left:calc(24px*var(--nl,1));text-indent:-24px}
+#paper:not(.pg) .d-p.d-num::before{width:auto;min-width:24px;margin:0;padding-right:4px}
 .d-p.mark-del::after{content:'¶';color:var(--rev-color);text-decoration:line-through}
 .d-p.mark-ins::after{content:'¶';color:var(--rev-color)}
-.d-p.changed::before{content:'';position:absolute;left:-28px;top:4px;bottom:4px;width:2px;border-radius:999px;background:var(--rev-color,var(--text-muted))}
-.d-p.list.changed::before{left:-28px;top:4px;width:2px;height:auto;border-radius:999px;background:var(--rev-color)}
-/* Paragraphe coupé sur deux feuilles : un trait par feuille (calculé à la mise en page). */
-.d-p.changed[style*='--bar']::before{background:var(--bar)}
-/* Page de Word : le liseré passe au bord de la feuille, à gauche des numéros de ligne. */
-#paper.pg>.d-p.changed::before,#paper.pg>.d-p.list.changed::before{left:calc(12px - var(--ml,0px))}
+/* Hors des feuilles, le trait longe le paragraphe ; sur les feuilles, il est sur #lnums. */
+.d-p.changed:not(.d-num)::before{content:'';position:absolute;left:-28px;top:4px;bottom:4px;width:2px;border-radius:999px;background:var(--rev-color,var(--text-muted))}
 table.d-t{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:13px}
 table.d-t td{border:1px solid color-mix(in srgb,currentColor 22%,transparent);padding:4px 8px;vertical-align:top}
 table.d-t .d-p{margin:0;min-height:1.5em;line-height:1.5}
-table.d-t .d-p.changed::before{display:none}
+#paper.pg>.d-k .d-p.changed:not(.d-num)::before,table.d-t .d-p.changed:not(.d-num)::before{display:none}
 /* Suivis : l'ajout souligné finement à la teinte de son auteur, la
    suppression barrée et fondue dans le papier. */
 .ins{color:var(--rev-color);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,var(--rev-color) 45%,transparent)}
@@ -303,20 +323,24 @@ body.v-final .chip.fig img,body.v-original .chip.fig img{opacity:1;outline:0}
 .d-zone-l{font:400 10px/1.5 var(--ui-font);color:var(--text-muted);user-select:none}
 .d-notes{margin-top:32px;font-size:12px;line-height:1.5}
 .d-notes::before{content:'';display:block;width:160px;height:1px;margin-bottom:8px;background:currentColor;opacity:.3}
+/* Suite des notes, dans le morceau d'après : ni marge ni filet. */
+.d-notes.more{margin-top:0}.d-notes.more::before{display:none}
 .d-note{display:flex;gap:4px}
 .d-note-n{min-width:12px;font-size:10px;line-height:1;padding-top:2px;user-select:none;font-variant-numeric:tabular-nums}
 .d-note-b{flex:1 1 auto;min-width:0}
 .d-note .d-p{margin:0 0 4px;min-height:1.5em}
-.d-note .d-p.changed::before{left:-44px}
+.d-note .d-p.changed:not(.d-num)::before{left:-44px}
 .mi-fig{display:flex;align-items:center;gap:8px;min-width:0}
 .mi-fig img{width:32px;height:24px;object-fit:cover;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));flex-shrink:0}
 .mi-fig span{overflow:hidden;text-overflow:ellipsis;max-width:320px}
 body.v-final .del,body.v-original .ins{display:none}
+/* Barré en entier (un paragraphe, une rangée, un tableau), ou ajouté en entier : il n'y est pas. */
+body.v-final #paper .no-read,body.v-original #paper .no-original{display:none}
 body.v-final .ins,body.v-original .del{color:inherit;text-decoration:none;background:none}
 body.v-final .fmt,body.v-original .fmt{text-decoration:none}
 /* Lecture : le texte nu ; seul le passage du commentaire ouvert reste marqué. */
 body.v-final .cmt:not(.on){background:none;box-shadow:none}
-body.v-final .d-p.changed::before,body.v-original .d-p.changed::before,body.v-revue:not(.no-lane) .d-p.changed::before,body.v-final .d-p[class*="mark-"]::after,body.v-original .d-p[class*="mark-"]::after{display:none}
+body.v-final .d-p.changed:not(.d-num)::before,body.v-original .d-p.changed:not(.d-num)::before,body.v-revue:not(.no-lane) .d-p.changed:not(.d-num)::before,body.v-final .d-p[class*="mark-"]::after,body.v-original .d-p[class*="mark-"]::after{display:none}
 .ins.pending{color:var(--rev-color)}
 
 
@@ -337,10 +361,20 @@ body.lane-in #cards{animation:lane-in 150ms cubic-bezier(.2,.8,.2,1) 60ms both}
 body.lane-out #cards,body.lane-out #leader{opacity:0;transform:translateX(12px);transition:opacity 120ms ease-out,transform 120ms ease-out}
 @keyframes lane-in{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:none}}
 body.lane-over #scroll{padding-right:24px}
-body.lane-over #cards{left:auto!important;right:16px;z-index:3}
+body.lane-over #cards{left:auto!important;right:16px;z-index:3;pointer-events:none}
+body.lane-over #cards .it:not(.grp){pointer-events:auto}
 body.lane-over #cards .cc{box-shadow:var(--elev-soft)}
 body.lane-over #cards .it.on .cc{box-shadow:var(--elev)}
 body.lane-over #leader{display:none}
+/* Là, une rangée repliée couvrirait le texte : elle tient en pastille dans la
+   marge de la page (qui, combien) et se déplie sous le pointeur ou au clavier. */
+body.lane-over .ch{width:max-content;max-width:100%;margin-left:auto;background:var(--card-up);box-shadow:var(--elev-soft);pointer-events:auto}
+body.lane-over .ch.open{width:auto}
+body.lane-over .ch:hover,body.lane-over .ch:focus-within,body.lane-over .ch.open{box-shadow:var(--elev)}
+body.lane-over .ch:not(:is(.open,:hover,:focus-within)){border-radius:999px}
+body.lane-over .ch:not(:is(.open,:hover,:focus-within)) .row{height:28px;margin:2px 0;padding:0 8px 0 4px;gap:4px}
+body.lane-over .ch:not(:is(.open,:hover,:focus-within)) :is(.wd,.gr,.cv),body.lane-over .ch.mv:not(:is(:hover,:focus-within)) .lbl{display:none}
+body.lane-over .ch.mv:not(:is(:hover,:focus-within)) .row::after{content:"1";font-weight:500;font-variant-numeric:tabular-nums;color:var(--text-secondary)}
 .it{position:absolute;left:0;right:0;top:0;will-change:transform;transition:transform 140ms ease-out,opacity 140ms ease-out}
 /* Projecteur : les autres fiches reculent, le survol en ramène une */
 body.c-spot #cards .it:not(.on){opacity:.5}
@@ -741,8 +775,8 @@ body.fig-drag,body.fig-drag *{cursor:grabbing!important}
 /* Ancienne place d'une figure déplacée en suivi : vignette réduite et barrée
    (en Révision seulement ; l'Original la montre entière). */
 body.v-revue #paper .d-p.fg-old .chip.fig img{width:auto!important;height:72px}
-body.v-final #paper .d-p.mv-old,body.v-original #paper .d-p.mv-new{display:none}
-/* Fiche unique d'un déplacement de figure : ✕ ✓ toujours visibles. */
+/* Fiche unique d'un geste (figure déplacée, rangées de tableau ajoutées ou
+   barrées) : ✕ ✓ toujours visibles. */
 .ch.mv .row{cursor:pointer}
 .ch.mv .lbl b{color:var(--text-primary)}
 .ch.mv .lbl small{margin-left:8px;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}

@@ -25,7 +25,7 @@
   // tels quels, pour que l'infobulle et les anneaux de focus de la galerie
   // soient ceux de l'app. Liste fermée.
   var ROLES = ['--text-primary','--text-secondary','--text-muted','--text-disabled','--surface-overlay',
-    '--elevation-overlay','--focus-ring-color','--focus-ring-width','--focus-ring-offset',
+    '--elevation-overlay','--scrim','--focus-ring-color','--focus-ring-width','--focus-ring-offset',
     '--status-success','--status-warning','--status-error','--font-chrome','--ui-font','--code-font',
     // remplissage des actions (tokens.css) : jamais l'encre en fond de bouton
     '--fill-primary','--fill-primary-hover','--on-fill-primary',
@@ -80,7 +80,7 @@
          --elev:0 4px 18px rgba(0,0,0,.28),0 1px 4px rgba(0,0,0,.18); --hot:#e06c75;
          --radius-control:6px;--radius-surface:10px;--fs-body-s:12px;--fs-caption:10px;--fs-label:11px;
          --focus-ring-color:var(--ring);--ease-out:cubic-bezier(0.16, 1, 0.3, 1);--motion-fast:120ms;--motion-panel:150ms;--motion-standard:140ms;
-         --z-sticky:30;--z-popover:120;--z-modal:200;--z-toast:260;
+         --z-sticky:30;--z-popover:120;--z-modal:200;--z-toast:260;--scrim:rgba(0,0,0,.25);
          --text-primary:var(--txt);--text-secondary:color-mix(in srgb,var(--txt) 55%,var(--muted));--text-muted:var(--muted);--text-disabled:var(--faint);
          --surface-overlay:var(--card);--elevation-overlay:var(--elev);--font-chrome:var(--ui-font);
          --focus-ring-width:1px;--focus-ring-offset:1px;
@@ -673,12 +673,6 @@
   #galFoot{display:none}
   html.emb #galFoot{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:9}
   html.emb body{padding-bottom:28px}
-  .gal-size{-webkit-appearance:none;appearance:none;width:96px;height:20px;margin:0;padding:0;border:0;background:transparent;cursor:pointer}
-  .gal-size::-webkit-slider-runnable-track{height:2px;border-radius:999px;background:color-mix(in srgb,var(--doc-ink) 18%,transparent)}
-  .gal-size::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;margin-top:-4px;border-radius:999px;background:var(--doc-ink2);
-    transition:background-color var(--motion-fast) ease-out}
-  .gal-size:hover::-webkit-slider-thumb{background:var(--doc-ink)}
-  .gal-size:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px);border-radius:6px}
   @media (max-width:520px){main{padding:12px;gap:12px}.card:hover,.card:focus-within{transform:none}}
   @media (prefers-reduced-motion:reduce){
     input[type=search],.csel-btn,select,button,.chip,.fchip,.menu .mi,.csel-menu div,.card,.thumb img,.hov,.selbox,.star{transition:none!important}
@@ -820,7 +814,7 @@
   </div>
 </header>
 <main id="grid" data-slot="gallery-grid" role="listbox" aria-label="Fichiers du projet" tabindex="0"></main>
-<footer id="galFoot" class="doc-foot"><span id="galCount" class="doc-where" role="status"></span><span class="doc-gap"></span><input id="galSize" class="gal-size" type="range" min="150" max="320" step="5" aria-label="Taille des vignettes" title="Taille des vignettes"></footer>
+<footer id="galFoot" class="doc-foot"><span id="galCount" class="doc-where" role="status"></span><span class="doc-gap"></span><input id="galSize" class="doc-range" type="range" min="150" max="320" step="5" aria-label="Taille des vignettes" title="Taille des vignettes"></footer>
 <div id="inspScrim"></div>
 <aside id="inspector" data-slot="sheet-content" aria-label="Informations">
   <div id="inspHead">
@@ -869,10 +863,10 @@
     <span id="annotPanelStatus" role="status"></span>
     <button type="button" id="annotSentBtn" aria-pressed="false" aria-controls="annotSent" hidden>Envoyées<span id="annotSentN"></span></button>
     <div id="annotSendRow">
-      <button type="button" id="annotSendAll" title="Envoyer toutes les notes au chat (⌘↵)" disabled><svg class="ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a8 8 0 0 1-8 8H6l-3 3V11a9 9 0 0 1 18 0Z"/></svg><span class="lbl">Envoyer au chat</span><kbd>⌘↵</kbd><svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><svg class="ic-err" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v6M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg></button>
+      <button type="button" id="annotSendAll" title="Envoyer toutes les notes au chat (⌘↵)" disabled><svg class="ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a8 8 0 0 1-8 8H6l-3 3V11a9 9 0 0 1 18 0Z"/></svg><span class="lbl">Envoyer au chat</span><kbd data-keys>⌘↵</kbd><svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><svg class="ic-err" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v6M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg></button>
       <button type="button" id="annotSendMore" title="Autres envois" aria-label="Autres envois" aria-haspopup="menu" aria-expanded="false" aria-controls="annotSendMenu" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
       <div id="annotSendMenu" class="menu" role="menu" data-closed>
-        <div class="mi"><button type="button" class="lbl" role="menuitem" data-send="direct">Envoyer au chat</button><span class="ct">⌘↵</span></div>
+        <div class="mi"><button type="button" class="lbl" role="menuitem" data-send="direct">Envoyer au chat</button><span class="ct" data-keys>⌘↵</span></div>
         <div class="mi"><button type="button" class="lbl" role="menuitem" data-send="draft" id="annotSendDraft">Ajouter au brouillon du chat</button></div>
         <div class="mi" id="annotTargetItem"><button type="button" class="lbl" role="menuitem" id="annotTarget">Session cible…</button></div>
       </div>
@@ -2380,7 +2374,7 @@ function provRenderRich(){
     +(pkgs?'<span class="pvSub pvWrap">'+esc(pkgs)+'</span>':'')+'</div>';
   if(e.prompt) h+='<div class="pvRow"><span class="pvL">Contexte</span><div class="pvQuote">'+esc(e.prompt)+'</div></div>';
   if(e.threadId) h+='<div class="pvRow"><span class="pvL">Conversation</span>'
-    +(EMB?'<button type="button" class="pvLink" data-pvthread="'+escA(e.threadId)+'">'+esc(e.threadTitle||'Ouvrir la conversation')+'</button>'
+    +(EMB?'<button type="button" class="pvLink" data-pvthread="'+escA(e.threadId)+'">'+esc(e.threadTitle||'Ouvrir le chat')+'</button>'
       :'<span class="pvV">'+esc(e.threadTitle||e.threadId)+'</span>')+'</div>';
   if(meta.length) h+='<div class="pvMeta">'+esc(meta.join(' · '))+'</div>';
   h+='<div class="pvAct"><button type="button" class="pvBtn on" data-pvact="repro" title="Prépare le message dans le chat, sans l’envoyer">Reproduire</button>'

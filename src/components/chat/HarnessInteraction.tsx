@@ -1,8 +1,8 @@
-// HarnessInteraction (plan 025, step 5) : carte compacte pour l'événement
-// interactif générique du sidecar — request_user_input, MCP elicitation
-// (formulaire ou URL) ; les approbations passent par ApprovalCard (lazy). Même patron visuel que la carte
-// permission (.perm-card) ; la réponse part par CustomEvent "interaction-answer"
-// (App l'envoie en WS `interactionResponse`).
+// HarnessInteraction (plan 025, step 5) : ce que l'agent demande en cours de
+// tour. Questions, serveur MCP (formulaire, lien ou simple accord) : une même
+// carte sans cadre ; les autorisations passent par ApprovalCard (lazy). La
+// réponse part par CustomEvent "interaction-answer" (App l'envoie en WS
+// `interactionResponse`).
 //
 // Sécurité (contrat AGENT_HARNESS_CONTRACT.md) :
 //  - champ secret → input type=password ; la valeur circule UNIQUEMENT dans la
@@ -12,10 +12,12 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import type { AgentEvent, InteractionResponse } from "../../lib/ws";
 import { t } from "../../lib/i18n";
+import { requestTitle } from "../../lib/requestText";
 import { sendInteractionAnswer } from "./interactionAnswer";
 import { Input } from "../shadcn/input";
 import { Field, FieldLabel, FieldTitle } from "../shadcn/field";
 import { Button, RowButton } from "../ui";
+import "./HarnessInteraction.css";
 
 import { CircleCheckIcon, CircleQuestionMarkIcon, CircleXIcon, LucideCheck } from "lucide-react";
 // Carte d'approbation (variante C compacte) : chunk à part, budget d'entrée plein.
@@ -32,13 +34,6 @@ const RECOMMENDED = /\s*\((?:recommended|recommandée?)\)\s*$/i;
 const splitRecommended = (label: string) => {
   const clean = label.replace(RECOMMENDED, "");
   return { label: clean || label, recommended: clean !== label };
-};
-
-/** Titres posés par le serveur (en français) : traduits dans la langue de l'app. */
-const SERVER_TITLES: Record<string, Parameters<typeof t>[0]> = {
-  "Claude a des questions": "interaction.title-claude-questions",
-  "Claude a une question": "interaction.title-claude-question",
-  "L'agent a besoin d'une réponse": "interaction.title-agent-answer",
 };
 
 /** answerSummary « En-tête: réponse · En-tête: réponse » → paires, sinon null. */
@@ -58,14 +53,14 @@ type CardProps = { event: InteractionEvent; threadId: string | null };
 
 export function HarnessInteraction(props: CardProps) {
   return props.event.interactionType === "approval"
-    ? <Suspense fallback={<div className="int-card appr" />}><ApprovalCard {...props} /></Suspense>
+    ? <Suspense fallback={<div className="int-card" />}><ApprovalCard {...props} /></Suspense>
     : <InteractionCard {...props} />;
 }
 
 function InteractionCard({ event: e, threadId }: CardProps) {
   // fige la carte dès l'envoi (optimiste, avant l'état final ré-émis par le
   // sidecar) : pas de double envoi, et toute valeur secrète quitte le DOM
-  const [sent, setSent] = useState(false);
+  const [sent, setSent] = useState<"answered" | "declined" | null>(null);
   // fieldId → label d'option choisi, OTHER, ou texte tapé (champ libre)
   const [values, setValues] = useState<Record<string, string>>({});
   // fieldId → texte libre du choix « Autre »
@@ -76,18 +71,19 @@ function InteractionCard({ event: e, threadId }: CardProps) {
   // question affichée : une seule à la fois, onglets quand il y en a plusieurs
   const [step, setStep] = useState(0);
 
-  const final = sent || e.state !== "pending";
+  const final = sent != null || e.state !== "pending";
   const fields = e.fields ?? [];
-  const urlMode = e.interactionType === "mcp_elicitation" && !!e.urlDomain && fields.length === 0;
-  // formulaire (questions de l'agent, MCP) : carte sobre, une question à la fois
+  // formulaire (questions de l'agent, MCP) : une question à la fois ; sinon un
+  // serveur MCP demande un accord, au besoin pour ouvrir un lien
   const form = fields.length > 0;
+  const asked = e.interactionType === "user_input";
+  const link = form ? "" : e.urlDomain;
   const stepped = form && fields.length > 1;
   const current = form ? fields[Math.min(step, fields.length - 1)] : undefined;
   const last = step >= fields.length - 1;
-  const title = (e.interactionType === "user_input" && SERVER_TITLES[e.title]) ? t(SERVER_TITLES[e.title]) : e.title;
 
-  const answer = (response: InteractionResponse) => {
-    if (sendInteractionAnswer(e, threadId, response)) setSent(true);
+  const answer = (response: InteractionResponse, state: "answered" | "declined" = "answered") => {
+    if (sendInteractionAnswer(e, threadId, response)) setSent(state);
   };
   const collect = (): Record<string, string> => {
     const out: Record<string, string> = {};
@@ -117,11 +113,9 @@ function InteractionCard({ event: e, threadId }: CardProps) {
     if (f.multiSelect) toggle(f.id, value);
     else setValues((v) => ({ ...v, [f.id]: value }));
   };
-  const submitForm = () => answer(e.interactionType === "user_input"
-    ? { answers: collect() }
-    : { action: "accept", content: collect() });
-  const cancelForm = () => answer(e.interactionType === "user_input" ? { answers: {} } : { action: "decline" });
-  const advance = () => (last ? submitForm() : setStep(step + 1));
+  const accept = () => answer(asked ? { answers: collect() } : { action: "accept", ...(form ? { content: collect() } : {}) });
+  const decline = () => answer(asked ? { answers: {} } : { action: "decline" }, "declined");
+  const advance = () => (form && !last ? setStep(step + 1) : accept());
   // Clavier (comme le terminal) : 1–n choisit dans la question affichée,
   // Entrée passe à la suivante puis envoie. Seule la DERNIÈRE carte en
   // attente écoute ; jamais pendant la frappe dans un champ.
@@ -147,25 +141,26 @@ function InteractionCard({ event: e, threadId }: CardProps) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const verdict =
-    e.state === "declined" ? t("interaction.declined")
-    : e.state === "expired" ? t("interaction.expired")
-    : (e.answerSummary || t("interaction.answered"));
-
-  if (form && final) {
-    // Repli en une ligne : l'en-tête et les réponses gardées, rien d'éditable.
-    const summary = e.state === "answered" && e.answerSummary ? e.answerSummary : "";
-    const pairs = summary ? summaryPairs(summary) : null;
+  if (final) {
+    // Repli en une ligne : le verdict et ce qui en reste, rien d'éditable. Des
+    // questions laissées sans réponse reviennent du serveur avec un résumé vide.
+    const summary = e.answerSummary ?? "";
+    const expired = e.state === "expired";
+    const declined = sent === "declined" || e.state === "declined" || summary === "refusé"
+      || (form && e.answerSummary === "");
+    const pairs = form && summary ? summaryPairs(summary) : null;
+    const rest = form ? summary.replace(RECOMMENDED, "") : e.urlDomain || e.detail;
     return (
-      <div className="perm-card int-card int-card--form answered" data-request-id={e.requestId}>
+      <div className="int-card is-final" data-request-id={e.requestId}>
         <div className="int-answered" role="status">
-          {e.state === "declined" || e.state === "expired" ? <CircleXIcon size={14} /> : <CircleCheckIcon size={14} />}
+          {declined || expired ? <CircleXIcon size={14} /> : <CircleCheckIcon size={14} />}
           <span className="int-answered-title">
-            {t(e.state === "declined" ? "interaction.declined-title" : e.state === "expired" ? "interaction.expired-title" : "interaction.answered-title")}
+            {t(expired ? "interaction.expired-title" : declined ? "interaction.declined-title"
+              : form ? "interaction.answered-title" : "interaction.accepted-title")}
           </span>
           {pairs ? pairs.map((pair, index) => (
             <span key={index} className="int-answered-pair"><span className="int-answered-key">{pair.k}</span>{pair.v}</span>
-          )) : summary ? <span className="int-answered-pair">{summary.replace(RECOMMENDED, "")}</span> : null}
+          )) : rest ? <span className="int-answered-pair">{rest}</span> : null}
         </div>
       </div>
     );
@@ -173,13 +168,13 @@ function InteractionCard({ event: e, threadId }: CardProps) {
 
   return (
     <div
-      className={`perm-card int-card${form ? " int-card--form" : ""}${final ? " answered" : ""}`}
-      data-form-pending={!final && form ? "true" : undefined}
+      className="int-card"
+      data-form-pending={form ? "true" : undefined}
       data-request-id={e.requestId}
     >
-      <div className="perm-head">
+      <div className="int-head">
         <CircleQuestionMarkIcon size={14} />
-        <span className="int-title">{title}</span>
+        <span className="int-title">{requestTitle(e.title)}</span>
         {stepped ? (
           <span className="int-steps" role="tablist" aria-label={t("interaction.questions")}>
             {fields.map((f, index) => (
@@ -194,15 +189,13 @@ function InteractionCard({ event: e, threadId }: CardProps) {
               </RowButton>
             ))}
           </span>
-        ) : form && e.interactionType === "user_input" ? null : (
-          <span className="int-type">{t(`interaction.type-${e.interactionType}` as Parameters<typeof t>[0])}</span>
-        )}
+        ) : null}
       </div>
       {e.forTitle ? <div className="int-for">{t("interaction.for-linked", { title: e.forTitle })}</div> : null}
       {e.detail ? <div className="int-detail">{e.detail}</div> : null}
-      {e.reason && !final ? <div className="int-reason">{e.reason}</div> : null}
-      {urlMode ? <div className="int-domain">{t("interaction.url-ask", { domain: e.urlDomain })}</div> : null}
-      {!final && current ? (() => {
+      {e.reason ? <div className="int-reason">{e.reason}</div> : null}
+      {link ? <div className="int-domain">{t("interaction.url-ask", { domain: link })}</div> : null}
+      {current ? (() => {
         const f = current;
         const qid = `int-q-${e.requestId}-${f.id}`;
         const inputId = `int-input-${e.requestId}-${f.id}`;
@@ -270,40 +263,15 @@ function InteractionCard({ event: e, threadId }: CardProps) {
           </Field>
         );
       })() : null}
-      {form ? (
-        <div className="int-foot">
-          {stepped ? <span className="int-progress">{`${step + 1} / ${fields.length}`}</span> : null}
-          <Button variant="ghost" className="perm-deny" onClick={cancelForm}>{t("interaction.cancel")}</Button>
-          <Button variant="primary" className="perm-allow" onClick={advance}>
-            {last ? t("interaction.submit") : t("interaction.next")}
-          </Button>
-        </div>
-      ) : final ? (
-        <div className="perm-verdict" role="status">{verdict}</div>
-      ) : (
-        <div className="perm-actions">
-          {e.interactionType === "user_input" ? (
-            // user_input sans champ (cas limite) : envoyer une réponse vide
-            <>
-              <Button variant="primary" className="perm-allow" onClick={() => answer({ answers: {} })}>{t("interaction.submit")}</Button>
-              <Button variant="secondary" className="perm-deny" onClick={() => answer({ answers: {} })}>{t("interaction.cancel")}</Button>
-            </>
-          ) : urlMode ? (
-            <>
-              {/* « Ouvrir » n'ouvre RIEN ici : accept part au sidecar, qui gère */}
-              <Button variant="primary" className="perm-allow" onClick={() => answer({ action: "accept" })}>{t("interaction.open")}</Button>
-              <Button variant="secondary" className="perm-deny" onClick={() => answer({ action: "decline" })}>{t("interaction.deny")}</Button>
-            </>
-          ) : (
-            <>
-              <Button variant="primary" className="perm-allow" onClick={() => answer({ action: "accept" })}>
-                {t("interaction.submit")}
-              </Button>
-              <Button variant="secondary" className="perm-deny" onClick={() => answer({ action: "decline" })}>{t("interaction.cancel")}</Button>
-            </>
-          )}
-        </div>
-      )}
+      {/* « Ouvrir » n'ouvre RIEN ici : l'accord part au serveur, qui gère. */}
+      <div className="int-foot">
+        {stepped ? <span className="int-progress">{`${step + 1} / ${fields.length}`}</span> : null}
+        <Button variant="ghost" onClick={decline}>{t(form || asked ? "interaction.cancel" : "interaction.deny")}</Button>
+        <Button variant="primary" onClick={advance}>
+          {t(form && !last ? "interaction.next" : form || asked ? "interaction.submit"
+            : link ? "interaction.open" : "interaction.accept")}
+        </Button>
+      </div>
     </div>
   );
 }

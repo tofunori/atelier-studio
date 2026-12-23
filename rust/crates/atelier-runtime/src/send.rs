@@ -536,13 +536,46 @@ fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
+/// Ce que dit le premier message, source du titre automatique : son texte
+/// affiché, sinon ce qu'il joint (`subject`), sinon le prompt.
 fn first_message_for_title(msg: &Value, provider_prompt: &str) -> String {
-    msg.pointer("/displayEvent/text")
-        .and_then(Value::as_str)
+    ["/displayEvent/text", "/subject"]
+        .iter()
+        .filter_map(|field| msg.pointer(field).and_then(Value::as_str))
         .map(str::trim)
-        .filter(|text| !text.is_empty())
+        .find(|text| !text.is_empty())
         .unwrap_or(provider_prompt.trim())
         .to_string()
+}
+
+/// Titre du chat en attendant l'automatique. Un message sans un mot porte son
+/// `subject`, nommé par l'app dans sa langue ; sinon, ses premiers mots.
+fn provisional_title(msg: &Value, first_message: &str) -> String {
+    msg.get("subject")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|subject| !subject.is_empty())
+        .unwrap_or(first_message)
+        .chars()
+        .take(40)
+        .collect()
+}
+
+/// Le message ne contient aucun mot : une image ou un fichier, seuls.
+fn is_wordless(msg: &Value) -> bool {
+    msg.pointer("/displayEvent/text")
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.trim().is_empty())
+}
+
+/// Ce que l'agent a répondu dans ce tour.
+fn answer_of_turn(events: &[Value], turn_id: &str) -> String {
+    crate::review::events_for_turn(events, turn_id)
+        .iter()
+        .filter(|event| event.get("kind").and_then(Value::as_str) == Some("text"))
+        .filter_map(|event| event.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 pub(crate) fn is_new_chat_placeholder(title: &str) -> bool {
@@ -805,7 +838,7 @@ fn describe_acp_permission(params: &Value) -> Option<Value> {
             .collect();
         return Some(json!({
             "interactionType": "user_input",
-            "title": "Kimi — question",
+            "title": "Kimi a une question",
             "fields": [{
                 "id": "q0",
                 "question": if detail.is_empty() { title.to_string() } else { detail },
@@ -1410,7 +1443,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     }
     if state.en_fermeture() {
         // Avant le reçu : le serveur suivant prendra ce message comme un neuf.
-        let message = "Atelier se ferme. Renvoyez ce message dans un instant.";
+        let message = "Atelier se ferme. Renvoie ce message dans un instant.";
         return vec![crate::ws_dispatch::failure(msg, "REQUEST_CANCELLED", message)];
     }
     state.harness().suivre_l_arret(&thread_id, &arrete);
@@ -1578,7 +1611,8 @@ async fn ouvrir_un_tour(
         arrete: preparation_cancelled,
         natif,
     } = envoi;
-    let provisional_title = first_message.chars().take(40).collect::<String>();
+    let wordless = is_wordless(&msg);
+    let provisional_title = provisional_title(&msg, &first_message);
     let auto_title = !natif && should_auto_title(previous.as_ref(), title.as_deref(), &provisional_title);
     let last_turn = previous
         .as_ref()
@@ -2207,12 +2241,19 @@ async fn ouvrir_un_tour(
         if succeeded && auto_title {
             let title_state = state2.clone();
             let title_thread_id = tid.clone();
+            let title_turn_id = turn_id.clone();
             tokio::spawn(async move {
+                // Sans un mot de l'utilisateur, le sujet est dans la réponse.
+                let answer = if wordless {
+                    answer_of_turn(&title_state.journal().materialize(&title_thread_id), &title_turn_id)
+                } else {
+                    String::new()
+                };
                 maybe_title_new_thread(
                     &title_state,
                     &title_thread_id,
                     &provisional_title,
-                    &first_message,
+                    if answer.trim().is_empty() { &first_message } else { &answer },
                 )
                 .await;
             });
@@ -2240,7 +2281,7 @@ async fn sans_planter(envoi: impl Future<Output = SendResult>) -> SendResult {
         SendResult {
             session_id: None,
             ok: false,
-            error: Some("Une erreur interne d'Atelier a interrompu ce tour. Renvoyez votre message pour continuer.".into()),
+            error: Some("Une erreur interne d'Atelier a interrompu ce tour. Renvoie ton message pour continuer.".into()),
         }
     })
 }
@@ -2458,11 +2499,7 @@ fn provider_status_snapshot(state: &AppState) -> String {
     // a été résolu et que le provider est prêt.
     for provider in &mut list {
         let live = state.provider(&provider.id);
-        let installed = live.is_some();
-        provider.ok = installed;
-        if installed && provider.version.is_none() {
-            provider.version = Some("ok".into());
-        }
+        provider.ok = live.is_some();
         // Catalogue vivant (kimi, plan 046 étape 6) : modèles découverts +
         // thinking off/on par modèle confirmé — jamais de liste en dur.
         if live.is_some() {
@@ -4035,6 +4072,37 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
             first_message_for_title(&msg, msg["prompt"].as_str().unwrap()),
             "Analyse cette figure"
         );
+    }
+
+    #[test]
+    fn a_message_without_words_is_named_after_what_it_attaches_then_after_the_answer() {
+        let msg = json!({
+            "prompt": "Image collée par l'utilisateur : /app/pasted/coller-1.png",
+            "subject": "Image collée",
+            "displayEvent": {"kind":"user", "text":" ", "imagePaths":["/app/pasted/coller-1.png"]}
+        });
+        let first_message = first_message_for_title(&msg, msg["prompt"].as_str().unwrap());
+        assert_eq!(first_message, "Image collée");
+        assert_eq!(provisional_title(&msg, &first_message), "Image collée");
+        assert!(is_wordless(&msg));
+        // Un passage cité sans un mot : son texte pour l'agent n'est pas un titre.
+        let quoted = json!({
+            "subject": "Est-ce encore vrai ?",
+            "displayEvent": {"kind":"user", "text":"/projet/ch1.tex (L12) : « Le seuil »\nCommentaire : Est-ce encore vrai ?"}
+        });
+        assert_eq!(provisional_title(&quoted, &first_message_for_title(&quoted, "")), "Est-ce encore vrai ?");
+        assert_eq!(provisional_title(&json!({}), &"a".repeat(60)), "a".repeat(40));
+        // Un envoi sans évènement affiché (outil, messagerie) garde son prompt.
+        assert!(!is_wordless(&json!({"prompt": "Analyse"})));
+
+        let events = [
+            json!({"kind":"text", "text":"Tour précédent", "meta":{"turnId":"t0"}}),
+            json!({"kind":"user", "text":"", "meta":{"turnId":"t1"}}),
+            json!({"kind":"text", "text":"L'albédo baisse depuis 2010.", "meta":{"turnId":"t1"}}),
+            json!({"kind":"tool", "name":"Read", "meta":{"turnId":"t1"}}),
+            json!({"kind":"text", "text":"Le Saskatchewan domine.", "meta":{"turnId":"t1"}}),
+        ];
+        assert_eq!(answer_of_turn(&events, "t1"), "L'albédo baisse depuis 2010.\n\nLe Saskatchewan domine.");
     }
 
     #[test]

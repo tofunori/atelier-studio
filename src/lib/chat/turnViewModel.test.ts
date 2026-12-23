@@ -48,7 +48,7 @@ describe("chat turn view model", () => {
     const events: AgentEvent[] = [
       { kind: "user", text: "Teste", ts: T0 },
       { kind: "tool_update", id: "bad", name: "Bash", output: "refusé", status: "failed", exitCode: 1 },
-      { kind: "permission", requestId: "approval", toolName: "Bash", answered: null, input: {}, ts: T0 + 10 },
+      { kind: "interaction", requestId: "approval", interactionType: "approval", title: "Exécution de commande", state: "pending", ts: T0 + 10 },
       { kind: "text", text: "Une intervention est requise.", ts: T0 + 20 },
       { kind: "done", ok: false, result: "", ts: T0 + 30 },
     ];

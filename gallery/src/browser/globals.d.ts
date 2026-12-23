@@ -2,7 +2,10 @@
 export {};
 declare global {
   var __atelierTooltip: import('./atelier_tooltip').AtelierTooltipApi;
+  var __atelierKeys: (text: string) => string;
   var AtelierCsv: import('./csv_table').AtelierCsvApi;
+  var AtelierDocxModel: import('./docx_model').DocxModelApi;
+  var AtelierDocxPages: import('./docx_pages').DocxPagesApi;
   var AtelierPdfPassage: import('./pdf_passage').AtelierPdfPassageApi;
   var AtelierPdfReading: import('./pdf_reading').AtelierPdfReadingApi;
   var AtelierPdfSelection: import('./pdf_selection').AtelierPdfSelectionApi;

@@ -2,18 +2,18 @@
 // utilisateur optimiste, événement archivable et entrées structurées. Partagé
 // par l'envoi direct du composer et par le vidage de la file d'attente, pour
 // que les deux chemins produisent le même tour.
+import { annotationCards } from "./annotationCards";
+import { isPicture, localImagePathsForAttachments, resolveFromProject } from "./chatAttachments";
 import type { DraftAttachment, QueuedTurn } from "./chatDraftStore";
+import { pictureName } from "./pictures";
 import type { ProviderCapabilities } from "./providers";
 import type { PluginSkill } from "./plugins";
 import { annotationDisplayText } from "./annotationDisplayText";
 import { parseAnnotationBlock } from "./annotations";
-import { localImagePathsForAttachments, picturePathsForAttachments } from "./chatAttachments";
-import { fileAttachment, pastedTextAttachment } from "./composerAttachments";
-import { buildZoteroReferenceText } from "./zoteroReference";
 import { liveContextTrace } from "./liveContext";
 import { catalogSkillForPrompt, skillAttachInstruction, type CatalogSkill } from "./skills";
 import { docxReplyAsk } from "./docxReplyAsk";
-import type { AgentEvent, ChatFileRef, SendOptions, UserDisplayEvent } from "./ws";
+import type { AgentEvent, ChatFileRef, SendOptions, SentImage, UserDisplayEvent } from "./ws";
 
 type Attachment = DraftAttachment;
 type TurnInputs = NonNullable<SendOptions["inputs"]>;
@@ -25,12 +25,22 @@ export function promptWithAttachments(prompt: string, attachments: Attachment[])
     : prompt;
 }
 
-/** Nom affiché d'une pièce jointe dans la bulle. Une figure annotée a une
- *  vignette ET un nom : sans l'exception `notes`, le nom de la figure source
- *  disparaissait dès qu'une vignette existait. Les collages ont leur puce. */
-function labelledAttachments(attachments: Attachment[]): Attachment[] {
-  return attachments.filter((a) => (!a.imageUrl || a.notes?.length) && a.kind !== "paste");
+/** Les mots de la personne dans une pièce jointe, sinon ce qu'elle contient,
+ *  sinon son nom. */
+function attachmentSubject(a: Attachment): string {
+  if (a.kind === "paste") return a.text.trim().split("\n", 1)[0];
+  if (a.kind === "zotero") return a.preview?.title || a.name;
+  if (a.notes?.length) return a.notes[0].text;
+  const passage = a.pdfAnnotation ? annotationCards(a.text).cards[0] : undefined;
+  return passage?.comment || passage?.quote || (isPicture(a) ? pictureName(a.name) : a.name);
 }
+
+/** Ce dont parle un message sans un mot : le titre provisoire de son chat. */
+export function messageSubject(attachments: Attachment[]): string {
+  return [...new Set(attachments.map((a) => attachmentSubject(a).trim()).filter(Boolean))].join(", ");
+}
+
+const subjectOf = (typed: string, attachments: Attachment[]) => typed.trim() ? "" : messageSubject(attachments);
 
 /** Libellé d'une pièce jointe dans `label` (« nom (lines X) ») : la carte
  *  d'un message envoyé se filtre sur ce même texte. */
@@ -41,6 +51,7 @@ export function chatFileLabel(file: { name: string; lines?: string | null }): st
 /** Carte « article » d'une pièce jointe (2026-11-02) : le chemin, pour que
  *  la carte lise taille, pages et titre ; la notice d'une référence Zotero. */
 function chatFileRef(a: Attachment): ChatFileRef {
+  if (a.card) return a.card;
   if (a.kind === "zotero") {
     const rows = a.preview?.rows ?? [];
     const row = (label: string) => rows.find((r) => r.label === label)?.value;
@@ -66,81 +77,21 @@ function chatFileRef(a: Attachment): ChatFileRef {
   };
 }
 
-/** L'inverse de `chatFileRef`, pour ce qu'une carte permet de retrouver. */
-function attachmentOfFile(file: ChatFileRef): Attachment {
-  const { name, path, title, journal, year, review } = file;
-  if (file.kind === "zotero") {
-    return {
-      name, lines: year ?? null, kind: "zotero",
-      text: buildZoteroReferenceText({
-        key: "", citeKey: name.replace(/^@/, ""), title: title ?? name, year, publication: journal,
-      }),
-      preview: {
-        title: title ?? name,
-        rows: [
-          ...(year ? [{ label: "Year", value: year }] : []),
-          ...(journal ? [{ label: "Journal", value: journal }] : []),
-        ],
-      },
-    };
-  }
-  const known = path ? fileAttachment(path, { preview: false }) : null;
-  return {
-    ...known,
-    name,
-    lines: file.lines ?? null,
-    ...(file.kind ? { kind: file.kind as Attachment["kind"] } : {}),
-    ...(review ? { review } : {}),
-    text: [
-      known ? `${known.text}${file.lines ? ` (lignes ${file.lines})` : ""}` : `Joint au message d'origine : ${chatFileLabel(file)}`,
-      ...(review ? [`Commentaire de ${review.author} : ${review.comment}`] : []),
-      ...(review?.quote ? [`Passage commenté : « ${review.quote} »`] : []),
-    ].join("\n"),
-  };
-}
-
-/** Images d'un message que ses cartes de fichier ne montrent pas. */
-export function loosePictures(event: { imagePaths?: string[]; files?: ChatFileRef[] }): string[] {
-  const onCard = (path: string) => event.files?.some((file) =>
-    file.path && (path === file.path || path.endsWith(`/${file.path.replace(/^\.\//, "")}`)));
-  return (event.imagePaths ?? []).filter((path) => !onCard(path));
-}
-
-/** Pièces jointes d'un message déjà envoyé, refaites pour le renvoyer corrigé.
- *  Le texte donné à l'agent n'est pas archivé : un fichier ou une image se
- *  relit à son chemin, un collage garde son contenu, une référence se cite ;
- *  d'un passage cité, il reste le nom et les lignes. */
-export function attachmentsOfMessage(event: AgentEvent | undefined): Attachment[] {
-  if (event?.kind !== "user") return [];
-  const files = (event.files ?? []).map(attachmentOfFile);
-  const images = loosePictures(event).map((path) => fileAttachment(path, { preview: false }));
-  const pastes = (event.pastes ?? []).flatMap(({ name, text }) => text ? [pastedTextAttachment(name, text)] : []);
-  const [first, ...others] = [...images, ...files];
-  if (!first) return pastes;
-  const { imageUrl, notes } = event;
-  return [{
-    ...first,
-    ...(imageUrl ? { imageUrl } : {}),
-    ...(notes?.length ? { notes, text: [first.text, ...notes.map((note) => `[${note.n}] ${note.text}`)].join("\n") } : {}),
-  }, ...others, ...pastes];
-}
-
-/** Champs de la bulle utilisateur tirés des pièces jointes : vignette, noms,
- *  notes de figure annotée et collages. */
-export function userBubbleAttachmentFields(attachments: Attachment[]) {
-  const withImage = attachments.find((a) => a.imageUrl);
-  const labelled = labelledAttachments(attachments);
-  const withNotes = attachments.find((a) => a.notes?.length);
+/** Champs de la bulle utilisateur tirés des pièces jointes : images (aperçu,
+ *  fichier, notes d'une figure annotée), cartes de fichiers et collages. */
+export function userBubbleAttachmentFields(attachments: Attachment[], projectRoot: string) {
+  const pictures = attachments.filter(isPicture);
   const pastes = attachments.filter((a) => a.kind === "paste");
+  const files = attachments.filter((a) => a.kind !== "paste" && !isPicture(a));
+  const images = pictures.map((a): SentImage => ({
+    name: a.name,
+    ...(a.path ? { path: resolveFromProject(a.path, projectRoot) } : {}),
+    ...(a.imageUrl ? { src: a.imageUrl } : {}),
+    ...(a.notes?.length ? { notes: a.notes } : {}),
+  }));
   return {
-    ...(withImage ? { imageUrl: withImage.imageUrl } : {}),
-    ...(labelled.length
-      ? {
-        label: labelled.map((a) => chatFileLabel(a)).join(" · "),
-        files: labelled.map(chatFileRef),
-      }
-      : {}),
-    ...(withNotes ? { notes: withNotes.notes } : {}),
+    ...(images.length ? { images } : {}),
+    ...(files.length ? { label: files.map(chatFileLabel).join(" · "), files: files.map(chatFileRef) } : {}),
     ...(pastes.length ? { pastes: pastes.map((a) => ({ name: a.name, text: a.text })) } : {}),
   };
 }
@@ -150,20 +101,21 @@ export function userBubbleAttachmentFields(attachments: Attachment[]) {
  *  collage garde son texte : c'est du contenu de l'utilisateur, et sans lui
  *  la chip d'une bulle restaurée n'ouvrait rien (2026-09-14). */
 export function archivedUserEvent(
-  bubble: { text: string; ts: number; label?: string; files?: ChatFileRef[] },
-  attachments: Attachment[],
+  bubble: Pick<Extract<AgentEvent, { kind: "user" }>, "text" | "ts" | "label" | "files" | "images" | "pastes">,
   imagePaths: string[],
 ): UserDisplayEvent {
-  const pastes = attachments.filter((a) => a.kind === "paste");
   return {
     kind: "user",
     text: bubble.text,
     ts: bubble.ts,
     ...(bubble.label ? { label: bubble.label } : {}),
     ...(bubble.files?.length ? { files: bubble.files } : {}),
-    ...(pastes.length
-      ? { pastes: pastes.map((a) => ({ name: a.name, lines: a.text.split("\n").length, text: a.text })) }
+    ...(bubble.pastes?.length
+      ? { pastes: bubble.pastes.map(({ name, text, lines }) => ({
+        name, lines: text?.split("\n").length ?? lines ?? 0, ...(text != null ? { text } : {}),
+      })) }
       : {}),
+    ...(bubble.images?.length ? { images: bubble.images.map(({ src: _src, ...kept }) => kept) } : {}),
     ...(imagePaths.length ? { imagePaths } : {}),
   };
 }
@@ -234,10 +186,10 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
 }) {
   const { attachments, liveContext } = turn;
   const shown = turn.display ?? turn.prompt;
+  const subject = subjectOf(shown, attachments);
   const goal = turn.provider === "codex" ? goalInPrompt(turn.prompt) : null;
   const fullPrompt = promptWithAttachments(goal?.prompt ?? turn.prompt, attachments);
   const imagePaths = localImagePathsForAttachments(attachments, target.projectRoot);
-  const pictures = picturePathsForAttachments(attachments, target.projectRoot);
   // skillsAttach (kimi) : /nom du catalogue ⇒ SKILL.md joint + consigne
   const catalogSkill = capabilities?.skillsAttach === true ? catalogSkillForPrompt(shown, commands) : null;
   const inputs = structuredTurnInputs(
@@ -249,8 +201,7 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
     text: annotationDisplayText(shown, attachments),
     ts: Date.now(),
     meta: { provisional: true as const, messageId: turn.id },
-    ...userBubbleAttachmentFields(attachments),
-    ...(pictures.length ? { imagePaths: pictures } : {}),
+    ...userBubbleAttachmentFields(attachments, target.projectRoot),
     ...trace,
     ...(kb ? { kb } : {}),
   };
@@ -263,7 +214,8 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
     prompt: fullPrompt,
     ...(goal ? { goal: goal.objective } : {}),
     clientMessageId: turn.id,
-    displayEvent: { ...archivedUserEvent(bubble, attachments, pictures), ...trace },
+    displayEvent: { ...archivedUserEvent(bubble, imagePaths), ...trace },
+    ...(subject ? { subject } : {}),
     ...(inputs ? { inputs } : {}),
     ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
     ...providerTurnOptions(turn),
@@ -274,12 +226,15 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
   return { bubble, payload };
 }
 
-/** Titre d'une conversation qui n'en a pas encore : le début du premier
- *  message, coupé comme le serveur le coupe (`send.rs`). C'est à cette égalité
+/** Titre d'un chat qui n'en a pas encore : ce dont parle le premier message, ou
+ *  son début, coupé comme le serveur le coupe (`send.rs`). C'est à cette égalité
  *  qu'il reconnaît un titre provisoire, qu'il remplacera par un vrai. */
 export function provisionalTitle(turn: Pick<QueuedTurn, "prompt" | "display" | "attachments">): string {
-  const shown = annotationDisplayText(turn.display ?? turn.prompt, turn.attachments).trim();
-  return [...(shown || promptWithAttachments(turn.prompt, turn.attachments).trim())].slice(0, 40).join("");
+  const shown = turn.display ?? turn.prompt;
+  const title = subjectOf(shown, turn.attachments)
+    || annotationDisplayText(shown, turn.attachments).trim()
+    || promptWithAttachments(turn.prompt, turn.attachments).trim();
+  return [...title].slice(0, 40).join("");
 }
 
 /** La bulle d'un message que le serveur n'a pas pris quitte la conversation :

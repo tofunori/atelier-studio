@@ -86,7 +86,7 @@ describe("AtelierPane — workspace modulaire", () => {
     const pane = container.querySelector<HTMLElement>("[data-pane-id]")!;
     expect(pane).toHaveAttribute("data-pane-chrome", "native");
     await waitFor(() => expect(document.querySelector("[data-pane-controls=\"anchor\"] button")).toBeInTheDocument());
-    expect(container.querySelector(".kb-head .workspace-pane-controls-slot")).toBeNull();
+    expect(container.querySelector(".ksurface .workspace-pane-controls-slot")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: t("workspace.pane-actions") }));
     // Les onglets du pane vivent dans un sous-menu : le menu ne déplie plus
@@ -106,7 +106,7 @@ describe("AtelierPane — workspace modulaire", () => {
     });
     expect(await screen.findByRole("menuitem", { name: t("workspace.split-right") })).toBeInTheDocument();
     expect(screen.getByText("analysis.py", { selector: "[data-slot=dropdown-menu-label]" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: t("atelier.full") })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /pleine largeur|full-width/i })).toBeNull();
     const anchor = document.querySelector<HTMLElement>(".workspace-pane-menu-anchor")!;
     expect(anchor.style.left).toBe("140px");
     expect(anchor.style.top).toBe("36px");
@@ -234,7 +234,7 @@ describe("AtelierPane — workspace modulaire", () => {
     expect(nativePane).toBeInTheDocument();
     expect(container.querySelectorAll('[data-pane-chrome="workspace"]')).toHaveLength(1);
     await waitFor(() => expect(document.querySelector("[data-pane-controls=\"anchor\"] button")).toBeInTheDocument());
-    expect(container.querySelector(".term-bar .workspace-pane-controls-slot")).toBeNull();
+    expect(container.querySelector(".term-surface .workspace-pane-controls-slot")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: t("workspace.pane-actions") }));
     fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.close-pane") }));

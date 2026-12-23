@@ -377,11 +377,7 @@ async fn providers_handler(
     auth_or_401(&state, &headers)?;
     let mut providers = atelier_providers::provider_status_list(Some(state.app_dir()));
     for provider in &mut providers {
-        let installed = state.provider(&provider.id).is_some();
-        provider.ok = installed;
-        if installed && provider.version.is_none() {
-            provider.version = Some("ok".into());
-        }
+        provider.ok = state.provider(&provider.id).is_some();
     }
     Ok(Json(providers))
 }
@@ -438,7 +434,7 @@ async fn setup_handler(
             label: p.label,
             kind: p.kind,
             installed,
-            version: installed.then(|| "ok".into()),
+            version: None,
             bin_path: None,
             auth: if installed { "ready" } else { "not_installed" }.into(),
             models: p.models.len(),

@@ -80,10 +80,10 @@ pub(crate) fn dire_la_fin(mut done: Value, agent: &str, stop: &str) -> Value {
         done["result"] = json!(match stop {
             "refusal" => format!("{agent} a refusé de répondre à cette demande."),
             "max_tokens" => format!(
-                "{agent} a atteint la longueur maximale d'une réponse. Envoyez « continue » pour la suite."
+                "{agent} a atteint la longueur maximale d'une réponse. Envoie « continue » pour la suite."
             ),
             "max_turn_requests" => format!(
-                "{agent} a atteint le nombre maximal d'étapes d'un tour. Envoyez « continue » pour la suite."
+                "{agent} a atteint le nombre maximal d'étapes d'un tour. Envoie « continue » pour la suite."
             ),
             "" => format!("{agent} s'est arrêté avant la fin de sa réponse, sans dire pourquoi."),
             autre => format!("{agent} s'est arrêté avant la fin de sa réponse ({autre})."),

@@ -21,9 +21,9 @@ export function requestRagdoc<T>(type: string, extra: Record<string, unknown> = 
       cleanup();
       if (data.error) reject(new Error(data.error)); else resolve(data as T);
     };
-    const timer = setTimeout(() => { cleanup(); reject(new Error("Le service ne répond pas. Réessayez.")); }, 140_000);
+    const timer = setTimeout(() => { cleanup(); reject(new Error(t("ragdoc.no-answer"))); }, 140_000);
     window.addEventListener("ragdoc-workspace-response", reply);
-    if (!wsSend({type, requestId, ...extra})) {cleanup(); reject(new Error("Connexion à Atelier indisponible."));}
+    if (!wsSend({type, requestId, ...extra})) {cleanup(); reject(new Error(t("ragdoc.offline")));}
   });
 }
 

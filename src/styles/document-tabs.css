@@ -31,6 +31,7 @@
   height: var(--control-height-s);
   color: var(--text-muted);
   opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
 }
 .document-tab-shell:hover .document-tab-close,
 .document-tab-shell:focus-within .document-tab-close,
@@ -44,5 +45,6 @@
   outline-offset: calc(-1 * var(--focus-ring-width));
 }
 @media (prefers-reduced-motion: reduce) {
-  .document-tab-shell { transition: none; }
+  .document-tab-shell,
+  .document-tab-shell .document-tab-close { transition: none; }
 }

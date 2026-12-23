@@ -8,14 +8,18 @@
 //! Les entrées du zip non modifiées sont recopiées brutes (`raw_copy_file`).
 //!
 //! - [`model`] : vue du document (paragraphes, segments, suivis, commentaires).
+//! - [`lists`] : numéros et puces des listes, comptés comme Word ;
+//!   [`list_edit`] : les mettre, les retirer, changer de niveau.
 //! - [`review`] : accepter ou refuser un suivi.
 //! - [`edit`] : remplacer un passage, en suivi ou non.
 //! - [`comments`] : ajouter, répondre, résoudre, supprimer un commentaire.
 //! - [`drafts`] : brouillons de réponse de l'agent, hors du document.
 //! - [`feedback`] : retour d'un relecteur posé sur le .tex dont le .docx est issu.
 //! - [`structure`] : Entrée et retour arrière entre paragraphes.
+//! - [`erase`] : effacer d'un geste des paragraphes et des tableaux.
 //! - [`format`] : police, taille, gras…, style et alignement.
 //! - [`ops`] : une retouche en JSON (panneau et agent), et le texte pour l'agent.
+//! - `batch` : un lot de retouches, sans relire tout le document à chacune.
 //! - [`objects`] : appels de note et figures insérés.
 //! - [`table`] : lignes (en suivi) et colonnes de tableau.
 //! - [`math`] : équations (OMML) ↔ LaTeX, et leur correction dans le document.
@@ -24,7 +28,9 @@
 //! - [`check`] : contrôle à chaque écriture (ce que Word refuserait).
 //! - [`history`] : versions reçues et annuler / rétablir, sur disque.
 //! - [`triage`] : tri des suivis par nature (fond, nombres, ponctuation, espaces).
+//! - `views` : ce que la Lecture et l'Original ne montrent pas.
 
+mod batch;
 pub mod bilan;
 pub mod bookmark;
 pub mod chart;
@@ -34,9 +40,12 @@ pub mod comments;
 pub mod drafts;
 pub mod marks;
 pub mod edit;
+pub mod erase;
 pub mod feedback;
 pub mod figure;
 pub mod layout;
+pub mod list_edit;
+pub mod lists;
 pub mod math;
 mod math_track;
 pub mod model;
@@ -56,6 +65,7 @@ pub mod story;
 pub mod table;
 pub mod triage;
 pub mod unread;
+mod views;
 mod walk;
 mod xml;
 
@@ -64,6 +74,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -72,6 +83,9 @@ pub use model::DocModel;
 pub const DOCUMENT: &str = "word/document.xml";
 pub const COMMENTS: &str = "word/comments.xml";
 pub const COMMENTS_EXT: &str = "word/commentsExtended.xml";
+pub(crate) const NUMBERING: &str = "word/numbering.xml";
+pub(crate) const STYLES: &str = "word/styles.xml";
+pub(crate) const THEME: &str = "word/theme/theme1.xml";
 pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";
 
 #[derive(Debug)]
@@ -144,7 +158,10 @@ pub fn word_now() -> String {
 pub struct Docx {
     /// Le paquet tel qu'ouvert, partagé entre les copies (états gardés
     /// pour annuler dans une séance du panneau).
-    bytes: std::sync::Arc<Vec<u8>>,
+    bytes: Arc<Vec<u8>>,
+    /// Empreinte de `bytes`, calculée une fois pour toutes les copies : des
+    /// figures en font des dizaines de mégaoctets.
+    digest: Arc<OnceLock<String>>,
     /// Compteur de retouches effectives (une partie qui change vraiment).
     edits: u64,
     names: Vec<String>,
@@ -152,6 +169,11 @@ pub struct Docx {
     dirty: BTreeSet<String>,
     /// Parties binaires ajoutées (figures insérées).
     binaries: BTreeMap<String, Vec<u8>>,
+    /// Styles, thème et listes déjà lus ; oubliés quand l'un d'eux change.
+    sheet: Option<Arc<model::Sheet>>,
+    /// Dans l'extrait où se joue un lot ([`batch`]) : les identifiants pris
+    /// dans le reste du paquet.
+    census: Option<Box<batch::Census>>,
 }
 
 impl Docx {
@@ -165,7 +187,17 @@ impl Docx {
         if !names.iter().any(|n| n == DOCUMENT) {
             return err("ce fichier n'est pas un document Word (.docx) : word/document.xml manque");
         }
-        let mut docx = Docx { bytes: std::sync::Arc::new(bytes), edits: 0, names, parts: BTreeMap::new(), dirty: BTreeSet::new(), binaries: BTreeMap::new() };
+        let mut docx = Docx {
+            bytes: Arc::new(bytes),
+            digest: Arc::default(),
+            edits: 0,
+            names,
+            parts: BTreeMap::new(),
+            dirty: BTreeSet::new(),
+            binaries: BTreeMap::new(),
+            sheet: None,
+            census: None,
+        };
         docx.load(DOCUMENT)?;
         Ok(docx)
     }
@@ -173,7 +205,7 @@ impl Docx {
     /// Empreinte du fichier tel qu'ouvert : sert à refuser une retouche
     /// calculée sur une version que Word ou l'agent a remplacée depuis.
     pub fn revision(&self) -> String {
-        revision_of(&self.bytes)
+        self.digest.get_or_init(|| revision_of(&self.bytes)).clone()
     }
 
     /// Révision qu'aurait le paquet enregistré tel qu'il est maintenant.
@@ -288,7 +320,42 @@ impl Docx {
             self.edits += 1;
             self.parts.insert(name.to_string(), text);
             self.dirty.insert(name.to_string());
+            if [STYLES, THEME, NUMBERING].contains(&name) {
+                self.sheet = None;
+            }
         }
+    }
+
+    /// Styles, thème et listes, lus une seule fois tant qu'ils ne changent
+    /// pas : ce sont les mêmes d'une retouche du texte à l'autre.
+    pub(crate) fn sheet(&mut self) -> Result<Arc<model::Sheet>> {
+        if let Some(s) = &self.sheet {
+            return Ok(s.clone());
+        }
+        let (styles, theme, numbering) = (self.part(STYLES)?, self.part(THEME)?, self.part(NUMBERING)?);
+        let sheet = Arc::new(model::Sheet::read(styles.as_deref(), theme.as_deref(), numbering.as_deref()));
+        self.sheet = Some(sheet.clone());
+        Ok(sheet)
+    }
+
+    /// Reprend les styles, le thème et les listes que `other` a déjà lus, si
+    /// ce sont les mêmes à la lettre (document relu après une écriture).
+    pub(crate) fn share_sheet(&mut self, other: &mut Docx) -> Result<()> {
+        if self.sheet.is_none() && other.sheet.is_some() {
+            for name in [STYLES, THEME, NUMBERING] {
+                other.load(name)?;
+                if self.load(name)? != other.parts.get(name) {
+                    return Ok(());
+                }
+            }
+            self.sheet = other.sheet.clone();
+        }
+        Ok(())
+    }
+
+    /// Les deux copies ont-elles les mêmes styles, déjà lus ?
+    pub(crate) fn same_sheet(&self, other: &Docx) -> bool {
+        matches!((&self.sheet, &other.sheet), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
     }
 
     /// Nombre de retouches effectives depuis l'ouverture : deux valeurs
@@ -383,7 +450,15 @@ impl Docx {
     }
 
     pub fn model(&mut self) -> Result<DocModel> {
-        model::build(self)
+        let (digest, bytes) = (self.digest.clone(), self.bytes.clone());
+        std::thread::scope(|s| {
+            // L'empreinte d'un paquet plein de figures se calcule pendant
+            // la lecture du texte.
+            if digest.get().is_none() {
+                s.spawn(|| digest.get_or_init(|| revision_of(&bytes)));
+            }
+            model::build(self)
+        })
     }
 }
 
@@ -506,9 +581,14 @@ pub(crate) fn commit(path: &Path, docx: &Docx, before: &[u8], before_rev: &str, 
 pub(crate) fn prepare(docx: &Docx, before: &[u8], before_rev: &str) -> Result<(Docx, DocModel)> {
     let bytes = docx.to_bytes()?;
     let mut fresh = Docx::from_bytes(bytes)?;
-    let model = fresh.model()?;
-    check::guard(before, before_rev, &mut fresh)?;
-    Ok((fresh, model))
+    let mut checked = fresh.clone();
+    // La relecture et le contrôle ne dépendent pas l'un de l'autre.
+    let (model, guard) = std::thread::scope(|s| {
+        let guard = s.spawn(|| check::guard(before, before_rev, &mut checked));
+        (fresh.model(), guard.join())
+    });
+    guard.unwrap_or_else(|_| err("contrôle interrompu : le fichier n'a pas été touché"))?;
+    Ok((fresh, model?))
 }
 
 /// Verrou dans le dossier temporaire, nommé d'après le chemin : rien ne

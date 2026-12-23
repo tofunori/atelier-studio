@@ -19,6 +19,7 @@ vi.mock("./lib/notify", () => ({
   notifyReview: vi.fn(async () => {}),
 }));
 
+import { fmtClock } from "./lib/duration";
 import { t } from "./lib/i18n";
 import {
   THREAD_B, bubbles, click, comeBack, composer, cut, installAppHarness, mountApp, notice, openNewChat, openThread, parsed,
@@ -154,10 +155,10 @@ describe("la barre d'objectif", () => {
     const temps = () => document.querySelector(".goal-bar-time")?.textContent;
     const attendre = () => act(async () => { await vi.advanceTimersByTimeAsync(5_000); await flushMicrotasks(4); });
     await attendre();
-    expect(temps()).toBe("01:05");
+    expect(temps()).toBe(fmtClock(65_000));
     await pushEvent(sock, "thread-A", { ...events.done(), meta: meta("d-1", 3, "t-1") });
     await attendre();
-    expect(temps()).toBe("01:05");
+    expect(temps()).toBe(fmtClock(65_000));
     expect(screen.getByTitle(t("goal.status.awaiting"))).toBeTruthy();
     await click(screen.getByRole("button", { name: t("goal.resume") }));
     expect(sent(sock, "goalSet")).toEqual([{ type: "goalSet", threadId: "thread-A", objective: OBJECTIF, status: "active" }]);

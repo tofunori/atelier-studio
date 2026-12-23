@@ -28,7 +28,8 @@
 //! relu du disque : le panneau les renvoie, la séance les compare.
 
 use crate::history::{self, Chained, Origin};
-use crate::model::{DocModel, Para};
+use crate::lists::Num;
+use crate::model::{Change, Comment, DocModel, Para};
 use crate::ops::{self, Op};
 use crate::{CONFLICT, Docx, DocxError, Result, Signature, err, format, lock_file, prepare, refuse_if_open_in_word, revision_of, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -194,9 +195,8 @@ impl Session {
         let st = stamp(&path);
         drop(held);
         let mut docx = Docx::from_bytes(bytes.to_vec())?;
-        let disk_rev = docx.revision();
-        let mut model = docx.model()?;
-        model.revision = disk_rev.clone();
+        let model = docx.model()?;
+        let disk_rev = model.revision.clone();
         let styles = styles_of(&mut docx)?;
         let nonce = format!("s{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
         let now = Instant::now();
@@ -298,7 +298,8 @@ impl Session {
         let rev = self.next_rev();
         let built = self.docx.model().and_then(|mut m| {
             m.revision = rev.clone();
-            Ok((m, styles_of(&mut self.docx)?))
+            let styles = if self.docx.same_sheet(&before) { self.styles.clone() } else { styles_of(&mut self.docx)? };
+            Ok((m, styles))
         });
         let (model, styles) = match built {
             Ok(x) => x,
@@ -407,16 +408,21 @@ impl Session {
                 ));
             }
         }
-        self.reload(bytes, now)?;
+        self.restart(Docx::from_bytes(bytes)?, now)?;
         Ok(true)
     }
 
-    fn reload(&mut self, bytes: Vec<u8>, st: Option<Stamp>) -> Result<()> {
-        let mut docx = Docx::from_bytes(bytes)?;
-        let rev = docx.revision();
-        let mut model = docx.model()?;
-        model.revision = rev.clone();
-        self.styles = styles_of(&mut docx)?;
+    /// Les styles à montrer pour `docx` : ceux d'avant s'il a gardé les mêmes.
+    fn styles_for(&self, docx: &mut Docx) -> Result<Value> {
+        if docx.same_sheet(&self.docx) { Ok(self.styles.clone()) } else { styles_of(docx) }
+    }
+
+    /// Repart de `docx`, tel que le fichier le contient maintenant.
+    fn restart(&mut self, mut docx: Docx, st: Option<Stamp>) -> Result<()> {
+        docx.share_sheet(&mut self.docx)?;
+        let model = docx.model()?;
+        let rev = model.revision.clone();
+        self.styles = self.styles_for(&mut docx)?;
         self.disk = docx.bytes.clone();
         self.disk_rev = rev.clone();
         self.stamp = st;
@@ -447,7 +453,7 @@ impl Session {
         let written = write_states(&self.path, &self.disk, &self.disk_rev, &self.pending)?;
         let n = self.pending.len();
         match written {
-            Some((k, fresh, model)) => {
+            Some((k, mut fresh, model)) => {
                 if k < n {
                     let kept = &self.pending[k - 1];
                     self.error = Some(format!(
@@ -463,8 +469,9 @@ impl Session {
                 }
                 self.disk = fresh.bytes.clone();
                 self.disk_rev = fresh.revision();
+                fresh.share_sheet(&mut self.docx)?;
+                self.styles = self.styles_for(&mut fresh)?;
                 self.docx = fresh;
-                self.styles = styles_of(&mut self.docx)?;
                 self.stamp = stamp(&self.path);
                 self.pending.clear();
                 self.first_pending = None;
@@ -474,10 +481,36 @@ impl Session {
                 set_aside(&self.path);
                 let bytes = std::fs::read(&self.path)?;
                 let st = stamp(&self.path);
-                self.reload(bytes, st)?;
+                self.restart(Docx::from_bytes(bytes)?, st)?;
             }
         }
         Ok(())
+    }
+
+    /// Annule (ou rétablit) la dernière retouche d'Atelier, la sienne ou
+    /// celle de l'agent. `expected` : révision affichée par le panneau.
+    /// Rend ce qui a été annulé et le delta du modèle.
+    pub fn undo(&mut self, expected: &str, redo: bool) -> Result<(String, Value)> {
+        self.last_use = Instant::now();
+        // Une fois écrite, chaque retouche est un pas de l'historique.
+        self.flush()?;
+        let lock = self.lock.try_clone()?;
+        let _held = Held::new(&lock)?;
+        refuse_if_open_in_word(&self.path)?;
+        // Relu avant de comparer : sinon ⌘Z annulerait une retouche de
+        // l'agent que le panneau n'a pas encore vue.
+        self.sync_locked()?;
+        if let Some(e) = self.error.take() {
+            return Err(DocxError(format!("{RESET}{e}")));
+        }
+        if self.rev != expected || !self.pending.is_empty() {
+            return err(CONFLICT);
+        }
+        // Le fichier est celui que la séance tient : inutile de le relire.
+        let (done, docx) = history::step_back(&self.path, &self.disk, &self.disk_rev, redo)?;
+        let (model, styles) = (self.model.clone(), self.styles.clone());
+        self.restart(docx, stamp(&self.path))?;
+        Ok((done.label, delta(&model, &self.model, &styles, &self.styles, expected)))
     }
 
     /// Erreur en attente (retour au dernier état sain), rendue une fois.
@@ -609,44 +642,139 @@ pub fn recover_all() {
     }
 }
 
-/// Deux paragraphes identiques, à leur rang près (`id` = `p<rang>`).
-fn same_para(a: &Para, b: &Para) -> bool {
-    if a.id == b.id {
-        return a == b;
-    }
-    a.para_id == b.para_id && a.text == b.text && *a == Para { id: a.id.clone(), ..b.clone() }
+/// Une Entrée décale le rang de tout ce qui suit : les paragraphes du corps
+/// au rang `from` et après ont avancé de `by`, et leurs tableaux de `tables`
+/// (un tableau supprimé avant eux : −1).
+#[derive(Clone, Copy)]
+struct Shift {
+    from: usize,
+    by: isize,
+    tables: i64,
 }
 
-/// Ce qui remplace `a` par `b` : `{start, remove, insert}` (préfixe et
+/// `p12` → `p13` ; toute autre référence (note, en-tête) ne bouge pas.
+fn moved(id: &str, s: Shift) -> Option<String> {
+    let n: usize = id.strip_prefix('p')?.parse().ok()?;
+    (n >= s.from).then(|| format!("p{}", n as isize + s.by))
+}
+
+fn same_ref(a: &Option<String>, b: &Option<String>, s: Shift) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => if s.by == 0 { x == y } else { moved(x, s).map_or(x == y, |m| m == *y) },
+        _ => a == b,
+    }
+}
+
+/// Le même numéro de liste, à son compte près : ce que [`recount`] renvoie à part.
+fn same_num(a: &Option<Num>, b: &Option<Num>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a.is_none() && b.is_none() };
+    let Num { id, level, label: _, bullet, styled, read: _, original: _, suffix, align, tab, b: bold, i, caps, size, font, color } = a;
+    *id == b.id
+        && *level == b.level
+        && *bullet == b.bullet
+        && *styled == b.styled
+        && *suffix == b.suffix
+        && *align == b.align
+        && *tab == b.tab
+        && *bold == b.b
+        && *i == b.i
+        && *caps == b.caps
+        && *size == b.size
+        && *font == b.font
+        && *color == b.color
+}
+
+/// `[rang, numéro, en Lecture, en Original]` du paragraphe de `b` gardé de `a`
+/// mais compté autrement ; `None` s'il garde son numéro.
+fn recount(a: &Para, b: &Para, rank: usize) -> Option<Value> {
+    let (x, y) = (a.num.as_ref()?, b.num.as_ref()?);
+    (x.label != y.label || x.read != y.read || x.original != y.original).then(|| json!([rank, y.label, y.read, y.original]))
+}
+
+/// Deux paragraphes identiques, `by` rangs et `tables` tableaux plus loin :
+/// leur `id` (`p<rang>`) et la légende d'une figure, sa voisine, avancent
+/// ensemble. Leur numéro de liste peut compter autrement ([`recount`]).
+fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
+    // Déstructuré : un champ ajouté à `Para` ne compile pas tant qu'il n'est pas comparé ici.
+    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure } = a;
+    let caption = |p: &Option<crate::figure::FigureBlock>| p.as_ref().map(|f| f.caption.clone());
+    *para_id == b.para_id
+        && *text == b.text
+        && *segments == b.segments
+        && *style == b.style
+        && *heading == b.heading
+        && same_num(num, &b.num)
+        && *align == b.align
+        && cell.map(|[t, r, c]| (i64::from(t) + tables, r, c)) == b.cell.map(|[t, r, c]| (i64::from(t), r, c))
+        && (*no_read, *no_original) == (b.no_read, b.no_original)
+        && *mark_change == b.mark_change
+        && *mark == b.mark
+        && *look == b.look
+        && *shapes == b.shapes
+        && match (caption(figure), caption(&b.figure)) {
+            (Some(x), Some(y)) => same_ref(&x, &y, Shift { from: 0, by, tables }),
+            (x, y) => x == y,
+        }
+}
+
+/// Ce qui remplace `a` par `b` : `[début, retirés, ajoutés]` (préfixe et
 /// suffixe communs ôtés), ou `None` si rien ne change.
-fn splice<T: Serialize>(a: &[T], b: &[T], same: impl Fn(&T, &T) -> bool) -> Option<Value> {
-    if a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y)) {
+fn span<T>(a: &[T], b: &[T], head: impl Fn(&T, &T) -> bool, tail: impl Fn(&T, &T) -> bool) -> Option<[usize; 3]> {
+    let start = a.iter().zip(b).take_while(|(x, y)| head(x, y)).count();
+    if start == a.len() && start == b.len() {
         return None;
     }
-    let mut start = 0;
-    while start < a.len() && start < b.len() && same(&a[start], &b[start]) {
-        start += 1;
-    }
-    let mut end = 0;
-    while end < a.len() - start && end < b.len() - start && same(&a[a.len() - 1 - end], &b[b.len() - 1 - end]) {
-        end += 1;
-    }
-    Some(json!({"start": start, "remove": a.len() - start - end, "insert": &b[start..b.len() - end]}))
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| tail(x, y)).count();
+    Some([start, a.len() - start - end, b.len() - start - end])
+}
+
+fn splice<T: Serialize>(b: &[T], [start, remove, insert]: [usize; 3]) -> Value {
+    json!({"start": start, "remove": remove, "insert": &b[start..start + insert]})
 }
 
 /// Delta du modèle `a` (révision `base`) au modèle `b` : les listes longues
-/// en plages à remplacer, le reste en entier quand il change. Les
-/// paragraphes du corps se renumérotent (`p<rang>`) après application.
+/// en plages à remplacer, le reste en entier quand il change. Quand des
+/// paragraphes s'ajoutent ou s'en vont, `shift` (`{from, by, tables}`) dit de
+/// combien avancent les rangs qui suivent, partout où ils sont cités : les
+/// paragraphes eux-mêmes, la légende d'une figure, les suivis et les
+/// commentaires ; et ceux des tableaux. `labels` recompte de même les listes : un titre numéroté de
+/// plus change le numéro de tous les suivants, pas leur texte. Une Entrée au
+/// début d'une thèse tient ainsi en quelques Ko.
 pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, base: &str) -> Value {
     let mut d = json!({"base": base, "revision": b.revision});
-    if let Some(s) = splice(&a.paragraphs, &b.paragraphs, same_para) {
-        d["paragraphs"] = s;
+    let by = b.paragraphs.len() as isize - a.paragraphs.len() as isize;
+    let last_table = |m: &DocModel| m.paragraphs.iter().rev().find_map(|p| p.cell).map_or(0, |[t, ..]| i64::from(t));
+    let tables = last_table(b) - last_table(a);
+    let mut shift = Shift { from: a.paragraphs.len(), by, tables };
+    let changed = span(&a.paragraphs, &b.paragraphs, |x, y| same_para(x, y, 0, 0), |x, y| same_para(x, y, by, tables));
+    if let Some(s) = changed {
+        shift.from = s[0] + s[1];
+        d["paragraphs"] = splice(&b.paragraphs, s);
+        if by != 0 || tables != 0 {
+            d["shift"] = json!({"from": shift.from, "by": by, "tables": tables});
+        }
     }
-    if let Some(s) = splice(&a.changes, &b.changes, |x, y| x == y) {
-        d["changes"] = s;
+    let [start, remove, insert] = changed.unwrap_or([a.paragraphs.len(), 0, 0]);
+    let kept = a.paragraphs[..start].iter().chain(&a.paragraphs[start + remove..]);
+    let ranks = (0..start).chain(start + insert..b.paragraphs.len());
+    let labels: Vec<Value> = kept.zip(ranks).filter_map(|(x, k)| recount(x, &b.paragraphs[k], k)).collect();
+    if !labels.is_empty() {
+        d["labels"] = json!(labels);
     }
-    if let Some(s) = splice(&a.comments, &b.comments, |x, y| x == y) {
-        d["comments"] = s;
+    let change = |x: &Change, y: &Change| {
+        let Change { id, kind, author, date, paragraph, text, group } = x;
+        *id == y.id && *kind == y.kind && *author == y.author && *date == y.date && same_ref(paragraph, &y.paragraph, shift) && *text == y.text && *group == y.group
+    };
+    if let Some(s) = span(&a.changes, &b.changes, change, change) {
+        d["changes"] = splice(&b.changes, s);
+    }
+    let comment = |x: &Comment, y: &Comment| {
+        let Comment { id, author, initials, date, text, parent, done, paragraph, quote } = x;
+        *id == y.id && *author == y.author && *initials == y.initials && *date == y.date && *text == y.text && *parent == y.parent && *done == y.done
+            && same_ref(paragraph, &y.paragraph, shift) && *quote == y.quote
+    };
+    if let Some(s) = span(&a.comments, &b.comments, comment, comment) {
+        d["comments"] = splice(&b.comments, s);
     }
     if a.notes != b.notes {
         d["notes"] = json!(b.notes);
@@ -677,6 +805,27 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
         return None;
     }
     let mut m = model.clone();
+    let shift = d.get("shift").and_then(|s| Some(Shift { from: s.get("from")?.as_u64()? as usize, by: s.get("by")?.as_i64()? as isize, tables: s.get("tables")?.as_i64()? }));
+    // Un rang cité par `at` avance avec les autres.
+    let advance = |at: Option<&mut Value>, s: Shift| {
+        if let Some(v) = at && let Some(id) = v.as_str().and_then(|id| moved(id, s)) {
+            *v = json!(id);
+        }
+    };
+    if let Some(s) = shift {
+        for p in m.get_mut("paragraphs")?.as_array_mut()?.iter_mut().skip(s.from) {
+            advance(p.get_mut("id"), s);
+            advance(p.pointer_mut("/figure/caption"), Shift { from: 0, ..s });
+            if let Some(t) = p.pointer_mut("/cell/0") {
+                *t = json!(t.as_i64()? + s.tables);
+            }
+        }
+        for key in ["changes", "comments"] {
+            for c in m.get_mut(key)?.as_array_mut()? {
+                advance(c.get_mut("paragraph"), s);
+            }
+        }
+    }
     for key in ["paragraphs", "changes", "comments"] {
         if let Some(s) = d.get(key) {
             let list = m.get_mut(key)?.as_array_mut()?;
@@ -689,9 +838,15 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
             list.splice(start..start + remove, insert);
         }
     }
-    if let Some(list) = m.get_mut("paragraphs").and_then(Value::as_array_mut) {
-        for (i, p) in list.iter_mut().enumerate() {
-            p["id"] = json!(format!("p{i}"));
+    if let Some(labels) = d.get("labels") {
+        for l in labels.as_array()? {
+            let num = m.pointer_mut(&format!("/paragraphs/{}/num", l.get(0)?.as_u64()?))?.as_object_mut()?;
+            for (key, v) in ["label", "read", "original"].iter().zip(&l.as_array()?[1..]) {
+                match v {
+                    Value::Null => num.remove(*key),
+                    v => num.insert(key.to_string(), v.clone()),
+                };
+            }
         }
     }
     for key in ["notes", "headers", "authors", "other_parts", "page", "styles"] {

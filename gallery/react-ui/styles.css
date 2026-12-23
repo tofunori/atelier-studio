@@ -28,6 +28,9 @@ html.gallery-react-mounted #selBar { display:none!important;margin:0!important;p
 .gallery-command-bar.doc-bar button:is([data-gallery-command="folder"],[data-gallery-command="filters"][data-gallery-active="true"],[data-project-folder-menu]) { width:auto;padding:0 8px;gap:6px; }
 .gallery-command-bar.doc-bar button[data-gallery-command="folder"] { max-width:200px;min-width:0; }
 .gallery-command-bar.doc-bar :is([data-gallery-command="folder"],[data-project-folder-menu]) svg:last-child { width:12px;height:12px;color:var(--doc-ink3); }
+/* ce bouton-là vient de l'app, dont la page n'a pas la feuille : sans ceci, son
+   chevron tombe sous le dossier */
+.gallery-command-bar.doc-bar [data-project-folder-menu] .ui-btn-label { display:contents; }
 .gallery-folder-label { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 [data-gallery-command="folder"] .gallery-folder-count { font-size:var(--fs-label, 11px);color:var(--doc-ink3);font-variant-numeric:tabular-nums; }
 .gallery-filter-count { font-variant-numeric:tabular-nums; }
@@ -182,6 +185,14 @@ html.gallery-react-mounted #selBar { display:none!important;margin:0!important;p
 .gallery-size-choices { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .gallery-size-choices .gallery-mini-grid { width:40px;height:26px; }
 .gallery-size-choices .gallery-visual-choice { min-width:0;padding:12px 4px;min-height:64px; }
+/* ── Question avant un geste ───────────────────────────────────────────
+   La fenêtre est celle de l'app (ui/ConfirmDialog). Les règles générales de la
+   page (`select,button{…}`, marges de paragraphe) sont hors couche : elles
+   passaient devant ses classes, et le geste qui efface perdait sa couleur. */
+[data-slot="alert-dialog-content"] { --popover:var(--surface-overlay);--popover-foreground:var(--text-primary);--foreground:var(--text-primary);--fs-title:15px;--control-height:28px;--disabled-opacity:.5; }
+[data-slot="alert-dialog-content"] :is([data-slot="alert-dialog-title"],[data-slot="alert-dialog-description"]) { margin:0; }
+[data-slot="alert-dialog-footer"] button[data-slot] { height:revert-layer;padding:revert-layer;border:revert-layer;color:revert-layer;background:revert-layer; }
+
 /* ── Menu Dossier (2026-11-16) ─────────────────────────────────────────── */
 .gallery-folder-menu .gallery-folder-count { font-size:var(--fs-label, 11px);color:var(--muted-foreground);font-variant-numeric:tabular-nums; }
 .gallery-folder-menu { min-width:200px;max-width:min(320px,calc(100vw - 24px)); }

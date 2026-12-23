@@ -9,6 +9,7 @@ import {
   MessageHeader,
 } from "../shadcn/message";
 import { t } from "../../lib/i18n";
+import { providerName } from "../../lib/providerName";
 
 type Props = {
   direction: "sent" | "received";
@@ -53,9 +54,7 @@ function PausedRow({ name, onContinue }: { name: string; onContinue?: () => void
 }
 
 function labelOf(peerProvider?: string, peerTitle?: string): string {
-  if (peerProvider === "opencode") return "OpenCode";
-  if (peerProvider) return peerProvider.charAt(0).toUpperCase() + peerProvider.slice(1);
-  return peerTitle || t("linkedAgent.agentFallback");
+  return peerProvider ? providerName(peerProvider) : peerTitle || t("linkedAgent.agentFallback");
 }
 
 /** Côté envoi : rien une fois livré, sinon « réfléchit », échec ou pause. */

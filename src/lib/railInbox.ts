@@ -59,14 +59,3 @@ export function buildInbox(
   }
   return items.sort((a, b) => GROUP_ORDER[a.group] - GROUP_ORDER[b.group] || (b.at ?? 0) - (a.at ?? 0));
 }
-
-/** « il y a 3 min » en court, chiffres alignés côté rendu. */
-export function shortAge(at: number | null, now = Date.now()): string {
-  if (at == null) return "";
-  const minutes = Math.max(0, Math.round((now - at) / 60_000));
-  if (minutes < 1) return t("home.rel.now");
-  if (minutes < 60) return t("home.age.min", { n: minutes });
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return t("home.age.hours", { n: hours });
-  return t("home.age.days", { n: Math.round(hours / 24) });
-}

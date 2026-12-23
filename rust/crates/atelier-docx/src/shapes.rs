@@ -17,9 +17,11 @@
 //! comme elle est. Lecture seule : rien ici ne retouche le document.
 
 use crate::layout::{Look, Page, Styles};
+use crate::lists::{Num, Numbers};
 use crate::xml::{M, R, W, is_w, w_attr, w_child};
 use roxmltree::Node;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::fmt::Write as _;
 
 const V: &str = "urn:schemas-microsoft-com:vml";
@@ -114,8 +116,9 @@ fn is_zero(v: &f32) -> bool {
 #[derive(Serialize, Debug, Clone, PartialEq, Default)]
 pub struct TextPara {
     pub look: Look,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub list: bool,
+    /// Numéro ou puce, quand le paragraphe est dans une liste.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num: Option<Num>,
     pub runs: Vec<TextRun>,
 }
 
@@ -211,14 +214,21 @@ impl Palette {
 }
 
 /// Ce qu'il faut pour lire un dessin : styles (texte des zones), thème
-/// (couleurs), page (ancrages à la page et aux marges).
+/// (couleurs), page (ancrages à la page et aux marges), et où en sont les
+/// listes : une zone de texte compte à la suite du paragraphe qui la porte.
 pub(crate) struct Cx<'a> {
     pub styles: &'a Styles,
     pub palette: &'a Palette,
     pub page: Option<&'a Page>,
+    pub numbers: RefCell<Numbers>,
 }
 
 impl Cx<'_> {
+    /// Numéro ou puce du paragraphe `p`, le suivant dans l'ordre de lecture.
+    pub(crate) fn number(&self, p: Node) -> Option<Num> {
+        self.numbers.borrow_mut().next(self.styles, p)
+    }
+
     /// Couleur d'un élément dont l'enfant est `a:srgbClr`, `a:schemeClr`…
     fn color(&self, holder: Node) -> Option<String> {
         crate::chart::color_with(holder, &|name| self.palette.colors.scheme_color(name)).filter(|c| is_hex(c))
@@ -936,7 +946,7 @@ fn para(p: Node, cx: &Cx) -> TextPara {
             _ => merged.push(r),
         }
     }
-    TextPara { look: cx.styles.paragraph(p), list: w_child(p, "pPr").and_then(|n| w_child(n, "numPr")).is_some(), runs: merged }
+    TextPara { look: cx.styles.paragraph(p), num: cx.number(p), runs: merged }
 }
 
 fn inline(node: Node, cx: &Cx, runs: &mut Vec<TextRun>, fields: &mut Vec<bool>, depth: usize) {
@@ -1137,11 +1147,11 @@ fn lay_out(text: &[TextPara], width: f32) -> (Vec<Line<'_>>, f32) {
         y += p.look.before.unwrap_or(0.0);
         let mut cur: Vec<Chunk> = Vec::new();
         let mut cur_w = 0.0f32;
-        if p.list {
-            static BULLET: std::sync::OnceLock<TextRun> = std::sync::OnceLock::new();
-            let b = BULLET.get_or_init(TextRun::default);
-            let w = default * 0.9;
-            cur.push(Chunk { text: "\u{2022} ".into(), run: b, width: w });
+        if let Some(n) = p.num.as_ref().filter(|n| !n.label.is_empty()) {
+            static PLAIN: std::sync::OnceLock<TextRun> = std::sync::OnceLock::new();
+            let text = format!("{} ", n.label);
+            let w = text.chars().map(char_em).sum::<f32>() * default;
+            cur.push(Chunk { text, run: PLAIN.get_or_init(TextRun::default), width: w });
             cur_w += w;
         }
         for r in &p.runs {
@@ -1414,10 +1424,10 @@ mod tests {
     fn first(xml: &str, in_cell: bool) -> Option<Shape> {
         let text = format!("<w:document {NS}><w:body><w:p><w:r>{xml}</w:r></w:p></w:body></w:document>");
         let doc = crate::xml::parse(&text).unwrap();
-        let styles = Styles::parse(None, None);
+        let styles = Styles::parse(None, None, None);
         let palette = Palette::read(Some(r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:accent6><a:srgbClr val="F79646"/></a:accent6></a:clrScheme><a:fmtScheme><a:lnStyleLst><a:ln w="9525"/><a:ln w="25400"/><a:ln w="38100"/></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#));
         let pg = page();
-        let cx = Cx { styles: &styles, palette: &palette, page: Some(&pg) };
+        let cx = Cx { styles: &styles, palette: &palette, page: Some(&pg), numbers: Default::default() };
         let run = doc.descendants().find(|n| is_w(*n, "r")).unwrap();
         let node = run.children().find(|n| n.is_element()).unwrap();
         read(node, &cx, in_cell)

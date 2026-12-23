@@ -1,0 +1,14 @@
+/* Texte collé (PastedText) : la fenêtre commune donne la marge et le défilement. */
+.paste-source, .paste-prose { margin: 0; color: var(--text-secondary); user-select: text; }
+
+/* Source : les numéros en retrait ; la suite d'une ligne repliée reste sous le texte. */
+.paste-source { padding: 0; list-style: none; font-family: var(--code-font); font-size: var(--fs-m); line-height: 1.55; }
+.paste-source li { display: grid; grid-template-columns: 28px 1fr; gap: 12px; }
+.paste-ln { text-align: right; font-size: var(--fs-s); color: var(--text-muted);
+  font-variant-numeric: tabular-nums; user-select: none; }
+.paste-tx { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Texte : la typographie du chat. */
+.paste-prose { max-width: 65ch; font-size: var(--fs-l); line-height: 1.6; }
+.paste-prose p { margin: 0; }
+.paste-prose p + p { margin-top: 8px; }

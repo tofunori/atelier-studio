@@ -1,0 +1,4 @@
+/* Les rangées sont celles de Réglages › Environnement ; l'écart entre deux
+   groupes est celui du corps de la fenêtre. */
+.setup-welcome .set-group { margin: 0; }
+.setup-welcome .set-group-label { margin-bottom: 0; }

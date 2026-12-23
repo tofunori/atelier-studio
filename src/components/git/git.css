@@ -15,7 +15,7 @@
 .git-branch-btn .ui-btn-label { min-width: 0; }
 .git-branch-name { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 .git-bar .ui-btn.git-branch-btn .ui-disclosure-chevron { width: 12px; height: 12px; color: var(--doc-ink3); }
-.git-branch-check-hidden { visibility: hidden; }
+.git-branch-item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---- deux volets ---------------------------------------------------------- */
 .git-panes {
@@ -112,36 +112,8 @@
 .git-status[data-status="D"] { color: var(--status-error); }
 .git-status[data-status="R"] { color: var(--info); }
 
-.git-path { flex: 0 1 auto; min-width: 0; display: flex; align-items: baseline; gap: var(--sp-2); }
-.git-path-name { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.git-file.selected .git-path-name { color: var(--text-primary); }
-
-/* Le nom d'abord ; le dossier prend ce qui reste. Trop long, il se coupe par le
-   début : c'est la fin qui situe. */
-.git-path-dir {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: var(--fs-s);
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  direction: rtl;
-}
-
-.git-stats {
-  flex: none;
-  margin-left: auto;
-  display: inline-flex;
-  gap: var(--sp-1);
-  font-size: var(--fs-s);
-  font-variant-numeric: tabular-nums;
-}
-
-.git-stats em { font-style: normal; }
-.git-stats .plus { color: var(--status-success); }
-.git-stats .minus { color: var(--status-error); }
+.git-file.selected .file-path-name { color: var(--text-primary); }
+.git-file-row .file-stats { margin-left: auto; }
 
 /* Les gestes d'une rangée prennent la place de son compte, sous le pointeur :
    rien ne réserve de colonne vide au repos. */
@@ -156,7 +128,7 @@
 }
 
 .git-file:is(:hover, :focus-within, [data-menu]) .git-file-tools { opacity: 1; }
-.git-file:is(:hover, :focus-within, [data-menu]) .git-stats { visibility: hidden; }
+.git-file:is(:hover, :focus-within, [data-menu]) .file-stats { visibility: hidden; }
 .git-file:is(:hover, :focus-within, [data-menu]) .git-file-row { padding-right: 56px; }
 
 /* ---- commit --------------------------------------------------------------- */
@@ -213,7 +185,7 @@
 .git-commit-buttons .ui-btn { flex: none; white-space: nowrap; }
 
 /* ---- diff ----------------------------------------------------------------- */
-.git-diff-head .git-path { font-size: var(--fs-m); color: var(--text-primary); }
+.git-diff-head .file-path { font-size: var(--fs-m); color: var(--text-primary); }
 .git-diff-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .git-diff-loading { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-5) var(--sp-4); }
 
@@ -408,4 +380,19 @@
 
 @media (prefers-reduced-motion: reduce) {
   .git-file-tools { transition: none; }
+}
+
+/* ---- ramener la branche : ce que deviennent les changements ---------------- */
+.git-fates { display: grid; gap: var(--sp-1); }
+.git-fates > span { color: var(--text-muted); font-size: var(--fs-m); }
+.git-fates [data-slot="radio-group"] { gap: 0; }
+
+.git-fates label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--control-height-m);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  cursor: pointer;
 }

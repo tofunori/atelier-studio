@@ -252,7 +252,7 @@ describe("ce qu'une coupure emporte entre deux messages du serveur", () => {
     await push(sock2, { type: "history", threadId: "thread-A", events: [] });
     expect(bubbles()).toEqual([]);
     expect(composer().value).toBe("@Codex vérifie le contexte");
-    expect(notice()).toBe(t("app.send-refused", { reason: t("app.send-never-arrived") }));
+    expect(notice()).toBe(t("app.send-refused", { reason: t("notice.lost") }));
 
     await push(sock2, codexReady);
     await type("@Codex vérifie le contexte");

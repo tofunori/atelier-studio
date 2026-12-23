@@ -1,0 +1,214 @@
+/* Bibliothèque (BiblioSurface.tsx) : le rail des collections, la liste, l'article
+   choisi. Un article ouvert prend toute la place ; son lecteur reste monté quand
+   on change d'onglet (page, zoom et annotations en cours). */
+.biblio-surface {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+}
+
+.biblio-body, .biblio-main { flex: 1; min-width: 0; min-height: 0; display: flex; }
+
+/* La liste compte ses propres largeurs : le panneau de l'article lui en prend. */
+.biblio-library {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container: pane / inline-size;
+}
+
+.biblio-reader { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface-canvas); }
+.biblio-surface :is(.biblio-library, .biblio-reader)[hidden] { display: none; }
+
+/* Transparent : sous une piste de barre transparente, WebKit montre le fond du
+   cadre ; c'est donc le canevas du lecteur, jamais un blanc. */
+.biblio-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; }
+
+/* Rien à lire : pas de canevas, et un filet ferme la rangée d'onglets. */
+.biblio-reader.is-empty { border-top: 1px solid var(--chrome-line); background: transparent; }
+
+/* ---- la barre ------------------------------------------------------------- */
+.biblio-surface .biblio-sort { flex: 0 1 auto; }
+
+/* ---- la liste ------------------------------------------------------------- */
+.biblio-left { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.biblio-notice { flex: none; width: auto; margin: var(--sp-3) var(--sp-3) 0; }
+
+.biblio-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: var(--sp-2);
+}
+
+.biblio-list:focus-visible { outline: none; }
+.biblio-list:focus-visible .biblio-row[aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--border-strong); }
+
+/* LegendList place ses rangées et mesure leur hauteur. */
+.biblio-virtual-list { display: block; padding: 0; }
+.biblio-virtual-row { padding: 0 var(--sp-2); }
+
+/* La rangée entière se clique ; les gestes et l'année se posent sur la première
+   ligne, et la seconde a toute la largeur. */
+.biblio-row {
+  flex: none;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 32px;
+  align-items: start;
+  column-gap: var(--sp-2);
+  padding-right: var(--sp-3);
+  border-radius: var(--r-s);
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.biblio-row:hover { background: var(--surface-hover); }
+
+.biblio-main-button {
+  grid-area: 1 / 1 / 2 / -1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--pad-y, 6px) 0 var(--pad-y, 6px) var(--sp-3);
+  color: inherit;
+  text-align: left;
+}
+
+.biblio-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  margin-right: 120px;
+  color: var(--text-primary);
+  font-size: var(--fs-l);
+  line-height: 20px;
+  text-wrap: pretty;
+}
+
+.biblio-by {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-m);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.biblio-row-year {
+  grid-area: 1 / 3;
+  padding-top: var(--pad-y, 6px);
+  color: var(--text-muted);
+  font-size: var(--fs-m);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  text-align: right;
+  pointer-events: none;
+}
+
+.biblio-row-side {
+  grid-area: 1 / 2;
+  display: grid;
+  grid-template-columns: repeat(3, 24px);
+  padding-top: calc(var(--pad-y, 6px) - 2px);
+  pointer-events: none;
+}
+
+.biblio-row-side > .ui-iconbtn { color: var(--text-muted); opacity: 0; pointer-events: auto; }
+.biblio-surface .biblio-star.ui-iconbtn[aria-pressed="true"],
+.biblio-row-side > .ui-iconbtn[aria-pressed="true"] { background: transparent; color: var(--text-secondary); }
+.biblio-row-side > .ui-iconbtn:hover { background: var(--surface-hover); color: var(--text-primary); }
+.biblio-row-side > :is(:last-child, [aria-pressed="true"], :focus-visible),
+.biblio-row:hover > .biblio-row-side > .ui-iconbtn { opacity: 1; }
+.biblio-star[aria-pressed="true"] svg { fill: currentColor; }
+
+/* ---- en attendant la liste ------------------------------------------------ */
+.biblio-skeletons { display: flex; flex-direction: column; animation: skeleton-appear 1ms linear 350ms both; }
+.biblio-skeleton { display: flex; flex-direction: column; justify-content: center; gap: var(--sp-2); height: 50px; padding: 0 var(--sp-3); }
+.biblio-skeleton > span { width: 64%; height: 8px; border-radius: var(--r-pill); background: var(--surface-inset); }
+.biblio-skeleton > span + span { width: 36%; }
+.biblio-skeleton:nth-child(2n) > span { width: 52%; }
+.biblio-skeleton:nth-child(2n) > span + span { width: 28%; }
+
+/* ---- l'article choisi ----------------------------------------------------- */
+.biblio-information {
+  flex: 0 0 280px;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.biblio-information .biblio-back { display: none; }
+.biblio-info-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-3) var(--sp-4) var(--sp-5); font-size: var(--fs-m); line-height: 1.5; }
+.biblio-info-body > * { margin: 0 0 var(--sp-3); }
+
+.biblio-info-body h2 {
+  margin-bottom: var(--sp-2);
+  color: var(--text-primary);
+  font-size: var(--fs-l);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+  text-wrap: pretty;
+  user-select: text;
+}
+
+.biblio-info-body p { user-select: text; }
+.biblio-info-body h2 + p { margin-bottom: 2px; }
+.biblio-info-source { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+.biblio-doi {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-s);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-overflow: ellipsis;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+.biblio-doi:hover { color: var(--text-primary); text-decoration-color: currentColor; }
+.biblio-abstract { color: var(--text-secondary); }
+.biblio-tags { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+.biblio-tags span { padding: 2px 6px; border-radius: var(--r-s); background: var(--bg-ctl); color: var(--text-muted); font-size: var(--fs-s); }
+
+/* Volet étroit : le titre a toute la largeur ; les marques passent sur la
+   seconde ligne, et n'y prennent que leur place. */
+@container pane (max-width: 520px) {
+  .biblio-row { grid-template-columns: minmax(0, 1fr) 32px; }
+  .biblio-row-year { grid-area: 1 / 2; }
+  .biblio-title { margin-right: 40px; }
+  .biblio-by { margin-right: calc(var(--marks) * 24px); }
+  .biblio-row:hover .biblio-by { margin-right: 72px; }
+  .biblio-row-side { grid-area: 1 / 1 / 2 / -1; place-self: end; display: flex; margin-right: -5px; padding: 0 0 2px; }
+  .biblio-row-side > span { display: none; }
+  .biblio-row:not(:hover) .biblio-row-side > .ui-iconbtn:not([aria-pressed="true"], :last-child, :focus-visible) { width: 0; padding: 0; }
+}
+
+/* Plus étroit encore, l'article prend la place de la liste ou du lecteur, et sa
+   flèche y ramène. */
+@container pane (max-width: 640px) {
+  .biblio-surface[data-info] :is(.biblio-library, .biblio-reader) { display: none; }
+  .biblio-information { flex: 1; border-left: 0; }
+  .biblio-information .biblio-back { display: inline-flex; margin-right: auto; }
+  .biblio-information :is(.doc-gap, .biblio-info-close) { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .biblio-row { transition: none; }
+}

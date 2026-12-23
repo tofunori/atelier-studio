@@ -1,48 +1,59 @@
-import { act, render, screen } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
-import type { ReactNode } from 'react';
-import { writeUsageSnapshot } from '../lib/usageSummary';
-import { wsSend } from '../lib/wsBus';
-import UsagePopover from './UsagePopover';
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { setLanguage } from "../lib/i18n";
+import { writeUsageSnapshot, type Usage } from "../lib/usageSummary";
+import { wsSend } from "../lib/wsBus";
+import UsagePopover from "./UsagePopover";
 
-vi.mock('../lib/wsBus', () => ({ wsSend: vi.fn() }));
-vi.mock('./shadcn/popover', () => ({
-  Popover: ({ children }: { children: ReactNode }) => children,
-  PopoverContent: ({ children }: { children: ReactNode }) => children,
-}));
+vi.mock("../lib/wsBus", () => ({ wsSend: vi.fn() }));
 
-it('keeps usage received before first mount and updates while closed', () => {
-  writeUsageSnapshot({ models: { 'cached-before-open': { turns: 1, output: 123 } } });
-  const view = render(<UsagePopover open onClose={() => {}} />);
-  expect(screen.getByText('cached-before-open')).toBeTruthy();
+const now = Date.now();
+const shown = () => screen.getByRole("dialog");
+/** Le texte d’une rangée, ses espaces insécables lues comme des espaces. */
+const plain = (node: Element) => (node.textContent ?? "").replace(/[\u00a0\u202f]/g, " ");
+const open = (usage: Usage) => {
+  writeUsageSnapshot(usage);
+  return render(<UsagePopover open onClose={() => {}} />);
+};
+
+afterEach(() => { cleanup(); setLanguage("en"); });
+
+it("garde le relevé reçu avant la première ouverture et suit les suivants", () => {
+  open({ models: { "cached-before-open": { turns: 1, output: 123 } } });
+  expect(within(shown()).getByText("cached-before-open")).toBeTruthy();
+  act(() => writeUsageSnapshot({ models: { "updated-since": { turns: 2, output: 456 } } }));
+  expect(within(shown()).getByText("updated-since")).toBeTruthy();
+  expect(within(shown()).queryByText("cached-before-open")).toBeNull();
   expect(wsSend).not.toHaveBeenCalled();
-  view.rerender(<UsagePopover open={false} onClose={() => {}} />);
-  act(() => {
-    const next = { models: { 'updated-while-closed': { turns: 2, output: 456 } } };
-    writeUsageSnapshot(next);
-    window.dispatchEvent(new CustomEvent('usage-data', { detail: next }));
-  });
-  view.rerender(<UsagePopover open onClose={() => {}} />);
-  expect(screen.getByText('updated-while-closed')).toBeTruthy();
-  expect(screen.queryByText('cached-before-open')).toBeNull();
-  expect(wsSend).not.toHaveBeenCalled();
-  view.unmount();
 });
 
-it('displays OpenCode token, turn and cost usage', () => {
-  writeUsageSnapshot({
-    providers: {
-      opencode: {
-        kind: 'tokens',
-        ts: Date.now(),
-        data: { input: 120_000, output: 8_000, turns: 5, cost: 0.42, period: 'today' },
-      },
-    },
-    models: { 'opencode-go/gpt-6-luna': { turns: 5, output: 8_000 } },
+it("une rangée par fenêtre, avec sa part et sa remise à zéro", () => {
+  setLanguage("fr");
+  open({ models: {}, providers: {
+    claude: { kind: "limits", ts: now, stale_s: 20, data: {
+      primary: { used_percent: 42, resets_at: now / 1000 + 60 }, secondary: { used_percent: 87, resets_at: now / 1000 + 5 * 86_400 },
+    } },
+    grok: { kind: "limits", ts: now, stale_s: 7200, label: "SuperGrok", data: { primary: { used_percent: 12, window_minutes: 10_080, resets_at: now / 1000 - 60 }, secondary: null } },
+    kimi: null,
+    opencode: { kind: "ledger" },
+  } });
+  const claude = within(shown()).getByRole("region", { name: "Claude" });
+  expect(within(claude).getAllByRole("listitem").map(plain)[0]).toMatch(/^5 h42 %\d\d h \d\d$/);
+  expect(within(claude).getAllByRole("listitem").map(plain)[1]).toMatch(/^Semaine87 %\S+ \d\d h \d\d$/);
+  expect(within(claude).getByRole("meter", { name: "Claude · Semaine" }).getAttribute("data-tone")).toBe("error");
+  expect(claude.querySelector("h3")!.textContent).toBe("Claude");
+  // la seule fenêtre de Grok est d'une semaine, et son relevé date
+  const grok = within(shown()).getByRole("region", { name: "Grok" });
+  expect(plain(grok)).toBe("GrokSuperGrok · mis à jour il y a 2 hSemaineremis à zéro");
+  expect(within(shown()).getByText("Quota non communiqué : Kimi, OpenCode")).toBeTruthy();
+});
+
+it("compte les tokens, les tours et le coût de ce qui n’a pas de quota", () => {
+  open({
+    providers: { opencode: { kind: "tokens", ts: now, data: { input: 120_000, output: 8_000, turns: 5, cost: 0.42, period: "today" } } },
+    models: { "opencode-go/gpt-6-luna": { turns: 5, output: 8_000 }, "claude-opus-5-6[1m]": { turns: 1, output: 12_300 } },
   });
-  const view = render(<UsagePopover open onClose={() => {}} />);
-  expect(screen.getByText('OpenCode')).toBeTruthy();
-  expect(screen.getByText(/128 k tok · 5 .* · \$0\.42/)).toBeTruthy();
-  expect(screen.getByText('opencode-go/gpt-6-luna')).toBeTruthy();
-  view.unmount();
+  expect(within(shown()).getByText("128k tokens · 5 turns · US$0.42")).toBeTruthy();
+  const models = within(shown()).getByRole("region", { name: "Models, today" });
+  expect(within(models).getAllByRole("listitem").map(plain)).toEqual(["Opus 5.61 turn12.3k", "GPT 6 Luna5 turns8k"]);
 });

@@ -333,7 +333,7 @@ export default function TopBarTabs(p: {
             </RowButton>
             <IconButton
               className="topbar-tab-close document-tab-close"
-              label={`${t("action.close-tab")} — ${label}`}
+              label={`${t("action.close-tab")} · ${label}`}
               title={t("action.close-tab")}
               onClick={() => p.onCloseTab(tab.id)}
             >

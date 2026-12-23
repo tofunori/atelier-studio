@@ -165,7 +165,6 @@ fn git_files_bounded(root: &Path) -> Option<Vec<String>> {
 /// Les `limit` fichiers les plus récemment modifiés, du plus récent au plus
 /// ancien, avec leur date (ms Unix) dans un vecteur parallèle.
 fn recent_project_files(root: &Path, files: &[String], limit: usize) -> (Vec<String>, Vec<u64>) {
-    const HIDDEN: &[&str] = &["figures_index.html", "figures_data.json"];
     const GENERATED_PREFIXES: &[&str] = &[
         "dist/",
         "mobile/dist/",
@@ -195,7 +194,7 @@ fn recent_project_files(root: &Path, files: &[String], limit: usize) -> (Vec<Str
         .filter(|rel| {
             let lower = rel.to_ascii_lowercase();
             !rel.is_empty()
-                && !HIDDEN.contains(&rel.as_str())
+                && !atelier_core::GALLERY_OWN_FILES.contains(&rel.as_str())
                 && !rel.split('/').any(|part| part.starts_with('.'))
                 && !rel.split('/').any(|part| part == "target")
                 && !GENERATED_PREFIXES
@@ -434,10 +433,11 @@ mod tests {
         std::fs::write(root.path().join(".gitignore"), "ignored.tex\n").unwrap();
         std::fs::write(root.path().join("ignored.tex"), "hidden").unwrap();
         std::fs::write(root.path().join("methods.tex"), "Methods").unwrap();
-        std::fs::write(root.path().join("été à Peyto.tex"), "Été").unwrap();
+        std::fs::write(root.path().join("résumé d’été.md"), "accents").unwrap();
         let catalog = list_file_catalog(root.path().to_str().unwrap());
         assert!(catalog.files.contains(&"methods.tex".into()));
-        assert!(catalog.files.contains(&"été à Peyto.tex".into()), "{:?}", catalog.files);
+        assert!(catalog.files.contains(&"résumé d’été.md".into()));
+        assert!(catalog.recent_files.contains(&"résumé d’été.md".into()));
         assert!(!catalog.files.contains(&"ignored.tex".into()));
     }
 

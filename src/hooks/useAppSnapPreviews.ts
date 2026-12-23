@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { AgentEvent } from "../lib/ws";
 import type { DraftAttachment, useChatDraftStore } from "../lib/chatDraftStore";
 import { appSnapPreviewUrl } from "../lib/appSnap";
-import { isPastedName } from "../lib/chatAttachments";
+import { isPastedName } from "../lib/pictures";
 import { localImagePreviewUrl } from "../lib/localImage";
 
 type Attachment = DraftAttachment;
@@ -48,8 +48,7 @@ export function useAppSnapPreviews(
     }
     for (const list of Object.values(eventsRef.current)) {
       for (const event of list) {
-        const url = (event as { imageUrl?: string }).imageUrl;
-        if (url?.startsWith("blob:")) referenced.add(url);
+        if (event.kind === "user") for (const { src } of event.images ?? []) if (src) referenced.add(src);
       }
     }
     const fresh = freshAppSnapUrlsRef.current;

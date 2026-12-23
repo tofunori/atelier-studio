@@ -59,19 +59,21 @@ describe("fils créés côté serveur", () => {
 
   it("n'ouvre rien quand la connexion est fermée", () => {
     const { ctx, sent, actions } = setup({}, false);
-    actions.promoteQuickAsk("qa-1", "Question");
+    actions.importSession("claude", "sess-1", "Titre", undefined);
+    expect(actions.promoteQuickAsk("qa-1", "Question")).toBe(false);
     vi.advanceTimersByTime(500);
     expect(sent).toEqual([]);
     expect(ctx.setActiveId).not.toHaveBeenCalled();
     expect(ctx.refuseOffline).toHaveBeenCalledTimes(1);
   });
 
-  it("promeut un Quick Ask dans le projet courant au moment de l'appel", () => {
+  it("promeut une question rapide dans le projet courant, et attend le serveur pour l'ouvrir", () => {
     const { ctx, sent, actions } = setup();
     ctx.activeProjectRef.current = "/autre";
-    actions.promoteQuickAsk("qa-1", "Question");
-    expect(sent[0]).toMatchObject({ type: "qaPromote", qaId: "qa-1", title: "Question" });
-    expect(JSON.stringify(sent[0])).toContain("/autre");
+    expect(actions.promoteQuickAsk("qa-1", "Question")).toBe(true);
+    expect(sent[0]).toMatchObject({ type: "qaPromote", qaId: "qa-1", title: "Question", projectRoot: "/autre" });
+    vi.advanceTimersByTime(500);
+    expect(ctx.setActiveId).not.toHaveBeenCalled();
   });
 });
 

@@ -30,8 +30,8 @@ describe("Réglages › Spécialistes", () => {
   it("signale les connecteurs absents du Mac", () => {
     render(<Specialistes specialistes={[{ ...glacio, connecteurs: ["Scholar", "zotero"] }]} onChange={() => {}}
       mcpDuMac={[{ nom: "scholar", sources: ["claude-desktop"] }, { nom: "gbrain", sources: ["codex"] }]} />);
-    expect(screen.getByText("Absents du Mac : zotero")).toBeTruthy();
-    expect(screen.getByText("Sur ton Mac : scholar, gbrain")).toBeTruthy();
+    expect(screen.getByText("Absents de ce Mac : zotero")).toBeTruthy();
+    expect(screen.getByText("Sur ce Mac : scholar, gbrain")).toBeTruthy();
   });
 
   it("signale les skills absents et les copie sur demande", async () => {
@@ -41,7 +41,7 @@ describe("Réglages › Spécialistes", () => {
     expect(screen.getByText("Absents pour Codex : bilan-energie-fonte, literature-review")).toBeTruthy();
     expect(screen.getByText("Absents pour Claude : literature-review")).toBeTruthy();
     fireEvent.click(screen.getByText("Copier ceux qui manquent"));
-    await waitFor(() => expect(screen.getByText("Skills copiés sur le Mac : 1. Introuvables sur le Mac : literature-review.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Skills copiés sur ce Mac : 1. Introuvables sur ce Mac : literature-review.")).toBeTruthy());
     expect(copier).toHaveBeenCalledWith(["literature-review", "bilan-energie-fonte"]);
   });
 

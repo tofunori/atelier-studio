@@ -59,6 +59,9 @@
      l'emporte sur le :root de scrollbars.css (0,1,0). */
   html.pdf-embedded{scrollbar-width:none}
   html.pdf-embedded::-webkit-scrollbar,html.pdf-embedded body::-webkit-scrollbar{width:0;height:0;display:none}
+  /* La barre et le pied sont collants : la page, le passage ou le résultat que
+     l'on rejoint se pose entre les deux, jamais dessous. */
+  html{scroll-padding:calc(var(--surface-header-height,44px) + 12px) 0 40px}
   body{margin:0;background:var(--doc-table);color:var(--txt);font-family:var(--ui-font);
     width:max-content;min-width:100%}
   body.read-mode{width:auto}
@@ -722,7 +725,7 @@ function __ct(){try{return JSON.parse(localStorage.getItem('claudeTargetV1')||'n
     <button id="zPct" title="Ajuster à la largeur">100 %</button>
     <button id="zIn" title="Zoom avant (⌘+)" aria-label="Zoom avant">+</button>
   </span>
-  <button id="findBtn" type="button" title="Rechercher dans l’article (⌘F / Ctrl+F)" aria-label="Rechercher dans l’article" aria-controls="findBar" aria-expanded="false">
+  <button id="findBtn" type="button" title="Rechercher dans l’article (⌘F)" aria-label="Rechercher dans l’article" aria-controls="findBar" aria-expanded="false">
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.3"/><path d="m10 10 3.5 3.5"/></svg>
   </button>
   <button id="compileBtn" title="Compiler le document LaTeX (⌘B)" aria-label="Compiler le document LaTeX">
@@ -5355,7 +5358,7 @@ if (window.self !== window.top) {
     n = Math.min(total, Math.max(1, Number(n) | 0));
     if (window.__readingMode?.isOn()) window.__readingMode.leave();
     const pg = document.querySelector('#pages .pg[data-page="' + n + '"]'); if (!pg) return;
-    (document.scrollingElement || document.documentElement).scrollTop = (pg               ).offsetTop - headerHeight() + 12;
+    (document.scrollingElement || document.documentElement).scrollTop = (pg               ).offsetTop - headerHeight() - 12;
     schedulePageNav();
   }
   pageNav.querySelector                   ("#pgPrev").onclick = (e                                  ) => { e.stopPropagation(); gotoPage(currentPage() - 1); };

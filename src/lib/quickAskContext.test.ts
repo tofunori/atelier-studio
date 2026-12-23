@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildQuickAskPrompt, messageIndexFromNode, quoteContext } from "./quickAskContext";
+import { parseAnnotationBlock } from "./annotations";
+import { buildQuickAskPrompt, messageIndexFromNode, quotedQuestion, quoteContext } from "./quickAskContext";
 
 describe("buildQuickAskPrompt", () => {
   it("renvoie la question seule quand il n'y a pas de contexte", () => {
@@ -204,5 +205,18 @@ describe("buildQuickAskPrompt — origine fichier", () => {
     expect(prompt).toContain("/tmp/shot.png");
     expect(prompt).toMatch(/ouvrir les fichiers du projet/i);
     expect(prompt).not.toMatch(/n['’]ouvre aucun autre fichier/i);
+  });
+});
+
+describe("quotedQuestion", () => {
+  it("cite le passage dans la forme que le chat sait relire", () => {
+    const ctx = { selection: "la pente change de signe", message: "Le message entier.", threadTitle: "Un chat" };
+    expect(parseAnnotationBlock(quotedQuestion("pourquoi ?\nVraiment ?", ctx))?.items).toMatchObject([
+      { text: "la pente change de signe", note: "pourquoi ?\nVraiment ?" },
+    ]);
+  });
+
+  it("laisse la question seule quand rien n'est cité", () => {
+    expect(quotedQuestion("pourquoi ?", null)).toBe("pourquoi ?");
   });
 });

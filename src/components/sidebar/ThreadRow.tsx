@@ -5,7 +5,9 @@
 // (ouvrir / renommer / menu contextuel) + boutons d'actions SIBLINGS (jamais
 // imbriqués), superposés en haut à droite et révélés au survol ou au focus —
 // seule l'ellipse du titre recule, la hauteur de la rangée ne bouge pas.
+import { ageText, agoText } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
+import { providerName } from "../../lib/providerName";
 import type { ConversationFamily } from "../../lib/threadLinks";
 import type { Thread } from "../../lib/ws";
 import { ForkBranchIcon, ProviderIcon, SessionBridgeIcon } from "../icons";
@@ -22,41 +24,6 @@ import { ConversationFamilyMarker } from "./ConversationFamilyMarker";
 
 function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
-}
-
-function shortTime(value?: string): string {
-  const ts = value ? new Date(value).getTime() : NaN;
-  if (!Number.isFinite(ts)) return "";
-  const min = Math.floor((Date.now() - ts) / 60_000);
-  // unités courtes traduites, espace fine insécable (audit SHELL-22)
-  if (min < 1) return t("time.short.now");
-  if (min < 60) return t("time.short.min", { n: min });
-  const h = Math.floor(min / 60);
-  if (h < 24) return t("time.short.h", { n: h });
-  const d = Math.floor(h / 24);
-  if (d < 7) return t("time.short.d", { n: d });
-  if (d < 30) return t("time.short.w", { n: Math.floor(d / 7) });
-  return t("time.short.mo", { n: Math.floor(d / 30) });
-}
-
-function relativeDate(value?: string): string {
-  const ts = value ? new Date(value).getTime() : NaN;
-  if (!Number.isFinite(ts)) return "";
-  const diff = Date.now() - ts;
-  if (diff < 60_000) return t("time.just-now");
-  const min = Math.floor(diff / 60_000);
-  if (min < 60) return t("time.minutes-ago", { count: min });
-  const hours = Math.floor(min / 60);
-  if (hours < 24) return t("time.hours-ago", { count: hours });
-  const days = Math.floor(hours / 24);
-  if (days === 1) return t("time.yesterday");
-  if (days < 7) return `${days} j`;
-  return new Date(ts).toLocaleDateString([], { day: "2-digit", month: "2-digit" });
-}
-
-function providerLabel(provider: string): string {
-  if (provider === "opencode") return "OpenCode";
-  return provider.charAt(0).toUpperCase() + provider.slice(1);
 }
 
 function MoreGlyph() {
@@ -155,7 +122,7 @@ export function ThreadRow(p: {
           isActive={p.active}
           className="pnav-row-main"
           aria-current={p.active ? "true" : undefined}
-          aria-label={a11ySuffix.length ? `${p.title} — ${a11ySuffix.join(" — ")}` : undefined}
+          aria-label={a11ySuffix.length ? `${p.title} · ${a11ySuffix.join(" · ")}` : undefined}
           title={p.rawTitle}
           onClick={p.onRowClick}
           onDoubleClick={p.onRowDoubleClick}
@@ -165,7 +132,7 @@ export function ThreadRow(p: {
             <span className="pnav-title-row">
               {/* Le sceau reste au rail ; la rangée garde l'icône du fournisseur (SHELL-10),
                   devant le titre — le nom du fournisseur n'est pas répété. */}
-              <span className="prov-ico" aria-hidden="true" title={providerLabel(p.thread.provider)}>
+              <span className="prov-ico" aria-hidden="true" title={providerName(p.thread.provider)}>
                 <ProviderIcon provider={p.thread.provider} size={12} />
               </span>
               <span className="title">
@@ -178,8 +145,8 @@ export function ThreadRow(p: {
                 {running ? (
                   <Spinner className="arc" size={10} label={status.label} />
                 ) : (
-                  <span className="row-time" aria-label={relativeDate(p.thread.updatedAt)}>
-                    {shortTime(p.thread.updatedAt)}
+                  <span className="row-time" aria-label={agoText(p.thread.updatedAt)}>
+                    {ageText(p.thread.updatedAt)}
                   </span>
                 )}
               </span>

@@ -1,7 +1,7 @@
 // Images collées (2026-12-23) : une image part avec le message où on l'a
 // collée, même envoyé avant qu'elle soit enregistrée ; elle reste dans sa
 // conversation, et se revoit quand on rouvre Atelier.
-import { act, fireEvent } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -67,9 +67,9 @@ async function refused(sock: FakeWS, message: string) {
 const sources = (selector: string) =>
   [...document.querySelectorAll<HTMLImageElement>(selector)].map((element) => element.getAttribute("src"));
 /** Aperçus des images jointes au message qu'on écrit. */
-const attached = () => sources(".composer .context-pill-thumb");
+const attached = () => sources(".composer .context-pill-thumb img");
 /** Images montrées dans la conversation. */
-const pictures = () => sources(".messages .user-img");
+const pictures = () => sources(".messages .picture-thumb img");
 const files = () => [...document.querySelectorAll(".messages .file-card-title")].map((node) => node.textContent);
 
 describe("envoyer aussitôt après avoir collé", () => {
@@ -167,9 +167,7 @@ describe("plusieurs images", () => {
     expect(attached()).toEqual(["blob:a.png#1", "blob:b.png#2"]);
     await type("compare-les");
     expect(sent(sock, "send")[0].displayEvent.imagePaths).toEqual(["/collees/1.png", "/collees/2.png"]);
-    // la seconde se lit sur le disque : la bulle ne garde qu'un aperçu
-    await settle();
-    expect(pictures()).toEqual(["blob:a.png#1", "disque:/collees/2.png"]);
+    expect(pictures()).toEqual(["blob:a.png#1", "blob:b.png#2"]);
   });
 
   it("une capture offerte en deux formats ne compte qu'une fois", async () => {
@@ -277,9 +275,9 @@ describe("rouvrir Atelier", () => {
     await openThread(sock);
     effacees.add("/collees/coller-1787605830634.png");
     await history(sock, { text: "", imagePaths: ["/collees/coller-1787605830634.png"] });
-    await act(async () => { await import("./components/chat/ChatFileCards"); await flushMicrotasks(8); });
+    await settle();
     expect(pictures()).toEqual([]);
-    expect(files()).toEqual([t("context.pasted-image")]);
+    expect(screen.getByRole("img", { name: t("chat.image-unavailable", { name: t("context.pasted-image") }) })).toBeTruthy();
   });
 
   it("une image collée dans un message pas encore envoyé retrouve son aperçu", async () => {

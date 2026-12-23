@@ -11,6 +11,8 @@ export type GitStatus = {
   branches: string[];
   ahead: number;
   behind: number;
+  /** La branche n'existe pas encore sur le dépôt distant. */
+  unsent?: boolean;
   files: GitFile[];
 };
 

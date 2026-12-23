@@ -90,7 +90,7 @@ describe("App — premier lancement", () => {
     });
     await settle();
     expect(setupEnvironmentSnapshot().welcomeOpen).toBe(false);
-    expect(document.querySelector(".setup-welcome-dialog")).toBeNull();
+    expect(document.querySelector(".setup-welcome")).toBeNull();
     expect(document.querySelector(".chat-notice-line")).toBeNull();
   });
 
@@ -103,13 +103,13 @@ describe("App — premier lancement", () => {
       await vi.dynamicImportSettled();
     });
     await act(async () => {
-      for (let i = 0; i < 20 && !document.querySelector(".setup-welcome-dialog"); i++) {
+      for (let i = 0; i < 20 && !document.querySelector(".setup-welcome"); i++) {
         await vi.advanceTimersByTimeAsync(50);
         await flushMicrotasks(10);
       }
     });
     expect(setupEnvironmentSnapshot().welcomeOpen).toBe(true);
-    expect(document.querySelector(".setup-welcome-dialog")).not.toBeNull();
+    expect(document.querySelector(".setup-welcome")).not.toBeNull();
   });
 
   it("sans projet ouvert, pas de terminal intégré : la commande retombe sur la copie", async () => {

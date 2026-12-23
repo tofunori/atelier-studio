@@ -3,7 +3,7 @@
 use crate::codex_history::{history_revision, list_codex_sessions, load_codex_history};
 use crate::evidence;
 use crate::grok_history::{load_grok_history, prefer_richer_dialogue};
-use crate::state::{AppState, QaLine, QaSession};
+use crate::state::{AppState, QaLine, QaSession, QaTurn};
 use atelier_protocol::{ErrorMessage, PongMessage};
 use atelier_store::{get_all_ledgers, get_ledger, iso_now, read_settings, write_settings};
 use atelier_workspace::{
@@ -189,6 +189,7 @@ pub const ALL_MESSAGE_TYPES: &[&str] = &[
     "getReviews",
     "getUsage",
     "quickAsk",
+    "quickAskStop",
     "qaPromote",
     "codexCompact",
     "codexClear",
@@ -1186,21 +1187,21 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             vec![json_msg(json!({"type":"pastedCleared","removed": removed}))]
         }
         "saveImage" => {
+            // La réponse porte le numéro de la demande, refus compris : l'app
+            // retrouve l'aperçu, même quand deux images partent ensemble.
             let data_url = msg.get("dataURL").and_then(|v| v.as_str()).unwrap_or("");
-            let re = data_url.strip_prefix("data:image/").and_then(|rest| {
-                let (ext, b64) = rest.split_once(";base64,")?;
-                Some((ext, b64))
-            });
-            match re {
-                Some((ext, b64)) => match save_image(state.app_dir(), ext, b64) {
-                    // `requestId` dit de quelle image il s'agit quand on en colle plusieurs.
-                    Ok(path) => {
-                        vec![json_msg(json!({"type":"imageSaved","path": path,"requestId": msg.get("requestId")}))]
-                    }
-                    Err(e) => vec![err(e)],
-                },
-                None => vec![err("dataURL d'image invalide")],
-            }
+            let parts = data_url
+                .strip_prefix("data:image/")
+                .and_then(|rest| rest.split_once(";base64,"));
+            let saved = match parts {
+                Some((ext, b64)) => save_image(state.app_dir(), ext, b64),
+                None => Err("dataURL d'image invalide".into()),
+            };
+            let request_id = msg.get("requestId").cloned().unwrap_or(Value::Null);
+            vec![json_msg(match saved {
+                Ok(path) => json!({"type":"imageSaved","requestId":request_id,"path":path}),
+                Err(error) => json!({"type":"imageSaved","requestId":request_id,"error":error}),
+            })]
         }
         "kbAdd" => handle_kb_add(state, &msg).await,
         "kbGbrainPage" | "kbRagdocPage" => handle_kb_gbrain_page(state, &msg).await,
@@ -1247,22 +1248,14 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         "saveApiProvider" => {
             let provider = msg.get("provider").cloned().unwrap_or(json!({}));
             match save_api_provider(state.app_dir(), provider) {
-                Ok(list) => {
-                    let mut out = vec![json_msg(json!({"type":"apiProviders","providers": list}))];
-                    out.extend(crate::send::handle_provider_status(state).await);
-                    out
-                }
+                Ok(id) => api_providers_changed(state, &id).await,
                 Err(e) => vec![err(e)],
             }
         }
         "deleteApiProvider" => {
             let id = msg.get("id").and_then(|v| v.as_str()).unwrap_or("");
             match delete_api_provider(state.app_dir(), id) {
-                Ok(list) => {
-                    let mut out = vec![json_msg(json!({"type":"apiProviders","providers": list}))];
-                    out.extend(crate::send::handle_provider_status(state).await);
-                    out
-                }
+                Ok(()) => api_providers_changed(state, id).await,
                 Err(e) => vec![err(e)],
             }
         }
@@ -1678,12 +1671,18 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             if t.project_root.is_empty() || sha.is_empty() {
                 return vec![err_thread(thread_id, "snapshot introuvable")];
             }
-            match git_restore(&t.project_root, sha, None) {
-                Ok(()) => {
+            // Comme « revenir avant ce message » : ce qui va être écrasé part
+            // d'abord à la Corbeille, retouches faites depuis le tour comprises.
+            let undone = atelier_workspace::set_aside_before_rewind(&t.project_root, sha, None)
+                .and_then(|kept| git_restore(&t.project_root, sha, None).map(|()| kept));
+            match undone {
+                Ok(kept) => {
                     let mut out = vec![json_msg(json!({
                         "type": "gitUndoLastTurnDone",
                         "threadId": thread_id,
+                        "projectRoot": t.project_root,
                         "sha": sha,
+                        "setAsideTo": kept.map(|path| path.to_string_lossy().into_owned()),
                     }))];
                     out.push(json_msg(json!({
                         "type": "gitChanged",
@@ -2067,6 +2066,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         "getReviews" => crate::review::handle_get_reviews(state, &msg).await,
         "getUsage" => handle_get_usage(state).await,
         "quickAsk" => handle_quick_ask(state, &msg).await,
+        "quickAskStop" => handle_quick_ask_stop(state, &msg),
         "qaPromote" => handle_qa_promote(state, &msg).await,
         "codexCompact" => {
             let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
@@ -2451,6 +2451,11 @@ pub(crate) fn err(message: impl Into<String>) -> String {
 
 async fn handle_setup_status(state: &AppState, only: Option<&[String]>) -> Vec<String> {
     let mut providers: Vec<Value> = Vec::new();
+    let without_key: std::collections::HashSet<String> = list_api_providers_public(state.app_dir())
+        .into_iter()
+        .filter(|p| p["keyMissing"] == json!(true))
+        .filter_map(|p| p["id"].as_str().map(str::to_string))
+        .collect();
     for p in atelier_providers::provider_status_list(Some(state.app_dir())) {
         let live = state.provider(&p.id);
         let probed = only.is_none_or(|ids| ids.iter().any(|id| id == &p.id));
@@ -2491,9 +2496,15 @@ async fn handle_setup_status(state: &AppState, only: Option<&[String]>) -> Vec<S
             "label": p.label,
             "kind": p.kind,
             "installed": installed,
-            "version": if installed { json!("ok") } else { Value::Null },
+            "version": Value::Null,
             "binPath": Value::Null,
-            "auth": if installed { "ready" } else { "not_installed" },
+            "auth": if without_key.contains(&p.id) {
+                "missing_key"
+            } else if installed {
+                "ready"
+            } else {
+                "not_installed"
+            },
             "installCommand": agent_install_command(&p.id),
             "models": p.models.len(),
             "defaultModel": p.default_model,
@@ -2522,16 +2533,11 @@ async fn handle_setup_status(state: &AppState, only: Option<&[String]>) -> Vec<S
 
 async fn handle_get_usage(state: &AppState) -> Vec<String> {
     let entries = get_all_ledgers(&state.ledger_dir(), 500);
-    let today = iso_now().chars().take(10).collect::<String>(); // YYYY-MM-DD
+    let now = chrono::Local::now();
     let mut models = serde_json::Map::new();
     for e in entries {
         let ts = e.get("ts").and_then(|v| v.as_str()).unwrap_or("");
-        if !ts.starts_with(&today) && !ts.is_empty() {
-            // also accept Date.toDateString-ish by checking calendar day via ISO only
-            continue;
-        }
-        // Node uses toDateString local; we use UTC day of ISO — acceptable R9 PARTIAL.
-        if ts.is_empty() {
+        if !crate::usage::same_day(ts, &now) {
             continue;
         }
         let key = e
@@ -2645,7 +2651,7 @@ async fn handle_generate_image(state: &AppState, msg: &Value) -> Vec<String> {
             "type": "imageGenerated",
             "projectRoot": root,
             "path": null,
-            "error": "engine=codex (gpt-image) non disponible (chemin Node retiré, plan 065 phase A) — utilisez engine=seedream",
+            "error": "engine=codex (gpt-image) non disponible (chemin Node retiré, plan 065 phase A) : utilise engine=seedream",
         }));
         state.publish(out.clone());
         return vec![out];
@@ -3376,6 +3382,197 @@ mod tests {
         assert!(list[0].get("apiKey").is_none());
     }
 
+    /// Le formulaire des réglages envoie ses modèles en texte : le fournisseur
+    /// doit pourtant apparaître, répondre sans relance, et suivre ses
+    /// corrections jusqu'à son retrait.
+    #[tokio::test]
+    async fn an_api_provider_saved_from_the_form_is_usable_at_once() {
+        async fn send(s: &AppState, msg: Value) -> Vec<Value> {
+            route_ws(s, &msg.to_string())
+                .await
+                .iter()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+        fn of<'a>(out: &'a [Value], kind: &str) -> &'a Value {
+            out.iter().find(|v| v["type"] == kind).unwrap()
+        }
+        let live = |status: &Value| {
+            status["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == "exemple")
+                .cloned()
+        };
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        let form = |models: &str, key: &str| {
+            json!({"type":"saveApiProvider","provider":{
+                "id":"exemple","label":"Exemple","baseURL":"https://exemple.test/v1",
+                "protocol":"openai","models":models,"apiKey":key,
+                "modelMetadata":{"m2":{"id":"m2","reasoning":{"supported_efforts":["low"]}}},
+            }})
+        };
+
+        let out = send(&s, form("m1, m2", "secret")).await;
+        let listed = &of(&out, "apiProviders")["providers"];
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["models"], json!(["m1", "m2"]));
+        assert_eq!(listed[0]["modelReasoning"]["m2"]["supported_efforts"], json!(["low"]));
+        assert_eq!(listed[0]["keySet"], true);
+        assert!(listed[0].get("apiKey").is_none() && listed[0].get("modelMetadata").is_none());
+        let status = live(of(&out, "providerStatus")).expect("au catalogue");
+        assert_eq!(status["ok"], true, "prêt sans relance");
+        assert_eq!(status["models"], json!(["m1", "m2"]));
+        assert_eq!(s.provider("exemple").unwrap().models(), ["m1", "m2"]);
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("api_providers.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved[0]["models"],
+            json!(["m1", {"id":"m2","reasoning":{"supported_efforts":["low"]}}])
+        );
+
+        // Corrigé sans retaper la clé : elle reste, et l'instance suit.
+        let out = send(&s, form("m3", "")).await;
+        assert_eq!(of(&out, "apiProviders")["providers"][0]["keySet"], true);
+        assert_eq!(s.provider("exemple").unwrap().models(), ["m3"]);
+
+        // Ce que le formulaire ne montre pas survit à une correction ; un
+        // modèle par défaut retiré de la liste, non.
+        let path = dir.path().join("api_providers.json");
+        let mut list: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        list[0]["apiKeyEnv"] = json!("EXEMPLE_KEY");
+        list[0]["defaultModel"] = json!("m3");
+        std::fs::write(&path, list.to_string()).unwrap();
+        send(&s, form("m3, m4", "")).await;
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept[0]["apiKeyEnv"], "EXEMPLE_KEY");
+        assert_eq!(kept[0]["apiKey"], "secret");
+        assert_eq!(kept[0]["defaultModel"], "m3");
+        send(&s, form("m4", "")).await;
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(kept[0].get("defaultModel").is_none());
+
+        let out = send(&s, json!({"type":"deleteApiProvider","id":"exemple"})).await;
+        assert_eq!(of(&out, "apiProviders")["providers"], json!([]));
+        assert!(live(of(&out, "providerStatus")).is_none());
+        assert!(s.provider("exemple").is_none());
+
+        // Ni identifiant ni nom : rien n'est écrit.
+        let out = send(&s, json!({"type":"saveApiProvider","provider":{"id":" ","models":"m"}})).await;
+        assert_eq!(out[0]["type"], "error");
+    }
+
+    /// Un nouveau fournisseur n'a pas d'id : le serveur le tire du nom, sans
+    /// jamais prendre celui d'une autre entrée ni celui d'un agent d'Atelier.
+    #[tokio::test]
+    async fn a_new_api_provider_gets_a_free_id_from_its_name() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("api_providers.json"),
+            r#"[{"id":"byteplus-images","apiKey":"image-secret"}]"#,
+        )
+        .unwrap();
+        let new = |label: &str, key: &str| {
+            save_api_provider(
+                dir.path(),
+                json!({"id":"","label":label,"baseURL":"https://exemple.test","models":"m","apiKey":key}),
+            )
+        };
+        assert_eq!(new("Modèle maison", "k1").unwrap(), "modele-maison");
+        assert_eq!(new("Modèle maison", "k2").unwrap(), "modele-maison-2");
+        assert_eq!(new("Gemini", "k3").unwrap(), "gemini-2");
+        assert_eq!(new("BytePlus images", "k4").unwrap(), "byteplus-images-2");
+        assert!(new("…", "k5").is_err());
+        let list = atelier_providers::load_api_provider_list(dir.path()).unwrap();
+        assert_eq!(list[0]["apiKey"], "image-secret", "la clé des images reste");
+        assert_eq!(list.len(), 5);
+        assert_eq!(list[1]["apiKey"], "k1");
+    }
+
+    #[tokio::test]
+    async fn an_api_provider_without_a_key_is_not_ready() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        for (label, address, key) in [
+            ("Avec", "https://exemple.test", "k"),
+            ("Sans", "https://exemple.test", ""),
+            ("Local", "http://localhost:11434/v1", ""),
+        ] {
+            save_api_provider(
+                dir.path(),
+                json!({"label":label,"baseURL":address,"models":"m","apiKey":key}),
+            )
+            .unwrap();
+        }
+        let only = Vec::new();
+        let out = handle_setup_status(&s, Some(&only)).await;
+        let status: Value = serde_json::from_str(&out[0]).unwrap();
+        let auth = |id: &str| {
+            status["status"]["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == id)
+                .unwrap()["auth"]
+                .clone()
+        };
+        assert_eq!(auth("avec"), "ready");
+        assert_eq!(auth("sans"), "missing_key");
+        assert_eq!(auth("local"), "ready", "un serveur sur cette machine n'en demande pas");
+    }
+
+    /// « Détecter » sur un fournisseur déjà enregistré : l'interface n'a pas la
+    /// clé, le serveur prend la sienne, et ne l'envoie qu'à l'adresse
+    /// enregistrée avec elle.
+    #[tokio::test]
+    async fn detecting_models_uses_the_stored_key_only_at_its_own_address() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", server.local_addr().unwrap());
+        let seen = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 2048];
+            while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                let n = socket.read(&mut buffer).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..n]);
+            }
+            let body = r#"{"data":[{"id":"m1"}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&request).to_lowercase()
+        });
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        save_api_provider(
+            dir.path(),
+            json!({"id":"exemple","baseURL":base,"models":"m1","apiKey":"secret-1"}),
+        )
+        .unwrap();
+        let detect = |url: &str| json!({"provider":{"id":"exemple","baseURL":url,"apiKey":""}});
+
+        let elsewhere = handle_list_api_models(&s, &detect("https://ailleurs.test/v1")).await;
+        let elsewhere: Value = serde_json::from_str(&elsewhere[0]).unwrap();
+        assert_eq!(elsewhere["reason"], "no-key", "{elsewhere}");
+        let closed = handle_list_api_models(&s, &detect("http://127.0.0.1:9/v1")).await;
+        let closed: Value = serde_json::from_str(&closed[0]).unwrap();
+        assert_eq!(closed["reason"], "unreachable", "{closed}");
+
+        let found = handle_list_api_models(&s, &detect(&format!("{base}/"))).await;
+        let found: Value = serde_json::from_str(&found[0]).unwrap();
+        assert_eq!(found["models"][0]["id"], "m1", "{found}");
+        assert!(seen.await.unwrap().contains("authorization: bearer secret-1"));
+    }
+
     #[tokio::test]
     async fn list_threads_empty() {
         let dir = tempdir().unwrap();
@@ -3523,6 +3720,12 @@ mod tests {
         // liste latérale dès qu'on change de chat
         assert_eq!(v["threads"][0]["projectRoot"], "/proj/a");
         assert_eq!(v["threads"][0]["sessionId"], "sess-1");
+        assert_eq!(v["threads"][0]["title"], "va veut dire quoi");
+        // la fenêtre attend ce signal pour ouvrir le fil et se fermer
+        let v: Value = serde_json::from_str(&out[1]).unwrap();
+        assert_eq!(v["type"], "qaPromoted");
+        assert_eq!(v["qaId"], "qa-1");
+        assert_eq!(v["threadId"], "t-qa");
 
         let events = s.journal().materialize("t-qa");
         assert_eq!(events.len(), 4, "la conversation Quick Ask est recopiée");
@@ -3556,7 +3759,142 @@ mod tests {
         .await;
         let v: Value = serde_json::from_str(&out[0]).unwrap();
         assert_eq!(v["type"], "qaPromoteError");
+        assert_eq!(v["code"], "expired");
         assert!(!s.journal().has_journal("t-orphelin"));
+    }
+
+    /// La fin s'affiche avant que l'agent rende la main : un clic immédiat sur
+    /// « Ouvrir en chat » l'attend, il n'est pas refusé.
+    #[tokio::test]
+    async fn qa_promote_juste_apres_la_fin_attend_l_agent() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        let (running, over) = tokio::sync::watch::channel(());
+        s.qa_turns().lock().unwrap().insert(
+            "qa-6".into(),
+            std::sync::Arc::new(QaTurn {
+                written: std::sync::Mutex::new(Some(String::new())),
+                over,
+            }),
+        );
+        push_qa_line(&s, "qa-6", "user", "et la fin ?");
+        let agent = s.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            agent.qa_sessions().lock().await.insert(
+                "qa-6".into(),
+                QaSession { provider: "claude".into(), session_id: "sess-6".into() },
+            );
+            drop(running);
+        });
+        let out = route_ws(
+            &s,
+            r#"{"type":"qaPromote","qaId":"qa-6","newThreadId":"t-6","title":"et la fin ?"}"#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(out.last().unwrap()).unwrap();
+        assert_eq!(v["type"], "qaPromoted");
+        assert_eq!(s.journal().materialize("t-6").len(), 1);
+    }
+
+    /// Événements d'une question rapide, jusqu'à sa fin.
+    async fn qa_events(rx: &mut tokio::sync::broadcast::Receiver<String>) -> Vec<Value> {
+        let mut events = Vec::new();
+        loop {
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect("la fenêtre attend une fin")
+                .unwrap();
+            let v: Value = serde_json::from_str(&msg).unwrap();
+            if v["type"] != "qaEvent" {
+                continue;
+            }
+            let end = matches!(v["event"]["kind"].as_str(), Some("done" | "error"));
+            events.push(v["event"].clone());
+            if end {
+                return events;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn quick_ask_arrete_finit_en_silence_et_garde_la_question_telle_quelle() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path()).with_slow_test_provider("fake", 80);
+        let mut rx = s.subscribe_bus();
+        route_ws(
+            &s,
+            r#"{"type":"quickAsk","qaId":"qa-3","provider":"fake","prompt":"Extrait… et la question","question":"et la question"}"#,
+        )
+        .await;
+        // la réponse avait commencé
+        while !s.qa_turns().lock().unwrap()["qa-3"].written.lock().unwrap().as_ref().is_some_and(|text| !text.is_empty()) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let mut over = s.qa_turns().lock().unwrap()["qa-3"].over.clone();
+        assert!(route_ws(&s, r#"{"type":"quickAskStop","qaId":"qa-3"}"#).await.is_empty());
+
+        // la fin est dite sans attendre l'agent, qui rend « interrupted » en
+        // erreur un peu plus tard : elle ne passe pas
+        assert!(over.has_changed().is_ok(), "l’agent tourne encore");
+        let events = qa_events(&mut rx).await;
+        let end = events.last().unwrap();
+        assert_eq!(end["kind"], "done");
+        assert_eq!(end["stopped"], true);
+        assert!(over.changed().await.is_err());
+        while let Ok(msg) = rx.try_recv() {
+            assert!(!msg.contains("qaEvent"), "rien ne sort d'un tour arrêté : {msg}");
+        }
+        let lines = s.qa_transcripts().lock().unwrap()["qa-3"].clone();
+        assert_eq!(lines.len(), 2, "pas de ligne d'erreur pour un arrêt voulu");
+        assert_eq!(lines[0].text, "et la question");
+        assert_eq!(lines[1].role, "assistant");
+        assert!("Hello from fake provider.".starts_with(&lines[1].text));
+        assert!(s.qa_turns().lock().unwrap().is_empty());
+
+        // plus rien ne tourne : la fin est dite tout de suite
+        let out = route_ws(&s, r#"{"type":"quickAskStop","qaId":"qa-3"}"#).await;
+        let v: Value = serde_json::from_str(&out[0]).unwrap();
+        assert_eq!(v["event"]["stopped"], true);
+    }
+
+    #[tokio::test]
+    async fn quick_ask_reprend_une_conversation_que_l_agent_n_a_pas_vecue() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path()).with_slow_test_provider("fake", 0);
+        let mut rx = s.subscribe_bus();
+        let ask = r#"{"type":"quickAsk","qaId":"qa-5","provider":"fake","prompt":"et la fin ?","history":[
+            {"role":"user","text":"quand commence la fonte ?"},{"role":"assistant","text":"en mai"}]}"#;
+        route_ws(&s, ask).await;
+        qa_events(&mut rx).await;
+        let texts = || -> Vec<String> {
+            s.qa_transcripts().lock().unwrap()["qa-5"].iter().map(|line| line.text.clone()).collect()
+        };
+        assert_eq!(
+            texts(),
+            ["quand commence la fonte ?", "en mai", "et la fin ?", "Hello from fake provider."],
+        );
+        // le serveur connaît maintenant la conversation : il ne la recopie plus
+        route_ws(&s, ask).await;
+        qa_events(&mut rx).await;
+        assert_eq!(texts().len(), 6);
+
+        let prompt = with_history(&[json!({"role": "assistant", "text": "en mai"})], "et la fin ?");
+        assert!(prompt.contains("Réponse : en mai"));
+        assert!(prompt.ends_with("et la fin ?"));
+    }
+
+    #[tokio::test]
+    async fn quick_ask_annonce_toujours_une_fin() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path()).with_slow_test_provider("fake", 0);
+        let mut rx = s.subscribe_bus();
+        // ce faux agent rend son texte et se tait
+        route_ws(&s, r#"{"type":"quickAsk","qaId":"qa-4","provider":"fake","prompt":"bonjour"}"#).await;
+        let events = qa_events(&mut rx).await;
+        assert!(events.iter().any(|event| event["kind"] == "text"));
+        assert_eq!(events.last().unwrap()["ok"], true);
+        assert!(events.last().unwrap()["stopped"].is_null());
     }
 
     #[tokio::test]
@@ -4367,6 +4705,40 @@ mod tests {
         assert_eq!(std::fs::read_to_string(kept.join("note.txt")).unwrap(), "Thierry a corrigé\n");
         // Ne pas laisser de trace dans la vraie Corbeille de la machine de test.
         if !kept.canonicalize().unwrap_or(kept.clone()).starts_with(project.canonicalize().unwrap_or(project.clone())) {
+            let _ = std::fs::remove_dir_all(&kept);
+        }
+    }
+
+    /// « Annuler le dernier tour » (surface Git) remettait tout le projet à son
+    /// état d'avant le tour sans rien garder de ce que l'on avait retouché.
+    #[tokio::test]
+    async fn annuler_le_dernier_tour_met_les_retouches_de_cote() {
+        let dir = tempdir().unwrap();
+        let (s, project, sha) = tour_qui_ecrit_note(dir.path(), "undo", true).await;
+        let root = project.to_str().unwrap();
+        s.threads()
+            .lock()
+            .await
+            .upsert(json!({"id":"undo", "provider":"claude", "projectRoot":root, "lastSnapshot":sha}), false)
+            .unwrap();
+        std::fs::write(project.join("note.txt"), "Thierry a corrigé\n").unwrap();
+        let demande = json!({"type":"gitUndoLastTurn","threadId":"undo"}).to_string();
+        let premier = |out: &[String]| serde_json::from_str::<Value>(&out[0]).unwrap();
+
+        // Un fichier neuf : refus, et rien n'a bougé.
+        std::fs::write(project.join("neuf.txt"), "neuf").unwrap();
+        let refus = premier(&route_ws(&s, &demande).await);
+        assert_eq!(refus["type"], "gitUndoLastTurnError", "{refus}");
+        assert_eq!(std::fs::read_to_string(project.join("note.txt")).unwrap(), "Thierry a corrigé\n");
+
+        std::fs::remove_file(project.join("neuf.txt")).unwrap();
+        let fait = premier(&route_ws(&s, &demande).await);
+        assert_eq!(fait["type"], "gitUndoLastTurnDone", "{fait}");
+        assert_eq!(std::fs::read_to_string(project.join("note.txt")).unwrap(), "avant\n");
+        let kept = std::path::PathBuf::from(fait["setAsideTo"].as_str().expect("setAsideTo"));
+        assert_eq!(std::fs::read_to_string(kept.join("note.txt")).unwrap(), "Thierry a corrigé\n");
+        // Ne pas laisser de trace dans la vraie Corbeille de la machine de test.
+        if !kept.canonicalize().unwrap().starts_with(project.canonicalize().unwrap()) {
             let _ = std::fs::remove_dir_all(&kept);
         }
     }

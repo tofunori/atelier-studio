@@ -10,6 +10,7 @@ import Chat from "../Chat";
 import { defile, finDuFil, renderUi, resetTestState } from "../../test/render";
 import { events, makeTurnEvents, FIXED_TS } from "../../test/fixtures";
 import type { AgentEvent } from "../../lib/ws";
+import { t } from "../../lib/i18n";
 
 function chatProps(over: Partial<Parameters<typeof Chat>[0]> = {}): Parameters<typeof Chat>[0] {
   return {
@@ -187,7 +188,7 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     act(() => { copyButtons[1].click(); });
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Réponse à copier"));
-    const confirmed = await screen.findByRole("button", { name: /^(Copié dans le presse-papiers|Copied to clipboard)$/ });
+    const confirmed = await screen.findByRole("button", { name: t("action.copy-done") });
     expect(confirmed.classList.contains("is-confirmed")).toBe(true);
     expect(screen.getByRole("button", { name: /^(Fork : nouveau chat à partir d'ici|Fork: new chat from here)$/ })).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /^(Épingler comme chapitre|Pin as chapter)$/ })).toHaveLength(2);

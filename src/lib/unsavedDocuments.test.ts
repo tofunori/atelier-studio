@@ -117,6 +117,9 @@ describe("demandes à l'éditeur d'une iframe", () => {
       window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-draft-flushed" }, origin: "https://ailleurs.example", source: target as unknown as MessageEventSource }));
       window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-draft-flushed" }, origin: ORIGIN, source: target as unknown as MessageEventSource }));
       await expect(pending).resolves.toBe(true);
+      const refused = requestFrame(frame, "atelier-save-document", "atelier-document-saved", 500);
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-document-saved", ok: false }, origin: ORIGIN, source: target as unknown as MessageEventSource }));
+      await expect(refused).resolves.toBe(false);
       const late = requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", 500);
       vi.advanceTimersByTime(500);
       await expect(late).resolves.toBe(false);

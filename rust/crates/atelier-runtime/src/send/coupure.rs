@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// et une app restée ouverte le montre encore : la fin se place bien après.
 const SAUT: u64 = 1_000_000;
 
-const COUPE: &str = "Atelier s'est arrêté pendant cette réponse. Envoyez un message pour reprendre où elle en était.";
+const COUPE: &str = "Atelier s'est arrêté pendant cette réponse. Envoie un message pour reprendre où elle en était.";
 pub(super) const JAMAIS_PRIS: &str = "Atelier s'est arrêté avant que l'agent prenne ce message.";
 
 /// Une réponse que l'arrêt d'Atelier a coupée le dit, quoi que son agent ait

@@ -18,11 +18,13 @@ import { failureText, isTurnEnd, type TurnEnd } from "../../lib/chat/turnEnd";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { attachReaderScroll, type ReaderScroll } from "../../lib/chat/readerScroll";
 import { loadSendMotion, sendMotion } from "../../lib/chat/sendMotion";
+import type { ClockFormat } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import { prefersReducedMotion } from "../../lib/motion";
 import { useThreadOverlay } from "../../hooks/useThreadState";
 import { findTextRanges } from "../../lib/markRanges";
-import { parseAnnotationBlock, quoteEdges, type Mark, type ParsedAnnotations } from "../../lib/annotations";
+import { parseAnnotationBlock, type Mark } from "../../lib/annotations";
+import { AnnotatedBubble } from "./AnnotatedBubble";
 import { isValidSkill } from "./mentions";
 import {
   ChatEmptyState, UserTurn, StreamingText, AssistantText, ResultCapsule,
@@ -30,14 +32,13 @@ import {
 } from "./turns";
 import type { Review } from "./useReviews";
 import { ResearchHome, type ResearchHomeBundle } from "../ResearchHome";
-import { EditLine, ActivityCard, Working, formatPermInput } from "./turnParts";
+import { EditLine, ActivityCard, Working } from "./turnParts";
 import { deriveChangedFiles } from "./changedFiles";
-import { highlightCode } from "./md";
 import { HarnessInteraction } from "./HarnessInteraction";
 import { SpecialistProposalCard } from "./SpecialistProposalCard";
 import { MemoryProposalCard } from "./MemoryProposalCard";
 import { ProposedPlanCard } from "./ProposedPlanCard";
-import { Button, RowButton, ScrollToBottomButton } from "../ui";
+import { CopyTextButton, RowButton, ScrollToBottomButton } from "../ui";
 import { activeMargeIndex, createMarkIndexCache, deriveMargeEntries, margeMode, sameMargeEntries, type MargeEntry } from "../../lib/marge";
 import type { Pin } from "../../lib/pins";
 import type { QaContext } from "../../lib/quickAskContext";
@@ -57,7 +58,7 @@ import type { DelegatedState, LinkedAgentSummary } from "../../lib/threadLinks";
 import { wsSend } from "../../lib/wsBus";
 import { Deferred, RenderBoundary } from "../RenderBoundary";
 import { TimelineStamp } from "./TimelineStamp";
-import { CheckIcon, ListChecksIcon, ShieldIcon, TriangleAlertIcon } from "lucide-react";
+import { CheckIcon, ListChecksIcon, TriangleAlertIcon } from "lucide-react";
 import { ActivityStep } from './ActivityBatch';
 import { activeTurnStatus } from './activeTurnStatus';
 // Carte de calcul (rare) : chargée à la première tâche proposée, hors de l'entrée.
@@ -138,7 +139,7 @@ export type TimelineMsg = {
   setPasteView: (v: { name: string; text: string } | null) => void;
   commands: { name: string; source: string }[];
   defaults: {
-    timeFormat?: "system" | "24h" | "12h";
+    timeFormat?: ClockFormat;
     transcriptView?: "normal" | "reflexion" | "detaille" | "resume";
     displayTimestamps?: boolean;
   };
@@ -176,34 +177,6 @@ function tourACherche(events: AgentEvent[], index: number): boolean {
   }
   return false;
 }
-
-/** Bulle d'un tour annoté (D · Fil, 2026-11-14) : sans numéros, le passage
- *  en petit gris et un trait fin en coude qui descend vers la réplique. Un
- *  passage pris en cours de phrase s'ouvre ou se ferme par « … » (en CSS :
- *  le texte copié reste le passage). */
-function AnnotatedBubble({ parsed }: { parsed: ParsedAnnotations }) {
-  return (
-    <div className="anno-said">
-      <div className="anno-said-block">
-        {parsed.items.map((item, i) => {
-          const edges = quoteEdges(item.text);
-          return (
-            <div className="anno-said-item" key={i}>
-              <div className="anno-said-quote" title={item.text}>
-                <span className={`anno-said-text${edges.open ? " opens" : ""}${edges.close ? " closes" : ""}`}>{item.text}</span>
-              </div>
-              {item.note
-                ? <div className="anno-said-note">{item.note}</div>
-                : <div className="anno-said-note is-empty">{t("chat.annotation-mute")}</div>}
-            </div>
-          );
-        })}
-      </div>
-      {parsed.tail && <div className="anno-said-tail">{parsed.tail}</div>}
-    </div>
-  );
-}
-
 
 export function ChatTimeline(p: {
   thread: TimelineThread;
@@ -998,31 +971,6 @@ export function ChatTimeline(p: {
           }
           if (e.kind === "activity")
             return <ActivityCard key={e.id} event={e} live={workingSince != null && e.status === "running"} />;
-          if (e.kind === "permission")
-            return (
-              <div key={i} className={`perm-card ${e.answered != null ? "answered" : ""}`}>
-                <div className="perm-head">
-                  <ShieldIcon size={14} />
-                  <span>{t("perm.ask", { tool: e.toolName })}</span>
-                </div>
-                {e.input ? (() => {
-                  const { lang, text } = formatPermInput(e.toolName, e.input);
-                  return lang ? (
-                    <pre className="perm-input"><code className="hljs" dangerouslySetInnerHTML={{ __html: highlightCode(text, lang) }} /></pre>
-                  ) : (
-                    <pre className="perm-input">{text}</pre>
-                  );
-                })() : null}
-                {e.answered == null ? (
-                  <div className="perm-actions">
-                    <Button variant="primary" className="perm-allow" onClick={() => window.dispatchEvent(new CustomEvent("permission-answer", { detail: { threadId: threadId, requestId: e.requestId, allow: true } }))}>{t("perm.allow")}</Button>
-                    <Button variant="secondary" className="perm-deny" onClick={() => window.dispatchEvent(new CustomEvent("permission-answer", { detail: { threadId: threadId, requestId: e.requestId, allow: false } }))}>{t("perm.deny")}</Button>
-                  </div>
-                ) : (
-                  <div className="perm-verdict">{e.answered ? t("perm.allowed") : t("perm.denied")}</div>
-                )}
-              </div>
-            );
           if (e.kind === "interaction")
             return <HarnessInteraction key={e.requestId} event={e} threadId={threadId} />;
           if (e.kind === "proposed_plan")
@@ -1242,13 +1190,6 @@ function sameTurn(a: AgentEvent, b: AgentEvent): boolean {
 function ChatErrorRow({ message }: { message: string }) {
   const [title, ...rest] = message.split("\n");
   const detail = rest.join("\n").trim();
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void navigator.clipboard?.writeText(message).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    }).catch(() => {});
-  };
   return (
     <div className="error chat-error" role="alert">
       <TriangleAlertIcon size={14} className="chat-error-icon" />
@@ -1261,9 +1202,7 @@ function ChatErrorRow({ message }: { message: string }) {
           </details>
         )}
       </div>
-      <Button variant="ghost" size="sm" className="chat-error-copy" onClick={copy}>
-        {copied ? t("chat.error-copied") : t("chat.error-copy")}
-      </Button>
+      <CopyTextButton variant="ghost" size="sm" className="chat-error-copy" text={message} label={t("chat.error-copy")} />
     </div>
   );
 }

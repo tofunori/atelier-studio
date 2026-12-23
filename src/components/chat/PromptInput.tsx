@@ -7,7 +7,7 @@ import { t } from "../../lib/i18n";
 import { ProviderIcon } from "../icons";
 import { FileTypeIcon } from "./toolPresentation";
 import { ANY_MENTION, isValidSkill, MENTION_PILL, mentionLabel, PILLS } from "./mentions";
-import { pastedImages } from "../../lib/chatAttachments";
+import { pastedImages } from "../../lib/pastedImages";
 import { InputGroupTextarea } from "../shadcn/input-group";
 
 export type Suggestion = {

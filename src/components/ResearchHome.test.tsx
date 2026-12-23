@@ -68,7 +68,7 @@ describe("ResearchHome", () => {
     // demande Thierry (2026-07-10) : l'identité projet ne vit qu'au crumb —
     // le Home ne répète plus le chemin (nom conservé en sr-only pour le h1)
     expect(screen.queryByText("~/thesis")).toBeNull();
-    expect(screen.getByText("Aucune conversation dans ce projet")).toBeInTheDocument();
+    expect(screen.getByText("Aucun chat dans ce projet")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Démarrer" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "À traiter" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Artefacts récents" })).toBeNull();
@@ -117,7 +117,7 @@ describe("ResearchHome", () => {
     expect(container.querySelector(".rh-sec-continue h2")).toBeNull();
   });
 
-  it("tour en cours : badge running, durée, « Revenir au thread »", () => {
+  it("tour en cours : badge running, durée, « Revenir au chat »", () => {
     render(
       <ResearchHome
         model={model({
@@ -129,7 +129,7 @@ describe("ResearchHome", () => {
     );
     expect(screen.getByText("en cours")).toBeInTheDocument();
     expect(screen.getByText("depuis 2 min")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Revenir au thread" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revenir au chat" })).toBeInTheDocument();
   });
 
   it("sidecar hors ligne sans bannière hôte : une seule notice, sans badge répété", () => {
@@ -168,7 +168,7 @@ describe("ResearchHome", () => {
     expect(container.querySelector(".rh-skeleton")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText("connexion dégradée")).toBeNull();
-    expect(screen.queryByText("Aucune conversation dans ce projet")).toBeNull();
+    expect(screen.queryByText("Aucun chat dans ce projet")).toBeNull();
     // la géométrie générale reste : Démarrer visible
     expect(screen.getByRole("region", { name: "Démarrer" })).toBeInTheDocument();
   });
@@ -205,7 +205,7 @@ describe("ResearchHome", () => {
       />,
     );
     const region = screen.getByRole("region", { name: "À traiter" });
-    expect(region).toHaveTextContent("Extraction MOD10A1 — interrompu");
+    expect(region).toHaveTextContent("Extraction MOD10A1 · interrompu");
     expect(region).toHaveTextContent("CLI manquant");
     expect(within(region).queryByText("Relecture ch. 3")).toBeNull();
     fireEvent.click(within(region).getByRole("button", { name: "Reprendre" }));

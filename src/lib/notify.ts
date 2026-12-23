@@ -4,6 +4,7 @@ import {
   sendNotification,
 } from "@tauri-apps/plugin-notification";
 import { isInAppEnabled, isSystemEnabled, setSystemEnabled } from "./notifyPrefs";
+import { t } from "./i18n";
 
 type NotifyRunDoneArgs = {
   threadId: string;
@@ -122,7 +123,7 @@ export function isEnabled(): boolean {
 export async function notifyRunDone(args: NotifyRunDoneArgs): Promise<boolean> {
   const title = truncateText(args.title, 60);
   const summary = truncateText(args.summary, 100);
-  const body = args.ok ? summary : `Échec — ${summary}`;
+  const body = args.ok ? summary : t("notify.failed", { summary });
 
   return emitNotification({
     threadId: args.threadId,
@@ -140,7 +141,7 @@ export async function notifyReview(args: NotifyReviewArgs): Promise<boolean> {
 
   return emitNotification({
     threadId: args.threadId,
-    title: `Vérification : ${count} incohérence(s)`,
+    title: t("notify.review", { n: count }),
     body,
     respectAttention: true,
   });
@@ -156,8 +157,8 @@ export async function notifyArticleReady(args: NotifyArticleArgs): Promise<boole
   const file = truncateText(args.file, 60);
   return emitNotification({
     threadId: "article",
-    title: args.ok ? "Article converti" : "Conversion échouée",
-    body: args.detail ? truncateText(`${file} — ${args.detail}`, 100) : file,
+    title: t(args.ok ? "notify.article-ready" : "notify.article-failed"),
+    body: args.detail ? truncateText(`${file} · ${args.detail}`, 100) : file,
     respectAttention: true,
   });
 }
@@ -165,8 +166,8 @@ export async function notifyArticleReady(args: NotifyArticleArgs): Promise<boole
 export async function demoNotification(): Promise<boolean> {
   return emitNotification({
     threadId: "demo",
-    title: "Atelier Studio",
-    body: "Notification de test",
+    title: "Atelier",
+    body: t("notify.test"),
     respectAttention: false,
   });
 }
