@@ -88,6 +88,7 @@ use std::fmt;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -600,7 +601,8 @@ fn edit_locked<T>(path: &Path, expected: Option<&str>, origin: &history::Origin,
     // (dans un autre processus, ou laissées par un arrêt brutal) : elles
     // passent d'abord.
     session::settle(path)?;
-    let mut docx = Docx::open(path)?;
+    let (bytes, seen) = read_stamped(path)?;
+    let mut docx = Docx::from_shared(bytes.clone())?;
     let before_rev = docx.revision();
     if expected.is_some_and(|e| e != before_rev) {
         return err(CONFLICT);
@@ -609,8 +611,8 @@ fn edit_locked<T>(path: &Path, expected: Option<&str>, origin: &history::Origin,
     if !docx.is_dirty() {
         return Ok((value, before_rev, docx, None));
     }
-    let before = docx.bytes.clone();
-    let (rev, fresh, model) = commit(path, &docx, &before, &before_rev, origin)?;
+    let before = Seen { bytes: &bytes, rev: &before_rev, stamp: &seen };
+    let (rev, fresh, model) = commit(path, &docx, before, origin)?;
     Ok((value, rev, fresh, Some(model)))
 }
 
@@ -623,28 +625,28 @@ pub fn open_settled(path: &Path) -> Result<Docx> {
     Docx::open(path)
 }
 
-/// Enregistre `docx` (retouché depuis la révision `before_rev`, dont il
-/// garde les octets) à la place de `path`, sous le verrou déjà pris : relit
-/// le paquet produit, refuse tout défaut ajouté, écrit d'un seul geste et
-/// note le pas dans l'historique. Rend la révision, le document relu et
-/// son modèle.
-fn commit(path: &Path, docx: &Docx, before: &Arc<Vec<u8>>, before_rev: &str, origin: &history::Origin) -> Result<(String, Docx, DocModel)> {
-    let (fresh, model) = prepare(docx, before, before_rev)?;
+/// Enregistre `docx` (retouché depuis `before`) à la place de `path`, sous le
+/// verrou déjà pris : relit le paquet produit, refuse tout défaut ajouté,
+/// écrit d'un seul geste et note le pas dans l'historique. Rend la révision,
+/// le document relu et son modèle.
+fn commit(path: &Path, docx: &Docx, before: Seen, origin: &history::Origin) -> Result<(String, Docx, DocModel)> {
+    let (fresh, model) = prepare(docx, before.bytes, before.rev)?;
     let rev = fresh.revision();
-    write_known(path, &fresh, before, before_rev, |old| vec![history::Chained { bytes: &fresh.bytes, rev: rev.clone(), origin: origin.clone(), gist: gist::between(old, docx) }])?;
+    write_known(path, &fresh, before, |old| vec![history::Chained { bytes: &fresh.bytes, rev: rev.clone(), origin: origin.clone(), gist: gist::between(old, docx) }])?;
     Ok((rev, fresh, model))
 }
 
 /// Écrit `fresh` à la place du document `before`, en gardant l'un et l'autre :
 /// une version arrivée de l'extérieur AVANT de la remplacer, puis chaque pas
 /// (`steps`, calculés depuis le document d'avant). L'historique ne fait
-/// jamais échouer une retouche. Sous le verrou du document.
-pub(crate) fn write_known<'a>(path: &Path, fresh: &Docx, before: &Arc<Vec<u8>>, before_rev: &str, steps: impl FnOnce(&Docx) -> Vec<history::Chained<'a>>) -> Result<()> {
+/// jamais échouer une retouche. Rend l'identité du fichier écrit. Sous le
+/// verrou du document.
+pub(crate) fn write_known<'a>(path: &Path, fresh: &Docx, before: Seen, steps: impl FnOnce(&Docx) -> Vec<history::Chained<'a>>) -> Result<Option<Stamp>> {
     let untold = |e: DocxError| eprintln!("atelier-docx : historique non tenu pour {} : {e}", path.display());
-    history::arrive(path, before, before_rev, true).unwrap_or_else(untold);
-    write_atomic(path, &fresh.bytes)?;
-    Docx::from_shared(before.clone()).and_then(|old| history::record(path, before, before_rev, &steps(&old), None)).unwrap_or_else(untold);
-    Ok(())
+    history::arrive(path, before.bytes, before.rev, true).unwrap_or_else(untold);
+    let own = before.replace(path, &fresh.bytes)?;
+    Docx::from_shared(before.bytes.clone()).and_then(|old| history::record(path, before.bytes, before.rev, &steps(&old), None)).unwrap_or_else(untold);
+    Ok(own)
 }
 
 /// Le paquet de `docx`, relu et contrôlé contre la version `before`
@@ -671,6 +673,48 @@ pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File> {
     Ok(std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(std::env::temp_dir().join(name))?)
 }
 
+/// Identité d'un fichier sur le disque : un autre écrivain la change.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    ino: u64,
+}
+
+pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(&m);
+    #[cfg(not(unix))]
+    let ino = 0;
+    Some(Stamp { len: m.len(), modified: m.modified().ok(), ino })
+}
+
+/// Lit un document, et l'identité de son fichier D'ABORD : dans l'autre
+/// ordre, un enregistrement venu entre les deux passerait pour lu, et le
+/// suivant d'Atelier l'effacerait.
+pub(crate) fn read_stamped(path: &Path) -> Result<(Arc<Vec<u8>>, Option<Stamp>)> {
+    let seen = stamp(path);
+    Ok((Arc::new(std::fs::read(path)?), seen))
+}
+
+/// Le document qu'une écriture remplace, tel qu'on l'a lu.
+#[derive(Clone, Copy)]
+pub(crate) struct Seen<'a> {
+    pub bytes: &'a Arc<Vec<u8>>,
+    pub rev: &'a str,
+    pub stamp: &'a Option<Stamp>,
+}
+
+impl Seen<'_> {
+    /// Met `bytes` à sa place, et rend l'identité du fichier écrit. Si un
+    /// autre programme l'a enregistré depuis (Word, un script, une
+    /// synchronisation), rien n'est remplacé : c'est un conflit.
+    pub(crate) fn replace(&self, path: &Path, bytes: &[u8]) -> Result<Option<Stamp>> {
+        put(path, bytes, true, || stamp(path) == *self.stamp || std::fs::read(path).is_ok_and(|b| revision_of(&b) == self.rev))
+    }
+}
+
 /// Écrit à côté, force l'écriture sur le disque, recopie droits et
 /// attributs étendus (étiquettes du Finder…) de l'original, puis remplace
 /// d'un seul geste : après une coupure, on retrouve l'ancien fichier ou le
@@ -681,16 +725,25 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// `durable = false` : même remplacement d'un seul geste, sans forcer le
 /// disque (copies de l'historique qui doublent un fichier déjà forcé).
+pub(crate) fn write_atomic_as(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
+    put(path, bytes, durable, || true).map(drop)
+}
+
+/// Le geste de [`write_atomic`]. `unchanged` est demandé une fois tout sur le
+/// disque, juste avant de remplacer : contrôler puis écrire un document prend
+/// assez de temps pour qu'un autre l'enregistre. L'identité rendue est relevée
+/// avant le renommage, qui la garde : après, ce serait parfois celle d'un
+/// enregistrement venu aussitôt, pris alors pour le nôtre.
 ///
 /// Un seul `sync_all` par écriture forcée : sur macOS c'est un
 /// `F_FULLFSYNC` (le cache du disque entier), et APFS valide le renommage
 /// dans une transaction : une coupure rend l'ancien fichier ou le nouveau.
 /// Ailleurs, le dossier est aussi forcé (un `fsync` y est bon marché).
-pub(crate) fn write_atomic_as(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
+fn put(path: &Path, bytes: &[u8], durable: bool, unchanged: impl FnOnce() -> bool) -> Result<Option<Stamp>> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("document.docx");
     let tmp = dir.join(format!(".{name}.atelier-tmp"));
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<Option<Stamp>> {
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
         f.write_all(bytes)?;
         if durable {
@@ -701,13 +754,17 @@ pub(crate) fn write_atomic_as(path: &Path, bytes: &[u8], durable: bool) -> Resul
             let _ = std::fs::set_permissions(&tmp, meta.permissions());
             copy_xattrs(path, &tmp);
         }
+        let own = stamp(&tmp);
+        if !unchanged() {
+            return err(CONFLICT);
+        }
         std::fs::rename(&tmp, path)?;
         // Le renommage lui-même doit survivre à une coupure.
         #[cfg(all(unix, not(target_vendor = "apple")))]
         if durable && let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
         }
-        Ok(())
+        Ok(own)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

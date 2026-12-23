@@ -19,7 +19,9 @@
 //! - **Deux écrivains.** L'agent (autre processus) écrit sous le même verrou
 //!   après [`settle`]. La séance compare à chaque appel la date, la taille
 //!   et l'inode du fichier : s'il a changé, elle le relit, et la retouche
-//!   calculée sur l'ancienne révision échoue en conflit (409).
+//!   calculée sur l'ancienne révision échoue en conflit (409). Elle compare
+//!   encore juste avant d'écrire : ce qu'un autre vient d'enregistrer n'est
+//!   pas remplacé.
 //! - **Réponses en delta.** [`Session::apply`] rend ce qui change dans le
 //!   modèle (plages de paragraphes, suivis, commentaires…) par rapport à la
 //!   révision précédente : quelques Ko au lieu de tout le modèle.
@@ -31,7 +33,7 @@ use crate::history::{self, Chained, Origin};
 use crate::lists::Num;
 use crate::model::{Change, Comment, DocModel, Para};
 use crate::ops::{self, Op};
-use crate::{CONFLICT, Docx, DocxError, Result, Signature, err, format, gist, lock_file, prepare, refuse_if_open_in_word, revision_of, write_known};
+use crate::{CONFLICT, Docx, DocxError, Result, Seen, Signature, Stamp, err, format, gist, lock_file, prepare, read_stamped, refuse_if_open_in_word, revision_of, stamp, write_known};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::File;
@@ -65,23 +67,6 @@ enum Entry {
     Op { op: Value, tracked: bool, author: String, initials: String, date: String, date_utc: String, rev: String },
     /// Écriture du fichier en cours, à cette révision.
     Flush { rev: String },
-}
-
-/// Identité du fichier sur le disque : un autre écrivain la change.
-#[derive(Clone, Debug, PartialEq)]
-struct Stamp {
-    len: u64,
-    modified: Option<SystemTime>,
-    ino: u64,
-}
-
-fn stamp(path: &Path) -> Option<Stamp> {
-    let m = std::fs::metadata(path).ok()?;
-    #[cfg(unix)]
-    let ino = std::os::unix::fs::MetadataExt::ino(&m);
-    #[cfg(not(unix))]
-    let ino = 0;
-    Some(Stamp { len: m.len(), modified: m.modified().ok(), ino })
 }
 
 fn journal_of(path: &Path) -> PathBuf {
@@ -180,8 +165,7 @@ impl Session {
         let held = Held::new(&lock)?;
         refuse_if_open_in_word(&path)?;
         settle(&path)?;
-        let bytes = Arc::new(std::fs::read(&path)?);
-        let st = stamp(&path);
+        let (bytes, st) = read_stamped(&path)?;
         drop(held);
         let mut docx = Docx::from_bytes(bytes.to_vec())?;
         let model = docx.model()?;
@@ -456,10 +440,20 @@ impl Session {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let written = write_states(&self.path, &self.disk, &self.disk_rev, &self.pending)?;
+        self.write_pending()
+    }
+
+    /// Sous le verrou, le fichier venant d'être comparé : écrit ce qui attend.
+    fn write_pending(&mut self) -> Result<()> {
+        let written = match write_states(&self.path, self.seen(), &self.pending) {
+            // Un autre l'a enregistré pendant le contrôle : son fichier reste,
+            // et la séance le relit.
+            Err(e) if e.is_conflict() => return self.sync_locked().map(drop),
+            written => written?,
+        };
         let n = self.pending.len();
         match written {
-            Some((k, mut fresh, model)) => {
+            Some((k, mut fresh, model, own)) => {
                 if k < n {
                     let kept = &self.pending[k - 1];
                     self.error = Some(format!(
@@ -478,16 +472,15 @@ impl Session {
                 fresh.share_sheet(&mut self.docx)?;
                 self.styles = self.styles_for(&mut fresh)?;
                 self.docx = fresh;
-                self.stamp = stamp(&self.path);
+                self.stamp = own;
                 self.pending.clear();
                 self.first_pending = None;
             }
             None => {
                 self.error = Some(format!("aucune des {n} retouche(s) en attente ne passait le contrôle : le document est revenu à la version enregistrée."));
                 set_aside(&self.path);
-                let bytes = std::fs::read(&self.path)?;
-                let st = stamp(&self.path);
-                self.restart(Docx::from_bytes(bytes)?, st)?;
+                let (bytes, st) = read_stamped(&self.path)?;
+                self.restart(Docx::from_shared(bytes)?, st)?;
             }
         }
         Ok(())
@@ -497,20 +490,20 @@ impl Session {
     /// celle de l'agent. `expected` : révision affichée par le panneau.
     /// Rend ce qui a été annulé et le delta du modèle.
     pub fn undo(&mut self, expected: &str, redo: bool) -> Result<(String, Value)> {
-        self.replace(expected, |s| history::step_back(&s.path, &s.disk, &s.disk_rev, redo).map(|(done, docx)| (done.label, docx)))
+        self.replace(expected, |s| history::step_back(&s.path, s.seen(), redo).map(|(done, docx, own)| (done.label, docx, own)))
     }
 
     /// Remet le document dans l'état de cette version (révision et date) : un
     /// pas de plus, que [`Session::undo`] annule. Rend ce qui a été fait et le
     /// delta du modèle.
     pub fn restore(&mut self, expected: &str, version: (&str, &str), author: &str) -> Result<(String, Value)> {
-        self.replace(expected, |s| history::go_back(&s.path, &s.disk, &s.disk_rev, version, author))
+        self.replace(expected, |s| history::go_back(&s.path, s.seen(), version, author))
     }
 
     /// Écrit ce qui attend, puis laisse `f` remplacer le document par un état
     /// de son historique. Rien ne bouge si le panneau n'affiche pas le
     /// document tel qu'il est vraiment.
-    fn replace(&mut self, expected: &str, f: impl FnOnce(&Session) -> Result<(String, Docx)>) -> Result<(String, Value)> {
+    fn replace(&mut self, expected: &str, f: impl FnOnce(&Session) -> Result<(String, Docx, Option<Stamp>)>) -> Result<(String, Value)> {
         self.last_use = Instant::now();
         // Une fois écrite, chaque retouche est un pas de l'historique.
         self.flush()?;
@@ -527,10 +520,15 @@ impl Session {
             return err(CONFLICT);
         }
         // Le fichier est celui que la séance tient : inutile de le relire.
-        let (label, docx) = f(self)?;
+        let (label, docx, own) = f(self)?;
         let (model, styles) = (self.model.clone(), self.styles.clone());
-        self.restart(docx, stamp(&self.path))?;
+        self.restart(docx, own)?;
         Ok((label, delta(&model, &self.model, &styles, &self.styles, expected)))
+    }
+
+    /// Le fichier, tel que la séance l'a lu ou écrit.
+    fn seen(&self) -> Seen<'_> {
+        Seen { bytes: &self.disk, rev: &self.disk_rev, stamp: &self.stamp }
     }
 
     /// Révision du fichier, une fois les retouches en attente écrites.
@@ -546,12 +544,12 @@ impl Session {
 
 /// Écrit le dernier état de `states` qui passe le contrôle (du plus récent
 /// au plus ancien) et note chaque état jusqu'à lui dans l'historique. Rend
-/// le nombre d'états gardés, le document écrit et son modèle ; `None` si
-/// aucun ne passe. Sous le verrou du document.
-fn write_states(path: &Path, disk: &Arc<Vec<u8>>, disk_rev: &str, states: &[Pending]) -> Result<Option<(usize, Docx, DocModel)>> {
+/// le nombre d'états gardés, le document écrit, son modèle et l'identité de
+/// son fichier ; `None` si aucun ne passe. Sous le verrou du document.
+fn write_states(path: &Path, disk: Seen, states: &[Pending]) -> Result<Option<(usize, Docx, DocModel, Option<Stamp>)>> {
     let mut chosen = None;
     for k in (1..=states.len()).rev() {
-        match prepare(&states[k - 1].docx, disk, disk_rev) {
+        match prepare(&states[k - 1].docx, disk.bytes, disk.rev) {
             Ok((fresh, model)) => {
                 chosen = Some((k, fresh, model));
                 break;
@@ -575,7 +573,7 @@ fn write_states(path: &Path, disk: &Arc<Vec<u8>>, disk_rev: &str, states: &[Pend
     for st in &states[..k - 1] {
         bytes.push(st.docx.to_bytes()?);
     }
-    write_known(path, &fresh, disk, disk_rev, |old| {
+    let own = write_known(path, &fresh, disk, |old| {
         let mut before = old;
         states[..k].iter().enumerate().map(|(i, st)| {
             let (bytes, rev) = if i + 1 == k { (fresh.original_bytes(), rev.clone()) } else { (bytes[i].as_slice(), revision_of(&bytes[i])) };
@@ -587,7 +585,7 @@ fn write_states(path: &Path, disk: &Arc<Vec<u8>>, disk_rev: &str, states: &[Pend
     // Retouches retirées (refusées par le contrôle) : leur journal est gardé
     // à part, jamais effacé, pour qu'aucune frappe ne se perde.
     if k < states.len() { set_aside(path) } else { drop_journal(path) }
-    Ok(Some((k, fresh, model)))
+    Ok(Some((k, fresh, model, own)))
 }
 
 /// Rejoue et écrit les retouches d'une séance restées dans le journal
@@ -602,7 +600,7 @@ pub fn settle(path: &Path) -> Result<()> {
     }
     let Some(entries) = read_journal(path) else { return Ok(()) };
     let ops: Vec<&Entry> = entries.iter().filter(|e| matches!(e, Entry::Op { .. })).collect();
-    let bytes = Arc::new(std::fs::read(path)?);
+    let (bytes, st) = read_stamped(path)?;
     let rev = revision_of(&bytes);
     let base = entries.iter().find_map(|e| if let Entry::Base { rev, .. } = e { Some(rev.clone()) } else { None });
     let flushed = matches!(entries.last(), Some(Entry::Flush { rev: r }) if *r == rev);
@@ -639,9 +637,11 @@ pub fn settle(path: &Path) -> Result<()> {
         let j = journal_of(path);
         let _ = std::fs::copy(&j, j.with_file_name(format!("seance-mise-de-cote-{}.jsonl", crate::iso_now().replace([':', '-'], ""))));
     }
-    match write_states(path, &bytes, &rev, &states)? {
-        Some(_) => Ok(()),
-        None => {
+    match write_states(path, Seen { bytes: &bytes, rev: &rev, stamp: &st }, &states) {
+        Ok(Some(_)) => Ok(()),
+        Err(e) if !e.is_conflict() => Err(e),
+        // Aucun état ne passe, ou un autre vient d'enregistrer le document.
+        _ => {
             set_aside(path);
             Ok(())
         }
@@ -912,5 +912,63 @@ mod tests {
         assert_eq!(s.revision(), a.revision);
         let e = s.apply(Some("abime"), &json!({"op": "insert", "paragraph": "p0", "at": 0, "with": "x"}), true, &sig).unwrap_err();
         assert!(e.is_reset() && e.0.contains("geste abîmé"), "{e}");
+    }
+
+    /// Entre le moment où la séance compare le fichier et celui où elle le
+    /// remplace, un autre programme a le temps de l'enregistrer.
+    #[test]
+    fn ce_qu_un_autre_enregistre_pendant_l_ecriture_n_est_pas_efface() {
+        history::set_root(std::env::temp_dir().join(format!("atelier-docx-seance-unit-{}", std::process::id())));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pendant.docx");
+        std::fs::write(&path, crate::new::create(crate::new::Template::Article).unwrap()).unwrap();
+        let on_disk = || revision_of(&std::fs::read(&path).unwrap());
+        let outside = |title: &str| {
+            let mut docx = Docx::open(&path).unwrap();
+            let xml = docx.document_xml().replacen("<w:body>", &format!("<w:body><w:p><w:r><w:t>{title}</w:t></w:r></w:p>"), 1);
+            docx.set_part(crate::DOCUMENT, xml);
+            docx.save(&path).unwrap();
+            on_disk()
+        };
+        let sig = Signature::now("Thierry");
+        let write = |s: &mut Session, text: &str| {
+            let rev = s.revision().to_string();
+            s.apply(Some(&rev), &json!({"op": "insert", "paragraph": "p0", "at": 0, "with": text}), true, &sig).unwrap();
+        };
+        let mut s = Session::open(&path).unwrap();
+        write(&mut s, "Un. ");
+        s.flush().unwrap();
+        assert_eq!(s.stamp, stamp(&s.path), "l'identité relevée avant le renommage est celle du fichier");
+
+        write(&mut s, "Deux. ");
+        let word = outside("Pendant l'écriture");
+        s.write_pending().unwrap();
+        assert_eq!(on_disk(), word);
+        assert_eq!((s.model().paragraphs[0].text.as_str(), s.pending()), ("Pendant l'écriture", 0), "la séance l'a relu");
+        assert!(s.take_error().unwrap().contains("1 retouche(s) attendaient d'être écrites : elles sont gardées à part"));
+        assert!(history::keeps(&path, &word));
+
+        write(&mut s, "Trois. ");
+        s.flush().unwrap();
+        let first = crate::trail::list(&path, s.disk_revision(), 100).rows.pop().unwrap();
+        let steps = history::load(&path).undo.len();
+        for back in [None, Some((first.rev.as_str(), first.at.as_str()))] {
+            let rev = s.revision().to_string();
+            let word = std::cell::RefCell::default();
+            let e = s.replace(&rev, |s| {
+                word.replace(outside("Pendant le retour"));
+                match back {
+                    None => history::step_back(&s.path, s.seen(), false).map(|(done, docx, own)| (done.label, docx, own)),
+                    Some(version) => history::go_back(&s.path, s.seen(), version, "Thierry"),
+                }
+            }).unwrap_err();
+            assert!(e.is_conflict(), "{e}");
+            assert_eq!(on_disk(), word.take());
+            assert_eq!(history::load(&path).undo.len(), steps, "rien n'est annulé");
+            assert!(s.sync().unwrap().is_some());
+            write(&mut s, "Encore. ");
+            s.flush().unwrap();
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "pas de fichier temporaire oublié");
     }
 }

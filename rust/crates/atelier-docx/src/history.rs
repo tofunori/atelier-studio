@@ -16,7 +16,7 @@
 
 use crate::gist::Gist;
 use crate::trail::{self, Kind, Moment};
-use crate::{Docx, DocxError, Result, err, revision_of, states, write_atomic, write_atomic_as};
+use crate::{Docx, DocxError, Result, Seen, Stamp, err, read_stamped, revision_of, states, write_atomic_as};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -420,76 +420,77 @@ pub fn undo(path: &Path, expected: &str, redo: bool) -> Result<Undone> {
     let lock = crate::lock_file(path)?;
     lock.lock()?;
     crate::refuse_if_open_in_word(path)?;
-    let current = std::fs::read(path)?;
-    if revision_of(&current) != expected {
+    let (bytes, stamp) = read_stamped(path)?;
+    if revision_of(&bytes) != expected {
         return err(crate::CONFLICT);
     }
-    Ok(step_back(path, &current, expected, redo)?.0)
+    Ok(step_back(path, Seen { bytes: &bytes, rev: expected, stamp: &stamp }, redo)?.0)
 }
 
 /// [`undo`], sous le verrou du document et quand ce que le fichier contient
-/// est déjà connu (`current`, révision `current_rev`). Rend aussi le
-/// document remis en place.
-pub(crate) fn step_back(path: &Path, current: &[u8], current_rev: &str, redo: bool) -> Result<(Undone, Docx)> {
-    let dir = attach(path, current_rev);
+/// est déjà connu (`current`). Rend aussi le document remis en place et
+/// l'identité du fichier écrit.
+pub(crate) fn step_back(path: &Path, current: Seen, redo: bool) -> Result<(Undone, Docx, Option<Stamp>)> {
+    let dir = attach(path, current.rev);
     let mut j = open_journal(&dir);
     let stack = if redo { &j.redo } else { &j.undo };
     let Some(step) = stack.last().cloned() else {
         return err(if redo { "rien à rétablir" } else { "rien à annuler" });
     };
-    if step.after != current_rev {
+    if step.after != current.rev {
         return err("le document a changé hors d'Atelier depuis (Word ou un nouveau tour) : plus rien à annuler ici");
     }
     catch_up(&dir, &mut j);
-    let docx = put_back(&dir, path, current, current_rev, &step.before)?;
+    let (docx, own) = put_back(&dir, path, current, &step.before)?;
     if redo { j.redo.pop() } else { j.undo.pop() };
     let moment = Moment {
         at: crate::iso_now(),
         kind: if redo { Kind::Redone } else { Kind::Undone },
         rev: step.before.clone(),
-        from: current_rev.to_string(),
+        from: current.rev.to_string(),
         source: "panneau".into(),
         label: step.label.clone(),
         ..Default::default()
     };
     let logged = log(&dir, &j, &[moment], false);
-    let back = Step { after: step.before.clone(), before: current_rev.to_string(), logged: step.logged && logged, ..step.clone() };
+    let back = Step { after: step.before.clone(), before: current.rev.to_string(), logged: step.logged && logged, ..step.clone() };
     if redo { j.undo.push(back) } else { j.redo.push(back) }
     j.last = step.before.clone();
     trim(&dir, &mut j);
     store(&dir, &j)?;
     let label = describe(&step);
-    Ok((Undone { revision: step.before, label }, docx))
+    Ok((Undone { revision: step.before, label }, docx, own))
 }
 
 /// Remplace le document par l'état `rev` de son historique. Ce qu'il
 /// contient est d'abord mis à l'abri : sa copie doit tenir seule.
-fn put_back(dir: &Path, path: &Path, current: &[u8], current_rev: &str, rev: &str) -> Result<Docx> {
+fn put_back(dir: &Path, path: &Path, current: Seen, rev: &str) -> Result<(Docx, Option<Stamp>)> {
     let docx = states::read(dir, rev).and_then(Docx::from_bytes).map_err(|e| DocxError(format!("{} : rien n'a été changé", e.0)))?;
-    states::keep(dir, current_rev, current, Some((rev, docx.original_bytes())), true)?;
-    write_atomic(path, docx.original_bytes())?;
-    Ok(docx)
+    states::keep(dir, current.rev, current.bytes, Some((rev, docx.original_bytes())), true)?;
+    let own = current.replace(path, docx.original_bytes())?;
+    Ok((docx, own))
 }
 
 /// Remet le document dans l'état `rev` de son historique, atteint à `at` : un
 /// pas de plus, qui s'annule comme une retouche. Rien de ce qui est venu après
-/// ne part. Sous le verrou du document ; rend ce qui a été fait et le document.
-pub(crate) fn go_back(path: &Path, current: &[u8], current_rev: &str, (rev, at): (&str, &str), author: &str) -> Result<(String, Docx)> {
-    if rev == current_rev {
+/// ne part. Sous le verrou du document ; rend ce qui a été fait, le document
+/// et l'identité du fichier écrit.
+pub(crate) fn go_back(path: &Path, current: Seen, (rev, at): (&str, &str), author: &str) -> Result<(String, Docx, Option<Stamp>)> {
+    if rev == current.rev {
         return err("le document est déjà dans l'état de cette version");
     }
     // Word a pu l'enregistrer entre-temps : cet état-là compte aussi.
-    arrive(path, current, current_rev, true)?;
+    arrive(path, current.bytes, current.rev, true)?;
     let dir = dir_for(path);
     let Some((at, name)) = trail::about(&dir, &load(path), rev, at) else { return err("version introuvable dans l'historique") };
-    let docx = put_back(&dir, path, current, current_rev, rev)?;
+    let (docx, own) = put_back(&dir, path, current, rev)?;
     let label = if name.is_empty() { format!("retour à la version du {}", trail::spoken(&at)) } else { format!("retour à « {name} »") };
     let step = Chained { bytes: docx.original_bytes(), rev: rev.to_string(), origin: Origin { source: "panneau", author, label: &label }, gist: Gist::default() };
     // Le document est déjà remis : un historique mal tenu ne le défait pas.
-    if let Err(e) = record(path, current, current_rev, &[step], Some((&at, &name))) {
+    if let Err(e) = record(path, current.bytes, current.rev, &[step], Some((&at, &name))) {
         eprintln!("atelier-docx : historique non tenu pour {} : {e}", path.display());
     }
-    Ok((label, docx))
+    Ok((label, docx, own))
 }
 
 /// Octets d'une version reçue ou d'un jalon gardés (pour les rouvrir ou

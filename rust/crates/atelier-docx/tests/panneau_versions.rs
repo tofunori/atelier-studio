@@ -317,6 +317,31 @@ fn nommer_relit_la_version_et_refait_celle_du_document() {
 }
 
 #[test]
+fn ce_que_word_enregistre_pendant_une_retouche_de_l_agent_reste() {
+    let (d, path) = temp_doc();
+    let agent = |during: &dyn Fn()| {
+        let origin = Origin { source: "agent", author: "Claude", label: "retouche" };
+        atelier_docx::edit_file_as(&path, None, &origin, |docx| {
+            during();
+            apply(docx, &serde_json::from_value::<Op>(insert("Un. ")).unwrap(), true, &sig("Claude"))
+        })
+    };
+    let e = agent(&|| drop(from_word(&path, "2.2 Glace"))).unwrap_err();
+    assert!(e.is_conflict(), "{e}");
+    let docx = Docx::open(&path).unwrap();
+    assert!(docx.document_xml().contains("2.2 Glace") && !docx.document_xml().contains("Un. "));
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "pas de fichier temporaire oublié");
+    // Réécrit à l'identique (une synchronisation) : la retouche passe.
+    let same = || {
+        let copy = path.with_extension("copie");
+        std::fs::copy(&path, &copy).unwrap();
+        std::fs::rename(copy, &path).unwrap();
+    };
+    agent(&same).unwrap();
+    assert!(Docx::open(&path).unwrap().document_xml().contains("Un. "));
+}
+
+#[test]
 fn un_document_pris_au_milieu_d_un_enregistrement_n_est_pas_une_version() {
     let (_d, path) = temp_doc();
     mine(&path, insert("Un. "));
