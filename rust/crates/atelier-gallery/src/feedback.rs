@@ -375,10 +375,11 @@ pub async fn send(
     .await
 }
 
-/// `POST /review/show` — montre dans son dossier le dernier Word renvoyé.
-pub async fn show(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<DeskQuery>) -> impl IntoResponse {
+/// `POST /review/show?path=` — montre dans son dossier le dernier Word
+/// renvoyé.
+pub async fn show(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
     let found = run(state, headers, move |project| {
-        let desk = Desk::open(project, &body.path)?;
+        let desk = Desk::open(project, &q.path)?;
         send::last(&read_store(&desk)?, &desk)["path"].as_str().map(PathBuf::from).ok_or((StatusCode::NOT_FOUND, "Ce fichier n'est plus là.".into()))
     });
     match found.await {

@@ -15,7 +15,7 @@ use super::desk::{Desk, Refusal};
 use super::sent::Found;
 use super::start::{Choice, Exchange, last_round};
 use super::{now_ms, project, read_store, round};
-use crate::drafts;
+use crate::{documents, drafts};
 use atelier_core::pdf_annots;
 use atelier_docx::feedback::{Left, TexText, carry};
 use atelier_docx::identity::{self, local};
@@ -109,7 +109,8 @@ pub fn send(desk: &Desk, order: Order) -> Result<Value, Refusal> {
             None => return Err((StatusCode::NOT_FOUND, "Aucun Word de ce manuscrit n'est connu.".into())),
         },
     };
-    if order.numbers == Numbers::Check && project::numbers_behind(&desk.project, &desk.root, &tex) {
+    let behind = || documents::compiling(&desk.root) || project::numbers_behind(&desk.project, &desk.root, &tex);
+    if order.numbers == Numbers::Check && behind() {
         return Ok(json!({"ok": false, "compile": true}));
     }
     if order.tracked {
