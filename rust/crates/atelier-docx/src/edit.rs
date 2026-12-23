@@ -4,7 +4,7 @@
 //! passage qui traverse une citation Zotero, une figure ou le suivi d'un
 //! autre auteur est refusé avec une explication.
 
-use crate::format::{Ground, RunProps, typed_rpr};
+use crate::format::{Ground, RunProps, beside_link, typed_rpr};
 use crate::walk::{self, Inline, Kind, Piece, Tok};
 use crate::xml::{self, escape_attr, escape_text};
 use crate::{Docx, DocxError, Result, Signature, err};
@@ -37,6 +37,24 @@ pub(crate) struct Target {
 /// La toute fin d'un paragraphe, après son texte barré.
 pub(crate) const END: usize = usize::MAX;
 
+/// Un lien du paragraphe, et ce qu'il couvre du texte courant.
+pub(crate) struct LinkSpan {
+    /// Le `w:hyperlink` dans le XML.
+    pub at: Range<usize>,
+    pub start: usize,
+    pub end: usize,
+    /// Posé à même le paragraphe : on peut écrire juste à côté.
+    direct: bool,
+}
+
+impl LinkSpan {
+    /// Ce qui se passe de `s` à `e` se passe-t-il dans le lien ? Il ne grandit
+    /// que par le milieu : à ses bords, on écrit à côté, comme dans Word.
+    pub(crate) fn holds(&self, s: usize, e: usize) -> bool {
+        self.start <= s && e <= self.end && (s < e || self.start < s && s < self.end)
+    }
+}
+
 impl Target {
     /// Le paragraphe, dans le document d'où vient la cible.
     pub(crate) fn node_in<'a, 'i>(&self, doc: &'a Document<'i>) -> Result<Node<'a, 'i>> {
@@ -55,6 +73,39 @@ impl Target {
         let spans = || self.inline.pieces.iter().zip(&self.spans).filter_map(|(p, s)| Some((p, (*s)?)));
         spans().find(|(p, (a, _))| p.unit.is_some() && *a < at && spans().any(|(q, (_, b))| q.unit == p.unit && at < b)).map(|(p, _)| p)
     }
+
+    /// Les liens qu'on lit dans le paragraphe, dans l'ordre.
+    pub(crate) fn links(&self) -> Vec<LinkSpan> {
+        let mut out: Vec<LinkSpan> = Vec::new();
+        for (p, span) in self.inline.pieces.iter().zip(&self.spans) {
+            let at = p.link.as_ref().and_then(|l| l.at.clone());
+            let Some((at, (start, end))) = at.zip(*span).filter(|(_, (s, e))| e > s) else { continue };
+            match out.last_mut().filter(|l| l.at == at) {
+                Some(l) => l.end = end,
+                None => out.push(LinkSpan { direct: p.top == at, at, start, end }),
+            }
+        }
+        out
+    }
+
+    /// Les liens à côté desquels, et non dans lesquels, s'écrit ce qui prend
+    /// la place de `s..e`.
+    pub(crate) fn links_left(&self, s: usize, e: usize) -> Vec<LinkSpan> {
+        let links = self.links();
+        if links.iter().any(|l| l.holds(s, e)) { Vec::new() } else { links.into_iter().filter(|l| l.direct).collect() }
+    }
+
+    /// La mise en forme du run `ri`, pour un texte écrit à côté des liens
+    /// `left` : sans leur allure s'il est à l'un d'eux.
+    pub(crate) fn rpr_beside(&self, ri: usize, left: &[LinkSpan]) -> Result<String> {
+        let run = &self.inline.runs[ri];
+        if link_at(left, &run.range).is_some() { beside_link(&self.root_open, &run.rpr) } else { Ok(run.rpr.clone()) }
+    }
+}
+
+/// Le lien, parmi `links`, qui contient `r`.
+pub(crate) fn link_at<'a>(links: &'a [LinkSpan], r: &Range<usize>) -> Option<&'a LinkSpan> {
+    links.iter().find(|l| l.at.start <= r.start && r.end <= l.at.end)
 }
 
 pub(crate) fn target(src: &str, doc: &Document, paragraph: &str) -> Result<Target> {
@@ -119,7 +170,7 @@ pub(crate) fn find_in(text: &str, find: &str, occurrence: Option<usize>, paragra
     }
 }
 
-fn obstacle(p: &Piece) -> String {
+pub(crate) fn obstacle(p: &Piece) -> String {
     match &p.kind {
         Kind::Field(k) if k.starts_with("zotero") => "une citation Zotero".into(),
         Kind::Field(_) => "un champ (renvoi, numéro…)".into(),
@@ -433,6 +484,9 @@ pub(crate) fn span_edits(src: &str, t: &Target, s: usize, e: usize, fill: Fill, 
         units.push((u.clone(), t.inline.pieces.iter().any(|p| p.unit.as_ref() == Some(u) && p.unit_ins.is_some())));
     }
     let starts = run_starts(t);
+    // Les liens à côté desquels on écrit, et leurs runs.
+    let left = if inserting { t.links_left(s, e) } else { Vec::new() };
+    let beside = |ri: usize| link_at(&left, &t.inline.runs[ri].range);
     let mut touched: Vec<usize> = (0..t.inline.runs.len())
         .filter(|&ri| allowed(ri))
         .filter(|&ri| {
@@ -448,8 +502,8 @@ pub(crate) fn span_edits(src: &str, t: &Target, s: usize, e: usize, fill: Fill, 
         // Une insertion de l'auteur au même endroit passe devant : la frappe
         // prolonge son propre ajout.
         // Hors de l'ajout d'un autre si possible : texte ordinaire d'abord.
-        let ends_here = |ri: &usize| allowed(*ri) && starts[*ri].is_some_and(|rs| rs + run_len(t, *ri) == s);
-        let starts_here = |ri: &usize| allowed(*ri) && starts[*ri] == Some(s);
+        let ends_here = |ri: &usize| allowed(*ri) && beside(*ri).is_none() && starts[*ri].is_some_and(|rs| rs + run_len(t, *ri) == s);
+        let starts_here = |ri: &usize| allowed(*ri) && beside(*ri).is_none() && starts[*ri] == Some(s);
         let n = t.inline.runs.len();
         let own_end = (0..n).rev().filter(ends_here).find(|ri| own(*ri));
         let own_start = (0..n).filter(starts_here).find(|ri| own(*ri));
@@ -507,17 +561,19 @@ pub(crate) fn span_edits(src: &str, t: &Target, s: usize, e: usize, fill: Fill, 
             return err("aucun texte retouchable à cet endroit");
         }
         if inserting {
-            // Après l'objet effacé, sinon contre l'objet voisin (figure, note…),
-            // sinon en fin de paragraphe ou juste après ses propriétés.
-            let outer = |p: &Piece| p.unit.clone().unwrap_or(p.top.clone());
-            let next_to = || {
-                let pieces = || t.inline.pieces.iter().zip(&t.spans).filter_map(|(p, sp)| sp.map(|x| (p, x)));
-                pieces().rfind(|(_, (ps, pe))| *pe == s && pe > ps).map(|(p, _)| outer(p).end).or_else(|| pieces().find(|(_, (ps, pe))| *ps == s && pe > ps).map(|(p, _)| outer(p).start))
-            };
-            let at = units.iter().map(|(u, _)| u.end).max().or_else(next_to).or(if s == 0 { t.ppr_end.or(t.p_inner_end) } else { t.p_inner_end });
-            // Aucun texte voisin : la frappe prend la mise en forme de la
-            // marque de paragraphe, comme dans Word.
-            let run = new_run(&t.mark_rpr)?;
+            // Après l'objet effacé, sinon contre l'objet voisin (figure, note,
+            // lien…), sinon en fin de paragraphe ou juste après ses propriétés.
+            let outer = |r: &Range<usize>| link_at(&left, r).map_or(r, |l| &l.at).clone();
+            let pieces = || t.inline.pieces.iter().zip(&t.spans).filter_map(|(p, sp)| sp.filter(|(ps, pe)| pe > ps).map(|x| (p, x)));
+            let before = pieces().rfind(|(_, (_, pe))| *pe == s).map(|(p, _)| p);
+            let after = pieces().find(|(_, (ps, _))| *ps == s).map(|(p, _)| p);
+            let place = |p: &Piece| outer(p.unit.as_ref().unwrap_or(&p.top));
+            let next_to = before.map(|p| place(p).end).or(after.map(|p| place(p).start));
+            let at = units.iter().map(|(u, _)| outer(u).end).max().or(next_to).or(if s == 0 { t.ppr_end.or(t.p_inner_end) } else { t.p_inner_end });
+            // À côté d'un lien, la mise en forme de son texte moins la sienne ;
+            // sans texte voisin, celle de la marque de paragraphe, comme Word.
+            let near = before.into_iter().chain(after).find_map(|p| p.run).map(|(ri, _)| ri).filter(|ri| beside(*ri).is_some());
+            let run = new_run(&near.map_or_else(|| Ok(t.mark_rpr.clone()), |ri| t.rpr_beside(ri, &left))?)?;
             match at {
                 Some(a) => edits.push((a..a, run)),
                 // `<w:p/>` ou `<w:p></w:p>` : on réécrit le paragraphe entier.
@@ -531,8 +587,11 @@ pub(crate) fn span_edits(src: &str, t: &Target, s: usize, e: usize, fill: Fill, 
         // Accroché devant son propre ajout, le texte se lit à la suite de ce
         // qui le précède : il en prend la mise en forme.
         let before = (!anchor_after).then(|| (0..t.inline.runs.len()).rev().find(|&ri| starts[ri].is_some_and(|rs| rs + run_len(t, ri) == s && rs < s))).flatten();
-        let first_rpr = t.inline.runs[before.unwrap_or(touched[0])].rpr.clone();
-        let last = *touched.last().unwrap();
+        // L'ajout va dans le dernier run qui n'est pas à un lien qu'on quitte,
+        // sinon juste après le premier de ces liens.
+        let host = touched.iter().rev().copied().find(|&ri| beside(ri).is_none());
+        let first = before.into_iter().chain(touched.iter().copied()).find(|&ri| beside(ri).is_none()).unwrap_or(touched[0]);
+        let first_rpr = t.rpr_beside(first, &left)?;
         let mut deleted_any = false;
         let mut inserted = false;
         for &ri in &touched {
@@ -554,7 +613,7 @@ pub(crate) fn span_edits(src: &str, t: &Target, s: usize, e: usize, fill: Fill, 
                 deleted_any = true;
                 out.push_str(&format!("<w:del {}>{}</w:del>", rev_attrs(del_id, sig), run_xml(&run.start_tag, &run.rpr, &mid, true)));
             }
-            if ri == last && inserting {
+            if Some(ri) == host && inserting {
                 if mine || (foreign(ri) && !tracked) {
                     out.push_str(&plain_run(&first_rpr)?);
                 } else if foreign(ri) {
@@ -571,6 +630,11 @@ pub(crate) fn span_edits(src: &str, t: &Target, s: usize, e: usize, fill: Fill, 
                 out.push_str(&run_xml(&run.start_tag, &run.rpr, &after, false));
             }
             edits.push((run.range.clone(), out));
+        }
+        if host.is_none() && inserting {
+            let end = touched.first().and_then(|&ri| beside(ri)).map_or(t.p_range.end, |l| l.at.end);
+            edits.push((end..end, new_run(&first_rpr)?));
+            inserted = tracked;
         }
         if deleted_any {
             made.push(del_id);
@@ -595,14 +659,15 @@ pub(crate) fn drop_empty_revisions(text: &str) -> Result<String> {
     xml::splice(text, edits)
 }
 
-/// Suivi vide (dans un paragraphe, un lien ou une équation), ou équation
-/// que les décisions ont vidée (un ajout refusé) : le plus haut des deux.
+/// Suivi vide (dans un paragraphe, un lien ou une équation), ou lien ou
+/// équation que les décisions ont vidés (un ajout refusé) : le plus haut.
 fn droppable(n: roxmltree::Node) -> bool {
     let math = |n: roxmltree::Node, name: &str| n.is_element() && n.tag_name().namespace() == Some(xml::M) && n.tag_name().name() == name;
     let empty_rev = |n: roxmltree::Node| (xml::is_w(n, "ins") || xml::is_w(n, "del")) && !n.children().any(|c| c.is_element());
+    let blank_link = |n: roxmltree::Node| xml::is_w(n, "hyperlink") && n.children().filter(|c| c.is_element()).all(empty_rev);
     let blank_eq = |n: roxmltree::Node| math(n, "oMath") && n.children().filter(|c| c.is_element()).all(empty_rev);
     let blank_para = |n: roxmltree::Node| math(n, "oMathPara") && n.children().filter(|c| c.is_element()).all(|c| math(c, "oMathParaPr") || blank_eq(c)) && n.children().any(blank_eq);
-    if blank_para(n) {
+    if blank_para(n) || blank_link(n) {
         return true;
     }
     if blank_eq(n) {
@@ -610,7 +675,7 @@ fn droppable(n: roxmltree::Node) -> bool {
     }
     empty_rev(n)
         && n.parent().is_some_and(|p| {
-            xml::is_w(p, "p") || xml::is_w(p, "hyperlink") || (p.tag_name().namespace() == Some(xml::M) && !(blank_eq(p) || p.parent().is_some_and(blank_para)) && !math(p, "ctrlPr"))
+            xml::is_w(p, "p") || xml::is_w(p, "hyperlink") && !blank_link(p) || (p.tag_name().namespace() == Some(xml::M) && !(blank_eq(p) || p.parent().is_some_and(blank_para)) && !math(p, "ctrlPr"))
         })
 }
 
@@ -619,7 +684,7 @@ fn droppable(n: roxmltree::Node) -> bool {
 /// noms ; relit tout le texte si ce fragment ne s'analyse pas seul.
 pub(crate) fn drop_empty_revisions_in(text: String, range: Range<usize>, root_open: &str) -> Result<String> {
     let Some(slice) = text.get(range.clone()) else { return drop_empty_revisions(&text) };
-    if !slice.contains("<w:ins") && !slice.contains("<w:del") && !slice.contains("oMath") {
+    if !["<w:ins", "<w:del", "oMath", "<w:hyperlink"].iter().any(|k| slice.contains(k)) {
         return Ok(text);
     }
     let close = root_open.trim_start_matches('<').split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("");

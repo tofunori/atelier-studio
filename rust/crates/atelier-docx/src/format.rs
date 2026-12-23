@@ -52,6 +52,10 @@ pub struct RunProps {
     /// D'abord tout effacer : le texte revient à la mise en forme de son
     /// paragraphe.
     pub plain: Option<bool>,
+    /// Style des liens (son identifiant) ; vide, le retirer. Suit un lien
+    /// qu'on pose ou qu'on retire ([`crate::link`]), jamais demandé seul.
+    #[serde(skip)]
+    pub linked: Option<String>,
 }
 
 impl RunProps {
@@ -211,8 +215,17 @@ impl Ground {
     /// Un style de caractère qui dit ce qu'est le passage (un appel de note,
     /// un lien), pas seulement son allure.
     fn says_what(&self, kids: &[Child]) -> bool {
-        let name = val(kids, "rStyle").and_then(|id| self.sheet.styles().name_of(&id).map(str::to_string));
-        name.is_some_and(|n| n.ends_with(" reference") || n.contains("hyperlink"))
+        self.says_link(kids) || self.style_name(kids).is_some_and(|n| n.ends_with(" reference"))
+    }
+
+    /// Le style des liens, sous l'un de ses noms (« Hyperlink », « Followed
+    /// Hyperlink », « Internet Link » dans LibreOffice).
+    fn says_link(&self, kids: &[Child]) -> bool {
+        self.style_name(kids).is_some_and(|n| n.contains("hyperlink") || n.contains("internet link"))
+    }
+
+    fn style_name(&self, kids: &[Child]) -> Option<String> {
+        val(kids, "rStyle").and_then(|id| self.sheet.styles().name_of(&id).map(str::to_string))
     }
 }
 
@@ -236,6 +249,12 @@ fn apply_run(kids: &mut Vec<Child>, p: &RunProps, ground: Option<&Ground>) {
     if p.plain == Some(true) {
         let named = ground.is_some_and(|g| g.says_what(kids));
         kids.retain(|(n, _, w)| !*w || NOT_LOOKS.contains(&n.as_str()) || named && n == "rStyle");
+    }
+    match p.linked.as_deref() {
+        // Un autre style (« Accentuation ») n'est pas celui du lien : il reste.
+        Some("") if raw(kids, "rStyle").is_none() || ground.is_some_and(|g| g.says_link(kids)) => unlink(kids),
+        Some("") | None => {}
+        Some(id) => set(kids, "rStyle", Some(format!("<w:rStyle w:val=\"{}\"/>", escape_attr(id)))),
     }
     let given = ground.map(|g| g.given(kids)).unwrap_or_default();
     toggle(kids, "b", p.b, given.b);
@@ -294,6 +313,25 @@ pub(crate) fn paste_rpr(root_open: &str, rpr: &str, b: bool, i: bool, u: bool, s
     set(&mut kids, "vertAlign", va.map(|v| format!("<w:vertAlign w:val=\"{v}\"/>")));
     let inner = ordered(kids, RPR_ORDER);
     Ok(if inner.is_empty() { String::new() } else { format!("<w:rPr>{inner}</w:rPr>") })
+}
+
+/// `w:rPr` d'un texte écrit à côté d'un lien : celui du lien, moins son allure.
+pub(crate) fn beside_link(root_open: &str, rpr: &str) -> Result<String> {
+    let (mut kids, _change) = children_of(root_open, rpr)?;
+    unlink(&mut kids);
+    let inner = ordered(kids, RPR_ORDER);
+    Ok(if inner.is_empty() { String::new() } else { format!("<w:rPr>{inner}</w:rPr>") })
+}
+
+/// Retire ce qui donne au texte d'un lien son allure : son style de caractère
+/// ou, comme l'écrit Google Docs, une couleur et un soulignement.
+fn unlink(kids: &mut Vec<Child>) {
+    if raw(kids, "rStyle").is_some() {
+        set(kids, "rStyle", None);
+    } else if raw(kids, "color").is_some() && raw(kids, "u").is_some() {
+        set(kids, "color", None);
+        set(kids, "u", None);
+    }
 }
 
 /// `w:rPr` d'un texte tapé : celui du passage voisin, ajusté par la mise en

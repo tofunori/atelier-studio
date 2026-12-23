@@ -5,6 +5,7 @@ use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
 use crate::format::StyleInfo;
 use crate::layout::{Look, Page, Styles};
+use crate::link::Links;
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
 use crate::walk::{self, Fmt, Kind};
@@ -159,6 +160,9 @@ pub struct Segment {
     /// Citation Zotero : son `citationID` (à passer à `edit_citation`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cite: Option<String>,
+    /// Lien : son adresse, ou `#signet` dans le document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     /// Image : relation (`/docx/media?rel=`), taille affichée en pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
@@ -330,7 +334,7 @@ fn mark_of(ppr: Option<roxmltree::Node>, segments: &[Segment], look: &Look, styl
     (!same).then_some(mark)
 }
 
-fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles) -> Segment {
+fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segment {
     let (kind, label) = match &p.kind {
         Kind::Text => ("text", None),
         Kind::Tab => ("tab", None),
@@ -349,6 +353,7 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles) -> Segment {
         comments: p.comments.clone(),
         whole: p.unit.is_some(),
         cite: p.cite.clone(),
+        link: p.link.as_ref().and_then(|l| crate::link::address_of(l, links)),
         media: p.media.as_ref().map(|m| m.rel.clone()),
         width: p.media.as_ref().filter(|m| m.cx > 0).map(|m| (m.cx / 9525) as u32),
         height: p.media.as_ref().filter(|m| m.cy > 0).map(|m| (m.cy / 9525) as u32),
@@ -411,7 +416,8 @@ struct Acc {
 }
 
 /// Paragraphes d'une histoire (corps, note, en-tête), suivis compris.
-fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, sheet: &Sheet, draw: &shapes::Cx, acc: &mut Acc) -> Result<Vec<Para>> {
+#[allow(clippy::too_many_arguments)]
+fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, sheet: &Sheet, draw: &shapes::Cx, links: &Links, acc: &mut Acc) -> Result<Vec<Para>> {
     let styles = &sheet.styles;
     let Some(root) = crate::story::container(doc, scope) else { return Ok(Vec::new()) };
     // Le corps compte aussi les suivis de sections (sectPr hors de body).
@@ -534,7 +540,7 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
                     acc.quotes.entry(*c).or_default().push_str(&piece.text);
                 }
             }
-            let seg = seg_of(piece, &look, styles);
+            let seg = seg_of(piece, &look, styles, links);
             let cut = drawn.iter().any(|(s, at, own)| *at == pi && !own && !s.floats());
             match segments.last_mut() {
                 Some(last) if !cut && last.kind == "text" && seg.kind == "text" && Segment { text: String::new(), ..last.clone() } == Segment { text: String::new(), ..seg.clone() } => {
@@ -619,13 +625,15 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     let mut acc = Acc::default();
     let page = crate::layout::page_in(&body_doc, &sheet.styles);
     let draw = shapes::Cx { styles: &sheet.styles, palette: &sheet.palette, page: page.as_ref(), numbers: Default::default() };
-    let mut paragraphs = story_paragraphs(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &mut acc)?;
+    let links = Links::read(docx, crate::DOCUMENT, &src)?;
+    let mut paragraphs = story_paragraphs(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &links, &mut acc)?;
 
     // Notes, numérotées dans l'ordre de leurs appels dans le corps.
     let mut notes = Vec::new();
     for (part, tag, label, letter) in [(FOOTNOTES, "footnote", "note", 'n'), (ENDNOTES, "endnote", "note de fin", 'e')] {
         let Some(nsrc) = docx.part(part)? else { continue };
         let ndoc = xml::parse(&nsrc)?;
+        let links = Links::read(docx, part, &nsrc)?;
         // Chaque partie compte ses listes pour elle.
         draw.numbers.replace(Numbers::default());
         let mut order: Vec<i64> = Vec::new();
@@ -648,7 +656,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
         for id in ids {
             let prefix = format!("{letter}{id}.");
-            let paras = story_paragraphs(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &mut acc)?;
+            let paras = story_paragraphs(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &links, &mut acc)?;
             let number = order.iter().position(|x| *x == id).map(|i| i + 1);
             notes.push(Note { id: format!("{letter}{id}"), kind: tag, number, paragraphs: paras });
         }
@@ -683,7 +691,8 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         let Some(hsrc) = docx.part(&part)? else { continue };
         let hdoc = xml::parse(&hsrc)?;
         draw.numbers.replace(Numbers::default());
-        let paras = story_paragraphs(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &mut acc)?;
+        let links = Links::read(docx, &part, &hsrc)?;
+        let paras = story_paragraphs(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &links, &mut acc)?;
         headers.push(HeaderFooter { id: name, kind, which, paragraphs: paras });
     }
 

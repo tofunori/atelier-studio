@@ -10,7 +10,7 @@ use crate::lists::ListFormat;
 use crate::margins::{self, Margins};
 use crate::review::{self, Decision};
 use crate::model::{DocModel, Segment};
-use crate::{Docx, Result, Signature, comments, edit, err, structure};
+use crate::{Docx, Result, Signature, comments, edit, err, link, structure};
 use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -67,6 +67,11 @@ pub enum Op {
     /// Format des numéros ou des puces des paragraphes, `all` : de toute leur
     /// liste.
     ListFormat { paragraphs: Vec<String>, format: ListFormat, #[serde(default)] all: bool },
+    /// Lien sur les caractères [start, end), ou à cette position avec le
+    /// texte `text` ; sur un lien, le change. `url` vide : le retire. Un lien
+    /// ne se suit pas, son texte si.
+    Link { paragraph: String, start: usize, end: usize, url: String, #[serde(default)] text: Option<String> },
+    LinkText { paragraph: Option<String>, find: String, occurrence: Option<usize>, url: String, #[serde(default)] text: Option<String> },
     /// Marges de la page, en points (jamais en suivi : une section n'a pas de
     /// place où montrer son ancien état).
     PageMargins { margins: Margins },
@@ -161,6 +166,7 @@ impl Op {
             Op::DeleteComment { .. } => "suppression de commentaire",
             Op::FormatRange { .. } | Op::FormatText { .. } | Op::FormatParagraph { .. } | Op::Indent { .. } => "mise en forme",
             Op::List { .. } | Op::ListFormat { .. } => "liste",
+            Op::Link { .. } | Op::LinkText { .. } => "lien",
             Op::PageMargins { .. } => "marges",
             Op::InsertNote { .. } => "note",
             Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
@@ -266,18 +272,22 @@ fn designates(p: &crate::model::Para, r: &str) -> bool {
     p.id == r || (!pid.is_empty() && p.para_id.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(pid)))
 }
 
-/// Position juste après `find` (agent : « appel de note après tel mot »).
-pub fn place_after(docx: &mut Docx, paragraph: Option<&str>, find: &str, occurrence: Option<usize>) -> Result<(String, usize)> {
+/// Où est le passage `find` : son paragraphe, son début et sa fin.
+fn place_of(docx: &mut Docx, paragraph: Option<&str>, find: &str, occurrence: Option<usize>) -> Result<(String, usize, usize)> {
     let (p, occ) = locate(docx, paragraph, find, occurrence)?;
     let model = docx.model()?;
     let Some(para) = model.all_paragraphs().find(|x| designates(x, &p)) else {
         return err(format!("paragraphe {p} introuvable"));
     };
-    let k = occ.unwrap_or(1);
-    let Some((byte, _)) = para.text.match_indices(find).nth(k.saturating_sub(1)) else {
-        return err(format!("« {find} » introuvable dans {p}"));
-    };
-    Ok((para.id.clone(), para.text[..byte].chars().count() + find.chars().count()))
+    let (start, end) = edit::find_in(&para.text, find, occ, &p)?;
+    Ok((para.id.clone(), start, end))
+}
+
+/// Position juste après `find` (agent : « appel de note après tel mot ») ;
+/// la première fois, si le paragraphe donné le porte plusieurs fois.
+pub fn place_after(docx: &mut Docx, paragraph: Option<&str>, find: &str, occurrence: Option<usize>) -> Result<(String, usize)> {
+    let first = paragraph.filter(|p| !p.is_empty()).map(|_| 1);
+    place_of(docx, paragraph, find, occurrence.or(first)).map(|(p, _, end)| (p, end))
 }
 
 /// Applique `op` ; `tracked` = suivi des modifications, signé `sig`.
@@ -352,6 +362,11 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             json!({})
         }
         Op::List { paragraphs, set } => json!({"changed": list_edit::set_list(docx, paragraphs, *set, tracked, sig)?}),
+        Op::Link { paragraph, start, end, url, text } => json!(link::set(docx, paragraph, *start, *end, url, text.as_deref(), tracked, sig)?),
+        Op::LinkText { paragraph, find, occurrence, url, text } => {
+            let (p, start, end) = place_of(docx, paragraph.as_deref(), find, *occurrence)?;
+            json!(link::set(docx, &p, start, end, url, text.as_deref(), tracked, sig)?)
+        }
         Op::PageMargins { margins } => json!({"changed": margins::set_margins(docx, margins)?}),
         Op::ListFormat { paragraphs, format, all } => json!({"changed": list_edit::set_format(docx, paragraphs, *format, *all, tracked, sig)?}),
         Op::Indent { paragraphs, by } => json!({"changed": list_edit::indent(docx, paragraphs, *by, tracked, sig)?}),
@@ -404,6 +419,13 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
 fn shape_note(sh: &crate::shapes::Shape) -> String {
     let text = sh.text().replace('\n', " / ");
     if text.is_empty() { format!("{{{}}}", sh.label()) } else { format!("{{{} : {text}}}", sh.label()) }
+}
+
+/// L'adresse se lit-elle déjà dans le texte du lien ? Les signets que Word
+/// pose lui-même (`_Ref…`, `_Toc…`) ne disent rien à personne.
+fn told(url: &str, shown: &[Segment]) -> bool {
+    let bare = |s: &str| s.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("mailto:").trim_end_matches('/').to_lowercase();
+    url.starts_with("#_") || shown.iter().map(|s| s.text.as_str()).collect::<String>().to_lowercase().contains(&bare(url))
 }
 
 fn para_line(p: &crate::model::Para) -> String {
@@ -495,6 +517,12 @@ fn para_line(p: &crate::model::Para) -> String {
             (Some(_), Some(id)) => { let _ = write!(line, "[-{body}-]#{id}"); }
             _ => line.push_str(&body),
         }
+        if let Some(url) = s.link.as_deref().filter(|_| p.segments.get(si + 1).is_none_or(|n| n.link != s.link)) {
+            let first = p.segments[..si].iter().rposition(|x| x.link != s.link).map_or(0, |k| k + 1);
+            if !told(url, &p.segments[first..=si]) {
+                let _ = write!(line, "{{lien : {url}}}");
+            }
+        }
     }
     for c in open {
         let _ = write!(line, "⟦/c{c}⟧");
@@ -560,6 +588,9 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
             out,
             "Listes : [puce] et [numéro 2.1] devant un paragraphe sont écrits par Word, qui les recompte lui-même ; ne jamais les taper dans le texte. Les mettre, les retirer ou changer de niveau : action format, avec paragraph et list."
         );
+    }
+    if model.all_paragraphs().any(|p| p.segments.iter().any(|s| s.link.is_some())) {
+        let _ = writeln!(out, "Liens : {{lien : adresse}} suit un texte qui mène à cette adresse ; elle n'est pas dans le texte. En poser, en changer, en retirer : action link.");
     }
     let _ = writeln!(out, "Notation : [+ajout+]#id, [-suppression-]#id, ⟦c#id⟧…⟦/c#id⟧ = passage commenté, {{citation <id> : …}} = citation Zotero vivante (la changer avec l'action cite et son id, jamais à la main), {{équation N : LaTeX}} = équation Word (objet OMML), la N-ième du paragraphe, écrite en LaTeX (la corriger avec l'action equation : paragraph, equation=N, latex) ; {{objet : …}} non retouchable ; {{image N : …}} et {{graphique Excel N : …}} = N-ième figure du paragraphe, à voir avec l'action images, à remplacer (replace_figure : paragraph, image=N, figure) ou effacer (delete_figure) ; {{zone de texte : …}} = texte d'un cadre posé sur la page (lignes séparées par /), non retouchable ici.\n");
     let mut shown = 0;

@@ -146,8 +146,8 @@ fn style_et_alignement_de_paragraphe() {
 
 // --------------------------------- mise en forme choisie avant de taper
 
-const BOLD: RunProps = RunProps { b: Some(true), i: None, u: None, strike: None, sup: None, sub: None, font: None, size: None, highlight: None, color: None, plain: None };
-const NONE: RunProps = RunProps { b: None, i: None, u: None, strike: None, sup: None, sub: None, font: None, size: None, highlight: None, color: None, plain: None };
+const BOLD: RunProps = RunProps { b: Some(true), i: None, u: None, strike: None, sup: None, sub: None, font: None, size: None, highlight: None, color: None, plain: None, linked: None };
+const NONE: RunProps = RunProps { b: None, i: None, u: None, strike: None, sup: None, sub: None, font: None, size: None, highlight: None, color: None, plain: None, linked: None };
 
 fn typed(d: &mut Docx, p: &str, at: usize, text: &str, props: Option<&RunProps>, tracked: bool) {
     edit::type_over(d, p, at, at, text, props, tracked, &sig("Thierry")).unwrap();
