@@ -1901,6 +1901,15 @@ async function timelineTests() {
     h3.tag.onclick();
   }
 
+  // un fichier aux fins de ligne Windows : l'éditeur n'a que des « \n »
+  {
+    const h = makeModuleHarness({ headText: "un\r\ndeux\r\ntrois\r\n" });
+    h.cm._v = "un\ndeux\nquatre\n"; h.ctx.__tick();
+    await sleep(0); await sleep(0); await sleep(0);
+    ok("fins de ligne Windows : le texte de départ est comparable à l'éditeur",
+      persistedState(h) && reopened(h).anchor?.text === "un\ndeux\ntrois\n", JSON.stringify(reopened(h).anchor?.text));
+  }
+
   // une écriture externe pendant une vue historique : retour au présent propre
   const h2 = makeModuleHarness({ headText: base });
   await sleep(0); await sleep(0);
@@ -1912,9 +1921,23 @@ async function timelineTests() {
   ok("timeline h2 : en voyage", h2.dv.isBusy());
   // l'hôte recharge (agent) : setValue puis push — le module doit lâcher tt
   h2.cm._v = s3;
-  h2.dv.push(s2, s3);
+  h2.dv.push(s2, s3, { source: "external-reload", status: "applied" });
   ok("timeline écriture externe : sortie du voyage", !h2.dv.isBusy());
   ok("timeline écriture externe : buffer = disque (pas d'écrasement)", h2.cm._v === s3);
+  // une sauvegarde pendant le voyage (compilation) : l'hôte enregistre le
+  // document, pas la vieille version affichée, et rien n'a changé l'éditeur
+  const h4 = makeModuleHarness({ headText: base });
+  await sleep(0); await sleep(0);
+  h4.cm._v = s1; h4.dv.push(base, s1);
+  h4.cm._v = s2; h4.dv.push(s1, s2);
+  h4.cm._v = s3; // retouche pas encore enregistrée
+  h4.tag.onclick();
+  const nav4 = h4.nav();
+  nav4.prev.onclick(); nav4.prev.onclick();
+  ok("timeline sauvegarde : une vieille version est affichée", h4.dv.isBusy() && h4.cm._v !== s3, h4.cm._v);
+  ok("timeline sauvegarde : le document à enregistrer reste le vrai", h4.dv.documentText() === s3, h4.dv.documentText());
+  h4.dv.push(s2, s3, { source: "user-save", status: "applied" });
+  ok("timeline sauvegarde : le document revient à l'écran", !h4.dv.isBusy() && h4.cm._v === s3, h4.cm._v);
 
   // fichier NON SUIVI (pas de HEAD) : « tout » doit rester CUMULATIF (1ʳᵉ snapshot
   // → buffer), pas seulement le dernier delta — bug « je ne vois que Smith2020 »
@@ -2406,6 +2429,32 @@ async function durableReviewTests() {
     ok("revue durable : seule la décision locale non acquittée est rejouée",
       ops.length === 1 && ops[0].id === "i-1" && ops[0].review?.baseHash === sha256(localAdjusted)
         && ops[0].texts?.[sha256(localAdjusted)] === localAdjusted, JSON.stringify(h.posts));
+  }
+
+  // Le même document ouvert deux fois : ce que l'auteur enregistre dans une
+  // vue n'est pas une proposition d'agent dans l'autre.
+  for (const [what, source, shown] of [
+    ["enregistrée par l'auteur", "user-save", false], ["écrite par l'agent", "external-reload", true],
+  ] as const) {
+    const base = "avant deux vues\n", after = "apres deux vues\n";
+    const h = makeModuleHarness({ individualReview: true, headText: null, server: journalOf(base, [], base) });
+    h.cm.hasNativeMergeDiff = true;
+    h.cm.showMergeDiff = onePoint;
+    h.cm._v = base; h.ctx.__tick();
+    await sleep(0); await sleep(0); await sleep(0);
+    // L'autre vue a déjà raconté l'écriture quand celle-ci la voit sur le disque.
+    const other = newJournal();
+    other.absorb(h.server.state());
+    saveStep(other, step("autre-vue", base, after, Date.now(), source));
+    const batch = other.batch()!;
+    h.server.post(JSON.parse(JSON.stringify({ expectedRevision: other.revision, ops: batch.ops })));
+    h.cm._v = after;
+    h.dv.push(base, after, { source: "external-reload", status: "applied" });
+    await sleep(0); await sleep(0); await sleep(0);
+    ok(`deux vues : une écriture ${what} n'est racontée qu'une fois`,
+      persistedInterventions(h).length === 1 && h.server.steps[0]?.id === "autre-vue", JSON.stringify(h.server.steps));
+    ok(`deux vues : la revue ${shown ? "reste ouverte" : "se referme"} quand elle est ${what}`,
+      h.dv.isShown() === shown && h.cm._v === after, JSON.stringify({ shown: h.dv.isShown(), notes: h.notes }));
   }
 }
 

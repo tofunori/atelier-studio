@@ -1018,6 +1018,17 @@ export function createStudioEditor(parent, opts) {
   editorDocument.addEventListener("pointerup", onSelectionGestureEnd, true);
   editorDocument.addEventListener("mouseup", onSelectionGestureEnd, true);
   editorDocument.addEventListener("pointercancel", onSelectionGestureEnd, true);
+  editorDocument.addEventListener("contextmenu", onSelectionGestureEnd, true);
+  // Le clavier ne trouve jamais un texte en attente. Quand la fin du geste se
+  // perd (bouton relâché hors de la page), ce qui se tapait ensuite partait
+  // d'un vieux document, puis le remplacement l'effaçait.
+  const settleBeforeInput = (event: Event) => {
+    if (/^(Shift|Control|Alt|Meta)$/.test((event as KeyboardEvent).key)) return;
+    selectionGestureActive = false;
+    flushPendingGestureWork();
+  };
+  editorDocument.addEventListener("keydown", settleBeforeInput, true);
+  editorDocument.addEventListener("beforeinput", settleBeforeInput, true);
 
   const applyDocumentValue = (text: string, preservedScrollState = null) => {
     const nextText = view.state.toText(String(text ?? ""));
@@ -1100,6 +1111,8 @@ export function createStudioEditor(parent, opts) {
     getValue: () => doc().toString(),
     setValue: replaceDocumentPreservingView,
     deferWhileSelecting,
+    /** Une sélection est en cours à la souris : le texte ne doit pas bouger. */
+    isSelecting: () => selectionGestureActive || pendingDocumentValue != null,
     getLine: (n: number) => (n >= 0 && n < doc().lines ? doc().line(n + 1).text : ""),
     lineCount: () => doc().lines,
     lastLine: () => doc().lines - 1,
@@ -1369,6 +1382,9 @@ export function createStudioEditor(parent, opts) {
       editorDocument.removeEventListener("pointerup", onSelectionGestureEnd, true);
       editorDocument.removeEventListener("mouseup", onSelectionGestureEnd, true);
       editorDocument.removeEventListener("pointercancel", onSelectionGestureEnd, true);
+      editorDocument.removeEventListener("contextmenu", onSelectionGestureEnd, true);
+      editorDocument.removeEventListener("keydown", settleBeforeInput, true);
+      editorDocument.removeEventListener("beforeinput", settleBeforeInput, true);
       if (pendingDocumentFrame != null) {
         const cancel = editorDocument.defaultView?.cancelAnimationFrame;
         if (typeof cancel === "function") cancel(pendingDocumentFrame as number);

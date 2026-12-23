@@ -167,6 +167,8 @@ export class VersionJournal {
     this.revision = Number(data.revision) || 0;
 
     const known = new Map(this.steps.map((step) => [step.id, step]));
+    // Le serveur connaît un état du fichier qui ne vient pas d'ici.
+    const told = data.current && data.current.hash !== this.kept.current ? data.current.hash : null;
     const theirs = (data.interventions as Record<string, any>[]).map((it) => {
       this.unsentSteps.delete(it.id);
       const same = known.get(it.id);
@@ -174,7 +176,13 @@ export class VersionJournal {
         : this.stepOf(it.id, it.fromHash, it.toHash, dateOf(it.ts), it.source, it.status);
     });
     this.list = theirs;
-    for (const step of ours) if (this.unsentSteps.has(step.id)) this.insert(step);
+    const seen: [JournalStep, JournalStep][] = [];
+    for (const step of ours) {
+      if (!this.unsentSteps.has(step.id)) continue;
+      const twin = step.toHash === told && theirs.filter((other) => other.toHash === told && !known.has(other.id)).at(-1);
+      if (twin) seen.push([step, twin]);
+      else this.insert(step);
+    }
 
     this.snapshots = ((data.legacySnapshots ?? []) as Record<string, any>[])
       .map((it) => this.markAt(it.hash, dateOf(it.ts), {label: String(it.label)}));
@@ -184,7 +192,15 @@ export class VersionJournal {
     this.current = this.later(this.current, current);
     this.milestone = this.later(this.milestone, milestone);
     this.absorbReview((data.review ?? {}) as Record<string, any>);
+    for (const [step, twin] of seen) this.merge(step, twin);
     return true;
+  }
+
+  /** La même écriture, déjà racontée par une autre vue du document : un pas
+   * suffit. Enregistrée ici par l'auteur, elle n'est pas à décider là-bas. */
+  private merge(step: JournalStep, twin: JournalStep): void {
+    this.unsentSteps.delete(step.id);
+    if (step.source === "user-save" && twin.source !== "user-save" && !this.review.has(twin.id)) this.accept(twin);
   }
 
   /** Le plus récent du nôtre et de celui du serveur ; à égalité, le nôtre. */

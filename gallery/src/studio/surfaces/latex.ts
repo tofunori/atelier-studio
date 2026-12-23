@@ -53,6 +53,7 @@ import {
   addRecentStudioFile,
   attachEditorSelection,
   createDiskMerge,
+  createDocumentDisk,
   createDocumentSession,
   createDraftKeeper,
   createEditorWrapController,
@@ -83,12 +84,6 @@ interface LatexSurfaceEditor extends StudioEditor {
   getGutterElement(): HTMLElement;
   defaultCharWidth(): number;
   clearGutter(gutter: string): void;
-}
-
-interface LatexCodeResponse {
-  text?: string;
-  mtime?: number;
-  error?: string;
 }
 
 interface TexRootResponse {
@@ -596,8 +591,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     if (!isAutoRewrapEnabled(win.localStorage) || typeof win.__rewrapAll !== "function") return;
     try {
       if (win.__rewrapAll()) {
-        ensureSession().markClean(editor?.getValue() || "");
-        dirtyDot.style.display = "none";
+        ensureSession().markClean();
         setState("ok", "rechargé + rewrap (baseline à jour)");
       }
     } catch { /* preserve the external disk version even if formatting fails */ }
@@ -608,11 +602,14 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   // Avant (2026-09-11) : « when-clean » attendait ⌘S/compilation, et la
   // sauvegarde rechargeait le disque en jetant les retouches (Thierry).
   const mergeDiskChange = createDiskMerge(() => win.Diff, path);
+  // Ce qui s'enregistre et se compile est toujours le document, même pendant
+  // que l'éditeur en montre une vieille version.
+  const documentText = (): string => diff.documentText() ?? "";
   // Brouillon de secours : le tampon modifié survit au démontage de l'iframe
   // et revient, modifié, à la réouverture (audit 2026-10-18, problème 1).
   const drafts = createDraftKeeper({
     path,
-    getText: () => editor?.getValue() || "",
+    getText: documentText,
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
     postToHost: dependencies.postToHost,
@@ -622,27 +619,9 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     if (session) return session;
     if (!path) throw new Error("No file path");
     session = createDocumentSession({
-      read: async () => {
-        const response = await win.fetch(`/code?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as LatexCodeResponse;
-        if (result.error || typeof result.text !== "string") throw new Error(result.error || `HTTP ${response.status}`);
-        return {text: result.text, mtime: Number(result.mtime)};
-      },
-      stat: async () => {
-        const response = await win.fetch(`/statfile?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as {mtime?: number};
-        const mtime = Number(result.mtime);
-        return Number.isFinite(mtime) ? mtime : null;
-      },
-      write: async (text, mtime) => {
-        const response = await win.fetch("/codesave", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({path, text, mtime}),
-        });
-        return response.json();
-      },
-      getText: () => editor?.getValue() || "",
+      ...createDocumentDisk(path, (input, init) => win.fetch(input, init)),
+      getText: documentText,
+      busy: () => diff.isBusy() || Boolean(editor?.isSelecting?.()),
       applyText: (text) => { if (editor) editor.setValue(text); else initializeEditor(text); },
       externalReload: "when-clean",
       merge: mergeDiskChange,
@@ -656,11 +635,9 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       onEvent: (event) => {
         if (event.kind === "loaded") {
           addRecentStudioFile(path, win.localStorage);
-          dirtyDot.style.display = "none";
           csv.activate();
           setState("ok", "loaded");
         } else if (event.kind === "saved") {
-          dirtyDot.style.display = "none";
           stickyNotice = false;
           setState("ok", "saved");
           if (event.previousText !== null && event.previousText !== event.snapshot.text) {
@@ -671,7 +648,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           // d'agent — compiler presque tout de suite.
           scheduleAutoCompile(USER_SAVE_COMPILE_DELAY_MS);
         } else if (event.kind === "external-reload") {
-          dirtyDot.style.display = "none";
           setState("ok", "version de l'agent rechargée");
           if (event.previousText !== event.snapshot.text) {
             diff.push(event.previousText, event.snapshot.text, {source: "external-reload", status: "applied"});
@@ -680,8 +656,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           csv.onDocumentChanged();
           scheduleAutoCompile();
         } else if (event.kind === "external-merge") {
-          const stillDirty = ensureSession().state.dirty;
-          dirtyDot.style.display = stillDirty ? "inline" : "none";
           setState("hint", "version de l'agent fusionnée avec tes retouches");
           if (event.previousText !== event.text) {
             diff.push(event.previousText, event.text, {source: "external-merge", status: "applied"});
@@ -694,7 +668,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           if (event.snapshot && event.previousText != null && event.previousText !== event.snapshot.text) {
             diff.push(event.previousText, event.snapshot.text, {source: "external-conflict", status: "applied"});
           }
-          dirtyDot.style.display = "inline";
           setState("err", event.message);
         } else if (event.kind === "error") setState("err", event.message);
       },
@@ -790,7 +763,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         ensureSession().markDirty();
         drafts.noteChange();
         ensurePdfSync().noteEdit();
-        dirtyDot.style.display = "inline";
         stickyNotice = false;
         setState("dirty", "modified");
       }
@@ -927,7 +899,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     : null;
   const compileCoordinator = createLatexCompileCoordinator({
     isTex,
-    getText: () => editor?.getValue() || "",
+    getText: documentText,
     isDirty: () => ensureSession().state.dirty,
     save,
     requestCompile: async (force = false) => {
@@ -1031,18 +1003,10 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       return reader.revealChange(line, index, total);
     },
     restoreText: async (text) => {
-      if (!path) return false;
-      const currentSession = ensureSession();
-      const response = await win.fetch("/codesave", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({path, text, mtime: currentSession.state.mtime}),
-      });
-      const result = await response.json() as LatexCodeResponse;
-      if (result.error || !Number.isFinite(Number(result.mtime))) return false;
-      currentSession.acceptSaved({text, mtime: Number(result.mtime)}, true);
-      dirtyDot.style.display = "none";
+      if (!path || !await ensureSession().replace(text)) return false;
       setState("ok", "version restaurée");
+      // Le PDF montrait encore le passage refusé.
+      scheduleAutoCompile();
       return true;
     },
     enableSelectionQuote: true,
@@ -1170,7 +1134,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   if (!isTex) configureNonTexCompatibility();
   win.setInterval(() => {
     if (win.document.hidden) return; // onglet masqué : aucune sonde
-    if (editor && !diff.isBusy()) void ensureSession().pollOnce();
+    if (editor) void ensureSession().pollOnce();
   }, 2000);
   if (path && isPdfMode) {
     doc.body.classList.add("pdfmode");

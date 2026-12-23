@@ -204,9 +204,10 @@ test('external reload during an active drag does not expand the selection or res
     // Keep the endpoint in the same viewport coordinates. Recomputing a
     // document coordinate after the reload would itself ask WebKit to scroll
     // to an off-screen line and would conflate the test with pointer autoscroll.
-    // The editor deliberately applies the pending document after mouseup; wait
-    // for the watcher to call setValue while the button remains down.
-    await expect.poll(() => page.evaluate(() => window.__setValueCalls), {timeout: 7000}).toBeGreaterThan(0);
+    // La sonde passe toutes les deux secondes : elle laisse le geste finir, et
+    // le texte de l'agent n'entre qu'une fois le bouton relâché.
+    await page.waitForTimeout(2500);
+    expect(await page.evaluate(() => window.__setValueCalls), 'rien ne bouge sous le geste').toBe(0);
     await page.mouse.move(toPoint.x, toPoint.y, {steps: 8});
     await page.mouse.up();
     await expect.poll(() => page.evaluate(() => cm.getValue().includes('externally updated')), {timeout: 7000}).toBe(true);

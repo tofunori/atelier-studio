@@ -4,6 +4,7 @@ import {
   addRecentStudioFile,
   attachEditorSelection,
   createDiskMerge,
+  createDocumentDisk,
   createDocumentSession,
   createDraftKeeper,
   formatDraftTime,
@@ -33,12 +34,6 @@ export interface CodeSurface {
   load(): Promise<unknown>;
   save(): Promise<boolean>;
   diff: StudioDiffController;
-}
-
-interface CodeResponse {
-  text?: string;
-  mtime?: number;
-  error?: string;
 }
 
 export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): CodeSurface {
@@ -104,11 +99,14 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
   });
   const postToHost = (payload: Record<string, unknown>): void =>
     (win as Window & {__atelierPost?(p: Record<string, unknown>): void}).__atelierPost?.(payload);
+  // Ce qui s'enregistre est toujours le document, même pendant que l'éditeur
+  // en montre une vieille version.
+  const documentText = (): string => diff.documentText() ?? "";
   // Brouillon de secours : le tampon modifié survit au démontage de l'iframe
   // et revient, modifié, à la réouverture (audit 2026-10-18, problème 1).
   const drafts = createDraftKeeper({
     path,
-    getText: () => editor?.getValue() || "",
+    getText: documentText,
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
     postToHost,
@@ -118,27 +116,9 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     if (session) return session;
     if (!path) throw new Error("No file path");
     session = createDocumentSession({
-      read: async () => {
-        const response = await win.fetch(`/code?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as CodeResponse;
-        if (result.error || typeof result.text !== "string") throw new Error(result.error || "Invalid code response");
-        return {text: result.text, mtime: Number(result.mtime)};
-      },
-      stat: async () => {
-        const response = await win.fetch(`/statfile?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as {mtime?: number};
-        const mtime = Number(result.mtime);
-        return Number.isFinite(mtime) ? mtime : null;
-      },
-      write: async (text, mtime) => {
-        const response = await win.fetch("/codesave", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({path, text, mtime}),
-        });
-        return response.json();
-      },
-      getText: () => editor?.getValue() || "",
+      ...createDocumentDisk(path, (input, init) => win.fetch(input, init)),
+      getText: documentText,
+      busy: () => diff.isBusy() || Boolean(editor?.isSelecting?.()),
       applyText: (text) => {
         if (editor) editor.setValue(text);
         else initializeEditor(text);
@@ -157,7 +137,9 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
           csv.activate();
           setState("saved", "");
         } else if (event.kind === "saved") {
-          setState("saved", `Enregistré à ${at()}`, true);
+          // Des mots tapés pendant l'écriture restent à enregistrer.
+          if (session!.state.dirty) setState("dirty", "Modifié");
+          else setState("saved", `Enregistré à ${at()}`, true);
           if (event.previousText !== null && event.previousText !== event.snapshot.text) {
             diff.push(event.previousText, event.snapshot.text, {source: "user-save", status: "applied"});
           }
@@ -244,16 +226,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     path,
     notify: (message) => setState("saved", message),
     restoreText: async (text) => {
-      if (!path) return false;
-      const currentSession = ensureSession();
-      const response = await win.fetch("/codesave", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({path, text, mtime: currentSession.state.mtime}),
-      });
-      const result = await response.json() as CodeResponse;
-      if (result.error || !Number.isFinite(Number(result.mtime))) return false;
-      currentSession.acceptSaved({text, mtime: Number(result.mtime)}, true);
+      if (!path || !await ensureSession().replace(text)) return false;
       setState("saved", "version restaurée");
       return true;
     },
@@ -289,7 +262,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
   });
   win.setInterval(() => {
     if (win.document.hidden) return; // onglet masqué : aucune sonde
-    if (editor && !diff.isBusy()) void ensureSession().pollOnce();
+    if (editor) void ensureSession().pollOnce();
   }, 2000);
   const load = async (): Promise<unknown> => {
     if (!path) return null;

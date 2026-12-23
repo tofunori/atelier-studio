@@ -333,6 +333,12 @@ const createDiffVersions = function(opts){
       // L'intervention affichée le reste ; la revue vivante reste la dernière.
       const now = interList(), at = individualReview && wasLast ? now.length - 1 : now.findIndex(it => it.id === current);
       if(at >= 0) navMode = at;
+      // Une autre vue du fichier a raconté la suite, ou la même écriture : la
+      // revue ouverte la suit, et se ferme s'il n'y a plus rien à décider.
+      if(shown && individualReview && wasLast && !tt && now[navMode]?.id !== current){
+        if(pendingAgentSpan(now)) showStep(navMode, {navigate: false});
+        else toggle(false);
+      }
     }
     updateNav();
     return true;
@@ -1629,9 +1635,13 @@ const createDiffVersions = function(opts){
     return journal.record({id: newId(ts), before, after, ts, ...normalizeMeta(meta)});
   }
   function push(before, after, meta: { source: string; }){
-    // une écriture arrive pendant une vue historique : revenir au présent
-    // d'abord (le buffer réel vient d'être remplacé par l'hôte)
-    if(tt){ tt = null; navMode = -1; extCmp = null; }
+    // Une écriture arrive pendant une vue historique : revenir au présent.
+    // Quand elle vient du disque, l'hôte a déjà mis le nouveau texte dans
+    // l'éditeur ; une sauvegarde, elle, n'y a rien changé.
+    if(tt){
+      if(AGENT_SOURCES.has(meta?.source)) tt = null; else ttExit();
+      navMode = -1; extCmp = null;
+    }
     // La valeur par défaut maintient les anciens appelants pendant la transition;
     // Task 3 rendra chaque source externe explicite dans les deux éditeurs.
     if(!record(before, after, meta)) return;
@@ -1934,7 +1944,7 @@ const createDiffVersions = function(opts){
         rows.push({label: it.sha, msg: it.msg, sha: it.sha, ts: it.ts, text: async () => {
           const r = await fetch("/gitshow?path=" + encodeURIComponent(path) + "&sha=" + it.sha);
           const j = await r.json();
-          return (j && j.ok) ? j.text : null;
+          return (j && j.ok) ? editorLines(j.text) : null;
         }});
       }
       if(!rows.length){
@@ -2147,6 +2157,9 @@ const createDiffVersions = function(opts){
     pendingRebase = null;
     applyGitBase(next);
   }
+  // L'éditeur ne connaît que « \n » : un fichier aux fins de ligne Windows
+  // différerait sinon de git à chaque ligne.
+  const editorLines = (text) => text.replace(/\r\n?/g, "\n");
   async function fetchHead(){
     try{
       const requested = requestedBase ? "&base=" + encodeURIComponent(requestedBase) : "";
@@ -2161,14 +2174,14 @@ const createDiffVersions = function(opts){
       }
       if(!j || !j.ok || typeof j.text !== "string"){ return false; }
       gitRepo = true; gitTracked = true; updateTrackUi();
-      const changed = headText !== j.text;
+      const text = editorLines(j.text), changed = headText !== text;
       const prevSha = baseVersion && baseVersion.head ? (baseVersion.sha || "") : "";
       headSha = j.sha || "";
-      headText = j.text;
+      headText = text;
       if(!baseGitLocked){
         baseTs = (Number(j.ts) || 0) * 1000; // première base Git de la session
-        baseVersion = {before: j.text, ts: null, head: true, sha: headSha};
-        journal.anchorAt(j.text, {kind: "git", sha: headSha});
+        baseVersion = {before: text, ts: null, head: true, sha: headSha};
+        journal.anchorAt(text, {kind: "git", sha: headSha});
         baseGitLocked = true;
         arm();
         if(shown) render();
@@ -2177,7 +2190,7 @@ const createDiffVersions = function(opts){
         // sha ne bouge donc pas à chaque tour d'agent. La base suit le dépôt :
         // ce qui vient d'être committé quitte le cumul et le ruban.
         // Base explicite (?base=…, visionneuse de diff) : jamais rebasée.
-        const next = {text: j.text, sha: headSha, ts: (Number(j.ts) || 0) * 1000};
+        const next = {text, sha: headSha, ts: (Number(j.ts) || 0) * 1000};
         if(tt || navMode >= 0) pendingRebase = next;
         else applyGitBase(next);
       } else if(changed && extCmp && extCmp.head){
@@ -2299,7 +2312,8 @@ const createDiffVersions = function(opts){
 
   // isBusy : vue historique active (buffer temporairement remplacé) — les hôtes
   // doivent suspendre leur rechargement-disque automatique pendant ce temps
-  return { push, compareExternal, isEquivalent: equivalent, isShown: () => shown, isBusy: () => !!tt || reviewBusy };
+  return { push, compareExternal, isEquivalent: equivalent, isShown: () => shown, isBusy: () => !!tt || reviewBusy,
+    documentText: () => getCm() ? liveText() : null };
 };
 window.DiffVersions = createDiffVersions;
 export type DiffVersionsApi = typeof createDiffVersions;

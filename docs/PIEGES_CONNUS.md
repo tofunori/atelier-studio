@@ -595,6 +595,43 @@ l'étage A de `diff_suite.mts` (le vrai journal contre le vrai serveur,
 keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
 (`versions_server.mts`) est comparé au vrai, réponse par réponse.
 
+## 21. Enregistrer, sonder, montrer une vieille version : trois gestes qui se croisent (2026-12-23)
+
+**Symptômes**, tous reproduits dans la vraie page :
+- compiler (⌘B, ou la compilation automatique) pendant qu'une vieille version
+  était affichée (`‹`) **écrivait la vieille version** par-dessus le document ;
+- sur un disque lent, les mots de l'auteur passaient pour ceux de l'agent, et un
+  paragraphe pouvait être doublé, à l'écran et dans le fichier ;
+- un bouton de souris relâché hors de la fenêtre : le texte de l'agent restait
+  en attente ; ⌘S l'écrasait, puis son arrivée effaçait les mots tapés ;
+- le fichier supprimé ailleurs, ou une réponse perdue, bloquait ⌘S pour de bon.
+
+**Règles** (`gallery/src/studio/core/document_session.ts`)
+- Une seule écriture à la fois ; la suivante part avec la date que la précédente
+  a reçue. Deux ⌘S pendant une écriture n'en font qu'une de plus.
+- Une sonde qui croise une écriture ne conclut rien : elle a pu lire le fichier
+  avant, et la date après.
+- Un texte envoyé sans réponse reste **le nôtre** : retrouvé sur le disque, il
+  n'est ni un conflit, ni une écriture d'agent.
+- `getText()` rend le document **tel qu'il sera enregistré**
+  (`diff.documentText()`), jamais ce que l'écran montre : `cm.getValue()` peut
+  être une vieille version. Tout ce qui écrit (enregistrer, compiler, brouillon)
+  passe par là.
+- `busy()` : une vieille version affichée ou une sélection en cours suspend la
+  sonde. Le texte de l'agent entre à la sonde suivante, jamais sous le geste.
+- Une touche termine le geste de souris resté ouvert (`settleBeforeInput`,
+  `studio_editor.ts`) avant d'être traitée.
+- Les fins de ligne Windows sont rendues au fichier comme elles étaient ;
+  l'éditeur, git et le journal ne comparent que des « \n ».
+- Deux vues du même document : la même écriture ne se raconte qu'une fois
+  (`VersionJournal.absorb`) ; sinon l'auteur aurait à accepter ses propres mots.
+- Chaque demande a une limite de temps (`document_disk.ts`).
+
+**Vérification** : `document_session.test.mts` ;
+`document_session_simulation.test.mts` joue des séances au hasard (frappe, ⌘S,
+agent, disque lent, réponses perdues, vieilles versions) et compte chaque mot ;
+la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

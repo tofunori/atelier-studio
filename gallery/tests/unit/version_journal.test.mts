@@ -111,6 +111,40 @@ test("une autre vue a écrit entre-temps : les deux histoires se rejoignent", ()
   assert.equal(server.text(server.current!.hash), one, "l'écriture la plus récente est l'état courant");
 });
 
+test("deux vues du même document : une écriture ne se raconte qu'une fois", () => {
+  const server = new FakeVersions("/x/m.tex", {revision: 3, base: PAPER, current: PAPER});
+  const left = open(server), right = open(server);
+  const one = edit(PAPER, 1, "auteur"), two = edit(one, 2, "agent");
+  // L'auteur enregistre à gauche ; la vue de droite relit le fichier.
+  save(left, "gauche", PAPER, one, 20);
+  save(right, "droite", PAPER, one, 21, "external-reload");
+  flush(left, server);
+  flush(right, server);
+  assert.deepEqual(server.steps.map((step) => [step.id, step.source]), [["gauche", "user-save"]]);
+  assert.deepEqual(story(right).map(([id]) => id), ["gauche"], "rien à décider à droite");
+  // L'agent écrit : les deux vues le voient, une seule le raconte.
+  save(right, "agent-d", one, two, 30, "external-reload");
+  save(left, "agent-g", one, two, 31, "external-reload");
+  flush(right, server);
+  flush(left, server);
+  assert.deepEqual(server.steps.map((step) => step.id), ["gauche", "agent-d"]);
+  assert.equal(left.decision("agent-d"), null, "ce que l'agent a écrit reste à décider");
+});
+
+test("deux vues : la mienne enregistre, l'autre l'a déjà raconté comme venu d'ailleurs", () => {
+  const server = new FakeVersions("/x/m.tex", {revision: 3, base: PAPER, current: PAPER});
+  const left = open(server), right = open(server);
+  const one = edit(PAPER, 1, "auteur");
+  save(right, "droite", PAPER, one, 21, "external-reload");
+  save(left, "gauche", PAPER, one, 20);
+  flush(right, server);
+  flush(left, server);
+  assert.deepEqual(server.steps.map((step) => step.id), ["droite"]);
+  assert.equal(left.decision("droite")?.accepted, true);
+  const reread = open(server);
+  assert.equal(reread.decision("droite")?.accepted, true, "l'auteur n'a pas à accepter ses propres mots");
+});
+
 test("écrits à la même milliseconde, c'est l'état d'ici qui reste courant", () => {
   const server = new FakeVersions("/x/m.tex", {revision: 1, base: PAPER, current: PAPER});
   const left = open(server), right = open(server);
@@ -349,11 +383,20 @@ test("au hasard : trois vues, un serveur qui oublie, refuse et coupe", () => {
       view.anchorAt(PAPER);
       const what = dice(12);
       if (what < 6) {
-        const next = edit(disk, dice(40), `t${turn}`), id = `v${at}-${String(++count).padStart(3, "0")}`;
+        const i = dice(40), id = `v${at}-${String(++count).padStart(3, "0")}`;
+        const next = disk.replace(new RegExp(`Paragraphe ${i}( t\\d+)? :`), `Paragraphe ${i} t${turn} :`);
         // Deux pas peuvent porter la même milliseconde.
         view.record({id, before: disk, after: next, ts: clock += dice(3), source: dice(3) ? "user-save" : "external-reload", status: "applied"});
         view.setCurrent(next, clock + turn / 100);
         written.set(id, [disk, next]);
+        if (!dice(3)) {
+          // Une autre vue du même document le voit sur le disque.
+          const other = views[(at + 1) % 3]!;
+          other.record({id: `${id}-vu`, before: disk, after: next, ts: clock, source: "external-reload", status: "applied"});
+          other.setCurrent(next, clock + turn / 100);
+          written.set(`${id}-vu`, [disk, next]);
+          drafts[(at + 1) % 3] = other.draft();
+        }
         disk = next;
       } else if (what === 6 && view.steps.length) {
         const step = view.steps[dice(view.steps.length)]!;
@@ -380,7 +423,11 @@ test("au hasard : trois vues, un serveur qui oublie, refuse et coupe", () => {
     const there = new Map(server.steps.map((step) => [step.id, step]));
     for (const [id, [before, after]] of written) {
       const step = there.get(id);
-      if (!step) { assert.ok(forgotten.has(id), `${seed} : ${id} perdu`); continue; }
+      if (!step) {
+        const told = server.steps.some((other) => other.toHash === sha256(after));
+        assert.ok(told || forgotten.has(id) || forgotten.has(id.replace("-vu", "")) || forgotten.has(`${id}-vu`), `${seed} : ${id} perdu`);
+        continue;
+      }
       assert.equal(server.text(step.fromHash), before);
       assert.equal(server.text(step.toHash), after);
     }

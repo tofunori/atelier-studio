@@ -64,6 +64,8 @@ export interface StudioEditor {
   readonly hasNativeMergeDiff?: boolean;
   getValue(): string;
   setValue(value: string): void;
+  /** Une sélection est en cours à la souris : le texte ne doit pas bouger. */
+  isSelecting?(): boolean;
   getSelection(): string;
   getCursor(which?: "from" | "to" | "anchor" | "head"): StudioPosition;
   setCursor(position: StudioPosition): void;

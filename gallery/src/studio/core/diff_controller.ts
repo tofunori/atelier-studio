@@ -6,6 +6,9 @@ export interface StudioDiffJournal {
   push(before: string, after: string, metadata?: Record<string, unknown>): unknown;
   isShown(): boolean;
   isBusy(): boolean;
+  /** Le texte du document, même quand l'éditeur en montre une vieille version ;
+   *  `null` sans éditeur. */
+  documentText(): string | null;
 }
 
 export interface StudioDiffFactoryOptions {
@@ -179,6 +182,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     push: journal.push.bind(journal),
     isShown: journal.isShown.bind(journal),
     isBusy: journal.isBusy.bind(journal),
+    documentText: journal.documentText.bind(journal),
     destroy: () => {
       if (bindTimer !== null) win.clearTimeout(bindTimer);
       boundHost?.removeEventListener("mouseup", onHostMouseUp);

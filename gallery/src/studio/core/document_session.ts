@@ -22,9 +22,9 @@ export type DocumentSessionEvent =
   /** Version disque fusionnée sur un buffer sale : `previousText` = buffer
    * avant, `text` = buffer après (delta disque appliqué), `snapshot` = disque. */
   | {kind: "external-merge"; snapshot: DocumentSnapshot; previousText: string; text: string}
-  /** `snapshot` : version disque qui a provoqué le conflit, quand elle a pu
-   * être lue — l'éditeur la verse à l'historique, le tampon reste intact.
-   * `previousText` : la base connue avant ce conflit. */
+  /** `snapshot` : version disque qui a provoqué le conflit, la première fois
+   * qu'elle est lue — l'éditeur la verse à l'historique, le tampon reste
+   * intact. `previousText` : la base connue avant ce conflit. */
   | {kind: "conflict"; message: string; mtime?: number; snapshot?: DocumentSnapshot; previousText?: string | null}
   | {kind: "error"; message: string};
 
@@ -49,8 +49,13 @@ export interface DocumentSessionOptions {
    * télécharge le texte complet que si le mtime a réellement bougé. */
   stat?: () => Promise<number | null>;
   write(text: string, mtime: number): Promise<DocumentWriteResult>;
+  /** Le document tel qu'il sera enregistré, même quand l'éditeur en montre une
+   * vieille version. */
   getText(): string;
   applyText(text: string, reason: DocumentApplyReason): void;
+  /** L'écran ne peut pas changer de texte maintenant (vieille version affichée,
+   * sélection en cours) : ce qui arrive du disque attend la sonde suivante. */
+  busy?(): boolean;
   onEvent?(event: DocumentSessionEvent): void;
   /** Appelé à chaque passage modifié ↔ enregistré (publication vers l'hôte,
    * brouillon de secours). */
@@ -78,6 +83,9 @@ export interface DocumentSessionState {
   mtime: number;
   baseline: string | null;
 }
+
+export const FILE_GONE_MESSAGE =
+  "le fichier n'existe plus sur le disque : enregistre de nouveau pour le recréer avec ce texte";
 
 export const CONFLICT_KEPT_MESSAGE =
   "conflit : le fichier a changé sur le disque au même endroit — tes retouches sont gardées et la version du disque est dans l'historique ; ⌘S de nouveau pour garder ta version";
@@ -134,12 +142,42 @@ function validSnapshot(value: DocumentSnapshot): DocumentSnapshot {
   return {text: value.text, mtime: Number(value.mtime)};
 }
 
+const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+/** Mots que deux textes n'ont pas en commun. */
+function distance(a: string, b: string): number {
+  const counts = new Map<string, number>();
+  for (const [word] of a.matchAll(/\S+/g)) counts.set(word, (counts.get(word) ?? 0) + 1);
+  for (const [word] of b.matchAll(/\S+/g)) counts.set(word, (counts.get(word) ?? 0) - 1);
+  let total = 0;
+  for (const count of counts.values()) total += Math.abs(count);
+  return total;
+}
+
+/** Document ouvert dans un éditeur : ce qui est à l'écran, ce que le disque en
+ * porte, et ce qui va de l'un à l'autre.
+ *
+ * Le disque peut être lent, et l'agent y écrit aussi. Trois règles en découlent :
+ * - une écriture à la fois ; la suivante part avec la date que la première a
+ *   reçue, sinon le serveur la refuserait contre notre propre texte ;
+ * - une sonde qui croise une écriture ne conclut rien : elle a pu lire le
+ *   disque avant ou après ;
+ * - un texte parti sans réponse reste à nous s'il est retrouvé sur le disque. */
 export function createDocumentSession(options: DocumentSessionOptions) {
   const state: DocumentSessionState = {dirty: false, mtime: 0, baseline: null};
   const conflictPolicy = options.conflictPolicy || "keep-local";
   const epsilon = options.mtimeEpsilon ?? 0.001;
+  const mergeable = typeof options.merge === "function";
   let polling = false;
   let conflictReported: number | null = null;
+  /** Écriture en cours, et le ⌘S qui attend derrière elle. */
+  let writing: Promise<void> | null = null;
+  let nextSave: Promise<boolean> | null = null;
+  /** Avance au départ et à la fin de chaque écriture. */
+  let turn = 0;
+  let unanswered: string[] = [];
+  /** L'éditeur ne connaît que « \n » ; un fichier venu de Windows garde les siennes. */
+  let newline = "\n";
 
   function setDirty(dirty: boolean): void {
     if (state.dirty === dirty) return;
@@ -147,7 +185,16 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     try { options.onDirtyChange?.(dirty); } catch { /* un observateur ne bloque jamais la session */ }
   }
 
-  function apply(snapshot: DocumentSnapshot, reason: DocumentApplyReason): void {
+  const known = (mtime: number): boolean => Math.abs(mtime - state.mtime) <= epsilon;
+
+  async function read(): Promise<DocumentSnapshot> {
+    const {text, mtime} = validSnapshot(await options.read());
+    const breaks = text.match(/\r\n?|\n/g) ?? [];
+    newline = breaks.filter((mark) => mark === "\r\n").length * 2 > breaks.length ? "\r\n" : "\n";
+    return {text: text.replace(/\r\n?/g, "\n"), mtime};
+  }
+
+  function apply(snapshot: DocumentSnapshot, reason: "load" | "external-reload"): void {
     const previousText = state.baseline ?? options.getText();
     options.applyText(snapshot.text, reason);
     state.mtime = snapshot.mtime;
@@ -169,130 +216,213 @@ export function createDocumentSession(options: DocumentSessionOptions) {
 
   async function load(): Promise<DocumentSnapshot> {
     try {
-      const snapshot = validSnapshot(await options.read());
+      const snapshot = await read();
       apply(snapshot, "load");
       return snapshot;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      options.onEvent?.({kind: "error", message});
+      options.onEvent?.({kind: "error", message: messageOf(error)});
       throw error;
     }
+  }
+
+  /** Une écriture à la fois ; sans attente, elle part tout de suite. */
+  async function exclusive<T>(task: () => Promise<T>): Promise<T> {
+    const before = writing;
+    let done = (): void => undefined;
+    const mine = writing = new Promise<void>((resolve) => { done = resolve; });
+    if (before) await before;
+    turn++;
+    try {
+      return await task();
+    } finally {
+      turn++;
+      if (writing === mine) writing = null;
+      done();
+    }
+  }
+
+  /** Le disque porte un texte écrit d'ici. */
+  function landed(snapshot: DocumentSnapshot): void {
+    const previousText = state.baseline;
+    state.mtime = snapshot.mtime;
+    state.baseline = snapshot.text;
+    unanswered = [];
+    conflictReported = null;
+    // Le tampon a pu bouger pendant l'écriture : il reste alors modifié.
+    setDirty(options.getText() !== snapshot.text);
+    options.onEvent?.({kind: "saved", snapshot, previousText});
+  }
+
+  /** Une écriture restée sans réponse est peut-être arrivée quand même, et
+   * l'agent a pu écrire par-dessus : ce que porte le disque dit de quel texte
+   * il est parti. Vrai quand c'est le nôtre. */
+  function recognize(disk: DocumentSnapshot): boolean {
+    if (!unanswered.length) return false;
+    const away = (text: string): number => distance(text, disk.text);
+    let origin = state.baseline ?? "", best = away(origin);
+    for (const text of unanswered) {
+      const far = away(text);
+      if (far < best) [origin, best] = [text, far];
+    }
+    if (origin === state.baseline) return false;
+    landed({text: origin, mtime: origin === disk.text ? disk.mtime : state.mtime});
+    return true;
+  }
+
+  async function send(text: string): Promise<DocumentWriteResult> {
+    try {
+      const result = await options.write(newline === "\n" ? text : text.replaceAll("\n", newline), state.mtime);
+      if (!result.error && !Number.isFinite(Number(result.mtime))) throw new Error("Invalid save response");
+      return result;
+    } catch (error) {
+      unanswered.push(text);
+      const disk = await read().catch(() => null);
+      if (disk?.text === text) return {mtime: disk.mtime};
+      throw error;
+    }
+  }
+
+  /** La version du disque entre dans le tampon modifié. */
+  function takeMerge(disk: DocumentSnapshot, local: string, merged: string): void {
+    conflictReported = null;
+    options.applyText(merged, "external-reload");
+    state.mtime = disk.mtime;
+    state.baseline = disk.text;
+    setDirty(merged !== disk.text);
+    options.onEvent?.({kind: "external-merge", snapshot: disk, previousText: local, text: merged});
+  }
+
+  /** Version du disque impossible à fusionner : elle est montrée une fois. */
+  function reportConflict(message: string, disk: DocumentSnapshot): void {
+    const first = conflictReported !== disk.mtime;
+    conflictReported = disk.mtime;
+    options.onEvent?.({kind: "conflict", message, mtime: disk.mtime, ...(first ? {snapshot: disk, previousText: state.baseline} : {})});
   }
 
   // 409 au ⌘S. Le tampon est le travail de l'utilisateur : il n'est jamais
   // remplacé par la version disque (perte vécue le 2026-09-11, audit du
   // 2026-10-18 problème 4).
   async function resolveConflict(result: DocumentWriteResult, retry: boolean): Promise<boolean> {
-    const conflictMtime = Number(result.mtime);
+    const mtime = Number(result.mtime);
+    if (mtime === 0) {
+      state.mtime = 0;
+      options.onEvent?.({kind: "conflict", message: FILE_GONE_MESSAGE, mtime});
+      return false;
+    }
     if (conflictPolicy !== "merge") {
-      if (Number.isFinite(conflictMtime)) state.mtime = conflictMtime;
+      if (Number.isFinite(mtime)) state.mtime = mtime;
       options.onEvent?.({kind: "conflict", message: String(result.error), mtime: result.mtime});
       return false;
     }
-    let snapshot: DocumentSnapshot | null = null;
-    try { snapshot = validSnapshot(await options.read()); } catch { snapshot = null; }
-    if (!snapshot) {
+    const disk = await read().catch(() => null);
+    if (!disk) {
       // Disque illisible : rien ne bouge, la garde de la sauvegarde reste armée.
       options.onEvent?.({kind: "conflict", message: CONFLICT_KEPT_MESSAGE, mtime: result.mtime});
       return false;
     }
+    const ours = recognize(disk) && state.baseline === disk.text;
     const local = options.getText();
-    if (snapshot.text === local) {
+    if (disk.text === local) {
       // Le disque porte déjà exactement ce tampon : rien à écrire.
-      const previousText = state.baseline;
-      state.mtime = snapshot.mtime;
-      state.baseline = snapshot.text;
-      setDirty(false);
-      options.onEvent?.({kind: "saved", snapshot, previousText});
+      if (!ours) landed(disk);
       return true;
     }
-    const merged = retry ? safeMerge(state.baseline ?? "", local, snapshot.text) : null;
+    if (ours) return write(local, retry);
+    const merged = retry ? safeMerge(state.baseline ?? "", local, disk.text) : null;
     if (merged !== null) {
-      options.applyText(merged, "external-reload");
-      state.mtime = snapshot.mtime;
-      state.baseline = snapshot.text;
-      setDirty(merged !== snapshot.text);
-      conflictReported = null;
-      options.onEvent?.({kind: "external-merge", snapshot, previousText: local, text: merged});
-      if (merged === snapshot.text) return true;
-      return save(false);
+      takeMerge(disk, local, merged);
+      return merged === disk.text || write(merged, false);
     }
-    const previousText = state.baseline;
-    state.mtime = snapshot.mtime;
-    state.baseline = snapshot.text;
-    conflictReported = snapshot.mtime;
-    options.onEvent?.({kind: "conflict", message: CONFLICT_KEPT_MESSAGE, mtime: snapshot.mtime, snapshot, previousText});
+    reportConflict(CONFLICT_KEPT_MESSAGE, disk);
+    state.mtime = disk.mtime;
+    state.baseline = disk.text;
     return false;
   }
 
-  async function save(retry = true): Promise<boolean> {
-    const text = options.getText();
-    const previousText = state.baseline;
+  async function write(text: string, retry: boolean): Promise<boolean> {
     try {
-      const result = await options.write(text, state.mtime);
+      const result = await send(text);
       if (result.error === "conflit") return await resolveConflict(result, retry);
       if (result.error) {
         options.onEvent?.({kind: "error", message: result.error});
         return false;
       }
-      if (!Number.isFinite(Number(result.mtime))) throw new Error("Invalid save response");
-      const snapshot = {text, mtime: Number(result.mtime)};
-      state.mtime = snapshot.mtime;
-      state.baseline = text;
-      // Le tampon a pu bouger pendant l'écriture : il reste alors modifié.
-      setDirty(options.getText() !== text);
-      conflictReported = null;
-      options.onEvent?.({kind: "saved", snapshot, previousText});
+      landed({text, mtime: Number(result.mtime)});
       return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      options.onEvent?.({kind: "error", message});
+      options.onEvent?.({kind: "error", message: messageOf(error)});
       return false;
     }
   }
 
-  function mergeExternal(snapshot: DocumentSnapshot): boolean {
+  /** Enregistre le texte du moment. Les ⌘S demandés pendant une écriture en
+   * partagent une seule, qui part juste après. */
+  async function save(): Promise<boolean> {
+    if (state.baseline === null) return false;
+    if (nextSave) return nextSave;
+    const behind = writing !== null;
+    const saving = exclusive(async () => {
+      nextSave = null;
+      const text = options.getText();
+      if (!behind || text !== state.baseline) return write(text, true);
+      setDirty(false);
+      return true;
+    });
+    if (behind) nextSave = saving;
+    return saving;
+  }
+
+  /** Met `text` à la place du document, sur le disque puis à l'écran (passage
+   * refusé, version reprise). Faux si le fichier a changé entre-temps : rien
+   * ne bouge, ni le disque ni l'écran. */
+  function replace(text: string): Promise<boolean> {
+    return exclusive(async () => {
+      const result = await send(text);
+      if (result.error) return false;
+      options.applyText(text, "load");
+      state.mtime = Number(result.mtime);
+      state.baseline = text;
+      unanswered = [];
+      conflictReported = null;
+      setDirty(false);
+      return true;
+    });
+  }
+
+  function mergeExternal(disk: DocumentSnapshot): boolean {
     const local = options.getText();
-    const merged = safeMerge(state.baseline ?? "", local, snapshot.text);
-    if (merged === null) {
-      if (conflictReported !== snapshot.mtime) {
-        conflictReported = snapshot.mtime;
-        options.onEvent?.({kind: "conflict", message: "modifié sur le disque : fusion impossible avec tes retouches", mtime: snapshot.mtime, snapshot, previousText: state.baseline});
-      }
-      return false;
+    const merged = safeMerge(state.baseline ?? "", local, disk.text);
+    if (merged !== null) {
+      takeMerge(disk, local, merged);
+      return true;
     }
-    conflictReported = null;
-    options.applyText(merged, "external-reload");
-    state.mtime = snapshot.mtime;
-    state.baseline = snapshot.text;
-    setDirty(merged !== snapshot.text);
-    options.onEvent?.({kind: "external-merge", snapshot, previousText: local, text: merged});
-    return true;
+    if (conflictReported !== disk.mtime) reportConflict("modifié sur le disque : fusion impossible avec tes retouches", disk);
+    return false;
   }
 
   async function pollOnce(): Promise<boolean> {
-    const mergeable = typeof options.merge === "function";
-    // Tampon modifié sans fusion possible : le disque attend (jamais de
-    // remplacement), la sauvegarde verra le conflit.
-    if (polling || (state.dirty && !mergeable)) return false;
-    if (options.stat) {
-      const mtime = await options.stat().catch(() => null);
-      // sonde en échec : ne rien conclure, retenter au prochain tick
-      if (mtime == null) return false;
-      if (Math.abs(mtime - state.mtime) <= epsilon) return false;
-    }
+    // Rien à comparer avant la première lecture. Tampon modifié sans fusion
+    // possible : le disque attend, la sauvegarde verra le conflit.
+    const ready = (): boolean => state.baseline !== null && !writing && !options.busy?.() && (!state.dirty || mergeable);
+    if (polling || !ready()) return false;
+    const seen = turn;
     polling = true;
     try {
-      const snapshot = validSnapshot(await options.read());
-      if (!snapshot.mtime || Math.abs(snapshot.mtime - state.mtime) <= epsilon) return false;
-      if (snapshot.text === state.baseline && options.getText() === snapshot.text) {
-        state.mtime = snapshot.mtime;
-        setDirty(false);
+      if (options.stat) {
+        const mtime = await options.stat();
+        // Sonde en échec : ne rien conclure, retenter au prochain passage.
+        if (mtime == null || known(mtime)) return false;
+      }
+      const disk = await read();
+      if (seen !== turn || !ready() || !disk.mtime || known(disk.mtime)) return false;
+      recognize(disk);
+      if (disk.text === state.baseline) {
+        state.mtime = disk.mtime;
+        if (options.getText() === disk.text) setDirty(false);
         return false;
       }
-      // Le buffer a pu se salir pendant la lecture : refaire le test ici.
-      if (state.dirty) return mergeable ? mergeExternal(snapshot) : false;
-      apply(snapshot, "external-reload");
+      if (state.dirty) return mergeExternal(disk);
+      apply(disk, "external-reload");
       return true;
     } catch {
       return false;
@@ -308,7 +438,10 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     if (state.baseline === null) return "none";
     const plan = planDraftRestore(draft, {text: state.baseline, mtime: state.mtime}, options.merge, epsilon);
     if (plan.outcome === "none") return "none";
-    options.applyText(plan.text, "draft");
+    // Des mots déjà tapés depuis l'ouverture rejoignent le brouillon.
+    const typed = options.getText();
+    const text = typed === state.baseline ? plan.text : safeMerge(state.baseline, typed, plan.text) ?? plan.text;
+    options.applyText(text, "draft");
     state.baseline = plan.base;
     state.mtime = plan.baseMtime;
     setDirty(true);
@@ -318,17 +451,10 @@ export function createDocumentSession(options: DocumentSessionOptions) {
   return {
     state,
     load,
-    save: (): Promise<boolean> => save(true),
+    save,
+    replace,
     pollOnce,
     adoptDraft,
-    acceptSaved(snapshotValue: DocumentSnapshot, applyText = false): DocumentSnapshot {
-      const snapshot = validSnapshot(snapshotValue);
-      if (applyText) options.applyText(snapshot.text, "load");
-      state.mtime = snapshot.mtime;
-      state.baseline = snapshot.text;
-      setDirty(false);
-      return snapshot;
-    },
     markDirty(): void { setDirty(true); },
     markClean(text = options.getText()): void {
       state.baseline = text;
