@@ -119,4 +119,21 @@ describe("Appareils distants", () => {
     expect(screen.getByRole("textbox", { name: "Adresse de la passerelle" })).toHaveValue("http://127.0.0.1:18765");
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it("dans un navigateur, le jeton sert sans être gardé", async () => {
+    vi.mocked(isTauri).mockReturnValue(false);
+    const page = vi.fn(async () => new Response(JSON.stringify({ devices })));
+    vi.stubGlobal("fetch", page);
+    const field = () => screen.getByLabelText("Jeton administrateur", { selector: "input" });
+    const { unmount } = render(<RemoteDevicesGroup />);
+    fireEvent.change(field(), { target: { value: "secret" } });
+    expect(await screen.findByRole("group", { name: "iPhone de Camille" })).toBeInTheDocument();
+    expect(page).toHaveBeenCalledWith("http://127.0.0.1:18765/remote/admin/devices",
+      expect.objectContaining({ headers: expect.objectContaining({ "x-atelier-admin-token": "secret" }) }));
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain("secret");
+    unmount();
+    render(<RemoteDevicesGroup />);
+    expect(field()).toHaveValue("");
+    vi.unstubAllGlobals();
+  });
 });

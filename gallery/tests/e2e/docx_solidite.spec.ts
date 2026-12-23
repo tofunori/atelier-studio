@@ -532,6 +532,8 @@ test('docx: annuler ramène à l\'écran le passage que l\'annulation change', a
   await expect(page.locator('#paper')).toContainText(text.trim());
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
   const idx = await page.evaluate((t) => Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).findIndex((p) => p.textContent!.includes(t)), text.trim());
+  // Le curseur revient à l'écran à l'image qui suit la frappe : défiler avant elle serait défait.
+  await settled(page);
   await middle(page, 0.8);
   await settled(page);
   const seen = () => page.evaluate((k) => {
@@ -891,7 +893,7 @@ test('docx: faute de place, la marge ne s\'écrit pas sur le texte, et ne s\'ouv
   // Sous le pointeur, elle dit tout et se décide.
   await expect(chip.locator('[data-act="acceptAll"]')).toBeHidden();
   await chip.hover();
-  await expect(chip).toContainText(/modification/);
+  await expect(chip.locator('.lbl')).toBeVisible();
   await expect(chip.locator('[data-act="acceptAll"]')).toBeVisible();
   // Dans l'app, sans la place entière, la marge attend qu'on l'ouvre.
   await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:720px;height:800px"></iframe><script>

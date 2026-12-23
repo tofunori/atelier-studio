@@ -7,7 +7,7 @@
 
 use crate::state::AppState;
 use atelier_notebook::{
-    analyze_neighborhood, base64_decode, project_for_agent, CellKind, CellProposal,
+    analyze_neighborhood, base64_decode, project_for_agent, CellDraft, CellKind, CellProposal,
     NotebookPushEvent,
 };
 use serde_json::{json, Value};
@@ -413,10 +413,7 @@ pub async fn handle_ws_command(state: &AppState, msg: &Value) -> Vec<String> {
                 path: path.clone(),
                 project_root: project_root_path.map(Path::to_path_buf),
                 cell_id: str_arg(msg, "cellId").map(str::to_string),
-                source: msg
-                    .get("source")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
+                typed: typed_source(msg),
                 kernel_id: str_arg(msg, "kernelId").map(str::to_string),
             };
             spawn_background_run(state.clone(), job);
@@ -429,11 +426,7 @@ pub async fn handle_ws_command(state: &AppState, msg: &Value) -> Vec<String> {
             .map(|snap| json!({ "snapshot": snap })),
         "updateCell" => {
             let cell_id = str_arg(msg, "cellId").unwrap_or("");
-            let source = msg
-                .get("source")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let typed = typed_source(msg).unwrap_or_else(|| "".into());
             let cell_type = match str_arg(msg, "cellType") {
                 Some("markdown") => Some(CellKind::Markdown),
                 Some("raw") => Some(CellKind::Raw),
@@ -442,7 +435,7 @@ pub async fn handle_ws_command(state: &AppState, msg: &Value) -> Vec<String> {
             };
             state
                 .notebooks()
-                .update_cell_source(&path, cell_id, source, cell_type)
+                .update_cell_source(&path, cell_id, typed, cell_type)
                 .await
                 .map(|snap| json!({ "snapshot": snap }))
         }
@@ -491,7 +484,7 @@ pub async fn handle_ws_command(state: &AppState, msg: &Value) -> Vec<String> {
                         path: path.clone(),
                         project_root: project_root_path.map(Path::to_path_buf),
                         cell_id: Some(cell_id.clone()),
-                        source: None,
+                        typed: None,
                         kernel_id: None,
                     },
                 );
@@ -751,6 +744,34 @@ mod tests {
         );
     }
 
+    /// L'onglet dit de quel code la saisie est partie (`base`) : c'est ainsi
+    /// que le serveur sait qu'un agent a changé la cellule entre-temps.
+    #[tokio::test]
+    async fn typed_text_tells_which_code_it_started_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("app"));
+        let cell = json!({
+            "id": "c1", "cell_type": "code", "source": "x = 2  # agent",
+            "metadata": {}, "execution_count": null, "outputs": [],
+        });
+        let content = json!({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [cell]});
+        for (name, base, asks_which_version) in [
+            ("a_jour.ipynb", "x = 2  # agent", false),
+            ("depasse.ipynb", "x = 1", true),
+        ] {
+            let nb = tmp.path().join(name);
+            std::fs::write(&nb, content.to_string()).unwrap();
+            let msg = json!({
+                "op": "updateCell", "path": nb, "cellId": "c1", "source": "x = 10", "base": base,
+            });
+            let answer = handle_ws_command(&state, &msg).await;
+            let answer: Value = serde_json::from_str(&answer[0]).unwrap();
+            let snapshot = &answer["data"]["snapshot"];
+            assert_eq!(snapshot["cells"][0]["source"], "x = 10");
+            assert_eq!(snapshot["diskChanged"], asks_which_version, "{name}");
+        }
+    }
+
     #[test]
     fn each_figure_of_a_cell_keeps_its_own_file_in_the_project_gallery() {
         let tmp = tempfile::tempdir().unwrap();
@@ -775,8 +796,18 @@ struct BackgroundRun {
     path: PathBuf,
     project_root: Option<PathBuf>,
     cell_id: Option<String>,
-    source: Option<String>,
+    typed: Option<CellDraft>,
     kernel_id: Option<String>,
+}
+
+/// Texte saisi dans une cellule (`source`), et celui d'où la saisie est partie
+/// (`base`).
+fn typed_source(msg: &Value) -> Option<CellDraft> {
+    let text = |key: &str| msg.get(key).and_then(Value::as_str).map(str::to_string);
+    text("source").map(|source| CellDraft {
+        source,
+        base: text("base"),
+    })
 }
 
 fn spawn_background_run(state: AppState, job: BackgroundRun) {
@@ -789,7 +820,7 @@ fn spawn_background_run(state: AppState, job: BackgroundRun) {
                     &job.path,
                     root,
                     job.cell_id.as_deref().unwrap_or(""),
-                    job.source,
+                    job.typed,
                 )
                 .await
                 .map(|_| ()),

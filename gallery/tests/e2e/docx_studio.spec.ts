@@ -239,10 +239,13 @@ test('docx: accepter, refuser, commenter, répondre et annuler depuis la marge',
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(async () => (await disk(page, project)).changes.filter(c => c.id === 101 || c.id === 102).length).toBe(2);
 
-  // Refuser la mise en forme de « 0,04 » : la pastille s'ouvre sur ses lignes.
+  // Refuser la mise en forme de « 0,04 » : seule dans son paragraphe, elle se
+  // lit et se décide sur sa rangée, sans rien déplier.
   const fmt = page.locator('#cards .it.grp[data-ids~="104"]');
-  await fmt.locator('.row').click();
-  await fmt.locator('.cr[data-ch="104"] [data-act="reject"]').click();
+  await expect(fmt.locator('.lbl')).toHaveText('Mise en forme · 0,04');
+  await fmt.locator('.row').hover();
+  await fmt.locator('[data-act="rejectAll"]').click();
+  await expect(page.locator('#toast')).toContainText('Modification refusée');
   await expect.poll(async () => (await disk(page, project)).changes.some(c => c.id === 104)).toBe(false);
 
   // Répondre au commentaire de Christophe puis le résoudre.
@@ -456,10 +459,11 @@ test("docx: sa réponse se modifie d'un clic, celle de Christophe jamais, et la 
   await thread.locator('[data-act="reply"]').click();
   await expect(thread.locator('.rp')).toHaveCount(2);
 
-  // À 240 px, toute la rangée d'actions reste dans la fiche.
+  // À 240 px, les gestes d'un message et ceux du champ restent dans la fiche.
+  await thread.locator('.cc > .hd').hover();
   const inside = await thread.evaluate((el) => {
     const card = el.querySelector('.cc')!.getBoundingClientRect();
-    return Array.from(el.querySelectorAll('.ac > *')).every((b) => { const r = b.getBoundingClientRect(); return r.left >= card.left && r.right <= card.right; });
+    return Array.from(el.querySelectorAll('.end > *, .mo > *, .in > *')).filter((b) => b.getClientRects().length).every((b) => { const r = b.getBoundingClientRect(); return r.left >= card.left && r.right <= card.right; });
   });
   expect(inside).toBe(true);
   await expect(thread.locator('[data-act="resolve"]')).toHaveAttribute('aria-label', 'Résoudre');
@@ -573,8 +577,8 @@ test('docx: remplacer avance au passage suivant, écrit en suivi dans les ajouts
 
   // Double-clic sur ✓ d'une ligne : une seule décision, pas d'erreur.
   const fmt = page.locator('#cards .it.grp[data-ids~="104"]');
-  await fmt.locator('.row').click();
-  await fmt.locator('.cr[data-ch="104"] [data-act="accept"]').dblclick();
+  await fmt.locator('.row').hover();
+  await fmt.locator('[data-act="acceptAll"]').dblclick();
   await expect.poll(async () => (await disk(page, project)).changes.some(c => c.id === 104)).toBe(false);
   await page.waitForTimeout(300);
   await expect(page.locator('#toast')).not.toContainText('introuvable');
@@ -869,9 +873,9 @@ test("docx: une bulle que Claude a touchée porte un point jusqu'à ce qu'on l'o
   try {
     await page.reload();
     const card = page.locator(`#cards .it[data-key="c${c.id}"]`);
-    await expect(card.locator('.qt .nl')).toBeVisible();
+    await expect(card.locator('.hd .nl')).toBeVisible();
     // Le point ne montre plus l'auteur : la bulle de Christophe n'en a pas.
-    await expect(page.locator('#cards .it[data-key="c1"] .qt .nl')).toHaveCount(0);
+    await expect(page.locator('#cards .it[data-key="c1"] .nl')).toHaveCount(0);
     await expect(page.locator('#btnLane')).toHaveClass(/\bunread\b/);
     await expect(page.locator('#btnLane')).toHaveAttribute('data-tooltip', /1 pas encore lu/);
     // Ouverte : le point s'efface, ici et sur le serveur.
@@ -943,7 +947,7 @@ test("docx: des rubans de couleur sur les cartes, gardés à la réouverture, fi
   await expect(second).toHaveClass(/\bon\b/);
   // ⌘D sur la carte ouverte retire son ruban ; « Retirer » du menu, l'autre.
   await page.keyboard.press('ControlOrMeta+d');
-  await expect(second.locator('.rb')).not.toHaveClass(/\bon\b/);
+  await expect(second.locator('.rb')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await first.locator('.rb').click();
   await page.locator('.menu.show .mi-cell.danger').click();
@@ -1010,8 +1014,8 @@ test("docx: Proposer demande au chat un brouillon de réponse, que l'on relit et
   await expect(thread.locator('.c-field.ad [data-act="redo"]')).toHaveAttribute('aria-label', 'Demander une autre formulation');
   await expect(thread.locator('.c-wait')).toHaveCount(0);
   expect((await disk(page, project)).revision).toBe(before);
-  // La correction en suivi : un crayon et son nombre au bout de la rangée du bas.
-  const fx = thread.locator('.ac [data-act="see-fix"]');
+  // La correction en suivi : un crayon et son nombre au bout de la première ligne.
+  const fx = thread.locator('.cc > .hd [data-act="see-fix"]');
   await expect(fx).toHaveText('1');
   await expect(fx).toHaveAttribute('aria-label', '1 correction de Claude en suivi · voir');
 
@@ -1036,12 +1040,12 @@ test("docx: Proposer demande au chat un brouillon de réponse, que l'on relit et
   await expect(line.locator('.nb-src, .btn, kbd')).toHaveCount(0);
   await expect(line.locator('textarea')).toHaveAttribute('aria-label', 'Ta note sur « annexe B »');
   await expect(line.locator('[data-act="doc"]')).toHaveAttribute('aria-label', 'Faire retoucher par Claude');
-  // La ligne se pose sous le champ du brouillon, sans le couvrir.
-  const [lb, fb2] = await Promise.all([line.boundingBox(), field.boundingBox()]);
+  // La ligne se pose sous la fiche du brouillon, sans la couvrir.
+  const [lb, fb2] = await Promise.all([line.boundingBox(), thread.locator('.cc').boundingBox()]);
   expect(lb!.y).toBeGreaterThanOrEqual(fb2!.y + fb2!.height);
   expect(lb!.height).toBeLessThanOrEqual(40);
   // Le passage noté reste marqué dans le brouillon pendant qu'on écrit.
-  await expect(page.locator('#draftmarks i')).toHaveCount(1);
+  await expect(page.locator('#draftmarks i').first()).toBeVisible();
   await line.locator('textarea').fill('Laquelle exactement ?');
   await line.locator('[data-act="chat"]').click();
   await expect(page.locator('#draftmarks i')).toHaveCount(0);
@@ -1130,18 +1134,19 @@ test('docx: au survol d\'un message, ses icônes l\'effacent seul ou tout le fil
   expect(reply).toBeTruthy();
   const card = page.locator('#cards .it[data-key="c1"]');
   await card.locator('.cc').click();
-  // Plus de poubelle ni de bulle dans la rangée du bas : Résoudre seul.
-  await expect(card.locator('.ac [data-act="delete"], .ac [data-act="ask"]')).toHaveCount(0);
+  // Résoudre est au bout de la première ligne ; plus aucune rangée de boutons en bas.
+  await expect(card.locator('.cc > .hd [data-act="resolve"]')).toBeVisible();
+  await expect(card.locator('.ac')).toHaveCount(0);
   // Champ de réponse : vide, une ligne avec ses icônes à droite ; avec du
   // texte, toute la largeur, les icônes en bas à droite.
   const field = card.locator('.c-field textarea');
-  await expect(field).toHaveCSS('padding-right', '44px');
+  await expect(field).toHaveCSS('padding-right', '32px');
   await field.fill('Une réponse assez longue pour passer à la ligne dans la carte de commentaire.');
-  await expect(field).toHaveCSS('padding-right', '8px');
+  await expect(field).toHaveCSS('padding-right', '0px');
   const fb = (await field.boundingBox())!, ib = (await card.locator('.c-field .in.ic').boundingBox())!;
-  expect(ib.y + ib.height).toBeGreaterThan(fb.y + fb.height - 8);
+  expect(ib.y).toBeGreaterThanOrEqual(fb.y + fb.height);
   await field.fill('');
-  // Les icônes sont invisibles au repos, posées sur la date au survol ; rien ne bouge.
+  // Les icônes sont invisibles au repos, au bout de la ligne au survol ; rien ne bouge.
   const rp = card.locator('.rp').first();
   const more = rp.locator('.mo');
   const dt = rp.locator('.dt');
@@ -1814,6 +1819,38 @@ test('docx: zoom au curseur et aux touches, retour à la largeur du panneau', as
   await expect(label).toHaveClass(/on/);
 });
 
+// WebKit perd le clic d'un bouton dont le texte est réécrit pendant l'appui, même à l'identique.
+test('docx: un clic dans le pied compte, même si la page se remet à jour pendant l\'appui', async ({page, project}) => {
+  await page.setViewportSize({width: 1500, height: 800});
+  await open(page, project);
+  const press = async (button: string, meanwhile: () => Promise<unknown>) => {
+    await page.locator(button).hover();
+    await page.mouse.down();
+    await meanwhile();
+    await page.mouse.up();
+  };
+  // La page se remet à l'échelle.
+  await press('#foot .z-pct', () => page.evaluate(() => dispatchEvent(new Event('resize'))));
+  await expect(page.locator('.menu.show')).toBeVisible();
+  await page.keyboard.press('Escape');
+  // Le serveur répond à une frappe.
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/docx/op', async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({response});
+  });
+  await caretAfter(page, 2, 'retenu ici');
+  await page.keyboard.type('a');
+  await expect(page.locator('#ftSave')).toHaveText('Enregistrement…');
+  await press('#who', async () => {
+    answer();
+    await expect(page.locator('#ftSave')).toHaveText('Enregistré');
+  });
+  await expect(page.getByLabel('Nom sur tes retouches')).toBeVisible();
+});
+
 test('docx: au zoom, seule la page change de taille, la marge de revue reste en place', async ({page, project}) => {
   await page.setViewportSize({width: 1400, height: 900});
   await open(page, project);
@@ -2001,16 +2038,11 @@ test('docx: dans l\'app, un seul panneau : Plan et Commentaires suivent la surfa
 // ---------------------------------------------------------------- tri des suivis
 // Document synthétique (fixture `tri` d'atelier-docx, anglais et français) :
 // 29 suivis de Christophe et un de Marie Dupont.
-test('docx: la sélection est peinte à la hauteur des lettres, et la fiche rappelle le passage commenté', async ({page, project}) => {
+test('docx: la sélection est peinte à la hauteur des lettres', async ({page, project}) => {
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   await open(page, project);
   await expect(page.locator('#paper')).toHaveClass(/\bpg\b/);
-  // Fiche de commentaire : le passage commenté, sur une ligne, avant l'auteur.
-  const m = await disk(page, project);
-  const c = m.comments.find(x => x.parent === undefined && !x.done && x.quote.trim())!;
-  const qt = page.locator(`#cards .it[data-key="c${c.id}"] .qt`);
-  await expect(qt).toContainText(c.quote.trim().split(/\s+/).slice(0, 2).join(' '));
   // Sélection : un rectangle par ligne, à la hauteur du texte (pas de la ligne).
   await page.locator('#paper').focus();
   await select(page, 0, 'Fraction de glace');
@@ -2686,4 +2718,69 @@ test('docx: en séance, les gestes reviennent en delta et le fichier s\'écrit d
   const m = await disk(page, project);
   expect(m.changes.filter(c => c.author === 'Thierry').map(c => c.kind)).toContain('ins');
   expect(errors).toEqual([]);
+});
+
+// Fiches au repos sans cadre (2026-12-23) : c'est la page qui montre le passage.
+test("docx: une fiche s'ouvre sans que son texte bouge, son passage s'allume au survol", async ({page, project}) => {
+  await page.setViewportSize({width: 1400, height: 900});
+  await open(page, project);
+  const card = page.locator('#cards .it[data-key="c1"]');
+  const text = card.locator('.cc > .tx');
+  const passage = page.locator('#paper .cmt[data-c~="1"]').first();
+  await expect(text).toBeVisible();
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(400); // la fiche finit de se placer
+  const at = async () => { const b = (await text.boundingBox())!; return {x: b.x, y: b.y}; };
+  const rest = await at();
+  await card.locator('.cc').hover();
+  await expect(passage).toHaveClass(/\bhov\b/);
+  await card.locator('.cc').click();
+  await expect(card).toHaveClass(/\bon\b/);
+  // Le cadre paraît autour du texte : la fiche s'avance de 8 px, la ligne ne monte ni ne descend.
+  await expect.poll(async () => Math.abs((await at()).y - rest.y)).toBeLessThan(1.5);
+  expect(Math.abs((await at()).x - rest.x)).toBeLessThanOrEqual(8);
+  // Tout s'aligne sous le nom : message, réponses et champ.
+  const lefts = await card.evaluate((el) => Array.from(el.querySelectorAll('.nm, .tx:not(.mine), .c-field textarea')).map((x) => Math.round(x.getBoundingClientRect().left)));
+  expect(new Set(lefts).size).toBe(1);
+  await page.mouse.move(5, 5);
+  await expect(passage).not.toHaveClass(/\bhov\b/);
+});
+
+test('docx: la fiche ne cite son passage que si la page ne le montre pas', async ({page, project}) => {
+  await open(page, project);
+  const post = async (op: unknown) => {
+    const {revision} = await disk(page, project);
+    const r = await page.request.post(`${project.url}/docx/op`, {data: {path: project.doc, revision, author: 'Thierry', tracked: true, op}});
+    expect(r.ok()).toBe(true);
+  };
+  await post({op: 'comment', paragraph: 'p2', find: 'compromis', text: 'Le bon mot ?'});
+  const p2 = (await disk(page, project)).paragraphs[2].segments.map(g => g.text).join('');
+  const at = p2.indexOf('compromis');
+  await post({op: 'delete_range', paragraph: 'p2', start: at, to: 'p2', end: at + 'compromis'.length});
+  const id = (await disk(page, project)).comments.find(c => c.text === 'Le bon mot ?')!.id;
+  await page.reload();
+  const card = page.locator(`#cards .it[data-key="c${id}"]`);
+  const view = async (label: string) => { await page.locator('#ddView').click(); await page.locator('.menu.show .mi', {hasText: label}).click(); };
+  await expect(card).toBeVisible();
+  await expect(card.locator('.qt')).toHaveCount(0);
+  // En Lecture le mot barré n'est plus là : la fiche le rappelle.
+  await view('Lecture');
+  await expect(card.locator('.qt')).toContainText('compromis');
+  await view('Original');
+  await expect(card.locator('.qt')).toHaveCount(0);
+});
+
+test("docx: seule dans son paragraphe, une modification se lit sur sa rangée ; un clic y mène", async ({page, project}) => {
+  await open(page, project);
+  const one = page.locator('#cards .it.grp[data-ids="104"]');
+  await expect(one.locator('.lbl')).toHaveText('Mise en forme · 0,04');
+  await expect(one.locator('.cv')).toHaveCount(0);
+  await one.locator('.lbl').click();
+  await expect(one.locator('.lst')).toHaveCount(0);
+  // La barre sait où l'on est : ✓ et ✕ visent cette modification.
+  await expect(page.locator('#revMenu')).toHaveAttribute('aria-label', /^Modification \d+ sur /);
+  // À plusieurs, la rangée se déplie toujours.
+  const many = page.locator('#cards .it.grp[data-ids~="101"]');
+  await many.locator('.row').click();
+  await expect(many.locator('.cr')).toHaveCount(2);
 });
