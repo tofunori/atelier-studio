@@ -105,7 +105,6 @@ pub fn status_of(store: &Map<String, Value>, root_key: &str) -> Value {
     let rounds = round::rounds(store, root_key);
     let row = |(path, note): (String, Value)| {
         let review = &note["review"];
-        let dated = |field: &str| review[field].as_u64().unwrap_or(0) > 0;
         json!({
             "path": path,
             "id": note["id"],
@@ -115,11 +114,15 @@ pub fn status_of(store: &Map<String, Value>, root_key: &str) -> Value {
             "author": note["author"],
             "text": note["text"],
             "state": state_of(&note),
+            // Les dates disent lequel des gestes a tranché (`editOutcome`,
+            // reviewer_notes.ts).
+            "stateAt": review["stateAt"],
+            "refused": review["refused"],
+            "accepted": review["accepted"],
             "part": part_of(&note, &rounds),
             "kind": review["kind"],
             "edit": review["edit"]["status"],
-            "refused": dated("refused"),
-            "accepted": dated("accepted"),
+            "why": review["edit"]["why"],
             "fit": review["fit"],
             "rev": review["rev"],
             "thread": note["thread"].as_array().map_or(0, Vec::len),
@@ -398,7 +401,7 @@ fn comment_payload(path: &str, note: &Value, n: usize, total: usize) -> Value {
             "status": e.get("status"),
             "before": e.get("before"),
             "after": e.get("after"),
-            "ready": e.get("latex").is_some_and(|l| !l.is_null()),
+            "ready": his_version(note).is_some(),
         })),
     })
 }
@@ -613,24 +616,25 @@ fn stamp(store: &mut Map<String, Value>, file: &str, id: &str, field: &str) {
     }
 }
 
-/// Ce qu'« Accepter » écrit, comme l'éditeur (`reviewerSuggestion`) : la
-/// dernière correction de Claude non refusée (une fusion), sinon sa version
-/// prête à appliquer, sauf si elle a été refusée ou si l'auteur a changé le
-/// passage depuis qu'on l'a calculée (elle effacerait ses mots).
-fn edit_text(note: &Value) -> Option<String> {
-    let refused = note.pointer("/review/refused").and_then(Value::as_u64).unwrap_or(0);
-    let thread = note.get("thread").and_then(Value::as_array);
-    if let Some(message) = thread.and_then(|t| t.iter().rev().find(|m| m.pointer("/suggest/text").and_then(Value::as_str).is_some())) {
-        if refused >= message.get("at").and_then(Value::as_u64).unwrap_or(0) {
-            return None;
-        }
-        return message.pointer("/suggest/text").and_then(Value::as_str).map(str::to_string);
-    }
+/// Sa version, prête à écrire : elle s'applique telle quelle, et l'auteur n'a
+/// pas changé le passage depuis qu'on l'a calculée (elle effacerait ses mots).
+fn his_version(note: &Value) -> Option<&str> {
     let edit = &note["review"]["edit"];
-    if refused > 0 || edit["base"].is_string() && edit["base"] != note["text"] {
+    let moved = edit["base"].is_string() && edit["base"] != note["text"];
+    edit["latex"].as_str().filter(|_| edit["status"] == "apply" && !moved)
+}
+
+/// Ce qu'« Accepter » écrit, comme l'éditeur (`reviewerSuggestion`) : la
+/// dernière variante de Claude, sinon sa version quand il n'y en a pas ou
+/// qu'elle est refusée. Une retouche réglée n'a plus rien à écrire.
+fn edit_text(note: &Value) -> Option<String> {
+    if state_of(note) == "done" {
         return None;
     }
-    edit["latex"].as_str().map(str::to_string)
+    let refused = note["review"]["refused"].as_u64().unwrap_or(0);
+    let variant = |message: &Value| message["suggest"]["text"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+    let last = note["thread"].as_array().and_then(|thread| thread.iter().rev().find(|m| variant(m).is_some()));
+    last.filter(|m| m["at"].as_u64().unwrap_or(0) > refused).and_then(variant).or_else(|| his_version(note).map(str::to_string))
 }
 
 /// Accepte une de ses retouches dans un fichier que l'éditeur n'a pas
@@ -917,6 +921,11 @@ mod tests {
         assert_eq!(note["from"]["line"], 7);
         // une seconde fois : le passage n'est plus le sien
         assert!(apply_edit(&mut store, &key, &methods, &id, &shifted).is_err());
+        // le panneau lit ce qu'elle est devenue, et pourquoi l'autre attend
+        let rows = status_of(&store, &key)["notes"].clone();
+        let row = |id: &Value| rows.as_array().unwrap().iter().find(|n| n["id"] == *id).unwrap().clone();
+        assert_eq!(row(&json!(id))["accepted"], note["review"]["accepted"]);
+        assert_eq!(row(&first["note"]["id"])["why"]["kind"], "mine");
         // à fusionner : la correction de Claude s'applique, pas sa version
         let merge = first["note"]["id"].as_str().unwrap().to_string();
         if let Some(n) = store
@@ -934,6 +943,25 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(apply_edit(&mut store, &key, &methods, &comment, &text).is_err());
+    }
+
+    #[test]
+    fn a_refused_variant_gives_his_version_back_and_a_settled_edit_writes_nothing() {
+        let his = "The snow line rose at the end of summer.";
+        let note = json!({"text": "The snow line rose.", "review": {"kind": "edit", "state": "todo",
+            "edit": {"status": "apply", "latex": his, "base": "The snow line rose."}}});
+        assert_eq!(edit_text(&note).as_deref(), Some(his));
+        // l'auteur a changé le passage depuis : sa version effacerait ses mots
+        let mut moved = note.clone();
+        moved["text"] = json!("The snow line rose by 4 m.");
+        assert_eq!(edit_text(&moved), None);
+        let mut discussed = note;
+        discussed["thread"] = json!([{"at": 100, "suggest": {"text": "It rose in late summer."}}, {"at": 110, "text": "Merci."}]);
+        assert_eq!(edit_text(&discussed).as_deref(), Some("It rose in late summer."));
+        discussed["review"]["refused"] = json!(200);
+        assert_eq!(edit_text(&discussed).as_deref(), Some(his));
+        discussed["review"]["state"] = json!("done");
+        assert_eq!(edit_text(&discussed), None);
     }
 
     #[test]
