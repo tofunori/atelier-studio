@@ -6,15 +6,18 @@
 //!
 //! - permission ordinaire : les choix du terminal. « Oui, et ne plus
 //!   demander » n'existe que si le CLI propose des règles
-//!   (`permission_suggestions`) ; elles lui sont rendues telles quelles dans
-//!   `updatedPermissions`, et c'est LUI qui les applique et les enregistre.
-//!   Un refus peut porter une consigne, transmise au modèle ;
+//!   (`permission_suggestions`). Celles du projet lui sont rendues telles
+//!   quelles dans `updatedPermissions`, il les applique et les enregistre ;
+//!   celles de sa session valent pour le chat (`claude_droits.rs`). Un refus
+//!   peut porter une consigne, transmise au modèle ;
 //! - `AskUserQuestion` : un formulaire. Les réponses repartent dans
 //!   `updatedInput.answers`, indexées par le TEXTE de la question ;
-//! - `ExitPlanMode` : le plan en entier et les trois choix du terminal
-//!   (exécuter en acceptant les modifications, exécuter en les validant une à
-//!   une, continuer à planifier).
+//! - `ExitPlanMode` : le plan en entier et les choix du terminal (exécuter en
+//!   mode Auto quand le CLI l'offre, en acceptant les modifications, en les
+//!   validant une à une, ou continuer à planifier). Un chat qui était en accès
+//!   complet avant le plan peut y revenir.
 
+use crate::traits::PermissionGrants;
 use serde_json::{json, Map, Value};
 
 /// Message rendu au CLI quand Atelier ne peut pas — ou ne veut pas —
@@ -30,10 +33,14 @@ const PLAN_MAX: usize = 64 * 1024;
 /// et le déplie à la demande, il peut donc être complet (borne de sûreté).
 const DETAIL_MAX: usize = 2000;
 
+const AUTO: &str = "Claude agit seul, un contrôle arrête le risqué";
+
 const OPT_AUTORISER: &str = "allow_once";
 const OPT_TOUJOURS: &str = "allow_always";
 const OPT_REFUSER: &str = "deny";
 const OPT_ARRETER: &str = "deny_stop";
+const OPT_PLAN_COMPLET: &str = "plan_full";
+const OPT_PLAN_MODE_AUTO: &str = "plan_auto_mode";
 const OPT_PLAN_AUTO: &str = "plan_auto";
 const OPT_PLAN_MANUEL: &str = "plan_manual";
 const OPT_PLAN_CONTINUER: &str = "plan_keep";
@@ -86,8 +93,70 @@ fn portee(destination: Option<&str>) -> &'static str {
     match destination {
         Some("userSettings") => "pour tous tes projets",
         Some("projectSettings") | Some("localSettings") => "dans ce projet",
-        _ => "pendant cette session",
+        _ => "dans ce chat",
     }
+}
+
+/// Ce que permet un changement proposé par le CLI, écrit comme dans ses
+/// réglages : `Outil(contenu)`, où `\`, `(` et `)` sont échappés.
+fn accords(changement: &Value) -> PermissionGrants {
+    let liste = |cle: &str| changement[cle].as_array().into_iter().flatten();
+    match changement["type"].as_str() {
+        Some("addRules") if changement["behavior"] == "allow" => PermissionGrants {
+            rules: liste("rules")
+                .filter_map(|regle| {
+                    let outil = texte(regle, "toolName")?;
+                    Some(match texte(regle, "ruleContent") {
+                        Some(contenu) => {
+                            let contenu = contenu.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
+                            format!("{outil}({contenu})")
+                        }
+                        None => outil.to_string(),
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        },
+        Some("addDirectories") => PermissionGrants {
+            directories: liste("directories").filter_map(Value::as_str).map(str::to_string).collect(),
+            ..Default::default()
+        },
+        _ => PermissionGrants::default(),
+    }
+}
+
+/// Les accords que le CLI ne retiendrait que pour sa session.
+pub(crate) fn accords_du_chat(changement: &Value) -> Option<PermissionGrants> {
+    let de_session = matches!(changement["destination"].as_str(), None | Some("session"));
+    Some(accords(changement)).filter(|accords| de_session && !accords.is_empty())
+}
+
+/// Tout ce qu'un « toujours » permet : la règle entière se lit sur la carte, et
+/// deux demandes qui la partagent n'attendent qu'une réponse.
+fn accords_du_choix(suggestions: &[Value]) -> Value {
+    let mut tous = PermissionGrants::default();
+    for changement in suggestions {
+        tous.add(&accords(changement));
+    }
+    let mut accords = json!(tous);
+    if let Some(mode) = suggestions.iter().filter(|s| s["type"] == "setMode").find_map(|s| texte(s, "mode")) {
+        accords["mode"] = json!(mode);
+    }
+    accords
+}
+
+/// Modes où Claude n'aurait pas demandé : en choisir un au cadenas répond à la
+/// carte. Une règle « demander », un crochet et un fichier protégé demandent
+/// dans tous les modes (CLI 2.1.357, 2026-12-23).
+fn modes_sans_demande(raison: Option<&str>, suggestions: &[Value]) -> Vec<&'static str> {
+    if !matches!(raison, None | Some("other" | "mode" | "subcommandResults" | "workingDir")) {
+        return vec![];
+    }
+    let mut modes = vec!["bypassPermissions"];
+    if matches!(suggestions, [seule] if seule["type"] == "setMode" && seule["mode"] == "acceptEdits") {
+        modes.push("acceptEdits");
+    }
+    modes
 }
 
 /// Libellé du choix « toujours » construit depuis les règles que le CLI
@@ -235,19 +304,31 @@ pub fn interaction_spec(params: &Value) -> Value {
 
     if tool == "ExitPlanMode" {
         let plan = input.get("plan").and_then(Value::as_str).unwrap_or("");
+        let mut choices = vec![
+            choix(OPT_PLAN_AUTO, "Oui, et accepter les modifications",
+                "Claude exécute le plan sans redemander pour chaque fichier", "allow_always"),
+            choix(OPT_PLAN_MANUEL, "Oui, en validant chaque modification",
+                "Claude demande avant chaque modification de fichier", "allow_once"),
+            choix(OPT_PLAN_CONTINUER, "Non, continuer à planifier",
+                "Ta consigne ci-dessous lui est transmise", "reject_once"),
+        ];
+        // Le mode d'avant le plan passe en premier : l'accepter reprend comme avant.
+        let avant = params["mode_before_plan"].as_str();
+        if avant == Some("auto") {
+            choices.insert(0, choix(OPT_PLAN_MODE_AUTO, "Oui, et continuer en mode Auto", AUTO, "allow_always"));
+        } else if params["auto_mode_offered"] == true {
+            choices.insert(1, choix(OPT_PLAN_MODE_AUTO, "Oui, et passer en mode Auto", AUTO, "allow_always"));
+        }
+        if avant == Some("bypassPermissions") {
+            choices.insert(0, choix(OPT_PLAN_COMPLET, "Oui, et continuer en accès complet",
+                "Claude modifie et lance des commandes librement", "allow_always"));
+        }
         return json!({
             "interactionType": "approval",
             "title": "Plan prêt à exécuter",
             "markdown": borne(plan, PLAN_MAX),
             "feedback": true,
-            "choices": [
-                choix(OPT_PLAN_AUTO, "Oui, et accepter les modifications",
-                    "Claude exécute le plan sans redemander pour chaque fichier", "allow_always"),
-                choix(OPT_PLAN_MANUEL, "Oui, en validant chaque modification",
-                    "Claude demande avant chaque modification de fichier", "allow_once"),
-                choix(OPT_PLAN_CONTINUER, "Non, continuer à planifier",
-                    "Ta consigne ci-dessous lui est transmise", "reject_once"),
-            ],
+            "choices": choices,
             "itemId": item_id,
         });
     }
@@ -283,7 +364,9 @@ pub fn interaction_spec(params: &Value) -> Value {
         "allow_once",
     )];
     if let Some((libelle, description)) = toujours {
-        choices.push(choix(OPT_TOUJOURS, &libelle, &description, "allow_always"));
+        let mut toujours = choix(OPT_TOUJOURS, &libelle, &description, "allow_always");
+        toujours["grants"] = accords_du_choix(&suggestions);
+        choices.push(toujours);
     }
     choices.push(choix(
         OPT_REFUSER,
@@ -307,6 +390,7 @@ pub fn interaction_spec(params: &Value) -> Value {
         "feedback": true,
         "choices": choices,
         "itemId": item_id,
+        "freeIn": modes_sans_demande(texte(params, "decision_reason_type"), &suggestions),
     });
     if let Some(raison) = texte(params, "decision_reason") {
         spec["reason"] = json!(borne(sans_ansi(raison).trim(), 300));
@@ -385,6 +469,8 @@ pub fn verdict(request: &Value, reponse: Option<&Value>) -> Value {
     let option = r.get("optionId").and_then(Value::as_str);
     if tool == "ExitPlanMode" {
         let mode = match option {
+            Some(OPT_PLAN_COMPLET) if request["mode_before_plan"] == "bypassPermissions" => Some("bypassPermissions"),
+            Some(OPT_PLAN_MODE_AUTO) => Some("auto"),
             Some(OPT_PLAN_AUTO) => Some("acceptEdits"),
             Some(OPT_PLAN_MANUEL) => Some("default"),
             _ => None,
@@ -473,6 +559,23 @@ mod tests {
             "Règle retenue dans ce projet"
         );
         assert_eq!(spec["choices"][3]["cancelTurn"], true);
+    }
+
+    #[test]
+    fn la_carte_dit_les_modes_ou_claude_n_aurait_pas_demande() {
+        let modes = |raison: &str, suggestions: Value| {
+            let carte = interaction_spec(&json!({"tool_name": "Write", "input": {"file_path": "/p/a"},
+                "decision_reason_type": raison, "permission_suggestions": suggestions}));
+            carte["freeIn"].clone()
+        };
+        let modifications = json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"});
+        let dossier = json!({"type": "addDirectories", "directories": ["/d"], "destination": "session"});
+        assert_eq!(modes("mode", json!([modifications])), json!(["bypassPermissions", "acceptEdits"]));
+        assert_eq!(modes("workingDir", json!([modifications, dossier])), json!(["bypassPermissions"]));
+        assert_eq!(modes("subcommandResults", json!([])), json!(["bypassPermissions"]));
+        for raison in ["rule", "hook", "safetyCheck", "inconnue"] {
+            assert_eq!(modes(raison, json!([modifications])), json!([]), "{raison}");
+        }
     }
 
     #[test]

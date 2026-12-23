@@ -28,6 +28,9 @@ struct Scripte {
     /// On lui a demandé de laisser la place à un message.
     cede: AtomicBool,
     annonce: std::sync::Mutex<Option<Annonce>>,
+    /// Modes et accords donnés pendant une réponse.
+    modes: std::sync::Mutex<Vec<String>>,
+    accords: std::sync::Mutex<Vec<atelier_providers::PermissionGrants>>,
     /// Tours ouverts en ce moment, et le plus grand nombre jamais vu.
     ouverts: Arc<(AtomicUsize, AtomicUsize)>,
     scenario: Box<dyn Fn(usize, SendRequest) -> Tour + Send + Sync>,
@@ -55,6 +58,8 @@ impl Scripte {
             seul: AtomicBool::new(false),
             cede: AtomicBool::new(false),
             annonce: Default::default(),
+            modes: Default::default(),
+            accords: Default::default(),
             ouverts: Arc::default(),
             scenario: Box::new(scenario),
             prise: Box::new(prise),
@@ -170,7 +175,38 @@ impl Provider for Scripte {
         self.interruptions.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { true })
     }
+    fn set_permission_mode<'a, 'c, 'd, 'b>(
+        &'a self,
+        _thread_id: &'c str,
+        mode: &'d str,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'b>>
+    where
+        'a: 'b,
+        'c: 'b,
+        'd: 'b,
+        Self: 'b,
+    {
+        self.modes.lock().unwrap().push(mode.into());
+        Box::pin(async { true })
+    }
+    fn set_permission_grants<'a, 'c, 'd, 'b>(
+        &'a self,
+        _thread_id: &'c str,
+        accords: &'d atelier_providers::PermissionGrants,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'b>>
+    where
+        'a: 'b,
+        'c: 'b,
+        'd: 'b,
+        Self: 'b,
+    {
+        self.accords.lock().unwrap().push(accords.clone());
+        Box::pin(async { true })
+    }
 }
+
+#[path = "send_permission_tests.rs"]
+mod permissions;
 
 struct Banc {
     state: AppState,

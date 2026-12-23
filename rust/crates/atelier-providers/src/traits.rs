@@ -23,6 +23,39 @@ pub struct ProviderCaps {
     pub tools: bool,
 }
 
+/// Ce que la personne a permis « toujours » dans un chat, en répondant à une
+/// carte. Les règles sont écrites comme l'agent les écrit dans ses réglages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PermissionGrants {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub directories: Vec<String>,
+}
+
+impl PermissionGrants {
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty() && self.directories.is_empty()
+    }
+
+    /// Ajoute ce qui n'y est pas encore ; `false` si rien n'a changé.
+    pub fn add(&mut self, other: &PermissionGrants) -> bool {
+        let before = self.rules.len() + self.directories.len();
+        for rule in &other.rules {
+            if !self.rules.contains(rule) {
+                self.rules.push(rule.clone());
+            }
+        }
+        for directory in &other.directories {
+            if !self.directories.contains(directory) {
+                self.directories.push(directory.clone());
+            }
+        }
+        self.rules.len() + self.directories.len() != before
+    }
+}
+
 #[derive(Clone)]
 pub struct SendRequest {
     pub thread_id: String,
@@ -41,6 +74,11 @@ pub struct SendRequest {
     /// Orthogonal to `model` and `effort` — it never changes either.
     pub fast_mode: bool,
     pub permission_mode: Option<String>,
+    /// Mode du chat avant qu'il ne prépare un plan : la carte du plan propose
+    /// de le reprendre.
+    pub mode_before_plan: Option<String>,
+    /// Accords « toujours » donnés dans ce chat.
+    pub permission_grants: PermissionGrants,
     /// Ce tour ouvre une branche : reprendre la session source SANS l'écraser.
     /// Claude Code exprime ça par `--fork-session` au moment de la reprise —
     /// il n'a pas d'appel de fork hors tour, contrairement à Grok.
@@ -82,6 +120,8 @@ impl Default for SendRequest {
             effort: None,
             fast_mode: false,
             permission_mode: None,
+            mode_before_plan: None,
+            permission_grants: PermissionGrants::default(),
             fork_pending: false,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
@@ -505,6 +545,18 @@ pub trait Provider: Send + Sync {
 
     async fn interrupt(&self, _thread_id: &str) -> bool {
         true
+    }
+
+    /// Change le mode de permission de la réponse en cours. `false` : cet
+    /// agent n'en change pas en route, le mode vaudra au prochain message.
+    async fn set_permission_mode(&self, _thread_id: &str, _mode: &str) -> bool {
+        false
+    }
+
+    /// Remplace les accords « toujours » que tient la réponse en cours : l'un
+    /// d'eux vient d'être retiré. `false` : cela vaudra au prochain message.
+    async fn set_permission_grants(&self, _thread_id: &str, _grants: &PermissionGrants) -> bool {
+        false
     }
 
     /// Libère tout runtime persistant attaché à un thread. Le routeur appelle

@@ -40,6 +40,8 @@ export type QueuedTurn = {
   model: string;
   effort: string;
   permissionMode: string;
+  /** En mode Plan, le mode que le plan accepté reprendra. */
+  permissionModeBeforePlan?: string;
   /** Niveau de service Codex résolu à la mise en file (Fast = priority). */
   fastMode: boolean;
   attachments: DraftAttachment[];

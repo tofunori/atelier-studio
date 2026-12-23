@@ -408,6 +408,10 @@ export type Thread = {
   delegue?: { specialisteId?: string; fil?: boolean; par?: string } | null;
   /** Quand ce fil enfant a rendu compte à son parent ; effacé à la suite. */
   rapportA?: string | null;
+  /** Réglages du chat, dont le mode choisi depuis son dernier message. */
+  lastTurn?: { permissionMode?: string };
+  /** Quand ce mode a été choisi, au cadenas, sur une carte ou par l'agent (ms). */
+  permissionModeAt?: number;
   /** Bifurcation : portée par le fil, jamais par son titre. */
   fork?: {
     parentThreadId: string;
@@ -596,7 +600,11 @@ export type SendOptions = {
    * Indépendant du modèle et de l'effort. */
   fastMode?: boolean;
   permissionMode?: string;
+  /** Mode que reprendra le plan demandé. */
+  permissionModeBeforePlan?: string;
   mode?: "steer" | "queue";
+  /** Quand le message a été écrit (ms) : un mode choisi depuis l'emporte. */
+  writtenAt?: number;
   clientMessageId?: string;
   displayEvent?: UserDisplayEvent;
   /** Ce dont parle un message sans un mot : le titre provisoire du chat. */

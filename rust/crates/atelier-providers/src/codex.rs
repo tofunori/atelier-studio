@@ -1656,6 +1656,7 @@ mod service_tier_tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         }
     }
 
@@ -2020,6 +2021,7 @@ mod steer_mcp_repli_tests {
             consigne: None,
             goal: None,
             atelier_mcp: mcp,
+            ..Default::default()
         }
     }
 

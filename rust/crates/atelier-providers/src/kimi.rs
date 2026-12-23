@@ -1144,6 +1144,7 @@ mod tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         }
     }
 
@@ -1482,6 +1483,7 @@ mod tests {
             consigne: None,
             goal: None,
             atelier_mcp: Some(launch),
+            ..Default::default()
         };
         let result = p.send(req).await;
         let events = events.lock().unwrap().clone();
@@ -1773,6 +1775,7 @@ mod tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
         let result = p.send(req).await;
         assert!(result.ok, "erreur: {:?}", result.error);

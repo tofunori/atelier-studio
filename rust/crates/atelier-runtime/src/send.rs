@@ -1022,7 +1022,8 @@ fn make_interaction_relay(
         let thread_id = thread_id.clone();
         let tx = tx.clone();
         Box::pin(async move {
-            let spec = describe_server_request(&method, &params)?;
+            let mut spec = describe_server_request(&method, &params)?;
+            let accord = crate::permissions::Accord::detacher(&mut spec);
             // Le cache « toujours autoriser » d'Atelier ne répond JAMAIS à la
             // place d'une permission à choix dynamiques (Kimi) : seul le choix
             // `approve_always` transmis à Kimi installe la règle de session
@@ -1041,6 +1042,7 @@ fn make_interaction_relay(
                 crate::state::InteractionWaiter {
                     thread_id: thread_id.clone(),
                     tx: answer_tx,
+                    accord,
                 },
             );
             let mut pending = spec.clone();
@@ -1306,6 +1308,8 @@ struct Envoi {
     /// L'agent travaille déjà de lui-même : aucun message à lui remettre ni à
     /// montrer, seulement une réponse à suivre.
     natif: bool,
+    /// Un autre mode peut être choisi entre ce moment et son départ.
+    ecrit_le: i64,
 }
 
 impl Envoi {
@@ -1544,6 +1548,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
             first_message,
             arrete,
             natif: false,
+            ecrit_le: crate::permissions::ecrit_le(msg),
         },
     )
     .await
@@ -1583,6 +1588,7 @@ async fn ouvrir_un_tour(
         first_message,
         arrete: preparation_cancelled,
         natif,
+        ecrit_le,
     } = envoi;
     let wordless = is_wordless(&msg);
     let provisional_title = provisional_title(&msg, &first_message);
@@ -1594,11 +1600,7 @@ async fn ouvrir_un_tour(
         .unwrap_or_else(|| json!({}));
     let same_provider =
         last_turn.get("provider").and_then(Value::as_str) == Some(provider.as_str());
-    let permission_mode = msg
-        .get("permissionMode")
-        .and_then(|v| v.as_str())
-        .or_else(|| last_turn.get("permissionMode").and_then(Value::as_str))
-        .map(str::to_string);
+    let permission_mode = crate::permissions::mode_du_message(previous.as_ref(), &msg, ecrit_le);
     let provider_prompt = semis.as_ref().map(|semis| semis.texte.clone()).unwrap_or_default();
     let inputs = enrich_structured_inputs(
         msg.get("inputs").and_then(Value::as_array).cloned(),
@@ -1767,21 +1769,25 @@ async fn ouvrir_un_tour(
         })
         .map(str::to_string);
     let fast_mode = turn_fast_mode(&msg, &last_turn, same_provider);
-    if msg.get("permissionMode").and_then(Value::as_str).is_some() {
-        let _ = state.threads().lock().await.upsert(
-            json!({
-                "id": thread_id,
-                "lastTurn": {
-                    "provider": provider,
-                    "model": msg.get("model").cloned().unwrap_or(Value::Null),
-                    "effort": msg.get("effort").cloned().unwrap_or(Value::Null),
-                    "fastMode": msg.get("fastMode").and_then(Value::as_bool).unwrap_or(false),
-                    "permissionMode": msg.get("permissionMode").cloned().unwrap_or(Value::Null),
-                }
-            }),
-            true,
-        );
+    if let Some(mode) = permission_mode.as_deref().filter(|_| msg["permissionMode"].is_string()) {
+        let mut patch = json!({
+            "id": thread_id,
+            "lastTurn": {
+                "provider": provider,
+                "model": msg.get("model").cloned().unwrap_or(Value::Null),
+                "effort": msg.get("effort").cloned().unwrap_or(Value::Null),
+                "fastMode": msg.get("fastMode").and_then(Value::as_bool).unwrap_or(false),
+                "permissionMode": mode,
+            }
+        });
+        let montre = msg["permissionModeBeforePlan"].as_str();
+        crate::permissions::retenir_l_avant_plan(&mut patch, previous.as_ref(), mode, montre);
+        let _ = state.threads().lock().await.upsert(patch, true);
     }
+    let fiche = state.threads().lock().await.get(&thread_id).cloned();
+    let mode_before_plan = fiche.as_ref().and_then(crate::permissions::avant_le_plan);
+    let permission_grants =
+        fiche.as_ref().map(|fiche| crate::permissions::accords(fiche, &provider)).unwrap_or_default();
 
     // Event pump
     let h_pump = Arc::clone(&h2);
@@ -1851,6 +1857,7 @@ async fn ouvrir_un_tour(
         None
     };
     let linked_reply_state = state.clone();
+    let (thread_pump, provider_pump) = (thread_id.clone(), provider.clone());
     let receipt_id = client_mid.clone();
     let persistence_failure = Arc::new(std::sync::Mutex::new(None::<String>));
     let persistence_pump = persistence_failure.clone();
@@ -1881,6 +1888,13 @@ async fn ouvrir_un_tour(
                 Recu::Fin => break,
             };
             let ev = queued.value.take().expect("queued event");
+            if crate::permissions::concerne(&ev) {
+                let en_cours = h_pump.blocking_lock().active_turn_id() == Some(turn_pump.as_str());
+                if en_cours {
+                    crate::permissions::noter(&linked_reply_state, &thread_pump, &provider_pump, &ev);
+                }
+                continue;
+            }
             // Avant normalisation : l'événement outil brut porte encore
             // `input.command`, la seule forme exploitable de la commande.
             prov_pump.note_event(&ev);
@@ -2032,6 +2046,8 @@ async fn ouvrir_un_tour(
                 effort: effort.clone(),
                 fast_mode,
                 permission_mode: permission_mode.clone(),
+                mode_before_plan: mode_before_plan.clone(),
+                permission_grants: permission_grants.clone(),
                 fork_pending,
                 on_event: Arc::clone(&on_event),
                 on_session_opened: Some(Arc::new(move |sid: String| {

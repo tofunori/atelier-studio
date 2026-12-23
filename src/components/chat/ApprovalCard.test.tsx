@@ -367,6 +367,9 @@ describe("approvalWords", () => {
     expect(approvalWords("Toujours dans ce chat")).toBe("Always in this chat");
     expect(approvalWords("Oui, et accepter toutes les modifications ; autoriser ~/figures")).toBe(
       "Yes, and accept all edits; allow ~/figures");
+    expect(approvalWords("Oui, et continuer en accès complet")).toBe("Yes, and keep full access");
+    expect(approvalWords("Oui, et continuer en mode Auto")).toBe("Yes, and stay in Auto mode");
+    expect(approvalWords("Oui, et passer en mode Auto")).toBe("Yes, and switch to Auto mode");
   });
 });
 

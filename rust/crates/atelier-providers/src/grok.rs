@@ -1826,6 +1826,7 @@ mod tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         }
     }
 

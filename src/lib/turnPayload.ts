@@ -155,15 +155,17 @@ export function providerTurnOptions(turn: {
   model?: string;
   effort?: string;
   permissionMode?: string;
+  permissionModeBeforePlan?: string;
   fastMode?: boolean;
   webSearch?: boolean;
   additionalDirectories: string[];
-}): Pick<SendOptions, "model" | "effort" | "permissionMode" | "fastMode" | "webSearch" | "additionalDirectories"> {
+}): Pick<SendOptions, "model" | "effort" | "permissionMode" | "permissionModeBeforePlan" | "fastMode" | "webSearch" | "additionalDirectories"> {
   const codex = turn.provider === "codex";
   return {
     ...(turn.model ? { model: turn.model } : {}),
     ...(turn.effort ? { effort: turn.effort } : {}),
     ...(turn.permissionMode ? { permissionMode: turn.permissionMode } : {}),
+    ...(turn.permissionModeBeforePlan ? { permissionModeBeforePlan: turn.permissionModeBeforePlan } : {}),
     ...(codex && turn.fastMode ? { fastMode: true } : {}),
     ...(codex && turn.webSearch ? { webSearch: true } : {}),
     ...(codex && turn.additionalDirectories.length ? { additionalDirectories: turn.additionalDirectories } : {}),
@@ -214,6 +216,7 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
     prompt: fullPrompt,
     ...(goal ? { goal: goal.objective } : {}),
     clientMessageId: turn.id,
+    writtenAt: turn.createdAt,
     displayEvent: { ...archivedUserEvent(bubble, imagePaths), ...trace },
     ...(subject ? { subject } : {}),
     ...(inputs ? { inputs } : {}),

@@ -6,10 +6,11 @@
 //! group only if it does not conclude in time.
 
 use crate::agent_groups;
+use crate::claude_droits::Droits;
 use crate::claude_parse::{flush_pending, parse_line, ClaudeStreamState};
 use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
 use crate::traits::{
-    prompts_reformulation_with_options, CommitMessageDetails, Provider, ProviderCaps,
+    prompts_reformulation_with_options, CommitMessageDetails, PermissionGrants, Provider, ProviderCaps,
     ReviewError, ReviewRequest, ReviewResponse, RewriteOptions, SendRequest, SendResult, SteerOutcome, SteerRequest,
     REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_PROVIDER_TIMEOUT, REVIEW_READ_TOOLS,
     REVIEW_SYSTEM_PROMPT, REVIEW_TOOLS_SYSTEM_PROMPT,
@@ -38,7 +39,7 @@ pub const ULTRACODE: &str = "ultracode";
 /// après `result`. `pipe: None` = déjà refermé : plus rien ne peut y entrer,
 /// et un steer retombe alors sur le chemin normal.
 #[derive(Default)]
-struct StdinVivant {
+pub(crate) struct StdinVivant {
     pipe: Option<ChildStdin>,
     /// `uuid` des messages utilisateur écrits que le CLI n'a pas encore pris
     /// en compte (pas encore rejoués, cf. `--replay-user-messages`). Un
@@ -50,7 +51,7 @@ struct StdinVivant {
     en_attente: Vec<String>,
 }
 
-type LiveStdin = Arc<Mutex<StdinVivant>>;
+pub(crate) type LiveStdin = Arc<Mutex<StdinVivant>>;
 
 fn live_stdin(pipe: Option<ChildStdin>) -> LiveStdin {
     Arc::new(Mutex::new(StdinVivant {
@@ -63,7 +64,11 @@ struct ActiveRun {
     child: Child,
     stdin: LiveStdin,
     arret: Arc<ArretDoux>,
+    droits: std::sync::Weak<Droits>,
 }
+
+/// Demandes de permission encore ouvertes, par numéro.
+type DemandesOuvertes = std::sync::Mutex<HashMap<String, tokio::task::AbortHandle>>;
 
 /// Stop demandé au CLI lui-même (`control_request` `interrupt`, comme Échap
 /// dans le terminal) : il coupe le tour, garde dans sa session ce qui était
@@ -124,7 +129,7 @@ async fn write_to(pipe: &mut ChildStdin, value: &Value) -> bool {
 /// Écrit une ligne NDJSON sur le stdin du tour. `false` si le stdin est déjà
 /// refermé (tour conclu) ou si le CLI est parti — jamais une panique : un
 /// EPIPE sur un process qui vient de sortir est banal.
-async fn write_line(stdin: &LiveStdin, value: &Value) -> bool {
+pub(crate) async fn write_line(stdin: &LiveStdin, value: &Value) -> bool {
     let mut guard = stdin.lock().await;
     let Some(pipe) = guard.pipe.as_mut() else {
         return false;
@@ -148,9 +153,9 @@ async fn write_user(stdin: &LiveStdin, text: &str) -> bool {
     ok
 }
 
-/// Traite un `control_request` du CLI (demande de permission d'outil).
-/// Retourne `true` si la ligne EST un `control_request` — elle ne doit alors
-/// pas repartir dans `parse_line` (ce n'est pas un événement de fil).
+/// Traite un `control_request` du CLI (demande de permission d'outil), ou le
+/// retrait de l'une d'elles. Retourne `true` si la ligne en est un : elle ne
+/// doit alors pas repartir dans `parse_line` (ce n'est pas un événement de fil).
 ///
 /// La réponse part d'une tâche détachée : la boucle stdout ne doit JAMAIS
 /// attendre l'utilisateur. Un sous-type inconnu reçoit quand même une réponse,
@@ -158,19 +163,29 @@ async fn write_user(stdin: &LiveStdin, text: &str) -> bool {
 fn handle_control_request(
     line: &str,
     stdin: &LiveStdin,
+    droits: &Arc<Droits>,
     on_interaction: Option<&crate::traits::InteractionFn>,
     activity: &crate::turn_idle::TurnActivity,
-    en_attente: &std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
+    ouvertes: &DemandesOuvertes,
     attentes: &crate::claude_parse::HumanWaits,
 ) -> bool {
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
         return false;
     };
-    if msg.get("type").and_then(Value::as_str) != Some("control_request") {
-        return false;
-    }
     let request_id = msg.get("request_id").cloned().unwrap_or(Value::Null);
-    let request = msg.get("request").cloned().unwrap_or_else(|| json!({}));
+    let numero = request_id.as_str().unwrap_or("").to_string();
+    match msg.get("type").and_then(Value::as_str) {
+        Some("control_request") => {}
+        // Le CLI n'attend plus cette réponse (outil arrêté) : sa carte se ferme.
+        Some("control_cancel_request") => {
+            if let Some(tache) = ouvertes.lock().ok().and_then(|mut ouvertes| ouvertes.remove(&numero)) {
+                tache.abort();
+            }
+            return true;
+        }
+        _ => return false,
+    }
+    let mut request = msg.get("request").cloned().unwrap_or_else(|| json!({}));
     let stdin = Arc::clone(stdin);
 
     if request.get("subtype").and_then(Value::as_str) != Some("can_use_tool") {
@@ -191,7 +206,11 @@ fn handle_control_request(
         return true;
     }
 
+    if request["tool_name"] == "ExitPlanMode" {
+        request["mode_before_plan"] = json!(droits.mode_avant_plan());
+    }
     let relais = on_interaction.cloned();
+    let droits = Arc::clone(droits);
     // Attente humaine : le CLI se tait tant qu'on ne répond pas, et c'est
     // normal — le filet anti-figé ne compte pas ce silence (comme Codex).
     // Le terminal attend indéfiniment ; ici l'attente vit tant que le relais
@@ -217,7 +236,8 @@ fn handle_control_request(
                 .unwrap_or(""),
             debut.elapsed().as_millis(),
         );
-        let verdict = crate::claude_permissions::verdict(&request, reponse.as_ref());
+        let mut verdict = crate::claude_permissions::verdict(&request, reponse.as_ref());
+        droits.retenir(&mut verdict).await;
         let _ = write_line(
             &stdin,
             &json!({
@@ -231,9 +251,9 @@ fn handle_control_request(
         )
         .await;
     });
-    if let Ok(mut taches) = en_attente.lock() {
-        taches.retain(|t| !t.is_finished());
-        taches.push(tache.abort_handle());
+    if let Ok(mut ouvertes) = ouvertes.lock() {
+        ouvertes.retain(|_, tache| !tache.is_finished());
+        ouvertes.insert(numero, tache.abort_handle());
     }
     true
 }
@@ -325,6 +345,12 @@ impl ClaudeProvider {
             .await
             .map_err(|_| ReviewError::Timeout)?
             .map_err(|error| ReviewError::Provider(format!("relecture Claude : {error}")))
+    }
+
+    /// Les droits de la réponse en cours. Le verrou des réponses est rendu : le
+    /// CLI peut tarder à répondre.
+    async fn droits(&self, thread_id: &str) -> Option<Arc<Droits>> {
+        self.runs.lock().await.get(thread_id)?.droits.upgrade()
     }
 
     /// Attend la sortie d'un CLI qui a conclu (stdin refermé), 2 s au plus.
@@ -1209,6 +1235,8 @@ impl Provider for ClaudeProvider {
         // (process déjà sorti) n'est pas remonté ici — le tour se conclura
         // sur la sortie du CLI, avec son propre message.
         let live_stdin: LiveStdin = live_stdin(child.stdin.take());
+        let droits = Droits::nouveau(Arc::clone(&live_stdin), &req);
+        droits.au_depart().await;
         if !write_user(&live_stdin, &req.prompt).await {
             eprintln!("[claude] prompt non écrit sur stdin (process déjà sorti ?)");
         }
@@ -1247,6 +1275,7 @@ impl Provider for ClaudeProvider {
                 child,
                 stdin: Arc::clone(&live_stdin),
                 arret: Arc::clone(&arret),
+                droits: Arc::downgrade(&droits),
             },
         );
 
@@ -1260,8 +1289,7 @@ impl Provider for ClaudeProvider {
 
         // Demandes de permission encore ouvertes : le tour fini, plus
         // personne ne lira leur réponse — elles sont closes (carte expirée).
-        let permissions_en_attente: std::sync::Mutex<Vec<tokio::task::AbortHandle>> =
-            std::sync::Mutex::new(Vec::new());
+        let permissions_en_attente = DemandesOuvertes::default();
 
         // La boucle de lecture devient un bloc async : `with_idle_timeout`
         // l'enveloppe pour couper sur un silence total (stdout ET stderr),
@@ -1344,6 +1372,9 @@ impl Provider for ClaudeProvider {
                 match lu {
                     Ok(Some(line)) => {
                         activity.bump();
+                        if droits.ecoute(&line) {
+                            continue;
+                        }
                         // Les demandes de permission ne passent PAS par
                         // claude_parse (ce n'est pas un événement de fil) et
                         // ne doivent JAMAIS bloquer cette boucle : le CLI est
@@ -1352,10 +1383,11 @@ impl Provider for ClaudeProvider {
                         // partagé. L'attente est déclarée humaine
                         // (`wait_for_human`) : le filet d'inactivité ne la
                         // compte pas.
-                        if line.contains("control_request")
+                        if (line.contains("\"control_request\"") || line.contains("\"control_cancel_request\""))
                             && handle_control_request(
                                 &line,
                                 &live_stdin,
+                                &droits,
                                 req.on_interaction.as_ref(),
                                 &activity,
                                 &permissions_en_attente,
@@ -1534,8 +1566,9 @@ impl Provider for ClaudeProvider {
         // joignable par Stop, sans attendre sa sortie sous le verrou global.
         // Un ancien tour ne doit jamais récolter le processus de son remplaçant.
         let status = self.reap_after_eof(&thread_id, pid).await;
-        if let Ok(taches) = permissions_en_attente.lock() {
-            for tache in taches.iter() {
+        droits.fini();
+        if let Ok(ouvertes) = permissions_en_attente.lock() {
+            for tache in ouvertes.values() {
                 tache.abort();
             }
         }
@@ -1833,6 +1866,20 @@ impl Provider for ClaudeProvider {
         Ok(ReviewResponse { text })
     }
 
+    async fn set_permission_mode(&self, thread_id: &str, mode: &str) -> bool {
+        match self.droits(thread_id).await {
+            Some(droits) => droits.passer(mode).await,
+            None => false,
+        }
+    }
+
+    async fn set_permission_grants(&self, thread_id: &str, grants: &PermissionGrants) -> bool {
+        match self.droits(thread_id).await {
+            Some(droits) => droits.remplacer(grants).await,
+            None => false,
+        }
+    }
+
     async fn interrupt(&self, thread_id: &str) -> bool {
         // Arrêt doux d'abord : le CLI reçoit la demande sur son stdin et
         // conclut lui-même, sa session garde le texte déjà produit et la
@@ -1949,6 +1996,7 @@ mod drapeaux_tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         }
     }
 
@@ -2283,6 +2331,7 @@ mod title_tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         }
     }
 
@@ -2505,6 +2554,7 @@ mod interrupt_tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
         let p2 = Arc::clone(&provider);
         let handle = tokio::spawn(async move { p2.send(req).await });
@@ -2585,6 +2635,7 @@ mod idle_tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         }
     }
 
@@ -2764,6 +2815,7 @@ mod session_vivante_tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         }
     }
 

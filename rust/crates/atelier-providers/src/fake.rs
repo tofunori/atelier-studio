@@ -191,6 +191,7 @@ mod tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
         let r = p.send(req).await;
         assert!(r.ok);

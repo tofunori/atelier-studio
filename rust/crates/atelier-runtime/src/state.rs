@@ -61,6 +61,8 @@ impl QaTurn {
 pub struct InteractionWaiter {
     pub thread_id: String,
     pub tx: oneshot::Sender<Value>,
+    /// Ce qu'y répondre permettrait. `None` : elle attend toujours un clic.
+    pub(crate) accord: Option<crate::permissions::Accord>,
 }
 
 pub struct AgentDelivery {

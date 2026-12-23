@@ -20,6 +20,7 @@ import { Field, FieldLabel } from "../shadcn/field";
 import { ButtonGroup } from "../shadcn/button-group";
 import { Button } from "../ui/Button";
 import { parseNativeSlashCommand, permissionModeFromSlash } from "../../lib/slashCommands";
+import { modePourFournisseur } from "./modeApresPlan";
 import type { FollowUpMode } from "../../lib/chatDraftStore";
 import { sendMotion } from "../../lib/chat/sendMotion";
 import { codexSupportsFastMode } from "../../lib/modelCatalog";
@@ -59,7 +60,10 @@ export type ComposerModel = {
   fastMode: boolean;
   setFastMode: (v: boolean) => void;
   permissionMode: string;
+  /** Le mode que montre le champ, pour les messages qui partiront. */
   setPermissionMode: Dispatch<string>;
+  /** Le mode du chat, appliqué aussi à la réponse en cours. */
+  choosePermissionMode: (mode: string) => void;
 };
 
 /** États d'ouverture des menus/popovers + éditeur d'objectif. */
@@ -235,7 +239,8 @@ export function ChatComposer(props: {
     }
     if (command?.name === "permissions") {
       const requested = permissionModeFromSlash(command.args);
-      if (requested) model.setPermissionMode(requested);
+      const permitted = catalog.providerInfo(model.provider)?.capabilities?.permissionModes;
+      if (requested) model.choosePermissionMode(modePourFournisseur(requested, permitted));
       else requestAnimationFrame(() => {
         document.querySelector<HTMLButtonElement>(".composer .custom-select-trigger")?.click();
       });
@@ -250,12 +255,15 @@ export function ChatComposer(props: {
       setText("");
       return;
     }
+    const waits = mode === "queue" && host.workingSince != null;
     // « B · Envol » : retenir d'où part le texte avant que le champ se vide.
     // Une relance mise en file reste dans le composeur : pas de bulle, pas de
     // vol (un envoi armé sans bulle expire seul, ex. /plan sans texte).
-    if (!(mode === "queue" && host.workingSince != null)) sendMotion()?.armSendFlight(input.formRef?.current);
+    if (!waits) sendMotion()?.armSendFlight(input.formRef?.current);
     if (command?.name === "plan") {
-      model.setPermissionMode("plan");
+      // Un plan qui attend son tour ne change pas la réponse en cours.
+      if (waits && command.args) model.setPermissionMode("plan");
+      else model.choosePermissionMode("plan");
       if (command.args
         && host.onSubmit(command.args, model.provider, model.model, model.effort, "plan", mode, effectiveFastMode()) === false) return;
       setText("");

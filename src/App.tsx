@@ -141,6 +141,7 @@ import { setLanguage, t } from "./lib/i18n";
 import { effortName } from "./lib/effortOrder";
 import { compactNumber } from "./lib/formatNumber";
 import { permissionName } from "./lib/permissionModes";
+import { modeBeforePlan } from "./lib/modeBeforePlan";
 import { providerName } from "./lib/providerName";
 import { OPEN_SETTINGS, openSettingsAt } from "./lib/openSettings";
 import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
@@ -2305,9 +2306,16 @@ export default function App() {
       if (msg.type === "requestDelayed") {
         setAppBanner({ text: String(msg.message), closable: true });
       }
+      if (msg.type === "permissionModeSet" && !msg.now && msg.threadId === activeIdRef.current) {
+        const agent = providerName(threadsRef.current.find((thread) => thread.id === msg.threadId)?.provider ?? "");
+        setAppBanner({ threadId: msg.threadId, closable: true,
+          text: t("permission.next-message", { agent, mode: permissionName(msg.permissionMode) }) });
+      }
       if (msg.type === "error") {
         // Un message suivi par ses accusés : rendu au champ, ou reparti seul.
         if (msg.requestType === "send" && handleSendError(msg)) return;
+        // Un serveur plus ancien que l'app : le mode part avec le message suivant.
+        if (msg.requestType === "setPermissionMode" && String(msg.message).startsWith("type inconnu")) return;
         // Correlated read failures must not stop a run or roll back an edit.
         const actionError = !msg.requestType || ["send", "prepareMessageEdit", "revert", "createLinkedThread"].includes(msg.requestType);
         scheduleRecoverableReadRetry(msg);
@@ -3577,6 +3585,7 @@ export default function App() {
       model: choice.model,
       effort: choice.effort,
       permissionMode: choice.permissionMode,
+      permissionModeBeforePlan: choice.permissionMode === "plan" ? modeBeforePlan(activeComposerKey) : undefined,
       fastMode: codex && choice.fastMode === true,
       webSearch: codex && settingsRef.current.webSearch,
       attachments: [...attachments],
@@ -4988,6 +4997,8 @@ export default function App() {
           projectName={displayProjectName}
           threadTitle={activeThreadEntry?.title ?? ""}
           threadProvider={activeThreadEntry?.provider ?? ""}
+          chosenMode={activeThreadEntry?.lastTurn?.permissionMode}
+          chosenModeAt={activeThreadEntry?.permissionModeAt}
           kbSourceIds={activeId ? (activeThreadEntry?.kbSourceIds ?? []) : pendingKb.kbSourceIds}
           kbFullContent={activeId ? (activeThreadEntry?.kbFullContent ?? []) : pendingKb.kbFullContent}
           // Le picker peut recevoir `kb-source-added` après un changement de

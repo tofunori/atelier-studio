@@ -184,6 +184,8 @@ pub const ALL_MESSAGE_TYPES: &[&str] = &[
     "clientHello",
     "permissionResponse",
     "interactionResponse",
+    "setPermissionMode",
+    "forgetPermission",
     "retitleAll",
     "requestReview",
     "getReviews",
@@ -2058,9 +2060,14 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                     .await
                     .insert(thread_id.to_string());
             }
+            if let Some(accord) = &waiter.accord {
+                crate::permissions::repondre_aux_memes(state, thread_id, accord, &response).await;
+            }
             let _ = waiter.tx.send(response);
             vec![]
         }
+        "setPermissionMode" => crate::permissions::choisir_le_mode(state, &msg).await,
+        "forgetPermission" => crate::permissions::retirer_un_accord(state, &msg).await,
         "retitleAll" => handle_retitle_all(state).await,
         "requestReview" => crate::review::handle_request_review(state, &msg).await,
         "getReviews" => crate::review::handle_get_reviews(state, &msg).await,
@@ -4427,6 +4434,7 @@ mod tests {
             InteractionWaiter {
                 thread_id: "thread-1".into(),
                 tx,
+                accord: None,
             },
         );
 
@@ -4456,6 +4464,7 @@ mod tests {
             InteractionWaiter {
                 thread_id: "thread-2".into(),
                 tx,
+                accord: None,
             },
         );
         route_ws(&s, r#"{"type":"clientHello","clientInstanceId":"33333333-3333-4333-8333-333333333333"}"#).await;

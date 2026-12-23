@@ -11,9 +11,9 @@
 //! - modes de session standard (`session/set_mode`), posés à CHAQUE tour (D6) ;
 //! - modèle et effort sont deux options séparées, `model` (ids sans effort,
 //!   jamais dérivés en coupant un suffixe) et `thought_level` (D12) ;
-//! - permissions `allow`/`deny` seulement : « toujours » est une règle tenue
-//!   par Atelier pour le fil (D10), « toujours les modifications » passe la
-//!   session en `accept-edits` ;
+//! - permissions `allow`/`deny` seulement : « toujours » est un accord tenu
+//!   par Atelier et gardé dans la fiche du chat (D10), « toujours les
+//!   modifications » passe le chat en « Éditions auto » ;
 //! - la revue de plan est la permission d'écrire `implementation_plan.md`
 //!   (D13) ;
 //! - le process vit dans un dossier neutre, sans `--log-file` relatif (D11),
@@ -36,8 +36,8 @@ use crate::antigravity_map::{
 use crate::failure_text::{empty, no_images, silent, unknown_protocol, working_dir};
 use crate::kimi::compare_kimi_versions as compare_versions;
 use crate::traits::{
-    atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, Provider, ProviderCaps,
-    SendRequest, SendResult,
+    atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, PermissionGrants, Provider,
+    ProviderCaps, SendRequest, SendResult,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -77,6 +77,18 @@ pub const PERMISSION_METHOD: &str = "antigravity/request_permission";
 /// Plan proposé en mode plan : borne de sûreté de la carte.
 const PLAN_MAX: usize = 64 * 1024;
 
+/// sessionId → modes annoncés et mode courant.
+type Modes = Arc<StdMutex<HashMap<String, SessionModes>>>;
+
+/// Droits d'un tour en cours : une carte ou le cadenas peut les changer.
+struct Droits {
+    sid: String,
+    /// « Accès complet » : Atelier répond lui-même (`map_permission_mode`).
+    bypass: AtomicBool,
+    /// Accords « toujours » du chat (`Demande::rule_key`).
+    regles: StdMutex<HashSet<String>>,
+}
+
 pub struct AntigravityProvider {
     bin: PathBuf,
     acp_args: Vec<String>,
@@ -88,17 +100,11 @@ pub struct AntigravityProvider {
     process_dir: PathBuf,
     state: StdMutex<SessionBook>,
     config: ConfigCache,
-    /// sessionId → modes annoncés et mode courant.
-    modes: Arc<StdMutex<HashMap<String, SessionModes>>>,
+    modes: Modes,
     /// sessionId → dernier catalogue de commandes (`available_commands_update`).
     commands: Arc<StdMutex<HashMap<String, Value>>>,
-    /// thread_id → sessionId du tour en cours (Stop).
-    active_turns: StdMutex<HashMap<String, String>>,
-    /// thread_id → règles « toujours pour ce fil » (commande exacte, outil
-    /// MCP exact). Perdues à la fermeture d'Atelier (§ 2 de la conception).
-    rules: Arc<StdMutex<HashMap<String, HashSet<String>>>>,
-    /// Fils où l'utilisateur a choisi « toujours autoriser les modifications ».
-    edits_always: Arc<StdMutex<HashSet<String>>>,
+    /// thread_id → tour en cours (Stop, cadenas).
+    active_turns: StdMutex<HashMap<String, Arc<Droits>>>,
     idle: Duration,
     /// Options de la dernière session de sonde (catalogue, lot 3).
     catalog: StdMutex<Option<Value>>,
@@ -126,8 +132,6 @@ impl AntigravityProvider {
             modes: Arc::new(StdMutex::new(HashMap::new())),
             commands: Arc::new(StdMutex::new(HashMap::new())),
             active_turns: StdMutex::new(HashMap::new()),
-            rules: Arc::new(StdMutex::new(HashMap::new())),
-            edits_always: Arc::new(StdMutex::new(HashSet::new())),
             idle: crate::turn_idle::idle_from_env(),
             catalog: StdMutex::new(None),
             tier: StdMutex::new(None),
@@ -149,6 +153,10 @@ impl AntigravityProvider {
 
     pub fn bin_path(&self) -> &PathBuf {
         &self.bin
+    }
+
+    fn droits(&self, thread_id: &str) -> Option<Arc<Droits>> {
+        self.active_turns.lock().unwrap().get(thread_id).cloned()
     }
 }
 
@@ -186,19 +194,28 @@ pub(crate) fn resolve_bin() -> Option<PathBuf> {
 /// c'est Atelier qui répond « autoriser une fois » pour ce fil, jamais aux
 /// questions ni à la revue de plan (le drapeau
 /// `--dangerously-skip-permissions` toucherait tout le process).
-pub(crate) fn map_permission_mode(mode: &str, edits_always: bool) -> Option<&'static str> {
-    let base = if edits_always {
-        "accept-edits"
-    } else {
-        "default"
-    };
+pub(crate) fn map_permission_mode(mode: &str) -> Option<&'static str> {
     match mode {
-        "" | "default" | "bypassPermissions" => Some(base),
+        "" | "default" | "bypassPermissions" => Some("default"),
         "acceptEdits" => Some("accept-edits"),
         "plan" => Some("plan"),
         "auto" => Some("auto"),
         _ => None,
     }
+}
+
+/// Pose dans la session le mode choisi dans Atelier.
+async fn passer(acp: &AcpServer, modes: &Modes, sid: &str, mode: &str) -> Result<(), String> {
+    let Some(target) = map_permission_mode(mode) else {
+        return Err(format!("mode Atelier inconnu pour Antigravity : {mode}"));
+    };
+    let current = modes.lock().unwrap().get(sid).cloned();
+    let Some(mut current) = current else {
+        return Err("Antigravity n'a annoncé aucun mode pour cette session.".into());
+    };
+    set_session_mode(acp, sid, &mut current, target, LABEL).await?;
+    modes.lock().unwrap().insert(sid.to_string(), current);
+    Ok(())
 }
 
 /// Session disparue côté agy. `-32002` est le code ACP « ressource
@@ -534,26 +551,39 @@ pub fn interaction_spec(params: &Value) -> Value {
 
     let input = tool_input(&tool_call);
     let name = native_name(&tool_call).unwrap_or("");
+    let mut libre_en = Vec::new();
+    if auto_answer(params, true, &HashSet::new()).is_some() {
+        libre_en.push("bypassPermissions");
+    }
+    if demande == Demande::Edit {
+        libre_en.push("acceptEdits");
+    }
+    let toujours = |id: &str, label: &str, description: &str, accord: Value| {
+        let mut toujours = choice(id, label, description, "allow_always");
+        toujours["grants"] = accord;
+        Some(toujours)
+    };
+    let regle = json!({"rules": [demande.rule_key()]});
     let (title, detail, always) = match &demande {
         Demande::Command(line) => (
             "Exécution de commande".to_string(),
             line.clone(),
-            Some(choice(
+            toujours(
                 OPT_ALWAYS_THREAD,
                 "Toujours dans ce chat",
                 "Cette commande exacte ne redemande plus dans ce chat",
-                "allow_always",
-            )),
+                regle,
+            ),
         ),
         Demande::Mcp(tool) => (
             "Outil MCP".to_string(),
             tool.clone(),
-            Some(choice(
+            toujours(
                 OPT_ALWAYS_THREAD,
                 "Toujours dans ce chat",
                 "Cet outil ne redemande plus dans ce chat",
-                "allow_always",
-            )),
+                regle,
+            ),
         ),
         Demande::Edit => {
             let mut paths: Vec<String> = diff_paths(&tool_call)
@@ -570,12 +600,12 @@ pub fn interaction_spec(params: &Value) -> Value {
             (
                 "Modification de fichiers".to_string(),
                 paths.join(" · "),
-                Some(choice(
+                toujours(
                     OPT_ALWAYS_EDITS,
                     "Toujours autoriser les modifications",
-                    "La session passe en mode « accepter les modifications »",
-                    "allow_always",
-                )),
+                    "Le chat passe en « Éditions auto »",
+                    json!({"mode": "acceptEdits"}),
+                ),
             )
         }
         _ => {
@@ -600,6 +630,7 @@ pub fn interaction_spec(params: &Value) -> Value {
         "title": title,
         "choices": choices,
         "itemId": item_id,
+        "freeIn": libre_en,
     });
     if !detail.is_empty() {
         spec["detail"] = json!(bounded(&detail, 400));
@@ -611,9 +642,9 @@ pub fn interaction_spec(params: &Value) -> Value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Suite {
     Rien,
-    /// Retenir la règle (clé) pour le fil.
+    /// Garder cet accord dans le chat.
     Regle(String),
-    /// Passer la session en `accept-edits` et le retenir pour le fil.
+    /// Passer le chat en « Éditions auto ».
     ModificationsToujours,
 }
 
@@ -643,13 +674,9 @@ pub(crate) fn resolve_answer(params: &Value, answer: Option<Value>) -> (Value, S
     (permission_outcome(params, answer, LABEL, true), Suite::Rien)
 }
 
-/// Réponse automatique sans carte : règle du fil, ou `bypassPermissions`
+/// Réponse automatique sans carte : accord du chat, ou `bypassPermissions`
 /// hors questions et revue de plan.
-pub(crate) fn auto_answer(
-    params: &Value,
-    bypass: bool,
-    rules: Option<&HashSet<String>>,
-) -> Option<Value> {
+pub(crate) fn auto_answer(params: &Value, bypass: bool, rules: &HashSet<String>) -> Option<Value> {
     let allow = option_of_kind(params, "allow_once", "allow")?;
     let demande = classify(params);
     let is_question = params
@@ -659,9 +686,7 @@ pub(crate) fn auto_answer(
     if demande == Demande::Plan || is_question {
         return None;
     }
-    let by_rule = demande
-        .rule_key()
-        .is_some_and(|k| rules.is_some_and(|r| r.contains(&k)));
+    let by_rule = demande.rule_key().is_some_and(|key| rules.contains(&key));
     (bypass || by_rule).then(|| json!({"outcome": {"outcome": "selected", "optionId": allow}}))
 }
 
@@ -848,51 +873,34 @@ impl AntigravityProvider {
             self.align_option(sid, "thought_level", effort, false)
                 .await?;
         }
-        let mode = req.permission_mode.as_deref().unwrap_or("");
-        let edits_always = self.edits_always.lock().unwrap().contains(&req.thread_id);
-        let Some(target) = map_permission_mode(mode, edits_always) else {
-            return Err(format!("mode Atelier inconnu pour Antigravity : {mode}"));
-        };
-        let current = self.modes.lock().unwrap().get(sid).cloned();
-        let Some(mut modes) = current else {
-            return Err("Antigravity n'a annoncé aucun mode pour cette session.".into());
-        };
-        set_session_mode(&self.acp, sid, &mut modes, target, LABEL).await?;
-        self.modes.lock().unwrap().insert(sid.to_string(), modes);
-        Ok(())
+        passer(&self.acp, &self.modes, sid, req.permission_mode.as_deref().unwrap_or("")).await
     }
 
     fn make_server_handler(
         &self,
-        sid: &str,
-        thread_id: &str,
-        bypass: bool,
+        droits: &Arc<Droits>,
+        on_event: Arc<dyn Fn(Value) + Send + Sync>,
         on_interaction: Option<InteractionFn>,
         activity: crate::turn_idle::TurnActivity,
     ) -> ServerRequestHandler {
-        let rules = Arc::clone(&self.rules);
-        let edits_always = Arc::clone(&self.edits_always);
+        let droits = Arc::clone(droits);
         let modes = Arc::clone(&self.modes);
         let acp = self.acp.clone();
-        let sid = sid.to_string();
-        let thread_id = thread_id.to_string();
         Arc::new(move |method: String, params: Value| {
             let relay = on_interaction.clone();
+            let on_event = on_event.clone();
             let activity = activity.clone();
-            let rules = Arc::clone(&rules);
-            let edits_always = Arc::clone(&edits_always);
+            let droits = Arc::clone(&droits);
             let modes = Arc::clone(&modes);
             let acp = acp.clone();
-            let sid = sid.clone();
-            let thread_id = thread_id.clone();
             Box::pin(async move {
                 activity.bump();
                 if method != "session/request_permission" {
                     return Value::Null; // non annoncé ⇒ -32601
                 }
                 let auto = {
-                    let rules = rules.lock().unwrap();
-                    auto_answer(&params, bypass, rules.get(&thread_id))
+                    let regles = droits.regles.lock().unwrap();
+                    auto_answer(&params, droits.bypass.load(Ordering::Relaxed), &regles)
                 };
                 if let Some(outcome) = auto {
                     return outcome;
@@ -906,28 +914,16 @@ impl AntigravityProvider {
                 match suite {
                     Suite::Rien => {}
                     Suite::Regle(key) => {
-                        rules
-                            .lock()
-                            .unwrap()
-                            .entry(thread_id)
-                            .or_default()
-                            .insert(key);
+                        on_event(json!({"kind": "permission_grants", "rules": [key]}));
+                        droits.regles.lock().unwrap().insert(key);
                     }
                     Suite::ModificationsToujours => {
-                        edits_always.lock().unwrap().insert(thread_id);
+                        on_event(json!({"kind": "permission_mode", "mode": "acceptEdits"}));
                         // Après la réponse : agy traite la permission en
                         // attente, puis change de mode.
                         tokio::spawn(async move {
-                            let current = modes.lock().unwrap().get(&sid).cloned();
-                            if let Some(mut m) = current {
-                                match set_session_mode(&acp, &sid, &mut m, "accept-edits", LABEL)
-                                    .await
-                                {
-                                    Ok(()) => {
-                                        modes.lock().unwrap().insert(sid, m);
-                                    }
-                                    Err(e) => eprintln!("[antigravity] {e}"),
-                                }
+                            if let Err(e) = passer(&acp, &modes, &droits.sid, "acceptEdits").await {
+                                eprintln!("[antigravity] {e}");
                             }
                         });
                     }
@@ -1090,14 +1086,17 @@ impl AntigravityProvider {
             }
         });
         self.acp.set_session_handler(&sid, handler).await;
-        let bypass = req.permission_mode.as_deref() == Some("bypassPermissions");
+        let droits = Arc::new(Droits {
+            sid: sid.clone(),
+            bypass: AtomicBool::new(req.permission_mode.as_deref() == Some("bypassPermissions")),
+            regles: StdMutex::new(req.permission_grants.rules.iter().cloned().collect()),
+        });
         self.acp
             .set_session_server_handler(
                 &sid,
                 self.make_server_handler(
-                    &sid,
-                    &req.thread_id,
-                    bypass,
+                    &droits,
+                    req.on_event.clone(),
                     req.on_interaction.clone(),
                     activity.clone(),
                 ),
@@ -1106,7 +1105,7 @@ impl AntigravityProvider {
         self.active_turns
             .lock()
             .unwrap()
-            .insert(req.thread_id.clone(), sid.clone());
+            .insert(req.thread_id.clone(), droits);
 
         // Jamais deux prompts sur la même session : agy fusionnerait le
         // second dans le tour en cours (pilotage, lot 8).
@@ -1207,16 +1206,33 @@ impl Provider for AntigravityProvider {
     }
 
     async fn interrupt(&self, thread_id: &str) -> bool {
-        let sid = self.active_turns.lock().unwrap().get(thread_id).cloned();
-        match sid {
-            Some(sid) => {
+        match self.droits(thread_id) {
+            Some(droits) => {
                 self.acp
-                    .notify("session/cancel", json!({"sessionId": sid}))
+                    .notify("session/cancel", json!({"sessionId": droits.sid}))
                     .await;
                 true
             }
             None => false,
         }
+    }
+
+    async fn set_permission_mode(&self, thread_id: &str, mode: &str) -> bool {
+        let Some(droits) = self.droits(thread_id) else { return false };
+        droits.bypass.store(mode == "bypassPermissions", Ordering::Relaxed);
+        match passer(&self.acp, &self.modes, &droits.sid, mode).await {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("[antigravity] {e}");
+                false
+            }
+        }
+    }
+
+    async fn set_permission_grants(&self, thread_id: &str, grants: &PermissionGrants) -> bool {
+        let Some(droits) = self.droits(thread_id) else { return false };
+        *droits.regles.lock().unwrap() = grants.rules.iter().cloned().collect();
+        true
     }
 
     /// Sonde Réglages : binaire, version, handshake, puis une session de

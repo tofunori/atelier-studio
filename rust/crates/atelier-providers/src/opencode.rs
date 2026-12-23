@@ -1430,6 +1430,7 @@ mod tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
         let res = p.send(req).await;
         assert!(res.ok, "tour en échec: {:?}", res.error);
@@ -1545,6 +1546,7 @@ mod tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
         let res = p.send(req).await;
         let evs = events.lock().unwrap().clone();
@@ -1666,6 +1668,7 @@ mod tests {
             consigne: None,
             goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
         let cwd = req.project_root.clone();
         let res = p.send_legacy(req, cwd).await;

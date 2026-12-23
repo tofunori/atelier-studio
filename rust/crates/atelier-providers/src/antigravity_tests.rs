@@ -76,6 +76,7 @@ struct Turn {
     mode: Option<&'static str>,
     consigne: Option<&'static str>,
     inputs: Option<Vec<Value>>,
+    accords: PermissionGrants,
 }
 
 async fn run(
@@ -111,6 +112,8 @@ async fn run(
         consigne: t.consigne.map(str::to_string),
         goal: None,
         atelier_mcp: None,
+        permission_grants: t.accords,
+        ..Default::default()
     };
     let result = p.send(req).await;
     let events = events.lock().unwrap().clone();
@@ -407,45 +410,58 @@ async fn refuser() {
 }
 
 #[tokio::test]
-async fn toujours_pour_ce_fil_ne_redemande_plus() {
+async fn toujours_dans_ce_chat_ne_redemande_plus() {
     let Some(p) = fixture_provider("nominal") else {
         return;
     };
     let (f, seen) = relay(json!({"optionId": OPT_ALWAYS_THREAD}));
-    let t = Turn {
-        thread: "t-regle",
-        ..Default::default()
-    };
-    let out1 = run(&p, "[command]", t.clone(), Some(f.clone()), None).await;
-    assert!(out1.text().contains("permission=allow"), "{}", out1.text());
-    let sid = out1.result.session_id.clone();
-    let out2 = run(
-        &p,
-        "[command]",
-        Turn {
-            session_id: sid,
-            ..t
-        },
-        Some(f.clone()),
-        None,
-    )
-    .await;
+    // Deux fois la même commande dans une réponse : une seule carte, et un
+    // accord que la fiche du chat garde.
+    let out1 = run(&p, "[command][encore]", Turn::default(), Some(f.clone()), None).await;
+    assert!(out1.text().contains("permission=allow+allow"), "{}", out1.text());
+    assert_eq!(seen.lock().unwrap().len(), 1, "l'accord répond sans carte");
+    let gardes: Vec<_> = out1.events.iter().filter(|e| e["kind"] == "permission_grants").collect();
+    assert_eq!(gardes, [&json!({"kind": "permission_grants", "rules": ["cmd:ls -la"]})]);
+    // Au message suivant, la fiche le rend.
+    let accords = serde_json::from_value(gardes[0].clone()).unwrap();
+    let t = Turn { session_id: out1.result.session_id.clone(), accords, ..Default::default() };
+    let out2 = run(&p, "[command]", t, Some(f.clone()), None).await;
     assert!(out2.text().contains("permission=allow"));
-    assert_eq!(seen.lock().unwrap().len(), 1, "la règle répond sans carte");
-    // Un autre fil n'hérite pas de la règle.
-    let out3 = run(
-        &p,
-        "[command]",
-        Turn {
-            thread: "t-autre",
-            ..Default::default()
-        },
-        Some(f),
-        None,
-    )
-    .await;
-    assert!(out3.text().contains("permission=allow"));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    // Un autre chat n'en hérite pas.
+    run(&p, "[command]", Turn { thread: "t-autre", ..Default::default() }, Some(f), None).await;
     assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+/// Le cadenas passe en « Accès complet » pendant qu'une carte attend : la suite
+/// de la réponse ne demande plus rien, et y revenir redemande.
+#[tokio::test]
+async fn le_cadenas_vaut_pour_la_reponse_en_cours() {
+    let Some(p) = fixture_provider("nominal").map(Arc::new) else {
+        return;
+    };
+    assert!(!p.set_permission_mode("t-agy", "bypassPermissions").await, "aucune réponse en cours");
+    let cartes = Arc::new(StdMutex::new(Vec::new()));
+    let (agent, vues) = (p.clone(), cartes.clone());
+    let f: InteractionFn = Arc::new(move |_, params: Value| {
+        let (agent, vues) = (agent.clone(), vues.clone());
+        Box::pin(async move {
+            let rang = {
+                let mut vues = vues.lock().unwrap();
+                vues.push(params["toolCall"]["name"].as_str().unwrap().to_string());
+                vues.len()
+            };
+            if rang == 1 {
+                assert!(agent.set_permission_mode("t-agy", "bypassPermissions").await);
+            }
+            Some(json!({"optionId": "allow"}))
+        })
+    });
+    let t = Turn { mode: Some("acceptEdits"), ..Default::default() };
+    let out = run(&p, "[command][edit][encore]", t, Some(f), None).await;
+    assert!(out.text().contains("permission=allow+allow+allow"), "{}", out.text());
+    assert!(out.text().contains("mode=default"), "{}", out.text());
+    assert_eq!(*cartes.lock().unwrap(), ["run_command"]);
 }
 
 #[tokio::test]
@@ -454,30 +470,16 @@ async fn toujours_les_modifications_passe_en_accept_edits() {
         return;
     };
     let (f, seen) = relay(json!({"optionId": OPT_ALWAYS_EDITS}));
-    let t = Turn {
-        thread: "t-edits",
-        ..Default::default()
-    };
-    let out1 = run(&p, "[edit]", t.clone(), Some(f.clone()), None).await;
-    assert!(out1.text().contains("permission=allow"), "{}", out1.text());
-    assert!(out1.events.iter().any(|e| e["kind"] == "edit"));
+    let out = run(&p, "[edit]", Turn::default(), Some(f.clone()), None).await;
+    assert!(out.text().contains("permission=allow"), "{}", out.text());
+    assert!(out.events.iter().any(|e| e["kind"] == "edit"));
     let spec = interaction_spec(&seen.lock().unwrap()[0].1);
     assert_eq!(spec["title"], "Modification de fichiers");
     assert_eq!(spec["detail"], "/tmp/fake-agy-proj/notes.md");
-    // Le tour suivant, en mode Atelier `default`, garde `accept-edits`.
-    let sid = out1.result.session_id.clone();
-    let out2 = run(
-        &p,
-        "bonjour",
-        Turn {
-            session_id: sid,
-            ..t
-        },
-        None,
-        None,
-    )
-    .await;
-    assert!(out2.text().contains("mode=accept-edits"), "{}", out2.text());
+    // Le chat passe en « Éditions auto » : le cadenas le montre, le message
+    // suivant partira ainsi.
+    assert!(out.events.contains(&json!({"kind": "permission_mode", "mode": "acceptEdits"})));
+    assert_eq!(counters(&p).await["set_mode"], json!(["default", "accept-edits"]));
 }
 
 #[tokio::test]
@@ -788,38 +790,49 @@ fn toujours_lu_avant_l_outcome() {
 
 #[test]
 fn reponse_automatique_regles_et_bypass() {
+    let aucune = HashSet::new();
     let cmd = perm(json!({"name":"run_command","args":{"CommandLine":"ls"}}));
-    assert!(auto_answer(&cmd, false, None).is_none());
+    assert!(auto_answer(&cmd, false, &aucune).is_none());
     let rules: HashSet<String> = ["cmd:ls".to_string()].into();
-    assert!(auto_answer(&cmd, false, Some(&rules)).is_some());
+    assert!(auto_answer(&cmd, false, &rules).is_some());
     let other = perm(json!({"name":"run_command","args":{"CommandLine":"ls -la"}}));
     assert!(
-        auto_answer(&other, false, Some(&rules)).is_none(),
+        auto_answer(&other, false, &rules).is_none(),
         "commande exacte seulement"
     );
-    assert!(auto_answer(&other, true, None).is_some());
+    assert!(auto_answer(&other, true, &aucune).is_some());
     let plan =
         perm(json!({"name":"write_file","args":{"ArtifactMetadata":{"RequestFeedback":true}}}));
-    assert!(auto_answer(&plan, true, None).is_none());
+    assert!(auto_answer(&plan, true, &aucune).is_none());
     let q = perm(json!({"name":"ask_question"}));
-    assert!(auto_answer(&q, true, None).is_none());
+    assert!(auto_answer(&q, true, &aucune).is_none());
+}
+
+/// Ce qu'une carte porte pour le serveur : les modes du cadenas qui l'auraient
+/// évitée, et ce que « toujours » accorde.
+#[test]
+fn la_carte_dit_ce_qui_l_aurait_evitee() {
+    let carte = |tool_call: Value| {
+        let spec = interaction_spec(&perm(tool_call));
+        let toujours = spec["choices"].as_array().unwrap().iter().find_map(|c| c.get("grants").cloned());
+        (spec["freeIn"].clone(), toujours)
+    };
+    assert_eq!(carte(json!({"name":"run_command","args":{"CommandLine":"ls"}})),
+        (json!(["bypassPermissions"]), Some(json!({"rules":["cmd:ls"]}))));
+    assert_eq!(carte(json!({"name":"write_file","kind":"edit"})),
+        (json!(["bypassPermissions", "acceptEdits"]), Some(json!({"mode":"acceptEdits"}))));
+    assert_eq!(carte(json!({"name":"ask_question"})), (json!([]), None));
 }
 
 #[test]
 fn modes_atelier_vers_agy() {
-    assert_eq!(map_permission_mode("", false), Some("default"));
-    assert_eq!(map_permission_mode("default", true), Some("accept-edits"));
-    assert_eq!(
-        map_permission_mode("acceptEdits", false),
-        Some("accept-edits")
-    );
-    assert_eq!(map_permission_mode("plan", true), Some("plan"));
-    assert_eq!(
-        map_permission_mode("bypassPermissions", false),
-        Some("default")
-    );
-    assert_eq!(map_permission_mode("auto", false), Some("auto"));
-    assert_eq!(map_permission_mode("yolo", false), None);
+    assert_eq!(map_permission_mode(""), Some("default"));
+    assert_eq!(map_permission_mode("default"), Some("default"));
+    assert_eq!(map_permission_mode("acceptEdits"), Some("accept-edits"));
+    assert_eq!(map_permission_mode("plan"), Some("plan"));
+    assert_eq!(map_permission_mode("bypassPermissions"), Some("default"));
+    assert_eq!(map_permission_mode("auto"), Some("auto"));
+    assert_eq!(map_permission_mode("yolo"), None);
 }
 
 #[test]

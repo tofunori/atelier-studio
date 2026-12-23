@@ -130,6 +130,9 @@ fn reglages_herites(parent: &Thread, explicites: Option<&Value>) -> serde_json::
             reglages.insert(cle.into(), v.clone());
         }
     }
+    if reglages.contains_key("permissionMode") {
+        reglages.insert(crate::permissions::CHOISI_LE.into(), json!(crate::permissions::maintenant()));
+    }
     reglages
 }
 
@@ -384,7 +387,7 @@ pub async fn action_start_thread(state: &AppState, caller_id: &str, req: &Value)
     // Python et le mode de permission suivent toujours le parent.
     let mut reglages = reglages_herites(&parent, None);
     if provider != parent.provider {
-        reglages.retain(|cle, _| cle == "permissionMode");
+        reglages.retain(|cle, _| cle == "permissionMode" || cle == crate::permissions::CHOISI_LE);
     }
     reglages.insert(crate::kernel::ENABLED_KEY.into(), json!(crate::kernel::enabled(Some(&parent))));
     let titre_demande = req.get("title").and_then(Value::as_str).map(str::trim).unwrap_or("");

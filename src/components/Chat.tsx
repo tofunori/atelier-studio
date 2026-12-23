@@ -54,7 +54,8 @@ import { currentGoal } from "../lib/chat/currentGoal";
 import type { ReaderScroll } from "../lib/chat/readerScroll";
 import { titresRepris } from "../lib/chat/thinkingDedup";
 import { modePourFournisseur } from "./chat/modeApresPlan";
-import { usePromptText, type DraftAttachment, type FollowUpMode, type PromptSource, type QueuedTurn } from "../lib/chatDraftStore";
+import { composerDraftKey, usePromptText, type DraftAttachment, type FollowUpMode, type PromptSource, type QueuedTurn } from "../lib/chatDraftStore";
+import { modeBeforePlan, noteMode } from "../lib/modeBeforePlan";
 import type { Consigne, ConsigneDuFil } from "../lib/consignes";
 import type { LiveContextBinding } from "./chat/LiveContextEye";
 import { nomCourtDe, type Specialiste } from "../lib/specialistes";
@@ -177,6 +178,9 @@ export default function Chat(p: {
   headerInTopBar?: boolean;
   threadTitle?: string;
   threadProvider?: string;
+  /** Mode gardé dans la fiche du chat, et quand il a été choisi (ms). */
+  chosenMode?: string;
+  chosenModeAt?: number;
   highlights: HighlightEntry[];
   defaults: {
     defaultProvider: string;
@@ -338,7 +342,8 @@ export default function Chat(p: {
   type ModelSelection = { provider: string; model: string; effort: string; permissionMode: string; fastMode: boolean };
   type StoredModelSelections = {
     activeProvider: string;
-    byProvider: Record<string, Omit<ModelSelection, "provider">>;
+    /** `permissionModeAt` : dernier choix de la fiche que ce champ a suivi. */
+    byProvider: Record<string, Omit<ModelSelection, "provider"> & { permissionModeAt?: number }>;
   };
   // Le provider et le choix modèle/effort appartiennent au chat. La clé projet
   // historique reste uniquement un repli de migration pour les fils qui n'ont
@@ -351,6 +356,7 @@ export default function Chat(p: {
   // Sélection en cours d'hydratation : empêche l'effet de sauvegarde d'écrire
   // momentanément le choix du fil précédent sous la clé du nouveau fil.
   const hydratedSelectionRef = useRef<{ key: string; value: ModelSelection; ready: boolean } | null>(null);
+  const composerKey = composerDraftKey(p.threadId, p.projectRoot ?? null);
   useEffect(() => {
     let saved: StoredModelSelections | null = null;
     const readSelections = (key: string): StoredModelSelections | null => {
@@ -396,12 +402,15 @@ export default function Chat(p: {
       || p.defaults.defaultModel[pv]
       || providerInfo(pv)?.defaultModel
       || "";
+    // Un mode choisi sur une carte, par l'agent ou dans une autre fenêtre
+    // remplace celui que ce champ montrait.
+    const chosen = (p.chosenModeAt ?? 0) > (providerSelection?.permissionModeAt ?? 0) ? p.chosenMode : null;
     const next: ModelSelection = {
       provider: pv,
       model: m,
       effort: providerSelection?.effort ?? effortFor(pv, m),
       permissionMode: modePourFournisseur(
-        providerSelection?.permissionMode || p.defaults.defaultPermissionMode,
+        chosen || providerSelection?.permissionMode || p.defaults.defaultPermissionMode,
         providerInfo(pv)?.capabilities?.permissionModes,
       ),
       // Standard par défaut : seule une sélection Fast explicitement mémorisée
@@ -420,7 +429,7 @@ export default function Chat(p: {
     setEffort(next.effort);
     setFastMode(next.fastMode);
     setPermissionMode(next.permissionMode);
-  }, [p.defaults, p.projectRoot, p.providers, p.threadId, p.threadProvider, selectionKey]);
+  }, [p.defaults, p.projectRoot, p.providers, p.threadId, p.threadProvider, p.chosenMode, p.chosenModeAt, selectionKey]);
   // Mémoriser la sélection uniquement une fois l'hydratation du fil terminée.
   useEffect(() => {
     const hydrated = hydratedSelectionRef.current;
@@ -430,6 +439,7 @@ export default function Chat(p: {
       if (Object.keys(current).some((key) => current[key as keyof ModelSelection] !== hydrated.value[key as keyof ModelSelection])) return;
       hydrated.ready = true;
     }
+    noteMode(composerKey, permissionMode);
     try {
       const parsed = JSON.parse(localStorage.getItem(hydrated.key) ?? "null") as Partial<StoredModelSelections> | null;
       const byProvider = parsed?.byProvider && typeof parsed.byProvider === "object" ? parsed.byProvider : {};
@@ -437,11 +447,20 @@ export default function Chat(p: {
         activeProvider: provider,
         byProvider: {
           ...byProvider,
-          [provider]: { model, effort, permissionMode, fastMode },
+          [provider]: { model, effort, permissionMode, fastMode, permissionModeAt: p.chosenModeAt },
         },
       } satisfies StoredModelSelections));
     } catch {}
-  }, [selectionKey, provider, model, effort, fastMode, permissionMode]);
+  }, [selectionKey, composerKey, provider, model, effort, fastMode, permissionMode, p.chosenModeAt]);
+  /** Un mode choisi au cadenas vaut tout de suite : le serveur le garde dans la
+   *  fiche du chat et le dit à l'agent, même au milieu d'une réponse. */
+  function choosePermissionMode(mode: string) {
+    setPermissionMode(mode);
+    if (p.threadId) wsSend({
+      type: "setPermissionMode", threadId: p.threadId, permissionMode: mode,
+      permissionModeBeforePlan: modeBeforePlan(composerKey),
+    });
+  }
   const [selIdx, setSelIdx] = useState(0);
   const [quote, setQuote] = useThreadOverlay<{ x: number; y: number; text: string; messageIndex: number | null }>(p.threadId);
   const rev = useReviews(p.threadId);
@@ -1203,7 +1222,7 @@ export default function Chat(p: {
       )}
       {p.notice && <ChatNotice key={p.notice.clientMessageId || p.notice.requestType || p.notice.kind || 'notice'} notice={p.notice} />}
       <ChatComposer
-        scopeKey={`${p.projectRoot ?? ""}:${p.threadId ?? "home"}`}
+        scopeKey={composerKey}
         input={{
           text, setText, taRef, formRef: composerRef,
           suggestions, selIdx, setSelIdx, applySuggestion,
@@ -1212,7 +1231,7 @@ export default function Chat(p: {
         model={{
           provider, setProvider, model, setModel, effort, setEffort,
           fastMode, setFastMode,
-          permissionMode, setPermissionMode,
+          permissionMode, setPermissionMode, choosePermissionMode,
         }}
         menus={{
           plusOpen, setPlusOpen, menuOpen, setMenuOpen, effortOpen, setEffortOpen,

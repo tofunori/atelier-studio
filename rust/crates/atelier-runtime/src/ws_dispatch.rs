@@ -139,6 +139,7 @@ pub(crate) fn lane(request: &Value) -> Option<String> {
     let id = match kind {
         "upsertThread" => request.pointer("/thread/id").or_else(|| request.get("id")),
         "send" | "renameThread" | "moveThread" | "deleteThread" | "prepareMessageEdit"
+        | "setPermissionMode" | "forgetPermission"
         | "codexCompact" | "codexClear" | "goalSet" | "goalGet" | "goalClear" | "requestReview"
         | "kernelStop" | "kernelCommand" => {
             request.get("threadId")
@@ -713,6 +714,8 @@ mod tests {
             "goalSet",
             "goalGet",
             "goalClear",
+            "setPermissionMode",
+            "forgetPermission",
             "pinPassage",
             "unpinPassage",
             "memorySave",

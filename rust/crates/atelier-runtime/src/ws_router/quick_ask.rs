@@ -123,6 +123,9 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
         let on_event: Arc<dyn Fn(Value) + Send + Sync> = {
             let (state, qa_id, turn, ended) = (state.clone(), qa_id.clone(), turn.clone(), ended.clone());
             Arc::new(move |event: Value| {
+                if crate::permissions::concerne(&event) {
+                    return;
+                }
                 let field = |name: &str| event.get(name).and_then(|v| v.as_str()).unwrap_or("");
                 let Ok(mut written) = turn.written.lock() else {
                     return;
@@ -173,6 +176,7 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
                 consigne: None,
                 goal: None,
                 atelier_mcp: None,
+                ..Default::default()
             })
             .await;
         if let Some(session_id) = result.session_id {

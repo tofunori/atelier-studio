@@ -147,11 +147,9 @@ pub async fn handle_create_linked_thread(state: &AppState, msg: &Value) -> Vec<S
         if let Some(e) = effort {
             patch.as_object_mut().unwrap().insert("effort".into(), e);
         }
-        if let Some(p) = permission_mode {
-            patch
-                .as_object_mut()
-                .unwrap()
-                .insert("permissionMode".into(), p);
+        if let Some(p) = permission_mode.filter(Value::is_string) {
+            patch["permissionMode"] = p;
+            patch[crate::permissions::CHOISI_LE] = json!(crate::permissions::maintenant());
         }
         // Never copy native session ids
         if let Err(e) = store.upsert(patch, false) {

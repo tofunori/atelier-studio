@@ -180,17 +180,14 @@ async function handlePrompt(id, params) {
   }
 
   const outcomes = [];
-  if (text.includes("[command]")) {
-    outcomes.push(
-      await runTool(sid, st, {
-        toolCallId: `tc_cmd_${Date.now()}`,
-        title: "ls -la",
-        kind: "execute",
-        name: "run_command",
-        args: { CommandLine: "ls -la" },
-      }),
-    );
-  }
+  const command = () => runTool(sid, st, {
+    toolCallId: `tc_cmd_${outcomes.length}_${Date.now()}`,
+    title: "ls -la",
+    kind: "execute",
+    name: "run_command",
+    args: { CommandLine: "ls -la" },
+  });
+  if (text.includes("[command]")) outcomes.push(await command());
   if (text.includes("[edit]")) {
     outcomes.push(
       await runTool(
@@ -214,6 +211,7 @@ async function handlePrompt(id, params) {
       ),
     );
   }
+  if (text.includes("[encore]")) outcomes.push(await command());
   if (text.includes("[question]")) {
     update(sid, { sessionUpdate: "tool_call", toolCallId: "tc_q", title: "Ask user", kind: "other",
       name: "ask_question", status: "in_progress", args: { question: "Laquelle ?" } });

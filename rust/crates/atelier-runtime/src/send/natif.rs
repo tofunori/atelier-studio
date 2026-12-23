@@ -49,6 +49,7 @@ pub(crate) async fn suivre(state: AppState, thread_id: String, session: String, 
             first_message: String::new(),
             arrete: Arc::clone(&arrete),
             natif: true,
+            ecrit_le: crate::permissions::maintenant(),
         };
         ouvrir_un_tour(&state, envoi, entree).await;
         state.publish(state.threads_snapshot().await);

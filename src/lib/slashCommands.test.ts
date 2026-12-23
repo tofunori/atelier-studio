@@ -46,6 +46,7 @@ describe("slash commands Atelier", () => {
     expect(permissionModeFromSlash("full")).toBe("bypassPermissions");
     expect(permissionModeFromSlash("accept-edits")).toBe("acceptEdits");
     expect(permissionModeFromSlash("ask")).toBe("default");
+    expect(permissionModeFromSlash("auto")).toBe("auto");
     expect(permissionModeFromSlash("read-only")).toBe("plan");
     expect(permissionModeFromSlash("inconnu")).toBeNull();
   });

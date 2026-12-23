@@ -25,6 +25,7 @@ mod keep_awake;
 pub mod live_context;
 mod message_edits;
 pub mod paths;
+mod permissions;
 mod project_folders;
 pub mod project_history;
 mod example_project;

@@ -33,6 +33,7 @@ fn request(
         consigne: None,
         goal: None,
         atelier_mcp: None,
+        ..Default::default()
     }
 }
 fn interrupts(fake: &FakeCodex) -> usize {

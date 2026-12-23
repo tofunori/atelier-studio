@@ -11,6 +11,7 @@ mod antigravity;
 mod antigravity_map;
 mod api;
 mod claude;
+mod claude_droits;
 mod cli_login;
 mod claude_history;
 mod claude_parse;
@@ -71,7 +72,7 @@ pub use registry::{
 };
 pub use tool_output::{bounded_input, readable as readable_output, ToolOutput};
 pub use traits::{
-    AtelierMcpLaunch, CommitMessageDetails, RestrictionMcp, RestrictionSkills, InteractionFn, Provider, ProviderCaps, ReviewError,
+    AtelierMcpLaunch, CommitMessageDetails, RestrictionMcp, RestrictionSkills, InteractionFn, PermissionGrants, Provider, ProviderCaps, ReviewError,
     ReviewAccess, ReviewAnnotations, ReviewRequest, ReviewResponse, RewriteOptions,
     SendRequest, SendResult, SessionBindingFn, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_READONLY_ENV,
     REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_READ_TOOLS,

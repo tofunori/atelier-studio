@@ -6,17 +6,19 @@ use atelier_store::Thread;
 use serde_json::Value;
 
 /// Choisis pour la conversation, quel que soit l'agent qui répond.
-const DE_LA_CONVERSATION: [&str; 5] = [
+const DE_LA_CONVERSATION: [&str; 6] = [
     "consigne",
     "kbSourceIds",
     "kbFullContent",
     crate::kernel::ENABLED_KEY,
     crate::kernel::ENV_KEY,
+    // Rangés par agent : seul celui qui les a reçus s'en sert.
+    crate::permissions::ACCORDS,
 ];
 
 /// N'ont de sens qu'avec le même agent : son modèle et le dernier réglage
 /// d'envoi, que reprend un message parti sans réglage (iPhone).
-const DE_L_AGENT: [&str; 3] = ["model", "effort", "lastTurn"];
+const DE_L_AGENT: [&str; 5] = ["model", "effort", "lastTurn", "permissionModeAt", "permissionModeBeforePlan"];
 
 /// Droits choisis au dernier envoi de la conversation.
 pub(crate) fn permission_mode(thread: &Thread) -> Option<&str> {
@@ -48,6 +50,8 @@ mod tests {
             "consigne": {"id": "concis", "texte": "Réponds directement."},
             "kbSourceIds": ["9c81", "ragdoc"], "kbFullContent": ["9c81"],
             "kernelEnabled": true, "kernelEnv": "pymc-albedo",
+            "permissionGrants": {"claude": {"rules": ["WebSearch"]}},
+            "permissionModeAt": 7, "permissionModeBeforePlan": "acceptEdits",
             "lastTurn": {"provider": "codex", "model": "gpt-y", "permissionMode": "plan"},
         })
     }
