@@ -554,6 +554,14 @@ import SwiftUI
             activeTurns.insert(turn); running = true
             let thinking = kind.hasPrefix("thinking")
             let key = "\(turn):\(thinking ? "thinking" : "text")"
+            if text.isEmpty && kind.hasSuffix("_set") {
+                // Un début que l'agent abandonne sans le récrire se retire.
+                guard let id = liveRows.removeValue(forKey: key) else { return }
+                liveStarts[id] = nil
+                rows.removeAll { $0.id == id }
+                replayIndex?.synchronize(rows)
+                return
+            }
             let id = liveRows[key] ?? "stream:\(UUID().uuidString)"
             liveRows[key] = id
             if let index = replayRowIndex(id) {

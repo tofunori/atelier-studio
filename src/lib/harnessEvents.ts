@@ -268,11 +268,16 @@ type LiveRow = Extract<AgentEvent, { kind: "streaming" | "thinking_live" }>;
 /** Le serveur redit en entier ce qui s'écrit, à qui ouvre la conversation ou
  * retrouve la connexion au milieu d'une réponse. Qui n'a rien manqué garde ses
  * rangées. Sinon le texte entier remplace ce qu'on en avait : sur place s'il
- * commence au même endroit, à l'heure où il a commencé sinon. */
+ * commence au même endroit, à l'heure où il a commencé sinon. Un texte vide
+ * retire un début que l'agent a abandonné sans le récrire. */
 function rewriteLive(list: AgentEvent[], ev: Extract<AgentEvent, { kind: "stream_set" | "thinking_set" }>, replay?: HistoryReplayIndex): void {
   // du dernier morceau au premier
   const pieces = ev.kind === "thinking_set" ? findThinkingLiveIndexes(list, ev, replay)
     : [findStreamingIdx(list, ev, replay)].filter((index) => index >= 0);
+  if (!ev.text) {
+    for (const index of pieces) removeHistoryRow(list, index, replay);
+    return;
+  }
   const rows = pieces.map((index) => list[index] as LiveRow);
   if (rows.length && rows.map((row) => row.text).reverse().join("") === ev.text) {
     putHistoryRow(list, pieces[0], { ...rows[0], meta: ev.meta ?? rows[0].meta }, replay);

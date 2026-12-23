@@ -199,6 +199,17 @@ describe("ce que le serveur redit d'une réponse qui s'écrit", () => {
     expect(lu(replaceHarnessHistory(direct([suite], vu), manque, 50))).toEqual(attendu);
   });
 
+  it("un début que l'agent abandonne sans le récrire se retire, la suite se lit sous la commande", () => {
+    const retrait = (seq: number, kind: "stream_set" | "thinking_set") => signe(seq, { kind, text: "" }, { durable: false });
+    const tour = [
+      question(1), pense(2, "Je cherche. "), ecrit(3, "Le glacier perd "), pense(4, "Je vérifie."), ecrit(5, "de la"),
+      retrait(6, "thinking_set"), retrait(7, "stream_set"), commande(8, "completed"), ecrit(9, "Voici la réponse."),
+    ];
+    const attendu = ["user Lis", "cmd completed", "streaming Voici la réponse."];
+    expect(lu(direct(tour))).toEqual(attendu);
+    expect(lu(reduceHarnessEvents([], tour))).toEqual(attendu);
+  });
+
   it("une commande redite avant l'historique garde sa place et son chrono", () => {
     const etat = { ...commande(50, "running"), output: "12 %", startedAt: 1_005 } as AgentEvent;
     const journal = [question(1), commande(5, "running"), texte(30, "Je relis pendant ce temps.")];

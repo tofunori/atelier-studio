@@ -129,73 +129,104 @@ pub fn map_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
     dire_la_fin(done, "OpenCode", stop)
 }
 
-/// Émetteur bufferisé d'un tour — adjacence bloc live → bloc final exigée par
-/// le reducer du front (miroir makeTurnEmitter, grok.mjs:769-798) : avant
-/// d'émettre autre chose que le delta du buffer actif, flusher le(s) buffer(s).
+/// Signal des traducteurs à l'émetteur, jamais montré : l'agent a perdu le
+/// flux de sa réponse et la reprend du début.
+pub(crate) const RESTART: &str = "__restart";
+
+/// Ce que l'agent écrit, sa réponse ou sa pensée, jusqu'au prochain outil.
+#[derive(Default)]
+struct Block {
+    text: String,
+    /// L'écran montre encore un début que l'agent a abandonné.
+    stale: bool,
+}
+
+impl Block {
+    /// Le morceau suivant. Le premier d'une réponse reprise remplace, sous le
+    /// nom `whole`, ce qui en restait.
+    fn write(&mut self, mut piece: Value, whole: &str) -> Value {
+        self.text.push_str(piece["text"].as_str().unwrap_or(""));
+        if std::mem::take(&mut self.stale) {
+            piece["kind"] = json!(whole);
+        }
+        piece
+    }
+
+    fn restart(&mut self) {
+        self.stale |= !self.text.is_empty();
+        self.text.clear();
+    }
+
+    /// Le texte entier ; à défaut, le retrait d'un début resté sans suite.
+    fn close(&mut self, kind: &str, whole: &str) -> Option<Value> {
+        let stale = std::mem::take(&mut self.stale);
+        let text = std::mem::take(&mut self.text);
+        match text.is_empty() {
+            false => Some(json!({"kind": kind, "text": text})),
+            true => stale.then(|| json!({"kind": whole, "text": ""})),
+        }
+    }
+}
+
+/// Émetteur d'un tour : l'interface remplace les morceaux d'un bloc par son
+/// texte entier, qui doit donc sortir avant tout autre événement.
 pub struct TurnEmitter {
     on_event: Arc<dyn Fn(Value) + Send + Sync>,
-    message_buffer: String,
-    thought_buffer: String,
+    message: Block,
+    thought: Block,
+    answered: bool,
 }
 
 impl TurnEmitter {
     pub fn new(on_event: Arc<dyn Fn(Value) + Send + Sync>) -> Self {
-        Self {
-            on_event,
-            message_buffer: String::new(),
-            thought_buffer: String::new(),
-        }
+        Self { on_event, message: Block::default(), thought: Block::default(), answered: false }
     }
 
-    fn flush_thinking(&mut self) {
-        if self.thought_buffer.is_empty() {
-            return;
-        }
-        let text = std::mem::take(&mut self.thought_buffer);
-        (self.on_event)(json!({"kind": "thinking", "text": text}));
-    }
-
-    fn flush_text(&mut self) {
-        if self.message_buffer.is_empty() {
-            return;
-        }
-        let text = std::mem::take(&mut self.message_buffer);
-        (self.on_event)(json!({"kind": "text", "text": text}));
+    /// Le tour a montré autre chose que des pensées.
+    pub(crate) fn answered(&self) -> bool {
+        self.answered
     }
 
     pub fn flush(&mut self) {
-        self.flush_thinking();
-        self.flush_text();
+        let thought = self.thought.close("thinking", "thinking_set");
+        let text = self.message.close("text", "stream_set");
+        thought.into_iter().chain(text).for_each(|event| (self.on_event)(event));
+    }
+
+    /// Avant un échec ou un arrêt : un début abandonné que rien n'a remplacé
+    /// est tout ce qu'on a lu de la réponse, il reste à l'écran.
+    pub(crate) fn flush_unfinished(&mut self) {
+        (self.thought.stale, self.message.stale) = (false, false);
+        self.flush();
     }
 
     pub fn emit(&mut self, ev: Value) {
-        match ev.get("kind").and_then(|v| v.as_str()).unwrap_or("") {
+        match ev["kind"].as_str().unwrap_or("") {
+            "delta" | "thinking_delta" if ev["text"] == "" => {}
             // Une alternance pensée↔texte ne clôt AUCUN bloc : Grok pense en
             // écrivant, et vider le tampon à chaque bascule coupait la réponse
             // en pleine phrase (« Le défaut n'est pas le » | « ton, c'est… »),
             // chaque morceau devenant un message séparé avec son horodatage.
             // Seul un vrai changement d'activité (outil, fin de tour) clôt.
-            "thinking_delta" => {
-                if let Some(t) = ev.get("text").and_then(|v| v.as_str()) {
-                    self.thought_buffer.push_str(t);
-                }
-                (self.on_event)(ev);
-            }
+            "thinking_delta" => (self.on_event)(self.thought.write(ev, "thinking_set")),
             "delta" => {
-                if let Some(t) = ev.get("text").and_then(|v| v.as_str()) {
-                    self.message_buffer.push_str(t);
-                }
-                (self.on_event)(ev);
+                self.answered |= ev["text"].as_str().is_some_and(|text| !text.trim().is_empty());
+                (self.on_event)(self.message.write(ev, "stream_set"));
+            }
+            RESTART => {
+                self.thought.restart();
+                self.message.restart();
             }
             // Signaux de vie et d'état : ils ne disent RIEN du contenu et ne
             // doivent donc rien clore. Le heartbeat tombant chaque seconde,
             // les laisser vider les tampons coupait la réponse en autant de
             // messages horodatés qu'il y avait eu de battements.
-            "heartbeat" | "started" | "streaming" | "stream_set" | "usage" => {
+            "heartbeat" | "drafting" | "started" | "streaming" | "stream_set" | "thinking_set" | "usage" => {
                 (self.on_event)(ev);
             }
             _ => {
                 self.flush();
+                self.answered = true;
                 (self.on_event)(ev);
             }
         }
@@ -391,28 +422,96 @@ mod tests {
         }
     }
 
+    /// Un émetteur, et ce qu'il a dit : « genre texte ».
+    fn emetteur() -> (TurnEmitter, impl Fn() -> Vec<String>) {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let write = Arc::clone(&seen);
+        let em = TurnEmitter::new(Arc::new(move |ev: Value| {
+            let said = format!("{} {}", ev["kind"].as_str().unwrap(), ev["text"].as_str().unwrap_or(""));
+            write.lock().unwrap().push(said.trim_end().to_string());
+        }));
+        (em, move || std::mem::take(&mut *seen.lock().unwrap()))
+    }
+
+    fn morceau(kind: &str, text: &str) -> Value {
+        json!({"kind": kind, "text": text})
+    }
+
     #[test]
     fn emitter_adjacence_flush() {
-        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
-        let seen2 = Arc::clone(&seen);
-        let mut em = TurnEmitter::new(Arc::new(move |ev: Value| {
-            seen2
-                .lock()
-                .unwrap()
-                .push(ev["kind"].as_str().unwrap_or("").to_string());
-        }));
-        em.emit(json!({"kind":"thinking_delta","text":"a"}));
-        em.emit(json!({"kind":"delta","text":"b"}));
-        em.emit(
-            json!({"kind":"tool_update","id":"t","name":"bash","status":"running",
-            "output":"","input":null,"source":"opencode"}),
-        );
+        let (mut em, dit) = emetteur();
+        em.emit(morceau("thinking_delta", "a"));
+        em.emit(morceau("delta", "b"));
+        em.emit(json!({"kind":"tool_update","id":"t","name":"bash","status":"running"}));
         em.flush();
         // le tool_update est précédé des blocs finaux thinking puis text
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec!["thinking_delta", "delta", "thinking", "text", "tool_update"]
-        );
+        assert_eq!(dit(), ["thinking_delta a", "delta b", "thinking a", "text b", "tool_update"]);
+    }
+
+    /// Le flux du modèle casse au milieu d'une phrase, l'agent la récrit :
+    /// le nouveau texte prend la place de l'ancien au lieu de s'y coller.
+    #[test]
+    fn une_reponse_reprise_du_debut_remplace_ce_qui_en_restait() {
+        let (mut em, dit) = emetteur();
+        for ev in [
+            morceau("thinking_delta", "Je lis"), morceau("delta", "Le glacier perd de la"),
+            morceau(RESTART, ""), json!({"kind":"heartbeat","note":"nouvel essai"}),
+            morceau("thinking_delta", ""), morceau("thinking_delta", "Je relis"), morceau("thinking_delta", " tout"),
+            morceau("delta", "Le"), morceau("delta", " glacier fond."),
+        ] {
+            em.emit(ev);
+        }
+        em.flush();
+        assert_eq!(dit(), [
+            "thinking_delta Je lis", "delta Le glacier perd de la", "heartbeat",
+            "thinking_set Je relis", "thinking_delta  tout", "stream_set Le", "delta  glacier fond.",
+            "thinking Je relis tout", "text Le glacier fond.",
+        ]);
+    }
+
+    /// Repris par une commande ou fini sans un mot de plus, le début abandonné
+    /// se retire. Après un échec, c'est tout ce qu'on a lu : il reste.
+    #[test]
+    fn un_debut_abandonne_sans_suite_se_retire_sauf_apres_un_echec() {
+        let coupe = || {
+            let (mut em, dit) = emetteur();
+            for ev in [morceau("thinking_delta", "Je lis"), morceau("delta", "Le glacier"), morceau(RESTART, ""), morceau(RESTART, "")] {
+                em.emit(ev);
+            }
+            dit();
+            (em, dit)
+        };
+        let (mut em, dit) = coupe();
+        em.emit(json!({"kind":"tool_update"}));
+        em.flush();
+        assert_eq!(dit(), ["thinking_set", "stream_set", "tool_update"], "une seule fois, et avant la commande");
+
+        let (mut em, dit) = coupe();
+        em.flush();
+        assert_eq!(dit(), ["thinking_set", "stream_set"]);
+
+        let (mut em, dit) = coupe();
+        em.emit(morceau("delta", "Le bilan"));
+        dit();
+        em.flush_unfinished();
+        assert_eq!(dit(), ["text Le bilan"], "la pensée abandonnée reste lisible");
+    }
+
+    #[test]
+    fn une_pensee_ou_un_blanc_ne_sont_pas_une_reponse() {
+        let (mut em, _) = emetteur();
+        for ev in [
+            morceau("thinking_delta", "Je lis"), morceau("delta", " \n"), morceau(RESTART, ""),
+            json!({"kind":"heartbeat"}), json!({"kind":"drafting","tool":"write"}), json!({"kind":"usage"}),
+        ] {
+            em.emit(ev);
+        }
+        assert!(!em.answered());
+        for ev in [morceau("delta", "Oui"), json!({"kind":"tool_update"}), json!({"kind":"todos"}), json!({"kind":"tool","name":"__compacted"})] {
+            let (mut em, _) = emetteur();
+            em.emit(ev);
+            assert!(em.answered());
+        }
     }
 
     /// Grok pense EN écrivant : il alterne sans cesse. Chaque bascule vidait
@@ -420,23 +519,15 @@ mod tests {
     /// coupée en pleine phrase, chaque bout avec son propre horodatage.
     #[test]
     fn lalternance_pensee_texte_ne_coupe_pas_la_reponse() {
-        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
-        let seen2 = Arc::clone(&seen);
-        let mut em = TurnEmitter::new(Arc::new(move |ev: Value| seen2.lock().unwrap().push(ev)));
+        let (mut em, dit) = emetteur();
         // séquence réelle observée (grok 1.0.3) : « Le défaut n'est pas le »
         // puis une pensée, puis « ton, c'est la syntaxe… »
-        em.emit(json!({"kind":"delta","text":"Le défaut n'est pas le"}));
-        em.emit(json!({"kind":"thinking_delta","text":"je vérifie la phrase"}));
-        em.emit(json!({"kind":"delta","text":" ton, c'est la syntaxe."}));
+        em.emit(morceau("delta", "Le défaut n'est pas le"));
+        em.emit(morceau("thinking_delta", "je vérifie la phrase"));
+        em.emit(morceau("delta", " ton, c'est la syntaxe."));
+        dit();
         em.flush();
-
-        let events = seen.lock().unwrap();
-        let blocks: Vec<&Value> = events
-            .iter()
-            .filter(|ev| ev["kind"] == "text")
-            .collect();
-        assert_eq!(blocks.len(), 1, "la réponse doit rester UN seul message");
-        assert_eq!(blocks[0]["text"], "Le défaut n'est pas le ton, c'est la syntaxe.");
+        assert_eq!(dit(), ["thinking je vérifie la phrase", "text Le défaut n'est pas le ton, c'est la syntaxe."]);
     }
 
     /// Le heartbeat tombe chaque seconde pendant tout le tour. Le laisser
@@ -444,21 +535,17 @@ mod tests {
     /// eu de battements — vécu le 2026-08-13 sur une réponse de 1 min.
     #[test]
     fn le_battement_de_coeur_ne_coupe_pas_la_reponse() {
-        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
-        let seen2 = Arc::clone(&seen);
-        let mut em = TurnEmitter::new(Arc::new(move |ev: Value| seen2.lock().unwrap().push(ev)));
-        em.emit(json!({"kind":"delta","text":"Une phrase"}));
+        let (mut em, dit) = emetteur();
+        em.emit(morceau("delta", "Une phrase"));
         em.emit(json!({"kind":"heartbeat","tokens":12}));
-        em.emit(json!({"kind":"delta","text":" qui continue"}));
+        em.emit(morceau("delta", " qui continue"));
         em.emit(json!({"kind":"heartbeat","tokens":24}));
-        em.emit(json!({"kind":"delta","text":" jusqu'au bout."}));
+        em.emit(morceau("delta", " jusqu'au bout."));
         em.flush();
-
-        let events = seen.lock().unwrap();
-        let blocks: Vec<&Value> = events.iter().filter(|ev| ev["kind"] == "text").collect();
-        assert_eq!(blocks.len(), 1, "un battement ne clôt pas un message");
-        assert_eq!(blocks[0]["text"], "Une phrase qui continue jusqu'au bout.");
         // le signal lui-même doit continuer de passer (ticker « Working »)
-        assert_eq!(events.iter().filter(|ev| ev["kind"] == "heartbeat").count(), 2);
+        assert_eq!(dit(), [
+            "delta Une phrase", "heartbeat", "delta  qui continue", "heartbeat", "delta  jusqu'au bout.",
+            "text Une phrase qui continue jusqu'au bout.",
+        ]);
     }
 }

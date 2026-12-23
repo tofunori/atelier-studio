@@ -89,8 +89,9 @@ impl Turn {
             "delta" => EnDirect::ajouter(&mut self.texte, texte, &event["meta"]),
             "thinking_delta" => EnDirect::ajouter(&mut self.pensee, texte, &event["meta"]),
             // L'agent recommence sa réponse : le début qu'on en gardait est faux.
-            "stream_set" => self.texte = Some(EnDirect::nouveau(texte, &event["meta"])),
-            "thinking_set" => self.pensee = Some(EnDirect::nouveau(texte, &event["meta"])),
+            // Un texte vide le retire : rien n'est encore venu à sa place.
+            "stream_set" => self.texte = EnDirect::recommence(texte, &event["meta"]),
+            "thinking_set" => self.pensee = EnDirect::recommence(texte, &event["meta"]),
             "text" | "proposed_plan" => self.texte = None,
             "thinking" => self.pensee = None,
             "usage" => self.usage = Some(event["usage"].clone()),
@@ -134,6 +135,10 @@ impl EnDirect {
             debut: meta["ts"].clone(),
             item: meta["itemId"].as_str().map(str::to_string),
         }
+    }
+
+    fn recommence(texte: &str, meta: &Value) -> Option<Self> {
+        (!texte.is_empty()).then(|| EnDirect::nouveau(texte, meta))
     }
 
     fn ajouter(direct: &mut Option<Self>, morceau: &str, meta: &Value) {
@@ -988,6 +993,17 @@ mod tests {
             h.emit(&tour, json!({"kind":kind,"text":"tard"}), None).unwrap();
         }
         assert_eq!(vus.lock().unwrap().len(), fini);
+
+        // Repris par une commande : le début se retire sans suite.
+        let tour = h.start_turn(Some("b"), None, None).unwrap();
+        for (kind, text) in [("thinking_delta", "Je lis"), ("delta", "Le gla"), ("thinking_set", ""), ("stream_set", "")] {
+            h.emit(&tour, json!({"kind":kind,"text":text}), None).unwrap();
+        }
+        let avant = vus.lock().unwrap().len();
+        h.redire();
+        assert_eq!(vus.lock().unwrap().len(), avant);
+        h.terminal(&tour, json!({"kind":"error","message":"coupé"})).unwrap();
+        assert_eq!(textes(&journal.materialize("t1")), ["Je relis", "Le glacier"]);
     }
 
     /// Le chrono d'une commande part de son début, même pour qui ouvre le fil

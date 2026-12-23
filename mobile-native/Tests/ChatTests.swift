@@ -435,6 +435,15 @@ final class ChatTests: XCTestCase {
         apply("delta", ", bande par bande.", 43)
         XCTAssertEqual(chat.rows.map(\.kind), ["thinking", "text"])
         XCTAssertEqual(chat.rows.map(\.text), ["Je compare les deux méthodes.", "Le bilan compare la fonte et la neige, bande par bande."])
+        // L'agent reprend tout du début par une commande : rien ne remplace ce
+        // qu'il avait commencé, et la suite se lit sous la commande.
+        apply("thinking_set", "", 44)
+        apply("stream_set", "", 45)
+        XCTAssertTrue(chat.rows.isEmpty)
+        chat.apply(["kind":"tool_update", "name":"bash", "status":"completed", "meta":["turnId":"t","itemId":"c","eventId":"e46","sequence":46]])
+        apply("delta", "Voici.", 47)
+        XCTAssertEqual(chat.rows.map(\.kind), ["tool_update", "text"])
+        XCTAssertEqual(chat.rows.last?.text, "Voici.")
     }
     @MainActor func testDoneEndsBufferedStreamingWithoutInventingToolSuccess() {
         let chat = RemoteChatModel()
