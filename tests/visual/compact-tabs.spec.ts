@@ -81,7 +81,9 @@ for (const theme of ["dark", "light"]) {
     await expect(page.getByRole('tab', { name: title })).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('.surface-tab:not([data-home]) .document-tab-close')).toHaveCSS('opacity', '1');
     await page.setViewportSize({ width: 400, height: 700 });
-    expect((await page.locator('.surface-tab:not([data-home])').boundingBox())!.width).toBeLessThanOrEqual(144);
+    // Sur sa propre rangée, l'onglet garde sa largeur : il ne cède que si la rangée déborde.
+    expect((await page.locator('.surface-tab:not([data-home])').boundingBox())!.width).toBeLessThanOrEqual(168);
+    expect(await page.locator('.surface-strip').evaluate(bar => bar.scrollWidth <= bar.clientWidth)).toBe(true);
     await page.locator('.surface-tab:not([data-home]) .document-tab-close').click();
     // Le dernier article fermé rend la liste, sa rangée d'onglets s'en va.
     await expect(page.locator('.biblio-list')).toBeVisible();
