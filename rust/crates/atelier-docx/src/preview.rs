@@ -135,6 +135,7 @@ mod tests {
             change: None,
             rev: None,
             no_original: false,
+            added: None,
             editable: true,
             b: false,
             i: false,

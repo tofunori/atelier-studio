@@ -118,8 +118,9 @@ pub struct Piece {
     pub kind: Kind,
     /// Suivi le plus intérieur qui enveloppe le morceau.
     pub rev: Option<(RevKind, u32)>,
-    /// Barré après avoir été ajouté en suivi : il n'a jamais été dans l'original.
-    pub added_first: bool,
+    /// Barré après avoir été ajouté en suivi : le suivi de cet ajout. Le
+    /// morceau n'a jamais été dans l'original.
+    pub added: Option<u32>,
     pub fmt: Fmt,
     pub comments: Vec<u32>,
     /// (indice dans `Inline::runs`, indice du jeton) si retouchable.
@@ -750,7 +751,7 @@ fn push(ctx: &Ctx, state: &State, out: &mut Inline, text: String, kind: Kind, fm
         text,
         kind,
         rev: ctx.revs.last().copied(),
-        added_first: ctx.revs.last().is_some_and(|r| r.0.removes()) && ctx.revs.iter().any(|r| !r.0.removes()),
+        added: ctx.revs.last().filter(|r| r.0.removes()).and_then(|_| ctx.revs.iter().rfind(|r| !r.0.removes())).map(|r| r.1),
         fmt,
         comments: state.comments.clone(),
         run,
