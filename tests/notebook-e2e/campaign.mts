@@ -237,9 +237,9 @@ async function annoterFigure(page: import("@playwright/test").Page) {
     (await fig.locator(".nb-figure-caption button", { hasText: "Annoter" }).count()) === 1);
   const out = await fig.locator(".nb-figure-out").innerText();
   await fig.locator(".nb-figure-stage").click();
-  const viewer = page.locator(".picture-viewer");
+  const viewer = page.locator(".viewer");
   const shown = await until(async () => (await viewer.count()) === 1, 5000);
-  const meta = shown ? await viewer.locator(".picture-viewer-meta").innerText() : "";
+  const meta = shown ? await viewer.locator(".viewer-meta").innerText() : "";
   await page.keyboard.press("Escape");
   check("figure : un clic l'agrandit sous le numéro de sa cellule, Échap la referme",
     shown && /^Out\[\d+\]$/.test(out) && meta === out && await until(async () => (await viewer.count()) === 0, 3000), `${out} / ${meta}`);

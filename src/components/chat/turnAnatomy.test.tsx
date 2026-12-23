@@ -1509,7 +1509,7 @@ describe("bulle user restaurée — pastes archivés sans texte", () => {
     const head = within(modal.querySelector(".paste-modal-head") as HTMLElement);
     fireEvent.click(head.getByRole("button", { name: t("action.copy") }));
     expect(writeText).toHaveBeenCalledWith(text);
-    expect(head.getByRole("button", { name: t("action.copied") })).toBeTruthy();
+    expect(await head.findByRole("button", { name: t("action.copy-done") })).toBeTruthy();
   });
 
   it("pastes locaux {name, text} : méta lignes calculée depuis le texte", () => {

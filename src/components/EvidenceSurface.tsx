@@ -19,9 +19,8 @@ import { wsSend } from "../lib/wsBus";
 import { evidencePinsSnapshot, subscribeEvidencePins, type EvidencePin } from "../lib/evidencePins";
 import { openGbrainPassage, openRagdocPassage, openZoteroPassage } from "./chat/md";
 import { CopyIcon } from "./icons";
-import { EmptyState, IconButton, RowButton } from "./ui";
+import { EmptyState, IconButton, RowButton, copyText } from "./ui";
 import { SurfaceFoot } from "./ui/SurfaceBar";
-import { showSuccess } from "./ui/toast";
 import "./EvidenceSurface.css";
 
 import { PinOffIcon } from "lucide-react";
@@ -73,10 +72,7 @@ function openPin(pin: EvidencePin) {
 }
 
 function copyCitation(pin: EvidencePin) {
-  const text = pin.source === "zotero" ? `\\autocite{${pin.zoteroKey}}` : pin.quote;
-  void navigator.clipboard.writeText(text).then(() => {
-    void showSuccess(t("action.copied"));
-  });
+  void copyText(pin.source === "zotero" ? `\\autocite{${pin.zoteroKey}}` : pin.quote);
 }
 
 /** Une source autre que Zotero se nomme ; Zotero va de soi. */

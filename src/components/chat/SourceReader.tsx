@@ -11,7 +11,7 @@
 // puis un pied qui dit d'où vient le texte et ce qu'il pèse dans le contexte.
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronLeftIcon, CodeIcon, CopyIcon, PinIcon, TableOfContentsIcon, TextIcon, TypeIcon, XIcon,
+  ChevronLeftIcon, CodeIcon, PinIcon, TableOfContentsIcon, TextIcon, TypeIcon, XIcon,
 } from "lucide-react";
 import { clearDocumentHighlights, findDocumentRanges, highlightDocumentRanges } from "../../lib/documentSearch";
 import { t } from "../../lib/i18n";
@@ -23,6 +23,7 @@ import { wsSend } from "../../lib/wsBus";
 import { FilePath } from "../FilePath";
 import { ArrowDownIcon, ArrowUpIcon, SearchIcon } from "../icons";
 import { Button } from "../ui/Button";
+import { CopyButton } from "../ui/CopyButton";
 import { EmptyState } from "../ui/EmptyState";
 import { IconButton } from "../ui/IconButton";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/Popover";
@@ -313,11 +314,7 @@ export default function SourceReader(p: {
               <PinIcon /><span className="bar-name">{s.pinPage}</span>
             </Button>
           )}
-          {ready && (
-            <IconButton label={s.copy} title={s.copy} onClick={() => { void navigator.clipboard?.writeText(ready.markdown); }}>
-              <CopyIcon />
-            </IconButton>
-          )}
+          {ready && <CopyButton size="m" text={ready.markdown} label={s.copy} />}
         </div>
       </SurfaceBar>
 

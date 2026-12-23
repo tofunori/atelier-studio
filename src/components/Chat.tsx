@@ -20,9 +20,9 @@ import { buildAnnotationBlock, migrateMarks, snapSelectionToWords, type Mark } f
 import { findTextRanges } from "../lib/markRanges";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
-import { CheckIcon, CloseIcon, CopyIcon } from "./icons";
+import { CloseIcon } from "./icons";
 import { classifyPaste, pasteMetaLabel } from "../lib/pasteView";
-import { IconButton, RowButton } from "./ui";
+import { CopyButton, IconButton, RowButton } from "./ui";
 import { ProviderInfo, providerAllowsCommand } from "../lib/providers";
 import { effortLevelsFor } from "../lib/effortOrder";
 import { MdThreadContext } from "./chat/mdThread";
@@ -439,22 +439,14 @@ export default function Chat(p: {
   const [quote, setQuote] = useState<{ x: number; y: number; text: string; messageIndex: number | null } | null>(null);
   const rev = useReviews(p.threadId);
   const [pasteView, setPasteView] = useState<{ name: string; text: string } | null>(null);
-  const [pasteCopied, setPasteCopied] = useState(false);
   // lecture choisie par le contenu (Source / Texte) — cf. lib/pasteView
   const pasteContent = useMemo(() => classifyPaste(pasteView?.text ?? ""), [pasteView]);
   useEffect(() => {
     if (!pasteView) return;
-    setPasteCopied(false);
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPasteView(null); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [pasteView]);
-  // retour de copie : la coche revient à l'icône après 1,2 s
-  useEffect(() => {
-    if (!pasteCopied) return;
-    const timer = window.setTimeout(() => setPasteCopied(false), 1200);
-    return () => window.clearTimeout(timer);
-  }, [pasteCopied]);
   const [pinMenu, setPinMenu] = useState<{ index: number; x: number; y: number } | null>(null);
 
   // ---- annotations persistantes sur les réponses ----
@@ -1296,14 +1288,7 @@ export default function Chat(p: {
             <div className="paste-modal-head">
               <span className="paste-modal-title" id="paste-modal-title">{pasteView.name}</span>
               <span className="paste-modal-meta">{pasteMetaLabel(pasteContent)}</span>
-              <IconButton label={pasteCopied ? t("action.copied") : t("action.copy")}
-                title={pasteCopied ? t("action.copied") : t("action.copy")}
-                onClick={() => {
-                  void navigator.clipboard?.writeText(pasteView.text);
-                  setPasteCopied(true);
-                }}>
-                {pasteCopied ? <CheckIcon /> : <CopyIcon />}
-              </IconButton>
+              <CopyButton size="m" text={pasteView.text} />
               <IconButton label={t("action.close")} title={t("action.close")} onClick={() => setPasteView(null)}>
                 <CloseIcon />
               </IconButton>

@@ -36,7 +36,7 @@ import { codexSupportsFastMode, groupAntigravityModels, modelDisplayLabel, split
 import { effortName } from "../../lib/effortOrder";
 import { OPENCODE_GO_LOGIN_COMMAND, launchAgentSetupCommand } from "../../lib/setupEnvironment";
 import { wsSend } from "../../lib/wsBus";
-import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RotateCwIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
+import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RefreshCwIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
 import type { DictationPhase } from "./useComposerDictation";
 import { modeApresPlan } from "./modeApresPlan";
 import { MenuChevron, MenuRadio, MenuStar, MenuSwitch, MenuTitle } from "./composerMenuParts";
@@ -846,7 +846,7 @@ export function ComposerControls(p: {
                           }}
                         >
                           <span>{scanningOpenCode ? t("chat.scanning-models") : t("chat.scan-models")}</span>
-                          <RotateCwIcon size={12} aria-hidden="true" />
+                          <RefreshCwIcon size={12} aria-hidden="true" />
                         </RowButton>
                         {!menuInfo.models.some((id) => id.startsWith("opencode-go/")) && (
                           <RowButton
@@ -917,7 +917,7 @@ export function ComposerControls(p: {
                           if (effortLevels.length) setEffort(effortDefault);
                           setFastMode(false);
                         }}>
-                        <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
+                        <RotateCcwIcon />
                       </IconButton>
                     </div>
                     {effortLevels.length >= 2 && <div className="cm-card ef-card">

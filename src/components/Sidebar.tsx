@@ -15,7 +15,7 @@ import { providerName } from "../lib/providerName";
 import { customProjectName } from "../lib/projectsHome";
 const tr = t; // alias historique (t masqué par des variables locales dans les .map)
 import { LazyDropdownMenuItem } from "./ui/LazyDropdownMenu";
-import { Button, SearchField, SegmentedControl } from "./ui";
+import { Button, SearchField, SegmentedControl, copyText } from "./ui";
 import {
   Sidebar as ShadcnSidebar,
   SidebarContent,
@@ -457,7 +457,7 @@ export default function Sidebar(p: {
       th.provider === "codex"
         ? `codex resume ${th.sessionId}`
         : `cd ${JSON.stringify(th.projectRoot || "~")} && claude --resume ${th.sessionId}`;
-    navigator.clipboard.writeText(cmd);
+    void copyText(cmd);
   }
 
   // -- rendu d'une ligne --------------------------------------------------------

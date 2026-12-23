@@ -1,12 +1,12 @@
-// Textes de la visionneuse d'images : elle se charge au premier clic, ses
-// textes avec elle.
+// Textes de ce qu'on regarde en grand : ils se chargent avec la vue, au premier
+// clic.
 import { french } from "../lib/frenchSpaces";
 import { getResolvedLanguage } from "../lib/i18n";
 
 const FR = french({
-  viewer: (name: string): string => `Image ${name}`,
-  tools: "Outils de l’image",
+  tools: "Outils",
   close: "Fermer",
+  leave: "Échap ou clic à côté pour fermer",
   previous: "Image précédente",
   next: "Image suivante",
   zoomIn: "Zoomer",
@@ -16,14 +16,14 @@ const FR = french({
   chat: "Citer dans le chat",
   cite: (cell: number, path: string): string => `Figure de la cellule [${cell}] : ${path}`,
   missing: (name: string): string => `Image introuvable : ${name}`,
-  hint: "Échap ou clic à côté pour fermer · molette pour zoomer · double-clic : 100 %",
-  hintSeveral: "Échap ou clic à côté pour fermer · ← → pour passer à l’autre · molette pour zoomer · double-clic : 100 %",
+  zoom: "molette pour zoomer · double-clic : 100 %",
+  others: "← → pour passer à l’autre",
 });
 
 const EN: typeof FR = {
-  viewer: (name) => `Image ${name}`,
-  tools: "Image tools",
+  tools: "Tools",
   close: "Close",
+  leave: "Esc or click outside to close",
   previous: "Previous image",
   next: "Next image",
   zoomIn: "Zoom in",
@@ -33,8 +33,8 @@ const EN: typeof FR = {
   chat: "Cite in chat",
   cite: (cell, path) => `Figure from cell [${cell}]: ${path}`,
   missing: (name) => `Image not found: ${name}`,
-  hint: "Esc or click outside to close · scroll to zoom · double-click: 100%",
-  hintSeveral: "Esc or click outside to close · ← → for the others · scroll to zoom · double-click: 100%",
+  zoom: "scroll to zoom · double-click: 100%",
+  others: "← → for the others",
 };
 
-export const pictureText = () => (getResolvedLanguage() === "en" ? EN : FR);
+export const viewerText = () => (getResolvedLanguage() === "en" ? EN : FR);

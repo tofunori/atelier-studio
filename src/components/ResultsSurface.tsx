@@ -13,7 +13,8 @@ import { LazyBoundary, lazyWithRetry } from "./LazyBoundary";
 import { localImagePreviewUrl } from "../lib/localImage";
 import { onMac } from "../lib/shortcutLabel";
 import {
-  Button, EmptyState, IconButton, InlineNotice, RowButton, SearchField, SegmentedControl, Spinner, showError, showSuccess,
+  Button, EmptyState, IconButton, InlineNotice, RowButton, SearchField, SegmentedControl, Spinner, copyText, showError,
+  showSuccess,
 } from "./ui";
 import { LazyDropdownMenu, type LazyDropdownMenuItem } from "./ui/LazyDropdownMenu";
 import { BarGap, PaneBar, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
@@ -272,8 +273,7 @@ function Detail({
     menu.push({ key: "thread", label: s.openConversation,
       onSelect: () => window.dispatchEvent(new CustomEvent("open-thread", { detail: { threadId } })) });
   }
-  menu.push({ key: "copy", label: s.copyPath,
-    onSelect: () => { void navigator.clipboard?.writeText(abs).then(() => showSuccess(s.pathCopied)).catch(() => {}); } });
+  menu.push({ key: "copy", label: s.copyPath, onSelect: () => { void copyText(abs); } });
 
   const versions = detail?.versions ?? [];
   const shown = allVersions ? versions : versions.slice(0, VERSIONS_SHOWN);

@@ -40,7 +40,7 @@ async function openWithFigures() {
 /** La visionneuse se charge au premier clic. */
 async function open(label: string, at = 0) {
   fireEvent.click(screen.getAllByLabelText(label)[at]);
-  return screen.findByTestId("picture-viewer");
+  return screen.findByTestId("viewer");
 }
 
 function loaded(img: HTMLImageElement, w = 1600, h = 1000) {
@@ -70,14 +70,14 @@ describe("Visionneuse d'images, sur les figures du noyau", () => {
     // La figure n'est pas copiée dans le projet en l'ouvrant.
     expect(sent.some((m) => m.op === "link")).toBe(false);
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByTestId("picture-viewer")).toBeNull();
+    expect(screen.queryByTestId("viewer")).toBeNull();
     expect(document.activeElement).toBe(thumb);
   });
 
   it("Tab reste dans la visionneuse", async () => {
     await openWithFigures();
     const viewer = await open("Agrandir cellule-38-1.png");
-    const close = within(viewer).getByLabelText("Fermer", { selector: "button:not(.picture-viewer-scrim)" });
+    const close = within(viewer).getByLabelText("Fermer", { selector: "button:not(.viewer-scrim)" });
     close.focus();
     fireEvent.keyDown(window, { key: "Tab" });
     expect(viewer.contains(document.activeElement)).toBe(true);
@@ -109,9 +109,9 @@ describe("Visionneuse d'images, sur les figures du noyau", () => {
     await openWithFigures();
     const viewer = await open("Agrandir cellule-37-1.png");
     fireEvent.click(viewer.querySelector("img.picture-viewer-img")!);
-    expect(screen.getByTestId("picture-viewer")).toBeTruthy();
-    fireEvent.click(viewer.querySelector(".picture-viewer-scrim")!);
-    expect(screen.queryByTestId("picture-viewer")).toBeNull();
+    expect(screen.getByTestId("viewer")).toBeTruthy();
+    fireEvent.click(viewer.querySelector(".viewer-scrim")!);
+    expect(screen.queryByTestId("viewer")).toBeNull();
   });
 
   it("zoom : double-clic, boutons et touches, puis retour à « Ajustée »", async () => {
@@ -143,7 +143,7 @@ describe("Visionneuse d'images, sur les figures du noyau", () => {
     window.addEventListener("chat-compose-append", (e) => appended((e as CustomEvent).detail));
     fireEvent.click(within(viewer).getByLabelText("Citer dans le chat"));
     expect(appended).toHaveBeenCalledWith({ text: `Figure de la cellule [38] : ${DIR}/cellule-38-2.png`, threadId: "fil" });
-    expect(screen.queryByTestId("picture-viewer")).toBeNull();
+    expect(screen.queryByTestId("viewer")).toBeNull();
   });
 
   it("la visionneuse reprend les actions galerie de l'aperçu", async () => {
@@ -208,6 +208,6 @@ describe("Visionneuse d'images, sur les aperçus du chat", () => {
     expect(within(viewer).getByText("Out[3]")).toBeTruthy();
     fireEvent.click(within(viewer).getByText("Garder"));
     expect(kept).toHaveBeenCalledOnce();
-    expect(screen.queryByTestId("picture-viewer")).toBeNull();
+    expect(screen.queryByTestId("viewer")).toBeNull();
   });
 });

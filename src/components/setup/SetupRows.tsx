@@ -10,7 +10,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { X } from "lucide-react";
 import { Row } from "../settings/primitives/Row";
-import { Button, IconButton, StatusBadge, type BadgeStatus } from "../ui";
+import { Button, CopyTextButton, IconButton, StatusBadge, type BadgeStatus } from "../ui";
 import { t } from "../../lib/i18n";
 import { onMac } from "../../lib/shortcutLabel";
 import { wsReady, wsSend } from "../../lib/wsBus";
@@ -144,12 +144,6 @@ function SetupInlineTerminal(p: { command: string; onClose: () => void }) {
 
 /** Commande à coller dans un terminal quand celui d'Atelier ne répond pas. */
 function SetupCommandFallback(p: { command: string; onHide: () => void }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-    if (!clipboard) return;
-    void clipboard.writeText(p.command).then(() => setCopied(true), () => setCopied(false));
-  };
   return (
     <div className="setup-fallback" role="group" aria-label={t("setup.fallback-label")}>
       <p className="setup-fallback-hint">{t("setup.fallback-hint")}</p>
@@ -160,9 +154,7 @@ function SetupCommandFallback(p: { command: string; onHide: () => void }) {
         </IconButton>
       </div>
       <div className="setup-fallback-actions">
-        <Button variant="secondary" onClick={copy}>
-          {copied ? t("setup.copied") : t("action.copy")}
-        </Button>
+        <CopyTextButton variant="secondary" text={p.command} />
         {onMac() && (
           <Button
             variant="ghost"

@@ -168,7 +168,7 @@ describe("Section Environnement", () => {
       fireEvent.click(within(fallback).getByRole("button", { name: t("action.copy") }));
     });
     expect(writeText).toHaveBeenCalledWith("curl -fsSL https://claude.ai/install.sh | bash");
-    expect(within(fallback).getByRole("button", { name: t("setup.copied") })).toBeInTheDocument();
+    expect(within(fallback).getByRole("button", { name: t("action.copy-done") })).toBeInTheDocument();
 
     fireEvent.click(within(fallback).getByRole("button", { name: t("setup.open-terminal") }));
     expect(openPath).toHaveBeenCalledWith("/System/Applications/Utilities/Terminal.app");

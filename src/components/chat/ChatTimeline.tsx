@@ -38,7 +38,7 @@ import { HarnessInteraction } from "./HarnessInteraction";
 import { SpecialistProposalCard } from "./SpecialistProposalCard";
 import { MemoryProposalCard } from "./MemoryProposalCard";
 import { ProposedPlanCard } from "./ProposedPlanCard";
-import { Button, RowButton, ScrollToBottomButton } from "../ui";
+import { Button, CopyTextButton, RowButton, ScrollToBottomButton } from "../ui";
 import { activeMargeIndex, createMarkIndexCache, deriveMargeEntries, margeMode, sameMargeEntries, type MargeEntry } from "../../lib/marge";
 import type { Pin } from "../../lib/pins";
 import type { QaContext } from "../../lib/quickAskContext";
@@ -1430,13 +1430,6 @@ export function ChatTimeline(p: {
 function ChatErrorRow({ message }: { message: string }) {
   const [title, ...rest] = message.split("\n");
   const detail = rest.join("\n").trim();
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void navigator.clipboard?.writeText(message).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    }).catch(() => {});
-  };
   return (
     <div className="error chat-error" role="alert">
       <TriangleAlertIcon size={14} className="chat-error-icon" />
@@ -1449,9 +1442,7 @@ function ChatErrorRow({ message }: { message: string }) {
           </details>
         )}
       </div>
-      <Button variant="ghost" size="sm" className="chat-error-copy" onClick={copy}>
-        {copied ? t("chat.error-copied") : t("chat.error-copy")}
-      </Button>
+      <CopyTextButton variant="ghost" size="sm" className="chat-error-copy" text={message} label={t("chat.error-copy")} />
     </div>
   );
 }

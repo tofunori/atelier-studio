@@ -10,7 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { dayText } from "../../../lib/dateText";
 import { t } from "../../../lib/i18n";
-import { Button, InlineNotice } from "../../ui";
+import { Button, CopyTextButton, InlineNotice } from "../../ui";
 import { Input } from "../../shadcn/input";
 import { Group, Row, Toggle } from "../primitives";
 import type { SectionProps } from "../shared";
@@ -65,7 +65,7 @@ function useConnector(action: ClaudeAction) {
     return () => window.clearInterval(timer);
   }, [action, unavailable]);
 
-  return { status, error, notice, setNotice, unavailable, busy, run };
+  return { status, error, notice, unavailable, busy, run };
 }
 
 type Run = ReturnType<typeof useConnector>["run"];
@@ -76,7 +76,7 @@ export default function ClaudeSection(_p: SectionProps) {
 
 /** La page, avec une action injectable pour les tests. */
 export function ClaudePanel(p: { action?: ClaudeAction }) {
-  const { status, error, notice, setNotice, unavailable, busy, run } = useConnector(p.action ?? tauriAction);
+  const { status, error, notice, unavailable, busy, run } = useConnector(p.action ?? tauriAction);
 
   const head = (
     <>
@@ -93,7 +93,7 @@ export function ClaudePanel(p: { action?: ClaudeAction }) {
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
       {notice && <InlineNotice tone="success">{notice}</InlineNotice>}
       <ConnectorGroup status={status} run={run} />
-      <AccessGroup url={status.url} onCopied={() => setNotice(t("settings.claude-copied"))} />
+      <AccessGroup url={status.url} />
       <FoldersGroup status={status} busy={busy} run={run} />
       <SecurityGroup status={status} busy={busy} run={run} />
       <ActivityGroup status={status} />
@@ -115,21 +115,12 @@ function ConnectorGroup({ status, run }: { status: ClaudeStatus; run: Run }) {
   );
 }
 
-function AccessGroup({ url, onCopied }: { url?: string | null; onCopied: () => void }) {
-  async function copyUrl() {
-    if (!url) return;
-    try {
-      await navigator.clipboard.writeText(url);
-      onCopied();
-    } catch {
-      /* presse-papiers refusé : l'adresse reste sélectionnable */
-    }
-  }
+function AccessGroup({ url }: { url?: string | null }) {
   return (
     <Group label={t("settings.claude-access")}>
       <Row title={t("settings.claude-url")} detail={url ?? undefined}
         desc={url ? t("settings.claude-url-desc") : t("settings.claude-url-missing")}>
-        {url && <Button variant="secondary" onClick={() => void copyUrl()}>{t("settings.claude-copy")}</Button>}
+        {url && <CopyTextButton variant="secondary" text={url} />}
       </Row>
     </Group>
   );

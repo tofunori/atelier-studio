@@ -19,7 +19,7 @@ import {
 import { useKbActions } from "./kbActions";
 import { Popover, PopoverContent, PopoverTrigger } from "../shadcn/popover";
 import { Checkbox, CheckboxIndicator } from "../shadcn/checkbox";
-import { ArchiveIcon, ArrowUpFromLineIcon, BookOpen, ChevronDownIcon, ChevronRightIcon, FileIcon, FilePlusIcon, FileTextIcon, FolderIcon, GlobeIcon, ListFilterIcon, MaximizeIcon, NotepadTextIcon, Plus, RotateCwIcon, Search, SquarePlayIcon, type LucideIcon, WaypointsIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpFromLineIcon, BookOpen, ChevronDownIcon, ChevronRightIcon, FileIcon, FilePlusIcon, FileTextIcon, FolderIcon, GlobeIcon, ListFilterIcon, MaximizeIcon, NotepadTextIcon, Plus, RefreshCwIcon, Search, SquarePlayIcon, type LucideIcon, WaypointsIcon } from "lucide-react";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../shadcn/input-group";
 import { Input } from "../shadcn/input";
 import { Button } from "../ui/Button";
@@ -341,7 +341,7 @@ export function KbPickerPanel(p: {
               title={t("kb.gbrain-resync")}
               onClick={() => p.onResync?.(source.meta?.slug as string)}
             >
-              <RotateCwIcon size={12} />
+              <RefreshCwIcon size={12} />
             </IconButton>
           )}
           {p.onPromote && (

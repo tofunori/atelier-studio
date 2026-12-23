@@ -18,7 +18,6 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   ClockIcon,
-  CopyIcon,
   CpuIcon,
   HistoryIcon,
   MessageSquareIcon,
@@ -76,6 +75,8 @@ import { NotebookCodeEditor } from "./NotebookCodeEditor";
 import { MD_COMPONENTS, MdBody, highlightCode, useMdPlugins } from "./chat/md";
 import {
   Button,
+  CopyButton,
+  CopyTextButton,
   EmptyState,
   IconButton,
   InlineNotice,
@@ -615,14 +616,8 @@ function ErrorOutput({
   location: ErrorLocation | null;
   onFix?: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
   const trace = output.traceback?.trim() ?? "";
   const traceLines = trace ? trace.split("\n").length : 0;
-  const copy = () => {
-    void navigator.clipboard?.writeText(trace || `${output.ename}: ${output.evalue}`);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
-  };
   return (
     <div className="nb-error" data-part="output">
       <div className="nb-error-head">
@@ -662,10 +657,7 @@ function ErrorOutput({
             <span>{t("notebook.error-fix")}</span>
           </Button>
         ) : null}
-        <Button variant="ghost" size="xs" onClick={copy}>
-          {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-          <span>{copied ? t("notebook.copied") : t("notebook.error-copy")}</span>
-        </Button>
+        <CopyTextButton variant="ghost" size="xs" text={trace || `${output.ename}: ${output.evalue}`} label={t("notebook.error-copy")} />
       </div>
     </div>
   );
@@ -833,7 +825,6 @@ export default function NotebookTab({
   const [editingCellId, setEditingCellId] = useState<string | null>(null);
   const [draftSource, setDraftSource] = useState("");
   const [completions, setCompletions] = useState<CompletionState | null>(null);
-  const [copiedCellId, setCopiedCellId] = useState<string | null>(null);
 
   const [kernelMenuOpen, setKernelMenuOpen] = useState(false);
   const [varsOpen, setVarsOpen] = useState(false);
@@ -1516,14 +1507,6 @@ export default function NotebookTab({
     }
   }, []);
 
-  const copyCellSource = useCallback((cell: UiCell) => {
-    void navigator.clipboard?.writeText(cell.source);
-    setCopiedCellId(cell.id);
-    window.setTimeout(() => {
-      setCopiedCellId((prev) => (prev === cell.id ? null : prev));
-    }, 1200);
-  }, []);
-
   // Nom donné au chat : chemin dans le projet (comme les autres éditeurs).
   const chatName = useMemo(() => {
     const root = projectRoot?.replace(/\/+$/, "");
@@ -2030,14 +2013,7 @@ export default function NotebookTab({
                           >
                             <ChevronDownIcon size={14} className="nb-chevron" />
                           </IconButton>
-                          <IconButton
-                            size="s"
-                            label={t("notebook.copy")}
-                            title={copiedCellId === cell.id ? t("notebook.copied") : t("notebook.copy")}
-                            onClick={() => copyCellSource(cell)}
-                          >
-                            {copiedCellId === cell.id ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
-                          </IconButton>
+                          <CopyButton text={cell.source} />
                           <IconButton size="s" label={t("notebook.cite")} title={t("notebook.cite")} onClick={() => citeCell(cell)}>
                             <MessageSquareIcon size={14} />
                           </IconButton>

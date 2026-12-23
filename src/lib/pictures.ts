@@ -1,6 +1,6 @@
-// Images qu'on peut voir en grand. Chaque aperçu déclare la sienne
+// Images et diagrammes qu'on peut voir en grand. Chaque aperçu déclare le sien
 // (`PictureButton`) ; un clic ouvre la visionneuse, chargée à ce moment-là par
-// `PictureHost`, sur toutes celles du même ensemble : un message, la rangée des
+// `PictureHost`, sur tous ceux du même ensemble : un message, la rangée des
 // pièces jointes, un cahier, le noyau (le plus proche parent `data-pictures`).
 import type { ReactNode } from "react";
 import { t } from "./i18n";
@@ -12,6 +12,9 @@ export type Picture = {
   /** Adresse déjà en main (data:, blob:, http:). Sinon celle de l'aperçu,
    *  sinon le fichier `path`. */
   src?: string;
+  /** Un dessin au lieu d'une image : tracé au moment de l'ouvrir, à sa taille
+   *  naturelle. Le SVG vient de l'app (diagramme), jamais d'un message. */
+  drawing?: () => { svg: string; width: number; height: number };
   /** Fichier sur le disque : avec un chat, il se cite et entre au projet. */
   path?: string;
   threadId?: string | null;
@@ -22,7 +25,13 @@ export type Picture = {
 };
 
 export type ShownPicture = Picture & { thumb: HTMLElement };
-export type OpenedPictures = { pictures: ShownPicture[]; start: number; opener: HTMLElement };
+export type OpenedPictures = {
+  pictures: ShownPicture[];
+  start: number;
+  opener: HTMLElement;
+  /** Où rendre le focus en fermant : là où il était, le bouton ou la saisie. */
+  focus: HTMLElement;
+};
 
 const declared = new WeakMap<Element, Picture>();
 let listener: ((opened: OpenedPictures) => void) | null = null;
@@ -46,7 +55,9 @@ export function openPicture(opener: HTMLElement): void {
     return picture ? [{ ...picture, thumb }] : [];
   });
   const start = pictures.findIndex((picture) => picture.thumb === opener);
-  if (start >= 0) listener?.({ pictures, start, opener });
+  const active = document.activeElement;
+  const focus = active instanceof HTMLElement && active !== document.body ? active : opener;
+  if (start >= 0) listener?.({ pictures, start, opener, focus });
 }
 
 /** Une image collée s'enregistre « coller-1787605830634.png » : l'horodatage

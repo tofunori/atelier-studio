@@ -544,13 +544,9 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    Le bloc se détache par son fond, la barre n'est qu'une ligne de légende. */
 .codeblock { margin: 8px 0 12px;
   border-radius: var(--r-m); overflow: hidden; background: var(--bg-side); }
-.codeblock-bar { display: flex; align-items: center; justify-content: space-between;
+.codeblock-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px;
   min-height: 28px; padding: 8px 8px 4px 12px; }
 .codeblock-lang { font-size: var(--fs-s); font-family: var(--code-font); color: var(--text-muted); }
-.codeblock-copy { background: transparent; border: none; color: var(--text-muted);
-  font-size: var(--fs-s); cursor: pointer; width: 24px; height: 22px; padding: 0;
-  border-radius: var(--r-s); display: inline-flex; align-items: center; justify-content: center; }
-.codeblock-copy:hover, .codeblock-copy.copied { color: var(--text-secondary); background: var(--bg-ctl); }
 /* plafond commun des longs contenus (GAP-28) : le bloc défile chez lui */
 .codeblock pre { margin: 0; padding: 4px 12px 12px; max-width: 100%; max-height: var(--scroll-cap-l); overflow-x: hidden; overflow-y: auto;
   white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
@@ -574,78 +570,14 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .language-latex .hljs-tex-brace { color: color-mix(in srgb, #e0b74a 78%, var(--text-primary)); }
 .language-latex .hljs-tex-env { color: color-mix(in srgb, #7fbcb2 80%, var(--text-primary)); }
 .codeblock code { background: transparent; border: none; padding: 0; font-size: var(--fs-m); }
-/* Mermaid : même chrome que .codeblock (barre + copie du source) ; SVG rendu
-   uniquement dans le message final, jamais en streaming (Chat.tsx). */
-.codeblock-bar-actions { display: flex; align-items: center; gap: 2px; }
-.mermaid-toggle { background: transparent; border: none; color: var(--text-muted);
-  font-size: var(--fs-s); letter-spacing: 0.02em; cursor: pointer; padding: 0 8px;
-  height: var(--control-height-s); border-radius: var(--r-s); }
-.mermaid-toggle:hover { color: var(--text-secondary); background: var(--bg-ctl); }
-/* Pele (moteur des diagrammes) lit ses couleurs dans ces variables : la
-   bascule clair/sombre repeint le SVG sans le redessiner. Aucune valeur
-   locale : tout vient des tokens (palette sobre, accent avec parcimonie). */
-.mermaid-block, .mermaid-fullscreen-dialog {
-  --pele-bg: var(--bg-side); --pele-fg: var(--text-secondary); --pele-muted: var(--text-muted);
-  --pele-line: var(--text-muted); --pele-surface: var(--bg-card); --pele-surface-alt: var(--bg-ctl);
-  --pele-border: var(--border2); --pele-accent: var(--accent); --pele-critical: var(--u-hot);
-  --pele-error: var(--status-error); --pele-font: var(--ui-font); --pele-font-mono: var(--code-font);
-  --pele-title-weight: 600; --pele-heading-weight: 600; --pele-bold-weight: 600;
-  --pele-radius: var(--r-s);
-  --pele-series-1: var(--info); --pele-series-2: var(--accent); --pele-series-3: var(--u-ok);
-  --pele-series-4: var(--u-hot); --pele-series-5: var(--u-warn); --pele-series-6: var(--hl-line);
-  --pele-series-7: var(--text-secondary); --pele-series-8: var(--text-muted);
-}
-.mermaid-svg-wrap { position: relative; max-width: 100%; overflow-x: hidden; padding: 16px; }
-.mermaid-svg-wrap > svg.pele { display: block; margin: 0 auto; }
-/* Plein écran (GAP-18) : surface élevée sans bordure, voile --scrim commun,
-   ouverte sous la barre de titre (top 44) pour libérer les feux macOS. */
-.mermaid-fullscreen-dialog { overflow: hidden; border: 0;
-  border-radius: var(--radius-surface); background: var(--bg); color: var(--text-secondary);
-  box-shadow: var(--elevation-overlay); }
-.mermaid-fullscreen-toolbar { display: flex; min-height: 40px; flex: none; align-items: center;
-  justify-content: space-between; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--border);
-  background: var(--bg-side); }
-.mermaid-fullscreen-close { display: inline-flex; width: 28px; height: 28px; flex: none;
-  align-items: center; justify-content: center; padding: 0; border: 0; border-radius: var(--r-s);
-  background: transparent; color: var(--text-muted); cursor: pointer; }
-.mermaid-fullscreen-close { transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
-.mermaid-fullscreen-close:hover { background: var(--bg-ctl); color: var(--text-primary); }
-.mermaid-fullscreen-close:focus-visible { color: var(--text-primary); outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
-.mermaid-fullscreen-close svg { width: var(--icon-l); height: var(--icon-l); }
-.mermaid-fullscreen-canvas { position: relative; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0;
-  align-items: center; justify-content: center; overflow: hidden; padding: 24px; background: var(--bg); }
-.mermaid-fullscreen-canvas > svg.pele { display: block; width: 100%; height: 100%; max-width: 100%; max-height: 100%; }
-/* Boutons de zoom de Pele (styles en ligne, d'où !important) : surface
-   élevée = fond + ombre, pas de bordure ; survol --bg-ctl en 140 ms. */
-.mermaid-fullscreen-canvas .pele-zoom { border-color: transparent !important; background: var(--bg-pop) !important;
-  box-shadow: var(--elev); }
-.mermaid-fullscreen-canvas .pele-zoom button { color: var(--text-muted) !important; transition: background var(--ease), color var(--ease); }
-.mermaid-fullscreen-canvas .pele-zoom button:hover { background: var(--bg-ctl) !important; color: var(--text-primary) !important; }
-.mermaid-invalid-note { padding: 0 12px 8px; font-size: var(--fs-s); color: var(--text-muted); }
-/* Widget du fil : châssis de .codeblock, corps à hauteur déclarée. Le titre
-   est de la prose (pas un nom de langage) → police d'interface, pas --code-font. */
-.widget-block .widget-bar-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.widget-block .widget-bar-left > svg { flex: none; color: var(--text-muted); }
-.widget-title { font-size: max(var(--fs-m), calc(var(--chat-fs, 13.5px) * .9)); color: var(--text-muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.widget-body { position: relative; width: 100%; overflow: hidden; }
-.widget-frame { width: 100%; height: 100%; border: 0; display: block;
-  background: transparent; opacity: 0; transition: opacity 140ms ease; }
-.widget-frame.live { opacity: 1; }
-.widget-note { padding: 8px 12px; font-size: var(--fs-s); color: var(--text-muted); }
-@media (prefers-reduced-motion: reduce) { .widget-frame { transition: none; } }
-.widget-block:focus-within { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: calc(-1 * var(--focus-ring-width)); }
-.widget-fullscreen-frame { flex: 1; min-height: 0; width: 100%; height: 100%; border: 0; background: transparent; opacity: 0; }
-.widget-fullscreen-frame.live { opacity: 1; }
-.widget-loading { position: absolute; inset: 0; display: flex; align-items: center;
-  justify-content: center; gap: 8px; color: var(--text-muted); font-size: var(--chat-fs, 13.5px); pointer-events: none; }
-.widget-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px; }
-.widget-feedback .ui-notice { flex: 1 1 180px; }
-.widget-block .codeblock-bar { flex-wrap: wrap; gap: 8px; }
-.widget-block .widget-bar-left { flex: 1 1 120px; }
-.widget-block .codeblock-bar-actions { flex: none; }
-@media (prefers-reduced-motion: reduce) { .widget-loading [data-slot="spinner"] { animation: none; } }
-.widget-fullscreen-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+/* Un diagramme ou un widget porte le même châssis, avec un nom au lieu d'un
+   langage : de la prose, donc la police de l'app. Leur corps a sa feuille
+   (MermaidBlock.css, chat/WidgetFrame.css). */
+.codeblock-name { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-muted);
+  font-size: max(var(--fs-m), calc(var(--chat-fs, 13.5px) * .9)); }
+.codeblock-name > svg { flex: none; }
+.codeblock-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.codeblock-bar-actions { display: flex; flex: none; align-items: center; gap: 2px; }
 /* task-lists GFM (lecture seule) : bullet retiré, checkbox custom sobre. */
 .msg .task-list-item { list-style: none; margin-left: -20px; }
 .msg .task-list-item input[type="checkbox"] { appearance: none; -webkit-appearance: none;
@@ -3403,7 +3335,7 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 
 /* ===== passe finition : motion homogène ===== */
 .sidebar li, .ctx-menu div, .suggest li, .mp-menu div, .seg button,
-.codeblock-copy, .tool-group-row, .turn-diff-toggle, .empty-action {
+.tool-group-row, .turn-diff-toggle, .empty-action {
   transition: background var(--ease), color var(--ease), border-color var(--ease); }
 /* pop-in : réservé aux panneaux EN FLUX (disclosure, listbox inline) — les
  * popups Base UI ont déjà leurs transitions data-slot dans shadcn.css */

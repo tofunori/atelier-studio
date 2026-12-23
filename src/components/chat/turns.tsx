@@ -23,7 +23,7 @@ import { MD_COMPONENTS, MD_COMPONENTS_STREAMING, MdBody, useMdPlugins } from "./
 import { DoneDiffToggle, PencilIcon, PinBtn, Working } from "./turnParts";
 import type { ChangedFile } from "./changedFiles";
 import { summarizeActivity } from "./toolPresentation";
-import { ActivityDisclosure, Button, EmptyState, IconButton, RowButton, Tooltip, showError, showSuccess } from "../ui";
+import { ActivityDisclosure, Button, EmptyState, IconButton, RowButton, Tooltip, useCopy } from "../ui";
 import { Bubble, BubbleContent } from "../shadcn/bubble";
 import { Message, MessageContent, MessageFooter } from "../shadcn/message";
 import { Textarea } from "../shadcn/textarea";
@@ -61,28 +61,12 @@ export function MessageAction(p: {
 }
 
 export function CopyMessageAction({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1600);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-
-  const label = copied ? t("action.copied") : t("action.copy");
+  const { copied, copy } = useCopy();
   return (
     <MessageAction
-      label={label}
+      label={copied ? t("action.copy-done") : t("action.copy")}
       className={copied ? "is-confirmed" : undefined}
-      onClick={() => {
-        setCopied(true);
-        navigator.clipboard.writeText(text).then(() => {
-          void showSuccess(t("action.copied"));
-        }).catch(() => {
-          setCopied(false);
-          void showError(t("action.copy-failed"));
-        });
-      }}
+      onClick={() => copy(text)}
     >
       {copied ? <CheckIcon data-icon="inline-start" aria-hidden="true" /> : <CopyIcon />}
     </MessageAction>

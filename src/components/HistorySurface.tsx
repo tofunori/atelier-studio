@@ -24,7 +24,7 @@ import "./HistorySurface.css";
 
 import {
   BotIcon, ChevronLeftIcon, ChevronRightIcon, FileInputIcon, FlagIcon, FlagOffIcon, GitCommitHorizontalIcon, GitCompareArrowsIcon,
-  HistoryIcon, MessageSquareIcon, PencilIcon, RotateCcwIcon, RotateCwIcon,
+  HistoryIcon, MessageSquareIcon, PencilIcon, RefreshCwIcon, RotateCcwIcon,
 } from "lucide-react";
 /** Écoute les réponses projectHistory* sur la socket (sans relais dans l'entrée). */
 function listenHistory(ws: WebSocket | null, handler: (msg: any) => void) {
@@ -508,7 +508,7 @@ function ProjectHistory({ ws, projectRoot, visible, onOpenFile }: SurfaceProps) 
           <GitCompareArrowsIcon /><span className="bar-name">{s.compare}</span>
         </Button>
         <SaveVersion disabled={!repo} onSave={saveVersion} />
-        <IconButton label={s.refresh} title={s.refresh} onClick={refresh}><RotateCwIcon /></IconButton>
+        <IconButton label={s.refresh} title={s.refresh} onClick={refresh}><RefreshCwIcon /></IconButton>
       </SurfaceBar>
       {timeline()}
     </div>

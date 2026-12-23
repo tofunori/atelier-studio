@@ -22,20 +22,19 @@ import { FigureGalleryBar } from "./FigureGalleryBar";
 import { EnlargeButton, PictureButton } from "./Pictures";
 import { highlightCode } from "./chat/md";
 import {
-  Button, EmptyState, IconButton, InlineNotice, Popover, PopoverContent, PopoverTitle, PopoverTrigger, RowButton, Spinner,
-  showError, showSuccess, type NoticeTone,
+  Button, CopyButton, EmptyState, IconButton, InlineNotice, Popover, PopoverContent, PopoverTitle, PopoverTrigger, RowButton,
+  Spinner, showError, showSuccess, type NoticeTone,
 } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import { BarGap, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
 import "./KernelSurface.css";
 
 import {
-  CheckIcon, ChevronDownIcon, CircleAlertIcon, CopyIcon, DownloadIcon, ListRestartIcon, PencilIcon, PlayIcon,
+  CheckIcon, ChevronDownIcon, CircleAlertIcon, DownloadIcon, ListRestartIcon, PencilIcon, PlayIcon,
   RotateCwIcon, SquareIcon,
 } from "lucide-react";
 const Icon = {
   chevron: <ChevronDownIcon size={12} />,
-  copy: <CopyIcon size={14} />,
   check: <CheckIcon size={12} />,
   replay: <ListRestartIcon size={14} />,
   edit: <PencilIcon size={14} />,
@@ -245,8 +244,6 @@ function CellTime({ cell }: { cell: KernelCell }) {
 function CellHead({ cell, canEdit, actions }: { cell: KernelCell; canEdit: boolean; actions: CellActions }) {
   const running = cell.status === "running";
   const elapsed = useElapsed(cell.startedAt, running);
-  const [copied, setCopied] = useState(false);
-  const copyLabel = copied ? t("kernel.copied") : t("kernel.copy");
   return (
     <div className="kernel-cell-head">
       {/* Le numéro est dans la gouttière : sans but énoncé, la tête ne le répète pas. */}
@@ -261,10 +258,7 @@ function CellHead({ cell, canEdit, actions }: { cell: KernelCell; canEdit: boole
         {canEdit && !running ? (
           <IconButton size="s" label={t("kernel.edit")} title={t("kernel.edit")} onClick={() => actions.onEdit(cell.id)}>{Icon.edit}</IconButton>
         ) : null}
-        <IconButton size="s" label={copyLabel} title={copyLabel}
-          onClick={() => { void navigator.clipboard?.writeText(cell.code).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }); }}>
-          {copied ? Icon.check : Icon.copy}
-        </IconButton>
+        <CopyButton text={cell.code} label={t("kernel.copy")} />
       </span>
       {running
         ? <span className="kernel-cell-time" title={t("kernel.running-for", { s: elapsed })}>{elapsed} s</span>

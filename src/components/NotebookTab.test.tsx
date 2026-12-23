@@ -462,7 +462,7 @@ describe("NotebookTab et utilitaires Jupyter", () => {
       await waitFor(() => expect(container.querySelectorAll(".nb-figure")).toHaveLength(3));
       const last = container.querySelectorAll<HTMLElement>(".nb-figure")[2];
       fireEvent.click(within(last).getByRole("button", { name: "Agrandir" }));
-      const viewer = await screen.findByTestId("picture-viewer");
+      const viewer = await screen.findByTestId("viewer");
       expect(within(viewer).getByText("analyse_albedo.ipynb")).toBeTruthy();
       expect(within(viewer).getByText("Out[9]")).toBeTruthy();
       expect(within(viewer).getByText("3 / 3")).toBeTruthy();
@@ -485,7 +485,7 @@ describe("NotebookTab et utilitaires Jupyter", () => {
       expect(within(viewer).getByText("Out[4]")).toBeTruthy();
       expect(save().disabled).toBe(false);
       fireEvent.click(within(viewer).getByRole("button", { name: "Citer dans le chat" }));
-      expect(screen.queryByTestId("picture-viewer")).toBeNull();
+      expect(screen.queryByTestId("viewer")).toBeNull();
       expect(cited).toHaveBeenCalledOnce();
       expect(cited.mock.calls[0][0].detail).toEqual({
         text: "Figure produite dans `analyse_albedo.ipynb · Out[4]`\n", name: "analyse_albedo.ipynb · Out[4]",

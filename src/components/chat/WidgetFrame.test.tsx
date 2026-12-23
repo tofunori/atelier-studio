@@ -262,11 +262,11 @@ describe("WidgetFrame — actions de barre", () => {
     const { container } = render(<WidgetFrame event={EVENT} threadId="t1" />);
     await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
 
-    fireEvent.click(screen.getByRole("button", { name: t("chat.widget-view-source") }));
+    fireEvent.click(screen.getByRole("button", { name: t("chat.view-code") }));
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.querySelector("pre code")?.textContent).toContain("coquille lisible");
 
-    fireEvent.click(screen.getByRole("button", { name: t("chat.widget-view-panel") }));
+    fireEvent.click(screen.getByRole("button", { name: t("chat.view-code") }));
     expect(container.querySelector("iframe")).toBeTruthy();
   });
 
@@ -324,7 +324,7 @@ describe("WidgetFrame — actions de barre", () => {
     expect(document.activeElement).toBe(frame);
   });
 
-  it("plein écran : une seule iframe montée, qui reçoit thème et état restaurés", async () => {
+  it("en grand : une seule iframe montée, qui reçoit thème et état restaurés", async () => {
     clearWidgetStates();
     rememberWidgetState(EVENT.id, { nu: 7 });
     mockFetch(async () => new Response("<html>coquille</html>", { status: 200 }));
@@ -334,14 +334,14 @@ describe("WidgetFrame — actions de barre", () => {
     await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: t("chat.widget-expand") }));
+      fireEvent.click(screen.getByRole("button", { name: t("picture.enlarge") }));
     });
 
-    // le Dialog se porte hors du container RTL (portail) : la recherche se
-    // fait sur TOUT le document — c'est là qu'il faut n'en trouver qu'une.
+    // la vue se porte hors du container RTL (portail) : la recherche se fait
+    // sur TOUT le document — c'est là qu'il faut n'en trouver qu'une.
     expect(document.querySelectorAll("iframe").length).toBe(1);
     const frame = document.querySelector("iframe") as HTMLIFrameElement;
-    expect(frame.className).toContain("widget-fullscreen-frame");
+    expect(screen.getByRole("dialog", { name: EVENT.title }).contains(frame)).toBe(true);
     Object.defineProperty(frame, "contentWindow", {
       value: { postMessage: (m: unknown) => posted.push(m) },
     });
@@ -360,9 +360,9 @@ describe("WidgetFrame — actions de barre", () => {
     );
   });
 
-  it("réinitialise l'état gelé du widget depuis la barre du plein écran", async () => {
-    // spec §F : « la réinitialisation de l'état vit dans la barre du plein
-    // écran ». Elle doit oublier CE widget seulement, puis remonter l'iframe
+  it("réinitialise l'état gelé du widget depuis la barre de la vue en grand", async () => {
+    // spec §F : la réinitialisation de l'état vit dans la barre de la vue en
+    // grand. Elle doit oublier CE widget seulement, puis remonter l'iframe
     // pour repartir des valeurs par défaut.
     clearWidgetStates();
     rememberWidgetState(EVENT.id, { nu: 7 });
@@ -372,7 +372,7 @@ describe("WidgetFrame — actions de barre", () => {
     const { container } = render(<WidgetFrame event={EVENT} threadId="t1" />);
     await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: t("chat.widget-expand") }));
+      fireEvent.click(screen.getByRole("button", { name: t("picture.enlarge") }));
     });
     const avant = document.querySelector("iframe");
 
@@ -398,7 +398,7 @@ describe("WidgetFrame — actions de barre", () => {
     await act(async () => { vi.advanceTimersByTime(3100); });
 
     expect(screen.getByText(t("chat.widget-mute"))).toBeTruthy();
-    const action = screen.getByRole("button", { name: t("chat.widget-view-source") });
+    const action = screen.getByRole("button", { name: t("chat.view-code") });
     expect(action).not.toBeDisabled();
 
     act(() => { fireEvent.click(action); });
@@ -410,13 +410,13 @@ describe("WidgetFrame — actions de barre", () => {
     mockFetch(async () => new Response("nope", { status: 404 }));
     render(<WidgetFrame event={EVENT} threadId="t1" />);
     await waitFor(() => expect(screen.getByText(t("chat.widget-missing"))).toBeTruthy());
-    expect(screen.queryByRole("button", { name: t("chat.widget-view-source") })).toBeNull();
+    expect(screen.queryByRole("button", { name: t("chat.view-code") })).toBeNull();
   });
 
   it("désactive le bouton copier tant que la coquille n'est pas chargée", () => {
     pendingFetch();
     render(<WidgetFrame event={EVENT} threadId="t1" />);
-    expect(screen.getByRole("button", { name: t("chat.output-copy") })).toBeDisabled();
+    expect(screen.getByRole("button", { name: t("kernel.copy") })).toBeDisabled();
   });
 });
 
@@ -463,17 +463,34 @@ describe("WidgetFrame — adaptation et reprise", () => {
     expect(screen.queryByText(t("chat.widget-error"))).toBeNull();
   });
 
-  it("les mesures du plein écran ne changent pas la hauteur réservée dans le fil", async () => {
+  it("en grand, la carte suit le contenu et la hauteur réservée dans le fil ne bouge pas", async () => {
     const { container } = render(<WidgetFrame event={EVENT} threadId="t1" />);
     await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
     message(container.querySelector("iframe")!, { type: "resize", height: 220 });
-    fireEvent.click(screen.getByRole("button", { name: t("chat.widget-expand") }));
-    const expanded = document.querySelector("iframe")!;
-    message(expanded, { type: "resize", height: 880 });
+    fireEvent.click(screen.getByRole("button", { name: t("picture.enlarge") }));
+    const card = document.querySelector<HTMLElement>(".viewer-card")!;
+    expect(card.style.height).toBe("220px");
+    const large = document.querySelector("iframe")!;
+    message(large, { type: "resize", height: 1200 });
+    expect(card.style.height).toBe("1200px");
     expect((container.querySelector(".widget-body") as HTMLElement).style.height).toBe("220px");
-    message(expanded, { type: "escape" });
+    message(large, { type: "escape" });
+    await waitFor(() => expect(screen.queryByTestId("viewer")).toBeNull());
     expect(container.querySelector("iframe")).toBeTruthy();
     expect((container.querySelector(".widget-body") as HTMLElement).style.height).toBe("220px");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: t("picture.enlarge") }));
+  });
+
+  it("une panne survenue en grand ferme la vue et se dit dans le fil", async () => {
+    const { container } = render(<WidgetFrame event={EVENT} threadId="t1" />);
+    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: t("picture.enlarge") }));
+    message(document.querySelector("iframe")!, { type: "error" });
+    expect(screen.queryByTestId("viewer")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain(t("chat.widget-error"));
+    // la vue partie ne remet pas le widget en chargement
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 160)); });
+    expect(screen.getByRole("alert").textContent).toContain(t("chat.widget-error"));
   });
 
   it("annonce le chargement puis l'enlève quand le widget est prêt", async () => {
@@ -495,10 +512,10 @@ describe("WidgetFrame — adaptation et reprise", () => {
     });
     expect(screen.getByRole("alert").textContent).toContain(t("chat.widget-error"));
     expect(container.querySelector("iframe")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: t("chat.widget-view-source") }));
-    fireEvent.click(screen.getByRole("button", { name: t("chat.widget-view-panel") }));
+    fireEvent.click(screen.getByRole("button", { name: t("chat.view-code") }));
+    fireEvent.click(screen.getByRole("button", { name: t("chat.view-code") }));
     expect(screen.getByRole("alert").textContent).toContain(t("chat.widget-error"));
-    fireEvent.click(screen.getByRole("button", { name: t("chat.widget-retry") }));
+    fireEvent.click(screen.getByRole("button", { name: t("action.retry") }));
     await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
     const next = container.querySelector("iframe")!;
     expect(next).not.toBe(first);
@@ -514,7 +531,7 @@ describe("WidgetFrame — adaptation et reprise", () => {
     await waitFor(() => expect(screen.getByText(t("chat.widget-unavailable"))).toBeTruthy());
     expect(screen.queryByText(t("chat.widget-missing"))).toBeNull();
     mockFetch(async () => new Response("<html>recovered</html>"));
-    fireEvent.click(screen.getByRole("button", { name: t("chat.widget-retry") }));
+    fireEvent.click(screen.getByRole("button", { name: t("action.retry") }));
     await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
   });
 

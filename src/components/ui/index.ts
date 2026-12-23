@@ -4,6 +4,8 @@
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
 export { IconButton } from "./IconButton";
 export { CloseButton, CloseIcon } from "./CloseButton";
+export { CopyButton, CopyTextButton } from "./CopyButton";
+export { copyText, useCopy } from "./useCopy";
 export { SearchField } from "./SearchField";
 export { Spinner } from "./Spinner";
 export { RowButton } from "./RowButton";

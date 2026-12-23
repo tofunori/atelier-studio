@@ -8,11 +8,11 @@ export function PictureHost() {
   const [opened, setOpened] = useState<OpenedPictures | null>(null);
   useEffect(() => onOpenPicture(setOpened), []);
   if (!opened) return null;
-  const { pictures, start, opener } = opened;
+  const { pictures, start, opener, focus } = opened;
   return (
     <Suspense fallback={null}>
       <PictureViewer pictures={pictures} start={start} over={opener.closest(".qa-layer") != null}
-        onClose={() => { setOpened(null); if (opener.isConnected) opener.focus({ preventScroll: true }); }} />
+        onClose={() => { setOpened(null); if (focus.isConnected) focus.focus({ preventScroll: true }); }} />
     </Suspense>
   );
 }

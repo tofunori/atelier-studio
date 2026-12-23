@@ -57,7 +57,7 @@ describe("Appareils distants", () => {
     expect(await within(dialog).findByText("ABCD2345")).toBeInTheDocument();
     expect(within(dialog).getByText("Expire dans 1:52")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Copier le lien de connexion" }));
-    expect(await within(dialog).findByRole("button", { name: "Lien copié" })).toBeInTheDocument();
+    expect(await within(dialog).findByRole("button", { name: "Copié" })).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith(
       "atelier-native://pair?address=https%3A%2F%2Fmac.exemple.ts.net%3A8443&code=ABCD2345");
     vi.unstubAllGlobals();

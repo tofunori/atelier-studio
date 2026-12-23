@@ -763,12 +763,15 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(appCss).toMatch(/\.edit-message-textarea\s*\{[^}]*line-height:\s*var\(--chat-lh, 1\.7\)/s);
   });
 
-  // GAP-18 : la croix du plein écran suit le bouton-icône standard — transparente
-  // au repos, --bg-ctl au survol, anneau de focus visible au clavier.
-  it("le bouton de fermeture Mermaid suit le bouton-icône standard", () => {
-    expect(appCss).toMatch(/\.mermaid-fullscreen-close\s*\{[^}]*background:\s*transparent/s);
-    expect(appCss).toMatch(/\.mermaid-fullscreen-close:hover\s*\{[^}]*background:\s*var\(--bg-ctl\)/s);
-    expect(appCss).toMatch(/\.mermaid-fullscreen-close:focus-visible\s*\{[^}]*outline:\s*var\(--focus-ring-width\)/s);
+  // GAP-18 : ce qu'on regarde en grand (image, diagramme, widget) partage une
+  // seule vue, donc une seule croix : le bouton-icône standard.
+  it("rien ne s'agrandit dans une fenêtre à part : tout passe par Viewer", () => {
+    expect(appCss).not.toMatch(/-fullscreen-(close|content|canvas|frame)/);
+    const source = (...path: string[]) => readFileSync(join(root, "components", ...path), "utf8");
+    expect(source("Viewer.tsx")).toMatch(/<IconButton label=\{text\.close\}/);
+    expect(source("PictureViewer.tsx")).toMatch(/<Viewer\b/);
+    expect(source("chat", "WidgetFrame.tsx")).toMatch(/<Viewer\b/);
+    expect(source("MermaidBlock.tsx")).toMatch(/drawing: \(\) =>/);
   });
 
   it("les tabs Atelier restent compacts et neutres, sans accent de marque", () => {

@@ -4,11 +4,10 @@
 // comme la citation habituelle du chat, le nouveau souligné d'un trait fin,
 // le retiré barré en gris éteint. Ni couleur ni carte. Chargé à la demande
 // (md.tsx, lazy) : le budget d'entrée JS est plein.
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo } from "react";
 import { diffWords, parseRevision, revisionStats, texPieces, type WordSegment } from "../../lib/chat/revisionDiff";
 import { t } from "../../lib/i18n";
-import { CopyIcon } from "../icons";
-import { IconButton } from "../ui";
+import { CopyButton } from "../ui";
 import "./RevisionBlock.css";
 
 const PARAGRAPH_BREAK = /(\n[ \t]*\n\s*)/;
@@ -47,14 +46,12 @@ function summary(changes: number, removals: number): string {
  * langage (```revision revCK.docx · p. 20). Sans elle, l'en-tête ne garde que
  * le bouton copier, visible au survol. */
 export default function RevisionBlock({ source, where }: { source: string; where?: string }) {
-  const [copied, setCopied] = useState(false);
   const parts = useMemo(() => parseRevision(source), [source]);
   const segments = useMemo(
     () => (parts.complete ? diffWords(parts.before, parts.after) : [{ kind: "same" as const, text: parts.after }]),
     [parts],
   );
   const stats = useMemo(() => revisionStats(segments), [segments]);
-  const copyLabel = copied ? t("revision.copied") : t("revision.copy");
   const place = where?.trim();
   // Le compte des changements ne s'affiche plus (variante B, 2026-11-12) ;
   // il reste annoncé aux lecteurs d'écran avec le nom du bloc.
@@ -64,21 +61,7 @@ export default function RevisionBlock({ source, where }: { source: string; where
       {(place || parts.complete) && (
         <div className="md-revision-head">
           <span className="md-revision-place">{place}</span>
-          {parts.complete && (
-            <IconButton
-              className={`md-revision-copy${copied ? " is-confirmed" : ""}`}
-              label={copyLabel}
-              title={copyLabel}
-              onClick={() => {
-                void navigator.clipboard.writeText(parts.after).then(() => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1200);
-                });
-              }}
-            >
-              <CopyIcon size={12} />
-            </IconButton>
-          )}
+          {parts.complete && <CopyButton className="md-revision-copy" text={parts.after} label={t("revision.copy")} />}
         </div>
       )}
       <div className="md-revision-text"><p>{segments.map((seg, i) => (

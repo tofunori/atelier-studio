@@ -1076,12 +1076,12 @@ describe("orchestration App — caractérisation", () => {
       await vi.dynamicImportSettled();
       await flushMicrotasks(4);
     });
-    expect(screen.getByTestId("picture-viewer").querySelector("img")!.src).toBe("http://127.0.0.1:18790/fig3_spatial.png");
+    expect(screen.getByTestId("viewer").querySelector("img")!.src).toBe("http://127.0.0.1:18790/fig3_spatial.png");
     await act(async () => {
       fireEvent.keyDown(window, { key: "Escape" });
       await vi.advanceTimersByTimeAsync(200);
     });
-    expect(screen.queryByTestId("picture-viewer")).toBeNull();
+    expect(screen.queryByTestId("viewer")).toBeNull();
     expect(postMessage).toHaveBeenCalledWith({
       type: "atelier-add-to-chat-ack",
       nonce,

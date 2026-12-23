@@ -11,7 +11,7 @@ import {
   ExternalLinkIcon, EyeIcon, FileTextIcon, GitBranchIcon, GitForkIcon, GlobeIcon,
   HighlighterIcon as LucideHighlighter, HouseIcon, ImageIcon, LibraryIcon, ListFilterIcon,
   ListTreeIcon, Maximize2Icon, MessageSquareIcon, Minimize2Icon, MinusIcon as LucideMinus,
-  PanelLeftIcon, PanelRightIcon, PlusIcon as LucidePlus, ReplyIcon as LucideReply, RotateCwIcon,
+  PanelLeftIcon, PanelRightIcon, PlusIcon as LucidePlus, ReplyIcon as LucideReply, RefreshCwIcon,
   SearchIcon as LucideSearch, SettingsIcon as LucideSettings, StarIcon as LucideStar,
   TriangleAlertIcon, XIcon, ZapIcon as LucideZap,
 } from "lucide-react";
@@ -170,7 +170,7 @@ export function MinusIcon({ size = 14 }: IconProps) {
   return <LucideMinus size={sign(size)} />;
 }
 export function RefreshIcon({ size = 14 }: IconProps) {
-  return <RotateCwIcon size={grid(size)} />;
+  return <RefreshCwIcon size={grid(size)} />;
 }
 export function GalleryIcon({ size = 14 }: IconProps) {
   return <ImageIcon size={grid(size)} />;

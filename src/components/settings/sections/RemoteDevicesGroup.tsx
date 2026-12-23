@@ -7,7 +7,7 @@ import { Trash2Icon } from "lucide-react";
 import { Group, Row } from "../primitives";
 import { agoText } from "../../../lib/dateText";
 import { t } from "../../../lib/i18n";
-import { Button, IconButton, InlineNotice, StatusBadge } from "../../ui";
+import { Button, CopyTextButton, IconButton, InlineNotice, StatusBadge } from "../../ui";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { DialogSurface } from "../../ui/DialogSurface";
 import { Spinner } from "../../ui/Spinner";
@@ -51,7 +51,6 @@ function PairingDialog({ open, pairing, failure, onRenew, onClose }: {
   onClose: () => void;
 }) {
   const text = remoteDevicesText();
-  const [copied, setCopied] = useState("");
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!open || !pairing) return;
@@ -63,14 +62,6 @@ function PairingDialog({ open, pairing, failure, onRenew, onClose }: {
   const left = pairing ? Math.max(0, pairing.expiresAt - Math.floor(now / 1000)) : 0;
   const expired = pairing != null && left === 0;
   const link = pairing ? pairingLink(pairing) : "";
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(link);
-    } catch {
-      // presse-papiers refusé : l'adresse et le code restent sélectionnables
-    }
-  };
 
   return (
     <DialogSurface open={open} onOpenChange={(next) => { if (!next) onClose(); }}
@@ -84,9 +75,7 @@ function PairingDialog({ open, pairing, failure, onRenew, onClose }: {
         ? <Button variant="primary" onClick={onRenew}>{failure ? t("action.retry") : text.newCode}</Button>
         // sans adresse, il n'y a pas de lien : le code se tape à la main
         : (!pairing || link) && (
-          <Button variant="primary" disabled={!pairing} onClick={() => void copy()}>
-            {link && copied === link ? text.linkCopied : text.copyLink}
-          </Button>
+          <CopyTextButton variant="primary" disabled={!pairing} text={link} label={text.copyLink} />
         )}>
       {pairing ? (
         <dl className="pairing-words" data-expired={expired || undefined}>

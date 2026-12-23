@@ -43,9 +43,8 @@ import { splitInsightBlocks } from "../../lib/insightBlocks";
 import rehypeTableLabels from "../../lib/rehypeTableLabels";
 import rehypeWordFade from "../../lib/rehypeWordFade";
 import { MermaidBlock } from "../MermaidBlock";
-import { CopyIcon } from "../icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { IconButton, RowButton } from "../ui";
+import { CopyButton, RowButton } from "../ui";
 import { PassageCard } from "./PassageCard";
 import { fileRefFromLink } from "./fileRefLink";
 import { setPendingPassageOpen } from "../../lib/pendingPassageOpen";
@@ -507,7 +506,6 @@ export function hasRegisteredLanguage(lang: string): boolean {
 // allowAuto=false colore quand même les langages explicites (```python…),
 // il n'exclut que la détection automatique sur les blocs sans langue.
 export function renderCodeBlock(props: any, allowAuto: boolean, transient = false) {
-  const [copied, setCopied] = useState(false);
   const child = props.children?.props ?? {};
   const lang = /language-([\w-]+)/.exec(String(child.className ?? ""))?.[1] ?? "";
   const raw = mdText(child.children);
@@ -523,19 +521,7 @@ export function renderCodeBlock(props: any, allowAuto: boolean, transient = fals
     <div className="codeblock not-typeset">
       <div className="codeblock-bar">
         <span className="codeblock-lang">{label}</span>
-        <IconButton
-          className={`codeblock-copy${copied ? " copied" : ""}`}
-          label={copied ? t("chat.output-copied") : t("chat.output-copy")}
-          title={copied ? t("chat.output-copied") : t("chat.output-copy")}
-          onClick={() => {
-            void navigator.clipboard.writeText(raw).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1200);
-            });
-          }}
-        >
-          <CopyIcon size={12} />
-        </IconButton>
+        <CopyButton text={raw} />
       </div>
       <pre>
         <code

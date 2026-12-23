@@ -21,7 +21,7 @@ import { send, summarizeZoteroAddResults, useBiblioList } from "./biblio/useBibl
 import { useBiblioReadState } from "./biblio/useBiblioReadState";
 import { useBiblioTabs } from "./biblio/useBiblioTabs";
 import { CloseIcon, SidebarIcon } from "./icons";
-import { Button, EmptyState, IconButton, InlineNotice, SearchField, Select, showError, showSuccess } from "./ui";
+import { Button, EmptyState, IconButton, InlineNotice, SearchField, Select, copyText, showError, showSuccess } from "./ui";
 import { BarGap, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
 import { TabStrip, type SurfaceTab } from "./ui/SurfaceTabs";
 import { t } from "../lib/i18n";
@@ -243,7 +243,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
     pinToKb: pin,
     toggleFav,
     toggleRead: (item) => void reading.setRead(item.key, !reading.readKeys.has(item.key)),
-    copyKey: (item) => { void navigator.clipboard?.writeText(item.key); },
+    copyKey: (item) => { void copyText(item.key); },
     // window.open sur un schéma zotero:// ne fait rien dans la WebView :
     // l'ouverture externe passe par le helper Tauri (comme Sidebar/Terminal).
     revealInZotero: (item) => { void openUrl(`zotero://select/library/items/${item.key}`).catch(() => {}); },
