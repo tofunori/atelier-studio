@@ -443,6 +443,49 @@ test('docx: dans une note, une image reste dans la ligne', async ({page, desk}) 
   await expect(wrapButton(page)).toHaveCount(0);
 });
 
+test('docx: soixante pages pleines d\'images habillées se posent en quelques tours, et une phrase de plus en tête n\'y refait presque rien', async ({page, desk}) => {
+  // Un morceau endormi se réveille pour chaque mesure : on les compte, sans chronomètre.
+  await page.context().addInitScript(() => {
+    const w = window as unknown as {woken: number};
+    w.woken = 0;
+    new MutationObserver((all) => { for (const m of all) if (/^d-k\b.*\boff\b/.test(m.oldValue || '')) w.woken++; })
+      .observe(document, {subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true});
+  });
+  const woken = (p: Page) => p.evaluate(() => (window as unknown as {woken: number}).woken);
+  const calm = async (p: Page) => {
+    let was = -1, same = 0;
+    await expect.poll(async () => { const now = await woken(p); same = now === was ? same + 1 : 0; was = now; return same; }, {intervals: [100], timeout: 20_000}).toBeGreaterThan(5);
+  };
+  /** Les lignes et les images autour du paragraphe `at`, amené au milieu de l'écran. */
+  const around = async (p: Page, at: number) => {
+    for (let k = 0; k < 3; k++) {
+      await p.locator(`#paper .d-p[data-idx="${at}"]`).evaluate((e) => { e.closest('.d-k')!.scrollIntoView({block: 'center'}); e.scrollIntoView({block: 'center'}); });
+      await calm(p);
+    }
+    return (await shown(p)).filter((s) => Math.abs(s.idx - at) < 8);
+  };
+  const ways = [float({y: 10, w: 180, h: 110, align: 'left'}), float({y: 10, w: 180, h: 110, align: 'right'}), float({y: 14, x: 140, w: 170, h: 100}), float({y: 0, w: 260, h: 140, align: 'center', way: 'topAndBottom'})];
+  await desk.open(Array.from({length: 390}, (_, k) => (k % 13 ? para((k % 6 === 3 ? ways[((k - 3) / 6) % 4] : '') + run(words(4 + (k * 7) % 5))) : para(`Section ${1 + k / 13}`, '<w:keepNext/>'))));
+  await calm(page);
+  // Des images partout n'en font pas un seul morceau, et chacun trouve sa place en quelques mesures.
+  const count = await page.locator('#paper .d-k').count();
+  expect(count).toBeGreaterThan(9);
+  expect(await woken(page)).toBeLessThan(3 * count);
+
+  // Tout ce qui suit descend de deux lignes.
+  await page.locator('#paper .d-p[data-idx="1"]').click();
+  await page.keyboard.press('End');
+  const was = await woken(page);
+  await page.keyboard.type(' La fonte gagne du terrain et la glace nue paraît plus tôt chaque été sur les versants du sud, où les cendres tiennent.');
+  await expect(page.locator('#ftSave')).toContainText('Enregistré');
+  await calm(page);
+  expect(await woken(page) - was).toBeLessThan(2 * count);
+  const other = await desk.again();
+  await calm(other);
+  for (const at of [204, 386]) expect(apart(await around(page, at), await around(other, at)), `autour du paragraphe ${at}`).toEqual([]);
+  await other.close();
+});
+
 // Tirages fixes : les gestes changent, la page finit toujours comme un dessin neuf.
 for (const seed of [3, 11]) test(`docx: des gestes au hasard près d'une fin de feuille laissent la page qu'un dessin neuf donnerait (${seed})`, async ({page, desk}) => {
   let n = seed;

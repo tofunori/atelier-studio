@@ -125,13 +125,13 @@ export async function still(page: Page) {
 
 /** Une ligne affichée ou une image, en points depuis le coin de la première feuille. */
 export type Spot = {kind: 'ligne' | 'image'; idx: number; x: number; y: number; w: number; h: number; text: string};
-/** Tout ce que la page montre, ligne à ligne : une ligne que l'image coupe en deux compte deux fois. */
+/** Tout ce que la page montre, ligne à ligne : une ligne que l'image coupe en deux compte deux fois. Dans un long document, ce qui est loin de l'écran dort et n'y est pas. */
 export const shown = (page: Page): Promise<Spot[]> => page.evaluate(() => {
   const paper = document.getElementById('paper')!, o = paper.getBoundingClientRect(), pt = parseFloat(getComputedStyle(paper).getPropertyValue('--pt'));
   const out: Spot[] = [], range = document.createRange();
   const at = (r: {left: number; top: number; right: number; bottom: number}) => ({x: (r.left - o.left) / pt, y: (r.top - o.top) / pt, w: (r.right - r.left) / pt, h: (r.bottom - r.top) / pt});
   for (const p of Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p[data-idx]'))) {
-    if (!p.getClientRects().length) continue;
+    if (p.closest('.d-k.off') || !p.getClientRects().length) continue;
     const idx = Number(p.dataset.idx), walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
     let line: {left: number; top: number; right: number; bottom: number; text: string} | null = null;
     const end = () => { if (line) out.push({kind: 'ligne', idx, ...at(line), text: line.text}); line = null; };
@@ -147,7 +147,7 @@ export const shown = (page: Page): Promise<Spot[]> => page.evaluate(() => {
     }
     end();
   }
-  for (const img of Array.from(document.querySelectorAll('#paper .chip.fig[data-chip]:not(.del) img'))) if (img.getClientRects().length) out.push({kind: 'image', idx: Number(img.closest<HTMLElement>('.d-p')!.dataset.idx), ...at(img.getBoundingClientRect()), text: ''});
+  for (const img of Array.from(document.querySelectorAll('#paper .chip.fig[data-chip]:not(.del) img'))) if (!img.closest('.d-k.off') && img.getClientRects().length) out.push({kind: 'image', idx: Number(img.closest<HTMLElement>('.d-p')!.dataset.idx), ...at(img.getBoundingClientRect()), text: ''});
   return out;
 });
 /** Ce que l'une des deux pages montre et pas l'autre, à un point près. */

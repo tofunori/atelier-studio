@@ -1193,11 +1193,16 @@
     return el;
   }
 
-  /** Bloc du corps (paragraphe, ou tableau entier), et la place qu'il prend à
-   *  peu près, en lignes. `calm` : un dessin que le texte contourne. */
+  /** Un bloc dessiné, prêt à ranger, et ce qu'il compte de lignes à peu près.
+   *  `reach` : de son haut, combien de lignes tient un objet que le texte
+   *  contourne ; `rises`, il monte à côté du bloc d'avant. */
 
-  /** Lignes que prendra un paragraphe, à peu près. */
   const roughLines = (p      ) => p.segments.reduce((n, g) => n + (g.float ? 0 : g.media ? (g.height || 200) / 20 : g.text.length / 90), 1);
+  /** Objets que contourne le texte de `p` : du haut du paragraphe, leur haut et leur bas (points). */
+  const roughBands = (p      ) => [
+    ...p.segments.flatMap((g) => (wraps(g.float) ? [[g.float .y, g.float .y + (g.height || 200) * 0.75 + g.float .gap[2]]] : [])),
+    ...(p.shapes || []).flatMap((sh) => (sh.wrap === "square" && !shFloats(sh) ? [[sh.y, sh.y + sh.h]] : [])),
+  ];
   /** Dessine les paragraphes [from, to) du corps ; chacun se range dans `into`, à son rang. */
   function drawBody(from        , to        , into               )          {
     const out          = [];
@@ -1216,15 +1221,17 @@
       const f = model .page ? AtelierDocxModel.frameOf(p) : "";
       if (f) {
         close();
-        if (f !== framed) { frame = renderFrame(p.frame ); out.push({ el: frame, lines: 0, calm: true }); }
+        if (f !== framed) { frame = renderFrame(p.frame ); out.push({ el: frame, lines: 0, reach: Math.max(0, p.frame .y) / 13, rises: p.frame .y < 0 }); }
         frame .firstElementChild .appendChild(el);
+        out[out.length - 1].reach += 1 + roughLines(p);
         framed = f;
         continue;
       }
       framed = "";
       if (!p.cell) {
         close();
-        out.push({ el, lines: roughLines(p), calm: !!p.shapes?.some((sh) => sh.wrap === "square" && !shFloats(sh)) || p.segments.some((s) => wraps(s.float)) });
+        const bands = roughBands(p);
+        out.push({ el, lines: roughLines(p), reach: Math.max(0, ...bands.map(([, low]) => low / 13)), rises: bands.some(([y]) => y < 0) });
         continue;
       }
       const [t, r, c] = p.cell;
@@ -1232,7 +1239,7 @@
         close();
         table = document.createElement("table");
         table.className = "d-t no-read no-original";
-        out.push({ el: table, lines: 0, calm: false });
+        out.push({ el: table, lines: 0, reach: 0, rises: false });
         tIdx = t; rIdx = -1; rows = []; cells = [];
       }
       if (r !== rIdx) { rows[r] = row = table.insertRow(); cells[r] = []; row.className = "no-read no-original"; rIdx = r; cIdx = -1; out[out.length - 1].lines += 2; }
@@ -1249,16 +1256,17 @@
   }
   /** Range des blocs par morceaux de deux ou trois feuilles (voir « mise en
    *  page par morceaux »). Un tableau n'est jamais coupé entre deux, ni un
-   *  dessin que le texte contourne séparé de ce qui l'entoure. */
+   *  dessin que le texte contourne séparé de ce qui l'entoure (`gather` y
+   *  revient si le compte des lignes était trop court). */
   function pack(blocks         )          {
     const out          = [];
-    let lines = 0, count = 0, calm = 0;
+    let lines = 0, count = 0, low = 0;
     for (const b of blocks) {
-      if (!out.length || ((lines >= CHUNK_LINES || count >= CHUNK_BLOCKS) && calm <= 0)) { out.push(newChunk()); lines = count = 0; }
+      if (!out.length || ((lines >= CHUNK_LINES || count >= CHUNK_BLOCKS) && low <= 0 && !b.rises)) { out.push(newChunk()); lines = count = 0; }
       out[out.length - 1].el.appendChild(b.el);
       lines += b.lines;
       count++;
-      calm = b.calm ? 12 : calm - 1;
+      low = Math.max(low, b.reach) - b.lines;
     }
     return out;
   }
@@ -2213,6 +2221,10 @@
 
 
 
+
+
+
+
   let chunks          = [];
   /** Élément de chaque paragraphe, par rang. */
   let byRank                = [];
@@ -2243,7 +2255,7 @@
     // Un morceau neuf dort : ouvrir un manuscrit ne met en page que ce qu'on voit.
     const off = !!model?.page;
     el.className = off ? "d-k off" : "d-k";
-    const c        = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], hung: [], lap: false, seek: null, sent: new Map(), calm: "", css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "", signs: null };
+    const c        = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], hung: [], lap: false, seek: null, sent: new Map(), calm: "", form: "", plain: null, css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "", signs: null };
     chunkAt.set(el, c);
     return c;
   }
@@ -2523,6 +2535,43 @@
     for (const { el, p, from } of Wrap.stays(c.el)) if (lower(el, by(p, from - (blockAt.get(p)?.at || 0), false))) moved = true;
     return Wrap.sink(c.el, by) || moved;
   }
+  /** Objets que le texte de ce morceau contourne. */
+  const hugged = (c       ) => c.hung.filter((s) => s.k !== undefined);
+  /** Ce qui décide de leur feuille : la place du morceau dans la sienne et ses
+   *  coupes, puis ses lignes et ce que les objets y prennent. */
+  function keyOf(c       )         {
+    c.form ||= [...Wrap.stays(c.el).map((x) => x.mark), "", ...c.blocks.map((bl) => `${bl.at.toFixed(1)},${bl.lines.length}`)].join(" ");
+    return [(c.top % (model .page .height * ptPx + GAP)).toFixed(1), ...c.cuts.map((g) => `${g.b},${g.line}`), "", c.form].join(" ");
+  }
+  /** Les objets de ce morceau sont-ils à leur place, là où il est ? */
+  const isCalm = (c       ) => !c.hung.some((s) => s.k !== undefined) || (c.exact && !c.seek && keyOf(c) === c.calm);
+  /** Le temps de `run`, le document se coupe sans que l'écran le sache. */
+  function unseen   (run         )    {
+    const shown = chunks.map((c) => ({ c, top: c.top, cuts: c.cuts, add: c.add })), was = due;
+    try { return run(); } finally {
+      for (const { c, ...at } of shown) Object.assign(c, at);
+      due = was;
+    }
+  }
+  /** Un morceau n'a fait que changer de place : la recherche refaite par le
+   *  calcul lui redonne-t-elle ce qu'il montre ? Son texte sans ses objets, coupé
+   *  là où il est, dit leurs feuilles ; elles les laissent où ils sont. */
+  function replay(c       , on          )          {
+    const plain = c.plain, pg = model .page ;
+    if (!plain || c.stale || c.sent.size) return false;
+    const now = { blocks: c.blocks, hung: c.hung, h: c.h };
+    const first = unseen(() => {
+      Object.assign(c, plain);
+      cutAll(pg, true);
+      const got = hugged(c).map((s) => ({ el: s.el, at: sheetOf(c, s.b, s.line) }));
+      Object.assign(c, now);
+      return got;
+    });
+    const from = Math.floor(c.top / (pg.height * ptPx + GAP)), top = (p             ) => blockAt.get(p)?.at || 0;
+    return first.length === on.length && first.every(({ at }, i) => at.nth - from === on[i])
+      && !Wrap.off(c.el, { pt: ptPx, sheet: (el, p) => first.find((x) => x.el === el)?.at || sheetBy(c, el, p), top })
+      && !Wrap.off(c.el, { pt: ptPx, sheet: (el, p) => sheetBy(c, el, p), top });
+  }
   /** Un objet se tient sur la feuille de sa ligne, et les autres lignes s'en
    *  écartent : il dépend des coupures, et elles de lui. Le texte se coupe donc
    *  d'abord sans ses objets, puis avec, un tour après l'autre. Celui dont la
@@ -2530,47 +2579,45 @@
    *  sont pour rien : son paragraphe part entier avec lui, comme dans Word. Une
    *  coupe qui hésite entre deux lignes garde la première. On repart toujours de
    *  rien : la page ne dépend pas du chemin (gestes au hasard, comparés à un
-   *  dessin complet, 2026-12-23). */
-  function restless(c       ) {
-    const own = c.exact ? c.hung.filter((s) => s.k !== undefined) : [], laid = own.length ? Wrap.stays(c.el) : [];
-    if (!laid.length) return;
+   *  dessin complet, 2026-12-23). Vrai quand la recherche est finie. */
+  function restless(c       )          {
+    const own = hugged(c);
+    if (!own.length) return true;
+    if (!c.exact) return false;
+    const laid = Wrap.stays(c.el), key = keyOf(c);
+    const rest = () => { c.seek = null; c.calm = key; return true; };
+    if (!laid.length) return rest();
     const stride = model .page .height * ptPx + GAP, first = Math.floor(c.top / stride);
     const on = own.map((s) => sheetOf(c, s.b, s.line).nth - first), cuts = c.cuts.map((g)                   => [g.b, g.line]);
-    const key = [c.top.toFixed(1), ...cuts, "", ...laid.map((x) => x.mark), "", ...c.blocks.map((bl) => `${bl.at.toFixed(1)},${bl.lines.length}`)].join(" ");
-    const again = () => { c.exact = false; c.lap = true; };
-    const over = (s      ) => { c.sent.clear(); for (const bl of c.blocks) delete bl.sent; s.tried.clear(); s.past = []; s.known = 0; s.top = c.top; again(); };
+    const again = () => { c.exact = false; c.lap = true; return false; };
+    const over = (s      ) => { c.sent.clear(); for (const bl of c.blocks) delete bl.sent; s.tried.clear(); s.past = []; s.known = 0; s.top = c.top; return again(); };
     let s = c.seek;
     if (!s) {
-      if (key === c.calm) return;
+      if (key === c.calm || replay(c, on)) return rest();
       s = c.seek = { known: 0, want: on, tried: new Set(), top: c.top, laps: 0, past: [] };
       // Un morceau neuf vient justement d'être coupé sans eux.
-      if (c.sent.size || laid.some((x) => x.known)) { over(s); return; }
+      if (c.sent.size || laid.some((x) => x.known)) return over(s);
     }
     if (s.known < Infinity) {
+      if (!s.known && !c.sent.size) c.plain = { blocks: c.blocks, hung: c.hung, h: c.h };
       s.want = on;
       s.known = Infinity;
-      again();
-      return;
+      return again();
     }
     const k = on.findIndex((n, i) => n !== s .want [i]);
     // Une image plus haute que ce que sa feuille peut lui donner tournerait sans fin.
     const done = ++s.laps > 8 + 4 * own.length;
     if (k >= 0 && !done) {
-      if (Math.abs(c.top - s.top) > 0.5) { over(s); return; }
+      if (Math.abs(c.top - s.top) > 0.5) return over(s);
       const bl = c.blocks[own[k].b];
       if (k && !s.tried.has(k)) s.tried.add(k);
       else if (c.sent.get(bl.el) !== 0) { c.sent.set(bl.el, 0); bl.sent = 0; }
-      else { s.want = on; again(); return; }
+      else { s.want = on; return again(); }
       s.known = k;
       s.past = [];
-      again();
-      return;
+      return again();
     }
-    if (done || !Wrap.off(c.el, { pt: ptPx, sheet: (el, p) => sheetBy(c, el, p), top: (p) => blockAt.get(p)?.at || 0 })) {
-      c.seek = null;
-      c.calm = key;
-      return;
-    }
+    if (done || !Wrap.off(c.el, { pt: ptPx, sheet: (el, p) => sheetBy(c, el, p), top: (p) => blockAt.get(p)?.at || 0 })) return rest();
     const was = s.past.findIndex((x) => x.key === key), ring = was < 0 ? [] : s.past.slice(was);
     s.past.push({ key, cuts });
     if (ring.length) {
@@ -2579,16 +2626,17 @@
       while (all.every((g) => g[i] && String(g[i]) === String(cuts[i]))) i++;
       const [b, line] = all.map((g) => g[i]).filter((g) => !!g).sort((x, y) => x[0] - y[0] || x[1] - y[1])[0] || [-1, 0];
       const bl = c.blocks[b], m = bl && c.sent.get(bl.el);
-      if (bl && !bl.row && (m === undefined || line < m)) { c.sent.set(bl.el, line); bl.sent = line; s.past = []; due = true; return; }
-      if (ring.every((x) => key <= x.key)) { c.seek = null; c.calm = key; return; }
+      if (bl && !bl.row && (m === undefined || line < m)) { c.sent.set(bl.el, line); bl.sent = line; s.past = []; due = true; return false; }
+      if (ring.every((x) => key <= x.key)) return rest();
     }
-    again();
+    return again();
   }
+  /** Hauteur mesurée d'un enfant de morceau. */
+  const tall = (x         )         => (x.tagName === "TABLE" ? Array.from((x                    ).rows).reduce((h, tr) => h + (blockAt.get(tr)?.h || 0), 0) : blockAt.get(x)?.h || 0);
   /** Un flottant ne sort pas de son morceau : les blocs voisins qu'un objet
    *  touche encore viennent dans le sien. Vrai s'il en est venu. */
   function gather(c       )          {
     let moved = false;
-    const tall = (x         )         => (x.tagName === "TABLE" ? Array.from((x                    ).rows).reduce((h, tr) => h + (blockAt.get(tr)?.h || 0), 0) : blockAt.get(x)?.h || 0);
     const take = (from       , want        , first         ) => {
       for (let got = 0; got < want && from.el.childElementCount; ) {
         const x = (first ? from.el.firstElementChild : from.el.lastElementChild) ;
@@ -2773,9 +2821,13 @@
     if (c.end || c.el.childElementCount <= 2.5 * CHUNK_BLOCKS) return;
     const kids = Array.from(c.el.children);
     // Jamais entre un objet et le texte qui le contourne.
-    const near = Wrap.bands(c.el).map((b) => kids.indexOf(b.q));
+    const held = new Set        ();
+    for (const { q, b } of Wrap.bands(c.el)) {
+      const at = kids.indexOf(q);
+      for (let k = at, low = b; k >= 0 && k < kids.length && (low -= tall(kids[k])) > -20 * ptPx; k++) held.add(k + 1);
+    }
     let half = kids.length >> 1;
-    while (half < kids.length && (/\bd-(ex|fr|gap)\b/.test(kids[half - 1].className) || near.some((k) => half > k && half <= k + 12))) half++;
+    while (half < kids.length && (/\bd-(ex|fr|gap)\b/.test(kids[half - 1].className) || held.has(half))) half++;
     if (half >= kids.length) return;
     const n = newChunk();
     n.el.append(...kids.slice(half));
@@ -2787,8 +2839,9 @@
   }
 
   // ---- couper
-  /** Recoupe tout le document, par le calcul : la place de chaque morceau et ses coupures. */
-  function cutAll(pg      ) {
+  /** Recoupe tout le document, par le calcul : la place de chaque morceau et ses
+   *  coupures. `quiet` : pour voir, sans rien écrire dans la page. */
+  function cutAll(pg      , quiet = false) {
     due = false;
     const px = ptPx;
     const flow          = [];
@@ -2812,8 +2865,9 @@
         c.add += g.h;
       }
       sum += c.add;
-      if (c.off) doze(c);
+      if (c.off && !quiet) doze(c);
     }
+    if (quiet) return;
     pageCount = got.pages;
     const ln = pg.line_numbers;
     if (!ln) return;
@@ -2831,11 +2885,13 @@
       });
     }
   }
-  /** Coupe le document, et recommence quand une image emmène son paragraphe. */
+  /** Coupe le document, et cherche la feuille des objets éveillés, du haut vers
+   *  le bas : plus bas, la réponse dépend de celles d'au-dessus. Ceux qui dorment
+   *  attendent `hunt`. */
   function recut(pg      ) {
-    for (let k = 0; due && k < 4; k++) {
-      cutAll(pg);
-      for (const c of chunks) restless(c);
+    for (let k = 0; k < 4 && (due || !k); k++) {
+      if (due) cutAll(pg);
+      for (const c of chunks) if (!c.off && !restless(c)) break;
     }
   }
   /** Lignes d'un morceau à leur place dans la page ; un paragraphe sans texte en compte une, une rangée de tableau aussi. */
@@ -3226,8 +3282,9 @@
    *  parce que son texte a changé, la recherche de leurs feuilles recommence. */
   function relay(all         , hurt                      ) {
     for (const c of all) {
-      if (c.lap) due = true; else c.seek = null;
+      if (c.lap) due = true; else c.seek = c.plain = null;
       c.lap = false;
+      c.form = "";
       strip(c, hurt);
     }
     for (const c of all) Wrap.around(c.el, wrapPage(c, hurt));
@@ -3247,9 +3304,9 @@
       let more = false;
       // Éveillé mais pas remesuré, un morceau n'a plus sa hauteur calculée : au-dessus
       // de la vue, il décalait tout ce qu'on voit jusqu'à la fin des mesures de fond.
-      for (const c of chunks) if (!c.off && !c.exact && !near.has(c)) doze(c);
+      for (const c of chunks) if (!c.off && !c.exact && !near.has(c)) { doze(c); more = true; }
       for (const c of on) if (c.off) { wake(c); more = true; }
-      for (let lap = 0, came = false; lap < 12 && !came; lap++) {
+      for (let lap = 0, came = false; lap < 40 && !came; lap++) {
         const raw = on.filter((c) => !c.exact);
         if (!raw.length) break;
         relay(raw, hurt);
@@ -3420,6 +3477,7 @@
     if (typeof idx === "number") {
       const el = byRank[idx], c = chunkOf(el);
       if (c) { c.exact = false; c.tries = 0; touched.add(el); spoil(el); soon(c); }
+      editedAt = performance.now();
     } else { signEra++; for (const c of chunks) { c.exact = false; c.loose = true; c.tries = 0; } }
     askLines();
   }
@@ -3538,8 +3596,39 @@
   // ---- mesurer en fond
   let backTimer = 0;
   let scrolledAt = -1e9;
+  /** Dernière retouche d'un paragraphe sur place. */
+  let editedAt = -1e9;
   function later(ms = 30) {
-    if (!backTimer && (tight || chunks.some((c) => !c.exact || c.stale))) backTimer = window.setTimeout(backfill, ms);
+    if (!backTimer && (tight || chunks.some((c) => !c.exact || c.stale || !isCalm(c)))) backTimer = window.setTimeout(backfill, ms);
+  }
+  /** Trouve la feuille des objets endormis, un morceau après l'autre, du haut
+   *  vers le bas : une réponse déplace tout ce qui la suit. Le document s'y coupe
+   *  à part, et l'écran n'en voit que la fin. Vrai s'il en reste. */
+  function hunt(pg      , t0        )          {
+    let moved = due, more = false;
+    unseen(() => {
+      cutAll(pg, true);
+      for (let done = 0, came = false, k = 0; k < chunks.length && !came; k++) {
+        const c = chunks[k];
+        if (isCalm(c)) continue;
+        // Éveillé, il se cherche dans la passe ; les suivants attendent sa hauteur.
+        if (!c.off) { moved = true; break; }
+        if (done++ && performance.now() - t0 > 6) { more = true; break; }
+        const h = c.css;
+        wake(c);
+        while (!came && !restless(c)) {
+          if (!c.exact) {
+            relay([c], () => undefined);
+            moved = true;
+            came = gather(c);
+          }
+          cutAll(pg, true);
+        }
+        doze(c, h);
+      }
+    });
+    due = moved;
+    return more;
   }
   /** Mesure ce qui ne l'est pas encore, par tranches courtes, du plus près au
    *  plus loin. Rien ne bouge à l'écran avant la fin : une seule passe pose
@@ -3553,7 +3642,7 @@
     const [a, b] = viewSpan(), mid = (a + b) / 2;
     const left = chunks.filter((c) => !c.exact || c.stale).sort((x, y) => Math.abs(x.top - mid) - Math.abs(y.top - mid));
     const at = scroller.scrollTop;
-    let n = 0;
+    let n = 0, did = 0, wait = 0;
     for (; n < left.length && (!n || performance.now() - t0 < 6); n++) {
       const c = left[n];
       const slept = c.off, h = c.css;
@@ -3563,9 +3652,13 @@
       wake(c);
       relay([c], () => undefined);
       if (slept) doze(c, h);
+      did++;
     }
+    if (n < left.length) wait = 16;
+    // Chercher la feuille des objets prend plus longtemps : une pause dans la frappe l'attend.
+    else if (chunks.some((c) => !isCalm(c))) wait = did ? 16 : t0 - editedAt < 300 ? 120 : hunt(model.page, t0) ? 16 : 0;
     if (scroller.scrollTop !== at) scroller.scrollTop = at;
-    if (n < left.length) later(16);
+    if (wait) later(wait);
     // Les vraies hauteurs déplacent des sauts de page : ce qu'on regarde reste
     // en place, pas la ligne du haut, qu'un saut peut en séparer (860 px).
     else if (due) { holdPlace(); askLines(); }
