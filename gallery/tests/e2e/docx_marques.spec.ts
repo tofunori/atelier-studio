@@ -251,3 +251,26 @@ test('docx: les marques suivent le zoom, la vue et un long défilement', async (
     await right(page, `à ${to} px`);
   }
 });
+
+test("docx: la police d'une équation arrive tard : la ligne se remesure, ses marques suivent", async ({page, project}) => {
+  // WebKit n'envoie jamais « loadingdone » : le taire fait voir l'erreur partout.
+  await page.addInitScript(() => document.fonts.addEventListener('loadingdone', (e) => e.stopImmediatePropagation()));
+  let land = () => {};
+  const landed = new Promise<void>((resolve) => { land = resolve; });
+  await page.route('**/KaTeX_AMS*', async (route) => { await landed; await route.continue(); });
+  const file = path.join(project.root, NAME);
+  const model = await (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(file)}`)).json();
+  const op = {op: 'insert_math', paragraph: model.paragraphs[MARKS.last].id, at: 3, latex: Array(5).fill('\\mathbb{R}').join('\\times ')};
+  expect((await page.request.post(`${project.url}/docx/op`, {data: {path: file, revision: model.revision, author: 'Thierry', tracked: false, op}})).ok()).toBe(true);
+  await open(page, project);
+  const eq = page.locator(`.d-p[data-idx="${MARKS.last}"] .katex`);
+  await expect(eq).toBeVisible();
+  await eq.scrollIntoViewIfNeeded();
+  await page.click('#btnMarks');
+  await right(page, 'avant la police');
+  const last = async () => (await letter(page, MARKS.last, -1)).right;
+  const before = await last();
+  land();
+  await expect.poll(async () => Math.abs(await last() - before), 'la police change la ligne').toBeGreaterThan(2);
+  await right(page, 'après la police');
+});

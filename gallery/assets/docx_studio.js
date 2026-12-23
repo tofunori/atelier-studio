@@ -9825,12 +9825,13 @@
   paper.addEventListener("load", imageArrived, true);
   paper.addEventListener("error", imageArrived, true);
   // Les seules polices que la page charge sont celles des équations (KaTeX) :
-  // arrivées après coup, elles changent les lignes qui en portent.
-  document.fonts?.addEventListener?.("loadingdone", () => {
+  // arrivées après coup, elles changent les lignes qui en portent. WebKit ne dit
+  // jamais « loadingdone » : on attend `ready`, renouvelé à chaque chargement.
+  document.fonts?.addEventListener?.("loading", () => void document.fonts.ready.then(() => {
     let late = false;
     for (const c of chunks) if (c.el.querySelector(".katex")) { c.exact = false; c.loose = late = true; c.tries = 0; }
     if (late || !model?.page) askLines();
-  });
+  }));
   // Le bout du texte où ⌘↑, ⌘↓, Ctrl+Origine et Ctrl+Fin envoient le curseur
   // dort peut-être : on le réveille avant que le navigateur l'y mène. Lui
   // s'arrête dès que la ligne est visible, collée au bord : la vue va jusqu'au
