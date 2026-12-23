@@ -1323,6 +1323,27 @@ async fn un_travail_commence_seul_devient_une_reponse() {
     assert!(!fiche.extra["blocksSeededFor"].is_null(), "les instructions d'Atelier repartiraient pour rien");
 }
 
+/// Un geste refusé se dit en mots, avec la raison de Codex. La relecture que
+/// fait chaque ouverture de la conversation, elle, n'est pas un geste.
+#[tokio::test]
+async fn un_refus_sur_l_objectif_se_lit_en_mots() {
+    let banc = banc_autonome(|_, _| Box::pin(async { reussi("s1") })).await;
+    for (geste, attendu) in [
+        ("goalGet", None),
+        ("goalSet", Some("L'objectif n'a pas changé : ")),
+        ("goalClear", Some("L'objectif n'a pas été retiré : ")),
+        ("codexCompact", Some("La compaction n'a pas commencé : ")),
+    ] {
+        let reponses = crate::ws_router::route_ws(&banc.state, &json!({"type":geste, "threadId":"fil"}).to_string()).await;
+        let dit = reponses.first().map(|texte| serde_json::from_str::<Value>(texte).unwrap());
+        assert_eq!(dit.is_some(), attendu.is_some(), "{geste} : {reponses:?}");
+        if let (Some(dit), Some(attendu)) = (dit, attendu) {
+            assert_eq!(dit["type"], "error");
+            assert!(dit["message"].as_str().unwrap().starts_with(attendu), "{dit}");
+        }
+    }
+}
+
 /// Une réponse qui tourne passe d'abord. Si elle a repris ce travail à son
 /// compte, il n'en ouvre pas une autre.
 #[tokio::test]

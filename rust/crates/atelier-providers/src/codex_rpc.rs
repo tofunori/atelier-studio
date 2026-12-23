@@ -222,8 +222,10 @@ impl Connection {
                 if let (Ok(value), Some((method, tid))) = (&result, goal_request) {
                     let goal = if method == "thread/goal/clear" { Value::Null }
                         else { value.get("goal").cloned().unwrap_or_else(|| value.clone()) };
+                    // Une relecture ne dit rien de neuf la plupart du temps :
+                    // qui l'écoute doit pouvoir la reconnaître.
                     self.observe(if goal.is_null() { "thread/goal/cleared" } else { "thread/goal/updated" },
-                        &json!({"threadId":tid,"goal":goal}));
+                        &json!({"threadId":tid, "goal":goal, "relu":method == "thread/goal/get"}));
                 }
                 let _ = pending.send(result);
             }

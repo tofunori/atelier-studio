@@ -11,6 +11,7 @@ pub(crate) async fn emit(state: &AppState, thread_id: &str, event: Value) {
 // address the native goal immediately rather than becoming a pending creation.
 pub(crate) async fn emit_native(state: &AppState, thread_id: &str, mut event: Value) {
     let session = event.as_object_mut().and_then(|e| e.remove("__nativeSessionId"));
+    let relu = event.as_object_mut().and_then(|e| e.remove("__relu")).is_some_and(|relu| relu == true);
     if let Some(session_id) = session.and_then(|s| s.as_str().map(str::to_string)) {
         // The send path durably binds the native session before turn/start.
         // A goal from an old/native thread must never replace that binding.
@@ -24,7 +25,22 @@ pub(crate) async fn emit_native(state: &AppState, thread_id: &str, mut event: Va
             return;
         }
     }
+    if relu && deja_dit(state, thread_id, &event["goal"]).await {
+        return;
+    }
     emit(state, thread_id, event).await;
+}
+
+/// Ouvrir une conversation relit son objectif. L'historique le connaît presque
+/// toujours déjà : l'y réécrire l'allongerait d'une ligne à chaque ouverture.
+async fn deja_dit(state: &AppState, thread_id: &str, goal: &Value) -> bool {
+    let (journal, id) = (state.journal().clone(), thread_id.to_string());
+    let connu = tokio::task::spawn_blocking(move || {
+        journal.materialize(&id).into_iter().rev().find(|event| event["kind"] == "goal").map(|event| event["goal"].clone())
+    })
+    .await
+    .unwrap_or_default();
+    connu.unwrap_or_default() == *goal
 }
 
 #[cfg(test)]
@@ -52,6 +68,32 @@ mod tests {
         assert_eq!(state.threads().lock().await.get("t").unwrap().session_id.as_deref(), Some("new"));
         assert!(state.journal().materialize("t").is_empty());
     }
+    /// Chaque ouverture d'une conversation relit son objectif : l'historique ne
+    /// grossit pas quand il n'a pas changé, ni quand il n'y en a pas.
+    #[tokio::test]
+    async fn a_goal_read_again_is_said_only_when_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::paths::AppPaths::from_app_dir(dir.path().to_path_buf()), None, "t".into(), "test".into(), "h".into(), "/tmp".into());
+        let mut bus = state.subscribe_bus();
+        let goal = |status: &str| serde_json::json!({"objective":"finir","status":status,"tokensUsed":12});
+        let read = |goal: Value| serde_json::json!({"kind":"goal","__relu":true,"cleared":goal.is_null(),"goal":goal});
+        for (event, said) in [
+            (read(Value::Null), false),
+            (read(goal("active")), true),
+            (read(goal("active")), false),
+            (read(goal("paused")), true),
+            (read(Value::Null), true),
+            (read(Value::Null), false),
+            // Ce que Codex annonce de lui-même se dit toujours.
+            (serde_json::json!({"kind":"goal","cleared":true,"goal":null}), true),
+        ] {
+            emit_native(&state, "t", event.clone()).await;
+            let announced = bus.try_recv().ok().map(|text| serde_json::from_str::<Value>(&text).unwrap());
+            assert_eq!(announced.is_some(), said, "{event}");
+            assert!(announced.is_none_or(|frame| frame["event"].get("__relu").is_none()), "{event}");
+        }
+    }
+
     #[tokio::test]
     async fn goal_updates_are_durable_and_broadcast_in_order() {
         let dir = tempfile::tempdir().unwrap();

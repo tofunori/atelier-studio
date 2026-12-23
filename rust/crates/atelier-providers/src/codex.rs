@@ -78,7 +78,7 @@ impl CodexProvider {
             } else {
                 let goal = params.get("goal").filter(|_| method != "thread/goal/cleared").cloned().unwrap_or(Value::Null);
                 goals.note(id, &goal);
-                json!({"kind":"goal", "__nativeSessionId":id, "cleared":goal.is_null(), "goal":goal})
+                json!({"kind":"goal", "__nativeSessionId":id, "__relu":params["relu"] == true, "cleared":goal.is_null(), "goal":goal})
             };
             let owner = owners.lock().unwrap().get(id).cloned();
             let sink = sink.lock().unwrap().clone();

@@ -46,6 +46,7 @@ fn interrupts(fake: &FakeCodex) -> usize {
 async fn reading_three_goals_does_not_open_sessions_or_start_tools() {
     let fake = FakeCodex::new("normal");
     let provider = provider(&fake);
+    let annonces = annonces(&provider);
     for session in ["native-a", "native-b", "native-c"] {
         let result = provider.native_command("goalGet", json!({
             "threadId": format!("ui-{session}"), "sessionId": session,
@@ -56,6 +57,9 @@ async fn reading_three_goals_does_not_open_sessions_or_start_tools() {
     }
     let requests = fake.requests();
     assert_eq!(requests.iter().filter(|r| r["method"] == "thread/goal/get").count(), 3);
+    let relus = annonces.lock().unwrap().iter()
+        .filter(|(_, event)| event["__relu"] == true && event["goal"]["objective"] == "snapshot").count();
+    assert_eq!(relus, 3, "{annonces:?}");
     assert!(!requests.iter().any(|r| matches!(r["method"].as_str(),
         Some("thread/start" | "thread/resume" | "turn/start"))));
 }

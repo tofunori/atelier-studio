@@ -270,8 +270,9 @@ async fn goal_observer_keeps_rpc_order_without_a_turn_handler() {
     server.request("thread/goal/get", json!({"threadId":"native"})).await.unwrap();
     let first = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
     let second = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
-    assert_eq!(first.1["goal"]["objective"], "snapshot");
-    assert_eq!(second.1["goal"]["objective"], "newer");
+    // Une relecture se reconnaît : elle ne dit souvent rien de neuf.
+    assert_eq!((&first.1["goal"]["objective"], &first.1["relu"]), (&json!("snapshot"), &json!(true)));
+    assert_eq!((&second.1["goal"]["objective"], &second.1["relu"]), (&json!("newer"), &Value::Null));
     server.clear_handler("native").await;
     server.request("thread/goal/clear", json!({"threadId":"native"})).await.unwrap();
     let cleared = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();

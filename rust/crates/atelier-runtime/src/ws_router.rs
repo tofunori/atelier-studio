@@ -2071,14 +2071,12 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         "codexCompact" => {
             let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
             let thread = state.threads().lock().await.get(thread_id).cloned();
+            let refus = |raison: &str| vec![err_thread(thread_id, format!("La compaction n'a pas commencé : {raison}"))];
             let Some(thread) = thread else {
-                return vec![err_thread(thread_id, "compact: chat absent")];
+                return refus("cette conversation n'existe plus.");
             };
             let Some(provider) = state.provider(&thread.provider) else {
-                return vec![err_thread(
-                    thread_id,
-                    format!("compact: provider {} absent", thread.provider),
-                )];
+                return refus(&format!("l'agent {} n'est pas disponible.", thread.provider));
             };
             let mcp = atelier_mcp_param(state, &thread).await;
             match provider
@@ -2104,29 +2102,39 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 // flux ACP (grok_parse.rs). On laisse donc le flux faire foi,
                 // exactement comme pour une compaction automatique.
                 Ok(_) => vec![],
-                Err(error) => vec![err_thread(thread_id, format!("compact: {error}"))],
+                Err(error) => refus(&error),
             }
         }
         "codexClear" => handle_codex_clear(state, &msg).await,
         "goalSet" | "goalGet" | "goalClear" => {
             let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
             let thread = state.threads().lock().await.get(thread_id).cloned();
-            let Some(thread) = thread else {
-                return vec![err_thread(thread_id, "goal: chat absent")];
-            };
-            if thread.provider != "codex" {
-                return vec![err_thread(
-                    thread_id,
-                    "goals disponibles seulement pour un chat Codex",
-                )];
-            }
-            let Some(provider) = state.provider("codex") else {
-                return vec![err_thread(thread_id, "goal: provider Codex absent")];
-            };
             let command = match msg.get("type").and_then(Value::as_str) {
                 Some("goalSet") => "goalSet",
                 Some("goalClear") => "goalClear",
                 _ => "goalGet",
+            };
+            // `goalGet` part tout seul à l'ouverture d'une conversation : s'il
+            // échoue (Codex absent ou trop ancien), personne n'a rien demandé.
+            let refus = |raison: &str| {
+                let geste = match command {
+                    "goalSet" => "changé",
+                    "goalClear" => "été retiré",
+                    _ => {
+                        tracing::warn!(thread_id, raison, "objectif de Codex illisible");
+                        return vec![];
+                    }
+                };
+                vec![err_thread(thread_id, format!("L'objectif n'a pas {geste} : {raison}"))]
+            };
+            let Some(thread) = thread else {
+                return refus("cette conversation n'existe plus.");
+            };
+            if thread.provider != "codex" {
+                return refus("seul Codex sait poursuivre un objectif.");
+            }
+            let Some(provider) = state.provider("codex") else {
+                return refus("Codex n'est pas disponible.");
             };
             let mut params = json!({
                 "threadId": thread_id,
@@ -2143,7 +2151,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             match provider.native_command(command, params).await {
                 // Native responses and notifications share the ordered RPC event pump.
                 Ok(_) => vec![],
-                Err(error) => vec![err_thread(thread_id, format!("goal: {error}"))],
+                Err(error) => refus(&error),
             }
         }
         "generateCommitMsg" => {
