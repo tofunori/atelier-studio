@@ -87,14 +87,15 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       openCreatedThread(newId);
     },
 
-    promoteQuickAsk(qaId: string, title: string) {
-      const newId = crypto.randomUUID();
-      if (!open()) return;
+    /** Demande un chat au serveur, qui répond `qaPromoted` ou
+     *  `qaPromoteError` ; faux si la demande n'a pas pu partir. */
+    promoteQuickAsk(qaId: string, title: string): boolean {
+      if (!open()) return false;
       send(qaPromotePayload({
-        qaId, newThreadId: newId, title,
+        qaId, newThreadId: crypto.randomUUID(), title,
         activeProject: ctx.activeProjectRef.current,
       }));
-      openCreatedThread(newId);
+      return true;
     },
 
     deleteThread(threadId: string) {

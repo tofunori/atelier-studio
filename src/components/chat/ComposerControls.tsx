@@ -32,7 +32,7 @@ function KernelGlyph() {
 }
 import type { Consigne, ConsigneDuFil } from "../../lib/consignes";
 import type { Specialiste } from "../../lib/specialistes";
-import { codexSupportsFastMode, groupAntigravityModels, modelDisplayLabel } from "../../lib/modelCatalog";
+import { codexSupportsFastMode, groupAntigravityModels, modelDisplayLabel, splitModelLabel } from "../../lib/modelCatalog";
 import { effortName } from "../../lib/effortOrder";
 import { OPENCODE_GO_LOGIN_COMMAND, launchAgentSetupCommand } from "../../lib/setupEnvironment";
 import { wsSend } from "../../lib/wsBus";
@@ -66,16 +66,6 @@ function PermissionIcon({ mode }: { mode: string }) {
 }
 
 type ModelEntry = { id: string; label: string };
-
-/** Scinde un libellé de modèle en route (« openrouter/ ») et nom court.
- * La route recule d'un cran typographique dans la barre : un fil connaît déjà
- * son provider, c'est le modèle qui porte la lecture. Sans « / », tout le
- * libellé est le nom. */
-export function splitModelLabel(label: string): { route: string; name: string } {
-  const cut = label.lastIndexOf("/");
-  if (cut < 0) return { route: "", name: label };
-  return { route: label.slice(0, cut + 1), name: label.slice(cut + 1) };
-}
 
 /** Couleur de l'anneau de contexte. L'anneau vivait en doré dès 61 % — donc
  * presque tout le temps, et la couleur ne voulait plus rien dire. Il reste

@@ -3,7 +3,7 @@
 use crate::codex_history::{history_revision, list_codex_sessions, load_codex_history};
 use crate::evidence;
 use crate::grok_history::{load_grok_history, prefer_richer_dialogue};
-use crate::state::{AppState, QaLine, QaSession};
+use crate::state::{AppState, QaLine, QaSession, QaTurn};
 use atelier_protocol::{ErrorMessage, PongMessage};
 use atelier_store::{get_all_ledgers, get_ledger, iso_now, read_settings, write_settings};
 use atelier_workspace::{
@@ -189,6 +189,7 @@ pub const ALL_MESSAGE_TYPES: &[&str] = &[
     "getReviews",
     "getUsage",
     "quickAsk",
+    "quickAskStop",
     "qaPromote",
     "codexCompact",
     "codexClear",
@@ -2037,6 +2038,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         "getReviews" => crate::review::handle_get_reviews(state, &msg).await,
         "getUsage" => handle_get_usage(state).await,
         "quickAsk" => handle_quick_ask(state, &msg).await,
+        "quickAskStop" => handle_quick_ask_stop(state, &msg),
         "qaPromote" => handle_qa_promote(state, &msg).await,
         "codexCompact" => {
             let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
@@ -3685,6 +3687,12 @@ mod tests {
         // liste latérale dès qu'on change de chat
         assert_eq!(v["threads"][0]["projectRoot"], "/proj/a");
         assert_eq!(v["threads"][0]["sessionId"], "sess-1");
+        assert_eq!(v["threads"][0]["title"], "va veut dire quoi");
+        // la fenêtre attend ce signal pour ouvrir le fil et se fermer
+        let v: Value = serde_json::from_str(&out[1]).unwrap();
+        assert_eq!(v["type"], "qaPromoted");
+        assert_eq!(v["qaId"], "qa-1");
+        assert_eq!(v["threadId"], "t-qa");
 
         let events = s.journal().materialize("t-qa");
         assert_eq!(events.len(), 4, "la conversation Quick Ask est recopiée");
@@ -3718,7 +3726,142 @@ mod tests {
         .await;
         let v: Value = serde_json::from_str(&out[0]).unwrap();
         assert_eq!(v["type"], "qaPromoteError");
+        assert_eq!(v["code"], "expired");
         assert!(!s.journal().has_journal("t-orphelin"));
+    }
+
+    /// La fin s'affiche avant que l'agent rende la main : un clic immédiat sur
+    /// « Ouvrir en chat » l'attend, il n'est pas refusé.
+    #[tokio::test]
+    async fn qa_promote_juste_apres_la_fin_attend_l_agent() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        let (running, over) = tokio::sync::watch::channel(());
+        s.qa_turns().lock().unwrap().insert(
+            "qa-6".into(),
+            std::sync::Arc::new(QaTurn {
+                written: std::sync::Mutex::new(Some(String::new())),
+                over,
+            }),
+        );
+        push_qa_line(&s, "qa-6", "user", "et la fin ?");
+        let agent = s.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            agent.qa_sessions().lock().await.insert(
+                "qa-6".into(),
+                QaSession { provider: "claude".into(), session_id: "sess-6".into() },
+            );
+            drop(running);
+        });
+        let out = route_ws(
+            &s,
+            r#"{"type":"qaPromote","qaId":"qa-6","newThreadId":"t-6","title":"et la fin ?"}"#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(out.last().unwrap()).unwrap();
+        assert_eq!(v["type"], "qaPromoted");
+        assert_eq!(s.journal().materialize("t-6").len(), 1);
+    }
+
+    /// Événements d'une question rapide, jusqu'à sa fin.
+    async fn qa_events(rx: &mut tokio::sync::broadcast::Receiver<String>) -> Vec<Value> {
+        let mut events = Vec::new();
+        loop {
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect("la fenêtre attend une fin")
+                .unwrap();
+            let v: Value = serde_json::from_str(&msg).unwrap();
+            if v["type"] != "qaEvent" {
+                continue;
+            }
+            let end = matches!(v["event"]["kind"].as_str(), Some("done" | "error"));
+            events.push(v["event"].clone());
+            if end {
+                return events;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn quick_ask_arrete_finit_en_silence_et_garde_la_question_telle_quelle() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path()).with_slow_test_provider("fake", 80);
+        let mut rx = s.subscribe_bus();
+        route_ws(
+            &s,
+            r#"{"type":"quickAsk","qaId":"qa-3","provider":"fake","prompt":"Extrait… et la question","question":"et la question"}"#,
+        )
+        .await;
+        // la réponse avait commencé
+        while !s.qa_turns().lock().unwrap()["qa-3"].written.lock().unwrap().as_ref().is_some_and(|text| !text.is_empty()) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let mut over = s.qa_turns().lock().unwrap()["qa-3"].over.clone();
+        assert!(route_ws(&s, r#"{"type":"quickAskStop","qaId":"qa-3"}"#).await.is_empty());
+
+        // la fin est dite sans attendre l'agent, qui rend « interrupted » en
+        // erreur un peu plus tard : elle ne passe pas
+        assert!(over.has_changed().is_ok(), "l’agent tourne encore");
+        let events = qa_events(&mut rx).await;
+        let end = events.last().unwrap();
+        assert_eq!(end["kind"], "done");
+        assert_eq!(end["stopped"], true);
+        assert!(over.changed().await.is_err());
+        while let Ok(msg) = rx.try_recv() {
+            assert!(!msg.contains("qaEvent"), "rien ne sort d'un tour arrêté : {msg}");
+        }
+        let lines = s.qa_transcripts().lock().unwrap()["qa-3"].clone();
+        assert_eq!(lines.len(), 2, "pas de ligne d'erreur pour un arrêt voulu");
+        assert_eq!(lines[0].text, "et la question");
+        assert_eq!(lines[1].role, "assistant");
+        assert!("Hello from fake provider.".starts_with(&lines[1].text));
+        assert!(s.qa_turns().lock().unwrap().is_empty());
+
+        // plus rien ne tourne : la fin est dite tout de suite
+        let out = route_ws(&s, r#"{"type":"quickAskStop","qaId":"qa-3"}"#).await;
+        let v: Value = serde_json::from_str(&out[0]).unwrap();
+        assert_eq!(v["event"]["stopped"], true);
+    }
+
+    #[tokio::test]
+    async fn quick_ask_reprend_une_conversation_que_l_agent_n_a_pas_vecue() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path()).with_slow_test_provider("fake", 0);
+        let mut rx = s.subscribe_bus();
+        let ask = r#"{"type":"quickAsk","qaId":"qa-5","provider":"fake","prompt":"et la fin ?","history":[
+            {"role":"user","text":"quand commence la fonte ?"},{"role":"assistant","text":"en mai"}]}"#;
+        route_ws(&s, ask).await;
+        qa_events(&mut rx).await;
+        let texts = || -> Vec<String> {
+            s.qa_transcripts().lock().unwrap()["qa-5"].iter().map(|line| line.text.clone()).collect()
+        };
+        assert_eq!(
+            texts(),
+            ["quand commence la fonte ?", "en mai", "et la fin ?", "Hello from fake provider."],
+        );
+        // le serveur connaît maintenant la conversation : il ne la recopie plus
+        route_ws(&s, ask).await;
+        qa_events(&mut rx).await;
+        assert_eq!(texts().len(), 6);
+
+        let prompt = with_history(&[json!({"role": "assistant", "text": "en mai"})], "et la fin ?");
+        assert!(prompt.contains("Réponse : en mai"));
+        assert!(prompt.ends_with("et la fin ?"));
+    }
+
+    #[tokio::test]
+    async fn quick_ask_annonce_toujours_une_fin() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path()).with_slow_test_provider("fake", 0);
+        let mut rx = s.subscribe_bus();
+        // ce faux agent rend son texte et se tait
+        route_ws(&s, r#"{"type":"quickAsk","qaId":"qa-4","provider":"fake","prompt":"bonjour"}"#).await;
+        let events = qa_events(&mut rx).await;
+        assert!(events.iter().any(|event| event["kind"] == "text"));
+        assert_eq!(events.last().unwrap()["ok"], true);
+        assert!(events.last().unwrap()["stopped"].is_null());
     }
 
     #[tokio::test]

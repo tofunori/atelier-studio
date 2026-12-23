@@ -40,7 +40,7 @@ import { RevertConfirmDialog } from "./RevertConfirmDialog";
 
 type UserEvent = Extract<AgentEvent, { kind: "user" }>;
 type DoneEvent = Extract<AgentEvent, { kind: "done" }>;
-function MessageAction(p: {
+export function MessageAction(p: {
   label: string;
   onClick: () => void;
   children: ReactNode;
@@ -62,7 +62,7 @@ function MessageAction(p: {
   );
 }
 
-function CopyMessageAction({ text }: { text: string }) {
+export function CopyMessageAction({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {

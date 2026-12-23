@@ -98,6 +98,8 @@
 .topbar-right { container-type: inline-size; container-name: topbar-documents; }
 .topbar-window-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .topbar-window-overflow { display: none; }
+/* question rapide repliée : la réponse est là, pas encore lue */
+.topbar-qa-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--accent); }
 .topbar-linux-win-controls { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; flex: none; }
 .topbar-linux-win-close.ui-iconbtn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--status-error) 20%, transparent);

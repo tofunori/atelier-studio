@@ -24,7 +24,7 @@ import { CheckIcon, CloseIcon, CopyIcon } from "./icons";
 import { classifyPaste, pasteMetaLabel } from "../lib/pasteView";
 import { IconButton, RowButton } from "./ui";
 import { ProviderInfo, providerAllowsCommand } from "../lib/providers";
-import { effortOptionsFor, sortEffortLevels } from "../lib/effortOrder";
+import { effortLevelsFor } from "../lib/effortOrder";
 import { ImageViewPreview } from "./chat/ImageViewPreviewLazy";
 import { MdThreadContext } from "./chat/mdThread";
 import { ToolOutputLine, distinctToolActions, imagePathsForActions, isSummarizableTool, Tick, toolCategory } from "./chat/toolPresentation";
@@ -62,14 +62,6 @@ import {
 
 
 import { ArrowLeftIcon, InfoIcon, TriangleAlertIcon } from "lucide-react";
-// Cas particulier documenté (plan 025, step 9) : le harnais Grok n'a PAS
-// d'effort « Auto » ("") — il exige un effort explicite (défaut "high" dans
-// DEFAULT_SETTINGS) et son catalogue liste déjà minimal…max au complet. Le
-// registry sidecar n'expose pas (encore) de donnée « effort par défaut vide »,
-// donc la nuance reste keyed par id de provider — NO_AUTO_EFFORT vit dans
-// lib/effortOrder.ts (source unique, aussi consommée par buildModelRows.ts
-// pour la colonne Effort du tableau de réglages, lot B1 correction C1).
-const API_REASONING_LEVELS = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 // réf. fichier type "main.tex:31", "sections/method.tex:60-74", "script.py"
 type Suggestion = {
@@ -324,26 +316,7 @@ export default function Chat(p: {
   }
 
   function levelsFor(pv: string, modelId: string) {
-    const info = providerInfo(pv);
-    if (info?.kind !== "api") {
-      // Thinking annoncé PAR MODÈLE par le harnais (Kimi : off/on seulement,
-      // uniquement quand le modèle actif le supporte — plan 046). Absent =
-      // contrôle masqué (1 seul niveau), jamais de niveaux inventés.
-      const meta = info?.modelReasoning?.[modelId];
-      if (Array.isArray(meta?.supported_efforts)) {
-        return sortEffortLevels(["", ...meta.supported_efforts]);
-      }
-      // Catalogue sidecar = source des efforts. "" (Auto — le CLI décide)
-      // en tête, sauf providers sans Auto (NO_AUTO_EFFORT, lib/effortOrder.ts).
-      // Catalogue pas encore chargé : [""] dégradé (Auto seul), comme avant
-      // pour les providers hors liste.
-      return effortOptionsFor(pv, info?.efforts ?? []);
-    }
-    const meta = info.modelReasoning?.[modelId];
-    const supported = Array.isArray(meta?.supported_efforts) && meta.supported_efforts.length
-      ? meta.supported_efforts.filter((lvl) => API_REASONING_LEVELS.includes(lvl))
-      : API_REASONING_LEVELS.slice(2);
-    return sortEffortLevels(["", ...(meta?.mandatory ? [] : ["none"]), ...supported.filter((lvl) => lvl !== "none")]);
+    return effortLevelsFor(providerInfo(pv), pv, modelId);
   }
 
   function effortFor(pv: string, modelId: string): string {

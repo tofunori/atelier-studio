@@ -1,761 +1,627 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import { clockText } from "../lib/dateText";
-import { t } from "../lib/i18n";
-import { AlertIcon, ArrowUpRightIcon, CloseIcon, MinusIcon, ProviderIcon, ReplyIcon, ZapIcon } from "./icons";
-import { wsSend } from "../lib/wsBus";
-import { buildQuickAskPrompt, type QaContext } from "../lib/quickAskContext";
-import { normalizeMathDelimiters } from "../lib/markdown";
-import { chatSelection, threadModelKey } from "../lib/quickAskModel";
-import { resizeBox, type ResizeEdge } from "../lib/quickAskBox";
-import { clampToolbarLeft } from "../lib/selectionToolbar";
-import { useMdPlugins } from "./chat/md";
-import type { ProviderInfo } from "../lib/providers";
-import { modelDisplayLabel } from "../lib/modelCatalog";
-import { effortName } from "../lib/effortOrder";
-import { agentStateLabel } from "../lib/setupEnvironment";
-import { Textarea } from "./shadcn/textarea";
-import { Button, IconButton, RowButton, Select as ProductSelect } from "./ui";
-import { Field, FieldGroup, FieldLabel } from "./shadcn/field";
+// Question rapide : une conversation à part, posée au-dessus de l'app, qui
+// n'entre dans aucun chat tant qu'on ne l'y envoie pas.
+//
+// Au centre, c'est une fenêtre comme les autres : l'app attend sous le voile.
+// Déplacée ou étirée, elle cohabite avec l'app, qui reste utilisable dessous.
 import {
-  Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger,
-} from "./shadcn/popover";
+  useEffect, useLayoutEffect, useRef, useState,
+  type ClipboardEvent, type KeyboardEvent,
+} from "react";
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
+import { ArrowUpIcon, ClockIcon, FolderIcon, FolderOpenIcon, MessageCircleIcon, SquareIcon } from "lucide-react";
+import { MinusIcon, PlusIcon, ReplyIcon } from "./icons";
+import { AnnotatedBubble } from "./chat/AnnotatedBubble";
+import { LiveClock } from "./chat/LiveClock";
+import { MD_COMPONENTS, MD_COMPONENTS_STREAMING, MdBody, useMdPlugins } from "./chat/md";
+import { CopyMessageAction, MessageAction, TurnActivityStatus } from "./chat/turns";
+import { QuickAskModelPicker } from "./QuickAskModelPicker";
+import { Bubble, BubbleContent } from "./shadcn/bubble";
+import { Dialog, DialogDescription, DialogFooter, DialogOverlay, DialogPortal, DialogTitle } from "./shadcn/dialog";
+import { Textarea } from "./shadcn/textarea";
+import { Button, CloseButton, CloseIcon, IconButton, InlineNotice, RowButton } from "./ui";
+import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
+import { useQuickAskBox } from "../hooks/useQuickAskBox";
+import { parseAnnotationBlock } from "../lib/annotations";
+import { agoText } from "../lib/dateText";
+import { t } from "../lib/i18n";
+import { normalizeMathDelimiters } from "../lib/markdown";
+import { orderedVisibleProviders, type ProviderInfo } from "../lib/providers";
+import type { ResizeEdge } from "../lib/quickAskBox";
+import { buildQuickAskPrompt, quotedQuestion, type QaContext } from "../lib/quickAskContext";
+import { chatSelection, resolveSelection, threadModelKey, type QaDefaults, type QaSelection } from "../lib/quickAskModel";
+import { loadRecents, recentTitle, saveRecent, type QaRecent } from "../lib/quickAskRecents";
+import { applyQaEvent, isQaError, qaErrorText, type QaEvent, type QaMsg, type QuickAskSign } from "../lib/quickAskTurn";
+import { clampToolbarLeft } from "../lib/selectionToolbar";
+import { wsSend } from "../lib/wsBus";
+import "./QuickAsk.css";
 
-import { ClockIcon, FolderIcon, FolderOpenIcon, MessageCircleIcon, Trash2Icon } from "lucide-react";
-type QaMsg = { role: "user" | "assistant"; text: string; streaming?: boolean; context?: QaContext; error?: boolean };
-// Les anciens récents enregistrés marquaient l'erreur par un préfixe ⚠.
-const isQaError = (msg: QaMsg) => msg.error === true || msg.text.startsWith("⚠");
-type QaRecent = { qaId: string; ts: number; msgs: QaMsg[] };
-const RECENTS_KEY = "atelier-studio.qaRecents";
+/** Capture collée : la vignette est immédiate, le chemin arrive du serveur. */
+type QaImage = { dataURL: string; path: string | null };
+type Quote = { x: number; y: number; text: string; msgIndex: number | null };
 
-function loadRecents(): QaRecent[] {
-  try { return JSON.parse(localStorage.getItem(RECENTS_KEY) ?? "[]"); } catch { return []; }
-}
-function saveRecent(qaId: string, msgs: QaMsg[]) {
-  if (!msgs.some((m) => m.role === "assistant")) return;
-  const clean = msgs.map((m) => ({ role: m.role, text: m.text, context: m.context }));
-  const rest = loadRecents().filter((r) => r.qaId !== qaId);
-  localStorage.setItem(RECENTS_KEY, JSON.stringify([{ qaId, ts: Date.now(), msgs: clean }, ...rest].slice(0, 20)));
-}
-type QaSelection = { provider: string; model: string; effort: string };
-/** Capture collée : la vignette est immédiate, le chemin arrive du backend. */
-type QaImage = { dataURL: string; name: string; path: string | null };
-// Une fenêtre se prend par ses huit côtés, pas seulement par un coin.
 const RESIZE_EDGES: ResizeEdge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
-const MIN_BOX = { w: 380, h: 240 };
-const QA_SELECTION_KEY = "atelier-studio.qaSelection";
-const DEFAULT_QA_SELECTION: QaSelection = { provider: "grok", model: "grok-4.6", effort: "high" };
+const INPUT_MAX = 220;
+const PROMOTE_TIMEOUT = 10_000;
+const SELECTION_KEY = "atelier-studio.qaSelection";
+const FIRST_SELECTION: QaSelection = { provider: "grok", model: "grok-4.6", effort: "high" };
 
-function loadSelection(): QaSelection {
+/** Le modèle du chat ouvert prime sur le dernier choix fait ici : une question
+ *  sur une réponse ne change pas de cerveau en route. */
+function openingSelection(threadId: string | null | undefined): QaSelection {
+  const key = threadModelKey(threadId ?? null);
+  const followed = key ? chatSelection(localStorage.getItem(key)) : null;
+  if (followed) return followed;
   try {
-    const saved = JSON.parse(localStorage.getItem(QA_SELECTION_KEY) ?? "null");
-    return saved?.provider && saved?.model ? saved : DEFAULT_QA_SELECTION;
+    const saved = JSON.parse(localStorage.getItem(SELECTION_KEY) ?? "null");
+    return saved?.provider && saved?.model ? saved : FIRST_SELECTION;
   } catch {
-    return DEFAULT_QA_SELECTION;
+    return FIRST_SELECTION;
   }
 }
 
-/// Message lisible d'un turn échoué : `result` porte souvent un JSON
-/// `{"error":{"message":…}}` (codex), sinon on montre le texte brut.
-function qaFailureMessage(result: unknown): string {
-  const raw = typeof result === "string" ? result.trim() : "";
-  if (raw) {
-    try {
-      const msg = JSON.parse(raw)?.error?.message;
-      if (typeof msg === "string" && msg) return msg;
-    } catch { /* pas du JSON — texte brut */ }
-    return raw;
-  }
-  return t("qa.turn-failed");
-}
-
-/** D'où vient le passage cité : le fichier, sinon le fil, sinon l'auteur. */
-function qaContextSource(ctx: QaContext): string {
-  if (ctx.source) return ctx.source.lines ? `${ctx.source.file} (${ctx.source.lines})` : ctx.source.file;
-  if (ctx.threadTitle) return ctx.threadTitle;
-  return ctx.role === "user" ? t("qa.ctx-from-user") : t("qa.ctx-from-assistant");
+/** D'où vient le passage cité : le fichier, sinon le chat, sinon l'auteur. */
+function contextSource({ source, threadTitle, role }: QaContext): string {
+  if (source) return source.lines ? `${source.file} (${source.lines})` : source.file;
+  return threadTitle || t(role === "user" ? "qa.ctx-from-user" : "qa.ctx-from-assistant");
 }
 
 /** Remonte d'un nœud surligné jusqu'à l'index du message qui le porte. */
-function qaMsgIndexFromNode(node: Node | null): number | null {
-  const start = node?.nodeType === Node.ELEMENT_NODE
-    ? (node as Element)
-    : node?.parentElement ?? null;
-  const host = start?.closest<HTMLElement>("[data-qa-msg]");
-  const raw = host?.dataset.qaMsg;
-  const index = raw == null ? NaN : Number(raw);
+function messageIndexFrom(node: Node): number | null {
+  const element = node instanceof Element ? node : node.parentElement;
+  const index = Number(element?.closest<HTMLElement>("[data-qa-msg]")?.dataset.qaMsg ?? NaN);
   return Number.isInteger(index) ? index : null;
 }
 
-function clampBox(b: { x: number; y: number; w: number; h: number }) {
-  const gap = 8;
-  const w = Math.min(b.w, Math.max(320, window.innerWidth - gap * 2));
-  const h = Math.min(b.h, Math.max(240, window.innerHeight - gap * 2));
-  return {
-    x: Math.min(Math.max(gap, b.x), Math.max(gap, window.innerWidth - w - gap)),
-    y: Math.min(Math.max(gap, b.y), Math.max(gap, window.innerHeight - h - gap)),
-    w,
-    h,
-  };
-}
-
 export default function QuickAsk({
-  open,
   minimized,
   draft,
   context,
   activeThreadId,
   activeProject,
   providers,
+  providerOrder = [],
+  hiddenProviders = [],
   customModels = [],
-  defaultModels = {},
-  defaultEfforts = {},
-  modelEfforts = {},
+  defaultModels,
+  defaultEfforts,
+  modelEfforts,
   onMinimize,
   onClose,
   onInject,
   onPromote,
+  onPromoted,
+  onSign,
 }: {
-  open: boolean;
   minimized: boolean;
   draft: string;
   context?: QaContext | null;
-  /** fil affiché dans le chat — le Quick Ask emprunte son modèle */
+  /** chat affiché : la question emprunte son modèle */
   activeThreadId?: string | null;
-  /** dossier du projet ouvert — le Quick Ask y lance son CLI, comme le chat */
+  /** dossier du projet ouvert : l'agent y cherche quand on le lui permet */
   activeProject?: string | null;
   providers: ProviderInfo[];
+  providerOrder?: string[];
+  hiddenProviders?: string[];
   customModels?: { provider: string; id: string }[];
-  defaultModels?: Record<string, string>;
-  defaultEfforts?: Record<string, string>;
-  modelEfforts?: Record<string, string>;
   onMinimize: () => void;
   onClose: () => void;
   onInject: (text: string) => void;
-  onPromote: (qaId: string, title: string) => void;
-}) {
+  /** demande un chat au serveur ; faux si la demande n'a pas pu partir */
+  onPromote: (qaId: string, title: string) => boolean;
+  /** le chat existe : l'ouvrir et refermer la fenêtre */
+  onPromoted: (threadId: string) => void;
+  onSign?: (sign: QuickAskSign) => void;
+} & QaDefaults) {
   const mdPlugins = useMdPlugins();
   const [qaId, setQaId] = useState<string>(() => crypto.randomUUID());
   const [msgs, setMsgs] = useState<QaMsg[]>([]);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [ctx, setCtx] = useState<QaContext | null>(null);
-  const [selection, setSelectionState] = useState<QaSelection>(loadSelection);
-  const [recentsOpen, setRecentsOpen] = useState(false);
-  const [promoteErr, setPromoteErr] = useState<string | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
-  const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("atelier-studio.qaBox") ?? "null");
-      return saved ? clampBox(saved) : null;
-    }
-    catch { return null; }
-  });
-  function saveBox(b: { x: number; y: number; w: number; h: number }) {
-    const next = clampBox(b);
-    setBox(next);
-    localStorage.setItem("atelier-studio.qaBox", JSON.stringify(next));
-  }
-
-  function setSelection(next: QaSelection) {
-    setSelectionState(next);
-    localStorage.setItem(QA_SELECTION_KEY, JSON.stringify(next));
-  }
-  function startDrag(e: React.MouseEvent) {
-    if ((e.target as HTMLElement).closest("button")) return;
-    e.preventDefault();
-    const el = popRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const ox = e.clientX - r.left, oy = e.clientY - r.top;
-    const move = (ev: MouseEvent) => {
-      saveBox({
-        x: Math.min(window.innerWidth - 120, Math.max(0, ev.clientX - ox)),
-        y: Math.min(window.innerHeight - 80, Math.max(0, ev.clientY - oy)),
-        w: r.width, h: r.height,
-      });
-    };
-    const up = () => {
-      document.body.classList.remove("dragging");
-      window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
-    };
-    document.body.classList.add("dragging");
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-  }
-  function startResize(e: React.MouseEvent, edge: ResizeEdge) {
-    e.preventDefault();
-    e.stopPropagation();
-    const el = popRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const move = (ev: MouseEvent) => {
-      saveBox(resizeBox(r, edge, { x: ev.clientX, y: ev.clientY }, MIN_BOX));
-    };
-    const up = () => {
-      document.body.classList.remove("dragging");
-      window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
-    };
-    // Au-dessus d'une iframe (galerie, PDF, biblio) le pointeur quitte le
-    // document parent et le geste se fige : `body.dragging` les neutralise
-    // le temps du glissement (App.css, convention du splitter).
-    document.body.classList.add("dragging");
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-  }
-  const bodyRef = useRef<HTMLDivElement>(null);
-
-  // Captures collées dans le champ : même geste que le composeur du chat —
-  // la vignette remplace le chemin de fichier que WebKit collait en clair.
+  const [text, setText] = useState(draft);
+  const [ctx, setCtx] = useState<QaContext | null>(context ?? null);
   const [images, setImages] = useState<QaImage[]>([]);
-  // Bouton de fouille : scellé par DÉFAUT, et remis à zéro à chaque
-  // ouverture (voir l'effet sur `open`). Une fenêtre qu'on invoque au
-  // clavier et qu'on referme aussitôt ne doit pas garder une permission
-  // accordée la veille.
-  const [fouille, setFouille] = useState(false);
+  // Scellé à chaque ouverture : une fenêtre qu'on invoque au clavier et qu'on
+  // referme aussitôt ne garde pas une permission accordée la veille.
+  const [search, setSearch] = useState(false);
+  /** début du tour en cours, `null` au repos */
+  const [askedAt, setAskedAt] = useState<number | null>(null);
+  const busy = askedAt != null;
+  /** une réponse est arrivée pendant que la fenêtre était repliée */
+  const [unseen, setUnseen] = useState(false);
+  const [wanted, setWanted] = useState(() => openingSelection(activeThreadId));
+  const [recentsOpen, setRecentsOpen] = useState(false);
+  const [promoting, setPromoting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [quoteLeft, setQuoteLeft] = useState<number | null>(null);
+
+  const frameRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const quoteBarRef = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const { box, startDrag, startResize } = useQuickAskBox(frameRef);
+
+  const defaults: QaDefaults = { defaultModels, defaultEfforts, modelEfforts };
+  const catalog = orderedVisibleProviders(providers, { providerOrder, hiddenProviders }, wanted.provider)
+    .filter((info) => info.ok)
+    .map((info) => {
+      const added = customModels.filter((model) => model.provider === info.id).map((model) => model.id);
+      return { ...info, models: [...new Set([...info.models, ...added])] };
+    });
+  const selection = resolveSelection(wanted, catalog, defaults);
+  const answer = [...msgs].reverse().find((msg) => msg.role === "assistant" && msg.text && !isQaError(msg));
+
+  const focusInput = () => window.setTimeout(() => inputRef.current?.focus(), 0);
+
+  function choose(next: QaSelection) {
+    setWanted(next);
+    localStorage.setItem(SELECTION_KEY, JSON.stringify(next));
+  }
+
+  function receive(event: QaEvent) {
+    setMsgs((prev) => applyQaEvent(prev, event));
+    if (event.kind !== "done" && event.kind !== "error") return;
+    setAskedAt(null);
+    setUnseen(minimized);
+  }
+
+  function ask() {
+    const question = text.trim();
+    // Une capture sans chemin n'est pas encore écrite : la réponse passerait
+    // à côté.
+    if (!question || busy || promoting || images.some((image) => !image.path)) return;
+    const sent = wsSend({
+      type: "quickAsk",
+      qaId,
+      prompt: buildQuickAskPrompt(ctx, question, images.map((image) => image.path!), search),
+      question: quotedQuestion(question, ctx),
+      history: msgs.filter((msg) => msg.text && !isQaError(msg))
+        .map((msg) => ({ role: msg.role, text: quotedQuestion(msg.text, msg.context) })),
+      // Sans dossier, l'agent n'a nulle part où chercher : la porte est fermée
+      // pour de vrai, pas seulement dans la consigne.
+      projectRoot: search ? activeProject ?? "" : "",
+      ...selection,
+    });
+    if (!sent) { setFailure(t("common.offline")); return; }
+    atBottom.current = true;
+    setMsgs((prev) => [...prev, {
+      role: "user", text: question, context: ctx ?? undefined,
+      images: images.length ? images.map((image) => image.dataURL) : undefined,
+    }]);
+    setText("");
+    setCtx(null);
+    setImages([]);
+    setFailure(null);
+    setAskedAt(Date.now());
+  }
+
+  function stop() {
+    if (!wsSend({ type: "quickAskStop", qaId })) receive({ kind: "done", stopped: true });
+    // le bouton qui avait le focus disparaît avec le tour
+    focusInput();
+  }
+
+  // Une conversation est archivée quand une autre la remplace ou que la
+  // fenêtre disparaît, quel que soit le chemin.
+  const latest = useRef({ qaId, msgs });
+  latest.current = { qaId, msgs };
+  const archive = () => saveRecent(latest.current.qaId, latest.current.msgs);
+  useEffect(() => () => archive(), []);
+
+  /** Change de conversation. Ce qui est écrit dans le champ y reste. */
+  function show(id: string, conversation: QaMsg[]) {
+    if (busy) stop();
+    archive();
+    atBottom.current = true;
+    setQaId(id);
+    setMsgs(conversation);
+    setQuote(null);
+    setAskedAt(null);
+    setPromoting(false);
+    setFailure(null);
+    focusInput();
+  }
+
+  function close() {
+    if (busy) stop();
+    onClose();
+  }
+
+  /** Échap ou un clic à côté : la fenêtre se replie si l'on y perdrait
+   *  quelque chose, sinon elle se ferme. */
+  function leave() {
+    if (busy || text.trim() || images.length) onMinimize();
+    else close();
+  }
+
+  /** Injecter replie la fenêtre : la conversation reste, on peut y revenir. */
+  function inject(msg: QaMsg) {
+    onInject(msg.text);
+    onMinimize();
+  }
+
+  function promote() {
+    const title = msgs.find((msg) => msg.role === "user")?.text.slice(0, 40) ?? "";
+    const sent = onPromote(qaId, title);
+    setPromoting(sent);
+    setFailure(sent ? null : t("common.offline"));
+  }
+
   useEffect(() => {
+    if (!busy) return;
+    const onEvent = (e: Event) => {
+      const { qaId: id, event } = (e as CustomEvent).detail;
+      if (id === qaId) receive(event);
+    };
+    window.addEventListener("qa-event", onEvent);
+    return () => window.removeEventListener("qa-event", onEvent);
+  }, [busy, qaId, minimized]);
+
+  useEffect(() => { if (!minimized) setUnseen(false); }, [minimized]);
+  const sign = busy ? "busy" : unseen ? "answered" : "idle";
+  useEffect(() => onSign?.(sign), [sign]);
+
+  useEffect(() => {
+    if (!promoting) return;
+    const settle = (message: string) => { setPromoting(false); setFailure(message); };
+    const onError = (e: Event) => {
+      const { qaId: id, code, message } = (e as CustomEvent).detail;
+      if (id === qaId) settle(code === "expired" ? t("qa.promote-expired") : message);
+    };
+    const onDone = (e: Event) => {
+      const { qaId: id, threadId } = (e as CustomEvent).detail;
+      if (id === qaId) onPromoted(threadId);
+    };
+    const timer = window.setTimeout(() => settle(t("projects.create-timeout")), PROMOTE_TIMEOUT);
+    window.addEventListener("qa-promote-error", onError);
+    window.addEventListener("qa-promoted", onDone);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("qa-promote-error", onError);
+      window.removeEventListener("qa-promoted", onDone);
+    };
+  }, [promoting, qaId]);
+
+  // Une question partie du chat pendant que la fenêtre vit : elle s'y ajoute.
+  useEffect(() => {
+    const onAdd = (e: Event) => {
+      const { context: added, draft: typed } = (e as CustomEvent).detail ?? {};
+      if (added) setCtx(added);
+      if (typed) setText((prev) => prev.trim() ? `${prev.trimEnd()}\n${typed}` : typed);
+      focusInput();
+    };
     const onSaved = (e: Event) => {
-      const { path, name, dataURL } = (e as CustomEvent).detail ?? {};
+      const { path, dataURL } = (e as CustomEvent).detail ?? {};
       if (typeof path !== "string") return;
-      setImages((prev) => prev.map((img) => (
-        img.path === null && (dataURL == null || img.dataURL === dataURL)
-          ? { ...img, path, name: typeof name === "string" ? name : img.name }
-          : img
+      setImages((prev) => prev.map((image) => (
+        image.path === null && (dataURL == null || image.dataURL === dataURL) ? { ...image, path } : image
       )));
     };
+    window.addEventListener("qa-add-context", onAdd);
     window.addEventListener("qa-image-saved", onSaved);
-    return () => window.removeEventListener("qa-image-saved", onSaved);
+    return () => {
+      window.removeEventListener("qa-add-context", onAdd);
+      window.removeEventListener("qa-image-saved", onSaved);
+    };
   }, []);
 
-  function pasteImage(file: File) {
+  // Un lien de la réponse ouvre son fichier sous la fenêtre : au centre, elle
+  // le couvrirait.
+  useEffect(() => {
+    if (box) return;
+    window.addEventListener("chat-open-file", onMinimize);
+    return () => window.removeEventListener("chat-open-file", onMinimize);
+  }, [box, onMinimize]);
+
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, INPUT_MAX)}px`;
+  }, [text, box?.w, minimized]);
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (body && atBottom.current) body.scrollTop = body.scrollHeight;
+  }, [msgs, busy, minimized]);
+
+  useLayoutEffect(() => {
+    const bar = quoteBarRef.current;
+    const frame = frameRef.current?.getBoundingClientRect();
+    setQuoteLeft(quote && bar && frame ? clampToolbarLeft(quote.x, bar.offsetWidth, frame) : null);
+  }, [quote]);
+
+  /** « Ajouter au chat » DANS la fenêtre : un passage de la réponse devient ce
+   *  sur quoi porte la question suivante. */
+  function readQuote() {
+    // la sélection n'est pas encore posée au moment du relâchement
+    window.setTimeout(() => {
+      const picked = window.getSelection();
+      const passage = picked?.toString().trim() ?? "";
+      const range = passage && picked?.rangeCount ? picked.getRangeAt(0) : null;
+      if (!range || !bodyRef.current?.contains(range.startContainer)) { setQuote(null); return; }
+      const rect = range.getBoundingClientRect();
+      setQuote({
+        x: rect.left + rect.width / 2, y: rect.top,
+        text: passage, msgIndex: messageIndexFrom(range.startContainer),
+      });
+    }, 0);
+  }
+
+  function askAbout({ text: passage, msgIndex }: Quote) {
+    const source = msgIndex == null ? undefined : msgs[msgIndex];
+    setCtx({ selection: passage, message: source?.text, role: source?.role });
+    setQuote(null);
+    window.getSelection()?.removeAllRanges();
+    focusInput();
+  }
+
+  function pasteImage(event: ClipboardEvent) {
+    const file = Array.from(event.clipboardData.items)
+      .find((item) => item.type.startsWith("image/"))?.getAsFile();
+    if (!file) return;
+    event.preventDefault();
     const reader = new FileReader();
     reader.onload = () => {
       const dataURL = String(reader.result);
-      setImages((prev) => [...prev, { dataURL, path: null, name: file.name || t("qa.image-pending") }]);
+      setImages((prev) => [...prev, { dataURL, path: null }]);
       window.dispatchEvent(new CustomEvent("qa-paste-image", { detail: { dataURL } }));
     };
     reader.readAsDataURL(file);
   }
 
-  // « Ajouter au chat » DANS le Quick Ask : surligner un passage de la réponse
-  // et le reposer en contexte de la question suivante, sans repasser par le
-  // chat principal — la fenêtre est une conversation à part entière.
-  const [quote, setQuote] = useState<{ x: number; y: number; text: string; msgIndex: number | null } | null>(null);
-  const selToolbarRef = useRef<HTMLDivElement>(null);
-  const [selToolbarLeft, setSelToolbarLeft] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    if (!quote) { setSelToolbarLeft(null); return; }
-    const bar = selToolbarRef.current;
-    const host = popRef.current;
-    if (!bar || !host) return;
-    const zone = host.getBoundingClientRect();
-    setSelToolbarLeft(clampToolbarLeft(quote.x, bar.offsetWidth, { left: zone.left, right: zone.right }));
-  }, [quote?.x, quote?.y, quote?.text]);
-
-  function onBodyMouseUp() {
-    // La sélection n'est pas encore posée au moment du mouseup.
-    setTimeout(() => {
-      const sel = window.getSelection();
-      const text = sel?.toString().trim() ?? "";
-      const host = bodyRef.current;
-      if (!text || !sel || sel.rangeCount === 0 || !host) { setQuote(null); return; }
-      const range = sel.getRangeAt(0);
-      if (!host.contains(range.startContainer)) { setQuote(null); return; }
-      const rect = range.getBoundingClientRect();
-      setQuote({
-        x: rect.left + rect.width / 2,
-        y: rect.top,
-        text,
-        msgIndex: qaMsgIndexFromNode(range.startContainer),
-      });
-    }, 0);
+  function onInputKey(event: KeyboardEvent) {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    ask();
   }
 
-  useEffect(() => {
-    if (!box) return;
-    const fit = () => saveBox(box);
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [box?.x, box?.y, box?.w, box?.h]);
-
-  // ouverture : reset de session, pré-remplissage du brouillon
-  const wasMin = useRef(false);
-  useEffect(() => {
-    if (!open) { wasMin.current = minimized; return; }
-    if (wasMin.current) { wasMin.current = false; inputRef.current?.focus(); return; }
-    archive();
-    setQaId(crypto.randomUUID());
-    // Le modèle du chat prime sur le dernier choix manuel : poser une
-    // question de côté sur une réponse ne doit pas changer de cerveau en
-    // route (capture Thierry 2026-08-26 : chat sous GLM, Quick Ask sous Grok).
-    const key = threadModelKey(activeThreadId ?? null);
-    const suivi = key ? chatSelection(localStorage.getItem(key)) : null;
-    if (suivi) setSelectionState(suivi);
-    setMsgs([]);
-    setText(draft);
-    setCtx(context ?? null);
-    setQuote(null);
-    setImages([]);
-    setBusy(false);
-    setFouille(false);
-    setRecentsOpen(false);
-    setPromoteErr(null);
-    window.setTimeout(() => inputRef.current?.focus(), 0);
-  }, [open]);
-
-  // L'historique ne se remplissait que dans close() — un chemin que la
-  // fenêtre n'offre même pas (aucun bouton fermer : le ✕ du bandeau est
-  // l'icône du provider). Minimiser, vider ou quitter perdait le tour sans
-  // trace (ui.json du 2026-08-26 : qaRecents jamais écrit). On archive donc
-  // à chaque fois que la conversation est remplacée ou disparaît, via une
-  // ref — le nettoyage de démontage ne voit pas l'état du dernier rendu.
-  const latest = useRef({ qaId, msgs });
-  latest.current = { qaId, msgs };
-  function archive() {
-    saveRecent(latest.current.qaId, latest.current.msgs);
-  }
-  useEffect(() => () => archive(), []);
-
-  function close() {
-    archive();
-    onClose();
-  }
-
-  useEffect(() => {
-    if (!open) return;
-    const onErr = (e: Event) => {
-      const d = (e as CustomEvent).detail;
-      if (d.qaId === qaId) setPromoteErr(d.message);
-    };
-    window.addEventListener("qa-promote-error", onErr);
-    return () => window.removeEventListener("qa-promote-error", onErr);
-  }, [open, qaId]);
-
-  // contexte ajouté depuis le chat principal pendant qu'une conversation vit
-  useEffect(() => {
-    const onAdd = (e: Event) => {
-      const next = ((e as CustomEvent).detail?.context as QaContext | undefined) ?? null;
-      if (next) setCtx(next);
-      window.setTimeout(() => inputRef.current?.focus(), 0);
-    };
-    window.addEventListener("qa-add-context", onAdd);
-    return () => window.removeEventListener("qa-add-context", onAdd);
-  }, []);
-
-  // événements de la session éphémère
-  useEffect(() => {
-    const onEvent = (e: Event) => {
-      const { qaId: id, event } = (e as CustomEvent).detail;
-      if (id !== qaId) return;
-      setMsgs((prev) => {
-        const list = [...prev];
-        const last = list[list.length - 1];
-        if (event.kind === "delta") {
-          if (last?.streaming) list[list.length - 1] = { ...last, text: last.text + event.text };
-          else list.push({ role: "assistant", text: event.text, streaming: true });
-          return list;
-        }
-        if (event.kind === "stream_set") {
-          if (last?.streaming) list[list.length - 1] = { ...last, text: event.text };
-          else list.push({ role: "assistant", text: event.text, streaming: true });
-          return list;
-        }
-        if (event.kind === "text") {
-          if (last?.streaming) list[list.length - 1] = { role: "assistant", text: event.text };
-          else list.push({ role: "assistant", text: event.text });
-          return list;
-        }
-        if (event.kind === "done" || event.kind === "error") {
-          if (last?.streaming) list[list.length - 1] = { ...last, streaming: false };
-          if (event.kind === "error") list.push({ role: "assistant", text: event.message, error: true });
-          // Un turn qui échoue en amont (effort refusé, clé invalide…) ne
-          // produit aucun événement `error` : seulement done ok:false avec le
-          // détail dans `result`. Sans ce cas, la fenêtre restait muette.
-          else if (event.ok === false && !(list[list.length - 1] && isQaError(list[list.length - 1]))) {
-            list.push({ role: "assistant", text: qaFailureMessage(event.result), error: true });
-          }
-        }
-        return list;
-      });
-      if (event.kind === "done" || event.kind === "error") setBusy(false);
-    };
-    window.addEventListener("qa-event", onEvent);
-    return () => window.removeEventListener("qa-event", onEvent);
-  }, [qaId]);
-
-  useEffect(() => {
-    bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
-  }, [msgs]);
-  if (minimized) return null;
-  if (!open) return null;
-
-  const fallbackProviders: ProviderInfo[] = [
-    // Repli affiché avant l'arrivée de providerStatus : aligné sur le défaut du CLI.
-    {
-      id: "grok", label: "Grok", kind: "cli", version: null, ok: true,
-      defaultModel: "grok-4.6", models: ["grok-4.6", "grok-4.5"],
-      modelLabels: { "grok-4.6": "Grok 4.6", "grok-4.5": "Grok 4.5" },
-      efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
-    },
-  ];
-  const catalog = (providers.length ? providers : fallbackProviders).map((info) => ({
-    ...info,
-    models: Array.from(new Set([
-      ...info.models,
-      ...customModels.filter((item) => item.provider === info.id).map((item) => item.id),
-    ])),
-  }));
-  const selectedProvider = catalog.find((info) => info.id === selection.provider) ?? catalog[0];
-  const selectedModels = selectedProvider?.models ?? [selection.model];
-  const selectedEfforts = selectedProvider?.efforts?.length ? selectedProvider.efforts : [selection.effort || "high"];
-  const selectedModel = selectedModels.includes(selection.model)
-    ? selection.model
-    : selectedProvider?.defaultModel || selectedModels[0] || selection.model;
-  const selectedEffort = selectedEfforts.includes(selection.effort)
-    ? selection.effort
-    : defaultEfforts[selectedProvider?.id] || selectedEfforts[0] || "high";
-  const activeSelection = {
-    provider: selectedProvider?.id ?? selection.provider,
-    model: selectedModel,
-    effort: selectedEffort,
-  };
-  const effortLabel = (value: string) => value ? effortName(value) : t("common.auto-default");
-
-  function ask() {
-    const q = text.trim();
-    if (!q || busy) return;
-    // Une capture encore en cours d'écriture n'a pas de chemin : sans elle, le
-    // modèle répondrait à côté. On attend le retour du backend.
-    if (images.some((img) => img.path === null)) return;
-    setMsgs((prev) => [...prev, { role: "user", text: q, context: ctx ?? undefined }]);
-    setText("");
-    setBusy(true);
-    const prompt = buildQuickAskPrompt(
-      ctx,
-      q,
-      images.map((img) => img.path!).filter(Boolean),
-      fouille,
-    );
-    if (ctx) setCtx(null);
-    setImages([]);
-    // Sans projectRoot, le CLI n'a pas de dossier où fouiller : le bouton
-    // ferme la porte pour de vrai, il ne se contente pas de le demander
-    // poliment dans la consigne.
-    wsSend({
-      type: "quickAsk",
-      qaId,
-      prompt,
-      projectRoot: fouille ? activeProject ?? "" : "",
-      ...activeSelection,
-    });
-  }
-
-  const lastAnswer = [...msgs].reverse().find((x) => x.role === "assistant" && !isQaError(x));
+  const recents = recentsOpen ? loadRecents().filter((recent) => recent.qaId !== qaId) : [];
+  const recentItem = (recent: QaRecent) => ({
+    key: recent.qaId,
+    label: <>
+      <span className="qa-recent-title">{recentTitle(recent)}</span>
+      <span className="qa-recent-when">{agoText(recent.ts)}</span>
+    </>,
+    onSelect: () => show(recent.qaId, recent.msgs),
+  });
 
   return (
-    <div className={`qa-overlay ${box ? "free" : ""}`} onClick={box ? undefined : close}>
-      <div
-        className={`qa-pop ${box ? "free" : ""}`}
-        ref={popRef}
-        onClick={(e) => e.stopPropagation()}
-        style={box ? { position: "fixed", left: box.x, top: box.y, width: box.w, height: box.h, maxHeight: "none" } : undefined}
-      >
-        <div className="qa-head" onMouseDown={startDrag} style={{ cursor: "move" }}>
-          <span className="qa-zap"><ZapIcon /></span>
-          <span>{t("qa.title")}</span>
-          <IconButton className="qa-recents-btn" label={t("qa.recents")} title={t("qa.recents")}
-            onClick={() => setRecentsOpen((v) => !v)}>
-            <ClockIcon size={12} />
-          </IconButton>
-          <IconButton
-            className="qa-recents-btn qa-clear-btn"
-            label={t("qa.clear")}
-            title={t("qa.clear")}
-            onClick={() => {
-              archive();
-              setQaId(crypto.randomUUID());
-              setMsgs([]);
-              setCtx(null);
-              setQuote(null);
-              setImages([]);
-              setText("");
-              setBusy(false);
-              window.setTimeout(() => inputRef.current?.focus(), 0);
-            }}
-          >
-            <Trash2Icon size={12} />
-          </IconButton>
-          <IconButton className="qa-min" label={t("qa.minimize")} title={t("qa.minimize")} onClick={onMinimize}><MinusIcon size={12} /></IconButton>
-          <Popover modal={false}>
-            <PopoverTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="qa-model"
-                  aria-label={t("qa.model-selector")}
-                />
-              }
-            >
-              <ProviderIcon provider={activeSelection.provider} />
-              <span>{modelDisplayLabel(activeSelection.provider, activeSelection.model, selectedProvider?.modelLabels)}</span>
-              <span className="qa-model-effort">· {effortLabel(activeSelection.effort)}</span>
-            </PopoverTrigger>
-            <PopoverContent
-              side="bottom"
+    <Dialog
+      open={!minimized}
+      modal={!box}
+      disablePointerDismissal={box != null}
+      onOpenChange={(next, details) => {
+        if (next) return;
+        // Déplacée, la fenêtre cohabite avec l'app : l'Échap d'à côté n'est
+        // pas pour elle.
+        if (box && !frameRef.current?.contains(document.activeElement)) {
+          details.cancel();
+          details.allowPropagation();
+          return;
+        }
+        leave();
+      }}
+    >
+      <DialogPortal className="qa-layer">
+        <DialogOverlay className="qa-scrim" data-free={box ? "" : undefined} />
+        <DialogPrimitive.Popup
+          ref={frameRef}
+          data-slot="dialog-content"
+          className="qa-pop"
+          initialFocus={() => {
+            const input = inputRef.current;
+            input?.setSelectionRange(input.value.length, input.value.length);
+            return input;
+          }}
+          style={box ? {
+            left: box.x, top: box.y, width: box.w, height: box.h,
+            maxHeight: `calc(100vh - ${box.y + 8}px)`,
+          } : undefined}
+        >
+          <header className="qa-head" onMouseDown={startDrag}>
+            <DialogTitle>{t("qa.title")}</DialogTitle>
+            {msgs.length > 0 && (
+              <IconButton size="s" label={t("qa.clear")} title={t("qa.clear")} onClick={() => show(crypto.randomUUID(), [])}>
+                <PlusIcon />
+              </IconButton>
+            )}
+            <LazyDropdownMenu
+              open={recentsOpen}
+              onOpenChange={setRecentsOpen}
               align="end"
-              className="qa-model-pop"
-              positionerClassName="qa-model-positioner"
-            >
-              {/* Pas de description : la phrase « choisir le provider, le
-                  modèle et l'effort » ne faisait que lire à voix haute les
-                  trois champs étiquetés juste dessous. */}
-              <PopoverHeader>
-                <PopoverTitle>{t("qa.model-selector")}</PopoverTitle>
-              </PopoverHeader>
-              <FieldGroup className="qa-model-fields">
-                <Field>
-                  <FieldLabel>{t("qa.provider")}</FieldLabel>
-                  <ProductSelect
-                    compact
-                    tooltip={false}
-                    title={t("qa.provider")}
-                    portalContainer={null}
-                    positionerClassName="qa-model-positioner"
-                    value={activeSelection.provider}
-                    options={catalog.map((info) => ({
-                      value: info.id,
-                      label: `${info.label}${!info.ok ? ` · ${agentStateLabel("not_installed")}` : ""}`,
-                      icon: <ProviderIcon provider={info.id} />,
-                    }))}
-                    onChange={(providerId) => {
-                      const info = catalog.find((item) => item.id === providerId)!;
-                      const model = defaultModels[providerId] && info.models.includes(defaultModels[providerId])
-                        ? defaultModels[providerId]
-                        : info.defaultModel || info.models[0];
-                      const effort = modelEfforts[`${providerId}:${model}`]
-                        ?? defaultEfforts[providerId]
-                        ?? (providerId === "grok" && info.efforts.includes("high") ? "high" : info.efforts[0] ?? "");
-                      setSelection({ provider: providerId, model, effort });
-                    }}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel>{t("qa.model")}</FieldLabel>
-                  <ProductSelect
-                    compact
-                    tooltip={false}
-                    title={t("qa.model")}
-                    portalContainer={null}
-                    positionerClassName="qa-model-positioner"
-                    value={activeSelection.model}
-                    options={selectedModels.map((model) => ({ value: model, label: modelDisplayLabel(activeSelection.provider, model, selectedProvider?.modelLabels) }))}
-                    onChange={(modelValue) => setSelection({
-                      ...activeSelection,
-                      model: modelValue,
-                      effort: modelEfforts[`${activeSelection.provider}:${modelValue}`]
-                        ?? defaultEfforts[activeSelection.provider]
-                        ?? activeSelection.effort,
-                    })}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel>{t("qa.effort")}</FieldLabel>
-                  <ProductSelect
-                    compact
-                    tooltip={false}
-                    title={t("qa.effort")}
-                    portalContainer={null}
-                    positionerClassName="qa-model-positioner"
-                    value={activeSelection.effort}
-                    options={selectedEfforts.map((effort) => ({ value: effort, label: effortLabel(effort) }))}
-                    onChange={(effortValue) => setSelection({ ...activeSelection, effort: effortValue })}
-                  />
-                </Field>
-              </FieldGroup>
-            </PopoverContent>
-          </Popover>
-        </div>
-        {recentsOpen && (
-          <div className="qa-recents">
-            {loadRecents().length === 0 && <div className="qa-empty">{t("qa.no-recents")}</div>}
-            {loadRecents().map((r) => (
-              <RowButton key={r.qaId} className="qa-recent-row" onClick={() => {
-                setQaId(r.qaId);
-                setMsgs(r.msgs);
-                setRecentsOpen(false);
-              }}>
-                <span className="qa-recent-q">{r.msgs.find((m) => m.role === "user")?.text.slice(0, 60) ?? "—"}</span>
-                <span className="qa-recent-ts">{clockText(r.ts)}</span>
-              </RowButton>
-            ))}
-          </div>
-        )}
-        <div className="qa-body" ref={bodyRef} onMouseUp={onBodyMouseUp}>
-          {msgs.length === 0 && <div className="qa-empty">{t("qa.hint")}</div>}
-          {msgs.map((msg, i) => (
-            <div key={i} className={`qa-msg ${msg.role}${isQaError(msg) ? " error" : ""}`} data-qa-msg={i}>
-              {msg.role === "assistant" && isQaError(msg) ? (
-                <p className="qa-msg-error" role="alert"><AlertIcon size={12} /><span>{msg.text.replace(/^⚠\s*/, "")}</span></p>
-              ) : msg.role === "assistant" ? (
-                <>
-                  <ReactMarkdown remarkPlugins={mdPlugins.remark} rehypePlugins={mdPlugins.rehype}>
-                    {normalizeMathDelimiters(msg.text)}
-                  </ReactMarkdown>
-                  {!msg.streaming && !isQaError(msg) && (
-                    <IconButton className="qa-inject-one" label={t("qa.inject")} title={t("qa.inject")}
-                      onClick={() => { onInject(msg.text); onMinimize(); }}>
-                      <ReplyIcon size={12} />
-                    </IconButton>
-                  )}
-                </>
-              ) : (
-                <>
-                  {msg.context && (
-                    <span className="qa-msg-quote" title={msg.context.message ?? msg.context.selection}>
-                      {msg.context.selection}
-                    </span>
-                  )}
-                  <span>{msg.text}</span>
-                </>
-              )}
-            </div>
-          ))}
-          {busy && msgs[msgs.length - 1]?.role !== "assistant" && (
-            <div className="qa-busy" aria-label="…">
-              <span /><span /><span />
-            </div>
-          )}
-        </div>
-        {quote && (
-          <div className="sel-toolbar qa-sel-toolbar atelier-selection" ref={selToolbarRef}
-            style={{ left: selToolbarLeft ?? quote.x, top: quote.y - 44 }}>
-            <RowButton
-              className="atelier-capsule"
-              aria-label={t("action.add-to-chat")}
-              title={t("action.add-to-chat")}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                const src = quote.msgIndex == null ? undefined : msgs[quote.msgIndex];
-                setCtx({
-                  selection: quote.text,
-                  message: src?.text,
-                  role: src?.role,
-                });
+              label={t("qa.recents")}
+              className="qa-recents-menu"
+              trigger={<IconButton size="s" label={t("qa.recents")} title={t("qa.recents")}><ClockIcon /></IconButton>}
+              items={recents.length
+                ? recents.map(recentItem)
+                : [{ key: "none", label: t("qa.no-recents"), disabled: true }]}
+            />
+            <IconButton size="s" label={t("qa.minimize")} title={t("qa.minimize")} onClick={onMinimize}>
+              <MinusIcon />
+            </IconButton>
+            <CloseButton label={t("action.close")} onClick={close} />
+          </header>
+
+          {msgs.length === 0 ? <DialogDescription className="qa-hint">{t("qa.hint")}</DialogDescription> : (
+            <div
+              className="qa-body"
+              ref={bodyRef}
+              onMouseUp={readQuote}
+              onScroll={({ currentTarget: body }) => {
+                atBottom.current = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
                 setQuote(null);
-                window.getSelection()?.removeAllRanges();
-                window.setTimeout(() => inputRef.current?.focus(), 0);
               }}
             >
-              <MessageCircleIcon size={14} />
-            </RowButton>
-          </div>
-        )}
-        {/* Citation et champ dans le MÊME cadre : la puce était un bloc frère,
-            avec sa propre bordure et sa propre marge — elle se lisait comme un
-            objet posé par-dessus la boîte, pas comme ce qui part avec la
-            question (capture Thierry 2026-08-31). */}
-        <div className="qa-composer">
-          {ctx && (
-            <div className="qa-ctx" title={ctx.message ?? ctx.selection}>
-              <span className="qa-ctx-txt">
-                {ctx.selection}
-                <span className="qa-ctx-src">{qaContextSource(ctx)}</span>
-              </span>
-              <IconButton size="s" label={t("action.close")} onClick={() => setCtx(null)}><CloseIcon size={12} /></IconButton>
-            </div>
-          )}
-          {images.length > 0 && (
-            <div className="qa-shots">
-              {images.map((img) => (
-                <span key={img.dataURL} className={`qa-shot ${img.path ? "" : "pending"}`} title={img.path ?? t("qa.image-pending")}>
-                  <img src={img.dataURL} alt="" />
-                  <span className="qa-shot-name">{img.name}</span>
-                  <IconButton
-                    size="s"
-                    label={t("action.close")}
-                    onClick={() => setImages((prev) => prev.filter((x) => x.dataURL !== img.dataURL))}
-                  ><CloseIcon size={12} /></IconButton>
-                </span>
+              {msgs.map((msg, index) => (
+                <QaMessage key={index} msg={msg} index={index} plugins={mdPlugins} onInject={inject} />
               ))}
+              {busy && !msgs[msgs.length - 1]?.streaming && (
+                <TurnActivityStatus label={t("chat.processing")} />
+              )}
             </div>
           )}
-          {/* `bare` n'est pas cosmétique : la variante par défaut de shadcn pose
-              un `ring-1` au focus, qui se superposait au cadre de .qa-composer
-              — et gardait des angles droits, .qa-input forçant un rayon nul.
-              D'où les deux contours désaccordés (capture Thierry 2026-08-31). */}
-          {/* Bouton de fouille, posé DANS le coin du champ : la fenêtre ne
-              grandit pas d'un pixel (traitement B, 2026-09-02). Le même
-              glyphe dit l'action et l'état — dossier fermé quand c'est
-              scellé, ouvert quand ça fouille — et l'état se lit au
-              remplissage, jamais à un accent. */}
-          <div className="qa-champ">
-            <IconButton
-              className={`qa-fouille ${fouille ? "on" : ""}`}
-              label={t(fouille ? "qa.search-on" : "qa.search-off")}
-              title={t(fouille ? "qa.search-on" : "qa.search-off")}
-              aria-pressed={fouille}
-              onClick={() => setFouille((v) => !v)}
+
+          {quote && (
+            <div
+              className="sel-toolbar atelier-selection"
+              ref={quoteBarRef}
+              style={{ left: quoteLeft ?? quote.x, top: quote.y - 44 }}
             >
-              {fouille ? (
-                <FolderOpenIcon size={14} />
-              ) : (
-                <FolderIcon size={14} />
+              <RowButton
+                className="atelier-capsule"
+                aria-label={t("action.add-to-chat")}
+                title={t("action.add-to-chat")}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => askAbout(quote)}
+              >
+                <MessageCircleIcon size={14} />
+              </RowButton>
+            </div>
+          )}
+
+          {failure && <InlineNotice tone="error" className="qa-failure">{failure}</InlineNotice>}
+
+          {/* Le passage cité et le champ partagent un cadre : c'est ce qui part
+              avec la question. */}
+          <form className="qa-composer" onSubmit={(event) => { event.preventDefault(); ask(); }}>
+            {ctx && (
+              <div className="qa-ctx" title={ctx.message ?? ctx.selection}>
+                <div className="qa-ctx-text">
+                  <div className="qa-ctx-quote">{ctx.selection}</div>
+                  <div className="qa-ctx-source">{contextSource(ctx)}</div>
+                </div>
+                <IconButton size="s" label={t("action.remove")} title={t("action.remove")} onClick={() => setCtx(null)}>
+                  <CloseIcon />
+                </IconButton>
+              </div>
+            )}
+            {images.length > 0 && (
+              <div className="chips-row context-pills">
+                {images.map((image, index) => (
+                  <span key={index} className="chip context-pill" data-pending={image.path ? undefined : ""}>
+                    <img className="context-pill-thumb" src={image.dataURL} alt="" />
+                    <span className="chip-label">{t("context.pasted-image")}</span>
+                    <IconButton size="s" className="ghost" label={t("action.remove")} title={t("action.remove")}
+                      onClick={() => setImages((prev) => prev.filter((other) => other !== image))}>
+                      <CloseIcon />
+                    </IconButton>
+                  </span>
+                ))}
+              </div>
+            )}
+            <Textarea
+              ref={inputRef}
+              variant="bare"
+              className="qa-input"
+              rows={1}
+              value={text}
+              placeholder={t("qa.placeholder")}
+              aria-label={t("qa.title")}
+              onChange={(event) => setText(event.target.value)}
+              onPaste={pasteImage}
+              onKeyDown={onInputKey}
+            />
+            <div className="composer-bar">
+              {activeProject && (
+                // Le même glyphe dit l'action et l'état : dossier fermé quand
+                // c'est scellé, ouvert quand l'agent peut y chercher.
+                <IconButton
+                  className="ghost"
+                  label={t(search ? "qa.search-on" : "qa.search-off")}
+                  title={t(search ? "qa.search-on" : "qa.search-off")}
+                  aria-pressed={search}
+                  onClick={() => setSearch((on) => !on)}
+                >
+                  {search ? <FolderOpenIcon /> : <FolderIcon />}
+                </IconButton>
               )}
-            </IconButton>
-          <Textarea
-            ref={inputRef}
-            variant="bare"
-            className="qa-input"
-            rows={Math.min(6, Math.max(1, text.split("\n").length, Math.ceil(text.length / 60)))}
-            value={text}
-            placeholder={t("qa.placeholder")}
-            onChange={(e) => setText(e.target.value)}
-            onPaste={(e) => {
-              for (const item of e.clipboardData.items) {
-                if (!item.type.startsWith("image/")) continue;
-                const file = item.getAsFile();
-                if (!file) continue;
-                e.preventDefault();
-                pasteImage(file);
-                return;
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); }
-              if (e.key === "Escape") close();
-            }}
-          />
-          </div>
-        </div>
-        <div className="qa-foot">
-          {/* Injecter REPLIE la fenêtre au lieu de la fermer : fermer effaçait la
-              conversation (l'ouverture suivante repart à neuf), alors qu'on
-              vient justement de s'en servir — on veut pouvoir y revenir par
-              ⚡ / ⌥⌘K (signalé 2026-08-31). */}
-          <Button variant="ghost" disabled={!lastAnswer} onClick={() => { if (lastAnswer) { onInject(lastAnswer.text); onMinimize(); } }}>
-            <ReplyIcon size={12} />{t("qa.inject")}
-          </Button>
-          <Button variant="ghost" disabled={msgs.length === 0 || busy} onClick={() => {
-            saveRecent(qaId, msgs);
-            onPromote(qaId, msgs.find((x) => x.role === "user")?.text.slice(0, 40) ?? "Quick Ask");
-            onClose();
-          }}>
-            <ArrowUpRightIcon size={12} />{t("qa.promote")}
-          </Button>
-          {promoteErr && <span className="qa-promote-err">{promoteErr}</span>}
-          <span className="qa-esc">esc</span>
-        </div>
-        {RESIZE_EDGES.map((edge) => (
-          <div
-            key={edge}
-            className={`qa-resize qa-resize-${edge}`}
-            onMouseDown={(e) => startResize(e, edge)}
-          />
-        ))}
+              <span className="flex" />
+              <QuickAskModelPicker catalog={catalog} selection={selection} defaults={defaults} onChange={choose} />
+              {askedAt != null && (
+                <LiveClock since={askedAt} className="composer-turn-clock" label={t("chat.turn-elapsed")} />
+              )}
+              {busy ? (
+                <Button variant="ghost" size="icon-sm" className="send stop"
+                  aria-label={t("action.interrupt")} title={t("action.interrupt")} onClick={stop}>
+                  <SquareIcon aria-hidden="true" />
+                </Button>
+              ) : (
+                <Button type="submit" variant="secondary" className="send"
+                  aria-label={t("action.send")} title={t("action.send")}
+                  disabled={!text.trim() || images.some((image) => !image.path)}>
+                  <ArrowUpIcon aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          </form>
+
+          {answer && (
+            <DialogFooter className="qa-foot" start={
+              <Button variant="ghost" disabled={busy} loading={promoting} onClick={promote}>
+                {t("qa.promote")}
+              </Button>
+            }>
+              <Button variant="secondary" disabled={busy} onClick={() => inject(answer)}>
+                {t("qa.inject")}
+              </Button>
+            </DialogFooter>
+          )}
+
+          {RESIZE_EDGES.map((edge) => (
+            <div key={edge} className={`qa-resize qa-resize-${edge}`} onMouseDown={(event) => startResize(event, edge)} />
+          ))}
+        </DialogPrimitive.Popup>
+      </DialogPortal>
+    </Dialog>
+  );
+}
+
+function QaMessage({ msg, index, plugins, onInject }: {
+  msg: QaMsg;
+  index: number;
+  plugins: ReturnType<typeof useMdPlugins>;
+  onInject: (msg: QaMsg) => void;
+}) {
+  if (msg.role === "user") {
+    const quoted = msg.context && parseAnnotationBlock(quotedQuestion(msg.text, msg.context));
+    return (
+      <div className="qa-msg user" data-qa-msg={index}>
+        {msg.images?.map((image, at) => <img key={at} className="user-img" src={image} alt="" />)}
+        <Bubble variant="secondary" align="end" className="user-bubble-shell">
+          <BubbleContent className="user-bubble tw:rounded-[var(--radius-surface)]">
+            {quoted ? <AnnotatedBubble parsed={quoted} /> : msg.text}
+          </BubbleContent>
+        </Bubble>
       </div>
+    );
+  }
+  if (isQaError(msg)) {
+    return (
+      <div className="qa-msg assistant" data-qa-msg={index}>
+        <InlineNotice tone="error" className="qa-msg-error">{qaErrorText(msg)}</InlineNotice>
+      </div>
+    );
+  }
+  return (
+    <div className="qa-msg assistant msg-wrap" data-qa-msg={index}>
+      {msg.text && (
+        <div className={`msg chat-md${msg.streaming ? " is-streaming" : ""}`}>
+          <MdBody
+            text={normalizeMathDelimiters(msg.text)}
+            streaming={msg.streaming === true}
+            components={msg.streaming ? MD_COMPONENTS_STREAMING : MD_COMPONENTS}
+            remarkPlugins={plugins.remark}
+            rehypePlugins={plugins.rehype}
+          />
+        </div>
+      )}
+      {msg.stopped && <div className="qa-msg-stopped">{t("chat.turn-interrupted")}</div>}
+      {msg.text && !msg.streaming && (
+        <div className="msg-actions">
+          <CopyMessageAction text={msg.text} />
+          <MessageAction label={t("qa.inject")} onClick={() => onInject(msg)}><ReplyIcon /></MessageAction>
+        </div>
+      )}
     </div>
   );
 }

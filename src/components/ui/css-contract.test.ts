@@ -24,6 +24,7 @@ const shadcnSources = readdirSync(shadcnDir)
   .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"))
   .map((file) => [file, readFileSync(join(shadcnDir, file), "utf8")] as const);
 const appCss = stripComments(readFileSync(join(root, "App.css"), "utf8"));
+const quickAskCss = stripComments(readFileSync(join(root, "components", "QuickAsk.css"), "utf8"));
 const galleryMain = readFileSync(join(root, "..", "gallery", "react-ui", "main.tsx"), "utf8");
 const galleryStyles = readFileSync(join(root, "..", "gallery", "react-ui", "styles.css"), "utf8");
 
@@ -339,7 +340,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
 
   // Un <h2>/<p> sans taille ni marge explicites retombe sur la feuille du
   // navigateur : 18px et des marges de .83em, à l'intérieur d'un panneau de
-  // 300px. Le titre du panneau modèle Quick Ask a vécu ça jusqu'au
+  // 300px. Le titre du panneau modèle de la question rapide a vécu ça jusqu'au
   // 2026-08-31 ; deux popovers s'étaient déjà rattrapés à la main.
   it("les titres de surface ne retombent jamais sur l'échelle du navigateur", () => {
     const popover = shadcnSources.find(([name]) => name === "popover.tsx")![1];
@@ -352,11 +353,11 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(desc).toContain("tw:m-0");
   });
 
-  // Le cadre du composeur Quick Ask est porté par .qa-composer ; le champ n'a
+  // Le cadre de la question rapide est porté par .qa-composer ; le champ n'a
   // pas d'état de focus à lui. En variante `default`, shadcn pose un `ring-1`
-  // qui se superposait à ce cadre — angles droits contre rayon 10, parce que
-  // .qa-input force un rayon nul. Deux contours désaccordés au clic.
-  it("le champ du composeur Quick Ask ne porte pas son propre focus", () => {
+  // qui se superposait à ce cadre — angles droits contre rayon 10. Deux
+  // contours désaccordés au clic.
+  it("le champ de la question rapide ne porte pas son propre focus", () => {
     const qa = readFileSync(join(root, "components", "QuickAsk.tsx"), "utf8");
     const textarea = qa.match(/<Textarea[\s\S]*?className="qa-input"/)![0];
     expect(textarea).toContain('variant="bare"');
@@ -375,13 +376,14 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(appCss).toContain('.custom-select-option [data-icon="select-check"]');
   });
 
-  // Une classe déclarée deux fois dans App.css se corrige au mauvais endroit
-  // une fois sur deux — les récents du Quick Ask ont vécu ça.
-  it("les blocs du Quick Ask ne sont déclarés qu'une fois", () => {
-    for (const sel of [".qa-recents", ".qa-recents-btn", ".qa-recent-row", ".qa-recent-q"]) {
-      const hits = appCss.split("\n").filter((line) => line.trimStart().startsWith(sel + " {"));
-      expect(hits.length, `${sel} déclaré ${hits.length} fois`).toBe(1);
-    }
+  // Une classe déclarée deux fois se corrige au mauvais endroit une fois sur
+  // deux — les récents de la question rapide ont vécu ça. Sa feuille est la
+  // seule à la dessiner.
+  it("la question rapide n'a qu'une feuille, et n'y déclare rien deux fois", () => {
+    expect(appCss).not.toMatch(/^\s*\.qa-[\w-]+\s*\{/m);
+    const blocks = [...quickAskCss.matchAll(/^(\.qa-[^{]*?)\s*\{/gm)].map((match) => match[1]);
+    expect(blocks.length).toBeGreaterThan(20);
+    expect(blocks.filter((selector, at) => blocks.indexOf(selector) !== at)).toEqual([]);
   });
 
   it("la couche shadcn ne contient que des primitives de registre", () => {
@@ -738,19 +740,14 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(appCss).toMatch(/\.composer-input-group\s*\{[^}]*border-radius:\s*var\(--radius-composer\)/);
   });
 
-  // Le cadre du composeur Quick Ask est porté par .qa-composer (marges
-  // comprises) depuis que la citation vit DEDANS : le champ n'a plus ni
-  // bordure ni marge propre, sinon on retrouve deux objets empilés.
-  it("Quick Ask réserve les marges du composeur dans sa largeur", () => {
-    expect(appCss).toMatch(/\.qa-composer\s*\{[^}]*margin:\s*0 16px 12px/);
-    expect(appCss).toMatch(/\.qa-composer\s*\{[^}]*box-sizing:\s*border-box/);
-    expect(appCss).toMatch(/\.qa-input\s*\{[^}]*width:\s*100%/);
-    expect(appCss).toMatch(/\.qa-input\s*\{[^}]*border:\s*none/);
-    expect(appCss).toMatch(/\.qa-input\s*\{[^}]*margin:\s*0/);
+  // Le cadre de la question rapide est porté par .qa-composer depuis que la
+  // citation vit DEDANS : le champ n'a plus de bordure propre, sinon on
+  // retrouve deux objets empilés.
+  it("la question rapide tient la citation et le champ dans un seul cadre", () => {
+    expect(quickAskCss).toMatch(/\.qa-input\s*\{[^}]*border:\s*none/);
+    expect(quickAskCss).toMatch(/\.qa-ctx\s*\{(?![^}]*(border|background))/);
     // une seule bordure, et c'est elle qui répond au focus
-    expect(appCss).toMatch(/\.qa-composer:focus-within\s*\{[^}]*border-color/);
-    expect(appCss).toMatch(/\.qa-ctx\s*\{[^}]*border:\s*none/);
-    expect(appCss).toMatch(/\.qa-ctx\s*\{[^}]*margin:\s*0;/);
+    expect(quickAskCss).toMatch(/\.qa-composer:focus-within\s*\{[^}]*border-color/);
   });
 
   it("le textarea du composer peut réellement grandir sans être comprimé par flex", () => {

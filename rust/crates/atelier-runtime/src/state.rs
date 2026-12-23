@@ -37,6 +37,24 @@ pub struct QaLine {
     pub text: String,
 }
 
+/// Un tour de question rapide en cours.
+pub struct QaTurn {
+    /// La réponse en train de s'écrire ; `None` une fois le tour arrêté, et
+    /// plus rien n'en sort.
+    pub written: std::sync::Mutex<Option<String>>,
+    /// Se ferme quand l'agent a rendu la main.
+    pub over: tokio::sync::watch::Receiver<()>,
+}
+
+impl QaTurn {
+    /// La fin s'affiche avant que l'agent rende la main ; sa session n'est à
+    /// prendre qu'après, sinon deux agents la reprendraient en même temps.
+    pub async fn released(&self) {
+        let mut over = self.over.clone();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(8), over.changed()).await;
+    }
+}
+
 /// Demande d'accord en attente. Elle appartient au fil, pas à un client :
 /// le bureau comme un appareil associé (passerelle iPhone) peut y répondre,
 /// et la première réponse l'emporte.
@@ -96,6 +114,8 @@ struct Inner {
     /// Transcript éphémère par qaId. Mutex std : il est alimenté depuis le
     /// callback synchrone `on_event` du provider, qui ne peut pas `.await`.
     qa_transcripts: std::sync::Mutex<HashMap<String, Vec<QaLine>>>,
+    /// Tour en cours, par question rapide.
+    qa_turns: std::sync::Mutex<HashMap<String, Arc<QaTurn>>>,
     retitle_running: AtomicBool,
     goal_events_started: AtomicBool,
     /// Capability grants for atelier-agent-mcp (plan 057) — ephemeral, hashed.
@@ -222,6 +242,7 @@ impl AppState {
                 approval_sessions: Mutex::new(HashSet::new()),
                 qa_sessions: Mutex::new(HashMap::new()),
                 qa_transcripts: std::sync::Mutex::new(HashMap::new()),
+                qa_turns: std::sync::Mutex::new(HashMap::new()),
                 retitle_running: AtomicBool::new(false),
                 goal_events_started: AtomicBool::new(false),
                 capabilities: Mutex::new(CapabilityRegistry::new()),
@@ -549,6 +570,10 @@ impl AppState {
 
     pub fn qa_transcripts(&self) -> &std::sync::Mutex<HashMap<String, Vec<QaLine>>> {
         &self.inner.qa_transcripts
+    }
+
+    pub fn qa_turns(&self) -> &std::sync::Mutex<HashMap<String, Arc<QaTurn>>> {
+        &self.inner.qa_turns
     }
 
     pub fn try_begin_retitle(&self) -> bool {

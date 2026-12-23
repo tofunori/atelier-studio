@@ -9,7 +9,7 @@ import Chat from "../Chat";
 import { renderUi, resetTestState } from "../../test/render";
 import { FIXED_TS, makeCapabilities, makeProviderInfo } from "../../test/fixtures";
 import { t } from "../../lib/i18n";
-import { splitModelLabel } from "./ComposerControls";
+import { splitModelLabel } from "../../lib/modelCatalog";
 
 function chatProps(over: Partial<Parameters<typeof Chat>[0]> = {}): Parameters<typeof Chat>[0] {
   return {

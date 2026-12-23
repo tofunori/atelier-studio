@@ -25,9 +25,8 @@ pub(crate) enum Class {
 
 pub(crate) fn classify(kind: &str) -> Class {
     match kind {
-        "interrupt" | "notebookInterrupt" | "permissionResponse" | "interactionResponse" => {
-            Class::Control
-        }
+        "interrupt" | "notebookInterrupt" | "quickAskStop" | "permissionResponse"
+        | "interactionResponse" => Class::Control,
         "termOpen" | "termInput" | "termResize" | "termClose" => Class::Terminal,
         "providerStatus" | "status" | "receiptStatus" | "setupStatus" | "listThreads"
         | "getSettings" | "listHighlights" | "listAutomations" => Class::FastRead,
@@ -112,6 +111,9 @@ pub(crate) fn classify(kind: &str) -> Class {
         | "projectResults"
         | "projectResultDetail"
         | "projectResultStar"
+        // Attend que l'agent rende la main, puis crée un fil neuf : rien ne
+        // peut encore le viser, donc pas de barrière globale.
+        | "qaPromote"
         // N'ajoute que les CLI absents du registre (RwLock) : aucune session
         // vivante n'est touchée, donc pas de barrière globale.
         | "refreshProviders" => Class::Read,
@@ -673,7 +675,6 @@ mod tests {
             "retitleAll",
             "requestReview",
             "quickAsk",
-            "qaPromote",
             "codexCompact",
             "codexClear",
             "goalSet",

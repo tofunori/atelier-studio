@@ -97,6 +97,14 @@ export function codexSupportsFastMode(model: string): boolean {
   return (CODEX_FAST_TIER_MODELS as readonly string[]).includes(model);
 }
 
+/** Scinde un libellé de modèle en route (« openrouter/ ») et nom court.
+ *  La route recule d'un cran typographique dans la barre : c'est le modèle
+ *  qui porte la lecture. Sans « / », tout le libellé est le nom. */
+export function splitModelLabel(label: string): { route: string; name: string } {
+  const cut = label.lastIndexOf("/") + 1;
+  return { route: label.slice(0, cut), name: label.slice(cut) };
+}
+
 export function modelDisplayLabel(
   provider: string,
   model: string,

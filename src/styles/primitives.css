@@ -79,6 +79,9 @@
 :is([data-slot="dialog-content"], [data-slot="sheet-content"]) > .ui-close {
   position: absolute; top: var(--sp-3); right: var(--sp-3);
 }
+/* Un menu, une liste ou une bulle ouverts depuis une fenêtre passent devant
+ * elle : ils vivent dans son portail et en suivent la couche. */
+[data-slot="dialog-portal"] { --z-popover: calc(var(--z-modal) + 1); }
 
 /* ---- Tooltip ----------------------------------------------------------------
  * Le Positioner de Base UI place la bulle : ni position ni z-index ici (un

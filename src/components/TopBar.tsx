@@ -5,13 +5,14 @@ import { syncTabEdges, useToolbarDividerAlignment } from "./useToolbarDividerAli
 import "../styles/local-headers.css";
 import { t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
-import { IconButton, SegmentedControl } from "./ui";
+import type { QuickAskSign } from "../lib/quickAskTurn";
+import { IconButton, SegmentedControl, Spinner } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import TopBarSurfaces, { SurfacesMenu, buildTargets } from "./TopBarSurfaces";
 import TopBarTabs, { isDocumentTab, type PaneTab } from "./TopBarTabs";
 import { WorkspacePaneMenuSlot } from "./WorkspacePaneMenuSlot";
 import type { Surface } from "./surfaces";
-import { MoreIcon } from "./icons";
+import { MoreIcon, ZapIcon } from "./icons";
 
 
 import { Columns2Icon, MinusIcon, PanelRightIcon, SquareIcon, XIcon } from "lucide-react";
@@ -104,6 +105,7 @@ export default function TopBar({
   onSetLayout,
   onOpenPalette,
   onQuickAsk,
+  quickAsk = null,
   activeSurface,
   showAtelier,
   showExplorer,
@@ -134,6 +136,8 @@ export default function TopBar({
   onSetLayout: (layout: Layout) => void;
   onOpenPalette: () => void;
   onQuickAsk: () => void;
+  /** Une question rapide attend, repliée : sans signe, on l'oublierait. */
+  quickAsk?: QuickAskSign | null;
   activeSurface: Surface;
   showAtelier: boolean;
   showExplorer: boolean;
@@ -192,6 +196,17 @@ export default function TopBar({
         </span>
         <WorkspacePaneMenuSlot />
         <span className="flex" data-tauri-drag-region />
+        {quickAsk && (
+          <IconButton
+            className="topbar-qa"
+            label={quickAsk === "answered" ? `${t("qa.open")} · ${t("qa.answered")}` : t("qa.open")}
+            title={`${t(quickAsk === "answered" ? "qa.answered" : "qa.open")} (${shortcutLabel("mod+alt+K")})`}
+            onClick={onQuickAsk}
+          >
+            {quickAsk === "busy" ? <Spinner size={14} aria-hidden="true" /> : <ZapIcon />}
+            {quickAsk === "answered" && <span className="topbar-qa-dot" aria-hidden="true" />}
+          </IconButton>
+        )}
         <SurfacesMenu {...surfaces} />
         <span className="topbar-div" />
         <div className="topbar-layout-controls" data-tour="layout">

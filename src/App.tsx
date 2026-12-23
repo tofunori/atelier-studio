@@ -34,6 +34,7 @@ import { pickActiveProjectFromDisk } from "./lib/projectHydration";
 import { stylePin, togglePin } from "./lib/pins";
 import { atelierTabIdentity, stableTabId } from "./lib/workspaceLayout";
 import type { QaContext } from "./lib/quickAskContext";
+import type { QuickAskSign } from "./lib/quickAskTurn";
 import {
   mergeReorderedTabs,
   pickActiveTabForProject,
@@ -522,6 +523,7 @@ export default function App() {
     }).catch(() => {});
   };
   const [qaMode, setQaMode] = useState<"closed" | "open" | "min">("closed");
+  const [qaSign, setQaSign] = useState<QuickAskSign>("idle");
   const qaModeRef = useRef<"closed" | "open" | "min">("closed");
   qaModeRef.current = qaMode;
   const [usageOpen, setUsageOpen] = useState(false);
@@ -2335,10 +2337,10 @@ export default function App() {
     };
     const onQaOpen = (e: Event) => {
       const d = (e as CustomEvent).detail ?? {};
-      // un Quick Ask vit déjà (ouvert ou minimisé) : y ajouter le contexte
-      // au lieu d'écraser la conversation
-      if (qaModeRef.current !== "closed" && d.context) {
-        window.dispatchEvent(new CustomEvent("qa-add-context", { detail: { context: d.context } }));
+      // une question rapide vit déjà (ouverte ou repliée) : on y ajoute ce
+      // qui arrive au lieu d'écraser la conversation
+      if (qaModeRef.current !== "closed") {
+        window.dispatchEvent(new CustomEvent("qa-add-context", { detail: { context: d.context, draft: d.draft } }));
         setQaMode("open");
         return;
       }
@@ -4621,6 +4623,7 @@ export default function App() {
       onSetLayout={setLayout}
       onOpenPalette={handleOpenPalette}
       onQuickAsk={handleQuickAsk}
+      quickAsk={qaMode === "min" ? qaSign : null}
       activeSurface={activeSurface}
       showAtelier={showAtelier}
       showExplorer={showExplorer}
@@ -4893,10 +4896,10 @@ export default function App() {
   // ask, plugins, dialogue « nouveau chat », import d'article) doit forcer
   // la fermeture des webviews natives enfants de l'atelier (navigateur…) —
   // aucun z-index HTML ne peut les couvrir. `qaMode === "open"` seulement :
-  // "min" est un état volontaire et persistant (Quick Ask réduit en
-  // arrière-plan pendant qu'on travaille dans l'atelier) qui ne rend rien à
-  // l'écran (QuickAsk.tsx : `if (minimized) return null`) — le compter
-  // comme surcouche cacherait le navigateur/terminal sans raison.
+  // "min" est un état volontaire et persistant (question rapide repliée
+  // pendant qu'on travaille dans l'atelier) qui ne montre qu'un signe dans la
+  // barre du haut — le compter comme surcouche cacherait le
+  // navigateur/terminal sans raison.
   //
   // Passés en revue et ÉCARTÉS (même voile Base UI plein écran, mais état
   // profondément local, pas branché ici — voir fix-finale-report.md pour le
@@ -4985,13 +4988,14 @@ export default function App() {
       {qaMode !== "closed" && (
         <LazyBoundary fallback={null}>
           <QuickAsk
-            open={qaMode === "open"}
             minimized={qaMode === "min"}
             draft={qaDraft}
             context={qaContext}
             activeThreadId={activeId}
             activeProject={activeProject}
             providers={providerList}
+            providerOrder={settings.providerOrder}
+            hiddenProviders={settings.hiddenProviders}
             customModels={settings.customModels}
             defaultModels={settings.defaultModel}
             defaultEfforts={settings.defaultEffort}
@@ -4999,9 +5003,17 @@ export default function App() {
             onMinimize={() => setQaMode("min")}
             onClose={() => setQaMode("closed")}
             onInject={(text) => {
-              setAttachments((l) => addAttachment(l, { name: "Quick Ask", lines: null, text }));
+              setAttachments((l) => addAttachment(l, { name: t("qa.title"), lines: null, text }));
             }}
+            onSign={setQaSign}
             onPromote={threadActions.promoteQuickAsk}
+            onPromoted={(threadId) => {
+              const thread = allThreadsRef.current.find((entry) => entry.id === threadId);
+              setQaMode("closed");
+              setActiveView("chats");
+              selectThread(threadId, thread?.projectRoot ?? activeProjectRef.current ?? "");
+              setLayout((current) => current === "atelier" ? "split" : current);
+            }}
           />
         </LazyBoundary>
       )}
