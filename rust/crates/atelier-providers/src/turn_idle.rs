@@ -1,6 +1,6 @@
 //! Filet anti-CLI-figé : une échéance d'INACTIVITÉ, pas une durée maximale.
 //!
-//! Les trois providers ACP/app-server (codex, grok, kimi) posaient un
+//! Les providers ACP/app-server posaient un
 //! `tokio::time::timeout` sec sur le tour entier. Le commentaire d'origine
 //! disait pourtant l'intention exacte — « un tour long reste légitime, seul le
 //! CLI FIGÉ est visé » — mais une échéance sèche ne sait pas distinguer les
@@ -32,7 +32,7 @@ const TICK: Duration = Duration::from_secs(5);
 /// Fenêtre de SILENCE tolérée avant d'interrompre un tour (le filet ne vise
 /// que le CLI figé — vivant mais muet ; un tour long reste légitime, quelle
 /// que soit sa durée). Commune à tous les providers app-server/CLI (codex,
-/// claude, grok, kimi, opencode : tous lisent cette fenêtre).
+/// claude, kimi, opencode : tous lisent cette fenêtre).
 const TURN_IDLE_SECS_DEFAULT: u64 = 600;
 
 /// Lit la fenêtre d'inactivité depuis `ATELIER_TURN_TIMEOUT_SECS` (défaut

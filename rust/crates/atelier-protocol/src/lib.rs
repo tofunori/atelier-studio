@@ -386,52 +386,6 @@ pub fn builtin_providers() -> Vec<ProviderStatus> {
             key_missing: None,
         },
         ProviderStatus {
-            id: "grok".into(),
-            label: "Grok".into(),
-            kind: "cli".into(),
-            // Le provider Rust remplace cette valeur par `grok models` à
-            // chaque providerStatus ; ce seul fallback correspond au CLI
-            // officiellement installé/testé.
-            models: vec!["grok-4.6".into()],
-            model_reasoning: Value::Object(Default::default()),
-            model_labels: Value::Object(Default::default()),
-            routes: Value::Array(Default::default()),
-            default_model: "grok-4.6".into(),
-            efforts: vec!["low".into(), "medium".into(), "high".into()],
-            capabilities: ProviderCapabilities {
-                reasoning: true,
-                resume: true,
-                steering: false,
-                queue: true,
-                goals: false,
-                tools: true,
-                tool_output: true,
-                permissions: true,
-                interactive_input: true,
-                mcp_elicitation: false,
-                mcp_tools: true,
-                atelier_sessions_mcp: true,
-                mcp_widgets: false,
-                plugins: false,
-                skills: true,
-                skills_attach: true,
-                review: false,
-                structured_review: false,
-                compact: true,
-                image_input: false,
-                durable_history: true,
-                permission_modes: vec![
-                    "default".into(),
-                    "acceptEdits".into(),
-                    "plan".into(),
-                    "bypassPermissions".into(),
-                ],
-            },
-            version: None,
-            ok: false,
-            key_missing: None,
-        },
-        ProviderStatus {
             id: "kimi".into(),
             label: "Kimi Code".into(),
             kind: "cli".into(),
@@ -622,7 +576,7 @@ mod tests {
         let ids: Vec<_> = builtin_providers().into_iter().map(|p| p.id).collect();
         assert_eq!(
             ids,
-            vec!["claude", "codex", "grok", "kimi", "opencode", "antigravity"]
+            vec!["claude", "codex", "kimi", "opencode", "antigravity"]
         );
     }
 

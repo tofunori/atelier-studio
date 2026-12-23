@@ -940,7 +940,7 @@ mod tests {
         let profond = action_start_thread(&s, id, &json!({"task": "x"})).await.unwrap_err();
         assert!(profond.starts_with("delegation_depth_exceeded"), "{profond}");
         assert_eq!(action_start_thread(&s, "p", &json!({"task": "  "})).await.unwrap_err(), "missing_task");
-        assert!(action_start_thread(&s, "p", &json!({"task": "x", "provider": "grok"})).await.unwrap_err().starts_with("specialist_provider_unsupported"));
+        assert!(action_start_thread(&s, "p", &json!({"task": "x", "provider": "opencode"})).await.unwrap_err().starts_with("specialist_provider_unsupported"));
         // Stop sur le coordinateur arrête aussi ses fils.
         assert_eq!(arreter_les_delegues(&s, "p").await.len(), 3);
     }

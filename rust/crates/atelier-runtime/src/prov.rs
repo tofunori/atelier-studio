@@ -55,7 +55,7 @@ const RECIPES_MAX: usize = 60;
 
 /// Noms d'outils qui exécutent réellement un shell, tous providers confondus.
 /// Claude émet `Bash`, Codex `Bash` (item `commandExecution`), opencode/kimi
-/// `bash`, Grok expose le nom natif via `_meta["x.ai/tool"].name`. La liste
+/// `bash`. La liste
 /// reste permissive : un nom inconnu n'entre pas dans `commands[]`, ce qui est
 /// le bon défaut (mieux vide que pollué par des lectures de fichiers).
 const SHELL_TOOL_NAMES: [&str; 8] = [
@@ -192,7 +192,7 @@ impl TurnProvenance {
     /// (chaîne chez Claude/Codex, parfois tableau argv) ; `detail` n'est qu'un
     /// résumé tronqué — chez Claude c'est même la DESCRIPTION rédigée par le
     /// modèle, donc inutilisable comme commande. `detail` ne sert donc que de
-    /// dernier recours quand `input` est absent (Grok/ACP sans `rawInput`).
+    /// dernier recours quand `input` est absent (ACP sans `rawInput`).
     pub fn note_event(&self, event: &Value) {
         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
         if kind == "done" {
@@ -586,7 +586,7 @@ fn read_path_from_tool_event(event: &Value) -> Option<String> {
 pub(crate) fn is_shell_tool(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     SHELL_TOOL_NAMES.contains(&lower.as_str())
-        // Grok/ACP préfixent parfois le nom natif (`shell_command`,
+        // ACP préfixe parfois le nom natif (`shell_command`,
         // `bash_tool`) : un préfixe suffit à trancher.
         || lower.starts_with("bash")
         || lower.starts_with("shell")
@@ -955,7 +955,7 @@ mod tests {
             "name": "bash",
             "input": {"command": ["bash", "-lc", "Rscript trace.R"]},
         }));
-        // ACP/Grok sans rawInput : `detail` est la seule trace de la commande.
+        // ACP sans rawInput : `detail` est la seule trace de la commande.
         prov.note_event(&json!({
             "kind": "tool_update",
             "name": "shell",

@@ -1,5 +1,5 @@
 //! Groupes de processus des CLI d'agent (claude, codex, opencode, serveurs
-//! ACP de grok et kimi).
+//! ACP de kimi et d'antigravity).
 //!
 //! Chaque CLI est spawné avec `process_group(0)` : il survit donc à l'arrêt du
 //! serveur de chat, même par `kill -9`. `scripts/relance-app.sh` doit les

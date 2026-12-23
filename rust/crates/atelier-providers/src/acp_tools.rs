@@ -1,4 +1,4 @@
-//! Les outils d'un tour ACP (OpenCode, Kimi, Antigravity, Grok).
+//! Les outils d'un tour ACP (OpenCode, Kimi, Antigravity).
 //!
 //! Un agent ACP annonce un outil (`tool_call`) puis n'envoie que ce qui change
 //! (`tool_call_update`) : un champ absent veut dire « inchangé ». L'interface,
@@ -52,12 +52,6 @@ impl AcpTools {
         self.finish(note, source, |call| call.name() == name)
     }
 
-    /// Termine les outils dont la sortie est venue sans un mot sur leur état.
-    /// À appeler quand le modèle reparle : il a reçu leur résultat.
-    pub(crate) fn finish_answered(&mut self, source: &str) -> Vec<Value> {
-        self.finish("", source, |call| call.maybe_over)
-    }
-
     fn finish(&mut self, note: &str, source: &str, over: impl Fn(&ToolCall) -> bool) -> Vec<Value> {
         let mut events = Vec::new();
         for call in self.0.iter_mut().filter(|call| call.is_running() && over(call)) {
@@ -88,9 +82,6 @@ struct ToolCall {
     kind: Option<String>,
     input: Option<Value>,
     status: Option<&'static str>,
-    /// Une sortie est venue sans état alors que l'outil se disait en cours :
-    /// morceau en route, ou résultat final d'un agent qui oublie de le dire.
-    maybe_over: bool,
     content: ToolOutput,
     /// Sortie brute, lue quand l'agent ne donne pas de contenu.
     raw: ToolOutput,
@@ -131,14 +122,10 @@ impl ToolCall {
 
         let printed = content.is_some() || raw.is_some();
         let announced = update["sessionUpdate"] == "tool_call";
-        match (first_text(update, &["/_meta/updateParams/status", "/status"]), self.status) {
-            (Some(said), _) => {
-                self.status = Some(status_of(said));
-                self.maybe_over = false;
-            }
+        match (first_text(update, &["/status"]), self.status) {
+            (Some(said), _) => self.status = Some(status_of(said)),
             // Un agent qui ne dit jamais l'état d'un outil donne sa sortie à la fin.
             (None, None) if printed && !announced => self.status = Some("completed"),
-            (None, Some("running")) if printed => self.maybe_over = true,
             _ => {}
         }
     }
@@ -267,10 +254,9 @@ fn file_changes(items: &[Value]) -> Vec<FileChange> {
 }
 
 /// Nom natif d'un outil, quand l'agent le donne à part du titre : champ `name`
-/// du protocole, celui du `toolCall` d'une permission, ou l'extension de Grok.
+/// du protocole, ou celui du `toolCall` d'une permission.
 pub(crate) fn native_name(update: &Value) -> Option<&str> {
-    // JSON Pointer : la clé littérale `x.ai/tool` s'écrit `x.ai~1tool`.
-    first_text(update, &["/name", "/toolCall/name", "/_meta/x.ai~1tool/name"])
+    first_text(update, &["/name", "/toolCall/name"])
 }
 
 /// Arguments d'un outil : `rawInput`, sinon `args` (Antigravity).
@@ -358,16 +344,14 @@ mod tests {
     use crate::acp_map::{map_session_update, TurnCtx};
     use crate::acp_session::{replay_to_history, UpdateMapper};
     use crate::antigravity_map::map_agy_session_update;
-    use crate::grok_parse::map_session_update as map_grok_session_update;
     use crate::kimi_map::map_kimi_session_update;
     use crate::turn_idle::TurnActivity;
 
     /// Les agents ACP partagent les mêmes règles.
-    const AGENTS: [(&str, UpdateMapper); 4] = [
+    const AGENTS: [(&str, UpdateMapper); 3] = [
         ("opencode", map_session_update),
         ("kimi", map_kimi_session_update),
         ("antigravity", map_agy_session_update),
-        ("grok", map_grok_session_update),
     ];
 
     fn text(s: &str) -> Value {
@@ -640,26 +624,4 @@ mod tests {
         }
     }
 
-    /// Grok peut taire la fin d'un outil : elle se lit à ce qu'il reparle.
-    #[test]
-    fn grok_reparle_donc_l_outil_dont_il_a_la_sortie_est_fini() {
-        let mut ctx = TurnCtx::default();
-        let steps = play(map_grok_session_update, &mut ctx, &[
-            json!({"title":"bash","status":"in_progress"}),
-            json!({"content":text("12 fichiers\n")}),
-        ]);
-        assert_eq!(row(&steps[1])["status"], "running");
-        let calc = json!({"sessionUpdate":"tool_call","toolCallId":"t2","title":"bash","status":"in_progress"});
-        map_grok_session_update(&calc, &mut ctx);
-        let events = map_grok_session_update(
-            &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Il y a"}}),
-            &mut ctx,
-        );
-        assert_eq!(events.len(), 2, "{events:#?}");
-        assert_eq!(events[0]["id"], "t1");
-        assert_eq!(events[0]["status"], "completed");
-        assert_eq!(events[0]["output"], "12 fichiers\n");
-        assert_eq!(events[1], json!({"kind":"delta","text":"Il y a"}));
-        assert_eq!(ctx.tools.open(), ["t2"], "rien n'est venu de celui-là");
-    }
 }

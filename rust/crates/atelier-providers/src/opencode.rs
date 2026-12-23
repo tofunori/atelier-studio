@@ -451,7 +451,7 @@ pub struct OpenCodeProvider {
     /// Arguments du serveur ACP (`acp` ; un fixture en test).
     acp_args: Vec<String>,
     /// Fenêtre de SILENCE tolérée pendant un `session/prompt` (`turn_idle`,
-    /// même filet que claude/codex/grok/kimi). Avant l'audit du 2026-10-18
+    /// même filet que claude/codex/kimi). Avant l'audit du 2026-10-18
     /// (problème 31), un OpenCode vivant mais muet laissait le tour « en
     /// cours » pour toujours : la requête n'avait aucune borne.
     idle: Duration,
@@ -1455,7 +1455,7 @@ mod tests {
     // Alignement modèle contre le fixture ACP partagé (fake_kimi_acp.mts).
     // Mode nominal = contrat OpenCode 2 : session/set_model → -32601,
     // sélection via session/set_config_option {configId:"model", value}.
-    // Mode grok = contrat v1 : session/set_model accepté.
+    // Mode set_model = contrat v1 : session/set_model accepté.
 
     fn node_bin() -> Option<PathBuf> {
         let out = std::process::Command::new("which")
@@ -1746,13 +1746,13 @@ mod tests {
 
     #[tokio::test]
     async fn alignement_v1_set_model_reste_le_chemin_prioritaire() {
-        let Some(server) = fixture_server("grok").await else {
+        let Some(server) = fixture_server("set_model").await else {
             return;
         };
         let sid = fixture_session(&server).await;
-        // En mode grok le fixture accepte session/set_model("grok-test") :
+        // Dans ce mode le fixture accepte session/set_model("modele-v1") :
         // le chemin v1 doit suffire, sans repli.
-        request_model_alignment(&server, &sid, "grok-test")
+        request_model_alignment(&server, &sid, "modele-v1")
             .await
             .expect("session/set_model v1 accepté");
     }

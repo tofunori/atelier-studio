@@ -1129,7 +1129,7 @@ async fn run_isolated_review(
             &state,
             record,
             "REVIEW_UNSUPPORTED",
-            format!("provider {provider_id} absent"),
+            crate::agent_mcp::provider_absent(&provider_id),
         )
         .await;
         return;

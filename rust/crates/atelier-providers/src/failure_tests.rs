@@ -1,5 +1,5 @@
 //! Un agent qui casse, vu par la personne : la même cause se dit avec les mêmes
-//! mots chez les six agents, une seule fois, et jamais comme une réussite.
+//! mots chez les cinq agents, une seule fois, et jamais comme une réussite.
 use crate::traits::{Provider, SendRequest, SendResult};
 use crate::*;
 use serde_json::Value;
@@ -14,7 +14,6 @@ fn agents(bin: &Path) -> Vec<Box<dyn Provider>> {
     vec![
         Box::new(ClaudeProvider::with_bin(bin())),
         Box::new(CodexProvider::with_bin(bin())),
-        Box::new(GrokProvider::with_command(bin(), vec![])),
         Box::new(KimiProvider::with_bin(bin(), vec![])),
         Box::new(AntigravityProvider::with_bin(bin(), vec![], vec![])),
         Box::new(OpenCodeProvider::with_command(bin(), vec![])),

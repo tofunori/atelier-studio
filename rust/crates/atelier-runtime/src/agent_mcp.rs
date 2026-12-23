@@ -72,8 +72,8 @@ impl CapabilityRegistry {
     /// Le JETON appartient au FIL, pas au tour. Jusqu'au 2026-08-28 chaque
     /// appel révoquait et refrappait : le `mcpServers` déclaré aux providers
     /// ACP changeait donc à chaque envoi, ce qui condamnait leurs voies
-    /// rapides (grok rejouait tout l'historique via `session/load`, kimi
-    /// risquait un `session/resume` fatal là où le cache répondait).
+    /// rapides (kimi risquait un `session/resume` fatal là où le cache
+    /// répondait).
     ///
     /// Le jeton vit donc AUSSI LONGTEMPS QUE LE FIL : tant qu'un grant
     /// existe, on garde le même porteur et on ne remet à jour que ce qui
@@ -855,15 +855,25 @@ pub fn provider_label(id: &str) -> &'static str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "kimi" => "Kimi",
-        "grok" => "Grok",
         "antigravity" => "Antigravity",
         "opencode" => "OpenCode",
-        _ => "Agent",
+        _ => atelier_providers::retired_agent(id).unwrap_or("Agent"),
+    }
+}
+
+/// L'agent d'un chat ne peut pas répondre : pourquoi, et quoi faire.
+pub fn provider_absent(id: &str) -> String {
+    if let Some(name) = atelier_providers::retired_agent(id) {
+        format!("{name} n'est plus dans Atelier. Choisis un autre agent.")
+    } else if atelier_providers::is_builtin_id(id) {
+        atelier_providers::not_installed(provider_label(id))
+    } else {
+        format!("L'agent « {id} » n'est plus dans tes réglages. Choisis un autre agent.")
     }
 }
 
 pub fn is_mcp_compatible_provider(id: &str) -> bool {
-    matches!(id, "claude" | "codex" | "kimi" | "grok" | "opencode" | "antigravity")
+    matches!(id, "claude" | "codex" | "kimi" | "opencode" | "antigravity")
 }
 
 /// Faut-il équiper ce fil du serveur MCP Atelier ?
@@ -928,7 +938,7 @@ mod tests {
         // Régression de conception (relecture finale 2026-08-28, I1) : la
         // condition « fil lié » rendait `atelier_widget` invisible dans un
         // fil normal — le cas d'usage moteur de la spec.
-        for provider in ["claude", "codex", "kimi", "grok", "opencode", "antigravity"] {
+        for provider in ["claude", "codex", "kimi", "opencode", "antigravity"] {
             assert!(
                 should_launch_mcp(provider),
                 "{provider} : un fil sans lien doit tout de même avoir l'outil"
@@ -945,11 +955,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn un_agent_qui_manque_dit_pourquoi_et_quoi_faire() {
+        assert_eq!(provider_absent("grok"), "Grok n'est plus dans Atelier. Choisis un autre agent.");
+        assert_eq!(
+            provider_absent("opencode"),
+            "OpenCode est introuvable sur cette machine. Installe-le, puis choisis « Revérifier » dans Réglages, Environnement."
+        );
+        assert_eq!(
+            provider_absent("mon-modele"),
+            "L'agent « mon-modele » n'est plus dans tes réglages. Choisis un autre agent."
+        );
+    }
+
     /// Régression 2026-08-28 : `issue` révoquait et refrappait le jeton à
     /// CHAQUE tour. Le `mcpServers` déclaré changeait donc à chaque envoi, ce
-    /// qui condamnait les voies rapides ACP (grok rejouait tout l'historique
-    /// via `session/load`, kimi risquait un `session/resume` fatal). Le jeton
-    /// appartient au FIL ; seul ce qui est vraiment par-tour varie.
+    /// qui condamnait les voies rapides ACP (kimi risquait un `session/resume`
+    /// fatal). Le jeton appartient au FIL ; seul ce qui est vraiment par-tour
+    /// varie.
     #[test]
     fn le_jeton_reste_stable_dun_tour_a_lautre() {
         let mut reg = CapabilityRegistry::new();

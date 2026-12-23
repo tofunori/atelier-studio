@@ -29,8 +29,6 @@ mod failure_tests;
 mod fake;
 #[cfg(test)]
 mod faux_programme;
-mod grok;
-mod grok_parse;
 mod images;
 mod kimi;
 mod kimi_map;
@@ -58,11 +56,8 @@ pub use claude_permissions::interaction_spec as claude_interaction_spec;
 pub use codex::CodexProvider;
 pub use codex_approvals::approval_spec as codex_approval_spec;
 pub use codex_parse::{command_label, map_turn_notification, TurnMapState};
+pub use failure_text::not_installed;
 pub use fake::FakeProvider;
-pub use grok::GrokProvider;
-pub use grok_parse::{
-    map_prompt_result, map_session_update, normalize_grok_message, parse_grok_jsonl,
-};
 pub use images::{
     generate_image, resolve_ark_api_key, resolve_ark_model, DEFAULT_MODEL as IMAGE_DEFAULT_MODEL,
 };
@@ -71,7 +66,8 @@ pub use kimi_map::{map_kimi_prompt_result, map_kimi_session_update};
 pub use opencode::OpenCodeProvider;
 pub use opencode_parse::{normalize_opencode_message, parse_opencode_jsonl};
 pub use registry::{
-    api_provider, build_registry, build_registry_except, builtin_catalog, is_builtin_id, provider_status_list, ProviderId,
+    api_provider, build_registry, build_registry_except, builtin_catalog, is_builtin_id, provider_status_list,
+    retired_agent, ProviderId,
 };
 pub use tool_output::{bounded_input, readable as readable_output, ToolOutput};
 pub use traits::{

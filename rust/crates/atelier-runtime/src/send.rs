@@ -1169,7 +1169,7 @@ pub(crate) fn turn_fast_mode(msg: &Value, last_turn: &Value, same_provider: bool
 
 /// `/ref [affirmation]` — gâchette déterministe de la recherche de référence.
 /// Expansion CÔTÉ APP, avant tout provider : le geste est identique dans les
-/// chats Claude, Grok, Codex ou Kimi (un skill Claude Code ne vivrait que
+/// chats Claude, Codex ou OpenCode (un skill Claude Code ne vivrait que
 /// chez Claude, et resterait une suggestion — ici c'est une gâchette).
 /// Sans texte après /ref, l'affirmation vient de la sélection en direct
 /// (< 15 min) ; sans ni l'un ni l'autre → erreur immédiate, aucun tour parti.
@@ -1445,9 +1445,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     };
 
     let Some(provider_impl) = state.provider(&provider) else {
-        return vec![err_json(format!(
-            "provider inconnu ou non branché en Rust: {provider} (fake toujours; claude/codex/grok/opencode si binaires; API via api_providers.json)"
-        ))];
+        return vec![err_json(crate::agent_mcp::provider_absent(&provider))];
     };
 
     // Reserve the id before handoff, thread mutation, or provider execution.
@@ -2524,8 +2522,8 @@ fn provider_status_snapshot(state: &AppState) -> String {
                             .filter(|value| !value.is_empty())
                         {
                             // Un catalogue vivant prime sur le fallback
-                            // statique (Grok/Kimi peuvent changer de défaut
-                            // après une mise à jour ou une configuration CLI).
+                            // statique (Kimi peut changer de défaut après une
+                            // mise à jour ou une configuration CLI).
                             provider.default_model = default.to_string();
                         }
                     }

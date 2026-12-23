@@ -51,7 +51,7 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
     let Some(p) = state.provider(&provider) else {
         return vec![qa_event(
             &qa_id,
-            json!({"kind": "error", "message": "Cet agent n’est pas installé."}),
+            json!({"kind": "error", "message": crate::agent_mcp::provider_absent(&provider)}),
         )];
     };
     // Le Quick Ask tournait dans $HOME : le CLI démarrait sans CLAUDE.md, sans

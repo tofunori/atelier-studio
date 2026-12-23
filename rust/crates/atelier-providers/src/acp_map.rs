@@ -1,13 +1,11 @@
 //! Mapping ACP standard `session/update` → events Atelier (plan 045).
 //!
-//! Miroir Rust de la logique éprouvée de `sidecar/providers/grok.mjs`
-//! (mapSessionUpdate/mapPromptResult/makeTurnEmitter). Les outils ont leur
-//! propre module, commun à tous les agents ACP : `acp_tools`.
+//! Les outils ont leur propre module, commun à tous les agents ACP :
+//! `acp_tools`.
 
 use crate::acp_tools::AcpTools;
 use crate::failure_text::exited;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// État mémoire d'un tour.
@@ -16,8 +14,6 @@ pub struct TurnCtx {
     pub(crate) tools: AcpTools,
     /// Dernier `usage_update` brut — absorbé, jamais ré-émis (piège journal).
     pub last_usage_update: Option<Value>,
-    /// Sujet de chaque sous-agent de Grok : seul son lancement le dit.
-    pub(crate) subagents: HashMap<String, String>,
 }
 
 pub(crate) fn text_of(update: &Value) -> String {
@@ -50,7 +46,7 @@ pub(crate) fn todos_event(update: &Value) -> Value {
 }
 
 /// `params.update` → 0..n events Atelier. Update inconnue ⇒ vec![] (jamais
-/// d'erreur — tolérance aux évolutions du CLI, même règle que grok.mjs:485).
+/// d'erreur : le CLI évolue sans prévenir).
 pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
     match update.get("sessionUpdate").and_then(|v| v.as_str()) {
         Some("agent_thought_chunk") => {
@@ -94,7 +90,7 @@ pub(crate) fn dire_la_fin(mut done: Value, agent: &str, stop: &str) -> Value {
 }
 
 /// Réponse de `session/prompt` → event `done`. `ok` couvre `cancelled`
-/// (interruption utilisateur = succès, comme grok.mjs:518-535). Usage fusionné :
+/// (interruption utilisateur = succès). Usage fusionné :
 /// tokens de la réponse prompt + window/cost du dernier `usage_update`.
 pub fn map_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
     let stop = result
@@ -203,8 +199,8 @@ impl TurnEmitter {
     pub fn emit(&mut self, ev: Value) {
         match ev["kind"].as_str().unwrap_or("") {
             "delta" | "thinking_delta" if ev["text"] == "" => {}
-            // Une alternance pensée↔texte ne clôt AUCUN bloc : Grok pense en
-            // écrivant, et vider le tampon à chaque bascule coupait la réponse
+            // Une alternance pensée↔texte ne clôt AUCUN bloc : un agent pense
+            // en écrivant, et vider le tampon à chaque bascule coupait la réponse
             // en pleine phrase (« Le défaut n'est pas le » | « ton, c'est… »),
             // chaque morceau devenant un message séparé avec son horodatage.
             // Seul un vrai changement d'activité (outil, fin de tour) clôt.
@@ -292,7 +288,7 @@ mod tests {
                 json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"in_progress"}),
                 "running",
             ),
-            // pas de statut mais un contenu -> completed (heuristique grok)
+            // pas de statut mais un contenu -> completed
             (
                 json!({"sessionUpdate":"tool_call_update","toolCallId":"c",
                 "content":[{"type":"text","text":"fini"}]}),
@@ -317,7 +313,7 @@ mod tests {
         let call = json!({"sessionUpdate":"tool_call","toolCallId":"call_2","title":"write",
             "kind":"edit","rawInput":{"path":"/tmp/a"}});
         map_session_update(&call, &mut ctx);
-        // update de suivi SANS title ni rawInput (vu en réel avec grok)
+        // update de suivi SANS title ni rawInput
         let follow =
             json!({"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"completed"});
         let evs = map_session_update(&follow, &mut ctx);
@@ -514,13 +510,13 @@ mod tests {
         }
     }
 
-    /// Grok pense EN écrivant : il alterne sans cesse. Chaque bascule vidait
+    /// Un agent qui pense EN écrivant alterne sans cesse. Chaque bascule vidait
     /// le tampon, produisant un message par morceau — la réponse arrivait
     /// coupée en pleine phrase, chaque bout avec son propre horodatage.
     #[test]
     fn lalternance_pensee_texte_ne_coupe_pas_la_reponse() {
         let (mut em, dit) = emetteur();
-        // séquence réelle observée (grok 1.0.3) : « Le défaut n'est pas le »
+        // séquence réelle observée : « Le défaut n'est pas le »
         // puis une pensée, puis « ton, c'est la syntaxe… »
         em.emit(morceau("delta", "Le défaut n'est pas le"));
         em.emit(morceau("thinking_delta", "je vérifie la phrase"));

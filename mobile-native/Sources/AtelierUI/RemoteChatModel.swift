@@ -246,7 +246,7 @@ import SwiftUI
     var provider: Provider? { providers.first { $0.id == selected?.provider } }
     // The gateway currently accepts these provider IDs when creating a thread.
     var creationProviders: [Provider] {
-        providers.filter { $0.ok && ["claude", "codex", "grok", "opencode", "gemini"].contains($0.id) }
+        providers.filter { $0.ok && ["claude", "codex", "opencode", "antigravity"].contains($0.id) }
     }
     var title: String { selected?.title ?? "Conversations" }
 

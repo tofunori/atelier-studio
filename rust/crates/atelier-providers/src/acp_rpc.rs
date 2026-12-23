@@ -14,7 +14,7 @@
 //! - AUCUNE auto-approbation générique : sans handler, une permission reçoit
 //!   `{"outcome":{"outcome":"cancelled"}}` et toute autre méthode l'erreur
 //!   JSON-RPC standard -32601 — jamais de silence (un serveur qui attend une
-//!   réponse bloquerait le tour, cf. grok.mjs:615).
+//!   réponse bloquerait le tour).
 
 use crate::agent_groups;
 use crate::failure_text::{exited, no_reply, not_started, LastWords};
@@ -118,24 +118,6 @@ impl From<AcpRpcError> for String {
     }
 }
 
-/// Réduit une notification d'avancement MCP à ce qui est sûr à afficher.
-/// `detail` est écarté : il contient des messages d'erreur bruts qui exposent
-/// des URLs et des chemins internes.
-pub(crate) fn mcp_progress_update(method: &str, params: &Value) -> Value {
-    let mut update = json!({"sessionUpdate": "x_mcp_progress", "phase": method});
-    for key in ["total", "connected", "mcpToolCount", "elapsedMs"] {
-        if let Some(value) = params.get(key).and_then(Value::as_u64) {
-            update[key] = json!(value);
-        }
-    }
-    for key in ["name", "status", "reason"] {
-        if let Some(value) = params.get(key).and_then(Value::as_str) {
-            update[key] = json!(value);
-        }
-    }
-    update
-}
-
 /// Résultat `initialize` conservé par génération (plan 046 §2.2).
 #[derive(Debug, Clone, Default)]
 pub struct AcpInitializeResult {
@@ -143,9 +125,6 @@ pub struct AcpInitializeResult {
     pub agent_capabilities: Value,
     pub auth_methods: Vec<Value>,
     pub agent_info: Option<Value>,
-    /// `_meta` brut de l'agent. Grok y annonce son catalogue de modèles dès
-    /// `initialize` (`_meta.modelState`), avant toute session.
-    pub meta: Value,
 }
 
 impl AcpInitializeResult {
@@ -162,7 +141,6 @@ impl AcpInitializeResult {
                 .cloned()
                 .unwrap_or_default(),
             agent_info: v.get("agentInfo").filter(|i| !i.is_null()).cloned(),
-            meta: v.get("_meta").cloned().unwrap_or(json!({})),
         }
     }
 }
@@ -390,9 +368,8 @@ impl AcpServer {
         self.ensure_in(bin, args, init_params, None).await
     }
 
-    /// Variante de `ensure` qui fixe le cwd du process ACP. Grok attache le
-    /// process agent à un projet : ses processus persistants sont donc créés
-    /// par thread avec le cwd réel, sans mutation globale du process Atelier.
+    /// Variante de `ensure` qui fixe le cwd du process ACP, sans mutation
+    /// globale du process Atelier.
     pub async fn ensure_in(
         &self,
         bin: &Path,
@@ -530,12 +507,7 @@ impl AcpServer {
                     continue;
                 }
 
-                // Notifications de tour ACP standard OU extension xAI Grok.
-                let method = msg.get("method").and_then(Value::as_str);
-                if matches!(
-                    method,
-                    Some("session/update" | "_x.ai/session_notification")
-                ) {
+                if msg.get("method").and_then(Value::as_str) == Some("session/update") {
                     let params = msg.get("params").cloned().unwrap_or(json!({}));
                     let sid = params
                         .get("sessionId")
@@ -550,33 +522,8 @@ impl AcpServer {
                         }
                     }
                 }
-                // Avancement MCP : liste blanche stricte. Ces trois-là ne
-                // portent que des compteurs et un nom de serveur. Tout le
-                // reste (`_x.ai/mcp/servers_updated` en tête) reste ignoré :
-                // on y trouve commandes, arguments et URLs internes.
-                else if matches!(
-                    method,
-                    Some(
-                        "_x.ai/mcp/init_progress"
-                            | "_x.ai/mcp_initialized"
-                            | "_x.ai/mcp/server_status"
-                    )
-                ) {
-                    let params = msg.get("params").cloned().unwrap_or(json!({}));
-                    let sid = params
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if !sid.is_empty() {
-                        let handler = inn.handlers.get(&sid).cloned();
-                        drop(g);
-                        if let Some(h) = handler {
-                            h(&mcp_progress_update(method.unwrap_or(""), &params));
-                        }
-                    }
-                }
-                // Autres notifications : ignorées, jamais journalisées.
+                // Autres notifications : ignorées, jamais journalisées. On y
+                // trouve commandes, arguments et URLs internes.
             }
             // Process terminé : drainer les requêtes en attente, tout nettoyer
             // — seulement si l'Inner courant appartient encore à CE process
@@ -1191,28 +1138,6 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         let b = seen_b.lock().unwrap().join("");
         assert!(a.contains("réponse"), "session A doit recevoir SES updates");
         assert!(b.contains("réponse"), "session B doit recevoir SES updates");
-    }
-
-    #[tokio::test]
-    async fn notification_xai_grok_routee_comme_session_update() {
-        let Some(server) = fixture_server("nominal").await else {
-            return;
-        };
-        let sid = new_session(&server).await;
-        let (handler, seen) = collect_text();
-        server.set_session_handler(&sid, handler).await;
-        server
-            .request(
-                "session/prompt",
-                json!({"sessionId": sid, "prompt": [{"type": "text", "text": "[xai]"}]}),
-                Some(5_000),
-            )
-            .await
-            .unwrap();
-        assert!(
-            seen.lock().unwrap().join("").contains("notification-xai"),
-            "l'extension xAI doit suivre le même handler de session"
-        );
     }
 
     #[tokio::test]

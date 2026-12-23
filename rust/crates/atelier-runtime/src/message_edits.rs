@@ -208,7 +208,7 @@ mod tests {
     }
     #[tokio::test]
     async fn revision_preserves_source_and_excludes_replaced_suffix_for_every_provider() {
-        for provider in ["claude", "codex", "grok"] {
+        for provider in ["claude", "codex", "opencode"] {
             let dir = tempfile::tempdir().unwrap();
             let state = AppState::new(
                 AppPaths::from_app_dir(dir.path().to_owned()),

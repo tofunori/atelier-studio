@@ -28,9 +28,13 @@ pub async fn working_dir(project_root: &str) -> Result<String, String> {
     }
 }
 
+pub fn not_installed(agent: &str) -> String {
+    format!("{agent} est introuvable sur cette machine. Installe-le, puis choisis « Revérifier » dans Réglages, Environnement.")
+}
+
 pub fn not_started(agent: &str, error: &std::io::Error) -> String {
     if error.kind() == ErrorKind::NotFound {
-        format!("{agent} est introuvable sur cette machine. Installe-le, puis choisis « Revérifier » dans Réglages, Environnement.")
+        not_installed(agent)
     } else {
         format!("{agent} n'a pas pu démarrer : {error}")
     }

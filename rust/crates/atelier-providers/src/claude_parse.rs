@@ -2165,7 +2165,7 @@ mod tests {
     }
 
     /// Les hooks tournent invisiblement (69 chez Thierry) : ils occupent
-    /// l'attente, comme le démarrage MCP de Grok.
+    /// l'attente.
     #[test]
     fn les_hooks_occupent_lattente() {
         let mut state = ClaudeStreamState::default();

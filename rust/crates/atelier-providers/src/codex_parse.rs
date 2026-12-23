@@ -425,7 +425,7 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
                     }
                     // Le canal `snippets` transporte le diff de Codex : le
                     // frontend le rend inline sans git, comme ceux de
-                    // Claude/Grok/Kimi. Même plafond.
+                    // Claude et de Kimi. Même plafond.
                     let mut paths: Vec<String> = Vec::new();
                     let mut snippets = serde_json::Map::new();
                     for ch in item

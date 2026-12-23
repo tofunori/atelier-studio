@@ -1033,7 +1033,7 @@ fn regex_is_uuid(s: &str) -> bool {
 /// options qui s'ajoutent à son jeu intégré (`additionalModelOptionsCache`),
 /// avec leur libellé officiel. C'est la seule source qui suit les droits du
 /// compte — une liste en dur rend invisible tout modèle nouvellement ouvert
-/// (vécu avec Grok 4.6, resté caché des semaines).
+/// (vécu : l'un d'eux est resté caché des semaines).
 fn claude_additional_models() -> Vec<(String, Option<String>)> {
     let Some(home) = std::env::var_os("HOME") else {
         return Vec::new();

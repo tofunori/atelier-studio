@@ -81,7 +81,7 @@ pub struct SendRequest {
     pub permission_grants: PermissionGrants,
     /// Ce tour ouvre une branche : reprendre la session source SANS l'écraser.
     /// Claude Code exprime ça par `--fork-session` au moment de la reprise —
-    /// il n'a pas d'appel de fork hors tour, contrairement à Grok.
+    /// il n'a pas d'appel de fork hors tour.
     pub fork_pending: bool,
     /// Called with each provider-native event (undecorated kind payload).
     pub on_event: Arc<dyn Fn(Value) + Send + Sync>,
@@ -223,7 +223,7 @@ pub struct RestrictionMcp {
 
 /// ACP représente les variables d'environnement d'un serveur MCP comme une
 /// liste de paires `{name, value}` (et non comme l'objet accepté par Claude).
-/// Centraliser ce wire évite que les adaptateurs Kimi/Grok/OpenCode divergent.
+/// Centraliser ce wire évite que les adaptateurs ACP divergent.
 pub(crate) fn atelier_mcp_servers(launch: Option<&AtelierMcpLaunch>) -> Value {
     let Some(launch) = launch else {
         return json!([]);
@@ -244,7 +244,7 @@ pub(crate) fn atelier_mcp_servers(launch: Option<&AtelierMcpLaunch>) -> Value {
 
 /// Empreinte des serveurs MCP déclarés à une session ACP.
 ///
-/// Les voies rapides d'opencode/kimi/grok sautaient `session/load|resume` tant
+/// Les voies rapides d'opencode et de kimi sautaient `session/load|resume` tant
 /// que `req.atelier_mcp` était `None`. Depuis que le serveur atelier part sur
 /// tout fil compatible (2026-08-28), cette condition n'est plus jamais vraie
 /// et la voie rapide est morte. Ce qui compte réellement n'est pas l'ABSENCE
@@ -558,11 +558,6 @@ pub trait Provider: Send + Sync {
     async fn set_permission_grants(&self, _thread_id: &str, _grants: &PermissionGrants) -> bool {
         false
     }
-
-    /// Libère tout runtime persistant attaché à un thread. Le routeur appelle
-    /// ce hook avant suppression ou changement de projet ; les providers
-    /// one-shot n'ont rien à faire.
-    async fn stop_session(&self, _thread_id: &str) {}
 
     /// Atelier se ferme. Tout agent reçoit ensuite un signal ; ceci laisse
     /// finir celui à qui il faut autre chose pour se fermer proprement.

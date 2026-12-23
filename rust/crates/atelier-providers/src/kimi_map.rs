@@ -65,7 +65,7 @@ pub fn map_kimi_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> 
 /// Réponse de `session/prompt` → event `done`.
 ///
 /// `ok` couvre `end_turn` ET `cancelled` (interruption utilisateur = succès,
-/// même règle que grok/opencode). `refusal` et le reste ⇒ `ok:false` — le
+/// même règle qu'opencode). `refusal` et le reste ⇒ `ok:false` — le
 /// provider en dérive un résultat explicite, jamais un second prompt.
 ///
 /// La clé `usage` n'existe que si Kimi a fourni un usage réel dans la

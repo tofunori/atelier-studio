@@ -341,7 +341,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         "moveThread" => {
             let id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
             let target = msg.get("projectRoot").and_then(|v| v.as_str());
-            let provider_id = {
+            {
                 let mut store = state.threads().lock().await;
                 let Some(t) = store.get(id).cloned() else {
                     return vec![err_thread(id, "thread introuvable")];
@@ -362,21 +362,11 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                     return vec![];
                 }
                 let _ = store.upsert(json!({"id": id, "projectRoot": target}), false);
-                t.provider
-            };
-            if let Some(provider) = state.provider(&provider_id) {
-                provider.stop_session(id).await;
             }
             broadcast_threads(state).await
         }
         "deleteThread" => {
             let id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
-            let provider_id = state
-                .threads()
-                .lock()
-                .await
-                .get(id)
-                .map(|thread| thread.provider.clone());
             // Un chat supprimé ne travaille plus : sans arrêt, l'agent
             // continuait de modifier le projet sans que rien ne le montre. Le
             // fournisseur a une seconde pour l'entendre, la suppression
@@ -389,9 +379,6 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 .await;
             }
             state.harness().close_thread(id).await;
-            if let Some(provider) = provider_id.as_deref().and_then(|id| state.provider(id)) {
-                provider.stop_session(id).await;
-            }
             crate::agent_links::on_delete_thread(state, id).await;
             let _ = state.threads().lock().await.delete(id);
             let _ = state.journal().delete_thread(id);
@@ -1111,10 +1098,9 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             // de la recherche de référence (expansion dans send.rs), donc
             // proposée dans tous les chats quel que soit le provider.
             commands.insert(0, json!({"name": "ref", "source": "atelier"}));
-            // Commandes internes du CLI actif (Grok : compact, context,
-            // hooks-list…). Elles ne vivent sur aucun disque, et restent
-            // portées par le provider du fil courant — jamais mélangées à
-            // celles d'un autre.
+            // Commandes internes du CLI actif (compact, context…). Elles ne
+            // vivent sur aucun disque, et restent portées par le provider du
+            // fil courant — jamais mélangées à celles d'un autre.
             if let Some(provider) = msg
                 .get("provider")
                 .and_then(Value::as_str)
@@ -2084,7 +2070,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 return refus("cette conversation n'existe plus.");
             };
             let Some(provider) = state.provider(&thread.provider) else {
-                return refus(&format!("l'agent {} n'est pas disponible.", thread.provider));
+                return refus(&crate::agent_mcp::provider_absent(&thread.provider));
             };
             let mcp = atelier_mcp_param(state, &thread).await;
             match provider
@@ -2104,11 +2090,10 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 // termine pas — c'est un tour à part entière (d'où le refus
                 // « cannot steer a compact turn » côté serveur). Émettre
                 // `__compacted` sur l'accusé annonçait la fin au démarrage, et
-                // faisait DOUBLON : les deux providers signalent eux-mêmes leur
-                // compaction — codex par l'item `contextCompaction`
-                // (inProgress puis completed, codex_parse.rs), grok par son
-                // flux ACP (grok_parse.rs). On laisse donc le flux faire foi,
-                // exactement comme pour une compaction automatique.
+                // faisait DOUBLON : Codex signale lui-même sa compaction par
+                // l'item `contextCompaction` (inProgress puis completed,
+                // codex_parse.rs). On laisse donc le flux faire foi, exactement
+                // comme pour une compaction automatique.
                 Ok(_) => vec![],
                 Err(error) => refus(&error),
             }
@@ -2142,7 +2127,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 return refus("seul Codex sait poursuivre un objectif.");
             }
             let Some(provider) = state.provider("codex") else {
-                return refus("Codex n'est pas disponible.");
+                return refus(&crate::agent_mcp::provider_absent("codex"));
             };
             let mut params = json!({
                 "threadId": thread_id,
@@ -2814,9 +2799,8 @@ mod compaction_contrat_tests {
     /// Contrat de source : `codexCompact` ne doit RIEN annoncer sur l'accusé
     /// de `thread/compact/start`. La méthode démarre une compaction (c'est un
     /// tour, cf. « cannot steer a compact turn ») ; annoncer `__compacted` là
-    /// revenait à dire « fini » au démarrage, et doublonnait le signal que les
-    /// providers émettent déjà eux-mêmes (item `contextCompaction` pour codex,
-    /// flux ACP pour grok).
+    /// revenait à dire « fini » au démarrage, et doublonnait le signal que
+    /// Codex émet déjà lui-même (item `contextCompaction`).
     #[test]
     fn la_compaction_manuelle_nannonce_pas_la_fin_au_demarrage() {
         let source = include_str!("ws_router.rs");
@@ -4087,8 +4071,37 @@ mod tests {
         assert_eq!(v2["pins"][0]["gbrainSlug"], "papers/acp-19-1393-2019");
     }
 
+    /// Un agent retiré : ses chats gardent son nom et se relisent, aucun
+    /// message ne lui part, et le refus dit quoi faire.
     #[tokio::test]
-    async fn fork_grok_creates_an_independent_contextual_thread() {
+    async fn an_old_chat_of_a_retired_agent_stays_readable() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        s.threads().lock().await.upsert(json!({"id":"ancien","title":"Ancien","provider":"grok"}), false).unwrap();
+        for (sequence, kind, text) in [(1, "user", "question"), (2, "text", "réponse")] {
+            assert!(s.journal().append(&json!({"kind":kind,"text":text,"meta":{
+                "eventId":format!("e{sequence}"),"threadId":"ancien","turnId":"t1","sequence":sequence,"durable":true}})));
+        }
+        let ask = |msg: Value| {
+            let s = s.clone();
+            async move { serde_json::from_str::<Value>(&route_ws(&s, &msg.to_string()).await[0]).unwrap() }
+        };
+        for refused in [
+            json!({"type":"send","threadId":"ancien","provider":"grok","prompt":"encore","clientMessageId":"m1"}),
+            json!({"type":"createLinkedThread","sourceThreadId":"x","targetThreadId":"y","targetProvider":"grok"}),
+        ] {
+            let reply = ask(refused).await;
+            assert_eq!(reply["type"], "error", "{reply}");
+            assert_eq!(reply["message"], "Grok n'est plus dans Atelier. Choisis un autre agent.");
+        }
+        let history = ask(json!({"type":"getHistory","threadId":"ancien"})).await;
+        assert_eq!(history["events"].as_array().unwrap().len(), 2, "{history}");
+        let chat = s.threads().lock().await.get("ancien").cloned().unwrap();
+        assert_eq!((chat.provider.as_str(), chat.status.as_str()), ("grok", "idle"));
+    }
+
+    #[tokio::test]
+    async fn a_branch_without_native_copy_carries_the_history_as_text() {
         let dir = tempdir().unwrap();
         let s = state(dir.path());
         s.threads()
@@ -4096,9 +4109,9 @@ mod tests {
             .await
             .upsert(
                 json!({
-                    "id":"grok-source",
-                    "title":"Source Grok",
-                    "provider":"grok",
+                    "id":"source",
+                    "title":"Source",
+                    "provider":"opencode",
                     "sessionId":"native-source"
                 }),
                 false,
@@ -4109,8 +4122,8 @@ mod tests {
             &s,
             &json!({
                 "type":"forkThread",
-                "fromThreadId":"grok-source",
-                "newThreadId":"grok-fork",
+                "fromThreadId":"source",
+                "newThreadId":"branche",
                 "contextEvents":[
                     {"kind":"user","text":"question source"},
                     {"kind":"text","text":"réponse source"}
@@ -4120,17 +4133,17 @@ mod tests {
         )
         .await;
 
-        assert!(out[0].contains("grok-fork"), "{out:?}");
-        let fork = s.threads().lock().await.get("grok-fork").cloned().unwrap();
-        assert_eq!(fork.provider, "grok");
+        assert!(out[0].contains("branche"), "{out:?}");
+        let fork = s.threads().lock().await.get("branche").cloned().unwrap();
+        assert_eq!(fork.provider, "opencode");
         assert!(fork.session_id.is_none());
         assert!(fork.extra["forkContext"]
             .as_str()
             .unwrap()
             .contains("réponse source"));
         // le titre de la branche n'est plus préfixé : la bifurcation vit dans `fork`
-        assert_eq!(fork.title, "Source Grok");
-        assert_eq!(fork.extra["fork"]["parentThreadId"], "grok-source");
+        assert_eq!(fork.title, "Source");
+        assert_eq!(fork.extra["fork"]["parentThreadId"], "source");
         assert_eq!(fork.extra["fork"]["depth"], 1);
     }
 
@@ -4142,7 +4155,7 @@ mod tests {
             .lock()
             .await
             .upsert(
-                json!({"id":"src","title":"Rendu des vignettes","provider":"grok"}),
+                json!({"id":"src","title":"Rendu des vignettes","provider":"opencode"}),
                 false,
             )
             .unwrap();

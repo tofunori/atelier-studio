@@ -547,11 +547,11 @@ async fn create_thread(
     let provider = body.provider.trim();
     if !matches!(
         provider,
-        "claude" | "codex" | "grok" | "opencode" | "gemini"
+        "claude" | "codex" | "opencode" | "antigravity"
     ) {
         return Err(ApiError::bad_request(
             "invalid_provider",
-            "provider inconnu",
+            "Cet agent n'est pas proposé sur l'iPhone. Choisis-en un autre.",
         ));
     }
     state.refresh_catalog().await?;

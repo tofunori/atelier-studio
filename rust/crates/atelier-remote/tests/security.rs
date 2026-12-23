@@ -1014,6 +1014,26 @@ async fn mobile_creation_uses_runtime_as_single_writer() {
 }
 
 #[tokio::test]
+async fn mobile_creation_offers_the_agents_of_today() {
+    let (h, admin, host) = boot().await;
+    let base = h.base_url();
+    let (_, token) = pair_device(&base, &admin, &host, "agents").await;
+    for (agent, status) in [("claude", 200), ("codex", 200), ("opencode", 200), ("antigravity", 200), ("grok", 400), ("gemini", 400)] {
+        let response = client().post(format!("{base}/remote/v1/threads")).header("host", &host)
+            .header("x-atelier-device-token", &token).json(&json!({"provider": agent, "title": agent}))
+            .send().await.unwrap();
+        assert_eq!(response.status(), status, "{agent}");
+        let body: Value = response.json().await.unwrap();
+        if status == 200 {
+            assert_eq!(body["provider"], agent);
+        } else {
+            assert_eq!(body["code"], "invalid_provider", "{body}");
+        }
+    }
+    h.shutdown().await;
+}
+
+#[tokio::test]
 async fn gallery_paginates_beyond_one_thousand_files() {
     let (h, admin, host) = boot().await;
     let base = h.base_url();

@@ -1,8 +1,8 @@
 //! Rate-limits / usage des CLIs pour le popover Usage (getUsage).
 //!
 //! Port Rust du sidecar Node (claude.mjs `rateLimitsAsync`, codex.mjs
-//! `rateLimits`) étendu à grok (crédits du log unifié) et kimi (tokens du
-//! jour). opencode n'expose aucun quota : couvert par le ledger `models`.
+//! `rateLimits`) étendu à kimi (tokens du jour). opencode n'expose aucun
+//! quota : couvert par le ledger `models`.
 //!
 //! Toutes les fonctions fichier prennent leurs chemins en paramètre
 //! (testabilité — jamais de mutation d'env dans les tests).
@@ -235,46 +235,6 @@ pub fn codex_rate_limits(base: &Path) -> Option<Value> {
     None
 }
 
-// ------------------------------------------------------------------ grok ---
-
-/// Crédits grok depuis `~/.grok/logs/unified.jsonl` — dernière ligne
-/// `billing: fetched credits config`, écrite à chaque démarrage du TUI grok
-/// (d'où `stale_s` pour afficher la fraîcheur).
-pub fn grok_credits(log_path: &Path, now_epoch_s: u64) -> Option<Value> {
-    let lines = atelier_store::ReverseLines::open(log_path).ok()?;
-    for line in lines.filter_map(Result::ok) {
-        if !line.contains("billing: fetched credits config") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let cfg = v.pointer("/ctx/config")?;
-        let used = cfg.get("creditUsagePercent").and_then(Value::as_f64)?;
-        let resets_at = cfg
-            .pointer("/currentPeriod/end")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.timestamp());
-        let line_ts = v
-            .get("ts")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.timestamp())
-            .unwrap_or(0);
-        return Some(json!({
-            "ts": (line_ts.max(0) as u64) * 1000,
-            "stale_s": now_epoch_s.saturating_sub(line_ts.max(0) as u64),
-            "label": v.pointer("/ctx/subscriptionTier").and_then(Value::as_str),
-            "data": {
-                "primary": {"used_percent": used, "resets_at": resets_at, "window_minutes": 10080},
-                "secondary": Value::Null,
-            },
-        }));
-    }
-    None
-}
-
 // ------------------------------------------------------------------ kimi ---
 
 /// Tokens kimi du jour, sommés depuis les `usage.record` des `wire.jsonl`
@@ -502,7 +462,7 @@ pub fn opencode_usage(db_path: &Path, midnight_ms: u64) -> Option<Value> {
 
 // --------------------------------------------------------------- collect ---
 
-// getUsage rescanne des arborescences entières de logs (codex/grok/kimi) :
+// getUsage rescanne des arborescences entières de logs (codex/kimi) :
 // 30 s de fraîcheur suffisent largement à un compteur d'usage, et la rafale
 // de 9 appels du popover (UsagePopover.tsx:163-168) devient gratuite.
 //
@@ -511,7 +471,7 @@ pub fn opencode_usage(db_path: &Path, midnight_ms: u64) -> Option<Value> {
 // plutôt que de déclencher chacun leur propre rescan.
 static USAGE_CACHE: OnceLock<tokio::sync::Mutex<Option<(Instant, Value)>>> = OnceLock::new();
 
-/// Agrège les 5 providers pour le message `{type:"usage"}`, cache 30 s.
+/// Agrège les agents pour le message `{type:"usage"}`, cache 30 s.
 pub async fn collect_providers() -> Value {
     let cache = USAGE_CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
     let mut guard = cache.lock().await;
@@ -534,13 +494,12 @@ async fn collect_providers_uncached() -> Value {
         tokio::task::spawn_blocking(move || {
             (
                 codex_rate_limits(&h.join(".codex/sessions")),
-                grok_credits(&h.join(".grok/logs/unified.jsonl"), now_s),
                 kimi_today(&h.join(".kimi-code/sessions"), midnight),
                 opencode_usage(&opencode_db_path(&h), midnight),
             )
         })
     );
-    let (codex, grok, kimi, opencode) = rest.unwrap_or((None, None, None, None));
+    let (codex, kimi, opencode) = rest.unwrap_or((None, None, None));
     let wrap_limits = |v: Option<Value>| match v {
         Some(mut v) => {
             if let Some(o) = v.as_object_mut() {
@@ -559,7 +518,6 @@ async fn collect_providers_uncached() -> Value {
     json!({
         "claude": wrap_limits(claude),
         "codex": wrap_limits(codex),
-        "grok": wrap_limits(grok),
         "kimi": match kimi {
             Some(d) => json!({"kind": "tokens", "ts": now_ms(), "data": d}),
             None => Value::Null,
@@ -705,48 +663,6 @@ mod tests {
     fn codex_none_when_empty() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(codex_rate_limits(tmp.path()).is_none());
-    }
-
-    #[test]
-    fn grok_takes_last_billing_line() {
-        let tmp = tempfile::tempdir().unwrap();
-        let log = tmp.path().join("unified.jsonl");
-        fs::write(&log, concat!(
-            r#"{"ts":"2026-08-14T10:00:00.000Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":27.0,"currentPeriod":{"end":"2026-08-16T00:00:00+00:00"}},"subscriptionTier":"SuperGrok"}}"#,
-            "\n",
-            r#"{"ts":"2026-08-22T01:43:40.989Z","msg":"noise"}"#,
-            "\n",
-            r#"{"ts":"2026-08-22T01:43:40.989Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":8.0,"currentPeriod":{"end":"2026-08-23T00:34:14.857398+00:00"}},"subscriptionTier":"SuperGrok"}}"#,
-            "\n",
-        )).unwrap();
-        let line_s = DateTime::parse_from_rfc3339("2026-08-22T01:43:40.989Z")
-            .unwrap()
-            .timestamp() as u64;
-        let out = grok_credits(&log, line_s + 7200).unwrap();
-        assert_eq!(
-            out.pointer("/data/primary/used_percent")
-                .unwrap()
-                .as_f64()
-                .unwrap(),
-            8.0
-        );
-        assert_eq!(out.get("label").unwrap().as_str().unwrap(), "SuperGrok");
-        assert_eq!(out.get("stale_s").unwrap().as_u64().unwrap(), 7200);
-        assert!(
-            out.pointer("/data/primary/resets_at")
-                .unwrap()
-                .as_i64()
-                .unwrap()
-                > 0
-        );
-    }
-
-    #[test]
-    fn grok_none_without_billing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let log = tmp.path().join("unified.jsonl");
-        fs::write(&log, "{\"msg\":\"boot\"}\n").unwrap();
-        assert!(grok_credits(&log, 0).is_none());
     }
 
     #[test]
