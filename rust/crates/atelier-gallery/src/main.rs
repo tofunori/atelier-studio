@@ -2935,6 +2935,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/review/compare",
             post(feedback::compare).layer(axum::extract::DefaultBodyLimit::max(feedback::MAX_DOCX_BYTES)),
         )
+        .route(
+            "/review/send",
+            post(feedback::send).layer(axum::extract::DefaultBodyLimit::max(feedback::MAX_DOCX_BYTES)),
+        )
         .route("/review/refresh", post(feedback::refresh))
         .route("/review/arrival", get(feedback::arrival))
         .route("/review/dismiss", post(feedback::dismiss))

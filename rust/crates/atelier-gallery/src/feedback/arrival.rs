@@ -27,19 +27,25 @@ pub struct Arrival {
     pub date: String,
 }
 
-fn id_of(path: &Path) -> String {
+pub fn id_of(path: &Path) -> String {
     hex::encode(&Sha256::digest(path.to_string_lossy().as_bytes())[..12])
+}
+
+/// Les retours inscrits, dans les copies qu'Atelier en garde.
+pub fn returns(desk: &Desk, rounds: &[Value]) -> Vec<Paper> {
+    rounds.iter().filter_map(|r| Paper::at(desk.project.join(text(r, "/copy")), true)).collect()
+}
+
+/// Les familles de documents Word de ce manuscrit.
+pub fn families<'a>(returns: &'a [Paper], rounds: &'a [Value]) -> HashSet<&'a str> {
+    let kept = returns.iter().filter_map(|p| Some(p.identity()?.family.as_str()));
+    kept.chain(rounds.iter().map(|r| text(r, "/family"))).filter(|f| !f.is_empty()).collect()
 }
 
 /// Un retour qu'on n'a pas encore lu ; `me` : les signatures de l'auteur.
 pub fn waiting(desk: &Desk, rounds: &[Value], me: &[String]) -> Option<Arrival> {
-    let returns: Vec<Paper> = rounds.iter().filter_map(|r| Paper::at(desk.project.join(text(r, "/copy")), true)).collect();
-    let families: HashSet<&str> = returns
-        .iter()
-        .filter_map(|p| Some(p.identity()?.family.as_str()))
-        .chain(rounds.iter().map(|r| text(r, "/family")))
-        .filter(|f| !f.is_empty())
-        .collect();
+    let returns = returns(desk, rounds);
+    let families = families(&returns, rounds);
     if families.is_empty() {
         return None;
     }

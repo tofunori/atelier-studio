@@ -9,7 +9,8 @@
 //! - `round` : un retour, comparé à la copie envoyée (`sent`), entre dans les
 //!   notes ; chaque ronde est inscrite dans l'entrée `tex-review:<racine>` du
 //!   store, et le .docx gardé dans `.fig_thumbs/retours/` ;
-//! - `arrival` : le prochain retour, repéré dès qu'il arrive.
+//! - `arrival` : le prochain retour, repéré dès qu'il arrive ;
+//! - `send` : le Word à lui renvoyer, remis au texte du .tex.
 
 use atelier_core::{pdf_annots, safe_project_path};
 use axum::{
@@ -35,7 +36,9 @@ mod project;
 mod round;
 #[cfg(test)]
 mod samples;
+mod send;
 mod sent;
+mod start;
 
 use desk::{Desk, NOTES, ROUNDS, Refusal};
 use round::{Against, Ask, Part, Received, part_of};
@@ -164,11 +167,14 @@ pub struct DeskQuery {
 }
 
 /// `GET /review/status?path=` — retours importés pour le document du fichier
-/// ouvert, avec l'état de chaque note.
+/// ouvert, avec l'état de chaque note, et le dernier Word renvoyé.
 pub async fn status(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
     answer(state, headers, move |project| {
         let desk = Desk::open(project, &q.path)?;
-        Ok(status_of(&read_store(&desk)?, &desk.rounds_key()))
+        let store = read_store(&desk)?;
+        let mut out = status_of(&store, &desk.rounds_key());
+        out["sent"] = send::sends(&store, &desk).pop().unwrap_or_default();
+        Ok(out)
     })
     .await
 }
@@ -315,6 +321,40 @@ pub async fn dismiss(State(state): State<AppState>, headers: HeaderMap, Json(bod
             round::pass(&desk, rev)?;
         }
         Ok(json!({"ok": true}))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct SendQuery {
+    path: String,
+    /// Montrer en suivi ce qui a changé depuis ce que le relecteur a lu.
+    #[serde(default)]
+    tracked: bool,
+    /// Le Word d'où partir, quand la réponse a demandé de choisir (`between`).
+    #[serde(default)]
+    from: String,
+    /// Son nom, s'il est dans le corps.
+    #[serde(default)]
+    name: String,
+}
+
+/// `POST /review/send?path=&tracked=` — écrit le Word à renvoyer au relecteur,
+/// à côté du fichier principal. Corps : le .docx d'où partir, ou rien : on le
+/// trouve.
+pub async fn send(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SendQuery>,
+    body: Bytes,
+) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let from = match () {
+            _ if !body.is_empty() => send::From::File(q.name, body.to_vec()),
+            _ if !q.from.is_empty() => send::From::Known(q.from),
+            _ => send::From::Find,
+        };
+        send::send(&Desk::open(project, &q.path)?, send::Order { from, tracked: q.tracked })
     })
     .await
 }

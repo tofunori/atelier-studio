@@ -9,6 +9,7 @@ use crate::bib;
 use atelier_core::safe_project_path;
 use atelier_docx::feedback::{self, Label, Reference, TexText};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Lit le document dont `root` est la racine. `buffer` : le texte d'un
 /// fichier ouvert dans l'éditeur, peut-être pas encore enregistré.
@@ -48,23 +49,28 @@ fn uncommented(text: &str) -> String {
     out
 }
 
-/// Chaque `\commande[option]…{argument}` : sa première option et son argument.
-fn calls<'a>(text: &'a str, command: &str) -> Vec<(&'a str, &'a str)> {
+/// Un `\commande[option]…{argument}` : sa première option, son argument.
+struct Call<'a> {
+    at: usize,
+    option: &'a str,
+    argument: &'a str,
+}
+
+fn calls<'a>(text: &'a str, command: &str) -> Vec<Call<'a>> {
     let mut out = Vec::new();
     for (at, _) in text.match_indices(command) {
-        let mut rest = text[at + command.len()..].trim_start();
-        let mut option = "";
+        let mut rest = text[at + command.len()..].trim_start_matches('*').trim_start();
+        let mut option = None;
         while let Some(inner) = rest.strip_prefix('[') {
             let Some(end) = inner.find(']') else { break };
-            if option.is_empty() {
-                option = inner[..end].trim();
-            }
+            // Vide, c'est encore la première : `\externaldocument[][nocite]{…}`.
+            option.get_or_insert(inner[..end].trim());
             rest = inner[end + 1..].trim_start();
         }
         if let Some(inner) = rest.strip_prefix('{')
             && let Some(end) = inner.find('}')
         {
-            out.push((option, inner[..end].trim()));
+            out.push(Call { at, option: option.unwrap_or_default(), argument: inner[..end].trim() });
         }
     }
     out
@@ -82,8 +88,8 @@ fn references(project: &Path, folder: &Path, sources: &[String]) -> Vec<Referenc
     let mut names: Vec<&str> = Vec::new();
     for text in sources {
         for command in ["\\bibliography", "\\addbibresource", "\\addglobalbib", "\\addsectionbib"] {
-            for (_, argument) in calls(text, command) {
-                names.extend(argument.split(',').map(str::trim).filter(|n| !n.is_empty() && !names.contains(n)).collect::<Vec<_>>());
+            for call in calls(text, command) {
+                names.extend(call.argument.split(',').map(str::trim).filter(|n| !n.is_empty() && !names.contains(n)).collect::<Vec<_>>());
             }
         }
     }
@@ -92,37 +98,7 @@ fn references(project: &Path, folder: &Path, sources: &[String]) -> Vec<Referenc
 }
 
 fn reference(entry: &bib::BibEntry) -> Reference {
-    let authors = entry.value("author").or(entry.value("editor")).unwrap_or("");
-    let year = entry.value("year").or(entry.value("date")).unwrap_or("");
-    Reference {
-        key: entry.key.clone(),
-        families: bib::split_authors(authors).iter().map(|name| family(name)).collect(),
-        year: year.chars().filter(char::is_ascii_digit).take(4).collect(),
-    }
-}
-
-/// Coupe `text` hors de ses accolades.
-fn split_open(text: &str, at: impl Fn(char) -> bool) -> Vec<&str> {
-    let mut depth = 0i32;
-    let parts = text.split(|c: char| {
-        depth += i32::from(c == '{') - i32::from(c == '}');
-        depth == 0 && at(c)
-    });
-    parts.map(str::trim).filter(|p| !p.is_empty()).collect()
-}
-
-/// Le nom comme une citation l'écrit : « van den Broeke », que le .bib dise
-/// « van den Broeke, Michiel » ou « Michiel van den Broeke » ; un organisme
-/// entre accolades reste entier.
-fn family(name: &str) -> String {
-    let parts = split_open(name, |c| c == ',');
-    if parts.len() > 1 {
-        return bib::delatex(parts[0]);
-    }
-    let words = split_open(name, char::is_whitespace);
-    let last = words.len().saturating_sub(1);
-    let from = words[..last].iter().position(|w| w.starts_with(char::is_lowercase)).unwrap_or(last);
-    bib::delatex(&words[from..].join(" "))
+    Reference::read(&entry.kind, &entry.key, entry.fields.iter().map(|f| (f.name.clone(), f.value.clone())).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -132,7 +108,7 @@ fn family(name: &str) -> String {
 /// Les étiquettes du document et de ceux qu'il cite (`\externaldocument`).
 fn labels(project: &Path, folder: &Path, root: &Path, sources: &[String]) -> Vec<Label> {
     let stem = root.file_stem().unwrap_or_default().to_string_lossy().to_string();
-    let others: Vec<(&str, &str)> = sources.iter().flat_map(|text| calls(text, "\\externaldocument")).collect();
+    let others: Vec<(&str, &str)> = sources.iter().flat_map(|text| calls(text, "\\externaldocument")).map(|c| (c.option, c.argument)).collect();
     // Où LaTeX a pu écrire : à côté du .tex, dans le dossier de sortie de
     // latexmk, à côté des documents cités.
     let mut folders = vec![folder.to_path_buf()];
@@ -177,13 +153,52 @@ fn numbered(project: &Path, folders: &[PathBuf], name: &str, prefix: &str) -> Ve
     let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
     let mut parts = vec![text];
     // Un chapitre appelé par `\include` a son propre .aux.
-    let chapters: Vec<String> = calls(&parts[0], "\\@input").into_iter().map(|c| c.1.to_string()).collect();
+    let chapters: Vec<String> = calls(&parts[0], "\\@input").into_iter().map(|c| c.argument.to_string()).collect();
     let here = path.parent().unwrap_or(project);
     parts.extend(chapters.iter().filter_map(|c| std::fs::read_to_string(inside(project, &here.join(c))?).ok()));
     let document = Path::new(name).file_name().unwrap_or_default().to_string_lossy();
     let mut out: Vec<Label> = parts.iter().flat_map(|text| feedback::read_labels(text, &document)).collect();
     for label in &mut out {
         label.name.insert_str(0, prefix);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Images
+// ---------------------------------------------------------------------------
+
+/// Une image que le texte appelle.
+pub struct Picture {
+    /// Le .tex qui l'appelle, et à quelle ligne.
+    pub file: PathBuf,
+    pub line: usize,
+    pub name: String,
+    /// Sa dernière écriture.
+    pub modified: SystemTime,
+}
+
+/// Les images du document qu'on trouve sur le disque, dans l'ordre du texte.
+pub fn pictures(project: &Path, root: &Path, tex: &TexText) -> Vec<Picture> {
+    let folder = root.parent().unwrap_or(project);
+    let sources: Vec<String> = tex.files.iter().map(|f| uncommented(&f.text)).collect();
+    // `\graphicspath{{figures/}{cartes/}}`
+    let given = sources.iter().flat_map(|text| text.split("\\graphicspath{").skip(1)).flat_map(|rest| {
+        let end = rest.find("}}").map_or(rest.len(), |i| i + 1);
+        rest[..end].split('{').skip(1).filter_map(|p| Some(folder.join(p.split_once('}')?.0)))
+    });
+    let folders: Vec<PathBuf> = std::iter::once(folder.to_path_buf()).chain(given).collect();
+    let find = |name: &str| {
+        let endings = ["", ".pdf", ".png", ".jpg", ".jpeg", ".eps"];
+        let places = folders.iter().flat_map(|d| endings.map(|e| d.join(format!("{name}{e}"))));
+        places.filter_map(|p| std::fs::metadata(inside(project, &p)?).ok()).find(|m| m.is_file())?.modified().ok()
+    };
+    let mut out = Vec::new();
+    for (file, text) in tex.files.iter().zip(&sources) {
+        for call in calls(text, "\\includegraphics") {
+            let Some(modified) = find(call.argument) else { continue };
+            out.push(Picture { file: file.path.clone(), line: text[..call.at].matches('\n').count() + 1, name: call.argument.to_string(), modified });
+        }
     }
     out
 }
@@ -233,19 +248,41 @@ mod tests {
         write(
             dir.path(),
             &[
-                ("tex/main.tex", "\\documentclass{article}\n\\externaldocument[S-]{../build/supplement}\n\\begin{document}\nSee \\ref{fig:a} and \\ref{S-fig:b}.\n\\end{document}\n"),
+                ("tex/main.tex", "\\documentclass{article}\n\\externaldocument[S-]{../build/supplement}\n\\externaldocument[][nocite]{../build/annex}[annex.pdf]\n\\begin{document}\nSee \\ref{fig:a} and \\ref{S-fig:b}.\n\\end{document}\n"),
                 // Laissé là par une vieille compilation.
                 ("tex/main.aux", &label("fig:a", "9")),
                 ("build/main.aux", &format!("{}\\@input{{chap.aux}}\n", label("fig:a", "1"))),
                 ("build/chap.aux", &label("fig:c", "2")),
                 ("build/supplement.aux", &label("fig:b", "S4")),
+                ("build/annex.aux", &label("fig:d", "A1")),
             ],
         );
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         std::fs::File::options().write(true).open(dir.path().join("tex/main.aux")).unwrap().set_modified(old).unwrap();
         let tex = read(dir.path(), &dir.path().join("tex/main.tex"), None);
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
-        assert_eq!(names(&tex), [pair("S-fig:b", "S4"), pair("fig:a", "1"), pair("fig:c", "2")]);
+        assert_eq!(names(&tex), [pair("S-fig:b", "S4"), pair("fig:a", "1"), pair("fig:c", "2"), pair("fig:d", "A1")]);
+    }
+
+    #[test]
+    fn a_picture_says_where_it_is_called_and_when_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            &[
+                ("tex/main.tex", "\\documentclass{article}\n\\graphicspath{{../figures/}{../cartes/}}\n\\begin{document}\n\\includegraphics[width=\\linewidth]{albedo}\n% \\includegraphics{old}\n\\input{annex}\n\\includegraphics{gone}\n\\end{document}\n"),
+                ("tex/annex.tex", "Regions.\n\n\\includegraphics*{regions.png}\n"),
+                ("figures/albedo.pdf", "a"),
+                ("cartes/regions.png", "r"),
+                ("figures/old.pdf", "o"),
+            ],
+        );
+        let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(dir.path().join("cartes/regions.png")).unwrap().set_modified(old).unwrap();
+        let root = dir.path().join("tex/main.tex");
+        let found = pictures(dir.path(), &root, &read(dir.path(), &root, None));
+        let seen: Vec<(String, usize, &str, bool)> = found.iter().map(|p| (p.file.file_name().unwrap().to_string_lossy().into_owned(), p.line, p.name.as_str(), p.modified == old)).collect();
+        assert_eq!(seen, [("main.tex".to_string(), 4, "albedo", false), ("annex.tex".to_string(), 3, "regions.png", true)]);
     }
 
     #[test]
