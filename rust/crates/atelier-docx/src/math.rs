@@ -46,6 +46,21 @@ const COMMANDS: &[&str] = &[
 const ENVS: &[&str] = &["matrix", "pmatrix", "bmatrix", "vmatrix", "aligned", "align", "gathered", "cases"];
 const FUNCS: &[&str] = &["sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "log", "ln", "exp", "lim", "max", "min", "sup", "inf", "det", "arg"];
 
+/// Ce qu'imprime une commande de symbole : « alpha » → « α », « le » → « ≤ ».
+pub(crate) fn symbol(command: &str) -> Option<&'static str> {
+    SYMBOLS.iter().chain(ALIASES).find(|(_, c)| *c == command).map(|(u, _)| *u)
+}
+
+/// La commande qui imprime ce signe : « ± » → « pm ».
+pub(crate) fn command(sign: char) -> Option<&'static str> {
+    SYMBOLS.iter().chain(ALIASES).find(|(u, _)| u.chars().eq([sign])).map(|(_, c)| *c)
+}
+
+/// Fonction écrite en romain par LaTeX (`\log`, `\exp`).
+pub(crate) fn is_function(command: &str) -> bool {
+    FUNCS.contains(&command)
+}
+
 // ------------------------------------------------------------ OMML → LaTeX
 
 pub(crate) fn is_m(n: Node, name: &str) -> bool {

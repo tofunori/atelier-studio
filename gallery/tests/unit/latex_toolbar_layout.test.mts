@@ -13,9 +13,9 @@ type Entry = {key: string; on: boolean};
 const keys = (layout: Entry[]) => layout.map(entry => entry.key);
 const shown = (layout: Entry[]) => layout.filter(entry => entry.on).map(entry => entry.key);
 
-test("par défaut : éditeur visuel et Diff à gauche ; Références, Annotations, chat et Compiler à droite", () => {
+test("par défaut : éditeur visuel et Diff à gauche ; l’aller-retour Word, Références, Annotations, chat et Compiler à droite", () => {
   const layout = tb.defaultToolbarLayout();
-  assert.deepEqual(shown(layout), ["visual", "diff", "references", "annotations", "chat", "compile"]);
+  assert.deepEqual(shown(layout), ["visual", "diff", "review", "references", "annotations", "chat", "compile"]);
   for (const key of ["wrap", "poppdf", "console", "outline", "find", "rewrapall"]) {
     assert.equal(layout.find((entry: Entry) => entry.key === key).on, false, `${key} attend dans « … »`);
   }
@@ -43,7 +43,7 @@ test("cocher, déplacer, décaler : un outil ne change jamais de côté", () => 
   layout = tb.toggleToolbarItem(layout, "wrap");
   assert.equal(layout.find((entry: Entry) => entry.key === "wrap").on, true);
   layout = tb.moveToolbarItem(layout, "chat", "references");
-  assert.deepEqual(shown(layout).slice(3, 6), ["chat", "references", "annotations"]);
+  assert.deepEqual(shown(layout).slice(4, 7), ["chat", "references", "annotations"]);
   assert.deepEqual(tb.moveToolbarItem(layout, "chat", "visual"), layout, "pas de passage à gauche");
   layout = tb.moveToolbarItem(layout, "references", null);
   assert.equal(keys(layout).at(-1), "references");
