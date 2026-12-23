@@ -231,6 +231,7 @@
     plan: '<path d="M4 6h16"/><path d="M10 12h10"/><path d="M10 18h7"/><path d="M5.5 9v9"/><path d="M5.5 12h2"/><path d="M5.5 18h2"/>',
     // Marge de révision : page et colonne de notes à droite.
     marge: '<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M14.5 4v16"/><path d="M17 9h1.5"/><path d="M17 13h1.5"/>',
+    ruban: '<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
     search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     up: '<path d="m18 15-6-6-6 6"/>',
@@ -5675,12 +5676,15 @@
 
 
 
+
+
+
   let whereOf               = null;
   let whereIs       ;
   function where()        {
     const m = model ;
     if (whereOf === m) return whereIs;
-    const w        = { ch: new Map(), com: new Map(), idx: new Map(), start: [], per: new Map(), loose: [] };
+    const w        = { ch: new Map(), com: new Map(), read: new Set(), orig: new Set(), idx: new Map(), start: [], per: new Map(), loose: [] };
     const known = changeById(), body = m.body ?? m.paragraphs.length;
     const zones = new Map((m.headers || []).map((h) => [h.id, h]         ));
     const meet = (c        , k        , seg        ) => {
@@ -5701,7 +5705,11 @@
       p.segments.forEach((g, j) => {
         const c = g.change !== undefined && known.get(g.change);
         if (c) meet(c, k, j + 1);
-        for (const id of g.comments || []) if (!w.com.has(id)) w.com.set(id, { at: w.start[k] + j + 1, idx: k });
+        for (const id of g.comments || []) {
+          if (!w.com.has(id)) w.com.set(id, { at: w.start[k] + j + 1, idx: k });
+          if (!removedSeg(g) && !p.no_read) w.read.add(id);
+          if (g.rev !== "ins" && g.rev !== "moveTo" && !p.no_original) w.orig.add(id);
+        }
       });
     });
     // Mise en forme, rangée de tableau : rien dans le texte, mais un paragraphe.
@@ -5755,15 +5763,26 @@
     return (it.anchor = (it.kind === "comment" && p?.querySelector             (`.cmt[data-c~="${id}"]`)) || p);
   }
 
+  /** Le passage d'un commentaire, à citer dans sa fiche : seulement quand la
+   *  page ne le montre pas (il n'existe plus, ou la vue choisie le cache). */
+  function lostQuote(c         )         {
+    const w = where(), seen = view === "final" ? w.read : view === "original" ? w.orig : w.com;
+    if (seen.has(c.id)) return "";
+    // Le modèle ne cite pas un passage tout barré : la page l'a encore.
+    const at = w.com.get(c.id), segs = at ? model .paragraphs[at.idx].segments : [];
+    return oneLine(c.quote || segs.filter((g) => g.comments?.includes(c.id)).map((g) => g.text).join(""));
+  }
   function commentHTML(c         , on         )         {
-    if (c.done && !on) return `<div class="cc dn" role="button" tabindex="0">${ic("circleCheck", 14)}<span>Réglé · ${esc(oneLine(c.text))}</span></div>`;
+    if (c.done && !on) return `<div class="cc dn" role="button" tabindex="0" aria-label="Commentaire réglé de ${esc(firstName(c.author))} : ${esc(clip(oneLine(c.text), 80))}">${ic("circleCheck", 14)}<span>${esc(oneLine(c.text))}</span></div>`;
     // Dans une version d'avant, le fil se lit seulement.
     const write = on && !peek;
-    const head = (who        , ini        , d        , id        ) =>
-      `<div class="hd">${avatar(who, false, ini)}<span class="nm">${esc(firstName(who))}</span><span class="dt">${d}</span>${write ? tools(id) : ""}</div>`;
+    // Une seule grille : l'avatar dans sa colonne, et tout le reste aligné sous
+    // le nom. La date suit le nom ; le bout de la ligne est aux gestes.
+    const head = (who        , ini        , d        , id        , end = "") =>
+      `<div class="hd">${avatar(who, false, ini)}<span class="nm">${esc(firstName(who))}</span><span class="dt">${d}</span><span class="end">${write ? tools(id) : ""}${end}</span></div>`;
     const replies = model .comments.filter((r) => r.parent === c.id);
-    // Carte ouverte : au survol d'un message, ses icônes prennent la place de
-    // la date. Ce qu'on y supprime est ce message-là ; la poubelle du
+    // Carte ouverte : au survol d'un message, ses icônes paraissent au bout de
+    // sa ligne. Ce qu'on y supprime est ce message-là ; la poubelle du
     // commentaire de tête supprime le fil (l'infobulle dit combien).
     const tools = (id        ) => {
       const x = commentMap.get(id);
@@ -5775,22 +5794,23 @@
         ? (n > 1 ? `Supprimer le fil · ${pl(n, "message", "messages")}` : "Supprimer le commentaire")
         : mine ? "Supprimer cette réponse" : `Supprimer la réponse de ${firstName(x.author)}`;
       let b = "";
+      if (root && !ribbons.has(id)) b += `<button class="mini" data-act="bookmark" aria-label="Poser un ruban" data-tooltip="Poser un ruban (⌘D)">${ic("ruban", 14)}</button>`;
       if (root) b += `<button class="mini" data-act="ask" aria-label="Envoyer au chat" data-tooltip="Envoyer au chat">${ic("chat", 14)}</button>`;
       if (mine && !c.done) b += `<button class="mini" data-act="edit" data-cid="${id}" aria-label="Modifier ton message" data-tooltip="Modifier">${ic("pen", 14)}</button>`;
       b += `<button class="mini no" data-act="del-msg" data-cid="${id}" aria-label="${esc(del)}" data-tooltip="${esc(del)}">${ic("trash", 14)}</button>`;
       return `<span class="mo">${b}</span>`;
     };
-    // Rappel du passage commenté : la fiche se rattache au texte d'un coup d'œil.
-    const q = oneLine(c.quote || "");
     // Le point de tête ne dit qu'une chose : l'agent a touché ce fil et la
     // carte n'a pas encore été ouverte (l'avatar porte déjà la couleur de l'auteur).
     const nl = unread.has(c.id) && !on ? `<i class="nl" data-tooltip="Touchée par l'agent, pas encore lue"></i>` : "";
-    // Ruban au bord haut : plein et coloré sur un fil marqué, fantôme au survol des autres.
+    // Ruban : plein et coloré sur un fil marqué, fantôme au survol d'une fiche
+    // fermée ; ouverte, il se pose d'une icône, avec les autres gestes.
     const col = ribbons.get(c.id);
     let h = peek ? "" : col
       ? `<button class="rb on" data-act="bookmark" data-tab="${col}" aria-haspopup="menu" aria-label="Ruban ${tabName(col).toLowerCase()} : changer la couleur ou retirer" data-tooltip="Couleur du ruban"></button>`
-      : `<button class="rb" data-act="bookmark" aria-label="Poser un ruban" data-tooltip="Poser un ruban (⌘D)"></button>`;
-    h += q ? `<div class="qt">${nl}<span>« ${esc(clip(q, 120))} »</span></div>` : nl ? `<div class="qt">${nl}</div>` : "";
+      : on ? "" : `<button class="rb" data-act="bookmark" aria-label="Poser un ruban" data-tooltip="Poser un ruban (⌘D)"></button>`;
+    const q = lostQuote(c);
+    if (q) h += `<div class="qt">« ${esc(clip(q, 120))} »</div>`;
     // Ses propres messages s'ouvrent d'un clic pour être modifiés en place.
     const text = (x         ) => {
       if (write && editing?.id === x.id) {
@@ -5801,7 +5821,21 @@
       if (write && !c.done && x.author === author) return `<p class="tx mine" data-act="edit" data-cid="${x.id}" role="button" tabindex="0" aria-label="Modifier ton message">${body}</p>`;
       return `<p class="tx" data-cid="${x.id}">${body}</p>`;
     };
-    h += head(c.author, c.initials, dateFr(c.date), c.id);
+    const inEdit = on && editing !== null && (editing.id === c.id || replies.some((r) => r.id === editing .id));
+    // Au bout de la première ligne, l'état du fil ouvert : corrections de
+    // l'agent, Résoudre. Fermée, la fiche dit combien de réponses après la date.
+    let end = nl;
+    if (write && !inEdit) {
+      // Un remplacement = un retrait et un ajout : on compte les passages touchés.
+      const fixed = new Set(agentFixes(c.id).map((id) => { const x = changeMap.get(id); return x && x.group === undefined && x.paragraph ? x.paragraph : `#${headOf(id)}`; })).size;
+      const fixTip = fixed === 1 ? "1 correction de Claude en suivi · voir" : `${fixed} corrections de Claude en suivi · voir`;
+      if (fixed) end += `<button class="mini fx" data-act="see-fix" aria-label="${fixTip}" data-tooltip="${fixTip}">${ic("pen", 14)}<span>${fixed}</span></button>`;
+      end += c.done
+        ? `<button class="mini rs on" data-act="reopen" aria-label="Rouvrir" data-tooltip="Rouvrir">${ic("circleCheck", 16)}</button>`
+        : `<button class="mini rs" data-act="resolve" aria-label="Résoudre" data-tooltip="Résoudre">${ic("check", 16)}</button>`;
+    }
+    const more = !on && replies.length ? pl(replies.length, "réponse", "réponses") : "";
+    h += head(c.author, c.initials, [dateFr(c.date), more].filter(Boolean).join(" · "), c.id, end);
     // Son propre commentaire : une icône à côté du texte le fait vérifier
     // dans le chat ; trois points tant que l'agent n'a pas fini.
     const mineTop = write && !c.done && c.author === author && editing?.id !== c.id;
@@ -5813,8 +5847,6 @@
       h += `<div class="c-line">${text(c)}${vf}</div>`;
     } else h += text(c);
     if (on) for (const r of replies) h += `<div class="rp">${head(r.author, r.initials, dateFr(r.date) || "À l'instant", r.id)}${text(r)}</div>`;
-    else if (replies.length) h += `<div class="meta">${pl(replies.length, "réponse", "réponses")}</div>`;
-    const inEdit = on && editing !== null && (editing.id === c.id || replies.some((r) => r.id === editing .id));
     if (write && !inEdit) {
       const field = `<textarea class="c-input" rows="1" placeholder="Répondre…" aria-label="Répondre à ${esc(firstName(c.author))}"></textarea>`;
       // Dans le champ : la flèche envoie la réponse (dès qu'il y a du texte) ;
@@ -5824,52 +5856,58 @@
       const ad = c.done || muted.has(c.id) ? null : agentDrafts[String(c.id)] || null;
       const waiting = !c.done && asking.has(c.id);
       if (waiting) {
-        h += `<div class="c-wait" role="status">${ic("bot", 14)}<span>Rédaction du brouillon</span><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="in ic"><button class="mini sp" data-act="stop" aria-label="Arrêter le brouillon" data-tooltip="Arrêter le brouillon">${ic("stop", 16)}</button></span></div>`;
+        h += `<div class="c-wait" role="status"><span>Rédaction du brouillon</span><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="in ic"><button class="mini sp" data-act="stop" aria-label="Arrêter le brouillon" data-tooltip="Arrêter le brouillon">${ic("stop", 16)}</button></span></div>`;
       } else if (ad) {
         // Le brouillon est simplement dans le champ : ↻ en redemande un autre,
         // la flèche l'envoie. Aucune ligne de plus autour.
         const again = `<button class="mini ag" data-act="redo" aria-label="Demander une autre formulation" data-tooltip="Autre formulation">${ic("again", 16)}</button>`;
         const dfield = field.replace(/aria-label="[^"]*"/, `aria-label="Brouillon de ${esc(firstName(ad.author))} à relire, réponse à ${esc(firstName(c.author))}"`);
-        h += `<div class="c-field ad">${dfield}<span class="in ic">${again}${send}</span></div>`;
+        h += `<div class="c-field ad">${dfield}<span class="by">Brouillon de ${esc(firstName(ad.author))}</span><span class="in ic">${again}${send}</span></div>`;
       } else {
-        h += `<div class="c-field${c.done ? "" : " ask"}">${field}<span class="in ic">${send}${c.done ? "" : bot}</span></div>`;
+        h += `<div class="c-field${c.done ? "" : " ask"}">${field}<span class="in ic">${c.done ? "" : bot}${send}</span></div>`;
       }
-      // Un remplacement = un retrait et un ajout : on compte les passages touchés.
-      // Rappel discret au bout de la rangée : crayon + nombre, clic = voir dans le texte.
-      const fixed = new Set(agentFixes(c.id).map((id) => { const x = changeMap.get(id); return x && x.group === undefined && x.paragraph ? x.paragraph : `#${headOf(id)}`; })).size;
-      const fixTip = fixed === 1 ? "1 correction de Claude en suivi · voir" : `${fixed} corrections de Claude en suivi · voir`;
-      const fix = fixed ? `<button class="mini fx" data-act="see-fix" aria-label="${fixTip}" data-tooltip="${fixTip}">${ic("pen", 14)}<span>${fixed}</span></button>` : "";
-      // En bas, seulement l'état du fil : Résoudre, et le crayon des corrections.
-      // Envoyer au chat, modifier et supprimer sont au survol de chaque message.
-      h += `<div class="ac"><button class="btn q" data-act="${c.done ? "reopen" : "resolve"}"${c.done ? "" : ' aria-label="Résoudre"'}>${c.done ? "Rouvrir" : `${ic("check", 14)}<span class="lb">Résoudre</span>`}</button>${fix}</div>`;
     }
-    const cls = `cc${q || nl ? "" : " nq"}${col ? " bm" : ""}`;
+    const cls = `cc${col ? " bm" : ""}`;
     return on ? `<div class="${cls}">${h}</div>` : `<div class="${cls}" role="button" tabindex="0" aria-label="${nl ? "Pas encore lu. " : ""}Commentaire de ${esc(firstName(c.author))} : ${esc(clip(oneLine(c.text), 80))}">${h}</div>`;
   }
   function draftHTML()         {
-    return `<div class="cc"><div class="hd">${avatar(author)}<span class="nm">${esc(firstName(author))}</span><span class="dt">Brouillon</span></div>
+    return `<div class="cc"><div class="hd">${avatar(author)}<span class="nm">${esc(firstName(author))}</span></div>
       <textarea class="c-input" rows="2" placeholder="Écrire un commentaire…" aria-label="Commentaire"></textarea>
       <div class="ac"><button class="btn q" data-act="cancel">Annuler</button><button class="mini" data-act="ask" aria-label="Envoyer au chat" data-tooltip="Envoyer le passage et la note au chat">${ic("chat", 14)}</button><button class="btn p" data-act="post">Commenter</button></div></div>`;
   }
+  /** Signe d'une rangée, à la teinte de l'auteur, dans la colonne des avatars. */
+  const signOf = (who        , sign        ) => `<span class="k" style="--who:${uiColor(who)}" aria-hidden="true">${sign}</span>`;
   function chipHTML(it          , open         )         {
     const lead = it.whole ? changeMap.get(it.ids[0]) : undefined;
     if (lead) {
       const g = gestureOf(lead), at = lead.date ? `${dateFr(lead.date)}, ${timeFr(lead.date)}` : "";
-      return `<div class="ch mv"><div class="row" data-act="show" role="button" tabindex="0" aria-label="${g.name} : montrer dans la page">${avatar(it.author, true)}<span class="lbl"><b>${g.name}</b>${at ? `<small>${at}</small>` : ""}</span>
+      return `<div class="ch mv"><div class="row" data-act="show" role="button" tabindex="0" aria-label="${g.name} par ${esc(firstName(it.author))} : montrer dans la page">${signOf(it.author, lead.kind.endsWith("-del") ? "−" : isMove(lead) ? "±" : "+")}<span class="lbl"><b>${g.name}</b>${at ? `<small>${at}</small>` : ""}</span>
         <span class="gr"><button class="mini no" data-act="rejectAll" aria-label="Refuser : ${g.no[0].toLowerCase()}${g.no.slice(1)}" data-tooltip="${g.no}">${ic("x", 14)}</button><button class="mini ok" data-act="acceptAll" aria-label="${g.yes}" data-tooltip="${g.yes}">${ic("check", 14)}</button></span></div></div>`;
     }
     const list = it.ids.map((id) => changeMap.get(id)).filter(Boolean)            ;
     const n = list.length;
+    const wordsOf = (c        ) => {
+      const del = c.kind === "del" || c.kind === "moveFrom";
+      const sign = c.kind === "ins" || c.kind === "moveTo" ? "+" : del ? "−" : "¶";
+      const what = KIND[c.kind] || c.kind, said = clip(oneLine(c.text), 80);
+      const label = sign === "¶" ? (/^¶?$/.test(said) || said.toLowerCase() === what.toLowerCase() ? what : `${what} · ${said}`) : (oneLine(c.text) || (c.kind.startsWith("move") ? "Déplacement" : "Espace"));
+      return { del, sign, label };
+    };
+    // Seule dans son paragraphe, une modification se lit telle quelle : rien à déplier.
+    if (n === 1 && it.key !== "loose") {
+      const c = list[0], { del, sign, label } = wordsOf(c), short = esc(clip(label, 60));
+      const tip = `${c.author}${proposer(c) ? ` · proposé par ${proposer(c)}` : ""} · ${kindLabel(c)}${c.date ? ` · ${dateFr(c.date)}, ${timeFr(c.date)}` : ""}`;
+      return `<div class="ch mv one${del ? " d" : ""}"><div class="row" data-act="show" role="button" tabindex="0" aria-label="${kindLabel(c)} par ${esc(firstName(it.author))} : ${short}" data-tooltip="${esc(tip)}">${signOf(it.author, sign)}<span class="lbl">${esc(clip(label, 120))}</span>
+        <span class="gr"><button class="mini no" data-act="rejectAll" aria-label="Refuser : ${short}" data-tooltip="Refuser">${ic("x", 14)}</button><button class="mini ok" data-act="acceptAll" aria-label="Accepter : ${short}" data-tooltip="Accepter">${ic("check", 14)}</button></span></div></div>`;
+    }
     // Fermée, la rangée est un seul arrêt du clavier ; ouverte, ses boutons aussi.
     const tab = open ? "" : ' tabindex="-1"';
-    let h = `<div class="row" data-act="toggle" role="button" tabindex="0" aria-expanded="${open}">${avatar(it.author, true)}<span class="lbl"><b>${nf(n)}</b><span class="wd"> ${n > 1 ? "modifications" : "modification"}${it.key === "loose" ? " hors du texte" : ""}</span></span>
+    let h = `<div class="row" data-act="toggle" role="button" tabindex="0" aria-expanded="${open}" aria-label="${pl(n, "modification", "modifications")} de ${esc(firstName(it.author))}">${signOf(it.author, "±")}<span class="lbl"><b>${nf(n)}</b><span class="wd"> ${n > 1 ? "modifications" : "modification"}${it.key === "loose" ? " hors du texte" : ""}</span></span>
       <span class="gr"><button class="mini no" data-act="rejectAll"${tab} aria-label="Tout refuser dans ce paragraphe" data-tooltip="Tout refuser ici">${ic("x", 14)}</button><button class="mini ok" data-act="acceptAll"${tab} aria-label="Tout accepter dans ce paragraphe" data-tooltip="Tout accepter ici">${ic("check", 14)}</button></span>
       <span class="cv">${ic("down", 14)}</span></div>`;
     if (open) {
       h += `<div class="lst">${list.map((c) => {
-        const del = c.kind === "del" || c.kind === "moveFrom";
-        const sign = c.kind === "ins" || c.kind === "moveTo" ? "+" : del ? "−" : "¶";
-        const label = sign === "¶" ? `${KIND[c.kind] || c.kind}${c.text ? ` · ${clip(oneLine(c.text), 80)}` : ""}` : (oneLine(c.text) || (c.kind.startsWith("move") ? "Déplacement" : "Espace"));
+        const { del, sign, label } = wordsOf(c);
         const tip = `${c.author}${proposer(c) ? ` · proposé par ${proposer(c)}` : ""} · ${kindLabel(c)}${c.date ? ` · ${dateFr(c.date)}, ${timeFr(c.date)}` : ""}`;
         return `<div class="cr${del ? " d" : ""}" data-ch="${c.id}" data-act="show" data-tooltip="${esc(tip)}"><span class="k" style="--who:${uiColor(shownAuthor(c))}">${sign}</span><span class="t">${esc(clip(label, 120))}</span><span class="gr"><button class="mini no" data-act="reject" aria-label="Refuser : ${esc(clip(label, 60))}">${ic("x", 14)}</button><button class="mini ok" data-act="accept" aria-label="Accepter : ${esc(clip(label, 60))}">${ic("check", 14)}</button></span></div>`;
       }).join("")}</div>`;
@@ -5910,8 +5948,6 @@
   /** Hauteurs mesurées, par genre de fiche : une fiche loin de l'écran prend
    *  celle de ses semblables, et la sienne en arrivant. */
   const seenH = new Map                ();
-  /** Fils qui ont des réponses. */
-  let answered = new Set        ();
   const ruler = document.createElement("canvas").getContext("2d");
   const textW = new Map                ();
   function widthOf(s        )         {
@@ -5924,19 +5960,20 @@
     }
     return w;
   }
+  /** Une rangée qui se déplie : plusieurs modifications dans le paragraphe. */
+  const opens = (it          ) => !it.whole && (it.ids.length > 1 || it.key === "loose");
   /** Ce qui décide de la hauteur d'une fiche fermée : son genre et ses lignes. */
   function shapeOf(it          )         {
-    if (it.kind === "chip") return openChips.has(it.key) && !it.whole ? `open${Math.min(it.ids.length, 10)}` : "chip";
+    if (it.kind === "chip") return openChips.has(it.key) && opens(it) ? `open${Math.min(it.ids.length, 10)}` : "chip";
     const c = it.kind === "comment" && commentMap.get(it.ids[0]);
     if (!c || c.done) return "done";
-    const quote = oneLine(c.quote || "") || unread.has(c.id);
-    return `c${quote ? 1 : 0}${widthOf(oneLine(c.text)) > laneW - 24 ? 2 : 1}${answered.has(c.id) ? 1 : 0}`;
+    return `c${lostQuote(c) ? 1 : 0}${widthOf(oneLine(c.text)) > laneW - 52 ? 2 : 1}`;
   }
   function likelyH(it          )         {
     const k = shapeOf(it), h = seenH.get(k);
     if (h) return h;
     if (k.startsWith("open")) return 36 + 28 * Math.min(it.ids.length, 9);
-    return k[0] !== "c" || k === "chip" ? 32 : 52 + 24 * Number(k[1]) + 18 * Number(k[2]) + 24 * Number(k[3]);
+    return k[0] !== "c" || k === "chip" ? 32 : 36 + 24 * Number(k[1]) + 18 * Number(k[2]);
   }
 
   /** Met dans sa fiche ce qu'elle montre ; rien ne se réécrit si rien n'a changé. */
@@ -6009,7 +6046,6 @@
     if (!model) return;
     changeMap = changeById();
     commentMap = new Map(model.comments.map((c) => [c.id, c]         ));
-    answered = new Set(model.comments.filter((c) => !isTop(c)).map((c) => c.parent ));
     if (!peek) settleChecks();
     lane = collectLane();
     navOrder = lane.filter((it) => it.kind === "comment" && !it.done).sort(byPosition).map((it) => it.key);
@@ -6180,6 +6216,9 @@
     gripFrame = requestAnimationFrame(() => { gripFrame = 0; gripScrollX = scroller.scrollLeft; placeLaneGrip(); });
   }, { passive: true });
 
+  /** Du haut d'une fiche au milieu de sa première ligne : la fiche ouverte a
+   *  un cadre, son texte ne bouge pas en s'ouvrant. */
+  const headAt = (it          ) => (it.key === focusKey ? 22 : 18);
   /** Hauteur en face de laquelle une fiche veut être, `base` étant le haut de
    *  la marge ; rien si son passage n'est pas dans la page. */
   function wantedY(it          , base        , dr              )                {
@@ -6189,7 +6228,7 @@
     }
     if (it.kind !== "chip") {
       const q = anchorRect(it);
-      return q && q.top + Math.min(q.height, 24) / 2 - base - 22;
+      return q && q.top + Math.min(q.height, 24) / 2 - base - headAt(it);
     }
     // Rangée centrée sur la première ligne du paragraphe.
     const r = anchorRect(it, true);
@@ -6207,13 +6246,13 @@
    *  l'autre. Rend le rang de la fiche active, qui reste en face du sien
    *  pendant que les autres s'écartent. */
   function pile()         {
-    const GAP_Y = 8, k = stack.findIndex((r) => r.it.key === focusKey);
+    const GAP_Y = 4, k = stack.findIndex((r) => r.it.key === focusKey);
     let bottom = 0;
     if (k >= 0) {
       stack[k].pos = stack[k].y === LAST ? 0 : Math.max(0, stack[k].y);
-      let top = stack[k].pos - GAP_Y;
+      let top = stack[k].pos - 8;
       for (let i = k - 1; i >= 0; i--) { stack[i].pos = Math.min(stack[i].y, top - stack[i].h); top = stack[i].pos - GAP_Y; }
-      bottom = stack[k].pos + stack[k].h + GAP_Y;
+      bottom = stack[k].pos + stack[k].h + 8;
     }
     for (let i = k + 1; i < stack.length; i++) { const r = stack[i]; r.pos = r.y === LAST ? bottom : Math.max(r.y, bottom); bottom = r.pos + r.h + GAP_Y; }
     return k;
@@ -6292,7 +6331,7 @@
     const pg = model?.page;
     if (k >= 0 && stack[k].it.kind !== "chip" && stack[k].y !== LAST) {
       const x0 = paper.offsetLeft + paper.offsetWidth - (pg ? pg.right * ptPx : 64) + 8;
-      const x1 = cardsEl.offsetLeft - 12;
+      const x1 = cardsEl.offsetLeft - 8;
       leader.style.left = `${x0}px`;
       leader.style.width = `${Math.max(0, x1 - x0)}px`;
       leader.style.top = `${cardsEl.offsetTop + stack[k].pos + 22}px`;
@@ -6960,9 +6999,11 @@
       }
       if (act === "acceptAll" || act === "rejectAll") {
         openChips.delete(it.key);
-        decide(it.ids, act === "acceptAll" ? "accept" : "reject", act === "acceptAll" ? "Paragraphe accepté" : "Paragraphe refusé");
+        const many = opens(it), yes = act === "acceptAll";
+        decide(it.ids, yes ? "accept" : "reject", many ? (yes ? "Paragraphe accepté" : "Paragraphe refusé") : yes ? "Modification acceptée" : "Modification refusée");
       } else if ((act === "accept" || act === "reject") && row) decide([Number(row.dataset.ch)], act);
       else if (act === "show" && row) showChange(Number(row.dataset.ch));
+      else if (!opens(it)) { setCurCh(it.ids[0]); showChange(it.ids[0]); updateNav(); }
       else {
         if (openChips.has(it.key)) openChips.delete(it.key); else openChips.add(it.key);
         renderCards();
@@ -7069,6 +7110,16 @@
       threadToChat(c);
     } else if (focusKey !== it.key) focusCard(it.key, true);
   });
+  // Une fiche sous le pointeur allume son passage : c'est lui qui les relie.
+  let lit = "";
+  const light = (key        ) => {
+    if (key === lit) return;
+    lit = key;
+    paper.querySelectorAll(".cmt.hov").forEach((x) => x.classList.remove("hov"));
+    if (/^c\d/.test(key)) paper.querySelectorAll(`.cmt[data-c~="${key.slice(1)}"]`).forEach((x) => x.classList.add("hov"));
+  };
+  cardsEl.addEventListener("pointerover", (e) => light((e.target               ).closest             (".it")?.dataset.key || ""));
+  cardsEl.addEventListener("pointerleave", () => light(""));
   cardsEl.addEventListener("input", (e) => {
     const ta = e.target               ;
     if (ta.classList.contains("c-input")) fitInput(ta                       );
@@ -8398,7 +8449,7 @@
         const s = it.idx < 1e9 ? sectionOf(it.idx) : "Hors du texte";
         if (s !== sec) { sec = s; if (s) html += `<div class="sect">${esc(s)}</div>`; }
         const replies = model.comments.filter((r) => r.parent === c.id).length;
-        html += `<button class="cl${c.done ? " done" : ""}${focusKey === it.key ? " on" : ""}" data-key="${it.key}">${avatar(c.author, true, c.initials)}<span class="x"><p>${esc(oneLine(c.text))}</p><small>${unread.has(c.id) ? `<i class="nl" aria-label="Pas encore lu"></i>` : ""}${dateFr(c.date)}${replies ? ` · ${pl(replies, "réponse", "réponses")}` : ""}${ribbons.has(c.id) ? `<i class="sgl" data-tab="${ribbons.get(c.id)}" role="img" aria-label="Ruban ${tabName(ribbons.get(c.id) ).toLowerCase()}"></i>` : ""}</small></span></button>`;
+        html += `<button class="cl${c.done ? " done" : ""}${focusKey === it.key ? " on" : ""}" data-key="${it.key}">${c.done ? `<span class="ck">${ic("circleCheck", 14)}</span>` : avatar(c.author, true, c.initials)}<span class="x"><p>${esc(oneLine(c.text))}</p><small>${unread.has(c.id) ? `<i class="nl" aria-label="Pas encore lu"></i>` : ""}${dateFr(c.date)}${replies ? ` · ${pl(replies, "réponse", "réponses")}` : ""}${ribbons.has(c.id) ? `<i class="sgl" data-tab="${ribbons.get(c.id)}" role="img" aria-label="Ruban ${tabName(ribbons.get(c.id) ).toLowerCase()}"></i>` : ""}</small></span></button>`;
       }
       if (!items.length) html = `<div class="more">Aucun commentaire dans ce document.</div>`;
     }
@@ -9023,8 +9074,8 @@
       nbox.innerHTML = `<textarea class="c-input" rows="1" placeholder="Ta note…" aria-label="${esc(`Ta note sur « ${clip(oneLine(bub.quote), 60)} »`)}"></textarea><span class="sep" aria-hidden="true"></span>`
         + `<button class="mini on" data-act="doc" aria-label="Faire retoucher par Claude" data-tooltip="Faire retoucher par Claude ↵">${ic("bot", 14)}</button>`
         + `<button class="mini" data-act="chat" aria-label="Ajouter au chat" data-tooltip="Ajouter le passage et ta note au chat ⌘↵">${ic("chat", 14)}</button>`;
-      const f = draftField()?.getBoundingClientRect();
-      showNbox(f ? new DOMRect(f.left - 4, f.top, f.width, f.height) : rect);
+      const f = draftField()?.closest(".cc")?.getBoundingClientRect();
+      showNbox(f || rect);
       paintDraftMarks();
       return;
     }
