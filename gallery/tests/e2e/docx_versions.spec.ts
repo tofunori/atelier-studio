@@ -469,6 +469,9 @@ test('docx: dans l\'app, le volet s\'élargit pour la liste sans déplacer la pa
   const wide = () => page.locator('#f').evaluate((f) => (f as HTMLElement).offsetWidth);
   let m = await mark(frame, [], edited[0]);
   await asks();
+  // L'horloge ne prend la place de rien d'utile : seule la loupe (⌘F) lui cède la sienne.
+  await expect(view.locator('#btnVer')).toBeVisible();
+  await expect(view.locator('#btnComment')).toBeVisible();
 
   // Pas de place : la liste passe sous la page, qui garde la sienne et ne se laisse pas couvrir.
   expect(await drift(frame, m, () => openList(view)), m.text).toBeLessThan(STILL);

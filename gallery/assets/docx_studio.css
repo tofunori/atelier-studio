@@ -120,8 +120,8 @@ body.hosted #btnNav,body.hosted #btnNav+.vs,.bar2:not(.in-table) .tbl{display:no
 .fold1 .far1,.fold2 .far2,.fold3 .far3,.fold4 .far4,.fold5 .far5,.fold6 .far6,.fold7 .far7,.fold8 .far8{display:none}
 .fold1 .w-style>span{width:64px}.fold1 .w-font>span{width:80px}
 /* Un mot cède la place à son dessin. */
-.dd>.alt,.fold1 #ddTable>span,.fold4 #ddView>span:not(.alt){display:none}
-.fold1 #ddTable>.alt,.fold4 #ddView>.alt{display:flex}
+.dd>.alt,.fold1 #ddTable>span,.fold6 #ddView>span:not(.alt){display:none}
+.fold1 #ddTable>.alt,.fold6 #ddView>.alt{display:flex}
 .dd>.alt svg{color:var(--text-secondary)}
 
 /* ---- boutons ---- */

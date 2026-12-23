@@ -264,7 +264,7 @@ const TOOLS: [string, string][] = [
 ];
 test('docx: trop étroite, la barre se replie : tout tient, et « … » rend ce qui manque', async ({page, project}) => {
   await open(page, project, 1400);
-  for (const width of [1400, 900, 760, 640, 520, 440, 380]) {
+  for (const width of [1400, 900, 760, 640, 600, 570, 540, 520, 440, 380]) {
     await page.setViewportSize({width, height: 900});
     for (const cell of [false, true]) {
       await select(page, cell ? BAR.cell : BAR.one, cell ? 'Neige' : 'dôme', 1);

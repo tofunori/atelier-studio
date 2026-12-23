@@ -4772,12 +4772,12 @@
   const inked = (icon        ) => `<span class="ic">${icon}<i class="tint"></i></span>`;
   fmtbar.innerHTML = kb(`<div class="bar bar1">
     <button class="ib on" id="btnNav" aria-label="Plan et commentaires" aria-pressed="true" data-tooltip="Plan et commentaires">${ic("plan")}</button>
-    <span class="vs far4"></span>
-    <button class="ib far3" id="btnUndo" aria-label="Annuler" data-tooltip="Annuler (⌘Z)">${ic("undo")}</button>
-    <button class="ib far3" id="btnRedo" aria-label="Rétablir" data-tooltip="Rétablir (⇧⌘Z)">${ic("redo")}</button>
-    <span class="vs far3"></span>
+    <span class="vs far6"></span>
+    <button class="ib far5" id="btnUndo" aria-label="Annuler" data-tooltip="Annuler (⌘Z)">${ic("undo")}</button>
+    <button class="ib far5" id="btnRedo" aria-label="Rétablir" data-tooltip="Rétablir (⇧⌘Z)">${ic("redo")}</button>
+    <span class="vs far5"></span>
     <button class="dd" id="ddView" aria-haspopup="menu" data-tooltip="Affichage"><span class="alt">${ic("eye")}</span><span>Révision</span>${ic("down", 12)}</button>
-    <span class="vs far4"></span>
+    <span class="vs far6"></span>
     <button class="ib" id="navPrev" aria-label="Précédente" data-tooltip="Précédente (⌥⌘↑)">${ic("up")}</button>
     <button class="cnt" id="revMenu" aria-haspopup="menu" data-tooltip="Parcourir, trier, tout accepter, versions"></button>
     <button class="ib" id="navNext" aria-label="Suivante" data-tooltip="Suivante (⌥⌘↓)">${ic("down")}</button>
@@ -4785,9 +4785,9 @@
     <span class="sp"></span>
     <button class="ib far2" id="btnFind" aria-label="Rechercher" data-tooltip="Rechercher et remplacer (⌘F)">${ic("search")}</button>
     <span class="vs far2"></span>
-    <button class="ib far2" id="btnComment" aria-label="Commenter" data-tooltip="Commenter la sélection (⌥⌘A)">${ic("msgPlus")}</button>
-    <button class="track far5 on" id="btnTrack" aria-label="Suivi" aria-pressed="true" data-tooltip="Suivi des modifications (⇧⌘E) : chaque retouche reste visible dans Word"><span class="sw"><i></i></span><span class="far1">Suivi</span></button>
-    <button class="ib far3" id="btnVer" aria-label="Versions" aria-pressed="false" data-tooltip="Versions du document">${ic("hist")}</button>
+    <button class="ib far3" id="btnComment" aria-label="Commenter" data-tooltip="Commenter la sélection (⌥⌘A)">${ic("msgPlus")}</button>
+    <button class="track far7 on" id="btnTrack" aria-label="Suivi" aria-pressed="true" data-tooltip="Suivi des modifications (⇧⌘E) : chaque retouche reste visible dans Word"><span class="sw"><i></i></span><span class="far1">Suivi</span></button>
+    <button class="ib far4" id="btnVer" aria-label="Versions" aria-pressed="false" data-tooltip="Versions du document">${ic("hist")}</button>
     <button class="ib lanebtn" id="btnLane" aria-label="Marge de révision" aria-pressed="false" data-tooltip="Afficher la marge (⇧⌘M)">${ic("marge")}<span class="n" id="laneN"></span></button>
   </div><div class="bar bar2">
     <button class="dd w-style" id="ddStyle" aria-haspopup="menu" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
@@ -5433,7 +5433,7 @@
     return n;
   }
   function foldBars() {
-    const n = fold(row1, 5);
+    const n = fold(row1, 7);
     fold(row2, 8, (k) => $("btnOver").classList.toggle("show", n > 1 || k > 1));
   }
   /** Ce que la barre a replié, dans son ordre. */
@@ -5446,7 +5446,7 @@
       ] : [],
       gone("btnFind") ? [
         { label: "Rechercher", icon: ic("search", 14), key: "⌘F", run: () => openFind() },
-        { label: "Commenter la sélection", icon: ic("msgPlus", 14), key: "⌥⌘A", disabled, run: () => askComment() },
+        ...(gone("btnComment") ? [{ label: "Commenter la sélection", icon: ic("msgPlus", 14), key: "⌥⌘A", disabled, run: () => askComment() }] : []),
         ...(gone("btnTrack") ? [{ label: "Suivi des modifications", icon: ic("pen", 14), key: "⇧⌘E", on: tracked, run: () => $("btnTrack").click() }] : []),
         ...(gone("btnVer") ? [{ label: "Versions", icon: ic("hist", 14), on: verOn, run: () => verBtn.click() }] : []),
       ] : [],
