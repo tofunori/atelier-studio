@@ -360,3 +360,34 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   neuve. Preuve, avec l'essai neuf qui rend chaque réponse au mauvais moment, dans
   Chromium : 6 échecs sur 6 avant, le même élément et les mêmes tailles, 0 sur 40
   après avec 8 workers. Pas rejoué sur macOS avant la CI.
+
+### `rust/crates/atelier-runtime/src/server_socket_tests.rs` — `synchronous_read_timeout_keeps_budget_until_os_work_finishes_across_reconnect`
+
+- **Vu** : run 51429232834 (PR #308, job `linux`), le 2026-12-23.
+- **Symptôme** : `left: String("error") right: "history"`.
+- **Cause** : l'essai. Il donne 50 ms à chaque lecture pour montrer qu'une
+  lecture bloquée rend la main. Ses deux lectures ordinaires (`listThreads` puis
+  `getHistory`) ont le même délai, qu'une machine chargée peut dépasser.
+- **Statut** : corrigé le 2026-12-23. L'essai redemande ces deux lectures tant
+  que la réponse est `REQUEST_TIMEOUT`, dix secondes au plus.
+- **Mesures** (binaire seul, 3 instances par tour) : jamais reproduit ici avec le
+  délai de 50 ms, 162 passages sur 162 sous charge. Avec un délai de 2 ms et
+  6 boucles CPU, ces deux lectures échouent 12 fois sur 42 avant, 0 sur 42 après ;
+  les autres échecs (6 et 8) viennent de ce délai, qui expire avant que les huit
+  lectures bloquées aient commencé. Essai livré, 8 boucles : 36 sur 36.
+
+### `gallery/tests/e2e/latex_reading_rest.spec.ts` — « scrolling far into what has not taken shape yet never shows a sleeping block, nor a jump » (projet `webkit-pdf-refresh`)
+
+- **Vu** : run 51429232834 (PR #308, e2e 1/2), le 2026-12-23.
+- **Symptôme** : le bloc suivi monte de 403 px après la première image, puis ne
+  bouge plus.
+- **Cause** : l'essai. Il choisissait le bloc à suivre pendant que l'image se
+  prépare, avant que la page ait repris sa place. Il a suivi une figure juste
+  au-dessus du paragraphe lu. La page tient ce paragraphe, et la figure grandit
+  vers le haut quand son image arrive (403 px).
+- **Statut** : corrigé le 2026-12-23. Le bloc se choisit dans la première image
+  peinte, et la sonde qui filme passe après tous les observateurs de la page.
+- **Mesures** : cause déduite des positions du run, pas reproduite : 0 échec sur
+  plus de 150 films dans WebKitGTK. Après : 6 essais sur 6 dans Chromium, 6 films
+  sur 6 dans WebKitGTK, et l'essai échoue toujours si la page cesse de reprendre
+  sa place.

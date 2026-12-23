@@ -35,9 +35,9 @@ const CARD = '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="420"><
 interface Shot {top: number; seen: number; asleep: number}
 type ReadingWindow = Window & {
   cm: {setCursor(place: {line: number; ch: number}): void; scrollIntoView(place: {line: number; ch: number}, margin: number): void};
-  /** Le paragraphe qui commence par ce mot, ou le bloc au milieu de l'écran. */
-  follow(word?: string): HTMLElement;
-  film(block: HTMLElement): void; cut(): Shot[];
+  /** Filme le paragraphe qui commence par ce mot, ou le bloc que la première
+   *  image montre au milieu de l'écran. */
+  film(word?: string): void; cut(): Shot[];
 };
 
 async function openThesis(page: Page, run: (frame: Frame) => Promise<void>, rests = true) {
@@ -58,7 +58,7 @@ async function openThesis(page: Page, run: (frame: Frame) => Promise<void>, rest
     await expect.poll(() => frame.evaluate(() => (window as unknown as {__ENGINE?: string}).__ENGINE === 'cm6' && !!document.querySelector('.cm-content')).catch(() => false)).toBe(true);
     await frame.evaluate((line) => {
       const page = window as unknown as ReadingWindow, pane = document.getElementById('right')!, prose = document.getElementById('texread')!;
-      page.follow = (word) => {
+      const follow = (word?: string): HTMLElement => {
         const middle = pane.getBoundingClientRect().top + pane.clientHeight / 2;
         return [...prose.querySelectorAll<HTMLElement>(':scope > :is(p, ul, ol, figure, h2)')].find((node) => word ? node.textContent!.startsWith(word) : node.firstChild && node.getBoundingClientRect().bottom > middle)!;
       };
@@ -66,17 +66,20 @@ async function openThesis(page: Page, run: (frame: Frame) => Promise<void>, rest
         const screen = pane.getBoundingClientRect(), resting = [...prose.querySelectorAll('.tr-rest')].map((node) => node.getBoundingClientRect());
         return {top: Math.round(block.getBoundingClientRect().top * 100) / 100, asleep: resting.length, seen: resting.filter((box) => box.bottom > screen.top && box.top < screen.bottom).length};
       };
-      page.film = (block) => {
-        // Une sonde qui change de taille à chaque image : son observateur, créé
-        // le dernier, passe après ceux de la page et juste avant la peinture.
-        const probe = document.body.appendChild(document.createElement('i')), shots: Shot[] = [];
+      page.film = (word) => {
+        // Une sonde change de taille à chaque image, et change alors celle d'une
+        // autre, plus profonde : les observateurs de la page sont tous passés
+        // quand la seconde est vue, juste avant la peinture.
+        const probe = document.body.appendChild(document.createElement('i')), last = probe.appendChild(document.createElement('i')), shots: Shot[] = [];
         probe.style.cssText = 'position:fixed;left:0;top:0;height:1px;visibility:hidden';
-        const observer = new ResizeObserver(() => { shots.push(shot(block)); });
+        last.style.cssText = 'position:absolute;height:1px';
+        let turn = 0, on = true, block: HTMLElement | null = null;
+        const painted = new ResizeObserver(() => { block ??= follow(word); shots.push(shot(block)); });
+        const observer = new ResizeObserver(() => { last.style.width = `${++turn}px`; painted.observe(last); });
         observer.observe(probe);
-        let turn = 0, on = true;
-        const step = () => { if (on) { probe.style.width = `${1 + (++turn & 1)}px`; requestAnimationFrame(step); } };
+        const step = () => { if (on) { probe.style.width = `${1 + (turn & 1)}px`; requestAnimationFrame(step); } };
         requestAnimationFrame(step);
-        page.cut = () => { on = false; observer.disconnect(); probe.remove(); return shots; };
+        page.cut = () => { on = false; observer.disconnect(); painted.disconnect(); probe.remove(); return shots; };
       };
       page.cm.setCursor({line, ch: 0});
       page.cm.scrollIntoView({line, ch: 0}, 300);
@@ -91,7 +94,7 @@ const filmed = async (frame: Frame, button: string): Promise<Shot[]> => {
   await frame.evaluate(([button, word]) => {
     const page = window as unknown as ReadingWindow;
     document.querySelector<HTMLElement>(button!)!.click();
-    page.film(page.follow(word));
+    page.film(word);
   }, [button, word(MIDDLE)]);
   await frame.waitForTimeout(300);
   await awake(frame);
@@ -101,7 +104,7 @@ const filmed = async (frame: Frame, button: string): Promise<Shot[]> => {
 const still = (shots: readonly Shot[]) => {
   expect(shots.length).toBeGreaterThan(5);
   expect(shots.filter(({seen}) => seen > 0)).toEqual([]);
-  expect(shots.filter(({top}) => Math.abs(top - shots[0]!.top) > 1)).toEqual([]);
+  expect(shots.filter(({top}) => Math.abs(top - shots[0]!.top) > 1), `parti de ${JSON.stringify(shots[0])}`).toEqual([]);
 };
 
 test('latex reading rest: a whole thesis opens on the sentence you read, and nothing moves while the rest takes shape', async ({page}) => {
@@ -138,7 +141,7 @@ test('latex reading rest: scrolling far into what has not taken shape yet never 
         const page = window as unknown as ReadingWindow, pane = document.getElementById('right')!, next = () => new Promise(requestAnimationFrame);
         pane.scrollTop = part * pane.scrollHeight;
         await next(); await next();
-        page.film(page.follow());
+        page.film();
       }, part);
       await page.waitForTimeout(250);
       still(await frame.evaluate(() => (window as unknown as ReadingWindow).cut()));
