@@ -328,6 +328,10 @@ body.c-spot:not(.no-margin) .cmt:not(.on):not(.done){background:color-mix(in srg
 ::highlight(docx-find){background-color:var(--doc-find)}
 ::highlight(docx-findcur){background-color:var(--doc-find-cur)}
 ::highlight(docx-draft){background-color:var(--doc-note-on)}
+/* Le passage où agit une petite fenêtre, pendant qu'elle a le clavier. */
+::highlight(docx-held){background-color:color-mix(in srgb,var(--doc-sel) 30%,transparent)}
+/* ⌘ tenu (Ctrl hors du Mac) : un clic sur un lien l'ouvre. */
+body.d-follow #paper [data-link]{cursor:pointer}
 .chip{border-radius:6px;padding:0 4px;background:color-mix(in srgb,currentColor 7%,transparent);white-space:nowrap}
 .chip.fld{white-space:inherit;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .chip[data-field="page"],.chip[data-field="numpages"],.chip[data-field="sectionpages"]{background:none;padding:0}
@@ -592,6 +596,8 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 #leader.on{opacity:.55}
 
 /* ---- menus (modèle commun d'Atelier : sans bordure, ombre douce) ---- */
+/* En sombre, un fond de contrôle plein se confond avec une surface élevée : filets et fonds y sont translucides, comme sur la barre. */
+.menu,.pop,.find{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
 .menu{position:fixed;z-index:var(--z-popover,120);min-width:180px;max-height:60vh;overflow:auto;padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);opacity:0;transform:translateY(-4px);transition:opacity 120ms ease-out,transform 120ms ease-out;pointer-events:none}
 .menu.show{opacity:1;transform:none;pointer-events:auto}
 .mi{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;font-weight:400;color:var(--text-primary);text-align:left;cursor:pointer;white-space:nowrap}
@@ -635,6 +641,10 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 .pop.show{visibility:visible;opacity:1;transform:none;pointer-events:auto;transition:opacity 120ms ease-out,transform 120ms ease-out}
 .pop .c-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:12px}
 .pop label{display:block;font-size:12px;color:var(--text-muted)}
+/* Un champ et son nom, sur une ligne. */
+.pop .p-f{display:grid;grid-template-columns:48px minmax(0,1fr);align-items:center;gap:12px}
+.pop .p-f+.p-f{margin-top:8px}
+.pop .p-f input{margin:0}
 .pop .p-page{display:flex;align-items:center;gap:8px;white-space:nowrap}
 .pop .p-page input{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 .p-count{width:100%;border-spacing:0;font-size:12px;color:var(--text-muted)}

@@ -276,6 +276,7 @@
     verif: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="m8.5 11 1.8 1.8 3.2-3.4"/>',
     // Ouvrir ailleurs (Microsoft Word).
     ext: '<path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/><path d="m21 3-9 9"/><path d="M15 3h6v6"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
     // Arrêter (brouillon de l'agent) : carré plein, comme l'arrêt du chat.
     again: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
     pen: '<path d="M12 20h9"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.4 18.6a2 2 0 0 1-.9.5l-2.9.8.8-2.9a2 2 0 0 1 .5-.9z"/>',
@@ -946,7 +947,11 @@
       node.dataset.len = String(len);
       if (chip) node.dataset.chip = "1";
       if (s.kind === "field") node.dataset.field = s.label || "";
-      if (s.link) node.dataset.link = s.link;
+      if (s.link) {
+        const tip = linkTip(s.link);
+        node.dataset.link = s.link;
+        if (tip) node.title = node.title ? `${node.title}\n${tip}` : tip;
+      }
       if (s.ghost && s.change === undefined) {
         // Sans suivi, ce qu'on tape a tout de suite l'air du texte autour.
         if (s.rev) {
@@ -2835,13 +2840,15 @@
    *  ajouter des paragraphes ou des mots avant elle. */
   function selIn(next: Model): Sel | null {
     const s = readSel();
-    if (!s || !model) return s;
-    const was = model.paragraphs;
+    return s && model ? selFrom(model.paragraphs, next.paragraphs, s) : s;
+  }
+  /** Une sélection relevée quand les paragraphes étaient `was`, dans ceux de `now`. */
+  function selFrom(was: Para[], now: Para[], s: Sel): Sel {
     const at = (pos: Pos): Pos => {
       const p = was[pos.idx];
-      if (!p) return pos;
-      const idx = homeOf(was, next.paragraphs, pos.idx);
-      const q = next.paragraphs[idx];
+      if (!p || was === now) return pos;
+      const idx = homeOf(was, now, pos.idx);
+      const q = now[idx];
       return { idx, off: !q || q.text === p.text ? pos.off : shiftedAt(Array.from(p.text), Array.from(q.text), pos.off) };
     };
     const a = at(s.a);
@@ -2904,6 +2911,7 @@
     redraw(prev, bars);
     if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     if (draft) rebaseSeg(draft);
+    if (popOn) { paintHeld(); seatPop(); }
     renderCards();
     figSync();
     renderStatus();
@@ -3041,7 +3049,7 @@
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF: Record<string, string[]> = {
     insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], split: ["at"],
-    replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"],
+    replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"], link: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
   const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column"]);
@@ -3198,10 +3206,11 @@
     return out;
   }
   /** Le lien où se passe ce qui va de `s` à `e`. Il ne grandit que par le
-   *  milieu : à ses bords, on écrit à côté, comme dans Word. */
-  function linkAt(segs: Seg[], s: number, e = s): { url: string; s: number; e: number } | null {
+   *  milieu : à ses bords, on écrit à côté, comme dans Word. Mais c'est bien
+   *  lui qu'on y ouvre ou qu'on y change (`edge`). */
+  function linkAt(segs: Seg[], s: number, e = s, edge = false): { url: string; s: number; e: number } | null {
     let o = 0, l: { url: string; s: number; e: number } | null = null;
-    const holds = () => l && l.s <= s && e <= l.e && (s < e || (l.s < s && s < l.e));
+    const holds = () => l && l.s <= s && e <= l.e && (edge || s < e || (l.s < s && s < l.e));
     for (const g of segs) {
       const len = segLen(g);
       if (!len) continue;
@@ -4112,9 +4121,11 @@
       toggleRun(({ b: "b", i: "i", u: "u" } as Record<string, string>)[e.key.toLowerCase()]);
       return;
     }
-    // ⌘L ⌘E ⌘R ⌘J, comme Word. Sur le Mac, Ctrl+E reste « fin de ligne ».
-    const to = (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey) && !e.altKey && !e.shiftKey && ALIGN.find((a) => a[3] === `⌘${e.key.toUpperCase()}`);
+    // ⌘L ⌘E ⌘R ⌘J, ⌘K, comme Word. Sur le Mac, Ctrl+E reste « fin de ligne ».
+    const cmd = (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey) && !e.altKey && !e.shiftKey ? `⌘${e.key.toUpperCase()}` : "";
+    const to = ALIGN.find((a) => a[3] === cmd);
     if (to) { e.preventDefault(); applyPara({ align: to[0] }); return; }
+    if (cmd === "⌘K") { e.preventDefault(); askLink(); return; }
     if (e.key === "Tab" && !e.metaKey) {
       e.preventDefault();
       if (locked()) return;
@@ -5070,6 +5081,7 @@
   function insertItems(): Item[] {
     const off = locked() || !readSel(), note = !!currentPara()?.story;
     return [
+      { label: "Lien…", icon: ic("link", 14), key: "⌘K", disabled: off, run: askLink },
       { label: "Note de bas de page", icon: ic("footnote", 14), disabled: off || note, run: insertNote },
       { label: "Figure du projet…", icon: ic("image", 14), disabled: off, run: () => void figureMenu() },
       { label: "", sep: true },
@@ -5078,6 +5090,115 @@
     ];
   }
   tool("btnInsert", (at) => showMenu(at, insertItems()));
+
+  // ---- liens
+  // Une petite fenêtre sous le passage : l'adresse, et le texte qui la porte.
+  // Elle ne se ferme qu'une fois le lien posé, pour corriger une adresse que
+  // le moteur refuse. Le lien ne se suit pas ; son texte, oui.
+  /** Ce qu'Atelier ouvre : le web et le courriel. Un document ne lance ni fichier ni programme. */
+  const WEB = /^(https?:\/\/|mailto:)/i;
+  /** Une adresse comme on la lit : ses lettres accentuées plutôt que leur code. */
+  const readable = (url: string) => url.replace(/^mailto:([^?]+)$/i, "$1").replace(/(?:%[89A-F][0-9A-F])+/gi, (x) => {
+    try {
+      const s = decodeURIComponent(x);
+      return /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u.test(s) ? s : x;
+    } catch { return x; }
+  });
+  /** Ce qu'un lien dit au survol. */
+  const linkTip = (url: string) => (url.startsWith("#") ? "" : readable(url) + (WEB.test(url) ? `\n${MAC ? "⌘-clic" : "Ctrl+clic"} pour l'ouvrir` : ""));
+  /** Une adresse écrite en toutes lettres : site, DOI ou courriel. */
+  const ADDRESS = /^(https?:\/\/\S+|www\.\S+|(doi:)?10\.\d{4,9}\/\S+|[^\s@/]+@[^\s@/]+\.\p{L}{2,})$/iu;
+  function openLink(url: string) {
+    if (!WEB.test(url)) { status(url.startsWith("#") ? "Ce lien mène ailleurs dans le document : Atelier ne le suit pas encore." : "Atelier ouvre les sites (http, https) et les courriels, rien d'autre.", true); return; }
+    if (parent !== window) parent.postMessage({ type: "atelier-open-url", nonce: LANE_NONCE, url }, "*");
+    else window.open(url, "_blank", "noopener");
+  }
+  /** Où irait un lien posé au curseur : sur l'adresse écrite là, sinon sur son mot ; ailleurs, rien de choisi. */
+  function linkSpot(text: string, off: number): [number, number] {
+    const chars = Array.from(text);
+    let s = off, e = off;
+    while (s > 0 && !/\s/.test(chars[s - 1])) s--;
+    while (e < chars.length && !/\s/.test(chars[e])) e++;
+    while (s < off && /[(\[«<"'“‘]/.test(chars[s])) s++;
+    while (e > off && /[.,;:!?)\]»>"'”’]/.test(chars[e - 1])) e--;
+    if (ADDRESS.test(chars.slice(s, e).join(""))) return [s, e];
+    const [a, b] = wordBounds(text, off);
+    return a < off && off < b ? [a, b] : [off, off];
+  }
+  /** Pose un lien sur le passage, ou change celui où est le curseur (⌘K). */
+  function askLink() {
+    if (waits(askLink)) return;
+    const sel = pageSel();
+    if (!sel || !model) return;
+    const { idx } = sel.a, one = sel.b.idx === idx, segs = virtualSegments(idx), text = virtualText(idx);
+    const old = one ? linkAt(segs, sel.a.off, sel.b.off, true) : null;
+    const [s, e] = old ? [old.s, old.e] : one && collapsed(sel) ? linkSpot(text, sel.a.off) : [sel.a.off, sel.b.off];
+    const was = model.paragraphs, here: Sel = { a: { idx, off: s }, b: { idx: sel.b.idx, off: e } };
+    const on = () => selFrom(was, model!.paragraphs, here);
+    // Une figure, une note, une citation ou plusieurs paragraphes portent un lien, mais ne se récrivent pas ici.
+    let o = 0;
+    const bare = one && segs.every((g) => { const a = o; o += segLen(g); return g.kind === "text" || o <= s || a >= e; });
+    const shown = bare ? Array.from(text).slice(s, e).join("") : "";
+    const url = old ? readable(old.url) : ADDRESS.test(shown) ? shown : "";
+    const field = (name: string, value: string, more: string) => `<label class="p-f">${name}<input value="${esc(value)}" autocomplete="off" spellcheck="false" ${more}></label>`;
+    closeMenu();
+    hideSelbar();
+    if (!passBox(here)?.height) reveal(rangeOf(here));
+    showPopAt(() => passBox(on()), `${field("Adresse", url, 'placeholder="Site, DOI ou courriel"')}${bare ? field("Texte", shown, 'placeholder="Le même que l\'adresse"') : ""}<div class="c-foot">${
+      old ? `<button class="btn q" data-x="off">Retirer</button>${WEB.test(old.url) ? '<button class="btn q" data-x="go">Ouvrir</button>' : ""}` : ""}<button class="btn p" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Enregistrer</button></div>`, 344, on);
+    pop.setAttribute("aria-label", "Lien");
+    const [to, as] = Array.from(pop.querySelectorAll("input")) as (HTMLInputElement | undefined)[];
+    const button = (x: string) => pop.querySelector<HTMLButtonElement>(`[data-x="${x}"]`);
+    const ready = () => { button("send")!.disabled = !to!.value.trim(); };
+    to!.focus();
+    to!.select();
+    to!.addEventListener("input", ready);
+    ready();
+    let sent = false;
+    /** `next` vide retire le lien. */
+    const put = (next: string) => {
+      if (sent) return;
+      sent = true;
+      const words = as && next && (as.value !== shown || s === e) && as.value.trim() ? { text: as.value } : {};
+      structural(async () => {
+        const { a, b } = on(), ops: Op[] = [];
+        for (let k = a.idx; k <= b.idx; k++) {
+          const start = k === a.idx ? a.off : 0, end = k === b.idx ? b.off : cp(virtualText(k));
+          if (one || start < end) ops.push({ op: "link", paragraph: ref(k), start, end, url: next, ...words });
+        }
+        sent = await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, (m, r) => {
+          // Posé, on écrit à la suite ; retiré, ou sur plusieurs paragraphes, rien ne bouge.
+          const back = one && next ? { a: { idx: a.idx, off: r.end }, b: { idx: a.idx, off: r.end } } : popSel();
+          hidePop(false);
+          paper.focus({ preventScroll: true });
+          return back;
+        });
+        if (!sent) { to!.focus(); to!.select(); }
+      });
+    };
+    const save = () => { if (to!.value.trim()) put(old && to!.value === url ? old.url : to!.value); };
+    button("send")!.addEventListener("click", save);
+    button("cancel")!.addEventListener("click", () => hidePop());
+    button("off")?.addEventListener("click", () => put(""));
+    button("go")?.addEventListener("click", () => { hidePop(); openLink(old!.url); });
+    pop.querySelectorAll("input").forEach((i) => i.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.isComposing) save();
+      else if (ev.key === "Escape") { ev.stopPropagation(); hidePop(); }
+    }));
+  }
+  /** Le lien sous le pointeur, à suivre avec ⌘ (Ctrl hors du Mac). */
+  const follows = (e: MouseEvent | KeyboardEvent) => (MAC ? e.metaKey : e.ctrlKey);
+  paper.addEventListener("click", (e) => {
+    const url = follows(e) && (e.target as Element).closest<HTMLElement>("[data-link]")?.dataset.link;
+    if (!url || !WEB.test(url)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    openLink(url);
+  }, true);
+  // La main se montre sur un lien dès que la touche est tenue.
+  const hand = (e: MouseEvent | KeyboardEvent) => document.body.classList.toggle("d-follow", follows(e));
+  for (const k of ["keydown", "keyup", "mousemove"] as const) window.addEventListener(k, hand, { capture: true, passive: true });
+  window.addEventListener("blur", () => document.body.classList.remove("d-follow"));
   tool("ddTable", (at) => showMenu(at, tableItems()));
 
   type View = "revue" | "final" | "original";
@@ -6879,8 +7000,10 @@
   const highlights = () => (CSS as unknown as { highlights: Highlights }).highlights;
   const makeHighlight = (ranges: Range[]) => new (window as unknown as { Highlight: new (...r: Range[]) => unknown }).Highlight(...ranges);
   /** Plage DOM d'un passage (paragraphe, début, fin en caractères). */
-  function rangeAt(idx: number, s: number, e: number): Range | null {
-    const a = domOf({ idx, off: s }), b = domOf({ idx, off: e });
+  const rangeAt = (idx: number, s: number, e: number) => rangeOf({ a: { idx, off: s }, b: { idx, off: e } });
+  /** Plage DOM d'une sélection, d'un paragraphe à l'autre s'il le faut. */
+  function rangeOf(sel: Sel): Range | null {
+    const a = domOf(sel.a), b = domOf(sel.b);
     if (!a || !b) return null;
     const r = document.createRange();
     try { r.setStart(a.node, a.offset); r.setEnd(b.node, b.offset); } catch { return null; }
@@ -7428,7 +7551,7 @@
   function figAlt() {
     if (!fig || !model) return;
     const seg = figSeg(fig);
-    showPopAt(figCap.getBoundingClientRect(), `<label>Texte de remplacement (lu par les lecteurs d'écran, gardé dans le .docx)<input value="${esc(seg?.alt || "")}"></label><div class="c-foot"><button class="btn" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Enregistrer</button></div>`);
+    showPopAt(() => figCap.getBoundingClientRect(), `<label>Texte de remplacement (lu par les lecteurs d'écran, gardé dans le .docx)<input value="${esc(seg?.alt || "")}"></label><div class="c-foot"><button class="btn" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Enregistrer</button></div>`);
     const input = pop.querySelector("input")!;
     input.focus();
     input.select();
@@ -7855,13 +7978,25 @@
   /** Rectangle du curseur (ou de la citation visée) pour placer la palette. */
   function caretBox(): DOMRect | null {
     const s = getSelection();
-    if (!s || !s.rangeCount) return null;
-    const r = s.getRangeAt(0).cloneRange();
+    return s && s.rangeCount ? spotBox(s.getRangeAt(0)) : null;
+  }
+  /** Cadre du début d'une plage. */
+  function spotBox(range: Range): DOMRect | null {
+    const r = range.cloneRange();
     r.collapse(true);
     const rects = r.getClientRects();
     if (rects.length) return rects[0];
     const el = (r.startContainer instanceof Element ? r.startContainer : r.startContainer.parentElement) as HTMLElement | null;
     return el ? el.getBoundingClientRect() : null;
+  }
+  /** Cadre d'un passage, ou de la place du curseur, ramené à la vue ; `null` s'il dort, loin d'elle. */
+  function passBox(sel: Sel): DOMRect | null {
+    const range = rangeOf(sel);
+    if (!range || (!awake(range.startContainer.parentElement) && !awake(range.endContainer.parentElement))) return null;
+    const r = collapsed(sel) ? spotBox(range) : selBox(range);
+    if (!r) return null;
+    const v = scroller.getBoundingClientRect(), top = clamp(r.top, v.top, v.bottom);
+    return new DOMRect(r.left, top, r.width, clamp(r.bottom, v.top, v.bottom) - top);
   }
   function placeCite() {
     if (!citeAt) return;
@@ -8287,6 +8422,7 @@
     if (bub.classList.contains("show")) placeBubble();
     if (document.body.classList.contains("no-lane")) placePop();
     if (selbarOn) placeSelbar();
+    if (popOn) seatPop();
     if (!spyFrame) spyFrame = requestAnimationFrame(() => { spyFrame = 0; wakeNear(); dealNear(); spy(); });
   }, { passive: true });
 
@@ -8308,39 +8444,73 @@
   // Entrée valide un champ, et la page reprend le clavier pendant la touche
   // même : sans cela, elle recevrait aussi une ligne de plus.
   pop.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); }, true);
-  /** Ce qui avait le clavier quand la petite fenêtre s'est ouverte, et le reprend. */
-  let popBack: { el: HTMLElement; sel: Sel | null } | null = null;
+  pop.setAttribute("role", "dialog");
+  // Tab tourne dans la petite fenêtre, boutons compris (Safari les saute).
+  pop.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
+    const l = Array.from(pop.querySelectorAll<HTMLElement>("input, button:not(:disabled)")), k = l.indexOf(document.activeElement as HTMLElement);
+    if (!l.length) return;
+    e.preventDefault();
+    const next = l[(k + (e.shiftKey ? l.length - 1 : 1)) % l.length];
+    next.focus();
+    if (next instanceof HTMLInputElement) next.select();
+  });
+  /** Ce qui avait le clavier quand la petite fenêtre s'est ouverte, et le reprend ; `was` : les paragraphes d'alors. */
+  let popBack: { el: HTMLElement; sel: Sel | null; was: Para[] } | null = null;
+  /** La sélection qu'avait la page, là où elle est maintenant. */
+  const popSel = (): Sel | null => (popBack?.sel && model ? selFrom(popBack.was, model.paragraphs, popBack.sel) : null);
+  /** Le passage où elle agit : il reste teinté tant qu'elle a le clavier. */
+  let popOn: (() => Sel) | null = null;
+  function paintHeld() {
+    if (!HL) return;
+    const r = popOn && rangeOf(popOn());
+    if (r && !r.collapsed) highlights().set("docx-held", makeHighlight([r])); else highlights().delete("docx-held");
+  }
+  /** Le cadre sous lequel elle se tient ; celui d'un passage se relit quand la page défile. */
+  let popSeat: () => DOMRect | null = () => null;
+  function seatPop() {
+    const r = pop.classList.contains("show") && popSeat();
+    if (!r) return;
+    const h = pop.offsetHeight, w = pop.offsetWidth, last = Math.max(8, innerHeight - h - 8), over = r.top - h - 8;
+    pop.style.top = `${r.bottom + 8 <= last ? r.bottom + 8 : over >= 8 ? over : last}px`;
+    pop.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left))}px`;
+  }
+  addEventListener("resize", seatPop);
   /** Le bouton qui l'a ouverte, et celui dont le clic vient de la fermer. */
   let popFrom: HTMLElement | null = null, popShut: HTMLElement | null = null;
   function hidePop(refocus = true) {
-    const back = popBack, inside = pop.contains(document.activeElement);
+    const back = popBack, sel = popSel(), inside = pop.contains(document.activeElement);
     popBack = null;
+    popOn = null;
+    paintHeld();
     pop.classList.remove("show");
     popFrom?.classList.remove("open");
     popFrom?.setAttribute("aria-expanded", "false");
     popFrom = null;
     if (!back || !inside || !refocus) return;
     back.el.focus({ preventScroll: true });
-    if (back.sel) setCaret(back.sel.a, collapsed(back.sel) ? undefined : back.sel.b);
+    if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
   }
-  /** Petite fenêtre sous un bouton ou un passage ; au-dessus, faute de place. */
-  function showPopAt(rect: DOMRect, html: string, width = 300) {
+  /** Petite fenêtre sous un bouton ou un passage (`on`) ; au-dessus, faute de place. */
+  function showPopAt(seat: () => DOMRect | null, html: string, width = 300, on?: () => Sel) {
     const had = document.activeElement as HTMLElement | null;
     if (popFrom) hidePop(false);
-    if (!pop.contains(had)) popBack = had && had !== document.body ? { el: had, sel: had === paper ? readSel() : null } : null;
+    if (!pop.contains(had)) popBack = had && had !== document.body ? { el: had, sel: had === paper ? readSel() : null, was: model?.paragraphs || [] } : null;
     pop.innerHTML = html;
+    pop.removeAttribute("aria-label");
     pop.style.width = `${width}px`;
     pop.classList.add("show");
-    const h = pop.offsetHeight, under = rect.bottom + 8;
-    pop.style.top = `${under + h <= innerHeight - 8 ? under : Math.max(8, rect.top - h - 8)}px`;
-    pop.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, rect.left))}px`;
+    popSeat = seat;
+    seatPop();
+    popOn = on || null;
+    paintHeld();
   }
   /** La petite fenêtre d'un bouton ; un second clic la referme (rend alors `false`). */
   function popUnder(from: HTMLElement, html: string, width?: number): boolean {
     const again = popShut === from || popFrom === from;
     popShut = null;
     if (again) { hidePop(); return false; }
-    showPopAt(from.getBoundingClientRect(), html, width);
+    showPopAt(() => from.getBoundingClientRect(), html, width);
     popFrom = from;
     from.classList.add("open");
     from.setAttribute("aria-expanded", "true");

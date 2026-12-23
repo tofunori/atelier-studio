@@ -135,7 +135,7 @@ import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
 import { pushEvidencePins, requestEvidencePins } from "./lib/evidencePins";
 import { selectEvictableThreads } from "./lib/threadEviction";
 import { openFileRef } from "./components/chat/md";
-import { openPath } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl as openOutside } from "@tauri-apps/plugin-opener";
 import type { PaletteContext } from "./lib/palette";
 import type { Automation } from "./lib/automations";
 import { setDockBadge } from "./lib/dockBadge";
@@ -2685,6 +2685,9 @@ export default function App() {
       }
       if (data.type === "atelier-open-thread") {
         window.dispatchEvent(new CustomEvent("open-thread", { detail: { threadId: data.threadId } }));
+      }
+      if (data.type === "atelier-open-url") {
+        void openOutside(data.url).catch((error) => void showError(String(error)));
       }
       if (data.type === "atelier-open-tab" || data.type === "atelier-open-pdf") {
         let openUrl: string;

@@ -509,3 +509,157 @@ test('docx: la règle suit la feuille et la cellule du curseur ; la retirer ne d
   await pick(page, '#ddView', 'Règle');
   await onPaper();
 });
+
+/** La petite fenêtre ouverte : ses champs, ses boutons. */
+const small = (page: Page) => page.locator('.pop.show[role="dialog"]');
+const address = (page: Page) => small(page).getByLabel('Adresse');
+/** Les liens d'un paragraphe à l'écran : leur texte, leur adresse. */
+const links = (page: Page, idx: number) => page.evaluate((i) => {
+  const out: [string, string][] = [];
+  for (const el of document.querySelectorAll<HTMLElement>(`.d-p[data-idx="${i}"] [data-link]:not(.del)`)) {
+    const last = out[out.length - 1];
+    if (last && last[1] === el.dataset.link) last[0] += el.textContent; else out.push([el.textContent!, el.dataset.link!]);
+  }
+  return out;
+}, idx);
+
+test("docx: ⌘K pose un lien, le change et le retire ; la page reprend le clavier où il était", async ({page, project}) => {
+  await open(page, project);
+  const said = () => disk(page, project).then((m) => m.paragraphs[BAR.one].segments.filter((s) => s.link && s.rev !== 'del').map((s) => [s.text, s.link]));
+  await select(page, BAR.one, 'dôme');
+  await page.keyboard.press(`${MOD}+k`);
+  await expect(address(page)).toBeFocused();
+  await expect(small(page).getByLabel('Texte')).toHaveValue('dôme');
+  await expect(small(page).getByRole('button', {name: 'Enregistrer'})).toBeDisabled();
+  await page.keyboard.type('exemple.ca/dôme');
+  await page.keyboard.press('Enter');
+  await expect(small(page)).toBeHidden();
+  await expect.poll(said).toEqual([['dôme', 'https://exemple.ca/d%C3%B4me']]);
+  // On écrit à la suite, hors du lien, et sans la ligne de plus que ferait l'Entrée du champ.
+  await page.keyboard.type(' neuf');
+  await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.one].text).toBe('Nettoyer le dôme neuf.');
+  expect(await links(page, BAR.one)).toEqual([['dôme', 'https://exemple.ca/d%C3%B4me']]);
+  // Le curseur dans le lien suffit : tout le lien se change, son adresse se lit avec ses accents.
+  await select(page, BAR.one, 'dôme', 2);
+  await page.keyboard.press(`${MOD}+k`);
+  await expect(address(page)).toHaveValue('https://exemple.ca/dôme');
+  await address(page).fill('10.1038/s41586-021-03436-z');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('capteur');
+  await page.keyboard.press('Enter');
+  await expect.poll(said).toEqual([['capteur', 'https://doi.org/10.1038/s41586-021-03436-z']]);
+  await expect.poll(() => links(page, BAR.one)).toEqual([['capteur', 'https://doi.org/10.1038/s41586-021-03436-z']]);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.one, chars: 0});
+  // Retiré, son texte reste, et le curseur aussi.
+  await select(page, BAR.one, 'capteur', 3);
+  await pick(page, '#btnInsert', 'Lien…');
+  await small(page).getByRole('button', {name: 'Retirer'}).click();
+  await expect.poll(said).toEqual([]);
+  await expect.poll(() => links(page, BAR.one)).toEqual([]);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.one, chars: 0});
+  await page.keyboard.type('X');
+  await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.one].text).toBe('Nettoyer le capXteur neuf.');
+});
+
+test('docx: une adresse refusée se corrige sur place ; Échap rend le passage choisi', async ({page, project}) => {
+  await open(page, project);
+  await select(page, BAR.two, 'niveau');
+  await page.keyboard.press(`${MOD}+k`);
+  await page.keyboard.type('file:///etc/passwd');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#toast')).toContainText('un lien mène à un site');
+  await expect(address(page)).toBeFocused();
+  await expect(address(page)).toHaveValue('file:///etc/passwd');
+  expect(await links(page, BAR.two)).toEqual([]);
+  await page.keyboard.type('marie.roy@exemple.ca');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => links(page, BAR.two)).toEqual([['niveau', 'mailto:marie.roy@exemple.ca']]);
+  // Tab reste dans la fenêtre ; Échap rend la page, telle qu'on l'a quittée.
+  await select(page, BAR.three, 'pile');
+  await page.keyboard.press(`${MOD}+k`);
+  await page.keyboard.press('Shift+Tab');
+  await expect(small(page).getByRole('button', {name: 'Annuler'})).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(address(page)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(small(page)).toBeHidden();
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.three, chars: 4});
+  // Sur plusieurs paragraphes, un lien dans chacun ; leur texte ne se récrit pas d'ici.
+  await page.evaluate(([a, b]) => {
+    const text = (i: number) => document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    getSelection()!.setBaseAndExtent(text(a), 8, text(b), 5);
+  }, [BAR.three, BAR.four]);
+  await page.keyboard.press(`${MOD}+k`);
+  await expect(small(page).getByRole('textbox')).toHaveCount(1);
+  await page.keyboard.type('exemple.ca');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => [await links(page, BAR.three), await links(page, BAR.four)]).toEqual([[['la pile.', 'https://exemple.ca']], [['Noter', 'https://exemple.ca']]]);
+  await page.keyboard.press(`${MOD}+z`);
+  await expect.poll(async () => [await links(page, BAR.three), await links(page, BAR.four)]).toEqual([[], []]);
+});
+
+test("docx: la petite fenêtre d'un lien reste sous son passage, même quand l'agent écrit avant lui", async ({page, project}) => {
+  await open(page, project);
+  const gap = () => page.evaluate((i) => {
+    const w = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i.idx}"]`)!, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode() as Text | null; t; t = w.nextNode() as Text | null) {
+      const k = t.data.indexOf(i.word);
+      if (k < 0) continue;
+      const r = document.createRange(), box = document.querySelector('.pop.show[role="dialog"]')!.getBoundingClientRect();
+      r.setStart(t, k);
+      r.setEnd(t, k + i.word.length);
+      const at = r.getBoundingClientRect();
+      return [Math.round(box.left - at.left), Math.round(box.top - at.bottom)];
+    }
+    return null;
+  }, {idx: BAR.between, word: 'second'});
+  await select(page, BAR.between, 'second');
+  await page.keyboard.press(`${MOD}+k`);
+  await expect(address(page)).toBeFocused();
+  await expect.poll(gap).toEqual([0, 8]);
+  await page.locator('#scroll').evaluate((el) => { el.scrollTop += 120; });
+  await expect.poll(gap).toEqual([0, 8]);
+  // L'agent allonge un paragraphe plus haut : le passage descend, la fenêtre avec lui, et le lien se pose au bon endroit.
+  await page.keyboard.type('exemple.ca/capteur');
+  const {revision} = await disk(page, project) as Model & {revision: string};
+  const res = await page.request.post(`${project.url}/docx/op`, {data: {path: path.join(project.root, NAME), revision, author: 'Claude', tracked: true, op: {op: 'replace', find: 'écartés du calcul', with: 'écartés du calcul par une phrase écrite par l’agent, qui prend plus d’une ligne et pousse la suite de la page vers le bas'}}});
+  expect(res.ok(), await res.text()).toBe(true);
+  await expect(page.locator('#paper')).toContainText('écrite par l’agent', {timeout: 10_000});
+  await expect.poll(gap).toEqual([0, 8]);
+  await expect(address(page)).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => links(page, BAR.between)).toEqual([['second', 'https://exemple.ca/capteur']]);
+});
+
+test("docx: ⌘-clic ouvre le lien ; dans l'app, c'est elle qui l'ouvre", async ({page, project}) => {
+  await open(page, project);
+  await page.evaluate(() => {
+    const w = window as unknown as {asked: unknown[]};
+    w.asked = [];
+    window.open = (...a: unknown[]) => { w.asked.push(a[0]); return null; };
+  });
+  const asked = () => page.evaluate(() => (window as unknown as {asked: unknown[]}).asked);
+  const link = page.locator(`.d-p[data-idx="${BAR.link}"] [data-link]`).first();
+  await expect(link).toHaveAttribute('title', /^https:\/\/exemple\.ca\/releve\n(⌘-|Ctrl\+)clic pour l'ouvrir$/);
+  // Un clic y pose le curseur, comme ailleurs.
+  await link.click();
+  expect(await asked()).toEqual([]);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.link, chars: 0});
+  await page.keyboard.down(MOD);
+  await link.hover();
+  expect(await link.evaluate((el) => getComputedStyle(el).cursor)).toBe('pointer');
+  await link.click();
+  await page.keyboard.up(MOD);
+  expect(await asked()).toEqual(['https://exemple.ca/releve']);
+  expect(await link.evaluate((el) => getComputedStyle(el).cursor)).not.toBe('pointer');
+  await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:1000px;height:800px"></iframe><script>
+    window.asked = [];
+    addEventListener('message', (e) => { if (e.data?.type === 'atelier-open-url') window.asked.push(e.data); });
+  </script></body>`);
+  await page.locator('#f').evaluate((f: HTMLIFrameElement, url) => { f.src = url; }, `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}#atelier_nonce=essai`);
+  const inside = page.frameLocator('#f');
+  await inside.locator(`.d-p[data-idx="${BAR.link}"] [data-link]`).first().click();
+  await page.keyboard.press(`${MOD}+k`);
+  await inside.locator('.pop.show').getByRole('button', {name: 'Ouvrir'}).click();
+  await expect.poll(asked).toEqual([{type: 'atelier-open-url', nonce: 'essai', url: 'https://exemple.ca/releve'}]);
+});
