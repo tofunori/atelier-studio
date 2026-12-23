@@ -365,7 +365,7 @@ test('export and delete use selected files without mutating disk when endpoints 
     await expect(page.getByRole('alertdialog')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Déplacer 1 fichier dans la corbeille ?' })).toBeVisible();
     await expect(page.getByRole('alertdialog')).toContainText('Tu pourras le récupérer dans la corbeille.');
-    await page.locator('[data-gallery-confirm="accept"]').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Déplacer dans la corbeille' }).click();
     await expect.poll(() => calls.delete).toEqual({ rels: ['plot-beta.svg'] });
     await expect(page.locator('#grid')).not.toContainText('plot-beta.svg');
   });

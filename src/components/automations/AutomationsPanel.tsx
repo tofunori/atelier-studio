@@ -6,11 +6,8 @@ import { t } from "../../lib/i18n";
 import type { ProviderInfo } from "../../lib/providers";
 import type { Thread } from "../../lib/ws";
 import { ProviderIcon } from "../icons";
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-} from "../shadcn/alert-dialog";
 import { Button } from "../ui/Button";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { EmptyState } from "../ui/EmptyState";
 import { IconButton } from "../ui/IconButton";
 import { cx } from "../ui/internal";
@@ -193,20 +190,9 @@ export default function AutomationsPanel(p: {
         />
       )}
       {deleting && (
-        <AlertDialog open onOpenChange={(open) => { if (!open) setDeleting(null); }}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{s.deleteTitle(deleting.name)}</AlertDialogTitle>
-              <AlertDialogDescription>{s.deleteText}</AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t("action.cancel")}</AlertDialogCancel>
-              <AlertDialogAction variant="destructive" onClick={() => { actions.remove(deleting.id); setDeleting(null); }}>
-                {t("action.delete")}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <ConfirmDialog destructive title={s.deleteTitle(deleting.name)} description={s.deleteText}
+          confirmLabel={t("action.delete")} onCancel={() => setDeleting(null)}
+          onConfirm={() => { actions.remove(deleting.id); setDeleting(null); }} />
       )}
     </>
   );

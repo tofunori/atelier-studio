@@ -21,17 +21,8 @@ import {
   X,
 } from "lucide-react"
 
+import { ConfirmDialog } from "../../src/components/ui/ConfirmDialog"
 import { Button } from "@/components/shadcn/button"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/shadcn/alert-dialog"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -685,29 +676,11 @@ function GalleryConfirmDialog() {
     }
   }, [])
 
-  const presentation = request ? presentConfirmation(request) : null
-
+  if (!request) return null
+  const { acceptLabel, ...question } = presentConfirmation(request)
   return (
-    <AlertDialog open={Boolean(request)} onOpenChange={(nextOpen) => { if (!nextOpen) settle(false) }}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{presentation?.title}</AlertDialogTitle>
-          {presentation?.description && (
-            <AlertDialogDescription>{presentation.description}</AlertDialogDescription>
-          )}
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel onClick={() => settle(false)}>Annuler</AlertDialogCancel>
-          <AlertDialogAction
-            variant={presentation?.destructive ? "destructive" : "default"}
-            data-gallery-confirm="accept"
-            onClick={() => settle(true)}
-          >
-            {presentation?.acceptLabel || "Supprimer"}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog {...question} confirmLabel={acceptLabel || "Supprimer"} cancelLabel="Annuler"
+      onConfirm={() => settle(true)} onCancel={() => settle(false)} />
   )
 }
 

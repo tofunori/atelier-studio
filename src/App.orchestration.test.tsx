@@ -2074,7 +2074,7 @@ describe("orchestration App — caractérisation", () => {
 
     await push(sock, { type: "revertNeedsConfirm", threadId: "thread-A", reason: "modified", paths: ["fig/albedo.py"] });
     expect(screen.getByText(t("chat.revert-modified-title"))).toBeTruthy();
-    expect(screen.getByText("fig/albedo.py")).toBeTruthy();
+    expect(screen.getByTitle("fig/albedo.py")).toBeTruthy();
     await act(async () => {
       screen.getByRole("button", { name: t("chat.revert-anyway") }).click();
       await flushMicrotasks(4);

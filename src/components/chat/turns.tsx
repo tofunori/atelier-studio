@@ -335,14 +335,15 @@ export const UserTurn = memo(function UserTurn(p: {
         </MessageAction>
         <PinBtn pinned={p.pinned} onClick={() => p.onTogglePin(i, (figures.length && !bubbleText ? figures[0].name : bubbleText || e.text).slice(0, 44))} />
       </MessageFooter>}
-      <RevertConfirmDialog
-        open={revertAsked}
-        title={t("chat.revert-confirm-title")}
-        description={t("chat.revert-confirm-help")}
-        confirmLabel={t("chat.revert-confirm")}
-        onCancel={() => setRevertAsked(false)}
-        onConfirm={() => { setRevertAsked(false); p.onRevert(i, e.text, false); }}
-      />
+      {revertAsked && (
+        <RevertConfirmDialog
+          title={t("chat.revert-confirm-title")}
+          description={t("chat.revert-confirm-help")}
+          confirmLabel={t("chat.revert-confirm")}
+          onCancel={() => setRevertAsked(false)}
+          onConfirm={() => { setRevertAsked(false); p.onRevert(i, e.text, false); }}
+        />
+      )}
     </MessageContent>
     </Message>
   );

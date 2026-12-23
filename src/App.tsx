@@ -5294,15 +5294,16 @@ export default function App() {
           attachments: draft.attachments.filter(attachment => !attachment.pdfAnnotation),
         }))}
       /></LazyBoundary>}
-      <RevertConfirmDialog
-        open={revertQuestion != null}
-        title={t(revertQuestion?.reason === "unknown" ? "chat.revert-unknown-title" : "chat.revert-modified-title")}
-        description={t(revertQuestion?.reason === "unknown" ? "chat.revert-unknown-help" : "chat.revert-modified-help")}
-        confirmLabel={t("chat.revert-anyway")}
-        paths={revertQuestion?.paths}
-        onCancel={() => { setRevertQuestion(null); threadActions.cancelRevert(); }}
-        onConfirm={() => { setRevertQuestion(null); threadActions.confirmRevert(); }}
-      />
+      {revertQuestion && (
+        <RevertConfirmDialog
+          title={t(revertQuestion.reason === "unknown" ? "chat.revert-unknown-title" : "chat.revert-modified-title")}
+          description={t(revertQuestion.reason === "unknown" ? "chat.revert-unknown-help" : "chat.revert-modified-help")}
+          confirmLabel={t("chat.revert-anyway")}
+          paths={revertQuestion.paths}
+          onCancel={() => { setRevertQuestion(null); threadActions.cancelRevert(); }}
+          onConfirm={() => { setRevertQuestion(null); threadActions.confirmRevert(); }}
+        />
+      )}
       {newChatRequest && (
         <NewChatProviderDialog
           agents={newChatAgents(providerList, settings)}

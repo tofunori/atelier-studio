@@ -8,13 +8,10 @@ import { Group, Row } from "../primitives";
 import { agoText } from "../../../lib/dateText";
 import { t } from "../../../lib/i18n";
 import { Button, IconButton, InlineNotice, StatusBadge } from "../../ui";
+import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { DialogSurface } from "../../ui/DialogSurface";
 import { Spinner } from "../../ui/Spinner";
 import { showSuccess } from "../../ui/toast";
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
-} from "../../shadcn/alert-dialog";
 import { Input } from "../../shadcn/input";
 import {
   adminPageApi, isConnected, localSocketApi, pairingLink,
@@ -34,25 +31,14 @@ function DeviceRow({ device, onForget }: { device: RemoteDevice; onForget: () =>
     <Row title={device.name}
       desc={device.lastSeenAt ? text.lastSeen(agoText(device.lastSeenAt * 1000)) : text.neverSeen}>
       {connected && <StatusBadge status="success">{text.connected}</StatusBadge>}
-      <AlertDialog open={asking} onOpenChange={setAsking}>
-        <AlertDialogTrigger render={
-          <IconButton size="s" label={text.forgetDevice(device.name)} title={text.forget}>
-            <Trash2Icon />
-          </IconButton>
-        } />
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{text.forgetTitle(device.name)}</AlertDialogTitle>
-            <AlertDialogDescription>{text.forgetText}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("action.cancel")}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => { setAsking(false); onForget(); }}>
-              {text.forget}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <IconButton size="s" label={text.forgetDevice(device.name)} title={text.forget} onClick={() => setAsking(true)}>
+        <Trash2Icon />
+      </IconButton>
+      {asking && (
+        <ConfirmDialog destructive title={text.forgetTitle(device.name)} description={text.forgetText}
+          confirmLabel={text.forget} onCancel={() => setAsking(false)}
+          onConfirm={() => { setAsking(false); onForget(); }} />
+      )}
     </Row>
   );
 }
