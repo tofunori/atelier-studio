@@ -97,7 +97,7 @@ pub fn delete_range(docx: &mut Docx, paragraph: &str, start: usize, to: &str, en
     if start > first.text.chars().count() || sel.end > full || rest.as_ref().is_some_and(|t| end > t.text.chars().count()) {
         return err("sélection au-delà de la fin du paragraphe");
     }
-    let base = ink_at(&first, start, (sel.i, start) == (sel.j, sel.end));
+    let base = ink_at(&first, start, if sel.i == sel.j { sel.end } else { usize::MAX })?;
 
     let mut done = None;
     let mut after = sel.j + 1;
@@ -158,18 +158,19 @@ pub(crate) fn strike_raw(root_open: &str, raw: &str, id: u32, sig: &Signature) -
     Ok((out[root_open.len()..out.len() - close].to_string(), struck))
 }
 
-/// Mise en forme de ce qui remplace une sélection commencée en `at` : celle
-/// du premier caractère effacé, sinon du texte qui le précède, sinon de la
-/// marque de paragraphe. Si rien n'est effacé (`empty`), le texte qui précède
-/// passe d'abord, comme pour une frappe.
-fn ink_at(t: &Target, at: usize, empty: bool) -> String {
+/// Mise en forme de ce qui remplace une sélection commencée en `at` et finie
+/// en `to` (au-delà : dans un autre paragraphe) : celle du premier caractère
+/// effacé, sinon du texte qui le précède, sinon de la marque de paragraphe. Si
+/// rien n'est effacé, le texte qui précède passe d'abord, comme pour une
+/// frappe.
+fn ink_at(t: &Target, at: usize, to: usize) -> Result<String> {
     let starts = run_starts(t);
     let spans: Vec<(usize, usize, usize)> = starts.iter().enumerate().filter_map(|(ri, s)| s.map(|s| (ri, s, s + run_len(t, ri)))).collect();
-    let left = spans.iter().find(|(_, s, e)| empty && *s < at && at <= *e);
+    let left = spans.iter().find(|(_, s, e)| at == to && *s < at && at <= *e);
     let over = left.or_else(|| spans.iter().find(|(_, s, e)| *s <= at && at < *e));
     match over.or_else(|| spans.iter().rfind(|(_, s, e)| s < e && *e <= at)) {
-        Some((ri, _, _)) => t.inline.runs[*ri].rpr.clone(),
-        None => t.mark_rpr.clone(),
+        Some((ri, _, _)) => t.rpr_beside(*ri, &t.links_left(at, to)),
+        None => Ok(t.mark_rpr.clone()),
     }
 }
 

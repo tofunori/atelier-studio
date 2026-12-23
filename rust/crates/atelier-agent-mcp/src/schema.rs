@@ -228,8 +228,8 @@ pub fn compute_tool_definition() -> Value {
 }
 
 pub const DOCX_TOOL_NAME: &str = "atelier_docx";
-const DOCX_ACTIONS: [&str; 27] = [
-    "read", "images", "review_progress", "edit", "equation", "insert_equation", "insert_paragraph", "join", "split", "comment", "edit_comment", "withdraw_comment", "reply", "draft_reply", "checked", "format",
+const DOCX_ACTIONS: [&str; 28] = [
+    "read", "images", "review_progress", "edit", "equation", "insert_equation", "insert_paragraph", "join", "split", "comment", "edit_comment", "withdraw_comment", "reply", "draft_reply", "checked", "format", "link",
     "insert_note", "insert_figure", "replace_figure", "delete_figure", "move_figure", "insert_row", "delete_row", "delete_table", "cite_search", "cite", "bibliography",
 ];
 
@@ -243,9 +243,9 @@ pub fn docx_tool_definition() -> Value {
     yourself). read: p0…, notes n1.p0…, header1.p0…, tracked [+ins+]#id [-del-]#id, comments c1…. \
     images: figures, charts, text boxes as shown. Writes are tracked changes or comments in the \
     user's name; only the user decides. find = exact current text (+paragraph or \
-    occurrence). insert_note/insert_figure/cite: after find. cite: live Zotero citation, keys \
+    occurrence). insert_note/insert_figure/cite/split: after find. cite: live Zotero citation, keys \
     from cite_search; bibliography: add/refresh. insert_row/delete_row/delete_table: by a cell. join: p8 into \
-    p7. split: after find. equation N/insert_equation: from latex. replace_figure/delete_figure/move_figure: \
+    p7. equation N/insert_equation: from latex. replace_figure/delete_figure/move_figure: \
     image N. edit_comment/withdraw_comment: yours or the user's. draft_reply: a \
     draft the user sends. review_progress: reviewer comments then vs now.",
         "inputSchema": {
@@ -254,13 +254,13 @@ pub fn docx_tool_definition() -> Value {
             "properties": {
                 "action": { "type": "string", "enum": DOCX_ACTIONS },
                 "path": { "type": "string", "description": "Path of the .docx, relative to the project or absolute" },
-                "from": { "type": "integer", "description": "read / images / format list: first paragraph number" },
-                "to": { "type": "integer", "description": "read / images / format list: last paragraph number" },
+                "from": { "type": "integer", "description": "read / images / format (whole paragraphs, list): first paragraph number" },
+                "to": { "type": "integer", "description": "read / images / format (whole paragraphs, list): last paragraph number" },
                 "start": { "type": "integer", "description": "images: resume at figure N (4 per call); review_progress: at comment N (40 per call)" },
                 "author": { "type": "string", "description": "review_progress: the reviewer (name or initials); default every author but the user" },
                 "since": { "type": "string", "description": "review_progress: a copy of the file as received, if Atelier kept none" },
                 "paragraph": { "type": "string", "description": "p12 (from read); images: only this paragraph's figures; optional for edit/comment/format/split when find is unique; join: the second paragraph (p8 joins p7); move_figure: the paragraph holding the figure alone, its caption follows, tracked as one change" },
-                "find": { "type": "string", "description": "Exact current text to replace, comment or format; split: text just before the cut" },
+                "find": { "type": "string", "description": "Exact current text to replace, comment, format or link; split: text just before the cut" },
                 "occurrence": { "type": "integer", "description": "1-based, when find appears several times" },
                 "with": { "type": "string", "description": "edit: replacement text (empty = delete)" },
                 "equation": { "type": "integer", "description": "equation: N of {équation N : …} in the paragraph (1 if alone); Word equations are objects, never edit them with edit" },
@@ -268,7 +268,8 @@ pub fn docx_tool_definition() -> Value {
                 "display": { "type": "boolean", "description": "insert_equation: alone and centred in a new paragraph after paragraph, instead of inline after find" },
                 "after": { "type": "string", "description": "insert_paragraph / bibliography / move_figure: goes after this paragraph (p12); bibliography defaults to the end" },
                 "before": { "type": "string", "description": "move_figure: goes in front of this paragraph (p12), instead of after" },
-                "text": { "type": "string", "description": "insert_paragraph / comment / insert_note: the text; edit_comment: the whole corrected comment, same voice and length as the user's; reply / draft_reply: written as the user to the comment's author, in the language of that comment, one or two short natural sentences in the user's own voice (the one <atelier-docx> describes, else the tone of their earlier replies in the document); no list, bold, greeting, signature or rewritten passage (show a correction in your chat answer first); insert_figure / replace_figure: alt text (replace_figure keeps the old one by default)" },
+                "text": { "type": "string", "description": "insert_paragraph / comment / insert_note: the text; edit_comment: the whole corrected comment, same voice and length as the user's; reply / draft_reply: written as the user to the comment's author, in the language of that comment, one or two short natural sentences in the user's own voice (the one <atelier-docx> describes, else the tone of their earlier replies in the document); no list, bold, greeting, signature or rewritten passage (show a correction in your chat answer first); insert_figure / replace_figure: alt text (replace_figure keeps the old one by default); link: what the link shows, if it changes" },
+                "url": { "type": "string", "description": "link: where the passage leads: a web address, a DOI or an e-mail; \"\" removes the link" },
                 "figure": { "type": "string", "description": "insert_figure / replace_figure: PNG/JPEG/GIF/PDF path in the project (PDF: page 1)" },
                 "image": { "type": "integer", "description": "replace_figure / delete_figure: N of {image N : …} in the paragraph (1 if alone); the new figure keeps the old one's place, width and paragraph style" },
                 "above": { "type": "boolean", "description": "insert_row: above instead of below" },
@@ -279,15 +280,20 @@ pub fn docx_tool_definition() -> Value {
                 "font": { "type": "string" },
                 "size": { "type": "number", "description": "points" },
                 "highlight": { "type": "string", "description": "yellow, green, cyan, magenta…; none removes" },
-                "style": { "type": "string", "description": "format: paragraph style id (whole paragraph)" },
+                "color": { "type": "string", "description": "text colour, RRGGBB; auto removes" },
+                "clear": { "type": "boolean", "description": "format: the passage goes back to its paragraph's own look, first" },
+                "style": { "type": "string", "description": "format: paragraph style id; bibliography: citation style installed in Zotero (apa, ieee, the-cryosphere…), restyles every citation" },
                 "align": { "type": "string", "enum": ["left", "center", "right", "both"] },
-                "list": { "type": "string", "enum": ["bullet", "number", "off", "in", "out"], "description": "format: Word list of the whole paragraph, or of paragraphs from..to: bullets, numbers (continue the list just above), none, one level deeper or shallower. Word writes the numbers: never type them" },
+                "indent_left": { "type": "number", "description": "format, whole paragraphs, points; so are the next four (first_line below 0 = hanging)" },
+                "indent_right": { "type": "number" }, "first_line": { "type": "number" },
+                "space_before": { "type": "number" }, "space_after": { "type": "number" },
+                "line_spacing": { "type": "number", "description": "format: 1, 1.5, 2…" },
+                "list": { "type": "string", "enum": ["bullet", "number", "off", "in", "out", "restart", "continue", "decimal", "letter", "roman", "disc", "circle", "square", "dash", "outline", "legal", "mixed"], "description": "format: Word list of the whole paragraph, or of paragraphs from..to: bullets, numbers (continue the list just above), none, one level deeper or shallower, numbers from 1 again or on from the previous list; or how its numbers and bullets look (outline 1. a. i., legal 1 1.1 1.1.1, mixed • – •). Word writes the numbers: never type them" },
                 "query": { "type": "string", "description": "cite_search: author, year or title words, searched in the user's Zotero" },
                 "limit": { "type": "integer", "description": "cite_search: at most N items (8)" },
                 "keys": { "type": "array", "items": { "type": "string" }, "description": "cite: Zotero item keys from cite_search, in citation order; with citation, [] removes it" },
                 "locator": { "type": "string", "description": "cite: page(s) of the first key (12, 3-4)" },
                 "citation": { "type": "string", "description": "cite: id of an existing citation ({citation id : …} in read) to change instead of adding one" },
-                "style": { "type": "string", "description": "bibliography: citation style installed in Zotero (apa, ieee, the-cryosphere…); restyles every citation" },
                 "revision": { "type": "string", "description": "From read: refuse the edit if the file changed since" }
             },
             "additionalProperties": false
