@@ -67,6 +67,8 @@ export function samePassage(text: string, from: number, other: string, near: num
 export function createReadingPlace({prose, pane, getEditor, blocks, attend}: ReadingPlaceOptions): ReadingPlace {
   const doc = prose.ownerDocument;
   let mark: Mark | null = null;
+  /** Où notre dernière correction a laissé le défilement. */
+  let ours = -1;
   /** La dernière place demandée par `show` : tant que rien n'a bougé depuis,
    *  c'est elle qu'on rend, sans l'arrondi de l'aller et du retour. */
   let shown: {place: StudioPlace; scroll: number; source: string; caret: string} | null = null;
@@ -178,14 +180,16 @@ export function createReadingPlace({prose, pane, getEditor, blocks, attend}: Rea
     // le bord de la page, non.
     const rest = off - (pane.scrollTop - before);
     mark.at = Math.abs(rest) < 1 ? at - rest : at;
+    if (moved) ours = pane.scrollTop;
     if (still) shown!.scroll = pane.scrollTop;
     return moved;
   };
   // Une image a pu arriver depuis la dernière fois : changer de repère sans en
-  // tenir compte garderait le décalage.
+  // tenir compte garderait le décalage. Le défilement que produit une correction
+  // n'est pas un geste : le repère reste, avec la fraction de pixel qu'on lui doit.
   const note = (): boolean => {
-    const moved = settle();
-    if (pane.clientHeight) mark = readingMark();
+    const gesture = pane.scrollTop !== ours, moved = settle();
+    if (gesture && pane.clientHeight) { mark = readingMark(); ours = -1; }
     return moved;
   };
   const onScreen = ({node}: Mark): boolean => {

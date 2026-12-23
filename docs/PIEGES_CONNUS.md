@@ -1100,6 +1100,10 @@ Chromium n'en montrait presque rien : ces gels se mesurent dans WebKitGTK.
 - Rien ne bouge : l'écart d'un réveil est repris par le bloc endormi le plus loin du
   même côté. Il se mesure sur la page (haut et bas du bloc lu), pas bloc par bloc : une
   figure sans image change aussi de marges.
+- Ce que le défilement corrige est un nombre entier de pixels ; la fraction qui manque
+  est due à la correction suivante. L'événement de défilement qui suit une correction
+  n'est donc pas un geste : reprendre le repère à ce moment-là l'oublie, et la phrase
+  lue glisse de plus d'un pixel en quelques réveils (`ours`, `reading_place.ts`).
 - Ne JAMAIS mesurer dans un bloc endormi. Passer par `boxOf` (le cadre du bloc), ou
   appeler `rest.around(bloc)` avant. `#texread[data-resting]` dit qu'il en reste.
 - Avant ce qui remettrait toute la prose en forme (police, largeur, réouverture),

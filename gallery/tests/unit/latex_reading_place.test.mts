@@ -148,6 +148,19 @@ test("des images qui arrivent une à une : les fractions de pixel ne s'ajoutent 
   for (let k = 0; k < 15; k += 1) { sizes.set(nodes()[k]!, k % 2 ? 160.6 : 100.6); place.settle(); close(top(read), was); }
 });
 
+test("le défilement de nos propres corrections n'est pas un geste : la fraction de pixel due reste due", (t) => {
+  const {place, sizes, nodes, scrollTo, top} = openProse(t, Array(30).fill(100));
+  scrollTo(1550);
+  const read = nodes()[18]!, was = top(read);
+  for (let k = 0; k < 12; k += 1) { sizes.set(nodes()[k]!, 160.4); place.settle(); place.note(); place.note(); close(top(read), was); }
+  // Un vrai défilement change de repère : ce qui s'allonge entre les deux ne compte plus pour l'ancien.
+  scrollTo(400);
+  const middle = nodes().find((node) => top(node) >= 344)!, height = top(middle);
+  sizes.set(nodes()[1]!, 190);
+  place.settle();
+  close(top(middle), height);
+});
+
 test("l'agent réécrit sans arrêt le paragraphe qu'on lit : les fractions de pixel ne s'ajoutent pas non plus", (t) => {
   const {place, sizes, nodes, scrollTo, top, block} = openProse(t, Array(30).fill(100));
   scrollTo(1050);

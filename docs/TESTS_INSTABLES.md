@@ -420,3 +420,18 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   la demande jusqu'à ce que le nouveau brouillon soit écrit.
 - **Mesures** : avec 150 ms de retard sur cette demande, 2 échecs sur 6 avant.
   Essai livré, 3 instances à la fois : 10 échecs sur 12 avant, 0 sur 30 après.
+
+### `gallery/tests/e2e/latex_reading_rest.spec.ts` — « a whole thesis opens on the sentence you read, and nothing moves while the rest takes shape » (projet `webkit-pdf-refresh`)
+
+- **Vu** : run 51449679506 (PR #308, e2e 1/2), le 2026-12-23.
+- **Symptôme** : la phrase suivie passe de 357,27 à 358,45 px quand le dernier
+  bloc se réveille (`parti de {"top":357.27,"asleep":350,"seen":0}`).
+- **Cause** : un défaut de l'app. Une correction défile d'un nombre entier de
+  pixels et garde la fraction qui manque pour la suivante. Le défilement qu'elle
+  produit passait pour un geste : la Lecture reprenait son repère là où elle
+  était, et oubliait la fraction. Quelques corrections de suite faisaient plus
+  d'un pixel.
+- **Statut** : corrigé le 2026-12-23. `reading_place.ts` reconnaît ses propres
+  défilements et garde le repère.
+- **Mesures** : la même ouverture filmée dans WebKitGTK, 15 films sur 15 glissent
+  de plus d'un pixel avant (1,11 px), 0 sur 15 après (0,44 px au plus).
