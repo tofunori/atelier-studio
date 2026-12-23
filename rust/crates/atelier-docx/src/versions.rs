@@ -1,23 +1,32 @@
 //! Versions d'un document à côté de lui, sans jamais rien écraser :
-//! « Enregistrer une nouvelle version » (`nom_v2.docx`, `nom_v3.docx`…) et
+//! « Enregistrer une nouvelle version » (`nom_v2.docx`, `nom_v3.docx`…),
 //! « Ouvrir la version reçue » (`nom_recu.docx`, la dernière version reçue de
-//! l'extérieur que garde l'historique, telle qu'elle est arrivée).
+//! l'extérieur que garde l'historique, telle qu'elle est arrivée) et la copie
+//! de n'importe quelle version (`nom_2026-12-21_16h02.docx`).
 
-use crate::{DocxError, Result, history, revision_of};
+use crate::{DocxError, Result, history, revision_of, trail};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Nom sans `.docx` ni suffixe de version (`_v2`, `_recu`) : la racine
-/// commune à toutes les versions d'un même document.
+/// Nom sans `.docx` ni suffixe de version (`_v2`, `_recu`, une date) : la
+/// racine commune à toutes les versions d'un même document.
 fn root_name(path: &Path) -> String {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
-    if let Some(base) = stem.strip_suffix("_recu") {
+    if let Some(base) = stem.strip_suffix("_recu").or_else(|| without_date(stem)) {
         return base.to_string();
     }
     match stem.rfind("_v") {
         Some(i) if i > 0 && stem[i + 2..].len() <= 4 && !stem[i + 2..].is_empty() && stem[i + 2..].bytes().all(|b| b.is_ascii_digit()) => stem[..i].to_string(),
         _ => stem.to_string(),
     }
+}
+
+/// `nom_2026-12-21_16h02` sans sa date.
+fn without_date(stem: &str) -> Option<&str> {
+    const SHAPE: &[u8] = b"_0000-00-00_00h00";
+    let at = stem.len().checked_sub(SHAPE.len()).filter(|at| *at > 0 && stem.is_char_boundary(*at))?;
+    let dated = stem.as_bytes()[at..].iter().zip(SHAPE).all(|(c, s)| if *s == b'0' { c.is_ascii_digit() } else { c == s });
+    dated.then(|| &stem[..at])
 }
 
 /// Numéro de version d'un fichier frère `racine_vN.docx`, s'il en est un.
@@ -83,23 +92,34 @@ pub fn received(path: &Path) -> Option<(String, String)> {
     (base.revision != current).then(|| (base.revision.clone(), base.at.clone()))
 }
 
-/// Écrit la dernière version reçue en `racine_recu.docx` (ou `racine_recu
-/// 2.docx`… si ce nom est pris par un autre contenu) et rend son chemin.
-/// Une copie identique déjà là est reprise telle quelle.
+/// Écrit la dernière version reçue en `racine_recu.docx` et rend son chemin.
 pub fn open_received(path: &Path) -> Result<PathBuf> {
     let Some((revision, _)) = received(path) else {
         return Err(DocxError("aucune autre version reçue : le document est encore tel qu'il est arrivé".into()));
     };
-    let bytes = history::base_bytes(path, &revision)?;
-    if revision_of(&bytes) != revision {
-        return Err(DocxError("la version reçue est abîmée dans l'historique".into()));
+    beside(path, "recu", &history::base_bytes(path, &revision)?, &revision)
+}
+
+/// Écrit la version `revision` de l'historique, atteinte à `at`, en
+/// `racine_2026-12-21_16h02.docx` et rend son chemin.
+pub fn copy_of(path: &Path, revision: &str, at: &str) -> Result<PathBuf> {
+    let when = trail::stamp(at).ok_or_else(|| DocxError("version introuvable dans l'historique".into()))?;
+    beside(path, &when, &history::state_bytes(path, revision)?, revision)
+}
+
+/// Une copie `racine_suffixe.docx` à côté du document (ou `racine_suffixe
+/// 2.docx`… si ce nom est pris par un autre contenu). Une copie identique
+/// déjà là est reprise telle quelle.
+fn beside(path: &Path, suffix: &str, bytes: &[u8], revision: &str) -> Result<PathBuf> {
+    if revision_of(bytes) != revision {
+        return Err(DocxError("cette version est abîmée dans l'historique".into()));
     }
-    crate::Docx::from_bytes(bytes.clone())?;
+    crate::Docx::from_bytes(bytes.to_vec())?;
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let root = root_name(path);
     for n in 1..100 {
-        let target = if n == 1 { dir.join(format!("{root}_recu.docx")) } else { dir.join(format!("{root}_recu {n}.docx")) };
-        match create_new(&target, &bytes) {
+        let target = if n == 1 { dir.join(format!("{root}_{suffix}.docx")) } else { dir.join(format!("{root}_{suffix} {n}.docx")) };
+        match create_new(&target, bytes) {
             Ok(()) => return Ok(target),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 if std::fs::read(&target).map(|b| revision_of(&b) == revision).unwrap_or(false) {
@@ -123,6 +143,9 @@ mod tests {
         assert_eq!(root_name(Path::new("/d/Chap_revCK_recu.docx")), "Chap_revCK");
         assert_eq!(root_name(Path::new("/d/rapport_vert.docx")), "rapport_vert");
         assert_eq!(root_name(Path::new("/d/_v2.docx")), "_v2");
+        assert_eq!(root_name(Path::new("/d/Chap_revCK_2026-12-21_16h02.docx")), "Chap_revCK");
+        assert_eq!(root_name(Path::new("/d/Été_2026-12-21.docx")), "Été_2026-12-21");
+        assert_eq!(root_name(Path::new("/d/_2026-12-21_16h02.docx")), "_2026-12-21_16h02");
     }
 
     #[test]

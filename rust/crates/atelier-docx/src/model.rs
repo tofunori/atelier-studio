@@ -120,6 +120,9 @@ pub struct Segment {
     /// Barré, mais ajouté d'abord : l'Original ne le montre pas non plus.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_original: bool,
+    /// Le suivi de cet ajout.
+    #[serde(skip)]
+    pub added: Option<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub editable: bool,
     /// Gras et italique : absent, comme le paragraphe (`Para::look`) ; faux,
@@ -354,7 +357,8 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         label,
         change: p.rev.map(|r| r.1),
         rev: p.rev.map(|r| r.0.name()),
-        no_original: p.added_first,
+        no_original: p.added.is_some(),
+        added: p.added,
         editable: p.run.is_some(),
         comments: p.comments.clone(),
         whole: p.unit.is_some(),

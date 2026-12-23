@@ -27,6 +27,13 @@
 //! - [`story`] : corps, notes, en-têtes et pieds de page, chacun dans sa partie.
 //! - [`check`] : contrôle à chaque écriture (ce que Word refuserait).
 //! - [`history`] : versions reçues et annuler / rétablir, sur disque.
+//! - `states` : chaque état du document, gardé par parties (une figure n'y
+//!   pèse qu'une fois) ; [`trail`] : le fil de ces états, lu en versions.
+//! - [`compare`] : ce qu'une version a changé, montré dans son texte ; `gist` :
+//!   la même chose en quelques mots.
+//! - [`versions`] : copies à côté du document (nouvelle, reçue, d'avant).
+//! - [`identity`] : famille, dernier enregistrement et signatures d'un
+//!   document, sans l'ouvrir en entier.
 //! - [`triage`] : tri des suivis par nature (fond, nombres, ponctuation, espaces).
 //! - `views` : ce que la Lecture et l'Original ne montrent pas.
 
@@ -60,6 +67,11 @@ pub mod shapes;
 pub mod structure;
 pub mod format;
 pub mod history;
+mod states;
+pub mod trail;
+mod gist;
+pub mod compare;
+pub mod identity;
 pub mod versions;
 pub mod ops;
 pub mod paste;
@@ -73,11 +85,13 @@ mod walk;
 mod xml;
 
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -186,13 +200,18 @@ impl Docx {
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
+        Self::from_shared(Arc::new(bytes))
+    }
+
+    /// [`Docx::from_bytes`], sans recopier un paquet que d'autres tiennent.
+    pub(crate) fn from_shared(bytes: Arc<Vec<u8>>) -> Result<Self> {
         let archive = ZipArchive::new(Cursor::new(bytes.as_slice()))?;
         let names: Vec<String> = archive.file_names().map(str::to_string).collect();
         if !names.iter().any(|n| n == DOCUMENT) {
             return err("ce fichier n'est pas un document Word (.docx) : word/document.xml manque");
         }
         let mut docx = Docx {
-            bytes: Arc::new(bytes),
+            bytes,
             digest: Arc::default(),
             edits: 0,
             names,
@@ -292,6 +311,26 @@ impl Docx {
         Ok(Some(resolve(part, target)))
     }
 
+    /// Contenu de ce que ces parties citent (images, graphiques) : partie,
+    /// relation → empreinte et taille, telles que le paquet les donne.
+    pub(crate) fn rel_prints(&mut self, parts: &[String]) -> Result<HashMap<String, HashMap<String, (u32, u64)>>> {
+        let mut out = HashMap::new();
+        for part in parts {
+            let Some(rels) = self.part(&rels_of(part))? else { continue };
+            let doc = xml::parse(&rels)?;
+            let mut archive = ZipArchive::new(Cursor::new(self.bytes.as_slice()))?;
+            let mut prints = HashMap::new();
+            for r in doc.descendants().filter(|n| n.tag_name().name() == "Relationship" && n.attribute("TargetMode") != Some("External")) {
+                let (Some(id), Some(target)) = (r.attribute("Id"), r.attribute("Target")) else { continue };
+                if let Ok(f) = archive.by_name(&resolve(part, target)) {
+                    prints.insert(id.to_string(), (f.crc32(), f.size()));
+                }
+            }
+            out.insert(part.clone(), prints);
+        }
+        Ok(out)
+    }
+
     /// Déclare un type de contenu par extension s'il manque (`png`…).
     pub(crate) fn ensure_default_type(&mut self, ext: &str, content_type: &str) -> Result<()> {
         let ct = self.part(CONTENT_TYPES)?.ok_or_else(|| DocxError("[Content_Types].xml manque".into()))?;
@@ -334,6 +373,14 @@ impl Docx {
 
     pub fn document_xml(&self) -> &str {
         &self.parts[DOCUMENT]
+    }
+
+    /// Une partie XML telle qu'elle est, sans la garder en mémoire.
+    pub(crate) fn glance(&self, name: &str) -> Option<Cow<'_, str>> {
+        if let Some(t) = self.parts.get(name) {
+            return Some(Cow::Borrowed(t));
+        }
+        String::from_utf8(self.binary(name).ok()??).ok().map(Cow::Owned)
     }
 
     pub(crate) fn set_part(&mut self, name: &str, text: String) {
@@ -465,9 +512,31 @@ impl Docx {
         Ok(out.finish()?.into_inner())
     }
 
+    /// Le paquet sans ses images ni ses autres parties binaires : de quoi en
+    /// relire le texte plus tard, cent fois plus léger. À ne pas ouvrir dans
+    /// Word.
+    pub fn text_only(&self) -> Result<Vec<u8>> {
+        let mut archive = ZipArchive::new(Cursor::new(self.bytes.as_slice()))?;
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..archive.len() {
+            let file = archive.by_index_raw(i)?;
+            if file.name().ends_with(".xml") || file.name().ends_with(".rels") {
+                out.raw_copy_file(file)?;
+            }
+        }
+        Ok(out.finish()?.into_inner())
+    }
+
     /// Écrit à côté puis renomme : jamais de .docx à moitié écrit.
     pub fn save(&self, path: &Path) -> Result<()> {
         write_atomic(path, &self.to_bytes()?)
+    }
+
+    /// Famille du document, et qui l'a enregistré en dernier.
+    pub fn identity(&mut self) -> Result<identity::Identity> {
+        let (settings, core) = (self.part("word/settings.xml")?, self.part("docProps/core.xml")?);
+        let packed_at = identity::packed(&mut ZipArchive::new(Cursor::new(self.bytes.as_slice()))?);
+        Ok(identity::Identity { packed_at, ..identity::describe(&settings.unwrap_or_default(), &core.unwrap_or_default()) })
     }
 
     pub fn model(&mut self) -> Result<DocModel> {
@@ -557,7 +626,8 @@ fn edit_locked<T>(path: &Path, expected: Option<&str>, origin: &history::Origin,
     // (dans un autre processus, ou laissées par un arrêt brutal) : elles
     // passent d'abord.
     session::settle(path)?;
-    let mut docx = Docx::open(path)?;
+    let (bytes, seen) = read_stamped(path)?;
+    let mut docx = Docx::from_shared(bytes.clone())?;
     let before_rev = docx.revision();
     if expected.is_some_and(|e| e != before_rev) {
         return err(CONFLICT);
@@ -566,8 +636,8 @@ fn edit_locked<T>(path: &Path, expected: Option<&str>, origin: &history::Origin,
     if !docx.is_dirty() {
         return Ok((value, before_rev, docx, None));
     }
-    let before = docx.bytes.clone();
-    let (rev, fresh, model) = commit(path, &docx, &before, &before_rev, origin)?;
+    let before = Seen { bytes: &bytes, rev: &before_rev, stamp: &seen };
+    let (rev, fresh, model) = commit(path, &docx, before, origin)?;
     Ok((value, rev, fresh, Some(model)))
 }
 
@@ -580,20 +650,28 @@ pub fn open_settled(path: &Path) -> Result<Docx> {
     Docx::open(path)
 }
 
-/// Enregistre `docx` (retouché depuis la révision `before_rev`, dont il
-/// garde les octets) à la place de `path`, sous le verrou déjà pris : relit
-/// le paquet produit, refuse tout défaut ajouté, écrit d'un seul geste et
-/// note le pas dans l'historique. Rend la révision, le document relu et
-/// son modèle.
-pub(crate) fn commit(path: &Path, docx: &Docx, before: &[u8], before_rev: &str, origin: &history::Origin) -> Result<(String, Docx, DocModel)> {
-    let (fresh, model) = prepare(docx, before, before_rev)?;
-    write_atomic(path, &fresh.bytes)?;
+/// Enregistre `docx` (retouché depuis `before`) à la place de `path`, sous le
+/// verrou déjà pris : relit le paquet produit, refuse tout défaut ajouté,
+/// écrit d'un seul geste et note le pas dans l'historique. Rend la révision,
+/// le document relu et son modèle.
+fn commit(path: &Path, docx: &Docx, before: Seen, origin: &history::Origin) -> Result<(String, Docx, DocModel)> {
+    let (fresh, model) = prepare(docx, before.bytes, before.rev)?;
     let rev = fresh.revision();
-    // L'historique ne doit jamais faire échouer une retouche déjà écrite.
-    if let Err(e) = history::record(path, before, before_rev, &fresh.bytes, &rev, origin) {
-        eprintln!("atelier-docx : historique non tenu pour {} : {e}", path.display());
-    }
+    write_known(path, &fresh, before, |old| vec![history::Chained { bytes: &fresh.bytes, rev: rev.clone(), origin: origin.clone(), gist: gist::between(old, docx) }])?;
     Ok((rev, fresh, model))
+}
+
+/// Écrit `fresh` à la place du document `before`, en gardant l'un et l'autre :
+/// une version arrivée de l'extérieur AVANT de la remplacer, puis chaque pas
+/// (`steps`, calculés depuis le document d'avant). L'historique ne fait
+/// jamais échouer une retouche. Rend l'identité du fichier écrit. Sous le
+/// verrou du document.
+pub(crate) fn write_known<'a>(path: &Path, fresh: &Docx, before: Seen, steps: impl FnOnce(&Docx) -> Vec<history::Chained<'a>>) -> Result<Option<Stamp>> {
+    let untold = |e: DocxError| eprintln!("atelier-docx : historique non tenu pour {} : {e}", path.display());
+    history::arrive(path, before.bytes, before.rev, true).unwrap_or_else(untold);
+    let own = before.replace(path, &fresh.bytes)?;
+    Docx::from_shared(before.bytes.clone()).and_then(|old| history::record(path, before.bytes, before.rev, &steps(&old), None)).unwrap_or_else(untold);
+    Ok(own)
 }
 
 /// Le paquet de `docx`, relu et contrôlé contre la version `before`
@@ -620,6 +698,48 @@ pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File> {
     Ok(std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(std::env::temp_dir().join(name))?)
 }
 
+/// Identité d'un fichier sur le disque : un autre écrivain la change.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    ino: u64,
+}
+
+pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(&m);
+    #[cfg(not(unix))]
+    let ino = 0;
+    Some(Stamp { len: m.len(), modified: m.modified().ok(), ino })
+}
+
+/// Lit un document, et l'identité de son fichier D'ABORD : dans l'autre
+/// ordre, un enregistrement venu entre les deux passerait pour lu, et le
+/// suivant d'Atelier l'effacerait.
+pub(crate) fn read_stamped(path: &Path) -> Result<(Arc<Vec<u8>>, Option<Stamp>)> {
+    let seen = stamp(path);
+    Ok((Arc::new(std::fs::read(path)?), seen))
+}
+
+/// Le document qu'une écriture remplace, tel qu'on l'a lu.
+#[derive(Clone, Copy)]
+pub(crate) struct Seen<'a> {
+    pub bytes: &'a Arc<Vec<u8>>,
+    pub rev: &'a str,
+    pub stamp: &'a Option<Stamp>,
+}
+
+impl Seen<'_> {
+    /// Met `bytes` à sa place, et rend l'identité du fichier écrit. Si un
+    /// autre programme l'a enregistré depuis (Word, un script, une
+    /// synchronisation), rien n'est remplacé : c'est un conflit.
+    pub(crate) fn replace(&self, path: &Path, bytes: &[u8]) -> Result<Option<Stamp>> {
+        put(path, bytes, true, || stamp(path) == *self.stamp || std::fs::read(path).is_ok_and(|b| revision_of(&b) == self.rev))
+    }
+}
+
 /// Écrit à côté, force l'écriture sur le disque, recopie droits et
 /// attributs étendus (étiquettes du Finder…) de l'original, puis remplace
 /// d'un seul geste : après une coupure, on retrouve l'ancien fichier ou le
@@ -630,16 +750,25 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// `durable = false` : même remplacement d'un seul geste, sans forcer le
 /// disque (copies de l'historique qui doublent un fichier déjà forcé).
+pub(crate) fn write_atomic_as(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
+    put(path, bytes, durable, || true).map(drop)
+}
+
+/// Le geste de [`write_atomic`]. `unchanged` est demandé une fois tout sur le
+/// disque, juste avant de remplacer : contrôler puis écrire un document prend
+/// assez de temps pour qu'un autre l'enregistre. L'identité rendue est relevée
+/// avant le renommage, qui la garde : après, ce serait parfois celle d'un
+/// enregistrement venu aussitôt, pris alors pour le nôtre.
 ///
 /// Un seul `sync_all` par écriture forcée : sur macOS c'est un
 /// `F_FULLFSYNC` (le cache du disque entier), et APFS valide le renommage
 /// dans une transaction : une coupure rend l'ancien fichier ou le nouveau.
 /// Ailleurs, le dossier est aussi forcé (un `fsync` y est bon marché).
-pub(crate) fn write_atomic_as(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
+fn put(path: &Path, bytes: &[u8], durable: bool, unchanged: impl FnOnce() -> bool) -> Result<Option<Stamp>> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("document.docx");
     let tmp = dir.join(format!(".{name}.atelier-tmp"));
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<Option<Stamp>> {
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
         f.write_all(bytes)?;
         if durable {
@@ -650,18 +779,39 @@ pub(crate) fn write_atomic_as(path: &Path, bytes: &[u8], durable: bool) -> Resul
             let _ = std::fs::set_permissions(&tmp, meta.permissions());
             copy_xattrs(path, &tmp);
         }
+        let own = stamp(&tmp);
+        if !unchanged() {
+            return err(CONFLICT);
+        }
         std::fs::rename(&tmp, path)?;
         // Le renommage lui-même doit survivre à une coupure.
         #[cfg(all(unix, not(target_vendor = "apple")))]
         if durable && let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
         }
-        Ok(())
+        Ok(own)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Force un fichier vers le disque à petit prix (journaux, parties d'un état).
+/// Sur macOS, `fsync` simple (le contenu part vers le disque ; survit à
+/// l'arrêt d'Atelier ou du système) plutôt que `F_FULLFSYNC`, qui viderait le
+/// cache du disque entier à chaque frappe.
+pub(crate) fn sync_light(f: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        if unsafe { libc::fsync(f.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    f.sync_data()
 }
 
 /// Recopie les attributs étendus (étiquettes et commentaires du Finder,
