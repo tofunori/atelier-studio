@@ -64,7 +64,7 @@ async fn fixture(deadline: Duration) -> (Client, Fixture) {
             let gate = gate_handler.clone();
             let log = log_handler.clone();
             async move {
-                ws.on_upgrade(move |socket| {
+                crate::ws_connection::limits(ws).on_upgrade(move |socket| {
                     handle_socket_with_router(
                         socket,
                         state,
@@ -816,4 +816,57 @@ async fn notebook_long_cell_and_input_over_the_real_socket() {
 
     fixture.state.notebooks().shutdown_all().await;
     client.close(None).await.unwrap();
+}
+
+/// Une image PNG en `n` mégaoctets de base64, telle que l'app l'envoie.
+fn image_collee(id: &str, mega: usize) -> Value {
+    json!({"type":"saveImage", "requestId":id, "dataURL":format!("data:image/png;base64,{}", "QUJD".repeat(mega << 18))})
+}
+
+async fn receive_within(client: &mut Client, secs: u64) -> Value {
+    let frame = tokio::time::timeout(Duration::from_secs(secs), client.next())
+        .await
+        .expect("socket stopped responding")
+        .expect("la connexion s'est fermée")
+        .unwrap();
+    serde_json::from_str(frame.to_text().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn une_grande_capture_collee_est_enregistree_sans_couper_la_connexion() {
+    let (mut client, _fixture) = fixture(Duration::from_secs(15)).await;
+    send(&mut client, image_collee("grande", 20)).await;
+    let reply = receive_within(&mut client, 20).await;
+    assert_eq!(reply["type"], "imageSaved", "{reply}");
+    assert_eq!(reply["requestId"], "grande");
+    let path = reply["path"].as_str().unwrap();
+    assert_eq!(std::fs::metadata(path).unwrap().len(), (20 << 20) / 4 * 3);
+    send(&mut client, json!({"type":"ping"})).await;
+    assert_eq!(receive(&mut client).await["type"], "pong");
+}
+
+#[tokio::test]
+async fn un_message_trop_lourd_est_refuse_en_mots_sans_couper_la_connexion() {
+    let (mut client, _fixture) = fixture(Duration::from_secs(15)).await;
+    send(&mut client, json!({"type":"send", "threadId":"a", "clientMessageId":"m1", "provider":"fake",
+        "projectRoot":"", "prompt":"é".repeat(5 << 20)})).await;
+    let reply = receive_within(&mut client, 20).await;
+    assert_eq!((reply["type"].as_str(), reply["code"].as_str()), (Some("error"), Some("REQUEST_TOO_LARGE")));
+    assert_eq!((reply["requestType"].as_str(), reply["clientMessageId"].as_str()), (Some("send"), Some("m1")));
+    assert!(reply["message"].as_str().unwrap().contains("11 Mo, la limite est de 8 Mo"), "{reply}");
+    send(&mut client, json!({"type":"ping"})).await;
+    assert_eq!(receive(&mut client).await["type"], "pong");
+}
+
+#[tokio::test]
+async fn coller_une_image_n_attend_ni_ne_retient_aucune_conversation() {
+    let (mut client, fixture) = fixture(Duration::from_secs(15)).await;
+    send(&mut client, json!({"type":"upsertThread","thread":{"id":"a"},"requestId":"a","probe":true,"testGate":true})).await;
+    wait_active(&fixture, 1).await;
+    send(&mut client, image_collee("image", 0)).await;
+    assert_eq!(receive(&mut client).await["requestId"], "image");
+    send(&mut client, json!({"type":"upsertThread","thread":{"id":"b"},"requestId":"b","probe":true})).await;
+    assert_eq!(receive(&mut client).await["requestId"], "b");
+    fixture.gate.add_permits(1);
+    assert_eq!(receive(&mut client).await["requestId"], "a");
 }

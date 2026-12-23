@@ -15,8 +15,12 @@ use std::sync::Arc;
 
 mod cloture;
 mod compose;
+mod coupure;
+pub(crate) mod fin;
 mod pendant;
 mod reprise;
+
+pub(crate) use coupure::refermer_les_coupures;
 
 fn receipt_message(receipt: &CommandReceipt) -> String {
     crate::ws_router::json_msg(json!({
@@ -564,13 +568,19 @@ fn upsert_title(
 fn should_auto_title(
     previous: Option<&atelier_store::Thread>,
     explicit_title: Option<&str>,
+    provisional_title: &str,
 ) -> bool {
     if explicit_title.is_some() {
         return false;
     }
     match previous {
         None => true,
-        Some(thread) => thread.session_id.is_none() && is_new_chat_placeholder(&thread.title),
+        // L'app publie une conversation avant son premier message, avec le
+        // début de ce message pour titre : elle attend encore le vrai.
+        Some(thread) => {
+            thread.session_id.is_none()
+                && (is_new_chat_placeholder(&thread.title) || thread.title == provisional_title)
+        }
     }
 }
 
@@ -581,7 +591,7 @@ fn handoff_context(events: &[Value], provider: &str) -> Option<String> {
     ))
 }
 
-async fn prepare_provider_handoff(
+pub(crate) async fn prepare_provider_handoff(
     state: &AppState,
     msg: &Value,
     thread_id: &str,
@@ -624,7 +634,7 @@ async fn prepare_provider_handoff(
     {
         return Err("handoff: copie atomique du journal impossible".into());
     }
-    let patch = json!({
+    let mut patch = json!({
         "id": thread_id,
         "projectRoot": if source.project_root.is_empty() { project_root } else { &source.project_root },
         "provider": provider,
@@ -638,6 +648,7 @@ async fn prepare_provider_handoff(
             "targetProvider": provider,
         },
     });
+    crate::thread_settings::transmettre(&source, &mut patch);
     state
         .threads()
         .lock()
@@ -1137,6 +1148,7 @@ fn make_interaction_relay(
             // suspens pour toujours.
             let mut garde = CarteOuverte {
                 state: state.clone(),
+                thread_id: thread_id.clone(),
                 request_id: request_id.clone(),
                 spec: Some(spec.clone()),
                 tx: tx.clone(),
@@ -1180,6 +1192,7 @@ fn make_interaction_relay(
 /// le provider a abandonné la demande (tour conclu, Stop).
 struct CarteOuverte {
     state: AppState,
+    thread_id: String,
     request_id: String,
     spec: Option<Value>,
     tx: EventSender,
@@ -1197,12 +1210,18 @@ impl Drop for CarteOuverte {
         if let Some(cible) = &self.parent {
             crate::delegation::relayer_carte_au_parent(&self.state, cible, &expired);
         }
-        let _ = self.tx.send(expired);
+        // Tâche annulée après la fin du tour : sa file est déjà fermée, la
+        // carte se ferme alors par l'historique.
+        let trop_tard = self.tx.send(expired).is_err();
         let state = self.state.clone();
+        let thread_id = std::mem::take(&mut self.thread_id);
         let request_id = std::mem::take(&mut self.request_id);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
                 state.interaction_waiters().lock().await.remove(&request_id);
+                if trop_tard {
+                    crate::interactions::abandonnee(&state, &thread_id, &request_id).await;
+                }
             });
         }
     }
@@ -1475,6 +1494,11 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     if thread_id.is_empty() {
         return vec![err_json("threadId requis")];
     }
+    if state.en_fermeture() {
+        // Avant le reçu : le serveur suivant prendra ce message comme un neuf.
+        let message = "Atelier se ferme. Renvoyez ce message dans un instant.";
+        return vec![crate::ws_dispatch::failure(msg, "REQUEST_CANCELLED", message)];
+    }
     state.harness().suivre_l_arret(&thread_id, &arrete);
 
     // /ref : expansion après le titre (le fil garde « /ref … » comme titre,
@@ -1630,7 +1654,8 @@ async fn ouvrir_un_tour(
         first_message,
         arrete: preparation_cancelled,
     } = envoi;
-    let auto_title = should_auto_title(previous.as_ref(), title.as_deref());
+    let provisional_title = first_message.chars().take(40).collect::<String>();
+    let auto_title = should_auto_title(previous.as_ref(), title.as_deref(), &provisional_title);
     let last_turn = previous
         .as_ref()
         .and_then(|thread| thread.extra.get("lastTurn"))
@@ -1643,7 +1668,6 @@ async fn ouvrir_un_tour(
         .and_then(|v| v.as_str())
         .or_else(|| last_turn.get("permissionMode").and_then(Value::as_str))
         .map(str::to_string);
-    let provisional_title = first_message.chars().take(40).collect::<String>();
     let provider_prompt = semis.texte.clone();
     let inputs = enrich_structured_inputs(
         msg.get("inputs").and_then(Value::as_array).cloned(),
@@ -1903,11 +1927,16 @@ async fn ouvrir_un_tour(
     let pump = tokio::task::spawn_blocking(move || {
         let _slot = pump_slot;
         let mut linked_reply_text = String::new();
+        let mut finie = None;
         while let Some(mut queued) = ev_rx.recv() {
             let ev = queued.value.take().expect("queued event");
             // Avant normalisation : l'événement outil brut porte encore
             // `input.command`, la seule forme exploitable de la commande.
             prov_pump.note_event(&ev);
+            let (ev, annonce) = lire_la_fin(&linked_reply_state, ev, persistence_cancel.load(Ordering::SeqCst));
+            if annonce.is_some() && finie.is_some() {
+                continue;
+            }
             let ev = normalize_provider_event(
                 ev,
                 &project_root_events,
@@ -1927,6 +1956,7 @@ async fn ouvrir_un_tour(
                         linked_reply_text.push_str(text);
                         linked_reply_text.as_str()
                     }),
+                    _ if annonce == Some(fin::Fin::Arretee) => Some("Réponse arrêtée avant la fin."),
                     "error" => ev.get("message").and_then(Value::as_str),
                     _ => None,
                 };
@@ -1945,7 +1975,7 @@ async fn ouvrir_un_tour(
                         "peerProvider": peer_provider,
                         "messageKind": "report",
                         "text": text,
-                        "status": if kind == "error" { "failed" } else { "delivered" },
+                        "status": if annonce.is_some() { "failed" } else { "delivered" },
                         "meta": {
                             "threadId": source_thread_id,
                             "sequence": sequence,
@@ -1965,8 +1995,8 @@ async fn ouvrir_un_tour(
                 }
             }
             let mut g = h_pump.blocking_lock();
-            let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-            let persisted = if kind == "done" || kind == "error" {
+            let persisted = if annonce.is_some() {
+                finie = annonce;
                 g.terminal(&turn_pump, ev)
             } else {
                 // Keep the provider item identity alongside the turn identity
@@ -1983,6 +2013,7 @@ async fn ouvrir_un_tour(
                 break;
             }
         }
+        finie
     });
 
     // Plan 057 : capacité MCP scopée. Jusqu'au 2026-08-28 elle n'était émise
@@ -2108,34 +2139,43 @@ async fn ouvrir_un_tour(
         events_done.close();
         // Close admission after send returns, then drain every accepted event.
         // Retained late callbacks cannot keep this pump alive or beat the fallback.
-        let _ = pump.await;
+        let mut finie = pump.await.unwrap_or_default();
         let mut persistence_error = persistence_failure
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
+        // La pompe lève ce même drapeau quand elle ne peut plus écrire.
+        let demande = cancelled_finish.load(Ordering::SeqCst) && persistence_error.is_none();
         // Serialize the fallback after the provider pump; persistence and Git
         // remain off network workers on this less common completion path too.
         let h_fallback = h2.clone();
+        let etat = state2.clone();
         let turn_fallback = turn_id.clone();
         let result_ok = result.ok;
         let result_error = result.error.clone();
-        persistence_error = tokio::task::spawn_blocking(move || {
+        (persistence_error, finie) = tokio::task::spawn_blocking(move || {
             let mut g = h_fallback.blocking_lock();
             if g.turn_status(&turn_fallback) != Some(atelier_harness::TurnStatus::Done) {
                 let event = if result_ok && persistence_error.is_none() {
-                    normalize_provider_event(json!({"kind":"done","ok":true,"result":""}), &fallback_root, None, fallback_snapshot.as_deref(), Some(&prov_fallback))
+                    json!({"kind":"done","ok":true,"result":""})
                 } else {
-                    json!({"kind":"error","message":persistence_error.clone().or(result_error).unwrap_or_else(|| "failed".into())})
+                    json!({"kind":"error","message":persistence_error.clone().or(result_error)})
                 };
+                let (event, annonce) = lire_la_fin(&etat, event, demande);
+                finie = annonce;
+                let event = normalize_provider_event(event, &fallback_root, None, fallback_snapshot.as_deref(), Some(&prov_fallback));
                 if let Err(error) = g.terminal(&turn_fallback, event) { persistence_error.get_or_insert_with(|| error.to_string()); }
             }
-            persistence_error
-        }).await.unwrap_or_else(|error| Some(format!("terminal worker: {error}")));
-        let succeeded = result.ok && persistence_error.is_none();
+            (persistence_error, finie)
+        }).await.unwrap_or_else(|error| (Some(format!("terminal worker: {error}")), None));
+        let arrete = finie == Some(fin::Fin::Arretee);
+        let succeeded = result.ok
+            && persistence_error.is_none()
+            && finie.is_none_or(|fin| fin == fin::Fin::Reussie);
         // Journal des tours et recettes (chantier 2) : une fois par tour,
         // après le terminal, sur un fil à part. Les empreintes des données
         // d'entrée ne retardent ni la réponse ni le tour suivant.
-        let end = if cancelled_finish.load(Ordering::SeqCst) && persistence_error.is_none() {
+        let end = if arrete {
             crate::prov::TurnEnd::Interrupted
         } else if succeeded {
             crate::prov::TurnEnd::Done
@@ -2150,11 +2190,7 @@ async fn ouvrir_un_tour(
             receipt_id.as_deref(),
             if succeeded {
                 "completed"
-            } else if result
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("interrupt"))
-            {
+            } else if arrete {
                 "cancelled"
             } else {
                 "failed"
@@ -2229,6 +2265,15 @@ async fn ouvrir_un_tour(
     Envoi::reponses(state, client_mid.as_deref()).await
 }
 
+/// La fin annoncée par l'agent, telle que le fil la garde.
+fn lire_la_fin(state: &AppState, event: Value, demande: bool) -> (Value, Option<fin::Fin>) {
+    let (mut event, fin) = fin::lire(event, demande);
+    if fin == Some(fin::Fin::Echouee) && state.en_fermeture() {
+        coupure::signer(&mut event);
+    }
+    (event, fin)
+}
+
 /// Un adaptateur qui plante fait échouer SON tour. Sans ce filet, le terminal
 /// ne viendrait jamais : le fil resterait « en cours » et chaque message
 /// suivant attendrait derrière lui jusqu'au redémarrage du serveur.
@@ -2243,10 +2288,29 @@ async fn sans_planter(envoi: impl Future<Output = SendResult>) -> SendResult {
     })
 }
 
+/// Le tour qu'un Stop vise, s'il le nomme : un Stop donné hors ligne arrive
+/// au retour de la connexion, quand son tour est peut-être déjà fini.
+pub(crate) fn tour_vise(msg: &Value) -> Option<&str> {
+    msg.get("turnId").and_then(Value::as_str).filter(|id| !id.is_empty())
+}
+
 pub async fn handle_interrupt(state: &AppState, msg: &Value) -> Vec<String> {
     let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
     if thread_id.is_empty() {
         return vec![err_json("threadId requis")];
+    }
+    arreter(state, thread_id, tour_vise(msg)).await
+}
+
+/// Arrête le tour du fil, ses spécialistes et les messages qui attendaient
+/// leur tour. Avec `vise`, seulement si ce tour-là est encore ouvert : le
+/// suivant et ce qui l'attend ne sont pas à lui.
+pub(crate) async fn arreter(state: &AppState, thread_id: &str, vise: Option<&str>) -> Vec<String> {
+    if let Some(vise) = vise {
+        let ouvert = state.harness().tour_ouvert(thread_id).await;
+        if ouvert.as_deref() != Some(vise) {
+            return au_repos(state, thread_id).await;
+        }
     }
     match state.receipts().cancel_thread(thread_id) {
         Ok(receipts) => {
@@ -2256,7 +2320,9 @@ pub async fn handle_interrupt(state: &AppState, msg: &Value) -> Vec<String> {
         }
         Err(error) => tracing::warn!(thread_id, %error, "receipt cancellation failed"),
     }
-    if !crate::ws_dispatch::interruption_admitted() { state.ws_budget().cancel_sends(thread_id); }
+    if vise.is_none() && !crate::ws_dispatch::interruption_admitted() {
+        state.ws_budget().cancel_sends(thread_id);
+    }
     state.harness().request_cancel(thread_id);
     // Stop arrête aussi les spécialistes que ce fil a mis au travail.
     crate::delegation::arreter_les_delegues(state, thread_id).await;
@@ -2264,16 +2330,21 @@ pub async fn handle_interrupt(state: &AppState, msg: &Value) -> Vec<String> {
     if let Some(p) = provider.as_deref().and_then(|id| state.provider(id)) {
         let _ = p.interrupt(thread_id).await;
     }
-    // Aucun tour vivant : aucun terminal ne viendra éteindre l'indicateur de
-    // travail du client. Sans cette réponse, Stop sur un spinner resté
-    // allumé après la fin du tour ne faisait rien (Thierry 2026-09-25).
-    if !state.harness().is_running(thread_id).await {
-        return vec![crate::ws_router::json_msg(json!({
-            "type": "threadIdle",
-            "threadId": thread_id,
-        }))];
+    au_repos(state, thread_id).await
+}
+
+/// Aucun tour vivant : aucun terminal ne viendra éteindre l'indicateur de
+/// travail du client. Sans cette réponse, Stop sur un spinner resté allumé
+/// après la fin du tour ne faisait rien (Thierry 2026-09-25).
+async fn au_repos(state: &AppState, thread_id: &str) -> Vec<String> {
+    let harness = state.harness();
+    if harness.is_running(thread_id).await || harness.tour_ouvert(thread_id).await.is_some() {
+        return vec![];
     }
-    vec![]
+    vec![crate::ws_router::json_msg(json!({
+        "type": "threadIdle",
+        "threadId": thread_id,
+    }))]
 }
 
 fn normalize_provider_event(
@@ -2294,7 +2365,9 @@ fn normalize_provider_event(
             "source":"plan-mode",
         });
     }
-    if event.get("kind").and_then(Value::as_str) == Some("done") {
+    // Toute fin porte ses fichiers : une réponse arrêtée ou en échec en a changé
+    // aussi, et revenir en arrière doit pouvoir les remettre.
+    if fin::est_une_fin(&event) {
         // Un seul spawn git : les stats portent les chemins ET les ± contre le
         // snapshot du TOUR (remplace l'enrichissement numstat du sidecar Node,
         // perdu au port Rust — il comptait contre HEAD, donc trop large).
@@ -3269,6 +3342,47 @@ mod tests {
         assert!(carte("answered"), "la carte du parent passe répondue");
     }
 
+    /// Fin de tour pendant qu'une autorisation attend : l'agent annule sa
+    /// demande, souvent après la fermeture de la file du tour. La carte
+    /// restait alors « en attente » pour toujours dans l'historique.
+    #[tokio::test]
+    async fn une_demande_annulee_apres_la_fin_du_tour_expire_quand_meme() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(
+            AppPaths::from_app_dir(dir.path().to_path_buf()),
+            None,
+            "t".into(),
+            "test".into(),
+            "h".into(),
+            "/tmp".into(),
+        );
+        let (tx, rx) = provider_event_queue(1 << 20);
+        let relay = make_interaction_relay(state.clone(), "fil".into(), tx.clone());
+        let demande = tokio::spawn(relay(
+            "item/commandExecution/requestApproval".into(),
+            json!({"command": "make", "itemId": "i1"}),
+        ));
+        while state.interaction_waiters().lock().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        tokio::task::yield_now().await;
+        let mut carte = rx.recv().unwrap().value.take().unwrap();
+        assert_eq!(carte["state"], "pending");
+        carte["meta"] = json!({"threadId":"fil", "turnId":"tour", "sequence":1, "eventId":"e1", "ts":1});
+        state.journal().try_append(&carte).unwrap();
+        tx.close();
+        demande.abort();
+        let etat = || state.journal().materialize("fil")[0]["state"].clone();
+        for _ in 0..200 {
+            if etat() == "expired" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(etat(), "expired");
+        assert!(state.interaction_waiters().lock().await.is_empty());
+    }
+
     #[test]
     fn event_queue_only_merges_adjacent_compatible_deltas() {
         let (sender,receiver) = provider_event_queue(4096);
@@ -4021,9 +4135,28 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
             )
             .unwrap();
         let thread = existing.get("t").unwrap();
-        assert!(!should_auto_title(Some(thread), None));
-        assert!(!should_auto_title(None, Some("Titre explicite")));
-        assert!(should_auto_title(None, None));
+        assert!(!should_auto_title(Some(thread), None, "Bonjour"));
+        assert!(!should_auto_title(None, Some("Titre explicite"), "Bonjour"));
+        assert!(should_auto_title(None, None, "Bonjour"));
+    }
+
+    #[test]
+    fn a_conversation_published_with_the_start_of_its_first_message_still_awaits_its_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = atelier_store::ThreadStore::open(dir.path().join("threads.json"));
+        let debut = "Compare l'albédo des deux saisons de fon";
+        store
+            .upsert(json!({"id":"t", "title":debut, "provider":"codex"}), false)
+            .unwrap();
+        assert!(should_auto_title(store.get("t"), None, debut));
+        // Renommée avant son premier message : le nom choisi reste.
+        store.upsert(json!({"id":"t", "title":"Mon étude"}), true).unwrap();
+        assert!(!should_auto_title(store.get("t"), None, debut));
+        // Le même début dans une conversation déjà commencée ne retitre rien.
+        store
+            .upsert(json!({"id":"t", "title":debut, "sessionId":"s-1"}), true)
+            .unwrap();
+        assert!(!should_auto_title(store.get("t"), None, debut));
     }
 
     #[test]

@@ -109,18 +109,7 @@ async fn prepare_inner(state: &AppState, msg: &Value) -> Result<Value, String> {
         "projectRoot":source.project_root, "sessionId":null, "status":"idle",
         "forkPending":false, "forkContext":context, "messageRevision":revision,
         "messageRevisionLineage":lineage, "messageEditFingerprint":field("fingerprint")});
-    for key in [
-        "model",
-        "effort",
-        "consigne",
-        "consigneId",
-        "consigneIds",
-        "lastTurn",
-    ] {
-        if let Some(value) = source.extra.get(key) {
-            patch[key] = value.clone();
-        }
-    }
+    crate::thread_settings::transmettre(&source, &mut patch);
     match store.upsert(patch, false) {
         Ok(thread) => Ok(json!({"thread":thread,"sent":false})),
         Err(error) => {

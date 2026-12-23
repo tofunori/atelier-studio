@@ -229,6 +229,18 @@ impl Banc {
             .unwrap_or_default()
     }
 
+    /// Donne un Stop et attend que plus rien ne tourne.
+    async fn arrete(&self) {
+        handle_interrupt(&self.state, &json!({"type":"interrupt", "threadId":"fil"})).await;
+        for _ in 0..400 {
+            if !self.state.harness().is_running("fil").await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("le Stop n'arrête rien");
+    }
+
     /// Attend qu'une condition devienne vraie, sans jamais bloquer la suite.
     async fn attends(&self, quoi: &str, condition: impl Fn(&Self) -> bool) {
         for _ in 0..400 {
@@ -246,6 +258,20 @@ fn reussi(session: &str) -> SendResult {
         session_id: Some(session.into()),
         ok: true,
         error: None,
+    }
+}
+
+fn rate(session: &str, pourquoi: &str) -> SendResult {
+    SendResult {
+        session_id: Some(session.into()),
+        ok: false,
+        error: Some(pourquoi.into()),
+    }
+}
+
+async fn jusqu_au_stop(req: &SendRequest) {
+    while !(req.is_cancelled)() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -827,4 +853,283 @@ async fn deux_envois_simultanes_n_ouvrent_jamais_deux_tours() {
     assert_eq!(banc.fournisseur.appels(), 4);
     assert_eq!(banc.fournisseur.tours_en_parallele(), 1);
     assert_eq!(banc.evenements("user").len(), 4);
+}
+
+/// Un Stop donné hors ligne arrive au retour de la connexion. Le tour qu'il
+/// visait a pu finir entre-temps : le suivant, et ce qui l'attend, restent.
+#[tokio::test]
+async fn un_stop_en_retard_n_arrete_que_le_tour_qu_il_visait() {
+    let banc = Banc::nouveau(Scripte::nouveau("claude", move |rang, req| {
+        Box::pin(async move {
+            if rang == 1 {
+                while !(req.is_cancelled)() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                return SendResult {
+                    session_id: Some("s1".into()),
+                    ok: false,
+                    error: Some("interrupted".into()),
+                };
+            }
+            reussi("s1")
+        })
+    }));
+    let stop = |tour: &str| json!({"type":"interrupt", "threadId":"fil", "turnId":tour});
+    let tour = |banc: &Banc, texte: &str| {
+        banc.evenements("user")
+            .iter()
+            .find(|e| e["text"] == texte)
+            .and_then(|e| e["meta"]["turnId"].as_str().map(str::to_string))
+            .unwrap()
+    };
+    banc.envoie("premier", "m1").await;
+    banc.attends("la fin du premier tour", |b| b.recu("m1") == "completed").await;
+    banc.envoie("deuxième", "m2").await;
+    banc.envoie("en attente", "m3").await;
+    let (fini, en_cours) = (tour(&banc, "premier"), tour(&banc, "deuxième"));
+    assert_ne!(fini, en_cours);
+
+    assert!(handle_interrupt(&banc.state, &stop(&fini)).await.is_empty());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(banc.state.harness().is_running("fil").await, "le tour suivant a été arrêté");
+    assert_eq!(banc.fournisseur.interruptions.load(Ordering::SeqCst), 0);
+    assert_eq!((banc.recu("m2"), banc.recu("m3")), ("started".into(), "received".into()));
+
+    // le même Stop, sur le tour encore ouvert : comme un Stop ordinaire
+    assert!(handle_interrupt(&banc.state, &stop(&en_cours)).await.is_empty());
+    banc.attends("l'arrêt", |b| {
+        b.recu("m2") == "cancelled" && b.recu("m3") == "cancelled"
+    })
+    .await;
+    for _ in 0..400 {
+        if !banc.state.harness().is_running("fil").await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // plus rien ne tourne : l'app doit éteindre son indicateur
+    let reponse = handle_interrupt(&banc.state, &stop(&en_cours)).await;
+    assert_eq!(serde_json::from_str::<Value>(&reponse[0]).unwrap()["type"], "threadIdle");
+}
+
+/// Un message que Stop a retiré de l'attente se lit dans le fil, mais l'agent
+/// ne l'a jamais eu : le suivant le lui rapporte, une seule fois.
+#[tokio::test]
+async fn un_message_arrete_dans_l_attente_est_rapporte_au_suivant() {
+    let prompts: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let trace = prompts.clone();
+    let banc = Banc::nouveau(Scripte::nouveau("claude", move |rang, req| {
+        trace.lock().unwrap().push(req.prompt.clone());
+        Box::pin(async move {
+            if rang == 0 {
+                jusqu_au_stop(&req).await;
+                return rate("s1", "interrupted");
+            }
+            reussi("s1")
+        })
+    }));
+    banc.envoie("premier", "m1").await;
+    banc.envoie("utilise plutôt ERA5-Land", "m2").await;
+    banc.arrete().await;
+    banc.attends("les deux arrêts", |b| {
+        b.recu("m1") == "cancelled" && b.recu("m2") == "cancelled"
+    })
+    .await;
+    banc.envoie("on repart", "m3").await;
+    banc.attends("le tour suivant", |b| b.recu("m3") == "completed").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    banc.envoie("merci", "m4").await;
+    banc.attends("le dernier tour", |b| b.recu("m4") == "completed").await;
+
+    let vus = prompts.lock().unwrap().clone();
+    assert_eq!(vus.len(), 3, "{vus:?}");
+    assert!(vus[1].contains("Utilisateur : utilise plutôt ERA5-Land"), "{}", vus[1]);
+    assert!(!vus[1].contains("premier"), "celui-là, l'agent l'a lu : {}", vus[1]);
+    assert!(vus[1].contains("on repart"));
+    assert!(vus[2].starts_with("merci"), "déjà rapporté : {}", vus[2]);
+}
+
+/// L'historique transmis à une bifurcation part avec le tour ouvert. Le
+/// message glissé pendant ce tour ne le raconte pas une seconde fois.
+#[tokio::test]
+async fn un_message_glisse_en_route_ne_repete_pas_l_historique_transmis() {
+    let recus: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let (ouvre, glisse) = (recus.clone(), recus.clone());
+    let pris = Arc::new(Notify::new());
+    let prise = pris.clone();
+    let banc = Banc::nouveau(Scripte::qui_prend(
+        "claude",
+        move |_, req| {
+            glisse.lock().unwrap().push(req.prompt.clone());
+            prise.notify_one();
+            SteerOutcome::Taken
+        },
+        move |_, req| {
+            ouvre.lock().unwrap().push(req.prompt.clone());
+            let pris = pris.clone();
+            Box::pin(async move {
+                pris.notified().await;
+                reussi("s1")
+            })
+        },
+    ));
+    banc.state
+        .threads()
+        .lock()
+        .await
+        .upsert(json!({"id":"fil", "provider":"claude", "forkContext":"Conversation d'origine.\n\n"}), false)
+        .unwrap();
+    banc.envoie("premier", "m1").await;
+    banc.envoie("et en bleu", "m2").await;
+    banc.attends("les deux messages lus", |b| {
+        b.recu("m1") == "completed" && b.recu("m2") == "completed"
+    })
+    .await;
+    let recus = recus.lock().unwrap().clone();
+    assert_eq!(recus.len(), 2, "{recus:?}");
+    assert!(recus[0].starts_with("Conversation d'origine."), "{}", recus[0]);
+    assert!(recus[1].starts_with("et en bleu"), "{}", recus[1]);
+}
+
+/// Même mot, deux histoires : « tour interrompu » après un Stop, et « tour
+/// interrompu » parce que l'agent n'a plus donné signe de vie.
+#[tokio::test]
+async fn un_stop_et_une_panne_ne_se_confondent_pas() {
+    const MUET: &str = "CLI muet depuis 10 min (aucun signe de vie), tour interrompu";
+    let banc = Banc::nouveau(Scripte::nouveau("claude", move |rang, req| {
+        Box::pin(async move {
+            match rang {
+                // Codex, après un Stop
+                0 => {
+                    jusqu_au_stop(&req).await;
+                    (req.on_event)(json!({"kind":"done", "ok":false, "result":"tour interrompu"}));
+                    rate("s1", "tour interrompu")
+                }
+                1 => {
+                    (req.on_event)(json!({"kind":"error", "message":MUET}));
+                    rate("s1", MUET)
+                }
+                // un agent ACP, après un Stop : pour lui, le tour a réussi
+                2 => {
+                    jusqu_au_stop(&req).await;
+                    (req.on_event)(json!({"kind":"done", "ok":true, "status":"cancelled", "result":""}));
+                    reussi("s1")
+                }
+                // quota atteint : l'agent le dit dans son `done`
+                _ => {
+                    (req.on_event)(json!({"kind":"done", "ok":false, "result":"Limite d'usage atteinte"}));
+                    rate("s1", "Limite d'usage atteinte")
+                }
+            }
+        })
+    }));
+    for (rang, issue) in ["cancelled", "failed", "cancelled", "failed"].into_iter().enumerate() {
+        let id = format!("m{rang}");
+        banc.envoie(&format!("message {rang}"), &id).await;
+        if issue == "cancelled" {
+            banc.arrete().await;
+        }
+        banc.attends(&id, |b| b.recu(&id) == issue).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let fins: Vec<Value> = banc
+        .state
+        .journal()
+        .materialize("fil")
+        .into_iter()
+        .filter(fin::est_une_fin)
+        .map(|e| json!([e["kind"], e["ok"], e["stopped"], e["message"]]))
+        .collect();
+    assert_eq!(
+        json!(fins),
+        json!([
+            ["done", false, true, null],
+            ["error", null, false, MUET],
+            ["done", false, true, null],
+            ["error", null, false, "Limite d'usage atteinte"],
+        ])
+    );
+}
+
+/// Une réponse arrêtée ou en échec a changé des fichiers comme une autre : le
+/// fil les montre, et revenir au message d'avant les remet.
+#[tokio::test]
+async fn une_reponse_inachevee_garde_ses_fichiers_et_se_defait() {
+    let projet = tempfile::tempdir().unwrap();
+    let note = projet.path().join("note.txt");
+    std::process::Command::new("git").args(["init", "-q"]).current_dir(projet.path()).status().unwrap();
+    std::fs::write(&note, "avant\n").unwrap();
+    let ecrite = note.clone();
+    let banc = Banc::nouveau(Scripte::nouveau("claude", move |rang, req| {
+        std::fs::write(&ecrite, format!("agent {rang}\n")).unwrap();
+        Box::pin(async move {
+            if rang == 0 {
+                jusqu_au_stop(&req).await;
+                (req.on_event)(json!({"kind":"error", "message":"interrupted"}));
+                return rate("s1", "interrupted");
+            }
+            rate("s1", "réseau coupé")
+        })
+    }));
+    for (rang, issue) in ["cancelled", "failed"].into_iter().enumerate() {
+        std::fs::write(&note, "avant\n").unwrap();
+        let id = format!("m{rang}");
+        let mut message = banc.message("écris la note", &id);
+        message["projectRoot"] = json!(projet.path());
+        handle_send(&banc.state, &message).await;
+        banc.attends("le tour", |b| b.fournisseur.appels() == rang + 1).await;
+        if issue == "cancelled" {
+            banc.arrete().await;
+        }
+        banc.attends("sa fin", |b| b.recu(&id) == issue).await;
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), format!("agent {rang}\n"));
+
+        let fin = banc.evenements("error").pop().unwrap();
+        assert_eq!(fin["filesChanged"], json!(["note.txt"]), "{fin}");
+        assert_eq!(fin["fileStats"], json!([{"path":"note.txt", "add":1, "del":1}]));
+        let retour = json!({"type":"revert", "scope":"files", "threadId":"fil",
+            "turnId":fin["meta"]["turnId"], "snapshotSha":fin["checkpoint"]["snapshotSha"]});
+        let reponse = crate::ws_router::route_ws(&banc.state, &retour.to_string()).await;
+        assert!(reponse[0].contains("\"reverted\""), "{reponse:?}");
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "avant\n");
+    }
+}
+
+/// Atelier se ferme pendant une réponse : l'agent est prévenu, la réponse dit
+/// pourquoi elle s'arrête là, et ce qui attendait n'ouvre pas un tour que
+/// personne ne lirait.
+#[tokio::test]
+async fn la_fermeture_d_atelier_conclut_les_reponses_et_n_en_ouvre_plus() {
+    let fin = Arc::new(Notify::new());
+    let porte = fin.clone();
+    let banc = Banc::nouveau(Scripte::nouveau("claude", move |_, req| {
+        let porte = porte.clone();
+        Box::pin(async move {
+            (req.on_event)(json!({"kind":"tool_update", "id":"a", "status":"running"}));
+            porte.notified().await;
+            rate("s1", "interrupted")
+        })
+    }));
+    banc.envoie("premier", "m1").await;
+    banc.envoie("en attente", "m2").await;
+    let state = banc.state.clone();
+    let fermeture = tokio::spawn(async move { crate::fermeture::conclure_les_tours(&state).await });
+    banc.attends("l'agent prévenu", |b| b.fournisseur.interruptions.load(Ordering::SeqCst) == 1)
+        .await;
+    fin.notify_one();
+    fermeture.await.unwrap();
+
+    let erreur = banc.evenements("error").remove(0);
+    assert_eq!((&erreur["cause"], &erreur["stopped"]), (&json!("app_closed"), &json!(false)));
+    assert!(erreur["message"].as_str().unwrap().starts_with("Atelier s'est arrêté pendant"), "{erreur}");
+    assert_eq!(banc.evenements("tool_update")[0]["status"], "interrupted");
+    banc.attends("le message en attente rendu", |b| b.recu("m2") == "cancelled").await;
+    assert_eq!((banc.recu("m1").as_str(), banc.statut().await.as_deref()), ("failed", Some("idle")));
+    let non_lus = banc.state.threads().lock().await.get("fil").unwrap().extra["messagesNonLus"].clone();
+    assert_eq!(non_lus, json!(["m2"]));
+
+    // Le même message pourra repartir vers le serveur suivant.
+    let refus: Value = serde_json::from_str(&banc.envoie("trop tard", "m3").await[0]).unwrap();
+    assert_eq!((&refus["type"], &refus["clientMessageId"]), (&json!("error"), &json!("m3")));
+    assert_eq!((banc.recu("m3"), banc.fournisseur.appels()), (String::new(), 1));
 }

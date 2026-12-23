@@ -2,6 +2,7 @@
 //! Each process owns its pending requests and handlers. A late response or
 //! cleanup from an old process can never touch its replacement.
 
+use crate::agent_groups;
 use crate::codex_parse::{automatic_approval_response, build_approval_response_with_scope};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -32,7 +33,8 @@ struct ConnectionState {
 
 struct Connection {
     child: Mutex<Child>,
-    stdin: Mutex<ChildStdin>,
+    /// Fermée, elle dit à l'app-server de finir.
+    stdin: Mutex<Option<ChildStdin>>,
     state: StdMutex<ConnectionState>,
     goal_observer: Arc<StdMutex<Option<NotifHandler>>>,
     ready: AtomicBool,
@@ -66,8 +68,14 @@ impl Connection {
     async fn stop(&self, reason: &str) {
         self.fail(reason);
         let mut child = self.child.lock().await;
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        // Son entrée fermée, l'app-server arrête ses commandes puis sort. Un
+        // signal, lui, le tue net et les laisse tourner seules.
+        let _ = tokio::time::timeout(agent_groups::DELAI, async {
+            self.stdin.lock().await.take();
+            child.wait().await
+        })
+        .await;
+        agent_groups::terminate(&mut child).await;
     }
 
     fn stop_in_background(self: &Arc<Self>, reason: &str) {
@@ -84,9 +92,9 @@ impl Connection {
         let mut bytes = serde_json::to_vec(message).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
         let mut stdin = self.stdin.lock().await;
-        if self.is_closed() {
+        let Some(stdin) = stdin.as_mut().filter(|_| !self.is_closed()) else {
             return Err("app-server Codex fermé".into());
-        }
+        };
         // Cancelling a partial JSONL write makes the pipe unusable. A request
         // cancelled while merely waiting for the writer does not close it.
         let mut write = IncompleteWrite {
@@ -522,7 +530,7 @@ impl CodexAppServer {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("spawn codex app-server: {e}"))?;
-        crate::agent_groups::register(child.id());
+        agent_groups::register(child.id());
         let stdin = child.stdin.take().ok_or("pas de stdin")?;
         let stdout = child.stdout.take().ok_or("pas de stdout")?;
         if let Some(stderr) = child.stderr.take() {
@@ -537,7 +545,7 @@ impl CodexAppServer {
         }
         let connection = Arc::new(Connection {
             child: Mutex::new(child),
-            stdin: Mutex::new(stdin),
+            stdin: Mutex::new(Some(stdin)),
             state: StdMutex::default(),
             goal_observer: self.goal_observer.clone(),
             ready: AtomicBool::new(false),
@@ -577,6 +585,14 @@ impl CodexAppServer {
         connection.ready.store(true, Ordering::SeqCst);
         startup.complete = true;
         Ok(connection)
+    }
+
+    /// Avant la fin d'Atelier : laisse l'app-server arrêter ses commandes.
+    pub async fn close(&self) {
+        let connection = self.inner.lock().unwrap().take();
+        if let Some(connection) = connection {
+            connection.stop("Atelier se ferme").await;
+        }
     }
 
     pub async fn ensure(&self) -> Result<(), String> {

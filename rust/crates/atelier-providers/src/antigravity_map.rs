@@ -18,7 +18,9 @@
 //! Invariants partagés avec Kimi : `tool_update.output` toujours string,
 //! `toolCallId` tel quel, aucun usage synthétique.
 
-use crate::acp_map::{edit_events, text_of, tool_call_event, tool_call_update_event, TurnCtx};
+use crate::acp_map::{
+    dire_la_fin, edit_events, text_of, tool_call_event, tool_call_update_event, TurnCtx,
+};
 use serde_json::{json, Value};
 
 /// Source des events `tool_update` (icône et libellé côté interface).
@@ -230,7 +232,7 @@ pub fn map_agy_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
             "window": uu.and_then(|u| u.get("size").and_then(Value::as_u64)),
         });
     }
-    done
+    dire_la_fin(done, "Antigravity", stop)
 }
 
 #[cfg(test)]

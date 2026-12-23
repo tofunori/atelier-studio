@@ -93,6 +93,66 @@ pub(super) async fn oublier_la_session(
     Some(thread)
 }
 
+/// Messages que la conversation affiche et que la session n'a jamais reçus :
+/// un arrêt est tombé pendant qu'ils attendaient. Leurs identités, dans la
+/// fiche du fil, jusqu'à ce qu'un tour les ait donnés à l'agent.
+const NON_LUS: &str = "messagesNonLus";
+
+pub(super) fn non_lus(thread: Option<&atelier_store::Thread>) -> Vec<String> {
+    thread
+        .and_then(|thread| thread.extra.get(NON_LUS))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// La fiche une fois ces messages ajoutés à ceux qui manquent à l'agent.
+pub(super) fn noter_non_lus(thread: &atelier_store::Thread, ids: impl IntoIterator<Item = String>) -> Value {
+    let mut tous = non_lus(Some(thread));
+    tous.extend(ids);
+    json!({"id": thread.id, (NON_LUS): tous})
+}
+
+/// La fiche une fois ces messages donnés à l'agent.
+pub(super) fn oublier_non_lus(patch: &mut Value, thread: &atelier_store::Thread, donnes: &[String]) {
+    if !donnes.is_empty() {
+        let restent: Vec<_> = non_lus(Some(thread)).into_iter().filter(|id| !donnes.contains(id)).collect();
+        patch[NON_LUS] = if restent.is_empty() { Value::Null } else { json!(restent) };
+    }
+}
+
+/// Identité d'un message dans le journal.
+pub(super) fn identite(event: &Value) -> Option<&str> {
+    ["/meta/messageId", "/meta/eventId"]
+        .into_iter()
+        .find_map(|cle| event.pointer(cle).and_then(Value::as_str))
+}
+
+/// Ces messages en texte, prêts à précéder celui qui part.
+pub(super) async fn manques(state: &AppState, thread_id: &str, ids: &[String]) -> Option<String> {
+    if ids.is_empty() {
+        return None;
+    }
+    let journal = state.journal().clone();
+    let (fil, ids) = (thread_id.to_string(), ids.to_vec());
+    let texte = tokio::task::spawn_blocking(move || {
+        let events = journal.materialize(&fil);
+        let manques = events.iter().filter(|event| {
+            event["kind"] == "user" && identite(event).is_some_and(|id| ids.iter().any(|manque| manque == id))
+        });
+        transcrire(manques, "Toi")
+    })
+    .await
+    .ok()
+    .flatten()?;
+    Some(format!(
+        "Ces messages sont dans la conversation, mais ta session ne les a pas : la réponse s'est arrêtée avant que tu les lises. Tiens-en compte :\n\n---\n{texte}\n=== fin des messages manqués — message réel ci-dessous ===\n\n"
+    ))
+}
+
 fn contexte(events: &[Value], tour: Option<&str>) -> Option<String> {
     // Une remise à zéro demandée par l'utilisateur reste une frontière.
     let debut = events

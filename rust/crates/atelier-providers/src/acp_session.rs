@@ -3,8 +3,8 @@
 //! Extrait de `kimi.rs` sans changement de comportement pour Kimi : livre de
 //! sessions par génération, lecture des `configOptions`, modes de session
 //! standard, blocs de prompt (texte, images, liens), verdict de permission,
-//! rejeu d'une session chargée vers l'historique Atelier, et sonde
-//! d'annulation avec escalade optionnelle du Stop.
+//! rejeu d'une session chargée vers l'historique Atelier, et attente d'un tour
+//! avec l'escalade du Stop.
 //!
 //! Ce module ne connaît aucun CLI : chaque provider lui passe son libellé
 //! (« Kimi », « Antigravity »…) pour les messages, et son propre mapper de
@@ -12,9 +12,11 @@
 
 use crate::acp_map::TurnCtx;
 use crate::acp_rpc::{AcpRpcError, AcpServer};
+use crate::turn_idle::{with_idle_timeout, TurnActivity};
 use base64::Engine as _;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -561,52 +563,85 @@ pub(crate) fn replay_to_history(updates: &[Value], map_tool: UpdateMapper) -> Ve
 }
 
 // ---------------------------------------------------------------------------
-// Stop et escalade (G6)
+// Attente d'un tour, Stop et escalade (G6)
 // ---------------------------------------------------------------------------
 
-/// Escalade du Stop quand `session/cancel` reste sans effet : `session/close`
-/// après `close_after`. Jamais d'arrêt du process ACP depuis ici : il porte
-/// les tours des AUTRES fils (et un respawn pendant l'attente serait tué par
-/// erreur) ; un CLI réellement figé reste l'affaire du filet d'inactivité.
-/// `closed` passe à `true` quand le close est parti : l'appelant oublie alors
-/// la session (`SessionBook::forget`) pour que le tour suivant la rouvre.
-#[derive(Debug, Clone)]
-pub(crate) struct StopEscalation {
-    pub close_after: Duration,
-    pub closed: Arc<std::sync::atomic::AtomicBool>,
+/// Sonde du Stop pendant l'attente.
+const STOP_POLL: Duration = Duration::from_millis(250);
+
+/// Délai pour fermer une session, puis pour rendre le prompt qu'elle portait.
+const CLOSE_PATIENCE: Duration = Duration::from_secs(2);
+
+/// Fin d'un `session/prompt`.
+pub(crate) struct FinDuPrompt {
+    /// `Err(())` : agent muet pendant toute la fenêtre d'inactivité. Un Stop
+    /// ignoré finit comme un Stop obéi.
+    pub reponse: Result<Result<Value, AcpRpcError>, ()>,
+    /// Session fermée en route : l'oublier, le tour suivant la rouvrira.
+    pub fermee: bool,
+    /// Stop ignoré par un process qui sert d'autres fils : l'agent travaille
+    /// peut-être encore.
+    pub incertaine: bool,
 }
 
-/// Sonde d'annulation d'un tour. Sans escalade (Kimi) : UNE notification
-/// `session/cancel`, le prompt en cours se résout ensuite avec
-/// `stopReason:"cancelled"`. Avec escalade : la tâche reste en vie après le
-/// cancel et envoie `session/close` si le prompt ne s'est toujours pas
-/// résolu ; l'appelant l'interrompt (`abort`) dès que le prompt s'est résolu.
-pub(crate) fn spawn_cancel_watcher(
-    acp: AcpServer,
-    sid: String,
-    is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
-    escalation: Option<StopEscalation>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            if is_cancelled() {
-                acp.notify("session/cancel", json!({"sessionId": sid}))
-                    .await;
-                break;
+/// Envoie le prompt et attend la fin du tour. Un Stop part en `session/cancel`,
+/// et le prompt se résout avec `stopReason:"cancelled"`. Sinon la session est
+/// fermée, puis le process arrêté, sauf s'il sert un autre fil. Un agent muet
+/// est arrêté de même : il ne répondrait pas non plus au tour suivant.
+pub(crate) async fn prompt(
+    acp: &AcpServer,
+    sid: &str,
+    prompt: Value,
+    idle: Duration,
+    activity: &TurnActivity,
+    is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+) -> FinDuPrompt {
+    let cancel = || acp.notify("session/cancel", json!({"sessionId": sid}));
+    let fermee = AtomicBool::new(false);
+    let stop = async {
+        while !is_cancelled() {
+            tokio::time::sleep(STOP_POLL).await;
+        }
+        cancel().await;
+        tokio::time::sleep(acp.stop_patience()).await;
+        fermee.store(true, Ordering::SeqCst);
+        match tokio::time::timeout(CLOSE_PATIENCE, close_session(acp, sid)).await {
+            Ok(Ok(())) => tokio::time::sleep(CLOSE_PATIENCE).await,
+            // Cet agent ne sait pas fermer une session.
+            Ok(Err(_)) => fermee.store(false, Ordering::SeqCst),
+            Err(_) => {}
+        }
+    };
+    let request = acp.request("session/prompt", json!({"sessionId": sid, "prompt": prompt}), None);
+    let reponse = tokio::select! {
+        biased;
+        reponse = with_idle_timeout(request, idle, activity) => Some(reponse),
+        () = stop => None,
+    };
+    let mut incertaine = false;
+    let reponse = match reponse {
+        Some(Ok(reponse)) => Ok(reponse),
+        Some(Err(())) => {
+            if !acp.shutdown_if_alone().await {
+                cancel().await;
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            Err(())
         }
-        let Some(esc) = escalation else {
-            return;
-        };
-        let generation = acp.generation();
-        tokio::time::sleep(esc.close_after).await;
-        if acp.generation() != generation {
-            return; // process remplacé : la session n'existe plus de toute façon
+        None => {
+            incertaine = !acp.shutdown_if_alone().await;
+            Ok(Ok(json!({"stopReason": "cancelled"})))
         }
-        esc.closed
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = close_session(&acp, &sid).await;
+    };
+    FinDuPrompt { reponse, fermee: fermee.load(Ordering::SeqCst), incertaine }
+}
+
+/// Avis dans le fil : le tour est clos, mais rien ne dit que l'agent a cessé.
+pub(crate) fn arret_non_confirme(agent: &str) -> Value {
+    json!({
+        "kind": "tool",
+        "name": "__notice",
+        "detail": format!("{agent} n'a pas confirmé l'arrêt : il travaille peut-être encore en arrière-plan."),
+        "tone": "warning",
     })
 }
 
@@ -639,6 +674,34 @@ mod tests {
         book.mark_open("s1", 42);
         assert!(book.reset_if_respawned(2));
         assert!(!book.is_open_with("s1", 42));
+    }
+
+    async fn stop_ignore(acp: &AcpServer, sid: &str) -> FinDuPrompt {
+        let question = json!([{"type": "text", "text": "[hang]"}]);
+        let activity = TurnActivity::new();
+        let attente = prompt(acp, sid, question, Duration::from_secs(600), &activity, &|| true);
+        tokio::time::timeout(Duration::from_secs(8), attente).await.expect("le Stop doit finir le tour")
+    }
+
+    #[tokio::test]
+    async fn un_agent_qui_ignore_le_stop_est_arrete_sauf_s_il_sert_un_autre_fil() {
+        let node = std::path::PathBuf::from("node");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_kimi_acp.mts");
+        let mut acp = AcpServer::new("sourd");
+        acp.set_stop_patience(Duration::from_millis(100));
+        let args = [script.to_string(), "nominal".to_string()];
+        acp.ensure(&node, &args, json!({"protocolVersion": 1})).await.unwrap();
+        let session = acp.request("session/new", json!({"cwd": "/tmp", "mcpServers": []}), None).await.unwrap();
+        let sid = session["sessionId"].as_str().unwrap();
+
+        let _tour = acp.tour();
+        let voisin = acp.tour();
+        let fin = stop_ignore(&acp, sid).await;
+        assert!(fin.incertaine && acp.is_alive().await, "le tour voisin garde son agent");
+        drop(voisin);
+        let fin = stop_ignore(&acp, sid).await;
+        assert!(!fin.incertaine && !acp.is_alive().await);
+        assert_eq!(fin.reponse.unwrap().unwrap()["stopReason"], "cancelled");
     }
 
     #[test]

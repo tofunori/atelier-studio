@@ -261,7 +261,7 @@ pub(super) async fn handle_fork_thread(state: &AppState, msg: &Value) -> Vec<Str
         }
         _ => None,
     };
-    let patch = json!({
+    let mut patch = json!({
         "id": new_id,
         "projectRoot": src.project_root,
         "provider": src.provider,
@@ -291,6 +291,7 @@ pub(super) async fn handle_fork_thread(state: &AppState, msg: &Value) -> Vec<Str
         },
         "status": "idle",
     });
+    crate::thread_settings::transmettre(&src, &mut patch);
     {
         let mut store = state.threads().lock().await;
         if let Err(e) = store.upsert(patch, false) {
@@ -313,12 +314,13 @@ pub(super) async fn handle_fork_thread(state: &AppState, msg: &Value) -> Vec<Str
     broadcast_threads(state).await
 }
 
-/// Le `done` porteur du checkpoint `sha` (et du tour `turn_id` s'il est donné).
+/// La fin de tour porteuse du checkpoint `sha` (et du tour `turn_id` s'il est
+/// donné) : une réponse arrêtée ou en échec en a un aussi.
 fn checkpoint_event(events: &[Value], sha: &str, turn_id: Option<&str>) -> Option<Value> {
     events
         .iter()
         .find(|event| {
-            event.get("kind").and_then(Value::as_str) == Some("done")
+            crate::send::fin::est_une_fin(event)
                 && event
                     .pointer("/checkpoint/snapshotSha")
                     .and_then(Value::as_str)
@@ -460,7 +462,7 @@ pub(super) async fn handle_revert(state: &AppState, msg: &Value) -> Vec<String> 
     if scope == "thread" && thread.provider == "codex"
         && state.harness().is_running(thread_id).await
     {
-        crate::send::handle_interrupt(state, msg).await;
+        crate::send::arreter(state, thread_id, None).await;
         let stopped = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while state.harness().is_running(thread_id).await {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;

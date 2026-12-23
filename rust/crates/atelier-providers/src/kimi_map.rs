@@ -13,7 +13,9 @@
 //!   clé `usage` (différence absence ≠ zéro) ;
 //! - update inconnue ⇒ ignorée avec une trace debug bornée (jamais d'erreur).
 
-use crate::acp_map::{edit_events, text_of, tool_call_event, tool_call_update_event, TurnCtx};
+use crate::acp_map::{
+    dire_la_fin, edit_events, text_of, tool_call_event, tool_call_update_event, TurnCtx,
+};
 use serde_json::{json, Value};
 
 /// Updates connues et volontairement absentes du transcript : replay
@@ -118,7 +120,7 @@ pub fn map_kimi_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
             "window": uu.and_then(|u| u.get("size").and_then(Value::as_u64)),
         });
     }
-    done
+    dire_la_fin(done, "Kimi", stop)
 }
 
 #[cfg(test)]

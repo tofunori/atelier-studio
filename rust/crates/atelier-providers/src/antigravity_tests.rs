@@ -312,7 +312,10 @@ async fn refus_du_modele() {
     };
     let out = run(&p, "[refusal]", Turn::default(), None, None).await;
     assert!(!out.result.ok);
-    assert!(out.result.error.unwrap().contains("refusal"));
+    assert_eq!(
+        out.result.error.as_deref(),
+        Some("Antigravity a refusé de répondre à cette demande.")
+    );
 }
 
 #[tokio::test]
@@ -618,7 +621,7 @@ async fn stop_sans_effet_ferme_la_session_puis_la_rouvre() {
     let Some(p) = fixture_provider("nominal") else {
         return;
     };
-    let p = p.with_stop_close_after(Duration::from_millis(300));
+    let p = p.with_stop_patience(Duration::from_millis(300));
     let started = std::time::Instant::now();
     let flag: Arc<dyn Fn() -> bool + Send + Sync> =
         Arc::new(move || started.elapsed() > Duration::from_millis(300));
@@ -657,13 +660,15 @@ async fn cli_fige_coupe_par_le_filet() {
 }
 
 #[tokio::test]
-async fn tour_long_qui_parle_pas_coupe() {
+async fn tour_long_qui_parle_ou_qui_calcule_pas_coupe() {
     let Some(p) = fixture_provider("nominal") else {
         return;
     };
     let p = p.with_idle(Duration::from_millis(800));
-    let out = run(&p, "[chatty]", Turn::default(), None, None).await;
-    assert!(out.result.ok, "{:?}", out.errors());
+    for demande in ["[chatty]", "[calcul]"] {
+        let out = run(&p, demande, Turn::default(), None, None).await;
+        assert!(out.result.ok, "{demande} {:?}", out.errors());
+    }
 }
 
 #[tokio::test]

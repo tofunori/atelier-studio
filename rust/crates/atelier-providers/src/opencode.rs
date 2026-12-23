@@ -3,7 +3,7 @@
 
 use crate::acp_map::{map_prompt_result, map_session_update, TurnCtx, TurnEmitter};
 use crate::acp_rpc::{AcpServer, ServerRequestHandler, SessionUpdateHandler};
-use crate::acp_session::Ouverture;
+use crate::acp_session::{self, arret_non_confirme, Ouverture};
 use crate::opencode_parse::parse_opencode_jsonl;
 
 use crate::traits::{
@@ -554,6 +554,7 @@ impl OpenCodeProvider {
             req.project_root.clone()
         };
 
+        let _tour = self.acp.tour();
         self.acp
             .ensure(
                 &self.bin,
@@ -595,7 +596,7 @@ impl OpenCodeProvider {
         let activity = crate::turn_idle::TurnActivity::new();
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
-            handler_activity.bump();
+            crate::acp_map::note_activity(&handler_activity, update);
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
             for ev in map_session_update(update, ctx) {
@@ -608,52 +609,26 @@ impl OpenCodeProvider {
             .await
             .insert(req.thread_id.clone(), sid.clone());
 
-        // Sonde d'annulation : le router pose is_cancelled, le prompt en cours
-        // se résout ensuite avec stopReason:"cancelled" (contrat sonde).
-        let cancel_acp = self.acp.clone();
-        let cancel_sid = sid.clone();
-        let is_cancelled = Arc::clone(&req.is_cancelled);
-        let watcher = tokio::spawn(async move {
-            loop {
-                if is_cancelled() {
-                    cancel_acp
-                        .notify("session/cancel", json!({"sessionId": cancel_sid}))
-                        .await;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        });
-
         // Seul un SILENCE complet de `idle` (aucune notification de session)
         // interrompt le tour ; un tour long qui parle continue. OpenCode
         // approuve seul ses permissions (politique ci-dessus) : aucune attente
         // humaine à exclure du décompte.
-        let prompt_res = crate::turn_idle::with_idle_timeout(
-            self.acp.request(
-                "session/prompt",
-                json!({
-                    "sessionId": sid,
-                    "prompt": [{"type": "text", "text": req.prompt}]
-                }),
-                None,
-            ),
+        let fin = acp_session::prompt(
+            &self.acp,
+            &sid,
+            json!([{"type": "text", "text": req.prompt}]),
             self.idle,
             &activity,
+            &*req.is_cancelled,
         )
         .await;
-        if prompt_res.is_err() {
-            // Le CLI reste vivant : lui demander d'abandonner le tour.
-            self.acp
-                .notify("session/cancel", json!({"sessionId": sid}))
-                .await;
+        if fin.fermee {
+            self.acp_state.lock().await.loaded_sessions.remove(&sid);
         }
-
-        watcher.abort();
         self.acp.clear_session_handler(&sid).await;
         self.active_turns.lock().await.remove(&req.thread_id);
 
-        let (ok, error) = match prompt_res {
+        let (ok, error) = match fin.reponse {
             Err(()) => {
                 state.lock().unwrap().1.flush();
                 let message = format!(
@@ -668,21 +643,18 @@ impl OpenCodeProvider {
                     let mut guard = state.lock().unwrap();
                     let (ctx, emitter) = &mut *guard;
                     emitter.flush();
+                    if fin.incertaine {
+                        (req.on_event)(arret_non_confirme("OpenCode"));
+                    }
                     map_prompt_result(&result, ctx)
                 };
                 let ok = done.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                (req.on_event)(done);
                 let error = if ok {
                     None
                 } else {
-                    Some(
-                        result
-                            .get("stopReason")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("stopReason inconnu")
-                            .to_string(),
-                    )
+                    done["result"].as_str().map(str::to_string)
                 };
+                (req.on_event)(done);
                 (ok, error)
             }
             Ok(Err(e)) => {
@@ -1015,18 +987,9 @@ impl Provider for OpenCodeProvider {
             return true;
         }
         let run = self.runs.lock().await.remove(thread_id);
-        if let Some(mut c) = run {
-            #[cfg(unix)]
-            if let Some(pid) = c.id() {
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGTERM);
-                }
-            }
-            let _ = c.kill().await;
-            true
-        } else {
-            false
-        }
+        let Some(mut child) = run else { return false };
+        crate::agent_groups::terminate(&mut child).await;
+        true
     }
 }
 
@@ -1122,14 +1085,8 @@ impl OpenCodeProvider {
                 // Liaison avant le `if let` : la garde de `runs` ne doit pas
                 // rester tenue pendant l'arrêt du process (audit 2026-10-18).
                 let run = self.runs.lock().await.remove(&req.thread_id);
-                if let Some(mut c) = run {
-                    #[cfg(unix)]
-                    if let Some(pid) = c.id() {
-                        unsafe {
-                            libc::kill(-(pid as i32), libc::SIGTERM);
-                        }
-                    }
-                    let _ = c.kill().await;
+                if let Some(mut child) = run {
+                    crate::agent_groups::terminate(&mut child).await;
                 }
                 if !full_text.is_empty() {
                     (req.on_event)(json!({"kind":"text","text": full_text}));
@@ -1640,18 +1597,21 @@ mod tests {
         );
     }
 
-    /// Un tour plus long que la fenêtre mais qui parle sans arrêt survit.
+    /// Un tour plus long que la fenêtre mais qui parle sans arrêt survit. Une
+    /// commande muette aussi.
     #[tokio::test]
-    async fn un_tour_long_qui_parle_n_est_pas_coupe() {
+    async fn un_tour_long_qui_parle_ou_qui_calcule_n_est_pas_coupe() {
         let Some(p) = fixture_provider(Duration::from_secs(1)) else {
             return;
         };
-        let debut = std::time::Instant::now();
-        let (res, evs) = tour_fixture(&p, "t-oc-chatty", "[chatty]").await;
-        assert!(res.ok, "{res:?} {evs:?}");
-        let texte: String = evs.iter().filter(|e| e["kind"] == "delta").filter_map(|e| e["text"].as_str()).collect();
-        assert!(texte.contains("fin bavarde"), "{texte}");
-        assert!(debut.elapsed() >= Duration::from_secs(2));
+        for (demande, fin) in [("[chatty]", "fin bavarde"), ("[calcul]", "fin calculée")] {
+            let debut = std::time::Instant::now();
+            let (res, evs) = tour_fixture(&p, "t-oc-long", demande).await;
+            assert!(res.ok, "{demande} {res:?} {evs:?}");
+            let texte: String = evs.iter().filter(|e| e["kind"] == "delta").filter_map(|e| e["text"].as_str()).collect();
+            assert!(texte.contains(fin), "{texte}");
+            assert!(debut.elapsed() >= Duration::from_secs(2));
+        }
     }
 
     /// Repli `opencode run` (handshake ACP échoué) : faux binaire shell qui

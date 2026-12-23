@@ -77,6 +77,18 @@ fn tool_status(update: &Value) -> String {
     }
 }
 
+/// Un signe de l'agent. Les outils qu'il ouvre et ferme disent si un silence
+/// est le sien ou celui d'une commande.
+pub(crate) fn note_activity(activity: &crate::turn_idle::TurnActivity, update: &Value) {
+    let update_kind = update.get("sessionUpdate").and_then(Value::as_str);
+    if let (Some("tool_call" | "tool_call_update"), Some(id)) =
+        (update_kind, update.get("toolCallId").and_then(Value::as_str))
+    {
+        activity.tool(id, tool_status(update) == "running");
+    }
+    activity.bump();
+}
+
 /// Concatène le contenu d'un tool call en string (diff → "# path\nnewText",
 /// texte direct ou imbriqué {type:"content",content:{text}}), grok.mjs:361-374.
 fn tool_output(update: &Value) -> String {
@@ -277,6 +289,28 @@ pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
     }
 }
 
+/// Complète le `done` d'un agent ACP avec ce que dit son `stopReason` : un
+/// tour annulé s'annonce comme tel, une réponse inachevée dit pourquoi. Sans
+/// cela le fil n'affichait qu'un échec muet.
+pub(crate) fn dire_la_fin(mut done: Value, agent: &str, stop: &str) -> Value {
+    if stop == "cancelled" {
+        done["status"] = json!("cancelled");
+    } else if done["ok"] == false {
+        done["result"] = json!(match stop {
+            "refusal" => format!("{agent} a refusé de répondre à cette demande."),
+            "max_tokens" => format!(
+                "{agent} a atteint la longueur maximale d'une réponse. Envoyez « continue » pour la suite."
+            ),
+            "max_turn_requests" => format!(
+                "{agent} a atteint le nombre maximal d'étapes d'un tour. Envoyez « continue » pour la suite."
+            ),
+            "" => format!("{agent} s'est arrêté avant la fin de sa réponse, sans dire pourquoi."),
+            autre => format!("{agent} s'est arrêté avant la fin de sa réponse ({autre})."),
+        });
+    }
+    done
+}
+
 /// Réponse de `session/prompt` → event `done`. `ok` couvre `cancelled`
 /// (interruption utilisateur = succès, comme grok.mjs:518-535). Usage fusionné :
 /// tokens de la réponse prompt + window/cost du dernier `usage_update`.
@@ -298,7 +332,7 @@ pub fn map_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
         .unwrap_or(0);
     let cost = uu.and_then(|u| u.pointer("/cost/amount").and_then(|v| v.as_f64()));
     let window = uu.and_then(|u| u.get("size").and_then(|v| v.as_u64()));
-    json!({
+    let done = json!({
         "kind": "done",
         "ok": ok,
         "result": "",
@@ -309,7 +343,8 @@ pub fn map_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
             "turns": null,
             "window": window,
         }
-    })
+    });
+    dire_la_fin(done, "OpenCode", stop)
 }
 
 /// Émetteur bufferisé d'un tour — adjacence bloc live → bloc final exigée par
@@ -552,6 +587,26 @@ mod tests {
         assert_eq!(refusal["ok"], false);
         assert_eq!(refusal["usage"]["context"], 0);
         assert!(refusal["usage"]["window"].is_null());
+    }
+
+    /// Une réponse inachevée ne laisse jamais le fil sans explication, et un
+    /// tour annulé ne passe ni pour un succès ni pour une panne.
+    #[test]
+    fn chaque_fin_inachevee_dit_pourquoi() {
+        let ctx = TurnCtx::default();
+        let fin = |stop: &str| map_prompt_result(&json!({ "stopReason": stop }), &ctx);
+        assert_eq!(fin("cancelled")["status"], "cancelled");
+        assert_eq!(fin("end_turn")["result"], "");
+        for (stop, attendu) in [
+            ("refusal", "OpenCode a refusé de répondre"),
+            ("max_tokens", "OpenCode a atteint la longueur maximale"),
+            ("max_turn_requests", "OpenCode a atteint le nombre maximal d'étapes"),
+            ("autre_chose", "(autre_chose)"),
+            ("", "sans dire pourquoi"),
+        ] {
+            let texte = fin(stop)["result"].as_str().unwrap().to_string();
+            assert!(texte.contains(attendu), "{stop} : {texte}");
+        }
     }
 
     #[test]

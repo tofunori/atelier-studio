@@ -459,6 +459,10 @@ pub trait Provider: Send + Sync {
     /// one-shot n'ont rien à faire.
     async fn stop_session(&self, _thread_id: &str) {}
 
+    /// Atelier se ferme. Tout agent reçoit ensuite un signal ; ceci laisse
+    /// finir celui à qui il faut autre chose pour se fermer proprement.
+    async fn close(&self) {}
+
     async fn native_command(&self, name: &str, _params: Value) -> Result<Value, String> {
         Err(format!(
             "commande native non supportée par {}: {name}",

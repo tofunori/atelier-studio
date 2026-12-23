@@ -429,7 +429,8 @@ pub async fn drain_mailbox(state: &AppState) {
     // Several send completions can request a drain at once. One durable queue
     // consumer prevents two tasks from claiming the same queued message.
     let _drain_guard = state.mailbox_drain_lock().lock().await;
-    loop {
+    // Le serveur se ferme : la boîte attend le suivant.
+    while !state.en_fermeture() {
         let next = {
             let mb = state.mailbox().lock().await;
             mb.queued().into_iter().next()
@@ -597,7 +598,7 @@ pub async fn drain_mailbox(state: &AppState) {
                     }
                 }
             }
-        } else {
+        } else if !state.en_fermeture() {
             let code = delivery.err().unwrap_or_else(|| "delivery_failed".into());
             {
                 let mut mb = state.mailbox().lock().await;

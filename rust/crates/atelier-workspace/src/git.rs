@@ -58,7 +58,10 @@ pub(crate) fn assert_relative(root: &Path, file_path: &str) -> Result<String> {
 
 pub(crate) fn git(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<std::process::Output> {
     let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(root).env("LC_ALL", "C");
+    // Sans ce réglage, « été.png » ressort en `"\303\251t\303\251.png"` : la
+    // carte des fichiers changés l'affichait ainsi, et revenir en arrière ne
+    // le restaurait pas.
+    cmd.args(["-c", "core.quotepath=off"]).args(args).current_dir(root).env("LC_ALL", "C");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -1806,6 +1809,30 @@ mod tests {
         );
         assert_eq!(revert_conflicts(&root, &sha, None, Some(&scope)).unwrap(), None);
         assert_eq!(revert_conflicts(&root, &sha, Some("0000000000000000000000000000000000000000"), Some(&scope)).unwrap(), None);
+    }
+
+    /// Un nom accentué reste le même partout : dans les fichiers du tour, dans
+    /// l'état du dépôt, et au moment de revenir en arrière.
+    #[test]
+    fn un_fichier_au_nom_accentue_se_suit_et_se_restaure() {
+        let dir = init_repo();
+        let root = dir.path().to_string_lossy().to_string();
+        let figure = "figures/été à Peyto.txt";
+        std::fs::create_dir_all(dir.path().join("figures")).unwrap();
+        std::fs::write(dir.path().join(figure), b"avant\n").unwrap();
+        sh(dir.path(), &["add", "."]);
+        sh(dir.path(), &["commit", "-m", "figure"]);
+        let sha = snapshot(&root).unwrap();
+        std::fs::write(dir.path().join(figure), b"agent\n").unwrap();
+        let (stats, end_tree) = changed_since_stats_and_tree(&root, &sha).unwrap();
+        let chemins: Vec<String> = stats.iter().map(|s| s.path.clone()).collect();
+        assert_eq!(chemins, [figure]);
+        assert_eq!((stats[0].add, stats[0].del), (Some(1), Some(1)));
+        let etat = status(&root).unwrap();
+        assert_eq!((etat.files[0].path.as_str(), etat.files[0].add), (figure, Some(1)));
+        assert_eq!(revert_conflicts(&root, &sha, Some(&end_tree), Some(&chemins)).unwrap(), Some(vec![]));
+        restore(&root, &sha, Some(&chemins)).unwrap();
+        assert_eq!(std::fs::read(dir.path().join(figure)).unwrap(), b"avant\n");
     }
 
     /// « Rembobiner quand même » : les retouches d'après le tour sont copiées

@@ -693,6 +693,16 @@ impl HarnessJournal {
                     .unwrap_or("");
                 let key = format!("item:{turn}:{item}");
                 if let Some(&idx) = slots.get(&key) {
+                    // Le dernier état remplace les autres, sans perdre l'heure
+                    // du premier : le chrono d'un outil part de là.
+                    let debut = out[idx]
+                        .as_ref()
+                        .and_then(|row| row.get("startedAt").or_else(|| row.pointer("/meta/ts")))
+                        .cloned();
+                    let mut e = e;
+                    if let (Some(debut), Some(row)) = (debut, e.as_object_mut()) {
+                        row.entry("startedAt").or_insert(debut);
+                    }
                     out[idx] = Some(e);
                 } else {
                     slots.insert(key, out.len());
@@ -1103,11 +1113,14 @@ mod tests {
         b.as_object_mut()
             .unwrap()
             .insert("output".into(), json!("final"));
+        a["meta"]["ts"] = json!(1_000);
+        b["meta"]["ts"] = json!(61_000);
         j.append(&a);
         j.append(&b);
         let mat = j.materialize("t1");
         assert_eq!(mat.len(), 1);
         assert_eq!(mat[0]["output"], "final");
+        assert_eq!(mat[0]["startedAt"], 1_000, "le chrono part du premier état");
     }
 
     #[test]

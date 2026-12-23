@@ -34,6 +34,7 @@
 //   [cancel]      stream sans fin jusqu'à session/cancel → stopReason cancelled
 //   [chatty]      tour long qui PARLE : un agent_thought_chunk toutes les
 //                 200 ms pendant ~2,4 s, puis end_turn (filet d'inactivité)
+//   [calcul]      une commande muette de ~2,4 s, puis end_turn
 //   [refusal]     stopReason refusal
 //   [invalid-json] émet une ligne non-JSON isolée au milieu du stream
 //   [late]        répond après FAKE_KIMI_LATE_MS (défaut 250 ms)
@@ -237,6 +238,13 @@ async function handlePrompt(id, params) {
       await update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `pense${n} ` } });
     }
     await update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "fin bavarde" } });
+    return reply(id, { stopReason: "end_turn" });
+  }
+  if (text.includes("[calcul]")) {
+    await update(sid, { sessionUpdate: "tool_call", toolCallId: "calcul", title: "python fit.py", kind: "execute", status: "in_progress" });
+    await new Promise((r) => setTimeout(r, 2_400));
+    await update(sid, { sessionUpdate: "tool_call_update", toolCallId: "calcul", status: "completed" });
+    await update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "fin calculée" } });
     return reply(id, { stopReason: "end_turn" });
   }
   if (text.includes("[late]")) {

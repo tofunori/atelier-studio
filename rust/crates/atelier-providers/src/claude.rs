@@ -5,6 +5,7 @@
 //! CLI to stop the turn (`control_request` interrupt) and kills the process
 //! group only if it does not conclude in time.
 
+use crate::agent_groups;
 use crate::claude_parse::{flush_pending, parse_line, ClaudeStreamState};
 use crate::traits::{
     prompts_reformulation_with_options, CommitMessageDetails, Provider, ProviderCaps,
@@ -374,11 +375,7 @@ impl ClaudeProvider {
                 }
             };
             if let Some(mut run) = expired_run {
-                if let Some(pid) = run.child.id() { kill_process_group(pid); }
-                let _ = run.child.start_kill();
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(2), run.child.wait(),
-                ).await;
+                agent_groups::terminate(&mut run.child).await;
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -1185,14 +1182,10 @@ impl Provider for ClaudeProvider {
         // La réponse précédente s'affiche avant que son CLI soit sorti : il
         // finit d'écrire sa session et ses hooks, on le laisse faire.
         self.laisser_sortir(&req.thread_id).await;
-        // Kill any previous child for this thread
         self.interrupted.lock().await.remove(&req.thread_id);
-        {
-            let mut runs = self.runs.lock().await;
-            if let Some(mut prev) = runs.remove(&req.thread_id) {
-                let _ = prev.child.kill().await;
-                let _ = prev.child.wait().await;
-            }
+        let precedent = self.runs.lock().await.remove(&req.thread_id);
+        if let Some(mut precedent) = precedent {
+            agent_groups::terminate(&mut precedent.child).await;
         }
 
         let cwd = if req.project_root.is_empty() {
@@ -1232,7 +1225,7 @@ impl Provider for ClaudeProvider {
                 };
             }
         };
-        crate::agent_groups::register(child.id());
+        agent_groups::register(child.id());
 
         // Le prompt part sur stdin, tout de suite : le CLI attend son premier
         // message `user` avant de dire quoi que ce soit. Un échec d'écriture
@@ -1332,16 +1325,10 @@ impl Provider for ClaudeProvider {
                 // Stop demandé au CLI : on le laisse conclure (son `result`
                 // arrive par stdout) au lieu de le tuer tout de suite.
                 if arret_dur || (is_cancelled() && !arret.demande()) {
-                    // kill process group
-                    if let Some(pid) = pid {
-                        kill_process_group(pid);
+                    let run = self.runs.lock().await.remove(&thread_id);
+                    if let Some(mut run) = run {
+                        agent_groups::terminate(&mut run.child).await;
                     }
-                    let mut runs = self.runs.lock().await;
-                    if let Some(mut r) = runs.remove(&thread_id) {
-                        let _ = r.child.kill().await;
-                        let _ = r.child.wait().await;
-                    }
-                    drop(runs);
                     let mut flush = Vec::new();
                     flush_pending(&mut state, &mut flush);
                     for ev in flush {
@@ -1562,17 +1549,11 @@ impl Provider for ClaudeProvider {
             Ok(()) => {}
             Err(()) => {
                 // Silence total (ni stdout ni stderr) > idle : le CLI est
-                // vivant mais figé. On tue le process group et on remonte un
-                // échec explicite, comme Codex (codex.rs).
-                if let Some(pid) = pid {
-                    kill_process_group(pid);
-                }
-                {
-                    let mut runs = self.runs.lock().await;
-                    if let Some(mut r) = runs.remove(&thread_id) {
-                        let _ = r.child.kill().await;
-                        let _ = r.child.wait().await;
-                    }
+                // vivant mais figé. On l'arrête et on remonte un échec
+                // explicite, comme Codex (codex.rs).
+                let run = self.runs.lock().await.remove(&thread_id);
+                if let Some(mut run) = run {
+                    agent_groups::terminate(&mut run.child).await;
                 }
                 let mut flush = Vec::new();
                 flush_pending(&mut state, &mut flush);
@@ -1930,16 +1911,9 @@ impl Provider for ClaudeProvider {
             }
             runs.remove(thread_id)
         };
-        if let Some(mut run) = run {
-            if let Some(pid) = run.child.id() { kill_process_group(pid); }
-            let _ = run.child.start_kill();
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(2), run.child.wait(),
-            ).await;
-            true
-        } else {
-            false
-        }
+        let Some(mut run) = run else { return false };
+        agent_groups::terminate(&mut run.child).await;
+        true
     }
 }
 
@@ -1949,20 +1923,6 @@ fn conversation_introuvable(event: &Value) -> bool {
             .get("message")
             .and_then(Value::as_str)
             .is_some_and(|message| message.contains("No conversation found with session ID"))
-}
-
-fn kill_process_group(pid: u32) {
-    #[cfg(unix)]
-    {
-        unsafe {
-            // negative pid = process group
-            libc::kill(-(pid as i32), libc::SIGTERM);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-    }
 }
 
 fn dirs_log() -> PathBuf {
@@ -2537,7 +2497,20 @@ mod interrupt_tests {
         assert_interrupt("#!/bin/sh\nexec 1>&-\nexec sleep 30\n", false).await;
     }
 
-    async fn assert_interrupt(script: &str, stop: bool) {
+    /// Les commandes du CLI vivent hors de son groupe : tué d'un coup, il les
+    /// laissait travailler seules après le Stop.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn un_stop_sans_reponse_laisse_le_cli_fermer_ses_commandes() {
+        let dossier = assert_interrupt(
+            "#!/bin/bash\nset -m\nici=$(dirname \"$0\")\nsleep 300 &\necho $! > \"$ici/commande\"\n\
+             trap 'kill $(cat \"$ici/commande\"); exit 143' TERM\nwhile :; do sleep 0.05; done\n",
+            true,
+        ).await;
+        assert!(crate::agent_groups::commande_finie(&dossier.join("commande")).await);
+    }
+
+    async fn assert_interrupt(script: &str, stop: bool) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("claude-fake-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-claude");
@@ -2605,6 +2578,7 @@ mod interrupt_tests {
         assert!(events
             .iter()
             .any(|v| v["kind"] == "heartbeat" && v["note"] == "Claude démarre…"));
+        dir
     }
 }
 

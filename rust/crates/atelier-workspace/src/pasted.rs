@@ -2,6 +2,7 @@
 
 use base64::Engine;
 use serde::Serialize;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn paste_dir(app_dir: &Path) -> PathBuf {
@@ -21,14 +22,35 @@ pub struct PastedFile {
 pub fn save_image(app_dir: &Path, ext: &str, base64: &str) -> Result<PathBuf, String> {
     let dir = paste_dir(app_dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let ext = if ext == "jpeg" { "jpg" } else { ext };
-    let name = format!("coller-{}.{}", now_ms(), ext);
-    let path = dir.join(&name);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64.trim())
         .map_err(|e| format!("base64: {e}"))?;
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    Ok(path)
+    let ext = extension(ext);
+    // Deux images collées dans la même milliseconde : deux fichiers.
+    for stamp in now_ms().. {
+        let path = dir.join(format!("coller-{stamp}.{ext}"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(&bytes) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e.to_string());
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    unreachable!("la suite des millisecondes ne finit pas")
+}
+
+/// « image/svg+xml » donne « svg » ; rien d'autre qu'une extension ne passe.
+fn extension(subtype: &str) -> &str {
+    match subtype.split('+').next().unwrap_or("") {
+        "jpeg" => "jpg",
+        ext if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => ext,
+        _ => "png",
+    }
 }
 
 pub fn list_pasted(app_dir: &Path) -> Vec<PastedFile> {
@@ -95,4 +117,29 @@ fn now_ms() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chaque_image_collee_a_son_fichier() {
+        let dir = tempfile::tempdir().unwrap();
+        let encode = |octets: &[u8]| base64::engine::general_purpose::STANDARD.encode(octets);
+        let images: Vec<PathBuf> = (0u8..40)
+            .map(|n| save_image(dir.path(), "png", &encode(&[n])).unwrap())
+            .collect();
+        for (n, path) in images.iter().enumerate() {
+            assert_eq!(std::fs::read(path).unwrap(), [n as u8]);
+        }
+    }
+
+    #[test]
+    fn le_type_de_l_image_ne_choisit_que_l_extension() {
+        assert_eq!(extension("jpeg"), "jpg");
+        assert_eq!(extension("svg+xml"), "svg");
+        assert_eq!(extension("../../autre"), "png");
+        assert_eq!(extension(""), "png");
+    }
 }

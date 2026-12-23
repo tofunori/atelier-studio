@@ -16,13 +16,14 @@
 //!   JSON-RPC standard -32601 — jamais de silence (un serveur qui attend une
 //!   réponse bloquerait le tour, cf. grok.mjs:615).
 
+use crate::agent_groups;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -198,6 +199,19 @@ pub struct AcpServer {
     /// Variables d'environnement retirées du process enfant (ex. une clé API
     /// qui ferait facturer l'API au lieu de l'abonnement).
     env_removed: Vec<&'static str>,
+    /// Tours qui comptent sur ce process, dès leur préparation.
+    tours: Arc<AtomicUsize>,
+    /// Délai laissé à l'agent pour obéir au Stop.
+    stop_patience: Duration,
+}
+
+/// Un tour sur ce process, de sa préparation à sa fin.
+pub(crate) struct Tour(Arc<AtomicUsize>);
+
+impl Drop for Tour {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Réponse sûre quand AUCUN handler ne prend la requête serveur→client :
@@ -210,21 +224,6 @@ fn fallback_reply_body(method: &str) -> Value {
         json!({"error": {"code": -32601, "message": format!("Method not found: {method}")}})
     }
 }
-
-#[cfg(unix)]
-fn terminate_process_group(child: &Child) {
-    if let Some(pid) = child.id() {
-        // Tous les serveurs ACP sont spawnés avec process_group(0). Le signal
-        // de groupe évite de laisser un helper CLI orphelin après éviction ou
-        // suppression d'un thread ; `child.kill()` reste le filet direct.
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGTERM);
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn terminate_process_group(_child: &Child) {}
 
 // Dropping a caller while a frame is partially written invalidates the stream too.
 struct WriteGuard {
@@ -253,17 +252,25 @@ async fn write_frame(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, writer:
     result
 }
 
+async fn take_generation(inner: &Arc<Mutex<Option<Inner>>>, generation: u64) -> Option<Inner> {
+    let mut g = inner.lock().await;
+    if g.as_ref().is_some_and(|inn| inn.generation == generation) { g.take() } else { None }
+}
+
 async fn retire_generation(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, reason: &str) {
-    let retired = {
-        let mut g = inner.lock().await;
-        if g.as_ref().is_some_and(|inn| inn.generation == generation) { g.take() } else { None }
-    };
-    if let Some(mut inn) = retired {
-        for (_, pending) in inn.pending.drain() {
+    if let Some(inn) = take_generation(inner, generation).await {
+        inn.retire(reason).await;
+    }
+}
+
+impl Inner {
+    /// Déjà retiré du serveur partagé : ses requêtes échouent tout de suite,
+    /// puis le process a le temps de fermer ses commandes.
+    async fn retire(mut self, reason: &str) {
+        for (_, pending) in self.pending.drain() {
             let _ = pending.tx.send(Err(AcpRpcError::transport(reason)));
         }
-        terminate_process_group(&inn.child);
-        let _ = inn.child.kill().await;
+        agent_groups::terminate(&mut self.child).await;
     }
 }
 
@@ -278,7 +285,25 @@ impl AcpServer {
             default_server_handler: Arc::new(std::sync::Mutex::new(None)),
             init_timeout_ms: 10_000,
             env_removed: Vec::new(),
+            tours: Arc::new(AtomicUsize::new(0)),
+            stop_patience: Duration::from_secs(10),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_stop_patience(&mut self, patience: Duration) {
+        self.stop_patience = patience;
+    }
+
+    pub(crate) fn stop_patience(&self) -> Duration {
+        self.stop_patience
+    }
+
+    /// À prendre avant `ensure` : tant qu'un autre tour compte sur le process,
+    /// `shutdown_if_alone` ne l'arrête pas.
+    pub(crate) fn tour(&self) -> Tour {
+        self.tours.fetch_add(1, Ordering::SeqCst);
+        Tour(Arc::clone(&self.tours))
     }
 
     /// Délai du handshake `initialize` propre au provider (G5).
@@ -372,7 +397,7 @@ impl AcpServer {
         let mut child = cmd
             .spawn()
             .map_err(|e| AcpRpcError::transport(format!("spawn {label} acp: {e}")))?;
-        crate::agent_groups::register(child.id());
+        agent_groups::register(child.id());
         let stdin = child
             .stdin
             .take()
@@ -518,24 +543,17 @@ impl AcpServer {
             // Process terminé : drainer les requêtes en attente, tout nettoyer
             // — seulement si l'Inner courant appartient encore à CE process
             // (un exit tardif d'un ancien process ne doit pas tuer le nouveau).
-            let mut g = inner_for_disp.lock().await;
-            if g.as_ref().map(|i| i.generation) == Some(my_gen) {
-                if let Some(mut inn) = g.take() {
-                    for (_, p) in inn.pending.drain() {
-                        let _ =
-                            p.tx.send(Err(AcpRpcError::transport(format!("{label} acp terminé"))));
-                    }
-                    inn.handlers.clear();
-                    inn.server_handlers.clear();
-                    terminate_process_group(&inn.child);
-                    let _ = inn.child.kill().await;
-                }
-                // Le cache initialize vit exactement aussi longtemps que SON
-                // process — un cache de process mort ne doit jamais être servi.
+            let retired = take_generation(&inner_for_disp, my_gen).await;
+            // Le cache initialize vit exactement aussi longtemps que SON
+            // process — un cache de process mort ne doit jamais être servi.
+            {
                 let mut cache = init_cache_for_disp.lock().unwrap();
                 if cache.as_ref().map(|(g, _)| *g) == Some(my_gen) {
                     *cache = None;
                 }
+            }
+            if let Some(inn) = retired {
+                inn.retire(&format!("{label} acp terminé")).await;
             }
         });
 
@@ -649,21 +667,26 @@ impl AcpServer {
     }
 
     pub async fn shutdown(&self) {
-        let mut g = self.inner.lock().await;
-        if let Some(mut inn) = g.take() {
-            for (_, p) in inn.pending.drain() {
-                let _ = p.tx.send(Err(AcpRpcError::transport(format!(
-                    "{} acp arrêté",
-                    self.label
-                ))));
-            }
-            terminate_process_group(&inn.child);
-            let _ = inn.child.kill().await;
+        let retired = self.inner.lock().await.take();
+        let Some(inn) = retired else { return };
+        {
             let mut cache = self.init_cache.lock().unwrap();
             if cache.as_ref().map(|(g, _)| *g) == Some(inn.generation) {
                 *cache = None;
             }
         }
+        inn.retire(&format!("{} acp arrêté", self.label)).await;
+    }
+
+    /// Arrête le process s'il ne sert que le tour de l'appelant. Un tour qui
+    /// arrive entre-temps attend, puis lance le sien.
+    pub(crate) async fn shutdown_if_alone(&self) -> bool {
+        let _flight = self.ensure_lock.lock().await;
+        let alone = self.tours.load(Ordering::SeqCst) <= 1;
+        if alone {
+            self.shutdown().await;
+        }
+        alone
     }
 }
 
@@ -870,6 +893,27 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: vu ? "vu" : "absent" } } }) + "\n");
 });"#;
         Some((node, vec!["-e".into(), script.into(), mode.into()]))
+    }
+
+    /// Un agent prévenu ferme ses commandes, qui vivent hors de son groupe.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn un_agent_arrete_ferme_ses_commandes() {
+        let Some(node) = node_bin() else { return };
+        let dossier = tempfile::tempdir().unwrap();
+        let numero = dossier.path().join("commande");
+        let script = r#"
+const commande = require("child_process").spawn("sleep", ["300"], { detached: true });
+require("fs").writeFileSync(process.argv[1], String(commande.pid));
+process.on("SIGTERM", () => { process.kill(commande.pid); process.exit(143); });
+require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(l).id, result: { protocolVersion: 1 } }) + "\n");
+});"#;
+        let args = ["-e".into(), script.into(), numero.to_string_lossy().into_owned()];
+        let server = AcpServer::new("test-commande");
+        server.ensure(&node, &args, init_params()).await.unwrap();
+        server.shutdown().await;
+        assert!(crate::agent_groups::commande_finie(&numero).await);
     }
 
     #[tokio::test]

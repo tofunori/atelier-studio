@@ -318,7 +318,7 @@ pub fn build_review_input_with(
                 }
             }
         }
-        if event.get("kind").and_then(Value::as_str) == Some("done") {
+        if crate::send::fin::est_une_fin(event) {
             if let Some(files) = event.get("filesChanged").and_then(Value::as_array) {
                 for file in files {
                     if let Some(path) = file.as_str() {

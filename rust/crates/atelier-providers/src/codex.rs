@@ -1335,6 +1335,9 @@ impl Provider for CodexProvider {
         } else { result };
         scope.released = true;
         if report_local_stop || !finished.swap(true, Ordering::SeqCst) {
+            if (req.is_cancelled)() && !stopped.load(Ordering::SeqCst) {
+                (req.on_event)(crate::acp_session::arret_non_confirme("Codex"));
+            }
             (req.on_event)(if result.0 {
                 json!({"kind":"done","ok":true,"result":""})
             } else {
@@ -1347,6 +1350,10 @@ impl Provider for CodexProvider {
             ok: result.0,
             error: result.1,
         }
+    }
+
+    async fn close(&self) {
+        self.server.close().await;
     }
 
     async fn interrupt(&self, thread_id: &str) -> bool {

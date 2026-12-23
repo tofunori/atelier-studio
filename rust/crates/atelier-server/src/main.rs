@@ -36,6 +36,9 @@ fn main() {
             std::process::exit(1);
         });
     runtime.block_on(run(log));
+    // Une lecture qui ne rend jamais la main (terminal ouvert, disque absent)
+    // garderait sinon ce processus en vie, et ses fichiers avec lui.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
 }
 
 async fn run(log: Option<ServerLog>) {

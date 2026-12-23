@@ -16,10 +16,10 @@ use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
 use crate::acp_session::{
-    find_config_option, option_current_value, option_values, remember_config_snapshot,
-    spawn_cancel_watcher, ConfigCache, Ouverture, SessionBook,
+    self, arret_non_confirme, find_config_option, has_image_block, iso8601_to_epoch_ms,
+    option_current_value, option_values, remember_config_snapshot, ConfigCache, Ouverture,
+    SessionBook,
 };
-use crate::acp_session::{has_image_block, iso8601_to_epoch_ms};
 use crate::kimi_map::{map_kimi_prompt_result, map_kimi_session_update};
 
 use crate::traits::{
@@ -588,6 +588,7 @@ impl KimiProvider {
             req.project_root.clone()
         };
 
+        let _tour = self.acp.tour();
         let init = self.ensure_acp().await.map_err(|e| user_error(&e))?;
         if init.protocol_version != 1 {
             return Err(format!(
@@ -646,7 +647,7 @@ impl KimiProvider {
         let activity = crate::turn_idle::TurnActivity::new();
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
-            handler_activity.bump();
+            crate::acp_map::note_activity(&handler_activity, update);
             if matches!(
                 update.get("sessionUpdate").and_then(Value::as_str),
                 Some(
@@ -696,43 +697,28 @@ impl KimiProvider {
             .unwrap()
             .insert(req.thread_id.clone(), sid.clone());
 
-        // Sonde d'annulation : UNE notification session/cancel, le prompt en
-        // cours se résout ensuite avec stopReason:"cancelled".
-        let watcher = spawn_cancel_watcher(
-            self.acp.clone(),
-            sid.clone(),
-            Arc::clone(&req.is_cancelled),
-            None,
-        );
-
         // Même filet que Claude/Codex : seul un SILENCE complet de `idle`
         // (aucune notification, aucune requête serveur, personne n'attend
         // Thierry) interrompt le tour ; un tour long qui parle continue.
-        let prompt_res = crate::turn_idle::with_idle_timeout(
-            self.acp.request(
-                "session/prompt",
-                json!({"sessionId": sid, "prompt": prompt_blocks}),
-                None,
-            ),
+        let fin = acp_session::prompt(
+            &self.acp,
+            &sid,
+            json!(prompt_blocks),
             self.idle,
             &activity,
+            &*req.is_cancelled,
         )
         .await;
-        if prompt_res.is_err() {
-            // Le CLI reste vivant : lui demander d'abandonner le tour pour
-            // qu'il ne continue pas à écrire après qu'on l'a déclaré figé.
-            self.acp
-                .notify("session/cancel", json!({"sessionId": sid}))
-                .await;
+        if fin.fermee {
+            self.state.lock().unwrap().forget(&sid);
         }
 
-        // Finalisation systématique : sonde, handlers, tour actif.
-        watcher.abort();
+        // Finalisation systématique : handlers, tour actif.
         self.acp.clear_session_handler(&sid).await;
         self.acp.clear_session_server_handler(&sid).await;
         self.active_turns.lock().unwrap().remove(&req.thread_id);
 
-        let (ok, error) = match prompt_res {
+        let (ok, error) = match fin.reponse {
             Err(()) => {
                 state.lock().unwrap().1.flush();
                 let message = format!(
@@ -752,6 +738,9 @@ impl KimiProvider {
                     let mut guard = state.lock().unwrap();
                     let (ctx, emitter) = &mut *guard;
                     emitter.flush();
+                    if fin.incertaine {
+                        (req.on_event)(arret_non_confirme("Kimi"));
+                    }
                     map_kimi_prompt_result(&result, ctx)
                 };
                 let mut ok = done.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -784,7 +773,6 @@ impl KimiProvider {
                     };
                     (req.on_event)(json!({"kind": "error", "message": message}));
                 }
-                (req.on_event)(done);
                 let error = if ok {
                     None
                 } else if silent_failure {
@@ -793,11 +781,9 @@ impl KimiProvider {
                             .to_string(),
                     )
                 } else {
-                    Some(match stop {
-                        "refusal" => "Kimi a refusé la requête (refusal).".to_string(),
-                        other => format!("tour Kimi terminé: {other}"),
-                    })
+                    done["result"].as_str().map(str::to_string)
                 };
+                (req.on_event)(done);
                 (ok, error)
             }
         };
@@ -1180,6 +1166,30 @@ mod tests {
         }
     }
 
+    fn requete(prompt: &str, events: &Arc<StdMutex<Vec<Value>>>) -> SendRequest {
+        let sink = Arc::clone(events);
+        SendRequest {
+            additional_directories: Vec::new(),
+            thread_id: "t-kimi-test".into(),
+            turn_id: "turn-1".into(),
+            prompt: prompt.into(),
+            inputs: None,
+            project_root: "/tmp/fake-kimi-proj".into(),
+            session_id: None,
+            model: None,
+            effort: None,
+            fast_mode: false,
+            permission_mode: None,
+            fork_pending: false,
+            on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
+            on_session_opened: None,
+            on_interaction: None,
+            is_cancelled: Arc::new(|| false),
+            consigne: None,
+            atelier_mcp: None,
+        }
+    }
+
     async fn run_turn(
         p: &KimiProvider,
         prompt: &str,
@@ -1190,26 +1200,13 @@ mod tests {
         on_interaction: Option<InteractionFn>,
     ) -> TurnOutput {
         let events: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(vec![]));
-        let sink = Arc::clone(&events);
         let req = SendRequest {
-            additional_directories: Vec::new(),
-            thread_id: "t-kimi-test".into(),
-            turn_id: "turn-1".into(),
-            prompt: prompt.into(),
-            inputs: None,
-            project_root: "/tmp/fake-kimi-proj".into(),
             session_id,
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
-            fast_mode: false,
             permission_mode: permission_mode.map(str::to_string),
-            fork_pending: false,
-            on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
-            on_session_opened: None,
             on_interaction,
-            is_cancelled: Arc::new(|| false),
-            consigne: None,
-            atelier_mcp: None,
+            ..requete(prompt, &events)
         };
         let result = p.send(req).await;
         let events = events.lock().unwrap().clone();
@@ -1262,17 +1259,19 @@ mod tests {
     /// Audit 2026-10-18, problème 31 : le filet est une échéance
     /// d'INACTIVITÉ, plus un plafond sec. Un tour qui dure 2,4 s mais parle
     /// toutes les 200 ms survit à une fenêtre de 1 s (l'ancien
-    /// `tokio::time::timeout(1 s)` le coupait).
+    /// `tokio::time::timeout(1 s)` le coupait). Une commande muette aussi.
     #[tokio::test]
-    async fn un_tour_long_qui_parle_n_est_pas_coupe() {
+    async fn un_tour_long_qui_parle_ou_qui_calcule_n_est_pas_coupe() {
         let Some(p) = fixture_provider("nominal").map(|p| p.with_idle(Duration::from_secs(1))) else {
             return;
         };
-        let debut = std::time::Instant::now();
-        let out = run_turn(&p, "[chatty] question", None, None, None, None, None).await;
-        assert!(out.result.ok, "tour bavard coupé: {:?} / {:?}", out.result, out.errors());
-        assert!(out.text().contains("fin bavarde"), "texte: {}", out.text());
-        assert!(debut.elapsed() >= Duration::from_secs(2), "le tour doit bien dépasser la fenêtre");
+        for (demande, fin) in [("[chatty]", "fin bavarde"), ("[calcul]", "fin calculée")] {
+            let debut = std::time::Instant::now();
+            let out = run_turn(&p, demande, None, None, None, None, None).await;
+            assert!(out.result.ok, "{demande} coupé: {:?} / {:?}", out.result, out.errors());
+            assert!(out.text().contains(fin), "texte: {}", out.text());
+            assert!(debut.elapsed() >= Duration::from_secs(2), "le tour doit bien dépasser la fenêtre");
+        }
     }
 
     /// Une question à Thierry n'est pas un silence du CLI : une réponse qui
@@ -1586,28 +1585,11 @@ mod tests {
             return;
         };
         let events: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(vec![]));
-        let sink = Arc::clone(&events);
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancelled2 = Arc::clone(&cancelled);
         let req = SendRequest {
-            additional_directories: Vec::new(),
-            thread_id: "t-cancel".into(),
-            turn_id: "turn-1".into(),
-            prompt: "[cancel]".into(),
-            inputs: None,
-            project_root: "/tmp/fake-kimi-proj".into(),
-            session_id: None,
-            model: None,
-            effort: None,
-            fast_mode: false,
-            permission_mode: None,
-            fork_pending: false,
-            on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
-            on_session_opened: None,
-            on_interaction: None,
             is_cancelled: Arc::new(move || cancelled2.load(std::sync::atomic::Ordering::SeqCst)),
-            consigne: None,
-            atelier_mcp: None,
+            ..requete("[cancel]", &events)
         };
         let flip = Arc::clone(&cancelled);
         tokio::spawn(async move {
@@ -1620,6 +1602,22 @@ mod tests {
         let evs = events.lock().unwrap();
         let done = evs.iter().find(|e| e["kind"] == "done").expect("done");
         assert_eq!(done["ok"], true);
+    }
+
+    /// Un agent qui n'obéit pas au Stop est arrêté ; le message suivant en
+    /// relance un.
+    #[tokio::test]
+    async fn un_stop_ignore_ferme_le_tour() {
+        let Some(mut p) = fixture_provider("nominal") else {
+            return;
+        };
+        p.acp.set_stop_patience(Duration::from_millis(100));
+        let events = Arc::default();
+        let req = SendRequest { is_cancelled: Arc::new(|| true), ..requete("[hang]", &events) };
+        let out = tokio::time::timeout(Duration::from_secs(8), p.send(req)).await.expect("tour clos");
+        assert!(out.ok, "{out:?}");
+        assert!(!p.acp.is_alive().await);
+        assert!(p.send(requete("bonjour", &events)).await.ok);
     }
 
     // ------------------------------------------------------------------

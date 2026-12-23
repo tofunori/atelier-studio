@@ -25,21 +25,19 @@ pub(super) struct Cloture<'a> {
 pub(super) async fn cloturer(state: &AppState, c: Cloture<'_>) -> bool {
     let existe = {
         let mut store = state.threads().lock().await;
-        let session_actuelle = store
-            .get(c.thread_id)
-            .map(|thread| thread.session_id.clone());
+        let actuelle = store.get(c.thread_id).cloned();
         // Sous le verrou de la fiche : `reaffirmer` pose « au travail » sous
         // le même, donc l'un des deux voit toujours l'autre.
-        if let Some(actuelle) = &session_actuelle {
+        if let Some(actuelle) = &actuelle {
             if state
                 .harness()
                 .is_current_turn(c.thread_id, c.turn_id)
                 .await
             {
-                let _ = store.upsert(fiche(&c, actuelle.as_deref()), false);
+                let _ = store.upsert(fiche(&c, actuelle), false);
             }
         }
-        session_actuelle.is_some()
+        actuelle.is_some()
     };
     state
         .harness()
@@ -66,9 +64,11 @@ pub(super) async fn reaffirmer(state: &AppState, thread_id: &str) {
     state.publish(snapshot);
 }
 
-fn fiche(c: &Cloture<'_>, actuelle: Option<&str>) -> Value {
+fn fiche(c: &Cloture<'_>, thread: &atelier_store::Thread) -> Value {
+    let actuelle = thread.session_id.as_deref();
     let mut patch = json!({"id": c.thread_id, "status": "idle"});
     if c.succeeded {
+        reprise::oublier_non_lus(&mut patch, thread, &c.semis.non_lus);
         patch["forkContext"] = Value::Null;
         patch["forkPending"] = Value::Bool(false);
         if c.semis.needs_agent_seed {

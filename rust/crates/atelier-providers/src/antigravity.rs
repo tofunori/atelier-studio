@@ -25,9 +25,9 @@ use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
 use crate::acp_session::{
-    find_config_option_by, has_image_block, iso8601_to_epoch_ms, option_values, permission_outcome,
-    remember_config_snapshot, set_session_mode, spawn_cancel_watcher, ConfigCache, Ouverture, SessionBook,
-    SessionModes, StopEscalation,
+    self, arret_non_confirme, find_config_option_by, has_image_block, iso8601_to_epoch_ms,
+    option_values, permission_outcome, remember_config_snapshot, set_session_mode, ConfigCache,
+    Ouverture, SessionBook, SessionModes,
 };
 use crate::antigravity_map::{
     close_orphan_questions, map_agy_prompt_result, map_agy_session_update, native_tool_name,
@@ -62,9 +62,6 @@ const AGY_IMAGE_MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// Variables qui feraient passer agy sur une clé API facturée au lieu du
 /// compte Google connecté (décision D8).
 const ENV_REMOVED: &[&str] = &["GEMINI_API_KEY", "GOOGLE_API_KEY"];
-
-/// Stop resté sans effet : `session/close` après ce délai.
-const STOP_CLOSE_AFTER: Duration = Duration::from_secs(10);
 
 /// Choix ajoutés par Atelier à la carte de permission (D10). Ils ne partent
 /// jamais vers agy : le provider les traduit en `allow` après avoir posé la
@@ -102,8 +99,6 @@ pub struct AntigravityProvider {
     /// Fils où l'utilisateur a choisi « toujours autoriser les modifications ».
     edits_always: Arc<StdMutex<HashSet<String>>>,
     idle: Duration,
-    /// Délai avant `session/close` quand le Stop reste sans effet.
-    stop_close_after: Duration,
     /// Options de la dernière session de sonde (catalogue, lot 3).
     catalog: StdMutex<Option<Value>>,
     /// Palier du compte tel qu'agy le rapporte (`_meta.antigravity.tier`).
@@ -133,7 +128,6 @@ impl AntigravityProvider {
             rules: Arc::new(StdMutex::new(HashMap::new())),
             edits_always: Arc::new(StdMutex::new(HashSet::new())),
             idle: crate::turn_idle::idle_from_env(),
-            stop_close_after: STOP_CLOSE_AFTER,
             catalog: StdMutex::new(None),
             tier: StdMutex::new(None),
             labels: StdMutex::new(serde_json::Map::new()),
@@ -147,8 +141,8 @@ impl AntigravityProvider {
     }
 
     #[cfg(test)]
-    fn with_stop_close_after(mut self, after: Duration) -> Self {
-        self.stop_close_after = after;
+    fn with_stop_patience(mut self, patience: Duration) -> Self {
+        self.acp.set_stop_patience(patience);
         self
     }
 
@@ -1023,6 +1017,7 @@ impl AntigravityProvider {
         } else {
             req.project_root.clone()
         };
+        let _tour = self.acp.tour();
         let init = self.ensure_ready().await?;
 
         let prompt_blocks = build_prompt_blocks(req)?;
@@ -1057,7 +1052,7 @@ impl AntigravityProvider {
         let activity = crate::turn_idle::TurnActivity::new();
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
-            handler_activity.bump();
+            crate::acp_map::note_activity(&handler_activity, update);
             let kind = update.get("sessionUpdate").and_then(Value::as_str);
             if matches!(
                 kind,
@@ -1119,46 +1114,25 @@ impl AntigravityProvider {
             .unwrap()
             .insert(req.thread_id.clone(), sid.clone());
 
-        let closed = Arc::new(AtomicBool::new(false));
-        let watcher = spawn_cancel_watcher(
-            self.acp.clone(),
-            sid.clone(),
-            Arc::clone(&req.is_cancelled),
-            Some(StopEscalation {
-                close_after: self.stop_close_after,
-                closed: Arc::clone(&closed),
-            }),
-        );
-
         // Jamais deux prompts sur la même session : agy fusionnerait le
         // second dans le tour en cours (pilotage, lot 8).
-        let prompt_res = crate::turn_idle::with_idle_timeout(
-            self.acp.request(
-                "session/prompt",
-                json!({"sessionId": sid, "prompt": prompt_blocks}),
-                None,
-            ),
+        let fin = acp_session::prompt(
+            &self.acp,
+            &sid,
+            json!(prompt_blocks),
             self.idle,
             &activity,
+            &*req.is_cancelled,
         )
         .await;
-        if prompt_res.is_err() {
-            self.acp
-                .notify("session/cancel", json!({"sessionId": sid}))
-                .await;
-        }
-
-        watcher.abort();
         self.acp.clear_session_handler(&sid).await;
         self.acp.clear_session_server_handler(&sid).await;
         self.active_turns.lock().unwrap().remove(&req.thread_id);
-        if closed.load(Ordering::SeqCst) {
-            // Session fermée par l'escalade du Stop : le prochain tour la
-            // rouvre au lieu d'écrire dans une session close.
+        if fin.fermee {
             self.state.lock().unwrap().forget(&sid);
         }
 
-        let (ok, error) = match prompt_res {
+        let (ok, error) = match fin.reponse {
             Err(()) => {
                 state.lock().unwrap().1.flush();
                 let message = format!(
@@ -1181,6 +1155,9 @@ impl AntigravityProvider {
                         emitter.emit(ev);
                     }
                     emitter.flush();
+                    if fin.incertaine {
+                        (req.on_event)(arret_non_confirme(LABEL));
+                    }
                     map_agy_prompt_result(&result, ctx)
                 };
                 let mut ok = done.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -1201,17 +1178,14 @@ impl AntigravityProvider {
                                     démarre une nouvelle conversation."
                     }));
                 }
-                (req.on_event)(done);
                 let error = if ok {
                     None
                 } else if silent {
                     Some("tour Antigravity vide (end_turn sans contenu)".to_string())
                 } else {
-                    Some(match stop {
-                        "refusal" => "Antigravity a refusé la requête (refusal).".to_string(),
-                        other => format!("tour Antigravity terminé : {other}"),
-                    })
+                    done["result"].as_str().map(str::to_string)
                 };
+                (req.on_event)(done);
                 (ok, error)
             }
         };

@@ -152,6 +152,7 @@ pub async fn run_server_with(
             info!("SIGTERM — graceful shutdown");
         }
     }
+    crate::fermeture::fermer(&handle.state).await;
     handle.shutdown().await;
     Ok(())
 }
@@ -183,6 +184,13 @@ pub async fn serve_once(
     }
 
     write_pid(&config.paths, pid)?;
+
+    // Avant de lire l'état : les agents d'un serveur mort peuvent encore
+    // modifier le projet, et une réponse coupée se referme juste après.
+    let orphelins = atelier_providers::agent_groups::resume(&config.paths.app_dir.join("agent-groups")).await;
+    if !orphelins.is_empty() {
+        warn!(?orphelins, "agents laissés par un serveur mort, arrêtés");
+    }
 
     let state = AppState::new(
         config.paths.clone(),
@@ -560,7 +568,8 @@ async fn ws_upgrade(
     if !state.authorized_ws_token(q.token.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    crate::ws_connection::limits(ws)
+        .on_upgrade(move |socket| handle_socket(socket, state))
         .into_response()
 }
 

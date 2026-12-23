@@ -109,15 +109,26 @@ async fn accompagner(
     // Tour qui a répondu qu'il ne prendrait rien.
     let mut ferme: Option<String> = None;
     loop {
-        if envoi.arrete.load(Ordering::SeqCst) {
-            envoi
-                .recu(
-                    &state,
-                    "cancelled",
-                    None,
-                    Some("Arrêt demandé avant que l'agent prenne ce message."),
-                )
-                .await;
+        // La fermeture d'Atelier passe d'abord : elle seule arrête le tour en
+        // cours, et rien ne doit s'ouvrir derrière lui.
+        let raison = if state.en_fermeture() {
+            Some(coupure::JAMAIS_PRIS)
+        } else if envoi.arrete.load(Ordering::SeqCst) {
+            Some("Arrêt demandé avant que l'agent prenne ce message.")
+        } else {
+            None
+        };
+        if let Some(raison) = raison {
+            if !envoi.vient_d_un_agent() {
+                let mut store = state.threads().lock().await;
+                let fiche = store
+                    .get(&envoi.thread_id)
+                    .map(|thread| reprise::noter_non_lus(thread, [message_id]));
+                if let Some(Err(error)) = fiche.map(|fiche| store.upsert(fiche, true)) {
+                    tracing::warn!(thread_id = %envoi.thread_id, %error, "message non lu perdu pour l'agent");
+                }
+            }
+            envoi.recu(&state, "cancelled", None, Some(raison)).await;
             return;
         }
         let (premier, tour) = {

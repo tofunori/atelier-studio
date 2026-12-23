@@ -9,7 +9,7 @@ use crate::acp_map::TurnEmitter;
 use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
-use crate::acp_session::Ouverture;
+use crate::acp_session::{self, arret_non_confirme, Ouverture};
 use crate::grok_parse::{map_prompt_result_for_model, map_session_update};
 
 use crate::traits::{
@@ -529,6 +529,7 @@ impl GrokProvider {
             .store(wanted_always_approve, Ordering::Relaxed);
         runtime.launch_configured.store(true, Ordering::Relaxed);
 
+        let _tour = runtime.acp.tour();
         let init = self
             .ensure_runtime(&runtime)
             .await
@@ -579,7 +580,7 @@ impl GrokProvider {
         let commands_cache = Arc::clone(&self.native_commands);
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
             activity.store(now_ms(), Ordering::Relaxed);
-            handler_activity.bump();
+            crate::acp_map::note_activity(&handler_activity, update);
             if update.get("sessionUpdate").and_then(Value::as_str)
                 == Some("available_commands_update")
             {
@@ -623,52 +624,29 @@ impl GrokProvider {
             .await;
         *runtime.active_session.lock().unwrap() = Some(sid.clone());
 
-        let cancel_acp = runtime.acp.clone();
-        let cancel_sid = sid.clone();
-        let is_cancelled = Arc::clone(&req.is_cancelled);
-        let watcher = tokio::spawn(async move {
-            loop {
-                if is_cancelled() {
-                    cancel_acp
-                        .notify("session/cancel", json!({"sessionId": cancel_sid}))
-                        .await;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-        });
-
         // `session/prompt` est en attente illimitée (acp_rpc) : un CLI vivant
         // mais FIGÉ (ni réponse ni mort) laisserait le tour « en cours » pour
         // toujours. Seul un SILENCE complet de `idle` (aucune notification,
         // aucune requête serveur, personne n'attend Thierry) l'interrompt.
-        let mut muet = false;
-        let prompt_result = match crate::turn_idle::with_idle_timeout(
-            runtime.acp.request(
-                "session/prompt",
-                json!({"sessionId": sid, "prompt": [{"type":"text", "text": prompt}]}),
-                None,
-            ),
+        let fin = acp_session::prompt(
+            &runtime.acp,
+            &sid,
+            json!([{"type":"text", "text": prompt}]),
             self.idle,
             &turn_activity,
+            &*req.is_cancelled,
         )
-        .await
-        {
-            Ok(result) => result,
-            Err(()) => {
-                muet = true;
-                // Le CLI reste vivant : lui demander d'abandonner le tour.
-                runtime
-                    .acp
-                    .notify("session/cancel", json!({"sessionId": sid}))
-                    .await;
-                Err(AcpRpcError::transport(format!(
-                    "timeout Grok — CLI muet depuis {} (aucun signe de vie), tour interrompu",
-                    crate::turn_idle::describe(self.idle)
-                )))
-            }
-        };
-        watcher.abort();
+        .await;
+        if fin.fermee {
+            runtime.state.lock().unwrap().opened_sessions.remove(&sid);
+        }
+        let muet = fin.reponse.is_err();
+        let prompt_result = fin.reponse.unwrap_or_else(|()| {
+            Err(AcpRpcError::transport(format!(
+                "timeout Grok — CLI muet depuis {} (aucun signe de vie), tour interrompu",
+                crate::turn_idle::describe(self.idle)
+            )))
+        });
         last_update.store(now_ms(), Ordering::Relaxed);
         wait_for_quiet(&last_update).await;
         runtime.acp.clear_session_handler(&sid).await;
@@ -680,6 +658,9 @@ impl GrokProvider {
             Ok(result) => {
                 let mut guard = state.lock().unwrap();
                 guard.2.flush();
+                if fin.incertaine {
+                    (req.on_event)(arret_non_confirme("Grok"));
+                }
                 let mut done = map_prompt_result_for_model(&result, selection.model.as_deref());
                 let mut ok = done.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 let stop = result
@@ -695,11 +676,18 @@ impl GrokProvider {
                         "message":"Grok a terminé le tour sans produire de contenu. Réessaie ou lance /compact."
                     }));
                 }
+                let error = if ok {
+                    None
+                } else if silent {
+                    Some("tour Grok vide (end_turn sans contenu)".to_string())
+                } else {
+                    done["result"].as_str().map(str::to_string)
+                };
                 (req.on_event)(done);
                 Ok(SendResult {
                     session_id: Some(sid),
                     ok,
-                    error: (!ok).then(|| format!("tour Grok terminé: {stop}")),
+                    error,
                 })
             }
             Err(error) => {
@@ -2354,21 +2342,24 @@ mod tests {
     }
 
     /// Un tour plus long que la fenêtre mais qui parle sans arrêt survit
-    /// (l'ancien `tokio::time::timeout` sec le coupait).
+    /// (l'ancien `tokio::time::timeout` sec le coupait). Une commande muette
+    /// aussi.
     #[tokio::test]
-    async fn un_tour_long_qui_parle_n_est_pas_coupe() {
+    async fn un_tour_long_qui_parle_ou_qui_calcule_n_est_pas_coupe() {
         let Some(provider) = fixture_provider().map(|p| p.with_idle(Duration::from_secs(1))) else {
             return;
         };
-        let events = Arc::new(StdMutex::new(Vec::new()));
-        let debut = std::time::Instant::now();
-        let result = provider
-            .send(send_request("thread-chatty", "[chatty]", None, Arc::clone(&events), Arc::new(AtomicBool::new(false))))
-            .await;
-        let (texte, erreurs) = texte_et_erreurs(&events.lock().unwrap());
-        assert!(result.ok, "{result:?} {erreurs:?}");
-        assert!(texte.contains("fin bavarde"), "{texte}");
-        assert!(debut.elapsed() >= Duration::from_secs(2));
+        for (demande, fin) in [("[chatty]", "fin bavarde"), ("[calcul]", "fin calculée")] {
+            let events = Arc::new(StdMutex::new(Vec::new()));
+            let debut = std::time::Instant::now();
+            let result = provider
+                .send(send_request("thread-long", demande, None, Arc::clone(&events), Arc::new(AtomicBool::new(false))))
+                .await;
+            let (texte, erreurs) = texte_et_erreurs(&events.lock().unwrap());
+            assert!(result.ok, "{demande} {result:?} {erreurs:?}");
+            assert!(texte.contains(fin), "{texte}");
+            assert!(debut.elapsed() >= Duration::from_secs(2));
+        }
     }
 
     /// Une question à Thierry plus longue que la fenêtre ne coupe pas le tour.

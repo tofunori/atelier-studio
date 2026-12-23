@@ -3,6 +3,7 @@
 use crate::atomic::write_file_atomic;
 use crate::paths::AppPaths;
 use atelier_protocol::Health;
+use atelier_store::process::{self, Process};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -33,22 +34,6 @@ struct LockFile {
 struct LockIdentity {
     pid: Option<u32>,
     bundle_hash: Option<String>,
-}
-
-pub fn pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        // SAFETY: signal 0 is a standard existence probe (no delivery).
-        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
-    }
 }
 
 fn read_pid_file(path: &Path) -> Option<u32> {
@@ -103,6 +88,27 @@ async fn reqwest_like_get(port: u16, token: &str, timeout: Duration) -> Option<S
     to(timeout, fut).await.ok().flatten()
 }
 
+/// Le serveur que désigne le fichier. Après un plantage, le système a pu
+/// redonner ce numéro à un autre programme de l'utilisateur : il porte alors un
+/// autre nom que le nôtre, et on n'y touche pas.
+fn peer(pid: u32) -> Option<Process> {
+    let me = process::read(std::process::id())?;
+    process::read(pid).filter(|found| found.name == me.name)
+}
+
+/// Temps laissé au serveur remplacé pour conclure ses réponses et rendre ses
+/// fichiers. L'app attend notre première ligne pendant dix secondes.
+const HANDOVER: Duration = Duration::from_secs(6);
+
+async fn gone(pid: u32, peer: &Process) -> bool {
+    let left = async {
+        while process::read(pid).as_ref() == Some(peer) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(HANDOVER, left).await.is_ok()
+}
+
 fn sigterm(pid: u32) {
     #[cfg(unix)]
     {
@@ -127,11 +133,11 @@ pub async fn resolve_single_instance(
     let Some(old_pid) = read_pid_file(&paths.pid_file) else {
         return InstanceAction::None { old_pid: None };
     };
-    if old_pid == self_pid || !pid_alive(old_pid) {
+    let Some(peer) = peer(old_pid).filter(|_| old_pid != self_pid) else {
         return InstanceAction::None {
             old_pid: Some(old_pid),
         };
-    }
+    };
 
     if let Some(lock) = read_lock(&paths.lock_file) {
         if lock.identity.as_ref().and_then(|i| i.pid) == Some(old_pid) {
@@ -146,6 +152,9 @@ pub async fn resolve_single_instance(
 
     warn!(old_pid, "terminating stale peer");
     sigterm(old_pid);
+    if !gone(old_pid, &peer).await {
+        warn!(old_pid, "stale peer still closing, starting alongside");
+    }
     InstanceAction::Kill { old_pid }
 }
 
@@ -208,6 +217,23 @@ mod tests {
         assert_eq!(read_pid_file(&paths.pid_file), Some(99999));
         clear_pid_if_ours(&paths, 99999);
         assert!(read_pid_file(&paths.pid_file).is_none());
+    }
+
+    /// Le numéro qu'un serveur mort a laissé désigne maintenant un autre
+    /// programme : il n'est pas arrêté.
+    #[tokio::test]
+    async fn a_pid_reused_by_another_program_is_left_alone() {
+        let dir = tempdir().unwrap();
+        let paths = AppPaths::from_app_dir(dir.path().to_path_buf());
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        write_pid(&paths, other.id()).unwrap();
+        let action =
+            resolve_single_instance(&paths, std::process::id(), "hash", Duration::from_millis(50)).await;
+        let alive = other.try_wait().unwrap().is_none();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert_eq!(action, InstanceAction::None { old_pid: Some(other.id()) });
+        assert!(alive, "un autre programme a été arrêté");
     }
 
     #[tokio::test]

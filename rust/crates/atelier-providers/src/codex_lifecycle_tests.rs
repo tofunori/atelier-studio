@@ -233,7 +233,8 @@ async fn interrupt_ack_without_terminal_never_claims_a_confirmed_stop() {
         let provider = Arc::new(provider(&fake));
         let cancelled = Arc::new(AtomicBool::new(false));
         let p = provider.clone();
-        let req = request(Arc::default(), Arc::default(), cancelled.clone());
+        let events: Arc<StdMutex<Vec<Value>>> = Arc::default();
+        let req = request(events.clone(), Arc::default(), cancelled.clone());
         let start = tokio::time::Instant::now();
         let send = tokio::spawn(async move { p.send(req).await });
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -249,6 +250,9 @@ async fn interrupt_ack_without_terminal_never_claims_a_confirmed_stop() {
         assert!(result.error.unwrap().contains("arrêt non confirmé"));
         assert!(start.elapsed() < Duration::from_secs(3));
         assert_eq!(interrupts(&fake), 1);
+        let events = events.lock().unwrap();
+        let [.., avis, fin] = &events[..] else { panic!("{events:?}") };
+        assert_eq!((&avis["name"], &fin["kind"]), (&json!("__notice"), &json!("error")), "{events:?}");
     }
 }
 #[tokio::test]

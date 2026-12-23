@@ -125,6 +125,11 @@ pub(crate) fn lane(request: &Value) -> Option<String> {
     if kind == "send" && request.get("handoffFromThreadId").is_some() {
         return None;
     }
+    // Une image collée n'écrit qu'un fichier à elle : elle ne suit que les
+    // autres images, jamais une conversation.
+    if kind == "saveImage" {
+        return Some("saveImage".into());
+    }
     let id = match kind {
         "upsertThread" => request.pointer("/thread/id").or_else(|| request.get("id")),
         "send" | "renameThread" | "moveThread" | "deleteThread" | "prepareMessageEdit"
@@ -137,6 +142,26 @@ pub(crate) fn lane(request: &Value) -> Option<String> {
     id.and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .map(str::to_string)
+}
+
+/// Ce qu'une image collée peut peser, codée dans son message : une capture
+/// plein écran d'image satellite dépasse vite dix mégaoctets.
+const IMAGE_MAX: usize = 64 << 20;
+/// Ce que tout autre message peut peser.
+const REQUEST_MAX: usize = 8 << 20;
+/// La plus lourde trame lue : assez pour refuser en mots une image trop lourde.
+/// WebKit envoie un message entier en une seule trame.
+pub(crate) const FRAME_MAX: usize = 96 << 20;
+
+/// La raison d'un refus, si ce message pèse plus que permis.
+pub(crate) fn too_large(kind: &str, bytes: usize) -> Option<String> {
+    let max = if kind == "saveImage" { IMAGE_MAX } else { REQUEST_MAX };
+    let mega = |bytes: usize| bytes.div_ceil(1 << 20);
+    (bytes > max).then(|| match kind {
+        // Le codage en texte ajoute un tiers au poids de l'image.
+        "saveImage" => format!("Cette image pèse {} Mo, la limite est de {} Mo.", mega(bytes / 4 * 3), mega(max / 4 * 3)),
+        _ => format!("Ce message pèse {} Mo, la limite est de {} Mo. Joignez plutôt un fichier.", mega(bytes), mega(max)),
+    })
 }
 
 pub(crate) struct Budget {
@@ -169,7 +194,8 @@ impl Default for Budget {
             reads: Arc::new(Semaphore::new(64)),
             controls: Arc::new(Semaphore::new(16)),
             ordered: Arc::new(Semaphore::new(64)),
-            bytes: Arc::new(Semaphore::new(64 * 1024)),
+            // Deux images de la taille permise, ou une image et les messages.
+            bytes: Arc::new(Semaphore::new(2 * IMAGE_MAX / 1024)),
             fast_reads: Arc::new(Semaphore::new(16)),
             histories: Arc::new(Semaphore::new(16)),
             read_workers: Arc::new(Semaphore::new(8)),
@@ -231,7 +257,11 @@ impl Budget {
         let kind = request["type"].as_str().unwrap_or("");
         let order = if kind == "interrupt" {
             let id = request["threadId"].as_str().unwrap_or("");
-            self.cancel_sends(id);
+            // Un Stop qui vise un tour ne touche pas aux messages reçus
+            // depuis : ils attendent seulement qu'il soit traité.
+            if crate::send::tour_vise(request).is_none() {
+                self.cancel_sends(id);
+            }
             Some(self.reserve_interrupt(id))
         } else if class == Class::Corpus {
             // Independent of chat barriers; accepted imports remain durable.
@@ -753,6 +783,18 @@ mod tests {
         assert!(budget.admit(Class::Terminal, 1024).is_some());
         assert!(budget.admit(Class::FastRead, 1024).is_some());
         assert!(budget.admit(Class::Ordered, 1024).is_some());
+    }
+    #[test]
+    fn a_stop_aimed_at_a_turn_spares_the_messages_received_since() {
+        let budget = Arc::new(Budget::default());
+        let send = json!({"type":"send", "threadId":"fil"});
+        let (_order, pending) = budget.prepare(&send, Class::Ordered);
+        let pending = pending.unwrap();
+        let aimed = json!({"type":"interrupt", "threadId":"fil", "turnId":"tour"});
+        budget.prepare(&aimed, Class::Control);
+        assert!(!pending.cancelled.load(Ordering::SeqCst));
+        budget.prepare(&json!({"type":"interrupt", "threadId":"fil"}), Class::Control);
+        assert!(pending.cancelled.load(Ordering::SeqCst));
     }
     #[test]
     fn completed_interrupts_do_not_accumulate_without_intervening_sends() {

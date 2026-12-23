@@ -98,6 +98,7 @@ struct Inner {
     qa_transcripts: std::sync::Mutex<HashMap<String, Vec<QaLine>>>,
     retitle_running: AtomicBool,
     goal_events_started: AtomicBool,
+    fermeture: AtomicBool,
     /// Capability grants for atelier-agent-mcp (plan 057) — ephemeral, hashed.
     capabilities: Mutex<CapabilityRegistry>,
     /// Durable inter-agent mailbox (plan 057).
@@ -182,13 +183,8 @@ impl AppState {
             Err(error) => tracing::warn!(%error, "integrations.json non créé"),
         }
         let providers = std::sync::RwLock::new(build_registry(&paths.app_dir));
-        // Purge ghost "running" status from previous process (Node index.mjs boot).
         let mut threads = threads;
-        for t in threads.list() {
-            if t.status == "running" {
-                let _ = threads.upsert(serde_json::json!({"id": t.id, "status": "idle"}), true);
-            }
-        }
+        crate::send::refermer_les_coupures(&mut threads, &journal, &receipts);
         let state = Self {
             inner: Arc::new(Inner {
                 ws_budget: Arc::new(crate::ws_dispatch::Budget::default()),
@@ -224,6 +220,7 @@ impl AppState {
                 qa_transcripts: std::sync::Mutex::new(HashMap::new()),
                 retitle_running: AtomicBool::new(false),
                 goal_events_started: AtomicBool::new(false),
+                fermeture: AtomicBool::new(false),
                 capabilities: Mutex::new(CapabilityRegistry::new()),
                 mailbox: Mutex::new(mailbox),
                 delivery_tx,
@@ -404,6 +401,15 @@ impl AppState {
         &self.inner.paths.app_dir
     }
 
+    /// Le serveur se ferme : plus aucun tour ne s'ouvre.
+    pub(crate) fn annoncer_la_fermeture(&self) {
+        self.inner.fermeture.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn en_fermeture(&self) -> bool {
+        self.inner.fermeture.load(Ordering::SeqCst)
+    }
+
     pub fn harness(&self) -> &HarnessManager {
         &self.inner.harness
     }
@@ -415,6 +421,16 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(id)
             .cloned()
+    }
+
+    pub(crate) fn providers(&self) -> Vec<Arc<dyn Provider>> {
+        self.inner
+            .providers
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Détecte les CLI d'agents apparus depuis le lancement et les ajoute ;

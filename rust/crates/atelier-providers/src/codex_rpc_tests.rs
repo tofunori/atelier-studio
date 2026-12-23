@@ -23,7 +23,7 @@ impl FakeCodex {
         std::fs::write(dir.path().join("mode"), mode).unwrap();
         let script = dir.path().join("codex");
         std::fs::write(&script, r#"#!/usr/bin/env python3
-import sys, os, json, time, threading
+import sys, os, json, time, threading, subprocess
 root = os.path.dirname(__file__)
 mode = open(root + '/mode').read()
 with open(root + '/boots', 'a') as f: f.write(str(os.getpid()) + '\n')
@@ -32,6 +32,10 @@ active_turn = False
 goal_reads = 0
 resumes = 0
 rewind_started_empty = False
+commande = None
+if mode == 'commande':
+    commande = subprocess.Popen(['sleep', '300'], start_new_session=True)
+    open(root + '/commande', 'w').write(str(commande.pid))
 lock = threading.Lock()
 log = open(root + '/requests', 'a', buffering=1)
 def emit(value):
@@ -155,6 +159,7 @@ for line in sys.stdin:
         if mode == 'turn-hang-ack-only': continue
         note('turn/completed', turn={'id': 'turn', 'status': 'interrupted'})
     elif 'id' in req: reply(req, {'pid': os.getpid(), 'method': method})
+if commande: commande.kill()
 "#).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         Self { dir }
@@ -202,6 +207,23 @@ async fn simultaneous_requests_share_one_ready_initialization() {
     );
     assert_eq!(requests[0]["method"], "initialize");
     assert_eq!(requests[1]["method"], "initialized");
+}
+
+/// L'app-server ferme ses commandes quand son entrée se ferme. Tué, ou prévenu
+/// par un signal, il les laisse tourner seules (macOS).
+#[tokio::test]
+async fn a_closed_client_lets_codex_end_its_commands() {
+    for close in [true, false] {
+        let fake = FakeCodex::new("commande");
+        let server = fake.server();
+        server.request("ping", json!({})).await.unwrap();
+        if close {
+            server.close().await;
+        } else {
+            drop(server);
+        }
+        assert!(crate::agent_groups::commande_finie(&fake.dir.path().join("commande")).await);
+    }
 }
 
 #[tokio::test]

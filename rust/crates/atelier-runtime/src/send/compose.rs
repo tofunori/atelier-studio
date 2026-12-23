@@ -21,6 +21,8 @@ pub(super) struct PromptDuTour {
     pub kb_hash: Option<String>,
     pub context_receipt: Value,
     pub needs_agent_seed: bool,
+    /// Messages manqués que celui-ci rapporte à l'agent.
+    pub non_lus: Vec<String>,
 }
 
 pub(super) struct Demande<'a> {
@@ -67,14 +69,17 @@ pub(super) async fn composer(
         .map(str::to_string);
     let sans_session =
         previous.is_some_and(|thread| thread.session_id.as_deref().is_none_or(str::is_empty));
-    let contexte = match transmis {
-        None if sans_session && !en_cours => reprise::historique(state, thread_id, tour).await,
-        transmis => transmis,
+    // Un tour en cours a déjà reçu tout ce contexte.
+    let non_lus = if en_cours { Vec::new() } else { reprise::non_lus(previous) };
+    let contexte = if en_cours {
+        String::new()
+    } else if transmis.is_none() && sans_session {
+        reprise::historique(state, thread_id, tour).await.unwrap_or_default()
+    } else {
+        let manques = reprise::manques(state, thread_id, &non_lus).await;
+        [transmis, manques].into_iter().flatten().collect()
     };
-    let provider_prompt = match contexte {
-        Some(contexte) => format!("{contexte}{prompt}"),
-        None => prompt.to_string(),
-    };
+    let provider_prompt = format!("{contexte}{prompt}");
     let provider_prompt = format!(
         "{}{}",
         provider_prompt,
@@ -291,5 +296,6 @@ pub(super) async fn composer(
         kb_hash: turn_kb_hash,
         context_receipt,
         needs_agent_seed,
+        non_lus,
     }
 }

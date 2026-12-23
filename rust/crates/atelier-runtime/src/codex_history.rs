@@ -653,6 +653,23 @@ fn event_message(payload: &Value) -> Option<String> {
         .map(bound_output)
 }
 
+/// La fin d'un tour, écrite comme en direct : une seule, qui distingue l'arrêt
+/// demandé de l'échec. Un tour que Codex dit terminé peut porter une erreur.
+fn fin_du_tour(payload: &Value, termine: bool, timestamp: Option<i64>) -> Value {
+    let erreur = payload.pointer("/error/message").and_then(Value::as_str).map(bound_output);
+    let demande = payload["type"] == "turn_aborted" && erreur.is_none() && payload["reason"] != "budget_limited";
+    let done = json!({
+        "kind": "done",
+        "ok": termine && erreur.is_none(),
+        "result": erreur.or_else(|| event_message(payload)).unwrap_or_default(),
+    });
+    let (mut fin, _) = crate::send::fin::lire(done, demande);
+    if let Some(ts) = timestamp {
+        fin["ts"] = json!(ts);
+    }
+    fin
+}
+
 fn native_subagent_activity_update(item: &Value, timestamp: Option<i64>) -> Value {
     let thread_id = item
         .get("agent_thread_id")
@@ -816,7 +833,7 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                 }
                 continue;
             }
-            "task_started" => {
+            "task_started" | "turn_started" => {
                 // Un rollout peut contenir plusieurs tours (resume). Le
                 // dédoublonnage ne doit couvrir qu'un tour : deux réponses
                 // identiques sur deux tours restent deux événements.
@@ -828,7 +845,7 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                 events.push(event);
                 continue;
             }
-            "task_complete" => {
+            "task_complete" | "turn_complete" => {
                 let result = event_message(payload).unwrap_or_default();
                 // Certains rollouts ne matérialisent la réponse finale que
                 // dans task_complete.last_agent_message. La rendre visible,
@@ -840,37 +857,11 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                     }
                     events.push(text);
                 }
-                let mut event = json!({
-                    "kind": "done",
-                    "ok": true,
-                    "result": result,
-                });
-                if let Some(ts) = timestamp {
-                    event["ts"] = json!(ts);
-                }
-                events.push(event);
+                events.push(fin_du_tour(payload, true, timestamp));
                 continue;
             }
             "turn_aborted" | "task_failed" => {
-                let message = event_message(payload)
-                    .unwrap_or_else(|| "Le sous-agent a été interrompu.".to_string());
-                let mut error = json!({
-                    "kind": "error",
-                    "message": message.clone(),
-                });
-                if let Some(ts) = timestamp {
-                    error["ts"] = json!(ts);
-                }
-                events.push(error);
-                let mut done = json!({
-                    "kind": "done",
-                    "ok": false,
-                    "result": message,
-                });
-                if let Some(ts) = timestamp {
-                    done["ts"] = json!(ts);
-                }
-                events.push(done);
+                events.push(fin_du_tour(payload, false, timestamp));
                 continue;
             }
             "mcp_tool_call_end" => {
@@ -1515,32 +1506,48 @@ mod tests {
         );
     }
 
+    /// Un arrêt et un échec écrivaient deux fins, et un tour « terminé » sur
+    /// une erreur passait pour réussi.
     #[test]
-    fn maps_aborted_native_rollout_to_failed_terminal_event() {
+    fn un_tour_relu_n_a_qu_une_fin_et_dit_pourquoi() {
         let dir = tempfile::tempdir().unwrap();
         let id = "019f5e20-34f6-76c2-bad0-442af9683acf";
-        let path = rollout_path(dir.path(), id);
-        let mut file = File::create(&path).unwrap();
-        writeln!(
-            file,
-            "{}",
-            json!({"type":"event_msg","timestamp":"2026-09-06T23:17:14.337Z","payload":{"type":"task_started","turn_id":"turn-1"}})
-        )
-        .unwrap();
-        writeln!(
-            file,
-            "{}",
-            json!({"type":"event_msg","timestamp":"2026-09-06T23:17:15.337Z","payload":{"type":"turn_aborted","reason":"arrêt demandé"}})
-        )
-        .unwrap();
-
-        let events = load_codex_history_from_base(dir.path(), id);
-        assert_eq!(events[1]["kind"], "error");
-        assert_eq!(events[1]["message"], "arrêt demandé");
-        assert_eq!(events[2]["kind"], "done");
-        assert_eq!(events[2]["ok"], false);
-        assert_eq!(events[2]["result"], "arrêt demandé");
-        assert!(events[2]["ts"].as_i64().is_some());
+        for (fin, attendu) in [
+            (
+                json!({"type":"turn_aborted","reason":"interrupted"}),
+                json!({"kind":"done","ok":false,"stopped":true,"result":"interrupted"}),
+            ),
+            (
+                json!({"type":"turn_aborted","reason":"interrupted","error":{"message":"Connexion au modèle perdue."}}),
+                json!({"kind":"error","stopped":false,"message":"Connexion au modèle perdue."}),
+            ),
+            (
+                json!({"type":"turn_aborted","reason":"budget_limited"}),
+                json!({"kind":"error","stopped":false,"message":"Codex s'est arrêté : le budget de jetons de l'objectif est épuisé."}),
+            ),
+            (
+                json!({"type":"task_complete","turn_id":"t","last_agent_message":null,"error":{"message":"Limite d'usage atteinte."}}),
+                json!({"kind":"error","stopped":false,"message":"Limite d'usage atteinte."}),
+            ),
+            (
+                json!({"type":"task_failed","message":"Commande refusée."}),
+                json!({"kind":"error","stopped":false,"message":"Commande refusée."}),
+            ),
+            (
+                json!({"type":"turn_complete","turn_id":"t","last_agent_message":null}),
+                json!({"kind":"done","ok":true,"result":""}),
+            ),
+        ] {
+            let mut file = File::create(rollout_path(dir.path(), id)).unwrap();
+            for payload in [json!({"type":"task_started","turn_id":"t"}), fin.clone()] {
+                writeln!(file, "{}", json!({"type":"event_msg","timestamp":"2026-09-06T23:17:15.337Z","payload":payload})).unwrap();
+            }
+            let mut events = load_codex_history_from_base(dir.path(), id);
+            assert_eq!(events.len(), 2, "{fin} → {events:?}");
+            let lue = events[1].as_object_mut().unwrap();
+            assert!(lue.remove("ts").is_some_and(|ts| ts.is_i64()));
+            assert_eq!(events[1], attendu, "{fin}");
+        }
     }
 
     #[test]

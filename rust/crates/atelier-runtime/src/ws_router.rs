@@ -379,10 +379,9 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             // fournisseur a une seconde pour l'entendre, la suppression
             // n'attend pas plus.
             if state.harness().is_running(id).await {
-                let arret = json!({"threadId": id});
                 let _ = tokio::time::timeout(
                     std::time::Duration::from_secs(1),
-                    crate::send::handle_interrupt(state, &arret),
+                    crate::send::arreter(state, id, None),
                 )
                 .await;
             }
@@ -1194,8 +1193,9 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             });
             match re {
                 Some((ext, b64)) => match save_image(state.app_dir(), ext, b64) {
+                    // `requestId` dit de quelle image il s'agit quand on en colle plusieurs.
                     Ok(path) => {
-                        vec![json_msg(json!({"type":"imageSaved","path": path}))]
+                        vec![json_msg(json!({"type":"imageSaved","path": path,"requestId": msg.get("requestId")}))]
                     }
                     Err(e) => vec![err(e)],
                 },
@@ -2039,18 +2039,19 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                     None
                 }
             };
-            if let Some(waiter) = waiter {
-                if response.get("allow").and_then(Value::as_bool) == Some(true)
-                    && response.get("scope").and_then(Value::as_str) == Some("session")
-                {
-                    state
-                        .approval_sessions()
-                        .lock()
-                        .await
-                        .insert(thread_id.to_string());
-                }
-                let _ = waiter.tx.send(response);
+            let Some(waiter) = waiter else {
+                return crate::interactions::reponse_tardive(state, thread_id, request_id).await;
+            };
+            if response.get("allow").and_then(Value::as_bool) == Some(true)
+                && response.get("scope").and_then(Value::as_str) == Some("session")
+            {
+                state
+                    .approval_sessions()
+                    .lock()
+                    .await
+                    .insert(thread_id.to_string());
             }
+            let _ = waiter.tx.send(response);
             vec![]
         }
         "retitleAll" => handle_retitle_all(state).await,

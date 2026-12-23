@@ -262,15 +262,18 @@ pub fn candidate(frame: &Value) -> Option<Candidate> {
             .filter(|v| !v.is_empty())
     };
     let turn_key = || meta_str("turnId").map(|turn| format!("turn:{thread_id}:{turn}"));
+    // Stop demandé par l'utilisateur : il le sait déjà.
+    let stopped = event.get("stopped").and_then(Value::as_bool) == Some(true);
     let (trigger, dedupe_key) = match event.get("kind").and_then(Value::as_str)? {
+        "done" | "error" if stopped => return None,
         "done" => (
-            Trigger::Done,
+            if event.get("ok").and_then(Value::as_bool) == Some(false) { Trigger::Error } else { Trigger::Done },
             turn_key().or_else(|| meta_str("eventId").map(|id| format!("event:{thread_id}:{id}"))),
         ),
         "error" => {
             // Seul un terminal de tour compte (le harnais y met toujours
-            // meta.turnId). « interrupted » = Stop demandé par l'utilisateur :
-            // il le sait déjà.
+            // meta.turnId). « interrupted » : ce qu'écrivait un Stop avant le
+            // champ `stopped`.
             if event.get("message").and_then(Value::as_str) == Some("interrupted") {
                 return None;
             }
@@ -804,6 +807,8 @@ mod tests {
 
         let error = frame(json!({"kind":"error","message":"boom","meta":{"turnId":"t1"}}));
         assert_eq!(decide(&error, None, &settings).unwrap().message, "Un travail s'est interrompu.");
+        let failed = frame(json!({"kind":"done","ok":false,"meta":{"turnId":"t1"}}));
+        assert_eq!(decide(&failed, None, &settings).unwrap().message, "Un travail s'est interrompu.");
 
         let pending = frame(json!({"kind":"interaction","interactionType":"approval","state":"pending","requestId":"int-1"}));
         let n = decide(&pending, None, &settings).unwrap();
@@ -832,6 +837,8 @@ mod tests {
             json!({"kind":"interaction","state":"expired","requestId":"int-1"}),
             // Stop demandé : l'utilisateur le sait déjà.
             json!({"kind":"error","message":"interrupted","meta":{"turnId":"t1"}}),
+            json!({"kind":"error","message":"interrupted","stopped":true,"meta":{"turnId":"t1"}}),
+            json!({"kind":"done","ok":false,"stopped":true,"meta":{"turnId":"t1"}}),
             // Erreur hors tour.
             json!({"kind":"error","message":"boom"}),
         ] {

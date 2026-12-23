@@ -4,7 +4,7 @@ use crate::kinds::{is_durable, is_ephemeral};
 use crate::EmitFn;
 use atelier_store::{HarnessJournal, JournalError};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
@@ -18,6 +18,50 @@ struct Turn {
     status: TurnStatus,
     terminal: bool,
     native_turn_id: Option<String>,
+    /// Appels d'outils annoncés et pas encore conclus.
+    outils: HashSet<String>,
+}
+
+/// Un statut sans issue connue. Chaque agent a son orthographe.
+fn en_marche(statut: &Value) -> bool {
+    let statut: String = statut
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    matches!(
+        statut.as_str(),
+        "running" | "pending" | "queued" | "started" | "executing" | "inprogress"
+    )
+}
+
+/// Un appel d'outil annoncé, pas encore conclu.
+fn en_cours(event: &Value) -> bool {
+    event["kind"] == "tool_update" && en_marche(&event["status"])
+}
+
+/// Les appels d'outils qu'un tour abandonne, « interrompus », avec ce qu'ils
+/// avaient déjà rendu. `events` : l'historique relu, un état par appel.
+pub fn outils_interrompus(events: &[Value], turn_id: &str) -> Vec<Value> {
+    events
+        .iter()
+        .filter(|e| en_cours(e) && e.pointer("/meta/turnId").and_then(Value::as_str) == Some(turn_id))
+        .map(|e| {
+            let mut e = e.clone();
+            e["status"] = json!("interrupted");
+            // Les sous-agents de Claude vivent dans son processus et s'arrêtent
+            // avec lui. Ceux de Codex ont leur propre fil, qui dit où il en est.
+            if e["source"] == "claude" {
+                let agents = e.pointer_mut("/agentActivity/agentsStates").and_then(Value::as_object_mut);
+                for agent in agents.into_iter().flat_map(|a| a.values_mut()).filter(|a| en_marche(&a["status"])) {
+                    agent["status"] = json!("interrupted");
+                }
+            }
+            e
+        })
+        .collect()
 }
 
 /// Message visible dans le fil, que le tour en cours n'a pas encore pris.
@@ -234,6 +278,7 @@ impl HarnessThread {
                 status: TurnStatus::Active,
                 terminal: false,
                 native_turn_id: None,
+                outils: HashSet::new(),
             },
         );
         self.active = Some(id.clone());
@@ -330,6 +375,13 @@ impl HarnessThread {
                 self.set_native_turn_id(turn_id, native);
             }
         }
+        if let (Some(tour), Some(outil), "tool_update") = (self.turns.get_mut(turn_id), item_id, kind) {
+            if en_cours(&event) {
+                tour.outils.insert(outil.to_string());
+            } else {
+                tour.outils.remove(outil);
+            }
+        }
         let decorated = self.decorate(event, turn_id, None, item_id, "provider", None);
         self.dispatch(decorated)
     }
@@ -343,7 +395,9 @@ impl HarnessThread {
         self.dispatch(decorated)
     }
 
-    /// Terminal done/error — exactly one per turn.
+    /// Terminal done/error — exactly one per turn. Un tour arrêté ou en échec
+    /// emporte ses outils : aucun ne reste « en cours » derrière lui, quel que
+    /// soit l'agent.
     pub fn terminal(&mut self, turn_id: &str, event: Value) -> Result<bool, JournalError> {
         let Some(t) = self.turns.get_mut(turn_id) else {
             return Ok(false);
@@ -355,6 +409,17 @@ impl HarnessThread {
         t.status = TurnStatus::Done;
         if self.active.as_deref() == Some(turn_id) {
             self.active = None;
+        }
+        let outils = std::mem::take(&mut t.outils);
+        if !outils.is_empty() && (event["kind"] == "error" || event["ok"] == false) {
+            for outil in outils_interrompus(&self.journal.materialize(&self.thread_id), turn_id) {
+                let id = outil.pointer("/meta/itemId").and_then(Value::as_str).map(str::to_string);
+                let decorated = self.decorate(outil, turn_id, None, id.as_deref(), "atelier", None);
+                // Un échec d'écriture s'affiche déjà ; la fin du tour, elle, doit passer.
+                if self.dispatch(decorated).is_err() {
+                    break;
+                }
+            }
         }
         let decorated = self.decorate(event, turn_id, None, None, "provider", Some(true));
         self.dispatch(decorated)?;
@@ -473,6 +538,78 @@ mod tests {
         assert_eq!(event["meta"]["turnId"], "atelier-turn");
         assert_eq!(event["meta"]["nativeTurnId"], "codex-turn");
         assert_eq!(event["meta"]["itemId"], "image-item");
+    }
+
+    /// Stop pendant deux commandes : Codex ne dit pas toujours ce qu'elles sont
+    /// devenues, et la rangée tournait pour toujours sous un tour fini.
+    #[test]
+    fn un_tour_arrete_ne_laisse_aucun_outil_en_cours() {
+        let dir = tempdir().unwrap();
+        let journal = HarnessJournal::new(dir.path());
+        let vus = Arc::new(StdMutex::new(Vec::new()));
+        let cap = Arc::clone(&vus);
+        let emit: EmitFn = Arc::new(move |e| cap.lock().unwrap().push(e));
+        let mut h = HarnessThread::new("t1", "codex", emit, journal.clone());
+        let outil = |id: &str, statut: &str, sortie: &str| {
+            json!({"kind":"tool_update","id":id,"name":"Bash","status":statut,"output":sortie})
+        };
+        let statuts = || -> Vec<(String, String)> {
+            journal
+                .materialize("t1")
+                .iter()
+                .filter(|e| e["kind"] == "tool_update")
+                .map(|e| (e["id"].as_str().unwrap().into(), e["status"].as_str().unwrap().into()))
+                .collect()
+        };
+        let tour = h.start_turn(Some("a"), None, None).unwrap();
+        h.emit(&tour, outil("finie", "inProgress", ""), Some("finie")).unwrap();
+        h.emit(&tour, outil("longue", "inProgress", "12 %"), Some("longue")).unwrap();
+        h.emit(&tour, outil("finie", "completed", "ok"), Some("finie")).unwrap();
+        h.emit(&tour, outil("autre", "running", ""), Some("autre")).unwrap();
+        h.terminal(&tour, json!({"kind":"error","message":"interrupted"})).unwrap();
+        let attendus = |paires: &[(&str, &str)]| -> Vec<(String, String)> {
+            paires.iter().map(|(id, statut)| (id.to_string(), statut.to_string())).collect()
+        };
+        assert_eq!(
+            statuts(),
+            attendus(&[("finie", "completed"), ("longue", "interrupted"), ("autre", "interrupted")])
+        );
+        let vus = vus.lock().unwrap().clone();
+        let longue = vus.iter().rfind(|e| e["id"] == "longue").unwrap();
+        assert_eq!(longue["output"], "12 %", "ce qu'elle avait déjà écrit reste lisible");
+        assert_eq!(longue["meta"]["itemId"], "longue");
+        assert_eq!(vus.last().unwrap()["kind"], "error", "la fin du tour vient en dernier");
+
+        // Une réponse réussie peut laisser une commande en arrière-plan.
+        let tour = h.start_turn(Some("b"), None, None).unwrap();
+        h.emit(&tour, outil("fond", "running", ""), Some("fond")).unwrap();
+        h.terminal(&tour, json!({"kind":"done","ok":true})).unwrap();
+        assert_eq!(statuts().last().unwrap().1, "running");
+    }
+
+    /// Un sous-agent de Claude s'arrête avec le processus qui le porte ; celui
+    /// de Codex a son propre fil, et peut continuer.
+    #[test]
+    fn un_tour_arrete_arrete_les_sous_agents_de_claude_seulement() {
+        let etats = |source: &str| {
+            json!({"kind":"tool_update","id":"s","name":"agent:activity","status":"inProgress","source":source,
+                "agentActivity":{"agentsStates":{"a":{"status":"running","message":"Lit"},"b":{"status":"completed"}}}})
+        };
+        for (source, attendu) in [("claude", "interrupted"), ("codex", "running")] {
+            let dir = tempdir().unwrap();
+            let journal = HarnessJournal::new(dir.path());
+            let mut h = HarnessThread::new("t1", source, Arc::new(|_| {}), journal.clone());
+            let tour = h.start_turn(Some("a"), None, None).unwrap();
+            h.emit(&tour, etats(source), Some("s")).unwrap();
+            h.terminal(&tour, json!({"kind":"done","ok":false,"stopped":true})).unwrap();
+            let rangee = journal.materialize("t1").into_iter().find(|e| e["id"] == "s").unwrap();
+            assert_eq!(rangee["status"], "interrupted");
+            assert_eq!(
+                rangee["agentActivity"]["agentsStates"],
+                json!({"a":{"status":attendu,"message":"Lit"},"b":{"status":"completed"}}),
+                "{source}"
+            );
+        }
     }
 
     #[test]

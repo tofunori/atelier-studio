@@ -171,6 +171,66 @@ Une session se lie au fil dès son ouverture (`SendRequest::lier_session`),
 jamais seulement à la fin : un turn coupé net se reprend. Un turn qui n'est
 plus celui du fil n'écrit plus rien sur la fiche du fil (`send/cloture.rs`).
 
+### fin d'un turn (2026-12-23)
+
+Un seul terminal, lu au même endroit pour tous les agents
+(`send/fin.rs::lire`). Trois issues, jamais devinées au texte :
+
+| Issue | Événement | À l'écran |
+|---|---|---|
+| réussie | `done` | rien de plus que la réponse |
+| arrêtée à la demande | forme de l'agent + `stopped:true` (`ok:false` sur un `done`) | rien : ni erreur, ni étiquette, ni alerte iPhone |
+| en échec | `error`, `message` = la raison en une phrase, `stopped:false` | une ligne d'échec |
+| coupée par la fin d'Atelier | `error` + `cause:"app_closed"`, `stopped:false` | une ligne d'échec, sans durée : on ne sait pas quand le travail a cessé |
+
+« À la demande » = un Stop a été donné ET le journal s'écrit : une panne de
+disque lève le même drapeau sans être un Stop.
+
+Toute fin porte `stopped`, `projectRoot`, `filesChanged`, `fileStats`,
+`checkpoint` et, s'il est connu, `usage`. Un turn arrêté ou en échec referme
+d'abord ses outils, et les sous-agents de Claude, en `interrupted`
+(`HarnessThread::terminal`). Après une réussite, seul Codex peut laisser une
+commande ou un sous-agent au travail : son issue reste inconnue.
+
+### Stop
+
+- `interrupt {threadId, turnId?}` : avec `turnId`, l'ordre ne vaut que pour ce
+  turn. Donné hors ligne, il part au retour de la connexion et n'arrête jamais
+  le turn suivant.
+- Un agent s'arrête en finissant ses propres commandes, qui vivent hors de son
+  groupe : `SIGTERM`, 3 s, puis `SIGKILL` (`agent_groups.rs`). Exception :
+  `codex app-server` meurt au `SIGTERM` sans rien refermer ; on ferme son entrée
+  standard d'abord (`Provider::close`).
+- Un agent ACP qui ne confirme pas l'arrêt en 10 s : `session/close` (2 s),
+  puis son processus est arrêté s'il ne sert aucun autre turn. Sinon la réponse
+  se ferme avec une annotation `__notice` qui le dit.
+- Un turn ACP ou Claude totalement muet est coupé après 10 min
+  (`turn_idle.rs`), jamais pendant qu'une personne est attendue ou qu'un outil
+  est ouvert : un calcul long ne dit rien.
+
+### Atelier s'arrête ou plante pendant une réponse
+
+- `SIGTERM` (`fermeture.rs`) : plus aucun envoi n'est accepté, chaque turn écrit
+  sa fin, puis tous les agents sont arrêtés.
+- Processus tué : `agent-groups/<pid>.json` nomme les agents en marche. Le
+  serveur suivant arrête ceux d'un serveur mort (pid ET heure de départ
+  vérifiés), puis referme les turns que les reçus disent ouverts
+  (`send/coupure.rs`) : outils `interrupted`, cartes `expired`, fin `app_closed`.
+  Rien n'est refermé tant qu'une autre instance vivante tient les reçus.
+- Un message que l'agent n'a jamais lu (Stop ou coupure) est noté dans la fiche
+  du fil (`messagesNonLus`, des identifiants, jamais du texte) et remis au turn
+  suivant.
+- Une réponse à une carte que plus personne n'attend n'est remise à personne :
+  le client reçoit l'état final de la carte (`interactions.rs`).
+
+### refus d'une demande
+
+Toute réponse `type:"error"` porte `requestType`, `requestId`, `threadId`,
+`clientMessageId`. Limites : 8 Mio par demande, 64 Mio pour `saveImage`. Au-delà,
+`REQUEST_TOO_LARGE` et une phrase, sans couper la connexion. `saveImage` a sa
+propre file : elle n'attend ni ne retient aucune conversation, et `imageSaved`
+rend le `requestId` reçu.
+
 ### text / delta, thinking / delta
 
 | Événement | Claude | Codex | durable | reload |
@@ -180,6 +240,16 @@ plus celui du fil n'écrit plus rien sur la fiche du fil (`send/cloture.rs`).
 | `thinking_delta` | `stream_event`/`thinking_delta` | — | non | compacté |
 | `thinking` | bloc `thinking` d'un `assistant` | `item/completed` `reasoning` | oui | rejoué |
 
+Le direct, l'historique reçu en retard et la réouverture donnent la même
+lecture (`src/lib/harnessEvents.ts`) :
+
+- le texte final d'une pensée ou d'une réponse remplace son texte en direct à la
+  même place, une seule fois ;
+- un état plus ancien (`meta.sequence`) d'une rangée déjà à jour est ignoré ;
+- un événement manqué s'insère à son rang, sans déplacer ce qui se lit ;
+- les titres de raisonnement (`__thinking-step`) ne s'affichent pas quand la
+  pensée les contient déjà. L'iPhone s'en sert : le serveur les émet toujours.
+
 ### commandes, outils, patchs, MCP
 
 Contrat commun `tool_update` : `{id, name, detail?, input?, source?, status
@@ -188,6 +258,8 @@ outputLength?, durationMs?}` — identité d'item `(turnId, itemId)`. Bornes :
 sortie 64 KiB (+`truncated`/`outputLength`), input 16 KiB (aperçu) ; jamais
 d'env complet, credentials ou stderr global. Un `tool_use` sans résultat au
 terminal passe `interrupted` — jamais running éternel au reload.
+À la relecture, un outil garde la place et l'heure (`startedAt`) de son premier
+état, avec le contenu du dernier.
 
 | Événement | Claude (Agent SDK) | Codex (app-server) | reload |
 |---|---|---|---|
@@ -198,6 +270,14 @@ terminal passe `interrupted` — jamais running éternel au reload.
 | MCP | nom exact `mcp__<server>__<tool>` conservé, `source:"mcp"` | `item/*` mcpToolCall + `progress`, `source:"mcp"` | dernier état |
 | résultat orphelin | tool_result sans tool_use connu → item diagnostique `unknown` (pas de crash) | n/a | conservé |
 | enrichissement | `edit` enrichi ±lignes (git numstat) par le routeur, SÉRIALISÉ avant le done | idem | valeurs enrichies |
+
+### images d'un message
+
+`displayEvent.imagePaths` liste TOUTES les images d'un message, chemins absolus ;
+c'est par elles que la bulle les montre après une réouverture. `inputs` ne porte
+que celles que l'agent sait lire (pas le SVG). Un message ne part pas tant
+qu'une de ses images n'est pas enregistrée. `imageUrl` est un aperçu en mémoire,
+jamais journalisé.
 
 ### usage, goal, todos, compact, interrupt, done, error, heartbeat
 

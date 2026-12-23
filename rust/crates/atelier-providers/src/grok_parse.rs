@@ -489,7 +489,7 @@ pub fn map_prompt_result_for_model(result: &Value, model: Option<&str>) -> Value
         .and_then(|v| v.as_i64())
         .filter(|ticks| *ticks > 0)
         .map(|ticks| ticks as f64 / 1e10);
-    json!({
+    let done = json!({
         "kind": "done",
         "ok": ok,
         "result": "",
@@ -500,7 +500,8 @@ pub fn map_prompt_result_for_model(result: &Value, model: Option<&str>) -> Value
             "turns": meta.pointer("/usage/numTurns").and_then(|v| v.as_u64()),
             "window": window,
         }
-    })
+    });
+    crate::acp_map::dire_la_fin(done, "Grok", stop.unwrap_or_default())
 }
 
 #[cfg(test)]

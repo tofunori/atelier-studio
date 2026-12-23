@@ -105,13 +105,16 @@ pub async fn record_thread_event(state: &AppState, thread_id: &str, event: &Valu
         return;
     };
     if let Some(run) = item.runs.iter_mut().find(|run| run.id == run_id) {
-        run.status = if kind == "done" && event.get("ok").and_then(Value::as_bool) != Some(false) {
+        let arretee = event.get("stopped").and_then(Value::as_bool) == Some(true);
+        run.status = if arretee {
+            "STOPPED".into()
+        } else if kind == "done" && event.get("ok").and_then(Value::as_bool) != Some(false) {
             "COMPLETED".into()
         } else {
             "FAILED".into()
         };
         run.completed_at = Some(now_ms());
-        run.error = if kind == "error" {
+        run.error = if kind == "error" && !arretee {
             event
                 .get("message")
                 .and_then(Value::as_str)

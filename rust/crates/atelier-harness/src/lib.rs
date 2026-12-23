@@ -9,7 +9,7 @@ mod kinds;
 mod thread;
 
 pub use kinds::{is_durable, is_ephemeral, DURABLE_KINDS};
-pub use thread::{HarnessThread, Place, TurnStatus};
+pub use thread::{outils_interrompus, HarnessThread, Place, TurnStatus};
 
 use atelier_store::HarnessJournal;
 use serde_json::Value;
@@ -164,6 +164,13 @@ impl HarnessManager {
     /// finit après le départ du suivant.
     pub async fn is_current_turn(&self, thread_id: &str, turn_id: &str) -> bool {
         self.runs.lock().await.get(thread_id).is_some_and(|run| run.turn_id == turn_id)
+    }
+
+    /// Le tour ouvert de ce fil, de son premier événement à son terminal.
+    pub async fn tour_ouvert(&self, thread_id: &str) -> Option<String> {
+        let harness = self.threads.lock().await.get(thread_id).and_then(Weak::upgrade)?;
+        let harness = harness.lock().await;
+        harness.active_turn_id().map(str::to_string)
     }
 
     pub async fn set_running(&self, thread_id: &str, turn_id: &str, provider: &str) {

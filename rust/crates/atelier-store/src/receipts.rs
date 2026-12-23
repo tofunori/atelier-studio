@@ -84,6 +84,9 @@ struct ReceiptState {
 #[derive(Debug, Clone)]
 pub struct CommandReceiptStore {
     state: Arc<Mutex<ReceiptState>>,
+    /// Without a known outcome when this instance took the store over; `None`
+    /// while another live instance still owns them.
+    interrupted: Option<Arc<Vec<CommandReceipt>>>,
 }
 
 fn receipt_records(value: Value) -> std::io::Result<BTreeMap<String, CommandReceipt>> {
@@ -140,14 +143,15 @@ impl CommandReceiptStore {
                 (None, false)
             }
         };
-        let store = Self {
+        let mut store = Self {
             state: Arc::new(Mutex::new(ReceiptState {
                 storage,
                 _owner: owner,
             })),
+            interrupted: None,
         };
         if recover {
-            store.recover_inflight();
+            store.interrupted = Some(Arc::new(store.recover_inflight()));
         }
         let mut guard = store.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(owner) = &guard._owner {
@@ -159,26 +163,43 @@ impl CommandReceiptStore {
         drop(guard);
         store
     }
-    fn recover_inflight(&self) {
+    /// Requests cut by the end of a previous process, as long as nobody has
+    /// settled them. `None` when another live instance shares this store:
+    /// nothing says its requests are lost.
+    pub fn interrupted(&self) -> Option<&[CommandReceipt]> {
+        self.interrupted.as_ref().map(|receipts| receipts.as_slice())
+    }
+    fn recover_inflight(&self) -> Vec<CommandReceipt> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let result = (|| -> std::io::Result<()> {
+        let result = (|| -> std::io::Result<Vec<CommandReceipt>> {
             let _lock = guard.storage.lock()?;
             guard.storage.refresh()?;
             let now = iso_now();
-            let changes=guard.storage.records.values().filter(|receipt|matches!(receipt.status.as_str(),"received"|"started"))
-                .map(|receipt| {
-                    let mut value=receipt.clone();value.status="uncertain".into();value.updated_at=now.clone();
-                    value.issue=Some("Le processus a redémarré pendant cette demande; l'effet fournisseur est incertain.".into());
-                    RecordChange::Put{id:value.client_message_id.clone(),value}
-                }).collect::<Vec<_>>();
+            let mut changes = Vec::new();
+            let mut interrupted = Vec::new();
+            for receipt in guard.storage.records.values() {
+                let mut value = receipt.clone();
+                match receipt.status.as_str() {
+                    "received" | "started" => {
+                        value.status = "uncertain".into();
+                        value.updated_at = now.clone();
+                        value.issue = Some("Le processus a redémarré pendant cette demande; l'effet fournisseur est incertain.".into());
+                        changes.push(RecordChange::Put { id: value.client_message_id.clone(), value: value.clone() });
+                    }
+                    "uncertain" => {}
+                    _ => continue,
+                }
+                interrupted.push(value);
+            }
             if !changes.is_empty() {
                 guard.storage.append(changes, None)?;
             }
-            Ok(())
+            Ok(interrupted)
         })();
-        if let Err(error) = result {
+        result.unwrap_or_else(|error| {
             guard.storage.load_error = Some(error.to_string());
-        }
+            Vec::new()
+        })
     }
     fn ensure_owner(guard: &ReceiptState) -> Result<(), ReceiptError> {
         if guard._owner.is_none() {
@@ -272,6 +293,34 @@ impl CommandReceiptStore {
         terminal_event_id: Option<&str>,
         issue: Option<&str>,
     ) -> Result<Option<CommandReceipt>, ReceiptError> {
+        self.write(client_message_id, status, turn_id, terminal_event_id, issue, |previous| {
+            !(matches!(previous, "cancelled" | "uncertain")
+                && matches!(status, "completed" | "failed" | "started" | "received"))
+        })
+    }
+    /// The journal tells what became of an uncertain request: record it. A
+    /// request that already has an outcome keeps it.
+    pub fn settle(
+        &self,
+        client_message_id: &str,
+        status: &str,
+        turn_id: Option<&str>,
+        terminal_event_id: Option<&str>,
+        issue: Option<&str>,
+    ) -> Result<Option<CommandReceipt>, ReceiptError> {
+        self.write(client_message_id, status, turn_id, terminal_event_id, issue, |previous| {
+            previous == "uncertain"
+        })
+    }
+    fn write(
+        &self,
+        client_message_id: &str,
+        status: &str,
+        turn_id: Option<&str>,
+        terminal_event_id: Option<&str>,
+        issue: Option<&str>,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Result<Option<CommandReceipt>, ReceiptError> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Self::ensure_owner(&guard)?;
         let _lock = guard.storage.lock().map_err(storage_error)?;
@@ -279,9 +328,7 @@ impl CommandReceiptStore {
         let Some(previous) = guard.storage.records.get(client_message_id) else {
             return Ok(None);
         };
-        if matches!(previous.status.as_str(), "cancelled" | "uncertain")
-            && matches!(status, "completed" | "failed" | "started" | "received")
-        {
+        if !allowed(&previous.status) {
             return Ok(Some(previous.clone()));
         }
         let mut updated = previous.clone();
@@ -425,6 +472,40 @@ mod tests {
             CommandReceiptStore::open(&path).get("m").unwrap().status,
             "uncertain"
         );
+    }
+    #[test]
+    fn the_next_process_learns_what_was_cut_and_settles_it_once() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("receipts.json");
+        let first = CommandReceiptStore::open(&path);
+        assert_eq!(first.interrupted(), Some(&[][..]));
+        for id in ["running", "waiting", "finished", "unexplained"] {
+            first.reserve(id, id, "t", "fake").unwrap();
+        }
+        first.update("finished", "completed", Some("turn"), None, None).unwrap();
+        // A second window on a live store has nothing to recover.
+        assert_eq!(CommandReceiptStore::open(&path).interrupted(), None);
+        drop(first);
+
+        let ids = |store: &CommandReceiptStore| {
+            store.interrupted().unwrap().iter().map(|cut| cut.client_message_id.clone()).collect::<Vec<_>>()
+        };
+        let next = CommandReceiptStore::open(&path);
+        assert_eq!(ids(&next), ["running", "unexplained", "waiting"]);
+        next.settle("running", "failed", Some("turn"), Some("end"), None).unwrap();
+        next.settle("waiting", "cancelled", None, None, Some("never read")).unwrap();
+        for id in ["running", "waiting", "finished"] {
+            next.settle(id, "completed", Some("other"), None, None).unwrap();
+        }
+        drop(next);
+        let reopened = CommandReceiptStore::open(&path);
+        assert_eq!(ids(&reopened), ["unexplained"], "nobody settled it yet");
+        let running = reopened.get("running").unwrap();
+        assert_eq!((running.status.as_str(), running.turn_id.as_deref()), ("failed", Some("turn")));
+        assert_eq!(running.terminal_event_id.as_deref(), Some("end"));
+        let waiting = reopened.get("waiting").unwrap();
+        assert_eq!((waiting.status.as_str(), waiting.issue.as_deref()), ("cancelled", Some("never read")));
+        assert_eq!(reopened.get("finished").unwrap().turn_id.as_deref(), Some("turn"));
     }
     #[test]
     fn independent_instances_reserve_an_id_exactly_once() {
