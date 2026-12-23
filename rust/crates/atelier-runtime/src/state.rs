@@ -446,6 +446,30 @@ impl AppState {
         added
     }
 
+    /// Le registre vivant suit `api_providers.json` pour cet id : un
+    /// fournisseur enregistré répond tout de suite, avec son adresse et sa clé
+    /// du moment ; un fournisseur supprimé s'en va. Un tour commencé garde
+    /// l'instance qui l'a lancé. Les agents livrés avec Atelier n'y passent pas.
+    pub fn reload_api_provider(&self, id: &str) {
+        if atelier_providers::is_builtin_id(id) {
+            return;
+        }
+        let provider = atelier_providers::api_provider(&self.inner.paths.app_dir, id);
+        let mut providers = self
+            .inner
+            .providers
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match provider {
+            Some(provider) => {
+                providers.insert(id.to_string(), provider);
+            }
+            None => {
+                providers.remove(id);
+            }
+        }
+    }
+
     /// Inject a deterministic provider into an otherwise production-shaped
     /// state. Tests that exercise provider-gated flows must not depend on
     /// whichever CLIs happen to be installed on the host running them.

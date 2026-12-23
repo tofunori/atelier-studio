@@ -1234,22 +1234,14 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         "saveApiProvider" => {
             let provider = msg.get("provider").cloned().unwrap_or(json!({}));
             match save_api_provider(state.app_dir(), provider) {
-                Ok(list) => {
-                    let mut out = vec![json_msg(json!({"type":"apiProviders","providers": list}))];
-                    out.extend(crate::send::handle_provider_status(state).await);
-                    out
-                }
+                Ok(id) => api_providers_changed(state, &id).await,
                 Err(e) => vec![err(e)],
             }
         }
         "deleteApiProvider" => {
             let id = msg.get("id").and_then(|v| v.as_str()).unwrap_or("");
             match delete_api_provider(state.app_dir(), id) {
-                Ok(list) => {
-                    let mut out = vec![json_msg(json!({"type":"apiProviders","providers": list}))];
-                    out.extend(crate::send::handle_provider_status(state).await);
-                    out
-                }
+                Ok(()) => api_providers_changed(state, id).await,
                 Err(e) => vec![err(e)],
             }
         }
@@ -2419,6 +2411,11 @@ pub(crate) fn err(message: impl Into<String>) -> String {
 
 async fn handle_setup_status(state: &AppState, only: Option<&[String]>) -> Vec<String> {
     let mut providers: Vec<Value> = Vec::new();
+    let without_key: std::collections::HashSet<String> = list_api_providers_public(state.app_dir())
+        .into_iter()
+        .filter(|p| p["keyMissing"] == json!(true))
+        .filter_map(|p| p["id"].as_str().map(str::to_string))
+        .collect();
     for p in atelier_providers::provider_status_list(Some(state.app_dir())) {
         let live = state.provider(&p.id);
         let probed = only.is_none_or(|ids| ids.iter().any(|id| id == &p.id));
@@ -2459,9 +2456,15 @@ async fn handle_setup_status(state: &AppState, only: Option<&[String]>) -> Vec<S
             "label": p.label,
             "kind": p.kind,
             "installed": installed,
-            "version": if installed { json!("ok") } else { Value::Null },
+            "version": Value::Null,
             "binPath": Value::Null,
-            "auth": if installed { "ready" } else { "not_installed" },
+            "auth": if without_key.contains(&p.id) {
+                "missing_key"
+            } else if installed {
+                "ready"
+            } else {
+                "not_installed"
+            },
             "installCommand": agent_install_command(&p.id),
             "models": p.models.len(),
             "defaultModel": p.default_model,
@@ -3342,6 +3345,197 @@ mod tests {
             json!(["low", "high"])
         );
         assert!(list[0].get("apiKey").is_none());
+    }
+
+    /// Le formulaire des réglages envoie ses modèles en texte : le fournisseur
+    /// doit pourtant apparaître, répondre sans relance, et suivre ses
+    /// corrections jusqu'à son retrait.
+    #[tokio::test]
+    async fn an_api_provider_saved_from_the_form_is_usable_at_once() {
+        async fn send(s: &AppState, msg: Value) -> Vec<Value> {
+            route_ws(s, &msg.to_string())
+                .await
+                .iter()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+        fn of<'a>(out: &'a [Value], kind: &str) -> &'a Value {
+            out.iter().find(|v| v["type"] == kind).unwrap()
+        }
+        let live = |status: &Value| {
+            status["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == "exemple")
+                .cloned()
+        };
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        let form = |models: &str, key: &str| {
+            json!({"type":"saveApiProvider","provider":{
+                "id":"exemple","label":"Exemple","baseURL":"https://exemple.test/v1",
+                "protocol":"openai","models":models,"apiKey":key,
+                "modelMetadata":{"m2":{"id":"m2","reasoning":{"supported_efforts":["low"]}}},
+            }})
+        };
+
+        let out = send(&s, form("m1, m2", "secret")).await;
+        let listed = &of(&out, "apiProviders")["providers"];
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["models"], json!(["m1", "m2"]));
+        assert_eq!(listed[0]["modelReasoning"]["m2"]["supported_efforts"], json!(["low"]));
+        assert_eq!(listed[0]["keySet"], true);
+        assert!(listed[0].get("apiKey").is_none() && listed[0].get("modelMetadata").is_none());
+        let status = live(of(&out, "providerStatus")).expect("au catalogue");
+        assert_eq!(status["ok"], true, "prêt sans relance");
+        assert_eq!(status["models"], json!(["m1", "m2"]));
+        assert_eq!(s.provider("exemple").unwrap().models(), ["m1", "m2"]);
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("api_providers.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved[0]["models"],
+            json!(["m1", {"id":"m2","reasoning":{"supported_efforts":["low"]}}])
+        );
+
+        // Corrigé sans retaper la clé : elle reste, et l'instance suit.
+        let out = send(&s, form("m3", "")).await;
+        assert_eq!(of(&out, "apiProviders")["providers"][0]["keySet"], true);
+        assert_eq!(s.provider("exemple").unwrap().models(), ["m3"]);
+
+        // Ce que le formulaire ne montre pas survit à une correction ; un
+        // modèle par défaut retiré de la liste, non.
+        let path = dir.path().join("api_providers.json");
+        let mut list: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        list[0]["apiKeyEnv"] = json!("EXEMPLE_KEY");
+        list[0]["defaultModel"] = json!("m3");
+        std::fs::write(&path, list.to_string()).unwrap();
+        send(&s, form("m3, m4", "")).await;
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept[0]["apiKeyEnv"], "EXEMPLE_KEY");
+        assert_eq!(kept[0]["apiKey"], "secret");
+        assert_eq!(kept[0]["defaultModel"], "m3");
+        send(&s, form("m4", "")).await;
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(kept[0].get("defaultModel").is_none());
+
+        let out = send(&s, json!({"type":"deleteApiProvider","id":"exemple"})).await;
+        assert_eq!(of(&out, "apiProviders")["providers"], json!([]));
+        assert!(live(of(&out, "providerStatus")).is_none());
+        assert!(s.provider("exemple").is_none());
+
+        // Ni identifiant ni nom : rien n'est écrit.
+        let out = send(&s, json!({"type":"saveApiProvider","provider":{"id":" ","models":"m"}})).await;
+        assert_eq!(out[0]["type"], "error");
+    }
+
+    /// Un nouveau fournisseur n'a pas d'id : le serveur le tire du nom, sans
+    /// jamais prendre celui d'une autre entrée ni celui d'un agent d'Atelier.
+    #[tokio::test]
+    async fn a_new_api_provider_gets_a_free_id_from_its_name() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("api_providers.json"),
+            r#"[{"id":"byteplus-images","apiKey":"image-secret"}]"#,
+        )
+        .unwrap();
+        let new = |label: &str, key: &str| {
+            save_api_provider(
+                dir.path(),
+                json!({"id":"","label":label,"baseURL":"https://exemple.test","models":"m","apiKey":key}),
+            )
+        };
+        assert_eq!(new("Modèle maison", "k1").unwrap(), "modele-maison");
+        assert_eq!(new("Modèle maison", "k2").unwrap(), "modele-maison-2");
+        assert_eq!(new("Gemini", "k3").unwrap(), "gemini-2");
+        assert_eq!(new("BytePlus images", "k4").unwrap(), "byteplus-images-2");
+        assert!(new("…", "k5").is_err());
+        let list = atelier_providers::load_api_provider_list(dir.path()).unwrap();
+        assert_eq!(list[0]["apiKey"], "image-secret", "la clé des images reste");
+        assert_eq!(list.len(), 5);
+        assert_eq!(list[1]["apiKey"], "k1");
+    }
+
+    #[tokio::test]
+    async fn an_api_provider_without_a_key_is_not_ready() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        for (label, address, key) in [
+            ("Avec", "https://exemple.test", "k"),
+            ("Sans", "https://exemple.test", ""),
+            ("Local", "http://localhost:11434/v1", ""),
+        ] {
+            save_api_provider(
+                dir.path(),
+                json!({"label":label,"baseURL":address,"models":"m","apiKey":key}),
+            )
+            .unwrap();
+        }
+        let only = Vec::new();
+        let out = handle_setup_status(&s, Some(&only)).await;
+        let status: Value = serde_json::from_str(&out[0]).unwrap();
+        let auth = |id: &str| {
+            status["status"]["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == id)
+                .unwrap()["auth"]
+                .clone()
+        };
+        assert_eq!(auth("avec"), "ready");
+        assert_eq!(auth("sans"), "missing_key");
+        assert_eq!(auth("local"), "ready", "un serveur sur cette machine n'en demande pas");
+    }
+
+    /// « Détecter » sur un fournisseur déjà enregistré : l'interface n'a pas la
+    /// clé, le serveur prend la sienne, et ne l'envoie qu'à l'adresse
+    /// enregistrée avec elle.
+    #[tokio::test]
+    async fn detecting_models_uses_the_stored_key_only_at_its_own_address() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", server.local_addr().unwrap());
+        let seen = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 2048];
+            while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                let n = socket.read(&mut buffer).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..n]);
+            }
+            let body = r#"{"data":[{"id":"m1"}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&request).to_lowercase()
+        });
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        save_api_provider(
+            dir.path(),
+            json!({"id":"exemple","baseURL":base,"models":"m1","apiKey":"secret-1"}),
+        )
+        .unwrap();
+        let detect = |url: &str| json!({"provider":{"id":"exemple","baseURL":url,"apiKey":""}});
+
+        let elsewhere = handle_list_api_models(&s, &detect("https://ailleurs.test/v1")).await;
+        let elsewhere: Value = serde_json::from_str(&elsewhere[0]).unwrap();
+        assert_eq!(elsewhere["reason"], "no-key", "{elsewhere}");
+        let closed = handle_list_api_models(&s, &detect("http://127.0.0.1:9/v1")).await;
+        let closed: Value = serde_json::from_str(&closed[0]).unwrap();
+        assert_eq!(closed["reason"], "unreachable", "{closed}");
+
+        let found = handle_list_api_models(&s, &detect(&format!("{base}/"))).await;
+        let found: Value = serde_json::from_str(&found[0]).unwrap();
+        assert_eq!(found["models"][0]["id"], "m1", "{found}");
+        assert!(seen.await.unwrap().contains("authorization: bearer secret-1"));
     }
 
     #[tokio::test]

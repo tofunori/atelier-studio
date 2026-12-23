@@ -2755,11 +2755,7 @@ fn provider_status_snapshot(state: &AppState) -> String {
     // a été résolu et que le provider est prêt.
     for provider in &mut list {
         let live = state.provider(&provider.id);
-        let installed = live.is_some();
-        provider.ok = installed;
-        if installed && provider.version.is_none() {
-            provider.version = Some("ok".into());
-        }
+        provider.ok = live.is_some();
         // Catalogue vivant (kimi, plan 046 étape 6) : modèles découverts +
         // thinking off/on par modèle confirmé — jamais de liste en dur.
         if live.is_some() {
