@@ -1482,15 +1482,19 @@ test('docx: le texte se coupe en pages comme dans Word, numéros de ligne repris
   expect(second?.n).toBe('1');
   // On écrit juste après la coupure d'un paragraphe à cheval sur deux feuilles.
   const cut = await page.evaluate(() => {
-    const gap = document.querySelector('#paper span.d-gap')!;
-    const p = gap.closest('.d-p') as HTMLElement;
-    const t = gap.nextSibling as Text;
-    const r = document.createRange();
-    r.setStart(t, 0);
-    r.collapse(true);
-    getSelection()!.removeAllRanges();
-    getSelection()!.addRange(r);
-    return {idx: Number(p.dataset.idx), next: t.data.slice(0, 12)};
+    const p = document.querySelector('#paper span.d-gap')!.closest('.d-p') as HTMLElement;
+    const r = document.createRange(), w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode() as Text | null, low = Infinity; t; t = w.nextNode() as Text | null) for (let k = 0; k < t.length; k++) {
+      r.setStart(t, k);
+      r.setEnd(t, k + 1);
+      const q = Array.from(r.getClientRects()).at(-1)!;
+      if (q.top > low + 100) {
+        getSelection()!.collapse(t, k);
+        return {idx: Number(p.dataset.idx), next: t.data.slice(k, k + 12)};
+      }
+      low = q.bottom;
+    }
+    throw new Error('aucune ligne sur la feuille suivante');
   });
   await page.keyboard.type('§');
   await expect.poll(async () => (await disk(page, project)).paragraphs[cut.idx].text).toContain(`§${cut.next}`);

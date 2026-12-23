@@ -254,6 +254,10 @@ body.blanche #sheets .sheet{background:var(--doc-paper);color:var(--doc-ink)}
 #sheets .d-p{position:relative;white-space:pre-wrap;min-height:0}
 #paper.pg .d-gap{display:inline-block;width:100%;vertical-align:top;pointer-events:none;user-select:none;-webkit-user-select:none}
 #paper.pg div.d-gap{display:block}
+/* Paragraphe coupé en deux feuilles : la dernière ligne de la première grandit, rien ne s'intercale dans le texte (docx_studio.ts, strutSpot). L'étai est vide : ni signe, ni boîte où poser le curseur, seulement un interligne plus grand de `--h`, descendu de moitié pour ne pousser que vers le bas (2 px de jeu en haut : WebKit arrondit les interlignes). `--m` : le reste à descendre, `--up` : le texte à remonter ou à descendre d'autant (voir prop). */
+#paper.pg .d-gap.d-strut{display:inline;width:auto;line-height:calc(1lh + var(--h) - 2px);vertical-align:calc(var(--h) / -2 - 1px - var(--m,0px));user-select:auto;-webkit-user-select:auto}
+#paper.pg .d-strut.d-up::after{content:"";line-height:0;vertical-align:calc(var(--h) / 2 + var(--m,0px) + var(--up))}
+#paper .d-held{position:relative}
 body.blanche #paper .d-p.ink{color:var(--ink)}
 /* Un passage, retouché à même le texte ou par son style de caractère. */
 .d-nb{font-weight:normal}
@@ -304,8 +308,8 @@ body.stretching :is(#caret,#leader,#figui,#chatnums,#selbar){visibility:hidden}
 .d-p.h3{font-size:15px;font-weight:600;line-height:1.3;margin:16px 0 8px}
 .d-p.a-center{text-align:center}.d-p.a-right{text-align:right}.d-p.a-both{text-align:justify}
 /* Traits et fonds s'arrêtent au bord du texte (docx_studio.ts, renderPara) : le blanc où la ligne se coupe pend dans la marge. L'italique y déborde un peu, de lui-même. */
-#paper .d-trim{clip-path:inset(-9999px calc(var(--pr,0px) - 1px) -9999px -9999px)}
-#paper .d-trim.d-lean{clip-path:inset(-9999px calc(var(--pr,0px) - .15em) -9999px -9999px)}
+#paper .d-trim{--edge:calc(100% - var(--pr,0px) + 1px);clip-path:polygon(-9999px -9999px,var(--edge) -9999px,var(--edge) calc(100% + 9999px),-9999px calc(100% + 9999px))}
+#paper .d-trim.d-lean{--edge:calc(100% - var(--pr,0px) + .15em)}
 /* Numéros et puces, devant le texte et hors du texte (docx_studio.ts, dressNum) : une case de `--nw`, jusqu'où commence le texte. Hauteur nulle : la ligne garde l'interligne du paragraphe. */
 .d-num::before{content:attr(data-num);display:inline-block;width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
 body.v-final .d-num[data-read]::before{content:attr(data-read);width:var(--nw-read);margin-left:var(--nx-read,0)}

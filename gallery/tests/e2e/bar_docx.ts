@@ -1,6 +1,7 @@
 import {zip} from './zip.ts';
 
-const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+  + ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
@@ -66,6 +67,38 @@ export function marksDocx(): Buffer {
     para(run('Et la fin.')),
     ...Array.from({length: 40}, () => para(run(LONG.repeat(4).trim()))),
   ]);
+}
+
+/** Rang des paragraphes de `cutDocx` qu'une fin de feuille coupe, et des deux cellules de part et d'autre de celle du tableau. */
+export const CUT = {plain: 1, breakFirst: 3, blank: 5, breakInside: 7, drawings: 9, address: 11, table: 13, last: 29};
+
+/** Document inventé pour les fins de feuille : une cale en remplit une, à
+ *  quelques lignes près, et ce qui la suit se coupe en deux. */
+export function cutDocx(): Buffer {
+  const BR = '<w:r><w:br/></w:r>', PAGE = '<w:r><w:br w:type="page"/></w:r>';
+  const text = (n: number) => run(LONG.repeat(n).trim());
+  let ids = 0;
+  /** Un rectangle dans la ligne, de la taille d'un petit dessin (en points). */
+  const shape = (w: number, h: number) => {
+    const id = ++ids, size = `cx="${w * 12700}" cy="${h * 12700}"`;
+    return `<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent ${size}/><wp:docPr id="${id}" name="Forme ${id}"/><wp:cNvGraphicFramePr/>`
+      + `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext ${size}/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`
+      + '<a:solidFill><a:srgbClr val="C6E0B4"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>';
+  };
+  return pack((para) => {
+    /** La cale : il reste `left` lignes de 13,8 points au bas de sa feuille de 648. */
+    const wedge = (left: number) => para(run('Cale.'), '', `<w:pageBreakBefore/><w:spacing w:after="0" w:line="${Math.round((648 - (left + 0.5) * 13.8) * 20)}" w:lineRule="exact"/>`);
+    return [
+      wedge(4), para(text(5)),
+      wedge(4), para(PAGE + text(2)),
+      wedge(5), para(run('Neige.') + BR.repeat(9) + text(2)),
+      wedge(4), para(run('Fin de la première partie.') + PAGE + text(2)),
+      wedge(9), para(Array.from({length: 14}, () => run(`${LONG.slice(0, 48)} `) + shape(40, 30)).join(run(' ')) + run(' Fin.')),
+      wedge(4), para(run(`Voir https://exemple.ca/${Array.from({length: 40}, (_, k) => `releves/albedo-${k}00/station-du-nord`).join('/')} et la suite du texte.`)),
+      wedge(7), table(Array.from({length: 8}, (_, k) => [cell(para, `Bassin ${k + 1}`), cell(para, `0,${40 + k}`)])),
+      para(run('Et la fin.')),
+    ];
+  });
 }
 
 /** Le paquet Word : ce corps, et des styles, des listes et des liens à lui. */

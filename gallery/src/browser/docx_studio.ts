@@ -1905,8 +1905,13 @@
      *  dessiné dessus reste juste tant que c'est pareil. */
     trace?: string;
   };
-  /** Intervalle posé dans la page : avant le bloc `b` (`line` 0) ou avant une de ses lignes. */
-  type Gap = { el: HTMLElement; b: number; line: number; h: number };
+  /** Place dans le texte d'un paragraphe : un caractère, ou un objet entier.
+   *  `y` : sa hauteur dans le paragraphe sans intervalles. */
+  type Mark = { node: Node; at: number; y?: number };
+  /** Intervalle posé dans la page : avant le bloc `b` (`line` 0) ou avant une
+   *  de ses lignes. `see` : le début de cette ligne, et un mot de celle d'avant
+   *  si elle tient un dessin, tant qu'on n'a pas vu où ils tombent. */
+  type Gap = { el: HTMLElement; b: number; line: number; h: number; see?: { head: Mark; word: Mark | null } };
   type Chunk = {
     el: HTMLElement;
     blocks: Block[];
@@ -2102,6 +2107,7 @@
     const { linesFrom, forcedLines } = AtelierDocxPages;
     // Hauteur gardée d'un étirement : le texte reprend la sienne.
     if (c.el.style.height) c.el.style.removeProperty("height");
+    prop(c);
     const all = c.el.getBoundingClientRect(), top = all.top;
     const range = document.createRange();
     const blocks: Block[] = [];
@@ -2109,14 +2115,25 @@
     // Hauteur des intervalles déjà passés.
     let acc = 0;
     let low = 0;
-    const passed = (g: HTMLElement, line: number) => {
-      const h = g.getBoundingClientRect().height;
-      gaps.push({ el: g, b: blocks.length, line, h });
-      acc += h;
+    /** Étai croisé dans la ligne en cours : il ne descend que les suivantes. */
+    let hung: { gap: Gap; y: number; frags: number[] } | null = null;
+    /** Intervalles au-dessus de ce qui est affiché à la hauteur `y`. */
+    const above = (y: number) => {
+      if (hung && y > hung.y) { hung.gap.line = linesFrom(hung.frags).length >> 1; acc += hung.gap.h; hung = null; }
+      return acc;
+    };
+    /** Un intervalle, après les lignes `frags` d'un paragraphe posé en `base`. */
+    const passed = (g: HTMLElement, frags: number[] = [], base = 0) => {
+      above(Infinity);
+      const strut = struts.get(g);
+      const h = strut ? strut.h : g.getBoundingClientRect().height;
+      const gap: Gap = { el: g, b: blocks.length, line: linesFrom(frags).length >> 1, h };
+      gaps.push(gap);
+      if (strut) hung = { gap, y: base + acc + (frags[frags.length - 1] || 0) + h / 2, frags }; else acc += h;
     };
     const mark = (el: HTMLElement) => {
       const q = el.getClientRects()[0];
-      if (q) spots.set(el, [q.top - top - acc, q.height, ptPx]); else spots.delete(el);
+      if (q) spots.set(el, [q.top - top - above(q.top), q.height, ptPx]); else spots.delete(el);
     };
     const para = (el: HTMLElement, host: HTMLElement, box: number) => {
       const r = el.getBoundingClientRect();
@@ -2129,7 +2146,7 @@
       let trace = 0;
       const add = (q: DOMRect) => {
         if (!(q.height > 0)) return;
-        const y = q.top - (r.top + acc - from);
+        const y = q.top - (r.top + above(q.top) - from);
         frags.push(y, y + q.height);
         trace = Math.imul(Math.imul(Math.imul(trace, 31) + Math.round((q.left - all.left) * 8), 31) + Math.round(q.width * 8), 31) + Math.round(y * 8);
       };
@@ -2143,15 +2160,16 @@
           }
           if (!(x instanceof HTMLElement)) continue;
           const k = x.classList;
-          if (k.contains("d-gap")) { passed(x, linesFrom(frags).length >> 1); continue; }
+          if (k.contains("d-gap")) { passed(x, frags, r.top - from); continue; }
           if (k.contains("shf")) continue;
           if (x.dataset.ch || x.dataset.c) mark(x);
-          if (k.contains("pbr")) forced.push(x.getBoundingClientRect().top - r.top - (acc - from));
+          if (k.contains("pbr")) { const y = x.getBoundingClientRect().top; forced.push(y - r.top - (above(y) - from)); }
           if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") add(x.getBoundingClientRect());
           else walk(x);
         }
       };
       walk(el);
+      above(Infinity);
       const lead = host === el ? 0 : r.top - host.getBoundingClientRect().top;
       const bl = paraBlock(c, el, host, box, at, lead, linesFrom(frags), r.height - (acc - from));
       if (forced.length) Object.assign(bl, forcedLines(bl.lines, forced));
@@ -2169,7 +2187,7 @@
         blocks.push({ y: 0, at, lead: 0, lines: [], h: r.height, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false, trace: colsOf(tr as HTMLTableRowElement, all.left) });
         low = at + r.height;
       },
-      gap: (g) => passed(g, 0),
+      gap: (g) => passed(g),
     });
     const h = AtelierDocxPages.snap(all.height - acc);
     const was = c.blocks;
@@ -2306,18 +2324,23 @@
     for (const g of Array.from(c.el.querySelectorAll<HTMLElement>("span.d-gap"))) {
       const p = g.closest(".d-p") as HTMLElement | null;
       if (!p || (!c.loose && !touched.has(p)) || (composing && p === byRank[composing.idx])) continue;
-      const parent = g.parentNode!;
-      g.remove();
-      parent.normalize();
+      pull(g, p);
       hurt(p);
     }
   }
-  /** Début de la ligne `line` d'un paragraphe, là où glisser son intervalle
-   *  (mêmes lignes que `linesFrom`). */
-  function lineHead(el: HTMLElement, line: number): { node: Node; at: number } | null {
+  /** Retire l'intervalle `g` du texte du paragraphe `p`, et ce qui allait avec. */
+  function pull(g: HTMLElement, p: HTMLElement) {
+    const up = g.parentNode!;
+    for (const art of struts.get(g)?.held || []) { art.classList.remove("d-held"); art.style.removeProperty("top"); }
+    g.remove();
+    up.normalize();
+    p.style.removeProperty("clip-path");
+  }
+  /** Début de la ligne `line` d'un paragraphe (mêmes lignes que `linesFrom`). */
+  function lineHead(el: HTMLElement, line: number): Mark | null {
     const range = document.createRange();
     let n = 0, low = 0;
-    let out: { node: Node; at: number } | null = null;
+    let out: Mark | null = null;
     /** Vrai si ce morceau de texte ouvre la ligne cherchée. */
     const opens = (q: DOMRect) => {
       if (q.height <= 0) return false;
@@ -2357,7 +2380,73 @@
     walk(el);
     return out;
   }
-  function gapEl(host: HTMLElement | null, h: number): HTMLElement {
+  // Un paragraphe coupé par la fin d'une feuille. Un bloc glissé entre deux
+  // lignes arrêtait tout : ↑ et ↓ n'en sortaient pas, un triple clic ne prenait
+  // que la moitié du paragraphe, ← s'y arrêtait une fois de trop (mesuré,
+  // 2026-12-23). C'est donc la dernière ligne de la feuille qui grandit : un
+  // étai vide, dont seul l'interligne compte.
+  /** Étais posés : ce dont ils descendent la suite, ce qu'il a fallu y ajouter
+   *  dans une ligne plus haute que son texte (une équation), et les dessins que
+   *  la ligne tient par le bas : ils se remontent d'autant. */
+  const struts = new WeakMap<Element, { h: number; more: number; held: HTMLElement[] }>();
+  type StrutSpot = Mark & { held: HTMLElement[]; word: Mark | null };
+  const LIFT = 1000;
+  /** Où glisser l'étai : dans la ligne qui va de `from` à `to`, devant son
+   *  dernier blanc entre deux mots ; sinon après son dernier mot, devant le
+   *  blanc ou le saut qui la finit ; sinon (une adresse plus longue que la
+   *  ligne) au milieu, entre deux lettres, loin d'où WebKit choisit de couper ;
+   *  sinon devant un dessin. Il y reste, et le texte ne bouge pas. null : un
+   *  dessin seul sur sa ligne, sauf s'il ouvre le paragraphe (`top`), ou que le
+   *  texte contourne. */
+  function strutSpot(el: HTMLElement, from: Mark | null, to: Mark, top: boolean): StrutSpot | null {
+    const range = document.createRange();
+    const held: HTMLElement[] = [];
+    let some = false, word: Mark | null = null, gap: Mark | null = null, out: Mark | null = null;
+    /** Entre deux lettres, et devant un dessin ou un autre signe. */
+    const inner: Mark[] = [], other: Mark[] = [];
+    const seen = () => { if (gap) out = gap; gap = null; some = true; };
+    const after = (n: Node): Node | null => {
+      for (let x: Node | null = n; x && x !== el; x = x.parentNode) if (x.nextSibling) return x.nextSibling;
+      return null;
+    };
+    for (let n = from?.node || null; n && (n !== to.node || to.at); ) {
+      if (n.nodeType === 3) {
+        const t = n as Text, end = t === to.node ? to.at : t.length;
+        range.selectNodeContents(t);
+        // Masqué par la vue (barré, en Lecture) : pas à cette ligne.
+        if (range.getClientRects().length) for (let k = t === from!.node ? from!.at : 0; k < end; k++) {
+          const s = t.data[k];
+          if (s === "\n") { out ||= gap || { node: t, at: k }; break; }
+          if (s !== " " && s !== "\t") {
+            if (some && !out) (/^(\p{L}{2}|\d\d)$/u.test(t.data.slice(k ? k - 1 : 0, k + 1)) ? inner : /[\p{M}\p{Cs}\u200d]/u.test(s) ? [] : other).push({ node: t, at: k });
+            seen();
+            word ||= { node: t, at: k };
+          } else if (some) gap ||= { node: t, at: k };
+        }
+        if (t === to.node) break;
+        n = after(t);
+        continue;
+      }
+      const x = n as HTMLElement, k = x.classList;
+      const art = k?.contains("fig") || k?.contains("d-sh") ? x : k?.contains("sh") ? x.querySelector<HTMLElement>(".d-sh") : null;
+      if (art && !art.classList.contains("shf")) {
+        if (/\b(wl|wr|blk)\b/.test(art.className)) return null;
+        held.push(art);
+      }
+      const whole = art || k?.contains("d-gap") || k?.contains("anc") || (x.dataset?.chip && !k.contains("fld") && !k.contains("flow"));
+      if (whole && !k.contains("d-gap") && !k.contains("anc") && x.getClientRects().length) {
+        if (some || top) other.push({ node: x, at: 0 });
+        seen();
+        if (!art) word ||= { node: x, at: 0 };
+      }
+      n = (!whole && x.firstChild) || after(x);
+    }
+    const spot = out || gap || inner[inner.length >> 1] || other[other.length >> 1];
+    return spot && { ...spot, held, word: held.length ? word : null };
+  }
+  /** Intervalle à poser : devant un bloc (`host`), en étai dans une ligne, ou
+   *  faute de mieux sur une ligne à lui. */
+  function gapEl(host: HTMLElement | null, h: number, spot?: StrutSpot | null): HTMLElement {
     if (host?.tagName === "TR") {
       const tr = document.createElement("tr");
       tr.className = "d-gap";
@@ -2365,12 +2454,60 @@
       return tr;
     }
     const g = document.createElement(host ? "div" : "span");
-    g.className = "d-gap";
-    g.contentEditable = "false";
-    g.style.height = `${h}px`;
+    g.className = spot ? "d-gap d-strut" : "d-gap";
+    if (spot) struts.set(g, { h, more: 0, held: spot.held }); else g.contentEditable = "false";
+    if (spot?.word) { g.classList.add("d-up"); g.style.setProperty("--up", `${LIFT}px`); }
+    gapHeight(g, h);
     return g;
   }
-  const gapHeight = (g: HTMLElement, h: number) => { (g.tagName === "TR" ? g.querySelector("div")! : g).style.height = `${h}px`; };
+  function gapHeight(g: HTMLElement, h: number) {
+    const strut = struts.get(g);
+    if (!strut) { (g.tagName === "TR" ? g.querySelector("div")! : g).style.height = `${h}px`; return; }
+    strut.h = h;
+    g.style.setProperty("--h", `${h}px`);
+    if (strut.more) g.style.setProperty("--m", `${strut.more}px`);
+    for (const art of strut.held) { art.classList.add("d-held"); art.style.top = `${-h}px`; }
+  }
+  /** Hauteur du haut d'une place dans le paragraphe `el`, telle qu'à l'écran. */
+  function markTop(el: HTMLElement, m: Mark): number {
+    const q = m.node.nodeType === 3 ? glyphRect(document.createRange(), m.node as Text, m.at) : (m.node as Element).getBoundingClientRect();
+    return ((q ? q.top : NaN) - el.getBoundingClientRect().top) / kNow();
+  }
+  /** Règle les étais neufs, d'après ce qu'ils donnent : la ligne d'après descend
+   *  juste d'autant ; la leur, si un dessin y portait le texte plus bas, l'y
+   *  garde (posé d'abord `LIFT` px trop bas, on lit de combien le remonter). */
+  function prop(c: Chunk) {
+    let b = -1, sum = 0;
+    for (const g of c.gaps) {
+      if (!g.line) continue;
+      if (g.b !== b) { b = g.b; sum = 0; }
+      const el = c.blocks[b].el, see = g.see, strut = struts.get(g.el);
+      const off = (m: Mark) => markTop(el, m) - m.y! - sum;
+      g.see = undefined;
+      if (see?.word && g.el.isConnected) g.el.style.setProperty("--up", `${LIFT - off(see.word)}px`);
+      sum += g.h;
+      const d = see && g.el.isConnected ? off(see.head) : 0;
+      if (strut && Math.abs(d) > 0.01) { strut.more -= d; gapHeight(g.el, g.h); }
+    }
+  }
+  /** Rien ne se peint entre deux feuilles : WebKit teinte un passage trouvé ou
+   *  retenu sur toute la hauteur de sa ligne, donc de l'étai. Le bord droit est
+   *  celui de `.d-trim`. Un dessin ancré au paragraphe, lui, va dans les marges. */
+  function blank(c: Chunk, skip: HTMLElement | null) {
+    const bands = new Map<HTMLElement, string>();
+    let b = -1, sum = 0;
+    for (const g of c.gaps) {
+      if (!g.line) continue;
+      if (g.b !== b) { b = g.b; sum = 0; }
+      const { el, lines } = c.blocks[b];
+      // Un trait sous les lettres dépasse un peu.
+      const top = lines[2 * g.line - 1] + sum + 3;
+      sum += g.h;
+      const low = lines[2 * g.line] + sum - 1;
+      if (el !== skip && top < low && !el.querySelector(":scope > .shf")) bands.set(el, `${bands.get(el) || ""}var(--edge,calc(100% + 9999px)) ${top.toFixed(2)}px,-9998px ${top.toFixed(2)}px,-9998px ${low.toFixed(2)}px,var(--edge,calc(100% + 9999px)) ${low.toFixed(2)}px,`);
+    }
+    for (const [el, band] of bands) el.style.clipPath = `polygon(-9999px -9999px,var(--edge,calc(100% + 9999px)) -9999px,${band}var(--edge,calc(100% + 9999px)) calc(100% + 9999px),-9999px calc(100% + 9999px))`;
+  }
   /** Pose dans un morceau éveillé les intervalles que la coupe lui donne ;
    *  seuls ceux qui changent sont touchés. Rend vrai si la page a bougé. */
   function dress(c: Chunk, hurt: (p: Element) => void): boolean {
@@ -2392,34 +2529,46 @@
       } else add.push(w);
     }
     drop.push(...c.gaps.slice(j));
-    if (!drop.length && !add.length) return moved;
+    if (!drop.length && !add.length) { if (moved) blank(c, held); return moved; }
     for (const g of drop) {
-      const parent = g.el.parentNode;
-      g.el.remove();
-      if (g.line) { parent?.normalize(); hurt(c.blocks[g.b]?.el); }
+      const p = c.blocks[g.b]?.el;
+      if (g.line && p && g.el.parentNode) { pull(g.el, p); hurt(p); } else g.el.remove();
     }
     // Lectures d'abord, puis les insertions, de la fin vers le début : une
     // seule mise en page, et chaque place relevée reste bonne.
-    const heads = add.map((w) => (w.line ? lineHead(c.blocks[w.b].el, w.line) : null));
+    const heads = add.map((w) => {
+      if (!w.line) return null;
+      const el = c.blocks[w.b].el, head = lineHead(el, w.line);
+      if (!head) return null;
+      const spot = strutSpot(el, lineHead(el, w.line - 1), head, w.line === 1);
+      const past = keep.reduce((n, g) => (g.b === w.b && g.line && g.line < w.line ? n + g.h : n), 0);
+      for (const m of [head, spot?.word]) if (m) m.y = markTop(el, m) - past;
+      return { head, spot };
+    });
     for (let k = add.length - 1; k >= 0; k--) {
-      const w = add[k], bl = c.blocks[w.b];
-      const el = gapEl(w.line ? null : bl.host, w.h);
-      if (w.line) {
-        const at = heads[k];
-        if (!at) continue;
-        const rest = at.at ? (at.node as Text).splitText(at.at) : at.node;
+      const w = add[k], bl = c.blocks[w.b], at = heads[k];
+      if (w.line && !at) continue;
+      const el = gapEl(w.line ? null : bl.host, w.h, at?.spot);
+      const gap: Gap = { el, b: w.b, line: w.line, h: w.h };
+      if (at) {
+        const { node, at: from } = at.spot || at.head;
+        const rest = from ? (node as Text).splitText(from) : node;
         rest.parentNode!.insertBefore(el, rest);
+        const now = (m: Mark) => (m.node === node && m.at >= from ? { ...m, node: rest, at: m.at - from } : m);
+        if (at.spot) gap.see = { head: now(at.head), word: at.spot.word && now(at.spot.word) };
         hurt(bl.el);
       } else bl.host.before(el);
-      keep.push({ el, b: w.b, line: w.line, h: w.h });
+      keep.push(gap);
     }
     c.gaps = keep.sort((x, y) => x.b - y.b || x.line - y.line);
+    blank(c, held);
     return true;
   }
   /** Le morceau tient-il la hauteur calculée ? Une rangée d'intervalle prend
-   *  un demi-filet de tableau, un intervalle peut être moins haut qu'une ligne :
-   *  on corrige, ou on remesure. */
+   *  un demi-filet de tableau, un étai peut être moins haut que sa ligne, un
+   *  intervalle moins haut qu'une ligne : on corrige, ou on remesure. */
   function fits(c: Chunk): boolean {
+    prop(c);
     for (const g of c.gaps) if (g.el.tagName === "TR") {
       const d = g.el.getBoundingClientRect().height - g.h;
       if (Math.abs(d) > 0.01) gapHeight(g.el, Math.max(0, parseFloat(g.el.querySelector("div")!.style.height) - d));
@@ -2499,7 +2648,7 @@
       for (const c of raw) strip(c, hurt);
       for (const c of raw) measure(c);
       if (due) cutAll(pg);
-      const worn = on.filter((c) => dress(c, hurt));
+      const worn = on.filter((c) => dress(c, hurt) || c.gaps.some((g) => g.see));
       for (const c of worn) if (!fits(c)) more = true;
       if (steady()) more = true;
       if (!more && !due) break;
@@ -2925,7 +3074,8 @@
     if (!p || !paper.contains(p)) return null;
     const idx = Number(p.dataset.idx);
     if (node === p) {
-      const child = p.childNodes[offset] as HTMLElement | undefined;
+      let child = p.childNodes[offset] as HTMLElement | null | undefined;
+      if (child?.classList?.contains("d-gap")) child = child.nextSibling as HTMLElement | null;
       return { idx, off: child && child.dataset && child.dataset.off !== undefined ? Number(child.dataset.off) : Number(p.dataset.len) };
     }
     const el = node.nodeType === 3 ? node.parentElement! : (node as HTMLElement);
@@ -4230,7 +4380,11 @@
     else if (t === "formatSubscript") toggleRun("sub");
   });
 
-  paper.addEventListener("compositionstart", () => { composing = readSel()?.a || null; });
+  paper.addEventListener("compositionstart", () => {
+    composing = readSel()?.a || null;
+    // Ses lignes bougent pendant qu'on compose, sa coupure non : rien n'y est masqué.
+    if (composing) byRank[composing.idx]?.style.removeProperty("clip-path");
+  });
   paper.addEventListener("compositionend", (e: CompositionEvent) => {
     const at = composing;
     composing = null;
