@@ -430,6 +430,8 @@ test("docx: dans un volet étroit, la capsule tient sans dépasser", async ({pag
   for (const name of ['Gras', 'Italique', 'Souligné', 'Annoter', 'Commenter']) await expect(capsule.locator(`[aria-label="${name}"]`)).toBeVisible();
 });
 
+/** Laisse l'essai lire et écrire le presse-papiers ; WebKit n'a de permission que pour lire. */
+const clipboard = (page: Page) => page.context().grantPermissions(page.context().browser()!.browserType().name() === 'webkit' ? ['clipboard-read'] : ['clipboard-read', 'clipboard-write']);
 /** Le milieu de `needle` dans le paragraphe `idx`, à l'écran. */
 const middle = (page: Page | Frame, idx: number, needle: string) => page.evaluate(([i, n]) => {
   const w = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT);
@@ -460,7 +462,7 @@ const row = (page: Page | Frame, name: string) => menu(page).locator('.mi').filt
 const PASTE = ['Coller', 'Coller le texte seul'];
 
 test('docx: le clic droit dans un passage le garde, et la capsule vient avec le menu', async ({page, project}) => {
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await clipboard(page);
   await open(page, project);
   const capsule = page.locator('#selbar');
   await select(page, BAR.color, 'couverts');
@@ -557,7 +559,7 @@ const clip = (page: Page, html: string, text: string) => page.evaluate(([h, t]) 
 const said = (page: Page) => page.locator('#toast.show');
 
 test('docx: le clic droit colle, avec la mise en forme ou le texte seul', async ({page, project}) => {
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await clipboard(page);
   await open(page, project);
   const text = 'neige vieille de masse $m_0$';
   await clip(page, '<p>neige <b>vieille</b> de masse $m_0$</p>', text);
@@ -595,7 +597,7 @@ async function inApp(page: Page, project: Project, script: string): Promise<Fram
 const asked = (page: Page) => page.evaluate(() => (window as unknown as {asked: unknown[]}).asked);
 
 test("docx: dans l'app, « Coller » passe par elle, et dit s'il ne vient rien", async ({page, project}) => {
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await clipboard(page);
   const inside = await inApp(page, project, "addEventListener('message', (e) => { if (e.data?.type === 'atelier-paste') window.asked.push(e.data); });");
   await clip(page, '<p>masse $m_0$</p>', 'masse $m_0$');
   const para = (idx: number) => inside.locator(`.d-p[data-idx="${idx}"]`);
