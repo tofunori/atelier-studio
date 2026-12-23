@@ -228,11 +228,33 @@
     minus: '<path d="M5 12h14"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
     redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>',
-    alLeft: '<path d="M15 12H3"/><path d="M17 18H3"/><path d="M21 6H3"/>',
-    alCenter: '<path d="M17 12H7"/><path d="M19 18H5"/><path d="M21 6H3"/>',
-    alRight: '<path d="M21 12H9"/><path d="M21 18H7"/><path d="M21 6H3"/>',
-    alBoth: '<path d="M3 12h18"/><path d="M3 18h18"/><path d="M3 6h18"/>',
-    list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
+    left: '<path d="m15 18-6-6 6-6"/>',
+    alLeft: '<path d="M21 5H3"/><path d="M15 12H3"/><path d="M17 19H3"/>',
+    alCenter: '<path d="M21 5H3"/><path d="M17 12H7"/><path d="M19 19H5"/>',
+    alRight: '<path d="M21 5H3"/><path d="M21 12H9"/><path d="M21 19H7"/>',
+    alBoth: '<path d="M3 5h18"/><path d="M3 12h18"/><path d="M3 19h18"/>',
+    // La lettre au-dessus de sa couleur (dessin à nous : Lucide n'en a pas de si simple).
+    ink: '<path d="m6 17 6-14 6 14"/><path d="M8.2 12h7.6"/>',
+    marker: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
+    bullets: '<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>',
+    numbers: '<path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/>',
+    outdent: '<path d="M21 5H11"/><path d="M21 12H11"/><path d="M21 19H11"/><path d="m7 8-4 4 4 4"/>',
+    indent: '<path d="M21 5H11"/><path d="M21 12H11"/><path d="M21 19H11"/><path d="m3 8 4 4-4 4"/>',
+    leading: '<path d="M15 14H9"/><path d="M21 21H3"/><path d="M21 3H3"/><path d="m8 16 3.453-7.648a.6.6 0 0 1 1.094.001L16 16"/>',
+    strike: '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><path d="M4 12h16"/>',
+    sup: '<path d="m4 19 8-8"/><path d="m12 19-8-8"/><path d="M20 12h-4c0-1.5.442-2 1.5-2.5S20 8.334 20 7.002c0-.472-.17-.93-.484-1.29a2.105 2.105 0 0 0-2.617-.436c-.42.239-.738.614-.899 1.06"/>',
+    sub: '<path d="m4 5 8 8"/><path d="m12 5-8 8"/><path d="M20 19h-4c0-1.5.44-2 1.5-2.5S20 15.33 20 14c0-.47-.17-.93-.48-1.29a2.11 2.11 0 0 0-2.62-.44c-.42.24-.74.62-.9 1.07"/>',
+    plain: '<path d="M4 7V4h16v3"/><path d="M5 20h6"/><path d="M13 4 8 20"/><path d="m15 15 5 5"/><path d="m20 15-5 5"/>',
+    table: '<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>',
+    rowMore: '<rect width="13" height="7" x="3" y="3" rx="1"/><path d="m22 15-3-3 3-3"/><rect width="13" height="7" x="3" y="14" rx="1"/>',
+    colMore: '<rect width="7" height="13" x="3" y="3" rx="1"/><path d="m9 22 3-3 3 3"/><rect width="7" height="13" x="14" y="3" rx="1"/>',
+    image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+    quote: '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
+    footnote: '<path d="M4 4h16"/><path d="M4 8h16"/><path d="M4 12h9"/><path d="M4 16h5"/><path d="M4 20h1"/><path d="M8 20h12"/>',
+    books: '<path d="M10 2v7.751a.25.25 0 0 0 .407.195l2.28-1.834a.5.5 0 0 1 .627 0l2.28 1.834A.25.25 0 0 0 16 9.751V2"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>',
+    eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+    face: '<path d="M12 4v16"/><path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2"/><path d="M9 20h6"/>',
+    size: '<path d="m15 16 2.536-7.328a1.02 1.02 1 0 1 1.928 0L22 16"/><path d="M15.697 14h5.606"/><path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M3.304 13h6.392"/>',
     more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
     // Poignée d'un bloc qu'on glisse (figure et légende).
     grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
@@ -252,6 +274,17 @@
     trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
   };
   const ic = (k: keyof typeof PATHS, size = 16) => svg(PATHS[k], size);
+  const MAC = /Mac|iP/.test(navigator.platform);
+  const HELD = ["⌘", "⌥", "⇧"];
+  const KEYS: Record<string, string> = { "⌘": "Ctrl", "⌥": "Alt", "⇧": "Maj", "↩": "Entrée", "⌫": "Retour arrière" };
+  /** Un raccourci comme on le lit sur ce clavier : ⇧⌘C, ou Ctrl+Maj+C hors du Mac. */
+  function keys(k: string): string {
+    if (MAC) return k;
+    const c = [...k];
+    return [...HELD.filter((x) => c.includes(x)), c.filter((x) => !HELD.includes(x)).join("")].map((x) => KEYS[x] || x).join("+");
+  }
+  /** Le même texte, ses raccourcis écrits pour ce clavier. */
+  const kb = (text: string) => (MAC ? text : text.replace(/[⌘⌥⇧]+[^\s()"<]/gu, keys));
   const ICON = { check: ic("check", 14), warn: ic("warn", 14) };
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
 
@@ -4360,6 +4393,8 @@
   // ------------------------------------------------------------ menus
   let openMenu: HTMLElement | null = null;
   let openTrigger: HTMLElement | null = null;
+  /** Le bouton du dernier menu : ce qu'une rangée ouvre s'y pose à son tour. */
+  let lastTrigger: HTMLElement | null = null;
   /** Dernier geste au clavier : un menu ouvert ainsi prend le focus. */
   let keyboardLast = false;
   document.addEventListener("keydown", () => { keyboardLast = true; }, true);
@@ -4373,6 +4408,8 @@
   }, true);
   /** Ce qui avait le clavier à l'ouverture du menu, et qui le reprend. */
   let menuBack: { el: HTMLElement; sel: Sel | null } | null = null;
+  /** Ce que la barre lève pour un menu ouvert : son bouton, ou le couple qu'il forme avec l'action. */
+  const anchor = (trigger: HTMLElement): HTMLElement => trigger.closest<HTMLElement>(".duo") || trigger;
   function closeMenu(refocus = false) {
     const m = openMenu, trigger = openTrigger, back = menuBack;
     openMenu = null;
@@ -4383,68 +4420,95 @@
     const sel = back?.el === paper ? readSel() || back.sel : null;
     m.classList.remove("show");
     setTimeout(() => m.remove(), 150);
-    trigger?.classList.remove("open");
+    if (trigger) anchor(trigger).classList.remove("open");
     trigger?.setAttribute("aria-expanded", "false");
     if (back && inside) {
       back.el.focus({ preventScroll: true });
       if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     } else if (!back && (refocus || inside)) trigger?.focus({ preventScroll: true });
   }
-  type Item = { label: string; html?: string; on?: boolean; danger?: boolean; sep?: boolean; head?: boolean; disabled?: boolean; run?: () => void; row?: Item[] };
+  type Item = {
+    label: string; html?: string; on?: boolean; danger?: boolean; sep?: boolean; head?: boolean; disabled?: boolean; run?: () => void;
+    /** Dessin devant le texte ; les rangées qui n'en ont pas s'alignent sur les autres. */
+    icon?: string;
+    /** Raccourci, à droite, tel que `keys` le lit. */
+    key?: string;
+    /** Cases côte à côte (rubans) ; `grid` : en grille, de couleurs (`pal`, `pal sq`) ou de listes (`tiles`). */
+    row?: Item[]; grid?: string;
+    /** Menu qui prend la place de celui-ci, avec une rangée pour en revenir. */
+    sub?: () => Item[];
+  };
   /** Indication grise à droite d'une rangée de menu (raccourci, date). */
   const hint = (text: string) => `<span class="mi-k">${esc(text)}</span>`;
-  function showMenu(trigger: HTMLElement, items: Item[], alignRight = false) {
-    if (openTrigger === trigger) { closeMenu(); return; }
+  /** Ouvre un menu sous son bouton, ou là où l'on a cliqué. */
+  function showMenu(at: HTMLElement | { x: number; y: number }, items: Item[], alignRight = false, width = 0) {
+    const trigger = at instanceof HTMLElement ? at : null;
+    if (trigger && openTrigger === trigger) { closeMenu(); return; }
+    lastTrigger = trigger;
     closeMenu();
     const m = document.createElement("div");
     m.className = "menu";
     m.setAttribute("role", "menu");
-    for (const it of items) {
-      if (it.sep) { const s = document.createElement("div"); s.className = "mi-sep"; m.appendChild(s); continue; }
-      if (it.head) { const h = document.createElement("div"); h.className = "mi-head"; h.textContent = it.label; m.appendChild(h); continue; }
-      if (it.row) {
-        // Rangée de pastilles (couleurs d'un ruban) : une case par choix.
-        const r = document.createElement("div");
-        r.className = "mi-row";
-        r.setAttribute("role", "group");
-        r.setAttribute("aria-label", it.label);
-        for (const x of it.row) {
-          if (x.sep) { const v = document.createElement("i"); v.className = "mi-vsep"; r.appendChild(v); continue; }
-          const b = document.createElement("button");
-          b.className = "mi mi-cell" + (x.on ? " cur" : "") + (x.danger ? " danger" : "");
-          if (x.danger) b.setAttribute("role", "menuitem");
-          else { b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", String(!!x.on)); }
-          b.setAttribute("aria-label", x.label);
-          b.title = x.label;
-          b.innerHTML = x.html || "";
-          b.addEventListener("mousedown", (e) => e.preventDefault());
-          b.addEventListener("click", () => { closeMenu(); x.run?.(); });
-          r.appendChild(b);
-        }
-        m.appendChild(r);
-        continue;
-      }
+    if (width) m.style.width = m.style.minWidth = `${width}px`;
+    const button = (it: Item, cls: string, html: string, go: () => void) => {
       const b = document.createElement("button");
-      b.className = "mi" + (it.danger ? " danger" : "");
+      b.className = `mi${cls}${it.danger ? " danger" : ""}`;
       b.setAttribute("role", "menuitem");
       b.disabled = !!it.disabled;
-      b.innerHTML = `${it.html || `<span>${esc(it.label)}</span>`}${it.on ? ICON.check : ""}`;
+      b.innerHTML = html;
       b.addEventListener("mousedown", (e) => e.preventDefault());
-      b.addEventListener("click", () => { closeMenu(); it.run?.(); });
-      m.appendChild(b);
-    }
-    document.body.appendChild(m);
-    const r = trigger.getBoundingClientRect();
-    const w = m.offsetWidth;
-    const h = m.offsetHeight;
-    // Pas de place dessous : le menu s'ouvre au-dessus de son bouton.
-    const top = r.bottom + 4 + h > innerHeight - 8 && r.top - 4 - h > 8 ? r.top - 4 - h : r.bottom + 4;
-    m.style.top = `${top}px`;
-    m.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, alignRight ? r.right - w : r.left))}px`;
+      b.addEventListener("click", go);
+      return b;
+    };
+    /** Écrit les rangées ; `back` ramène au menu dont elles ont pris la place. */
+    const fill = (rows: Item[], from = "", back?: () => void) => {
+      const inside = m.contains(document.activeElement);
+      const lined = rows.some((it) => it.icon);
+      m.replaceChildren();
+      if (back) m.appendChild(button({ label: from }, " mi-back", `<span class="mi-l">${ic("left", 14)}<span>${esc(from)}</span></span>`, back));
+      // Venu d'une rangée du même nom, un menu ne répète pas son titre.
+      for (const it of back && rows[0]?.head && rows[0].label === from ? rows.slice(1) : rows) {
+        if (it.sep) { const s = document.createElement("div"); s.className = "mi-sep"; m.appendChild(s); continue; }
+        if (it.head) { const h = document.createElement("div"); h.className = "mi-head"; h.textContent = it.label; m.appendChild(h); continue; }
+        if (it.row) {
+          const r = document.createElement("div");
+          r.className = `mi-row${it.grid ? ` ${it.grid}` : ""}`;
+          r.setAttribute("role", "group");
+          r.setAttribute("aria-label", it.label);
+          for (const x of it.row) {
+            if (x.sep) { const v = document.createElement("i"); v.className = "mi-vsep"; r.appendChild(v); continue; }
+            const b = button(x, ` mi-cell${x.on ? " cur" : ""}`, x.html || "", () => { closeMenu(); x.run?.(); });
+            if (!x.danger) { b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", String(!!x.on)); }
+            b.setAttribute("aria-label", x.label);
+            b.title = x.label;
+            r.appendChild(b);
+          }
+          m.appendChild(r);
+          continue;
+        }
+        const text = it.html || `<span>${esc(it.label)}</span>`;
+        const b = button(it, "", `${lined ? `<span class="mi-l${it.icon ? "" : " pad"}">${it.icon || ""}${text}</span>` : text}${it.key ? hint(keys(it.key)) : ""}${it.sub ? ic("right", 14) : it.on ? ICON.check : ""}`,
+          it.sub ? () => fill(it.sub!(), it.label, () => { fill(rows, from, back); if (m.contains(document.activeElement)) menuItems().find((x) => x.dataset.sub === it.label)?.focus({ preventScroll: true }); })
+            : () => { closeMenu(); it.run?.(); });
+        if (it.on) b.setAttribute("aria-current", "true");
+        if (it.sub) { b.dataset.sub = it.label; b.setAttribute("aria-haspopup", "menu"); }
+        m.appendChild(b);
+      }
+      if (!m.isConnected) document.body.appendChild(m);
+      const r = trigger ? anchor(trigger).getBoundingClientRect() : new DOMRect((at as { x: number }).x, (at as { y: number }).y, 0, 0);
+      const w = m.offsetWidth, h = m.offsetHeight, gap = trigger ? 4 : 0;
+      // Pas de place dessous : le menu s'ouvre au-dessus de son bouton.
+      const top = r.bottom + gap + h <= innerHeight - 8 ? r.bottom + gap : r.top - gap - h > 8 ? r.top - gap - h : Math.max(8, innerHeight - 8 - h);
+      m.style.top = `${top}px`;
+      m.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, alignRight ? r.right - w : r.left))}px`;
+      m.scrollTop = 0;
+      if (inside) m.querySelector<HTMLElement>(".mi:not(.mi-back):not(:disabled)")?.focus({ preventScroll: true });
+    };
+    fill(items);
     requestAnimationFrame(() => m.classList.add("show"));
-    trigger.classList.add("open");
-    trigger.setAttribute("aria-haspopup", "menu");
-    trigger.setAttribute("aria-expanded", "true");
+    if (trigger) anchor(trigger).classList.add("open");
+    trigger?.setAttribute("aria-haspopup", "menu");
+    trigger?.setAttribute("aria-expanded", "true");
     openMenu = m;
     openTrigger = trigger;
     const had = document.activeElement as HTMLElement | null;
@@ -4452,6 +4516,19 @@
     if (keyboardLast) menuItems()[0]?.focus({ preventScroll: true });
   }
   const menuItems = () => Array.from(openMenu?.querySelectorAll<HTMLButtonElement>(".mi:not(:disabled)") || []);
+  /** La rangée du dessous (1) ou du dessus (-1) ; d'une grille, la case la plus proche ; au bout, on fait le tour. */
+  function nearRow(from: HTMLElement | undefined, way: 1 | -1): HTMLButtonElement | undefined {
+    const l = menuItems(), end = way > 0 ? l[0] : l[l.length - 1];
+    if (!from) return end;
+    const r = from.getBoundingClientRect(), mid = from.closest(".mi-row") ? (r.left + r.right) / 2 : r.left;
+    let best = end, far = Infinity;
+    for (const x of l) {
+      const q = x.getBoundingClientRect(), gap = way > 0 ? q.top - r.bottom : r.top - q.bottom;
+      const d = gap * 1e4 + Math.max(0, q.left - mid, mid - q.right);
+      if (gap > -1 && d < far) { far = d; best = x; }
+    }
+    return best;
+  }
   // Menu ouvert : flèches, Début et Fin y entrent, même quand le clavier est
   // resté dans la page ; Tab le ferme, et une touche de frappe le ferme puis
   // s'écrit dans la page. Échap est traité plus bas.
@@ -4459,11 +4536,32 @@
     if (!openMenu || e.metaKey || e.ctrlKey || e.altKey) return;
     const l = menuItems();
     const k = l.indexOf(document.activeElement as HTMLButtonElement);
-    const to = e.key === "ArrowDown" ? k + 1 : e.key === "ArrowUp" ? (k < 0 ? l.length : k) - 1 : e.key === "Home" ? 0 : e.key === "End" ? l.length - 1 : null;
-    if (to !== null) { e.preventDefault(); e.stopPropagation(); l[(to + l.length) % l.length]?.focus({ preventScroll: true }); return; }
+    const cell = l[k]?.closest(".mi-row");
+    let to: HTMLElement | null | undefined = null;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") to = nearRow(l[k], e.key === "ArrowDown" ? 1 : -1);
+    else if (e.key === "Home" || e.key === "End") to = l[e.key === "End" ? l.length - 1 : 0];
+    else if (cell && (e.key === "ArrowRight" || e.key === "ArrowLeft")) to = l[k + (e.key === "ArrowRight" ? 1 : -1)] || l[k];
+    if (to) { e.preventDefault(); e.stopPropagation(); to.focus({ preventScroll: true }); to.scrollIntoView({ block: "nearest" }); return; }
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      // À droite, le menu suivant ; à gauche, on en revient.
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "ArrowLeft") openMenu.querySelector<HTMLElement>(".mi-back")?.click();
+      else if (l[k]?.dataset.sub) l[k].click();
+      return;
+    }
     if (e.key === "Tab" || (k < 0 && e.key === "Enter")) { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
     else if (k < 0 && (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete")) closeMenu();
+    else if (k >= 0 && e.key.length === 1 && e.key !== " ") {
+      // Une lettre mène à la rangée suivante qui commence par elle.
+      const c = plainText(e.key), hit = [...l.slice(k + 1), ...l.slice(0, k)].find((x) => plainText(x.textContent || "").startsWith(c));
+      e.preventDefault();
+      hit?.focus({ preventScroll: true });
+      hit?.scrollIntoView({ block: "nearest" });
+    }
   }, true);
+  /** Sans accent ni majuscule. */
+  const plainText = (s: string) => s.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   document.addEventListener("mousedown", (e) => {
     if (openMenu && !openMenu.contains(e.target as Node) && !(openTrigger && openTrigger.contains(e.target as Node))) closeMenu();
   });
