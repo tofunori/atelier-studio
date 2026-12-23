@@ -37,6 +37,10 @@
       "output": "gallery/assets/svg_sanitize.js"
     },
     {
+      "source": "gallery/src/browser/svg_layer.ts",
+      "output": "gallery/assets/svg_layer.js"
+    },
+    {
       "source": "gallery/src/browser/gallery_commands.ts",
       "output": "gallery/assets/gallery_commands.js"
     },
@@ -83,6 +87,10 @@
     {
       "source": "gallery/src/browser/docx_pages.ts",
       "output": "gallery/assets/docx_pages.js"
+    },
+    {
+      "source": "gallery/src/browser/docx_ruler.ts",
+      "output": "gallery/assets/docx_ruler.js"
     },
     {
       "source": "gallery/src/browser/docx_studio.ts",

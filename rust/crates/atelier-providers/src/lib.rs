@@ -32,7 +32,8 @@ mod traits;
 mod turn_idle;
 
 pub use api::{
-    load_api_configs, load_api_provider_list, parse_sse_chunk, write_api_configs, ApiChatProvider, ApiProviderConfig,
+    load_api_configs, load_api_provider_list, model_id, needs_api_key, parse_sse_chunk, provider_models,
+    write_api_configs, ApiChatProvider, ApiProviderConfig,
 };
 pub use antigravity::{
     interaction_spec as antigravity_interaction_spec, AntigravityProvider,
@@ -57,7 +58,7 @@ pub use kimi_map::{map_kimi_prompt_result, map_kimi_session_update};
 pub use opencode::OpenCodeProvider;
 pub use opencode_parse::{normalize_opencode_message, parse_opencode_jsonl};
 pub use registry::{
-    build_registry, build_registry_except, builtin_catalog, provider_status_list, ProviderId,
+    api_provider, build_registry, build_registry_except, builtin_catalog, is_builtin_id, provider_status_list, ProviderId,
 };
 pub use traits::{
     AtelierMcpLaunch, CommitMessageDetails, RestrictionMcp, RestrictionSkills, InteractionFn, Provider, ProviderCaps, ReviewError,

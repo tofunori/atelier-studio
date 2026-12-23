@@ -18,7 +18,7 @@ perte silencieuse du `localStorage` de l'iframe entre deux lancements.
 
 **Règle** : toute donnée d'éditeur qui doit survivre au redémarrage se persiste
 **côté serveur** (`GET/POST /versions` → `.fig_thumbs/dv_versions/<md5>.v3.json`,
-§20). Le `localStorage` ne tient qu'un brouillon : ce que le serveur n'a pas
+§23). Le `localStorage` ne tient qu'un brouillon : ce que le serveur n'a pas
 encore reçu, pour une page rechargée entre-temps. Jamais la source de vérité.
 
 ## 2. `if(dirty) return` dans le poll de rechargement externe DÉTRUIT le travail de l'agent
@@ -569,7 +569,48 @@ cette baseline.
 `rust/crates/atelier-gallery/tests/http_smoke.rs` ; les deux tests « two open
 pages » de `diff.spec.ts`. Historique : [TESTS_INSTABLES.md](TESTS_INSTABLES.md).
 
-## 20. À la 96e sauvegarde d'un chapitre, l'historique refusait tout, en silence (2026-12-23)
+## 20. L'id d'un groupe matplotlib ne désigne rien d'une version à l'autre de la figure
+
+matplotlib numérote ses groupes par sorte sur TOUTE la figure (`text_21`,
+`line2d_18`) : une graduation de plus et `text_21` n'est plus le titre. Remettre
+une retouche par son id la pose donc sur un autre élément, en silence.
+
+- **Retrouver par la nature** (`gallery/src/browser/svg_layer.ts`) : le libellé
+  dans le même bloc ; sans libellé, ou s'il se répète, la place exacte (« 2e
+  courbe sur 3 »). Rien de sûr : la retouche reste dans le calque avec
+  `lost: true`, l'éditeur le dit, et la version suivante de la figure la
+  réessaie.
+- **Le libellé est en commentaire DANS le groupe** (`<g id="text_21"><!-- Année -->`)
+  dès que le texte est dessiné en glyphes, le réglage par défaut. `textContent`
+  est alors vide.
+- **Les glyphes et les symboles de `<defs>` servent à toute la figure** : colorer
+  le `<path>` d'une lettre la recolore dans les autres textes. La couleur d'un
+  texte se pose sur le `<g>` qui suit son commentaire.
+- `/save-svg` refuse (409) une figure refaite depuis sa lecture : ne pas
+  contourner, l'éditeur la relit et y remet les retouches.
+
+Verrouillé par `gallery/tests/unit/svg_layer.test.mts` et
+`gallery/tests/e2e/svg_retouches.spec.ts`.
+
+## 21. Un double-clic se juge à l'heure et à la place des clics
+
+Dans l'éditeur SVG, la figure capture le pointeur : le `dblclick` du navigateur
+va à `<svg>`, jamais au libellé. On le compte donc à la main (`press`, dans
+`svg_viewer_2.ts`).
+
+- **À l'heure du clic** : `event.timeStamp`, jamais `Date.now()` dans
+  l'écouteur. Page occupée 600 ms : deux clics séparés de 61 ms y arrivent à
+  608 ms d'écart, et le champ ne s'ouvrait pas.
+- **À la place du clic** : au deuxième, ce qui est sous le pointeur n'est plus
+  le libellé (poignées, barre d'édition, en-tête qui s'agrandit).
+- **Une main tremble** : jusqu'à 4 px, l'appui reste un clic. Sans ce seuil, un
+  simple clic déplaçait l'élément d'un cheveu, sans rien dire.
+- Dans un essai, `page.clock.install()` remplace aussi `event.timeStamp` : une
+  page occupée s'essaie sans lui.
+
+Verrouillé par `gallery/tests/e2e/svg_retouches.spec.ts`.
+
+## 23. À la 96e sauvegarde d'un chapitre, l'historique refusait tout, en silence (2026-12-23)
 
 **Symptôme** : sur un gros `.tex`, l'historique et les décisions de la revue
 s'arrêtaient un jour, sans message ; et chaque ⌘S gelait un peu plus longtemps
@@ -607,7 +648,7 @@ l'étage A de `diff_suite.mts` (le vrai journal contre le vrai serveur,
 keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
 (`versions_server.mts`) est comparé au vrai, réponse par réponse.
 
-## 21. Enregistrer, sonder, montrer une vieille version : trois gestes qui se croisent (2026-12-23)
+## 24. Enregistrer, sonder, montrer une vieille version : trois gestes qui se croisent (2026-12-23)
 
 **Symptômes**, tous reproduits dans la vraie page :
 - compiler (⌘B, ou la compilation automatique) pendant qu'une vieille version
@@ -644,7 +685,7 @@ keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
 agent, disque lent, réponses perdues, vieilles versions) et compte chaque mot ;
 la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
 
-## 22. Une erreur LaTeX se lit dans `main.log`, pas dans ce que latexmk affiche (2026-12-23)
+## 25. Une erreur LaTeX se lit dans `main.log`, pas dans ce que latexmk affiche (2026-12-23)
 
 **Symptômes**, sur une thèse en chapitres :
 - la faute du chapitre 3 soulignait la même ligne du chapitre 5, seul ouvert ;
@@ -674,7 +715,7 @@ la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
 (faux latexmk, deuxième compilation « Nothing to do ») et
 `latex_compile_errors.spec.ts` (deux chapitres, une seule ligne soulignée).
 
-## 23. « Texte fluide » : le curseur ne doit jamais se trouver dans un blanc caché (2026-12-23)
+## 26. « Texte fluide » : le curseur ne doit jamais se trouver dans un blanc caché (2026-12-23)
 
 Symptôme : en mode « texte fluide » (réglage de départ des `.tex`), taper
 « ␣Ajout. » à la fin d'une ligne de source donnait `Phrase une. \nAjout.Phrase
@@ -716,7 +757,7 @@ prenait plus de temps que la frappe : jusqu'à trois secondes de retard à l'éc
 (17 ms après la correction). Un chapitre de 80 Ko ne montre rien de tout cela :
 essayer aussi un manuscrit entier, et taper vers sa fin.
 
-## 24. Du texte au PDF et retour : SyncTeX dit seulement où chercher (2026-12-23)
+## 27. Du texte au PDF et retour : SyncTeX dit seulement où chercher (2026-12-23)
 
 Symptôme : un clic dans le PDF posait le curseur sur la bonne ligne une fois sur
 deux et presque jamais sur le mot cliqué ; du texte ajouté sans recompiler
@@ -754,7 +795,7 @@ sens, à jour puis avec des lignes ajoutées sans recompiler. Un document de deu
 pages ne montre rien. WebKit aussi : c'est lui qui a montré le PDF ramené en
 arrière.
 
-## 25. Le diff te laisse où tu lis : une rangée tenue, jamais un `scrollTop` (2026-12-23)
+## 28. Le diff te laisse où tu lis : une rangée tenue, jamais un `scrollTop` (2026-12-23)
 
 Symptôme : accepter ou refuser un passage au milieu d'un chapitre renvoyait au
 tout premier passage, compteur bloqué à « 1 / 63 ». Quand l'agent écrivait, la
@@ -792,7 +833,7 @@ Pour vérifier : `latex_diff_place.spec.ts` (Chromium et WebKit), et des décisi
 au hasard dans un long chapitre, la hauteur du texte au-dessus relevée à chaque
 image.
 
-## 26. Un passage : un paragraphe entier, un seul alignement, et seul ce passage se relit (2026-12-23)
+## 29. Un passage : un paragraphe entier, un seul alignement, et seul ce passage se relit (2026-12-23)
 
 Symptôme : une figure ajoutée avant une autre se lisait à cheval sur les deux
 (de son `\centering` au `\begin{figure}` suivant). Un paragraphe retiré se mêlait

@@ -45,23 +45,6 @@ export function cellRunState(opts: {
   return { kind: "idle" };
 }
 
-/** « 0,84 s », « 12 s », « 2 min 05 s ». */
-export function formatRunDuration(ms: number, lang = "fr"): string {
-  const s = ms / 1000;
-  if (s < 10) {
-    return `${s.toLocaleString(lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} s`;
-  }
-  if (s < 60) return `${Math.floor(s)} s`;
-  const m = Math.floor(s / 60);
-  const rest = Math.floor(s % 60);
-  return `${m} min ${String(rest).padStart(2, "0")} s`;
-}
-
-/** Heure courte « 14:32 ». */
-export function formatRunClock(at: number, lang = "fr"): string {
-  return new Date(at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
-}
-
 export type ErrorLocation = { line: number; code: string; func?: string };
 
 /**

@@ -1,0 +1,17 @@
+/* Réglages › Intégrations : la barre qui attend l'enregistrement. Elle reste
+   au bas de la fenêtre quel que soit le champ touché, et n'existe pas quand
+   il n'y a rien à enregistrer. */
+.set-save { --set-pad-x: 32px; --set-pad-end: 24px;
+  /* une marge collante part du bord intérieur du cadre : la barre reprend la
+     marge du bas de la page, sinon la suite du texte passe sous elle */
+  position: sticky; bottom: calc(-1 * var(--set-pad-end)); display: grid; gap: 12px;
+  margin: 0 calc(-1 * var(--set-pad-x)) calc(-1 * var(--set-pad-end)); padding: 12px var(--set-pad-x);
+  background: var(--bg); border-top: 1px solid var(--border-subtle);
+  animation: disclose-in var(--motion-standard) var(--ease-out); }
+.settings-refined.narrow .set-save { --set-pad-x: 26px; --set-pad-end: 32px; }
+.set-save-row { display: flex; align-items: center; gap: 8px; }
+.set-save-state { flex: 1; min-width: 0; color: var(--text-muted); font-size: var(--settings-small); line-height: 1.5; }
+@media (max-width: 560px) {
+  .settings-refined.narrow .set-save { --set-pad-x: 20px; --set-pad-end: 28px; }
+}
+@media (prefers-reduced-motion: reduce) { .set-save { animation: none; } }

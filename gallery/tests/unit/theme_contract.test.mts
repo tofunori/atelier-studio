@@ -104,7 +104,7 @@ test(".menu .mi.clr (destructif) utilise le jeton --hot, jamais un hex littéral
   assert.match(galleryTemplate, /\.menu \.mi\.clr\{color:var\(--hot\)\}/);
 });
 
-test("#tgMenu : fond --card, sans bordure, ombre --elev, rangées à rayon 6, actif = --primary", () => {
+test("#tgMenu : fond --card, sans bordure, ombre --elev, rangées à rayon 6, actif = ✓ à droite", () => {
   const inlineDiv = galleryTemplate.match(/<div id="tgMenu" style="([^"]*)">/);
   assert.ok(inlineDiv, 'balise <div id="tgMenu"> introuvable');
   assert.match(inlineDiv[1], /background:var\(--card\)/, "#tgMenu doit avoir background:var(--card)");
@@ -116,8 +116,10 @@ test("#tgMenu : fond --card, sans bordure, ombre --elev, rangées à rayon 6, ac
   assert.match(itRule[1], /border-radius:6px/, "#tgMenu .it doit avoir un rayon de rangée de 6px");
 
   assert.match(galleryTemplate, /#tgMenu \.it:hover\{background:var\(--card2\)\}/);
-  assert.match(galleryTemplate, /#tgMenu \.it\.on \.t\{color:var\(--primary\)\}/,
-    "l'état actif de #tgMenu doit être l'accent var(--primary), jamais un bleu à part");
+  assert.match(galleryTemplate, /#tgMenu \.it\.on::after\{[^}]*mask:var\(--doc-check\)/,
+    "la rangée en cours de #tgMenu porte le ✓ commun, à droite");
+  assert.doesNotMatch(galleryTemplate, /#tgMenu \.it\.on[^{]*\{[^}]*(?:color:var\(--primary\)|#[0-9a-f]{3,8})/,
+    "la sélection d'un menu ne se dit jamais par une couleur");
 });
 
 test("envoi des notes de figure : aucun glyphe emoji/texte, libellé textuel et icônes d'état en SVG monochromes", () => {
@@ -132,7 +134,7 @@ test("envoi des notes de figure : aucun glyphe emoji/texte, libellé textuel et 
   // Libellé textuel (Button = action textuelle), états d'envoi = <svg> inline.
   const send = galleryTemplate.match(/<button type="button" id="annotSendAll"[\s\S]*?<\/button>/);
   assert.ok(send, "balisage #annotSendAll introuvable");
-  assert.match(send[0], /<svg class="ic-send"[\s\S]*<span class="lbl">Envoyer au chat<\/span><kbd>⌘↵<\/kbd><svg class="ic-ok"/, "envoi = bulle SVG (seule en fenêtre étroite) + libellé + raccourci + coche SVG");
+  assert.match(send[0], /<svg class="ic-send"[\s\S]*<span class="lbl">Envoyer au chat<\/span><kbd data-keys>⌘↵<\/kbd><svg class="ic-ok"/, "envoi = bulle SVG (seule en fenêtre étroite) + libellé + raccourci + coche SVG");
   assert.match(send[0], /<svg class="ic-err"/);
   const more = galleryTemplate.match(/<button type="button" id="annotSendMore"[\s\S]*?<\/button>/);
   assert.ok(more && /<svg /.test(more[0]), "le chevron des autres envois doit être un <svg> inline");

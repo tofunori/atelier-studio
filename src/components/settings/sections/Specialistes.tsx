@@ -15,7 +15,7 @@ import {
   copierSkillsSpecialiste, importerDepuisClaudeScience, listerMcpDuMac, listerSkillsDuMac,
   type McpDuMac, type ReponseCopieSkills, type ReponseImport, type SkillDuMac,
 } from "../../../lib/claudeScienceImport";
-import { Button, InlineNotice, RowButton } from "../../ui";
+import { Button, EmptyState, InlineNotice, RowButton } from "../../ui";
 import { Toggle } from "../primitives";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "../../shadcn/field";
 import { Input } from "../../shadcn/input";
@@ -94,14 +94,8 @@ export function Specialistes(p: {
       ].filter(Boolean).join(" · ") || t("specialistes.import-none")
     : "";
 
-  return (
-    <div className="set-consignes-wrap consignes-studio specialistes-studio">
-      <div className="specialistes-import">
-        <Button variant="secondary" loading={importEnCours} disabled={!p.importer} onClick={importer}>
-          <Download size={14} aria-hidden="true" />{t("specialistes.import")}
-        </Button>
-        <span className="specialistes-import-hint">{t("specialistes.import-hint")}</span>
-      </div>
+  const annonces = (
+    <>
       {erreur && <InlineNotice tone="error" className="set-notice">{erreur}</InlineNotice>}
       {bilan && (
         <div className="specialistes-bilan" role="status">
@@ -114,6 +108,28 @@ export function Specialistes(p: {
           ))}
         </div>
       )}
+    </>
+  );
+
+  // Rien encore : une phrase qui dit ce que c'est, et les deux façons de commencer.
+  if (!p.specialistes.length) {
+    return (
+      <div className="specialistes-studio">
+        {annonces}
+        <EmptyState title={t("specialistes.empty")} description={t("specialistes.empty-desc")}
+          actions={<>
+            <Button variant="secondary" onClick={ajouter}><Plus size={14} aria-hidden="true" />{t("specialistes.new")}</Button>
+            <Button variant="ghost" title={t("specialistes.import-hint")} loading={importEnCours} disabled={!p.importer} onClick={importer}>
+              <Download size={14} aria-hidden="true" />{t("specialistes.import")}
+            </Button>
+          </>} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="set-consignes-wrap consignes-studio specialistes-studio">
+      {annonces}
       <div className="set-consignes">
         <nav className="set-consignes-list" aria-label={t("specialistes.library")}>
           <div className="consignes-library-heading">{t("specialistes.library")}<span>{p.specialistes.length}</span></div>
@@ -126,12 +142,17 @@ export function Specialistes(p: {
               </RowButton>
             ))}
           </div>
-          <RowButton className="set-consignes-new" onClick={ajouter}><Plus size={14} aria-hidden="true" />{t("specialistes.new")}</RowButton>
+          <div className="specialistes-ajouts">
+            <RowButton className="set-consignes-new" onClick={ajouter}><Plus size={14} aria-hidden="true" />{t("specialistes.new")}</RowButton>
+            <RowButton className="set-consignes-new" title={t("specialistes.import-hint")} disabled={importEnCours || !p.importer}
+              aria-busy={importEnCours || undefined} onClick={importer}>
+              <Download size={14} aria-hidden="true" />{t("specialistes.import")}
+            </RowButton>
+          </div>
         </nav>
         <div className="set-consignes-form">
-          {selected ? <FicheSpecialiste key={`${selected.id}:${revision}`} fiche={selected} mcpDuMac={p.mcpDuMac ?? null}
-            skillsDuMac={p.skillsDuMac ?? null} copierSkills={p.copierSkills ?? null} onPatch={patch} onSupprimer={supprimer} />
-           : <div className="consignes-empty"><p className="set-empty">{t("specialistes.empty")}</p></div>}
+          {selected && <FicheSpecialiste key={`${selected.id}:${revision}`} fiche={selected} mcpDuMac={p.mcpDuMac ?? null}
+            skillsDuMac={p.skillsDuMac ?? null} copierSkills={p.copierSkills ?? null} onPatch={patch} onSupprimer={supprimer} />}
         </div>
       </div>
     </div>

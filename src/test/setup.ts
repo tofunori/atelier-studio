@@ -88,7 +88,15 @@ HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
 // Écran d'ouverture des projets : affiché une fois par lancement de l'app.
 // Les tests d'App démarrent « déjà lancés » ; ceux de l'écran le montent
 // directement (components/ProjectsHome.test.tsx).
-import { beforeEach as projectsHomeBeforeEach } from "vitest";
+import { beforeEach as projectsHomeBeforeEach, vi } from "vitest";
 projectsHomeBeforeEach(() => {
   try { sessionStorage.setItem("atelier-studio.projectsHomeShown", "1"); } catch { /* jsdom absent */ }
 });
+
+// À l'écran, l'espace devant « : » ou « ? » est insécable. Un essai compare des
+// phrases tapées au clavier : il garde les espaces ordinaires. La règle, elle,
+// est tenue par src/lib/i18n.textes.test.ts, qui lit la vraie.
+vi.mock("../lib/frenchSpaces", () => ({
+  frenchSpaces: (text: string) => text,
+  french: <T,>(texts: T) => texts,
+}));

@@ -189,12 +189,12 @@ export function kernelCommand<T = unknown>(
       if (d.error) reject(new Error(String(d.error)));
       else resolve(d.result as T);
     };
-    const timer = window.setTimeout(() => { cleanup(); reject(new Error("timeout")); }, timeoutMs);
+    const timer = window.setTimeout(() => { cleanup(); reject(new Error(t("kernel.offline"))); }, timeoutMs);
     const cleanup = () => { window.clearTimeout(timer); window.removeEventListener("kernel-command", done); };
     window.addEventListener("kernel-command", done);
     if (!wsSend({ type: "kernelCommand", threadId, op, requestId, ...args })) {
       cleanup();
-      reject(new Error("offline"));
+      reject(new Error(t("kernel.offline")));
     }
   });
 }

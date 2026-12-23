@@ -15,7 +15,15 @@ export function isLocalImageAttachment(attachment: DraftAttachment): boolean {
   return Boolean(attachment.path) && LOCAL_IMAGE_EXTENSIONS.has(extension(attachment.path!));
 }
 
-function resolveFromProject(path: string, projectRoot: string): string {
+/** Pièce qui se montre en image. Un brouillon relu a perdu son aperçu : le
+ *  fichier suffit. Une image prise avec « Joindre un fichier » reste une
+ *  carte, qui porte déjà sa vignette. */
+export function isPicture(attachment: DraftAttachment): boolean {
+  return Boolean(attachment.imageUrl || attachment.notes?.length)
+    || (attachment.kind !== "file" && isLocalImageAttachment(attachment));
+}
+
+export function resolveFromProject(path: string, projectRoot: string): string {
   if (path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\")) {
     return path;
   }

@@ -61,10 +61,13 @@ import {
   formatDraftTime,
   createStudioDiffController,
   createStudioFilePicker,
+  cursorLabel,
   installChatAttach,
   installStudioCommands,
+  keys,
   liveContextComments,
   readReview,
+  renderSaveState,
   revealLineRange,
   type StudioDiffController,
   type StudioDiffFactoryOptions,
@@ -215,6 +218,11 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let stateTimer: number | null = null;
   const state = doc.getElementById("state") as HTMLElement;
   const dirtyDot = doc.getElementById("ddot") as HTMLElement;
+  // Non enregistré : un point sur les vues, le mot dans la ligne d'état.
+  const markDirty = (dirty: boolean): void => {
+    dirtyDot.style.display = dirty ? "inline" : "none";
+    renderSaveState(doc.getElementById("docSave"), dirty ? "dirty" : "saved");
+  };
   // La barre du haut ne commente plus le travail. « compilé en 2 s », « saved »,
   // « loaded », « modified » sont des confirmations : la barre du bas porte
   // déjà l'état de compilation, et la pastille `#ddot` dit le non-sauvegardé.
@@ -229,8 +237,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     if (!speaks && stickyNotice) return;
     stickyNotice = false;
     state.className = speaks ? kind : "";
-    state.textContent = speaks ? message : "";
-    state.title = speaks ? message : "";
+    state.textContent = state.title = speaks ? keys(message) : "";
     if (stateTimer !== null) win.clearTimeout(stateTimer);
     // Un indice est passager ; une erreur reste jusqu'à ce qu'autre chose la
     // remplace.
@@ -636,6 +643,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     getText: documentText,
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
+    save: () => save(),
     postToHost: dependencies.postToHost,
     window: win,
   });
@@ -653,7 +661,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       // tampon reste, jamais remplacé (audit 2026-10-18, problème 4).
       conflictPolicy: "merge",
       onDirtyChange: (dirty) => {
-        dirtyDot.style.display = dirty ? "inline" : "none";
+        markDirty(dirty);
         drafts.setDirty(dirty);
       },
       onEvent: (event) => {
@@ -841,6 +849,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     ensureReader()?.bind();
     // Barre du bas : position, « à faire » et mots du manuscrit (.tex édité).
     if (isTex && !isPdfMode && path) {
+      doc.getElementById("docFoot")?.remove();
       manuscriptBar = createManuscriptBar({
         path,
         host: doc.getElementById("left") as HTMLElement,
@@ -856,7 +865,15 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         fetchImpl: win.fetch.bind(win),
       });
       manuscriptBar.bind();
+    } else if (!isTex && path) {
+      // Code et tableaux : la même ligne d'état, sans le manuscrit.
+      const where = doc.getElementById("docWhere");
+      const showPosition = (): void => { if (where && editor) where.textContent = cursorLabel(editor.getCursor()); };
+      editor?.on("cursorActivity", showPosition);
+      showPosition();
+      (doc.getElementById("docFoot") as HTMLElement | null)?.removeAttribute("hidden");
     }
+    markDirty(false);
     const ResizeObserverConstructor = (win as Window & {ResizeObserver?: typeof ResizeObserver}).ResizeObserver;
     const left = doc.getElementById("left");
     if (ResizeObserverConstructor && left) {
@@ -1166,8 +1183,9 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     window: win,
     storage: win.localStorage,
   });
-  // Barre épurée et personnalisable (2026-11-08) : .tex seulement.
-  if (isTex) createLatexToolbarLayout({document: doc, window: win, storage: win.localStorage});
+  // Barre épurée et personnalisable (2026-11-08), la même pour tous les textes :
+  // un .py ou un .csv n'en montre que ce qui le concerne.
+  createLatexToolbarLayout({document: doc, window: win, storage: win.localStorage, kind: isTex ? "tex" : isBib ? "bib" : "code"});
 
   if (!isTex) configureNonTexCompatibility();
   win.setInterval(() => {
@@ -1247,7 +1265,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   return {getEditor: () => editor, load, save, compile, diff};
 
   function configureNonTexCompatibility(): void {
-    ["build", "togglePdf", "popPdf", "reloadPdf"].forEach((id) => {
+    ["build", "documentModes", "popPdf", "reloadPdf"].forEach((id) => {
       const element = doc.getElementById(id) as HTMLElement | null;
       if (element) element.style.display = "none";
     });

@@ -75,7 +75,7 @@ describe("NarvalSurface", () => {
         recent: [], observedAtMs: 2,
       },
     });
-    expect(await screen.findAllByText("65659188")).not.toHaveLength(0);
+    expect(await screen.findByText("65659188 · 16 CPU")).toBeTruthy();
     expect(screen.getByTitle("M42a-full-with-a-name-that-must-never-overlap-metrics")).toBeTruthy();
     expect(lastRequest("narvalInspectJob")?.jobId).toBe("65659188");
     expect(lastRequest("narvalRunFiles")?.jobId).toBe("65659188");
@@ -173,14 +173,14 @@ describe("NarvalSurface", () => {
     fireEvent.click(rows[1]);
     expect(rows[0]).toHaveAttribute("aria-pressed", "false");
     expect(rows[1]).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(screen.getByRole("button", { name: /afficher plus|show more/i }));
+    fireEvent.click(screen.getByRole("button", { name: /afficher \d+ de plus|show \d+ more/i }));
     expect(container.querySelectorAll(".narval-run")).toHaveLength(30);
 
     fireEvent.click(screen.getByRole("radio", { name: /échecs|failed/i }));
     expect(container.querySelectorAll(".narval-run")).toHaveLength(1);
     expect(container.querySelector(".narval-run")?.textContent).toContain("run-29");
 
-    fireEvent.change(screen.getByRole("textbox", { name: /rechercher un nom|search by name/i }), { target: { value: "7028" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: /rechercher un job|search jobs/i }), { target: { value: "7028" } });
     expect(container.querySelector(".narval-run")?.textContent).toContain("7028");
   });
 

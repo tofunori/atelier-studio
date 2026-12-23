@@ -24,6 +24,8 @@ const CHROME_FILES = [
   "assets/md_studio.html",
   "assets/svg_viewer.html",
   "assets/csv_table.css",
+  // barre et pied communs à tous les documents
+  "assets/studio_bar.css",
   "assets/diff_viewer.html",
   "assets/latex_cm6.html",
   "assets/annotation_ui.css",
@@ -60,9 +62,6 @@ const OUT_OF_SCOPE_SELECTOR = /\.atelier-selection|\.atelier-capsule/;
 // Rayon 2px : réservé aux surlignages de texte et micro-marqueurs, listés par
 // sélecteur (fichier → sélecteurs exacts).
 const RADIUS_2PX: Record<string, string[]> = {
-  "assets/gallery_template.html": [
-    ".card.sel2::after", // barre de sélection 2px en bord de carte
-  ],
   "assets/latex_studio.css": [
     // surlignages de mots du diff
     ".cm-editor.cm-merge-b .cm-changedText",
@@ -86,7 +85,8 @@ const RADIUS_2PX: Record<string, string[]> = {
   ],
   "assets/code_editor.css": [".CodeMirror-selectedtext", ".cm-clsel"],
   "assets/md_viewer.css": [".CodeMirror-selectedtext", ".cm-clsel"],
-  "assets/svg_viewer.html": [".hbox", ".movehi", ".selbox", ".selhandle"],
+  // .txtedit : posé sur un libellé, à sa taille ; un coin de 6 px mordrait sur la première lettre
+  "assets/svg_viewer.html": [".hbox", ".movehi", ".selbox", ".selhandle", ".txtedit"],
   "src/browser/diff_versions.ts": [".dAddM", ".dDelW", "#dvNav canvas.dvRib"],
   // vignettes miniatures des choix de présentation (barres de 8 px)
   "react-ui/styles.css": [".gallery-mini-grid b", ".gallery-mini-list b"],
@@ -262,7 +262,7 @@ test("aucun bouton des éditeurs ne prend l'encre comme fond : jetons --fill-*",
   // d'atterrissage d'une figure qu'on glisse (.docx)
   const allowed = new Set(["#caret", ".tr-mark[data-here] .tr-mark-sign", ".fg-bar", ".fg-bar::before,.fg-bar::after"]);
   const files = ["assets/latex_studio.css", "assets/pdf_viewer.html", "assets/docx_studio.css",
-    "assets/annotation_ui.css", "src/browser/annot_kit.ts", "src/browser/diff_versions.ts", "react-ui/styles.css"];
+    "assets/annotation_ui.css", "assets/studio_bar.css", "src/browser/diff_versions.ts", "react-ui/styles.css"];
   const offenders: string[] = [];
   for (const rel of files) {
     const css = read(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/'\s*\+\s*'|"\s*\+\s*"/g, "");
@@ -274,7 +274,7 @@ test("aucun bouton des éditeurs ne prend l'encre comme fond : jetons --fill-*",
   }
   assert.deepEqual(offenders, []);
   for (const [rel, sel] of [["assets/latex_studio.css", "#selPill .go"], ["assets/pdf_viewer.html", "#selPill .go"],
-    ["src/browser/annot_kit.ts", ".akPill .go"], ["src/browser/diff_versions.ts", ".dvCommitDo"],
+    ["assets/annotation_ui.css", ".atelier-draw .atelier-draw-send"], ["src/browser/diff_versions.ts", ".dvCommitDo"],
     ["assets/docx_studio.css", ".btn.primary"]]) {
     const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     assert.match(read(rel), new RegExp(`${escaped}\\{[^}]*background:var\\(--fill-primary,`), `${rel} ${sel}`);

@@ -3,7 +3,10 @@
 // (rust/crates/atelier-runtime/src/results.rs), filtres, tri, libellés et
 // message « Reproduire ». Les textes vivent ICI, dans le chunk paresseux de la
 // surface, et non dans i18n.ts : l'entrée JS est pleine.
+import { formatFileSize } from "../../lib/fileSize";
+import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
+import { clockText, dateLocale } from "../../lib/dateText";
 
 export type ResultKind = "figure" | "table" | "pdf";
 export type ResultFilter = "all" | ResultKind;
@@ -81,7 +84,7 @@ export type ResultDetail = ResultSummary & {
   usedBy: ResultBrief[];
 };
 
-const FR = {
+const FR = french({
   title: "Résultats",
   count: (n: number) => `${n} résultat${n > 1 ? "s" : ""}`,
   staleCount: (n: number) => `${n} périmé${n > 1 ? "s" : ""}`,
@@ -90,7 +93,7 @@ const FR = {
   table: "Tableaux",
   pdf: "PDF",
   filters: "Filtrer les résultats",
-  search: "Chercher",
+  search: "Rechercher…",
   view: "Affichage",
   list: "Liste",
   grid: "Grille",
@@ -126,13 +129,14 @@ const FR = {
   reproduceHint: "Prépare le message dans le chat, sans l’envoyer",
   reproduceReady: "Message prêt dans le chat : relis-le avant de l’envoyer.",
   open: "Ouvrir",
+  openNamed: (name: string) => `Ouvrir ${name}`,
   reveal: "Afficher dans le Finder",
+  revealLinux: "Afficher dans le dossier",
   revealFailed: (error: string) => `Impossible d’afficher le fichier : ${error}`,
   more: "Autres actions",
   openScript: "Ouvrir le script",
-  openConversation: "Ouvrir la conversation",
+  openConversation: "Ouvrir le chat",
   copyPath: "Copier le chemin",
-  pathCopied: "Chemin copié.",
   recipe: "Recette",
   script: "Script",
   command: "Commande",
@@ -159,11 +163,7 @@ const FR = {
   binary: "Fichier binaire : pas de diff texte.",
   large: "Fichier trop volumineux pour le diff.",
   pruned: "Cet état n’est plus disponible dans le dépôt.",
-  kb: "Ko",
-  mb: "Mo",
-  gb: "Go",
-  bytes: "octets",
-};
+});
 
 type Strings = typeof FR;
 
@@ -177,7 +177,7 @@ const EN: Strings = {
   table: "Tables",
   pdf: "PDF",
   filters: "Filter results",
-  search: "Search",
+  search: "Search…",
   view: "View",
   list: "List",
   grid: "Grid",
@@ -212,13 +212,14 @@ const EN: Strings = {
   reproduceHint: "Prepares the message in the chat without sending it",
   reproduceReady: "Message ready in the chat: read it before sending.",
   open: "Open",
+  openNamed: (name) => `Open ${name}`,
   reveal: "Show in Finder",
+  revealLinux: "Show in folder",
   revealFailed: (error) => `Could not show the file: ${error}`,
   more: "More actions",
   openScript: "Open script",
-  openConversation: "Open conversation",
+  openConversation: "Open chat",
   copyPath: "Copy path",
-  pathCopied: "Path copied.",
   recipe: "Recipe",
   script: "Script",
   command: "Command",
@@ -245,26 +246,18 @@ const EN: Strings = {
   binary: "Binary file: no text diff.",
   large: "File too large for a diff.",
   pruned: "This state is no longer available in the repository.",
-  kb: "KB",
-  mb: "MB",
-  gb: "GB",
-  bytes: "bytes",
 };
 
 export function strings(): Strings {
   return getResolvedLanguage() === "en" ? EN : FR;
 }
 
-function locale() {
-  return getResolvedLanguage() === "en" ? "en-CA" : "fr-CA";
-}
-
 // Un formateur par locale et par forme : en construire un par rangée coûte cher.
 const formatters = new Map<string, Intl.DateTimeFormat>();
 function formatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${locale()}|${JSON.stringify(options)}`;
+  const key = `${dateLocale()}|${JSON.stringify(options)}`;
   let found = formatters.get(key);
-  if (!found) { found = new Intl.DateTimeFormat(locale(), options); formatters.set(key, found); }
+  if (!found) { found = new Intl.DateTimeFormat(dateLocale(), options); formatters.set(key, found); }
   return found;
 }
 
@@ -275,39 +268,23 @@ export function formatDay(ts: number, now = Date.now()): string {
     .format(new Date(ts));
 }
 
-/** « 14:10 », toujours sur 24 heures. */
-export function formatTime(ts: number): string {
-  return formatter({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ts)).replace(/\s?h\s?/, ":");
-}
-
-/** « 9 nov. 14:10 » : la colonne « Modifié » de la liste. */
+/** « 9 nov. 14 h 10 » : la colonne « Modifié » de la liste. */
 export function formatStamp(ts: number | null, now = Date.now()): string {
-  return ts == null ? "" : `${formatDay(ts, now)} ${formatTime(ts)}`;
+  return ts == null ? "" : `${formatDay(ts, now)} ${clockText(ts)}`;
 }
 
-/** « 9 nov. 2026 à 11:40 » : la ligne méta du détail. */
+/** « 9 nov. 2026 à 11 h 40 » : la ligne méta du détail. */
 export function formatFull(ts: number | null): string {
   if (ts == null) return "";
   const date = formatter({ day: "numeric", month: "short", year: "numeric" }).format(new Date(ts));
-  return strings().at(date, formatTime(ts));
+  return strings().at(date, clockText(ts));
 }
 
-/** « 212 Ko », à la française (1 Ko = 1000 octets, comme le Finder). */
-export function formatSize(bytes: number | null): string {
-  if (bytes == null) return "";
-  const s = strings();
-  const number = (value: number) => new Intl.NumberFormat(locale(), { maximumFractionDigits: value < 10 ? 1 : 0 }).format(value);
-  if (bytes < 1000) return `${bytes} ${s.bytes}`;
-  if (bytes < 1e6) return `${number(bytes / 1e3)} ${s.kb}`;
-  if (bytes < 1e9) return `${number(bytes / 1e6)} ${s.mb}`;
-  return `${number(bytes / 1e9)} ${s.gb}`;
-}
-
-/** Ligne méta du détail : « v5 · 9 nov. 2026 à 11:40 · PNG 2400 × 1500 · 212 Ko ». */
+/** Ligne méta du détail : « v5 · 9 nov. 2026 à 11 h 40 · PNG 2400 × 1500 · 212 Ko ». */
 export function detailMeta(result: ResultSummary & { width?: number | null; height?: number | null }): string {
   const type = result.ext.toUpperCase();
   const dims = result.width && result.height ? `${type} ${result.width} × ${result.height}` : type;
-  return [`v${result.version}`, formatFull(result.ts), dims, formatSize(result.size)].filter(Boolean).join(" · ");
+  return [`v${result.version}`, formatFull(result.ts), dims, formatFileSize(result.size)].filter(Boolean).join(" · ");
 }
 
 export function originLabel(origin: ResultOrigin): string {
@@ -318,7 +295,7 @@ export function originLabel(origin: ResultOrigin): string {
 export function staleSentence(stale: ResultStale): string {
   const s = strings();
   if (stale.changedAt == null) return s.staleNoDate(stale.name);
-  const when = s.on(formatDay(stale.changedAt), formatTime(stale.changedAt));
+  const when = s.on(formatDay(stale.changedAt), clockText(stale.changedAt));
   return stale.count > 1 ? s.staleMany(stale.name, stale.count - 1, when) : s.staleOne(stale.name, when);
 }
 

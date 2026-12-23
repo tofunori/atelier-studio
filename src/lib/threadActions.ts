@@ -3,9 +3,13 @@
 // local (réponse attendue, fil ouvert après création). Sorties d'App.tsx, où
 // elles vivaient en callbacks inline du rendu ; mêmes lectures au moment de
 // l'appel (refs), même ordre des effets.
+import { showError } from "../components/ui/toast";
 import type { Thread, AgentEvent } from "./ws";
 import type { ThreadEvents } from "./threadEventStore";
+import { composerDraftKey } from "./chatDraftStore";
 import { buildForkThreadPayload } from "./forkThread";
+import { t } from "./i18n";
+import { saveImageRequest } from "./pastedImages";
 import { qaPromotePayload } from "./quickAskModel";
 import { linkedConversations } from "./threadLinks";
 import { checkpointAfterUser } from "./turnCheckpoint";
@@ -48,7 +52,6 @@ export type ThreadActionsContext = {
   pendingRevert: Ref<PendingRevert | null>;
   pendingResend: Ref<PendingResend | null>;
   pendingGoal: Ref<PendingGoal | null>;
-  pendingPaste: Ref<string | null>;
   setActiveId: (id: string | null) => void;
   setEvents: (update: (previous: ThreadEvents) => ThreadEvents) => void;
   setDraftThreads: (update: (previous: Thread[]) => Thread[]) => void;
@@ -87,14 +90,15 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       openCreatedThread(newId);
     },
 
-    promoteQuickAsk(qaId: string, title: string) {
-      const newId = crypto.randomUUID();
-      if (!open()) return;
+    /** Demande un chat au serveur, qui répond `qaPromoted` ou
+     *  `qaPromoteError` ; faux si la demande n'a pas pu partir. */
+    promoteQuickAsk(qaId: string, title: string): boolean {
+      if (!open()) return false;
       send(qaPromotePayload({
-        qaId, newThreadId: newId, title,
+        qaId, newThreadId: crypto.randomUUID(), title,
         activeProject: ctx.activeProjectRef.current,
       }));
-      openCreatedThread(newId);
+      return true;
     },
 
     deleteThread(threadId: string) {
@@ -197,9 +201,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     },
 
     pasteImage(dataURL: string) {
-      if (!open()) return;
-      ctx.pendingPaste.current = dataURL;
-      send({ type: "saveImage", dataURL });
+      if (open()) send(saveImageRequest({ dataURL, draft: composerDraftKey(ctx.activeId, ctx.activeProject) }));
+      else void showError(t("context.paste-failed"));
     },
 
     goal(action: "set" | "clear", objective?: string, status?: "active" | "paused") {

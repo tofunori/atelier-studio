@@ -1,0 +1,142 @@
+/* Question rapide. Le champ, la rangée du modèle et les bulles sont ceux du
+ * chat (App.css) : ici, le cadre, sa place et ce qui n'existe que dans la
+ * fenêtre. */
+
+/* Au-dessus de toutes les autres fenêtres, ses menus avec elle. */
+.qa-layer { --z-modal: var(--z-quick-ask); }
+
+.qa-scrim[data-free] { opacity: 0; pointer-events: none; }
+
+/* Posée par le haut : elle s'allonge vers le bas pendant qu'une réponse
+ * s'écrit, sans que son champ de départ ne bouge. */
+.qa-pop {
+  position: fixed;
+  z-index: var(--z-modal);
+  top: 14vh;
+  left: max(var(--sp-2), calc(50vw - 320px));
+  width: min(640px, calc(100vw - 16px));
+  max-height: 76vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  outline: none;
+  border-radius: var(--radius-surface);
+  background: var(--surface-overlay);
+  box-shadow: var(--elevation-overlay);
+  color: var(--text-primary);
+  --shade-bg: var(--surface-overlay);
+}
+
+.qa-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-4) var(--sp-3) var(--sp-3) var(--sp-5);
+  cursor: grab;
+}
+.qa-head > [data-slot="dialog-title"] { flex: 1; min-width: 0; margin: 0; }
+.qa-head > button { cursor: default; }
+body.dragging .qa-head { cursor: grabbing; }
+
+.qa-hint { margin: calc(-1 * var(--sp-2)) var(--sp-5) var(--sp-4); }
+
+.qa-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  margin-bottom: var(--sp-2);
+  padding: var(--sp-1) var(--sp-5) var(--sp-6);
+  font-family: var(--ui-font);
+  font-size: var(--chat-fs, var(--fs-xl));
+  line-height: var(--chat-lh, 1.7);
+}
+.qa-body > * { flex: none; }
+
+.qa-msg.user { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-1); }
+.qa-msg.assistant { position: relative; min-width: 0; }
+/* Les gestes d'une réponse tiennent dans l'intervalle qui la suit. */
+.qa-msg.assistant > .msg-actions { position: absolute; top: 100%; left: -6px; height: 24px; }
+.qa-msg-stopped { color: var(--text-muted); font-size: var(--fs-body-s); }
+
+.qa-failure { width: auto; margin: 0 var(--sp-5) var(--sp-3); }
+
+.qa-composer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: auto var(--sp-5) var(--sp-5);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-composer);
+  background: color-mix(in srgb, var(--bg-card) 55%, var(--bg-ctl));
+  transition: border-color var(--motion-fast) var(--ease-out);
+}
+.qa-composer:focus-within { border-color: color-mix(in srgb, var(--border-interactive) 85%, var(--text-muted)); }
+
+.qa-ctx { display: flex; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-1) 0; }
+.qa-ctx-text { flex: 1; min-width: 0; margin-left: 2px; padding-left: var(--sp-3);
+  border-left: 1px solid color-mix(in srgb, var(--text-muted) 50%, transparent); }
+.qa-ctx-quote { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  overflow-wrap: anywhere; color: var(--text-secondary); font-size: var(--fs-body-s); line-height: 18px; }
+.qa-ctx-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-muted); font-size: var(--fs-label); line-height: 16px; }
+
+.qa-composer .context-pills { margin-left: 2px; }
+/* Pas encore enregistrée : la question l'attend. */
+.qa-composer .context-pill[data-pending] { opacity: .6; }
+
+.qa-input {
+  width: calc(100% - 4px);
+  min-height: 24px;
+  margin: 0 2px;
+  padding: 0;
+  border: none;
+  resize: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--ui-font);
+  font-size: var(--chat-fs, var(--fs-xl));
+  line-height: var(--chat-lh, 1.7);
+}
+.qa-input::placeholder { color: var(--text-muted); }
+
+/* L'état se lit au remplissage, jamais à un accent. */
+.qa-composer .ghost[aria-pressed="true"] { background: var(--bg-ctl); color: var(--text-primary); }
+.qa-composer .mp-model > svg:first-child { width: 14px; height: 14px; color: var(--text-secondary); }
+
+.qa-model-pop { width: min(320px, calc(100vw - 24px)); padding: var(--sp-3) var(--sp-4); }
+
+.qa-foot { flex: none; padding: 0 var(--sp-5) var(--sp-4); }
+
+.qa-recents-menu { width: min(440px, calc(100vw - 24px)); max-width: none; }
+.qa-recent-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qa-recent-when { flex: none; margin-left: var(--sp-4); color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+
+/* Huit prises, comme une fenêtre native. Les bords s'arrêtent à 12 px des
+ * angles pour laisser la place aux coins. */
+.qa-resize { position: absolute; }
+.qa-resize-n { top: 0; left: 12px; right: 12px; height: 4px; cursor: ns-resize; }
+.qa-resize-s { bottom: 0; left: 12px; right: 12px; height: 4px; cursor: ns-resize; }
+.qa-resize-w { left: 0; top: 12px; bottom: 12px; width: 4px; cursor: ew-resize; }
+.qa-resize-e { right: 0; top: 12px; bottom: 12px; width: 4px; cursor: ew-resize; }
+.qa-resize-nw { top: 0; left: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+.qa-resize-ne { top: 0; right: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+.qa-resize-sw { bottom: 0; left: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+.qa-resize-se { bottom: 0; right: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+/* Un quart de cercle au coin : la seule prise qui se montre. */
+.qa-resize-se::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--border2);
+  border-radius: 0 0 var(--radius-control) 0;
+  clip-path: inset(50% 0 0 50%);
+}

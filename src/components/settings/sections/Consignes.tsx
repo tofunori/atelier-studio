@@ -2,6 +2,7 @@ import { useState } from "react";
 import { normaliserNom, nouvelId, type Consigne } from "../../../lib/consignes";
 import type { SectionProps } from "../shared";
 import { DEFAULT_SETTINGS, type Settings } from "../../../lib/settings";
+import { frenchSpaces } from "../../../lib/frenchSpaces";
 import { getResolvedLanguage, t } from "../../../lib/i18n";
 import { Check, ChevronDown, LockIcon, Mic, Plus, Square, Undo2, WandSparkles, X } from "lucide-react";
 import { useConsigneAssistant, type ConsigneRewriteMode, type ConsigneRewriteRequest } from "./useConsigneAssistant";
@@ -88,19 +89,19 @@ export function Consignes(p: {
   const selected = p.consignes.find(c => c.id === selectedId) ?? null;
   const assist = p.assist ?? DEFAULT_SETTINGS.consignesAssist;
   const fr = getResolvedLanguage() === "fr";
-  const copy = (frText: string, enText: string) => fr ? frText : enText;
+  const copy = (frText: string, enText: string) => fr ? frenchSpaces(frText) : enText;
   function patchSelected(patch: Partial<Consigne>) {
     if (!selected) return;
     p.onChange(p.consignes.map(c => c.id === selected.id ? { ...c, ...patch } : c));
   }
   const a = useConsigneAssistant({ selected, onText: texte => patchSelected({ texte }), reformuler: p.reformuler });
   const modes: { value: ConsigneRewriteMode; label: string; hint: string }[] = [
-    { value: "correct", label: copy("Corriger", "Correct"), hint: copy("Corrige les fautes et la ponctuation, en gardant vos mots.", "Fix spelling and punctuation while keeping your words.") },
-    { value: "clarify", label: copy("Clarifier", "Clarify"), hint: copy("Rend les instructions plus claires, sans changer votre intention.", "Make instructions clearer while preserving your intent.") },
+    { value: "correct", label: copy("Corriger", "Correct"), hint: copy("Corrige les fautes et la ponctuation, en gardant tes mots.", "Fix spelling and punctuation while keeping your words.") },
+    { value: "clarify", label: copy("Clarifier", "Clarify"), hint: copy("Rend les instructions plus claires, sans changer ton intention.", "Make instructions clearer while preserving your intent.") },
     { value: "shorten", label: copy("Raccourcir", "Shorten"), hint: copy("Retire les répétitions et conserve l’essentiel.", "Remove repetition and keep the essentials.") },
     { value: "structure", label: copy("Structurer", "Structure"), hint: copy("Organise les instructions en étapes ou en règles.", "Organize instructions into steps or rules.") },
     { value: "questions", label: copy("Préciser avec moi", "Ask me questions"), hint: copy("Pose quelques questions avant de proposer une consigne complète.", "Ask a few questions before drafting complete instructions.") },
-    { value: "custom", label: copy("Ajustement personnalisé", "Custom adjustment"), hint: copy("Décrivez le changement souhaité.", "Describe the change you want.") },
+    { value: "custom", label: copy("Ajustement personnalisé", "Custom adjustment"), hint: copy("Décris le changement souhaité.", "Describe the change you want.") },
   ];
   const action = modes.find(m => m.value === a.mode)!;
   const locked = a.busy || a.dictation.active;
@@ -161,7 +162,7 @@ export function Consignes(p: {
                     {a.original !== null && <Button variant="ghost" disabled={locked} onClick={a.restore}><Undo2 size={14} aria-hidden="true" />{t("settings.consignes-restore")}</Button>}
                   </div>
                   <Textarea ref={a.taRef} id="consigne-texte" className="set-consignes-textarea" rows={10}
-                    value={selected.texte} placeholder={copy("Écrivez ou dictez ce que le modèle doit faire…", "Write or dictate what the model should do…")}
+                    value={selected.texte} placeholder={copy("Écris ou dicte ce que le modèle doit faire…", "Write or dictate what the model should do…")}
                     onChange={e => a.editText(e.target.value)}
                     onKeyDown={e => { if (e.key === "Escape" && a.dictation.active) { e.preventDefault(); e.stopPropagation(); a.dictation.stop(); } }} />
                 </Field>
@@ -197,18 +198,18 @@ export function Consignes(p: {
                 placeholder={copy("Ex. : garde mon ton, mais rends les critères plus explicites", "E.g. keep my tone, but make the criteria more explicit")} />
             </Field>}
             {a.busy && <div className="consignes-pending" role="status"><span>{copy("Préparation de la proposition…", "Preparing the proposal…")}</span>{a.questions === null && a.proposal === null && <Button variant="ghost" onClick={a.cancel}>{copy("Annuler", "Cancel")}</Button>}</div>}
-            <span role="status" className="tw:sr-only">{a.proposal !== null ? copy("Proposition prête à comparer.", "Proposal ready to compare.") : a.questions !== null ? copy("Questions prêtes. Ajoutez vos précisions.", "Questions ready. Add your answers.") : ""}</span>
+            <span role="status" className="tw:sr-only">{a.proposal !== null ? copy("Proposition prête à comparer.", "Proposal ready to compare.") : a.questions !== null ? copy("Questions prêtes. Ajoute tes précisions.", "Questions ready. Add your answers.") : ""}</span>
             {a.error && <InlineNotice tone="error" className="set-notice">{t("settings.consignes-rewrite-failed")}</InlineNotice>}
             {a.questions !== null && a.proposal === null && <section className="consignes-review" aria-label={copy("Préciser la consigne", "Clarify the instruction")}>
               <h2>{copy("Quelques précisions", "A few questions")}</h2>
               <div className="consignes-review-text">{a.questions}</div>
-              <Field><FieldLabel htmlFor="consigne-answers">{copy("Vos précisions", "Your answers")}</FieldLabel>
+              <Field><FieldLabel htmlFor="consigne-answers">{copy("Tes précisions", "Your answers")}</FieldLabel>
                 <Textarea id="consigne-answers" value={a.answers} disabled={a.busy} onChange={e => a.setAnswers(e.target.value)} rows={3} /></Field>
               <div className="consignes-review-actions"><Button variant="ghost" onClick={a.cancel}>{copy("Annuler", "Cancel")}</Button>
                 <Button loading={a.busy} disabled={!a.answers.trim()} onClick={a.run}>{copy("Créer la proposition", "Create proposal")}</Button></div>
             </section>}
             {a.proposal !== null && <section className="consignes-review" aria-label={copy("Aperçu de la reformulation", "Rewrite preview")}>
-              <div className="consignes-review-heading"><h2>{copy("Comparer avant d’appliquer", "Compare before applying")}</h2><span>{copy("Votre consigne reste intacte", "Your instruction is unchanged")}</span></div>
+              <div className="consignes-review-heading"><h2>{copy("Comparer avant d’appliquer", "Compare before applying")}</h2><span>{copy("Ta consigne reste intacte", "Your instruction is unchanged")}</span></div>
               <div className="consignes-comparison">
                 <div><h3>{copy("Original", "Original")}</h3><div className="consignes-review-text">{selected.texte || copy("Consigne vide", "Empty instruction")}</div></div>
                 <div><h3>{copy("Proposition", "Proposal")}</h3><div className="consignes-review-text">{a.proposal}</div></div>

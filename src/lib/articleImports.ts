@@ -9,6 +9,7 @@ import type { ZoteroPDF } from "./ragdocWorkspace";
 // aucun articleImport* / articleWrite / kbAdd ragdoc ne part — le serveur les
 // refuserait de toute façon, sans connexion SSH.
 import { showUndo } from "../components/ui/toast";
+import { fmtClock } from "./duration";
 import { t } from "./i18n";
 import { ragdocEnabled } from "./integrations";
 import { notifyArticleReady } from "./notify";
@@ -99,7 +100,7 @@ export function restoreArticleJobs(raw: string | null): ArticleJob[] {
     const value: unknown = JSON.parse(raw || "[]");
     if (!Array.isArray(value)) return [];
     return value.filter((job): job is ArticleJob => job && typeof job.requestId === "string" && typeof job.path === "string" && typeof job.startedAt === "number" && ["queued","ready","writing","converting","done","error","rejected","duplicate"].includes(job.phase)).map(job => {
-      if (job.phase === "writing" || job.phase === "converting") return { ...job, phase: job.imported?.draftId ? "ready" : "error", message: "Traitement interrompu. Vérifiez la bibliothèque avant de réessayer." };
+      if (job.phase === "writing" || job.phase === "converting") return { ...job, phase: job.imported?.draftId ? "ready" : "error", message: t("article.interrupted") };
       return job;
     });
   } catch { return []; }
@@ -154,17 +155,24 @@ export function stageLabel(job: ArticleJob, now = Date.now()) {
     case "converting":
       // le compteur du script est plus juste que le nôtre : il ne compte que
       // le temps passé chez MinerU, pas l'attente d'envoi
-      return t("article.stage-converting", { s: job.stageSeconds ?? seconds });
+      return t("article.stage-converting", { time: fmtClock((job.stageSeconds ?? seconds) * 1000) });
     default:
       // aucune étape reçue : le travail n'a pas encore commencé (file, spawn)
       // — dire « conversion en cours » serait un mensonge (vécu 2026-08-16).
-      return t("article.waiting", { s: seconds });
+      return t("article.waiting", { time: fmtClock(seconds * 1000) });
   }
 }
 
 export function openArticleDialog(requestId?: string) {
   if (!ragdocEnabled()) return;
   emit({ ...current, open: true, focused: requestId ?? current.focused });
+}
+
+/** Clic sur la notification d'un import : sa fiche, si elle n'a pas été
+ *  ignorée depuis. Sans passer par `ragdocEnabled`, que le serveur n'a pas
+ *  encore renseigné quand ce clic a relancé Atelier (le dialogue l'attend). */
+export function reopenArticleImport(requestId: string) {
+  if (current.jobs.some((job) => job.requestId === requestId)) emit({ ...current, open: true, focused: requestId });
 }
 
 /** Ferme la vue SANS toucher aux conversions en cours. */
@@ -210,7 +218,7 @@ export function startArticleImport(path: string, opts: { doi?: string; converter
       focused: requestId,
       jobs: [...current.jobs, {
         requestId, path, converter:opts.converter, zotero:opts.zotero, startedAt: Date.now(), phase: "error",
-        imported: null, message: t("kb.error-generic"),
+        imported: null, message: t("ragdoc.offline"),
       }],
     });
     return false;
@@ -305,6 +313,7 @@ function onAutoWritten(event: Event) {
     t("article.open-page"),
   );
   void notifyArticleReady({
+    requestId: jobId,
     file: job ? fileName(job.path) : slug,
     ok: true,
     detail: t(detail?.updated ? "article.auto-updated" : "article.auto-written", { slug }),
@@ -318,7 +327,9 @@ function onAutoWriteError(event: Event) {
   if (!jobId) return;
   autoWrites.delete(writeId);
   // l'écriture a échoué : la fiche redevient manuelle, rien n'est perdu
-  patch(jobId, { phase: "ready", message: detail?.message ?? t("kb.error-generic") });
+  patch(jobId, { phase: "ready", message: detail?.message ?? t("article.write-failed") });
+  // Le dialogue montre déjà cette fiche, et son message avec.
+  if (current.open && focusedJob()?.requestId === jobId) return;
   void showUndo(
     t("article.auto-failed", { message: detail?.message ?? "" }),
     () => openArticleDialog(jobId),
@@ -336,7 +347,7 @@ function onImported(event: Event) {
   const detail = (event as CustomEvent).detail as ArticleImported | undefined;
   const requestId = String(detail?.requestId ?? "");
   if (!detail || !requestId) return;
-  if(detail.duplicate) {patch(requestId,{phase:"duplicate",imported:detail,writtenSlug:detail.slug,message:"PDF déjà présent dans Ragdoc."});return;}
+  if(detail.duplicate) {patch(requestId,{phase:"duplicate",imported:detail,writtenSlug:detail.slug,message:null});return;}
   const wasOpen = current.open;
   const focusedBefore = focusedJob();
   const job = patch(requestId, { phase: "ready", imported: detail, message: null });
@@ -348,7 +359,7 @@ function onImported(event: Event) {
   // notification système : elle ne part QUE si l'app n'a pas le focus (garde de
   // notify.ts) — c'est le seul rappel qui rattrape Thierry parti ailleurs
   void notifyArticleReady({
-    file, ok: true,
+    requestId, file, ok: true,
     detail: t("article.notify-ready", { n: Number(detail.chars ?? 0) }),
   });
   // Le dialogue ne se met à jour sous les doigts de personne : s'il montre déjà
@@ -386,9 +397,9 @@ function onError(event: Event) {
   if (!detail || !requestId) return;
   const wasOpen = current.open;
   const focusedBefore = focusedJob();
-  const job = patch(requestId, { phase: "error", message: detail.message ?? t("kb.error-generic") });
+  const job = patch(requestId, { phase: "error", message: detail.message ?? t("article.failed") });
   if (!job) return;
-  void notifyArticleReady({ file: fileName(job.path), ok: false, detail: detail.message });
+  void notifyArticleReady({ requestId, file: fileName(job.path), ok: false, detail: detail.message });
   if (!wasOpen || (focusedBefore && focusedBefore.requestId !== requestId)) {
     void showUndo(
       t("article.failed-toast", { file: fileName(job.path) }),
@@ -422,15 +433,17 @@ export function enqueueArticlePaths(paths: string[], converter: "mistral"|"miner
   }));
   emit({...current,jobs:[...current.jobs,...jobs]});
 }
-export function runArticleQueue() { queueRunning=true; pumpQueue(); }
-export function pauseArticleQueue() { queueRunning=false; }
+/** La file avance-t-elle d'elle-même au PDF suivant ? */
+export const articleQueueRunning = () => queueRunning;
+export function runArticleQueue() { queueRunning=true; pumpQueue(); emit({...current}); }
+export function pauseArticleQueue() { queueRunning=false; emit({...current}); }
 function pumpQueue() {
   if(!queueRunning || current.jobs.some(j=>j.phase==="converting"))return;
   const job=current.jobs.find(j=>j.phase==="queued");if(!job){queueRunning=false;return;}
   dismissArticleImport(job.requestId);
   startArticleImport(job.path,{converter:job.converter,zotero:job.zotero,background:true});
 }
-export function rejectArticleJob(id:string) {patch(id,{phase:"rejected",message:"Écarté de ce lot. Le fichier original est conservé."});}
+export function rejectArticleJob(id:string) {patch(id,{phase:"rejected",message:null});}
 export function updateArticleMetadata(id:string, meta:ArticleMetaPayload) {
   const job=current.jobs.find(j=>j.requestId===id);if(job?.imported)patch(id,{imported:{...job.imported,meta}});
 }

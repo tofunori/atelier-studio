@@ -1,7 +1,7 @@
 import { RowButton } from "../ui/RowButton";
 import { t } from "../../lib/i18n";
 import type { DelegatedState } from "../../lib/threadLinks";
-import { fmtClock } from "./clock";
+import { fmtClock } from "../../lib/duration";
 import { LiveClock } from "./LiveClock";
 import { Tick, ToolStateGlyph } from "./toolPresentation";
 
@@ -48,7 +48,7 @@ export function DelegateRow({ name, task, state, reports = 0, since, durationMs,
         className="delegate-row-head"
         onClick={onOpen}
         disabled={!onOpen}
-        aria-label={onOpen ? `${name} ${what}${task ? ` · ${task}` : ""} — ${t("delegate.open", { name })}` : undefined}
+        aria-label={onOpen ? `${name} ${what}${task ? ` · ${task}` : ""} · ${t("delegate.open", { name })}` : undefined}
       >
         <span className="delegate-row-avatar" aria-hidden="true">{initial}</span>
         <span className="delegate-row-line">

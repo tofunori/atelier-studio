@@ -6,22 +6,27 @@
 // chat » joint la figure avec ses marques et le texte des notes ; les marques
 // envoyées quittent la figure (variante A de la galerie, Thierry 2026-11-16).
 // Géométrie et rendu : figureMarks.ts.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type PointerEvent } from "react";
+//
+// Un clic sur la figure l'ouvre dans la visionneuse de l'app, avec toutes
+// celles du cahier et les mêmes gestes que la légende.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type PointerEvent } from "react";
 import {
   CheckIcon,
   CircleIcon,
   CrosshairIcon,
-  DownloadIcon,
-  Maximize2Icon,
-  MessageSquarePlusIcon,
+  MessageSquareIcon,
   MoveUpRightIcon,
   PencilIcon,
   Redo2Icon,
+  SaveIcon,
   SquareIcon,
   Trash2Icon,
   Undo2Icon,
 } from "lucide-react";
 import { t } from "../../lib/i18n";
+import type { Picture } from "../../lib/pictures";
+import { shortcutLabel } from "../../lib/shortcutLabel";
+import { EnlargeButton, PictureButton } from "../Pictures";
 import { Button, IconButton, RowButton, showError } from "../ui";
 import {
   NOTEBOOK_FIGURE_TO_CHAT_EVENT,
@@ -33,6 +38,7 @@ import {
   renderAnnotated,
   type FigureMark,
   type NotebookFigureData,
+  type NotebookFigureToChat,
   type Tool,
 } from "./figureMarks";
 
@@ -190,26 +196,54 @@ function MarksOverlay({
   );
 }
 
+type Gestures = {
+  saved: boolean;
+  /** Vrai quand la figure est dans la galerie. */
+  onSave: () => Promise<boolean>;
+  onCite: () => void;
+};
+
+/** La visionneuse garde les gestes reçus à son ouverture : le bouton retient
+ *  donc lui-même la figure qu'il vient d'enregistrer. */
+function SaveButton({ size, figure, saved, onSave }: Pick<Gestures, "saved" | "onSave"> & {
+  size: "s" | "m";
+  figure: NotebookFigureData;
+}) {
+  const [kept, setKept] = useState<string | null>(null);
+  const done = saved || kept === figure.payload;
+  const label = t(done ? "kernel.figure-saved" : "kernel.figure-save");
+  const Icon = done ? CheckIcon : SaveIcon;
+  return (
+    <IconButton size={size} label={label} title={label} disabled={done}
+      onClick={() => void onSave().then((ok) => { if (ok) setKept(figure.payload); })}>
+      <Icon size={size === "m" ? 16 : 14} />
+    </IconButton>
+  );
+}
+
+function CiteButton({ size, onCite }: { size: "s" | "m"; onCite: () => void }) {
+  return (
+    <IconButton size={size} label={t("notebook.cite")} title={t("notebook.cite")} onClick={onCite}>
+      <MessageSquareIcon size={size === "m" ? 16 : 14} />
+    </IconButton>
+  );
+}
+
 function FigureCaption({
+  figure,
   outLabel,
-  format,
   sentCount,
   annotating,
   saved,
   onAnnotate,
-  onExpand,
   onSave,
   onCite,
-}: {
+}: Gestures & {
+  figure: NotebookFigureData;
   outLabel: string;
-  format: string;
   sentCount: number;
   annotating: boolean;
-  saved: boolean;
   onAnnotate: () => void;
-  onExpand: () => void;
-  onSave: () => void;
-  onCite: () => void;
 }) {
   return (
     <figcaption className="nb-figure-caption">
@@ -222,22 +256,12 @@ function FigureCaption({
       ) : null}
       <span className="nb-figure-actions">
         <Button variant="ghost" size="xs" aria-pressed={annotating} onClick={onAnnotate} title={t("notebook.annotate-fig")}>
-          <PencilIcon size={12} />
+          <PencilIcon size={14} />
           <span>{t("notebook.annotate-fig")}</span>
         </Button>
-        <Button variant="ghost" size="xs" onClick={onExpand} title={t("notebook.expand-fig")}>
-          <Maximize2Icon size={12} />
-          <span>{t("notebook.expand-fig")}</span>
-        </Button>
-        <Button variant="ghost" size="xs" onClick={onSave} title={t("notebook.save-fig")}>
-          {saved ? <CheckIcon size={12} /> : <DownloadIcon size={12} />}
-          <span>{saved ? t("notebook.saved-fig") : t("notebook.save-fig")}</span>
-        </Button>
-        <Button variant="ghost" size="xs" onClick={onCite} title={t("notebook.cite")}>
-          <MessageSquarePlusIcon size={12} />
-          <span>{t("notebook.cite")}</span>
-        </Button>
-        <span className="nb-figure-format">{format.toUpperCase()}</span>
+        {annotating ? null : <EnlargeButton />}
+        <SaveButton size="s" figure={figure} saved={saved} onSave={onSave} />
+        <CiteButton size="s" onCite={onCite} />
       </span>
     </figcaption>
   );
@@ -301,24 +325,21 @@ function NoteRow({
 
 export function NotebookFigure({
   figure,
-  label,
+  notebook,
   outLabel,
   alt,
   saved,
-  onExpand,
   onSave,
   onCite,
-}: {
+}: Gestures & {
   figure: NotebookFigureData;
-  /** « cahier.ipynb · Out[3] » : nom de la figure pour le chat. */
-  label: string;
+  /** Nom du cahier. */
+  notebook: string;
   outLabel: string;
   alt: string;
-  saved: boolean;
-  onExpand: () => void;
-  onSave: () => void;
-  onCite: () => void;
 }) {
+  // Nom de la figure pour le chat : « cahier.ipynb · Out[3] ».
+  const label = `${notebook} · ${outLabel}`;
   const [annotating, setAnnotating] = useState(false);
   const [tool, setTool] = useState<Tool>("rect");
   const history = useMarkHistory();
@@ -413,12 +434,12 @@ export function NotebookFigure({
     try {
       const numbered = ready.map((m, i) => ({ ...m, n: i + 1 }));
       const dataURL = await renderAnnotated(figure, numbered, figureRef.current, size);
-      // L'hôte marque `accepted` s'il a pu confier l'image au serveur ; sinon
-      // les notes restent sur la figure.
-      const detail: Record<string, unknown> = {
+      // Sans l'accord de l'app, les notes restent sur la figure.
+      const detail: NotebookFigureToChat = {
         dataURL,
-        name: t("notebook.fig-annotated-name", { label }),
+        name: label,
         text: figureNotesText(label, numbered),
+        notes: numbered.map((m) => ({ n: m.n, text: m.note.trim() })),
       };
       window.dispatchEvent(new CustomEvent(NOTEBOOK_FIGURE_TO_CHAT_EVENT, { detail }));
       if (!detail.accepted) throw new Error("hôte absent");
@@ -452,11 +473,27 @@ export function NotebookFigure({
     }
   };
 
+  const source = useMemo(
+    () => figureSource({ format: figure.format, payload: figure.payload, safeSvg: figure.safeSvg }),
+    [figure.format, figure.payload, figure.safeSvg],
+  );
+  const picture: Picture = {
+    name: notebook,
+    meta: outLabel,
+    src: source,
+    threadId: null,
+    actions: (close) => (
+      <>
+        <CiteButton size="m" onCite={() => { onCite(); close(); }} />
+        <SaveButton size="m" figure={figure} saved={saved} onSave={onSave} />
+      </>
+    ),
+  };
   const media =
     figure.format === "svg" && figure.safeSvg ? (
       <div dangerouslySetInnerHTML={{ __html: figure.safeSvg }} />
     ) : (
-      <img src={figureSource(figure)} alt={alt} />
+      <img src={source} alt={alt} />
     );
 
   return (
@@ -493,19 +530,18 @@ export function NotebookFigure({
           </div>
         </>
       ) : (
-        <RowButton className="nb-figure-stage" onClick={onExpand} aria-label={t("notebook.expand-fig")}>
+        <PictureButton picture={picture} className="nb-figure-stage" aria-label={t("picture.enlarge-name", { name: label })}>
           <span className="nb-figure-media">{media}</span>
-        </RowButton>
+        </PictureButton>
       )}
 
       <FigureCaption
+        figure={figure}
         outLabel={outLabel}
-        format={figure.format}
         sentCount={sentCount}
         annotating={annotating}
         saved={saved}
         onAnnotate={toggleAnnotate}
-        onExpand={onExpand}
         onSave={onSave}
         onCite={onCite}
       />
@@ -519,7 +555,7 @@ export function NotebookFigure({
             <span className="nb-fig-hint">{t("notebook.fig-hint")}</span>
             <Button variant="secondary" size="xs" disabled={!ready.length || busy} onClick={() => void send()}>
               <span>{t("notebook.fig-send")}</span>
-              <kbd>⌘↵</kbd>
+              <kbd>{shortcutLabel("mod+↵")}</kbd>
             </Button>
             <Button variant="ghost" size="xs" onClick={finish}>
               {t("notebook.fig-done")}

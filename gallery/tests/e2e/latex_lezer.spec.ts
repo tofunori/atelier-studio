@@ -50,15 +50,19 @@ test('LaTeX Lezer : coloration par nœuds, pliage, plan par arbre', async ({page
   await withTex(DOC, async ({url}) => {
     await open(page, url);
     // Coloration : la commande de sectionnement et le corps n'ont pas la même couleur.
-    const colors = await page.evaluate(() => {
-      const lines = [...document.querySelectorAll('.cm-line')];
-      const section = lines[2].querySelector('span');
-      const body = lines[10];
-      return {section: section && getComputedStyle(section).color, body: getComputedStyle(body).color, spans: lines[4].querySelectorAll('span').length};
-    });
-    expect(colors.section).toBeTruthy();
-    expect(colors.section).not.toBe(colors.body);
-    expect(colors.spans).toBeGreaterThan(1);
+    // CodeMirror se donne 20 ms pour lire le document à l'ouverture et finit au
+    // repos : sur une machine chargée, les couleurs arrivent juste après le texte.
+    await expect(async () => {
+      const colors = await page.evaluate(() => {
+        const lines = [...document.querySelectorAll('.cm-line')];
+        const section = lines[2].querySelector('span');
+        const body = lines[10];
+        return {section: section && getComputedStyle(section).color, body: getComputedStyle(body).color, spans: lines[4].querySelectorAll('span').length};
+      });
+      expect(colors.section).toBeTruthy();
+      expect(colors.section).not.toBe(colors.body);
+      expect(colors.spans).toBeGreaterThan(1);
+    }).toPass({timeout: 5000});
     // Plan par arbre : titre multi-lignes reconstitué.
     const outline = await page.evaluate(() => cm.getOutline());
     expect(outline.map((item) => [item.level, item.title, item.line])).toEqual([[1, 'Introduction générale', 2], [2, 'Méthodes', 9]]);

@@ -1,3 +1,4 @@
+import { providerName } from "./providerName";
 import type { Thread } from "./ws";
 
 export type LinkedConversation = {
@@ -207,9 +208,7 @@ export function linkedAgentSummaries(
     const thread = relation.thread;
     const summary: LinkedAgentSummary = {
       id: thread.id,
-      provider: thread.provider === "opencode"
-        ? "OpenCode"
-        : thread.provider.charAt(0).toUpperCase() + thread.provider.slice(1),
+      provider: providerName(thread.provider),
       title: thread.title,
       paused: relation.paused,
       direction: relation.direction,

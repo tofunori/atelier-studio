@@ -156,7 +156,7 @@ describe("HarnessInteraction — questions de Claude (carte sobre)", () => {
     const cap = captureAnswers();
     try {
       render(<HarnessInteraction event={claudeQuestions()} threadId={THREAD} />);
-      expect(screen.getByText(t("interaction.title-claude-questions"))).toBeInTheDocument();
+      expect(screen.getByText(t("interaction.title-questions", { name: "Claude" }))).toBeInTheDocument();
       expect(screen.queryByText(/\(Recommended\)/)).toBeNull();
       expect(screen.getByText(t("interaction.recommended"))).toBeInTheDocument();
       expect(screen.getByText("Depuis le brouillon du 19 octobre")).toBeInTheDocument();
@@ -270,23 +270,31 @@ describe("HarnessInteraction — mcp_elicitation", () => {
 });
 
 describe("HarnessInteraction — états finaux non éditables", () => {
+  // carte MCP sans formulaire (les approbations ont leur propre carte, ApprovalCard)
   it.each([
-    ["answered", "réponse : autorisé une fois"],
-    ["declined", t("interaction.declined")],
-    ["expired", t("interaction.expired")],
-  ] as const)("état %s : aucun contrôle, résumé visible", (state, expected) => {
-    // carte MCP sans formulaire (les approbations ont leur propre carte, ApprovalCard)
-    const ev = makeEvent({
-      interactionType: "mcp_elicitation",
-      state,
-      answerSummary: state === "answered" ? "réponse : autorisé une fois" : undefined,
-    });
+    ["answered", "accepté", t("interaction.accepted-title")],
+    ["answered", "refusé", t("interaction.declined-title")],
+    ["declined", undefined, t("interaction.declined-title")],
+    ["expired", undefined, t("interaction.expired-title")],
+  ] as const)("état %s, résumé « %s » : une ligne, aucun contrôle", (state, answerSummary, verdict) => {
+    const ev = makeEvent({ interactionType: "mcp_elicitation", state, answerSummary });
     const { container } = render(<HarnessInteraction event={ev} threadId={THREAD} />);
     expect(screen.queryByRole("button")).toBeNull();
     expect(container.querySelector("input")).toBeNull();
-    expect(screen.getByText(expected)).toBeInTheDocument();
-    // la carte porte l'état visuel « répondu » (opacité .perm-card.answered)
-    expect(container.querySelector(".perm-card.answered")).toBeTruthy();
+    expect(screen.getByText(verdict)).toBeInTheDocument();
+    // ce qui a été accepté ou refusé reste lisible
+    expect(screen.getByText("git push origin main")).toBeInTheDocument();
+    expect(container.querySelector(".int-card.is-final")).toBeTruthy();
+  });
+
+  it("des questions laissées sans réponse se lisent « Refusé », jamais « Répondu »", () => {
+    const ev = makeEvent({
+      interactionType: "user_input", title: "Claude a une question", detail: undefined, state: "answered", answerSummary: "",
+      fields: [{ id: "q0", question: "Quelle période ?", options: [{ label: "Juillet" }] }],
+    });
+    render(<HarnessInteraction event={ev} threadId={THREAD} />);
+    expect(screen.getByText(t("interaction.declined-title"))).toBeInTheDocument();
+    expect(screen.queryByText(t("interaction.answered-title"))).toBeNull();
   });
 });
 
@@ -300,7 +308,7 @@ describe("HarnessInteraction — choix dynamiques Kimi (plan 046)", () => {
           event={makeEvent({
             requestId: "req-q",
             interactionType: "user_input",
-            title: "Kimi — question",
+            title: "Kimi a une question",
             fields: [
               {
                 id: "q0",

@@ -510,7 +510,7 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
 
   // ack sidecar d'un message user optimiste : adopter la metadata autoritaire
   // (turnId/sequence/eventId) sans dupliquer la bulle ni perdre l'affichage
-  // local (imageUrl, pastes complets)
+  // local (aperçus des images, pastes complets)
   if (ev.kind === "user") {
     const mid = ev.meta?.messageId;
     if (mid) {
@@ -742,7 +742,7 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     return next;
   }
 
-  // permission, tool, edit, streaming (déjà matérialisé)… : simple ajout
+  // tool, edit, streaming (déjà matérialisé)… : simple ajout
   putHistoryRow(next, next.length, { ...ev, ts: stamp(ev) } as AgentEvent, replay);
   return next;
 }
@@ -766,8 +766,8 @@ function sanitizeHistory(events: AgentEvent[]): AgentEvent[] {
       // collages archivés n'en conservent volontairement que le badge
       // name+lines, donc un texte vide ne signifie pas un message vide.
       const hasAttachment = Boolean(
-        ev.imageUrl || ev.label?.trim() || ev.pastes?.length ||
-        ev.notes?.length || (ev.kb?.count ?? 0) > 0,
+        ev.images?.length || ev.imagePaths?.length || ev.files?.length ||
+        ev.label?.trim() || ev.pastes?.length || (ev.kb?.count ?? 0) > 0,
       );
       if (text.trim() || hasAttachment) sanitized.push({ ...ev, text });
       continue;
@@ -891,7 +891,6 @@ export function replaceHarnessHistory(
 function legacyContent(ev: AgentEvent): string {
   switch (ev.kind) {
     case "error": return ev.message;
-    case "permission": return ev.requestId;
     case "interaction": return ev.requestId;
     case "tool_update": return `${ev.id}:${ev.name}`;
     case "activity": return `${ev.id}:${ev.title}`;

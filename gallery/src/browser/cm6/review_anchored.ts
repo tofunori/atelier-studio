@@ -97,7 +97,7 @@ class PillWidget extends WidgetType {
       // Diff unifié (maquette A, 2026-10-18) : « Refuser » / « Accepter » en
       // toutes lettres, raccourci affiché sur le passage courant seulement.
       if (withText) { const t = document.createElement("span"); t.textContent = text; b.append(t); }
-      if (keys) { const k = document.createElement("kbd"); k.textContent = keys; b.append(k); }
+      if (keys) { const k = document.createElement("kbd"); k.textContent = window.__atelierKeys?.(keys) ?? keys; b.append(k); }
       b.onmousedown = e => e.preventDefault();
       b.onclick = e => { e.preventDefault(); e.stopPropagation(); onClick(); };
       return b;

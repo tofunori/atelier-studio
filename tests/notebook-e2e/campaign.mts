@@ -235,6 +235,15 @@ async function annoterFigure(page: import("@playwright/test").Page) {
   check("figure : plus de barre flottante, actions dans la légende",
     (await page.locator(".nb-figure-bar").count()) === 0 &&
     (await fig.locator(".nb-figure-caption button", { hasText: "Annoter" }).count()) === 1);
+  const out = await fig.locator(".nb-figure-out").innerText();
+  await fig.locator(".nb-figure-stage").click();
+  const viewer = page.locator(".viewer");
+  const shown = await until(async () => (await viewer.count()) === 1, 5000);
+  const meta = shown ? await viewer.locator(".viewer-meta").innerText() : "";
+  await page.keyboard.press("Escape");
+  check("figure : un clic l'agrandit sous le numéro de sa cellule, Échap la referme",
+    shown && /^Out\[\d+\]$/.test(out) && meta === out && await until(async () => (await viewer.count()) === 0, 3000), `${out} / ${meta}`);
+
   await fig.locator(".nb-figure-caption button", { hasText: "Annoter" }).click();
   const layer = fig.locator(".nb-fig-layer");
   await layer.waitFor({ timeout: 3000 });
@@ -284,8 +293,9 @@ async function annoterFigure(page: import("@playwright/test").Page) {
   }, env.dataURL) : { w: 0, h: 0 };
   check("envoyer : figure annotée jointe au chat avec ses notes",
     sent && String(env.dataURL).startsWith("data:image/png") && size.w >= 400 &&
-    String(env.text).includes("1. pente trop forte") && String(env.text).includes("2. ici") && String(env.name).includes("annotée"),
-    `${size.w}×${size.h} ${String(env.text).slice(0, 120)}`);
+    String(env.text).includes("1. pente trop forte") && String(env.text).includes("2. ici") &&
+    env.name === `essai.ipynb · ${out}` && JSON.stringify(env.notes) === '[{"n":1,"text":"pente trop forte"},{"n":2,"text":"ici"}]',
+    `${size.w}×${size.h} ${env.name} ${JSON.stringify(env.notes)} ${String(env.text).slice(0, 120)}`);
   check("envoyer : marques effacées, pastille dans la légende", await until(async () =>
     (await fig.locator(".nb-fig-layer").count()) === 0 &&
     (await fig.locator(".nb-figure-sent", { hasText: "2 notes envoyées au chat" }).count()) === 1, 3000));
@@ -388,7 +398,7 @@ async function main() {
     await run(page, C.print);
     check("exécution enchaînée : y = 42", await until(async () => (await outputs(page, C.print)).includes("y = 42"), 15000));
     const doneTag = await cell(page, C.print).locator('.nb-run[data-state="done"]').innerText().catch(() => "");
-    check("état visible : ✓ durée · heure", /\d s\s*· \d{2}:\d{2}/.test(doneTag), doneTag.replace(/\s+/g, " "));
+    check("état visible : ✓ durée · heure", /\d s\s*· \d{2}\s?[h:]\s?\d{2}/.test(doneTag), doneTag.replace(/\s+/g, " "));
 
     // 2. Cellule longue : la sortie arrive au fil de l'eau.
     await run(page, C.long);

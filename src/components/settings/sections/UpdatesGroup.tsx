@@ -4,6 +4,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Group, Row, Toggle } from "../primitives";
 import { t } from "../../../lib/i18n";
+import { clockText } from "../../../lib/dateText";
 import {
   autoCheckPreference,
   checkForUpdate,
@@ -24,10 +25,8 @@ function describe({ phase, lastCheck, upToDate }: UpdateState): string {
   }
   if (phase.kind === "error" && !phase.info) return t("settings.update-failed");
   if (lastCheck == null) return t("settings.update-never");
-  return t(upToDate ? "settings.update-up-to-date" : "settings.update-checked", { time: clock(lastCheck) });
+  return t(upToDate ? "settings.update-up-to-date" : "settings.update-checked", { time: clockText(lastCheck) });
 }
-
-const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 export function UpdatesGroup(p: { onSaved: () => void }) {
   const update = useSyncExternalStore(subscribeUpdate, getUpdateState, getUpdateState);

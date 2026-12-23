@@ -51,8 +51,15 @@ button{font-family:inherit;color:inherit}
 svg{display:block;flex-shrink:0}
 button:focus-visible,[role="button"]:focus-visible,[contenteditable]:focus-visible,textarea:not(.atelier-note-input):not(.c-input):focus-visible,input:focus-visible{outline:var(--focus-ring-width, 1px) solid var(--focus-ring-color, var(--accent));outline-offset:var(--focus-ring-offset, 1px)}
 
-/* ---- barre unique ---- */
-.bar{display:flex;align-items:center;gap:4px;height:var(--surface-header-height,44px);padding:0 12px;background:var(--surface-header,transparent);border-bottom:1px solid var(--border-subtle,var(--border));flex-shrink:0;white-space:nowrap;overflow:hidden}
+/* ---- barre en deux rangées : le document et sa révision, puis la mise en forme ---- */
+#fmtbar{flex-shrink:0;background:var(--surface-header,transparent)}
+.bar{display:flex;align-items:center;gap:4px;height:var(--surface-header-height,44px);padding:0 12px;white-space:nowrap;overflow:hidden}
+.bar2{height:36px;gap:2px;padding:0 12px 7px;border-bottom:1px solid var(--border-subtle,var(--border))}
+.bar2 .vs{margin:0 6px}
+.bar2 .dd{padding:0 6px 0 8px}
+.bar2 button:focus-visible{outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
+/* Éteint, un bouton laisse passer le clic : la barre le retient, la page garde le clavier. */
+.bar button:disabled{opacity:.45;background:transparent;pointer-events:none}
 .bar .sp{flex:1 1 auto;min-width:8px}
 /* Graphite (2026-11-15) : la barre s'éclaircit d'un cran en sombre ; ses filets et fonds de contrôle suivent son ton (--chrome-*, translucides en sombre). */
 .bar,#foot{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill);--card2:var(--chrome-fill)}
@@ -66,28 +73,40 @@ button:focus-visible,[role="button"]:focus-visible,[contenteditable]:focus-visib
 .lanebtn .n{font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-muted);transition:color 120ms ease-out}
 .lanebtn .n:empty{display:none}
 .lanebtn:hover .n,.lanebtn.on .n{color:var(--text-primary)}
-.lanebtn:disabled{opacity:.45;cursor:default;background:transparent}
 .ib .g{width:14px;font:600 13px/1 var(--ui-font);text-align:center}
 .ib .g.i{font-style:italic}
 .ib .g.u{text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px}
 .ib.chev-only{min-width:16px;padding:0}
-.ib.chev-only .chev{margin:0}
+.ib.drop{gap:4px;padding:0 3px 0 5px}
+.ib:is(.chev-only,.drop) .chev,.duo .chev{margin:0}
+/* Un bouton et son menu : le couple se lève d'un coup, la moitié visée un peu plus. */
+.duo{display:inline-flex;flex-shrink:0;border-radius:6px;transition:background-color 120ms ease-out}
+.duo:hover{background:var(--surface-hover)}
+.duo .ib{min-width:24px;padding:0 3px 0 5px}
+.duo .ib+.ib{min-width:16px;padding:0 3px}
+.duo.open{background:var(--press)}
+.duo.open .ib{background:transparent}
+.ib .ic{position:relative}
+/* Le nuancier du système s'ouvre là où l'on pose ce champ, jamais montré. */
+#inkWell{position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}
+/* La couleur que pose le bouton, sous son dessin. */
+.tint{position:absolute;left:0;right:0;bottom:-3px;height:3px;border-radius:999px;background:color-mix(in srgb,var(--c) 70%,var(--text-muted))}
+#btnInk .ic svg{transform:translateY(-1px)}
 /* Navigation des suivis : ⌃ compteur ⌄, puis refuser / accepter. */
-.cnt{height:28px;min-width:64px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;flex-shrink:0;transition:background-color 120ms ease-out,color 120ms ease-out}
+.cnt{height:28px;min-width:52px;margin:0 -2px;padding:0 4px;text-align:center;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;flex-shrink:0;transition:background-color 120ms ease-out,color 120ms ease-out}
 .cnt b{font-weight:500;color:var(--text-primary)}
 .cnt:hover{background:var(--surface-hover);color:var(--text-secondary)}
 .cnt.open{background:var(--press)}
 .cap{display:inline-flex;gap:2px;margin-left:4px;padding:2px;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));flex-shrink:0}
 .cap .ib{height:24px;min-width:26px}
-.cap .ib:disabled{opacity:.45;cursor:default;background:transparent;color:var(--text-secondary)}
 #btnOver:not(.show){display:none}
-body.hosted #btnNav,body.hosted #btnNav+.vs{display:none}
+body.hosted #btnNav,body.hosted #btnNav+.vs,.bar2:not(.in-table) .tbl{display:none}
 .dd{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-primary);cursor:pointer;flex-shrink:0;white-space:nowrap;transition:background-color 120ms ease-out}
 .dd:hover{background:var(--surface-hover)}
 .dd.open{background:var(--press)}
 .dd svg{color:var(--text-muted)}
 .dd>span{overflow:hidden;text-overflow:ellipsis;text-align:left}
-.w-style>span{width:96px}.w-font>span{width:116px}.w-size>span{width:16px;text-align:right;font-variant-numeric:tabular-nums}
+.w-style>span{width:92px}.w-font>span{width:112px}.w-size>span{min-width:16px;text-align:right;font-variant-numeric:tabular-nums}
 .track{display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-secondary);cursor:pointer;flex-shrink:0;transition:background-color 120ms ease-out}
 .track:hover{background:var(--surface-hover)}
 /* Éteint : piste creuse et bouton gris ; allumé : piste pleine aux jetons --fill-*.
@@ -97,8 +116,13 @@ body.hosted #btnNav,body.hosted #btnNav+.vs{display:none}
 .track.on .sw{background:var(--fill-primary,var(--border-default,var(--border-strong,var(--border))));box-shadow:none}
 .track.on .sw i{background:var(--on-fill-primary,var(--text-primary,var(--txt)))}
 .track.on .sw i{transform:translateX(12px)}
-/* Largeurs réduites : les groupes secondaires se replient. */
-body.w1 .hide1,body.w2 .hide2,body.w3 .hide3{display:none}
+/* Rangée trop étroite : elle se replie palier par palier, « … » rend le reste. */
+.fold1 .far1,.fold2 .far2,.fold3 .far3,.fold4 .far4,.fold5 .far5,.fold6 .far6,.fold7 .far7,.fold8 .far8{display:none}
+.fold1 .w-style>span{width:64px}.fold1 .w-font>span{width:80px}
+/* Un mot cède la place à son dessin. */
+.dd>.alt,.fold1 #ddTable>span,.fold4 #ddView>span:not(.alt){display:none}
+.fold1 #ddTable>.alt,.fold4 #ddView>.alt{display:flex}
+.dd>.alt svg{color:var(--text-secondary)}
 
 /* ---- boutons ---- */
 .btn{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 12px;border:0;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));font-size:12px;font-weight:500;color:var(--text-primary);cursor:pointer;white-space:nowrap;transition:background-color 120ms ease-out,color 120ms ease-out}
@@ -125,16 +149,55 @@ body.w1 .hide1,body.w2 .hide2,body.w3 .hide3{display:none}
 /* ---- disposition ---- */
 .main{position:relative;flex:1 1 auto;min-height:0;display:flex}
 
+/* ---- règle : la page en centimètres, ses marges, les retraits du paragraphe (docx_ruler.ts) ---- */
+#ruler{position:relative;flex-shrink:0;height:24px;overflow:hidden;background:var(--rl-bg);user-select:none;-webkit-user-select:none;touch-action:none;--rl-bg:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--rl-zone:var(--surface-raised,var(--card))}
+body.blanche #ruler{--rl-zone:var(--doc-paper)}
+:root:not([data-scheme="light"]) #ruler{--rl-zone:color-mix(in srgb,var(--rl-bg) 86%,var(--text-primary))}
+body.no-ruler #ruler,.rl[hidden]{display:none}
+body:not(.no-ruler) #scroll{padding-top:12px}
+body:not(.no-ruler) :is(#cards,.tri){top:12px}
+.rl,.rl-band{position:absolute;left:0;top:0;height:24px}
+.rl-band{overflow:visible}
+.rl-band text{font:400 10px var(--ui-font);font-variant-numeric:tabular-nums;text-anchor:middle;fill:var(--text-muted)}
+.rl-edge{fill:color-mix(in srgb,var(--rl-bg) 95%,var(--text-primary))}
+.rl-zone{fill:var(--rl-zone)}
+.rl-tick{fill:none;stroke:var(--text-muted);opacity:.6}
+/* Un repère fait 9 px, et se prend sur 17 ; le bord d'une marge se prend du côté de la marge. */
+.rl :is(.rl-h,.rl-m){position:absolute;left:0;cursor:ew-resize}
+.rl-h{width:17px;height:11px;margin-left:-8px;transition:transform 120ms ease-out,opacity 120ms ease-out}
+.rl-h:not(.first){top:13px}
+.rl-h svg{position:absolute;left:4px;top:2px;width:9px;height:7px;fill:var(--bg-pop,var(--surface-overlay));stroke:var(--text-muted);stroke-linejoin:round;transition:stroke 120ms ease-out}
+.rl-h.first svg{top:4px}
+.rl-h:is(:hover,.on) svg{stroke:var(--text-primary)}
+.rl-m{width:16px;height:24px;margin-left:-12px}
+.rl-m.r{margin-left:-4px}
+.rl-m::after{content:"";position:absolute;left:12px;top:6px;height:14px;border-left:1px solid var(--text-primary);opacity:0;transition:opacity 120ms ease-out}
+.rl-m.r::after{left:4px}
+.rl-m:is(:hover,.on)::after{opacity:.6}
+.rl.still .rl-h{transition:none}
+.rl.mixed .rl-h{opacity:.45}
+.rl.bare :is(.rl-h,.rl-m),.rl.in-cell .rl-m{display:none}
+/* Pendant le geste : un filet sur la page, et la mesure. */
+.rl-veil{position:fixed;inset:0;z-index:var(--z-popover,120);cursor:ew-resize;opacity:0;visibility:hidden;transition:opacity 120ms ease-out,visibility 0s linear 120ms}
+.rl-veil.show{opacity:1;visibility:visible;transition:opacity 120ms ease-out}
+.rl-line{position:absolute;left:0;width:1px;background:var(--text-muted)}
+.rl-tip{position:absolute;left:8px;top:8px;display:flex;gap:8px;padding:4px 8px;border-radius:6px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font-size:11px;color:var(--text-muted);white-space:nowrap}
+.rl-tip b{font-weight:500;color:var(--text-primary);font-variant-numeric:tabular-nums}
+.rl-line.flip .rl-tip{left:auto;right:8px}
+
 /* ---- plan et commentaires ---- */
 .side{width:240px;flex-shrink:0;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border-subtle,var(--border))}
-/* Dans Atelier, le panneau prolonge celui de la liste des documents :
-   même largeur, même fond, onglets en tête. */
-body.hosted .side{width:264px;background:var(--surface-panel,var(--bg));border-right:4px solid var(--surface-canvas,var(--bg))}
-/* Onglets du panneau : le même segment que celui de la liste (ui-seg d'Atelier). */
-body.hosted .side .tabs{order:-1;margin:12px 12px 8px;padding:4px;border-radius:10px;background:var(--surface-inset,var(--bg-ctl))}
-body.hosted .tabs button{padding:0 8px}
-body.hosted .tabs button:hover{color:var(--text-secondary)}
-body.hosted .tabs button[aria-selected="true"]{background:var(--surface-app,var(--bg));font-weight:400}
+/* Dans Atelier, le panneau tient la place de la liste des documents : même
+   largeur, même filet, et la même barre en tête (.doc-bar, à la hauteur de
+   celle du document). La surface règle les mêmes mesures dans
+   src/components/DocumentsSurface.css (.docs-side). */
+body.hosted .side{width:264px;background:var(--surface-panel,var(--bg))}
+body.hosted .side .tabs{order:-1;flex:none;align-items:center;gap:4px;height:var(--surface-header-height,44px);margin:0;padding:0 8px;border-radius:0;background:var(--surface-header,transparent);border-bottom:1px solid var(--chrome-line,var(--border-subtle,var(--border)))}
+body.hosted .tabs button{flex:none;height:28px;padding:0 8px;color:var(--text-secondary)}
+body.hosted .tabs button:hover{background:var(--surface-hover);color:var(--text-primary)}
+body.hosted .tabs button[aria-selected="true"]{background:color-mix(in srgb,var(--text-primary,var(--txt)) 10%,transparent);font-weight:400}
+/* Volet étroit : le panneau se pose sur le document au lieu de le serrer. */
+@media (max-width:640px){body.hosted .side{position:absolute;inset:0 auto 0 0;z-index:5;border-right:0;box-shadow:var(--elevation-overlay,var(--elev))}}
 body:not(.hosted) #tabDocs{display:none}
 body.no-side .side{display:none}
 .rev{padding:12px 16px}
@@ -192,6 +255,17 @@ body.blanche #sheets .sheet{background:var(--doc-paper);color:var(--doc-ink)}
 #paper.pg .d-gap{display:inline-block;width:100%;vertical-align:top;pointer-events:none;user-select:none;-webkit-user-select:none}
 #paper.pg div.d-gap{display:block}
 body.blanche #paper .d-p.ink{color:var(--ink)}
+/* Un passage, retouché à même le texte ou par son style de caractère. */
+.d-nb{font-weight:normal}
+.d-ni{font-style:normal}
+#paper .d-ink{color:color-mix(in srgb,var(--ink) var(--ink-part,62%),var(--text-primary))}
+#paper .d-auto{color:var(--text-primary)}
+body.blanche #paper{--ink-part:100%;--noir-part:100%}
+#paper .d-noir{--ink-part:var(--noir-part,0%)}
+/* En Révision, qui a écrit se lit d'abord : un noir ou un gris ajouté prend la
+   teinte de son auteur, une couleur franche se voit. Barré, toujours la teinte. */
+body.v-revue #paper .ins:is(.d-ink:not(.d-vif),.d-auto){color:var(--rev-color)}
+body.v-revue #paper .del:is(.d-ink,.d-auto){color:color-mix(in srgb,var(--rev-color) 58%,var(--paper-bg))}
 #lnums{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;user-select:none;-webkit-user-select:none;color:var(--text-muted);font-family:"Times New Roman",serif}
 body.blanche #lnums{color:var(--doc-ink)}
 #lnums span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}
@@ -257,6 +331,10 @@ body.c-spot:not(.no-margin) .cmt:not(.on):not(.done){background:color-mix(in srg
 ::highlight(docx-find){background-color:var(--doc-find)}
 ::highlight(docx-findcur){background-color:var(--doc-find-cur)}
 ::highlight(docx-draft){background-color:var(--doc-note-on)}
+/* Le passage où agit une petite fenêtre, pendant qu'elle a le clavier. */
+::highlight(docx-held){background-color:color-mix(in srgb,var(--doc-sel) 30%,transparent)}
+/* ⌘ tenu (Ctrl hors du Mac) : un clic sur un lien l'ouvre. */
+body.d-follow #paper [data-link]{cursor:pointer}
 .chip{border-radius:6px;padding:0 4px;background:color-mix(in srgb,currentColor 7%,transparent);white-space:nowrap}
 .chip.fld{white-space:inherit;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .chip[data-field="page"],.chip[data-field="numpages"],.chip[data-field="sectionpages"]{background:none;padding:0}
@@ -521,17 +599,40 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 #leader.on{opacity:.55}
 
 /* ---- menus (modèle commun d'Atelier : sans bordure, ombre douce) ---- */
+/* En sombre, un fond de contrôle plein se confond avec une surface élevée : filets et fonds y sont translucides, comme sur la barre. */
+.menu,.pop,.find{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
 .menu{position:fixed;z-index:var(--z-popover,120);min-width:180px;max-height:60vh;overflow:auto;padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);opacity:0;transform:translateY(-4px);transition:opacity 120ms ease-out,transform 120ms ease-out;pointer-events:none}
 .menu.show{opacity:1;transform:none;pointer-events:auto}
-.mi{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;font-weight:400;color:var(--text-primary);text-align:left;cursor:pointer;white-space:nowrap}
+.mi{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;font-weight:400;color:var(--text-primary);text-align:left;cursor:pointer;white-space:nowrap}
+.mi-l{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.mi-l.pad{padding-left:22px}
+.mi-back{color:var(--text-secondary)}
 .mi:hover,.mi.kb,.mi:focus-visible{background:var(--bg-ctl,var(--surface-inset))}
-.mi-k{margin-left:auto;padding-left:16px;font-size:11px;color:var(--text-disabled,var(--muted2));font-variant-numeric:tabular-nums}
+.mi-k{margin-left:auto;padding-left:16px;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .mi svg{width:14px;height:14px;color:var(--text-secondary)}
 .mi.danger{color:var(--status-error)}
 .mi-head{padding:8px 8px 4px;font-size:11px;font-weight:500;color:var(--text-muted)}
 .mi:disabled{opacity:.45;cursor:default;background:transparent}
 .mi-sep{height:1px;margin:4px 8px;background:var(--border-subtle,var(--border))}
-.mi-h1{font-weight:600;font-size:15px;letter-spacing:-.01em}.mi-h2{font-weight:600;font-size:13px}.mi-h3{font-weight:500;font-size:13px;color:var(--text-secondary)}
+/* Un style, écrit comme il est dans le document. */
+.mi-look{overflow:hidden;text-overflow:ellipsis;line-height:32px}
+.mi-look i{margin-right:8px;font-style:inherit}
+.mi-look.in{padding-left:12px}
+.mi-look.caps{text-transform:uppercase;letter-spacing:.06em}
+.mi-look.tinted{color:color-mix(in srgb,var(--ink) 62%,var(--text-primary))}
+:root[data-scheme="light"] .mi-look.tinted{color:var(--ink)}
+/* Couleurs : des pastilles, des carrés pour un surlignage. */
+.mi-row.pal{display:grid;grid-template-columns:repeat(8,24px);gap:2px}
+.pal .mi.mi-cell{width:24px;height:24px;min-height:0}
+.pal i{width:16px;height:16px;border-radius:999px;background:var(--c);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text-primary) 14%,transparent)}
+.pal.sq i{border-radius:6px}
+/* Formats de liste : leurs trois premières lignes. */
+.mi-row.tiles{display:grid;grid-template-columns:repeat(3,64px);gap:4px;padding:4px 6px}
+.tiles .mi.mi-cell{flex-direction:column;align-items:stretch;gap:6px;width:64px;height:64px;padding:0 8px;box-shadow:inset 0 0 0 1px var(--border-subtle,var(--border))}
+.tiles .mi.mi-cell.cur{box-shadow:none}
+.tiles u{display:flex;align-items:center;gap:6px;height:10px;font:400 10px/1 'Times New Roman',serif;text-decoration:none}
+.tiles u::after{content:'';flex:1;height:2px;border-radius:999px;background:var(--border-strong,var(--border))}
+.tiles em{min-width:6px;font-style:normal}
 
 
 /* ---- surfaces élevées : bulle, recherche, signature, toast ---- */
@@ -543,6 +644,16 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 .pop.show{visibility:visible;opacity:1;transform:none;pointer-events:auto;transition:opacity 120ms ease-out,transform 120ms ease-out}
 .pop .c-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:12px}
 .pop label{display:block;font-size:12px;color:var(--text-muted)}
+/* Un champ et son nom, sur une ligne. */
+.pop .p-f{display:grid;grid-template-columns:48px minmax(0,1fr);align-items:center;gap:12px}
+.pop .p-f+.p-f{margin-top:8px}
+.pop .p-f input{margin:0}
+.pop .p-page{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.pop .p-page input{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.p-count{width:100%;border-spacing:0;font-size:12px;color:var(--text-muted)}
+.p-count :is(th,td){padding:4px 0;font-weight:400;text-align:left}
+.p-count td{text-align:right;font-variant-numeric:tabular-nums}
+.p-count .n td{color:var(--text-primary)}
 .pop input{width:100%;height:28px;margin-top:4px;padding:0 8px;border:0;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary);font:400 12px var(--ui-font)}
 /* Équation en LaTeX : titre, source, aperçu, deux boutons. */
 /* Équation (variante B « Ligne », 2026-11-16) : aperçu, champ d'une ligne et coche */
@@ -627,17 +738,19 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 /* ---- barre d'état ---- */
 #foot{display:flex;align-items:center;gap:16px;height:28px;padding:0 12px;background:var(--surface-header,transparent);border-top:1px solid var(--border-subtle,var(--border));font-size:11px;color:var(--text-muted);flex-shrink:0;white-space:nowrap;font-variant-numeric:tabular-nums}
 #foot .sp{flex:1}
-#foot>span{overflow:hidden;text-overflow:ellipsis}
+#foot>:not(.sp){flex-shrink:0}
 .sv{display:inline-flex;align-items:center;gap:4px}
 .sv svg{color:var(--status-success)}
-#who{height:20px;padding:0 4px;border:0;border-radius:6px;background:transparent;font-size:11px;color:var(--text-muted);cursor:pointer;transition:color 120ms ease-out}
-#who:hover{color:var(--text-primary)}
+#foot .fb{height:20px;margin:0 -6px;padding:0 6px;border:0;border-radius:6px;background:transparent;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+#foot .fb:hover{background:var(--surface-hover);color:var(--text-primary)}
+#foot .fb:empty{display:none}
+#foot .fb b{font-weight:400;color:var(--text-primary)}
 /* Ouvrir dans Word : action sur le fichier entier, posée à côté de l'état
    d'enregistrement ; pastille neutre (fond de contrôle, jamais d'accent). */
 #ftWord{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border:0;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));font-size:11px;color:var(--text-secondary);cursor:pointer;flex-shrink:0;transition:color 120ms ease-out,opacity 120ms ease-out}
 #ftWord:hover{color:var(--text-primary)}
 #ftWord:disabled{opacity:.6;cursor:default}
-/* Zoom : − pourcentage + ; le pourcentage remet « ajusté à la fenêtre ». */
+/* Zoom : − pourcentage + ; le pourcentage ouvre le menu des tailles. */
 .zoom{display:inline-flex;align-items:center;gap:2px}
 .zoom[hidden]{display:none}
 .z-step,.z-pct{display:inline-flex;align-items:center;justify-content:center;height:20px;border:0;border-radius:6px;background:transparent;color:var(--text-muted);cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
@@ -645,6 +758,7 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 .z-pct{min-width:44px;padding:0 4px;font-size:11px;font-variant-numeric:tabular-nums}
 .z-step:hover,.z-pct:hover{background:var(--surface-hover);color:var(--text-primary)}
 .z-pct.on{color:var(--text-secondary)}
+:is(.z-pct,#foot .fb).open{background:var(--press);color:var(--text-primary)}
 
 /* ---- tri des suivis et revue au clavier (2026-11-12) ----
    Le panneau prend la colonne de la marge ; la barre de revue flotte sous

@@ -1,0 +1,161 @@
+/* Le navigateur (BrowserTab.tsx) et sa page de nouvel onglet (BrowserHome.tsx).
+   La page web est une vue native posée sur .browser-body : rien de ce qui est
+   dessiné ici ne passe devant elle. */
+.browser-tab {
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-panel);
+}
+
+.browser-chrome { flex: none; min-width: 0; }
+
+/* La barre d'adresse prend la place ; l'étoile vit dedans, à droite. */
+.browser-address {
+  flex: 1 1 auto;
+  position: relative;
+  min-width: 0;
+  margin: 0 var(--sp-1);
+}
+
+.doc-bar .browser-url {
+  width: 100%;
+  height: var(--control-height-m);
+  padding: 0 32px 0 var(--sp-3);
+  border: 0;
+  background: var(--chrome-fill);
+  color: var(--doc-ink);
+  font-size: var(--fs-m);
+  text-overflow: ellipsis;
+  transition: color var(--motion-fast) var(--ease-out);
+}
+
+.doc-bar .browser-url::placeholder { color: var(--doc-ink3); opacity: 1; }
+
+.doc-bar .browser-star {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 0;
+  width: 24px;
+  height: 24px;
+}
+
+.doc-bar .browser-star svg { width: 14px; height: 14px; }
+
+/* Ce que l'on vient de faire de la page se lit à la place de l'adresse : une
+   notification de l'app resterait cachée derrière la page. */
+.browser-note {
+  position: absolute;
+  inset: 0 32px 0 var(--sp-3);
+  overflow: hidden;
+  color: var(--doc-ink);
+  line-height: var(--control-height-m);
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.browser-note[data-tone="busy"] { color: var(--doc-ink3); }
+.browser-note[data-tone="error"] { color: var(--status-error); }
+.browser-address[data-note] .browser-url { color: transparent; }
+.browser-address[data-note] .browser-url::placeholder { color: transparent; }
+
+/* La page a une sélection : le même bouton s'allume, rien ne bouge. */
+.doc-bar button.has-selection:not(:disabled) { color: var(--accent-text); }
+
+.browser-body {
+  flex: 1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Nouvel onglet : une seule colonne, à largeur de lecture. */
+.browser-home {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-5) var(--sp-3) var(--sp-8);
+}
+
+.browser-home-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.browser-section { display: flex; flex-direction: column; }
+
+.browser-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  padding-left: var(--sp-2);
+}
+
+.browser-section-head h2 {
+  margin: 0;
+  color: var(--eyebrow-color);
+  font-size: var(--eyebrow-size);
+  font-weight: var(--eyebrow-weight);
+  letter-spacing: var(--eyebrow-tracking);
+}
+
+.browser-section-head button { color: var(--text-muted); }
+.browser-section-head button:hover { color: var(--text-primary); }
+
+.browser-section > p {
+  margin: 0;
+  padding: var(--sp-1) var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-m);
+  line-height: 1.5;
+}
+
+.browser-link {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-s);
+  color: var(--text-primary);
+  font-size: var(--fs-l);
+  line-height: 32px;
+  text-align: left;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.browser-link:hover { background: var(--surface-hover); }
+
+.browser-link > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Le titre d'abord : c'est l'adresse qui s'abrège la première. */
+.browser-link-title { flex: 0 1 auto; }
+.browser-link > .browser-link-where { flex: 0 100 auto; color: var(--text-muted); font-size: var(--fs-m); }
+.browser-link > kbd { margin-left: auto; color: var(--text-muted); font: 400 var(--fs-m)/1 var(--font-chrome); }
+.browser-more { align-self: flex-start; margin: var(--sp-1) 0 0 -1px; color: var(--text-muted); }
+
+@container pane (max-width: 460px) {
+  .doc-bar .browser-wide { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doc-bar .browser-url, .browser-link { transition: none; }
+}

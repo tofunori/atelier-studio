@@ -32,7 +32,7 @@ describe('activité unique du tour', () => {
       const action = tool('action', 'inProgress', name);
       expect(status([codexUser, action, supervision('running')])).toEqual(status([codexUser, action]));
     }
-    expect(status([codexUser, supervision('running'), { kind: 'permission', requestId: 'p', toolName: 'Bash', answered: null }]).kind).toBe('waiting');
+    expect(status([codexUser, supervision('running'), { kind: 'interaction', requestId: 'p', interactionType: 'approval', title: 'Exécution de commande', state: 'pending' }]).kind).toBe('waiting');
   });
   it('la reprise et une sonde périmée ne remplacent pas la rédaction', () => {
     const writing: AgentEvent = { kind: 'streaming', text: 'La réponse', meta: { ...codexUser.meta!, eventId: 'writing', sequence: 5, ts: 5000 } };
@@ -87,7 +87,7 @@ describe('activité unique du tour', () => {
     expect(status([user,event]).kind).toBe(childState==='inprogress'?'action':'thinking');
   });
   it('ne confond pas attente humaine et exécution', () => {
-    expect(status([user,tool('x'),{kind:'permission',requestId:'p',toolName:'Bash',answered:null}]).kind).toBe('waiting');
+    expect(status([user,tool('x'),{kind:'interaction',requestId:'p',interactionType:'approval',title:'Exécution de commande',state:'pending'}]).kind).toBe('waiting');
   });
   it.each(['failed','interrupted','cancelled','denied'])('conserve le résultat %s comme détail sans terminer le tour', state => {
     expect(status([user,tool('x',state)]).kind).toBe('thinking');

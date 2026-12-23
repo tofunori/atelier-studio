@@ -18,8 +18,8 @@ describe("project folders dialog", () => {
     }
     renderUi(<Harness/>);
     await waitFor(() => expect(screen.getByRole("dialog").getAttribute("data-slot")).toBe("dialog-content"));
-    fireEvent.click(screen.getByRole("combobox", { name: "Accès Codex" }));
-    const option = await screen.findByRole("option", { name: "Lecture et écriture" });
+    fireEvent.click(screen.getByRole("combobox", { name: "Accès de Codex à Data" }));
+    const option = await screen.findByRole("option", { name: "Écriture" });
     expect(screen.getByRole("dialog").closest('[data-slot="dialog-viewport"]')).toContainElement(option);
     fireEvent.click(option);
     fireEvent.keyDown(option, { key: "Enter" });
@@ -30,16 +30,31 @@ describe("project folders dialog", () => {
     function Harness() { const [value, setValue] = useState<ProjectFolders>({ mainGallery: true, folders: [] }); return <ProjectFoldersDialog root="/main" value={value} onChange={next => { changes(next); setValue(next); }} onClose={() => {}}/>; }
     renderUi(<Harness/>);
     await waitFor(() => expect(screen.getByRole("dialog").getAttribute("data-slot")).toBe("dialog-content"));
-    expect(screen.getByRole("dialog", { name: "Dossiers du projet" })).toBeVisible();
-    expect(document.querySelector(".project-folders-help")).not.toHaveAttribute("open");
+    expect(screen.getByRole("dialog", { name: "Réglages du projet" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Ajouter un dossier" }));
     await waitFor(() => expect(changes).toHaveBeenCalled());
     expect(changes.mock.calls[0][0].folders[0]).toMatchObject({ path: "/data", access: "read", gallery: true });
-    fireEvent.click(screen.getAllByRole("checkbox")[1]);
+    fireEvent.click(screen.getByRole("switch", { name: "Montrer data dans la galerie" }));
     expect(changes.mock.calls.slice(-1)[0][0].folders[0]).toMatchObject({ access: "read", gallery: false });
-    fireEvent.click(screen.getByRole("button", { name: "Dissocier le dossier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dissocier data" }));
     expect(changes.mock.calls.slice(-1)[0][0].folders).toEqual([]);
     expect(open).toHaveBeenCalledTimes(1);
+  });
+  it("laisse taper une espace dans le nom d'un dossier, et l'enregistre en sortant du champ", async () => {
+    setLanguage("fr"); const changes = vi.fn();
+    function Harness() {
+      const [value, setValue] = useState<ProjectFolders>({ mainGallery: true, folders: [{ path: "/data", name: "Data", access: "read", gallery: true }] });
+      return <ProjectFoldersDialog root="/main" value={value} onChange={next => { changes(next); setValue(next); }} onClose={() => {}}/>;
+    }
+    renderUi(<Harness/>);
+    await waitFor(() => expect(screen.getByRole("dialog").getAttribute("data-slot")).toBe("dialog-content"));
+    const name = screen.getByDisplayValue("Data");
+    fireEvent.change(name, { target: { value: "Données " } });
+    expect(name).toHaveValue("Données ");
+    fireEvent.change(name, { target: { value: "Données brutes" } });
+    expect(changes).not.toHaveBeenCalled();
+    fireEvent.blur(name);
+    expect(changes.mock.calls.slice(-1)[0][0].folders[0]).toMatchObject({ path: "/data", name: "Données brutes" });
   });
   it("édite la revue et l'échéance de la carte du projet", async () => {
     setLanguage("fr"); const patch = vi.fn();

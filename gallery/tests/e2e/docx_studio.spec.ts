@@ -263,6 +263,7 @@ test('docx: accepter, refuser, commenter, répondre et annuler depuis la marge',
 
   // Annoter depuis la capsule commune d'Atelier : une boîte s'ouvre sous le
   // passage, ⌘Entrée en fait un commentaire Word signé dans la marge.
+  await page.locator('.d-p[data-idx="4"]').scrollIntoViewIfNeeded();
   await select(page, 4, "fin d'été");
   await expect(page.locator('#selbar.atelier-selection')).toBeVisible();
   await page.locator('#selbar [aria-label="Annoter"]').click();
@@ -1388,6 +1389,8 @@ test("docx: une figure prise à la main : taille par un coin, texte de remplacem
   await page.keyboard.press('Enter');
   await expect.poll(async () => (await seg())!.alt).toBe('Fraction de glace par zone, 2019');
   await expect(img).toHaveAttribute('alt', 'Fraction de glace par zone, 2019');
+  // Entrée valide le champ, sans s'écrire dans la page qui reprend le clavier.
+  expect((await disk(page, project)).paragraphs.length).toBe(m0.paragraphs.length);
 
   // Alignement : la coche suit.
   await page.locator('#figui .fg-cap [data-act="more"]').click();
@@ -1411,7 +1414,7 @@ test('docx: lignes et colonnes de tableau depuis la barre', async ({page, projec
   await open(page, project);
   const cells = async () => (await disk(page, project)).paragraphs.filter(p => (p as {cell?: number[]}).cell).length;
   await caretAfter(page, 6, 'Zone');
-  await page.locator('#btnInsert').click();
+  await page.locator('#ddTable').click();
   await page.locator('.menu.show .mi', {hasText: 'Insérer une ligne en dessous'}).click();
   await expect.poll(cells).toBe(6);
   // Le curseur est dans la nouvelle ligne : on y écrit, en suivi.
@@ -1423,11 +1426,11 @@ test('docx: lignes et colonnes de tableau depuis la barre', async ({page, projec
   await expect(page.locator(`#cards .it.grp[data-ids~="${row.id}"]`)).toHaveCount(1);
 
   await caretAfter(page, 8, 'Z4');
-  await page.locator('#btnInsert').click();
+  await page.locator('#ddTable').click();
   await page.locator('.menu.show .mi', {hasText: 'Insérer une colonne à droite'}).click();
   await expect.poll(cells).toBe(9);
   await expect(page.locator('#toast')).toContainText('Word ne suit pas les colonnes');
-  await page.locator('#btnInsert').click();
+  await page.locator('#ddTable').click();
   await page.locator('.menu.show .mi', {hasText: 'Supprimer la colonne'}).click();
   await expect.poll(cells).toBe(6);
 });
@@ -1806,8 +1809,9 @@ test('docx: zoom au curseur et aux touches, retour à la largeur du panneau', as
   await expect.poll(pt).toBeCloseTo((4 / 3) * (before + 10) / 100, 3);
   await page.keyboard.press('ControlOrMeta+Minus');
   await expect(label).toHaveText(`${before} %`);
-  // Le pourcentage remet la page à la largeur du panneau.
+  // Le menu du pourcentage remet la page à la largeur du panneau.
   await label.click();
+  await page.locator('.menu.show .mi', {hasText: 'Largeur de page'}).click();
   await expect(label).toHaveClass(/on/);
 });
 
@@ -1818,7 +1822,7 @@ test('docx: au zoom, seule la page change de taille, la marge de revue reste en 
   await expect(cards).toBeVisible();
   const box = async () => (await cards.boundingBox())!;
   const pageWidth = () => page.locator('#paper').evaluate((el) => el.getBoundingClientRect().width);
-  await page.locator('#foot .z-pct').click();
+  await page.keyboard.press('ControlOrMeta+0');
   await page.locator('#foot [data-z="out"]').click();
   const before = await box();
   const w0 = await pageWidth();
@@ -1869,6 +1873,14 @@ test('docx: le bouton Commentaires ferme la marge, le choix tient au rechargemen
 });
 
 test('docx: dans l\'app, le bouton Commentaires élargit le panneau de la place de la marge et le rend en la fermant', async ({page, project}) => {
+  // L'image qui coupe les feuilles arrive toujours après la demande de place :
+  // l'ordre où la page, encore sans barre de défilement, demandait 6 px de
+  // moins et s'ouvrait à 84 %.
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => cb.name === 'runLines' ? -setTimeout(() => raf(cb), 60) : raf(cb);
+    window.cancelAnimationFrame = (id) => { if (id < 0) clearTimeout(-id); else caf(id); };
+  });
   // L'hôte joue le rôle de l'app : il élargit l'iframe de ce qu'elle demande.
   const src = `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(project.doc)}`;
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
@@ -1980,6 +1992,11 @@ test('docx: dans l\'app, un seul panneau : Plan et Commentaires suivent la surfa
   expect(await page.evaluate(() => (window as unknown as {got: {type: string}[]}).got.some((m) => m.type === 'atelier-docs-panel-count'))).toBe(true);
   await tell(false, 'plan');
   await expect(body).toHaveClass(/\bno-side\b/);
+  // Volet étroit : le panneau se pose sur le document, qui garde sa largeur.
+  await page.locator('#f').evaluate((f: HTMLIFrameElement) => { f.style.width = '520px'; });
+  await tell(true, 'plan');
+  await expect(body).not.toHaveClass(/\bno-side\b/);
+  await expect.poll(async () => (await frame.locator('.main').boundingBox())!.width).toBe(520);
 });
 
 // ---------------------------------------------------------------- tri des suivis
@@ -2352,6 +2369,79 @@ test("docx: en suivi, effacer le texte d'origine le barre aussitôt ; effacer sa
   expect(errors).toEqual([]);
 });
 
+/** Sélection de la fin de `from` (paragraphe `a`) à la fin de `to` (paragraphe `b`). */
+async function selectAcross(page: Page, a: number, from: string, b: number, to: string) {
+  await page.evaluate(([i, x, j, y]) => {
+    const end = (idx: number, needle: string) => {
+      const walker = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${idx}"]`)!, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+        const k = t.data.indexOf(needle);
+        if (k >= 0) return [t, k + needle.length] as const;
+      }
+      throw new Error(`introuvable : ${needle}`);
+    };
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.setBaseAndExtent(...end(i, x), ...end(j, y));
+  }, [a, from, b, to] as const);
+}
+
+test("docx: ce qu'on tape pendant qu'un geste attend le serveur se fait à son tour, sans figer la page", async ({page, project}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await open(page, project);
+  await page.locator('#btnTrack').click(); // sans suivi : le texte part vraiment
+  await expect(page.locator('#btnTrack')).toHaveAttribute('aria-pressed', 'false');
+  const hold = await holdOps(page);
+  await selectAcross(page, 2, 'retenu ici', 3, 'Ces valeurs');
+  await page.keyboard.press('Backspace');
+  await expect.poll(hold.count).toBe(1);
+  // Chaque touche part de la place que laisse la précédente.
+  for (const key of ['Enter', 'a', 'Backspace', 'b', 'Delete', 'Tab']) await page.keyboard.press(key);
+  hold.release();
+  await expect(page.locator('.d-p[data-idx="3"]')).toContainText('sont systématiquement');
+  await expect.poll(async () => (await disk(page, project)).paragraphs.slice(2, 4).map(p => p.text)).toEqual([
+    'Le seuil de 0,6 retenu ici',
+    'b\tsont systématiquement inférieures à celles du produit MCD43A3,',
+  ]);
+  await expect(page.locator('#foot')).toContainText('Enregistré');
+  expect(errors).toEqual([]);
+});
+
+test('docx: couper puis coller aussitôt remet le texte tel quel, même si le serveur tarde', async ({page, project}) => {
+  await open(page, project);
+  await page.locator('#btnTrack').click();
+  await expect(page.locator('#btnTrack')).toHaveAttribute('aria-pressed', 'false');
+  const texts = async () => (await disk(page, project)).paragraphs.map(p => p.text);
+  const before = await texts();
+  const hold = await holdOps(page);
+  await selectAcross(page, 2, 'retenu ici', 3, 'Ces valeurs');
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    for (const type of ['cut', 'paste']) document.querySelector('#paper')!.dispatchEvent(new ClipboardEvent(type, {clipboardData: dt, bubbles: true, cancelable: true}));
+  });
+  hold.release();
+  await expect.poll(hold.count).toBe(2);
+  await expect(page.locator('#foot')).toContainText('Enregistré');
+  await expect.poll(texts).toEqual(before);
+});
+test('docx: « Remplacer » pressé deux fois sans attendre change deux passages et rien autour', async ({page, project}) => {
+  await open(page, project);
+  const texts = async () => (await disk(page, project)).paragraphs.map(p => p.text);
+  let left = 2;
+  const want = (await texts()).map(t => t.replace(/pixels/gi, w => (left-- > 0 ? 'px' : w)));
+  const hold = await holdOps(page);
+  await page.locator('#paper').focus();
+  await page.keyboard.press('ControlOrMeta+f');
+  await page.keyboard.type('pixels');
+  await expect(page.locator('#fN')).toHaveText(/^1 sur \d+$/);
+  await page.locator('#fMore').click();
+  await page.locator('#fR').fill('px');
+  for (let k = 0; k < 2; k++) await page.locator('#fR').press('Enter');
+  hold.release();
+  await expect.poll(hold.count).toBe(2);
+  await expect(page.locator('#foot')).toContainText('Enregistré');
+  await expect.poll(texts).toEqual(want);
+});
 test("docx: un refus du serveur (409, Word ouvert) rend la saisie et remet l'écran à l'état du fichier", async ({page, project}) => {
   await open(page, project);
   const before = (await disk(page, project)).paragraphs[2].text;
@@ -2377,6 +2467,8 @@ test("docx: un refus du serveur (409, Word ouvert) rend la saisie et remet l'éc
   await expect(page.locator('#toast')).toHaveClass(/err/);
   await expect.poll(() => shownText(page, 2)).toBe(before);
   expect((await disk(page, project)).paragraphs[2].text).toBe(before);
+  // Plus rien n'est en route : le pied ne reste pas sur « Enregistrement… ».
+  await expect(page.locator('#ftSave')).toHaveText('Enregistré');
   // Word ouvert (423) sur une Entrée suivie de frappe : même chose.
   status = 423;
   hold();

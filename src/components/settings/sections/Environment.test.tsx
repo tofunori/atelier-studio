@@ -68,9 +68,9 @@ describe("Section Environnement", () => {
     relay(setupStatus([CLAUDE_READY, CODEX_LOGGED_OUT]));
     relay({ type: "environmentStatus", tools: TOOLS });
 
-    expect(within(row("Claude Code")).getByText(t("setup.ready"))).toBeInTheDocument();
+    expect(within(row("Claude Code")).getByText(t("settings.setup-auth-ready"))).toBeInTheDocument();
     expect(within(row("Claude Code")).getByText("2.1.283")).toBeInTheDocument();
-    expect(within(row("Codex")).getByText(t("setup.login-needed"))).toBeInTheDocument();
+    expect(within(row("Codex")).getByText(t("settings.setup-auth-login"))).toBeInTheDocument();
     for (const title of ["Homebrew", t("setup.tool-git-title"), "LaTeX", "Zotero"]) {
       expect(row(title)).toBeInTheDocument();
     }
@@ -168,7 +168,7 @@ describe("Section Environnement", () => {
       fireEvent.click(within(fallback).getByRole("button", { name: t("action.copy") }));
     });
     expect(writeText).toHaveBeenCalledWith("curl -fsSL https://claude.ai/install.sh | bash");
-    expect(within(fallback).getByRole("button", { name: t("setup.copied") })).toBeInTheDocument();
+    expect(within(fallback).getByRole("button", { name: t("action.copy-done") })).toBeInTheDocument();
 
     fireEvent.click(within(fallback).getByRole("button", { name: t("setup.open-terminal") }));
     expect(openPath).toHaveBeenCalledWith("/System/Applications/Utilities/Terminal.app");

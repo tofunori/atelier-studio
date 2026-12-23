@@ -1,6 +1,7 @@
 import { ChevronLeftIcon, GitBranchIcon, CheckIcon, CircleAlertIcon, LoaderCircleIcon, CircleSlashIcon } from "lucide-react";
 import { useState } from "react";
 import type { AgentEvent } from "../../lib/ws";
+import { fmtToolDur } from "../../lib/duration";
 import { t } from "../../lib/i18n";
 import { cn } from "../../lib/utils";
 import { normalizeMathDelimiters } from "../../lib/markdown";
@@ -8,7 +9,7 @@ import { ScrollArea } from "../shadcn/scroll-area";
 import { Separator } from "../shadcn/separator";
 import { ActivityDisclosure, Button, RowButton } from "../ui";
 import { MdBody, MD_COMPONENTS, MD_COMPONENTS_STREAMING, useMdPlugins } from "./md";
-import { Tick, ToolGlyph, ToolStateGlyph, activityIconForAction, fmtToolDur } from "./toolPresentation";
+import { Tick, ToolGlyph, ToolStateGlyph, activityIconForAction } from "./toolPresentation";
 import { LiveClock } from "./LiveClock";
 import { agentTitle, agentToolLabel, currentAgentActivity, liveStatusMessage, opaqueAgentText, statusLabel, subagentTranscript } from "./agentText";
 

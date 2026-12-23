@@ -1,7 +1,7 @@
 /* Barre de chat du mode lecture (CHAT-05 / TRANS-19) : surface élevée de
    l'app — fond --surface-overlay, ombre --elevation-overlay, sans bordure ni
    flou — et couleurs du thème, plus aucune valeur en dur. */
-.reading-chat-overlay,.reading-annotation-queue{position:fixed;inset:auto;box-sizing:border-box;z-index:var(--z-popover);color:var(--text-primary);background:var(--surface-overlay);border:0;box-shadow:var(--elevation-overlay);font:var(--fs-body)/1.5 var(--ui-font);margin:0;left:50%;transform:translateX(-50%)}
+.reading-chat-overlay,.reading-annotation-queue{position:fixed;inset:auto;box-sizing:border-box;z-index:var(--z-popover);color:var(--text-primary);background:var(--surface-overlay);--shade-bg:var(--surface-overlay);border:0;box-shadow:var(--elevation-overlay);font:var(--fs-body)/1.5 var(--ui-font);margin:0;left:50%;transform:translateX(-50%)}
 .reading-chat-overlay{bottom:20px;width:min(620px,calc(100vw - 32px));border-radius:var(--radius-surface);padding:0;overflow:hidden}
 .reading-annotation-queue{top:64px;display:flex;gap:12px;align-items:center;padding:8px 12px 8px 16px;border-radius:var(--radius-pill);max-width:calc(100vw - 24px);color:var(--text-secondary)}
 .reading-chat-overlay[popover]:not(:popover-open),.reading-annotation-queue[popover]:not(:popover-open){display:none}
@@ -10,7 +10,7 @@
 .reading-chat-overlay .reading-latest-toggle:hover{color:var(--text-primary)}
 .reading-latest-toggle span{flex:1}
 .reading-latest-toggle .ui-disclosure-chevron{width:var(--icon-s);height:var(--icon-s)}
-.reading-latest-response{max-height:min(40vh,360px);overflow:auto;padding:4px 16px 12px;overflow-wrap:anywhere;user-select:text;color:var(--text-secondary)}
+.reading-latest-response{max-height:min(40vh,360px);overflow:auto;padding:8px 16px 12px;overflow-wrap:anywhere;user-select:text;color:var(--text-secondary);--chat-fs:var(--fs-body);--chat-lh:1.5;--shade-bg:var(--surface-overlay)}
 .reading-latest-response pre{overflow:auto}
 .reading-latest-response a{color:var(--accent-text)}
 .reading-chat-input{display:flex;align-items:center;gap:12px;padding:8px 12px}

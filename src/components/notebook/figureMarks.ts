@@ -28,6 +28,17 @@ export interface FigureMark {
 
 export const NOTEBOOK_FIGURE_TO_CHAT_EVENT = "notebook-figure-to-chat";
 
+/** Ce que reçoit l'app : la figure avec ses marques dessinées, le texte pour
+ *  l'agent, et les notes à montrer dans le message. L'app pose `accepted` quand
+ *  elle a pu confier l'image au serveur. */
+export interface NotebookFigureToChat {
+  dataURL: string;
+  name: string;
+  text: string;
+  notes: { n: number; text: string }[];
+  accepted?: boolean;
+}
+
 const MIN_SIZE = 3;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 

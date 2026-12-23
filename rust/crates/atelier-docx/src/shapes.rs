@@ -125,10 +125,11 @@ pub struct TextPara {
 #[derive(Serialize, Debug, Clone, PartialEq, Default)]
 pub struct TextRun {
     pub text: String,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub b: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub i: bool,
+    /// Gras et italique : absent, comme le paragraphe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub i: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub u: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -938,7 +939,8 @@ fn para(p: Node, cx: &Cx) -> TextPara {
     let mut runs: Vec<TextRun> = Vec::new();
     // Champs ouverts : vrai tant qu'on lit leur instruction (cachée).
     let mut fields: Vec<bool> = Vec::new();
-    inline(p, cx, &mut runs, &mut fields, 0);
+    let look = cx.styles.paragraph(p);
+    inline(p, cx, &look, &mut runs, &mut fields, 0);
     let mut merged: Vec<TextRun> = Vec::new();
     for r in runs {
         match merged.last_mut() {
@@ -946,10 +948,10 @@ fn para(p: Node, cx: &Cx) -> TextPara {
             _ => merged.push(r),
         }
     }
-    TextPara { look: cx.styles.paragraph(p), num: cx.number(p), runs: merged }
+    TextPara { look, num: cx.number(p), runs: merged }
 }
 
-fn inline(node: Node, cx: &Cx, runs: &mut Vec<TextRun>, fields: &mut Vec<bool>, depth: usize) {
+fn inline(node: Node, cx: &Cx, look: &Look, runs: &mut Vec<TextRun>, fields: &mut Vec<bool>, depth: usize) {
     for c in node.children().filter(|n| n.is_element()) {
         let (ns, name) = (c.tag_name().namespace(), local(c));
         if ns == Some(M) && (name == "oMath" || name == "oMathPara") {
@@ -963,24 +965,15 @@ fn inline(node: Node, cx: &Cx, runs: &mut Vec<TextRun>, fields: &mut Vec<bool>, 
             continue;
         }
         match name {
-            "r" => run(c, cx, runs, fields),
-            "ins" | "moveTo" | "hyperlink" | "smartTag" | "customXml" | "fldSimple" | "sdt" | "sdtContent" | "dir" | "bdo" if depth < MAX_DEPTH => inline(c, cx, runs, fields, depth + 1),
+            "r" => run(c, cx, look, runs, fields),
+            "ins" | "moveTo" | "hyperlink" | "smartTag" | "customXml" | "fldSimple" | "sdt" | "sdtContent" | "dir" | "bdo" if depth < MAX_DEPTH => inline(c, cx, look, runs, fields, depth + 1),
             // Suppressions en suivi : hors du texte courant.
             _ => {}
         }
     }
 }
 
-fn run(r: Node, cx: &Cx, runs: &mut Vec<TextRun>, fields: &mut Vec<bool>) {
-    let rpr = w_child(r, "rPr");
-    let f = crate::walk::fmt_of(rpr);
-    let cs = f.style.as_deref().map(|id| cx.styles.character(id)).unwrap_or_default();
-    let color = rpr
-        .and_then(|n| w_child(n, "color"))
-        .and_then(|n| w_attr(n, "val"))
-        .filter(|v| is_hex(v))
-        .map(str::to_ascii_uppercase)
-        .or(cs.color.filter(|c| is_hex(c)));
+fn run(r: Node, cx: &Cx, look: &Look, runs: &mut Vec<TextRun>, fields: &mut Vec<bool>) {
     let mut text = String::new();
     for c in r.children().filter(|n| n.is_element() && n.tag_name().namespace() == Some(W)) {
         let shown = fields.iter().all(|instr| !instr);
@@ -1007,18 +1000,20 @@ fn run(r: Node, cx: &Cx, runs: &mut Vec<TextRun>, fields: &mut Vec<bool>) {
     if text.is_empty() {
         return;
     }
+    let s = crate::model::plain_seg(crate::walk::fmt_of(w_child(r, "rPr")), look, cx.styles);
     runs.push(TextRun {
         text,
-        b: f.b || cs.b == Some(true),
-        i: f.i || cs.i == Some(true),
-        u: f.u,
-        strike: f.strike,
-        sup: f.sup,
-        sub: f.sub,
-        font: f.font.or(cs.font),
-        size: f.size.map(|s| s as f32 / 2.0).or(cs.size),
-        color,
-        highlight: f.highlight,
+        b: s.b,
+        i: s.i,
+        u: s.u,
+        strike: s.strike,
+        sup: s.sup,
+        sub: s.sub,
+        font: s.font,
+        size: s.size,
+        // L'encre ordinaire est noire sur un dessin.
+        color: s.color.map(|c| if c == "auto" { "000000".into() } else { c }),
+        highlight: s.highlight,
     });
 }
 
@@ -1156,7 +1151,7 @@ fn lay_out(text: &[TextPara], width: f32) -> (Vec<Line<'_>>, f32) {
         }
         for r in &p.runs {
             let size = run_size(r, default);
-            let em = |s: &str| s.chars().map(char_em).sum::<f32>() * size * if r.b || p.look.b == Some(true) { 1.07 } else { 1.0 };
+            let em = |s: &str| s.chars().map(char_em).sum::<f32>() * size * if r.b.or(p.look.b) == Some(true) { 1.07 } else { 1.0 };
             // Mots et blancs, tour à tour ; un saut de ligne ferme la ligne.
             let mut rest = r.text.as_str();
             while !rest.is_empty() {
@@ -1314,10 +1309,10 @@ fn draw_part(svg: &mut String, part: &Part, ox: f32, oy: f32, pictures: &Picture
                 if (size - l.size).abs() > 0.01 {
                     let _ = write!(svg, r#" font-size="{size:.2}""#);
                 }
-                if r.b || l.look.b == Some(true) {
+                if r.b.or(l.look.b) == Some(true) {
                     svg.push_str(r#" font-weight="bold""#);
                 }
-                if r.i || l.look.i == Some(true) {
+                if r.i.or(l.look.i) == Some(true) {
                     svg.push_str(r#" font-style="italic""#);
                 }
                 if r.u || r.strike {
@@ -1534,7 +1529,7 @@ mod tests {
         assert_eq!((s.wrap, s.w, s.h), ("inline", 100.0, 50.0));
         assert_eq!(s.text(), "Page 3 ajouté");
         let runs = &s.parts[0].text[0].runs;
-        assert_eq!((runs.len(), runs[1].b, runs[1].size), (2, true, Some(14.0)));
+        assert_eq!((runs.len(), runs[1].b, runs[1].size), (2, Some(true), Some(14.0)));
         // Sans trait ni fond déclarés, ni style : rien n'est dessiné autour du texte.
         assert_eq!((s.parts[0].fill.as_deref(), s.parts[0].line.as_deref()), (None, None));
     }

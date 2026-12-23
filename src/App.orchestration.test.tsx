@@ -24,7 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialogMock);
-const openerMock = vi.hoisted(() => ({ openPath: vi.fn(async () => {}) }));
+const openerMock = vi.hoisted(() => ({ openPath: vi.fn(async () => {}), openUrl: vi.fn(async (_url: string) => {}) }));
 vi.mock("@tauri-apps/plugin-opener", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/plugin-opener")>()),
   ...openerMock,
@@ -37,6 +37,7 @@ vi.mock("./lib/notify", () => ({
 
 import App from "./App";
 import { t } from "./lib/i18n";
+import { automationText } from "./components/automations/automationText";
 import { renderUi, resetTestState } from "./test/render";
 import { FakeWS, flushMicrotasks } from "./test/fixtures/sidecar";
 import {
@@ -792,8 +793,8 @@ describe("orchestration App — caractérisation", () => {
     expect(screen.queryByText(t("highlights.empty"))).toBeNull();
   });
 
-  it("ouvre les automatisations dans le panneau latéral sans remplacer le workspace", async () => {
-    await mountApp();
+  it("ouvre les automatisations dans la colonne sans remplacer le workspace", async () => {
+    const { sock } = await mountApp();
 
     // colonne unifiée : Automatisations est une rangée nommée en tête de colonne
     await act(async () => {
@@ -806,14 +807,17 @@ describe("orchestration App — caractérisation", () => {
       await flushMicrotasks(4);
     });
 
-    expect(document.querySelector(".automation-panel")).toBeTruthy();
+    // rien tant que le serveur n'a pas répondu : une liste pas encore lue n'est pas vide
+    expect(screen.queryByText(automationText().empty)).toBeNull();
+    await push(sock, { type: "automations", automations: [] });
+    expect(screen.getByText(automationText().empty)).toBeTruthy();
+    // la colonne n'a pas bougé : le projet, la recherche et les rangées y sont
+    expect(document.querySelector(".side-fixed .pnav-search")).toBeTruthy();
     expect(document.querySelector(".main-card .app")).toBeTruthy();
-    expect(screen.getByText(t("automations.empty"))).toBeTruthy();
 
-    fireEvent.click(screen.getAllByRole("button", { name: t("automations.create") })[0]);
+    fireEvent.click(screen.getByRole("button", { name: automationText().create }));
     await act(async () => { await flushMicrotasks(4); });
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByText(t("automations.new"))).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: automationText().create })).toBeTruthy();
     expect(document.querySelector(".main-card .app")).toBeTruthy();
     expect(document.querySelector("#workspace-inspector-host")).toBeNull();
   });
@@ -829,13 +833,16 @@ describe("orchestration App — caractérisation", () => {
       await flushMicrotasks(4);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Autres actions" }));
+    fireEvent.click(within(document.querySelector(".rail") as HTMLElement).getByRole("button", { name: t("rail.more") }));
     await act(async () => {
       await vi.dynamicImportSettled();
       await flushMicrotasks(4);
     });
     fireEvent.click(screen.getByRole("menuitem", { name: t("view.highlights") }));
-    await act(async () => { await flushMicrotasks(2); });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await flushMicrotasks(4);
+    });
 
     expect(document.querySelector(".side-fixed")).toBeTruthy();
     expect(screen.getByText(t("highlights.empty"))).toBeTruthy();
@@ -991,7 +998,7 @@ describe("orchestration App — caractérisation", () => {
     await selectThread(sock,"Fil A — albédo");
     await push(sock,{type:'sendReceipt',clientMessageId:'notice-test',threadId:'thread-A',status:'uncertain'});
     expect(document.querySelector('.chat-notice-line')).not.toBeNull();
-    fireEvent.click(screen.getByRole('button',{name:'Vérifier l’état'}));
+    fireEvent.click(screen.getByRole('button',{name:t('notice.check')}));
     expect(sock.sent.map(value=>JSON.parse(value)).filter(message=>message.type==='receiptStatus').slice(-1)[0]?.clientMessageId).toBe('notice-test');
     expect(sock.sent.map(value=>JSON.parse(value)).some(message=>message.type==='send')).toBe(false);
     await push(sock,{type:'sendReceipt',clientMessageId:'notice-test',threadId:'thread-A',status:'received'});
@@ -1003,7 +1010,7 @@ describe("orchestration App — caractérisation", () => {
     await pushThreads(sock);
     await selectThread(sock,"Fil A — albédo");
     await push(sock,{type:'sendReceipt',clientMessageId:'dismiss-test',threadId:'thread-A',status:'uncertain'});
-    fireEvent.click(screen.getByRole('button',{name:'Retirer l’alerte du chat'}));
+    fireEvent.click(screen.getByRole('button',{name:t('notice.dismiss')}));
     expect(document.querySelector('.chat-notice-line')).toBeNull();
     expect(sock.sent.map(value=>JSON.parse(value)).some(message=>message.type==='send')).toBe(false);
   });
@@ -1061,13 +1068,20 @@ describe("orchestration App — caractérisation", () => {
       await flushMicrotasks(4);
     });
 
-    // la pilule du composer affiche le nom sans extension (citeLabel) ;
-    // l'image ne s'affiche plus en vignette mais via le zoom (plan 050 P2)
+    // la pilule du composer affiche le nom sans extension (citeLabel) ; un
+    // clic ouvre la figure en grand dans la visionneuse de l'app
     expect(screen.getByText("fig3_spatial")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: t("context.preview-image", { name: "fig3_spatial.png" }) }));
-    const preview = screen.getByRole("img", { name: "fig3_spatial.png" }) as HTMLImageElement;
-    expect(preview.src).toBe("http://127.0.0.1:18790/fig3_spatial.png");
-    fireEvent.click(screen.getByRole("button", { name: t("context.close-image-preview") }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: t("picture.enlarge-name", { name: "fig3_spatial.png" }) }));
+      await vi.dynamicImportSettled();
+      await flushMicrotasks(4);
+    });
+    expect(screen.getByTestId("viewer").querySelector("img")!.src).toBe("http://127.0.0.1:18790/fig3_spatial.png");
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(screen.queryByTestId("viewer")).toBeNull();
     expect(postMessage).toHaveBeenCalledWith({
       type: "atelier-add-to-chat-ack",
       nonce,
@@ -1166,6 +1180,27 @@ describe("orchestration App — caractérisation", () => {
     expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/pdfannot') && init?.method === 'POST')).toHaveLength(0);
   });
 
+  it("ouvre le lien d'un document dans le navigateur de l'ordinateur, et dit pourquoi s'il ne s'ouvre pas", async () => {
+    await mountApp();
+    const iframe = document.querySelector("iframe")!;
+    const nonce = new URLSearchParams(new URL(iframe.src).hash.slice(1)).get("atelier_nonce");
+    const follow = (url: string) => act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        origin: "http://127.0.0.1:18790", source: iframe.contentWindow, data: { type: "atelier-open-url", nonce, url },
+      }));
+      await flushMicrotasks(4);
+    });
+    await follow("https://exemple.ca/releve");
+    expect(openerMock.openUrl.mock.calls).toEqual([["https://exemple.ca/releve"]]);
+    // Ni fichier ni programme : un document n'ouvre que le web et le courriel.
+    await follow("file:///etc/passwd");
+    expect(openerMock.openUrl).toHaveBeenCalledTimes(1);
+    const said = vi.spyOn((await import("sonner")).toast, "error");
+    openerMock.openUrl.mockRejectedValueOnce(new Error("aucun navigateur"));
+    await follow("mailto:marie.roy@exemple.ca");
+    expect(said.mock.calls[0]?.[0]).toContain("aucun navigateur");
+  });
+
   it("garde le texte de lecture si la mention d'agent est refusée", async () => {
     const {sock}=await mountApp();
     await pushThreads(sock);
@@ -1179,7 +1214,7 @@ describe("orchestration App — caractérisation", () => {
     // L'overlay est chargé à la première ouverture ; laisser terminer l'import
     // et le rendu Suspense avec les minuteries simulées de cette suite.
     await act(async()=>{await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(300);});
-    const input=screen.getByRole('textbox',{name:'Écrire au chat depuis la lecture'});
+    const input=screen.getByRole('textbox',{name:t('reading.write-label')});
     fireEvent.change(input,{target:{value:'@codex Vérifie ce passage'}});
     fireEvent.submit(input.closest('form')!);
     await act(async()=>{await flushMicrotasks(4);});
@@ -1495,6 +1530,74 @@ describe("orchestration App — caractérisation", () => {
     // …et jamais de doublon d'onglet
     expect(document.querySelectorAll(
       'iframe[src^="http://127.0.0.1:18790/.fig_thumbs/latex_studio.html"]')).toHaveLength(1);
+  });
+
+  it("« Fichiers ouverts » ramène le document, et la barre dit toujours ce qui est devant", async () => {
+    const { sock } = await mountApp();
+    await pushThreads(sock, [THREAD_A]);
+    await selectThread(sock, "Fil A — albédo");
+    const iframe = document.querySelector<HTMLIFrameElement>('iframe[data-atelier-role="gallery"]')!;
+    fireEvent.load(iframe);
+    await act(async () => { await flushMicrotasks(2); });
+    const nonce = /atelier_nonce=([\w-]+)/.exec(iframe.getAttribute("src") ?? "")?.[1] ?? "";
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "atelier-open-tab", nonce, title: "methods.tex",
+          url: "http://127.0.0.1:18790/.fig_thumbs/latex_studio.html?path=%2Fp%2Fmethods.tex&v=1" },
+        origin: "http://127.0.0.1:18790",
+        source: iframe.contentWindow,
+      }));
+      await flushMicrotasks(4);
+    });
+    const devant = () => [...document.querySelectorAll<HTMLElement>("[data-workspace-content]")]
+      .filter((layer) => layer.style.display === "block")
+      .map((layer) => layer.dataset.workspaceContent!.replace(/^document:.*/, "document"));
+    const fichiersOuverts = () => screen.queryByRole("button", { name: t("atelier.ide") });
+    const ouvrirFichiersOuverts = async () => {
+      fireEvent.click(screen.getByRole("button", { name: t("topbar.surfaces") }));
+      await act(async () => { await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(0); await flushMicrotasks(6); });
+      fireEvent.click(within(screen.getByRole("menu")).getByText(t("atelier.ide")));
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); await flushMicrotasks(6); });
+    };
+    expect(devant()).toEqual(["document"]);
+
+    // l'onglet Galerie de la barre : la galerie passe devant ET la barre le dit
+    fireEvent.click(document.querySelector<HTMLElement>(".topbar-gallery-main")!);
+    await act(async () => { await flushMicrotasks(4); });
+    expect(devant()).toEqual(["surface:atelier"]);
+    expect(fichiersOuverts()).toBeNull();
+
+    await ouvrirFichiersOuverts();
+    expect(devant()).toEqual(["document"]);
+
+    // plus rien d'ouvert : l'écran « Aucun fichier ouvert », pas la galerie
+    fireEvent.click(document.querySelector<HTMLElement>(".topbar-tab-close")!);
+    await act(async () => { await flushMicrotasks(4); });
+    expect(devant()).toEqual(["surface:atelier"]);
+    await ouvrirFichiersOuverts();
+    expect(devant()).toEqual(["ide"]);
+    expect(screen.getByText(t("ide.empty-title"))).toBeTruthy();
+    expect(fichiersOuverts()).toBeTruthy();
+  });
+
+  it("une citation d'un PDF des Connaissances montre ce PDF, à la page citée", async () => {
+    await mountApp();
+    fireEvent.load(document.querySelector<HTMLIFrameElement>('iframe[data-atelier-role="gallery"]')!);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("kb-sources", { detail: [{ id: "kb-1", kind: "pdf",
+        title: "Guide de terrain", origin: "/ailleurs/guide.pdf", chars: 42, addedAt: FIXED_ISO, updatedAt: FIXED_ISO }] }));
+      await flushMicrotasks(4);
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("kb-cite-open", { detail: { id: "kb-1", loc: "p.12" } }));
+      await flushMicrotasks(6);
+    });
+    const devant = [...document.querySelectorAll<HTMLElement>("[data-workspace-content]")]
+      .filter((layer) => layer.style.display === "block");
+    expect(devant).toHaveLength(1);
+    const src = devant[0].querySelector("iframe")?.getAttribute("src") ?? "";
+    expect(src).toContain("file=kb-pdf%2Fkb-1");
+    expect(src).toContain("page=12");
   });
 
   it("ouvre les PNG dans la Galerie, les PDF dans leur lecteur et les SVG dans leur éditeur", async () => {
@@ -2067,7 +2170,7 @@ describe("orchestration App — caractérisation", () => {
 
     await push(sock, { type: "revertNeedsConfirm", threadId: "thread-A", reason: "modified", paths: ["fig/albedo.py"] });
     expect(screen.getByText(t("chat.revert-modified-title"))).toBeTruthy();
-    expect(screen.getByText("fig/albedo.py")).toBeTruthy();
+    expect(screen.getByTitle("fig/albedo.py")).toBeTruthy();
     await act(async () => {
       screen.getByRole("button", { name: t("chat.revert-anyway") }).click();
       await flushMicrotasks(4);
@@ -2098,7 +2201,7 @@ describe("orchestration App — caractérisation", () => {
     expect(document.querySelector(".user-message [data-slot='message-footer']")).toBeNull();
     const cancelButton = document.querySelector(".edit-cancel") as HTMLButtonElement;
     expect(cancelButton.dataset.slot).toBe("button");
-    expect(cancelButton.className).toContain("tw:border-border");
+    expect(cancelButton.className).not.toContain("tw:border-border");
     expect(cancelButton.className).toContain("tw:rounded-[var(--radius-control)]");
     const sendButton = document.querySelector(".edit-send") as HTMLButtonElement;
     expect(sendButton.dataset.slot).toBe("button");

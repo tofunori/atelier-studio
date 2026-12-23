@@ -96,6 +96,7 @@ export type ComposerContextBundle = {
   attachments: ShelfAttachment[];
   onRemoveAttachment: (index: number) => void;
   onOpenPaste: (paste: { name: string; text: string }) => void;
+  projectRoot?: string | null;
   annotations?: Mark[];
   onRemoveAnnotation?: (text: string) => void;
   onClearAnnotations?: () => void;
@@ -332,6 +333,7 @@ export function ChatComposer(props: {
             onClearAnnotations={context.onClearAnnotations}
             onRemoveAttachment={context.onRemoveAttachment}
             onOpenPaste={context.onOpenPaste}
+            projectRoot={context.projectRoot}
           />
           {/* plan 050 : plus de pilules KB au-dessus du champ — le badge du
               livre porte le compte, son survol les titres, la méta sous

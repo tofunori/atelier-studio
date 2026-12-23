@@ -340,7 +340,7 @@ test('latex deterministic parity', async ({page}) => {
     await page.evaluate(() => { cm.setValue('\\section{Beta}\nText\n'); cm.focus(); });
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
     await expect.poll(() => page.evaluate(() => cm.getValue())).toContain('Alpha');
-    // « Z » majuscule comme au vrai clavier : avec « z », Playwright rejouerait Ctrl+Z.
+    // Hors du Mac, Maj donne « Z » : avec « z », l'éditeur lirait Ctrl+Z.
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+Z');
     await expect.poll(() => page.evaluate(() => cm.getValue())).toContain('Beta');
     await saveShortcut(page);

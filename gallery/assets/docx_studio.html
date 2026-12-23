@@ -12,6 +12,7 @@
 <script src="/.fig_thumbs/annotation_ui.bundle.js"></script>
 <link rel="stylesheet" href="/.fig_thumbs/annotation_ui.css">
 <link rel="stylesheet" href="/.fig_thumbs/scrollbars.css">
+<link rel="stylesheet" href="/.fig_thumbs/studio_bar.css">
 <link rel="stylesheet" href="/.fig_thumbs/docx_studio.css">
 </head>
 <body class="v-revue blanche">
@@ -29,8 +30,9 @@
   <div class="pane side-scroll" id="pane" role="tabpanel" aria-labelledby="tabPlan"></div>
 </aside>
 <div class="col">
-<div class="bar" id="fmtbar" role="toolbar" aria-label="Écrire et réviser"></div>
+<div id="fmtbar" role="toolbar" aria-label="Écrire et réviser"></div>
 <div class="notice" id="notice" role="status"></div>
+<div id="ruler" aria-hidden="true"></div>
 <div class="main">
   <div id="scroll" class="side-scroll">
     <div id="sheets" aria-hidden="true"></div>
@@ -67,6 +69,7 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="/.fig_thumbs/docx_model.js"></script>
 <script src="/.fig_thumbs/docx_pages.js"></script>
+<script src="/.fig_thumbs/docx_ruler.js"></script>
 <script src="/.fig_thumbs/docx_studio.js"></script>
 </body>
 </html>

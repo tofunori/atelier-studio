@@ -16,8 +16,13 @@
 (function () {
   type Seg = {
     text: string; kind: string; label?: string; change?: number; rev?: string; editable?: boolean;
+    /** Gras et italique : absents, comme le paragraphe (`Look`) ; faux, retirés là où il les donne. */
     b?: boolean; i?: boolean; u?: boolean; strike?: boolean; sup?: boolean; sub?: boolean;
     font?: string; size?: number; highlight?: string; comments?: number[]; ghost?: boolean;
+    /** Couleur `RRGGBB` ; `auto` : l'encre ordinaire dans un paragraphe en couleur. */
+    color?: string;
+    /** Lien : son adresse, ou `#signet` dans le document. */
+    link?: string;
     /** Effacement en suivi montré d'avance (barré), pas encore confirmé. */
     gdel?: boolean;
     number?: number; whole?: boolean; media?: string; width?: number; height?: number; alt?: string; crop?: number[];
@@ -43,6 +48,8 @@
     read?: string; original?: string;
     suffix?: "space" | "nothing"; align?: "center" | "right"; tab?: number;
     b?: boolean; i?: boolean; caps?: boolean; size?: number; font?: string; color?: string;
+    /** Format de ce niveau, et du schéma de toute la liste, quand le menu des listes les connaît. */
+    format?: string; scheme?: string;
   };
   /** Pièce d'un dessin : rectangle, ellipse, tracé ou image, en points dans le cadre. */
   type ShapePart = {
@@ -94,12 +101,16 @@
     id: number; author: string; initials: string; date?: string; text: string; parent?: number;
     done: boolean; paragraph?: string; quote: string;
   };
+  /** `next` : style du paragraphe qui suit après Entrée, s'il change ; `look` et
+   *  `num` : l'allure d'un paragraphe de ce style, et son premier numéro. */
+  type Style = { id: string; name: string; heading?: number; next?: string; look?: Look; num?: string };
   type Model = {
     revision: string; paragraphs: Para[]; changes: Change[]; comments: Comment[];
     authors: { name: string; changes: number; comments: number }[];
     other_parts: { part: string; changes: number }[];
-    /** `next` : style du paragraphe qui suit après Entrée, s'il change. */
-    styles: { id: string; name: string; heading?: number; next?: string }[];
+    styles: Style[];
+    /** Ce qu'Annuler et Rétablir feraient (`null` : rien). */
+    steps?: { undo: string | null; redo: string | null };
     mtime: number; openInWord: boolean;
     notes?: Note[]; headers?: HeaderFooter[]; page?: Page;
     /** Ajouté ici : nombre de paragraphes du corps, en tête de `paragraphs`. */
@@ -147,6 +158,8 @@
 
   let model: Model | null = null;
   let view: "revue" | "final" | "original" = "revue";
+  /** La page ne s'écrit pas. */
+  const locked = () => view === "original";
   let tracked = true;
   let author = "";
   let page = "blanche";
@@ -154,7 +167,7 @@
   let chain: Promise<unknown> = Promise.resolve();
   let inflight = 0;
   let structBusy = false;
-  let backlog: (() => Promise<void>)[] = [];
+  let backlog: (() => void)[] = [];
   let focusKey = "";
   let composing: Pos | null = null;
   // Marge des commentaires à la demande (bouton « Commentaires », 2026-11-12).
@@ -224,11 +237,33 @@
     minus: '<path d="M5 12h14"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
     redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>',
-    alLeft: '<path d="M15 12H3"/><path d="M17 18H3"/><path d="M21 6H3"/>',
-    alCenter: '<path d="M17 12H7"/><path d="M19 18H5"/><path d="M21 6H3"/>',
-    alRight: '<path d="M21 12H9"/><path d="M21 18H7"/><path d="M21 6H3"/>',
-    alBoth: '<path d="M3 12h18"/><path d="M3 18h18"/><path d="M3 6h18"/>',
-    list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
+    left: '<path d="m15 18-6-6 6-6"/>',
+    alLeft: '<path d="M21 5H3"/><path d="M15 12H3"/><path d="M17 19H3"/>',
+    alCenter: '<path d="M21 5H3"/><path d="M17 12H7"/><path d="M19 19H5"/>',
+    alRight: '<path d="M21 5H3"/><path d="M21 12H9"/><path d="M21 19H7"/>',
+    alBoth: '<path d="M3 5h18"/><path d="M3 12h18"/><path d="M3 19h18"/>',
+    // La lettre au-dessus de sa couleur (dessin à nous : Lucide n'en a pas de si simple).
+    ink: '<path d="m6 17 6-14 6 14"/><path d="M8.2 12h7.6"/>',
+    marker: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
+    bullets: '<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>',
+    numbers: '<path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/>',
+    outdent: '<path d="M21 5H11"/><path d="M21 12H11"/><path d="M21 19H11"/><path d="m7 8-4 4 4 4"/>',
+    indent: '<path d="M21 5H11"/><path d="M21 12H11"/><path d="M21 19H11"/><path d="m3 8 4 4-4 4"/>',
+    leading: '<path d="M15 14H9"/><path d="M21 21H3"/><path d="M21 3H3"/><path d="m8 16 3.453-7.648a.6.6 0 0 1 1.094.001L16 16"/>',
+    strike: '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><path d="M4 12h16"/>',
+    sup: '<path d="m4 19 8-8"/><path d="m12 19-8-8"/><path d="M20 12h-4c0-1.5.442-2 1.5-2.5S20 8.334 20 7.002c0-.472-.17-.93-.484-1.29a2.105 2.105 0 0 0-2.617-.436c-.42.239-.738.614-.899 1.06"/>',
+    sub: '<path d="m4 5 8 8"/><path d="m12 5-8 8"/><path d="M20 19h-4c0-1.5.44-2 1.5-2.5S20 15.33 20 14c0-.47-.17-.93-.48-1.29a2.11 2.11 0 0 0-2.62-.44c-.42.24-.74.62-.9 1.07"/>',
+    plain: '<path d="M4 7V4h16v3"/><path d="M5 20h6"/><path d="M13 4 8 20"/><path d="m15 15 5 5"/><path d="m20 15-5 5"/>',
+    table: '<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>',
+    rowMore: '<rect width="13" height="7" x="3" y="3" rx="1"/><path d="m22 15-3-3 3-3"/><rect width="13" height="7" x="3" y="14" rx="1"/>',
+    colMore: '<rect width="7" height="13" x="3" y="3" rx="1"/><path d="m9 22 3-3 3 3"/><rect width="7" height="13" x="14" y="3" rx="1"/>',
+    image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+    quote: '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
+    footnote: '<path d="M4 4h16"/><path d="M4 8h16"/><path d="M4 12h9"/><path d="M4 16h5"/><path d="M4 20h1"/><path d="M8 20h12"/>',
+    books: '<path d="M10 2v7.751a.25.25 0 0 0 .407.195l2.28-1.834a.5.5 0 0 1 .627 0l2.28 1.834A.25.25 0 0 0 16 9.751V2"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>',
+    eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+    face: '<path d="M12 4v16"/><path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2"/><path d="M9 20h6"/>',
+    size: '<path d="m15 16 2.536-7.328a1.02 1.02 1 0 1 1.928 0L22 16"/><path d="M15.697 14h5.606"/><path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M3.304 13h6.392"/>',
     more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
     // Poignée d'un bloc qu'on glisse (figure et légende).
     grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
@@ -241,6 +276,7 @@
     verif: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="m8.5 11 1.8 1.8 3.2-3.4"/>',
     // Ouvrir ailleurs (Microsoft Word).
     ext: '<path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/><path d="m21 3-9 9"/><path d="M15 3h6v6"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
     // Arrêter (brouillon de l'agent) : carré plein, comme l'arrêt du chat.
     again: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
     pen: '<path d="M12 20h9"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.4 18.6a2 2 0 0 1-.9.5l-2.9.8.8-2.9a2 2 0 0 1 .5-.9z"/>',
@@ -248,6 +284,17 @@
     trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
   };
   const ic = (k: keyof typeof PATHS, size = 16) => svg(PATHS[k], size);
+  const MAC = /Mac|iP/.test(navigator.platform);
+  const HELD = ["⌘", "⌥", "⇧"];
+  const KEYS: Record<string, string> = { "⌘": "Ctrl", "⌥": "Alt", "⇧": "Maj", "↩": "Entrée", "⌫": "Retour arrière" };
+  /** Un raccourci comme on le lit sur ce clavier : ⇧⌘C, ou Ctrl+Maj+C hors du Mac. */
+  function keys(k: string): string {
+    if (MAC) return k;
+    const c = [...k];
+    return [...HELD.filter((x) => c.includes(x)), c.filter((x) => !HELD.includes(x)).join("")].map((x) => KEYS[x] || x).join("+");
+  }
+  /** Le même texte, ses raccourcis écrits pour ce clavier. */
+  const kb = (text: string) => (MAC ? text : text.replace(/[⌘⌥⇧]+[^\s()"<]/gu, keys));
   const ICON = { check: ic("check", 14), warn: ic("warn", 14) };
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
 
@@ -281,7 +328,7 @@
     if (data && data.delta) {
       const m = serverModel && applyDelta(serverModel, data.delta);
       data.model = m || await api(`/docx/model?path=${enc(PATH)}`);
-      if (m) { m.mtime = data.delta.mtime; m.openInWord = data.delta.openInWord; }
+      if (m) { m.mtime = data.delta.mtime; m.openInWord = data.delta.openInWord; m.steps = data.delta.steps; }
     }
     if (data && Array.isArray(data.paragraphs) && typeof data.revision === "string") serverModel = data;
     else if (data && data.model && Array.isArray(data.model.paragraphs)) serverModel = data.model;
@@ -521,9 +568,12 @@
   /** Texte d'un segment avec sa mise en forme (gras, italique…). */
   function styled(s: Seg): Node {
     let inner: Node = document.createTextNode(s.text);
-    const wrap = (tag: string) => { const w = document.createElement(tag); w.appendChild(inner); inner = w; };
+    const wrap = (tag: string, cls = "") => { const w = document.createElement(tag); if (cls) w.className = cls; w.appendChild(inner); inner = w; };
     if (s.b) wrap("b");
     if (s.i) wrap("i");
+    // Retirés là où le style du paragraphe les donne.
+    if (s.b === false) wrap("span", "d-nb");
+    if (s.i === false) wrap("span", "d-ni");
     if (s.u) wrap("u");
     if (s.strike) wrap("s");
     if (s.sup) wrap("sup");
@@ -741,6 +791,20 @@
     if (s.font) el.style.fontFamily = `"${s.font}", ${(paperFace ||= getComputedStyle(paper).fontFamily)}`;
     if (s.size) el.style.fontSize = model!.page ? `calc(var(--pt) * ${s.size})` : `${s.size}pt`;
   }
+  const rgb = (hex: string) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  /** Couleur franche : ni noir, ni gris, ni presque. */
+  const vivid = (hex: string) => Math.max(...rgb(hex)) - Math.min(...rgb(hex)) > 48;
+  /** Presque noir : se lit comme l'encre de la page. */
+  const blackish = (hex: string) => hex === "auto" || Math.max(...rgb(hex)) < 72;
+  /** Couleur que le document donne à un passage. Le noir est l'encre de la page, qui s'éclaircit dans un thème sombre. */
+  function dressInk(el: HTMLElement, s: Seg) {
+    if (!s.color) return;
+    if (s.color === "auto" || s.color === "000000") { el.classList.add("d-auto"); return; }
+    el.classList.add("d-ink");
+    if (vivid(s.color)) el.classList.add("d-vif");
+    else if (blackish(s.color)) el.classList.add("d-noir");
+    el.style.setProperty("--ink", `#${s.color}`);
+  }
 
   /** Adresse d'une image : elle nomme l'histoire (corps, note, en-tête), pas
    *  le rang du paragraphe, qu'une Entrée décale. L'image reste la même. */
@@ -860,6 +924,7 @@
           if (s.cite) { node.classList.add("cite"); node.dataset.cite = s.cite; }
           if (label === "zotero-bibliographie") node.classList.add("bibl");
           node.appendChild(styled(s));
+          dressInk(node, s);
         } else {
           node.textContent = isNote && s.number ? String(s.number) : s.text || (label === "image" ? "[figure]" : label === "équation" ? "[équation]" : `[${label || "objet"}]`);
         }
@@ -875,15 +940,24 @@
         node = document.createElement("span");
         node.appendChild(styled(s));
         dressFace(node, s);
+        dressInk(node, s);
         if (s.highlight && s.highlight !== "white" && s.highlight !== "black") node.style.backgroundColor = HIGHLIGHT[s.highlight] || `color-mix(in srgb, ${s.highlight} 40%, transparent)`;
       }
       node.dataset.off = String(off);
       node.dataset.len = String(len);
       if (chip) node.dataset.chip = "1";
       if (s.kind === "field") node.dataset.field = s.label || "";
-      if (s.ghost) {
-        node.classList.add("ins", "pending");
-        node.style.setProperty("--rev-color", authorColor(author));
+      if (s.link) {
+        const tip = linkTip(s.link);
+        node.dataset.link = s.link;
+        if (tip) node.title = node.title ? `${node.title}\n${tip}` : tip;
+      }
+      if (s.ghost && s.change === undefined) {
+        // Sans suivi, ce qu'on tape a tout de suite l'air du texte autour.
+        if (s.rev) {
+          node.classList.add("ins", "pending");
+          node.style.setProperty("--rev-color", authorColor(author));
+        }
       } else if (s.gdel) {
         node.classList.add("del", "pending");
         node.style.setProperty("--rev-color", authorColor(author));
@@ -919,7 +993,7 @@
     // Le blanc où la ligne se coupe pend dans la marge, avec son trait ou son
     // fond : on le coupe au bord du texte, à un débord d'italique près. Une
     // figure ou une équation plus large que la page garde son débord.
-    if (!shapes.length && segs.some((s) => s.rev || s.ghost || s.gdel || s.u || s.strike || s.highlight || s.comments?.length) && !segs.some((s) => s.media || s.latex !== undefined || s.shape !== undefined)) {
+    if (!shapes.length && segs.some((s) => s.rev || s.gdel || s.u || s.strike || s.highlight || s.comments?.length) && !segs.some((s) => s.media || s.latex !== undefined || s.shape !== undefined)) {
       el.classList.add("d-trim");
       if (p.look?.i || segs.some((s) => s.i)) el.classList.add("d-lean");
     }
@@ -1049,7 +1123,7 @@
     paper.replaceChildren(...chunks.map((c) => c.el));
     drawEnds(byRank);
     changesRedrawn();
-    paper.contentEditable = view === "original" ? "false" : "true";
+    paper.contentEditable = locked() ? "false" : "true";
     pageSetup();
   }
   /** Ce qui, hors du texte des paragraphes, décide de la forme de la fin :
@@ -1167,13 +1241,14 @@
     document.documentElement.style.setProperty("--mr", u(pg.right));
     fitPage(true);
   }
-  // Zoom : `null` suit la largeur du panneau ; sinon un pourcentage de la
-  // taille réelle (100 % = un point du document vaut un point à l'écran).
+  // Zoom : `null` suit la largeur du panneau, « page » montre une feuille
+  // entière ; sinon un pourcentage de la taille réelle (100 % = un point du
+  // document vaut un point à l'écran).
   const ZOOM_MIN = 30, ZOOM_MAX = 200, ZOOM_STEP = 10;
-  let zoom: number | null = (() => {
+  let zoom: number | "page" | null = (() => {
     try {
-      const v = Number(localStorage.getItem("docxZoom"));
-      return v >= ZOOM_MIN && v <= ZOOM_MAX ? v : null;
+      const kept = localStorage.getItem("docxZoom"), v = Number(kept);
+      return kept === "page" ? kept : v >= ZOOM_MIN && v <= ZOOM_MAX ? v : null;
     } catch { return null; }
   })();
   /** Met la page à l'échelle du panneau, ou du zoom, et la recoupe tout de
@@ -1184,7 +1259,10 @@
     if (!pg) return false;
     const cs = getComputedStyle(scroller);
     const room = scroller.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    const next = holdPt || (zoom ? PT * zoom / 100 : PT * Math.max(0.4, Math.min(1.5, room / (pg.width * PT))));
+    const wide = room / (pg.width * PT);
+    const next = holdPt || PT * (typeof zoom === "number" ? zoom / 100
+      : zoom ? clamp((scroller.clientHeight - GAP) / (pg.height * PT), 0.2, Math.max(0.2, Math.min(1.5, wide)))
+      : clamp(wide, 0.4, 1.5));
     showZoom(next);
     const cw = scroller.clientWidth;
     const w = cw ? room : 0;
@@ -1195,8 +1273,8 @@
     // rafale) ou marge des fiches tirée ; une marge qui s'ouvre ou se ferme
     // (même largeur de panneau) se met en page tout de suite. Le zoom, qui
     // pose son `pivot`, passe aussi par l'étirement.
-    if (!force && w && !laidOutHidden && (pivot || (zoom === null && !holdPt && fitW && w !== fitW
-      && (paneDragging || (cw !== fitCW && liveWidth()))))) {
+    if (!force && w && !laidOutHidden && (pivot || (typeof zoom !== "number" && !holdPt && fitW && (zoom || w !== fitW)
+      && (paneDragging || ((zoom || cw !== fitCW) && liveWidth()))))) {
       pivot ||= gazeSpot();
       if (pivot) { stretchTo(next, room, pivot); return false; }
     }
@@ -1216,8 +1294,8 @@
   }
   /** Change le zoom sans bouger ce qu'on regarde : le point `at` (pincement,
    *  molette), sinon la ligne du curseur ou celle du milieu de la vue. */
-  function setZoom(next: number | null, at?: Spot) {
-    zoom = next === null ? null : clamp(next, ZOOM_MIN, ZOOM_MAX);
+  function setZoom(next: number | "page" | null, at?: Spot) {
+    zoom = typeof next === "number" ? clamp(next, ZOOM_MIN, ZOOM_MAX) : next;
     clearTimeout(zoomSave);
     zoomSave = window.setTimeout(saveZoom, 200);
     pivot ||= at ? pointerSpot(at) : gazeSpot();
@@ -1229,7 +1307,7 @@
     zoomSave = 0;
     try {
       if (zoom === null) localStorage.removeItem("docxZoom");
-      else localStorage.setItem("docxZoom", String(Math.round(zoom * 10) / 10));
+      else localStorage.setItem("docxZoom", String(zoom === "page" ? zoom : Math.round(zoom * 10) / 10));
     } catch { /* stockage indisponible : le zoom vaut pour cette session */ }
   }
   window.addEventListener("pagehide", () => { if (zoomSave) saveZoom(); });
@@ -1290,6 +1368,7 @@
       l.style.transformOrigin = `${(stretch.x + paper.offsetLeft - l.offsetLeft).toFixed(2)}px ${(stretch.y + paper.offsetTop - l.offsetTop).toFixed(2)}px`;
       l.style.transform = `translate(${(left - fx).toFixed(2)}px, ${(top - fy).toFixed(2)}px) scale(${k.toFixed(6)})`;
     }
+    placeRuler(left, next);
     // Page rétrécie : la vue découvre des feuilles qui dormaient.
     wakeNear();
     clearTimeout(stretchTimer);
@@ -1371,15 +1450,21 @@
     return out;
   }
   const flowString = (p: HTMLElement) => flowText(p).map((t) => t.data).join("");
+  /** Rectangle d'un caractère, posé dans `range`. WebKit en rend deux au premier
+   *  d'une ligne : un trait vide au bout de la ligne d'avant, puis le bon. */
+  function glyphRect(range: Range, t: Text, k: number): DOMRect | undefined {
+    range.setStart(t, k);
+    range.setEnd(t, k + 1);
+    const rs = range.getClientRects();
+    return rs[rs.length - 1];
+  }
   /** Rectangle du caractère de rang `at` ; masqué (Lecture, Original), celui
    *  du texte visible le plus proche, sinon le haut du paragraphe. */
   function charRect(p: HTMLElement, at: number): DOMRect | null {
     const nodes = flowText(p);
     const range = document.createRange();
     const look = (t: Text, k: number) => {
-      range.setStart(t, k);
-      range.setEnd(t, k + 1);
-      const r = range.getClientRects()[0];
+      const r = glyphRect(range, t, k);
       return r && r.height ? r : null;
     };
     let k = 0, left = at;
@@ -1625,29 +1710,109 @@
   // retour sur la surface) sans refaire la mise en page.
   let laidOutHidden = false;
   function followPaper() {
-    const x = `${paper.offsetLeft}px`, y = `${paper.offsetTop}px`;
+    const left = paper.offsetLeft, x = `${left}px`, y = `${paper.offsetTop}px`;
     for (const l of [sheets, lnLayer]) {
       if (l.style.left !== x) l.style.left = x;
       if (l.style.top !== y) l.style.top = y;
     }
+    if (!stretch) placeRuler(left - scroller.scrollLeft);
   }
+
+  // ------------------------------------------------------------- règle
+  // Elle suit la feuille (docx_ruler.ts la dessine) : sa place quand la page
+  // s'étire, se recentre ou défile de côté, ses repères quand le curseur change
+  // de paragraphe.
+  const RULER_KEY = "docxRuler";
+  let ruled = (() => { try { return localStorage.getItem(RULER_KEY) !== "0"; } catch { return true; } })();
+  document.body.classList.toggle("no-ruler", !ruled);
+  const rulerBar = AtelierDocxRuler.mount($("ruler"), scroller, {
+    move(mark, value) {
+      if (mark === "marginLeft" || mark === "marginRight") structural(async () => { await sendOp({ op: "page_margins", margins: { [mark === "marginLeft" ? "left" : "right"]: value } }); });
+      else if (pageSel()) applyPara({ [mark]: value });
+      else placeRuler();
+    },
+  });
+  /** Bord gauche de la feuille dans la vue, et taille d'un point. */
+  const rulerAt = { x: 0, pt: 0 };
+  /** Le paragraphe du curseur : sa cellule et ses retraits. */
+  let rulerFace: { td?: HTMLElement | null; para?: { left: number; first: number; right: number; mixed: boolean } | null } = {};
+  function placeRuler(x = rulerAt.x, pt = ptPx) {
+    rulerAt.x = x;
+    rulerAt.pt = pt;
+    const pg = model?.page, { td, para } = rulerFace;
+    if (ruled) rulerBar.show(pg ? { ...rulerAt, width: pg.width, left: pg.left, right: pg.right, cell: td && cellBox(td), para } : null);
+  }
+  /** Où le texte d'une cellule commence, et sa largeur, en points : relus quand
+   *  le curseur change de cellule, ou la page de taille (les marges d'une
+   *  cellule ne grandissent pas avec elle). */
+  let cellSpot: { td: HTMLElement; pt: number; at: number; wide: number } | null = null;
+  function cellBox(td: HTMLElement) {
+    // Retirée, endormie ou étirée, elle ne se mesure pas : sa dernière mesure reste.
+    if ((cellSpot?.td !== td || cellSpot.pt !== ptPx) && td.isConnected && !stretch && !chunkOf(td)?.off) {
+      const r = td.getBoundingClientRect(), s = getComputedStyle(td), px = (v: string) => parseFloat(v) || 0;
+      // Un filet est à moitié à la cellule voisine.
+      const from = r.left + px(s.borderLeftWidth) / 2 + px(s.paddingLeft), to = r.right - px(s.borderRightWidth) / 2 - px(s.paddingRight);
+      cellSpot = { td, pt: ptPx, at: (from - paper.getBoundingClientRect().left) / ptPx, wide: (to - from) / ptPx };
+    }
+    return cellSpot?.td === td ? cellSpot : null;
+  }
+  /** Les repères disent les retraits du premier paragraphe choisi ; plus clairs quand les autres en ont d'autres. */
+  function aimRuler(sel: Sel, c: Common | null) {
+    const idx = parasOf({ a: sel.a, b: sel.a })[0], p = model!.paragraphs[idx], l = p?.look;
+    rulerFace = !p ? {} : {
+      td: p.cell ? paraNode(idx)?.closest<HTMLElement>("td,th") : null,
+      para: locked() ? null : { left: l?.left ?? 0, first: l?.first ?? 0, right: l?.right ?? 0, mixed: !c || [c.left, c.first, c.right].includes(null) },
+    };
+    placeRuler(rulerAt.x, rulerAt.pt);
+  }
+  function toggleRuler() {
+    ruled = !ruled;
+    try { if (ruled) localStorage.removeItem(RULER_KEY); else localStorage.setItem(RULER_KEY, "0"); } catch { /* choix gardé pour la session */ }
+    settleStretch();
+    const top = scroller.getBoundingClientRect().top;
+    holdPlace();
+    document.body.classList.toggle("no-ruler", !ruled);
+    followPaper();
+    layoutCards();
+    restorePlace();
+    // Le haut de la vue monte ou descend avec elle ; le texte reste où on le lit.
+    nudge(scroller.getBoundingClientRect().top - top);
+  }
+  let aside = 0;
+  scroller.addEventListener("scroll", () => {
+    if (stretch || scroller.scrollLeft === aside) return;
+    aside = scroller.scrollLeft;
+    placeRuler(paper.offsetLeft - aside);
+  }, { passive: true });
+
   // Barre d'état : page, mots, revue, enregistrement, signature et zoom.
-  foot.innerHTML = `<span id="ftPage"></span><span id="ftWords" class="hide1"></span><span id="ftOpen" class="hide2"></span>
+  foot.innerHTML = kb(`<button class="fb" id="ftPage" aria-haspopup="dialog" data-tooltip="Aller à une page"></button><button class="fb far4" id="ftWords" aria-haspopup="dialog" data-tooltip="Compte des mots et des caractères"></button><button class="fb far3" id="ftOpen"></button>
     <span class="sp"></span>
-    <button id="ftWord" class="hide1" aria-label="Ouvrir dans Microsoft Word" data-tooltip="Voir ce document dans Microsoft Word (copie de lecture, à jour)">${ic("ext", 12)}<span>Ouvrir dans Word</span></button>
+    <button id="ftWord" aria-label="Ouvrir dans Microsoft Word" data-tooltip="Voir ce document dans Microsoft Word (copie de lecture, à jour)">${ic("ext", 12)}<span class="far2">Ouvrir dans Word</span></button>
     <span class="sv" id="ftSave" role="status" aria-live="polite"></span>
-    <button id="who" class="hide1" data-tooltip="Nom inscrit sur tes retouches et commentaires"></button>
-    <span class="zoom" id="zoom" role="group" aria-label="Zoom" hidden><button class="z-step" data-z="out" aria-label="Zoom arrière" data-tooltip="Zoom arrière (⌘−)">${ic("minus", 12)}</button><button class="z-pct" data-tooltip="Ajuster à la fenêtre (⌘0)"></button><button class="z-step" data-z="in" aria-label="Zoom avant" data-tooltip="Zoom avant (⌘+)">${ic("plus", 12)}</button></span>`;
+    <button class="fb far1" id="who" aria-haspopup="dialog" data-tooltip="Nom inscrit sur tes retouches et commentaires"></button>
+    <span class="zoom" id="zoom" role="group" aria-label="Zoom" hidden><button class="z-step" data-z="out" aria-label="Zoom arrière" data-tooltip="Zoom arrière (⌘−)">${ic("minus", 12)}</button><button class="z-pct" aria-haspopup="menu" data-tooltip="Choisir le zoom"></button><button class="z-step" data-z="in" aria-label="Zoom avant" data-tooltip="Zoom avant (⌘+)">${ic("plus", 12)}</button></span>`);
   const zoomEl = $("zoom");
   const zoomLabel = zoomEl.querySelector(".z-pct") as HTMLElement;
   function showZoom(px: number) {
     const pct = Math.round(px / PT * 100);
     zoomLabel.textContent = `${pct} %`;
-    zoomLabel.classList.toggle("on", zoom === null);
+    zoomLabel.classList.toggle("on", typeof zoom !== "number");
   }
   zoomEl.querySelector('[data-z="out"]')!.addEventListener("click", () => setZoom(zoomPct() - ZOOM_STEP));
   zoomEl.querySelector('[data-z="in"]')!.addEventListener("click", () => setZoom(zoomPct() + ZOOM_STEP));
-  zoomLabel.addEventListener("click", () => setZoom(null));
+  zoomLabel.addEventListener("click", () => showMenu(zoomLabel, [
+    { label: "Largeur de page", key: "⌘0", on: zoom === null, run: () => setZoom(null) },
+    { label: "Page entière", on: zoom === "page", run: wholePage },
+    { label: "", sep: true },
+    ...[75, 100, 125, 150].map((n) => ({ label: `${n} %`, on: typeof zoom === "number" && Math.round(zoom) === n, run: () => setZoom(n) })),
+  ], true, 200));
+  /** La page qu'on lit, entière et posée en haut de la vue. */
+  function wholePage() {
+    const n = pageNow();
+    setZoom("page");
+    goPage(n);
+  }
   // Pincer sur le pavé tactile, ou molette avec ⌘ ou ⌃ : la page grandit sous
   // le pointeur. WebKit (macOS) envoie ses gestes, Chromium et WebKitGTK une
   // molette avec ⌃.
@@ -2131,14 +2296,11 @@
           for (let k = 0; k < rs.length; k++) {
             if (!opens(rs[k])) continue;
             const top = rs[k].top;
-            let lo = k ? 1 : 0, hi = k ? t.length - 1 : 0;
+            let lo = 0, hi = k ? t.length - 1 : 0;
             // Premier caractère dont le haut atteint la ligne.
             while (lo < hi) {
               const mid = (lo + hi) >> 1;
-              range.setStart(t, mid);
-              range.setEnd(t, mid + 1);
-              const r = range.getClientRects()[0] || range.getBoundingClientRect();
-              if (r.top >= top - 1) hi = mid; else lo = mid + 1;
+              if ((glyphRect(range, t, mid) || range.getBoundingClientRect()).top >= top - 1) hi = mid; else lo = mid + 1;
             }
             out = { node: t, at: lo };
             return true;
@@ -2289,8 +2451,11 @@
     const home = place && place.idx !== null ? byRank[homeOf(place.was, model!.paragraphs, place.idx)] : null;
     for (let turn = 0; turn < 12; turn++) {
       if (due) cutAll(pg);
-      const on = Array.from(wanted(far, home));
+      const near = wanted(far, home), on = Array.from(near);
       let more = false;
+      // Éveillé mais pas remesuré, un morceau n'a plus sa hauteur calculée : au-dessus
+      // de la vue, il décalait tout ce qu'on voit jusqu'à la fin des mesures de fond.
+      for (const c of chunks) if (!c.off && !c.exact && !near.has(c)) doze(c);
       for (const c of on) if (c.off) { wake(c); more = true; }
       const raw = on.filter((c) => !c.exact);
       for (const c of raw) strip(c, hurt);
@@ -2500,7 +2665,9 @@
     }
     if (scroller.scrollTop !== at) scroller.scrollTop = at;
     if (n < left.length) later(16);
-    else if (due) askLines();
+    // Les vraies hauteurs déplacent des sauts de page : ce qu'on regarde reste
+    // en place, pas la ligne du haut, qu'un saut peut en séparer (860 px).
+    else if (due) { holdPlace(); askLines(); }
   }
 
   // ---- feuilles
@@ -2681,13 +2848,15 @@
    *  ajouter des paragraphes ou des mots avant elle. */
   function selIn(next: Model): Sel | null {
     const s = readSel();
-    if (!s || !model) return s;
-    const was = model.paragraphs;
+    return s && model ? selFrom(model.paragraphs, next.paragraphs, s) : s;
+  }
+  /** Une sélection relevée quand les paragraphes étaient `was`, dans ceux de `now`. */
+  function selFrom(was: Para[], now: Para[], s: Sel): Sel {
     const at = (pos: Pos): Pos => {
       const p = was[pos.idx];
-      if (!p) return pos;
-      const idx = homeOf(was, next.paragraphs, pos.idx);
-      const q = next.paragraphs[idx];
+      if (!p || was === now) return pos;
+      const idx = homeOf(was, now, pos.idx);
+      const q = now[idx];
       return { idx, off: !q || q.text === p.text ? pos.off : shiftedAt(Array.from(p.text), Array.from(q.text), pos.off) };
     };
     const a = at(s.a);
@@ -2750,6 +2919,7 @@
     redraw(prev, bars);
     if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     if (draft) rebaseSeg(draft);
+    if (popOn) { paintHeld(); seatPop(); }
     renderCards();
     figSync();
     renderStatus();
@@ -2778,6 +2948,11 @@
       return;
     }
     toast(text, err);
+  }
+  /** Une écriture part (1) ou finit (−1), refusée ou non : le pied suit. */
+  function saving(step: 1 | -1) {
+    inflight += step;
+    status(inflight ? SAVING : SAVED);
   }
   const toastEl = $("toast");
   let toastTimer = 0;
@@ -2842,8 +3017,7 @@
   async function sendOp(op: Op, caret?: (m: Model, result: any) => Sel | null): Promise<boolean> {
     op = withExpect(op);
     return enqueue(async () => {
-      inflight++;
-      status("Enregistrement…");
+      saving(1);
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
           const base = model!;
@@ -2853,7 +3027,6 @@
             const sel = caret ? caret(fresh, r.result) : "keep";
             applyModel(fresh, sel);
             if (caret && sel) followCaret();
-            status("Enregistré dans le .docx");
             return true;
           } catch (e: any) {
             if (e.status === 409 && attempt < 2) {
@@ -2877,14 +3050,14 @@
         try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
         return false;
       } finally {
-        inflight--;
+        saving(-1);
       }
     });
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF: Record<string, string[]> = {
     insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], split: ["at"],
-    replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"],
+    replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"], link: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
   const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column"]);
@@ -3004,32 +3177,71 @@
   const removedSeg = (g: Seg) => g.rev === "del" || g.rev === "moveFrom";
   const segLen = (g: Seg) => (removedSeg(g) ? 0 : cp(g.text));
   const segsText = (segs: Seg[]) => segs.filter((g) => !removedSeg(g)).map((g) => g.text).join("");
-  const FMT = ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight"] as const;
+  const FMT = ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight", "color"] as const;
   /** Mise en forme d'un segment, pour la frappe qui le prolonge. */
   function fmtOf(g?: Seg | null): Seg {
     const o: Seg = { text: "", kind: "text" };
-    if (g) for (const k of FMT) if (g[k]) (o as Props)[k] = g[k];
+    if (g) for (const k of FMT) if (g[k] !== undefined) (o as Props)[k] = g[k];
     return o;
   }
-  /** Le segment avec ces propriétés ; faux ou « none » retire. */
-  function dressed(g: Seg, props?: Props): Seg {
-    const n = { ...g };
-    for (const [k, v] of Object.entries(props || {})) {
-      if (!v || v === "none") delete (n as Props)[k];
-      else (n as Props)[k] = v;
+  /** Le segment avec ces propriétés, dites comme la base les dira : gras,
+   *  italique et couleur seulement s'ils diffèrent de ce que donne le
+   *  paragraphe (`look`). Faux ou « none » retire ; `plain` rend l'allure du
+   *  paragraphe, sauf à un lien qui garde la sienne. */
+  function dressed(g: Seg, props?: Props, look: Look = {}): Seg {
+    const n: Seg = { ...g }, to = n as Props;
+    if (!props) return n;
+    if (props.plain) for (const k of FMT) if (!g.link || (k !== "u" && k !== "color")) delete to[k];
+    for (const [k, v] of Object.entries(props)) {
+      const said = k === "b" || k === "i" ? !!look[k] : k === "color" ? look.color || "auto" : false;
+      const want = k === "b" || k === "i" ? !!v : k === "color" ? (v && v !== "auto" ? String(v).toUpperCase() : "auto") : v && v !== "none" ? v : false;
+      if (k === "plain" || want === said) delete to[k];
+      else to[k] = want;
     }
+    if (props.sup) delete to.sub;
+    else if (props.sub) delete to.sup;
     return n;
   }
-  /** Segment de texte dont la frappe en [s, e) prend la mise en forme : celui
-   *  qui contient la position (en limite, celui de gauche), comme la base. */
-  function hostSeg(segs: Seg[], s: number, e = s): Seg | null {
+  /** Segments de texte que touche [s, e) ; en limite, celui de gauche d'abord. */
+  function textAt(segs: Seg[], s: number, e = s): Seg[] {
+    const out: Seg[] = [];
     let o = 0;
     for (const g of segs) {
       const len = segLen(g);
-      if (len && g.kind === "text" && o <= s && (s === e ? s <= o + len : s < o + len)) return g;
+      if (len && g.kind === "text" && (s === e ? o <= s && s <= o + len : o < e && s < o + len)) out.push(g);
       o += len;
     }
-    return null;
+    return out;
+  }
+  /** Le lien où se passe ce qui va de `s` à `e`. Il ne grandit que par le
+   *  milieu : à ses bords, on écrit à côté, comme dans Word. Mais c'est bien
+   *  lui qu'on y ouvre ou qu'on y change (`edge`). */
+  function linkAt(segs: Seg[], s: number, e = s, edge = false): { url: string; s: number; e: number } | null {
+    let o = 0, l: { url: string; s: number; e: number } | null = null;
+    const holds = () => l && l.s <= s && e <= l.e && (edge || s < e || (l.s < s && s < l.e));
+    for (const g of segs) {
+      const len = segLen(g);
+      if (!len) continue;
+      if (g.link && l && l.e === o && l.url === g.link) l.e += len;
+      else if (holds()) return l;
+      else l = g.link ? { url: g.link, s: o, e: o + len } : null;
+      o += len;
+    }
+    return holds() ? l : null;
+  }
+  /** Mise en forme que prend un texte écrit à la place de [s, e) : celle du
+   *  passage voisin, comme la base. À côté d'un lien, jamais la sienne. */
+  function inkAt(p: Para, s: number, e = s): Seg {
+    const near = textAt(p.segments, s, e), host = near[0];
+    if (!host?.link) return fmtOf(host || p.mark);
+    const held = linkAt(p.segments, s, e);
+    if (held) return { ...fmtOf(host), link: held.url };
+    const free = near.find((g) => !g.link);
+    if (free) return fmtOf(free);
+    const bare = fmtOf(host);
+    delete bare.u;
+    delete bare.color;
+    return bare;
   }
   const liveText = (segs: Seg[]) => segs.filter((g) => g.kind === "text" && segLen(g));
   /** `q`, tiré de `p` par un geste, en garde la marque de paragraphe : dite
@@ -3078,11 +3290,18 @@
     const p = m.paragraphs[x.idx];
     if (!p) return m;
     const chs = new Map(m.changes.map((c) => [c.id, c] as const));
-    const own = (g: Seg) => !!g.ghost || (g.rev === "ins" && g.change !== undefined && chs.get(g.change)?.author === author);
-    const look = dressed(fmtOf(hostSeg(p.segments, x.s, x.e) || p.mark), x.props);
-    const out: Seg[] = [];
+    const own = (g: Seg) => g.rev === "ins" && (g.change === undefined ? !!g.ghost : chs.get(g.change)?.author === author);
+    const look = dressed(inkAt(p, x.s, x.e), x.props, p.look);
+    // Le passage contre lequel il se pose, choisi comme par la base : son
+    // propre ajout, puis le texte ordinaire ; jamais dans un lien qu'on quitte.
+    const all = textAt(p.segments, x.s, x.e), near = all.filter((g) => look.link || !g.link);
+    const host = x.s < x.e ? near[near.length - 1] : near.find(own) || near.find((g) => g.rev !== "ins") || near[0];
+    const spot = host || all.filter((g) => g.link === all[0].link).pop();
+    // Sans suivi, il s'écrit tel quel ; dans un ajout suivi, il en est.
+    const made: Partial<Seg> = x.tracked ? { rev: "ins" } : host?.rev === "ins" ? { rev: "ins", change: host.change } : {};
+    const out: Seg[] = [], typed: Seg = { ...look, ...made, text: x.w, ghost: true };
     let placed = !x.w;
-    const put = () => { placed = true; out.push({ ...look, text: x.w, ghost: true, rev: "ins" }); };
+    const put = () => { placed = true; out.push(typed); };
     let off = 0;
     for (const g of p.segments) {
       const len = segLen(g);
@@ -3094,11 +3313,12 @@
       if (b > a && x.tracked && !own(g)) out.push({ ...g, text: chars.slice(a, b).join(""), rev: "del", gdel: true, ghost: undefined });
       // La frappe se pose après le passage effacé (la base écrit la
       // suppression puis l'ajout).
-      if (!placed && g.kind === "text" && off <= x.e && x.e <= off + len) put();
+      if (!placed && (spot ? g === spot : off <= x.e && x.e <= off + len)) put();
       if (b < len) out.push(b === 0 ? g : { ...g, text: chars.slice(b).join("") });
       off += len;
     }
-    if (!placed) put();
+    // Rien où s'accrocher : devant ce qui est barré, comme la base.
+    if (!placed) out.unshift(typed);
     const paragraphs = m.paragraphs.slice();
     paragraphs[x.idx] = keepMark(p, { ...p, segments: out, text: segsText(out) });
     return { ...m, paragraphs };
@@ -3162,7 +3382,7 @@
       const [A, rest] = cutSegs(p.segments, r.s);
       const [B, C] = cutSegs(rest, r.e - r.s);
       const mid = B.map((g) => {
-        return removedSeg(g) || g.kind !== "text" ? g : dressed(g, x.props);
+        return removedSeg(g) || g.kind !== "text" ? g : dressed(g, x.props, p.look);
       });
       const segments = A.concat(mid, C);
       paragraphs[r.idx] = keepMark(p, { ...p, segments, text: segsText(segments) });
@@ -3426,8 +3646,7 @@
 
   async function sendPend(x: Pend) {
     if (!pend.includes(x) || x.gone) return;
-    inflight++;
-    status(SAVING);
+    saving(1);
     try {
       const post = (op: Op) => { x.flying = true; return api("/docx/op", { path: PATH, revision: confirmed!.revision, author, tracked: x.tracked, op }); };
       let op = pend[0] === x ? opOf(x, confirmed!) : null;
@@ -3455,12 +3674,12 @@
       const fresh = serverModelOf(r, confirmed!) || normalize(await api(`/docx/model?path=${enc(PATH)}`));
       pend.shift();
       if (pend.length) { confirmed = fresh; restage(); applyModel(shown(), "keep"); }
-      else { confirmed = null; stages = []; applyModel(fresh, "keep"); status(SAVED); }
+      else { confirmed = null; stages = []; applyModel(fresh, "keep"); }
     } catch (e: any) {
       await fail(e);
     } finally {
       x.flying = false;
-      inflight--;
+      saving(-1);
     }
   }
 
@@ -3491,24 +3710,27 @@
   let wish: { at: Pos; props: Props } | null = null;
   const wishAt = (at: Pos) => (wish && wish.at.idx === at.idx && wish.at.off === at.off ? wish.props : undefined);
   /** Mise en forme que prend le texte tapé à la position `at`. */
-  const typedFmt = (at: Pos): Seg => dressed(fmtOf(hostSeg(virtualSegments(at.idx), at.off) || model!.paragraphs[at.idx].mark), wishAt(at));
+  const typedFmt = (at: Pos): Seg => {
+    const p = model!.paragraphs[at.idx];
+    return dressed(inkAt(p, at.off), wishAt(at), p.look);
+  };
   /** Ce qu'on tape en `at` ressemblera à `want`. */
   function writeLike(at: Pos, want: Seg) {
     wish = null;
-    const base = typedFmt(at) as Props;
+    const look = model!.paragraphs[at.idx].look;
+    const base = faceOf(typedFmt(at), look), to = faceOf(want, look);
     const props: Props = {};
     for (const k of FMT) {
-      const v = (want as Props)[k];
-      if ((v || null) === (base[k] || null)) continue;
+      const v = to[k];
+      if (v === base[k]) continue;
       // « Sans police » ou « sans taille » ne s'écrit pas : le style décide.
-      if (v) props[k] = v;
-      else if (k === "highlight") props[k] = "none";
-      else if (k !== "font" && k !== "size") props[k] = false;
+      if (v || (k !== "font" && k !== "size")) props[k] = v;
     }
     if (Object.keys(props).length) wish = { at, props };
   }
 
   function typeText(text: string) {
+    if (waits(() => typeText(text))) return;
     const sel = readSel();
     if (!sel || !model) return;
     if (!collapsed(sel)) {
@@ -3554,11 +3776,14 @@
     } catch { /* page déjà déchargée */ }
   }
 
+  /** Un geste attend-il sa réponse ? `again` se fera alors à son tour. Tout
+   *  ce qui part de la sélection le demande d'abord : la réponse la change. */
+  const waits = (again: () => void) => structBusy && backlog.push(again) > 0;
   /** Un geste que la page ne sait pas montrer d'avance (collage, plusieurs
    *  paragraphes, revue…) : les gestes en attente partent d'abord, et les
    *  suivants attendent son résultat (les positions en dépendent). */
   function structural(fn: () => Promise<void>) {
-    if (structBusy) { backlog.push(fn); return; }
+    if (waits(() => structural(fn))) return;
     structBusy = true;
     (async () => {
       try {
@@ -3567,10 +3792,16 @@
         await chain;
       } finally {
         structBusy = false;
-        const next = backlog.shift();
-        if (next) structural(next);
+        resume();
       }
     })();
+  }
+  /** Ce qu'on a fait pendant l'attente, un geste après l'autre, chacun comme
+   *  s'il venait d'être fait ; le premier qui attend à son tour retient la suite. */
+  function resume() {
+    const next = structBusy ? undefined : backlog.shift();
+    if (!next) return;
+    try { next(); } finally { resume(); }
   }
 
   /** Met `text` (une fin de ligne : un paragraphe de plus), ou le collage
@@ -3590,6 +3821,11 @@
     textEdit(idx, s, e, "", s !== off || e !== sel.b.off);
     setCaret({ idx, off: s });
     followCaret();
+  }
+  function cutSel() {
+    if (waits(cutSel)) return;
+    const sel = readSel();
+    if (sel && !collapsed(sel)) eraseSel(sel);
   }
 
   function wordBounds(text: string, off: number): [number, number] {
@@ -3651,9 +3887,9 @@
   }
 
   function deleteKey(kind: string) {
+    if (waits(() => deleteKey(kind))) return;
     const sel = readSel();
     if (!sel || !model) return;
-    if (structBusy) { backlog.push(async () => deleteKey(kind)); return; }
     if (!collapsed(sel)) { eraseSel(sel); return; }
     const { idx, off } = sel.a;
     const text = Array.from(virtualText(idx));
@@ -3704,9 +3940,9 @@
   }
 
   function enterKey() {
+    if (waits(enterKey)) return;
     const sel = readSel();
     if (!sel || !model) return;
-    if (structBusy) { backlog.push(async () => enterKey()); return; }
     if (!collapsed(sel)) {
       structural(() => replaceSel(sel, "\n"));
       return;
@@ -3726,7 +3962,7 @@
   }
 
   // ------------------------------------------------------------- listes
-  type ListSet = "bullet" | "number" | "off" | "unmark" | "in" | "out";
+  type ListSet = "bullet" | "number" | "off" | "unmark" | "in" | "out" | "restart" | "continue";
   /** Paragraphes que touche une sélection ; finie au tout début d'un
    *  paragraphe (triple clic), elle ne le prend pas. */
   function parasOf(sel: Sel): number[] {
@@ -3741,16 +3977,16 @@
     structural(async () => { await sendOp({ op: "list", paragraphs: refsFor(model!, idxs), set }, () => sel); });
   }
   /** Les paragraphes choisis sont-ils tous dans une liste de cette sorte ? Les lignes vides ne comptent pas. */
-  function allInList(bullet: boolean): boolean {
-    const sel = readSel();
+  function allInList(bullet: boolean, sel = readSel()): boolean {
     if (!sel || !model) return false;
     const rows = parasOf(sel).map((k) => model!.paragraphs[k]);
     const full = rows.length > 1 ? rows.filter((p) => p.text) : rows;
     return !!full.length && full.every((p) => p.num && !p.num.styled && !!p.num.bullet === bullet);
   }
   function toggleList(bullet: boolean) {
-    const sel = readSel();
-    if (sel && model && view !== "original") setList(allInList(bullet) ? "off" : bullet ? "bullet" : "number", sel);
+    if (waits(() => toggleList(bullet))) return;
+    const sel = pageSel();
+    if (sel) setList(allInList(bullet) ? "off" : bullet ? "bullet" : "number", sel);
   }
   /** Tabulation dans un tableau : le texte de la cellule suivante (⇧ : de la
    *  précédente) est choisi ; après la dernière, une ligne de plus. */
@@ -3785,15 +4021,19 @@
    *  niveau d'un élément, depuis son début ou sur plusieurs à la fois (⇧, de
    *  partout) ; ailleurs, le caractère. */
   function tabKey(back: boolean) {
+    if (waits(() => tabKey(back))) return;
     const sel = readSel();
     if (!sel || !model) return;
-    if (structBusy) { backlog.push(async () => tabKey(back)); return; }
     if (model.paragraphs[sel.a.idx].cell) { tabCell(sel.a.idx, back ? -1 : 1); return; }
     const many = sel.a.idx !== sel.b.idx;
     const whole = sel.a.off === 0 && (many || sel.b.off === cp(virtualText(sel.a.idx)));
     const items = parasOf(sel).filter((k) => model!.paragraphs[k].num);
-    if (items.length && (back || many || whole || (sel.a.off === 0 && collapsed(sel)))) setList(back ? "out" : "in", sel, items);
-    else if (!back && !many) typeText("\t");
+    // Plusieurs paragraphes : un taquet de plus ou de moins ; un élément de
+    // liste parmi eux change de niveau.
+    if (many && items.length < parasOf(sel).length) indent(back ? -1 : 1);
+    else if (items.length && (back || many || whole || (sel.a.off === 0 && collapsed(sel)))) setList(back ? "out" : "in", sel, items);
+    else if (!back) typeText("\t");
+    else if (sel.a.off === 0) indent(-1);
   }
 
   /** Mot corrigé par le correcteur : celui qu'il désigne, que le curseur soit
@@ -3808,8 +4048,13 @@
     setCaret({ idx, off: idx === a.idx && off >= b.off ? off + grown : off });
   }
 
+  /** Suppr est enfoncée. Sur une sélection, WebKit l'annonce « en arrière » :
+   *  le sens compte encore quand un geste en cours va l'effacer. */
+  let ahead = false;
+  paper.addEventListener("keyup", () => { ahead = false; });
+
   paper.addEventListener("beforeinput", (e: InputEvent) => {
-    if (view === "original") { e.preventDefault(); return; }
+    if (locked()) { e.preventDefault(); return; }
     const t = e.inputType;
     if (t === "insertCompositionText") return; // l'IME écrit, on reprend à compositionend
     e.preventDefault();
@@ -3817,21 +4062,19 @@
     if (t === "insertText" || t === "insertReplacementText") {
       const data = e.data ?? e.dataTransfer?.getData("text/plain") ?? "";
       if (!data) return;
-      if (structBusy) { backlog.push(async () => { typeText(data); }); return; }
-      if (t === "insertReplacementText") { replaceWord(e, data); return; }
+      // La correction vise un mot qu'un geste en cours peut déplacer : il reste alors comme tapé.
+      if (t === "insertReplacementText") { if (!structBusy) replaceWord(e, data); return; }
       typeText(data);
     } else if (t === "insertParagraph") {
       enterKey();
     } else if (t === "insertLineBreak") {
-      if (structBusy) { backlog.push(async () => { typeText("\n"); }); return; }
       typeText("\n");
     } else if (t === "insertFromPaste" || t === "insertFromDrop" || t === "insertFromYank") {
       // Le collage passe d'ordinaire par l'événement `paste` (plus bas) ;
       // ici, ce qui reste (glisser, yank) avec sa mise en forme.
-      const sel = readSel();
-      if (sel && e.dataTransfer) pasteFrom(sel, e.dataTransfer);
+      if (e.dataTransfer) pasteFrom(e.dataTransfer);
     } else if (t.startsWith("delete")) {
-      deleteKey(t === "deleteByCut" || t === "deleteByDrag" ? "deleteContentBackward" : t);
+      deleteKey(t === "deleteByCut" || t === "deleteByDrag" ? "deleteContentBackward" : ahead ? t.replace("Backward", "Forward") : t);
     } else if (t === "historyUndo") {
       undo(false);
     } else if (t === "historyRedo") {
@@ -3860,14 +4103,15 @@
   const writes = (n: Node | null | undefined) => !!(n instanceof HTMLElement ? n : n?.parentElement)?.isContentEditable;
   paper.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
-    if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && view !== "original") {
+    ahead = e.key === "Delete";
+    if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && !locked()) {
       const eq = selectedEq();
       if (eq) { e.preventDefault(); openEq(eq); return; }
     }
     // Curseur dans un passage barré, sélection qui commence ou finit dans une
     // citation : le navigateur n'y écrirait rien. On se met au bord, et la
     // touche fait son effet.
-    if (view !== "original" && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || (!mod && [...e.key].length === 1))) {
+    if (!locked() && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || (!mod && [...e.key].length === 1))) {
       const s = getSelection();
       const r = s && s.rangeCount ? s.getRangeAt(0) : null;
       const sel = r && (!writes(r.startContainer) || !writes(r.endContainer)) ? readSel() : null;
@@ -3885,12 +4129,16 @@
       toggleRun(({ b: "b", i: "i", u: "u" } as Record<string, string>)[e.key.toLowerCase()]);
       return;
     }
+    // ⌘L ⌘E ⌘R ⌘J, ⌘K, comme Word. Sur le Mac, Ctrl+E reste « fin de ligne ».
+    const cmd = (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey) && !e.altKey && !e.shiftKey ? `⌘${e.key.toUpperCase()}` : "";
+    const to = ALIGN.find((a) => a[3] === cmd);
+    if (to) { e.preventDefault(); applyPara({ align: to[0] }); return; }
+    if (cmd === "⌘K") { e.preventDefault(); askLink(); return; }
     if (e.key === "Tab" && !e.metaKey) {
       e.preventDefault();
-      if (view === "original") return;
+      if (locked()) return;
       // ⌥Tab (Ctrl+Tab sous Linux) : le caractère, même dans un tableau ou une liste.
       if (!e.altKey && !e.ctrlKey) tabKey(e.shiftKey);
-      else if (structBusy) backlog.push(async () => typeText("\t"));
       else typeText("\t");
     }
   });
@@ -3916,15 +4164,12 @@
     e.preventDefault();
     e.clipboardData?.setData("text/plain", selectionText(sel));
     e.clipboardData?.setData("text/html", selectionHtml(sel));
-    if (view === "original") return;
-    if (!structBusy) { eraseSel(sel); return; }
-    backlog.push(async () => { const now = readSel(); if (now && !collapsed(now)) eraseSel(now); });
+    if (!locked()) cutSel();
   });
   paper.addEventListener("paste", (e: ClipboardEvent) => {
     e.preventDefault();
-    if (view === "original" || !model || !e.clipboardData) return;
-    const sel = readSel();
-    if (sel) pasteFrom(sel, e.clipboardData);
+    if (locked() || !model || !e.clipboardData) return;
+    pasteFrom(e.clipboardData);
   });
 
   // ------------------------------------------------- collage et copie riches
@@ -4014,17 +4259,22 @@
   const rich = (paras: RunIn[][]) => paras.some((p) => p.some((r) => r.latex !== undefined || r.b || r.i || r.u || r.sup || r.sub));
   /** Colle le contenu de `dt` à la place de la sélection : avec sa mise en
    *  forme et ses équations, sinon comme de la frappe. */
-  function pasteFrom(sel: Sel, dt: DataTransfer) {
+  function pasteFrom(dt: DataTransfer) {
+    // Lu tout de suite : le presse-papiers se referme avec l'événement.
     const html = dt.getData("text/html");
     const text = dt.getData("text/plain");
     let paras = html ? runsFromHtml(html) : [];
     if (!rich(paras)) paras = text ? runsFromText(text) : paras;
     if (!paras.length) return;
-    if (!rich(paras)) {
-      const plain = text || paras.map((p) => p.map((r) => r.text || "").join("")).join("\n");
-      if (plain) structural(() => replaceSel(sel, plain));
-      return;
-    }
+    const plain = rich(paras) ? null : text || paras.map((p) => p.map((r) => r.text || "").join("")).join("\n");
+    if (plain !== "") putRuns(paras, plain);
+  }
+  /** Pose un collage à la place de la sélection : `plain`, ou `paras` s'il a sa mise en forme. */
+  function putRuns(paras: RunIn[][], plain: string | null) {
+    if (waits(() => putRuns(paras, plain))) return;
+    const sel = readSel();
+    if (!sel) return;
+    if (plain) { structural(() => replaceSel(sel, plain)); return; }
     structural(async () => {
       if (!collapsed(sel)) await replaceSel(sel, "", paras);
       else await sendOp({ op: "insert_runs", paragraph: ref(sel.a.idx), at: sel.a.off, paragraphs: paras }, landed);
@@ -4143,55 +4393,72 @@
   }
 
   // ------------------------------------------------------ mise en forme
-  /** Mise en forme au curseur (celle que prendra la frappe), ou celle du
-   *  début de la sélection. */
-  function currentSeg(): Seg | null {
-    const sel = readSel();
+  /** Ce qu'on voit d'un passage, ce que donne son paragraphe compris. Dans une
+   *  sélection, `null` : elle y change. */
+  type Face = {
+    b: boolean; i: boolean; u: boolean; strike: boolean; sup: boolean; sub: boolean;
+    font?: string | null; size?: number | null; highlight: string | null; color: string | null;
+  };
+  const faceOf = (g: Seg, look: Look = {}): Face => ({
+    b: !!(g.b ?? look.b), i: !!(g.i ?? look.i), u: !!g.u, strike: !!g.strike, sup: !!g.sup, sub: !!g.sub,
+    font: g.font || look.font, size: g.size || look.size, highlight: g.highlight || "none", color: g.color || look.color || "auto",
+  });
+  /** Ce que deux passages ont en commun : faux ou `null` là où ils diffèrent. */
+  function shared(a: Face | null, b: Face | null): Face | null {
+    if (!a || !b) return a || b;
+    let out = a;
+    for (const k of FMT) if (out[k] !== b[k]) {
+      if (out === a) out = { ...a };
+      (out as Props)[k] = typeof a[k] === "boolean" ? false : null;
+    }
+    return out;
+  }
+  /** Ce que tout le texte d'un paragraphe a en commun, retenu tant que le
+   *  paragraphe ne change pas : on le relit à chaque pas d'une sélection. */
+  const faces = new WeakMap<Para, Face | null>();
+  function faceIn(p: Para, s: number, e: number): Face | null {
+    const whole = !s && e === Infinity;
+    let out: Face | null | undefined = whole ? faces.get(p) : undefined;
+    if (out !== undefined) return out;
+    out = null;
+    for (const g of s < e ? textAt(p.segments, s, e) : []) out = shared(out, faceOf(g, p.look));
+    if (whole) faces.set(p, out);
+    return out;
+  }
+  /** Mise en forme au curseur (celle que prendra la frappe), ou ce que toute la
+   *  sélection a en commun : ⌘B sur un passage à moitié gras le met en gras. */
+  function currentFace(sel = readSel()): Face | null {
     if (!sel || !model || !model.paragraphs[sel.b.idx]) return null;
-    if (collapsed(sel)) return typedFmt(sel.a);
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const s = k === sel.a.idx ? sel.a.off : 0;
-      const g = hostSeg(virtualSegments(k), s, s + 1);
-      if (g) return g;
-    }
-    return null;
+    const P = model.paragraphs;
+    let out: Face | null = null;
+    if (!collapsed(sel)) for (let k = sel.a.idx; k <= sel.b.idx; k++) out = shared(out, faceIn(P[k], k === sel.a.idx ? sel.a.off : 0, k === sel.b.idx ? sel.b.off : Infinity));
+    return out || faceOf(typedFmt(sel.b), P[sel.b.idx].look);
   }
 
-  function runRanges(sel: Sel): Op[] {
-    const ops: Op[] = [];
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const len = cp(model!.paragraphs[k].text);
-      const s = k === sel.a.idx ? sel.a.off : 0;
-      const e = k === sel.b.idx ? sel.b.off : len;
-      if (e > s) ops.push({ paragraph: ref(k), start: s, end: e });
-    }
-    return ops;
+  /** La sélection où écrire. Sans curseur dans la page, on le dit : un bouton qui ne fait rien intrigue. */
+  function pageSel(): Sel | null {
+    if (!model || locked()) return null;
+    const sel = readSel();
+    if (!sel) status("Place d'abord le curseur dans le texte.", true);
+    return sel;
   }
-
   function applyRun(props: Props) {
-    let sel = readSel();
-    if (!sel || !model || view === "original") return;
+    if (waits(() => applyRun(props))) return;
+    let sel = pageSel();
+    if (!sel || !model) return;
     if (collapsed(sel)) {
       // Comme Word : dans un mot, le mot ; au bout d'un mot, dans un blanc ou
       // un paragraphe vide, ce qu'on va taper.
       const { idx, off } = sel.a;
       const [s, e] = wordBounds(virtualText(idx), off);
       if (s === off || off === e) {
-        writeLike(sel.a, dressed(typedFmt(sel.a), props));
+        writeLike(sel.a, dressed(typedFmt(sel.a), props, model.paragraphs[idx].look));
         syncToolbar();
         return;
       }
       sel = { a: { idx, off: s }, b: { idx, off: e } };
     }
     const keep = sel;
-    if (structBusy) {
-      structural(async () => {
-        const ranges = runRanges(keep).map((r) => ({ op: "format_range", ...r, props }));
-        if (!ranges.length) return;
-        await sendOp(ranges.length === 1 ? ranges[0] : { op: "batch", ops: ranges }, () => keep);
-      });
-      return;
-    }
     // À l'écran tout de suite, puis envoyé (positions inchangées).
     const ranges: { idx: number; s: number; e: number; t: string }[] = [];
     for (let k = keep.a.idx; k <= keep.b.idx; k++) {
@@ -4208,16 +4475,14 @@
   }
 
   function toggleRun(key: string) {
-    const on = !!(currentSeg() as Props | null)?.[key];
-    const props: Props = { [key]: !on };
-    if (key === "sup" && !on) props.sub = false;
-    if (key === "sub" && !on) props.sup = false;
-    applyRun(props);
+    if (waits(() => toggleRun(key))) return;
+    applyRun({ [key]: !(currentFace() as Props | null)?.[key] });
   }
 
   function applyPara(props: Record<string, unknown>) {
-    const sel = readSel();
-    if (!sel || !model || view === "original") return;
+    if (waits(() => applyPara(props))) return;
+    const sel = pageSel();
+    if (!sel) return;
     structural(async () => {
       const ops: Op[] = [];
       for (const k of parasOf(sel)) ops.push({ op: "format_paragraph", paragraph: ref(k), props });
@@ -4228,6 +4493,8 @@
   // ------------------------------------------------------------ menus
   let openMenu: HTMLElement | null = null;
   let openTrigger: HTMLElement | null = null;
+  /** Le bouton du dernier menu : ce qu'une rangée ouvre s'y pose à son tour. */
+  let lastTrigger: HTMLElement | null = null;
   /** Dernier geste au clavier : un menu ouvert ainsi prend le focus. */
   let keyboardLast = false;
   document.addEventListener("keydown", () => { keyboardLast = true; }, true);
@@ -4241,6 +4508,8 @@
   }, true);
   /** Ce qui avait le clavier à l'ouverture du menu, et qui le reprend. */
   let menuBack: { el: HTMLElement; sel: Sel | null } | null = null;
+  /** Ce que la barre lève pour un menu ouvert : son bouton, ou le couple qu'il forme avec l'action. */
+  const anchor = (trigger: HTMLElement): HTMLElement => trigger.closest<HTMLElement>(".duo") || trigger;
   function closeMenu(refocus = false) {
     const m = openMenu, trigger = openTrigger, back = menuBack;
     openMenu = null;
@@ -4251,68 +4520,96 @@
     const sel = back?.el === paper ? readSel() || back.sel : null;
     m.classList.remove("show");
     setTimeout(() => m.remove(), 150);
-    trigger?.classList.remove("open");
+    if (trigger) anchor(trigger).classList.remove("open");
     trigger?.setAttribute("aria-expanded", "false");
     if (back && inside) {
       back.el.focus({ preventScroll: true });
       if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     } else if (!back && (refocus || inside)) trigger?.focus({ preventScroll: true });
   }
-  type Item = { label: string; html?: string; on?: boolean; danger?: boolean; sep?: boolean; head?: boolean; disabled?: boolean; run?: () => void; row?: Item[] };
+  type Item = {
+    label: string; html?: string; on?: boolean; danger?: boolean; sep?: boolean; head?: boolean; disabled?: boolean; run?: () => void;
+    /** Dessin devant le texte ; les rangées qui n'en ont pas s'alignent sur les autres. */
+    icon?: string;
+    /** Raccourci, à droite, tel que `keys` le lit. */
+    key?: string;
+    /** Cases côte à côte (rubans) ; `grid` : en grille, de couleurs (`pal`, `pal sq`) ou de listes (`tiles`). */
+    row?: Item[]; grid?: string;
+    /** Menu qui prend la place de celui-ci, avec une rangée pour en revenir. */
+    sub?: () => Item[];
+  };
   /** Indication grise à droite d'une rangée de menu (raccourci, date). */
   const hint = (text: string) => `<span class="mi-k">${esc(text)}</span>`;
-  function showMenu(trigger: HTMLElement, items: Item[], alignRight = false) {
-    if (openTrigger === trigger) { closeMenu(); return; }
+  /** Ouvre un menu sous son bouton, ou là où l'on a cliqué. */
+  function showMenu(at: HTMLElement | { x: number; y: number }, items: Item[], alignRight = false, width = 0) {
+    const trigger = at instanceof HTMLElement ? at : null;
+    if (trigger && openTrigger === trigger) { closeMenu(); return; }
+    lastTrigger = trigger;
     closeMenu();
+    hideSelbar(); // la capsule laisse la place au menu
     const m = document.createElement("div");
     m.className = "menu";
     m.setAttribute("role", "menu");
-    for (const it of items) {
-      if (it.sep) { const s = document.createElement("div"); s.className = "mi-sep"; m.appendChild(s); continue; }
-      if (it.head) { const h = document.createElement("div"); h.className = "mi-head"; h.textContent = it.label; m.appendChild(h); continue; }
-      if (it.row) {
-        // Rangée de pastilles (couleurs d'un ruban) : une case par choix.
-        const r = document.createElement("div");
-        r.className = "mi-row";
-        r.setAttribute("role", "group");
-        r.setAttribute("aria-label", it.label);
-        for (const x of it.row) {
-          if (x.sep) { const v = document.createElement("i"); v.className = "mi-vsep"; r.appendChild(v); continue; }
-          const b = document.createElement("button");
-          b.className = "mi mi-cell" + (x.on ? " cur" : "") + (x.danger ? " danger" : "");
-          if (x.danger) b.setAttribute("role", "menuitem");
-          else { b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", String(!!x.on)); }
-          b.setAttribute("aria-label", x.label);
-          b.title = x.label;
-          b.innerHTML = x.html || "";
-          b.addEventListener("mousedown", (e) => e.preventDefault());
-          b.addEventListener("click", () => { closeMenu(); x.run?.(); });
-          r.appendChild(b);
-        }
-        m.appendChild(r);
-        continue;
-      }
+    if (width) m.style.width = m.style.minWidth = `${width}px`;
+    const button = (it: Item, cls: string, html: string, go: () => void) => {
       const b = document.createElement("button");
-      b.className = "mi" + (it.danger ? " danger" : "");
+      b.className = `mi${cls}${it.danger ? " danger" : ""}`;
       b.setAttribute("role", "menuitem");
       b.disabled = !!it.disabled;
-      b.innerHTML = `${it.html || `<span>${esc(it.label)}</span>`}${it.on ? ICON.check : ""}`;
+      b.innerHTML = html;
       b.addEventListener("mousedown", (e) => e.preventDefault());
-      b.addEventListener("click", () => { closeMenu(); it.run?.(); });
-      m.appendChild(b);
-    }
-    document.body.appendChild(m);
-    const r = trigger.getBoundingClientRect();
-    const w = m.offsetWidth;
-    const h = m.offsetHeight;
-    // Pas de place dessous : le menu s'ouvre au-dessus de son bouton.
-    const top = r.bottom + 4 + h > innerHeight - 8 && r.top - 4 - h > 8 ? r.top - 4 - h : r.bottom + 4;
-    m.style.top = `${top}px`;
-    m.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, alignRight ? r.right - w : r.left))}px`;
+      b.addEventListener("click", go);
+      return b;
+    };
+    /** Écrit les rangées ; `back` ramène au menu dont elles ont pris la place. */
+    const fill = (rows: Item[], from = "", back?: () => void) => {
+      const inside = m.contains(document.activeElement);
+      const lined = rows.some((it) => it.icon);
+      m.replaceChildren();
+      if (back) m.appendChild(button({ label: from }, " mi-back", `<span class="mi-l">${ic("left", 14)}<span>${esc(from)}</span></span>`, back));
+      // Venu d'une rangée du même nom, un menu ne répète pas son titre.
+      for (const it of back && rows[0]?.head && rows[0].label === from ? rows.slice(1) : rows) {
+        if (it.sep) { const s = document.createElement("div"); s.className = "mi-sep"; m.appendChild(s); continue; }
+        if (it.head) { const h = document.createElement("div"); h.className = "mi-head"; h.textContent = it.label; m.appendChild(h); continue; }
+        if (it.row) {
+          const r = document.createElement("div");
+          r.className = `mi-row${it.grid ? ` ${it.grid}` : ""}`;
+          r.setAttribute("role", "group");
+          r.setAttribute("aria-label", it.label);
+          for (const x of it.row) {
+            if (x.sep) { const v = document.createElement("i"); v.className = "mi-vsep"; r.appendChild(v); continue; }
+            const b = button(x, ` mi-cell${x.on ? " cur" : ""}`, x.html || "", () => { closeMenu(); x.run?.(); });
+            if (!x.danger) { b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", String(!!x.on)); }
+            b.setAttribute("aria-label", x.label);
+            b.title = x.label;
+            r.appendChild(b);
+          }
+          m.appendChild(r);
+          continue;
+        }
+        const text = it.html || `<span>${esc(it.label)}</span>`;
+        const b = button(it, "", `${lined ? `<span class="mi-l${it.icon ? "" : " pad"}">${it.icon || ""}${text}</span>` : text}${it.key ? hint(keys(it.key)) : ""}${it.sub ? ic("right", 14) : it.on ? ICON.check : ""}`,
+          it.sub ? () => fill(it.sub!(), it.label, () => { fill(rows, from, back); if (m.contains(document.activeElement)) menuItems().find((x) => x.dataset.sub === it.label)?.focus({ preventScroll: true }); })
+            : () => { closeMenu(); it.run?.(); });
+        if (it.on) b.setAttribute("aria-current", "true");
+        if (it.sub) { b.dataset.sub = it.label; b.setAttribute("aria-haspopup", "menu"); }
+        m.appendChild(b);
+      }
+      if (!m.isConnected) document.body.appendChild(m);
+      const r = trigger ? anchor(trigger).getBoundingClientRect() : new DOMRect((at as { x: number }).x, (at as { y: number }).y, 0, 0);
+      const w = m.offsetWidth, h = m.offsetHeight, gap = trigger ? 4 : 0;
+      // Pas de place dessous : le menu s'ouvre au-dessus de son bouton.
+      const top = r.bottom + gap + h <= innerHeight - 8 ? r.bottom + gap : r.top - gap - h > 8 ? r.top - gap - h : Math.max(8, innerHeight - 8 - h);
+      m.style.top = `${top}px`;
+      m.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, alignRight ? r.right - w : r.left))}px`;
+      m.scrollTop = 0;
+      if (inside) m.querySelector<HTMLElement>(".mi:not(.mi-back):not(:disabled)")?.focus({ preventScroll: true });
+    };
+    fill(items);
     requestAnimationFrame(() => m.classList.add("show"));
-    trigger.classList.add("open");
-    trigger.setAttribute("aria-haspopup", "menu");
-    trigger.setAttribute("aria-expanded", "true");
+    if (trigger) anchor(trigger).classList.add("open");
+    trigger?.setAttribute("aria-haspopup", "menu");
+    trigger?.setAttribute("aria-expanded", "true");
     openMenu = m;
     openTrigger = trigger;
     const had = document.activeElement as HTMLElement | null;
@@ -4320,6 +4617,19 @@
     if (keyboardLast) menuItems()[0]?.focus({ preventScroll: true });
   }
   const menuItems = () => Array.from(openMenu?.querySelectorAll<HTMLButtonElement>(".mi:not(:disabled)") || []);
+  /** La rangée du dessous (1) ou du dessus (-1) ; d'une grille, la case la plus proche ; au bout, on fait le tour. */
+  function nearRow(from: HTMLElement | undefined, way: 1 | -1): HTMLButtonElement | undefined {
+    const l = menuItems(), end = way > 0 ? l[0] : l[l.length - 1];
+    if (!from) return end;
+    const r = from.getBoundingClientRect(), mid = from.closest(".mi-row") ? (r.left + r.right) / 2 : r.left;
+    let best = end, far = Infinity;
+    for (const x of l) {
+      const q = x.getBoundingClientRect(), gap = way > 0 ? q.top - r.bottom : r.top - q.bottom;
+      const d = gap * 1e4 + Math.max(0, q.left - mid, mid - q.right);
+      if (gap > -1 && d < far) { far = d; best = x; }
+    }
+    return best;
+  }
   // Menu ouvert : flèches, Début et Fin y entrent, même quand le clavier est
   // resté dans la page ; Tab le ferme, et une touche de frappe le ferme puis
   // s'écrit dans la page. Échap est traité plus bas.
@@ -4327,11 +4637,32 @@
     if (!openMenu || e.metaKey || e.ctrlKey || e.altKey) return;
     const l = menuItems();
     const k = l.indexOf(document.activeElement as HTMLButtonElement);
-    const to = e.key === "ArrowDown" ? k + 1 : e.key === "ArrowUp" ? (k < 0 ? l.length : k) - 1 : e.key === "Home" ? 0 : e.key === "End" ? l.length - 1 : null;
-    if (to !== null) { e.preventDefault(); e.stopPropagation(); l[(to + l.length) % l.length]?.focus({ preventScroll: true }); return; }
+    const cell = l[k]?.closest(".mi-row");
+    let to: HTMLElement | null | undefined = null;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") to = nearRow(l[k], e.key === "ArrowDown" ? 1 : -1);
+    else if (e.key === "Home" || e.key === "End") to = l[e.key === "End" ? l.length - 1 : 0];
+    else if (cell && (e.key === "ArrowRight" || e.key === "ArrowLeft")) to = l[k + (e.key === "ArrowRight" ? 1 : -1)] || l[k];
+    if (to) { e.preventDefault(); e.stopPropagation(); to.focus({ preventScroll: true }); to.scrollIntoView({ block: "nearest" }); return; }
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      // À droite, le menu suivant ; à gauche, on en revient.
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "ArrowLeft") openMenu.querySelector<HTMLElement>(".mi-back")?.click();
+      else if (l[k]?.dataset.sub) l[k].click();
+      return;
+    }
     if (e.key === "Tab" || (k < 0 && e.key === "Enter")) { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
     else if (k < 0 && (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete")) closeMenu();
+    else if (k >= 0 && e.key.length === 1 && e.key !== " ") {
+      // Une lettre mène à la rangée suivante qui commence par elle.
+      const c = plainText(e.key), hit = [...l.slice(k + 1), ...l.slice(0, k)].find((x) => plainText(x.textContent || "").startsWith(c));
+      e.preventDefault();
+      hit?.focus({ preventScroll: true });
+      hit?.scrollIntoView({ block: "nearest" });
+    }
   }, true);
+  /** Sans accent ni majuscule. */
+  const plainText = (s: string) => s.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   document.addEventListener("mousedown", (e) => {
     if (openMenu && !openMenu.contains(e.target as Node) && !(openTrigger && openTrigger.contains(e.target as Node))) closeMenu();
   });
@@ -4371,50 +4702,81 @@
   });
 
   // ---------------------------------------------------------- barres
+  // Deux rangées (choix de Thierry, 2026-12-22, d'après le ruban de
+  // wordcraft) : en haut le document et sa révision, en bas toute la mise en
+  // forme. Ce qui ne tient plus passe dans « … », au bout de la seconde : la
+  // classe `farN` dit à quel palier un outil s'y range (voir `fold`).
   const fmtbar = $("fmtbar");
-  const FONTS = ["Times New Roman", "Calibri", "Cambria", "Arial", "Helvetica", "Georgia", "Garamond", "Palatino"];
-  const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 36];
-  // Une seule barre en deux pôles (Thierry, 2026-11-13, refonte relue par
-  // Fable) : écrire à gauche, réviser à droite ; la marge ferme la barre,
-  // au-dessus du bord qu'elle ouvre. Ce qui ne tient plus passe dans « … ».
-  const chev = `<span class="chev">${ic("down", 12)}</span>`;
-  fmtbar.innerHTML = `
+  const chev = `<span class="chev">${ic("down", 10)}</span>`;
+  /** Un bouton et son menu : la première moitié refait le dernier choix. */
+  const duo = (id: string, far: string, name: string, icon: string, menu: string) =>
+    `<span class="duo ${far}"><button class="ib" id="${id}" aria-label="${name}" data-tooltip="${name}">${icon}</button><button class="ib" id="${id}Menu" aria-label="${menu}" aria-haspopup="menu" data-tooltip="${menu}">${chev}</button></span>`;
+  /** Un outil qui n'est qu'un menu. */
+  const drop = (id: string, far: string, name: string, icon: string) =>
+    `<button class="ib drop ${far}" id="${id}" aria-label="${name}" aria-haspopup="menu" data-tooltip="${name}">${icon}${chev}</button>`;
+  /** Un dessin souligné de la couleur que pose le bouton. */
+  const inked = (icon: string) => `<span class="ic">${icon}<i class="tint"></i></span>`;
+  fmtbar.innerHTML = kb(`<div class="bar bar1">
     <button class="ib on" id="btnNav" aria-label="Plan et commentaires" aria-pressed="true" data-tooltip="Plan et commentaires">${ic("plan")}</button>
-    <span class="vs"></span>
-    <button class="dd w-style hide3" id="ddStyle" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
-    <button class="dd w-font hide1" id="ddFont" data-tooltip="Police"><span>Police</span>${ic("down", 12)}</button>
-    <button class="dd w-size hide1" id="ddSize" data-tooltip="Taille"><span>12</span>${ic("down", 12)}</button>
-    <span class="vs hide3"></span>
-    <button class="ib hide3" data-run="b" aria-label="Gras" data-tooltip="Gras (⌘B)"><span class="g">G</span></button>
-    <button class="ib hide3" data-run="i" aria-label="Italique" data-tooltip="Italique (⌘I)"><span class="g i">I</span></button>
-    <button class="ib hide3" data-run="u" aria-label="Souligné" data-tooltip="Souligné (⌘U)"><span class="g u">S</span></button>
-    <button class="ib chev-only hide3" id="btnMore" aria-label="Autres mises en forme" data-tooltip="Barré, exposant, indice">${chev}</button>
-    <span class="vs hide2"></span>
-    <button class="ib hide2" id="btnAlign" aria-label="Paragraphe" data-tooltip="Alignement et listes"><span class="ic">${ic("alLeft")}</span>${chev}</button>
-    <button class="ib hide2" id="btnInsert" aria-label="Insérer" data-tooltip="Insérer une note, une figure, une citation Zotero ou une ligne de tableau">${ic("plus")}${chev}</button>
-    <span class="vs hide2"></span>
-    <button class="ib" id="btnUndo" aria-label="Annuler" data-tooltip="Annuler (⌘Z)">${ic("undo")}</button>
-    <button class="ib hide2" id="btnRedo" aria-label="Rétablir" data-tooltip="Rétablir (⌘⇧Z)">${ic("redo")}</button>
-    <button class="ib" id="btnOver" aria-label="Autres outils" data-tooltip="Ce qui ne tient pas dans la barre">${ic("more")}</button>
-    <span class="sp"></span>
-    <button class="ib hide3" id="btnFind" aria-label="Rechercher" data-tooltip="Rechercher et remplacer (⌘F)">${ic("search")}</button>
-    <button class="dd" id="ddView" data-tooltip="Affichage"><span>Révision</span>${ic("down", 12)}</button>
-    <span class="vs"></span>
+    <span class="vs far4"></span>
+    <button class="ib far3" id="btnUndo" aria-label="Annuler" data-tooltip="Annuler (⌘Z)">${ic("undo")}</button>
+    <button class="ib far3" id="btnRedo" aria-label="Rétablir" data-tooltip="Rétablir (⇧⌘Z)">${ic("redo")}</button>
+    <span class="vs far3"></span>
+    <button class="dd" id="ddView" aria-haspopup="menu" data-tooltip="Affichage"><span class="alt">${ic("eye")}</span><span>Révision</span>${ic("down", 12)}</button>
+    <span class="vs far4"></span>
     <button class="ib" id="navPrev" aria-label="Précédente" data-tooltip="Précédente (⌥⌘↑)">${ic("up")}</button>
     <button class="cnt" id="revMenu" aria-haspopup="menu" data-tooltip="Parcourir, trier, tout accepter, versions"></button>
     <button class="ib" id="navNext" aria-label="Suivante" data-tooltip="Suivante (⌥⌘↓)">${ic("down")}</button>
     <span class="cap" role="group" aria-label="Décider"><button class="ib" id="btnReject" aria-label="Refuser la modification" data-tooltip="Refuser la modification en cours (⌥⌘⌫)">${ic("x")}</button><button class="ib" id="btnAccept" aria-label="Accepter la modification" data-tooltip="Accepter la modification en cours (⌥⌘↩)">${ic("check")}</button></span>
+    <span class="sp"></span>
+    <button class="ib far2" id="btnFind" aria-label="Rechercher" data-tooltip="Rechercher et remplacer (⌘F)">${ic("search")}</button>
+    <span class="vs far2"></span>
+    <button class="ib far2" id="btnComment" aria-label="Commenter" data-tooltip="Commenter la sélection (⌥⌘A)">${ic("msgPlus")}</button>
+    <button class="track far5 on" id="btnTrack" aria-label="Suivi" aria-pressed="true" data-tooltip="Suivi des modifications (⇧⌘E) : chaque retouche reste visible dans Word"><span class="sw"><i></i></span><span class="far1">Suivi</span></button>
+    <button class="ib lanebtn" id="btnLane" aria-label="Marge de révision" aria-pressed="false" data-tooltip="Afficher la marge (⇧⌘M)">${ic("marge")}<span class="n" id="laneN"></span></button>
+  </div><div class="bar bar2">
+    <button class="dd w-style" id="ddStyle" aria-haspopup="menu" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
+    <button class="dd w-font far3" id="ddFont" aria-haspopup="menu" data-tooltip="Police"><span></span>${ic("down", 12)}</button>
+    <button class="dd w-size far4" id="ddSize" aria-haspopup="menu" data-tooltip="Taille"><span></span>${ic("down", 12)}</button>
     <span class="vs"></span>
-    <button class="ib hide3" id="btnComment" aria-label="Commenter" data-tooltip="Commenter la sélection (⌥⌘A)">${ic("msgPlus")}</button>
-    <button class="track on" id="btnTrack" aria-pressed="true" data-tooltip="Suivi des modifications (⇧⌘E) : chaque retouche reste visible dans Word"><span class="sw"><i></i></span>Suivi</button>
-    <button class="ib lanebtn" id="btnLane" aria-label="Marge de révision" aria-pressed="false" data-tooltip="Afficher la marge (⇧⌘M)">${ic("marge")}<span class="n" id="laneN"></span></button>`;
-
-  // Les boutons ne prennent pas le focus : la sélection reste dans la page.
-  for (const b of Array.from(document.querySelectorAll("#fmtbar button"))) {
-    b.addEventListener("mousedown", (e) => e.preventDefault());
-  }
+    <button class="ib" data-run="b" aria-label="Gras" data-tooltip="Gras (⌘B)"><span class="g">G</span></button>
+    <button class="ib" data-run="i" aria-label="Italique" data-tooltip="Italique (⌘I)"><span class="g i">I</span></button>
+    <button class="ib" data-run="u" aria-label="Souligné" data-tooltip="Souligné (⌘U)"><span class="g u">S</span></button>
+    <button class="ib chev-only" id="btnMore" aria-label="Autres mises en forme" aria-haspopup="menu" data-tooltip="Barré, exposant, indice">${chev}</button>
+    <span class="vs far6"></span>
+    ${duo("btnInk", "far6", "Couleur du texte", inked(ic("ink")), "Choisir la couleur du texte")}
+    ${duo("btnMark", "far6", "Surlignage", inked(ic("marker")), "Choisir la couleur du surlignage")}
+    <span class="vs far7"></span>
+    ${duo("btnBullets", "far7", "Liste à puces", ic("bullets"), "Choisir une puce")}
+    ${duo("btnNumbers", "far7", "Liste numérotée", ic("numbers"), "Choisir une numérotation")}
+    <button class="ib far2" id="btnOutdent" aria-label="Diminuer le retrait" data-tooltip="Diminuer le retrait">${ic("outdent")}</button>
+    <button class="ib far2" id="btnIndent" aria-label="Augmenter le retrait" data-tooltip="Augmenter le retrait">${ic("indent")}</button>
+    <span class="vs far5"></span>
+    ${drop("btnAlign", "far5", "Alignement", `<span class="ic">${ic("alLeft")}</span>`)}
+    ${drop("btnLine", "far5", "Interligne et espacement", ic("leading"))}
+    <span class="vs far8"></span>
+    ${drop("btnInsert", "far8", "Insérer", ic("plus"))}
+    <span class="vs tbl"></span>
+    <button class="dd tbl" id="ddTable" aria-label="Tableau" aria-haspopup="menu" data-tooltip="Lignes et colonnes du tableau"><span class="alt">${ic("table")}</span><span>Tableau</span>${ic("down", 12)}</button>
+    <button class="ib" id="btnOver" aria-label="Autres outils" aria-haspopup="menu" data-tooltip="Ce qui ne tient pas dans la barre">${ic("more")}</button>
+  </div>`);
+  const [row1, row2] = Array.from(fmtbar.children) as HTMLElement[];
+  // La barre ne prend jamais le clavier : la sélection reste dans la page.
+  fmtbar.addEventListener("mousedown", (e) => e.preventDefault());
+  /** `go` reçoit le bouton, sous lequel s'ouvre son menu. */
+  const tool = (id: string, go: (at: HTMLElement) => void) => $(id).addEventListener("click", () => go($(id)));
   fmtbar.querySelectorAll<HTMLElement>("[data-run]").forEach((b) => b.addEventListener("click", () => toggleRun(b.dataset.run!)));
-  fmtbar.querySelectorAll<HTMLElement>("[data-align]").forEach((b) => b.addEventListener("click", () => applyPara({ align: b.dataset.align })));
+  tool("btnUndo", () => undo(false));
+  tool("btnRedo", () => undo(true));
+  tool("btnComment", () => askComment());
+  tool("btnTrack", () => {
+    tracked = !tracked;
+    $("btnTrack").classList.toggle("on", tracked);
+    $("btnTrack").setAttribute("aria-pressed", String(tracked));
+    status(tracked ? "Suivi activé : tes retouches sont signées" : "Suivi désactivé : tes retouches s'écrivent sans trace");
+  });
+
+  // ---- styles, polices, tailles
   // Word range ses styles intégrés sous un nom anglais (« heading 1 ») et
   // les affiche traduits : on fait pareil.
   const BUILTIN: Record<string, string> = {
@@ -4434,66 +4796,248 @@
   }
   /** Styles de service que Word ne propose pas non plus dans sa galerie. */
   const HIDDEN_STYLES = /^(annotation (text|subject|reference)|footnote (text|reference)|endnote (text|reference)|header|footer|balloon text|page number|line number|hyperlink|followedhyperlink|toc \d|table of figures|default paragraph font|no list|normal table|table grid|placeholder text)$/i;
-  $("btnUndo").addEventListener("click", () => undo(false));
-  $("btnRedo").addEventListener("click", () => undo(true));
-  $("btnTrack").addEventListener("click", () => {
-    tracked = !tracked;
-    $("btnTrack").classList.toggle("on", tracked);
-    $("btnTrack").setAttribute("aria-pressed", String(tracked));
-    status(tracked ? "Suivi activé : tes retouches sont signées" : "Suivi désactivé : tes retouches s'écrivent sans trace");
+  /** Une police du document, dans un attribut `style`. */
+  const family = (f?: string) => (f ? `font-family:'${f.replace(/['"\\<>&;]/g, "")}',var(--ui-font);` : "");
+  /** Un style, écrit comme il est dans le document : sa police, sa taille
+   *  (bornée au menu), sa couleur, son numéro. */
+  function styleRow(s: Style, cur: string | null): Item {
+    const l = s.look || {}, name = styleLabel(s.name), ink = l.color && !blackish(l.color) ? l.color : "";
+    const px = Math.max(12, Math.min(18, Math.round((l.size || 11) * 1.25)));
+    const css = `${family(l.font)}font-size:${px}px;font-weight:${l.b ? 600 : 400};${l.i ? "font-style:italic;" : ""}${ink ? `--ink:#${ink};` : ""}`;
+    return {
+      label: name, on: s.id === cur, run: () => applyPara({ style: s.id }),
+      html: `<span class="mi-look${ink ? " tinted" : ""}${l.caps ? " caps" : ""}${(l.left || 0) + (l.first || 0) > 0 ? " in" : ""}" style="${css}">${s.num ? `<i>${esc(s.num)}</i>` : ""}${esc(name)}</span>`,
+    };
+  }
+  /** Les styles du document : Normal, les titres, puis les autres comme ils
+   *  viennent. Peu d'inemployés : ils suivent. Sinon les premiers titres et le
+   *  prochain niveau restent à un clic, et la liste entière à deux. */
+  function styleItems(): Item[] {
+    const cur = common()?.style ?? null, seen = new Set(["Normal"]);
+    const known = (model?.styles || []).filter((s) => s.id === cur || !HIDDEN_STYLES.test(s.name));
+    for (const p of model?.paragraphs || []) if (p.style) seen.add(p.style);
+    const rank = Array.from(seen);
+    const here = known.filter((s) => seen.has(s.id)).sort((a, b) =>
+      Number(b.id === "Normal") - Number(a.id === "Normal") || (a.heading ?? 99) - (b.heading ?? 99) || rank.indexOf(a.id) - rank.indexOf(b.id));
+    const rest = known.filter((s) => !seen.has(s.id)), deep = Math.max(1, ...here.map((s) => s.heading || 0)) + 1;
+    const next = rest.length > 4 ? rest.filter((s) => s.heading && s.heading <= deep) : rest;
+    return [
+      { label: "Dans ce document", head: true },
+      ...here.map((s) => styleRow(s, cur)),
+      ...(rest.length ? [{ label: "", sep: true }] : []),
+      ...next.map((s) => styleRow(s, cur)),
+      ...(rest.length > next.length ? [{ label: "Tous les styles…", sub: () => known.map((s) => styleRow(s, cur)) }] : []),
+    ];
+  }
+  const FONTS = ["Times New Roman", "Calibri", "Cambria", "Arial", "Helvetica", "Georgia", "Garamond", "Palatino"];
+  const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 36];
+  /** Les polices du document, de la plus employée à la moins, puis les usuelles. */
+  function fontItems(): Item[] {
+    const cur = currentFace()?.font, much = new Map<string, number>();
+    for (const p of model?.paragraphs || []) for (const g of p.segments) {
+      const f = g.font || p.look?.font;
+      if (f && g.text) much.set(f, (much.get(f) || 0) + g.text.length);
+    }
+    const here = Array.from(much).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([f]) => f);
+    if (cur && !here.includes(cur)) here.push(cur);
+    const row = (f: string): Item => ({ label: f, html: `<span style="${family(f)}">${esc(f)}</span>`, on: f === cur, run: () => applyRun({ font: f }) });
+    return [{ label: "Dans ce document", head: true }, ...here.map(row), { label: "", sep: true }, ...FONTS.filter((f) => !here.includes(f)).map(row)];
+  }
+  /** Un nombre comme on l'écrit ici : 10,5. */
+  const frNum = (n: number, least = 0) => n.toLocaleString("fr-CA", { minimumFractionDigits: least, maximumFractionDigits: 2 });
+  /** Les valeurs offertes, plus celle qu'on voit si elle n'y est pas. */
+  const withNow = (list: number[], now?: number | null) => (now && !list.some((n) => Math.abs(n - now) < 0.005) ? [...list, now].sort((a, b) => a - b) : list);
+  function sizeItems(): Item[] {
+    const cur = currentFace()?.size;
+    return withNow(SIZES, cur).map((n) => ({ label: frNum(n), on: n === cur, run: () => applyRun({ size: n }) }));
+  }
+  function moreItems(): Item[] {
+    const face = currentFace();
+    return [
+      { label: "Barré", icon: ic("strike", 14), on: !!face?.strike, run: () => toggleRun("strike") },
+      { label: "Exposant", icon: ic("sup", 14), on: !!face?.sup, run: () => toggleRun("sup") },
+      { label: "Indice", icon: ic("sub", 14), on: !!face?.sub, run: () => toggleRun("sub") },
+      { label: "", sep: true },
+      { label: "Effacer la mise en forme", icon: ic("plain", 14), run: () => applyRun({ plain: true }) },
+    ];
+  }
+  tool("ddStyle", (at) => showMenu(at, styleItems(), false, 248));
+  tool("ddFont", (at) => showMenu(at, fontItems()));
+  tool("ddSize", (at) => showMenu(at, sizeItems(), false, 88));
+  tool("btnMore", (at) => showMenu(at, moreItems()));
+
+  // ---- couleurs
+  const INKS: [string, string][] = [["000000", "Noir"], ["6B6B66", "Gris"], ["B3261E", "Rouge"], ["B06A1F", "Orangé"], ["8A7416", "Ocre"], ["3F7D4F", "Vert"], ["2F62A8", "Bleu"], ["7A55A8", "Violet"]];
+  const MARKS: [string, string][] = [["yellow", "Jaune"], ["green", "Vert"], ["cyan", "Bleu"], ["magenta", "Rose"], ["darkYellow", "Ocre"], ["darkCyan", "Sarcelle"], ["darkMagenta", "Violet"], ["lightGray", "Gris"]];
+  /** Une teinte de surlignage, franche : sur la page, elle est posée à 40 %. */
+  const markTint = (name: string) => (HIGHLIGHT[name] || name).replace(/,\.40\)$/, ",1)").replace(/ 40%, transparent\)$/, ", transparent 30%)");
+  /** Dernières couleurs choisies : ce que refont les deux boutons. */
+  let lastInk = "B3261E", lastMark = "yellow";
+  /** Les couleurs que le document emploie déjà, de la plus fréquente à la moins. */
+  function inUse(of: (g: Seg, p: Para) => string | undefined): string[] {
+    const n = new Map<string, number>();
+    for (const p of model?.paragraphs || []) for (const g of p.segments) {
+      const c = g.text && of(g, p);
+      if (c) n.set(c, (n.get(c) || 0) + g.text.length);
+    }
+    return Array.from(n).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c]) => c);
+  }
+  const swatch = (color: string) => `<i style="--c:${color}"></i>`;
+  function inkIn(color: string) {
+    applyRun({ color });
+    if (color !== "auto") { lastInk = color; tintBar(); }
+  }
+  function inkItems(): Item[] {
+    const cur = currentFace()?.color;
+    const cell = (c: string, name = `#${c}`): Item => ({ label: name, html: swatch(`#${c}`), on: cur === c, run: () => inkIn(c) });
+    const here = inUse((g, p) => { const c = g.color || p.look?.color; return c && !blackish(c) ? c : undefined; });
+    return [
+      { label: "Couleur du texte", head: true },
+      { label: "Automatique", on: cur === "auto", run: () => inkIn("auto") },
+      { label: "Palette", grid: "pal", row: INKS.map(([c, name]) => cell(c, name)) },
+      ...(here.length ? [{ label: "Dans ce document", head: true }, { label: "Dans ce document", grid: "pal", row: here.map((c) => cell(c)) }] : []),
+      { label: "", sep: true },
+      { label: "Autre couleur…", run: otherInk },
+    ];
+  }
+  /** Le nuancier du système, pour une couleur qui n'est pas dans le menu. */
+  const inkWell = document.createElement("input");
+  inkWell.type = "color";
+  inkWell.id = "inkWell";
+  inkWell.tabIndex = -1;
+  inkWell.setAttribute("aria-label", "Autre couleur du texte");
+  document.body.appendChild(inkWell);
+  let inkFor: Sel | null = null, inkWait = 0;
+  function otherInk() {
+    inkFor = readSel();
+    const at = lastTrigger?.getBoundingClientRect();
+    if (at) { inkWell.style.left = `${at.left}px`; inkWell.style.top = `${at.bottom}px`; }
+    inkWell.value = `#${lastInk.toLowerCase()}`;
+    inkWell.click();
+  }
+  // Le nuancier parle à chaque nuance essayée : on pose celle où l'on s'arrête.
+  inkWell.addEventListener("input", () => {
+    clearTimeout(inkWait);
+    inkWait = window.setTimeout(() => {
+      if (inkFor && !readSel()) setCaret(inkFor.a, collapsed(inkFor) ? undefined : inkFor.b);
+      inkIn(inkWell.value.slice(1).toUpperCase());
+    }, 250);
   });
-  function styleMenu(trigger: HTMLElement) {
-    const cur = currentPara();
-    const shown = (model?.styles || []).filter((s) => !HIDDEN_STYLES.test(s.name) || (cur?.style || "Normal") === s.id);
-    showMenu(trigger, shown.map((s) => ({
-      label: styleLabel(s.name),
-      html: `<span class="${s.heading === 1 || s.heading === 0 ? "mi-h1" : s.heading === 2 ? "mi-h2" : s.heading === 3 ? "mi-h3" : ""}">${esc(styleLabel(s.name))}</span>`,
-      on: (cur?.style || "Normal") === s.id,
-      run: () => applyPara({ style: s.id }),
-    })));
+  function markIn(highlight: string) {
+    applyRun({ highlight });
+    if (highlight !== "none") { lastMark = highlight; tintBar(); }
   }
-  $("ddStyle").addEventListener("click", (e) => styleMenu(e.currentTarget as HTMLElement));
-  function fontMenu(trigger: HTMLElement) {
-    const cur = currentSeg()?.font || currentPara()?.look?.font;
-    const used = new Set<string>(FONTS);
-    model?.paragraphs.forEach((p) => p.segments.forEach((s) => { if (s.font) used.add(s.font); }));
-    showMenu(trigger, Array.from(used).sort().map((f) => ({
-      label: f, html: `<span style="font-family:'${f.replace(/'/g, "")}'">${esc(f)}</span>`, on: f === cur, run: () => applyRun({ font: f }),
-    })));
+  function markItems(): Item[] {
+    const cur = currentFace()?.highlight;
+    const cell = (c: string, name: string): Item => ({ label: name, html: swatch(markTint(c)), on: cur === c, run: () => markIn(c) });
+    const here = inUse((g) => (g.highlight && g.highlight !== "none" && !MARKS.some(([c]) => c === g.highlight) ? g.highlight : undefined));
+    return [
+      { label: "Surlignage", head: true },
+      { label: "Aucun", on: cur === "none", run: () => markIn("none") },
+      { label: "Palette", grid: "pal sq", row: MARKS.map(([c, name]) => cell(c, name)) },
+      ...(here.length ? [{ label: "Dans ce document", head: true }, { label: "Dans ce document", grid: "pal sq", row: here.map((c) => cell(c, c)) }] : []),
+    ];
   }
-  $("ddFont").addEventListener("click", (e) => fontMenu(e.currentTarget as HTMLElement));
-  function sizeMenu(trigger: HTMLElement) {
-    const cur = currentSeg()?.size || currentPara()?.look?.size;
-    showMenu(trigger, SIZES.map((n) => ({ label: String(n).replace(".", ","), on: n === cur, run: () => applyRun({ size: n }) })));
+  function tintBar() {
+    ($("btnInk").querySelector(".tint") as HTMLElement).style.setProperty("--c", blackish(lastInk) ? "var(--text-primary)" : `#${lastInk}`);
+    ($("btnMark").querySelector(".tint") as HTMLElement).style.setProperty("--c", markTint(lastMark));
   }
-  $("ddSize").addEventListener("click", (e) => sizeMenu(e.currentTarget as HTMLElement));
-  const ALIGN: [string, string, string][] = [["left", "Aligner à gauche", ic("alLeft")], ["center", "Centrer", ic("alCenter")], ["right", "Aligner à droite", ic("alRight")], ["both", "Justifier", ic("alBoth")]];
-  /** Paragraphe : alignement et listes dans un seul menu. */
-  function paraMenu(trigger: HTMLElement) {
-    const cur = currentPara()?.align || "left";
-    showMenu(trigger, [
-      { label: "Alignement", head: true },
-      ...ALIGN.map(([a, label]) => ({ label, on: cur === a, run: () => applyPara({ align: a }) })),
+  tintBar();
+  tool("btnInk", () => inkIn(lastInk));
+  tool("btnInkMenu", (at) => showMenu(at, inkItems(), false, 224));
+  // Comme dans Word : le même surlignage, posé deux fois, s'en va.
+  tool("btnMark", () => markIn(currentFace()?.highlight === lastMark ? "none" : lastMark));
+  tool("btnMarkMenu", (at) => showMenu(at, markItems(), false, 224));
+
+  // ---- listes et paragraphes
+  /** Les formats de liste, montrés par leurs trois premières lignes. */
+  const TILES: Record<string, [string, string, string, string, number?]> = {
+    disc: ["Puces rondes", "•", "•", "•"], circle: ["Cercles", "◦", "◦", "◦"], square: ["Carrés", "▪", "▪", "▪"],
+    dash: ["Tirets", "–", "–", "–"], mixed: ["Puces à plusieurs niveaux", "•", "–", "•", 6],
+    decimal: ["1, 2, 3", "1.", "2.", "3."], letter: ["a, b, c", "a.", "b.", "c."], roman: ["i, ii, iii", "i.", "ii.", "iii."],
+    outline: ["1, a, i", "1.", "a.", "i.", 6], legal: ["1, 1.1, 1.1.1", "1", "1.1", "1.1.1", 6],
+  };
+  /** Dernier format choisi de chaque sorte : le bouton le refait. */
+  const lastList = { bullet: "", number: "" };
+  function listFormat(format: string) {
+    if (waits(() => listFormat(format))) return;
+    const sel = pageSel();
+    if (!sel) return;
+    lastList[/^(disc|circle|square|dash|mixed)$/.test(format) ? "bullet" : "number"] = format;
+    // Au curseur : toute la liste. Sur une sélection : ce qu'elle touche.
+    structural(async () => { await sendOp({ op: "list_format", paragraphs: refsFor(model!, parasOf(sel)), format, all: collapsed(sel) }, () => sel); });
+  }
+  function listButton(bullet: boolean) {
+    if (waits(() => listButton(bullet))) return;
+    const format = lastList[bullet ? "bullet" : "number"];
+    if (format && !allInList(bullet)) listFormat(format); else toggleList(bullet);
+  }
+  function tiles(name: string, ...formats: string[]): Item {
+    const num = currentPara()?.num, now = num && !num.styled ? num.scheme || num.format : "";
+    return {
+      label: name, grid: "tiles",
+      row: formats.map((f) => {
+        const [label, ...rest] = TILES[f], step = typeof rest[3] === "number" ? rest[3] : 0;
+        return { label, on: f === now, run: () => listFormat(f), html: rest.slice(0, 3).map((m, k) => `<u style="padding-left:${k * step}px"><em>${m}</em></u>`).join("") };
+      }),
+    };
+  }
+  const bulletItems = (): Item[] => [{ label: "Puces", head: true }, tiles("Puces", "disc", "circle", "square", "dash", "mixed")];
+  /** Les numéros de la liste du curseur : repris à 1, ou à la suite de la précédente. */
+  function relist(set: "restart" | "continue") {
+    if (waits(() => relist(set))) return;
+    const sel = pageSel();
+    if (sel) setList(set, sel);
+  }
+  function numberItems(): Item[] {
+    const sel = readSel(), num = currentPara()?.num, own = !!num && !num.bullet && !num.styled;
+    const before = own && model!.paragraphs.slice(0, sel!.a.idx).some((p) => p.num && !p.num.bullet && !p.num.styled && p.num.id !== num!.id);
+    return [
+      { label: "Numéros", head: true }, tiles("Numéros", "decimal", "letter", "roman"),
+      { label: "Plusieurs niveaux", head: true }, tiles("Plusieurs niveaux", "outline", "legal", "mixed"),
+      ...(own ? [
+        { label: "", sep: true },
+        { label: "Recommencer à 1", run: () => relist("restart") },
+        { label: "Continuer la liste précédente", disabled: !before, run: () => relist("continue") },
+      ] : []),
+    ];
+  }
+  /** Avance ou recule les paragraphes choisis d'un taquet ; dans une liste, d'un niveau. */
+  function indent(by: 1 | -1) {
+    if (waits(() => indent(by))) return;
+    const sel = pageSel();
+    if (sel) structural(async () => { await sendOp({ op: "indent", paragraphs: refsFor(model!, parasOf(sel)), by }, () => sel); });
+  }
+  const ALIGN: [string, string, string, string][] = [["left", "Aligner à gauche", ic("alLeft"), "⌘L"], ["center", "Centrer", ic("alCenter"), "⌘E"], ["right", "Aligner à droite", ic("alRight"), "⌘R"], ["both", "Justifier", ic("alBoth"), "⌘J"]];
+  function alignItems(): Item[] {
+    const cur = common()?.align;
+    return ALIGN.map(([a, label, icon, key]) => ({ label, icon, key, on: a === cur, run: () => applyPara({ align: a }) }));
+  }
+  /** Interligne et espacement, avec les valeurs de wordcraft. */
+  function lineItems(): Item[] {
+    const c = common();
+    return [
+      { label: "Interligne", head: true },
+      ...withNow([1, 1.15, 1.5, 2, 2.5, 3], c?.line).map((n) => ({ label: frNum(n, 1), on: Math.abs(n - (c?.line ?? 0)) < 0.005, run: () => applyPara({ line: n }) })),
       { label: "", sep: true },
-      { label: "Liste", head: true },
-      { label: "Liste à puces", on: allInList(true), run: () => toggleList(true) },
-      { label: "Liste numérotée", on: allInList(false), run: () => toggleList(false) },
-    ]);
+      c?.before ? { label: "Supprimer l'espace avant le paragraphe", run: () => applyPara({ before: 0 }) } : { label: "Ajouter un espace avant le paragraphe", run: () => applyPara({ before: 12 }) },
+      c?.after ? { label: "Supprimer l'espace après le paragraphe", run: () => applyPara({ after: 0 }) } : { label: "Ajouter un espace après le paragraphe", run: () => applyPara({ after: 8 }) },
+    ];
   }
-  $("btnAlign").addEventListener("click", (e) => paraMenu(e.currentTarget as HTMLElement));
-  function moreMenu(trigger: HTMLElement) {
-    const seg = currentSeg() as Record<string, unknown> | null;
-    showMenu(trigger, [
-      ...[["strike", "Barré"], ["sup", "Exposant"], ["sub", "Indice"]].map(([k, label]) => ({ label, on: !!(seg && seg[k]), run: () => toggleRun(k) })),
-      { label: "", sep: true },
-      { label: "Effacer la mise en forme", run: () => applyRun({ b: false, i: false, u: false, strike: false, sup: false, sub: false }) },
-    ]);
-  }
-  $("btnMore").addEventListener("click", (e) => moreMenu(e.currentTarget as HTMLElement));
-  $("btnComment").addEventListener("click", () => askComment());
+  tool("btnBullets", () => listButton(true));
+  tool("btnBulletsMenu", (at) => showMenu(at, bulletItems(), false, 224));
+  tool("btnNumbers", () => listButton(false));
+  tool("btnNumbersMenu", (at) => showMenu(at, numberItems(), false, 224));
+  tool("btnOutdent", () => indent(-1));
+  tool("btnIndent", () => indent(1));
+  tool("btnAlign", (at) => showMenu(at, alignItems()));
+  tool("btnLine", (at) => showMenu(at, lineItems()));
+
+  // ---- insertion et tableau
   function insertNote() {
-    const sel = readSel();
-    if (!sel || !model || view === "original") return;
+    if (waits(insertNote)) return;
+    const sel = pageSel();
+    if (!sel) return;
     if (storyAt(sel.a.idx)) { status("Une note s'appelle depuis le corps du texte.", true); return; }
     const at = collapsed(sel) ? sel.a : sel.b;
     structural(async () => {
@@ -4508,7 +5052,7 @@
   function tableItems(): Item[] {
     const sel = readSel();
     const p = sel && model ? model.paragraphs[sel.a.idx] : null;
-    if (!sel || !p || !p.cell || view === "original") return [];
+    if (!sel || !p || !p.cell || locked()) return [];
     const [t, r, c] = p.cell;
     // Curseur dans la première cellule de la ligne voulue, après le geste.
     const toCell = (row: number, col: number) => (m: Model) => cellAt(m, p.story || "", t, row, col);
@@ -4518,46 +5062,153 @@
     });
     const direct = tracked ? "sans suivi : Word ne suit pas les colonnes" : "";
     return [
+      { label: "Insérer une ligne en dessous", icon: ic("rowMore", 14), run: () => run({ op: "insert_row", paragraph: ref(sel.a.idx) }, toCell(r + 1, 0)) },
       { label: "Insérer une ligne au-dessus", run: () => run({ op: "insert_row", paragraph: ref(sel.a.idx), above: true }, toCell(r, 0)) },
-      { label: "Insérer une ligne en dessous", run: () => run({ op: "insert_row", paragraph: ref(sel.a.idx) }, toCell(r + 1, 0)) },
+      { label: "Insérer une colonne à droite", icon: ic("colMore", 14), run: () => run({ op: "insert_column", paragraph: ref(sel.a.idx) }, toCell(r, c + 1), direct && `Colonne ajoutée ${direct}`) },
       { label: "Insérer une colonne à gauche", run: () => run({ op: "insert_column", paragraph: ref(sel.a.idx), left: true }, toCell(r, c), direct && `Colonne ajoutée ${direct}`) },
-      { label: "Insérer une colonne à droite", run: () => run({ op: "insert_column", paragraph: ref(sel.a.idx) }, toCell(r, c + 1), direct && `Colonne ajoutée ${direct}`) },
       { label: "", sep: true },
-      { label: "Supprimer la ligne", danger: true, run: () => run({ op: "delete_row", paragraph: ref(sel.a.idx) }, landed) },
+      { label: "Supprimer la ligne", icon: ic("trash", 14), danger: true, run: () => run({ op: "delete_row", paragraph: ref(sel.a.idx) }, landed) },
       { label: "Supprimer la colonne", danger: true, run: () => run({ op: "delete_column", paragraph: ref(sel.a.idx) }, (m) => toCell(r, c)(m) || toCell(r, c - 1)(m), direct && `Colonne supprimée ${direct}`) },
       { label: "Supprimer le tableau", danger: true, run: () => run({ op: "delete_table", paragraph: ref(sel.a.idx) }, landed) },
     ];
   }
-  async function figureMenu(trigger: HTMLElement) {
-    const sel = readSel();
-    if (!sel || !model || view === "original") return;
+  /** Les images du projet, sous le bouton d'où l'on vient. */
+  async function figureMenu() {
+    const at = lastTrigger || $("btnInsert"), sel = pageSel();
+    if (!sel) return;
     let list: { path: string }[] = [];
     try { list = (await api("/docx/figures")).figures || []; } catch (err: any) { status(err.message || String(err), true); return; }
-    const at = collapsed(sel) ? sel.a : sel.b;
-    const items: Item[] = list.length
+    const { idx, off } = collapsed(sel) ? sel.a : sel.b, after = { idx, off: off + 1 };
+    showMenu(at, list.length
       ? list.map((f) => ({
         label: f.path,
         html: `<span class="mi-fig"><img src="/${f.path.split("/").map(enc).join("/")}" alt="" loading="lazy"><span>${esc(f.path)}</span></span>`,
-        run: () => structural(async () => { await sendOp({ op: "insert_image", paragraph: ref(at.idx), at: at.off, path: f.path }, () => ({ a: { idx: at.idx, off: at.off + 1 }, b: { idx: at.idx, off: at.off + 1 } })); }),
+        run: () => structural(async () => { await sendOp({ op: "insert_image", paragraph: ref(idx), at: off, path: f.path }, () => ({ a: after, b: after })); }),
       }))
-      : [{ label: "Aucune image PNG, JPEG ou GIF dans le projet" }];
-    showMenu(trigger, items);
+      : [{ label: "Aucune image PNG, JPEG ou GIF dans le projet", disabled: true }]);
   }
-  function insertMenu(trigger: HTMLElement) {
-    const sel = readSel();
-    const p = currentPara();
-    const off = !sel || view === "original";
-    const rows = tableItems();
-    showMenu(trigger, [
-      { label: "Note de bas de page", disabled: off || !!(p && p.story), run: insertNote },
-      { label: "Figure du projet…", disabled: off, run: () => void figureMenu(trigger) },
+  function insertItems(): Item[] {
+    const off = locked() || !readSel(), note = !!currentPara()?.story;
+    return [
+      { label: "Lien…", icon: ic("link", 14), key: "⌘K", disabled: off, run: askLink },
+      { label: "Note de bas de page", icon: ic("footnote", 14), disabled: off || note, run: insertNote },
+      { label: "Figure du projet…", icon: ic("image", 14), disabled: off, run: () => void figureMenu() },
       { label: "", sep: true },
-      { label: "Citation Zotero…", html: `<span>Citation Zotero…</span>${hint("⇧⌘C")}`, disabled: off, run: () => openCite(null) },
-      { label: "Bibliographie Zotero", disabled: off, run: () => void insertBibliography() },
-      ...(rows.length ? [{ label: "Tableau", head: true }, ...rows] : []),
-    ]);
+      { label: "Citation Zotero…", icon: ic("quote", 14), key: "⇧⌘C", disabled: off, run: () => openCite(null) },
+      { label: "Bibliographie Zotero", icon: ic("books", 14), disabled: off, run: () => void insertBibliography() },
+    ];
   }
-  $("btnInsert").addEventListener("click", (e) => insertMenu(e.currentTarget as HTMLElement));
+  tool("btnInsert", (at) => showMenu(at, insertItems()));
+
+  // ---- liens
+  // Une petite fenêtre sous le passage : l'adresse, et le texte qui la porte.
+  // Elle ne se ferme qu'une fois le lien posé, pour corriger une adresse que
+  // le moteur refuse. Le lien ne se suit pas ; son texte, oui.
+  /** Ce qu'Atelier ouvre : le web et le courriel. Un document ne lance ni fichier ni programme. */
+  const WEB = /^(https?:\/\/|mailto:)/i;
+  /** Une adresse comme on la lit : ses lettres accentuées plutôt que leur code. */
+  const readable = (url: string) => url.replace(/^mailto:([^?]+)$/i, "$1").replace(/(?:%[89A-F][0-9A-F])+/gi, (x) => {
+    try {
+      const s = decodeURIComponent(x);
+      return /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u.test(s) ? s : x;
+    } catch { return x; }
+  });
+  /** Ce qu'un lien dit au survol. */
+  const linkTip = (url: string) => (url.startsWith("#") ? "" : readable(url) + (WEB.test(url) ? `\n${MAC ? "⌘-clic" : "Ctrl+clic"} pour l'ouvrir` : ""));
+  /** Une adresse écrite en toutes lettres : site, DOI ou courriel. */
+  const ADDRESS = /^(https?:\/\/\S+|www\.\S+|(doi:)?10\.\d{4,9}\/\S+|[^\s@/]+@[^\s@/]+\.\p{L}{2,})$/iu;
+  function openLink(url: string) {
+    if (!WEB.test(url)) { status(url.startsWith("#") ? "Ce lien mène ailleurs dans le document : Atelier ne le suit pas encore." : "Atelier ouvre les sites (http, https) et les courriels, rien d'autre.", true); return; }
+    if (parent !== window) parent.postMessage({ type: "atelier-open-url", nonce: LANE_NONCE, url }, "*");
+    else window.open(url, "_blank", "noopener");
+  }
+  /** Où irait un lien posé au curseur : sur l'adresse écrite là, sinon sur son mot ; ailleurs, rien de choisi. */
+  function linkSpot(text: string, off: number): [number, number] {
+    const chars = Array.from(text);
+    let s = off, e = off;
+    while (s > 0 && !/\s/.test(chars[s - 1])) s--;
+    while (e < chars.length && !/\s/.test(chars[e])) e++;
+    while (s < off && /[(\[«<"'“‘]/.test(chars[s])) s++;
+    while (e > off && /[.,;:!?)\]»>"'”’]/.test(chars[e - 1])) e--;
+    if (ADDRESS.test(chars.slice(s, e).join(""))) return [s, e];
+    const [a, b] = wordBounds(text, off);
+    return a < off && off < b ? [a, b] : [off, off];
+  }
+  /** Pose un lien sur le passage, ou change celui où est le curseur (⌘K). */
+  function askLink() {
+    if (waits(askLink)) return;
+    const sel = pageSel();
+    if (!sel || !model) return;
+    const { idx } = sel.a, one = sel.b.idx === idx, segs = virtualSegments(idx), text = virtualText(idx);
+    const old = one ? linkAt(segs, sel.a.off, sel.b.off, true) : null;
+    const [s, e] = old ? [old.s, old.e] : one && collapsed(sel) ? linkSpot(text, sel.a.off) : [sel.a.off, sel.b.off];
+    const was = model.paragraphs, here: Sel = { a: { idx, off: s }, b: { idx: sel.b.idx, off: e } };
+    const on = () => selFrom(was, model!.paragraphs, here);
+    // Une figure, une note, une citation ou plusieurs paragraphes portent un lien, mais ne se récrivent pas ici.
+    let o = 0;
+    const bare = one && segs.every((g) => { const a = o; o += segLen(g); return g.kind === "text" || o <= s || a >= e; });
+    const shown = bare ? Array.from(text).slice(s, e).join("") : "";
+    const url = old ? readable(old.url) : ADDRESS.test(shown) ? shown : "";
+    const field = (name: string, value: string, more: string) => `<label class="p-f">${name}<input value="${esc(value)}" autocomplete="off" spellcheck="false" ${more}></label>`;
+    closeMenu();
+    hideSelbar();
+    if (!passBox(here)?.height) reveal(rangeOf(here));
+    showPopAt(() => passBox(on()), `${field("Adresse", url, 'placeholder="Site, DOI ou courriel"')}${bare ? field("Texte", shown, 'placeholder="Le même que l\'adresse"') : ""}<div class="c-foot">${
+      old ? `<button class="btn q" data-x="off">Retirer</button>${WEB.test(old.url) ? '<button class="btn q" data-x="go">Ouvrir</button>' : ""}` : ""}<button class="btn p" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Enregistrer</button></div>`, 344, on);
+    pop.setAttribute("aria-label", "Lien");
+    const [to, as] = Array.from(pop.querySelectorAll("input")) as (HTMLInputElement | undefined)[];
+    const button = (x: string) => pop.querySelector<HTMLButtonElement>(`[data-x="${x}"]`);
+    const ready = () => { button("send")!.disabled = !to!.value.trim(); };
+    to!.focus();
+    to!.select();
+    to!.addEventListener("input", ready);
+    ready();
+    let sent = false;
+    /** `next` vide retire le lien. */
+    const put = (next: string) => {
+      if (sent) return;
+      sent = true;
+      const words = as && next && (as.value !== shown || s === e) && as.value.trim() ? { text: as.value } : {};
+      structural(async () => {
+        const { a, b } = on(), ops: Op[] = [];
+        for (let k = a.idx; k <= b.idx; k++) {
+          const start = k === a.idx ? a.off : 0, end = k === b.idx ? b.off : cp(virtualText(k));
+          if (one || start < end) ops.push({ op: "link", paragraph: ref(k), start, end, url: next, ...words });
+        }
+        sent = await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, (m, r) => {
+          // Posé, on écrit à la suite ; retiré, ou sur plusieurs paragraphes, rien ne bouge.
+          const back = one && next ? { a: { idx: a.idx, off: r.end }, b: { idx: a.idx, off: r.end } } : popSel();
+          hidePop(false);
+          paper.focus({ preventScroll: true });
+          return back;
+        });
+        if (!sent) { to!.focus(); to!.select(); }
+      });
+    };
+    const save = () => { if (to!.value.trim()) put(old && to!.value === url ? old.url : to!.value); };
+    button("send")!.addEventListener("click", save);
+    button("cancel")!.addEventListener("click", () => hidePop());
+    button("off")?.addEventListener("click", () => put(""));
+    button("go")?.addEventListener("click", () => { hidePop(); openLink(old!.url); });
+    pop.querySelectorAll("input").forEach((i) => i.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.isComposing) save();
+      else if (ev.key === "Escape") { ev.stopPropagation(); hidePop(); }
+    }));
+  }
+  /** Le lien sous le pointeur, à suivre avec ⌘ (Ctrl hors du Mac). */
+  const follows = (e: MouseEvent | KeyboardEvent) => (MAC ? e.metaKey : e.ctrlKey);
+  paper.addEventListener("click", (e) => {
+    const url = follows(e) && (e.target as Element).closest<HTMLElement>("[data-link]")?.dataset.link;
+    if (!url || !WEB.test(url)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    openLink(url);
+  }, true);
+  // La main se montre sur un lien dès que la touche est tenue.
+  const hand = (e: MouseEvent | KeyboardEvent) => document.body.classList.toggle("d-follow", follows(e));
+  for (const k of ["keydown", "keyup", "mousemove"] as const) window.addEventListener(k, hand, { capture: true, passive: true });
+  window.addEventListener("blur", () => document.body.classList.remove("d-follow"));
+  tool("ddTable", (at) => showMenu(at, tableItems()));
 
   type View = "revue" | "final" | "original";
   const VIEW_LABEL: Record<View, string> = { revue: "Révision", final: "Lecture", original: "Original" };
@@ -4569,12 +5220,12 @@
     document.body.classList.remove("v-revue", "v-final", "v-original");
     document.body.classList.add(`v-${view}`);
     const label = VIEW_LABEL[view];
-    const dv = $("ddView").firstElementChild as HTMLElement;
+    const dv = $("ddView").children[1] as HTMLElement;
     if (dv.textContent !== label) dv.textContent = label;
     // L'original ne s'écrit pas : la page y perd le clavier. Elle le retrouve
     // en redevenant modifiable, sauf si autre chose l'a pris entre-temps.
-    if (view === "original" && document.activeElement === paper) typedHere = true;
-    paper.contentEditable = view === "original" ? "false" : "true";
+    if (locked() && document.activeElement === paper) typedHere = true;
+    paper.contentEditable = locked() ? "false" : "true";
     if (view !== "original" && typedHere) {
       typedHere = false;
       if (document.activeElement === document.body) paper.focus({ preventScroll: true });
@@ -4586,6 +5237,8 @@
     laneHere = null;
     if (view === "original") figClear(); else figQueue();
     renderCards();
+    if (model) tally();
+    syncToolbar();
     if (findOpen()) runFind(false);
     scheduleLines();
   }
@@ -4600,6 +5253,8 @@
       { label: "Révision", on: view === "revue", run: () => setView("revue") },
       { label: "Lecture", on: view === "final", run: () => setView("final") },
       { label: "Original", on: view === "original", run: () => setView("original") },
+      { label: "", sep: true },
+      { label: "Règle", on: ruled, run: toggleRuler },
       { label: "", sep: true },
       { label: "Page", head: true },
       { label: "Blanche", on: page === "blanche", run: () => setPage("blanche", true) },
@@ -4676,7 +5331,6 @@
   document.body.classList.toggle("hosted", HOSTED);
   let hostPanel: { open: boolean; tab: "docs" | "plan" | "com" } = { open: false, tab: "docs" };
   let sidePref: string | null = (() => { try { return localStorage.getItem("docxSide"); } catch { return null; } })();
-  /** Ce que la barre a replié, rendu par « … » (dans l'ordre de la barre). */
   // ------------------------------------------------- ouvrir dans Word
   // Pour voir le rendu de Word (commentaires, suivis, mise en page) : les
   // retouches en attente partent d'abord, puis le serveur passe à Word une
@@ -4701,54 +5355,56 @@
     }
   }
   $("ftWord").addEventListener("click", () => void openInWord());
+  $("ftOpen").addEventListener("click", () => $("btnLane").click());
 
-  function overflowMenu(trigger: HTMLElement) {
-    const b = document.body.classList;
-    const w1 = b.contains("w1"), w2 = b.contains("w2"), w3 = b.contains("w3");
-    const seg = currentSeg() as Record<string, unknown> | null;
-    const items: Item[] = [];
-    if (w3) items.push({ label: "Style du paragraphe…", run: () => styleMenu(trigger) });
-    if (w1) items.push({ label: "Police…", run: () => fontMenu(trigger) }, { label: "Taille…", run: () => sizeMenu(trigger) });
-    if (w3) {
-      items.push({ label: "", sep: true });
-      for (const [k, label, key] of [["b", "Gras", "⌘B"], ["i", "Italique", "⌘I"], ["u", "Souligné", "⌘U"]]) {
-        items.push({ label, html: `<span>${label}</span>${hint(key)}`, on: !!(seg && seg[k]), run: () => toggleRun(k) });
-      }
-      items.push({ label: "Barré, exposant, indice…", run: () => moreMenu(trigger) });
-    }
-    if (w2) {
-      items.push({ label: "", sep: true });
-      items.push({ label: "Paragraphe…", run: () => paraMenu(trigger) }, { label: "Insérer…", run: () => insertMenu(trigger) });
-      items.push({ label: "Rétablir", html: `<span>Rétablir</span>${hint("⇧⌘Z")}`, run: () => void undo(true) });
-    }
-    if (w3) {
-      items.push({ label: "", sep: true });
-      items.push({ label: "Rechercher", html: `<span>Rechercher</span>${hint("⌘F")}`, run: () => openFind() });
-      items.push({ label: "Commenter la sélection", html: `<span>Commenter la sélection</span>${hint("⌥⌘A")}`, run: () => askComment() });
-    }
-    // La barre d'état étroite cache le bouton : il reste ici.
-    if (w1) items.push({ label: "", sep: true }, { label: "Ouvrir dans Word", run: () => void openInWord() });
-    showMenu(trigger, items.filter((it, i) => !(it.sep && i === 0)));
+  /** Replie une rangée, un palier à la fois, jusqu'à ce qu'elle tienne : `foldN` cache les `.farN`. */
+  function fold(row: HTMLElement, steps: number, each?: (n: number) => void): number {
+    let n = 0;
+    for (let k = 1; k <= steps; k++) row.classList.remove(`fold${k}`);
+    each?.(0);
+    while (n < steps && row.scrollWidth > row.clientWidth + 1) { row.classList.add(`fold${++n}`); each?.(n); }
+    return n;
   }
-  $("btnOver").addEventListener("click", (e) => overflowMenu(e.currentTarget as HTMLElement));
+  function foldBars() {
+    const n = fold(row1, 5);
+    fold(row2, 8, (k) => $("btnOver").classList.toggle("show", n > 1 || k > 1));
+  }
+  /** Ce que la barre a replié, dans son ordre. */
+  function overItems(): Item[] {
+    const gone = (id: string) => !$(id).offsetWidth, disabled = locked();
+    const groups: Item[][] = [
+      gone("btnUndo") ? [
+        { label: "Annuler", icon: ic("undo", 14), key: "⌘Z", disabled: ($("btnUndo") as HTMLButtonElement).disabled, run: () => void undo(false) },
+        { label: "Rétablir", icon: ic("redo", 14), key: "⇧⌘Z", disabled: ($("btnRedo") as HTMLButtonElement).disabled, run: () => void undo(true) },
+      ] : [],
+      gone("btnFind") ? [
+        { label: "Rechercher", icon: ic("search", 14), key: "⌘F", run: () => openFind() },
+        { label: "Commenter la sélection", icon: ic("msgPlus", 14), key: "⌥⌘A", disabled, run: () => askComment() },
+        ...(gone("btnTrack") ? [{ label: "Suivi des modifications", icon: ic("pen", 14), key: "⇧⌘E", on: tracked, run: () => $("btnTrack").click() }] : []),
+      ] : [],
+      [
+        ...(gone("ddFont") ? [{ label: "Police", icon: ic("face", 14), disabled, sub: fontItems }] : []),
+        ...(gone("ddSize") ? [{ label: "Taille", icon: ic("size", 14), disabled, sub: sizeItems }] : []),
+      ],
+      gone("btnInk") ? [{ label: "Couleur du texte", icon: ic("ink", 14), disabled, sub: inkItems }, { label: "Surlignage", icon: ic("marker", 14), disabled, sub: markItems }] : [],
+      [
+        ...(gone("btnBullets") ? [{ label: "Puces", icon: ic("bullets", 14), disabled, sub: bulletItems }, { label: "Numéros", icon: ic("numbers", 14), disabled, sub: numberItems }] : []),
+        ...(gone("btnOutdent") ? [{ label: "Diminuer le retrait", icon: ic("outdent", 14), disabled, run: () => indent(-1) }, { label: "Augmenter le retrait", icon: ic("indent", 14), disabled, run: () => indent(1) }] : []),
+      ],
+      gone("btnAlign") ? [{ label: "Alignement", icon: ic("alLeft", 14), disabled, sub: alignItems }, { label: "Interligne", icon: ic("leading", 14), disabled, sub: lineItems }] : [],
+      gone("btnInsert") ? [{ label: "Insérer", icon: ic("plus", 14), disabled, sub: insertItems }] : [],
+    ];
+    return groups.filter((g) => g.length).flatMap((g, k) => (k ? [{ label: "", sep: true }, ...g] : g));
+  }
+  tool("btnOver", (at) => showMenu(at, overItems()));
   function responsive() {
-    const w = innerWidth;
-    const b = document.body.classList;
     const side = HOSTED ? hostPanel.open && hostPanel.tab !== "docs"
-      : sidePref === "1" ? true : sidePref === "0" ? false : w >= 1280;
-    b.toggle("no-side", !side);
+      : sidePref === "1" ? true : sidePref === "0" ? false : innerWidth >= 1280;
+    document.body.classList.toggle("no-side", !side);
     $("btnNav").classList.toggle("on", side);
     $("btnNav").setAttribute("aria-pressed", String(side));
-    // La barre se replie par paliers tant qu'elle déborde ; « … » reprend le reste.
-    b.toggle("w1", w < 1320);
-    b.toggle("w2", w < 1040);
-    b.toggle("w3", w < 720);
-    $("btnOver").classList.toggle("show", b.contains("w1"));
-    const over = () => fmtbar.scrollWidth > fmtbar.clientWidth + 1;
-    if (!b.contains("w1") && over()) b.add("w1");
-    $("btnOver").classList.toggle("show", b.contains("w1"));
-    if (!b.contains("w2") && over()) b.add("w2");
-    if (!b.contains("w3") && over()) b.add("w3");
+    foldBars();
+    fold(foot, 4);
   }
   $("btnNav").addEventListener("click", () => {
     sidePref = document.body.classList.contains("no-side") ? "1" : "0";
@@ -4758,32 +5414,81 @@
     layoutCards();
   });
   responsive();
+  // Un mot, un compte ou un nom plus long : la rangée se replie de nouveau, ou
+  // rend ce qu'elle avait replié.
+  let foldFrame = 0;
+  const widths = new ResizeObserver(() => { foldFrame ||= requestAnimationFrame(() => { foldFrame = 0; foldBars(); fold(foot, 4); }); });
+  for (const row of [row1, row2, foot]) for (const el of Array.from(row.children)) if (!el.classList.contains("sp")) widths.observe(el);
 
   function currentPara(): Para | null {
     const sel = readSel();
     return sel && model ? model.paragraphs[sel.a.idx] || null : null;
   }
+  /** Ce que les paragraphes choisis ont en commun ; `null` : ils diffèrent. */
+  type Common = { style: string | null; align: string | null; line: number | null; before: number | null; after: number | null; left: number | null; first: number | null; right: number | null };
+  const commonOf = (p: Para): Common => {
+    const l = p.look || {};
+    // Un interligne en points (« exactement », « au moins ») n'est pas un multiple.
+    return { style: p.style || "Normal", align: p.align || l.align || "left", line: l.line_exact || l.line_min ? null : l.line ?? 1, before: l.before ?? 0, after: l.after ?? 0, left: l.left ?? 0, first: l.first ?? 0, right: l.right ?? 0 };
+  };
+  function common(sel = readSel()): Common | null {
+    if (!sel || !model) return null;
+    let out: Common | null = null;
+    for (const k of parasOf(sel)) {
+      const p = model.paragraphs[k];
+      if (!p) continue;
+      const c = commonOf(p);
+      if (!out) out = c;
+      else for (const key of Object.keys(c) as (keyof Common)[]) if (out[key] !== c[key]) (out as Record<string, unknown>)[key] = null;
+    }
+    return out;
+  }
 
+  /** Ce que la barre dit déjà. Elle se relit à chaque pas du curseur : on n'écrit que ce qui change. */
+  const said = new Map<string, unknown>();
+  const news = (key: string, v: unknown) => said.get(key) !== v && !!said.set(key, v);
   function syncToolbar() {
     if (!model) return;
-    const sel = readSel();
-    const p = sel ? model.paragraphs[sel.a.idx] : null;
-    const seg = currentSeg();
-    const style = model.styles.find((s) => s.id === (p?.style || "Normal"));
-    // Police et taille du passage, sinon celles que le style donne au paragraphe.
-    const label = (id: string, name: string, v: string) => { ($(id).firstElementChild as HTMLElement).textContent = v; $(id).setAttribute("aria-label", `${name} : ${v}`); };
-    const size = seg?.size || p?.look?.size;
-    label("ddStyle", "Style", styleLabel(style ? style.name : (p?.style || "Normal")));
-    label("ddFont", "Police", seg?.font || p?.look?.font || "Police du style");
-    label("ddSize", "Taille", size ? String(size).replace(".", ",") : "–");
-    fmtbar.querySelectorAll<HTMLElement>("[data-run]").forEach((b) => {
-      const on = !!(seg && (seg as Record<string, unknown>)[b.dataset.run!]);
-      b.classList.toggle("on", on);
-      b.setAttribute("aria-pressed", String(on));
-    });
-    const al = ALIGN.find(([a]) => a === (p?.align || "left")) || ALIGN[0];
-    const alIcon = $("btnAlign").firstElementChild as HTMLElement;
-    if (alIcon.dataset.al !== al[0]) { alIcon.dataset.al = al[0]; alIcon.innerHTML = al[2]; }
+    // Le clavier est ailleurs (recherche, fiche) : la barre reste comme elle
+    // est. Avant tout clic dans la page, elle montre son premier paragraphe.
+    const at = readSel(), sel = at || (said.has("ddStyle") ? null : { a: { idx: 0, off: 0 }, b: { idx: 0, off: 0 } });
+    if (sel) {
+      const c = common(sel), face = currentFace(sel);
+      const field = (id: string, name: string, v: string) => {
+        if (!news(id, v)) return;
+        ($(id).firstElementChild as HTMLElement).textContent = v;
+        $(id).setAttribute("aria-label", `${name} : ${v}`);
+      };
+      const press = (b: HTMLElement, key: string, on: boolean) => {
+        if (!news(key, on)) return;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", String(on));
+      };
+      field("ddStyle", "Style", c?.style ? styleLabel(model.styles.find((s) => s.id === c.style)?.name || c.style) : "–");
+      field("ddFont", "Police", face?.font === null ? "–" : face?.font || "Police du style");
+      field("ddSize", "Taille", face?.size ? frNum(face.size) : "–");
+      for (const b of fmtbar.querySelectorAll<HTMLElement>("[data-run]")) press(b, b.dataset.run!, !!(face as Props | null)?.[b.dataset.run!]);
+      if (news("more", !!(face?.strike || face?.sup || face?.sub))) $("btnMore").classList.toggle("on", !!said.get("more"));
+      press($("btnBullets"), "bullets", allInList(true, sel));
+      press($("btnNumbers"), "numbers", allInList(false, sel));
+      const al = ALIGN.find(([a]) => a === c?.align) || ALIGN[0];
+      if (news("align", al[0])) $("btnAlign").firstElementChild!.innerHTML = al[2];
+      if (news("table", !!at && !!model.paragraphs[at.a.idx]?.cell)) { row2.classList.toggle("in-table", !!said.get("table")); foldBars(); }
+      aimRuler(sel, c);
+    }
+    if (news("locked", locked())) {
+      for (const b of row2.querySelectorAll("button")) if (b.id !== "btnOver") b.disabled = locked();
+      ($("btnComment") as HTMLButtonElement).disabled = locked();
+    }
+    if (at) countWords(at);
+    // Annuler et Rétablir nomment leur geste, et s'éteignent quand il n'y en a pas.
+    const { steps } = model, busy = pend.length > 0 || backlog.length > 0;
+    for (const [id, name, key, what] of [["btnUndo", "Annuler", "⌘Z", steps?.undo], ["btnRedo", "Rétablir", "⇧⌘Z", steps?.redo]] as const) {
+      const off = !!steps && !what && !(busy && id === "btnUndo");
+      if (news(`${id}-off`, off)) ($(id) as HTMLButtonElement).disabled = off;
+      const tip = `${name}${what && !busy ? ` : ${what}` : ""} (${keys(key)})`;
+      if (news(id, tip)) $(id).dataset.tooltip = tip;
+    }
   }
 
   async function decideAll(op: string, who?: string) {
@@ -5558,7 +6263,8 @@
     const fresh = unreadCount();
     laneBtn.classList.toggle("unread", any && fresh > 0);
     laneBtn.dataset.tooltip = !any && !on ? "Aucun commentaire ni modification"
-      : `${on ? "Masquer" : "Afficher"} les commentaires (⇧⌘M)${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
+      : `${on ? "Masquer" : "Afficher"} les commentaires (${keys("⇧⌘M")})${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
+    $("ftOpen").dataset.tooltip = laneBtn.dataset.tooltip;
   }
   /** Fils non lus encore présents dans le document. */
   function unreadCount(): number {
@@ -5701,6 +6407,8 @@
   function openLane(auto = false) {
     if (auto && (laneOff || paneWait || !document.body.classList.contains("no-lane"))) return;
     settleStretch();
+    // Les feuilles d'abord : leur barre de défilement compte dans la place à demander.
+    flushLines();
     const b = document.body.classList;
     laneOff = false;
     laneHere = true;
@@ -5799,24 +6507,28 @@
       const n = navOrder.indexOf(focusKey);
       count = navOrder.length;
       cur = n >= 0;
-      html = !count ? "Aucun commentaire" : cur ? `<b>${n + 1}</b> / ${nf(count)}` : `– / ${nf(count)}`;
+      html = !count ? 'Aucun<span class="far4"> commentaire</span>' : cur ? `<b>${n + 1}</b> / ${nf(count)}` : `– / ${nf(count)}`;
       label = !count ? "Aucun commentaire" : cur ? `Commentaire ${n + 1} sur ${nf(count)}` : pl(count, "commentaire ouvert", "commentaires ouverts");
     } else {
       if (curCh >= 0 && !changeMap.has(curCh)) setCurCh(-1);
       const n = curCh >= 0 ? changeOrder().findIndex((x) => x.id === curCh) : -1;
       count = shownChanges().length;
       cur = n >= 0;
-      html = !count ? "Aucune modification" : cur ? `<b>${n + 1}</b> / ${nf(count)}` : `– / ${nf(count)}`;
+      html = !count ? 'Aucune<span class="far4"> modification</span>' : cur ? `<b>${n + 1}</b> / ${nf(count)}` : `– / ${nf(count)}`;
       label = !count ? "Aucune modification" : cur ? `Modification ${n + 1} sur ${nf(count)}` : pl(count, "modification", "modifications");
       markCur();
     }
-    if (el.innerHTML !== html) el.innerHTML = html;
+    if (el.innerHTML !== html) {
+      const long = el.textContent!.length;
+      el.innerHTML = html;
+      if (el.textContent!.length !== long) foldBars();
+    }
     el.setAttribute("aria-label", `${label} : parcourir, trier, tout accepter, versions`);
     ($("navPrev") as HTMLButtonElement).disabled = !count;
     ($("navNext") as HTMLButtonElement).disabled = !count;
-    ($("btnAccept") as HTMLButtonElement).disabled = !count || view === "original";
-    ($("btnReject") as HTMLButtonElement).disabled = !count || navMode === "com" || view === "original";
-    $("btnAccept").dataset.tooltip = navMode === "com" ? "Régler le commentaire en cours (⌥⌘↩)" : "Accepter la modification en cours (⌥⌘↩)";
+    ($("btnAccept") as HTMLButtonElement).disabled = !count || locked();
+    ($("btnReject") as HTMLButtonElement).disabled = !count || navMode === "com" || locked();
+    $("btnAccept").dataset.tooltip = kb(navMode === "com" ? "Régler le commentaire en cours (⌥⌘↩)" : "Accepter la modification en cours (⌥⌘↩)");
     $("btnAccept").setAttribute("aria-label", navMode === "com" ? "Régler le commentaire" : "Accepter la modification");
   }
 
@@ -5916,7 +6628,7 @@
   }
   /** ✓ / ✕ de la barre : décide et passe à la suivante, comme Word. */
   function decideCurrent(act: "accept" | "reject") {
-    if (view === "original") return;
+    if (locked()) return;
     if (navMode === "com") {
       if (act === "reject") return;
       const c = focusKey.startsWith("c") ? commentMap.get(Number(focusKey.slice(1))) : undefined;
@@ -6299,8 +7011,10 @@
   const highlights = () => (CSS as unknown as { highlights: Highlights }).highlights;
   const makeHighlight = (ranges: Range[]) => new (window as unknown as { Highlight: new (...r: Range[]) => unknown }).Highlight(...ranges);
   /** Plage DOM d'un passage (paragraphe, début, fin en caractères). */
-  function rangeAt(idx: number, s: number, e: number): Range | null {
-    const a = domOf({ idx, off: s }), b = domOf({ idx, off: e });
+  const rangeAt = (idx: number, s: number, e: number) => rangeOf({ a: { idx, off: s }, b: { idx, off: e } });
+  /** Plage DOM d'une sélection, d'un paragraphe à l'autre s'il le faut. */
+  function rangeOf(sel: Sel): Range | null {
+    const a = domOf(sel.a), b = domOf(sel.b);
     if (!a || !b) return null;
     const r = document.createRange();
     try { r.setStart(a.node, a.offset); r.setEnd(b.node, b.offset); } catch { return null; }
@@ -6318,6 +7032,7 @@
     renderCards();
   }
   function postDraft() {
+    if (waits(postDraft)) return;
     const ta = cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null;
     const text = ta ? ta.value.trim() : "";
     if (!draft || !text) { ta?.focus(); return; }
@@ -6566,7 +7281,7 @@
     setCaret({ idx: fig.idx, off: Number(chip.dataset.off) });
   }
   function figSelect(idx: number, index: number) {
-    if (!model || !model.paragraphs[idx] || view === "original") return;
+    if (!model || !model.paragraphs[idx] || locked()) return;
     fig = { idx, index, key: figKey(idx) };
     document.body.classList.add("fig-on");
     figWatch.observe(paper, { childList: true, subtree: true });
@@ -6590,7 +7305,7 @@
     let idx = fig.idx;
     if (!model.paragraphs[idx] || figKey(idx) !== fig.key) idx = figIdxOf(fig.key);
     const p = idx >= 0 ? paraNode(idx) : null;
-    if (!p || !figChips(p)[fig.index] || view === "original") { figClear(); return; }
+    if (!p || !figChips(p)[fig.index] || locked()) { figClear(); return; }
     fig.idx = idx;
     if ((document.activeElement === paper || document.activeElement === document.body) && !caretNode()) figCaret();
     figDraw();
@@ -6847,7 +7562,7 @@
   function figAlt() {
     if (!fig || !model) return;
     const seg = figSeg(fig);
-    showPopAt(figCap.getBoundingClientRect(), `<label>Texte de remplacement (lu par les lecteurs d'écran, gardé dans le .docx)<input value="${esc(seg?.alt || "")}"></label><div class="c-foot"><button class="btn" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Enregistrer</button></div>`);
+    showPopAt(() => figCap.getBoundingClientRect(), `<label>Texte de remplacement (lu par les lecteurs d'écran, gardé dans le .docx)<input value="${esc(seg?.alt || "")}"></label><div class="c-foot"><button class="btn" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Enregistrer</button></div>`);
     const input = pop.querySelector("input")!;
     input.focus();
     input.select();
@@ -6861,14 +7576,14 @@
       });
     };
     pop.querySelector('[data-x="send"]')!.addEventListener("click", save);
-    pop.querySelector('[data-x="cancel"]')!.addEventListener("click", hidePop);
+    pop.querySelector('[data-x="cancel"]')!.addEventListener("click", () => hidePop());
     input.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") save();
       else if (ev.key === "Escape") { ev.stopPropagation(); hidePop(); }
     });
   }
   function figDelete() {
-    if (!fig || !model || view === "original") return;
+    if (!fig || !model || locked()) return;
     const at = { idx: fig.idx, index: fig.index };
     figClear();
     structural(async () => {
@@ -6878,7 +7593,7 @@
   }
 
   paper.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || view === "original" || !model) return;
+    if (e.button !== 0 || locked() || !model) return;
     const chip = figChipAt(e.target);
     const p = chip ? (chip.closest(".d-p") as HTMLElement | null) : null;
     if (!chip || !p || p.dataset.idx === undefined) return;
@@ -6991,7 +7706,7 @@
     eqPop.style.top = `${Math.round(below + h > innerHeight - 8 && r.top - 8 - h > 8 ? r.top - 8 - h : Math.min(below, innerHeight - h - 8))}px`;
   }
   function openEq(el: HTMLElement) {
-    if (!model || view === "original") return;
+    if (!model || locked()) return;
     const p = el.closest(".d-p") as HTMLElement | null;
     if (!p || p.dataset.idx === undefined) return;
     const idx = Number(p.dataset.idx);
@@ -7043,8 +7758,7 @@
     eqOk.disabled = true;
     eqErr.textContent = "";
     structural(() => enqueue(async () => {
-      inflight++;
-      status(SAVING);
+      saving(1);
       try {
         const r = await api("/docx/op", { path: PATH, revision: model!.revision, author, tracked, op: { op: "replace_math", paragraph: ref(t.idx), index: t.index, latex } });
         if (eqAt === t) closeEq(false);
@@ -7060,9 +7774,7 @@
         }
         paper.focus({ preventScroll: true });
         setCaret({ idx: t.idx, off: after });
-        status(SAVED);
       } catch (e: any) {
-        status(SAVED);
         if (e.status === 409) {
           try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message suffit */ }
           if (eqAt === t) eqErr.textContent = "Le document a changé entre-temps : vérifie l'équation, puis Remplacer.";
@@ -7071,7 +7783,7 @@
         } else status(e.message || String(e), true);
         if (eqAt === t) { eqOk.disabled = false; eqSrc.focus(); }
       } finally {
-        inflight--;
+        saving(-1);
       }
     }) as Promise<void>);
   }
@@ -7277,13 +7989,25 @@
   /** Rectangle du curseur (ou de la citation visée) pour placer la palette. */
   function caretBox(): DOMRect | null {
     const s = getSelection();
-    if (!s || !s.rangeCount) return null;
-    const r = s.getRangeAt(0).cloneRange();
+    return s && s.rangeCount ? spotBox(s.getRangeAt(0)) : null;
+  }
+  /** Cadre du début d'une plage. */
+  function spotBox(range: Range): DOMRect | null {
+    const r = range.cloneRange();
     r.collapse(true);
     const rects = r.getClientRects();
     if (rects.length) return rects[0];
     const el = (r.startContainer instanceof Element ? r.startContainer : r.startContainer.parentElement) as HTMLElement | null;
     return el ? el.getBoundingClientRect() : null;
+  }
+  /** Cadre d'un passage, ou de la place du curseur, ramené à la vue ; `null` s'il dort, loin d'elle. */
+  function passBox(sel: Sel): DOMRect | null {
+    const range = rangeOf(sel);
+    if (!range || (!awake(range.startContainer.parentElement) && !awake(range.endContainer.parentElement))) return null;
+    const r = collapsed(sel) ? spotBox(range) : selBox(range);
+    if (!r) return null;
+    const v = scroller.getBoundingClientRect(), top = clamp(r.top, v.top, v.bottom);
+    return new DOMRect(r.left, top, r.width, clamp(r.bottom, v.top, v.bottom) - top);
   }
   function placeCite() {
     if (!citeAt) return;
@@ -7297,7 +8021,7 @@
   }
   /** Ouvre la palette : au curseur (`el` absent) ou sur une citation. */
   async function openCite(el: HTMLElement | null) {
-    if (!model || view === "original") return;
+    if (!model || locked()) return;
     closeMenu();
     hideBubble();
     let at: { idx: number; off: number } | null = null;
@@ -7465,7 +8189,7 @@
   citeStyleBtn.addEventListener("click", (e) => void citeStyleMenu(e.currentTarget as HTMLElement));
   paper.addEventListener("click", (e) => {
     const el = citeChip(e.target);
-    if (!el || view === "original") return;
+    if (!el || locked()) return;
     e.preventDefault();
     if (el.classList.contains("bibl")) biblMenu(e.clientX, e.clientY); else void openCite(el);
   });
@@ -7662,20 +8386,54 @@
         keepInPane(pane.querySelector<HTMLElement>(".ol.cur"));
       }
     }
-    const pg = model.page;
-    if (pg) {
-      const stride = pg.height * ptPx + GAP;
-      const y = (sr.top + sr.height / 2 - paper.getBoundingClientRect().top) / kNow();
-      say(`Page ${nf(Math.min(pageCount, Math.max(1, Math.floor(y / stride) + 1)))} sur ${nf(pageCount)}`);
-    } else say("");
+    const text = model.page ? `Page ${nf(pageNow())} sur ${nf(pageCount)}` : "", el = $("ftPage");
+    if (el.textContent !== text) el.textContent = text;
   }
-  const say = (text: string) => { const el = $("ftPage"); if (el.textContent !== text) el.textContent = text; };
+  /** La page au milieu de la vue. */
+  function pageNow(): number {
+    const sr = scroller.getBoundingClientRect(), stride = model!.page!.height * ptPx + GAP;
+    return clamp(Math.floor((sr.top + sr.height / 2 - paper.getBoundingClientRect().top) / kNow() / stride) + 1, 1, pageCount);
+  }
+  /** Pose le haut de la page `n` en haut de la vue. */
+  function goPage(n: number) {
+    settleStretch();
+    flushLines();
+    aim = null;
+    still = null;
+    nudge(paper.getBoundingClientRect().top + (clamp(n, 1, pageCount) - 1) * (model!.page!.height * ptPx + GAP) - scroller.getBoundingClientRect().top - GAP / 2);
+    wakeNear();
+  }
+  $("ftPage").addEventListener("click", () => {
+    if (!popUnder($("ftPage"), `<label class="p-page">Aller à la page <input inputmode="numeric" autocomplete="off" value="${pageNow()}"> sur ${nf(pageCount)}</label>`, 208)) return;
+    const input = pop.querySelector("input")!;
+    input.focus();
+    input.select();
+    input.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const n = parseInt(input.value, 10);
+      if (!n) return;
+      hidePop(false);
+      goPage(n);
+      // Comme dans Word, le curseur suit : la frappe reprend sur cette page.
+      const at = locked() ? null : markLine(scroller.getBoundingClientRect().top + GAP / 2 + model!.page!.top * ptPx + 2);
+      const to = at && at.idx !== null && lineStart(at.idx, at.at);
+      if (to) { paper.focus({ preventScroll: true }); setCaret(to); }
+    });
+  });
+  /** La place du caractère de rang `at` dans le texte affiché d'un paragraphe. */
+  function lineStart(idx: number, at: number): Pos | null {
+    const nodes = flowText(paraNode(idx)!);
+    let k = 0;
+    while (k < nodes.length - 1 && at >= nodes[k].length) at -= nodes[k++].length;
+    return nodes[k] ? posOf(nodes[k], Math.min(at, nodes[k].length)) : { idx, off: 0 };
+  }
   let spyFrame = 0;
   scroller.addEventListener("scroll", () => {
     scrolledAt = performance.now();
     if (bub.classList.contains("show")) placeBubble();
     if (document.body.classList.contains("no-lane")) placePop();
     if (selbarOn) placeSelbar();
+    if (popOn) seatPop();
     if (!spyFrame) spyFrame = requestAnimationFrame(() => { spyFrame = 0; wakeNear(); dealNear(); spy(); });
   }, { passive: true });
 
@@ -7694,13 +8452,89 @@
   const pop = document.createElement("div");
   pop.className = "pop";
   document.body.appendChild(pop);
-  function hidePop() { pop.classList.remove("show"); }
-  function showPopAt(rect: DOMRect, html: string) {
-    pop.innerHTML = html;
-    pop.classList.add("show");
-    pop.style.top = `${Math.min(innerHeight - pop.offsetHeight - 8, rect.bottom + 8)}px`;
-    pop.style.left = `${Math.max(8, Math.min(innerWidth - 308, rect.left))}px`;
+  // Entrée valide un champ, et la page reprend le clavier pendant la touche
+  // même : sans cela, elle recevrait aussi une ligne de plus.
+  pop.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); }, true);
+  pop.setAttribute("role", "dialog");
+  // Tab tourne dans la petite fenêtre, boutons compris (Safari les saute).
+  pop.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
+    const l = Array.from(pop.querySelectorAll<HTMLElement>("input, button:not(:disabled)")), k = l.indexOf(document.activeElement as HTMLElement);
+    if (!l.length) return;
+    e.preventDefault();
+    const next = l[(k + (e.shiftKey ? l.length - 1 : 1)) % l.length];
+    next.focus();
+    if (next instanceof HTMLInputElement) next.select();
+  });
+  /** Ce qui avait le clavier quand la petite fenêtre s'est ouverte, et le reprend ; `was` : les paragraphes d'alors. */
+  let popBack: { el: HTMLElement; sel: Sel | null; was: Para[] } | null = null;
+  /** La sélection qu'avait la page, là où elle est maintenant. */
+  const popSel = (): Sel | null => (popBack?.sel && model ? selFrom(popBack.was, model.paragraphs, popBack.sel) : null);
+  /** Le passage où elle agit : il reste teinté tant qu'elle a le clavier. */
+  let popOn: (() => Sel) | null = null;
+  function paintHeld() {
+    if (!HL) return;
+    const r = popOn && rangeOf(popOn());
+    if (r && !r.collapsed) highlights().set("docx-held", makeHighlight([r])); else highlights().delete("docx-held");
   }
+  /** Le cadre sous lequel elle se tient ; celui d'un passage se relit quand la page défile. */
+  let popSeat: () => DOMRect | null = () => null;
+  function seatPop() {
+    const r = pop.classList.contains("show") && popSeat();
+    if (!r) return;
+    const h = pop.offsetHeight, w = pop.offsetWidth, last = Math.max(8, innerHeight - h - 8), over = r.top - h - 8;
+    pop.style.top = `${r.bottom + 8 <= last ? r.bottom + 8 : over >= 8 ? over : last}px`;
+    pop.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left))}px`;
+  }
+  addEventListener("resize", seatPop);
+  /** Le bouton qui l'a ouverte, et celui dont le clic vient de la fermer. */
+  let popFrom: HTMLElement | null = null, popShut: HTMLElement | null = null;
+  function hidePop(refocus = true) {
+    const back = popBack, sel = popSel(), inside = pop.contains(document.activeElement);
+    popBack = null;
+    popOn = null;
+    paintHeld();
+    pop.classList.remove("show");
+    popFrom?.classList.remove("open");
+    popFrom?.setAttribute("aria-expanded", "false");
+    popFrom = null;
+    if (!back || !inside || !refocus) return;
+    back.el.focus({ preventScroll: true });
+    if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+  }
+  /** Petite fenêtre sous un bouton ou un passage (`on`) ; au-dessus, faute de place. */
+  function showPopAt(seat: () => DOMRect | null, html: string, width = 300, on?: () => Sel) {
+    const had = document.activeElement as HTMLElement | null;
+    if (popFrom) hidePop(false);
+    // Une seule petite fenêtre à la fois : ni bulle ni capsule dessous.
+    hideBubble();
+    hideSelbar();
+    if (!pop.contains(had)) popBack = had && had !== document.body ? { el: had, sel: had === paper ? readSel() : null, was: model?.paragraphs || [] } : null;
+    pop.innerHTML = html;
+    pop.removeAttribute("aria-label");
+    pop.style.width = `${width}px`;
+    pop.classList.add("show");
+    popSeat = seat;
+    seatPop();
+    popOn = on || null;
+    paintHeld();
+  }
+  /** La petite fenêtre d'un bouton ; un second clic la referme (rend alors `false`). */
+  function popUnder(from: HTMLElement, html: string, width?: number): boolean {
+    const again = popShut === from || popFrom === from;
+    popShut = null;
+    if (again) { hidePop(); return false; }
+    showPopAt(() => from.getBoundingClientRect(), html, width);
+    popFrom = from;
+    from.classList.add("open");
+    from.setAttribute("aria-expanded", "true");
+    return true;
+  }
+  document.addEventListener("mousedown", (e) => {
+    const t = e.target as Node;
+    popShut = popFrom?.contains(t) ? popFrom : null;
+    if (pop.classList.contains("show") && !pop.contains(t)) hidePop();
+  }, true);
 
   const UI = W.AtelierAnnotationUI;
   function quoteOf(sel: Sel) {
@@ -7711,7 +8545,7 @@
   function askComment() {
     const sel = readSel();
     if (!sel || collapsed(sel) || !model) { status("Sélectionne d'abord le passage à commenter."); return; }
-    if (view === "original") return;
+    if (locked()) return;
     {
       // Brouillon dans la marge, en face du passage (un seul paragraphe :
       // un commentaire Word ne couvre pas plus).
@@ -7812,7 +8646,7 @@
       if (!sel || collapsed(sel)) return;
       const word = WORD_COLOR[name] || "yellow";
       // Même teinte déjà posée : on la retire, comme le surligneur de Word.
-      applyRun({ highlight: currentSeg()?.highlight === word ? "none" : word });
+      applyRun({ highlight: currentFace()?.highlight === word ? "none" : word });
     },
     highlightColor: "amber",
     onMark: () => toggleRun("u"),
@@ -8048,7 +8882,7 @@
     nbox.classList.remove("line");
     // Même repère que dans la boîte du chat : le numéro du paragraphe.
     const n = /p(\d+)$/.exec(model.paragraphs[segs[0].idx].id)?.[1] ?? String(segs[0].idx + 1);
-    const word = view !== "original";
+    const word = !locked();
     nbox.innerHTML = `<div class="nb-src">${ic("note", 12)}<span>¶ ${n} · « ${esc(clip(oneLine(selectionText(sel)), 90))} »</span></div>
       <textarea class="c-input" rows="2" placeholder="Ta note…" aria-label="Ta note"></textarea>
       <div class="ac"><button class="btn q" data-act="doc"${word ? "" : " disabled"} data-tooltip="${word ? "Garder comme commentaire Word, avec ceux des relecteurs" : "Passe en vue Révision pour commenter"}">${ic("note", 14)}Annotation<kbd>⌘↵</kbd></button>
@@ -8138,7 +8972,7 @@
     }
     if (!sel) return;
     if (dest === "doc") {
-      if (view === "original") return;
+      if (locked()) return;
       if (!note) { ta.focus(); status("Écris ta note pour l'annotation."); return; }
       // Un commentaire Word couvre un seul paragraphe : le premier.
       const g = segs[0];
@@ -8401,26 +9235,52 @@
     askSelbar();
   });
 
-  const wordCount = new WeakMap<object, number>();
+  /** Le texte d'un paragraphe comme la vue le montre, figures et objets à part. */
+  const shownText = (p: Para) => (locked() ? p.segments.map((s) => (s.rev === "ins" || s.rev === "moveTo" || s.no_original ? "" : s.text)).join("") : p.text).replace(/\uFFFC/g, " ");
+  const wordsIn = (text: string) => (text.match(/[^\s\uFFFC]+/g) || []).length;
+  const wordCount = new WeakMap<object, number>(), wordsBefore = new WeakMap<object, number>();
   /** Mots d'un paragraphe, comptés une fois tant qu'il ne change pas. */
   function wordsOf(p: Para): number {
-    const key = rootOf(p);
-    let n = wordCount.get(key);
-    if (n === undefined) wordCount.set(key, n = (p.text.match(/\S+/g) || []).length);
+    const key = rootOf(p), kept = locked() ? wordsBefore : wordCount;
+    let n = kept.get(key);
+    if (n === undefined) kept.set(key, n = wordsIn(shownText(p)));
     return n;
   }
+  /** Mots du corps du texte, et de la sélection s'il y en a une. */
+  let words = 0;
+  function tally() {
+    words = 0;
+    for (let k = 0; k < (model!.body ?? model!.paragraphs.length); k++) words += wordsOf(model!.paragraphs[k]);
+    countWords();
+  }
+  function countWords(sel = readSel()) {
+    let n = 0;
+    if (sel && !collapsed(sel) && !locked()) {
+      for (let k = sel.a.idx + 1; k < sel.b.idx; k++) n += wordsOf(model!.paragraphs[k]);
+      for (const k of new Set([sel.a.idx, sel.b.idx])) n += wordsIn(selectionText({ a: k === sel.a.idx ? sel.a : { idx: k, off: 0 }, b: k === sel.b.idx ? sel.b : { idx: k, off: Infinity } }));
+    }
+    const all = pl(words, "mot", "mots"), text = n ? `<b>${nf(n)}</b> sur ${all}` : all;
+    if (news("words", text)) $("ftWords").innerHTML = text;
+  }
+  $("ftWords").addEventListener("click", () => {
+    if (!model) return;
+    const sel = readSel(), some = sel && !collapsed(sel) && !locked() ? selectionText(sel).replace(/\uFFFC/g, " ").split("\n") : null;
+    const body = model.paragraphs.slice(0, model.body ?? undefined).map(shownText);
+    const row = (name: string, f: (t: string) => number) => `<tr class="n"><th>${name}</th>${[some, body].map((l) => (l ? `<td>${nf(l.reduce((n, t) => n + f(t), 0))}</td>` : "")).join("")}</tr>`;
+    popUnder($("ftWords"), `<table class="p-count">${some ? "<tr><th></th><td>Sélection</td><td>Document</td></tr>" : ""}${
+      row("Mots", wordsIn)}${row("Caractères", (t) => cp(t.replace(/\s/g, "")))}${row("Caractères et espaces", cp)}${
+      row("Paragraphes", (t) => Number(/\S/.test(t)))}</table>`, some ? 296 : 224);
+  });
   function renderStatus() {
     if (!model) return;
     const pending = shownChanges().filter(byAgent);
     const agentNames = Array.from(new Set(pending.map(shownAuthor)));
     const other = model.other_parts.reduce((n, o) => n + o.changes, 0);
     const open = model.comments.filter((c) => !c.done && isTop(c)).length;
-    let words = 0;
-    for (let k = 0; k < (model.body ?? model.paragraphs.length); k++) words += wordsOf(model.paragraphs[k]);
-    $("ftWords").textContent = pl(words, "mot", "mots");
+    tally();
     $("laneN").textContent = open ? nf(open) : "";
     $("ftOpen").innerHTML = [
-      pl(open, "commentaire ouvert", "commentaires ouverts"),
+      pl(open, "commentaire", "commentaires"),
       pl(shownChanges().length, "modification", "modifications"),
       ...(pending.length ? [`${nf(pending.length)} de ${esc(agentNames.join(", "))} en attente`] : []),
       ...(other ? [`<span data-tooltip="Notes de bas de page, en-têtes ou pieds de page : à traiter dans Word">${nf(other)} hors du texte</span>`] : []),
@@ -8430,10 +9290,8 @@
     if (!inflight) status(SAVED);
     spy();
   }
-  $("who").addEventListener("click", (e) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    showPopAt(r, `<label>Nom sur tes retouches (celui que tes relecteurs voient dans Word)<input value="${esc(author)}"></label><div class="c-foot"><button class="btn" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Enregistrer</button></div>`);
-    pop.style.top = `${r.top - pop.offsetHeight - 8}px`;
+  $("who").addEventListener("click", () => {
+    if (!popUnder($("who"), `<label>Nom sur tes retouches (celui que tes relecteurs voient dans Word)<input value="${esc(author)}"></label><div class="c-foot"><button class="btn" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Enregistrer</button></div>`)) return;
     const input = pop.querySelector("input")!;
     input.focus();
     const save = () => {
@@ -8448,7 +9306,7 @@
       renderStatus();
     };
     pop.querySelector('[data-x="send"]')!.addEventListener("click", save);
-    pop.querySelector('[data-x="cancel"]')!.addEventListener("click", hidePop);
+    pop.querySelector('[data-x="cancel"]')!.addEventListener("click", () => hidePop());
     input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") save(); });
   });
 
@@ -8548,14 +9406,17 @@
   }
   const replacement = () => fR.value.replace(/[\r\n]+/g, " ");
   const tracedNote = () => (tracked ? "en suivi" : "sans suivi");
+  // Les résultats se relisent au tour du geste : ce qu'on vient de taper ou de
+  // remplacer les a déplacés.
   function replaceOne() {
-    const h = hits[hitK];
-    if (!h) return;
-    if (view === "original") { status("Repasser en Révision pour remplacer."); return; }
-    if (h.locked === "field") { status("Ce passage est dans une citation ou un champ : à modifier dans Word.", true); return; }
-    if (h.locked === "rev") { status("Ce passage est un déplacement en suivi d'un autre auteur : l'accepter ou le refuser d'abord.", true); return; }
+    if (locked()) { status("Repasser en Révision pour remplacer."); return; }
     const w = replacement();
     structural(async () => {
+      runFind(false);
+      const h = hits[hitK];
+      if (!h) return;
+      if (h.locked === "field") { status("Ce passage est dans une citation ou un champ : à modifier dans Word.", true); return; }
+      if (h.locked === "rev") { status("Ce passage est un déplacement en suivi d'un autre auteur : l'accepter ou le refuser d'abord.", true); return; }
       const ok = await sendOp({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: w }, () => null);
       if (!ok) return;
       // Le résultat suivant vient après le texte qu'on vient d'écrire.
@@ -8566,18 +9427,20 @@
     });
   }
   function replaceAll() {
-    if (!hits.length) return;
-    if (view === "original") { status("Repasser en Révision pour remplacer."); return; }
-    const free = hits.filter((h) => !h.locked);
-    const inField = hits.filter((h) => h.locked === "field").length;
-    const inRev = hits.filter((h) => h.locked === "rev").length;
-    if (!free.length) { status("Tous ces passages sont dans des champs ou des déplacements en suivi d'un autre auteur : rien à remplacer ici.", true); return; }
-    const left = [inField ? pl(inField, "laissé dans un champ", "laissés dans des champs") : "", inRev ? pl(inRev, "laissé dans un suivi", "laissés dans des suivis") : ""].filter(Boolean).join(", ");
-    // Du dernier au premier dans chaque paragraphe : les positions qui
-    // précèdent restent justes.
-    const ops = free.slice().sort((a, b) => a.idx - b.idx || b.s - a.s)
-      .map((h) => ({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: replacement() }));
+    if (locked()) { status("Repasser en Révision pour remplacer."); return; }
+    const w = replacement();
     structural(async () => {
+      runFind(false);
+      if (!hits.length) return;
+      const free = hits.filter((h) => !h.locked);
+      const inField = hits.filter((h) => h.locked === "field").length;
+      const inRev = hits.filter((h) => h.locked === "rev").length;
+      if (!free.length) { status("Tous ces passages sont dans des champs ou des déplacements en suivi d'un autre auteur : rien à remplacer ici.", true); return; }
+      const left = [inField ? pl(inField, "laissé dans un champ", "laissés dans des champs") : "", inRev ? pl(inRev, "laissé dans un suivi", "laissés dans des suivis") : ""].filter(Boolean).join(", ");
+      // Du dernier au premier dans chaque paragraphe : les positions qui
+      // précèdent restent justes.
+      const ops = free.slice().sort((a, b) => a.idx - b.idx || b.s - a.s)
+        .map((h) => ({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: w }));
       const ok = await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, () => null);
       if (ok) status(`${pl(free.length, "passage remplacé", "passages remplacés")} ${tracedNote()}${left ? ` · ${left}` : ""}`);
     });
@@ -8843,7 +9706,7 @@
     rbar.hidden = true;
     rbar.innerHTML = "";
     paper.querySelectorAll(".tri-on").forEach((x) => x.classList.remove("tri-on"));
-    paper.contentEditable = view === "original" ? "false" : "true";
+    paper.contentEditable = locked() ? "false" : "true";
     renderTri();
     if (refocus) (triEl.querySelector<HTMLElement>(key === "mineurs" ? "#triSee" : `[data-g="${key}"]`) || triBtn).focus({ preventScroll: true });
   }
@@ -8871,12 +9734,10 @@
     ids.forEach((id) => triDone.add(id));
     renderTri();
     structural(() => enqueue(async () => {
-      inflight++;
-      status(SAVING);
+      saving(1);
       try {
         const r = await api("/docx/decide-set", { path: PATH, revision: model!.revision, ids, decision, author });
         applyModel(r.model, "keep");
-        status(SAVED);
         const left: number = r.result?.skipped?.length || 0;
         status(left ? `${note} ; ${pl(left, "laissé", "laissés")} : à traiter dans Word` : note);
       } catch (e: any) {
@@ -8887,7 +9748,7 @@
         } else status(e.message || String(e), true);
         renderTri();
       } finally {
-        inflight--;
+        saving(-1);
       }
     }));
   }

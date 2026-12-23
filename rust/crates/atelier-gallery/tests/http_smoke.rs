@@ -1845,6 +1845,7 @@ fn save_svg_ecrit_le_calque_de_retouches_v2_et_le_lecteur_le_reapplique() {
                    "style": "fill: #000", "transform": ""}],
         "removed": [{"id": "legend_1", "text": null}],
         "styles": [{"id": "title_1", "text": "title", "props": {"fill": "rgb(204, 0, 0)"}}],
+        "texts": [],
     });
     save(v2.clone());
     assert_eq!(read_sidecar(), v2);
@@ -1869,12 +1870,13 @@ fn save_svg_ecrit_le_calque_de_retouches_v2_et_le_lecteur_le_reapplique() {
         )
     );
 
-    // 3. Une liste absente vaut liste vide ; le fichier garde les quatre.
+    // 3. Une liste absente vaut liste vide ; le fichier les garde toutes.
     save(serde_json::json!({"version": 2, "removed": [{"id": "legend_1"}]}));
     assert_eq!(
         read_sidecar(),
         serde_json::json!({
             "version": 2, "transforms": [], "added": [], "removed": [{"id": "legend_1"}], "styles": [],
+            "texts": [],
         })
     );
 
@@ -1904,6 +1906,79 @@ fn save_svg_ecrit_le_calque_de_retouches_v2_et_le_lecteur_le_reapplique() {
     assert_eq!((report.applied, report.missing), (1, 0));
     save(serde_json::json!([]));
     assert!(!sidecar.exists(), "un tableau vide supprime toujours le fichier");
+}
+
+/// Ce que l'éditeur lit à l'ouverture, et le garde-fou qu'il en tire : une
+/// figure refaite depuis par son script n'est pas écrasée par l'ancien dessin.
+#[test]
+fn save_svg_n_ecrase_pas_une_figure_refaite_depuis_son_ouverture() {
+    let srv = start_server();
+    let figure = srv.root.join("fig.svg");
+    fs::write(&figure, "<svg><g id=\"text_1\"/></svg>").unwrap();
+    let layer = || -> serde_json::Value {
+        let (st, body) = http(srv.port, "GET", "/svg-layer?path=fig.svg", None);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let save = |svg: &str, mtime: f64| {
+        let body = serde_json::json!({
+            "rel": "fig.svg", "svg": svg, "mtime": mtime,
+            "edits": {"version": 2, "transforms": [{"id": "text_1", "delta": "translate(1,2)"}]},
+        })
+        .to_string();
+        let (st, body) = http(srv.port, "POST", "/save-svg", Some(&body));
+        (st, serde_json::from_str::<serde_json::Value>(&body).unwrap())
+    };
+
+    // Jamais retouchée : pas de calque, mais une date.
+    let opened = layer();
+    assert_eq!(opened["layer"], serde_json::Value::Null);
+    let first = opened["mtime"].as_f64().unwrap();
+
+    // Enregistrer rend la nouvelle date : l'enregistrement suivant passe.
+    let (st, answer) = save("<svg><g id=\"text_1\" transform=\"translate(1,2)\"/></svg>", first);
+    assert_eq!(st, 200, "{answer}");
+    let second = answer["mtime"].as_f64().unwrap();
+    let reopened = layer();
+    assert_eq!(reopened["mtime"].as_f64(), Some(second));
+    assert_eq!(reopened["layer"]["transforms"][0]["id"], "text_1");
+    let (st, _) = save("<svg><g id=\"text_1\" transform=\"translate(1,2)\"/></svg>", second);
+    assert_eq!(st, 200);
+
+    // Le script refait la figure : l'ancien dessin est refusé, rien n'est écrit.
+    let redone = "<svg><g id=\"text_1\"/><g id=\"text_2\"/></svg>";
+    fs::write(&figure, redone).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    fs::File::options().write(true).open(&figure).unwrap().set_modified(later).unwrap();
+    let (st, answer) = save("<svg><g id=\"text_1\" transform=\"translate(9,9)\"/></svg>", second);
+    assert_eq!(st, 409, "{answer}");
+    assert_eq!(answer["error"], "conflit");
+    assert_eq!(answer["mtime"], layer()["mtime"]);
+    assert_eq!(fs::read_to_string(&figure).unwrap(), redone);
+
+    // Un calque illisible n'empêche pas d'ouvrir la figure ; une figure absente
+    // ou hors du projet se refuse.
+    fs::write(srv.root.join("fig.edits.json"), "{oups").unwrap();
+    assert_eq!(layer()["layer"], serde_json::Value::Null);
+    assert_eq!(http(srv.port, "GET", "/svg-layer?path=nope.svg", None).0, 404);
+    assert_eq!(http(srv.port, "GET", "/svg-layer?path=../nope.svg", None).0, 403);
+}
+
+/// Une carte vectorielle dépasse vite 2 Mio, le plafond par défaut d'axum :
+/// l'enregistrement et l'export PNG répondaient 413.
+#[test]
+fn une_figure_de_plus_de_deux_mio_s_enregistre() {
+    let srv = start_server();
+    let figure = srv.root.join("carte.svg");
+    fs::write(&figure, "<svg/>").unwrap();
+    let big = format!("<svg><!--{}--></svg>", "é".repeat(3 * 1024 * 1024));
+    let body = serde_json::json!({"rel": "carte.svg", "svg": big}).to_string();
+    let (st, answer) = http(srv.port, "POST", "/save-svg", Some(&body));
+    assert_eq!(st, 200, "{answer}");
+    assert_eq!(fs::read_to_string(&figure).unwrap(), big);
+    // L'export lit le même corps : jamais 413 (501 sans rsvg-convert).
+    let (st, answer) = http(srv.port, "POST", "/export-png", Some(&body));
+    assert_ne!(st, 413, "{answer}");
 }
 // --- HTTP Range / ETag / 304 (Porte : PDF/vidéo streamables + cache) -------
 
@@ -3061,6 +3136,7 @@ fn le_panneau_docx_lit_retouche_et_refuse_une_version_perimee() {
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["revision"], rev0.as_str());
     assert!(v["model"]["changes"].as_array().unwrap().iter().any(|c| c["id"] == 101));
+    assert_eq!(v["model"]["steps"], serde_json::json!({"undo": null, "redo": "accepter"}), "ce que la barre peut proposer");
     let (st, body) = http(srv.port, "POST", "/docx/undo", Some(&undo(&rev0, false)));
     assert_eq!(st, 409, "rien à annuler : {body}");
     let (st, body) = http(srv.port, "POST", "/docx/undo", Some(&undo(&rev0, true)));
@@ -3135,8 +3211,10 @@ fn le_panneau_en_seance_recoit_des_deltas_et_ecrit_d_un_coup() {
         rev = v["revision"].as_str().unwrap().to_string();
         assert_eq!(d["revision"], rev.as_str());
         shown = atelier_docx::session::apply_delta(&shown, d).expect("delta applicable");
+        shown["steps"] = d["steps"].clone();
     }
     assert_eq!(fs::read(&target).unwrap(), original, "rien n'est encore écrit");
+    assert_eq!(shown["steps"], serde_json::json!({"undo": "accepter", "redo": null}));
     // Le sondage voit la révision de la séance et les retouches en attente.
     let (_, body) = http(srv.port, "GET", "/docx/stat?path=seance.docx", None);
     let v = json_of(&body);
@@ -3431,4 +3509,129 @@ fn manuscript_counts_words_lists_todos_and_keeps_its_settings() {
     assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["words"], 3);
     let outside = serde_json::json!({"path": "/etc/passwd"}).to_string();
     assert_eq!(http(srv.port, "POST", "/tex/manuscript", Some(&outside)).0, 403);
+}
+
+/// Enregistre `ours` par `route` pendant qu'un agent guette `file` : dès que `moment` rend `Some(true)`, il
+/// écrit sa version, datée dans une heure ; `Some(false)`, il passe son tour. Rend `true` s'il a écrit, le
+/// statut de l'enregistrement et la date rendue.
+fn save_beside_an_agent(
+    server: &Server,
+    (name, route): (&str, &str),
+    ours: &str,
+    moment: impl Fn() -> Option<bool> + Send + 'static,
+) -> (bool, u16, Option<f64>) {
+    let file = server.root.join(name);
+    fs::write(&file, "<svg/>").unwrap();
+    let known = fs::metadata(&file).unwrap().modified().unwrap();
+    let known = known.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let agent = thread::spawn(move || {
+        let started = Instant::now();
+        loop {
+            match moment() {
+                Some(false) => return false,
+                Some(true) => break,
+                None => assert!(started.elapsed() < Duration::from_secs(20), "rien ne s'est enregistré"),
+            }
+        }
+        fs::write(&file, AGENT).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+        fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        true
+    });
+    let body = serde_json::json!({
+        "path": name, "text": ours, "rel": name, "svg": ours, "mtime": known,
+        "edits": {"version": 2, "texts": [{"text": "a"}]},
+    });
+    let (status, reply) = http(server.port, "POST", route, Some(&body.to_string()));
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
+    (agent.join().unwrap(), status, reply["mtime"].as_f64())
+}
+
+const AGENT: &str = "<svg>agent</svg>";
+const SAVES: [(&str, &str); 2] = [("article.tex", "/codesave"), ("figure.svg", "/save-svg")];
+
+/// Un agent écrit juste après nous : la date rendue reste celle de NOTRE texte. Avec la sienne, l'éditeur se
+/// croit à jour, ne montre jamais sa version, et le ⌘S suivant l'efface.
+#[test]
+fn enregistrer_ne_rend_pas_la_date_d_un_agent_qui_ecrit_juste_apres() {
+    let server = start_server();
+    for round in 0..5 {
+        for save in SAVES {
+            let ours = format!("<svg>Atelier {round}</svg>");
+            let (file, expected) = (server.root.join(save.0), ours.clone());
+            let in_place = move || fs::read_to_string(&file).is_ok_and(|text| text == expected).then_some(true);
+            let (_, status, date) = save_beside_an_agent(&server, save, &ours, in_place);
+            assert_eq!(status, 200, "{}", save.1);
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
+            assert!(date.unwrap() < now + 1800.0, "{}, essai {round} : date de l'agent", save.1);
+        }
+    }
+}
+
+/// Un agent écrit pendant que notre texte part sur le disque : sa version reste, l'éditeur reçoit un 409.
+/// Entre le dernier contrôle et le rename, il reste des microsecondes (plus si le système nous suspend là,
+/// machine chargée) : on compte, au lieu d'exiger zéro. Sans ce contrôle, sa version part à chaque fois.
+#[test]
+fn enregistrer_garde_la_version_qu_un_agent_ecrit_pendant_ce_temps() {
+    const ROUNDS: usize = 12;
+    let server = start_server();
+    let ours = format!("<svg>{}</svg>", "x".repeat(1 << 19));
+    for save in SAVES {
+        let erased = (0..ROUNDS)
+            .filter(|_| {
+                let (root, file, size) = (server.root.clone(), server.root.join(save.0), ours.len() as u64);
+                let temporary = format!(".{}.", save.0);
+                let being_written = move || {
+                    let seen = |entry: fs::DirEntry| entry.file_name().to_string_lossy().starts_with(&temporary);
+                    if fs::read_dir(&root).unwrap().flatten().any(seen) {
+                        return Some(true);
+                    }
+                    fs::metadata(&file).is_ok_and(|meta| meta.len() == size).then_some(false)
+                };
+                let (wrote, ..) = save_beside_an_agent(&server, save, &ours, being_written);
+                wrote && fs::read_to_string(server.root.join(save.0)).unwrap() != AGENT
+            })
+            .count();
+        assert!(erased <= ROUNDS / 2, "{} : version de l'agent effacée {erased} fois sur {ROUNDS}", save.1);
+    }
+}
+
+/// `/code` : la date rendue n'est jamais plus neuve que le texte, sinon l'éditeur garde l'ancien pour de bon.
+#[test]
+fn lire_ne_rend_jamais_une_date_plus_neuve_que_le_texte() {
+    let server = start_server();
+    let file = server.root.join("article.tex");
+    let epoch = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let write = {
+        let (file, tmp) = (file.clone(), server.root.join("article.tmp"));
+        move |version: u64| {
+            fs::write(&tmp, version.to_string()).unwrap();
+            fs::File::options().write(true).open(&tmp).unwrap().set_modified(epoch + Duration::from_secs(version)).unwrap();
+            fs::rename(&tmp, &file).unwrap();
+        }
+    };
+    write(0);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let agent = thread::spawn({
+        let done = done.clone();
+        move || {
+            let mut version = 1;
+            while !done.load(Ordering::Relaxed) {
+                write(version);
+                version += 1;
+            }
+        }
+    });
+    let late = (0..400)
+        .filter(|_| {
+            let (status, reply) = http(server.port, "GET", "/code?path=article.tex", None);
+            assert_eq!(status, 200, "{reply}");
+            let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            let version: f64 = reply["text"].as_str().unwrap().parse().unwrap();
+            reply["mtime"].as_f64().unwrap() > 1_700_000_000.0 + version + 0.5
+        })
+        .count();
+    done.store(true, Ordering::Relaxed);
+    agent.join().unwrap();
+    assert_eq!(late, 0, "lectures datées d'une version plus neuve que leur texte");
 }

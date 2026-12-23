@@ -57,12 +57,12 @@ function tool(id: string, name: string, detail: string, output: string, dur: num
 const RICH: AgentEvent[] = [
   { kind: "user", text: "Reproduis la validation Williamson & Menounos sur les régions RGI ouest, puis mets à jour la figure 3.", ts: ts(400), label: "albedo_trends.csv · fig3_spatial.svg" } as AgentEvent,
   // figure annotée depuis la galerie (2026-09-04) : vignette 56 px + badges
-  { kind: "user", text: "", ts: ts(398), label: "fig3_regional_years.png",
-    imageUrl: "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#2c2f34"/><path d="M14 92 40 70 62 78 90 44 108 52" fill="none" stroke="#b9bec4" stroke-width="4"/><circle cx="62" cy="78" r="12" fill="#dadee3"/><text x="62" y="83" text-anchor="middle" font-size="14" font-family="sans-serif" fill="#1e2124">1</text></svg>'),
+  { kind: "user", text: "", ts: ts(398), images: [{ name: "fig3_regional_years.png",
+    src: "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#2c2f34"/><path d="M14 92 40 70 62 78 90 44 108 52" fill="none" stroke="#b9bec4" stroke-width="4"/><circle cx="62" cy="78" r="12" fill="#dadee3"/><text x="62" y="83" text-anchor="middle" font-size="14" font-family="sans-serif" fill="#1e2124">1</text></svg>'),
     notes: [
       { n: 1, text: "déplacer la carte — elle recouvre le creux de 2012" },
       { n: 2, text: "l'axe des années déborde, garder une étiquette sur deux" },
-    ] } as AgentEvent,
+    ] }] } as AgentEvent,
   { kind: "thinking", text: "Je dois d'abord relire la méthodologie de W&M 2021, vérifier les seuils par région, puis recalculer les tendances avant de régénérer la figure.", ts: ts(395) } as AgentEvent,
   tool("t1", "Read", "analysis/albedo_trends.py", "240 lignes", 900, 390),
   tool("t2", "Bash", "python analysis/albedo_trends.py --regions west", "Tendance moyenne : −0,35 %/an (vs −0,33 attendu)", 8200, 380),
@@ -446,6 +446,14 @@ const REVUE: AgentEvent[] = [
 // Tableaux de prose larges (capture Thierry 2026-10-31) : ils doivent tenir
 // dans le panneau sans défilement horizontal, et s'empiler en fiches quand le
 // panneau devient trop étroit.
+const PLAN_TABLE = [
+  "# Refaire la figure 3",
+  "",
+  "| Méthode | Source (lue) | Principe |",
+  "| --- | --- | --- |",
+  "| Couche de surface | Doherty et al. 2014, *ACP*, p. 11700 : 1 à 3 cm dans CLM4 | On répartit le dépôt dans les 2 premiers centimètres de neige, de masse volumique ρ |",
+  "| Dilution dans les précipitations | Khan et al. 2023, p. 6 : « 0.43 mg m⁻² mm⁻¹ » | On divise le dépôt par la lame d’eau de la même période |",
+].join("\n");
 const WIDE_TABLES: AgentEvent[] = [
   { kind: "user", text: "Compare les méthodes de conversion masse → concentration.", ts: ts(300) } as AgentEvent,
   {
@@ -469,9 +477,21 @@ const WIDE_TABLES: AgentEvent[] = [
       "| --- | ---: |",
       "| Hiver | 0,72 |",
       "| Été | 0,41 |",
+      "",
+      // un identifiant d'un seul tenant, et une colonne par année
+      "| Variable | Fichier |",
+      "| --- | --- |",
+      "| RAQDPS_FW_PM25_depot_humide_JJA_moyenne_par_bande | posterieur_region_bande_v14_final.parquet, colonne depot_humide_log1p_centre_reduit |",
+      "",
+      "| Région | 2012 | 2013 | 2014 | 2015 | 2016 | 2017 | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 |",
+      `|:---|${"---:|".repeat(12)}`,
+      "| Rocheuses canadiennes | 0,698 | 0,694 | 0,690 | 0,686 | 0,682 | 0,678 | 0,674 | 0,670 | 0,666 | 0,662 | 0,658 | 0,654 |",
     ].join("\n"),
     ts: ts(295),
   } as AgentEvent,
+  { kind: "proposed_plan", planId: "tables-plan", markdown: PLAN_TABLE, ts: ts(294) } as AgentEvent,
+  { kind: "interaction", requestId: "tables-appr", interactionType: "approval", title: "Plan prêt à exécuter", markdown: PLAN_TABLE,
+    choices: [{ optionId: "oui", label: "Oui", kind: "allow_once" }], state: "pending", ts: ts(293) } as AgentEvent,
   { kind: "done", ok: true, result: "ok", projectRoot: "/tmp/bench", filesChanged: [], ts: ts(290) } as AgentEvent,
 ];
 
@@ -1207,11 +1227,12 @@ Annotations (badges numerotes sur l'image) :
 Figure source : /Users/tofunori/Documents/UTQR/Doctorat/Chapitre1-Albedo/figures/supp/figS_snowpack_jun1_ts_provisoire_alaska_zones_RGI.png
 Version affichée : v1 (SHA-256 db6186444a4a25b0c4f18d1b789e564aca1ee38cc8f2adc8fd904a0f29981c1e). La pièce jointe correspond à cette version ; le fichier source peut avoir changé.`;
 const FIGURE: AgentEvent[] = [
-  { kind: "user", text: FIGURE_ENVELOPE, ts: ts(120), label: "figS_snowpack_jun1_ts_provisoire_alaska_zones_RGI.png",
-    imageUrl: FIGURE_THUMB, notes: [{ n: 1, text: "est-ce que 2012 est reconnu pour une année neigeuse?" }] } as AgentEvent,
+  { kind: "user", text: FIGURE_ENVELOPE, ts: ts(120),
+    images: [{ name: "figS_snowpack_jun1_ts_provisoire_alaska_zones_RGI.png", src: FIGURE_THUMB,
+      notes: [{ n: 1, text: "est-ce que 2012 est reconnu pour une année neigeuse?" }] }] } as AgentEvent,
   { kind: "text", text: "Oui : en Alaska, l'hiver 2011-2012 a laissé un manteau nettement supérieur à la normale au 1er juin.", ts: ts(110) } as AgentEvent,
   { kind: "user", text: `Compare avec les relevés SNOTEL avant de répondre.\n\n${FIGURE_ENVELOPE}`, ts: ts(60),
-    label: "figS_snowpack_jun1_ts_provisoire_alaska_zones_RGI.png", imagePaths: [FIGURE_THUMB] } as AgentEvent,
+    images: [{ name: "figS_snowpack_jun1_ts_provisoire_alaska_zones_RGI.png", src: FIGURE_THUMB }] } as AgentEvent,
 ];
 
 const STATES: Record<string, BenchState> = {

@@ -41,12 +41,20 @@ export type AtelierAddToChatMessage = {
 
 /** Bouton « Joindre le PDF au chat » du lecteur PDF : `rel` est le chemin du
  *  lecteur (`zotero/<clé>/<fichier>` ou relatif au projet) ; l'app résout. */
-/** Panneau Recette de la galerie : « Ouvrir la conversation » du tour qui a
+/** Panneau Recette de la galerie : « Ouvrir le chat » du tour qui a
  *  produit la figure. L'app ignore un fil inconnu. */
 export type AtelierOpenThreadMessage = {
   type: "atelier-open-thread";
   nonce: string;
   threadId: string;
+};
+
+/** Lien d'un document Word qu'on suit : l'app l'ouvre dans le navigateur de
+ *  l'ordinateur, comme ceux du chat. Le web et le courriel, rien d'autre. */
+export type AtelierOpenUrlMessage = {
+  type: "atelier-open-url";
+  nonce: string;
+  url: string;
 };
 
 /** Panneau « À faire », détail du compte et clic dans le PDF compilé de
@@ -168,6 +176,7 @@ export type AtelierInboundMessage =
   | AtelierAddToChatMessage
   | AtelierAttachPdfMessage
   | AtelierOpenThreadMessage
+  | AtelierOpenUrlMessage
   | AtelierOpenFileMessage
   | AtelierQuickAskMessage
   | AtelierReviewCommentMessage
@@ -208,6 +217,17 @@ function isValidMessageUrl(value: unknown): value is string {
   if (!isBoundedString(value, MAX_URL_LENGTH)) return false;
   try {
     new URL(value, "http://127.0.0.1:18790");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Une adresse complète, du web ou de courriel : tout ce qu'un document peut faire ouvrir. */
+function isOutsideUrl(value: unknown): value is string {
+  if (!isBoundedString(value, MAX_URL_LENGTH) || !/^(https?:\/\/|mailto:)/i.test(value)) return false;
+  try {
+    new URL(value);
     return true;
   } catch {
     return false;
@@ -300,6 +320,8 @@ export function isTrustedAtelierMessage(
         && data.text.length <= MAX_TEXT_LENGTH && isRecord(data.review) && isReviewPayload(data.review);
     case "atelier-open-thread":
       return hasOnlyKeys(data, ["type", "nonce", "threadId"]) && isBoundedString(data.threadId, MAX_TITLE_LENGTH);
+    case "atelier-open-url":
+      return hasOnlyKeys(data, ["type", "nonce", "url"]) && isOutsideUrl(data.url);
     case "atelier-open-file":
       return (
         hasOnlyKeys(data, ["type", "nonce", "path", "line", "ch"]) &&

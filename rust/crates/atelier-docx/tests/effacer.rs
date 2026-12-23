@@ -536,7 +536,7 @@ fn plusieurs_lignes_au_curseur_prennent_la_mise_en_forme_de_gauche() {
             let mut d = with_body(&body);
             let done = go(&mut d, cut(sel, "X\nY"), tracked).unwrap();
             assert_eq!(caret(&done), "1:1", "{sel}");
-            let shown: Vec<String> = d.model().unwrap().paragraphs.iter().map(|p| p.segments.iter().filter(|s| s.rev != Some("del")).map(|s| if s.b { format!("[{}]", s.text) } else { s.text.clone() }).collect()).collect();
+            let shown: Vec<String> = d.model().unwrap().paragraphs.iter().map(|p| p.segments.iter().filter(|s| s.rev != Some("del")).map(|s| if s.b == Some(true) { format!("[{}]", s.text) } else { s.text.clone() }).collect()).collect();
             assert_eq!(shown.join(" / ").replace("][", ""), want.replace("][", ""), "{sel}, suivi : {tracked}");
         }
     }

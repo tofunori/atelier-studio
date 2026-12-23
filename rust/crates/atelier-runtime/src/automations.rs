@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const MAX_RUNS_PER_TICK: usize = 3;
+const BUSY_RETRY: &str = "Ce chat travaille encore. Nouvel essai dans une minute.";
 
 pub fn spawn_scheduler(state: AppState) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -175,7 +176,7 @@ async fn update_item(state: &AppState, source: &Value) -> Result<Automation, Str
         .await
         .get(&id)
         .cloned()
-        .ok_or_else(|| "automatisation introuvable".to_string())?;
+        .ok_or_else(|| "Cette automatisation n’existe plus.".to_string())?;
     let status = string_or(source, "status", &previous.status);
     let kind = string_or(source, "kind", &previous.kind);
     let rrule = string_or(source, "rrule", &previous.rrule);
@@ -232,9 +233,9 @@ async fn validate_target(
     }
     let target = target
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| "chat cible requis".to_string())?;
+        .ok_or_else(|| "Choisis le chat où revenir.".to_string())?;
     if state.threads().lock().await.get(target).is_none() {
-        return Err("chat cible introuvable".into());
+        return Err("Le chat où revenir n’existe plus.".into());
     }
     if status == "ACTIVE"
         && state
@@ -243,7 +244,7 @@ async fn validate_target(
             .await
             .active_heartbeat_for_thread(target, except_id)
     {
-        return Err("ce chat possède déjà un heartbeat actif".into());
+        return Err("Ce chat a déjà une automatisation active.".into());
     }
     Ok(())
 }
@@ -255,7 +256,7 @@ async fn execute(state: &AppState, id: &str, scheduled: bool) -> Result<String, 
         .await
         .get(id)
         .cloned()
-        .ok_or_else(|| "automatisation introuvable".to_string())?;
+        .ok_or_else(|| "Cette automatisation n’existe plus.".to_string())?;
     if scheduled && item.status != "ACTIVE" {
         return Err("automatisation en pause".into());
     }
@@ -264,19 +265,22 @@ async fn execute(state: &AppState, id: &str, scheduled: bool) -> Result<String, 
             let target = item
                 .target_thread_id
                 .as_deref()
-                .ok_or_else(|| "chat cible manquant".to_string())?;
+                .ok_or_else(|| "Choisis le chat où revenir.".to_string())?;
             let thread = state
                 .threads()
                 .lock()
                 .await
                 .get(target)
                 .cloned()
-                .ok_or_else(|| "chat cible introuvable".to_string())?;
+                .ok_or_else(|| "Le chat où revenir n’existe plus.".to_string())?;
             if state.harness().is_running(target).await || thread.status == "running" {
                 if scheduled {
                     postpone_busy(state, &item).await?;
+                    return Err(BUSY_RETRY.into());
                 }
-                return Err("chat cible occupé; nouvel essai dans une minute".into());
+                return Err(
+                    "Ce chat travaille encore. Relance l’automatisation quand il aura fini.".into(),
+                );
             }
             let last = thread
                 .extra
@@ -410,7 +414,7 @@ async fn fail_run(
 async fn postpone_busy(state: &AppState, item: &Automation) -> Result<(), String> {
     let mut updated = item.clone();
     updated.next_run_at = Some(now_ms() + 60_000);
-    updated.last_error = Some("Chat occupé; nouvel essai dans une minute".into());
+    updated.last_error = Some(BUSY_RETRY.into());
     updated.updated_at = now_ms();
     state.automations().lock().await.upsert(updated)?;
     publish_automations(state).await;
@@ -534,11 +538,11 @@ fn parse_rrule(rrule: &str) -> Result<HashMap<String, String>, String> {
     for part in body.split(';') {
         let (key, value) = part
             .split_once('=')
-            .ok_or_else(|| "règle RRULE invalide".to_string())?;
+            .ok_or_else(|| "Cette règle ne se lit pas. Écris-la comme FREQ=DAILY;BYHOUR=9.".to_string())?;
         fields.insert(key.trim().to_uppercase(), value.trim().to_uppercase());
     }
     if !fields.contains_key("FREQ") {
-        return Err("FREQ requis".into());
+        return Err("Il manque la fréquence de cette règle, par exemple FREQ=DAILY.".into());
     }
     Ok(fields)
 }
@@ -550,7 +554,9 @@ fn validate_rrule(rrule: &str) -> Result<(), String> {
         frequency,
         "MINUTELY" | "HOURLY" | "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY"
     ) {
-        return Err("fréquence non prise en charge".into());
+        return Err(
+            "Cette fréquence n’existe pas. Choisis MINUTELY, HOURLY, DAILY, WEEKLY, MONTHLY ou YEARLY.".into(),
+        );
     }
     for (field, min, max) in [
         ("INTERVAL", 1, 999),
@@ -563,14 +569,14 @@ fn validate_rrule(rrule: &str) -> Result<(), String> {
             raw.parse::<u32>()
                 .ok()
                 .filter(|value| *value >= min && *value <= max)
-                .ok_or_else(|| format!("{field} invalide"))?;
+                .ok_or_else(|| format!("{field} doit aller de {min} à {max}."))?;
         }
     }
     if fields
         .get("BYDAY")
         .is_some_and(|days| days.split(',').any(|day| parse_weekday(day).is_none()))
     {
-        return Err("BYDAY invalide".into());
+        return Err("Les jours s’écrivent MO, TU, WE, TH, FR, SA et SU.".into());
     }
     Ok(())
 }
@@ -653,7 +659,7 @@ pub fn next_run_at(rrule: &str, after_ms: i64) -> Result<i64, String> {
             return Ok(candidate.timestamp_millis());
         }
     }
-    Err("aucune prochaine exécution trouvée".into())
+    Err("Cette règle ne donne aucune date à venir.".into())
 }
 
 fn number(fields: &HashMap<String, String>, key: &str, fallback: u32) -> u32 {
@@ -730,5 +736,38 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), state.automations().lock())
             .await
             .expect("verrou du magasin encore tenu après delete");
+    }
+
+    /// Lancée à la main sur un chat qui travaille, elle ne réessaie pas seule :
+    /// le message ne doit pas le promettre, et l'horaire ne bouge pas.
+    #[tokio::test]
+    async fn chat_occupe_seul_l_horaire_reessaie() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(&dir);
+        state
+            .threads()
+            .lock()
+            .await
+            .upsert(json!({"id":"t","provider":"codex","status":"running"}), false)
+            .unwrap();
+        let created = create(
+            &state,
+            &json!({"automation":{"name":"Relecture","prompt":"p","rrule":"FREQ=DAILY","targetThreadId":"t"}}),
+        )
+        .await;
+        let listed: Value = serde_json::from_str(&created[0]).unwrap();
+        let next_run = listed["automations"][0]["nextRunAt"].as_i64().unwrap();
+
+        let replies = run_now(&state, &json!({"id":"relecture"})).await;
+        let reply: Value = serde_json::from_str(&replies[0]).unwrap();
+        assert_eq!(reply["type"], "error");
+        assert!(!reply["message"].as_str().unwrap().contains("une minute"), "{reply}");
+        let item = state.automations().lock().await.get("relecture").cloned().unwrap();
+        assert_eq!(item.next_run_at, Some(next_run));
+
+        assert_eq!(execute(&state, "relecture", true).await, Err(BUSY_RETRY.to_string()));
+        let item = state.automations().lock().await.get("relecture").cloned().unwrap();
+        assert!(item.next_run_at.unwrap() < next_run.max(now_ms() + 61_000));
+        assert_eq!(item.last_error.as_deref(), Some(BUSY_RETRY));
     }
 }

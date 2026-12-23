@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, MessageCircle, Plus, X } from "lucide-react";
+import { t } from "../lib/i18n";
 import { ChevronIcon } from "./icons";
-import ReactMarkdown from "react-markdown";
+import { AgentProse } from "./chat/md";
 import { useThreadEvents } from "../hooks/useThreadEvents";
 import type { ThreadEventStore } from "../lib/threadEventStore";
 import { usePromptBinding, type PromptSource } from "../lib/chatDraftStore";
@@ -37,24 +38,24 @@ export function ReadingChatOverlay(props: Props) {
     return () => nodes.forEach(node => { try { node.hidePopover?.(); } catch { /* detached */ } });
   }, [topLayer, count > 0]);
   return <>
-    {count > 0 && <div ref={annotations} popover={topLayer ? "manual" : undefined} className="reading-annotation-queue" role="group" aria-label="Annotations en attente">
-      <span>{count} annotation{count > 1 ? "s" : ""}</span>
-      <IconButton onClick={props.onClear} label="Retirer les annotations du brouillon"><X /></IconButton>
-      <IconButton className="reading-send" disabled={disabled} onClick={() => props.onSend(true)} label="Envoyer les annotations"><ArrowUp /></IconButton>
+    {count > 0 && <div ref={annotations} popover={topLayer ? "manual" : undefined} className="reading-annotation-queue" role="group" aria-label={t("reading.queue")}>
+      <span>{t("reading.count", { n: count })}</span>
+      <IconButton onClick={props.onClear} label={t("reading.clear")}><X /></IconButton>
+      <IconButton className="reading-send" disabled={disabled} onClick={() => props.onSend(true)} label={t("reading.send-notes")}><ArrowUp /></IconButton>
     </div>}
     <div ref={composer} popover={topLayer ? "manual" : undefined} className="reading-chat-overlay">
       <RowButton className="reading-latest-toggle" aria-expanded={expanded} aria-controls="reading-latest-response" onClick={() => setExpanded(value => !value)}>
-        <MessageCircle /><span>{working ? "Réponse en cours…" : "Dernière réponse"}</span><ChevronIcon size={12} open={expanded} />
+        <MessageCircle /><span>{t(working ? "reading.working" : "reading.latest")}</span><ChevronIcon size={12} open={expanded} />
       </RowButton>
-      {expanded && <section id="reading-latest-response" className="reading-latest-response" aria-label="Dernière réponse">
-        {latest && "text" in latest ? <ReactMarkdown>{latest.text}</ReactMarkdown> : <p className="reading-chat-empty">Aucune réponse pour le moment.</p>}
+      {expanded && <section id="reading-latest-response" className="reading-latest-response chat-md" aria-label={t("reading.latest")}>
+        {latest && "text" in latest ? <AgentProse text={latest.text} streaming={latest.kind === "streaming"} /> : <p className="reading-chat-empty">{t("reading.none")}</p>}
       </section>}
       <form className="reading-chat-input" onSubmit={event => {event.preventDefault(); props.onSend(false);}}>
-        {props.onAttach && <IconButton label="Joindre un fichier" onClick={props.onAttach}><Plus /></IconButton>}
-        <textarea aria-label="Écrire au chat depuis la lecture" placeholder="Écrire au chat…" rows={1} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={event => {
+        {props.onAttach && <IconButton label={t("reading.attach")} onClick={props.onAttach}><Plus /></IconButton>}
+        <textarea aria-label={t("reading.write-label")} placeholder={t("reading.write")} rows={1} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={event => {
           if(event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing){event.preventDefault(); if(!disabled && (prompt.trim() || count || props.files?.length)) props.onSend(false);}
         }} />
-        <Button className="reading-send" type="submit" variant="ghost" size="icon-sm" aria-label="Envoyer au chat" disabled={disabled || (!prompt.trim() && !count && !props.files?.length)}><ArrowUp /></Button>
+        <Button className="reading-send" type="submit" variant="ghost" size="icon-sm" aria-label={t("reading.send")} disabled={disabled || (!prompt.trim() && !count && !props.files?.length)}><ArrowUp /></Button>
       </form>
       {!!props.files?.length && <div className="reading-chat-files">{props.files.join(" · ")}</div>}
       {props.feedback && <div className="reading-chat-files" role="status">{props.feedback}</div>}

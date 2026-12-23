@@ -157,7 +157,7 @@ pub fn import_pdf_with_converter(path: &str, dir: &Path, selected: Option<&str>,
         .map(|x| x.eq_ignore_ascii_case("pdf"))
         != Some(true)
     {
-        return Err("Sélectionnez un fichier PDF".into());
+        return Err("Choisis un fichier PDF".into());
     }
     if std::fs::metadata(pdf).map_err(|e| e.to_string())?.len() > 512 * 1024 * 1024 {
         return Err("PDF supérieur à 512 Mo".into());
@@ -361,7 +361,7 @@ pub fn write_draft(
     if let Some(pdf) = context["metadata"]["source_pdf"].as_str() {
         let bytes = std::fs::read(pdf).map_err(|_| "PDF original introuvable ; approbation suspendue")?;
         if context["metadata"]["pdf_sha256"].as_str() != Some(hash(&bytes).as_str()) {
-            return Err("Le PDF original a changé depuis la conversion ; reconvertissez-le avant approbation".into());
+            return Err("Le PDF original a changé depuis la conversion ; reconvertis-le avant de l’approuver".into());
         }
     }
     let mut metadata = context["metadata"].clone();

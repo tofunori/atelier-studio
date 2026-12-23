@@ -61,6 +61,7 @@ describe("documents non enregistrés", () => {
 describe("cible du brouillon de secours", () => {
   it("ne vise que les éditeurs, à l'origine du serveur galerie", () => {
     expect(editorDraftTarget(LATEX)).toEqual({ origin: ORIGIN, path: "/p/main.tex" });
+    expect(editorDraftTarget(`${ORIGIN}/.fig_thumbs/svg_viewer.html?file=figures%2Falb%C3%A9do.svg`)).toEqual({ origin: ORIGIN, path: "figures/albédo.svg" });
     expect(editorDraftTarget(`${ORIGIN}/.fig_thumbs/pdf_viewer.html?file=a.pdf`)).toBeNull();
     expect(editorDraftTarget("pas une url")).toBeNull();
   });
@@ -117,6 +118,9 @@ describe("demandes à l'éditeur d'une iframe", () => {
       window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-draft-flushed" }, origin: "https://ailleurs.example", source: target as unknown as MessageEventSource }));
       window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-draft-flushed" }, origin: ORIGIN, source: target as unknown as MessageEventSource }));
       await expect(pending).resolves.toBe(true);
+      const refused = requestFrame(frame, "atelier-save-document", "atelier-document-saved", 500);
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-document-saved", ok: false }, origin: ORIGIN, source: target as unknown as MessageEventSource }));
+      await expect(refused).resolves.toBe(false);
       const late = requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", 500);
       vi.advanceTimersByTime(500);
       await expect(late).resolves.toBe(false);

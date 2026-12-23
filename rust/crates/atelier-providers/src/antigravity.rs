@@ -547,8 +547,8 @@ pub fn interaction_spec(params: &Value) -> Value {
             line.clone(),
             Some(choice(
                 OPT_ALWAYS_THREAD,
-                "Toujours pour ce fil",
-                "Cette commande exacte ne redemande plus dans ce fil",
+                "Toujours dans ce chat",
+                "Cette commande exacte ne redemande plus dans ce chat",
                 "allow_always",
             )),
         ),
@@ -557,8 +557,8 @@ pub fn interaction_spec(params: &Value) -> Value {
             tool.clone(),
             Some(choice(
                 OPT_ALWAYS_THREAD,
-                "Toujours pour ce fil",
-                "Cet outil ne redemande plus dans ce fil",
+                "Toujours dans ce chat",
+                "Cet outil ne redemande plus dans ce chat",
                 "allow_always",
             )),
         ),

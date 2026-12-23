@@ -657,7 +657,7 @@ pub async fn remote_device_action(action: String) -> Result<serde_json::Value, S
         use std::os::unix::net::UnixStream;
         let root = app_dir().ok_or("Dossier Atelier introuvable")?;
         let mut stream = UnixStream::connect(root.join("remote/pair.sock"))
-            .map_err(|_| "La passerelle n’est pas prête. Vérifiez que Tailscale est connecté.")?;
+            .map_err(|_| "La passerelle n’est pas prête. Vérifie que Tailscale est connecté.")?;
         stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
         stream.write_all(format!("{action}\n").as_bytes()).map_err(|e| e.to_string())?;
         let mut body = String::new();

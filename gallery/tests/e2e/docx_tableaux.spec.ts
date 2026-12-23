@@ -79,8 +79,8 @@ async function view(page: Page, name: 'Révision' | 'Lecture' | 'Original') {
   await page.click('#ddView');
   await page.locator('.menu.show').getByRole('menuitem', {name, exact: true}).click();
 }
-async function insertMenu(page: Page, name: string) {
-  await page.click('#btnInsert');
+async function tableMenu(page: Page, name: string) {
+  await page.click('#ddTable');
   const it = page.locator('.menu.show').getByRole('menuitem', {name, exact: true});
   await expect(it).toBeVisible();
   await it.click();
@@ -145,7 +145,7 @@ test('docx: un tableau supprimé en suivi est une seule fiche, et ne se voit plu
   // Marie a barré une rangée et en a ajouté une : une fiche pour chacune.
   await expect(page.locator('#cards .ch')).toHaveText([/Ligne supprimée/, /Ligne ajoutée/]);
   await select(page, 6, 1);
-  await insertMenu(page, 'Supprimer le tableau');
+  await tableMenu(page, 'Supprimer le tableau');
   await expect(card(page, 'Tableau supprimé')).toHaveCount(1);
   await expect(page.locator('#cards .ch')).toHaveCount(3);
   await expect(page.locator('#revMenu')).toHaveText('– / 3');
@@ -170,7 +170,7 @@ test('docx: un tableau supprimé en suivi est une seule fiche, et ne se voit plu
   expect(await seen(page)).toEqual(ALL);
   // Supprimé de nouveau, puis accepté dans la marge : il n'est plus là.
   await select(page, 6, 1);
-  await insertMenu(page, 'Supprimer le tableau');
+  await tableMenu(page, 'Supprimer le tableau');
   await card(page, 'Tableau supprimé').locator('[data-act="acceptAll"]').click();
   await expect.poll(() => seen(page)).toEqual([...BEFORE, ...BETWEEN, ...B, ...LAC, ...FRONT, ...END]);
   // La rangée de Marie : ✕ la garde.
@@ -209,7 +209,7 @@ test('docx: au bord d\'un tableau, Retour arrière et Suppr passent d\'un côté
 test('docx: en Lecture, le curseur et le clavier ne s\'arrêtent pas à ce qui est caché', async ({page, project}) => {
   await open(page, project);
   await select(page, 6, 1);
-  await insertMenu(page, 'Supprimer le tableau');
+  await tableMenu(page, 'Supprimer le tableau');
   await expect(card(page, 'Tableau supprimé')).toHaveCount(1);
   // Le curseur était dans le tableau : il passe à ce qui se voit ensuite.
   await select(page, 6, 1);

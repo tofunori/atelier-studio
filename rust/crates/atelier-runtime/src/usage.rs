@@ -7,7 +7,7 @@
 //! Toutes les fonctions fichier prennent leurs chemins en paramètre
 //! (testabilité — jamais de mutation d'env dans les tests).
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, TimeZone};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,13 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// `ts` (ISO 8601) tombe-t-il le même jour que `now`, sur l'horloge de
+/// l'utilisateur ? Le jour UTC vidait la liste du jour à 19 h à Montréal.
+pub fn same_day<Tz: TimeZone>(ts: &str, now: &DateTime<Tz>) -> bool {
+    DateTime::parse_from_rfc3339(ts)
+        .is_ok_and(|at| at.with_timezone(&now.timezone()).date_naive() == now.date_naive())
 }
 
 // ---------------------------------------------------------------- claude ---
@@ -568,6 +575,15 @@ async fn collect_providers_uncached() -> Value {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn same_day_follows_the_local_clock() {
+        let now = DateTime::parse_from_rfc3339("2026-12-22T21:30:00-05:00").unwrap();
+        assert!(same_day("2026-12-22T13:00:00.000Z", &now), "8 h du matin");
+        assert!(same_day("2026-12-23T02:00:00.000Z", &now), "21 h, déjà demain à Londres");
+        assert!(!same_day("2026-12-22T03:00:00.000Z", &now), "22 h la veille");
+        assert!(!same_day("", &now));
+    }
 
     #[test]
     fn map_claude_oauth_five_and_week() {

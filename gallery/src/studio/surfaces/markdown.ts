@@ -11,6 +11,7 @@ import {
   createDraftKeeper,
   formatDraftTime,
   installStudioCommands,
+  keys,
   type StudioEditor,
   type StudioEditorFactory,
 } from "../core";
@@ -49,7 +50,7 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
   let session: ReturnType<typeof createDocumentSession> | null = null;
   const setState = (kind: string, message: string): void => {
     state.className = kind;
-    state.textContent = message;
+    state.textContent = keys(message);
   };
   const preview = createMarkdownPreviewController({
     path,
@@ -78,6 +79,7 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     getText: () => editor?.getValue() || preview.source(),
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
+    save: () => save(),
     postToHost: (payload) => (win as Window & {__atelierPost?(p: Record<string, unknown>): void}).__atelierPost?.(payload),
     window: win,
   });

@@ -106,11 +106,19 @@ describe("isTrustedAtelierMessage", () => {
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, direct: true }), nonce)).toBe(false);
   });
 
-  it("accepte « Ouvrir la conversation » de la recette et rien d'autre", () => {
+  it("accepte « Ouvrir le chat » de la recette et rien d'autre", () => {
     const ok = { type: "atelier-open-thread", nonce, threadId: "th-42" };
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", ok), nonce)).toBe(true);
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, threadId: "" }), nonce)).toBe(false);
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, send: true }), nonce)).toBe(false);
+  });
+
+  it("ouvre le lien d'un document : une adresse complète du web ou un courriel, rien d'autre", () => {
+    const from = (url: unknown, more = {}) => isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { type: "atelier-open-url", nonce, url, ...more }), nonce);
+    for (const url of ["https://doi.org/10.1038/s41586-021-03436-z", "http://exemple.ca", "mailto:marie.roy@exemple.ca"]) expect(from(url)).toBe(true);
+    for (const url of ["", "exemple.ca", "/.fig_thumbs/latex_studio.html", "//exemple.ca", "https://", "https:exemple.ca", "file:///etc/passwd", "javascript:alert(1)", "atelier://reglages", 42, undefined]) expect(from(url)).toBe(false);
+    expect(from(`https://exemple.ca/${"a".repeat(5000)}`)).toBe(false);
+    expect(from("https://exemple.ca", { title: "Relevé" })).toBe(false);
   });
 
   it("accepte l'ouverture d'un fichier du manuscrit à une ligne et une colonne, bornées", () => {

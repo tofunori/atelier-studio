@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { t } from "../../lib/i18n";
+import { strings } from "./biblioModel";
 
 type Session = {
   active: boolean;
@@ -49,7 +49,7 @@ export function useBiblioReadState(galleryUrl: string) {
       } catch {
         if (session.active && revision === session.revision) {
           setReady(false);
-          setError(t("biblio.read-load-error"));
+          setError(strings().readLoadError);
         }
       }
     };
@@ -92,7 +92,7 @@ export function useBiblioReadState(galleryUrl: string) {
         setError(null);
       }
     } catch {
-      if (session.active) setError(t("biblio.read-save-error"));
+      if (session.active) setError(strings().readSaveError);
     } finally {
       session.pending.delete(key);
       if (session.active) {

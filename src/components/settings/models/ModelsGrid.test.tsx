@@ -29,13 +29,45 @@ describe("ModelsGrid", () => {
     renderUi(<ModelsGrid {...props()} />);
     const table = screen.getByRole("table");
     const entetes = within(table).getAllByRole("columnheader").map((h) => h.textContent?.trim());
-    expect(entetes).toContain("Modèle");
-    expect(entetes).toContain("Fournisseur");
+    expect(entetes).toEqual(expect.arrayContaining(["Modèle", "Identifiant", "Effort", "Favori"]));
+  });
+
+  it("le fournisseur est dit une fois, en tête de ses modèles", () => {
+    renderUi(<ModelsGrid {...props({ rows: [
+      row(),
+      row({ key: "claude:sonnet", modelId: "s", label: "Sonnet 5" }),
+      row({ key: "codex:sol", provider: "codex", providerLabel: "Codex", modelId: "sol", label: "Sol" }),
+    ] })} />);
+    expect(screen.getAllByText("Claude Code")).toHaveLength(1);
+    expect(screen.getAllByText("Codex")).toHaveLength(1);
+    expect(screen.getAllByRole("radiogroup")).toHaveLength(2);
+  });
+
+  it("un fournisseur à débloquer dit ce qui lui manque, un prêt ne dit rien", () => {
+    renderUi(<ModelsGrid {...props({ rows: [
+      row(),
+      row({ key: "codex:sol", provider: "codex", providerLabel: "Codex", modelId: "sol", label: "Sol",
+        status: "absent", reason: "Connexion requise" }),
+    ] })} />);
+    const [claude, codex] = screen.getAllByRole("radiogroup");
+    expect(within(codex).getByText("Connexion requise")).toBeInTheDocument();
+    expect(within(claude).queryByText("Connexion requise")).toBeNull();
+  });
+
+  it("ne titre pas une colonne d'efforts vide", () => {
+    renderUi(<ModelsGrid {...props({ rows: [row({ efforts: [""], effort: "" })] })} />);
+    const groupe = screen.getByRole("radiogroup");
+    expect(within(groupe).queryByText("Effort")).toBeNull();
+  });
+
+  it("un modèle sans nom connu n'écrit pas deux fois son identifiant", () => {
+    renderUi(<ModelsGrid {...props({ rows: [row({ modelId: "glm-5.2", label: "glm-5.2" })] })} />);
+    expect(screen.getAllByText("glm-5.2")).toHaveLength(1);
   });
 
   it("une ligne par modèle, identifiée par son libellé", () => {
     renderUi(<ModelsGrid {...props({ rows: [row(), row({ key: "claude:sonnet", modelId: "s", label: "Sonnet 5" })] })} />);
-    expect(screen.getAllByRole("row").length).toBe(3); // en-tête + 2
+    expect(screen.getAllByRole("row").length).toBe(4); // colonnes, fournisseur, 2 modèles
   });
 
   it("le marqueur de défaut est un contrôle nommé, pas une pastille muette", () => {
@@ -66,7 +98,7 @@ describe("ModelsGrid", () => {
     const onSetEffort = vi.fn();
     renderUi(<ModelsGrid {...props({ onSetEffort })} />);
     fireEvent.click(screen.getByRole("combobox"));
-    const option = await screen.findByRole("option", { name: "low" });
+    const option = await screen.findByRole("option", { name: "Low" });
     fireEvent.pointerDown(option);
     fireEvent.pointerUp(option);
     fireEvent.click(option);
@@ -149,7 +181,7 @@ describe("ModelsGrid", () => {
     const onSetEffort = vi.fn();
     renderUi(<ModelsGrid {...props({ onSetEffort, compact: true })} />);
     fireEvent.click(screen.getByRole("combobox"));
-    const option = await screen.findByRole("option", { name: "low" });
+    const option = await screen.findByRole("option", { name: "Low" });
     fireEvent.pointerDown(option);
     fireEvent.pointerUp(option);
     fireEvent.click(option);

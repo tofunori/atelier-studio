@@ -2,9 +2,11 @@
 export {};
 declare global {
   var __atelierTooltip: import('./atelier_tooltip').AtelierTooltipApi;
+  var __atelierKeys: (text: string) => string;
   var AtelierCsv: import('./csv_table').AtelierCsvApi;
   var AtelierDocxModel: import('./docx_model').DocxModelApi;
   var AtelierDocxPages: import('./docx_pages').DocxPagesApi;
+  var AtelierDocxRuler: import('./docx_ruler').DocxRulerApi;
   var AtelierPdfPassage: import('./pdf_passage').AtelierPdfPassageApi;
   var AtelierPdfReading: import('./pdf_reading').AtelierPdfReadingApi;
   var AtelierPdfSelection: import('./pdf_selection').AtelierPdfSelectionApi;
@@ -12,6 +14,7 @@ declare global {
   var AtelierPdfTools: import('./pdf_tools').AtelierPdfToolsApi;
   var FigureAnnotationGeometry: import('./figure_annotation_geometry').FigureAnnotationGeometryApi;
   var AtelierSvgSanitize: import('./svg_sanitize').SvgSanitizeApi;
+  var AtelierSvgLayer: import('./svg_layer').SvgLayerApi;
   var AtelierGalleryCommands: import('./gallery_commands').AtelierGalleryCommandsApi;
   var __atelierPost: import('./annot_kit').__atelierPostApi;
   var AnnotKit: import('./annot_kit').AnnotKitApi;

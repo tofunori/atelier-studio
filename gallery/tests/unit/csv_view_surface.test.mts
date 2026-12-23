@@ -102,7 +102,7 @@ test("the LaTeX studio renders a CSV as a sortable table and hides the editor sp
   assert.deepEqual(firstRow[0], ["2", "Alaska", "2000", "45.88379869548132"]);
   // Les nombres se lisent en colonne : alignés à droite via la classe de type.
   assert.equal(doc.querySelector("#csvTable tbody tr td:last-child").className, "csv-number");
-  assert.match(doc.getElementById("csvMeta").textContent, /3 lignes × 3 colonnes · séparateur ,/);
+  assert.match(doc.getElementById("csvMeta").textContent, /^3 lignes × 3 colonnes$/);
 });
 
 test("the LaTeX studio never reveals the header wrap select it keeps hidden", async () => {
@@ -129,7 +129,7 @@ test("searching and sorting the table keeps the source rows intact", async () =>
   controller.render(true);
   const rows = Array.from(doc.querySelectorAll("#csvTable tbody tr")).map((row) => row.children[1].textContent);
   assert.deepEqual(rows, ["Global"]);
-  assert.match(doc.getElementById("csvMeta").textContent, /^1 lignes/);
+  assert.match(doc.getElementById("csvMeta").textContent, /^1 ligne ×/);
 });
 
 test("the code editor surface keeps its own default host and wrap control", async () => {

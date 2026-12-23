@@ -93,6 +93,33 @@ test("returning to a clean buffer clears the draft and tells the host", async ()
   assert.deepEqual(JSON.parse(JSON.stringify(h.posted.map((payload) => payload.dirty))), [true, false]);
 });
 
+test("saving while the first draft is still on its way clears it once it has landed", async () => {
+  const h = harness();
+  let dirty = true;
+  let land = () => {};
+  const slow = async (url: string, init?: Request["init"]) => {
+    const answer = await h.fetchImpl(url, init);
+    if (!JSON.parse(init!.body!).clear) await new Promise<void>((resolve) => { land = resolve; });
+    return answer;
+  };
+  const keeper = createDraftKeeper({
+    path: "/p/a.svg", getText: () => "typed", getBase: () => ({text: null, mtime: 7}),
+    isDirty: () => dirty, fetchImpl: slow, window: h.win,
+  });
+  keeper.setDirty(true);
+  h.runTimers();
+  await h.settle();
+  dirty = false;
+  keeper.setDirty(false);
+  await h.settle();
+  assert.equal(bodies(h.requests).length, 1, "l’effacement attend son tour");
+  land();
+  await h.settle();
+  await h.settle();
+  assert.deepEqual(bodies(h.requests)[1], {path: "/p/a.svg", clear: true},
+    "sinon le brouillon périmé reviendrait à la prochaine ouverture");
+});
+
 test("pagehide sends the last draft with keepalive", async () => {
   const h = harness();
   const keeper = createDraftKeeper({
@@ -128,6 +155,29 @@ test("the host can discard the draft (close without saving) and is acknowledged"
   h.fire("pagehide");
   await h.settle();
   assert.equal(h.requests.length, 1, "plus aucun brouillon après l'abandon");
+});
+
+test("the host can save the document, and hears the truth about it", async () => {
+  for (const [label, save, stillDirty, ok] of [
+    ["saved", async () => true, false, true],
+    ["refused", async () => false, true, false],
+    ["typed meanwhile", async () => true, true, false],
+    ["failed", async () => { throw new Error("disque plein"); }, true, false],
+    ["cannot save", undefined, true, false],
+  ] as const) {
+    const h = harness();
+    createDraftKeeper({
+      path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "base", mtime: 7}),
+      isDirty: () => stillDirty, save, postToHost: (payload: any) => h.posted.push(payload),
+      fetchImpl: h.fetchImpl, window: h.win,
+    });
+    h.fire("message", {source: {}, data: {type: "atelier-save-document"}});
+    await h.settle();
+    assert.equal(h.posted.length, 0, "seule la fenêtre parente est obéie");
+    h.fire("message", {source: h.parent, data: {type: "atelier-save-document"}});
+    await h.settle();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.posted)), [{type: "atelier-document-saved", path: "/p/a.tex", ok}], label);
+  }
 });
 
 test("the host can ask for an immediate write before reloading the frame", async () => {

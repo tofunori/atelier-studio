@@ -44,7 +44,7 @@ export function ChildThreadRow(p: {
         isActive={p.active}
         className="pnav-row-main"
         aria-current={p.active ? "true" : undefined}
-        aria-label={`${p.title} — ${stateLabel}`}
+        aria-label={`${p.title} · ${stateLabel}`}
         title={p.title}
         onClick={p.onOpen}
         onContextMenu={p.onContextMenu}

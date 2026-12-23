@@ -665,7 +665,7 @@ async function main(){
   }
   function setZoom(z: number){
     ZOOM = Math.min(4, Math.max(0.4, z));
-    (document.getElementById("zPct") as HTMLButtonElement).textContent = Math.round(ZOOM * 100) + "%";
+    (document.getElementById("zPct") as HTMLButtonElement).textContent = Math.round(ZOOM * 100) + " %";
     // le poller applique le transform fluide puis re-rend net
   }
   (document.getElementById("zIn") as HTMLButtonElement).onclick = () => setZoom(ZOOM * 1.2);
@@ -4523,13 +4523,16 @@ if(window.self !== window.top){
 // Les contrôles sont déplacés, pas recréés : leurs handlers et états restent liés.
 if (window.self !== window.top) {
   const header = document.querySelector<HTMLElement>("header");
-  header.classList.add("pdf-compact-toolbar");
+  header.classList.add("pdf-compact-toolbar", "doc-bar");
   const nav = document.createElement("div"); nav.className = "pdf-toolbar-nav";
+  // Pied : la page où l'on est à gauche, le zoom à droite (comme Word).
+  const foot = document.createElement("footer"); foot.className = "doc-foot pdf-foot";
+  document.body.classList.add("pdf-has-foot");
   const marks = document.querySelector<HTMLElement>(".pdf-mark-tools");
   const zoom = (document.getElementById("zoomCtl") as HTMLSpanElement);
   const more = document.createElement("details"); more.className = "pdf-toolbar-more";
   const summary = document.createElement("summary");
-  summary.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.1"/><circle cx="8" cy="8" r="1.1"/><circle cx="12.5" cy="8" r="1.1"/></svg>';
+  summary.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.1"/><circle cx="8" cy="8" r="1.1"/><circle cx="12.5" cy="8" r="1.1"/></svg>';
   summary.setAttribute("aria-label", "Autres outils du PDF"); summary.title = "Autres outils du PDF";
   more.appendChild(summary);
   const menu = document.createElement("div"); menu.className = "pdf-toolbar-menu";
@@ -4545,11 +4548,11 @@ if (window.self !== window.top) {
     + '<button id="pgCur" title="Aller à la page…" aria-label="Aller à la page"><span id="pgCurN">–</span><span class="pdf-page-sep">/</span><span id="pgTotalN">–</span></button>'
     + '<input id="pgInput" type="text" inputmode="numeric" aria-label="Numéro de page" hidden>'
     + '<button id="pgNext" title="Page suivante" aria-label="Page suivante"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3l4.5 5L6 13"/></svg></button>';
-  nav.appendChild(pageNav);
+  foot.appendChild(pageNav);
   const pgCurN = pageNav.querySelector<HTMLSpanElement>("#pgCurN"), pgTotalN = pageNav.querySelector<HTMLSpanElement>("#pgTotalN");
   const pgCur = pageNav.querySelector<HTMLButtonElement>("#pgCur"), pgInput = pageNav.querySelector<HTMLInputElement>("#pgInput");
   const pageEls = () => [...document.querySelectorAll<HTMLElement>("#pages .pg")];
-  const headerHeight = () => header.offsetHeight || 36;
+  const headerHeight = () => header.offsetHeight || 44;
   // page courante = celle qui couvre le plus le viewport (sous le header)
   function currentPage(){
     const sc = document.scrollingElement || document.documentElement;
@@ -4601,7 +4604,7 @@ if (window.self !== window.top) {
     n = Math.min(total, Math.max(1, Number(n) | 0));
     if (window.__readingMode?.isOn()) window.__readingMode.leave();
     const pg = document.querySelector('#pages .pg[data-page="' + n + '"]'); if (!pg) return;
-    (document.scrollingElement || document.documentElement).scrollTop = (pg as HTMLElement).offsetTop - headerHeight() + 12;
+    (document.scrollingElement || document.documentElement).scrollTop = (pg as HTMLElement).offsetTop - headerHeight() - 12;
     schedulePageNav();
   }
   pageNav.querySelector<HTMLButtonElement>("#pgPrev").onclick = (e: { stopPropagation: () => void; }) => { e.stopPropagation(); gotoPage(currentPage() - 1); };
@@ -4628,7 +4631,7 @@ if (window.self !== window.top) {
   // Zone et Gomme sortent du menu ⋯ (2026-09-28) : la zone se range avant la
   // gomme, derrière le dernier séparateur de la barre de marquage. En fenêtre
   // étroite, des rangées du menu remplacent les outils masqués : Zone et
-  // Gomme sous 620 px (.pdf-menu-narrow), Note, Texte et Tampons sous 560 px
+  // Gomme sous 500 px (.pdf-menu-narrow), Note, Texte et Tampons sous 430 px
   // (.pdf-menu-narrower).
   const areaBtn = document.getElementById("areaBtn");
   const eraser = marks.querySelector<HTMLButtonElement>('[data-t="erase"]');
@@ -4695,7 +4698,7 @@ if (window.self !== window.top) {
   const chatBtn = document.createElement("button");
   chatBtn.id = "chatPdfBtn"; chatBtn.type = "button";
   chatBtn.title = "Joindre le PDF au chat"; chatBtn.setAttribute("aria-label", "Joindre le PDF au chat");
-  chatBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 8c0 3-2.7 5.2-6 5.2-.8 0-1.6-.1-2.3-.4L2.5 14l1-2.6C2.6 10.5 2 9.3 2 8c0-3 2.7-5.2 6-5.2S14 5 14 8z"/><path d="M8 5.8v4.4M5.8 8h4.4"/></svg>'
+  chatBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.7h8a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H8l-3.3 2.6v-2.6H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z"/><path d="M8 5.1v3.2M6.4 6.7h3.2"/></svg>'
     + '<svg class="ci-done" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.4l3.2 3.2L13 5"/></svg>';
   (chatBtn.firstChild as Element).classList.add("ci-idle");
   let chatDone: ReturnType<typeof setTimeout> | number = 0;
@@ -4717,7 +4720,15 @@ if (window.self !== window.top) {
     } finally { chatBtn.disabled = false; chatBtn.removeAttribute("aria-busy"); }
   };
   document.getElementById("pdftools").remove();
-  header.prepend(nav); header.appendChild(marks); header.appendChild(zoom); move("findBtn", header); header.appendChild(chatBtn);
+  const gap = () => { const s = document.createElement("span"); s.className = "doc-gap"; return s; };
+  header.prepend(nav); header.appendChild(marks); header.appendChild(gap()); move("findBtn", header); header.appendChild(chatBtn);
+  const icon = (d: string) => '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + d + '"/></svg>';
+  zoom.classList.add("doc-zoom");
+  zoom.querySelector("#zOut").innerHTML = icon("M3.5 8h9");
+  zoom.querySelector("#zPct").classList.add("doc-pct");
+  zoom.querySelector("#zIn").innerHTML = icon("M3.5 8h9M8 3.5v9");
+  foot.append(gap(), zoom);
+  document.body.appendChild(foot);
   // Onglet PDF d'un studio LaTeX : le bouton Annotations de l'éditeur (même
   // icône, même place, juste avant ⋯) ouvre la même colonne ; le ≡ s'efface.
   if (__passageParams.get("tex") && __passageParams.get("texpdf")) {
@@ -4738,7 +4749,12 @@ if (window.self !== window.top) {
   document.addEventListener("keydown", e => { if(e.key === "Escape" && more.open) { more.open = false; summary.focus(); } });
   const css = document.createElement("style");
   css.textContent = `
-    header.pdf-compact-toolbar { height:36px!important; min-height:36px!important; padding:0 8px!important; gap:6px!important; background:var(--card)!important; border-color:var(--border)!important; }
+    /* Barre et pied : gabarit commun des documents (studio_bar.css). */
+    body.pdf-has-foot { --pdf-foot:28px; }
+    body.pdf-has-foot.read-mode { --pdf-foot:0px; }
+    body.read-mode .pdf-foot { display:none; }
+    .pdf-foot { position:fixed; left:0; right:0; bottom:0; z-index:285; }
+    header.pdf-compact-toolbar { padding:0 12px!important; gap:4px!important; overflow:visible; }
     /* menus de la barre (⋯, palette, tampons) au-dessus du volet ouvert (z 280) */
     header.pdf-compact-toolbar { z-index:290; }
     /* WKWebView/macOS (barres de défilement « toujours affichées » ou souris
@@ -4753,22 +4769,22 @@ if (window.self !== window.top) {
     html, body { overscroll-behavior:none; }
     /* Barre masquée par html.pdf-embedded, posée dans le <head> : injectée ici,
        après la première mise en page, WebKit gardait la barre déjà construite. */
-    .pdf-toolbar-nav { display:flex; align-items:center; gap:2px; margin-right:auto; flex:none; }
-    .pdf-toolbar-nav button { width:26px; height:26px; }
+    .pdf-toolbar-nav { display:flex; align-items:center; gap:4px; flex:none; }
+    .pdf-toolbar-nav button { width:28px; height:28px; }
     .pdf-page-nav { display:inline-flex; align-items:center; gap:2px; }
-    header.pdf-compact-toolbar #pgCur { width:auto; min-width:0; padding:0 4px!important; gap:4px; font-size:var(--fs-body-s,12px)!important; font-variant-numeric:tabular-nums; }
-    .pdf-page-sep { color:var(--muted); }
-    header.pdf-compact-toolbar #pgInput { width:44px; height:24px; box-sizing:border-box; padding:0 6px; font:inherit; font-size:var(--fs-body-s,12px); font-variant-numeric:tabular-nums; text-align:center;
-      color:var(--txt); background:var(--card2); border:0; border-radius:6px; outline:none; }
-    header.pdf-compact-toolbar #pgInput:focus-visible { outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent)); outline-offset:var(--focus-ring-offset,1px); }
+    .pdf-foot .zoomctl { margin-left:0; }
+    .pdf-foot .zoomctl button { height:20px; min-width:20px; padding:0 4px; color:inherit; font-size:inherit; }
+    .pdf-foot #zPct { min-width:40px; }
+    .pdf-foot #pgCur { gap:4px; }
+    .pdf-foot #pgInput { width:44px; height:20px; box-sizing:border-box; padding:0 6px; font:inherit; font-variant-numeric:tabular-nums; text-align:center;
+      color:var(--doc-ink); background:var(--chrome-fill); border:0; border-radius:6px; outline:none; }
+    .pdf-foot #pgInput:focus-visible { outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent)); outline-offset:var(--focus-ring-offset,1px); }
+    .pdf-foot .pdf-page-nav { margin-left:-4px; }
     body.read-mode .pdf-page-nav { display:none; }
     header.pdf-compact-toolbar .pdf-mark-tools { margin:0; padding:0; border:0; }
-    header.pdf-compact-toolbar .pdf-tool-pop { top:31px; }
+    /* un filet entre le volet et les outils, comme entre deux groupes d'outils */
+    header.pdf-compact-toolbar .pdf-toolbar-nav::after { content:""; width:1px; height:16px; margin:0 4px; background:var(--border); }
     header.pdf-compact-toolbar .pdf-mark-pen::after { display:none; }
-    header.pdf-compact-toolbar .zoomctl { margin-left:auto; border:0; }
-    /* mode lecture : le zoom se masque (PDF-12), les outils restent au centre */
-    body.read-mode header.pdf-compact-toolbar .pdf-mark-tools { margin-right:auto; }
-    header.pdf-compact-toolbar #zPct { border:0; }
     /* PDF-26 : message d'état = toast sous la barre (marge, ombre, fondu) ; il
        se décale du volet ouvert au lieu de passer dessous */
     header.pdf-compact-toolbar #selinfo, header.pdf-compact-toolbar #status { position:absolute; top:calc(100% + 8px); right:8px; z-index:330; max-width:min(420px, calc(100% - 16px)); box-sizing:border-box; padding:4px 8px; background:var(--surface-overlay,var(--card)); color:var(--text-secondary,var(--fg,var(--txt)))!important; border-radius:6px; box-shadow:var(--elevation-overlay,0 4px 16px rgba(0,0,0,.25)); font-size:var(--fs-body-s,12px)!important; line-height:1.5; animation:pdfToastIn var(--motion-fast,120ms) var(--ease-out,ease-out); }
@@ -4779,14 +4795,15 @@ if (window.self !== window.top) {
     @media (prefers-reduced-motion: reduce) { header.pdf-compact-toolbar #selinfo, header.pdf-compact-toolbar #status { animation:none; } }
     .pdf-toolbar-more { position:relative; flex:none; }
     /* PDF-25 : trois points SVG en --muted comme les autres boutons, état ouvert visible */
-    .pdf-toolbar-more summary { list-style:none; width:26px; height:26px; display:flex; justify-content:center; align-items:center; cursor:pointer; border-radius:6px; color:var(--muted); transition:color 120ms ease-out, background 120ms ease-out; }
+    .pdf-toolbar-more summary { list-style:none; width:28px; height:28px; display:flex; justify-content:center; align-items:center; cursor:pointer; border-radius:6px; color:var(--doc-ink2); transition:color 120ms ease-out, background 120ms ease-out; }
     .pdf-toolbar-more summary::-webkit-details-marker { display:none; }
     .pdf-toolbar-more summary:hover { background:color-mix(in srgb,var(--txt) 6%,transparent); color:var(--txt); }
     .pdf-toolbar-more[open] summary { background:color-mix(in srgb,var(--txt) 12%,transparent); color:var(--txt); }
     @media (prefers-reduced-motion: reduce) { .pdf-toolbar-more summary { transition:none; } }
-    header.pdf-compact-toolbar #chatPdfBtn, header.pdf-compact-toolbar #texNotesBtn { width:26px; height:26px; display:inline-flex; align-items:center; justify-content:center; flex:none; }
-    #texNotesBtn svg { width:14px; height:14px; }
-    #chatPdfBtn svg { width:14px; height:14px; }
+    header.pdf-compact-toolbar :is(#findBtn,#chatPdfBtn,#texNotesBtn,#paneBtn) { width:28px; height:28px; display:inline-flex; align-items:center; justify-content:center; flex:none; }
+    header.pdf-compact-toolbar :is(#findBtn,#chatPdfBtn,#texNotesBtn,#paneBtn)[hidden] { display:none; }
+    header.pdf-compact-toolbar :is(#findBtn,#chatPdfBtn,#texNotesBtn,#paneBtn) svg { width:16px; height:16px; }
+    #texNotesBtn svg { stroke-width:2.1; }
     #chatPdfBtn .ci-done, #chatPdfBtn.done .ci-idle { display:none; }
     #chatPdfBtn.done .ci-done { display:block; }
     header.pdf-compact-toolbar #chatPdfBtn { transition:color 140ms ease, background 140ms ease; }
@@ -4798,7 +4815,7 @@ if (window.self !== window.top) {
        #invBtn et #readBtn gardent leurs règles d'identifiant (26 px, centré,
        marge 8) pour la barre autonome : ici les !important les battent, sinon
        leur libellé se coupait sur deux lignes et l'icône se décalait. */
-    .pdf-toolbar-menu { position:absolute; right:0; top:32px; width:260px; max-width:calc(100vw - 20px); display:flex; flex-direction:column; align-items:stretch; padding:4px; background:var(--card); border-radius:10px; box-shadow:var(--elev, 0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18)); }
+    .pdf-toolbar-menu { position:absolute; right:0; top:34px; width:260px; max-width:calc(100vw - 20px); display:flex; flex-direction:column; align-items:stretch; padding:4px; background:var(--surface-overlay,var(--card)); border-radius:10px; box-shadow:var(--elev, 0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18)); }
     .pdf-toolbar-more[open] .pdf-toolbar-menu { animation:pdfMenuIn 140ms ease-out; }
     @keyframes pdfMenuIn { from { opacity:0; transform:translateY(-4px); } }
     header.pdf-compact-toolbar .pdf-toolbar-menu button { width:100%!important; height:auto!important; min-height:32px; margin:0!important; display:flex; align-items:center; justify-content:flex-start!important; gap:12px; padding:8px 12px!important; text-align:left; white-space:nowrap; font-size:var(--fs-body-s,12px)!important; font-weight:400; }
@@ -4809,7 +4826,7 @@ if (window.self !== window.top) {
     header.pdf-compact-toolbar .pdf-toolbar-menu button:hover:not(:disabled) { background:var(--card2)!important; }
     .pdf-toolbar-menu button[aria-pressed="true"] .pdf-menu-check, .pdf-toolbar-menu button.ton .pdf-menu-check { visibility:visible; }
     @media (prefers-reduced-motion: reduce) { .pdf-toolbar-more[open] .pdf-toolbar-menu { animation:none; } }
-    header.pdf-compact-toolbar button { color:var(--muted)!important; }
+    header.pdf-compact-toolbar button { color:var(--doc-ink2)!important; }
     /* PDF-04 : survol 6 %, outil actif 12 % — --card2 se confondait avec le fond en sombre (1,05:1) */
     header.pdf-compact-toolbar button:hover:not(:disabled) { background:color-mix(in srgb,var(--txt) 6%,transparent)!important; color:var(--txt)!important; }
     header.pdf-compact-toolbar button:disabled { opacity:.4; cursor:default; }
@@ -4823,18 +4840,17 @@ if (window.self !== window.top) {
     .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrow, .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrower { display:none; }
     .pdf-toolbar-menu .pdf-stamp-dot { width:14px; height:14px; }
     /* Fenêtre étroite : les outils repartent dans le menu ⋯, par paliers */
-    @media(max-width:620px) {
+    @media(max-width:500px) {
       header.pdf-compact-toolbar .pdf-mark-tools #areaBtn, header.pdf-compact-toolbar .pdf-mark-tools [data-t="erase"], header.pdf-compact-toolbar .pdf-mark-sep-end { display:none; }
       header.pdf-compact-toolbar .pdf-toolbar-menu .pdf-menu-narrow { display:flex; }
       .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrow { display:block; }
     }
-    @media(max-width:560px) {
+    @media(max-width:430px) {
       header.pdf-compact-toolbar .pdf-mark-tools [data-tool="note"], header.pdf-compact-toolbar .pdf-mark-tools [data-tool="text"], header.pdf-compact-toolbar .pdf-mark-tools [data-tool="stamp"], header.pdf-compact-toolbar .pdf-mark-sep { display:none; }
       header.pdf-compact-toolbar .pdf-toolbar-menu .pdf-menu-narrower { display:flex; }
       .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrower { display:block; }
     }
 
-    @media(max-width:460px) { .pdf-page-nav #pgPrev,.pdf-page-nav #pgNext { display:none; } header.pdf-compact-toolbar .zoomctl #zOut,header.pdf-compact-toolbar .zoomctl #zIn { display:none; } }
   `;
   document.head.appendChild(css);
 }

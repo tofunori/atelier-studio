@@ -178,15 +178,15 @@ fn coller_du_texte_mis_en_forme_et_des_equations() {
     let p3 = &m.paragraphs[4];
     assert!(p3.text.ends_with(" Voir Hall et la valeur x2 m2"), "{}", p3.text);
     let hall = p3.segments.iter().find(|s| s.text == "Hall").unwrap();
-    assert!(hall.i && hall.rev == Some("ins"));
+    assert!(hall.i == Some(true) && hall.rev == Some("ins"));
     assert!(p3.segments.iter().any(|s| s.text == "2" && s.sup && s.rev == Some("ins")));
     let eq = p3.segments.iter().find(|s| s.latex.is_some()).unwrap();
     assert_eq!((eq.latex.as_deref(), eq.rev), (Some("x^{2}"), Some("ins")));
     // Le texte collé ne prend pas l'italique du voisin, ni ne le perd.
-    assert!(!p3.segments.iter().find(|s| s.text == " et la valeur ").unwrap().i);
+    assert!(p3.segments.iter().find(|s| s.text == " et la valeur ").unwrap().i.is_none());
     let p4 = &m.paragraphs[5];
     assert_eq!(p4.text, "CO2 souligné");
-    assert!(p4.segments.iter().any(|s| s.text == "CO" && s.b));
+    assert!(p4.segments.iter().any(|s| s.text == "CO" && s.b == Some(true)));
     assert!(p4.segments.iter().any(|s| s.text == "2" && s.sub));
     assert!(p4.segments.iter().any(|s| s.text == " souligné" && s.u));
     // Une seule insertion suivie (plus la marque de paragraphe), toutes signées.
@@ -212,7 +212,7 @@ fn coller_sans_suivi_et_refuser_un_collage_dont_une_equation_est_fausse() {
     apply(&mut d, &op(json!({"op": "insert_runs", "paragraph": "1A2B3C03", "at": 0, "paragraphs": [[{"text": "Avant ", "i": true}]]})), false, &sig("Thierry")).unwrap();
     let m = reopen(&d).model().unwrap();
     assert!(m.paragraphs[2].text.starts_with("Avant Le seuil"), "{}", m.paragraphs[2].text);
-    assert!(m.paragraphs[2].segments[0].i);
+    assert_eq!(m.paragraphs[2].segments[0].i, Some(true));
     assert!(m.changes.iter().all(|c| c.author != "Thierry"));
 }
 

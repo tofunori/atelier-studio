@@ -67,6 +67,16 @@ pub const EXCLUDED_DIRECTORIES: &[&str] = &[
     ".terraform",
 ];
 
+/// Ce que la galerie écrit elle-même à la racine d'un projet. Ni un document de
+/// l'utilisateur, ni l'ouvrage d'un calcul qui tournait au même moment.
+pub const GALLERY_OWN_FILES: &[&str] = &["figures_index.html", "figures_data.json"];
+
+/// L'index de la galerie et ses données, plus son état (`.fig_state.json`, son
+/// verrou et ses copies de secours).
+pub fn is_gallery_own_file(name: &str) -> bool {
+    GALLERY_OWN_FILES.contains(&name) || name.starts_with(".fig_")
+}
+
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("path escapes project root")]
@@ -208,7 +218,10 @@ fn expand_user(requested: &str) -> String {
 /// `os.path.getmtime` / JSON float encoding used by `/code` and `/codesave`.
 pub fn file_mtime_secs(path: &Path) -> Result<f64, CoreError> {
     let metadata = fs::metadata(path)?;
-    let modified = metadata.modified()?;
+    mtime_secs(metadata.modified()?)
+}
+
+fn mtime_secs(modified: std::time::SystemTime) -> Result<f64, CoreError> {
     let duration = modified
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| CoreError::Io(std::io::Error::other(error.to_string())))?;
@@ -421,6 +434,18 @@ pub fn atomic_write_regenerable(path: &Path, data: &[u8]) -> Result<(), CoreErro
 
 pub fn atomic_write_text(path: &Path, text: &str) -> Result<(), CoreError> {
     atomic_write(path, text.as_bytes())
+}
+
+/// An editor's save: [`atomic_write_text`] unless `unchanged` says, right before
+/// the text takes its place, that another program wrote the file meanwhile
+/// (`None`, nothing replaced). Returns the mtime of the text written, as
+/// [`file_mtime_secs`] (`durable::replace_durable`).
+pub fn atomic_replace_text(
+    path: &Path,
+    text: &str,
+    unchanged: impl FnOnce() -> bool,
+) -> Result<Option<f64>, CoreError> {
+    durable::replace_durable(path, text.as_bytes(), unchanged)?.map(mtime_secs).transpose()
 }
 
 /// Nom de l'avis déposé dans `.fig_thumbs/`.

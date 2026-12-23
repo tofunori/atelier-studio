@@ -9,6 +9,9 @@ import { WorkspacePaneMenuSlot } from "./WorkspacePaneMenuSlot";
 import { setLanguage, t } from "../lib/i18n";
 import { isDocumentUnsaved, resetUnsavedDocumentsForTests } from "../lib/unsavedDocuments";
 
+const showError = vi.hoisted(() => vi.fn());
+vi.mock("./ui/toast", async (original) => ({ ...await original<typeof import("./ui/toast")>(), showError }));
+
 const ROOT = "/tmp/atelier-unsaved-test";
 const ORIGIN = "http://127.0.0.1:19991";
 const MAIN_URL = `${ORIGIN}/.fig_thumbs/latex_studio.html?path=${encodeURIComponent(`${ROOT}/main.tex`)}`;
@@ -54,10 +57,12 @@ function fromFrame(frame: HTMLIFrameElement, data: unknown, origin = ORIGIN) {
   });
 }
 
-/** L'éditeur de l'iframe répond aux demandes de l'app comme le vrai gardien. */
-function answerRequests(frame: HTMLIFrameElement) {
+/** L'éditeur de l'iframe répond aux demandes de l'app comme le vrai gardien.
+ * `onSave` : ce qu'il publie quand l'app lui demande d'enregistrer. */
+function answerRequests(frame: HTMLIFrameElement, onSave: object[] = []) {
   return vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
     const type = (message as { type?: string }).type;
+    if (type === "atelier-save-document") queueMicrotask(() => { for (const reply of onSave) fromFrame(frame, reply); });
     const ack = type === "atelier-discard-draft" ? "atelier-draft-discarded"
       : type === "atelier-flush-draft" ? "atelier-draft-flushed" : null;
     if (ack) queueMicrotask(() => fromFrame(frame, { type: ack }));
@@ -110,22 +115,60 @@ describe("AtelierPane — documents non enregistrés", () => {
     await act(async () => {
       window.dispatchEvent(new CustomEvent("workspace-close-tab", { detail: { id: "document:main" } }));
     });
-    expect(await screen.findByText(t("unsaved.close-title", { name: "main.tex" }))).toBeInTheDocument();
+    expect(await screen.findByText(t("unsaved.save-title", { name: "main.tex" }))).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: t("action.cancel") }));
-    await waitFor(() => expect(screen.queryByText(t("unsaved.close-title", { name: "main.tex" }))).toBeNull());
+    await waitFor(() => expect(screen.queryByText(t("unsaved.save-title", { name: "main.tex" }))).toBeNull());
     expect(props.onCloseTab).not.toHaveBeenCalled();
     expect(isDocumentUnsaved("main")).toBe(true);
 
     await act(async () => {
       window.dispatchEvent(new CustomEvent("workspace-close-tab", { detail: { id: "document:main" } }));
     });
-    fireEvent.click(await screen.findByRole("button", { name: t("unsaved.close-confirm") }));
+    fireEvent.click(await screen.findByRole("button", { name: t("unsaved.dont-save") }));
     await waitFor(() => expect(props.onCloseTab).toHaveBeenCalledWith("main"));
     expect(posted).toHaveBeenCalledWith({ type: "atelier-discard-draft" }, ORIGIN);
     expect(isDocumentUnsaved("main")).toBe(false);
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(`${ORIGIN}/draft`, expect.objectContaining({
       body: JSON.stringify({ path: `${ROOT}/main.tex`, clear: true }),
     })));
+  });
+
+  /** Ferme l'onglet modifié en choisissant « Enregistrer ». */
+  async function saveAndClose(onSave: object[]) {
+    const { container, props } = renderPane();
+    const frame = documentFrame(container);
+    const posted = answerRequests(frame, onSave);
+    fromFrame(frame, { type: "atelier-dirty", dirty: true, path: `${ROOT}/main.tex` });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("workspace-close-tab", { detail: { id: "document:main" } }));
+    });
+    const save = await screen.findByRole("button", { name: t("action.save") });
+    await waitFor(() => expect(save).toHaveFocus());
+    fireEvent.click(save);
+    await waitFor(() => expect(posted).toHaveBeenCalledWith({ type: "atelier-save-document" }, ORIGIN));
+    return { props, posted };
+  }
+
+  it("« Enregistrer » : l'onglet part une fois le fichier écrit, sans rien abandonner", async () => {
+    const { props, posted } = await saveAndClose([
+      { type: "atelier-dirty", dirty: false, path: `${ROOT}/main.tex` },
+      { type: "atelier-document-saved", ok: true },
+    ]);
+    await waitFor(() => expect(props.onCloseTab).toHaveBeenCalledWith("main"));
+    expect(posted).not.toHaveBeenCalledWith({ type: "atelier-discard-draft" }, ORIGIN);
+    expect(showError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["refusé par l'éditeur", [{ type: "atelier-document-saved", ok: false }]],
+    ["annoncé, mais l'éditeur a encore des modifications", [{ type: "atelier-document-saved", ok: true }]],
+  ])("enregistrement %s : l'onglet reste, et on le dit", async (_cas, onSave) => {
+    const { props, posted } = await saveAndClose(onSave);
+    await waitFor(() => expect(showError).toHaveBeenCalledWith(t("unsaved.save-failed", { name: "main.tex" })));
+    expect(props.onCloseTab).not.toHaveBeenCalled();
+    expect(props.onSelectTab).toHaveBeenLastCalledWith("main");
+    expect(isDocumentUnsaved("main")).toBe(true);
+    expect(posted).not.toHaveBeenCalledWith({ type: "atelier-discard-draft" }, ORIGIN);
   });
 
   it("recibler une ligne garde la page de l'iframe et lui envoie la ligne", () => {

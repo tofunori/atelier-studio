@@ -1,0 +1,111 @@
+/* Calculs : une barre, une liste en deux groupes (ce qui tourne, ce qui a
+   fini), un pied. La liste elle-même vit dans compute/RunList.css ; ici, la
+   rangée qui se déplie et ce qu'elle montre. Les fiches d'hôtes et la vue Slurm
+   ont leur propre feuille. */
+.calculs-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+}
+
+.calculs-shell[data-visible="false"] { display: none; }
+.calculs-shell > .calculs-alert { flex: none; width: auto; margin: var(--sp-3) var(--sp-3) 0; }
+.calculs-alert p { margin: 0; }
+.calculs-skeleton { flex: 1; display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3); }
+.calculs-skeleton > * { height: 48px; }
+.calculs-list-scroll { flex: 1; min-height: 0; }
+
+/* ---- la rangée --------------------------------------------------------------- */
+.calculs-run { min-width: 0; border-radius: var(--radius-surface); }
+.calculs-run[data-open] { background: var(--surface-hover); }
+.calculs-run[data-open] + .calculs-run { margin-top: var(--sp-1); }
+.run-line.calculs-run-head { grid-template-columns: 16px minmax(0, 1fr) max-content 12px; }
+.calculs-run:not([data-open]) .calculs-run-head:hover { background: var(--surface-hover); }
+
+/* Dernier état connu d'un hôte qui ne répond plus : la rangée s'éteint. */
+.calculs-run[data-known] :is(.run-mark, .run-line-identity) { opacity: .6; }
+.calculs-run[data-known] .run-line-times b { color: var(--text-muted); }
+
+.calculs-run-chevron { color: var(--text-muted); transition: transform var(--motion-fast) var(--ease-out); }
+.calculs-run[data-open] .calculs-run-chevron { transform: rotate(90deg); }
+
+/* ---- la rangée ouverte -------------------------------------------------------- */
+.calculs-run-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-1) var(--sp-3) var(--sp-4) 40px;
+  animation: disclose-in var(--motion-standard) var(--ease-out);
+}
+
+.calculs-run-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-label); line-height: 1.5; }
+.calculs-forget-error { color: var(--status-error); }
+
+.calculs-run-prog {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-body-s);
+  font-variant-numeric: tabular-nums;
+}
+
+.calculs-run-prog > span:first-child { flex: none; }
+
+/* Barre sobre : gris secondaire, jamais l'accent (décision du 2026-09-06). */
+.calculs-progress {
+  flex: 1;
+  display: block;
+  height: 2px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--fill-secondary-hover);
+}
+
+.calculs-progress > i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--text-muted);
+  transform-origin: left center;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.calculs-run-log { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+.calculs-run-log-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--control-height-s); }
+.calculs-run-log-head h4 { margin: 0; color: var(--text-muted); font-size: var(--fs-body-s); font-weight: 400; }
+.calculs-run-log-head .ui-btn { color: var(--text-muted); font-weight: 400; }
+.calculs-run-log-head .ui-btn:hover { color: var(--text-primary); }
+
+.calculs-run-tail {
+  max-height: 180px;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  overflow: auto;
+  border-radius: var(--radius-control);
+  background: var(--surface-app);
+  color: var(--text-secondary);
+  font: var(--fs-label) / 1.6 var(--font-code);
+  white-space: pre;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.calculs-run-tail[data-full] { max-height: 360px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.calculs-run-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.calculs-run-actions:empty { display: none; }
+
+@container pane (max-width: 460px) {
+  .calculs-run-body { padding-left: var(--sp-3); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .calculs-run-body { animation: none; }
+  .calculs-run-chevron { transition: none; }
+}

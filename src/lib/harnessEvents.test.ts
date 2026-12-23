@@ -33,7 +33,7 @@ describe("reduceHarnessEvent — branches", () => {
       kind: "user",
       text: "Analyse ceci.",
       ts: FIXED_TS,
-      imageUrl: "data:image/png;base64,xyz",
+      images: [{ name: "capture.png", src: "data:image/png;base64,xyz" }],
       meta: { provisional: true, messageId: "m-1" },
     };
     const one = reduceHarnessEvent([], optimistic);
@@ -47,10 +47,8 @@ describe("reduceHarnessEvent — branches", () => {
     const two = reduceHarnessEvent(one, ack);
     expect(two).toHaveLength(1);
     expect(two[0].meta).toEqual(ack.meta);
-    // l'affichage local (imageUrl) survit à l'adoption de la meta autoritaire
-    expect((two[0] as Extract<AgentEvent, { kind: "user" }>).imageUrl).toBe(
-      "data:image/png;base64,xyz",
-    );
+    // l'aperçu local survit à l'adoption de la meta autoritaire
+    expect((two[0] as Extract<AgentEvent, { kind: "user" }>).images).toEqual(optimistic.images);
     // un user d'un AUTRE messageId reste une nouvelle bulle
     const three = reduceHarnessEvent(two, {
       kind: "user", text: "Autre question.",
@@ -244,14 +242,13 @@ describe("reduceHarnessEvent — branches", () => {
     expect(reduceHarnessEvent(list, events.usage())).toBe(list);
   });
 
-  it("permission/tool/edit/goal : simple ajout en fin de fil", () => {
+  it("tool/edit/goal : simple ajout en fin de fil", () => {
     const out = runLive([
-      { kind: "permission", requestId: "p1", toolName: "Bash", answered: null, ts: FIXED_TS },
       { kind: "tool", name: "Read" },
       { kind: "edit", files: [{ path: "a.py", add: 3, del: 1 }], ts: FIXED_TS + 1 },
       { kind: "goal", goal: { objective: "finir", status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0 }, ts: FIXED_TS + 2 },
     ]);
-    expect(kinds(out)).toEqual(["permission", "tool", "edit", "goal"]);
+    expect(kinds(out)).toEqual(["tool", "edit", "goal"]);
   });
 
   it("normalise un ancien edit dont files est une liste de chemins", () => {
@@ -442,6 +439,16 @@ describe("materializeHarnessHistory — replay = live", () => {
       text: "",
       pastes: [{ name: "Texte collé", lines: 25 }],
     });
+  });
+
+  it("conserve au rejeu un message fait d'une seule image, d'aujourd'hui ou d'avant", () => {
+    const images = [{ name: "Image collée", path: "/app/pasted/coller-1.png" }];
+    const out = materializeHarnessHistory([
+      { kind: "user", text: "", images, meta: meta({ eventId: "u1", turnId: "t1", sequence: 1 }) },
+      { kind: "user", text: "", imagePaths: ["/tmp/photo.jpg"], meta: meta({ eventId: "u2", turnId: "t2", sequence: 2 }) },
+      { kind: "user", text: " ", meta: meta({ eventId: "u3", turnId: "t3", sequence: 3 }) },
+    ]);
+    expect(out).toMatchObject([{ kind: "user", images }, { kind: "user", imagePaths: ["/tmp/photo.jpg"] }]);
   });
 
   it("ancien history sans metadata : pas de crash, identités synthétiques stables et distinctes", () => {

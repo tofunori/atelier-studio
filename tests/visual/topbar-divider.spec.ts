@@ -87,19 +87,23 @@ test('chat tabs can be pinned, closed and reopened without native title labels',
   await expect(second).toHaveAttribute('aria-current','page');
 });
 
-test('document tabs shrink together, then overflow into a counter instead of being cut', async ({ page }) => {
+test('document tabs take the width of their name, give way when room is short, then overflow into a counter', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 850 });
   await page.goto('/#wsbench-topbar-many');
   const tabs = page.locator('.topbar-tabs .topbar-tab');
   await expect(tabs.first()).toBeVisible();
   const check = async () => {
     const strip = (await page.locator('.topbar-tabs').boundingBox())!;
-    const boxes = await tabs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
-    // même largeur pour tous, entre 112 et 168 px
+    const boxes = await tabs.evaluateAll(nodes => nodes.map(node => {
+      const { width, right } = node.getBoundingClientRect();
+      return { width, right, wanted: parseFloat((node as HTMLElement).style.getPropertyValue('--tab-w')) };
+    }));
+    // chacun la largeur de son nom, 220 px au plus ; un nom long cède jusqu'à
+    // 128 px, un nom court ne cède rien
     for (const box of boxes) {
-      expect(Math.abs(box.width - boxes[0].width)).toBeLessThan(1);
-      expect(box.width).toBeGreaterThanOrEqual(111.5);
-      expect(box.width).toBeLessThanOrEqual(168);
+      expect(box.wanted).toBeGreaterThan(0);
+      expect(box.width).toBeLessThanOrEqual(Math.min(box.wanted, 220) + .5);
+      expect(box.width).toBeGreaterThanOrEqual(Math.min(box.wanted, 128) - .5);
       // aucun onglet coupé au bord de la barre
       expect(box.right).toBeLessThanOrEqual(strip.x + strip.width + 1);
     }
@@ -126,4 +130,29 @@ test('document tabs shrink together, then overflow into a counter instead of bei
   // l'ajustement (nombre d'onglets, puis troncs abrégés) se fait en plusieurs
   // rendus : on vérifie l'état final, pas un rendu intermédiaire
   await expect(async () => { await check(); }).toPass({ timeout: 5000 });
+});
+
+test('document tab names are shortened again when the interface font arrives late', async ({ page }) => {
+  await page.setViewportSize({ width: 1260, height: 850 });
+  // Comme sous Linux : pas de SF Pro, donc Inter, que la page doit charger.
+  // Arial est plus étroite : un nom mesuré avec elle ne tient plus ensuite.
+  const fonts = "<style>:root { --ui-font: 'Inter Variable', Arial, sans-serif !important; }</style>";
+  await page.route(url => url.pathname === '/', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('<head>', `<head>${fonts}`) });
+  });
+  // Le moteur de l'app (WebKit) n'envoie jamais « loadingdone » : ici non plus
+  await page.addInitScript(() => document.fonts.addEventListener('loadingdone', event => event.stopImmediatePropagation()));
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/\/inter-latin-wght-normal[^/]*\.woff2/, async route => { await held; await route.continue(); });
+  // `load` attend les polices : la page est déjà dessinée avant lui
+  await page.goto('/#wsbench-topbar-many', { waitUntil: 'commit' });
+  const names = page.locator('.topbar-tab-name');
+  await expect(names.first()).toBeVisible();
+  const loaded = () => page.evaluate(() => [...document.fonts].some(font => font.family.includes('Inter') && font.status === 'loaded'));
+  expect(await loaded()).toBe(false);
+  release();
+  await expect.poll(loaded).toBe(true);
+  await expect.poll(() => names.evaluateAll(nodes => nodes.map(node => node.scrollWidth - node.clientWidth > 1))).not.toContain(true);
 });

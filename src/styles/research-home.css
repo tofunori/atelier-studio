@@ -1,110 +1,96 @@
 /* Research Home (plan 017) — accueil projet dans le panneau chat.
- * Tout par tokens ; display 18/20 px AUTORISÉ ici (décision B du plan 014 :
- * Research Home + vrais titres de page). Sections cardless au rythme
- * vertical ; UNE seule zone élevée (Continuer). Colonnes par container query :
- * le panneau chat n'a pas la largeur du viewport. */
+ * Une seule colonne, celle de la conversation : l'accueil, le fil et le champ
+ * de message partagent le même axe gauche. Aucune carte : le nom de la dernière
+ * conversation ouvre la page, puis des listes au même pas. Le lavis de survol
+ * déborde de 8 px de chaque côté, le texte ne bouge pas. */
 .research-home { container-type: inline-size; width: 100%; }
 .rh {
-  max-width: 980px; margin: 0 auto; padding: var(--sp-8) var(--sp-5) var(--sp-6);
-  display: flex; flex-direction: column; gap: var(--sp-8);
+  --rh-bleed: var(--sp-2);
+  /* --chat-w, pas --chat-col : ses cqw se liraient sur .research-home, et la
+     rangée du fil a déjà la largeur de la colonne de lecture. */
+  max-width: var(--chat-w, 760px); margin: 0 auto; padding: var(--sp-4) 0 var(--sp-6);
   font-family: var(--font-chrome);
 }
+.rh-title { margin: 0; }
 
-/* ---- header projet ---------------------------------------------------- */
-.rh-head { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
-.rh-head .titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.rh-title { font-size: var(--fs-display-s); font-weight: 500; letter-spacing: -0.01em;
-  color: var(--text-primary); line-height: 1.3;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rh-path { font-size: var(--fs-label); color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rh-head .spacer { flex: 1; }
-.rh-head .actions { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
-
-/* ---- grille asymétrique : 2/3 (Continuer + artefacts) / 1/3 --------------
- * Une colonne (<880px de conteneur) : les wrappers passent en display:contents
- * et l'ordre exigé par le plan (Continuer → À traiter → Artefacts → Démarrer)
- * est imposé par `order` sur les sections elles-mêmes. */
+/* L'ordre exigé par le plan (Continuer → À traiter → Artefacts → Démarrer) est
+ * imposé par `order` : les deux colonnes du balisage se fondent en une. */
 .rh-grid { display: flex; flex-direction: column; gap: var(--sp-8); }
 .rh-col { display: contents; }
 .rh-sec-continue { order: 1; }
 .rh-sec-attention { order: 2; }
 .rh-sec-artefacts { order: 3; }
 .rh-sec-start { order: 4; }
-@container (min-width: 880px) {
-  .rh-grid { display: grid; grid-template-columns: 2fr 1fr; gap: var(--sp-8); align-items: start; }
-  .rh-col { display: flex; flex-direction: column; gap: var(--sp-8); min-width: 0; }
-  .rh-sec-continue, .rh-sec-attention, .rh-sec-artefacts, .rh-sec-start { order: 0; }
-}
 
 /* ---- sections cardless -------------------------------------------------- */
-/* Intertitres en casse normale (2026-11-10) : une voix calme, alignée sur le
-   texte des rangées (retrait 8 px), au lieu d'une étiquette en capitales. */
-.rh-section { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+/* Intertitres en casse normale : une voix calme, sur l'axe des rangées. */
+.rh-section { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
 .rh-section > h2 {
-  margin: 0; padding-left: var(--sp-2); font-size: var(--fs-body-s); font-weight: 500;
-  line-height: 1.3; color: var(--text-muted); }
+  margin: 0; font-size: var(--fs-body-s); font-weight: 500;
+  line-height: 1.5; color: var(--text-muted); }
 
-/* ---- Continuer : la seule zone élevée ----------------------------------- */
-/* Surface posée par son ombre, sans contour ; l'action tient à droite, sur
-   toute la hauteur du texte. Carte étroite : l'action repasse dessous. */
+/* ---- Reprendre : le titre de la page ------------------------------------ */
 .rh-continue {
-  background: var(--surface-raised); box-shadow: var(--panel-edge), var(--card-lift);
-  border-radius: var(--radius-surface); padding: var(--sp-4) var(--sp-5);
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
-  column-gap: var(--sp-4); row-gap: var(--sp-1); min-width: 0;
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  column-gap: var(--sp-4); row-gap: 2px; min-width: 0;
+  margin-inline: calc(-1 * var(--rh-bleed)); padding: var(--sp-3) var(--rh-bleed);
+  border-radius: var(--radius-surface);
+  transition: background-color var(--motion-fast) var(--ease-out);
 }
+.rh-continue:not(.is-empty):hover { background: var(--row-hover); }
+/* Toute la zone mène à la conversation ; un seul bouton dans l'arbre (il
+   renonce à sa position pour que son voile couvre la zone entière). */
+.rh-continue:not(.is-empty) .act .ui-btn { position: static; }
+.rh-continue:not(.is-empty) .act .ui-btn::after { content: ""; position: absolute; inset: 0;
+  border-radius: var(--radius-surface); }
 .rh-continue > * { grid-column: 1; }
 .rh-continue .t { font-size: var(--fs-title); font-weight: 600; letter-spacing: -0.01em;
   color: var(--text-primary); line-height: 1.3;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rh-continue.is-empty { background: var(--surface-inset); box-shadow: none;
-  display: flex; flex-direction: column; gap: var(--sp-2); }
-.rh-continue.is-empty .t { font-size: var(--fs-body); font-weight: 500; white-space: normal; }
-.rh-continue-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-1); }
-.rh-continue .meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2);
-  font-size: var(--fs-body-s); color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.rh-continue .meta .sep { opacity: .6; }
+.rh-continue.is-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
+.rh-continue-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
+.rh-continue .meta { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--sp-1);
+  font-size: var(--fs-body-s); line-height: 1.5; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+/* dans la phrase, l'état garde la taille et la casse de la phrase */
+.rh-continue .meta .ui-badge { font: inherit; height: auto; }
+.rh-continue .meta .ui-badge-label::first-letter { text-transform: none; }
 .rh-continue .last {
-  font-size: var(--fs-body-s); color: var(--text-muted); line-height: 1.5; margin-top: var(--sp-1);
+  font-size: var(--fs-body); color: var(--text-secondary); line-height: 1.5; margin-top: var(--sp-1);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .rh-continue .act { grid-column: 2; grid-row: 1 / span 3; display: flex; gap: var(--sp-2); }
-@container (max-width: 480px) {
-  .rh-continue { grid-template-columns: minmax(0, 1fr); }
-  .rh-continue .act { grid-column: 1; grid-row: auto; margin-top: var(--sp-1); }
-}
 
 /* ---- listes (artefacts, démarrer) : lignes-boutons sobres ---------------- */
-.rh-rows { display: flex; flex-direction: column; }
+.rh-rows { display: flex; flex-direction: column; margin-inline: calc(-1 * var(--rh-bleed)); }
 .rh-row {
-  display: flex; align-items: center; gap: var(--sp-3);
-  width: 100%; padding: 6px var(--sp-2); background: transparent; border: none;
+  display: flex; align-items: center; gap: var(--sp-2);
+  width: 100%; height: 32px; padding: 0 var(--rh-bleed); background: transparent; border: none;
   border-radius: var(--radius-control); cursor: pointer; text-align: left;
-  color: var(--text-secondary); font: 400 var(--fs-body)/1.4 var(--font-chrome);
+  color: var(--text-secondary); font: 400 var(--fs-body)/20px var(--font-chrome);
   min-width: 0;
   transition: background-color var(--motion-fast) var(--ease-out),
               color var(--motion-fast) var(--ease-out);
 }
-.rh-row:hover { background: var(--surface-inset); color: var(--text-primary); }
+.rh-row:hover { background: var(--row-hover); color: var(--text-primary); }
 .rh-row:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset); }
+  outline-offset: calc(-1 * var(--focus-ring-width)); }
 .rh-row svg { flex-shrink: 0; color: var(--text-muted); }
 .rh-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* fichier récent : « dossier/nom » d'un seul trait (le dossier cède la place
-   en premier quand la ligne manque), date tabulaire calée à droite */
-.rh-row .path { display: flex; min-width: 0; }
-.rh-row .dir { flex: 0 1000 auto; min-width: 0; color: var(--text-muted);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* fichier récent : le nom, puis son dossier en retrait (il cède la place en
+   premier quand la ligne manque), l'âge tabulaire calé à droite */
+.rh-row .path { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; }
 .rh-row .path .name { flex: 0 1 auto; min-width: 0; }
+.rh-row .dir { flex: 0 1000 auto; min-width: 0; font-size: var(--fs-body-s); line-height: 16px; color: var(--text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rh-row .when { margin-left: auto; flex: none; font-size: var(--fs-body-s); color: var(--text-muted);
   font-variant-numeric: tabular-nums; }
 
 /* ---- À traiter ------------------------------------------------------------ */
-.rh-attention { display: flex; flex-direction: column; gap: var(--sp-2); }
-/* alerte neutre : le ton reste dans le glyphe, pas dans un fond teinté */
-.rh-attention .ui-notice { align-items: flex-start; background: var(--surface-inset); }
+/* Des rangées comme les autres, sur le même axe : le ton reste dans le glyphe,
+   pas dans un fond teinté ni dans une boîte. */
+.rh-attention { display: flex; flex-direction: column; margin-inline: calc(-1 * var(--rh-bleed)); }
+.rh-attention .ui-notice { padding: 6px var(--rh-bleed); background: transparent;
+  font-size: var(--fs-body); }
 .rh-attention .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .rh-attention .body .d { font-size: var(--fs-body-s); color: var(--text-muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -112,12 +98,11 @@
 /* ---- hint neutre (projet sans thread) -------------------------------------- */
 .rh-hint { font-size: var(--fs-body-s); color: var(--text-muted); margin: 0; }
 
-/* ---- squelette de démarrage à froid : géométrie de la carte Continuer,
+/* ---- squelette de démarrage à froid : géométrie de la zone Reprendre,
  * barres statiques, AUCUN shimmer ; n'apparaît qu'après un délai perceptible
  * (350 ms) pour ne pas clignoter sur les démarrages rapides ----------------- */
 .rh-skeleton {
-  background: var(--surface-raised); box-shadow: var(--panel-edge), var(--card-lift);
-  border-radius: var(--radius-surface); padding: var(--sp-4) var(--sp-5);
+  padding: var(--sp-3) 0;
   display: flex; flex-direction: column; gap: var(--sp-3);
   /* apparition différée : skeleton-appear (App.css), recette commune */
 }
@@ -128,10 +113,12 @@
 /* ---- état zéro projet : centre calme ---------------------------------------- */
 .rh-noproject { display: flex; min-height: 100%; align-items: center; justify-content: center;
   padding: var(--sp-6); }
-/* un vrai titre d'accueil (15 px, pas une ligne de liste) et un bouton à sa
-   taille, centrés — la dalle pleine largeur se lisait comme un champ */
-.rh-noproject .ui-empty .title { font-size: var(--fs-title); font-weight: 600; letter-spacing: -0.01em;
-  line-height: 1.3; text-align: center; }
-.rh-noproject .ui-empty .desc { text-align: center; }
-.rh-noproject .ui-empty .actions { align-items: center; margin-top: var(--sp-1); }
-.rh-noproject .ui-empty .actions > .ui-btn { width: auto; padding-inline: var(--sp-4); }
+/* un vrai titre d'accueil : 15 px, pas une ligne de liste */
+.rh-noproject .ui-empty .title { font-size: var(--fs-title); font-weight: 600; line-height: 1.3; }
+
+/* ---- « Fichiers ouverts » quand rien n'est ouvert (OpenFilesHome) -------- */
+.open-files { position: absolute; inset: 0; overflow: auto; display: flex; padding: var(--sp-6);
+  background: var(--bg); font-family: var(--font-chrome); }
+.open-files-body { --rh-bleed: var(--sp-2); width: min(360px, 100%); margin: auto;
+  display: flex; flex-direction: column; gap: var(--sp-3); }
+.open-files .ui-empty { margin: 0; }

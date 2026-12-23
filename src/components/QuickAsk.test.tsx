@@ -1,13 +1,18 @@
+import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 
 const { wsSendMock } = vi.hoisted(() => ({ wsSendMock: vi.fn((_msg: Record<string, unknown>) => true) }));
 vi.mock("../lib/wsBus", () => ({ wsSend: wsSendMock }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => undefined) }));
 
+import { openUrl } from "@tauri-apps/plugin-opener";
 import QuickAsk from "./QuickAsk";
 import { renderUi, resetTestState } from "../test/render";
 import { makeProviderInfo } from "../test/fixtures";
 import type { QaContext } from "../lib/quickAskContext";
+import { parseAnnotationBlock } from "../lib/annotations";
+import { agoText } from "../lib/dateText";
 import { t } from "../lib/i18n";
 
 const providers = [
@@ -18,41 +23,68 @@ const providers = [
   makeProviderInfo({ id: "grok", label: "Grok", models: ["grok-4.6", "grok-4.5"], defaultModel: "grok-4.6", modelLabels: { "grok-4.6": "Grok 4.6", "grok-4.5": "Grok 4.5" }, efforts: ["minimal", "low", "medium", "high", "xhigh", "max"] }),
 ];
 
-function renderQuickAsk(
-  activeThreadId?: string,
-  context?: QaContext,
-  cb: { onInject?: () => void; onMinimize?: () => void; onClose?: () => void; activeProject?: string } = {},
-) {
-  return renderUi(
+type Props = Partial<React.ComponentProps<typeof QuickAsk>>;
+function quickAsk(props: Props = {}) {
+  return (
     <QuickAsk
-      open
       minimized={false}
       draft=""
-      activeThreadId={activeThreadId ?? null}
-      activeProject={cb.activeProject ?? null}
-      context={context ?? null}
       providers={providers}
       defaultModels={{ grok: "grok-4.6" }}
       defaultEfforts={{ grok: "high" }}
-      onMinimize={cb.onMinimize ?? vi.fn()}
-      onClose={cb.onClose ?? vi.fn()}
-      onInject={cb.onInject ?? vi.fn()}
-      onPromote={vi.fn()}
-    />,
+      onMinimize={vi.fn()}
+      onClose={vi.fn()}
+      onInject={vi.fn()}
+      onPromote={vi.fn(() => true)}
+      onPromoted={vi.fn()}
+      {...props}
+    />
   );
+}
+
+/** Rend la fenêtre ; elle vit dans un portail, `container` est donc la page. */
+function renderQuickAsk(activeThreadId?: string, context?: QaContext, props: Props = {}) {
+  const view = renderUi(quickAsk({ activeThreadId, context, ...props }));
+  return { ...view, container: document.body, rerender: (next: Props) => view.rerender(quickAsk({ activeThreadId, context, ...props, ...next })) };
+}
+
+const field = () => document.querySelector(".qa-input") as HTMLTextAreaElement;
+const button = (name: string) => screen.getByRole("button", { name });
+const lastSent = () => wsSendMock.mock.calls[wsSendMock.mock.calls.length - 1]?.[0] as Record<string, unknown>;
+
+/** Pose une question et rend l'identifiant de la conversation. */
+function ask(question: string) {
+  fireEvent.change(field(), { target: { value: question } });
+  fireEvent.keyDown(field(), { key: "Enter" });
+  return lastSent()?.qaId as string;
+}
+function receive(qaId: string, ...events: Record<string, unknown>[]) {
+  act(() => {
+    for (const event of events) window.dispatchEvent(new CustomEvent("qa-event", { detail: { qaId, event } }));
+  });
+}
+/** Une question et sa réponse, tour fini. */
+function exchange(question = "pourquoi ?", answer = "parce que.") {
+  const qaId = ask(question);
+  receive(qaId, { kind: "text", text: answer }, { kind: "done", ok: true });
+  return qaId;
 }
 
 beforeEach(() => {
   resetTestState();
-  wsSendMock.mockClear();
+  localStorage.removeItem("atelier-studio.qaBox");
+  wsSendMock.mockReset().mockReturnValue(true);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
-describe("Quick Ask", () => {
+describe("question rapide", () => {
   it("utilise Grok 4.6 high par défaut lors de l'envoi", async () => {
     renderQuickAsk();
     expect(screen.getByText("Grok 4.6")).toBeTruthy();
-    expect(screen.getByText("· High")).toBeTruthy();
+    expect(screen.getByText("High")).toBeTruthy();
 
     const input = screen.getByRole("textbox");
     fireEvent.change(input, { target: { value: "Question rapide" } });
@@ -104,7 +136,7 @@ describe("Quick Ask", () => {
 
   it("ouvre un sélecteur complet provider, modèle et effort", async () => {
     renderQuickAsk();
-    fireEvent.click(screen.getByRole("button", { name: /^(Modèle Quick Ask|Quick Ask model)$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Quick question model · Grok 4.6 · High" }));
 
     expect(await screen.findByRole("combobox", { name: "Provider" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: /^(Modèle|Model)$/ })).toBeTruthy();
@@ -115,17 +147,189 @@ describe("Quick Ask", () => {
     expect(screen.getByRole("option", { name: "Codex" })).toBeTruthy();
     expect(screen.getByRole("option", { name: "Grok" })).toBeTruthy();
   });
+
+  it("laisse la place au premier agent qui répond quand le sien n'est plus là", () => {
+    renderQuickAsk(undefined, undefined, { providers: providers.filter((info) => info.id !== "grok") });
+    ask("encore là ?");
+    expect(lastSent()).toMatchObject({ provider: "claude", model: "claude-fable-5" });
+  });
+
+  it("garde le texte et le dit quand Atelier est hors ligne", () => {
+    wsSendMock.mockReturnValue(false);
+    renderQuickAsk();
+    ask("pourquoi ?");
+    expect(field().value).toBe("pourquoi ?");
+    expect(screen.getByRole("alert").textContent).toBe(t("common.offline"));
+    expect(document.querySelector("[data-qa-msg]")).toBeNull();
+  });
+
+  it("remet à l'agent l'échange qu'il n'a pas vécu, sans les erreurs", () => {
+    renderQuickAsk();
+    exchange("quand commence la fonte ?", "en mai");
+    receive(ask("et la fin ?"), { kind: "error", message: "limite atteinte" });
+    ask("et la fin ?");
+    expect(lastSent().history).toEqual([
+      { role: "user", text: "quand commence la fonte ?" },
+      { role: "assistant", text: "en mai" },
+      { role: "user", text: "et la fin ?" },
+    ]);
+  });
+});
+
+describe("arrêt", () => {
+  it("arrête le tour et dit que la réponse est coupée", () => {
+    renderQuickAsk();
+    const qaId = ask("explique");
+    receive(qaId, { kind: "delta", text: "Le début de" });
+    fireEvent.click(button(t("action.interrupt")));
+    expect(lastSent()).toEqual({ type: "quickAskStop", qaId });
+    receive(qaId, { kind: "done", ok: true, stopped: true });
+    expect(document.querySelector('[data-qa-msg="1"]')?.textContent).toContain("Le début de");
+    expect(document.querySelector(".qa-msg-stopped")?.textContent).toBe(t("chat.turn-interrupted"));
+    expect(button(t("action.send"))).toBeTruthy();
+  });
+
+  it("ne laisse plus rien entrer après la fin", () => {
+    renderQuickAsk();
+    const qaId = exchange("explique", "La réponse.");
+    receive(qaId, { kind: "done", ok: true, stopped: true }, { kind: "delta", text: "un reste" });
+    expect(document.querySelectorAll("[data-qa-msg]")).toHaveLength(2);
+    expect(document.querySelector(".qa-msg-stopped")).toBeNull();
+  });
+
+  it("s'arrête quand même si le serveur est injoignable", () => {
+    renderQuickAsk();
+    ask("explique");
+    wsSendMock.mockReturnValue(false);
+    fireEvent.click(button(t("action.interrupt")));
+    expect(document.querySelector(".qa-msg-stopped")).not.toBeNull();
+  });
+});
+
+describe("quitter la fenêtre", () => {
+  const escape = () => fireEvent.keyDown(field(), { key: "Escape" });
+
+  it("se ferme par sa croix, et par Échap quand rien ne se perdrait", async () => {
+    const onClose = vi.fn();
+    const onMinimize = vi.fn();
+    renderQuickAsk(undefined, undefined, { onClose, onMinimize });
+    fireEvent.click(button(t("action.close")));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    exchange();
+    escape();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+    expect(onMinimize).not.toHaveBeenCalled();
+  });
+
+  it("se replie par Échap tant qu'un brouillon ou une réponse est en cours", async () => {
+    const onClose = vi.fn();
+    const onMinimize = vi.fn();
+    renderQuickAsk(undefined, undefined, { onClose, onMinimize });
+    fireEvent.change(field(), { target: { value: "un brouillon" } });
+    escape();
+    await waitFor(() => expect(onMinimize).toHaveBeenCalledTimes(1));
+    ask("pourquoi ?");
+    escape();
+    await waitFor(() => expect(onMinimize).toHaveBeenCalledTimes(2));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("arrête l'agent quand on la ferme pendant qu'il répond", () => {
+    renderQuickAsk();
+    const qaId = ask("pourquoi ?");
+    fireEvent.click(button(t("action.close")));
+    expect(lastSent()).toEqual({ type: "quickAskStop", qaId });
+  });
+
+  it("déplacée, laisse passer l'Échap tapé ailleurs dans l'app", async () => {
+    localStorage.setItem("atelier-studio.qaBox", JSON.stringify({ x: 40, y: 40, w: 500, v: 2 }));
+    const onClose = vi.fn();
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    renderQuickAsk(undefined, undefined, { onClose });
+    await waitFor(() => expect(document.activeElement).toBe(field()));
+    act(() => elsewhere.focus());
+    fireEvent.keyDown(elsewhere, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => field().focus());
+    escape();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    elsewhere.remove();
+  });
+});
+
+describe("repliée", () => {
+  it("dit qu'elle travaille, puis qu'une réponse attend, et rien une fois rouverte", () => {
+    const onSign = vi.fn();
+    const { rerender } = renderQuickAsk(undefined, undefined, { onSign });
+    const qaId = ask("pourquoi ?");
+    expect(onSign).toHaveBeenLastCalledWith("busy");
+    rerender({ minimized: true });
+    expect(field()).toBeNull();
+    receive(qaId, { kind: "text", text: "parce que." }, { kind: "done", ok: true });
+    expect(onSign).toHaveBeenLastCalledWith("answered");
+    rerender({ minimized: false });
+    expect(onSign).toHaveBeenLastCalledWith("idle");
+    expect(document.querySelector(".qa-body")?.textContent).toContain("parce que.");
+  });
+
+  it("reçoit ce qu'on lui envoie du chat sans perdre le brouillon", () => {
+    renderQuickAsk();
+    fireEvent.change(field(), { target: { value: "D'abord ceci." } });
+    act(() => {
+      window.dispatchEvent(new CustomEvent("qa-add-context", {
+        detail: { context: { selection: "partial pooling" }, draft: "Puis cela ?" },
+      }));
+    });
+    expect(field().value).toBe("D'abord ceci.\nPuis cela ?");
+    expect(document.querySelector(".qa-ctx")?.textContent).toContain("partial pooling");
+  });
+});
+
+describe("ouvrir en chat", () => {
+  const relay = (type: string, detail: object) => act(() => { window.dispatchEvent(new CustomEvent(type, { detail })); });
+
+  it("attend que le chat existe avant de l'ouvrir", () => {
+    const onPromote = vi.fn(() => true);
+    const onPromoted = vi.fn();
+    renderQuickAsk(undefined, undefined, { onPromote, onPromoted });
+    const qaId = exchange("Pourquoi la tendance change-t-elle de signe après 2015 ?");
+    fireEvent.click(button(t("qa.promote")));
+    expect(onPromote).toHaveBeenCalledWith(qaId, "Pourquoi la tendance change-t-elle de si");
+    expect(onPromoted).not.toHaveBeenCalled();
+    relay("qa-promoted", { qaId: "une autre", threadId: "t-0" });
+    expect(onPromoted).not.toHaveBeenCalled();
+    relay("qa-promoted", { qaId, threadId: "t-1" });
+    expect(onPromoted).toHaveBeenCalledWith("t-1");
+  });
+
+  it("garde la fenêtre et dit pourquoi quand le chat ne peut pas s'ouvrir", () => {
+    const onPromoted = vi.fn();
+    renderQuickAsk(undefined, undefined, { onPromoted });
+    const qaId = exchange();
+    fireEvent.click(button(t("qa.promote")));
+    relay("qa-promote-error", { qaId, code: "expired", message: "message du serveur" });
+    expect(screen.getByRole("alert").textContent).toBe(t("qa.promote-expired"));
+    fireEvent.click(button(t("qa.promote")));
+    relay("qa-promote-error", { qaId, code: "store", message: "disque plein" });
+    expect(screen.getByRole("alert").textContent).toBe("disque plein");
+    expect(onPromoted).not.toHaveBeenCalled();
+  });
+
+  it("n'attend pas sans fin un serveur muet", () => {
+    vi.useFakeTimers();
+    try {
+      renderQuickAsk();
+      exchange();
+      fireEvent.click(button(t("qa.promote")));
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(screen.getByRole("alert").textContent).toBe(t("projects.create-timeout"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("rendu des réponses", () => {
-  function repondre(qaId: string, text: string) {
-    act(() => {
-      window.dispatchEvent(new CustomEvent("qa-event", {
-        detail: { qaId, event: { kind: "text", text } },
-      }));
-    });
-  }
-
   // Un turn codex qui échoue en amont (effort refusé par le provider, clé
   // invalide…) ne produit AUCUN événement `error` : seulement `done` avec
   // ok:false et le détail dans `result`. Le réducteur l'ignorait et la
@@ -133,49 +337,41 @@ describe("rendu des réponses", () => {
   // xhigh → 400 silencieux).
   it("affiche l'échec quand le turn se termine par done ok:false", () => {
     const { container } = renderQuickAsk();
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "pourquoi" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    const qaId = wsSendMock.mock.calls[wsSendMock.mock.calls.length - 1]?.[0]?.qaId as string;
-    act(() => {
-      window.dispatchEvent(new CustomEvent("qa-event", {
-        detail: {
-          qaId,
-          event: {
-            kind: "done", ok: false,
-            result: JSON.stringify({ error: { message: "Provider error 400: invalid reasoning value: 'xhigh'" } }),
-          },
-        },
-      }));
+    receive(ask("pourquoi"), {
+      kind: "done", ok: false,
+      result: JSON.stringify({ error: { message: "Provider error 400: invalid reasoning value: 'xhigh'" } }),
     });
     expect(container.querySelector(".qa-msg-error")?.textContent).toContain("Provider error 400: invalid reasoning value: 'xhigh'");
     // et la fenêtre est prête pour une nouvelle question
-    fireEvent.change(input, { target: { value: "encore" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+    ask("encore");
     expect(wsSendMock.mock.calls.length).toBe(2);
   });
 
   it("affiche un échec générique quand done ok:false n'a pas de détail", () => {
     const { container } = renderQuickAsk();
+    receive(ask("pourquoi"), { kind: "done", ok: false, result: "" });
+    expect(container.querySelector(".qa-msg.assistant .qa-msg-error")?.textContent).toContain(t("qa.turn-failed"));
+  });
+
+  it("rend un tableau et un lien comme dans le chat", () => {
+    const { container } = renderQuickAsk();
     const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "pourquoi" } });
+    fireEvent.change(input, { target: { value: "compare" } });
     fireEvent.keyDown(input, { key: "Enter" });
     const qaId = wsSendMock.mock.calls[wsSendMock.mock.calls.length - 1]?.[0]?.qaId as string;
+    const text = "| Méthode | Source |\n| --- | --- |\n| Dilution | [Khan](https://example.org/khan) |";
     act(() => {
-      window.dispatchEvent(new CustomEvent("qa-event", {
-        detail: { qaId, event: { kind: "done", ok: false, result: "" } },
-      }));
+      window.dispatchEvent(new CustomEvent("qa-event", { detail: { qaId, event: { kind: "text", text } } }));
     });
-    expect(container.querySelector(".qa-msg.assistant .qa-msg-error")).not.toBeNull();
+    expect(screen.getByRole("table").closest(".md-table")).toBeInTheDocument();
+    // un <a> nu remplaçait toute l'app par la page du lien
+    expect(fireEvent.click(screen.getByRole("link", { name: "Khan" }))).toBe(false);
+    expect(openUrl).toHaveBeenCalledWith("https://example.org/khan");
   });
 
   it("rend les maths que le modèle écrit en \\[...\\], comme le chat", async () => {
     const { container } = renderQuickAsk();
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "et la formule ?" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    const qaId = wsSendMock.mock.calls[wsSendMock.mock.calls.length - 1]?.[0]?.qaId as string;
-    repondre(qaId, "Le modèle :\n\n\\[ \\beta_{\\text{feu}} \\times x_{\\text{feu}} \\]");
+    exchange("et la formule ?", "Le modèle :\n\n\\[ \\beta_{\\text{feu}} \\times x_{\\text{feu}} \\]");
     // la formule est composée — plus aucun délimiteur brut à l'écran
     await waitFor(() => expect(container.querySelector(".katex")).not.toBeNull(), { timeout: 4000 });
     expect(container.textContent).not.toContain("\\[");
@@ -188,25 +384,31 @@ describe("modèle suivi", () => {
       activeProvider: "codex",
       byProvider: { codex: { model: "gpt-5.5", effort: "xhigh", permissionMode: "ask", fastMode: false } },
     }));
-    const { container } = renderQuickAsk("fil-1");
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "et ça ?" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(wsSendMock.mock.calls[wsSendMock.mock.calls.length - 1]?.[0]).toMatchObject({
+    renderQuickAsk("fil-1");
+    ask("et ça ?");
+    expect(lastSent()).toMatchObject({
       provider: "codex", model: "gpt-5.5", effort: "xhigh",
     });
   });
 
   it("garde son propre choix quand aucun fil n'est actif", () => {
-    const { container } = renderQuickAsk();
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "et ça ?" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(wsSendMock.mock.calls[wsSendMock.mock.calls.length - 1]?.[0]).toMatchObject({ provider: "grok", model: "grok-4.6" });
+    renderQuickAsk();
+    ask("et ça ?");
+    expect(lastSent()).toMatchObject({ provider: "grok", model: "grok-4.6" });
   });
 });
 
 describe("fenêtre redimensionnable", () => {
+  it("déplacée, suit encore la hauteur de son contenu", () => {
+    const { container } = renderQuickAsk();
+    const pop = container.querySelector(".qa-pop") as HTMLElement;
+    fireEvent.mouseDown(container.querySelector(".qa-head") as HTMLElement, { clientX: 10, clientY: 10 });
+    fireEvent.mouseMove(window, { clientX: 60, clientY: 40 });
+    fireEvent.mouseUp(window);
+    expect(pop.style.left).not.toBe("");
+    expect(pop.style.height).toBe("");
+  });
+
   it("offre les huit prises d'une fenêtre — quatre bords, quatre coins", () => {
     const { container } = renderQuickAsk();
     for (const edge of ["n", "s", "e", "w", "ne", "nw", "se", "sw"]) {
@@ -272,23 +474,25 @@ describe("contexte visible", () => {
   it("laisse la citation entière au CSS plutôt que de la tronquer à 90 caractères", () => {
     const longue = "a".repeat(140);
     const { container } = renderQuickAsk(undefined, { ...ctx, selection: longue });
-    expect(container.querySelector(".qa-ctx-txt")?.textContent).toContain(longue);
+    expect(container.querySelector(".qa-ctx-quote")?.textContent).toBe(longue);
   });
 
   it("nomme d'où vient le passage cité", () => {
     const { container } = renderQuickAsk(undefined, ctx);
-    expect(container.querySelector(".qa-ctx-src")?.textContent).toBe("Modèle hiérarchique");
+    expect(container.querySelector(".qa-ctx-source")?.textContent).toBe("Modèle hiérarchique");
   });
 
   it("garde la sélection sous les yeux une fois la question envoyée", () => {
     const { container } = renderQuickAsk(undefined, ctx);
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "explique" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    // la puce d'édition a disparu (le contexte est parti avec la question)…
+    ask("explique");
+    // le passage a quitté le champ : il est parti avec la question…
     expect(container.querySelector(".qa-ctx")).toBeNull();
-    // …mais le tour garde la trace de ce sur quoi il porte
-    expect(container.textContent).toContain("partial pooling");
+    // …dans la même bulle que celle du chat, que le chat promu saura relire
+    expect(container.querySelector(".anno-said-quote")?.textContent).toBe("partial pooling");
+    expect(container.querySelector(".anno-said-note")?.textContent).toBe("explique");
+    expect(parseAnnotationBlock(lastSent().question as string)?.items).toMatchObject([
+      { text: "partial pooling", note: "explique" },
+    ]);
   });
 });
 
@@ -310,23 +514,7 @@ describe("sélection dans la réponse", () => {
 
   it("pose le passage surligné en contexte de la question suivante", async () => {
     const { container } = renderQuickAsk();
-    act(() => {
-      window.dispatchEvent(new CustomEvent("qa-event", {
-        detail: { qaId: wsSendMock.mock.calls[0]?.[0]?.qaId ?? "", event: { kind: "text", text: "x" } },
-      }));
-    });
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "explique" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    const qaId = wsSendMock.mock.calls[0][0].qaId as string;
-    act(() => {
-      window.dispatchEvent(new CustomEvent("qa-event", {
-        detail: { qaId, event: { kind: "text", text: "Le partial pooling emprunte à la moyenne." } },
-      }));
-      window.dispatchEvent(new CustomEvent("qa-event", {
-        detail: { qaId, event: { kind: "done", ok: true } },
-      }));
-    });
+    exchange("explique", "Le partial pooling emprunte à la moyenne.");
 
     const reponse = container.querySelector('[data-qa-msg="1"]') as HTMLElement;
     selectionner(reponse.firstChild ?? reponse, "partial pooling");
@@ -335,14 +523,11 @@ describe("sélection dans la réponse", () => {
     await waitFor(() => expect(screen.getByRole("button", {name:"Add to chat"})).toBeTruthy());
     fireEvent.click(screen.getByRole("button", {name:"Add to chat"}));
 
-    // la puce de contexte du Quick Ask porte le passage — rien n'est parti
-    // vers le chat principal
+    // le champ de la fenêtre porte le passage — rien n'est parti vers le chat
     await waitFor(() => expect(container.querySelector(".qa-ctx")?.textContent).toContain("partial pooling"));
 
-    wsSendMock.mockClear();
-    fireEvent.change(input, { target: { value: "et donc ?" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    const prompt = wsSendMock.mock.calls[0][0].prompt as string;
+    ask("et donc ?");
+    const prompt = lastSent().prompt as string;
     expect(prompt).toContain("Le partial pooling emprunte à la moyenne.");
     expect(prompt).toContain("partial pooling");
   });
@@ -368,7 +553,7 @@ describe("capture collée", () => {
     const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
     coller(input, shot());
 
-    await waitFor(() => expect(container.querySelector(".qa-composer .qa-shot")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector(".qa-composer .context-pill")).toBeTruthy());
     expect(input.value).toBe("");
     expect(demande).toHaveBeenCalled();
     window.removeEventListener("qa-paste-image", demande);
@@ -378,14 +563,14 @@ describe("capture collée", () => {
     const { container } = renderQuickAsk();
     const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
     coller(input, shot());
-    await waitFor(() => expect(container.querySelector(".qa-shot")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector(".context-pill")).toBeTruthy());
 
     // capture encore en vol : l'envoi ne part pas
     fireEvent.change(input, { target: { value: "c'est quoi ce bug ?" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(wsSendMock).not.toHaveBeenCalled();
 
-    const dataURL = (container.querySelector(".qa-shot img") as HTMLImageElement).src;
+    const dataURL = (container.querySelector(".context-pill img") as HTMLImageElement).src;
     act(() => {
       window.dispatchEvent(new CustomEvent("qa-image-saved", {
         detail: { path: "/tmp/pasted/shot.png", name: "shot.png", dataURL },
@@ -399,7 +584,23 @@ describe("capture collée", () => {
     expect(prompt).toContain("/tmp/pasted/shot.png");
     // la consigne « n'ouvre pas de fichiers » interdirait le seul fichier utile
     expect(prompt).not.toContain("N\u2019ouvre pas de fichiers");
-    expect(container.querySelector(".qa-shot")).toBeNull();
+    expect(container.querySelector(".context-pill")).toBeNull();
+    expect(container.querySelector<HTMLImageElement>('[data-qa-msg="0"] img')?.src).toBe(dataURL);
+  });
+
+  it("dit que la capture n'a pas pu être enregistrée, et la retire au lieu de bloquer l'envoi", async () => {
+    const { container } = renderQuickAsk();
+    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
+    coller(input, shot());
+    await waitFor(() => expect(container.querySelector(".context-pill")).toBeTruthy());
+    const dataURL = (container.querySelector(".context-pill img") as HTMLImageElement).src;
+    act(() => { window.dispatchEvent(new CustomEvent("qa-image-saved", { detail: { dataURL } })); });
+
+    expect(container.querySelector(".context-pill")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toBe("The pasted image could not be saved.");
+    fireEvent.change(input, { target: { value: "et sans l'image ?" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(wsSendMock).toHaveBeenCalled());
   });
 });
 
@@ -411,19 +612,9 @@ describe("injection dans le chat", () => {
     const onInject = vi.fn();
     const onMinimize = vi.fn();
     const onClose = vi.fn();
-    const { container } = renderQuickAsk(undefined, undefined, { onInject, onMinimize, onClose });
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "explique" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    const qaId = wsSendMock.mock.calls[0][0].qaId as string;
-    act(() => {
-      window.dispatchEvent(new CustomEvent("qa-event", {
-        detail: { qaId, event: { kind: "text", text: "La réponse utile." } },
-      }));
-      window.dispatchEvent(new CustomEvent("qa-event", { detail: { qaId, event: { kind: "done", ok: true } } }));
-    });
-
-    fireEvent.click(screen.getByText(/Inject into chat/));
+    renderQuickAsk(undefined, undefined, { onInject, onMinimize, onClose });
+    exchange("explique", "La réponse utile.");
+    fireEvent.click(screen.getByText("Inject into chat"));
     expect(onInject).toHaveBeenCalledWith("La réponse utile.");
     expect(onMinimize).toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
@@ -434,44 +625,50 @@ describe("historique", () => {
   const RECENTS = "atelier-studio.qaRecents";
   function recents() { return JSON.parse(localStorage.getItem(RECENTS) ?? "[]"); }
 
-  function conversation(container: HTMLElement) {
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "pourquoi ?" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    const qaId = wsSendMock.mock.calls[wsSendMock.mock.calls.length - 1]?.[0]?.qaId as string;
-    act(() => {
-      window.dispatchEvent(new CustomEvent("qa-event", {
-        detail: { qaId, event: { kind: "text", text: "parce que." } },
-      }));
-    });
-  }
-
-  // Le balai promettait « l'ancienne reste dans les récents » (commit
-  // fcdb52af) sans jamais l'archiver.
-  it("le balai archive la conversation avant d'en ouvrir une neuve", () => {
-    const { container } = renderQuickAsk();
-    conversation(container);
-    fireEvent.click(container.querySelector(".qa-clear-btn") as HTMLElement);
+  // « Nouvelle question » promettait « l'ancienne reste dans les récents »
+  // (commit fcdb52af) sans jamais l'archiver.
+  it("une nouvelle question archive la conversation, et garde le brouillon", () => {
+    renderQuickAsk();
+    exchange();
+    fireEvent.change(field(), { target: { value: "autre chose" } });
+    fireEvent.click(button(t("qa.clear")));
     expect(recents()).toHaveLength(1);
     expect(recents()[0].msgs[0].text).toBe("pourquoi ?");
+    expect(document.querySelector("[data-qa-msg]")).toBeNull();
+    expect(field().value).toBe("autre chose");
+  });
+
+  it("revenir à une question récente n'efface pas celle qu'on quitte", async () => {
+    const twoHours = 2 * 3600e3;
+    localStorage.setItem(RECENTS, JSON.stringify([
+      { qaId: "ancienne", ts: Date.now() - twoHours, msgs: [{ role: "user", text: "Une vieille question" }, { role: "assistant", text: "Sa réponse" }] },
+    ]));
+    renderQuickAsk();
+    exchange();
+    fireEvent.click(button(t("qa.recents")));
+    const item = await screen.findByRole("menuitem", { name: /Une vieille question/ });
+    expect(item.textContent).toContain(agoText(Date.now() - twoHours));
+    fireEvent.click(item);
+    await waitFor(() => expect(document.querySelector(".qa-body")?.textContent).toContain("Sa réponse"));
+    expect(recents().map((recent: { qaId: string }) => recent.qaId)).toHaveLength(2);
+    // la suite reprend CETTE conversation
+    expect(ask("et depuis ?")).toBe("ancienne");
   });
 
   // Thierry minimise ou ferme la fenêtre sans jamais passer par close() :
   // sans archivage au démontage, l'historique restait vide À VIE (ui.json du
   // 2026-08-26 : qaSelection et qaBox présents, qaRecents absent).
   it("archive la conversation quand la fenêtre disparaît", () => {
-    const { container, unmount } = renderQuickAsk();
-    conversation(container);
+    const { unmount } = renderQuickAsk();
+    exchange();
     expect(recents()).toHaveLength(0);
     unmount();
     expect(recents()).toHaveLength(1);
   });
 
   it("n'archive rien tant qu'aucune réponse n'est arrivée", () => {
-    const { container, unmount } = renderQuickAsk();
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "sans réponse" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+    const { unmount } = renderQuickAsk();
+    ask("sans réponse");
     unmount();
     expect(recents()).toHaveLength(0);
   });

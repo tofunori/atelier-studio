@@ -16,14 +16,17 @@ export type SearchFieldProps = Omit<React.ComponentProps<"input">, "type" | "ref
   className?: string;
   /** Classe ajoutée au champ lui-même. */
   inputClassName?: string;
+  /** La touche qui mène ici (« / »), montrée tant que le champ attend. */
+  shortcut?: string;
 };
 
 export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
-  function SearchField({ className, inputClassName, ...rest }, ref) {
+  function SearchField({ className, inputClassName, shortcut, ...rest }, ref) {
     return (
       <span className={cx("ui-search", className)}>
         <span className="ui-search-icon" aria-hidden="true"><SearchIcon size={14} /></span>
         <Input {...rest} ref={ref} type="search" className={cx("ui-search-input", inputClassName)} />
+        {shortcut && <kbd className="ui-search-key" aria-hidden="true">{shortcut}</kbd>}
       </span>
     );
   },

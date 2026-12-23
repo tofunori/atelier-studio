@@ -50,6 +50,22 @@ async function versionSources(port: number, file: string): Promise<string[]> {
   return (await response.json()).interventions.map((step: {source: string}) => step.source);
 }
 
+/** Hôte d'une autre origine (autre port), comme l'app (tauri://localhost) : il
+ * reçoit les messages de l'éditeur et lui parle par postMessage. Servi par un
+ * vrai serveur local : une page interceptée serait « publique » pour Chromium,
+ * qui bloquerait alors l'iframe locale. */
+async function withHost(page: Page, editorUrl: string, run: () => Promise<void>) {
+  const hostHtml = `<!doctype html><meta charset="utf-8"><body style="margin:0">
+     <iframe id="doc" style="width:900px;height:600px;border:0" src="${editorUrl}"></iframe>
+     <script>window.__msgs=[];addEventListener('message',(e)=>{if(e.source===document.getElementById('doc').contentWindow)window.__msgs.push(e.data);});</script>`;
+  const host = createServer((_request, response) => { response.writeHead(200, {'Content-Type': 'text/html'}); response.end(hostHtml); });
+  await new Promise<void>((resolve) => host.listen(0, '127.0.0.1', resolve));
+  try {
+    await page.goto(`http://127.0.0.1:${(host.address() as AddressInfo).port}/`);
+    await run();
+  } finally { host.close(); }
+}
+
 function externalWrite(target: string, text: string, aheadMs = 1500) {
   const temp = `${target}.external`;
   writeFileSync(temp, text);
@@ -137,7 +153,8 @@ test('md_studio.html: Toast UI follows the app theme and its prose uses the toke
       vars: {'--surface-app': '#1e2124', '--text-primary': '#dadee3'}}, '*'));
     await expect(page.locator('#ed .toastui-editor-defaultUI')).toHaveClass(/toastui-editor-dark/);
     await expect(prose).toHaveCSS('color', 'rgb(218, 222, 227)');
-    await page.locator('#ed .toastui-editor-mode-switch .tab-item').first().click();
+    await page.locator('#mdSource').click();
+    await expect(page.locator('#mdSource')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#ed .toastui-editor-defaultUI')).toHaveClass(/toastui-editor-dark/);
   });
 });
@@ -147,18 +164,7 @@ test('the editor tells its host when it is modified, and goes to a line without 
   // partagent une seule ligne visuelle.
   const lines = Array.from({length: 120}, (_, index) => `Ligne ${index + 1}.`).join('\n\n') + '\n';
   await withProject({'long.tex': lines}, async ({url}) => {
-    const editorUrl = url('latex_studio.html', 'long.tex');
-    // Hôte d'une autre origine (autre port), comme l'app (tauri://localhost) :
-    // il reçoit les messages de l'éditeur et lui parle par postMessage. Servi
-    // par un vrai serveur local : une page interceptée serait « publique »
-    // pour Chromium, qui bloquerait alors l'iframe locale.
-    const hostHtml = `<!doctype html><meta charset="utf-8"><body style="margin:0">
-       <iframe id="doc" style="width:900px;height:600px;border:0" src="${editorUrl}"></iframe>
-       <script>window.__msgs=[];addEventListener('message',(e)=>{if(e.source===document.getElementById('doc').contentWindow)window.__msgs.push(e.data);});</script>`;
-    const host = createServer((_request, response) => { response.writeHead(200, {'Content-Type': 'text/html'}); response.end(hostHtml); });
-    await new Promise<void>((resolve) => host.listen(0, '127.0.0.1', resolve));
-    try {
-    await page.goto(`http://127.0.0.1:${(host.address() as AddressInfo).port}/`);
+    await withHost(page, url('latex_studio.html', 'long.tex'), async () => {
     const frame = page.frameLocator('#doc');
     await expect(frame.locator('.cm-editor')).toBeVisible();
     const inner = page.frames().find((candidate) => candidate.url().includes('latex_studio.html'))!;
@@ -176,9 +182,48 @@ test('the editor tells its host when it is modified, and goes to a line without 
     await page.keyboard.press(SAVE);
     expect((await saved).ok()).toBe(true);
     await expect.poll(() => page.evaluate(() => window.__msgs.filter((m) => m.type === 'atelier-dirty').map((m) => m.dirty))).toEqual([false, true, false]);
-    } finally { host.close(); }
+    });
   });
 });
+
+// « Enregistrer », à la fermeture : l’app ferme l'onglet sur la foi de cette réponse.
+for (const [asset, file, initial] of [
+  ['latex_studio.html', 'main.tex', 'Phrase un.\nPhrase deux.\n'],
+  ['code_editor.html', 'sample.py', 'value = 1\n'],
+  ['md_studio.html', 'note.md', 'Phrase un.\n'],
+] as const) {
+  test(`${asset}: saves on its host's request, and says so only when the file is written`, async ({page}) => {
+    await withProject({[file]: initial}, async ({root, url}) => {
+      const target = path.join(root, file);
+      await withHost(page, url(asset, file), async () => {
+        const inner = page.frames().find((candidate) => candidate.url().includes(asset))!;
+        const rich = asset === 'md_studio.html';
+        const ready = () => inner.evaluate((md) => md ? typeof editor !== 'undefined' && !!editor : typeof cm !== 'undefined' && !!cm.getValue(), rich);
+        await expect.poll(ready).toBe(true);
+        const replace = async (text: string) => {
+          if (rich) return inner.evaluate((next) => { editor.setMarkdown(next, false); }, text);
+          await inner.evaluate(() => { cm.focus(); cm.execCommand('selectAll'); });
+          await page.keyboard.type(text);
+        };
+        const answers = () => page.evaluate(() => window.__msgs.filter((m) => m.type === 'atelier-document-saved').map((m) => m.ok));
+        const askToSave = () => page.evaluate(() => (document.getElementById('doc') as HTMLIFrameElement).contentWindow.postMessage({type: 'atelier-save-document'}, '*'));
+
+        await replace('Retouche.');
+        await expect.poll(() => page.evaluate(() => window.__msgs.some((m) => m.type === 'atelier-dirty' && m.dirty))).toBe(true);
+        await askToSave();
+        await expect.poll(answers).toEqual([true]);
+        expect(readFileSync(target, 'utf8').trim()).toBe('Retouche.');
+
+        // Le disque change au même endroit : rien n'est écrasé, l'app l'apprend.
+        await replace('Retouche locale.');
+        externalWrite(target, 'Version agent.\n');
+        await askToSave();
+        await expect.poll(answers).toEqual([true, false]);
+        expect(readFileSync(target, 'utf8')).toBe('Version agent.\n');
+      });
+    });
+  });
+}
 
 test('code editor: a disk change never replaces a modified buffer', async ({page}) => {
   await withProject({'sample.py': 'value = 1\n'}, async ({root, url}) => {
