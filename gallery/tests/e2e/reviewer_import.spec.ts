@@ -1,8 +1,9 @@
 // Retour Word d'un relecteur (Thierry 2026-11-12) : « Importer un retour Word
-// (.docx)… » pose ses commentaires dans le .tex, signés de son prénom, avec le
-// bilan d'import, le filtre du panneau, les états et l'ordre du jour. Le .docx
-// est la fixture synthétique de rust/crates/atelier-docx (zippée ici, sans
-// compression), le même cas que tests/retour_du_relecteur.rs.
+// (.docx)… » pose ses commentaires et ses retouches dans le .tex, signés de son
+// prénom, avec le filtre du panneau, les états et l'ordre du jour. Le .docx est
+// la fixture synthétique de rust/crates/atelier-docx (zippée ici, sans
+// compression), le même cas que tests/retour_du_relecteur.rs. La ronde
+// complète, copie envoyée comprise : reviewer_round.spec.ts.
 import {test, expect} from '@playwright/test';
 import {spawnGalleryServer, freePort, stopGalleryServer as stop} from '../gallery_server.mts';
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync} from 'node:fs';
@@ -20,7 +21,7 @@ const FIXTURE = path.join(GALLERY, '..', 'rust/crates/atelier-docx/tests/fixture
 const MAIN = '\\documentclass{article}\n\\begin{document}\n\\section{Methods}\n\\input{sections/methods}\n'
   + '\\begin{figure}\n\\includegraphics{fig1}\n\\caption{Observed and modelled albedo.}\n\\end{figure}\n\\end{document}\n';
 const METHODS = 'Values below 0.05 or above 0.99 are removed.\n'
-  + 'Following \\citet{stroeve2006}, we remove images with a solar zenith angle greater than $70^\\circ$.\n\n'
+  + 'Following \\citet{stroeve2006}, we remove images with a solar zenith angle larger than $70^\\circ$.\n\n'
   + 'Summer albedo is the mean over June to August, by elevation zone.\n\n'
   + 'The model is $x = a + b$ fitted to all zones.\n';
 
@@ -36,7 +37,7 @@ function zipDir(dir: string): Buffer {
   return zip(files);
 }
 
-test('reviewer .docx: comments land in the .tex, signed, with report, filter, states and agenda', async ({page}) => {
+test('reviewer .docx: comments and edits land in the .tex, signed, with filter, states and agenda', async ({page}) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'atelier-reviewer-'))); // macOS : /var → /private/var
   const appDir = path.join(root, '.app');
   mkdirSync(appDir);
@@ -65,14 +66,20 @@ test('reviewer .docx: comments land in the .tex, signed, with report, filter, st
     await (await chooser).setFiles(docx);
     expect((await imported).ok()).toBe(true);
 
-    // Bilan : 5 commentaires, tous placés, la réponse de Thierry gardée.
-    const report = page.locator('.texv-report-card');
-    await expect(report).toContainText('Retour de Christophe importé');
-    await expect(report).toContainText('5 reçus, tous placés');
-    await expect(report).toContainText('1 réponse déjà écrite dans Word');
-    await expect(report).toContainText('main.tex · 1');
-    // Ses retouches (lot 2) : l'une s'applique, l'autre touche un passage changé depuis.
-    await expect(report).toContainText('2 phrases retouchées : 1 s’applique telle quelle, 1 touche un passage que tu as changé depuis.');
+    // Rien à fermer : son premier point de ce fichier s'ouvre, le bouton de la
+    // barre dit de qui et combien, tous fichiers confondus.
+    const button = page.locator('#reviewBtn');
+    const pop = page.locator('.texv-pop');
+    await expect(button).toHaveText('Christophe7');
+    await expect(pop.locator('.texv-pos')).toHaveText('2 / 7');
+    const panel = page.locator('#texcPanel');
+    await expect(panel).not.toHaveClass(/open/);
+    // Rien à comparer dans ce projet : la phrase le dit, Échap la range.
+    const said = page.locator('.tb-say');
+    await expect(said).toContainText('Copie envoyée introuvable : seules ses retouches suivies sont lues.');
+    await expect(said.getByRole('button')).toHaveText('Choisir la copie envoyée…');
+    await page.keyboard.press('Escape');
+    await expect(said).toHaveCount(0);
 
     // Le store : notes signées du relecteur, une copie du .docx gardée.
     const store = JSON.parse(readFileSync(path.join(root, '.fig_thumbs', 'pdf_annots.json'), 'utf8'));
@@ -84,8 +91,7 @@ test('reviewer .docx: comments land in the .tex, signed, with report, filter, st
 
     // Panneau : filtre au prénom, états ; ses commentaires de tous les
     // fichiers, fichier par fichier dans l'ordre de lecture.
-    await report.locator('.texv-report-close').first().click();
-    const panel = page.locator('#texcPanel');
+    await page.locator('#texcBtn').click();
     await expect(panel.locator('.tp-filter').getByRole('button')).toHaveText(['Toutes', 'Les miennes', 'Christophe']);
     await expect(panel.locator('.tp-chip[data-rstate="todo"]')).toHaveText('À faire · 5');
     await expect(panel.locator('.tp-sec-file')).toHaveText(['main.tex', 'methods.texouvert']);
@@ -103,18 +109,19 @@ test('reviewer .docx: comments land in the .tex, signed, with report, filter, st
 
     // Ouvrir le commentaire exact : une bulle, la réponse Word de Thierry.
     await rings.first().click();
-    const pop = page.locator('.texv-pop');
     await expect(pop).toHaveCount(1);
     await expect(pop).toHaveAttribute('aria-label', /Christophe/);
     await expect(pop.locator('.texv-word')).toHaveAttribute('title', /Thierry/);
     const position = await pop.locator('.texv-pos').textContent();
-    expect(position).toMatch(/^\d \/ 6$/);
-    // Cocher le numéro : réglé ; Suivant passe au suivant.
+    expect(position).toMatch(/^\d \/ 7$/);
+    // Cocher le numéro : réglé, sans quitter le point ; Suivant passe au suivant.
     await pop.locator('.texv-tick').click();
     await expect(panel.locator('.tp-chip[data-rstate="done"]')).toHaveText('Réglés · 1');
     await expect(rings.first()).toHaveClass(/is-done/);
-    await page.locator('.texv-pop .texv-next').click();
-    await expect(page.locator('.texv-pop .texv-pos')).not.toHaveText(position || '');
+    await expect(button).toHaveText('Christophe6');
+    await expect(pop.locator('.texv-pos')).toHaveText(position || '');
+    await pop.locator('.texv-next').click();
+    await expect(pop.locator('.texv-pos')).not.toHaveText(position || '');
 
     // Réimporter le même fichier n'ajoute rien.
     await page.locator('#moreBtn').click();
@@ -123,9 +130,9 @@ test('reviewer .docx: comments land in the .tex, signed, with report, filter, st
     const second = page.waitForResponse(r => r.url().includes('/review/import'));
     await (await again).setFiles(docx);
     expect((await second).ok()).toBe(true);
-    await expect(page.locator('.texv-report-card')).toContainText('rien n’a été ajouté');
+    await expect(said).toHaveText('Rien de neuf dans ce fichier.');
     await expect(page.locator('.texv-mk')).toHaveCount(6);
-    await page.locator('.texv-report-close').first().click();
+    await expect(button).toHaveText('Christophe6');
 
     // Sa retouche prête : sa version en vert, Accepter l'écrit dans le .tex.
     await panel.locator('.tp-edit-row[data-edits="apply"]').click();
@@ -139,24 +146,25 @@ test('reviewer .docx: comments land in the .tex, signed, with report, filter, st
     await expect(ready.locator('.texv-accept')).toHaveAttribute('aria-label', 'Appliquer sa version');
     await ready.locator('.texv-accept').click();
     await expect(page.locator('.cm-content')).toContainText('The model is $x = a + b$ with care fitted to all zones.');
+    await expect(button).toHaveText('Christophe5');
     const editOf = (eid: number) => JSON.parse(readFileSync(path.join(root, '.fig_thumbs', 'pdf_annots.json'), 'utf8'))[`tex-comments:${methods}`]
       .find((n: any) => n.review.eid === eid).review;
     await expect.poll(() => editOf(2).state).toBe('done');
     expect(editOf(2).accepted).toBeGreaterThan(0);
 
-    // Celle que ton texte a dépassée : sa version barrée/verte, Garder mon texte.
+    // Celle dont tu as changé les mots : sa version barrée/verte, Garder mon texte.
     await panel.locator('.tp-edit-row[data-edits="changed"]').click();
     await panel.locator('.tp-item').click();
     const changed = page.locator('.texv-pop.is-edit');
-    await expect(changed.locator('.texv-his s')).toHaveText(' greater than');
-    await expect(changed.locator('.texv-his b')).toHaveText(' above');
+    await expect(changed.locator('.texv-his s')).toHaveText('greater than');
+    await expect(changed.locator('.texv-his b')).toHaveText('above');
     await expect(changed.locator('.texv-chat')).toHaveAttribute('aria-label', 'Demander à Claude de fusionner');
     await expect(changed.locator('.texv-refuse')).toHaveAttribute('aria-label', 'Garder mon texte');
     await changed.locator('.texv-refuse').click();
     await expect.poll(() => editOf(1).state).toBe('done');
     expect(editOf(1).refused).toBeGreaterThan(0);
     await expect(panel.locator('.tp-edits')).toContainText('2 sur 2 phrases');
-    await expect(page.locator('.cm-content')).toContainText('greater than $70^\\circ$');
+    await expect(page.locator('.cm-content')).toContainText('larger than $70^\\circ$');
     await panel.locator('.tp-edit-row[data-edits="done"]').click();
     await expect(panel.locator('.tp-item')).toHaveCount(2);
     expect(await panel.locator('.tp-item .tp-sdot').evaluateAll(dots => dots.map(d => d.getAttribute('title')).sort()))
@@ -212,11 +220,11 @@ test('reviewer comments go to the chat one by one, and the chat bar drives the e
     const chooser = page.waitForEvent('filechooser');
     await editor.locator('#moreReviewImport').click();
     await (await chooser).setFiles(docx);
-    await expect(editor.locator('.texv-report-card')).toContainText('Retour de Christophe importé');
-    await editor.locator('.texv-report-close').first().click();
+    await expect(editor.locator('#reviewBtn')).toHaveText('Christophe7');
 
     // Le panneau lance la revue : premier commentaire du document.
     const panel = editor.locator('#texcPanel');
+    await editor.locator('#texcBtn').click();
     await panel.locator('.tp-chat-review').click();
     const sent = () => page.evaluate(() => (window as any).__chat as Array<{text: string; review: any}>);
     await expect.poll(async () => (await sent()).length).toBe(1);
@@ -327,21 +335,21 @@ test('reviewer edits go to the chat one by one: accept writes the .tex, decline 
     const chooser = page.waitForEvent('filechooser');
     await editor.locator('#moreReviewImport').click();
     await (await chooser).setFiles(docx);
-    const report = editor.locator('.texv-report-card');
-    await expect(report).toContainText('7 phrases retouchées');
-    await expect(report).toContainText('1 note tapée dans le texte devient un commentaire');
-    await report.locator('.texv-report-close').first().click();
+    // 7 phrases retouchées, dont une déjà dans le texte, et 2 commentaires (l'un
+    // d'eux, tapé dans le texte de Word) : il en reste 8.
+    await expect(editor.locator('#reviewBtn')).toHaveText('Christophe8');
 
     // Toutes ses retouches sont dans results.tex : le panneau les range là.
     const panel = editor.locator('#texcPanel');
+    await editor.locator('#texcBtn').click();
     await expect(panel.locator('.tp-edits')).toContainText('1 sur 7 phrases');
     await expect(panel.locator('.tp-edit-row[data-edits] .tp-edit-n')).toHaveText(['5', '1', '1']);
     await panel.locator('.tp-edit-walk').click();
     const sent = () => page.evaluate(() => (window as any).__chat as Array<{text: string; review: any}>);
     await expect.poll(async () => (await sent()).length).toBe(1);
     const first = (await sent())[0];
-    expect(first.review).toMatchObject({mode: 'edit', kind: 'edit', edit: 'apply', ready: true, n: 1, total: 7, path: results});
-    expect(first.text).toContain('Modification 1 sur 7 de Christophe Kinnard');
+    expect(first.review).toMatchObject({mode: 'edit', kind: 'edit', edit: 'apply', ready: true, n: 1, total: 6, path: results});
+    expect(first.text).toContain('Modification 1 sur 6 de Christophe Kinnard');
     expect(first.text).toContain('Sa version');
 
     const act = (action: string, review: any) => page.evaluate(([a, r, n]) => {
