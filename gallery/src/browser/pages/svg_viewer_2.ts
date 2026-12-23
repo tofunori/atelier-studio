@@ -171,12 +171,23 @@ function fillPropsPanel(){                                  // prefill from the 
     propItal.classList.toggle("on", cs.fontStyle === "italic");
   }
 }
+let barLow = false;
+/** En surimpression sous l'en-tête (GAL-19) : la figure ne bouge plus. En bas de la vue quand la barre cacherait
+ *  là ce qu'on retouche ou le champ où on l'écrit : le titre d'une figure est souvent juste dessous. */
+function placePropsPanel(){
+  const view = stagewrap.getBoundingClientRect(), from = stage.getBoundingClientRect(), sel = selBBox();
+  const high = propsPanel.offsetHeight, side = (innerWidth - propsPanel.offsetWidth) / 2, up = view.top + 8, down = view.bottom - high - 8;
+  const hides = (top: number) => sel && top < from.top + sel.y + sel.h + 8 && top + high > from.top + sel.y - 24
+    && side < from.left + sel.x + sel.w + 32 && innerWidth - side > from.left + sel.x - 8;
+  if(!propsPanel.classList.contains("show")) barLow = false;
+  if(hides(barLow ? down : up) && !hides(barLow ? up : down)) barLow = !barLow;
+  propsPanel.style.setProperty("--ctx-top", (barLow ? down : up) + "px");
+}
 function updatePropsPanel(){                                // bar slides in for a live selection, out of lasso/add/fullscreen modes
   const show = !!(moveSet.length && !lassoMode && !addMode && !document.body.classList.contains("fs-mode"));
-  // barre en surimpression sous l'en-tête (GAL-19) : la figure ne bouge plus
-  if(show) propsPanel.style.setProperty("--ctx-top", ((document.querySelector("header") as HTMLElement).offsetHeight + 8) + "px");
-  propsPanel.classList.toggle("show", show);
   if(show) fillPropsPanel();
+  if(show && !drag && !resizing) placePropsPanel();         // jamais pendant un geste
+  propsPanel.classList.toggle("show", show);
   if(annotOn) setTimeout(sizeAnnot, 160);                   // re-anchor the annot canvas once the overlay has settled
 }
 propFill.addEventListener("change", () => commitStyle("fill", propFill.value));
@@ -478,7 +489,7 @@ function startResize(e: PointerEvent, h){
   try{ (e.target as Element).setPointerCapture(e.pointerId); }catch(err){}
 }
 function onResizeMove(e: PointerEvent){
-  if(!resizing) return;
+  if(!resizing || press?.still) return;
   e.preventDefault();
   const R = resizing, h = R.h, p = stagePt(e);
   let fx = 1, fy = 1;
@@ -522,11 +533,25 @@ function startDrag(targets, e){
   }) };
 }
 function capture(e: { pointerId: number; }){ if(svg.setPointerCapture && e.pointerId != null){ try{ svg.setPointerCapture(e.pointerId); }catch(err){} } }
-// WebKit (the app's WKWebView) suppresses the compatibility "click"/"dblclick" events after
-// e.preventDefault() on a pointerdown — and onDown below calls it on nearly every click. That
-// silently breaks the native dblclick-to-edit-text handler, so double-click detection is done
-// by hand here instead, off pointerdown timing (which always fires).
-let lastClickEl = null, lastClickAt = 0, dblPending = null;
+/* L'appui en cours, ou le dernier. Le double-clic sur un libellé se compte ici : le pointeur étant capturé, le « dblclick »
+   du navigateur va à la figure entière, pas au libellé. Il se juge sur les clics eux-mêmes :
+   - à leur heure (timeStamp), pas à celle où la page s'en occupe : une figure lourde se redessine encore au deuxième ;
+   - à leur place, quoi qu'il s'y trouve ensuite : dès le premier, les poignées recouvrent un petit libellé, et l'en-tête
+     qui passe sur deux rangées pousse la figure.
+   Et une main tremble : jusqu'à STILL px, l'appui reste un clic et rien ne bouge. */
+const STILL = 4, TWICE = 500;                             // px, ms
+let press: { x: number; y: number; at: number; still: boolean; text: SVGTextElement; twice: boolean } = null;
+const strayed = (e: PointerEvent) => Math.hypot(e.clientX - press.x, e.clientY - press.y) > STILL;
+window.addEventListener("pointerdown", e => {
+  const first = press && press.still && !press.twice && svg.contains(press.text) && e.timeStamp - press.at < TWICE && !strayed(e) ? press.text : null;
+  press = null;
+  if(!svg || e.button !== 0) return;
+  const plain = !(editing || addMode || lassoMode || spaceDown || e.metaKey || e.ctrlKey || e.shiftKey);
+  press = { x: e.clientX, y: e.clientY, at: e.timeStamp, still: true, twice: plain && !!first,
+            text: !plain ? null : first || (svg.contains(e.target as Node) ? (e.target as Element).closest("text") : null) };
+  if(press.twice && !stage.contains(e.target as Node)){ e.preventDefault(); e.stopPropagation(); capture(e); }   // ce clic n'est pas pour le bouton venu se mettre là
+}, true);
+window.addEventListener("pointermove", e => { if(press && press.still && strayed(e)) press.still = false; }, true);
 function takeKeyboard(){                                   // same preventDefault(): the keys would stay in the chat, or in a field of the edit bar
   const field = document.activeElement;
   if(field instanceof HTMLElement && field !== document.body) field.blur();
@@ -558,12 +583,6 @@ function onDown(e){
     }
     return;
   }
-  const textHit = e.target && e.target.closest ? e.target.closest("text") : null;
-  if(textHit){                                            // manual double-click: two quick pointerdowns on the same <text>…
-    const now = Date.now();
-    if(lastClickEl === textHit && (now - lastClickAt) < 400) dblPending = textHit;   // …confirmed at pointerup — a drag cancels it (native dblclick semantics)
-    lastClickAt = now; lastClickEl = textHit;
-  } else { lastClickEl = null; }
   // clicking on/inside a selected element drags the WHOLE selection — members are blocks
   // (axes_/legend_) that grabTarget can't re-resolve, so match by containment, not equality
   if(moveSet.length && moveSet.some(m => m === e.target || (m.contains && m.contains(e.target)))){
@@ -587,6 +606,7 @@ function onMove(e){
   if(editing || spaceDown) return;                        // no grab-preview / drag while panning
   if(lasso){ const s = stagePt(e); lassoUpdate([s.x, s.y]); return; }   // rubber-band the next edge to the cursor
   if(drag){
+    if(press?.still) return;
     for(const it of drag.items){
       const p = svgPoint(e, it.ref);
       const dx = it.dx0 + (p.x - it.sx), dy = it.dy0 + (p.y - it.sy);
@@ -601,16 +621,14 @@ function onMove(e){
   const g = grabTarget(e.target, e.shiftKey);
   showHover(draggable(g) ? g : null);
 }
-function onUp(){
+function onUp(e: PointerEvent){
   if(editing) return;
   if(lasso) return;                                      // building a polygon by clicks — pointerup does nothing
-  const dp = dblPending; dblPending = null;
-  if(drag){
-    if(drag.moved && drag.before){ pushUndo({ type: "move", items: drag.before, after: snapshot(drag.items.map((it) => it.el)) }); }   // record for undo/redo
-    else if(!drag.moved && dp){ drag = null; editText(dp, {}); return; }                  // clean double-click on a label → edit it (editText keeps it selected)
-    else if(!drag.moved && drag.g){ moveSet = [drag.g]; hiliteMoveSet(); }                                // a click without a move = select it (so Del can remove a single element)
-    drag = null;
-  }
+  const done = drag; drag = null;
+  if(e.type === "pointerup" && press && press.twice && press.still){ editText(press.text, {}); return; }   // clean double-click on a label → edit it (editText keeps it selected)
+  if(!done) return;
+  if(done.moved){ pushUndo({ type: "move", items: done.before, after: snapshot(done.items.map((it) => it.el)) }); updatePropsPanel(); }   // record for undo/redo
+  else if(done.g){ moveSet = [done.g]; hiliteMoveSet(); }                                // a click without a move = select it (so Del can remove a single element)
 }
 function fsActiveEl(){ return document.fullscreenElement || document.webkitFullscreenElement || null; }
 function nativeFsAllowed(){
@@ -866,12 +884,7 @@ function showFigure(txt: string){
   try{ const f = ((svg as Element).querySelector<SVGGraphicsElement>('[id^="figure"]') || svg).getBBox(); figArea = f.width * f.height; }catch(e){}
   populateFamilies();
   svg.addEventListener("pointerdown", onDown);
-  svg.addEventListener("dblclick", e => {                 // dbl-click: close the polygon, else edit a text label
-    if(addMode) return;
-    if(lassoMode){ e.preventDefault(); finishPoly(); return; }
-    const t = e.target && (e.target as Element).closest ? (e.target as Element).closest<SVGTextElement>("text") : null;
-    if(t){ e.preventDefault(); editText(t, {}); }
-  });
+  svg.addEventListener("dblclick", e => { if(lassoMode){ e.preventDefault(); finishPoly(); } });   // closes the polygon; for a label, see `press`
   svg.addEventListener("pointermove", onMove);
   svg.addEventListener("pointercancel", onUp);
   svg.addEventListener("mouseleave", () => { if(!drag && !lasso) showHover(null); });

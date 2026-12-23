@@ -581,6 +581,24 @@ une retouche par son id la pose donc sur un autre élément, en silence.
 Verrouillé par `gallery/tests/unit/svg_layer.test.mts` et
 `gallery/tests/e2e/svg_retouches.spec.ts`.
 
+## 21. Un double-clic se juge à l'heure et à la place des clics
+
+Dans l'éditeur SVG, la figure capture le pointeur : le `dblclick` du navigateur
+va à `<svg>`, jamais au libellé. On le compte donc à la main (`press`, dans
+`svg_viewer_2.ts`).
+
+- **À l'heure du clic** : `event.timeStamp`, jamais `Date.now()` dans
+  l'écouteur. Page occupée 600 ms : deux clics séparés de 61 ms y arrivent à
+  608 ms d'écart, et le champ ne s'ouvrait pas.
+- **À la place du clic** : au deuxième, ce qui est sous le pointeur n'est plus
+  le libellé (poignées, barre d'édition, en-tête qui s'agrandit).
+- **Une main tremble** : jusqu'à 4 px, l'appui reste un clic. Sans ce seuil, un
+  simple clic déplaçait l'élément d'un cheveu, sans rien dire.
+- Dans un essai, `page.clock.install()` remplace aussi `event.timeStamp` : une
+  page occupée s'essaie sans lui.
+
+Verrouillé par `gallery/tests/e2e/svg_retouches.spec.ts`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

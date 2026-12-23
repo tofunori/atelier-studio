@@ -55,8 +55,8 @@ async function open(page: Page, figure: Figure) {
   await page.goto(figure.url);
   await expect(page.locator('#plot svg')).toBeVisible();
 }
-/** Clique au plus près du centre où l'élément est vraiment sous le pointeur : un libellé a des trous entre ses lettres. */
-async function click(page: Page, scope: Scope, id: string, times = 1) {
+/** Le point le plus près du centre où l'élément est vraiment sous le pointeur : un libellé a des trous entre ses lettres. */
+async function spot(page: Page, scope: Scope, id: string) {
   const frame = scope === page ? { x: 0, y: 0 } : (await page.locator('iframe').boundingBox())!;
   const point = await group(scope, id).evaluate((el) => {
     const box = el.getBoundingClientRect(), points: { x: number; y: number; far: number }[] = [];
@@ -67,7 +67,20 @@ async function click(page: Page, scope: Scope, id: string, times = 1) {
     return points.sort((a, b) => a.far - b.far).find(({ x, y }) => el.contains(document.elementFromPoint(x, y))) || null;
   });
   if (!point) throw new Error(`${id} est introuvable sous le pointeur`);
-  await page.mouse.click(frame.x + point.x, frame.y + point.y, { clickCount: times });
+  return { x: frame.x + point.x, y: frame.y + point.y };
+}
+async function click(page: Page, scope: Scope, id: string, times = 1) {
+  const { x, y } = await spot(page, scope, id);
+  await page.mouse.click(x, y, { clickCount: times });
+}
+/** Le champ où l'on corrige un libellé : ouvert sur lui, et rien ne le cache. */
+async function writing(page: Page, label: string) {
+  const field = page.locator('#txtedit-input');
+  await expect(field).toHaveValue(label);
+  await expect.poll(() => field.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return [0.02, 0.5, 0.98].every((x) => [0.1, 0.9].every((y) => document.elementFromPoint(box.left + box.width * x, box.top + box.height * y) === el));
+  })).toBe(true);
 }
 async function nudge(page: Page, scope: Scope, id: string, key: string, times: number) {
   await page.keyboard.press('Escape');
@@ -207,6 +220,69 @@ test('un texte corrigé revient sur la figure refaite', async ({ page }) => {
     figure.redo(redone);
     await open(page, figure);
     await expect(group(page, labelId(redone, 'Albedo d’été'))).toHaveText(TITLE);
+  });
+});
+
+test('un double-clic ouvre n’importe quel libellé, même sur une page occupée', async ({ page }) => {
+  // Trois panneaux : dès le premier clic, les poignées recouvrent « 2005 », et la barre se pose là où est « Centre ».
+  const source = matplotlibSvg([{ title: 'Nord' }, { title: 'Centre' }, { title: 'Sud' }], { live: true });
+  await withFigure(source, async (figure) => {
+    await open(page, figure);
+    for (const label of ['2005', 'Centre']) {
+      await click(page, page, labelId(source, label), 2);
+      await writing(page, label);
+      await page.keyboard.press('Escape');   // ferme le champ
+      await page.keyboard.press('Escape');   // puis lâche le libellé
+      await expect(page.locator('#ctxbar')).toBeHidden();
+    }
+    // Une figure lourde se redessine encore quand le deuxième clic arrive, et un bouton est venu se mettre là : il n'était pas visé.
+    await page.evaluate(() => addEventListener('pointerup', () => {
+      const late = document.body.appendChild(document.createElement('button'));
+      late.id = 'late'; late.style.cssText = 'position:fixed;inset:0;z-index:99'; late.onclick = () => { late.textContent = 'cliqué'; };
+      for (const end = performance.now() + 800; performance.now() < end;);
+    }, { once: true }));
+    await click(page, page, labelId(source, 'Sud'), 2);
+    await expect(page.locator('#late')).toHaveText('');
+    await page.locator('#late').evaluate((el) => el.remove());
+    await writing(page, 'Sud');
+    await page.keyboard.press('Escape');
+    await clean(page);
+  });
+});
+
+test('une main qui tremble ne déplace rien, un vrai glissement déplace d’autant', async ({ page }) => {
+  const source = matplotlibSvg([{ title: TITLE }], { live: true }), id = labelId(source, TITLE);
+  await withFigure(source, async (figure) => {
+    await page.clock.install();
+    await open(page, figure);
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 5000));   // l'heure des clics ne dépend plus de la machine
+    const { x, y } = await spot(page, page, id), handles = page.locator('.selhandle'), field = page.locator('#txtedit-input');
+    const press = async (at: { x: number; y: number }, by: number, clickCount = 1) => {
+      await page.mouse.move(at.x, at.y); await page.mouse.down({ clickCount });
+      await page.mouse.move(at.x + by, at.y, { steps: 3 }); await page.mouse.up({ clickCount });
+    };
+    await press({ x, y }, 2);
+    await expect(handles).toHaveCount(8);     // un clic : le titre est choisi
+    const corner = (await handles.last().boundingBox())!;
+    await press({ x: corner.x + 5, y: corner.y + 5 }, 2);
+    await clean(page);
+
+    await page.keyboard.press('Escape');
+    await press({ x, y }, 2);
+    await page.clock.runFor(700);
+    await press({ x, y }, 2);                 // trop tard pour un double-clic
+    await expect(field).toHaveCount(0);
+    await press({ x, y }, 2, 2);
+    await expect(field).toHaveValue(TITLE);
+    await page.keyboard.press('Escape');
+    await clean(page);
+
+    await press({ x, y }, 40);
+    await save(page);
+    const scale = await page.evaluate(() => (document.querySelector('#plot svg') as SVGSVGElement).getScreenCTM()!.a);
+    const [[text, delta]] = moves(figure);
+    expect(text).toBe(TITLE);
+    expect(Number(/^translate\((.+),0\)$/.exec(delta)![1])).toBeCloseTo(40 / scale, 1);
   });
 });
 
