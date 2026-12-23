@@ -176,7 +176,7 @@ pub fn desk() -> (tempfile::TempDir, Desk) {
 
 /// Importe ce retour, comme l'éditeur.
 pub fn receive(desk: &Desk, name: &str, word: &Word) -> Result<Received, Refusal> {
-    round::receive(desk, Ask { name, bytes: word.bytes(), against: Against::Find, everyone: false, text: None })
+    round::receive(desk, Ask { name, bytes: word.bytes(), rev: None, against: Against::Find, everyone: false, text: None })
 }
 
 pub fn store(desk: &Desk) -> Map<String, Value> {

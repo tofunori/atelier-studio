@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// À quelle copie envoyée comparer un retour.
 pub enum Against {
-    /// Celle que l'auteur a désignée pour ce retour, sinon la plus proche.
+    /// Celle dont on était sûr en lisant déjà ce retour, sinon la plus proche.
     Find,
     /// Celle qu'on a gardée en le lisant. Rien ne s'ajoute ni ne s'en va :
     /// ses notes sont seulement relues sur le texte d'aujourd'hui.
@@ -40,6 +40,9 @@ pub enum Against {
 pub struct Ask<'a> {
     pub name: &'a str,
     pub bytes: Vec<u8>,
+    /// Sa révision, s'il est déjà inscrit : les premières versions d'Atelier
+    /// gardaient ses copies refaites, qui n'ont plus la même empreinte.
+    pub rev: Option<&'a str>,
     pub against: Against,
     /// Prendre aussi ce qui est signé de l'auteur du manuscrit.
     pub everyone: bool,
@@ -87,8 +90,9 @@ pub fn receive(desk: &Desk, ask: Ask) -> Result<Received, Refusal> {
     let unreadable = |e: DocxError| (StatusCode::BAD_REQUEST, format!("fichier .docx illisible : {}", e.0));
     let refuse = |why: &str| (StatusCode::UNPROCESSABLE_ENTITY, why.to_string());
     let disk = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    let mut docx = Docx::from_bytes(ask.bytes).map_err(unreadable)?;
-    let (rev, model, identity) = (docx.revision(), docx.model().map_err(unreadable)?, docx.identity().map_err(unreadable)?);
+    let mut docx = Docx::from_bytes(ask.bytes.clone()).map_err(unreadable)?;
+    let rev = ask.rev.map_or_else(|| docx.revision(), str::to_string);
+    let (model, identity) = (docx.model().map_err(unreadable)?, docx.identity().map_err(unreadable)?);
     let tex = project::read(&desk.project, &desk.root, ask.text.map(|t| (desk.current.as_path(), t)));
     if tex.tokens.is_empty() {
         return Err(refuse("aucun texte LaTeX lisible à partir de ce fichier"));
@@ -109,7 +113,11 @@ pub fn receive(desk: &Desk, ask: Ask) -> Result<Received, Refusal> {
             Some(copy)
         }
         Against::Kept => sent::kept(&desk.project, &was),
-        Against::Find => chosen.then(|| sent::kept(&desk.project, &was)).flatten().or_else(|| sent::find(&desk.project, &ret, &me)),
+        Against::Find => {
+            let kept = || sent::kept(&desk.project, &was);
+            let sure = (chosen || was["exact"] == true).then(kept).flatten();
+            sure.or_else(|| sent::find(&desk.project, &ret, &me)).or_else(kept)
+        }
     };
     let mut read = |copy: Option<&Found>, me: &[String]| {
         let since = Sent { copy: copy.map(|c| &c.model), near: copy.is_some_and(|c| !c.exact), me };
@@ -161,7 +169,7 @@ pub fn receive(desk: &Desk, ask: Ask) -> Result<Received, Refusal> {
     let new_file = before.is_none() && !kept.exists();
     if new_file {
         std::fs::create_dir_all(desk.store().join(sent::RETURNS)).map_err(disk)?;
-        std::fs::write(&kept, docx.to_bytes().map_err(unreadable)?).map_err(disk)?;
+        std::fs::write(&kept, &ask.bytes).map_err(disk)?;
     }
     if let Some(before) = &before {
         // Le nom sous lequel il est déjà rangé.
@@ -225,17 +233,22 @@ pub fn refresh(desk: &Desk, buffer: Option<&str>) -> Result<usize, Refusal> {
     let open: HashSet<&str> = reviewer_notes(&store).filter(|n| state_of(n) != "done").map(|n| text(n, "/review/rev")).collect();
     let mut read = 0;
     for round in rounds(&store, &desk.rounds_key()).iter().filter(|r| open.contains(text(r, "/rev"))) {
-        let Ok(bytes) = std::fs::read(desk.project.join(text(round, "/copy"))) else { continue };
-        let ask = Ask { name: text(round, "/source"), bytes, against: Against::Kept, everyone: round["everyone"] == true, text: buffer };
-        match receive(desk, ask) {
+        match reread(desk, round, Against::Kept, buffer) {
             Ok(done) => read += done.woven.known,
-            // Le texte a trop changé pour ce retour : ses notes restent où
-            // elles sont.
-            Err((StatusCode::UNPROCESSABLE_ENTITY, _)) => {}
+            // Sa copie n'est plus là, ou le texte a trop changé pour elle :
+            // ses notes restent où elles sont.
+            Err((StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY, _)) => {}
             Err(e) => return Err(e),
         }
     }
     Ok(read)
+}
+
+/// Relit la copie gardée d'une ronde inscrite.
+pub fn reread(desk: &Desk, round: &Value, against: Against, buffer: Option<&str>) -> Result<Received, Refusal> {
+    let lost = |_| (StatusCode::NOT_FOUND, "La copie gardée de ce retour est introuvable.".to_string());
+    let bytes = std::fs::read(desk.project.join(text(round, "/copy"))).map_err(lost)?;
+    receive(desk, Ask { name: text(round, "/source"), bytes, rev: Some(text(round, "/rev")), against, everyone: round["everyone"] == true, text: buffer })
 }
 
 /// Ce fichier n'apporte rien : ne plus l'annoncer.
@@ -308,33 +321,62 @@ fn sent_between(old: &Value, new: &Value) -> bool {
         && clearly_after(text(new, "/sent/at"), text(old, "/date"))
 }
 
+/// Range la lecture dans le store, d'un seul geste.
 fn weave(store: &mut Map<String, Value>, rounds_key: &str, reading: Reading) -> Result<Woven, String> {
     let Reading { feedback, notes, only_renew, round, now } = reading;
-    let rev = text(&round, "/rev").to_string();
     let mut out = Woven::default();
-    let mut fresh: Vec<Option<(String, Value)>> = notes.into_iter().map(Some).collect();
+    let mut placed = Vec::new();
+    let new = renew_all(store, text(&round, "/rev"), notes, only_renew, &mut placed, &mut out);
+    if !only_renew {
+        let since: HashMap<String, bool> =
+            rounds(store, rounds_key).iter().filter(|r| r["rev"] != round["rev"]).map(|r| (text(r, "/rev").to_string(), sent_between(r, &round))).collect();
+        let mut others = others(store, &since);
+        let mut over = add_new(&mut others, new, &mut placed, &mut out);
+        over.extend(others.iter().filter(|o| is_over(o, feedback)).map(|o| o.id.clone()));
+        out.settled = close(store, &others, &over, now);
+    }
+    for (home, note) in placed {
+        let list = store.entry(home.clone()).or_insert_with(|| json!([])).as_array_mut();
+        list.ok_or_else(|| format!("annotations de {home} illisibles"))?.push(note);
+    }
+    inscribe(store, rounds_key, round, out.added > 0)?;
+    Ok(out)
+}
 
-    // Les notes de ce même retour, relues. Comparée à une autre copie, une
-    // retouche ne part plus de la même phrase : reste celle qu'il veut.
-    let stored: Vec<&Value> = reviewer_notes(store).filter(|n| text(n, "/review/rev") == rev).collect();
-    let mut again: HashMap<String, usize> = HashMap::new();
+/// À quelle note relue répond chaque note du store : même commentaire ou même
+/// retouche, sinon mêmes mots. Comparée à une autre copie, une retouche ne
+/// part plus de la même phrase : reste celle qu'il veut lire.
+fn pair(stored: &[&Value], read: &[(String, Value)]) -> HashMap<String, usize> {
+    let mut pairs: HashMap<String, usize> = HashMap::new();
     for same in [place_of, mark_of] {
-        let taken: HashSet<usize> = again.values().copied().collect();
+        let taken: HashSet<usize> = pairs.values().copied().collect();
         let mut free: HashMap<String, VecDeque<usize>> = HashMap::new();
-        for (i, (_, note)) in fresh.iter().enumerate().filter_map(|(i, n)| Some((i, n.as_ref()?))).filter(|(i, _)| !taken.contains(i)) {
+        for (i, (_, note)) in read.iter().enumerate().filter(|(i, _)| !taken.contains(i)) {
             free.entry(same(note)).or_default().push_back(i);
         }
-        for note in stored.iter().filter(|n| !again.contains_key(text(n, "/id"))).collect::<Vec<_>>() {
-            if let Some(i) = free.get_mut(&same(note)).and_then(VecDeque::pop_front) {
-                again.insert(text(note, "/id").to_string(), i);
+        for note in stored {
+            let id = text(note, "/id");
+            if !pairs.contains_key(id)
+                && let Some(i) = free.get_mut(&same(note)).and_then(VecDeque::pop_front)
+            {
+                pairs.insert(id.to_string(), i);
             }
         }
     }
-    let mut moved = Vec::new();
+    pairs
+}
+
+/// Recale les notes que ce même retour a déjà données, et rend celles qu'il
+/// donne pour la première fois. Celles qui changent de fichier vont dans
+/// `placed`.
+fn renew_all(store: &mut Map<String, Value>, rev: &str, read: Vec<(String, Value)>, only_renew: bool, placed: &mut Vec<(String, Value)>, out: &mut Woven) -> Vec<(String, Value)> {
+    let stored: Vec<&Value> = reviewer_notes(store).filter(|n| text(n, "/review/rev") == rev).collect();
+    let pairs = pair(&stored, &read);
+    let mut read: Vec<Option<(String, Value)>> = read.into_iter().map(Some).collect();
     for (key, list) in store.iter_mut().filter(|(key, _)| key.starts_with(NOTES)) {
         let Some(list) = list.as_array_mut() else { continue };
         for note in list.iter_mut().filter(|n| is_reviewer(n) && text(n, "/review/rev") == rev) {
-            match again.get(text(note, "/id")).and_then(|&i| fresh[i].take()) {
+            match pairs.get(text(note, "/id")).and_then(|&i| read[i].take()) {
                 Some((home, new)) => {
                     out.known += 1;
                     let decided = note["review"]["stateAt"].is_u64();
@@ -346,7 +388,7 @@ fn weave(store: &mut Map<String, Value>, rounds_key: &str, reading: Reading) -> 
                         note["review"]["state"] = new["review"]["state"].clone();
                     }
                     if home != *key {
-                        moved.push((home, note.take()));
+                        placed.push((home, note.take()));
                     }
                 }
                 None if only_renew || is_touched(note) => {}
@@ -358,49 +400,47 @@ fn weave(store: &mut Map<String, Value>, rounds_key: &str, reading: Reading) -> 
         }
         list.retain(|n| !n.is_null());
     }
+    read.into_iter().flatten().collect()
+}
 
-    if !only_renew {
-        let since: HashMap<String, bool> =
-            rounds(store, rounds_key).iter().filter(|r| text(r, "/rev") != rev).map(|r| (text(r, "/rev").to_string(), sent_between(r, &round))).collect();
-        let mut others = others(store, &since);
-        let mut closed: HashSet<String> = HashSet::new();
-        for (home, note) in fresh.into_iter().flatten() {
-            let (mark, written, author, date) = (mark_of(&note), is_written(&note), text(&note, "/author"), text(&note, "/review/date"));
-            // Refaite sur une nouvelle copie après une réponse : il insiste.
-            let again = |o: &Other| written && o.resent && !o.open && minute(&o.date) != minute(date);
-            let twin = others.iter_mut().find(|o| !o.twin && o.written == written && o.mark == mark && same_person(&o.author, author) && !again(o));
-            if let Some(twin) = twin {
-                twin.twin = true;
-                out.known += 1;
-                continue;
-            }
-            // La même phrase, ou la sienne, qu'il a reprise autrement depuis.
-            let key = key_of(&note);
-            let from = key_halves(&key)[0].filter(|_| is_edit(&note));
-            let retaken = |o: &&Other| !o.twin && o.edit && !o.touched && o.date.as_str() <= date && same_person(&o.author, author) && from.is_some() && key_halves(&o.key).contains(&from);
-            closed.extend(others.iter().filter(retaken).map(|o| o.id.clone()));
-            out.added += 1;
-            moved.push((home, note));
+/// Ajoute à `placed` les notes que nulle autre ronde n'a déjà données, et rend
+/// celles d'avant qu'elles remplacent.
+fn add_new(others: &mut [Other], new: Vec<(String, Value)>, placed: &mut Vec<(String, Value)>, out: &mut Woven) -> HashSet<String> {
+    let mut replaced = HashSet::new();
+    for (home, note) in new {
+        let (mark, written, author, date) = (mark_of(&note), is_written(&note), text(&note, "/author"), text(&note, "/review/date"));
+        // Refaite sur une nouvelle copie après une réponse : il insiste.
+        let again = |o: &Other| written && o.resent && !o.open && minute(&o.date) != minute(date);
+        if let Some(twin) = others.iter_mut().find(|o| !o.twin && o.written == written && o.mark == mark && same_person(&o.author, author) && !again(o)) {
+            twin.twin = true;
+            out.known += 1;
+            continue;
         }
-        let mut past: HashMap<String, bool> = HashMap::new();
-        for p in &feedback.past {
-            *past.entry(said(&p.author, &p.date, &p.text)).or_insert(true) &= p.closed;
+        // La même phrase, ou la sienne, qu'il a reprise autrement depuis.
+        let key = key_of(&note);
+        if let Some(from) = key_halves(&key)[0].filter(|_| is_edit(&note)) {
+            let retaken = |o: &&Other| !o.twin && o.edit && !o.touched && o.date.as_str() <= date && same_person(&o.author, author) && key_halves(&o.key).contains(&Some(from));
+            replaced.extend(others.iter().filter(retaken).map(|o| o.id.clone()));
         }
-        let pending = |o: &Other| feedback.pending.iter().any(|(author, at)| same_person(author, &o.author) && at == minute(&o.date));
-        let is_over = |o: &&Other| {
-            let left_out = o.resent && same_person(&o.author, &feedback.reviewer);
-            !o.twin && if o.written { left_out && !pending(o) } else { past.get(&o.mark).copied().unwrap_or(left_out) }
-        };
-        closed.extend(others.iter().filter(is_over).map(|o| o.id.clone()));
-        out.settled = close(store, &others, &closed, now);
+        out.added += 1;
+        placed.push((home, note));
     }
+    replaced
+}
 
-    for (home, note) in moved {
-        let list = store.entry(home.clone()).or_insert_with(|| json!([])).as_array_mut();
-        list.ok_or_else(|| format!("annotations de {home} illisibles"))?.push(note);
+/// Ce retour montre-t-il que cette note d'une ronde d'avant est finie ? Une
+/// remarque l'est quand son fil l'est ; ce qui n'y est plus, quand l'auteur a
+/// renvoyé une copie depuis.
+fn is_over(o: &Other, feedback: &Feedback) -> bool {
+    let left_out = o.resent && same_person(&o.author, &feedback.reviewer);
+    let pending = || feedback.pending.iter().any(|(author, at)| same_person(author, &o.author) && at == minute(&o.date));
+    let mut threads = feedback.past.iter().filter(|p| said(&p.author, &p.date, &p.text) == o.mark).peekable();
+    match () {
+        _ if o.twin => false,
+        _ if o.written => left_out && !pending(),
+        _ if threads.peek().is_some() => threads.all(|p| p.closed),
+        _ => left_out,
     }
-    inscribe(store, rounds_key, round, out.added > 0)?;
-    Ok(out)
 }
 
 /// Les notes des autres rondes ; `since` : leur révision, et si une autre
@@ -485,7 +525,7 @@ mod tests {
     }
 
     fn ask(name: &str, word: &Word, against: Against) -> Ask<'static> {
-        Ask { name: Box::leak(name.to_string().into_boxed_str()), bytes: word.bytes(), against, everyone: false, text: None }
+        Ask { name: Box::leak(name.to_string().into_boxed_str()), bytes: word.bytes(), rev: None, against, everyone: false, text: None }
     }
 
     fn known(desk: &Desk) -> Vec<Value> {
@@ -527,9 +567,29 @@ mod tests {
         assert_eq!((&now["id"], &now["at"], &now["thread"][0]["at"]), (&was["id"], &was["at"], &json!(6)));
         assert_eq!(now["from"]["line"].as_u64(), was["from"]["line"].as_u64().map(|l| l + 1));
         assert_eq!(now["review"]["edit"]["base"], now["text"]);
+        // Sous un nom qui ne dit plus d'où il vient, la copie reste sûre.
+        assert_eq!(receive(&desk, "corrections.docx", &returned()).unwrap().woven, Woven { known: 3, ..Woven::default() });
         // Une seule ronde, sous le nom du premier import.
         assert_eq!(known(&desk).len(), 1);
         assert_eq!(known(&desk)[0]["source"], "Article_CR.docx");
+    }
+
+    #[test]
+    fn a_return_is_kept_as_it_came_and_read_again_under_its_name() {
+        let (_dir, desk) = desk();
+        // Un zip tel qu'aucun outil ne le referait : un mot à la fin.
+        let mut bytes = returned().bytes();
+        let end = bytes.len() - 2;
+        bytes[end] = 1;
+        bytes.push(b'.');
+        let came = Ask { bytes: bytes.clone(), ..ask("Article_CR.docx", &returned(), Against::Find) };
+        let copy = desk.project.join(text(&super::receive(&desk, came).unwrap().round, "/copy"));
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        // Les premières versions d'Atelier gardaient un fichier refait.
+        std::fs::write(&copy, returned().bytes()).unwrap();
+        assert_eq!(refresh(&desk, None).unwrap(), 2);
+        assert_eq!(reread(&desk, &known(&desk)[0], Against::Find, None).unwrap().woven, Woven { known: 2, ..Woven::default() });
+        assert_eq!((known(&desk).len(), &known(&desk)[0]["passed"]), (1, &Value::Null));
     }
 
     #[test]

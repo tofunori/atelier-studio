@@ -202,7 +202,7 @@ pub async fn import(
         if bytes.is_empty() {
             return Err((StatusCode::BAD_REQUEST, "aucun fichier reçu".into()));
         }
-        let ask = Ask { name: &name, bytes, against: Against::Find, everyone: q.everyone, text: None };
+        let ask = Ask { name: &name, bytes, rev: None, against: Against::Find, everyone: q.everyone, text: None };
         Ok(report(&round::receive(&desk, ask)?))
     })
     .await
@@ -259,13 +259,10 @@ pub async fn compare(
 ) -> impl IntoResponse {
     answer(state, headers, move |project| {
         let desk = Desk::open(project, &q.path)?;
-        let gone = |what: &str| (StatusCode::NOT_FOUND, what.to_string());
         let rounds = round::rounds(&read_store(&desk)?, &desk.rounds_key());
-        let known = rounds.iter().find(|r| r["rev"] == q.rev).ok_or_else(|| gone("Ce retour n'est pas inscrit."))?;
-        let bytes = std::fs::read(desk.project.join(notes::text(known, "/copy"))).map_err(|_| gone("La copie gardée de ce retour est introuvable."))?;
+        let known = rounds.iter().find(|r| r["rev"] == q.rev).ok_or((StatusCode::NOT_FOUND, "Ce retour n'est pas inscrit.".to_string()))?;
         let against = if body.is_empty() { Against::Confirmed } else { Against::Chosen { name: q.name, bytes: body.to_vec() } };
-        let ask = Ask { name: notes::text(known, "/source"), bytes, against, everyone: known["everyone"] == true, text: None };
-        Ok(report(&round::receive(&desk, ask)?))
+        Ok(report(&round::reread(&desk, known, against, None)?))
     })
     .await
 }
@@ -737,7 +734,7 @@ mod tests {
     /// Importe un retour, comme l'éditeur ; rend aussi l'entrée des rondes.
     fn run(root: &Path, main: &str, name: &str, bytes: Vec<u8>) -> Result<(Received, String), Refusal> {
         let desk = Desk::open(root, main)?;
-        let ask = Ask { name, bytes, against: Against::Find, everyone: false, text: None };
+        let ask = Ask { name, bytes, rev: None, against: Against::Find, everyone: false, text: None };
         Ok((round::receive(&desk, ask)?, desk.rounds_key()))
     }
 
