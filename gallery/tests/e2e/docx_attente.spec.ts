@@ -410,6 +410,46 @@ test("docx: un accent en deux temps arrive une fois, à sa place, même si une r
   expect(await saved(page, project, BAR.between)).toBe('Au retour, on recommence avec le second capteur.');
 });
 
+test("docx: un menu ouvert garde le clavier quand la réponse d'une lettre arrive, ou une retouche de Claude", async ({page, project}) => {
+  await open(page, project);
+  const menu = page.locator('.menu.show'), row = (k: number) => menu.locator('.mi:not(:disabled)').nth(k);
+  /** Claude ajoute un paragraphe tout en haut : ce qu'on écrit change de rang. */
+  const claude = async (text: string) => {
+    const {revision, paragraphs} = await (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(path.join(project.root, NAME))}`)).json();
+    const res = await page.request.post(`${project.url}/docx/op`, {data: {path: path.join(project.root, NAME), revision, author: 'Claude', tracked: true, op: {op: 'insert_runs', paragraph: paragraphs[BAR.bold].id, at: 0, paragraphs: [[{text}], [{text: ''}]]}}});
+    expect(res.ok(), await res.text()).toBe(true);
+    await expect(page.locator('#paper')).toContainText(text, {timeout: 10_000});
+    await painted(page);
+  };
+  await click(page, BAR.two, 'niveau', 3);
+  const op = await hold(page, '**/docx/op');
+  await page.keyboard.type('a');
+  await op.asked;
+  await page.click('#ddStyle');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(row(1)).toBeFocused();
+  op.go();
+  await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+  await painted(page);
+  await expect(row(1)).toBeFocused();
+  await claude('Un premier ajout.');
+  await expect(row(1)).toBeFocused();
+  // Échap rend le clavier à la page, là où l'on écrivait.
+  await page.keyboard.press('Escape');
+  await page.keyboard.type('b');
+  await expect(para(page, BAR.two + 1)).toHaveText('Vérifier le nivabeau.');
+  // Ouvert au clavier, il l'a dès le départ ; WebKit efface alors la sélection de la page.
+  await page.keyboard.press('Shift+F10');
+  await expect(row(0)).toBeFocused();
+  await claude('Un deuxième.');
+  await expect(row(0)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.type('c');
+  await expect(para(page, BAR.two + 2)).toHaveText('Vérifier le nivabceau.');
+  await expect.poll(() => saved(page, project, BAR.two + 2)).toBe('Vérifier le nivabceau.');
+});
+
 test("docx: un accent laissé en plan reste où on l'a tapé, et le curseur où l'on a cliqué", async ({page, project}) => {
   await open(page, project);
   await click(page, BAR.two, ' le niveau', 0);

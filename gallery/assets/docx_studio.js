@@ -1754,6 +1754,13 @@
     if (scroller.scrollTop !== still.y) scroller.scrollTop = still.y;
     if (scroller.scrollLeft !== still.x) scroller.scrollLeft = still.x;
   }
+  /** Défile de `dy` pour remettre le repère `w` à sa hauteur. */
+  function regrip(w       , dy        ) {
+    const from = scroller.scrollTop;
+    nudge(dy);
+    // À l'écran, le texte n'a pas bougé : le menu du clic droit reste ouvert dessus.
+    if (stacked !== null && w.pt === ptPx) stacked += scroller.scrollTop - from;
+  }
   /** Remet le repère à sa hauteur ; sans effet si rien n'a bougé. */
   function restorePlace() {
     const w = place;
@@ -1763,7 +1770,7 @@
     if (!now) return;
     const dy = offBy(w, now);
     if (w === aim) { glide(dy); return; }
-    if (Math.abs(dy) >= 0.5) nudge(dy);
+    if (Math.abs(dy) >= 0.5) regrip(w, dy);
     if (w.left !== undefined) {
       const dx = paper.getBoundingClientRect().left - scroller.getBoundingClientRect().left - w.left;
       if (Math.abs(dx) >= 0.5) scroller.scrollLeft += dx;
@@ -2713,7 +2720,7 @@
     if (!now) return false;
     const was = scroller.scrollTop, dy = offBy(w, now);
     if (Math.abs(dy) < 0.5) return false;
-    nudge(dy);
+    regrip(w, dy);
     return Math.abs(scroller.scrollTop - was) >= 0.5;
   }
   /** Mesure, coupe et habille ce dont la vue a besoin, jusqu'à ce que plus rien ne bouge. */
@@ -2741,7 +2748,11 @@
       if (steady()) more = true;
       if (!more && !due) break;
     }
-    if (jolt && keep && !composing) setCaret(keep.a, collapsed(keep) ? undefined : keep.b);
+    if (jolt && keep && !composing) {
+      const had = holder();
+      setCaret(keep.a, collapsed(keep) ? undefined : keep.b);
+      yieldTo(had);
+    }
   }
   /** Marge d'un morceau éveillé, sur le calque des numéros : un numéro par
    *  ligne affichée du corps, comme `w:lnNumType`, et un trait par feuille le
@@ -3267,6 +3278,20 @@
     if (document.activeElement !== paper) paper.focus({ preventScroll: true });
     return true;
   }
+  /** Ce qui a le clavier à côté de la page : une rangée de menu, un bouton, un champ. */
+  const holder = () => {
+    const el = document.activeElement;
+    return el instanceof HTMLElement && el !== paper && el !== document.body ? el : null;
+  };
+  /** Une sélection posée dans un texte modifiable y amène le clavier. Quand la
+   *  page remet la sienne d'elle-même (une réponse, une retouche de Claude),
+   *  elle le rend à `el` : un menu ouvert juste après une lettre le perdait
+   *  (2026-12-23). */
+  function yieldTo(el                    ) {
+    if (!el?.isConnected || document.activeElement !== paper) return;
+    leaveSel();
+    el.focus({ preventScroll: true });
+  }
 
   /** La marque du paragraphe est barrée : il se joindra au suivant. */
   const markGone = (p      ) => (p.pend_mark ? p.pend_mark === "del" : p.mark_change !== undefined && changeById().get(p.mark_change)?.kind === "paragraph-del");
@@ -3330,6 +3355,8 @@
     const prev = model, waiting = structBusy || backlog.length > 0;
     if (waiting && caret === "keep") observe();
     const sel = caret === "keep" ? selIn(next) : caret;
+    // Un geste ramène le clavier à la page, sauf d'un menu qu'on a ouvert depuis ; une réponse, jamais.
+    const had = caret === "keep" || openMenu ? holder() : null;
     holdPlace(!outside);
     changeById();
     const bars = formatsBy;
@@ -3352,6 +3379,7 @@
       notice.innerHTML = `${ICON.warn}<span>Ce document est aussi ouvert dans Word. Ferme-le dans Word avant de le retoucher ici : Word écraserait ces retouches à son prochain enregistrement.</span>`;
     }
     triSync();
+    yieldTo(had);
     if (!linesFrame) restorePlace();
   }
 
@@ -4257,7 +4285,9 @@
     if (field) { if (on !== field) field.focus({ preventScroll: true }); return; }
     if (!sel) return;
     if (on) paper.focus({ preventScroll: true });
+    const had = holder();
     if (!sameSel(readSel(), sel)) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    yieldTo(had);
     user.sel = readSel();
   }
   /** Un geste attend-il sa réponse ? `run` se fera alors à son tour. Tout ce
@@ -4318,7 +4348,12 @@
     ghost = null;
     if (user.moved || backlog.some((t) => t.at)) giveBack();
     else {
-      if (last?.sel && !fieldNow()) { paper.focus({ preventScroll: true }); setCaret(last.sel.a, collapsed(last.sel) ? undefined : last.sel.b); }
+      if (last?.sel && !fieldNow()) {
+        const had = openMenu ? holder() : null;
+        paper.focus({ preventScroll: true });
+        setCaret(last.sel.a, collapsed(last.sel) ? undefined : last.sel.b);
+        yieldTo(had);
+      }
       stay();
       if (last) followCaret();
     }
@@ -5125,7 +5160,7 @@
     if (b && !paper.contains(b) && document.activeElement === paper) e.preventDefault();
   }, true);
   /** Ce qui avait le clavier à l'ouverture du menu, et qui le reprend. */
-  let menuBack                                              = null;
+  let menuBack                     = null;
   /** Ce que la barre lève pour un menu ouvert : son bouton, ou le couple qu'il forme avec l'action. */
   const anchor = (trigger             )              => trigger.closest             (".duo") || trigger;
   /** `stay` : un clic dans la capsule ferme le menu du clic droit, et elle reste. */
@@ -5136,13 +5171,14 @@
     menuBack = null;
     if (!m) return;
     const inside = m.contains(document.activeElement);
-    const sel = back?.el === paper ? readSel() || back.sel : null;
+    // Relue ici : le texte a pu changer sous le menu.
+    const sel = back === paper ? heldSel() : null;
     m.classList.remove("show");
     setTimeout(() => m.remove(), 150);
     if (trigger) anchor(trigger).classList.remove("open");
     trigger?.setAttribute("aria-expanded", "false");
     if (back && inside) {
-      back.el.focus({ preventScroll: true });
+      back.focus({ preventScroll: true });
       if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     } else if (!back && (refocus || inside)) trigger?.focus({ preventScroll: true });
     if (!trigger && !stay) unstack();
@@ -5243,7 +5279,8 @@
     openMenu = m;
     openTrigger = trigger;
     const had = document.activeElement                      ;
-    menuBack = had && had !== document.body && had !== trigger ? { el: had, sel: had === paper ? readSel() : null } : null;
+    menuBack = had && had !== document.body && had !== trigger ? had : null;
+    if (had === paper) leaveSel();
     if (keyboardLast) menuItems()[0]?.focus({ preventScroll: true });
   }
   const menuItems = () => Array.from(openMenu?.querySelectorAll                   (".mi:not(:disabled)") || []);
