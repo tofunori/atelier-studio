@@ -445,7 +445,7 @@ test('docx: dans l\'app, le volet s\'élargit pour la liste sans déplacer la pa
     let back = null;
     const go = (to, done) => {
       const from = f.offsetWidth, t0 = performance.now();
-      const step = (now) => { const k = Math.min(1, (now - t0) / 200); f.style.width = from + (to - from) * (1 - (1 - k) ** 3) + 'px'; if (k < 1) requestAnimationFrame(step); else done(); };
+      const step = (now) => { const k = Math.max(0, Math.min(1, (now - t0) / 200)); f.style.width = from + (to - from) * (1 - (1 - k) ** 3) + 'px'; if (k < 1) requestAnimationFrame(step); else done(); };
       requestAnimationFrame(step);
     };
     addEventListener('message', (e) => {
