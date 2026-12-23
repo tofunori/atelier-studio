@@ -360,3 +360,18 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   neuve. Preuve, avec l'essai neuf qui rend chaque réponse au mauvais moment, dans
   Chromium : 6 échecs sur 6 avant, le même élément et les mêmes tailles, 0 sur 40
   après avec 8 workers. Pas rejoué sur macOS avant la CI.
+
+### `rust/crates/atelier-runtime/src/zotero_watch.rs` — `burst_of_wal_writes_publishes_one_zotero_changed`
+
+- **Vu** : run 51381180829 (PR #307, commit 64be3bd, job `linux`, 2026-12-23).
+- **Symptôme** : « no second zoteroChanged should follow within 400ms ».
+- **Cause** (reproduite en suspendant l'essai 300 ms, comme une machine de CI qui
+  s'arrête un instant ; la charge CPU seule ne montrait rien, 0 sur 376) : la pause
+  coupe la rafale en deux, et deux publications sont alors justes. Et un défaut du
+  guetteur : le relevé et l'échéance tombent au même instant, dans un ordre tiré au
+  sort. Quand la publication passe d'abord, le relevé voit ensuite une écriture
+  qu'elle couvrait déjà, et en demande une seconde.
+- **Statut** : corrigé le 2026-12-23. Le guetteur refait son relevé juste avant de
+  publier, et l'essai tourne en horloge virtuelle. Preuve, avec la même pause :
+  48 échecs sur 120 avant, 0 sur 200 après. L'essai neuf d'une écriture juste avant
+  la publication : 30 sur 30 sans le correctif, 0 sur 30 avec.
