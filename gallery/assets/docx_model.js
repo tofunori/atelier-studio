@@ -104,7 +104,7 @@ function createDocxModelApi() {
   // ---- delta du serveur
   /** Rejoue un delta (`{base, revision, shift?, paragraphs?: {start, remove,
    *  insert}, labels?: [rang, numéro, en Lecture, en Original][], changes?,
-   *  comments?, notes?, headers?, …}`) sur le modèle dont il part ; `null`
+   *  comments?, tables?, notes?, headers?, …}`) sur le modèle dont il part ; `null`
    *  s'il part d'une autre révision. Ce qui n'est pas touché reste partagé
    *  avec le modèle précédent. */
   function applyDelta(prev     , d     )             {
@@ -138,7 +138,13 @@ function createDocxModelApi() {
         next.paragraphs[k] = link({ ...p, num }, p);
       }
     }
-    for (const key of ["notes", "headers", "authors", "other_parts", "page", "styles"]) {
+    // La forme des tableaux ne cite aucun paragraphe : rien à décaler.
+    if (d.tables) {
+      const list        = prev.tables || [], { start, remove, insert } = d.tables;
+      if (start + remove > list.length) return null;
+      next.tables = [...list.slice(0, start), ...insert, ...list.slice(start + remove)];
+    }
+    for (const key of ["notes", "headers", "authors", "other_parts", "page", "styles", "table_styles"]) {
       if (key in d) next[key] = d[key];
     }
     next.revision = d.revision;
@@ -174,13 +180,17 @@ function createDocxModelApi() {
   }
   /** Ce qui mène des `pn` premiers paragraphes de `P` aux `nn` premiers de
    *  `N`, par blocs entiers et dans l'ordre. Un bloc qui n'a que changé de
-   *  rang n'y est pas ; déplacé, il part d'un endroit et arrive à l'autre. */
-  function hunks(P                     , N                     , pn = P.length, nn = N.length)             {
+   *  rang n'y est pas ; déplacé, il part d'un endroit et arrive à l'autre.
+   *  `sameTable` : le tableau du rang donné, avant puis après, a-t-il gardé sa
+   *  forme (largeurs, fusions, bordures) ? Sinon il se redessine en entier. */
+  function hunks(P                     , N                     , pn = P.length, nn = N.length, sameTable                                        )             {
     const a = blockStarts(P, pn), b = blockStarts(N, nn);
     const A = a.length - 1, B = b.length - 1;
     const shape = (x        , y        ) => {
       const p = a[x], n = b[y], len = a[x + 1] - p;
       if (b[y + 1] - n !== len) return false;
+      const was = len ? P[p].cell : undefined, now = len ? N[n].cell : undefined;
+      if (was && now && sameTable && !sameTable(was[0], now[0])) return false;
       for (let k = 0; k < len; k++) {
         const c = P[p + k].cell, e = N[n + k].cell;
         if (!c !== !e || (c && e && (c[1] !== e[1] || c[2] !== e[2]))) return false;

@@ -5,11 +5,12 @@
 //! paragraphes du modèle, qui citent le tableau, la rangée et la cellule.
 
 use crate::table_style::{self as style, BOTTOM, Edge, Edges, LEFT, Pad, RIGHT, Spot, TOP, TableStyle, TableStyles, Uses};
+use crate::layout::Partial;
 use crate::structure::holds;
 use crate::table_move::caption_of;
 use crate::walk;
 use crate::xml::{inner_range, is_w, w_attr, w_child, w_in};
-use roxmltree::Node;
+use roxmltree::{Node, NodeId};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -226,6 +227,29 @@ pub(crate) fn hand_over(src: &str, from: Node, to: Node) -> Vec<(Range<usize>, S
     }
     let mark = w_in(w_child(to, "tcPr"), "vMerge").map(|m| (m.range(), "<w:vMerge w:val=\"restart\"/>".to_string()));
     mark.into_iter().chain([(body(to), text)]).collect()
+}
+
+/// Ce que le style du tableau donne au texte de chaque cellule ; rien, si le
+/// style n'en dit rien.
+pub(crate) fn texts(tbl: Node, styles: &TableStyles) -> Vec<(NodeId, Partial)> {
+    let pr = w_child(tbl, "tblPr");
+    let style = styles.get(w_in(pr, "tblStyle").and_then(|n| w_attr(n, "val")));
+    if !style.writes() {
+        return Vec::new();
+    }
+    let uses = Uses::read(pr);
+    let rows = walk::rows(tbl);
+    let (lines, slots): (Vec<Line>, Vec<Vec<Slot>>) = rows.iter().map(|tr| line(*tr)).unzip();
+    let heights = heights(&slots);
+    let width = lines.iter().map(|l| l.end).max().unwrap_or(0);
+    let mut out = Vec::new();
+    for (r, tr) in rows.iter().enumerate() {
+        for (k, tc) in walk::cells(*tr).into_iter().enumerate() {
+            let c = slots[r][k];
+            out.push((tc.id(), style.text(uses, &Spot { rows: r..r + heights[r][k].max(1), cols: c.col..c.col + c.span, height: rows.len(), width })));
+        }
+    }
+    out
 }
 
 pub(crate) fn read(tbl: Node, frame: &Frame) -> Table {

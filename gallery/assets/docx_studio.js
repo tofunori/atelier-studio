@@ -86,10 +86,14 @@
 
 
 
+  /** Forme d'un tableau : `Para.cell` en cite le rang, la rangée et la cellule. */
+
 
 
   /** `group` : meneur d'un geste fait de plusieurs suivis (figure déplacée :
    *  ancienne place barrée, nouvelle ajoutée) ; ils se décident ensemble. */
+
+
 
 
 
@@ -262,6 +266,7 @@
    *  avant. Base différente (autre onglet, relecture) : modèle complet. */
   const DELTA_URLS = new Set(["/docx/op", "/docx/undo"]);
   const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
+  const Tables = AtelierDocxTables;
   async function api(url        , body          )               {
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
     const sent = delta ? { ...(body          ), delta: true } : body;
@@ -353,8 +358,18 @@
     while (b + 1 < model .paragraphs.length && storyAt(b + 1) === st) b++;
     return [a, b];
   }
+  /** Tableaux de l'histoire `story` : `Para.cell` en cite le rang. */
+  function tablesOf(story        , m = model )          {
+    return (story ? [...(m.notes || []), ...(m.headers || [])].find((x) => x.id === story)?.tables : m.tables) || [];
+  }
+  /** Paragraphe d'une cellule couverte par une fusion : rien n'en paraît. */
+  function covered(p      , m = model )          {
+    return !!p.cell && tablesOf(p.story || "", m)[p.cell[0]]?.rows[p.cell[1]]?.cells[p.cell[2]]?.rows === 0;
+  }
   /** Paragraphe que la vue ne montre pas. */
-  const veiled = (idx        , m = model ) => (view === "final" ? !!m.paragraphs[idx].no_read : view === "original" && !!m.paragraphs[idx].no_original);
+  const veiled = (idx        , m = model ) => (view === "final" ? !!m.paragraphs[idx].no_read : view === "original" && !!m.paragraphs[idx].no_original) || covered(m.paragraphs[idx], m);
+  /** Classe des rangées que la vue cache. */
+  const hides = () => (view === "final" ? "no-read" : view === "original" ? "no-original" : "");
   /** Le paragraphe montré qui précède (−1) ou suit (1) dans la même histoire ; −1 : aucun. */
   function beside(idx        , step        , m = model )         {
     const P = m.paragraphs, story = P[idx].story || "";
@@ -423,8 +438,9 @@
   // moteur nomme son meneur (`group`) et décide les autres avec lui.
   /** Rangées de tableau ajoutées ou barrées d'un geste, avec leur contenu. */
   const isRows = (c        ) => c.group !== undefined && !!changeById().get(c.group)?.kind.startsWith("row-");
-  /** Figure déplacée : l'ancienne place et la nouvelle. */
+  /** Figure ou tableau déplacé : l'ancienne place et la nouvelle. */
   const isMove = (c        ) => c.group !== undefined && !isRows(c);
+  const isTableMove = (c        ) => c.group !== undefined && changeById().get(c.group)?.text === "tableau déplacé";
   /** Le suivi qui représente le geste de `id` : le sien, s'il est seul. */
   const headOf = (id        ) => changeById().get(id)?.group ?? id;
   /** Ce qu'un suivi apporte au dessin de ses paragraphes sans être dans leur
@@ -432,6 +448,7 @@
   let changesDrawn = new Map                ();
   /** Note ce qui se dessine maintenant ; rend les suivis qui ne se dessinent plus pareil. */
   function changesRedrawn()              {
+    tintRows();
     const now = new Map                (), odd = new Set        ();
     for (const c of model?.changes || []) {
       const face = `${c.kind} ${isMove(c)} ${shownAuthor(c)}`, had = changesDrawn.get(c.id);
@@ -440,6 +457,31 @@
     }
     changesDrawn = now;
     return odd;
+  }
+
+  /** Rangées de tableau ajoutées ou barrées, à la teinte de leur auteur. Une
+   *  cellule fusionnée qui continue dans une rangée gardée reste nette. */
+  let tinted                = [];
+  function tintRows() {
+    for (const td of tinted) td.classList.remove("d-rev");
+    tinted = [];
+    const marks = new Map                 ();
+    for (const c of model?.changes || []) {
+      if (!c.kind.startsWith("row-") || !c.paragraph) continue;
+      const tr = byRank[where().idx.get(c.paragraph) ?? -1]?.closest("tr");
+      if (tr) marks.set(tr, c);
+    }
+    for (const [tr, c] of marks) {
+      const at = Tables.drawnOf(tr.closest("table")), r = at ? at.rows.indexOf(tr                       ) : -1;
+      if (!at || r < 0) continue;
+      (tr               ).style.setProperty("--rev-color", authorColor(shownAuthor(c)));
+      at.cells[r].forEach((td, k) => {
+        const { r0, r1 } = Tables.areaOf(at.shape, r, k);
+        if (at.rows.slice(r0, r1).some((x) => x && !marks.has(x))) return;
+        td.classList.add("d-rev");
+        tinted.push(td);
+      });
+    }
   }
 
   // ------------------------------------------------- paragraphe « virtuel »
@@ -895,7 +937,7 @@
         node.dataset.ch = String(s.change);
         node.style.setProperty("--rev-color", authorColor(c ? shownAuthor(c) : ""));
         // Ancienne place d'une figure déplacée : réduite, la nouvelle se lit d'abord.
-        if (removed && s.media && c && isMove(c)) el.classList.add("fg-old");
+        if (removed && s.media && c && isMove(c) && !isTableMove(c)) el.classList.add("fg-old");
         changed = changed || c;
       }
       if (s.kind === "break" && s.label === "page") node.classList.add("pbr");
@@ -945,24 +987,32 @@
   /** Dessine les paragraphes [from, to) du corps ; chacun se range dans `into`, à son rang. */
   function drawBody(from        , to        , into               )          {
     const out          = [];
+    const shapes = from < to ? tablesOf(storyAt(from)) : [];
     let table                          = null, row                             = null, cell                              = null;
+    let rows                        = [], cells                           = [];
     let tIdx = -1, rIdx = -1, cIdx = -1;
+    /** Le tableau dessiné prend la forme que lui donne le document. */
+    const close = () => {
+      if (table && shapes[tIdx]) { Tables.dress(table, shapes[tIdx], rows, cells); Tables.respan(table, hides()); }
+      table = null;
+    };
     for (let idx = from; idx < to; idx++) {
       const p = model .paragraphs[idx], el = (into[idx] = renderPara(idx));
       if (!p.cell) {
-        table = null;
+        close();
         out.push({ el, lines: roughLines(p), calm: !!p.shapes?.some((sh) => sh.wrap === "square" && !shFloats(sh)) });
         continue;
       }
       const [t, r, c] = p.cell;
       if (!table || t !== tIdx) {
+        close();
         table = document.createElement("table");
         table.className = "d-t no-read no-original";
         out.push({ el: table, lines: 0, calm: false });
-        tIdx = t; rIdx = -1;
+        tIdx = t; rIdx = -1; rows = []; cells = [];
       }
-      if (r !== rIdx) { row = table.insertRow(); row.className = "no-read no-original"; rIdx = r; cIdx = -1; out[out.length - 1].lines += 2; }
-      if (c !== cIdx) { cell = row .insertCell(); cIdx = c; }
+      if (r !== rIdx) { rows[r] = row = table.insertRow(); cells[r] = []; row.className = "no-read no-original"; rIdx = r; cIdx = -1; out[out.length - 1].lines += 2; }
+      if (c !== cIdx) { cells[r][c] = cell = row .insertCell(); cIdx = c; }
       // Une vue cache une rangée, ou un tableau, dont elle ne montre aucun paragraphe.
       for (const x of [table, row ]) {
         if (!p.no_read) x.classList.remove("no-read");
@@ -970,6 +1020,7 @@
       }
       cell .appendChild(el);
     }
+    close();
     return out;
   }
   /** Range des blocs par morceaux de deux ou trois feuilles (voir « mise en
@@ -1031,10 +1082,11 @@
       zones.set(story, z);
       return z;
     };
-    for (let idx = m.body ?? m.paragraphs.length; idx < m.paragraphs.length; idx++) {
-      const p = m.paragraphs[idx];
-      zone(p.story || "").appendChild((into[idx] = renderPara(idx)));
-      lines += roughLines(p);
+    for (let idx = m.body ?? m.paragraphs.length; idx < m.paragraphs.length;) {
+      const to = storySpan(idx)[1] + 1;
+      const z = zone(storyAt(idx));
+      for (const b of drawBody(idx, to, into)) { z.appendChild(b.el); lines += b.lines; }
+      idx = to;
     }
     chunks = chunks.filter((c) => !c.end).concat(ends);
     paper.prepend(headers);
@@ -1055,7 +1107,8 @@
   }
   /** Ce qui, hors du texte des paragraphes, décide de la forme de la fin :
    *  les histoires dans l'ordre, et le genre de chaque en-tête. */
-  const endShape = (m       ) => JSON.stringify([m.paragraphs.slice(m.body ?? m.paragraphs.length).map((p) => p.story), (m.headers || []).map((h) => [h.id, h.kind, h.which])]);
+  const endShape = (m       ) => JSON.stringify([m.paragraphs.slice(m.body ?? m.paragraphs.length).map((p) => [p.story, p.cell]),
+    (m.headers || []).map((h) => [h.id, h.kind, h.which]), [...(m.notes || []), ...(m.headers || [])].map((x) => (x.tables || []).map(Tables.faceOf))]);
 
   /** Passe de l'état affiché (`prev`) à `model`, en ne touchant qu'à ce qui a
    *  changé : les paragraphes retouchés sur place, les blocs ajoutés ou
@@ -1066,7 +1119,7 @@
     const P = prev?.paragraphs || [], N = next.paragraphs;
     const pn = prev?.body ?? P.length, nn = next.body ?? N.length;
     if (!prev || !pn || !nn || !byRank.length || !chunks.length || JSON.stringify(prev.page) !== JSON.stringify(next.page)) { renderAll(); return; }
-    const list = hunks(P, N, pn, nn);
+    const list = hunks(P, N, pn, nn, (a, b) => Tables.faceOf(prev.tables?.[a]) === Tables.faceOf(next.tables?.[b]));
     // Presque tout est neuf : repartir de zéro coûte moins.
     const fresh = list.reduce((n, h) => n + (h.shape ? 0 : h.end - h.at), 0);
     if (fresh > 400 && fresh > nn / 2) { renderAll(); return; }
@@ -1165,6 +1218,7 @@
     paper.style.width = u(pg.width);
     paper.style.padding = `${u(pg.top)} ${u(pg.right)} ${u(pg.bottom)} ${u(pg.left)}`;
     document.documentElement.style.setProperty("--ml", u(pg.left));
+    document.documentElement.style.setProperty("--mt", u(pg.top));
     document.documentElement.style.setProperty("--mr", u(pg.right));
     fitPage(true);
   }
@@ -1852,6 +1906,29 @@
       next: l.keep_next, whole: l.keep_lines, loose: l.widow_off, fresh: l.page_break_before,
     };
   };
+  const rowBlock = (tr             , at        , h        )        => {
+    // Comme Word, le premier paragraphe d'une rangée dit si elle reste avec la suivante.
+    const first = tr.querySelector             (".d-p");
+    return { y: 0, at, lead: 0, lines: [], h, lh: 0, before: 0, box: 0, row: true, next: !!first && lookOf(first).keep_next, el: tr, host: tr, num: false };
+  };
+  /** Hauteur de l'en-tête que chaque rangée d'un tableau du corps retrouve
+   *  au-dessus d'elle quand elle ouvre une feuille. */
+  function repeatHeads(c       , blocks         ) {
+    if (c.end) return;
+    let table                 = null, head = 0, r = 0, tall = 0;
+    for (const bl of blocks) {
+      if (!bl.row) continue;
+      const own = bl.el.closest("table");
+      if (own !== table) {
+        table = own;
+        const at = Tables.drawnOf(own);
+        head = at ? Tables.headRows(at.shape) : 0;
+        r = at && head ? at.rows.indexOf(bl.el                       ) : 0;
+        tall = 0;
+      }
+      if (r++ < head) tall += bl.h; else if (tall) bl.head = tall;
+    }
+  }
   function keepBlocks(c       , blocks         ) {
     c.blocks = blocks;
     for (const bl of blocks) blockAt.set(bl.el, bl);
@@ -1886,18 +1963,25 @@
         y += h;
       },
       row: (tr) => {
-        const cells = Array.from((tr                       ).cells);
+        const at = Tables.drawnOf(tr.parentElement?.parentElement), r = at ? at.rows.indexOf(tr                       ) : -1;
+        const cells = at?.cells[r] || Array.from((tr                       ).cells);
+        const row = at?.shape.rows[r];
         let h = 0;
-        for (const td of cells) {
-          let s = 9;
-          for (const el of Array.from(td.children)                 ) if (el.classList.contains("d-p")) s += tall(el, wide / cells.length - 12).h;
-          if (s > 9) h = Math.max(h, s);
-        }
-        blocks.push({ y: 0, at: y, lead: 0, lines: [], h, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false });
+        cells.forEach((td, k) => {
+          // Une cellule fusionnée s'étale sur plusieurs rangées : elle n'en grandit aucune.
+          if ((row?.cells[k]?.rows ?? 1) !== 1) return;
+          const pad = at && row ? at.shape.looks[row.cells[k]?.look || 0]?.pad : null;
+          let s = 0;
+          for (const el of Array.from(td.querySelectorAll             (".d-p"))) s += tall(el, at ? Tables.roomOf(at.shape, r, k) : wide / cells.length - 12).h;
+          if (s) h = Math.max(h, s + (pad ? (pad[0] + pad[2]) * px : 9));
+        });
+        if (h && row?.height) h = row.exact ? row.height * px : Math.max(h, row.height * px);
+        blocks.push(rowBlock(tr, y, h));
         y += h;
       },
     });
     c.h = AtelierDocxPages.snap(y);
+    repeatHeads(c, blocks);
     keepBlocks(c, blocks);
   }
 
@@ -1964,18 +2048,19 @@
         for (const x of Array.from(tr.querySelectorAll             (".d-p,[data-ch],[data-c]"))) mark(x);
         // Masquée par la vue, elle non plus ne prend aucune place.
         const at = r.height ? r.top - top - acc : low;
-        blocks.push({ y: 0, at, lead: 0, lines: [], h: r.height, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false });
+        blocks.push(rowBlock(tr, at, r.height));
         low = at + r.height;
       },
       gap: (g) => passed(g, 0),
     });
     const h = AtelierDocxPages.snap(all.height - acc);
+    repeatHeads(c, blocks);
     const was = c.blocks;
     const near = (x        , y        ) => Math.abs(x - y) < 0.02;
     const same = near(h, c.h) && was.length === blocks.length && blocks.every((bl, i) => {
       const o = was[i], A = bl.lines, B = o.lines;
       if (!near(bl.at, o.at) || !near(bl.h, o.h) || !near(bl.lead, o.lead) || A.length !== B.length || bl.num !== o.num || bl.next !== o.next || bl.whole !== o.whole
-        || bl.loose !== o.loose || bl.fresh !== o.fresh || bl.tail !== o.tail || String(bl.forced || "") !== String(o.forced || "")) return false;
+        || bl.loose !== o.loose || bl.fresh !== o.fresh || bl.tail !== o.tail || !near(bl.head || 0, o.head || 0) || String(bl.forced || "") !== String(o.forced || "")) return false;
       for (let k = 0; k < A.length; k++) if (!near(A[k], B[k])) return false;
       return true;
     });
@@ -1999,6 +2084,7 @@
       c.h = AtelierDocxPages.snap(c.h * k);
       for (const bl of c.blocks) {
         bl.at *= k; bl.lead *= k; bl.h *= k; bl.lh *= k; bl.before *= k;
+        if (bl.head) bl.head *= k;
         const L = bl.lines            ;
         for (let i = 0; i < L.length; i++) L[i] *= k;
       }
@@ -2041,7 +2127,7 @@
       c.add = 0;
       for (; i < got.cuts.length && got.cuts[i].b < end; i++) {
         const g = got.cuts[i];
-        c.cuts.push({ b: g.b - c.from, line: g.line, h: g.h });
+        c.cuts.push({ ...g, b: g.b - c.from });
         c.add += g.h;
       }
       sum += c.add;
@@ -2162,7 +2248,8 @@
     if (host?.tagName === "TR") {
       const tr = document.createElement("tr");
       tr.className = "d-gap";
-      tr.innerHTML = `<td colspan="99" style="padding:0;border:0"><div style="height:${h}px"></div></td>`;
+      const cols = Tables.drawnOf(host.closest("table"))?.shape.grid.length || 99;
+      tr.innerHTML = `<td colspan="${cols}" style="padding:0;border:0"><div style="height:${h}px"></div></td>`;
       return tr;
     }
     const g = document.createElement(host ? "div" : "span");
@@ -2194,8 +2281,12 @@
     }
     drop.push(...c.gaps.slice(j));
     if (!drop.length && !add.length) return moved;
+    // Tableaux où un saut de feuille arrive ou s'en va : leurs fusions s'y coupent.
+    const split = new Set         ();
+    const splits = (row             ) => { const t = row.tagName === "TR" && row.closest("table"); if (t) split.add(t); };
     for (const g of drop) {
       const parent = g.el.parentNode;
+      splits(g.el);
       g.el.remove();
       if (g.line) { parent?.normalize(); hurt(c.blocks[g.b]?.el); }
     }
@@ -2211,9 +2302,10 @@
         const rest = at.at ? (at.node        ).splitText(at.at) : at.node;
         rest.parentNode .insertBefore(el, rest);
         hurt(bl.el);
-      } else bl.host.before(el);
+      } else { bl.host.before(el); splits(el); }
       keep.push({ el, b: w.b, line: w.line, h: w.h });
     }
+    for (const t of split) Tables.respan(t, hides());
     c.gaps = keep.sort((x, y) => x.b - y.b || x.line - y.line);
     return true;
   }
@@ -2513,7 +2605,39 @@
       if (text !== null && f.textContent !== text) f.textContent = text;
     }
   }
-  /** Feuilles remplies (en-tête et pied répétés), et ce qu'elles montrent. */
+  /** Copie à montrer sur une feuille : rien ne s'y modifie, rien ne s'y retrouve. */
+  function copyOf                   (el   )    {
+    const c = el.cloneNode(true)     ;
+    for (const x of [c, ...Array.from(c.querySelectorAll("[contenteditable],[data-idx]"))]) { x.removeAttribute("contenteditable"); x.removeAttribute("data-idx"); }
+    return c;
+  }
+  /** En-tête d'un tableau, prêt à répéter en haut d'une feuille ; refait à chaque mise en page. */
+  const headCopies = new WeakMap                                                         ();
+  function headCopy(table                  ) {
+    const had = headCopies.get(table);
+    if (had?.pass === passes) return had;
+    const at = Tables.drawnOf(table) ;
+    const t = table.cloneNode(false)                    ;
+    const group = table.querySelector(":scope > colgroup");
+    if (group) t.append(group.cloneNode(true));
+    t.append(...at.rows.slice(0, Tables.headRows(at.shape)).map((tr) => copyOf(tr)));
+    const el = document.createElement("div");
+    el.className = "d-head";
+    el.append(t);
+    const out = { pass: passes, el, sig: el.outerHTML };
+    headCopies.set(table, out);
+    return out;
+  }
+  /** Tableaux dont l'en-tête se répète, par feuille, parmi les morceaux éveillés. */
+  function headsBySheet(stride        )                                {
+    const out = new Map                          ();
+    for (const c of chunks) if (!c.off) for (const g of c.cuts) if (g.head) {
+      const bl = c.blocks[g.b];
+      out.set(Math.floor((pageY(c, bl.at) - g.head + 1) / stride), bl.el.closest("table") );
+    }
+    return out;
+  }
+  /** Feuilles remplies (en-tête et pied de page, en-tête de tableau), et ce qu'elles montrent. */
   const filled = new Map                     ();
   let pinned                = [];
   let zoneSig = "", sheetSig = "";
@@ -2547,22 +2671,27 @@
     const [a, b] = viewSpan();
     const from = far === Infinity ? 0 : Math.max(0, Math.floor((a - far) / stride));
     const to = far === Infinity ? sheets.childElementCount - 1 : Math.min(sheets.childElementCount - 1, Math.floor((b + far) / stride));
-    const near = new Set         ();
+    const near = new Set         (), fresh                = [];
+    const heads = headsBySheet(stride);
     // La première feuille porte les vrais, qu'on peut modifier.
-    for (let k = Math.max(1, from); pinned.length && k <= to; k++) {
+    for (let k = Math.max(1, from); (pinned.length || heads.size) && k <= to; k++) {
       const sh = sheets.children[k]               ;
       near.add(sh);
-      if (filled.get(sh) === zoneSig) continue;
-      filled.set(sh, zoneSig);
+      const table = heads.get(k), head = table && headCopy(table);
+      const sig = head ? `${zoneSig}|${ptPx}|${head.sig}` : zoneSig;
+      if (filled.get(sh) === sig) continue;
+      filled.set(sh, sig);
       sh.replaceChildren(...pinned.map((z) => {
-        const c = z.cloneNode(true)               ;
-        c.removeAttribute("contenteditable");
-        c.querySelectorAll("[contenteditable]").forEach((x) => x.removeAttribute("contenteditable"));
-        c.querySelectorAll("[data-idx]").forEach((x) => x.removeAttribute("data-idx"));
+        const c = copyOf(z);
         pageFields(c, k + 1, pageCount);
         return c;
       }));
+      if (head) fresh.push(sh.appendChild(head.el.cloneNode(true)               ));
     }
+    // Un tableau commence un demi-filet au-dessus de sa première rangée : sans
+    // lui, le bas de l'en-tête tombe juste sur le haut de la rangée qui suit.
+    const over = fresh.map((el) => el.querySelector("tr") .getBoundingClientRect().top - el.getBoundingClientRect().top);
+    fresh.forEach((el, k) => { if (over[k]) (el.firstElementChild               ).style.marginTop = `${-over[k]}px`; });
     for (const sh of Array.from(filled.keys())) if (!near.has(sh)) { sh.replaceChildren(); filled.delete(sh); }
   }
 
@@ -2573,7 +2702,10 @@
     const old = byRank[idx];
     if (!old || !old.isConnected) { scheduleLines(); return; }
     const c = chunkOf(old), bl = blockAt.get(old);
-    const same = !quick && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
+    // Une rangée d'en-tête a des copies sur les feuilles suivantes : une passe les refait.
+    const table = old.closest("table"), at = Tables.drawnOf(table);
+    const copied = !!table && !!at && headCopies.has(table) && at.rows.slice(0, Tables.headRows(at.shape)).some((tr) => tr.contains(old));
+    const same = !quick && !copied && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
     const next = renderPara(idx);
     keepFigures([old], next);
     if (!c?.off) loadFigures(next);
@@ -4569,6 +4701,8 @@
     view = next;
     document.body.classList.remove("v-revue", "v-final", "v-original");
     document.body.classList.add(`v-${view}`);
+    // Une fusion se compte en rangées montrées.
+    for (const t of Array.from(paper.querySelectorAll("table.d-w"))) Tables.respan(t, hides());
     const label = VIEW_LABEL[view];
     const dv = $("ddView").firstElementChild               ;
     if (dv.textContent !== label) dv.textContent = label;
@@ -4874,7 +5008,10 @@
   /** Les mots d'un geste de plusieurs suivis : son nom, ce que font ✕ et ✓, et
    *  ce qui s'est passé ensuite. */
   function gestureOf(c        )                                                                               {
-    if (isMove(c)) return { name: "Figure déplacée", no: "Remettre à sa place", yes: "Accepter le déplacement", refused: "Figure remise à sa place", accepted: "Déplacement accepté" };
+    if (isMove(c)) {
+      const table = isTableMove(c);
+      return { name: table ? "Tableau déplacé" : "Figure déplacée", no: "Remettre à sa place", yes: "Accepter le déplacement", refused: table ? "Tableau remis à sa place" : "Figure remise à sa place", accepted: "Déplacement accepté" };
+    }
     // Le moteur dit « tableau », « ligne de tableau » ou « 3 lignes de tableau ».
     const lead = changeById().get(c.group ) , n = parseInt(lead.text, 10) || 1, gone = lead.kind === "row-del";
     const what = lead.text === "tableau" ? "tableau" : n > 1 ? "lignes" : "ligne", end = what === "lignes" ? "es" : what === "ligne" ? "e" : "";
@@ -5770,10 +5907,12 @@
     markCur();
   }
   /** Les passages d'une modification dans la page ; pour des rangées ajoutées
-   *  ou barrées d'un geste, ceux de toutes leurs cellules. */
+   *  ou barrées d'un geste, ceux de toutes leurs cellules ; pour un tableau
+   *  déplacé, ceux de sa nouvelle place. */
   function passagesOf(id        )                {
     const P = model .paragraphs, w = where(), c = changeMap.get(id), out                = [];
-    const ids = new Set(c && isRows(c) ? model .changes.filter((x) => x.group === c.group).map((x) => x.id) : [id]);
+    const mates = c && (isRows(c) || isTableMove(c)) ? model .changes.filter((x) => x.group === c.group && (isRows(c) || /ins$/.test(x.kind))) : [];
+    const ids = new Set(mates.length ? mates.map((x) => x.id) : [id]);
     const at = Array.from(ids, (x) => w.ch.get(x)?.idx).filter((k)              => k !== undefined);
     const last = Math.max(...at), has = (x                    ) => x !== undefined && ids.has(x);
     // Une modification peut courir sur plusieurs paragraphes de suite.

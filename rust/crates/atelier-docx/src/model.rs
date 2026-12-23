@@ -386,7 +386,7 @@ impl Sheet {
             captions: crate::figure::caption_styles(styles),
             offered,
             next,
-            tables: TableStyles::read(styles),
+            tables: TableStyles::read(styles, &crate::layout::Theme::read(theme)),
         }
     }
 
@@ -478,6 +478,8 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
         }
     }
 
+    // Le style d'un tableau règle aussi le texte de ses cellules.
+    let texts: HashMap<roxmltree::NodeId, crate::layout::Partial> = table_nodes.iter().flat_map(|t| tables::texts(*t, &sheet.tables)).collect();
     let mut paragraphs = Vec::new();
     // Conteneur de chaque paragraphe : une figure et sa légende partagent le leur.
     let mut parents: Vec<Option<roxmltree::NodeId>> = Vec::new();
@@ -574,7 +576,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             text,
             mark: mark_of(ppr, &segments, styles),
             segments,
-            look: styles.paragraph(p),
+            look: styles.paragraph_in(p, if texts.is_empty() { None } else { p.ancestors().find(|n| is_w(*n, "tc")).and_then(|tc| texts.get(&tc.id())) }),
             shapes,
             figure: None,
         });

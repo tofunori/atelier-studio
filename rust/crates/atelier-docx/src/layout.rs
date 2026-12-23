@@ -70,8 +70,10 @@ pub struct Look {
     pub contextual: bool,
 }
 
-#[derive(Clone, Debug, Default)]
-struct Partial {
+/// Ce que dit un style, ou un paragraphe, de sa mise en page : le reste vient
+/// de ce qu'il recouvre.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Partial {
     align: Option<String>,
     before: Option<f32>,
     after: Option<f32>,
@@ -88,7 +90,7 @@ struct Partial {
     run: Run,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Line {
     Auto(f32),
     Exact(f32),
@@ -96,7 +98,7 @@ enum Line {
 }
 
 /// Propriétés de caractère héritables.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Run {
     pub b: Option<bool>,
     pub i: Option<bool>,
@@ -116,7 +118,7 @@ impl Run {
 }
 
 impl Partial {
-    fn over(&mut self, o: &Partial) {
+    pub(crate) fn over(&mut self, o: &Partial) {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
@@ -186,9 +188,24 @@ fn on(n: Option<Node>) -> Option<bool> {
 
 /// Polices du thème (`minorHAnsi`, `majorHAnsi`).
 #[derive(Default)]
-struct Theme {
+pub(crate) struct Theme {
     major: Option<String>,
     minor: Option<String>,
+}
+
+impl Theme {
+    pub(crate) fn read(theme_xml: Option<&str>) -> Theme {
+        let Some(t) = theme_xml.and_then(|t| xml::parse(t).ok()) else { return Theme::default() };
+        let face = |tag: &str| {
+            t.descendants()
+                .find(|n| n.tag_name().name() == tag)
+                .and_then(|f| f.children().find(|c| c.tag_name().name() == "latin"))
+                .and_then(|l| l.attribute("typeface"))
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        Theme { major: face("majorFont"), minor: face("minorFont") }
+    }
 }
 
 fn run_of(rpr: Option<Node>, theme: &Theme) -> Run {
@@ -209,7 +226,7 @@ fn run_of(rpr: Option<Node>, theme: &Theme) -> Run {
     }
 }
 
-fn partial_of(ppr: Option<Node>, rpr: Option<Node>, theme: &Theme) -> Partial {
+pub(crate) fn partial_of(ppr: Option<Node>, rpr: Option<Node>, theme: &Theme) -> Partial {
     let mut p = Partial { run: run_of(rpr, theme), ..Default::default() };
     let Some(n) = ppr else { return p };
     p.align = w_child(n, "jc").and_then(|j| w_attr(j, "val")).map(|v| {
@@ -265,19 +282,7 @@ pub struct Styles {
 
 impl Styles {
     pub fn parse(styles_xml: Option<&str>, theme_xml: Option<&str>, numbering_xml: Option<&str>) -> Styles {
-        let mut theme = Theme::default();
-        if let Some(t) = theme_xml.and_then(|t| xml::parse(t).ok()) {
-            let face = |tag: &str| {
-                t.descendants()
-                    .find(|n| n.tag_name().name() == tag)
-                    .and_then(|f| f.children().find(|c| c.tag_name().name() == "latin"))
-                    .and_then(|l| l.attribute("typeface"))
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            };
-            theme.major = face("majorFont");
-            theme.minor = face("minorFont");
-        }
+        let theme = Theme::read(theme_xml);
         let mut out = Styles { lists: Lists::parse(numbering_xml, &|rpr| run_of(rpr, &theme)), ..Styles::default() };
         let Some(doc) = styles_xml.and_then(|s| xml::parse(s).ok()) else {
             out.theme_fonts(theme);
@@ -417,9 +422,19 @@ impl Styles {
 
     /// Apparence d'un paragraphe (`w:p`).
     pub fn paragraph(&self, p: Node) -> Look {
+        self.paragraph_in(p, None)
+    }
+
+    /// Comme [`Styles::paragraph`], dans une cellule dont le style de tableau
+    /// règle le texte (`cell`) : il passe devant les valeurs par défaut du
+    /// document, et derrière le style du paragraphe.
+    pub(crate) fn paragraph_in(&self, p: Node, cell: Option<&Partial>) -> Look {
         let ppr = w_child(p, "pPr");
         let direct = NumPr::read(ppr).unwrap_or_default().id;
         let mut acc = self.defaults.clone();
+        if let Some(c) = cell {
+            acc.over(c);
+        }
         if let Some(s) = self.style_of(ppr) {
             // Une liste retirée à la main emporte ses retraits.
             acc.over(&self.chain(s, direct != Some(0)));

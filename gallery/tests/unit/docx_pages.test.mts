@@ -130,6 +130,34 @@ test("une rangée de tableau passe entière, avec ou sans saut forcé avant elle
   assert.deepEqual(cutsOf(run([{n: 1, tail: true}, {n: 0, h: 30, row: true}])), [[1, 0]]);
 });
 
+test("l'en-tête d'un tableau se répète en haut de chaque feuille, sauf après un saut voulu", () => {
+  // Une rangée d'en-tête de 40 px, puis trente rangées de 90.
+  const table = (more: Spec = {}) => [{n: 0, h: 40, row: true, ...more}, ...Array.from({length: 30}, () => ({n: 0, h: 90, row: true, head: 40}))];
+  const r = run(table());
+  assert.deepEqual(cutsOf(r), [[9, 0], [17, 0], [25, 0]]);
+  assert.deepEqual(Array.from(r.cuts, (c) => c.head), [40, 40, 40]);
+  r.cuts.forEach((c, k) => assert.equal(r.blocks[c.b].y + r.shift[c.b], TOP(k + 1) + 40));
+  // La première rangée chassée par le texte d'avant n'a rien à répéter.
+  const pushed = run([{n: 32}, ...table()]);
+  assert.deepEqual([cutsOf(pushed)[0], pushed.cuts[0].head], [[1, 0], undefined]);
+  // Un saut voulu au milieu d'un tableau : Word ne répète pas l'en-tête.
+  const forced = run([{n: 0, h: 40, row: true}, {n: 1, tail: true}, {n: 0, h: 90, row: true, head: 40}]);
+  assert.deepEqual([cutsOf(forced), forced.cuts[0].head], [[[2, 0]], undefined]);
+  // Un en-tête qui ne laisse pas de place à la rangée ne se répète pas.
+  const tall = run([{n: 0, h: 500, row: true}, {n: 0, h: 400, row: true, head: 500}]);
+  assert.deepEqual([cutsOf(tall), tall.cuts[0].head], [[[1, 0]], undefined]);
+});
+
+test("une légende gardée avec son tableau part avec sa première rangée", () => {
+  const rows = (next = false) => Array.from({length: 4}, () => ({n: 0, h: 60, row: true, next}));
+  assert.deepEqual(cutsOf(run([{n: 31}, {n: 1, next: true}, ...rows()])), [[1, 0]]);
+  // Toutes ses rangées gardées avec la suivante, le tableau ne se coupe pas…
+  assert.deepEqual(cutsOf(run([{n: 26}, {n: 1, next: true}, ...rows(true), {n: 2}])), [[1, 0]]);
+  // … à moins de dépasser une feuille : il se coupe alors comme un autre.
+  const long = run([{n: 5}, ...Array.from({length: 30}, () => ({n: 0, h: 60, row: true, next: true, head: 0}))]);
+  assert.deepEqual(cutsOf(long), [[12, 0], [25, 0]]);
+});
+
 test("une rangée ou une image plus haute que la feuille déborde sans tout bloquer", () => {
   const r = run([{n: 3}, {n: 0, h: 1500, row: true}, {n: 3}]);
   assert.deepEqual(cutsOf(r), [[1, 0]]);
@@ -172,8 +200,11 @@ function anyDocument(seed: number, size: number): Spec[] {
   let box = 1;
   while (specs.length < size) {
     if (r() < 0.05) {
+      // Un tableau : la moitié répètent leur première rangée, certains tiennent d'un bloc.
       box++;
-      for (let k = Math.floor(r() * 12) + 1; k > 0; k--) specs.push({n: 0, h: 20 + Math.floor(r() * 80), row: true, box});
+      const first = 20 + Math.floor(r() * 80), again = r() < 0.5, held = r() < 0.3;
+      specs.push({n: 0, h: first, row: true, box, next: held});
+      for (let k = Math.floor(r() * 24); k > 0; k--) specs.push({n: 0, h: 20 + Math.floor(r() * 80), row: true, box, head: again ? first : 0, next: held});
       continue;
     }
     const n = r() < 0.04 ? 0 : 1 + Math.floor(r() * r() * 14);
@@ -207,6 +238,12 @@ test("sur des documents tirés au hasard, chaque ligne tient dans sa feuille et 
     for (let i = 1; i < r.cuts.length; i++) {
       const a = r.cuts[i - 1], z = r.cuts[i];
       assert.ok(a.b < z.b || (a.b === z.b && a.line < z.line), `graine ${seed} : coupures en désordre`);
+    }
+    // Une rangée qui ouvre une feuille laisse la place de l'en-tête répété, et rien de plus.
+    for (const c of r.cuts) {
+      const bl = r.blocks[c.b], top = bl.y + r.shift[c.b];
+      if (bl.row) assert.ok(Math.abs(top - TOP(Math.floor(top / STRIDE)) - (c.head || 0)) < 0.02, `graine ${seed} : rangée mal posée`);
+      if (c.head) assert.equal(c.head, bl.head);
     }
     // L'espace avant (12) et le demi-interligne (2) peuvent mordre sur la marge du bas.
     assert.ok(r.cuts.every((c) => c.h >= 224 - 12 - 2.02), `graine ${seed} : intervalle trop court`);

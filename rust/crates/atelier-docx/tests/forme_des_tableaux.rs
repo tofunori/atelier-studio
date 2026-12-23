@@ -181,3 +181,38 @@ fn hauteur_en_tete_et_tableau_imbrique() {
     assert_eq!((m.tables.len(), last.cell), (3, Some([2, 0, 0])));
     assert_eq!(m.tables[2].grid, [150.0]);
 }
+
+/// Un document dont le texte respire (8 points après, interligne 1,08) et
+/// deux styles de tableau qui règlent aussi le leur.
+const TEXTS: &str = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Aptos"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Corps"><w:name w:val="Corps"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="120"/></w:pPr><w:rPr><w:color w:val="1F3864"/></w:rPr></w:style>
+<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>
+<w:style w:type="table" w:styleId="Grille"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>
+<w:style w:type="table" w:styleId="Accent"><w:name w:val="Accent"/><w:basedOn w:val="Grille"/><w:rPr><w:sz w:val="20"/></w:rPr>
+<w:tblStylePr w:type="firstRow"><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr></w:tblStylePr>
+<w:tblStylePr w:type="firstCol"><w:rPr><w:b/></w:rPr></w:tblStylePr></w:style>
+</w:styles>"#;
+
+#[test]
+fn le_style_du_tableau_regle_le_texte_de_ses_cellules() {
+    let styled = |id: &str, corps: &str| {
+        let para = |t: &str| format!("<w:tc><w:p>{corps}<w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+        let rows: Vec<String> = (0..2).map(|r| row("", &[para(&format!("a{r}")), para(&format!("b{r}"))])).collect();
+        let look = r#"<w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/>"#;
+        let m = doc(&[tbl(&format!("<w:tblStyle w:val=\"{id}\"/>{look}"), &[2000, 2000], &rows)], &[("word/styles.xml", TEXTS)]).model().unwrap();
+        m.paragraphs.into_iter().map(|p| p.look).collect::<Vec<_>>()
+    };
+    // Avant, a0, b0, a1, b1, puis le vide qui ferme.
+    let grid = styled("Grille", "");
+    assert_eq!([&grid[0], &grid[1], &grid[5]].map(|l| (l.after, l.line.map(|v| (v * 100.0).round()))), [(Some(8.0), Some(108.0)), (Some(0.0), Some(100.0)), (Some(8.0), Some(108.0))]);
+    let accent = styled("Accent", "");
+    let said = |l: &atelier_docx::layout::Look| (l.b, l.color.clone(), l.align.clone(), l.size, l.after);
+    let head = |b| (Some(b), Some("FFFFFF".to_string()), Some("center".to_string()), Some(10.0), Some(0.0));
+    assert_eq!([said(&accent[1]), said(&accent[2])], [head(true), head(true)]);
+    assert_eq!([said(&accent[3]), said(&accent[4])], [(Some(true), None, None, Some(10.0), Some(0.0)), (None, None, None, Some(10.0), Some(0.0))]);
+    // Le style du paragraphe passe devant celui du tableau.
+    let corps = styled("Accent", "<w:pPr><w:pStyle w:val=\"Corps\"/></w:pPr>");
+    assert_eq!(said(&corps[2]), (Some(true), Some("1F3864".into()), Some("center".into()), Some(10.0), Some(6.0)));
+}

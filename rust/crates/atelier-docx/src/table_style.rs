@@ -1,7 +1,9 @@
-//! Styles de tableau (`w:style w:type="table"`) : bordures, trame, marges et
-//! alignement que donnent un style, ses parents et ses formats conditionnels
-//! (première ligne, lignes alternées, coins), selon la place de la cellule.
+//! Styles de tableau (`w:style w:type="table"`) : bordures, trame, marges,
+//! alignement et texte que donnent un style, ses parents et ses formats
+//! conditionnels (première ligne, lignes alternées, coins), selon la place de
+//! la cellule.
 
+use crate::layout::{Partial, Theme, partial_of};
 use crate::xml::{self, is_w, w_attr, w_child, w_in};
 use roxmltree::Node;
 use serde::Serialize;
@@ -207,10 +209,12 @@ struct Layer {
     fill: Option<Option<String>>,
     valign: Option<&'static str>,
     pad: Pad,
+    /// Paragraphes et caractères : espacement, gras, couleur.
+    text: Partial,
 }
 
 impl Layer {
-    fn read(n: Node) -> Layer {
+    fn read(n: Node, theme: &Theme) -> Layer {
         let (tbl, tc) = (w_child(n, "tblPr"), w_child(n, "tcPr"));
         let mut around = pad(w_in(tbl, "tblCellMar"));
         around.iter_mut().zip(pad(w_in(tc, "tcMar"))).for_each(|(a, b)| *a = b.or(*a));
@@ -220,6 +224,7 @@ impl Layer {
             fill: fill(w_in(tc, "shd")).or_else(|| fill(w_in(tbl, "shd"))),
             valign: valign(tc),
             pad: around,
+            text: partial_of(w_child(n, "pPr"), w_child(n, "rPr"), theme),
         }
     }
 
@@ -230,6 +235,7 @@ impl Layer {
         self.fill = o.fill.clone().or(self.fill.take());
         self.valign = o.valign.or(self.valign);
         self.pad.iter_mut().zip(o.pad).for_each(|(a, b)| *a = b.or(*a));
+        self.text.over(&o.text);
     }
 }
 
@@ -288,6 +294,22 @@ impl TableStyle {
         any(&self.whole.cell) || self.when.values().any(|l| any(&l.cell) || any(&l.table))
     }
 
+    /// Règle-t-il aussi le texte de ses cellules ?
+    pub(crate) fn writes(&self) -> bool {
+        let none = Partial::default();
+        self.whole.text != none || self.when.values().any(|l| l.text != none)
+    }
+
+    /// Ce que le style donne au texte d'une cellule.
+    pub(crate) fn text(&self, uses: Uses, at: &Spot) -> Partial {
+        let bands = self.bands.map(|b| b.filter(|n| *n > 0).unwrap_or(1));
+        let mut out = self.whole.text.clone();
+        for layer in WHEN.iter().filter(|w| zone(w, uses, bands, at).is_some()).filter_map(|w| self.when.get(w)) {
+            out.over(&layer.text);
+        }
+        out
+    }
+
     pub(crate) fn cell(&self, uses: Uses, at: &Spot) -> Styled {
         let bands = self.bands.map(|b| b.filter(|n| *n > 0).unwrap_or(1));
         let all = [0..at.height, 0..at.width];
@@ -314,7 +336,7 @@ pub(crate) struct TableStyles {
 }
 
 impl TableStyles {
-    pub(crate) fn read(styles_xml: Option<&str>) -> TableStyles {
+    pub(crate) fn read(styles_xml: Option<&str>, theme: &Theme) -> TableStyles {
         let mut out = TableStyles::default();
         let Some(doc) = styles_xml.and_then(|s| xml::parse(s).ok()) else { return out };
         for st in doc.root_element().children().filter(|n| is_w(*n, "style") && w_attr(*n, "type") == Some("table")) {
@@ -324,7 +346,7 @@ impl TableStyles {
             }
             let tblpr = w_child(st, "tblPr");
             let band = |name| w_in(tblpr, name).and_then(|n| w_attr(n, "val")).and_then(|v| v.parse().ok());
-            let when = st.children().filter(|n| is_w(*n, "tblStylePr")).filter_map(|n| Some((*WHEN.iter().find(|w| Some(**w) == w_attr(n, "type"))?, Layer::read(n)))).collect();
+            let when = st.children().filter(|n| is_w(*n, "tblStylePr")).filter_map(|n| Some((*WHEN.iter().find(|w| Some(**w) == w_attr(n, "type"))?, Layer::read(n, theme)))).collect();
             out.order.push(id.to_string());
             out.by_id.insert(
                 id.to_string(),
@@ -335,7 +357,7 @@ impl TableStyles {
                         align: align(tblpr),
                         indent: w_in(tblpr, "tblInd").and_then(length),
                         bands: [band("tblStyleRowBandSize"), band("tblStyleColBandSize")],
-                        whole: Layer::read(st),
+                        whole: Layer::read(st, theme),
                         when,
                     },
                 },

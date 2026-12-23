@@ -191,7 +191,9 @@ body.blanche #sheets .sheet{background:var(--doc-paper);color:var(--doc-ink)}
 #sheets .d-p{position:relative;white-space:pre-wrap;min-height:0}
 #paper.pg .d-gap{display:inline-block;width:100%;vertical-align:top;pointer-events:none;user-select:none;-webkit-user-select:none}
 #paper.pg div.d-gap{display:block}
-body.blanche #paper .d-p.ink{color:var(--ink)}
+body.blanche :is(#paper,#sheets) .d-p.ink{color:var(--ink)}
+/* En-tête d'un tableau, répété en haut des feuilles qu'il traverse. */
+#sheets .d-head{position:absolute;top:var(--mt,0);left:var(--ml,0);right:var(--mr,0)}
 #lnums{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;user-select:none;-webkit-user-select:none;color:var(--text-muted);font-family:"Times New Roman",serif}
 body.blanche #lnums{color:var(--doc-ink)}
 #lnums span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}
@@ -241,6 +243,19 @@ body.v-revue .d-num.mark-del::before{text-decoration:line-through}
 table.d-t{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:13px}
 table.d-t td{border:1px solid color-mix(in srgb,currentColor 22%,transparent);padding:4px 8px;vertical-align:top}
 table.d-t .d-p{margin:0;min-height:1.5em;line-height:1.5}
+/* À la forme du document (docx_tables.ts) : largeurs, bordures et trames viennent de lui, en style de chaque case. `--d-tint`, `--d-fill` : part de ses couleurs sur la page, entière sur papier blanc. */
+table.d-t.d-w{table-layout:fixed;border-collapse:collapse;margin:0;font-size:inherit}
+table.d-t.d-w td{border:0;padding:0}
+table.d-w td.d-cov{display:none}
+:is(#paper,#sheets) td:is(.d-cov,.d-under)>.d-p{display:none}
+table.d-w .d-x{overflow:hidden}
+:root:not([data-scheme="light"]) body:not(.blanche){--d-tint:40%;--d-fill:16%;--d-rule:color-mix(in srgb,currentColor 55%,transparent)}
+/* Trame sombre : le texte « automatique » passe au blanc, comme dans Word. */
+body.blanche td.d-ondark .d-p:not(.ink){color:#fff}
+/* Rangée ajoutée ou barrée en suivi : la teinte de son auteur, par-dessus la trame. */
+body.v-revue td.d-rev{--d-rev:color-mix(in srgb,var(--rev-color) 9%,transparent);background-image:linear-gradient(var(--d-rev),var(--d-rev))}
+/* Une trame couvre la sélection peinte sous la page : le texte prend la sienne. */
+#paper.pg td.d-fill{--sel-bg:var(--doc-sel)}
 #paper.pg>.d-k .d-p.changed:not(.d-num)::before,table.d-t .d-p.changed:not(.d-num)::before{display:none}
 /* Suivis : l'ajout souligné finement à la teinte de son auteur, la
    suppression barrée et fondue dans le papier. */

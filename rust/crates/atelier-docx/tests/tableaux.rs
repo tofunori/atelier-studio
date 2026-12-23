@@ -253,6 +253,10 @@ fn en_suivi_la_ligne_barree_ne_barre_pas_la_cellule_qui_continue() {
     let m = d.model().unwrap();
     let struck: Vec<&str> = m.changes.iter().filter(|c| c.author == "Thierry" && c.kind == "del").map(|c| c.text.as_str()).collect();
     assert_eq!(struck, ["b", "c"]);
+    // La Lecture montre déjà la cellule là où l'acceptation la mettra.
+    let away: Vec<&str> = m.paragraphs.iter().filter(|p| p.no_read).map(|p| p.text.as_str()).collect();
+    assert_eq!(away.len(), 2, "{away:?}");
+    assert!(m.paragraphs.iter().any(|p| p.text == "a" && !p.no_read));
     let row = m.changes.iter().find(|c| c.kind == "row-del").unwrap().id;
     // Refusée, rien n'a bougé ; acceptée, le texte passe à la ligne qui reste.
     let mut no = reopen(&d);
