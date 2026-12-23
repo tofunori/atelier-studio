@@ -15,7 +15,7 @@ use crate::model::{DocModel, Segment};
 use crate::picture::{self, Picture};
 use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
-use crate::{Docx, Result, Signature, comments, edit, equation, err, link, structure};
+use crate::{Docx, Result, Signature, comments, edit, equation, err, link, recount, structure};
 use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -331,8 +331,25 @@ pub fn place_after(docx: &mut Docx, paragraph: Option<&str>, find: &str, occurre
     place_of(docx, paragraph, find, occurrence.or(first)).map(|(p, _, end)| (p, end))
 }
 
-/// Applique `op` ; `tracked` = suivi des modifications, signé `sig`.
+/// Applique `op` ; `tracked` = suivi des modifications, signé `sig`. Les numéros
+/// de figures, de tableaux et d'équations qu'elle décale suivent, et leurs
+/// renvois avec eux.
 pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result<Value> {
+    // Un extrait n'a qu'un bloc du document : son lot recompte à la fin.
+    if docx.census.is_some() {
+        return play(docx, op, tracked, sig);
+    }
+    let before = recount::trace(docx)?;
+    let edits = docx.edits();
+    let result = play(docx, op, tracked, sig)?;
+    if docx.edits() != edits && recount::trace(docx)? != before {
+        recount::settle(docx)?;
+    }
+    Ok(result)
+}
+
+/// [`apply`], sans recompter : les étapes d'un lot visent le texte d'avant lui.
+pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result<Value> {
     Ok(match op {
         Op::Accept { id } => json!({"decided": review::decide_group(docx, *id, Decision::Accept)?}),
         Op::Reject { id } => json!({"decided": review::decide_group(docx, *id, Decision::Reject)?}),

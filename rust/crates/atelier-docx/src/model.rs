@@ -459,6 +459,14 @@ impl Sheet {
         &self.styles
     }
 
+    /// Le niveau de titre du paragraphe `p` : 0 pour le titre du document, 1 à
+    /// 9 pour ceux du texte.
+    pub(crate) fn level_of(&self, p: roxmltree::Node) -> Option<u8> {
+        let ppr = w_child(p, "pPr")?;
+        let style = w_child(ppr, "pStyle").and_then(|n| w_attr(n, "val")).and_then(|s| self.levels.get(s).copied());
+        style.or_else(|| w_child(ppr, "outlineLvl").and_then(|o| w_attr(o, "val")).and_then(|v| v.parse::<u8>().ok()).filter(|v| *v < 9).map(|v| v + 1))
+    }
+
     /// Ce que le style de son tableau donne au texte d'un paragraphe.
     pub(crate) fn around(&self, p: roxmltree::Node) -> Option<Partial> {
         tables::around(p, &self.tables)
@@ -577,9 +585,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
         let look = styles.paragraph_in(p, if texts.is_empty() { None } else { tables::cell_of(p).and_then(|tc| texts.get(&tc.id())) });
         let ppr = w_child(p, "pPr");
         let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);
-        let heading = style.as_ref().and_then(|s| sheet.levels.get(s).copied()).or_else(|| {
-            ppr.and_then(|n| w_child(n, "outlineLvl")).and_then(|o| w_attr(o, "val")).and_then(|v| v.parse::<u8>().ok()).filter(|v| *v < 9).map(|v| v + 1)
-        });
+        let heading = sheet.level_of(p);
         let mark_change = walk::mark_rev(p).map(|(_, rid, _)| rid);
         if let Some(rid) = mark_change
             && let Some(&i) = acc.by_id.get(&rid) {
