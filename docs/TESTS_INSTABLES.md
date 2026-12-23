@@ -198,13 +198,19 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   job CI `mobile-native` ou sur le Mac.
 - **Propriétaire** : Thierry (proposé). **Échéance** : 2026-11-15, job CI mobile-native ou Mac.
 
-### `zotero.rs:1051` — `add_pdfs_reports_zotero_off`
+### `rust/crates/atelier-workspace/src/zotero.rs` — `add_pdfs_reports_zotero_off`
 
-- **Vu** : run 164 (job 108731485458).
+- **Vu** : run 164 (job 108731485458) ; run 51371051583 (PR #305, job `verify`),
+  le 2026-12-23.
 - **Symptôme** : « error sending request » reçu au lieu de « zotero-off ».
-- **Statut** : ouvert. Probablement une dépendance à l'état du réseau local
-  (un port Zotero joignable ou non) plutôt qu'un réglage simulé.
-- **Propriétaire** : Thierry (proposé). **Échéance** : 2026-11-15.
+- **Cause** : l'essai. Pour simuler Zotero fermé, il ouvrait un port, le
+  relâchait, puis s'y connectait. Un essai voisin, qui demande lui aussi un port
+  libre, pouvait le recevoir entre les deux : la connexion réussissait, puis
+  l'envoi échouait autrement. Aucun lien avec un vrai Zotero.
+- **Statut** : corrigé le 2026-12-23. L'essai garde le port sans jamais écouter :
+  la connexion est refusée et personne ne peut le prendre. Preuve, avec un voisin
+  qui réclame ce port à chaque passage : 40 échecs sur 40 avant, la même erreur,
+  0 sur 40 après ; puis 40 passages réussis sur 40.
 
 ### Vitest — `EnvironmentTeardownError` dans `src/components/chat/turnAnatomy.test.tsx`
 
