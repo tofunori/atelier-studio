@@ -54,7 +54,9 @@ body.ver-under .ver{top:auto;left:0;width:auto;height:var(--ver-h);box-shadow:in
 .duo .ver-g i::before,.duo .ver-g i::after{inset:2px auto auto 0;width:6px;height:6px}
 .duo .ver-g i::after{display:block;left:8px;background:var(--who2)}
 .now .ver-g i::before{inset:.5px;background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-primary)}
-.ver-g svg{position:absolute;left:-2px;top:2px;padding:1px;border-radius:999px;background:var(--surface-panel,var(--bg));color:var(--text-secondary);transition:background-color 120ms ease-out}
+.ver-g svg{position:absolute;left:-1px;top:2px;padding:1px;border-radius:999px;background:var(--surface-panel,var(--bg));color:var(--text-secondary);transition:background-color 120ms ease-out}
+/* Le trait commun des icônes (studio_bar.css), qui ne vise que les boutons et les menus. */
+.ver-g svg :is(path,line,polyline,circle,rect){vector-effect:non-scaling-stroke;stroke-width:var(--icon-stroke,1.25px)}
 .ver-r.sel .ver-g i,.ver-r.sel .ver-g svg,.ver-r:hover .ver-g i,.ver-r:hover .ver-g svg{background:transparent}
 
 .ver-x{flex:1;min-width:0;font-size:12px;line-height:20px}

@@ -90,7 +90,8 @@ function createDocxVersionsApi() {
   const local = (at: string): Date | null => { const d = new Date(at); return at && !Number.isNaN(+d) ? d : null; };
   const dayNo = (d: Date) => Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000);
   const nth = (d: Date) => (d.getDate() === 1 ? "1er" : String(d.getDate()));
-  const clock = (d: Date) => `${two(d.getHours())}:${two(d.getMinutes())}`;
+  /** « 09 h 05 », comme partout dans l'app (src/lib/dateText.ts), sans jamais se couper. */
+  const clock = (d: Date) => `${two(d.getHours())}\u00a0h\u00a0${two(d.getMinutes())}`;
   const inYear = (d: Date, now: Date) => (d.getFullYear() === now.getFullYear() ? "" : ` ${d.getFullYear()}`);
   /** Deux semaines jour par jour, puis mois par mois. */
   const near = (d: Date, now: Date) => dayNo(now) - dayNo(d) < 14;
@@ -98,7 +99,7 @@ function createDocxVersionsApi() {
     const ago = dayNo(now) - dayNo(d);
     return ago === 0 ? "Aujourd’hui" : ago === 1 ? "Hier" : `${DAYS[d.getDay()]} ${nth(d)} ${MONTHS[d.getMonth()]}`;
   }
-  /** Le titre d'une version qu'on regarde : « Hier, 17:40 », « 28 novembre, 14:02 ». */
+  /** Le titre d'une version qu'on regarde : « Hier, 17 h 40 », « 28 novembre, 14 h 02 ». */
   function dated(at: string, now = new Date()): string {
     const d = local(at);
     return d ? `${near(d, now) ? day(d, now) : `${nth(d)} ${MONTHS[d.getMonth()]}${inYear(d, now)}`}, ${clock(d)}` : "";
@@ -106,7 +107,7 @@ function createDocxVersionsApi() {
   /** Dans une phrase : « 21 déc. à 15 h 31 ». */
   function spoken(at: string, now = new Date()): string {
     const d = local(at);
-    return d ? `${nth(d)} ${SHORT[d.getMonth()]}${inYear(d, now)} à ${d.getHours()} h ${two(d.getMinutes())}` : "";
+    return d ? `${nth(d)} ${SHORT[d.getMonth()]}${inYear(d, now)} à ${clock(d)}` : "";
   }
 
   type Section = { label: string; near: boolean; rows: DocxVersion[] };

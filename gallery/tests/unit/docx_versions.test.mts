@@ -42,12 +42,12 @@ test("une nuit de changement d'heure ne décale pas les jours", () => {
 });
 
 test("la date d'une version se lit comme on la dit", () => {
-  assert.equal(dated("2026-12-23T16:05:00Z", NOW), "Aujourd’hui, 11:05");
-  assert.equal(dated("2026-12-22T22:40:00Z", NOW), "Hier, 17:40");
-  assert.equal(dated("2026-11-28T19:02:00Z", NOW), "28 novembre, 14:02");
-  assert.equal(dated("2025-11-01T18:02:00Z", NOW), "1er novembre 2025, 14:02");
-  assert.equal(spoken("2026-12-21T20:31:00Z", NOW), "21 déc. à 15 h 31");
-  assert.equal(spoken("2025-12-21T14:05:00Z", NOW), "21 déc. 2025 à 9 h 05");
+  assert.equal(dated("2026-12-23T16:05:00Z", NOW), "Aujourd’hui, 11\u00a0h\u00a005");
+  assert.equal(dated("2026-12-22T22:40:00Z", NOW), "Hier, 17\u00a0h\u00a040");
+  assert.equal(dated("2026-11-28T19:02:00Z", NOW), "28 novembre, 14\u00a0h\u00a002");
+  assert.equal(dated("2025-11-01T18:02:00Z", NOW), "1er novembre 2025, 14\u00a0h\u00a002");
+  assert.equal(spoken("2026-12-21T20:31:00Z", NOW), "21 déc. à 15\u00a0h\u00a031");
+  assert.equal(spoken("2025-12-21T14:05:00Z", NOW), "21 déc. 2025 à 09\u00a0h\u00a005");
   assert.equal(dated("", NOW) + spoken("n'importe quoi", NOW), "");
 });
 
@@ -154,7 +154,7 @@ test("la liste se lit d'un coup : maintenant, puis les versions, par jour", asyn
     version("2025-03-04T15:00:00Z", {name: "Premier jet", counts: {}}),
     version("2025-03-02T15:00:00Z", {kind: "dehors", hands: [outside("Thierry")], from: ""}),
   ]);
-  assert.deepEqual(b.lines(), ["> Maintenant", "— Aujourd’hui", "Claude | 00:05 | 3 retouches", "Reçue de Marie <Roy> | 00:04 | 21 modifications, 7 commentaires",
+  assert.deepEqual(b.lines(), ["> Maintenant", "— Aujourd’hui", "Claude | 00 h 05 | 3 retouches", "Reçue de Marie <Roy> | 00 h 04 | 21 modifications, 7 commentaires",
     "— Mars 2025", "Premier jet | 4 mars | Toi, fin de séance", "Document d’origine | 2 mars | Sans suivi ni commentaire"]);
   assert.deepEqual(b.items().map((el) => el.querySelector("svg")?.dataset.i || ""), ["", "right", "got", "tag", "got"]);
   assert.deepEqual(b.asked(), ["liste 200"]);
@@ -169,7 +169,7 @@ test("cliquer une version la montre ; la barre dit laquelle, et offre d'y reveni
   await b.click(b.items()[2]);
   assert.deepEqual(b.asked(), [`montre ${old.rev} changes`]);
   assert.equal(b.$("#bar").hidden, false);
-  assert.equal(b.words(b.$("#bar h1")), "Aujourd’hui, 00:05");
+  assert.equal(b.words(b.$("#bar h1")), "Aujourd’hui, 00 h 05");
   assert.equal(b.words(b.$("#bar .qui")), "Claude, 3 retouches");
   assert.equal(b.words(b.$("#bar .cnt")), "Texte inchangé");
   b.panel.count(-1, 3);
@@ -196,7 +196,7 @@ test("cliquer une version la montre ; la barre dit laquelle, et offre d'y reveni
 test("un travail dans Word se déplie enregistrement par enregistrement", async (t) => {
   const word = version(today(0, 7), {kind: "dehors", hands: [outside("Thierry")], label: "Word", steps: 2, changes: 4});
   const b = await bench(t, [version(today(0, 9), {current: true}), word, version(today(0, 1))]);
-  assert.equal(b.lines()[3], "Enregistrée dans Word | 00:07 | 4 modifications");
+  assert.equal(b.lines()[3], "Enregistrée dans Word | 00 h 07 | 4 modifications");
   const fold = b.items()[2].querySelector<HTMLElement>('[data-a="fold"]')!;
   assert.deepEqual([fold.dataset.tooltip, fold.getAttribute("aria-label")], ["Ses 2 enregistrements, un à un", "Voir les enregistrements"]);
   b.steps.set(word.rev, [
@@ -204,7 +204,7 @@ test("un travail dans Word se déplie enregistrement par enregistrement", async 
     {rev: "avant", at: today(0, 6), kind: "dehors", author: "Thierry", label: "Word"},
   ]);
   await b.click(fold);
-  assert.deepEqual(b.lines().slice(4, 6), ["· 00:07 | Enregistrée dans Word", "· 00:06 | Enregistrée dans Word"]);
+  assert.deepEqual(b.lines().slice(4, 6), ["· 00 h 07 | Enregistrée dans Word", "· 00 h 06 | Enregistrée dans Word"]);
   await b.click(b.items()[4]);
   assert.equal(b.words(b.$("#bar .qui")), "Enregistrée dans Word, sans suivi ni commentaire");
   await b.click(b.items()[3]);
@@ -298,7 +298,7 @@ test("les retouches d'une version s'ouvrent une à une, et se replient", async (
   b.items()[1].focus();
   await b.press("ArrowRight");
   assert.deepEqual(b.asked(), [`retouches ${v.rev}`]);
-  assert.deepEqual(b.lines().slice(2), ["Toi et Claude | 00:09 | 1 retouche", "· 00:09 | « 480 »", "· 00:08 | « more <than> »"]);
+  assert.deepEqual(b.lines().slice(2), ["Toi et Claude | 00 h 09 | 1 retouche", "· 00 h 09 | « 480 »", "· 00 h 08 | « more <than> »"]);
   assert.equal(b.items()[1].getAttribute("aria-expanded"), "true");
   assert.equal(b.doc.activeElement, b.items()[1], "le clavier reste sur la version");
   assert.deepEqual(b.items().slice(2).map((el) => el.style.getPropertyValue("--who")), ["violet", "brun"]);
@@ -308,7 +308,7 @@ test("les retouches d'une version s'ouvrent une à une, et se replient", async (
   assert.equal(b.words(b.$("#bar .qui")), "Toi, « more <than> »");
   // Repliée : sa version reste marquée, et c'est toujours la retouche qu'on nomme.
   await b.click(b.items()[1].querySelector(".ver-c")!);
-  assert.deepEqual(b.lines(), ["Maintenant", "— Aujourd’hui", "> Toi et Claude | 00:09 | 1 retouche"]);
+  assert.deepEqual(b.lines(), ["Maintenant", "— Aujourd’hui", "> Toi et Claude | 00 h 09 | 1 retouche"]);
   await b.click(b.$('#panel [data-a="name"]'));
   const input = b.$<HTMLInputElement>(".ver-n");
   input.value = "Avant Claude";
