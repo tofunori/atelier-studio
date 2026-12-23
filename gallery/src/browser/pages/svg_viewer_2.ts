@@ -773,7 +773,7 @@ async function postJSON(url: string, body: object){
 async function saveSVG(){
   if(!svg || saving) return;
   const b = (document.getElementById("savesvg") as HTMLButtonElement);
-  if(!dirty){ flash(b, "ok", "Rien à enregistrer"); return; }   // une figure inchangée n'est pas réécrite
+  if(!dirty && !notes.sanitized){ flash(b, "ok", "Rien à enregistrer"); return; }   // une figure inchangée n'est pas réécrite, sauf pour en ôter le contenu actif
   flash(b, "busy", "Enregistrement…");
   saving = true; nudgeState = null;
   const edits = layer.collect(), sent = lastEntry();
@@ -782,7 +782,7 @@ async function saveSVG(){
   if(j.ok){
     diskMtime = readMtime = j.mtime; savedEntry = sent;
     settleDirty(lastEntry() !== sent);                     // a gesture made meanwhile is not in the file
-    for(const subject of ["retouches", "draft", "disk"]) showNote(subject);
+    for(const subject of ["retouches", "draft", "disk", "sanitized"]) showNote(subject);
     flash(b, "ok", "Enregistré");
   } else if(j.error === "conflit" && await load(layer.collect())){
     flash(b, "err", "Figure refaite par son script entre-temps : tes retouches y sont remises. Vérifie, puis enregistre.", 4000);
