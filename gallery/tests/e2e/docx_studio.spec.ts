@@ -1411,8 +1411,14 @@ test('docx: lignes et colonnes de tableau depuis la barre', async ({page, projec
   await open(page, project);
   const cells = async () => (await disk(page, project)).paragraphs.filter(p => (p as {cell?: number[]}).cell).length;
   await caretAfter(page, 6, 'Zone');
-  await page.locator('#btnInsert').click();
-  await page.locator('.menu.show .mi', {hasText: 'Insérer une ligne en dessous'}).click();
+  // À l'étroit, « Tableau » passe dans « … » plutôt que de chasser un autre bouton de la barre.
+  const tableMenu = async (...names: string[]) => {
+    await page.locator('#btnOver').click();
+    for (const name of ['Tableau…', ...names]) await page.locator('.menu.show .mi', {hasText: name}).click();
+  };
+  await expect(page.locator('#ddTable')).toBeHidden();
+  await expect(page.locator('#btnInsert')).toBeVisible();
+  await tableMenu('Ligne au-dessous');
   await expect.poll(cells).toBe(6);
   // Le curseur est dans la nouvelle ligne : on y écrit, en suivi.
   await page.keyboard.type('Z4');
@@ -1423,12 +1429,10 @@ test('docx: lignes et colonnes de tableau depuis la barre', async ({page, projec
   await expect(page.locator(`#cards .it.grp[data-ids~="${row.id}"]`)).toHaveCount(1);
 
   await caretAfter(page, 8, 'Z4');
-  await page.locator('#btnInsert').click();
-  await page.locator('.menu.show .mi', {hasText: 'Insérer une colonne à droite'}).click();
+  await tableMenu('Colonne à droite');
   await expect.poll(cells).toBe(9);
   await expect(page.locator('#toast')).toContainText('Word ne suit pas les colonnes');
-  await page.locator('#btnInsert').click();
-  await page.locator('.menu.show .mi', {hasText: 'Supprimer la colonne'}).click();
+  await tableMenu('Supprimer', 'Supprimer la colonne');
   await expect.poll(cells).toBe(6);
 });
 

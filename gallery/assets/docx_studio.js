@@ -249,6 +249,10 @@
     table: '<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>',
     rowMore: '<rect width="13" height="7" x="3" y="3" rx="1"/><path d="m22 15-3-3 3-3"/><rect width="13" height="7" x="3" y="14" rx="1"/>',
     colMore: '<rect width="7" height="13" x="3" y="3" rx="1"/><path d="m9 22 3-3 3 3"/><rect width="7" height="13" x="14" y="3" rx="1"/>',
+    merge: '<path d="M12 21v-6"/><path d="M12 9V3"/><path d="M3 15h18"/><path d="M3 9h18"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
+    split: '<path d="M12 15V9"/><path d="M3 15h18"/><path d="M3 9h18"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
+    borders: '<path d="M12 3v18"/><path d="M3 12h18"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
+    tableLook: '<path d="M15 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/>',
     image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
     quote: '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
     footnote: '<path d="M4 4h16"/><path d="M4 8h16"/><path d="M4 12h9"/><path d="M4 16h5"/><path d="M4 20h1"/><path d="M8 20h12"/>',
@@ -2641,7 +2645,7 @@
   /** Copie à montrer sur une feuille : rien ne s'y modifie, rien ne s'y retrouve. */
   function copyOf                   (el   )    {
     const c = el.cloneNode(true)     ;
-    for (const x of [c, ...Array.from(c.querySelectorAll("[contenteditable],[data-idx]"))]) { x.removeAttribute("contenteditable"); x.removeAttribute("data-idx"); }
+    for (const x of [c, ...Array.from(c.querySelectorAll("[contenteditable],[data-idx],.d-cs"))]) { for (const a of ["contenteditable", "data-idx", "data-cs"]) x.removeAttribute(a); x.classList.remove("d-cs"); }
     return c;
   }
   /** En-tête d'un tableau, prêt à répéter en haut d'une feuille ; refait à chaque mise en page. */
@@ -2886,7 +2890,17 @@
     const s = getSelection();
     s?.removeAllRanges();
     s?.addRange(r);
+    TableUi.paint();
   }
+  /** Ce qu'une sélection prend de chaque paragraphe ; entre deux cellules d'un tableau, le texte entier de celles qu'elle choisit. */
+  function* spansOf(sel     )                                                   {
+    const cells = TableUi.paras(sel);
+    for (const idx of cells || rowOf(sel.a.idx, sel.b.idx)) {
+      yield { idx, s: cells || idx !== sel.a.idx ? 0 : sel.a.off, e: cells || idx !== sel.b.idx ? cp(virtualText(idx)) : sel.b.off };
+    }
+  }
+  /** Les rangs de `a` à `b`. */
+  function* rowOf(a        , b        ) { for (let k = a; k <= b; k++) yield k; }
 
   // --------------------------------------------------------- application
   /** Paragraphe par rang : dans un lot, les jointures (du dernier au
@@ -2915,6 +2929,7 @@
     model = next;
     redraw(prev, bars);
     if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    TableUi.refresh();
     if (draft) rebaseSeg(draft);
     renderCards();
     figSync();
@@ -3053,7 +3068,7 @@
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
-  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column"]);
+  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column", "merge_cells", "split_cell", "table_borders", "table_header", "table_style", "column_widths"]);
   /** Rang dans `m` du paragraphe que désigne `r` (forme de `refFor`/`refIn`). */
   function idxOfRef(m       , r        )         {
     const dot = r.lastIndexOf(".");
@@ -3120,7 +3135,12 @@
       const a = base.paragraphs[i - 1], b = fresh.paragraphs[j - 1];
       return f.text === p.text && a && b && a.text === b.text ? out : null;
     }
-    if (!keys) return out;
+    if (!keys) {
+      // D'une cellule à l'autre : l'autre bout se retrouve aussi, aussi loin qu'avant.
+      if (op.to === undefined) return out;
+      const to = idxOfRef(base, String(op.to)), end = foundAgain(base, fresh, to);
+      return end >= 0 && end - j === to - i ? { ...out, to: refFor(fresh, end) } : null;
+    }
     const s = Number(op[keys[0]]);
     const at = movedIn(base, fresh, i, j, s, keys[1] ? Number(op[keys[1]]) : s);
     if (!at) return null;
@@ -3674,8 +3694,13 @@
     if (Object.keys(props).length) wish = { at, props };
   }
 
-  function typeText(text        ) {
+  /** La sélection, là où ce qu'on tape ou colle s'écrit. */
+  function writeSel()             {
     const sel = readSel();
+    return sel && TableUi.first(sel);
+  }
+  function typeText(text        ) {
+    const sel = writeSel();
     if (!sel || !model) return;
     if (!collapsed(sel)) {
       if (sel.a.idx === sel.b.idx) {
@@ -3820,6 +3845,7 @@
     const sel = readSel();
     if (!sel || !model) return;
     if (structBusy) { backlog.push(async () => deleteKey(kind)); return; }
+    if (TableUi.erase(sel, kind.endsWith("Backward") ? "back" : "clear")) return;
     if (!collapsed(sel)) { eraseSel(sel); return; }
     const { idx, off } = sel.a;
     const text = Array.from(virtualText(idx));
@@ -3870,7 +3896,7 @@
   }
 
   function enterKey() {
-    const sel = readSel();
+    const sel = writeSel();
     if (!sel || !model) return;
     if (structBusy) { backlog.push(async () => enterKey()); return; }
     if (!collapsed(sel)) {
@@ -3896,6 +3922,8 @@
   /** Paragraphes que touche une sélection ; finie au tout début d'un
    *  paragraphe (triple clic), elle ne le prend pas. */
   function parasOf(sel     )           {
+    const cells = TableUi.paras(sel);
+    if (cells) return cells;
     const last = sel.b.off === 0 && sel.b.idx > sel.a.idx ? sel.b.idx - 1 : sel.b.idx;
     return Array.from({ length: last - sel.a.idx + 1 }, (_, k) => sel.a.idx + k);
   }
@@ -4083,8 +4111,8 @@
     e.clipboardData?.setData("text/plain", selectionText(sel));
     e.clipboardData?.setData("text/html", selectionHtml(sel));
     if (view === "original") return;
-    if (!structBusy) { eraseSel(sel); return; }
-    backlog.push(async () => { const now = readSel(); if (now && !collapsed(now)) eraseSel(now); });
+    const cut = () => { const now = readSel(); if (now && !TableUi.erase(now, "cut") && !collapsed(now)) eraseSel(now); };
+    if (structBusy) backlog.push(async () => cut()); else cut();
   });
   paper.addEventListener("paste", (e                ) => {
     e.preventDefault();
@@ -4181,6 +4209,7 @@
   /** Colle le contenu de `dt` à la place de la sélection : avec sa mise en
    *  forme et ses équations, sinon comme de la frappe. */
   function pasteFrom(sel     , dt              ) {
+    sel = TableUi.first(sel);
     const html = dt.getData("text/html");
     const text = dt.getData("text/plain");
     let paras = html ? runsFromHtml(html) : [];
@@ -4204,48 +4233,43 @@
     }
     return esc(display ? `\\[${latex}\\]` : `\\(${latex}\\)`);
   }
-  function selectionHtml(sel     )         {
-    const out           = [];
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const s0 = k === sel.a.idx ? sel.a.off : 0;
-      const e0 = k === sel.b.idx ? sel.b.off : Infinity;
-      let off = 0;
-      let html = "";
-      for (const g of virtualSegments(k)) {
-        if (g.rev === "del" || g.rev === "moveFrom") continue;
-        const chars = Array.from(g.text);
-        const s = Math.max(s0, off), e = Math.min(e0, off + chars.length);
-        if (e > s) {
-          if (g.latex !== undefined) html += eqHtml(g.latex, !!g.display);
-          else {
-            let t = esc(chars.slice(s - off, e - off).join(""));
-            if (g.sub) t = `<sub>${t}</sub>`;
-            if (g.sup) t = `<sup>${t}</sup>`;
-            if (g.strike) t = `<s>${t}</s>`;
-            if (g.u) t = `<u>${t}</u>`;
-            if (g.i) t = `<i>${t}</i>`;
-            if (g.b) t = `<b>${t}</b>`;
-            html += t;
-          }
+  /** Le passage [s0, e0) d'un paragraphe en HTML. */
+  function paraHtml(idx        , s0 = 0, e0 = Infinity)         {
+    let off = 0;
+    let html = "";
+    for (const g of virtualSegments(idx)) {
+      if (g.rev === "del" || g.rev === "moveFrom") continue;
+      const chars = Array.from(g.text);
+      const s = Math.max(s0, off), e = Math.min(e0, off + chars.length);
+      if (e > s) {
+        if (g.latex !== undefined) html += eqHtml(g.latex, !!g.display);
+        else {
+          let t = esc(chars.slice(s - off, e - off).join(""));
+          if (g.sub) t = `<sub>${t}</sub>`;
+          if (g.sup) t = `<sup>${t}</sup>`;
+          if (g.strike) t = `<s>${t}</s>`;
+          if (g.u) t = `<u>${t}</u>`;
+          if (g.i) t = `<i>${t}</i>`;
+          if (g.b) t = `<b>${t}</b>`;
+          html += t;
         }
-        off += chars.length;
       }
-      out.push(html);
+      off += chars.length;
     }
+    return html;
+  }
+  function selectionHtml(sel     )         {
+    const cells = TableUi.html(sel, paraHtml);
+    if (cells !== null) return cells;
+    const out = [...spansOf(sel)].map((x) => paraHtml(x.idx, x.s, x.e));
     return out.length === 1 ? out[0] : out.map((h) => `<p>${h}</p>`).join("");
   }
   // Pas de glisser-déposer du texte (un dépôt accidentel déplace la thèse).
   paper.addEventListener("dragstart", (e) => e.preventDefault());
   paper.addEventListener("drop", (e) => e.preventDefault());
 
-  function selectionText(sel     )         {
-    const out           = [];
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const chars = Array.from(virtualText(k));
-      out.push(chars.slice(k === sel.a.idx ? sel.a.off : 0, k === sel.b.idx ? sel.b.off : chars.length).join(""));
-    }
-    return out.join("\n");
-  }
+  const selectionText = (sel     )         => TableUi.text(sel)
+    ?? [...spansOf(sel)].map((x) => Array.from(virtualText(x.idx)).slice(x.s, x.e).join("")).join("\n");
 
   async function undo(redo         ) {
     structural(async () => {
@@ -4315,24 +4339,14 @@
     const sel = readSel();
     if (!sel || !model || !model.paragraphs[sel.b.idx]) return null;
     if (collapsed(sel)) return typedFmt(sel.a);
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const s = k === sel.a.idx ? sel.a.off : 0;
-      const g = hostSeg(virtualSegments(k), s, s + 1);
+    for (const { idx, s } of spansOf(sel)) {
+      const g = hostSeg(virtualSegments(idx), s, s + 1);
       if (g) return g;
     }
     return null;
   }
 
-  function runRanges(sel     )       {
-    const ops       = [];
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const len = cp(model .paragraphs[k].text);
-      const s = k === sel.a.idx ? sel.a.off : 0;
-      const e = k === sel.b.idx ? sel.b.off : len;
-      if (e > s) ops.push({ paragraph: ref(k), start: s, end: e });
-    }
-    return ops;
-  }
+  const runRanges = (sel     ) => [...spansOf(sel)].filter((x) => x.e > x.s);
 
   function applyRun(props       ) {
     let sel = readSel();
@@ -4352,20 +4366,14 @@
     const keep = sel;
     if (structBusy) {
       structural(async () => {
-        const ranges = runRanges(keep).map((r) => ({ op: "format_range", ...r, props }));
+        const ranges = runRanges(keep).map((r) => ({ op: "format_range", paragraph: ref(r.idx), start: r.s, end: r.e, props }));
         if (!ranges.length) return;
         await sendOp(ranges.length === 1 ? ranges[0] : { op: "batch", ops: ranges }, () => keep);
       });
       return;
     }
     // À l'écran tout de suite, puis envoyé (positions inchangées).
-    const ranges                                                     = [];
-    for (let k = keep.a.idx; k <= keep.b.idx; k++) {
-      const t = model.paragraphs[k].text;
-      const s = k === keep.a.idx ? keep.a.off : 0;
-      const e = k === keep.b.idx ? keep.b.off : cp(t);
-      if (e > s) ranges.push({ idx: k, s, e, t });
-    }
+    const ranges = runRanges(keep).map((r) => ({ ...r, t: model .paragraphs[r.idx].text }));
     if (!ranges.length) return;
     pushPend({ k: "fmt", idx: ranges[0].idx, s: 0, e: 0, w: "", expect: ranges[0].t, ranges, props, tracked });
     setCaret(keep.a, collapsed(keep) ? undefined : keep.b);
@@ -4439,6 +4447,8 @@
 
 
 
+
+
   /** Indication grise à droite d'une rangée de menu (raccourci, date). */
   const hint = (text        ) => `<span class="mi-k">${esc(text)}</span>`;
   /** Ouvre un menu sous son bouton, ou là où l'on a cliqué. */
@@ -4485,6 +4495,7 @@
             r.appendChild(b);
           }
           m.appendChild(r);
+          it.make?.(r);
           continue;
         }
         const text = it.html || `<span>${esc(it.label)}</span>`;
@@ -4622,7 +4633,8 @@
     <button class="ib chev-only hide3" id="btnMore" aria-label="Autres mises en forme" data-tooltip="Barré, exposant, indice">${chev}</button>
     <span class="vs hide2"></span>
     <button class="ib hide2" id="btnAlign" aria-label="Paragraphe" data-tooltip="Alignement et listes"><span class="ic">${ic("alLeft")}</span>${chev}</button>
-    <button class="ib hide2" id="btnInsert" aria-label="Insérer" data-tooltip="Insérer une note, une figure, une citation Zotero ou une ligne de tableau">${ic("plus")}${chev}</button>
+    <button class="ib hide2" id="btnInsert" aria-label="Insérer" data-tooltip="Insérer une note, une figure ou une citation Zotero">${ic("plus")}${chev}</button>
+    <button class="dd hide2" id="ddTable" hidden data-tooltip="Lignes, colonnes, cellules et bordures"><span>Tableau</span>${ic("down", 12)}</button>
     <span class="vs hide2"></span>
     <button class="ib" id="btnUndo" aria-label="Annuler" data-tooltip="Annuler (⌘Z)">${ic("undo")}</button>
     <button class="ib hide2" id="btnRedo" aria-label="Rétablir" data-tooltip="Rétablir (⌘⇧Z)">${ic("redo")}</button>
@@ -4735,30 +4747,33 @@
       });
     });
   }
-  /** Lignes et colonnes du tableau sous le curseur (vide hors tableau). */
-  function tableItems()         {
-    const sel = readSel();
-    const p = sel && model ? model.paragraphs[sel.a.idx] : null;
-    if (!sel || !p || !p.cell || view === "original") return [];
-    const [t, r, c] = p.cell;
-    // Curseur dans la première cellule de la ligne voulue, après le geste.
-    const toCell = (row        , col        ) => (m       ) => cellAt(m, p.story || "", t, row, col);
-    const run = (op    , caret                                  , note         ) => structural(async () => {
-      const ok = await sendOp(op, caret);
-      if (ok && note) status(note);
-    });
-    const direct = tracked ? "sans suivi : Word ne suit pas les colonnes" : "";
-    return [
-      { label: "Insérer une ligne au-dessus", run: () => run({ op: "insert_row", paragraph: ref(sel.a.idx), above: true }, toCell(r, 0)) },
-      { label: "Insérer une ligne en dessous", run: () => run({ op: "insert_row", paragraph: ref(sel.a.idx) }, toCell(r + 1, 0)) },
-      { label: "Insérer une colonne à gauche", run: () => run({ op: "insert_column", paragraph: ref(sel.a.idx), left: true }, toCell(r, c), direct && `Colonne ajoutée ${direct}`) },
-      { label: "Insérer une colonne à droite", run: () => run({ op: "insert_column", paragraph: ref(sel.a.idx) }, toCell(r, c + 1), direct && `Colonne ajoutée ${direct}`) },
-      { label: "", sep: true },
-      { label: "Supprimer la ligne", danger: true, run: () => run({ op: "delete_row", paragraph: ref(sel.a.idx) }, landed) },
-      { label: "Supprimer la colonne", danger: true, run: () => run({ op: "delete_column", paragraph: ref(sel.a.idx) }, (m) => toCell(r, c)(m) || toCell(r, c - 1)(m), direct && `Colonne supprimée ${direct}`) },
-      { label: "Supprimer le tableau", danger: true, run: () => run({ op: "delete_table", paragraph: ref(sel.a.idx) }, landed) },
-    ];
+  /** Choisir des cellules et agir dessus (docx_table_ui.ts). */
+  const TableUi = AtelierDocxTableUi.mount({
+    Tables, paper, readSel, setCaret, followCaret, landed, cellAt, structural, status,
+    model: () => model,
+    tables: (story, m) => tablesOf(story, m         ),
+    veiled: (idx, m) => veiled(idx, m         ),
+    node: (idx) => paraNode(idx),
+    awake: (el) => awake(el),
+    locked: () => view === "original",
+    tracked: () => tracked,
+    backward: () => {
+      const s = getSelection(), r = s && s.rangeCount ? s.getRangeAt(0) : null;
+      return !!r && !r.collapsed && s .focusNode === r.startContainer && s .focusOffset === r.startOffset;
+    },
+    quiet: (sel) => { tabbed = spanKey(sel); },
+    menuOpen: () => !!openMenu,
+    ref: (idx) => refFor(model , idx),
+    send: sendOp,
+    icon: (name, size = 14) => ic(name, size),
+  });
+  /** Lignes, colonnes, cellules et bordures du tableau sous le curseur (vide hors tableau). */
+  const tableItems = ()         => TableUi.items();
+  function tableMenu(trigger             ) {
+    const rows = tableItems();
+    if (rows.length) showMenu(trigger, rows, false, 240);
   }
+  $("ddTable").addEventListener("click", (e) => tableMenu(e.currentTarget               ));
   async function figureMenu(trigger             ) {
     const sel = readSel();
     if (!sel || !model || view === "original") return;
@@ -4778,14 +4793,12 @@
     const sel = readSel();
     const p = currentPara();
     const off = !sel || view === "original";
-    const rows = tableItems();
     showMenu(trigger, [
       { label: "Note de bas de page", disabled: off || !!(p && p.story), run: insertNote },
       { label: "Figure du projet…", disabled: off, run: () => void figureMenu(trigger) },
       { label: "", sep: true },
       { label: "Citation Zotero…", html: `<span>Citation Zotero…</span>${hint("⇧⌘C")}`, disabled: off, run: () => openCite(null) },
       { label: "Bibliographie Zotero", disabled: off, run: () => void insertBibliography() },
-      ...(rows.length ? [{ label: "Tableau", head: true }, ...rows] : []),
     ]);
   }
   $("btnInsert").addEventListener("click", (e) => insertMenu(e.currentTarget               ));
@@ -4949,6 +4962,7 @@
       }
       items.push({ label: "Barré, exposant, indice…", run: () => moreMenu(trigger) });
     }
+    if (!$("ddTable").hidden && !$("ddTable").offsetWidth) items.push({ label: "", sep: true }, { label: "Tableau…", run: () => tableMenu(trigger) });
     if (w2) {
       items.push({ label: "", sep: true });
       items.push({ label: "Paragraphe…", run: () => paraMenu(trigger) }, { label: "Insérer…", run: () => insertMenu(trigger) });
@@ -4978,8 +4992,11 @@
     b.toggle("w3", w < 720);
     $("btnOver").classList.toggle("show", b.contains("w1"));
     const over = () => fmtbar.scrollWidth > fmtbar.clientWidth + 1;
+    b.remove("wt");
     if (!b.contains("w1") && over()) b.add("w1");
     $("btnOver").classList.toggle("show", b.contains("w1"));
+    // Entrer dans un tableau ne fait pas partir les autres boutons : « Tableau » cède sa place le premier.
+    if (!b.contains("w2") && over()) b.add("wt");
     if (!b.contains("w2") && over()) b.add("w2");
     if (!b.contains("w3") && over()) b.add("w3");
   }
@@ -5017,6 +5034,9 @@
     const al = ALIGN.find(([a]) => a === (p?.align || "left")) || ALIGN[0];
     const alIcon = $("btnAlign").firstElementChild               ;
     if (alIcon.dataset.al !== al[0]) { alIcon.dataset.al = al[0]; alIcon.innerHTML = al[2]; }
+    // « Tableau » ne se montre que dans un tableau.
+    const inTable = !!p?.cell && view !== "original";
+    if ($("ddTable").hidden === inTable) { $("ddTable").hidden = !inTable; responsive(); }
   }
 
   async function decideAll(op        , who         ) {
@@ -7953,8 +7973,9 @@
     {
       // Brouillon dans la marge, en face du passage (un seul paragraphe :
       // un commentaire Word ne couvre pas plus).
-      const end = sel.a.idx === sel.b.idx ? sel.b.off : cp(virtualText(sel.a.idx));
-      draft = { idx: sel.a.idx, was: model.paragraphs, s: sel.a.off, e: end, quote: Array.from(virtualText(sel.a.idx)).slice(sel.a.off, end).join("") };
+      const at = runRanges(sel)[0];
+      if (!at) { status("Sélectionne d'abord le passage à commenter."); return; }
+      draft = { ...at, was: model.paragraphs, quote: Array.from(virtualText(at.idx)).slice(at.s, at.e).join("") };
       // Un nouveau brouillon part d'une zone vide.
       const old = cardsEl.querySelector('[data-key="draft"] textarea')                              ;
       if (old) old.value = "";
@@ -7993,7 +8014,7 @@
    *  la vue la garde en haut de la page. Hors de la vue, elle s'efface. */
   function placeSelbar() {
     selbarTimer = 0;
-    const range = selRange(), r = range && selBox(range);
+    const range = selRange(), r = range && (TableUi.box() || selBox(range));
     if (!r) { hideSelbar(); return; }
     selbarOn = true;
     const v = scroller.getBoundingClientRect(), top = v.top + 8, end = v.top + scroller.clientHeight - 8;
@@ -8093,15 +8114,7 @@
 
   let noting                                                      = null;
   let toChatList                                              = [];
-  function segsOf(sel     )         {
-    const out         = [];
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const chars = Array.from(virtualText(k));
-      const s = k === sel.a.idx ? sel.a.off : 0, e = k === sel.b.idx ? sel.b.off : chars.length;
-      if (e > s) out.push({ idx: k, was: model .paragraphs, s, e, quote: chars.slice(s, e).join("") });
-    }
-    return out;
-  }
+  const segsOf = (sel     )         => runRanges(sel).map((x) => ({ ...x, was: model .paragraphs, quote: Array.from(virtualText(x.idx)).slice(x.s, x.e).join("") }));
   /** Après une relecture du fichier, le passage retrouve sa place (le texte a
    *  pu bouger dans le paragraphe, ou le paragraphe changer de rang) ; perdu,
    *  il la retrouvera si ses mots reviennent. */
@@ -8497,7 +8510,7 @@
     selFrame = 0;
     const s = getSelection();
     const rects           = [];
-    if (paper.classList.contains("pg") && s && s.rangeCount && !s.isCollapsed && (paper.contains(s.anchorNode) || paper.contains(s.focusNode))) {
+    if (!TableUi.paint() && paper.classList.contains("pg") && s && s.rangeCount && !s.isCollapsed && (paper.contains(s.anchorNode) || paper.contains(s.focusNode))) {
       const range = s.getRangeAt(0);
       const host = scroller.getBoundingClientRect();
       const top = host.top - 64, bottom = host.bottom + 64;
@@ -8619,6 +8632,7 @@
     // Le curseur change de morceau : ses voisins se réveillent avant que les flèches y mènent.
     const on = chunkOf(getSelection()?.focusNode);
     if (on !== caretIn) { caretIn = on; if (on) wakeNear(); }
+    TableUi.seen();
     placeCaret();
     paintSel();
     // L'IME déplace le curseur en écrivant : on garde le choix jusqu'à la fin.

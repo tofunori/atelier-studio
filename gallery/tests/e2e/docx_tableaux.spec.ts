@@ -79,11 +79,10 @@ async function view(page: Page, name: 'Révision' | 'Lecture' | 'Original') {
   await page.click('#ddView');
   await page.locator('.menu.show').getByRole('menuitem', {name, exact: true}).click();
 }
-async function insertMenu(page: Page, name: string) {
-  await page.click('#btnInsert');
-  const it = page.locator('.menu.show').getByRole('menuitem', {name, exact: true});
-  await expect(it).toBeVisible();
-  await it.click();
+/** Une rangée du menu « Tableau », puis celles des menus qu'elle ouvre. */
+async function tableMenu(page: Page, ...names: string[]) {
+  await page.click('#ddTable');
+  for (const name of names) await page.locator('.menu.show').getByRole('menuitem', {name, exact: true}).click();
 }
 const card = (page: Page, name: string) => page.locator('#cards .ch.mv', {hasText: name});
 
@@ -145,7 +144,7 @@ test('docx: un tableau supprimé en suivi est une seule fiche, et ne se voit plu
   // Marie a barré une rangée et en a ajouté une : une fiche pour chacune.
   await expect(page.locator('#cards .ch')).toHaveText([/Ligne supprimée/, /Ligne ajoutée/]);
   await select(page, 6, 1);
-  await insertMenu(page, 'Supprimer le tableau');
+  await tableMenu(page, 'Supprimer', 'Supprimer le tableau');
   await expect(card(page, 'Tableau supprimé')).toHaveCount(1);
   await expect(page.locator('#cards .ch')).toHaveCount(3);
   await expect(page.locator('#revMenu')).toHaveText('– / 3');
@@ -170,7 +169,7 @@ test('docx: un tableau supprimé en suivi est une seule fiche, et ne se voit plu
   expect(await seen(page)).toEqual(ALL);
   // Supprimé de nouveau, puis accepté dans la marge : il n'est plus là.
   await select(page, 6, 1);
-  await insertMenu(page, 'Supprimer le tableau');
+  await tableMenu(page, 'Supprimer', 'Supprimer le tableau');
   await card(page, 'Tableau supprimé').locator('[data-act="acceptAll"]').click();
   await expect.poll(() => seen(page)).toEqual([...BEFORE, ...BETWEEN, ...B, ...LAC, ...FRONT, ...END]);
   // La rangée de Marie : ✕ la garde.
@@ -209,7 +208,7 @@ test('docx: au bord d\'un tableau, Retour arrière et Suppr passent d\'un côté
 test('docx: en Lecture, le curseur et le clavier ne s\'arrêtent pas à ce qui est caché', async ({page, project}) => {
   await open(page, project);
   await select(page, 6, 1);
-  await insertMenu(page, 'Supprimer le tableau');
+  await tableMenu(page, 'Supprimer', 'Supprimer le tableau');
   await expect(card(page, 'Tableau supprimé')).toHaveCount(1);
   // Le curseur était dans le tableau : il passe à ce qui se voit ensuite.
   await select(page, 6, 1);
@@ -225,4 +224,216 @@ test('docx: en Lecture, le curseur et le clavier ne s\'arrêtent pas à ce qui e
   await page.keyboard.press('Backspace');
   await page.keyboard.press('Backspace');
   await expect.poll(async () => (await seen(page)).slice(0, 4)).toEqual(['Mesures', 'Le tableau donne l\'albédo de chaque bassin.', 'Les deux bassins foncent pendant l\'été.', 'Stations']);
+});
+
+/** Le texte des cellules choisies, telles que la page les teinte. */
+const picked = (page: Page) => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#paper td.d-cs')).map((td) => td.innerText.trim()));
+/** Glisse d'une cellule à l'autre, en passant par le milieu. */
+async function drag(page: Page, from: number, to: number) {
+  const at = async (k: number) => {
+    const b = (await page.locator(`.d-p[data-idx="${k}"]`).boundingBox())!;
+    return [b.x + 12, b.y + b.height / 2] as const;
+  };
+  const a = await at(from), b = await at(to);
+  await page.mouse.move(...a);
+  await page.mouse.down();
+  await page.mouse.move((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, {steps: 4});
+  await page.mouse.move(...b, {steps: 4});
+  await page.mouse.up();
+}
+/** Le premier tableau, rangée par rangée ; `/` entre deux paragraphes d'une cellule. */
+const grid = (page: Page) => page.evaluate(() => Array.from(document.querySelector('#paper table.d-t')!.querySelectorAll('tr:not(.d-gap)'))
+  .map((tr) => Array.from(tr.querySelectorAll('td')).filter((td) => td.getClientRects().length)
+    .map((td) => Array.from(td.querySelectorAll<HTMLElement>('.d-p')).map((p) => p.innerText.trim()).join(' / '))));
+
+test('docx: glisser d\'une cellule à l\'autre choisit un rectangle, et les gestes le prennent en entier', async ({page, project}) => {
+  await open(page, project, false);
+  // De « 0,71 » à « 0,39 » : deux rangées de deux, sans « Sud », qui est entre les deux dans le texte.
+  await drag(page, 6, 10);
+  await expect.poll(() => picked(page)).toEqual(['0,71', '0,42', '0,68', '0,39']);
+  await expect(page.locator('#selpaint > i')).toHaveCount(0);
+  await expect(page.locator('#caret')).toBeHidden();
+  // Gras : ces quatre cellules, et pas une autre. Elles restent choisies.
+  await page.keyboard.press(`${MOD}+b`);
+  const bold = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#paper .d-t .d-p')).filter((p) => {
+    const text = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode();
+    return text && Number(getComputedStyle(text.parentElement!).fontWeight) >= 600;
+  }).map((p) => p.innerText.trim()));
+  await expect.poll(bold).toEqual(['0,71', '0,42', '0,68', '0,39']);
+  expect(await picked(page)).toEqual(['0,71', '0,42', '0,68', '0,39']);
+  // Centrer : pareil.
+  await page.click('#btnAlign');
+  await page.locator('.menu.show').getByRole('menuitem', {name: 'Centrer', exact: true}).click();
+  await expect(page.locator('#paper .d-t .d-p.a-center')).toHaveText(['0,71', '0,42', '0,68', '0,39']);
+  expect(await picked(page)).toEqual(['0,71', '0,42', '0,68', '0,39']);
+  // Suppr les vide, d'un seul geste ; le curseur est dans la première.
+  await page.keyboard.press('Delete');
+  await expect.poll(() => grid(page)).toEqual([['Bassin', 'Juin', 'Août'], ['Nord', '', ''], ['Sud', '', '']]);
+  expect(await caret(page)).toBe('6 «  »');
+  expect(await picked(page)).toEqual([]);
+  await page.keyboard.press(`${MOD}+z`);
+  await expect.poll(() => grid(page)).toEqual([['Bassin', 'Juin', 'Août'], ['Nord', '0,71', '0,42'], ['Sud', '0,68', '0,39']]);
+  // Taper remplace la première cellule choisie, et laisse les autres.
+  await drag(page, 6, 10);
+  await page.keyboard.type('0,5');
+  await expect.poll(() => grid(page)).toEqual([['Bassin', 'Juin', 'Août'], ['Nord', '0,5', '0,42'], ['Sud', '0,68', '0,39']]);
+});
+
+test('docx: ⇧ et les flèches choisissent des cellules, Échap les quitte', async ({page, project}) => {
+  await open(page, project);
+  // Au bout d'une cellule, ⇧→ la choisit d'abord ; ensuite, une cellule de plus à chaque fois.
+  await select(page, 5, -1);
+  await page.keyboard.press('Shift+ArrowRight');
+  expect(await picked(page)).toEqual(['Nord']);
+  await page.keyboard.press('Shift+ArrowRight');
+  expect(await picked(page)).toEqual(['Nord', '0,71']);
+  await page.keyboard.press('Shift+ArrowDown');
+  expect(await picked(page)).toEqual(['Nord', '0,71', 'Sud', '0,68']);
+  // Au bord du tableau, rien de plus ; et l'on revient sur ses pas.
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+ArrowLeft');
+  expect(await picked(page)).toEqual(['Nord', 'Sud']);
+  await page.keyboard.press('Shift+ArrowUp');
+  await page.keyboard.press('Shift+ArrowUp');
+  expect(await picked(page)).toEqual(['Bassin', 'Nord']);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => picked(page)).toEqual([]);
+  expect(await caret(page)).toBe('2 «  »');
+  // Trois clics choisissent la cellule ; une cellule vide aussi, et un clic dedans la quitte.
+  await page.locator('.d-p[data-idx="6"]').click({clickCount: 3});
+  expect(await picked(page)).toEqual(['0,71']);
+  await page.keyboard.press('Delete');
+  await page.waitForTimeout(300);
+  await page.locator('.d-p[data-idx="6"]').click({clickCount: 3});
+  expect(await picked(page)).toHaveLength(1);
+  await page.waitForTimeout(600);
+  await page.locator('.d-p[data-idx="6"]').click();
+  await expect.poll(() => picked(page)).toEqual([]);
+});
+
+test('docx: des cellules se copient en tableau, et se coupent d\'un geste', async ({page, project, context}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, project, false);
+  await drag(page, 6, 10);
+  const copied = await page.evaluate(() => {
+    const data = new DataTransfer();
+    document.getElementById('paper')!.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true}));
+    return [data.getData('text/plain'), data.getData('text/html')];
+  });
+  expect(copied[0]).toBe('0,71\t0,42\n0,68\t0,39');
+  expect(copied[1]).toBe('<table border="1" style="border-collapse:collapse"><tr><td>0,71</td><td>0,42</td></tr><tr><td>0,68</td><td>0,39</td></tr></table>');
+  await page.evaluate(() => document.getElementById('paper')!.dispatchEvent(new ClipboardEvent('cut', {clipboardData: new DataTransfer(), bubbles: true, cancelable: true})));
+  await expect.poll(() => grid(page)).toEqual([['Bassin', 'Juin', 'Août'], ['Nord', '', ''], ['Sud', '', '']]);
+});
+
+test('docx: menu Tableau : lignes et colonnes autour du choix, fusionner et fractionner', async ({page, project}) => {
+  await open(page, project, false);
+  // Hors d'un tableau, le bouton n'est pas là.
+  await select(page, 1, 3);
+  await expect(page.locator('#ddTable')).toBeHidden();
+  // Deux rangées choisies : deux de plus.
+  await drag(page, 5, 8);
+  await tableMenu(page, '2 lignes au-dessous');
+  await expect.poll(() => grid(page)).toEqual([['Bassin', 'Juin', 'Août'], ['Nord', '0,71', '0,42'], ['Sud', '0,68', '0,39'], ['', '', ''], ['', '', '']]);
+  await page.keyboard.press(`${MOD}+z`);
+  await expect.poll(async () => (await grid(page)).length).toBe(3);
+  // Fusionner : le texte des deux cellules, dans une seule, qui reste choisie.
+  await drag(page, 6, 7);
+  await tableMenu(page, 'Fusionner les cellules');
+  await expect.poll(() => grid(page)).toEqual([['Bassin', 'Juin', 'Août'], ['Nord', '0,71 / 0,42'], ['Sud', '0,68', '0,39']]);
+  await expect.poll(async () => (await picked(page)).length).toBe(1);
+  // Le même menu défait la fusion.
+  await tableMenu(page, 'Défaire la fusion');
+  await expect.poll(() => grid(page)).toEqual([['Bassin', 'Juin', 'Août'], ['Nord', '0,71 / 0,42', ''], ['Sud', '0,68', '0,39']]);
+  // Une colonne haute de deux rangées.
+  await drag(page, 2, 5);
+  await tableMenu(page, 'Fusionner les cellules');
+  await expect.poll(() => grid(page)).toEqual([['Bassin / Nord', 'Juin', 'Août'], ['0,71 / 0,42', ''], ['Sud', '0,68', '0,39']]);
+  // Fractionner : en combien, au clavier.
+  await select(page, 11, 2);
+  await page.click('#ddTable');
+  await page.locator('.menu.show').getByRole('menuitem', {name: 'Fractionner la cellule…'}).click();
+  const pop = page.getByRole('dialog', {name: 'Fractionner la cellule'});
+  await expect(pop.locator('output')).toHaveText(['2', '1']);
+  await page.keyboard.press('ArrowRight');
+  await expect(pop.locator('output')).toHaveText(['3', '1']);
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await grid(page))[2]).toEqual(['Sud', '0,68', '', '', '0,39']);
+});
+
+/** Un bord d'une case, écrit dans son style : son épaisseur en points, puis sa couleur si elle en a une ; vide s'il n'y a pas de trait. */
+const edge = (page: Page, k: number, side: 'top' | 'right' | 'bottom' | 'left') => page.locator(`#paper td:has(> .d-p[data-idx="${k}"])`).evaluate((td, s) => {
+  const raw = (td as HTMLElement).style.getPropertyValue(`border-${s}`);
+  return [/\* ([\d.]+)\) (?!none)/.exec(raw)?.[1], /#([\da-f]{6})/i.exec(raw)?.[1].toUpperCase()].filter(Boolean).join(' ');
+}, side);
+/** Les traits d'un tableau de trois sur trois dont le premier paragraphe est `k` : en haut, entre les rangées, en bas ; puis à gauche, entre les colonnes, à droite. */
+async function lines(page: Page, k = 2) {
+  const at = async (cell: number, side: 'top' | 'right' | 'bottom' | 'left') => parseFloat(await edge(page, k + cell, side) || '0');
+  const h = [await at(0, 'top'), Math.max(await at(0, 'bottom'), await at(3, 'top')), Math.max(await at(3, 'bottom'), await at(6, 'top')), await at(6, 'bottom')];
+  const v = [await at(3, 'left'), Math.max(await at(3, 'right'), await at(4, 'left')), Math.max(await at(4, 'right'), await at(5, 'left')), await at(5, 'right')];
+  return `${h.join(' ')} | ${v.join(' ')}`;
+}
+
+test('docx: bordures : un modèle, un côté, l\'épaisseur et la couleur, sans quitter le panneau', async ({page, project}) => {
+  await open(page, project, false);
+  const menu = page.locator('.menu.show');
+  const box = (name: string) => menu.getByRole('menuitemradio', {name, exact: true});
+  await select(page, 6, 1);
+  expect(await lines(page)).toBe('0.5 0.5 0.5 0.5 | 0.5 0.5 0.5 0.5');
+  await tableMenu(page, 'Bordures');
+  // Rien de choisi : tout le tableau.
+  await expect(menu.locator('.mi-back small')).toHaveText('tout le tableau');
+  await expect(box('Toutes')).toHaveAttribute('aria-checked', 'true');
+  // Trois filets, comme dans les revues : un trait plus fort en haut et en bas, un fin sous l'en-tête.
+  await box('Trois filets').click();
+  await expect.poll(() => lines(page)).toBe('1 0.5 0 1 | 0 0 0 0');
+  await expect(box('Trois filets')).toHaveAttribute('aria-checked', 'true');
+  // Un côté de plus, puis de moins.
+  await box('Bordure de gauche').click();
+  await expect.poll(() => lines(page)).toBe('1 0.5 0 1 | 0.5 0 0 0');
+  await expect(box('Bordure de gauche')).toHaveAttribute('aria-checked', 'true');
+  await box('Bordure de gauche').click();
+  await expect.poll(() => lines(page)).toBe('1 0.5 0 1 | 0 0 0 0');
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+
+  // Quatre cellules choisies : leur contour, puis plus épais et bleu ; le reste ne bouge pas.
+  await drag(page, 6, 10);
+  await tableMenu(page, 'Bordures');
+  await expect(menu.locator('.mi-back small')).toHaveText('4 cellules');
+  await box('Contour').click();
+  await expect(box('Contour')).toHaveAttribute('aria-checked', 'true');
+  await menu.getByRole('menuitem', {name: 'Épaisseur'}).click();
+  await menu.getByRole('menuitem', {name: '2,25 pt', exact: true}).click();
+  await expect(menu.getByRole('menuitem', {name: 'Épaisseur'})).toContainText('2,25 pt');
+  await menu.getByRole('menuitem', {name: 'Couleur'}).click();
+  await box('Bleu').click();
+  await expect.poll(() => edge(page, 6, 'top')).toBe('2.25 2F5496');
+  expect([await edge(page, 6, 'bottom'), await edge(page, 10, 'right'), await edge(page, 5, 'bottom')]).toEqual(['', '2.25 2F5496', '']);
+  expect(await picked(page)).toEqual(['0,71', '0,42', '0,68', '0,39']);
+  // ⌘Z défait un geste à la fois, menu fermé.
+  await page.keyboard.press('Escape');
+  await page.keyboard.press(`${MOD}+z`);
+  // Le trait repris est celui du tableau, gris.
+  await expect.poll(() => edge(page, 6, 'top')).toBe('2.25 808080');
+});
+
+test('docx: l\'en-tête répété et le style du tableau se règlent depuis son menu', async ({page, project}) => {
+  await open(page, project, false);
+  await select(page, 6, 1);
+  await tableMenu(page, 'Répéter l\'en-tête');
+  await page.click('#ddTable');
+  await expect(page.locator('.menu.show .mi', {hasText: 'Répéter l\'en-tête'}).locator('svg')).toHaveCount(1);
+  // Ce document n'a pas de style de tableau.
+  await expect(page.locator('.menu.show .mi', {hasText: 'Style du tableau'})).toBeDisabled();
+  await page.keyboard.press('Escape');
+  // Trois colonnes choisies d'une rangée : leur nombre est dans le menu.
+  await drag(page, 5, 7);
+  await page.click('#ddTable');
+  await expect(page.locator('.menu.show .mi').filter({hasText: 'colonnes'})).toHaveText(['3 colonnes à droite', '3 colonnes à gauche']);
+  await page.keyboard.press('Escape');
+  // Échap ferme le menu, puis quitte les cellules.
+  expect(await picked(page)).toEqual(['Nord', '0,71', '0,42']);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => picked(page)).toEqual([]);
 });

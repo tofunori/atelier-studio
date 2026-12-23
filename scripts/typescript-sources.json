@@ -89,6 +89,10 @@
       "output": "gallery/assets/docx_tables.js"
     },
     {
+      "source": "gallery/src/browser/docx_table_ui.ts",
+      "output": "gallery/assets/docx_table_ui.js"
+    },
+    {
       "source": "gallery/src/browser/docx_studio.ts",
       "output": "gallery/assets/docx_studio.js"
     }
