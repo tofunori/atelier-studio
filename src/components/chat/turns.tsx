@@ -6,9 +6,11 @@ import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, use
 import { activeTurnStatus } from "./activeTurnStatus";
 import { useSmoothedStream } from "./useSmoothedStream";
 import { useLiveTailText } from "../../hooks/useThreadEvents";
-import { BookIcon, CheckIcon, EyeIcon, FileTextIcon, Undo2Icon, XIcon } from "lucide-react";
+import { useLocalImage } from "../../hooks/useLocalImage";
+import { BookIcon, CheckIcon, EyeIcon, FileTextIcon, Undo2Icon } from "lucide-react";
 import { AgentEvent } from "../../lib/ws";
-import { isStoppedTerminal, type ChatTurnViewModel, type ToolAction } from "../../lib/chat/turnViewModel";
+import type { ChatTurnViewModel, ToolAction } from "../../lib/chat/turnViewModel";
+import { isUnfinished, type TurnEnd } from "../../lib/chat/turnEnd";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { t } from "../../lib/i18n";
 import { pasteLineCountLabel } from "../../lib/pasteView";
@@ -29,7 +31,8 @@ import { Textarea } from "../shadcn/textarea";
 import { annotationCards, isAnnotationLabel } from "../../lib/annotationCards";
 import { AnnotationCard } from "./AnnotationCard";
 import { splitFigureEnvelopes } from "../../lib/figureEnvelope";
-import { chatFileLabel } from "../../lib/turnPayload";
+import { chatFileLabel, loosePictures } from "../../lib/turnPayload";
+import { isPastedName } from "../../lib/chatAttachments";
 import { sendMotion } from "../../lib/chat/sendMotion";
 // Chunk à part : le budget de l'entrée (scripts/check_entry_budget.mts) est
 // plein, et la carte ne sert qu'aux tours qui portent une figure annotée.
@@ -39,7 +42,6 @@ import { RevertConfirmDialog } from "./RevertConfirmDialog";
 
 type TimeFormat = "system" | "24h" | "12h" | undefined;
 type UserEvent = Extract<AgentEvent, { kind: "user" }>;
-type DoneEvent = Extract<AgentEvent, { kind: "done" }>;
 function MessageAction(p: {
   label: string;
   onClick: () => void;
@@ -131,6 +133,17 @@ export function ChatEmptyState(p: {
   return null;
 }
 
+/** Image d'un message. Effacée du disque, il en reste la carte, avec son nom. */
+function UserImage({ path, preview }: { path?: string; preview?: string }) {
+  const { url, missing, onError } = useLocalImage(path, preview);
+  const file = path?.split("/").pop() ?? "";
+  const name = !file || isPastedName(file) ? t("context.pasted-image") : file;
+  if (url) return <img className="user-img" src={url} alt={name} onError={onError} />;
+  return missing && path
+    ? <Suspense fallback={null}><ChatFileCards items={[{ name, path }]} /></Suspense>
+    : null;
+}
+
 export const UserTurn = memo(function UserTurn(p: {
   event: UserEvent;
   index: number;
@@ -140,7 +153,8 @@ export const UserTurn = memo(function UserTurn(p: {
   renderBubbleText: (text: string) => ReactNode;
   editingText: string | null;
   onEditingChange: (text: string | null) => void;
-  onEditSend: (index: number, oldText: string, newText: string) => void;
+  /** `false` : rien n'est parti, le texte corrigé reste dans l'éditeur. */
+  onEditSend: (index: number, oldText: string, newText: string) => boolean | void;
   onRevert: (index: number, text: string, edit: boolean) => void;
   onTogglePin: (index: number, label: string) => void;
   onOpenPaste: (paste: { name: string; text: string }) => void;
@@ -152,7 +166,15 @@ export const UserTurn = memo(function UserTurn(p: {
   const figureView = splitFigureEnvelopes(e.text);
   const figures = figureView.figures;
   const bubbleText = figureView.prompt;
-  const annotationView = !e.imageUrl && !e.notes?.length && !figures.length ? annotationCards(e.text) : { prompt: bubbleText, cards: [] };
+  // Annotée hors enveloppe : ses notes ne sont lues que dans l'événement.
+  const annotated = !figures.length && Boolean(e.notes?.length);
+  // L'aperçu en mémoire (`imageUrl`) est celui de la première image jointe.
+  const loose = loosePictures(e);
+  const figurePaths = figures.map((figure) => e.imagePaths?.find((path) => path.endsWith(`/${figure.preview}`))
+    ?? (figures.length === 1 && e.imagePaths?.length === 1 ? e.imagePaths[0] : undefined));
+  const pictures = loose.filter((path) => !figurePaths.includes(path));
+  const previewOf = (path: string | undefined) => path && path === loose[0] && !e.notes?.length ? e.imageUrl : undefined;
+  const annotationView = !annotated && !figures.length ? annotationCards(e.text) : { prompt: bubbleText, cards: [] };
   const figureNames = new Set(figures.flatMap((figure) => [figure.name, figure.preview.split("/").pop() ?? ""]));
   const keepLabel = (label: string) => p.editingText != null ||
     (!isAnnotationLabel(label, annotationView.cards) && !figureNames.has(label));
@@ -160,7 +182,7 @@ export const UserTurn = memo(function UserTurn(p: {
   // Cartes « article » HORS de la bulle (2026-11-02) : `files` porte chemin
   // et notice ; un message plus ancien n'a que les noms de `label`.
   const fileItems = e.files?.filter((file) => keepLabel(chatFileLabel(file))) ?? attachmentLabels;
-  const fileAttachments = e.label && !e.imageUrl && !e.notes?.length && fileItems.length ? (
+  const fileAttachments = e.label && !annotated && fileItems.length ? (
     <Suspense fallback={null}><ChatFileCards items={fileItems} /></Suspense>
   ) : null;
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -186,18 +208,16 @@ export const UserTurn = memo(function UserTurn(p: {
   }, [p.editingText]);
   const submitEdit = () => {
     if (!p.editingText?.trim()) return;
-    p.onEditSend(i, e.text, p.editingText);
-    p.onEditingChange(null);
+    if (p.onEditSend(i, e.text, p.editingText) !== false) p.onEditingChange(null);
   };
   return (
     <Message id={`msg-${i}`} align="end" className="chat-message user-message">
     <MessageContent className="user-wrap">
       {figures.length > 0 ? <Suspense fallback={null}>{figures.map((figure, index) => (
         <FigureAnnotationCard key={figure.preview} envelope={figure}
-          imageUrl={index === 0 ? e.imageUrl : undefined}
-          imagePath={e.imagePaths?.find((path) => path.endsWith(`/${figure.preview}`))
-            ?? (figures.length === 1 && e.imagePaths?.length === 1 ? e.imagePaths[0] : undefined)} />
-      ))}</Suspense> : e.notes && e.notes.length > 0 ? (
+          imageUrl={index === 0 && !pictures.length ? e.imageUrl : previewOf(figurePaths[index])}
+          imagePath={figurePaths[index]} />
+      ))}</Suspense> : annotated ? (
         // Figure annotée : vignette DISCRÈTE (Thierry a déjà la figure sous les
         // yeux dans la galerie), nom de la figure source, et les badges dessinés
         // sur l'image en clair. Largeur explicite : dans une bulle en
@@ -207,7 +227,7 @@ export const UserTurn = memo(function UserTurn(p: {
           <div className="user-annot-body">
             {e.label && <div className="user-annot-title">{e.label}</div>}
             <ul className="user-annots">
-              {e.notes.map((note) => (
+              {e.notes!.map((note) => (
                 <li key={note.n}>
                   <span className="user-annot-badge">{note.n}</span>
                   <span>{note.text}</span>
@@ -216,11 +236,11 @@ export const UserTurn = memo(function UserTurn(p: {
             </ul>
           </div>
         </div>
-      ) : (
-        <>
-          {e.imageUrl && <img className="user-img" src={e.imageUrl} alt="" />}
-          {e.label && e.imageUrl && <div className="user-label">{e.label}</div>}
-        </>
+      ) : e.imageUrl && !loose.length ? <UserImage preview={e.imageUrl} /> : null}
+      {pictures.length > 0 && (
+        <div className="user-imgs">
+          {pictures.map((path) => <UserImage key={path} path={path} preview={previewOf(path)} />)}
+        </div>
       )}
       {e.kb && e.kb.count > 0 && (
         <div className="user-kb-meta">
@@ -401,7 +421,7 @@ export const AssistantText = memo(function AssistantText(p: {
   /** Fin de tour posée sous CETTE réponse (2026-12-22) : heure, fichiers
    * modifiés et actions tiennent dans une seule ligne de pied, au lieu de
    * trois rangées séparées. Absente : réponse au milieu d'un tour. */
-  closing?: { event: DoneEvent; isLastDone: boolean; threadId: string | null; changedFiles?: ChangedFile[] } | null;
+  closing?: { event: TurnEnd; isLastDone: boolean; threadId: string | null; changedFiles?: ChangedFile[] } | null;
   /** ce qui se lit entre le texte et le pied : sources, relecture */
   children?: ReactNode;
 }) {
@@ -450,12 +470,13 @@ export const AssistantText = memo(function AssistantText(p: {
 });
 
 /** Capsule résultat (plan 020, étape 5) — UNIQUEMENT des données attribuables
- * au tour : statut terminal et fichiers réellement modifiés (diff à la
- * demande). La relecture du tour a sa propre ligne, juste au-dessus
- * (ReviewLine, posée par ChatTimeline). La télémétrie tokens/coût reste hors
- * de l'interface. Vocabulaire honnête : « Tour terminé », jamais « réussi ». */
+ * au tour : les fichiers réellement modifiés (diff à la demande), que le tour
+ * ait réussi, échoué ou été arrêté. La raison d'un échec et la relecture du
+ * tour ont leur propre ligne, juste au-dessus (ChatErrorRow et ReviewLine,
+ * posées par ChatTimeline). La télémétrie tokens/coût reste hors de
+ * l'interface. Vocabulaire honnête : « Tour terminé », jamais « réussi ». */
 export function ResultCapsule(p: {
-  event: DoneEvent;
+  event: TurnEnd;
   isLastDone: boolean;
   threadId: string | null;
   /** carte enrichie « N fichiers modifiés » — dérivée par l'appelant depuis
@@ -465,29 +486,16 @@ export function ResultCapsule(p: {
   line?: (count: ReactNode) => ReactNode;
 }) {
   const e = p.event;
-  const minimalSuccess = e.ok;
-  const stopped = isStoppedTerminal(e);
   return (
-    <div id={p.isLastDone ? "last-done" : undefined}
-      className={`done result-capsule ${e.ok || stopped ? "" : "warn"}`}>
-      <div className={`capsule-head ${minimalSuccess ? "is-success-minimal" : ""}`}>
-        {/* Le repli « Worked for… » porte déjà le succès. On ne garde un
-            glyphe visible que pour l'interruption ; le succès reste annoncé
-            aux lecteurs d'écran sans créer une ligne ✓ isolée. */}
-        {e.ok ? (
-          <span className="sr-only">{t("chat.turn-done")}</span>
-        ) : stopped ? null : (
-          <span className="capsule-status warn" title={t("chat.turn-interrupted")}>
-            <XIcon size={12} />
-            <span className="sr-only">{t("chat.turn-interrupted")}</span>
-          </span>
-        )}
-        {/* Actions retirées (Thierry, 2026-08-21) : « Vérifier ce tour » (plus
-            de déclenchement manuel — les réglages autoReview restent) et
-            « Annuler le tour », doublon strict de l'action déjà portée par la
-            bulle du message user, qui flottait en absolu par-dessus la carte
-            des fichiers. L'annulation FICHIERS vit dans cette carte. */}
-      </div>
+    <div id={p.isLastDone ? "last-done" : undefined} className="done result-capsule">
+      {/* Le repli « Worked for… » porte déjà le succès : il n'est annoncé
+          qu'aux lecteurs d'écran, sans créer une ligne ✓ isolée. */}
+      {isUnfinished(e) ? null : <span className="sr-only">{t("chat.turn-done")}</span>}
+      {/* Actions retirées (Thierry, 2026-08-21) : « Vérifier ce tour » (plus
+          de déclenchement manuel — les réglages autoReview restent) et
+          « Annuler le tour », doublon strict de l'action déjà portée par la
+          bulle du message user, qui flottait en absolu par-dessus la carte
+          des fichiers. L'annulation FICHIERS vit dans cette carte. */}
       <DoneDiffToggle event={e} threadId={p.threadId} changedFiles={p.isLastDone ? p.changedFiles : undefined} line={p.line} />
     </div>
   );
@@ -506,22 +514,14 @@ export function ActivityFold(p: {
   onToggle: () => void;
 }) {
   const activity = p.actions?.length ? summarizeActivity(p.actions, p.plugins) : null;
-  const stopped = p.fold.status === "stopped";
-  // An intentional stop with no tool detail has no useful terminal summary:
-  // keep the partial answer and composer, but leave no status row behind.
-  if (stopped && !p.fold.hasDetail) return null;
-  const label = stopped
-    ? (activity?.label ?? t("chat.activity"))
-    : p.duration != null
-    ? t(
-        p.fold.status === "failed" ? "chat.failed-after" : "chat.worked-for",
-        { duration: p.duration },
-      )
-    : t("chat.activity");
+  // Un arrêt demandé ne se commente pas : ni durée, ni mention.
+  const spent = p.duration == null || p.fold.status === "stopped"
+    ? null
+    : t(p.fold.status === "failed" ? "chat.failed-after" : "chat.worked-for", { duration: p.duration });
   if (!p.fold.hasDetail) {
     return (
-      <div className={`ui-activity is-summary turn-fold-static is-${p.fold.status === "failed" ? "failed" : "completed"}`}>
-        <span className="ui-activity-label turn-fold-label">{label}</span>
+      <div className="ui-activity is-summary turn-fold-static is-failed">
+        <span className="ui-activity-label turn-fold-label">{spent}</span>
       </div>
     );
   }
@@ -533,63 +533,11 @@ export function ActivityFold(p: {
       status={p.fold.status === "failed" ? "failed" : "completed"}
       icon={activity?.icon}
       // À côté d'un résumé, la durée se suffit ; un échec garde sa phrase.
-      meta={p.stamp ?? (!activity ? undefined
-        : p.fold.status === "worked" && p.duration ? <span title={label}>{p.duration}</span> : label)}
-      label={<span className="turn-fold-label">{activity?.label ?? label}</span>}
+      meta={p.stamp ?? (!activity || !spent ? undefined
+        : p.fold.status === "worked" ? <span title={spent}>{p.duration}</span> : spent)}
+      label={<span className="turn-fold-label">{activity?.label ?? spent ?? t("chat.activity")}</span>}
     />
   );
-}
-
-/** Dernière pensée du tour EN COURS. Deux sources selon le provider : l'état
- * actif quand le raisonnement est encore vivant, sinon le dernier bloc
- * `thinking` durable — Grok clôt chaque bloc, ce qui efface le live. On
- * s'arrête au premier signe qu'un tour précédent est terminé. */
-export function currentThought(turn: ChatTurnViewModel | null, events: AgentEvent[]): string {
-  const state = turn?.activeState;
-  // TOUTES les tranches de pensée depuis la dernière narration (pas seulement
-  // la dernière contiguë) : Ox Alpha alterne pensée/outils en petits blocs —
-  // ne garder que le dernier bloc laissait un fragment (« W. », vécu
-  // 2026-08-21). À l'intérieur d'une tranche, recollage SANS séparateur (Grok
-  // coupe en plein mot) ; entre tranches séparées par des outils, un
-  // paragraphe.
-  // Instant RÉEL d'un événement : le réducteur recolle les morceaux de pensée
-  // dans le bloc existant sans toucher à son `ts` d'origine, mais il remplace
-  // son `meta` par celui du dernier morceau — c'est là que vit l'heure vraie.
-  const timeOf = (event: AgentEvent): number => {
-    const meta = (event as { meta?: { ts?: number } }).meta;
-    return meta?.ts ?? (event as { ts?: number }).ts ?? 0;
-  };
-  // Bornes du tour + dernière narration assistant.
-  let start = 0;
-  let answerIdx = -1;
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const event = events[i];
-    if (event.kind === "user" || event.kind === "done" || event.kind === "error") { start = i + 1; break; }
-    if (answerIdx < 0 && (event.kind === "text" || event.kind === "streaming")) answerIdx = i;
-  }
-  const answerTs = answerIdx >= 0 ? timeOf(events[answerIdx]) : 0;
-  const stretches: string[][] = [];
-  let current: string[] | null = null;
-  for (let i = start; i < events.length; i += 1) {
-    const event = events[i];
-    if (event.kind === "thinking_live" || event.kind === "thinking") {
-      if (!event.text) continue;
-      // Une pensée située AVANT la réponse n'appartient au fil vivant que si
-      // elle a continué de grossir APRÈS : Grok pense encore une fois la
-      // réponse écrite, et le réducteur range ces morceaux dans le bloc
-      // d'avant le texte sans le déplacer. Sinon c'est du raisonnement clos,
-      // qui vit dans son bloc durable.
-      if (answerIdx >= 0 && i < answerIdx && timeOf(event) <= answerTs) { current = null; continue; }
-      if (!current) { current = []; stretches.push(current); }
-      current.push(event.text);
-      continue;
-    }
-    // Outil ou autre : clôt la tranche courante, la collecte continue.
-    current = null;
-  }
-  const joined = stretches.map((blocks) => blocks.join("")).join("\n\n");
-  if (joined.trim()) return joined;
-  return state?.kind === "reasoning" ? state.texts.join("") : "";
 }
 
 /** Chronomètre unique : les outils restent dans la chronologie du tour. */

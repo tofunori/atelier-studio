@@ -6,14 +6,14 @@ import { AgentEvent } from "../../lib/ws";
 import { wsSend } from "../../lib/wsBus";
 import { t } from "../../lib/i18n";
 import { openFileRef } from "./md";
-import { Tick, ToolGlyph } from "./toolPresentation";
+import { Tick } from "./toolPresentation";
 import { fmtClock } from "./clock";
 
 export { LiveClock } from "./LiveClock";
 import { ActivityDisclosure, IconButton, RowButton, Tooltip } from "../ui";
 import { ChangedFilesCard, ChangedFilesCount } from "./ChangedFilesCard";
-import { useSmoothedStream } from "./useSmoothedStream";
 import type { ChangedFile } from "./changedFiles";
+import type { TurnEnd } from "../../lib/chat/turnEnd";
 import { countChanges, diffLines, parseUnifiedDiff, type DiffRow } from "../../lib/chat/lineDiff";
 
 import { ExternalLinkIcon, LucideFilePlus, LucidePencil, PinIcon } from "lucide-react";
@@ -21,7 +21,7 @@ const FileDiff = lazy(() => import("./FileDiff"));
 type ChatDiffPayload = { diff: string; before?: string; after?: string; binary?: boolean; error?: string };
 
 export function DoneDiffToggle({ event, threadId, changedFiles, line }: {
-  event: Extract<AgentEvent, { kind: "done" }>;
+  event: TurnEnd;
   threadId: string | null;
   /** Pied d'une réponse (2026-12-22) : le compte des fichiers entre dans SA
    * ligne, entre l'heure et les actions ; les rangées restent dessous. */
@@ -510,108 +510,6 @@ export function ThinkingProse(
   );
 }
 
-export function ThinkingBlock(
-  { text, live, collapsedByDefault = false }:
-    { text: string; live: boolean; collapsedByDefault?: boolean },
-) {
-  // La pensée se déroule PENDANT le tour, puis se replie quand la réponse
-  // arrive : on ne voyait que 140 caractères d'un texte qui en fait des
-  // dizaines de milliers. `manuel` garde la main dès que Thierry clique —
-  // son choix survit à la fin du tour, et repart en automatique au suivant.
-  const [manuel, setManuel] = useState<boolean | null>(null);
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  const liveRef = useRef(live);
-  // Vue de la transcription (2026-08-21) : « Réflexion en cours »/« Détaillé »
-  // passent collapsedByDefault=false et veulent le flux complet AUSSI sur les
-  // blocs passés — le défaut suit donc la vue, plus le seul direct.
-  const open = manuel ?? !collapsedByDefault;
-  const normalized = text.trim();
-
-  useEffect(() => {
-    // nouveau tour : on redonne la main à l'automatique
-    if (live && !liveRef.current) setManuel(null);
-    liveRef.current = live;
-  }, [live]);
-
-  useEffect(() => {
-    // La dernière ligne reste sous les yeux : en direct dans le corps déplié,
-    // et TOUJOURS dans la fenêtre repliée (elle ne montre que la fin).
-    const node = bodyRef.current;
-    if (!node) return;
-    if (open && !live) return;
-    node.scrollTop = node.scrollHeight;
-  }, [open, live, normalized]);
-
-  if (!normalized) return null;
-  return (
-    <div className={`thinking ${live ? "live" : ""} ${open ? "open" : ""}`}>
-      <RowButton
-        className="thinking-head"
-        aria-expanded={open}
-        onClick={() => setManuel(!open)}
-      >
-        <span className="thinking-icon" aria-hidden="true"><ToolGlyph icon={{ cat: "thinking" }} /></span>
-        <span className="thinking-label">{live ? t("chat.thinking-live") : t("chat.thinking")}</span>
-        <Tick open={open} />
-      </RowButton>
-      {/* Une pensée TERMINÉE se réduit à sa seule ligne (demande Thierry
-          2026-08-22) : la fenêtre de 4 lignes n'a de sens que tant que le
-          raisonnement s'écrit — après coup, elle n'apporte qu'un pavé de
-          texte figé, répété à chaque bloc, qui fait grossir le fil par
-          à-coups. Un clic rouvre le flux entier. En vue « Réflexion en
-          cours »/« Détaillé », `open` est vrai d'office : rien n'est caché. */}
-      {open ? (
-        <div className="thinking-body" ref={bodyRef}>
-          <ThinkingProse text={normalized} />
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-export function reasoningSummary(text: string): string {
-  const lines = text
-    .replace(/<!--[\s\S]*?-->/gu, "")
-    .split(/\r?\n/u)
-    .map((part) => part.trim())
-    .filter((part) => part && !part.startsWith("<!--"));
-  const line = lines[lines.length - 1];
-  if (!line) return "";
-  const cleaned = line
-    .replace(/^#{1,6}\s+/u, "")
-    .replace(/^\*\*(.+)\*\*$/u, "$1")
-    .replace(/^__(.+)__$/u, "$1")
-    .replace(/^`(.+)`$/u, "$1")
-    .trim()
-    .replace(/^reasoning(?:\s+(?:update|trace|summary))?\b[\s:.-]*/iu, "")
-    .replace(/^running\b[\s:.-]*/iu, "")
-    .trim();
-  return cleaned || line;
-}
-
-/** Synara consolide les mises à jour reasoning consécutives et montre la
- * dernière phrase utile. Le journal complet reste accessible au clic. */
-export function ReasoningTrace({ texts }: { texts: string[] }) {
-  const [open, setOpen] = useState(false);
-  const normalized = texts.map((text) => text.trim()).filter(Boolean);
-  const latest = normalized[normalized.length - 1] ?? "";
-  const summary = reasoningSummary(latest);
-  if (!summary) return null;
-  return (
-    <div className="reasoning-trace">
-      <RowButton
-        className="reasoning-trace-head"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <span className="reasoning-trace-summary">{summary}</span>
-        <Tick open={open} />
-      </RowButton>
-      {open ? <div className="reasoning-trace-body">{normalized.join("\n\n")}</div> : null}
-    </div>
-  );
-}
-
 const workDuration = fmtClock;
 
 /** 842 → « 842 », 8 214 → « 8.2k », 128 400 → « 128k » (tabular-nums en CSS,
@@ -665,117 +563,11 @@ export function Working(
   );
 }
 
-/** Indicateur unique placé à la position courante du tour : il remplace les
- * sentinelles `thinking` vides et répétées du provider. Statique — le balayage
- * (650 ms toutes les 4 s) tournait en même temps que l'anneau de `Working`
- * juste au-dessus, or le contrat §9 n'autorise qu'UNE boucle par surface. */
-export function ThinkingShimmer({ text = t("chat.thinking") }: { text?: string }) {
-  return <span className="thinking-shimmer">{text}</span>;
-}
-
-export function LiveThinking(
-  { thought, collapsedByDefault = false, quietSeconds = null, showElapsed = true,
-    collapsed = null, onToggleCollapsed, live = true }:
-    { thought?: string | null; collapsedByDefault?: boolean; live?: boolean;
-      /** silence depuis le dernier progrès — ≥ 2 s remplace le shimmer muet
-       * par « en attente · Ns » (une ligne, jamais de narration en double) */
-      quietSeconds?: number | null;
-      /** false tant que rien ne s'est passé avant cette pensée : le chrono du
-       * tour, juste au-dessus, compte alors exactement la même chose */
-      showElapsed?: boolean;
-      /** repli contrôlé par l'appelant (survit aux démontages entre outils) */
-      collapsed?: boolean | null;
-      onToggleCollapsed?: (next: boolean) => void } = {},
-) {
-  // La pensée dépliée COULE en flux complet (façon Hermes « Thinking ⌄ 25s »,
-  // demande Thierry 2026-08-21) : plus de fenêtre bornée ni de « tout
-  // afficher » — le suivi du bas est assuré par la timeline (ancrage LegendList)
-  // et le repli en une ligne d'aperçu reste à un clic (préférence
-  // thinkingCollapsed pour ceux qui veulent le calme par défaut).
-  const texte = (thought ?? "").trim();
-  // Phase 2 du lissage (2026-08-24) : Grok livre ses pensées par blocs de
-  // ~100 caractères d'un coup — même moteur que la réponse streamée. Les
-  // gardes (en-tête, chrono) suivent la CIBLE ; seul le flux affiché est
-  // lissé. Le même composant reste monté lorsque la pensée devient durable.
-  const lisse = useSmoothedStream(texte, live);
-  // Repli contrôlé quand l'appelant le porte (ActiveTurnTail) : sinon l'état
-  // mourait à chaque appel d'outil, qui démonte l'indicateur — Thierry
-  // dépliait la pensée et elle se refermait toute seule (audit 2026-08-21).
-  const [replieLocal, setReplieLocal] = useState(collapsedByDefault);
-  const replie = collapsed ?? replieLocal;
-  const setReplie = (next: boolean) => {
-    if (onToggleCollapsed) onToggleCollapsed(next);
-    else setReplieLocal(next);
-  };
-  // Le chrono démarre à la première pensée et ne tourne que pendant le direct.
-  const penseeDepuisRef = useRef<number | null>(null);
-  if (texte && penseeDepuisRef.current == null) penseeDepuisRef.current = Date.now();
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!texte || !live) return;
-    const timer = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, [texte !== "", live]);
-  const penseeSecs = penseeDepuisRef.current != null
-    ? Math.max(0, Math.floor((Date.now() - penseeDepuisRef.current) / 1000))
-    : 0;
-  // Pas de compteur de « segments » ici (demande Thierry 2026-08-15) : le CLI
-  // caviarde le texte du raisonnement en headless (≥2.1.8, issue #20127) et un
-  // compte qui monte n'est pas un substitut acceptable. Le libellé reste sobre ;
-  // le tooltip explique pourquoi le contenu n'apparaît pas.
-  if (!texte) {
-    // Sans texte, on ne SAIT pas que le modèle réfléchit : afficher
-    // « Réflexion » était une affirmation gratuite (« ya réflexion mais ya
-    // aucune réflexion là », Thierry 2026-08-21). Le pulse et le chrono du
-    // tour, juste au-dessus, disent déjà qu'on travaille ; seule une attente
-    // qui dure gagne une ligne, et elle dit ce qu'elle mesure.
-    if (quietSeconds != null && quietSeconds >= 2) {
-      return (
-        <div className="thinking-live-indicator" role="status" aria-live="polite"
-          title={t("chat.thinking-progress-hint")}>
-          <span className="turn-quiet">{t("chat.quiet-wait", { s: quietSeconds })}</span>
-        </div>
-      );
-    }
-    return null;
-  }
-  return (
-    <div className={`thinking-live-indicator has-text${live ? " is-arriving" : ""}`} role="status" aria-live="polite">
-      <RowButton
-        className="thinking-live-head"
-        aria-expanded={!replie}
-        onClick={() => setReplie(!replie)}
-      >
-        <span className="thinking-icon" aria-hidden="true"><ToolGlyph icon={{ cat: "thinking" }} /></span>
-        <span className="thinking-label">{t(live ? "chat.thinking-live" : "chat.thinking")}</span>
-        <Tick open={!replie} />
-        {live && showElapsed && penseeSecs > 0 && <span className="thinking-elapsed">{penseeSecs} s</span>}
-      </RowButton>
-      {/* Réduit = petite fenêtre de quelques lignes calée sur la fin (demande
-          Thierry 2026-08-21) ; déplié = flux complet façon Hermes. */}
-      <ThinkingTail texte={lisse} windowed={replie} />
-    </div>
-  );
-}
-
-function ThinkingTail({ texte, windowed }: { texte: string; windowed: boolean }) {
-  const flux = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = flux.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [texte, windowed]);
-  return (
-    <div ref={flux} className={`thinking-live-stream${windowed ? " windowed" : " plein"}`}>
-      <ThinkingProse text={texte} fade />
-    </div>
-  );
-}
-
 export function ActivityCard({ event, live }: { event: Extract<AgentEvent, { kind: "activity" }>; live: boolean }) {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const open = manualOpen ?? live;
   const steps = event.steps ?? [];
-  const status = event.status === "failed" ? "failed" : live || event.status === "running" ? "running" : "completed";
+  const status = event.status === "failed" ? "failed" : live ? "running" : "completed";
   return (
     <ActivityDisclosure open={open} status={status}
       onToggle={() => setManualOpen((v) => !(v ?? live))}
@@ -783,7 +575,7 @@ export function ActivityCard({ event, live }: { event: Extract<AgentEvent, { kin
       meta={steps.length > 0 ? t("chat.actions-used", { count: steps.length }) : undefined}>
         <div className="activity-steps">
           {steps.map((step, idx) => (
-            <div key={`${step.title}-${idx}`} className={`activity-step ${step.status ?? "running"}`}>
+            <div key={`${step.title}-${idx}`} className={`activity-step ${step.status ?? "running"}${live ? " is-live" : ""}`}>
               <span className="activity-step-dot" aria-hidden="true" />
               <span className="activity-step-title">{step.title}</span>
               {step.detail && <span className="activity-step-detail">{step.detail}</span>}

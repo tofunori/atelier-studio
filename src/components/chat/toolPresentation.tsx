@@ -7,6 +7,7 @@ import {
   GlobeIcon, GraduationCapIcon, ImagesIcon, LayersIcon, Link2Icon, LightbulbIcon, ListChecksIcon, NetworkIcon,
   PencilIcon, SearchIcon, ShieldCheckIcon, ShrinkIcon, SquareIcon, SquareTerminalIcon, type LucideIcon,
 } from "lucide-react";
+import { thoughtPreview } from "../../lib/chat/thoughtPreview";
 import type { ChatTurnViewModel } from "../../lib/chat/turnViewModel";
 import { AgentEvent } from "../../lib/ws";
 import { eventLabel, getResolvedLanguage, t } from "../../lib/i18n";
@@ -15,7 +16,11 @@ import { highlightCode } from "./md";
 import { RowButton } from "../ui";
 import { fmtClock } from "./clock";
 import { FileGlyph } from "../fileGlyphs";
-import { lastOutputLine, setbackReason, ToolVerdictsContext, toolFailed, toolSetback, type ToolSetback } from "./toolVerdicts";
+import { useOutputPlace } from "./outputPlace";
+import {
+  COMPLETED_STATUS, lastOutputLine, normalizedStatus, setbackReason, ToolVerdictsContext, toolOutcome, toolSetback,
+  type ToolOutcome, type ToolSetback,
+} from "./toolVerdicts";
 
 export type ToolCat =
   | "search" | "read" | "list" | "edit" | "command" | "web" | "todo"
@@ -56,22 +61,6 @@ const LIST_CMD = /^\s*!?\s*#?\s*(ls|tree)\b/;
 const READ_CMD = /^\s*!?\s*(cat|bat|head|tail|less|more|sed -n)\b/;
 const VISUALIZATION_CMD = /\b(matplotlib|pyplot|plotly|ggplot|vega|chart|render[_-]?(?:plot|figure)|savefig|\.plot\s*\()\b/iu;
 const INTERRUPTED_STATUS = /^(interrupted|cancelled|canceled|declined|denied|stopped)$/i;
-const COMPLETED_STATUS = /^(completed|complete|succeeded|success|done)$/i;
-
-/** Statut provider normalisé : casse, camelCase et underscores. Les providers
- * écrivent « completed », « Completed », « in_progress », « inProgress ». */
-function normalizedStatus(status: string | undefined): string {
-  return status?.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().replace(/_/g, "-") ?? "";
-}
-
-/** Issue d'un appel d'outil. « failed » dit seulement qu'il n'a pas abouti :
- * c'est `toolSetback` (toolVerdicts.ts) qui dit si c'est grave. */
-export type ToolOutcome = "done" | "failed" | "running";
-
-export function toolOutcome(event: Extract<AgentEvent, { kind: "tool_update" }>): ToolOutcome {
-  if (toolFailed(event)) return "failed";
-  return COMPLETED_STATUS.test(normalizedStatus(event.status)) ? "done" : "running";
-}
 const SUMMARY_ORDER: SummaryPartKind[] = [
   "integrations", "loaded-tools", "file-changes", "exploration", "visualization",
   "commands", "web-search", "images", "agents", "todo", "permissions", "compaction", "tools",
@@ -219,6 +208,7 @@ function toolPhrase(action: ToolAction): string {
 const SETBACK_TITLE: Record<ToolSetback, Parameters<typeof t>[0]> = {
   soft: "tools.setback.soft-title", declined: "tools.setback.declined-title",
   stopped: "tools.setback.stopped-title", blocking: "chat.action-failed",
+  background: "tools.setback.background-title", unknown: "tools.setback.unknown-title",
 };
 
 /** État d'une rangée, dans sa colonne : anneau qui tourne pendant
@@ -301,6 +291,8 @@ export const ToolOutputLine = memo(function ToolOutputLine(
   const icon = activityIconForAction(event, [], true);
   const [localOpen, setLocalOpen] = useState(blocking && !compact);
   const open = expanded ?? localOpen;
+  const turnId = event.meta && "turnId" in event.meta ? event.meta.turnId : "";
+  const outputPlace = useOutputPlace(`${turnId}:${event.id}`, outcome === "running", open ? output : "");
   const setOpen = (next: boolean) => { setLocalOpen(next); onExpandedChange?.(next); };
   const summary = event.detail || toolOutputSummary(output) || (inputView ? t("tools.payload-input") : "");
   // Rangée compacte : le libellé sémantique d'abord, complété par le NOM que
@@ -360,7 +352,7 @@ export const ToolOutputLine = memo(function ToolOutputLine(
               {shield ? <AuthorizedGlyph />
                 : setback === "declined" ? <BanIcon className="tool-status-icon" size={12} />
                 : setback === "stopped" ? <SquareIcon className="tool-status-icon" size={12} />
-                : setback === "soft" || outcome === "done" ? null : <ToolStateGlyph outcome={outcome} />}
+                : (setback && !blocking) || outcome === "done" ? null : <ToolStateGlyph outcome={outcome} />}
             </span>
             <Tick open={open} />
           </>
@@ -409,12 +401,12 @@ export const ToolOutputLine = memo(function ToolOutputLine(
             <div className="tool-payload">
               <div className="tool-payload-label">{t("tools.payload-output")}</div>
               {isJsonOutput ? (
-                <pre><code
+                <pre {...outputPlace}><code
                   className="hljs"
                   dangerouslySetInnerHTML={{ __html: highlightCode(output, "json") }}
                 /></pre>
               ) : (
-                <pre>{output}</pre>
+                <pre {...outputPlace}>{output}</pre>
               )}
             </div>
           )}
@@ -751,14 +743,13 @@ export function activityIconForPhase(phase?: string): ActivityIcon | undefined {
 
 /** Libellé présent et orienté intention pour l'unique activité du tour actif. */
 export function activeToolLabel(action: Extract<AgentEvent, { kind: "tool" | "tool_update" }>): string {
-  // Étape de raisonnement : le titre EST le libellé — aucune conjugaison.
-  if (action.name === "__thinking-step") return action.detail || t("event.thinking");
+  // Étape de raisonnement : le titre EST le libellé — aucune conjugaison. Une
+  // pensée entière (transcription d'un sous-agent) y tient sur une ligne.
+  if (action.name === "__thinking-step") return thoughtPreview(action.detail ?? "", true) || t("event.thinking");
   const activity = semanticActivity(action);
   const target = activity.target;
   const cat = activity.kind;
-  const status = action.kind === "tool_update"
-    ? action.status?.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().replace(/_/g, "-") ?? ""
-    : "";
+  const status = action.kind === "tool_update" ? normalizedStatus(action.status) : "";
   if (cat === "command") {
     // La phrase de l'agent dit déjà ce que fait la commande, au présent.
     const phrase = toolPhrase(action);

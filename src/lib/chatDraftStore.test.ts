@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { composerDraftKey, loadChatDrafts, serializeChatDrafts, useChatDraftStore, type ChatDraft } from "./chatDraftStore";
+import { buildAnnotationBlock } from "./annotations";
 
 describe("chatDraftStore", () => {
   it("isole les brouillons par conversation et les nouveaux chats par projet", () => {
@@ -62,6 +63,19 @@ describe("chatDraftStore", () => {
       path: "/private/appsnap.png",
     });
     expect(loadChatDrafts({ getItem: () => raw })["thread:appsnap"].attachments[0].imageUrl).toBeUndefined();
+  });
+
+  it("une image collée se garde par son fichier, jamais avant qu'il existe", () => {
+    const raw = serializeChatDrafts({ "thread:t1": {
+      prompt: "",
+      attachments: [
+        { name: "coller-1.png", lines: null, text: "image", path: "/collees/coller-1.png", imageUrl: "blob:1" },
+        { name: "Image collée", lines: null, text: "", imageUrl: "blob:2", saving: true },
+      ],
+      queuedTurns: [], followUpMode: "queue", updatedAt: 1,
+    } });
+    expect(loadChatDrafts({ getItem: () => raw })["thread:t1"].attachments)
+      .toEqual([{ name: "coller-1.png", lines: null, text: "image", path: "/collees/coller-1.png" }]);
   });
 
   it("migre une ancienne relance avec des options sûres et immuables", () => {
@@ -141,7 +155,7 @@ describe("useChatDraftStore — texte hors de l'état React", () => {
     unsubscribe();
   });
 
-  it("recharge le texte persisté et le restaure depuis la file", () => {
+  it("recharge le texte persisté ; une relance reprise se place devant ce qui est déjà tapé", () => {
     localStorage.setItem(STORAGE, JSON.stringify({ version: 1, drafts: {
       "thread:t1": { prompt: "gardé", attachments: [], queuedTurns: [queued("q1", "en file")], followUpMode: "queue", updatedAt: 1 },
     } }));
@@ -151,8 +165,53 @@ describe("useChatDraftStore — texte hors de l'état React", () => {
     let restored: ReturnType<typeof result.current.restoreQueuedTurn> = null;
     act(() => { restored = result.current.restoreQueuedTurn("thread:t1", "q1"); });
     expect(restored).toMatchObject({ id: "q1" });
-    expect(result.current.getPrompt()).toBe("en file");
+    expect(result.current.getPrompt()).toBe("en file\n\ngardé");
     expect(result.current.draft.queuedTurns).toHaveLength(0);
     expect(result.current.draft.attachments).toHaveLength(1);
+  });
+
+  it("rend un message au champ sans le bloc d'annotations ajouté à l'envoi, et sans doubler ses fichiers", () => {
+    const { result } = renderHook(() => useChatDraftStore("thread:t1"));
+    const block = buildAnnotationBlock([{ text: "un passage", kind: "an", note: "à revoir" }]);
+    const { attachments } = queued("q1", "");
+    act(() => { result.current.giveBack("thread:t1", { prompt: `${block}\n\ncorrige ce passage`, attachments }); });
+    expect(result.current.getPrompt()).toBe("corrige ce passage");
+    // rendu une seconde fois : ni le texte ni les fichiers ne se répètent
+    act(() => { result.current.giveBack("thread:t1", { prompt: "corrige ce passage", attachments }); });
+    expect(result.current.getPrompt()).toBe("corrige ce passage");
+    expect(result.current.draft.attachments).toHaveLength(1);
+  });
+
+  it("déplace une partie de la file vers une autre conversation, dans le même ordre", () => {
+    localStorage.setItem(STORAGE, JSON.stringify({ version: 1, drafts: {
+      "thread:t1": { prompt: "", attachments: [], queuedTurns: [queued("q1", "un"), { ...queued("q2", "deux"), provider: "claude" }, queued("q3", "trois")], followUpMode: "queue", updatedAt: 1 },
+      "thread:t2": { prompt: "", attachments: [], queuedTurns: [queued("q0", "zéro")], followUpMode: "queue", updatedAt: 1 },
+    } }));
+    const { result } = renderHook(() => useChatDraftStore("thread:t1"));
+    act(() => { result.current.moveQueuedTurns("thread:t1", "thread:t2", (turn) => turn.provider === "codex"); });
+    const prompts = (key: string) => result.current.drafts[key].queuedTurns.map((turn) => turn.prompt);
+    expect(prompts("thread:t1")).toEqual(["deux"]);
+    expect(prompts("thread:t2")).toEqual(["zéro", "un", "trois"]);
+  });
+
+  it("oublie tout d'une conversation supprimée, sur le disque aussi", () => {
+    localStorage.setItem(STORAGE, JSON.stringify({ version: 1, drafts: {
+      "thread:t1": { prompt: "gardé", attachments: [], queuedTurns: [queued("q1", "un")], followUpMode: "queue", updatedAt: 1 },
+    } }));
+    const { result } = renderHook(() => useChatDraftStore("thread:t2"));
+    act(() => { result.current.forgetDraft("thread:t1"); });
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(result.current.drafts["thread:t1"]).toBeUndefined();
+    expect(result.current.getPrompt("thread:t1")).toBe("");
+    expect(localStorage.getItem(STORAGE) ?? "").not.toContain("thread:t1");
+  });
+
+  it("garde sur le disque le texte montré et la destination d'un message en attente", () => {
+    const raw = JSON.stringify({ version: 1, drafts: { "thread:t1": { prompt: "", attachments: [], updatedAt: 1,
+      queuedTurns: [{ ...queued("q1", "finir"), display: "/goal finir", steer: true }, { ...queued("q2", "suite"), display: 4, steer: "oui" }] } } });
+    const [first, second] = loadChatDrafts({ getItem: () => serializeChatDrafts(loadChatDrafts({ getItem: () => raw })) })["thread:t1"].queuedTurns;
+    expect(first).toMatchObject({ display: "/goal finir", steer: true });
+    expect(second).not.toHaveProperty("display");
+    expect(second).not.toHaveProperty("steer");
   });
 });

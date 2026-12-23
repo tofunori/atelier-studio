@@ -101,5 +101,26 @@ describe("canal vivant : un delta de queue ne republie pas la liste", () => {
     expect(timeline).toHaveBeenCalledTimes(2);
     expect(store.getCommitted("a")).toEqual([]);
   });
-});
 
+  it("publie la liste quand une pensée vide reçoit son premier mot", () => {
+    const store = createThreadEventStore({ a: [{ kind: "user", text: "Q ?" }, { kind: "thinking_live", text: "\n\n" }] });
+    const list = vi.fn();
+    store.subscribe("a", list);
+    store.update((prev) => ({ ...prev, a: [...prev.a.slice(0, -1), { kind: "thinking_live", text: "\n\nJe relis" }] }));
+    expect(list).toHaveBeenCalledTimes(1);
+    store.update((prev) => ({ ...prev, a: [...prev.a.slice(0, -1), { kind: "thinking_live", text: "\n\nJe relis la" }] }));
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("lit une bulle vivante par sa position quand le fil en porte deux", () => {
+    const store = createThreadEventStore({ a: [
+      { kind: "thinking_live", text: "La première." },
+      { kind: "streaming", text: "Une réponse" },
+      { kind: "thinking_live", text: "La seconde." },
+    ] });
+    expect(store.liveText("a", "thinking_live", 0)).toBe("La première.");
+    expect(store.liveText("a", "thinking_live", 2)).toBe("La seconde.");
+    expect(store.liveText("a", "thinking_live", 1)).toBeNull();
+    expect(store.liveText("a", "thinking_live")).toBe("La seconde.");
+  });
+});

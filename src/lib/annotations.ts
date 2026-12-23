@@ -4,7 +4,10 @@
 // remplace les anciennes marques « hl » / « ul » : une annotation sans
 // commentaire fait exactement le travail d'un surlignage, en mieux ancré.
 
-export type Mark = { text: string; kind: "an"; note?: string; color?: string };
+import type { AgentEvent } from "./ws";
+
+/** `at` : quand elle a été posée, pour savoir si un message l'a emportée. */
+export type Mark = { text: string; kind: "an"; note?: string; color?: string; at?: number };
 
 // Les fils déjà ouverts portent des marques hl/ul dans localStorage : on les
 // relit comme des annotations muettes plutôt que de les jeter.
@@ -13,10 +16,12 @@ export function migrateMarks(raw: unknown): Mark[] {
   const out: Mark[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== "object") continue;
-    const { text, note, color } = entry as { text?: unknown; note?: unknown; color?:unknown };
+    const { text, note, color, at } = entry as Record<string, unknown>;
     if (typeof text !== "string" || !text.trim()) continue;
-    out.push(typeof note === "string" && note ? { text, kind: "an", note } : { text, kind: "an" });
-    if(typeof color==="string") out[out.length-1]!.color=color;
+    const mark: Mark = typeof note === "string" && note ? { text, kind: "an", note } : { text, kind: "an" };
+    if (typeof color === "string") mark.color = color;
+    if (typeof at === "number") mark.at = at;
+    out.push(mark);
   }
   return out;
 }
@@ -54,6 +59,7 @@ const ITEM_RE = /^\[(\d+)\] « (.+) »$/;
  * exactement celle attendue — la bulle retombe alors sur son texte brut,
  * jamais sur un rendu partiel qui perdrait du contenu. */
 export function parseAnnotationBlock(text: string): ParsedAnnotations | null {
+  if (!text.startsWith(ANNOTATION_BLOCK_HEADER)) return null;
   const lines = text.split("\n");
   if (lines[0] !== ANNOTATION_BLOCK_HEADER) return null;
 
@@ -84,6 +90,33 @@ export function parseAnnotationBlock(text: string): ParsedAnnotations | null {
 
   if (!items.length) return null;
   return { items, tail: lines.slice(i).join("\n").trim() };
+}
+
+/** L'un de ces messages porte déjà cette annotation (même passage, même
+ *  commentaire). Une annotation reste posée jusqu'à ce que le serveur ait écrit
+ *  le message : sans ce contrôle, elle repartait avec chaque message suivant
+ *  tant que le premier attendait. */
+export function annotationCarried(mark: Mark, messages: string[]): boolean {
+  const passage = mark.text.replace(/\s+/g, " ").trim();
+  // la relecture d'un bloc coupe un commentaire à sa première ligne vide
+  const note = (mark.note?.trim() ?? "").split("\n\n")[0];
+  return messages.some((text) => parseAnnotationBlock(text)?.items.some(
+    (item) => item.text === passage && (item.note ?? "") === note) === true);
+}
+
+/** Annotations qui attendent encore un message. Une fois le message écrit par
+ *  le serveur, celle qu'il porte a fait son travail : c'est la conversation qui
+ *  le dit, donc aussi après un redémarrage ou un détour par un autre fil. Une
+ *  annotation reposée à l'identique ensuite attend le message suivant. */
+export function undeliveredMarks(marks: Mark[], events: AgentEvent[]): Mark[] {
+  if (!marks.some((mark) => !mark.color)) return marks;
+  const written = events.flatMap((event) => (
+    event.kind === "user" && !(event.meta && "provisional" in event.meta) && event.text.startsWith(ANNOTATION_BLOCK_HEADER)
+      ? [{ text: event.text, ts: event.meta?.ts ?? event.ts ?? 0 }] : []));
+  if (!written.length) return marks;
+  const waiting = marks.filter((mark) => mark.color || !annotationCarried(
+    mark, written.filter(({ ts }) => ts >= (mark.at ?? 0)).map(({ text }) => text)));
+  return waiting.length === marks.length ? marks : waiting;
 }
 
 // Un caractère de mot : lettres, chiffres, apostrophes et traits d'union

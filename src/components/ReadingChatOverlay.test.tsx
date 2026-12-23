@@ -19,6 +19,16 @@ it('keeps response collapsed until requested and follows the active conversation
   rerender(<ReadingChatOverlay {...props} threadId="b"/>);
   expect(screen.queryByText('Nouvelle réponse')).toBeNull();
 });
+it('shows the answer while it is being written', () => {
+  const {props}=setup();
+  fireEvent.click(screen.getByRole('button',{name:'Dernière réponse'}));
+  act(()=>props.store.update(prev=>({...prev,a:[...prev.a,{kind:'user',text:'Et ensuite ?'},{kind:'streaming',text:'La neige'}]})));
+  // Only the text grows: the thread's displayed list is not published again.
+  act(()=>props.store.update(prev=>({...prev,a:[...prev.a.slice(0,-1),{kind:'streaming',text:'La neige fond en juin.'}]})));
+  expect(screen.getByText('La neige fond en juin.')).toBeTruthy();
+  act(()=>props.store.update(prev=>({...prev,a:[...prev.a.slice(0,-1),{kind:'text',text:'La neige fond en juillet.'}]})));
+  expect(screen.getByText('La neige fond en juillet.')).toBeTruthy();
+});
 it('separates annotation-only sends, normal sends and removal from draft', () => {
   const {props}=setup();
   fireEvent.click(screen.getByRole('button',{name:'Envoyer les annotations'}));

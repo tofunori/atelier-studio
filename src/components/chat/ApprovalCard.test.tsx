@@ -87,6 +87,27 @@ describe("ApprovalCard — en attente", () => {
     }
   });
 
+  it("une réponse qui ne peut pas partir laisse la carte ouverte, prête à répondre", async () => {
+    let online = false;
+    const refuse = (e: Event) => { if (!online) (e as CustomEvent<{ accepted?: boolean }>).detail.accepted = false; };
+    window.addEventListener("interaction-answer", refuse);
+    const cap = captureAnswers();
+    try {
+      render(<HarnessInteraction event={makeEvent()} threadId={THREAD} />);
+      const allow = () => screen.findByRole("button", { name: t("interaction.allow-once") });
+      fireEvent.click(await allow());
+      expect(await allow()).toBeEnabled();
+      expect(screen.queryByText(t("interaction.cmd-allowed"))).toBeNull();
+      online = true;
+      fireEvent.click(await allow());
+      expect(screen.getByText(t("interaction.cmd-allowed"))).toBeInTheDocument();
+      expect(cap.details).toHaveLength(2);
+    } finally {
+      cap.dispose();
+      window.removeEventListener("interaction-answer", refuse);
+    }
+  });
+
   it("Codex : raccourcis 2 (session) et 4 (arrêter) ; Refuser passe par le menu", async () => {
     const cap = captureAnswers();
     try {

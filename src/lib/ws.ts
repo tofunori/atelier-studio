@@ -47,13 +47,15 @@ type AgentEventBody =
       files?: ChatFileRef[];
       /* contexte vivant parti avec le message (trace serveur, sans le texte) */
       liveContext?: LiveContextTrace; ts?: number }
-  | { kind: "text"; text: string; ts?: number }
+  /* `glued` : identités des morceaux recollés dans cette rangée. Posé par le
+     réducteur, jamais par le serveur : un historique relu ne les remet pas. */
+  | { kind: "text"; text: string; glued?: string[]; ts?: number }
   | { kind: "delta"; text: string; ts?: number }
   | { kind: "thinking_delta"; text: string; ts?: number }
   /** progression de réflexion quand le CLI caviarde le texte (headless ≥2.1.8) :
    * seul le COMPTE de segments avance — éphémère, jamais journalisé */
   | { kind: "thinking_progress"; count: number; ts?: number }
-  | { kind: "thinking"; text: string; ts?: number }
+  | { kind: "thinking"; text: string; glued?: string[]; ts?: number }
   | { kind: "thinking_live"; text: string; ts?: number }
   | { kind: "permission"; requestId: string; toolName: string; input?: Record<string, unknown>; answered: boolean | null; ts?: number }
   | {
@@ -171,6 +173,8 @@ type AgentEventBody =
       truncated?: boolean;
       outputLength?: number;
       durationMs?: number;
+      /** Premier signe de cet appel (ms epoch) : `ts` suit, lui, le dernier. */
+      startedAt?: number;
       /** Activité multi-agent native Codex. Ces champs restent structurés afin
        * que le transcript puisse grouper les agents et suivre leur état. */
       agentActivity?: {
@@ -217,30 +221,9 @@ type AgentEventBody =
       } | null;
       ts?: number;
     }
-  | {
-      kind: "done";
-      ok: boolean;
-      result: string;
-      projectRoot?: string;
-      filesChanged?: string[];
-      /** ± par fichier contre le snapshot du tour (git numstat côté Rust) —
-       * même ensemble de chemins que filesChanged ; null = binaire. */
-      fileStats?: { path: string; add: number | null; del: number | null }[];
-      checkpoint?: { snapshotSha: string; filesChanged: string[]; endTree?: string | null };
-      /** durationMs : temps API préféré au temps mur (Claude, plan phase A) ;
-       * permissionDenials : nombre de refus du tour (détail déjà visible
-       * par outil via les notes de refus, pas ici). */
-      usage?: {
-        context: number;
-        output: number;
-        cost: number | null;
-        turns: number | null;
-        durationMs?: number;
-        permissionDenials?: number;
-      };
-      ts?: number;
-    }
-  | { kind: "error"; message: string }
+  | ({ kind: "done"; ok: boolean; result: string; status?: string } & TurnEndTrace)
+  /** `cause` : l'échec vient d'Atelier, son texte se traduit. */
+  | ({ kind: "error"; message: string; cause?: "app_closed" } & TurnEndTrace)
   /** Plan 057 — message inter-agents (jamais rendu comme bulle utilisateur). */
   | {
       kind: "agent_message";
@@ -289,6 +272,31 @@ export type ComputeJobEventBody = {
 };
 
 export type AgentEvent = AgentEventBody & { meta?: HarnessEventMeta | ProvisionalEventMeta };
+
+/** Ce que laisse un tour en finissant : réussi, arrêté ou en échec, l'agent a
+ * pu changer des fichiers. Voir `lib/chat/turnEnd.ts`. */
+export type TurnEndTrace = {
+  /** `true` : l'arrêt a été demandé. Absent : journal d'avant ce champ. */
+  stopped?: boolean;
+  projectRoot?: string;
+  filesChanged?: string[];
+  /** ± par fichier contre le snapshot du tour (git numstat côté Rust) —
+   * même ensemble de chemins que filesChanged ; null = binaire. */
+  fileStats?: { path: string; add: number | null; del: number | null }[];
+  checkpoint?: { snapshotSha: string; filesChanged: string[]; endTree?: string | null };
+  /** durationMs : temps API préféré au temps mur (Claude, plan phase A) ;
+   * permissionDenials : nombre de refus du tour (détail déjà visible
+   * par outil via les notes de refus, pas ici). */
+  usage?: {
+    context: number;
+    output: number;
+    cost: number | null;
+    turns: number | null;
+    durationMs?: number;
+    permissionDenials?: number;
+  };
+  ts?: number;
+};
 
 /** Choix d'approbation dynamique (Kimi, plan 046) : l'optionId fait
  * l'aller-retour OPAQUE — l'UI affiche `label`, renvoie `optionId` tel quel. */
@@ -439,6 +447,10 @@ export async function connectSidecar(
   return connectSidecarAttempt(onMessage, onReconnect, onDisconnect, signal, false);
 }
 
+/** Au-delà, la tentative est abandonnée : un serveur figé accepte la connexion
+ *  sans jamais l'ouvrir, et aucune autre tentative ne partait. */
+const OPEN_TIMEOUT_MS = 10_000;
+
 async function connectSidecarAttempt(
   onMessage: Handler,
   onReconnect: ((ws: WebSocket) => void) | undefined,
@@ -472,9 +484,11 @@ async function connectSidecarAttempt(
   // flappe empilait sinon une closure (retenant la socket morte) par
   // reconnexion, pour toute la vie de l'app.
   let openAbort: (() => void) | null = null;
+  let openTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     await new Promise((res, rej) => {
       openAbort = () => rej(abortError());
+      openTimer = setTimeout(() => rej(new Error("connexion sidecar jamais ouverte")), OPEN_TIMEOUT_MS);
       ws.onopen = res;
       ws.onerror = rej;
       signal?.addEventListener("abort", openAbort, { once: true });
@@ -482,7 +496,10 @@ async function connectSidecarAttempt(
   } catch (error) {
     if (openAbort) signal?.removeEventListener("abort", openAbort);
     signal?.removeEventListener("abort", onAbort);
+    ws.close();
     throw error;
+  } finally {
+    clearTimeout(openTimer);
   }
   if (openAbort) signal?.removeEventListener("abort", openAbort);
   if (signal?.aborted) throw abortError();

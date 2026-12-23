@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { AgentEvent } from "../../lib/ws";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { t } from "../../lib/i18n";
@@ -8,8 +8,9 @@ import { ActivityStep } from "./ActivityBatch";
 import { AgentDuration, type AgentDisplay } from "./AgentActivity";
 import { agentTitle, currentAgentActivity, opaqueAgentText, readableAgentTool, subagentTranscript } from "./agentText";
 import { MdBody, MD_COMPONENTS, MD_COMPONENTS_STREAMING, useMdPlugins } from "./md";
-import type { ToolAction } from "../../lib/chat/turnViewModel";
+import { buildChatTurnViewModels, type ToolAction } from "../../lib/chat/turnViewModel";
 import { ToolStateGlyph } from "./toolPresentation";
+import { ToolVerdictsContext, useToolVerdicts } from "./toolVerdicts";
 import { TurnActivityStatus } from "./turns";
 
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
@@ -115,6 +116,8 @@ export function SubagentView({ agent, events, threadTitle, onClose, renderToolLi
   const title = agentTitle(agent);
   const { working, prompt, fallback, live, empty } = viewParts(agent, events, blocks);
   const lastStep = blocks.length ? blocks[blocks.length - 1] : null;
+  // Ses outils ont leurs propres verdicts : ceux du fil ne parlent pas d'eux.
+  const verdicts = useToolVerdicts(events, useMemo(() => buildChatTurnViewModels(events, working ? 0 : null), [events, working]));
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -148,11 +151,13 @@ export function SubagentView({ agent, events, threadTitle, onClose, renderToolLi
             <div className="subagent-mission-label">{t("chat.subagent-mission")}</div>
             <div className="subagent-mission-text">{prompt}</div>
           </div> : null}
-          {blocks.map((block) => block.kind === "step"
-            ? <ActivityStep key={block.key} actions={block.actions} plugins={plugins} renderToolLine={renderToolLine}
-                onOpenAgent={() => {}} hideThinking={hideThinking} thinkingCollapsed={thinkingCollapsed} threadId={threadId}
-                active={working && block === lastStep} />
-            : <SubagentProse key={block.key} text={block.text} streaming={block.streaming} error={block.error} />)}
+          <ToolVerdictsContext.Provider value={verdicts}>
+            {blocks.map((block) => block.kind === "step"
+              ? <ActivityStep key={block.key} actions={block.actions} plugins={plugins} renderToolLine={renderToolLine}
+                  onOpenAgent={() => {}} hideThinking={hideThinking} thinkingCollapsed={thinkingCollapsed} threadId={threadId}
+                  active={working && block === lastStep} />
+              : <SubagentProse key={block.key} text={block.text} streaming={block.streaming} error={block.error} />)}
+          </ToolVerdictsContext.Provider>
           {fallback ? <SubagentProse text={fallback} /> : null}
           {live ? <div className="working-stack subagent-view-live">
             <TurnActivityStatus label={live} kind="action" since={agent.startTs} />

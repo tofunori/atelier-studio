@@ -2,10 +2,8 @@ import { expect, test } from '@playwright/test';
 
 // Chat v2 : la ligne d'activité vivante vit dans le fil (grappe active,
 // `.active-turn-tail`), plus dans un dock séparé au-dessus du composer
-// (turnAnatomy.test.tsx). Quand la réponse finale commence, le fil s'ancre sur
-// son début et cesse de suivre (scrollPolicy « anchor-final ») : la ligne peut
-// passer sous le pli pendant la rédaction, et reparaît au-dessus du composer
-// dès qu'on revient au bas du fil.
+// (turnAnatomy.test.tsx). Tant qu'on est à la fin du fil, il suit la réponse
+// (lib/chat/readerScroll.ts) : la ligne reste au-dessus du composer.
 test('live activity stays in the transcript tail and shows above the composer at the end', async ({ page }) => {
   test.setTimeout(45000);
   await page.setViewportSize({ width: 700, height: 560 });

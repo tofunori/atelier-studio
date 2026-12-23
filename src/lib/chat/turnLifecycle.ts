@@ -1,4 +1,5 @@
 import type { AgentEvent } from "../ws";
+import { failureText, isStoppedTerminal, isTurnEnd } from "./turnEnd";
 
 /**
  * A small, provider-neutral lifecycle projection for one Atelier turn.
@@ -127,6 +128,10 @@ function sequenceOf(event: AgentEvent): number | null {
 
 function normalizeStatus(status: string | undefined): string {
   return status?.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().replace(/_/g, "-") ?? "";
+}
+
+export function isRunningStatus(status: string | undefined): boolean {
+  return RUNNING_STATUS.has(normalizeStatus(status));
 }
 
 function contentHint(event: AgentEvent): string {
@@ -296,15 +301,6 @@ function isRunningTool(event: LifecycleToolAction): boolean {
 function isPendingInteraction(event: AgentEvent): boolean {
   return (event.kind === "interaction" && event.state === "pending") ||
     (event.kind === "permission" && event.answered == null);
-}
-
-function isStoppedTerminal(event: AgentEvent): boolean {
-  if (event.kind === "done") {
-    const status = (event as Extract<AgentEvent, { kind: "done" }> & { status?: string }).status;
-    if (["stopped", "interrupted", "cancelled", "canceled", "aborted"].includes(normalizeStatus(status))) return true;
-    return event.ok === false && /\b(stop|stopped|interrupt|interromp|cancel|annul)/iu.test(event.result ?? "");
-  }
-  return event.kind === "error" && /\b(stop|stopped|interrupt|interromp|cancel|annul)/iu.test(event.message);
 }
 
 function actionGroups(
@@ -491,7 +487,7 @@ export function deriveTurnLifecycle(
         eventIndex: terminalCandidate!,
         status: isStoppedTerminal(terminalEvent)
           ? "stopped"
-          : terminalEvent.kind === "error" || (terminalEvent.kind === "done" && terminalEvent.ok === false)
+          : isTurnEnd(terminalEvent) && failureText(terminalEvent) != null
             ? "failed"
             : "completed",
       }

@@ -7,6 +7,7 @@ import { renderUi, resetTestState } from "../../test/render";
 import { setLanguage, t } from "../../lib/i18n";
 import { SubagentView } from "./SubagentView";
 import type { AgentDisplay } from "./AgentActivity";
+import { ToolOutputLine } from "./toolPresentation";
 import type { AgentEvent } from "../../lib/ws";
 
 const agent: AgentDisplay = {
@@ -54,6 +55,18 @@ describe("SubagentView", () => {
     expect(text.indexOf("Read")).toBeGreaterThan(-1);
     expect(text.indexOf("Read")).toBeLessThan(text.indexOf("Trois figures trouvées."));
     expect(text.indexOf("Trois figures trouvées.")).toBeLessThan(text.indexOf("Grep"));
+  });
+
+  it("un outil resté « en cours » ne tourne plus quand le sous-agent a fini", () => {
+    const events = [{ kind: "tool_update", id: "t", name: "Bash", output: "", status: "running", input: { command: "make" } } as AgentEvent];
+    const renderToolLine: Parameters<typeof SubagentView>[0]["renderToolLine"] = (action) =>
+      action.kind === "tool_update" ? <ToolOutputLine compact event={action} /> : null;
+    view({ events, renderToolLine });
+    expect(document.querySelector(".tool-run-ring")).toBeTruthy();
+    cleanup();
+    view({ events, renderToolLine, agent: { ...agent, status: "interrupted" } });
+    expect(document.querySelector(".tool-run-ring")).toBeNull();
+    expect(screen.getByText(t("tools.setback.unknown"))).toBeInTheDocument();
   });
 
   it("revient au chat par la flèche, le fil d'Ariane et Échap", () => {

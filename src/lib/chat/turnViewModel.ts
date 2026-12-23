@@ -7,6 +7,7 @@ import {
   type LifecycleToolGroup,
   type TurnLifecycle,
 } from "./turnLifecycle";
+import { failureText, isCutTerminal, isTurnEnd } from "./turnEnd";
 
 export type TurnPhase =
   | "idle"
@@ -64,7 +65,6 @@ export type ProjectedTimelineItem =
   | { type: "active-turn-header"; key: string; turn: ChatTurnViewModel }
   | { type: "active-turn-tail"; key: string; turn: ChatTurnViewModel };
 
-const TERMINAL_KINDS = new Set<AgentEvent["kind"]>(["done", "error"]);
 const REASONING_TOOL = "__thinking";
 const NON_VISUAL_TIMELINE_KINDS = new Set<AgentEvent["kind"]>([
   "delta",
@@ -87,10 +87,6 @@ function timestampOf(event: AgentEvent): number | null {
   return bodyTs ?? metaOf(event)?.ts ?? null;
 }
 
-function isTerminal(event: AgentEvent) {
-  return TERMINAL_KINDS.has(event.kind);
-}
-
 function isAssistantText(
   event: AgentEvent,
 ): event is Extract<AgentEvent, { kind: "text" | "streaming" }> {
@@ -102,10 +98,14 @@ function isPendingInteraction(event: AgentEvent) {
     (event.kind === "permission" && event.answered == null);
 }
 
+/** Repère de réflexion posé par le serveur, sans texte à lire. */
+function isThinkingMarker(event: AgentEvent) {
+  return event.kind === "tool" && (event.name === REASONING_TOOL || event.name === "__thinking-step");
+}
+
 function isReasoning(event: AgentEvent) {
   return event.kind === "thinking" || event.kind === "thinking_live" ||
-    event.kind === "thinking_delta" || event.kind === "thinking_progress" ||
-    (event.kind === "tool" && (event.name === REASONING_TOOL || event.name === "__thinking-step"));
+    event.kind === "thinking_delta" || event.kind === "thinking_progress" || isThinkingMarker(event);
 }
 
 function isToolAction(event: AgentEvent): event is ToolAction {
@@ -128,16 +128,6 @@ export function isImageGenerationAction(event: AgentEvent): boolean {
   const name = event.name.toLowerCase();
   return name.includes("image_generation") || name.includes("image-generation")
     || name.includes("generate_image") || name.includes("generate-image");
-}
-
-export function isStoppedTerminal(event: AgentEvent) {
-  if (event.kind === "done") {
-    const status = (event as Extract<AgentEvent, { kind: "done" }> & { status?: string }).status;
-    const normalizedStatus = status?.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().replace(/_/g, "-");
-    if (["stopped", "interrupted", "cancelled", "canceled", "aborted"].includes(normalizedStatus ?? "")) return true;
-    return event.ok === false && /\b(stop|stopped|interrupt|interromp|cancel|annul)/iu.test(event.result ?? "");
-  }
-  return event.kind === "error" && /\b(stop|stopped|interrupt|interromp|cancel|annul)/iu.test(event.message);
 }
 
 function eventKey(event: AgentEvent, index: number) {
@@ -192,7 +182,7 @@ function groupTurns(events: AgentEvent[]): TurnBuilder[] {
       continue;
     }
 
-    if (event.kind === "user" || legacy == null || (legacy.indexes.some((i) => isTerminal(events[i])) && event.kind !== "goal")) {
+    if (event.kind === "user" || legacy == null || (legacy.indexes.some((i) => isTurnEnd(events[i])) && event.kind !== "goal")) {
       legacy = {
         key: `legacy:${event.kind === "user" ? index : `orphan-${index}`}`,
         turnId: null,
@@ -314,7 +304,7 @@ export function buildChatTurnViewModels(
     const startIndex = indexes[0] ?? 0;
     const endIndex = (indexes[indexes.length - 1] ?? startIndex) + 1;
     const userIndex = indexes.find((index) => events[index].kind === "user") ?? null;
-    const terminalIndex = [...indexes].reverse().find((index) => isTerminal(events[index])) ?? null;
+    const terminalIndex = [...indexes].reverse().find((index) => isTurnEnd(events[index])) ?? null;
     const isLastTurn = turnIndex === grouped.length - 1;
     const isActive = isLastTurn && workingSince != null && terminalIndex == null;
     // Un tour terminé ou dépassé ne dépend que de ses événements et de leurs
@@ -353,12 +343,14 @@ export function buildChatTurnViewModels(
       //
       // Seule exception : la SENTINELLE `__thinking` (outil sans contenu), qui
       // n'apprend rien et se lisait « réflexion… » alors que rien n'était dit.
-      return event.kind === "tool" && (event.name === REASONING_TOOL || event.name === "__thinking-step");
+      return isThinkingMarker(event);
     }));
     const firstTs = (userIndex == null ? null : timestampOf(events[userIndex])) ??
       indexes.map((index) => timestampOf(events[index])).find((value) => value != null) ??
       (isActive ? workingSince : null);
-    const completedAtMs = terminalIndex == null ? null : timestampOf(events[terminalIndex]);
+    const completedAtMs = terminalIndex == null || isCutTerminal(events[terminalIndex])
+      ? null
+      : timestampOf(events[terminalIndex]);
     const durationMs = firstTs != null && completedAtMs != null
       ? Math.max(0, completedAtMs - firstTs)
       : null;
@@ -378,8 +370,10 @@ export function buildChatTurnViewModels(
         isReasoning(events[index]) || isToolAction(events[index]) ||
         (events[index].kind === "activity" && !isCodexSupervision(events[index])) || isAssistantText(events[index])
       ));
-      const terminalStatus = phase === "stopped" || phase === "failed";
-      if ((containsWork && foldEnd > foldStart) || terminalStatus) {
+      // Sans travail à replier, un échec garde sa durée (« Échec après 3 s »)
+      // et un arrêt demandé ne laisse aucune ligne.
+      const failedAfter = phase === "failed" && durationMs != null;
+      if ((containsWork && foldEnd > foldStart) || failedAfter) {
         fold = {
           key: `fold:${builder.key}`,
           start: containsWork ? foldStart : terminalIndex,
@@ -437,11 +431,16 @@ export function timelineRowKey(item: { key: string }): string {
   return item.key;
 }
 
-/** Projette les tours en lignes virtualisables, avec des clés canoniques. */
+const NO_FOLD: ReadonlySet<string> = new Set();
+
+/** Projette les tours en lignes virtualisables, avec des clés canoniques.
+ * `heldFolds` : le travail d'un tour fini qu'on est en train de lire. Il reste
+ * tel qu'il était pendant le tour, sans même l'en-tête de son pli. */
 export function projectChatTimeline(
   events: AgentEvent[],
   turns: ChatTurnViewModel[],
   openFolds: ReadonlySet<string>,
+  heldFolds: ReadonlySet<string> = NO_FOLD,
 ): ProjectedTimelineItem[] {
   const rows: ProjectedTimelineItem[] = [];
   const turnByIndex = new Map<number, ChatTurnViewModel>();
@@ -458,7 +457,11 @@ export function projectChatTimeline(
     for (let index = turn.startIndex; index < turn.endIndex; index += 1) {
       if (!retained.has(index)) duplicateIndexes.add(index);
     }
-    if (turn.fold) foldByStart.set(turn.fold.start, turn.fold);
+    if (turn.fold && heldFolds.has(turn.fold.key)) {
+      for (let index = turn.fold.start; index < turn.fold.end; index += 1) {
+        if (isThinkingMarker(events[index])) hiddenActiveIndexes.add(index);
+      }
+    } else if (turn.fold) foldByStart.set(turn.fold.start, turn.fold);
     if (turn.activeHeaderIndex != null && turn.activeTailIndex != null) {
       activeHeaderByInsert.set(turn.activeHeaderIndex, turn);
       activeTailByInsert.set(turn.activeTailIndex, turn);
@@ -469,13 +472,24 @@ export function projectChatTimeline(
     }
   }
 
-  // Ordinal des blocs de texte par tour : la bulle streaming est REMPLACÉE en
-  // place par le texte final avec un AUTRE eventId — une clé par identité
-  // démonterait la rangée pile à l'arrivée de la réponse (flash, 2026-08-25).
-  // Le n-ième bloc texte d'un tour garde donc la même clé de la frappe au
-  // final. Les autres kinds gardent l'identité d'événement (stable aux splices).
-  const textOrdinals = new Map<string, number>();
-  const thinkingOrdinals = new Map<string, number>();
+  // Rang des textes et des pensées dans leur tour : la bulle streaming est
+  // REMPLACÉE en place par le texte final avec un AUTRE eventId — une clé par
+  // identité démonterait la rangée pile à l'arrivée de la réponse (flash,
+  // 2026-08-25). Le n-ième texte d'un tour garde donc la même clé de la frappe
+  // au final, et ceux que son pli cache comptent aussi : sinon la réponse
+  // changeait de clé en fin de tour. Les autres kinds gardent l'identité
+  // d'événement (stable aux splices).
+  const ranks = new Map<string, number>();
+  const rankByIndex = new Map<number, string>();
+  events.forEach(({ kind }, index) => {
+    const slot = kind === "text" || kind === "streaming" ? "txt"
+      : kind === "thinking" || kind === "thinking_live" ? "thinking" : null;
+    if (!slot || duplicateIndexes.has(index)) return;
+    const scope = `${turnByIndex.get(index)?.key ?? "orphan"}:${slot}`;
+    const rank = ranks.get(scope) ?? 0;
+    ranks.set(scope, rank + 1);
+    rankByIndex.set(index, `${slot}:${rank}`);
+  });
   for (let index = 0; index <= events.length; index += 1) {
     const activeHeader = activeHeaderByInsert.get(index);
     if (activeHeader) {
@@ -518,7 +532,11 @@ export function projectChatTimeline(
           // Un message de pilotage (steer) entre dans le tour en cours : c'est
           // la parole de l'utilisateur, jamais un détail d'exécution. Avalé
           // par le pli, il disparaissait dès la fin du tour.
-          if (innerKind !== "user" && innerKind !== "todos" && innerKind !== "widget" && innerKind !== "specialist_proposal" && innerKind !== "memory_proposal" && innerKind !== "compute_job" && !needsAttention && !agentActivity) continue;
+          // La raison d'un échec non plus n'est pas un détail : les anciens
+          // journaux importés fermaient un tour deux fois, la première avec
+          // cette raison.
+          const failed = isTurnEnd(innerEvent) && failureText(innerEvent) != null;
+          if (!failed && innerKind !== "user" && innerKind !== "todos" && innerKind !== "widget" && innerKind !== "specialist_proposal" && innerKind !== "memory_proposal" && innerKind !== "compute_job" && !needsAttention && !agentActivity) continue;
           const innerTurn = turnByIndex.get(inner);
           rows.push({
             type: "event",
@@ -558,18 +576,7 @@ export function projectChatTimeline(
     if (NON_VISUAL_TIMELINE_KINDS.has(event.kind) || isCodexSupervision(event)) continue;
     const turn = turnByIndex.get(index);
     const turnKey = turn?.key ?? "orphan";
-    let suffix: string;
-    if (event.kind === "text" || event.kind === "streaming") {
-      const ordinal = textOrdinals.get(turnKey) ?? 0;
-      textOrdinals.set(turnKey, ordinal + 1);
-      suffix = `txt:${ordinal}`;
-    } else if (event.kind === "thinking" || event.kind === "thinking_live") {
-      const ordinal = thinkingOrdinals.get(turnKey) ?? 0;
-      thinkingOrdinals.set(turnKey, ordinal + 1);
-      suffix = `thinking:${ordinal}`;
-    } else {
-      suffix = eventKey(event, index);
-    }
+    const suffix = rankByIndex.get(index) ?? eventKey(event, index);
     // Bulle utilisateur : identité = messageId, posé par le client à l'envoi
     // et conservé par l'accusé. La clé ne dépend donc pas du tour : sans cela
     // elle passait de `legacy:N` à `turn:…` à l'accusé (≈ 60 ms après Entrée)

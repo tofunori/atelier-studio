@@ -63,6 +63,13 @@ const WEEKDAYS = [
   ["TH", "Jeudi", "Thursday"], ["FR", "Vendredi", "Friday"], ["SA", "Samedi", "Saturday"], ["SU", "Dimanche", "Sunday"],
 ] as const;
 
+const RUN_STATUS = {
+  IN_PROGRESS: { badge: "running", label: "automations.in-progress" },
+  COMPLETED: { badge: "neutral", label: "automations.completed" },
+  STOPPED: { badge: "neutral", label: "automations.stopped" },
+  FAILED: { badge: "error", label: "automations.failed" },
+} as const;
+
 const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 
 function relativeTime(timestamp?: number | null) {
@@ -352,7 +359,7 @@ export default function AutomationsPanel(props: {
                         <div className="tw:flex tw:flex-col tw:divide-y tw:divide-border">
                           {selected.runs.map((run) => {
                             const runThread = threadById.get(run.threadId);
-                            const content = <><span className="tw:min-w-0 tw:flex-1 tw:truncate">{runThread?.title ?? run.threadId}</span><StatusBadge status={run.status === "FAILED" ? "error" : run.status === "IN_PROGRESS" ? "running" : "neutral"}>{run.status === "FAILED" ? t("automations.failed") : run.status === "IN_PROGRESS" ? t("automations.in-progress") : t("automations.completed")}</StatusBadge><span className="tw:shrink-0 tw:text-[length:var(--fs-s)] tw:text-muted-foreground tw:tabular-nums" title={new Date(run.createdAt).toLocaleString()}>{relativeTime(run.createdAt)}</span></>;
+                            const content = <><span className="tw:min-w-0 tw:flex-1 tw:truncate">{runThread?.title ?? run.threadId}</span><StatusBadge status={RUN_STATUS[run.status].badge}>{t(RUN_STATUS[run.status].label)}</StatusBadge><span className="tw:shrink-0 tw:text-[length:var(--fs-s)] tw:text-muted-foreground tw:tabular-nums" title={new Date(run.createdAt).toLocaleString()}>{relativeTime(run.createdAt)}</span></>;
                             return runThread ? <Button key={run.id} variant="ghost" className="tw:h-auto tw:w-full tw:justify-start tw:rounded-none tw:px-1 tw:py-2 tw:text-left" onClick={() => props.onOpenThread(runThread)}>{content}</Button> : <div key={run.id} className="tw:flex tw:items-center tw:gap-3 tw:px-1 tw:py-2">{content}</div>;
                           })}
                         </div>

@@ -7,6 +7,7 @@ import { t } from "../../lib/i18n";
 import { ProviderIcon } from "../icons";
 import { FileTypeIcon } from "./toolPresentation";
 import { ANY_MENTION, isValidSkill, MENTION_PILL, mentionLabel, PILLS } from "./mentions";
+import { pastedImages } from "../../lib/chatAttachments";
 import { InputGroupTextarea } from "../shadcn/input-group";
 
 export type Suggestion = {
@@ -83,7 +84,7 @@ export function PromptTextarea(p: {
   disabled: boolean;
   onStop: () => void;
   onAlternateSubmit?: () => void;
-  onPasteImage: (dataURL: string) => void;
+  onPasteImage: (image: File) => void;
   onPasteText: (text: string) => void;
 }) {
   const { text, setText, taRef, suggestions, selIdx, setSelIdx, applySuggestion } = p;
@@ -129,16 +130,11 @@ export function PromptTextarea(p: {
             if (bd) bd.scrollTop = e.currentTarget.scrollTop;
           }}
           onPaste={(e) => {
-            for (const item of e.clipboardData.items) {
-              if (item.type.startsWith("image/")) {
-                e.preventDefault();
-                const file = item.getAsFile();
-                if (!file) continue;
-                const reader = new FileReader();
-                reader.onload = () => p.onPasteImage(String(reader.result));
-                reader.readAsDataURL(file);
-                return;
-              }
+            const images = pastedImages(e.clipboardData);
+            if (images.length) {
+              e.preventDefault();
+              images.forEach((image) => p.onPasteImage(image));
+              return;
             }
             // long collage de texte → chip compact au lieu de gonfler le champ
             const pasted = e.clipboardData.getData("text/plain");

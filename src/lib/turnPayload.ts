@@ -2,12 +2,17 @@
 // utilisateur optimiste, événement archivable et entrées structurées. Partagé
 // par l'envoi direct du composer et par le vidage de la file d'attente, pour
 // que les deux chemins produisent le même tour.
-import type { DraftAttachment } from "./chatDraftStore";
+import type { DraftAttachment, QueuedTurn } from "./chatDraftStore";
 import type { ProviderCapabilities } from "./providers";
 import type { PluginSkill } from "./plugins";
-import { skillAttachInstruction, type CatalogSkill } from "./skills";
+import { annotationDisplayText } from "./annotationDisplayText";
+import { localImagePathsForAttachments, picturePathsForAttachments } from "./chatAttachments";
+import { fileAttachment, pastedTextAttachment } from "./composerAttachments";
+import { buildZoteroReferenceText } from "./zoteroReference";
+import { liveContextTrace } from "./liveContext";
+import { catalogSkillForPrompt, skillAttachInstruction, type CatalogSkill } from "./skills";
 import { docxReplyAsk } from "./docxReplyAsk";
-import type { ChatFileRef, SendOptions, UserDisplayEvent } from "./ws";
+import type { AgentEvent, ChatFileRef, SendOptions, UserDisplayEvent } from "./ws";
 
 type Attachment = DraftAttachment;
 type TurnInputs = NonNullable<SendOptions["inputs"]>;
@@ -58,6 +63,65 @@ function chatFileRef(a: Attachment): ChatFileRef {
     ...(a.kind ? { kind: a.kind } : {}),
     ...(a.kind === "review" && a.review ? { review: a.review } : {}),
   };
+}
+
+/** L'inverse de `chatFileRef`, pour ce qu'une carte permet de retrouver. */
+function attachmentOfFile(file: ChatFileRef): Attachment {
+  const { name, path, title, journal, year, review } = file;
+  if (file.kind === "zotero") {
+    return {
+      name, lines: year ?? null, kind: "zotero",
+      text: buildZoteroReferenceText({
+        key: "", citeKey: name.replace(/^@/, ""), title: title ?? name, year, publication: journal,
+      }),
+      preview: {
+        title: title ?? name,
+        rows: [
+          ...(year ? [{ label: "Year", value: year }] : []),
+          ...(journal ? [{ label: "Journal", value: journal }] : []),
+        ],
+      },
+    };
+  }
+  const known = path ? fileAttachment(path, { preview: false }) : null;
+  return {
+    ...known,
+    name,
+    lines: file.lines ?? null,
+    ...(file.kind ? { kind: file.kind as Attachment["kind"] } : {}),
+    ...(review ? { review } : {}),
+    text: [
+      known ? `${known.text}${file.lines ? ` (lignes ${file.lines})` : ""}` : `Joint au message d'origine : ${chatFileLabel(file)}`,
+      ...(review ? [`Commentaire de ${review.author} : ${review.comment}`] : []),
+      ...(review?.quote ? [`Passage commenté : « ${review.quote} »`] : []),
+    ].join("\n"),
+  };
+}
+
+/** Images d'un message que ses cartes de fichier ne montrent pas. */
+export function loosePictures(event: { imagePaths?: string[]; files?: ChatFileRef[] }): string[] {
+  const onCard = (path: string) => event.files?.some((file) =>
+    file.path && (path === file.path || path.endsWith(`/${file.path.replace(/^\.\//, "")}`)));
+  return (event.imagePaths ?? []).filter((path) => !onCard(path));
+}
+
+/** Pièces jointes d'un message déjà envoyé, refaites pour le renvoyer corrigé.
+ *  Le texte donné à l'agent n'est pas archivé : un fichier ou une image se
+ *  relit à son chemin, un collage garde son contenu, une référence se cite ;
+ *  d'un passage cité, il reste le nom et les lignes. */
+export function attachmentsOfMessage(event: AgentEvent | undefined): Attachment[] {
+  if (event?.kind !== "user") return [];
+  const files = (event.files ?? []).map(attachmentOfFile);
+  const images = loosePictures(event).map((path) => fileAttachment(path, { preview: false }));
+  const pastes = (event.pastes ?? []).flatMap(({ name, text }) => text ? [pastedTextAttachment(name, text)] : []);
+  const [first, ...others] = [...images, ...files];
+  if (!first) return pastes;
+  const { imageUrl, notes } = event;
+  return [{
+    ...first,
+    ...(imageUrl ? { imageUrl } : {}),
+    ...(notes?.length ? { notes, text: [first.text, ...notes.map((note) => `[${note.n}] ${note.text}`)].join("\n") } : {}),
+  }, ...others, ...pastes];
 }
 
 /** Champs de la bulle utilisateur tirés des pièces jointes : vignette, noms,
@@ -150,6 +214,89 @@ export function providerTurnOptions(turn: {
     ...(codex && turn.fastMode ? { fastMode: true } : {}),
     ...(codex && turn.webSearch ? { webSearch: true } : {}),
     ...(codex && turn.additionalDirectories.length ? { additionalDirectories: turn.additionalDirectories } : {}),
+  };
+}
+
+/** Un message prêt à partir, tapé à l'instant ou sorti de la file : la bulle
+ *  montrée et la charge utile qui lui correspond, construites ensemble. */
+export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabilities, pluginSkills, commands, kb }: {
+  turn: QueuedTurn;
+  /** Conversation qui reçoit le message (la nouvelle, si l'agent a changé). */
+  target: { id: string; projectRoot: string; discussionDocument?: string };
+  mode: "steer" | "queue";
+  handoffFromThreadId?: string;
+  capabilities: ProviderCapabilities | undefined;
+  pluginSkills: Pick<PluginSkill, "name" | "path" | "type">[];
+  commands: Parameters<typeof catalogSkillForPrompt>[1];
+  /** Sources de connaissances attachées au moment où le message part. */
+  kb: { count: number; titles: string[] } | null;
+}) {
+  const { attachments, liveContext } = turn;
+  const shown = turn.display ?? turn.prompt;
+  const fullPrompt = promptWithAttachments(turn.prompt, attachments);
+  const imagePaths = localImagePathsForAttachments(attachments, target.projectRoot);
+  const pictures = picturePathsForAttachments(attachments, target.projectRoot);
+  // skillsAttach (kimi) : /nom du catalogue ⇒ SKILL.md joint + consigne
+  const catalogSkill = capabilities?.skillsAttach === true ? catalogSkillForPrompt(shown, commands) : null;
+  const inputs = structuredTurnInputs(
+    supportsStructuredInputs(capabilities, turn.provider), fullPrompt, imagePaths, pluginSkills, catalogSkill,
+  );
+  const trace = liveContext ? { liveContext: liveContextTrace(liveContext) } : {};
+  const bubble = {
+    kind: "user" as const,
+    text: annotationDisplayText(shown, attachments),
+    ts: Date.now(),
+    meta: { provisional: true as const, messageId: turn.id },
+    ...userBubbleAttachmentFields(attachments),
+    ...(pictures.length ? { imagePaths: pictures } : {}),
+    ...trace,
+    ...(kb ? { kb } : {}),
+  };
+  const payload: SendOptions = {
+    ...(turn.autoReview ? { autoReview: turn.autoReview } : {}),
+    threadId: target.id,
+    projectRoot: target.projectRoot,
+    ...(target.discussionDocument ? { discussionDocument: target.discussionDocument } : {}),
+    provider: turn.provider,
+    prompt: fullPrompt,
+    clientMessageId: turn.id,
+    displayEvent: { ...archivedUserEvent(bubble, attachments, pictures), ...trace },
+    ...(inputs ? { inputs } : {}),
+    ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
+    ...providerTurnOptions(turn),
+    mode,
+    ...(handoffFromThreadId ? { handoffFromThreadId } : {}),
+    ...(liveContext ? { liveContext } : {}),
+  };
+  return { bubble, payload };
+}
+
+/** Titre d'une conversation qui n'en a pas encore : le début du premier
+ *  message, coupé comme le serveur le coupe (`send.rs`). C'est à cette égalité
+ *  qu'il reconnaît un titre provisoire, qu'il remplacera par un vrai. */
+export function provisionalTitle(turn: Pick<QueuedTurn, "prompt" | "display" | "attachments">): string {
+  const shown = annotationDisplayText(turn.display ?? turn.prompt, turn.attachments).trim();
+  return [...(shown || promptWithAttachments(turn.prompt, turn.attachments).trim())].slice(0, 40).join("");
+}
+
+/** La bulle d'un message que le serveur n'a pas pris quitte la conversation :
+ *  son texte retourne au champ. Une bulle déjà confirmée par le serveur reste,
+ *  et l'objectif affiché avec le message part avec lui. */
+export function withoutBubble(events: AgentEvent[], messageId: string): AgentEvent[] {
+  const at = events.findIndex((e) =>
+    e.kind === "user" && e.meta !== undefined && "provisional" in e.meta && e.meta.messageId === messageId);
+  if (at < 0) return events;
+  const next = events[at + 1];
+  const goal = next?.kind === "goal" && !next.meta;
+  return [...events.slice(0, at), ...events.slice(at + (goal ? 2 : 1))];
+}
+
+/** Objectif Codex montré tout de suite, avant que l'agent le confirme. */
+export function optimisticGoal(objective: string): AgentEvent {
+  return {
+    kind: "goal",
+    goal: { objective, status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0 },
+    ts: Date.now(),
   };
 }
 

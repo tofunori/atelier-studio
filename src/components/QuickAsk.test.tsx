@@ -21,7 +21,10 @@ const providers = [
 function renderQuickAsk(
   activeThreadId?: string,
   context?: QaContext,
-  cb: { onInject?: () => void; onMinimize?: () => void; onClose?: () => void; activeProject?: string } = {},
+  cb: {
+    onInject?: () => void; onMinimize?: () => void; onClose?: () => void; activeProject?: string;
+    saveImage?: (image: File) => Promise<{ path: string; name: string }>;
+  } = {},
 ) {
   return renderUi(
     <QuickAsk
@@ -38,6 +41,7 @@ function renderQuickAsk(
       onClose={cb.onClose ?? vi.fn()}
       onInject={cb.onInject ?? vi.fn()}
       onPromote={vi.fn()}
+      saveImage={cb.saveImage ?? vi.fn(async () => ({ path: "/tmp/pasted/shot.png", name: "shot.png" }))}
     />,
   );
 }
@@ -351,55 +355,92 @@ describe("sélection dans la réponse", () => {
 describe("capture collée", () => {
   // WebKit collait le CHEMIN du fichier en clair dans le champ (capture
   // Thierry 2026-08-31) : le Quick Ask n'écoutait pas le collage d'image.
-  function coller(input: HTMLElement, file: File) {
+  function coller(input: HTMLElement, ...files: File[]) {
     fireEvent.paste(input, {
       clipboardData: {
-        items: [{ type: "image/png", getAsFile: () => file }],
+        items: files.map((file) => ({ type: file.type, getAsFile: () => file })),
         getData: () => "",
       },
     });
   }
-  const shot = () => new File(["x"], "CleanShot.png", { type: "image/png" });
+  const shot = (name = "CleanShot.png") => new File(["x"], name, { type: "image/png" });
+  /** Le serveur n'écrit une image que quand l'essai le dit. */
+  function serveur() {
+    const demandes: { image: File; ecrite: (path: string) => Promise<void>; refusee: (pourquoi: string) => Promise<void> }[] = [];
+    const saveImage = (image: File) => new Promise<{ path: string; name: string }>((resolve, reject) => {
+      demandes.push({
+        image,
+        ecrite: (path) => act(async () => resolve({ path, name: path.split("/").pop()! })),
+        refusee: (pourquoi) => act(async () => reject(new Error(pourquoi))),
+      });
+    });
+    return { saveImage, demandes };
+  }
+  beforeEach(() => {
+    let count = 0;
+    URL.createObjectURL = (file) => `blob:${(file as File).name}#${++count}`;
+    URL.revokeObjectURL = () => {};
+  });
+  const champ = (container: HTMLElement) => container.querySelector(".qa-input") as HTMLTextAreaElement;
+  const vignettes = (container: HTMLElement) =>
+    [...container.querySelectorAll(".qa-shot img")].map((img) => img.getAttribute("src"));
+  function demande(container: HTMLElement, question: string) {
+    fireEvent.change(champ(container), { target: { value: question } });
+    fireEvent.keyDown(champ(container), { key: "Enter" });
+  }
 
-  it("transforme le collage en vignette au lieu d'un chemin dans le champ", async () => {
-    const demande = vi.fn();
-    window.addEventListener("qa-paste-image", demande);
-    const { container } = renderQuickAsk();
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    coller(input, shot());
-
-    await waitFor(() => expect(container.querySelector(".qa-composer .qa-shot")).toBeTruthy());
-    expect(input.value).toBe("");
-    expect(demande).toHaveBeenCalled();
-    window.removeEventListener("qa-paste-image", demande);
+  it("transforme le collage en vignettes au lieu d'un chemin dans le champ", () => {
+    const { saveImage, demandes } = serveur();
+    const { container } = renderQuickAsk(undefined, undefined, { saveImage });
+    coller(champ(container), shot("a.png"), shot("b.png"));
+    expect(vignettes(container)).toEqual(["blob:a.png#1", "blob:b.png#2"]);
+    expect(champ(container).value).toBe("");
+    expect(demandes.map(({ image }) => image.name)).toEqual(["a.png", "b.png"]);
   });
 
-  it("attend le chemin du backend avant d'envoyer, puis le passe au modèle", async () => {
-    const { container } = renderQuickAsk();
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    coller(input, shot());
-    await waitFor(() => expect(container.querySelector(".qa-shot")).toBeTruthy());
-
-    // capture encore en vol : l'envoi ne part pas
-    fireEvent.change(input, { target: { value: "c'est quoi ce bug ?" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+  it("la question attend sa capture, puis part avec elle", async () => {
+    const { saveImage, demandes } = serveur();
+    const { container } = renderQuickAsk(undefined, undefined, { saveImage });
+    coller(champ(container), shot());
+    demande(container, "c'est quoi ce bug ?");
     expect(wsSendMock).not.toHaveBeenCalled();
+    expect(champ(container).value).toBe("c'est quoi ce bug ?");
 
-    const dataURL = (container.querySelector(".qa-shot img") as HTMLImageElement).src;
-    act(() => {
-      window.dispatchEvent(new CustomEvent("qa-image-saved", {
-        detail: { path: "/tmp/pasted/shot.png", name: "shot.png", dataURL },
-      }));
-    });
-    fireEvent.keyDown(input, { key: "Enter" });
-
-    await waitFor(() => expect(wsSendMock).toHaveBeenCalled());
+    await demandes[0].ecrite("/tmp/pasted/shot.png");
+    expect(wsSendMock).toHaveBeenCalledTimes(1);
     const prompt = wsSendMock.mock.calls[0][0].prompt as string;
     expect(prompt).toContain("c'est quoi ce bug ?");
     expect(prompt).toContain("/tmp/pasted/shot.png");
     // la consigne « n'ouvre pas de fichiers » interdirait le seul fichier utile
     expect(prompt).not.toContain("N\u2019ouvre pas de fichiers");
-    expect(container.querySelector(".qa-shot")).toBeNull();
+    expect(vignettes(container)).toEqual([]);
+    expect(champ(container).value).toBe("");
+  });
+
+  it("une capture refusée dit pourquoi, et laisse la question dans le champ", async () => {
+    const { saveImage, demandes } = serveur();
+    const { container } = renderQuickAsk(undefined, undefined, { saveImage });
+    coller(champ(container), shot());
+    demande(container, "c'est quoi ce bug ?");
+    await demandes[0].refusee("Le disque est plein.");
+    expect(wsSendMock).not.toHaveBeenCalled();
+    expect(vignettes(container)).toEqual([]);
+    expect(champ(container).value).toBe("c'est quoi ce bug ?");
+    expect(container.textContent).toContain(t("app.image-refused", { reason: "Le disque est plein." }));
+  });
+
+  it("repliée pendant l'attente, la fenêtre envoie quand même la question", async () => {
+    const { saveImage, demandes } = serveur();
+    const fenetre = (minimized: boolean) => (
+      <QuickAsk open={!minimized} minimized={minimized} draft="" providers={providers}
+        onMinimize={vi.fn()} onClose={vi.fn()} onInject={vi.fn()} onPromote={vi.fn()} saveImage={saveImage} />
+    );
+    const { container, rerender } = renderUi(fenetre(false));
+    coller(champ(container), shot());
+    demande(container, "c'est quoi ce bug ?");
+    rerender(fenetre(true));
+    await demandes[0].ecrite("/tmp/pasted/shot.png");
+    expect(wsSendMock).toHaveBeenCalledTimes(1);
   });
 });
 

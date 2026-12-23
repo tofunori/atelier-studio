@@ -12,7 +12,7 @@ type Action = Extract<AgentEvent, { kind: "tool_update" }>;
 const command = (id: string, detail: string, status: string): Action =>
   events.tool({ id, name: "Bash", detail, status }) as Action;
 const step = (actions: Action[], active: boolean) => <ActivityStep
-  actions={actions} open onToggle={() => {}} active={active}
+  actions={actions} open={new Set(actions.map((action) => `cluster:${action.id}`))} active={active}
   liveLabel={active ? "Commande en cours…" : undefined} liveSince={Date.now()}
   onOpenAgent={() => {}}
   renderToolLine={(action: ToolAction) => <span>{"id" in action ? action.id : action.name}</span>} />;
@@ -94,7 +94,7 @@ describe("libellé d'une étape pendant une rafale", () => {
   it("replié sur un échec bloquant, le groupe garde écrit ce qui a arrêté le travail", () => {
     const actions = [command("a", "make", "completed"), command("c", "ls", "completed"),
       { ...command("b", "make pdf", "failed"), exitCode: 127, output: "warning: old\nzsh:1: command not found: libreoffice\n" }];
-    const closed = <ActivityStep actions={actions} onToggle={() => {}} active={false} onOpenAgent={() => {}}
+    const closed = <ActivityStep actions={actions} active={false} onOpenAgent={() => {}}
       renderToolLine={(action: ToolAction) => <span>{"id" in action ? action.id : action.name}</span>} />;
     const view = renderUi(<ToolVerdictsContext.Provider value={{ blocking: new Set(["b"]), declined: new Set() }}>
       {closed}

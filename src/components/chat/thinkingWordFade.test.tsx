@@ -5,6 +5,24 @@ import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
 import { ThinkingProse } from "./turnParts";
 
+describe("ThinkingProse — mise en forme", () => {
+  it("rend chaque ligne en paragraphe, avec une respiration à chaque ligne vide", () => {
+    const { container } = render(<ThinkingProse text={"J'ouvre methods_en.tex\n\n  puis je compare les deux sections"} />);
+    expect([...container.querySelectorAll(".thinking-para")].map((p) => p.textContent?.trim()))
+      .toEqual(["J'ouvre methods_en.tex", "puis je compare les deux sections"]);
+    expect(container.querySelectorAll(".thinking-gap")).toHaveLength(1);
+  });
+
+  it("met les marqueurs de liste en colonne et rend le gras au lieu de ses astérisques", () => {
+    const { container } = render(<ThinkingProse text={'11. Residual scales 0.033\n- **"regions 01 and 02"** : à vérifier'} />);
+    const items = [...container.querySelectorAll(".thinking-item")];
+    expect(items.map((item) => item.querySelector(".thinking-marker")?.textContent)).toEqual(["11.", "-"]);
+    expect(items[0].querySelector(".thinking-item-body")?.textContent).toBe("Residual scales 0.033");
+    expect(items[1].querySelector("strong")?.textContent).toBe('"regions 01 and 02"');
+    expect(container.textContent).not.toContain("**");
+  });
+});
+
 describe("ThinkingProse — fade par mots", () => {
   it("sans fade : aucun span de mot (blocs terminés, rendu inchangé)", () => {
     const { container } = render(<ThinkingProse text={"Je vérifie d'abord."} />);

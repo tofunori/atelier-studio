@@ -1,6 +1,6 @@
 export type AutomationRun = {
   id: string;
-  status: "IN_PROGRESS" | "COMPLETED" | "FAILED";
+  status: "IN_PROGRESS" | "COMPLETED" | "FAILED" | "STOPPED";
   threadId: string;
   createdAt: number;
   completedAt?: number | null;

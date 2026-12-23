@@ -10,6 +10,7 @@
 // Thierry 2026-10-21).
 import { useSyncExternalStore } from "react";
 import type { AgentEvent, Thread } from "./ws";
+import { failureText, isTurnEnd } from "./chat/turnEnd";
 import type { ThreadEvents } from "./threadEventStore";
 
 import { t } from "./i18n";
@@ -59,8 +60,7 @@ export function scanThreadEvents(events: readonly AgentEvent[] | undefined): Thr
     if (event.kind === "interaction" && event.state === "pending") {
       return { pending: { reason: "question", label: event.title, at: event.ts ?? null }, failed: false };
     }
-    if (event.kind === "done") ended = event.ok === false ? FAILED : QUIET;
-    if (event.kind === "error") ended = FAILED;
+    if (isTurnEnd(event)) ended = failureText(event) == null ? QUIET : FAILED;
   }
   return ended ?? QUIET;
 }

@@ -87,8 +87,7 @@ function InteractionCard({ event: e, threadId }: CardProps) {
   const title = (e.interactionType === "user_input" && SERVER_TITLES[e.title]) ? t(SERVER_TITLES[e.title]) : e.title;
 
   const answer = (response: InteractionResponse) => {
-    sendInteractionAnswer(e, threadId, response);
-    setSent(true);
+    if (sendInteractionAnswer(e, threadId, response)) setSent(true);
   };
   const collect = (): Record<string, string> => {
     const out: Record<string, string> = {};

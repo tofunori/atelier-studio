@@ -1254,7 +1254,7 @@ describe("orchestration App — caractérisation", () => {
     expect(sent.inputs?.some((input: { type?: string }) => input.type === "local_image") ?? false).toBe(false);
   });
 
-  it("conserve les pièces jointes du brouillon si le transport refuse l'envoi", async () => {
+  it("garde un message et ses pièces jointes ensemble si le transport refuse l'envoi", async () => {
     const { sock } = await mountApp();
     await pushThreads(sock, [THREAD_A]);
     await selectThread(sock, "Fil A — albédo");
@@ -1284,8 +1284,8 @@ describe("orchestration App — caractérisation", () => {
     fireEvent.change(textarea, { target: { value: "Réessaie avec ce fichier" } });
     const sendCount = () => sock.sent.map((value) => JSON.parse(value)).filter((message) => message.type === "send").length;
     const before = sendCount();
-    // sendPrompt refuse une socket fermée ; le message user optimiste reste
-    // visible, mais le fichier doit rester dans le draft réessayable.
+    // sendPrompt refuse une socket fermée : le message attend dans « À suivre »
+    // avec son fichier, sur le disque, et partira au retour de la connexion.
     sock.close();
     fireEvent.submit(textarea.closest("form")!);
     await act(async () => {
@@ -1295,8 +1295,12 @@ describe("orchestration App — caractérisation", () => {
 
     expect(sendCount()).toBe(before);
     const persisted = JSON.parse(localStorage.getItem("atelier-studio.chat-drafts:v1") ?? "{}");
-    const drafts = Object.values(persisted.drafts ?? {}) as Array<{ attachments?: Array<{ path?: string }> }>;
-    expect(drafts.some((draft) => draft.attachments?.some((attachment) => attachment.path === "notes/late.md"))).toBe(true);
+    expect(persisted.drafts["thread:thread-A"].queuedTurns).toEqual([
+      expect.objectContaining({
+        prompt: "Réessaie avec ce fichier",
+        attachments: [expect.objectContaining({ path: "notes/late.md" })],
+      }),
+    ]);
   });
 
   it("rattache un ajout KB asynchrone au fil source, après un changement de conversation", async () => {

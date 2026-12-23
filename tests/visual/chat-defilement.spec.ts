@@ -1,0 +1,323 @@
+// Défilement du chat pendant qu'une réponse s'écrit, dans un vrai navigateur :
+// la vue suit la fin sans à-coups, et ne reprend jamais la main à quelqu'un
+// qui lit. Règles : src/lib/chat/readerScroll.ts.
+import { expect, test, type Page } from "@playwright/test";
+import { installerPiloteur, type Image } from "./fil-pilote";
+
+test.use({ reducedMotion: "no-preference", viewport: { width: 900, height: 720 } });
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(installerPiloteur);
+  await page.goto("/#chatlive");
+  await page.waitForFunction(() => !!window.__fil);
+});
+
+const commencer = async (page: Page, options?: { tours?: number; outils?: number }) => {
+  await page.evaluate((o) => window.__essai.commencer(o), options);
+  await page.waitForTimeout(400);
+};
+type Ecriture = { mots: number; paquet?: number; cadence?: number };
+const ecrire = (page: Page, options: Ecriture) => page.evaluate((o) => window.__essai.ecrire(o), options);
+/** Lance l'écriture sans l'attendre : le lecteur agit pendant ce temps. */
+const ecrirePendant = (page: Page, options: Ecriture) => page.evaluate((o) => { void window.__essai.ecrire(o); }, options);
+const relever = (page: Page, repere?: string) => page.evaluate((r) => window.__essai.relever(r), repere);
+const arreter = (page: Page) => page.evaluate(() => window.__essai.arreter());
+const messages = (page: Page) => page.locator(".messages").last();
+const bouton = (page: Page) => page.locator(".ui-scroll-to-bottom");
+/** Ce qui reste sous la vue, en pixels. */
+const reste = (page: Page) => messages(page).evaluate((m) => m.scrollHeight - m.clientHeight - m.scrollTop);
+/** Amplitude des places prises par le repère : 0 = la lecture n'a pas bougé. */
+const derive = (images: Image[]) => {
+  const places = images.map((image) => image.repere).filter((place): place is number => place != null);
+  expect(places.length).toBeGreaterThan(20);
+  return Math.max(...places) - Math.min(...places);
+};
+/** Lignes du fil que l'on peut ouvrir. */
+const replies = (page: Page) => messages(page).locator("[aria-expanded=\"false\"]");
+const revenirEnBas = async (page: Page) => {
+  if (await bouton(page).getAttribute("data-active") === "true") await bouton(page).click();
+  await page.waitForTimeout(700);
+};
+const versLeHaut = async (page: Page, px: number) => {
+  await messages(page).hover();
+  await page.mouse.wheel(0, -px);
+};
+
+test("la vue glisse avec la réponse, sans saut ni bouton « Aller en bas »", async ({ page }) => {
+  await commencer(page, { outils: 2 });
+  await relever(page);
+  await ecrire(page, { mots: 420, cadence: 25 });
+  await page.waitForTimeout(600);
+  const images = await arreter(page);
+  expect(images.filter((image) => image.bouton).length).toBe(0);
+  expect(Math.abs(images[images.length - 1].reste)).toBeLessThanOrEqual(1);
+  const pas = images.slice(1).map((image, i) => image.haut - images[i].haut);
+  expect(Math.min(...pas)).toBeGreaterThanOrEqual(0);
+  // une ligne fait 23 px : elle doit monter en plusieurs images
+  const avance = pas.reduce((somme, d) => somme + d, 0);
+  const parSauts = pas.filter((d) => d >= 20).reduce((somme, d) => somme + d, 0);
+  expect(avance).toBeGreaterThan(400);
+  expect(parSauts / avance).toBeLessThan(0.2);
+});
+
+test("avec les positions entières de WebKit, la vue atteint la fin et le suivi s'arrête", async ({ page }) => {
+  await commencer(page);
+  await page.evaluate(() => window.__essai.positionsEntieres());
+  await relever(page);
+  await ecrire(page, { mots: 200, cadence: 25 });
+  await page.waitForTimeout(700);
+  const images = await arreter(page);
+  expect(images[images.length - 1].reste).toBeLessThanOrEqual(1);
+  // jamais immobile à quelques pixels de la fin : un pas plus petit qu'un
+  // pixel, arrondi, n'avancerait plus
+  let arret = 0;
+  let plusLong = 0;
+  images.forEach((image, i) => {
+    arret = i > 0 && image.reste > 1 && image.haut === images[i - 1].haut ? arret + 1 : 0;
+    plusLong = Math.max(plusLong, arret);
+  });
+  expect(plusLong).toBeLessThanOrEqual(3);
+  const avant = await page.evaluate(() => window.__essai.ecritures);
+  await page.waitForTimeout(400);
+  expect(await page.evaluate(() => window.__essai.ecritures)).toBe(avant);
+});
+
+test("« réduire les animations » : la fin reste collée, sans glissade", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await commencer(page);
+  await relever(page);
+  await ecrire(page, { mots: 240, cadence: 25 });
+  const images = await arreter(page);
+  expect(images.filter((image) => image.bouton).length).toBe(0);
+  expect(Math.max(...images.map((image) => image.reste))).toBeLessThanOrEqual(1);
+});
+
+test("remonter dans la réponse : la ligne lue ne bouge plus, même quand la réponse finit", async ({ page }) => {
+  await commencer(page, { outils: 4 });
+  await ecrire(page, { mots: 300, cadence: 8 });
+  await page.waitForTimeout(300);
+  await ecrirePendant(page, { mots: 260, cadence: 25 });
+  await versLeHaut(page, 180);
+  await page.waitForTimeout(250);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await relever(page, "lecture");
+  await page.waitForTimeout(2300);
+  await page.evaluate(() => window.__essai.finir());
+  await page.waitForTimeout(700);
+  expect(derive(await arreter(page))).toBeLessThanOrEqual(1);
+});
+
+test("une petite remontée suffit, et l'on n'est pas ramené en bas", async ({ page }) => {
+  await commencer(page);
+  await ecrire(page, { mots: 200, cadence: 8 });
+  await page.waitForTimeout(300);
+  await ecrirePendant(page, { mots: 200, cadence: 25 });
+  await versLeHaut(page, 20);
+  await page.waitForTimeout(150);
+  await relever(page, "lecture");
+  await page.waitForTimeout(1200);
+  expect(derive(await arreter(page))).toBeLessThanOrEqual(1);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+});
+
+test("redescendre à la fin reprend le suivi", async ({ page }) => {
+  await commencer(page);
+  await ecrire(page, { mots: 200, cadence: 8 });
+  await ecrirePendant(page, { mots: 320, cadence: 25 });
+  await versLeHaut(page, 300);
+  await page.waitForTimeout(300);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await page.mouse.wheel(0, 2000);
+  await page.waitForTimeout(400);
+  await relever(page);
+  await page.waitForTimeout(900);
+  const images = await arreter(page);
+  expect(images.filter((image) => image.bouton).length).toBe(0);
+  expect(images[images.length - 1].haut).toBeGreaterThan(images[0].haut);
+  expect(images[images.length - 1].reste).toBeLessThanOrEqual(60);
+});
+
+test("lire la sortie d'une commande : ni elle ni le fil ne bougent quand la réponse arrive", async ({ page }) => {
+  await commencer(page);
+  await page.evaluate(() => { window.__essai.outil("journal"); window.__essai.outil("journal", true, 60); });
+  await page.waitForTimeout(300);
+  await replies(page).last().click();
+  await page.locator(".tool-output-head").last().click();
+  const sortie = page.locator(".tool-output pre").last();
+  await expect(sortie).toBeVisible();
+  await page.waitForTimeout(700);
+  await sortie.hover();
+  await page.mouse.wheel(0, 200);
+  await page.waitForTimeout(150);
+  const place = () => sortie.evaluate((pre) => ({ haut: pre.getBoundingClientRect().top, lu: pre.scrollTop }));
+  const avant = await place();
+  expect(avant.lu).toBeGreaterThan(100);
+  await ecrire(page, { mots: 160, cadence: 12 });
+  await page.waitForTimeout(500);
+  const pendant = await place();
+  expect(Math.abs(pendant.haut - avant.haut)).toBeLessThanOrEqual(1);
+  expect(pendant.lu).toBe(avant.lu);
+  await page.mouse.wheel(0, -80);
+  await page.waitForTimeout(150);
+  const apres = await place();
+  expect(Math.abs(apres.haut - avant.haut)).toBeLessThanOrEqual(1);
+  expect(apres.lu).toBe(avant.lu - 80);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+});
+
+test("la sortie d'une commande en cours se lit par sa fin, jusqu'à ce qu'on remonte", async ({ page }) => {
+  await commencer(page);
+  const lignes = (n: number, fin = false) => page.evaluate(([l, f]) => window.__essai.outil("calcul", f as boolean, l as number), [n, fin]);
+  await lignes(30);
+  await page.waitForTimeout(300);
+  await replies(page).last().click();
+  await page.locator(".tool-output-head").last().click();
+  const sortie = page.locator(".tool-output pre").last();
+  await expect(sortie).toBeVisible();
+  const sous = () => sortie.evaluate((pre) => pre.scrollHeight - pre.clientHeight - pre.scrollTop);
+  await expect.poll(sous).toBeLessThanOrEqual(1);
+  await lignes(60);
+  await expect(sortie).toContainText("ligne 60");
+  await expect.poll(sous).toBeLessThanOrEqual(1);
+  await sortie.hover();
+  await page.mouse.wheel(0, -150);
+  await page.waitForTimeout(150);
+  const lu = await sortie.evaluate((pre) => pre.scrollTop);
+  await lignes(90);
+  await lignes(120, true);
+  await expect(sortie).toContainText("ligne 120");
+  expect(await sortie.evaluate((pre) => pre.scrollTop)).toBe(lu);
+});
+
+test("la molette dans une conversation courte ne coupe pas le suivi", async ({ page }) => {
+  await commencer(page, { tours: 0 });
+  await versLeHaut(page, 120);
+  await page.waitForTimeout(100);
+  await ecrire(page, { mots: 460, cadence: 10 });
+  // le texte reçu finit de s'écrire, la vue avec lui
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await expect(bouton(page)).toHaveAttribute("data-active", "false");
+  expect(await messages(page).evaluate((m) => m.scrollTop)).toBeGreaterThan(200);
+});
+
+test("sélectionner du texte arrête la vue sous la souris", async ({ page }) => {
+  await commencer(page);
+  await ecrire(page, { mots: 200, cadence: 8 });
+  // un paragraphe terminé : le navigateur perd la sélection d'un texte qui change
+  await expect(page.locator("p", { hasText: "Paragraphe-4" }).last()).toBeVisible();
+  await ecrirePendant(page, { mots: 300, cadence: 25 });
+  const paragraphe = page.locator("p", { hasText: "Paragraphe-3" }).last();
+  const boite = (await paragraphe.boundingBox())!;
+  await page.mouse.move(boite.x + 10, boite.y + 12);
+  await page.mouse.down();
+  await relever(page, "Paragraphe-3");
+  await page.mouse.move(boite.x + 220, boite.y + 12, { steps: 12 });
+  await page.waitForTimeout(500);
+  await page.mouse.up();
+  await page.waitForTimeout(900);
+  expect(derive(await arreter(page))).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => getSelection()!.toString().length)).toBeGreaterThan(5);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+});
+
+test("Page précédente au clavier quitte la fin, le bouton y ramène", async ({ page }) => {
+  await commencer(page);
+  await ecrire(page, { mots: 200, cadence: 8 });
+  await ecrirePendant(page, { mots: 320, cadence: 25 });
+  await messages(page).evaluate((m) => { m.tabIndex = -1; m.focus(); });
+  await page.keyboard.press("PageUp");
+  await page.waitForTimeout(500);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await relever(page);
+  await page.waitForTimeout(400);
+  const images = await arreter(page);
+  expect(images[images.length - 1].haut).toBe(images[0].haut);
+  await bouton(page).click();
+  await page.waitForTimeout(700);
+  await expect(bouton(page)).toHaveAttribute("data-active", "false");
+  expect(await reste(page)).toBeLessThanOrEqual(60);
+});
+
+test("ce qu'on ouvre reste sous les yeux pendant la réponse", async ({ page }) => {
+  await commencer(page);
+  await page.evaluate(() => {
+    for (const id of ["a", "b", "c", "d"]) { window.__essai.outil(id); window.__essai.outil(id, true, 40); }
+  });
+  await ecrire(page, { mots: 90, cadence: 8 });
+  await page.waitForTimeout(400);
+  await ecrirePendant(page, { mots: 260, cadence: 25 });
+  const serie = replies(page).filter({ hasText: /commande/i }).last();
+  const place = () => messages(page).evaluate((m) => {
+    const ligne = [...m.querySelectorAll<HTMLElement>("[aria-expanded]")].filter((el) => /commande/i.test(el.textContent ?? ""))[0];
+    return ligne.getBoundingClientRect().top - m.getBoundingClientRect().top;
+  });
+  await serie.click();
+  await page.waitForTimeout(900);
+  // la ligne ouverte est entière dans la vue, et la réponse ne l'emporte plus
+  const posee = await place();
+  expect(posee).toBeGreaterThanOrEqual(0);
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => window.__essai.finir());
+  await page.waitForTimeout(700);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+});
+
+test("au repos, ouvrir puis refermer le travail replié ne déplace pas sa ligne", async ({ page }) => {
+  await commencer(page);
+  await page.evaluate(() => {
+    for (const id of ["a", "b", "c", "d"]) { window.__essai.outil(id); window.__essai.outil(id, true, 40); }
+  });
+  await ecrire(page, { mots: 60, cadence: 8 });
+  await page.evaluate(() => window.__essai.finir());
+  await page.waitForTimeout(1200);
+  const pli = page.locator(".ui-activity.is-summary .ui-activity-trigger").last();
+  const place = async () => (await pli.boundingBox())!.y;
+  await expect(pli).toHaveAttribute("aria-expanded", "false");
+  const repos = await place();
+  await pli.click();
+  await page.waitForTimeout(700);
+  expect(Math.abs(await place() - repos)).toBeLessThanOrEqual(1);
+  await pli.click();
+  await page.waitForTimeout(700);
+  expect(Math.abs(await place() - repos)).toBeLessThanOrEqual(1);
+  await expect(bouton(page)).toHaveAttribute("data-active", "false");
+});
+
+test("le travail qu'on lit ne se replie pas sous les yeux : il attend le retour à la fin", async ({ page }) => {
+  await commencer(page, { tours: 1 });
+  await ecrire(page, { mots: 200, cadence: 8 });
+  await page.evaluate(() => {
+    window.__essai.poser();
+    for (const id of ["a", "b", "c", "d"]) { window.__essai.outil(id); window.__essai.outil(id, true); }
+  });
+  await ecrire(page, { mots: 60, cadence: 8 });
+  await page.waitForTimeout(300);
+  await ecrirePendant(page, { mots: 120, cadence: 25 });
+  await versLeHaut(page, 420);
+  await page.waitForTimeout(300);
+  await relever(page, "lecture");
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => window.__essai.finir());
+  await page.waitForTimeout(700);
+  expect(derive(await arreter(page))).toBeLessThanOrEqual(1);
+  // rien n'a bougé, pas même l'en-tête du pli : il vient au retour, fermé
+  const pli = page.locator(".ui-activity.is-summary .ui-activity-trigger").last();
+  await expect(pli).toHaveCount(0);
+  await bouton(page).click();
+  await expect(pli).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+});
+
+test("sans personne pour le lire, le travail se replie à la fin du tour", async ({ page }) => {
+  await commencer(page, { tours: 1 });
+  await ecrire(page, { mots: 200, cadence: 8 });
+  await page.evaluate(() => {
+    window.__essai.poser();
+    for (const id of ["a", "b", "c", "d"]) { window.__essai.outil(id); window.__essai.outil(id, true); }
+  });
+  await ecrire(page, { mots: 60, cadence: 8 });
+  await page.evaluate(() => window.__essai.finir());
+  const pli = page.locator(".ui-activity.is-summary .ui-activity-trigger").last();
+  await expect(pli).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("p", { hasText: "Paragraphe-2" })).toHaveCount(0);
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+});

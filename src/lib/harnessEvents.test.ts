@@ -193,6 +193,16 @@ describe("reduceHarnessEvent — branches", () => {
     expect((out[0] as Extract<AgentEvent, { kind: "tool_update" }>).output).toBe("fini");
   });
 
+  it("tool_update : le chrono d'une commande part de son premier signe, en direct comme à la réouverture", () => {
+    const etat = (sequence: number, ts: number) => ({ kind: "tool_update", id: "c", name: "Bash", output: `ligne ${sequence}`, status: "running",
+      meta: { ...meta({ eventId: `c${sequence}`, sequence, itemId: "c" }), ts } }) as AgentEvent;
+    const debut = (list: AgentEvent[]) => (list[0] as Extract<AgentEvent, { kind: "tool_update" }>).startedAt;
+    const vivant = runLive([etat(1, 1_000), etat(2, 31_000)]);
+    expect(debut(vivant)).toBe(1_000);
+    // L'historique relu ne garde que le dernier état, et l'heure du premier.
+    expect(debut(runLive([{ ...etat(2, 31_000), startedAt: 1_000 } as AgentEvent, etat(3, 61_000)]))).toBe(1_000);
+  });
+
   it("activity : remplacement par id ; interaction : remplacement par requestId ; todos : remplace le dernier", () => {
     const out = runLive([
       { kind: "activity", id: "a1", title: "Recherche", status: "running", ts: FIXED_TS },
@@ -602,22 +612,6 @@ describe("pensée découpée par le provider", () => {
       expect(collerPensee("", "seul")).toBe("seul");
       expect(collerPensee("seul", "")).toBe("seul");
     });
-  });
-
-  it("recolle les résumés Claude avec un saut de paragraphe, via le réducteur", () => {
-    const meta = (seq: number) => ({
-      threadId: "t", turnId: "tour-1", eventId: `e${seq}`, sequence: seq,
-      ts: 1_000 + seq, durable: true, origin: "provider", provider: "claude", schemaVersion: 1,
-    });
-    let list: AgentEvent[] = [];
-    list = reduceHarnessEvent(list, { kind: "thinking", text: "Let me follow...", ts: 1, meta: meta(1) } as AgentEvent);
-    list = reduceHarnessEvent(list, { kind: "text", text: "Je lis le passage.", ts: 2, meta: meta(2) } as AgentEvent);
-    list = reduceHarnessEvent(list, {
-      kind: "thinking", text: "Let me read the semantic layer references.", ts: 3, meta: meta(3),
-    } as AgentEvent);
-    const blocs = list.filter((e) => e.kind === "thinking");
-    expect(blocs).toHaveLength(1);
-    expect((blocs[0] as any).text).toBe("Let me follow...\n\nLet me read the semantic layer references.");
   });
 
   it("ne recolle pas deux tours différents", () => {

@@ -1,0 +1,275 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachReaderScroll, type ReaderScroll } from "./readerScroll";
+
+// Les gestes entiers se rejouent dans un vrai navigateur
+// (tests/visual/chat-defilement.spec.ts). Ici, les règles une à une, sur un fil
+// dont on fixe la hauteur des rangées.
+const VIEW = 400;
+const IMAGE = 16;
+let heights: number[];
+let top: number;
+let thread: HTMLElement;
+let reader: ReaderScroll;
+let following: boolean;
+let away: boolean;
+let resized: () => void;
+let reduced: boolean;
+
+const above = (row: number) => heights.slice(0, row).reduce((sum, height) => sum + height, 0);
+const end = () => Math.max(0, above(heights.length) - VIEW);
+const box = (y: number, height: number) => ({ top: y, bottom: y + height, left: 0, right: 600, height, width: 600 }) as DOMRect;
+const images = (count: number) => vi.advanceTimersByTime(IMAGE * count);
+const row = (index: number) => thread.children[index].firstElementChild as HTMLElement;
+const placeOf = (index: number) => above(index) - top;
+/** Une rangée change de hauteur, comme la liste la remesure. */
+const grow = (index: number, by: number) => {
+  heights[index] += by;
+  top = Math.min(top, end());
+  resized();
+};
+const wheel = (deltaY: number, target: HTMLElement = thread) =>
+  target.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+/** La personne fait défiler le fil à la molette, puis lâche. */
+const scroll = (deltaY: number) => { wheel(deltaY); thread.scrollTop += deltaY; images(1); images(20); };
+
+/** Un fil de rangées d'un paragraphe, ouvert depuis une seconde, à sa fin. */
+function open(rows: number[], live = false) {
+  heights = rows;
+  thread = document.createElement("div");
+  for (const index of rows.keys()) {
+    const container = thread.appendChild(document.createElement("div"));
+    const line = container.appendChild(document.createElement("div"));
+    line.className = "timeline-virtual-row";
+    const text = line.appendChild(document.createElement("p"));
+    text.textContent = `Paragraphe ${index}.`;
+    line.getBoundingClientRect = text.getBoundingClientRect = () => box(placeOf(index), heights[index]);
+  }
+  thread.getBoundingClientRect = () => box(0, VIEW);
+  let told = false;
+  Object.defineProperties(thread, {
+    clientHeight: { get: () => VIEW },
+    clientWidth: { get: () => 600 },
+    scrollHeight: { get: () => Math.max(VIEW, above(heights.length)) },
+    // WebKit ne garde que la partie entière.
+    scrollTop: {
+      get: () => top,
+      set: (value: number) => {
+        const next = Math.max(0, Math.min(end(), Math.trunc(value)));
+        if (next === top) return;
+        top = next;
+        if (!told) requestAnimationFrame(() => { told = false; thread.dispatchEvent(new Event("scroll")); });
+        told = true;
+      },
+    },
+  });
+  document.body.append(thread);
+  reader = attachReaderScroll(thread, (nowFollowing, nowAway) => { following = nowFollowing; away = nowAway; });
+  reader.setLive(live);
+  images(70);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  top = 0;
+  following = true;
+  away = false;
+  reduced = false;
+  vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resized = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  document.elementFromPoint = (_x, y) => {
+    const index = heights.findIndex((height, at) => y >= placeOf(at) && y < placeOf(at) + height);
+    return index < 0 ? thread : row(index).firstElementChild;
+  };
+});
+afterEach(() => {
+  reader.stop();
+  thread.remove();
+  Reflect.deleteProperty(document, "elementFromPoint");
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("la vue suit la fin", () => {
+  it("à l'ouverture, elle y est d'un coup", () => {
+    open([1000, 1000]);
+    expect(top).toBe(1600);
+  });
+
+  it("pendant une réponse elle glisse, atteint la fin exacte, puis s'arrête", () => {
+    open([1000, 1000], true);
+    grow(1, 200);
+    expect(top).toBe(1600);
+    images(3);
+    expect(top).toBeGreaterThan(1600);
+    expect(top).toBeLessThan(1800);
+    images(60);
+    expect(top).toBe(1800);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("au repos, ou sans animations, elle reste collée avant l'image suivante", () => {
+    open([1000, 1000]);
+    grow(1, 200);
+    expect(top).toBe(1800);
+    reduced = true;
+    reader.setLive(true);
+    grow(1, 200);
+    expect(top).toBe(2000);
+  });
+
+  it("un tremblement du pavé tactile ne la détache pas", () => {
+    open([1000, 1000], true);
+    scroll(-3);
+    images(60);
+    expect(following).toBe(true);
+    expect(top).toBe(1600);
+  });
+
+  it("une correction de la liste n'est pas un geste", () => {
+    open([1000, 1000], true);
+    reader.layout();
+    thread.scrollTop -= 300;
+    images(80);
+    expect(following).toBe(true);
+    expect(top).toBe(1600);
+  });
+});
+
+describe("la vue est à qui lit", () => {
+  it("remonter l'arrête, et le texte lu ne bouge plus quoi qu'il arrive au-dessus ou en dessous", () => {
+    open([1000, 1000, 100], true);
+    scroll(-200);
+    expect([following, away]).toEqual([false, true]);
+    const place = placeOf(1);
+    grow(2, 500);
+    grow(0, 120);
+    images(60);
+    expect(placeOf(1)).toBe(place);
+    grow(0, -300);
+    expect(placeOf(1)).toBe(place);
+  });
+
+  it("ce qui bouge pendant qu'on fait défiler n'est jamais corrigé après coup", () => {
+    open([1000, 1000, 100]);
+    wheel(-200);
+    thread.scrollTop -= 200;
+    images(1);
+    grow(0, 120);
+    const place = placeOf(1);
+    images(60);
+    grow(2, 10);
+    expect(placeOf(1)).toBe(place);
+  });
+
+  it("revenir à la fin reprend le suivi", () => {
+    open([1000, 1000], true);
+    scroll(-200);
+    scroll(190);
+    expect([following, away]).toEqual([true, false]);
+    images(80);
+    grow(1, 200);
+    images(80);
+    expect(top).toBe(1800);
+  });
+
+  it("une réponse qui rétrécit jusqu'à la vue ne la reprend pas", () => {
+    open([1000, 1000]);
+    scroll(-200);
+    images(60);
+    grow(1, -300);
+    images(60);
+    expect(following).toBe(false);
+  });
+
+  it("faire défiler un bloc le garde en place, même arrivé à son bout", () => {
+    open([1000, 1000, 100], true);
+    const output = row(1).firstElementChild as HTMLElement;
+    output.style.overflowY = "auto";
+    Object.defineProperties(output, { scrollHeight: { get: () => 900 }, clientHeight: { get: () => 200 } });
+    output.scrollTop = 690;
+    const place = placeOf(1);
+    wheel(20, output);
+    output.scrollTop = 700;
+    wheel(20, output);
+    grow(2, 400);
+    images(60);
+    expect(following).toBe(false);
+    expect(placeOf(1)).toBe(place);
+  });
+
+  it("un texte refait par React est reconnu, à sa place", () => {
+    open([300, 300, 1000]);
+    scroll(-900);
+    const place = placeOf(1);
+    const old = row(1).firstElementChild as HTMLElement;
+    const fresh = old.cloneNode(true) as HTMLElement;
+    fresh.getBoundingClientRect = old.getBoundingClientRect;
+    old.replaceWith(fresh);
+    grow(0, 80);
+    expect(placeOf(1)).toBe(place);
+  });
+
+  it("ouvrir une ligne la garde sous les yeux et montre la suite sans la faire sortir", () => {
+    open([1000, 380, 20]);
+    const trigger = row(1).firstElementChild as HTMLElement;
+    trigger.setAttribute("aria-expanded", "false");
+    // React répond depuis la racine de la page, après le fil.
+    document.addEventListener("click", () => {
+      trigger.setAttribute("aria-expanded", "true");
+      requestAnimationFrame(() => grow(1, 600));
+    }, { once: true });
+    trigger.click();
+    images(60);
+    expect(following).toBe(false);
+    expect(placeOf(1)).toBeGreaterThanOrEqual(0);
+    expect(placeOf(1)).toBeLessThanOrEqual(8);
+  });
+
+  it("dit quelles rangées sont sous ses yeux, et aucune tant que la vue suit la fin", () => {
+    open([1000, 300, 300]);
+    expect(reader.onScreen()).toEqual([]);
+    scroll(-300);
+    expect(reader.onScreen()).toEqual([row(0), row(1)]);
+  });
+});
+
+describe("un autre mouvement tient la vue", () => {
+  it("le suivi attend qu'il ait fini", () => {
+    open([1000, 1000], true);
+    const giveBack = reader.takeOver(() => {});
+    grow(1, 200);
+    images(20);
+    expect(top).toBe(1600);
+    giveBack();
+    images(80);
+    expect(top).toBe(1800);
+  });
+
+  it("la personne qui remonte l'arrête, une seule fois", () => {
+    open([1000, 1000], true);
+    const cancel = vi.fn();
+    const giveBack = reader.takeOver(cancel);
+    scroll(-200);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(following).toBe(false);
+    giveBack();
+    reader.takeOver(() => {})();
+    images(60);
+    expect([top, following]).toEqual([1400, false]);
+  });
+
+  it("le bouton « Aller en bas » glisse jusqu'à la fin, même au repos", () => {
+    open([1000, 1000]);
+    scroll(-300);
+    images(40);
+    reader.follow(true);
+    images(2);
+    expect(top).toBeLessThan(1600);
+    images(60);
+    expect([top, following, away]).toEqual([1600, true, false]);
+  });
+});

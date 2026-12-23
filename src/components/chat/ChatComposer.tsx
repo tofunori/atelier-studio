@@ -25,6 +25,7 @@ import { sendMotion } from "../../lib/chat/sendMotion";
 import { codexSupportsFastMode } from "../../lib/modelCatalog";
 import { useComposerDictation } from "./useComposerDictation";
 import { ComposerDictationBar } from "./ComposerDictationBar";
+import { useAwaitedImages } from "../../hooks/useAwaitedImages";
 
 type ModelEntry = { id: string; label: string };
 type Dispatch<T> = React.Dispatch<React.SetStateAction<T>>;
@@ -42,7 +43,7 @@ export type ComposerInput = {
   setSelIdx: Dispatch<number>;
   applySuggestion: (s: Suggestion) => void;
   commands: { name: string; source: string }[];
-  onPasteImage: (dataURL: string) => void;
+  onPasteImage: (image: File) => void;
   onPasteText: (text: string) => void;
 };
 
@@ -112,7 +113,8 @@ export type ComposerHost = {
   disabled: boolean;
   workingSince: number | null;
   onStop: () => void;
-  onSubmit: (prompt: string, provider: string, model: string, effort: string, permissionMode: string, mode: "steer" | "queue", fastMode: boolean) => void;
+  /** `false` : rien n'a été pris, le texte reste dans le champ. */
+  onSubmit: (prompt: string, provider: string, model: string, effort: string, permissionMode: string, mode: "steer" | "queue", fastMode: boolean) => boolean | void;
   followUpMode: FollowUpMode;
   onFollowUpModeChange?: (mode: FollowUpMode) => void;
   onGoal?: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => void;
@@ -199,10 +201,13 @@ export function ChatComposer(props: {
       && codexSupportsFastMode(catalog.resolvedModelId(model.provider, model.model));
   }
 
+  const awaitsImages = useAwaitedImages(props.scopeKey ?? null, context.attachments, submit);
+
   function submit(mode: FollowUpMode, value = text) {
     dictation.cancel();
     const prompt = value.trim();
     if (!prompt && context.attachments.length === 0 && (context.annotations?.length ?? 0) === 0) return;
+    if (awaitsImages(mode)) return;
     const command = parseNativeSlashCommand(prompt);
     if (command?.name === "model") {
       const requested = command.args.toLowerCase();
@@ -235,13 +240,12 @@ export function ChatComposer(props: {
     if (!(mode === "queue" && host.workingSince != null)) sendMotion()?.armSendFlight(input.formRef?.current);
     if (command?.name === "plan") {
       model.setPermissionMode("plan");
-      if (command.args) {
-        host.onSubmit(command.args, model.provider, model.model, model.effort, "plan", mode, effectiveFastMode());
-      }
+      if (command.args
+        && host.onSubmit(command.args, model.provider, model.model, model.effort, "plan", mode, effectiveFastMode()) === false) return;
       setText("");
       return;
     }
-    host.onSubmit(value, model.provider, model.model, model.effort, model.permissionMode, mode, effectiveFastMode());
+    if (host.onSubmit(value, model.provider, model.model, model.effort, model.permissionMode, mode, effectiveFastMode()) === false) return;
     setText("");
   }
 
@@ -288,7 +292,8 @@ export function ChatComposer(props: {
         }}
       >
         {host.activeGoal && host.onGoal && (
-          <GoalBar goal={host.activeGoal} onGoal={host.onGoal} onStop={host.onStop} />
+          // une par conversation : l'objectif qu'on corrige ne passe pas au suivant
+          <GoalBar key={props.scopeKey} goal={host.activeGoal} onGoal={host.onGoal} onStop={host.onStop} />
         )}
         <InputGroup className="composer-input-group">
           {goalOpen && !host.activeGoal && (

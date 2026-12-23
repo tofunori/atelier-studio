@@ -463,8 +463,8 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // événements, pas par une horloge. §9 vise les boucles : le garde-fou
     // `infinite` ci-dessous continue de couvrir le caret comme tout le fil.
     for (const selector of [
-      ".thinking.live .thinking-label",
-      ".thinking.live .thinking-icon",
+      ".activity-thought-head",
+      ".activity-thought-preview",
       ".activity-step.running .activity-step-dot",
       ".review-badge.v-running",
     ]) {

@@ -36,19 +36,13 @@ import { citeLabel } from "./turnParts";
 import { useFileCards } from "../../lib/chatFileCards";
 import type { Mark } from "../../lib/annotations";
 import { annotationCards, type AnnotationCard } from "../../lib/annotationCards";
+import { isPastedName } from "../../lib/chatAttachments";
 import { Button, IconButton, RowButton } from "../ui";
 
 export type ShelfAttachment = import("../../lib/chatDraftStore").DraftAttachment;
 const isLatex = (attachment: ShelfAttachment) => !attachment.imageUrl && /\.tex$/i.test(attachment.name);
 const latexScope = (attachment: ShelfAttachment) => attachment.lines ? `L. ${attachment.lines.replace(/^L\.?\s*/, "")}` : attachment.kind === "file" ? "Entier" : "Extrait";
 
-
-/** Nom d'un fichier collé : « coller-1787605830634.png ». L'horodatage brut
- * n'apprend rien — un libellé parlant le remplace, le vrai nom restant dans
- * l'infobulle de la pilule. Une image NOMMÉE (figure du projet) garde le sien. */
-function isPastedName(name: string) {
-  return /^(?:coller|paste[dr]?)[-_]\d{10,}/i.test(name);
-}
 
 function kindGlyph(kind?: string) {
   switch (kind) {
@@ -231,7 +225,8 @@ export function ContextShelf(p: {
         );
       })()}
       {p.attachments.map((attachment, index) => attachment.imageUrl ? (
-        <span key={`image-${index}`} className="chip context-pill" title={attachment.name}>
+        <span key={`image-${index}`} className={`chip context-pill${attachment.saving ? " is-saving" : ""}`}
+          title={attachment.saving ? t("qa.image-pending") : attachment.name} aria-busy={attachment.saving}>
           <RowButton
             className="context-pill-main"
             aria-label={t("context.preview-image", { name: attachment.name })}
@@ -242,7 +237,7 @@ export function ContextShelf(p: {
             {/* La dataURL est déjà en main : montrer l'IMAGE plutôt qu'une
                 icône générique — on reconnaît une capture d'un coup d'œil.
                 Image cassée (dataURL tronquée) → repli sur l'icône. */}
-            <ThumbOrGlyph url={attachment.imageUrl!} />
+            <ThumbOrGlyph key={attachment.imageUrl} url={attachment.imageUrl!} />
             <span className="chip-label">
               {isPastedName(attachment.name) ? t("context.pasted-image") : citeLabel(attachment.name)}
             </span>

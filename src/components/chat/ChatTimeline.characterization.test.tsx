@@ -2,13 +2,12 @@
 // l'extraction : streaming, ordre outils/texte, running→done, changement de
 // thread, ancrage du scroll, markdown/Mermaid, review/usage par tour.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 
 import Chat from "../Chat";
-import { ThinkingBlock } from "./turnParts";
-import { renderUi, resetTestState } from "../../test/render";
+import { defile, finDuFil, renderUi, resetTestState } from "../../test/render";
 import { events, makeTurnEvents, FIXED_TS } from "../../test/fixtures";
 import type { AgentEvent } from "../../lib/ws";
 
@@ -267,39 +266,29 @@ describe("timeline Chat — caractérisation avant extraction", () => {
 
   it("scroll : le retour au bas apparaît seulement quand la lecture s'en éloigne", () => {
     renderUi(<Chat {...chatProps({ events: makeTurnEvents() })} />);
-    const messages = document.querySelector(".messages") as HTMLElement;
-    expect(messages).toBeTruthy();
+    const messages = finDuFil();
     const endButton = document.querySelector(".ui-scroll-to-bottom") as HTMLButtonElement;
     expect(endButton).toHaveAttribute("data-active", "false");
     expect(screen.queryByText("Your last message")).toBeNull();
 
-    // simuler une remontée loin du bas (jsdom : géométrie contrôlée à la main)
-    Object.defineProperty(messages, "scrollHeight", { value: 2000, configurable: true });
-    Object.defineProperty(messages, "clientHeight", { value: 400, configurable: true });
-    messages.scrollTop = 100; // fromBottom = 1500 > 200
-    act(() => {
-      messages.dispatchEvent(new Event("scroll", { bubbles: true }));
-    });
+    defile(messages, 100);
     expect(endButton).toHaveAttribute("data-active", "true");
     expect(endButton?.closest(".timeline-scroll-wrap")).toBeTruthy();
   });
 
-  it("scroll : une nouvelle réponse est ajoutée sans perdre la commande de bord bas", async () => {
+  it("scroll : à 50 px de la fin on lit encore, une nouvelle réponse n'y ramène pas", async () => {
     const { rerender } = renderUi(<Chat {...chatProps({ events: [events.user()] })} />);
-    const messages = document.querySelector(".messages") as HTMLElement;
-    Object.defineProperty(messages, "scrollHeight", { value: 2000, configurable: true });
-    Object.defineProperty(messages, "clientHeight", { value: 400, configurable: true });
-
-    messages.scrollTop = 100;
-    act(() => { messages.dispatchEvent(new Event("scroll", { bubbles: true })); });
-    expect(document.querySelector(".ui-scroll-to-bottom")).toHaveAttribute("data-active", "true");
-
-    messages.scrollTop = 1550; // 50 px du bas : rattache le suivi (seuil actuel 80)
-    act(() => { messages.dispatchEvent(new Event("scroll", { bubbles: true })); });
+    const messages = finDuFil();
+    defile(messages, 100);
+    defile(messages, 1550);
 
     rerender(<Chat {...chatProps({ events: [events.user(), events.text("Nouvelle réponse")] })} />);
     await waitFor(() => expect(screen.getByText("Nouvelle réponse")).toBeTruthy());
     expect(document.querySelector(".ui-scroll-to-bottom")).toHaveAttribute("data-active", "true");
+    expect(messages.scrollTop).toBe(1550);
+
+    defile(messages, 1590);
+    expect(document.querySelector(".ui-scroll-to-bottom")).toHaveAttribute("data-active", "false");
   });
 
   it("scroll : un nouveau tour ne rebobine pas la lecture vers une ancre utilisateur", async () => {
@@ -329,15 +318,8 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     try {
       const initialEvents = [events.user("Premier tour"), events.text("Première réponse")];
       const { rerender } = renderUi(<Chat {...chatProps({ events: initialEvents })} />);
-      const messages = document.querySelector(".messages") as HTMLElement;
-      Object.defineProperty(messages, "scrollHeight", { value: 2000, configurable: true });
-      Object.defineProperty(messages, "clientHeight", { value: 400, configurable: true });
-
-      messages.scrollTop = 300;
-      act(() => {
-        messages.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100 }));
-        messages.dispatchEvent(new Event("scroll", { bubbles: true }));
-      });
+      const messages = finDuFil();
+      defile(messages, 300);
 
       rerender(
         <Chat {...chatProps({
@@ -353,28 +335,19 @@ describe("timeline Chat — caractérisation avant extraction", () => {
 
   it("navigation du fil : le bouton compact revient au bord bas puis disparaît", async () => {
     renderUi(<Chat {...chatProps({ events: makeTurnEvents() })} />);
-    const messages = document.querySelector(".messages") as HTMLElement;
-    Object.defineProperty(messages, "scrollHeight", { value: 2000, configurable: true });
-    Object.defineProperty(messages, "clientHeight", { value: 400, configurable: true });
+    const messages = finDuFil();
+    defile(messages, 100);
 
-    messages.scrollTop = 100;
-    act(() => { messages.dispatchEvent(new Event("scroll", { bubbles: true })); });
-
-    const scrollTo = vi.spyOn(messages, "scrollTo");
     const endButton = document.querySelector(".ui-scroll-to-bottom") as HTMLButtonElement;
     expect(endButton).toHaveAttribute("data-active", "true");
     act(() => { endButton.click(); });
-    await waitFor(() => expect(scrollTo).toHaveBeenCalled());
     expect(endButton).toHaveAttribute("data-active", "false");
+    await waitFor(() => expect(messages.scrollTop).toBe(1600));
   });
 
   it("scroll : pendant un travail éloigné du bas, le bouton montre trois points", () => {
     renderUi(<Chat {...chatProps({ events: makeTurnEvents(), workingSince: FIXED_TS })} />);
-    const messages = document.querySelector(".messages") as HTMLElement;
-    Object.defineProperty(messages, "scrollHeight", { value: 2000, configurable: true });
-    Object.defineProperty(messages, "clientHeight", { value: 400, configurable: true });
-    messages.scrollTop = 100;
-    act(() => { messages.dispatchEvent(new Event("scroll", { bubbles: true })); });
+    defile(finDuFil(), 100);
 
     expect(document.querySelector(".ui-scroll-to-bottom")).toHaveAttribute("data-active", "true");
     expect(document.querySelector(".ui-scroll-to-bottom [data-slot=\"spinner\"]")).toBeTruthy();
@@ -450,49 +423,6 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     // « Vérifier ce tour » retiré (demande Thierry 2026-08-21) : plus de
     // bouton manuel — le badge review reste piloté par les déclencheurs auto.
     expect(document.querySelector(".done-verify")).toBeNull();
-  });
-});
-
-// Vue de la transcription (2026-08-21) : c'est `collapsedByDefault` — dérivé de
-// la vue choisie — qui pilote le défaut, plus le direct. Réflexion/Détaillé
-// (false) laissent le flux ouvert MÊME après le tour ; Normal (true) le replie
-// en fenêtre. Le clic manuel garde toujours la main.
-describe("ThinkingBlock — vue de la transcription", () => {
-  it("suit collapsedByDefault et respecte un clic manuel", async () => {
-    const { rerender } = renderUi(<ThinkingBlock text="je réfléchis longuement" live />);
-    // défaut déplié (vue Réflexion/Détaillé) : le corps est déroulé
-    expect(screen.getByText("je réfléchis longuement")).toBeTruthy();
-    expect(document.querySelector(".thinking-head")?.getAttribute("aria-expanded")).toBe("true");
-
-    // fin du tour : la vue dépliée le RESTE (flux complet façon Hermes)
-    rerender(<ThinkingBlock text="je réfléchis longuement" live={false} />);
-    expect(document.querySelector(".thinking-head")?.getAttribute("aria-expanded")).toBe("true");
-
-    // un clic reprend la main et survit au changement d'état
-    fireEvent.click(screen.getByRole("button"));
-    expect(document.querySelector(".thinking-head")?.getAttribute("aria-expanded")).toBe("false");
-    rerender(<ThinkingBlock text="je réfléchis encore" live={false} />);
-    expect(document.querySelector(".thinking-head")?.getAttribute("aria-expanded")).toBe("false");
-  });
-
-  // Demande Thierry (2026-08-22) : une pensée déposée dans le fil se réduit à
-  // sa SEULE ligne — plus de fenêtre de 4 lignes, plus de pavé figé qui fait
-  // grossir le transcript à chaque bloc. Le clic rouvre le flux entier.
-  it("vue Normal : réduite à sa ligne — aucun corps tant qu'on ne clique pas", () => {
-    const { rerender } = renderUi(<ThinkingBlock text="je réfléchis longuement" live collapsedByDefault />);
-    expect(document.querySelector(".thinking-head")?.getAttribute("aria-expanded")).toBe("false");
-    expect(document.querySelector(".thinking-body")).toBeNull();
-    expect(screen.queryByText("je réfléchis longuement")).toBeNull();
-
-    rerender(<ThinkingBlock text="je réfléchis longuement" live={false} collapsedByDefault />);
-    expect(document.querySelector(".thinking-head")?.getAttribute("aria-expanded")).toBe("false");
-    expect(document.querySelector(".thinking-body")).toBeNull();
-
-    // un clic rouvre le flux complet (jamais tronqué)
-    fireEvent.click(screen.getByRole("button"));
-    expect(document.querySelector(".thinking-body")).toBeTruthy();
-    expect(document.querySelector(".thinking-body.windowed")).toBeNull();
-    expect(screen.getByText("je réfléchis longuement")).toBeTruthy();
   });
 });
 

@@ -27,6 +27,7 @@ export function QuickAskBench() {
         onClose={() => {}}
         onInject={() => {}}
         onPromote={() => {}}
+        saveImage={async (image) => ({ path: `/collees/${image.name}`, name: image.name })}
       />
     </div>
   );

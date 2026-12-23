@@ -34,6 +34,10 @@ describe("scanThreadEvents", () => {
     expect(scanThreadEvents([ev({ kind: "error", message: "x" })]).failed).toBe(true);
     expect(scanThreadEvents([ev({ kind: "error", message: "x" }), ev({ kind: "user", text: "encore" })]).failed).toBe(false);
   });
+  it("un arrêt demandé n'est pas un échec", () => {
+    expect(scanThreadEvents([ev({ kind: "done", ok: false, result: "La moitié", stopped: true })]).failed).toBe(false);
+    expect(scanThreadEvents([ev({ kind: "error", message: "interrupted" })]).failed).toBe(false);
+  });
   it("un message retenu par le budget d'un spécialiste attend, même après la fin du tour", () => {
     const held = ev({ kind: "agent_message", messageId: "m", direction: "sent", peerThreadId: "c",
       peerTitle: "Figures · Refais le panneau b", text: "suite", status: "paused", ts: 7 });

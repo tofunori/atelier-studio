@@ -3,24 +3,15 @@
 // composant (React Doctor : only-export-components).
 import type { AgentEvent } from "../../lib/ws";
 import type { ActivityAction } from "./groupActivityRows";
-import { activeToolLabel, stripAnsi, tickerRows, toolOutcome } from "./toolPresentation";
-import { toolSetback, type ToolVerdicts } from "./toolVerdicts";
+import { activeToolLabel, stripAnsi, tickerRows } from "./toolPresentation";
+import { toolOutcome, toolSetback, type ToolVerdicts } from "./toolVerdicts";
 
 type ToolUpdate = Extract<AgentEvent, { kind: "tool_update" }>;
 
-/** Instant où l'interface a vu un appel d'outil pour la première fois. Le
- * réducteur réécrit `ts` à chaque mise à jour (chaque bout de sortie Codex),
- * il ne peut donc pas dater le DÉBUT d'une commande : on le retient ici, au
- * niveau du module, pour qu'un démontage de la liste virtualisée ne remette
- * pas le chrono à zéro. */
-const toolFirstSeen = new Map<string, number>();
+/** Début d'un appel d'outil, retenu par le réducteur et par l'historique : une
+ * conversation rouverte ne remet pas le chrono à zéro. */
 export function toolStartedAt(action: ToolUpdate): number {
-  const known = toolFirstSeen.get(action.id);
-  if (known != null) return known;
-  const now = Date.now();
-  if (toolFirstSeen.size > 2000) toolFirstSeen.clear();
-  toolFirstSeen.set(action.id, now);
-  return now;
+  return action.startedAt ?? action.ts ?? Date.now();
 }
 
 /** Dernières lignes non vides d'une sortie, pour la traîne d'une commande en

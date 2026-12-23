@@ -1,4 +1,5 @@
 import type { AgentEvent } from "./ws";
+import { isTurnEnd, type TurnEnd } from "./chat/turnEnd";
 
 type TurnUsage = Extract<AgentEvent, { kind: "usage" }>["usage"];
 
@@ -12,14 +13,14 @@ export function usageFromHistory(histEvents: AgentEvent[]): TurnUsage | null {
   let lastUsageIndex = -1;
   let lastUsage: Extract<AgentEvent, { kind: "usage" }> | null = null;
   let lastDoneIndex = -1;
-  let lastDone: Extract<AgentEvent, { kind: "done" }> | null = null;
+  let lastDone: TurnEnd | null = null;
   for (let index = histEvents.length - 1; index >= 0; index -= 1) {
     const event = histEvents[index];
     if (lastUsageIndex < 0 && event?.kind === "usage" && event.usage) {
       lastUsageIndex = index;
       lastUsage = event;
     }
-    if (lastDoneIndex < 0 && event?.kind === "done" && event.usage) {
+    if (lastDoneIndex < 0 && event && isTurnEnd(event) && event.usage) {
       lastDoneIndex = index;
       lastDone = event;
     }

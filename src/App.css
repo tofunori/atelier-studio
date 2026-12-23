@@ -387,19 +387,14 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 }
 /* Géométrie verrouillée du fil (plan 066, L3). LegendList positionne déjà
    chaque ligne en `position: absolute` avec `contain: paint layout style`
-   (@legendapp/list/react.js) et gère lui-même l'ancrage au bas
-   (maintainScrollAtEnd/maintainVisibleContentPosition) : content-visibility
+   (@legendapp/list/react.js) et mesure chacune : content-visibility
    n'est PAS ajouté ici — il masquerait à son propre ResizeObserver la
    hauteur réelle d'une ligne hors-écran (positionnée en absolute, donc hors
    flux) et pourrait corrompre son calcul de scroll ; ni ce harnais ni les
    tests jsdom ne peuvent vérifier un scroll réel en toute sécurité (repli
-   documenté, cf. plan 066 note (3)). overflow-anchor reste un geste sûr et
-   bon marché : `auto` sur le scroller (comportement natif), `none`
-   uniquement sur la bulle en streaming (.is-live-stream, posée par
-   ChatTimeline — jamais un sélecteur de position type :last-child, cf.
-   commentaire ci-dessus). */
-.messages { overflow-anchor: auto; }
-.timeline-virtual-row.is-live-stream { overflow-anchor: none; }
+   documenté, cf. plan 066 note (3)). La position du fil a un seul maître,
+   lib/chat/readerScroll.ts : l'ancrage natif du navigateur s'y ajouterait. */
+.messages { overflow-anchor: none; }
 /* Sous-agents : une grappe comme celles des actions (maquette 2026-10-18,
    piste A) — rangée de synthèse .ui-activity, puis une rangée par agent sur
    la grille du fil : icône · mission · durée (56 px) · état (12 px) · chevron. */
@@ -1051,8 +1046,6 @@ button.kernel-file:hover { color: var(--text-primary); }
 .tool-output-body { display: grid; gap: 6px; margin: 4px 0 6px 18px; min-width: 0; }
 .tool-output-preview { min-width: 0; }
 .tool-output-preview .image-view-thumbnails { margin: 0; }
-.activity-batch-error { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0; color: var(--status-error); font-size: var(--chat-activity-font-size, 13px); line-height: 1.45; }
-.activity-batch-error svg { flex: 0 0 auto; margin-top: 2px; }
 .tool-payload { min-width: 0; }
 .tool-payload-label { color: var(--text-muted); font-size: var(--eyebrow-size);
   letter-spacing: var(--eyebrow-tracking); margin-bottom: 4px; }
@@ -1090,8 +1083,6 @@ button.kernel-file:hover { color: var(--text-primary); }
 .chat-error-detail pre { margin: 4px 0 0; padding: 8px 12px; border-radius: var(--radius-control); background: var(--surface-inset);
   font: var(--fs-s)/1.5 var(--code-font); white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-error-copy { flex: none; }
-/* Interruption volontaire (stop, steer) : constat neutre, pas une alerte. */
-.turn-interrupted { color: var(--text-muted); font-size: var(--fs-m); }
 .atelier-wrap { position: relative; width: 100%; height: 100%; min-height: 0; }
 .atelier { position: absolute; inset: 0; display: block; width: 100%; height: 100%;
   border: none; background: var(--surface-app); color-scheme: dark; }
@@ -2086,7 +2077,8 @@ button.kernel-file:hover { color: var(--text-primary); }
 .queued-turn-actions button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--control-height-s);
   height: var(--control-height-s); padding: 0 6px; border: 0; border-radius: var(--r-s); background: transparent;
   color: var(--text-muted); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
-.queued-turn-actions button:hover { color: var(--text-primary); background: var(--bg-ctl); }
+.queued-turn-actions button:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-ctl); }
+.queued-turn-actions button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .queued-turn-actions .queued-turn-steer { gap: 4px; padding: 0 8px; color: var(--text-muted); }
 .queued-turn-actions svg { width: 14px; height: 14px; }
 .queued-turns + .composer { margin-top: 4px; }
@@ -2106,8 +2098,7 @@ button.kernel-file:hover { color: var(--text-primary); }
 .user-wrap > .msg-actions { position: absolute; top: 100%; right: -6px; height: 24px; } /* −6 : le trait de la dernière icône tombe sur le bord de la bulle */
 .user-img { max-width: 220px; max-height: 180px; border-radius: var(--r-m);
   border: 1px solid var(--border2); object-fit: cover; }
-.user-label { font-size: var(--fs-s); color: var(--text-muted); background: transparent;
-  border: none; padding: 0 2px; }
+.user-imgs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 /* Figure annotée envoyée depuis la galerie : les badges numérotés de l'image
    reprennent le même chiffre, à droite comme la bulle (2026-09-04). */
 .user-annot { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px;
@@ -2207,7 +2198,7 @@ button.kernel-file:hover { color: var(--text-primary); }
   align-self: center; justify-self: center; }
 /* une étape en cours se lit à sa COULEUR : N étapes running = N boucles
    concurrentes, interdit par §9 */
-.activity-step.running .activity-step-dot { background: var(--status-running); }
+.activity-step.running.is-live .activity-step-dot { background: var(--status-running); }
 .activity-step.completed .activity-step-dot { background: var(--status-success); }
 .activity-step.failed .activity-step-dot { background: var(--status-error); }
 .activity-step-title { color: var(--text-secondary); font-weight: 500; white-space: nowrap; }
@@ -2276,17 +2267,10 @@ button.kernel-file:hover { color: var(--text-primary); }
 .file-diff-fold:hover { color: var(--text-secondary); background: var(--surface-hover); }
 .file-diff-more { padding: 4px 12px; color: var(--text-muted); font-family: var(--ui-font); }
 .turn-diff-body.is-file-diff { padding: 0; white-space: normal; }
-/* capsule résultat (plan 020, retouche 2026-07-10) : LIGNE discrète cardless
-   — glyphe + méta muted, actions révélées au hover/focus (pattern msg-actions).
-   Les erreurs/warnings restent visibles en permanence via le glyphe warn. */
+/* capsule résultat (plan 020) : les fichiers changés par le tour, sans carte.
+   La raison d'un échec a sa propre ligne, juste au-dessus (.chat-error). */
 .result-capsule { position: relative; display: flex; flex-direction: column; gap: 4px;
   max-width: min(var(--chat-col, 760px), 100%); }
-.capsule-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.capsule-head.is-success-minimal { height: 0; min-height: 0; }
-.capsule-status { color: var(--text-muted); white-space: nowrap; }
-.capsule-status.warn { color: var(--u-warn); }
-.capsule-meta { color: var(--text-muted); font-variant-numeric: tabular-nums;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-diff-toggle:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: var(--focus-ring-offset); border-radius: var(--r-s); }
@@ -4036,8 +4020,6 @@ body.dragging iframe { pointer-events: none; }
   display: block; }
 .qa-shot-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   max-width: 220px; }
-/* Tant que le backend n'a pas rendu son chemin, la capture n'est pas envoyable. */
-.qa-shot.pending { opacity: 0.6; }
 .qa-ctx button { background: transparent; border: none; color: var(--text-muted);
   cursor: pointer; font-size: var(--fs-s); padding: 0 2px; }
 .qa-ctx button:hover { color: var(--text-primary); }
@@ -4103,10 +4085,10 @@ body.dragging iframe { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   .qa-minidot,
   .active-activity-transition,
-  .ui-activity-detail, .tool-output-body, .thinking-body, .turn-diff-body,
-  .turn-diff-files, .reasoning-trace-body, .review-detail, .passage-card.open,
+  .ui-activity-detail, .tool-output-body, .activity-thought-body, .turn-diff-body,
+  .turn-diff-files, .review-detail, .passage-card.open,
   .msg.is-streaming > *,
-  .msg.is-streaming .sw, .thinking-live-stream .sw { animation: none; }
+  .msg.is-streaming .sw, .activity-thought-body .sw { animation: none; }
 }
 
 /* focus visible sur les champs qui neutralisaient l'outline sans remplacement */
@@ -4494,24 +4476,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .set-row-ctl input[type="checkbox"]:checked::after, .mp-menu input[type="checkbox"]:checked::after {
   transform: translateX(14px); background: #fff; }
 /* ===== thinking (raisonnement du modèle) ===== */
-.thinking { margin: 2px 0; }
-.thinking-head { appearance: none; background: transparent; border: none; display: flex;
-  align-items: center; gap: 8px; padding: 2px 0; cursor: pointer; font: inherit;
-  font-size: var(--fs-m); color: var(--text-muted); max-width: 100%; text-align: left; }
-.thinking-icon { display: inline-flex; width: 12px; height: 12px; flex: none; color: currentColor; }
-.thinking-icon > svg { width: 100%; height: 100%; }
-/* réflexion en cours : différenciée par la COULEUR et le LIBELLÉ, jamais par
-   le mouvement (§9 — la seule boucle du chat est l'anneau de .working-label) */
-.thinking.live .thinking-icon, .thinking-live-indicator .thinking-icon {
-  color: var(--status-running); }
-/* Le raisonnement se lit en ROMAIN (comparaison Hermes 2026-08-21) : l'italique
-   sur des dizaines de lignes fatigue et le fait passer pour une citation. */
-.thinking-label { flex: none; }
-.thinking-preview { color: var(--text-muted); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.thinking-head .tool-tick { flex: none; margin-left: 1px; }
-.thinking-body { margin: 4px 0 6px 18px; padding: 8px 12px; border-left: 2px solid var(--border2);
-  color: var(--text-muted); font-size: var(--fs-l); line-height: 1.55; }
 /* Mise en forme du raisonnement : marqueur en colonne, retrait pendu, une
    respiration à chaque ligne vide. */
 .thinking-prose { display: flex; flex-direction: column; min-width: 0; }
@@ -4530,62 +4494,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
   background: var(--bg-ctl); border: 1px solid var(--border); border-radius: var(--r-s);
   padding: 0.1em 0.35em; }
 .thinking-prose strong { font-weight: 500; color: var(--text-secondary); }
-/* En direct, la pensée est déroulée : elle doit défiler chez elle plutôt que
-   pousser la réponse et le composer hors de l'écran. Repliée en fin de tour,
-   elle retrouve sa hauteur libre. */
-.thinking.live.open .thinking-body { max-height: 190px; overflow-y: auto;
-  scrollbar-width: var(--atelier-scrollbar-width, thin); overscroll-behavior: contain; }
-/* Une pensée déposée dans le fil n'a plus de corps quand elle est repliée
-   (2026-08-22) : elle se réduit à sa ligne d'en-tête. La fenêtre bornée ne
-   survit donc que pour la pensée VIVANTE (.thinking-live-stream.windowed). */
-.reasoning-trace { margin: 1px 0; min-width: 0; }
-.reasoning-trace-head { width: 100%; min-width: 0; display: flex; align-items: center; gap: 8px;
-  padding: 2px 0; border: 0; background: transparent; color: var(--text-muted); font: inherit;
-  font-size: var(--fs-m); text-align: left; cursor: pointer; }
-.reasoning-trace-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reasoning-trace-head .tool-tick { flex: none; opacity: .65; }
-.reasoning-trace-head:hover { color: var(--text-secondary); }
-.reasoning-trace-body { margin: 4px 0 6px; padding: 8px 12px; border-left: 1px solid var(--border2);
-  color: var(--text-muted); font-size: var(--fs-m); white-space: pre-wrap; line-height: 1.5; }
-.thinking-live-indicator { margin: 2px 0 6px; padding: 2px 0; color: var(--text-muted);
-  display: flex; align-items: flex-start; gap: 8px; font-size: var(--fs-l); font-style: normal;
-  min-width: 0; }
-.thinking-live-indicator .thinking-icon { margin-top: 4px; }
-/* déroulé en cours : quatre lignes au plus, collées à la fin. La hauteur est
-   bornée pour que le raisonnement ne pousse jamais la réponse hors de l'écran. */
-.thinking-live-stream { flex: 1; min-width: 0; max-height: 6em; overflow-y: auto;
-  color: var(--text-muted); line-height: 1.55;
-  overflow-wrap: anywhere; scrollbar-width: none; }
-/* Variante repliable (façon Hermes « Thought › ») : en-tête cliquable au-dessus
-   du flux ; replié = une ligne d'aperçu éteinte. */
-.thinking-live-indicator.has-text { flex-direction: column; align-items: stretch; gap: 2px; }
-.thinking-live-head { appearance: none; background: transparent; border: none; padding: 0;
-  display: flex; align-items: center; gap: 8px; color: var(--text-muted);
-  font: inherit; cursor: pointer; text-align: left; min-width: 0; width: 100%; }
-.thinking-live-head .thinking-preview { flex: 1; }
-.thinking-live-head .tool-tick { flex: none; }
-.thinking-elapsed { color: var(--text-muted); font-size: var(--fs-s);
-  font-variant-numeric: tabular-nums; font-style: normal; }
-.thinking-live-indicator.has-text .thinking-live-stream { margin-left: 22px; }
-.thinking-live-indicator.has-text .thinking-icon { margin-top: 0; }
-/* Déplié = flux complet façon Hermes ; réduit = fenêtre de ~3 lignes calée
-   sur la fin (le défilement suit le texte, pas de scrollbar visible). */
-.thinking-live-stream.plein { max-height: none; overflow-y: visible; }
-/* Réduit = 4 lignes (demande Thierry 2026-08-21, « 3-4 lignes max ») : une
-   seule ligne ne donnait pas de quoi suivre le raisonnement, six en prenaient
-   trop. `em` en repli pour les moteurs sans `lh`. */
-.thinking-live-stream.windowed { max-height: 6.2em; max-height: 4lh; }
-.thinking-live-stream::-webkit-scrollbar { width: 0; height: 0; display: none; }
-/* fin de la pensée en cours : une ligne, éteinte, jamais concurrente du
-   contenu — même discrétion que l'aperçu du bloc replié */
-/* libellé « Réflexion » : STATIQUE. Le balayage (650 ms toutes les 4 s, piloté
-   en JS) battait contre l'anneau .working-label affiché juste au-dessus — deux
-   boucles dans la même surface, interdit par §9. La teinte est celle du repos
-   du balayage : rien ne change à l'œil, seule la boucle disparaît. */
-.thinking-shimmer {
-  display: inline-block; white-space: nowrap;
-  color: color-mix(in srgb, var(--text-primary) 58%, transparent); }
-
 /* Balayage du libellé ACTIF (façon Grok/Codex — décision Thierry 2026-08-26).
    La lumière court sur l'action en cours : c'est la SECONDE boucle du fil,
    assumée, à côté du pulse de .working-label — voir la justification amendée
@@ -4680,8 +4588,8 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
    Une seule passe au MONTAGE du contenu (les corps sont démontés repliés) :
    aucune boucle, donc compatible §9. La fermeture reste immédiate — c'est
    l'ouverture qui porte la sensation de réponse. */
-.ui-activity-detail, .tool-output-body, .thinking-body, .turn-diff-body,
-.turn-diff-files, .reasoning-trace-body, .review-detail, .passage-card.open {
+.ui-activity-detail, .tool-output-body, .activity-thought-body, .turn-diff-body,
+.turn-diff-files, .review-detail, .passage-card.open {
   animation: disclose-in var(--motion-standard) var(--ease-out);
 }
 @keyframes disclose-in {
@@ -4707,8 +4615,8 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 /* Même fade pour la pensée EN DIRECT (ThinkingProse fade) : le typewriter y
    révèle plusieurs mots par image quand le CLI livre par blocs — sans fondu,
    ils apparaissaient d'un coup, secs. Un seul jeu par mot, pas de boucle (§9). */
-.thinking-live-stream .sw { animation: word-in var(--motion-panel) var(--ease-stream) both; }
-.no-stream-fade .thinking-live-stream .sw { animation: none; }
+.activity-thought-body .sw { animation: word-in var(--motion-panel) var(--ease-stream) both; }
+.no-stream-fade .activity-thought-body .sw { animation: none; }
 /* ===== carte permission (mode Ask) ===== */
 .perm-card { border: 1px solid var(--border2); border-left: 2.5px solid var(--accent);
   border-radius: var(--r-m); padding: 8px 16px; margin: 6px 0; background: var(--bg-card);
@@ -5901,6 +5809,10 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
    gris, et une entrée douce à l'arrivée (lib/inbox, Atelier partout lot 1). */
 .context-pill .context-pill-origin { white-space: nowrap; }
 .context-pill.is-arrived { animation: paste-in var(--motion-standard) var(--ease-out); }
+/* image en cours d'enregistrement : le voile ne paraît que si l'écriture dure */
+.context-pill, .qa-shot { transition: opacity var(--motion-standard) var(--ease-out); }
+.context-pill.is-saving, .qa-shot.is-saving { opacity: 0.6; transition-delay: 200ms; }
+@starting-style { .context-pill.is-saving, .qa-shot.is-saving { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .context-pill.is-arrived { animation: none; } }
 /* Œil du contexte vivant (2026-11-09, variante C) : bouton du rail, sans
    accent. Allumé = gris secondaire, un cran au-dessus du livre et de la
@@ -6096,20 +6008,6 @@ mark.reader-search { background:rgba(232,154,56,.35);color:inherit; }
 ::highlight(chat-highlight-green){background:rgba(120,220,140,.40)}
 ::highlight(chat-highlight-blue){background:rgba(120,170,255,.40)}
 ::highlight(chat-highlight-red){background:rgba(255,140,160,.40)}
-
-/* Entrée brève des événements actifs, sans animer la hauteur mesurée par
-   LegendList. Les mises à jour d’un outil existant gardent le même nœud :
-   ce fondu ne redémarre pas à chaque delta ou changement de statut. */
-.thinking-live-indicator.is-arriving {
-  animation: chat-event-arrive var(--motion-standard) var(--ease-out) both;
-}
-@keyframes chat-event-arrive {
-  from { opacity: 0.35; transform: translateY(2px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .thinking-live-indicator.is-arriving { animation: none; }
-}
 
 /* Top-layer iframe preserves its browsing context while escaping every split pane. */
 iframe.atelier.atelier-gallery-fullscreen[popover] {

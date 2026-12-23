@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef } from "react";
 import type { AgentEvent } from "../lib/ws";
 import type { DraftAttachment, useChatDraftStore } from "../lib/chatDraftStore";
 import { appSnapPreviewUrl } from "../lib/appSnap";
+import { isPastedName } from "../lib/chatAttachments";
+import { localImagePreviewUrl } from "../lib/localImage";
 
 type Attachment = DraftAttachment;
 type DraftStore = ReturnType<typeof useChatDraftStore>;
 
-/** Aperçus `blob:` des captures AppSnap : réhydratation des brouillons
- *  restaurés, balayage des blobs orphelins et révocation au démontage. */
+/** Aperçus `blob:` des captures AppSnap et des images collées : réhydratation
+ *  des brouillons restaurés, balayage des blobs orphelins et révocation au
+ *  démontage. */
 export function useAppSnapPreviews(
   composerDrafts: DraftStore["drafts"],
   updateComposerDraft: DraftStore["updateDraft"],
@@ -63,9 +66,11 @@ export function useAppSnapPreviews(
   }, [eventsRef]);
 
   useEffect(() => {
+    const isPasted = (path: string) => isPastedName(path.split("/").pop()!);
+    // un aperçu en mémoire ne s'enregistre pas (`persistableAttachment`)
     const needsPreview = (attachment: Attachment) =>
-      attachment.kind === "appsnap" && Boolean(attachment.path) &&
-      !attachment.imageUrl?.startsWith("blob:") && !attachment.imageUrl?.startsWith("data:");
+      !attachment.imageUrl && Boolean(attachment.path) &&
+      (attachment.kind === "appsnap" || isPasted(attachment.path!));
 
     for (const [key, draft] of Object.entries(composerDrafts)) {
       const paths = new Set<string>();
@@ -82,15 +87,14 @@ export function useAppSnapPreviews(
         const hydrationKey = `${key}\u0000${path}`;
         if (hydratingAppSnapsRef.current.has(hydrationKey)) continue;
         hydratingAppSnapsRef.current.add(hydrationKey);
-        void appSnapPreviewUrl(path).then((imageUrl) => {
+        const read = isPasted(path) ? localImagePreviewUrl : appSnapPreviewUrl;
+        void read(path).then((imageUrl) => {
           appSnapPreviewUrlsRef.current.add(imageUrl);
           freshAppSnapUrlsRef.current.add(imageUrl);
           updateComposerDraft(key, (current) => {
             let changed = false;
             const hydrate = (attachment: Attachment) => {
-              if (attachment.kind !== "appsnap" || attachment.path !== path || !needsPreview(attachment)) {
-                return attachment;
-              }
+              if (attachment.path !== path || !needsPreview(attachment)) return attachment;
               changed = true;
               return { ...attachment, imageUrl };
             };
@@ -106,7 +110,7 @@ export function useAppSnapPreviews(
               : current;
           });
         }).catch((error) => {
-          console.warn("[appsnap] Could not restore capture preview", error);
+          console.warn("[previews] Could not restore image preview", error);
         }).finally(() => {
           hydratingAppSnapsRef.current.delete(hydrationKey);
         });

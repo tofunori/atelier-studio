@@ -8,6 +8,7 @@
 // (chemins relatifs au projet) ; les threads, eux, sont TOUS passés et filtrés
 // ici par projectRoot.
 import type { AgentEvent, Thread } from "./ws";
+import { failureText, isStoppedTerminal, isTurnEnd } from "./chat/turnEnd";
 
 export type HomeThreadStatus = "running" | "done" | "interrupted" | "idle";
 
@@ -142,12 +143,16 @@ function firstLine(text: string, max = 120): string {
 }
 
 /** Dernier record significatif du thread — jamais réinterprété. */
-function lastRecord(evts: AgentEvent[] | undefined): { kind: "done"; ok: boolean; text: string | null } | { kind: "error"; text: string } | { kind: "tool"; text: string } | null {
+function lastRecord(evts: AgentEvent[] | undefined): { kind: "done"; text: string | null } | { kind: "error" | "tool"; text: string } | null {
   if (!evts?.length) return null;
   for (let i = evts.length - 1; i >= 0; i--) {
     const e = evts[i];
-    if (e.kind === "done") return { kind: "done", ok: e.ok !== false, text: e.result ? firstLine(e.result) : null };
-    if (e.kind === "error") return { kind: "error", text: firstLine(e.message) };
+    if (isTurnEnd(e)) {
+      const failure = failureText(e);
+      if (failure != null) return { kind: "error", text: firstLine(failure) };
+      const result = e.kind === "done" && !isStoppedTerminal(e) ? e.result : "";
+      return { kind: "done", text: result ? firstLine(result) : null };
+    }
     if (e.kind === "tool") return { kind: "tool", text: e.name };
   }
   return null;
@@ -156,7 +161,7 @@ function lastRecord(evts: AgentEvent[] | undefined): { kind: "done"; ok: boolean
 function threadStatus(t: Thread, workingSince: number | null | undefined, rec: ReturnType<typeof lastRecord>): HomeThreadStatus {
   if (workingSince != null || t.status === "running") return "running";
   if (rec?.kind === "error") return "interrupted";
-  if (rec?.kind === "done") return rec.ok ? "done" : "interrupted";
+  if (rec?.kind === "done") return "done";
   return t.status === "done" ? "done" : "idle";
 }
 
@@ -238,7 +243,7 @@ export function deriveResearchHomeModel(inputs: ResearchHomeInputs): ResearchHom
       threadId: d.t.id,
       projectRoot: d.t.projectRoot,
       title: d.t.title || d.t.id.slice(0, 8),
-      detail: d.rec?.kind === "error" || d.rec?.kind === "done" ? d.rec.text ?? undefined : undefined,
+      detail: d.rec?.kind === "error" ? d.rec.text : undefined,
       at: d.when.at ?? 0,
     });
   }

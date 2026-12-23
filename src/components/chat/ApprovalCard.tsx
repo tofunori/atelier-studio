@@ -289,8 +289,7 @@ export default function ApprovalCard({ event: e, threadId }: { event: Interactio
   const final = !!done || e.state !== "pending";
   const opts = buildOptions(e);
   const run = (o: Opt, message?: string) => {
-    sendInteractionAnswer(e, threadId, o.respond(message));
-    setDone({ key: o.key, message });
+    if (sendInteractionAnswer(e, threadId, o.respond(message))) setDone({ key: o.key, message });
   };
   const firstReject = opts.find((o) => isReject(o) && !o.stop) ?? opts.find(isReject);
 

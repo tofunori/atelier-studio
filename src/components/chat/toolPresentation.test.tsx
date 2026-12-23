@@ -6,7 +6,7 @@ import { renderUi } from "../../test/render";
 import { setLanguage, t } from "../../lib/i18n";
 import { fmtClock } from "./clock";
 import { outputTail } from "./toolLive";
-import { ToolVerdictsContext } from "./toolVerdicts";
+import { ToolVerdictsContext, toolOutcome } from "./toolVerdicts";
 import {
   activeToolLabel,
   activitySegments,
@@ -20,7 +20,6 @@ import {
   tickerRows,
   ToolOutputLine,
   toolCategory,
-  toolOutcome,
   turnProgressSignature,
   truncateToolOutput,
 } from "./toolPresentation";
@@ -596,6 +595,24 @@ describe("ToolOutputLine — rangée compacte", () => {
     expect(stopped.container.querySelector(".tool-output")).toHaveClass("is-soft");
     expect(stopped.container.querySelector(".tool-output-why")?.textContent).toBe(t("tools.setback.stopped"));
     expect(stopped.container.querySelector("[data-activity-icon='command']")).toBeTruthy();
+  });
+
+  it("restée « en cours » dans une réponse finie : ni anneau ni alerte, ce qu'on en sait en mots", () => {
+    const running = update({ status: "inProgress", input: { command: "python fit.py" } });
+    const alive = renderUi(<ToolOutputLine compact event={running} />);
+    expect(alive.container.querySelector(".tool-run-ring")).toBeTruthy();
+    alive.unmount();
+    for (const verdict of ["unknown", "background"] as const) {
+      const view = renderUi(<ToolVerdictsContext.Provider value={{ blocking: new Set(), declined: new Set(), left: new Map([["x", verdict]]) }}>
+        <ToolOutputLine compact event={running} />
+      </ToolVerdictsContext.Provider>);
+      const row = view.container.querySelector(".tool-output") as HTMLElement;
+      expect(row).toHaveClass("is-soft");
+      expect(row.querySelector(".tool-run-ring, .tool-state-dot")).toBeNull();
+      expect(row.querySelector(".tool-output-why")?.textContent).toBe(t(`tools.setback.${verdict}`));
+      expect(row.querySelector(".tool-status")).toHaveAttribute("title", t(`tools.setback.${verdict}-title`));
+      view.unmount();
+    }
   });
 
   it("l'échec qui arrête le travail : le seul rouge, avec son code et sa raison", () => {

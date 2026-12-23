@@ -1,6 +1,7 @@
 import { ChevronLeftIcon, GitBranchIcon, CheckIcon, CircleAlertIcon, LoaderCircleIcon, CircleSlashIcon } from "lucide-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import type { AgentEvent } from "../../lib/ws";
+import { failureText, isStoppedTerminal, isTurnEnd } from "../../lib/chat/turnEnd";
 import { t } from "../../lib/i18n";
 import { cn } from "../../lib/utils";
 import { normalizeMathDelimiters } from "../../lib/markdown";
@@ -10,6 +11,7 @@ import { ActivityDisclosure, Button, RowButton } from "../ui";
 import { MdBody, MD_COMPONENTS, MD_COMPONENTS_STREAMING, useMdPlugins } from "./md";
 import { Tick, ToolGlyph, ToolStateGlyph, activityIconForAction, fmtToolDur } from "./toolPresentation";
 import { LiveClock } from "./LiveClock";
+import { ToolVerdictsContext } from "./toolVerdicts";
 import { agentTitle, agentToolLabel, currentAgentActivity, liveStatusMessage, opaqueAgentText, statusLabel, subagentTranscript } from "./agentText";
 
 export type AgentToolAction = Extract<AgentEvent, { kind: "tool_update" }> & {
@@ -142,15 +144,22 @@ export function agentsFromActions(actions: AgentToolAction[]): AgentDisplay[] {
 export function agentWithTranscriptState(agent: AgentDisplay, events: AgentEvent[]): AgentDisplay {
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index];
-    if (event.kind !== "done" && event.kind !== "started") continue;
+    if (event.kind !== "started" && !isTurnEnd(event)) continue;
     // A follow-up request must not inherit the previous turn's completion.
     if (agent.statusTs != null && event.ts != null && event.ts < agent.statusTs) return agent;
     if (agent.status !== "working" && (agent.statusTs == null || event.ts == null)) return agent;
-    const status = event.kind === "started" ? "working" : event.ok ? "done" : "failed";
+    const status = event.kind === "started" ? "working" : isStoppedTerminal(event) ? "interrupted"
+      : failureText(event) == null ? "done" : "failed";
     if (status === agent.status) return agent;
     return { ...agent, status, endTs: status === "working" ? undefined : event.ts ?? agent.endTs };
   }
   return agent;
+}
+
+/** Un agent que sa réponse n'attend plus (arrêt, échec, coupure) ne travaille
+ * plus, même si personne ne l'a dit : ni anneau, ni chrono. */
+export function agentWithTurnState(agent: AgentDisplay, idleAgents: ReadonlySet<string> | undefined): AgentDisplay {
+  return agent.status === "working" && idleAgents?.has(agent.threadId) ? { ...agent, status: "interrupted" } : agent;
 }
 
 export function AgentGlyph({ size = 20 }: { seed: string; size?: number }) {
@@ -197,7 +206,9 @@ export function AgentActivityGroup({actions, onOpenAgent, eventsByThreadId}: {
   eventsByThreadId?: ReadonlyMap<string, AgentEvent[]>;
   onOpenAgent: (agent: AgentDisplay) => void;
 }) {
-  const agents = agentsFromActions(actions).map(agent => agentWithTranscriptState(agent, eventsByThreadId?.get(agent.threadId) ?? []));
+  const { idleAgents } = useContext(ToolVerdictsContext);
+  const agents = agentsFromActions(actions).map(agent =>
+    agentWithTurnState(agentWithTranscriptState(agent, eventsByThreadId?.get(agent.threadId) ?? []), idleAgents));
   const working = agents.filter(agent => agent.status === "working").length;
   const done = agents.filter(agent => agent.status === "done").length;
   const failed = agents.filter(agent => agent.status === "failed").length;

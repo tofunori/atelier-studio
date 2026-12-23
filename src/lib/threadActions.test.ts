@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeThread } from "../test/fixtures";
 import type { AgentEvent, Thread } from "./ws";
 import type { ThreadEvents } from "./threadEventStore";
+import type { QueuedTurn } from "./chatDraftStore";
 import { createThreadActions, type ThreadActionsContext } from "./threadActions";
+
+const refuseOffline = () => vi.fn((): false => false);
 
 function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
   const sent: any[] = [];
@@ -21,12 +24,17 @@ function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
     pendingRevert: { current: null },
     pendingResend: { current: null },
     pendingGoal: { current: null },
-    pendingPaste: { current: null },
     setActiveId: vi.fn(),
     setEvents: (update) => { events = update(events); },
     setDraftThreads: (update) => { drafts = update(drafts); },
     setInjectText: vi.fn(),
     requestHistory: vi.fn(),
+    refuseOffline: refuseOffline(),
+    knownToServer: () => false,
+    editedTurn: (_threadId, _original, prompt) => ({ id: "m-1", prompt } as QueuedTurn),
+    stopLater: vi.fn(),
+    stopResending: vi.fn(),
+    forget: vi.fn(),
     ...over,
   };
   return { ctx, sent, actions: createThreadActions(ctx), events: () => events, drafts: () => drafts, setDrafts: (d: Thread[]) => { drafts = d; }, setEventsValue: (e: ThreadEvents) => { events = e; } };
@@ -56,6 +64,7 @@ describe("fils créés côté serveur", () => {
     vi.advanceTimersByTime(500);
     expect(sent).toEqual([]);
     expect(ctx.setActiveId).not.toHaveBeenCalled();
+    expect(ctx.refuseOffline).toHaveBeenCalledTimes(1);
   });
 
   it("promeut un Quick Ask dans le projet courant au moment de l'appel", () => {
@@ -68,7 +77,7 @@ describe("fils créés côté serveur", () => {
 });
 
 describe("gestion des fils", () => {
-  it("supprime localement même hors connexion, et ferme le fil actif", () => {
+  it("supprime hors connexion une conversation que le serveur n'a jamais vue, et ferme le fil actif", () => {
     const h = setup({}, false);
     h.setDrafts([makeThread({ id: "t1" }), makeThread({ id: "t2" })]);
     h.setEventsValue({ t1: [], t2: [] });
@@ -76,7 +85,29 @@ describe("gestion des fils", () => {
     expect(h.drafts().map((t) => t.id)).toEqual(["t2"]);
     expect(Object.keys(h.events())).toEqual(["t2"]);
     expect(h.ctx.setActiveId).toHaveBeenCalledWith(null);
+    expect(h.ctx.forget).toHaveBeenCalledWith("t1");
     expect(h.sent).toEqual([]);
+  });
+
+  it("hors connexion, une conversation du serveur ne se supprime pas et ne se renomme pas", () => {
+    const h = setup({ knownToServer: () => true }, false);
+    h.setDrafts([makeThread({ id: "t1", title: "Ancien" })]);
+    h.setEventsValue({ t1: [] });
+    h.actions.deleteThread("t1");
+    h.actions.renameThread("t1", "Nouveau");
+    expect(h.drafts().map((t) => t.title)).toEqual(["Ancien"]);
+    expect(Object.keys(h.events())).toEqual(["t1"]);
+    expect(h.ctx.setActiveId).not.toHaveBeenCalled();
+    expect(h.ctx.forget).not.toHaveBeenCalled();
+    expect(h.ctx.refuseOffline).toHaveBeenCalledTimes(2);
+  });
+
+  it("renomme hors connexion une conversation que le serveur n'a jamais vue", () => {
+    const h = setup({}, false);
+    h.setDrafts([makeThread({ id: "t1", title: "Ancien" })]);
+    h.actions.renameThread("t1", "Nouveau");
+    expect(h.drafts()[0].title).toBe("Nouveau");
+    expect(h.ctx.refuseOffline).not.toHaveBeenCalled();
   });
 
   it("renomme le brouillon et le fil serveur", () => {
@@ -130,9 +161,26 @@ describe("révisions du fil actif", () => {
 
   it("édition : prépare le renvoi puis demande le revert de l'ancien texte", () => {
     const h = setup({ eventsRef: { current: { t1: [user("vieux", "e0")] } } });
-    h.actions.editSend(0, "vieux", "neuf");
-    expect(h.ctx.pendingResend.current).toMatchObject({ threadId: "t1", prompt: "neuf", index: 0 });
+    expect(h.actions.editSend(0, "vieux", "neuf")).toBe(true);
+    expect(h.ctx.pendingResend.current).toMatchObject({ threadId: "t1", turn: { prompt: "neuf" }, index: 0 });
     expect(h.sent).toEqual([{ type: "revert", scope: "thread", threadId: "t1", text: "vieux", eventId: "e0" }]);
+  });
+
+  it("hors connexion : éditer, rembobiner ou bifurquer ne change rien et le dit", () => {
+    const events = [user("a", "e0"), user("b", "e1")];
+    const h = setup({
+      allThreadsRef: { current: [makeThread({ id: "t1" })] },
+      eventsRef: { current: { t1: events } },
+    }, false);
+    expect(h.actions.editSend(0, "a", "neuf")).toBe(false);
+    h.actions.revert(1, "b", true);
+    h.actions.fork(1);
+    expect(h.ctx.pendingResend.current).toBeNull();
+    expect(h.ctx.pendingRevert.current).toBeNull();
+    expect(h.ctx.setInjectText).not.toHaveBeenCalled();
+    expect(h.ctx.setActiveId).not.toHaveBeenCalled();
+    expect(h.events()).toEqual({});
+    expect(h.ctx.refuseOffline).toHaveBeenCalledTimes(3);
   });
 
   it("fork : copie l'historique jusqu'au point choisi et ouvre la copie", () => {
@@ -151,13 +199,16 @@ describe("révisions du fil actif", () => {
     h.actions.stop();
     expect(h.sent).toEqual([{ type: "interrupt", threadId: "t1" }]);
     expect(h.ctx.requestHistory).toHaveBeenCalledWith("t1", undefined, { force: true });
+    expect(h.ctx.stopResending).toHaveBeenCalledWith("t1");
+    expect(h.ctx.stopLater).not.toHaveBeenCalled();
   });
 
-  it("image collée : garde l'aperçu en attente de la sauvegarde", () => {
-    const h = setup();
-    h.actions.pasteImage("data:image/png;base64,AA");
-    expect(h.ctx.pendingPaste.current).toBe("data:image/png;base64,AA");
-    expect(h.sent).toEqual([{ type: "saveImage", dataURL: "data:image/png;base64,AA" }]);
+  it("stop hors connexion : l'arrêt attend le retour, et plus rien ne repart tout seul", () => {
+    const h = setup({}, false);
+    h.actions.stop();
+    expect(h.ctx.stopLater).toHaveBeenCalledWith("t1");
+    expect(h.ctx.stopResending).toHaveBeenCalledWith("t1");
+    expect(h.sent).toEqual([]);
   });
 });
 

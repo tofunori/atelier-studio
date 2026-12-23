@@ -5,11 +5,10 @@
 // nom du fichier ; dessous, la revue, l'année et les pages — ou le type, la
 // taille et les pages. Clic : ouvrir le fichier dans Atelier.
 // Chargé à la demande (budget d'entrée JS) : turns.tsx le monte en lazy.
-import { useEffect, useState } from "react";
 import type { ChatFileRef } from "../../lib/ws";
 import { getResolvedLanguage, t } from "../../lib/i18n";
 import { formatFileSize, useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
-import { localImagePreviewUrl } from "../../lib/localImage";
+import { useLocalImage } from "../../hooks/useLocalImage";
 import { RowButton } from "../ui";
 import "./ChatReview.css";
 
@@ -117,25 +116,11 @@ const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 /** Une figure jointe se montre : sa vignette tient lieu de carreau. Tant
  *  qu'elle n'est pas lue, ou si elle ne se lit pas, le carreau ordinaire. */
 function PictureTile({ path }: { path: string }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [broken, setBroken] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    let made: string | null = null;
-    void localImagePreviewUrl(path).then((next) => {
-      if (!alive) { if (next.startsWith("blob:")) URL.revokeObjectURL(next); return; }
-      made = next;
-      setUrl(next);
-    }).catch(() => { if (alive) setBroken(true); });
-    return () => {
-      alive = false;
-      if (made?.startsWith("blob:")) URL.revokeObjectURL(made);
-    };
-  }, [path]);
+  const { url, onError } = useLocalImage(path);
   return (
     <span className="file-card-tile is-picture" aria-hidden="true">
-      {url && !broken
-        ? <img src={url} alt="" draggable={false} onError={() => setBroken(true)} />
+      {url
+        ? <img src={url} alt="" draggable={false} onError={onError} />
         : <ImageIcon size={14} />}
     </span>
   );

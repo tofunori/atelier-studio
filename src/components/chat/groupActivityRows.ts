@@ -1,21 +1,27 @@
 import type { ProjectedTimelineItem, ToolAction } from '../../lib/chat/turnViewModel';
+import { collerPensee } from '../../lib/harnessEvents';
 import { distinctToolActions } from './toolPresentation';
 import type { AgentEvent } from '../../lib/ws';
 
 /**
- * A chronological leaf in the activity surface.  Synthetic edit/error rows
- * retain their source event so the leaf can expose the original interaction
- * without rebuilding lifecycle state in the renderer.
+ * A chronological leaf in the activity surface.  Synthetic edit rows retain
+ * their source event so the leaf can expose the original interaction without
+ * rebuilding lifecycle state in the renderer.
  */
 export type ActivityAction = ToolAction & {
   editEvent?: Extract<AgentEvent, { kind: 'edit' }>;
-  errorEvent?: Extract<AgentEvent, { kind: 'error' }>;
+  /** A thought still being written: its row in the conversation, and what the
+   * same leaf already says before it. The list is not published while text
+   * alone arrives, so the leaf reads that row itself. */
+  live?: { index: number; before: string; text: string };
 };
 
 type Actions = { type: 'actions'; actions: ActivityAction[]; index: number; key: string };
 type Input = ProjectedTimelineItem | Actions | { type: 'agents'; actions: ToolAction[]; index: number; key: string };
 
-/** Presentation only: meaningful messages and attention requests remain boundaries. */
+/** Presentation only: meaningful messages, attention requests and the end of a
+ * turn remain boundaries. A failure is never one more step of the work: it says
+ * why the work stopped, on its own row. */
 export function groupActivityRows(rows: Input[]): (ProjectedTimelineItem | Actions)[] {
   const result: (ProjectedTimelineItem | Actions)[] = [];
   let batch: Actions | null = null;
@@ -28,21 +34,17 @@ export function groupActivityRows(rows: Input[]): (ProjectedTimelineItem | Actio
     }
     batch.actions.push(action);
   };
-  const appendThought = (text: string, index: number, key: string) => {
-    // Providers such as Grok persist reasoning in short chunks, sometimes in
-    // the middle of a word. Consecutive reasoning rows are one leaf; joining
-    // without an inserted separator preserves the provider's exact spacing.
-    if (batch && lastThought && batch.actions[batch.actions.length - 1] === lastThought) {
-      const merged: ActivityAction = {
-        ...lastThought,
-        detail: `${lastThought.detail ?? ''}${text}`,
-      };
-      batch.actions[batch.actions.length - 1] = merged;
-      lastThought = merged;
-      return;
-    }
-    const action: ActivityAction = { kind: 'tool', name: '__thinking-step', detail: text };
-    append(action, index, key);
+  const appendThought = (event: Extract<AgentEvent, { kind: 'thinking' | 'thinking_live' }>, index: number, key: string) => {
+    // Consecutive reasoning rows are one leaf. Old Grok journals cut them in
+    // the middle of a word; the other agents end each one with a full sentence.
+    const follows = batch != null && lastThought != null && batch.actions[batch.actions.length - 1] === lastThought;
+    const before = follows ? lastThought?.detail ?? '' : '';
+    const action: ActivityAction = {
+      kind: 'tool', name: '__thinking-step', detail: collerPensee(before, event.text),
+      ...(event.kind === 'thinking_live' ? { live: { index, before, text: event.text } } : {}),
+    };
+    if (batch && follows) batch.actions[batch.actions.length - 1] = action;
+    else append(action, index, key);
     lastThought = action;
   };
   for (const row of rows) {
@@ -65,12 +67,7 @@ export function groupActivityRows(rows: Input[]): (ProjectedTimelineItem | Actio
         append(action, row.index, `${row.key}:${file.path}`);
       });
     } else if (row.type === 'event' && (row.event.kind === 'thinking' || row.event.kind === 'thinking_live')) {
-      appendThought(row.event.text, row.index, row.key);
-    } else if (row.type === 'event' && row.event.kind === 'error') {
-      // Errors are part of the same chronological activity stream.  Keep the
-      // source event attached to a synthetic tool leaf so the surface can
-      // render the message without introducing a second disclosure level.
-      append({ kind: 'tool', name: '__error', detail: row.event.message, errorEvent: row.event }, row.index, row.key);
+      appendThought(row.event, row.index, row.key);
     } else {
       batch = null;
       lastThought = null;
@@ -80,7 +77,7 @@ export function groupActivityRows(rows: Input[]): (ProjectedTimelineItem | Actio
   for (const row of result) {
     if (row.type !== 'actions') continue;
     // The deduper keys tool updates by lifecycle identity while preserving the
-    // synthetic metadata carried by edit/error leaves.
+    // synthetic metadata carried by edit leaves.
     row.actions = distinctToolActions(row.actions) as ActivityAction[];
   }
   return result;

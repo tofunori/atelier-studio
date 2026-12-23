@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, MessageCircle, Plus, X } from "lucide-react";
 import { t } from "../lib/i18n";
 import { ChevronIcon } from "./icons";
 import ReactMarkdown from "react-markdown";
-import { useThreadEvents } from "../hooks/useThreadEvents";
+import { ThreadEventStoreContext, useLiveTailText, useThreadEvents } from "../hooks/useThreadEvents";
 import type { ThreadEventStore } from "../lib/threadEventStore";
+import type { AgentEvent } from "../lib/ws";
 import { usePromptBinding, type PromptSource } from "../lib/chatDraftStore";
 import { Button } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
@@ -21,11 +22,18 @@ type Props = {
   onAttach?(): void; files?: string[];
   feedback?: string;
 };
+/** La réponse, lue au fil de son écriture : la liste affichée du fil ne bouge
+ * pas tant que seul le texte grandit (voir threadEventStore). */
+function LatestAnswer({ threadId, event }: { threadId: string | null; event: Extract<AgentEvent, { kind: "text" | "streaming" }> }) {
+  const text = useDeferredValue(useLiveTailText(event.kind === "streaming" ? threadId : null, "streaming", event.text));
+  return useMemo(() => <ReactMarkdown>{text}</ReactMarkdown>, [text]);
+}
+
 export function ReadingChatOverlay(props: Props) {
   const {threadId, store, topLayer, count, disabled, working} = props;
   const events = useThreadEvents(store, threadId);
   const [prompt, setPrompt] = usePromptBinding(props.promptSource, props.prompt, props.onPromptChange);
-  const latest = [...events].reverse().find(event => event.kind === "text" || event.kind === "streaming");
+  const latest = [...events].reverse().find((event): event is Extract<AgentEvent, { kind: "text" | "streaming" }> => event.kind === "text" || event.kind === "streaming");
   const [expanded, setExpanded] = useState(false);
   const composer = useRef<HTMLDivElement>(null), annotations = useRef<HTMLDivElement>(null);
   useEffect(() => { setExpanded(false); }, [threadId]);
@@ -48,7 +56,7 @@ export function ReadingChatOverlay(props: Props) {
         <MessageCircle /><span>{t(working ? "reading.working" : "reading.latest")}</span><ChevronIcon size={12} open={expanded} />
       </RowButton>
       {expanded && <section id="reading-latest-response" className="reading-latest-response" aria-label={t("reading.latest")}>
-        {latest && "text" in latest ? <ReactMarkdown>{latest.text}</ReactMarkdown> : <p className="reading-chat-empty">{t("reading.none")}</p>}
+        {latest ? <ThreadEventStoreContext.Provider value={store}><LatestAnswer threadId={threadId} event={latest} /></ThreadEventStoreContext.Provider> : <p className="reading-chat-empty">{t("reading.none")}</p>}
       </section>}
       <form className="reading-chat-input" onSubmit={event => {event.preventDefault(); props.onSend(false);}}>
         {props.onAttach && <IconButton label={t("reading.attach")} onClick={props.onAttach}><Plus /></IconButton>}

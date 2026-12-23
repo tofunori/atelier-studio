@@ -1,19 +1,21 @@
 import { Fragment, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import { ActivityDisclosure, RowButton } from "../ui";
-import { TriangleAlertIcon } from "lucide-react";
 import type { ToolAction } from '../../lib/chat/turnViewModel';
 import type { AgentEvent } from '../../lib/ws';
-import { isStoppedTerminal } from '../../lib/chat/turnViewModel';
 import type { PluginCatalogEntry } from '../../lib/plugins';
 import { activityPartKind, distinctToolActions, fmtToolDur, stripAnsi, summarizeActivity, type SummaryPartKind, Tick, ToolGlyph } from './toolPresentation';
 import { clusterFacts, toolStartedAt } from './toolLive';
 import { lastOutputLine, ToolVerdictsContext } from './toolVerdicts';
+import { useLiveTailText } from '../../hooks/useThreadEvents';
+import { thoughtPreview } from '../../lib/chat/thoughtPreview';
+import { collerPensee } from '../../lib/harnessEvents';
 import { t } from '../../lib/i18n';
 import { AgentActivityGroup, isAgentActivityAction, type AgentDisplay, type AgentToolAction } from './AgentActivity';
 import type { ActivityAction } from './groupActivityRows';
-import { EditLine } from './turnParts';
+import { EditLine, ThinkingProse } from './turnParts';
 import { TurnActivityStatus } from './turns';
 import { LiveClock } from './LiveClock';
+import { useSmoothedStream } from './useSmoothedStream';
 
 /** The turn owns disclosure; its actions stay in chronological order. */
 export function ActivityBatch(p: {
@@ -24,34 +26,21 @@ export function ActivityBatch(p: {
   hideThinking?: boolean; threadId?: string | null;
   /** Normal view keeps long reasoning folded while retaining a readable leaf. */
   thinkingCollapsed?: boolean;
-  /** L'étape rend ses erreurs au-dessus du pli : le corps n'en reprend pas. */
-  hideErrors?: boolean;
 }) {
   const actions: ActivityAction[] = (distinctToolActions(p.actions) as ActivityAction[]).filter(action =>
     action.name !== '__thinking-step' || (!p.hideThinking && 'detail' in action && Boolean(action.detail?.trim())));
   if (!actions.length) return null;
-  const actionKey = (action: ActivityAction, index: number) =>
-    action.kind === 'tool_update'
-      ? action.id
-      : action.errorEvent
-      ? `error:${action.errorEvent.meta && 'eventId' in action.errorEvent.meta ? action.errorEvent.meta.eventId : index}`
-      : `${action.name}:${index}`;
   return <div className="activity-action-list">
     {actions.map((action, index) => {
       const key = actionKey(action, index);
       if (action.name === '__thinking-step') {
         const text = 'detail' in action ? action.detail?.trim() : '';
         return !p.hideThinking && text
-          ? <ThoughtLeaf key={key} text={text} collapsed={p.thinkingCollapsed ?? false} />
+          ? <ThoughtLeaf key={key} text={text} live={action.live} threadId={p.threadId ?? null}
+              collapsed={p.thinkingCollapsed ?? false} />
           : null;
       }
       if (action.editEvent) return <EditLine key={key} event={action.editEvent} threadId={p.threadId ?? null} />;
-      if (action.errorEvent) {
-        // A voluntary stop is represented by the turn status and should not
-        // leave a second red error row in the transcript.
-        if (isStoppedTerminal(action.errorEvent) || p.hideErrors) return null;
-        return <ActivityErrorLeaf key={key} message={action.errorEvent.message} />;
-      }
       if (isAgentActivityAction(action)) {
         if (index > 0 && isAgentActivityAction(actions[index - 1])) return null;
         // Consecutive lifecycle observations belong to one agent surface. The
@@ -73,11 +62,16 @@ export function ActivityBatch(p: {
 
 /** A reasoning leaf has the same depth as a tool leaf: one compact row, then
  * an optional body. It intentionally avoids `.ui-activity`, so a completed
- * turn still has a single outer fold and no nested category disclosure. */
-function ThoughtLeaf({ text, collapsed }: { text: string; collapsed: boolean }) {
+ * turn still has a single outer fold and no nested category disclosure.
+ * The same leaf serves the thought from its first word to its rereading: it
+ * keeps its place and stays open when the thought ends. */
+function ThoughtLeaf({ text, live, threadId, collapsed }: {
+  text: string; live?: ActivityAction['live']; threadId: string | null; collapsed: boolean;
+}) {
   const [open, setOpen] = useState(!collapsed);
   useEffect(() => { setOpen(!collapsed); }, [collapsed]);
-  const preview = text.replace(/\s+/g, ' ').trim();
+  const tail = useLiveTailText(live ? threadId : null, 'thinking_live', live?.text ?? '', live?.index);
+  const full = live ? collerPensee(live.before, tail).trim() : text;
   return (
     <div className={`activity-thought ${open ? 'open' : 'collapsed'}`}>
       <RowButton
@@ -87,11 +81,21 @@ function ThoughtLeaf({ text, collapsed }: { text: string; collapsed: boolean }) 
         onClick={() => setOpen((previous) => !previous)}
       >
         <ToolGlyph icon={{ cat: 'thinking' }} />
-        <span className="activity-thought-preview">{inlineCode(preview)}</span>
+        <span className="activity-thought-preview">{inlineCode(thoughtPreview(full, live != null))}</span>
         {/* Le chevron prend la place de l'icône au survol, comme sur les outils. */}
         <Tick open={open} />
       </RowButton>
-      {open && <div className="activity-thought-body">{text}</div>}
+      {open && <ThoughtBody text={full} live={live != null} />}
+    </div>
+  );
+}
+
+/** Le texte de la pensée, au débit où il se lit : un agent le livre par blocs. */
+function ThoughtBody({ text, live }: { text: string; live: boolean }) {
+  const shown = useSmoothedStream(text, live);
+  return (
+    <div className="activity-thought-body">
+      <ThinkingProse text={shown} fade={live || shown.length < text.length} />
     </div>
   );
 }
@@ -104,41 +108,29 @@ function inlineCode(text: string): ReactNode {
   return parts.map((part, index) => (index % 2 ? <code key={`${index}:${part}`}>{part}</code> : part));
 }
 
-/** Une erreur reste LISIBLE sous une étape repliée : elle vit à côté du pli,
- * jamais dans son corps (spec « grappes d'activité », 2026-09-10). */
-export function ActivityErrorLeaf({ message }: { message: string }) {
-  return (
-    <div className="activity-batch-error" role="alert">
-      <TriangleAlertIcon size={14} />
-      <span>{message}</span>
-    </div>
-  );
-}
-
-/** Une feuille d'outil réelle : ni raisonnement, ni erreur, ni édition
- * synthétique — ce sont elles seules que la synthèse compte. */
+/** Une feuille d'outil réelle : ni raisonnement, ni édition synthétique — ce
+ * sont elles seules que la synthèse compte. */
 function isToolLeaf(action: ActivityAction): boolean {
-  if (action.errorEvent || action.editEvent) return false;
-  return action.name !== '__thinking-step' && action.name !== '__error'
-    && !action.name.startsWith('__edits:');
+  if (action.editEvent) return false;
+  return action.name !== '__thinking-step' && !action.name.startsWith('__edits:');
 }
 
 /** Seuil de repli : en dessous, la liste plate reste plus lisible que le pli. */
 const STEP_FOLD_THRESHOLD = 3;
 
 type StepSegment =
-  | { kind: 'cluster'; key: string; part: SummaryPartKind; actions: ActivityAction[] }
+  /** `keys` : les séries réunies dans la grappe, la sienne comprise. */
+  | { kind: 'cluster'; key: string; keys?: string[]; part: SummaryPartKind; actions: ActivityAction[] }
   | { kind: 'flat'; key: string; actions: ActivityAction[] };
 
 function actionKey(action: ActivityAction, index: number): string {
   if (action.kind === 'tool_update') return action.id;
-  if (action.errorEvent) return `error:${action.errorEvent.meta && 'eventId' in action.errorEvent.meta ? action.errorEvent.meta.eventId : index}`;
   return `${action.name}:${index}`;
 }
 
 /** Découpe une étape en SÉRIES : les outils consécutifs de même catégorie
  * (commandes, lectures, recherches…) forment une grappe ; tout le reste
- * (pensée, édition, erreur, sous-agents) reste à plat, dans l'ordre. Sans ce
+ * (pensée, édition, sous-agents) reste à plat, dans l'ordre. Sans ce
  * découpage, un tour de trente outils sans narration ne faisait qu'une seule
  * grappe muette (Thierry 2026-09-10). */
 export function segmentStep(actions: ActivityAction[]): StepSegment[] {
@@ -158,16 +150,26 @@ export function segmentStep(actions: ActivityAction[]): StepSegment[] {
   return segments;
 }
 
-/** Étape posée : fusionne toutes les grappes en une seule (les segments plats
- * — pensée, édition, erreur, agents — restent à leur place, après). Le total
- * d'outils décide seul du pli. */
+/** Étape posée : ses outils se rassemblent en une seule grappe, les segments
+ * plats (pensée, édition, agents) viennent après. Sous le seuil du pli rien ne
+ * se replie : seules les séries voisines se rejoignent, et chaque outil reste
+ * à la place où il a servi. */
 export function mergeSettledStep(segments: StepSegment[]): StepSegment[] {
   const clusters = segments.filter((segment): segment is Extract<StepSegment, { kind: 'cluster' }> => segment.kind === 'cluster');
   if (clusters.length <= 1) return segments;
-  const merged: StepSegment = { kind: 'cluster', key: clusters[0].key, part: clusters[0].part,
-    actions: clusters.flatMap((cluster) => cluster.actions) };
-  const flats = segments.filter((segment) => segment.kind === 'flat');
-  return [merged, ...flats];
+  const actions = clusters.flatMap((cluster) => cluster.actions);
+  if (actions.length >= STEP_FOLD_THRESHOLD) {
+    return [{ ...clusters[0], keys: clusters.map((cluster) => cluster.key), actions },
+      ...segments.filter((segment) => segment.kind === 'flat')];
+  }
+  const joined: StepSegment[] = [];
+  for (const segment of segments) {
+    const last = joined[joined.length - 1];
+    if (last?.kind === 'cluster' && segment.kind === 'cluster') {
+      joined[joined.length - 1] = { ...last, actions: [...last.actions, ...segment.actions] };
+    } else joined.push(segment);
+  }
+  return joined;
 }
 
 /** Libellé d'une grappe active (variante B, Thierry 2026-11-01) : la phrase
@@ -282,10 +284,10 @@ export function ActivityStep(p: {
   renderToolLine: (action: ToolAction, offset: number) => ReactNode;
   onOpenAgent: (agent: AgentDisplay) => void;
   hideThinking?: boolean; threadId?: string | null; thinkingCollapsed?: boolean;
-  /** `open` : graine d'ouverture au montage (liste virtualisée) ;
-   * `onToggle` est notifié à chaque bascule. L'état vit par grappe. */
-  open?: boolean;
-  onToggle?: () => void;
+  /** Grappes ouvertes au montage : la liste virtualisée démonte les étapes hors
+   * de vue. `onToggle` reçoit celles qui le sont après chaque bascule. */
+  open?: ReadonlySet<string>;
+  onToggle?: (open: ReadonlySet<string>) => void;
   /** Étape courante du tour actif : porte la ligne vivante. */
   active?: boolean;
   liveLabel?: string;
@@ -293,9 +295,7 @@ export function ActivityStep(p: {
   liveSince?: number;
   stamp?: ReactNode;
 }) {
-  const [openKeys, setOpenKeys] = useState<Set<string>>(() => new Set(
-    p.open ? segmentStep(distinctToolActions(p.actions) as ActivityAction[]).map((segment) => segment.key) : [],
-  ));
+  const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => p.open ?? new Set());
   const distinct = distinctToolActions(p.actions) as ActivityAction[];
   // Étape DÉPASSÉE (une narration l'a suivie, ou le tour est fini) : plus
   // besoin de suivre le travail série par série — tous ses outils se
@@ -305,10 +305,10 @@ export function ActivityStep(p: {
   const last = segments[segments.length - 1];
   const liveCluster = p.active && p.liveLabel && last?.kind === 'cluster' ? last : null;
   const live = p.active && p.liveLabel ? { label: p.liveLabel, since: p.liveSince ?? Date.now() } : null;
-  const batch = (actions: ActivityAction[], hideErrors = false) => (
+  const batch = (actions: ActivityAction[]) => (
     <ActivityBatch actions={actions} renderToolLine={p.renderToolLine}
       eventsByThreadId={p.eventsByThreadId} onOpenAgent={p.onOpenAgent} hideThinking={p.hideThinking} threadId={p.threadId}
-      thinkingCollapsed={p.thinkingCollapsed} hideErrors={hideErrors} />
+      thinkingCollapsed={p.thinkingCollapsed} />
   );
   if (!segments.length && !live) return null;
   return (
@@ -319,24 +319,23 @@ export function ActivityStep(p: {
         if (!isLive && segment.actions.length < STEP_FOLD_THRESHOLD) {
           return <Fragment key={segment.key}>{batch(segment.actions)}</Fragment>;
         }
-        // Ouverture PAR grappe : la prop `open` du parent ne sert que de graine
-        // (une étape rouverte par la liste virtualisée), jamais de forçage —
-        // sinon cliquer une série ouvrait toutes celles de l'étape.
-        const open = openKeys.has(segment.key);
+        // Ouverture PAR grappe : cliquer une série n'ouvre pas les autres. Une
+        // série ouverte pendant le travail le reste une fois réunie.
+        const keys = segment.keys ?? [segment.key];
+        const open = keys.some((key) => openKeys.has(key));
         return (
           <ClusterLine key={segment.key} actions={segment.actions} plugins={p.plugins}
             open={open}
             onToggle={() => {
-              setOpenKeys((prev) => {
-                const next = new Set(prev);
-                if (next.has(segment.key)) next.delete(segment.key); else next.add(segment.key);
-                return next;
-              });
-              p.onToggle?.();
+              const next = new Set(openKeys);
+              for (const key of keys) next.delete(key);
+              if (!open) next.add(segment.key);
+              setOpenKeys(next);
+              p.onToggle?.(next);
             }}
             live={isLive && live ? live : undefined}
             stamp={p.stamp}>
-            {batch(segment.actions, true)}
+            {batch(segment.actions)}
           </ClusterLine>
         );
       })}

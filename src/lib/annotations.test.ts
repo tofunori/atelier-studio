@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildAnnotationBlock, migrateMarks, parseAnnotationBlock, quoteEdges, snapSelectionToWords, type Mark } from "./annotations";
+import {
+  annotationCarried, buildAnnotationBlock, migrateMarks, parseAnnotationBlock, quoteEdges, snapSelectionToWords,
+  undeliveredMarks, type Mark,
+} from "./annotations";
+import type { AgentEvent } from "./ws";
 
 describe("migrateMarks", () => {
   it("convertit les anciennes marques hl et ul en annotations sans commentaire", () => {
@@ -109,6 +113,28 @@ describe("parseAnnotationBlock", () => {
   });
 });
 
+describe("annotationCarried", () => {
+  const mark = { text: "un albédo\nde 0,35", kind: "an" as const, note: "vérifier la source" };
+  const carried = `${buildAnnotationBlock([mark])}\n\ncorrige ce passage`;
+
+  it("reconnaît le passage et le commentaire déjà partis avec un message", () => {
+    expect(annotationCarried(mark, ["autre message", carried])).toBe(true);
+    expect(annotationCarried({ text: "un albédo de 0,35", kind: "an" }, [buildAnnotationBlock([{ text: "un albédo de 0,35", kind: "an" }])])).toBe(true);
+  });
+
+  it("un autre commentaire, un autre passage ou un message ordinaire ne la portent pas", () => {
+    expect(annotationCarried({ ...mark, note: "autre chose" }, [carried])).toBe(false);
+    expect(annotationCarried({ ...mark, text: "un autre passage" }, [carried])).toBe(false);
+    expect(annotationCarried(mark, ["un albédo de 0,35, vérifier la source"])).toBe(false);
+    expect(annotationCarried(mark, [])).toBe(false);
+  });
+
+  it("compare un commentaire en plusieurs paragraphes comme il sera relu", () => {
+    const long = { ...mark, note: "premier paragraphe\n\nsecond paragraphe" };
+    expect(annotationCarried(long, [`${buildAnnotationBlock([long])}\n\nsuite`])).toBe(true);
+  });
+});
+
 describe("snapSelectionToWords", () => {
   function select(html: string, from: [number, number], to: [number, number]) {
     document.body.innerHTML = `<p>${html}</p>`;
@@ -157,5 +183,28 @@ describe("quoteEdges", () => {
   it("laisse une phrase complète telle quelle", () => {
     expect(quoteEdges("Supprimer l'ancienne bulle « remontée du niveau ».")).toEqual({ open: false, close: false });
     expect(quoteEdges("0,5 ?")).toEqual({ open: false, close: false });
+  });
+});
+
+describe("undeliveredMarks", () => {
+  const seuil: Mark = { text: "le seuil", kind: "an", note: "trop vague", at: 100 };
+  const jaune: Mark = { text: "la fonte", kind: "an", color: "amber" };
+  const said = (marks: Mark[], ts: number, over: Partial<Extract<AgentEvent, { kind: "user" }>> = {}): AgentEvent => (
+    { kind: "user", text: `${buildAnnotationBlock(marks)}\n\nReprends.`, ts, ...over });
+
+  it("retire celle qu'un message écrit a emportée, jamais un surlignage", () => {
+    expect(undeliveredMarks([seuil, jaune], [said([seuil], 200)])).toEqual([jaune]);
+  });
+
+  it("garde celle d'un message pas encore écrit, ou reposée après lui", () => {
+    const marks = [seuil];
+    expect(undeliveredMarks(marks, [said([seuil], 200, { meta: { provisional: true, messageId: "m" } })])).toBe(marks);
+    expect(undeliveredMarks(marks, [said([seuil], 50)])).toBe(marks);
+    expect(undeliveredMarks(marks, [{ kind: "text", text: "Réponse.", ts: 300 }])).toBe(marks);
+  });
+
+  it("une annotation posée avant cette version part avec le message qui la porte", () => {
+    const { at: _, ...ancienne } = seuil;
+    expect(undeliveredMarks([ancienne], [said([ancienne], 200)])).toEqual([]);
   });
 });

@@ -74,6 +74,15 @@ describe("composer — caractérisation", () => {
     expect(ta().value).toBe(""); // champ vidé après envoi
   });
 
+  it("un envoi refusé garde le texte dans le champ", () => {
+    const onSubmit = vi.fn(() => false);
+    renderUi(<Chat {...chatProps({ onSubmit })} />);
+    fireEvent.change(ta(), { target: { value: "analyse l'albédo" } });
+    fireEvent.keyDown(ta(), { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(ta().value).toBe("analyse l'albédo");
+  });
+
   it("IME : Enter pendant une composition (isComposing) N'ENVOIE PAS", () => {
     const onSubmit = vi.fn();
     renderUi(<Chat {...chatProps({ onSubmit })} />);
@@ -357,25 +366,28 @@ describe("composer — caractérisation", () => {
     expect(ta().value).toBe("");
   });
 
-  it("collage image : transmet le data URL au contexte", () => {
+  it("collage image : transmet l'image au contexte", () => {
     const onPasteImage = vi.fn();
-    class TestFileReader {
-      result: string | ArrayBuffer | null = null;
-      onload: null | (() => void) = null;
-      readAsDataURL() {
-        this.result = "data:image/png;base64,atelier";
-        this.onload?.();
-      }
-    }
-    vi.stubGlobal("FileReader", TestFileReader);
+    const image = new File(["png"], "capture.png", { type: "image/png" });
     renderUi(<Chat {...chatProps({ onPasteImage })} />);
     fireEvent.paste(ta(), {
+      clipboardData: { items: [{ type: "image/png", getAsFile: () => image }], getData: () => "" },
+    });
+    expect(onPasteImage.mock.calls).toEqual([[image]]);
+  });
+
+  it("collage d'un tableur : le texte des cellules, pas leur portrait", () => {
+    const onPasteImage = vi.fn();
+    renderUi(<Chat {...chatProps({ onPasteImage })} />);
+    const cells: Record<string, string> = { "text/plain": "2012\t0.41", "text/html": "<table><tr><td>2012</td><td>0.41</td></tr></table>" };
+    const allowed = fireEvent.paste(ta(), {
       clipboardData: {
-        items: [{ type: "image/png", getAsFile: () => new File(["png"], "capture.png", { type: "image/png" }) }],
-        getData: () => "",
+        items: [{ type: "image/png", getAsFile: () => new File(["png"], "image.png", { type: "image/png" }) }],
+        getData: (type: string) => cells[type] ?? "",
       },
     });
-    expect(onPasteImage).toHaveBeenCalledWith("data:image/png;base64,atelier");
+    expect(onPasteImage).not.toHaveBeenCalled();
+    expect(allowed).toBe(true); // le champ colle lui-même le texte
   });
 });
 

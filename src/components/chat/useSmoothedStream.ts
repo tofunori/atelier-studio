@@ -1,6 +1,5 @@
 // Typewriter du streaming : moteur pur de débit + hook React.
-// Extrait de turns.tsx (phase 2, 2026-08-24) pour être partagé avec
-// LiveThinking (turnParts.tsx) sans cycle d'imports turns ↔ turnParts.
+// Partagé par la réponse (turns.tsx) et la pensée (ActivityBatch.tsx).
 import { useEffect, useRef, useState } from "react";
 
 /** Moteur pur du typewriter (2026-08-24) : révélation à DÉBIT CONSTANT

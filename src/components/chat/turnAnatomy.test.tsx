@@ -9,7 +9,9 @@ vi.mock("../../lib/localImage", () => ({
 }));
 
 import Chat from "../Chat";
-import { DoneDiffToggle, LiveThinking, ThinkingBlock, ThinkingShimmer } from "./turnParts";
+import { DoneDiffToggle } from "./turnParts";
+import { isSummarizableTool, summarizeActivity } from "./toolPresentation";
+import { fmtClock } from "./clock";
 import { renderUi, resetTestState } from "../../test/render";
 import { events, FIXED_TS } from "../../test/fixtures";
 import { setWs } from "../../lib/wsBus";
@@ -211,78 +213,8 @@ describe("anatomie du tour — header d'activité", () => {
       .toContain("Je compare maintenant");
   });
 
-  it("affiche la même icône de réflexion dans l'état actif et le bloc repliable", () => {
-    // Avec du texte : l'indicateur porte l'icône dans son en-tête ; sans
-    // texte il ne rend RIEN (aucune « Réflexion » affirmée sans preuve).
-    const { rerender } = renderUi(<LiveThinking thought="Je pèse les options." />);
-    expect(document.querySelector(".thinking-live-head > .thinking-icon[aria-hidden='true']")).toBeTruthy();
-
-    rerender(<ThinkingBlock text="Je vérifie les éléments utiles." live={false} collapsedByDefault />);
-    const head = document.querySelector(".thinking-head") as HTMLButtonElement;
-    expect(head.firstElementChild?.classList.contains("thinking-icon")).toBe(true);
-    expect(head.lastElementChild?.classList.contains("tool-tick")).toBe(true);
-    expect(head.getAttribute("aria-expanded")).toBe("false");
-  });
-
-  it("déroule la pensée en cours dans une fenêtre bornée, calée sur la fin", async () => {
-    // Sans pensée reçue, on n'affirme RIEN : pas de « Réflexion » gratuite
-    // (le pulse et le chrono du tour racontent déjà l'attente).
-    const { rerender } = renderUi(<LiveThinking />);
-    expect(document.querySelector(".thinking-live-stream")).toBeNull();
-    expect(document.querySelector(".thinking-shimmer")).toBeNull();
-    expect(document.querySelector(".thinking-live-indicator")).toBeNull();
-
-    // Dès qu'une pensée arrive, c'est ELLE qu'on lit — en entier, chaque ligne
-    // devenant un paragraphe (mise en forme structurée, plus de bloc brut).
-    const pensee = "J'ouvre methods_en.tex\n\n  puis je compare les deux sections";
-    rerender(<LiveThinking thought={pensee} />);
-    // La pensée se LISSE (phase 2) : les assertions attendent la fin de la
-    // révélation progressive au lieu d'exiger un rendu synchrone complet.
-    const flux = document.querySelector(".thinking-live-stream") as HTMLElement;
-    await waitFor(() => {
-      const paras = [...flux.querySelectorAll(".thinking-para")].map((p) => p.textContent?.trim());
-      expect(paras).toEqual(["J'ouvre methods_en.tex", "puis je compare les deux sections"]);
-    }, { timeout: 3000 });
-    expect(flux.querySelectorAll(".thinking-gap")).toHaveLength(1);
-    expect(document.querySelector(".thinking-shimmer")).toBeNull();
-
-    // Listes : marqueur en colonne, corps à part (retrait pendu façon Hermes).
-    rerender(<LiveThinking thought={"11. Residual scales 0.033\n- Magnus formula"} />);
-    await waitFor(() => {
-      const items = [...document.querySelectorAll(".thinking-item")];
-      expect(items.map((i) => i.querySelector(".thinking-marker")?.textContent)).toEqual(["11.", "-"]);
-      expect(items[0].querySelector(".thinking-item-body")?.textContent).toBe("Residual scales 0.033");
-    }, { timeout: 3000 });
-
-    // Le gras markdown est rendu, pas affiché en astérisques littéraux.
-    rerender(<LiveThinking thought={'12. **"regions 01 and 02"** : à vérifier'} />);
-    await waitFor(() => {
-      expect(document.querySelector(".thinking-item strong")?.textContent).toBe('"regions 01 and 02"');
-    }, { timeout: 3000 });
-    expect(document.querySelector(".thinking-live-stream")?.textContent).not.toContain("**");
-
-    // Une pensée longue n'est PAS tronquée : la hauteur est bornée par le CSS,
-    // le contenu reste entier et défile jusqu'à sa fin.
-    const longue = "x".repeat(400) + " fin de raisonnement";
-    rerender(<LiveThinking thought={longue} />);
-    const suite = document.querySelector(".thinking-live-stream") as HTMLElement;
-    await waitFor(() => expect(suite.textContent).toBe(longue), { timeout: 6000 });
-    expect(suite.textContent!.endsWith("fin de raisonnement")).toBe(true);
-  });
-
-  it("la pensée vivante se lisse : une rafale se révèle progressivement (phase 2)", async () => {
-    const { rerender } = renderUi(<LiveThinking thought="Départ." />);
-    const rafale = "Départ. Ensuite une grosse rafale de pensée arrive d'un coup, comme Grok "
-      + "livre ses blocs de cent caractères, et doit se dérouler au lieu de sauter jusqu'au terme.";
-    rerender(<LiveThinking thought={rafale} />);
-    const flux = () => document.querySelector(".thinking-live-stream") as HTMLElement;
-    // pas de saut : juste après la rafale, la fin n'est pas encore affichée
-    expect(flux().textContent).not.toContain("terme.");
-    await waitFor(() => expect(flux().textContent).toContain("terme."), { timeout: 3000 });
-  });
-
-  // Régression (vécu 2026-08-13) : le tour actif rendait `LiveThinking` sans
-  // lui passer la pensée. La feuille de réflexion porte désormais son texte,
+  // Régression (vécu 2026-08-13) : le tour actif affichait « Réflexion » sans
+  // la pensée. La feuille de réflexion porte désormais son texte,
   // avec une réduction compacte en vue normale.
   it("le tour en cours affiche la pensée, pas seulement le mot « Réflexion »", () => {
     const live: AgentEvent[] = [
@@ -405,25 +337,6 @@ describe("anatomie du tour — header d'activité", () => {
     renderUi(<Chat {...chatProps({ events: live, workingSince: FIXED_TS })} />);
     const thought = [...document.querySelectorAll<HTMLElement>(".activity-thought")].pop();
     expect(thought?.textContent).toContain("Je pèse le pour et le contre");
-  });
-
-  // Contrat §9 (« une seule boucle par surface ») : le reflet Thinking battait
-  // toutes les 4 s SOUS l'anneau de Working, qui tourne à 0,8 s. Le libellé est
-  // désormais statique — aucune classe de balayage, aucun minuteur.
-  it("le reflet Thinking est statique : aucune boucle ni minuteur", () => {
-    vi.useFakeTimers();
-    try {
-      renderUi(<ThinkingShimmer text="Thinking" />);
-      const shimmer = document.querySelector(".thinking-shimmer") as HTMLElement;
-      expect(shimmer.textContent).toBe("Thinking");
-      expect(shimmer.children).toHaveLength(0);
-      act(() => vi.advanceTimersByTime(10_000));
-      expect(shimmer.classList.contains("is-sweeping")).toBe(false);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      cleanup();
-      vi.useRealTimers();
-    }
   });
 
   it("garde le statut animé après la fin du sous-agent et pendant le silence", () => {
@@ -660,7 +573,6 @@ describe("anatomie du tour — header d'activité", () => {
     expect(message.compareDocumentPosition(tail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.querySelectorAll(".active-turn-tail [role=status]")).toHaveLength(1);
     expect(inlineActivity.textContent).not.toContain(t("chat.working"));
-    expect(document.querySelector(".active-turn-tail .thinking-shimmer")).toBeNull();
   });
 
   it("intercale narration et groupes d'actions comme Codex", () => {
@@ -798,7 +710,6 @@ describe("anatomie du tour — header d'activité", () => {
     expect(ligneVivante.querySelector("[data-activity-icon='read']")).toBeTruthy();
     expect(ligneVivante.querySelector(".tool-output")).toBeTruthy();
     expect(document.querySelector(".active-turn-tail [role=status]")).toBeTruthy();
-    expect(initialTail.querySelector(".thinking-shimmer")).toBeNull();
 
     const thinking: AgentEvent[] = [
       events.user("Inspecte.", FIXED_TS),
@@ -815,7 +726,6 @@ describe("anatomie du tour — header d'activité", () => {
     expect(document.querySelector(".active-turn-tail [role=status]")).toBeTruthy();
     expect(ligneVivante.querySelector(".tool-output")).toHaveClass("is-done");
     // Pensée sans texte : aucune ligne « Réflexion » inventée.
-    expect(updatedTail.querySelector(".thinking-shimmer")).toBeNull();
     expect(document.querySelectorAll(".timeline-virtual-row .activity-action-list")).toHaveLength(1);
     expect(ligneVivante.textContent).toContain("App.tsx");
     view.rerender(<Chat {...chatProps({ events: [...thinking, events.text("Je passe à la suite.", FIXED_TS + 500)], workingSince: FIXED_TS })} />);
@@ -881,7 +791,6 @@ describe("anatomie du tour — header d'activité", () => {
     const tail = document.querySelector(".active-turn-tail") as HTMLElement;
     expect(header).toBeNull();
     expect(tail).toBeTruthy();
-    expect(tail.querySelector(".thinking-shimmer")).toBeNull();
     // Le temps du tour n'est plus dans le fil : il vit à côté du bouton Arrêter.
     expect(tail.querySelector(".turn-activity-elapsed")).toBeNull();
     expect(document.querySelector(".composer-turn-clock")).toBeTruthy();
@@ -1208,13 +1117,45 @@ describe("figure annotée envoyée depuis la galerie", () => {
     expect(document.querySelector(".user-bubble")).toBeNull();
   });
 
-  it("un message image sans notes garde le rendu d'avant", () => {
-    const evenements: AgentEvent[] = [
-      { kind: "user", text: "regarde", ts: FIXED_TS,
-        imageUrl: "data:image/png;base64,iVBORw0KGgo=" } as AgentEvent,
-    ];
-    renderUi(<Chat {...chatProps({ events: evenements })} />);
+  const shown = (selector: string) => [...document.querySelectorAll<HTMLImageElement>(selector)].map((img) => img.getAttribute("src"));
+  const READ = "data:image/png;base64,AAAA"; // ce que rend la lecture du disque simulée
+
+  it("un message image sans notes montre l'image", () => {
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "regarde", ts: FIXED_TS, imageUrl: "blob:vue" }] as AgentEvent[] })} />);
     expect(document.querySelector(".user-annots")).toBeNull();
+    expect(shown(".user-img")).toEqual(["blob:vue"]);
+  });
+
+  it("une image et un fichier se montrent ensemble, dès l'envoi", async () => {
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "compare", ts: FIXED_TS, imageUrl: "blob:vue", imagePaths: ["/collees/vue.png"],
+      label: "notes.pdf", files: [{ name: "notes.pdf", path: "/p/notes.pdf", kind: "file" }] }] as AgentEvent[] })} />);
+    await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("notes.pdf"));
+    expect(shown(".user-img")).toEqual(["blob:vue"]);
+  });
+
+  it("une figure annotée et une image collée gardent chacune la leur", async () => {
+    const preview = "annotations/albedo_annot_1.png";
+    const envelope = `${preview}\nFigure source : figures/albedo.png\n1. l'axe déborde`;
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: `compare\n\n${envelope}`, ts: FIXED_TS,
+      imageUrl: "blob:vue", imagePaths: ["/collees/vue.png", `/p/${preview}`] }] as AgentEvent[] })} />);
+    await waitFor(() => expect(shown(".user-annot-thumb")).toEqual([READ]));
+    expect(shown(".user-img")).toEqual(["blob:vue"]);
+    expect(document.querySelector(".user-bubble")?.textContent).toBe("compare");
+  });
+
+  it("une figure dont on n'a plus l'image ne prend pas celle d'une autre", () => {
+    const envelope = (n: number) => `annotations/albedo_annot_${n}.png\nFigure source : figures/albedo_${n}.png\n1. note ${n}`;
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: `${envelope(1)}\n\n${envelope(2)}`, ts: FIXED_TS, imageUrl: "blob:vue" }] as AgentEvent[] })} />);
+    expect(shown(".user-annot-thumb")).toEqual(["blob:vue", null]);
+  });
+
+  it("un aperçu qui ne s'affiche plus laisse place au fichier, puis à son nom", async () => {
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "", ts: FIXED_TS, imageUrl: "http://127.0.0.1:1/vue.png", imagePaths: ["/p/figures/vue.png"] }] as AgentEvent[] })} />);
+    fireEvent.error(document.querySelector(".user-img")!);
+    await waitFor(() => expect(shown(".user-img")).toEqual([READ]));
+    fireEvent.error(document.querySelector(".user-img")!);
+    await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("vue.png"));
+    expect(shown(".user-img")).toEqual([]);
   });
 });
 
@@ -1225,9 +1166,8 @@ describe("capsule résultat — honnêteté et actions", () => {
     expect(capsule).toBeTruthy();
     expect(capsule.textContent).toContain(t("chat.turn-done"));
     expect(capsule.textContent).not.toMatch(/tokens|\$/i);
-    expect(capsule.querySelector(".capsule-meta")).toBeNull();
-    expect(capsule.querySelector(".capsule-head.is-success-minimal")).toBeTruthy();
-    expect(capsule.querySelector(".capsule-status")).toBeNull();
+    // le succès n'est dit qu'aux lecteurs d'écran
+    expect(capsule.querySelector(".sr-only")?.textContent).toBe(t("chat.turn-done"));
   });
 
   // Pied unique (2026-12-22) : heure, fichiers du tour et actions sur la même
@@ -1265,21 +1205,62 @@ describe("capsule résultat — honnêteté et actions", () => {
     ];
     renderUi(<Chat {...chatProps({ events: evs })} />);
     const capsule = document.querySelector(".result-capsule") as HTMLElement;
-    expect(capsule.querySelector(".capsule-head.is-success-minimal")).toBeTruthy();
-    expect(capsule.querySelector(".capsule-meta")).toBeNull();
-    expect(capsule.textContent).not.toContain("✓");
+    expect(capsule.textContent).toBe(t("chat.turn-done"));
   });
 
-  it("tour ok:false : « Tour interrompu » en ton warning", () => {
-    const evs: AgentEvent[] = [
-      events.user("Question.", FIXED_TS),
-      events.done({ ok: false, ts: FIXED_TS + 100 }),
+  const failures = () => [...document.querySelectorAll(".chat-error-title")].map((row) => row.textContent);
+  const files = () => [...document.querySelectorAll(".changed-files-row")].map((row) => row.textContent);
+  const stopped = (over: object) => ({ ...events.done({ ok: false, result: "interrupted", ts: FIXED_TS + 900 }), stopped: true, ...over }) as AgentEvent;
+
+  it("un tour en échec dit pourquoi, sous l'une ou l'autre de ses deux formes", () => {
+    renderUi(<Chat {...chatProps({ events: [
+      events.user("Un.", FIXED_TS), events.done({ ok: false, result: "Quota épuisé jusqu'à 18 h.", ts: FIXED_TS + 100 }),
+      events.user("Deux.", FIXED_TS + 200), events.error("Connexion perdue."),
+    ] })} />);
+    expect(failures()).toEqual(["Quota épuisé jusqu'à 18 h.", "Connexion perdue."]);
+    expect(document.querySelector(".sr-only")?.textContent ?? "").not.toBe(t("chat.turn-done"));
+  });
+
+  it("le travail replié dit sa durée, sauf celui qu'on a arrêté ou qu'Atelier a coupé", () => {
+    const work = (end: AgentEvent): AgentEvent[] => [
+      events.user("Un.", FIXED_TS),
+      { kind: "tool_update", id: "c", name: "Bash", status: "interrupted", output: "", input: { command: "make" }, ts: FIXED_TS + 100 } as AgentEvent,
+      { ...end, ts: FIXED_TS + 9_000_000 } as AgentEvent,
     ];
-    renderUi(<Chat {...chatProps({ events: evs })} />);
-    const capsule = document.querySelector(".result-capsule.warn") as HTMLElement;
-    expect(capsule).toBeTruthy();
-    expect(capsule.textContent).toContain(t("chat.turn-interrupted"));
-    expect(capsule.querySelector(".capsule-status.warn svg")).toBeTruthy();
+    const line = () => document.querySelector(".ui-activity.is-summary")?.textContent;
+    const ran = summarizeActivity(work(events.done()).filter(isSummarizableTool)).label;
+    const view = renderUi(<Chat {...chatProps({ events: work(events.error("Connexion perdue.")) })} />);
+    expect(line()).toBe(`${ran}${t("chat.failed-after", { duration: fmtClock(9_000_000) })}`);
+    view.rerender(<Chat {...chatProps({ events: work(stopped({})) })} />);
+    expect(line()).toBe(ran);
+    // la fin d'une réponse coupée s'écrit au démarrage suivant, des heures après
+    view.rerender(<Chat {...chatProps({ events: work({ ...events.error("Atelier s'est arrêté."), stopped: false, cause: "app_closed" } as AgentEvent) })} />);
+    expect(line()).toBe(ran);
+    expect(failures()).toEqual([t("chat.turn-cut")]);
+  });
+
+  it("les anciens journaux répétaient l'échec : il ne se lit qu'une fois", () => {
+    renderUi(<Chat {...chatProps({ events: [
+      events.user("Un.", FIXED_TS), events.text("API Error: 529 Overloaded"), events.done({ ok: false, result: "API Error: 529 Overloaded" }),
+      events.user("Deux.", FIXED_TS + 800), events.error("Agent introuvable."), events.done({ ok: false, result: "Agent introuvable." }),
+    ] })} />);
+    expect(failures()).toEqual([t("chat.turn-failed"), "Agent introuvable."]);
+  });
+
+  it("les fichiers changés se voient que le tour ait échoué ou qu'on l'ait arrêté", () => {
+    const failed = { ...events.error("Connexion perdue."), filesChanged: ["carte.py"], projectRoot: "/tmp/fixtures/albedo-pipeline" } as AgentEvent;
+    const view = renderUi(<Chat {...chatProps({ events: [events.user("Un.", FIXED_TS), events.text("Je commence."), failed] })} />);
+    expect(failures()).toEqual(["Connexion perdue."]);
+    expect(files()).toHaveLength(1);
+    // un arrêt : les fichiers dans le pied de la réponse, et rien d'autre
+    view.rerender(<Chat {...chatProps({ events: [events.user("Un.", FIXED_TS), events.text("Je commence."), stopped({ filesChanged: ["carte.py"] })] })} />);
+    expect(failures()).toEqual([]);
+    expect(files()).toHaveLength(1);
+    expect(document.querySelector(".assistant-message .changed-files-count")).toBeTruthy();
+    // un échec sans fichier ne retire pas sa carte au tour d'avant
+    view.rerender(<Chat {...chatProps({ events: [events.user("Un.", FIXED_TS), events.text("Fait."), events.done({ filesChanged: ["carte.py"] }),
+      events.user("Deux.", FIXED_TS + 800), events.error("Connexion perdue.")] })} />);
+    expect(files()).toHaveLength(1);
   });
 
   // « Annuler le tour » retiré de la capsule (Thierry, 2026-08-21) : doublon

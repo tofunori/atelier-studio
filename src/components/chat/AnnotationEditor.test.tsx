@@ -197,6 +197,6 @@ it("conserve l'annotation pendant un envoi provisoire et retire seulement la not
   expect(localStorage.getItem('atelier-studio.marks.thread-A')).toContain('À préciser');
   view.rerender(<Chat {...props} events={[...props.events,{kind:'user',text,meta:{provisional:true,messageId:'test'}}]}/>);
   expect(localStorage.getItem('atelier-studio.marks.thread-A')).toContain('À préciser');
-  view.rerender(<Chat {...props} events={[...props.events,{kind:'user',text}]}/>);
+  view.rerender(<Chat {...props} events={[...props.events,{kind:'user',text,ts:Date.now()}]}/>);
   await waitFor(()=>expect(JSON.parse(localStorage.getItem('atelier-studio.marks.thread-A')!)).toEqual([]));
 });

@@ -9,6 +9,9 @@ import { chatSelection, threadModelKey } from "../lib/quickAskModel";
 import { resizeBox, type ResizeEdge } from "../lib/quickAskBox";
 import { clampToolbarLeft } from "../lib/selectionToolbar";
 import { useMdPlugins } from "./chat/md";
+import { useAwaitedImages } from "../hooks/useAwaitedImages";
+import { pastedImages } from "../lib/chatAttachments";
+import type { SavedImage } from "../lib/imageSaves";
 import type { ProviderInfo } from "../lib/providers";
 import { modelDisplayLabel } from "../lib/modelCatalog";
 import { Textarea } from "./shadcn/textarea";
@@ -29,14 +32,14 @@ function loadRecents(): QaRecent[] {
   try { return JSON.parse(localStorage.getItem(RECENTS_KEY) ?? "[]"); } catch { return []; }
 }
 function saveRecent(qaId: string, msgs: QaMsg[]) {
-  if (!msgs.some((m) => m.role === "assistant")) return;
-  const clean = msgs.map((m) => ({ role: m.role, text: m.text, context: m.context }));
+  if (!msgs.some((m) => m.role === "user") || !msgs.some((m) => m.role === "assistant")) return;
+  const clean = msgs.map((m) => ({ role: m.role, text: m.text, context: m.context, error: m.error }));
   const rest = loadRecents().filter((r) => r.qaId !== qaId);
   localStorage.setItem(RECENTS_KEY, JSON.stringify([{ qaId, ts: Date.now(), msgs: clean }, ...rest].slice(0, 20)));
 }
 type QaSelection = { provider: string; model: string; effort: string };
-/** Capture collée : la vignette est immédiate, le chemin arrive du backend. */
-type QaImage = { dataURL: string; name: string; path: string | null };
+/** Capture collée : la vignette est immédiate, le chemin arrive du serveur. */
+type QaImage = { imageUrl: string; name: string; path?: string; saving?: boolean };
 // Une fenêtre se prend par ses huit côtés, pas seulement par un coin.
 const RESIZE_EDGES: ResizeEdge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
 const MIN_BOX = { w: 380, h: 240 };
@@ -112,6 +115,7 @@ export default function QuickAsk({
   onClose,
   onInject,
   onPromote,
+  saveImage,
 }: {
   open: boolean;
   minimized: boolean;
@@ -130,6 +134,7 @@ export default function QuickAsk({
   onClose: () => void;
   onInject: (text: string) => void;
   onPromote: (qaId: string, title: string) => void;
+  saveImage: (image: File) => Promise<SavedImage>;
 }) {
   const mdPlugins = useMdPlugins();
   const [qaId, setQaId] = useState<string>(() => crypto.randomUUID());
@@ -206,33 +211,25 @@ export default function QuickAsk({
   // Captures collées dans le champ : même geste que le composeur du chat —
   // la vignette remplace le chemin de fichier que WebKit collait en clair.
   const [images, setImages] = useState<QaImage[]>([]);
+  const previews = useRef<string[]>([]);
+  useEffect(() => () => previews.current.forEach((url) => URL.revokeObjectURL(url)), []);
   // Bouton de fouille : scellé par DÉFAUT, et remis à zéro à chaque
   // ouverture (voir l'effet sur `open`). Une fenêtre qu'on invoque au
   // clavier et qu'on referme aussitôt ne doit pas garder une permission
   // accordée la veille.
   const [fouille, setFouille] = useState(false);
-  useEffect(() => {
-    const onSaved = (e: Event) => {
-      const { path, name, dataURL } = (e as CustomEvent).detail ?? {};
-      if (typeof path !== "string") return;
-      setImages((prev) => prev.map((img) => (
-        img.path === null && (dataURL == null || img.dataURL === dataURL)
-          ? { ...img, path, name: typeof name === "string" ? name : img.name }
-          : img
-      )));
-    };
-    window.addEventListener("qa-image-saved", onSaved);
-    return () => window.removeEventListener("qa-image-saved", onSaved);
-  }, []);
-
   function pasteImage(file: File) {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataURL = String(reader.result);
-      setImages((prev) => [...prev, { dataURL, path: null, name: file.name || t("qa.image-pending") }]);
-      window.dispatchEvent(new CustomEvent("qa-paste-image", { detail: { dataURL } }));
-    };
-    reader.readAsDataURL(file);
+    const pending: QaImage = { imageUrl: URL.createObjectURL(file), name: file.name || t("qa.image-pending"), saving: true };
+    previews.current.push(pending.imageUrl);
+    const replace = (saved?: QaImage) =>
+      setImages((prev) => prev.flatMap((image) => image !== pending ? [image] : saved ? [saved] : []));
+    setImages((prev) => [...prev, pending]);
+    saveImage(file).then((saved) => replace({ ...saved, imageUrl: pending.imageUrl }), (reason: Error) => {
+      replace();
+      // la conversation où elle a été collée a pu être remplacée entre-temps
+      if (latest.current.qaId !== qaId) return;
+      setMsgs((prev) => [...prev, { role: "assistant", text: t("app.image-refused", { reason: reason.message }), error: true }]);
+    });
   }
 
   // « Ajouter au chat » DANS le Quick Ask : surligner un passage de la réponse
@@ -384,8 +381,6 @@ export default function QuickAsk({
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
   }, [msgs]);
-  if (minimized) return null;
-  if (!open) return null;
 
   const fallbackProviders: ProviderInfo[] = [
     // Repli affiché avant l'arrivée de providerStatus : aligné sur le défaut du CLI.
@@ -419,19 +414,20 @@ export default function QuickAsk({
   };
   const effortLabel = (value: string) => value ? value[0].toUpperCase() + value.slice(1) : t("common.auto-default");
 
+  // Une capture encore en cours d'écriture n'a pas de chemin : sans elle, le
+  // modèle répondrait à côté. La question part quand elle est prête.
+  const awaitsImages = useAwaitedImages(qaId, images, ask);
+
   function ask() {
     const q = text.trim();
-    if (!q || busy) return;
-    // Une capture encore en cours d'écriture n'a pas de chemin : sans elle, le
-    // modèle répondrait à côté. On attend le retour du backend.
-    if (images.some((img) => img.path === null)) return;
+    if (!q || busy || awaitsImages(undefined)) return;
     setMsgs((prev) => [...prev, { role: "user", text: q, context: ctx ?? undefined }]);
     setText("");
     setBusy(true);
     const prompt = buildQuickAskPrompt(
       ctx,
       q,
-      images.map((img) => img.path!).filter(Boolean),
+      images.map((img) => img.path!),
       fouille,
     );
     if (ctx) setCtx(null);
@@ -448,6 +444,7 @@ export default function QuickAsk({
     });
   }
 
+  if (minimized || !open) return null;
   const lastAnswer = [...msgs].reverse().find((x) => x.role === "assistant" && !isQaError(x));
 
   return (
@@ -667,13 +664,13 @@ export default function QuickAsk({
           {images.length > 0 && (
             <div className="qa-shots">
               {images.map((img) => (
-                <span key={img.dataURL} className={`qa-shot ${img.path ? "" : "pending"}`} title={img.path ?? t("qa.image-pending")}>
-                  <img src={img.dataURL} alt="" />
+                <span key={img.imageUrl} className={`qa-shot ${img.saving ? "is-saving" : ""}`} aria-busy={img.saving} title={img.path ?? t("qa.image-pending")}>
+                  <img src={img.imageUrl} alt="" />
                   <span className="qa-shot-name">{img.name}</span>
                   <IconButton
                     size="s"
                     label={t("action.close")}
-                    onClick={() => setImages((prev) => prev.filter((x) => x.dataURL !== img.dataURL))}
+                    onClick={() => setImages((prev) => prev.filter((x) => x !== img))}
                   ><CloseIcon size={12} /></IconButton>
                 </span>
               ))}
@@ -711,14 +708,10 @@ export default function QuickAsk({
             placeholder={t("qa.placeholder")}
             onChange={(e) => setText(e.target.value)}
             onPaste={(e) => {
-              for (const item of e.clipboardData.items) {
-                if (!item.type.startsWith("image/")) continue;
-                const file = item.getAsFile();
-                if (!file) continue;
-                e.preventDefault();
-                pasteImage(file);
-                return;
-              }
+              const pasted = pastedImages(e.clipboardData);
+              if (!pasted.length) return;
+              e.preventDefault();
+              pasted.forEach(pasteImage);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); }
@@ -735,7 +728,7 @@ export default function QuickAsk({
           <Button variant="ghost" disabled={!lastAnswer} onClick={() => { if (lastAnswer) { onInject(lastAnswer.text); onMinimize(); } }}>
             <ReplyIcon size={12} />{t("qa.inject")}
           </Button>
-          <Button variant="ghost" disabled={msgs.length === 0 || busy} onClick={() => {
+          <Button variant="ghost" disabled={busy || !msgs.some((x) => x.role === "user")} onClick={() => {
             saveRecent(qaId, msgs);
             onPromote(qaId, msgs.find((x) => x.role === "user")?.text.slice(0, 40) ?? "Quick Ask");
             onClose();

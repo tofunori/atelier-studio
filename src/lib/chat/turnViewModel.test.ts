@@ -154,6 +154,50 @@ describe("chat turn view model", () => {
     expect(afterAnswer?.key).toBe(beforeAnswer?.key);
   });
 
+  it("la réponse garde sa clé quand le pli du tour se ferme, puis quand on l'ouvre", () => {
+    const work: AgentEvent[] = [
+      { kind: "user", text: "Question", meta: meta("user-1", "turn-1", 1) },
+      { kind: "text", text: "Je regarde.", meta: meta("say-1", "turn-1", 2) },
+      { kind: "tool_update", id: "read-1", name: "Bash", output: "ok", status: "completed", meta: meta("tool-1", "turn-1", 3) },
+      { kind: "thinking", text: "Tout concorde.", meta: meta("think-1", "turn-1", 4) },
+      { kind: "text", text: "Voici la réponse.", meta: meta("answer-1", "turn-1", 5) },
+    ];
+    const answerKey = (events: AgentEvent[], workingSince: number | null, open: ReadonlySet<string> = new Set()) =>
+      projectChatTimeline(events, buildChatTurnViewModels(events, workingSince), open)
+        .find((row) => row.type === "event" && row.event.kind === "text" && row.event.text === "Voici la réponse.")?.key;
+    const live = answerKey(work, T0);
+    const ended: AgentEvent[] = [...work, { kind: "done", ok: true, result: "", meta: meta("done-1", "turn-1", 6) }];
+    const folds = buildChatTurnViewModels(ended, null).flatMap((turn) => (turn.fold ? [turn.fold.key] : []));
+
+    expect(live).toBeTruthy();
+    expect(folds).toHaveLength(1);
+    expect(answerKey(ended, null)).toBe(live);
+    expect(answerKey(ended, null, new Set(folds))).toBe(live);
+  });
+
+  it("le travail qu'on est en train de lire garde ses rangées à la fin du tour, sans même l'en-tête du pli", () => {
+    const work: AgentEvent[] = [
+      { kind: "user", text: "Question", meta: meta("user-1", "turn-1", 1) },
+      { kind: "tool", name: "__thinking-step", detail: "Je cherche", meta: meta("step-1", "turn-1", 2) },
+      { kind: "text", text: "Je regarde.", meta: meta("say-1", "turn-1", 3) },
+      { kind: "tool_update", id: "read-1", name: "Bash", output: "ok", status: "completed", meta: meta("tool-1", "turn-1", 4) },
+      { kind: "text", text: "Voici la réponse.", meta: meta("answer-1", "turn-1", 5) },
+    ];
+    const ended: AgentEvent[] = [...work, { kind: "done", ok: true, result: "", meta: meta("done-1", "turn-1", 6) }];
+    const turns = buildChatTurnViewModels(ended, null);
+    const fold = new Set([turns[0].fold!.key]);
+    const read = (rows: ReturnType<typeof projectChatTimeline>) =>
+      rows.flatMap((row) => (row.type === "event" && row.event.kind !== "done" ? [row.key] : []));
+    const live = read(projectChatTimeline(work, buildChatTurnViewModels(work, T0), new Set()));
+    const held = projectChatTimeline(ended, turns, new Set(), fold);
+
+    expect(live).toHaveLength(4);
+    expect(read(held)).toEqual(live);
+    expect(held.some((row) => row.type === "fold")).toBe(false);
+    // une fois lâché, le pli revient, fermé
+    expect(projectChatTimeline(ended, turns, new Set()).some((row) => row.type === "fold" && !row.open)).toBe(true);
+  });
+
   it("priorise attente, activité running, reasoning live puis Thinking", () => {
     const user: AgentEvent = { kind: "user", text: "Travaille", ts: T0 };
     const pending: AgentEvent[] = [
@@ -557,6 +601,22 @@ describe("chat turn view model", () => {
     expect(openKinds.filter((kind) => kind === "todos")).toHaveLength(1);
   });
 
+  // Les historiques Codex importés avant décembre 2026 fermaient un tour
+  // deux fois : l'erreur, puis un `done` en échec. Le pli s'arrête à la
+  // seconde fin et avalait la première, seule à dire pourquoi.
+  it("la raison d'un échec survit au pli fermé, même suivie d'une seconde fin", () => {
+    const turn = (stopped: boolean): AgentEvent[] => [
+      { kind: "user", text: "Q", meta: meta("u", "a", 1) },
+      { kind: "tool_update", id: "t", name: "Bash", output: "", status: "completed", meta: meta("t", "a", 2) },
+      { kind: "error", message: "Quota épuisé.", stopped, meta: meta("e", "a", 3) },
+      { kind: "done", ok: false, result: "", stopped, meta: meta("d", "a", 4) },
+    ];
+    const kinds = (events: AgentEvent[]) => projectChatTimeline(events, buildChatTurnViewModels(events, null), new Set())
+      .map((row) => (row.type === "event" ? row.event.kind : row.type));
+    expect(kinds(turn(false))).toEqual(["user", "fold", "error", "done"]);
+    expect(kinds(turn(true))).toEqual(["user", "fold", "done"]);
+  });
+
   it("une annotation d'attente après le texte ne l'avale pas dans le repli", () => {
     // Régression vécue (2026-08-15) : le marqueur « tour bloqué, attend une
     // précision » émis APRÈS le texte final le déclassait en texte
@@ -595,19 +655,15 @@ describe("chat turn view model", () => {
       { kind: "done", ok: false, result: "interrupted by user", ts: T0 + 500 },
     ], null)[0];
     expect(stopped.phase).toBe("stopped");
-    expect(stopped.fold).toMatchObject({
-      start: 1, end: 1, hasDetail: false, ms: 500, status: "stopped",
-    });
-    expect(projectChatTimeline([
-      { kind: "user", text: "Q", ts: T0 },
-      { kind: "done", ok: false, result: "interrupted by user", ts: T0 + 500 },
-    ], [stopped], new Set()).map((row) => row.type)).toEqual(["event", "fold", "event"]);
+    // rien à replier : un arrêt demandé ne laisse aucune ligne
+    expect(stopped.fold).toBeNull();
 
     const failed = buildChatTurnViewModels([
       { kind: "user", text: "Q", ts: T0 },
-      { kind: "error", message: "provider unavailable" },
+      { kind: "error", message: "provider unavailable", ts: T0 + 500 },
     ], null)[0];
     expect(failed.phase).toBe("failed");
+    expect(failed.fold).toMatchObject({ start: 1, end: 1, hasDetail: false, ms: 500, status: "failed" });
   });
 
   it("la projection ferme le pli sans supprimer la réponse finale", () => {

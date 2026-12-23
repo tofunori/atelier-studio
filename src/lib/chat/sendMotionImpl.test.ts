@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { armSendFlight, easeOut, flySentBubble, followBottom, landAtBottom } from "./sendMotionImpl";
+import { armSendFlight, easeOut, flySentBubble, landAtBottom } from "./sendMotionImpl";
 
 // Envoi « B · Envol » (2026-11-09) : la mécanique fine (images, vol) se
 // vérifie au banc #chatbench-envoi ; ici, les garde-fous qui ne dépendent pas
@@ -40,28 +40,6 @@ describe("sendMotionImpl", () => {
     stop();
     stop();
     expect(done).toHaveBeenCalledTimes(1);
-  });
-
-  it("followBottom marque la position qu'il a écrite, tant qu'il est attaché", () => {
-    const el = scroller(1000, 400);
-    el.scrollTop = 600;
-    const stop = followBottom(el, () => true);
-    expect(el.dataset.following).toBe("600");
-    stop();
-    expect(el.dataset.following).toBeUndefined();
-  });
-
-  it("followBottom ne ramène pas en bas un utilisateur qui lit plus haut", async () => {
-    let height = 1000;
-    const el = scroller(0, 400);
-    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => height });
-    el.scrollTop = 600;
-    const stop = followBottom(el, () => false);
-    el.scrollTop = 100; // barre de défilement, sans molette
-    height = 1100;
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(el.scrollTop).toBe(100);
-    stop();
   });
 
   it("armSendFlight masque le placeholder le temps du vol", () => {
