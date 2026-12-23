@@ -25,11 +25,13 @@
   // tels quels, pour que l'infobulle et les anneaux de focus de la galerie
   // soient ceux de l'app. Liste fermée.
   var ROLES = ['--text-primary','--text-secondary','--text-muted','--text-disabled','--surface-overlay',
-    '--elevation-overlay','--focus-ring-color','--focus-ring-width','--focus-ring-offset',
+    '--elevation-overlay','--scrim','--focus-ring-color','--focus-ring-width','--focus-ring-offset',
     '--status-success','--status-warning','--status-error','--font-chrome','--ui-font','--code-font',
     // remplissage des actions (tokens.css) : jamais l'encre en fond de bouton
     '--fill-primary','--fill-primary-hover','--on-fill-primary',
-    '--fill-secondary','--fill-secondary-hover','--fill-secondary-ring'];
+    '--fill-secondary','--fill-secondary-hover','--fill-secondary-ring',
+    // le cadre (en-tête et pied) : ton de l'onglet, ses filets, ses fonds
+    '--surface-app','--surface-header','--surface-inset','--surface-hover','--chrome-line','--chrome-fill'];
   function apply(message                                                       ){
     var v = (message && message.vars) || {};
     var root = document.documentElement.style;
@@ -68,6 +70,7 @@
 })();
 </script>
 <link rel="stylesheet" href="/.fig_thumbs/scrollbars.css">
+<link rel="stylesheet" href="/.fig_thumbs/studio_bar.css">
 <link id="galleryUiCss" rel="stylesheet">
 <style>
   button,input,select,textarea{font-family:var(--ui-font)}
@@ -77,7 +80,7 @@
          --elev:0 4px 18px rgba(0,0,0,.28),0 1px 4px rgba(0,0,0,.18); --hot:#e06c75;
          --radius-control:6px;--radius-surface:10px;--fs-body-s:12px;--fs-caption:10px;--fs-label:11px;
          --focus-ring-color:var(--ring);--ease-out:cubic-bezier(0.16, 1, 0.3, 1);--motion-fast:120ms;--motion-panel:150ms;--motion-standard:140ms;
-         --z-sticky:30;--z-popover:120;--z-modal:200;--z-toast:260;
+         --z-sticky:30;--z-popover:120;--z-modal:200;--z-toast:260;--scrim:rgba(0,0,0,.25);
          --text-primary:var(--txt);--text-secondary:color-mix(in srgb,var(--txt) 55%,var(--muted));--text-muted:var(--muted);--text-disabled:var(--faint);
          --surface-overlay:var(--card);--elevation-overlay:var(--elev);--font-chrome:var(--ui-font);
          --focus-ring-width:1px;--focus-ring-offset:1px;
@@ -185,7 +188,7 @@
   #inspHead .x:hover{color:var(--txt)}
   #inspBody{flex:1;overflow-y:auto;padding:11px 12px;display:flex;flex-direction:column;gap:13px}
   .isec{display:flex;flex-direction:column;gap:6px}
-  .isec>h3{margin:0;font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted,var(--muted))}
+  .isec>h3{margin:0;font-size:var(--fs-label, 11px);font-weight:500;color:var(--text-muted,var(--muted))}
   .irow{display:flex;flex-direction:column;gap:2px;min-width:0}
   .irow .il{font-size:var(--fs-label, 11px);color:var(--muted)}
   .irow .iv{font-size:var(--fs-body-s, 12px);color:var(--txt);word-break:break-all}
@@ -211,33 +214,12 @@
   /* mode embarqué (iframe Atelier) : header compact sur une rangée —
      la marque/projet/stat sont déjà dans le chrome de l'app */
   html.emb .brand{display:none}
-  /* 4 + 36 (barre) + 4 = 44 : la barre est centrée dans l'en-tête, et les
-     boutons de 26 px retombent à 9 px des deux bords. */
-  html.emb header{padding:4px 12px;height:44px;box-sizing:border-box}
-  /* Atelier pose SES contrôles de panneau (recharger, poignée, ⋯, fermer) en
-     flottant au-dessus de l'iframe, coin haut-droit — quatre boutons de 24px,
-     1px de gouttière, 2px de padding, 6px du bord : 109px, plus une respiration. Sans réserve, la
-     barre d'outils de la galerie passe dessous et les deux se chevauchent
-     (visible dès que la sélection remplit la barre). On leur laisse la bande. */
-  html.emb header{padding-right:120px}
-  /* Contrôles de la barre React à 28 px (échelle 24/28/32 d'Atelier) : 8 px
-     de marge dans l'en-tête de 44. Les boutons-icônes sont carrés, à pas de
-     4 ; seul le sélecteur de dossier (icône + chevron) est plus large (GAL-15). */
-  html.emb .gallery-command-bar :is(button,[role=button],[data-slot=select-trigger]){
-    height:28px;min-height:28px;padding:0 8px;font-size:var(--fs-body-s, 12px)}
-  html.emb .gallery-command-bar :is(button,[role=button]) svg{width:14px;height:14px}
-  html.emb .gallery-command-bar[data-gallery-toolbar-state="normal"],
-  html.emb .gallery-command-bar[data-gallery-toolbar-state="normal"] .gallery-command-group{gap:4px}
-  html.emb .gallery-command-bar[data-gallery-toolbar-state="normal"] button{width:28px;padding:0}
-  html.emb .gallery-command-bar[data-gallery-toolbar-state="normal"] [data-project-folder-menu]{width:40px!important;max-width:40px!important}
-  /* Bouton Dossier (2026-11-16) : libellé du dossier montré, largeur du contenu. */
-  html.emb .gallery-command-bar[data-gallery-toolbar-state="normal"] button[data-gallery-command="folder"]{width:auto;max-width:200px;padding:0 8px;gap:6px}
-  /* Panneau étroit : le nom du dossier cède, l'icône teintée et l'infobulle restent. */
-  @media(max-width:520px){
-    html.emb .gallery-command-bar[data-gallery-toolbar-state="normal"] button[data-gallery-command="folder"]{padding:0 4px;gap:2px}
-    html.emb .gallery-command-bar [data-gallery-command="folder"] :is(.gallery-folder-label,.gallery-folder-count){display:none}
-  }
-  html.emb .gallery-command-bar .gallery-view-switch button{width:24px;height:24px;min-height:24px}
+  /* 44 px au ton de l'onglet, comme tous les documents ; la barre React
+     (studio_bar.css, .doc-bar) s'y pose nue et va jusqu'au bord : les
+     contrôles de panneau vivent dans la barre du haut de l'app, plus par-dessus
+     la page (l'ancienne réserve de 120 px laissait un trou à droite). */
+  html.emb header{display:flex;align-items:center;padding:0 12px;height:44px;box-sizing:border-box}
+  html.emb #gallery-react-toolbar{flex:1 1 auto}
   html.emb .controls .ctrl-sp{flex:1}
   /* Dans Atelier, la Gallery est un lanceur vers les onglets et viewers.
      L'inspecteur latéral appartient uniquement au mode navigateur autonome. */
@@ -280,7 +262,7 @@
         max-height:62vh;overflow:auto;box-shadow:var(--elev)}
   .menu .trow{cursor:pointer}
   .menu .tck,.menu .mck{flex:none;color:var(--text-primary,var(--txt))}
-  .menu .mhd{font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted,var(--muted));padding:4px 8px}
+  .menu .mhd{font-size:var(--fs-label, 11px);font-weight:500;color:var(--text-muted,var(--muted));padding:4px 8px}
   .menu .mi{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;box-sizing:border-box;padding:4px 8px;border-radius:6px;font-size:var(--fs-body-s, 12px);font-weight:400;line-height:1.5}
   .menu .mi:hover{background:var(--card2)}
   .menu .mi.on{color:var(--text-primary,var(--txt))}
@@ -338,7 +320,7 @@
   .row2 .md{flex:none;color:var(--muted);font-variant-numeric:tabular-nums}
   .row2 .fv,.row2 .rt{color:var(--primary);flex:none}
   .row{display:flex;gap:8px;align-items:center;font-size:var(--fs-label, 11px);color:var(--muted);margin-top:auto}
-  .tag{padding:2px 7px;border-radius:6px;background:var(--card2);font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase}
+  .tag{padding:2px 7px;border-radius:6px;background:var(--card2);font-size:var(--fs-label, 11px);font-weight:500}
   .tag.archive{background:var(--arch);color:var(--status-warning,#e0b74a)}
   .tag.hid{background:var(--card2);color:var(--muted)}
   .tag.wf{color:var(--muted)}
@@ -402,98 +384,29 @@
      trade-off for "take the whole screen"). */
   #lb.fs img{max-width:100vw;max-height:100vh;width:100vw;height:100vh;object-fit:contain;border-radius:0;background:var(--media-bg);box-shadow:none;cursor:none}
   #lb.fs #lbCap{display:none!important}
-  /* Plein écran : le bouton reste un bouton de la barre (celle-ci se montre au
-     mouvement de souris via .fs-ui) — plus de pastille noire de 40 px héritée
-     de l'époque où il flottait sur l'image (Thierry 2026-09-11). */
-  #lb.fs #lbFs{opacity:1;pointer-events:auto;width:30px;height:30px;border-radius:6px;background:transparent;color:var(--muted)}
-  /* Chevrons prev/next : même pulse fs-ui que #lbFs — visibles au mouvement de
-     souris, effacés après 2,2 s d'inactivité (l'écran reste vide au repos). */
-  #lb.fs .lbBtn{opacity:0;pointer-events:none;color:rgba(255,255,255,.75);
-      background:rgba(0,0,0,.5);border-radius:999px;width:40px;height:40px;padding:0;
-      display:flex;align-items:center;justify-content:center;font-size:26px;
-      transition:opacity 140ms ease}
-  #lb.fs #lbPrev{left:10px} #lb.fs #lbNext{right:10px}
   #lb.fs.fs-ui,#lb.fs.fs-ui img{cursor:default}
-  #lb.fs.fs-ui .lbBtn{opacity:1;pointer-events:auto;cursor:pointer}
-  #lb.fs.fs-ui .lbBtn:hover{color:var(--on-media)}
-  @media (prefers-reduced-motion:reduce){ #lb.fs .lbBtn{transition:none} }
   #lb.vw{justify-content:flex-start}
   #lb.vw #lbPdf{width:100vw !important;height:100vh !important;border-radius:0}
-  #lb.vw #lbCap,#lb.vw .lbBtn,#lb.vw #lbFs{display:none}
-  #lbFs{position:fixed;top:10px;right:58px;width:34px;height:34px;display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--muted);cursor:pointer;z-index:101}
-  #lbFs:hover{color:var(--txt)}
-  #lbAnnot{position:fixed;top:10px;right:102px;width:34px;height:34px;display:none;align-items:center;justify-content:center;
-      color:var(--muted);cursor:pointer;z-index:101;border:0;border-radius:6px;background:transparent;padding:0}
-  #lbAnnot svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
-  #lbAnnot:hover{color:var(--txt);background:color-mix(in srgb,var(--txt) 7%,transparent)}
-  #lb.annot #lbAnnot{color:var(--txt);background:color-mix(in srgb,var(--txt) 9%,transparent)}
-  #lb.vw #lbAnnot{display:none!important}
   #lbCap{color:var(--txt);font-size:var(--fs-body, 13px);margin-top:10px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:center;max-width:94vw;text-align:center}
   #lbCap span{word-break:break-all}
   #lbCap a{color:var(--primary)}
-  .lbBtn{position:fixed;top:50%;transform:translateY(-50%);font-size:34px;color:var(--muted);cursor:pointer;
-         padding:18px 14px;user-select:none;z-index:101}
-  .lbBtn:hover{color:var(--txt)}
-  #lbPrev{left:6px} #lbNext{right:6px}
-  #annotBar{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:102;display:none!important;
-            gap:2px;align-items:center;background:rgba(26,29,34,.92);backdrop-filter:blur(10px);
-            border:1px solid var(--border-strong);border-radius:10px;padding:4px 6px}
-  #lb.annot #annotBar{display:none}  /* neutralisé plus bas par la barre unique (#lb #annotBar) */
-  #annotBar button{padding:0;width:26px;height:24px;font-size:var(--fs-body-s, 12px);background:transparent;
-      border:none;border-radius:6px;color:var(--muted);display:inline-flex;align-items:center;justify-content:center}
-  #annotBar button:hover{background:var(--card2);color:var(--txt);border:none}
-  #annotBar svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}#annotBar button.sel{background:var(--card2);color:var(--txt);border:none}
-  #annotBar input[type=color]{width:15px;height:15px;border:1px solid rgba(255,255,255,.18);
-      border-radius:6px;background:none;cursor:pointer;padding:0;-webkit-appearance:none}
-  #annotBar input[type=color]::-webkit-color-swatch-wrapper{padding:0}
-  #annotBar input[type=color]::-webkit-color-swatch{border:none;border-radius:6px}
   #lbWrap{position:relative;cursor:default}
   #annotCv{position:absolute;inset:0;display:none;touch-action:none;outline:none}
-  #tgMenu .it{display:flex;gap:8px;align-items:center;padding:7px 9px;border-radius:6px;cursor:pointer}
+  #tgMenu .it{display:flex;gap:8px;align-items:center;min-height:28px;box-sizing:border-box;padding:4px 8px;border-radius:6px;cursor:pointer}
   #tgMenu .it:hover{background:var(--card2)}
-  #tgMenu .it .app{flex:none;font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;
-      color:var(--primary);border:1px solid color-mix(in srgb,var(--primary) 40%,transparent);border-radius:6px;padding:1px 5px}
+  #tgMenu .it .app{flex:none;min-width:44px;font-size:var(--fs-label, 11px);color:var(--text-muted,var(--muted))}
   #tgMenu .it .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #tgMenu .it.on .t{color:var(--primary)}
-  #tgMenu .hd{font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted,var(--muted));padding:4px 8px}
+  /* la cible en cours : ✓ à droite, comme dans tous les menus (aucune couleur) */
+  #tgMenu .it.on::after{content:"";flex:none;width:12px;height:12px;margin-left:auto;background:currentColor;-webkit-mask:var(--doc-check) center/12px no-repeat;mask:var(--doc-check) center/12px no-repeat}
+  #tgMenu .hd{font-size:var(--fs-label, 11px);font-weight:500;color:var(--text-muted,var(--muted));padding:4px 8px}
   #lb.annot #annotCv{display:block;cursor:crosshair}
-  #lbClose{position:fixed;top:10px;right:14px;width:34px;height:34px;display:flex;align-items:center;justify-content:center;font-size:24px;color:var(--muted);cursor:pointer;z-index:101}
   /* ── Panneau Provenance du viewer (spec 2026-08-27-provenance-figures-design,
      section C). Posé APRÈS les règles #lb.fs / #lb.vw / #lb.annot pour ne rien
      leur reprendre par la cascade, et neutralisé dans ces trois modes par des
      gardes :not() explicites plutôt que par un ordre de déclaration fragile.
-     Le panneau flotte au-dessus du voile : la géométrie de #lbWrap/#annotCv
-     n'est jamais touchée, seule l'image se décale par le padding de #lb. */
-  /* Mode embarqué : les contrôles du PANNEAU Atelier (rafraîchir, déplacer,
-     ⋯, fermer) flottent en haut à droite du webview. L'en-tête de la galerie
-     leur réserve déjà 120px (`html.emb header`) — mais la barre de la
-     lightbox est `position:fixed` et ignorait cette réserve : ✕ et ⛶
-     passaient DESSOUS (signalé 2026-08-28). Toute la barre se décale d'autant.
-     En plein écran, le webview couvre tout et les contrôles du panneau ne
-     sont plus là : la barre reprend sa place. */
-  html.emb #lb:not(.fs) #lbClose{right:134px}
-  html.emb #lb:not(.fs) #lbFs{right:178px}
-  html.emb #lb:not(.fs) #lbAnnot{right:222px}
-  html.emb #lb:not(.fs) #lbProv{right:266px}
-  /* La réserve décale aussi le panneau et le chevron « suivant » : sinon le
-     panneau se glisse sous les contrôles du panneau Atelier. */
-  @media (min-width:860px){
-    html.emb #provPanel{right:134px}
-    html.emb #lb.prov:not(.fs):not(.vw):not(.annot){padding-right:468px}
-    html.emb #lb.prov:not(.fs):not(.vw):not(.annot) #lbImg{max-width:calc(94vw - 468px)}
-    html.emb #lb.prov:not(.fs):not(.vw):not(.annot) #lbCap{max-width:calc(94vw - 468px)}
-    html.emb #lb.prov:not(.fs):not(.vw):not(.annot) #lbNext{right:468px}
-  }
-  @media (max-width:859px){
-    html.emb #provPanel{right:14px}
-  }
-  #lbProv{position:fixed;top:10px;right:146px;width:34px;height:34px;display:none;align-items:center;justify-content:center;
-      color:var(--muted);cursor:pointer;z-index:101;border:0;border-radius:6px;background:transparent;padding:0;
-      transition:color 140ms ease,background 140ms ease}
-  #lbProv svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
-  #lbProv:hover{color:var(--txt);background:color-mix(in srgb,var(--txt) 7%,transparent)}
-  #lb.prov #lbProv{color:var(--primary);background:color-mix(in srgb,var(--primary) 12%,transparent)}
-  #lb.fs #lbProv,#lb.vw #lbProv{display:none!important}
+     Le panneau flotte entre la barre et le pied : la géométrie de #lbWrap et
+     #annotCv n'est jamais touchée, seule la rangée de la figure (#lbBody) lui
+     laisse la place. */
   /* La figure d'abord : le panneau ne RECOUVRE jamais l'image, il lui prend
      de la place — et la place se prend à TOUTES les largeurs. La réservation
      vivait derrière un `min-width:900px` : sous ce seuil (fenêtre courante
@@ -501,27 +414,21 @@
      était rognée au lieu de rétrécir. Deux dispositions, aucune fenêtre sans
      réservation. La hauteur épouse le contenu : « aucune provenance » tient
      en deux lignes et ne doit pas se payer toute la colonne. */
-  #provPanel{position:fixed;z-index:102;display:none;box-sizing:border-box;
+  #provPanel{position:absolute;z-index:102;display:none;box-sizing:border-box;
       flex-direction:column;overflow-y:auto;cursor:default;text-align:left;
-      background:var(--card);border-radius:10px;padding:16px;
+      background:var(--surface-overlay,var(--card));border-radius:10px;padding:16px;
       box-shadow:0 4px 16px rgba(0,0,0,.25);color:var(--txt);font-size:var(--fs-body-s, 12px);line-height:1.5}
   #lb.prov:not(.fs):not(.vw):not(.annot) #provPanel{display:flex}
   /* Assez large pour que figure ET panneau coexistent côte à côte. */
   @media (min-width:860px){
-    #provPanel{top:10px;right:14px;width:320px;max-height:calc(100vh - 20px)}
-    #lb.prov:not(.fs):not(.vw):not(.annot){padding-right:348px}
-    #lb.prov:not(.fs):not(.vw):not(.annot) #lbImg{max-width:calc(94vw - 348px)}
-    #lb.prov:not(.fs):not(.vw):not(.annot) #lbCap{max-width:calc(94vw - 348px)}
-    /* le chevron « suivant » vit à droite : sans ce décalage il passe SOUS le
-       panneau (z-index 101 < 102) et la navigation à la souris disparaît */
-    #lb.prov:not(.fs):not(.vw):not(.annot) #lbNext{right:348px}
+    #provPanel{top:56px;right:12px;width:320px;max-height:calc(100% - 96px)}
+    #lb.prov:not(.fs):not(.vw):not(.annot) #lbBody{padding-right:332px}
   }
   /* Fenêtre étroite : feuille basse. Une colonne de 320px y mangerait la
      moitié de l'image ; en bas, la figure garde toute sa largeur. */
   @media (max-width:859px){
-    #provPanel{left:14px;right:14px;bottom:10px;width:auto;max-height:38vh}
-    #lb.prov:not(.fs):not(.vw):not(.annot){padding-bottom:calc(38vh + 20px)}
-    #lb.prov:not(.fs):not(.vw):not(.annot) #lbImg{max-height:calc(86vh - 38vh - 20px)}
+    #provPanel{left:12px;right:12px;bottom:40px;width:auto;max-height:38vh}
+    #lb.prov:not(.fs):not(.vw):not(.annot) #lbBody{padding-bottom:calc(38vh + 12px)}
     /* La feuille est plus courte que son contenu : elle défile. Les actions
        remontent donc au-dessus du détail — « Régénérer » sous la ligne de
        flottaison serait une action invisible. Le `order` s'applique au
@@ -640,6 +547,12 @@
     --surface-raised:color-mix(in srgb,var(--card) 94%,var(--txt) 6%);
     --surface-sunken:color-mix(in srgb,var(--bg) 88%,#000 12%);
     --hairline:color-mix(in srgb,var(--border) 78%,transparent);
+    /* la feuille d'une carte : son bord, survolée, choisie ; et le ton d'une
+       feuille sans papier (extrait de code, format sans aperçu) */
+    --sheet-edge:0 0 0 1px color-mix(in srgb,var(--txt) 10%,transparent);
+    --sheet-hover:0 0 0 3px color-mix(in srgb,var(--txt) 24%,transparent);
+    --sheet-on:0 0 0 2px var(--bg),0 0 0 4px var(--primary);
+    --sheet-dark:color-mix(in srgb,var(--txt) 5%,var(--bg));
     --focus-ring:color-mix(in srgb,var(--ring) 72%,#fff 28%);
     --spectral:#86aee8;
     --spectral-teal:#78b8ad;
@@ -654,12 +567,6 @@
   header{background:var(--surface-header,var(--card));backdrop-filter:none;box-shadow:none}
   /* ses filets et fonds de contrôle suivent ce ton (--chrome-*, translucides en sombre) */
   header{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill);--card2:var(--chrome-fill)}
-  /* PIÈGE : cette règle posait aussi `padding:8px 12px`, à spécificité égale
-     avec celle du bloc « mode embarqué » plus haut — et gagnait, étant après.
-     Avec `height:44px`, 8 + 36 (barre) = 44 : le padding du bas était écrasé à
-     zéro et les boutons tombaient 4 px trop bas (13 en haut, 5 en bas). Le
-     padding appartient à la règle du haut ; ici, seul le fond. */
-  html.emb header{background:var(--bg)}
   .controls{gap:8px}
   input[type=search],.csel-btn,select,button,.chip{
     transition:background-color var(--motion-fast) ease-out,border-color var(--motion-fast) ease-out,
@@ -678,30 +585,32 @@
   #activeChips{margin-top:8px;padding-top:8px;border-top:1px solid var(--hairline)}
   .fchip{background:color-mix(in srgb,var(--primary-soft) 52%,var(--card));border-color:color-mix(in srgb,var(--primary) 28%,var(--border));
     transition:background-color var(--motion-fast) ease-out,border-color var(--motion-fast) ease-out,color var(--motion-fast) ease-out}
-  .menu,.csel-menu{background:var(--card);border-color:var(--border-strong);
+  .menu,.csel-menu{background:var(--surface-overlay,var(--card));border-color:var(--border-strong);
     box-shadow:var(--shadow-float);backdrop-filter:blur(18px) saturate(1.08)}
   /* .menu suit le jeton d'ombre canonique --elev (pas --shadow-float, réservé à .csel-menu). */
   .menu{box-shadow:var(--elev)}
-  .menu .mhd{font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted,var(--muted))}
+  .menu .mhd{font-size:var(--fs-label, 11px);font-weight:500;color:var(--text-muted,var(--muted))}
   .menu .mi,.csel-menu div{transition:background-color var(--motion-fast) ease-out,color var(--motion-fast) ease-out}
-  .menu .mi:hover,.csel-menu div:hover{background:color-mix(in srgb,var(--txt) 6%,transparent)}
+  .menu .mi:hover,.csel-menu div:hover{background:var(--chrome-fill)}
   .menu .mi:hover{background:var(--card2)}
 
-  main{padding:20px;gap:16px}
-  .card{border-color:color-mix(in srgb,var(--hairline) 78%,transparent);border-radius:var(--radius-surface,10px);background:color-mix(in srgb,var(--card) 97%,var(--txt) 3%);
-    box-shadow:0 1px 1px rgba(0,0,0,.08);isolation:isolate;
-    transition:border-color var(--motion-fast) ease-out,box-shadow var(--motion-ui) ease-out,transform var(--motion-ui) ease-out}
-  .card:hover,.card:focus-within{border-color:var(--border-strong);box-shadow:0 3px 10px rgba(0,0,0,.14);transform:none}
-  .thumb{background:var(--figure-paper-soft);padding:12px;border-bottom-color:var(--hairline)}
+  main{padding:20px;gap:24px 16px}
+  /* Une carte n'est pas une boîte : c'est une feuille posée sur le fond, et son
+     nom dessous. La feuille est au blanc du papier, comme la figure qu'elle
+     porte : un seul blanc, aucun contour. */
+  .card{border:0;border-radius:0;background:transparent;box-shadow:none;overflow:visible;isolation:isolate}
+  .card:hover,.card:focus-within{box-shadow:none;transform:none}
+  .thumb,.ph,.snip{border:0;border-radius:var(--radius-surface,10px);box-shadow:var(--sheet-edge);
+    transition:box-shadow var(--motion-fast) ease-out}
+  .card:hover :is(.thumb,.ph,.snip),.card:focus-within :is(.thumb,.ph,.snip){box-shadow:var(--sheet-hover)}
+  .thumb{background:var(--figure-paper);padding:12px}
   /* GAL-29 : une figure scientifique s'affiche telle quelle, jamais filtrée */
-  .thumb img{transition:transform var(--motion-ui) ease-out}
-  .card:hover .thumb img,.card:focus-within .thumb img{transform:scale(1.006)}
-  .ph,.snip{background:var(--surface-sunken)}
+  .ph,.snip{background:var(--sheet-dark)}
   /* Word : première page à l'échelle, posée comme une vignette PDF */
   .thumb.docx-page{position:relative;display:block;padding:0}
   .docx-page .dp{position:absolute;top:0;left:0;box-sizing:border-box;overflow:hidden;transform-origin:0 0;
     background:var(--figure-paper);color:var(--figure-ink);font-family:var(--doc-serif);line-height:1.2;
-    box-shadow:0 1px 3px rgba(0,0,0,.12);opacity:0;transition:opacity 140ms ease-out;pointer-events:none;user-select:none}
+    opacity:0;transition:opacity 140ms ease-out;pointer-events:none;user-select:none}
   .docx-page.ready .dp{opacity:1}
   @media (prefers-reduced-motion:reduce){.docx-page .dp{transition:none}}
   .docx-page .dp p{margin:0;overflow-wrap:break-word}
@@ -711,35 +620,32 @@
   .docx-page .dp-t{border-collapse:collapse;width:100%}
   .docx-page .dp-t td{border:1px solid currentColor;padding:2px 6px;vertical-align:top}
   .ph .ext{font-family:var(--code-font);font-size:25px;font-weight:500;letter-spacing:.04em;color:var(--faint)}
-  .meta{padding:12px;gap:4px}
-  .nm{display:flex;min-width:0;font-size:var(--fs-body,13px);font-weight:500;letter-spacing:-.005em}
+  .meta{padding:8px 2px 0;gap:2px}
+  .nm{display:flex;min-width:0;font-size:var(--fs-body-s,12px);font-weight:500;letter-spacing:0;line-height:16px}
   .nm-prefix{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
   .nm-tail{display:flex;justify-content:flex-end;min-width:0;max-width:70%;overflow:hidden;white-space:nowrap;flex:0 0 auto}
   .nm-tail>span{flex:none}
-  .nm-ext{flex:none}
-  .row2{font-size:var(--fs-label,11px)}
+  .nm-ext{flex:none;color:var(--muted);font-weight:400}
+  .row2{font-size:var(--fs-label,11px);line-height:16px;gap:8px}
   .row2 .mf{font-family:var(--ui-font);font-size:inherit}
   .fld{color:color-mix(in srgb,var(--faint) 88%,var(--bg));line-height:1.35}
-  .row2{padding-top:2px}
   .tag{border:1px solid var(--hairline);background:transparent;border-radius:999px;padding:2px 8px;letter-spacing:.06em}
   .tag.wf.final{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary) 35%,var(--border));color:var(--txt)}
-  .card.sel2{border-color:var(--primary);
-    box-shadow:0 0 0 1px color-mix(in srgb,var(--primary) 38%,transparent),0 4px 12px rgba(0,0,0,.18)}
-  .card.sel2::after{content:"";position:absolute;z-index:6;top:9px;bottom:9px;left:0;width:2px;border-radius:0 2px 2px 0;
-    background:var(--primary);pointer-events:none}
-  .hov{display:flex;opacity:0;visibility:hidden;transform:translateY(3px);background:color-mix(in srgb,var(--card) 97%,transparent);
-    backdrop-filter:blur(12px);transition:opacity var(--motion-fast) ease-out,transform var(--motion-fast) ease-out,visibility 0s linear var(--motion-fast)}
-  .card:hover .hov,.card:focus-within .hov{opacity:1;visibility:visible;transform:translateY(0);transition-delay:0s}
+  .card.sel2 :is(.thumb,.ph,.snip),.card.bulk-selected :is(.thumb,.ph,.snip){box-shadow:var(--sheet-on)}
+  .hov{display:flex;gap:0;opacity:0;visibility:hidden;top:calc(var(--thumb-h,150px) - 36px);bottom:auto;left:auto;right:8px;padding:2px;
+    border-radius:var(--radius-control,6px);background:var(--surface-overlay,var(--card));box-shadow:0 2px 8px rgba(0,0,0,.28);
+    transition:opacity var(--motion-fast) ease-out,visibility 0s linear var(--motion-fast)}
+  .card:hover .hov,.card:focus-within .hov{opacity:1;visibility:visible;transition-delay:0s}
   .hov button{box-shadow:none;background:transparent;border-color:transparent}
-  .hov button:hover{background:var(--card2);border-color:var(--hairline)}
-  .hov button.on:hover{color:var(--primary)}
+  .hov button:hover{color:var(--txt);background:color-mix(in srgb,var(--txt) 8%,transparent)}
+  .hov button.on,.hov button.on:hover{color:var(--txt)}
   .selbox,.star{backdrop-filter:blur(10px);transition:opacity var(--motion-fast) ease-out,background-color var(--motion-fast) ease-out,border-color var(--motion-fast) ease-out}
   .card:focus-within .selbox{opacity:1}
   /* Une carte par figure : la pile se lit à deux bords décalés sous la carte
      (des ombres, pas une bordure de plus) et au compteur sur la vignette. */
-  .card.stack{box-shadow:0 1px 1px rgba(0,0,0,.08),0 4px 0 -2px color-mix(in srgb,var(--txt) 10%,var(--bg)),0 8px 0 -4px color-mix(in srgb,var(--txt) 6%,var(--bg))}
-  .card.stack:hover,.card.stack:focus-within{box-shadow:0 3px 10px rgba(0,0,0,.14),0 4px 0 -2px color-mix(in srgb,var(--txt) 12%,var(--bg)),0 8px 0 -4px color-mix(in srgb,var(--txt) 8%,var(--bg))}
-  main:has(.card.stack){row-gap:20px}
+  .card.stack :is(.thumb,.ph,.snip){box-shadow:var(--sheet-edge),0 4px 0 -2px color-mix(in srgb,var(--txt) 34%,var(--bg)),0 8px 0 -4px color-mix(in srgb,var(--txt) 18%,var(--bg))}
+  .card.stack:hover :is(.thumb,.ph,.snip),.card.stack:focus-within :is(.thumb,.ph,.snip){box-shadow:var(--sheet-hover),0 4px 0 -2px color-mix(in srgb,var(--txt) 40%,var(--bg)),0 8px 0 -4px color-mix(in srgb,var(--txt) 22%,var(--bg))}
+  .card.stack .meta{padding-top:16px}
   .stackn{position:absolute;top:8px;right:8px;z-index:3;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px 0 6px;border-radius:999px;
     background:color-mix(in srgb,var(--card) 88%,transparent);backdrop-filter:blur(8px);box-shadow:0 1px 4px rgba(0,0,0,.18);
     color:var(--txt);font-size:var(--fs-label,11px);font-weight:500;font-variant-numeric:tabular-nums;line-height:1;pointer-events:none}
@@ -760,8 +666,13 @@
   #inspNotice{background:color-mix(in srgb,var(--hot) 10%,transparent)}
   .empty{padding:72px 24px;line-height:1.55}
   footer{padding:18px;color:var(--text-muted);border-top:1px solid var(--hairline)}
-  /* GAL-22 : le pied de la page autonome n'a pas de sens dans Atelier */
-  html.emb body>footer{display:none}
+  /* GAL-22 : le pied de la page autonome n'a pas de sens dans Atelier. La
+     galerie y porte la même ligne d'état que les documents : combien de
+     fichiers à gauche, la taille à droite (là où ils ont leur zoom). */
+  html.emb body>footer:not(.doc-foot){display:none}
+  #galFoot{display:none}
+  html.emb #galFoot{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:9}
+  html.emb body{padding-bottom:28px}
   @media (max-width:520px){main{padding:12px;gap:12px}.card:hover,.card:focus-within{transform:none}}
   @media (prefers-reduced-motion:reduce){
     input[type=search],.csel-btn,select,button,.chip,.fchip,.menu .mi,.csel-menu div,.card,.thumb img,.hov,.selbox,.star{transition:none!important}
@@ -772,15 +683,15 @@
   /* The detailed view shares .card identity and event delegation with tiles. */
   #grid:not(.gallery-detail-list){grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--card-min,185px)),1fr))}
   #grid.gallery-detail-list{display:block;padding:12px 20px;overflow-x:auto}
-  .gallery-detail-header,.gallery-detail-row{display:grid;grid-template-columns:var(--detail-columns);width:max-content;min-width:100%}
+  .gallery-detail-header,.gallery-detail-row{display:grid;grid-template-columns:var(--detail-columns);width:100%;min-width:var(--detail-min)}
   .gallery-detail-header{position:sticky;top:0;background:var(--bg);z-index:2;color:var(--muted);font-size:var(--fs-label, 11px);border-bottom:1px solid var(--border)}
   .gallery-detail-header>[role=columnheader]{position:relative;padding:0 12px}
   .gallery-detail-header button{border:0;background:transparent;text-align:left;font-size:var(--fs-label, 11px);color:inherit;width:100%;height:32px}
   .gallery-column-resize{position:absolute;right:0;top:8px;bottom:8px;width:8px;cursor:col-resize;touch-action:none;border-right:1px solid var(--border)}
   .gallery-column-resize:hover{border-color:var(--primary)}
   .gallery-column-resize:focus-visible{border-color:var(--primary);outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-  #grid .card.gallery-detail-row{border:0;border-radius:0;box-shadow:none;background:transparent;transform:none;overflow:visible;min-height:var(--detail-row-height,46px)}
-  .gallery-detail-row>[role=gridcell]{min-width:0;display:flex;align-items:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:0 12px;font-size:var(--fs-body-s, 12px);border-bottom:1px solid color-mix(in srgb,var(--border) 40%,transparent);color:var(--muted);font-variant-numeric:tabular-nums}
+  #grid .card.gallery-detail-row{border:0;border-bottom:1px solid color-mix(in srgb,var(--border) 40%,transparent);border-radius:0;box-shadow:none;background:transparent;transform:none;overflow:visible;min-height:var(--detail-row-height,46px)}
+  .gallery-detail-row>[role=gridcell]{min-width:0;display:flex;align-items:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:0 12px;font-size:var(--fs-body-s, 12px);color:var(--muted);font-variant-numeric:tabular-nums}
   #grid .gallery-detail-row:hover{background:color-mix(in srgb,var(--txt) 4%,transparent)}
   #grid .gallery-detail-row:is(.sel2,.bulk-selected){background:color-mix(in srgb,var(--accent) 12%,transparent);outline:none}
   .gallery-detail-name{gap:8px;color:var(--txt)!important}
@@ -793,98 +704,47 @@
   .gallery-detail-status svg{width:16px;height:16px}
   .gallery-detail-row button:hover{color:var(--accent)}
 
-  /* Reserve real space for controls and caption; fit uses the remaining stage. */
-  #lb{box-sizing:border-box;padding:54px 48px 12px;background:rgba(14,15,18,.98);cursor:default}
-  #lbViewport{display:flex;flex:1;min-height:0;width:100%;overflow:auto;overscroll-behavior:contain}
+  /* ── Visionneuse de figure ─────────────────────────────────────────────────
+     Ici la scène, ses états (plein écran, éditeur pleine fenêtre) et la fiche ⓘ.
+     La barre, le pied, la palette et la bande des versions vivent dans
+     gallery_viewer_toolbar.css, sur l'anatomie commune de studio_bar.css. */
+  #lb{box-sizing:border-box;padding:0;background:var(--figure-backdrop,var(--bg));color:var(--txt);cursor:default}
+  #lb:not(.fs){left:var(--lb-left,0px);top:var(--lb-top,0px);right:auto;bottom:auto;width:var(--lb-width,100vw);height:var(--lb-height,100vh)}
+  #lb.fs{inset:0;width:100vw;height:100vh;background:var(--figure-backdrop,var(--bg))}
+  #lbViewport{display:flex;flex:1;min-height:0;width:100%;box-sizing:border-box;padding:24px;overflow:auto;overscroll-behavior:contain;touch-action:none}
   #lb #lbWrap{flex:none;margin:auto;position:relative}
   #lb #lbImg{display:block;max-width:none!important;max-height:none!important;width:100%;height:100%;border-radius:0;cursor:zoom-in}
   #lb.fs #lbWrap{flex:none;display:block;min-height:0}
   #lb.fs #lbImg{width:100%;height:100%;background:transparent}
-  #lb #lbCap{flex:none;max-width:100%;margin:10px 0 0;min-height:24px;gap:10px;font-size:12px;color:var(--muted)}
-  #lbCap b{max-width:50vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--txt);font-weight:500}
-  #lbCap span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:22vw}
-  #lbClose,#lbFs,#lb .lbBtn{border:0;background:transparent;padding:0;line-height:1;border-radius:6px}
-  #lbClose{position:fixed;top:10px;right:14px;width:34px;height:34px;font-size:20px;color:var(--muted);z-index:103}
-  #lb .lbBtn{width:34px;height:44px;padding:0;font-size:28px;background:rgba(255,255,255,.045)}
   #lb button:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-  #lbClose:hover,#lbFs:hover,#lbZoom button:hover{background:color-mix(in srgb,var(--txt) 7%,transparent);color:var(--txt)}
-  #lbZoom{position:fixed;top:12px;left:16px;display:flex;align-items:center;gap:2px;z-index:103;background:var(--card);border-radius:10px;padding:2px}
-  #lbZoom button{border:0;background:transparent;color:var(--muted);height:28px;min-width:28px;padding:0 8px;border-radius:6px;font-size:13px}
-  #lbZoom #lbFit{min-width:64px;font-size:12px;font-variant-numeric:tabular-nums}
-  #lb.fs #lbZoom{opacity:0;pointer-events:none}
-  #lb.fs.fs-ui #lbZoom{opacity:1;pointer-events:auto}
-  #lb.vw #lbZoom,#lb.annot #lbZoom{display:none}
-  #lb:not(.fs){left:var(--lb-left,0px);top:var(--lb-top,0px);right:auto;bottom:auto;width:var(--lb-width,100vw);height:var(--lb-height,100vh)}
-  #lb #lbClose,#lb #lbFs,#lb #lbAnnot,#lb #lbProv,#lb #lbZoom,#lb .lbBtn{position:absolute}
-  #lb.fs{padding:0;inset:0;width:100vw;height:100vh}
-  @media(max-width:540px){#lb{padding:52px 30px 10px}#lbCap span{display:none}#lbCap b{max-width:65vw}#lbZoom{left:8px}#lbZoom button{padding:0 4px}}
-
-
-  #lb.annot #annotBar{display:flex!important;position:absolute;top:48px;max-width:calc(100% - 16px);padding:3px;gap:2px;background:color-mix(in srgb,var(--card2) 94%,transparent);border:1px solid var(--border-strong);box-shadow:var(--elev)}
-  #annotBar button{width:28px;height:28px;font-size:var(--fs-title, 15px);flex-shrink:0}#annotBar i{width:1px;height:16px;background:var(--border-strong);margin:0 4px}
-  #annotBar button.sel{color:var(--txt);background:color-mix(in srgb,var(--txt) 9%,transparent)}#annotBar button:disabled{opacity:.3}
-  #lb.annot #lbViewport{padding-top:40px;padding-bottom:40px;box-sizing:border-box}
-  #annotBar button:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-
-  /* Visionneuse : une seule barre (B′). Scène stable, toutes les actions au-dessus de l'image. */
-  #lb{padding:0;background:var(--figure-backdrop,var(--bg));color:var(--txt)}
-  #lbHead{position:relative;box-sizing:border-box;display:flex;align-items:center;gap:4px;width:100%;min-height:44px;flex:none;padding:5px 12px;background:var(--bg);border-bottom:1px solid var(--border)}
-  #lbHead .lb-space{flex:1}
-  #lb #lbClose,#lb #lbFs,#lb #lbAnnot,#lb #lbProv,#lb #lbZoom,#lb .lbBtn{position:static;transform:none;margin:0;flex:none}
-  #lb #lbZoom,#lb.annot #lbZoom{display:flex;background:transparent;box-shadow:none;padding:0}
-  #lbHead>button,#lbHead summary{border:0;background:transparent;color:var(--muted);border-radius:6px;width:30px;height:30px;padding:5px;font-size:19px;display:inline-flex;align-items:center;justify-content:center}
-  #lbHead>button:hover,#lbHead summary:hover{background:color-mix(in srgb,var(--txt) 7%,transparent);color:var(--txt)}
-  #lbHead>button.on{color:var(--txt);background:color-mix(in srgb,var(--txt) 9%,transparent)}
-  #lbHead svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
-  #lbHead #lbInfoBtn svg{width:18px;height:18px}
-  #lbHead #lbAdd{width:30px;height:30px;padding:6px;font-size:0}
-  #lbPosition{font-size:11px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums;min-width:44px;text-align:center}
-  #lb #lbViewport,#lb.annot #lbViewport{padding:24px;box-sizing:border-box}
-  #lb #annotBar,#lb.annot #annotBar{position:static;display:flex!important;transform:none;max-width:100%;margin:0;padding:0;border:0;box-shadow:none;background:transparent;gap:2px}
-  /* Hors mode annotation : outils présents mais en retrait ; un clic active le mode. */
-  #lb:not(.annot) #annotBar>button:not(#annotUndo):not(#annotRedo){opacity:.45}
-  #lb:not(.annot) #annotBar #annotUndo,#lb:not(.annot) #annotBar #annotRedo{opacity:.25;pointer-events:none}
-  #lb:not(.annot) #annotBar button.sel{background:transparent;color:var(--muted)}
-  #lbHead #lbAnnot[aria-pressed=true]{color:var(--txt);background:color-mix(in srgb,var(--txt) 9%,transparent)}
-  /* Fiche ⓘ : nom, dossier, dimensions, poids, date, puis les actions fichier. */
-  #lbSheet{position:absolute;left:12px;top:42px;z-index:106;width:320px;max-width:calc(100% - 24px);padding:12px 14px;background:var(--card);border-radius:10px;box-shadow:var(--elev);font-size:12px;display:grid;gap:8px;text-align:left}
-  #lbSheet[hidden]{display:none}
-  #lb #lbCap{display:block;margin:0;text-align:left}#lbCap b{display:block;font-size:13px;font-weight:500;color:var(--txt);overflow-wrap:anywhere}
-  #lbInfo{display:grid;gap:4px}#lbInfo .lb-row{display:grid;grid-template-columns:64px 1fr;gap:8px;color:var(--txt)}#lbInfo .lb-row b{font-weight:500;color:var(--muted)}#lbInfo .lb-row:empty{display:none}
-  #lbSheetActs{display:flex;flex-wrap:wrap;gap:4px;padding-top:8px;border-top:1px solid var(--border)}
-  #lbSheetActs>*{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border:0;border-radius:6px;background:transparent;color:var(--txt);font:inherit;font-size:12px;text-decoration:none;cursor:pointer}
-  #lbSheetActs>*:hover{background:color-mix(in srgb,var(--txt) 7%,transparent)}
-  #lbSheetActs #lbProv{position:static;width:auto;height:26px;font-size:0;color:var(--txt)}#lbSheetActs #lbProv::after{content:"Recette";font-size:12px}#lbSheetActs #lbProv svg{width:15px;height:15px}
-  #lb.prov #lbSheetActs #lbProv{color:var(--primary);background:color-mix(in srgb,var(--primary) 12%,transparent)}
-  /* ⋯ : plein écran et fond. */
-  #lbMore{position:relative;color:var(--muted)}#lbMore summary{cursor:pointer;list-style:none}#lbMore summary::-webkit-details-marker{display:none}
-  #lbMore>div{position:absolute;right:0;top:35px;z-index:106;width:200px;padding:6px;background:var(--card);border-radius:10px;box-shadow:var(--elev);display:grid;gap:2px}
-  #lbMore>div>button{display:flex;align-items:center;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--txt);font:inherit;font-size:12px;cursor:pointer;text-align:left}
-  #lbMore>div>button:hover{background:color-mix(in srgb,var(--txt) 7%,transparent)}
-  /* Nom en fondu à la navigation. */
-  #lbNameToast{position:absolute;left:50%;top:52px;transform:translateX(-50%);z-index:105;padding:4px 10px;border-radius:6px;background:var(--card);box-shadow:var(--elev);color:var(--txt);font-size:12px;opacity:0;pointer-events:none;transition:opacity .15s ease}
-  #lbNameToast.show{opacity:1}
-  @media(prefers-reduced-motion:reduce){#lbNameToast{transition:none}}
-  #lb #lbFs{display:inline-flex;opacity:1;pointer-events:auto;font-size:0}
-  #lb.fs{background:var(--figure-backdrop,var(--bg))}#lb.fs #lbHead{display:none}#lb.fs.fs-ui #lbHead{display:flex}
-  /* Annoter en plein écran (Thierry 2026-10-26) : le bouton et la note restent
-     là ; pendant l'annotation, la barre ne s'efface plus et le curseur reste visible. */
-  #lb.fs.annot #lbHead{display:flex}
+  /* Plein écran du navigateur : barre et pied au mouvement de la souris ; ils
+     restent pendant l'annotation (Thierry 2026-10-26). */
+  #lb.fs #lbHead,#lb.fs #lbFoot,#lb.vw #lbHead,#lb.vw #lbFoot{display:none}
+  #lb.fs.fs-ui #lbHead,#lb.fs.fs-ui #lbFoot,#lb.fs.annot #lbHead{display:flex}
   #lb.fs.annot,#lb.fs.annot #lbImg{cursor:default}
-  #lb.vw #lbHead{display:none}
-  @media(max-width:540px){#lbHead{padding-left:8px;padding-right:8px;gap:2px}#lb #lbViewport,#lb.annot #lbViewport{padding:12px}#lbPosition{min-width:36px}}
-
-
-  #lbHead #lbAdd svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.5}
-
-  #lbBackground{display:flex;align-items:center;gap:8px;margin:8px 0 12px;font-size:11px;color:var(--muted)}
-  #lbHead #lbBackground button{width:24px;height:24px;padding:0;border-radius:50%;background:var(--swatch);border:1px solid var(--border-strong)}
-  #lbHead #lbBackground button[aria-pressed=true]{box-shadow:0 0 0 2px var(--card),0 0 0 3px var(--text-primary,var(--txt))}
-
-  #lb #lbPrev,#lb #lbNext{width:28px;height:28px;padding:5px;background:transparent;border-radius:6px;font-size:0}
-  #lb #lbPrev:hover,#lb #lbNext:hover{background:var(--surface-hover,#ffffff08)}
-  #lb .lbBtn svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.4}
-  #lbViewport{touch-action:none}
+  #annotBar{display:none}
+  /* Fiche ⓘ : nom, dossier, dimensions, poids, date, puis les actions fichier. */
+  #lbSheet{position:absolute;left:8px;top:40px;z-index:106;width:320px;max-width:calc(100% - 16px);box-sizing:border-box;padding:12px;background:var(--surface-overlay,var(--card));border-radius:10px;box-shadow:var(--elev);
+    font-size:var(--fs-body-s,12px);line-height:1.5;white-space:normal;display:grid;gap:8px;text-align:left}
+  #lbSheet[hidden]{display:none}
+  #lb #lbCap{display:block;margin:0;max-width:none;text-align:left}
+  #lbCap b{display:block;font-size:var(--fs-body,13px);font-weight:500;letter-spacing:-.01em;line-height:1.3;color:var(--txt);overflow-wrap:anywhere}
+  #lbInfo{display:grid;gap:4px}
+  #lbInfo .lb-row{display:grid;grid-template-columns:72px 1fr;gap:8px;color:var(--txt);font-variant-numeric:tabular-nums}
+  #lbInfo .lb-row b{font-weight:400;color:var(--muted)}
+  #lbInfo .lb-row:empty{display:none}
+  #lbSheetActs{display:flex;flex-wrap:wrap;gap:4px;margin:0 -4px -4px;padding-top:8px;border-top:1px solid var(--border)}
+  #lbSheetActs>*{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--txt);font:inherit;text-decoration:none;cursor:pointer;
+    transition:background-color var(--motion-fast,120ms) ease-out}
+  #lbSheetActs>*:hover{background:color-mix(in srgb,var(--txt) 7%,transparent)}
+  #lbSheetActs #lbProv svg{display:none}
+  #lbSheetActs #lbProv::after{content:"Recette"}
+  #lb.prov #lbSheetActs #lbProv{background:color-mix(in srgb,var(--txt) 9%,transparent)}
+  #lb.fs #lbProv,#lb.vw #lbProv{display:none!important}
+  /* Un mot bref (« Chemin copié »), et le nom en plein écran sans barre. */
+  #lbNameToast{position:absolute;left:50%;top:52px;transform:translateX(-50%);z-index:105;padding:4px 8px;border-radius:6px;background:var(--surface-overlay,var(--card));box-shadow:var(--elev);color:var(--txt);font-size:var(--fs-body-s,12px);opacity:0;pointer-events:none;transition:opacity .15s ease}
+  #lbNameToast.show{opacity:1}
+  @media(prefers-reduced-motion:reduce){#lbNameToast,#lbSheetActs>*{transition:none}}
 </style>
 <link rel="stylesheet" href="/.fig_thumbs/annotation_ui.css">
 <script defer src="/.fig_thumbs/atelier_tooltip.js?v=__VER__"></script>
@@ -954,6 +814,7 @@
   </div>
 </header>
 <main id="grid" data-slot="gallery-grid" role="listbox" aria-label="Fichiers du projet" tabindex="0"></main>
+<footer id="galFoot" class="doc-foot"><span id="galCount" class="doc-where" role="status"></span><span class="doc-gap"></span><input id="galSize" class="doc-range" type="range" min="150" max="320" step="5" aria-label="Taille des vignettes" title="Taille des vignettes"></footer>
 <div id="inspScrim"></div>
 <aside id="inspector" data-slot="sheet-content" aria-label="Informations">
   <div id="inspHead">
@@ -1002,10 +863,10 @@
     <span id="annotPanelStatus" role="status"></span>
     <button type="button" id="annotSentBtn" aria-pressed="false" aria-controls="annotSent" hidden>Envoyées<span id="annotSentN"></span></button>
     <div id="annotSendRow">
-      <button type="button" id="annotSendAll" title="Envoyer toutes les notes au chat (⌘↵)" disabled><svg class="ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a8 8 0 0 1-8 8H6l-3 3V11a9 9 0 0 1 18 0Z"/></svg><span class="lbl">Envoyer au chat</span><kbd>⌘↵</kbd><svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><svg class="ic-err" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v6M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg></button>
+      <button type="button" id="annotSendAll" title="Envoyer toutes les notes au chat (⌘↵)" disabled><svg class="ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a8 8 0 0 1-8 8H6l-3 3V11a9 9 0 0 1 18 0Z"/></svg><span class="lbl">Envoyer au chat</span><kbd data-keys>⌘↵</kbd><svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><svg class="ic-err" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v6M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg></button>
       <button type="button" id="annotSendMore" title="Autres envois" aria-label="Autres envois" aria-haspopup="menu" aria-expanded="false" aria-controls="annotSendMenu" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
       <div id="annotSendMenu" class="menu" role="menu" data-closed>
-        <div class="mi"><button type="button" class="lbl" role="menuitem" data-send="direct">Envoyer au chat</button><span class="ct">⌘↵</span></div>
+        <div class="mi"><button type="button" class="lbl" role="menuitem" data-send="direct">Envoyer au chat</button><span class="ct" data-keys>⌘↵</span></div>
         <div class="mi"><button type="button" class="lbl" role="menuitem" data-send="draft" id="annotSendDraft">Ajouter au brouillon du chat</button></div>
         <div class="mi" id="annotTargetItem"><button type="button" class="lbl" role="menuitem" id="annotTarget">Session cible…</button></div>
       </div>
@@ -1064,6 +925,13 @@
   document.addEventListener('pointerdown', notifyPaneFocus, true);
   document.addEventListener('focusin', notifyPaneFocus, true);
   window.addEventListener('focus', notifyPaneFocus);
+  /* ⌘K, ⌘P, ⌘1, ⌘2, ⌘0 : même relais que atelier_theme.js pour les éditeurs.
+     Ne part que la touche dont la galerie ne s'est pas servie. */
+  var onMac=!/Linux|Win/i.test(navigator.platform);
+  window.addEventListener('keydown',function(e){
+    if(window.parent===window||!(e.metaKey||(!onMac&&e.ctrlKey))||!/^(Key[AKP]|Digit[012]|Backslash)$/.test(e.code)) return;
+    setTimeout(function(){ if(!e.defaultPrevented) window.__atelierPost({type:'atelier-shortcut',code:e.code,shift:e.shiftKey,alt:e.altKey}); },0);
+  });
   /* réadoption : le sessionStorage des iframes peut être purgé par WKWebView →
      nonce perdu = clics muets. Les messages du parent (thème, activation)
      portent le nonce : on le réadopte quand le nôtre a disparu. */
@@ -1251,6 +1119,17 @@ function fileNameLabel(name        ){
     +'<span class="nm-tail"><span>'+esc(stem.slice(split))+'</span></span>'
     +'<span class="nm-ext">'+esc(ext)+'</span>';
 }
+/** La date comme on la dit : l'heure pour aujourd'hui et hier, le jour et le mois
+ *  pour l'année en cours, l'année au-delà. La date complète reste dans l'infobulle. */
+function shortDate(mtime        ){
+  const date=new Date(mtime*1000); if(!mtime||Number.isNaN(date.getTime())) return '';
+  const now=new Date(), day=(d      )=>new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime();
+  const days=Math.round((day(now)-day(date))/86400000);
+  const time=date.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+  if(days===0) return "aujourd’hui, "+time;
+  if(days===1) return 'hier, '+time;
+  return date.toLocaleDateString('fr-CA',date.getFullYear()===now.getFullYear()?{day:'numeric',month:'short'}:{day:'numeric',month:'short',year:'numeric'});
+}
 function esc(s        ){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function escA(s        ){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function chatAttachment(rel        ){
@@ -1309,7 +1188,7 @@ const HOV_ICONS={
   src:'<path d="M5.6 4.8 2.4 8l3.2 3.2"/><path d="M10.4 4.8 13.6 8l-3.2 3.2"/>',
   board:'<rect x="2.4" y="2.9" width="11.2" height="10.2" rx="1.2"/><path d="M2.4 6.6h11.2M8 6.6v6.5"/>',
   fav:'<path class="fill" d="M8 2.2l1.75 3.6 3.95.57-2.85 2.8.67 3.94L8 11.25l-3.52 1.86.67-3.94-2.85-2.8 3.95-.57z"/>',
-  more:'<circle cx="3.2" cy="8" r=".65" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".65" fill="currentColor" stroke="none"/><circle cx="12.8" cy="8" r=".65" fill="currentColor" stroke="none"/>',
+  more:'<circle cx="3.4" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="12.6" cy="8" r="1" fill="currentColor" stroke="none"/>',
   ok:'<path d="M3.2 8.4 6.4 11.6 12.8 4.8"/>',
   ko:'<path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2"/>',
   wait:'<circle cx="8" cy="8" r="5.4"/><path d="M8 5.2V8l1.9 1.4"/>'
@@ -2375,10 +2254,10 @@ async function lbShow(i        ){
   else{img.src=f.rel+'?v='+f.mtime;pdf.src='';img.onload=()=>{const d=(document.getElementById('lbDims')                  );if(d&&img.naturalWidth)d.innerHTML=`<b>Image</b><span>${img.naturalWidth} × ${img.naturalHeight} px · ${esc((f.ext||'').toUpperCase())}</span>`;};}
   (document.getElementById('lbCap')                  ).innerHTML=`<b>${esc(f.name)}</b>`;
   lbInfoBtn.title=f.name;
-  const infoRows=[['Dossier',f.folder||'—'],['Modifié',f.mdate||'—'],['Taille',f.size?fmtSize(f.size):'—']];
+  const infoRows=[['Dossier',f.folder||'—'],['Modifié',f.mtime?shortDate(f.mtime):(f.mdate||'—')],['Taille',f.size?fmtSize(f.size):'—']];
   (document.getElementById('lbInfo')                  ).innerHTML=infoRows.map(([k,v])=>`<div class="lb-row"><b>${esc(k)}</b><span>${esc(String(v))}</span></div>`).join('')+'<div class="lb-row" id="lbDims"></div>';
   lbSheetToggle(false);
-  lbNameToast(f.name);
+  if(!EMB&&lb().classList.contains('fs'))lbNameToast(f.name); // ailleurs, le nom se lit dans le pied
   (document.getElementById('lbOriginal')                     ).href=f.rel;
   (document.getElementById('lbMore')                      ).open=false;
   document.getElementById('lbPosition').textContent=(i+1)+' / '+lbList.length;
@@ -2495,7 +2374,7 @@ function provRenderRich(){
     +(pkgs?'<span class="pvSub pvWrap">'+esc(pkgs)+'</span>':'')+'</div>';
   if(e.prompt) h+='<div class="pvRow"><span class="pvL">Contexte</span><div class="pvQuote">'+esc(e.prompt)+'</div></div>';
   if(e.threadId) h+='<div class="pvRow"><span class="pvL">Conversation</span>'
-    +(EMB?'<button type="button" class="pvLink" data-pvthread="'+escA(e.threadId)+'">'+esc(e.threadTitle||'Ouvrir la conversation')+'</button>'
+    +(EMB?'<button type="button" class="pvLink" data-pvthread="'+escA(e.threadId)+'">'+esc(e.threadTitle||'Ouvrir le chat')+'</button>'
       :'<span class="pvV">'+esc(e.threadTitle||e.threadId)+'</span>')+'</div>';
   if(meta.length) h+='<div class="pvMeta">'+esc(meta.join(' · '))+'</div>';
   h+='<div class="pvAct"><button type="button" class="pvBtn on" data-pvact="repro" title="Prépare le message dans le chat, sans l’envoyer">Reproduire</button>'
@@ -2714,8 +2593,9 @@ function lbFitImage(){
   if(scale<=0)return;
   wrap.style.width=Math.round(img.naturalWidth*scale*lbZoomLevel)+'px';
   wrap.style.height=Math.round(img.naturalHeight*scale*lbZoomLevel)+'px';
-  (document.getElementById('lbFit')                     ).textContent=lbZoomLevel===1?'Ajuster':Math.round(scale*lbZoomLevel*100)+' %';
-  (document.getElementById('lbFit')                     ).setAttribute('aria-label','Ajuster toute l’image à la fenêtre');
+  // Le pied dit toujours l'échelle réelle ; « Ajuster » reste un choix du menu.
+  const zoomLabel=document.getElementById('lbZoomLabel');if(zoomLabel)zoomLabel.textContent=Math.round(scale*lbZoomLevel*100)+' %';
+  (document.getElementById('lbFit')                     ).setAttribute('aria-pressed',String(lbZoomLevel===1));
   if(lb().classList.contains('annot')||lb().classList.contains('notes')){annotLayout();annotRedraw();}
 }
 // Le point sous le curseur (ou, sans curseur, le milieu de la vue) reste à sa
@@ -3039,7 +2919,7 @@ function figureMemberState(f            , members              ){
   if(!chat && members.some(m=>m.ext===f.ext&&m.mtime-f.mtime>SAME_VERSION_SECONDS)) return {label:'en retard',tone:'warn'};
   return {label:chat?'copie du chat':'plus ancienne',tone:''};
 }
-const fmtSize = (b) => b>1048576?(b/1048576).toFixed(1)+' MB':b>1024?(b/1024).toFixed(0)+' KB':b+' B';
+const fmtSize = (b) => b>1048576?(b/1048576).toFixed(1).replace('.',',')+' Mo':b>1024?(b/1024).toFixed(0)+' Ko':b+' o';
 const imgExt = (e) => e==='png'||e==='jpg'||e==='jpeg'||e==='svg';
 const videoExt = (e) => e==='mp4'||e==='m4v'||e==='mov'||e==='webm';
 const appExt = (e) => e==='docx'||e==='xlsx'||e==='xls'||e==='csv';
@@ -3049,7 +2929,7 @@ const textExt = (e) => codeExt(e)||e==='txt';
 // Cahier Jupyter : s'ouvre dans l'éditeur de cahiers d'Atelier ; la carte montre sa première figure.
 const nbExt = (e) => e==='ipynb';
 // All file types live in this one menu (PNG/PDF/SVG/Video are no longer standalone chips).
-const TYPE_LIST                          = [['png','PNG'],['jpg','JPG'],['svg','SVG'],['mp4','Video (mp4/mov/webm)'],['pdf','PDF'],['html','HTML'],['docx','DOCX'],['xlsx','XLSX'],['csv','CSV'],['md','Markdown'],['py','Python'],['ipynb','Jupyter'],['r','R'],['jl','Julia'],['tex','LaTeX'],['sh','Shell'],['txt','Texte']];
+const TYPE_LIST                          = [['png','PNG'],['jpg','JPG'],['svg','SVG'],['mp4','Vidéo'],['pdf','PDF'],['html','HTML'],['docx','DOCX'],['xlsx','XLSX'],['csv','CSV'],['md','Markdown'],['py','Python'],['ipynb','Jupyter'],['r','R'],['jl','Julia'],['tex','LaTeX'],['sh','Shell'],['txt','Texte']];
 const DEFAULT_PINNED_TYPES=['png','svg','pdf','html','tex','py','ipynb','jl'];
 const BUILTIN_FILE_PRESETS=[
   {id:'figures',label:'Figures',extensions:['png','svg','pdf']},
@@ -3375,16 +3255,31 @@ let presentationTouched=false;
 const presentationKey=galleryProjectStorageKey('galleryPresentationV1');
 const storedPresentation=readGalleryJson(presentationKey,{});
 let galleryPresentation                     ={mode:storedPresentation?.mode==='list'?'list':'grid',size:Math.max(150,Math.min(320,Number(storedPresentation?.size)||185)),rows:storedPresentation?.rows==='compact'?'compact':'comfortable'};
-const detailColumns                                         =[['name','Nom',300],['type','Type',90],['size','Taille',100],['mtime','Modification',145],['status','Statut',115]];
+const detailColumns                                         =[['name','Nom',190],['type','Type',84],['size','Taille',84],['mtime','Modification',132],['status','Statut',82]];
+/** Les largeurs choisies à la main, et elles seules : les autres colonnes
+ *  gardent celle d'origine et le nom prend la place libre. */
 const detailWidths                                        ={};
-for(const [key,,width] of detailColumns) detailWidths[key]=Math.max(70,Math.min(800,Number(storedPresentation?.widths?.[key])||width));
+const ownWidths=Object.fromEntries(detailColumns.map(([key,,width])=>[key,width]))                                 ;
+const detailWidth=(key               )        =>detailWidths[key]??ownWidths[key];
+const clampDetailWidth=(width        )        =>Math.round(Math.max(70,Math.min(2400,width)));
+// Avant, les cinq largeurs étaient enregistrées d'office : celles d'origine ne
+// disent pas un choix.
+const FORMER_DETAIL_WIDTHS                               ={name:300,type:90,size:100,mtime:145,status:115};
+function restoreDetailWidths(widths                                         ){
+  for(const [key] of detailColumns){
+    const width=widths?.[key];
+    if(typeof width==='number'&&Number.isFinite(width)&&width!==FORMER_DETAIL_WIDTHS[key]) detailWidths[key]=clampDetailWidth(width);
+    else delete detailWidths[key];
+  }
+}
+restoreDetailWidths(storedPresentation?.widths);
 function persistPresentation(){presentationTouched=true;try{localStorage.setItem(presentationKey,JSON.stringify({...galleryPresentation,widths:detailWidths}));}catch{}pushState();}
 function restorePresentation(value                                                                                  ){
   if(!value||typeof value!=='object')return;
   if(value.mode==='grid'||value.mode==='list')galleryPresentation.mode=value.mode;
   if(Number.isFinite(value.size))galleryPresentation.size=Math.max(150,Math.min(320,value.size));
   if(value.rows==='compact'||value.rows==='comfortable')galleryPresentation.rows=value.rows;
-  for(const [key] of detailColumns)if(Number.isFinite(value.widths?.[key]))detailWidths[key]=Math.max(70,Math.min(800,value.widths[key]));
+  restoreDetailWidths(value.widths);
   applyPresentation();window.dispatchEvent(new CustomEvent('atelier-gallery-presentation-change'));
 }
 function applyPresentation(){
@@ -3394,7 +3289,23 @@ function applyPresentation(){
   document.documentElement.style.setProperty('--card-min',galleryPresentation.size+'px');
   document.documentElement.style.setProperty('--thumb-h',Math.round(galleryPresentation.size*.72)+'px');
   grid.style.setProperty('--detail-row-height',galleryPresentation.rows==='compact'?'34px':'46px');
-  grid.style.setProperty('--detail-columns',detailColumns.map(([key])=>detailWidths[key]+'px').join(' '));
+  // Le nom prend la place libre tant qu'on ne lui a pas choisi une largeur.
+  grid.style.setProperty('--detail-columns',detailColumns.map(([key])=>key==='name'&&!detailWidths.name?`minmax(${detailWidth(key)}px,1fr)`:detailWidth(key)+'px').join(' '));
+  grid.style.setProperty('--detail-min',detailColumns.reduce((sum,[key])=>sum+detailWidth(key),0)+'px');
+  const size=document.getElementById('galSize')                         ;
+  if(size){ size.value=String(galleryPresentation.size); size.hidden=galleryPresentation.mode==='list'; }
+}
+// Le pied : la taille suit le geste, l'état ne s'enregistre qu'au relâchement.
+(document.getElementById('galSize')                         )?.addEventListener('input',e=>{galleryPresentation.size=Number((e.target                    ).value);applyPresentation();});
+(document.getElementById('galSize')                         )?.addEventListener('change',e=>window.__galleryPresentation.set({size:Number((e.target                    ).value)}));
+/** « 25 fichiers », ou « 25 sur 40 fichiers » quand les formats ou un filtre en
+ *  retiennent (une pile compte pour tous ses fichiers). */
+function paintCount(list              , folder        ){
+  const where=document.getElementById('galCount'); if(!where) return;
+  const shown=list.reduce((n,f)=>n+(figureGroups.get(f.rel)?.length||1),0);
+  const total=FILES.filter(f=>(showArch||!f.archive||!!folder)&&(showHidden||!(hidden.has(f.rel)||matchesRule(f.rel)))&&(!folder||inFolderScope(f.folder,folder))).length;
+  const number=(n        )=>n.toLocaleString('fr-CA');
+  where.textContent=shown<total?`${number(shown)} sur ${number(total)} fichiers`:`${number(shown)} fichier${shown>1?'s':''}`;
 }
 window.__galleryPresentation={
   getState(){return {...galleryPresentation};},
@@ -3416,16 +3327,34 @@ function detailHeader(sort        ){
   return '<div class="gallery-detail-header" role="row">'+detailColumns.map(([key,label])=>{
     const active=sort===key||sort===key+'_desc'||sort===key+'_asc';
     const descending=sort.endsWith('_desc')||(key==='mtime'||key==='size')&&!sort.endsWith('_asc');
-    return '<div role="columnheader" aria-sort="'+(active?(descending?'descending':'ascending'):'none')+'"><button data-detail-sort="'+key+'">'+label+(active?(descending?' ↓':' ↑'):'')+'</button><span class="gallery-column-resize" role="separator" tabindex="0" aria-label="Largeur : '+label+'" aria-orientation="vertical" aria-valuemin="70" aria-valuemax="800" aria-valuenow="'+detailWidths[key]+'" data-detail-resize="'+key+'"></span></div>';
+    return '<div role="columnheader" aria-sort="'+(active?(descending?'descending':'ascending'):'none')+'"><button data-detail-sort="'+key+'">'+label+(active?(descending?' ↓':' ↑'):'')+'</button><span class="gallery-column-resize" role="separator" tabindex="0" aria-label="Largeur : '+label+'" aria-orientation="vertical" aria-valuemin="70" aria-valuemax="2400" aria-valuenow="'+detailWidth(key)+'" data-detail-resize="'+key+'"></span></div>';
   }).join('')+'</div>';
 }
 function bindDetailHeader(grid             ){
   grid.querySelectorAll             ('[data-detail-sort]').forEach((button)=>button.onclick=()=>{const key=button.dataset.detailSort;detailSort(key);(grid.querySelector('[data-detail-sort="'+key+'"]')               ).focus();});
+  const nameCell=grid.querySelector             ('.gallery-detail-header>[role=columnheader]');
   grid.querySelectorAll             ('[data-detail-resize]').forEach((handle)=>{
-    const key=handle.dataset.detailResize;
-    const resize=(width)=>{detailWidths[key]=Math.max(70,Math.min(800,width));handle.setAttribute('aria-valuenow',detailWidths[key]);applyPresentation();persistPresentation();};
-    handle.onkeydown=(e)=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();e.stopPropagation();resize(detailWidths[key]+(e.key==='ArrowRight'?10:-10));}};
-    handle.onpointerdown=(e)=>{e.preventDefault();e.stopPropagation();const x=e.clientX,width=detailWidths[key];handle.setPointerCapture(e.pointerId);handle.onpointermove=(ev)=>resize(width+ev.clientX-x);handle.onpointerup=handle.onpointercancel=()=>{handle.onpointermove=null;};};
+    const key=handle.dataset.detailResize                 ;
+    const shown=()=>Math.round(handle.parentElement.getBoundingClientRect().width);
+    const announce=()=>handle.setAttribute('aria-valuenow',String(shown()));
+    const resize=(width        )=>{
+      // Tant que le nom prend la place libre, le bord des autres colonnes ne peut
+      // pas suivre le pointeur : au premier geste, il garde la largeur qu'il a.
+      if(!detailWidths.name) detailWidths.name=clampDetailWidth(nameCell.getBoundingClientRect().width);
+      detailWidths[key]=clampDetailWidth(width);
+      applyPresentation();persistPresentation();announce();
+    };
+    handle.onfocus=announce;
+    handle.onkeydown=(e)=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();e.stopPropagation();resize(shown()+(e.key==='ArrowRight'?10:-10));}};
+    handle.onpointerdown=(e)=>{
+      e.preventDefault();e.stopPropagation();
+      const x=e.clientX,width=shown();let moved=false;
+      handle.setPointerCapture(e.pointerId);
+      handle.onpointermove=(ev)=>{moved=moved||Math.abs(ev.clientX-x)>2;if(moved)resize(width+ev.clientX-x);};
+      handle.onpointerup=handle.onpointercancel=()=>{handle.onpointermove=null;};
+    };
+    // Double-clic : la colonne reprend sa largeur d'origine.
+    handle.ondblclick=(e)=>{e.stopPropagation();delete detailWidths[key];applyPresentation();persistPresentation();announce();};
   });
 }
 (document.getElementById('grid')               ).addEventListener('dblclick',e=>{const row=(e.target           ).closest                ('.gallery-detail-row');if(row&&!(e.target           ).closest                   ('button'))lbOpenAny(row.dataset.card);});
@@ -3486,6 +3415,7 @@ function render(){
     return b.mtime-a.mtime;
   });
   list = groupFigureVersions(list);
+  paintCount(list,fld);
   lbList = list.filter(f=>imgExt(f.ext)||videoExt(f.ext)||f.ext==='pdf'||f.ext==='md'||textExt(f.ext)||nbExt(f.ext));
   lbListSaved=null; // la vue vient d'être rebâtie : plus rien à restaurer
   const grid=(document.getElementById('grid')               );
@@ -3506,27 +3436,30 @@ function render(){
   }
   const MAX=600;
   const slice=list.slice(0,MAX);
+  // Deux tailles de vignette en cache : au-delà des petites cartes, 480 px
+  // étaient agrandis sur un écran Retina et la figure devenait floue.
+  const thumbWidth = galleryPresentation.size>205 ? 960 : 480;
   renderedRels = slice.map(f=>f.rel);   // display order for Shift-click range selection
   grid.innerHTML = (galleryPresentation.mode==='list'?detailHeader(sort):'') + slice.map(f=>{
     if(galleryPresentation.mode==='list'){
       const selected=selSet.has(f.rel), wf=workflowLabel(workflow[f.rel]);
       return `<div class="card gallery-detail-row ${selectedRel===f.rel?'sel2':''} ${selected?'bulk-selected':''}" data-card="${escA(f.rel)}" role="row" aria-selected="${selected}">
         <div class="gallery-detail-name" role="gridcell"><button class="selbox ${selected?'on':''}" data-act="sel" data-rel="${escA(f.rel)}" aria-label="Sélectionner ${escA(f.name)}" aria-pressed="${selected}">${selGlyph(selected)}</button><button class="gallery-detail-open" data-act="${imgExt(f.ext)||videoExt(f.ext)||f.ext==='pdf'||f.ext==='md'||textExt(f.ext)||nbExt(f.ext)?'lb':'open'}" data-rel="${escA(f.rel)}" title="${escA(f.rel)}">${esc(f.name)}</button>${figureGroups.has(f.rel)?`<span class="stackn" title="${figureGroups.get(f.rel).length} fichiers pour cette figure">${figureGroups.get(f.rel).length}</span>`:''}${favs.has(f.rel)?'<span class="fv">★</span>':''}</div>
-        <div role="gridcell">${esc(f.ext.toUpperCase())}</div><div role="gridcell">${fmtSize(f.size)}</div><div role="gridcell">${esc(f.mdate)}</div><div role="gridcell" class="gallery-detail-status"><span>${esc(wf)}</span><button data-act="more" data-rel="${escA(f.rel)}" aria-label="Actions pour ${escA(f.name)}">${hovIco('more')}</button></div>
+        <div role="gridcell">${esc(f.ext.toUpperCase())}</div><div role="gridcell">${fmtSize(f.size)}</div><div role="gridcell" title="${escA(f.mdate)}">${esc(shortDate(f.mtime))}</div><div role="gridcell" class="gallery-detail-status"><span>${esc(wf)}</span><button data-act="more" data-rel="${escA(f.rel)}" aria-label="Actions pour ${escA(f.name)}">${hovIco('more')}</button></div>
       </div>`;
     }
     const isImg = imgExt(f.ext);
     const isHtml = f.ext === 'html' || f.ext === 'htm';
     // images: light downscaled thumbnail from the server (full-res stays in the lightbox);
     // html: headless-Chrome render of the page; pdf/office: build-time qlmanage thumb.
-    const tsrc = (isImg || isHtml) ? '/thumb?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&w=480&v='+f.mtime : (f.thumb||null);
+    const tsrc = (isImg || isHtml) ? '/thumb?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&w='+thumbWidth+'&v='+f.mtime : (f.thumb||null);
     const imgTag = isImg
       ? `<img loading="lazy" decoding="async" src="${escA(tsrc)}" data-full="${escA(f.rel)}?v=${f.mtime}" onerror="this.onerror=null;this.src=this.dataset.full" alt="">`
       : isHtml
       ? `<img loading="lazy" decoding="async" src="${escA(tsrc)}" alt="" onerror="this.onerror=null;this.remove()">`
       : `<img loading="lazy" decoding="async" src="${escA(tsrc)}" alt="">`;
     const thumb = nbExt(f.ext)
-      ? `<div class="thumb"><img loading="lazy" decoding="async" src="${escA('/thumb?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&w=480&v='+f.mtime)}" data-nb="${escA(f.rel)}" alt="" onerror="galleryNotebookNoFigure(this)"></div>`
+      ? `<div class="thumb"><img loading="lazy" decoding="async" src="${escA('/thumb?path='+encodeURIComponent('__ROOT__/'+f.rel)+'&w='+thumbWidth+'&v='+f.mtime)}" data-nb="${escA(f.rel)}" alt="" onerror="galleryNotebookNoFigure(this)"></div>`
       : f.code
       ? `<div class="snip" data-snip="${escA(f.rel)}"></div>`
       : f.ext === 'docx'
@@ -3560,10 +3493,10 @@ function render(){
       </div>
       <div class="meta">
         <div class="nm" title="${escA(cardName)}" aria-label="${escA(cardName)}">${fileNameLabel(cardName)}</div>
-        <div class="row2">${isFav?'<span class="fv">★</span>':''}${rt?`<span class="rt">★${rt}</span>`:''}${arch}${hidTag}${wfTag}<span class="mf" title="${escA(f.rel)} · ${fmtSize(f.size)}">${esc(pile?pileExts.join(' · '):f.ext.toUpperCase())}</span><span class="md" title="${escA(f.rel)} · ${fmtSize(f.size)} · créé le ${escA(f.bdate)} · modifié le ${escA(f.mdate)}">${esc((sort.startsWith('btime')?f.bdate:f.mdate).slice(0,10))}</span></div>
+        <div class="row2">${isFav?'<span class="fv">★</span>':''}${rt?`<span class="rt">★${rt}</span>`:''}${arch}${hidTag}${wfTag}<span class="md" title="${escA(f.rel)} · ${fmtSize(f.size)} · créé le ${escA(f.bdate)} · modifié le ${escA(f.mdate)}">${esc(shortDate(sort.startsWith('btime')?f.btime:f.mtime))}</span>${pile&&pileExts.length>1?`<span class="mf" title="${escA(f.rel)} · ${fmtSize(f.size)}">${esc(pileExts.join(' · '))}</span>`:''}</div>
       </div>
     </div>`;
-  }).join('') + (list.length>MAX?`<div class="empty">… and ${list.length-MAX} more. Refine your search to see them.</div>`:'');
+  }).join('') + (list.length>MAX?`<div class="empty">Encore ${(list.length-MAX).toLocaleString('fr-CA')} fichier${list.length-MAX>1?'s':''}. Préciser la recherche pour les voir.</div>`:'');
   if(galleryPresentation.mode==='list') bindDetailHeader(grid);
   grid.querySelectorAll                ('.snip[data-snip]').forEach(el=>snipObserver.observe(el));
   grid.querySelectorAll                ('.docx-page[data-docx]').forEach(el=>docxObserver.observe(el));
@@ -3736,11 +3669,9 @@ const lbPosition=document.createElement('span');lbPosition.id='lbPosition';(docu
 // affiche une version, « Comparer » met deux versions face à face.
 const lbFigureNavigation=document.createElement('div');lbFigureNavigation.id='lbFigureNavigation';
 lbFigureNavigation.setAttribute('role','group');lbFigureNavigation.setAttribute('aria-label','Parcourir les figures');
-lbFigureNavigation.append('Figures ',(document.getElementById('lbPrev')                     ),lbPosition,(document.getElementById('lbNext')                     ));
-lbSheet.append(lbFigureNavigation);
-const lbNavStyle=document.createElement('style');
-lbNavStyle.textContent='#lbFigureNavigation{display:flex;align-items:center;gap:4px;margin-top:8px;color:var(--muted);font-size:11px}#lb #lbFigureNavigation .lbBtn{position:static;display:inline-flex;align-items:center;justify-content:center}';
-document.head.appendChild(lbNavStyle);
+lbFigureNavigation.append((document.getElementById('lbPrev')                     ),lbPosition,(document.getElementById('lbNext')                     ));
+// Posée dans le pied par gallery_viewer_toolbar.ts : ‹ 3 / 22 ›, comme les pages d'un PDF.
+lb().append(lbFigureNavigation);
 const HISTORY_EXTS=['png','jpg','jpeg'];
 const HIST_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 12a7.8 7.8 0 1 0 2.3-5.5"/><path d="M3.9 3.9v3.9h3.9"/><path d="M12 8v4l2.7 2"/></svg>';
 const CMP_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 4.5v15"/></svg>';

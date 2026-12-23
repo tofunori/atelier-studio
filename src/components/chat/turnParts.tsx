@@ -7,11 +7,12 @@ import { wsSend } from "../../lib/wsBus";
 import { t } from "../../lib/i18n";
 import { openFileRef } from "./md";
 import { Tick, ToolGlyph } from "./toolPresentation";
-import { fmtClock } from "./clock";
+import { fmtClock } from "../../lib/duration";
+import { compactNumber } from "../../lib/formatNumber";
 
 export { LiveClock } from "./LiveClock";
 import { ActivityDisclosure, IconButton, RowButton, Tooltip } from "../ui";
-import { ChangedFilesCard } from "./ChangedFilesCard";
+import { ChangedFilesCard, ChangedFilesCount } from "./ChangedFilesCard";
 import { useSmoothedStream } from "./useSmoothedStream";
 import type { ChangedFile } from "./changedFiles";
 import { countChanges, diffLines, parseUnifiedDiff, type DiffRow } from "../../lib/chat/lineDiff";
@@ -20,9 +21,12 @@ import { ExternalLinkIcon, LucideFilePlus, LucidePencil, PinIcon } from "lucide-
 const FileDiff = lazy(() => import("./FileDiff"));
 type ChatDiffPayload = { diff: string; before?: string; after?: string; binary?: boolean; error?: string };
 
-export function DoneDiffToggle({ event, threadId, changedFiles }: {
+export function DoneDiffToggle({ event, threadId, changedFiles, line }: {
   event: Extract<AgentEvent, { kind: "done" }>;
   threadId: string | null;
+  /** Pied d'une réponse (2026-12-22) : le compte des fichiers entre dans SA
+   * ligne, entre l'heure et les actions ; les rangées restent dessous. */
+  line?: (count: ReactNode) => ReactNode;
   /** carte enrichie « N fichiers modifiés » (icône + nom + +/−), rendue
    * au-dessus du repli — partage le même mécanisme d'ouverture/fetch, aucune
    * requête gitDiff dupliquée (plan hermes-work-display, tâche 5). */
@@ -76,7 +80,7 @@ export function DoneDiffToggle({ event, threadId, changedFiles }: {
   // suffisent) — le repli/toggle historique ne rend rien tant qu'aucun
   // chemin git n'est disponible pour ouvrir un diff (plan hermes-work-display
   // phase 2, F4/F3).
-  if (!hasGitFiles && !showCard) return null;
+  if (!hasGitFiles && !showCard) return line ? <>{line(null)}</> : null;
   // fetch des diffs manquants — une seule demande gitDiff par fichier, quel
   // que soit le point d'entrée (ligne de la carte, « Voir le diff », repli).
   const requestDiffs = (paths: string[]) => {
@@ -118,7 +122,7 @@ export function DoneDiffToggle({ event, threadId, changedFiles }: {
   const fileDiffBody = (path: string) => {
     const payload = diffs[path];
     if (loading.has(path) && (!payload || payload.error)) {
-      return <div className="turn-diff-body"><span className="muted">{t("common.loading")}</span></div>;
+      return <div className="turn-diff-body"><span className="muted">{t("action.loading")}</span></div>;
     }
     if (payload?.error) return <div className="turn-diff-body" role="alert">{payload.error}</div>;
     if (payload?.binary) {
@@ -128,7 +132,7 @@ export function DoneDiffToggle({ event, threadId, changedFiles }: {
     if (rows?.length) {
       return (
         <div className="turn-diff-body is-file-diff">
-          <Suspense fallback={<span className="muted">{t("common.loading")}</span>}>
+          <Suspense fallback={<span className="muted">{t("action.loading")}</span>}>
             <FileDiff rows={rows} path={path} />
           </Suspense>
         </div>
@@ -139,10 +143,25 @@ export function DoneDiffToggle({ event, threadId, changedFiles }: {
   // « Annuler les fichiers » retiré (Thierry 2026-08-21) : l'annulation du
   // TOUR, portée par la bulle du message user, restaure déjà les fichiers
   // (elle envoie le checkpoint) — c'en était un sous-ensemble.
+  const toggle = (
+    <RowButton
+      className="turn-diff-toggle"
+      aria-expanded={open}
+      onClick={() => {
+        if (open) { setOpenPaths(new Set()); return; }
+        openDiffs();
+      }}
+    >
+      <span>{(files.length === 1 ? t("chat.files-modified-one") : t("chat.files-modified", { count: files.length }))}</span>
+      <Tick open={open} />
+    </RowButton>
+  );
   return (
     <>
+    {line?.(showCard ? <ChangedFilesCount count={changedFiles!.length} /> : toggle)}
     {showCard && (
       <ChangedFilesCard
+        headless={!!line}
         files={changedFiles!}
         // Un chemin absent de `filesChanged` (gitignoré, hors projectRoot,
         // réécrit à l'identique) ne recevra JAMAIS de réponse gitDiff : le
@@ -157,19 +176,7 @@ export function DoneDiffToggle({ event, threadId, changedFiles }: {
     <div className="turn-diff">
       {/* Repli historique : il ne sert que si la carte est absente (aucun
           fichier dérivé) — sinon le compte serait dit deux fois. */}
-      {!showCard && (
-        <RowButton
-          className="turn-diff-toggle"
-          aria-expanded={open}
-          onClick={() => {
-            if (open) { setOpenPaths(new Set()); return; }
-            openDiffs();
-          }}
-        >
-          <span>{(files.length === 1 ? t("chat.files-modified-one") : t("chat.files-modified", { count: files.length }))}</span>
-          <Tick open={open} />
-        </RowButton>
-      )}
+      {!showCard && !line && toggle}
       {/* Repli historique (sans carte) : la liste complète des diffs ouverts.
           Avec la carte, chaque diff vit sous SA ligne. */}
       {!showCard && open && <div className="turn-diff-files">
@@ -329,7 +336,7 @@ function EditFileLine({ file, event, threadId }: {
 
 /** Ce que montre la carte tant qu'aucune ligne de diff n'est disponible. */
 function diffFallback(git: { diff: ChatDiffPayload | null; loading: boolean; error: string | null }): string {
-  if (git.loading) return t("common.loading");
+  if (git.loading) return t("action.loading");
   if (git.error) return git.error;
   return git.diff?.binary ? t("git.binary-changed") : t("git.diff-empty");
 }
@@ -369,7 +376,7 @@ function EditLineCard({ path, baseSha, created, view, git }: {
       </div>
       <div className="edit-line-card-body">
         {view && lineCount ? (
-          <Suspense fallback={<DiffStatus text={t("common.loading")} />}>
+          <Suspense fallback={<DiffStatus text={t("action.loading")} />}>
             <FileDiff rows={view.rows} path={path} created={created} numbered={view.numbered} />
           </Suspense>
         ) : <DiffStatus text={diffFallback(git)} alert={!git.loading && git.error != null} />}
@@ -399,27 +406,12 @@ export function PencilIcon() {
 // bloc `pre` du message final : language-mermaid → diagramme (jamais en
 // streaming, cf. MD_COMPONENTS_STREAMING plus bas), sinon bloc de code coloré
 // habituel.
-export function fmtTime(ts: number, fmt?: "system" | "24h" | "12h") {
-  const opts: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
-  if (fmt === "24h") opts.hour12 = false;
-  if (fmt === "12h") opts.hour12 = true;
-  return new Date(ts).toLocaleTimeString([], opts);
-}
-
 /** « Williamson et al. - 2025 - Temperature… .pdf » → « Williamson et al. 2025 » ; sinon nom court. */
 export function citeLabel(name: string): string {
   const base = name.replace(/\.[a-z0-9]+$/i, "");
   const m = /^(.{2,60}?)\s+-\s+(\d{4})\s+-\s+/.exec(base);
   if (m) return `${m[1]} ${m[2]}`;
   return base.length > 34 ? base.slice(0, 33) + "…" : base;
-}
-
-export function formatPermInput(tool: string, input: Record<string, unknown>): { lang: string; text: string } {
-  const one = (v: unknown) => String(v ?? "").slice(0, 400);
-  if (tool === "Bash") return { lang: "bash", text: one((input as any).command) };
-  if ((input as any).file_path) return { lang: "", text: one((input as any).file_path) };
-  const s = JSON.stringify(input, null, 1);
-  return { lang: "json", text: s.length > 400 ? s.slice(0, 400) + "…" : s };
 }
 
 /** Puce ou numéro en tête de ligne — le raisonnement des modèles est écrit en
@@ -606,16 +598,6 @@ export function ReasoningTrace({ texts }: { texts: string[] }) {
   );
 }
 
-const workDuration = fmtClock;
-
-/** 842 → « 842 », 8 214 → « 8.2k », 128 400 → « 128k » (tabular-nums en CSS,
- * point décimal quel que soit le locale — même rendu que Claude Code). */
-function fmtTokenCount(n: number): string {
-  if (n < 1000) return String(n);
-  const k = n / 1000;
-  return `${k >= 100 ? String(Math.round(k)) : k.toFixed(1).replace(/\.0$/, "")}k`;
-}
-
 /** Révélation différée d'une note d'attente (façon Hermes DRAFTING_REVEAL_MS) :
  *  assez longue pour qu'un appel dont les arguments arrivent en quelques frames
  *  ne strobose jamais une ligne, assez courte pour qu'une vraie attente soit
@@ -641,16 +623,16 @@ export function Working(
     const id = setTimeout(() => setNoteShown(note), NOTE_REVEAL_MS);
     return () => clearTimeout(id);
   }, [note]);
-  const duration = workDuration(Math.max(0, Date.now() - since));
+  const duration = fmtClock(Math.max(0, Date.now() - since));
   if (compact) return <span className="turn-activity-elapsed" title={t("chat.total-turn-duration", { duration })} aria-label={t("chat.total-turn-duration", { duration })}>{duration}</span>;
   return (
     <div className="working working-header">
       {/* Façon Hermes : le pulse + le temps suffisent — « Travaille depuis »
           ne disait rien que le pulse ne dise déjà (demande Thierry 2026-08-21). */}
-      <span className="working-label" aria-label={t("chat.working")}>
+      <span className="working-label">
         {duration}
         {tokens != null && tokens > 0 ? (
-          <span className="working-tokens">{t("chat.working-tokens", { n: fmtTokenCount(tokens) })}</span>
+          <span className="working-tokens">{t("chat.working-tokens", { n: compactNumber(tokens) })}</span>
         ) : null}
         {noteShown ? <span className="working-note">{noteShown}</span> : null}
       </span>
@@ -727,7 +709,7 @@ export function LiveThinking(
       return (
         <div className="thinking-live-indicator" role="status" aria-live="polite"
           title={t("chat.thinking-progress-hint")}>
-          <span className="turn-quiet">{t("chat.quiet-wait", { s: quietSeconds })}</span>
+          <span className="turn-quiet">{t("chat.quiet-wait", { time: fmtClock(quietSeconds * 1000) })}</span>
         </div>
       );
     }
@@ -743,7 +725,7 @@ export function LiveThinking(
         <span className="thinking-icon" aria-hidden="true"><ToolGlyph icon={{ cat: "thinking" }} /></span>
         <span className="thinking-label">{t(live ? "chat.thinking-live" : "chat.thinking")}</span>
         <Tick open={!replie} />
-        {live && showElapsed && penseeSecs > 0 && <span className="thinking-elapsed">{penseeSecs} s</span>}
+        {live && showElapsed && penseeSecs > 0 && <span className="thinking-elapsed">{fmtClock(penseeSecs * 1000)}</span>}
       </RowButton>
       {/* Réduit = petite fenêtre de quelques lignes calée sur la fin (demande
           Thierry 2026-08-21) ; déplié = flux complet façon Hermes. */}
@@ -799,7 +781,7 @@ export function PinBtn({ pinned, onClick }: { pinned: boolean; onClick: () => vo
         aria-pressed={pinned}
         className={`msg-action${pinned ? " is-active" : ""}`}
       >
-        <PinIcon size={12} data-icon="inline-start" />
+        <PinIcon size={12} fill={pinned ? "currentColor" : "none"} />
       </IconButton>
     </Tooltip>
   );

@@ -14,17 +14,20 @@
 //   requête réseau, un lien naviguerait la webview). Pele échappe le texte et
 //   ignore les callbacks `click`.
 // - Theming : Pele lit ses variables CSS (--pele-*), branchées sur les tokens
-//   dans App.css (.mermaid-block) : la bascule clair/sombre ne re-rend rien.
+//   dans MermaidBlock.css : la bascule clair/sombre ne re-rend rien.
 // - mount() adapte la mise en page à la largeur du conteneur (et la refait
 //   au redimensionnement) au lieu de rétrécir le dessin.
+// - En grand : la visionneuse des images (lib/pictures), où le diagramme est
+//   retracé à la largeur de la fenêtre.
 
-import { useCallback, useEffect, useState } from "react";
-import { Maximize2Icon, XIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CodeIcon, Maximize2Icon, WorkflowIcon } from "lucide-react";
 import type { MountOptions } from "pele";
 import { t } from "../lib/i18n";
-import { CopyIcon } from "./icons";
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "./shadcn/dialog";
-import { Button, IconButton } from "./ui";
+import { openPicture } from "../lib/pictures";
+import { PictureButton } from "./Pictures";
+import { CopyButton, IconButton } from "./ui";
+import "./MermaidBlock.css";
 
 type PeleModule = typeof import("pele");
 
@@ -39,6 +42,9 @@ function loadPele(): Promise<PeleModule> {
 /** Options communes : taille de texte du système (13 px), rien qui sorte du SVG. */
 export const PELE_OPTIONS = { fontSize: 13, links: false, images: false } as const satisfies MountOptions;
 
+/** Bord de la fenêtre et marge de la carte, de chaque côté du diagramme en grand. */
+const LARGE_MARGIN = 72;
+
 type RenderState = { status: "loading" } | { status: "ready"; pele: PeleModule } | { status: "invalid" };
 
 /** Valide le source sans le dessiner : invalide ou type inconnu → bloc de code. */
@@ -52,23 +58,31 @@ async function prepareDiagram(source: string): Promise<RenderState> {
   }
 }
 
+/** Le diagramme pour la visionneuse : tracé pour la largeur de la fenêtre, avec
+ *  les polices de l'aperçu (Pele mesure le texte avec elles). */
+function drawLarge(pele: PeleModule, source: string, inline: Element | null) {
+  const style = inline && getComputedStyle(inline);
+  const font = (name: string) => style?.getPropertyValue(name).trim() || undefined;
+  return pele.render(source, {
+    ...PELE_OPTIONS,
+    fontFamily: font("--pele-font"),
+    fontFamilyMono: font("--pele-font-mono"),
+    maxWidth: window.innerWidth - 2 * LARGE_MARGIN,
+  });
+}
+
 /**
  * Ref de rappel qui monte le diagramme dans l'élément et le démonte avec lui
- * (React 19 : la ref renvoie son nettoyage). Stable tant que pele/source/zoom
- * ne changent pas, donc les re-rendus de la liste ne remontent rien.
+ * (React 19 : la ref renvoie son nettoyage). Stable tant que pele et source ne
+ * changent pas, donc les re-rendus de la liste ne remontent rien.
  */
-function usePeleMount(
-  pele: PeleModule | null,
-  source: string,
-  zoom: MountOptions["zoom"],
-  onInvalid: () => void,
-) {
+function usePeleMount(pele: PeleModule | null, source: string, onInvalid: () => void) {
   return useCallback(
-    (el: HTMLDivElement | null) => {
+    (el: HTMLElement | null) => {
       if (!el || !pele) return;
       let mounted: ReturnType<PeleModule["mount"]> | null = null;
       try {
-        mounted = pele.mount(el, source, { ...PELE_OPTIONS, zoom, onError: onInvalid });
+        mounted = pele.mount(el, source, { ...PELE_OPTIONS, zoom: false, onError: onInvalid });
       } catch {
         onInvalid();
       }
@@ -77,7 +91,7 @@ function usePeleMount(
         el.replaceChildren();
       };
     },
-    [pele, source, zoom, onInvalid],
+    [pele, source, onInvalid],
   );
 }
 
@@ -97,8 +111,7 @@ type ViewMode = "diagram" | "code";
 export function MermaidBlock({ source, highlight }: MermaidBlockProps) {
   const [state, setState] = useState<RenderState>({ status: "loading" });
   const [mode, setMode] = useState<ViewMode>("diagram");
-  const [copied, setCopied] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const drawn = useRef<HTMLSpanElement | null>(null);
 
   // rendu initial / re-validation si le source change (guard "toujours monté").
   useEffect(() => {
@@ -114,54 +127,42 @@ export function MermaidBlock({ source, highlight }: MermaidBlockProps) {
 
   const markInvalid = useCallback(() => setState({ status: "invalid" }), []);
   const pele = state.status === "ready" ? state.pele : null;
-  const inlineRef = usePeleMount(pele, source, false, markInvalid);
-  const fullscreenRef = usePeleMount(pele, source, true, markInvalid);
-
-  const ready = state.status === "ready";
+  const mount = usePeleMount(pele, source, markInvalid);
+  const draw = useCallback((el: HTMLSpanElement | null) => { drawn.current = el; return mount(el); }, [mount]);
+  const shown = mode === "diagram" && pele != null;
 
   return (
     <div className="codeblock mermaid-block not-typeset">
       <div className="codeblock-bar">
-        <span className="codeblock-lang">mermaid</span>
+        {shown ? <span className="codeblock-name"><WorkflowIcon size={14} />{t("chat.diagram")}</span>
+          : <span className="codeblock-lang">mermaid</span>}
         <div className="codeblock-bar-actions">
-          {ready && (
-            <>
-              <Button
-                variant="ghost"
-                className="mermaid-toggle"
-                onClick={() => setMode((m) => (m === "diagram" ? "code" : "diagram"))}
-              >
-                {mode === "diagram" ? t("chat.mermaid-view-code") : t("chat.mermaid-view-diagram")}
-              </Button>
-              {mode === "diagram" && (
-                <IconButton
-                  className="codeblock-copy mermaid-expand"
-                  title={t("chat.mermaid-expand")}
-                  label={t("chat.mermaid-expand")}
-                  onClick={() => setExpanded(true)}
-                >
-                  <Maximize2Icon size={12} />
-                </IconButton>
-              )}
-            </>
+          {shown && (
+            <IconButton size="s" label={t("picture.enlarge")} title={t("picture.enlarge")}
+              onClick={() => {
+                const thumb = drawn.current?.closest<HTMLElement>("[data-picture]");
+                if (thumb) openPicture(thumb);
+              }}>
+              <Maximize2Icon size={14} />
+            </IconButton>
           )}
-          <IconButton
-            className={`codeblock-copy${copied ? " copied" : ""}`}
-            title={copied ? t("chat.output-copied") : t("chat.output-copy")}
-            label={copied ? t("chat.output-copied") : t("chat.output-copy")}
-            onClick={() => {
-              void navigator.clipboard.writeText(source).then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1200);
-              });
-            }}
-          >
-            <CopyIcon size={12} />
-          </IconButton>
+          {pele && (
+            <IconButton size="s" label={t("chat.view-code")} title={t("chat.view-code")} aria-pressed={mode === "code"}
+              onClick={() => setMode((m) => (m === "diagram" ? "code" : "diagram"))}>
+              <CodeIcon size={14} />
+            </IconButton>
+          )}
+          <CopyButton text={source} label={t("kernel.copy")} />
         </div>
       </div>
-      {mode === "diagram" && ready ? (
-        <div className="mermaid-svg-wrap" ref={inlineRef} />
+      {shown ? (
+        <PictureButton className="mermaid-svg-wrap" aria-label={t("chat.diagram-enlarge")} picture={{
+          name: t("chat.diagram"),
+          drawing: () => drawLarge(pele, source, drawn.current),
+          actions: () => <CopyButton text={source} label={t("kernel.copy")} size="m" />,
+        }}>
+          <span ref={draw} className="mermaid-svg" />
+        </PictureButton>
       ) : (
         <>
           <pre>
@@ -173,38 +174,6 @@ export function MermaidBlock({ source, highlight }: MermaidBlockProps) {
           {state.status === "invalid" && <div className="mermaid-invalid-note">{t("chat.mermaid-invalid")}</div>}
         </>
       )}
-      <Dialog open={expanded} onOpenChange={setExpanded}>
-        {ready ? (
-          <DialogContent
-            showCloseButton={false}
-            closeLabel={t("chat.mermaid-close-fullscreen")}
-            className="mermaid-fullscreen-dialog tw:fixed tw:flex tw:max-w-none tw:translate-x-0 tw:translate-y-0 tw:flex-col tw:gap-0 tw:p-0 tw:ring-0"
-            style={{
-              inset: 12,
-              top: 44,
-              left: 12,
-              width: "calc(100dvw - 24px)",
-              height: "calc(100dvh - 56px)",
-              maxWidth: "none",
-              transform: "none",
-              translate: "none",
-            }}
-          >
-            <DialogTitle className="tw:sr-only">{t("chat.mermaid-fullscreen-title")}</DialogTitle>
-            <div className="mermaid-fullscreen-toolbar">
-              <span className="codeblock-lang">mermaid</span>
-              <DialogClose
-                className="mermaid-fullscreen-close"
-                aria-label={t("chat.mermaid-close-fullscreen")}
-              >
-                <XIcon aria-hidden="true" />
-                <span className="tw:sr-only">{t("chat.mermaid-close-fullscreen")}</span>
-              </DialogClose>
-            </div>
-            <div className="mermaid-fullscreen-canvas" ref={fullscreenRef} />
-          </DialogContent>
-        ) : null}
-      </Dialog>
     </div>
   );
 }

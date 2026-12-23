@@ -67,6 +67,16 @@ pub const EXCLUDED_DIRECTORIES: &[&str] = &[
     ".terraform",
 ];
 
+/// Ce que la galerie écrit elle-même à la racine d'un projet. Ni un document de
+/// l'utilisateur, ni l'ouvrage d'un calcul qui tournait au même moment.
+pub const GALLERY_OWN_FILES: &[&str] = &["figures_index.html", "figures_data.json"];
+
+/// L'index de la galerie et ses données, plus son état (`.fig_state.json`, son
+/// verrou et ses copies de secours).
+pub fn is_gallery_own_file(name: &str) -> bool {
+    GALLERY_OWN_FILES.contains(&name) || name.starts_with(".fig_")
+}
+
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("path escapes project root")]

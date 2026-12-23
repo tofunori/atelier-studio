@@ -21,7 +21,9 @@ export function CompactTabsBench() {
         onClose: ids => setChats(items => items.filter(item => !ids.includes(item.id))) }} />
     <TopBarTabs tabs={files} activeTab={activeFile} onSelectTab={setActiveFile}
       onCloseTab={id => setFiles(items => items.filter(item => item.id !== id))} />
-    <div style={{ height: 420, display: "flex", minWidth: 0 }}>
+    {/* Le volet de l'atelier (App.css, .workspace-content-layer) : les surfaces
+        se règlent sur sa largeur. */}
+    <div style={{ height: 420, display: "flex", minWidth: 0, container: "pane / inline-size" }}>
       <BiblioSurface ws={null} projectRoot="/compact-tabs-bench" galleryUrl="" />
     </div>
   </div>;

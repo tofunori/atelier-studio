@@ -17,10 +17,12 @@ import { isStoppedTerminal, timelineRowKey } from "../../lib/chat/turnViewModel"
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { transitionScrollPolicy } from "../../lib/chat/scrollPolicy";
 import { loadSendMotion, sendMotion } from "../../lib/chat/sendMotion";
+import type { ClockFormat } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import { prefersReducedMotion, useReducedMotion } from "../../lib/motion";
 import { findTextRanges } from "../../lib/markRanges";
-import { parseAnnotationBlock, quoteEdges, type Mark, type ParsedAnnotations } from "../../lib/annotations";
+import { parseAnnotationBlock, type Mark } from "../../lib/annotations";
+import { AnnotatedBubble } from "./AnnotatedBubble";
 import { isValidSkill } from "./mentions";
 import {
   ChatEmptyState, UserTurn, StreamingText, AssistantText, ResultCapsule,
@@ -28,15 +30,14 @@ import {
 } from "./turns";
 import type { Review } from "./useReviews";
 import { ResearchHome, type ResearchHomeBundle } from "../ResearchHome";
-import { EditLine, ActivityCard, LiveThinking, Working, formatPermInput } from "./turnParts";
+import { EditLine, ActivityCard, LiveThinking, Working } from "./turnParts";
 import { deriveChangedFiles } from "./changedFiles";
 import { doublonsDePensee } from "../../lib/chat/thinkingDedup";
-import { highlightCode } from "./md";
 import { HarnessInteraction } from "./HarnessInteraction";
 import { SpecialistProposalCard } from "./SpecialistProposalCard";
 import { MemoryProposalCard } from "./MemoryProposalCard";
 import { ProposedPlanCard } from "./ProposedPlanCard";
-import { Button, RowButton, ScrollToBottomButton } from "../ui";
+import { CopyTextButton, RowButton, ScrollToBottomButton } from "../ui";
 import { activeMargeIndex, createMarkIndexCache, deriveMargeEntries, margeMode, sameMargeEntries, type MargeEntry } from "../../lib/marge";
 import type { Pin } from "../../lib/pins";
 import type { QaContext } from "../../lib/quickAskContext";
@@ -56,7 +57,7 @@ import type { DelegatedState, LinkedAgentSummary } from "../../lib/threadLinks";
 import { wsSend } from "../../lib/wsBus";
 import { Deferred, RenderBoundary } from "../RenderBoundary";
 import { TimelineStamp } from "./TimelineStamp";
-import { CheckIcon, ListChecksIcon, ShieldIcon, TriangleAlertIcon } from "lucide-react";
+import { CheckIcon, ListChecksIcon, TriangleAlertIcon } from "lucide-react";
 import { ActivityStep } from './ActivityBatch';
 import { activeTurnStatus } from './activeTurnStatus';
 // Carte de calcul (rare) : chargée à la première tâche proposée, hors de l'entrée.
@@ -78,6 +79,8 @@ const MAINTAIN_END_INSTANT = { animated: false } as const;
 // App.css, déplacé ici pour que LegendList le compte dans son contenu.
 const MESSAGES_VERTICAL_PADDING = { paddingTop: 24, paddingBottom: 8 } as const;
 
+type ClosingEvent = { event: Extract<AgentEvent, { kind: "done" }>; index: number };
+
 type RenderedItem =
   | ProjectedTimelineItem
   | { type: "actions"; actions: ToolAction[]; index: number; key: string }
@@ -90,7 +93,9 @@ export type TimelineVirtualItem =
   // rangée elle-même (pas par `item`, dont la forme vient de renderedEvents/
   // turnViewModel) pour rester un changement local à ce fichier ; sameVirtualRow
   // (virtualRows.ts) le compare explicitement pour qu'un flip invalide le cache.
-  | { type: "rendered"; key: string; item: RenderedItem; beforeActiveTail?: boolean }
+  // done : fin de tour qui suit directement une réponse — elle se lit dans la
+  // ligne de pied de cette réponse, pas dans une rangée à part.
+  | { type: "rendered"; key: string; item: RenderedItem; beforeActiveTail?: boolean; done?: ClosingEvent }
   | { type: "working"; key: "message-working" }
   // Statut vivant du tour quand aucune étape d'activité ne peut le porter
   // (réflexion seule, tout début de tour) : il vit DANS le flux, plus dans un
@@ -141,7 +146,7 @@ export type TimelineMsg = {
   setPasteView: (v: { name: string; text: string } | null) => void;
   commands: { name: string; source: string }[];
   defaults: {
-    timeFormat?: "system" | "24h" | "12h";
+    timeFormat?: ClockFormat;
     transcriptView?: "normal" | "reflexion" | "detaille" | "resume";
     displayTimestamps?: boolean;
   };
@@ -175,34 +180,6 @@ function tourACherche(events: AgentEvent[], index: number): boolean {
   }
   return false;
 }
-
-/** Bulle d'un tour annoté (D · Fil, 2026-11-14) : sans numéros, le passage
- *  en petit gris et un trait fin en coude qui descend vers la réplique. Un
- *  passage pris en cours de phrase s'ouvre ou se ferme par « … » (en CSS :
- *  le texte copié reste le passage). */
-function AnnotatedBubble({ parsed }: { parsed: ParsedAnnotations }) {
-  return (
-    <div className="anno-said">
-      <div className="anno-said-block">
-        {parsed.items.map((item, i) => {
-          const edges = quoteEdges(item.text);
-          return (
-            <div className="anno-said-item" key={i}>
-              <div className="anno-said-quote" title={item.text}>
-                <span className={`anno-said-text${edges.open ? " opens" : ""}${edges.close ? " closes" : ""}`}>{item.text}</span>
-              </div>
-              {item.note
-                ? <div className="anno-said-note">{item.note}</div>
-                : <div className="anno-said-note is-empty">{t("chat.annotation-mute")}</div>}
-            </div>
-          );
-        })}
-      </div>
-      {parsed.tail && <div className="anno-said-tail">{parsed.tail}</div>}
-    </div>
-  );
-}
-
 
 export function ChatTimeline(p: {
   thread: TimelineThread;
@@ -495,6 +472,13 @@ export function ChatTimeline(p: {
       if (item.type === "event" && delegatePlan.rows.get(item.index) === null) continue;
       // Carte d'un spécialiste : posée sous sa rangée (plus bas).
       if (item.type === "event" && attachedCards.has(item.index)) continue;
+      // Fin de tour juste après une réponse : une seule ligne de pied.
+      const last = rows[rows.length - 1];
+      if (item.type === "event" && item.event.kind === "done" && last?.type === "rendered"
+        && last.item.type === "event" && last.item.event.kind === "text") {
+        rows[rows.length - 1] = { ...last, done: { event: item.event, index: item.index } };
+        continue;
+      }
       rows.push({ type: "rendered", key: timelineRowKey(item), item });
       if (item.type === "event") {
         for (const card of cardsUnderRow.get(item.index) ?? []) rows.push({ type: "rendered", key: timelineRowKey(card), item: card });
@@ -558,7 +542,9 @@ export function ChatTimeline(p: {
   // ligne LiveThinking en cours — n'importe quelle valeur lue par renderItem
   // depuis cette fermeture doit être une dépendance ici, sinon LegendList
   // réutilise l'identité de la rangée et fige la lecture (thought périmé).
+  const firstRowKey = virtualItems[0]?.key ?? null;
   const listExtraData = React.useMemo(() => ({
+    firstRowKey,
     editing,
     openFolds,
     toolDetails,
@@ -573,7 +559,7 @@ export function ChatTimeline(p: {
     activeStatusLabel: activeStatus?.label ?? null,
     delegateKey,
     delegatePlan,
-  }), [editing, openFolds, toolDetails, thinkingCollapsed, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, lastThinkingIndex, activeStepKey, activeStatus?.label, delegateKey, delegatePlan]);
+  }), [firstRowKey, editing, openFolds, toolDetails, thinkingCollapsed, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, lastThinkingIndex, activeStepKey, activeStatus?.label, delegateKey, delegatePlan]);
   // Marge annotée : dérivée des événements déjà projetés. L'ancienne référence
   // est conservée quand la marge ne change pas (les deltas de stream ne créent
   // jamais d'entrée) — même discipline d'identité que listExtraData.
@@ -857,6 +843,24 @@ export function ChatTimeline(p: {
     return () => window.clearInterval(id);
   }, [autoFollow, messagesRef, workingSince]);
 
+  // À l'ouverture d'un fil, la dernière carte grandit encore (fichiers lus
+  // ≈ 300 ms après) et LegendList ne suivait que six fois sur dix : le fil
+  // s'ouvrait 60 px trop haut, ses fichiers cachés sous le compositeur
+  // (2026-12-22). On ne suit que si la lecture était restée tout en bas.
+  React.useEffect(() => {
+    const native = messagesRef.current;
+    if (!native || !hasTimelineEvents) return;
+    let height = native.scrollHeight;
+    const observer = new ResizeObserver(() => {
+      const wasAtEnd = Math.abs(height - native.clientHeight - native.scrollTop) <= 2;
+      if (wasAtEnd && native.scrollHeight > height) native.scrollTop = native.scrollHeight;
+      height = native.scrollHeight;
+    });
+    for (const child of native.children) observer.observe(child);
+    const stop = window.setTimeout(() => observer.disconnect(), 5000);
+    return () => { window.clearTimeout(stop); observer.disconnect(); };
+  }, [hasTimelineEvents, messagesRef, threadId]);
+
   // Envoi (« B · Envol », 2026-11-09). La bulle optimiste naissait sous le
   // composeur ; maintainScrollAtEnd ne la suivait pas et seul le filet
   // ci-dessus la rattrapait ≈ 600 ms après Entrée, le bouton « Aller en bas »
@@ -1008,9 +1012,12 @@ export function ChatTimeline(p: {
           // before-active-tail : posée par virtualItems (adjacence à
           // active-turn-tail) — remplace les deux :has() d'App.css ~216.
           const beforeActiveTail = row.type === "rendered" && row.beforeActiveTail === true;
+          // Un message de la personne ouvre un tour : plus d'air AVANT lui
+          // qu'entre lui et sa réponse. La première rangée n'a rien au-dessus.
+          const opensTurn = item.type === "event" && item.event.kind === "user";
           return (
           <div
-            className={`timeline-virtual-row${isLiveStream ? " is-live-stream" : ""}${beforeActiveTail ? " before-active-tail" : ""}`}
+            className={`timeline-virtual-row${isLiveStream ? " is-live-stream" : ""}${beforeActiveTail ? " before-active-tail" : ""}${opensTurn ? " opens-turn" : ""}${opensTurn && row.key === firstRowKey ? " is-first" : ""}`}
             id={messageId}
             data-message-id={messageId}
           >
@@ -1151,22 +1158,28 @@ export function ChatTimeline(p: {
             );
           if (e.kind === "streaming")
             return <StreamingText key={i} text={e.text} threadId={threadId} working={workingSince != null} streamKey={`${threadId ?? "home"}:${item.key}`} />;
-          if (e.kind === "text")
+          if (e.kind === "text") {
+            const closing = row.type === "rendered" ? row.done : undefined;
+            const isLastDone = closing != null && closing.index === lastDoneIndex;
             return (
-              <React.Fragment key={i}>
-                <AssistantText
-                  event={e}
-                  showActions={activeMessageStart == null || activeMessageEnd == null || i < activeMessageStart || i >= activeMessageEnd}
-                  index={i}
-                  streamKey={`${threadId ?? "home"}:${item.key}`}
-                  timeFormat={defaults.timeFormat}
-                  pinned={pins.some((c) => c.index === i)}
-                  onFork={onFork}
-                  onTogglePin={onTogglePin}
-                />
+              <AssistantText
+                key={i}
+                event={e}
+                showActions={activeMessageStart == null || activeMessageEnd == null || i < activeMessageStart || i >= activeMessageEnd}
+                index={i}
+                streamKey={`${threadId ?? "home"}:${item.key}`}
+                timeFormat={defaults.timeFormat}
+                pinned={pins.some((c) => c.index === i)}
+                onFork={onFork}
+                onTogglePin={onTogglePin}
+                closing={closing ? { event: closing.event, isLastDone, threadId,
+                  changedFiles: isLastDone ? lastDoneChangedFiles : undefined } : null}
+              >
                 {tourACherche(events, i) ? <SourcesCard markdown={e.text} /> : null}
-              </React.Fragment>
+                {closing ? reviewLine(closing.event) : null}
+              </AssistantText>
             );
+          }
           if ((e.kind === "thinking_live" || e.kind === "thinking") && (doublonsPensee.has(i) || penseeMasquee))
             return null;
           if (e.kind === "thinking_live" || e.kind === "thinking") {
@@ -1189,31 +1202,6 @@ export function ChatTimeline(p: {
           }
           if (e.kind === "activity")
             return <ActivityCard key={e.id} event={e} live={workingSince != null && e.status === "running"} />;
-          if (e.kind === "permission")
-            return (
-              <div key={i} className={`perm-card ${e.answered != null ? "answered" : ""}`}>
-                <div className="perm-head">
-                  <ShieldIcon size={14} />
-                  <span>{t("perm.ask", { tool: e.toolName })}</span>
-                </div>
-                {e.input ? (() => {
-                  const { lang, text } = formatPermInput(e.toolName, e.input);
-                  return lang ? (
-                    <pre className="perm-input"><code className="hljs" dangerouslySetInnerHTML={{ __html: highlightCode(text, lang) }} /></pre>
-                  ) : (
-                    <pre className="perm-input">{text}</pre>
-                  );
-                })() : null}
-                {e.answered == null ? (
-                  <div className="perm-actions">
-                    <Button variant="primary" className="perm-allow" onClick={() => window.dispatchEvent(new CustomEvent("permission-answer", { detail: { threadId: threadId, requestId: e.requestId, allow: true } }))}>{t("perm.allow")}</Button>
-                    <Button variant="secondary" className="perm-deny" onClick={() => window.dispatchEvent(new CustomEvent("permission-answer", { detail: { threadId: threadId, requestId: e.requestId, allow: false } }))}>{t("perm.deny")}</Button>
-                  </div>
-                ) : (
-                  <div className="perm-verdict">{e.answered ? t("perm.allowed") : t("perm.denied")}</div>
-                )}
-              </div>
-            );
           if (e.kind === "interaction")
             return <HarnessInteraction key={e.requestId} event={e} threadId={threadId} />;
           if (e.kind === "proposed_plan")
@@ -1416,13 +1404,6 @@ export function ChatTimeline(p: {
 function ChatErrorRow({ message }: { message: string }) {
   const [title, ...rest] = message.split("\n");
   const detail = rest.join("\n").trim();
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void navigator.clipboard?.writeText(message).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    }).catch(() => {});
-  };
   return (
     <div className="error chat-error" role="alert">
       <TriangleAlertIcon size={14} className="chat-error-icon" />
@@ -1435,9 +1416,7 @@ function ChatErrorRow({ message }: { message: string }) {
           </details>
         )}
       </div>
-      <Button variant="ghost" size="sm" className="chat-error-copy" onClick={copy}>
-        {copied ? t("chat.error-copied") : t("chat.error-copy")}
-      </Button>
+      <CopyTextButton variant="ghost" size="sm" className="chat-error-copy" text={message} label={t("chat.error-copy")} />
     </div>
   );
 }

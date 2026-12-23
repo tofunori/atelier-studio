@@ -1160,7 +1160,7 @@ pub async fn reflow(
             }
             return Ok(None);
         }
-        Err("PDF modifié pendant l'analyse — réessayez".into())
+        Err("PDF modifié pendant l'analyse : réessaie".into())
     })
     .await;
     match result {

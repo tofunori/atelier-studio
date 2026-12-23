@@ -15,8 +15,8 @@
 // pendant la transition — à retirer quand plus aucun binaire legacy ne tourne.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { t } from "../../lib/i18n";
 import { clearPendingPassageOpen, consumePendingPassageOpen } from "../../lib/pendingPassageOpen";
+import { strings } from "./biblioModel";
 import { CATALOG_LIMIT, filterItems, sortItems } from "./filter";
 import type {
   FilterMode,
@@ -52,40 +52,34 @@ function saveState(state: { key: string | null; filter: FilterMode; collectionId
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
 
+/** Ce qui empêche de montrer la bibliothèque, et ce qui peut y remédier :
+ *  redemander, ou indiquer dans les Réglages où est Zotero. */
+export type BiblioError = { text: string; fix?: "retry" | "settings" };
+
 /** Codes d'erreur du serveur → message lisible ; le reste passe tel quel.
  *  `zotero-introuvable` : aucun zotero.sqlite dans le dossier résolu (Zotero
  *  absent, ou installé ailleurs que ~/Zotero). */
-export function zoteroErrorMessage(error: string | null | undefined): string | null {
+function serverError(error: string | undefined): BiblioError | null {
   if (!error) return null;
-  if (error === "zotero-introuvable") return t("biblio.zotero-missing");
-  return error;
+  if (error === "zotero-introuvable") return { text: strings().zoteroMissing, fix: "settings" };
+  return { text: error, fix: "retry" };
 }
 
 export function summarizeZoteroAddResults(results: ZoteroAddResult[]): string | null {
+  const s = strings();
+  const count = (error: string) => results.filter((result) => result.error === error).length;
   const ok = results.filter((result) => result.ok).length;
-  const duplicates = results.filter((result) => result.error === "duplicate");
-  const zoteroOff = results.some((result) => result.error === "zotero-off");
-  const zoteroTimeout = results.some((result) => result.error === "zotero-timeout");
-  const failed = results.filter(
-    (result) => !result.ok
-      && result.error !== "duplicate"
-      && result.error !== "zotero-off"
-      && result.error !== "zotero-timeout",
-  ).length;
-  const parts: string[] = [];
-  if (ok) parts.push(t("biblio.add-done", { count: ok }));
-  if (duplicates.length === 1) {
-    parts.push(t("biblio.add-dup-one", { title: (duplicates[0].match ?? duplicates[0].name).slice(0, 60) }));
-  } else if (duplicates.length > 1) {
-    parts.push(t("biblio.add-dup", { count: duplicates.length }));
-  }
-  if (zoteroOff) parts.push(t("biblio.add-zotero-off"));
-  if (zoteroTimeout) parts.push(t("biblio.add-zotero-timeout"));
-  if (failed) parts.push(t("biblio.add-failed", { count: failed }));
-  return parts.join(" · ") || null;
+  const duplicate = results.find((result) => result.error === "duplicate");
+  const duplicates = count("duplicate");
+  const failed = results.length - ok - duplicates - count("zotero-off") - count("zotero-timeout");
+  return [
+    ok > 0 && s.added(ok),
+    duplicate && (duplicates === 1 ? s.duplicate((duplicate.match ?? duplicate.name).slice(0, 60)) : s.duplicates(duplicates)),
+    count("zotero-off") > 0 && s.zoteroOff,
+    count("zotero-timeout") > 0 && s.zoteroTimeout,
+    failed > 0 && s.addFailed(failed),
+  ].filter(Boolean).join(" · ") || null;
 }
-
-export type BiblioList = ReturnType<typeof useBiblioList>;
 
 export function useBiblioList({ ws, openReader }: { ws: WebSocket | null; openReader: () => void }) {
   const persisted = useMemo(loadState, []);
@@ -98,7 +92,11 @@ export function useBiblioList({ ws, openReader }: { ws: WebSocket | null; openRe
   const [collectionId, setCollectionId] = useState<string | null>(persisted.collectionId);
   const [selectedKey, setSelectedKey] = useState<string | null>(persisted.key);
   const [passageTarget, setPassageTarget] = useState<PassageTarget | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<BiblioError | null>(null);
+  // « Réessayer » : redemande le catalogue de la portée.
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  const dismissError = useCallback(() => setError(null), []);
   const [adding, setAdding] = useState(false);
   const [addNote, setAddNote] = useState<string | null>(null);
   const requestTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -230,14 +228,14 @@ export function useBiblioList({ ws, openReader }: { ws: WebSocket | null; openRe
         && Number(msg.requestId) !== pendingRequest.current) return;
       if (requestTimer.current) clearTimeout(requestTimer.current);
       setLoading(false);
-      setError(zoteroErrorMessage(msg.error));
+      setError(serverError(msg.error));
       const next = msg.items ?? [];
       setItems(next);
       setServerFallback(next.length >= CATALOG_LIMIT);
     };
     const onCollections = (e: Event) => {
       const msg = (e as CustomEvent).detail as { collections: ZoteroCollection[]; error?: string };
-      if (msg.error) setError(zoteroErrorMessage(msg.error));
+      if (msg.error) setError(serverError(msg.error));
       setCollections(msg.collections ?? []);
     };
     // Favori : la bascule est optimiste ; si le backend répond ok:false on
@@ -251,7 +249,7 @@ export function useBiblioList({ ws, openReader }: { ws: WebSocket | null; openRe
         if (previous !== undefined) {
           setItems((prev) => prev.map((item) => (item.key === msg.key ? { ...item, fav: previous } : item)));
         }
-        setError(msg.error ? t("biblio.fav-failed-detail", { error: msg.error }) : t("biblio.fav-failed"));
+        setError({ text: strings().favFailed(msg.error) });
         return;
       }
       setItems((prev) => prev.map((item) => (item.key === msg.key ? { ...item, fav: msg.fav } : item)));
@@ -296,7 +294,7 @@ export function useBiblioList({ ws, openReader }: { ws: WebSocket | null; openRe
 
   useEffect(() => {
     send(ws, { type: "zoteroCollections" });
-  }, [ws]);
+  }, [ws, attempt]);
 
   // Chargement du CATALOGUE de la portée : une seule fois à l'ouverture, puis
   // à chaque changement de collection / favoris / cible de passage. La saisie
@@ -306,7 +304,7 @@ export function useBiblioList({ ws, openReader }: { ws: WebSocket | null; openRe
       if (requestTimer.current) clearTimeout(requestTimer.current);
       if (ws?.readyState !== WebSocket.OPEN) {
         setLoading(false);
-        setError(t("biblio.offline"));
+        setError({ text: strings().offline });
         return;
       }
       setLoading(true);
@@ -314,12 +312,12 @@ export function useBiblioList({ ws, openReader }: { ws: WebSocket | null; openRe
       sendScoped(ws, passageTarget?.key ?? "");
       requestTimer.current = setTimeout(() => {
         setLoading(false);
-        setError(t("biblio.timeout"));
+        setError({ text: strings().timeout, fix: "retry" });
       }, 15000);
     };
     const disconnected = () => {
       setLoading(false);
-      setError(t("biblio.offline"));
+      setError({ text: strings().offline });
     };
     request();
     ws?.addEventListener?.("open", request);
@@ -329,7 +327,7 @@ export function useBiblioList({ ws, openReader }: { ws: WebSocket | null; openRe
       ws?.removeEventListener?.("open", request);
       ws?.removeEventListener?.("close", disconnected);
     };
-  }, [ws, filter, collectionId, passageTarget, sendScoped]);
+  }, [ws, filter, collectionId, passageTarget, sendScoped, attempt]);
 
   // Repli serveur : uniquement quand la portée dépasse le plafond du
   // catalogue — sinon la saisie ne touche JAMAIS au réseau.
@@ -367,13 +365,12 @@ export function useBiblioList({ ws, openReader }: { ws: WebSocket | null; openRe
 
   return {
     search, setSearch, query,
-    items, visibleItems, collections,
+    items, scopedItems, visibleItems, collections,
     filter, setFilter, collectionId, setCollectionId,
     selectedKey, setSelectedKey, selected,
-    passageTarget, setPassageTarget, applyPassageTarget,
-    loading, error, setError,
+    passageTarget, setPassageTarget,
+    loading, error, retry, dismissError,
     pdfOnly, togglePdfOnly, sortBy, changeSort,
     toggleFav, adding, addNote, addPdfs,
-    serverFallback,
   };
 }

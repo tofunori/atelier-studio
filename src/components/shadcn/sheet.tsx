@@ -27,7 +27,7 @@ function SheetOverlay({ className, ...props }: SheetPrimitive.Backdrop.Props) {
     <SheetPrimitive.Backdrop
       data-slot="sheet-overlay"
       className={cn(
-        "tw:fixed tw:inset-0 tw:z-[var(--z-modal)] tw:bg-[var(--scrim)] tw:duration-[var(--motion-panel)] tw:supports-backdrop-filter:backdrop-blur-xs",
+        "tw:fixed tw:inset-0 tw:z-[var(--z-modal)] tw:bg-[var(--scrim)] tw:duration-[var(--motion-panel)]",
         className
       )}
       {...props}

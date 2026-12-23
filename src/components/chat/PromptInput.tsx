@@ -1,16 +1,21 @@
 // PromptInput (plan 015, slice 5) : liste de suggestions + zone de saisie
 // (backdrop de pilules, textarea, raccourcis, IME). JSX déplacé verbatim depuis
 // le composer de Chat.tsx — l'état (texte, suggestions) reste chez l'appelant.
-import React, { type MutableRefObject } from "react";
+import React, { useEffect, useRef, type MutableRefObject } from "react";
+import { BotIcon, ChartSplineIcon, PlugIcon } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { readPastedImages } from "../../lib/pastedImages";
+import { ProviderIcon } from "../icons";
 import { FileTypeIcon } from "./toolPresentation";
-import { mentionLabel, isValidSkill } from "./mentions";
+import { ANY_MENTION, isValidSkill, MENTION_PILL, mentionLabel, PILLS } from "./mentions";
 import { InputGroupTextarea } from "../shadcn/input-group";
 
 export type Suggestion = {
   label: string;
   insert: string;
+  /** Ce qui situe la rangée, écrit juste après le nom (dossier, portée). */
   hint?: string;
+  /** « provider:claude », « bot », « plugin », « chart », ou une extension de fichier. */
   icon?: string;
   section?: string;
   keep?: boolean;
@@ -19,18 +24,29 @@ export type Suggestion = {
   attachZoteroKey?: string;
 };
 
+function SuggestionIcon({ icon }: { icon: string }) {
+  if (icon.startsWith("provider:")) return <span className="fglyph"><ProviderIcon provider={icon.slice(9)} size={14} /></span>;
+  const Glyph = icon === "bot" ? BotIcon : icon === "plugin" ? PlugIcon : icon === "chart" ? ChartSplineIcon : null;
+  return Glyph ? <span className="fglyph"><Glyph size={14} /></span> : <FileTypeIcon ext={icon} />;
+}
+
 export function SuggestionsList(p: {
   suggestions: Suggestion[];
   selIdx: number;
   applySuggestion: (s: Suggestion) => void;
 }) {
   const { suggestions, selIdx, applySuggestion } = p;
+  const listRef = useRef<HTMLUListElement>(null);
+  // la rangée choisie au clavier reste visible dans une liste qui défile
+  useEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [selIdx, suggestions.length]);
   return (
     <>
         {suggestions.length > 0 && (
-          <ul className="suggest" role="listbox" aria-label="Suggestions">
+          <ul className="suggest" role="listbox" aria-label="Suggestions" ref={listRef}>
             {suggestions.map((s, i) => (
-              <React.Fragment key={s.insert + s.label}>
+              <React.Fragment key={`${s.section ?? ""}/${s.insert}${s.label}`}>
                 {s.section && (i === 0 || suggestions[i - 1].section !== s.section) && (
                   <li className="suggest-section" role="presentation">{s.section}</li>
                 )}
@@ -43,10 +59,8 @@ export function SuggestionsList(p: {
                     applySuggestion(s);
                   }}
                 >
-                  <span className="suggest-main">
-                    {s.icon && <FileTypeIcon ext={s.icon} />}
-                    <b>{s.label}</b>
-                  </span>
+                  {s.icon && <SuggestionIcon icon={s.icon} />}
+                  <b>{s.label}</b>
                   {s.hint && <span className="hint">{s.hint}</span>}
                 </li>
               </React.Fragment>
@@ -79,16 +93,16 @@ export function PromptTextarea(p: {
         <div className={`ta-wrap ${(() => {
           const m = /(^|\s)(\/[\w:-]+)/.exec(text);
           if (m && isValidSkill(m[2], p.commands)) return "slash-active";
-          if (/(^|\s)@[\w./:-]+/.test(text)) return "slash-active";
+          if (ANY_MENTION.test(text)) return "slash-active";
           return "";
         })()}`}>
         <div className="ta-backdrop" data-not-typeset aria-hidden="true">
           {(() => {
             // pilules : /skill (début OU plein texte) et mentions @fichier
-            const parts = text.split(/((?:^|\s)@[\w./:-]+|(?:^|\s)\/[\w:-]+)/g);
+            const parts = text.split(PILLS);
             if (parts.length > 1) {
               return parts.map((seg, k) => {
-                const ma = /^(\s?)(@[\w./:-]+)$/.exec(seg);
+                const ma = MENTION_PILL.exec(seg);
                 if (ma) return <React.Fragment key={k}>{ma[1]}<span className="at-mention">{mentionLabel(ma[2])}</span></React.Fragment>;
                 const ms = /^(\s?)(\/[\w:-]+)$/.exec(seg);
                 if (ms && isValidSkill(ms[2], p.commands))
@@ -116,16 +130,9 @@ export function PromptTextarea(p: {
             if (bd) bd.scrollTop = e.currentTarget.scrollTop;
           }}
           onPaste={(e) => {
-            for (const item of e.clipboardData.items) {
-              if (item.type.startsWith("image/")) {
-                e.preventDefault();
-                const file = item.getAsFile();
-                if (!file) continue;
-                const reader = new FileReader();
-                reader.onload = () => p.onPasteImage(String(reader.result));
-                reader.readAsDataURL(file);
-                return;
-              }
+            if (readPastedImages(e.clipboardData, p.onPasteImage)) {
+              e.preventDefault();
+              return;
             }
             // long collage de texte → chip compact au lieu de gonfler le champ
             const pasted = e.clipboardData.getData("text/plain");

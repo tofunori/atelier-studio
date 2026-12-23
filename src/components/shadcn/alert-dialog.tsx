@@ -1,6 +1,5 @@
 import * as React from "react"
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog"
-import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/shadcn/button"
@@ -29,7 +28,7 @@ function AlertDialogOverlay({
     <AlertDialogPrimitive.Backdrop
       data-slot="alert-dialog-overlay"
       className={cn(
-        "tw:fixed tw:inset-0 tw:isolate tw:z-[var(--z-modal)] tw:bg-[var(--scrim)] tw:duration-[var(--motion-fast)] tw:supports-backdrop-filter:backdrop-blur-xs",
+        "tw:fixed tw:inset-0 tw:isolate tw:z-[var(--z-modal)] tw:bg-[var(--scrim)] tw:duration-[var(--motion-fast)]",
         className
       )}
       {...props}
@@ -37,25 +36,27 @@ function AlertDialogOverlay({
   )
 }
 
+/** Centré par le même cadre que `DialogContent`. */
 function AlertDialogContent({
   className,
-  size = "default",
   ...props
-}: AlertDialogPrimitive.Popup.Props & {
-  size?: "default" | "sm"
-}) {
+}: AlertDialogPrimitive.Popup.Props) {
   return (
     <AlertDialogPortal>
       <AlertDialogOverlay />
-      <AlertDialogPrimitive.Popup
-        data-slot="alert-dialog-content"
-        data-size={size}
-        className={cn(
-          "tw:group/alert-dialog-content tw:fixed tw:top-1/2 tw:left-1/2 tw:z-[var(--z-modal)] tw:grid tw:w-full tw:-translate-x-1/2 tw:-translate-y-1/2 tw:gap-4 tw:rounded-[var(--radius-surface)] tw:bg-popover tw:p-4 tw:text-popover-foreground tw:ring-1 tw:ring-foreground/10 tw:duration-[var(--motion-fast)] tw:outline-none tw:data-[size=default]:max-w-xs tw:data-[size=sm]:max-w-xs tw:data-[size=default]:sm:max-w-sm",
-          className
-        )}
-        {...props}
-      />
+      <AlertDialogPrimitive.Viewport
+        data-slot="alert-dialog-viewport"
+        className="tw:fixed tw:inset-0 tw:z-[var(--z-modal)] tw:flex tw:items-center tw:justify-center tw:overflow-hidden tw:p-6"
+      >
+        <AlertDialogPrimitive.Popup
+          data-slot="alert-dialog-content"
+          className={cn(
+            "tw:relative tw:grid tw:max-h-full tw:min-h-0 tw:w-full tw:max-w-[400px] tw:gap-4 tw:rounded-[var(--radius-surface)] tw:bg-popover tw:p-5 tw:text-[length:var(--fs-body-s)] tw:text-popover-foreground tw:shadow-[var(--elevation-overlay)] tw:duration-[var(--motion-fast)] tw:outline-none",
+            className
+          )}
+          {...props}
+        />
+      </AlertDialogPrimitive.Viewport>
     </AlertDialogPortal>
   )
 }
@@ -67,71 +68,29 @@ function AlertDialogHeader({
   return (
     <div
       data-slot="alert-dialog-header"
-      className={cn(
-        "tw:grid tw:grid-rows-[auto_1fr] tw:place-items-center tw:gap-1.5 tw:text-center tw:sm:group-data-[size=default]/alert-dialog-content:place-items-start tw:sm:group-data-[size=default]/alert-dialog-content:text-left",
-        className
-      )}
+      className={cn("tw:flex tw:flex-col tw:gap-1", className)}
       {...props}
     />
   )
 }
 
-const alertDialogFooterVariants = cva(
-  "tw:flex tw:flex-col-reverse tw:gap-2 tw:sm:flex-row tw:sm:justify-end",
-  {
-    variants: {
-      variant: {
-        default:
-          "tw:-mx-4 tw:-mb-4 tw:rounded-b-[var(--radius-surface)] tw:border-t tw:bg-muted/50 tw:p-4",
-        plain: "tw:pt-1",
-      },
-    },
-    defaultVariants: {
-      variant: "plain",
-    },
-  }
-)
-
+/** Même pied que les autres fenêtres : à droite, renoncer sans fond puis agir
+ *  avec ; à gauche, `start`, une autre réponse. */
 function AlertDialogFooter({
   className,
-  variant = "plain",
+  start,
+  children,
   ...props
-}: React.ComponentProps<"div"> & VariantProps<typeof alertDialogFooterVariants>) {
+}: React.ComponentProps<"div"> & { start?: React.ReactNode }) {
   return (
     <div
       data-slot="alert-dialog-footer"
-      className={cn(alertDialogFooterVariants({ variant }), className)}
+      className={cn("tw:flex tw:flex-wrap tw:items-center tw:justify-end tw:gap-2", className)}
       {...props}
-    />
-  )
-}
-
-const alertDialogMediaVariants = cva(
-  "tw:mb-2 tw:inline-flex tw:size-10 tw:items-center tw:justify-center tw:rounded-[var(--radius-control)] tw:sm:group-data-[size=default]/alert-dialog-content:row-span-2 tw:*:[svg:not([class*=size-])]:size-6",
-  {
-    variants: {
-      variant: {
-        default: "tw:bg-muted",
-        destructive: "tw:bg-destructive/10 tw:text-destructive",
-      },
-    },
-    defaultVariants: {
-      variant: "default",
-    },
-  }
-)
-
-function AlertDialogMedia({
-  className,
-  variant = "default",
-  ...props
-}: React.ComponentProps<"div"> & VariantProps<typeof alertDialogMediaVariants>) {
-  return (
-    <div
-      data-slot="alert-dialog-media"
-      className={cn(alertDialogMediaVariants({ variant }), className)}
-      {...props}
-    />
+    >
+      {start && <div className="tw:mr-auto tw:flex tw:min-w-0 tw:items-center tw:[&>button:first-child]:-ml-3">{start}</div>}
+      {children}
+    </div>
   )
 }
 
@@ -143,7 +102,7 @@ function AlertDialogTitle({
     <AlertDialogPrimitive.Title
       data-slot="alert-dialog-title"
       className={cn(
-        "tw:text-[length:var(--fs-title)] tw:font-semibold tw:leading-[1.3] tw:tracking-[-0.01em] tw:sm:group-data-[size=default]/alert-dialog-content:group-has-data-[slot=alert-dialog-media]/alert-dialog-content:col-start-2",
+        "tw:text-[length:var(--fs-title)] tw:font-semibold tw:leading-[1.3] tw:tracking-[-0.01em]",
         className
       )}
       {...props}
@@ -159,7 +118,7 @@ function AlertDialogDescription({
     <AlertDialogPrimitive.Description
       data-slot="alert-dialog-description"
       className={cn(
-        "tw:text-[length:var(--fs-body-s)] tw:text-balance tw:text-muted-foreground tw:md:text-pretty tw:*:[a]:underline tw:*:[a]:underline-offset-3 tw:*:[a]:hover:text-foreground",
+        "tw:text-[length:var(--fs-body-s)] tw:leading-[1.5] tw:text-pretty tw:text-muted-foreground tw:*:[a]:underline tw:*:[a]:underline-offset-3 tw:*:[a]:hover:text-foreground",
         className
       )}
       {...props}
@@ -182,7 +141,7 @@ function AlertDialogAction({
 
 function AlertDialogCancel({
   className,
-  variant = "secondary",
+  variant = "ghost",
   size = "default",
   ...props
 }: AlertDialogPrimitive.Close.Props &
@@ -205,7 +164,6 @@ export {
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
-  AlertDialogMedia,
   AlertDialogOverlay,
   AlertDialogPortal,
   AlertDialogTitle,

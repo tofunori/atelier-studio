@@ -5,7 +5,7 @@
 // plus grandes pour s'aligner sur les icônes Chats/Surlignés du rail (19px).
 import { BookIcon, BranchIcon } from "./icons";
 
-import { BookMarkedIcon, BracketsIcon, ClockIcon, FileTextIcon, GalleryVerticalEndIcon, GlobeIcon, HistoryIcon, LayoutGridIcon, PinIcon, SparklesIcon, SquareTerminalIcon } from "lucide-react";
+import { BookMarkedIcon, BracketsIcon, FileTextIcon, GalleryVerticalEndIcon, GaugeIcon, GlobeIcon, HistoryIcon, LayoutGridIcon, PinIcon, SparklesIcon, SquareTerminalIcon } from "lucide-react";
 export type Surface = "atelier" | "browser" | "terminal" | "git" | "historique" | "resultats" | "biblio" | "connaissances" | "generateur" | "calculs" | "preuves" | "noyau" | "documents";
 
 export const SURFACES: {
@@ -89,11 +89,12 @@ export const SURFACES: {
   },
   {
     // Calculs (plan 2026-09-06) : cadran — calculs longs local/NAS/Slurm,
-    // dont l'ancienne surface Narval devient la « vue Slurm ».
+    // dont l'ancienne surface Narval devient la « vue Slurm ». L'horloge, elle,
+    // dit « automatisation ».
     id: "calculs",
     labelKey: "atelier.calculs",
     icon: (
-      <ClockIcon size={19} />
+      <GaugeIcon size={19} />
     ),
   },
   {

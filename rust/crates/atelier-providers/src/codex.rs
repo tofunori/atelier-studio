@@ -1461,7 +1461,7 @@ impl Provider for CodexProvider {
         let turns = history.pointer("/thread/turns").and_then(Value::as_array)
             .ok_or("Historique Codex indisponible")?;
         if turns.iter().any(|turn| turn["status"] == "inProgress") {
-            return Err("Codex répond encore : réessayez après son arrêt".into());
+            return Err("Codex répond encore : réessaie après son arrêt".into());
         }
         let target = if let Some(native_id) = native_turn_id {
             turns.iter().position(|turn| turn["id"] == native_id)

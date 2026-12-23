@@ -75,17 +75,26 @@ export function imageTabLiveContext(tab: { url: string; title: string; projectRo
   return { path, name: rel.split("/").pop() ?? tab.title, kind: "figure" };
 }
 
+/** Adresse d'un DOI, que Zotero garde nu ou déjà précédé de doi.org. */
+export function doiUrl(doi?: string): string | undefined {
+  const bare = doi?.trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, "");
+  return bare ? `https://doi.org/${bare}` : undefined;
+}
+
 /** Fiche d'article de la bibliothèque (Zotero) → contexte « article ». */
 export function articleLiveContext(item: { key: string; title: string; creators: string; year: string; doi?: string }): LiveContext {
-  const authors = item.creators.split(/\s*;\s*/).filter(Boolean);
+  // Le serveur rend des noms seuls (« Ryan, Hubbard ») ; une fiche peut aussi
+  // porter des initiales (« Ryan, J.; Hubbard, A. »), qui ne font pas un auteur.
+  const authors = item.creators.split(item.creators.includes(";") ? ";" : ",").map((name) => name.trim())
+    .filter((name) => name && !/^(\p{Lu}\.[\s-]?)+$/u.test(name));
   const first = (authors[0] ?? "").split(",")[0].trim();
   const name = [first ? `${first}${authors.length > 1 ? " et al." : ""}` : "", item.year].filter(Boolean).join(" ")
     || item.title.slice(0, 80) || item.key;
-  const doi = item.doi?.trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, "");
+  const url = doiUrl(item.doi);
   return {
     path: `zotero/${item.key}`, name, kind: "article",
     ...(item.title ? { title: item.title.slice(0, 300) } : {}),
-    ...(doi ? { url: `https://doi.org/${doi}` } : {}),
+    ...(url ? { url } : {}),
   };
 }
 

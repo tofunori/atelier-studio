@@ -14,7 +14,7 @@ describe("nom du projet", () => {
     renderUi(<ProjectHeader mode="project" name="Chapitre1-Albedo" root="/p/Albedo" query=""
       onQueryChange={() => {}} onNew={() => {}} onOpenResume={() => {}}
       onProjectSettings={settings} switchMenu={menu} />);
-    fireEvent.click(screen.getByRole("button", { name: /Chapitre1-Albedo — Changer de projet/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Chapitre1-Albedo · Changer de projet/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Chapitre2-Feux" }));
     expect(menu.onSelect).toHaveBeenCalledWith("/p/Feux");
     fireEvent.click(screen.getByRole("button", { name: /Changer de projet/ }));

@@ -146,6 +146,13 @@ export function createCsvViewController(options: CsvViewOptions): CsvViewControl
     empty.style.display = headers.length ? "none" : "block";
     table.style.display = headers.length ? "table" : "none";
     if (headers.length) {
+      // Une colonne de nombres aligne son titre avec ses nombres, à droite.
+      const numeric = headers.map((_, column) => {
+        const kinds = shown.slice(0, 80)
+          .map((item) => options.toolkit.classify(item.cells[column] || ""))
+          .filter((kind) => kind !== "empty");
+        return kinds.length > 0 && kinds.every((kind) => kind === "number");
+      });
       const row = doc.createElement("tr");
       row.dataset.line = "1";
       const corner = doc.createElement("th");
@@ -155,6 +162,7 @@ export function createCsvViewController(options: CsvViewOptions): CsvViewControl
       headers.forEach((value, index) => {
         const header = doc.createElement("th");
         header.scope = "col";
+        if (numeric[index]) header.className = "csv-number";
         header.title = value || `Colonne ${index + 1}`;
         header.setAttribute("aria-sort", index === sortColumn && sortDirection ? sortDirection > 0 ? "ascending" : "descending" : "none");
         const button = doc.createElement("button");
@@ -223,8 +231,12 @@ export function createCsvViewController(options: CsvViewOptions): CsvViewControl
       noMatch.append(title, clear);
       noMatch.hidden = false;
     } else if (noMatch) noMatch.hidden = true;
-    const delimiter = parsed.delimiter === "\t" ? "tab" : parsed.delimiter;
-    metadata.textContent = `${allRows.length.toLocaleString()} lignes × ${parsed.width} colonnes · séparateur ${delimiter}`;
+    const count = (value: number, name: string): string =>
+      `${value.toLocaleString()} ${name}${value > 1 ? "s" : ""}`;
+    const delimiter = parsed.delimiter === "\t" ? "tabulation" : parsed.delimiter;
+    // La virgule va de soi ; un autre séparateur se dit.
+    metadata.textContent = `${count(allRows.length, "ligne")} × ${count(parsed.width, "colonne")}`
+      + (delimiter === "," ? "" : ` · séparateur ${delimiter}`);
     more.style.display = allRows.length > shown.length ? "block" : "none";
     more.textContent = `Afficher ${Math.min(pageSize, allRows.length - shown.length).toLocaleString()} lignes de plus`;
   };

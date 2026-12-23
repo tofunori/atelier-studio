@@ -3,9 +3,11 @@
 // stop/queue. JSX déplacé verbatim ; états et catalogues restent chez Chat.
 import React, { Fragment, useEffect, useRef, useState } from "react";
 import { t } from "../../lib/i18n";
+import { shortcutLabel } from "../../lib/shortcutLabel";
 import { Select } from "../Select";
 import { PlusIcon, ProviderIcon, ZapIcon } from "../icons";
 import { ProviderInfo } from "../../lib/providers";
+import { providerName } from "../../lib/providerName";
 import { ButtonGroup, ButtonGroupSeparator } from "../shadcn/button-group";
 import { Toggle } from "../shadcn/toggle";
 import { LazyDropdownMenu } from "../ui/LazyDropdownMenu";
@@ -13,11 +15,9 @@ import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Tooltip } from "../ui/Tooltip";
 import { LiveContextEye, type LiveContextBinding } from "./LiveContextEye";
-import { RowButton } from "../ui";
+import { RowButton, SearchField } from "../ui";
 import { Kbd } from "../shadcn/kbd";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../shadcn/popover";
-import { Field, FieldLabel } from "../shadcn/field";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "../shadcn/input-group";
 import type { FollowUpMode } from "../../lib/chatDraftStore";
 import { KbPicker, type KbBinding } from "./KbPicker";
 import { ConsigneMenu } from "./ConsigneMenu";
@@ -32,24 +32,16 @@ function KernelGlyph() {
 }
 import type { Consigne, ConsigneDuFil } from "../../lib/consignes";
 import type { Specialiste } from "../../lib/specialistes";
-import { codexSupportsFastMode, groupAntigravityModels, modelDisplayLabel } from "../../lib/modelCatalog";
+import { codexSupportsFastMode, groupAntigravityModels, modelDisplayLabel, splitModelLabel } from "../../lib/modelCatalog";
+import { effortName } from "../../lib/effortOrder";
+import { compactNumber, formatCost, formatPercent } from "../../lib/formatNumber";
+import { PERMISSION_MODES, permissionName } from "../../lib/permissionModes";
 import { OPENCODE_GO_LOGIN_COMMAND, launchAgentSetupCommand } from "../../lib/setupEnvironment";
 import { wsSend } from "../../lib/wsBus";
-import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RotateCwIcon, SearchIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
+import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RefreshCwIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
 import type { DictationPhase } from "./useComposerDictation";
 import { modeApresPlan } from "./modeApresPlan";
 import { MenuChevron, MenuRadio, MenuStar, MenuSwitch, MenuTitle } from "./composerMenuParts";
-
-const PERMISSION_MODES = [
-  // mode auto du CLI Claude (2026-11-10) : un classifieur approuve le courant
-  // et arrête le risqué. Seul Claude le déclare dans ses capabilities ; en
-  // tête, il occupe toute la largeur du menu (5 tuiles, cf. App.css).
-  { id: "auto", labelKey: "permission.auto", descKey: "permission.auto-desc" },
-  { id: "bypassPermissions", labelKey: "permission.full", descKey: "permission.full-desc" },
-  { id: "acceptEdits", labelKey: "permission.accept-edits", descKey: "permission.accept-edits-desc" },
-  { id: "default", labelKey: "action.ask-default", descKey: "permission.ask-desc" },
-  { id: "plan", labelKey: "permission.plan", descKey: "permission.plan-desc" },
-] as const;
 
 /** Signe du mode de permission — même icône dans le déclencheur et dans le
  *  menu. Monochrome et fine comme tout le jeu d'icônes : c'est la
@@ -65,16 +57,6 @@ function PermissionIcon({ mode }: { mode: string }) {
 }
 
 type ModelEntry = { id: string; label: string };
-
-/** Scinde un libellé de modèle en route (« openrouter/ ») et nom court.
- * La route recule d'un cran typographique dans la barre : un fil connaît déjà
- * son provider, c'est le modèle qui porte la lecture. Sans « / », tout le
- * libellé est le nom. */
-export function splitModelLabel(label: string): { route: string; name: string } {
-  const cut = label.lastIndexOf("/");
-  if (cut < 0) return { route: "", name: label };
-  return { route: label.slice(0, cut + 1), name: label.slice(cut + 1) };
-}
 
 /** Couleur de l'anneau de contexte. L'anneau vivait en doré dès 61 % — donc
  * presque tout le temps, et la couleur ne voulait plus rien dire. Il reste
@@ -221,26 +203,14 @@ export function ComposerControls(p: {
   const activeProviderInfo = providerInfo();
   const effortTitle = activeProviderInfo?.kind === "api" ? t("chat.thinking") : t("chat.effort");
   const effortLevels = levelsFor(provider, resolvedModelId());
-  const effortLabels: Record<string, string> = {
-    "": activeProviderInfo?.kind === "api"
+  const effortText = (level: string): string => {
+    if (level) return effortName(level);
+    return activeProviderInfo?.kind === "api"
       ? autoReasoningLabel(activeProviderInfo, resolvedModelId())
-      : t("common.auto-default"),
-    none: "Off",
-    // thinking Kimi : valeurs natives off/on (plan 046, décision 10)
-    off: "Off",
-    on: "On",
-    minimal: "Minimal",
-    low: "Low",
-    medium: "Medium",
-    high: "High",
-    xhigh: "Extra High",
-    max: "Max",
-    // Cran terminal de Claude Code : xhigh + orchestration multi-agents, posé
-    // par --settings côté Rust. Session seulement, comme /effort ultracode.
-    ultracode: "Ultracode",
+      : t("common.auto-default");
   };
   const effortIndex = Math.max(0, effortLevels.indexOf(effort));
-  const effortSummary = effortLabels[effort] ?? effort;
+  const effortSummary = effortText(effort);
   // Palier rétabli par ↺ : préférence du modèle, sinon défaut annoncé par le
   // catalogue, sinon medium. Sert aussi à éteindre ↺ et à marquer « par défaut ».
   const effortDefault = (() => {
@@ -372,9 +342,6 @@ export function ComposerControls(p: {
   // visible et un secteur plein, jamais l'arc ouvert d'un spinner.
   const contextRadius = 2.75;
   const contextCircumference = 2 * Math.PI * contextRadius;
-  const contextWindowLabel = contextWindow >= 1_000_000
-    ? `${(contextWindow / 1_000_000).toFixed(contextWindow % 1_000_000 === 0 ? 0 : 1)}M`
-    : `${Math.round(contextWindow / 1000)}k`;
   const consigneNode = (
     <ConsigneMenu
       consignes={p.defaults.consignes ?? []}
@@ -403,16 +370,14 @@ export function ComposerControls(p: {
       compact
       className="permission-select"
       menuClassName="composer-menu cm-panel composer-permission-menu"
-      menuLabel={<MenuTitle value={t((PERMISSION_MODES.find((m) => m.id === permissionMode)?.labelKey ?? "action.ask-default") as any)}>{t("permission.menu-title")}</MenuTitle>}
+      menuLabel={<MenuTitle value={permissionName(permissionMode)}>{t("permission.menu-title")}</MenuTitle>}
       triggerIcon={<PermissionIcon mode={permissionMode} />}
-      title={`${t("settings.permission-default")} — ${t(
-        (PERMISSION_MODES.find((m) => m.id === permissionMode)?.labelKey ?? "action.ask-default") as any,
-      )}`}
+      title={`${t("settings.permission-default")} · ${permissionName(permissionMode)}`}
       value={permissionMode}
       onChange={setPermissionMode}
       options={permissionOptions.map((m) => ({
         value: m.id,
-        label: t(m.labelKey as any),
+        label: t(m.labelKey),
         // variante C (2026-11-09) : tuiles 2 × 2, chacune dit ce
         // que le mode autorise
         description: t(m.descKey),
@@ -446,14 +411,14 @@ export function ComposerControls(p: {
       <PopoverContent plain side="top" align="end" sideOffset={8} className="composer-menu cm-panel ctx-pop">
         {/* Variante C (2026-11-09) : titre + pourcentage, jauge et
             chiffres alignés dans un encart. */}
-        <PopoverTitle aria-label={t("chat.context-window")}><MenuTitle value={`${contextPct} %`}>{t("chat.context-window")}</MenuTitle></PopoverTitle>
+        <PopoverTitle aria-label={t("chat.context-window")}><MenuTitle value={formatPercent(contextPct)}>{t("chat.context-window")}</MenuTitle></PopoverTitle>
         <div className="cm-card ctx-card">
           <span className="ctx-meter" aria-hidden="true"><i style={{ width: `${Math.max(contextPct, 1)}%` }} /></span>
           <dl className="ctx-kv">
-            <dt>{t("chat.ctx-used")}</dt><dd>{Math.round(p.usage.context / 1000)}k / {contextWindowLabel}</dd>
-            <dt>{t("chat.ctx-last-output")}</dt><dd>{Math.round(p.usage.output / 1000 * 10) / 10}k</dd>
+            <dt>{t("chat.ctx-used")}</dt><dd>{compactNumber(p.usage.context)} / {compactNumber(contextWindow)}</dd>
+            <dt>{t("chat.ctx-last-output")}</dt><dd>{compactNumber(p.usage.output)}</dd>
             {p.usage.turns != null && <><dt>{t("chat.ctx-turns")}</dt><dd>{p.usage.turns}</dd></>}
-            {p.usage.cost != null && <><dt>{t("chat.ctx-cost")}</dt><dd>${p.usage.cost.toFixed(2)}</dd></>}
+            {p.usage.cost != null && <><dt>{t("chat.ctx-cost")}</dt><dd>{formatCost(p.usage.cost)}</dd></>}
           </dl>
         </div>
       </PopoverContent>
@@ -522,7 +487,7 @@ export function ComposerControls(p: {
                   {
                     key: "quick-ask",
                     className: "mp-item cm-tile",
-                    label: <><ZapIcon /><span>{t("qa.open")}</span><Kbd>⌥⌘K</Kbd></>,
+                    label: <><ZapIcon /><span>{t("qa.open")}</span><Kbd>{shortcutLabel("mod+alt+K")}</Kbd></>,
                     onSelect: () => window.dispatchEvent(new CustomEvent("quick-ask-toggle")),
                   },
                 ] },
@@ -616,11 +581,7 @@ export function ComposerControls(p: {
               const menuProvider = provider;
               const menuInfo = providerInfo(menuProvider) ?? {
                 id: menuProvider as ProviderInfo["id"],
-                label: menuProvider === "claude"
-                  ? "Claude Code"
-                  : menuProvider === "opencode"
-                    ? "OpenCode"
-                    : menuProvider.charAt(0).toUpperCase() + menuProvider.slice(1),
+                label: providerName(menuProvider),
                 kind: "cli" as const,
                 version: null,
                 ok: true,
@@ -709,27 +670,19 @@ export function ComposerControls(p: {
                   <div className={`model-list ${menuProvider === "opencode" ? "has-search" : ""}`}>
                     <div className="model-list-head">
                       <MenuTitle value={menuInfo?.kind === "api" && !menuInfo.ok
-                        ? <small>{t("settings.key-missing")}</small>
+                        ? <small>{t("settings.setup-auth-key")}</small>
                         : splitModelLabel(modelButtonLabel).name}>
                         <ProviderIcon provider={menuProvider} size={12} /> {menuInfo?.label ?? menuProvider}
                       </MenuTitle>
                     </div>
                     {menuProvider === "opencode" && (
-                      <Field className="model-search-field">
-                        <FieldLabel className="tw:sr-only">{t("settings.model-search")}</FieldLabel>
-                        <InputGroup>
-                          <InputGroupInput
-                            type="search"
-                            value={modelQuery}
-                            placeholder={t("settings.model-search")}
-                            aria-label={t("settings.model-search")}
-                            onChange={(event) => setModelQuery(event.target.value)}
-                          />
-                          <InputGroupAddon align="inline-end">
-                            <SearchIcon />
-                          </InputGroupAddon>
-                        </InputGroup>
-                      </Field>
+                      <SearchField
+                        className="model-search-field"
+                        value={modelQuery}
+                        placeholder={t("settings.model-search")}
+                        aria-label={t("settings.model-search")}
+                        onChange={(event) => setModelQuery(event.target.value)}
+                      />
                     )}
                     <div className="model-options">
                     <div className="cm-card">
@@ -879,7 +832,7 @@ export function ComposerControls(p: {
                           }}
                         >
                           <span>{scanningOpenCode ? t("chat.scanning-models") : t("chat.scan-models")}</span>
-                          <RotateCwIcon size={12} aria-hidden="true" />
+                          <RefreshCwIcon size={12} aria-hidden="true" />
                         </RowButton>
                         {!menuInfo.models.some((id) => id.startsWith("opencode-go/")) && (
                           <RowButton
@@ -950,7 +903,7 @@ export function ComposerControls(p: {
                           if (effortLevels.length) setEffort(effortDefault);
                           setFastMode(false);
                         }}>
-                        <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
+                        <RotateCcwIcon />
                       </IconButton>
                     </div>
                     {effortLevels.length >= 2 && <div className="cm-card ef-card">
@@ -1013,12 +966,12 @@ export function ComposerControls(p: {
                       })}
                     </div>
                     <div className="ef-scale" aria-hidden="true">
-                      <span>{effortLabels[effortLevels[0]] ?? effortLevels[0]}</span>
+                      <span>{effortText(effortLevels[0])}</span>
                       {(() => {
                         const last = effortLevels[effortLevels.length - (effortHasUltra ? 2 : 1)];
-                        return <span>{effortLabels[last] ?? last}</span>;
+                        return <span>{effortText(last)}</span>;
                       })()}
-                      {effortHasUltra && <span>{effortLabels[effortLevels[effortLevels.length - 1]] ?? effortLevels[effortLevels.length - 1]}</span>}
+                      {effortHasUltra && <span>{effortText(effortLevels[effortLevels.length - 1])}</span>}
                     </div>
                     </div>}
                   </div>
@@ -1057,7 +1010,7 @@ export function ComposerControls(p: {
                     {alternateFollowUpMode ? (
                       <>
                         <span>{followUpLabel(alternateFollowUpMode)}</span>
-                        <Kbd>⌘ {t("shortcut.enter")}</Kbd>
+                        <Kbd>{shortcutLabel(`mod+${t("shortcut.enter")}`)}</Kbd>
                       </>
                     ) : null}
                   </span>
@@ -1070,7 +1023,7 @@ export function ComposerControls(p: {
                   disabled={p.disabled || !p.hasContent}
                   aria-label={followUpLabel(preferredFollowUpMode)}
                 >
-                  <ArrowUpIcon data-icon="inline-start" aria-hidden="true" />
+                  <ArrowUpIcon aria-hidden="true" />
                 </Button>
               </Tooltip>
             ) : (
@@ -1084,7 +1037,7 @@ export function ComposerControls(p: {
                 aria-label={t("action.interrupt")}
                 onClick={p.onStop}
               >
-                <SquareIcon data-icon="inline-start" aria-hidden="true" />
+                <SquareIcon aria-hidden="true" />
               </Button>
             )
           ) : (
@@ -1095,7 +1048,7 @@ export function ComposerControls(p: {
               disabled={p.disabled || !p.hasContent}
               title={t("action.send")}
             >
-              <ArrowUpIcon data-icon="inline-start" aria-hidden="true" />
+              <ArrowUpIcon aria-hidden="true" />
             </Button>
           )}
         </div>

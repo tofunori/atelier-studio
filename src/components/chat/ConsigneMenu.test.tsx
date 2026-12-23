@@ -5,7 +5,7 @@ import { CONSIGNES_LIVREES, composerConsigne, COMPOSITION_VIDE, basculerConsigne
 import { setLanguage } from "../../lib/i18n";
 
 // Sans cleanup explicite, les rendus des `it` précédents restent dans le DOM
-// (globals désactivés ici — vitest.config.ts) : "Spécialiste du fil" devenait
+// (globals désactivés ici — vitest.config.ts) : "Spécialiste du chat" devenait
 // ambigu dès le 3e test. Même filet que surfaces.test.tsx.
 afterEach(cleanup);
 // Les libellés passent par t() (round 1 de revue, tâche 8) : la langue du
@@ -34,7 +34,7 @@ describe("ConsigneMenu", () => {
   it("envoie l'identifiant ET une copie du texte au choix", () => {
     const onChoisir = vi.fn();
     render(<ConsigneMenu {...base} actif={null} onChoisir={onChoisir} />);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     fireEvent.click(screen.getByText("Rigueur scientifique"));
     expect(onChoisir).toHaveBeenCalledWith({
       id: "rigueur",
@@ -49,7 +49,7 @@ describe("ConsigneMenu", () => {
     render(
       <ConsigneMenu {...base} actif={{ id: "concis", texte: "x" }} onChoisir={onChoisir} />,
     );
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     expect(screen.queryByText("Aucune")).toBeNull();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Concis" }));
     expect(onChoisir).toHaveBeenCalledWith(null);
@@ -57,7 +57,7 @@ describe("ConsigneMenu", () => {
 
   it("montre les formes en pastilles : le nom seul, sans glose ni icône", () => {
     render(<ConsigneMenu {...base} actif={null} />);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     const pastilles = [...document.querySelectorAll(".consigne-pastille")];
     expect(pastilles.map((el) => el.textContent)).toEqual(CONSIGNES_LIVREES.map((c) => c.nom));
     expect(document.querySelector(".consigne-pastilles .consigne-desc")).toBeNull();
@@ -67,7 +67,7 @@ describe("ConsigneMenu", () => {
   it("marque les pastilles actives, et aucune quand le fil n'a pas de consigne", () => {
     // Spec 2026-09-01 : remplissage + coche, AUCUN accent.
     const { rerender } = render(<ConsigneMenu {...base} actif={null} />);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     const actives = () => [...document.querySelectorAll('.consigne-pastille[aria-checked="true"]')];
     expect(actives()).toHaveLength(0);
 
@@ -83,13 +83,13 @@ describe("ConsigneMenu", () => {
 
   it("est éteint sur un CLI sans mécanisme prévu", () => {
     render(<ConsigneMenu {...base} provider="grok" actif={null} />);
-    expect(screen.getByLabelText("Spécialiste du fil")).toHaveAttribute("disabled");
+    expect(screen.getByLabelText("Spécialiste du chat")).toHaveAttribute("disabled");
   });
 
   it("dit comment la consigne est appliquée sur le CLI courant", () => {
     const { rerender } = render(<ConsigneMenu {...base} actif={null} />);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
-    expect(screen.getByTitle(/invisible dans le fil/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
+    expect(screen.getByTitle(/invisible dans le chat/)).toBeTruthy();
     rerender(<ConsigneMenu {...base} provider="codex" actif={null} />);
     expect(screen.getByTitle(/en tête de chaque message/)).toBeTruthy();
   });
@@ -100,7 +100,7 @@ describe("consignes combinées dans le menu existant", () => {
   it("ajoute une langue sans perdre la consigne active", () => {
     const onChoisir = vi.fn();
     render(<ConsigneMenu {...base} actif={{id:"concis",texte:"Mon texte édité"}} onChoisir={onChoisir}/>);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     expect(screen.queryByText("Composer les consignes…")).toBeNull();
     fireEvent.click(screen.getByText("Français québécois"));
     expect(screen.getByRole("menuitemcheckbox", {name:/Français québécois/})).toBeTruthy();
@@ -140,7 +140,7 @@ describe("menu Spécialiste (plan specialistes-2026-10-18)", () => {
   it("liste les spécialistes visibles et en choisit un sans perdre la forme", () => {
     const onChoisir = vi.fn();
     render(<ConsigneMenu {...base} specialistes={[glacio, masque]} actif={{ id: "concis", texte: "x" }} onChoisir={onChoisir} />);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     expect(screen.queryByText("Paper Writer")).toBeNull();
     fireEvent.click(screen.getByText("Glaciologue albédo"));
     const choix = onChoisir.mock.calls[0][0];
@@ -154,7 +154,7 @@ describe("menu Spécialiste (plan specialistes-2026-10-18)", () => {
       specialiste: { id: "sp1", nom: "Glaciologue albédo", nomCourt: "Glaciologue", texte: "…" },
     };
     render(<ConsigneMenu {...base} specialistes={[glacio]} actif={actif} />);
-    const bouton = screen.getByLabelText("Spécialiste du fil");
+    const bouton = screen.getByLabelText("Spécialiste du chat");
     expect(bouton.textContent).toBe("Glaciologue+2");
     expect(bouton.getAttribute("title")).toContain("Glaciologue albédo");
   });
@@ -164,21 +164,21 @@ describe("menu Spécialiste (plan specialistes-2026-10-18)", () => {
     const onReglages = vi.fn();
     const { rerender } = render(<ConsigneMenu {...base} specialistes={[]} actif={null}
       onOuvrirReglages={onReglages} onGererSpecialistes={onGerer} />);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     expect(screen.getAllByRole("menuitem").filter((el) => /Gérer|Modifier/.test(el.textContent ?? ""))).toHaveLength(1);
     fireEvent.click(screen.getByText("Gérer les spécialistes et les styles…"));
     expect(onGerer).toHaveBeenCalled();
     expect(onReglages).not.toHaveBeenCalled();
 
     rerender(<ConsigneMenu {...base} specialistes={[]} actif={null} onOuvrirReglages={onReglages} />);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     fireEvent.click(screen.getByText("Gérer les spécialistes et les styles…"));
     expect(onReglages).toHaveBeenCalled();
   });
 
   it("rôle du spécialiste sur une ligne sous le nom, sans icône ni infobulle", () => {
     render(<ConsigneMenu {...base} specialistes={[glacio]} actif={null} />);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     const rangee = screen.getByRole("menuitem", { name: /Glaciologue albédo/ });
     const role = rangee.querySelector(".consigne-desc");
     expect(role?.textContent).toBe("Albédo des glaciers");
@@ -193,7 +193,7 @@ describe("menu Spécialiste (plan specialistes-2026-10-18)", () => {
       specialiste: { id: "sp1", nom: "Glaciologue albédo", nomCourt: "Glaciologue", texte: "…" },
     };
     render(<ConsigneMenu {...base} specialistes={[glacio]} actif={actif} onChoisir={onChoisir} />);
-    fireEvent.click(screen.getByLabelText("Spécialiste du fil"));
+    fireEvent.click(screen.getByLabelText("Spécialiste du chat"));
     fireEvent.click(screen.getByText("Aucun"));
     expect(onChoisir).toHaveBeenCalledWith({ id: "concis", texte: "a" });
   });

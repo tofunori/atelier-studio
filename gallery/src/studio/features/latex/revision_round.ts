@@ -11,6 +11,8 @@
  *  Ce module ne garde aucun état : outils purs (diff de mots, demande au
  *  chat, section d'une ligne) et fabrique des blocs affichés dans l'éditeur. */
 
+import {keys} from "../../core/keys";
+
 export type RoundState = "busy" | "prop" | "ask";
 
 export interface RoundReply {
@@ -247,7 +249,7 @@ export function proposalBlock(doc: Document, view: ProposalView, actions: {
     + '<div class="texr-foot">'
     + (view.reply.reason ? `<div class="texr-why">${escapeHtml(view.reply.reason)}</div>` : "")
     + '<div class="texr-acts">'
-    + `<button type="button" class="texr-btn texr-accept" title="Accepter (⌘↩)"><span class="texr-ok">${roundIcons.check}</span>Accepter<span class="texr-kbd">⌘↩</span></button>`
+    + `<button type="button" class="texr-btn texr-accept" title="Accepter (⌘↩)"><span class="texr-ok">${roundIcons.check}</span>Accepter<span class="texr-kbd">${keys("⌘↩")}</span></button>`
     + '<button type="button" class="texr-ghost texr-reject">Rejeter</button>'
     + '<button type="button" class="texr-ghost texr-again">Redemander…</button>'
     + '<span class="texr-gap"></span>'

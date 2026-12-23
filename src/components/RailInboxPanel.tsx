@@ -1,16 +1,18 @@
 // Liste de la boîte « À traiter » (chargée à l'ouverture, cf. RailInbox).
 import { isDiscussionContext } from "../lib/discussions";
+import { t, type I18nKey } from "../lib/i18n";
 import { dismissArticleImport, fileName, openArticleDialog, type ArticleJob } from "../lib/articleImports";
-import { buildInbox, shortAge, type InboxGroup, type InboxItem } from "../lib/railInbox";
+import { ageText } from "../lib/dateText";
+import { buildInbox, type InboxGroup, type InboxItem } from "../lib/railInbox";
 import { MenuPanelItem } from "./ui/MenuPanel";
 import { RowButton } from "./ui/RowButton";
 import type { RailInboxProps } from "./RailInbox";
 
 import { CirclePauseIcon, CircleQuestionMarkIcon, MessageSquareIcon, ShieldIcon, XIcon, type LucideIcon } from "lucide-react";
-const GROUP_LABEL: Record<InboxGroup, string> = {
-  wait: "Attend ta réponse",
-  fail: "Échecs",
-  done: "Terminé",
+const GROUP_LABEL: Record<InboxGroup, I18nKey> = {
+  wait: "signal.wait",
+  fail: "inbox.failed",
+  done: "sidebar.child.done",
 };
 
 const ICONS: Record<InboxItem["icon"], LucideIcon> = {
@@ -31,7 +33,7 @@ export default function RailInboxPanel(p: RailInboxProps & {
     .filter((job) => job.phase === "error")
     .map((job) => ({
       id: `article:${job.requestId}`, group: "fail" as const, icon: "fail" as const,
-      title: "Conversion échouée", detail: fileName(job.path), at: null,
+      title: t("inbox.conversion-failed"), detail: fileName(job.path), at: null,
     })) : [];
   const items = [...buildInbox(p.threads, p.attention, p.unread, p.activeId, isDiscussionContext), ...articleFailures];
   const groups = (["wait", "fail", "done"] as const)
@@ -52,13 +54,13 @@ export default function RailInboxPanel(p: RailInboxProps & {
   return (
     <>
       <div className="rail-inbox-head">
-        <span className="rail-inbox-title">À traiter</span>
-        {readable && <RowButton className="rail-inbox-clear" onClick={markAllRead}>Tout marquer comme lu</RowButton>}
+        <span className="rail-inbox-title">{t("sidebar.to-review")}</span>
+        {readable && <RowButton className="rail-inbox-clear" onClick={markAllRead}>{t("inbox.mark-read")}</RowButton>}
       </div>
-      {groups.length === 0 && <p className="rail-inbox-empty">Rien ne t’attend.</p>}
+      {groups.length === 0 && <p className="rail-inbox-empty">{t("inbox.empty")}</p>}
       {groups.map(([group, list]) => (
-        <div key={group} className="rail-inbox-group" role="group" aria-label={GROUP_LABEL[group]}>
-          <div className="rail-inbox-label">{GROUP_LABEL[group]}</div>
+        <div key={group} className="rail-inbox-group" role="group" aria-label={t(GROUP_LABEL[group])}>
+          <div className="rail-inbox-label">{t(GROUP_LABEL[group])}</div>
           {list.map((item) => (
             <MenuPanelItem key={item.id} className="rail-inbox-item" onClick={() => openItem(item)}>
               <InboxIcon item={item} />
@@ -66,7 +68,7 @@ export default function RailInboxPanel(p: RailInboxProps & {
                 <span className="rail-inbox-main">{item.title}</span>
                 <span className="rail-inbox-detail">{item.detail}</span>
               </span>
-              {item.at != null && <time className="rail-inbox-age">{shortAge(item.at)}</time>}
+              {item.at != null && <time className="rail-inbox-age">{ageText(item.at)}</time>}
             </MenuPanelItem>
           ))}
         </div>

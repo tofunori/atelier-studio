@@ -98,8 +98,7 @@ function isAssistantText(
 }
 
 function isPendingInteraction(event: AgentEvent) {
-  return (event.kind === "interaction" && event.state === "pending") ||
-    (event.kind === "permission" && event.answered == null);
+  return event.kind === "interaction" && event.state === "pending";
 }
 
 function isReasoning(event: AgentEvent) {
@@ -511,7 +510,7 @@ export function projectChatTimeline(
           const innerKind = innerEvent?.kind;
           // Settled tool failures belong to the execution details, including
           // their output and exit code. Only actual interactions escape the fold.
-          const needsAttention = isPendingInteraction(innerEvent) || (innerEvent.kind === "permission" && innerEvent.answered === false) || isImageGenerationAction(innerEvent);
+          const needsAttention = isPendingInteraction(innerEvent) || isImageGenerationAction(innerEvent);
           const agentActivity = innerEvent.kind === "tool_update" && innerEvent.agentActivity != null;
           // La carte d'un calcul (chantier 4) aussi : Lancer, puis l'état
           // de la tâche, doivent rester sous les yeux une fois le tour fini.

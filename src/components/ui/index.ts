@@ -4,6 +4,8 @@
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
 export { IconButton } from "./IconButton";
 export { CloseButton, CloseIcon } from "./CloseButton";
+export { CopyButton, CopyTextButton } from "./CopyButton";
+export { copyText, useCopy } from "./useCopy";
 export { SearchField } from "./SearchField";
 export { Spinner } from "./Spinner";
 export { RowButton } from "./RowButton";
@@ -32,9 +34,6 @@ export {
   TabsContent,
   TabsList,
   TabsTrigger,
-  TabList,
-  Tab,
-  type TabProps,
 } from "./Tabs";
 export { ActivityDisclosure } from "./ActivityDisclosure";
 export { AppOverlays } from "./AppOverlays";

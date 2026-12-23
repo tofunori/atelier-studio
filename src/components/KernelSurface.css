@@ -1,0 +1,404 @@
+/* Surface « Noyau Python » (chantier 5) : barre et pied communs, et entre les
+   deux une colonne de cellules. Une gouttière discrète (numéro gris, roue grise
+   en cours, « Out »), le code sur un fond doux sans contour, les sorties sans
+   cadre, la provenance en une ligne. La surface est la SEULE à défiler : code et
+   sorties longs sont coupés (.kernel-clamp) avec « Tout afficher ». */
+.kernel-surface {
+  --kernel-num: 20px;
+  --kernel-gutter: 24px;
+  --kernel-pad: var(--sp-4);
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-panel);
+  color: var(--text-primary);
+}
+
+.kernel-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+/* Une seule colonne, au milieu dans un volet large. */
+.kernel-cells,
+.kernel-resume,
+.kernel-new,
+.kernel-notices {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+}
+
+.kernel-notices {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--kernel-pad) 0;
+}
+
+/* ---- les groupes ---------------------------------------------------------- */
+.kernel-cells {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  padding: var(--sp-4) var(--kernel-pad) var(--sp-5) var(--sp-2);
+}
+
+.kernel-group { display: flex; flex-direction: column; gap: var(--sp-5); }
+
+.kernel-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  min-height: 24px;
+  padding-left: var(--kernel-gutter);
+  margin-bottom: calc(-1 * var(--sp-2));
+  color: var(--text-muted);
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+}
+
+.kernel-group-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kernel-group-prompt { color: var(--text-secondary); }
+.ui-btn.kernel-group-fold { margin-right: calc(-1 * var(--sp-2)); color: var(--text-muted); font-size: var(--fs-s); }
+
+/* ---- une cellule ---------------------------------------------------------- */
+.kernel-cell { display: flex; gap: calc(var(--kernel-gutter) - var(--kernel-num)); min-width: 0; }
+.kernel-cell[data-folded="true"] + .kernel-cell[data-folded="true"] { margin-top: calc(-1 * var(--sp-4)); }
+
+.kernel-cell-num {
+  flex: none;
+  width: var(--kernel-num);
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  color: var(--text-muted);
+  font-family: var(--font-code);
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.kernel-cell[data-status="error"] .kernel-cell-num { color: var(--status-error); }
+
+.kernel-cell-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  border-radius: var(--r-s);
+  transition: background-color var(--motion-standard) var(--ease-out), box-shadow var(--motion-standard) var(--ease-out);
+}
+
+/* Cellule citée dans le chat : un halo neutre, le temps de la retrouver. */
+.kernel-cell[data-flash="true"] .kernel-cell-body {
+  background: var(--surface-hover);
+  box-shadow: 0 0 0 var(--sp-2) var(--surface-hover);
+}
+
+.kernel-cell-head,
+.kernel-cell-fold {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  min-height: 24px;
+  color: var(--text-muted);
+  font-size: var(--fs-s);
+}
+
+/* Le survol déborde de 4 px de chaque côté ; le texte, lui, reste aligné. */
+.kernel-cell-title,
+.kernel-cell-fold {
+  margin-left: calc(-1 * var(--sp-1));
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-s);
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.kernel-cell-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  text-align: left;
+}
+
+.kernel-cell-fold { flex: 1; margin-right: calc(-1 * var(--sp-1)); text-align: left; }
+
+.kernel-cell-title > span,
+.kernel-cell-fold-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--fs-l);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kernel-cell-fold-title { flex: 0 1 auto; margin-left: calc(-1 * var(--sp-1)); }
+.kernel-cell-fold-title:not([data-named="true"]) { font-family: var(--font-code); font-size: var(--fs-m); }
+.kernel-cell-title > span { color: var(--text-primary); font-weight: 500; }
+.kernel-cell-title:hover:not(:disabled), .kernel-cell-fold:hover { background: var(--surface-hover); }
+.kernel-cell-title > svg, .kernel-cell-fold > svg { flex: none; color: var(--text-muted); }
+.kernel-cell-fold > svg { transform: rotate(-90deg); }
+
+.kernel-cell-note { flex: none; color: var(--text-muted); white-space: nowrap; }
+.kernel-cell-error { flex: none; color: var(--status-error); }
+
+.kernel-badge { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; }
+.kernel-badge[data-tone="ok"] svg { color: var(--status-success); }
+.kernel-badge[data-tone="warn"] { color: var(--status-warning); }
+
+/* Les gestes d'une cellule, sous le pointeur ou au clavier ; l'heure et la
+   durée tombent toujours dans les mêmes colonnes. */
+.kernel-cell-tools {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.kernel-cell:hover .kernel-cell-tools, .kernel-cell-tools:focus-within { opacity: 1; }
+
+.kernel-cell-time {
+  flex: none;
+  display: inline-flex;
+  gap: var(--sp-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kernel-cell-time:not(.kernel-cell-tools + *) { margin-left: auto; }
+.kernel-cell-time > :last-child:not(:first-child) { min-width: 44px; text-align: right; }
+
+/* ---- code et sorties ------------------------------------------------------ */
+.kernel-code,
+.kernel-out {
+  margin: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-code);
+  font-size: var(--fs-m);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.kernel-code { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-s); background: var(--bg-card); }
+.kernel-code code { font: inherit; }
+.kernel-out { padding: 0 var(--sp-3); }
+.kernel-out.kernel-stderr, .kernel-traceback { color: var(--text-muted); }
+.kernel-ename { color: var(--status-error); font-weight: 600; }
+
+.kernel-result { position: relative; }
+
+.kernel-result-label {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  margin-right: calc(var(--kernel-gutter) - var(--kernel-num));
+  color: var(--text-muted);
+  font-family: var(--font-code);
+  font-size: var(--fs-xs);
+  line-height: 18px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Coupe sans barre : hauteur de N lignes, fondu au bord coupé (en haut pour la
+   sortie en direct, qui garde sa fin à l'écran), « Tout afficher » dessous. */
+.kernel-clamp { display: flex; flex-direction: column; min-width: 0; }
+.kernel-clamp[data-open="false"] > pre { max-height: calc(var(--kernel-clamp) * 1.5em); overflow: hidden; }
+.kernel-clamp[data-open="false"] > pre.kernel-code { max-height: calc(var(--kernel-clamp) * 1.5em + 16px); }
+
+.kernel-clamp[data-cut="true"] > pre {
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 48px), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 48px), transparent);
+}
+
+.kernel-clamp[data-cut="true"][data-tail="true"] > pre {
+  -webkit-mask-image: linear-gradient(to top, black calc(100% - 48px), transparent);
+  mask-image: linear-gradient(to top, black calc(100% - 48px), transparent);
+}
+
+.kernel-more {
+  align-self: flex-start;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: var(--sp-1) 0 0 var(--sp-1);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-s);
+  color: var(--text-muted);
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+.kernel-more:hover { background: var(--surface-hover); color: var(--text-secondary); }
+.kernel-more svg { flex: none; transition: transform var(--motion-standard) var(--ease-out); }
+.kernel-more[aria-expanded="true"] svg { transform: rotate(180deg); }
+
+/* Ce que la main a changé par rapport à la cellule d'origine. */
+.kernel-diff { display: flex; flex-direction: column; padding: 0 var(--sp-3); color: var(--text-muted); font-size: var(--fs-s); line-height: 1.5; }
+.kernel-diff code { color: var(--text-secondary); font-family: var(--font-code); font-size: var(--fs-s); overflow-wrap: anywhere; white-space: pre-wrap; }
+.kernel-diff code[data-kind="del"] { color: var(--text-muted); }
+
+/* ---- figures -------------------------------------------------------------- */
+.kernel-figures { display: flex; flex-wrap: wrap; gap: var(--sp-3); padding: 0 var(--sp-3); }
+.kernel-figure { max-width: min(100%, 420px); display: flex; flex-direction: column; gap: var(--sp-1); margin: 0; }
+.kernel-figure-frame { position: relative; overflow: hidden; border-radius: var(--r-s); background: var(--bg-card); }
+.kernel-figure-frame img { display: block; max-width: 100%; height: auto; }
+.kernel-figure-loading { display: block; width: 300px; max-width: 100%; aspect-ratio: 3 / 2; }
+.kernel-figure figcaption { color: var(--text-muted); font-size: var(--fs-s); line-height: 1.5; overflow-wrap: anywhere; }
+.kernel-figure-missing { margin: 0; padding: 0 var(--sp-3); color: var(--text-muted); font-size: var(--fs-s); }
+
+/* ---- la provenance, en une ligne ------------------------------------------ */
+.kernel-trace { margin: 0; padding: 0 var(--sp-3); color: var(--text-muted); font-size: var(--fs-s); line-height: 20px; overflow-wrap: anywhere; }
+.kernel-trace-item { white-space: nowrap; }
+.kernel-trace code, .kernel-trace-file { color: var(--text-secondary); font-family: var(--font-code); font-size: var(--fs-s); }
+.kernel-trace-change { color: var(--status-warning); }
+
+.kernel-ref { color: var(--text-muted); font-family: var(--font-code); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.kernel-ref, .kernel-trace-file {
+  border-radius: var(--r-s);
+  text-decoration: underline transparent;
+  text-underline-offset: 2px;
+  transition: color var(--motion-fast) var(--ease-out), text-decoration-color var(--motion-fast) var(--ease-out);
+}
+
+.kernel-ref:hover, .kernel-trace-file:hover { color: var(--text-primary); text-decoration-color: currentColor; }
+
+/* ---- écrire une cellule --------------------------------------------------- */
+.kernel-editor { display: flex; flex-direction: column; gap: var(--sp-2); }
+
+.kernel-edit {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 64px;
+  border: 0;
+  outline: none;
+  color: var(--text-primary);
+  resize: vertical;
+}
+
+.kernel-edit::placeholder { color: var(--text-muted); }
+.kernel-edit:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: calc(-1 * var(--focus-ring-width)); }
+.kernel-editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.kernel-editor-note { min-width: 0; color: var(--text-muted); font-size: var(--fs-s); line-height: 1.5; }
+
+.kernel-new { padding: 0 var(--kernel-pad) var(--sp-5) calc(var(--kernel-gutter) + var(--sp-2)); }
+.kernel-new-field { display: flex; align-items: flex-start; gap: var(--sp-1); padding-right: 6px; border-radius: var(--r-s); background: var(--bg-card); }
+.kernel-new-field .kernel-edit { flex: 1; min-height: 36px; background: transparent; line-height: 20px; resize: none; }
+.kernel-new-field .kernel-edit:focus-visible { outline: none; }
+.kernel-new-field:focus-within { box-shadow: inset 0 0 0 1px var(--border-strong); }
+.kernel-new-key { flex: none; height: 36px; display: inline-flex; align-items: center; color: var(--text-muted); font-family: inherit; font-size: var(--fs-s); }
+.kernel-new-run { flex: none; margin-top: 6px; }
+.kernel-new-error { color: var(--status-error); }
+.ui-btn.kernel-new-resume { margin-left: auto; color: var(--text-muted); }
+
+/* ---- reprendre un fil ----------------------------------------------------- */
+.kernel-resume { display: flex; flex-direction: column; gap: var(--sp-1); padding: 0 var(--kernel-pad) var(--sp-5) calc(var(--kernel-gutter) + var(--sp-2)); }
+.kernel-resume:first-child { padding-top: var(--sp-4); }
+
+.kernel-resume h3 {
+  margin: 0;
+  padding-bottom: var(--sp-1);
+  color: var(--eyebrow-color);
+  font-size: var(--eyebrow-size);
+  font-weight: var(--eyebrow-weight);
+  letter-spacing: var(--eyebrow-tracking);
+}
+
+.kernel-resume ul, .kernel-resume-cells { margin: 0; padding: 0; list-style: none; }
+
+.kernel-resume-head {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2);
+  margin: 0 calc(-1 * var(--sp-2));
+  box-sizing: content-box;
+  border-radius: var(--r-s);
+  text-align: left;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.kernel-resume-head:hover { background: var(--surface-hover); }
+.kernel-resume-head > svg { flex: none; color: var(--text-muted); transform: rotate(-90deg); transition: transform var(--motion-fast) var(--ease-out); }
+.kernel-resume-head[aria-expanded="true"] > svg { transform: none; }
+.kernel-resume-name { flex: 1; min-width: 0; overflow: hidden; font-size: var(--fs-l); text-overflow: ellipsis; white-space: nowrap; }
+.kernel-resume-meta { flex: none; color: var(--text-muted); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.kernel-resume-body { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-1) 0 var(--sp-3) 20px; }
+.kernel-resume-cells { max-height: 240px; overflow: auto; }
+.kernel-resume-cells li { display: flex; gap: var(--sp-2); min-width: 0; color: var(--text-secondary); font-size: var(--fs-m); line-height: 20px; }
+.kernel-resume-n { flex: none; min-width: 16px; color: var(--text-muted); font-family: var(--font-code); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.kernel-resume-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- barre, tiroir et pied ------------------------------------------------ */
+.kernel-env-row { width: 100%; display: flex; align-items: baseline; gap: var(--sp-3); }
+.kernel-env-row small { margin-left: auto; color: var(--text-muted); font-size: var(--fs-s); }
+.kernel-env-note { display: block; max-width: 260px; color: var(--text-muted); font-size: var(--fs-s); line-height: 1.5; }
+
+.kernel-vars th:nth-child(1) { width: 20%; }
+.kernel-vars th:nth-child(2) { width: 18%; }
+.kernel-vars th:nth-child(3) { width: 16%; }
+.kernel-vars th:last-child { width: 72px; }
+
+.kernel-packages {
+  width: 240px;
+  padding: var(--sp-3);
+  border-radius: var(--r-m);
+  background: var(--bg-pop);
+  box-shadow: var(--elev);
+  color: var(--text-primary);
+  font-size: var(--fs-m);
+  font-variant-numeric: tabular-nums;
+}
+
+.kernel-packages-title { margin: 0 0 var(--sp-2); color: var(--text-muted); font-size: var(--fs-s); font-weight: 400; }
+.kernel-packages dl { max-height: 280px; margin: 0; overflow: auto; }
+.kernel-packages dl > div { display: flex; justify-content: space-between; gap: var(--sp-3); line-height: 24px; }
+.kernel-packages dt { min-width: 0; overflow: hidden; color: var(--text-primary); text-overflow: ellipsis; white-space: nowrap; }
+.kernel-packages dd { flex: none; margin: 0; color: var(--text-muted); font-family: var(--font-code); font-size: var(--fs-s); }
+.kernel-packages p { margin: 0; color: var(--text-muted); font-size: var(--fs-s); line-height: 1.5; }
+.kernel-packages dl + p { margin-top: var(--sp-2); padding-top: var(--sp-2); border-top: 1px solid var(--border-subtle); }
+
+/* La capsule de sélection partagée, sans « Annoter » : une cellule ne garde pas
+   d'annotation. */
+.kernel-selection > [data-act="annotate"] { display: none; }
+.kernel-selection > [data-act="add"] { margin-left: 0; }
+.kernel-selection > [data-act="add"]::after { display: none; }
+
+@container pane (max-width: 460px) {
+  .kernel-surface { --kernel-pad: var(--sp-3); }
+  .kernel-cell-time > :first-child:not(:last-child), .kernel-new-key { display: none; }
+  .kernel-vars :is(th, td):is(:nth-child(2), .is-repr) { display: none; }
+  .kernel-vars th:nth-child(1) { width: auto; }
+  .kernel-vars th:nth-child(3) { width: 104px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kernel-cell-body, .kernel-cell-title, .kernel-cell-fold, .kernel-cell-tools, .kernel-more, .kernel-more svg,
+  .kernel-ref, .kernel-trace-file, .kernel-resume-head, .kernel-resume-head > svg { transition: none; }
+}

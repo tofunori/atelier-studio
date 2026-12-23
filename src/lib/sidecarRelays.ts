@@ -105,9 +105,13 @@ const RELAYS: Record<string, Relay> = {
     return { event: "git-changed", detail: msg };
   },
   gitCommitDone: forward("git-changed"),
-  gitUndoLastTurnDone: forward("git-changed"),
+  gitUndoLastTurnDone: (msg) => {
+    notifySetAside(msg.setAsideTo, "rewind");
+    return { event: "git-changed", detail: msg };
+  },
   gitUndoLastTurnError: forward("git-undo-error"),
   gitSyncDone: forward("git-sync-done"),
+  qaPromoted: forward("qa-promoted"),
   qaPromoteError: forward("qa-promote-error"),
   reviews: forward("reviews-list"),
   qaEvent: forward("qa-event"),

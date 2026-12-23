@@ -17,6 +17,7 @@
 
 import {roundIcons, wordDiff} from "./revision_round";
 import {hasUnread, type AgentFields} from "./agent_notes";
+import {keys} from "../../core/keys";
 
 export type ReviewState = "todo" | "agenda" | "done";
 
@@ -374,7 +375,7 @@ export function reviewerBubble(doc: Document, view: ReviewerBubbleView, actions:
   const keep = `<button type="button" class="texv-ib texv-refuse" data-tip="${refuse}" aria-label="${refuse}">${roundIcons.cross}</button>`;
   const tools = view.composing || done ? ""
     : suggestion || view.reading
-      ? `<button type="button" class="texv-ib texv-accept is-ok" data-tip="${accept} · ⌘↩" aria-label="${accept}"${suggestion ? "" : " disabled"}>${roundIcons.check}</button>` + keep
+      ? `<button type="button" class="texv-ib texv-accept is-ok" data-tip="${accept} · ${keys("⌘↩")}" aria-label="${accept}"${suggestion ? "" : " disabled"}>${roundIcons.check}</button>` + keep
       : `<button type="button" class="texv-ib texv-chat" data-tip="${chat}" aria-label="${chat}">${reviewIcons.talk}</button>` + (edit ? keep : "");
   const text = edit ? `${name} ${editVerb(note)}` : (note.comment || "").trim();
   const found = note.review?.edit?.untracked ? ` title="${escapeHtml(`Changé sans suivi${view.compared ? ` · vu en comparant à ${view.compared}` : ""}`)}"` : "";

@@ -1,0 +1,16 @@
+/* Le texte d'un article converti, mis en forme ou en Markdown. */
+.article-text { font-size: var(--fs-l); line-height: 1.65; }
+.article-text table { font-variant-numeric: tabular-nums; }
+.article-text .katex-display { overflow-x: auto; overflow-y: hidden; }
+/* Dans le fil, un long bloc défile chez lui ; ici, c'est la page qui défile. */
+.article-text .codeblock pre { max-height: none; }
+
+.article-source {
+  margin: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-code);
+  font-size: var(--fs-m);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

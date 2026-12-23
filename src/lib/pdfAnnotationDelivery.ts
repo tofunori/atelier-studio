@@ -1,4 +1,5 @@
 import type { DraftAttachment } from "./chatDraftStore";
+import { t } from "./i18n";
 
 export type PdfAnnotation = NonNullable<DraftAttachment["pdfAnnotation"]>;
 
@@ -19,7 +20,7 @@ export class PdfAnnotationDelivery {
     }
     if (failed.length) {
       this.pending.set(messageId, failed);
-      throw new Error("Certaines annotations n’ont pas pu être retirées du PDF.");
+      throw new Error(t("chat.annotations-kept"));
     }
   }
 }

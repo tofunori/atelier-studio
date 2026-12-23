@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderUi, resetTestState } from "../../../test/render";
 import { setLanguage } from "../../../lib/i18n";
+import { SettingsSearchTarget } from "../searchTarget";
 import { Advanced, Group, Row, Toggle } from "./index";
 
 // jsdom résout la langue système en anglais par défaut (navigator.language) ;
@@ -26,6 +27,12 @@ describe("Row", () => {
   it("omet la description quand elle n'est pas fournie", () => {
     const { container } = renderUi(<Row title="Langue"><span /></Row>);
     expect(container.querySelector(".set-row-desc")).toBeNull();
+  });
+
+  it("un chemin tient sur sa ligne, entier dans la bulle ; sans contrôle, pas de zone vide", () => {
+    const { container } = renderUi(<Row title="Git" desc="Versions" detail="/usr/bin/git" />);
+    expect(screen.getByText("/usr/bin/git")).toHaveAttribute("title", "/usr/bin/git");
+    expect(container.querySelector(".set-row-ctl")).toBeNull();
   });
 });
 
@@ -67,6 +74,26 @@ describe("Advanced", () => {
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Format d'heure")).toBeInTheDocument();
+  });
+
+  it("une recherche déplie le repli qui contient la rangée trouvée, et lui seul", () => {
+    const deux = (label: string | null) => (
+      <SettingsSearchTarget.Provider value={label ? { label, request: 1 } : null}>
+        <Advanced label="Premier"><Row title="Interligne"><span /></Row></Advanced>
+        <Advanced label="Second"><Row title="Accent"><span /></Row></Advanced>
+      </SettingsSearchTarget.Provider>
+    );
+    const { rerender } = renderUi(deux("Accent"));
+    expect(screen.getByRole("button", { name: "Second" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Premier" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Interligne")).toBeNull();
+    // une rangée hors des replis n'en ouvre aucun, et ne referme rien
+    rerender(<SettingsSearchTarget.Provider value={{ label: "Langue", request: 2 }}>
+      <Advanced label="Premier"><Row title="Interligne"><span /></Row></Advanced>
+      <Advanced label="Second"><Row title="Accent"><span /></Row></Advanced>
+    </SettingsSearchTarget.Provider>);
+    expect(screen.getByRole("button", { name: "Premier" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "Second" })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("annonce le nombre de réglages repliés", () => {

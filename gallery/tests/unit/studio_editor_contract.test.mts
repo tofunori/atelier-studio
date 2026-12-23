@@ -468,10 +468,11 @@ test("the LaTeX studio shows the same CSV table — a file opened from the chat 
   assert.match(latexSurfaceSource, /createCsvViewController/);
   assert.match(latexSurfaceSource, /extension === "csv"/);
   assert.match(latexSurfaceSource, /editorHost: doc\.getElementById\("split"\)/);
-  // La barre d'état et les commandes de prose (rewrap compris) disparaissent
-  // en mode tableau : un rewrap collerait les lignes de données entre elles.
+  // Les commandes de prose (rewrap compris) disparaissent en mode tableau : un
+  // rewrap collerait les lignes de données entre elles. Diff et la position du
+  // curseur s'effacent aussi, ils parlent du texte.
   assert.match(latexCss, /body\.csvtable #split\{display:none\}/);
-  assert.match(latexCss, /body\.csvtable #toolbarActions\{display:none\}/);
+  assert.match(latexCss, /body\.csvtable #toolbarActions,body\.csvtable #diffGrp,body\.csvtable #docWhere\{display:none\}/);
   // Le studio LaTeX pilote son wrap depuis la barre d'état : le contrôleur
   // CSV ne doit pas révéler le `<select>` que l'en-tête garde masqué.
   assert.doesNotMatch(latexSurfaceSource, /createCsvViewController\([\s\S]{0,400}?\bwrap,/);

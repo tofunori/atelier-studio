@@ -1,0 +1,37 @@
+/* Premier lancement (Réglages › Environnement, fenêtre de bienvenue) : la
+   commande lancée depuis une rangée se pose juste en dessous d'elle, dans un
+   terminal, ou à copier quand il n'y en a pas. */
+.setup-version { max-width: 180px; overflow: hidden; color: var(--text-muted); font-size: var(--fs-body-s); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+
+.setup-fallback { display: flex; flex-direction: column; gap: 8px; padding-bottom: 16px; animation: disclose-in var(--motion-standard) var(--ease-out); }
+.set-card > .setup-fallback + .set-row { border-top: 1px solid var(--border-subtle); }
+.setup-fallback-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; }
+.setup-fallback-line { display: flex; align-items: flex-start; gap: 8px; }
+
+.setup-fallback-cmd {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  background: var(--fill-secondary);
+  color: var(--text-primary);
+  font: var(--fs-body-s) / 1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.setup-fallback-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.setup-inline-term-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* position: relative : .term-host est en absolu (inset 0) ; sans ancêtre
+   positionné ici, le terminal couvrait toute la fenêtre de bienvenue. */
+.setup-inline-term-box {
+  position: relative;
+  height: 212px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface-inset);
+}
+
+@media (prefers-reduced-motion: reduce) { .setup-fallback { animation: none; } }

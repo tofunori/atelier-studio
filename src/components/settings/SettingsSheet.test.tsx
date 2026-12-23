@@ -150,11 +150,6 @@ describe("SettingsSheet", () => {
     // pourrait le rendre translucide.
     const dialogSource = readFileSync(join(__dirname, "..", "shadcn", "dialog.tsx"), "utf8");
     expect(dialogSource).toContain("var(--scrim)");
-    // La refonte supprime seulement le flou ; le voile partagé reste inchangé.
-    const refinedCss = readFileSync(join(__dirname, "..", "..", "styles", "settings-refined.css"), "utf8");
-    const overlay = refinedCss.match(/\.settings-sheet-overlay\s*\{([^}]*)\}/)?.[1];
-    expect(overlay).toContain("backdrop-filter: none");
-    expect(overlay).not.toMatch(/background|opacity/);
   });
 
   // Piège documenté du dépôt (voir MEMORY.md « App.css : règles écrasées
@@ -177,14 +172,6 @@ describe("SettingsSheet", () => {
     }
   });
 
-  // Le voile (DialogOverlay) porte un flou d'arrière-plan préexistant et
-  // volontairement LÉGER (backdrop-blur-xs). Le contrat du lot est que le
-  // fil de conversation reste LISIBLE derrière la feuille de réglages — un
-  // flou fort (blur-md/lg/xl/2xl/3xl) rendrait le texte du fil illisible
-  // même si --scrim garde une alpha translucide et même si `var(--scrim)`
-  // reste bien utilisé : les deux autres tests de ce fichier resteraient
-  // verts pendant que la lisibilité, elle, aurait disparu. Ce test verrouille
-  // donc la classe de flou elle-même, indépendamment de la couleur du voile.
   // Bug bloquant (mesuré en vrai navigateur, pas en jsdom — jsdom ne calcule
   // aucune mise en page, donc aucun test unitaire ne peut prouver qu'on
   // défile réellement) : `.settings-page.embedded` est un enfant de grille
@@ -214,16 +201,13 @@ describe("SettingsSheet", () => {
     ).toMatch(/min-height:\s*0\b/);
   });
 
-  it("le flou du voile reste discret (backdrop-blur-xs/sm) — un flou fort rendrait le fil illisible derrière la feuille", () => {
-    const dialogSource = readFileSync(join(__dirname, "..", "shadcn", "dialog.tsx"), "utf8");
-    const blurMatches = [...dialogSource.matchAll(/backdrop-blur-([a-z0-9]+)/g)].map((m) => m[1]);
-    expect(blurMatches.length, "aucune classe backdrop-blur trouvée dans dialog.tsx").toBeGreaterThan(0);
-    const cransDiscrets = new Set(["xs", "sm"]);
-    for (const cran of blurMatches) {
-      expect(
-        cransDiscrets.has(cran),
-        `backdrop-blur-${cran} est trop fort pour le voile des réglages — seuls xs/sm gardent le fil lisible derrière`,
-      ).toBe(true);
+  it("un seul voile dans toute l'app, sans flou : le fil reste lisible derrière la feuille", () => {
+    // La palette floutait le fond, les réglages l'assombrissaient : deux façons
+    // de dire la même chose. Le voile est --scrim, partout, et rien d'autre.
+    for (const name of ["dialog", "alert-dialog", "sheet"]) {
+      const source = readFileSync(join(__dirname, "..", "shadcn", `${name}.tsx`), "utf8");
+      expect(source, name).toContain("var(--scrim)");
+      expect(source, name).not.toMatch(/backdrop-(blur|filter)/);
     }
   });
 });

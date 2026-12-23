@@ -112,6 +112,15 @@ describe("miroir disque des réglages — le disque fait foi, pas d'union résur
     expect(restored).not.toContain(OTHER_PROJECT_ROOT);
   });
 
+  it("la vue ouverte dans la colonne reste celle de cette session, pas celle du disque", async () => {
+    localStorage.setItem(PROJECTS_KEY, JSON.stringify([PROJECT_ROOT]));
+    const { sock } = await mountApp();
+    await push(sock, { type: "settingsFile", settings: { projects: [PROJECT_ROOT], activeView: "highlights" } });
+    await act(async () => { await vi.dynamicImportSettled(); await flushMicrotasks(4); });
+    expect(screen.queryByText(t("highlights.empty-title"))).toBeNull();
+    expect(screen.getByRole("searchbox", { name: t("sidebar.search-local") })).toBeTruthy();
+  });
+
   it("une suppression de projet écrit le miroir disque en 200ms, pas 600ms", async () => {
     localStorage.setItem(PROJECTS_KEY, JSON.stringify([PROJECT_ROOT]));
     const { sock } = await mountApp();
@@ -185,7 +194,7 @@ describe("webview vierge : le miroir disque doit aussi OUVRIR un projet", () => 
     // L'invite « aucun projet ouvert » ne doit plus être là : le premier projet
     // du disque a été adopté, comme le ferait l'initialiseur avec un
     // localStorage sain.
-    expect(screen.queryByText(t("home.no-project-title"))).toBeNull();
+    expect(screen.queryByText(t("projects.none"))).toBeNull();
   });
 
   it("n'arrache PAS un projet déjà ouvert quand le miroir arrive", async () => {
@@ -202,7 +211,7 @@ describe("webview vierge : le miroir disque doit aussi OUVRIR un projet", () => 
     });
 
     // le projet actif reste celui d'avant — pas PROJECT_ROOT, premier du disque
-    expect(screen.queryByText(t("home.no-project-title"))).toBeNull();
+    expect(screen.queryByText(t("projects.none"))).toBeNull();
     expect(JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? "[]"))
       .toEqual([PROJECT_ROOT, OTHER_PROJECT_ROOT]);
   });

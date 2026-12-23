@@ -43,33 +43,3 @@ export function sortItems(items: ZoteroItem[], sortBy: SortBy): ZoteroItem[] {
   if (sortBy === "title") list.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
   return list;
 }
-
-/** Un surtitre d'année et les références qui lui appartiennent. */
-export type BiblioYearGroup = { year: string; items: ZoteroItem[] };
-
-/**
- * Regroupement par année pour les surtitres de la liste (geste 2). L'ordre des
- * GROUPES suit la première apparition — la liste est déjà triée, on ne
- * réordonne rien ; un item sans année tombe dans le groupe `""`, rendu à part.
- */
-export function groupByYear(items: ZoteroItem[]): BiblioYearGroup[] {
-  const groups: BiblioYearGroup[] = [];
-  const byYear = new Map<string, BiblioYearGroup>();
-  for (const item of items) {
-    const year = (item.year || "").trim();
-    let group = byYear.get(year);
-    if (!group) {
-      group = { year, items: [] };
-      byYear.set(year, group);
-      groups.push(group);
-    }
-    group.items.push(item);
-  }
-  return groups;
-}
-
-/** Les surtitres n'ont de sens que si l'ordre suit une date (geste 2). */
-export function groupsForSort(items: ZoteroItem[], sortBy: SortBy): BiblioYearGroup[] {
-  if (sortBy !== "year" && sortBy !== "added") return [{ year: "", items }];
-  return groupByYear(items);
-}

@@ -88,6 +88,16 @@ describe("type de fichier", () => {
     expect(kindOf({ id: "a", title: "Sans titre", url: "file:///p/a.py" })).toBe("code");
     expect(kindOf({ id: "a", title: "figure", url: "http://x/f.png?v=2" })).toBe("image");
   });
+
+  it("ne prend pas la page de l'éditeur pour le fichier qu'elle ouvre", () => {
+    const opened = (title: string, page: string) =>
+      kindOf({ id: "a", title, url: `http://127.0.0.1:18790/.fig_thumbs/${page}?path=/p/${title}` });
+    expect(opened("methods_en.tex", "latex_studio.html")).toBe("tex");
+    expect(opened("rapport.docx", "docx_studio.html")).toBe("word");
+    expect(opened("supplement.pdf", "pdf_viewer.html")).toBe("pdf");
+    expect(opened("notes.md", "md_studio.html")).toBe("note");
+    expect(opened("albedo.csv", "latex_studio.html")).toBe("sheet");
+  });
 });
 
 describe("TopBarTabs", () => {
@@ -113,6 +123,15 @@ describe("TopBarTabs", () => {
   it("reste absent quand rien n'est ouvert", () => {
     const { container } = renderUi(<TopBarTabs {...props({ tabs: [] })} />);
     expect(container.querySelector(".topbar-tabs")).toBeNull();
+  });
+
+  it("suit la largeur de la barre dès le premier document ouvert", () => {
+    const observe = vi.spyOn(ResizeObserver.prototype, "observe");
+    const { rerender } = renderUi(<TopBarTabs {...props({ tabs: [] })} />);
+    expect(observe).not.toHaveBeenCalled();
+    rerender(<TopBarTabs {...props()} />);
+    expect(observe).toHaveBeenCalledTimes(1);
+    observe.mockRestore();
   });
 
   it("écrit le nom complet de chaque onglet et marque l'actif", () => {
@@ -144,7 +163,7 @@ describe("TopBarTabs", () => {
   it("ferme par la croix, qui nomme le fichier qu'elle ferme", () => {
     const onCloseTab = vi.fn();
     renderUi(<TopBarTabs {...props({ onCloseTab })} />);
-    const croix = screen.getByRole("button", { name: `${t("action.close-tab")} — intro_en.tex` });
+    const croix = screen.getByRole("button", { name: `${t("action.close-tab")} · intro_en.tex` });
     fireEvent.click(croix);
     expect(onCloseTab).toHaveBeenCalledWith("document:t2");
   });

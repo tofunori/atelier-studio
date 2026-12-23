@@ -36,6 +36,7 @@ function setLasso(on: boolean){
   lassoMode = on;
   lassoBtn.classList.toggle("on", on);
   document.body.classList.toggle("lasso", on);
+  if(on) setAnnot(false);
   showHover(null); hiliteMoveSet();
   const n = (document.getElementById("msinfo") as HTMLSpanElement);
   if(n && on) n.textContent = "clique des sommets · double-clic / Entrée = fermer";
@@ -46,7 +47,7 @@ function setAdd(on: boolean){
   const b = (document.getElementById("addtext") as HTMLButtonElement);
   if(b) b.classList.toggle("on", on);
   document.body.classList.toggle("addmode", on);
-  if(on){ if(lassoMode) setLasso(false); clearMoveSet(); }
+  if(on){ if(lassoMode) setLasso(false); setAnnot(false); clearMoveSet(); }
   showHover(null);
 }
 function svgPoint(evt, ref){
@@ -77,14 +78,15 @@ function stagePt(e: { clientX: number; clientY: number; }){ const s = stage.getB
 function hiliteMoveSet(){
   rangeCommit();                                            // a slider released on its start value fires no "change": its gesture ends here
   ov.querySelectorAll<HTMLElement>(".movehi").forEach(b => b.remove());
-  for(const el of moveSet){
+  if(moveSet.length) showHover(null);                       // choisi, il a son cadre : celui du survol ferait double
+  if(moveSet.length > 1 || lassoMode || addMode) for(const el of moveSet){   // seul, un élément n'a que le cadre à poignées
     let b; try{ b = rectIn(el); }catch(err){ continue; }
     const d = document.createElement("div"); d.className = "movehi";
     d.style.cssText = `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px`;
     ov.appendChild(d);
   }
   const n = (document.getElementById("msinfo") as HTMLSpanElement);
-  if(n) n.textContent = moveSet.length ? (moveSet.length + " sélectionnés") : "";
+  if(n) n.textContent = moveSet.length ? (moveSet.length + (moveSet.length > 1 ? " sélectionnés" : " sélectionné")) : "";
   const cs = (document.getElementById("clearsel") as HTMLButtonElement);
   if(cs) cs.style.display = moveSet.length ? "inline-flex" : "none";
   const ds = (document.getElementById("delsel") as HTMLButtonElement);
@@ -149,12 +151,16 @@ function famOption(f: string){                                       // make sur
   for(const o of propFontFam.options) if(o.value === f) return;
   const o = document.createElement("option"); o.value = f; o.textContent = f; propFontFam.insertBefore(o, propFontFam.firstChild);
 }
+function showPaint(input: HTMLInputElement, paint: string){       // « none » : un anneau vide, et le bouton « sans » allumé
+  input.value = rgbToHex(paint);
+  input.toggleAttribute("data-none", paint === "none");
+  input.nextElementSibling.setAttribute("aria-pressed", String(paint === "none"));
+}
 function fillPropsPanel(){                                  // prefill from the first relevant element (mixed values are left as-is — kept simple)
   const el = firstStyleEl();
   if(el){
     const cs = getComputedStyle(el);
-    propFill.value = rgbToHex(cs.fill);
-    propStroke.value = rgbToHex(cs.stroke);
+    showPaint(propFill, cs.fill); showPaint(propStroke, cs.stroke);
     const sw = parseFloat(cs.strokeWidth); if(!isNaN(sw)) propStrokeW.value = String(sw);
     const op = parseFloat(cs.opacity); if(!isNaN(op)) propOpacity.value = String(op);
   }
@@ -210,8 +216,17 @@ function populateFamilies(){                                // figure's own font
   const seen = new Set();
   (svg as Element).querySelectorAll<HTMLElement>("text,tspan").forEach((t) => { const f = firstFamily(getComputedStyle(t).fontFamily); if(f && !seen.has(f)){ seen.add(f); famOption(f); } });
 }
-// ---- dirty-state (accent dot on the save button) ----
-function setDirty(v: boolean){ dirty = v; const b = (document.getElementById("savesvg") as HTMLButtonElement); if(b) b.classList.toggle("dirty", v); }
+// ---- état d'enregistrement (pied) + garde beforeunload ----
+function setDirty(v: boolean){ dirty = v; document.body.classList.toggle("is-dirty", v); showSaveState(v ? "dirty" : "saved"); }
+/** Pied : « Enregistré », « Modifié », ou ce qui se passe (enregistrement, échec). */
+function showSaveState(state: "saved" | "dirty" | "busy" | "err", text = ""){
+  const box = (document.getElementById("docSave") as HTMLSpanElement);
+  if(!box) return;
+  box.dataset.state = state;
+  box.textContent = text || (state === "dirty" ? "Modifié" : "Enregistré");
+  if(state === "dirty") box.insertAdjacentHTML("afterbegin", "<i></i>");
+  if(state === "saved") box.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8.5 3.4 3.4L13 4.8"/></svg>');
+}
 // ---- undo/redo history (two stacks; each entry holds enough to undo AND redo) ----
 // move       : { items:<before snapshot>, after:<after snapshot> } — restoreXf both ways
 // style      : { items:<before styleSnap>, after:<after styleSnap> } — styleRestore both ways
@@ -252,6 +267,7 @@ const drafts = studioCore ? studioCore.createDraftKeeper({
   getBase: () => ({ text: null, mtime: diskMtime }),
   isDirty: unsavedWork,
   postToHost: (payload) => { if(window.__atelierPost) window.__atelierPost(payload); },
+  save: async () => { leaveField(); await saveSVG(); return !dirty; },
 }) : {
   setDirty(_dirty: boolean){},
   restore: async (_adopt: unknown) => ({ outcome: "none" as const, savedAt: null as number | null }),
@@ -312,8 +328,9 @@ function applyEditFont(inp: HTMLElement, el: Element){                          
     const cs = getComputedStyle(el), m = (el as SVGGraphicsElement).getScreenCTM();
     const sc = m ? Math.hypot(m.a, m.b) : 1;
     const px = parseFloat(cs.fontSize) * sc;
-    if(px) inp.style.font = cs.fontStyle + " " + cs.fontWeight + " " + Math.max(11, px) + "px " + cs.fontFamily;
+    if(px) inp.style.font = cs.fontStyle + " " + cs.fontWeight + " " + Math.max(10, px) + "px " + cs.fontFamily;
   }catch(e){}
+  inp.dispatchEvent(new Event("input"));                    // le champ reprend la mesure du texte
 }
 function editText(el: SVGTextElement, o){                                   // inline-edit a <text> (an existing label/title, or a freshly added one)
   o = o || {}; editing = true; showHover(null);
@@ -323,10 +340,22 @@ function editText(el: SVGTextElement, o){                                   // i
   inp.value = el.textContent || "";
   applyEditFont(inp, el);
   let b = null; try{ b = rectIn(el); }catch(e){}
-  if(!b || !b.w) b = { x: o.x || 20, y: o.y || 20, w: 140 };
-  inp.style.left = Math.max(2, b.x - 4) + "px";
-  inp.style.top  = Math.max(2, b.y - 18) + "px";
-  inp.style.minWidth = Math.max(90, b.w + 24) + "px";
+  if(!b || !b.w) b = { x: o.x || 20, y: o.y || 20, w: 0 };
+  // À la place du libellé, qui s'efface : même police, même ligne, même ancrage.
+  // Un libellé tourné (axe vertical) s'écrit à l'horizontale, centré sur le sien.
+  const m = el.getScreenCTM(), turned = !!m && Math.abs(m.b) > Math.abs(m.a) * 1e-3;
+  const anchor = turned ? "middle" : getComputedStyle(el).textAnchor, ruler = document.createElement("canvas").getContext("2d");
+  const place = () => {
+    ruler.font = inp.style.font;
+    const t = ruler.measureText(inp.value || " "), up = t.fontBoundingBoxAscent, line = Math.ceil(up + t.fontBoundingBoxDescent);
+    const w = Math.max(48, Math.ceil(t.width) + 10);
+    inp.style.width = w + "px"; inp.style.height = (line + 4) + "px";
+    inp.style.left = Math.max(2, anchor === "middle" ? b.x + b.w / 2 - w / 2 : anchor === "end" ? b.x + b.w + 4 - w : b.x - 4) + "px";
+    inp.style.top = Math.max(2, b.h ? b.y + b.h / 2 - line / 2 - 2 : b.y - up - 2) + "px";
+  };
+  inp.style.textAlign = anchor === "middle" ? "center" : anchor === "end" ? "right" : "left";
+  inp.addEventListener("input", place); place();
+  el.setAttribute("data-writing", ""); document.body.classList.add("writing");
   stage.appendChild(inp);
   // WKWebView: preventDefault() on the pointerdowns above also cancels their native
   // focus side-effect — a single synchronous focus() can silently fail and the keys
@@ -340,6 +369,7 @@ function editText(el: SVGTextElement, o){                                   // i
   function finish(keep: boolean){
     if(done) return; done = true; editing = false;
     const after = inp.value; inp.remove();
+    el.removeAttribute("data-writing"); document.body.classList.remove("writing");
     if(keep){
       if(o.isNew){
         if(after === ""){ el.remove(); }                                                  // empty new label → discard it
@@ -465,11 +495,16 @@ function buildHandles(){
   });
 }
 function clearHandles(){ if(selBoxEl){ selBoxEl.remove(); selBoxEl = null; } selHandleEls.forEach(d => d.remove()); selHandleEls = []; }
+const PAD = 4;                                            // le cadre respire : sur un petit libellé, les poignées ne mordent pas sur le texte
 function positionHandles(){
   const b = selBBox();
   if(!b){ if(selBoxEl) selBoxEl.style.display = "none"; selHandleEls.forEach(d => d.style.display = "none"); return; }
-  if(selBoxEl){ selBoxEl.style.display = ""; selBoxEl.style.left = b.x + "px"; selBoxEl.style.top = b.y + "px"; selBoxEl.style.width = b.w + "px"; selBoxEl.style.height = b.h + "px"; }
-  selHandleEls.forEach(d => { const h = d._spec; d.style.display = ""; d.style.left = (b.x + h.px * b.w) + "px"; d.style.top = (b.y + h.py * b.h) + "px"; });
+  if(selBoxEl){ selBoxEl.style.display = ""; selBoxEl.style.left = (b.x - PAD) + "px"; selBoxEl.style.top = (b.y - PAD) + "px"; selBoxEl.style.width = (b.w + 2 * PAD) + "px"; selBoxEl.style.height = (b.h + 2 * PAD) + "px"; }
+  selHandleEls.forEach(d => {
+    const h = d._spec, side = h.sx && h.sy ? Infinity : h.sx ? b.h : b.w;       // au milieu d'un côté court, une poignée cacherait les deux autres
+    d.style.display = ""; d.style.visibility = side < 28 ? "hidden" : "";
+    d.style.left = (b.x + h.px * b.w + (2 * h.px - 1) * PAD) + "px"; d.style.top = (b.y + h.py * b.h + (2 * h.py - 1) * PAD) + "px";
+  });
 }
 let resizing = null;
 function startResize(e: PointerEvent, h){
@@ -478,7 +513,7 @@ function startResize(e: PointerEvent, h){
   const b = selBBox(); if(!b) return;
   const sr = stage.getBoundingClientRect();
   const ax = b.x + h.ax * b.w, ay = b.y + h.ay * b.h;          // fixed anchor (opposite side), stage coords
-  const hx = b.x + h.px * b.w, hy = b.y + h.py * b.h;          // grabbed handle, stage coords
+  const hx = b.x + h.px * b.w + (2 * h.px - 1) * PAD, hy = b.y + h.py * b.h + (2 * h.py - 1) * PAD;   // grabbed handle, stage coords
   resizing = { h: h, shift: e.shiftKey, ax: ax, ay: ay, hx: hx, hy: hy,
     anchorClientX: sr.left + ax, anchorClientY: sr.top + ay,
     before: snapshot(moveSet),
@@ -650,7 +685,7 @@ const FS_COMPRESS = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none"
 function setFsUi(on: boolean){
   document.body.classList.toggle("fs-mode", on);
   fsbtn.innerHTML = on ? FS_COMPRESS : FS_EXPAND;
-  fsbtn.title = on ? "Quitter le plein écran (F)" : "Plein écran (F)";
+  fsbtn.title = on ? "Quitter le plein écran (Échap)" : "Plein écran (F)";
   setTimeout(hiliteMoveSet, 60);
 }
 function fsReflow(){
@@ -680,7 +715,7 @@ async function toggleFS(){
 // ==== zoom + pan ====
 // Zoom scales #plot's CSS width; #stagewrap scrolls; overlays (rectIn) follow automatically.
 function clampZoom(z: number){ return Math.min(8, Math.max(0.25, z)); }
-function updateZoomInfo(){ const zi = (document.getElementById("zoominfo") as HTMLSpanElement); if(zi) zi.textContent = (Math.abs(zoom - 1) < 0.001) ? "" : (Math.round(zoom * 100) + " %"); }
+function updateZoomInfo(){ const zi = (document.getElementById("zoominfo") as HTMLSpanElement); if(zi) zi.textContent = Math.round(zoom * 100) + " %"; }
 function afterZoom(){ updateZoomInfo(); hiliteMoveSet(); if(annotOn){ sizeAnnot(); annotApi.redraw(); } }   // keep overlays + annot canvas in sync with the new scale
 function applyZoom(z: number, ax: number, ay: number){                            // ax/ay = client point to keep pinned under the cursor
   z = clampZoom(z);
@@ -724,13 +759,13 @@ stagewrap.addEventListener("pointercancel", endPan);
 document.addEventListener("keyup", e => { if(e.key === " "){ spaceDown = false; document.body.classList.remove("panready", "panning"); panning = null; } });
 window.addEventListener("blur", () => { spaceDown = false; panning = null; document.body.classList.remove("panready", "panning"); });   // a lost keyup (blur) must not leave pan stuck on
 
-// ⌘S / Ctrl+S enregistre d'où qu'on soit. En phase de capture : un champ garde ses touches pour lui,
-// et ce qu'on vient d'y taper ne s'applique à la figure qu'en le quittant.
+/** Ce qu'on vient de taper dans un champ ne s'applique à la figure qu'en le quittant. */
+function leaveField(){ (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#ctxbar input, .txtedit")?.blur(); }
+// ⌘S / Ctrl+S enregistre d'où qu'on soit. En phase de capture : un champ garde ses touches pour lui.
 document.addEventListener("keydown", e => {
   if(!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
   e.preventDefault(); e.stopPropagation();
-  (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#ctxbar input, .txtedit")?.blur();
-  saveSVG();
+  leaveField(); saveSVG();
 }, true);
 document.addEventListener("keydown", e => {
   if(editing) return;
@@ -755,6 +790,7 @@ document.addEventListener("keydown", e => {
   if(addMode) setAdd(false);
   else if(lassoMode) setLasso(false);
   else if(moveSet.length) clearMoveSet();
+  else if(document.body.classList.contains("fs-mode")) leaveFS();   // plus rien à fermer : Échap rend la page
 });
 function currentSVGText(edits = layer.collect()){          // serialize current view, minus bookkeeping attrs
   const clone = svg.cloneNode(true) as SVGSVGElement;
@@ -789,10 +825,8 @@ async function postJSON(url: string, body: object){
   }catch(e){ return { error: "serveur injoignable" }; }
 }
 async function saveSVG(){
-  if(!svg || saving) return;
-  const b = (document.getElementById("savesvg") as HTMLButtonElement);
-  if(!dirty && !notes.sanitized){ flash(b, "ok", "Rien à enregistrer"); return; }   // une figure inchangée n'est pas réécrite, sauf pour en ôter le contenu actif
-  flash(b, "busy", "Enregistrement…");
+  if(!svg || saving || !(dirty || notes.sanitized)) return;   // une figure inchangée n'est pas réécrite, sauf pour en ôter le contenu actif
+  showSaveState("busy", "Enregistrement…");
   saving = true; nudgeState = null;
   const edits = layer.collect(), sent = lastEntry();
   const j = await postJSON("/save-svg", { rel: file, name: file.split("/").pop(), svg: currentSVGText(edits), edits, mtime: diskMtime });
@@ -801,10 +835,9 @@ async function saveSVG(){
     diskMtime = readMtime = j.mtime; savedEntry = sent;
     settleDirty(lastEntry() !== sent);                     // a gesture made meanwhile is not in the file
     for(const subject of ["retouches", "draft", "disk", "sanitized"]) showNote(subject);
-    flash(b, "ok", "Enregistré");
   } else if(j.error === "conflit" && await load(layer.collect())){
-    flash(b, "err", "Figure refaite par son script entre-temps : tes retouches y sont remises. Vérifie, puis enregistre.", 4000);
-  } else flash(b, "err", "Échec de l’enregistrement : " + (j.error || "erreur inconnue"));
+    showSaveState("err", "Figure refaite par son script entre-temps : tes retouches y sont remises. Vérifie, puis enregistre.");
+  } else showSaveState("err", "Échec de l’enregistrement : " + (j.error || "erreur inconnue"));
 }
 async function exportPNG(){
   if(!svg) return;
@@ -816,6 +849,10 @@ async function exportPNG(){
 }
 (document.getElementById("savesvg") as HTMLButtonElement).onclick = saveSVG;
 (document.getElementById("exportpng") as HTMLButtonElement).onclick = exportPNG;
+(document.getElementById("zoomout") as HTMLButtonElement).onclick = () => zoomStep(1 / 1.25);
+(document.getElementById("zoomin") as HTMLButtonElement).onclick = () => zoomStep(1.25);
+(document.getElementById("zoominfo") as HTMLButtonElement).onclick = zoomReset;
+showSaveState("saved");
 (document.getElementById("undobtn") as HTMLButtonElement).onclick = undo;
 (document.getElementById("redobtn") as HTMLButtonElement).onclick = redo;
 (document.getElementById("clearsel") as HTMLButtonElement).onclick = () => clearMoveSet();
@@ -947,56 +984,54 @@ async function pollDisk(){
 setInterval(pollDisk, 2500);
 window.addEventListener("resize", () => hiliteMoveSet());
 
-// --- drawn annotation (shared AnnotKit): a transparent overlay over the rendered
-//     SVG; while ON it sits on top of the editor's own pointer handlers ---
+// --- annoter : le plateau commun (annot_kit.js) sur un calque posé sur la figure.
+//     Ouvert, il passe devant les gestes de l'éditeur ---
 const annotBtn = (document.getElementById("annotbtn") as HTMLButtonElement);
-let annotCv: HTMLCanvasElement = null, annotApi: { redraw: () => void; enable: () => void; disable: () => void; } = null, annotOn = false;
-function sizeAnnot(){
-  if(!annotCv || !svg) return;
+let annotCv: HTMLCanvasElement = null, annotApi: ReturnType<typeof AnnotKit.create> = null, annotOn = false;
+function sizeAnnot(){                                        // le calque suit la figure : zoom, volet, plein écran
+  if(!annotApi || !svg) return;
   const sr = svg.getBoundingClientRect(), st = stage.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  annotCv.width = Math.max(1, Math.round(sr.width * dpr));    // device-pixel working space
-  annotCv.height = Math.max(1, Math.round(sr.height * dpr));
   annotCv.style.left = (sr.left - st.left) + "px";
   annotCv.style.top = (sr.top - st.top) + "px";
-  annotCv.style.width = sr.width + "px";
-  annotCv.style.height = sr.height + "px";
+  annotApi.fit(sr.width, sr.height);
+}
+/** La figure telle qu'on la voit, retouches comprises, sur son papier. Toujours
+ *  à la même taille : le zoom de l'écran ne change pas ce que lit l'agent. */
+async function figureBase(){
+  const r = svg.getBoundingClientRect(), k = 2200 / Math.max(r.width, r.height);
+  const c = document.createElement("canvas"), x = c.getContext("2d");
+  c.width = Math.round(r.width * k); c.height = Math.round(r.height * k);
+  x.fillStyle = getComputedStyle(svg).backgroundColor;
+  x.fillRect(0, 0, c.width, c.height);
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], {type: "image/svg+xml"}));
+  try{
+    const img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+    x.drawImage(img, 0, 0, c.width, c.height);
+  } finally { URL.revokeObjectURL(url); }
+  return {src: c, w: c.width, h: c.height};
 }
 function ensureAnnot(){
-  if(annotApi) return annotApi;
+  if(annotApi) return;
   annotCv = document.createElement("canvas");
   annotCv.id = "annotcv";
-  stage.appendChild(annotCv);                                // above #ov, covers the svg area
-  sizeAnnot();
+  stage.appendChild(annotCv);                                // au-dessus de #ov, sur toute la figure
   annotApi = AnnotKit.create({
     overlay: annotCv,
-    exportBase: async function(){                            // rasterize the LIVE svg into a clean, same-origin canvas
-      const xml = new XMLSerializer().serializeToString(svg);
-      const url = URL.createObjectURL(new Blob([xml], {type: "image/svg+xml"}));
-      try{
-        const img = await new Promise<HTMLImageElement>((res, rej) => {
-          const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url;
-        });
-        const c = document.createElement("canvas");
-        c.width = annotCv.width; c.height = annotCv.height;
-        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-        return {src: c, w: c.width, h: c.height};
-      } finally { URL.revokeObjectURL(url); }
-    },
-    name: function(){ return (file.split("/").pop() || "figure") + "-annot"; }
+    name: () => file.split("/").pop() || "figure",
+    rel: () => file,
+    exportBase: figureBase,
+    scale: () => svg.getBoundingClientRect().width / 1000,   // une marque se place en millièmes de la figure
+    top: () => document.body.classList.contains("fs-mode") ? 8 : (document.querySelector("header") as HTMLElement).offsetHeight + 8,
+    onToggle(on){ annotOn = on; annotBtn.classList.toggle("on", on); annotBtn.setAttribute("aria-pressed", String(on)); }
   });
-  return annotApi;
+  new ResizeObserver(() => { if(annotOn) sizeAnnot(); }).observe(plot);
 }
 function setAnnot(on: boolean){
-  if(on){
-    if(!svg) return;
-    ensureAnnot(); sizeAnnot();
-    annotApi.enable(); annotApi.redraw();
-    annotOn = true; annotBtn.classList.add("on");
-  } else {
-    if(annotApi) annotApi.disable();
-    annotOn = false; annotBtn.classList.remove("on");
-  }
+  if(!on){ if(annotOn) annotApi.disable(); return; }
+  if(!svg) return;
+  if(lassoMode) setLasso(false); if(addMode) setAdd(false); clearMoveSet();   // un seul outil à la fois
+  ensureAnnot(); annotApi.enable(); sizeAnnot();
 }
 annotBtn.onclick = () => setAnnot(!annotOn);
 window.addEventListener("resize", () => { if(annotOn){ sizeAnnot(); annotApi.redraw(); } });

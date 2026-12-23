@@ -506,7 +506,7 @@ pub async fn handle_unlink_thread(state: &AppState, msg: &Value) -> Vec<String> 
 /// Refuse move when linked.
 pub fn move_blocked_reason(store: &atelier_store::ThreadStore, id: &str) -> Option<String> {
     if store.is_linked(id) {
-        Some("ce chat est lié à un autre agent — déliez-le avant de le déplacer".into())
+        Some("ce chat est lié à un autre agent : délie-le avant de le déplacer".into())
     } else {
         None
     }

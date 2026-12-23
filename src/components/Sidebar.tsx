@@ -9,11 +9,13 @@ import { confirm as tauriConfirm, message as tauriMessage } from "@tauri-apps/pl
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import { Thread } from "../lib/ws";
 import { wsSend } from "../lib/wsBus";
+import { clockText, dayText } from "../lib/dateText";
 import { t } from "../lib/i18n";
+import { providerName } from "../lib/providerName";
 import { customProjectName } from "../lib/projectsHome";
 const tr = t; // alias historique (t masqué par des variables locales dans les .map)
 import { LazyDropdownMenuItem } from "./ui/LazyDropdownMenu";
-import { Button, SearchField, SegmentedControl } from "./ui";
+import { Button, SearchField, SegmentedControl, copyText } from "./ui";
 import {
   Sidebar as ShadcnSidebar,
   SidebarContent,
@@ -76,12 +78,12 @@ export type RecencyRow =
 // titre lisible : un titre qui est un chemin absolu devient "…/nom-de-fichier"
 function niceTitle(value: unknown): string {
   const raw = typeof value === "string" ? value.trim() : "";
-  const title = raw || "Sans titre";
+  const title = raw || t("tabs.untitled");
   const m = /^(\/[\w~. -]+(?:\/[\w~. -]+)+)([\s\S]*)$/.exec(title);
   if (!m) return title;
   const base = m[1].split("/").filter(Boolean).pop() ?? m[1];
   const rest = m[2].trim();
-  return rest ? `${base} — ${rest.slice(0, 40)}` : base;
+  return rest ? `${base} · ${rest.slice(0, 40)}` : base;
 }
 
 function threadRoot(th: Thread): string {
@@ -128,6 +130,15 @@ export function withRecencySections(threads: Thread[]): RecencyRow[] {
   return rows;
 }
 
+/** Vue ouverte à la place des chats (Surlignés, Automatisations). La colonne
+ *  garde son en-tête, ses rangées et sa recherche, qui filtre alors la vue. */
+export type SideView = {
+  id: string;
+  /** nom du champ de recherche tant que la vue est ouverte */
+  searchLabel: string;
+  render: (query: string) => React.ReactNode;
+};
+
 export default function Sidebar(p: {
   projects: string[];
   threads: Thread[];
@@ -153,6 +164,7 @@ export default function Sidebar(p: {
   /** rangées nommées de la colonne unifiée (À traiter, Surlignés…), entre
    *  l'en-tête du projet et la liste — variante A du 2026-11-08 */
   nav?: React.ReactNode;
+  view?: SideView;
   /** replie la colonne en rail d'icônes */
   onCollapse?: () => void;
   /** colonne unifiée : la tuile du projet ramène à son accueil */
@@ -180,6 +192,7 @@ export default function Sidebar(p: {
   const [editText, setEditText] = useState("");
   const editRef = useRef<HTMLInputElement>(null);
 
+  const chatQuery = p.view ? "" : query;
   const model = useMemo(
     () =>
       deriveProjectNavigatorModel({
@@ -188,10 +201,10 @@ export default function Sidebar(p: {
         threads: p.threads,
         favorites: p.favorites,
         threadOrder: p.threadOrder,
-        query,
+        query: chatQuery,
         expanded,
       }),
-    [p.activeProject, p.activeId, p.threads, p.favorites, p.threadOrder, query, expanded],
+    [p.activeProject, p.activeId, p.threads, p.favorites, p.threadOrder, chatQuery, expanded],
   );
 
   // Les fils délégués se rangent sous leur parent (règle 14 du modèle) : ils
@@ -210,8 +223,9 @@ export default function Sidebar(p: {
     setPreviewFamilyId((current) => previewed ? familyId : current === familyId ? null : current);
   }, []);
 
-  // changement de contexte : reset recherche + multi-sélection, menus fermés ;
-  // « expanded » reste global (décision plan 024, étape 7)
+  // changement de contexte (projet ou vue) : reset recherche + multi-sélection,
+  // menus fermés ; « expanded » reste global (décision plan 024, étape 7). Une
+  // sélection gardée sous une vue serait supprimée par Suppr sans être visible.
   useEffect(() => {
     setQuery("");
     setSelected(new Set());
@@ -221,7 +235,7 @@ export default function Sidebar(p: {
     setEditingId(null);
     setPreviewFamilyId(null);
     setChildToggles({});
-  }, [p.activeProject]);
+  }, [p.activeProject, p.view?.id]);
 
   // -- reprise de session (contrat conservé : événements globaux) ------------
   useEffect(() => {
@@ -356,7 +370,7 @@ export default function Sidebar(p: {
       key: `linked-unlink-${relation.childThreadId}`,
       label: related.length === 1
         ? t("linkedConversation.unlinkFrom", { title: threadTitle(relation.thread) })
-        : `${relation.thread.provider === "opencode" ? "OpenCode" : relation.thread.provider.charAt(0).toUpperCase() + relation.thread.provider.slice(1)} · ${threadTitle(relation.thread)}`,
+        : `${providerName(relation.thread.provider)} · ${threadTitle(relation.thread)}`,
       onSelect: () => {
         p.onUnlinkConversation?.(relation.childThreadId);
         setMenu(null);
@@ -443,7 +457,7 @@ export default function Sidebar(p: {
       th.provider === "codex"
         ? `codex resume ${th.sessionId}`
         : `cd ${JSON.stringify(th.projectRoot || "~")} && claude --resume ${th.sessionId}`;
-    navigator.clipboard.writeText(cmd);
+    void copyText(cmd);
   }
 
   // -- rendu d'une ligne --------------------------------------------------------
@@ -574,6 +588,7 @@ export default function Sidebar(p: {
             meta={meta}
             query={query}
             onQueryChange={setQuery}
+            searchLabel={p.view?.searchLabel}
             onNew={() => (model.mode === "project" ? p.onNew(p.activeProject!) : p.onNewChat())}
             onOpenResume={openResume}
             onRevealFinder={() => {
@@ -595,7 +610,10 @@ export default function Sidebar(p: {
         {p.nav}
 
         <SidebarContent className="tw:min-h-0 tw:overflow-hidden tw:p-0">
-          {/* key = contexte : remount + fondu 140 ms au changement de projet */}
+          {p.view ? (
+            <div className="side-view pnav-scroll" key={p.view.id}>{p.view.render(query)}</div>
+          ) : (
+          // key = contexte : remount + fondu 140 ms au changement de projet
           <div className="side-scroll pnav-scroll" key={isDiscussionContext(p.activeProject) ? "@sans-projet" : p.activeProject!}>
         {contextEmpty && (
           <p className="pnav-empty">
@@ -659,6 +677,7 @@ export default function Sidebar(p: {
 
             {resultsEmpty && <p className="pnav-empty">{t("sidebar.no-results", { q: query })}</p>}
           </div>
+          )}
         </SidebarContent>
 
         <Popover open={resumeOpen} onOpenChange={(next) => { if (!next) setResumeOpen(false); }}>
@@ -685,8 +704,8 @@ export default function Sidebar(p: {
               className="resume-search"
               value={resumeQuery}
               onChange={(event) => setResumeQuery(event.target.value)}
-              placeholder={`${t("sidebar.search")}…`}
-              aria-label={t("sidebar.search")}
+              placeholder={t("action.search")}
+              aria-label={t("action.search")}
             />
             <div className="resume-list">
               {sessions === null && (
@@ -707,8 +726,7 @@ export default function Sidebar(p: {
                   <span className="resume-title">{s.title}</span>
                   {s.projectRoot && <span className="resume-project">{s.projectRoot.split("/").filter(Boolean).slice(-1)[0]}</span>}
                   <span className="resume-date">
-                    {new Date(s.mtime).toLocaleDateString([], { day: "2-digit", month: "2-digit" })}{" "}
-                    {new Date(s.mtime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    {dayText(s.mtime)} · {clockText(s.mtime)}
                   </span>
                 </MenuPanelItem>
               ))}

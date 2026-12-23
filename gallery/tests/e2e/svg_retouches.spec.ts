@@ -410,3 +410,33 @@ test('dans l’app : l’onglet se sait modifié, garde un brouillon et reçoit 
     await expect.poll(async () => (await page.request.get(new URL('/draft?path=albedo.svg', figure.url).href)).json()).toMatchObject({ draft: null });
   });
 });
+
+// « Enregistrer », à la fermeture : l'app ferme l'onglet sur la foi de cette réponse.
+test('la figure s’enregistre à la demande de l’app, et ne le dit que si le fichier est écrit', async ({ page }) => {
+  const source = matplotlibSvg([{ title: 'Albedo d’été' }], { live: true }), title = labelId(source, 'Albedo d’été');
+  await withFigure(source, async (figure) => {
+    await page.route('**/hote.html', (route) => route.fulfill({ contentType: 'text/html', body:
+      `<!doctype html><iframe src="${figure.url}" style="width:1100px;height:800px;border:0"></iframe>
+       <script>window.recu = []; addEventListener('message', (e) => { if (e.data?.type === 'atelier-document-saved') recu.push(e.data.ok); });</script>` }));
+    await page.goto(new URL('/hote.html', figure.url).href);
+    const editor = page.frameLocator('iframe');
+    await expect(editor.locator('#plot svg')).toBeVisible();
+    const answers = () => page.evaluate(() => (window as any).recu);
+    const askToSave = () => page.evaluate(() => document.querySelector('iframe').contentWindow.postMessage({ type: 'atelier-save-document' }, '*'));
+
+    await click(page, editor, title, 2);
+    await editor.locator('#txtedit-input').fill(TITLE);
+    await askToSave();
+    await expect.poll(answers).toEqual([true]);
+    expect(figure.source(), 'un texte qu’on écrivait encore').toContain(TITLE);
+    await clean(editor);
+
+    // Le script refait la figure entre-temps : rien n'est écrasé, l'app l'apprend.
+    await nudge(page, editor, title, 'ArrowRight', 4);
+    figure.redo(source);
+    await askToSave();
+    await expect.poll(answers).toEqual([true, false]);
+    expect(figure.source()).toBe(source);
+    await dirty(editor);
+  });
+});

@@ -1,20 +1,26 @@
 // ContextShelf — rangée de contexte unifiée (plan 050 P2) : chaque pièce
 // jointe est une pilule fine (.chip.context-pill). Les comportements métier
-// restent couverts : aperçu (paste ET fichier), zoom image avec navigation,
+// restent couverts : aperçu (paste ET fichier), images ouvertes en grand,
 // citations groupées en popover, retrait unitaire.
-import { render, screen, fireEvent, cleanup, within } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { ContextShelf, type ShelfAttachment } from "./ContextShelf";
 import { setLanguage } from "../../lib/i18n";
+import { onOpenPicture } from "../../lib/pictures";
+
+vi.mock("../../lib/localImage", () => ({
+  localImagePreviewUrl: vi.fn(async (path: string) => `data:lu,${path}`),
+}));
 
 afterEach(cleanup);
 beforeEach(() => setLanguage("fr"));
 
-function shelf(attachments: ShelfAttachment[]) {
+function shelf(attachments: ShelfAttachment[], projectRoot?: string) {
   const onRemoveAttachment = vi.fn();
   const onOpenPaste = vi.fn();
   const utils = render(
-    <ContextShelf attachments={attachments} onRemoveAttachment={onRemoveAttachment} onOpenPaste={onOpenPaste} />,
+    <ContextShelf attachments={attachments} projectRoot={projectRoot}
+      onRemoveAttachment={onRemoveAttachment} onOpenPaste={onOpenPaste} />,
   );
   return { onRemoveAttachment, onOpenPaste, ...utils };
 }
@@ -53,18 +59,28 @@ describe("ContextShelf en pilules unifiées", () => {
     expect(container.querySelector(".chip-lines")).toHaveTextContent("12-19");
   });
 
-  it("image → pilule cliquable, zoom agrandi et suppression nommée", () => {
+  it("images → chaque pilule ouvre la visionneuse sur toutes les images jointes, retrait nommé", () => {
+    const opened = vi.fn();
+    const stop = onOpenPicture(opened);
     const { onRemoveAttachment } = shelf([
-      { name: "capture.png", lines: null, text: "img", imageUrl: "data:image/png;base64,x" },
+      { name: "one.png", lines: null, text: "one", imageUrl: "data:image/png;base64,one" },
+      { name: "notes.md", lines: null, kind: "file", text: "Fichier du projet : /p/notes.md" },
+      { name: "two.png", lines: null, text: "two", imageUrl: "data:image/png;base64,two" },
     ]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Aperçu de capture.png" }));
-    const dialog = screen.getByRole("dialog", { name: "Aperçu agrandi de l’image" });
-    expect(within(dialog).getByRole("img", { name: "capture.png" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Fermer l’aperçu de l’image" }));
-    expect(screen.queryByRole("dialog", { name: "Aperçu agrandi de l’image" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Retirer capture.png" }));
-    expect(onRemoveAttachment).toHaveBeenCalledWith(0);
+    fireEvent.click(screen.getByRole("button", { name: "Agrandir two.png" }));
+    stop();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(opened.mock.calls[0][0]).toMatchObject({
+      start: 1,
+      // Pas encore envoyée : rien à citer ni à ranger dans la galerie.
+      pictures: [
+        { name: "one.png", src: "data:image/png;base64,one", threadId: null },
+        { name: "two.png", src: "data:image/png;base64,two", threadId: null },
+      ],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retirer two.png" }));
+    expect(onRemoveAttachment).toHaveBeenCalledWith(2);
   });
 
   it("image collée → vignette réelle dans la pilule, nom d'horodatage remplacé", () => {
@@ -74,7 +90,7 @@ describe("ContextShelf en pilules unifiées", () => {
     const { container } = shelf([
       { name: "coller-1787605830634.png", lines: null, text: "img", imageUrl: "data:image/png;base64,x" },
     ]);
-    const thumb = container.querySelector("img.context-pill-thumb") as HTMLImageElement;
+    const thumb = container.querySelector(".context-pill-thumb img") as HTMLImageElement;
     expect(thumb).toBeTruthy();
     expect(thumb.getAttribute("src")).toBe("data:image/png;base64,x");
     expect(container.querySelector(".chip.context-pill")?.textContent).toContain("Image collée");
@@ -82,28 +98,28 @@ describe("ContextShelf en pilules unifiées", () => {
     expect(container.querySelector(".chip.context-pill")?.getAttribute("title")).toBe("coller-1787605830634.png");
   });
 
-  it("image nommée (non collée) garde son nom ; sans dataURL, repli sur l'icône", () => {
+  it("image nommée (non collée) garde son nom", () => {
     const { container } = shelf([
       { name: "figure_albedo.png", lines: null, text: "img", imageUrl: "data:image/png;base64,y" },
     ]);
     expect(container.querySelector(".chip.context-pill")?.textContent).toContain("figure_albedo");
-    cleanup();
-    const sansUrl = shelf([{ name: "capture.png", lines: null, text: "img", kind: "file" }]);
-    expect(sansUrl.container.querySelector("img.context-pill-thumb")).toBeNull();
   });
 
-  it("plusieurs images → navigation circulaire conservée", () => {
-    shelf([
-      { name: "one.png", lines: null, text: "one", imageUrl: "data:image/png;base64,one" },
-      { name: "two.png", lines: null, text: "two", imageUrl: "data:image/png;base64,two" },
-    ]);
+  it("brouillon relu : l'aperçu perdu se relit dans le fichier, depuis la racine du projet", async () => {
+    const { container } = shelf([
+      { name: "bilan.png", lines: null, text: "img", path: ".fig_thumbs/bilan.png", notes: [{ n: 1, text: "axe" }] },
+      { name: "coller-1787605830634.png", lines: null, text: "img", path: "/app/pasted/coller-1787605830634.png" },
+    ], "/p");
+    await waitFor(() => expect(
+      [...container.querySelectorAll(".context-pill-thumb img")].map((img) => img.getAttribute("src")),
+    ).toEqual(["data:lu,/p/.fig_thumbs/bilan.png", "data:lu,/app/pasted/coller-1787605830634.png"]));
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Aperçu de one.png" }));
-    expect(screen.getByText("one.png (1/2)")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Image suivante" }));
-    expect(screen.getByText("two.png (2/2)")).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "ArrowRight" });
-    expect(screen.getByText("one.png (1/2)")).toBeInTheDocument();
+  it("image dont il ne reste ni aperçu ni fichier : une icône, rien à agrandir", () => {
+    const { container } = shelf([{ name: "bilan.png", lines: null, text: "img", notes: [{ n: 1, text: "axe" }] }]);
+    expect(container.querySelector(".context-pill-thumb img")).toBeNull();
+    expect(container.querySelector(".context-pill-thumb svg")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Agrandir bilan.png" })).toBeNull();
   });
 
   it("citations groupées → pilule avec compte, popover, retraits séparés", () => {

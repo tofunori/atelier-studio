@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GoalBar, fmtGoalTime, type GoalInfo } from "./GoalBar";
+import { GoalBar, type GoalInfo } from "./GoalBar";
 import { t } from "../../lib/i18n";
 const goal: GoalInfo = { objective: "Comparer les six variantes\nSans changer la référence", status: "active", tokensUsed: 0, tokenBudget: null, timeUsedSeconds: 754 };
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -9,13 +9,12 @@ describe("goal capsule", () => {
     vi.useFakeTimers();
     const props = { onGoal: vi.fn(), onStop: vi.fn() };
     const ui = render(<GoalBar goal={goal} {...props} />);
-    expect(screen.getByText("12:34")).toBeTruthy();
+    expect(screen.getByText("12 min 34 s")).toBeTruthy();
     act(() => { vi.advanceTimersByTime(3000); });
-    expect(screen.getByText("12:37")).toBeTruthy();
+    expect(screen.getByText("12 min 37 s")).toBeTruthy();
     ui.rerender(<GoalBar goal={{ ...goal, status: "paused", timeUsedSeconds: 757 }} {...props} />);
     act(() => { vi.advanceTimersByTime(5000); });
-    expect(screen.getByText("12:37")).toBeTruthy();
-    expect(fmtGoalTime(3601)).toBe("1:00:01");
+    expect(screen.getByText("12 min 37 s")).toBeTruthy();
   });
   it("edits the complete multiline objective without submitting the prompt", () => {
     const onGoal = vi.fn(); const submit = vi.fn(e => e.preventDefault());

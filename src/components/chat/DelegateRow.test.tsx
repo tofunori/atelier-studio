@@ -24,7 +24,7 @@ describe("DelegateRow", () => {
     render(<DelegateRow name="Code" task="Pondérations du panel" state="done" reports={1} durationMs={184_000} onOpen={onOpen} />);
     expect(screen.getByText("a rendu son rapport")).toBeTruthy();
     expect(screen.getByText("3 min 4 s")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Ouvrir le fil de Code/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Ouvrir le chat de Code/ }));
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 

@@ -14,6 +14,8 @@ const root = join(__dirname, "..", "..");
 const stripComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 const tokens = stripComments(readFileSync(join(root, "styles", "tokens.css"), "utf8"));
 const primitives = stripComments(readFileSync(join(root, "styles", "primitives.css"), "utf8"));
+/** Ce que l'on a ouvert : fichiers, conversations, articles, terminaux. */
+const documentTabs = stripComments(readFileSync(join(root, "styles", "document-tabs.css"), "utf8"));
 const shadcn = stripComments(readFileSync(join(root, "styles", "shadcn.css"), "utf8"));
 const shadcnButton = readFileSync(join(root, "components", "shadcn", "button.tsx"), "utf8");
 const shadcnDialog = readFileSync(join(root, "components", "shadcn", "dialog.tsx"), "utf8");
@@ -22,6 +24,7 @@ const shadcnSources = readdirSync(shadcnDir)
   .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"))
   .map((file) => [file, readFileSync(join(shadcnDir, file), "utf8")] as const);
 const appCss = stripComments(readFileSync(join(root, "App.css"), "utf8"));
+const quickAskCss = stripComments(readFileSync(join(root, "components", "QuickAsk.css"), "utf8"));
 const galleryMain = readFileSync(join(root, "..", "gallery", "react-ui", "main.tsx"), "utf8");
 const galleryStyles = readFileSync(join(root, "..", "gallery", "react-ui", "styles.css"), "utf8");
 
@@ -38,6 +41,9 @@ const collectFiles = (dir: string, exts: string[]): string[] => {
 // toutes les feuilles de style de composants (hors gallery/, hors shadcn/ qui
 // n'en a pas) : ProjectFolders.css, ProjectGallery.css, UiBench.css, etc.
 const componentCssFiles = collectFiles(join(root, "components"), [".css"]);
+// App.css ET ces feuilles : les règles d'une surface vivent à côté de son
+// composant, un contrat sur une surface se lit donc dans l'ensemble.
+const appSheets = [appCss, ...componentCssFiles.map((file) => stripComments(readFileSync(file, "utf8")))].join("\n");
 
 describe("contrat Quiet Instrument (sources CSS)", () => {
   it("les rôles visuels utilisés sans fallback possèdent une définition CSS", () => {
@@ -178,12 +184,12 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   });
 
   it("ouvre le diff dans la surface Git et garde les actions de commit compactes", () => {
-    expect(appCss).not.toContain(".git-diff-sheet");
-    expect(appCss).not.toContain(".git-mobile-diff-trigger");
-    expect(appCss).toMatch(
+    expect(appSheets).not.toContain(".git-diff-sheet");
+    expect(appSheets).not.toContain(".git-mobile-diff-trigger");
+    expect(appSheets).toMatch(
       /\.git-commit-buttons\s*\{[^}]*width:\s*auto;[^}]*margin-left:\s*auto;/,
     );
-    expect(appCss).toMatch(
+    expect(appSheets).toMatch(
       /\.git-commit-buttons\s+\.ui-btn\s*\{[^}]*flex:\s*none;/,
     );
   });
@@ -334,7 +340,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
 
   // Un <h2>/<p> sans taille ni marge explicites retombe sur la feuille du
   // navigateur : 18px et des marges de .83em, à l'intérieur d'un panneau de
-  // 300px. Le titre du panneau modèle Quick Ask a vécu ça jusqu'au
+  // 300px. Le titre du panneau modèle de la question rapide a vécu ça jusqu'au
   // 2026-08-31 ; deux popovers s'étaient déjà rattrapés à la main.
   it("les titres de surface ne retombent jamais sur l'échelle du navigateur", () => {
     const popover = shadcnSources.find(([name]) => name === "popover.tsx")![1];
@@ -347,11 +353,11 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(desc).toContain("tw:m-0");
   });
 
-  // Le cadre du composeur Quick Ask est porté par .qa-composer ; le champ n'a
+  // Le cadre de la question rapide est porté par .qa-composer ; le champ n'a
   // pas d'état de focus à lui. En variante `default`, shadcn pose un `ring-1`
-  // qui se superposait à ce cadre — angles droits contre rayon 10, parce que
-  // .qa-input force un rayon nul. Deux contours désaccordés au clic.
-  it("le champ du composeur Quick Ask ne porte pas son propre focus", () => {
+  // qui se superposait à ce cadre — angles droits contre rayon 10. Deux
+  // contours désaccordés au clic.
+  it("le champ de la question rapide ne porte pas son propre focus", () => {
     const qa = readFileSync(join(root, "components", "QuickAsk.tsx"), "utf8");
     const textarea = qa.match(/<Textarea[\s\S]*?className="qa-input"/)![0];
     expect(textarea).toContain('variant="bare"');
@@ -370,13 +376,14 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(appCss).toContain('.custom-select-option [data-icon="select-check"]');
   });
 
-  // Une classe déclarée deux fois dans App.css se corrige au mauvais endroit
-  // une fois sur deux — les récents du Quick Ask ont vécu ça.
-  it("les blocs du Quick Ask ne sont déclarés qu'une fois", () => {
-    for (const sel of [".qa-recents", ".qa-recents-btn", ".qa-recent-row", ".qa-recent-q"]) {
-      const hits = appCss.split("\n").filter((line) => line.trimStart().startsWith(sel + " {"));
-      expect(hits.length, `${sel} déclaré ${hits.length} fois`).toBe(1);
-    }
+  // Une classe déclarée deux fois se corrige au mauvais endroit une fois sur
+  // deux — les récents de la question rapide ont vécu ça. Sa feuille est la
+  // seule à la dessiner.
+  it("la question rapide n'a qu'une feuille, et n'y déclare rien deux fois", () => {
+    expect(appCss).not.toMatch(/^\s*\.qa-[\w-]+\s*\{/m);
+    const blocks = [...quickAskCss.matchAll(/^(\.qa-[^{]*?)\s*\{/gm)].map((match) => match[1]);
+    expect(blocks.length).toBeGreaterThan(20);
+    expect(blocks.filter((selector, at) => blocks.indexOf(selector) !== at)).toEqual([]);
   });
 
   it("la couche shadcn ne contient que des primitives de registre", () => {
@@ -599,7 +606,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       [".ledger-row", /\.ledger-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
       [".set-row", /\.set-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
     ] as const) {
-      expect(appCss, `${name} ne consomme pas --pad-y`).toMatch(rule);
+      expect(appSheets, `${name} ne consomme pas --pad-y`).toMatch(rule);
     }
     // le sélecteur trop large (0,1,1) écrasait .pnav-row-main et les ui/ : parti
     expect(appCss).not.toMatch(/\.sidebar button\s*\{\s*padding:/);
@@ -733,19 +740,14 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(appCss).toMatch(/\.composer-input-group\s*\{[^}]*border-radius:\s*var\(--radius-composer\)/);
   });
 
-  // Le cadre du composeur Quick Ask est porté par .qa-composer (marges
-  // comprises) depuis que la citation vit DEDANS : le champ n'a plus ni
-  // bordure ni marge propre, sinon on retrouve deux objets empilés.
-  it("Quick Ask réserve les marges du composeur dans sa largeur", () => {
-    expect(appCss).toMatch(/\.qa-composer\s*\{[^}]*margin:\s*0 16px 12px/);
-    expect(appCss).toMatch(/\.qa-composer\s*\{[^}]*box-sizing:\s*border-box/);
-    expect(appCss).toMatch(/\.qa-input\s*\{[^}]*width:\s*100%/);
-    expect(appCss).toMatch(/\.qa-input\s*\{[^}]*border:\s*none/);
-    expect(appCss).toMatch(/\.qa-input\s*\{[^}]*margin:\s*0/);
+  // Le cadre de la question rapide est porté par .qa-composer depuis que la
+  // citation vit DEDANS : le champ n'a plus de bordure propre, sinon on
+  // retrouve deux objets empilés.
+  it("la question rapide tient la citation et le champ dans un seul cadre", () => {
+    expect(quickAskCss).toMatch(/\.qa-input\s*\{[^}]*border:\s*none/);
+    expect(quickAskCss).toMatch(/\.qa-ctx\s*\{(?![^}]*(border|background))/);
     // une seule bordure, et c'est elle qui répond au focus
-    expect(appCss).toMatch(/\.qa-composer:focus-within\s*\{[^}]*border-color/);
-    expect(appCss).toMatch(/\.qa-ctx\s*\{[^}]*border:\s*none/);
-    expect(appCss).toMatch(/\.qa-ctx\s*\{[^}]*margin:\s*0;/);
+    expect(quickAskCss).toMatch(/\.qa-composer:focus-within\s*\{[^}]*border-color/);
   });
 
   it("le textarea du composer peut réellement grandir sans être comprimé par flex", () => {
@@ -761,12 +763,15 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(appCss).toMatch(/\.edit-message-textarea\s*\{[^}]*line-height:\s*var\(--chat-lh, 1\.7\)/s);
   });
 
-  // GAP-18 : la croix du plein écran suit le bouton-icône standard — transparente
-  // au repos, --bg-ctl au survol, anneau de focus visible au clavier.
-  it("le bouton de fermeture Mermaid suit le bouton-icône standard", () => {
-    expect(appCss).toMatch(/\.mermaid-fullscreen-close\s*\{[^}]*background:\s*transparent/s);
-    expect(appCss).toMatch(/\.mermaid-fullscreen-close:hover\s*\{[^}]*background:\s*var\(--bg-ctl\)/s);
-    expect(appCss).toMatch(/\.mermaid-fullscreen-close:focus-visible\s*\{[^}]*outline:\s*var\(--focus-ring-width\)/s);
+  // GAP-18 : ce qu'on regarde en grand (image, diagramme, widget) partage une
+  // seule vue, donc une seule croix : le bouton-icône standard.
+  it("rien ne s'agrandit dans une fenêtre à part : tout passe par Viewer", () => {
+    expect(appCss).not.toMatch(/-fullscreen-(close|content|canvas|frame)/);
+    const source = (...path: string[]) => readFileSync(join(root, "components", ...path), "utf8");
+    expect(source("Viewer.tsx")).toMatch(/<IconButton label=\{text\.close\}/);
+    expect(source("PictureViewer.tsx")).toMatch(/<Viewer\b/);
+    expect(source("chat", "WidgetFrame.tsx")).toMatch(/<Viewer\b/);
+    expect(source("MermaidBlock.tsx")).toMatch(/drawing: \(\) =>/);
   });
 
   it("les tabs Atelier restent compacts et neutres, sans accent de marque", () => {
@@ -774,13 +779,13 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // seconde marque propre au navigateur (audit SHELL-02)
     expect(appCss).not.toMatch(/(^|\n)\.pnav-row\.active::before/);
     expect(appCss).not.toMatch(/\.sidebar li(\.pnav-row)?\.active::before/);
-    expect(primitives).toMatch(/\.ui-tab\s*\{[^}]*height:\s*var\(--control-height-m\)/);
+    expect(documentTabs).toMatch(/\.document-tab-shell\s*\{[^}]*height:\s*var\(--control-height\)/);
     // sélection = fond seul (A5/A13) : plus de soulignement en second signal,
     // et le survol d'un onglet inactif reste plus léger que l'actif
-    expect(primitives).not.toMatch(/\.ui-tab[^{]*::after/);
-    expect(primitives).toMatch(/\.ui-tab:is\(\[data-active\], \.is-active\)\s*\{[^}]*background:\s*var\(--surface-inset\)/);
-    expect(primitives).toMatch(/\.ui-tab:hover:not\(\[data-active\]\):not\(\.is-active\)\s*\{[^}]*background:\s*var\(--surface-hover\)/);
-    expect(primitives).not.toMatch(/\.ui-tab\.is-active[^}]*var\(--selection-line\)/);
+    expect(documentTabs).not.toMatch(/::after/);
+    expect(documentTabs).not.toMatch(/var\(--(accent|selection-line)\)/);
+    expect(documentTabs).toMatch(/\.document-tab-shell\[data-active="true"\],[^{]*\{[^}]*background:\s*var\(--surface-inset\)/);
+    expect(documentTabs).toMatch(/\.document-tab-shell:hover\s*\{[^}]*background:\s*var\(--surface-hover\)/);
   });
 
   it("la consigne active se lit au remplissage, jamais à l'accent de marque", () => {
@@ -794,7 +799,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     for (const legacy of [".atab {", ".jump-pill {", ".tool-group.worklog", ".turn-fold {"]) {
       expect(appCss.includes(legacy), `ancienne implémentation encore présente: ${legacy}`).toBe(false);
     }
-    for (const primitive of [".ui-tab {", ".ui-activity {", ".ui-scroll-to-bottom {"]) {
+    for (const primitive of [".ui-activity {", ".ui-scroll-to-bottom {"]) {
       expect(primitives.includes(primitive), `primitive absente: ${primitive}`).toBe(true);
     }
   });
@@ -804,9 +809,9 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(appCss).toMatch(/box-shadow var\(--motion-standard\) var\(--ease-out\)/);
     // la croix d'onglet : cachée au repos, révélée au survol / focus / actif,
     // dans les durées communes ; fermer n'est pas détruire (jamais rouge)
-    expect(primitives).toMatch(/\.ui-tab-close\s*\{[^}]*opacity:\s*0;[^}]*transition:\s*opacity var\(--motion-fast\)/);
-    expect(primitives).toMatch(/\.ui-tab:hover \.ui-tab-close,[^{]*\{\s*opacity:\s*1/);
-    expect(primitives).not.toMatch(/\.ui-tab-close:hover\s*\{[^}]*--status-error/);
+    expect(documentTabs).toMatch(/\.document-tab-close\s*\{[^}]*opacity:\s*0;[^}]*transition:\s*opacity var\(--motion-fast\)/);
+    expect(documentTabs).toMatch(/\.document-tab-shell:hover \.document-tab-close,[^{]*\{\s*opacity:\s*1/);
+    expect(documentTabs).not.toMatch(/--status-error/);
   });
 
   it("les iframes Atelier ne révèlent jamais un fond blanc dans leur gouttière", () => {
@@ -831,16 +836,17 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // reste une carte en clair : --surface-rail, repli sur --surface-panel
     expect(appCss).toMatch(/\.rail\s*\{[^}]*background:\s*var\(--surface-rail, var\(--surface-panel\)\)/);
     expect(appCss).toMatch(/\.topbar\s*\{[\s\S]*?background:\s*var\(--surface-header\)/);
-    for (const selector of ["side-fixed", "explorer", "set-nav", "biblio-left", "generateur-form", "pnav-header"]) {
+    for (const selector of ["side-fixed", "explorer", "set-nav", "pnav-header"]) {
       expect(appCss, `${selector} doit utiliser --surface-panel`).toMatch(
         new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-panel\\)`),
       );
     }
-    for (const selector of ["surface-bar", "term-bar", "browser-chrome", "browser-bar", "git-head", "git-commit", "biblio-reader-head"]) {
-      expect(appCss, `${selector} doit utiliser --surface-header`).toMatch(
-        new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-header\\)`),
-      );
-    }
+    // Les surfaces passent à la barre commune (.doc-bar, studio_bar.css), qui
+    // porte --surface-header une fois pour toutes ; reste ici l'en-tête qui a
+    // encore sa propre règle.
+    const bar = readFileSync(join(root, "..", "gallery", "assets", "studio_bar.css"), "utf8");
+    expect(bar).toMatch(/\.doc-bar\s*\{[^}]*background:\s*var\(--surface-header/);
+    expect(appCss).toMatch(/\.surface-bar\s*\{[\s\S]*?background:\s*var\(--surface-header\)/);
   });
 
   it("les séparateurs gardent leur cible de pointage et ne montrent qu'une pastille", () => {
@@ -890,18 +896,15 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   // Écarts 2026-09-06 (relevé design) : les ombres de surfaces élevées
   // (menus/popovers/modales) passent par --elev, les chips/cartes/petits
   // contrôles flottants par --elev-soft — plus de rgba(0,0,0,…) littéral en
-  // dehors des palettes :root. Trois exceptions JUSTIFIÉES restent : ce ne
-  // sont pas des surfaces (fond+contenu), mais des ombres de PETITS CONTRÔLES
-  // ou de retour visuel ponctuel — allowlist gelée, ne peut que rétrécir.
-  //   - .slider::-webkit-slider-thumb (App.css) : galet de curseur, ombre de
-  //     relief sur un knob de 14px, pas une surface élevée.
+  // dehors des palettes :root. Une exception JUSTIFIÉE reste : ce n'est pas une
+  // surface (fond+contenu), mais un retour visuel ponctuel — allowlist gelée,
+  // ne peut que rétrécir.
   //   - .workspace-drop-preview (App.css) : halo de retour visuel pendant un
   //     drag, combiné à un anneau interne teinté --info — sémantique de
   //     drop-target, pas un rôle d'élévation statique.
   it("box-shadow : aucun rgba() littéral hors :root (App.css + CSS de composants), sauf allowlist gelée", () => {
     const stripRoot = (css: string) => css.replace(/^:root[^{]*\{[^}]*\}/gm, "");
     const rgbaShadowAllow = [
-      { file: "App.css", needle: ".slider::-webkit-slider-thumb", pattern: /\.slider::-webkit-slider-thumb\s*\{[^}]*box-shadow:[^;]*rgba\(/ },
       { file: "App.css", needle: ".workspace-drop-preview", pattern: /^\.workspace-drop-preview \{[^}]*box-shadow:[^;]*rgba\(/m },
     ];
     const appBody = stripRoot(appCss);
@@ -1072,16 +1075,16 @@ describe("contrat finitions (icônes, étiquettes, grille de 4)", () => {
     expect(tokens).toMatch(/@layer base\s*\{\s*:where\(svg\.lucide\[stroke-width="2"\]\)\s*\{\s*stroke-width:\s*1\.4;?\s*\}/);
   });
 
-  it("toute étiquette en capitales prend l'espacement unique --eyebrow-tracking", () => {
+  it("aucune étiquette en capitales : un titre de groupe ne crie pas plus fort que ses rangées", () => {
     const offenders: string[] = [];
     for (const [name, css] of chromeSheets()) {
       for (const r of rules(css)) {
-        if (!/text-transform:\s*uppercase/.test(r.body)) continue;
-        if (!/letter-spacing:\s*var\(--eyebrow-tracking\)/.test(r.body)) offenders.push(`${name} → ${r.selector}`);
+        if (/text-transform:\s*uppercase/.test(r.body)) offenders.push(`${name} → ${r.selector}`);
       }
     }
     expect(offenders, offenders.join(" · ")).toEqual([]);
-    expect(tokens).toContain("--eyebrow-tracking: .06em");
+    expect(tokens).toMatch(/--eyebrow-size:\s*var\(--fs-label\)/);
+    expect(tokens).toMatch(/--eyebrow-tracking:\s*0;/);
   });
 
   it("espacements sur la grille de 4 (2 et 6 tolérés comme demi-pas)", () => {
@@ -1108,7 +1111,7 @@ describe("contrat finitions (icônes, étiquettes, grille de 4)", () => {
     expect(appCss).not.toMatch(/\.cmdk-dialog-overlay\s*\{/);
     const palette = appCss.match(/^\.cmdk-panel\s*\{[^}]*\}/m)?.[0] ?? "";
     expect(palette).toContain("align-self: flex-start");
-    expect(palette).toMatch(/max-width:\s*min\(520px/);
+    expect(palette).toMatch(/max-width:\s*min\(600px/);
     expect(palette).not.toMatch(/[\s;{]top:|translate/);
     // PRIM-01 : le Positioner de Base UI place la bulle — jamais de position
     // ni de z-index sur le Popup, ni de flèche couleur texte
@@ -1119,11 +1122,16 @@ describe("contrat finitions (icônes, étiquettes, grille de 4)", () => {
     expect(shadcnTooltip).not.toContain("tw:bg-foreground");
     expect(appCss).not.toMatch(/\.follow-up-tooltip\s*\{[^}]*position:/);
     // PRIM-02 : sans Preflight, une bordure sans couleur tombe sur --sh-border
-    // (couche base), et le pied de dialogue par défaut est sans bande ni filet
+    // (couche base), et le pied d'une fenêtre est sans bande ni filet ; le seul
+    // bouton plein y est l'action, « Annuler » n'a pas de fond
     expect(shadcn).toMatch(/@layer base\s*\{[^}]*border-color:\s*var\(--sh-border\)/);
     expect(shadcnDialog).not.toMatch(/data-slot="dialog-footer"[\s\S]{0,80}tw:border-t/);
-    expect(shadcnAlert).toMatch(/AlertDialogFooter\(\{\s*className,\s*variant = "plain"/);
-    expect(shadcnAlert).toMatch(/AlertDialogCancel\(\{\s*className,\s*variant = "secondary"/);
+    expect(shadcnAlert).not.toMatch(/tw:border-t|tw:bg-muted/);
+    expect(shadcnAlert).toMatch(/AlertDialogCancel\(\{\s*className,\s*variant = "ghost"/);
+    for (const window of [shadcnDialog, shadcnAlert]) {
+      expect(window).toContain("tw:shadow-[var(--elevation-overlay)]");
+      expect(window).not.toMatch(/tw:ring-1/);
+    }
     // SURF-01 / SURF-02 : pas de cadre pointillé medium, carte non étirée
     expect(shadcnEmpty).toContain("tw:border-dashed");
     expect(primitives).toMatch(/:where\(\[data-slot="empty"\]\)\s*\{\s*border:\s*0;/);
@@ -1134,8 +1142,7 @@ describe("contrat finitions (icônes, étiquettes, grille de 4)", () => {
     // CHAT-14 / SURF-08 : l'action principale a UN remplissage partout — les
     // jetons --fill-* (jamais l'encre depuis 2026-10-21, voir le contrat dédié)
     expect(appCss).not.toMatch(/\.perm-allow\s*\{[^}]*background/);
-    expect(appCss).not.toMatch(/\.git-commit-buttons \.ui-btn--primary/);
-    expect(appCss).not.toMatch(/\.generateur-generate\s*\{[^}]*background/);
+    expect(appSheets).not.toMatch(/\.git-commit-buttons \.ui-btn--primary/);
     // SET-12 : plus de géométrie de bouton propre aux Réglages
     expect(appCss).not.toMatch(/^\.set-btn\s*\{/m);
     expect(appCss).not.toMatch(/\.set-btn[^{]*\{[^}]*(border-radius|padding|font-size)/);
@@ -1240,10 +1247,10 @@ describe("contrat lot 2 (socle)", () => {
     // WebKit montre le fond de l'élément iframe sous la piste transparente de la
     // barre de la fenêtre du document : un #fff donnait une barre blanche en
     // sombre (lecteur PDF de la bibliothèque, Thierry, 2026-10-28).
-    const app = stripComments(readFileSync(join(root, "App.css"), "utf8"));
-    const rule = (sel: string) => app.match(new RegExp(`(^|\\})\\s*${sel.replace(".", "\\.")}\\s*\\{([^}]*)\\}`))?.[2] ?? "";
+    const css = stripComments(readFileSync(join(root, "components", "BiblioSurface.css"), "utf8"));
+    const rule = (sel: string) => css.match(new RegExp(`(^|\\})\\s*${sel.replace(".", "\\.")}\\s*\\{([^}]*)\\}`))?.[2] ?? "";
     expect(rule(".biblio-frame")).toMatch(/background:\s*transparent/);
-    expect(rule(".biblio-frame-wrap")).toMatch(/background:\s*var\(--surface-canvas\)/);
+    expect(rule(".biblio-reader")).toMatch(/background:\s*var\(--surface-canvas\)/);
   });
 
   it("cadres d'Atelier : la barre que la page masque ne retombe pas sur le style de l'iframe hôte", () => {
@@ -1253,7 +1260,7 @@ describe("contrat lot 2 (socle)", () => {
     // peinte en blanc. Seul un masquage côté hôte l'enlève.
     const shared = stripComments(readFileSync(join(root, "..", "gallery", "assets", "scrollbars.css"), "utf8"));
     expect(shared).toMatch(/iframe:is\(\.atelier,\s*\[data-atelier-role\]\)::-webkit-scrollbar\s*\{\s*display:\s*none/);
-    const ragdoc = readFileSync(join(root, "components", "RagdocWorkspace.tsx"), "utf8");
+    const ragdoc = readFileSync(join(root, "components", "ragdoc", "ReviewPanel.tsx"), "utf8");
     expect(ragdoc).toMatch(/<iframe data-atelier-role="ragdoc-pdf"/);
   });
 
@@ -1268,11 +1275,11 @@ describe("contrat lot 2 (socle)", () => {
     for (const sel of [
       ".row-time", ".sidebar li.thread-recency-label", ".sidebar button.pnav-more", ".pnav-row .prov-ico",
       ".cmdk-footer", ".resume-date", ".tool-duration", ".timeline-stamp", ".msg-actions", ".msg-actions button",
-      ".agent-row-type", ".changed-files-dir", ".git-path-dir", ".hl-foot", ".kb-meta", ".ur-l", ".ur-sub",
-      ".ur-mrow em", ".pasted-thumb figcaption", ".appsnap-local-note", ".calculs-run-hint", ".evidence-group-loc",
+      ".agent-row-type", ".changed-files-dir", ".file-path-dir", ".side-view-meta", ".kb-meta", ".ur-reset", ".ur-note",
+      ".pasted-thumb figcaption", ".calculs-run-hint", ".evidence-group-loc",
     ]) {
       const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const rule = appCss.match(new RegExp(`(^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`, "m"))?.[2] ?? "";
+      const rule = appSheets.match(new RegExp(`(^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`, "m"))?.[2] ?? "";
       expect(rule, `${sel} introuvable`).not.toBe("");
       expect(rule, `${sel} écrit en gris éteint`).not.toContain("--text-disabled");
     }
@@ -1287,7 +1294,6 @@ describe("contrat lot 2 (socle)", () => {
     expect(primitives).toMatch(/\.tool-state-dot\s*\{[^}]*background:\s*var\(--status-error\)/);
     expect(primitives).toMatch(/\.tool-state-ring\s*\{[^}]*border:\s*1px solid currentColor/);
     expect(appCss).toMatch(/\.tool-output\.is-compact \.tool-output-head, \.activity-thought-head \{\s*grid-template-columns:\s*15px minmax\(0, 1fr\) auto auto;/);
-    expect(appCss).not.toMatch(/\.appsnap-local-note\s*\{[^}]*margin:\s*-/);
     // l'accent écrit passe par --accent-text (lisible) ; --accent reste le remplissage
     expect([...all.matchAll(/(^|[^-\w])color:\s*var\(--accent\)/g)].length).toBeLessThanOrEqual(2);
     expect(tokens).toContain("--accent-text: var(--accent)");
@@ -1305,6 +1311,9 @@ describe("contrat lot 2 (socle)", () => {
     for (const [name, src] of shadcnSources) {
       expect(src, name).not.toMatch(/focus-visible:ring-[1-9]|focus-visible:outline-2|outline-ring\b/);
       expect(src, name).not.toMatch(/disabled:opacity-50|opacity-50/);
+      // « outline » seul reprend le style laissé par « outline-none » : l'anneau
+      // disparaissait. Il faut dire « outline-solid ».
+      expect(src, name).not.toMatch(/focus-(?:visible|within)\]?:outline(?=[\s"])/);
     }
     // et dans les feuilles : tout outline posé au focus est l'anneau commun (ou none)
     const offenders: string[] = [];
@@ -1328,7 +1337,11 @@ describe("contrat lot 2 (socle)", () => {
     // survol < ouvert/pressé sur les boutons-icônes ; une seule croix ; une seule recherche
     expect(primitives).toMatch(/\.ui-iconbtn:hover:not\(:disabled\)\s*\{[^}]*var\(--surface-hover\)/);
     expect(primitives).toMatch(/\.ui-iconbtn:is\(\[aria-pressed="true"\], \[aria-expanded="true"\], \[data-popup-open\]\)/);
-    expect(primitives).toMatch(/\.ui-search \.ui-search-input\s*\{[^}]*var\(--border-interactive\)/);
+    // un seul gris pour tout champ, posé dans la pièce commune et nulle part ailleurs
+    expect(primitives).toMatch(/\.ui-search \.ui-search-input\s*\{[^}]*background:\s*var\(--fill-secondary\)/);
+    for (const piece of ["input", "textarea", "input-group"]) {
+      expect(readFileSync(join(root, `components/shadcn/${piece}.tsx`), "utf8"), piece).toContain("tw:bg-fill-secondary");
+    }
     expect(appCss).not.toMatch(/\.(exp|pnav|resume)-search\s*\{[^}]*border:/);
   });
 
@@ -1347,8 +1360,13 @@ describe("contrat lot 2 (socle)", () => {
     const skeleton = shadcnSources.find(([n]) => n === "skeleton.tsx")?.[1] ?? "";
     expect(skeleton).not.toMatch(/animate-pulse/);
     expect(appCss).toMatch(/@keyframes skeleton-appear/);
-    // la barre de progression ne prend jamais l'accent
-    expect(appCss).not.toMatch(/\.kb-article-progress i\s*\{[^}]*var\(--accent\)/);
+    // une progression ne prend jamais l'accent : l'arc d'un calcul en cours,
+    // la barre d'un calcul à moitié fait
+    for (const part of [".run-mark .run-mark-arc", ".calculs-progress > i"]) {
+      const rule = all.match(new RegExp(`${part.replace(/[.]/g, "\\.")}[^{]*\\{([^}]*)\\}`))?.[1] ?? "";
+      expect(rule, `${part} introuvable`).not.toBe("");
+      expect(rule, part).not.toMatch(/var\(--accent\)/);
+    }
     // aucune transition de géométrie (largeur, hauteur, rangées de grille),
     // hors section effort/modèle (réécrite ailleurs)
     const geometry: string[] = [];
@@ -1374,11 +1392,14 @@ describe("contrat lot 2 (socle)", () => {
     const marker = [...appCss.matchAll(/:is\(([^{]*)\)::before\s*\{([^}]*)\}/g)]
       .find((m) => /--selection-marker-h/.test(m[2]));
     expect(marker, "règle de repère commune").toBeTruthy();
-    for (const sel of [".sidebar li.active", ".rail-view.on", ".rail-proj.on", '.cmdk-item[data-selected="true"]', ".set-nav-item.on",
+    for (const sel of [".sidebar li.active", ".rail-view.on", ".rail-proj.on", ".set-nav-item.on",
       '.biblio-row[aria-selected="true"]', ".git-file.selected", '.narval-run[data-state="selected"]', '.exp-row[data-open="true"]']) {
       expect(marker![1], sel).toContain(sel);
     }
     expect(marker![2]).toMatch(/background:\s*var\(--selection-line\)/);
+    // le repère dit où l'on EST ; le curseur de la palette, qui bouge à chaque
+    // flèche, se lit à son fond seul
+    expect(marker![1]).not.toContain(".cmdk-item");
     // aucune autre marque de sélection : ni pseudo-élément accent sur un état
     // actif, ni liseré inset 2 px (hors la sélection de modèle, réécrite ailleurs)
     const strays: string[] = [];
@@ -1396,15 +1417,14 @@ describe("contrat lot 2 (socle)", () => {
     // barres horizontales : fond seul, sans soulignement
     expect(appCss).not.toMatch(/\.topbar-surface\.on::after/);
     expect(appCss).not.toMatch(/tabs-trigger"\]\[data-active\]\s*\{[^}]*box-shadow:\s*inset 0 -1px/);
-    const docTabs = stripComments(readFileSync(join(root, "styles", "document-tabs.css"), "utf8"));
-    expect(docTabs).not.toMatch(/\[data-active="true"\][^{]*\{[^}]*border-color/);
+    expect(documentTabs).not.toMatch(/\[data-active="true"\][^{]*\{[^}]*border-color/);
     // le survol des listes reste plus léger que la sélection
     const all = sheets.map(([, css]) => css).join("\n");
-    for (const row of ["docs-row", "biblio-folder", "kbs-rail-item", "git-commit-row", "set-nav-item", "narval-job-row"]) {
+    for (const row of ["docs-row", "surface-rail-item", "git-commit-row", "set-nav-item", "narval-job-row"]) {
       expect(all, `${row}:hover`).toMatch(new RegExp(`\\.${row}:hover\\s*\\{[^}]*var\\(--surface-hover\\)`));
     }
     // terminal actif et volet actif signalés en vue partagée
-    expect(appCss).toMatch(/\.term-grid:not\(\.single\) \.term-cell\.focus::after\s*\{[^}]*var\(--selection-line\)/);
+    expect(appSheets).toMatch(/\.term-grid:not\(\.single\) \.term-cell\.focus::after\s*\{[^}]*var\(--selection-line\)/);
     expect(appCss).toMatch(/\.workspace-split \.workspace-pane\.is-focused > \.workspace-pane-tabs\s*\{[^}]*var\(--selection-line\)/);
   });
 });

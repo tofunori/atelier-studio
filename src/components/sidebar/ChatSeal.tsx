@@ -1,8 +1,5 @@
 export const CHAT_SEALS = [
-  { id: "square", label: "Carré découpé" },
-  { id: "disk", label: "Disque fendu" },
-  { id: "diamond", label: "Losange évidé" },
-  { id: "tiles", label: "Quatre cases" },
+  { id: "square" }, { id: "disk" }, { id: "diamond" }, { id: "tiles" },
 ] as const;
 export type ChatSealId = typeof CHAT_SEALS[number]["id"];
 

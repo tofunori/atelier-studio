@@ -1,22 +1,12 @@
 // Garde des documents non enregistrés (audit du 2026-10-18, problème 1) :
-// - dialogue de confirmation avant de fermer un onglet modifié ou de quitter,
-//   sur le modèle des confirmations existantes (AlertDialog shadcn) ;
+// - question avant de fermer un onglet modifié ou de quitter ;
 // - côté Tauri, publie le nombre de documents modifiés pour que la fermeture
 //   de la fenêtre soit retenue (CloseRequested / ExitRequested,
 //   src-tauri/src/lib.rs), et répond à `atelier-quit-requested`.
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "./shadcn/alert-dialog";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { t } from "../lib/i18n";
 import {
   answerDiscard,
@@ -79,26 +69,26 @@ export function UnsavedDocumentsGuard() {
     };
   }, []);
 
-  const quitting = request?.kind === "quit";
-  const names = request?.documents.map((document) => document.title).join(", ") ?? "";
+  if (!request) return null;
+  const refuse = () => answerDiscard(false);
+  if (request.kind === "quit") {
+    return (
+      <ConfirmDialog title={t("unsaved.quit-title")}
+        description={t("unsaved.quit-help", { names: request.documents.map((document) => document.title).join(", ") })}
+        confirmLabel={t("unsaved.quit-confirm")} onConfirm={() => answerDiscard(true)} onCancel={refuse} />
+    );
+  }
+  const name = request.documents[0].title;
+  const { onSave } = request;
+  if (onSave) {
+    return (
+      <ConfirmDialog title={t("unsaved.save-title", { name })} description={t("unsaved.save-help")}
+        other={{ label: t("unsaved.dont-save"), onSelect: () => answerDiscard(true) }}
+        confirmLabel={t("action.save")} onConfirm={() => { refuse(); onSave(); }} onCancel={refuse} />
+    );
+  }
   return (
-    <AlertDialog open={request != null} onOpenChange={(open) => { if (!open) answerDiscard(false); }}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {quitting ? t("unsaved.quit-title") : t("unsaved.close-title", { name: request?.documents[0]?.title ?? "" })}
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {quitting ? t("unsaved.quit-help", { names }) : t("unsaved.close-help")}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>{t("action.cancel")}</AlertDialogCancel>
-          <AlertDialogAction variant={quitting ? "default" : "destructive"} onClick={() => answerDiscard(true)}>
-            {quitting ? t("unsaved.quit-confirm") : t("unsaved.close-confirm")}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog destructive title={t("unsaved.close-title", { name })} description={t("unsaved.close-help")}
+      confirmLabel={t("unsaved.close-confirm")} onConfirm={() => answerDiscard(true)} onCancel={refuse} />
   );
 }

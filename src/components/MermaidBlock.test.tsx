@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup } from "@testing-library/react";
 import { t } from "../lib/i18n";
 import { MermaidBlock } from "./MermaidBlock";
+import { PictureHost } from "./PictureHost";
 
 afterEach(() => {
   cleanup();
@@ -16,7 +16,7 @@ describe("MermaidBlock (moteur Pele)", () => {
         highlight={(raw) => raw}
       />,
     );
-    await screen.findByRole("button", { name: t("chat.mermaid-expand") });
+    await screen.findByRole("button", { name: t("chat.diagram-enlarge") });
     await waitFor(() => expect(document.querySelector(".mermaid-svg-wrap svg.pele")).toBeTruthy());
     const svg = document.querySelector(".mermaid-svg-wrap svg.pele")!;
     expect(svg.textContent).toContain("Albédo");
@@ -36,28 +36,30 @@ describe("MermaidBlock (moteur Pele)", () => {
   });
 
 
-  it("ouvre le SVG déjà rendu dans un Dialog et le ferme sans modifier la vue inline", async () => {
+  it("montre le code, puis revient au diagramme", async () => {
     render(<MermaidBlock source={"flowchart LR\n  A --> B"} highlight={(raw) => raw} />);
+    const code = await screen.findByRole("button", { name: t("chat.view-code") });
+    fireEvent.click(code);
+    expect(code).toHaveAttribute("aria-pressed", "true");
+    expect(document.querySelector("pre code.language-mermaid")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("picture.enlarge") })).toBeNull();
+    fireEvent.click(code);
+    expect(document.querySelector(".mermaid-svg-wrap svg.pele")).toBeTruthy();
+  });
 
-    const expand = await screen.findByRole("button", { name: t("chat.mermaid-expand") });
-    await waitFor(() => expect(document.querySelectorAll(".mermaid-svg-wrap svg.pele")).toHaveLength(1));
+  it.each([
+    ["la barre", () => t("picture.enlarge")],
+    ["le dessin lui-même", () => t("chat.diagram-enlarge")],
+  ])("s'ouvre dans la visionneuse des images depuis %s, sans toucher à l'aperçu", async (_from, name) => {
+    render(<><MermaidBlock source={"flowchart LR\n  A --> B"} highlight={(raw) => raw} /><PictureHost /></>);
+    fireEvent.click(await screen.findByRole("button", { name: name() }));
 
-    await act(async () => {
-      fireEvent.click(expand);
-    });
-
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByText(t("chat.mermaid-fullscreen-title"))).toBeTruthy();
-    await waitFor(() => expect(document.querySelectorAll(".mermaid-fullscreen-canvas svg.pele")).toHaveLength(1));
+    const viewer = await screen.findByRole("dialog", { name: t("chat.diagram") });
+    expect(viewer.querySelectorAll(".picture-viewer-drawing svg.pele")).toHaveLength(1);
     expect(document.querySelectorAll(".mermaid-svg-wrap svg.pele")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: t("chat.mermaid-close-fullscreen") })).toHaveClass(
-      "mermaid-fullscreen-close",
-    );
+    expect(within(viewer).getByRole("button", { name: t("kernel.copy") })).toBeTruthy();
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: t("chat.mermaid-close-fullscreen") }));
-    });
-
+    await act(async () => { fireEvent.keyDown(window, { key: "Escape" }); });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.querySelectorAll(".mermaid-svg-wrap svg.pele")).toHaveLength(1);
   });

@@ -62,7 +62,7 @@ describe("Réglages › Mémoire", () => {
       memoryClaudeScienceImport: { added: 7671, updated: 0, unchanged: 0 },
     });
     render(<Memoire reglages={reglages} onReglages={() => {}} projets={["/t/Chapitre1-Albedo"]} requete={requete} />);
-    fireEvent.click(screen.getByText("Lire les projets de Claude Science"));
+    fireEvent.click(screen.getByRole("button", { name: "Choisir les projets" }));
     await waitFor(() => expect(screen.getByText("Demande de bourse")).toBeTruthy());
     fireEvent.click(screen.getByText("Importer"));
     await waitFor(() => expect(requete).toHaveBeenCalledWith("memoryClaudeScienceImport", {
@@ -80,7 +80,7 @@ describe("Réglages › Mémoire", () => {
       memoryClaudeScienceImport: { added: 0, updated: 0, unchanged: 2, forgotten: 1 },
     });
     render(<Memoire reglages={reglages} onReglages={() => {}} projets={["/t/Chapitre1-Albedo"]} requete={requete} />);
-    fireEvent.click(screen.getByText("Lire les projets de Claude Science"));
+    fireEvent.click(screen.getByRole("button", { name: "Choisir les projets" }));
     await waitFor(() => expect(screen.getByText("Analyses Feux-Albédo")).toBeTruthy());
     fireEvent.click(screen.getByText("Importer"));
     await waitFor(() => expect(screen.getByRole("status").textContent)

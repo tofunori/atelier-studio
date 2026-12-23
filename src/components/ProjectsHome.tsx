@@ -3,7 +3,7 @@
 // que le dernier projet en grand). Tous les projets en cartes carrées de même
 // taille, du plus récent au plus ancien : première page du PDF compilé ou du
 // document le plus récent (Word comme dans la galerie), sinon les premiers
-// fichiers du dossier. ⌘1 à ⌘9 ouvrent les neuf premiers, Échap revient au
+// fichiers du dossier. ⌘1 à ⌘9 (Ctrl sous Linux) ouvrent les neuf premiers, Échap revient au
 // projet courant, « ⋯ » (au clic) donne renommer (sur place, 2026-11-14 :
 // nom d'affichage seulement), réglages, Finder et retrait. Chargé à
 // la demande (budget de l'entrée) ; les cartes viennent du serveur Rust
@@ -12,14 +12,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { t } from "../lib/i18n";
+import { onMac, shortcutLabel } from "../lib/shortcutLabel";
 import { wsSend } from "../lib/wsBus";
 import { projectActivity, projectName, type ProjectDue } from "../lib/projectsHome";
 import { activityText, dueText } from "../lib/projectsHomeText";
-import { Button, IconButton, InlineNotice, RowButton, Select } from "./ui";
+import { Button, IconButton, RowButton, Select } from "./ui";
+import { FormRow, FormRows } from "./ui/FormRow";
 import { LazyDialog } from "./ui/LazyDialog";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import { Input } from "./shadcn/input";
-import { Field, FieldGroup, FieldLabel } from "./shadcn/field";
 import type { ProjMeta } from "./Rail";
 import "../styles/projects-home.css";
 
@@ -262,7 +263,6 @@ function NewProjectDialog(p: {
   const [due, setDue] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const portal = useRef<HTMLElement | null>(null);
   const cleanName = name.trim();
 
   // Le dossier choisi devient le projet (Thierry, 2026-11-13) : aucun
@@ -304,46 +304,44 @@ function NewProjectDialog(p: {
   }
 
   return (
-    <LazyDialog open title={t("projects.new")} closeLabel={t("action.close")}
-      onOpenChange={(v) => { if (!v) p.onClose(); }} className="ph-dialog">
-      <form
-        ref={(element) => { portal.current = element?.closest<HTMLElement>('[data-slot="dialog-viewport"]') ?? element; }}
-        onSubmit={(e) => { e.preventDefault(); void choose(); }}
-      >
-        <FieldGroup className="ph-fields">
-          <Field orientation="horizontal">
-            <FieldLabel htmlFor="ph-name">{t("projects.name")}</FieldLabel>
-            <Input id="ph-name" autoFocus value={name} placeholder={t("projects.name-placeholder")} onChange={(e) => setName(e.target.value)} />
-          </Field>
-          <Field orientation="horizontal">
-            <FieldLabel>{t("projects.from")}</FieldLabel>
-            <Select
-              compact
-              value={template}
-              onChange={setTemplate}
-              portalContainer={portal}
-              alignItemWithTrigger={false}
-              options={[
-                { value: "", label: t("projects.from-empty") },
-                ...p.projects.map((root) => ({
-                  value: root,
-                  label: t("projects.from-structure", { name: projectName(root, p.meta[root]) }),
-                })),
-              ]}
-            />
-          </Field>
-          <Field orientation="horizontal">
-            <FieldLabel htmlFor="ph-due">{t("projects.due")}</FieldLabel>
-            <Input id="ph-due" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
-          </Field>
-        </FieldGroup>
-        <p className="ph-dialog-hint">{t("projects.folder-hint")}</p>
-        {error && <InlineNotice tone="error">{error}</InlineNotice>}
-        <div className="ph-dialog-actions">
+    <LazyDialog
+      open
+      size="s"
+      title={t("projects.new")}
+      description={t("projects.folder-hint")}
+      closeLabel={t("action.close")}
+      onOpenChange={(v) => { if (!v) p.onClose(); }}
+      onSubmit={() => void choose()}
+      error={error}
+      footer={
+        <>
           <Button variant="ghost" onClick={p.onClose}>{t("action.cancel")}</Button>
-          <Button type="submit" loading={busy}>{t("projects.choose-folder")}</Button>
-        </div>
-      </form>
+          <Button variant="primary" type="submit" loading={busy}>{t("projects.choose-folder")}</Button>
+        </>
+      }
+    >
+      <FormRows>
+        <FormRow label={t("projects.name")} htmlFor="ph-name">
+          <Input id="ph-name" autoFocus value={name} placeholder={t("projects.name-placeholder")} onChange={(e) => setName(e.target.value)} />
+        </FormRow>
+        <FormRow label={t("projects.from")}>
+          <Select
+            ariaLabel={t("projects.from")}
+            value={template}
+            onChange={setTemplate}
+            options={[
+              { value: "", label: t("projects.from-empty") },
+              ...p.projects.map((root) => ({
+                value: root,
+                label: t("projects.from-structure", { name: projectName(root, p.meta[root]) }),
+              })),
+            ]}
+          />
+        </FormRow>
+        <FormRow label={t("projects.due")} htmlFor="ph-due">
+          <Input id="ph-due" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
+        </FormRow>
+      </FormRows>
     </LazyDialog>
   );
 }
@@ -391,8 +389,10 @@ export default function ProjectsHome(p: {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (blockedRef.current) return;
-      const digit = /^Digit([1-9])$/.exec(e.code);
-      if (e.metaKey && !e.shiftKey && !e.altKey && digit) {
+      // 0 compris : ⌘0 changerait la disposition de l'app cachée dessous
+      const digit = /^Digit([0-9])$/.exec(e.code);
+      const primaryMod = e.metaKey || (e.ctrlKey && !onMac());
+      if (primaryMod && !e.shiftKey && !e.altKey && digit) {
         e.preventDefault();
         e.stopImmediatePropagation();
         const root = handlers.current.projects[Number(digit[1]) - 1];
@@ -466,7 +466,7 @@ export default function ProjectsHome(p: {
                     </div>
                   ) : (
                   <RowButton className="ph-card-open" title={root}
-                    aria-keyshortcuts={shortcut ? `Meta+${shortcut}` : undefined}
+                    aria-keyshortcuts={shortcut ? `${onMac() ? "Meta" : "Control"}+${shortcut}` : undefined}
                     onClick={() => p.onOpen(root)}>
                     <Preview card={card} />
                     <span className="ph-card-body">
@@ -479,7 +479,6 @@ export default function ProjectsHome(p: {
                   </RowButton>
                   )}
                   <span className="ph-card-tools">
-                    {shortcut && <span className={`ph-kbd${index === 0 ? " is-shown" : ""}`} aria-hidden="true">⌘{shortcut}</span>}
                     <LazyDropdownMenu
                       open={menuOpen}
                       onOpenChange={(v) => setMenuFor(v ? root : null)}
@@ -498,6 +497,7 @@ export default function ProjectsHome(p: {
                         ...(p.onRemoveProject ? [{ key: "remove", label: t("project.remove"), destructive: true, separatorBefore: true, onSelect: () => p.onRemoveProject!(root) }] : []),
                       ]}
                     />
+                    {shortcut && <span className={`ph-kbd${index === 0 ? " is-shown" : ""}`} aria-hidden="true">{shortcutLabel(`mod+${shortcut}`)}</span>}
                   </span>
                 </li>
               );

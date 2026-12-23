@@ -13,7 +13,10 @@ import type {DocumentDraft, DraftOutcome} from "./document_session";
  *   confirmation avant de fermer l'onglet ou de quitter ;
  * - obéit à `atelier-discard-draft` (« Fermer sans enregistrer ») et répond
  *   `atelier-draft-discarded` ; à `atelier-flush-draft` (rechargement de
- *   l'iframe, sortie de l'app) et répond `atelier-draft-flushed`.
+ *   l'iframe, sortie de l'app) et répond `atelier-draft-flushed` ; à
+ *   `atelier-save-document` (« Enregistrer », à la fermeture) et répond
+ *   `atelier-document-saved`, avec `ok: false` si quoi que ce soit reste à
+ *   enregistrer : l'app garde alors l'onglet.
  *
  * Le brouillon vit côté serveur : le localStorage de la WebView ne survit pas
  * au redémarrage de l'app (docs/PIEGES_CONNUS.md §1). Il n'est JAMAIS écrit
@@ -24,6 +27,8 @@ export interface DraftKeeperOptions {
   /** Version disque sur laquelle le tampon est tapé. */
   getBase(): {text: string | null; mtime: number};
   isDirty(): boolean;
+  /** Le ⌘S de l'éditeur ; faux si le fichier n'a pas été écrit. */
+  save?(): Promise<boolean>;
   postToHost?(payload: Record<string, unknown>): void;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
   window?: Window;
@@ -54,7 +59,7 @@ export interface DraftKeeper {
 /** Au-delà, `fetch(..., {keepalive:true})` est refusé par les navigateurs. */
 const KEEPALIVE_LIMIT = 60_000;
 
-export function formatDraftTime(savedAt: number | null, locale?: string): string {
+export function formatDraftTime(savedAt: number | null, locale = "fr-CA"): string {
   if (!savedAt || !Number.isFinite(savedAt)) return "";
   try {
     return new Date(savedAt * 1000).toLocaleString(locale, {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"});
@@ -110,6 +115,11 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     });
     if (response.ok) mayExist = false;
   });
+
+  // Vrai seulement si le fichier porte exactement ce qui est à l'écran.
+  const save = async (): Promise<boolean> => {
+    try { return Boolean(await options.save?.()) && !options.isDirty(); } catch { return false; }
+  };
 
   const cancelTimer = (): void => {
     if (timer !== null) win.clearTimeout(timer);
@@ -195,6 +205,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     event.returnValue = "";
   });
   // Demandes de l'app hôte (seulement de la fenêtre parente) :
+  // - `atelier-save-document` : « Enregistrer », à la fermeture ;
   // - `atelier-discard-draft` : « Fermer sans enregistrer » ;
   // - `atelier-flush-draft` : l'iframe va être rechargée ou l'app quittée,
   //   le brouillon doit être sur le serveur AVANT (pas de course avec la page
@@ -202,10 +213,11 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   win.addEventListener("message", (event) => {
     if (event.source !== win.parent || win.parent === win) return;
     const data = event.data as {type?: string} | null;
-    const reply = (type: string): void => {
-      try { options.postToHost?.({type, path}); } catch { /* hôte parti */ }
+    const reply = (type: string, extra?: Record<string, unknown>): void => {
+      try { options.postToHost?.({type, path, ...extra}); } catch { /* hôte parti */ }
     };
-    if (data?.type === "atelier-discard-draft") void keeper.discard().then(() => reply("atelier-draft-discarded"));
+    if (data?.type === "atelier-save-document") void save().then((ok) => reply("atelier-document-saved", {ok}));
+    else if (data?.type === "atelier-discard-draft") void keeper.discard().then(() => reply("atelier-draft-discarded"));
     else if (data?.type === "atelier-flush-draft") void keeper.flush().then(() => reply("atelier-draft-flushed"));
   });
   return keeper;

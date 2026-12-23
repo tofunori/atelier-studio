@@ -76,7 +76,7 @@ describe("SettingsPage — navigation et fermeture", () => {
     // Panneau chargé en lazy depuis le refactor : attendre la RÉSOLUTION du
     // champ de recherche avant d'agir dessus, plutôt que d'agir puis
     // d'espérer — sous charge, l'import du chunk peut dépasser le défaut.
-    const search = await screen.findByPlaceholderText(t("settings.search"), {}, { timeout: 5000 });
+    const search = await screen.findByLabelText(t("settings.search"), {}, { timeout: 5000 });
     search.focus();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(p.onClose).not.toHaveBeenCalled();

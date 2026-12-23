@@ -1,8 +1,9 @@
 // Tests unitaires de la surface Jupyter (<NotebookTab />) et de ses utilitaires.
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import NotebookTab, { NOTEBOOK_DOC_LIVE_CONTEXT_EVENT } from "./NotebookTab";
 import { relFromTabUrl } from "./AtelierPane";
+import { PictureHost } from "./PictureHost";
 import { setLanguage } from "../lib/i18n";
 import {
   applyNotebookEvent,
@@ -12,6 +13,7 @@ import {
   sanitizeNotebookHtml,
   sanitizeNotebookSvg,
   type NotebookSnapshot,
+  type UiOutput,
 } from "../lib/notebook";
 import { resetUnsavedDocumentsForTests } from "../lib/unsavedDocuments";
 
@@ -298,7 +300,7 @@ describe("NotebookTab et utilitaires Jupyter", () => {
 
       // Bascule en mode Diff Git cellule par cellule.
       await act(async () => {
-        fireEvent.click(screen.getByText("Diff Git"));
+        fireEvent.click(screen.getByText("Diff"));
       });
       await waitFor(() => {
         expect(screen.getByText("Comparaison Git cellule par cellule")).toBeTruthy();
@@ -377,9 +379,9 @@ describe("NotebookTab et utilitaires Jupyter", () => {
         visible={true}
       />,
     );
-    await waitFor(() => expect(screen.getByText(/modifié hors d'Atelier/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/a changé hors d’Atelier/)).toBeTruthy());
     expect(screen.getByText(/changements non enregistrés du/)).toBeTruthy();
-    expect(screen.getByText(/Le noyau s'est arrêté \(signal 9\)\. Mémoire probablement épuisée\./)).toBeTruthy();
+    expect(screen.getByText(/Le noyau s’est arrêté \(signal 9\)\. Mémoire probablement épuisée\./)).toBeTruthy();
     expect(screen.getByText(/lignes précédentes masquées/)).toBeTruthy();
     expect(screen.getByText(/image\/png \(20,0 Mo\) trop lourde/)).toBeTruthy();
 
@@ -388,7 +390,7 @@ describe("NotebookTab et utilitaires Jupyter", () => {
     await waitFor(() =>
       expect(wsSendMock).toHaveBeenCalledWith(expect.objectContaining({ op: "save", force: true })),
     );
-    await waitFor(() => expect(screen.queryByText(/modifié hors d'Atelier/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/a changé hors d’Atelier/)).toBeNull());
 
     fireEvent.click(screen.getByText("Ignorer"));
     await waitFor(() => expect(screen.queryByText(/changements non enregistrés du/)).toBeNull());
@@ -422,5 +424,75 @@ describe("NotebookTab et utilitaires Jupyter", () => {
       );
     });
     expect(screen.queryByLabelText("Seuil ?")).toBeNull();
+  });
+
+  it("figures : la même visionneuse que le reste de l'app, chacune sous son Out[n] et dans son fichier", async () => {
+    const png = (payload: string): UiOutput => ({ kind: "data", imagePng: payload });
+    const outputs: Record<string, UiOutput[]> = {
+      "cell-code-2": [png("QUFB")],
+      "cell-code-3": [{ kind: "stream", name: "stdout", text: "ok\n" }, png("QkJC"), png("Q0ND")],
+    };
+    const snapshot: NotebookSnapshot = {
+      ...SAMPLE_SNAPSHOT,
+      proposals: [],
+      cells: SAMPLE_SNAPSHOT.cells.map((c) => ({ ...c, outputs: outputs[c.id] ?? [], executionCount: c.id === "cell-code-3" ? 9 : 4 })),
+    };
+    let refuse = true;
+    wsSendMock.mockImplementation((payload) => {
+      queueMicrotask(() => {
+        if (payload.op === "open") replyWs(payload.requestId, { snapshot, kernels: [] });
+        else if (payload.op === "saveFigure" && refuse) {
+          window.dispatchEvent(new CustomEvent("notebook-command", {
+            detail: { type: "notebookCommand", requestId: payload.requestId, error: "écriture figure : disque plein" },
+          }));
+        } else if (payload.op === "saveFigure") replyWs(payload.requestId, { savedRel: "figures/analyse_albedo_cell3-2.png" });
+      });
+      return true;
+    });
+    const cited = vi.fn();
+    window.addEventListener("kernel-add-to-chat", cited);
+    // Sans animation : la fermeture est immédiate.
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} }));
+    try {
+      const { container } = render(<>
+        <NotebookTab tabId="doc-nb3" url="http://127.0.0.1:19992/.fig_thumbs/ipynb_studio.html?path=x" title="analyse_albedo.ipynb"
+          path="/tmp/projet/analyse_albedo.ipynb" projectRoot="/tmp/projet" visible={true} />
+        <PictureHost />
+      </>);
+      await waitFor(() => expect(container.querySelectorAll(".nb-figure")).toHaveLength(3));
+      const last = container.querySelectorAll<HTMLElement>(".nb-figure")[2];
+      fireEvent.click(within(last).getByRole("button", { name: "Agrandir" }));
+      const viewer = await screen.findByTestId("viewer");
+      expect(within(viewer).getByText("analyse_albedo.ipynb")).toBeTruthy();
+      expect(within(viewer).getByText("Out[9]")).toBeTruthy();
+      expect(within(viewer).getByText("3 / 3")).toBeTruthy();
+
+      // Un refus laisse le bouton prêt ; une réussite le dit, ici et dans le cahier.
+      const save = () => within(viewer).getByRole<HTMLButtonElement>("button", { name: "Enregistrer dans la galerie" });
+      fireEvent.click(save());
+      await act(async () => {});
+      expect(save().disabled).toBe(false);
+      refuse = false;
+      fireEvent.click(save());
+      await waitFor(() => expect(within(viewer).getByRole<HTMLButtonElement>("button", { name: "Enregistrée dans la galerie" }).disabled).toBe(true));
+      expect(within(last).getByRole("button", { name: "Enregistrée dans la galerie" })).toBeTruthy();
+      expect(wsSendMock).toHaveBeenLastCalledWith(expect.objectContaining({
+        op: "saveFigure", cellIndex: 3, figureRank: 2, format: "png", payload: "Q0ND",
+      }));
+
+      // La suivante a ses propres boutons.
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      expect(within(viewer).getByText("Out[4]")).toBeTruthy();
+      expect(save().disabled).toBe(false);
+      fireEvent.click(within(viewer).getByRole("button", { name: "Citer dans le chat" }));
+      expect(screen.queryByTestId("viewer")).toBeNull();
+      expect(cited).toHaveBeenCalledOnce();
+      expect(cited.mock.calls[0][0].detail).toEqual({
+        text: "Figure produite dans `analyse_albedo.ipynb · Out[4]`\n", name: "analyse_albedo.ipynb · Out[4]",
+      });
+    } finally {
+      window.removeEventListener("kernel-add-to-chat", cited);
+      vi.unstubAllGlobals();
+    }
   });
 });

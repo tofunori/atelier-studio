@@ -11,6 +11,7 @@
  *  message envoyé au chat pour une réponse, et blocs affichés dans l'éditeur. */
 
 import {insertedHtml, roundIcons} from "./revision_round";
+import {keys} from "../../core/keys";
 
 /** Message du fil d'une note de l'agent. */
 export interface ThreadMessage {
@@ -135,7 +136,7 @@ export function agentBlock(doc: Document, view: AgentBlockView, actions: AgentBl
   const reason = suggestion && note.suggest === suggestion && suggestion.reason
     ? `<div class="texr-why">${escapeHtml(suggestion.reason)}</div>` : "";
   const acts = suggestion
-    ? `<button type="button" class="texr-btn texr-accept" title="Accepter (⌘↩)"><span class="texr-ok">${roundIcons.check}</span>Accepter<span class="texr-kbd">⌘↩</span></button>`
+    ? `<button type="button" class="texr-btn texr-accept" title="Accepter (⌘↩)"><span class="texr-ok">${roundIcons.check}</span>Accepter<span class="texr-kbd">${keys("⌘↩")}</span></button>`
       + '<button type="button" class="texr-ghost texa-reject">Rejeter</button>'
     : `<button type="button" class="texr-btn texa-resolve" title="Résoudre : la note quitte la page">${roundIcons.check}Résoudre</button>`;
   root.innerHTML = threadHtml(note) + proposal

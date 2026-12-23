@@ -80,6 +80,8 @@ The surface albedo is the fraction…
     const { meta, body } = splitFrontMatter("# Sans en-tête\n\ntexte");
     expect(meta.title).toBeUndefined();
     expect(body).toBe("# Sans en-tête\n\ntexte");
+    // un en-tête jamais refermé n'en est pas un
+    expect(splitFrontMatter("---\nsans fin").body).toBe("---\nsans fin");
   });
 
   it("ne casse pas sur une année absente", () => {

@@ -1,0 +1,81 @@
+/* Lecteur d'une source : la barre et le pied communs, et entre les deux une page
+   à la largeur d'une ligne lisible. Rien n'y est encadré. */
+.kbr {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+/* La recherche prend la place du titre : la barre garde sa hauteur. */
+.doc-bar .kbr-find { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-1); }
+.doc-bar .kbr-find .ui-search { flex-basis: 240px; }
+/* La croix d'à côté referme la recherche : pas une seconde pour l'effacer. */
+.kbr-find input::-webkit-search-cancel-button { display: none; }
+
+/* Le plan : la même surface qu'un menu, chaque titre à son niveau. */
+.kbr-outline {
+  width: 320px;
+  max-width: calc(100vw - 2 * var(--sp-3));
+  max-height: min(480px, 60vh);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: var(--sp-1);
+  border-radius: var(--r-m);
+  background: var(--bg-pop);
+  box-shadow: var(--elev);
+}
+
+.kbr-outline button {
+  display: block;
+  width: 100%;
+  padding: 6px var(--sp-2);
+  border-radius: var(--r-s);
+  color: var(--text-secondary);
+  font-size: var(--fs-m);
+  line-height: 1.3;
+  text-align: left;
+  overflow-wrap: anywhere;
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+.kbr-outline button:hover { background: var(--surface-hover); color: var(--text-primary); }
+.kbr-outline [data-level="0"] { color: var(--text-primary); }
+.kbr-outline [data-level="1"] { padding-left: var(--sp-5); }
+.kbr-outline [data-level="2"] { padding-left: var(--sp-8); }
+.kbr-outline [data-level="3"] { padding-left: calc(var(--sp-8) + var(--sp-3)); }
+
+.kbr-state { flex: 1; min-height: 0; display: flex; }
+
+.kbr-scroll { flex: 1; min-height: 0; overflow-y: auto; outline: none; }
+.kbr-page { max-width: 720px; box-sizing: border-box; margin: 0 auto; padding: var(--sp-6) var(--sp-5) var(--sp-8); }
+
+.kbr-head { margin-bottom: var(--sp-6); color: var(--text-secondary); font-size: var(--fs-m); line-height: 1.5; }
+.kbr-head h2 { margin: 0 0 var(--sp-2); color: var(--text-primary); font-size: var(--fs-xl); font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; }
+.kbr-head p { margin: 0; }
+.kbr-head .kbr-facts { color: var(--text-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+.kbr-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: var(--pad-y, 6px) 0;
+  color: var(--text-primary);
+  font-size: var(--fs-m);
+  line-height: 20px;
+}
+
+.kbr-file > :last-child { flex: none; color: var(--text-muted); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+
+@container pane (max-width: 640px) {
+  .doc-bar[data-finding] .kbr-tools { display: none; }
+  .doc-bar .kbr-find { flex: 1; }
+  .kbr-page { padding: var(--sp-4) var(--sp-3) var(--sp-6); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kbr-outline button { transition: none; }
+}

@@ -21,6 +21,15 @@ Toute valeur visuelle vient des tokens — **ne jamais inventer de valeur locale
 - **Menus contextuels et déroulants** : jamais de menu fait main. React → `DropdownMenu` / `ContextMenu` / `Popover` de `src/components/ui/` (shadcn) ; galerie et éditeurs → la classe `.menu` du template (`.mi` pour les rangées). Modèle commun : fond `--bg-pop`/`--card`, **aucune bordure**, ombre `--elev`, rayon 10 (conteneur) / 6 (rangées), rangées 12 px poids 400, survol `--bg-ctl`/`--card2`, sélection = ✓ SVG à droite, destructif = `--status-error`, ouverture au **clic** (jamais au survol), 120-150 ms. Verrouillé par `css-contract.test.ts` (motifs `*menu*`, `*pop*`, `*dropdown*`) et `gallery/tests/unit/theme_contract.test.mts`.
 - **Échelles Tailwind snappées** : dans `src/styles/shadcn.css`, `--radius-sm/md`→6px, `--radius-lg/xl`→10px, `--text-xs`→12px, `--text-sm`→13px — les classes nommées `rounded-*`/`text-xs/sm` restent donc dans le système, même dans du code généré par le CLI shadcn. Ombres d'overlay via `shadow-[var(--elevation-overlay)]`, voile de modale via `bg-[var(--scrim)]` (verrouillé aussi).
 
+### Pièces communes : les réutiliser, jamais les refaire
+
+- **Barre et pied** : toute surface a une barre de 44 px et, au besoin, un pied de 28 px. React → `SurfaceBar`, `PaneBar`, `SurfaceFoot` (`src/components/ui/SurfaceBar.tsx`), avec `SurfaceTabs` et `SurfaceRail`. Documents de la galerie et cahier → `.doc-bar` et `.doc-foot` de `gallery/assets/studio_bar.css`. Boutons de 28 px, icônes de 16 px. Ce qui est actif se voit à son fond, jamais à une couleur. Le pied dit où l'on est à gauche, l'état à droite.
+- **Fenêtres** : `DialogSurface`, `ConfirmDialog` et `FormRows` de `src/components/ui/`. Une seule action pleine par fenêtre, et neutre.
+- **Le reste** : vide → `EmptyState` ; erreur sur place → `InlineNotice` ; recherche → `SearchField` ; copier → `CopyButton` ; voir en grand → `src/components/Viewer.tsx`.
+- **Feuilles de style** : les règles d'une surface vivent dans une feuille à côté de son composant, pas dans `App.css`.
+- **Heures, durées, nombres** : `src/lib/dateText.ts`, `duration.ts`, `formatNumber.ts`, dans la langue de l'app et jamais dans celle du système.
+- **Raccourcis, Mac et Linux** : `shortcutLabel("mod+K")` dans l'app ; dans une page de la galerie, écrire comme sur le Mac avec `data-keys` ou `keys()`, qui traduit ailleurs (« ⇧⌘Z » → « Ctrl+Maj+Z »).
+
 ## Règle Rust-first — CONTRAIGNANTE (décision 2026-08-16)
 
 **Toute nouvelle implémentation backend s'écrit en Rust, jamais en Node.**
