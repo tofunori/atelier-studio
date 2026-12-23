@@ -3,6 +3,8 @@
 .docs-surface { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; background: var(--surface-panel); }
 .docs-surface [hidden] { display: none !important; }
 .docs-body { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+/* Un nom de fichier se lit en entier tant que la rangée a de la place. */
+.docs-surface .surface-tab { max-width: min(240px, 100%); }
 
 /* ---- le panneau ------------------------------------------------------------
    Plan et Commentaires sont dessinés par le document à la même place : largeur,
