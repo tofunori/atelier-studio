@@ -345,10 +345,11 @@ test('docx: passer de Révision à Lecture, puis à Original, garde la ligne lue
     s.scrollTop += b.top + b.height / 2 - h.top - h.height / 2;
   });
   await settled(page);
-  const m = await mark(page);
-  const above = () => page.evaluate((idx) => document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`)!.offsetTop, m.idx);
+  const lead = (await mark(page)).idx, above = () => page.evaluate((idx) => document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`)!.offsetTop, lead);
   const start = await above();
   for (const name of ['Lecture', 'Original', 'Révision']) {
+    // La ligne lue se relève à chaque passage : une fin de feuille peut tomber au milieu de la vue, et une autre ligne s'y trouve ensuite.
+    const m = await mark(page);
     await page.locator('#ddView').click();
     await page.locator('.menu.show .mi', {hasText: name}).click();
     await settled(page);
