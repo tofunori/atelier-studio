@@ -107,7 +107,7 @@ impl CodexProvider {
     /// tour ; sans lui, Codex en a déjà commencé un.
     async fn mener(&self, req: SendRequest, session: String, connection: ThreadConnection, depart: Option<Value>) -> SendResult {
         let mode = req.permission_mode.as_deref();
-        connection.set_sandbox(codex_safety(mode).0);
+        connection.grant_all(full_access(mode));
         let plan = mode == Some("plan") && depart.is_some();
         let turn = Arc::new(Turn::new(&req, &session, plan, self.active.clone(), self.goals.clone(), self.suite));
         if let Some(relay) = req.on_interaction.clone() {
@@ -260,15 +260,23 @@ fn review_preamble(req: &ReviewRequest) -> String {
 /// catalogue app-server : `{id: "priority", name: "Fast"}`).
 pub const CODEX_PRIORITY_TIER: &str = "priority";
 
-fn codex_safety(permission_mode: Option<&str>) -> (&'static str, &'static str) {
+fn full_access(mode: Option<&str>) -> bool {
+    mode == Some("bypassPermissions")
+}
+
+fn codex_safety(permission_mode: Option<&str>) -> (&'static str, Value) {
     match permission_mode {
-        Some("bypassPermissions") => ("danger-full-access", "never"),
+        Some("bypassPermissions") => ("danger-full-access", json!("never")),
         // « auto » est propre à Claude ; un réglage par défaut « Auto » qui
         // atteint Codex vaut son plus proche voisin, « Éditions auto ».
-        Some("acceptEdits") | Some("auto") => ("workspace-write", "on-request"),
-        Some("default") => ("workspace-write", "untrusted"),
-        Some("plan") => ("read-only", "never"),
-        _ => ("read-only", "on-request"),
+        Some("acceptEdits") | Some("auto") => ("workspace-write", json!("on-request")),
+        Some("default") => ("workspace-write", json!("untrusted")),
+        // Comme `never`, sauf pour les outils MCP : il les refuserait tous.
+        Some("plan") => ("read-only", json!({"granular": {
+            "sandbox_approval": false, "rules": false, "skill_approval": false,
+            "request_permissions": false, "mcp_elicitations": true,
+        }})),
+        _ => ("read-only", json!("on-request")),
     }
 }
 
@@ -1183,6 +1191,23 @@ impl Provider for CodexProvider {
         self.server.close().await;
     }
 
+    /// Codex garde jusqu'à la fin d'une réponse les droits où il l'a commencée.
+    /// Mais là où il demande, Atelier peut tout accepter : « Accès complet »
+    /// vaut alors tout de suite.
+    async fn set_permission_mode(&self, thread_id: &str, mode: &str) -> bool {
+        let tour = self.active.lock().ok().and_then(|tours| tours.get(thread_id).cloned());
+        let Some(ActiveTurn { codex_id, mode: depart, .. }) = tour else {
+            return false;
+        };
+        let (avant, voulu) = (codex_safety(depart.as_deref()), codex_safety(Some(mode)));
+        let demande = matches!(avant.1.as_str(), Some("untrusted" | "on-request"));
+        let complet = demande && full_access(Some(mode));
+        if demande {
+            self.server.grant_all(&codex_id, complet);
+        }
+        complet || avant == voulu
+    }
+
     async fn interrupt(&self, thread_id: &str) -> bool {
         let tour = self.active.lock().ok().and_then(|tours| tours.get(thread_id).cloned());
         let Some(ActiveTurn { codex_id, turn_id, .. }) = tour else {
@@ -1517,24 +1542,19 @@ mod command_tests {
 
     #[test]
     fn permission_modes_map_to_real_codex_policies() {
-        assert_eq!(
-            codex_safety(Some("bypassPermissions")),
-            ("danger-full-access", "never")
-        );
-        assert_eq!(
-            codex_safety(Some("acceptEdits")),
-            ("workspace-write", "on-request")
-        );
-        assert_eq!(
-            codex_safety(Some("auto")),
-            ("workspace-write", "on-request")
-        );
-        assert_eq!(
-            codex_safety(Some("default")),
-            ("workspace-write", "untrusted")
-        );
-        assert_eq!(codex_safety(Some("plan")), ("read-only", "never"));
-        assert_eq!(codex_safety(None), ("read-only", "on-request"));
+        assert_eq!(codex_safety(Some("bypassPermissions")), ("danger-full-access", json!("never")));
+        assert_eq!(codex_safety(Some("acceptEdits")), ("workspace-write", json!("on-request")));
+        assert_eq!(codex_safety(Some("auto")), ("workspace-write", json!("on-request")));
+        assert_eq!(codex_safety(Some("default")), ("workspace-write", json!("untrusted")));
+        assert_eq!(codex_safety(None), ("read-only", json!("on-request")));
+    }
+
+    #[test]
+    fn le_mode_plan_ne_demande_que_les_outils_mcp() {
+        let (sandbox, policy) = codex_safety(Some("plan"));
+        assert_eq!(sandbox, "read-only");
+        let asked: Vec<_> = policy["granular"].as_object().unwrap().iter().filter(|(_, on)| **on == true).collect();
+        assert_eq!(asked, [(&"mcp_elicitations".to_string(), &json!(true))]);
     }
 
     /// Le prompt de reformulation n'emporte QUE les trois champs de

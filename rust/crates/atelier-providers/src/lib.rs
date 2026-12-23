@@ -36,6 +36,7 @@ mod kimi;
 mod kimi_map;
 mod opencode;
 mod opencode_parse;
+mod outil_mcp;
 mod registry;
 mod retry_note;
 mod tool_output;

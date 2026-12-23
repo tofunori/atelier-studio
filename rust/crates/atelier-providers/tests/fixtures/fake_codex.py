@@ -18,6 +18,9 @@ def emit(value):
     with lock: print(json.dumps(value), flush=True)
 def reply(req, result): emit({'id': req['id'], 'result': result})
 def note(method, tid='native', **params): emit({'method': method, 'params': {'threadId': tid, **params}})
+def demande_commande(id):
+    emit({'id': id, 'method': 'item/commandExecution/requestApproval', 'params': {
+        'threadId': 'native', 'turnId': 'turn', 'itemId': 'c%d' % id, 'command': 'touch %d' % id}})
 def commande_native(etat, id, processus, tid='native'):
     note('item/' + etat, tid, item={'id': id, 'type': 'commandExecution', 'command': id, 'processId': processus,
         'status': 'inProgress' if etat == 'started' else 'completed'})
@@ -109,7 +112,14 @@ for line in sys.stdin:
     if fidele and method != 'exit':
         fidele.recoit(req, method, p)
         continue
+    if mode == 'ancien' and isinstance(p.get('approvalPolicy'), dict):
+        emit({'id': req['id'], 'error': {'code': -32600, 'message': 'Invalid request: unknown variant `granular`, '
+            'expected one of `untrusted`, `on-failure`, `on-request`, `never`'}})
+        continue
     if method is None:
+        if mode == 'trois-accords' and req.get('id') in [71, 72]: demande_commande(req['id'] + 1)
+        elif mode == 'trois-accords':
+            note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
         if mode in ['human-wait', 'accord-patch', 'sous-agent'] and req.get('id') == 77:
             note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
         continue
@@ -254,6 +264,9 @@ for line in sys.stdin:
                 {'path': '/tmp/neuf.md', 'kind': {'type': 'add'}, 'diff': 'bonjour\n'}]})
             emit({'id': 77, 'method': 'item/fileChange/requestApproval', 'params': {
                 'threadId': qui, 'turnId': tour, 'itemId': 'p', 'reason': None, 'grantRoot': None}})
+            continue
+        if mode == 'trois-accords':
+            demande_commande(71)
             continue
         if mode == 'human-wait':
             emit({'id':77,'method':'item/tool/requestUserInput','params':{'threadId':'native','turnId':'turn','questions':[]}})

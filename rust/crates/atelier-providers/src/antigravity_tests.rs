@@ -824,6 +824,29 @@ fn la_carte_dit_ce_qui_l_aurait_evitee() {
     assert_eq!(carte(json!({"name":"ask_question"})), (json!([]), None));
 }
 
+/// Un outil MCP dit ce qu'il va faire, et les outils d'Atelier s'accordent
+/// comme chez les autres agents.
+#[test]
+fn la_carte_d_un_outil_mcp_dit_ce_qu_il_va_faire() {
+    let carte = |nom: &str, args: Value| {
+        let spec = interaction_spec(&perm(json!({"name":nom, "kind":"other", "args":args})));
+        let toujours = &spec["choices"][1];
+        [&spec["title"], &spec["detail"], &toujours["optionId"], &toujours["grants"], &spec["freeIn"]].map(Value::clone)
+    };
+    assert_eq!(carte("mcp_zotero_search", json!({"query":"albédo"})), [
+        json!("Outil zotero_search"), json!("query : albédo"),
+        json!(OPT_ALWAYS_THREAD), json!({"rules":["mcp:mcp_zotero_search"]}), json!(["bypassPermissions"]),
+    ]);
+    assert_eq!(carte("mcp_atelier-sessions_atelier_docx", json!({"action":"read", "path":"a.docx"})), [
+        json!("Outil d'Atelier"), json!("Documents Word · a.docx"),
+        json!("atelier_always"), json!({"rules":["Atelier(lire)"]}), json!(["bypassPermissions"]),
+    ]);
+    assert_eq!(carte("mcp_atelier-sessions_atelier_docx", json!({"action":"delete_table", "path":"a.docx"})), [
+        json!("Modification d'un document Word"), json!("a.docx\nTableau retiré"),
+        json!("atelier_always"), json!({"mode":"acceptEdits"}), json!(["bypassPermissions", "acceptEdits"]),
+    ]);
+}
+
 #[test]
 fn modes_atelier_vers_agy() {
     assert_eq!(map_permission_mode(""), Some("default"));

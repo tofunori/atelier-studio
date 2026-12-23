@@ -17,6 +17,8 @@
 //!   validant une à une, ou continuer à planifier). Un chat qui était en accès
 //!   complet avant le plan peut y revenir.
 
+use crate::outil_mcp::{Appel, DETAIL_MAX};
+use crate::tool_output::shortened;
 use crate::traits::PermissionGrants;
 use serde_json::{json, Map, Value};
 
@@ -29,9 +31,6 @@ pub(crate) const REFUS_ATELIER: &str = "Refusé dans Atelier";
 const APERCU_MAX: usize = 24 * 1024;
 /// Plan d'ExitPlanMode : largement au-delà d'un plan réel, borne de sûreté.
 const PLAN_MAX: usize = 64 * 1024;
-/// Commande ou chemin montré sur la carte : la carte le replie sur une ligne
-/// et le déplie à la demande, il peut donc être complet (borne de sûreté).
-const DETAIL_MAX: usize = 2000;
 
 const AUTO: &str = "Claude agit seul, un contrôle arrête le risqué";
 
@@ -147,10 +146,13 @@ fn accords_du_choix(suggestions: &[Value]) -> Value {
 
 /// Modes où Claude n'aurait pas demandé : en choisir un au cadenas répond à la
 /// carte. Une règle « demander », un crochet et un fichier protégé demandent
-/// dans tous les modes (CLI 2.1.357, 2026-12-23).
-fn modes_sans_demande(raison: Option<&str>, suggestions: &[Value]) -> Vec<&'static str> {
-    if !matches!(raison, None | Some("other" | "mode" | "subcommandResults" | "workingDir")) {
+/// dans tous les modes (CLI 2.1.357, 2026-12-23) : rien n'y répond d'avance.
+fn modes_sans_demande(raison: Option<&str>, suggestions: &[Value], mcp: Option<&Appel>) -> Vec<&'static str> {
+    if !matches!(raison, None | Some("other" | "mode" | "subcommandResults" | "workingDir" | "classifier")) {
         return vec![];
+    }
+    if let Some(appel) = mcp {
+        return appel.libre_en();
     }
     let mut modes = vec!["bypassPermissions"];
     if matches!(suggestions, [seule] if seule["type"] == "setMode" && seule["mode"] == "acceptEdits") {
@@ -180,7 +182,8 @@ fn choix_toujours(suggestions: &[Value]) -> Option<(String, String)> {
                         let outil = texte(r, "toolName")?;
                         Some(match texte(r, "ruleContent") {
                             Some(contenu) => format!("« {} »", borne(contenu, 60)),
-                            None => outil.to_string(),
+                            None => Appel::de_claude(outil, &Value::Null)
+                                .map_or(outil.to_string(), |appel| appel.nom()),
                         })
                     })
                     .take(3)
@@ -348,14 +351,18 @@ pub fn interaction_spec(params: &Value) -> Value {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let toujours = if params
-        .get("suppress_always_allow_rule")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    let mcp = Appel::de_claude(tool, &input);
+    let libre_en = modes_sans_demande(texte(params, "decision_reason_type"), &suggestions, mcp.as_ref());
+    let toujours = if params["suppress_always_allow_rule"] == true {
         None
     } else {
-        choix_toujours(&suggestions)
+        let ici = mcp.as_ref().filter(|_| !libre_en.is_empty()).and_then(Appel::toujours);
+        ici.or_else(|| {
+            let (libelle, description) = choix_toujours(&suggestions)?;
+            let mut toujours = choix(OPT_TOUJOURS, &libelle, &description, "allow_always");
+            toujours["grants"] = accords_du_choix(&suggestions);
+            Some(toujours)
+        })
     };
     let mut choices = vec![choix(
         OPT_AUTORISER,
@@ -363,11 +370,7 @@ pub fn interaction_spec(params: &Value) -> Value {
         "Cette fois seulement",
         "allow_once",
     )];
-    if let Some((libelle, description)) = toujours {
-        let mut toujours = choix(OPT_TOUJOURS, &libelle, &description, "allow_always");
-        toujours["grants"] = accords_du_choix(&suggestions);
-        choices.push(toujours);
-    }
+    choices.extend(toujours);
     choices.push(choix(
         OPT_REFUSER,
         "Refuser",
@@ -386,17 +389,20 @@ pub fn interaction_spec(params: &Value) -> Value {
     let mut spec = json!({
         "interactionType": "approval",
         "title": title,
-        "detail": borne(detail, DETAIL_MAX),
+        "detail": shortened(detail, DETAIL_MAX),
         "feedback": true,
         "choices": choices,
         "itemId": item_id,
-        "freeIn": modes_sans_demande(texte(params, "decision_reason_type"), &suggestions),
+        "freeIn": libre_en,
     });
     if let Some(raison) = texte(params, "decision_reason") {
         spec["reason"] = json!(borne(sans_ansi(raison).trim(), 300));
     }
     if let Some(apercu) = apercu_modification(tool, &input) {
         spec["preview"] = apercu;
+    }
+    if let Some(appel) = mcp {
+        appel.decrire(&mut spec);
     }
     spec
 }
@@ -517,6 +523,7 @@ pub fn verdict(request: &Value, reponse: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atelier_protocol::outils_atelier::{LIRE, TOUJOURS_ICI};
 
     fn bash() -> Value {
         json!({
@@ -575,6 +582,48 @@ mod tests {
         assert_eq!(modes("subcommandResults", json!([])), json!(["bypassPermissions"]));
         for raison in ["rule", "hook", "safetyCheck", "inconnue"] {
             assert_eq!(modes(raison, json!([modifications])), json!([]), "{raison}");
+        }
+    }
+
+    /// Forme lue dans la CLI 2.1.357 : ni description ni raison.
+    fn outil_d_atelier(outil: &str, input: Value, raison: &str) -> Value {
+        let nom = format!("mcp__atelier-sessions__{outil}");
+        interaction_spec(&json!({
+            "tool_name": nom, "display_name": "Atelier", "input": input, "decision_reason_type": raison,
+            "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": nom}],
+                                        "behavior": "allow", "destination": "localSettings"}],
+        }))
+    }
+
+    #[test]
+    fn un_outil_d_atelier_dit_ce_qu_il_fait_et_jusqu_ou_va_un_toujours() {
+        let code = json!({"action": "run", "code": "print(1)", "purpose": "Essai"});
+        let carte = outil_d_atelier("atelier_python", code, "other");
+        assert_eq!((&carte["title"], &carte["detail"]), (&json!("Exécution de Python"), &json!("print(1)")));
+        // Le CLI ne sait permettre que l'outil entier : c'est ce que dit la carte.
+        assert_eq!(carte["choices"][1]["optionId"], "allow_always");
+        assert_eq!(carte["choices"][1]["label"], "Oui, et ne plus demander pour Python");
+        assert_eq!(carte["choices"][1]["grants"]["rules"], json!(["mcp__atelier-sessions__atelier_python"]));
+        assert_eq!(carte["freeIn"], json!(["bypassPermissions"]));
+
+        let lecture = json!({"action": "read", "path": "a.docx"});
+        for raison in ["other", "mode", "classifier"] {
+            let carte = outil_d_atelier("atelier_docx", lecture.clone(), raison);
+            assert_eq!(carte["choices"][1]["optionId"], TOUJOURS_ICI, "{raison}");
+            assert_eq!(carte["choices"][1]["grants"], json!({"rules": [LIRE]}));
+        }
+        let retouche = outil_d_atelier("atelier_docx", json!({"action": "edit", "path": "a.docx"}), "other");
+        assert_eq!(retouche["freeIn"], json!(["bypassPermissions", "acceptEdits"]));
+    }
+
+    /// Une règle « demander » ou un crochet passe avant tout « toujours » d'Atelier.
+    #[test]
+    fn rien_ne_repond_d_avance_a_une_regle_demander() {
+        for raison in ["rule", "hook", "safetyCheck"] {
+            let carte = outil_d_atelier("atelier_docx", json!({"action": "read", "path": "a.docx"}), raison);
+            assert_eq!(carte["freeIn"], json!([]), "{raison}");
+            let choix = carte["choices"].as_array().unwrap();
+            assert!(choix.iter().all(|choix| choix["optionId"] != TOUJOURS_ICI), "{raison}");
         }
     }
 

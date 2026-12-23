@@ -1042,9 +1042,17 @@ fn make_interaction_relay(
                 crate::state::InteractionWaiter {
                     thread_id: thread_id.clone(),
                     tx: answer_tx,
-                    accord,
+                    accord: accord.clone(),
                 },
             );
+            // Lu une fois la demande inscrite : un accord donné entre les deux
+            // sur une autre carte y répond aussi.
+            if let Some(accord) = &accord {
+                if let Some(oui) = crate::permissions::repondre_d_avance(&state, &thread_id, accord, &mut spec).await {
+                    state.interaction_waiters().lock().await.remove(&request_id);
+                    return Some(oui);
+                }
+            }
             let mut pending = spec.clone();
             if let Some(obj) = pending.as_object_mut() {
                 obj.insert("kind".into(), json!("interaction"));
@@ -1092,7 +1100,10 @@ fn make_interaction_relay(
                         crate::delegation::relayer_carte_au_parent(&state, cible, &answered);
                     }
                     let _ = tx.send(answered);
-                    Some(response)
+                    Some(match accord {
+                        Some(accord) => accord.pour_l_agent(response),
+                        None => response,
+                    })
                 }
                 _ => None,
             }
@@ -1787,7 +1798,7 @@ async fn ouvrir_un_tour(
     let fiche = state.threads().lock().await.get(&thread_id).cloned();
     let mode_before_plan = fiche.as_ref().and_then(crate::permissions::avant_le_plan);
     let permission_grants =
-        fiche.as_ref().map(|fiche| crate::permissions::accords(fiche, &provider)).unwrap_or_default();
+        fiche.as_ref().map(|fiche| crate::permissions::accords_de_l_agent(fiche, &provider)).unwrap_or_default();
 
     // Event pump
     let h_pump = Arc::clone(&h2);
@@ -4266,38 +4277,51 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
         assert_eq!(ecriture["title"], "Modification de fichiers");
         assert_eq!(ecriture["detail"], "/tmp/x.txt");
 
-        // Outil quelconque (MCP compris) : le nom affiché sert de titre, et
-        // la description tient lieu de détail quand l'entrée n'a ni commande
-        // ni chemin.
+        // Sans commande ni chemin, la description tient lieu de détail.
+        let web = describe_server_request(
+            "claude/can_use_tool",
+            &json!({
+                "tool_name": "WebFetch",
+                "display_name": "WebFetch",
+                "input": {"url": "https://exemple.ca/a", "prompt": "Résume"},
+                "description": "https://exemple.ca/a",
+                "tool_use_id": "toolu_3",
+            }),
+        )
+        .unwrap();
+        assert_eq!(web["title"], "Outil WebFetch");
+        assert_eq!(web["detail"], "https://exemple.ca/a");
+
+        // Un outil MCP n'a pas de description : ses arguments disent tout.
         let mcp = describe_server_request(
             "claude/can_use_tool",
             &json!({
                 "tool_name": "mcp__gbrain__query",
                 "display_name": "gbrain - query",
                 "input": {"question": "albédo"},
-                "description": "Interroge le brain",
-                "tool_use_id": "toolu_3",
+                "tool_use_id": "toolu_4",
             }),
         )
         .unwrap();
-        assert_eq!(mcp["title"], "Outil gbrain - query");
-        assert_eq!(mcp["detail"], "Interroge le brain");
+        assert_eq!(mcp["title"], "Outil gbrain/query");
+        assert_eq!(mcp["detail"], "question : albédo");
     }
 
-    /// Le détail est borné comme les autres approbations : une commande d'un
-    /// mégaoctet ne doit pas traverser le bus d'événements.
+    /// Une commande d'un mégaoctet ne traverse pas le bus d'événements, et la
+    /// carte dit qu'elle est coupée.
     #[test]
     fn claude_can_use_tool_borne_le_detail() {
         let spec = describe_server_request(
             "claude/can_use_tool",
             &json!({
                 "tool_name": "Bash",
-                "input": {"command": "x".repeat(5_000)},
-                "tool_use_id": "toolu_4",
+                "input": {"command": "x".repeat(1_000_000)},
+                "tool_use_id": "toolu_5",
             }),
         )
         .unwrap();
-        assert_eq!(spec["detail"].as_str().unwrap().chars().count(), 2000);
+        let detail = spec["detail"].as_str().unwrap();
+        assert!(detail.len() < 17_000 && detail.ends_with("caractères de plus"));
         assert_eq!(spec["title"], "Exécution de commande");
     }
 

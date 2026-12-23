@@ -70,10 +70,10 @@ async fn reading_three_goals_does_not_open_sessions_or_start_tools() {
 #[tokio::test]
 async fn native_commands_keep_the_permission_mode_of_the_conversation() {
     for (mode, sandbox, approval) in [
-        (json!("default"), "workspace-write", "untrusted"),
-        (json!("plan"), "read-only", "never"),
-        (json!("bypassPermissions"), "danger-full-access", "never"),
-        (Value::Null, "read-only", "on-request"),
+        (json!("default"), "workspace-write", json!("untrusted")),
+        (json!("plan"), "read-only", codex_safety(Some("plan")).1),
+        (json!("bypassPermissions"), "danger-full-access", json!("never")),
+        (Value::Null, "read-only", json!("on-request")),
     ] {
         let fake = FakeCodex::new("normal");
         let provider = provider(&fake);
@@ -82,7 +82,23 @@ async fn native_commands_keep_the_permission_mode_of_the_conversation() {
         })).await.unwrap();
         let requests = fake.requests();
         let opened = &requests.iter().find(|r| r["method"] == "thread/resume").unwrap()["params"];
-        assert_eq!((opened["sandbox"].as_str(), opened["approvalPolicy"].as_str()), (Some(sandbox), Some(approval)), "{mode}");
+        assert_eq!((opened["sandbox"].as_str(), &opened["approvalPolicy"]), (Some(sandbox), &approval), "{mode}");
+    }
+}
+
+/// Un Codex d'avant ne connaît pas la règle fine du mode plan : il garde celle
+/// qui refuse tout, au lieu d'échouer.
+#[tokio::test]
+async fn un_ancien_codex_garde_son_mode_plan() {
+    let fake = FakeCodex::new("ancien");
+    let mut req = request(Arc::default(), Arc::default(), Arc::default());
+    req.permission_mode = Some("plan".into());
+    let result = provider(&fake).send(req).await;
+    assert!(result.ok, "{:?}", result.error);
+    for method in ["thread/start", "turn/start"] {
+        let regles: Vec<Value> = fake.requests().iter()
+            .filter(|r| r["method"] == method).map(|r| r["params"]["approvalPolicy"].clone()).collect();
+        assert_eq!(regles, [codex_safety(Some("plan")).1, json!("never")], "{method}");
     }
 }
 
@@ -656,6 +672,47 @@ async fn une_demande_d_accord_dit_ce_qu_elle_modifie() {
         assert_eq!(demandes[0]["preview"], json!([{"path":"neuf.md","oldText":"","newText":"bonjour\n"}]), "{mode}");
         assert_eq!(demandes[0]["reason"], reason, "{mode}");
         assert!(fake.requests().iter().any(|r| r["id"] == 77 && r["result"]["decision"] == "accept"), "{mode}");
+    }
+}
+
+/// « Accès complet » choisi au milieu d'une réponse vaut pour ses demandes
+/// suivantes. Codex garde le reste jusqu'au message d'après.
+#[tokio::test]
+async fn l_acces_complet_vaut_des_la_demande_suivante() {
+    for (depart, choisis, now, cartes) in [
+        ("default", vec!["bypassPermissions"], vec![true], 1),
+        ("default", vec!["bypassPermissions", "default"], vec![true, true], 3),
+        ("default", vec!["acceptEdits"], vec![false], 3),
+        ("acceptEdits", vec!["auto"], vec![true], 3),
+        ("plan", vec!["bypassPermissions"], vec![false], 3),
+    ] {
+        let fake = FakeCodex::new("trois-accords");
+        let provider = Arc::new(provider(&fake));
+        let mut req = request(Arc::default(), Arc::default(), Arc::default());
+        req.permission_mode = Some(depart.into());
+        let vus = Arc::new(StdMutex::new((0, vec![])));
+        let (agent, noter, a_choisir) = (provider.clone(), vus.clone(), choisis.clone());
+        req.on_interaction = Some(Arc::new(move |_, _| {
+            let (agent, noter, choisis) = (agent.clone(), noter.clone(), a_choisir.clone());
+            Box::pin(async move {
+                let premiere = {
+                    let mut vus = noter.lock().unwrap();
+                    vus.0 += 1;
+                    vus.0 == 1
+                };
+                for mode in choisis.into_iter().filter(|_| premiere) {
+                    let now = agent.set_permission_mode("ui", mode).await;
+                    noter.lock().unwrap().1.push(now);
+                }
+                Some(json!({"allow": true}))
+            })
+        }));
+        let result = provider.send(req).await;
+        assert!(result.ok, "{depart} {choisis:?} {:?}", result.error);
+        assert_eq!(*vus.lock().unwrap(), (cartes, now), "{depart} {choisis:?}");
+        let accordees = fake.requests().iter().filter(|r| r["result"]["decision"] == "accept").count();
+        assert_eq!(accordees, 3, "{depart} {choisis:?}");
+        assert!(!provider.set_permission_mode("ui", "bypassPermissions").await, "la réponse est finie");
     }
 }
 

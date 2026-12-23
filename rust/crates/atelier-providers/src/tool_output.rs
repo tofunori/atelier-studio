@@ -109,6 +109,15 @@ fn boundary_before(text: &str, max: usize) -> usize {
     end
 }
 
+/// Le début d'un texte. Ce qui en manque se dit : on ne permet pas sans savoir.
+pub(crate) fn shortened(text: &str, max: usize) -> String {
+    let (shown, rest) = text.split_at(boundary_before(text, max));
+    if rest.is_empty() {
+        return text.to_string();
+    }
+    format!("{shown}\n… {} caractères de plus", rest.chars().count())
+}
+
 /// Les derniers caractères entiers d'un texte, en `max` octets au plus.
 fn last_bytes(text: &str, max: usize) -> &str {
     let mut start = text.len().saturating_sub(max);

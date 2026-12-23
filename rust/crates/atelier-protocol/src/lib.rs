@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod agent_link;
+pub mod outils_atelier;
 pub mod remote;
 
 pub use agent_link::{

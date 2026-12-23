@@ -2060,11 +2060,12 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                     .await
                     .insert(thread_id.to_string());
             }
-            if let Some(accord) = &waiter.accord {
-                crate::permissions::repondre_aux_memes(state, thread_id, accord, &response).await;
-            }
+            let echecs = match &waiter.accord {
+                Some(accord) => crate::permissions::apres_la_reponse(state, thread_id, accord, &response).await,
+                None => vec![],
+            };
             let _ = waiter.tx.send(response);
-            vec![]
+            echecs
         }
         "setPermissionMode" => crate::permissions::choisir_le_mode(state, &msg).await,
         "forgetPermission" => crate::permissions::retirer_un_accord(state, &msg).await,

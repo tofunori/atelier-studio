@@ -41,6 +41,8 @@ pub struct ActiveTurn {
     pub turn_id: Option<String>,
     /// Un message attend la fin de cette réponse.
     pub makes_way: bool,
+    /// Mode où Codex l'a commencée : il n'en change pas en route.
+    pub mode: Option<String>,
     pub on_event: Arc<dyn Fn(Value) + Send + Sync>,
 }
 pub type ActiveTurns = Arc<Mutex<HashMap<String, ActiveTurn>>>;
@@ -166,6 +168,7 @@ impl Turn {
             codex_id: codex_id.to_string(),
             turn_id: None,
             makes_way: false,
+            mode: req.permission_mode.clone(),
             on_event: Arc::clone(&req.on_event),
         });
         Self {

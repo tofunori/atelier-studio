@@ -7,13 +7,19 @@ use atelier_providers::PermissionGrants;
 
 type Recus = Arc<std::sync::Mutex<Vec<SendRequest>>>;
 
+/// Ce que l'agent a reçu, sans de quoi parler au chat : un essai qui le garde
+/// ne retient pas la réponse ouverte.
+fn sans_voix(req: &SendRequest) -> SendRequest {
+    SendRequest { on_event: Arc::new(|_| {}), on_interaction: None, ..req.clone() }
+}
+
 /// Un chat Claude dont chaque réponse est jouée par `scenario`. Les requêtes
 /// reçues par l'agent se relisent dans l'ordre.
 fn banc_claude(scenario: impl Fn(usize, SendRequest) -> Tour + Send + Sync + 'static) -> (Banc, Recus) {
     let recus = Recus::default();
     let vus = recus.clone();
     let banc = Banc::nouveau(Scripte::nouveau("claude", move |rang, req| {
-        vus.lock().unwrap().push(req.clone());
+        vus.lock().unwrap().push(sans_voix(&req));
         scenario(rang, req)
     }));
     (banc, recus)
@@ -47,6 +53,7 @@ impl Banc {
     async fn repond(&self, carte: &str, option: &str) {
         self.demande(json!({"type":"interactionResponse", "threadId":"fil", "requestId":carte,
             "response":{"optionId":option}})).await;
+        self.attends("la carte refermée", |b| b.ouvertes().iter().all(|(ouverte, _)| ouverte != carte)).await;
     }
 }
 
@@ -255,7 +262,8 @@ async fn une_demande_sans_choix_garde_son_toujours() {
 }
 
 /// Trois lectures demandées ensemble dans un même dossier : « toujours » sur la
-/// première répond aux autres. Une demande différente attend encore sa réponse.
+/// première répond aux autres. Une demande différente attend encore sa réponse,
+/// comme celle dont l'accord ne se lit pas.
 #[tokio::test]
 async fn un_toujours_repond_aux_cartes_qui_demandent_la_meme_chose() {
     let choix = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -263,39 +271,246 @@ async fn un_toujours_repond_aux_cartes_qui_demandent_la_meme_chose() {
     let (banc, _) = banc_claude(move |_, req| {
         let faits = faits.clone();
         Box::pin(async move {
-            let demande = |fichier: &str, dossier: &str| {
+            let demande = |fichier: &str, dossier: &str, accord: &'static str| {
                 let demander = req.on_interaction.clone().unwrap();
                 let (faits, fichier, regle) = (faits.clone(), fichier.to_string(), format!("//{dossier}/**"));
                 tokio::spawn(async move {
                     let reponse = demander("claude/can_use_tool".into(), json!({
                         "tool_name": "Read", "input": {"file_path": fichier},
-                        "permission_suggestions": [{"type":"addRules", "behavior":"allow", "destination":"session",
+                        "permission_suggestions": [{"type":accord, "behavior":"allow", "destination":"session",
                             "rules":[{"toolName":"Read", "ruleContent":regle}]}],
                     })).await;
                     faits.lock().unwrap().push((fichier, reponse.unwrap()["optionId"].clone()));
                 })
             };
-            let demandes = [demande("/a/1", "a"), demande("/a/2", "a"), demande("/a/3", "a"), demande("/b/1", "b")];
-            for demande in demandes {
+            let memes = ["/a/1", "/a/2", "/a/3"].map(|fichier| demande(fichier, "a", "addRules"));
+            let autres = [demande("/b/1", "b", "addRules"), demande("/c/1", "c", "replaceRules")];
+            for demande in memes.into_iter().chain(autres) {
                 demande.await.unwrap();
             }
             finit(&req)
         })
     });
     banc.envoie("lis", "m1").await;
-    banc.attends("les quatre cartes", |b| b.ouvertes().len() == 4).await;
+    banc.attends("les cinq cartes", |b| b.ouvertes().len() == 5).await;
     let cartes = banc.evenements("interaction");
     let pour_le_serveur = |carte: &Value| carte.to_string().contains("grants") || carte.get("freeIn").is_some();
     assert!(!cartes.iter().any(pour_le_serveur), "{cartes:?}");
     let premiere = banc.ouvertes().into_iter().find(|(_, fichier)| fichier == "/a/1").unwrap();
     banc.repond(&premiere.0, "allow_always").await;
-    banc.attends("une seule carte", |b| b.ouvertes().len() == 1).await;
-    let (reste, fichier) = banc.ouvertes().remove(0);
-    assert_eq!(fichier, "/b/1");
-    banc.repond(&reste, "allow_once").await;
+    banc.attends("deux cartes", |b| b.ouvertes().len() == 2).await;
+    let mut restes = banc.ouvertes();
+    restes.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!([&*restes[0].1, &*restes[1].1], ["/b/1", "/c/1"]);
+    for (carte, _) in restes {
+        banc.repond(&carte, "allow_once").await;
+    }
     banc.au_repos().await;
     let mut faits = choix.lock().unwrap().clone();
     faits.sort_by(|a, b| a.0.cmp(&b.0));
     let options: Vec<_> = faits.iter().map(|(_, option)| option.as_str().unwrap()).collect();
-    assert_eq!(options, ["allow_always", "allow_once", "allow_once", "allow_once"]);
+    assert_eq!(options, ["allow_always", "allow_once", "allow_once", "allow_once", "allow_once"]);
+}
+
+type Verdicts = Arc<std::sync::Mutex<Vec<Value>>>;
+
+/// Un chat dont chaque réponse demande ces accords l'un après l'autre. Rend
+/// aussi ce que l'agent reçoit à chaque demande.
+fn banc_qui_demande(agent: &'static str, demandes: Vec<(&'static str, Value)>) -> (Banc, Recus, Verdicts) {
+    let (recus, verdicts) = (Recus::default(), Verdicts::default());
+    let (vus, rendus) = (recus.clone(), verdicts.clone());
+    let banc = Banc::nouveau(Scripte::nouveau(agent, move |_, req| {
+        vus.lock().unwrap().push(sans_voix(&req));
+        let (demandes, rendus) = (demandes.clone(), rendus.clone());
+        Box::pin(async move {
+            for (methode, demande) in demandes {
+                let demander = req.on_interaction.clone().unwrap();
+                let verdict = demander(methode.into(), demande).await.unwrap();
+                rendus.lock().unwrap().push(verdict);
+            }
+            finit(&req)
+        })
+    }));
+    (banc, recus, verdicts)
+}
+
+/// Un outil d'Atelier, tel que la CLI de Claude demande son accord.
+fn chez_claude(outil: &str, input: Value) -> (&'static str, Value) {
+    let nom = format!("mcp__atelier-sessions__{outil}");
+    ("claude/can_use_tool", json!({"tool_name": nom, "input": input, "permission_suggestions": [
+        {"type":"addRules", "behavior":"allow", "destination":"localSettings", "rules":[{"toolName":nom}]}]}))
+}
+
+/// Le même, tel que Codex le demande.
+fn chez_codex(outil: &str, input: Value) -> (&'static str, Value) {
+    ("mcpServer/elicitation/request", json!({"serverName": "atelier-sessions", "mode": "form", "_meta": {
+        "codex_approval_kind": "mcp_tool_call", "tool_name": outil, "tool_params": input}}))
+}
+
+impl Banc {
+    /// La seule carte ouverte, une fois là : son identifiant et son titre.
+    async fn la_carte(&self) -> (String, String) {
+        self.attends("une carte", |b| b.ouvertes().len() == 1).await;
+        let (id, _) = self.ouvertes().remove(0);
+        let carte = self.evenements("interaction").into_iter().find(|carte| carte["requestId"] == id.as_str()).unwrap();
+        (id, carte["title"].as_str().unwrap().into())
+    }
+
+    /// Nombre de fois que la personne a eu à répondre depuis le début.
+    fn cartes(&self) -> usize {
+        let ids: std::collections::HashSet<_> =
+            self.evenements("interaction").iter().map(|carte| carte["requestId"].to_string()).collect();
+        ids.len()
+    }
+
+    async fn accords_gardes(&self) -> Value {
+        self.fiche().await.extra.get("permissionGrants").cloned().unwrap_or_default()
+    }
+}
+
+/// Un clic laisse les outils d'Atelier lire et afficher dans tout le chat, quel
+/// que soit l'outil. Lancer du code demande toujours, et l'accord se retire.
+#[tokio::test]
+async fn un_clic_laisse_les_outils_d_atelier_lire_et_afficher() {
+    let (banc, recus, verdicts) = banc_qui_demande("claude", vec![
+        chez_claude("atelier_docx", json!({"action":"read", "path":"a.docx"})),
+        chez_claude("atelier_widget", json!({"title":"Carte"})),
+        chez_claude("atelier_sessions", json!({"action":"inspect"})),
+        chez_claude("atelier_python", json!({"action":"run", "code":"1"})),
+    ]);
+    banc.envoie("un", "m1").await;
+    let (lecture, titre) = banc.la_carte().await;
+    assert_eq!(titre, "Outil d'Atelier");
+    banc.repond(&lecture, "atelier_always").await;
+    let (code, titre) = banc.la_carte().await;
+    assert_eq!(titre, "Exécution de Python");
+    banc.repond(&code, "allow_once").await;
+    banc.au_repos().await;
+    assert_eq!(banc.cartes(), 2);
+    // L'agent ne voit que des « cette fois » : c'est le chat qui se souvient.
+    assert_eq!(*verdicts.lock().unwrap(), vec![json!({"optionId":"allow_once"}); 4]);
+    assert_eq!(banc.accords_gardes().await, json!({"atelier": {"rules":["Atelier(lire)"]}}));
+
+    // Claude apprend les outils qui ne font que lire : son mode Auto ne les
+    // contrôle plus un par un.
+    banc.envoie("deux", "m2").await;
+    let (code, _) = banc.la_carte().await;
+    let connus = recus.lock().unwrap()[1].permission_grants.rules.clone();
+    assert!(connus.contains(&"mcp__atelier-sessions__atelier_widget".to_string()), "{connus:?}");
+    assert!(!connus.iter().any(|regle| regle.contains("docx") || regle.contains("python")), "{connus:?}");
+    banc.demande(json!({"type":"forgetPermission", "threadId":"fil", "rule":"Atelier(lire)"})).await;
+    assert_eq!(banc.fournisseur.accords.lock().unwrap().last(), Some(&regles(&[])));
+    banc.repond(&code, "allow_once").await;
+    banc.au_repos().await;
+
+    banc.envoie("trois", "m3").await;
+    assert_eq!(banc.la_carte().await.1, "Outil d'Atelier");
+}
+
+/// Accepter les modifications depuis la carte d'un document Word passe le chat
+/// en « Éditions auto » : les retouches suivantes n'attendent plus.
+#[tokio::test]
+async fn accepter_les_retouches_passe_le_chat_en_editions_auto() {
+    let (banc, _, verdicts) = banc_qui_demande("claude", vec![
+        chez_claude("atelier_docx", json!({"action":"edit", "path":"a.docx", "find":"un", "with":"deux"})),
+        chez_claude("atelier_annotate", json!({"action":"note", "path":"a.tex", "comment":"À revoir"})),
+        chez_claude("atelier_python", json!({"action":"add", "packages":["xarray"]})),
+    ]);
+    banc.envoie_en("default", "corrige", "m1").await;
+    let (retouche, titre) = banc.la_carte().await;
+    assert_eq!(titre, "Modification d'un document Word");
+    banc.repond(&retouche, "atelier_always").await;
+    assert_eq!(crate::thread_settings::permission_mode(&banc.fiche().await), Some("acceptEdits"));
+    assert_eq!(*banc.fournisseur.modes.lock().unwrap(), ["acceptEdits"]);
+    let (paquet, titre) = banc.la_carte().await;
+    assert_eq!(titre, "Installation de paquets Python");
+    banc.repond(&paquet, "deny").await;
+    banc.au_repos().await;
+    let rendus: Vec<_> = verdicts.lock().unwrap().iter().map(|verdict| verdict["optionId"].clone()).collect();
+    assert_eq!(rendus, ["allow_once", "allow_once", "deny"]);
+    assert_eq!(banc.accords_gardes().await, Value::Null);
+}
+
+/// Accepter les modifications ferait sortir un chat de son plan, ou d'« Auto » :
+/// sa carte ne le propose pas.
+#[tokio::test]
+async fn un_plan_ne_se_quitte_pas_depuis_la_carte_d_un_outil() {
+    for (mode, propose) in [("default", true), ("plan", false), ("auto", false)] {
+        let retouche = chez_claude("atelier_docx", json!({"action":"comment", "path":"a.docx", "text":"?"}));
+        let lecture = chez_claude("atelier_docx", json!({"action":"read", "path":"a.docx"}));
+        let (banc, ..) = banc_qui_demande("claude", vec![retouche, lecture]);
+        banc.envoie_en(mode, "relis", "m1").await;
+        let (id, _) = banc.la_carte().await;
+        let toujours = |carte: &Value| carte["choices"].to_string().contains("atelier_always");
+        assert_eq!(toujours(&banc.evenements("interaction")[0]), propose, "{mode}");
+        banc.repond(&id, "allow_once").await;
+        let lecture = banc.la_carte().await.0;
+        let cartes = banc.evenements("interaction");
+        assert!(toujours(cartes.iter().find(|carte| carte["requestId"] == lecture.as_str()).unwrap()), "{mode}");
+    }
+}
+
+/// Une règle « demander » de la personne ou un crochet l'emporte sur l'accord
+/// donné au chat, et « Accès complet » n'y change rien.
+#[tokio::test]
+async fn une_regle_demander_l_emporte_sur_l_accord_du_chat() {
+    let lecture = || chez_claude("atelier_docx", json!({"action":"read", "path":"a.docx"}));
+    let bloquee = |raison: &str| {
+        let (methode, mut demande) = lecture();
+        demande["decision_reason_type"] = json!(raison);
+        (methode, demande)
+    };
+    let (banc, ..) = banc_qui_demande("claude", vec![lecture(), bloquee("rule"), lecture(), bloquee("hook")]);
+    banc.envoie_en("default", "lis", "m1").await;
+    let premiere = banc.la_carte().await.0;
+    banc.repond(&premiere, "atelier_always").await;
+    for _ in ["rule", "hook"] {
+        let carte = banc.la_carte().await.0;
+        banc.cadenas("bypassPermissions").await;
+        assert_eq!(banc.ouvertes().len(), 1);
+        banc.repond(&carte, "allow_once").await;
+    }
+    banc.au_repos().await;
+    assert_eq!(banc.cartes(), 3);
+}
+
+/// Codex ne retient rien qui puisse se retirer : le chat garde « ne plus
+/// demander pour Python », qui vaut pour toutes les actions de l'outil.
+#[tokio::test]
+async fn codex_ne_demande_plus_pour_un_outil_permis_en_entier() {
+    let (banc, _, verdicts) = banc_qui_demande("codex", vec![
+        chez_codex("atelier_python", json!({"action":"run", "code":"1"})),
+        chez_codex("atelier_python", json!({"action":"wait", "handle":"h"})),
+        chez_codex("atelier_python", json!({"action":"run", "code":"2"})),
+        chez_codex("atelier_sessions", json!({"action":"delegate", "task":"Relis"})),
+    ]);
+    banc.envoie("calcule", "m1").await;
+    let (python, _) = banc.la_carte().await;
+    banc.repond(&python, "atelier_always").await;
+    let (delegation, titre) = banc.la_carte().await;
+    assert_eq!(titre, "Délégation à un spécialiste");
+    banc.repond(&delegation, "deny").await;
+    banc.au_repos().await;
+    assert_eq!(banc.cartes(), 2);
+    assert_eq!(verdicts.lock().unwrap()[..3], vec![json!({"optionId":"allow_once"}); 3]);
+    let gardes = json!({"codex": {"rules":["mcp__atelier-sessions__atelier_python"]}});
+    assert_eq!(banc.accords_gardes().await, gardes);
+}
+
+/// Une carte de Codex sans choix se règle au cadenas comme les autres.
+#[tokio::test]
+async fn l_acces_complet_repond_aux_cartes_de_codex() {
+    let commande = ("item/commandExecution/requestApproval", json!({"itemId":"c", "command":"touch a"}));
+    let outil = chez_codex("atelier_python", json!({"action":"run", "code":"1"}));
+    let (banc, _, verdicts) = banc_qui_demande("codex", vec![commande, outil]);
+    banc.envoie_en("default", "range", "m1").await;
+    for _ in 0..2 {
+        banc.la_carte().await;
+        banc.cadenas("acceptEdits").await;
+        assert_eq!(banc.ouvertes().len(), 1);
+        banc.cadenas("bypassPermissions").await;
+        banc.attends("plus de carte", |b| b.ouvertes().is_empty() || b.cartes() == 2).await;
+    }
+    banc.au_repos().await;
+    assert_eq!(*verdicts.lock().unwrap(), [json!({"allow":true, "scope":"once"}), json!({"optionId":"allow_once"})]);
 }

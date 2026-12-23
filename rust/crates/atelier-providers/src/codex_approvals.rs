@@ -1,17 +1,42 @@
 //! Ce que montre une demande d'accord de Codex.
 
 use crate::codex_parse::script;
+use crate::outil_mcp::{Appel, DETAIL_MAX};
+use crate::tool_output::shortened;
 use serde_json::{json, Value};
 
-const DETAIL_MAX: usize = 2000;
 const REASON_MAX: usize = 300;
 /// Au-delà, la carte ne donne que le nom des fichiers.
 const PREVIEW_MAX: usize = 24 * 1024;
+pub(crate) const ALLOW_ONCE: &str = "allow_once";
+
+/// L'outil MCP dont Codex demande l'accord. Une question que pose un serveur
+/// passe par la même méthode, sans cette marque.
+pub(crate) fn mcp_call<'a>(method: &str, params: &'a Value) -> Option<Appel<'a>> {
+    let meta = &params["_meta"];
+    if method != "mcpServer/elicitation/request" || meta["codex_approval_kind"] != "mcp_tool_call" {
+        return None;
+    }
+    Some(Appel::new(params["serverName"].as_str()?, meta["tool_name"].as_str()?, &meta["tool_params"]))
+}
+
+/// Réponses à l'accord d'un outil MCP. Codex saurait retenir un « toujours »,
+/// mais pas le rendre : c'est Atelier qui le garde.
+fn choices(appel: &Appel) -> Value {
+    json!([
+        {"optionId": ALLOW_ONCE, "label": "Autoriser", "description": "Cette fois seulement", "kind": "allow_once"},
+        appel.toujours().unwrap_or_else(|| appel.toujours_tout()),
+        {"optionId": "deny", "label": "Refuser", "description": "Codex continue sans cet outil", "kind": "reject_once"},
+        {"optionId": "deny_stop", "label": "Refuser et arrêter", "description": "Arrête le tour en cours",
+         "kind": "reject_always", "cancelTurn": true},
+    ])
+}
 
 /// Carte d'une demande, `None` si la méthode n'en est pas une. `changes`, `cwd`
 /// et `subAgent` y sont joints en chemin : Codex ne donne que l'item.
 pub fn approval_spec(method: &str, params: &Value) -> Option<Value> {
     let text = |key: &str| params[key].as_str().unwrap_or_default();
+    let mcp = mcp_call(method, params);
     // Ce qu'on accorde en plus se lit avant la raison : la carte la coupe.
     let mut reasons = Vec::new();
     let sub_agent = params["subAgent"] == true;
@@ -42,13 +67,15 @@ pub fn approval_spec(method: &str, params: &Value) -> Option<Value> {
         "item/permissions/requestApproval" => {
             ("Permissions additionnelles", permissions(&params["permissions"]).join("\n"))
         }
+        _ if mcp.is_some() => ("", String::new()),
         _ => return None,
     };
     let mut spec = json!({
         "interactionType": "approval",
         "title": title,
-        "detail": detail.chars().take(DETAIL_MAX).collect::<String>(),
+        "detail": shortened(&detail, DETAIL_MAX),
         "itemId": params["itemId"],
+        "freeIn": ["bypassPermissions"],
     });
     reasons.push(text("reason").trim().to_string());
     reasons.retain(|reason| !reason.is_empty());
@@ -60,6 +87,17 @@ pub fn approval_spec(method: &str, params: &Value) -> Option<Value> {
     }
     if sub_agent {
         spec["subAgent"] = json!(true);
+    }
+    if let Some(appel) = mcp {
+        appel.decrire(&mut spec);
+        spec["choices"] = choices(&appel);
+        let mut free = appel.libre_en();
+        if free.contains(&"acceptEdits") {
+            // « Auto » vaut « Éditions auto » chez Codex.
+            free.push("auto");
+        }
+        spec["freeIn"] = json!(free);
+        spec["coveredBy"] = json!([appel.regle()]);
     }
     Some(spec)
 }
@@ -181,6 +219,7 @@ fn permissions(profile: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atelier_protocol::outils_atelier::{LIRE, TOUJOURS_ICI};
 
     const FILES: &str = "item/fileChange/requestApproval";
     const COMMAND: &str = "item/commandExecution/requestApproval";
@@ -272,5 +311,43 @@ mod tests {
         assert!(lines[4].contains("root") && lines[4].contains("write"), "l'inconnu ne se cache pas : {}", lines[4]);
         assert_eq!(spec["reason"], "Télécharger les données");
         assert!(approval_spec("item/tool/requestUserInput", &json!({})).is_none());
+    }
+
+    /// Trame de la CLI 0.180.0.
+    fn elicitation(tool: &str, tool_params: Value) -> Value {
+        json!({
+            "threadId": "s", "turnId": "t", "serverName": "atelier-sessions", "environmentId": null, "mode": "form",
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"], "tool_name": tool,
+                      "tool_params": tool_params, "tool_params_display": []},
+            "message": format!("Allow the atelier-sessions MCP server to run tool \"{tool}\"?"),
+            "requestedSchema": {"type": "object", "properties": {}},
+        })
+    }
+
+    #[test]
+    fn un_outil_mcp_dit_ce_qu_il_va_faire() {
+        let method = "mcpServer/elicitation/request";
+        let read = approval_spec(method, &elicitation("atelier_docx", json!({"action": "read", "path": "a.docx"}))).unwrap();
+        assert_eq!(read["interactionType"], "approval");
+        assert_eq!((&read["title"], &read["detail"]), (&json!("Outil d'Atelier"), &json!("Documents Word · a.docx")));
+        assert_eq!(read["choices"][1]["grants"], json!({"rules": [LIRE]}));
+
+        let mut params = elicitation("atelier_python", json!({"action": "run", "code": "print(1)", "purpose": "Essai"}));
+        params["subAgent"] = json!(true);
+        let run = approval_spec(method, &params).unwrap();
+        assert_eq!((&run["title"], &run["detail"]), (&json!("Exécution de Python"), &json!("print(1)")));
+        assert_eq!(run["reason"], "Demandé par un sous-agent · Essai");
+        let choices = run["choices"].as_array().unwrap();
+        assert_eq!(choices.iter().map(|c| c["label"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["Autoriser", "Oui, et ne plus demander pour Python", "Refuser", "Refuser et arrêter"]);
+        assert_eq!(choices[1]["optionId"], TOUJOURS_ICI);
+        assert_eq!(choices[1]["grants"], json!({"rules": ["mcp__atelier-sessions__atelier_python"]}));
+    }
+
+    #[test]
+    fn une_question_d_un_serveur_mcp_n_est_pas_un_accord() {
+        let params = json!({"serverName": "zotero", "mode": "form", "message": "Quelle collection ?",
+            "requestedSchema": {"type": "object", "properties": {"nom": {"type": "string"}}}});
+        assert!(approval_spec("mcpServer/elicitation/request", &params).is_none());
     }
 }

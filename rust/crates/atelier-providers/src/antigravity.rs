@@ -35,6 +35,8 @@ use crate::antigravity_map::{
 };
 use crate::failure_text::{empty, no_images, silent, unknown_protocol, working_dir};
 use crate::kimi::compare_kimi_versions as compare_versions;
+use crate::outil_mcp::{Appel, DETAIL_MAX};
+use crate::tool_output::shortened;
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, PermissionGrants, Provider,
     ProviderCaps, SendRequest, SendResult,
@@ -551,8 +553,9 @@ pub fn interaction_spec(params: &Value) -> Value {
 
     let input = tool_input(&tool_call);
     let name = native_name(&tool_call).unwrap_or("");
-    let mut libre_en = Vec::new();
-    if auto_answer(params, true, &HashSet::new()).is_some() {
+    let appel = Appel::d_antigravity(name, input.unwrap_or(&Value::Null));
+    let mut libre_en = appel.as_ref().map(Appel::libre_en).unwrap_or_default();
+    if appel.is_none() && auto_answer(params, true, &HashSet::new()).is_some() {
         libre_en.push("bypassPermissions");
     }
     if demande == Demande::Edit {
@@ -564,8 +567,8 @@ pub fn interaction_spec(params: &Value) -> Value {
         Some(toujours)
     };
     let regle = json!({"rules": [demande.rule_key()]});
-    let (title, detail, always) = match &demande {
-        Demande::Command(line) => (
+    let (title, detail, always) = match (&demande, &appel) {
+        (Demande::Command(line), _) => (
             "Exécution de commande".to_string(),
             line.clone(),
             toujours(
@@ -575,17 +578,19 @@ pub fn interaction_spec(params: &Value) -> Value {
                 regle,
             ),
         ),
-        Demande::Mcp(tool) => (
-            "Outil MCP".to_string(),
-            tool.clone(),
-            toujours(
-                OPT_ALWAYS_THREAD,
-                "Toujours dans ce chat",
-                "Cet outil ne redemande plus dans ce chat",
-                regle,
-            ),
+        (Demande::Mcp(_), Some(appel)) => (
+            String::new(),
+            String::new(),
+            appel.toujours().or_else(|| {
+                toujours(
+                    OPT_ALWAYS_THREAD,
+                    &format!("Oui, et ne plus demander pour {}", appel.nom()),
+                    "Règle retenue dans ce chat",
+                    regle,
+                )
+            }),
         ),
-        Demande::Edit => {
+        (Demande::Edit, _) => {
             let mut paths: Vec<String> = diff_paths(&tool_call)
                 .into_iter()
                 .map(str::to_string)
@@ -633,7 +638,10 @@ pub fn interaction_spec(params: &Value) -> Value {
         "freeIn": libre_en,
     });
     if !detail.is_empty() {
-        spec["detail"] = json!(bounded(&detail, 400));
+        spec["detail"] = json!(shortened(&detail, DETAIL_MAX));
+    }
+    if let Some(appel) = appel {
+        appel.decrire(&mut spec);
     }
     spec
 }

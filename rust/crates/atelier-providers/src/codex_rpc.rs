@@ -6,7 +6,7 @@ use crate::agent_groups;
 use crate::codex_parse::{automatic_approval_response, build_approval_response_with_scope};
 use crate::failure_text::{exited, no_reply, not_started, LastWords};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -28,12 +28,13 @@ pub type ServerRequestHandler =
 
 #[derive(Default)]
 struct ConnectionState {
-    opened_threads: std::collections::HashSet<String>,
+    opened_threads: HashSet<String>,
     pending: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
     goal_requests: HashMap<u64, (String, String)>,
     handlers: HashMap<String, NotifHandler>,
     request_handlers: HashMap<String, ServerRequestHandler>,
-    sandboxes: HashMap<String, String>,
+    /// Sessions dont la réponse est en « Accès complet » : tout y est accordé.
+    full_access: HashSet<String>,
     /// Sessions où Codex a commencé un tour de lui-même (un objectif, une
     /// compaction), et ce qu'il y a dit depuis, jusqu'à ce qu'on le suive.
     seuls: HashMap<String, Vec<(String, Value)>>,
@@ -54,6 +55,14 @@ struct TourNatif {
 }
 
 impl ConnectionState {
+    fn grant_all(&mut self, session: &str, full: bool) {
+        if full {
+            self.full_access.insert(session.to_string());
+        } else {
+            self.full_access.remove(session);
+        }
+    }
+
     /// Retient qui travaille pour qui, sur quels fichiers, et avec quelles
     /// commandes.
     fn noter(&mut self, session: &str, method: &str, params: &Value) {
@@ -250,6 +259,20 @@ impl Connection {
     }
 
     async fn request(self: &Arc<Self>, method: &str, params: Value) -> Result<Value, String> {
+        // Un ancien Codex ne connaît pas les accords détaillés. Tout refuser est
+        // ce qu'il a de plus proche.
+        let sans_detail = params["approvalPolicy"].is_object().then(|| {
+            let mut params = params.clone();
+            params["approvalPolicy"] = json!("never");
+            params
+        });
+        match (self.request_once(method, params).await, sans_detail) {
+            (Err(error), Some(params)) if error.contains("granular") => self.request_once(method, params).await,
+            (result, _) => result,
+        }
+    }
+
+    async fn request_once(self: &Arc<Self>, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         {
@@ -421,8 +444,7 @@ impl Connection {
                 let session = state.racine(session).unwrap_or(session);
                 let relay = state.request_handlers.get(session).cloned();
                 if relay.is_some() || !state.seuls.contains_key(session) || tokio::time::Instant::now() >= limite {
-                    let full = state.sandboxes.get(session).is_some_and(|s| s == "danger-full-access");
-                    return (full, relay);
+                    return (state.full_access.contains(session), relay);
                 }
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -512,13 +534,9 @@ impl ThreadConnection {
             .request_handlers
             .insert(self.thread_id.clone(), handler);
     }
-    pub fn set_sandbox(&self, sandbox: &str) {
-        self.connection
-            .state
-            .lock()
-            .unwrap()
-            .sandboxes
-            .insert(self.thread_id.clone(), sandbox.into());
+    /// Accorde, ou non, tout ce que la réponse demande.
+    pub fn grant_all(&self, full: bool) {
+        self.connection.state.lock().unwrap().grant_all(&self.thread_id, full);
     }
     /// `None` : pas de réponse à temps.
     pub async fn ask(&self, method: &str, params: Value) -> Option<Result<Value, String>> {
@@ -612,7 +630,7 @@ impl Drop for ThreadConnection {
         let mut state = self.connection.state.lock().unwrap();
         state.handlers.remove(&self.thread_id);
         state.request_handlers.remove(&self.thread_id);
-        state.sandboxes.remove(&self.thread_id);
+        state.grant_all(&self.thread_id, false);
         state.prendre_commandes(&self.thread_id);
     }
 }
@@ -623,6 +641,16 @@ impl CodexAppServer {
     pub(crate) fn has_open_thread(&self, id: &str) -> bool {
         self.current().is_some_and(|connection| !connection.is_closed()
             && connection.state.lock().unwrap().opened_threads.contains(id))
+    }
+
+    /// Comme `ThreadConnection::grant_all`, pour une réponse déjà en cours.
+    pub(crate) fn grant_all(&self, id: &str, full: bool) {
+        let Some(connection) = self.current() else { return };
+        let mut state = connection.state.lock().unwrap();
+        // Finie, elle ne laisse aucun droit à la suivante.
+        if state.handlers.contains_key(id) {
+            state.grant_all(id, full);
+        }
     }
 
     /// Codex a commencé seul un tour de cette session, que personne ne suit.

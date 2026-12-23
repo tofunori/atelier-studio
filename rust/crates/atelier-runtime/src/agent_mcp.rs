@@ -1,7 +1,7 @@
 //! Capability grants + internal loopback bridge for linked-agent MCP (plan 057).
 
 use crate::state::AppState;
-use atelier_protocol::{agent_mcp_errors as err, agent_mcp_limits as lim, AtelierMcpLaunch};
+use atelier_protocol::{agent_mcp_errors as err, agent_mcp_limits as lim, outils_atelier::SERVEUR, AtelierMcpLaunch};
 use atelier_store::{build_child_envelope, project_events};
 use axum::body::Bytes;
 use axum::extract::ConnectInfo;
@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-
-const SERVER_NAME: &str = "atelier-sessions";
 
 #[derive(Clone)]
 pub struct AgentCapabilityGrant {
@@ -329,7 +327,7 @@ pub async fn issue_mcp_launch(
     env.insert("ATELIER_MCP_CALLER_LABEL".into(), caller_label.into());
     Ok(AtelierMcpLaunch {
         command: command.display().to_string(),
-        server_name: SERVER_NAME.into(),
+        server_name: SERVEUR.into(),
         env,
         linked,
     })

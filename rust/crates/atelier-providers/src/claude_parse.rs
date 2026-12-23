@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 
 use crate::failure_text::exited;
+use crate::outil_mcp::Appel;
 use crate::retry_note::{retry_note, status_cause};
 use crate::tool_output::{bounded_input, readable, ToolOutput};
 
@@ -1339,11 +1340,12 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
         state.thinking_chunks = 0;
         state.current_msg_thinking_tokens = 0;
         let subtype = msg.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
-        let ok = subtype == "success"
-            && !msg
-                .get("is_error")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+        let not_done = unchecked_actions(msg);
+        if let Some(note) = &not_done {
+            out.push(notice(note, true));
+        }
+        let is_error = msg.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ok = subtype == "success" && (!is_error || not_done.is_some());
         if let Some(sid) = msg.get("session_id").and_then(|v| v.as_str()) {
             state.session_id = Some(sid.to_string());
         }
@@ -1550,6 +1552,28 @@ fn notice(texte: &str, alerte: bool) -> Value {
         "detail": truncate_chars(texte, 1_200),
         "tone": if alerte { "warning" } else { "info" },
     })
+}
+
+/// Le CLI marque `is_error` une réponse pourtant finie quand une action n'a pas pu
+/// être vérifiée, donc pas faite. Rend ce qu'il faut en dire : la réponse tient, et
+/// son texte n'est pas une raison d'échec.
+fn unchecked_actions(msg: &Value) -> Option<String> {
+    let marked = |error: &Value| error.as_str().is_some_and(|error| error.contains("[auto_mode_unchecked]"));
+    if !msg["errors"].as_array()?.iter().any(marked) {
+        return None;
+    }
+    let mut names: Vec<String> = vec![];
+    for denial in msg["permission_denials"].as_array().into_iter().flatten() {
+        let tool = denial["tool_name"].as_str().unwrap_or_default();
+        let name = Appel::de_claude(tool, &denial["tool_input"]).map_or_else(|| tool.to_string(), |appel| appel.nom());
+        if denial.get("auto_mode_unchecked").is_some() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Some(format!(
+        "Pas fait, faute de vérification : {}. Choisis un autre mode dans le cadenas pour le permettre.",
+        if names.is_empty() { "certaines actions".to_string() } else { names.join(", ") },
+    ))
 }
 
 /// Échec d'un hook, comme le terminal le montre (« PostToolUse:Bash hook
@@ -1956,6 +1980,33 @@ mod tests {
         );
         assert_eq!(fin.last().unwrap()["ok"], false);
         assert_eq!(fin.last().unwrap()["result"], "API Error: 529 Overloaded.");
+    }
+
+    /// « Auto » n'a pas pu vérifier deux actions : le CLI marque la réponse en
+    /// erreur alors qu'elle est finie (ligne relevée sur le CLI 2.1.357). Son texte
+    /// s'affichait une seconde fois, en rouge, comme la raison d'un échec.
+    #[test]
+    fn une_action_non_verifiee_ne_fait_pas_echouer_la_reponse() {
+        let mut state = ClaudeStreamState::default();
+        let fin = parse_message(
+            &mut state,
+            &json!({"type":"result","subtype":"success","is_error":true,"result":"Fini.",
+                "terminal_reason":"completed",
+                "permission_denials":[
+                    {"tool_name":"mcp__atelier-sessions__atelier_python","tool_input":{},"auto_mode_unchecked":"no_check_in_session"},
+                    {"tool_name":"Bash","tool_input":{"command":"ls"},"auto_mode_unchecked":"no_check_in_session"},
+                    {"tool_name":"Bash","tool_input":{"command":"ls -l"},"auto_mode_unchecked":"no_check_in_session"},
+                    {"tool_name":"Write","tool_input":{}}],
+                "errors":["Auto mode could not check some actions Claude tried, so they did not run: Bash. To run them, use another permission mode. [auto_mode_unchecked]"]}),
+        );
+        assert_eq!(fin.len(), 2, "{fin:?}");
+        assert_eq!(fin[0]["name"], "__notice");
+        assert_eq!(fin[0]["tone"], "warning");
+        assert_eq!(
+            fin[0]["detail"],
+            "Pas fait, faute de vérification : Python, Bash. Choisis un autre mode dans le cadenas pour le permettre."
+        );
+        assert_eq!((&fin[1]["kind"], &fin[1]["ok"], &fin[1]["result"]), (&json!("done"), &json!(true), &json!("Fini.")));
     }
 
     /// `allowed_warning` = « tu approches de ta fenêtre 7 jours », la requête

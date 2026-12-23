@@ -792,6 +792,28 @@ mod tests {
         assert!(annotate_tool_definition()["description"].as_str().unwrap().len() < 1000);
     }
 
+    /// La carte d'accord d'une action, et l'accord « lire et afficher », se
+    /// règlent sur cette table : une action nouvelle doit s'y ranger.
+    #[test]
+    fn chaque_action_dit_ce_qu_elle_peut_changer() {
+        use atelier_protocol::outils_atelier::{portee, Portee, LECTEURS};
+        let mut lecteurs = Vec::new();
+        for def in all_tool_definitions() {
+            let outil = def["name"].as_str().unwrap();
+            let actions = def.pointer("/inputSchema/properties/action/enum").and_then(Value::as_array);
+            let actions = actions.map_or(vec![""], |liste| liste.iter().filter_map(Value::as_str).collect());
+            let que_lire = actions.iter().filter(|action| {
+                portee(outil, action).unwrap_or_else(|| panic!("à ranger dans outils_atelier.rs : {outil} {action}")) == Portee::Lit
+            });
+            if que_lire.count() == actions.len() {
+                lecteurs.push(outil.to_string());
+            }
+        }
+        assert_eq!(lecteurs, LECTEURS);
+        assert_eq!(portee(PYTHON_TOOL_NAME, "effacer"), None);
+        assert_eq!(portee("rm_rf", ""), None);
+    }
+
     #[test]
     fn unknown_tool_routes_nowhere() {
         assert!(bridge_call_for("rm_rf", &json!({})).is_none());

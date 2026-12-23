@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
-use crate::codex_approvals::both_sides;
+use crate::codex_approvals::{both_sides, mcp_call, ALLOW_ONCE};
 use crate::retry_note::{retry_note, status_cause};
 use crate::tool_output::{bounded_input, readable, ToolOutput};
 
@@ -1191,7 +1191,8 @@ pub fn answer_from_interaction(method: &str, params: &Value, response: Option<&V
             "answers": response.get("answers").cloned().unwrap_or_else(|| json!({}))
         }),
         "mcpServer/elicitation/request" => {
-            if response.get("action").and_then(Value::as_str) == Some("accept") {
+            let allowed = response["optionId"] == ALLOW_ONCE || response["allow"] == true;
+            if response["action"] == "accept" || (allowed && mcp_call(method, params).is_some()) {
                 json!({"action":"accept","content":response.get("content").cloned().unwrap_or_else(|| json!({})),"_meta":null})
             } else {
                 json!({"action":"decline","content":null,"_meta":null})
@@ -1838,6 +1839,25 @@ mod tests {
             )["answers"]["q1"],
             "Thierry",
         );
+    }
+
+    #[test]
+    fn un_outil_mcp_s_accorde_par_la_carte_ou_par_l_iphone() {
+        let outil = json!({"serverName": "atelier-sessions", "_meta": {
+            "codex_approval_kind": "mcp_tool_call", "tool_name": "atelier_docx", "tool_params": {}}});
+        let question = json!({"serverName": "zotero", "requestedSchema": {}});
+        let dit = |params: &Value, reponse: Value| {
+            answer_from_interaction("mcpServer/elicitation/request", params, Some(&reponse))
+        };
+        for oui in [json!({"optionId": "allow_once"}), json!({"allow": true, "scope": "once"})] {
+            // Sans `persist` : Codex n'en retient rien.
+            assert_eq!(dit(&outil, oui.clone()), json!({"action": "accept", "content": {}, "_meta": null}));
+            assert_eq!(dit(&question, oui)["action"], "decline", "une question attend son formulaire");
+        }
+        for non in [json!({"optionId": "deny"}), json!({"optionId": "deny_stop", "cancelTurn": true}), json!({"allow": false})] {
+            assert_eq!(dit(&outil, non)["action"], "decline");
+        }
+        assert_eq!(dit(&question, json!({"action": "accept", "content": {"nom": "a"}}))["content"]["nom"], "a");
     }
 
     /// Résumé de raisonnement STREAMÉ (plan « pensée en direct », 2026-08-26).
