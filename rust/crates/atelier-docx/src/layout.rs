@@ -518,7 +518,8 @@ impl Styles {
 /// Format de la page et numérotation des lignes (dernière section du corps).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Page {
-    /// Dimensions et marges, en points.
+    /// Dimensions et marges, en points. La reliure compte dans la marge
+    /// gauche.
     pub width: f32,
     pub height: f32,
     pub top: f32,
@@ -578,7 +579,7 @@ pub(crate) fn page_in(doc: &roxmltree::Document, styles: &Styles) -> Option<Page
         top: get(mar, "top", 72.0).abs(),
         right: get(mar, "right", 72.0),
         bottom: get(mar, "bottom", 72.0).abs(),
-        left: get(mar, "left", 72.0),
+        left: get(mar, "left", 72.0) + get(mar, "gutter", 0.0),
         header: get(mar, "header", 36.0),
         footer: get(mar, "footer", 36.0),
         line_numbers,

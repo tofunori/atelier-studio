@@ -51,6 +51,7 @@ mod math_track;
 pub mod model;
 pub mod new;
 mod numbering;
+pub mod margins;
 pub mod objects;
 pub mod review;
 pub mod session;
