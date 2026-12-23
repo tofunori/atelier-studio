@@ -45,9 +45,8 @@ test("Markdown WYSIWYG selection uses the shared annotation capsules", async () 
   const actions = win.document.querySelector(".markdown-selection-actions");
   assert.equal(actions.style.display, "flex");
   const labels = [...actions.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-  assert.deepEqual(labels.slice(0, 5), [
-    "Ajouter au chat", "Annoter", "Question rapide", "Surligner", "Choisir la couleur du surlignage",
-  ]);
+  assert.deepEqual(labels.slice(0, 2), ["Surligner", "Choisir la couleur du surlignage"]);
+  assert.deepEqual(labels.slice(-4), ["Annoter", "Autres actions", "Question rapide", "Joindre au chat"]);
   actions.querySelector('[aria-label="Question rapide"]').click();
   assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{
     type: "atelier-quick-ask",

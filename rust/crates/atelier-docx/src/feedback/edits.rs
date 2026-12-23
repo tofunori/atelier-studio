@@ -24,6 +24,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ops::Range;
+use unicode_normalization::UnicodeNormalization as _;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Edit {
@@ -74,19 +75,16 @@ pub fn key_halves(key: &str) -> [Option<&str>; 2] {
 /// « sierrahernandez ».
 pub(super) fn fold(text: &str) -> String {
     let mut out = String::new();
-    for c in text.chars().flat_map(char::to_lowercase) {
-        let c = match c {
-            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            'ñ' => 'n',
-            _ => c,
-        };
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
+    for c in text.nfd().flat_map(char::to_lowercase) {
+        match c {
+            'ø' => out.push('o'),
+            'ł' => out.push('l'),
+            'ı' => out.push('i'),
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            c if c.is_ascii_alphanumeric() => out.push(c),
+            _ => {}
         }
     }
     out

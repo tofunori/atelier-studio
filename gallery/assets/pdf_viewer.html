@@ -1975,11 +1975,11 @@ const selApi = SelPill.attach({
     });
   },
   onState(next, message){
-    const add = selPill.querySelector                   ('[data-act="add"]');
+    const add = selPill.querySelector                   ('[data-act="more"]');
     if(!add) return;
     if(next === "idle") delete add.dataset.state; else add.dataset.state = next;
     add.setAttribute("aria-busy", String(next === "busy"));
-    add.title = next === "done" ? "Ajouté au chat" : next === "error" ? "Réessayer l’ajout au chat" : next === "busy" ? "Ajout au chat en cours…" : "Ajouter au chat";
+    add.title = next === "done" ? "Ajouté au chat" : next === "error" ? "Réessayer l’ajout au chat" : next === "busy" ? "Ajout au chat en cours…" : "Autres actions";
     if(next === "error") notify("Ajout au chat impossible : " + String(message || "").slice(0, 90), "error");
   },
   onCancel(){
@@ -4557,9 +4557,9 @@ async function removeAnnot(a){
 /** Envoi au chat — partagé par le menu et le panneau. Une ZONE part en image
  *  via /save (seul chemin que l'app hôte sait attacher) ; un passage de texte
  *  part en citation via /quote. `onFail` reçoit la raison quand ça échoue. */
-async function sendAnnot(a, onFail, relOverride        , fromEditor          , direct = false){
+async function sendAnnot(a, onFail, relOverride        , fromEditor          ){
   if(!fromEditor && annotationEditor && annotationEditor.a.id === a.id && (!relOverride || relOverride === rel))
-    return annotationEditor.commit(false, "force", direct);
+    return annotationEditor.commit(false, "force");
   const fail = onFail || sendFail;
   const r = relOverride || rel;
   const target = (window.SelPill && window.SelPill.target) ? window.SelPill.target() : undefined;
@@ -4579,7 +4579,7 @@ async function sendAnnot(a, onFail, relOverride        , fromEditor          , d
     if(!response.ok) throw new Error("HTTP " + response.status);
     const result = await response.json();
     if(!result.message || result.error || window.self === window.top) throw new Error(result.error || "réponse vide");
-    await attachPdfChatPayload({type:"atelier-add-to-chat", text:result.message, direct,
+    await attachPdfChatPayload({type:"atelier-add-to-chat", text:result.message,
       ...(a.kind === "comment" ? {pdfAnnotation: {rel:r, id:String(a.id)}} : {})});
     notify("Annotation ajoutée au chat");
     return true;
@@ -4626,21 +4626,6 @@ function noteField(a){ return a.kind === "comment" || a.kind === "note" || a.kin
 function noteBody(a){
   const field = noteField(a);
   return String(a[field] || a[field === "note" ? "memo" : "note"] || "");
-}
-/** En-tête de la fiche : anneau et « Note N » pour une note, sinon le genre
- *  de marquage ; « p. N · ligne L » (ligne : onglet PDF d'un studio LaTeX). */
-function cardHead(a){
-  const ui = window.AtelierAnnotationUI;
-  const counted = a.kind === "comment" || ui.isPdfNote(a);
-  // onglet PDF d'un studio LaTeX : une note toute neuve n'a pas encore son
-  // rang dans l'ordre commun (.tex + PDF) ; pas de numéro inventé.
-  const ranked = !window.__noteNumbers || window.__noteNumbers.has(String(a.id));
-  const number = counted && ranked ? noteNumber(a) : null;
-  const line = window.__noteLines?.get(String(a.id));
-  const passage = a.kind !== "note" && a.kind !== "area" && a.kind !== "text" && a.kind !== "stamp";
-  return {number, color: ui.noteColorName(a.color), title: counted ? (number ? "Note " + number : "Nouvelle note") : annotHeading(a).title,
-    meta: [a.page ? "p. " + a.page : "", line ? "ligne " + line : ""].filter(Boolean).join(" · "),
-    quote: passage ? String(a.text || "") : ""};
 }
 function annotHeading(a){
   const titles = {hl:"Surlignage", ul:"Soulignement", st:"Barré", note:"Note", area:"Zone", text:"Zone de texte", stamp:"Tampon", code:"Passage codé"};
@@ -4954,22 +4939,22 @@ async function annotMenu(a, x        , y        ){
       void saveAnnots();
       redrawAllAnnots();
     }} : undefined;
-  // Variante A (Thierry 2026-11-09) : annoter = enregistrer. Un seul champ ;
-  // Entrée, Échap ou un clic à côté gardent la note, rien ne part au chat.
-  // Seule la pilule « Envoyer au chat » l'envoie. Une annotation d'avant qui
+  // La boîte commune : Entrée, Échap ou un clic à côté gardent la note ; la
+  // bulle la joint aussi à la boîte du chat. Une annotation d'avant qui
   // portait deux textes (note perso + champ du chat) les réunit ici.
   const field = noteField(a), other = field === "note" ? "memo" : "note";
   const merged = [...new Set([a[field], a[other]].map(v => String(v || "").trim()).filter(Boolean))].join("\n\n");
   const noteUI = agent
-    ? AtelierAnnotationUI.createNoteEditor(annotPop, {value:a.note || "", onSubmit(){}, onDelete(){},
-      heading:annotHeading(a), placeholder:"Répondre à " + agentName(a) + "…", submitLabel:"Répondre", ...(mark ? {mark} : {})})
-    : AtelierAnnotationUI.createNoteCard(annotPop, {value:merged, onSave(){}, onDelete(){}, head:cardHead(a), mark,
-      placeholder:a.kind === "note" ? "Ta note…" : "Ta note sur ce passage…",
-      onSend(){void editor.commit(true, "force", true);}});
-  // Codes du passage, sous le style du marquage et avant la note
-  if(codable(a)) annotPop.querySelector(".atelier-note-row").before(codesRow(a));
+    ? AtelierAnnotationUI.createNoteEditor(annotPop, {onChat(){void replyToAgent();}, chatLabel:"Répondre",
+      onDismiss(){void editor.commit(true);}, heading:annotHeading(a), placeholder:"Répondre à " + agentName(a) + "…",
+      label:"Répondre à " + agentName(a), ...(mark ? {mark} : {})})
+    : AtelierAnnotationUI.createNoteEditor(annotPop, {value:merged, kept:!a.fresh, ...(mark ? {mark} : {}),
+      onKeep(){void editor.commit(true, "keep");}, onChat(){void editor.commit(true, "force");},
+      onDismiss(){void editor.commit(true, true);}, onDelete(){void drop();}});
+  // Codes du passage, sous le style du marquage et avant la note. Une note
+  // qu'on vient de demander n'a que son champ.
+  if(codable(a) && (!a.fresh || codeIds(a, "codes").length)) annotPop.querySelector(".atelier-note-row").before(codesRow(a));
   if(agent){
-    annotPop.classList.remove("is-card");
     annotPop.classList.add("is-agent");
     const title = annotPop.querySelector             (".atelier-note-title");
     if(title) title.insertAdjacentHTML("afterbegin", AGENT_ICON);
@@ -4980,19 +4965,14 @@ async function annotMenu(a, x        , y        ){
       + '<button type="button" class="atelier-agent-drop">Retirer</button>';
     annotPop.querySelector(".atelier-note-row").before(acts);
   } else annotPop.classList.remove("is-agent");
-  const inp = annotPop.querySelector                     ("textarea.atelier-note-input");
-  if(agent) inp.value = a.note || "";
-  const status = annotPop.querySelector             (".annotation-status");
+  const inp = noteUI.input, status = noteUI.status;
   const editor = { a, commit: null };
   annotationEditor = editor;
   let saving = false;
-  const lock = (on         ) => {
-    inp.disabled = on;
-    annotPop.querySelectorAll                   ("button").forEach(button => { button.disabled = on; });
-  };
+  const lock = noteUI.busy;
   // send : true = fermeture implicite (Échap, clic à côté, autre fiche) ;
-  // "keep" = Entrée ou « Enregistrer » ; "force" = « Envoyer au chat ».
-  editor.commit = async (close, send                  , direct = false) => {
+  // "keep" = Entrée ou ✓ ; "force" = la bulle du chat.
+  editor.commit = async (close, send                  ) => {
     if(saving) return false;
     // Une annotation toute neuve (Annoter, zone, note libre) encore vide
     // quand la fiche se ferme SANS validation (Échap, clic à côté) est
@@ -5019,13 +4999,16 @@ async function annotMenu(a, x        , y        ){
     if(field === "memo"){ if(value.trim()) a.memo = value; else delete a.memo; }
     else a.note = value;
     delete a[other];
+    // commentaire d'un PDF du projet : signé de celui qui vient de l'écrire
+    if(value.trim() && value !== merged) window.__pdfComments?.adopt(a);
     status.textContent = "Enregistrement…";
     const saved = await saveAnnots();
     if(annotationEditor !== editor) { saving = false; return saved; }
+    noteUI.setKept(true);
     let attached = true;
     if(saved && send === "force") {
       status.textContent = "Ajout au chat…";
-      attached = await sendAnnot(a, (why) => { status.textContent = "Note enregistrée, mais ajout au chat impossible : " + why; }, undefined, true, direct);
+      attached = await sendAnnot(a, (why) => { status.textContent = "Note enregistrée, mais ajout au chat impossible : " + why; }, undefined, true);
     }
     saving = false;
     if(annotationEditor !== editor) return saved && attached;
@@ -5036,16 +5019,22 @@ async function annotMenu(a, x        , y        ){
     document.querySelectorAll             (".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
     if (window.__readingMode && window.__readingMode.isOn()) drawReadingAnnots();
     if(close) { annotPop.style.display = "none"; annotationEditor = null; }
+    annPane.refresh();
     return true;
   };
-  function fitNote(){ noteUI.fit(); }
-  inp.oninput = () => { status.textContent = ""; fitNote(); };
-  inp.onkeydown = (e) => {
-    e.stopPropagation();
-    if(e.key === "Enter" && !e.shiftKey) { e.preventDefault(); editor.commit(true, "keep"); }
-    if(e.key === "Escape") { e.preventDefault(); editor.commit(true, true); }
+  const drop = async () => {
+    if(saving) return;
+    saving = true;
+    lock(true);
+    status.textContent = "Suppression…";
+    const deleted = await removeAnnot(a);
+    saving = false;
+    if(!deleted && annotationEditor === editor) {
+      lock(false);
+      status.textContent = "Suppression non enregistrée. Réessaie : ta note reste ici.";
+    }
   };
-  annotPop.querySelector             (".send2").onclick = () => editor.commit(true, "keep");
+  let replyToAgent = async () => {};
   if(agent) {
     // La fiche d'une note de l'agent n'envoie rien d'autre que les réponses :
     // fermer la fiche ne touche à rien.
@@ -5053,20 +5042,20 @@ async function annotMenu(a, x        , y        ){
       if(close && annotationEditor === editor) { annotPop.style.display = "none"; annotationEditor = null; }
       return true;
     };
-    const replyToAgent = async () => {
+    replyToAgent = async () => {
       const words = inp.value.trim();
       if(!words || saving) return;
       saving = true;
       const now = Date.now();
       const message = {id: "m" + now, by: "user", author: "Toi", text: words, at: now};
       a.thread = [...(Array.isArray(a.thread) ? a.thread : []), message];
-      inp.value = ""; fitNote();
+      inp.value = ""; noteUI.fit();
       status.textContent = "Envoi…";
       const saved = await saveAnnots();
       saving = false;
       if(!saved) {
         a.thread = a.thread.filter(m => m !== message);
-        inp.value = words; fitNote();
+        inp.value = words; noteUI.fit();
         status.textContent = "Réponse non enregistrée. Réessaie : elle reste ici.";
         return;
       }
@@ -5078,14 +5067,8 @@ async function annotMenu(a, x        , y        ){
         status.textContent = "Réponse gardée ici, mais envoi au chat impossible : " + String(error && error.message || error).slice(0, 80);
       }
       annPane.refresh();
-      fitNote();
+      noteUI.fit();
     };
-    inp.onkeydown = (e) => {
-      e.stopPropagation();
-      if(e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void replyToAgent(); }
-      if(e.key === "Escape") { e.preventDefault(); void editor.commit(true); }
-    };
-    annotPop.querySelector             (".send2").onclick = () => { void replyToAgent(); };
     // Garder : la note devient celle de Thierry (son texte reste dans `memo`).
     annotPop.querySelector             (".atelier-agent-keep").onclick = async () => {
       if(saving) return;
@@ -5117,20 +5100,8 @@ async function annotMenu(a, x        , y        ){
       annotPop.style.display = "none"; annotationEditor = null;
     };
   }
-  annotPop.querySelector             (".delete-note").onclick = async () => {
-    if(saving) return;
-    saving = true;
-    lock(true);
-    status.textContent = "Suppression…";
-    const deleted = await removeAnnot(a);
-    saving = false;
-    if(!deleted && annotationEditor === editor) {
-      lock(false);
-      status.textContent = "Suppression non enregistrée. Réessaie : ta note reste ici.";
-    }
-  };
   annotPop.style.display = "block";
-  fitNote();
+  noteUI.fit();
   annotPop.style.left = Math.max(8, Math.min(x, innerWidth - annotPop.offsetWidth - 8)) + "px";
   annotPop.style.top = Math.max(8, Math.min(y + 10, innerHeight - annotPop.offsetHeight - 8)) + "px";
   noteUI.fit(); // recale le décalage de la bulle sur sa nouvelle position
@@ -6001,7 +5972,8 @@ if (window.self !== window.top) {
   /** Ordre et numéros de la copie corrigée : page, puis haut du passage ;
    *  seuls les commentaires ouverts et écrits sont numérotés. */
   function rows(){
-    const list = PDF_ANNOTS.filter(isComment).sort((x, y) => (+x.page - +y.page) || (top(x) - top(y)));
+    // une note qu'on écrit dans sa boîte n'a pas encore de carte
+    const list = PDF_ANNOTS.filter(a => isComment(a) && !(a.fresh && annotationEditor?.a.id === a.id)).sort((x, y) => (+x.page - +y.page) || (top(x) - top(y)));
     const numbers = new Map                ();
     let n = 0;
     for (const a of list) if (!a.done && written(a)) numbers.set(String(a.id), ++n);
@@ -6048,7 +6020,7 @@ if (window.self !== window.top) {
         + '<button type="button" class="mini up" data-act="reply" aria-label="Envoyer la réponse" title="Envoyer (⌘↵)">' + IC.send + "</button>"
         + (a.done ? "" : '<button type="button" class="mini" data-act="propose" aria-label="Proposer une réponse" title="Proposer une réponse">' + IC.bot + "</button>") + "</span></div>"
         + '<div class="ac"><button type="button" class="btn" data-act="resolve">' + (a.done ? "Rouvrir" : IC.check + '<span class="lb">Résoudre</span>') + "</button>"
-        + '<button type="button" class="mini" data-act="ask" aria-label="Envoyer au chat" title="Envoyer au chat">' + IC.chat + "</button>"
+        + '<button type="button" class="mini" data-act="ask" aria-label="Joindre au chat" title="Joindre au chat">' + IC.chat + "</button>"
         + '<button type="button" class="mini no" data-act="delete" aria-label="Supprimer le commentaire" title="Supprimer le commentaire">' + IC.trash + "</button></div>";
     }
     return '<div class="cc' + (on ? " on" : "") + '" data-id="' + esc(id) + '"' + (on ? "" : ' role="button" tabindex="0"') + ">" + h + "</div>";
@@ -6262,10 +6234,16 @@ if (window.self !== window.top) {
         }
       },
       open(a){
-        if (!isComment(a) && !(cardable(a) && a.kind === "comment")) return false;
-        show(String(a.id), !written(a));
+        // Écrire se fait dans la boîte, près du passage, comme partout. La
+        // colonne prend la relecture : elle est ouverte, ou il y a un fil.
+        if (!isComment(a) || !written(a)) return false;
+        const pane = document.getElementById("annPane");
+        const shown = pane?.style.display === "flex" && pane.classList.contains("pdf-comments-on");
+        if (!shown && !a.thread?.length && !isAgentAnnot(a)) return false;
+        show(String(a.id));
         return true;
       },
+      adopt,
     };
     annPane.refresh();
     void (async () => {

@@ -9,6 +9,7 @@
 use atelier_core::is_excluded_dir;
 use atelier_docx::Docx;
 use atelier_docx::identity::{self, Hand, Identity};
+use atelier_docx::model::Comment;
 use std::collections::{HashMap, VecDeque};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,7 @@ pub struct Paper {
 struct Card {
     identity: OnceLock<Option<Identity>>,
     hands: OnceLock<Vec<Hand>>,
+    said: OnceLock<Vec<Comment>>,
     revision: OnceLock<Option<String>>,
 }
 
@@ -69,6 +71,11 @@ impl Paper {
     /// Qui y a laissé des commentaires ou des suivis.
     pub fn hands(&self) -> &[Hand] {
         self.card.hands.get_or_init(|| identity::hands(&self.path))
+    }
+
+    /// Ses commentaires, sans leur passage.
+    pub fn said(&self) -> &[Comment] {
+        self.card.said.get_or_init(|| identity::said(&self.path))
     }
 
     /// Empreinte du fichier entier, comme [`Docx::revision`].

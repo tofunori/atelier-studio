@@ -1044,7 +1044,7 @@ pub async fn add_pdfs(app_dir: &Path, paths: Vec<String>) -> Vec<ZoteroAddResult
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpSocket};
 
     fn write_pdf(path: &Path, label: &str) {
         std::fs::write(
@@ -1148,12 +1148,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("offline.pdf");
         write_pdf(&pdf, "offline");
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Un port tenu sans jamais écouter : la connexion est refusée, et aucun
+        // essai voisin ne peut le prendre entre-temps (docs/TESTS_INSTABLES.md).
+        let closed = TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let url = format!(
             "http://{}/connector/saveStandaloneAttachment",
-            listener.local_addr().unwrap()
+            closed.local_addr().unwrap()
         );
-        drop(listener);
         let results =
             add_pdfs_with_connector(dir.path(), vec![pdf.display().to_string()], &url, false).await;
         assert_eq!(results[0].error.as_deref(), Some("zotero-off"));

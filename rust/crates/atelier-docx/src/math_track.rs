@@ -56,17 +56,29 @@ enum Atom<'a, 'i> {
 impl PartialEq for Atom<'_, '_> {
     fn eq(&self, o: &Self) -> bool {
         match (self, o) {
-            (Atom::Ch { c: a, style: s, .. }, Atom::Ch { c: b, style: t, .. }) => a == b && s == t,
+            (Atom::Ch { c: a, style: s, .. }, Atom::Ch { c: b, style: t, .. }) => minus(*a) == minus(*b) && s == t,
             (Atom::El { key: a, .. }, Atom::El { key: b, .. }) => a == b,
             _ => false,
         }
     }
 }
 
+/// Le trait d'union du clavier est un signe moins dans une équation.
+fn minus(c: char) -> char {
+    if c == '-' { '−' } else { c }
+}
+
 /// Style mathématique d'un symbole : droit, texte ordinaire, écriture.
-fn style_of(run: Node) -> String {
+/// L'italique ne change que les lettres : sans elle, un `=` est le même.
+fn style_of(run: Node, letter: bool) -> String {
     let pr = child(run, "rPr");
-    format!("{}|{}|{}", val(pr, "sty").unwrap_or_default(), pr.and_then(|p| child(p, "nor")).is_some(), val(pr, "scr").unwrap_or_default())
+    let sty = match val(pr, "sty").unwrap_or_default().as_str() {
+        "p" | "i" | "" if !letter => String::new(),
+        "bi" if !letter => "b".into(),
+        "i" => String::new(),
+        sty => sty.into(),
+    };
+    format!("{sty}|{}|{}", pr.and_then(|p| child(p, "nor")).is_some(), val(pr, "scr").unwrap_or_default())
 }
 
 /// Run fait seulement de propriétés et de texte : comparé symbole par symbole.
@@ -96,9 +108,9 @@ fn atoms<'a, 'i>(parent: Node<'a, 'i>) -> Option<Atoms<'a, 'i>> {
         if passthrough(c) {
             kept.push((out.len(), c));
         } else if plain_run(c) {
-            let style = style_of(c);
+            let (letter, sign) = (style_of(c, true), style_of(c, false));
             for t in c.children().filter(|t| is_m(*t, "t")) {
-                out.extend(t.text().unwrap_or("").chars().map(|ch| Atom::Ch { c: ch, run: c, style: style.clone() }));
+                out.extend(t.text().unwrap_or("").chars().map(|ch| Atom::Ch { c: ch, run: c, style: if ch.is_alphabetic() { letter.clone() } else { sign.clone() } }));
             }
         } else {
             out.push(Atom::El { node: c, key: elem_key(c) });

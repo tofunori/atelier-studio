@@ -61,24 +61,45 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
 
 /* L'aller-retour Word (reviewer_step.ts) : la prochaine étape, en toutes
    lettres. Un point bleu quand un retour attend ; pendant la ronde, l'anneau
-   dit ce qui est fait et le nombre ce qui reste. Barre étroite : le nom cède
+   dit ce qui est fait et le nombre ce qui reste. Son fond dit qu'il y a à
+   faire ; éteint, le Word est chez le relecteur. Barre étroite : le nom cède
    sa place avant les outils. */
-#reviewBtn{gap:8px;flex:0 1 auto;min-width:0;padding:0 8px;overflow:hidden;background:var(--doc-on);color:var(--doc-ink)}
+#reviewBtn{gap:8px;flex:0 1 auto;min-width:0;padding:0 8px;overflow:hidden;color:var(--doc-ink)}
 #reviewBtn[hidden]{display:none}
-#reviewBtn:hover{background:color-mix(in srgb,var(--doc-ink) 14%,transparent)}
-#reviewBtn.is-reading{color:var(--doc-ink2);cursor:default}
+#reviewBtn:is([data-step=arrived],[data-step=open],[data-step=working]){background:var(--doc-on)}
+#reviewBtn:is([data-step=arrived],[data-step=open]):hover{background:color-mix(in srgb,var(--doc-ink) 14%,transparent)}
+#reviewBtn[data-step=working]{color:var(--doc-ink2);cursor:default}
+#reviewBtn[data-step=away]:not(:hover,[aria-expanded=true]){color:var(--doc-ink3)}
 #reviewBtn.is-drop{box-shadow:inset 0 0 0 1px var(--status-info,var(--accent))}
 #reviewBtn .tb-who{min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:1.5}
 #reviewBtn .tb-new{flex:none;width:6px;height:6px;border-radius:999px;background:var(--status-info,var(--accent))}
 #reviewBtn .tb-left{flex:none;color:var(--doc-ink2)}
-#reviewBtn .tb-ring{width:14px;height:14px;stroke-width:3}
-/* Une phrase sous le bouton après une lecture, quand il y a quelque chose à dire. */
-.tb-say{position:fixed;z-index:400;box-sizing:border-box;max-width:min(320px,calc(100vw - 16px));padding:12px 16px;border-radius:10px;
-  background:var(--bg-pop,var(--surface-overlay,var(--card)));box-shadow:var(--elevation-overlay,var(--elev));
-  font:var(--fs-body-s,12px)/1.5 var(--ui-font);color:var(--text-primary,var(--txt));animation:pop-fade var(--motion-fast,120ms) ease-out}
-.tb-say .texr-ghost{display:block;margin:4px 0 0 -8px}
-.tb-say .texr-ghost:last-child{margin-bottom:-4px}
-@media (prefers-reduced-motion:reduce){.tb-say{animation:none}}
+#reviewBtn svg{width:14px;height:14px}
+#reviewBtn .tb-ring{stroke-width:3}
+/* La fiche sous le bouton (reviewer_card.ts) : ce qu'elle dit, puis un geste
+   par rangée, comme dans un menu. */
+.tb-say{position:fixed;z-index:400;box-sizing:border-box;min-width:220px;max-width:min(320px,calc(100vw - 16px));max-height:calc(100vh - var(--tex-header-h) - 16px);overflow-y:auto;
+  padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay,var(--card)));box-shadow:var(--elevation-overlay,var(--elev));
+  font:var(--fs-body-s,12px)/1.5 var(--ui-font);color:var(--text-primary,var(--txt));overflow-wrap:anywhere;animation:pop-fade var(--motion-fast,120ms) ease-out}
+.tb-say p{margin:0;padding:4px 8px;color:var(--text-secondary,var(--txt))}
+.tb-say p:first-child{padding-top:8px}
+.tb-say p:last-child{padding-bottom:8px}
+.tb-say .tb-title{font-weight:500;color:inherit}
+.tb-say .tb-title+p{padding-top:0}
+.tb-say .tb-head{padding-top:8px;font-size:var(--fs-label,11px);font-weight:500;color:var(--text-muted,var(--muted))}
+/* un nom de fichier passe à la ligne entier, tant qu'il y tient */
+.tb-say .tb-file{display:inline-block;max-width:100%}
+.tb-say .tb-list{max-height:40vh;overflow-y:auto}
+.tb-say hr{height:1px;margin:4px 8px;border:0;background:var(--border-subtle,var(--border))}
+.tb-row{display:flex;flex-direction:column;justify-content:center;box-sizing:border-box;width:100%;min-height:28px;margin:0;padding:4px 8px;border:0;border-radius:6px;
+  background:transparent;color:inherit;font:400 var(--fs-body-s,12px)/1.5 var(--ui-font);letter-spacing:0;text-align:left}
+.tb-row small{font-size:var(--fs-label,11px);line-height:1.3;color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums}
+.tb-link{margin:0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--text-primary,var(--txt));font:inherit;letter-spacing:0;
+  text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--border-strong,var(--border))}
+button.tb-row,.tb-link{cursor:pointer;transition:background-color var(--motion-fast,120ms) ease-out,text-decoration-color var(--motion-fast,120ms) ease-out}
+button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,var(--card2));outline:0}
+.tb-link:hover,.tb-link:focus-visible{text-decoration-color:currentColor;outline:0}
+@media (prefers-reduced-motion:reduce){.tb-say{animation:none}button.tb-row,.tb-link{transition:none}}
 
 /* Messages : seule l'erreur parle, en toast (plus bas). */
 #state:not(.err){display:none}
@@ -371,6 +392,8 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
   /* EDIT-13 : une palette d'annotation — remplissage à 40 %, pastille à 85 %
      de la même teinte (celles d'annotation_ui.ts et du lecteur PDF). */
   :root{--annot-amber:255,213,74;--annot-red:255,140,160;--annot-blue:120,170,255;--annot-green:120,220,140;--annot-purple:185,150,255}
+  .texc-draft{background:rgba(var(--annot-amber),.40)}
+  ::highlight(texc-read-draft){background:rgba(var(--annot-amber),.40)}
   .texc-c-amber{background:rgba(var(--annot-amber),.40);border-bottom-color:rgba(var(--annot-amber),.9)}
   .texc-c-red{background:rgba(var(--annot-red),.40);border-bottom-color:rgba(var(--annot-red),.9)}
   .texc-c-blue{background:rgba(var(--annot-blue),.40);border-bottom-color:rgba(var(--annot-blue),.9)}

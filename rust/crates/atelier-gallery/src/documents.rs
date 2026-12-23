@@ -276,6 +276,14 @@ impl Drop for ProgressGuard {
     }
 }
 
+/// LaTeX travaille en ce moment sur ce document.
+pub fn compiling(root: &Path) -> bool {
+    compile_progress_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(root)
+}
+
 /// Lit un flux du compilateur ligne à ligne : tout est gardé pour le journal,
 /// et chaque ligne fait avancer la progression de `root`. Les octets restent
 /// bruts (un journal TeX n'est pas toujours de l'UTF-8).
@@ -1656,7 +1664,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("main.tex");
         assert_eq!(progress_json(&root)["running"], json!(false));
+        assert!(!compiling(&root));
         let guard = ProgressGuard::start(&root);
+        assert!(compiling(&root));
         let stream: &[u8] = b"Run number 1 of rule 'pdflatex'\n[1] [2]\n";
         let log = pump_compiler_stream(Some(stream), root.clone()).await;
         assert_eq!(log, stream);
