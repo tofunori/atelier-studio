@@ -384,7 +384,7 @@ body.d-follow #paper [data-link]{cursor:pointer}
    seuls gardent les fontes de KaTeX. Un clic ouvre l'équation sur place. */
 .chip.eq{padding:0;border-radius:6px;background:none;color:inherit;cursor:pointer;transition:background-color 120ms ease-out}
 .chip.eq:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
-.chip.eq.disp{display:block;text-align:center;white-space:normal}
+.chip.eq.disp{display:block;width:fit-content;margin-inline:auto;text-align:center;white-space:normal}
 .chip.eq .katex{font-family:inherit;font-size:1.05em;line-height:1.2;color:inherit}
 .chip.eq .katex .mathnormal{font-family:inherit;font-style:italic}
 .chip.eq .katex .mathrm{font-family:inherit}
@@ -398,7 +398,7 @@ body.d-follow #paper [data-link]{cursor:pointer}
 .eq-ink>i{position:absolute;z-index:-1;box-sizing:border-box}
 .eq-frame{border:1px solid color-mix(in srgb,var(--doc-sel) 80%,transparent);border-radius:6px;background:color-mix(in srgb,var(--doc-sel) 6%,transparent)}
 .eq-pick{background:color-mix(in srgb,var(--doc-sel) 34%,transparent)}
-.eq-hole{border:1px dashed color-mix(in srgb,var(--text-primary) 45%,transparent);border-radius:2px}
+.eq-hole{border:1px dashed color-mix(in srgb,var(--text-primary) 45%,transparent)}
 .eq-hole.here{border-color:var(--doc-sel);background:color-mix(in srgb,var(--doc-sel) 24%,transparent)}
 .eq-ink>.eq-caret{z-index:1;background:var(--text-primary);animation:caret-blink 1s steps(1) infinite}
 .eq-field{position:fixed;width:1px;margin:0;padding:0;border:0;outline:0;resize:none;overflow:hidden;white-space:pre;opacity:0;pointer-events:none;background:var(--paper-bg);color:var(--text-primary);font:italic 400 15px/1.2 'Times New Roman','Tinos',Georgia,serif}
@@ -408,7 +408,8 @@ body.blanche .eq-field{color:var(--doc-ink)}
 .chip.eq.raw{font:400 .8em/1.5 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);color:var(--text-muted)}
 /* Ajout et suppression en suivi : le soulignement et le trait ne
    traversent pas les boîtes de KaTeX, on les dessine sur la puce. */
-.chip.eq.ins:not(.open){box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
+.chip.eq.ins:not(.open){box-shadow:0 1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
+.chip.eq.ins:not(.open,:hover){border-radius:0}
 .chip.eq.del{position:relative;cursor:default}
 .chip.eq.del::after{content:'';position:absolute;left:0;right:0;top:50%;height:1px;background:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
 body.v-final .chip.eq.ins{box-shadow:none}

@@ -348,3 +348,47 @@ test('docx: dans un long manuscrit, déposer une image ou en glisser une ne rede
   expect((await drawn(page)).paras).toBe(PARAS + 1);
   await expect(page.locator(`.d-p[data-idx="${at + 1}"] img`)).toBeVisible();
 });
+
+test('docx: dans un long manuscrit, une équation s\'écrit et se corrige sans redessiner que son passage', async ({page, project}) => {
+  await open(page, project);
+  const at = Math.floor(PARAS / 2) + 2, pages = await sheets(page), was = await text(page, at);
+  let asked = 0;
+  page.on('request', (r) => { if (r.url().includes('/docx/op')) asked++; });
+  const eq = page.locator(`.d-p[data-idx="${at}"] .chip.eq:not(.del)`), source = page.locator('#eqSrc');
+  await caretIn(page, at, 6);
+  // Chaque lettre se compose dans la page, et n'y touche que ce paragraphe.
+  expect(await touched(page, async () => {
+    await page.keyboard.press(process.platform === 'darwin' ? 'Control+=' : 'Alt+=');
+    await expect(page.locator('.eqcard.show')).toBeVisible();
+    await page.keyboard.type('Q=Sa/2 ');
+    await expect(source).toHaveValue('Q=\\frac{Sa}{2}');
+  })).toBeLessThan(40);
+  expect(asked).toBe(0);
+  let reply = answer(page);
+  expect(await touched(page, async () => { await page.keyboard.press('Escape'); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(40);
+  await expect(eq).toHaveCount(1);
+  expect(asked).toBe(1);
+
+  // On regarde ailleurs pendant qu'elle est ouverte : elle reste éveillée, et rien ne bouge au retour.
+  await eq.click();
+  await expect(page.locator('.eqcard.show')).toBeVisible();
+  const top = await eq.evaluate((e) => e.getBoundingClientRect().top), home = await page.locator('#scroll').evaluate((s) => s.scrollTop);
+  await page.locator('#scroll').evaluate((s) => { s.scrollTop = 0; });
+  await calm(page);
+  expect(await eq.evaluate((e) => !!e.closest('.d-k.off'))).toBe(false);
+  await page.locator('#scroll').evaluate((s, y) => { s.scrollTop = y; }, home);
+  await calm(page);
+  expect(Math.abs(await eq.evaluate((e) => e.getBoundingClientRect().top) - top)).toBeLessThan(1);
+  await page.keyboard.press('End');
+  reply = answer(page);
+  expect(await touched(page, async () => { await page.keyboard.type('+T'); await page.keyboard.press('Enter'); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(40);
+  await expect(eq).toHaveAttribute('data-latex', /T$/);
+  expect(asked).toBe(2);
+
+  for (let k = 0; k < 2; k++) {
+    reply = answer(page);
+    expect(await touched(page, async () => { await page.keyboard.press('ControlOrMeta+z'); await reply; })).toBeLessThan(40);
+  }
+  expect(await text(page, at)).toBe(was);
+  expect(await sheets(page)).toBe(pages);
+});

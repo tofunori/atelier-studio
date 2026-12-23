@@ -2570,44 +2570,30 @@ test('docx: une équation se lit en KaTeX et se corrige en LaTeX, en suivi sign�
   const latex0 = await chip.getAttribute('data-latex');
   expect(latex0).toContain('0,356');
 
-  // Le clic ouvre la fenêtre : titre court, étiquette « en suivi », source au focus.
+  // Le clic l'ouvre dans la page ; la carte en donne le LaTeX.
   await chip.click();
-  const pop = page.locator('#eqpop');
-  await expect(pop).toHaveClass(/\bshow\b/);
-  await expect(page.locator('#eqH')).toHaveText('Équation 1');
-  await expect(page.locator('#eqTag')).toBeVisible();
-  await expect(page.locator('#eqSrc')).toHaveValue(latex0!);
-  await expect(page.locator('#eqSrc')).toBeFocused();
-  await expect(page.locator('#eqPrev .katex')).toBeVisible();
-  // Rien d'autre que l'aperçu, le champ et la coche (variante « Ligne »).
-  await expect(pop.locator('button')).toHaveCount(1);
-  await expect(page.locator('#eqOk')).toHaveAttribute('aria-label', 'Remplacer');
+  const panel = page.locator('.eqcard.show'), source = page.locator('#eqSrc');
+  await expect(panel).toBeVisible();
+  await expect(source).toHaveValue('\\alpha=0,356\\rho_{1}');
 
-  // Un LaTeX sans équivalent Word est refusé, message dans la fenêtre.
-  await page.locator('#eqSrc').fill('\\foo{L}');
-  await page.keyboard.press('Control+Enter');
-  await expect(page.locator('#eqErr')).toContainText('commande inconnue');
-  await expect(pop).toHaveClass(/\bshow\b/);
+  // Un LaTeX sans équivalent Word est refusé, message dans la carte.
+  await source.fill('\\foo{L}');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#eqNote')).toHaveText('Commande inconnue : \\foo');
+  await expect(panel).toBeVisible();
   let m = await disk(page, project);
   expect(m.changes.filter(c => c.author === 'Thierry')).toEqual([]);
 
-  // Échap ferme sans rien changer ; un nouveau clic rouvre.
-  await page.keyboard.press('Escape');
-  await expect(pop).not.toHaveClass(/\bshow\b/);
-  await chip.click();
-  await expect(pop).toHaveClass(/\bshow\b/);
+  // Une écriture inachevée se montre déjà, avec sa case vide.
+  await source.fill('\\frac{1}{');
+  await expect(chip.locator('.mfrac')).toBeVisible();
+  await expect(page.locator('.eq-ink .eq-hole')).toHaveCount(1);
 
-  // Frappe inachevée : le dernier aperçu valide reste, estompé (katex.render
-  // vidait la cible avant de lever).
-  await page.locator('#eqSrc').fill('\\frac{1}{');
-  await expect(page.locator('#eqPrev')).toHaveClass(/\bbad\b/);
-  await expect(page.locator('#eqPrev .katex')).toBeVisible();
-
-  // L'aperçu suit la frappe, Ctrl+Entrée remplace.
-  await page.locator('#eqSrc').fill('\\alpha = 0,36\\,\\rho_{1}');
-  await expect(page.locator('#eqPrev')).toContainText('0,36');
-  await page.keyboard.press('Control+Enter');
-  await expect(pop).not.toHaveClass(/\bshow\b/);
+  // La page suit la ligne LaTeX, Entrée remplace.
+  await source.fill('\\alpha = 0,36\\,\\rho_{1}');
+  await expect(chip).toContainText('0,36');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.eqcard.show')).toHaveCount(0);
   const p = page.locator(`.d-p[data-idx="${idx}"]`);
   await expect(p.locator('.chip.eq.del')).toHaveCount(1);
   await expect(p.locator('.chip.eq.ins .katex')).toBeVisible();

@@ -3109,8 +3109,8 @@
   }
 
   function setCaret(pos     , end      ) {
-    // Une équation ouverte a le clavier : la page n'a pas de curseur à poser.
-    if (Equation.busy) return;
+    // Tant qu'une équation ouverte a le clavier, la page n'a pas de curseur à poser.
+    if (Equation.busy && document.activeElement !== paper) return;
     const a = domOf(onView(pos));
     if (!a) return;
     const r = document.createRange();
@@ -4957,7 +4957,8 @@
           for (const x of it.row) {
             if (x.sep) { const v = document.createElement("i"); v.className = "mi-vsep"; r.appendChild(v); continue; }
             const b = button(x, ` mi-cell${x.on ? " cur" : ""}`, x.html || "", () => { closeMenu(); x.run?.(); });
-            if (!x.danger) { b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", String(!!x.on)); }
+            // Une case se choisit (une couleur) ou pose quelque chose (une structure d'équation).
+            if (x.on !== undefined) { b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", String(x.on)); }
             b.setAttribute("aria-label", x.label);
             b.title = x.label;
             r.appendChild(b);
