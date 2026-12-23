@@ -694,8 +694,25 @@ côté, et la lettre suivante partait là.
   lit comme un seul espace.
 - Un widget qui remplace du texte rend `ignoreEvent() { return false; }` : sinon
   un clic dessus échappe à l'éditeur et le curseur n'arrive qu'après coup.
+- Ce qui est en train d'être tapé reste un moment ouvert (`$`, `\(`, `{`,
+  `\begin{i`) : il ne protège que son paragraphe. Sinon tous les paragraphes
+  plus bas se défont à la première touche, et le texte saute (315 px mesurés).
+  Un environnement ne va plus loin que si son `\end` vient vraiment.
+- Le préambule (jusqu'à `\begin{document}`) et une formule `$$…$$` sur sa propre
+  ligne ne sont jamais de la prose : leurs lignes restent comme elles sont.
+- Une touche ne relit que son paragraphe (`reread`) ; tout le document n'est relu
+  que si la ligne porte un `\begin` ou un `\end`. L'essai unitaire compare,
+  après des retouches au hasard, cette lecture à celle du document entier :
+  toute règle ajoutée à `readParagraph` y passe.
 - Pour vérifier un changement ici : des gestes au hasard au clavier dans la
   vraie page, et après chaque lettre `source = avant + lettre au curseur`.
+
+Même symptôme de lenteur, autre cause : la gouttière demande à chaque touche où
+se plie chaque ligne visible, et `trimTrailingBlank` copiait pour cela la section
+ou le document entier. Avec les deux, taper à la fin d'un `.tex` de 877 Ko
+prenait plus de temps que la frappe : jusqu'à trois secondes de retard à l'écran
+(17 ms après la correction). Un chapitre de 80 Ko ne montre rien de tout cela :
+essayer aussi un manuscrit entier, et taper vers sa fin.
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

@@ -114,3 +114,27 @@ test('LaTeX Lezer : sur un long document, seules les vraies fautes sont soulign�
     await expect(alerts).toHaveCount(1);
   });
 });
+
+test('LaTeX Lezer : une touche à la fin d’un long document ne le recopie pas', async ({page}) => {
+  const phrases = Array.from({length: 3000}, (_, i) => `La phrase ${i} du manuscrit remplit sa ligne.`).join('\n\n');
+  const long = DOC.replace('Suite.', phrases);
+  await withTex(long, async ({url}) => {
+    await open(page, url);
+    // La gouttière demande où se plie chaque ligne visible : le document et la
+    // section qui les contiennent ne doivent pas être recopiés pour répondre.
+    await page.evaluate(() => {
+      cm.setCursor({line: cm.lineCount() - 5, ch: 0});
+      cm.getOutline();
+      cm.focus();
+      const slice = String.prototype.slice;
+      window.copied = 0;
+      String.prototype.slice = function(from, to) {
+        const part = slice.call(this, from, to);
+        window.copied += part.length;
+        return part;
+      };
+    });
+    await page.keyboard.type('Dix touches');
+    expect(await page.evaluate(() => window.copied)).toBeLessThan(5 * long.length);
+  });
+});

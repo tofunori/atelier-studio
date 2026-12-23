@@ -23,11 +23,11 @@ const SECTION_NODES = new Set(Object.keys(SECTION_LEVELS));
 
 function trimTrailingBlank(content: SyntaxNode, state: EditorState) {
   // Le Content d'une section avale les sauts de ligne finaux : garder la
-  // section suivante sur sa propre ligne une fois le bloc plié.
+  // section suivante sur sa propre ligne une fois le bloc plié. La gouttière
+  // pose la question à chaque touche pour chaque ligne visible : remonter
+  // depuis la fin, sans copier le contenu (le document entier, parfois).
   let to = content.to;
-  const text = state.sliceDoc(content.from, content.to);
-  const match = /\n+$/.exec(text);
-  if (match) to -= match[0].length;
+  for (let line = state.doc.lineAt(to); to > content.from && to === line.from; line = state.doc.lineAt(to)) to -= 1;
   return to > content.from ? {from: content.from, to} : null;
 }
 

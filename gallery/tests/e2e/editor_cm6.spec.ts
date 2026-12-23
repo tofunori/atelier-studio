@@ -689,6 +689,25 @@ test('latex fluid text writes what is typed where the caret is, at both ends of 
   });
 });
 
+test('latex fluid text keeps the paragraphs below still while a formula or an environment is typed', async ({page}) => {
+  const paragraph = (name: string) => `${name} recule de quelques mètres chaque été\net la phrase continue ici,\npuis sur une troisième ligne.`;
+  await withProject({'fluid.tex': 'départ\n'}, async ({url}) => {
+    await page.goto(url('latex_studio.html', 'fluid.tex'));
+    await expectEngine(page, 'cm6');
+    const below = () => page.evaluate(() => ['Troisième', 'Quatrième'].map((name) =>
+      [...document.querySelectorAll('.cm-line')].find((row) => row.textContent!.startsWith(name))!.getBoundingClientRect().top));
+    for (const [line, typed] of [[1, ' $'], [1, ' $x + y$ ok'], [1, ' \\(x'], [1, ' \\emph{mot'], [3, '\\begin{itemize}'], [3, '\\['], [3, '$$']] as const) {
+      await page.evaluate(([source, line]) => { cm.setValue(source); cm.setCursor({line, ch: cm.getLine(line).length}); cm.focus(); },
+        [`${paragraph('Premier')}\n\n\n${['Troisième', 'Quatrième'].map(paragraph).join('\n\n')}\n`, line] as const);
+      const before = await below();
+      for (const key of typed) {
+        await page.keyboard.type(key);
+        expect(await below(), `${typed} après ${key}`).toEqual(before);
+      }
+    }
+  });
+});
+
 test('latex individual review automatically opens, accepts, rejects and protects disk conflicts', async ({page}) => {
   const before = '\\section{Results}\nOriginal first paragraph.\n\nUnchanged context.\n\nOriginal second paragraph.\n';
   const after = before.replace('Original first', 'Revised first').replace('Original second', 'Revised second');
