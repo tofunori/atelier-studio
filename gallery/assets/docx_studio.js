@@ -1451,15 +1451,21 @@
     return out;
   }
   const flowString = (p             ) => flowText(p).map((t) => t.data).join("");
+  /** Rectangle d'un caractère, posé dans `range`. WebKit en rend deux au premier
+   *  d'une ligne : un trait vide au bout de la ligne d'avant, puis le bon. */
+  function glyphRect(range       , t      , k        )                      {
+    range.setStart(t, k);
+    range.setEnd(t, k + 1);
+    const rs = range.getClientRects();
+    return rs[rs.length - 1];
+  }
   /** Rectangle du caractère de rang `at` ; masqué (Lecture, Original), celui
    *  du texte visible le plus proche, sinon le haut du paragraphe. */
   function charRect(p             , at        )                 {
     const nodes = flowText(p);
     const range = document.createRange();
     const look = (t      , k        ) => {
-      range.setStart(t, k);
-      range.setEnd(t, k + 1);
-      const r = range.getClientRects()[0];
+      const r = glyphRect(range, t, k);
       return r && r.height ? r : null;
     };
     let k = 0, left = at;
@@ -2291,14 +2297,11 @@
           for (let k = 0; k < rs.length; k++) {
             if (!opens(rs[k])) continue;
             const top = rs[k].top;
-            let lo = k ? 1 : 0, hi = k ? t.length - 1 : 0;
+            let lo = 0, hi = k ? t.length - 1 : 0;
             // Premier caractère dont le haut atteint la ligne.
             while (lo < hi) {
               const mid = (lo + hi) >> 1;
-              range.setStart(t, mid);
-              range.setEnd(t, mid + 1);
-              const r = range.getClientRects()[0] || range.getBoundingClientRect();
-              if (r.top >= top - 1) hi = mid; else lo = mid + 1;
+              if ((glyphRect(range, t, mid) || range.getBoundingClientRect()).top >= top - 1) hi = mid; else lo = mid + 1;
             }
             out = { node: t, at: lo };
             return true;
@@ -2449,8 +2452,11 @@
     const home = place && place.idx !== null ? byRank[homeOf(place.was, model .paragraphs, place.idx)] : null;
     for (let turn = 0; turn < 12; turn++) {
       if (due) cutAll(pg);
-      const on = Array.from(wanted(far, home));
+      const near = wanted(far, home), on = Array.from(near);
       let more = false;
+      // Éveillé mais pas remesuré, un morceau n'a plus sa hauteur calculée : au-dessus
+      // de la vue, il décalait tout ce qu'on voit jusqu'à la fin des mesures de fond.
+      for (const c of chunks) if (!c.off && !c.exact && !near.has(c)) doze(c);
       for (const c of on) if (c.off) { wake(c); more = true; }
       const raw = on.filter((c) => !c.exact);
       for (const c of raw) strip(c, hurt);
@@ -2660,7 +2666,9 @@
     }
     if (scroller.scrollTop !== at) scroller.scrollTop = at;
     if (n < left.length) later(16);
-    else if (due) askLines();
+    // Les vraies hauteurs déplacent des sauts de page : ce qu'on regarde reste
+    // en place, pas la ligne du haut, qu'un saut peut en séparer (860 px).
+    else if (due) { holdPlace(); askLines(); }
   }
 
   // ---- feuilles
