@@ -16,7 +16,7 @@ de l'interface (HTML/JS/TS exécutés dans la webview) ou de l'outillage.
 | `tests/unit/` | Tests Node (`node --test`) des assets : contrats d'éditeur, thème, plein écran, PDF, CSV… et `diff_suite.mjs` (obligatoire dès que `gallery/` change — voir `docs/PIEGES_CONNUS.md`). |
 | `tests/e2e/` | Playwright (`npm run test:e2e`) contre le vrai serveur Rust, spawné par `tests/gallery_server.mjs`. |
 | `tests/kb_parity/` | Contrat de la chaîne KB, rejoué contre `atelier-kb-rs` (`npm run test:kb:parity`). |
-| `reapply_svg_edits.py` | Référence Python de l'algorithme de réapplication d'éditions SVG, porté en Rust (`atelier-core/src/svg_edits.rs`) ; ses 10 tests (`tests/test_reapply_edits.py`) documentent le comportement attendu. |
+| `reapply_svg_edits.py` | Ancienne référence Python (ligne de commande) de la réapplication des retouches SVG, portée dans `atelier-core/src/svg_edits.rs`. L'éditeur ne s'en sert pas : c'est `src/browser/svg_layer.ts` qui retrouve une retouche dans une figure refaite, et lui seul connaît les textes corrigés (`texts`). |
 
 ## Commandes utiles
 

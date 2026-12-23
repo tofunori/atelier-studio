@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUp, MessageCircle, Plus, X } from "lucide-react";
 import { t } from "../lib/i18n";
 import { ChevronIcon } from "./icons";
-import ReactMarkdown from "react-markdown";
+import { AgentProse } from "./chat/md";
 import { useThreadEvents } from "../hooks/useThreadEvents";
 import type { ThreadEventStore } from "../lib/threadEventStore";
 import { usePromptBinding, type PromptSource } from "../lib/chatDraftStore";
@@ -47,8 +47,8 @@ export function ReadingChatOverlay(props: Props) {
       <RowButton className="reading-latest-toggle" aria-expanded={expanded} aria-controls="reading-latest-response" onClick={() => setExpanded(value => !value)}>
         <MessageCircle /><span>{t(working ? "reading.working" : "reading.latest")}</span><ChevronIcon size={12} open={expanded} />
       </RowButton>
-      {expanded && <section id="reading-latest-response" className="reading-latest-response" aria-label={t("reading.latest")}>
-        {latest && "text" in latest ? <ReactMarkdown>{latest.text}</ReactMarkdown> : <p className="reading-chat-empty">{t("reading.none")}</p>}
+      {expanded && <section id="reading-latest-response" className="reading-latest-response chat-md" aria-label={t("reading.latest")}>
+        {latest && "text" in latest ? <AgentProse text={latest.text} streaming={latest.kind === "streaming"} /> : <p className="reading-chat-empty">{t("reading.none")}</p>}
       </section>}
       <form className="reading-chat-input" onSubmit={event => {event.preventDefault(); props.onSend(false);}}>
         {props.onAttach && <IconButton label={t("reading.attach")} onClick={props.onAttach}><Plus /></IconButton>}

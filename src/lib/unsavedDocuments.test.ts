@@ -61,6 +61,7 @@ describe("documents non enregistrés", () => {
 describe("cible du brouillon de secours", () => {
   it("ne vise que les éditeurs, à l'origine du serveur galerie", () => {
     expect(editorDraftTarget(LATEX)).toEqual({ origin: ORIGIN, path: "/p/main.tex" });
+    expect(editorDraftTarget(`${ORIGIN}/.fig_thumbs/svg_viewer.html?file=figures%2Falb%C3%A9do.svg`)).toEqual({ origin: ORIGIN, path: "figures/albédo.svg" });
     expect(editorDraftTarget(`${ORIGIN}/.fig_thumbs/pdf_viewer.html?file=a.pdf`)).toBeNull();
     expect(editorDraftTarget("pas une url")).toBeNull();
   });

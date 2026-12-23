@@ -672,60 +672,64 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    allouée entre son plus long mot et son texte complet (calcul automatique).
    `break-word` ne coupe un mot que s'il dépasse seul sa cellule : jamais
    « Cou-che » au milieu d'une colonne étroite (CHAT-12, GAP-29). Le défilement
-   et ses ombres ne restent qu'en filet de sécurité (mot géant, formule).
-   --shade-bg : le fond réel derrière le tableau, sinon le couvercle se voit. */
-.md-table { max-width: 100%; overflow-x: auto;
+   et ses ombres ne restent qu'en filet de sécurité (formule très large) ; une
+   carte qui a son propre fond le donne dans --shade-bg. */
+.md-table { max-width: 100%; overflow-x: auto; container-type: inline-size;
   background:
     linear-gradient(to right, var(--shade-bg, var(--bg)) 40%, transparent) left / 28px 100% no-repeat local,
     linear-gradient(to left, var(--shade-bg, var(--bg)) 40%, transparent) right / 28px 100% no-repeat local,
     radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--text-primary) 18%, transparent), transparent) left / 10px 100% no-repeat scroll,
     radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--text-primary) 18%, transparent), transparent) right / 10px 100% no-repeat scroll; }
-.chat-md .md-table { container-type: inline-size; }
-.chat-md table { width: auto; min-width: 0; max-width: 100%; border-collapse: collapse;
+.md-table table { width: auto; min-width: 0; max-width: 100%; border-collapse: collapse; border-block-end: 0;
   table-layout: auto; font-variant-numeric: tabular-nums; }
-.chat-md :is(th, td):first-child { padding-left: 0; }
-.chat-md :is(th, td):last-child { padding-right: 0; }
-.chat-md th { font-size: var(--fs-l); font-weight: 500; color: var(--text-muted); text-align: left;
+.md-table :is(th, td):first-child { padding-left: 0; }
+.md-table :is(th, td):last-child { padding-right: 0; }
+.md-table th { font-size: min(var(--fs-l), 1em); font-weight: 500; color: var(--text-muted); text-align: left;
   padding: 4px 8px; vertical-align: bottom; }
-.chat-md td { padding: 4px 8px; vertical-align: top;
+.md-table td { padding: 4px 8px; vertical-align: top;
   border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-.chat-md th, .chat-md td { min-width: 4ch; white-space: normal; overflow-wrap: break-word; }
-.chat-md td a, .chat-md th a { overflow-wrap: anywhere; }
+.md-table :is(th, td) { min-width: 4ch; white-space: normal; overflow-wrap: break-word; }
 /* Panneau trop étroit pour les colonnes : chaque rangée devient une fiche.
    La 1re cellule sert de titre, les suivantes portent l'en-tête de leur
    colonne (data-label, rehypeTableLabels). L'en-tête reste lisible aux
-   lecteurs d'écran. Trois colonnes sous 480 px, cinq sous 640 px. */
-@container (max-width: 480px) {
-  .chat-md .md-table table:has(thead th:nth-child(3)) { display: block; width: 100%; }
-  .chat-md .md-table table:has(thead th:nth-child(3)) :is(tbody, tr, td) { display: block; }
-  .chat-md .md-table table:has(thead th:nth-child(3)) thead { position: absolute; width: 1px; height: 1px;
+   lecteurs d'écran. Trois colonnes sous 480 px, cinq sous 640 px pour un texte
+   de 15 px ; en em, le seuil suit la taille du texte (12 px dans un plan). */
+@container (max-width: 32em) {
+  .md-table table:has(thead th:nth-child(3)) { display: block; width: 100%; }
+  .md-table table:has(thead th:nth-child(3)) :is(tbody, tr, td) { display: block; }
+  .md-table table:has(thead th:nth-child(3)) thead { position: absolute; width: 1px; height: 1px;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .chat-md .md-table table:has(thead th:nth-child(3)) tr { padding: 8px 0;
+  .md-table table:has(thead th:nth-child(3)) tr { padding: 8px 0;
     border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-  .chat-md .md-table table:has(thead th:nth-child(3)) td { padding: 0; border: 0; text-align: start !important; }
-  .chat-md .md-table table:has(thead th:nth-child(3)) td:first-child { font-weight: 500; }
-  .chat-md .md-table table:has(thead th:nth-child(3)) td + td { margin-top: 4px; }
-  .chat-md .md-table table:has(thead th:nth-child(3)) td + td[data-label] { display: grid;
+  .md-table table:has(thead th:nth-child(3)) td { padding: 0; border: 0; text-align: start !important; }
+  .md-table table:has(thead th:nth-child(3)) td:first-child { font-weight: 500; }
+  .md-table table:has(thead th:nth-child(3)) td + td { margin-top: 4px; }
+  .md-table table:has(thead th:nth-child(3)) td + td[data-label] { display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; align-items: baseline; }
-  .chat-md .md-table table:has(thead th:nth-child(3)) td + td[data-label]::before { content: attr(data-label);
+  .md-table table:has(thead th:nth-child(3)) td + td[data-label]::before { content: attr(data-label);
     font-size: var(--fs-s); font-weight: 500; line-height: 1.5; color: var(--text-muted); }
 }
-@container (min-width: 481px) and (max-width: 640px) {
-  .chat-md .md-table table:has(thead th:nth-child(5)) { display: block; width: 100%; }
-  .chat-md .md-table table:has(thead th:nth-child(5)) :is(tbody, tr, td) { display: block; }
-  .chat-md .md-table table:has(thead th:nth-child(5)) thead { position: absolute; width: 1px; height: 1px;
+@container (max-width: 42.7em) {
+  .md-table table:has(thead th:nth-child(5)) { display: block; width: 100%; }
+  .md-table table:has(thead th:nth-child(5)) :is(tbody, tr, td) { display: block; }
+  .md-table table:has(thead th:nth-child(5)) thead { position: absolute; width: 1px; height: 1px;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .chat-md .md-table table:has(thead th:nth-child(5)) tr { padding: 8px 0;
+  .md-table table:has(thead th:nth-child(5)) tr { padding: 8px 0;
     border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-  .chat-md .md-table table:has(thead th:nth-child(5)) td { padding: 0; border: 0; text-align: start !important; }
-  .chat-md .md-table table:has(thead th:nth-child(5)) td:first-child { font-weight: 500; }
-  .chat-md .md-table table:has(thead th:nth-child(5)) td + td { margin-top: 4px; }
-  .chat-md .md-table table:has(thead th:nth-child(5)) td + td[data-label] { display: grid;
+  .md-table table:has(thead th:nth-child(5)) td { padding: 0; border: 0; text-align: start !important; }
+  .md-table table:has(thead th:nth-child(5)) td:first-child { font-weight: 500; }
+  .md-table table:has(thead th:nth-child(5)) td + td { margin-top: 4px; }
+  .md-table table:has(thead th:nth-child(5)) td + td[data-label] { display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; align-items: baseline; }
-  .chat-md .md-table table:has(thead th:nth-child(5)) td + td[data-label]::before { content: attr(data-label);
+  .md-table table:has(thead th:nth-child(5)) td + td[data-label]::before { content: attr(data-label);
     font-size: var(--fs-s); font-weight: 500; line-height: 1.5; color: var(--text-muted); }
 }
-.chat-md td code, .chat-md th code { white-space: normal; overflow-wrap: anywhere; }
+/* Dix colonnes et plus (une par année) : marges serrées, sinon la dernière sort
+   de la colonne du chat. */
+@container (min-width: 42.8em) {
+  .md-table table:has(thead th:nth-child(10)) :is(th, td) + :is(th, td) { padding-inline: 4px; }
+}
+.md-table :is(a, code, .long-word) { white-space: normal; overflow-wrap: anywhere; }
 .tool, .done { color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); }
 .tool-output, .todos { color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); }
 /* Avis du CLI (hook en échec, message bloqué, modèle de repli) : une phrase
@@ -1906,7 +1910,8 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 
 .turn-diff { margin-top: 6px; }
 .proposed-plan { position: relative; overflow: hidden; border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-surface); background: color-mix(in srgb, var(--surface-inset) 88%, transparent); }
+  border-radius: var(--radius-surface);
+  --shade-bg: color-mix(in srgb, var(--surface-inset) 88%, var(--bg)); background: var(--shade-bg); }
 .proposed-plan-head { min-height: 42px; display: flex; align-items: center; gap: 8px;
   padding: 0 12px; border-bottom: 1px solid var(--border-subtle); }
 .proposed-plan-badge { padding: 2px 8px; border-radius: var(--r-pill); color: var(--accent-text);
@@ -2425,9 +2430,9 @@ button.ghost:disabled { opacity: var(--disabled-opacity); cursor: default; }
   color: var(--text-secondary); font-family: var(--code-font); font-size: var(--fs-m);
   padding: 1px 8px; margin: 0 1px; cursor: pointer; line-height: 1.5; }
 /* Les références cliquables se replient aussi, sans masquer leur chemin. */
-.chat-md td .file-ref, .chat-md th .file-ref { display: inline-block; max-width: 100%; min-width: 0;
+.md-table :is(th, td) .file-ref { display: inline-block; max-width: 100%; min-width: 0;
   white-space: normal; overflow-wrap: anywhere; text-align: start; }
-.chat-md td .file-ref svg, .chat-md th .file-ref svg { vertical-align: -1px; margin-right: 4px; }
+.md-table :is(th, td) .file-ref svg { vertical-align: -1px; margin-right: 4px; }
 .file-ref:hover { border-color: var(--accent); color: var(--text-primary); }
 .file-ref svg { opacity: 0.6; flex-shrink: 0; }
 /* Dans la prose du chat (variante B, 2026-11-12) : plus de cadre ni de fond,

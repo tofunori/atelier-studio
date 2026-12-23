@@ -168,6 +168,13 @@ export function openArticleDialog(requestId?: string) {
   emit({ ...current, open: true, focused: requestId ?? current.focused });
 }
 
+/** Clic sur la notification d'un import : sa fiche, si elle n'a pas été
+ *  ignorée depuis. Sans passer par `ragdocEnabled`, que le serveur n'a pas
+ *  encore renseigné quand ce clic a relancé Atelier (le dialogue l'attend). */
+export function reopenArticleImport(requestId: string) {
+  if (current.jobs.some((job) => job.requestId === requestId)) emit({ ...current, open: true, focused: requestId });
+}
+
 /** Ferme la vue SANS toucher aux conversions en cours. */
 export function backgroundArticleDialog() {
   emit({ ...current, open: false });
@@ -306,6 +313,7 @@ function onAutoWritten(event: Event) {
     t("article.open-page"),
   );
   void notifyArticleReady({
+    requestId: jobId,
     file: job ? fileName(job.path) : slug,
     ok: true,
     detail: t(detail?.updated ? "article.auto-updated" : "article.auto-written", { slug }),
@@ -351,7 +359,7 @@ function onImported(event: Event) {
   // notification système : elle ne part QUE si l'app n'a pas le focus (garde de
   // notify.ts) — c'est le seul rappel qui rattrape Thierry parti ailleurs
   void notifyArticleReady({
-    file, ok: true,
+    requestId, file, ok: true,
     detail: t("article.notify-ready", { n: Number(detail.chars ?? 0) }),
   });
   // Le dialogue ne se met à jour sous les doigts de personne : s'il montre déjà
@@ -391,7 +399,7 @@ function onError(event: Event) {
   const focusedBefore = focusedJob();
   const job = patch(requestId, { phase: "error", message: detail.message ?? t("article.failed") });
   if (!job) return;
-  void notifyArticleReady({ file: fileName(job.path), ok: false, detail: detail.message });
+  void notifyArticleReady({ requestId, file: fileName(job.path), ok: false, detail: detail.message });
   if (!wasOpen || (focusedBefore && focusedBefore.requestId !== requestId)) {
     void showUndo(
       t("article.failed-toast", { file: fileName(job.path) }),

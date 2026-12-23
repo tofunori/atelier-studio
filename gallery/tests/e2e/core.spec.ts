@@ -494,14 +494,15 @@ test('annotate: SVG viewer posts save and PNG export payloads', async ({ page })
     await expect(page.locator('#plot svg')).toBeVisible();
     await expect(page.locator('#plot')).toContainText('Alpha snow');
 
-    // Sans modification, la ligne d'état dit « Enregistré » : le bouton n'attend
-    // personne, mais ⌘S enregistre quand même.
+    // Une figure inchangée n'est pas réécrite : le bouton attend une retouche.
     await expect(page.locator('#savesvg')).toBeHidden();
-    await page.keyboard.press('ControlOrMeta+s');
+    await page.locator('#plot text').first().click();
+    await page.keyboard.press('ArrowRight');
+    await page.locator('#savesvg').click();
     await expect.poll(() => calls.save && calls.save.rel).toBe('plot-alpha.svg');
     expect(calls.save.svg).toContain('alpha_curve');
-    // format v2 : objet d'édits structuré (vide) plutôt que l'ancien tableau
-    expect(calls.save.edits).toMatchObject({ version: 2, added: [], removed: [], styles: [], transforms: [] });
+    // format v2 : objet d'édits structuré plutôt que l'ancien tableau
+    expect(calls.save.edits).toMatchObject({ version: 2, added: [], removed: [], styles: [], transforms: [{ text: 'Alpha snow', delta: 'translate(1,0)' }] });
 
     await page.locator('#dpi').selectOption('600');
     await page.locator('#exportpng').click();
@@ -537,6 +538,7 @@ test('annotate: SVG viewer strips active content before showing a project SVG', 
     await expect.poll(() => saved && saved.rel).toBe('trap.svg');
     expect(saved.svg).toContain('trap_curve');
     expect(saved.svg).not.toMatch(/onload|onerror|<script|javascript:/i);
+    await expect(page.locator('#sanitized')).toBeHidden();   // le fichier n'a plus ce contenu
   }, root => {
     writeFileSync(path.join(root, 'trap.svg'), `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="240" height="140" viewBox="0 0 240 140" onload="window.__pwned('onload')">

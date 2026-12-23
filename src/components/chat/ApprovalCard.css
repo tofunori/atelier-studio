@@ -36,7 +36,7 @@
   font-variant-numeric: tabular-nums; }
 /* plan à valider, aperçu de modification */
 .int-plan { margin-top: 8px; padding: 8px 12px; max-height: 360px; overflow-y: auto; border-radius: var(--r-s);
-  background: var(--bg-side); color: var(--text-secondary); font-size: var(--fs-m); line-height: 1.5;
+  --shade-bg: var(--bg-side); background: var(--shade-bg); color: var(--text-secondary); font-size: var(--fs-m); line-height: 1.5;
   overflow-wrap: anywhere; }
 .int-plan.is-final { max-height: 160px; }
 .int-plan > :first-child { margin-top: 0; }
