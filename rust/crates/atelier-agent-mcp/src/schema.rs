@@ -228,9 +228,9 @@ pub fn compute_tool_definition() -> Value {
 }
 
 pub const DOCX_TOOL_NAME: &str = "atelier_docx";
-const DOCX_ACTIONS: [&str; 26] = [
+const DOCX_ACTIONS: [&str; 27] = [
     "read", "images", "review_progress", "edit", "equation", "insert_equation", "insert_paragraph", "join", "split", "comment", "edit_comment", "withdraw_comment", "reply", "draft_reply", "checked", "format",
-    "insert_note", "insert_figure", "replace_figure", "delete_figure", "move_figure", "insert_row", "delete_row", "cite_search", "cite", "bibliography",
+    "insert_note", "insert_figure", "replace_figure", "delete_figure", "move_figure", "insert_row", "delete_row", "delete_table", "cite_search", "cite", "bibliography",
 ];
 
 /// Documents Word du projet (panneau .docx). Les retouches de l'agent sont
@@ -243,8 +243,8 @@ pub fn docx_tool_definition() -> Value {
     yourself). read: p0…, notes n1.p0…, header1.p0…, tracked [+ins+]#id [-del-]#id, comments c1…. \
     images: figures, charts, text boxes as shown. Writes are tracked changes or comments in the \
     user's name; only the user decides. find = exact current text (+paragraph or \
-    occurrence). insert_note/insert_figure/cite go after find. cite: live Zotero citation, keys \
-    from cite_search; bibliography: add/refresh it. insert_row/delete_row: by a cell. join: p8 into \
+    occurrence). insert_note/insert_figure/cite: after find. cite: live Zotero citation, keys \
+    from cite_search; bibliography: add/refresh. insert_row/delete_row/delete_table: by a cell. join: p8 into \
     p7. split: after find. equation N/insert_equation: from latex. replace_figure/delete_figure/move_figure: \
     image N. edit_comment/withdraw_comment: yours or the user's. draft_reply: a \
     draft the user sends. review_progress: reviewer comments then vs now.",

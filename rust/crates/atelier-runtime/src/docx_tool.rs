@@ -178,6 +178,7 @@ fn op_of(action: &str, req: &Value) -> Result<Op, String> {
         "join" => Op::Join { paragraph: paragraph.ok_or("paragraph manquant : le second des deux paragraphes à réunir (p8 pour réunir p7 et p8)")? },
         "insert_row" => Op::InsertRow { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")?, above: req.get("above").and_then(Value::as_bool).unwrap_or(false) },
         "delete_row" => Op::DeleteRow { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")? },
+        "delete_table" => Op::DeleteTable { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")? },
         "comment" => Op::Comment { paragraph, find: need("find")?, occurrence, text: need("text")? },
         // Ses propres commentaires seulement (contrôlé dans `run`) : corriger
         // plutôt qu'en poser un second au même endroit (Thierry, 2026-11-13).
@@ -1240,7 +1241,12 @@ mod tests {
         run(root, "claude", "delete_row", &json!({"path": "article.docx", "paragraph": cell})).unwrap();
         let m = Docx::open(&path).unwrap().model().unwrap();
         assert!(m.changes.iter().any(|c| c.kind == "row-ins" && c.author == "Thierry"));
-        assert!(m.changes.iter().any(|c| c.kind == "row-del" && c.author == "Thierry"));
+        let struck = |m: &atelier_docx::model::DocModel| m.changes.iter().filter(|c| c.kind == "row-del" && c.author == "Thierry").count();
+        let rows = struck(&m);
+        assert!(rows > 0);
+        run(root, "claude", "delete_table", &json!({"path": "article.docx", "paragraph": cell})).unwrap();
+        assert!(struck(&Docx::open(&path).unwrap().model().unwrap()) > rows);
+        assert!(run(root, "claude", "delete_table", &json!({"path": "article.docx", "paragraph": "p0"})).is_err());
 
         // Réunir deux paragraphes coupés par une marque de paragraphe, puis
         // couper un paragraphe : toujours en suivi signé.
