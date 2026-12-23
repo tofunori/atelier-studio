@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import vm from "node:vm";
+import {followLines} from "../../src/studio/core/text_diff.ts";
 
 type Change = {fromA: number; toA: number; fromB: number; toB: number};
 const bundle = await readFile(new URL("../../assets/studio_core.bundle.js", import.meta.url), "utf8");
@@ -82,5 +83,95 @@ test("au hasard : les changements refont toujours le nouveau texte", () => {
       b = b.slice(0, from) + Array.from({length: Math.floor(next() * 4)}, () => pick(parts)).join("") + b.slice(to);
     }
     for (const diff of [diffWords, diffLines, diffBlocks]) assert.equal(rebuild(a, b, diff(a, b)), b, JSON.stringify([a, b]));
+  }
+});
+
+test("un manuscrit revu partout : chaque ligne gardée se retrouve", () => {
+  // Plus de retouches que n'en cherche l'écart minimal : les lignes uniques
+  // servent de repères.
+  const line = (k: number): string => `Line ${k} tells of the ice.\n`, count = 2400;
+  const a = Array.from({length: count}, (_, k) => (k % 9 ? line(k) : "\n")).join("");
+  const b = Array.from({length: count}, (_, k) => (k % 7 ? (k % 9 ? line(k) : "\n") : k % 2 ? "" : `Rewritten ${k}.\n`)).join("");
+  const changes = diffLines(a, b);
+  assert.equal(rebuild(a, b, changes), b);
+  for (let k = 0; k < count; k += 1) {
+    if (!(k % 7) || !(k % 9)) continue;
+    const at = a.indexOf(line(k));
+    assert.ok(!changes.some((change) => change.fromA <= at && change.toA > at), `ligne ${k} montrée comme changée`);
+  }
+});
+
+test("au hasard : l'écart repris après une retouche ne redécoupe pas les autres passages", () => {
+  let state = 11, resumed = 0, anew = 0;
+  const next = (): number => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return state / 4294967296; };
+  const roll = (n: number): number => Math.floor(next() * n);
+  const lines = ["ice", "snow", "", "", "albedo", "the glacier", "melt", "season", "\\\\"];
+  const text = (n: number): string[] => Array.from({length: n}, () => lines[roll(lines.length)]! + (roll(3) ? "" : ` ${roll(40)}`));
+  const edit = (list: string[]): string[] => { const at = roll(list.length + 1); return [...list.slice(0, at), ...text(roll(4)), ...list.slice(at + roll(4))]; };
+  const join = (list: string[]): string => list.join("\n") + (list.length && list.length % 5 ? "\n" : "");
+  const size = (changes: readonly Change[]): number => changes.reduce((sum, c) => sum + c.toA - c.fromA + c.toB - c.fromB, 0);
+  // Fin de la dernière ligne qui n'a pas bougé, à coup sûr : ajoutée à côté de
+  // sa pareille, une ligne peut être l'une ou l'autre.
+  const lastSure = (was: string, is: string): number => {
+    const most = Math.min(was.length, is.length);
+    let head = 0, tail = 0;
+    while (head < most && was[head] === is[head]) head += 1;
+    while (tail < most && was[was.length - 1 - tail] === is[is.length - 1 - tail]) tail += 1;
+    return was.lastIndexOf("\n", Math.min(head, most - tail) - 1);
+  };
+  for (let round = 0; round < 2500; round += 1) {
+    let left = text(roll(30)), right = left;
+    for (let k = roll(6); k > 0; k -= 1) right = edit(right);
+    let known = {a: join(left), b: join(right), changes: diffLines(join(left), join(right))};
+    for (let step = 0; step < 3; step += 1) {
+      const side = roll(3);
+      if (side !== 1) left = edit(left);
+      if (side !== 0) right = edit(right);
+      const a = join(left), b = join(right), now = followLines(known, a, b);
+      assert.equal(rebuild(a, b, [...now.changes]), b, JSON.stringify([known, a, b]));
+      resumed += size(now.changes);
+      anew += size(diffLines(a, b));
+      // Un passage que la retouche ne touche pas reste où il est, seul ou avec
+      // un passage neuf venu juste après lui.
+      const sureA = lastSure(known.a, a), sureB = lastSure(known.b, b);
+      const before = known.changes.filter((c) => c.toA < sureA && c.toB < sureB);
+      for (const c of before) assert.ok(now.changes.some((d) => d.fromA === c.fromA && d.fromB === c.fromB && d.toA >= c.toA && d.toB >= c.toB), JSON.stringify([known, a, b, c]));
+      known = {a, b, changes: [...now.changes]};
+    }
+  }
+  // Repris, l'écart reste à très peu près aussi court que cherché à neuf.
+  assert.ok(resumed < anew * 1.03, `${resumed} signes changés, au lieu de ${anew}`);
+});
+
+test("un paragraphe rendu n'est plus dans l'écart, même refusé avec son voisin", () => {
+  const a = "One stays.\n\nTwo is dark.\nand cold.\n\nThree goes.\n\nFour stays.\n", b = "One stays.\n\nTwo is bright.\nand cold.\n\nFour stays.\n";
+  const known = {a, b, changes: diffLines(a, b)};
+  assert.equal(known.changes.length, 2);
+  assert.equal(followLines(known, a, a).changes.length, 0);
+  assert.equal(followLines(known, b, b).changes.length, 0);
+});
+
+test("une commande seule sur sa ligne ne fait pas partie de la phrase d'après", () => {
+  const text = "\\begin{figure}[t]\n  \\centering\n  Snow is bright. Ice is dark.\n\\end{figure}\n";
+  const bounds = sentenceBounds(text);
+  assert.deepEqual(Array.from(bounds.slice(1), (to, k) => text.slice(bounds[k], to)), [
+    "\\begin{figure}[t]\n", "  \\centering\n", "  Snow is bright. ", "Ice is dark.\n", "\\end{figure}\n",
+  ]);
+});
+
+test("les phrases d'un texte retouché se relisent comme à neuf", () => {
+  const bits = ["Ice melts. ", "et al. ", "Snow. ", "\n\n", "\n", "\\centering\n", "3.5 km ", "fig. 2 ", "dark", "! ", "… "];
+  let state = 5;
+  const roll = (n: number): number => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return Math.floor(state / 4294967296 * n); };
+  const text = (n: number): string => Array.from({length: n}, () => bits[roll(bits.length)]!).join("");
+  let last = text(40);
+  for (let round = 0; round < 3000; round += 1) {
+    const at = roll(last.length), next = last.slice(0, at) + text(roll(4)) + last.slice(at + roll(30));
+    const resumed = sentenceBounds(next);
+    // Trois textes sans rapport : plus rien à reprendre.
+    for (const other of ["a", "b", "c"]) sentenceBounds(`${other}${round}`);
+    assert.deepEqual(resumed, sentenceBounds(next), JSON.stringify([last, next]));
+    last = next.length > 600 ? text(40) : next;
+    sentenceBounds(last);
   }
 });

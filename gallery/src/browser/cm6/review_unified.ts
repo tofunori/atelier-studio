@@ -5,25 +5,34 @@
 import {RangeSetBuilder, StateField, type EditorState} from "@codemirror/state";
 import {Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate} from "@codemirror/view";
 import {getChunks} from "@codemirror/merge";
+import {writtenLines} from "./review_place.ts";
 
 const pureLine = Decoration.line({class: "atelier-pure-change"});
+// La ligne vide qui suit un paragraphe ajouté vient avec lui, mais le filet
+// s'arrête à sa dernière ligne écrite.
+const blankEdge = Decoration.line({class: "atelier-blank-edge"});
 
-function pureInsertions(state: EditorState): DecorationSet {
+function changedLines(state: EditorState): DecorationSet {
   const chunks = getChunks(state)?.chunks;
   if (!chunks?.length) return Decoration.none;
   const doc = state.doc, builder = new RangeSetBuilder<Decoration>();
   for (const chunk of chunks) {
-    if (chunk.fromA < chunk.toA || chunk.fromB >= chunk.toB) continue;
-    const last = doc.lineAt(Math.max(chunk.fromB, Math.min(doc.length, chunk.toB - 1))).number;
-    for (let n = doc.lineAt(chunk.fromB).number; n <= last; n++) builder.add(doc.line(n).from, doc.line(n).from, pureLine);
+    if (chunk.fromB >= chunk.toB) continue;
+    const from = Math.min(doc.length, chunk.fromB), to = Math.max(from, Math.min(doc.length, chunk.endB));
+    const {first, last} = writtenLines(doc, from, to), pure = chunk.fromA === chunk.toA, end = doc.lineAt(to).number;
+    for (let n = doc.lineAt(from).number; n <= end; n++) {
+      const edge = n < first.number || n > last.number;
+      if (pure || edge) builder.add(doc.line(n).from, doc.line(n).from, edge ? blankEdge : pureLine);
+      else n = last.number;
+    }
   }
   return builder.finish();
 }
 
 const insertions = StateField.define<DecorationSet>({
-  create: pureInsertions,
+  create: changedLines,
   update(deco, tr) {
-    return getChunks(tr.state)?.chunks !== getChunks(tr.startState)?.chunks ? pureInsertions(tr.state) : deco.map(tr.changes);
+    return getChunks(tr.state)?.chunks !== getChunks(tr.startState)?.chunks ? changedLines(tr.state) : deco.map(tr.changes);
   },
   provide: (f) => EditorView.decorations.from(f),
 });

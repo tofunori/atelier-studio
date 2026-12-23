@@ -12,17 +12,18 @@ import {tags} from "@lezer/highlight";
 import {diff as computeTextDiff, getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView, getOriginalDoc, Chunk, Change} from "@codemirror/merge";
 import {reviewAnchored, setReviewFocus, currentReviewOffset} from "./review_anchored.ts";
 import {reviewUnified} from "./review_unified.ts";
-import {reviewDiffByLine} from "./review_tokens.ts";
+import {ReviewDiff, pinned, reviewDiffByLine, type ReviewChange} from "./review_tokens.ts";
 import {lineFollowers} from "./line_follower.ts";
+import {valueChanges} from "./value_changes.ts";
+import {diffLines} from "../../studio/core/text_diff.ts";
 
 const REVIEW_DIFF = {scanLimit: 1000, timeout: 250};
 // LaTeX : le diff de revue aligne d'abord les lignes, puis les mots dans les
 // lignes remplacées (diff raffiné v2, 2026-11-09) ; il ne coupe ni un mot ni
 // une commande (maquette A, 2026-09-30) : `\bar{` et `}` s'ajoutent autour de
 // `\alpha`, intact.
-const texReviewDiff = {...REVIEW_DIFF, override: (a: string, b: string) =>
-  reviewDiffByLine(a, b, (x, y) => computeTextDiff(x, y, REVIEW_DIFF))
-    .map((c) => new Change(c.fromA, c.toA, c.fromB, c.toB))};
+const wordDiff = (a: string, b: string) => computeTextDiff(a, b, REVIEW_DIFF);
+const toChanges = (list: readonly ReviewChange[]) => list.map((c) => new Change(c.fromA, c.toA, c.fromB, c.toB));
 
 // Décision sur un bloc du diff unifié : le texte résultant (`text`), la base
 // ajustée (`base`) et l'endroit (`range`) — partagé par les boutons dans le
@@ -648,53 +649,6 @@ function compileDiagnosticsToRanges(state: EditorState, list) {
   return out;
 }
 
-function setValueChanges(oldStr: string, newStr: string) {
-  // `diff` renvoie des intervalles dans les deux textes. Les appliquer comme
-  // une liste de changements CM6 conserve les positions qui vivent ENTRE
-  // deux retouches éloignées (une seule plage préfixe/suffixe les remappait
-  // vers sa frontière et transformait une sélection en grand bloc).
-  try {
-    const changes = computeTextDiff(oldStr, newStr, {scanLimit: 100000, timeout: 250})
-      .filter((change) => change.fromA !== change.toA || change.fromB !== change.toB)
-      .map((change) => ({
-        from: change.fromA,
-        to: change.toA,
-        insert: newStr.slice(change.fromB, change.toB),
-      }));
-    let cursor = 0;
-    let rebuilt = "";
-    for (const change of changes) {
-      if (!Number.isInteger(change.from) || !Number.isInteger(change.to)
-          || change.from < cursor || change.to < change.from) throw new Error("invalid diff range");
-      rebuilt += oldStr.slice(cursor, change.from) + change.insert;
-      cursor = change.to;
-    }
-    rebuilt += oldStr.slice(cursor);
-    if (rebuilt === newStr) return changes;
-  } catch (error) {
-    // The bounded diff is an optimization for external reloads, not a reason
-    // to lose the update. Fall through to the exact common-prefix/suffix
-    // replacement below when the dependency rejects an input.
-  }
-
-  let prefix = 0;
-  const prefixMax = Math.min(oldStr.length, newStr.length);
-  while (prefix < prefixMax && oldStr.charCodeAt(prefix) === newStr.charCodeAt(prefix)) prefix += 1;
-  // Ne jamais couper une paire de substitution UTF-16.
-  while (prefix > 0 && (oldStr.charCodeAt(prefix) & 0xFC00) === 0xDC00) prefix -= 1;
-  let oldEnd = oldStr.length;
-  let newEnd = newStr.length;
-  while (oldEnd > prefix && newEnd > prefix && oldStr.charCodeAt(oldEnd - 1) === newStr.charCodeAt(newEnd - 1)) {
-    oldEnd -= 1;
-    newEnd -= 1;
-  }
-  while (oldEnd < oldStr.length && (oldStr.charCodeAt(oldEnd) & 0xFC00) === 0xDC00) {
-    oldEnd += 1;
-    newEnd += 1;
-  }
-  return [{from: prefix, to: oldEnd, insert: newStr.slice(prefix, newEnd)}];
-}
-
 type GutterEntry = {name: string; line: number; pos: number; node: HTMLElement};
 type GutterUpdate = {kind: "set"; entry: GutterEntry} | {kind: "clear"; name: string};
 const updateGutters = StateEffect.define<GutterUpdate[]>();
@@ -819,6 +773,24 @@ export function createStudioEditor(parent, opts) {
   const editableComp = new Compartment();
   const themeComp = new Compartment();
   const mergeDiffComp = new Compartment();
+  const lock = (readOnly: boolean, editable: boolean) => {
+    if (view.state.readOnly === readOnly && view.state.facet(EditorView.editable) === editable) return;
+    view.dispatch({effects: [
+      readOnlyComp.reconfigure(EditorState.readOnly.of(readOnly)),
+      editableComp.reconfigure(EditorView.editable.of(editable)),
+    ]});
+  };
+  // Revue d'un .tex : le document entier à l'ouverture et à chaque décision ;
+  // pendant la frappe, l'éditeur ne redemande que ce qui entoure la retouche.
+  const reviewDiff = new ReviewDiff(wordDiff);
+  const texReviewDiff = () => {
+    let whole = true;
+    return {...REVIEW_DIFF, override: (a: string, b: string) => {
+      const changes = whole ? reviewDiff.between(a, b) : reviewDiffByLine(a, b, wordDiff);
+      whole = false;
+      return toChanges(pinned(changes, a, b));
+    }};
+  };
   const handlers = {change: [], blur: [], cursorActivity: [], gutterClick: []};
   // Éditeur visuel (.tex) : balisage caché hors du curseur. Suspendu pendant
   // la revue des modifications, qui doit montrer la source telle quelle.
@@ -1019,9 +991,10 @@ export function createStudioEditor(parent, opts) {
     // terminait en sélection de tout un pan du document (ou en défilement vers
     // cette extrémité). Avec des changements bornés, tout ce qui vit hors des
     // zones modifiées — ancre de souris comprise — reste exactement en place.
-    const oldStr = doc().toString();
-    const newStr = nextText.toString();
-    const changes = setValueChanges(oldStr, newStr);
+    const before = doc().toString(), after = nextText.toString();
+    const lines = {a: before, b: after, changes: diffLines(before, after)};
+    if (opts.ext === "tex") reviewDiff.hear(lines);
+    const changes = valueChanges(lines);
     // Pas de sélection explicite : le remappage naturel de CM6 fait le bon
     // travail dès lors que le changement est borné. Une sélection hors zone
     // couvre toujours le même texte ; une sélection dans la zone se replie
@@ -1229,10 +1202,10 @@ export function createStudioEditor(parent, opts) {
         visualEnabled = Boolean(v);
         place.hold(() => view.dispatch({effects: visualComp.reconfigure(visualEnabled ? visualExtension : [])}));
       }
-      if (name === "readOnly") view.dispatch({effects: [
-        readOnlyComp.reconfigure(EditorState.readOnly.of(Boolean(v))),
-        editableComp.reconfigure(EditorView.editable.of(!v)),
-      ]});
+      if (name === "readOnly") lock(Boolean(v), !v);
+      // Le temps que le disque réponde : rien ne se tape, mais l'éditeur garde le
+      // clavier. Non éditable, il le perdait, et la suite n'arrivait nulle part.
+      if (name === "locked") lock(Boolean(v), true);
     },
     getOption: (name: string) => name === "tabSize" ? view.state.tabSize
       : name === "fluidText" ? Boolean(view.state.field(fluidText, false))
@@ -1298,7 +1271,7 @@ export function createStudioEditor(parent, opts) {
           return button;
         } : false,
         collapseUnchanged: review?.individual ? undefined : {margin: 3, minSize: 8},
-        diffConfig: opts.ext === "tex" ? texReviewDiff : REVIEW_DIFF,
+        diffConfig: opts.ext === "tex" ? texReviewDiff() : REVIEW_DIFF,
       }), texUnified ? reviewUnified : []])}));
       return reviewPassages();
     },

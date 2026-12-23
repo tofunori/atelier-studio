@@ -119,6 +119,31 @@ test("refuser un seul passage laisse l'autre passage de l'agent et le texte de l
   assert.equal(next.refuse().text, START.replace("decade.", "decade. Mine is new here."));
 });
 
+test("un paragraphe de l'auteur reste un paragraphe à côté de celui qui revient", () => {
+  const refuseIn = (before: string, after: string, live: string, gone: string, came: string): string => {
+    const fromA = before.indexOf(gone), fromB = live.indexOf(came);
+    return once(before, after, live).refuse({fromA, toA: fromA + gone.length, fromB, toB: fromB + came.length}).text;
+  };
+  // L'agent a remplacé le dernier paragraphe, l'auteur a écrit devant le sien.
+  const before = "One stays here.\n\nThe old end of it.\n", after = "One stays here.\n\nThe new end of it.\n";
+  assert.equal(refuseIn(before, after, "One stays here.\n\nMine alone.\n\nThe new end of it.\n", "The old end of it.\n", "Mine alone.\n\nThe new end of it.\n"),
+    "One stays here.\n\nMine alone.\n\nThe old end of it.\n");
+  // L'agent a retiré un paragraphe, l'auteur a écrit le sien à la place : l'un
+  // après l'autre, jamais l'un dans l'autre.
+  const removed = "One stays here.\n\nTwo goes away.\n\nThree stays.\n", left = "One stays here.\n\nThree stays.\n";
+  assert.equal(refuseIn(removed, left, "One stays here.\n\nMine alone.\n\nThree stays.\n", "Two goes away.\n", "Mine alone.\n"),
+    "One stays here.\n\nMine alone.\n\nTwo goes away.\n\nThree stays.\n");
+  // L'agent a ajouté la fin du texte, l'auteur a continué après lui.
+  const added = "One stays here.\n\nThe agent goes on.\n", tail = "\nThe agent goes on.\n\nMine alone.\n";
+  assert.equal(refuseIn("One stays here.\n", added, `One stays here.\n${tail}`, "", tail), "One stays here.\n\nMine alone.\n");
+});
+
+test("là où l'agent n'a rien fait, les blancs de l'auteur ne bougent pas", () => {
+  const before = "One is dark.\nTwo is bright.\n\nThree is old.\n", after = before.replace("old", "new");
+  const mine = (text: string): string => text.replace("One is dark.\n", "One is dark. Mine is here.\nMine again. ");
+  assert.equal(once(before, after, mine(after)).refuse().text, mine(before));
+});
+
 test("un passage accepté en route ne revient pas quand on refuse le reste", () => {
   const after = REWRITTEN.replace("P3 stays as it was.", "P3 was changed by the agent as well.");
   const base = START.replace("The albedo fell by 12% over the decade.", "Over ten years, the surface became 12% darker.");
@@ -299,4 +324,36 @@ test("une thèse d'un seul fichier se lit sans geler l'éditeur", () => {
   const out = once(before, after, live).refuse();
   assert.equal(out.text, before.replace("Sentence 0 of paragraph 1200", "Mine is new here. Sentence 0 of paragraph 1200"));
   assert.ok(performance.now() - started < 3000, `${Math.round(performance.now() - started)} ms`);
+});
+
+test("de décision en décision, l'histoire ne se relit que là où elle change", () => {
+  const paragraph = (k: number, agent = false): string => Array.from({length: 4}, (_, j) =>
+    `Sentence ${j} of paragraph ${k} ${agent && j === 2 ? "now tells" : "describes"} the glacier albedo in season ${(k * 7 + j) % 23}.`).join(" ");
+  const COUNT = 600, changed = (k: number): boolean => k % 3 === 0;
+  const before = Array.from({length: COUNT}, (_, k) => paragraph(k)).join("\n\n") + "\n";
+  const after = Array.from({length: COUNT}, (_, k) => paragraph(k, changed(k))).join("\n\n") + "\n";
+  // Une page neuve n'a encore rien lu ; celle-ci se souvient.
+  const page = (): {read: typeof readReview; letters: () => number} => {
+    const own = vm.createContext({console});
+    vm.runInContext(bundle, own);
+    const letters = vm.runInContext(`(() => { const real = String.prototype.match; let seen = 0;
+      String.prototype.match = function (by) { seen += this.length; return real.call(this, by); };
+      return () => seen; })()`, own) as () => number;
+    return {read: own.AtelierStudioCore.readReview, letters};
+  };
+  const here = page(), writes = [{before, after}], decided: NonNullable<History["decided"]> = [];
+  let base = before, live = after;
+  here.read({writes, base, live}).refuse();
+  const whole = here.letters();
+  for (const [k, accept] of [[90, true], [300, false], [3, true], [597, false], [303, true]] as const) {
+    const from = here.letters();
+    if (accept) base = base.replace(paragraph(k), paragraph(k, true));
+    else live = live.replace(paragraph(k, true), paragraph(k));
+    decided.splice(0, 1, {after: 0, base, text: live});
+    const history = {writes, decided, base, live}, review = here.read(history);
+    assert.equal(review.agentLeft(), true);
+    const read = here.letters() - from;
+    assert.ok(read < whole / 10, `${read} lettres relues sur ${whole}`);
+    assert.deepEqual({...review.refuse()}, {...page().read(history).refuse()}, `paragraphe ${k}`);
+  }
 });

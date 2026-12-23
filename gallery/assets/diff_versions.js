@@ -160,15 +160,17 @@ const createDiffVersions = function(opts){
     if(tokens[tokens.length - 1] === "B") tokens.pop();
     return JSON.stringify(tokens);
   }
-  /** Vrai si les deux textes ont les mêmes signes, blancs mis à part. Ne relit
-   * que ce qui les sépare : d'une version à l'autre, quelques lignes. */
+  const BLANK = /\s/;
+  /** Vrai si les deux textes ont les mêmes signes, blancs mis à part. S'arrête au
+   * premier qui diffère : une revue compare deux manuscrits à chaque décision. */
   function sameInk(a        , b        ){
-    const most = Math.min(a.length, b.length);
-    let head = 0, tail = 0;
-    while(head < most && a.charCodeAt(head) === b.charCodeAt(head)) head++;
-    while(tail < most - head && a.charCodeAt(a.length - 1 - tail) === b.charCodeAt(b.length - 1 - tail)) tail++;
-    const ink = (text        ) => text.slice(head, text.length - tail).replace(/\s+/g, "");
-    return ink(a) === ink(b);
+    for(let i = 0, j = 0; ; i++, j++){
+      if(a.charCodeAt(i) === b.charCodeAt(j)) continue;
+      while(i < a.length && BLANK.test(a[i])) i++;
+      while(j < b.length && BLANK.test(b[j])) j++;
+      if(i >= a.length || j >= b.length) return i >= a.length && j >= b.length;
+      if(a.charCodeAt(i) !== b.charCodeAt(j)) return false;
+    }
   }
   function equivalent(a        , b        ){
     if(a === b) return true;
@@ -648,7 +650,7 @@ const createDiffVersions = function(opts){
       else if(typeof cm.setReviewFocus === "function") cm.setReviewFocus(changePts[changeAt]?.ch ?? null);
       nativeShown = true;
     }
-    const wsn = (s) => s.replace(/\s+/g, " ").trim();
+    const wsn = (s        ) => s.replace(/\s+/g, " ").trim();
     const requestId = ++renderRequestId;
     if(diffWorker){ try{ diffWorker.terminate(); }catch(e){} diffWorker = null; }
     const cached = renderCache.find(entry => entry.before === v.before && entry.after === after);
@@ -660,7 +662,7 @@ const createDiffVersions = function(opts){
       applyRender(v, cm, after, parts, coarse, warning, navigate);
     };
     if(cached){ apply(cached.parts, cached.coarse); return; }
-    if(wsn(v.before) === wsn(after)){ apply([], false); return; }
+    if(sameInk(v.before, after) && wsn(v.before) === wsn(after)){ apply([], false); return; }
     clearTimeout(renderTimer);
     renderTimer = setTimeout(() => {
       const fallback = (warn         ) => {
@@ -911,7 +913,10 @@ const createDiffVersions = function(opts){
       const out = reviewAuthors(span, decision.base, decision.current)?.refuse(decision.range);
       if(out?.agent) decision = {...decision, text: out.text, base: out.base, kept: out.kept};
     }
-    reviewBusy = true; cm.setOption("readOnly", true); updateNav();
+    // Rien à taper pendant que le disque répond ; accepter ne l'attend pas.
+    const locked = decision.kind === "reject";
+    reviewBusy = true;
+    if(locked){ cm.setOption("locked", true); updateNav(); }
     const before = decidedBefore(it.id);
     // Plus aucun bloc après cette décision : l'intervention est entièrement
     // décidée et quitte l'historique (comme « Tout accepter »).
@@ -943,7 +948,11 @@ const createDiffVersions = function(opts){
         notify(decision.kind === "accept" ? "Passage accepté" : decision.kept ? "Passage refusé, ton texte est gardé" : "Passage refusé");
         showUndo();
       }
-    }catch(e){notify("Décision non enregistrée : sauvegarde indisponible");}finally{reviewBusy = false;cm.setOption("readOnly", !!tt);updateNav();}
+    }catch(e){notify("Décision non enregistrée : sauvegarde indisponible");}finally{
+      reviewBusy = false;
+      if(locked) cm.setOption("locked", false);
+      updateNav();
+    }
     if(!completed) return;
     // showStep/toggle refusent de tourner pendant reviewBusy : navigation après.
     const remaining = interList();
@@ -995,7 +1004,7 @@ const createDiffVersions = function(opts){
       if(!undo || reviewBusy || tt || cm.getValue() !== undo.result){notify("Annulation indisponible : le document a changé");return;}
       const release = holdPassage(undo.at);
       let restored = false;
-      reviewBusy = true; cm.setOption("readOnly", true);
+      reviewBusy = true; cm.setOption("locked", true);
       try{
         if(undo.kind === "reject" && !await restoreText(undo.text)) notify("Annulation non enregistrée : le fichier a changé");
         else {
@@ -1007,7 +1016,7 @@ const createDiffVersions = function(opts){
           persist();reviewUndo = null;hideUndo();
           restored = true;
         }
-      }catch(e){notify("Annulation non enregistrée : sauvegarde indisponible");}finally{reviewBusy = false;cm.setOption("readOnly", !!tt);}
+      }catch(e){notify("Annulation non enregistrée : sauvegarde indisponible");}finally{reviewBusy = false;cm.setOption("locked", false);}
       // Le passage rendu revient sous les yeux.
       try{ if(restored) showStep(interList().findIndex(it=>it.id === undo.id), {from: undo.at}); }finally{ release(); }
     };

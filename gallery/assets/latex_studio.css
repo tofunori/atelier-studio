@@ -126,7 +126,9 @@
     --review-add-word:color-mix(in srgb,var(--review-ok) 15%,transparent);--review-add-under:color-mix(in srgb,var(--review-ok) 45%,transparent);
     --review-del-word:color-mix(in srgb,var(--review-cut) 11%,transparent);--review-del-ink:color-mix(in srgb,var(--review-cut) 70%,var(--txt,#d8d3c8))}
   .cm-editor.atelier-unified-review.cm-merge-b .cm-changedLine{background:transparent;box-shadow:inset 2px 0 0 var(--review-add-rule)}
+  .cm-editor.atelier-unified-review.cm-merge-b .cm-changedLine.atelier-blank-edge{box-shadow:none}
   .cm-editor.atelier-unified-review .cm-deletedChunk{background:transparent;padding:0;box-shadow:inset 2px 0 0 var(--review-del-rule)}
+  .cm-editor.atelier-unified-review .cm-deletedLine:last-child:not(:first-child)>del>br:only-child{display:none}
   .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine{padding:0 14px 0 10px;color:var(--text-muted,var(--muted))}
   .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine *{color:inherit!important;font-weight:inherit!important}
   .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine>del{opacity:1}

@@ -126,9 +126,11 @@ function pillDecorations(state: EditorState, config) {
   // l'on est, sans avoir à ramener le passage courant à l'écran (Thierry
   // 2026-09-11). Rangée à part entière sous la dernière ligne changée : une
   // pilule inline au milieu d'une phrase se fondait dans le texte.
+  // Un texte retiré n'a plus de ligne à lui : la rangée vient juste après
+  // l'ancienne version, et ne coupe pas le paragraphe qui suit.
   const ranges = chunks.map(chunk => {
-    const at = state.doc.lineAt(changedPart(state, chunk).to).to;
-    return Decoration.widget({widget: new PillWidget(chunk, describe(state, chunk), config), block: true, side: 1}).range(at);
+    const line = state.doc.lineAt(changedPart(state, chunk).to), gone = chunk.fromB === chunk.toB;
+    return Decoration.widget({widget: new PillWidget(chunk, describe(state, chunk), config), block: true, side: gone ? -0.5 : 1}).range(gone ? line.from : line.to);
   });
   return Decoration.set(ranges, true);
 }

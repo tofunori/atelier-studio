@@ -40,12 +40,13 @@ function stackAt(view: EditorView, position: number): readonly BlockInfo[] {
 }
 
 /** Haut et bas d'un passage, avec l'ancien texte affiché au-dessus et la rangée
- *  de décision en dessous. Loin de l'écran, une estimation. */
+ *  de décision en dessous ; juste sous l'ancien texte quand rien ne l'a
+ *  remplacé. Loin de l'écran, une estimation. */
 export function boxOf(view: EditorView, from: number, to: number): {top: number; bottom: number} {
   const end = view.state.doc.lineAt(to).to, start = view.documentTop;
   const first = stackAt(view, from), last = stackAt(view, end);
-  const old = first.find(part => part.type === BlockType.WidgetBefore && part.from === from);
-  const decision = last.find(part => part.type === BlockType.WidgetAfter && part.from === end);
+  const [old, below] = first.filter(part => part.type === BlockType.WidgetBefore && part.from === from);
+  const decision = below || last.find(part => part.type === BlockType.WidgetAfter && part.from === end);
   const text = (stack: readonly BlockInfo[], position: number) =>
     stack.find(part => part.type === BlockType.Text && part.to >= position) || stack[0];
   return {

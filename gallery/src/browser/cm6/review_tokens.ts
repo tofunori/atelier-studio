@@ -9,6 +9,8 @@
 // au texte commun qui le touche tant que sa frontière coupe un mot ou une
 // commande, puis on fusionne les changements qui se rejoignent.
 
+import {changedParagraphs, compareFacing, diffLines, facingParagraphs, followLines, toParagraphs, type LineDiff, type TextChange} from "../../studio/core/text_diff.ts";
+
 export interface ReviewChange { fromA: number; toA: number; fromB: number; toB: number }
 
 // Au-delà, on garde la frontière d'origine : un « mot » de 60 caractères est
@@ -100,17 +102,9 @@ export function snapChangesToTokens(changes: readonly ReviewChange[], a: string,
 
 type DiffFn = (a: string, b: string) => readonly ReviewChange[];
 
-// Au-delà, plus de caractère libre pour coder une ligne : on garde le diff
-// caractère d'origine (document énorme, cas limite).
-const LINE_CODE_BASE = 0x100, LINE_CODE_MAX = 0xd7ff;
 // Part de texte commun (hors blancs) sous laquelle un bloc remplacé est
 // montré en entier plutôt que mot à mot.
 const REWRITE_RATIO = 0.4;
-
-function splitLines(text: string): string[] {
-  const lines = text.split(/(?<=\n)/);
-  return lines.length === 1 && lines[0] === "" ? [] : lines;
-}
 
 /** Une égalité trop courte ou sans mot entre deux changements est absorbée :
  * « remains [negative] in » ne doit pas devenir trois îlots pour une virgule. */
@@ -146,38 +140,92 @@ function blockDiff(blockA: string, blockB: string, diff: DiffFn): ReviewChange[]
   return changes;
 }
 
-/** Diff de revue LaTeX : lignes d'abord, puis mots dans les lignes remplacées. */
+/** Diff de revue LaTeX. Les lignes intactes de côté, chaque paragraphe changé
+ * est mis en face de celui dont il vient ; on y compare les lignes, puis les
+ * mots des lignes remplacées. Les lignes seules appariaient deux figures par
+ * leurs `\centering` : on refusait l'une, il manquait un bout de l'autre. */
 export function reviewDiffByLine(a: string, b: string, diff: DiffFn): ReviewChange[] {
-  const linesA = splitLines(a), linesB = splitLines(b);
-  const codes = new Map<string, string>();
-  const encode = (lines: string[]) => {
-    let out = "";
-    for (const line of lines) {
-      let code = codes.get(line);
-      if (code === undefined) {
-        const next = LINE_CODE_BASE + codes.size;
-        if (next > LINE_CODE_MAX) return null;
-        code = String.fromCharCode(next); codes.set(line, code);
-      }
-      out += code;
-    }
-    return out;
-  };
-  const encA = encode(linesA), encB = encode(linesB);
-  if (encA === null || encB === null) return snapChangesToTokens(diff(a, b), a, b);
-  const offsets = (lines: string[]) => {
-    const result = [0];
-    for (const line of lines) result.push(result[result.length - 1] + line.length);
-    return result;
-  };
-  const offA = offsets(linesA), offB = offsets(linesB);
-  const out: ReviewChange[] = [];
-  for (const block of diff(encA, encB)) {
-    const fromA = offA[block.fromA], toA = offA[block.toA], fromB = offB[block.fromB], toB = offB[block.toB];
-    if (fromA === toA || fromB === toB) { out.push({fromA, toA, fromB, toB}); continue; }
-    for (const c of blockDiff(a.slice(fromA, toA), b.slice(fromB, toB), diff)) {
-      out.push({fromA: fromA + c.fromA, toA: fromA + c.toA, fromB: fromB + c.fromB, toB: fromB + c.toB});
-    }
+  return byPassage(diffLines(a, b), a, b, (was, is) => passageDiff(was, is, (x, y) => blockDiff(x, y, diff)));
+}
+
+/** Une ligne vide ajoutée ou retirée se pose dans les textes entiers : juste
+ * avant une autre ligne vide, elle donnait un passage vide, impossible à décider. */
+const byPassage = (lines: readonly TextChange[], a: string, b: string, compare: DiffFn): ReviewChange[] =>
+  toParagraphs(inTurn(changedParagraphs(lines, a, b), a, b, compare), a, b);
+
+/** `words` compare deux blocs de lignes, mot à mot. */
+function passageDiff(was: string, is: string, words: DiffFn): readonly ReviewChange[] {
+  const closer = (a: string, b: string): ReviewChange[] => inTurn(diffLines(a, b), a, b, words);
+  const facing = facingParagraphs(was, is);
+  return facing ? compareFacing(facing, was, is, closer) : closer(was, is);
+}
+
+/** Compare de plus près ce qui a été remplacé ; un ajout ou un retrait se dit tel quel. */
+function inTurn(changes: readonly TextChange[], a: string, b: string, compare: DiffFn): ReviewChange[] {
+  return changes.flatMap(({fromA, toA, fromB, toB}) => fromA === toA || fromB === toB ? [{fromA, toA, fromB, toB}]
+    : compare(a.slice(fromA, toA), b.slice(fromB, toB)).map((c) =>
+      ({fromA: fromA + c.fromA, toA: fromA + c.toA, fromB: fromB + c.fromB, toB: fromB + c.toB})));
+}
+
+/** Le diff tel qu'il se donne à `@codemirror/merge`. Il décale d'une ligne un
+ * ajout, ou un retrait, dont la première ligne revient juste après : une figure
+ * ajoutée avant une autre se lisait de `\centering` jusqu'au `\begin{figure}`
+ * suivant. Deux changements qui se touchent ne bougent pas, et il les recolle :
+ * des lignes entières se donnent donc en deux morceaux. */
+export function pinned(changes: readonly ReviewChange[], a: string, b: string): ReviewChange[] {
+  const edge = (text: string, at: number): boolean => at === 0 || at === text.length || text[at - 1] === "\n";
+  return changes.flatMap((change) => {
+    const {fromA, toA, fromB, toB} = change, added = fromA === toA, size = Math.max(toA - fromA, toB - fromB);
+    if (size < 2 || added === (fromB === toB) || !edge(a, fromA) || !edge(a, toA) || !edge(b, fromB) || !edge(b, toB)) return [change];
+    return added ? [{fromA, toA, fromB, toB: toB - 1}, {fromA, toA, fromB: toB - 1, toB}]
+      : [{fromA, toA: toA - 1, fromB, toB}, {fromA: toA - 1, toA, fromB, toB}];
+  });
+}
+
+/** Comparaisons déjà faites, texte d'avant et texte d'après collés. */
+type Told = Map<string, readonly ReviewChange[]>;
+
+/** `reviewDiffByLine`, qui se souvient du dernier document comparé : d'une
+ * décision à l'autre un seul passage change, les autres ne se comparent pas de
+ * nouveau et ne se découpent pas autrement. */
+export class ReviewDiff {
+  private readonly diff: DiffFn;
+  private lines: LineDiff = {a: "", b: "", changes: []};
+  private told: LineDiff | null = null;
+  private passages = new Map<string, {changes: readonly ReviewChange[]; words: Told}>();
+  private words: Told = new Map();
+
+  constructor(diff: DiffFn) {
+    this.diff = diff;
   }
-  return out;
+
+  /** L'éditeur vient de passer d'un texte à l'autre : la revue de cette écriture
+   * les comparera de nouveau. */
+  hear(lines: LineDiff): void {
+    this.told = lines;
+  }
+
+  between(a: string, b: string): ReviewChange[] {
+    this.lines = this.told?.a === a && this.told.b === b ? this.told : followLines(this.lines, a, b);
+    const passages: typeof this.passages = new Map(), words: Told = new Map();
+    const changes = byPassage(this.lines.changes, a, b, (was, is) => {
+      const pair = `${was}\0${is}`, passage = this.passages.get(pair) ?? this.passage(was, is);
+      passages.set(pair, passage);
+      passage.words.forEach((list, line) => words.set(line, list));
+      return passage.changes;
+    });
+    // Seul le dernier document compte : une longue revue ne garde pas les autres.
+    this.passages = passages; this.words = words;
+    return changes;
+  }
+
+  private passage(was: string, is: string): {changes: readonly ReviewChange[]; words: Told} {
+    const words: Told = new Map();
+    const changes = passageDiff(was, is, (x, y) => {
+      const pair = `${x}\0${y}`, list = this.words.get(pair) ?? blockDiff(x, y, this.diff);
+      words.set(pair, list);
+      return list;
+    });
+    return {changes, words};
+  }
 }

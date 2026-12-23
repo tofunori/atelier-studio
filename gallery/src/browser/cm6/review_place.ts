@@ -1,5 +1,5 @@
 /** Les passages d'une revue et l'écran : lequel est sous les yeux, y aller. */
-import type {EditorState} from "@codemirror/state";
+import type {EditorState, Line, Text} from "@codemirror/state";
 import type {EditorView} from "@codemirror/view";
 import {type Chunk, getChunks} from "@codemirror/merge";
 import {boxOf, readingPlace, reveal, screenOf} from "./held_place.ts";
@@ -20,20 +20,33 @@ export function firstPassageAfter(passages: readonly Chunk[], position: number):
 }
 
 /** Étendue RÉELLE du changement côté B : les mots changés quand le moteur les
- *  connaît, sinon tout le passage. La rangée de décision se pose après elle. */
+ *  connaît, sinon tout le passage. La rangée de décision se pose après elle.
+ *  Un paragraphe ajouté emporte la ligne vide qui le suit : elle n'en est pas. */
 export function changedPart(state: EditorState, passage: Chunk): {from: number; to: number} {
   const {length} = state.doc, inline = (passage.changes || []).filter(c => c.toB > c.fromB || c.toA > c.fromA);
-  if (!inline.length) return {from: Math.min(length, passage.fromB), to: Math.min(length, Math.max(passage.fromB, passage.endB))};
-  const from = Math.min(length, passage.fromB + Math.min(...inline.map(c => c.fromB)));
-  const to = Math.min(length, Math.max(from, passage.fromB + Math.max(...inline.map(c => c.toB))));
-  return {from, to: Math.min(to, Math.max(from, passage.endB))};
+  let from = Math.min(length, passage.fromB), to = Math.max(from, Math.min(length, passage.endB));
+  if (inline.length) {
+    from = Math.min(length, passage.fromB + Math.min(...inline.map(c => c.fromB)));
+    to = Math.min(length, Math.max(from, Math.min(passage.fromB + Math.max(...inline.map(c => c.toB)), Math.max(from, passage.endB))));
+  }
+  const {first, last} = writtenLines(state.doc, from, to);
+  return {from: Math.max(from, first.from), to: Math.min(to, last.to)};
+}
+
+/** Première et dernière lignes écrites entre ces positions, sans les lignes
+ *  vides des bords ; la première quand elles le sont toutes. */
+export function writtenLines(doc: Text, from: number, to: number): {first: Line; last: Line} {
+  let first = doc.lineAt(from), last = doc.lineAt(to);
+  while (last.number > first.number && !last.text.trim()) last = doc.line(last.number - 1);
+  while (first.number < last.number && !first.text.trim()) first = doc.line(first.number + 1);
+  return {first, last};
 }
 
 /** Premières et dernières lignes d'un passage, là où tiennent l'ancien texte
  *  (au-dessus) et la rangée de décision (en dessous). */
 function linesOf(state: EditorState, passage: Chunk): {from: number; to: number} {
-  const from = Math.min(state.doc.length, passage.fromB);
-  return {from, to: Math.max(from, changedPart(state, passage).to, Math.min(state.doc.length, passage.endB))};
+  const from = Math.min(state.doc.length, passage.fromB), whole = writtenLines(state.doc, from, Math.max(from, Math.min(state.doc.length, passage.endB)));
+  return {from, to: Math.max(from, changedPart(state, passage).to, whole.last.to)};
 }
 
 /** Le passage qu'on a sous les yeux : parmi ceux de l'écran, le plus près de la

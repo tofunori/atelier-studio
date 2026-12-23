@@ -53,7 +53,8 @@ test("CM6 preserves viewport state and accepts CM5 scroll ranges", () => {
   // Le rechargement agent ne remplace que la portion modifiée : un changement
   // [0, length] fait remapper toute position (ancre de souris comprise) vers
   // une extrémité du document — sélection fantôme au clic (piège n°10).
-  assert.match(source, /charCodeAt\(prefix\) === newStr\.charCodeAt\(prefix\)/);
+  // (Les retouches elles-mêmes : essais value_changes.)
+  assert.match(source, /const changes = valueChanges\(lines\);/);
   assert.doesNotMatch(source, /changes\(\{from: 0, to: doc\(\)\.length/);
   assert.match(source, /normalizeScrollTarget/);
   assert.match(source, /EditorSelection\.range/);

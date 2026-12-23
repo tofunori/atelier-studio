@@ -789,6 +789,47 @@ Pour vérifier : `latex_diff_place.spec.ts` (Chromium et WebKit), et des décisi
 au hasard dans un long chapitre, la hauteur du texte au-dessus relevée à chaque
 image.
 
+## 26. Un passage : un paragraphe entier, un seul alignement, et seul ce passage se relit (2026-12-23)
+
+Symptôme : une figure ajoutée avant une autre se lisait à cheval sur les deux
+(de son `\centering` au `\begin{figure}` suivant). Un paragraphe retiré se mêlait
+à son voisin retouché. Refuser rendait parfois une phrase en double, ou collait
+ton paragraphe à celui qui revenait. Sur 327 passages, chaque décision arrêtait
+l'écran une demi-seconde.
+
+Causes : deux alignements différents, l'un pour l'écran, l'autre pour savoir qui a
+écrit quoi ; un écart calculé en caractères, alors que deux figures commencent et
+finissent par les mêmes lignes ; tout le texte relu à chaque décision.
+
+**Règles**
+- L'écran (`review_tokens.ts`) et le refus (`review_authors.ts`) partent des mêmes
+  lignes et des mêmes paragraphes (`text_diff.ts` : `diffLines`,
+  `changedParagraphs`). Les lignes d'abord, les mots ensuite, à l'intérieur d'un
+  paragraphe. Dans le doute, c'est l'agent qui a retiré : refuser le rend.
+- Des lignes ajoutées ou retirées glissent jusqu'au début d'un paragraphe, dans
+  les textes ENTIERS (`toParagraphs`), une fois réunis les changements qui se
+  touchent.
+- `@codemirror/merge` retouche ce que rend `diffConfig.override` : un ajout pur de
+  plus de trois signes, dont la première ligne se répète juste après, descend
+  d'une ligne. `pinned()` coupe ces ajouts en deux pour qu'ils restent en place.
+  Il colle aussi en un seul passage deux changements séparés par une seule ligne.
+- Un changement posé SUR une ligne vide donne un passage vide, impossible à
+  décider : il commence toujours à une ligne écrite.
+- `unifiedMergeView` mis à jour sur place garde les vieux blocs (ils sont rangés
+  par changement, avec le texte d'avant) : reconfigurer la revue en entier.
+- D'une décision à l'autre, reprendre l'écart d'avant (`followLines`,
+  `ReviewDiff`, `readReview`). Un passage neuf qui en touche un ancien se relit
+  avec lui : un paragraphe rendu à côté de son retrait restait à décider sans fin.
+- Verrouiller la frappe pendant une décision : `readOnly`, jamais `editable`. Une
+  page non éditable perd le clavier, et la lettre suivante ne va nulle part.
+- Une ligne vide peut tenir pour moitié dans un passage, pour moitié dehors :
+  raccorder deux morceaux regarde le blanc des deux côtés (`join`, `keptApart`).
+
+Pour vérifier : `review_passages.test.mts` joue la vraie revue sur des histoires au
+hasard, avec des phrases répétées et des figures bâties pareil. Un texte où toutes
+les lignes sont différentes ne montre rien. Changer la graine après une retouche.
+Reste ambigu : deux paragraphes identiques qui se suivent, dont l'un s'en va.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

@@ -186,6 +186,21 @@ test('latex diff place: the count follows the scroll, and a key never decides a 
   });
 });
 
+test('latex diff place: after a refusal from the keyboard the caret stays in the text, and typing goes on', async ({page}) => {
+  await withChapter(page, async ({file, agentWrites, show, count, editor}) => {
+    await agentWrites([5, 30]);
+    await show('Paragraphe 30 :', 250, true);
+    // Un disque lent : l'éditeur attend sa réponse avant de rendre la main.
+    await page.route('**/codesave', async (route) => { await new Promise((done) => setTimeout(done, 300)); await route.continue(); });
+    await page.keyboard.press('Alt+Backspace');
+    await expect.poll(count).toMatch(/ \/ 3$/);
+    await expect(editor.locator('.cm-content')).toBeFocused();
+    await page.keyboard.type('Ici. ');
+    await expect(editor.locator('.cm-line', {hasText: 'Ici. Paragraphe 30 :'})).toBeVisible();
+    expect(readFileSync(file, 'utf8')).toBe(agentText([5, 30], ['30.1']));
+  });
+});
+
 test('latex diff place: undoing a decision brings its passage back in sight', async ({page}) => {
   await withChapter(page, async ({file, agentWrites, show, decide, passages, editor}) => {
     await agentWrites([5, 30, 50]);
