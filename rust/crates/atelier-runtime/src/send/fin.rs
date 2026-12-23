@@ -82,13 +82,13 @@ mod tests {
         }
     }
 
-    /// Un délai dépassé se dit « tour interrompu » : personne ne l'a demandé.
+    /// Une panne qui parle d'interruption : personne ne l'a demandée.
     #[test]
     fn une_panne_n_est_pas_un_arret_et_dit_toujours_sa_raison() {
-        let muet = "timeout OpenCode — CLI muet depuis 10 min (aucun signe de vie), tour interrompu";
-        let (event, fin) = lire(json!({"kind":"error", "message":muet}), false);
+        let coupee = "Connexion interrompue par le serveur";
+        let (event, fin) = lire(json!({"kind":"error", "message":coupee}), false);
         assert_eq!((fin, &event["stopped"]), (Some(Fin::Echouee), &json!(false)));
-        assert_eq!(event["message"], muet);
+        assert_eq!(event["message"], coupee);
 
         let quota = json!({"kind":"done", "ok":false, "result":"Limite d'usage atteinte", "usage":{"output":3}});
         let (event, fin) = lire(quota, false);

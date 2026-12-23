@@ -1085,11 +1085,11 @@ async fn un_message_glisse_en_route_ne_repete_pas_l_historique_transmis() {
     assert!(recus[1].starts_with("et en bleu"), "{}", recus[1]);
 }
 
-/// Même mot, deux histoires : « tour interrompu » après un Stop, et « tour
-/// interrompu » parce que l'agent n'a plus donné signe de vie.
+/// Même mot, deux histoires : « tour interrompu » après un Stop, et une
+/// connexion « interrompue » que personne n'a demandée.
 #[tokio::test]
 async fn un_stop_et_une_panne_ne_se_confondent_pas() {
-    const MUET: &str = "CLI muet depuis 10 min (aucun signe de vie), tour interrompu";
+    const PANNE: &str = "Connexion interrompue par le serveur";
     let banc = Banc::nouveau(Scripte::nouveau("claude", move |rang, req| {
         Box::pin(async move {
             match rang {
@@ -1100,8 +1100,8 @@ async fn un_stop_et_une_panne_ne_se_confondent_pas() {
                     rate("s1", "tour interrompu")
                 }
                 1 => {
-                    (req.on_event)(json!({"kind":"error", "message":MUET}));
-                    rate("s1", MUET)
+                    (req.on_event)(json!({"kind":"error", "message":PANNE}));
+                    rate("s1", PANNE)
                 }
                 // un agent ACP, après un Stop : pour lui, le tour a réussi
                 2 => {
@@ -1138,7 +1138,7 @@ async fn un_stop_et_une_panne_ne_se_confondent_pas() {
         json!(fins),
         json!([
             ["done", false, true, null],
-            ["error", null, false, MUET],
+            ["error", null, false, PANNE],
             ["done", false, true, null],
             ["error", null, false, "Limite d'usage atteinte"],
         ])

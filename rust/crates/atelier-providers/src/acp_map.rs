@@ -5,6 +5,7 @@
 //! propre module, commun à tous les agents ACP : `acp_tools`.
 
 use crate::acp_tools::AcpTools;
+use crate::failure_text::exited;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -85,8 +86,8 @@ pub(crate) fn dire_la_fin(mut done: Value, agent: &str, stop: &str) -> Value {
             "max_turn_requests" => format!(
                 "{agent} a atteint le nombre maximal d'étapes d'un tour. Envoie « continue » pour la suite."
             ),
-            "" => format!("{agent} s'est arrêté avant la fin de sa réponse, sans dire pourquoi."),
-            autre => format!("{agent} s'est arrêté avant la fin de sa réponse ({autre})."),
+            "" => exited(agent, None, ""),
+            autre => format!("{agent} s'est arrêté avant d'avoir fini ({autre})."),
         });
     }
     done
@@ -383,7 +384,7 @@ mod tests {
             ("max_tokens", "OpenCode a atteint la longueur maximale"),
             ("max_turn_requests", "OpenCode a atteint le nombre maximal d'étapes"),
             ("autre_chose", "(autre_chose)"),
-            ("", "sans dire pourquoi"),
+            ("", "OpenCode s'est arrêté avant d'avoir fini."),
         ] {
             let texte = fin(stop)["result"].as_str().unwrap().to_string();
             assert!(texte.contains(attendu), "{stop} : {texte}");

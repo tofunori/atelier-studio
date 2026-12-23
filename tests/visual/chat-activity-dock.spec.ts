@@ -15,7 +15,6 @@ test('live activity stays in the transcript tail and shows above the composer at
   await expect(page.locator('.active-turn-tail .stop-hint')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Interrompre', exact: true })).toHaveCount(1);
   await expect(page.locator('.turn-activity-glyph')).toBeVisible();
-  await expect(page.locator('.messages .active-turn-header')).toHaveCount(0);
   // Le temps du TOUR vit à côté du bouton Arrêter (refonte 2026-10-18) ; les
   // rangées du fil ne portent que la durée de leur propre action.
   await expect(page.locator('.active-turn-tail .turn-activity-elapsed')).toHaveCount(0);

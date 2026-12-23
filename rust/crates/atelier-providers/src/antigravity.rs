@@ -33,6 +33,7 @@ use crate::acp_tools::{native_name, tool_input};
 use crate::antigravity_map::{
     close_orphan_questions, map_agy_prompt_result, map_agy_session_update, ASK_QUESTION,
 };
+use crate::failure_text::{empty, no_images, silent, unknown_protocol, working_dir};
 use crate::kimi::compare_kimi_versions as compare_versions;
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, Provider, ProviderCaps,
@@ -113,12 +114,12 @@ impl AntigravityProvider {
     }
 
     /// Constructeur direct (tests : `node fake_agy_acp.mts <mode>`).
-    fn with_bin(bin: PathBuf, acp_args: Vec<String>, cli_prefix: Vec<String>) -> Self {
+    pub(crate) fn with_bin(bin: PathBuf, acp_args: Vec<String>, cli_prefix: Vec<String>) -> Self {
         Self {
             bin,
             acp_args,
             cli_prefix,
-            acp: AcpServer::new("antigravity").with_env_removed(ENV_REMOVED),
+            acp: AcpServer::new(LABEL).with_env_removed(ENV_REMOVED),
             process_dir: std::env::temp_dir(),
             state: StdMutex::new(SessionBook::default()),
             config: Arc::new(StdMutex::new(HashMap::new())),
@@ -223,10 +224,8 @@ fn user_error(e: &AcpRpcError) -> String {
         "Connexion Antigravity requise : lance `agy` une fois dans un terminal et connecte ton \
          compte Google, puis renvoie ton message."
             .into()
-    } else if e.transport {
-        format!("Antigravity injoignable : {e}")
     } else {
-        format!("Antigravity : {e}")
+        e.told_by(LABEL)
     }
 }
 
@@ -694,10 +693,7 @@ impl AntigravityProvider {
     async fn ensure_ready(&self) -> Result<AcpInitializeResult, String> {
         let init = self.ensure_acp().await.map_err(|e| user_error(&e))?;
         if init.protocol_version != 1 {
-            return Err(format!(
-                "Antigravity annonce protocolVersion {} (attendu 1) : intégration à mettre à jour.",
-                init.protocol_version
-            ));
+            return Err(unknown_protocol(LABEL, init.protocol_version));
         }
         let info = init.agent_info.as_ref();
         if let Some(name) = info.and_then(|i| i.get("name")).and_then(Value::as_str) {
@@ -1012,11 +1008,7 @@ impl AntigravityProvider {
     }
 
     async fn send_acp(&self, req: &SendRequest) -> Result<SendResult, String> {
-        let cwd = if req.project_root.is_empty() {
-            std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
-        } else {
-            req.project_root.clone()
-        };
+        let cwd = working_dir(&req.project_root).await?;
         let _tour = self.acp.tour();
         let init = self.ensure_ready().await?;
 
@@ -1028,7 +1020,7 @@ impl AntigravityProvider {
                 .and_then(Value::as_bool)
                 != Some(true)
         {
-            return Err("Antigravity n'annonce pas la capacité image.".into());
+            return Err(no_images(LABEL));
         }
 
         let sid = match self.open_session(req, &cwd).await? {
@@ -1137,17 +1129,15 @@ impl AntigravityProvider {
         let (ok, error) = match fin.reponse {
             Err(()) => {
                 state.lock().unwrap().1.flush();
-                let message = format!(
-                    "timeout Antigravity : CLI muet depuis {} (aucun signe de vie), tour interrompu",
-                    crate::turn_idle::describe(self.idle)
-                );
-                (req.on_event)(json!({"kind": "error", "message": message.clone()}));
+                let message = silent(LABEL, self.idle);
+                (req.on_event)(json!({"kind": "error", "message": message}));
                 (false, Some(message))
             }
             Ok(Err(e)) => {
                 state.lock().unwrap().1.flush();
-                (req.on_event)(json!({"kind": "error", "message": user_error(&e)}));
-                (false, Some(e.to_string()))
+                let message = user_error(&e);
+                (req.on_event)(json!({"kind": "error", "message": message}));
+                (false, Some(message))
             }
             Ok(Ok(result)) => {
                 let mut done = {
@@ -1162,31 +1152,12 @@ impl AntigravityProvider {
                     }
                     map_agy_prompt_result(&result, ctx)
                 };
-                let mut ok = done.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                let stop = result
-                    .get("stopReason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("stopReason inconnu");
-                let silent = ok
-                    && stop == "end_turn"
-                    && !saw_content.load(Ordering::Relaxed)
-                    && result.get("usage").is_none();
-                if silent {
+                if result["stopReason"] == "end_turn" && result.get("usage").is_none() && !saw_content.load(Ordering::Relaxed) {
                     done["ok"] = json!(false);
-                    ok = false;
-                    (req.on_event)(json!({
-                        "kind": "error",
-                        "message": "Antigravity a terminé le tour sans répondre. Réessaie, ou \
-                                    démarre une nouvelle conversation."
-                    }));
+                    done["result"] = json!(empty(LABEL));
                 }
-                let error = if ok {
-                    None
-                } else if silent {
-                    Some("tour Antigravity vide (end_turn sans contenu)".to_string())
-                } else {
-                    done["result"].as_str().map(str::to_string)
-                };
+                let ok = done["ok"] == true;
+                let error = done["result"].as_str().filter(|_| !ok).map(str::to_string);
                 (req.on_event)(done);
                 (ok, error)
             }
@@ -1231,14 +1202,7 @@ impl Provider for AntigravityProvider {
     async fn send(&self, req: SendRequest) -> SendResult {
         match self.send_acp(&req).await {
             Ok(r) => r,
-            Err(message) => {
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                SendResult {
-                    session_id: req.session_id.clone(),
-                    ok: false,
-                    error: Some(message),
-                }
-            }
+            Err(message) => req.refuse(message),
         }
     }
 

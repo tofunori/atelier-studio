@@ -431,13 +431,12 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(keyframes).toEqual(["@keyframes ui-spin"]);
   });
 
-  // §9, AMENDÉ le 2026-08-26 (décision Thierry, « option B ») : le fil porte
-  // au plus DEUX boucles continues, et exactement celles listées ici.
+  // §9, AMENDÉ le 2026-08-26 (décision Thierry, « option B ») : le fil ne porte
+  // que les boucles listées ici. Le reflet court sur la ligne vivante du tour,
+  // ou sur la rangée de l'ACTION en cours :
   //
-  //   .working-label::before   pulse 1,2 s — le TOUR tourne (chrono)
   //   .ui-activity-label.is-shimmering .tool-ticker-row (ou le libellé
   //   lui-même s'il n'a pas de ticker)
-  //                            balayage 2 s — l'ACTION en cours
   //
   // Le balayage vit sur la RANGÉE du ticker, pas sur le libellé : le reel
   // porte un `transform`, et un `background-clip: text` posé sur le parent
@@ -446,14 +445,12 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   // La règle d'origine (une seule) venait de sept boucles non harmoniques
   // (1,4 s / 2 s / 4 s) qui battaient les unes contre les autres : ce qui la
   // rendait nécessaire, c'était leur NOMBRE et leur désaccord, pas le principe
-  // d'unicité. Les deux retenues portent des sens distincts et n'occupent pas
-  // la même ligne — le chrono ferme le bloc, le balayage vit dans la ligne
-  // d'activité. Un seul libellé balaie à la fois : ActivityGroup ne passe
+  // d'unicité. Un seul libellé balaie à la fois : ActivityGroup ne passe
   // `shimmer` qu'au groupe LIVE du tour.
   //
   // Tout le RESTE continue de se différencier par la COULEUR et le TEXTE
   // (--status-running, libellé), jamais par le mouvement — la liste interdite
-  // ci-dessous reste fermée, et le total reste plafonné à deux. Hors
+  // ci-dessous reste fermée. Hors
   // périmètre : le Spinner partagé (primitives.css) de la ligne « Relecture »
   // (.rv-wait), posée sous un tour TERMINÉ — une relecture ne démarre jamais
   // sur un tour en cours ; App.css ne lui ajoute aucune animation.
@@ -484,8 +481,8 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       .filter((r) => /animation[^;]*infinite/.test(r.body))
       .map((r) => r.selector)
       .filter((selector) => chatScope.test(selector));
-    // A11 (CHAT-04 / TRANS-07) : une boucle visible par tour. Le carré du
-    // chrono et le glyphe d'un sous-agent sont FIXES ; restent le reflet de la
+    // A11 (CHAT-04 / TRANS-07) : une boucle visible par tour. Le glyphe
+    // d'un sous-agent est FIXE ; restent le reflet de la
     // ligne vivante (figé dès qu'un anneau d'action tourne), le reflet d'une
     // rangée et l'anneau d'action. AMENDÉ le 2026-11-16 (choix de Thierry) :
     // le signe de la ligne vivante devient trois grains en enchaînement. Ils

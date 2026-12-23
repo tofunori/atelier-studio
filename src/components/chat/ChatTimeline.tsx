@@ -28,11 +28,12 @@ import { AnnotatedBubble } from "./AnnotatedBubble";
 import { isValidSkill } from "./mentions";
 import {
   ChatEmptyState, UserTurn, StreamingText, AssistantText, ResultCapsule,
-  ActivityFold, ActiveTurnHeader, ActiveTurnTail, TurnActivityStatus,
+  ActivityFold, ActiveTurnTail, TurnActivityStatus,
 } from "./turns";
 import type { Review } from "./useReviews";
 import { ResearchHome, type ResearchHomeBundle } from "../ResearchHome";
-import { EditLine, ActivityCard, Working } from "./turnParts";
+import { EditLine, ActivityCard } from "./turnParts";
+import { LiveClock } from "./LiveClock";
 import { deriveChangedFiles } from "./changedFiles";
 import { HarnessInteraction } from "./HarnessInteraction";
 import { SpecialistProposalCard } from "./SpecialistProposalCard";
@@ -100,10 +101,6 @@ export type TimelineThread = {
   workingSince: number | null;
   /** Canonical terminal state of the latest projected turn. */
   latestTurnSettled: boolean;
-  /** tokens de sortie du tour en cours — affichés à côté du temps écoulé */
-  liveTokens: number | null;
-  liveNote?: string | null;
-  /** segments de réflexion (texte caviardé par le CLI headless) */
 };
 export type TimelineReview = {
   /** relecture la plus récente de chaque tour relu, par `turnId` */
@@ -201,7 +198,7 @@ export function ChatTimeline(p: {
     marks: Mark[];
   };
 }) {
-  const { threadId, events, workingSince, latestTurnSettled, liveTokens } = p.thread;
+  const { threadId, events, workingSince, latestTurnSettled } = p.thread;
   // Bornes du DERNIER tour terminé : c'est le seul qui porte une carte
   // « fichiers modifiés », donc le seul dont les lignes `edit` inline
   // feraient doublon avec elle. Un tour en échec compte s'il a des fichiers à
@@ -390,7 +387,7 @@ export function ChatTimeline(p: {
     const start = activeTail.turn.startIndex;
     let key: string | null = null;
     for (const item of renderedEvents) {
-      if (item.type === "active-turn-header" || item.type === "active-turn-tail") continue;
+      if (item.type === "active-turn-tail") continue;
       key = null;
       if (item.type === "actions" && item.index >= start) key = timelineRowKey(item);
     }
@@ -416,8 +413,6 @@ export function ChatTimeline(p: {
     }
     if (!threadId || events.length === 0) rows.push({ type: "empty", key: "timeline-empty" });
     for (const item of renderedEvents) {
-      // Le chrono du header ferait doublon avec celui de la ligne de statut.
-      if (item.type === "active-turn-header") continue;
       // Une étape vivante porte déjà le statut : pas de seconde ligne vivante.
       if (item.type === "active-turn-tail" && activeStepKey != null) continue;
       // Rapport ou remise d'un fil délégué : déjà porté par sa rangée.
@@ -471,7 +466,7 @@ export function ChatTimeline(p: {
     let narrationAfter = false;
     for (let i = renderedEvents.length - 1; i >= 0; i -= 1) {
       const row = renderedEvents[i];
-      if (row.type === "active-turn-header" || row.type === "fold") return -1;
+      if (row.type === "fold") return -1;
       if (row.type === "actions" && (!narrationAfter || row.actions.some(action =>
         action.kind === "tool_update" && /^(running|pending|in[-_]?progress)$/i.test(action.status ?? "")))) return row.index;
       if (row.type === "event") {
@@ -795,7 +790,7 @@ export function ChatTimeline(p: {
             return (
               <div className="timeline-virtual-row" id="message-live-status" data-message-id="message-live-status">
                 <div className="working-stack active-turn-tail">
-                  <TurnActivityStatus label={t("chat.processing")} kind="processing" since={workingSince ?? Date.now()} />
+                  <TurnActivityStatus threadId={threadId} label={t("chat.processing")} kind="processing" since={workingSince ?? Date.now()} />
                 </div>
               </div>
             );
@@ -851,14 +846,8 @@ export function ChatTimeline(p: {
               />
             );
           }
-          if (item.type === "active-turn-header") {
-            return (
-              <ActiveTurnHeader key={item.key} turn={item.turn}
-                since={workingSince ?? Date.now()} tokens={liveTokens} />
-            );
-          }
           if (item.type === "active-turn-tail") {
-            return <ActiveTurnTail key={item.key} turn={item.turn} events={events} onStop={onStop} />;
+            return <ActiveTurnTail key={item.key} threadId={threadId} turn={item.turn} events={events} onStop={onStop} />;
           }
           if (item.type === "actions") {
             const isActiveStep = activeStepKey === row.key;
@@ -1053,7 +1042,7 @@ export function ChatTimeline(p: {
         show={isScrolledFromBottom}
         working={workingSince != null}
         elapsed={workingSince != null && !latestTurnSettled
-          ? <Working since={workingSince} compact /> : undefined}
+          ? <LiveClock since={workingSince} label={t("chat.turn-elapsed")} /> : undefined}
         onClick={scrollToBottom}
       />
       {margeEntries.length > 0 && (

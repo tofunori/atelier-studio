@@ -12,7 +12,7 @@ pub fn normalize_opencode_message(msg: &Value) -> Vec<Value> {
             "message": msg.get("message")
                 .or_else(|| msg.pointer("/error/message"))
                 .and_then(|v| v.as_str())
-                .unwrap_or("erreur OpenCode"),
+                .unwrap_or("OpenCode a échoué sans dire pourquoi."),
         })],
         "step_start" => vec![json!({"kind":"started"})],
         "text" => {
@@ -114,12 +114,9 @@ pub fn parse_opencode_jsonl(chunk: &str, carry: &str) -> (Vec<Value>, String) {
         if t.is_empty() {
             continue;
         }
-        match serde_json::from_str::<Value>(t) {
-            Ok(msg) => events.extend(normalize_opencode_message(&msg)),
-            Err(_) => events.push(json!({
-                "kind": "error",
-                "message": format!("JSON OpenCode invalide: {}", t.chars().take(120).collect::<String>()),
-            })),
+        // Un plugin qui écrit sur la même sortie n'est pas un échec.
+        if let Ok(msg) = serde_json::from_str::<Value>(t) {
+            events.extend(normalize_opencode_message(&msg));
         }
     }
     (events, rest)

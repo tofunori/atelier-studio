@@ -350,14 +350,14 @@ describe("anatomie du tour — header d'activité", () => {
       const view = renderUi(<Chat {...props} />);
       // v2 : le statut vit dans la ligne fusionnée de la série active.
       const row = document.querySelector(".activity-cluster .ui-activity");
-      expect(row?.textContent).toContain("Réflexion en cours");
+      expect(row?.textContent).toContain("En attente du modèle");
       act(() => { vi.advanceTimersByTime(30_000); });
-      expect(row?.textContent).toContain("Réflexion en cours");
+      expect(row?.textContent).toContain("En attente du modèle");
       expect(row?.querySelector(".activity-cluster-live .activity-live-label")).toBeTruthy();
       // A new receipt (re-render without any prop change) preserves the persistent status and Stop.
       view.rerender(<Chat {...props} />);
       expect(document.querySelector(".activity-cluster .ui-activity")).toBe(row);
-      expect(row?.textContent).toContain("Réflexion en cours");
+      expect(row?.textContent).toContain("En attente du modèle");
       expect(row?.querySelector(".stop-hint")).toBeNull();
       // Le losange du statut cède la place à l'icône de la synthèse ; aucun
       // outil ne tourne, donc pas de chrono sur la rangée (le temps du tour vit
@@ -387,7 +387,7 @@ describe("anatomie du tour — header d'activité", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("remplace la réflexion par les outils puis l’attente sans éteindre le reflet", () => {
+  it("remplace l’attente du modèle par les outils puis par ta réponse sans éteindre le reflet", () => {
     const base = chatProps({ workingSince: FIXED_TS });
     const user = events.user("Analyse.", FIXED_TS);
     const view = renderUi(<Chat {...base} events={[user]} />);
@@ -398,7 +398,7 @@ describe("anatomie du tour — header d'activité", () => {
     expect(document.querySelector(".chat-activity-dock")).toBeNull();
     expect(status?.closest(".timeline-scroll-wrap")).toBeTruthy();
     expect(document.querySelectorAll(".active-turn-tail [role=status]")).toHaveLength(1);
-    expect(status?.textContent).toContain("Réflexion en cours");
+    expect(status?.textContent).toContain("En attente du modèle");
     const read = events.tool({ id: "read", status: "inProgress" });
     const image = events.tool({ id: "image", name: "view_image", status: "inProgress" });
     view.rerender(<Chat {...base} events={[user, read, image]} />);
@@ -406,12 +406,12 @@ describe("anatomie du tour — header d'activité", () => {
     expect(document.querySelectorAll(".active-turn-tail [role=status]")).toHaveLength(1);
     view.rerender(<Chat {...base} events={[user,
       events.tool({ id: "read", status: "completed" }), image]} />);
-    expect(liveStatus()?.textContent).not.toContain("Réflexion en cours");
+    expect(liveStatus()?.textContent).not.toContain("En attente");
     expect(liveStatus()?.textContent).not.toContain("2 actions");
     view.rerender(<Chat {...base} events={[user,
       events.tool({ id: "read", status: "completed" }),
       events.tool({ id: "image", name: "view_image", status: "completed" })]} />);
-    expect(liveStatus()?.textContent).toContain("Réflexion en cours");
+    expect(liveStatus()?.textContent).toContain("En attente du modèle");
     view.rerender(<Chat {...base} events={[user,
       { kind: "interaction", requestId: "approval", interactionType: "approval", title: "Exécution de commande", state: "pending" }]} />);
     expect(liveStatus()?.textContent).toBe("En attente de ta réponse");
@@ -428,7 +428,7 @@ describe("anatomie du tour — header d'activité", () => {
       const first = renderUi(<Chat {...props} />);
       first.unmount();
       const view = renderUi(<Chat {...props} />);
-      expect(document.querySelector(".active-turn-tail")?.textContent).toContain("Réflexion en cours");
+      expect(document.querySelector(".active-turn-tail")?.textContent).toContain("En attente du modèle");
       view.rerender(<Chat {...props} workingSince={null} events={[...evs, events.done({ ts: Date.now() })]} />);
       expect(document.querySelector(".active-turn-tail")).toBeNull();
     } finally { vi.useRealTimers(); }
@@ -520,12 +520,7 @@ describe("anatomie du tour — header d'activité", () => {
     // Un seul chrono dans le FIL (celui de la pastille « retour en bas » ne
     // s'affiche qu'une fois remonté, hors du fil).
     expect(document.querySelectorAll(".timeline-virtual-row .turn-activity-elapsed")).toHaveLength(1);
-    expect(document.querySelector(".active-turn-header")).toBeNull();
-    // Le chronomètre vit sur la ligne de statut, sans ancien carré ni séparateur.
-    expect(working.textContent).not.toContain("Travaille depuis");
     expect(working.textContent).toMatch(/\d/);
-    expect(working.querySelector(".working-spin")).toBeNull();
-    expect(working.querySelector(".working-divider")).toBeNull();
     // Le raisonnement et les outils partagent la même étape chronologique.
     // Aucun indicateur de réflexion parallèle ni catégorie imbriquée.
     const etape = document.querySelector(".activity-cluster") as HTMLElement;
@@ -636,7 +631,6 @@ describe("anatomie du tour — header d'activité", () => {
     // une grappe, la ligne vivante reste donc séparée — et unique.
     expect(etapes[2].querySelectorAll(".activity-thought")).toHaveLength(1);
     expect(document.querySelectorAll(".activity-cluster-live [role=status]")).toHaveLength(1);
-    expect(document.querySelector(".active-turn-header .activity-action-list")).toBeNull();
     expect(document.querySelector(".active-turn-tail .ui-activity")).toBeNull();
   });
 
@@ -663,13 +657,15 @@ describe("anatomie du tour — header d'activité", () => {
     expect(activity.textContent).toContain("c.ts consulté");
   });
 
-  it("tour actif sans outil : pas de ligne cumulative", () => {
+  it("tour actif sans outil : la pensée et une seule ligne vivante, aucune série", () => {
     const evs: AgentEvent[] = [
       events.user("Réfléchis.", FIXED_TS),
       { kind: "thinking_live", text: "Hmm…", ts: FIXED_TS + 50 } as AgentEvent,
     ];
     renderUi(<Chat {...chatProps({ events: evs, workingSince: FIXED_TS })} />);
-    expect(document.querySelector(".turn-cumulative")).toBeNull();
+    expect(document.querySelectorAll(".active-turn-tail [role=status]")).toHaveLength(1);
+    expect(document.querySelectorAll(".activity-thought")).toHaveLength(1);
+    expect(document.querySelector(".ui-activity, .tool-output")).toBeNull();
   });
 
   it("tour actif : n'affiche que l'action courante dans le slot vivant", () => {
@@ -786,10 +782,8 @@ describe("anatomie du tour — header d'activité", () => {
     ];
     renderUi(<Chat {...chatProps({ events: evs, workingSince: FIXED_TS })} />);
 
-    const header = document.querySelector(".active-turn-header") as HTMLElement;
     const message = screen.getByText("Je vérifie les données locales.");
     const tail = document.querySelector(".active-turn-tail") as HTMLElement;
-    expect(header).toBeNull();
     expect(tail).toBeTruthy();
     // Le temps du tour n'est plus dans le fil : il vit à côté du bouton Arrêter.
     expect(tail.querySelector(".turn-activity-elapsed")).toBeNull();
@@ -870,7 +864,6 @@ describe("anatomie du tour — header d'activité", () => {
     expect(etape).toBeTruthy();
     expect(etape.querySelectorAll(".activity-action-list")).toHaveLength(3);
     expect(etape.querySelectorAll(".tool-output")).toHaveLength(3);
-    expect(document.querySelector(".active-turn-header .activity-action-list")).toBeNull();
     expect(etape.querySelector(".activity-action-list [data-activity-icon='image']")).toBeTruthy();
     expect(etape.textContent).toContain("Image consultée");
     // Toutes les commandes restent à leur place, chacune étant un détail

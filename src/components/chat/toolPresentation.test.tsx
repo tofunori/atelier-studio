@@ -11,6 +11,7 @@ import {
   activitySegments,
   activityIconForAction,
   distinctToolActions,
+  draftingLabel,
   imagePathsForActions,
   isSummarizableTool,
   stripAnsi,
@@ -81,6 +82,8 @@ describe("Codex-style activity presentation", () => {
     expect(toolCategory("view_image", "/tmp/a.png")).toBe("image");
     expect(toolCategory("image /tmp/legacy.png")).toBe("image");
     expect(toolCategory("agent:spawn", "reviewer")).toBe("agent");
+    expect(toolCategory("Task", "Relire le chapitre")).toBe("agent");
+    for (const liste of ["TodoWrite", "TaskCreate", "TaskUpdate"]) expect(toolCategory(liste)).toBe("todo");
     expect(isSummarizableTool({ kind: "tool", name: "__compacted" })).toBe(true);
   });
 
@@ -384,6 +387,25 @@ describe("Codex-style activity presentation", () => {
       imageUrl: "https://example.test/drive.svg",
       label: "Google Drive",
     });
+  });
+});
+
+describe("outil dont l'agent écrit encore les arguments", () => {
+  beforeEach(() => { setLanguage("fr"); });
+  afterEach(() => { setLanguage("en"); });
+
+  it.each([
+    [{ tool: "Write", path: "/projet/analyse/bilan.py" }, "bilan.py"],
+    [{ tool: "Bash" }, "Prépare une commande"],
+    [{ tool: "Agent" }, "Prépare la mission d’un agent"],
+    [{ tool: "AskUserQuestion" }, "Prépare une question"],
+  ])("%o se dit « %s »", (brouillon, attendu) => {
+    expect(draftingLabel(brouillon)).toContain(attendu);
+  });
+
+  it("un fichier garde les mots de l'étape qui suit : la ligne ne change pas quand il s'écrit", () => {
+    const path = "/projet/analyse/bilan.py";
+    expect(draftingLabel({ tool: "Write", path })).toBe(activeToolLabel(tool("w", "Write", path, { status: "running" })));
   });
 });
 

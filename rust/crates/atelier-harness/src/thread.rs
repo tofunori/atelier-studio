@@ -49,6 +49,8 @@ struct Turn {
     pensee: Option<EnDirect>,
     /// Le dernier compte de jetons.
     usage: Option<Value>,
+    /// Ce que l'agent dit attendre, tant que rien d'autre ne s'est montré.
+    attente: Option<Value>,
 }
 
 impl Turn {
@@ -61,6 +63,7 @@ impl Turn {
             texte: None,
             pensee: None,
             usage: None,
+            attente: None,
         }
     }
 
@@ -75,7 +78,14 @@ impl Turn {
     /// Retient ce que l'écran montre et que l'historique n'a pas encore.
     fn retenir(&mut self, event: &Value) {
         let texte = event["text"].as_str().unwrap_or("");
-        match event["kind"].as_str().unwrap_or("") {
+        let kind = event["kind"].as_str().unwrap_or("");
+        match kind {
+            "usage" | "started" => {}
+            "heartbeat" if !event["note"].is_string() => {}
+            "heartbeat" | "drafting" => self.attente = Some(event.clone()).filter(|event| event["note"] != ""),
+            _ => self.attente = None,
+        }
+        match kind {
             "delta" => EnDirect::ajouter(&mut self.texte, texte, &event["meta"]),
             "thinking_delta" => EnDirect::ajouter(&mut self.pensee, texte, &event["meta"]),
             // L'agent recommence sa réponse : le début qu'on en gardait est faux.
@@ -525,8 +535,8 @@ impl HarnessThread {
 
     /// Redit ce qui s'écrit en ce moment et que l'historique n'a pas encore,
     /// pour qui vient d'ouvrir le fil ou de retrouver la connexion : la pensée
-    /// et le texte en entier, le dernier état des outils, le compte de jetons.
-    /// Qui a déjà tout ne voit rien changer.
+    /// et le texte en entier, le dernier état des outils, le compte de jetons,
+    /// ce que l'agent dit attendre. Qui a déjà tout ne voit rien changer.
     pub fn redire(&mut self) {
         let Some(turn_id) = self.active.clone().filter(|_| !self.closed) else { return };
         let Some(tour) = self.turns.get(&turn_id) else { return };
@@ -540,13 +550,15 @@ impl HarnessThread {
             .collect();
         dits.extend(tour.usage.iter().map(|usage| (json!({"kind":"usage", "usage":usage}), None)));
         // Un état d'outil est complet : il garde son identité, on ne le relit pas.
-        let outils: Vec<Value> = tour.outils.iter().filter(|outil| !outil.ecrit).map(|outil| outil.etat.clone()).collect();
+        // L'attente vient en dernier : tout ce qui la suit l'efface à l'écran.
+        let outils = tour.outils.iter().filter(|outil| !outil.ecrit).map(|outil| &outil.etat);
+        let entiers: Vec<Value> = outils.chain(&tour.attente).cloned().collect();
         for (dit, item) in dits {
             let decorated = self.decorate(dit, &turn_id, None, item.as_deref(), "atelier", Some(false));
             (self.emit)(decorated);
         }
-        for etat in outils {
-            (self.emit)(etat);
+        for event in entiers {
+            (self.emit)(event);
         }
     }
 
@@ -921,6 +933,35 @@ mod tests {
         assert_eq!(redit(&mut h)[0]["text"], "Et", "un nouveau texte repart de rien");
         h.terminal(&tour, json!({"kind":"done","ok":true})).unwrap();
         assert!(redit(&mut h).is_empty(), "un tour fini ne redit rien");
+    }
+
+    /// Ce que l'agent dit attendre se redit aussi, tant que rien d'autre n'est
+    /// venu : le modèle reste surchargé même si la fenêtre a été rouverte.
+    #[test]
+    fn l_attente_annoncee_se_redit_jusqu_a_la_suite() {
+        let (_dir, mut h, _journal, vus) = banc("claude");
+        let redit = |h: &mut HarnessThread| -> Vec<Value> {
+            let avant = vus.lock().unwrap().len();
+            h.redire();
+            vus.lock().unwrap()[avant..].to_vec()
+        };
+        let tour = h.start_turn(Some("a"), None, None).unwrap();
+        let essai = json!({"kind":"heartbeat","note":"Modèle surchargé, nouvel essai 2/10 dans 5 s"});
+        h.emit(&tour, essai.clone(), None).unwrap();
+        // un compte de jetons ne dit rien de l'attente
+        h.emit(&tour, json!({"kind":"heartbeat","tokens":12}), None).unwrap();
+        h.emit(&tour, json!({"kind":"usage","usage":{"context":7}}), None).unwrap();
+        let dits = redit(&mut h);
+        assert_eq!(dits.last().unwrap()["note"], essai["note"], "{dits:?}");
+        // La réponse reprend, ou l'agent dit que c'est fini : plus rien à redire.
+        for suite in [json!({"kind":"heartbeat","note":""}), json!({"kind":"delta","text":"Voici"}), commande("inProgress", "")] {
+            h.emit(&tour, essai.clone(), None).unwrap();
+            h.emit(&tour, suite.clone(), Some("c")).unwrap();
+            assert!(redit(&mut h).iter().all(|e| e["note"].is_null()), "{suite}");
+        }
+        // Le fichier en cours d'écriture attend de la même façon.
+        h.emit(&tour, json!({"kind":"drafting","tool":"Write","path":"/p/a.py"}), None).unwrap();
+        assert_eq!(redit(&mut h).last().unwrap()["path"], "/p/a.py");
     }
 
     /// Le flux casse au milieu d'une phrase et l'agent la récrit : le début

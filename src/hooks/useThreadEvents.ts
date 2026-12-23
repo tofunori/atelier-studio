@@ -53,3 +53,21 @@ export function useLiveTailText(
   }, [store, threadId, kind, fallback, index]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
+
+/** États où le tour attend sans rien nommer : la note de l'agent en dit plus.
+ * Un outil qui tourne, une question posée ou un tour fini gardent leur phrase. */
+const WAITING_KINDS = new Set(["thinking", "processing", "writing"]);
+
+/** Ce que dit la ligne vivante d'un tour : la note de l'agent s'il en a donné
+ * une (« nouvel essai 2/10 dans 5 s »), sinon le libellé de l'état. Sans fil
+ * (sous-agent, question rapide), le libellé seul. */
+export function useLiveLabel(threadId: string | null | undefined, label: string, kind: string): string {
+  const store = useContext(ThreadEventStoreContext);
+  const id = threadId && WAITING_KINDS.has(kind) ? threadId : null;
+  const subscribe = useCallback(
+    (notify: () => void) => (store ? store.subscribeLive(id, notify) : noSubscription()),
+    [store, id],
+  );
+  const snapshot = useCallback(() => store?.note(id) ?? null, [store, id]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot) ?? label;
+}

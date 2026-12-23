@@ -17,6 +17,7 @@
 //!   réponse bloquerait le tour, cf. grok.mjs:615).
 
 use crate::agent_groups;
+use crate::failure_text::{exited, no_reply, not_started, LastWords};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
@@ -78,6 +79,12 @@ impl AcpRpcError {
             data: err.get("data").filter(|d| !d.is_null()).cloned(),
             transport: false,
         }
+    }
+
+    /// Ce que la réponse en dit. Un agent absent, mort ou muet se dit déjà
+    /// avec son nom ; une erreur qu'il renvoie est dans ses mots.
+    pub fn told_by(&self, agent: &str) -> String {
+        if self.transport { self.message.clone() } else { format!("{agent} : {self}") }
     }
 
     pub fn is_auth_required(&self) -> bool {
@@ -164,8 +171,22 @@ struct Pending {
     tx: oneshot::Sender<Result<Value, AcpRpcError>>,
 }
 
+/// Pourquoi l'agent ne sert plus.
+enum Cut {
+    /// Il est sorti.
+    Exited,
+    /// Il vit, mais ne lit plus ce qu'on lui envoie.
+    Deaf,
+    /// Un envoi s'est arrêté en chemin : il ne comprendrait plus la suite.
+    Torn,
+    /// Atelier l'arrête.
+    Stopped,
+}
+
 struct Inner {
+    label: &'static str,
     child: Child,
+    words: LastWords,
     stdin: Arc<Mutex<ChildStdin>>,
     pending: HashMap<u64, Pending>,
     /// sessionId ACP → handler du tour en cours (absent = tour fini, silence).
@@ -180,6 +201,7 @@ struct Inner {
 
 #[derive(Clone)]
 pub struct AcpServer {
+    /// Nom montré quand il casse.
     label: &'static str,
     inner: Arc<Mutex<Option<Inner>>>,
     /// Incrémenté à chaque spawn — permet aux appelants d'invalider leur état
@@ -236,20 +258,23 @@ impl Drop for WriteGuard {
         if self.armed {
             let inner = self.inner.clone();
             let generation = self.generation;
-            tokio::spawn(async move { retire_generation(&inner, generation, "écriture ACP annulée").await; });
+            tokio::spawn(async move { retire_generation(&inner, generation, Cut::Torn).await; });
         }
     }
 }
-async fn write_frame(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, writer: &Arc<Mutex<ChildStdin>>, frame: &Value, timeout: Duration) -> Result<(), AcpRpcError> {
-    let mut bytes = serde_json::to_vec(frame).map_err(|e| AcpRpcError::transport(e.to_string()))?;
-    bytes.push(b'\n');
+/// Un envoi raté laisse un message coupé : l'agent est retiré.
+async fn write_frame(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, writer: &Arc<Mutex<ChildStdin>>, frame: &Value, timeout: Duration) {
+    let frame = format!("{frame}\n");
     let mut guard = WriteGuard { inner:inner.clone(), generation, armed:true };
-    let result = tokio::time::timeout(timeout, async {
-        writer.lock().await.write_all(&bytes).await
-    }).await.map_err(|_| AcpRpcError::transport("délai d'écriture ACP dépassé"))?
-        .map_err(|e| AcpRpcError::transport(e.to_string()));
-    guard.armed = result.is_err();
-    result
+    let written = tokio::time::timeout(timeout, async {
+        writer.lock().await.write_all(frame.as_bytes()).await
+    }).await;
+    guard.armed = false;
+    match written {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => retire_generation(inner, generation, Cut::Exited).await,
+        Err(_) => retire_generation(inner, generation, Cut::Deaf).await,
+    }
 }
 
 async fn take_generation(inner: &Arc<Mutex<Option<Inner>>>, generation: u64) -> Option<Inner> {
@@ -257,18 +282,28 @@ async fn take_generation(inner: &Arc<Mutex<Option<Inner>>>, generation: u64) -> 
     if g.as_ref().is_some_and(|inn| inn.generation == generation) { g.take() } else { None }
 }
 
-async fn retire_generation(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, reason: &str) {
+async fn retire_generation(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, cut: Cut) {
     if let Some(inn) = take_generation(inner, generation).await {
-        inn.retire(reason).await;
+        inn.retire(cut).await;
     }
 }
 
 impl Inner {
     /// Déjà retiré du serveur partagé : ses requêtes échouent tout de suite,
     /// puis le process a le temps de fermer ses commandes.
-    async fn retire(mut self, reason: &str) {
+    async fn retire(mut self, cut: Cut) {
+        let label = self.label;
+        let reason = match cut {
+            Cut::Exited => {
+                let status = tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await;
+                exited(label, status.ok().and_then(Result::ok), &self.words.read().await)
+            }
+            Cut::Deaf => format!("{label} ne lit plus ce qu'Atelier lui envoie."),
+            Cut::Torn => format!("La connexion à {label} s'est coupée."),
+            Cut::Stopped => format!("Atelier a arrêté {label}."),
+        };
         for (_, pending) in self.pending.drain() {
-            let _ = pending.tx.send(Err(AcpRpcError::transport(reason)));
+            let _ = pending.tx.send(Err(AcpRpcError::transport(reason.as_str())));
         }
         agent_groups::terminate(&mut self.child).await;
     }
@@ -381,7 +416,7 @@ impl AcpServer {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
@@ -396,7 +431,7 @@ impl AcpServer {
         let label = self.label;
         let mut child = cmd
             .spawn()
-            .map_err(|e| AcpRpcError::transport(format!("spawn {label} acp: {e}")))?;
+            .map_err(|e| AcpRpcError::transport(not_started(label, &e)))?;
         agent_groups::register(child.id());
         let stdin = child
             .stdin
@@ -406,6 +441,11 @@ impl AcpServer {
             .stdout
             .take()
             .ok_or_else(|| AcpRpcError::transport("pas de stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| AcpRpcError::transport("pas de stderr"))?;
+        let words = LastWords::of(stderr, |_| {});
         let my_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
 
         let inner_for_disp = Arc::clone(&self.inner);
@@ -472,9 +512,7 @@ impl AcpServer {
                             let Some(inn) = g.as_ref().filter(|inn| inn.generation == my_gen) else { return };
                             inn.stdin.clone()
                         };
-                        if write_frame(&inner_for_reply, my_gen, &writer, &reply, Duration::from_secs(5)).await.is_err() {
-                            retire_generation(&inner_for_reply, my_gen, "écriture ACP interrompue").await;
-                        }
+                        write_frame(&inner_for_reply, my_gen, &writer, &reply, Duration::from_secs(5)).await;
                     });
                     continue;
                 }
@@ -553,14 +591,16 @@ impl AcpServer {
                 }
             }
             if let Some(inn) = retired {
-                inn.retire(&format!("{label} acp terminé")).await;
+                inn.retire(Cut::Exited).await;
             }
         });
 
         {
             let mut guard = self.inner.lock().await;
             *guard = Some(Inner {
+                label,
                 child,
+                words,
                 stdin: Arc::new(Mutex::new(stdin)),
                 pending: HashMap::new(),
                 handlers: HashMap::new(),
@@ -578,12 +618,7 @@ impl AcpServer {
             }
             Err(e) => {
                 self.shutdown().await;
-                Err(AcpRpcError {
-                    code: e.code,
-                    message: format!("initialize {label}: {}", e.message),
-                    data: e.data,
-                    transport: e.transport,
-                })
+                Err(e)
             }
         }
     }
@@ -600,7 +635,7 @@ impl AcpServer {
         let (tx, rx) = oneshot::channel();
         let (id, generation, writer) = {
             let mut g = self.inner.lock().await;
-            let inn = g.as_mut().ok_or_else(|| AcpRpcError::transport(format!("{} acp absent", self.label)))?;
+            let inn = g.as_mut().ok_or_else(|| self.gone())?;
             let id = inn.next_id.fetch_add(1, Ordering::SeqCst);
             // A cancelled caller must not grow the pending map forever.
             inn.pending.retain(|_, pending| !pending.tx.is_closed());
@@ -610,22 +645,22 @@ impl AcpServer {
         let msg = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
         let write_budget = deadline.map(|d| d.saturating_duration_since(tokio::time::Instant::now()))
             .unwrap_or(Duration::from_secs(5)).min(Duration::from_secs(5));
-        if let Err(error) = write_frame(&self.inner, generation, &writer, &msg, write_budget).await {
-            // A partial frame poisons the stream. Never reuse it for another request.
-            retire_generation(&self.inner, generation, &error.to_string()).await;
-            return Err(error);
-        }
+        write_frame(&self.inner, generation, &writer, &msg, write_budget).await;
         let result = match deadline {
-            None => rx.await.map_err(|_| AcpRpcError::transport("rpc annulée"))?,
+            None => rx.await.map_err(|_| self.gone())?,
             Some(deadline) => match tokio::time::timeout_at(deadline, rx).await {
-                Ok(result) => result.map_err(|_| AcpRpcError::transport("rpc annulée"))?,
-                Err(_) => Err(AcpRpcError::transport(format!("{method}: pas de réponse avant le délai RPC"))),
+                Ok(result) => result.map_err(|_| self.gone())?,
+                Err(_) => Err(AcpRpcError::transport(no_reply(self.label, method))),
             },
         };
         if let Some(inn) = self.inner.lock().await.as_mut().filter(|inn| inn.generation == generation) {
             inn.pending.remove(&id);
         }
         result
+    }
+
+    fn gone(&self) -> AcpRpcError {
+        AcpRpcError::transport(exited(self.label, None, ""))
     }
 
     /// Bounded independently from the protocol state lock, including Stop.
@@ -635,9 +670,7 @@ impl AcpServer {
             g.as_ref().map(|inn| (inn.generation, inn.stdin.clone()))
         }) else { return };
         let msg = json!({"jsonrpc":"2.0", "method":method, "params":params});
-        if let Err(error) = write_frame(&self.inner, generation, &writer, &msg, Duration::from_secs(2)).await {
-            retire_generation(&self.inner, generation, &error.to_string()).await;
-        }
+        write_frame(&self.inner, generation, &writer, &msg, Duration::from_secs(2)).await;
     }
 
     pub async fn set_session_handler(&self, session_id: &str, h: SessionUpdateHandler) {
@@ -675,7 +708,7 @@ impl AcpServer {
                 *cache = None;
             }
         }
-        inn.retire(&format!("{} acp arrêté", self.label)).await;
+        inn.retire(Cut::Stopped).await;
     }
 
     /// Arrête le process s'il ne sert que le tour de l'appelant. Un tour qui
@@ -1214,7 +1247,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         let e1 = hanging.await.unwrap().expect_err("drainé à l'EOF");
         let e2 = eof.await.unwrap().expect_err("drainé à l'EOF");
         assert!(e1.transport && e2.transport);
-        assert!(e1.message.contains("terminé"));
+        assert!(e1.message.contains("s'est arrêté avant d'avoir fini"), "{e1}");
         assert!(!server.is_alive().await);
     }
 
@@ -1233,7 +1266,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             .await
             .expect_err("timeout attendu");
         assert!(err.transport);
-        assert!(err.message.contains("pas de réponse"));
+        assert!(err.message.contains("n'a pas répondu à temps (session/prompt)"), "{err}");
         // La réponse tardive arrive ensuite : elle ne doit ni paniquer ni
         // polluer une requête suivante.
         tokio::time::sleep(Duration::from_millis(400)).await;

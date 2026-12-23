@@ -4,6 +4,7 @@
 
 use crate::agent_groups;
 use crate::codex_parse::{automatic_approval_response, build_approval_response_with_scope};
+use crate::failure_text::{exited, no_reply, not_started, LastWords};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
@@ -153,17 +154,30 @@ struct Connection {
     state: StdMutex<ConnectionState>,
     observer: Arc<StdMutex<Option<NotifHandler>>>,
     ready: AtomicBool,
-    closed: watch::Sender<bool>,
+    /// Fermée, elle dit pourquoi à qui s'en sert encore.
+    closed: watch::Sender<Option<String>>,
     next_id: AtomicU64,
 }
 
+/// Fermée par Atelier, et non par Codex.
+const COUPEE: &str = "La connexion à Codex s'est coupée.";
+
 impl Connection {
     fn is_closed(&self) -> bool {
-        *self.closed.borrow()
+        self.closed.borrow().is_some()
+    }
+
+    fn why_closed(&self) -> String {
+        self.closed.borrow().clone().unwrap_or_else(|| COUPEE.into())
     }
 
     fn fail(&self, message: &str) {
-        if self.closed.send_replace(true) {
+        let closes = self.closed.send_if_modified(|closed| {
+            let closes = closed.is_none();
+            closed.get_or_insert_with(|| message.to_string());
+            closes
+        });
+        if !closes {
             return;
         }
         self.ready.store(false, Ordering::SeqCst);
@@ -178,6 +192,15 @@ impl Connection {
                 &json!({"__transportFailure":true,"turn":{"status":"failed","error":{"message":message}}}),
             );
         }
+    }
+
+    /// Codex n'écrit plus : il est sorti, ou sur le point de l'être.
+    async fn ended(&self, words: &LastWords) -> String {
+        let status = tokio::time::timeout(Duration::from_millis(500), async {
+            self.child.lock().await.wait().await.ok()
+        })
+        .await;
+        exited("Codex", status.ok().flatten(), &words.read().await)
     }
 
     async fn stop(&self, reason: &str) {
@@ -198,7 +221,7 @@ impl Connection {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let connection = Arc::clone(self);
             runtime.spawn(async move {
-                connection.stop("connexion Codex fermée").await;
+                connection.stop(COUPEE).await;
             });
         }
     }
@@ -208,7 +231,7 @@ impl Connection {
         bytes.push(b'\n');
         let mut stdin = self.stdin.lock().await;
         let Some(stdin) = stdin.as_mut().filter(|_| !self.is_closed()) else {
-            return Err("app-server Codex fermé".into());
+            return Err(self.why_closed());
         };
         // Cancelling a partial JSONL write makes the pipe unusable. A request
         // cancelled while merely waiting for the writer does not close it.
@@ -216,10 +239,12 @@ impl Connection {
             connection: Arc::clone(self),
             complete: false,
         };
-        stdin
-            .write_all(&bytes)
-            .await
-            .map_err(|e| format!("écriture Codex: {e}"))?;
+        if stdin.write_all(&bytes).await.is_err() {
+            // Il est mort. Qui lit sa sortie le voit aussi, et dira comment.
+            let mut closed = self.closed.subscribe();
+            let _ = tokio::time::timeout(Duration::from_secs(1), closed.wait_for(Option::is_some)).await;
+            return Err(self.why_closed());
+        }
         write.complete = true;
         Ok(())
     }
@@ -230,7 +255,7 @@ impl Connection {
         {
             let mut state = self.state.lock().unwrap();
             if self.is_closed() {
-                return Err("app-server Codex fermé".into());
+                return Err(self.why_closed());
             }
             state.pending.insert(id, tx);
             if matches!(method, "thread/goal/get" | "thread/goal/set" | "thread/goal/clear") {
@@ -245,7 +270,7 @@ impl Connection {
         };
         self.write(&json!({"id":id,"method":method,"params":params}))
             .await?;
-        let result = rx.await.map_err(|_| "requête Codex annulée".to_string())??;
+        let result = rx.await.map_err(|_| self.why_closed())??;
         if matches!(method, "thread/start" | "thread/resume") {
             if let Some(id) = result.pointer("/thread/id").and_then(Value::as_str) {
                 self.state.lock().unwrap().opened_threads.insert(id.to_string());
@@ -287,7 +312,7 @@ impl Connection {
                     }
                 };
                 let result = tokio::select! {
-                    _ = closed.wait_for(|value| *value) => return,
+                    _ = closed.wait_for(Option::is_some) => return,
                     result = response => result,
                 };
                 // This reply belongs exclusively to the connection that asked.
@@ -424,8 +449,7 @@ struct IncompleteWrite {
 impl Drop for IncompleteWrite {
     fn drop(&mut self) {
         if !self.complete {
-            self.connection
-                .stop_in_background("écriture Codex interrompue");
+            self.connection.stop_in_background(COUPEE);
         }
     }
 }
@@ -436,8 +460,7 @@ struct Startup {
 impl Drop for Startup {
     fn drop(&mut self) {
         if !self.complete {
-            self.connection
-                .stop_in_background("initialisation Codex incomplète");
+            self.connection.stop_in_background(COUPEE);
         }
     }
 }
@@ -509,10 +532,13 @@ impl ThreadConnection {
         tokio::time::timeout(deadline, self.connection.request(method, params)).await.ok()
     }
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
-        self.ask(method, params).await.unwrap_or_else(|| Err(format!("Codex {method}: délai dépassé")))
+        self.ask(method, params).await.unwrap_or_else(|| Err(no_reply("Codex", method)))
     }
     pub fn is_closed(&self) -> bool {
         self.connection.is_closed()
+    }
+    pub fn why_closed(&self) -> String {
+        self.connection.why_closed()
     }
     pub async fn interrupt_turn(&self, turn_id: Option<String>) -> Result<Value, String> {
         interrupt_on_connection(&self.connection, &self.thread_id, turn_id).await
@@ -695,7 +721,7 @@ impl CodexAppServer {
             ))
         })
         .await
-        .map_err(|_| format!("Codex {method}: délai dépassé"))?
+        .map_err(|_| no_reply("Codex", method))?
     }
 
     fn deadline(&self, method: &str) -> Duration {
@@ -714,9 +740,7 @@ impl CodexAppServer {
             if connection.ready.load(Ordering::SeqCst) && !connection.is_closed() {
                 return Ok(connection);
             }
-            connection
-                .stop("remplacement d’une connexion Codex non prête")
-                .await;
+            connection.stop(COUPEE).await;
         }
         let bin = self.binary.clone().unwrap_or_else(Self::resolve_bin);
         let mut cmd = Command::new(bin);
@@ -731,27 +755,19 @@ impl CodexAppServer {
         }
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("spawn codex app-server: {e}"))?;
+            .map_err(|e| not_started("Codex", &e))?;
         agent_groups::register(child.id());
         let stdin = child.stdin.take().ok_or("pas de stdin")?;
         let stdout = child.stdout.take().ok_or("pas de stdout")?;
-        if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if !line.trim().is_empty() {
-                        eprintln!("[codex] {line}");
-                    }
-                }
-            });
-        }
+        let stderr = child.stderr.take().ok_or("pas de stderr")?;
+        let words = LastWords::of(stderr, |line| eprintln!("[codex] {line}"));
         let connection = Arc::new(Connection {
             child: Mutex::new(child),
             stdin: Mutex::new(Some(stdin)),
             state: StdMutex::default(),
             observer: self.observer.clone(),
             ready: AtomicBool::new(false),
-            closed: watch::channel(false).0,
+            closed: watch::channel(None).0,
             next_id: AtomicU64::new(1),
         });
         *self.inner.lock().unwrap() = Some(Arc::clone(&connection));
@@ -773,7 +789,8 @@ impl CodexAppServer {
                 }
             }
             if let Some(connection) = weak.upgrade() {
-                connection.stop("codex app-server terminé").await;
+                let reason = connection.ended(&words).await;
+                connection.stop(&reason).await;
             }
         });
         connection.request("initialize", json!({
@@ -782,7 +799,7 @@ impl CodexAppServer {
         })).await?;
         connection.write(&json!({"method":"initialized"})).await?;
         if connection.is_closed() {
-            return Err("app-server terminé pendant son initialisation".into());
+            return Err(connection.why_closed());
         }
         connection.ready.store(true, Ordering::SeqCst);
         startup.complete = true;
@@ -800,7 +817,7 @@ impl CodexAppServer {
     pub async fn ensure(&self) -> Result<(), String> {
         tokio::time::timeout(self.deadline("initialize"), self.initialize())
             .await
-            .map_err(|_| "Codex initialize: délai dépassé".to_string())??;
+            .map_err(|_| no_reply("Codex", "initialize"))??;
         Ok(())
     }
 
@@ -811,7 +828,7 @@ impl CodexAppServer {
             connection.request(method, params).await
         })
         .await
-        .map_err(|_| format!("Codex {method}: délai dépassé"))?
+        .map_err(|_| no_reply("Codex", method))?
     }
 
     pub async fn set_handler(&self, id: &str, handler: NotifHandler) {
@@ -834,7 +851,7 @@ impl CodexAppServer {
 impl Drop for CodexAppServer {
     fn drop(&mut self) {
         if let Some(connection) = self.inner.lock().unwrap().take() {
-            connection.stop_in_background("client Codex fermé");
+            connection.stop_in_background(COUPEE);
         }
     }
 }

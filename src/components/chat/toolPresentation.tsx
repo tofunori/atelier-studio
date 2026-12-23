@@ -433,7 +433,7 @@ export function toolCategory(name: string, detail?: string): ToolCat {
   const d = shellCommand(detail ?? "");
   if (n === "__compacted" || n.includes("context_compact") || n.includes("context-compaction")) return "compaction";
   if (n.startsWith("permission") || n.includes("approval") || n.includes("request_user_input") || n.includes("elicitation")) return "permission";
-  if (n.startsWith("agent:") || n.includes("spawn_agent") || n.includes("subagent") || n.includes("multi_agent") || n.includes("multi-agent")) return "agent";
+  if (n === "task" || n === "agent" || n.startsWith("agent:") || n.includes("spawn_agent") || n.includes("subagent") || n.includes("multi_agent") || n.includes("multi-agent")) return "agent";
   if (n.includes("image_generation") || n.includes("image-generation") || n.includes("generate_image") || n.includes("generate-image")) return "visualization";
   if (n.includes("view_image") || n.includes("image_view") || n.includes("open_image") || n === "image" || n.startsWith("image ")) return "image";
   if (isWebSearchName(name)) return "web";
@@ -445,6 +445,8 @@ export function toolCategory(name: string, detail?: string): ToolCat {
     if (VISUALIZATION_CMD.test(d)) return "visualization";
     return "command";
   }
+  // avant les écritures : « TodoWrite » n'écrit aucun fichier
+  if (n.includes("todo") || n === "taskcreate" || n === "taskupdate") return "todo";
   if (n.includes("read") || n === "cat" || n.includes("open_file")) return "read";
   if (n.includes("list_dir") || n.includes("list_files") || n === "ls" || n === "tree") return "list";
   if (n.includes("edit") || n.includes("write") || n.includes("create_file") ||
@@ -452,7 +454,7 @@ export function toolCategory(name: string, detail?: string): ToolCat {
   if (n.includes("search") || n.includes("grep") || n.includes("glob") ||
       n.includes("codebase") || n.includes("find")) return "search";
   if (n.includes("visual") || n.includes("chart") || n.includes("plot") || n.includes("figure")) return "visualization";
-  if (n.includes("todo") || n.includes("plan")) return "todo";
+  if (n.includes("plan")) return "todo";
   return "tool";
 }
 
@@ -763,6 +765,16 @@ export function activeToolLabel(action: Extract<AgentEvent, { kind: "tool" | "to
     : "chat.activity-tool";
   const conciseTarget = conciseActionTarget(action.name, target, cat);
   return conciseTarget ? t(`${key}-target`, { target: conciseTarget }) : t(key);
+}
+
+/** Un outil dont l'agent écrit encore les arguments, parfois longtemps : un
+ * fichier se dit déjà avec les mots de l'étape qui suit ; une commande, un
+ * agent ou une question se préparent et n'ont pas commencé. */
+export function draftingLabel({ tool, path = "" }: { tool: string; path?: string }): string {
+  if (tool === "AskUserQuestion") return t("chat.drafting-question");
+  const action = { kind: "tool_update", id: "", name: tool, detail: path, output: "", status: "running" } as const;
+  const { kind } = semanticActivity(action);
+  return kind === "command" ? t("chat.drafting-command") : kind === "agent" ? t("chat.drafting-agent") : activeToolLabel(action);
 }
 
 export function toolClause(cat: ToolCat, n: number): string {

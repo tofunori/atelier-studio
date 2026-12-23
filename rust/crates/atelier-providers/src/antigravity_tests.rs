@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Un vrai dossier, et pas celui où le programme de l'agent se lance.
+const PROJET: &str = env!("CARGO_MANIFEST_DIR");
+
 fn node_bin() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("ATELIER_TEST_NODE") {
         let pb = PathBuf::from(p);
@@ -94,7 +97,7 @@ async fn run(
         turn_id: "turn-1".into(),
         prompt: prompt.into(),
         inputs: t.inputs,
-        project_root: "/tmp/fake-agy-proj".into(),
+        project_root: PROJET.into(),
         session_id: t.session_id,
         model: t.model.map(str::to_string),
         effort: t.effort.map(str::to_string),
@@ -179,7 +182,7 @@ async fn le_process_vit_dans_un_dossier_neutre() {
         canonical(pcwd),
         canonical(&std::env::temp_dir().to_string_lossy())
     );
-    assert_ne!(canonical(pcwd), canonical("/tmp/fake-agy-proj"));
+    assert_ne!(canonical(pcwd), canonical(PROJET));
 }
 
 #[tokio::test]
@@ -303,7 +306,10 @@ async fn tour_muet_denonce() {
     };
     let out = run(&p, "[silent]", Turn::default(), None, None).await;
     assert!(!out.result.ok);
-    assert!(out.errors()[0].contains("sans répondre"));
+    assert!(out.errors().is_empty(), "{:?}", out.errors());
+    let done = out.done().expect("done");
+    assert_eq!(done["ok"], false);
+    assert!(done["result"].as_str().unwrap().starts_with("Antigravity n'a rien répondu."), "{done}");
 }
 
 #[tokio::test]
@@ -657,7 +663,7 @@ async fn cli_fige_coupe_par_le_filet() {
     let p = p.with_idle(Duration::from_millis(800));
     let out = run(&p, "[mute]", Turn::default(), None, None).await;
     assert!(!out.result.ok);
-    assert!(out.errors()[0].contains("timeout Antigravity"));
+    assert!(out.errors()[0].starts_with("Antigravity n'a donné aucun signe de vie pendant"), "{:?}", out.errors());
 }
 
 #[tokio::test]

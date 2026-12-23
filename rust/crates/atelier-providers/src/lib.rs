@@ -22,6 +22,9 @@ mod codex_rpc;
 mod codex_apps;
 mod codex_supervision;
 mod codex_turn;
+mod failure_text;
+#[cfg(all(test, unix))]
+mod failure_tests;
 mod fake;
 mod grok;
 mod grok_parse;

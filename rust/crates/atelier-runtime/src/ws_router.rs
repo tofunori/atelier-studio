@@ -347,7 +347,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 if t.status == "running" {
                     return vec![err_thread(
                         id,
-                        "chat en cours d'exécution — attendre la fin du tour",
+                        "Ce chat répond encore : attends la fin de sa réponse, puis déplace-le.",
                     )];
                 }
                 if let Some(reason) = crate::agent_links::move_blocked_reason(&store, id) {

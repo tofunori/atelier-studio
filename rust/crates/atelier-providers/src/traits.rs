@@ -105,6 +105,12 @@ impl SendRequest {
             None => Ok(()),
         }
     }
+
+    /// Rien n'a commencé : la réponse finit tout de suite, et dit pourquoi.
+    pub(crate) fn refuse(self, message: String) -> SendResult {
+        (self.on_event)(serde_json::json!({"kind": "error", "message": message}));
+        SendResult { session_id: self.session_id, ok: false, error: Some(message) }
+    }
 }
 
 /// Message envoyé pendant qu'un tour tourne.

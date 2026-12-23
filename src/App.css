@@ -1153,28 +1153,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .send:hover:not(:disabled) { background: var(--border2); color: var(--text-primary); }
 .send:active:not(:disabled) { transform: scale(.98); }
 .send:disabled { opacity: 0.4; cursor: default; }
-.working { width: 100%; color: var(--text-muted); font-size: var(--fs-l); padding: 4px 0; display: block; }
-.working-header { margin: 1px 0 4px; }
-.working-label { color: var(--text-muted); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 8px;
-  /* flex bloc + hauteur figée : en inline-flex, la ligne de base se recalculait
-     à chaque apparition/disparition des spans tokens/note pendant le stream,
-     et le séparateur en dessous « respirait » de 1-2 px. */
-  min-height: 20px; line-height: 20px; }
-/* Carré façon Hermes (StatusPulse), désormais FIXE : la seule boucle d'un
-   tour est le reflet de la ligne vivante (CHAT-04 / TRANS-07). */
-.working-label::before { content: ""; width: 9px; height: 9px; flex: 0 0 9px;
-  background: var(--accent); opacity: .6; }
-.working-tokens { color: var(--text-muted); font-variant-numeric: tabular-nums; }
-/* Bilan cumulatif du tour actif : périphérie (gris éteint), la catégorie qui
-   vient de bouger un cran plus claire. Indenté sous le libellé du chrono
-   (anneau 12px + gap 10px). */
-.turn-cumulative { color: var(--text-muted); font-size: var(--fs-m);
-  margin: 2px 0 0 22px; font-variant-numeric: tabular-nums;
-  display: flex; align-items: center; gap: 2px; min-width: 0;
-  overflow: hidden; white-space: nowrap; cursor: pointer; text-align: left;
-  align-self: flex-start; max-width: 100%; }
-.turn-cumulative:hover { color: var(--text-secondary); }
-.turn-cumulative .tool-tick { flex: none; margin-left: 4px; }
 /* Persistent turn status: animation does not depend on incoming events. */
 .turn-quiet { color: var(--text-muted); font-size: max(12px, calc(var(--chat-fs, 13.5px) - .5px)); font-weight: 400; line-height: 24px; }
 /* Trois grains en enchaînement (2026-11-16, choix de Thierry) : le signe de
@@ -1278,10 +1256,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   .turn-activity-glyph .tg-moving { display: none; }
   .turn-activity-glyph .tg-still { display: inline; }
 }
-/* avancement du provider pendant l'attente (démarrage MCP) — même discrétion
-   que le compteur de jetons, jamais concurrent du contenu */
-.working-note { color: var(--text-muted); font-variant-numeric: tabular-nums; margin-left: 8px; }
-.working-divider { width: 100%; height: 1px; margin-top: 8px; background: var(--border); }
 @keyframes pulse { 0%,100% { opacity: 0.5; } 50% { opacity: 1; } }
 /* Menus / et @ : le modèle commun des menus (fond, ombre, rayon 10/6, rangées
    de --menu-row-height en 12 px / 400), posé AU-DESSUS du composeur. Rangé dans
@@ -1607,7 +1581,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .proj-dot { width: 8px; height: 8px; border-radius: var(--r-pill); flex-shrink: 0; }
 .working-stack { display: flex; flex-direction: column; align-items: stretch;
   gap: 4px; min-width: 0; color: var(--text-muted); }
-.working-row { display: flex; align-items: center; gap: 12px; min-width: 0; width: 100%; }
 .working-stack > .ui-activity { width: 100%; max-width: none; margin-left: 0; margin-right: 0; }
 /* Envoi « B · Envol » (2026-11-09) : le statut du tour qui vient de partir
    arrive en fondu une fois la bulle posée (délai ≈ durée du vol). `is-sending`
@@ -3115,9 +3088,8 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
   padding: 0.1em 0.35em; }
 .thinking-prose strong { font-weight: 500; color: var(--text-secondary); }
 /* Balayage du libellé ACTIF (façon Grok/Codex — décision Thierry 2026-08-26).
-   La lumière court sur l'action en cours : c'est la SECONDE boucle du fil,
-   assumée, à côté du pulse de .working-label — voir la justification amendée
-   du §9 dans css-contract.test.ts. Un seul libellé la porte à la fois :
+   La lumière court sur l'action en cours : c'est l'une des rares boucles du
+   fil, listées au §9 de css-contract.test.ts. Un seul libellé la porte à la fois :
    `shimmer` suit la dernière étape du tour, même entre deux appels courts.
 
    Le dégradé est FONCTIONNEL — il encode « ça tourne », il ne décore pas.

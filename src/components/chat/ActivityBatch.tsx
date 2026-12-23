@@ -6,7 +6,7 @@ import type { PluginCatalogEntry } from '../../lib/plugins';
 import { activityPartKind, distinctToolActions, stripAnsi, summarizeActivity, type SummaryPartKind, Tick, ToolGlyph } from './toolPresentation';
 import { clusterFacts, toolStartedAt } from './toolLive';
 import { lastOutputLine, ToolVerdictsContext } from './toolVerdicts';
-import { useLiveTailText } from '../../hooks/useThreadEvents';
+import { useLiveLabel, useLiveTailText } from '../../hooks/useThreadEvents';
 import { thoughtPreview } from '../../lib/chat/thoughtPreview';
 import { collerPensee } from '../../lib/harnessEvents';
 import { fmtToolDur } from '../../lib/duration';
@@ -305,7 +305,9 @@ export function ActivityStep(p: {
   const segments = p.active ? segmentStep(distinct) : mergeSettledStep(segmentStep(distinct));
   const last = segments[segments.length - 1];
   const liveCluster = p.active && p.liveLabel && last?.kind === 'cluster' ? last : null;
-  const live = p.active && p.liveLabel ? { label: p.liveLabel, since: p.liveSince ?? Date.now() } : null;
+  const liveKind = p.liveKind ?? 'processing';
+  const liveLabel = useLiveLabel(p.active ? p.threadId : null, p.liveLabel ?? '', liveKind);
+  const live = p.active && p.liveLabel ? { label: liveLabel, since: p.liveSince ?? Date.now() } : null;
   const batch = (actions: ActivityAction[]) => (
     <ActivityBatch actions={actions} renderToolLine={p.renderToolLine}
       eventsByThreadId={p.eventsByThreadId} onOpenAgent={p.onOpenAgent} hideThinking={p.hideThinking} threadId={p.threadId}
@@ -342,7 +344,7 @@ export function ActivityStep(p: {
       })}
       {live && !liveCluster ? (
         <div className="working-stack active-turn-tail activity-cluster-live">
-          <TurnActivityStatus label={live.label} kind={p.liveKind ?? 'processing'} since={live.since} />
+          <TurnActivityStatus label={live.label} kind={liveKind} since={live.since} />
         </div>
       ) : null}
     </div>

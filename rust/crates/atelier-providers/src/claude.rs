@@ -7,6 +7,7 @@
 
 use crate::agent_groups;
 use crate::claude_parse::{flush_pending, parse_line, ClaudeStreamState};
+use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
 use crate::traits::{
     prompts_reformulation_with_options, CommitMessageDetails, Provider, ProviderCaps,
     ReviewError, ReviewRequest, ReviewResponse, RewriteOptions, SendRequest, SendResult, SteerOutcome, SteerRequest,
@@ -157,7 +158,6 @@ async fn write_user(stdin: &LiveStdin, text: &str) -> bool {
 fn handle_control_request(
     line: &str,
     stdin: &LiveStdin,
-    on_event: &Arc<dyn Fn(Value) + Send + Sync>,
     on_interaction: Option<&crate::traits::InteractionFn>,
     activity: &crate::turn_idle::TurnActivity,
     en_attente: &std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
@@ -190,20 +190,6 @@ fn handle_control_request(
         });
         return true;
     }
-
-    let outil = request
-        .get("display_name")
-        .and_then(Value::as_str)
-        .or_else(|| request.get("tool_name").and_then(Value::as_str))
-        .filter(|nom| !nom.is_empty())
-        .unwrap_or("outil")
-        .to_string();
-    // Le CLI est MUET tant qu'il attend : sans cette note, le chrono tourne
-    // nu et le fil paraît figé.
-    on_event(json!({
-        "kind": "heartbeat",
-        "note": format!("En attente de ta permission — {outil}"),
-    }));
 
     let relais = on_interaction.cloned();
     // Attente humaine : le CLI se tait tant qu'on ne répond pas, et c'est
@@ -361,22 +347,24 @@ impl ClaudeProvider {
         }
     }
 
-    async fn reap_after_eof(&self, thread_id: &str, pid: Option<u32>) {
+    /// Comment le CLI est sorti ; `None` s'il a fallu l'arrêter, ou s'il a déjà
+    /// été remplacé.
+    async fn reap_after_eof(&self, thread_id: &str, pid: Option<u32>) -> Option<std::process::ExitStatus> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let expired_run = {
                 let mut runs = self.runs.lock().await;
-                let Some(run) = runs.get_mut(thread_id) else { return };
-                if run.child.id() != pid { return; }
+                let run = runs.get_mut(thread_id)?;
+                if run.child.id() != pid { return None; }
                 match run.child.try_wait() {
-                    Ok(Some(_)) => { runs.remove(thread_id); return; }
+                    Ok(Some(status)) => { runs.remove(thread_id); return Some(status); }
                     Ok(None) if tokio::time::Instant::now() < deadline => None,
                     _ => runs.remove(thread_id),
                 }
             };
             if let Some(mut run) = expired_run {
                 agent_groups::terminate(&mut run.child).await;
-                return;
+                return None;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
@@ -1188,10 +1176,9 @@ impl Provider for ClaudeProvider {
             agent_groups::terminate(&mut precedent.child).await;
         }
 
-        let cwd = if req.project_root.is_empty() {
-            std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
-        } else {
-            req.project_root.clone()
+        let cwd = match working_dir(&req.project_root).await {
+            Ok(cwd) => cwd,
+            Err(message) => return req.refuse(message),
         };
 
         let mcp_cfg = write_thread_mcp_config(&req);
@@ -1213,17 +1200,7 @@ impl Provider for ClaudeProvider {
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => {
-                (req.on_event)(json!({
-                    "kind": "error",
-                    "message": format!("spawn claude: {e}")
-                }));
-                return SendResult {
-                    session_id: req.session_id,
-                    ok: false,
-                    error: Some(format!("spawn claude: {e}")),
-                };
-            }
+            Err(e) => return req.refuse(not_started("Claude Code", &e)),
         };
         agent_groups::register(child.id());
 
@@ -1241,31 +1218,17 @@ impl Provider for ClaudeProvider {
         // plusieurs secondes, et le chrono tournait nu (2026-08-24).
         (req.on_event)(json!({"kind":"heartbeat","note":"Claude démarre…"}));
 
-        let stdout = match child.stdout.take() {
-            Some(s) => s,
-            None => {
-                (req.on_event)(json!({"kind":"error","message":"pas de stdout claude"}));
-                return SendResult {
-                    session_id: req.session_id,
-                    ok: false,
-                    error: Some("pas de stdout".into()),
-                };
-            }
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            return req.refuse("La connexion à Claude Code s'est coupée.".into());
         };
         // Signe de vie du CLI : chaque ligne stdout ET stderr repousse le
         // filet anti-figé (le CLI qui parle, même sur stderr, est vivant).
         let activity = crate::turn_idle::TurnActivity::new();
-        if let Some(err) = child.stderr.take() {
-            let activity_stderr = activity.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(err).lines();
-                let log_dir = dirs_log();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    activity_stderr.bump();
-                    let _ = append_log(&log_dir, &line);
-                }
-            });
-        }
+        let (activity_stderr, log_dir) = (activity.clone(), dirs_log());
+        let words = LastWords::of(stderr, move |line| {
+            activity_stderr.bump();
+            let _ = append_log(&log_dir, line);
+        });
 
         let mut state = ClaudeStreamState::default();
         if let Some(sid) = &req.session_id {
@@ -1393,7 +1356,6 @@ impl Provider for ClaudeProvider {
                             && handle_control_request(
                                 &line,
                                 &live_stdin,
-                                &on_event,
                                 req.on_interaction.as_ref(),
                                 &activity,
                                 &permissions_en_attente,
@@ -1470,8 +1432,8 @@ impl Provider for ClaudeProvider {
                                 state.saw_terminal = false;
                                 let note = match state.background_tasks {
                                     0 => "Claude passe à ton message suivant…".to_string(),
-                                    1 => "Claude attend une tâche de fond — Stop pour l'arrêter".to_string(),
-                                    n => format!("Claude attend {n} tâches de fond — Stop pour les arrêter"),
+                                    1 => "Claude attend une tâche de fond, Stop l'arrête".to_string(),
+                                    n => format!("Claude attend {n} tâches de fond, Stop les arrête"),
                                 };
                                 events.push(json!({"kind": "heartbeat", "note": note}));
                             } else {
@@ -1538,7 +1500,7 @@ impl Provider for ClaudeProvider {
                     }
                     Err(e) => {
                         ok = false;
-                        err_msg = Some(format!("read claude stdout: {e}"));
+                        err_msg = Some(format!("La sortie de Claude Code est illisible : {e}"));
                         break;
                     }
                 }
@@ -1560,21 +1522,18 @@ impl Provider for ClaudeProvider {
                 for ev in flush {
                     on_event(ev);
                 }
-                let minutes = self.idle.as_secs() / 60;
-                on_event(json!({
-                    "kind": "error",
-                    "message": format!("Claude muet depuis {minutes} min — tour interrompu"),
-                }));
+                let message = silent("Claude Code", self.idle);
+                on_event(json!({"kind": "error", "message": message}));
                 state.saw_terminal = true;
                 ok = false;
-                err_msg = Some("timeout".into());
+                err_msg = Some(message);
             }
         }
 
         // EOF ne garantit pas que le processus soit sorti. Le laisser
         // joignable par Stop, sans attendre sa sortie sous le verrou global.
         // Un ancien tour ne doit jamais récolter le processus de son remplaçant.
-        self.reap_after_eof(&thread_id, pid).await;
+        let status = self.reap_after_eof(&thread_id, pid).await;
         if let Ok(taches) = permissions_en_attente.lock() {
             for tache in taches.iter() {
                 tache.abort();
@@ -1593,17 +1552,15 @@ impl Provider for ClaudeProvider {
             }
             // Un kill (Stop, steer) fait sortir la boucle par EOF AVANT le
             // re-test d'is_cancelled en tête de boucle : sans ce test-ci, une
-            // interruption volontaire s'affichait comme un échec « session
-            // terminée sans résultat » (Thierry 2026-08-23).
+            // interruption volontaire s'affichait comme un échec (Thierry
+            // 2026-08-23).
             let stopped_by_interrupt = self.interrupted.lock().await.remove(&thread_id);
             let message = if is_cancelled() || stopped_by_interrupt {
                 "interrupted".to_string()
+            } else if let Some(said) = err_msg.take().or_else(|| state.usage_limit.take()).or_else(|| state.api_error.take()) {
+                said
             } else {
-                err_msg
-                    .clone()
-                    .or_else(|| state.usage_limit.take())
-                    .or_else(|| state.api_error.take())
-                    .unwrap_or_else(|| "session terminée sans résultat".into())
+                exited("Claude Code", status, &words.read().await)
             };
             err_msg = Some(message.clone());
             on_event(json!({"kind": "error", "message": message}));
@@ -1926,10 +1883,7 @@ fn conversation_introuvable(event: &Value) -> bool {
 }
 
 fn dirs_log() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join("Library/Logs/atelier-studio")
+    atelier_logs::log_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 // Handle ouvert une fois (3 syscalls/ligne sinon) ; rotation à 10 Mo vers
@@ -2482,7 +2436,7 @@ mod interrupt_tests {
 
     /// Un stop direct (interrupt) doit terminer le tour en « interrupted »,
     /// même quand le flag is_cancelled asynchrone n'a pas encore été propagé
-    /// par le watcher 50 ms — vécu : « session terminée sans résultat » sur
+    /// par le watcher 50 ms — vécu : un échec affiché sur
     /// un stop pourtant volontaire (2026-08-24).
     #[tokio::test]
     async fn un_stop_direct_termine_en_interrupted() {
@@ -2572,7 +2526,7 @@ mod interrupt_tests {
         assert_eq!(res.error.as_deref(), Some(if stop {
             "interrupted"
         } else {
-            "session terminée sans résultat"
+            "Claude Code s'est arrêté avant d'avoir fini."
         }));
         assert!(!res.ok);
         // Le tour a donné une trace de vie AVANT toute sortie du CLI (le faux
@@ -2659,7 +2613,10 @@ mod idle_tests {
         let ecoule = debut.elapsed();
 
         assert!(!res.ok);
-        assert_eq!(res.error.as_deref(), Some("timeout"));
+        assert_eq!(
+            res.error.as_deref(),
+            Some("Claude Code n'a donné aucun signe de vie pendant 3 s, Atelier a arrêté sa réponse.")
+        );
         assert_eq!(
             res.session_id.as_deref(),
             Some("0199aaaa-bbbb-4ccc-8ddd-eeeeffff0000"),
@@ -2671,11 +2628,8 @@ mod idle_tests {
         );
         let events = events_seen.lock().unwrap();
         assert!(
-            events
-                .iter()
-                .any(|v| v["kind"] == "error"
-                    && v["message"].as_str().unwrap_or("").contains("muet")),
-            "aucun événement error muet parmi {events:?}"
+            events.iter().any(|v| v["kind"] == "error" && v["message"].as_str() == res.error.as_deref()),
+            "aucun événement error parmi {events:?}"
         );
 
         // Pas de process orphelin : le shell parent est mort, et son enfant
@@ -3029,17 +2983,9 @@ mod session_vivante_tests {
         assert_eq!(appels[0].1["tool_name"], "Write");
         assert_eq!(appels[0].1["tool_use_id"], "toolu_1");
 
-        // L'attente est occupée : sans note, le chrono tourne nu (le CLI est
-        // MUET tant qu'il attend la réponse).
+        // La carte dit déjà ce qui attend : pas de note en double.
         let events = vus.lock().unwrap();
-        assert!(
-            events.iter().any(|v| v["kind"] == "heartbeat"
-                && v["note"]
-                    .as_str()
-                    .unwrap_or("")
-                    .contains("En attente de ta permission")),
-            "aucune note d'attente : {events:?}"
-        );
+        assert!(!events.iter().any(|v| v["note"].as_str().is_some_and(|n| n.contains("permission"))), "{events:?}");
     }
 
     /// Sans interface interactive (`on_interaction: None`), la demande est
@@ -3248,7 +3194,7 @@ mod session_vivante_tests {
         assert_eq!(dones.len(), 1, "{events:?}");
         assert_eq!(dones[0]["result"], "fini après la tâche");
         assert!(events.iter().any(|v| v["kind"] == "heartbeat"
-            && v["note"].as_str().is_some_and(|n| n.contains("tâche de fond"))));
+            && v["note"] == "Claude attend une tâche de fond, Stop l'arrête"));
     }
 
     /// Tâche ambiante (rêve, mémoire automatique) vivante au `result` : ce

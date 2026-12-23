@@ -461,8 +461,8 @@ export const claudeObservedLive: StreamReplayFixture = {
   events: claudeObservedLiveEvents,
   frames: frameAt(claudeObservedLiveEvents, 2, 5, 8, 12),
   checkpoints: [
-    { after: 2, label: "heartbeat waiting is ephemeral", phase: "prework", activeState: "thinking", statusKind: "thinking" },
-    { after: 5, label: "Claude narration is streaming", phase: "prework", activeState: "thinking", statusKind: "thinking" },
+    { after: 2, label: "heartbeat waiting is ephemeral", phase: "prework", activeState: "thinking", statusKind: "processing" },
+    { after: 5, label: "Claude narration is streaming", phase: "prework", activeState: "thinking", statusKind: "processing" },
     { after: 7, label: "Read starts after drafting", phase: "prework", activeState: "activity", statusKind: "action" },
     { after: 10, label: "Claude resumes final streaming", phase: "final_answer", activeState: "answering", statusKind: "writing" },
     { after: 12, label: "Claude done", phase: "completed", activeState: null },

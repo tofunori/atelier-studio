@@ -4,6 +4,7 @@
 
 use crate::codex_parse::{map_turn_notification, TurnMapState};
 use crate::codex_rpc::ThreadConnection;
+use crate::failure_text::no_reply;
 use crate::codex_supervision::{
     legacy_completion_turn, notification_turn_id, reconcile_native_turn, recover_legacy_completion, CompletionHint,
 };
@@ -384,7 +385,7 @@ impl Turn {
         let suivi = match depart {
             Some(depart) => self.ouvrir(connection, depart).await,
             // Morte avant qu'on la suive, elle n'a plus rien à dire.
-            None if connection.is_closed() => Err("codex app-server terminé".into()),
+            None if connection.is_closed() => Err(connection.why_closed()),
             None => Ok(()),
         };
         let raison = match suivi {
@@ -398,20 +399,14 @@ impl Turn {
             self.attendre(|etat| etat.fin.is_some()).await;
             return self.etat().fin.clone().unwrap_or((false, Some(raison)));
         }
-        let annule = (self.is_cancelled)();
-        let message = if annule || (self.etat().tourne && !connection.is_closed()) {
-            let arrete = self.arreter(connection, delai).await;
-            if annule && !arrete {
-                (self.on_event)(crate::acp_session::arret_non_confirme("Codex"));
-            }
-            format!("{raison} — {}", if arrete { "arrêt confirmé" } else { "arrêt non confirmé" })
-        } else {
-            raison
-        };
-        let avis = self.etat().map.unsaid_error(&message);
+        let travaille = (self.is_cancelled)() || (self.etat().tourne && !connection.is_closed());
+        if travaille && !self.arreter(connection, delai).await {
+            (self.on_event)(crate::acp_session::arret_non_confirme("Codex"));
+        }
+        let avis = self.etat().map.unsaid_error(&raison);
         avis.into_iter().for_each(|avis| (self.on_event)(avis));
-        (self.on_event)(json!({"kind":"error","message":message}));
-        (false, Some(message))
+        (self.on_event)(json!({"kind":"error","message":raison}));
+        (false, Some(raison))
     }
 
     async fn ouvrir(&self, connection: &ThreadConnection, depart: Value) -> Result<(), String> {
@@ -437,7 +432,7 @@ impl Turn {
                 etat.tourne = etat.map.native_turn_id.is_some() && etat.retenue.is_none();
                 Err(refus)
             }
-            None => Err("Codex turn/start: délai dépassé".into()),
+            None => Err(no_reply("Codex", "turn/start")),
         }
     }
 

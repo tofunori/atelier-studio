@@ -117,10 +117,6 @@ export default function Chat(p: {
   /** Research Home (plan 017) — rendu par la timeline quand threadId est null */
   home?: ResearchHomeBundle | null;
   workingSince: number | null;
-  /** tokens de sortie du tour en cours (heartbeat provider) — ticker Working */
-  liveTokens?: number | null;
-  /** note d'avancement du tour (démarrage MCP) — affichée sous le spinner */
-  liveNote?: string | null;
   commands: { name: string; source: string }[];
   files: string[];
   recentFiles: string[];
@@ -1167,8 +1163,6 @@ export default function Chat(p: {
           events: p.events,
           workingSince: p.workingSince,
           latestTurnSettled: turnViewModels[turnViewModels.length - 1]?.lifecycle.state.kind === "terminal",
-          liveTokens: p.liveTokens ?? null,
-          liveNote: p.liveNote ?? null,
         }}
         rev={rev}
         list={{

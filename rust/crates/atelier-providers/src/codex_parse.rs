@@ -824,7 +824,7 @@ fn image_generation_update(item: &Value, status: &str) -> Value {
         "status": if missing { "failed" } else { status },
         "detail": if missing {
             let prompt = item.get("revisedPrompt").and_then(Value::as_str).unwrap_or("").trim();
-            if prompt.is_empty() { json!(failure) } else { json!(format!("{prompt} — {failure}")) }
+            if prompt.is_empty() { json!(failure) } else { json!(format!("{prompt}\n{failure}")) }
         } else {
             item.get("revisedPrompt").cloned().unwrap_or(Value::Null)
         },

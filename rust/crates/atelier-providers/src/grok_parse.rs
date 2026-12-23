@@ -258,13 +258,11 @@ pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
                 } else {
                     let connected = update.get("connected").and_then(|v| v.as_u64()).unwrap_or(0);
                     vec![json!({"kind":"heartbeat",
-                        "note": format!("MCP {connected}/{total}")})]
+                        "note": format!("Démarre les serveurs MCP : {connected} sur {total}")})]
                 }
             }
-            Some("_x.ai/mcp_initialized") => {
-                let tools = update.get("mcpToolCount").and_then(|v| v.as_u64()).unwrap_or(0);
-                vec![json!({"kind":"heartbeat", "note": format!("MCP prêt · {tools} outils")})]
-            }
+            // Tout est prêt : l'attente annoncée est finie.
+            Some("_x.ai/mcp_initialized") => vec![json!({"kind":"heartbeat", "note": ""})],
             // Un serveur en panne est silencieux autrement : Thierry ne peut
             // pas deviner qu'un MCP a échoué son handshake.
             Some("_x.ai/mcp/server_status") => {
@@ -279,7 +277,7 @@ pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
                     vec![]
                 } else {
                     let reason = update.get("reason").and_then(|v| v.as_str()).unwrap_or(status);
-                    vec![json!({"kind":"heartbeat", "note": format!("MCP {name} : {reason}")})]
+                    vec![json!({"kind":"heartbeat", "note": format!("Serveur MCP {name} en panne : {reason}")})]
                 }
             }
             _ => vec![],
@@ -628,14 +626,14 @@ mod tests {
             &mut ctx,
         );
         assert_eq!(progress[0]["kind"], "heartbeat");
-        assert_eq!(progress[0]["note"], "MCP 7/23");
+        assert_eq!(progress[0]["note"], "Démarre les serveurs MCP : 7 sur 23");
 
         let ready = map_session_update(
             &json!({"sessionUpdate":"x_mcp_progress","phase":"_x.ai/mcp_initialized",
                 "mcpToolCount":225,"elapsedMs":798}),
             &mut ctx,
         );
-        assert_eq!(ready[0]["note"], "MCP prêt · 225 outils");
+        assert_eq!(ready[0]["note"], "", "tout est prêt : plus rien à attendre");
 
         // Un serveur en panne doit se voir : sinon l'échec est muet.
         let failed = map_session_update(
@@ -643,7 +641,7 @@ mod tests {
                 "name":"plan","status":"unavailable","reason":"handshake_failed"}),
             &mut ctx,
         );
-        assert_eq!(failed[0]["note"], "MCP plan : handshake_failed");
+        assert_eq!(failed[0]["note"], "Serveur MCP plan en panne : handshake_failed");
 
         // Un serveur sain n'a rien à dire — Grok émet un statut par serveur ET
         // par transition, les relayer noierait le compteur.
@@ -664,7 +662,7 @@ mod tests {
                     "name":"open-knowledge","status":"restart_failed"}),
                 &mut ctx,
             )[0]["note"],
-            "MCP open-knowledge : restart_failed"
+            "Serveur MCP open-knowledge en panne : restart_failed"
         );
     }
 

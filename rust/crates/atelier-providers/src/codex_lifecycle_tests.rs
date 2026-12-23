@@ -198,7 +198,7 @@ async fn silent_in_progress_turn_is_not_interrupted_until_explicit_cancel() {
     cancelled.store(true, Ordering::SeqCst);
     let result = tokio::time::timeout(Duration::from_secs(1), send).await.unwrap().unwrap();
     assert!(!result.ok);
-    assert!(result.error.unwrap().contains("annulation demandée — arrêt confirmé"));
+    assert_eq!(result.error.as_deref(), Some("annulation demandée"));
     assert_eq!(interrupts(&fake), 1);
     let events = events.lock().unwrap();
     let terminals: Vec<_> = events
@@ -206,7 +206,8 @@ async fn silent_in_progress_turn_is_not_interrupted_until_explicit_cancel() {
         .filter(|e| e["kind"] == "error" || e["kind"] == "done")
         .collect();
     assert_eq!(terminals.len(), 1);
-    assert!(terminals[0]["message"].as_str().unwrap().contains("arrêt confirmé"));
+    assert_eq!(terminals[0]["message"], "annulation demandée");
+    assert!(!events.iter().any(|e| e["name"] == "__notice"), "l'arrêt est confirmé : rien à signaler");
     assert!(provider.active.lock().unwrap().is_empty());
 }
 
@@ -262,7 +263,7 @@ async fn interrupt_ack_without_terminal_never_claims_a_confirmed_stop() {
         cancelled.store(true, Ordering::SeqCst);
         let result = send.await.unwrap();
         assert!(!result.ok);
-        assert!(result.error.unwrap().contains("arrêt non confirmé"));
+        assert_eq!(result.error.as_deref(), Some("annulation demandée"));
         assert!(start.elapsed() < Duration::from_secs(3));
         assert_eq!(interrupts(&fake), 1);
         let events = events.lock().unwrap();
@@ -278,9 +279,7 @@ async fn missing_start_ack_interrupts_the_turn_identified_by_notification() {
         .send(request(Arc::default(), Arc::default(), Arc::default()))
         .await;
     assert!(!result.ok);
-    let error = result.error.unwrap();
-    assert!(error.contains("turn/start: délai dépassé"), "{error}");
-    assert!(error.contains("arrêt confirmé"));
+    assert_eq!(result.error.as_deref(), Some("Codex n'a pas répondu à temps (turn/start)."));
     assert_eq!(interrupts(&fake), 1);
 }
 #[tokio::test]
@@ -303,10 +302,7 @@ async fn cancellation_during_start_ack_wait_is_bounded_and_cleans_up() {
         .await
         .unwrap()
         .unwrap();
-    assert!(result
-        .error
-        .unwrap()
-        .contains("annulation demandée — arrêt confirmé"));
+    assert_eq!(result.error.as_deref(), Some("annulation demandée"));
     assert!(provider.active.lock().unwrap().is_empty());
     assert_eq!(interrupts(&fake), 1);
 }
@@ -381,7 +377,8 @@ async fn transport_failure_during_interrupt_cannot_confirm_native_stop() {
     let provider = Arc::new(provider(&fake));
     let cancelled = Arc::new(AtomicBool::new(false));
     let p = provider.clone();
-    let req = request(Arc::default(), Arc::default(), cancelled.clone());
+    let events: Arc<StdMutex<Vec<Value>>> = Arc::default();
+    let req = request(events.clone(), Arc::default(), cancelled.clone());
     let send = tokio::spawn(async move {
         p.send(req).await
     });
@@ -402,7 +399,8 @@ async fn transport_failure_during_interrupt_cannot_confirm_native_stop() {
     .unwrap();
     provider.server.fail_for_test();
     let result = send.await.unwrap();
-    assert!(result.error.unwrap().contains("arrêt non confirmé"));
+    assert_eq!(result.error.as_deref(), Some("annulation demandée"));
+    assert!(events.lock().unwrap().iter().any(|e| e["name"] == "__notice"), "l'arrêt n'est pas confirmé : il se signale");
 }
 
 #[tokio::test]
@@ -832,7 +830,8 @@ async fn stop_arrete_la_poursuite_et_met_l_objectif_en_pause() {
         attends(mode, || textes(&events).len() == avant).await;
         cancelled.store(true, Ordering::SeqCst);
         let result = send.await.unwrap();
-        assert!(result.error.as_deref().is_some_and(|e| e.contains("arrêt confirmé")), "{mode}: {result:?}");
+        assert_eq!(result.error.as_deref(), Some("annulation demandée"), "{mode}");
+        assert!(!events.lock().unwrap().iter().any(|e| e["name"] == "__notice"), "{mode}");
         assert_eq!((pauses(&fake), interrupts(&fake)), (1, 1), "{mode}");
         let arret = fake.requests().into_iter().find(|r| r["method"] == "turn/interrupt").unwrap();
         assert_eq!(arret["params"]["turnId"], "suite", "{mode}");
@@ -874,7 +873,7 @@ async fn la_fin_tardive_d_un_ancien_tour_ne_ferme_pas_le_nouveau() {
 /// tout de suite et dans ses mots.
 #[tokio::test]
 async fn un_depart_refuse_ou_un_codex_mort_se_disent_sans_attendre() {
-    for (mode, attendu) in [("depart-refuse", "modèle inconnu"), ("meurt", "codex app-server terminé")] {
+    for (mode, attendu) in [("depart-refuse", "modèle inconnu"), ("meurt", "Codex s'est arrêté avant d'avoir fini (code 1).")] {
         let fake = FakeCodex::new(mode);
         let mut provider = provider(&fake);
         provider.stop_wait = Duration::from_secs(3);
@@ -897,8 +896,11 @@ fn annonces(provider: &CodexProvider) -> Arc<StdMutex<Vec<(String, Value)>>> {
 fn tours_seuls(annonces: &StdMutex<Vec<(String, Value)>>) -> Vec<Value> {
     annonces.lock().unwrap().iter().filter(|(id, event)| id == "ui" && event["kind"] == "native_turn").map(|(_, e)| e.clone()).collect()
 }
+/// Ce qu'Atelier demande à Codex. Relire l'état d'un tour silencieux n'en fait
+/// pas partie : une machine lente suffit à le provoquer.
 fn demandes(fake: &FakeCodex) -> Vec<String> {
-    fake.requests().iter().filter_map(|r| r["method"].as_str()).filter(|m| !m.starts_with("initialize")).map(str::to_string).collect()
+    fake.requests().iter().filter_map(|r| r["method"].as_str())
+        .filter(|m| !m.starts_with("initialize") && *m != "thread/read").map(str::to_string).collect()
 }
 fn commande(suite: Value) -> Value {
     let mut params = json!({"threadId":"ui","sessionId":"native","projectRoot":"/tmp","permissionMode":"default"});

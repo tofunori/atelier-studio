@@ -130,8 +130,9 @@ for line in sys.stdin:
         objectif['status'] = p.get('status') or 'active'
         reply(req, {'goal': objectif})
         note('thread/goal/updated', goal=objectif)
-        # La suite était déjà décidée quand la pause est arrivée.
-        if mode == 'objectif-creux': threading.Timer(.05, enchaine).start()
+        # La suite était déjà décidée quand la pause est arrivée : elle la suit de
+        # près, quelle que soit la charge de la machine.
+        if mode == 'objectif-creux': enchaine()
     elif method == 'turn/steer' and mode.startswith('objectif'):
         if natif is None: emit({'id': req['id'], 'error': {'message': 'no active turn to steer'}})
         elif p['expectedTurnId'] != natif: emit({'id': req['id'], 'error': {'message': 'expected active turn id `x` but found `' + natif + '`'}})

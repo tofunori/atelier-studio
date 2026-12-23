@@ -10,6 +10,7 @@ use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
 use crate::acp_session::{self, arret_non_confirme, Ouverture};
+use crate::failure_text::{empty, silent, unknown_protocol, working_dir};
 use crate::grok_parse::{finish_answered_tools, map_prompt_result_for_model, map_session_update};
 
 use crate::traits::{
@@ -26,6 +27,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
+const LABEL: &str = "Grok";
 const GROK_MIN_VERSION: &str = "0.2.101";
 /// Utilisé seulement tant qu'aucune session ACP ni `grok models` n'a répondu.
 const FALLBACK_MODEL: &str = "grok-4.6";
@@ -75,7 +77,7 @@ impl GrokThreadRuntime {
     fn new(cwd: String) -> Self {
         Self {
             cwd,
-            acp: AcpServer::new("grok"),
+            acp: AcpServer::new(LABEL),
             state: StdMutex::new(GrokRuntimeState::default()),
             turn_lock: Mutex::new(()),
             active_session: StdMutex::new(None),
@@ -170,7 +172,7 @@ impl GrokProvider {
         })
     }
 
-    fn with_command(bin: PathBuf, agent_args: Vec<String>) -> Self {
+    pub(crate) fn with_command(bin: PathBuf, agent_args: Vec<String>) -> Self {
         Self {
             bin,
             agent_args,
@@ -258,10 +260,7 @@ impl GrokProvider {
             )
             .await?;
         if init.protocol_version != 1 {
-            return Err(AcpRpcError::transport(format!(
-                "Grok ACP annonce protocolVersion {} (attendu 1)",
-                init.protocol_version
-            )));
+            return Err(AcpRpcError::transport(unknown_protocol(LABEL, init.protocol_version)));
         }
         // Le catalogue complet (libellés, efforts, modèle courant) est déjà
         // là : l'attendre jusqu'au premier `session/new` afficherait des ids
@@ -511,7 +510,7 @@ impl GrokProvider {
     }
 
     async fn send_acp(&self, req: &SendRequest) -> Result<SendResult, String> {
-        let cwd = request_cwd(&req.project_root);
+        let cwd = working_dir(&req.project_root).await?;
         let runtime = self.runtime_for(&req.thread_id, &cwd).await;
         let _turn = runtime.turn_lock.lock().await;
         runtime.touch();
@@ -641,13 +640,7 @@ impl GrokProvider {
         if fin.fermee {
             runtime.state.lock().unwrap().opened_sessions.remove(&sid);
         }
-        let muet = fin.reponse.is_err();
-        let prompt_result = fin.reponse.unwrap_or_else(|()| {
-            Err(AcpRpcError::transport(format!(
-                "timeout Grok — CLI muet depuis {} (aucun signe de vie), tour interrompu",
-                crate::turn_idle::describe(self.idle)
-            )))
-        });
+        let prompt_result = fin.reponse.unwrap_or_else(|()| Err(AcpRpcError::transport(silent(LABEL, self.idle))));
         last_update.store(now_ms(), Ordering::Relaxed);
         wait_for_quiet(&last_update).await;
         runtime.acp.clear_session_handler(&sid).await;
@@ -664,30 +657,15 @@ impl GrokProvider {
                 }
                 emitter.flush();
                 if fin.incertaine {
-                    (req.on_event)(arret_non_confirme("Grok"));
+                    (req.on_event)(arret_non_confirme(LABEL));
                 }
                 let mut done = map_prompt_result_for_model(&result, selection.model.as_deref());
-                let mut ok = done.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                let stop = result
-                    .get("stopReason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("inconnu");
-                let silent = ok && stop == "end_turn" && !saw_content.load(Ordering::Relaxed);
-                if silent {
-                    ok = false;
+                if result["stopReason"] == "end_turn" && !saw_content.load(Ordering::Relaxed) {
                     done["ok"] = json!(false);
-                    (req.on_event)(json!({
-                        "kind":"error",
-                        "message":"Grok a terminé le tour sans produire de contenu. Réessaie ou lance /compact."
-                    }));
+                    done["result"] = json!(empty(LABEL));
                 }
-                let error = if ok {
-                    None
-                } else if silent {
-                    Some("tour Grok vide (end_turn sans contenu)".to_string())
-                } else {
-                    done["result"].as_str().map(str::to_string)
-                };
+                let ok = done["ok"] == true;
+                let error = done["result"].as_str().filter(|_| !ok).map(str::to_string);
                 (req.on_event)(done);
                 Ok(SendResult {
                     session_id: Some(sid),
@@ -697,14 +675,12 @@ impl GrokProvider {
             }
             Err(error) => {
                 state.lock().unwrap().1.flush();
-                // Le CLI n'est pas « injoignable » quand il est muet : le
-                // message du filet se suffit.
-                let message = if muet { error.to_string() } else { grok_user_error(&error) };
+                let message = grok_user_error(&error);
                 (req.on_event)(json!({"kind":"error", "message": message}));
                 Ok(SendResult {
                     session_id: Some(sid),
                     ok: false,
-                    error: Some(error.to_string()),
+                    error: Some(message),
                 })
             }
         }
@@ -762,7 +738,7 @@ impl Provider for GrokProvider {
     }
 
     fn label(&self) -> &str {
-        "Grok"
+        LABEL
     }
 
     fn caps(&self) -> ProviderCaps {
@@ -906,14 +882,7 @@ impl Provider for GrokProvider {
     async fn send(&self, req: SendRequest) -> SendResult {
         match self.send_acp(&req).await {
             Ok(result) => result,
-            Err(message) => {
-                (req.on_event)(json!({"kind":"error", "message": message}));
-                SendResult {
-                    session_id: req.session_id.clone(),
-                    ok: false,
-                    error: Some(message),
-                }
-            }
+            Err(message) => req.refuse(message),
         }
     }
 
@@ -1031,7 +1000,7 @@ impl Provider for GrokProvider {
             }
         }
         let cwd = request_cwd("");
-        let server = AcpServer::new("grok-setup");
+        let server = AcpServer::new(LABEL);
         let init = server
             .ensure_in(
                 &self.bin,
@@ -1142,8 +1111,7 @@ async fn authenticate(acp: &AcpServer, init: &AcpInitializeResult) -> Result<(),
     } else {
         return Err(AcpRpcError {
             code: Some(-32000),
-            message: "aucune authentification Grok headless disponible — exécute `grok login`"
-                .into(),
+            message: "aucune connexion à Grok enregistrée, lance `grok login`".into(),
             data: None,
             transport: false,
         });
@@ -1679,23 +1647,21 @@ fn compare_versions(left: &str, right: &str) -> i64 {
 
 fn grok_user_error(error: &AcpRpcError) -> String {
     if error.is_auth_required() {
-        "Connexion Grok requise — exécute `grok login` dans un terminal, puis renvoie ton message."
-            .into()
-    } else if error.transport {
-        format!("Grok ACP injoignable : {error}")
-    } else {
-        // Le CLI renvoie souvent un `-32603 Internal error` NU : la cause
-        // réelle (crédits épuisés, 401, contexte incompactable) ne vit que
-        // dans `data` ou dans son journal. Sans elle, le chat n'affichait
-        // qu'un code opaque, impossible à actionner.
-        let detail = acp_data_detail(error.data.as_ref()).or_else(grok_last_cli_error);
-        match detail {
-            Some(detail) => {
-                let conseil = grok_error_hint(&detail).unwrap_or("");
-                format!("Grok ACP : {error} — {detail}{conseil}")
-            }
-            None => format!("Grok ACP : {error}"),
-        }
+        return LOGIN.into();
+    }
+    if error.transport {
+        return error.told_by(LABEL);
+    }
+    // Le CLI renvoie souvent un `-32603 Internal error` NU : la cause
+    // réelle (crédits épuisés, 401, contexte incompactable) ne vit que
+    // dans `data` ou dans son journal. Sans elle, le chat n'affichait
+    // qu'un code opaque, impossible à actionner.
+    match acp_data_detail(error.data.as_ref()).or_else(grok_last_cli_error) {
+        Some(detail) => match grok_error_hint(&detail) {
+            Some(phrase) => format!("{phrase}\n{detail}\n{error}"),
+            None => format!("{LABEL} : {detail}\n{error}"),
+        },
+        None => error.told_by(LABEL),
     }
 }
 
@@ -1713,7 +1679,9 @@ fn acp_data_detail(data: Option<&Value>) -> Option<String> {
     None
 }
 
-/// Conseil actionnable pour les causes que le CLI ne réessaie pas.
+const LOGIN: &str = "Connexion à Grok requise : lance `grok login` dans un terminal, puis renvoie ton message.";
+
+/// Ce que la personne peut faire, pour les causes que le CLI ne réessaie pas.
 fn grok_error_hint(detail: &str) -> Option<&'static str> {
     let bas = detail.to_lowercase();
     if bas.contains("balance exhausted")
@@ -1721,14 +1689,14 @@ fn grok_error_hint(detail: &str) -> Option<&'static str> {
         || bas.contains("spending limit")
         || bas.contains("402")
     {
-        Some(". Crédit Grok épuisé : recharge le compte, le CLI ne réessaiera pas.")
+        Some("Ton crédit Grok est épuisé : recharge ton compte, puis renvoie ton message.")
     } else if bas.contains("too large to compact") || bas.contains("can't be summarized") {
-        Some(". La conversation ne peut plus être compactée : démarre-en une nouvelle.")
+        Some("Ce chat est trop long pour être compacté : commence un autre chat.")
     } else if bas.contains("401") || bas.contains("unauthorized") || bas.contains("re-authenticate")
     {
-        Some(". Exécute `grok login`, puis renvoie ton message.")
+        Some(LOGIN)
     } else if bas.contains("rate limit") {
-        Some(". Limite de débit atteinte : attends un instant puis réessaie.")
+        Some("Grok a reçu trop de demandes : attends un instant, puis renvoie ton message.")
     } else {
         None
     }
@@ -2187,7 +2155,7 @@ mod tests {
         assert!(cause.contains("usage balance exhausted"));
         assert_eq!(
             grok_error_hint(&cause),
-            Some(". Crédit Grok épuisé : recharge le compte, le CLI ne réessaiera pas.")
+            Some("Ton crédit Grok est épuisé : recharge ton compte, puis renvoie ton message.")
         );
 
         // Trop vieux : on préfère un code nu à une cause d'il y a une heure.
@@ -2210,9 +2178,11 @@ mod tests {
             transport: false,
         };
         let rendu = grok_user_error(&erreur);
-        assert!(rendu.contains("Internal error (code -32603)"), "{rendu}");
-        assert!(rendu.contains("too large to compact"), "{rendu}");
-        assert!(rendu.contains("démarre-en une nouvelle"), "{rendu}");
+        assert_eq!(
+            rendu,
+            "Ce chat est trop long pour être compacté : commence un autre chat.\n\
+             this conversation is too large to compact.\nInternal error (code -32603)"
+        );
 
         // Une auth manquante garde son message dédié, sans détail parasite.
         let auth = AcpRpcError {
@@ -2343,7 +2313,7 @@ mod tests {
         assert!(!result.ok, "{result:?}");
         let (_, erreurs) = texte_et_erreurs(&events.lock().unwrap());
         assert!(
-            erreurs.iter().any(|m| m.contains("timeout Grok") && m.contains("muet depuis 1 s") && !m.contains("injoignable")),
+            erreurs.iter().any(|m| m.starts_with("Grok n'a donné aucun signe de vie pendant 1 s")),
             "{erreurs:?}"
         );
     }

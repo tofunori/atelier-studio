@@ -50,7 +50,7 @@ fn borne(s: &str, max: usize) -> String {
 
 /// Retire les séquences ANSI (le CLI prévient que `decision_reason` peut en
 /// porter) et les autres caractères de contrôle, sauf le saut de ligne.
-fn sans_ansi(s: &str) -> String {
+pub(crate) fn sans_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {

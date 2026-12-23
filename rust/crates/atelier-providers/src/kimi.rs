@@ -20,8 +20,8 @@ use crate::acp_session::{
     option_current_value, option_values, remember_config_snapshot, ConfigCache, Ouverture,
     SessionBook,
 };
+use crate::failure_text::{empty, no_images, silent, unknown_protocol, working_dir};
 use crate::kimi_map::{map_kimi_prompt_result, map_kimi_session_update};
-
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, Provider, ProviderCaps,
     SendRequest, SendResult,
@@ -33,6 +33,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
+
+pub(crate) const LABEL: &str = "Kimi Code";
 
 // Filet anti-CLI-figé : le même que claude.rs et codex.rs (`turn_idle`).
 // Un CLI kimi-code figé (vivant, muet) ne doit jamais laisser un tour sans
@@ -73,11 +75,11 @@ impl KimiProvider {
     }
 
     /// Constructeur direct (tests : `node fake_kimi_acp.mts <mode>`).
-    fn with_bin(bin: PathBuf, acp_args: Vec<String>) -> Self {
+    pub(crate) fn with_bin(bin: PathBuf, acp_args: Vec<String>) -> Self {
         Self {
             bin,
             acp_args,
-            acp: AcpServer::new("kimi"),
+            acp: AcpServer::new(LABEL),
             state: StdMutex::new(SessionBook::default()),
             config: Arc::new(StdMutex::new(HashMap::new())),
             commands: Arc::new(StdMutex::new(HashMap::new())),
@@ -318,13 +320,9 @@ pub(crate) fn replay_to_history(updates: &[Value]) -> Vec<Value> {
 /// Message utilisateur actionnable pour une erreur ACP — jamais de repli.
 fn user_error(e: &AcpRpcError) -> String {
     if e.is_auth_required() {
-        "Connexion Kimi requise — exécute `kimi login` dans un terminal, puis renvoie ton message \
-         (Réglages → Providers → Kimi Code)."
-            .into()
-    } else if e.transport {
-        format!("Kimi ACP injoignable : {e}")
+        "Connexion à Kimi requise : lance `kimi login` dans un terminal, puis renvoie ton message.".into()
     } else {
-        format!("Kimi ACP : {e}")
+        e.told_by(LABEL)
     }
 }
 
@@ -582,20 +580,12 @@ impl KimiProvider {
     }
 
     async fn send_acp(&self, req: &SendRequest) -> Result<SendResult, String> {
-        let cwd = if req.project_root.is_empty() {
-            std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
-        } else {
-            req.project_root.clone()
-        };
+        let cwd = working_dir(&req.project_root).await?;
 
         let _tour = self.acp.tour();
         let init = self.ensure_acp().await.map_err(|e| user_error(&e))?;
         if init.protocol_version != 1 {
-            return Err(format!(
-                "Kimi ACP annonce protocolVersion {} (attendu 1) — intégration à mettre à jour \
-                 avant tout envoi.",
-                init.protocol_version
-            ));
+            return Err(unknown_protocol(LABEL, init.protocol_version));
         }
         if let Some(name) = init
             .agent_info
@@ -620,7 +610,7 @@ impl KimiProvider {
                 .and_then(Value::as_bool)
                 != Some(true)
         {
-            return Err("Kimi n'annonce pas la capacité image (promptCapabilities.image).".into());
+            return Err(no_images(LABEL));
         }
 
         let sid = match self.open_session(req, &cwd).await? {
@@ -723,17 +713,15 @@ impl KimiProvider {
         let (ok, error) = match fin.reponse {
             Err(()) => {
                 state.lock().unwrap().1.flush();
-                let message = format!(
-                    "timeout Kimi — CLI muet depuis {} (aucun signe de vie), tour interrompu",
-                    crate::turn_idle::describe(self.idle)
-                );
-                (req.on_event)(json!({"kind": "error", "message": message.clone()}));
+                let message = silent(LABEL, self.idle);
+                (req.on_event)(json!({"kind": "error", "message": message}));
                 (false, Some(message))
             }
             Ok(Err(e)) => {
                 state.lock().unwrap().1.flush();
-                (req.on_event)(json!({"kind": "error", "message": user_error(&e)}));
-                (false, Some(e.to_string()))
+                let message = user_error(&e);
+                (req.on_event)(json!({"kind": "error", "message": message}));
+                (false, Some(message))
             }
             Ok(Ok(result)) => {
                 let mut done = {
@@ -741,50 +729,23 @@ impl KimiProvider {
                     let (ctx, emitter) = &mut *guard;
                     emitter.flush();
                     if fin.incertaine {
-                        (req.on_event)(arret_non_confirme("Kimi"));
+                        (req.on_event)(arret_non_confirme(LABEL));
                     }
                     map_kimi_prompt_result(&result, ctx)
                 };
-                let mut ok = done.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                let stop = result
-                    .get("stopReason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("stopReason inconnu");
-                let silent_failure = ok
-                    && stop == "end_turn"
-                    && !saw_content.load(std::sync::atomic::Ordering::Relaxed);
-                if silent_failure {
+                if result["stopReason"] == "end_turn" && !saw_content.load(std::sync::atomic::Ordering::Relaxed) {
                     done["ok"] = json!(false);
-                    ok = false;
-                    let message = match kimi_last_cli_error(&sid) {
+                    done["result"] = json!(match kimi_last_cli_error(&sid) {
+                        // La taille de la requête en octets, pas la fenêtre du modèle.
                         Some(detail) if detail.to_lowercase().contains("exceeds limit") => format!(
-                            "Kimi a terminé le tour sans répondre — erreur avalée par le CLI : \
-                             « {detail} ». C'est la limite de TAILLE DE REQUÊTE du serveur kimi-code \
-                             (octets), pas ta fenêtre de contexte du modèle. Lance la commande \
-                             « compact » de Kimi ou démarre une nouvelle conversation."
+                            "{LABEL} n'a rien répondu : ce chat dépasse la taille qu'il accepte. Lance /compact ou commence un autre chat.\n{detail}"
                         ),
-                        Some(detail) => format!(
-                            "Kimi a terminé le tour sans répondre — erreur avalée par le CLI : \
-                             « {detail} ». Réessaie, lance « compact », ou démarre une nouvelle \
-                             conversation."
-                        ),
-                        None => "Kimi a terminé le tour sans produire de réponse — échec silencieux \
-                             du CLI. Réessaie, lance la commande « compact » de Kimi, ou démarre une \
-                             nouvelle conversation (détail : ~/.kimi-code/sessions/<session>/logs/kimi-code.log)."
-                            .to_string(),
-                    };
-                    (req.on_event)(json!({"kind": "error", "message": message}));
+                        Some(detail) => format!("{}\n{detail}", empty(LABEL)),
+                        None => empty(LABEL),
+                    });
                 }
-                let error = if ok {
-                    None
-                } else if silent_failure {
-                    Some(
-                        "tour Kimi vide (end_turn sans contenu) — échec silencieux du CLI"
-                            .to_string(),
-                    )
-                } else {
-                    done["result"].as_str().map(str::to_string)
-                };
+                let ok = done["ok"] == true;
+                let error = done["result"].as_str().filter(|_| !ok).map(str::to_string);
                 (req.on_event)(done);
                 (ok, error)
             }
@@ -804,7 +765,7 @@ impl Provider for KimiProvider {
         "kimi"
     }
     fn label(&self) -> &str {
-        "Kimi Code"
+        LABEL
     }
     fn caps(&self) -> ProviderCaps {
         ProviderCaps {
@@ -829,15 +790,8 @@ impl Provider for KimiProvider {
     async fn send(&self, req: SendRequest) -> SendResult {
         match self.send_acp(&req).await {
             Ok(r) => r,
-            Err(message) => {
-                // Jamais de repli vers un autre harnais (décision 1).
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                SendResult {
-                    session_id: req.session_id.clone(),
-                    ok: false,
-                    error: Some(message),
-                }
-            }
+            // Jamais de repli vers un autre harnais (décision 1).
+            Err(message) => req.refuse(message),
         }
     }
 
@@ -1176,7 +1130,7 @@ mod tests {
             turn_id: "turn-1".into(),
             prompt: prompt.into(),
             inputs: None,
-            project_root: "/tmp/fake-kimi-proj".into(),
+            project_root: "/tmp".into(),
             session_id: None,
             model: None,
             effort: None,
@@ -1225,11 +1179,13 @@ mod tests {
         assert!(!out.result.ok);
         let errs = out.errors();
         assert!(
-            errs.iter().any(|m| m.contains("compact")),
-            "erreur actionnable attendue, reçu: {errs:?}"
+            errs.is_empty(),
+            "une seule fin attendue, reçu: {errs:?}"
         );
         let done = out.done().expect("done");
         assert_eq!(done["ok"], false);
+        assert!(done["result"].as_str().unwrap().starts_with("Kimi Code n'a rien répondu."), "{done}");
+        assert_eq!(out.result.error.as_deref(), done["result"].as_str());
     }
 
     /// Régression (filet Codex répliqué) : un CLI kimi-code FIGÉ — vivant,
@@ -1247,7 +1203,7 @@ mod tests {
         let out = run_turn(&p, "[hang] question", None, None, None, None, None).await;
         assert!(!out.result.ok, "le tour figé doit échouer: {:?}", out.result);
         assert!(
-            out.errors().iter().any(|m| m.contains("timeout Kimi")),
+            out.errors().iter().any(|m| m.contains("aucun signe de vie pendant 1 s")),
             "erreur de timeout attendue, reçu: {:?}",
             out.errors()
         );
@@ -1512,7 +1468,7 @@ mod tests {
             turn_id: "turn-1".into(),
             prompt: prompt.into(),
             inputs: None,
-            project_root: "/tmp/fake-kimi-proj".into(),
+            project_root: "/tmp".into(),
             session_id,
             model: None,
             effort: None,
@@ -1803,7 +1759,7 @@ mod tests {
                 json!({"type":"text","text":"regarde [image]"}),
                 json!({"type":"local_image","path": png.to_str().unwrap()}),
             ]),
-            project_root: "/tmp/fake-kimi-proj".into(),
+            project_root: "/tmp".into(),
             session_id: None,
             model: None,
             effort: None,

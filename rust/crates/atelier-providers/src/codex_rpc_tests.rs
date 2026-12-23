@@ -108,7 +108,7 @@ async fn failed_initialization_can_retry_with_a_fresh_process() {
 async fn initialization_timeout_closes_unready_connection_and_recovers() {
     let fake = FakeCodex::new("init-hang");
     let server = fake.server();
-    assert!(server.ensure().await.unwrap_err().contains("délai dépassé"));
+    assert!(server.ensure().await.unwrap_err().contains("n'a pas répondu à temps"));
     let old = server.current().unwrap();
     assert!(old.is_closed());
     assert!(old.state.lock().unwrap().pending.is_empty());
@@ -131,7 +131,7 @@ async fn expired_request_is_removed_and_late_reply_cannot_complete_another_reque
         .request("late", json!({}))
         .await
         .unwrap_err()
-        .contains("délai dépassé"));
+        .contains("n'a pas répondu à temps (late)"));
     assert!(server
         .current()
         .unwrap()
@@ -191,7 +191,7 @@ async fn process_exit_fails_pending_requests_then_allows_recovery() {
     let fake = FakeCodex::new("normal");
     let server = fake.server();
     let error = server.request("exit", json!({})).await.unwrap_err();
-    assert!(error.contains("terminé"), "{error}");
+    assert!(error.starts_with("Codex s'est arrêté avant d'avoir fini"), "{error}");
     assert_eq!(
         server.request("ping", json!({})).await.unwrap()["method"],
         "ping"

@@ -63,9 +63,9 @@ Règles :
 6. Ancien événement sans metadata = lisible en `origin:"legacy-import"` avec
    identité synthétique stable ; ne fait jamais planter un historique.
 7. Durables : `user`, `text`, `thinking`, `tool_update`, `edit`, `todos`, `goal`,
-   `interaction`, `usage`, `done`, `error`. Éphémères (durable:false possibles) :
-   `delta`, `thinking_delta`, `thinking_live`, `stream_set`, `streaming`,
-   `started`, `heartbeat`, `activity`.
+   `interaction`, `done`, `error`. Éphémères (durable:false possibles) :
+   `delta`, `thinking_delta`, `thinking_live`, `stream_set`, `thinking_set`,
+   `streaming`, `started`, `heartbeat`, `drafting`, `usage`.
 
 ## Événement interactif générique
 
@@ -192,6 +192,27 @@ d'abord ses outils, et les sous-agents de Claude, en `interrupted`
 (`HarnessThread::terminal`). Après une réussite, seul Codex peut laisser une
 commande ou un sous-agent au travail : son issue reste inconnue.
 
+### l'échec se dit (2026-12-23)
+
+Une même cause, les mêmes mots chez les six agents
+(`atelier-providers/src/failure_text.rs`, vérifié par `failure_tests.rs`). La
+première ligne est la phrase à lire, avec ce que la personne peut faire ; ce qui
+suit un saut de ligne est le détail technique, replié par l'interface.
+
+| Cause | Phrase |
+|---|---|
+| programme absent | `not_started` : où l'installer, puis « Revérifier » |
+| dossier du projet disparu | `working_dir`, vérifié avant de lancer l'agent : un programme lancé dans un dossier absent passe pour introuvable |
+| sorti sans finir | `exited` : son code ou le signal, puis ses derniers mots |
+| muet, ou demande sans réponse | `silent`, `no_reply` |
+| fini sans rien dire | `empty` |
+| connexion à refaire | la commande à lancer (`grok login`, `kimi login`…) |
+
+« Ses derniers mots » (`LastWords`) = au plus 12 lignes de 300 caractères, dites
+dans les 5 dernières secondes sur sa sortie d'erreur, clés masquées, lues
+seulement quand il est sorti sans finir. Le reste de cette sortie ne va ni au
+fil ni au journal.
+
 ### Stop
 
 - `interrupt {threadId, turnId?}` : avec `turnId`, l'ordre ne vaut que pour ce
@@ -256,7 +277,8 @@ Contrat commun `tool_update` : `{id, name, detail?, input?, source?, status
 (running|completed|failed|interrupted), output, exitCode?, truncated?,
 outputLength?, durationMs?}` — identité d'item `(turnId, itemId)`. Bornes :
 sortie 64 KiB (+`truncated`/`outputLength`), input 16 KiB (aperçu) ; jamais
-d'env complet, credentials ou stderr global. Un `tool_use` sans résultat au
+d'env complet, credentials ou stderr global (seule exception : les derniers
+mots d'un agent qui sort sans finir, voir « L'échec se dit »). Un `tool_use` sans résultat au
 terminal passe `interrupted` — jamais running éternel au reload.
 À la relecture, un outil garde la place et l'heure (`startedAt`) de son premier
 état, avec le contenu du dernier.
@@ -291,7 +313,13 @@ jamais journalisé.
 | interrupt | `q.interrupt()` → `result` (ok:false) | `turn/interrupt` → `turn/completed interrupted` → done ok:false | un seul terminal ; interactions pendantes déclinées AVANT |
 | done | message `result` (`subtype==="success"`) | `turn/completed` | terminal unique par turn (harnais) |
 | error | catch/filet `!sawTerminal` | `turn/completed failed` = SEUL terminal ; une notification `error` mid-turn est un diagnostic NON-terminal (classifyCodexError, durcissement post-025) ; filet resetServerState | terminal unique — jamais avant turn/completed |
-| heartbeat | n/a | interval sidecar (5 s) | éphémère, jamais journalisé |
+| heartbeat | `note` : ce que l'agent attend (« Modèle surchargé, nouvel essai 2/10 dans 5 s », « Compacte le contexte ») ; `note:""` l'efface | idem, et un battement sans `note` | éphémère, jamais journalisé |
+| drafting | `{tool, path?}` : l'agent écrit encore les arguments d'un outil | n/a | éphémère, jamais journalisé |
+
+Une note prend la place de l'étiquette de la ligne vivante, jamais celle d'un
+outil en marche. Elle se montre après 200 ms, s'efface au premier événement
+affiché de sa conversation, et se redit à une page qui revient
+(`threadEventStore.ts`, `HarnessThread::redire`).
 
 ### interactions (approval, user input, elicitation)
 

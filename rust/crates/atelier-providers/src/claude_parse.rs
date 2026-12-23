@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 
+use crate::failure_text::exited;
 use crate::retry_note::{retry_note, status_cause};
 use crate::tool_output::{bounded_input, readable, ToolOutput};
 
@@ -118,6 +119,8 @@ pub struct ClaudeStreamState {
     /// le vrai `tool_update` running le remplace ; sert au test pour vérifier
     /// que le drafting ne survit pas à l'arrivée du bloc complet.
     pub drafting_tool: Option<String>,
+    /// Ses arguments déjà reçus, tant qu'on y cherche le fichier qu'il écrit.
+    pub drafting_args: Option<String>,
     pub pending_tools: std::collections::HashMap<String, PendingTool>,
     /// Dernier `system.task_summary.detail` émis — dédup du même détail
     /// consécutif (le CLI le répète parfois tel quel).
@@ -176,6 +179,45 @@ impl ClaudeStreamState {
                 .max((self.current_msg_est_chars / 4) as u64)
                 .max(self.current_msg_thinking_tokens)
     }
+
+    /// Le fichier que l'agent est en train d'écrire, une seule fois, dès que
+    /// son chemin est arrivé en entier.
+    fn fichier_en_redaction(&mut self, ev: &Value) -> Option<String> {
+        let recus = self.drafting_args.as_mut()?;
+        recus.push_str(ev.pointer("/delta/partial_json").and_then(Value::as_str)?);
+        let chemin = chemin_redige(recus);
+        if chemin.is_some() || recus.len() > REDACTION_MAX {
+            self.drafting_args = None;
+        }
+        chemin
+    }
+}
+
+/// Au-delà, le chemin n'est pas au début des arguments : on cesse de le chercher.
+const REDACTION_MAX: usize = 4 * 1024;
+
+/// Le chemin de fichier d'arguments encore incomplets
+/// (`{"file_path":"/p/carte.py","content":"import nu`).
+fn chemin_redige(partiel: &str) -> Option<String> {
+    let mut reste = partiel.trim_start().strip_prefix('{')?;
+    loop {
+        let cle: String = prochaine_valeur(&mut reste)?;
+        reste = reste.trim_start().strip_prefix(':')?;
+        if matches!(cle.as_str(), "file_path" | "notebook_path") {
+            return prochaine_valeur(&mut reste);
+        }
+        prochaine_valeur::<serde::de::IgnoredAny>(&mut reste)?;
+        reste = reste.trim_start().strip_prefix(',')?;
+    }
+}
+
+/// La valeur JSON en tête de `reste`, si elle est entière.
+fn prochaine_valeur<T: serde::de::DeserializeOwned>(reste: &mut &str) -> Option<T> {
+    let mut valeurs = serde_json::Deserializer::from_str(reste).into_iter::<T>();
+    let valeur = valeurs.next()?.ok()?;
+    let fin = valeurs.byte_offset();
+    *reste = &reste[fin..];
+    Some(valeur)
 }
 
 /// Events emitted from one stream-json line (0..N harness payloads).
@@ -239,15 +281,15 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                 state.session_id = Some(sid.to_string());
                 state.session_announced = true;
             }
-            // Occupe l'attente : la session (potentiellement volumineuse en
-            // --resume) vient d'être chargée, la requête part ensuite.
-            out.push(json!({"kind":"heartbeat","note":"session chargée"}));
+            // La session (parfois volumineuse, en --resume) est chargée :
+            // « Claude démarre… » ne vaut plus.
+            out.push(json!({"kind":"heartbeat","note":""}));
         }
-        // « requesting » = la requête est partie, on attend le premier jeton.
-        // C'est LE trou visible des gros tours (13-55 s mesurés 2026-08-24) :
-        // sans note, le chrono tourne nu et le fil paraît bloqué.
+        // La requête est partie, on attend le premier jeton (13-55 s mesurés
+        // sur les gros tours) : l'app le dit d'elle-même quand rien d'autre
+        // n'est annoncé.
         if subtype == "status" && msg.get("status").and_then(|v| v.as_str()) == Some("requesting") {
-            out.push(json!({"kind":"heartbeat","note":"en attente du modèle…"}));
+            out.push(json!({"kind":"heartbeat","note":""}));
         }
         if subtype == "compact_boundary" {
             out.push(json!({"kind":"tool","name":"__compacted"}));
@@ -255,7 +297,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
         // Compaction en cours : le terminal affiche « Compacting… ». Sur un
         // contexte de 1M elle dure, et le chrono nu passait pour un gel.
         if subtype == "status" && msg.get("status").and_then(|v| v.as_str()) == Some("compacting") {
-            out.push(json!({"kind":"heartbeat","note":"compaction de la conversation…"}));
+            out.push(json!({"kind":"heartbeat","note":"Compacte le contexte"}));
         }
         // Réessai de l'API (surcharge, limite de débit) : le terminal affiche
         // « Retrying in Ns · attempt n/m », le fil restait muet.
@@ -299,7 +341,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                     if let Some(id) = id.clone() {
                         state.running_hooks.push((id, nom.clone()));
                     }
-                    out.push(json!({"kind":"heartbeat", "note": format!("hook {nom}")}));
+                    out.push(json!({"kind":"heartbeat", "note": format!("Exécute le hook {nom}")}));
                 }
             } else {
                 let avant = state.running_hooks.len();
@@ -310,7 +352,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                     let note = state
                         .running_hooks
                         .last()
-                        .map(|(_, nom)| format!("hook {nom}"))
+                        .map(|(_, nom)| format!("Exécute le hook {nom}"))
                         .unwrap_or_default();
                     out.push(json!({"kind":"heartbeat", "note": note}));
                 }
@@ -463,7 +505,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                 }
             }
             out.push(
-                json!({"kind":"heartbeat","note": format!("Permission refusée — {tool_name}")}),
+                json!({"kind":"heartbeat","note": format!("Permission refusée : {tool_name}")}),
             );
         }
         // Le CLI suit aussi les commandes de fond (Bash `run_in_background`,
@@ -750,14 +792,14 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
             .any(|cle| info.get(cle).and_then(Value::as_bool) == Some(true));
         let note = if statut.starts_with("allowed") {
             let remise = delai
-                .map(|d| format!(" — remise à zéro dans {d}"))
+                .map(|d| format!(", remise à zéro dans {d}"))
                 .unwrap_or_default();
-            format!("quota Claude bientôt atteint{fenetre}{remise}")
+            format!("Quota Claude bientôt atteint{fenetre}{remise}")
         } else if supplement {
-            format!("quota Claude dépassé{fenetre} — usage supplémentaire en cours")
+            format!("Quota Claude dépassé{fenetre}, usage supplémentaire en cours")
         } else {
             let reprise = delai
-                .map(|d| format!(" — reprise dans {d}"))
+                .map(|d| format!(", reprise dans {d}"))
                 .unwrap_or_default();
             let limite = format!("Limite d'usage Claude atteinte{fenetre}{reprise}");
             state.usage_limit = Some(limite.clone());
@@ -783,9 +825,8 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
         if let Some(ev) = msg.get("event") {
             let et = ev.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if et == "message_start" {
-                // Le stream démarre : la note d'attente (« en attente du
-                // modèle… ») ne doit pas survivre au premier jeton. Note
-                // vide → le frontend remet liveNotes à null.
+                // La réponse commence : l'attente annoncée (nouvel essai,
+                // quota…) est finie.
                 out.push(json!({"kind":"heartbeat","note":""}));
             }
             if et == "content_block_delta" {
@@ -813,6 +854,9 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                         }
                     }
                 }
+                if let Some(chemin) = state.fichier_en_redaction(ev) {
+                    out.push(json!({"kind":"drafting","tool": state.drafting_tool, "path": chemin}));
+                }
                 // ticker throttlé : un heartbeat quand l'estimation avance de ≥ 24 tokens
                 let ticker = state.ticker_tokens();
                 if ticker >= state.last_beat_tokens + 24 {
@@ -832,6 +876,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                     if cbt == "tool_use" {
                         if let Some(name) = cb.get("name").and_then(|v| v.as_str()) {
                             state.drafting_tool = Some(name.to_string());
+                            state.drafting_args = Some(String::new());
                             out.push(json!({"kind":"drafting","tool": name}));
                         }
                     }
@@ -1332,7 +1377,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                         .filter_map(|e| e.as_str())
                         .filter(|e| !e.trim().is_empty())
                         .collect::<Vec<_>>()
-                        .join(" — ")
+                        .join("\n")
                 })
                 .filter(|s| !s.is_empty());
             let message = msg
@@ -1342,7 +1387,10 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                 .map(str::to_string)
                 .or(errors)
                 .or_else(|| state.api_error.take())
-                .unwrap_or_else(|| "claude error".to_string());
+                .unwrap_or_else(|| match subtype {
+                    "" | "success" => exited("Claude Code", None, ""),
+                    _ => format!("Claude Code s'est arrêté avant d'avoir fini ({subtype})."),
+                });
             // Le quota épuisé se dit en clair, avec le délai jusqu'à la reprise.
             let refus_de_quota = msg.get("api_error_status").and_then(Value::as_u64) == Some(429)
                 || message.to_lowercase().contains("limit");
@@ -1859,7 +1907,7 @@ mod tests {
         );
         assert_eq!(fin.last().unwrap()["ok"], false);
         let texte = fin.last().unwrap()["result"].as_str().unwrap();
-        assert_eq!(texte, "Limite d'usage Claude atteinte (fenêtre de 5 h) — reprise dans 30 min");
+        assert_eq!(texte, "Limite d'usage Claude atteinte (fenêtre de 5 h), reprise dans 30 min");
     }
 
     /// Quota dépassé mais couvert par l'usage supplémentaire : le CLI annonce
@@ -1874,7 +1922,7 @@ mod tests {
         let evs = parse_message(&mut state, &annonce);
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0]["kind"], "heartbeat");
-        assert!(evs[0]["note"].as_str().unwrap().contains("usage supplémentaire"));
+        assert_eq!(evs[0]["note"], "Quota Claude dépassé (fenêtre de 5 h), usage supplémentaire en cours");
         let fin = parse_message(
             &mut state,
             &json!({"type":"result","subtype":"success","is_error":false,"result":"Voilà."}),
@@ -1928,9 +1976,7 @@ mod tests {
         );
         assert_eq!(avert.len(), 1);
         assert_eq!(avert[0]["kind"], "heartbeat");
-        let note = avert[0]["note"].as_str().unwrap();
-        assert!(note.contains("7 jours"), "{note}");
-        assert!(note.contains("30 min"), "{note}");
+        assert_eq!(avert[0]["note"], "Quota Claude bientôt atteint (fenêtre de 7 jours), remise à zéro dans 30 min");
     }
 
     /// Claude classe lui-même son tour : « bloqué, en attente de précision ».
@@ -1989,7 +2035,7 @@ mod tests {
         );
         assert!(text_start.iter().all(|e| e["kind"] != "drafting"));
 
-        // 3. Les deltas d'arguments ne re-émettent PAS le drafting.
+        // 3. Les arguments d'une commande n'ajoutent rien.
         let delta = parse_message(
             &mut state,
             &json!({"type":"stream_event","event":{
@@ -2015,49 +2061,59 @@ mod tests {
         assert_eq!(state.drafting_tool, None);
     }
 
-    /// Les hooks tournent invisiblement (69 chez Thierry) : ils occupent
-    /// Le trou visible du tour (13-55 s mesurés, 2026-08-24) est l'attente
-    /// du modèle après `status: requesting` : sans note, le chrono tourne nu
-    /// et le fil paraît bloqué. L'init et le statut occupent l'attente ; le
-    /// début du stream efface la note (sinon « en attente du modèle » resterait
-    /// pendant que le texte coule).
+    /// Écrire un long fichier prend une minute pendant laquelle rien d'autre
+    /// n'arrive : l'attente nomme le fichier dès que son chemin est entier.
     #[test]
-    fn linit_et_le_statut_requesting_occupent_lattente() {
-        let mut state = ClaudeStreamState::default();
-        let init = parse_message(
-            &mut state,
-            &json!({"type":"system","subtype":"init","session_id":"0199aaaa-bbbb-4ccc-8ddd-eeeeffff0000"}),
+    fn le_fichier_en_cours_d_ecriture_se_nomme_une_fois() {
+        let redige = |outil: &str, morceaux: &[&str]| -> Vec<Value> {
+            let mut state = ClaudeStreamState::default();
+            let mut evs = parse_message(&mut state, &json!({"type":"stream_event","event":{
+                "type":"content_block_start","content_block":{"type":"tool_use","id":"t","name":outil,"input":{}}}}));
+            for morceau in morceaux {
+                evs.extend(parse_message(&mut state, &json!({"type":"stream_event","event":{
+                    "type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":morceau}}})));
+            }
+            evs
+        };
+        let annonce = json!({"kind":"drafting","tool":"Write"});
+        assert_eq!(redige("Write", &["", "{\"file_", "path\": \"/p/car"]), [annonce.clone()], "un chemin coupé ne se montre pas");
+        assert_eq!(
+            redige("Write", &["{\"file_path\": \"/p/carte d\\u00e9t\\u00e9.py\"", ", \"content\": \"import", " numpy\"}"]),
+            [annonce.clone(), json!({"kind":"drafting","tool":"Write","path":"/p/carte dété.py"})],
         );
-        assert!(init
-            .iter()
-            .any(|v| v["kind"] == "heartbeat" && v["note"] == "session chargée"));
-
-        let req = parse_message(
-            &mut state,
-            &json!({"type":"system","subtype":"status","status":"requesting"}),
+        // Un autre argument peut venir avant, même s'il parle d'un chemin.
+        assert_eq!(
+            redige("NotebookEdit", &["{\"edit_mode\": \"replace\", \"new_source\": \"{\\\"file_path\\\": 1}\", ", "\"notebook_path\": \"/p/a.ipynb\""])[1..],
+            [json!({"kind":"drafting","tool":"NotebookEdit","path":"/p/a.ipynb"})],
         );
-        assert!(req
-            .iter()
-            .any(|v| v["kind"] == "heartbeat" && v["note"] == "en attente du modèle…"));
-
-        // Un autre statut ne fabrique PAS de note.
-        let autre = parse_message(
-            &mut state,
-            &json!({"type":"system","subtype":"status","status":"idle"}),
-        );
-        assert!(autre.iter().all(|v| v["kind"] != "heartbeat"));
-
-        // Le stream démarre : la note d'attente s'efface (note vide → le
-        // frontend remet liveNotes à null).
-        let start = parse_message(
-            &mut state,
-            &json!({"type":"stream_event","event":{"type":"message_start","message":{}}}),
-        );
-        assert!(start
-            .iter()
-            .any(|v| v["kind"] == "heartbeat" && v["note"] == ""));
+        // Un contenu très long écrit d'abord : on cesse de chercher.
+        let long = "x".repeat(6_000);
+        assert_eq!(redige("Write", &["{\"content\": \"", &long, "\", \"file_path\": \"/p/b.py\"}"]), [annonce]);
+        assert_eq!(redige("Bash", &["{\"command\": \"ls\"}"]).len(), 1);
     }
 
+    /// La session chargée, la requête partie, la réponse commencée : chacune
+    /// clôt l'attente annoncée avant elle (« Claude démarre… », un nouvel
+    /// essai). L'app dit d'elle-même qu'on attend le modèle.
+    #[test]
+    fn chaque_etape_du_tour_efface_l_attente_precedente() {
+        for etape in [
+            json!({"type":"system","subtype":"init","session_id":"0199aaaa-bbbb-4ccc-8ddd-eeeeffff0000"}),
+            json!({"type":"system","subtype":"status","status":"requesting"}),
+            json!({"type":"stream_event","event":{"type":"message_start","message":{}}}),
+        ] {
+            let evs = parse_message(&mut ClaudeStreamState::default(), &etape);
+            assert_eq!(evs, [json!({"kind":"heartbeat","note":""})], "{etape}");
+        }
+        // Un autre statut ne dit rien.
+        let autre = parse_message(
+            &mut ClaudeStreamState::default(),
+            &json!({"type":"system","subtype":"status","status":"idle"}),
+        );
+        assert!(autre.is_empty(), "{autre:?}");
+    }
+
+    /// Les hooks tournent invisiblement (69 chez Thierry) : ils occupent
     /// l'attente, comme le démarrage MCP de Grok.
     #[test]
     fn les_hooks_occupent_lattente() {
@@ -2067,7 +2123,7 @@ mod tests {
             &json!({"type":"system","subtype":"hook_started","hook_event_name":"pre_tool_use"}),
         );
         assert_eq!(note[0]["kind"], "heartbeat");
-        assert_eq!(note[0]["note"], "hook pre_tool_use");
+        assert_eq!(note[0]["note"], "Exécute le hook pre_tool_use");
 
         // Sans nom, pas de note vide dans le fil.
         assert!(parse_message(
@@ -2086,7 +2142,7 @@ mod tests {
         );
         assert_eq!(ev[0]["note"], "Modèle surchargé, nouvel essai 2/10 dans 5 s");
         let ev = parse_line(&mut st, r#"{"type":"system","subtype":"status","status":"compacting"}"#);
-        assert_eq!(ev[0]["note"], "compaction de la conversation…");
+        assert_eq!(ev[0]["note"], "Compacte le contexte");
     }
 
     #[test]
@@ -2493,11 +2549,11 @@ mod tests {
         assert_eq!(e[0]["kind"], "error");
         assert_eq!(
             e[0]["message"],
-            "No conversation found with session ID: 0000 — second"
+            "No conversation found with session ID: 0000\nsecond"
         );
     }
 
-    /// Sans `errors[]` ni `result`, le repli reste le message générique.
+    /// Sans `errors[]` ni `result`, le motif du CLI est tout ce qu'on sait.
     #[test]
     fn sans_errors_ni_result_le_repli_generique_tient() {
         let mut st = ClaudeStreamState::default();
@@ -2506,7 +2562,7 @@ mod tests {
             r#"{"type":"result","subtype":"error_max_turns","is_error":true,"session_id":"x","usage":{}}"#,
         );
         assert_eq!(e[0]["kind"], "error");
-        assert_eq!(e[0]["message"], "claude error");
+        assert_eq!(e[0]["message"], "Claude Code s'est arrêté avant d'avoir fini (error_max_turns).");
     }
 
     // ---- Phase A : signaux natifs inexploités ------------------------------
@@ -2585,7 +2641,7 @@ mod tests {
         );
         assert_eq!(note.len(), 1);
         assert_eq!(note[0]["kind"], "heartbeat");
-        assert_eq!(note[0]["note"], "Permission refusée — Bash");
+        assert_eq!(note[0]["note"], "Permission refusée : Bash");
 
         // tool_result vide → l'output devient le message de refus.
         let e = parse_line(
@@ -2606,7 +2662,7 @@ mod tests {
         );
         assert_eq!(note.len(), 1);
         assert_eq!(note[0]["kind"], "heartbeat");
-        assert_eq!(note[0]["note"], "Permission refusée — Write");
+        assert_eq!(note[0]["note"], "Permission refusée : Write");
     }
 
     /// Une sortie de tool_result NON vide garde la priorité sur le refus.
@@ -2944,7 +3000,7 @@ mod tests {
             &mut st,
             r#"{"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"PostToolUse:Bash","hook_event":"PostToolUse"}"#,
         );
-        assert_eq!(e[0]["note"], "hook PostToolUse:Bash");
+        assert_eq!(e[0]["note"], "Exécute le hook PostToolUse:Bash");
         let e = parse_line(
             &mut st,
             r#"{"type":"system","subtype":"hook_response","hook_id":"h1","hook_name":"PostToolUse:Bash","hook_event":"PostToolUse","output":"ok\navertissement du post-hook\n","stdout":"ok\n","stderr":"avertissement du post-hook\n","exit_code":1,"outcome":"error"}"#,

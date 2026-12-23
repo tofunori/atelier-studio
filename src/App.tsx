@@ -88,9 +88,9 @@ import TopBar from "./components/TopBar";
 import type { Surface } from "./components/surfaces";
 import ThreadChat from "./components/ThreadChat";
 import { createThreadEventStore } from "./lib/threadEventStore";
-import { createLiveTokenStore } from "./lib/liveTokenStore";
 import { useHomeThreadEvents } from "./hooks/useThreadEvents";
 import { type AgentDisplay } from "./components/chat/AgentActivity";
+import { draftingLabel } from "./components/chat/toolPresentation";
 import AtelierPane from "./components/AtelierPane";
 import { LazyBoundary, lazyWithRetry } from "./components/LazyBoundary";
 import { RenderBoundary } from "./components/RenderBoundary";
@@ -407,11 +407,6 @@ export default function App() {
   // révision serveur du dernier agentHistory appliqué par fil
   // d'agent — évite de rematérialiser un transcript inchangé (voir handler)
   const agentHistoryFps = useRef<Map<string, string>>(new Map());
-  // tokens de sortie du tour en cours (heartbeat provider) — ticker Working.
-  // Store externe lu par ThreadChat : un heartbeat ne redessine plus App.
-  const [liveTokenStore] = useState(createLiveTokenStore);
-  // note d'avancement du tour (démarrage MCP Grok) — affichée sous le spinner
-  const [liveNotes, setLiveNotes] = useState<Record<string, string | null>>({});
   const [usageByThread, setUsageByThread] = useState<
     Record<string, { context: number; output: number; cost: number | null; turns: number | null; window?: number | null }>
   >({});
@@ -1632,20 +1627,25 @@ export default function App() {
     cancelRecoverableReadsForSocket,
   } = useRecoverableReads(ws, eventsRef, activeIdRef, activeProjectRef);
 
-  /** Plus rien ne tourne dans ces conversations : chrono, jetons et note
-   *  d'avancement s'effacent. */
+  /** Ce que l'agent attend ou écrit en ce moment, sur la ligne vivante du tour.
+   *  Le texte en route se pose d'abord : appliqué après, il effacerait la note. */
+  function showNote(threadId: string, note: string) {
+    flushStreamEvent(threadId);
+    eventStore.setNote(threadId, note);
+  }
+
+  /** Plus rien ne tourne dans ces conversations : chrono et note d'attente
+   *  s'effacent. */
   function settleRuns(threadIds: string[]) {
     if (!threadIds.length) return;
     for (const id of threadIds) {
       confirmedRunsRef.current.delete(id);
       delete liveTurns.current[id];
-      liveTokenStore.set(id, null);
+      eventStore.setNote(id, null);
     }
-    const settle = <T,>(current: Record<string, T | null>) => threadIds.some((id) => current[id] != null)
+    setWorkingSince((current) => threadIds.some((id) => current[id] != null)
       ? { ...current, ...Object.fromEntries(threadIds.map((id) => [id, null])) }
-      : current;
-    setLiveNotes(settle);
-    setWorkingSince(settle);
+      : current);
   }
 
   /** Première liste des fils sur une connexion : elle dit quels tours vivent
@@ -1963,18 +1963,10 @@ export default function App() {
           notifyThread(msg.threadId, t("signal.paused", { who: name }), t("notify.budget"));
         }
         if (msg.event.kind === "heartbeat") {
-          // signal de vie : maintient l'indicateur "Working" ; tokens = sortie
-          // cumulée du tour quand le provider la fournit (ticker Working)
-          // même objet si l'horloge est déjà posée : pas de rendu d'App
+          // signal de vie : le chrono du tour tourne ; même objet si l'horloge
+          // est déjà posée : pas de rendu d'App
           setWorkingSince((p) => (p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() }));
-          const tokens = msg.event.tokens;
-          if (typeof tokens === "number") liveTokenStore.set(msg.threadId, tokens);
-          // note d'avancement (démarrage MCP Grok) : occupe l'attente avant
-          // le premier jeton, comme la TUI du provider
-          if (typeof msg.event.note === "string") {
-            const note = msg.event.note;
-            setLiveNotes((p) => (p[msg.threadId] === note ? p : { ...p, [msg.threadId]: note }));
-          }
+          if (typeof msg.event.note === "string") showNote(msg.threadId, msg.event.note);
           return;
         }
         if (msg.event.kind === "thinking_progress") {
@@ -1989,13 +1981,10 @@ export default function App() {
           }
         }
         if (msg.event.kind === "drafting") {
-          // Verbe de rédaction (Claude content_block_start, spike 2026-08-21) :
-          // « Édite… » pendant le stream des arguments. Passe par le canal
-          // liveNotes (note d'avancement du tour actif) : révélé après 200 ms
-          // côté UI, remplacé par le tool_update running, effacé au terminal.
+          // L'agent écrit les arguments d'un outil, parfois longtemps (un
+          // fichier entier) : l'outil lui-même n'arrive qu'après.
           setWorkingSince((p) => (p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() }));
-          const note = t("chat.activity-drafting", { tool: msg.event.tool });
-          setLiveNotes((p) => (p[msg.threadId] === note ? p : { ...p, [msg.threadId]: note }));
+          showNote(msg.threadId, draftingLabel(msg.event));
           return;
         }
         if (msg.event.kind === "usage") {
@@ -2027,9 +2016,6 @@ export default function App() {
           const end: TurnEnd = msg.event;
           const failure = failureText(end);
           if (end.usage) setUsageByThread((p) => ({ ...p, [msg.threadId]: end.usage }));
-          // le ticker du tour ne survit pas au tour
-          liveTokenStore.set(msg.threadId, null);
-          setLiveNotes((p) => (p[msg.threadId] == null ? p : { ...p, [msg.threadId]: null }));
           setWorkingSince((p) => ({ ...p, [msg.threadId]: null }));
           if (failure != null && needsLogin(failure)) {
             setAppBanner({
@@ -4991,8 +4977,6 @@ export default function App() {
           eventStore={eventStore}
           ws={ws.current}
           workingSince={activeId ? (workingSince[activeId] ?? null) : null}
-          liveTokenStore={liveTokenStore}
-          liveNote={activeId ? (liveNotes[activeId] ?? null) : null}
           usage={activeId ? (usageByThread[activeId] ?? null) : null}
           commands={commands}
           files={files}

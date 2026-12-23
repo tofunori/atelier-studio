@@ -58,8 +58,6 @@ export function activeTurnStatus(turn: ChatTurnViewModel, _events?: AgentEvent[]
   if (lifecycle.state.kind === 'answering') return { kind: 'writing', label: t('chat.answering') };
   if (lifecycle.state.kind === 'reasoning') return { kind: 'thinking', label: t('chat.turn-active') };
   if (lifecycle.state.kind === 'processing') return { kind: 'processing', label: t('chat.processing') };
-  if (lifecycle.provider === 'codex' && lifecycle.state.kind === 'thinking') {
-    return { kind: 'processing', label: t('chat.awaiting-model') };
-  }
-  return { kind: 'thinking', label: t('chat.turn-active') };
+  // Rien ne dit que le modèle réfléchit : seulement qu'il n'a pas encore répondu.
+  return { kind: 'processing', label: t('chat.awaiting-model') };
 }

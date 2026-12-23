@@ -241,10 +241,9 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     // v2 : ce statut est fusionné dans la ligne de la série active.
     expect(document.querySelectorAll(".timeline-scroll-wrap .active-turn-tail [role=status]")).toHaveLength(1);
     expect(document.querySelector(".activity-cluster.is-active .ui-activity.is-running")).toBeTruthy();
-    expect(document.querySelector(".working-spin")).toBeNull();
 
     rerender(<Chat {...chatProps({ workingSince: null, events: makeTurnEvents() })} />);
-    expect(document.querySelector(".working")).toBeNull();
+    expect(document.querySelector(".active-turn-tail")).toBeNull();
     expect(document.querySelector(".turn-tail-row")).toBeNull();
     expect(document.querySelector(".ui-activity.is-summary")).toBeTruthy();
     expect(document.querySelector(".done")).toBeTruthy();

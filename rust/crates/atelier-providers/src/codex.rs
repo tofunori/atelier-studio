@@ -3,6 +3,7 @@
 use crate::codex_parse::answer_from_interaction;
 use crate::codex_rpc::{CodexAppServer, NotifHandler, ThreadConnection};
 use crate::codex_turn::{pause_goal, ActiveTurn, ActiveTurns, Goals, Turn, SUITE};
+use crate::failure_text::{exited, working_dir};
 use crate::traits::{
     prompts_reformulation_with_options, Provider, ProviderCaps, ReviewError, ReviewRequest,
     ReviewResponse, RewriteOptions, SendRequest, SendResult, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_SERVER,
@@ -51,6 +52,12 @@ impl CodexProvider {
     pub fn new() -> Option<Self> {
         let present = crate::codex_rpc::CodexAppServer::find_bin().is_some();
         present.then(Self::default)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_bin(bin: std::path::PathBuf) -> Self {
+        let court = Duration::from_millis(200);
+        Self::with_server(CodexAppServer::for_test(bin, Duration::from_secs(5)), court, court, court)
     }
 
     fn with_server(server: CodexAppServer, idle: Duration, stop_wait: Duration, suite: Duration) -> Self {
@@ -1059,7 +1066,11 @@ impl Provider for CodexProvider {
     }
 
     async fn send(&self, req: SendRequest) -> SendResult {
-        if let Err(e) = self.server.ensure().await {
+        let pret = match working_dir(&req.project_root).await {
+            Ok(_) => self.server.ensure().await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = pret {
             (req.on_event)(json!({"kind":"error","message": e}));
             return SendResult {
                 session_id: req.session_id,
@@ -1164,7 +1175,7 @@ impl Provider for CodexProvider {
         let session = req.session_id.clone().unwrap_or_default();
         match self.server.rejoindre(&session) {
             Some(connection) => self.mener(req, session, connection, None).await,
-            None => SendResult { session_id: req.session_id, ok: false, error: Some("Codex s'est arrêté avant la fin.".into()) },
+            None => SendResult { session_id: req.session_id, ok: false, error: Some(exited("Codex", None, "")) },
         }
     }
 

@@ -45,7 +45,6 @@ export type ChatTurnViewModel = {
     ms: number | null;
     status: "worked" | "stopped" | "failed";
   } | null;
-  activeHeaderIndex: number | null;
   activeTailIndex: number | null;
   activeWorkIndexes: Set<number>;
   /** Actions du segment courant seulement. Un texte assistant ou un nouveau
@@ -62,7 +61,6 @@ export type ChatTurnViewModel = {
 export type ProjectedTimelineItem =
   | { type: "event"; key: string; event: AgentEvent; index: number }
   | { type: "fold"; key: string; fold: NonNullable<ChatTurnViewModel["fold"]>; open: boolean }
-  | { type: "active-turn-header"; key: string; turn: ChatTurnViewModel }
   | { type: "active-turn-tail"; key: string; turn: ChatTurnViewModel };
 
 const REASONING_TOOL = "__thinking";
@@ -375,9 +373,6 @@ export function buildChatTurnViewModels(
 
     const phase: TurnPhase = lifecycle.phase;
     const activeState = lifecycle.activeState;
-    const activeHeaderIndex = isActive
-      ? userIndex == null ? startIndex : userIndex + 1
-      : null;
     const activeTailIndex = isActive ? events.length : null;
 
     let fold: ChatTurnViewModel["fold"] = null;
@@ -418,7 +413,6 @@ export function buildChatTurnViewModels(
       completedAtMs,
       durationMs,
       fold,
-      activeHeaderIndex,
       activeTailIndex,
       activeWorkIndexes,
       activeActionGroups,
@@ -463,7 +457,6 @@ export function projectChatTimeline(
   const rows: ProjectedTimelineItem[] = [];
   const turnByIndex = new Map<number, ChatTurnViewModel>();
   const foldByStart = new Map<number, NonNullable<ChatTurnViewModel["fold"]>>();
-  const activeHeaderByInsert = new Map<number, ChatTurnViewModel>();
   const activeTailByInsert = new Map<number, ChatTurnViewModel>();
   const hiddenActiveIndexes = new Set<number>();
   const duplicateIndexes = new Set<number>();
@@ -480,8 +473,7 @@ export function projectChatTimeline(
         if (isThinkingMarker(events[index])) hiddenActiveIndexes.add(index);
       }
     } else if (turn.fold) foldByStart.set(turn.fold.start, turn.fold);
-    if (turn.activeHeaderIndex != null && turn.activeTailIndex != null) {
-      activeHeaderByInsert.set(turn.activeHeaderIndex, turn);
+    if (turn.activeTailIndex != null) {
       activeTailByInsert.set(turn.activeTailIndex, turn);
       for (const index of turn.activeWorkIndexes) hiddenActiveIndexes.add(index);
     }
@@ -509,10 +501,6 @@ export function projectChatTimeline(
     rankByIndex.set(index, `${slot}:${rank}`);
   });
   for (let index = 0; index <= events.length; index += 1) {
-    const activeHeader = activeHeaderByInsert.get(index);
-    if (activeHeader) {
-      rows.push({ type: "active-turn-header", key: `active-header:${activeHeader.key}`, turn: activeHeader });
-    }
     const activeTail = activeTailByInsert.get(index);
     if (activeTail) {
       rows.push({ type: "active-turn-tail", key: `active-tail:${activeTail.key}`, turn: activeTail });

@@ -5,7 +5,7 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeTurnStatus } from "./activeTurnStatus";
 import { useSmoothedStream } from "./useSmoothedStream";
-import { useLiveTailText } from "../../hooks/useThreadEvents";
+import { useLiveLabel, useLiveTailText } from "../../hooks/useThreadEvents";
 import { BookIcon, CheckIcon, ClockIcon, EyeIcon, FileTextIcon, Undo2Icon } from "lucide-react";
 import { AgentEvent } from "../../lib/ws";
 import type { ChatTurnViewModel, ToolAction } from "../../lib/chat/turnViewModel";
@@ -21,7 +21,7 @@ import { kbSourcesSnapshot, requestKbSources, subscribeKbSources } from "../../l
 import { openSetupWelcome, useSetupNeeded } from "../../lib/setupEnvironment";
 import { CopyIcon, ForkIcon, ResumeIcon } from "../icons";
 import { MD_COMPONENTS, MD_COMPONENTS_STREAMING, MdBody, useMdPlugins } from "./md";
-import { DoneDiffToggle, PencilIcon, PinBtn, Working } from "./turnParts";
+import { DoneDiffToggle, PencilIcon, PinBtn } from "./turnParts";
 import type { ChangedFile } from "./changedFiles";
 import { summarizeActivity } from "./toolPresentation";
 import { ActivityDisclosure, Button, EmptyState, IconButton, RowButton, Tooltip, useCopy } from "../ui";
@@ -480,19 +480,6 @@ export function ActivityFold(p: {
   );
 }
 
-/** Chronomètre unique : les outils restent dans la chronologie du tour. */
-export function ActiveTurnHeader(p: {
-  turn: ChatTurnViewModel;
-  since: number;
-  tokens?: number | null;
-}) {
-  return (
-    <div className="working-stack active-turn-header" data-turn-id={p.turn.turnId ?? p.turn.key}>
-      <div className="working-row"><Working since={p.turn.startedAtMs ?? p.since} tokens={p.tokens} /></div>
-    </div>
-  );
-}
-
 /** Libellé courant sans rouleau vertical : un appel bref ne fait plus
  * défiler les anciens noms avant de rendre le résumé des résultats. */
 export function ToolRunTicker(
@@ -513,6 +500,7 @@ export function ToolRunTicker(
 
 
 export function ActiveTurnTail(p: {
+  threadId?: string | null;
   turn: ChatTurnViewModel;
   events: AgentEvent[];
   onStop: () => void;
@@ -525,7 +513,7 @@ export function ActiveTurnTail(p: {
     <div className="working-stack active-turn-tail" data-turn-id={p.turn.turnId ?? p.turn.key}>
       {/* Stable live status: a quiet provider is still working until the turn
           settles. Keep this slot mounted so updates never shift the timeline. */}
-      <TurnActivityStatus label={status.label} kind={status.kind} since={p.turn.startedAtMs ?? p.since ?? fallbackSince.current} />
+      <TurnActivityStatus threadId={p.threadId} label={status.label} kind={status.kind} since={p.turn.startedAtMs ?? p.since ?? fallbackSince.current} />
     </div>
   );
 }
@@ -566,8 +554,12 @@ function GrainGlyph() {
 /** Ligne de statut du tour quand aucune action ne tourne. Le temps du tour
  * n'y figure plus : il vit à côté du bouton Arrêter du compositeur, et les
  * rangées d'outil ne portent que leur propre durée (`since` reste accepté
- * pour les appelants existants). */
-export function TurnActivityStatus({ label, kind = "processing" }: { label: string; since?: number; kind?: string }) {
+ * pour les appelants existants). `threadId` : le fil dont l'agent peut dire
+ * lui-même ce qu'il attend. */
+export function TurnActivityStatus({ label, kind = "processing", threadId }: {
+  label: string; since?: number; kind?: string; threadId?: string | null;
+}) {
+  const shown = useLiveLabel(threadId, label, kind);
   const settled = kind === "failed" || kind === "interrupted";
   return (
     <div className={`turn-tail-row${settled ? " is-settled" : ""}`} data-activity-state={kind}>
@@ -577,7 +569,7 @@ export function TurnActivityStatus({ label, kind = "processing" }: { label: stri
           role="status"
           aria-live="polite"
         >
-          {label}
+          {shown}
         </span>
     </div>
   );

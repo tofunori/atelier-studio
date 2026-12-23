@@ -108,15 +108,16 @@ type AgentEventBody =
   | { kind: "stream_set" | "thinking_set"; text: string; ts?: number }
   | { kind: "streaming"; text: string; ts?: number }
   | { kind: "started"; ts?: number }
-  /** tokens : sortie cumulée du tour (ticker « Ns · Nk tokens ») — éphémère, jamais journalisé */
-  | { kind: "heartbeat"; elapsedMs?: number; tokens?: number; ts?: number }
+  /** Signal de vie. `note` : ce que l'agent dit attendre (« nouvel essai 2/10 »),
+   * sur la ligne vivante du tour ; vide, elle l'efface. `tokens` : sortie cumulée
+   * du tour. Éphémère, jamais journalisé. */
+  | { kind: "heartbeat"; note?: string; elapsedMs?: number; tokens?: number; ts?: number }
   /**
-   * Verbe de rédaction (Claude content_block_start tool_use, input vide) :
-   * « Édite… / Exécute… » pendant que le modèle streame les arguments, AVANT
-   * le tool_update running (~780 ms mesurés). Éphémère — remplacé par le vrai
-   * outil, jamais journalisé ni rendu comme ligne du fil.
+   * L'agent écrit les arguments d'un outil, AVANT le tool_update running : 0,8 s
+   * pour une commande, une minute pour un fichier entier. `path` : ce fichier,
+   * dès que son nom est écrit. Éphémère — remplacé par le vrai outil.
    */
-  | { kind: "drafting"; tool: string; ts?: number }
+  | { kind: "drafting"; tool: string; path?: string; ts?: number }
   | {
       kind: "activity";
       id: string;

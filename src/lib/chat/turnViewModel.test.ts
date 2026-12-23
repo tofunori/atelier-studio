@@ -229,7 +229,7 @@ describe("chat turn view model", () => {
     // Progression (parti pris Hermes) : l'action RÉGLÉE devient tout de suite
     // une ligne durable du transcript, en plus du slot vivant.
     expect(projectChatTimeline([user, completed], [afterFastTool], new Set()).map((row) => row.type)).toEqual([
-      "event", "active-turn-header", "event", "active-turn-tail",
+      "event", "event", "active-turn-tail",
     ]);
 
     const backToThinking = buildChatTurnViewModels([
@@ -268,7 +268,7 @@ describe("chat turn view model", () => {
     const rows = projectChatTimeline(events, [turn], new Set());
 
     expect(rows.filter((row) => row.type === "event").map((row) => row.event.kind)).toEqual(["user"]);
-    expect(rows.map((row) => row.type)).toEqual(["event", "active-turn-header", "active-turn-tail"]);
+    expect(rows.map((row) => row.type)).toEqual(["event", "active-turn-tail"]);
   });
 
   it("conserve un outil running explicite après une narration plus récente", () => {
@@ -282,7 +282,7 @@ describe("chat turn view model", () => {
     expect(turn.activeState).toMatchObject({ kind: "activity", eventIndex: 1, live: true });
     expect(turn.activeActionGroups).toHaveLength(1);
     expect(projectChatTimeline(events, [turn], new Set()).map((row) => row.type)).toEqual([
-      "event", "active-turn-header", "event", "event", "active-turn-tail",
+      "event", "event", "event", "active-turn-tail",
     ]);
   });
 
@@ -299,7 +299,6 @@ describe("chat turn view model", () => {
     // lisait « réflexion… » alors que rien n'était dit.
     expect(projectChatTimeline(events, [turn], new Set()).map((row) => row.type)).toEqual([
       "event",
-      "active-turn-header",
       "event",
       "active-turn-tail",
     ]);
@@ -315,7 +314,6 @@ describe("chat turn view model", () => {
     const turn = buildChatTurnViewModels(events, T0)[0];
     expect(turn.reasoningTexts).toEqual(["Premier point", "Deuxième point"]);
     const rows = projectChatTimeline(events, [turn], new Set());
-    expect(rows.filter((row) => row.type === "active-turn-header")).toHaveLength(1);
     expect(rows.filter((row) => row.type === "active-turn-tail")).toHaveLength(1);
     // Le raisonnement reste à sa place chronologique dans le fil (il précède
     // la réponse et se lit au-dessus d'elle) ; seule l'action EN COURS est
@@ -911,9 +909,8 @@ describe("widget dans la projection de timeline", () => {
     ];
     const turns = buildChatTurnViewModels(events, T0 + 50);
     expect(turns.map((turn) => turn.key), "un tour fantôme a été créé").toEqual(["turn:turn-1"]);
-    // le VRAI tour reste le dernier : spinner, jetons et pensée live y restent
-    expect(turns[0].activeState, "l'en-tête actif s'est détaché du tour").not.toBeNull();
-    expect(turns[0].activeHeaderIndex).toBe(1);
+    // le VRAI tour reste le dernier : la ligne vivante et la pensée y restent
+    expect(turns[0].activeState, "la ligne vivante s'est détachée du tour").not.toBeNull();
 
     const rows = projectChatTimeline(events, turns, new Set());
     expect(rows.filter((r) => r.type === "event" && r.event.kind === "widget")).toHaveLength(1);
@@ -921,15 +918,11 @@ describe("widget dans la projection de timeline", () => {
     // un splice en amont ne doit pas remonter l'iframe.
     const widgetRow = rows.find((r) => r.type === "event" && r.event.kind === "widget")!;
     expect(timelineRowKey(widgetRow)).toBe("event:turn:turn-1:w1");
-    // l'en-tête actif précède le widget, la queue active le suit
-    const types = rows.map((r) => r.type);
-    expect(types.indexOf("active-turn-header")).toBeLessThan(
-      rows.findIndex((r) => r.type === "event" && r.event.kind === "widget"),
-    );
-    expect(types[types.length - 1]).toBe("active-turn-tail");
+    // la ligne vivante reste au bout du tour, après le widget
+    expect(rows[rows.length - 1].type).toBe("active-turn-tail");
   });
 
-  it("un widget SANS turnId ne détache pas l'en-tête actif du vrai tour", () => {
+  it("un widget SANS turnId ne détache pas la ligne vivante du vrai tour", () => {
     // Filet de rejeu : les events journalisés avant que le grant ne porte le
     // turnId n'en ont pas. Ils adoptent celui de l'event précédent du fil.
     const events: AgentEvent[] = [

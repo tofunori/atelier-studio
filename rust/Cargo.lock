@@ -417,6 +417,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "atelier-harness",
+ "atelier-logs",
  "atelier-protocol",
  "atelier-store",
  "base64 0.22.1",

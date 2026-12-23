@@ -90,7 +90,7 @@ pub fn map_kimi_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
             "window": uu.and_then(|u| u.get("size").and_then(Value::as_u64)),
         });
     }
-    dire_la_fin(done, "Kimi", stop)
+    dire_la_fin(done, crate::kimi::LABEL, stop)
 }
 
 #[cfg(test)]

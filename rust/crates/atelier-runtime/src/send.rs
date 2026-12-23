@@ -1183,7 +1183,7 @@ pub fn expand_ref_command(
         (sel.text.trim().to_string(), origin)
     } else {
         return Err(
-            "/ref : aucune sélection récente — sélectionne une phrase dans l'éditeur ou tape /ref <affirmation>".into(),
+            "/ref : aucune sélection récente. Sélectionne une phrase dans l'éditeur ou écris /ref <affirmation>.".into(),
         );
     };
     Ok(Some(format!(

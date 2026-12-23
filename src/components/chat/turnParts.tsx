@@ -1,14 +1,12 @@
 // Pièces de tour du chat (plan 015, slice 4) — déplacées verbatim depuis
-// Chat.tsx : diff de fin de tour, ré-édition d'un edit, thinking, indicateur
-// Working, carte d'activité, épingle. Aucune logique modifiée.
+// Chat.tsx : diff de fin de tour, ré-édition d'un edit, thinking, carte
+// d'activité, épingle.
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AgentEvent } from "../../lib/ws";
 import { wsSend } from "../../lib/wsBus";
 import { t } from "../../lib/i18n";
 import { openFileRef } from "./md";
 import { Tick } from "./toolPresentation";
-import { fmtClock } from "../../lib/duration";
-import { compactNumber } from "../../lib/formatNumber";
 
 export { LiveClock } from "./LiveClock";
 import { ActivityDisclosure, IconButton, RowButton, Tooltip } from "../ui";
@@ -498,49 +496,6 @@ export function ThinkingProse(
   return (
     <div className={className ? `thinking-prose ${className}` : "thinking-prose"}>
       {lines.map((line, index) => <ThinkingLine key={index} line={line} fade={fade} />)}
-    </div>
-  );
-}
-
-/** Révélation différée d'une note d'attente (façon Hermes DRAFTING_REVEAL_MS) :
- *  assez longue pour qu'un appel dont les arguments arrivent en quelques frames
- *  ne strobose jamais une ligne, assez courte pour qu'une vraie attente soit
- *  nommée presque immédiatement. */
-const NOTE_REVEAL_MS = 200;
-
-export function Working(
-  { since, tokens, note, compact = false }: { since: number; tokens?: number | null; note?: string | null; compact?: boolean },
-) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
-  // La note n'apparaît qu'après NOTE_REVEAL_MS de STABILITÉ : changer de note
-  // repart à zéro (attente continue, pas un reset à chaque événement).
-  const [noteShown, setNoteShown] = useState<string | null>(null);
-  useEffect(() => {
-    if (!note) {
-      setNoteShown(null);
-      return;
-    }
-    const id = setTimeout(() => setNoteShown(note), NOTE_REVEAL_MS);
-    return () => clearTimeout(id);
-  }, [note]);
-  const duration = fmtClock(Math.max(0, Date.now() - since));
-  if (compact) return <span className="turn-activity-elapsed" title={t("chat.total-turn-duration", { duration })} aria-label={t("chat.total-turn-duration", { duration })}>{duration}</span>;
-  return (
-    <div className="working working-header">
-      {/* Façon Hermes : le pulse + le temps suffisent — « Travaille depuis »
-          ne disait rien que le pulse ne dise déjà (demande Thierry 2026-08-21). */}
-      <span className="working-label">
-        {duration}
-        {tokens != null && tokens > 0 ? (
-          <span className="working-tokens">{t("chat.working-tokens", { n: compactNumber(tokens) })}</span>
-        ) : null}
-        {noteShown ? <span className="working-note">{noteShown}</span> : null}
-      </span>
-      <div className="working-divider" aria-hidden="true" />
     </div>
   );
 }
