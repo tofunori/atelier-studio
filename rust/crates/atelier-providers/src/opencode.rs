@@ -1657,10 +1657,8 @@ mod tests {
     /// ignore ses arguments et exécute `corps`.
     #[cfg(unix)]
     fn legacy_provider(dir: &tempfile::TempDir, corps: &str, idle: Duration) -> OpenCodeProvider {
-        use std::os::unix::fs::PermissionsExt;
         let bin = dir.path().join("fake-opencode");
-        std::fs::write(&bin, format!("#!/bin/sh\n{corps}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::faux_programme::ecrire(&bin, &format!("#!/bin/sh\n{corps}\n"));
         OpenCodeProvider::with_command(bin, vec![]).with_idle(idle)
     }
 

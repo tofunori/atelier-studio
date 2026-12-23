@@ -1,5 +1,4 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 pub(crate) struct FakeCodex {
@@ -22,7 +21,7 @@ impl FakeCodex {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("mode"), mode).unwrap();
         let script = dir.path().join("codex");
-        std::fs::write(&script, r#"#!/usr/bin/env python3
+        crate::faux_programme::ecrire(&script, r#"#!/usr/bin/env python3
 import sys, os, json, time, threading
 root = os.path.dirname(__file__)
 mode = open(root + '/mode').read()
@@ -144,8 +143,7 @@ for line in sys.stdin:
         if mode == 'turn-hang-ack-only': continue
         note('turn/completed', turn={'id': 'turn', 'status': 'interrupted'})
     elif 'id' in req: reply(req, {'pid': os.getpid(), 'method': method})
-"#).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#);
         Self { dir }
     }
     pub fn server(&self) -> CodexAppServer {
