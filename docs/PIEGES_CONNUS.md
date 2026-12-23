@@ -552,16 +552,19 @@ le journal de l'autre vue (`replaceWithV2`), puis n'envoyait plus qu'un
 révision et écriture sans verrou : deux POST à la même révision pouvaient être
 acquittés tous les deux, le second écrasant le premier.
 
-**Règles** : avant d'écrire son brouillon, une vue reprend celui qu'elle trouve
-à cette place (`takeDraft`) ; les pas du serveur et les siens se rangent par
-date, sans doublon, car un pas porte son identifiant ; un 409 rend l'état du
-serveur, elle y remet ce qu'il n'a pas et repart ; le serveur prend un verrou de
-fichier (flock) autour de lecture + contrôle + écriture. Une révision « en
-trop » n'est pas une perte : la baseline (`init`) d'une vue compte une révision.
-Vérifier `count` et `distinctIds`, et la révision exacte seulement après avoir
-attendu cette baseline.
+**Règles** : chaque page a son brouillon (`texDiffV1:<path>#<page>`). À
+l'ouverture, elle reprend ceux qu'elle trouve pour ce fichier (`takeDrafts`),
+puis n'y regarde plus : un brouillon commun, relu en cours de route, faisait
+envoyer à chaque vue ouverte le travail de l'autre (un 409 et une révision de
+trop, 2026-12-23). Les pas du serveur et les siens se rangent par date, sans
+doublon, car un pas porte son identifiant ; un 409 rend l'état du serveur, elle
+y remet ce qu'il n'a pas et repart ; le serveur prend un verrou de fichier
+(flock) autour de lecture + contrôle + écriture. Une révision « en trop » n'est
+pas une perte : la baseline (`init`) d'une vue compte une révision. Vérifier
+`count` et `distinctIds`, et la révision exacte seulement après avoir attendu
+cette baseline.
 
-**Vérification** : B16b, B17b et « 409 sans fin » dans `diff_suite.mts` ;
+**Vérification** : B16b à B16d, B17b et « 409 sans fin » dans `diff_suite.mts` ;
 `des_post_versions_concurrents_ne_perdent_aucune_intervention` dans
 `rust/crates/atelier-gallery/tests/http_smoke.rs` ; les deux tests « two open
 pages » de `diff.spec.ts`. Historique : [TESTS_INSTABLES.md](TESTS_INSTABLES.md).

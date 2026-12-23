@@ -297,7 +297,8 @@ function makeModuleHarness({
   // À chaque envoi : une autre vue du même fichier peut écrire, et la réponse
   // rendue ici remplace celle du serveur (`"coupure"` : aucune réponse).
   onPost = null,
-  // Brouillon laissé dans le navigateur par une page fermée.
+  // Ce que garde le navigateur ; `draft` : brouillon laissé par une page fermée.
+  storage = new Map<string, string>(),
   draft = null,
   // Texte du fichier sur le disque, s'il diffère de l'éditeur.
   getSaved = null,
@@ -349,9 +350,8 @@ function makeModuleHarness({
     return fired;
   };
   const body = el();
-  const storage = new Map();
   const versions: FakeVersions = server ?? new FakeVersions(filePath);
-  if (draft !== null) storage.set("texDiffV1:" + filePath, draft);
+  if (draft !== null) storage.set("texDiffV1:" + filePath + "#fermee", draft);
   const activeHead = { text: headText, ts: headTs, sha: "abc1234" };
   const cm: Record<string, any> = {
     _v: "",
@@ -381,6 +381,8 @@ function makeModuleHarness({
       body, addEventListener(type, fn, opts) { docListeners.push({ type, fn, opts }); },
       querySelector: () => null },
     localStorage: {
+      get length() { return storage.size; },
+      key: (at: number) => [...storage.keys()][at] ?? null,
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
       removeItem: (key) => storage.delete(key),
@@ -482,8 +484,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Ce qu'une page rouverte maintenant retrouverait : le brouillon laissé dans
  * le navigateur, puis le journal du serveur. */
 function reopened(h): VersionJournal {
-  const journal = newJournal(), draft = h.storage.get("texDiffV1:" + h.filePath);
-  if (draft) journal.absorbDraft(draft);
+  const journal = newJournal();
+  for (const [key, draft] of h.storage) if (key.startsWith("texDiffV1:" + h.filePath + "#")) journal.absorbDraft(draft);
   journal.absorb(h.server.state());
   return journal;
 }
@@ -1127,6 +1129,40 @@ async function moduleTests() {
         && appends.map((op) => op.intervention.toHash).join() === [theirs, mine].map(sha256).join()
         && persistedInterventions(h).map((it) => it.after).join("") === theirs + mine,
       JSON.stringify({posts: h.posts, notes: h.notes}));
+  }
+
+  // B16c. Deux vues ouvertes enregistrent ensemble : chacune n'envoie que ce
+  // qu'elle a écrit. Elles partageaient un brouillon, et chacune renvoyait
+  // aussi le travail de l'autre : un refus et une révision de trop.
+  {
+    const base = "base deux vues ouvertes\n", storage = new Map(), server = journalOf(base, [], base, {revision: 1});
+    const views = ["edition de gauche\n", "edition de droite\n"].map((text) => ({text, h: makeModuleHarness({headText: base, server, storage})}));
+    for (const {h} of views) { h.cm._v = base; h.ctx.__tick(); }
+    await sleep(0); await sleep(0); await sleep(0);
+    for (const {h, text} of views) { h.cm._v = text; h.dv.push(base, text, {source: "user-save", status: "applied"}); }
+    for (let i = 0; i < 6; i++) await sleep(0);
+    const sent = views.map(({h}) => [...new Set(h.posts.flatMap((post) => post.ops)
+      .filter((op) => op.type === "append").map((op) => op.intervention.toHash))].join());
+    contractOk("deux vues ouvertes : chacune n'envoie que son travail",
+      sent.join(" ") === views.map(({text}) => sha256(text)).join(" ") && server.steps.length === 2 && storage.size === 0,
+      JSON.stringify({sent, steps: server.steps, left: [...storage.keys()]}));
+  }
+  // B16d. Plusieurs pages fermées avant la réponse du serveur : la suivante
+  // reprend tout, et ne laisse rien derrière. Un brouillon d'un autre fichier,
+  // même au nom voisin, n'est pas touché.
+  {
+    const base = "base pages fermees\n", server = journalOf(base, [], base, {revision: 1});
+    const left = ["premiere page\n", "seconde page\n"].map((text, i) =>
+      draftOf(server, (journal) => saveStep(journal, step("fermee-" + i, base, text, i + 1))));
+    const storage = new Map([["texDiffV1:/x/m.tex", "journal d'une vieille version"], ["texDiffV1:/x/m.tex#aa", left[0]],
+      ["texDiffV1:/x/m.tex#bb", left[1]], ["texDiffV1:/x/m.tex.bak#cc", "autre fichier"], ["ailleurs", "rien à voir"]]);
+    const h = makeModuleHarness({headText: base, server, storage});
+    h.cm._v = "seconde page\n"; h.ctx.__tick();
+    for (let i = 0; i < 6; i++) await sleep(0);
+    contractOk("pages fermées : la suivante reprend tous leurs brouillons",
+      server.steps.map((it) => it.id).join() === "fermee-0,fermee-1"
+        && [...storage.keys()].join() === "texDiffV1:/x/m.tex.bak#cc,ailleurs",
+      JSON.stringify({steps: server.steps, left: [...storage.keys()]}));
   }
 
   // B16. Si un push arrive pendant le GET initial, sa réponse est plus fraîche :

@@ -294,29 +294,30 @@ const createDiffVersions = function(opts){
   // ---- journal : ce que le serveur n'a pas encore ------------------------
   // Tout ce qui entre au journal part aussitôt au serveur, et repart jusqu'à
   // ce qu'il l'ait gardé. En attendant, un brouillon local le tient : une page
-  // rechargée le reprend.
-  const DRAFT_KEY = "texDiffV1:" + path;
+  // rechargée le reprend. Chaque page a le sien : deux vues du même fichier ne
+  // s'effacent rien, et aucune n'envoie le travail de l'autre.
+  const DRAFTS = "texDiffV1:" + path, DRAFT_KEY = DRAFTS + "#" + idNonce;
   const RETRY_MS = 5000, RETRY_MAX_MS = 60000;
-  let draftHere         = null; // dernier brouillon écrit ou repris par cette page
   let served = true;    // faux : fichier hors du projet, son historique ne vit que le temps de la page
   let restored = false; // état du serveur reçu
   let sending = false, failures = 0;
   let sendTimer                               = null;
-  /** Reprend le brouillon laissé par une page fermée, ou par une autre vue du
-   * même fichier : le remplacer sans le lire perdrait ses pas. */
-  function takeDraft(){
-    const draft = localStorage.getItem(DRAFT_KEY);
-    if(draft === null || draft === draftHere) return;
-    if(journal.absorbDraft(draft)) draftHere = draft;
-    else localStorage.removeItem(DRAFT_KEY);
-  }
+  /** Faux : brouillon trop lourd pour le navigateur. Le serveur le recevra. */
   function saveDraft(){
     try{
-      takeDraft();
-      draftHere = journal.draft();
-      if(draftHere === null) localStorage.removeItem(DRAFT_KEY);
-      else localStorage.setItem(DRAFT_KEY, draftHere);
-    }catch(e){ /* brouillon trop lourd pour le navigateur : le serveur le recevra */ }
+      const draft = journal.draft();
+      if(draft === null) localStorage.removeItem(DRAFT_KEY);
+      else localStorage.setItem(DRAFT_KEY, draft);
+      return true;
+    }catch(e){ return false; }
+  }
+  /** À l'ouverture : les brouillons laissés par d'autres pages du même fichier
+   * passent dans le nôtre. */
+  function takeDrafts(){
+    const left = Array.from({length: localStorage.length}, (_, i) => localStorage.key(i))
+      .filter(key => key !== DRAFT_KEY && key.startsWith(DRAFTS) && /^(#\w+)?$/.test(key.slice(DRAFTS.length)));
+    for(const key of left) journal.absorbDraft(localStorage.getItem(key));
+    if(left.length && saveDraft()) for(const key of left) localStorage.removeItem(key);
   }
   function sendIn(delay        ){
     clearTimeout(sendTimer);
@@ -2335,7 +2336,7 @@ const createDiffVersions = function(opts){
   /** Reprend le journal : le brouillon d'abord (avant le premier await : ce
    * qui s'écrit pendant le chargement se range après lui), puis le serveur. */
   async function restoreVersions(){
-    try{ takeDraft(); }catch(e){}
+    try{ takeDrafts(); }catch(e){}
     let state = null;
     try{ state = await (await fetch("/versions?path=" + encodeURIComponent(path))).json(); }catch(e){}
     if(state?.ok === false) served = false;

@@ -203,7 +203,7 @@ export class VersionJournal {
     if (step.source === "user-save" && twin.source !== "user-save" && !this.review.has(twin.id)) this.accept(twin);
   }
 
-  /** Le plus récent du nôtre et de celui du serveur ; à égalité, le nôtre. */
+  /** Le plus récent du nôtre et du leur ; à égalité, le nôtre. */
   private later(ours: JournalMark | null, theirs: Record<string, any> | null | undefined): JournalMark | null {
     if (!theirs || (ours && (dateOf(theirs.ts) ?? 0) <= (ours.ts ?? 0))) return ours;
     return this.markAt(theirs.hash, dateOf(theirs.ts));
@@ -349,8 +349,8 @@ export class VersionJournal {
     });
   }
 
-  /** Reprend un brouillon laissé par une page fermée (ou par une autre vue du
-   * même document : le serveur reconnaîtra ses pas). */
+  /** Reprend un brouillon laissé par une autre page du même document. Si elle
+   * est encore ouverte et l'envoie aussi, le serveur reconnaîtra ses pas. */
   absorbDraft(raw: string): boolean {
     let data: Record<string, any>;
     try { data = JSON.parse(raw); } catch { return false; }
@@ -375,8 +375,8 @@ export class VersionJournal {
     }
     const {base, current, milestone} = data;
     if (base) this.anchor ??= this.markAt(base.hash, dateOf(base.ts), {kind: base.kind, sha: base.sha});
-    if (milestone) this.milestone ??= this.markAt(milestone.hash, dateOf(milestone.ts));
-    if (current) this.current ??= this.markAt(current.hash, dateOf(current.ts));
+    this.milestone = this.later(this.milestone, milestone);
+    this.current = this.later(this.current, current);
     return true;
   }
 
