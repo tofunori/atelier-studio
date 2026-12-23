@@ -43,9 +43,10 @@ function paint({ layer }: Opened, el: Element, prop: string, value: string) {
 }
 function erase({ layer }: Opened, el: Element) { layer.remove(el); el.remove(); }
 function reword({ layer }: Opened, el: Element, text: string) { layer.rewrite(el); el.textContent = text; }
-/** Ce que l'éditeur écrit : la figure, marquée et sans ses repères, et le calque. */
+/** Ce que l'éditeur écrit : la figure, marquée et sans ses repères, et le calque, relu de son fichier. */
 function save({ svg, layer }: Opened) {
-  const edits = JSON.parse(JSON.stringify(layer.collect())), copy = svg.cloneNode(true) as Element;
+  const file = JSON.stringify(layer.collect()), copy = svg.cloneNode(true) as Element;
+  const edits = JSON.parse(file);
   for (const name of ['data-orig', 'data-orig0', 'data-dx', 'data-dy']) copy.querySelectorAll(`[${name}]`).forEach((el) => el.removeAttribute(name));
   if (!isEmpty(edits)) copy.setAttribute(MARK, '1');
   return { source: write(copy), edits };
