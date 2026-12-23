@@ -154,7 +154,7 @@
   let chain: Promise<unknown> = Promise.resolve();
   let inflight = 0;
   let structBusy = false;
-  let backlog: (() => Promise<void>)[] = [];
+  let backlog: (() => void)[] = [];
   let focusKey = "";
   let composing: Pos | null = null;
   // Marge des commentaires à la demande (bouton « Commentaires », 2026-11-12).
@@ -2787,6 +2787,11 @@
     }
     toast(text, err);
   }
+  /** Une écriture part (1) ou finit (−1), refusée ou non : le pied suit. */
+  function saving(step: 1 | -1) {
+    inflight += step;
+    status(inflight ? SAVING : SAVED);
+  }
   const toastEl = $("toast");
   let toastTimer = 0;
   /** Un toast peut porter une action (« Annuler ») : il capte alors le clic. */
@@ -2850,8 +2855,7 @@
   async function sendOp(op: Op, caret?: (m: Model, result: any) => Sel | null): Promise<boolean> {
     op = withExpect(op);
     return enqueue(async () => {
-      inflight++;
-      status("Enregistrement…");
+      saving(1);
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
           const base = model!;
@@ -2861,7 +2865,6 @@
             const sel = caret ? caret(fresh, r.result) : "keep";
             applyModel(fresh, sel);
             if (caret && sel) followCaret();
-            status("Enregistré dans le .docx");
             return true;
           } catch (e: any) {
             if (e.status === 409 && attempt < 2) {
@@ -2885,7 +2888,7 @@
         try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
         return false;
       } finally {
-        inflight--;
+        saving(-1);
       }
     });
   }
@@ -3434,8 +3437,7 @@
 
   async function sendPend(x: Pend) {
     if (!pend.includes(x) || x.gone) return;
-    inflight++;
-    status(SAVING);
+    saving(1);
     try {
       const post = (op: Op) => { x.flying = true; return api("/docx/op", { path: PATH, revision: confirmed!.revision, author, tracked: x.tracked, op }); };
       let op = pend[0] === x ? opOf(x, confirmed!) : null;
@@ -3463,12 +3465,12 @@
       const fresh = serverModelOf(r, confirmed!) || normalize(await api(`/docx/model?path=${enc(PATH)}`));
       pend.shift();
       if (pend.length) { confirmed = fresh; restage(); applyModel(shown(), "keep"); }
-      else { confirmed = null; stages = []; applyModel(fresh, "keep"); status(SAVED); }
+      else { confirmed = null; stages = []; applyModel(fresh, "keep"); }
     } catch (e: any) {
       await fail(e);
     } finally {
       x.flying = false;
-      inflight--;
+      saving(-1);
     }
   }
 
@@ -3517,6 +3519,7 @@
   }
 
   function typeText(text: string) {
+    if (waits(() => typeText(text))) return;
     const sel = readSel();
     if (!sel || !model) return;
     if (!collapsed(sel)) {
@@ -3562,11 +3565,14 @@
     } catch { /* page déjà déchargée */ }
   }
 
+  /** Un geste attend-il sa réponse ? `again` se fera alors à son tour. Tout
+   *  ce qui part de la sélection le demande d'abord : la réponse la change. */
+  const waits = (again: () => void) => structBusy && backlog.push(again) > 0;
   /** Un geste que la page ne sait pas montrer d'avance (collage, plusieurs
    *  paragraphes, revue…) : les gestes en attente partent d'abord, et les
    *  suivants attendent son résultat (les positions en dépendent). */
   function structural(fn: () => Promise<void>) {
-    if (structBusy) { backlog.push(fn); return; }
+    if (waits(() => structural(fn))) return;
     structBusy = true;
     (async () => {
       try {
@@ -3575,10 +3581,16 @@
         await chain;
       } finally {
         structBusy = false;
-        const next = backlog.shift();
-        if (next) structural(next);
+        resume();
       }
     })();
+  }
+  /** Ce qu'on a fait pendant l'attente, un geste après l'autre, chacun comme
+   *  s'il venait d'être fait ; le premier qui attend à son tour retient la suite. */
+  function resume() {
+    const next = structBusy ? undefined : backlog.shift();
+    if (!next) return;
+    try { next(); } finally { resume(); }
   }
 
   /** Met `text` (une fin de ligne : un paragraphe de plus), ou le collage
@@ -3598,6 +3610,11 @@
     textEdit(idx, s, e, "", s !== off || e !== sel.b.off);
     setCaret({ idx, off: s });
     followCaret();
+  }
+  function cutSel() {
+    if (waits(cutSel)) return;
+    const sel = readSel();
+    if (sel && !collapsed(sel)) eraseSel(sel);
   }
 
   function wordBounds(text: string, off: number): [number, number] {
@@ -3659,9 +3676,9 @@
   }
 
   function deleteKey(kind: string) {
+    if (waits(() => deleteKey(kind))) return;
     const sel = readSel();
     if (!sel || !model) return;
-    if (structBusy) { backlog.push(async () => deleteKey(kind)); return; }
     if (!collapsed(sel)) { eraseSel(sel); return; }
     const { idx, off } = sel.a;
     const text = Array.from(virtualText(idx));
@@ -3712,9 +3729,9 @@
   }
 
   function enterKey() {
+    if (waits(enterKey)) return;
     const sel = readSel();
     if (!sel || !model) return;
-    if (structBusy) { backlog.push(async () => enterKey()); return; }
     if (!collapsed(sel)) {
       structural(() => replaceSel(sel, "\n"));
       return;
@@ -3757,6 +3774,7 @@
     return !!full.length && full.every((p) => p.num && !p.num.styled && !!p.num.bullet === bullet);
   }
   function toggleList(bullet: boolean) {
+    if (waits(() => toggleList(bullet))) return;
     const sel = readSel();
     if (sel && model && view !== "original") setList(allInList(bullet) ? "off" : bullet ? "bullet" : "number", sel);
   }
@@ -3793,9 +3811,9 @@
    *  niveau d'un élément, depuis son début ou sur plusieurs à la fois (⇧, de
    *  partout) ; ailleurs, le caractère. */
   function tabKey(back: boolean) {
+    if (waits(() => tabKey(back))) return;
     const sel = readSel();
     if (!sel || !model) return;
-    if (structBusy) { backlog.push(async () => tabKey(back)); return; }
     if (model.paragraphs[sel.a.idx].cell) { tabCell(sel.a.idx, back ? -1 : 1); return; }
     const many = sel.a.idx !== sel.b.idx;
     const whole = sel.a.off === 0 && (many || sel.b.off === cp(virtualText(sel.a.idx)));
@@ -3816,6 +3834,11 @@
     setCaret({ idx, off: idx === a.idx && off >= b.off ? off + grown : off });
   }
 
+  /** Suppr est enfoncée. Sur une sélection, WebKit l'annonce « en arrière » :
+   *  le sens compte encore quand un geste en cours va l'effacer. */
+  let ahead = false;
+  paper.addEventListener("keyup", () => { ahead = false; });
+
   paper.addEventListener("beforeinput", (e: InputEvent) => {
     if (view === "original") { e.preventDefault(); return; }
     const t = e.inputType;
@@ -3825,21 +3848,19 @@
     if (t === "insertText" || t === "insertReplacementText") {
       const data = e.data ?? e.dataTransfer?.getData("text/plain") ?? "";
       if (!data) return;
-      if (structBusy) { backlog.push(async () => { typeText(data); }); return; }
-      if (t === "insertReplacementText") { replaceWord(e, data); return; }
+      // La correction vise un mot qu'un geste en cours peut déplacer : il reste alors comme tapé.
+      if (t === "insertReplacementText") { if (!structBusy) replaceWord(e, data); return; }
       typeText(data);
     } else if (t === "insertParagraph") {
       enterKey();
     } else if (t === "insertLineBreak") {
-      if (structBusy) { backlog.push(async () => { typeText("\n"); }); return; }
       typeText("\n");
     } else if (t === "insertFromPaste" || t === "insertFromDrop" || t === "insertFromYank") {
       // Le collage passe d'ordinaire par l'événement `paste` (plus bas) ;
       // ici, ce qui reste (glisser, yank) avec sa mise en forme.
-      const sel = readSel();
-      if (sel && e.dataTransfer) pasteFrom(sel, e.dataTransfer);
+      if (e.dataTransfer) pasteFrom(e.dataTransfer);
     } else if (t.startsWith("delete")) {
-      deleteKey(t === "deleteByCut" || t === "deleteByDrag" ? "deleteContentBackward" : t);
+      deleteKey(t === "deleteByCut" || t === "deleteByDrag" ? "deleteContentBackward" : ahead ? t.replace("Backward", "Forward") : t);
     } else if (t === "historyUndo") {
       undo(false);
     } else if (t === "historyRedo") {
@@ -3868,6 +3889,7 @@
   const writes = (n: Node | null | undefined) => !!(n instanceof HTMLElement ? n : n?.parentElement)?.isContentEditable;
   paper.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
+    ahead = e.key === "Delete";
     if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && view !== "original") {
       const eq = selectedEq();
       if (eq) { e.preventDefault(); openEq(eq); return; }
@@ -3898,7 +3920,6 @@
       if (view === "original") return;
       // ⌥Tab (Ctrl+Tab sous Linux) : le caractère, même dans un tableau ou une liste.
       if (!e.altKey && !e.ctrlKey) tabKey(e.shiftKey);
-      else if (structBusy) backlog.push(async () => typeText("\t"));
       else typeText("\t");
     }
   });
@@ -3924,15 +3945,12 @@
     e.preventDefault();
     e.clipboardData?.setData("text/plain", selectionText(sel));
     e.clipboardData?.setData("text/html", selectionHtml(sel));
-    if (view === "original") return;
-    if (!structBusy) { eraseSel(sel); return; }
-    backlog.push(async () => { const now = readSel(); if (now && !collapsed(now)) eraseSel(now); });
+    if (view !== "original") cutSel();
   });
   paper.addEventListener("paste", (e: ClipboardEvent) => {
     e.preventDefault();
     if (view === "original" || !model || !e.clipboardData) return;
-    const sel = readSel();
-    if (sel) pasteFrom(sel, e.clipboardData);
+    pasteFrom(e.clipboardData);
   });
 
   // ------------------------------------------------- collage et copie riches
@@ -4022,17 +4040,22 @@
   const rich = (paras: RunIn[][]) => paras.some((p) => p.some((r) => r.latex !== undefined || r.b || r.i || r.u || r.sup || r.sub));
   /** Colle le contenu de `dt` à la place de la sélection : avec sa mise en
    *  forme et ses équations, sinon comme de la frappe. */
-  function pasteFrom(sel: Sel, dt: DataTransfer) {
+  function pasteFrom(dt: DataTransfer) {
+    // Lu tout de suite : le presse-papiers se referme avec l'événement.
     const html = dt.getData("text/html");
     const text = dt.getData("text/plain");
     let paras = html ? runsFromHtml(html) : [];
     if (!rich(paras)) paras = text ? runsFromText(text) : paras;
     if (!paras.length) return;
-    if (!rich(paras)) {
-      const plain = text || paras.map((p) => p.map((r) => r.text || "").join("")).join("\n");
-      if (plain) structural(() => replaceSel(sel, plain));
-      return;
-    }
+    const plain = rich(paras) ? null : text || paras.map((p) => p.map((r) => r.text || "").join("")).join("\n");
+    if (plain !== "") putRuns(paras, plain);
+  }
+  /** Pose un collage à la place de la sélection : `plain`, ou `paras` s'il a sa mise en forme. */
+  function putRuns(paras: RunIn[][], plain: string | null) {
+    if (waits(() => putRuns(paras, plain))) return;
+    const sel = readSel();
+    if (!sel) return;
+    if (plain) { structural(() => replaceSel(sel, plain)); return; }
     structural(async () => {
       if (!collapsed(sel)) await replaceSel(sel, "", paras);
       else await sendOp({ op: "insert_runs", paragraph: ref(sel.a.idx), at: sel.a.off, paragraphs: paras }, landed);
@@ -4165,18 +4188,8 @@
     return null;
   }
 
-  function runRanges(sel: Sel): Op[] {
-    const ops: Op[] = [];
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const len = cp(model!.paragraphs[k].text);
-      const s = k === sel.a.idx ? sel.a.off : 0;
-      const e = k === sel.b.idx ? sel.b.off : len;
-      if (e > s) ops.push({ paragraph: ref(k), start: s, end: e });
-    }
-    return ops;
-  }
-
   function applyRun(props: Props) {
+    if (waits(() => applyRun(props))) return;
     let sel = readSel();
     if (!sel || !model || view === "original") return;
     if (collapsed(sel)) {
@@ -4192,14 +4205,6 @@
       sel = { a: { idx, off: s }, b: { idx, off: e } };
     }
     const keep = sel;
-    if (structBusy) {
-      structural(async () => {
-        const ranges = runRanges(keep).map((r) => ({ op: "format_range", ...r, props }));
-        if (!ranges.length) return;
-        await sendOp(ranges.length === 1 ? ranges[0] : { op: "batch", ops: ranges }, () => keep);
-      });
-      return;
-    }
     // À l'écran tout de suite, puis envoyé (positions inchangées).
     const ranges: { idx: number; s: number; e: number; t: string }[] = [];
     for (let k = keep.a.idx; k <= keep.b.idx; k++) {
@@ -4216,6 +4221,7 @@
   }
 
   function toggleRun(key: string) {
+    if (waits(() => toggleRun(key))) return;
     const on = !!(currentSeg() as Props | null)?.[key];
     const props: Props = { [key]: !on };
     if (key === "sup" && !on) props.sub = false;
@@ -4224,6 +4230,7 @@
   }
 
   function applyPara(props: Record<string, unknown>) {
+    if (waits(() => applyPara(props))) return;
     const sel = readSel();
     if (!sel || !model || view === "original") return;
     structural(async () => {
@@ -4500,6 +4507,7 @@
   $("btnMore").addEventListener("click", (e) => moreMenu(e.currentTarget as HTMLElement));
   $("btnComment").addEventListener("click", () => askComment());
   function insertNote() {
+    if (waits(insertNote)) return;
     const sel = readSel();
     if (!sel || !model || view === "original") return;
     if (storyAt(sel.a.idx)) { status("Une note s'appelle depuis le corps du texte.", true); return; }
@@ -6326,6 +6334,7 @@
     renderCards();
   }
   function postDraft() {
+    if (waits(postDraft)) return;
     const ta = cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null;
     const text = ta ? ta.value.trim() : "";
     if (!draft || !text) { ta?.focus(); return; }
@@ -7051,8 +7060,7 @@
     eqOk.disabled = true;
     eqErr.textContent = "";
     structural(() => enqueue(async () => {
-      inflight++;
-      status(SAVING);
+      saving(1);
       try {
         const r = await api("/docx/op", { path: PATH, revision: model!.revision, author, tracked, op: { op: "replace_math", paragraph: ref(t.idx), index: t.index, latex } });
         if (eqAt === t) closeEq(false);
@@ -7068,9 +7076,7 @@
         }
         paper.focus({ preventScroll: true });
         setCaret({ idx: t.idx, off: after });
-        status(SAVED);
       } catch (e: any) {
-        status(SAVED);
         if (e.status === 409) {
           try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message suffit */ }
           if (eqAt === t) eqErr.textContent = "Le document a changé entre-temps : vérifie l'équation, puis Remplacer.";
@@ -7079,7 +7085,7 @@
         } else status(e.message || String(e), true);
         if (eqAt === t) { eqOk.disabled = false; eqSrc.focus(); }
       } finally {
-        inflight--;
+        saving(-1);
       }
     }) as Promise<void>);
   }
@@ -8556,14 +8562,17 @@
   }
   const replacement = () => fR.value.replace(/[\r\n]+/g, " ");
   const tracedNote = () => (tracked ? "en suivi" : "sans suivi");
+  // Les résultats se relisent au tour du geste : ce qu'on vient de taper ou de
+  // remplacer les a déplacés.
   function replaceOne() {
-    const h = hits[hitK];
-    if (!h) return;
     if (view === "original") { status("Repasser en Révision pour remplacer."); return; }
-    if (h.locked === "field") { status("Ce passage est dans une citation ou un champ : à modifier dans Word.", true); return; }
-    if (h.locked === "rev") { status("Ce passage est un déplacement en suivi d'un autre auteur : l'accepter ou le refuser d'abord.", true); return; }
     const w = replacement();
     structural(async () => {
+      runFind(false);
+      const h = hits[hitK];
+      if (!h) return;
+      if (h.locked === "field") { status("Ce passage est dans une citation ou un champ : à modifier dans Word.", true); return; }
+      if (h.locked === "rev") { status("Ce passage est un déplacement en suivi d'un autre auteur : l'accepter ou le refuser d'abord.", true); return; }
       const ok = await sendOp({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: w }, () => null);
       if (!ok) return;
       // Le résultat suivant vient après le texte qu'on vient d'écrire.
@@ -8574,18 +8583,20 @@
     });
   }
   function replaceAll() {
-    if (!hits.length) return;
     if (view === "original") { status("Repasser en Révision pour remplacer."); return; }
-    const free = hits.filter((h) => !h.locked);
-    const inField = hits.filter((h) => h.locked === "field").length;
-    const inRev = hits.filter((h) => h.locked === "rev").length;
-    if (!free.length) { status("Tous ces passages sont dans des champs ou des déplacements en suivi d'un autre auteur : rien à remplacer ici.", true); return; }
-    const left = [inField ? pl(inField, "laissé dans un champ", "laissés dans des champs") : "", inRev ? pl(inRev, "laissé dans un suivi", "laissés dans des suivis") : ""].filter(Boolean).join(", ");
-    // Du dernier au premier dans chaque paragraphe : les positions qui
-    // précèdent restent justes.
-    const ops = free.slice().sort((a, b) => a.idx - b.idx || b.s - a.s)
-      .map((h) => ({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: replacement() }));
+    const w = replacement();
     structural(async () => {
+      runFind(false);
+      if (!hits.length) return;
+      const free = hits.filter((h) => !h.locked);
+      const inField = hits.filter((h) => h.locked === "field").length;
+      const inRev = hits.filter((h) => h.locked === "rev").length;
+      if (!free.length) { status("Tous ces passages sont dans des champs ou des déplacements en suivi d'un autre auteur : rien à remplacer ici.", true); return; }
+      const left = [inField ? pl(inField, "laissé dans un champ", "laissés dans des champs") : "", inRev ? pl(inRev, "laissé dans un suivi", "laissés dans des suivis") : ""].filter(Boolean).join(", ");
+      // Du dernier au premier dans chaque paragraphe : les positions qui
+      // précèdent restent justes.
+      const ops = free.slice().sort((a, b) => a.idx - b.idx || b.s - a.s)
+        .map((h) => ({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: w }));
       const ok = await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, () => null);
       if (ok) status(`${pl(free.length, "passage remplacé", "passages remplacés")} ${tracedNote()}${left ? ` · ${left}` : ""}`);
     });
@@ -8879,12 +8890,10 @@
     ids.forEach((id) => triDone.add(id));
     renderTri();
     structural(() => enqueue(async () => {
-      inflight++;
-      status(SAVING);
+      saving(1);
       try {
         const r = await api("/docx/decide-set", { path: PATH, revision: model!.revision, ids, decision, author });
         applyModel(r.model, "keep");
-        status(SAVED);
         const left: number = r.result?.skipped?.length || 0;
         status(left ? `${note} ; ${pl(left, "laissé", "laissés")} : à traiter dans Word` : note);
       } catch (e: any) {
@@ -8895,7 +8904,7 @@
         } else status(e.message || String(e), true);
         renderTri();
       } finally {
-        inflight--;
+        saving(-1);
       }
     }));
   }
