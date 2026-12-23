@@ -11,12 +11,14 @@ import {removeTempRoot} from './temp-root.ts';
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 const REVISED = 'Solidite.docx';
 const LONG = 'Bibliographie.docx';
+const CITED = 'Zones.docx';
 
 const test = base.extend<{project: {root: string; url: string}}>({
   project: async ({}, use) => {
     const root = await mkdtemp(path.join(tmpdir(), 'atelier-docx-'));
     await copyFile(path.join(FIXTURES, 'solidite.docx'), path.join(root, REVISED));
     await copyFile(path.join(FIXTURES, 'bibliographie.docx'), path.join(root, LONG));
+    await copyFile(path.join(FIXTURES, 'zones.docx'), path.join(root, CITED));
     const port = await freePort();
     const server = spawnGalleryServer({root, port, watch: false});
     try {
@@ -34,7 +36,7 @@ type Project = {root: string; url: string};
 async function open(page: Page, project: Project, name: string) {
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
   await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, name))}`);
-  await expect(page.locator('#sheets .sheet').nth(1)).toBeAttached();
+  await expect(page.locator('#sheets .sheet').first()).toBeAttached();
   await settled(page);
 }
 
@@ -46,8 +48,9 @@ async function settled(page: Page) {
 }
 
 type Mark = {idx: number; at: number; y: number; text: string};
-/** Repère : la première lettre (hors suivi) de la ligne à `part` de la hauteur de la vue. */
-const mark = (page: Page, part = 0.5): Promise<Mark> => page.evaluate((f) => {
+/** Repère : la première lettre (hors suivi) de la ligne à `part` de la hauteur
+ *  de la vue. `free` : dans un texte où l'on écrit, pas dans une bibliographie. */
+const mark = (page: Page, part = 0.5, free = false): Promise<Mark> => page.evaluate(([f, only]) => {
   const host = document.getElementById('scroll')!.getBoundingClientRect();
   const want = host.top + host.height * f;
   let best: {idx: number; at: number; y: number; text: string; d: number} | null = null;
@@ -58,7 +61,7 @@ const mark = (page: Page, part = 0.5): Promise<Mark> => page.evaluate((f) => {
     let seen = 0;
     for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
       const r = document.createRange();
-      for (let k = t.parentElement!.closest('.ins,.del') ? t.length : 0; k < t.length; k++) {
+      for (let k = t.parentElement!.closest(only ? '.ins,.del,.chip' : '.ins,.del') ? t.length : 0; k < t.length; k++) {
         if (!/\p{L}/u.test(t.data[k])) continue;
         r.setStart(t, k);
         r.setEnd(t, k + 1);
@@ -73,7 +76,7 @@ const mark = (page: Page, part = 0.5): Promise<Mark> => page.evaluate((f) => {
   }
   if (!best) throw new Error('aucun texte à cette hauteur');
   return {idx: best.idx, at: best.at, y: best.y, text: best.text};
-}, part);
+}, [part, free] as const);
 /** Hauteur actuelle du même texte, depuis le haut de la vue. */
 const yOf = (page: Page, m: Mark, shift = 0): Promise<number> => page.evaluate(([idx, at]) => {
   const p = document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`)!;
@@ -125,6 +128,24 @@ async function worst(page: Page, m: Mark, run: () => Promise<void>): Promise<num
   }, [m.idx, m.at, m.y] as const);
   await run();
   return page.evaluate(() => { const w = window as unknown as {__worst: number; __stop: boolean}; w.__stop = true; return w.__worst; });
+}
+/** La plus petite hauteur du curseur dans la vue, sur toutes les images peintes pendant `run`. */
+async function highest(page: Page, run: () => Promise<void>): Promise<number> {
+  await page.evaluate(() => {
+    const w = window as unknown as {__top: number; __stop: boolean};
+    w.__top = 1e9;
+    w.__stop = false;
+    const probe = document.body.appendChild(document.createElement('div'));
+    probe.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;visibility:hidden';
+    const c = document.getElementById('caret')!, s = document.getElementById('scroll')!;
+    new ResizeObserver(() => { if (c.classList.contains('on')) w.__top = Math.min(w.__top, c.getBoundingClientRect().top - s.getBoundingClientRect().top); }).observe(probe);
+    let k = 0;
+    const tick = () => { if (w.__stop) { probe.remove(); return; } probe.style.width = `${1 + (++k % 2)}px`; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  });
+  await run();
+  await settled(page);
+  return page.evaluate(() => { const w = window as unknown as {__top: number; __stop: boolean}; w.__stop = true; return w.__top; });
 }
 const middle = (page: Page, part = 0.5) => page.evaluate((f) => { const s = document.getElementById('scroll')!; s.scrollTop = (s.scrollHeight - s.clientHeight) * f; }, part);
 const pt = (page: Page) => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pt')));
@@ -391,9 +412,11 @@ test('docx: le curseur reste sur son mot quand l\'agent écrit avant lui, et apr
 test('docx: la vue suit le curseur quand on écrit ou qu\'on passe à la ligne en bas de l\'écran', async ({page, project}) => {
   await page.setViewportSize({width: 1240, height: 800});
   await open(page, project, LONG);
-  await middle(page, 0.2);
+  await middle(page, 0.06);
   await settled(page);
-  const m = await mark(page, 0.93);
+  const m = await mark(page, 0.93, true);
+  const lines = () => page.evaluate(() => document.querySelectorAll('#paper .d-k > .d-p').length);
+  const before = await lines();
   await page.evaluate(([idx, at]) => {
     const p = document.querySelector(`.d-p[data-idx="${idx}"]`)!;
     const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
@@ -407,11 +430,18 @@ test('docx: la vue suit le curseur quand on écrit ou qu\'on passe à la ligne e
     const c = document.getElementById('caret')!.getBoundingClientRect(), s = document.getElementById('scroll')!.getBoundingClientRect();
     return {top: c.top - s.top, bottom: s.bottom - c.bottom, on: document.getElementById('caret')!.classList.contains('on')};
   });
-  for (let i = 0; i < 4; i++) {
+  let n = 0;
+  const enter = async () => {
     await page.keyboard.press('Enter');
-    await expect.poll(async () => (await caret()).bottom, `Entrée ${i + 1}`).toBeGreaterThan(8);
-  }
-  await page.keyboard.type('Un paragraphe écrit tout en bas de la vue, assez long pour passer à la ligne plusieurs fois pendant la frappe, sans jamais perdre le curseur de vue.');
+    await expect.poll(lines).toBe(before + ++n);
+    await expect.poll(async () => (await caret()).bottom, `Entrée ${n}`).toBeGreaterThan(8);
+  };
+  for (let i = 0; i < 3; i++) await enter();
+  // Arrivé en bas, le curseur y reste : la vue défile d'une ligne à la fois
+  // (WebKit le recentrait à chaque ligne, un saut d'un demi-écran).
+  const half = await page.evaluate(() => document.getElementById('scroll')!.clientHeight / 2);
+  expect(await highest(page, async () => { await enter(); await enter(); }), 'Entrée').toBeGreaterThan(half);
+  expect(await highest(page, () => page.keyboard.type('Un paragraphe écrit tout en bas de la vue, assez long pour passer à la ligne plusieurs fois pendant la frappe, sans jamais perdre le curseur de vue.')), 'frappe').toBeGreaterThan(half);
   await expect.poll(async () => (await caret()).bottom, 'frappe').toBeGreaterThan(8);
   expect((await caret()).on).toBe(true);
   // Vers le haut aussi : le retour arrière remonte avec le curseur.
@@ -419,6 +449,52 @@ test('docx: la vue suit le curseur quand on écrit ou qu\'on passe à la ligne e
   await page.keyboard.press('Backspace');
   await expect.poll(async () => (await caret()).top, 'retour arrière').toBeGreaterThan(8);
   await expect.poll(async () => (await caret()).bottom).toBeGreaterThan(8);
+});
+
+test('docx: une touche dans une citation, une bibliographie ou un passage barré ne se perd pas, et ne quitte pas la page', async ({page, project}) => {
+  await page.setViewportSize({width: 1240, height: 800});
+  await open(page, project, LONG);
+  await page.evaluate(() => { (window as unknown as {__same: boolean}).__same = true; });
+  const same = () => page.evaluate(() => !!(window as unknown as {__same?: boolean}).__same);
+  // Du milieu du premier `from` au milieu du premier `to`, ou curseur au milieu de `from`.
+  const inside = (from: string, to = from) => page.evaluate(([a, b]) => {
+    const text = (sel: string) => {
+      const el = document.querySelector<HTMLElement>(`#paper .d-k > .d-p ${sel}`)!;
+      return document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    };
+    const s = text(a), e = text(b);
+    s.parentElement!.scrollIntoView({block: 'center'});
+    document.getElementById('paper')!.focus({preventScroll: true});
+    const half = (t: Text) => Math.floor(t.length / 2);
+    getSelection()!.setBaseAndExtent(s, half(s), e, a === b ? half(s) : half(e));
+  }, [from, to] as const);
+  // La bibliographie ne se coupe pas : un message dit comment la changer.
+  const entry = page.locator('#paper .d-p:has(.bibl)').first();
+  const text = await entry.textContent();
+  for (const key of ['Enter', 'x', 'Delete', 'Backspace']) {
+    await page.evaluate(() => { document.getElementById('toast')!.textContent = ''; });
+    await inside('.bibl');
+    await page.keyboard.press(key);
+    await expect(page.locator('#toast'), key).toContainText('Zotero écrit cette bibliographie');
+  }
+  expect(await entry.textContent()).toBe(text);
+  expect(await same()).toBe(true);
+  // Hors du texte, Retour arrière ne revient pas à la page précédente.
+  await page.locator('#btnFind').focus();
+  await page.keyboard.press('Backspace');
+  await settled(page);
+  expect(await same()).toBe(true);
+  // Dans un passage barré, ce qu'on tape s'écrit à sa place.
+  await open(page, project, REVISED);
+  await inside('.del');
+  await page.keyboard.type('Nouveau ');
+  await expect(page.locator('#paper .d-p:has(.del) .ins').filter({hasText: 'Nouveau '})).toBeVisible();
+  // Une sélection qui part du milieu d'une citation remplace ce qui la suit.
+  await open(page, project, CITED);
+  await inside('.cite', '.cite ~ [data-off]:not(.chip)');
+  await page.keyboard.type('puis');
+  await expect(page.locator('#paper .d-p:has(.cite) .ins').filter({hasText: 'puis'})).toBeVisible();
+  await expect(page.locator('#paper .cite').first()).not.toHaveClass(/del/);
 });
 
 test('docx: écrire à la toute fin du document ne fait pas sauter la page', async ({page, project}) => {

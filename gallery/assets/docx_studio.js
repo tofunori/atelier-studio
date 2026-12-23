@@ -1304,6 +1304,7 @@
     // ce qui reste.
     place = pivot && remark(pivot.on);
     if (place) {
+      exact(place, pivot .on);
       place.from = undefined;
       place.left = paper.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
     }
@@ -1544,6 +1545,7 @@
     const mid = scroller.clientHeight / 2;
     const near = (x              ) => !!x && Math.abs(x.y - mid) <= 48;
     let on = kept && Math.abs(scroller.scrollTop - kept.top) < 1 ? remark(kept.on) : null;
+    if (on) exact(on, kept .on);
     if (!near(on)) on = markLine(top + mid);
     if (on && !near(on)) on.fix = mid;
     return on;
@@ -1551,9 +1553,41 @@
   /** À appeler avant tout ce qui déplace le texte. `own` : on écrit dans la
    *  page ; ce qui précède la retouche ne bouge pas, donc le haut de la vue. */
   function holdPlace(own = false) {
+    undoReveal();
     if (place || !onScreen()) return;
     if (aim && performance.now() < aimUntil) place = aim;
     else place = own ? markLine(scroller.getBoundingClientRect().top) : gaze();
+  }
+  /** Hauteur que doit avoir le repère `w` à l'échelle `pt`. */
+  const dueY = (w       , pt        ) => w.fix + (w.y - w.fix) * (pt / w.pt);
+  /** `now`, le repère `w` relevé à nouveau : à un pixel près de sa hauteur,
+   *  c'est la même. WebKit ne défile que par pixels entiers, et l'écart d'un
+   *  pas s'ajoutait au suivant (5 px perdus en dix pas de zoom). */
+  function exact(now       , w       ) {
+    const y = dueY(w, now.pt);
+    if (Math.abs(now.y - y) < 1.5) now.y = now.fix = y;
+  }
+  /** Défile de `dy`, au pixel le plus proche là où WebKit tronque. */
+  function nudge(dy        ) {
+    const to = scroller.scrollTop + dy;
+    scroller.scrollTop = to;
+    if (Math.abs(scroller.scrollTop - to) > 0.5) scroller.scrollTop = Math.round(to);
+    if (still) still.y = scroller.scrollTop;
+  }
+  // WebKit amène lui-même le curseur au milieu de la vue à la fin d'une
+  // frappe, même traitée par nous, et avant que la page soit recoupée : en
+  // écrivant tout en bas, la vue sautait d'un demi-écran. Elle revient où
+  // elle était avant toute mesure ; `followCaret` défile de ce qu'il faut.
+  let still              = null;
+  function keepStill() {
+    undoReveal();
+    if (!still) requestAnimationFrame(() => { undoReveal(); still = null; });
+    still = { x: scroller.scrollLeft, y: scroller.scrollTop };
+  }
+  function undoReveal() {
+    if (!still) return;
+    if (scroller.scrollTop !== still.y) scroller.scrollTop = still.y;
+    if (scroller.scrollLeft !== still.x) scroller.scrollLeft = still.x;
   }
   /** Remet le repère à sa hauteur ; sans effet si rien n'a bougé. */
   function restorePlace() {
@@ -1562,9 +1596,9 @@
     if (!w || w.idx === null || !onScreen()) return;
     const now = remark(w);
     if (!now) return;
-    const dy = now.y - (w.fix + (w.y - w.fix) * (ptPx / w.pt));
+    const dy = now.y - dueY(w, ptPx);
     if (w === aim) { glide(dy); return; }
-    if (Math.abs(dy) >= 0.5) scroller.scrollTop += dy;
+    if (Math.abs(dy) >= 0.5) nudge(dy);
     if (w.left !== undefined) {
       const dx = paper.getBoundingClientRect().left - scroller.getBoundingClientRect().left - w.left;
       if (Math.abs(dx) >= 0.5) scroller.scrollLeft += dx;
@@ -1574,6 +1608,7 @@
   /** Pivot sous le pointeur (pincement, molette) : la ligne qui s'y trouve. */
   function pointerSpot(at      ) {
     const on = onScreen() ? markLine(scroller.getBoundingClientRect().top + at.y) : null;
+    if (on) on.fix = at.y;
     return on && { ...at, on };
   }
   /** Pivot sans pointeur : ce qu'on regarde. */
@@ -2240,9 +2275,9 @@
     const now = remark(w);
     if (!now) return false;
     const was = scroller.scrollTop;
-    const dy = now.y - (w.fix + (w.y - w.fix) * (ptPx / w.pt));
+    const dy = now.y - dueY(w, ptPx);
     if (Math.abs(dy) < 0.5) return false;
-    scroller.scrollTop = was + dy;
+    nudge(dy);
     return Math.abs(scroller.scrollTop - was) >= 0.5;
   }
   /** Mesure, coupe et habille ce dont la vue a besoin, jusqu'à ce que plus rien ne bouge. */
@@ -2336,6 +2371,7 @@
   }
   function runLines() {
     linesFrame = 0;
+    undoReveal();
     // Page étirée : ses mesures sont faussées, la passe attend la fin du geste.
     if (stretch) { waiting = true; return; }
     layoutPages();
@@ -3778,6 +3814,7 @@
     const t = e.inputType;
     if (t === "insertCompositionText") return; // l'IME écrit, on reprend à compositionend
     e.preventDefault();
+    keepStill();
     if (t === "insertText" || t === "insertReplacementText") {
       const data = e.data ?? e.dataTransfer?.getData("text/plain") ?? "";
       if (!data) return;
@@ -3820,11 +3857,27 @@
     if (data) typeText(data);
   });
 
+  /** Vrai là où le navigateur écrit : ni dans une citation, ni dans une figure. */
+  const writes = (n                         ) => !!(n instanceof HTMLElement ? n : n?.parentElement)?.isContentEditable;
   paper.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && view !== "original") {
       const eq = selectedEq();
       if (eq) { e.preventDefault(); openEq(eq); return; }
+    }
+    // Curseur dans un passage barré, sélection qui commence ou finit dans une
+    // citation : le navigateur n'y écrirait rien. On se met au bord, et la
+    // touche fait son effet.
+    if (view !== "original" && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || (!mod && [...e.key].length === 1))) {
+      const s = getSelection();
+      const r = s && s.rangeCount ? s.getRangeAt(0) : null;
+      const sel = r && (!writes(r.startContainer) || !writes(r.endContainer)) ? readSel() : null;
+      if (sel && collapsed(sel) && (r .startContainer.parentElement               ).closest(".bibl")) {
+        e.preventDefault();
+        status("Zotero écrit cette bibliographie : clique dessus pour l'actualiser");
+        return;
+      }
+      if (sel) setCaret(sel.a, sel.b);
     }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); undo(e.shiftKey); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); undo(true); return; }
@@ -3841,6 +3894,14 @@
       else if (structBusy) backlog.push(async () => typeText("\t"));
       else typeText("\t");
     }
+  });
+
+  // Retour arrière là où rien ne s'écrit (un bouton, la vue Original) : WebKit
+  // y lit « page précédente » et quitterait le document.
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Backspace" || e.defaultPrevented) return;
+    const t = e.target                      ;
+    if (!t?.closest?.("input, textarea") && !(writes(t) && writes(getSelection()?.focusNode))) e.preventDefault();
   });
 
   paper.addEventListener("copy", (e                ) => {
@@ -5766,7 +5827,7 @@
    *  Tout geste de l'utilisateur reprend la main. */
   let aim               = null;
   let aimUntil = 0;
-  for (const ev of ["wheel", "pointerdown", "keydown"]) window.addEventListener(ev, () => { aim = null; }, { capture: true, passive: true });
+  for (const ev of ["wheel", "pointerdown", "keydown"]) window.addEventListener(ev, () => { aim = null; undoReveal(); still = null; }, { capture: true, passive: true });
   function glide(dy        ) {
     aimUntil = performance.now() + 700;
     if (Math.abs(dy) >= 1) scroller.scrollTo({ top: scroller.scrollTop + dy, behavior: smooth() });
@@ -5777,6 +5838,7 @@
     if (!el) return;
     aim = null;
     flushLines();
+    still = null;
     attend(el instanceof Element ? el : el.startContainer);
     // Passage masqué (Lecture, Original) : son paragraphe, ou ce qui se voit à sa place.
     if (el instanceof Element && !el.getClientRects().length) {
@@ -8158,6 +8220,7 @@
   function followCaret() {
     if (linesFrame || stretch) { chase = true; return; }
     chase = false;
+    undoReveal();
     const c = caretNow();
     if (!c) return;
     const host = scroller.getBoundingClientRect();
@@ -8166,8 +8229,8 @@
     // Loin de la vue : la ligne revient au tiers, avec ce qui l'entoure.
     if (Math.abs(dy) > scroller.clientHeight) dy = c.r.top - host.top - scroller.clientHeight / 3;
     const dx = slip(c.r.left - host.left, c.r.right - host.left, scroller.clientWidth, EDGE);
-    if (Math.abs(dy) >= 1) scroller.scrollTop += dy;
-    if (Math.abs(dx) >= 1) scroller.scrollLeft += dx;
+    if (Math.abs(dy) >= 1) nudge(dy);
+    if (Math.abs(dx) >= 1) { scroller.scrollLeft += dx; if (still) still.x = scroller.scrollLeft; }
   }
   function placeCaret() {
     const box = caretNow();
