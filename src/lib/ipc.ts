@@ -57,6 +57,13 @@ export type AtelierOpenUrlMessage = {
   url: string;
 };
 
+/** « Coller » d'un menu du panneau Word : une page ne lit pas le
+ *  presse-papiers d'elle-même, l'app fait coller le système là où est le clavier. */
+export type AtelierPasteMessage = {
+  type: "atelier-paste";
+  nonce: string;
+};
+
 /** Panneau « À faire » et détail du compte de l'éditeur LaTeX : ouvrir un
  *  autre fichier du manuscrit (un \input) à une ligne. `path` est absolu (ou
  *  relatif au projet) ; l'app le résout comme une pilule fichier du chat. */
@@ -175,6 +182,7 @@ export type AtelierInboundMessage =
   | AtelierAttachPdfMessage
   | AtelierOpenThreadMessage
   | AtelierOpenUrlMessage
+  | AtelierPasteMessage
   | AtelierOpenFileMessage
   | AtelierQuickAskMessage
   | AtelierReviewCommentMessage
@@ -277,6 +285,7 @@ export function isTrustedAtelierMessage(
     case "atelier-gallery-fullscreen":
       return hasOnlyKeys(data, ["type", "nonce", "active"]) && typeof data.active === "boolean";
     case "atelier-theme-request":
+    case "atelier-paste":
       return hasOnlyKeys(data, ["type", "nonce"]);
     case "atelier-open-tab":
       return (

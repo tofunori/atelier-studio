@@ -4140,6 +4140,13 @@
     const to = ALIGN.find((a) => a[3] === cmd);
     if (to) { e.preventDefault(); applyPara({ align: to[0] }); return; }
     if (cmd === "⌘K") { e.preventDefault(); askLink(); return; }
+    // ⇧⌘V, comme Word : le texte seul (⌥ en plus, celui du Mac). Ailleurs, le navigateur colle de lui-même.
+    if (e.shiftKey && (MAC ? e.metaKey : e.ctrlKey) && (e.key.toLowerCase() === "v" || e.code === "KeyV")) {
+      if (!MAC) { awaitPaste({ bare: true, asked: false }); return; }
+      e.preventDefault();
+      pasteHere(true);
+      return;
+    }
     if (e.key === "Tab" && !e.metaKey) {
       e.preventDefault();
       if (locked()) return;
@@ -4174,9 +4181,40 @@
   });
   paper.addEventListener("paste", (e                ) => {
     e.preventDefault();
+    const { bare = false, asked = false } = pasting || {};
+    awaitPaste(null);
     if (locked() || !model || !e.clipboardData) return;
-    pasteFrom(e.clipboardData);
+    if (!pasteFrom(e.clipboardData, bare) && asked) status(NOTHING);
   });
+  /** Le collage attendu : le texte seul (`bare`) ? demandé d'un menu (`asked`) ? */
+  let pasting                                           = null;
+  let pasteTimer = 0;
+  const NOTHING = "Rien à coller ici";
+  /** Annonce le collage qui vient, ou l'oublie (`null`) ; un menu dit s'il ne vient pas. */
+  function awaitPaste(what                ) {
+    clearTimeout(pasteTimer);
+    pasting = what;
+    if (what) pasteTimer = window.setTimeout(() => { pasting = null; if (what.asked) status(NOTHING); }, 1500);
+  }
+  /** « Coller » d'un menu. Une page ne lit pas le presse-papiers d'elle-même :
+   *  l'app fait coller le système là où est le clavier, et la page reçoit le
+   *  même collage qu'avec ⌘V. Hors de l'app, le navigateur en demande la permission. */
+  function pasteHere(bare         ) {
+    if (locked()) return;
+    paper.focus({ preventScroll: true });
+    if (parent !== window) {
+      awaitPaste({ bare, asked: true });
+      parent.postMessage({ type: "atelier-paste", nonce: LANE_NONCE }, "*");
+      return;
+    }
+    (async () => {
+      const dt = new DataTransfer();
+      for (const item of await navigator.clipboard.read()) {
+        for (const type of ["text/html", "text/plain"]) if (item.types.includes(type)) dt.setData(type, await (await item.getType(type)).text());
+      }
+      if (!pasteFrom(dt, bare)) status(NOTHING);
+    })().catch(() => status(`Le navigateur refuse le presse-papiers : colle avec ${keys("⌘V")}`, true));
+  }
 
   // ------------------------------------------------- collage et copie riches
   // Le navigateur n'extrait que des morceaux { texte, gras, italique,
@@ -4264,16 +4302,18 @@
   const runsFromText = (text        )            => text.replace(/\r\n?/g, "\n").split("\n").map((l) => splitMath(l, PLAIN).filter((r) => r.latex !== undefined || r.text));
   const rich = (paras           ) => paras.some((p) => p.some((r) => r.latex !== undefined || r.b || r.i || r.u || r.sup || r.sub));
   /** Colle le contenu de `dt` à la place de la sélection : avec sa mise en
-   *  forme et ses équations, sinon comme de la frappe. */
-  function pasteFrom(dt              ) {
+   *  forme et ses équations, sinon comme de la frappe ; `bare` : le texte seul,
+   *  lettre pour lettre. Faux s'il n'y a rien à coller. */
+  function pasteFrom(dt              , bare = false)          {
     // Lu tout de suite : le presse-papiers se referme avec l'événement.
     const html = dt.getData("text/html");
     const text = dt.getData("text/plain");
     let paras = html ? runsFromHtml(html) : [];
-    if (!rich(paras)) paras = text ? runsFromText(text) : paras;
-    if (!paras.length) return;
-    const plain = rich(paras) ? null : text || paras.map((p) => p.map((r) => r.text || "").join("")).join("\n");
-    if (plain !== "") putRuns(paras, plain);
+    if (!bare && !rich(paras)) paras = text ? runsFromText(text) : paras;
+    const plain = !bare && rich(paras) ? null : text || paras.map((p) => p.map((r) => r.text ?? r.latex).join("")).join("\n");
+    if (plain === "") return false;
+    putRuns(paras, plain);
+    return true;
   }
   /** Pose un collage à la place de la sélection : `plain`, ou `paras` s'il a sa mise en forme. */
   function putRuns(paras           , plain               ) {
@@ -8863,6 +8903,10 @@
       [
         ...(off ? [] : [{ label: "Couper", icon: ic("cut", 14), key: "⌘X", disabled: bare, run: () => document.execCommand("cut") }]),
         { label: "Copier", icon: ic("copy", 14), key: "⌘C", disabled: bare, run: () => document.execCommand("copy") },
+        ...(off ? [] : [
+          { label: "Coller", icon: ic("paste", 14), key: "⌘V", run: () => pasteHere(false) },
+          { label: "Coller le texte seul", key: "⇧⌘V", run: () => pasteHere(true) },
+        ]),
       ],
       [
         ...(off ? [] : [{ label: "Commenter", icon: ic("msgPlus", 14), key: "⌥⌘A", disabled: !toComment(), run: askComment }]),

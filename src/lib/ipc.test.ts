@@ -121,6 +121,14 @@ describe("isTrustedAtelierMessage", () => {
     expect(from("https://exemple.ca", { title: "Relevé" })).toBe(false);
   });
 
+  it("accepte le « Coller » du panneau Word, sans rien de plus", () => {
+    const ok = { type: "atelier-paste", nonce };
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", ok), nonce)).toBe(true);
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, text: "x" }), nonce)).toBe(false);
+    expect(isTrustedAtelierMessage(msg("https://exemple.ca", ok), nonce)).toBe(false);
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, nonce: "autre" }), nonce)).toBe(false);
+  });
+
   it("accepte l'ouverture d'un fichier du manuscrit à une ligne, bornée", () => {
     const ok = { type: "atelier-open-file", nonce, path: "/Users/t/these/sections/discussion.tex", line: 18 };
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", ok), nonce)).toBe(true);

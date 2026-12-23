@@ -2681,6 +2681,14 @@ export default function App() {
       if (data.type === "atelier-open-url") {
         void openOutside(data.url).catch((error) => void showError(String(error)));
       }
+      if (data.type === "atelier-paste") {
+        // Le panneau Word seulement, et s'il a le clavier : aucune autre page
+        // ne se fait remettre le presse-papiers.
+        const at = document.activeElement;
+        if (at instanceof HTMLIFrameElement && at.contentWindow === e.source && /\/\.fig_thumbs\/docx_studio\.html\?/.test(at.src)) {
+          void invoke("clipboard_paste").catch((error) => void showError(String(error)));
+        }
+      }
       if (data.type === "atelier-open-tab" || data.type === "atelier-open-pdf") {
         let openUrl: string;
         let needsGalleryToken = false;

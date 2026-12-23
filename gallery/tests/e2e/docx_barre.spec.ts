@@ -426,6 +426,7 @@ const rows = (page: Page) => menu(page).evaluate((m) => Array.from(m.children).m
   return x.classList.contains('mi-sep') ? '|' : (x as HTMLButtonElement).disabled ? `[${label}]` : label;
 }).filter((label) => !label.includes('Claude')));
 const row = (page: Page, name: string) => menu(page).locator('.mi').filter({hasText: name}).first();
+const PASTE = ['Coller', 'Coller le texte seul'];
 
 test('docx: le clic droit dans un passage le garde, et la capsule vient avec le menu', async ({page, project}) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -434,7 +435,7 @@ test('docx: le clic droit dans un passage le garde, et la capsule vient avec le 
   await select(page, BAR.color, 'couverts');
   const at = await rightClick(page, BAR.color, 'couverts');
   expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
-  expect(await rows(page)).toEqual(['Couper', 'Copier', '|', 'Commenter', '|', 'Lien…']);
+  expect(await rows(page)).toEqual(['Couper', 'Copier', ...PASTE, '|', 'Commenter', '|', 'Lien…']);
   // La ligne reste lisible : la capsule 8 px dessous, le menu 8 px sous elle, du même bord.
   const stack = async () => { const c = (await capsule.boundingBox())!, m = (await menu(page).boundingBox())!; return {left: c.x - m.x, gap: Math.round(m.y - c.y - c.height), under: Math.round(c.y - at.bottom)}; };
   await expect.poll(stack).toEqual({left: 0, gap: 8, under: 8});
@@ -456,7 +457,7 @@ test('docx: le clic droit dans un passage le garde, et la capsule vient avec le 
   await page.keyboard.press('ArrowRight');
   await expect(capsule).not.toHaveClass(/show/);
   await rightClick(page, BAR.one, 'dôme');
-  await row(page, 'Couper').isDisabled();
+  await expect(row(page, 'Couper')).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(menu(page)).toHaveCount(0);
   await expect(capsule).not.toHaveClass(/show/);
@@ -468,7 +469,7 @@ test('docx: le clic droit ailleurs amène le curseur, et vaut pour le mot', asyn
   await select(page, BAR.color, 'couverts');
   await rightClick(page, BAR.two, 'niveau');
   expect(await focus(page)).toEqual({on: 'paper', idx: BAR.two, chars: 0});
-  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', '|', 'Commenter', '|', 'Lien…']);
+  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', ...PASTE, '|', 'Commenter', '|', 'Lien…']);
   // Rien n'est choisi : la capsule n'a que ce qui vaut pour un mot.
   for (const id of ['#cpNote', '#cpComment']) await expect(page.locator(id)).toBeHidden();
   await page.locator('#selbar [data-run="b"]').click();
@@ -492,7 +493,7 @@ test('docx: le clic droit accepte une modification, ou toutes celles du passage'
   await page.keyboard.type(' et sèche');
   await expect.poll(async () => (await disk(page, project)).changes.length).toBe(2);
   await rightClick(page, BAR.long, 'belle');
-  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', '|', 'Commenter', '|', 'Accepter la modification', 'Refuser la modification', '|', 'Lien…']);
+  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', ...PASTE, '|', 'Commenter', '|', 'Accepter la modification', 'Refuser la modification', '|', 'Lien…']);
   // La barre vise la même modification.
   await expect(page.locator('#revMenu')).toHaveText(/1\s*\/\s*2/);
   await page.keyboard.press('Escape');
@@ -506,7 +507,7 @@ test('docx: le clic droit accepte une modification, ou toutes celles du passage'
 test("docx: le clic droit sur un lien l'ouvre, le modifie ou le retire", async ({page, project}) => {
   await open(page, project);
   await rightClick(page, BAR.link, 'site');
-  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', '|', 'Commenter', '|', 'Ouvrir le lien', 'Modifier le lien…', 'Retirer le lien']);
+  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', ...PASTE, '|', 'Commenter', '|', 'Ouvrir le lien', 'Modifier le lien…', 'Retirer le lien']);
   await row(page, 'Modifier le lien').click();
   await expect(address(page)).toHaveValue('https://exemple.ca/releve');
   await page.keyboard.press('Escape');
@@ -516,6 +517,68 @@ test("docx: le clic droit sur un lien l'ouvre, le modifie ou le retire", async (
   await expect(page.locator(`.d-p[data-idx="${BAR.link}"]`)).toContainText('sont sur le site du relevé et dans');
   await rightClick(page, BAR.link, 'site');
   expect(await rows(page)).not.toContain('Ouvrir le lien');
+});
+
+/** Met un passage dans le presse-papiers, avec sa mise en forme et sans. */
+const clip = (page: Page, html: string, text: string) => page.evaluate(([h, t]) => navigator.clipboard.write([new ClipboardItem({
+  'text/html': new Blob([h], {type: 'text/html'}), 'text/plain': new Blob([t], {type: 'text/plain'}),
+})]), [html, text] as const);
+const said = (page: Page) => page.locator('#toast.show');
+
+test('docx: le clic droit colle, avec la mise en forme ou le texte seul', async ({page, project}) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, project);
+  const text = 'neige vieille de masse $m_0$';
+  await clip(page, '<p>neige <b>vieille</b> de masse $m_0$</p>', text);
+  // À la place du passage : le gras et l'équation suivent.
+  await select(page, BAR.two, 'niveau');
+  await rightClick(page, BAR.two, 'niveau');
+  await row(page, 'Coller').click();
+  await expect(page.locator(`.d-p[data-idx="${BAR.two}"] .chip.eq`)).toBeVisible();
+  expect((await piece(page, project, BAR.two, 'vieille'))?.b).toBe(true);
+  // Le texte seul : ce qui est écrit, lettre pour lettre, du menu comme de la touche.
+  const written = async (idx: number) => (await disk(page, project)).paragraphs[idx].text;
+  await select(page, BAR.three, 'pile');
+  await rightClick(page, BAR.three, 'pile');
+  await row(page, 'Coller le texte seul').click();
+  await expect.poll(() => written(BAR.three)).toContain(text);
+  expect((await piece(page, project, BAR.three, 'vieille'))?.b).toBeFalsy();
+  await select(page, BAR.color, 'couverts');
+  await page.keyboard.press(`${MOD}+Shift+v`);
+  await expect.poll(() => written(BAR.color)).toContain(text);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 0});
+  await clip(page, '', '');
+  await rightClick(page, BAR.one, 'dôme');
+  await row(page, 'Coller').click();
+  await expect(said(page)).toHaveText('Rien à coller ici');
+});
+
+test("docx: dans l'app, « Coller » passe par elle, et dit s'il ne vient rien", async ({page, project}) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, project);
+  await clip(page, '<p>masse $m_0$</p>', 'masse $m_0$');
+  await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:1000px;height:800px"></iframe><script>
+    window.asked = [];
+    addEventListener('message', (e) => { if (e.data?.type === 'atelier-paste') window.asked.push(e.data); });
+  </script></body>`);
+  await page.locator('#f').evaluate((f: HTMLIFrameElement, url) => { f.src = url; }, `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}#atelier_nonce=essai`);
+  const inside = page.frameLocator('#f'), para = (idx: number) => inside.locator(`.d-p[data-idx="${idx}"]`);
+  const asked = () => page.evaluate(() => (window as unknown as {asked: unknown[]}).asked);
+  const choose = async (idx: number, name: string) => {
+    await para(idx).click({button: 'right'});
+    await inside.locator('.menu.show .mi').filter({hasText: name}).first().click();
+  };
+  await choose(BAR.two, 'Coller le texte seul');
+  await expect.poll(asked).toEqual([{type: 'atelier-paste', nonce: 'essai'}]);
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('f');
+  // L'app fait coller le système : ici, la touche. La rangée choisie décide de ce qu'on en garde.
+  await page.keyboard.press(`${MOD}+v`);
+  await expect(para(BAR.two)).toContainText('masse $m_0$');
+  await para(BAR.three).click();
+  await page.keyboard.press(`${MOD}+v`);
+  await expect(para(BAR.three).locator('.chip.eq')).toBeVisible();
+  await choose(BAR.one, 'Coller');
+  await expect(inside.locator('#toast.show')).toHaveText('Rien à coller ici');
 });
 
 test("docx: le clic droit sur un objet le choisit et l'offre en premier", async ({page, project}) => {
@@ -590,7 +653,7 @@ test("docx: la touche Menu ouvre le clic droit sans faire défiler ; dans l'Orig
   await page.evaluate(() => getSelection()!.removeAllRanges());
   await rightClick(page, BAR.two, 'niveau');
   expect(await rows(page)).toContain('Copier');
-  for (const name of ['Couper', 'Commenter', 'Lien…']) expect(await rows(page)).not.toContain(name);
+  for (const name of ['Couper', ...PASTE, 'Commenter', 'Lien…']) expect(await rows(page)).not.toContain(name);
   expect(await page.evaluate(() => getSelection()!.toString())).toBe('niveau');
   // Sur la barre, le navigateur n'a pas de menu à lui ; dans un champ, si.
   const native = (css: string) => page.locator(css).evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true})));

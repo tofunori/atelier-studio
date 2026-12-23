@@ -214,6 +214,7 @@ pub fn run() {
             claude_connector::claude_connector_action,
             clipboard::clipboard_read_text,
             clipboard::clipboard_write_text,
+            clipboard::clipboard_paste,
             atelier::gallery_token,
             appsnap::appsnap_get_state,
             appsnap::appsnap_read_capture,
