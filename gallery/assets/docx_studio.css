@@ -605,7 +605,7 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 .mi-l.pad{padding-left:22px}
 .mi-back{color:var(--text-secondary)}
 .mi:hover,.mi.kb,.mi:focus-visible{background:var(--bg-ctl,var(--surface-inset))}
-.mi-k{margin-left:auto;padding-left:16px;font-size:11px;color:var(--text-disabled,var(--muted2));font-variant-numeric:tabular-nums}
+.mi-k{margin-left:auto;padding-left:16px;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .mi svg{width:14px;height:14px;color:var(--text-secondary)}
 .mi.danger{color:var(--status-error)}
 .mi-head{padding:8px 8px 4px;font-size:11px;font-weight:500;color:var(--text-muted)}

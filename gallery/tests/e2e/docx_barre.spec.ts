@@ -357,7 +357,10 @@ test("docx: le pied compte les mots choisis, et ceux du document", async ({page,
   await select(page, BAR.one, (await page.locator(`.d-p[data-idx="${BAR.one}"]`).textContent())!);
   const chosen = (await disk(page, project)).paragraphs[BAR.one].text.split(/\s+/).filter(Boolean).length;
   await expect(words).toHaveText(`${chosen} sur ${all}`);
+  // La capsule du passage laisse la place à la petite fenêtre.
+  await expect(page.locator('#selbar')).toHaveClass(/show/);
   await words.click();
+  await expect(page.locator('#selbar')).not.toHaveClass(/show/);
   const count = await page.locator('.p-count tr').nth(1).locator('td').allTextContents();
   expect(count.map((t) => Number(t.replace(/\D/g, '')))).toEqual([chosen, inText]);
   await page.keyboard.press('Escape');
@@ -539,6 +542,13 @@ test("docx: ⌘K pose un lien, le change et le retire ; la page reprend le clavi
   await page.keyboard.type(' neuf');
   await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.one].text).toBe('Nettoyer le dôme neuf.');
   expect(await links(page, BAR.one)).toEqual([['dôme', 'https://exemple.ca/d%C3%B4me']]);
+  // Un clic dans une retouche montre sa bulle ; ⌘K prend sa place.
+  await page.locator(`.d-p[data-idx="${BAR.one}"] .ins[data-ch]`, {hasText: 'neuf'}).click();
+  await expect(page.locator('#bub')).toBeVisible();
+  await page.keyboard.press(`${MOD}+k`);
+  await expect(address(page)).toBeFocused();
+  await expect(page.locator('#bub')).toBeHidden();
+  await page.keyboard.press('Escape');
   // Le curseur dans le lien suffit : tout le lien se change, son adresse se lit avec ses accents.
   await select(page, BAR.one, 'dôme', 2);
   await page.keyboard.press(`${MOD}+k`);

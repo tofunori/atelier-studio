@@ -4546,6 +4546,7 @@
     if (trigger && openTrigger === trigger) { closeMenu(); return; }
     lastTrigger = trigger;
     closeMenu();
+    hideSelbar(); // la capsule laisse la place au menu
     const m = document.createElement("div");
     m.className = "menu";
     m.setAttribute("role", "menu");
@@ -8503,6 +8504,9 @@
   function showPopAt(seat: () => DOMRect | null, html: string, width = 300, on?: () => Sel) {
     const had = document.activeElement as HTMLElement | null;
     if (popFrom) hidePop(false);
+    // Une seule petite fenêtre à la fois : ni bulle ni capsule dessous.
+    hideBubble();
+    hideSelbar();
     if (!pop.contains(had)) popBack = had && had !== document.body ? { el: had, sel: had === paper ? readSel() : null, was: model?.paragraphs || [] } : null;
     pop.innerHTML = html;
     pop.removeAttribute("aria-label");
