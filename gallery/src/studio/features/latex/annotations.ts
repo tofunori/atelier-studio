@@ -14,12 +14,15 @@ import {
 } from "./agent_notes";
 import {
   reviewIcons,
-  agendaHtml, agendaText, editChatPrompt, importReportHtml, isEdit, isReviewerNote, likelySettled, mergeReview, progressHtml, reviewChatPrompt,
+  agendaHtml, agendaText, editChatPrompt, isEdit, isOutdated, isReviewerNote, likelySettled, mergeReview, pastHtml, progressHtml, reviewChatPrompt,
   reviewerBubble, reviewerName, reviewerState, reviewerSuggestion, reviewerTone, reviewState, triageRequest, fitNote,
-  type ImportReport, type ReviewComment, type ReviewerFields, type ReviewInfo, type ReviewState, type ReviewStatus, type ReviewStatusNote,
+  type ComparedAction, type ReviewComment, type ReviewerFields, type ReviewInfo, type ReviewRound, type ReviewState, type ReviewStatus,
+  type ReviewStatusNote,
 } from "./reviewer_notes";
+import {latestRound, nextOpen, partOf, walkOf, type RoundPart, type WalkNote} from "./reviewer_round";
 import {createReviewerOverlay} from "./reviewer_overlay";
-import type {StudioEditor, StudioPosition, StudioRange, StudioTextMarker} from "../../core/editor_contract";
+import {createReviewerStep} from "./reviewer_step";
+import type {StudioBookmark, StudioEditor, StudioPosition, StudioRange, StudioTextMarker} from "../../core/editor_contract";
 
 interface AnnotationEditor extends StudioEditor {
   charCoords(position: StudioPosition, mode: "window"): {left: number; top: number; bottom: number};
@@ -258,16 +261,19 @@ export function createLatexAnnotationsController(
   const wordMarks: Record<string, StudioTextMarker[]> = {};
   let activeId: string | null = null;
   let filter: "all" | "mine" | "agent" | "reviewer" = "all";
-  // Filtre « relecteur » : état et type de ses commentaires, ordre du jour,
-  // bilan du dernier import, avancement tous fichiers (/review/status).
+  // Filtre « relecteur » : état et type de ses commentaires, ordre du jour ou
+  // rondes d'avant, avancement tous fichiers (/review/status).
   let reviewFilter: ReviewState | "likely" | "all" = "todo";
   let kindFilter: "all" | "question" | "remark" = "all";
   // « Ses modifications » : ses retouches de texte, filtrées par sort
   // (vide = la liste montre ses commentaires).
   let editFilter: "" | "apply" | "changed" | "done" = "";
-  let agendaOpen = false;
-  let report: {html: string} | null = null;
+  let aside: "" | "agenda" | "past" = "";
+  /** Ce que la colonne montrait au dernier dessin (filtres). */
+  let shownView = "";
   let reviewStatus: ReviewStatus | null = null;
+  /** La ronde en cours : le dernier retour lu. */
+  let reviewRound: ReviewRound | null = null;
   let pollTimer: number | null = null;
   let roundError = "";
   const LOAD_FAILED = "Commentaires non chargés : rien n'est enregistré tant que la liste n'est pas relue. Ta note reste disponible.";
@@ -302,9 +308,16 @@ export function createLatexAnnotationsController(
   // Numéro affiché par la marque actuelle : on ne redessine une marque (et
   // ses widgets, dont un champ de réponse en cours) que s'il a changé.
   const shownNumber: Record<string, number> = {};
+  /** Notes d'un relecteur visibles dans le texte à leur dernier dessin. */
+  const shownReview: Record<string, boolean> = {};
   // Éléments qui affichent ce numéro (pastille, en-têtes de ronde) : une
   // renumérotation les met à jour sur place.
   const numberRoots: Record<string, HTMLElement[]> = {};
+  // Hors de la page, une note du relecteur garde une marque sans style : sa
+  // place suit le texte.
+  const reviewClass = (annotation: LatexAnnotation): string => !onPage(annotation) ? "texv-off"
+    : `texc-hl texc-comment texv-mark tone-${reviewerTone(annotation, isReading(annotation))}${reviewState(annotation) === "done" ? " is-done" : ""}`
+      + (activeId === annotation.id ? " is-active" : "");
   const mark = (annotation: LatexAnnotation): void => {
     const activeEditor = editor();
     if (!activeEditor) return;
@@ -316,13 +329,13 @@ export function createLatexAnnotationsController(
       // une note de l'agent posée sur le PDF garde son fil dans le lecteur PDF
       const agent = annotation.kind!=="hl" && isAgentNote(annotation) && annotation.src !== "pdf";
       const reviewer = annotation.kind!=="hl" && isReviewerNote(annotation);
+      if (reviewer) shownReview[annotation.id] = onPage(annotation);
       const tint = `note-c-${noteColorName(annotation.color)}`;
       marks[annotation.id] = activeEditor.markText(annotation.from, annotation.to, {
         className: annotation.kind === "hl" ? `texc-hl texc-c-${annotation.color || "amber"}`
           : annotation.rstate==="prop" || (agent && currentSuggestion(annotation))
             ? "texc-hl texc-comment texr-old"
-            : reviewer ? `texc-hl texc-comment texv-mark tone-${reviewerTone(annotation)}${reviewState(annotation) === "done" ? " is-done" : ""}`
-              + (activeId === annotation.id ? " is-active" : "") : `texc-hl texc-comment ${tint}`,
+            : reviewer ? reviewClass(annotation) : `texc-hl texc-comment ${tint}`,
         attributes: {"data-texc": annotation.id},
       });
       if (agent) { markAgent(annotation, activeEditor); return; }
@@ -349,6 +362,16 @@ export function createLatexAnnotationsController(
     delete wordMarks[id];
     delete numberRoots[id];
     delete shownNumber[id];
+    delete shownReview[id];
+  };
+  /** Cale une note sur son passage : déjà dessus, retrouvé, ou perdu. */
+  const anchor = (annotation: LatexAnnotation, activeEditor: AnnotationEditor, documentText: string): "here" | "moved" | "lost" => {
+    try { if (activeEditor.getRange(annotation.from, annotation.to) === annotation.text) return "here"; } catch { /* stale */ }
+    const range = findAnnotationRange(documentText, annotation, activeEditor);
+    if (!range) return "lost";
+    annotation.from = {...range.from};
+    annotation.to = {...range.to};
+    return "moved";
   };
   const anchorAll = (): void => {
     const activeEditor = editor();
@@ -359,23 +382,19 @@ export function createLatexAnnotationsController(
     for (const annotation of all) {
       clearMark(annotation.id);
       if (annotation.loose) continue;
-      let exact = false;
-      try { exact = activeEditor.getRange(annotation.from, annotation.to) === annotation.text; } catch { /* stale */ }
-      if (!exact) {
-        const range = findAnnotationRange(documentText, annotation, activeEditor);
-        if (!range) continue;
-        annotation.from = {...range.from};
-        annotation.to = {...range.to};
-        changed = true;
-      }
+      const found = anchor(annotation, activeEditor, documentText);
+      if (found === "lost") continue;
+      if (found === "moved") changed = true;
       mark(annotation);
     }
     if (changed) save();
+    void rereadReview();
   };
   const syncFromMarks = (): void => {
     const activeEditor = editor();
     if (!activeEditor) return;
-    let changed = false;
+    const undone = followUndo(activeEditor);
+    let changed = undone;
     for (const annotation of all) {
       if (annotation.loose) continue;
       const range = marks[annotation.id]?.find();
@@ -386,7 +405,7 @@ export function createLatexAnnotationsController(
           annotation.to = {...anchored.to};
           mark(annotation);
           changed = true;
-        }
+        } else if (isReviewerNote(annotation)) clearMark(annotation.id);
         continue;
       }
       const text = activeEditor.getRange(range.from, range.to);
@@ -398,7 +417,12 @@ export function createLatexAnnotationsController(
         changed = true;
       }
     }
-    if (changed) { refreshNumbers(); save(); }
+    if (changed) {
+      refreshNumbers();
+      const saved = save();
+      if (undone) { void saved.then(() => loadReviewStatus()); buildPanel(); }
+    }
+    void rereadReview();
   };
   // Ordre du document ; une note du PDF que rien ne situe dans la source
   // vient en dernier, par page.
@@ -407,7 +431,8 @@ export function createLatexAnnotationsController(
     || (left.loose && right.loose ? (left.pdf?.page || 0) - (right.pdf?.page || 0) || (left.pdf?.rects[0]?.[1] || 0) - (right.pdf?.rects[0]?.[1] || 0) : 0)
     || left.from.line - right.from.line || left.from.ch - right.from.ch);
   // ---- Rondes d'annotations -------------------------------------------
-  const notes = (): LatexAnnotation[] => sorted().filter(a => a.kind !== "hl");
+  // Une note d'une ronde passée ne compte plus : elle attend dans « Rondes d'avant ».
+  const notes = (): LatexAnnotation[] => sorted().filter(a => a.kind !== "hl" && !isPast(a));
   // Les rondes ne portent que les notes de Thierry : l'agent ne se répond pas
   // à lui-même (ses notes ont leur propre fil, agent_notes.ts).
   const ownNotes = (): LatexAnnotation[] => notes().filter(a => !isAgentNote(a) && !isReviewerNote(a) && !a.loose);
@@ -586,27 +611,36 @@ export function createLatexAnnotationsController(
   const drafts: Record<string, string> = {};
   /** Notes de Thierry parties au chat, le temps de la séance. */
   const sentNotes: Record<string, string> = {};
-  const placedReviewer = (): LatexAnnotation[] => reviewerNotes().filter(a => !a.loose);
+  const roundPart = (a: LatexAnnotation): RoundPart => partOf(a, reviewRound);
+  const isPast = (a: LatexAnnotation): boolean => isReviewerNote(a) && roundPart(a) === "past";
+  /** Dans le texte et la marge : les points à parcourir, et celui qui est ouvert. */
+  const onPage = (a: LatexAnnotation): boolean => roundPart(a) === "walk" || a.id === activeId;
+  const placedReviewer = (): LatexAnnotation[] => sorted().filter(a => isReviewerNote(a) && onPage(a));
+  /** Les points de la ronde, tous fichiers du document confondus. */
+  const walk = (): WalkNote[] => walkOf(reviewStatus, options.path, sorted().filter(a => isReviewerNote(a) && roundPart(a) === "walk")
+    .map(a => ({path: options.path, id: a.id, state: reviewState(a), author: a.author || "", line: a.from.line + 1})));
   const overlay = createReviewerOverlay(doc, win, {
     wrapper: () => editor()?.getWrapperElement() || null,
-    items: () => placedReviewer().map(a => ({
-      id: a.id, number: numberOf(a), tone: reviewerTone(a), done: reviewState(a) === "done", unread: hasUnread(a), line: a.from.line,
-      edit: isEdit(a),
-      title: `${reviewerState(a).label} · ${(isEdit(a) ? a.review?.edit?.after || a.comment || "" : a.comment || "").replace(/\s+/g, " ").trim().slice(0, 160)}`,
-    })),
-    activeId: () => activeId && placedReviewer().some(a => a.id === activeId) ? activeId : null,
+    items: () => {
+      const order = notes();
+      return placedReviewer().map(a => ({
+        id: a.id, number: order.indexOf(a) + 1, tone: reviewerTone(a, isReading(a)), done: reviewState(a) === "done", unread: hasUnread(a), line: a.from.line,
+        edit: isEdit(a),
+        title: `${reviewerState(a).label} · ${(isEdit(a) ? a.review?.edit?.after || a.comment || "" : a.comment || "").replace(/\s+/g, " ").trim().slice(0, 160)}`,
+      }));
+    },
+    activeId: () => all.some(a => a.id === activeId && isReviewerNote(a)) ? activeId : null,
     open: id => activateReviewer(id),
     bubble: id => {
-      const list = placedReviewer();
-      const index = list.findIndex(a => a.id === id);
-      const note = list[index];
+      const note = all.find(a => a.id === id);
       if (!note) return null;
-      const suggestion = reviewerSuggestion(note);
-      const view = {note, number: numberOf(note), index: index + 1, total: list.length,
+      const list = walk();
+      const index = list.findIndex(a => a.id === id);
+      const view = {note, number: numberOf(note), index: index + 1, total: list.length, reading: isReading(note),
+        compared: reviewStatus?.rounds.find(round => round.rev === note.review?.rev)?.sent?.name,
         composing: composing === id, draft: drafts[id] || "", said: sentNotes[id] || ""};
-      const key = JSON.stringify([id, view.number, view.index, view.total, view.composing, view.said, reviewState(note),
-        reviewerTone(note), note.comment, note.text, suggestion?.text || "", suggestion?.reason || "", note.review?.chatAt || 0,
-        note.review?.refused || 0, note.review?.likely?.reason || "", note.review?.edit?.status || "", (note.thread || []).length]);
+      const key = JSON.stringify([id, view.number, view.index, view.total, view.reading, view.compared, view.composing, view.said,
+        note.comment, note.text, note.review, note.thread]);
       return {key, build: () => reviewerBubble(doc, view, {
         tick: () => setReviewState(id, reviewState(note) === "done" ? "todo" : "done"),
         chat: () => { composing = id; syncReviewer(); },
@@ -620,24 +654,51 @@ export function createLatexAnnotationsController(
         },
         cancel: () => { composing = null; syncReviewer(); },
         draft: text => { drafts[id] = text; },
-        accept: () => { acceptReviewer(id); },
-        refuse: () => refuseReviewer(id),
-        nav: delta => {
-          const target = placedReviewer()[index + delta];
-          if (!target) return;
-          activateReviewer(target.id);
-          reveal(target.id);
-        },
+        accept: () => { if (!acceptReviewer(id)) advance(id); },
+        refuse: () => { if (refuseReviewer(id)) advance(id); },
+        nav: delta => goTo(list[index + delta]),
         seen: () => markSeen(id),
       })};
     },
   });
   let overlayFrame = 0;
-  /** Numéros et bulle repris au prochain rendu (une fois par lot de marques). */
+  /** Numéros, bulle et bouton repris au prochain rendu (une fois par lot de marques). */
   function syncReviewer(): void {
-    if (overlayFrame || (!placedReviewer().length && !overlay.bubble() && !doc.querySelector(".texv-layer"))) return;
-    if (typeof win.requestAnimationFrame !== "function") { overlay.sync(); return; }
-    overlayFrame = win.requestAnimationFrame(() => { overlayFrame = 0; overlay.sync(); });
+    if (overlayFrame) return;
+    const draw = (): void => { overlayFrame = 0; overlay.sync(); step.sync(); };
+    if (typeof win.requestAnimationFrame === "function") overlayFrame = win.requestAnimationFrame(draw);
+    else draw();
+  }
+  // ---- Ses points relus sur le texte d'aujourd'hui (POST /review/refresh) --
+  /** Son passage a changé ou disparu : sa place et sa version sont à refaire. */
+  const adrift = (a: LatexAnnotation): boolean => isReviewerNote(a) && reviewState(a) !== "done" && (!marks[a.id] || isOutdated(a));
+  const isReading = (a: LatexAnnotation): boolean => rereading && adrift(a);
+  let rereading = false;
+  /** Passages déjà relus sans mieux : la même question ne se repose pas. */
+  const reread = new Map<string, string>();
+  async function rereadReview(): Promise<void> {
+    const text = editor()?.getValue();
+    const asked = all.filter(a => adrift(a) && reread.get(a.id) !== a.text).map(a => [a.id, a.text] as const);
+    if (rereading || !reviewRound || text === undefined || !asked.length) return;
+    const show = (): void => { for (const [id] of asked) remarkPlaced(id); syncReviewer(); };
+    rereading = true;
+    show();
+    await saveQueue;
+    const answered = await win.fetch("/review/refresh", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({path: options.path, text})}).then(response => response.ok, () => false);
+    if (answered) {
+      for (const [id, passage] of asked) reread.set(id, passage);
+      await reloadReview();
+    }
+    rereading = false;
+    show();
+    // Le texte a pu changer pendant la lecture.
+    if (answered) void rereadReview();
+  }
+  /** Notes et rondes relues ensemble : le serveur vient d'y écrire. */
+  async function reloadReview(): Promise<void> {
+    await loadReviewStatus();
+    await refreshFromStore();
   }
   /** Ouvre la bulle d'un commentaire du relecteur (un seul à la fois). */
   function activateReviewer(id: string | null): void {
@@ -649,38 +710,52 @@ export function createLatexAnnotationsController(
     if (next) { remark(next); if (hasUnread(next)) markSeen(next.id); }
     buildPanel();
   }
+  /** Ouvre un point de la ronde, dans ce fichier ou dans un autre du document. */
+  function goTo(target: WalkNote | null | undefined): void {
+    if (target?.path === options.path) { activateReviewer(target.id); reveal(target.id); return; }
+    activateReviewer(null);
+    if (target) openReviewerElsewhere(target.path, target.id, target.line);
+  }
+  /** Un point réglé : le prochain à faire s'ouvre ; après le dernier, plus rien. */
+  function advance(id: string | null): void { goTo(nextOpen(walk(), id)); }
+  /** Un point a changé d'état : sa marque, la liste, puis les comptes. */
+  function settled(annotation: LatexAnnotation): void {
+    remark(annotation);
+    void save().then(() => loadReviewStatus());
+    buildPanel();
+  }
   function setReviewState(id: string, next: ReviewState): void {
     const annotation = all.find(a => a.id === id);
     if (!annotation) return;
+    rewrites.delete(id);
     annotation.review = {...(annotation.review || {}), state: next, stateAt: Date.now()};
-    remark(annotation);
-    void save().then(() => loadReviewStatus());
-    buildPanel();
+    settled(annotation);
   }
   /** « Refuser » : la correction de Claude tombe, le commentaire reste à
    *  faire. Sur sa version d'une retouche (ou « Garder mon texte ») : la
-   *  retouche est rangée, ton texte reste. */
-  function refuseReviewer(id: string): void {
+   *  retouche est rangée, ton texte reste. Dit si le point est réglé. */
+  function refuseReviewer(id: string): boolean {
     const annotation = all.find(a => a.id === id);
-    if (!annotation) return;
+    if (!annotation) return false;
     const suggestion = reviewerSuggestion(annotation);
-    if (isEdit(annotation) && (!suggestion || suggestion.his)) { keepText(annotation); return; }
+    if (isEdit(annotation) && (!suggestion || suggestion.his)) { keepText(annotation); return true; }
     annotation.review = {...(annotation.review || {}), refused: Date.now()};
     annotation.seen = Date.now();
-    clearMark(id);
-    mark(annotation);
+    remark(annotation);
     void save();
     buildPanel();
+    return false;
   }
   function keepText(annotation: LatexAnnotation): void {
     const now = Date.now();
+    rewrites.delete(annotation.id);
     annotation.review = {...(annotation.review || {}), state: "done", stateAt: now, refused: now};
     annotation.seen = now;
     if (activeId === annotation.id) activeId = null;
-    remark(annotation);
-    void save().then(() => loadReviewStatus());
-    buildPanel();
+    settled(annotation);
   }
+  const acceptedNow = (annotation: LatexAnnotation): ReviewInfo =>
+    ({...annotation.review, state: "done", stateAt: Date.now(), ...(isEdit(annotation) ? {accepted: Date.now()} : {})});
   /** Écrit la correction (ou sa version d'une retouche) ; rend l'erreur. */
   function acceptReviewer(id: string): string {
     const annotation = all.find(a => a.id === id);
@@ -691,6 +766,10 @@ export function createLatexAnnotationsController(
     if (saving) return "Enregistrement en cours : réessaie dans un instant.";
     const range = marks[id]?.find() || findAnnotationRange(activeEditor.getValue(), annotation, activeEditor);
     if (!range || activeEditor.getRange(range.from, range.to) !== annotation.text) {
+      if (suggestion.his) {
+        syncFromMarks();
+        return "Le passage vient de changer : sa version se recalcule, réessaie dans un instant.";
+      }
       roundError = isEdit(annotation) ? "Le passage a changé depuis : demande à Claude de fusionner sa version avec ton texte."
         : "Le passage a changé depuis la correction : demande-en une autre à Claude dans le chat.";
       togglePanel(true);
@@ -698,22 +777,49 @@ export function createLatexAnnotationsController(
     }
     clearMark(id);
     activeEditor.replaceRange(suggestion.text, range.from, range.to, "+revision");
+    rewrites.get(id)?.spot?.clear();
+    rewrites.set(id, {before: annotation.text, after: suggestion.text, state: reviewState(annotation),
+      spot: suggestion.text ? undefined : activeEditor.setBookmark?.(range.from, {widget: doc.createElement("span"), insertLeft: true})});
     // Le commentaire reste, réglé, sur le passage corrigé.
     const end = activeEditor.posFromIndex(activeEditor.indexFromPos(range.from) + suggestion.text.length);
     annotation.from = {...range.from};
     annotation.to = end;
     annotation.text = suggestion.text;
-    annotation.review = {...(annotation.review || {}), state: "done", stateAt: Date.now(), ...(isEdit(annotation) ? {accepted: Date.now()} : {})};
+    annotation.review = acceptedNow(annotation);
     annotation.seen = Date.now();
     history.push({id, round: "", n: 0, number: numberOf(annotation), comment: annotation.comment, text: annotation.text,
       decision: "acc", proposal: suggestion.text, at: Date.now(), by: annotation.by, author: annotation.author || reviewerName(annotation)});
     roundError = "";
     if (activeId === id && isEdit(annotation)) activeId = null;
-    remark(annotation);
-    void save().then(() => loadReviewStatus());
+    settled(annotation);
     void saveHistory();
-    buildPanel();
     return "";
+  }
+  /** Passages réécrits par « Accepter », le temps de la séance. `spot` tient
+   *  la place d'une phrase supprimée, qu'aucune marque ne peut couvrir. */
+  const rewrites = new Map<string, {before: string; after: string; state: ReviewState; spot?: StudioBookmark}>();
+  /** ⌘Z sur un passage accepté ramène ton texte : le point se rouvre ; le
+   *  refaire le règle de nouveau. */
+  function followUndo(activeEditor: AnnotationEditor): boolean {
+    let changed = false;
+    for (const [id, {before, after, state, spot}] of rewrites) {
+      const annotation = all.find(a => a.id === id);
+      if (!annotation) continue;
+      let range = marks[id]?.find();
+      const from = range ? undefined : spot?.find();
+      if (from) {
+        const to = activeEditor.posFromIndex(activeEditor.indexFromPos(from) + before.length);
+        if (activeEditor.getRange(from, to) === before) range = {from, to};
+      }
+      const here = range ? activeEditor.getRange(range.from, range.to) : "";
+      const done = reviewState(annotation) === "done";
+      if (here !== (done ? before : after)) continue;
+      Object.assign(annotation, range, {text: here});
+      annotation.review = done ? {...annotation.review, state, stateAt: Date.now()} : acceptedNow(annotation);
+      remark(annotation);
+      changed = true;
+    }
+    return changed;
   }
   // ---- Revue un par un dans le chat (maquette « chat-un-par-un ») --------
   // L'éditeur envoie un commentaire au chat ; la barre du chat répond par
@@ -739,6 +845,7 @@ export function createLatexAnnotationsController(
     const local = file === options.path ? all.find(a => a.id === id && isReviewerNote(a)) : null;
     if (local) {
       const now = Date.now();
+      if (change.state) rewrites.delete(id);
       local.review = {...(local.review || {}), ...(change.state ? {state: change.state, stateAt: now} : {}), ...(change.chat ? {chatAt: now} : {})};
       remark(local);
       await save();
@@ -867,49 +974,43 @@ export function createLatexAnnotationsController(
       if (!response.ok) return;
       const payload = await response.json() as ReviewStatus & {ok?: boolean};
       if (!Array.isArray(payload.notes)) return;
-      const had = Boolean(reviewStatus?.rounds.length);
       reviewStatus = payload;
-      if (options.panel.classList.contains("open") || (!had && payload.rounds.length && reviewerNotes().length)) buildPanel();
-    } catch { /* l'avancement n'est qu'un résumé */ }
+      reviewRound = latestRound(payload.rounds);
+    } catch { return; /* l'avancement n'est qu'un résumé */ }
+    // Une ronde de plus : ce qui est de la précédente quitte la page.
+    const moved = Object.entries(shownReview).filter(([id, shown]) => all.some(a => a.id === id && onPage(a) !== shown));
+    for (const [id] of moved) remarkPlaced(id);
+    if (moved.length) refreshNumbers();
+    if (options.panel.classList.contains("open")) buildPanel(); else syncReviewer();
   }
-  /** « Importer son retour (.docx)… » : le fichier choisi part au serveur,
-   *  qui pose ses commentaires dans le store ; le panneau montre le bilan. */
-  async function importReview(file: File): Promise<void> {
-    togglePanel(true);
-    report = {html: '<div class="texv-report-head"><span class="texr-spin"></span><span>Lecture du retour…</span></div>'};
-    buildPanel();
-    try {
-      const bytes = await file.arrayBuffer();
-      const response = await win.fetch(`/review/import?path=${encodeURIComponent(options.path)}&name=${encodeURIComponent(file.name)}`,
-        {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: bytes});
-      const payload = await response.json() as ImportReport & {ok?: boolean; error?: string};
-      if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-      report = {html: importReportHtml(payload, file.name)};
-      await refreshFromStore();
-      await loadReviewStatus();
-      if (reviewerNotes().length || reviewStatus?.notes.length) { filter = "reviewer"; reviewFilter = "todo"; editFilter = ""; }
-    } catch (error) {
-      report = {html: `<div class="texv-report-head">${roundIcons.close}<span>Import impossible</span></div>`
-        + `<div class="tp-error" role="status">${escapeHtml(error instanceof Error ? error.message : String(error))}</div>`
-        + '<div class="texv-report-acts"><button type="button" class="texr-ghost texv-report-close">Fermer</button></div>'};
-    }
-    buildPanel();
-  }
-  const reviewInput = doc.createElement("input");
-  reviewInput.type = "file";
-  reviewInput.accept = ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  reviewInput.hidden = true;
-  reviewInput.addEventListener("change", () => {
-    const file = reviewInput.files?.[0];
-    reviewInput.value = "";
-    if (file) void importReview(file);
+  // ---- Le bouton de l'aller-retour (reviewer_step.ts) ---------------------
+  const step = createReviewerStep({
+    path: options.path, document: doc, window: win, walk, rounds: () => reviewStatus?.rounds || [],
+    onRead: async () => {
+      reread.clear();
+      await reloadReview();
+      filter = "reviewer"; reviewFilter = "todo"; editFilter = "";
+      nextPoint(true);
+    },
+    onNext: () => nextPoint(),
+    onError: message => options.onError?.(message),
   });
-  doc.body.appendChild(reviewInput);
-  doc.addEventListener("atelier-review-import", () => reviewInput.click());
+  /** Le prochain point à traiter : après celui qui est ouvert ; sinon, ou à
+   *  l'arrivée d'un retour, le premier de ce fichier, puis de la ronde. */
+  function nextPoint(fresh = false): void {
+    const list = walk();
+    const open = fresh ? undefined : list.find(note => note.id === activeId);
+    goTo(open ? nextOpen(list, open.id) || open : list.find(note => note.path === options.path && note.state === "todo") || nextOpen(list, null));
+  }
 
   const nextNumber = (): number => 1 + Math.max(0, ...all.map(a => a.number || 0));
 
   const remark = (annotation: LatexAnnotation): void => { clearMark(annotation.id); mark(annotation); };
+  /** Redessine une note là où elle est ; une note sans place le reste. */
+  function remarkPlaced(id: string): void {
+    const annotation = all.find(a => a.id === id);
+    if (annotation && marks[id]) remark(annotation);
+  }
   // La position « k sur N » change pour toutes les propositions.
   // Seules les propositions la portent : un bloc de question garde son champ.
   const remarkRound = (): void => { for (const a of pending()) if (a.rstate === "prop") remark(a); };
@@ -1071,13 +1172,14 @@ export function createLatexAnnotationsController(
     if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
     const target = activeId ? all.find(a => a.id === activeId && a.rstate === "prop") : null;
     const agentTarget = activeId ? all.find(a => a.id === activeId && isAgentNote(a) && currentSuggestion(a)) : null;
-    const reviewerTarget = activeId ? all.find(a => a.id === activeId && isReviewerNote(a) && reviewState(a) !== "done" && reviewerSuggestion(a)) : null;
+    // Sa retouche se relit : le raccourci attend sa version, sans rien écrire.
+    const reviewerTarget = activeId ? all.find(a => a.id === activeId && isReviewerNote(a) && reviewState(a) !== "done" && (reviewerSuggestion(a) || isReading(a))) : null;
     if (!target && !agentTarget && !reviewerTarget) return;
     event.preventDefault();
     event.stopPropagation();
     if (target) decide(target.id, "acc");
     else if (agentTarget) acceptAgent(agentTarget.id);
-    else if (reviewerTarget) acceptReviewer(reviewerTarget.id);
+    else if (reviewerTarget && !isReading(reviewerTarget) && !acceptReviewer(reviewerTarget.id)) advance(reviewerTarget.id);
   }, true);
 
 
@@ -1285,40 +1387,44 @@ export function createLatexAnnotationsController(
     || (state === "likely" ? n.state === "todo" && Boolean(n.likely) : state === "todo" ? n.state === "todo" && !n.likely : n.state === state);
   // `latex: ""` : le résumé ne porte pas sa phrase, seulement qu'elle s'applique.
   const asReviewer = (n: ReviewStatusNote): ReviewerFields => ({text: n.text || "", comment: n.comment || "",
-    review: {state: n.state, kind: n.kind, fit: n.fit, ...(n.likely ? {likely: {settled: true}} : {}), ...(n.chat ? {chatAt: 1} : {}),
-      ...(n.kind === "edit" ? {edit: {status: n.edit as "apply" | "changed" | "done", latex: n.edit === "apply" ? "" : null},
-        refused: n.refused ? 1 : 0, accepted: n.accepted ? 1 : 0} : {})}} as ReviewerFields);
+    review: {state: n.state, stateAt: n.stateAt, refused: n.refused, accepted: n.accepted, kind: n.kind, fit: n.fit,
+      ...(n.likely ? {likely: {settled: true}} : {}), ...(n.chat ? {chatAt: 1} : {}),
+      ...(n.kind === "edit" ? {edit: {status: n.edit, latex: n.edit === "apply" ? "" : null, why: n.why}} : {})}} as ReviewerFields);
   /** Sort d'une de ses retouches dans « Ses modifications ». */
-  const editSort = (state: ReviewState, status: string | undefined, refused: boolean): "apply" | "changed" | "done" =>
-    state === "done" ? "done" : status === "apply" && !refused ? "apply" : "changed";
-  const localSort = (a: LatexAnnotation): "apply" | "changed" | "done" =>
-    editSort(reviewState(a), a.review?.edit?.status, Boolean(a.review?.refused));
-  const elsewhereSort = (n: ReviewStatusNote): "apply" | "changed" | "done" => editSort(n.state, n.edit, Boolean(n.refused));
+  const editSort = (state: ReviewState, status: string | undefined): "apply" | "changed" | "done" =>
+    state === "done" ? "done" : status === "apply" ? "apply" : "changed";
+  const localSort = (a: LatexAnnotation): "apply" | "changed" | "done" => editSort(reviewState(a), a.review?.edit?.status);
+  const elsewhereSort = (n: ReviewStatusNote): "apply" | "changed" | "done" => editSort(n.state, n.edit);
   const fileLabel = (path: string): string => path.split(/[\\/]/).pop() || path;
   /** `elsewhere` : déjà filtrées (commentaires ou retouches). */
   function reviewerFiles(local: string, elsewhere: ReviewStatusNote[]): string {
-    const order = reviewStatus?.rounds.at(-1)?.files || [];
+    const order = reviewRound?.files || [];
     const paths = [...new Set([...order, options.path, ...elsewhere.map(n => n.path)])];
     const head = (path: string): string => `<div class="tp-sec tp-sec-file">${escapeHtml(fileLabel(path))}${path === options.path ? '<span class="tp-sec-here">ouvert</span>' : ""}</div>`;
     return paths.map(path => {
       if (path === options.path) return local ? head(path) + local : "";
       const rows = elsewhere.filter(n => n.path === path).sort((a, b) => (a.line || 0) - (b.line || 0));
       if (!rows.length) return "";
-      return head(path) + rows.map((n, index) => columnItemHtml({
-        id: n.id, number: n.number || index + 1, color: noteColorName(undefined), quote: "", note: n.comment || "",
-        line: n.line ?? null, lineEnd: null, state: reviewerState(asReviewer(n)), src: "tex", reviewer: true, removable: false, path: n.path,
-      })).join("");
+      return head(path) + rows.map((n, index) => {
+        const note = asReviewer(n);
+        return columnItemHtml({
+          id: n.id, number: n.number || index + 1, color: noteColorName(undefined), quote: "", note: n.comment || "",
+          line: n.line ?? null, lineEnd: null, state: {icon: "", label: reviewerState(note).label, tone: reviewerTone(note)},
+          src: "tex", reviewer: true, removable: false, path: n.path,
+        });
+      }).join("");
     }).join("");
   }
   const focusKey = "atelier.reviewFocus";
   /** Ouvre le fichier d'un commentaire et demande à son éditeur de l'ouvrir. */
   function openReviewerElsewhere(path: string, id: string, line?: number): void {
-    try { win.localStorage.setItem(focusKey, JSON.stringify({path, id, at: Date.now()})); } catch { /* l'éditeur s'ouvrira à la ligne */ }
+    const panel = options.panel.classList.contains("open");
+    try { win.localStorage.setItem(focusKey, JSON.stringify({path, id, panel, at: Date.now()})); } catch { /* l'éditeur s'ouvrira à la ligne */ }
     options.postToHost({type: "atelier-open-file", path, line: Math.max(1, line || 1)});
   }
   /** Un autre éditeur a demandé d'ouvrir un commentaire de ce fichier. */
   function takeReviewerFocus(): void {
-    let wanted: {path?: string; id?: string; at?: number} | null = null;
+    let wanted: {path?: string; id?: string; panel?: boolean; at?: number} | null = null;
     try { wanted = JSON.parse(win.localStorage.getItem(focusKey) || "null"); } catch { return; }
     if (!wanted?.id || wanted.path !== options.path || Date.now() - (wanted.at || 0) > 120000) return;
     const annotation = all.find(a => a.id === wanted?.id && isReviewerNote(a));
@@ -1332,7 +1438,7 @@ export function createLatexAnnotationsController(
         : reviewFilter === "todo" ? reviewState(annotation) === "todo" && !likelySettled(annotation) : reviewState(annotation) === reviewFilter);
       if (!shown) reviewFilter = "all";
     }
-    togglePanel(true);
+    if (wanted.panel) togglePanel(true);
     activateReviewer(annotation.id);
     reveal(annotation.id);
   }
@@ -1344,13 +1450,13 @@ export function createLatexAnnotationsController(
     const fromReviewer = fromAll.filter(a => !isEdit(a));
     const fromEdits = fromAll.filter(a => isEdit(a));
     const agentName = fromAgent[0] ? authorOf(fromAgent[0]) : "Claude";
-    const elsewhereAll = (reviewStatus?.notes || []).filter(n => n.path !== options.path);
+    const elsewhereAll = (reviewStatus?.notes || []).filter(n => n.path !== options.path && n.part !== "past");
     const elsewhere = elsewhereAll.filter(n => n.kind !== "edit");
     const elsewhereEdits = elsewhereAll.filter(n => n.kind === "edit");
-    const hasReview = fromAll.length > 0 || elsewhereAll.length > 0;
+    const hasReview = fromAll.length > 0 || elsewhereAll.length > 0 || reviewRound !== null;
     const editTotal = fromEdits.length + elsewhereEdits.length;
     if (!editTotal) editFilter = "";
-    const reviewName = reviewerName(fromAll[0] || {author: reviewStatus?.notes[0]?.author});
+    const reviewName = reviewerName(fromAll[0] || {author: elsewhereAll[0]?.author || reviewRound?.reviewer});
     if (filter === "agent" && !fromAgent.length) filter = "all";
     if (filter === "reviewer" && !hasReview) filter = "all";
     const kindOk = (a: LatexAnnotation): boolean => kindFilter === "all" || (a.review?.kind || "remark") === kindFilter;
@@ -1371,7 +1477,7 @@ export function createLatexAnnotationsController(
       ? [`${roundItems.length} note${roundItems.length > 1 ? "s" : ""}`, toReview ? `${toReview} à revoir` : ""].filter(Boolean).join(" · ")
       : [everything.length ? `${everything.length} note${everything.length > 1 ? "s" : ""}` : "",
         fromAgent.length ? `${fromAgent.length} de ${agentName}` : "",
-        fromReviewer.length ? `${fromReviewer.length} de ${reviewName}` : ""].filter(Boolean).join(" · ");
+        fromAll.length ? `${fromAll.length} de ${reviewName}` : ""].filter(Boolean).join(" · ");
     const choices: Array<[string, string]> = [["all", "Toutes"], ["mine", "Les miennes"]];
     if (fromAgent.length) choices.push(["agent", agentName]);
     if (hasReview) choices.push(["reviewer", reviewName]);
@@ -1400,12 +1506,12 @@ export function createLatexAnnotationsController(
         ? `<div class="tp-edits"><div class="tp-review-top"><span>Ses modifications</span><span class="tp-review-n">${sortCount("done")} sur ${editTotal} phrases</span></div>`
           + '<div class="tp-edit-rows" role="group" aria-label="Ses modifications">'
           + editRow("apply", reviewIcons.edit, "S’appliquent telles quelles")
-          + editRow("changed", reviewIcons.warn, "Ton texte a changé depuis")
-          + editRow("done", roundIcons.check, "Déjà dans ton texte") + "</div>"
-          + (openEdits ? `<button type="button" class="tp-edit-row tp-edit-walk">${reviewIcons.talk}<span class="tp-edit-l">Les passer en revue une par une dans le chat</span></button>` : "")
+          + editRow("changed", reviewIcons.warn, "À reprendre")
+          + editRow("done", roundIcons.check, "Réglées") + "</div>"
+          + (openEdits ? `<button type="button" class="tp-edit-row tp-edit-walk">${reviewIcons.talk}<span class="tp-edit-l">En discuter une par une dans le chat</span></button>` : "")
           + "</div>"
         : "";
-      review = (reviewStatus?.rounds.length ? progressHtml(reviewStatus, reviewName) : "") + edits
+      review = (reviewStatus && reviewRound ? progressHtml(reviewStatus, reviewRound, reviewName) : "") + edits
         + (reviewTotal && !editFilter
           ? '<div class="tp-chips" role="group" aria-label="État">'
             + chip("rstate", "todo", `À faire · ${count("todo")}`, reviewFilter === "todo")
@@ -1462,7 +1568,9 @@ export function createLatexAnnotationsController(
     let foot = "";
     if (filter === "reviewer") {
       const points = reviewStatus ? reviewStatus.counts.agenda : fromReviewer.filter(a => reviewState(a) === "agenda").length;
+      const before = new Set((reviewStatus?.notes || []).filter(n => n.part === "past").map(n => n.rev)).size;
       foot = `<button type="button" class="tp-link tp-agenda-open">${reviewIconFlag}Ordre du jour avec ${escapeHtml(reviewName)} · ${points} point${points > 1 ? "s" : ""}</button>`
+        + (before ? `<button type="button" class="tp-link tp-before-open">Rondes d’avant · ${before}</button>` : "")
         + '<button type="button" class="tp-link tp-import">Importer un autre retour…</button>';
     } else if (busy) {
       foot = `<div class="tp-work"><span class="texr-spin"></span><span>L’agent révise ${busy} note${busy > 1 ? "s" : ""}</span><span class="tp-gap"></span>`
@@ -1478,15 +1586,23 @@ export function createLatexAnnotationsController(
       ? `<div class="tp-empty">${editFilter ? "Aucune de ses modifications dans ce groupe."
         : fromReviewer.length || elsewhere.length ? "Aucun commentaire dans ce filtre." : `Aucun commentaire de ${escapeHtml(reviewName)} dans ce fichier.`}</div>`
       : '<div class="tp-empty">Sélectionne un passage puis « Annoter ». Tes notes s’ajoutent ici ; « Réviser avec l’agent » les lui envoie toutes ensemble.</div>';
-    const body = agendaOpen && reviewStatus
-      ? `<div class="tp-list">${agendaHtml(reviewStatus, reviewName)}</div>`
-      : (report ? `<div class="texv-report-card">${report.html}</div>` : "") + review + `<div class="tp-list">${grouped || list || empty}</div>`;
+    const body = aside && reviewStatus
+      ? `<div class="tp-list">${aside === "agenda" ? agendaHtml(reviewStatus, reviewName) : pastHtml(reviewStatus, n => reviewerState(asReviewer(n)).label)}</div>`
+      : review + `<div class="tp-list">${grouped || list || empty}</div>`;
+    // Même vue redessinée : la liste reste où elle était.
+    const view = [filter, aside, editFilter, reviewFilter, kindFilter].join();
+    const scrolled = view === shownView ? [options.panel.scrollTop, options.panel.querySelector(".tp-list")?.scrollTop || 0] : [0, 0];
+    shownView = view;
+    options.panel.dataset.view = filter;
     options.panel.innerHTML = `<div class="tp-head"><span class="tp-title">${title}</span><span class="tp-sub">${escapeHtml(sub)}</span><span class="tp-gap"></span>`
       + `<button type="button" class="tp-close" aria-label="Fermer le panneau" title="Fermer">${roundIcons.close}</button></div>`
       + filters
       + body
       + (roundError ? `<div class="tp-error" role="status">${escapeHtml(roundError)}</div>` : "")
       + (foot || tools || past ? `<div class="tp-foot">${foot}${tools}${past}</div>` : "");
+    options.panel.scrollTop = scrolled[0]!;
+    const listing = options.panel.querySelector(".tp-list");
+    if (listing) listing.scrollTop = scrolled[1]!;
     doc.body.classList.toggle("has-texc", everything.length > 0);
     syncReviewer();
   };
@@ -1630,7 +1746,7 @@ export function createLatexAnnotationsController(
     if (target?.closest(".tp-likely-review")) { reviewFilter = "likely"; void discussInChat({mode: "likely"}); return; }
     if (target?.closest("button.tp-review")) { startRound(); return; }
     const seg = target?.closest<HTMLElement>(".tp-seg[data-filter]");
-    if (seg) { filter = (seg.dataset.filter as typeof filter) || "all"; agendaOpen = false; buildPanel(); return; }
+    if (seg) { filter = (seg.dataset.filter as typeof filter) || "all"; aside = ""; buildPanel(); return; }
     if (target?.closest(".tp-edit-walk")) { void discussInChat({mode: "edit"}); return; }
     const editRow = target?.closest<HTMLElement>(".tp-edit-row[data-edits]");
     if (editRow) { const sort = editRow.dataset.edits as typeof editFilter; editFilter = editFilter === sort ? "" : sort; buildPanel(); return; }
@@ -1638,8 +1754,9 @@ export function createLatexAnnotationsController(
     if (stateSeg) { reviewFilter = (stateSeg.dataset.rstate as typeof reviewFilter) || "all"; buildPanel(); return; }
     const kindSeg = target?.closest<HTMLElement>(".tp-chip[data-kind]");
     if (kindSeg) { kindFilter = (kindSeg.dataset.kind as typeof kindFilter) || "all"; buildPanel(); return; }
-    if (target?.closest(".tp-agenda-open")) { agendaOpen = true; void loadReviewStatus(); buildPanel(); return; }
-    if (target?.closest(".tp-agenda-close")) { agendaOpen = false; buildPanel(); return; }
+    if (target?.closest(".tp-agenda-open")) { aside = "agenda"; void loadReviewStatus(); buildPanel(); return; }
+    if (target?.closest(".tp-before-open")) { aside = "past"; buildPanel(); return; }
+    if (target?.closest(".tp-agenda-close")) { aside = ""; buildPanel(); return; }
     if (target?.closest(".tp-agenda-copy") && reviewStatus) {
       const name = reviewerName(reviewerNotes()[0] || {author: reviewStatus.notes[0]?.author});
       void win.navigator.clipboard?.writeText(agendaText(reviewStatus, name)).then(() => {
@@ -1650,13 +1767,17 @@ export function createLatexAnnotationsController(
     }
     const point = target?.closest<HTMLElement>(".tp-agenda li[data-id]");
     if (point) {
-      if (all.some(a => a.id === point.dataset.id)) { agendaOpen = false; activateReviewer(point.dataset.id || null); reveal(point.dataset.id || ""); }
-      else options.postToHost({type: "atelier-open-file", path: point.dataset.path, line: Number(point.closest("li")?.querySelector(".tp-agenda-w")?.textContent?.match(/l\. (\d+)/)?.[1]) || 1});
+      const found = reviewStatus?.notes.find(n => n.id === point.dataset.id && n.path === point.dataset.path);
+      if (!found) return;
+      if (found.path !== options.path) { openReviewerElsewhere(found.path, found.id, found.line); return; }
+      aside = "";
+      activateReviewer(found.id);
+      reveal(found.id);
       return;
     }
-    if (target?.closest(".texv-report-close")) { report = null; buildPanel(); return; }
-    if (target?.closest(".texv-report-show")) { report = null; filter = "reviewer"; reviewFilter = "todo"; editFilter = ""; buildPanel(); return; }
-    if (target?.closest(".tp-import")) { reviewInput.click(); return; }
+    const copy = target?.closest<HTMLElement>("[data-copy]")?.dataset.copy;
+    if (copy) { step.settleCopy(copy as ComparedAction["act"]); return; }
+    if (target?.closest(".tp-import")) { step.pick(); return; }
     if (target?.closest(".tp-triage") && reviewStatus) {
       const waiting = reviewStatus.notes.filter(n => n.kind !== "edit" && n.state === "todo" && n.fit === "changed" && !n.assessed);
       const name = reviewerName(reviewerNotes()[0] || {author: reviewStatus.notes[0]?.author});
@@ -1770,7 +1891,8 @@ export function createLatexAnnotationsController(
       options.onError?.(LOAD_FAILED);
       return false;
     }
-    await loadHistory();
+    // Ses rondes disent ce qui se montre : elles se lisent avant de poser ses notes.
+    await Promise.all([loadHistory(), all.some(isReviewerNote) ? loadReviewStatus() : undefined]);
     activeId = firstProposal();
     // hors du try : un ancrage qui échoue n'annule pas un chargement réussi
     try { anchorAll(); } catch { /* ancrage repris au prochain passage */ }
@@ -1780,7 +1902,7 @@ export function createLatexAnnotationsController(
     if (all.some(a => a.rstate === "busy")) poll();
     if (currentRound()) togglePanel(true);
     options.onNotesChanged?.();
-    void loadReviewStatus();
+    if (!reviewStatus) void loadReviewStatus();
     void loadPdfNotes().then(() => {
       void locateTexNotes();
       if (pendingReview()) { togglePanel(true); startRound(); }
@@ -1810,7 +1932,7 @@ export function createLatexAnnotationsController(
     if (!storeStamp) { storeStamp = stamp; return; }
     if (stamp === storeStamp) return;
     storeStamp = stamp;
-    await refreshFromStore();
+    await reloadReview();
   };
   const refreshFromStore = async (): Promise<void> => {
     let server: LatexAnnotation[];
@@ -1822,51 +1944,51 @@ export function createLatexAnnotationsController(
       server = payload.annots;
     } catch { return; }
     const activeEditor = editor();
+    const documentText = activeEditor?.getValue() || "";
     const serverIds = new Set(server.map(a => String(a.id)));
     let arrived = false, changed = false;
+    // Une note du relecteur sans passage ici attend d'être relue (rereadReview).
+    const place = (note: LatexAnnotation): void => {
+      if (activeEditor && anchor(note, activeEditor, documentText) === "lost" && isReviewerNote(note)) clearMark(note.id);
+      else remark(note);
+    };
     for (const stored of server) {
       const local = all.find(a => a.id === stored.id);
       if (!local) {
-        // jamais vue ici : posée ailleurs (l'agent, une autre fenêtre)
-        if (knownIds.has(String(stored.id))) continue;
+        // jamais vue ici : posée ailleurs (l'agent, une autre fenêtre) ; celles
+        // d'un relecteur vont et viennent avec ses retours
+        if (knownIds.has(String(stored.id)) && !isReviewerNote(stored)) continue;
         knownIds.add(String(stored.id));
         if ((isAgentNote(stored) || isReviewerNote(stored)) && !stored.number) stored.number = nextNumber();
-        if (activeEditor) {
-          let exact = false;
-          try { exact = activeEditor.getRange(stored.from, stored.to) === stored.text; } catch { /* hors du texte */ }
-          if (!exact) {
-            const range = findAnnotationRange(activeEditor.getValue(), stored, activeEditor);
-            if (range) { stored.from = {...range.from}; stored.to = {...range.to}; }
-          }
-        }
         all.push(stored);
-        mark(stored);
+        place(stored);
         arrived = arrived || isAgentNote(stored);
         changed = true;
         continue;
       }
       if (!isAgentNote(local) && !isReviewerNote(local)) continue;
       const thread = mergeThreads(local.thread, stored.thread);
-      const reviewMoved = isReviewerNote(local) && mergeReview(local, stored);
-      if (thread.length !== (local.thread || []).length || reviewMoved) {
-        local.thread = thread;
-        remark(local);
-        changed = true;
-      }
+      const {reading, gesture} = isReviewerNote(local) ? mergeReview(local, stored) : {reading: false, gesture: false};
+      if (thread.length === (local.thread || []).length && !reading && !gesture) continue;
+      local.thread = thread;
+      if (reading) place(local); else remark(local);
+      changed = true;
     }
-    // une note de l'agent vue ici puis absente du store : il l'a retirée
-    for (const local of agentNotes()) {
-      if (knownIds.has(String(local.id)) && !serverIds.has(String(local.id))) {
-        clearMark(local.id);
-        all = all.filter(a => a.id !== local.id);
-        changed = true;
-      }
+    // Vue ici puis absente du store : l'agent l'a retirée, ou une autre lecture
+    // du même retour ne la trouve plus.
+    const withdrawn = (a: LatexAnnotation): boolean => isAgentNote(a) ? knownIds.has(String(a.id))
+      : isReviewerNote(a) && Boolean(reviewStatus?.rounds.some(round => round.rev === a.review?.rev));
+    for (const local of all.filter(a => withdrawn(a) && !serverIds.has(String(a.id)))) {
+      clearMark(local.id);
+      all = all.filter(a => a.id !== local.id);
+      changed = true;
     }
     if (!changed) return;
     refreshNumbers();
     options.onMutated?.();
     if (arrived) togglePanel(true);
     else buildPanel();
+    void rereadReview();
   };
 
   // Relance le chargement au besoin (comme ensureLoaded de l'éditeur Markdown).
@@ -1881,6 +2003,7 @@ export function createLatexAnnotationsController(
     bound = true;
     void ensureLoaded();
     watch();
+    if (/\.tex$/i.test(options.path)) step.watch();
     activeEditor.on("change", (...args: unknown[]) => {
       const change = args[1] as {origin?: string} | undefined;
       if (reanchorTimer !== null) win.clearTimeout(reanchorTimer);
@@ -1917,7 +2040,7 @@ export function createLatexAnnotationsController(
     togglePanel,
     setColor,
     drop: remove,
-    annotations: () => all,
+    annotations: () => all.filter(annotation => !isPast(annotation)),
     marks: () => marks,
     refreshPdfNotes: async (fresh = false) => { await loadPdfNotes(fresh); await locateTexNotes(); },
     layerNotes: () => notes().flatMap((annotation): LatexPdfLayerNote[] => {
