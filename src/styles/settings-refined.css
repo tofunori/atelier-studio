@@ -27,7 +27,6 @@
 .set-search { flex: none; min-width: 0; }
 .settings-refined .set-search .ui-search-icon { left: 12px; }
 .settings-refined .set-search .ui-search-input { padding-left: 32px; }
-.settings-refined .ui-search .ui-search-input { border-color: transparent; background: var(--fill-secondary); }
 .settings-refined .set-nav nav { display: grid; gap: 4px; margin-top: 20px; }
 .settings-refined .set-nav-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 38px; padding: var(--pad-y, 6px) 12px; border-radius: var(--radius-control); font-size: var(--settings-label); font-weight: 400; }
 .settings-refined .set-nav-item svg { width: 14px; height: 14px; flex: none; color: var(--text-muted); }
@@ -62,15 +61,10 @@
 .settings-refined .set-row-ctl { flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 58%; gap: 8px; }
 .settings-refined .set-row-ctl > .custom-select { max-width: 100%; }
 .settings-refined .set-row .custom-select-trigger { min-height: var(--control-height); width: auto; border-color: transparent; box-shadow: none; font-size: var(--settings-small); }
-/* UN fond pour tout ce qui se règle (liste, champ, recherche, bouton), celui du
-   bouton secondaire : quatre tons se suivaient dans une même page, et le champ
-   vide à 1,07:1 ne se voyait pas. */
-.settings-refined .set-text, .settings-refined .set-consignes-textarea,
-.settings-refined .set-consignes-form [data-slot="input"], .settings-refined .memoire-editeur [data-slot="textarea"] { background: var(--fill-secondary); }
 /* une action sans fond finit au bord de la colonne par son texte, pas par sa marge */
 .settings-refined :is(.set-row-ctl, .set-headline, .set-headline-actions) > .set-btn.quiet:last-child { margin-right: calc(-1 * var(--set-quiet-pad, 12px)); }
 .settings-refined .custom-select-menu { max-width: min(300px, var(--available-width)); font-size: var(--settings-small); }
-.settings-refined .set-text { width: 250px; max-width: 100%; border-color: transparent; border-radius: var(--radius-control); box-shadow: none; font-size: var(--settings-label); }
+.settings-refined .set-text { width: 250px; max-width: 100%; padding: 6px 12px; font-size: var(--settings-label); }
 .settings-refined .set-val { min-width: 42px; width: auto; font-size: var(--settings-small); font-variant-numeric: tabular-nums; }
 .settings-refined [data-slot="slider"] { width: 128px; min-width: 76px; }
 .settings-refined [data-slot="slider"] > div { min-height: 32px; }
@@ -84,9 +78,8 @@
 .settings-refined .set-consignes-list { flex-direction: row; flex-wrap: wrap; gap: 4px; width: 100%; }
 .settings-refined .set-consignes-item { max-width: 240px; min-height: 36px; font-size: var(--settings-small); border-radius: var(--radius-control); font-weight: 400; }
 .settings-refined .set-consignes-form { width: 100%; }
-.settings-refined .set-consignes-textarea { font-family: var(--font-chrome); font-size: var(--settings-label); line-height: var(--lh-prose); border-color: transparent; }
-.settings-refined .set-consignes-form [data-slot="input"] { border-color: transparent; box-shadow: none; font-size: var(--fs-body); }
-.settings-refined .memoire-editeur [data-slot="textarea"] { border-color: transparent; box-shadow: none; }
+.settings-refined .set-consignes-textarea { font-family: var(--font-chrome); font-size: var(--settings-label); line-height: var(--lh-prose); }
+.settings-refined .set-consignes-form [data-slot="input"] { font-size: var(--fs-body); }
 .settings-refined .set-consignes-field-header { flex-wrap: wrap; }
 .settings-refined .set-empty { color: var(--text-muted); font-size: var(--settings-small); }
 .settings-refined .set-sub ~ .set-sub { margin: 0 0 16px; font-size: var(--settings-small); font-weight: 400; letter-spacing: 0; }

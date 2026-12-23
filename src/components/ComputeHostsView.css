@@ -53,8 +53,6 @@
 .compute-host .compute-host-notes {
   min-height: 72px;
   padding: var(--sp-2) var(--sp-3);
-  border-color: transparent;
-  background: var(--fill-secondary);
   color: var(--text-secondary);
   font: var(--fs-label) / 1.6 var(--font-code);
 }

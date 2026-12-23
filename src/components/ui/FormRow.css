@@ -1,0 +1,45 @@
+.form-rows { display: flex; flex-direction: column; }
+
+.form-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  min-height: 44px;
+  padding: var(--sp-2) 0;
+}
+
+.form-row + .form-row { border-top: 1px solid var(--border-subtle); }
+.form-row:first-child { padding-top: 0; min-height: 36px; }
+.form-row:last-child { padding-bottom: 0; min-height: 36px; }
+.form-row:only-child { min-height: 28px; }
+
+.form-row-text { flex: 0 1 auto; min-width: 0; font-size: var(--fs-body); line-height: 1.4; }
+.form-row-text > small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: var(--fs-body-s);
+  line-height: 1.5;
+}
+
+.form-row-ctl {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-body-s);
+}
+
+.form-row-ctl > .custom-select { min-width: 0; max-width: 280px; }
+.form-row-ctl > [data-slot="input"] { width: 280px; }
+.form-row-ctl > [data-slot="input"]:is([type="date"], [type="time"]) { width: auto; }
+.form-row-ctl > [data-slot="input"][type="number"] { width: 64px; }
+.form-row-ctl [data-slot="input"]:is([type="number"], [type="date"], [type="time"]) { font-variant-numeric: tabular-nums; }
+
+.form-field { display: flex; flex-direction: column; gap: 6px; }
+.form-field > label { color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.3; }
+.form-field > [data-slot="textarea"] { line-height: 1.5; }

@@ -1,31 +1,65 @@
+// Une fenêtre, partout la même : un titre, un corps qui défile seul, un pied.
+// `onSubmit` en fait un formulaire : Entrée vaut alors l'action du pied.
 import type { ReactNode } from "react"
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "../shadcn/dialog"
+import { cn } from "../../lib/utils"
+import "./DialogSurface.css"
 
-export function DialogSurface(props: {
+export type DialogSurfaceProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   title: ReactNode
   description?: ReactNode
   closeLabel?: string
+  /** s : une question, m : un formulaire, l : une liste */
+  size?: "s" | "m" | "l"
   className?: string
-  children: ReactNode
-}) {
+  children?: ReactNode
+  /** à droite du pied : renoncer, puis une seule action pleine */
+  footer?: ReactNode
+  /** à gauche du pied : ce qui n'engage à rien */
+  footerStart?: ReactNode
+  onSubmit?: () => void
+}
+
+export function DialogSurface(props: DialogSurfaceProps) {
+  const content = (
+    <>
+      {props.children != null && <div className="ui-window-body">{props.children}</div>}
+      {(props.footer != null || props.footerStart != null) && (
+        <DialogFooter start={props.footerStart}>{props.footer}</DialogFooter>
+      )}
+    </>
+  )
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className={props.className} closeLabel={props.closeLabel}>
+      <DialogContent className={cn("ui-window", props.className)} data-size={props.size ?? "m"} closeLabel={props.closeLabel}>
         <DialogHeader>
           <DialogTitle>{props.title}</DialogTitle>
           {props.description != null && (
             <DialogDescription>{props.description}</DialogDescription>
           )}
         </DialogHeader>
-        {props.children}
+        {props.onSubmit ? (
+          <form
+            className="ui-window-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              // un sous-formulaire porté ailleurs (menu, liste) n'est pas le nôtre
+              event.stopPropagation()
+              props.onSubmit?.()
+            }}
+          >
+            {content}
+          </form>
+        ) : content}
       </DialogContent>
     </Dialog>
   )

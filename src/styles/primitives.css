@@ -111,14 +111,13 @@
 :where(.ui-rowbtn:disabled) { cursor: default; }
 
 /* ---- SearchField ------------------------------------------------------------------
- * Un seul champ de recherche (SHELL-25 / SET-13) : loupe 13 px à gauche, fond
- * --surface-inset, contour --border-interactive, rayon 6, hauteur de contrôle,
- * focus = l'anneau commun du Input. */
+ * Un seul champ de recherche (SHELL-25 / SET-13) : loupe 13 px à gauche, le gris
+ * commun de tout champ, rayon 6, hauteur de contrôle, anneau commun du Input. */
 .ui-search { position: relative; display: flex; align-items: center; min-width: 0; }
 .ui-search-icon { position: absolute; left: var(--sp-2); display: inline-flex; color: var(--text-muted); pointer-events: none; }
 .ui-search .ui-search-input {
   width: 100%; height: var(--control-height); padding: 0 var(--sp-2) 0 28px;
-  background: var(--surface-inset); border: 1px solid var(--border-interactive); border-radius: var(--radius-control);
+  background: var(--fill-secondary); border: 1px solid transparent; border-radius: var(--radius-control);
   color: var(--text-primary); font-size: var(--fs-body-s); box-shadow: none;
 }
 .ui-search .ui-search-input::placeholder { color: var(--text-muted); }

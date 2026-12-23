@@ -1122,11 +1122,16 @@ describe("contrat finitions (icônes, étiquettes, grille de 4)", () => {
     expect(shadcnTooltip).not.toContain("tw:bg-foreground");
     expect(appCss).not.toMatch(/\.follow-up-tooltip\s*\{[^}]*position:/);
     // PRIM-02 : sans Preflight, une bordure sans couleur tombe sur --sh-border
-    // (couche base), et le pied de dialogue par défaut est sans bande ni filet
+    // (couche base), et le pied d'une fenêtre est sans bande ni filet ; le seul
+    // bouton plein y est l'action, « Annuler » n'a pas de fond
     expect(shadcn).toMatch(/@layer base\s*\{[^}]*border-color:\s*var\(--sh-border\)/);
     expect(shadcnDialog).not.toMatch(/data-slot="dialog-footer"[\s\S]{0,80}tw:border-t/);
-    expect(shadcnAlert).toMatch(/AlertDialogFooter\(\{\s*className,\s*variant = "plain"/);
-    expect(shadcnAlert).toMatch(/AlertDialogCancel\(\{\s*className,\s*variant = "secondary"/);
+    expect(shadcnAlert).not.toMatch(/tw:border-t|tw:bg-muted/);
+    expect(shadcnAlert).toMatch(/AlertDialogCancel\(\{\s*className,\s*variant = "ghost"/);
+    for (const window of [shadcnDialog, shadcnAlert]) {
+      expect(window).toContain("tw:shadow-[var(--elevation-overlay)]");
+      expect(window).not.toMatch(/tw:ring-1/);
+    }
     // SURF-01 / SURF-02 : pas de cadre pointillé medium, carte non étirée
     expect(shadcnEmpty).toContain("tw:border-dashed");
     expect(primitives).toMatch(/:where\(\[data-slot="empty"\]\)\s*\{\s*border:\s*0;/);
@@ -1270,7 +1275,7 @@ describe("contrat lot 2 (socle)", () => {
     for (const sel of [
       ".row-time", ".sidebar li.thread-recency-label", ".sidebar button.pnav-more", ".pnav-row .prov-ico",
       ".cmdk-footer", ".resume-date", ".tool-duration", ".timeline-stamp", ".msg-actions", ".msg-actions button",
-      ".agent-row-type", ".changed-files-dir", ".file-path-dir", ".hl-foot", ".kb-meta", ".ur-l", ".ur-sub",
+      ".agent-row-type", ".changed-files-dir", ".file-path-dir", ".side-view-meta", ".kb-meta", ".ur-l", ".ur-sub",
       ".ur-mrow em", ".pasted-thumb figcaption", ".calculs-run-hint", ".evidence-group-loc",
     ]) {
       const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1332,7 +1337,11 @@ describe("contrat lot 2 (socle)", () => {
     // survol < ouvert/pressé sur les boutons-icônes ; une seule croix ; une seule recherche
     expect(primitives).toMatch(/\.ui-iconbtn:hover:not\(:disabled\)\s*\{[^}]*var\(--surface-hover\)/);
     expect(primitives).toMatch(/\.ui-iconbtn:is\(\[aria-pressed="true"\], \[aria-expanded="true"\], \[data-popup-open\]\)/);
-    expect(primitives).toMatch(/\.ui-search \.ui-search-input\s*\{[^}]*var\(--border-interactive\)/);
+    // un seul gris pour tout champ, posé dans la pièce commune et nulle part ailleurs
+    expect(primitives).toMatch(/\.ui-search \.ui-search-input\s*\{[^}]*background:\s*var\(--fill-secondary\)/);
+    for (const piece of ["input", "textarea", "input-group"]) {
+      expect(readFileSync(join(root, `components/shadcn/${piece}.tsx`), "utf8"), piece).toContain("tw:bg-fill-secondary");
+    }
     expect(appCss).not.toMatch(/\.(exp|pnav|resume)-search\s*\{[^}]*border:/);
   });
 

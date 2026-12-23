@@ -63,7 +63,12 @@ export function Select(p: SelectProps) {
   const options = groups.length ? groups.flatMap((group) => group.options) : (p.options ?? []);
   const selected = options.find((option) => option.value === p.value);
   const items = options.map(({ value, label }) => ({ value, label }));
-  const portalContainer = useRef<HTMLSpanElement>(null);
+  const portalContainer = useRef<HTMLElement>(null);
+  // Dans une fenêtre, le corps défile seul et couperait la liste : elle
+  // s'accroche au cadre de la fenêtre.
+  const attach = (element: HTMLSpanElement | null) => {
+    portalContainer.current = element?.closest(".ui-window")?.parentElement ?? element;
+  };
   const renderOption = (option: SelectOption) => (
     <SelectItem
       key={option.value}
@@ -80,7 +85,7 @@ export function Select(p: SelectProps) {
 
   return (
     <span
-      ref={portalContainer}
+      ref={attach}
       className={cn("custom-select", p.compact && "compact", p.triggerIcon && "icon-only", p.foldIcon && "folds", p.className)}
       data-value={p.value}
     >

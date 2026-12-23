@@ -30,7 +30,6 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
-  AlertDialogMedia,
   AlertDialogTitle,
 } from "@/components/shadcn/alert-dialog"
 import {
@@ -276,8 +275,8 @@ function presentConfirmation(request: ConfirmRequest): ConfirmPresentation {
     return {
       title: `Déplacer « ${fileName} » dans la corbeille ?`,
       description: folder
-        ? `Il quitte ${folder}. Vous pourrez le récupérer dans la corbeille.`
-        : "Il quitte le projet. Vous pourrez le récupérer dans la corbeille.",
+        ? `Il quitte ${folder}. Tu pourras le récupérer dans la corbeille.`
+        : "Il quitte le projet. Tu pourras le récupérer dans la corbeille.",
       acceptLabel: "Déplacer dans la corbeille",
       destructive: true,
     }
@@ -288,7 +287,7 @@ function presentConfirmation(request: ConfirmRequest): ConfirmPresentation {
     const count = Number(bulkTrash[1])
     return {
       title: `Déplacer ${count} ${count === 1 ? "fichier" : "fichiers"} dans la corbeille ?`,
-      description: `${count === 1 ? "Ce fichier quitte" : "Ces fichiers quittent"} le projet. Vous pourrez ${count === 1 ? "le" : "les"} récupérer dans la corbeille.`,
+      description: `${count === 1 ? "Ce fichier quitte" : "Ces fichiers quittent"} le projet. Tu pourras ${count === 1 ? "le" : "les"} récupérer dans la corbeille.`,
       acceptLabel: "Déplacer dans la corbeille",
       destructive: true,
     }
@@ -692,18 +691,13 @@ function GalleryConfirmDialog() {
     <AlertDialog open={Boolean(request)} onOpenChange={(nextOpen) => { if (!nextOpen) settle(false) }}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          {presentation?.destructive && (
-            <AlertDialogMedia variant="destructive">
-              <Trash2 />
-            </AlertDialogMedia>
-          )}
           <AlertDialogTitle>{presentation?.title}</AlertDialogTitle>
           {presentation?.description && (
             <AlertDialogDescription>{presentation.description}</AlertDialogDescription>
           )}
         </AlertDialogHeader>
-        <AlertDialogFooter variant="plain">
-          <AlertDialogCancel variant="ghost" onClick={() => settle(false)}>Annuler</AlertDialogCancel>
+        <AlertDialogFooter>
+          <AlertDialogCancel onClick={() => settle(false)}>Annuler</AlertDialogCancel>
           <AlertDialogAction
             variant={presentation?.destructive ? "destructive" : "default"}
             data-gallery-confirm="accept"
