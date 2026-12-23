@@ -16,18 +16,24 @@ const context: vm.Context = {console: {...console, warn() {}}};
 vm.runInNewContext(compiled.outputFiles[0]!.text, context);
 
 const PANE = 656, SCREEN = 800;
+/** Le paragraphe du curseur, et sa rangée une fois imprimé. */
+const TEXT = "La neige fraîche renvoie presque toute la lumière du soleil au printemps.";
 const flush = async (): Promise<void> => { for (let turn = 0; turn < 60; turn += 1) await new Promise((next) => setImmediate(next)); };
 
 interface Setup {
   /** Largeur du volet au départ ; 0 : il est fermé. */
   width?: number;
+  /** Une barre de défilement de 6 px, là quand il y a des feuilles à défiler. */
+  bar?: boolean;
   cursor?: number;
   /** La page du PDF où cette ligne du source est écrite. */
   pageOf?(line: number): number | Promise<number>;
+  /** Le texte de ses pages, qui peut se faire attendre. */
+  textOf?(page: number): Promise<{items: unknown[]}>;
 }
 
 /** Un volet de 656 px, des feuilles de 600 × 1 000 points. */
-async function open(t: test.TestContext, {width = PANE, cursor = 0, pageOf = () => 0}: Setup = {}) {
+async function open(t: test.TestContext, {width = PANE, bar = false, cursor = 0, pageOf = () => 0, textOf}: Setup = {}) {
   const dom = new JSDOM('<div id="left"></div><button id="togglePdf"></button><div id="right"></div><div id="marker"></div>', {pretendToBeVisual: true, url: "http://atelier.test/"});
   t.after(() => dom.window.close());
   const win = dom.window, doc = win.document, right = doc.getElementById("right")!;
@@ -47,7 +53,7 @@ async function open(t: test.TestContext, {width = PANE, cursor = 0, pageOf = () 
   /** Chaque place où le volet a montré des pages. */
   const seen: number[] = [];
   Object.defineProperties(right, {
-    clientWidth: {get: () => shown}, clientHeight: {get: () => shown ? SCREEN : 0},
+    clientWidth: {get: () => shown && bar && (right.querySelector(".pdfpage") || right.classList.contains("pdf-paged")) ? shown - 6 : shown}, clientHeight: {get: () => shown ? SCREEN : 0},
     scrollTop: {get: () => top, set(value: number) { if (shown) { top = Math.max(0, value); if (right.querySelector(".pdfpage")) seen.push(top); } }},
   });
   Object.assign(win.HTMLCanvasElement.prototype, {getContext: () => ({scale() {}})});
@@ -62,9 +68,10 @@ async function open(t: test.TestContext, {width = PANE, cursor = 0, pageOf = () 
     const page = await pageOf(query.line - 1);
     return {ok: true, json: async () => page ? {page, y: 500} : {}};
   }) as unknown as typeof win.fetch;
-  const pdf = () => { const tall = height; return {numPages: 40, getPage: async () => ({
-    getViewport: ({scale}: {scale: number}) => ({width: 600 * scale, height: tall * scale}), render: () => ({promise: Promise.resolve()})})}; };
-  const editor = {getCursor: () => ({line, ch: 0}), lineCount: () => 900, getLine: () => "", refresh() {}};
+  const pdf = () => { const tall = height; return {numPages: 40, getPage: async (page: number) => ({
+    getViewport: ({scale}: {scale: number}) => ({width: 600 * scale, height: tall * scale}), render: () => ({promise: Promise.resolve()}),
+    ...(textOf && {getTextContent: () => textOf(page)})})}; };
+  const editor = {getCursor: () => ({line, ch: 0}), lineCount: () => 900, getLine: () => TEXT, refresh() {}};
   const sync = context.Pdf.createLatexPdfSyncController({
     path: "main.tex", isPdfMode: false, getPdfPath: () => "main.pdf", getZoom: () => 1, getEditor: () => editor,
     right, marker: doc.getElementById("marker"), pdfjs: {getDocument: ({url}: {url: string}) => { requested.push(url); return {promise: Promise.resolve(pdf())}; }},
@@ -80,10 +87,12 @@ async function open(t: test.TestContext, {width = PANE, cursor = 0, pageOf = () 
   await flush();
   const settle = async (delay = 30): Promise<void> => { resized(); await new Promise((next) => setTimeout(next, delay)); await flush(); };
   await settle();
-  return {sync, right, asked, requested, seen, waits,
+  return {sync, right, asked, requested, seen, waits, settle,
     top: () => top, scrollTo: (value: number) => { top = value; },
     page: () => Number([...right.querySelectorAll<HTMLElement>(".pdfpage")].find((page) => page.offsetTop + page.offsetHeight > top)?.dataset.page),
     widths: () => [...new Set([...right.querySelectorAll<HTMLElement>(".pdfpage")].map((page) => page.style.width))],
+    /** Les feuilles à l'écran, et les images qu'on y a dessinées. */
+    drawn: () => [...right.querySelectorAll("canvas")].map((canvas) => [canvas.parentElement!.style.width, canvas.parentElement!.style.height, canvas.width, canvas.height].join(" ")),
     moveTo: (to: number) => { line = to; sync.autoForwardSync(); },
     /** Fermé assez longtemps pour que la page réagisse à sa largeur nulle. */
     async close() { shown = 0; await settle(340); },
@@ -105,6 +114,20 @@ test("un passage introuvable, ou un serveur qui tarde, ne retient pas le PDF", {
   assert.equal((await open(t, {cursor: 300})).page(), 1);
   const slow = open(t, {cursor: 300, pageOf: () => new Promise<number>(() => {})});
   assert.equal((await slow).page(), 1);
+});
+
+test("le texte de la page tarde : le PDF paraît au paragraphe, puis rejoint le mot", {timeout: 10_000}, async (t) => {
+  let read = (_text: {items: unknown[]}): void => {};
+  const text = new Promise<{items: unknown[]}>((resolve) => { read = resolve; });
+  const h = await open(t, {cursor: 300, pageOf: () => 7, textOf: (page) => page === 7 ? text : Promise.resolve({items: []})});
+  const paragraph = 6 * 1020 + 500 - SCREEN / 2;
+  assert.deepEqual([...new Set(h.seen)], [paragraph], "jamais la page 1");
+  // Le mot est imprimé en bas de la page : hors de l'écran, on y va.
+  read({items: [{str: TEXT, transform: [12, 0, 0, 12, 60, 40], width: 420, height: 12, hasEOL: true}]});
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await flush();
+  assert.equal(h.page(), 7);
+  assert.ok(h.top() > paragraph + 200, `le mot est à l'écran (${h.top()})`);
 });
 
 test("volet fermé puis rouvert : la page où on l'a laissé", async (t) => {
@@ -170,4 +193,21 @@ test("des feuilles d'une autre hauteur : on reste à la même page", async (t) =
   await h.recompile(960);
   assert.equal(h.page(), 31);
   assert.equal(h.top(), 30 * 980 + 240);
+});
+
+test("une feuille est dessinée à sa taille exacte, en pixels entiers : jamais étirée", async (t) => {
+  // La barre arrive avec les feuilles : elles sont faites pour la place qui reste.
+  const h = await open(t, {width: 739, bar: true});
+  const sharp = (width: number) => {
+    const height = Math.round(1000 * width / 600), drawn = h.drawn();
+    assert.ok(drawn.length > 0);
+    assert.deepEqual([...new Set(drawn)], [`${width}px ${height}px ${width} ${height}`]);
+  };
+  sharp(739 - 6 - 56);
+  assert.ok(!h.right.classList.contains("pdf-stretching"));
+  // Un seul pixel de plus, et on redessine : avant, jusqu'à huit restaient étirés.
+  await h.show(740);
+  await h.settle(340);
+  sharp(740 - 6 - 56);
+  assert.equal(h.requested.length, 1, "le même PDF, relu une seule fois");
 });

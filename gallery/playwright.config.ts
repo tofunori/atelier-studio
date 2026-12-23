@@ -14,7 +14,7 @@ export default defineConfig({
   projects: [
     {name: 'webkit-standalone-editors', testMatch: /standalone_editors\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-subagents', testMatch: /subagent_ui\.spec\.ts/, use: {browserName: 'webkit'}},
-    {name: 'webkit-pdf-refresh', testMatch: /latex_pdf_(refresh|sync)\.spec\.ts/, use: {browserName: 'webkit'}},
+    {name: 'webkit-pdf-refresh', testMatch: /latex_pdf_(refresh|sync|selection)\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-chat-notice', testMatch: /chat_notice\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-markdown-selection', testMatch: /markdown_selection\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-reading-chat', testMatch: /reading_chat_overlay\.spec\.ts/, use: {browserName: 'webkit'}},

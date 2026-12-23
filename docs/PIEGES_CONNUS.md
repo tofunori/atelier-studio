@@ -879,9 +879,9 @@ Reste ambigu : deux paragraphes identiques qui se suivent, dont l'un s'en va.
 Symptôme (Thierry) : « quand l'agent a fait une modification au texte et que je
 retourne dans latex et je sélectionne du texte, ça va sélectionner tout le texte ou
 le paragraphe ». Rejoué à la souris : 33 lettres choisies en devenaient 424 dans
-l'éditeur, et 82 000 en mode Lecture (tout le chapitre).
+l'éditeur, 82 000 en mode Lecture (tout le chapitre), et 6 000 dans le volet PDF.
 
-Quatre causes, dont deux propres au mode Lecture :
+Cinq causes, dont deux propres au mode Lecture et une au PDF :
 1. **CodeMirror suit une plage par ses deux bouts** (`SelectionRange.map`). Prise à
    l'intérieur d'un texte remplacé, elle se retourne et couvre tout le texte neuf.
    Un écart lettre à lettre n'aide pas : deux phrases sans rapport ont toujours
@@ -895,6 +895,9 @@ Quatre causes, dont deux propres au mode Lecture :
 4. **En Lecture, ce qui n'est pas la prose est au bout du document.** Une note en
    marge, une pastille, le plan, la barre : la souris passe dessus, et le navigateur
    choisit tout jusque-là.
+5. **Sur une page du PDF, il n'y a de texte que sous les lettres.** pdf.js pose un
+   morceau transparent par bout de ligne. Entre deux, sur un interligne, une marge ou
+   le gris, le navigateur va jusqu'au bout de la page.
 
 **Règles**
 - Une seule règle dans les deux vues, `keptRange` (`core/kept_range.ts`) : il reste
@@ -913,10 +916,19 @@ Quatre causes, dont deux propres au mode Lecture :
   la prose, la sélection va au texte affiché le plus proche (`settle`).
 - `user-select: none` ne protège pas un geste qui PART de la barre : WebKit commence
   alors au texte le plus proche. C'est `mousedown` qu'il faut empêcher.
+- Dans le volet PDF, c'est nous qui disons quelle lettre est sous la souris
+  (`pdf_selection.ts`) : la plus proche, dans sa colonne et dans sa ligne. Le geste
+  est à nous dès `mousedown` : empêcher `mousemove` n'arrête aucun des deux moteurs.
+  En échange, plus rien n'amène le clavier dans le cadre. Sans `win.focus()`, il
+  reste dans le chat, et « copier » ne copie rien.
+- Ce qu'on pose sur une feuille (pastille, repère) est en `user-select: none` : son
+  numéro se copiait au milieu d'un texte qui passe d'une page à l'autre.
+- Une page en paysage (`pdflscape`) est une page droite affichée tournée : sa couche
+  de texte tourne par `data-main-rotation`, dans `latex_studio.css`.
 
-Pour vérifier : `latex_selection.spec.ts` trace à la vraie souris, avant, pendant et
-après une écriture de l'agent. Un test qui pose la sélection par programme ne voit
-ni la cause 2 ni la cause 4.
+Pour vérifier : `latex_selection.spec.ts` et `latex_pdf_selection.spec.ts` tracent à
+la vraie souris, avant, pendant et après une écriture de l'agent. Un test qui pose la
+sélection par programme ne voit ni la cause 2, ni la 4, ni la 5.
 
 ## 31. D'une vue à l'autre, la même phrase à la même hauteur (2026-12-23)
 
@@ -938,9 +950,17 @@ Quatre causes :
 **Règles**
 - Hors de l'écran (`pdfOnScreen`), le PDF ne se met pas en page et ne défile pas. Un
   PDF recompilé entre-temps devient le document courant, ses feuilles attendent.
-- À la première ouverture, le PDF paraît d'emblée au passage du curseur. Ensuite, on
-  garde la page lue et la part de cette page, jamais un `scrollTop` : une feuille
-  mesurée en la dessinant change la hauteur de toutes les suivantes (`sizePage`).
+- À la première ouverture, le PDF paraît d'emblée au passage du curseur. Il attend la
+  réponse 600 ms au plus (`soon`) : au-delà il paraît au paragraphe, et le suivi du
+  curseur finit le chemin. Ensuite, on garde la page lue et la part de cette page,
+  jamais un `scrollTop` : une feuille mesurée en la dessinant change la hauteur de
+  toutes les suivantes (`sizePage`).
+- Une feuille est large et haute d'un nombre entier de pixels, et son dessin a
+  exactement sa taille (`sheetWidth`). À cheval sur deux pixels, le navigateur l'étire
+  d'une rangée : tout le texte de la page en sort flou, avec des traits en moins.
+- `scrollbar-gutter: stable` est sans effet dans WebKit sur une barre au style
+  d'Atelier. Le volet prend donc sa barre avec les premières feuilles (`.pdf-paged`),
+  sinon elles sont dessinées 6 px trop larges, puis rétrécies.
 - La Lecture tient sa place par `createReadingPlace` : `show`/`here` pour passer
   d'une vue à l'autre par les mots (`samePassage`), `hold` autour d'un redessin,
   `settle` quand la prose change de taille toute seule, `stayOn` quand on vient de

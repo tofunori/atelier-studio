@@ -1,5 +1,6 @@
 import type {StudioEditor} from "../../core/editor_contract";
-import {linesOf, passageAt, placeInPages, placeInSource, type PageItem, type PageText, type Passage, type SourcePlace} from "./sync_words";
+import {createPdfSelection} from "./pdf_selection";
+import {linesOf, passageAt, placeInPages, placeInSource, type PageItem, type PagePlace, type PageText, type Passage, type SourcePlace} from "./sync_words";
 
 interface SyncEditor extends StudioEditor {
   addLineClass(line: number, where: string, className: string): void;
@@ -120,6 +121,11 @@ export interface LatexPdfSyncController {
  *  28 px de chaque côté, la page posée sur la table du volet. */
 export const PDF_PAGE_GUTTER = 56;
 
+/** Largeur des feuilles dans un volet de cette largeur. En pixels entiers,
+ *  comme leur hauteur : sinon le navigateur étire d'une rangée la feuille qui
+ *  tombe entre deux pixels, et tout son texte en sort flou. */
+export const sheetWidth = (pane: number, zoom: number): number => Math.max(1, Math.round((pane - PDF_PAGE_GUTTER) * zoom));
+
 /** Voit-on le PDF ? Un volet fermé n'a pas de largeur, et la Lecture se sert du
  *  même volet : son défilement est alors celui du texte. */
 export function pdfOnScreen(right: HTMLElement): boolean {
@@ -136,6 +142,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   // évincé au-delà de MAX_LIVE_PAGES — un article de 40 pages ne garde plus
   // des centaines de Mo de canvas résidents (audit perf 2026-08-28).
   const MAX_LIVE_PAGES = 6;
+  const choosing = createPdfSelection({pane: options.right, window: win, shown: () => pdfOnScreen(options.right)});
   const status = doc.createElement("div");
   status.className = "pdf-load-status";
   status.setAttribute("role", "status");
@@ -163,8 +170,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   let watchedPath: string | null = null;
   let statInFlight = false;
   let resumeDimensions = (): void => {};
-  let lastWidth = 0;
-  let renderedZoom = 0;
+  /** Largeur où les feuilles du volet sont dessinées, et celle où l'on en
+   *  prépare d'autres (0 : pas encore mesurée). */
+  let drawnWidth = 0, nextWidth = 0;
   let activeLayoutToken = 0;
   const pageCache = new WeakMap<PdfDocument, Map<number, Promise<PdfPage>>>();
   const textCache = new WeakMap<PdfDocument, Map<number, Promise<unknown>>>();
@@ -175,9 +183,11 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     // new preview swaps in. Release PDF.js only after those consumers drain.
     void Promise.allSettled([...(renders.get(pdf) || [])]).then(() => pdf.destroy?.()).catch(() => undefined);
   };
-  /** Les pages du volet sont bien celles de ce PDF, à cette largeur. */
-  const fits = (width: number): boolean =>
-    laidOut === pdfDocument && Math.abs(width - lastWidth) <= 8 && options.getZoom() === renderedZoom;
+  /** Des feuilles dessinées à cette largeur vont à ce volet. Au pixel : celles
+   *  qu'on se contente d'étirer restent floues. */
+  const suits = (sheets: number, pane: number): boolean => Math.abs(sheetWidth(pane, options.getZoom()) - sheets) < .5;
+  /** Les feuilles du volet sont bien celles de ce PDF, à cette largeur. */
+  const fits = (pane: number): boolean => laidOut === pdfDocument && suits(drawnWidth, pane);
   /** Le PDF dont on se sert désormais, qu'il soit déjà mis en page ou non. */
   const adopt = (next: PdfDocument, path: string, revision: number | null, sizes: ReadonlyMap<number, PdfViewport>): void => {
     const previous = pdfDocument;
@@ -210,9 +220,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   let forwardPlace = "";
   let lastRequestView = 0;
   let markerTimer: number | null = null;
-  let marked: {page: number; y: number} | null = null;
+  let marked: PagePlace | null = null;
   /** Un passage demandé pendant qu'on ne voyait pas le PDF. */
-  let awaited: {page: number; y: number} | null = null;
+  let awaited: PagePlace | null = null;
   /** Le PDF reparaît (ou paraît pour la première fois) : voir `rejoin`. */
   let returning = true;
   // Un clic dans le PDF et le curseur qui bouge se répondent : seule la
@@ -305,9 +315,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       void pageFor(targetDocument, page).then(proxy => {
         if (layout !== activeLayoutToken || targetDocument !== pdfDocument) return;
         const base = proxy.getViewport({scale: 1}); dimensions.set(page, base);
-        viewport.scale = Math.max(1, lastWidth - PDF_PAGE_GUTTER) * renderedZoom / base.width;
+        viewport.scale = drawnWidth / base.width;
         viewport.height = base.height;
-        element.style.height = `${base.height * viewport.scale}px`;
+        element.style.height = `${Math.round(base.height * viewport.scale)}px`;
         showMarker(page, y0, silent);
       }).catch(error => console.warn("SyncTeX page:", error));
       return true;
@@ -355,21 +365,22 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
 
   /** Où cet endroit du source est écrit dans le PDF. SyncTeX donne le début du
    *  paragraphe ; le texte de la page, le mot. */
-  const locate = async (editor: SyncEditor, cursor: SourcePlace): Promise<{page: number; y: number} | null> => {
-    const found = await ask({dir: "view", line: (options.lines?.then(cursor.line) ?? cursor.line) + 1});
-    if (!found.page) return null;
-    const start = {page: found.page, y: found.y || 0};
-    return await soon(placeInPages(editor, cursor, start, readPage)) ?? start;
+  const paragraphAt = async ({line}: SourcePlace): Promise<PagePlace | null> => {
+    const found = await ask({dir: "view", line: (options.lines?.then(line) ?? line) + 1});
+    return found.page ? {page: found.page, y: found.y || 0} : null;
   };
+  const wordAt = (editor: SyncEditor, cursor: SourcePlace, start: PagePlace) => placeInPages(editor, cursor, start, readPage);
 
   const synctexView = async (silent = false): Promise<void> => {
     const editor = options.getEditor();
     if (!editor) return;
     const request = ++lastRequest;
     const hint = (message: string): void => { if (!silent) options.setState("hint", message); };
-    let place: {page: number; y: number} | null;
+    const cursor = editor.getCursor();
+    let place: PagePlace | null;
     try {
-      place = await locate(editor, editor.getCursor());
+      place = await paragraphAt(cursor);
+      if (place) place = await soon(wordAt(editor, cursor, place)) ?? place;
     } catch { if (request === lastRequest) hint(NO_ANSWER); return; }
     if (request !== lastRequest) return;
     if (!place) { hint(NO_MATCH); return; }
@@ -456,6 +467,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     // A refresh must not insert a status block into the existing page flow.
     if (!pdfDocument) showStatus("Chargement du PDF…");
     loading = true;
+    nextWidth = 0;
     let loaded: PdfDocument | null = null;
     let committed = false;
     let abandoned = false;
@@ -492,15 +504,23 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         adopt(nextDocument, pdfPath, revision, new Map());
       };
       if (!pdfOnScreen(options.right)) { keepForLater(); return; }
+      /** Le PDF paraît avant qu'on sache où est le mot du curseur. */
+      let early = false;
       if (!laidOut) {
         // Première mise en page : le PDF paraît d'emblée au passage du curseur,
         // sans montrer la page 1 en attendant la réponse.
         if (!pdfDocument) adopt(nextDocument, pdfPath, revision, new Map());
         const editor = options.isPdfMode ? null : options.getEditor();
         if (editor && !awaited) {
-          forwardPlace = followed(editor.getCursor());
-          awaited = await soon(locate(editor, editor.getCursor()));
+          const cursor = editor.getCursor(), found: {start?: PagePlace | null; word?: PagePlace | null} = {};
+          await soon((async () => {
+            found.start = await paragraphAt(cursor);
+            found.word = found.start && await wordAt(editor, cursor, found.start);
+          })());
           if (token !== loadToken) return;
+          awaited = found.word ?? found.start ?? null;
+          early = !("word" in found);
+          if (!early) forwardPlace = followed(cursor);
         }
       }
       const nextPages: Array<HTMLElement | undefined> = [];
@@ -510,8 +530,13 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       const pagesVisibles = new Set<number>();
       const current = (): boolean => !abandoned && (committed ? activeLayoutToken === token : token === loadToken);
       const nextDimensions = reuse ? dimensions : new Map<number, PdfViewport>();
+      // La barre de défilement viendra avec les feuilles : sa place est prise
+      // d'avance. WebKit ne la garde pas (`scrollbar-gutter` est sans effet sur
+      // une barre qu'on dessine soi-même), et les feuilles, soudain trop larges
+      // de 6 px, restaient étirées.
+      options.right.classList.add("pdf-paged");
       const paneWidth = options.right.clientWidth;
-      const width = Math.max(1, paneWidth - PDF_PAGE_GUTTER) * options.getZoom();
+      const width = nextWidth = sheetWidth(paneWidth, options.getZoom());
       // Off-screen layout uses the same page CSS and scroll-container margin
       // rules. It never changes the live pane's height or scroll position.
       staging = doc.createElement("div");
@@ -545,7 +570,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         // et le DOM du volet grossissait au fil du défilement ; la couche se
         // recrée depuis textCache au retour de la page.
         victimCanvas?.remove();
-        nextPages[victim]?.querySelector(".textLayer")?.remove();
+        const layer = nextPages[victim]?.querySelector(".textLayer");
+        // Du texte y est choisi : sans la couche il ne se copierait plus, et la
+        // page entière se retrouverait choisie à son retour.
+        if (layer && !win.getSelection()?.containsNode(layer, true)) layer.remove();
       };
 
       /** Donne à une feuille sa vraie taille, sans déplacer celle qu'on lit :
@@ -556,7 +584,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         if (committed) dimensions.set(pageNumber, base);
         info.scale = width / base.width;
         info.height = base.height;
-        const height = `${base.height * info.scale}px`;
+        const height = `${Math.round(base.height * info.scale)}px`;
         if (element.style.height === height) return;
         const anchor = committed ? nextPages.find(el => el && el.offsetTop + el.offsetHeight > right.scrollTop) : undefined;
         const before = anchor?.offsetTop || 0;
@@ -585,10 +613,8 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
           // Plafonnée à 2 comme dans le lecteur PDF : au-delà, plus de pixels
           // à peindre pour rien de visible.
           const pixelRatio = Math.min(2, win.devicePixelRatio || 1);
-          canvas.width = viewport.width * pixelRatio;
-          canvas.height = viewport.height * pixelRatio;
-          canvas.style.width = `${viewport.width}px`;
-          canvas.style.height = `${viewport.height}px`;
+          canvas.width = Math.round(viewport.width) * pixelRatio;
+          canvas.height = Math.round(viewport.height) * pixelRatio;
           const context = canvas.getContext("2d");
           if (!context) throw new Error("PDF canvas context unavailable");
           context.scale(pixelRatio, pixelRatio);
@@ -669,19 +695,18 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         if (!current()) return;
         const base = nextDimensions.get(pageNumber) || (watchedPath === pdfPath ? dimensions.get(pageNumber) : null) || defaultSize;
         const scale = width / base.width;
-        const viewport = {width, height: base.height * scale};
         const element = doc.createElement("div");
         element.className = "pdfpage";
         element.dataset.page = String(pageNumber);
-        element.style.width = `${viewport.width}px`;
-        element.style.height = `${viewport.height}px`;
+        element.style.width = `${width}px`;
+        element.style.height = `${Math.round(base.height * scale)}px`;
         staging.appendChild(element);
         nextPages[pageNumber] = element;
         nextViewports[pageNumber] = {scale, height: base.height};
         // Coordonnées lues sur le gabarit (toujours présent), jamais sur le
         // canvas — la page peut ne pas encore être rendue au moment du clic.
         element.onclick = (event) => {
-          if (win.getSelection && !win.getSelection()?.isCollapsed) return;
+          if (choosing.dragged() || !win.getSelection()?.isCollapsed) return;
           const rect = element.getBoundingClientRect();
           const info = nextViewports[pageNumber];
           if (!info) return;
@@ -739,12 +764,12 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       laidOut = nextDocument;
       committed = true;
       activeLayoutToken = token;
-      lastWidth = paneWidth;
-      renderedZoom = options.getZoom();
+      drawnWidth = width;
       options.right.scrollTop = scroll;
       adopt(nextDocument, pdfPath, revision, nextDimensions);
       for (const listener of layoutListeners) { try { listener(); } catch (error) { console.warn("PDF layout:", error); } }
       rejoin();
+      if (early) autoForwardSync(0);
 
       // Fill in variable page sizes after the first useful paint, yielding to
       // input every two pages. Keep the reader's current page at the same offset.
@@ -892,7 +917,8 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       returning ||= back;
       if (!pdfDocument || !pdfOnScreen(options.right)) return;
       if (fits(width)) { resumeDimensions(); rejoin(); }
-      else void loadPdf();
+      // Une mise en page est en route pour cette largeur, ou va la mesurer.
+      else if (!loading || (nextWidth && !suits(nextWidth, width))) void loadPdf();
     },
     hasDocument: () => Boolean(pdfDocument),
     pageSize: async (page: number) => {

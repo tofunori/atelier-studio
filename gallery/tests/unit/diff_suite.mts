@@ -1737,16 +1737,17 @@ async function latexStudioTests() {
     // pour que le harnais échoue sur la cause, pas sur un symptôme aval.
     const featureContext: import("node:vm").Context = { console: { error(..._args) {}, warn: (...a) => console.error("[loadPdf]", ...a.map(String)), log(..._args) {} } };
     vm.runInNewContext(fs.readFileSync(path.join(ASSETS, "latex_features.bundle.js"), "utf8"), featureContext);
-    let now = 100000, requests = [], timers = [], cursorLine = 5;
-    const flush = () => { const t = timers; timers = []; t.forEach((f) => f()); };
+    let now = 100000, requests = [], cursorLine = 5, lastTimer = 0;
+    const timers = new Map<number, () => void>();
+    const flush = () => { const t = [...timers.values()]; timers.clear(); t.forEach((f) => f()); };
     const right = {
       style: { display: "" }, scrollTop: 0, clientWidth: 900, clientHeight: 700,
-      classList: { _s: new Set(), contains(c) { return this._s.has(c); } },
-      querySelectorAll: () => [], appendChild(..._args) {},
+      classList: { _s: new Set(), contains(c) { return this._s.has(c); }, add(c) { this._s.add(c); } },
+      querySelectorAll: () => [], appendChild(..._args) {}, addEventListener(..._args) {},
     };
     const fakeWindow = {
       performance: {now: () => now}, parent: {} as Record<string, any>, devicePixelRatio: 1,
-      setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout(..._args) {}, addEventListener(..._args) {},
+      setTimeout: (fn) => { timers.set(++lastTimer, fn); return lastTimer; }, clearTimeout: (id) => { timers.delete(id); }, addEventListener(..._args) {},
       fetch: async (_url, init: { body: string; }) => { requests.push(JSON.parse(init.body)); return {json: async () => ({page: 1, y: 2})}; },
     };
     const api = featureContext.AtelierStudioLatex.createLatexPdfSyncController({

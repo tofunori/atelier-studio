@@ -1,5 +1,5 @@
 import type {StudioEditor} from "../../core/editor_contract";
-import {PDF_PAGE_GUTTER, pdfOnScreen} from "./pdf_sync";
+import {sheetWidth, pdfOnScreen} from "./pdf_sync";
 
 export interface LatexPdfControlsOptions {
   path: string | null;
@@ -63,20 +63,18 @@ export function createLatexPdfControls(options: LatexPdfControlsOptions): LatexP
     // volet fermé, elles l'ouvraient à la fin du PDF, et sous la Lecture c'est
     // son texte qui partait.
     if (!pdfOnScreen(right)) return;
-    const target = Math.max(1, right.clientWidth - PDF_PAGE_GUTTER) * zoom;
+    const target = sheetWidth(right.clientWidth, zoom);
     const pages = [...right.querySelectorAll<HTMLElement>(".pdfpage")];
     const first = pages.find(page => parseFloat(page.style.width) > 0);
     if (!first) return;
     const ratio = target / parseFloat(first.style.width);
-    if (!Number.isFinite(ratio) || Math.abs(ratio - 1) < 0.005) return;
+    if (!Number.isFinite(ratio) || Math.abs(ratio - 1) < 1e-6) return;
     const center = right.scrollTop + right.clientHeight / 2;
     right.classList.add("pdf-stretching");
     for (const page of pages) {
       const width = parseFloat(page.style.width), height = parseFloat(page.style.height);
       if (width > 0) page.style.width = `${width * ratio}px`;
       if (height > 0) page.style.height = `${height * ratio}px`;
-      const canvas = page.querySelector("canvas");
-      if (canvas) {canvas.style.width = "100%"; canvas.style.height = "100%";}
     }
     right.scrollTop = Math.max(0, center * ratio - right.clientHeight / 2);
   };

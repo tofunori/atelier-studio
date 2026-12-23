@@ -91,6 +91,7 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
      (reading_place.ts, pdf_sync.ts), de la même façon dans WebKit, qui ne le
      fait pas, et dans Chromium. */
   #right{flex:1;overflow:auto;overflow-anchor:none;background:var(--surface-canvas,var(--card2));position:relative;scrollbar-gutter:stable}
+  #right.pdf-paged:not(.reading){overflow-y:scroll}
   /* défaut éditeur seul (pas de split) — appliqué avant le rendu, sans flash */
   html.tex-editor-only #right{display:none}
   html.tex-editor-only #left{width:100%;border-right:none}
@@ -179,7 +180,7 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
            box-shadow:0 0 0 .5px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.06),0 8px 24px rgba(0,0,0,.10)}
   :root:not([data-scheme="light"]) .pdfpage{box-shadow:0 0 0 .5px rgba(255,255,255,.05),0 2px 4px rgba(0,0,0,.30),0 12px 32px rgba(0,0,0,.45)}
   :root:not([data-scheme="light"]) .pdfpage canvas{filter:brightness(.93) contrast(.98)}
-  .pdfpage canvas{display:block}
+  .pdfpage canvas{display:block;width:100%;height:100%}
   /* Zoom ou redimensionnement en cours : pages étirées en attendant le rendu net. */
   #right.pdf-stretching .pdfpage .textLayer,#right.pdf-stretching #marker{visibility:hidden}
   /* Repère SyncTeX : voile d'accent et filet de 2 px, apparition et extinction en fondu. */
@@ -717,7 +718,12 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
    pose --font-height et --scale-x sur chaque span, pdf_sync.ts pose
    --total-scale-factor sur la couche. Sans ces règles la sélection du volet PDF
    ne couvrait pas les mots sélectionnés. */
-.pdfpage .textLayer{--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size))}
+.pdfpage .textLayer{--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size));--scale-round-x:.01px;--scale-round-y:.01px}
+/* Une page en paysage (pdflscape) est une page droite qu'on affiche tournée : sa
+   couche de texte tourne avec elle. */
+.pdfpage .textLayer[data-main-rotation="90"]{transform:rotate(90deg) translateY(-100%)}
+.pdfpage .textLayer[data-main-rotation="180"]{transform:rotate(180deg) translate(-100%,-100%)}
+.pdfpage .textLayer[data-main-rotation="270"]{transform:rotate(270deg) translateX(-100%)}
 .pdfpage .textLayer > :not(.markedContent),
 .pdfpage .textLayer .markedContent span:not(.markedContent){--font-height:0;font-size:calc(var(--text-scale-factor) * var(--font-height));--scale-x:1;--rotate:0deg;transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
 .pdfpage .textLayer .markedContent{display:contents}
@@ -1290,7 +1296,8 @@ html.tex-read-only #msBar{display:none}
 
 /* Couche des annotations sur le PDF de la vue scindée (pdf_note_layer.ts) :
    cachée pendant l'étirement du zoom, comme la couche texte. */
-.pdfpage .atelier-note-layer{position:absolute;inset:0;z-index:3;pointer-events:none}
+/* Le numéro d'une pastille ne se copie pas avec le texte qui passe d'une page à l'autre. */
+.pdfpage .atelier-note-layer{position:absolute;inset:0;z-index:3;pointer-events:none;-webkit-user-select:none;user-select:none}
 .pdfpage .atelier-note-layer .atelier-note-pin{pointer-events:auto}
 .pdfpage .atelier-note-veil.is-under{background:transparent}
 .pdfpage .atelier-note-veil.is-strike{background:linear-gradient(transparent 46%,rgb(var(--note-ink)) 46%,rgb(var(--note-ink)) 58%,transparent 58%);box-shadow:none}
