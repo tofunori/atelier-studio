@@ -9261,7 +9261,7 @@
     if (!model) return;
     const sel = readSel(), some = sel && !collapsed(sel) && !locked() ? selectionText(sel).replace(/\uFFFC/g, " ").split("\n") : null;
     const body = model.paragraphs.slice(0, model.body ?? undefined).map(shownText);
-    const row = (name        , f                       ) => `<tr><th>${name}</th>${[some, body].map((l) => (l ? `<td>${nf(l.reduce((n, t) => n + f(t), 0))}</td>` : "")).join("")}</tr>`;
+    const row = (name        , f                       ) => `<tr class="n"><th>${name}</th>${[some, body].map((l) => (l ? `<td>${nf(l.reduce((n, t) => n + f(t), 0))}</td>` : "")).join("")}</tr>`;
     popUnder($("ftWords"), `<table class="p-count">${some ? "<tr><th></th><td>Sélection</td><td>Document</td></tr>" : ""}${
       row("Mots", wordsIn)}${row("Caractères", (t) => cp(t.replace(/\s/g, "")))}${row("Caractères et espaces", cp)}${
       row("Paragraphes", (t) => Number(/\S/.test(t)))}</table>`, some ? 296 : 224);

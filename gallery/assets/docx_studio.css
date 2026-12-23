@@ -650,7 +650,7 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 .p-count{width:100%;border-spacing:0;font-size:12px;color:var(--text-muted)}
 .p-count :is(th,td){padding:4px 0;font-weight:400;text-align:left}
 .p-count td{text-align:right;font-variant-numeric:tabular-nums}
-.p-count tr:has(th:not(:empty)) td{color:var(--text-primary)}
+.p-count .n td{color:var(--text-primary)}
 .pop input{width:100%;height:28px;margin-top:4px;padding:0 8px;border:0;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary);font:400 12px var(--ui-font)}
 /* Équation en LaTeX : titre, source, aperçu, deux boutons. */
 /* Équation (variante B « Ligne », 2026-11-16) : aperçu, champ d'une ligne et coche */
