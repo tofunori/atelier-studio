@@ -49,6 +49,22 @@ describe("useDocxPaneRequests", () => {
     expect(replies[replies.length - 1]).toEqual({ type: "atelier-docx-pane-done", action: "restore", ok: true });
   });
 
+  it("ne part jamais à reculons, même quand l'image a commencé avant la demande", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+    const seen: number[] = [];
+    const watched = { ...handle, resize: (next: number) => { seen.push(next); handle.resize(next); } };
+    renderHook(() => useDocxPaneRequests({ current: watched }, `${ORIGIN}/`, true));
+    const start = performance.now();
+    send({ action: "widen", px: 150 });
+    for (const at of [-12, 60, 5000]) frames.shift()!(start + at);
+    expect(seen[0]).toBe(40);
+    expect(seen[1]).toBeGreaterThan(40);
+    expect(seen[2]).toBeCloseTo(55);
+    expect(replies).toEqual([{ type: "atelier-docx-pane-done", action: "widen", ok: true }]);
+  });
+
   it("laisse la conversation à son minimum et dit que la place manque", () => {
     renderHook(() => useDocxPaneRequests({ current: handle }, `${ORIGIN}/`, true));
     send({ action: "widen", px: 500 });

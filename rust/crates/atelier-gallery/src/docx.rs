@@ -34,7 +34,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::{AppState, request_allowed};
 
-fn json_error(status: StatusCode, message: impl Into<String>) -> axum::response::Response {
+pub(crate) fn json_error(status: StatusCode, message: impl Into<String>) -> axum::response::Response {
     (status, Json(json!({"error": message.into()}))).into_response()
 }
 
@@ -59,7 +59,7 @@ pub struct OpBody {
 
 // ------------------------------------------------------------ séances
 
-type Shared = Arc<Mutex<Session>>;
+pub(crate) type Shared = Arc<Mutex<Session>>;
 
 /// Séances ouvertes, par chemin canonique du document.
 static SESSIONS: LazyLock<Mutex<HashMap<PathBuf, Shared>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -70,7 +70,7 @@ fn sessions_enabled() -> bool {
     std::env::var("ATELIER_DOCX_SESSION").map(|v| v != "0").unwrap_or(true)
 }
 
-fn lock_session(s: &Shared) -> std::sync::MutexGuard<'_, Session> {
+pub(crate) fn lock_session(s: &Shared) -> std::sync::MutexGuard<'_, Session> {
     s.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -93,6 +93,25 @@ fn session_for(path: &Path) -> Result<Shared, atelier_docx::DocxError> {
     let opened = Arc::new(Mutex::new(Session::open(path)?));
     let mut map = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
     Ok(map.entry(key(path)).or_insert(opened).clone())
+}
+
+/// La séance du document, ou une à usage unique quand elles sont coupées :
+/// pour un geste qui n'existe que là (revenir à une version).
+pub(crate) fn session_or_one(path: &Path) -> Result<Shared, atelier_docx::DocxError> {
+    if sessions_enabled() { session_for(path) } else { Ok(Arc::new(Mutex::new(Session::open(path)?))) }
+}
+
+/// Le document tel qu'il est vraiment, tout écrit : la révision du fichier, et
+/// celle que le panneau affiche pour lui.
+pub(crate) fn settled(path: &Path) -> Result<(String, String), atelier_docx::DocxError> {
+    if let Some(s) = existing(path) {
+        let mut g = lock_session(&s);
+        g.flush()?;
+        g.sync()?;
+        return Ok((g.disk_revision().to_string(), g.revision().to_string()));
+    }
+    let rev = history::look(path)?;
+    Ok((rev.clone(), rev))
 }
 
 /// Écrit tout de suite les retouches en attente de la séance du document
@@ -119,6 +138,7 @@ fn start_flusher() {
                     std::thread::sleep(Duration::from_millis(250));
                     let all: Vec<(PathBuf, Shared)> = SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                     let now = Instant::now();
+                    crate::docx_versions::cool(now);
                     for (k, s) in all {
                         let Ok(mut g) = s.try_lock() else { continue };
                         if g.due(now)
@@ -143,11 +163,29 @@ fn start_flusher() {
     });
 }
 
-/// Au démarrage du serveur : séances interrompues rejouées, fil de fond prêt.
+/// Au démarrage du serveur : séances interrompues rejouées, fil de fond prêt ;
+/// plus tard, puis chaque jour, le ménage des historiques qui l'attendent.
 pub fn start() {
     if sessions_enabled() {
         start_flusher();
     }
+    std::thread::Builder::new()
+        .name("docx-menage".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_secs(3 * 60));
+            loop {
+                atelier_docx::trail::tidy_all();
+                std::thread::sleep(Duration::from_secs(24 * 3600));
+            }
+        })
+        .ok();
+}
+
+/// Ce que le panneau attend d'un delta en plus du document.
+pub(crate) fn dress_delta(delta: &mut Value, g: &Session) {
+    delta["steps"] = steps_json(g.steps());
+    delta["mtime"] = json!(mtime_ms(g.path()));
+    delta["openInWord"] = json!(atelier_docx::open_in_word(g.path()));
 }
 
 /// Une révision de séance (montrée au panneau) traduite en révision du
@@ -203,8 +241,14 @@ fn yes() -> bool {
 pub struct VersionBody {
     path: String,
     /// `new` : nouvelle version (`nom_v2.docx`) ; `received` : la dernière
-    /// version reçue, rouverte comme copie (`nom_recu.docx`).
+    /// version reçue, rouverte comme copie (`nom_recu.docx`) ; `past` : une
+    /// version de l'historique (`nom_2026-12-21_16h02.docx`).
     kind: String,
+    /// Pour `past` : son état, et la fois où il a été atteint.
+    #[serde(default)]
+    rev: String,
+    #[serde(default)]
+    at: String,
 }
 
 #[derive(Deserialize)]
@@ -219,7 +263,7 @@ pub struct UndoBody {
 
 /// Code HTTP d'un refus du moteur : conflit de révision ou séance relue
 /// (409), Word a le fichier ouvert (423), sinon retouche impossible (422).
-fn refusal(e: &atelier_docx::DocxError) -> StatusCode {
+pub(crate) fn refusal(e: &atelier_docx::DocxError) -> StatusCode {
     if e.is_conflict() || e.is_reset() {
         StatusCode::CONFLICT
     } else if e.is_open_in_word() {
@@ -229,7 +273,7 @@ fn refusal(e: &atelier_docx::DocxError) -> StatusCode {
     }
 }
 
-fn docx_path(state: &AppState, rel: &str) -> Result<PathBuf, axum::response::Response> {
+pub(crate) fn docx_path(state: &AppState, rel: &str) -> Result<PathBuf, axum::response::Response> {
     let ok_ext = Path::new(rel).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("docx"));
     if !ok_ext {
         return Err(json_error(StatusCode::BAD_REQUEST, "ce n'est pas un fichier .docx"));
@@ -285,6 +329,7 @@ pub async fn model(State(state): State<AppState>, headers: HeaderMap, Query(q): 
         Ok(p) => p,
         Err(r) => return r,
     };
+    let file = path.clone();
     let job = move || match existing(&path) {
         // Une séance ouverte : écrite d'abord (un autre client lit peut-être
         // le fichier), puis servie depuis la mémoire.
@@ -297,7 +342,12 @@ pub async fn model(State(state): State<AppState>, headers: HeaderMap, Query(q): 
         None => model_json(&path),
     };
     match tokio::task::spawn_blocking(job).await {
-        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Ok(v)) => {
+            // Ce que Word vient d'enregistrer, et que la page montre, rejoint
+            // les versions du document. Une séance l'a déjà fait.
+            tokio::task::spawn_blocking(move || if existing(&file).is_none() { let _ = history::look(&file); });
+            (StatusCode::OK, Json(v)).into_response()
+        }
         Ok(Err(e)) => json_error(StatusCode::UNPROCESSABLE_ENTITY, e),
         Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -825,6 +875,7 @@ fn read_figure(root: &Path, rel: &str) -> atelier_docx::Result<Vec<u8>> {
 pub struct MediaQuery {
     path: String,
     para: String,
+    /// Relation de l'image ; `relation@révision` : dans cet état de l'historique.
     rel: String,
     /// Recadrage de Word, « l,t,r,b » en fractions (champ `crop` du modèle).
     #[serde(default)]
@@ -871,17 +922,22 @@ pub async fn media(State(state): State<AppState>, headers: HeaderMap, Query(q): 
         let (w, h) = (w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?);
         (w.is_finite() && h.is_finite() && (16.0..=4000.0).contains(&w) && (16.0..=4000.0).contains(&h)).then_some((w, h))
     });
+    // Un état d'avant ne change plus jamais : le navigateur garde ses images.
+    let cache = if q.rel.contains('@') { "private, max-age=31536000, immutable" } else { "private, max-age=60" };
     let job = move || -> Result<Option<(Vec<u8>, &'static str)>, String> {
+        let (rel, past) = q.rel.split_once('@').map_or((q.rel.as_str(), None), |(rel, rev)| (rel, Some(rev)));
         // Les paragraphes de la séance (pas encore écrits) font foi.
         let read = |d: &mut Docx| -> Result<_, String> {
-            let raw = atelier_docx::objects::media_raw(d, &q.para, &q.rel).map_err(|e| e.0)?;
+            let raw = atelier_docx::objects::media_raw(d, &q.para, rel).map_err(|e| e.0)?;
             let theme = match &raw {
                 Some((_, m)) if *m == atelier_docx::chart::MIME => atelier_docx::objects::theme(d).map_err(|e| e.0)?,
                 _ => None,
             };
             Ok((raw, theme))
         };
-        let (raw, theme) = if let Some(s) = existing(&path) {
+        let (raw, theme) = if let Some(rev) = past {
+            crate::docx_versions::within(&path, rev, read)?
+        } else if let Some(s) = existing(&path) {
             let mut g = lock_session(&s);
             read(g.docx_mut())?
         } else {
@@ -901,7 +957,7 @@ pub async fn media(State(state): State<AppState>, headers: HeaderMap, Query(q): 
     };
     match tokio::task::spawn_blocking(job).await {
         Ok(Ok(Some((bytes, mime)))) => {
-            ([(axum::http::header::CONTENT_TYPE, mime), (axum::http::header::CACHE_CONTROL, "private, max-age=60")], bytes).into_response()
+            ([(axum::http::header::CONTENT_TYPE, mime), (axum::http::header::CACHE_CONTROL, cache)], bytes).into_response()
         }
         Ok(Ok(None)) => json_error(StatusCode::NOT_FOUND, "image introuvable"),
         Ok(Err(e)) => json_error(StatusCode::UNPROCESSABLE_ENTITY, e),
@@ -1042,9 +1098,7 @@ pub async fn undo(State(state): State<AppState>, headers: HeaderMap, Json(body):
             let (label, mut d) = g.undo(&body.revision, body.redo).map_err(|e| (status_of(&e), e.0))?;
             let mut out = json!({"ok": true, "revision": g.revision(), "label": label});
             if body.delta {
-                d["steps"] = steps_json(g.steps());
-                d["mtime"] = json!(mtime_ms(&path));
-                d["openInWord"] = json!(atelier_docx::open_in_word(&path));
+                dress_delta(&mut d, &g);
                 out["delta"] = d;
             } else {
                 out["model"] = session_model_json(&mut g).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1092,8 +1146,8 @@ pub async fn history_status(State(state): State<AppState>, headers: HeaderMap, Q
 }
 
 /// `POST /docx/version` — copie à côté du document, sans rien écraser :
-/// nouvelle version (`nom_v2.docx`…) ou dernière version reçue
-/// (`nom_recu.docx`). Rend le chemin de la copie, à ouvrir.
+/// nouvelle version (`nom_v2.docx`…), dernière version reçue (`nom_recu.docx`)
+/// ou version de l'historique. Rend le chemin de la copie, à ouvrir.
 pub async fn version(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<VersionBody>) -> impl IntoResponse {
     if !request_allowed(&headers, &state) {
         return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
@@ -1105,7 +1159,8 @@ pub async fn version(State(state): State<AppState>, headers: HeaderMap, Json(bod
     let job = move || match { flush_session(&path); body.kind.as_str() } {
         "new" => atelier_docx::versions::save_version(&path).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.0)),
         "received" => atelier_docx::versions::open_received(&path).map_err(|e| (StatusCode::NOT_FOUND, e.0)),
-        _ => Err((StatusCode::BAD_REQUEST, "kind : new ou received".to_string())),
+        "past" => atelier_docx::versions::copy_of(&path, &body.rev, &body.at).map_err(|e| (StatusCode::NOT_FOUND, e.0)),
+        _ => Err((StatusCode::BAD_REQUEST, "kind : new, received ou past".to_string())),
     };
     match tokio::task::spawn_blocking(job).await {
         Ok(Ok(copy)) => (StatusCode::OK, Json(json!({"ok": true, "path": copy.to_string_lossy()}))).into_response(),
