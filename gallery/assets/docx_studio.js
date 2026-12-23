@@ -6487,28 +6487,31 @@
     // Sans réponse (galerie seule, banc d'essai), on n'attend pas plus.
     paneWait = window.setTimeout(() => paneDone(action, false), 700);
   }
-  function paneDone(action        , ok         ) {
+  /** `ok` : toute la place est là ; `moved` : le panneau a bougé, même pour une part. */
+  function paneDone(action        , ok         , moved = ok) {
     clearTimeout(paneWait);
     paneWait = 0;
     paneAction = "";
     holdPt = 0;
-    document.body.classList.remove("lane-in", "ver-out");
+    document.body.classList.remove("lane-in", "lane-gone", "ver-out");
     // Ouverte d'elle-même, la marge ne couvre pas le texte : sans la place, elle reste fermée.
-    if (action === "widen") { widened = ok; if (verOn) verWide = ok; else laneOver = ok || !paneWhole; }
+    if (action === "widen") { widened = moved; if (verOn) verWide = ok; else laneOver = ok || !paneWhole; }
     layoutCards();
   }
   window.addEventListener("message", (e) => {
-    const d = e.data                                                           ;
+    const d = e.data                                                                            ;
     if (e.source !== parent || d?.type !== "atelier-docx-pane-done") return;
-    if (paneWait && d.action === paneAction) paneDone(d.action, d.ok === true);
+    const moved = d.ok === true || d.moved === true;
+    if (paneWait && d.action === paneAction) paneDone(d.action, d.ok === true, moved);
     // Réponse arrivée après l'attente : le panneau a quand même été élargi,
     // il faudra le rendre en fermant la marge.
-    else if (!paneWait && d.action === "widen" && d.ok === true && (verOn || !laneOff)) { widened = true; verWide = verOn; layoutCards(); }
+    else if (!paneWait && d.action === "widen" && moved && (verOn || !laneOff)) { widened = true; verWide = verOn; layoutCards(); }
   });
   function closeLane() {
     settleStretch();
     const b = document.body.classList;
     const finish = () => {
+      const beside = !b.contains("lane-over");
       b.remove("lane-out");
       laneOver = false;
       // Vide, elle rend sa place ; ce n'est pas un choix à retenir pour ce document.
@@ -6517,7 +6520,8 @@
         laneOff = true;
         try { localStorage.setItem(LANE_KEY, "1"); } catch { /* choix gardé pour la session */ }
       }
-      if (widened && parent !== window) { widened = false; holdPt = ptPx; askPane("restore", 0); }
+      // Le panneau se resserre sur la place des fiches ; la page, elle, ne bouge pas.
+      if (widened && parent !== window) { widened = false; holdPt = ptPx; b.toggle("lane-gone", beside); askPane("restore", 0); }
       layoutCards();
     };
     if (reduced()) { finish(); return; }
