@@ -430,18 +430,18 @@ fn lignes_en_suivi_et_colonnes_de_tableau() {
     let c = cells(&mut d);
     assert_eq!(c.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["Z3", "0,41"]);
 
-    // Colonnes : directement, la largeur partagée.
+    // Colonnes : directement. Le tableau grandit jusqu'à la largeur du texte.
     apply(&mut d, &op(json!({"op": "insert_column", "paragraph": "p6"})), true, &me).unwrap();
     let c = cells(&mut d);
     assert_eq!(c.iter().map(|x| x.1).collect::<Vec<_>>(), [[0, 0, 0], [0, 0, 1], [0, 0, 2]]);
     let x = d.part("word/document.xml").unwrap().unwrap();
-    assert!(x.contains(r#"<w:gridCol w:w="2250"/><w:gridCol w:w="2250"/><w:gridCol w:w="4500"/>"#), "{x}");
+    assert!(x.contains(r#"<w:gridCol w:w="3120"/><w:gridCol w:w="3120"/><w:gridCol w:w="3120"/>"#), "{x}");
     apply(&mut d, &op(json!({"op": "insert", "paragraph": "p7", "at": 0, "with": "n"})), false, &me).unwrap();
     // La colonne de Christophe porte un suivi : on ne la supprime pas.
     assert!(apply(&mut d, &op(json!({"op": "delete_column", "paragraph": "p6"})), true, &me).is_err());
     apply(&mut d, &op(json!({"op": "delete_column", "paragraph": "p7"})), true, &me).unwrap();
     let x = reopen(&d).part("word/document.xml").unwrap().unwrap();
-    assert!(x.contains(r#"<w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>"#), "{x}");
+    assert!(x.contains(r#"<w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>"#), "{x}");
     assert_eq!(cells(&mut d).len(), 2);
 }
 

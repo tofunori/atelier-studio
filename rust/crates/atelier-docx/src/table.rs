@@ -3,13 +3,23 @@
 //! Une ligne s'ajoute ou se supprime en suivi comme dans Word (marque
 //! `w:ins`/`w:del` dans `w:trPr`, contenu barré). Les colonnes changent
 //! directement : Word ne les suit pas de façon fiable d'une version à l'autre.
+//! Les autres retouches (créer, fusionner, bordures) sont dans `table_edit`.
 
-use crate::edit::{next_ids, rev_attrs};
+use crate::edit::{fresh_para_ids, next_ids};
 use crate::erase::{Erased, Eraser, own_row, row_rev, rows_of};
+use crate::layout::page_in;
 use crate::model::change_kind;
-use crate::story::parse_ref;
-use crate::xml::{self, id_of, is_w, w_attr, w_child};
-use crate::{Docx, Result, Signature, err, walk};
+use crate::moving::Move;
+use crate::review::kept;
+use crate::story::{parse_ref, ranked};
+use crate::structure::marker;
+use crate::table_draft::Draft;
+use crate::table_move::moves;
+use crate::table_style::TableStyles;
+use crate::tables::Frame;
+use crate::walk::{self, RevKind};
+use crate::xml::{self, id_of, is_w, w_attr};
+use crate::{Docx, DocxError, Result, Signature, err};
 use roxmltree::{Document, Node};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -30,7 +40,9 @@ fn row_mark<'a, 'i>(tr: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
 }
 
 /// Les gestes sur des rangées entières sous `root`, dans l'ordre du texte.
-pub(crate) fn row_gestures(root: Node) -> Vec<RowGesture> {
+/// `moved` : les tableaux déplacés, dont l'ancienne place et la nouvelle font
+/// déjà un geste à elles deux.
+pub(crate) fn row_gestures(root: Node, moved: &[Move]) -> Vec<RowGesture> {
     let uses = |nodes: &[Node]| {
         let mut n: HashMap<u32, usize> = HashMap::new();
         for id in nodes.iter().flat_map(|n| n.descendants()).filter(|n| change_kind(*n).is_some()).filter_map(id_of) {
@@ -45,7 +57,7 @@ pub(crate) fn row_gestures(root: Node) -> Vec<RowGesture> {
     };
     let mut out: Vec<RowGesture> = Vec::new();
     // Rangées déjà prises : un tableau logé dans l'une d'elles part avec elle.
-    let mut taken: Vec<Range<usize>> = Vec::new();
+    let mut taken: Vec<Range<usize>> = moved.iter().flat_map(|m| m.old.iter().chain(&m.new)).map(|b| b.range()).collect();
     for tbl in root.descendants().filter(|n| is_w(*n, "tbl")) {
         if taken.iter().any(|r| r.contains(&tbl.range().start)) {
             continue;
@@ -85,107 +97,129 @@ pub(crate) fn row_gestures(root: Node) -> Vec<RowGesture> {
 }
 
 /// Le geste sur des rangées entières dont fait partie le suivi `node`.
-pub(crate) fn row_gesture_of(node: Node) -> Option<RowGesture> {
+/// `captions` : les styles de légende du document.
+pub(crate) fn row_gesture_of(node: Node, captions: &HashSet<String>) -> Option<RowGesture> {
     let id = id_of(node).filter(|_| node.ancestors().any(|a| is_w(a, "tr") && row_mark(a).is_some()))?;
-    row_gestures(node.document().root_element()).into_iter().find(|g| g.ids.contains(&id))
+    let root = node.document().root_element();
+    row_gestures(root, &moves(root, captions)).into_iter().find(|g| g.ids.contains(&id))
 }
 
-/// Le paragraphe `paragraph`, s'il est dans une cellule : sa cellule, sa
-/// ligne et son tableau (le plus proche).
-fn cell_of<'a, 'i>(doc: &'a Document<'i>, paragraph: &str) -> Result<(Node<'a, 'i>, Node<'a, 'i>, Node<'a, 'i>)> {
-    let story = parse_ref(paragraph)?;
+/// Cellule où se trouve `n`, et son tableau.
+fn cell_around<'a, 'i>(n: Node<'a, 'i>) -> Option<(Node<'a, 'i>, Node<'a, 'i>)> {
+    let tc = n.ancestors().skip(1).find(|a| is_w(*a, "tc"))?;
+    Some((tc, tc.ancestors().find(|a| is_w(*a, "tbl"))?))
+}
+
+/// Les cellules des paragraphes `a` et `b`, dans le plus petit tableau qui les
+/// contient tous les deux.
+fn cells_of<'a, 'i>(doc: &'a Document<'i>, a: &str, b: Option<&str>) -> Result<(Node<'a, 'i>, Node<'a, 'i>, Node<'a, 'i>)> {
+    let story = parse_ref(a)?;
     let paras = walk::paragraphs_in(doc, &story.scope);
-    let local = story.local.as_str();
-    let Some(p) = crate::story::local_index(&paras, local).and_then(|i| paras.get(i)) else {
-        return err(format!("paragraphe {paragraph} introuvable"));
+    let find = |r: &str| -> Result<Node<'a, 'i>> {
+        let s = parse_ref(r)?;
+        let k = crate::story::local_index(&paras, &s.local).filter(|_| (&s.part, &s.scope) == (&story.part, &story.scope));
+        k.map(|k| paras[k].node).ok_or_else(|| DocxError(format!("paragraphe {r} introuvable")))
     };
-    let tc = p.node.ancestors().find(|n| is_w(*n, "tc"));
-    let tr = tc.and_then(|c| c.ancestors().find(|n| is_w(*n, "tr")));
-    let tbl = tr.and_then(|r| r.ancestors().find(|n| is_w(*n, "tbl")));
-    match (tc, tr, tbl) {
-        (Some(c), Some(r), Some(t)) => Ok((c, r, t)),
-        _ => err(format!("le paragraphe {paragraph} n'est pas dans un tableau")),
+    let cells = |n: Node<'a, 'i>| std::iter::successors(cell_around(n), |(tc, _)| cell_around(*tc));
+    let first = find(a)?;
+    if cells(first).next().is_none() {
+        return err(format!("le paragraphe {a} n'est pas dans un tableau"));
     }
+    let last = b.map_or(Ok(first), find)?;
+    for (tc, tbl) in cells(first) {
+        if let Some((other, _)) = cells(last).find(|(_, t)| *t == tbl) {
+            return Ok((tc, other, tbl));
+        }
+    }
+    err("ces cellules ne sont pas dans le même tableau")
 }
 
-fn cells<'a, 'i>(tr: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
-    tr.children().filter(|n| is_w(*n, "tc")).collect()
+/// Une place dans un tableau qu'on retouche : la rangée et la cellule.
+pub(crate) type At = [usize; 2];
+
+/// Où va le curseur après une retouche de tableau, et si le suivi la note.
+#[derive(Debug, serde::Serialize)]
+pub struct Landed {
+    pub paragraph: String,
+    pub at: usize,
+    pub tracked: bool,
 }
 
-/// Cellules fusionnées ou imbriquées : la grille n'est plus régulière.
-fn irregular(tbl: Node) -> bool {
-    tbl.children().filter(|n| is_w(*n, "tr")).any(|tr| {
-        tr.children().any(|c| !is_w(c, "tc") && c.is_element() && !is_w(c, "trPr") && !is_w(c, "tblPrEx"))
-            || cells(tr).iter().any(|tc| w_child(*tc, "tcPr").is_some_and(|p| w_child(p, "gridSpan").is_some() || w_child(p, "vMerge").is_some() || w_child(p, "hMerge").is_some()))
-    })
+/// Le tableau tel que le fichier le porte, et ce qui l'entoure.
+pub(crate) struct Around<'a, 'i> {
+    pub src: &'a str,
+    pub tbl: Node<'a, 'i>,
+    /// Largeur du texte de la page, en vingtièmes de point.
+    pub room: u32,
+    pub styles: &'a TableStyles,
 }
 
-/// Un paragraphe vide qui garde le style et l'alignement du premier de la cellule.
-fn empty_para(src: &str, tc: Node) -> String {
-    let first = tc.children().find(|n| is_w(*n, "p"));
-    let ppr = first.and_then(|p| w_child(p, "pPr"));
-    let keep: String = ppr
-        .map(|ppr| ppr.children().filter(|c| is_w(*c, "pStyle") || is_w(*c, "jc")).map(|c| &src[c.range()]).collect())
-        .unwrap_or_default();
-    if keep.is_empty() { "<w:p/>".into() } else { format!("<w:p><w:pPr>{keep}</w:pPr></w:p>") }
-}
-
-/// Propriétés de cellule sans fusion verticale (une cellule neuve est seule).
-fn tcpr_of(src: &str, tc: Node) -> String {
-    let Some(p) = w_child(tc, "tcPr") else { return String::new() };
-    let inner: String = p.children().filter(|c| c.is_element() && !is_w(*c, "vMerge") && !is_w(*c, "cellIns") && !is_w(*c, "cellDel")).map(|c| &src[c.range()]).collect();
-    format!("<w:tcPr>{inner}</w:tcPr>")
-}
-
-/// Ligne vide au-dessus ou en dessous de celle du paragraphe.
-pub fn insert_row(docx: &mut Docx, paragraph: &str, above: bool, tracked: bool, sig: &Signature) -> Result<()> {
+/// Ouvre le tableau de la cellule de `paragraph` (et de `to`), laisse
+/// `change` le retoucher, et l'écrit. `change` reçoit les deux cellules et
+/// rend celle où va le curseur.
+pub(crate) fn rework(docx: &mut Docx, paragraph: &str, to: Option<&str>, change: impl for<'a, 'i> FnOnce(&mut Draft, [At; 2], &Around<'a, 'i>) -> Result<At>) -> Result<Landed> {
     let (story, src) = docx.story_src(paragraph)?;
-    let id = next_ids(docx, 1)?[0];
+    let sheet = docx.sheet()?;
     let doc = xml::parse(&src)?;
     xml::require_w_prefix(&doc)?;
-    let (_, tr, _) = cell_of(&doc, paragraph)?;
-    let mut trpr = String::new();
-    if let Some(p) = w_child(tr, "trPr") {
-        trpr = p.children().filter(|c| c.is_element() && !is_w(*c, "ins") && !is_w(*c, "del")).map(|c| &src[c.range()]).collect();
-    }
-    if tracked {
-        trpr.push_str(&format!("<w:ins {}/>", rev_attrs(id, sig)));
-    }
-    let mut row = String::from("<w:tr>");
-    if !trpr.is_empty() {
-        row.push_str(&format!("<w:trPr>{trpr}</w:trPr>"));
-    }
-    for tc in cells(tr) {
-        row.push_str(&format!("<w:tc>{}{}</w:tc>", tcpr_of(&src, tc), empty_para(&src, tc)));
-    }
-    row.push_str("</w:tr>");
-    let at = if above { tr.range().start } else { tr.range().end };
-    let out = xml::splice(&src, vec![(at..at, row)])?;
+    let (a, b, tbl) = cells_of(&doc, paragraph, to)?;
+    let text = page_in(&doc, &sheet.styles).map_or(468.0, |p| p.width - p.left - p.right);
+    let paras = walk::paragraphs_in(&doc, &story.scope);
+    let mut draft = Draft::read(&src, tbl, &paras, &Frame { styles: &sheet.tables, captions: &sheet.captions, text, flush: true })?;
+    let at = |tc: Node| draft.find(tc.range().start).ok_or_else(|| DocxError("cellule introuvable".into()));
+    let ends = [at(a)?, at(b)?];
+    let home = change(&mut draft, ends, &Around { src: &src, tbl, room: (text * 20.0) as u32, styles: &sheet.tables })?;
+    let k = draft.rank(home);
+    // De nouvelles cellules ont leur identité si celles du fichier en ont.
+    let fresh = if src.contains(" w14:paraId=\"") { draft.fresh() } else { 0 };
+    let ids = fresh_para_ids(docx, &format!("{paragraph}{}", src.len()), fresh)?;
+    let out = xml::splice(&src, vec![(tbl.range(), draft.write(ids))])?;
     drop(doc);
     docx.set_part(&story.part, out);
-    Ok(())
+    Ok(Landed { paragraph: ranked(paragraph, k), at: 0, tracked: false })
 }
 
-/// Supprime la ligne du paragraphe. En suivi : marquée supprimée, son texte
-/// barré ; une ligne que l'auteur avait lui-même ajoutée part sans trace. La
-/// dernière ligne emporte le tableau.
-pub fn delete_row(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature) -> Result<Erased> {
-    erase(docx, paragraph, tracked, sig, |eraser, tr, _| {
-        if row_rev(tr, "del").is_some() {
-            return err("cette ligne est déjà supprimée en suivi : accepter ou refuser la suppression");
+/// `count` lignes vides au-dessus ou en dessous de celle du paragraphe. Une
+/// cellule fusionnée qu'elles traversent s'étend sur elles ; sous l'en-tête,
+/// elles prennent l'apparence des lignes qui le suivent.
+pub fn insert_row(docx: &mut Docx, paragraph: &str, above: bool, count: usize, tracked: bool, sig: &Signature) -> Result<Landed> {
+    let ids = next_ids(docx, count as u32)?;
+    let landed = rework(docx, paragraph, None, |t, [at, _], _| {
+        let ([r, k], reach) = t.seen(at);
+        let col = t.rows[r].cells[k].slot.col;
+        let last = reach.end - 1;
+        let place = if above { r } else { reach.end };
+        t.insert_rows(place, if above { r } else { last }, if above { r } else { t.look_below(last) }, count);
+        for (row, id) in t.rows[place..place + count].iter_mut().zip(&ids).filter(|_| tracked) {
+            row.mark("ins", marker("ins", *id, sig));
         }
-        if let Some(i) = row_rev(tr, "ins").filter(|_| !own_row(tr, sig)) {
+        Ok(t.open_cell(place, col))
+    })?;
+    Ok(Landed { tracked, ..landed })
+}
+
+/// Supprime la ligne du paragraphe, et celles jusqu'à `to`. En suivi :
+/// marquées supprimées, leur texte barré ; une ligne que l'auteur avait
+/// lui-même ajoutée part sans trace. Toutes les lignes emportent le tableau.
+/// Une cellule fusionnée qui continue plus bas garde son contenu.
+pub fn delete_row(docx: &mut Docx, paragraph: &str, to: Option<&str>, tracked: bool, sig: &Signature) -> Result<Erased> {
+    erase(docx, paragraph, to, tracked, sig, |eraser, rows, tbl| {
+        let open: Vec<Node> = rows.iter().copied().filter(|tr| row_rev(*tr, "del").is_none()).collect();
+        let Some(first) = open.first().copied() else {
+            return err(if rows.len() > 1 { "ces lignes sont déjà supprimées en suivi : accepter ou refuser la suppression" } else { "cette ligne est déjà supprimée en suivi : accepter ou refuser la suppression" });
+        };
+        if let Some(i) = open.iter().filter(|tr| !own_row(**tr, sig)).find_map(|tr| row_rev(*tr, "ins")) {
             return err(format!("ligne ajoutée en suivi par {} : refuser cet ajout plutôt que la supprimer", w_attr(i, "author").unwrap_or("un autre auteur")));
         }
-        eraser.drop_row(tr);
-        Ok(tr)
+        eraser.drop_rows(tbl, &open);
+        Ok(first)
     })
 }
 
 /// Supprime tout le tableau du paragraphe (celui qui le contient de plus
 /// près). En suivi, ses lignes sont barrées.
 pub fn delete_table(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature) -> Result<Erased> {
-    erase(docx, paragraph, tracked, sig, |eraser, _, tbl| {
+    erase(docx, paragraph, None, tracked, sig, |eraser, _, tbl| {
         if !eraser.drop_table(tbl) {
             return err("ce tableau est déjà supprimé en suivi : accepter ou refuser la suppression");
         }
@@ -193,118 +227,66 @@ pub fn delete_table(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signa
     })
 }
 
-/// Efface ce que `drop` désigne : elle reçoit la ligne et le tableau du
-/// paragraphe, et rend le bloc effacé, où tombe le curseur.
-fn erase(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature, drop: impl for<'a, 'i> Fn(&mut Eraser<'a, 'i>, Node<'a, 'i>, Node<'a, 'i>) -> Result<Node<'a, 'i>>) -> Result<Erased> {
+/// Efface ce que `drop` désigne : elle reçoit les lignes de `paragraph` à
+/// `to` et leur tableau, et rend le bloc effacé, où tombe le curseur.
+fn erase(docx: &mut Docx, paragraph: &str, to: Option<&str>, tracked: bool, sig: &Signature, drop: impl for<'a, 'i> Fn(&mut Eraser<'a, 'i>, &[Node<'a, 'i>], Node<'a, 'i>) -> Result<Node<'a, 'i>>) -> Result<Erased> {
     let (story, src) = docx.story_src(paragraph)?;
     let id = next_ids(docx, 1)?[0];
     let doc = xml::parse(&src)?;
     xml::require_w_prefix(&doc)?;
-    let (_, tr, tbl) = cell_of(&doc, paragraph)?;
+    let (a, b, tbl) = cells_of(&doc, paragraph, to)?;
+    let rows = rows_of(tbl);
+    let at = |tc: Node| rows.iter().position(|tr| tc.ancestors().any(|x| x == *tr)).unwrap_or(0);
+    let (from, until) = (at(a).min(at(b)), at(a).max(at(b)));
     let paras = walk::paragraphs_in(&doc, &story.scope);
     let mut eraser = Eraser::new(&src, &paras, id, tracked, sig);
-    let block = drop(&mut eraser, tr, tbl)?;
+    let block = drop(&mut eraser, &rows[from..=until], tbl)?;
     let from = eraser.rank_at(block.range().start);
     eraser.finish(docx, &story.part, paragraph, (from, 0))
 }
 
-/// Index de la cellule `tc` dans sa ligne.
-fn col_index(tr: Node, tc: Node) -> usize {
-    cells(tr).iter().position(|c| *c == tc).unwrap_or(0)
+/// `count` colonnes vides à gauche ou à droite de celle du paragraphe, de la
+/// même largeur qu'elle ; les autres se resserrent, et le tableau garde sa
+/// largeur.
+pub fn insert_column(docx: &mut Docx, paragraph: &str, left: bool, count: usize) -> Result<Landed> {
+    rework(docx, paragraph, None, |t, [at, _], around| {
+        let ([r, k], _) = t.seen(at);
+        let slot = t.rows[r].cells[k].slot;
+        let g = if left { slot.col } else { slot.col + slot.span };
+        t.insert_cols(g, left, count, around.room)?;
+        Ok([r, t.rows[r].over(g).unwrap_or(k)])
+    })
 }
 
-/// Largeur de cellule en twips (`w:tcW` de type dxa).
-fn tcw<'a, 'i>(n: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
-    w_child(n, "tcPr").and_then(|p| w_child(p, "tcW")).filter(|t| w_attr(*t, "type").is_none_or(|v| v == "dxa"))
-}
-
-fn width_of(n: Node) -> Option<u64> {
-    w_attr(n, "w").and_then(|v| v.parse().ok())
-}
-
-/// Colonne vide à gauche ou à droite de celle du paragraphe ; elle prend la
-/// moitié de la largeur de sa voisine (le tableau garde sa largeur).
-pub fn insert_column(docx: &mut Docx, paragraph: &str, left: bool) -> Result<()> {
-    let (story, src) = docx.story_src(paragraph)?;
-    let doc = xml::parse(&src)?;
-    xml::require_w_prefix(&doc)?;
-    let (tc, tr, tbl) = cell_of(&doc, paragraph)?;
-    if irregular(tbl) {
-        return err("tableau à cellules fusionnées : ajouter la colonne dans Word");
-    }
-    let c = col_index(tr, tc);
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    let half = |w: u64| (w / 2).max(1);
-    if let Some(grid) = w_child(tbl, "tblGrid") {
-        let cols: Vec<Node> = grid.children().filter(|n| is_w(*n, "gridCol")).collect();
-        if let Some(col) = cols.get(c) {
-            let w = width_of(*col).map(half);
-            let tag = w.map_or("<w:gridCol/>".to_string(), |w| format!(r#"<w:gridCol w:w="{w}"/>"#));
-            edits.push((col.range(), format!("{tag}{tag}")));
+/// Supprime la colonne du paragraphe, et celles jusqu'à `to` ; les autres
+/// prennent leur place. Toutes, elles emportent le tableau.
+pub fn delete_column(docx: &mut Docx, paragraph: &str, to: Option<&str>, tracked: bool, sig: &Signature) -> Result<Landed> {
+    let mut whole = false;
+    let landed = rework(docx, paragraph, to, |t, [a, b], around| {
+        let rect = t.rect(a, b);
+        if rect.cols.len() == t.grid.len() {
+            whole = true;
+            return Ok(a);
         }
-    }
-    for row in tbl.children().filter(|n| is_w(*n, "tr")) {
-        let Some(cell) = cells(row).get(c).copied() else { continue };
-        // Cellule d'origine et nouvelle à moitié de largeur chacune.
-        let tcw = w_child(cell, "tcPr").and_then(|p| w_child(p, "tcW"));
-        let w = tcw.and_then(width_of).filter(|_| tcw.and_then(|n| w_attr(n, "type")).is_none_or(|t| t == "dxa"));
-        let mut tcpr = tcpr_of(&src, cell);
-        let mut old = src[cell.range()].to_string();
-        if let (Some(n), Some(w)) = (tcw, w) {
-            let new_tcw = format!(r#"<w:tcW w:w="{}" w:type="dxa"/>"#, half(w));
-            tcpr = tcpr.replacen(&src[n.range()], &new_tcw, 1);
-            old = old.replacen(&src[n.range()], &new_tcw, 1);
-        }
-        let new = format!("<w:tc>{tcpr}{}</w:tc>", empty_para(&src, cell));
-        edits.push((cell.range(), if left { format!("{new}{old}") } else { format!("{old}{new}") }));
-    }
-    let out = xml::splice(&src, edits)?;
-    drop(doc);
-    docx.set_part(&story.part, out);
-    Ok(())
-}
-
-/// Supprime la colonne du paragraphe ; sa largeur va à la voisine.
-pub fn delete_column(docx: &mut Docx, paragraph: &str) -> Result<()> {
-    let (story, src) = docx.story_src(paragraph)?;
-    let doc = xml::parse(&src)?;
-    xml::require_w_prefix(&doc)?;
-    let (tc, tr, tbl) = cell_of(&doc, paragraph)?;
-    if irregular(tbl) {
-        return err("tableau à cellules fusionnées : supprimer la colonne dans Word");
-    }
-    let c = col_index(tr, tc);
-    if cells(tr).len() <= 1 {
-        return err("dernière colonne : supprimer le tableau ligne par ligne");
-    }
-    let has_revs = tbl.children().filter(|n| is_w(*n, "tr")).filter_map(|r| cells(r).get(c).copied()).any(|cell| cell.descendants().any(|n| walk::RevKind::of(n).is_some()));
-    if has_revs {
-        return err("cette colonne porte des modifications en suivi : les accepter ou les refuser d'abord");
-    }
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    if let Some(grid) = w_child(tbl, "tblGrid") {
-        let cols: Vec<Node> = grid.children().filter(|n| is_w(*n, "gridCol")).collect();
-        if let Some(col) = cols.get(c) {
-            edits.push((col.range(), String::new()));
-            let k = if c > 0 { c - 1 } else { c + 1 };
-            if let (Some(nb), Some(w), Some(wn)) = (cols.get(k), width_of(*col), cols.get(k).and_then(|n| width_of(*n))) {
-                edits.push((nb.range(), format!(r#"<w:gridCol w:w="{}"/>"#, w + wn)));
+        for at @ [r, k] in t.lost_with(&rect.cols) {
+            let from = &t.rows[r].cells[k].from;
+            let Some(tc) = around.tbl.descendants().find(|n| is_w(*n, "tc") && from.contains(&n.range().start)) else { continue };
+            // Word ne suit pas les colonnes : ce qu'un autre a écrit ou barré
+            // là disparaîtrait sans laisser de trace.
+            if tc.descendants().any(|n| RevKind::of(n).is_some_and(|k| k.removes() || w_attr(n, "author") != Some(sig.author.as_str()))) {
+                return err("cette colonne porte des modifications en suivi : les accepter ou les refuser d'abord");
             }
+            let kept = kept(around.src, tc, &|_| false);
+            t.salvage(at, &rect.cols, &kept.marks, &kept.runs);
         }
+        t.drop_cols(rect.cols.clone());
+        let r = a[0].min(t.rows.len() - 1);
+        Ok(t.open_cell(r, rect.cols.start.min(t.grid.len() - 1)))
+    });
+    if whole {
+        let e = delete_table(docx, paragraph, tracked, sig)?;
+        return Ok(Landed { paragraph: e.paragraph, at: e.at, tracked });
     }
-    let k = if c > 0 { c - 1 } else { c + 1 };
-    for row in tbl.children().filter(|n| is_w(*n, "tr")) {
-        let cs = cells(row);
-        let Some(cell) = cs.get(c) else { continue };
-        edits.push((cell.range(), String::new()));
-        // La voisine reprend la largeur de la cellule supprimée.
-        if let (Some(nb), Some(a), Some(b)) = (cs.get(k).and_then(|n| tcw(*n)), tcw(*cell).and_then(width_of), cs.get(k).and_then(|n| tcw(*n)).and_then(width_of)) {
-            edits.push((nb.range(), format!(r#"<w:tcW w:w="{}" w:type="dxa"/>"#, a + b)));
-        }
-    }
-    let out = xml::splice(&src, edits)?;
-    drop(doc);
-    docx.set_part(&story.part, out);
     crate::story::drop_orphan_notes(docx)?;
-    Ok(())
+    landed
 }

@@ -183,17 +183,7 @@ mod tests {
     }
 
     fn model(paragraphs: Vec<Para>) -> DocModel {
-        DocModel {
-            revision: String::new(),
-            page: None,
-            paragraphs,
-            notes: vec![],
-            headers: vec![],
-            changes: vec![],
-            comments: vec![],
-            authors: vec![],
-            other_parts: vec![],
-        }
+        DocModel { paragraphs, ..Default::default() }
     }
 
     #[test]

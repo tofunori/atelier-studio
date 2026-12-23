@@ -244,22 +244,28 @@ pub struct ParaRef<'a, 'i> {
 /// Paragraphes d'une histoire (corps, note, en-tête…) dans l'ordre de
 /// lecture (cellules comprises, zones de texte des dessins exclues).
 pub(crate) fn paragraphs_in<'a, 'i>(doc: &'a Document<'i>, scope: &Scope) -> Vec<ParaRef<'a, 'i>> {
-    let mut out = Vec::new();
-    let mut tables = 0;
-    if let Some(c) = crate::story::container(doc, scope) {
-        blocks(c, None, &mut tables, &mut out);
-    }
-    out
+    blocks_in(doc, scope).0
 }
 
-fn blocks<'a, 'i>(parent: Node<'a, 'i>, cell: Option<(u32, u32, u32)>, tables: &mut u32, out: &mut Vec<ParaRef<'a, 'i>>) {
+/// Les paragraphes d'une histoire, et ses tableaux au rang que leur donne
+/// [`ParaRef::cell`] ; ceux d'une cellule comptent aussi.
+#[allow(clippy::type_complexity)]
+pub(crate) fn blocks_in<'a, 'i>(doc: &'a Document<'i>, scope: &Scope) -> (Vec<ParaRef<'a, 'i>>, Vec<Node<'a, 'i>>) {
+    let (mut paras, mut tables) = (Vec::new(), Vec::new());
+    if let Some(c) = crate::story::container(doc, scope) {
+        blocks(c, None, &mut tables, &mut paras);
+    }
+    (paras, tables)
+}
+
+fn blocks<'a, 'i>(parent: Node<'a, 'i>, cell: Option<(u32, u32, u32)>, tables: &mut Vec<Node<'a, 'i>>, out: &mut Vec<ParaRef<'a, 'i>>) {
     for child in parent.children().filter(|n| n.is_element()) {
         if is_w(child, "p") {
             out.push(ParaRef { node: child, cell });
         } else if is_w(child, "tbl") {
-            let t = *tables;
-            *tables += 1;
-            for (r, tr) in child.children().filter(|n| is_w(*n, "tr")).enumerate() {
+            let t = tables.len() as u32;
+            tables.push(child);
+            for (r, tr) in rows(child).into_iter().enumerate() {
                 for (c, tc) in cells(tr).into_iter().enumerate() {
                     let here = cell.unwrap_or((t, r as u32, c as u32));
                     blocks(tc, Some(here), tables, out);
@@ -275,16 +281,25 @@ fn blocks<'a, 'i>(parent: Node<'a, 'i>, cell: Option<(u32, u32, u32)>, tables: &
     }
 }
 
-fn cells<'a, 'i>(tr: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+/// Rangées d'un tableau, celles d'un contrôle de contenu comprises.
+pub(crate) fn rows<'a, 'i>(tbl: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    held(tbl, "tr")
+}
+
+/// Cellules d'une rangée, celles d'un contrôle de contenu comprises.
+pub(crate) fn cells<'a, 'i>(tr: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    held(tr, "tc")
+}
+
+fn held<'a, 'i>(parent: Node<'a, 'i>, name: &str) -> Vec<Node<'a, 'i>> {
     let mut out = Vec::new();
-    for child in tr.children().filter(|n| n.is_element()) {
-        if is_w(child, "tc") {
+    for child in parent.children().filter(|n| n.is_element()) {
+        if is_w(child, name) {
             out.push(child);
-        } else if is_w(child, "sdt") || is_w(child, "customXml") {
-            let inner = if is_w(child, "sdt") { w_child(child, "sdtContent") } else { Some(child) };
-            if let Some(inner) = inner {
-                out.extend(inner.children().filter(|n| is_w(*n, "tc")));
-            }
+        } else if is_w(child, "customXml") {
+            out.extend(held(child, name));
+        } else if let Some(content) = w_child(child, "sdtContent").filter(|_| is_w(child, "sdt")) {
+            out.extend(held(content, name));
         }
     }
     out

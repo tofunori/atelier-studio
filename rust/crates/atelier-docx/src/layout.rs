@@ -434,6 +434,15 @@ impl Styles {
         acc.look()
     }
 
+    /// Apparence du texte courant : un paragraphe sans style ni retouche.
+    pub(crate) fn text(&self) -> Look {
+        let mut acc = self.defaults.clone();
+        if let Some(d) = &self.default_para {
+            acc.over(&self.chain(d, true));
+        }
+        acc.look()
+    }
+
     /// Mise en forme de la marque ¶ (`w:pPr/w:rPr`), style de caractère compris.
     pub(crate) fn mark_run(&self, ppr: Option<Node>) -> Run {
         let Some(rpr) = ppr.and_then(|n| w_child(n, "rPr")) else { return Run::default() };

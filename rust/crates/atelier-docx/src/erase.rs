@@ -15,12 +15,13 @@
 //! et les bornes de commentaires et de signets restent.
 
 use crate::edit::{self, Fill, Target, rev_attrs, run_len, run_starts, span_edits, target_at};
-use crate::figure::deleted_run;
+use crate::moving::deleted_run;
 use crate::math::{self, View, is_m};
 use crate::paste::{self, Ink, RunIn};
-use crate::review::{Kept, kept};
+use crate::review::{Kept, kept, kept_but};
 use crate::story::{local_index, parse_ref, ranked};
 use crate::structure::{has_section, holds, is_anchor, is_idle, is_range_mark, mark_struck, marker, merged_ppr, own_mark, reads, strike_mark};
+use crate::tables;
 use crate::walk::{self, ParaRef, RevKind, content_after_ppr};
 use crate::xml::{self, escape_text, inner_range, is_w, open_tag, w_attr, w_child};
 use crate::{Docx, DocxError, Result, Signature, err};
@@ -349,7 +350,7 @@ pub(crate) fn is_struck_table(n: Node) -> bool {
 }
 
 /// La retouche qui pose `marker` sur la ligne `tr`.
-fn row_mark(src: &str, tr: Node, marker: &str) -> (Range<usize>, String) {
+pub(crate) fn row_mark(src: &str, tr: Node, marker: &str) -> (Range<usize>, String) {
     let at = |n: usize| n..n;
     let own = format!("<w:trPr>{marker}</w:trPr>");
     match w_child(tr, "trPr") {
@@ -375,7 +376,7 @@ pub(crate) fn neighbour<'a, 'i>(n: Node<'a, 'i>, after: bool, skip: &dyn Fn(Node
 /// Faut-il un paragraphe à la place du bloc `b` qu'on retire, `removed`
 /// partant aussi ? Un document et une cellule finissent par un paragraphe,
 /// et deux tableaux qui se touchent n'en feraient plus qu'un.
-fn needs_stand_in(b: Node, removed: &[Node]) -> bool {
+pub(crate) fn needs_stand_in(b: Node, removed: &[Node]) -> bool {
     let after = neighbour(b, true, &|_| false);
     // D'une suite de blocs, le dernier décide.
     if is_w(b, "tr") || after.is_some_and(|n| removed.contains(&n)) {
@@ -425,6 +426,8 @@ pub(crate) struct Eraser<'a, 'i> {
     removed: Vec<Node<'a, 'i>>,
     /// Tableaux barrés, qui restent à l'écran.
     struck: Vec<Node<'a, 'i>>,
+    /// Lignes barrées.
+    crossed_rows: Vec<Node<'a, 'i>>,
     /// Runs gardés : la structure d'un champ couvert à moitié.
     fixed: HashSet<NodeId>,
     /// Paragraphes réunis au suivant : son rang, et ce qu'on garde entre eux.
@@ -454,6 +457,7 @@ impl<'a, 'i> Eraser<'a, 'i> {
             edits: Vec::new(),
             removed: Vec::new(),
             struck: Vec::new(),
+            crossed_rows: Vec::new(),
             fixed: HashSet::new(),
             links: BTreeMap::new(),
             marks: BTreeMap::new(),
@@ -584,39 +588,64 @@ impl<'a, 'i> Eraser<'a, 'i> {
             return true;
         }
         self.struck.push(tbl);
-        let mut any = false;
-        for tr in rows {
-            if row_rev(tr, "del").is_some() {
-                self.clear_row(tr);
-                continue;
-            }
-            any = true;
-            if own_row(tr, self.sig) { self.removed.push(tr) } else { self.strike_row(tr) }
+        let (own, others): (Vec<Node>, Vec<Node>) = rows.iter().filter(|r| row_rev(**r, "del").is_none()).partition(|r| own_row(**r, self.sig));
+        // Ce qu'une ligne déjà barrée garde encore part aussi.
+        for tr in rows.iter().filter(|r| row_rev(**r, "del").is_some()) {
+            self.clear_in(*tr);
         }
+        let any = !(own.is_empty() && others.is_empty());
+        self.removed.extend(own);
+        self.strike_rows(tbl, &others);
         any
     }
 
-    /// Efface une ligne ; la dernière emporte le tableau.
-    pub(crate) fn drop_row(&mut self, tr: Node<'a, 'i>) {
-        if self.tracked && !own_row(tr, self.sig) {
-            self.strike_row(tr);
+    /// Efface des lignes du tableau `tbl` ; toutes, elles emportent le tableau.
+    pub(crate) fn drop_rows(&mut self, tbl: Node<'a, 'i>, rows: &[Node<'a, 'i>]) {
+        let (gone, struck): (Vec<Node>, Vec<Node>) = rows.iter().partition(|r| !self.tracked || own_row(**r, self.sig));
+        if gone.len() == rows_of(tbl).len() {
+            self.removed.push(tbl);
             return;
         }
-        let tbl = table_of(tr).filter(|t| rows_of(*t).len() == 1);
-        self.removed.push(tbl.unwrap_or(tr));
+        self.removed.extend(gone);
+        self.strike_rows(tbl, &struck);
     }
 
-    /// Barre une ligne : sa marque, et le texte de ses cellules.
-    fn strike_row(&mut self, tr: Node<'a, 'i>) {
-        let id = self.id();
-        self.edits.push(row_mark(self.src, tr, &marker("del", id, self.sig)));
-        self.clear_row(tr);
+    /// Barre des lignes : leur marque, et le texte de leurs cellules. Celui
+    /// d'une cellule fusionnée attend que toutes les siennes le soient.
+    fn strike_rows(&mut self, tbl: Node<'a, 'i>, rows: &[Node<'a, 'i>]) {
+        let before = |tr: Node| row_rev(tr, "del").is_some();
+        let waiting: Vec<Node> = tables::heirs(tbl, &before).into_iter().map(|(from, _)| from).collect();
+        let goes = |tr: Node| before(tr) || rows.iter().chain(&self.removed).any(|r| r.id() == tr.id());
+        let spared: Vec<Node> = tables::heirs(tbl, &goes).into_iter().map(|(from, _)| from).collect();
+        for tr in rows {
+            let id = self.id();
+            self.edits.push(row_mark(self.src, *tr, &marker("del", id, self.sig)));
+            for tc in walk::cells(*tr).into_iter().filter(|tc| !spared.contains(tc)) {
+                self.clear_in(tc);
+            }
+        }
+        for tc in waiting.into_iter().filter(|tc| !spared.contains(tc)) {
+            self.clear_in(tc);
+        }
+        self.crossed_rows.extend(rows);
     }
 
-    fn clear_row(&mut self, tr: Node<'a, 'i>) {
-        for k in self.rank_at(tr.range().start)..self.rank_at(tr.range().end) {
+    /// Efface tout le texte d'une ligne ou d'une cellule.
+    fn clear_in(&mut self, block: Node) {
+        for k in self.rank_at(block.range().start)..self.rank_at(block.range().end) {
             self.clear(k);
         }
+    }
+
+    /// Les cellules fusionnées d'une ligne qui part, et celles qui reprennent
+    /// leur contenu dans une ligne qui reste.
+    fn heirs(&self) -> Vec<(Node<'a, 'i>, Node<'a, 'i>)> {
+        let gone = |tr: Node| self.removed.iter().any(|b| b.id() == tr.id());
+        let goes = |tr: Node| gone(tr) || row_rev(tr, "del").is_some() || self.crossed_rows.iter().any(|r| r.id() == tr.id());
+        let mut tables: Vec<Node> = self.removed.iter().filter(|b| is_w(**b, "tr")).filter_map(|b| table_of(*b)).collect();
+        tables.dedup();
+        let all = tables.into_iter().flat_map(|t| tables::heirs(t, &goes));
+        all.filter(|(from, _)| from.ancestors().find(|a| is_w(*a, "tr")).is_some_and(gone)).collect()
     }
 
     /// Efface tout le texte d'un paragraphe.
@@ -791,7 +820,10 @@ impl<'a, 'i> Eraser<'a, 'i> {
     fn rank_of(&self, k: usize) -> usize {
         let away = (0..k).filter(|b| self.gone(*b) || self.links.contains_key(b)).count();
         let stands = self.removed.iter().filter(|b| self.rank_at(b.range().end) <= k && needs_stand_in(**b, &self.removed)).count();
-        k - away + stands
+        // Une cellule fusionnée a changé de ligne avec ses paragraphes.
+        let paras = |b: Node| self.rank_at(b.range().end) - self.rank_at(b.range().start);
+        let (came, left) = self.heirs().into_iter().filter(|(_, to)| self.rank_at(to.range().end) <= k).fold((0, 0), |(c, l), (from, to)| (c + paras(from), l + paras(to)));
+        k - away + stands + came - left
     }
 
     /// Le premier paragraphe neuf qui prendra la place d'un bloc effacé après
@@ -829,6 +861,8 @@ impl<'a, 'i> Eraser<'a, 'i> {
     /// commentaire, qui vivent dans un paragraphe, passent au suivant.
     fn take_out(&mut self) {
         let merged: Vec<Range<usize>> = self.links.iter().map(|(k, (to, _))| self.node(*k).range().end..self.node(*to).range().start).collect();
+        let heirs = self.heirs();
+        let spared: Vec<Node> = heirs.iter().map(|(from, _)| *from).collect();
         let mut stray = String::new();
         self.removed.sort_by_key(|b| b.range().start);
         for b in self.removed.clone() {
@@ -836,18 +870,20 @@ impl<'a, 'i> Eraser<'a, 'i> {
             if merged.iter().any(|m| m.start <= r.start && r.end <= m.end) {
                 continue;
             }
-            let Kept { mut marks, runs, .. } = kept(self.src, b, &|_| false);
+            let Kept { mut marks, runs, .. } = kept_but(self.src, b, &|_| false, &spared);
             stray.push_str(&runs);
             let after = self.rank_at(r.end);
+            let stays = |k: &usize| !self.gone(*k) && !heirs.iter().any(|(_, to)| self.inside(*k, *to));
             if needs_stand_in(b, &self.removed) {
                 marks.push_str(&format!("<w:p>{}</w:p>", std::mem::take(&mut stray)));
             } else if !stray.is_empty()
-                && let Some(home) = (after..self.paras.len()).chain((0..after).rev()).find(|k| !self.gone(*k))
+                && let Some(home) = (after..self.paras.len()).chain((0..after).rev()).find(stays)
             {
                 self.leads.entry(home).or_default().push_str(&std::mem::take(&mut stray));
             }
             self.edits.push((r, marks));
         }
+        self.edits.extend(heirs.into_iter().flat_map(|(from, to)| tables::hand_over(self.src, from, to)));
     }
 
     /// Écrit les réunions de paragraphes et les marques barrées. Rend les

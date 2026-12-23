@@ -22,6 +22,7 @@
 //! - `batch` : un lot de retouches, sans relire tout le document à chacune.
 //! - [`objects`] : appels de note et figures insérés.
 //! - [`table`] : lignes (en suivi) et colonnes de tableau.
+//! - [`tables`] : forme des tableaux (fusions, bordures, largeurs) pour le panneau.
 //! - [`math`] : équations (OMML) ↔ LaTeX, et leur correction dans le document.
 //! - [`paste`] : collage riche (mise en forme de base, équations).
 //! - [`story`] : corps, notes, en-têtes et pieds de page, chacun dans sa partie.
@@ -49,6 +50,7 @@ pub mod lists;
 pub mod math;
 mod math_track;
 pub mod model;
+mod moving;
 pub mod new;
 pub mod objects;
 pub mod review;
@@ -63,6 +65,11 @@ pub mod paste;
 pub mod preview;
 pub mod story;
 pub mod table;
+mod table_draft;
+pub mod table_edit;
+pub mod table_move;
+pub mod table_style;
+pub mod tables;
 pub mod triage;
 pub mod unread;
 mod views;

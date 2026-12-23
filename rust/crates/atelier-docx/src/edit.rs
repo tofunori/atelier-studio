@@ -249,6 +249,12 @@ pub(crate) fn next_ids(docx: &mut Docx, n: u32) -> Result<Vec<u32>> {
 /// deux paragraphes coupés dans le même geste (même texte, même date)
 /// auraient sinon reçu le même, ce que Word répare à l'ouverture.
 pub(crate) fn fresh_para_id(docx: &mut Docx, seed: &str) -> Result<String> {
+    Ok(fresh_para_ids(docx, seed, 1)?.remove(0))
+}
+
+/// `n` identifiants neufs d'un coup (les cellules d'un tableau) : les
+/// histoires ne sont relues qu'une fois.
+pub(crate) fn fresh_para_ids(docx: &mut Docx, seed: &str, n: usize) -> Result<Vec<String>> {
     let mut taken = std::collections::BTreeSet::new();
     if docx.census.is_some() {
         taken.extend(xml::para_ids(docx.document_xml()));
@@ -257,14 +263,16 @@ pub(crate) fn fresh_para_id(docx: &mut Docx, seed: &str) -> Result<String> {
             taken.extend(xml::para_ids(&docx.part(&part)?.unwrap_or_default()));
         }
     }
+    let mut out = Vec::with_capacity(n);
     let mut salt = 0;
-    loop {
+    while out.len() < n {
         let pid = xml::new_para_id(seed, salt);
-        if !taken.contains(&pid) && !docx.census.as_ref().is_some_and(|c| c.has_para(&pid)) {
-            return Ok(pid);
-        }
         salt += 1;
+        if !docx.census.as_ref().is_some_and(|c| c.has_para(&pid)) && taken.insert(pid.clone()) {
+            out.push(pid);
+        }
     }
+    Ok(out)
 }
 
 #[derive(Debug, serde::Serialize)]

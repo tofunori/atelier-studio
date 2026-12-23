@@ -4,6 +4,7 @@ use crate::erase::{drop_empty_tables, neighbour, row_rev};
 use crate::math::View;
 use crate::model::change_kind;
 use crate::structure::{has_section, head_edit, holds, is_range_mark, merged_ppr, reads};
+use crate::tables;
 use crate::walk::{RevKind, content_after_ppr};
 use crate::xml::{self, W, id_of, inner_range, is_w, open_tag, w_attr, w_child};
 use crate::{DOCUMENT, Docx, DocxError, Result, err};
@@ -43,15 +44,15 @@ pub fn decide_group(docx: &mut Docx, id: u32, decision: Decision) -> Result<Vec<
         let doc = xml::parse(&src)?;
         let marks = marks_of(&doc, id);
         let Some(&node) = marks.first() else { continue };
-        // Figure déplacée : l'ancienne place et la nouvelle se décident ensemble.
+        // Figure ou tableau déplacé : l'ancienne place et la nouvelle se
+        // décident ensemble.
         if part == DOCUMENT
-            && crate::figure::near_drawing(node)
-            && let Some(ids) = crate::figure::settle(docx, id, decision)?
+            && let Some(ids) = crate::moving::decide(docx, &src, node, id, decision)?
         {
             return Ok(ids);
         }
         // Des rangées entières, avec ce qu'elles contiennent.
-        if let Some(rows) = crate::table::row_gesture_of(node) {
+        if let Some(rows) = crate::table::row_gesture_of(node, &docx.sheet()?.captions) {
             decide_set(docx, &rows.ids, decision)?;
             return Ok(rows.ids);
         }
@@ -171,9 +172,9 @@ fn settle_in_turn(src: &str, first: Node, decision: Decision) -> Result<String> 
 /// passe suivante, qui les voit dans le XML déjà retouché, comme un
 /// traitement un par un.
 pub fn decide_all(docx: &mut Docx, decision: Decision, author: Option<&str>) -> Result<Batch> {
-    // Les figures déplacées d'abord, chacune d'un bloc : refusée, elle
-    // retrouve sa place avec ses signets et ses commentaires.
-    let moved = crate::figure::settle_all(docx, decision, author)?;
+    // Les figures et les tableaux déplacés d'abord, chacun d'un bloc : refusé,
+    // il retrouve sa place avec ses signets et ses commentaires.
+    let moved = crate::moving::decide_all(docx, decision, author)?;
     let mut batch = decide_where(docx, decision, &|n: Node| author.is_none_or(|a| w_attr(n, "author") == Some(a)))?;
     batch.done += moved;
     Ok(batch)
@@ -330,7 +331,7 @@ pub fn decide_all_one_by_one(docx: &mut Docx, decision: Decision, author: Option
     Ok(batch)
 }
 
-fn plan(src: &str, node: Node, decision: Decision) -> Result<Vec<(Range<usize>, String)>> {
+pub(crate) fn plan(src: &str, node: Node, decision: Decision) -> Result<Vec<(Range<usize>, String)>> {
     let kind = change_kind(node).unwrap_or_default();
     use Decision::*;
     // Marque d'une structure d'équation (m:fPr/m:ctrlPr/w:ins|w:del) : la
@@ -391,11 +392,20 @@ pub(crate) struct Kept {
 /// Les bornes et les appels de commentaire que contient `node`, et les runs
 /// que `hold` désigne, entiers et dans leur suivi.
 pub(crate) fn kept(src: &str, node: Node, hold: &dyn Fn(Node) -> bool) -> Kept {
+    kept_but(src, node, hold, &[])
+}
+
+/// [`kept`], sans regarder dans les cellules `spared` : elles restent.
+pub(crate) fn kept_but(src: &str, node: Node, hold: &dyn Fn(Node) -> bool, spared: &[Node]) -> Kept {
     let mut out = Kept { all: String::new(), marks: String::new(), runs: String::new() };
     let mut skip_until = 0;
     for d in node.descendants().filter(|n| n.is_element()) {
         let r = d.range();
         if r.start < skip_until {
+            continue;
+        }
+        if spared.contains(&d) {
+            skip_until = r.end;
             continue;
         }
         if is_range_mark(d) && !is_w(d, "proofErr") {
@@ -461,15 +471,20 @@ fn waits(node: Node, decision: Decision, open: &dyn Fn(Node) -> bool) -> bool {
 
 /// Retire une ligne de tableau ou un paragraphe. Ses bornes restent à sa
 /// place ; ses appels de commentaire, qui vivent dans un paragraphe, passent
-/// au suivant, sauf s'il est dans une ligne qui part aussi.
+/// au suivant, sauf s'il est dans une ligne qui part aussi. Une cellule
+/// fusionnée qui continue dans la ligne suivante y garde son contenu.
 fn take_away(src: &str, b: Node, decision: Decision) -> Vec<(Range<usize>, String)> {
-    let Kept { marks, runs, .. } = kept(src, b, &|_| false);
+    let tbl = b.ancestors().skip(1).find(|a| is_w(*a, "tbl")).filter(|_| is_w(b, "tr"));
+    let heirs = tbl.map_or(Vec::new(), |t| tables::heirs(t, &|tr| tr.id() == b.id()));
+    let spared: Vec<Node> = heirs.iter().map(|(from, _)| *from).collect();
+    let Kept { marks, runs, .. } = kept_but(src, b, &|_| false, &spared);
     let mut edits = vec![(b.range(), marks)];
+    edits.extend(heirs.iter().flat_map(|(from, to)| tables::hand_over(src, *from, *to)));
     if runs.is_empty() {
         return edits;
     }
     let going = if decision == Decision::Accept { "del" } else { "ins" };
-    let stays = |p: &Node| !p.ancestors().any(|a| is_w(a, "tr") && row_rev(a, going).is_some());
+    let stays = |p: &Node| !p.ancestors().any(|a| is_w(a, "tr") && row_rev(a, going).is_some() || heirs.iter().any(|(_, to)| to.id() == a.id()));
     let story = b.ancestors().skip(1).find(|a| ["body", "footnote", "endnote", "hdr", "ftr", "txbxContent"].iter().any(|k| is_w(*a, k)));
     let paras: Vec<Node> = story.into_iter().flat_map(|s| s.descendants()).filter(|n| is_w(*n, "p")).filter(stays).collect();
     let after = paras.iter().find(|p| p.range().start >= b.range().end);

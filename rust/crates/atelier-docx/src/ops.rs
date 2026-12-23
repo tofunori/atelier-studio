@@ -8,6 +8,7 @@ use crate::format::{self, ParaProps, RunProps};
 use crate::list_edit::{self, ListSet};
 use crate::review::{self, Decision};
 use crate::model::{DocModel, Segment};
+use crate::table_edit::{self, Pen, Preset, Side};
 use crate::{Docx, Result, Signature, comments, edit, err, structure};
 use std::fmt::Write as _;
 use serde::Deserialize;
@@ -61,14 +62,42 @@ pub enum Op {
     /// les retirer (`off` ; `unmark` laisse le texte en retrait), changer de
     /// niveau (`in`, `out`).
     List { paragraphs: Vec<String>, set: ListSet },
-    /// Ligne vide au-dessus ou en dessous de celle du paragraphe (cellule).
-    InsertRow { paragraph: String, #[serde(default)] above: bool },
-    DeleteRow { paragraph: String },
+    /// Lignes vides au-dessus ou en dessous de celle du paragraphe (cellule).
+    InsertRow { paragraph: String, #[serde(default)] above: bool, #[serde(default = "one")] count: usize },
+    /// La ligne du paragraphe, et celles jusqu'à la cellule de `to`.
+    DeleteRow { paragraph: String, to: Option<String> },
     /// Tout le tableau de la cellule `paragraph`.
     DeleteTable { paragraph: String },
-    /// Colonne vide à gauche ou à droite (jamais en suivi).
-    InsertColumn { paragraph: String, #[serde(default)] left: bool },
-    DeleteColumn { paragraph: String },
+    /// Colonnes vides à gauche ou à droite (jamais en suivi).
+    InsertColumn { paragraph: String, #[serde(default)] left: bool, #[serde(default = "one")] count: usize },
+    /// La colonne du paragraphe, et celles jusqu'à la cellule de `to`.
+    DeleteColumn { paragraph: String, to: Option<String> },
+    /// Tableau vide à la position `at` du paragraphe, large comme le texte.
+    InsertTable { paragraph: String, at: usize, rows: usize, cols: usize },
+    /// Réunit les cellules, de celle du paragraphe à celle de `to`. Comme les
+    /// retouches qui suivent, jamais en suivi : Word n'en garde pas la trace.
+    MergeCells { paragraph: String, to: String },
+    /// Fractionne une cellule ; sans `rows` ni `cols`, défait sa fusion.
+    SplitCell { paragraph: String, rows: Option<usize>, cols: Option<usize> },
+    /// Bordures de tout le tableau, ou des cellules jusqu'à celle de `to` :
+    /// d'un coup (`preset`), ou bord par bord (`sides`, tracés si `on`).
+    TableBorders {
+        paragraph: String,
+        to: Option<String>,
+        preset: Option<Preset>,
+        #[serde(default)]
+        sides: Vec<Side>,
+        #[serde(default = "yes")]
+        on: bool,
+        #[serde(default)]
+        line: Pen,
+    },
+    /// Répète les `rows` premières lignes en haut de chaque page.
+    TableHeader { paragraph: String, rows: usize },
+    /// Largeur de chaque colonne de la grille, en points.
+    ColumnWidths { paragraph: String, widths: Vec<f32> },
+    /// Style de tableau, par son identifiant ou son nom.
+    TableStyle { paragraph: String, style: String },
     /// Appel de note à la position `at`, et la note qui porte `text`.
     InsertNote { paragraph: String, at: usize, text: String, #[serde(default)] endnote: bool },
     /// Figure du projet (`path`, chargé par l'appelant via [`Op::load_images`]).
@@ -101,6 +130,9 @@ pub enum Op {
     /// l'ancienne place barrée et la nouvelle ajoutée, comme un
     /// couper-coller dans Word, à accepter ou refuser d'un seul geste.
     MoveFigure { paragraph: String, to: String, #[serde(default)] after: bool },
+    /// Déplace le tableau où est `paragraph`, avec sa légende, devant le
+    /// paragraphe `to`, ou juste après lui (`after`).
+    MoveTable { paragraph: String, to: String, #[serde(default)] after: bool },
     /// Largeur (en pixels à 96 ppp) de la `index`-ième figure du
     /// paragraphe, proportions gardées. Jamais en suivi : Word ne suit pas
     /// la taille d'une image.
@@ -134,6 +166,14 @@ pub enum Op {
     Batch { ops: Vec<Op> },
 }
 
+fn one() -> usize {
+    1
+}
+
+fn yes() -> bool {
+    true
+}
+
 impl Op {
     /// Nom court pour le journal et les messages d'erreur.
     pub fn label(&self) -> &'static str {
@@ -151,8 +191,11 @@ impl Op {
             Op::List { .. } => "liste",
             Op::InsertNote { .. } => "note",
             Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
+            Op::InsertTable { .. } | Op::MergeCells { .. } | Op::SplitCell { .. } | Op::TableBorders { .. } => "tableau",
+            Op::TableHeader { .. } | Op::ColumnWidths { .. } | Op::TableStyle { .. } => "tableau",
             Op::InsertImage { .. } | Op::ReplaceImage { .. } | Op::DeleteImage { .. } => "figure",
             Op::MoveFigure { .. } => "déplacement de figure",
+            Op::MoveTable { .. } => "déplacement de tableau",
             Op::ResizeImage { .. } => "taille de figure",
             Op::SetImageAlt { .. } => "texte de remplacement",
             Op::ReplaceMath { .. } | Op::InsertMath { .. } => "équation",
@@ -339,20 +382,18 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             json!({})
         }
         Op::List { paragraphs, set } => json!({"changed": list_edit::set_list(docx, paragraphs, *set, tracked, sig)?}),
-        Op::InsertRow { paragraph, above } => {
-            crate::table::insert_row(docx, paragraph, *above, tracked, sig)?;
-            json!({})
-        }
-        Op::DeleteRow { paragraph } => json!(crate::table::delete_row(docx, paragraph, tracked, sig)?),
+        Op::InsertRow { paragraph, above, count } => json!(crate::table::insert_row(docx, paragraph, *above, (*count).clamp(1, 100), tracked, sig)?),
+        Op::DeleteRow { paragraph, to } => json!(crate::table::delete_row(docx, paragraph, to.as_deref(), tracked, sig)?),
         Op::DeleteTable { paragraph } => json!(crate::table::delete_table(docx, paragraph, tracked, sig)?),
-        Op::InsertColumn { paragraph, left } => {
-            crate::table::insert_column(docx, paragraph, *left)?;
-            json!({"tracked": false})
-        }
-        Op::DeleteColumn { paragraph } => {
-            crate::table::delete_column(docx, paragraph)?;
-            json!({"tracked": false})
-        }
+        Op::InsertColumn { paragraph, left, count } => json!(crate::table::insert_column(docx, paragraph, *left, (*count).max(1))?),
+        Op::DeleteColumn { paragraph, to } => json!(crate::table::delete_column(docx, paragraph, to.as_deref(), tracked, sig)?),
+        Op::InsertTable { paragraph, at, rows, cols } => json!(table_edit::insert_table(docx, paragraph, *at, *rows, *cols, tracked, sig)?),
+        Op::MergeCells { paragraph, to } => json!(table_edit::merge_cells(docx, paragraph, to)?),
+        Op::SplitCell { paragraph, rows, cols } => json!(table_edit::split_cell(docx, paragraph, *rows, *cols)?),
+        Op::TableBorders { paragraph, to, preset, sides, on, line } => json!(table_edit::table_borders(docx, paragraph, to.as_deref(), *preset, sides, *on, line)?),
+        Op::TableHeader { paragraph, rows } => json!(table_edit::table_header(docx, paragraph, *rows)?),
+        Op::ColumnWidths { paragraph, widths } => json!(table_edit::column_widths(docx, paragraph, widths)?),
+        Op::TableStyle { paragraph, style } => json!(table_edit::table_style(docx, paragraph, style)?),
         Op::InsertNote { paragraph, at, text, endnote } => json!(crate::objects::insert_note(docx, paragraph, *at, text, *endnote, tracked, sig)?),
         Op::InsertImage { paragraph, at, path, alt, bytes } => {
             let Some(b) = bytes else { return err("figure non chargée") };
@@ -366,6 +407,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         }
         Op::DeleteImage { paragraph, index } => json!(crate::objects::delete_image(docx, paragraph, *index, tracked, sig)?),
         Op::MoveFigure { paragraph, to, after } => crate::figure::move_figure(docx, paragraph, to, *after, tracked, sig)?,
+        Op::MoveTable { paragraph, to, after } => crate::table_move::move_table(docx, paragraph, to, *after, tracked, sig)?,
         Op::ResizeImage { paragraph, index, width } => crate::figure::resize(docx, paragraph, *index, *width)?,
         Op::SetImageAlt { paragraph, index, alt } => crate::figure::set_alt(docx, paragraph, *index, alt)?,
         Op::ReplaceMath { paragraph, index, latex } => {
@@ -588,12 +630,13 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
     if !model.changes.is_empty() {
         out.push_str("\nSuivis :\n");
         for c in &model.changes {
-            // Des rangées de tableau ajoutées ou barrées d'un geste : une ligne pour toutes.
-            let rows = c.group.filter(|g| model.changes.iter().any(|x| x.id == *g && x.kind.starts_with("row-")));
-            if rows.is_some_and(|g| g != c.id) {
+            // Des rangées de tableau ajoutées ou barrées d'un geste, un tableau
+            // déplacé : une ligne pour tous ses suivis.
+            let table = c.group.filter(|g| model.changes.iter().any(|x| x.id == *g && x.leads_table()));
+            if table.is_some_and(|g| g != c.id) {
                 continue;
             }
-            let with: Vec<String> = model.changes.iter().filter(|x| rows.is_some() && x.group == rows && x.id != c.id).map(|x| format!("#{}", x.id)).collect();
+            let with: Vec<String> = model.changes.iter().filter(|x| table.is_some() && x.group == table && x.id != c.id).map(|x| format!("#{}", x.id)).collect();
             let with = if with.is_empty() { String::new() } else { format!(", d'un seul geste avec {}", with.join(" ")) };
             let _ = writeln!(out, "#{} {} {} {}{} « {} »{with}", c.id, c.kind, c.author, c.date.get(..10).unwrap_or(""), c.paragraph.as_deref().map(|p| format!(" ({p})")).unwrap_or_default(), c.text);
         }
