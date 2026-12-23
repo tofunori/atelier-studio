@@ -558,8 +558,7 @@ function SelectionBar({ picked, onDone }: { picked: Picked; onDone: () => void }
     const done = () => { window.getSelection()?.removeAllRanges(); onDone(); };
     createSelectionActions(host, {
       onAdd: () => { window.dispatchEvent(new CustomEvent("kernel-add-to-chat", { detail: { text: context } })); done(); },
-      // Pas d'annotation persistante sur une cellule : le bouton est masqué (CSS).
-      onAnnotate: () => {},
+      // Une cellule du noyau ne garde pas d'annotation : pas de « Annoter ».
       onAsk: () => {
         window.dispatchEvent(new CustomEvent("quick-ask-open", { detail: { context: {
           selection: picked.text,

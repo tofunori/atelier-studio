@@ -87,7 +87,7 @@ test('vue Lecture : plein cadre, pas de préambule, sélection annotable', async
     // qui dit si la pastille est réellement à l'écran.
     expect(pill.vraimentVisible).toBe(true);
     expect(pill.boutons).toContain('Annoter');
-    expect(pill.boutons).toContain('Ajouter au chat');
+    expect(pill.boutons).toContain('Autres actions');
     // Le §13 des pièges connus : une UI d'éditeur ne se déclare faite qu'ici,
     // dans un vrai navigateur — un contrat qui grep le source encoderait le
     // bug au lieu de l'attraper.
@@ -117,7 +117,7 @@ test('vue Lecture : plein cadre, pas de préambule, sélection annotable', async
     const [requete] = await Promise.all([
       page.waitForRequest(r => r.url().includes('/quote') && r.method() === 'POST'),
       fr().evaluate(() => [...document.querySelectorAll('#selPill button')]
-        .find(b => (b.getAttribute('aria-label')||'') === 'Ajouter au chat').dispatchEvent(
+        .find(b => (b.getAttribute('aria-label')||'') === 'Joindre au chat').dispatchEvent(
           new MouseEvent('click', {bubbles: true}))),
     ]);
     const envoi = JSON.parse(requete.postData() || '{}');
@@ -150,7 +150,7 @@ test('vue Lecture : plein cadre, pas de préambule, sélection annotable', async
     await fr().waitForTimeout(150);
     await fr().locator('#texcPop textarea').fill('à revoir');
     const annotSavePromise = page.waitForRequest(r => r.url().includes('/pdfannot') && r.method() === 'POST');
-    await fr().locator('#texcPop .send2').click();
+    await fr().locator('#texcPop .note-keep').click();
     const annotSave = await annotSavePromise;
     const sauvegarde = JSON.parse(annotSave.postData() || '{}');
     console.log('ANNOTATION ' + JSON.stringify({n: sauvegarde.annots?.length, text: sauvegarde.annots?.[0]?.text}));

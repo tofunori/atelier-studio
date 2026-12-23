@@ -46,10 +46,27 @@ test('Markdown WYSIWYG exposes the shared selection capsules', async ({page}) =>
   expect(actionsBox).not.toBeNull();
   expect(actionsBox.y).toBeGreaterThan(passageBox.y);
   expect(actionsBox.y).toBeLessThan(passageBox.y + 100);
-  await expect(actions.getByRole('button')).toHaveCount(5);
-  await expect(actions.getByRole('button', {name: 'Annoter'})).toBeVisible();
-  await expect(actions.getByRole('button', {name: 'Question rapide'})).toBeVisible();
-  await expect(actions.getByRole('button', {name: 'Surligner'})).toBeVisible();
+  // Surligner ▾ | annoter | ⋯ : le reste attend dans le menu.
+  await expect(actions.getByRole('button')).toHaveCount(4);
+  await expect(actions.getByRole('button', {name: 'Surligner', exact: true})).toBeVisible();
+  await actions.getByRole('button', {name: 'Autres actions'}).click();
+  await expect(actions.getByRole('menuitem')).toHaveText(['Question rapide', 'Joindre au chat']);
+  const menu = (await actions.getByRole('menu').boundingBox())!;
+  expect(menu.x + menu.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await page.keyboard.press('Escape');
+  await expect(actions.getByRole('menu')).toBeHidden();
   await actions.getByRole('button', {name: 'Annoter'}).click();
-  await expect(page.getByRole('textbox', {name: 'Note sur le passage'})).toBeVisible();
+  const field = page.getByRole('textbox', {name: 'Note sur le passage'});
+  await expect(field).toBeFocused();
+  // Une ligne, deux icônes : le champ s'écrit sur toute sa largeur, pas une
+  // lettre par ligne, et la boîte grandit vers le bas.
+  const box = page.locator('.markdown-annotation-editor');
+  const one = (await box.boundingBox())!;
+  expect(one.height).toBeLessThanOrEqual(40);
+  await expect(box.locator('button:visible')).toHaveCount(2);
+  expect((await field.boundingBox())!.width).toBeGreaterThan(180);
+  await field.fill('Préciser la période de référence, et dire si le seuil change avec la bande hypsométrique.');
+  const more = (await box.boundingBox())!;
+  expect(more.width).toBeCloseTo(one.width, 1);
+  expect(more.height).toBeGreaterThan(one.height);
 });

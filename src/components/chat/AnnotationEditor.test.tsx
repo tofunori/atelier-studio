@@ -102,29 +102,40 @@ describe("popover d'annotation — annoter et envoyer", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it("fermer l’annotation abandonne le brouillon sans envoyer", async () => {
+  it("Échap garde ce qui est écrit : la note rejoint la boîte du chat, sans partir", async () => {
     const onSubmit=vi.fn();
     renderUi(<Chat {...chatProps({onSubmit})}/>);
     const field=await openEditor("seuil hypsométrique");
-    fireEvent.change(field,{target:{value:"brouillon"}});
-    fireEvent.click(within(screen.getByRole("dialog",{name:t("chat.annotate")})).getByRole("button",{name:"Supprimer l’annotation"}));
+    fireEvent.input(field,{target:{value:"brouillon"}});
+    fireEvent.keyDown(field,{key:"Escape"});
+    await waitFor(()=>expect(document.querySelector(".anno-pill")).toBeTruthy());
     expect(document.querySelector(".atelier-chat-note")).toBeNull();
+    expect(localStorage.getItem("atelier-studio.marks.thread-A")).toContain("brouillon");
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it("la flèche ajoute la note au brouillon sans lancer de tour", async()=>{
+  it("Échap sur une boîte vide ne laisse rien", async () => {
+    renderUi(<Chat {...chatProps()}/>);
+    const field=await openEditor("seuil hypsométrique");
+    fireEvent.keyDown(field,{key:"Escape"});
+    await waitFor(()=>expect(document.querySelector(".atelier-chat-note")).toBeNull());
+    expect(document.querySelector(".anno-pill")).toBeNull();
+  });
+
+  it("la bulle joint la note au brouillon sans lancer de tour", async()=>{
     const onSubmit=vi.fn();renderUi(<Chat {...chatProps({onSubmit})}/>);
     const field=await openEditor("seuil hypsométrique");fireEvent.input(field,{target:{value:"précise la référence"}});
-    fireEvent.click(screen.getByRole("button",{name:"Ajouter l’annotation au chat"}));
+    fireEvent.click(within(screen.getByRole("dialog",{name:t("chat.annotate")})).getByRole("button",{name:"Joindre au chat"}));
     await waitFor(()=>expect(document.querySelector(".anno-pill")).toBeTruthy());
     expect(onSubmit).not.toHaveBeenCalled();
     expect(localStorage.getItem("atelier-studio.marks.thread-A")).toContain("précise la référence");
   });
-  it("la saisie utilise les mêmes actions compactes que les documents",async()=>{
+  it("la saisie est la boîte commune : une ligne et des icônes, rien à supprimer tant qu'elle est neuve",async()=>{
     renderUi(<Chat {...chatProps()}/>);await openEditor("seuil hypsométrique");
-    expect(screen.getByRole("button",{name:"Supprimer l’annotation"})).toBeTruthy();
-    expect(screen.getByRole("button",{name:"Ajouter l’annotation au chat"})).toBeTruthy();
-    expect(document.querySelector(".atelier-note-row")).toBeTruthy();
+    const box=within(screen.getByRole("dialog",{name:t("chat.annotate")}));
+    expect(box.getAllByRole("button").map(b=>b.getAttribute("aria-label"))).toEqual(["Joindre au chat"]);
+    expect(document.querySelector<HTMLButtonElement>(".atelier-chat-note .delete-note")?.hidden).toBe(true);
+    expect(document.querySelector(".atelier-note-row")?.textContent).toBe("");
   });
 
   it("surligne directement la sélection avec la couleur choisie", async () => {

@@ -372,10 +372,14 @@ test('latex: reload preserves the latest content after historical navigation', a
     await expect(count).toHaveText('2/3');
     await expect.poll(() => editorText(page)).toBe(s2);
 
+    // Le journal des versions survit au rechargement (docs/PIEGES_CONNUS.md §1).
+    // Le lire sur le serveur d'abord : il part 400 ms après le dernier
+    // enregistrement, et l'éditeur le restaure un instant après son ouverture.
+    await expect.poll(async () => (await journalSummary(page)).count).toBe(3);
     await page.reload();
     await openEditor(page, url);
-    await expect(page.locator('#diffTag')).toBeDisabled();
-    await expect(page.locator('#dvNav .dv-count')).toHaveText('0');
+    await expect(page.locator('#diffTag')).toBeEnabled();
+    await expect(page.locator('#dvNav .dv-count')).toHaveText('3/3');
     await expect.poll(() => editorText(page)).toBe(s3);
   });
 });
@@ -656,7 +660,7 @@ for (const engine of ['cm6']) {
           from: {line: 2, ch: 29}, to: {line: 2, ch: 37}, text: 'moderate',
         }));
         await page.locator('#texcPop textarea').fill('anchor survives');
-        await page.locator('#texcPop .send2').click();
+        await page.locator('#texcPop .note-keep').click();
         await page.evaluate(() => {
           wrapSel.value = '50';
           window.__rewrapAll();

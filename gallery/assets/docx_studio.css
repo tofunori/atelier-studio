@@ -322,8 +322,9 @@ body.v-revue .d-num.mark-del::before{text-decoration:line-through}
 /* Sans les feuilles de Word : 24 px par niveau. */
 #paper:not(.pg) .d-p.d-num{padding-left:calc(24px*var(--nl,1));text-indent:-24px}
 #paper:not(.pg) .d-p.d-num::before{width:auto;min-width:24px;margin:0;padding-right:4px}
-.d-p.mark-del::after{content:'¶';color:var(--rev-color);text-decoration:line-through}
-.d-p.mark-ins::after{content:'¶';color:var(--rev-color)}
+/* Sans `pointer-events:none`, WebKit met au début du paragraphe le curseur d'un clic sur ce ¶. */
+.d-p.mark-del::after{content:'¶';color:var(--rev-color);text-decoration:line-through;pointer-events:none}
+.d-p.mark-ins::after{content:'¶';color:var(--rev-color);pointer-events:none}
 /* Hors des feuilles, le trait longe le paragraphe ; sur les feuilles, il est sur #lnums. */
 .d-p.changed:not(.d-num)::before{content:'';position:absolute;left:-28px;top:4px;bottom:4px;width:2px;border-radius:999px;background:var(--rev-color,var(--text-muted))}
 table.d-t{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:13px}
@@ -661,7 +662,7 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 #cpStyle>span{max-width:112px}
 #selbar button:focus-visible{outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
 /* L'Original ne s'écrit pas ; un curseur seul n'a rien à annoter. */
-body.v-original #selbar :is(.cp-f,#cpComment),#selbar.bare .cp-p{display:none}
+body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 @media (max-width:439px){#selbar .cp-w{display:none}}
 .d-note-editor{position:fixed;z-index:var(--z-popover,120)}
 .d-note-editor:not(.show){display:none}
@@ -861,16 +862,11 @@ body.triage #scroll,body.triage.no-margin #scroll,body.triage.lane-over #scroll{
 /* Champs des fiches et fenêtres : anneau neutre au focus, pas d'orange. */
 .c-input:focus-visible,.pop input:focus-visible,.find input:focus-visible{outline:0;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text-primary) 24%,transparent)}
 
-/* ---- note sur un passage : une boîte, deux sorties (2026-11-12) ---- */
-.nbox{width:320px;padding:8px}
-.nbox .nb-src{display:flex;align-items:center;gap:6px;padding:0 4px 8px;font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden}
-.nbox .nb-src span{overflow:hidden;text-overflow:ellipsis}
-.nbox .c-input{margin-top:0;min-height:56px;font-size:13px}
-.nbox .ac{display:flex;align-items:center;gap:4px;margin-top:8px}
-.nbox .btn kbd{margin-left:2px;font:500 11px/1 var(--ui-font);color:var(--text-muted);font-variant-numeric:tabular-nums}
+/* ---- note sur un passage : la boîte commune (annotation_ui.css), 2026-12-23 ---- */
+.nbox.atelier-note{width:304px;padding:4px 4px 4px 12px}
 /* Brouillon de l'agent : une ligne, deux icônes (variante A, 2026-11-15). */
 .nbox.line{display:flex;align-items:center;gap:4px;width:300px;padding:4px 4px 4px 12px}
-.nbox.line .c-input{flex:1;min-width:0;min-height:28px;padding:4px 0;background:transparent;font-size:12px;line-height:20px}
+.nbox.line .c-input{flex:1;min-width:0;min-height:28px;margin:0;padding:4px 0;background:transparent;font-size:12px;line-height:20px}
 .nbox.line .c-input:focus-visible{box-shadow:none}
 .nbox.line .sep{flex:none;align-self:center;width:1px;height:16px;margin:0 2px;background:color-mix(in srgb,var(--text-primary) 14%,transparent)}
 .nbox.line .mini{flex:none;align-self:center;width:28px;height:28px}

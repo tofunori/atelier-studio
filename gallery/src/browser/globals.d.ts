@@ -138,7 +138,7 @@ declare global {
     /** Onglet PDF d'un studio LaTeX : la colonne Annotations commune. */
     __texNotes?: {render(pane: HTMLElement, list: HTMLElement, count: HTMLElement): void};
     /** PDF du projet (copies de TP) : la colonne de commentaires façon Word. */
-    __pdfComments?: {render(pane: HTMLElement, list: HTMLElement, count: HTMLElement): void; open(a: any): boolean};
+    __pdfComments?: {render(pane: HTMLElement, list: HTMLElement, count: HTMLElement): void; open(a: any): boolean; adopt(a: any): void};
     /** Reprend en cartes les commentaires écrits dans le fichier et les masque au rendu. */
     __pdfEmbedded?: (pdf: any) => Promise<void>;
   }

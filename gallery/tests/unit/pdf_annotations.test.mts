@@ -38,18 +38,16 @@ function menu(saved = true, initialNote = "", extra: Record<string, unknown> = {
   return {win, writes, sends, root:win.annotPop, close:()=>win.close()};
 }
 
-// Variante A (Thierry 2026-11-09) : annoter = enregistrer. Rien ne part au
-// chat sans la pilule « Envoyer au chat ».
+// Une ligne, deux sorties (Thierry 2026-12-23) : ✓ garde la note, la bulle la
+// joint à la boîte du chat. Rien ne part tout seul.
 test('validating a multiline note saves it and sends nothing to the chat', async () => {
   const m=menu();
-  assert.ok(m.root.classList.contains('is-card'));
-  assert.equal(m.root.querySelector('.send2').textContent,'Enregistrer');
-  assert.equal(m.root.querySelector('.send-direct').textContent,'Envoyer au chat');
-  assert.equal(m.root.querySelector('.atelier-note-title').textContent,'Note 1');
-  assert.equal(m.root.querySelector('.atelier-note-meta').textContent,'p. 3');
-  assert.equal(m.root.querySelector('.atelier-note-quote').textContent,'Selected passage');
+  assert.equal(m.root.querySelector('.note-keep').title,'Garder la note (↵)');
+  assert.match(m.root.querySelector('.note-chat').title,/^Joindre au chat \(.+↵\)$/);
+  assert.equal(m.root.querySelector('.atelier-note-row').textContent,'','des icônes, pas de mots');
+  assert.equal(m.root.querySelector('.atelier-note-head'),null);
   m.root.querySelector('textarea.atelier-note-input').value='First thought\nSecond thought';
-  m.root.querySelector('.send2').click(); await tick();
+  m.root.querySelector('.note-keep').click(); await tick();
   assert.equal(m.writes[0].note,'First thought\nSecond thought');
   assert.equal(m.sends.length,0);
   assert.equal(m.root.style.display,'none');m.close();
@@ -58,16 +56,16 @@ test('validating a multiline note saves it and sends nothing to the chat', async
 test('add to chat saves the current draft before sending exact text, page and note', async () => {
   const m=menu();
   m.root.querySelector('textarea.atelier-note-input').value='Why this threshold?';
-  m.root.querySelector('.send-direct').click();
+  m.root.querySelector('.note-chat').click();
   assert.equal(m.sends.length,0); await tick();
-  assert.deepEqual(m.sends[0],{id:'test',page:3,kind:'comment',text:'Selected passage',note:'Why this threshold?',direct:true});
+  assert.deepEqual(m.sends[0],{id:'test',page:3,kind:'comment',text:'Selected passage',note:'Why this threshold?'});
   m.close();
 });
 
 test('failed persistence keeps the note visible and prevents chat attachment', async () => {
   const m=menu(false);
   m.root.querySelector('textarea.atelier-note-input').value='Keep this draft';
-  m.root.querySelector('.send2').click(); await tick();
+  m.root.querySelector('.note-keep').click(); await tick();
   assert.equal(m.sends.length,0);
   assert.equal(m.root.querySelector('textarea.atelier-note-input').value,'Keep this draft');
   assert.equal(m.root.style.display,'block');
@@ -204,7 +202,7 @@ test('a local edit whose save failed survives a store change made elsewhere', as
 
  test('an existing saved note can be explicitly added again, including after a prior failure', async () => {
   const m=menu(true, 'Previously saved');
-  m.root.querySelector('.send-direct').click();await tick();
+  m.root.querySelector('.note-chat').click();await tick();
   assert.equal(m.sends.at(-1).note,'Previously saved');m.close();
  });
 
@@ -375,14 +373,31 @@ test('PDF selection routes the shared highlight action to the persistent mark pa
  win.close();
 });
 
-test('shared capsules expose the three chat actions in order, without colors',()=>{
+test('a surface that keeps nothing shows its chat actions directly, without colors',()=>{
  const dom=new JSDOM('<div id="actions"></div>',{runScripts:'outside-only'}),win=dom.window,calls: any[]=[];
  vm.runInContext(sharedUI,dom.getInternalVMContext());
- win.AtelierAnnotationUI.createSelectionActions(win.document.getElementById('actions'),{onAdd:()=>calls.push('add'),onAnnotate:()=>calls.push('note'),onAsk:()=>calls.push('ask')});
+ win.AtelierAnnotationUI.createSelectionActions(win.document.getElementById('actions'),{onAdd:()=>calls.push('add'),onAsk:()=>calls.push('ask')});
  const buttons=[...win.document.querySelectorAll('button')];
- assert.deepEqual(buttons.map(b=>b.getAttribute('aria-label')),['Ajouter au chat','Annoter','Question rapide']);
- buttons.forEach(b=>b.click());assert.deepEqual(calls,['add','note','ask']);
+ assert.deepEqual(buttons.map(b=>b.getAttribute('aria-label')),['Joindre au chat','Question rapide']);
+ buttons.forEach(b=>b.click());assert.deepEqual(calls,['add','ask']);
  assert.equal(win.document.querySelector('.atelier-swatch'),null);win.close();
+});
+test('the capsule is highlight, annotate and « ⋯ »; the rest waits in its menu',()=>{
+ const dom=new JSDOM('<div id="actions"></div>',{runScripts:'outside-only'}),win=dom.window,calls: any[]=[];
+ vm.runInContext(sharedUI,dom.getInternalVMContext());
+ const host=win.document.getElementById('actions');
+ win.AtelierAnnotationUI.createSelectionActions(host,{onHighlight:()=>calls.push('hl'),onAnnotate:()=>calls.push('note'),
+   onAdd:()=>calls.push('add'),onAsk:()=>calls.push('ask'),onCode:()=>calls.push('code'),onMark:(kind)=>calls.push(kind),marks:['ul','st']});
+ const top=[...host.querySelectorAll('button')].filter(b=>!b.closest('.atelier-color-palette,.atelier-more-menu'));
+ assert.deepEqual(top.map(b=>b.getAttribute('aria-label')),['Surligner','Choisir la couleur du surlignage','Annoter','Autres actions']);
+ const more=top[3], menu=host.querySelector('.atelier-more-menu');
+ assert.equal(menu.hidden,true);more.click();
+ assert.equal(menu.hidden,false);assert.equal(more.getAttribute('aria-expanded'),'true');
+ assert.deepEqual([...menu.querySelectorAll('[role=menuitem]')].map(b=>b.textContent),['Souligner','Barrer','Coder','Question rapide','Joindre au chat']);
+ menu.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+ assert.equal(menu.hidden,true);assert.equal(win.document.activeElement,more);
+ for(const act of ['ul','st','code','ask','add']){more.click();menu.querySelector('[data-act="'+act+'"]').click();assert.equal(menu.hidden,true);}
+ assert.deepEqual(calls,['ul','st','code','ask','add']);win.close();
 });
 function markTools(){
  const dom=new JSDOM('<header><span id="selinfo"></span><span id="status"></span></header>',{runScripts:'outside-only'}),win=dom.window,calls: any[]=[];
@@ -460,13 +475,13 @@ test('pointerdown on header colors preserves the live PDF selection',()=>{
  assert.equal(cleared,0);win.close();
 });
 
- test('direct chat icon saves the note and requests immediate delivery', async () => {
+ test('the chat icon saves the note and joins it to the composer, without sending', async () => {
   const m=menu();
   m.root.querySelector('textarea.atelier-note-input').value='Check this passage';
-  m.root.querySelector('.send-direct').click();await tick();
+  m.root.querySelector('.note-chat').click();await tick();
   assert.equal(m.writes[0].note,'Check this passage');
   assert.equal(m.sends.length,1);
-  assert.equal(m.sends[0].direct,true);
+  assert.equal(m.sends[0].direct,undefined);
   assert.equal(m.root.style.display,'none');m.close();
  });
 
@@ -475,7 +490,7 @@ test('a highlight keeps ONE note, in memo, and never sends it to the chat', asyn
   await m.win.annotMenu(m.win.annotation,10,10);
   assert.equal(m.root.querySelector('textarea.atelier-memo-input'),null,'un seul champ');
   const input=m.root.querySelector('textarea.atelier-note-input');
-  assert.equal(input.placeholder,'Ta note sur ce passage…');
+  assert.equal(input.placeholder,'Ta note…');
   input.value='À reprendre dans la discussion';
   input.dispatchEvent(new m.win.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await tick();
   assert.equal(m.writes.at(-1).memo,'À reprendre dans la discussion');
@@ -495,13 +510,13 @@ test('an older annotation with a personal note AND a chat note shows them in the
   assert.equal(m.sends.length,0);m.close();
 });
 
-test('the chat pill sends the one note with the passage', async () => {
+test('the chat icon joins the one note with the passage', async () => {
   const m=menu(true,'',{kind:'hl'});
   await m.win.annotMenu(m.win.annotation,10,10);
   m.root.querySelector('textarea.atelier-note-input').value='Explique ce passage';
-  m.root.querySelector('.send-direct').click();await tick();
+  m.root.querySelector('.note-chat').click();await tick();
   assert.equal(m.writes.at(-1).memo,'Explique ce passage');
-  assert.equal(m.sends.length,1);assert.equal(m.sends[0].memo,'Explique ce passage');assert.equal(m.sends[0].direct,true);m.close();
+  assert.equal(m.sends.length,1);assert.equal(m.sends[0].memo,'Explique ce passage');assert.equal(m.sends[0].direct,undefined);m.close();
 });
 
 test('a fresh highlight note survives closing', async () => {
@@ -552,7 +567,7 @@ test('a free note stays personal: Enter, Escape and clicking away save it withou
   }
 });
 
-test('a free note left empty disappears, even on Enter; the pill still sends it on purpose', async () => {
+test('a free note left empty disappears, even on Enter; the chat icon still joins it on purpose', async () => {
   let m=menu();
   m.win.annotation.kind='note';m.win.annotation.fresh=true;
   await m.win.annotMenu(m.win.annotation,10,10);
@@ -563,7 +578,7 @@ test('a free note left empty disappears, even on Enter; the pill still sends it 
   m.win.annotation.kind='note';
   await m.win.annotMenu(m.win.annotation,10,10);
   m.root.querySelector('textarea.atelier-note-input').value='À demander';
-  m.root.querySelector('.send-direct').click();await tick();
+  m.root.querySelector('.note-chat').click();await tick();
   assert.equal(m.sends.length,1);assert.equal(m.sends[0].note,'À demander');m.close();
 });
 
@@ -779,7 +794,8 @@ test('an agent note opens as a signed card with its thread and agent actions', (
 test('replying to the agent saves the message in the thread before sending it to the chat', async () => {
   const m = agentMenu();
   m.root.querySelector('textarea.atelier-note-input').value = 'Et pour 2023 ?';
-  m.root.querySelector('.send2').click(); await tick(); await tick();
+  assert.equal(m.root.querySelector('.note-keep'), null, 'une réponse a une seule sortie');
+  m.root.querySelector('.note-chat').click(); await tick(); await tick();
   const saved = m.writes.at(-1);
   assert.equal(saved.thread.length, 2);
   assert.equal(saved.thread[1].by, 'user');
