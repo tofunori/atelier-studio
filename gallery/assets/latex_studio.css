@@ -751,7 +751,7 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
 #texread .katex-display{overflow-x:auto;overflow-y:hidden;padding:5px 0}
 /* Chaque bloc est indépendant de ses voisins : quand l'un d'eux raccourcit (un
    paragraphe réécrit, une image introuvable), WebKit remettait en page presque
-   tous les suivants (PIEGES_CONNUS §34). Les blancs qui sortaient d'un bloc, une
+   tous les suivants (PIEGES_CONNUS §35). Les blancs qui sortaient d'un bloc, une
    puce ou une équation au bord, sont donc portés par lui (reading.ts). */
 #texread > :is(p,ul,ol,figure):not(:empty){display:flow-root;width:100%;box-sizing:border-box}
 #texread > :is(ul,ol){margin-top:4px}

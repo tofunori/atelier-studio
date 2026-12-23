@@ -341,6 +341,28 @@ test('docx: devant une version, aucun geste n\'écrit dans le document', async (
   expect((await readFile(doc.file)).equals(before)).toBe(true);
 });
 
+test('docx: devant une version, le clic droit ne propose que de copier', async ({page, project}) => {
+  const {doc} = await story(page, project);
+  await open(page, doc);
+  await openList(page);
+  await look(page, CLAUDE);
+  const word = page.locator('#paper .ins', {hasText: 'vraiment'}), menu = page.locator('.menu.show');
+  await word.dblclick();
+  await word.click({button: 'right'});
+  await expect(menu.locator('.mi')).toHaveText([/^Copier/]);
+  // Sans la capsule : la page est en lecture seule.
+  await expect(page.locator('#selbar')).toBeHidden();
+  await menu.locator('.mi').click();
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator('body')).toHaveClass(past);
+  // Rien de choisi, rien à proposer.
+  const at = (await word.boundingBox())!, spot = [at.x + 2, at.y + at.height * 2.5] as const;
+  await page.mouse.click(...spot);
+  await page.mouse.click(...spot, {button: 'right'});
+  await calm(page);
+  await expect(menu).toHaveCount(0);
+});
+
 test('docx: restaurer une version est une retouche de plus, que ⌘Z annule', async ({page, project}) => {
   const {doc} = await story(page, project);
   const latest = await doc.text();

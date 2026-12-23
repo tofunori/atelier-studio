@@ -1,6 +1,6 @@
 // Ce que la Lecture montre d'un .tex : tout le texte, dans l'ordre, une fois, et
 // avec les numéros du PDF. Un essai par défaut trouvé dans une thèse ou dans de
-// vrais fichiers. PIEGES_CONNUS §35.
+// vrais fichiers. PIEGES_CONNUS §36.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {fileURLToPath} from "node:url";

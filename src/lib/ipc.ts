@@ -3,6 +3,7 @@ const ATELIER_PORT_MAX = 19789;
 const MAX_NONCE_LENGTH = 128;
 const MAX_URL_LENGTH = 4096;
 const MAX_TITLE_LENGTH = 200;
+const MAX_WORD_LENGTH = 100;
 const MAX_TEXT_LENGTH = 100_000;
 
 export type AtelierThemeRequestMessage = {
@@ -55,6 +56,32 @@ export type AtelierOpenUrlMessage = {
   type: "atelier-open-url";
   nonce: string;
   url: string;
+};
+
+/** « Coller » d'un menu du panneau Word : une page ne lit pas le
+ *  presse-papiers d'elle-même, l'app fait coller le système là où est le clavier. */
+export type AtelierPasteMessage = {
+  type: "atelier-paste";
+  nonce: string;
+};
+
+/** Clic droit sur un mot dans le panneau Word, sur le Mac : est-il mal écrit,
+ *  et que propose le système ? Réponse : `atelier-spelling-done`, même `id`. */
+export type AtelierSpellingMessage = {
+  type: "atelier-spelling";
+  nonce: string;
+  id: number;
+  /** Le mot dans ce qui l'entoure, qui en dit la langue ; `start` et `end` le bornent. */
+  text: string;
+  start: number;
+  end: number;
+};
+
+/** « Ajouter au dictionnaire » du même menu. */
+export type AtelierSpellingLearnMessage = {
+  type: "atelier-spelling-learn";
+  nonce: string;
+  word: string;
 };
 
 /** Panneau « À faire », détail du compte et clic dans le PDF compilé de
@@ -177,6 +204,9 @@ export type AtelierInboundMessage =
   | AtelierAttachPdfMessage
   | AtelierOpenThreadMessage
   | AtelierOpenUrlMessage
+  | AtelierPasteMessage
+  | AtelierSpellingMessage
+  | AtelierSpellingLearnMessage
   | AtelierOpenFileMessage
   | AtelierQuickAskMessage
   | AtelierReviewCommentMessage
@@ -279,7 +309,15 @@ export function isTrustedAtelierMessage(
     case "atelier-gallery-fullscreen":
       return hasOnlyKeys(data, ["type", "nonce", "active"]) && typeof data.active === "boolean";
     case "atelier-theme-request":
+    case "atelier-paste":
       return hasOnlyKeys(data, ["type", "nonce"]);
+    case "atelier-spelling":
+      return hasOnlyKeys(data, ["type", "nonce", "id", "text", "start", "end"]) && isCount(data.id)
+        && isBoundedString(data.text, MAX_TEXT_LENGTH) && isCount(data.start) && isCount(data.end)
+        && data.start < data.end && data.end <= data.text.length;
+    case "atelier-spelling-learn":
+      return hasOnlyKeys(data, ["type", "nonce", "word"]) && isBoundedString(data.word, MAX_WORD_LENGTH)
+        && !/\s/.test(data.word);
     case "atelier-open-tab":
       return (
         hasOnlyKeys(data, ["type", "nonce", "url", "title"]) &&

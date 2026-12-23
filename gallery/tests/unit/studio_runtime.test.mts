@@ -10,6 +10,7 @@ function createHarness({search = "", hash = "", stored = {}}: Record<string, any
   const postMessages = [];
   const classes = new Set();
   const values = new Map(Object.entries(stored));
+  const listeners: [string, (event: unknown) => void][] = [];
   const location = {
     search,
     hash,
@@ -30,11 +31,12 @@ function createHarness({search = "", hash = "", stored = {}}: Record<string, any
       return Promise.resolve({ok: true});
     },
     top: {postMessage: (payload, target) => postMessages.push({payload, target})},
+    addEventListener: (kind: string, run: (event: unknown) => void) => listeners.push([kind, run]),
   };
   window.window = window;
   const context = vm.createContext({window, document: window.document, location, URL, URLSearchParams, Request, console});
   vm.runInContext(bundle, context);
-  return {runtime: context.AtelierStudioRuntime, window, fetchCalls, postMessages, classes, values};
+  return {runtime: context.AtelierStudioRuntime, window, fetchCalls, postMessages, classes, values, listeners};
 }
 
 test("token runtime authenticates same-origin requests exactly once", async () => {
@@ -73,6 +75,21 @@ test("host bridge persists the iframe nonce and adds it to every message", () =>
     payload: {type: "atelier-open-pdf", pdf: "paper.pdf", nonce: "abc-123"},
     target: "*",
   }]);
+});
+
+test("⇧Tab reprend son nom là où le moteur ne le dit pas, et lui seul", () => {
+  const harness = createHarness();
+  harness.runtime.bootstrap({tokenFetch: false});
+  harness.runtime.bootstrap({tokenFetch: false});
+  assert.deepEqual(harness.listeners.map(([kind]) => kind), ["keydown", "keyup"]);
+  // Comme dans WebKitGTK : `key` est un accesseur, et ne dit rien de ⇧Tab ni d'une touche morte.
+  const press = (code: string) => {
+    const event = Object.create({get key() { return "Unidentified"; }}, {code: {value: code}});
+    harness.listeners[0][1](event);
+    return event.key;
+  };
+  assert.equal(press("Tab"), "Tab");
+  assert.equal(press("BracketLeft"), "Unidentified");
 });
 
 test("LaTeX startup policy prevents split-view flash unless explicitly enabled", () => {

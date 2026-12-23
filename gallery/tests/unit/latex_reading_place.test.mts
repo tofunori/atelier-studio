@@ -1,5 +1,5 @@
 // La phrase qu'on lit, retrouvée d'une vue à l'autre par ses mots, et gardée à
-// sa hauteur quand la prose est redessinée. PIEGES_CONNUS §33.
+// sa hauteur quand la prose est redessinée. PIEGES_CONNUS §34.
 // La mise en page est imitée : des blocs l'un sous l'autre, dont on choisit la
 // hauteur. Les mêmes gestes dans un vrai navigateur : e2e/latex_place.spec.ts.
 import test from "node:test";

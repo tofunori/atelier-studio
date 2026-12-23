@@ -2,6 +2,8 @@
 //! (WebKitGTK), `navigator.clipboard.readText()` est refusé sur l'origine
 //! Tauri (`NotAllowedError`), ce qui empêchait de coller un code OAuth
 //! (`claude auth login`) ou une clé API (`opencode auth login`).
+//!
+//! Et `clipboard_paste`, le « Coller » du menu de l'éditeur Word.
 
 #[cfg(target_os = "linux")]
 use std::sync::mpsc;
@@ -74,6 +76,32 @@ pub async fn clipboard_read_text(app: AppHandle) -> Result<String, String> {
         let _ = app;
         Ok(String::new())
     }
+}
+
+/// Colle là où est le clavier, comme ⌘V. Une page ne peut pas lire le
+/// presse-papiers d'elle-même (refus sous WebKitGTK, bulle du système sur le
+/// Mac) ; le système, lui, remet à la page un vrai collage, avec sa mise en forme.
+#[tauri::command]
+pub async fn clipboard_paste(webview: tauri::Webview) -> Result<(), String> {
+    webview
+        .with_webview(|view| {
+            #[cfg(target_os = "macos")]
+            {
+                use objc2::{msg_send, runtime::AnyObject};
+                // La même action que « Coller » du menu Édition.
+                if let Some(web) = unsafe { view.inner().cast::<AnyObject>().as_ref() } {
+                    let _: () = unsafe { msg_send![web, paste: std::ptr::null::<AnyObject>()] };
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use webkit2gtk::WebViewExt;
+                view.inner().execute_editing_command("Paste");
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let _ = view;
+        })
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

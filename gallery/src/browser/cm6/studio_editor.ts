@@ -858,7 +858,7 @@ export function createStudioEditor(parent, opts) {
       extensions: [
         FRENCH_PHRASES, followers.extension, place.extension,
         // Un texte réécrit sous une sélection ne se retrouve pas sélectionné
-        // en entier (PIEGES_CONNUS §32).
+        // en entier (PIEGES_CONNUS §33).
         selectionKeeper((transaction) => transaction.annotation(setValueAnno) === true),
         ...(opts.ext === "tex" ? [autocompletion({override: [bibliographyCompletion]}), keymap.of([{key:"Ctrl-Space", run:startCompletion}]), latexDiagnosticsExtension(), todoKeywords] : []),
         // Pas de fond de ligne active en .tex : une ligne logique y est un

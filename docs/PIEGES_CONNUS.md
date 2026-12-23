@@ -18,7 +18,7 @@ perte silencieuse du `localStorage` de l'iframe entre deux lancements.
 
 **Règle** : toute donnée d'éditeur qui doit survivre au redémarrage se persiste
 **côté serveur** (`GET/POST /versions` → `.fig_thumbs/dv_versions/<md5>.v3.json`,
-§25). Le `localStorage` ne tient qu'un brouillon : ce que le serveur n'a pas
+§26). Le `localStorage` ne tient qu'un brouillon : ce que le serveur n'a pas
 encore reçu, pour une page rechargée entre-temps. Jamais la source de vérité.
 
 ## 2. `if(dirty) return` dans le poll de rechargement externe DÉTRUIT le travail de l'agent
@@ -665,7 +665,34 @@ passe de « Enregistrement… » à « Enregistré ».
 Verrouillé par `gallery/tests/e2e/docx_studio.spec.ts`, qui rend chaque réponse à
 ce moment précis, dans les deux moteurs.
 
-## 25. À la 96e sauvegarde d'un chapitre, l'historique refusait tout, en silence (2026-12-23)
+## 25. Le clavier, la sélection et les accents ne suivent pas les mêmes règles dans WebKit
+
+Relevé dans WebKitGTK 2.52.6 avec de vraies touches, pour le Word (PR #307).
+
+- **Poser une sélection dans la page lui donne le clavier**, dans les deux moteurs.
+  La réponse du serveur, ou une retouche d'un agent, ne le reprend donc jamais à un
+  menu ou à un champ ouvert : `holder()` et `yieldTo()` dans `docx_studio.ts`.
+- **WebKit efface la sélection de la page quand un champ, ou une rangée d'un menu
+  ouvert au clavier, prend le clavier.** Ce qui la lit ou la peint après coup passe
+  par la dernière place connue (`heldSel()`). Pour y revenir : placer la sélection
+  d'abord, `focus()` ensuite (`backToText()`). `focus()` seul met le curseur au début.
+- **Un accent en deux temps (^ puis e) est une composition.** Avant d'écrire « ê »,
+  WebKit retire le « ^ », et avec lui un paragraphe qui n'avait rien d'autre : la
+  lettre allait au début du suivant. Un blanc sans largeur l'y retient le temps de
+  la composition. Redessiner le paragraphe pendant ce temps la casse.
+- **⇧Tab arrive sans nom sous Linux** (`key` vaut `Unidentified`, `code` vaut `Tab`).
+  `AtelierStudioRuntime.bootstrap` le nomme pour toutes les pages de la galerie.
+- **Un survol redessiné perd sa sortie** : si l'élément sous le pointeur vient d'être
+  refait et que le pointeur s'en va dans les 150 ms, ni `pointerout` ni `pointerleave`
+  ne partent. Suivre `pointerover` sur tout le document.
+- **Un clic sur un `::before` ou un `::after`** met le curseur au début du paragraphe :
+  leur donner `pointer-events:none`.
+
+Verrouillé, pour le clavier et les accents, par `gallery/tests/e2e/docx_attente.spec.ts`
+et `docx_barre.spec.ts`, dans les deux moteurs ; pour ⇧Tab, par
+`gallery/tests/unit/studio_runtime.test.mts`.
+
+## 26. À la 96e sauvegarde d'un chapitre, l'historique refusait tout, en silence (2026-12-23)
 
 **Symptôme** : sur un gros `.tex`, l'historique et les décisions de la revue
 s'arrêtaient un jour, sans message ; et chaque ⌘S gelait un peu plus longtemps
@@ -703,7 +730,7 @@ l'étage A de `diff_suite.mts` (le vrai journal contre le vrai serveur,
 keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
 (`versions_server.mts`) est comparé au vrai, réponse par réponse.
 
-## 26. Enregistrer, sonder, montrer une vieille version : trois gestes qui se croisent (2026-12-23)
+## 27. Enregistrer, sonder, montrer une vieille version : trois gestes qui se croisent (2026-12-23)
 
 **Symptômes**, tous reproduits dans la vraie page :
 - compiler (⌘B, ou la compilation automatique) pendant qu'une vieille version
@@ -740,7 +767,7 @@ keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
 agent, disque lent, réponses perdues, vieilles versions) et compte chaque mot ;
 la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
 
-## 27. Une erreur LaTeX se lit dans `main.log`, pas dans ce que latexmk affiche (2026-12-23)
+## 28. Une erreur LaTeX se lit dans `main.log`, pas dans ce que latexmk affiche (2026-12-23)
 
 **Symptômes**, sur une thèse en chapitres :
 - la faute du chapitre 3 soulignait la même ligne du chapitre 5, seul ouvert ;
@@ -770,7 +797,7 @@ la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
 (faux latexmk, deuxième compilation « Nothing to do ») et
 `latex_compile_errors.spec.ts` (deux chapitres, une seule ligne soulignée).
 
-## 28. « Texte fluide » : le curseur ne doit jamais se trouver dans un blanc caché (2026-12-23)
+## 29. « Texte fluide » : le curseur ne doit jamais se trouver dans un blanc caché (2026-12-23)
 
 Symptôme : en mode « texte fluide » (réglage de départ des `.tex`), taper
 « ␣Ajout. » à la fin d'une ligne de source donnait `Phrase une. \nAjout.Phrase
@@ -812,7 +839,7 @@ prenait plus de temps que la frappe : jusqu'à trois secondes de retard à l'éc
 (17 ms après la correction). Un chapitre de 80 Ko ne montre rien de tout cela :
 essayer aussi un manuscrit entier, et taper vers sa fin.
 
-## 29. Du texte au PDF et retour : SyncTeX dit seulement où chercher (2026-12-23)
+## 30. Du texte au PDF et retour : SyncTeX dit seulement où chercher (2026-12-23)
 
 Symptôme : un clic dans le PDF posait le curseur sur la bonne ligne une fois sur
 deux et presque jamais sur le mot cliqué ; du texte ajouté sans recompiler
@@ -852,7 +879,7 @@ sens, à jour puis avec des lignes ajoutées sans recompiler. Un document de deu
 pages ne montre rien. WebKit aussi : c'est lui qui a montré le PDF ramené en
 arrière.
 
-## 30. Le diff te laisse où tu lis : une rangée tenue, jamais un `scrollTop` (2026-12-23)
+## 31. Le diff te laisse où tu lis : une rangée tenue, jamais un `scrollTop` (2026-12-23)
 
 Symptôme : accepter ou refuser un passage au milieu d'un chapitre renvoyait au
 tout premier passage, compteur bloqué à « 1 / 63 ». Quand l'agent écrivait, la
@@ -890,7 +917,7 @@ Pour vérifier : `latex_diff_place.spec.ts` (Chromium et WebKit), et des décisi
 au hasard dans un long chapitre, la hauteur du texte au-dessus relevée à chaque
 image.
 
-## 31. Un passage : un paragraphe entier, un seul alignement, et seul ce passage se relit (2026-12-23)
+## 32. Un passage : un paragraphe entier, un seul alignement, et seul ce passage se relit (2026-12-23)
 
 Symptôme : une figure ajoutée avant une autre se lisait à cheval sur les deux
 (de son `\centering` au `\begin{figure}` suivant). Un paragraphe retiré se mêlait
@@ -931,7 +958,7 @@ hasard, avec des phrases répétées et des figures bâties pareil. Un texte où
 les lignes sont différentes ne montre rien. Changer la graine après une retouche.
 Reste ambigu : deux paragraphes identiques qui se suivent, dont l'un s'en va.
 
-## 32. Une sélection garde les mots choisis, ou disparaît avec eux (2026-12-23)
+## 33. Une sélection garde les mots choisis, ou disparaît avec eux (2026-12-23)
 
 Symptôme (Thierry) : « quand l'agent a fait une modification au texte et que je
 retourne dans latex et je sélectionne du texte, ça va sélectionner tout le texte ou
@@ -990,7 +1017,7 @@ Vider la sélection avant chaque nouveau tracé : appuyer dans du texte déjà c
 commence le glisser-déposer du navigateur, et la sélection ne bouge pas (Linux) ou se
 vide (Mac).
 
-## 33. D'une vue à l'autre, la même phrase à la même hauteur (2026-12-23)
+## 34. D'une vue à l'autre, la même phrase à la même hauteur (2026-12-23)
 
 Symptôme, sur une thèse de 357 pages : le volet PDF s'ouvrait à la page 316 quand on
 écrivait la page 174, et revenait à la page 1 après la Lecture. La Lecture, elle,
@@ -1048,7 +1075,7 @@ Pour cela, mesurer dans `requestAnimationFrame` puis de nouveau dans son propre
 `ResizeObserver`, créé en dernier : la première mesure seule montre des places que
 personne n'a vues.
 
-## 34. Une thèse entière dans la Lecture : l'écran d'abord, le reste par tranches (2026-12-23)
+## 35. Une thèse entière dans la Lecture : l'écran d'abord, le reste par tranches (2026-12-23)
 
 Ouvrir la Lecture d'une thèse d'un seul fichier (877 Ko, 1 300 blocs) figeait la
 fenêtre 2,7 secondes dans WebKit, la rouvrir 2 secondes ; un chapitre, 0,5 et 0,3.
@@ -1084,7 +1111,7 @@ Pour vérifier : `latex_reading_rest.spec.ts` filme ce qui est peint et compare 
 finale à celle qu'on aurait eue sans attendre. `latex_reading_rest.test.mts` rejoue les
 mêmes gestes sur une mise en page imitée.
 
-## 35. La Lecture lit le LaTeX, et ses mots mènent à la source (2026-12-23)
+## 36. La Lecture lit le LaTeX, et ses mots mènent à la source (2026-12-23)
 
 Symptômes : du texte disparaissait ou sortait dans le désordre (130 et 1 275
 passages sur 995 vrais fichiers), une ligne de `%%%%%` figeait la page, une note

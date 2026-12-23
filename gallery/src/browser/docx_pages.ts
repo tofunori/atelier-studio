@@ -75,7 +75,9 @@ function createDocxPagesApi() {
     const topOf = (k: number) => k * stride + sheet.top;
     const bottomOf = (k: number) => k * stride + sheet.height - sheet.bottom;
     const room = sheet.height - sheet.top - sheet.bottom;
-    const pageAt = (y: number) => Math.max(0, Math.floor(y / stride));
+    // Feuille où l'on est à cette hauteur : son texte, puis le blanc jusqu'au
+    // texte de la suivante. Une ligne qui tombe dans ce blanc n'y a pas sa place.
+    const pageAt = (y: number) => Math.max(0, Math.floor((y - sheet.top + 1) / stride));
     const shift = new Float64Array(n);
     const cuts: DocxCut[] = [];
     let sum = 0;
@@ -119,7 +121,9 @@ function createDocxPagesApi() {
       }
       const lines = bl.lines, m = lines.length >> 1;
       if (!m) continue;
-      page = Math.max(page, pageAt(topAt(b) + lines[0]));
+      // Du haut du bloc, pas de sa première ligne : un grand espace avant la
+      // posait sur la feuille d'après sans que rien ne l'y ait poussée.
+      page = Math.max(page, pageAt(topAt(b)));
       if ((force || (bl.fresh && b > 0)) && topAt(b) > topOf(page) + 1) push(b, topOf(page + 1));
       force = false;
       let i = 0;
@@ -128,7 +132,9 @@ function createDocxPagesApi() {
       let again = false;
       while (i < m) {
         const top = bl.y + sum + lines[2 * i], bottom = bl.y + sum + lines[2 * i + 1];
-        const on = pageAt(top);
+        // On ne passe à la feuille suivante sans coupure qu'après une ligne plus
+        // haute que la feuille, jamais par la seule grandeur d'un interligne.
+        const on = i && bl.y + sum + lines[2 * i - 1] > bottomOf(page) + 0.5 ? pageAt(top) : page;
         if (on > page) { page = on; head = i; }
         const must = i > 0 && !!bl.forced && bl.forced.includes(i);
         if (!must && bottom <= bottomOf(page) + 0.5) { i++; continue; }
