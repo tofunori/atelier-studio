@@ -380,6 +380,31 @@ test('latex: reload preserves the latest content after historical navigation', a
   });
 });
 
+// 2026-12-23 : à partir de la 96e sauvegarde d'un chapitre, le serveur refusait
+// tout et rien ne le disait. Une coupure brève reste muette.
+test('latex: a version the server cannot keep is said, retried, then kept', async ({ page }) => {
+  await withLatexStudio(async ({ url }) => {
+    let down = false;
+    await page.route('**/versions', (route) => down ? route.abort() : route.continue());
+    await page.clock.install();
+    await openEditor(page, url);
+    await expect.poll(() => journalSummary(page), { timeout: 7000 }).toMatchObject({ revision: 1, count: 0 });
+    const state = page.locator('#state');
+    down = true;
+    const refused = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/versions'));
+    await replaceTextAndSave(page, INITIAL_TEXT.replace('Measured albedo declined', 'Measured albedo recovered'));
+    await refused;
+    await expect(state).toHaveText('');
+    await page.clock.runFor(6000);
+    await expect(state).toHaveText('historique des versions non enregistré, nouvel essai en cours');
+    await expect(state).toHaveClass('err');
+    down = false;
+    await page.clock.runFor(11000);
+    await expect.poll(() => journalSummary(page)).toMatchObject({ count: 1 });
+    await expect(state).toHaveText('');
+  });
+});
+
 // Deux vues du même .tex (journal des versions partagé par le serveur) :
 // helpers des deux tests suivants. Voir docs/TESTS_INSTABLES.md.
 const TWO_VIEWS_LEFT = INITIAL_TEXT.replace('Summer temperatures remained moderate', 'LEFT temperatures increased');

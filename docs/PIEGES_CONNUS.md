@@ -17,9 +17,9 @@ Ce qui semblait être « je perds mes diffs au redémarrage » était en fait la
 perte silencieuse du `localStorage` de l'iframe entre deux lancements.
 
 **Règle** : toute donnée d'éditeur qui doit survivre au redémarrage se persiste
-**côté serveur** (`GET/POST /versions` → `.fig_thumbs/dv_versions/<md5>.json`).
-Le `localStorage` reste comme cache/fallback + migration, jamais comme source
-de vérité.
+**côté serveur** (`GET/POST /versions` → `.fig_thumbs/dv_versions/<md5>.v3.json`,
+§20). Le `localStorage` ne tient qu'un brouillon : ce que le serveur n'a pas
+encore reçu, pour une page rechargée entre-temps. Jamais la source de vérité.
 
 ## 2. `if(dirty) return` dans le poll de rechargement externe DÉTRUIT le travail de l'agent
 
@@ -73,10 +73,9 @@ Trois garde-fous :
 - l'avancée est **retenue** pendant un voyage dans le temps (`tt` ou
   `navMode >= 0`) et réglée au retour à « tout » — renuméroter les
   interventions sous les yeux déplacerait la vue affichée (cf. §8) ;
-- l'ancre du journal **persisté** (`journalBase`) ne bouge JAMAIS : la base du
-  state v2 est posée à l'`init` et le serveur ne la réécrit pas. La déplacer
-  fait diverger `serverBaseHash` → « conflit de base » au prochain POST,
-  persistance arrêtée, historique perdu au redémarrage ;
+- le texte de départ du journal (`journal.anchor`) ne bouge JAMAIS : posé une
+  fois (`init`), ni l'éditeur ni le serveur ne le remplacent. C'est la base
+  D'AFFICHAGE (`baseVersion`) qui avance ;
 - une base explicite (`?base=…`, visionneuse de diff) n'est jamais rebasée.
 
 Ensuite — et c'est ce qui bloquait vraiment — **un arbre propre ne veut pas
@@ -544,19 +543,57 @@ le journal de l'autre vue (`replaceWithV2`), puis n'envoyait plus qu'un
 révision et écriture sans verrou : deux POST à la même révision pouvaient être
 acquittés tous les deux, le second écrasant le premier.
 
-**Règles** : `restoreVersions` capture les interventions de la vue
-(`runtimeBefore`) avant de recharger le journal et les remet ensuite
-(`keepRuntime`) ; un 409 fusionne puis réessaie au plus
-`REVISION_CONFLICT_RETRIES` fois avant l'avis d'arrêt ; le serveur prend un
-verrou de fichier (`<journal>.lock`, flock) autour de lecture + contrôle +
-écriture. Une révision « en trop » n'est pas une perte : la baseline (init)
-d'une vue compte une révision. Vérifier `count` et `distinctIds`, et la
-révision exacte seulement après avoir attendu cette baseline.
+**Règles** : avant d'écrire son brouillon, une vue reprend celui qu'elle trouve
+à cette place (`takeDraft`) ; les pas du serveur et les siens se rangent par
+date, sans doublon, car un pas porte son identifiant ; un 409 rend l'état du
+serveur, elle y remet ce qu'il n'a pas et repart ; le serveur prend un verrou de
+fichier (flock) autour de lecture + contrôle + écriture. Une révision « en
+trop » n'est pas une perte : la baseline (`init`) d'une vue compte une révision.
+Vérifier `count` et `distinctIds`, et la révision exacte seulement après avoir
+attendu cette baseline.
 
 **Vérification** : B16b, B17b et « 409 sans fin » dans `diff_suite.mts` ;
 `des_post_versions_concurrents_ne_perdent_aucune_intervention` dans
 `rust/crates/atelier-gallery/tests/http_smoke.rs` ; les deux tests « two open
 pages » de `diff.spec.ts`. Historique : [TESTS_INSTABLES.md](TESTS_INSTABLES.md).
+
+## 20. À la 96e sauvegarde d'un chapitre, l'historique refusait tout, en silence (2026-12-23)
+
+**Symptôme** : sur un gros `.tex`, l'historique et les décisions de la revue
+s'arrêtaient un jour, sans message ; et chaque ⌘S gelait un peu plus longtemps
+(540 ms à la fin). Neuf sauvegardes suffisaient pour une thèse d'un seul fichier.
+
+**Cause** : le journal gardait chaque version en entier. À 8 Mio le serveur
+refusait l'écriture, donc toutes les suivantes, et l'éditeur se taisait ; en
+attendant, il récrivait tout le journal à chaque ⌘S, ici et dans le navigateur.
+
+**Règles**
+- Le journal est dans `rust/crates/atelier-store/src/versions_journal.rs`
+  (format v3) : les textes y sont coupés en morceaux partagés, une sauvegarde ne
+  coûte que ses paragraphes changés. S'il devient lourd (4 Mio), il **replie**
+  les vieilles séances de l'auteur, puis laisse partir les pas les plus anciens,
+  les passages encore à décider en dernier. Il ne refuse jamais une sauvegarde
+  pour ça.
+- Côté éditeur, `gallery/src/studio/core/version_journal.ts` (pur) dit ce qui
+  reste à envoyer ; `diff_versions.ts` envoie, réessaie (5 s, puis jusqu'à
+  60 s) et le dit au deuxième échec. Un élément refusé pour de bon est mis de
+  côté et annoncé, les suivants passent : aucun arrêt définitif.
+- Toute opération se rejoue sans effet. 409 : une autre vue a écrit, l'état est
+  dans la réponse. 422 : le serveur n'a plus ces textes, on les renvoie. 400 :
+  demande mal formée, rien n'est écrit.
+- Les pas et les décisions rendent leur texte à la demande (accesseurs) : ne
+  jamais les étaler (`{...pas}`), ce serait relire tout le document.
+- Le dernier texte connu (`current`) est celui du **disque** (`getSaved`), pas
+  celui de l'éditeur : un brouillon remis à l'ouverture, ou une fusion pas encore
+  enregistrée, passerait sinon pour une écriture de l'agent.
+- L'ancien fichier `<md5>.json` (v1, v2) est lu puis laissé intact : une version
+  d'avant de l'app le lit encore, et ce qu'elle y ajoute revient au journal.
+
+**Vérification** : les essais de `versions_journal.rs` ; `version_journal.test.mts` ;
+l'étage A de `diff_suite.mts` (le vrai journal contre le vrai serveur,
+130 enregistrements d'un chapitre de 80 Ko) ; « a version the server cannot
+keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
+(`versions_server.mts`) est comparé au vrai, réponse par réponse.
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

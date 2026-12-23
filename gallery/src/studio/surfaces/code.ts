@@ -53,6 +53,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
   doc.title = path ? filename : "Editor";
   let editor: StudioEditor | null = null;
   let session: ReturnType<typeof createDocumentSession> | null = null;
+  let opened = false; // fichier lu, brouillon de secours remis
   // EDIT-20 : un seul langage d'état — gris pour la routine (point de 6 px
   // pour « Modifié », « Enregistré » qui s'efface), couleur d'erreur pour
   // les échecs, jamais de vert ni de jaune.
@@ -239,6 +240,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
   const diff = createStudioDiffController({
     factory: dependencies.diffFactory,
     getEditor: () => editor,
+    getSaved: () => opened ? session?.state.baseline ?? null : null,
     path,
     notify: (message) => setState("saved", message),
     restoreText: async (text) => {
@@ -301,6 +303,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
         : `brouillon non enregistré${since} restauré — ⌘S pour l'enregistrer`);
       csv.onDocumentChanged();
     }
+    opened = true;
     return snapshot;
   };
   void load().catch(() => undefined); // l'échec s'affiche par l'événement « error »

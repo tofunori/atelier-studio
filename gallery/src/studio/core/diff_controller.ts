@@ -1,5 +1,6 @@
 import type {StudioEditor} from "./editor_contract";
 import type {ReviewHistory, ReviewReader} from "./review_authors";
+import {VersionJournal} from "./version_journal";
 
 export interface StudioDiffJournal {
   push(before: string, after: string, metadata?: Record<string, unknown>): unknown;
@@ -20,6 +21,12 @@ export interface StudioDiffFactoryOptions {
     restore: HTMLElement | null;
   };
   restoreText(text: string): Promise<boolean>;
+  /** Journal vide des versions du document : la fabrique le remplit et le fait
+   *  garder par le serveur. */
+  createJournal(): VersionJournal;
+  /** Texte du fichier sur le disque ; `null` tant qu'il n'est pas lu. Le tampon
+   *  peut porter un brouillon pas encore enregistré. */
+  getSaved?(): string | null;
   /** Marques du diff en termes de source, pour les vues sans éditeur. */
   onMarks?(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
   /** Navigation entre changements (⌥↓/⌥↑) — true = la vue visible a pris le
@@ -36,6 +43,7 @@ export interface StudioDiffControllerOptions {
   path: string | null;
   notify(message: string): void;
   restoreText(text: string): Promise<boolean>;
+  getSaved?(): string | null;
   onMarks?(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
   onNavigate?(line: number, index: number, total: number): boolean;
   readReview?(history: ReviewHistory): ReviewReader;
@@ -58,11 +66,18 @@ export interface StudioDiffController extends StudioDiffJournal {
 export function createStudioDiffController(options: StudioDiffControllerOptions): StudioDiffController {
   const doc = options.document || document;
   const win = options.window || window;
+  // Un message vide retire celui du diff, jamais celui qu'un autre a affiché
+  // depuis (une sauvegarde refusée, par exemple).
+  let said = "";
+  const notify = (message: string): void => {
+    if (message || doc.getElementById("state")?.textContent === said) options.notify(message);
+    said = message;
+  };
   const journal = options.factory({
     getCm: options.getEditor,
     individualReview: options.individualReview,
     path: options.path,
-    notify: options.notify,
+    notify,
     els: {
       group: doc.getElementById("diffGrp"),
       tag: doc.getElementById("diffTag"),
@@ -71,6 +86,8 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
       restore: doc.getElementById("diffRestore"),
     },
     restoreText: options.restoreText,
+    createJournal: () => new VersionJournal(),
+    getSaved: options.getSaved,
     onMarks: options.onMarks,
     onNavigate: options.onNavigate,
     readReview: options.readReview,

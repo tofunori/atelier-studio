@@ -35,3 +35,27 @@ test("typed diff controller preserves the legacy journal contract and DOM mappin
   assert.equal(controller.isShown(), true);
   assert.equal(controller.isBusy(), false);
 });
+
+test("un message vide du diff ne retire que le sien", () => {
+  const state = {textContent: ""};
+  let notify: (message: string) => void = () => undefined;
+  core.createStudioDiffController({
+    factory: (options) => {
+      notify = options.notify;
+      return {push: () => undefined, isShown: () => false, isBusy: () => false};
+    },
+    getEditor: () => null,
+    path: "/tmp/demo.tex",
+    notify: (message: string) => { state.textContent = message; },
+    restoreText: async () => true,
+    document: {getElementById: (id: string) => id === "state" ? state : null},
+    window: {} as Record<string, any>,
+  });
+  notify("historique non enregistré");
+  notify("");
+  assert.equal(state.textContent, "");
+  notify("historique non enregistré");
+  state.textContent = "sauvegarde refusée : le fichier a changé";
+  notify("");
+  assert.equal(state.textContent, "sauvegarde refusée : le fichier a changé");
+});

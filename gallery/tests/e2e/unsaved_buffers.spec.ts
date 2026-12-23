@@ -44,6 +44,12 @@ async function serverDraft(port: number, file: string) {
   return (await response.json()).draft;
 }
 
+/** Qui a écrit chaque pas de l'historique, du plus ancien au plus récent. */
+async function versionSources(port: number, file: string): Promise<string[]> {
+  const response = await fetch(`http://127.0.0.1:${port}/versions?path=${encodeURIComponent(file)}`);
+  return (await response.json()).interventions.map((step: {source: string}) => step.source);
+}
+
 function externalWrite(target: string, text: string, aheadMs = 1500) {
   const temp = `${target}.external`;
   writeFileSync(temp, text);
@@ -73,8 +79,11 @@ for (const [asset, file, initial] of [
       expect(readFileSync(target, 'utf8')).toBe(initial);
       expect((await serverDraft(port, target))?.text).toContain('brouillon perdu ?');
 
+      // HEAD se lit une fois l'historique repris et comparé au fichier.
+      const caughtUp = page.waitForResponse((r) => r.url().includes('/githead'));
       await page.reload();
       await expect.poll(() => buffer(page)).toContain('brouillon perdu ?');
+      await caughtUp;
       if (asset === 'latex_studio.html') await expect(page.locator('#ddot')).toBeVisible();
       else await expect(page.locator('#state')).toHaveClass(/dirty/);
       await expect(page.locator('#state')).toContainText(/brouillon non enregistré/i);
@@ -85,6 +94,9 @@ for (const [asset, file, initial] of [
       expect((await saved).ok()).toBe(true);
       expect(readFileSync(target, 'utf8')).toContain('brouillon perdu ?');
       await expect.poll(() => serverDraft(port, target)).toBeNull();
+      // Un seul pas, et c'est la sauvegarde : le brouillon remis dans l'éditeur
+      // ne passe pas pour une écriture de l'agent.
+      await expect.poll(() => versionSources(port, target)).toEqual(['user-save']);
     });
   });
 }

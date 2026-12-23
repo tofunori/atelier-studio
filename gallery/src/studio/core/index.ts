@@ -12,3 +12,5 @@ export * from "./document_session";
 export * from "./draft_keeper";
 export * from "./selection_bridge";
 export * from "./viewport";
+export {sha256} from "./sha256";
+export * from "./version_journal";

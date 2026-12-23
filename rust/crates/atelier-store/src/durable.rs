@@ -140,7 +140,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// `.<nom>.<pid>.<nanos>.<n>.tmp` : le motif que `atelier_core::clean_stale_tmp`
 /// balaie après une écriture interrompue.
-fn tmp_path(path: &Path) -> PathBuf {
+pub(crate) fn tmp_path(path: &Path) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

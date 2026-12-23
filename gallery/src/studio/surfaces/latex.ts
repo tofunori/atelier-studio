@@ -196,6 +196,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let pdfCandidates: string[] = [];
   let editor: LatexSurfaceEditor | null = null;
   let session: ReturnType<typeof createDocumentSession> | null = null;
+  let opened = false; // fichier lu, brouillon de secours remis
   let pdfSync: LatexPdfSyncController | null = null;
   let pdfControls: LatexPdfControls | null = null;
   let annotations: LatexAnnotationsController | null = null;
@@ -895,6 +896,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       }
       csv.onDocumentChanged();
     }
+    opened = true;
     return snapshot;
   };
   const save = async (): Promise<boolean> => {
@@ -1014,6 +1016,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     readReview,
     factory: dependencies.diffFactory,
     getEditor: () => editor,
+    getSaved: () => opened ? session?.state.baseline ?? null : null,
     path,
     notify: (message) => setState(/non enregistr|indisponible|a changé|Sauvegarde tes/.test(message) ? "err" : "ok", message),
     // La vue Lecture masque l'éditeur : sans ce relais, une comparaison

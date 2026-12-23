@@ -1,11 +1,13 @@
-interface ReviewEntry {base?: string; text?: string; baseHash?: string; textHash?: string; accepted?: boolean}
 "use strict";
+type Journal = import("../studio/core/version_journal.ts").VersionJournal;
+type JournalStep = import("../studio/core/version_journal.ts").JournalStep;
 // Historique de versions + comparaison EN PLACE (CodeMirror 5) — module partagé
 // par latex_studio.html et code_editor.html. Le document affiché reste le buffer
 // courant (thème, coloration syntaxique, numéros de ligne et wrap intacts) :
 // mots ajoutés surlignés, mots supprimés insérés en widgets barrés, bruit de
-// rewrap (retours à la ligne déplacés) filtré. Les versions persistent en
-// localStorage par fichier (plafond ~1,5 Mo, plus anciennes éliminées d'abord).
+// rewrap (retours à la ligne déplacés) filtré. Les versions vivent dans un
+// journal par fichier (studio/core/version_journal.ts), gardé par le serveur
+// (`/versions`) ; le localStorage n'en tient que ce qu'il n'a pas encore reçu.
 //
 // Intégration git (si le fichier est suivi — sinon tout se dégrade en silence) :
 // - pseudo-version « HEAD » en tête du sélecteur ‹ ± › (naviguer avant la
@@ -21,6 +23,10 @@ interface ReviewEntry {base?: string; text?: string; baseHash?: string; textHash
 //     notify:      (msg) => ...,        // message furtif barre de statut ("" = effacer)
 //     els:         {tag, prev, next, restore, group?},  // boutons existants de l'hôte
 //     restoreText: async (text) => ..., // réécrit le fichier + met à jour le buffer
+//     createJournal: () => new VersionJournal(), // journal vide, sans réseau
+//     getSaved:    () => "…" | null,    // OPTIONNEL — texte du fichier sur le
+//       disque (null : pas encore lu). Sans lui, le buffer en tient lieu : un
+//       brouillon non enregistré passerait pour une écriture de l'agent.
 //   });
 //   dv.push(before, after, meta) après chaque sauvegarde / rechargement externe
 //   dv.isEquivalent(a, b)     équivalence whitespace adaptée au type de fichier
@@ -50,11 +56,10 @@ const createDiffVersions = function(opts){
   const autoOpenDiff = launchParams.get("diff") === "1";
   const requestedBase = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(launchParams.get("base") || "")
     ? launchParams.get("base") : "";
-  // La base Git (ou le premier `before` pour un fichier non suivi) n'est pas
-  // une intervention. Le journal conserve les paires explicites, sans jamais
-  // reconstruire un `after` depuis le buffer vivant.
-  const INTERVENTIONS = []; // {id,before,after,ts,source,status}
-  const LEGACY_SNAPSHOTS = []; // {text,ts,label} — consultables, exclus de N
+  // Interventions, décisions de la revue, texte de départ, dernier texte connu
+  // du fichier. Le journal conserve les paires avant / après explicites, sans
+  // jamais reconstruire un `after` depuis le buffer vivant.
+  const journal: Journal = opts.createJournal();
   let baseVersion = null; // {before,ts,head?,sha?}
   let shown = false, marks = [];
   let changePts = [], changeAt = 0; // positions {pos, ch} des changements + index courant
@@ -62,17 +67,10 @@ const createDiffVersions = function(opts){
   const curVersion = () => extCmp || baseVersion;
   let headText = null, headSha = "", baseTs = 0; // ts (ms) du commit-base
   let baseGitLocked = false;
-  // Ancre du journal PERSISTÉ : posée à l'init du state serveur et jamais
-  // réécrite. `baseVersion` peut avancer avec le dépôt (nouveau commit
-  // significatif) ; la base du state v2, elle, est immuable — la faire bouger
-  // ferait diverger `serverBaseHash` du serveur → « conflit de base ».
-  let journalBase = null;
-  // Jalon de comparaison posé par l'utilisateur : il déplace la base
-  // D'AFFICHAGE (cumul, ruban, compteur) sans jamais toucher `journalBase`,
-  // l'ancre du state persisté (PIEGES_CONNUS §3b). Rien n'est supprimé.
-  let milestone = null;
+  // `baseVersion` = base D'AFFICHAGE (cumul, ruban, compteur) : elle avance avec
+  // le dépôt et avec les jalons. Le texte de départ du journal
+  // (`journal.anchor`), lui, ne bouge jamais (PIEGES_CONNUS §3b).
   let pendingRebase = null; // avancée de base retenue pendant une vue historique
-  const KEY = "texDiffV1:" + path;
   const GUTTER = "dv-git";
   const SOURCES = new Set(["user-save", "external-reload", "external-merge", "external-conflict", "restore", "legacy"]);
   const STATUSES = new Set(["applied", "pending-conflict"]);
@@ -81,9 +79,11 @@ const createDiffVersions = function(opts){
     try { return crypto.randomUUID().slice(0, 8); }
     catch(e){ return Math.random().toString(36).slice(2, 10); }
   })();
-  let runtimePushes = 0; // empêche le restore asynchrone de doubler une action déjà journalisée
+  let runtimePushes = 0; // empêche le rattrapage à l'ouverture de doubler une action déjà journalisée
 
-  function newId(ts: string|number){ return "dv-" + ts + "-" + idNonce + "-" + (++idSeq); }
+  // Le numéro est complété de zéros : à la même milliseconde, le journal range
+  // les interventions par identifiant.
+  function newId(ts: number){ return "dv-" + ts + "-" + idNonce + "-" + String(++idSeq).padStart(4, "0"); }
   function extension(){
     const name = path.split(/[\\/]/).pop() || "";
     const dot = name.lastIndexOf(".");
@@ -157,8 +157,19 @@ const createDiffVersions = function(opts){
     if(tokens[tokens.length - 1] === "B") tokens.pop();
     return JSON.stringify(tokens);
   }
+  /** Vrai si les deux textes ont les mêmes signes, blancs mis à part. Ne relit
+   * que ce qui les sépare : d'une version à l'autre, quelques lignes. */
+  function sameInk(a: string, b: string){
+    const most = Math.min(a.length, b.length);
+    let head = 0, tail = 0;
+    while(head < most && a.charCodeAt(head) === b.charCodeAt(head)) head++;
+    while(tail < most - head && a.charCodeAt(a.length - 1 - tail) === b.charCodeAt(b.length - 1 - tail)) tail++;
+    const ink = (text: string) => text.slice(head, text.length - tail).replace(/\s+/g, "");
+    return ink(a) === ink(b);
+  }
   function equivalent(a: string, b: string){
     if(a === b) return true;
+    if(!sameInk(a, b)) return false;
     const ext = extension();
     if(ext === "tex" || ext === "ltx") return proseKey(a, "latex") === proseKey(b, "latex");
     if(["md", "markdown", "mdown", "mkd"].includes(ext)) return proseKey(a, "markdown") === proseKey(b, "markdown");
@@ -275,248 +286,88 @@ const createDiffVersions = function(opts){
     document.head.appendChild(st);
   }
 
-  let lastKnown: string = null; // dernier texte de buffer persisté (rattrapage inter-sessions)
-  let serverRevision = 0;
-  let serverBaseHash: string = null;
-  const acknowledgedIds = new Set();
-  // Décisions de revue acquittées par le serveur : id → forme canonique
-  // (baseHash:textHash:accepted). flushWrites n'émet une op `review` que pour
-  // les ids dont la décision a changé depuis le dernier ack (2026-09-11).
-  const acknowledgedReview = new Map();
-  const reviewCanon = (entry: ReviewEntry) => entry.baseHash + ":" + entry.textHash + ":" + (entry.accepted === true ? "1" : "0");
-  const pendingById = new Map();
-  let writeRunning = false, writeAgain = false, persistenceStopped = false;
-  let postTimer: string|number|NodeJS.Timeout = null;
-  function hashText(text: string){
-    // SHA-256 synchrone : permet de figer le snapshot avant le premier await,
-    // donc une intervention arrivée pendant le POST reste dans pendingById.
-    const bytes = new TextEncoder().encode(text);
-    const rotr = (n: number, x: number) => (x >>> n) | (x << (32 - n));
-    const k = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
-    const h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-    const bitLength = bytes.length * 8;
-    const total = Math.ceil((bytes.length + 9) / 64) * 64;
-    const padded = new Uint8Array(total); padded.set(bytes); padded[bytes.length] = 0x80;
-    const view = new DataView(padded.buffer);
-    view.setUint32(total - 8, Math.floor(bitLength / 0x100000000));
-    view.setUint32(total - 4, bitLength >>> 0);
-    const w = new Uint32Array(64);
-    for(let off = 0; off < total; off += 64){
-      for(let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4);
-      for(let i = 16; i < 64; i++){
-        const s0 = rotr(7,w[i-15]) ^ rotr(18,w[i-15]) ^ (w[i-15] >>> 3);
-        const s1 = rotr(17,w[i-2]) ^ rotr(19,w[i-2]) ^ (w[i-2] >>> 10);
-        w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
-      }
-      let [a,b,c,d,e,f,g,hh] = h;
-      for(let i = 0; i < 64; i++){
-        const s1 = rotr(6,e) ^ rotr(11,e) ^ rotr(25,e);
-        const ch = (e & f) ^ (~e & g);
-        const t1 = (hh + s1 + ch + k[i] + w[i]) >>> 0;
-        const s0 = rotr(2,a) ^ rotr(13,a) ^ rotr(22,a);
-        const maj = (a & b) ^ (a & c) ^ (b & c);
-        const t2 = (s0 + maj) >>> 0;
-        hh=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
-      }
-      h[0]=(h[0]+a)>>>0; h[1]=(h[1]+b)>>>0; h[2]=(h[2]+c)>>>0; h[3]=(h[3]+d)>>>0;
-      h[4]=(h[4]+e)>>>0; h[5]=(h[5]+f)>>>0; h[6]=(h[6]+g)>>>0; h[7]=(h[7]+hh)>>>0;
-    }
-    return h.map(value => value.toString(16).padStart(8,"0")).join("");
+  // ---- journal : ce que le serveur n'a pas encore ------------------------
+  // Tout ce qui entre au journal part aussitôt au serveur, et repart jusqu'à
+  // ce qu'il l'ait gardé. En attendant, un brouillon local le tient : une page
+  // rechargée le reprend.
+  const DRAFT_KEY = "texDiffV1:" + path;
+  const RETRY_MS = 5000, RETRY_MAX_MS = 60000;
+  let draftHere: string = null; // dernier brouillon écrit ou repris par cette page
+  let served = true;    // faux : fichier hors du projet, son historique ne vit que le temps de la page
+  let restored = false; // état du serveur reçu
+  let sending = false, failures = 0;
+  let sendTimer: string|number|NodeJS.Timeout = null;
+  /** Reprend le brouillon laissé par une page fermée, ou par une autre vue du
+   * même fichier : le remplacer sans le lire perdrait ses pas. */
+  function takeDraft(){
+    const draft = localStorage.getItem(DRAFT_KEY);
+    if(draft === null || draft === draftHere) return;
+    if(journal.absorbDraft(draft)) draftHere = draft;
+    else localStorage.removeItem(DRAFT_KEY);
   }
-  function compactState(){
-    const texts = {};
-    const put = (text) => { const hash = hashText(text); texts[hash] = text; return hash; };
-    const anchor = journalBase && typeof journalBase.before === "string" ? journalBase : baseVersion;
-    const baseText = anchor && typeof anchor.before === "string"
-      ? anchor.before : (INTERVENTIONS[0]?.before ?? lastKnown ?? "");
-    const baseHash = put(baseText);
-    const interventions = [];
-    for(const it of INTERVENTIONS) interventions.push({id: it.id,
-      fromHash: put(it.before), toHash: put(it.after), ts: it.ts,
-      source: it.source, status: it.status});
-    const legacySnapshots = [];
-    for(const snap of LEGACY_SNAPSHOTS) legacySnapshots.push({hash: put(snap.text),
-      ts: snap.ts, label: snap.label});
-    const currentText = typeof lastKnown === "string" ? lastKnown : liveText();
-    const current = {hash: put(currentText), ts: Date.now()};
-    // Décisions de revue (« Garder »/« Ignorer »/« Tout accepter ») : base
-    // ajustée + texte résultant, par empreinte, textes enregistrés.
-    const review: Record<string, ReviewEntry> = {};
-    const known = new Set(INTERVENTIONS.map(it => it.id));
-    for(const [id, entry] of Object.entries(reviewState)){
-      if(!known.has(id) || !entry || typeof entry.base !== "string" || typeof entry.text !== "string") continue;
-      review[id] = {baseHash: put(entry.base), textHash: put(entry.text),
-        ...(entry.accepted === true ? {accepted: true} : {})};
-    }
-    return {v: 2, path, revision: serverRevision,
-      base: {hash: baseHash, kind: anchor?.head ? "git" : "session",
-        sha: anchor?.sha || "", ts: anchor?.ts},
-      texts, interventions, legacySnapshots, current, review, lastKnown: currentText};
+  function saveDraft(){
+    try{
+      takeDraft();
+      draftHere = journal.draft();
+      if(draftHere === null) localStorage.removeItem(DRAFT_KEY);
+      else localStorage.setItem(DRAFT_KEY, draftHere);
+    }catch(e){ /* brouillon trop lourd pour le navigateur : le serveur le recevra */ }
   }
-  function stopPersistence(message: string){
-    persistenceStopped = true;
-    notify("persistance du diff arrêtée — " + message);
+  function sendIn(delay: number){
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(sendJournal, delay);
   }
-  function materializeServer(data){
-    if(!data || data.v !== 2 || !data.texts) return null;
-    const text = (hash) => typeof data.texts[hash] === "string" ? data.texts[hash] : null;
-    const interventions = [];
-    for(const it of (Array.isArray(data.interventions) ? data.interventions : [])){
-      const before = text(it.fromHash), after = text(it.toHash);
-      if(before === null || after === null) return null;
-      interventions.push({...it, before, after});
-    }
-    const legacySnapshots = [];
-    for(const snap of (Array.isArray(data.legacySnapshots) ? data.legacySnapshots : [])){
-      const value = text(snap.hash); if(value === null) return null;
-      legacySnapshots.push({text: value, ts: snap.ts, label: snap.label});
-    }
-    const last = data.current ? text(data.current.hash) : null;
-    const base = data.base ? text(data.base.hash) : null;
-    const stoneText = data.milestone ? text(data.milestone.hash) : null;
-    // Décisions de revue : résolues en textes. Une décision dont un texte
-    // manquerait est ignorée, jamais fatale (le GC serveur garde les siens).
-    const review: Record<string, ReviewEntry> = {};
-    const rawReview: Record<string, ReviewEntry> = data.review && typeof data.review === "object" && !Array.isArray(data.review) ? data.review : {};
-    for(const [id, entry] of Object.entries(rawReview)){
-      if(!id || !entry || typeof entry !== "object") continue;
-      const baseText = text(entry.baseHash), resultText = text(entry.textHash);
-      if(baseText === null || resultText === null) continue;
-      review[id] = {base: baseText, text: resultText, accepted: entry.accepted === true,
-        baseHash: entry.baseHash, textHash: entry.textHash};
-    }
-    return {v: 2, revision: data.revision || 0, baseHash: data.base?.hash || null,
-      baseText: base, baseMeta: data.base, interventions, legacySnapshots, last, review,
-      // Jalon « Repartir d'ici » : base d'AFFICHAGE, distincte de l'ancre.
-      milestone: stoneText === null ? null : {before: stoneText, ts: Number(data.milestone.ts) || 0}};
+  /** Le journal vient de changer : le faire garder. Avant l'état du serveur, on
+   * lui laisse le temps d'arriver ; ensuite c'est tout de suite, pour qu'un ⌘S
+   * suivi d'un ⌘Q ne soit pas perdu. */
+  function persist(){
+    if(!served) return;
+    saveDraft();
+    sendIn(restored ? 0 : 400);
   }
-  function mergeConflictState(remote, localBaseHash: string){
-    const decoded = materializeServer(remote);
-    if(!decoded){ stopPersistence("état serveur invalide"); return false; }
-    const expectedBase = serverBaseHash || localBaseHash;
-    if(expectedBase && decoded.baseHash && expectedBase !== decoded.baseHash){
-      stopPersistence("conflit de base"); return false;
+  /** Prend l'état du serveur ; ce qu'il n'a pas encore reste au journal. */
+  function adoptState(state){
+    const list = interList(), current = list[navMode]?.id, wasLast = navMode === list.length - 1;
+    if(!journal.absorb(state)) return false;
+    if(current){
+      // L'intervention affichée le reste ; la revue vivante reste la dernière.
+      const now = interList(), at = individualReview && wasLast ? now.length - 1 : now.findIndex(it => it.id === current);
+      if(at >= 0) navMode = at;
     }
-    const localById = new Map(INTERVENTIONS.map(it => [it.id, it]));
-    for(const it of decoded.interventions){
-      const local = localById.get(it.id);
-      if(local && (local.before !== it.before || local.after !== it.after || local.source !== it.source || local.status !== it.status)){
-        stopPersistence("identifiant d'intervention divergent"); return false;
-      }
-      if(!local) INTERVENTIONS.push({...it});
-      acknowledgedIds.add(it.id);
-    }
-    INTERVENTIONS.sort((a,b) => Number(a.ts || 0) - Number(b.ts || 0) || a.id.localeCompare(b.id));
-    // Décisions : ce que le serveur a est acquitté ; les décisions locales
-    // non acquittées repartent à la reprise (union, local gagne sur un id commun).
-    adoptReview(decoded.review, {ack: true, override: false});
-    serverRevision = decoded.revision;
-    serverBaseHash = decoded.baseHash;
+    updateNav();
     return true;
   }
-  // 409 consécutifs fusionnés avant d'abandonner. Deux vues du même fichier
-  // qui enregistrent ensemble peuvent se croiser plusieurs fois : l'autre vue
-  // réécrit entre la fusion et la reprise. Un seul essai arrêtait la
-  // persistance de toute la session sur un simple croisement (2026-10-18).
-  const REVISION_CONFLICT_RETRIES = 4;
-  async function flushWrites(conflicts = 0){
-    if(persistenceStopped) return;
-    if(writeRunning){ writeAgain = true; return; }
-    writeRunning = true;
+  async function sendJournal(){
+    if(sending || !served) return;
+    sending = true;
     try{
-      const snapshot = compactState();
-      try{ localStorage.setItem(KEY, JSON.stringify(snapshot)); }
-      catch(e){ notify("historique local trop volumineux — persistance serveur maintenue"); }
-      const ops = [];
-      // Textes que le serveur tient déjà et ne ramasse jamais : ceux des
-      // interventions et décisions acquittées, plus la base. `current` en est
-      // exclu (remplacé par set-current, il peut être ramassé). Ne pas les
-      // renvoyer : « Tout accepter » sur 189 interventions × 17 Ko faisait
-      // 3,2 Mo, au-delà de la limite de corps du serveur (413) — les décisions
-      // restaient locales et toute persistance suivante échouait (2026-09-11).
-      const known = new Set(serverBaseHash ? [serverBaseHash] : []);
-      for(const it of snapshot.interventions) if(acknowledgedIds.has(it.id)){ known.add(it.fromHash); known.add(it.toHash); }
-      for(const canonical of acknowledgedReview.values()){
-        const [baseHash, textHash] = canonical.split(":");
-        known.add(baseHash); known.add(textHash);
-      }
-      const textsFor = (...hashes: string[]) => {
-        const out = {};
-        for(const hash of hashes){
-          if(known.has(hash) || typeof snapshot.texts[hash] !== "string") continue;
-          out[hash] = snapshot.texts[hash];
-          known.add(hash); // une fois dans ce lot, inutile de le répéter
+      let conflicts = 0;
+      for(let batch = journal.batch(); batch; batch = journal.batch()){
+        const response = await fetch("/versions", {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({path, expectedRevision: journal.revision, ops: batch.ops})});
+        const reply = await response.json().catch(() => null);
+        if(reply?.ok && Number.isInteger(reply.revision)){
+          journal.acknowledge(batch, reply.revision);
+          conflicts = 0;
+          saveDraft();
         }
-        return out;
-      };
-      if(!serverBaseHash){
-        ops.push({type: "init", base: snapshot.base,
-          current: snapshot.current, legacySnapshots: snapshot.legacySnapshots, texts: snapshot.texts});
-        for(const hash of Object.keys(snapshot.texts)) known.add(hash);
+        // Une autre vue du même fichier a écrit entre-temps : on repart de là.
+        else if(reply?.error === "revision-conflict" && ++conflicts <= 4 && adoptState(reply.state)) continue;
+        // Textes que le serveur n'a plus : ils repartent avec l'envoi.
+        else if(reply?.error === "missing-texts" && journal.resend(reply.hashes)) continue;
+        // Refusé pour de bon : l'élément en cause est mis de côté, la suite passe.
+        else if(response.status === 400 || response.status === 413){
+          if(journal.refuse(batch)) notify("version non enregistrée dans l'historique : refusée par le serveur");
+        }
+        else throw new Error(reply?.error || "HTTP " + response.status);
       }
-      for(const it of snapshot.interventions){
-        if(acknowledgedIds.has(it.id)) continue;
-        const full = INTERVENTIONS.find(candidate => candidate.id === it.id);
-        if(!full) continue;
-        pendingById.set(it.id, full);
-        ops.push({type: "append", intervention: it, current: snapshot.current,
-          texts: textsFor(it.fromHash, it.toHash)});
-      }
-      if(!ops.length) ops.push({type: "set-current", current: snapshot.current,
-        texts: textsFor(snapshot.current.hash)});
-      // Décisions de revue changées depuis le dernier ack (ou retirées).
-      const reviewBatch = [];
-      for(const [id, entry] of Object.entries(snapshot.review || {})){
-        const canonical = reviewCanon(entry);
-        if(acknowledgedReview.get(id) === canonical) continue;
-        reviewBatch.push({id, canonical, op: {type: "review", id, review: entry,
-          texts: textsFor(entry.baseHash, entry.textHash)}});
-      }
-      for(const id of acknowledgedReview.keys()){
-        if(snapshot.review && snapshot.review[id]) continue;
-        // Une décision serveur sur une intervention inconnue ici n'est pas une
-        // annulation locale : ne pas la retirer.
-        if(!INTERVENTIONS.some(it => it.id === id)) continue;
-        reviewBatch.push({id, canonical: null, op: {type: "review", id, review: null, texts: {}}});
-      }
-      for(const item of reviewBatch) ops.push(item.op);
-      const response = await fetch("/versions", {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({path, expectedRevision: serverRevision, ops})});
-      const body = await response.json();
-      if(response.status === 409 || body?.error === "revision-conflict"){
-        if(conflicts >= REVISION_CONFLICT_RETRIES || !mergeConflictState(body.state, snapshot.base.hash)){ if(!persistenceStopped) stopPersistence("conflit de révision répété"); return; }
-        writeRunning = false;
-        await flushWrites(conflicts + 1);
-        return;
-      }
-      if(!body?.ok || !Number.isInteger(body.revision)) throw new Error(body?.error || "ack invalide");
-      serverRevision = body.revision;
-      serverBaseHash = snapshot.base.hash;
-      for(const op of ops) if(op.type === "append"){
-        acknowledgedIds.add(op.intervention.id); pendingById.delete(op.intervention.id);
-      }
-      for(const item of reviewBatch){
-        if(item.canonical === null) acknowledgedReview.delete(item.id);
-        else acknowledgedReview.set(item.id, item.canonical);
-      }
+      if(failures > 1) notify("");
+      failures = 0;
     }catch(e){
-      notify("échec de persistance du diff — nouvelle tentative à la prochaine modification");
-    }finally{
-      writeRunning = false;
-      if(writeAgain){ writeAgain = false; await flushWrites(); }
-    }
-  }
-  function persist(afterText?: string){
-    if(typeof afterText === "string") lastKnown = afterText;
-    clearTimeout(postTimer);
-    postTimer = setTimeout(() => { flushWrites(); }, 400);
+      // Une coupure brève se rattrape sans rien dire.
+      if(++failures === 2) notify("historique des versions non enregistré, nouvel essai en cours");
+      sendIn(Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS));
+    }finally{ sending = false; }
   }
   function arm(){
     if(els.group) els.group.style.display = "";
@@ -649,7 +500,7 @@ const createDiffVersions = function(opts){
   }
   let diffWorker: Worker = null, workerFailed = false, renderRequestId = 0, renderTimer: string|number|NodeJS.Timeout = null;
   const LOCAL_WORD_LIMIT = 12000;
-  const renderCache = new Map();
+  const renderCache = []; // {before, after, parts, coarse}, du plus ancien au plus récent
   function workerUrl(){
     let url = "/.fig_thumbs/diff_worker.js";
     try{ const token = new URLSearchParams(location.search).get("token"); if(token) url += "?token=" + encodeURIComponent(token); }catch(e){}
@@ -662,10 +513,6 @@ const createDiffVersions = function(opts){
       diffWorker.onerror = () => { workerFailed = true; try{ diffWorker.terminate(); }catch(e){} diffWorker = null; };
     }catch(e){ workerFailed = true; diffWorker = null; }
     return diffWorker;
-  }
-  function cacheParts(key: string, value){
-    renderCache.set(key, value);
-    while(renderCache.size > 8) renderCache.delete(renderCache.keys().next().value);
   }
   function lineFallback(before, after, isCurrent, done){
     const splitLines = (text: string|string[], callback) => {
@@ -780,17 +627,16 @@ const createDiffVersions = function(opts){
       nativeShown = true;
     }
     const wsn = (s) => s.replace(/\s+/g, " ").trim();
-    const key = hashText(v.before) + ":" + hashText(after);
     const requestId = ++renderRequestId;
     if(diffWorker){ try{ diffWorker.terminate(); }catch(e){} diffWorker = null; }
+    const cached = renderCache.find(entry => entry.before === v.before && entry.after === after);
     const apply = (parts, coarse = false, warning = "") => {
       if(requestId !== renderRequestId || !shown || curVersion() !== v || cm.getValue() !== after) return;
-      cacheParts(key, {parts, coarse});
+      if(!cached && renderCache.push({before: v.before, after, parts, coarse}) > 8) renderCache.shift();
       reviewWords = coarse ? null : wordStats(parts);
       if(nativeShown){ publishMarks(computeSrcMarks(parts, after)); updateNav(); return; }
       applyRender(v, cm, after, parts, coarse, warning, navigate);
     };
-    const cached = renderCache.get(key);
     if(cached){ apply(cached.parts, cached.coarse); return; }
     if(wsn(v.before) === wsn(after)){ apply([], false); return; }
     clearTimeout(renderTimer);
@@ -958,31 +804,12 @@ const createDiffVersions = function(opts){
   let navMeta: HTMLSpanElement = null;
   let reviewWords: {added: number; removed: number} | null = null;
   let reviewBusy = false;
-  const reviewKey = "texReviewV1:" + path;
-  let reviewState: Record<string, ReviewEntry> = {};
-  try{ const saved: Record<string, ReviewEntry> = JSON.parse(localStorage.getItem(reviewKey) || "{}"); if(saved && typeof saved === "object" && !Array.isArray(saved)) for(const [id,value] of Object.entries(saved)){if(value && typeof value.base === "string" && typeof value.text === "string") reviewState[id] = value;} }catch(e){}
-  let reviewUndo = null;
-  function saveReviewState(){try{localStorage.setItem(reviewKey, JSON.stringify(reviewState));}catch(e){notify("Décision conservée pour cette session seulement");}}
-  /** Reconstruit `reviewState` depuis des décisions matérialisées
-   * (`materializeServer(...).review`). `ack` : les marquer acquittées par le
-   * serveur ; `override` : le serveur fait foi sur un id déjà connu (chargement),
-   * sinon la décision locale non acquittée est conservée et repartira (409). */
-  function adoptReview(review: Record<string, ReviewEntry>, {ack = false, override = false} = {}){
-    if(!review || typeof review !== "object") return false;
-    let changed = false;
-    for(const [id, entry] of Object.entries(review)){
-      if(!id || !entry || typeof entry.base !== "string" || typeof entry.text !== "string") continue;
-      if(ack && typeof entry.baseHash === "string" && typeof entry.textHash === "string")
-        acknowledgedReview.set(id, reviewCanon(entry));
-      const local = reviewState[id];
-      if(local && !override) continue;
-      const next = {base: entry.base, text: entry.text, ...(entry.accepted === true ? {accepted: true} : {})};
-      if(local && local.base === next.base && local.text === next.text && (local.accepted === true) === (next.accepted === true)) continue;
-      reviewState[id] = next;
-      changed = true;
-    }
-    if(changed) saveReviewState();
-    return changed;
+  interface Decided {id: string; previous: {base: string; text: string; accepted: boolean} | null}
+  let reviewUndo: Decided & {kind: string; text: string; result: string; others: Decided[]} = null;
+  /** Décision d'avant, textes en main : le journal ne garde que ce qu'il cite. */
+  function decidedBefore(id: string): Decided {
+    const choice = journal.decision(id);
+    return {id, previous: choice && {base: choice.base, text: choice.text, accepted: choice.accepted}};
   }
   // ---- Annulation transitoire (toast dans le volet éditeur) ----
   let undoHost: { appendChild: (arg0: HTMLButtonElement) => void; } = null;
@@ -1024,15 +851,15 @@ const createDiffVersions = function(opts){
   }
   /** Qui a écrit quoi dans la revue cumulée : `base` face à `live`. `last` :
    * décision que l'on s'apprête à enregistrer. Null sans écriture d'agent. */
-  function reviewAuthors(span, base: string, live: string, last = null){
+  function reviewAuthors(span: JournalStep[] | null, base: string, live: string, last = null){
     if(typeof opts.readReview !== "function" || !span) return null;
     // L'éditeur lit tout en fins de ligne simples ; le disque, pas toujours.
     const lf = (text) => text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
     const writes = [], decided = [];
-    const decide = (state) => { if(typeof state?.base === "string" && typeof state.text === "string") decided.push({after: writes.length - 1, base: lf(state.base), text: lf(state.text)}); };
+    const decide = (choice: {base: string; text: string} | null) => { if(choice) decided.push({after: writes.length - 1, base: lf(choice.base), text: lf(choice.text)}); };
     for(const it of span){
       if(AGENT_SOURCES.has(it.source)) writes.push({before: lf(it.before), after: lf(it.after)});
-      decide(reviewState[it.id]);
+      decide(journal.decision(it.id));
     }
     decide(last);
     try{ return opts.readReview({writes, decided, base: lf(base), live: lf(live)}); }
@@ -1051,32 +878,32 @@ const createDiffVersions = function(opts){
       if(out?.agent) decision = {...decision, text: out.text, base: out.base, kept: out.kept};
     }
     reviewBusy = true; cm.setOption("readOnly", true); updateNav();
-    const oldState = reviewState[it.id];
+    const before = decidedBefore(it.id);
     // Plus aucun bloc après cette décision : l'intervention est entièrement
     // décidée et quitte l'historique (comme « Tout accepter »).
     let completed = false;
     try{
       if(decision.kind === "reject" && (!restoreText || !await restoreText(decision.text))){notify("Refus non enregistré : le fichier a changé ou la sauvegarde a échoué");return;}
       if(cm.getValue() !== decision.current && cm.getValue() !== decision.text){notify("Le document a changé pendant la décision");return;}
-      reviewUndo = {id: it.id, previous: oldState, text: decision.current, result: decision.text, kind: decision.kind};
+      if(decision.kind === "reject") journal.setCurrent(decision.text, Date.now());
+      reviewUndo = {...before, text: decision.current, result: decision.text, kind: decision.kind, others: []};
       if(cm.getValue() !== decision.text) cm.setValue(decision.text);
       // Fini aussi quand il ne reste que des passages de l'auteur : ses propres
       // phrases ne sont pas à accepter.
       completed = equivalent(liveText(), decision.base)
         || reviewAuthors(span, decision.base, decision.text, decision)?.agentLeft() === false;
-      reviewState[it.id] = {base: decision.base, text: decision.text, ...(completed ? {accepted: true} : {})};
+      journal.decide(it.id, {base: decision.base, text: decision.text, accepted: completed});
       // Revue cumulée entièrement décidée : chaque passage d'agent qu'elle
       // couvrait est décidé avec elle (annulable avec la décision).
       if(completed && span){
-        reviewUndo.others = [];
         for(const other of span){
           if(other.id === it.id) continue;
-          reviewUndo.others.push({id: other.id, previous: reviewState[other.id]});
-          reviewState[other.id] = {base: other.after, text: other.after, accepted: true};
+          reviewUndo.others.push(decidedBefore(other.id));
+          journal.accept(other);
         }
       }
       extCmp = {...extCmp, before: decision.base};
-      saveReviewState();persist(decision.text);
+      persist();
       if(!completed){
         render();
         notify(decision.kind === "accept" ? "Passage accepté" : decision.kept ? "Passage refusé, ton texte est gardé" : "Passage refusé");
@@ -1098,9 +925,9 @@ const createDiffVersions = function(opts){
       const prev = remaining[remaining.length - 1];
       const seeded = transplantAcceptedInto(prev, it);
       if(seeded !== null){
-        reviewUndo.seeded = {id: prev.id, previous: reviewState[prev.id]};
-        reviewState[prev.id] = {base: seeded, text: liveText()};
-        saveReviewState(); persist();
+        reviewUndo.others.push(decidedBefore(prev.id));
+        journal.decide(prev.id, {base: seeded, text: liveText()});
+        persist();
       }
       showStep(remaining.length - 1);
     } else {
@@ -1115,10 +942,9 @@ const createDiffVersions = function(opts){
    * Applique le delta accepté (done.before → texte vivant) sur la base de
    * `prev` — contexte d'une ligne, sans tolérance. Chevauchement ou échec :
    * null, la base reste telle quelle (les blocs réapparaissent, rien n'est perdu). */
-  function transplantAcceptedInto(prev, done){
+  function transplantAcceptedInto(prev: JournalStep, done: JournalStep){
     const live = liveText();
-    const target = reviewState[prev.id]?.base ?? prev.before;
-    if(typeof target !== "string" || typeof done.before !== "string" || typeof live !== "string") return null;
+    const target = journal.decision(prev.id)?.base ?? prev.before;
     let patched: string | false = false;
     try{
       const patch = Diff.structuredPatch(path, path, done.before, live, undefined, undefined, {context: 1});
@@ -1137,12 +963,11 @@ const createDiffVersions = function(opts){
       try{
         if(undo.kind === "reject" && !await restoreText(undo.text)){notify("Annulation non enregistrée : le fichier a changé");return;}
         cm.setValue(undo.text);
-        if(undo.previous) reviewState[undo.id] = undo.previous;else delete reviewState[undo.id];
-        // Base transplantée dans l'intervention précédente à la clôture : rendue aussi.
-        if(undo.seeded){ if(undo.seeded.previous) reviewState[undo.seeded.id] = undo.seeded.previous; else delete reviewState[undo.seeded.id]; }
-        // Passages d'agent décidés avec la revue cumulée : rendus aussi.
-        for(const other of undo.others || []){ if(other.previous) reviewState[other.id] = other.previous; else delete reviewState[other.id]; }
-        saveReviewState();persist(undo.text);reviewUndo = null;hideUndo();
+        if(undo.kind === "reject") journal.setCurrent(undo.text, Date.now());
+        // Passages d'agent décidés avec la revue cumulée, et base transplantée
+        // dans l'intervention précédente à la clôture : rendus aussi.
+        for(const {id, previous} of [undo, ...undo.others]) journal.decide(id, previous);
+        persist();reviewUndo = null;hideUndo();
       }catch(e){notify("Annulation non enregistrée : sauvegarde indisponible");return;}finally{reviewBusy = false;cm.setOption("readOnly", !!tt);}
       showStep(interList().findIndex(it=>it.id === undo.id));
     };
@@ -1159,8 +984,8 @@ const createDiffVersions = function(opts){
       const list=interList().filter(it=>it.status!=="pending-conflict");
       if(!list.length)return;
       ttExit();
-      for(const it of list)reviewState[it.id]={base:it.to,text:it.to,accepted:true};
-      saveReviewState();persist();reviewUndo=null;
+      for(const it of list)journal.accept(it);
+      persist();reviewUndo=null;
       toggle(false);navMode=-1;extCmp=null;clearMarks();updateNav();
       hideUndo();
       notify(`${list.length} intervention${list.length>1?"s":""} acceptée${list.length>1?"s":""}`);
@@ -1243,13 +1068,10 @@ const createDiffVersions = function(opts){
   function liveText(){ return tt ? tt.realText : getCm().getValue(); }
   // Le compteur vient uniquement du journal explicite. `before` et `after`
   // appartiennent à la même entrée; le buffer vivant ne complète jamais une paire.
-  function interList(){
-    const cm = getCm();
-    if(!cm) return [];
-    const real = liveText();
-    return INTERVENTIONS
-      .filter(it => individualReview ? !reviewState[it.id]?.accepted : (!baseTs || it.ts == null || it.ts >= baseTs))
-      .map(it => ({...it, from: it.before, to: it.after, live: real === it.after}));
+  function interList(): JournalStep[] {
+    if(!getCm()) return [];
+    return journal.steps.filter(it => individualReview ? !journal.decision(it.id)?.accepted
+      : (!baseTs || it.ts == null || it.ts >= baseTs));
   }
   function interventionLabel(it: { status: string; source: string; }){
     if(!it) return "";
@@ -1260,24 +1082,24 @@ const createDiffVersions = function(opts){
   }
   // ---- ampleur d'une intervention (hauteur des traits du ruban) -----------
   // PAS un `Diff.diffLines` : 137 interventions × un document entier coûtent
-  // des secondes au premier dessin. Rognage préfixe/suffixe sur les lignes —
-  // exact pour une édition contiguë (le cas courant), majorant sinon, et O(n).
+  // des secondes au premier dessin. Le journal rend les seules lignes qui
+  // séparent les deux textes ; on en rogne le début et la fin communs — exact
+  // pour une édition contiguë (le cas courant), majorant sinon.
   // Mémoïsé par id : une intervention est immuable une fois journalisée.
-  const CHURN = new Map();
-  function churnOf(it){
-    if(!it || typeof it.before !== "string" || typeof it.after !== "string") return {added: 0, removed: 0};
+  const CHURN = new Map<string, {added: number; removed: number}>();
+  function churnOf(it: JournalStep){
     const hit = CHURN.get(it.id);
     if(hit) return hit;
-    const a = it.before.split("\n"), b = it.after.split("\n");
+    const [a, b] = journal.gap(it).map(text => text.split("\n"));
     const max = Math.min(a.length, b.length);
     let head = 0;
     while(head < max && a[head] === b[head]) head++;
     let tail = 0;
     while(tail < max - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-    const out = {added: Math.max(0, b.length - head - tail), removed: Math.max(0, a.length - head - tail)};
+    const out = {added: b.length - head - tail, removed: a.length - head - tail};
     // Retouche à l'intérieur d'une ligne : les deux comptes tombent à 0 alors
     // que quelque chose a bien changé. Un trait minimal vaut mieux qu'un trou.
-    if(!out.added && !out.removed && it.before !== it.after) out.added = 1;
+    if(!out.added && !out.removed) out.added = 1;
     CHURN.set(it.id, out);
     return out;
   }
@@ -1305,17 +1127,17 @@ const createDiffVersions = function(opts){
   /** Interventions encore à décider depuis la première écriture d'agent non
    * décidée (les retouches de l'auteur intercalées en font partie), ou null
    * s'il n'y en a pas — la revue retombe alors sur la dernière intervention seule. */
-  function pendingAgentSpan(list){
+  function pendingAgentSpan(list: JournalStep[]){
     const first = list.findIndex(it => AGENT_SOURCES.has(it.source) && it.status !== "pending-conflict");
     return first < 0 ? null : list.slice(first).filter(it => it.status !== "pending-conflict");
   }
   /** Base de la revue cumulée : la dernière base ajustée par une décision
    * (elle porte déjà tout ce qui a été accepté avant elle), sinon le texte
    * d'avant la première écriture d'agent. */
-  function pendingBase(span){
+  function pendingBase(span: JournalStep[]){
     for(let k = span.length - 1; k >= 0; k--){
-      const state = reviewState[span[k].id];
-      if(state && typeof state.base === "string") return state.base;
+      const choice = journal.decision(span[k].id);
+      if(choice) return choice.base;
     }
     return span[0].before;
   }
@@ -1326,7 +1148,8 @@ const createDiffVersions = function(opts){
     const list = interList();
     if(!list.length) return;
     j = Math.max(0, Math.min(list.length - 1, j));
-    let it = list[j];
+    const it = list[j];
+    let from: string, to: string, live: boolean;
     // Dernière intervention : elle se compare TOUJOURS au texte vivant, jamais
     // à un état historique — les retouches de l'auteur depuis le passage de
     // l'agent font partie de ce qu'il veut voir, et rien n'est remplacé dans
@@ -1335,22 +1158,23 @@ const createDiffVersions = function(opts){
     // la comparaison muette dès la première lettre tapée après l'intervention
     // (Thierry 2026-09-10, methods_en.tex 29/29).
     if(individualReview && j === list.length - 1){
-      const state = reviewState[it.id];
       // Diff unifié (Thierry 2026-10-18) : les modifications de TOUS les
       // passages d'agent pas encore décidés se voient et se décident ici,
       // ensemble — plus d'intervention antérieure en lecture seule.
       const span = pendingAgentSpan(list);
-      it = {...it, from: span ? pendingBase(span) : state ? state.base : it.before, to: liveText(), live: true};
+      from = pendingBase(span || [it]); to = liveText(); live = true;
+    } else {
+      from = it.before; to = it.after; live = liveText() === to;
     }
     navMode = j;
     const cm = getCm();
-    if(it.live) ttExit();
+    if(live) ttExit();
     else {
       if(!tt) tt = {realText: cm.getValue()};
-      cm.setValue(it.to);   // état APRÈS l'intervention j (origin setValue : pas de dirty)
+      cm.setValue(to);   // état APRÈS l'intervention j (origin setValue : pas de dirty)
     }
     if(individualReview){ shown = true; els.tag.classList.add("on"); els.tag.setAttribute("aria-pressed", "true"); cm.setOption("readOnly", !!tt); }
-    extCmp = {before: it.from,
+    extCmp = {before: from,
       label: "intervention " + (j + 1) + "/" + list.length + " · " + interventionLabel(it)};
     render({navigate});
   }
@@ -1776,39 +1600,20 @@ const createDiffVersions = function(opts){
     }
   }
   /** Pose le jalon comme base d'affichage : cumul, ruban et compteur repartent
-   * de là. `journalBase` (ancre persistée) n'est PAS touchée. */
-  function applyMilestone(stone){
-    baseVersion = {before: stone.before, ts: stone.ts, head: false, sha: "", stone: true};
+   * de là. Le texte de départ du journal n'est PAS touché. */
+  function applyMilestone(stone: {text: string; ts: number | null}){
+    baseVersion = {before: stone.text, ts: stone.ts, head: false, sha: "", stone: true};
     baseTs = Number(stone.ts) || 0;
     baseGitLocked = false;
   }
   /** « Repartir d'ici » : l'état courant devient la base de comparaison. */
-  async function setMilestone(){
-    const text = liveText();
-    if(typeof text !== "string") return false;
-    const stone = {before: text, ts: Date.now()};
-    const hash = hashText(text);
-    try{
-      const response = await fetch("/versions", {method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({path, expectedRevision: serverRevision, ops: [{
-          type: "milestone",
-          milestone: {hash, ts: stone.ts},
-          current: {hash, ts: stone.ts},
-          texts: {[hash]: text},
-        }]})});
-      const body = await response.json();
-      if(!body?.ok || !Number.isInteger(body.revision)) throw new Error(body?.error || "refus du serveur");
-      serverRevision = body.revision;
-    }catch(e){
-      notify("jalon non enregistré — réessaie");
-      return false;
-    }
-    milestone = stone;
+  function setMilestone(){
+    const stone = {text: liveText(), ts: Date.now()};
+    journal.setMilestone(stone.text, stone.ts);
+    persist();
     applyMilestone(stone);
     updateNav();
     if(shown) render();
-    return true;
   }
 
   function normalizeMeta(meta: { source: string; status: string; }){
@@ -1816,20 +1621,12 @@ const createDiffVersions = function(opts){
     const status = meta && STATUSES.has(meta.status) ? meta.status : "applied";
     return {source, status};
   }
-  function record(before: string, after: string, meta, ts?, id?: undefined){
-    if(typeof before !== "string" || typeof after !== "string" || before === after || equivalent(before, after)) return null;
-    const parsedTs = Number(ts);
-    const storedTs = ts === null ? null
-      : Number.isFinite(parsedTs) ? parsedTs
-      : ts === undefined ? Date.now() : null;
-    const idTime = storedTs === null ? Date.now() : storedTs;
-    const normalized = normalizeMeta(meta);
-    const intervention = {id: typeof id === "string" && id ? id : newId(idTime), before, after, ts: storedTs,
-      source: normalized.source, status: normalized.status};
-    INTERVENTIONS.push(intervention);
-    if(!baseVersion) baseVersion = {before, ts: storedTs, head: false, sha: ""};
-    if(!journalBase) journalBase = {before, ts: storedTs, head: false, sha: ""};
-    return intervention;
+  function record(before: string, after: string, meta){
+    if(typeof before !== "string" || typeof after !== "string" || equivalent(before, after)) return null;
+    const ts = Date.now();
+    if(!baseVersion) baseVersion = {before, ts, head: false, sha: ""};
+    journal.anchorAt(before, {ts});
+    return journal.record({id: newId(ts), before, after, ts, ...normalizeMeta(meta)});
   }
   function push(before, after, meta: { source: string; }){
     // une écriture arrive pendant une vue historique : revenir au présent
@@ -1839,6 +1636,9 @@ const createDiffVersions = function(opts){
     // Task 3 rendra chaque source externe explicite dans les deux éditeurs.
     if(!record(before, after, meta)) return;
     runtimePushes++;
+    // Une fusion laisse le buffer modifié : le fichier, lui, porte la version
+    // de l'agent.
+    journal.setCurrent(meta?.source === "external-merge" ? savedText() ?? after : after, Date.now());
     // Cible par défaut du ± : la BASE (HEAD ou 1ʳᵉ snapshot de session) — un
     // diff CUMULATIF, comme la gouttière. Sauter sur la version fraîchement
     // créée (« depuis la dernière sauvegarde ») donnait un diff minuscule ou
@@ -1846,7 +1646,7 @@ const createDiffVersions = function(opts){
     // sélection sous les yeux de l'utilisateur (mais render() rafraîchit les
     // marques contre le buffer courant → le cumul grossit quand même).
     arm();
-    persist(liveText());
+    persist();
     // Les sauvegardes utilisateur arment Diff sans l'ouvrir : l'activer à
     // chaque sauvegarde bloquerait la frappe en silence. Une écriture externe
     // (passage d'agent) ouvre la revue, mais SANS navigation : le rechargement
@@ -1886,15 +1686,11 @@ const createDiffVersions = function(opts){
     stoneBtn.title = "Repartir d'ici — poser une nouvelle base de comparaison";
     stoneBtn.setAttribute("aria-label", "Repartir d'ici");
     stoneBtn.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 2.2v11.6"/><path d="M3.4 3.2h8.2l-1.8 2.4 1.8 2.4H3.4"/></svg>';
-    stoneBtn.onclick = async () => {
-      stoneBtn.disabled = true;
-      const ok = await setMilestone();
-      stoneBtn.disabled = false;
-      if(ok){
-        stoneBtn.classList.add("on");
-        setTimeout(() => stoneBtn && stoneBtn.classList.remove("on"), 1600);
-        notify("base posée — l'historique reste accessible");
-      }
+    stoneBtn.onclick = () => {
+      setMilestone();
+      stoneBtn.classList.add("on");
+      setTimeout(() => stoneBtn && stoneBtn.classList.remove("on"), 1600);
+      notify("base posée — l'historique reste accessible");
     };
     els.group.appendChild(stoneBtn);
 
@@ -2046,7 +1842,7 @@ const createDiffVersions = function(opts){
   function displayedText(){
     if(navMode >= 0){
       const item = interList()[navMode];
-      return item ? item.to : null;
+      return item ? item.after : null;
     }
     if(extCmp && typeof extCmp.before === "string") return extCmp.before;
     return liveText(); // vue « tout » : le buffer courant est la cible
@@ -2066,10 +1862,9 @@ const createDiffVersions = function(opts){
       notify("restauration refusée — le fichier et l'historique sont inchangés");
       return false;
     }
-    const intervention = record(before, target, {source: "restore", status: "applied"});
-    if(intervention){ runtimePushes++; pendingById.set(intervention.id, intervention); }
-    lastKnown = target;
-    persist(target);
+    if(record(before, target, {source: "restore", status: "applied"})) runtimePushes++;
+    journal.setCurrent(target, Date.now());
+    persist();
     toggle(false);
     notify("fichier rétabli" + (label ? " à " + label : "") + " — le dépôt n'est pas touché");
     fetchHead().then(refreshGutter);
@@ -2119,13 +1914,13 @@ const createDiffVersions = function(opts){
       const list = histPop.querySelector<HTMLElement>("#dvHistList");
       const rows = [];
       // Interventions de session et snapshots v1 orphelins, plus récents d'abord.
-      for(let i = INTERVENTIONS.length - 1; i >= 0; i--){
-        const it = INTERVENTIONS[i];
+      for(let i = journal.steps.length - 1; i >= 0; i--){
+        const it = journal.steps[i];
         rows.push({label: "intervention " + (i + 1),
           msg: interventionLabel(it), sha: "—", ts: it.ts ? it.ts / 1000 : 0, text: () => it.before});
       }
-      for(let i = LEGACY_SNAPSHOTS.length - 1; i >= 0; i--){
-        const snap = LEGACY_SNAPSHOTS[i];
+      for(let i = journal.snapshots.length - 1; i >= 0; i--){
+        const snap = journal.snapshots[i];
         rows.push({label: snap.label, msg: snap.label, sha: "—",
           ts: snap.ts ? snap.ts / 1000 : 0, text: () => snap.text});
       }
@@ -2327,9 +2122,9 @@ const createDiffVersions = function(opts){
     }catch(e){ fallback(); }
   }
   // Avancer la base du ± et du ruban sur un nouveau commit significatif.
-  // L'ancre du journal persisté (`journalBase`) ne bouge PAS : les
-  // interventions restent dans l'historique, elles sortent seulement du cumul
-  // « tout » (filtre `baseTs` de interList).
+  // Le texte de départ du journal ne bouge PAS : les interventions restent
+  // dans l'historique, elles sortent seulement du cumul « tout » (filtre
+  // `baseTs` de interList).
   function applyGitBase(next){
     const wasCount = interList().length;
     baseVersion = {before: next.text, ts: null, head: true, sha: next.sha};
@@ -2373,7 +2168,7 @@ const createDiffVersions = function(opts){
       if(!baseGitLocked){
         baseTs = (Number(j.ts) || 0) * 1000; // première base Git de la session
         baseVersion = {before: j.text, ts: null, head: true, sha: headSha};
-        if(!journalBase) journalBase = {...baseVersion};
+        journal.anchorAt(j.text, {kind: "git", sha: headSha});
         baseGitLocked = true;
         arm();
         if(shown) render();
@@ -2448,294 +2243,58 @@ const createDiffVersions = function(opts){
     }
   }, true);
 
-  // Relecture v2 déterministe, avec migration des snapshots v1 encore présents
-  // dans localStorage ou renvoyés par une ancienne galerie.
-  function addV2(data){
-    const durable = materializeServer(data);
-    if(durable){
-      data = durable;
-      serverRevision = durable.revision;
-      serverBaseHash = durable.baseHash;
-      if(typeof durable.baseText === "string"){
-        journalBase = {before: durable.baseText, ts: durable.baseMeta?.ts ?? null,
-          head: durable.baseMeta?.kind === "git", sha: durable.baseMeta?.sha || ""};
-        if(!baseGitLocked) baseVersion = {...journalBase};
-      }
-      for(const it of durable.interventions) acknowledgedIds.add(it.id);
-      // Décisions de revue journalisées : reconstruites ici (repli local ou
-      // serveur) ; restoreVersions fait ensuite gagner le serveur et l'acquitte.
-      adoptReview(durable.review, {ack: false, override: false});
-    }
-    let added = 0;
-    for(const it of (Array.isArray(data.interventions) ? data.interventions : [])){
-      if(!it || typeof it.before !== "string" || typeof it.after !== "string") continue;
-      if(typeof it.id === "string" && INTERVENTIONS.some(existing => existing.id === it.id)) continue;
-      if(record(it.before, it.after, {source: it.source, status: it.status}, it.ts, it.id)) added++;
-    }
-    let legacyAdded = 0;
-    for(const snap of (Array.isArray(data.legacySnapshots) ? data.legacySnapshots : [])){
-      if(!snap || typeof snap.text !== "string") continue;
-      const parsedTs = Number(snap.ts);
-      const normalized = {text: snap.text,
-        ts: snap.ts === null || !Number.isFinite(parsedTs) ? null : parsedTs,
-        label: typeof snap.label === "string" ? snap.label : "snapshot legacy"};
-      if(LEGACY_SNAPSHOTS.some(existing => existing.text === normalized.text
-          && existing.ts === normalized.ts && existing.label === normalized.label)) continue;
-      LEGACY_SNAPSHOTS.push(normalized);
-      legacyAdded++;
-    }
-    if(typeof data.last === "string") lastKnown = data.last;
-    else if(typeof data.lastKnown === "string") lastKnown = data.lastKnown;
-    if(added || legacyAdded) arm();
-    return added + legacyAdded;
+  /** Texte du fichier sur le disque ; `null` tant qu'il n'est pas lu. */
+  function savedText(): string | null {
+    return typeof opts.getSaved === "function" ? opts.getSaved() : getCm()?.getValue() ?? null;
   }
-  function timelineStamp(data){
-    const items = Array.isArray(data && data.interventions) ? data.interventions : [];
-    if(!items.length) return {kind: "empty", value: -Infinity};
-    const values = [];
-    for(const it of items){
-      if(!it || it.ts === null || !Number.isFinite(Number(it.ts))) return {kind: "unknown", value: null};
-      values.push(Number(it.ts));
-    }
-    return {kind: "known", value: Math.max(...values)};
-  }
-  function localOwnsLast(localData, serverData){
-    const localStamp = timelineStamp(localData), serverStamp = timelineStamp(serverData);
-    if(localStamp.kind === "empty" && serverStamp.kind !== "empty") return false;
-    if(serverStamp.kind === "empty" && localStamp.kind !== "empty") return true;
-    // Une date absente ne permet pas de prouver que le serveur est plus récent :
-    // conserver le buffer local évite tout recul silencieux de `lastKnown`.
-    if(localStamp.kind !== "known" || serverStamp.kind !== "known") return true;
-    return localStamp.value >= serverStamp.value; // égalité : local gagne
-  }
-  function reconcileV2(localData, serverData){
-    const candidates = [];
-    const addCandidates = (data, origin: string) => {
-      for(const [order, it] of (Array.isArray(data.interventions) ? data.interventions : []).entries()){
-        if(!it || typeof it.before !== "string" || typeof it.after !== "string") continue;
-        candidates.push({it: {...it}, origin, order});
-      }
-    };
-    addCandidates(serverData, "server");
-    addCandidates(localData, "local");
-    const byKey = new Map();
-    for(const candidate of candidates){
-      const it = candidate.it;
-      const key = typeof it.id === "string" && it.id
-        ? "id:" + it.id
-        : "pair:" + JSON.stringify([it.before, it.after, it.source, it.status, it.ts]);
-      const previous = byKey.get(key);
-      if(!previous){ byKey.set(key, candidate); continue; }
-      if(key.startsWith("id:") && (previous.it.before !== it.before || previous.it.after !== it.after
-          || previous.it.source !== it.source || previous.it.status !== it.status)){
-        stopPersistence("identifiant d'intervention divergent");
-        return null;
-      }
-      const a = previous.it.ts === null ? null : Number(previous.it.ts);
-      const b = it.ts === null ? null : Number(it.ts);
-      const aKnown = Number.isFinite(a), bKnown = Number.isFinite(b);
-      if(aKnown && bKnown && a !== b){
-        if(b > a) byKey.set(key, candidate);
-      } else if(candidate.origin === "local") byKey.set(key, candidate);
-    }
-    const merged = [...byKey.values()];
-    merged.sort((a, b) => {
-      const at = a.it.ts === null || !Number.isFinite(Number(a.it.ts)) ? -Infinity : Number(a.it.ts);
-      const bt = b.it.ts === null || !Number.isFinite(Number(b.it.ts)) ? -Infinity : Number(b.it.ts);
-      if(at !== bt) return at - bt;
-      if(a.origin !== b.origin) return a.origin === "local" ? -1 : 1;
-      return a.order - b.order;
-    });
-    const legacySnapshots = [];
-    const legacyKeys = new Set();
-    for(const data of [localData, serverData]){
-      for(const snap of (Array.isArray(data.legacySnapshots) ? data.legacySnapshots : [])){
-        if(!snap || typeof snap.text !== "string") continue;
-        const key = JSON.stringify([snap.text, snap.ts, snap.label]);
-        if(legacyKeys.has(key)) continue;
-        legacyKeys.add(key); legacySnapshots.push({...snap});
-      }
-    }
-    const localWins = localOwnsLast(localData, serverData);
-    const primary = localWins ? localData : serverData;
-    const secondary = localWins ? serverData : localData;
-    const last = typeof primary.last === "string" ? primary.last
-      : typeof secondary.last === "string" ? secondary.last : null;
-    return {v: 2, interventions: merged.map(candidate => candidate.it), legacySnapshots, last};
-  }
-  function replaceWithV2(data){
-    INTERVENTIONS.splice(0, INTERVENTIONS.length);
-    LEGACY_SNAPSHOTS.splice(0, LEGACY_SNAPSHOTS.length);
-    if(!baseGitLocked) baseVersion = null;
-    journalBase = null;
-    lastKnown = null;
-    addV2(data);
-  }
-  function addV1(data){
-    const snapshots = (Array.isArray(data.items) ? data.items : [])
-      .filter((it) => it && typeof it.b === "string")
-      .map((it, i) => {
-        const parsedTs = Number(it.t);
-        return {text: it.b,
-          ts: Object.prototype.hasOwnProperty.call(it, "t") && Number.isFinite(parsedTs) ? parsedTs : null,
-          index: i};
-      });
-    const usedAsBefore = new Set();
-    for(let i = 0; i + 1 < snapshots.length; i++){
-      const before = snapshots[i], after = snapshots[i + 1];
-      if(record(before.text, after.text, {source: "legacy", status: "applied"}, after.ts))
-        usedAsBefore.add(i);
-    }
-    const finalSnapshot = snapshots[snapshots.length - 1];
-    if(finalSnapshot && typeof data.last === "string"
-        && record(finalSnapshot.text, data.last, {source: "legacy", status: "applied"}, null))
-      usedAsBefore.add(snapshots.length - 1);
-    for(let i = 0; i < snapshots.length; i++){
-      if(usedAsBefore.has(i)) continue;
-      const snap = snapshots[i];
-      LEGACY_SNAPSHOTS.push({text: snap.text, ts: snap.ts, label: "snapshot v1 " + (snap.index + 1)});
-    }
-    if(typeof data.last === "string") lastKnown = data.last;
-    if(INTERVENTIONS.length || LEGACY_SNAPSHOTS.length) arm();
-    return INTERVENTIONS.length + LEGACY_SNAPSHOTS.length;
-  }
-  function loadData(data: { v: number; }){
-    if(!data || typeof data !== "object") return 0;
-    return data.v === 2 ? addV2(data) : addV1(data);
-  }
-  /** Remet dans le journal réconcilié les interventions journalisées avant le
-   *  restore (absentes par id), dans l'ordre chronologique. */
-  function keepRuntime(items){
-    let kept = 0;
-    for(const it of items){
-      if(INTERVENTIONS.some(existing => existing.id === it.id)) continue;
-      INTERVENTIONS.push(it); kept++;
-    }
-    if(!kept) return;
-    const at = (it) => it.ts === null || !Number.isFinite(Number(it.ts)) ? -Infinity : Number(it.ts);
-    INTERVENTIONS.sort((a, b) => at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1);
-    const first = INTERVENTIONS[0];
-    if(!baseVersion) baseVersion = {before: first.before, ts: first.ts, head: false, sha: ""};
-    if(!journalBase) journalBase = {before: first.before, ts: first.ts, head: false, sha: ""};
-    arm();
-  }
+  /** Reprend le journal : le brouillon d'abord (avant le premier await : ce
+   * qui s'écrit pendant le chargement se range après lui), puis le serveur. */
   async function restoreVersions(){
-    const generation = runtimePushes;
-    // Interventions journalisées AVANT ce premier chargement (⌘S ou passage
-    // d'agent avant le premier tick de waitCm) : ni le serveur ni le
-    // localStorage ne les ont forcément. Ce dernier est partagé par toutes les
-    // vues du même fichier et peut tenir le journal d'une AUTRE vue : le
-    // remplacer par le journal réconcilié effaçait l'intervention, la page
-    // n'envoyait plus qu'un set-current (diff.spec « two open pages », count 1,
-    // 2026-10-18).
-    const runtimeBefore = INTERVENTIONS.slice();
-    let localData = null;
-    try{ localData = JSON.parse(localStorage.getItem(KEY) || "null"); }catch(e){}
-    const hasLocalV2 = !!(localData && localData.v === 2);
-    // Charger le journal local avant le premier await garantit que tout push
-    // concurrent sera ajouté après lui, jamais avant une histoire restaurée.
-    if(hasLocalV2){ loadData(localData); acknowledgedIds.clear(); }
-    let serverData = null;
-    try{
-      const r = await fetch("/versions?path=" + encodeURIComponent(path));
-      const j = await r.json();
-      if(j && j.ok) serverData = j;
-    }catch(e){}
-    // Le GET a démarré avant une action runtime : sa réponse est stale et
-    // ne peut plus muter ni réordonner le journal courant.
-    if(runtimePushes !== generation) return;
-    if(serverData && serverData.v === 2){
-      const decodedServer = materializeServer(serverData);
-      if(decodedServer){
-        serverRevision = decodedServer.revision;
-        serverBaseHash = decodedServer.baseHash;
-        acknowledgedIds.clear();
-        for(const it of decodedServer.interventions) acknowledgedIds.add(it.id);
-      }
-      if(hasLocalV2){
-        const decodedLocal = materializeServer(localData);
-        if(decodedLocal?.baseHash && decodedServer?.baseHash && decodedLocal.baseHash !== decodedServer.baseHash){
-          stopPersistence("conflit de base");
-          return;
-        }
-        const reconciled = reconcileV2(decodedLocal || localData, decodedServer || serverData);
-        if(!reconciled) return;
-        replaceWithV2(reconciled);
-        const baseOwner = decodedServer || decodedLocal;
-        if(baseOwner && typeof baseOwner.baseText === "string"){
-          journalBase = {before: baseOwner.baseText, ts: baseOwner.baseMeta?.ts ?? null,
-            head: baseOwner.baseMeta?.kind === "git", sha: baseOwner.baseMeta?.sha || ""};
-          if(!baseGitLocked) baseVersion = {...journalBase};
-        }
-        keepRuntime(runtimeBefore);
-      } else loadData(serverData);
-    }
-    else if(serverData && !hasLocalV2){
-      loadData(serverData);
-      if(!INTERVENTIONS.length && !LEGACY_SNAPSHOTS.length && lastKnown === null) loadData(localData);
-    }
-    else if(!serverData && !hasLocalV2) loadData(localData);
-    const serverDecoded: Partial<NonNullable<ReturnType<typeof materializeServer>>> = materializeServer(serverData) || {};
-    // Décisions de revue : le serveur fait foi (le localStorage du WebView ne
-    // survit pas au redémarrage, PIEGES_CONNUS §1) ; une décision locale
-    // absente du serveur est conservée et repart avec le prochain flush.
-    if(adoptReview(serverDecoded.review, {ack: true, override: true})) updateNav();
-    // Jalon posé par l'utilisateur : il devient la base d'AFFICHAGE, y compris
-    // sur l'ancre du journal. Il ne gagne pas sur un HEAD git plus récent —
-    // dans ce cas le dépôt a déjà fait avancer la base.
-    const stone = serverDecoded.milestone;
-    if(stone && typeof stone.before === "string"){
-      milestone = stone;
-      if(!baseGitLocked || !baseTs || stone.ts > baseTs){
-        applyMilestone(stone);
-        // La barre a déjà été peinte plus haut dans le chargement : sans ce
-        // rafraîchissement, le compteur gardait le total d'avant le jalon.
-        updateNav();
-        if(shown) render();
-      }
-    }
-    const unacknowledged = INTERVENTIONS.filter(it => !acknowledgedIds.has(it.id));
-    for(const it of unacknowledged) pendingById.set(it.id, it);
-    const reviewPending = INTERVENTIONS.some(it => reviewState[it.id] && !acknowledgedReview.has(it.id));
-    if(unacknowledged.length || reviewPending) persist(lastKnown === null ? liveText() : lastKnown);
+    try{ takeDraft(); }catch(e){}
+    let state = null;
+    try{ state = await (await fetch("/versions?path=" + encodeURIComponent(path))).json(); }catch(e){}
+    if(state?.ok === false) served = false;
+    // Un envoi a pu passer pendant ce chargement : sa réponse est plus fraîche.
+    else if(state && Number(state.revision) >= journal.revision) adoptState(state);
+    restored = true;
+    const {anchor, milestone} = journal;
+    if(anchor && !baseGitLocked) baseVersion = {before: anchor.text, ts: anchor.ts, head: anchor.kind === "git", sha: anchor.sha};
+    // Le jalon ne gagne pas sur un HEAD git plus récent : le dépôt a déjà fait
+    // avancer la base.
+    if(milestone && (!baseGitLocked || !baseTs || milestone.ts > baseTs)) applyMilestone(milestone);
+    if(journal.steps.length || journal.snapshots.length) arm();
+    if(shown) render();
+    if(journal.waiting) persist();
   }
 
-  // HEAD + gouttière + restore : dès que l'éditeur existe (créé après le fetch
+  // HEAD + gouttière + journal : dès que l'éditeur existe (créé après le fetch
   // du fichier). Rattrapage : si le fichier a changé pendant que l'app était
   // fermée (agent, autre outil), une version « avant » est créée — les modifs
   // externes redeviennent visibles dans ± même après un redémarrage.
-  const waitCm = setInterval(() => {
-    if(!getCm()) return;
+  const waitCm = setInterval(async () => {
+    const now = getCm() ? savedText() : null;
+    if(now === null) return;
     clearInterval(waitCm);
-    restoreVersions().then(() => {
-      const cm = getCm();
-      const now = cm ? cm.getValue() : null;
-      let persistBaseline = false;
-      // Le GET /versions peut finir après les premiers ⌘S et rapporter un
-      // `last` plus ancien. Ces push couvrent déjà le buffer courant : ne pas
-      // ajouter une intervention composite de rattrapage en doublon.
-      if(now !== null && runtimePushes > 0){
-        lastKnown = now;
-      } else if(now !== null && typeof lastKnown === "string" && !equivalent(lastKnown, now)){
-        record(lastKnown, now, {source: "external-reload", status: "applied"});
-        arm();
-        persist(now);
-        notify("modifié pendant que l'app était fermée — ± pour comparer");
-      } else if(now !== null && lastKnown === null){
-        lastKnown = now;
-        persistBaseline = true; // attendre la base Git avant le premier init v2
-      }
-      fetchHead().then((headLoaded) => {
-        if(persistBaseline && runtimePushes === 0) persist(now);
-        refreshGutter();
-        if(autoOpenDiff){
-          if(headLoaded) toggle(true);
-          else notify("Diff avant/après indisponible — fichier ouvert normalement");
-        }
-        // sélection par défaut du ± : la base (diff cumulatif, comme la gouttière)
-        if(!shown) updateTag();
-      });
-    });
+    await restoreVersions();
+    // Une version journalisée pendant ce chargement couvre déjà le fichier.
+    if(!runtimePushes && journal.current && record(journal.current.text, now, {source: "external-reload", status: "applied"})){
+      journal.setCurrent(now, Date.now());
+      arm();
+      persist();
+      notify("modifié pendant que l'app était fermée — ± pour comparer");
+    }
+    const headLoaded = await fetchHead();
+    // Texte de départ : celui de Git s'il y en a un, sinon le fichier tel qu'il s'est ouvert.
+    journal.anchorAt(now, {ts: Date.now()});
+    if(!journal.current) journal.setCurrent(now, Date.now());
+    if(journal.waiting) persist();
+    refreshGutter();
+    if(autoOpenDiff){
+      if(headLoaded) toggle(true);
+      else notify("Diff avant/après indisponible — fichier ouvert normalement");
+    }
+    // sélection par défaut du ± : la base (diff cumulatif, comme la gouttière)
+    if(!shown) updateTag();
   }, 300);
 
   // isBusy : vue historique active (buffer temporairement remplacé) — les hôtes

@@ -1367,8 +1367,10 @@ fn une_decision_de_revue_persiste_dans_le_journal() {
         "décision absente — {body}"
     );
     assert_eq!(state["review"]["i-1"]["textHash"], h_after, "{body}");
+    let journal = atelier_core::versions_journal::Journal::from_slice(body.as_bytes()).unwrap();
     assert_eq!(
-        state["texts"][&h_adjusted], "avant ajuste\n",
+        journal.text(&h_adjusted).as_deref(),
+        Some("avant ajuste\n"),
         "texte de la base ajustée collecté — {body}"
     );
 
@@ -1409,6 +1411,78 @@ fn une_decision_de_revue_persiste_dans_le_journal() {
     assert!(body.contains("invalid op"), "{body}");
     let (_, body) = http(srv.port, "GET", &format!("/versions?path={path}"), None);
     assert!(body.contains("\"revision\":4"), "{body}");
+}
+
+/// Une thèse d'un seul fichier : l'ancien journal gardait le document entier à
+/// chaque fois et refusait tout, sans fin, à partir de la 9e sauvegarde
+/// (« versions texts too large », 2026-12-23).
+#[test]
+fn une_these_d_un_seul_fichier_s_enregistre_sans_fin() {
+    use atelier_core::versions_journal::{Journal, text_hash};
+    use serde_json::{Value, json};
+    let srv = start_server();
+    let file = srv.root.join("these.tex");
+    let paragraph = |n: usize| format!("Paragraphe {n} : \\textit{{albédo}} de la neige, mesuré à midi.\n\n").repeat(3);
+    let mut parts: Vec<String> = (0..4_500).map(paragraph).collect();
+    let mut text = parts.concat();
+    assert!(text.len() > 850_000);
+    fs::write(&file, &text).unwrap();
+    let path = file.display().to_string();
+    let mut hash = text_hash(&text);
+    let init = json!({"path": path, "expectedRevision": 0, "ops": [{"type": "init", "texts": {&hash: &text},
+        "base": {"hash": &hash, "kind": "session", "sha": "", "ts": 0}, "current": {"hash": &hash, "ts": 0}}]});
+    let (st, body) = http(srv.port, "POST", "/versions", Some(&init.to_string()));
+    assert_eq!(st, 200, "init — {body}");
+    let first = text.clone();
+    for n in 1..=14 {
+        parts[n * 300] = format!("Retouche {n}.\n\n");
+        text = parts.concat();
+        let next = text_hash(&text);
+        let post = json!({"path": path, "expectedRevision": n, "ops": [{"type": "append", "texts": {&next: &text},
+            "intervention": {"id": format!("s{n}"), "fromHash": &hash, "toHash": &next, "ts": n,
+                "source": "user-save", "status": "applied"},
+            "current": {"hash": &next, "ts": n}}]});
+        let (st, body) = http(srv.port, "POST", "/versions", Some(&post.to_string()));
+        assert_eq!(st, 200, "sauvegarde {n} — {body}");
+        hash = next;
+    }
+    let (_, body) = http(srv.port, "GET", &format!("/versions?path={path}"), None);
+    assert!(body.len() < 1_200_000, "{} octets servis", body.len());
+    let state: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((&state["ok"], &state["v"], &state["revision"]), (&json!(true), &json!(3), &json!(15)));
+    let journal = Journal::from_slice(body.as_bytes()).unwrap();
+    assert_eq!(journal.steps.len(), 14);
+    assert_eq!(journal.text(&journal.steps[0].from), Some(first));
+    assert_eq!(journal.text(&hash), Some(text));
+}
+
+/// L'éditeur ne renvoie pas un texte qu'il croit gardé. S'il est parti (un
+/// vieux pas replié), le serveur le redemande au lieu de refuser sans fin.
+#[test]
+fn un_texte_parti_du_journal_est_redemande() {
+    use serde_json::{Value, json};
+    let srv = start_server();
+    let file = srv.root.join("a.tex");
+    fs::write(&file, "deux\n").unwrap();
+    let path = file.display().to_string();
+    let (one, two, gone) = (sha256_hex("un\n"), sha256_hex("deux\n"), sha256_hex("parti\n"));
+    let init = json!({"path": path, "expectedRevision": 0, "ops": [
+        {"type": "init", "texts": {&one: "un\n"}, "base": {"hash": &one, "kind": "session", "sha": "", "ts": 1},
+            "current": {"hash": &one, "ts": 1}},
+        {"type": "append", "texts": {&two: "deux\n"}, "intervention": {"id": "i-1", "fromHash": &one, "toHash": &two,
+            "ts": 2, "source": "external-reload", "status": "applied"}, "current": {"hash": &two, "ts": 2}}]});
+    let (st, body) = http(srv.port, "POST", "/versions", Some(&init.to_string()));
+    assert_eq!(st, 200, "{body}");
+    let decide = |texts: Value| {
+        json!({"path": path, "expectedRevision": 1, "ops": [{"type": "review", "id": "i-1", "texts": texts,
+            "review": {"baseHash": &gone, "textHash": &two}}]}).to_string()
+    };
+    let (st, body) = http(srv.port, "POST", "/versions", Some(&decide(json!({}))));
+    assert_eq!(st, 422, "{body}");
+    let reply: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((&reply["error"], &reply["hashes"]), (&json!("missing-texts"), &json!([gone])));
+    let (st, body) = http(srv.port, "POST", "/versions", Some(&decide(json!({&gone: "parti\n"}))));
+    assert_eq!((st, body.contains("\"revision\":2")), (200, true), "{body}");
 }
 
 /// Deux vues du même `.tex` (ou plus) enregistrent en même temps : le contrôle
