@@ -137,7 +137,7 @@ declare global {
   interface Window {
     __readingMode?: import('./pages/pdf_viewer_6').ReadingMode;
     __pdfTextSearch?: {scan(query:string, onPage:(page:number,matches:ReturnType<typeof AtelierPdfPassage.findAllInIndex>)=>void, cancelled:()=>boolean):Promise<boolean>;ensurePage(page:number):Promise<unknown>;releaseSelection():void;numPages():number;pageIndex(page:number):Promise<ReturnType<typeof AtelierPdfPassage.createIndex>|null>;
-      pageItems?(page:number):Promise<Array<{str?:string;transform?:number[];width?:number;height?:number}>|null>;pageSize?(page:number):Promise<{width:number;height:number}|null>};
+      pageItems?(page:number):Promise<Array<{str?:string;transform?:number[];width?:number;height?:number}>|null>;pageSize?(page:number):Promise<{width:number;height:number}|null>;pageText?(page:number):Promise<{page:number;items:Array<{str?:string;transform?:number[];width?:number;height?:number}>;view:number[]}|null>};
     /** Onglet PDF d'un studio LaTeX : numéros des notes dans l'ordre du document (id → n°). */
     __noteNumbers?: Map<string, number>;
     /** Ligne source (base 1) des notes du PDF compilé, par id (SyncTeX). */

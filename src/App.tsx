@@ -2674,7 +2674,7 @@ export default function App() {
         (e.source as Window).postMessage(message, e.origin);
       }
       if (data.type === "atelier-open-file") {
-        openFileTabRef.current(data.path, data.line ? String(data.line) : null);
+        openFileTabRef.current(data.path, data.line ? `${data.line}${data.ch ? `:${data.ch}` : ""}` : null);
       }
       if (data.type === "atelier-open-thread") {
         window.dispatchEvent(new CustomEvent("open-thread", { detail: { threadId: data.threadId } }));
@@ -3003,6 +3003,9 @@ export default function App() {
     // l'onglet vit dans la surface Atelier : la rendre visible ET y amener le
     // fichier — pas la galerie (voir revealAtelierTab).
     revealAtelierTab(focusId);
+    if (line && existingTab?.url === url) {
+      window.dispatchEvent(new CustomEvent("atelier-goto-line-again", { detail: { tabId: focusId, line } }));
+    }
   }
   const [pendingOpen, setPendingOpen] = useState<{
     root: string; rel: string; line?: string | null; options?: OpenFileTabOptions; at?: number;

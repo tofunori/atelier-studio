@@ -1199,6 +1199,10 @@ test("docx: Proposer demande au chat un brouillon de réponse, que l'on relit et
   await expect(field).toBeFocused();
   expect(await field.evaluate((ta: HTMLTextAreaElement) => [ta.value.slice(0, ta.selectionStart), ta.selectionEnd - ta.selectionStart])).toEqual(["Bonne remarque, j'ajoute l'analyse en annexe B", 0]);
   // Entrée (le robot) : l'agent retouche son brouillon selon la note sur le passage.
+  // L'effacement du premier, retardé jusqu'ici, n'emporte pas le nouveau.
+  let release = (): void => {};
+  const written = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/docx/draft/clear', async (route) => { await written; await route.continue(); }, {times: 1});
   await pick('annexe B');
   await bar.locator('[aria-label="Annoter"]').click();
   await page.locator('.nbox.show textarea').fill('cite plutôt la section 4.2');
@@ -1209,6 +1213,9 @@ test("docx: Proposer demande au chat un brouillon de réponse, que l'on relit et
   expect(redo.text).toContain("Bonne remarque, j'ajoute l'analyse en annexe B.");
   expect(redo.text).toContain('Dans ton brouillon, le passage « annexe B » : cite plutôt la section 4.2');
   await writeFile(file, JSON.stringify({1: {text: "Bonne remarque, j'ajoute l'analyse en annexe B.", author: 'Claude', at: Date.now() + 1}}));
+  const cleared = page.waitForResponse('**/docx/draft/clear');
+  release();
+  expect(await (await cleared).json()).toEqual({ok: true, cleared: false});
   await expect(field).toHaveValue("Bonne remarque, j'ajoute l'analyse en annexe B.", {timeout: 6000});
 
   // Relu et retouché, il part signé Thierry ; le brouillon disparaît.

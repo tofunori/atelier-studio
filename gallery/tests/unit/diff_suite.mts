@@ -16,11 +16,12 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import zlib from "node:zlib";
 import vm from "node:vm";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { spawnGalleryServer } from "../gallery_server.mts";
+import { FakeVersions, sha256, type Seed } from "./versions_server.mts";
+import type { VersionJournal } from "../../src/studio/core/version_journal.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GALLERY = path.resolve(HERE, "..", "..");
@@ -54,17 +55,39 @@ function git(args: readonly string[], cwd: string) {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
 }
 
-const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
-function durableState(pathname: string, revision: number, base: string, entries, current: string): Record<string,any> {
-  const texts: Record<string, any> = {};
-  const put = (text) => { const hash = sha256(text); texts[hash] = text; return hash; };
-  const baseHash = put(base);
-  return { v: 2, path: pathname, revision,
-    base: { hash: baseHash, kind: "session", sha: "", ts: 1 }, texts,
-    interventions: entries.map((it) => ({ id: it.id, fromHash: put(it.before), toHash: put(it.after),
-      ts: it.ts, source: it.source, status: it.status })), legacySnapshots: [],
-    current: { hash: put(current), ts: Date.now() } };
+// Le cœur de l'éditeur, tel que la page le charge : le journal des versions et
+// la lecture des auteurs viennent d'ici, contre le vrai serveur (étage A) comme
+// contre le serveur en mémoire (étage B).
+const coreContext = vm.createContext({ console, TextEncoder });
+vm.runInContext(fs.readFileSync(path.join(ASSETS, "studio_core.bundle.js"), "utf8"), coreContext);
+const studioCore = coreContext.AtelierStudioCore;
+const newJournal = (): VersionJournal => new studioCore.VersionJournal();
+
+/** Serveur en mémoire déjà garni : texte de départ, pas, dernier texte connu. */
+const journalOf = (base: string | null, entries: Seed["entries"], current: string | null, more: Seed = {}) =>
+  new FakeVersions("/x/m.tex", { base, entries, current, ...more });
+/** Un pas du journal. */
+const step = (id: string, before: string, after: string, ts: number | null, source = "user-save", status = "applied") =>
+  ({ id, before, after, ts, source, status });
+/** Brouillon laissé dans le navigateur par une page fermée avant la réponse
+ * du serveur. */
+function draftOf(server: FakeVersions | null, write: (journal: VersionJournal) => void): string {
+  const journal = newJournal();
+  if (server) journal.absorb(server.state());
+  write(journal);
+  return journal.draft();
 }
+/** Une autre vue du même fichier écrit au journal, et son envoi passe. */
+function otherView(server: FakeVersions, write: (journal: VersionJournal) => void): void {
+  const journal = newJournal();
+  journal.absorb(server.state());
+  write(journal);
+  server.post({ expectedRevision: journal.revision, ops: [...journal.batch().ops] });
+}
+const saveStep = (journal: VersionJournal, it: ReturnType<typeof step>): void => {
+  journal.record(it);
+  journal.setCurrent(it.after, it.ts);
+};
 
 // ---------------------------------------------------------------- A. serveur
 async function serverTests() {
@@ -121,171 +144,136 @@ async function serverTests() {
       body: JSON.stringify({ path: file, message: "doublon" }) });
     ok("gitcommit refuse sans changement", r.ok === false);
 
-    // /versions v2 : init + append, révision autoritaire et stockage gzip atomique.
-    const before = "avant\n", after = "apres\n";
-    const fromHash = sha256(before), toHash = sha256(after);
-    r = await j("/versions", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: file, expectedRevision: 0, ops: [
-        { type: "init", base: { hash: fromHash, kind: "session", sha: "", ts: 42 },
-          current: { hash: fromHash, ts: 42 }, texts: { [fromHash]: before } },
-        { type: "append", intervention: { id: "i-1", fromHash, toHash, ts: 43,
-          source: "user-save", status: "applied" }, current: { hash: toHash, ts: 43 },
-          texts: { [toHash]: after } },
-      ] }) });
-    ok("versions POST v2 revision", r.ok && r.revision === 1, JSON.stringify(r));
-    r = await j("/versions" + q);
-    ok("versions GET v2 compact", r.ok && r.v === 2 && r.revision === 1
-      && r.interventions.length === 1 && r.texts[fromHash] === before && r.texts[toHash] === after,
-    JSON.stringify(r));
-    const stale = await fetch(`http://localhost:${port}/versions`, { method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: file, expectedRevision: 0, ops: [] }) });
-    const staleBody = await stale.json();
-    ok("versions révision obsolète → 409", stale.status === 409 && staleBody.error === "revision-conflict"
-      && staleBody.revision === 1 && staleBody.state?.interventions?.[0]?.id === "i-1", JSON.stringify(staleBody));
-    const invalid = await fetch(`http://localhost:${port}/versions`, { method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: file, expectedRevision: 1, ops: [{ type: "append",
-        intervention: { id: "bad", fromHash, toHash: "0".repeat(64), ts: 44,
-          source: "user-save", status: "applied" }, texts: { [toHash]: after } }] }) });
-    ok("versions payload hash invalide refusé", invalid.status === 400);
+    // /versions : le journal de l'éditeur contre le vrai serveur. Ce que le
+    // serveur fait seul (format, copies, reprises) : versions_journal.rs.
+    const send = async (body: object) => {
+      const response = await fetch(`http://localhost:${port}/versions`, { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      return { status: response.status, body: await response.json() };
+    };
+    const reopen = async (at: string): Promise<VersionJournal> => {
+      const journal = newJournal(), state = await j("/versions?path=" + encodeURIComponent(at));
+      ok("versions : l'éditeur lit l'état du serveur", state.ok && journal.absorb(state), JSON.stringify(state).slice(0, 400));
+      return journal;
+    };
+    // Même boucle que la page (`sendJournal`, diff_versions.ts).
+    let heaviest = 0;
+    const flush = async (at: string, journal: VersionJournal): Promise<string> => {
+      const statuses: number[] = [];
+      for (let batch = journal.batch(); batch && statuses.length < 9; batch = journal.batch()) {
+        const { status, body } = await send({ path: at, expectedRevision: journal.revision, ops: batch.ops });
+        statuses.push(status);
+        heaviest = Math.max(heaviest, JSON.stringify(batch.ops).length);
+        if (status === 200) journal.acknowledge(batch, body.revision);
+        else if (status === 409) journal.absorb(body.state);
+        else break;
+      }
+      return statuses.join();
+    };
+    const chain = (journal: VersionJournal) => Array.from(journal.steps, (it) => `${it.id}:${it.before}>${it.after}`).join("|");
+    {
+      const base = "avant\n", one = "apres\n", mine = "ma vue\n", theirs = "autre vue\n";
+      const first = await reopen(file);
+      first.anchorAt(base, { ts: 42 });
+      saveStep(first, step("i-1", base, one, 43));
+      ok("versions : le premier envoi est gardé", await flush(file, first) === "200" && first.revision === 1);
+      const second = await reopen(file);
+      ok("versions : relu à l'identique", chain(second) === `i-1:${base}>${one}` && second.anchor.text === base
+        && second.anchor.ts === 42 && second.current.text === one && second.steps[0].ts === 43 && !second.waiting, chain(second));
+      saveStep(second, step("i-3", one, theirs, 50, "external-reload"));
+      ok("versions : l'autre vue écrit", await flush(file, second) === "200");
+      saveStep(first, step("i-2", one, mine, 45));
+      ok("versions : en retard d'une écriture, la vue reprend l'état puis passe", await flush(file, first) === "409,200");
+      const both = await reopen(file);
+      ok("versions : les pas des deux vues sont là, par date",
+        chain(both) === `i-1:${base}>${one}|i-2:${one}>${mine}|i-3:${one}>${theirs}` && chain(first) === chain(both), chain(both));
 
-    // /versions op `review` : décisions de revue durables (2026-09-11). Le
-    // localStorage du WebView meurt au redémarrage (PIEGES_CONNUS §1) ; la
-    // décision vit dans le journal, rendue par GET, `null` la retire.
-    // Même contrat côté Rust : `une_decision_de_revue_persiste_dans_le_journal`
-    // (http_smoke.rs) — la route que l'app exécute (§3b).
-    const reviewFile = path.join(repo, "review.tex");
-    fs.writeFileSync(reviewFile, after);
-    const rq = "?path=" + encodeURIComponent(reviewFile);
-    const rpost = (expectedRevision: number, ops: ({ type: string; base: { hash: string; kind: string; sha: string; ts: number; }; current: { hash: string; ts: number; }; texts: { [x: string]: string; }; intervention?: undefined; }|{ type: string; intervention: { id: string; fromHash: string; toHash: string; ts: number; source: string; status: string; }; current: { hash: string; ts: number; }; texts: { [x: string]: string; }; base?: undefined; })[]|{ type: string; id: string; review: { baseHash: string; textHash: string; }; texts: { [x: string]: string; }; }[]|{ type: string; id: string; review: { baseHash: string; textHash: string; accepted: boolean; }; texts: {}; }[]) => j("/versions", { method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: reviewFile, expectedRevision, ops }) });
-    r = await rpost(0, [
-      { type: "init", base: { hash: fromHash, kind: "session", sha: "", ts: 1 },
-        current: { hash: fromHash, ts: 1 }, texts: { [fromHash]: before } },
-      { type: "append", intervention: { id: "i-1", fromHash, toHash, ts: 2,
-        source: "user-save", status: "applied" }, current: { hash: toHash, ts: 2 },
-        texts: { [toHash]: after } },
-    ]);
-    ok("versions review : journal de départ", r.ok && r.revision === 1, JSON.stringify(r));
-    const adjusted = "avant ajuste\n", adjustedHash = sha256(adjusted);
-    r = await rpost(1, [{ type: "review", id: "i-1",
-      review: { baseHash: adjustedHash, textHash: toHash }, texts: { [adjustedHash]: adjusted } }]);
-    ok("versions review : décision acquittée", r.ok && r.revision === 2, JSON.stringify(r));
-    r = await j("/versions" + rq);
-    ok("versions review : GET renvoie la décision et garde son texte",
-      r.ok && r.review?.["i-1"]?.baseHash === adjustedHash && r.review["i-1"].textHash === toHash
-        && r.review["i-1"].accepted === undefined && r.texts[adjustedHash] === adjusted, JSON.stringify(r));
-    r = await rpost(2, [{ type: "review", id: "i-1",
-      review: { baseHash: toHash, textHash: toHash, accepted: true }, texts: {} as Record<string, any> }]);
-    ok("versions review : « Tout accepter » acquitté", r.ok && r.revision === 3, JSON.stringify(r));
-    r = await j("/versions" + rq);
-    ok("versions review : accepted:true rendu, ancienne base collectée",
-      r.review?.["i-1"]?.accepted === true && r.texts[adjustedHash] === undefined, JSON.stringify(r));
-    r = await rpost(3, [{ type: "review", id: "i-1", review: null, texts: {} as Record<string, any> }]);
-    ok("versions review : null retire la décision", r.ok && r.revision === 4, JSON.stringify(r));
-    r = await j("/versions" + rq);
-    ok("versions review : GET sans la décision retirée", r.ok && r.review && !("i-1" in r.review), JSON.stringify(r));
-    const emptyId = await fetch(`http://localhost:${port}/versions`, { method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: reviewFile, expectedRevision: 4, ops: [{ type: "review", id: "",
-        review: { baseHash: toHash, textHash: toHash }, texts: {} as Record<string, any> }] }) });
-    const emptyIdBody = await emptyId.json();
-    ok("versions review : id vide → invalid op", emptyId.status === 400 && /invalid op/.test(emptyIdBody.error || ""),
-      JSON.stringify(emptyIdBody));
-    r = await j("/versions" + rq);
-    ok("versions review : révision inchangée après refus", r.revision === 4, JSON.stringify(r));
-    for (const [label, review] of [
-      ["accepted:false", { baseHash: toHash, textHash: toHash, accepted: false }],
-      ["hash inconnu", { baseHash: "0".repeat(64), textHash: toHash }],
-      ["clé inconnue", { baseHash: toHash, textHash: toHash, extra: 1 }],
-    ]) {
-      const bad = await fetch(`http://localhost:${port}/versions`, { method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: reviewFile, expectedRevision: 4, ops: [{ type: "review", id: "i-1", review, texts: {} as Record<string, any> }] }) });
-      ok(`versions review : forme invalide refusée (${label})`, bad.status === 400, String(bad.status));
+      // Décisions de la revue (2026-09-11) : le localStorage du WebView meurt au
+      // redémarrage (PIEGES_CONNUS §1), elles vivent donc dans le journal.
+      const adjusted = "avant ajuste\n";
+      both.decide("i-1", { base: adjusted, text: one });
+      both.accept(both.steps[1]);
+      ok("versions : décisions gardées", await flush(file, both) === "200");
+      const review = await reopen(file);
+      ok("versions : décisions relues avec leurs textes", review.decision("i-1").base === adjusted
+        && review.decision("i-1").text === one && review.decision("i-1").accepted === false
+        && review.decision("i-2").accepted === true && review.decision("i-3") === null);
+      review.decide("i-1", null);
+      ok("versions : décision retirée", await flush(file, review) === "200" && (await reopen(file)).decision("i-1") === null);
     }
-    r = await j("/versions" + rq);
-    ok("versions review : révision inchangée après formes invalides", r.revision === 4, JSON.stringify(r));
-
-    const storeDir = path.join(repo, ".fig_thumbs", "dv_versions");
-    // clé déterministe : le dossier contient aussi le journal de review.tex
-    const store = `${crypto.createHash("md5").update(fs.realpathSync(file)).digest("hex")}.json`;
-    const storeFile = path.join(storeDir, store);
-    const onDisk = JSON.parse(zlib.gunzipSync(fs.readFileSync(storeFile)).toString("utf8"));
-    ok("versions disque gzip valide", onDisk.v === 2 && onDisk.revision === 1);
-
-    // Un deuxième ack crée le backup; un principal tronqué récupère ce dernier état valide.
-    r = await j("/versions", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: file, expectedRevision: 1, ops: [{ type: "set-current",
-        current: { hash: toHash, ts: 45 }, texts: {} as Record<string, any> }] }) });
-    ok("versions second ack", r.ok && r.revision === 2, JSON.stringify(r));
-    fs.writeFileSync(storeFile, Buffer.from("gzip-truncated"));
-    r = await j("/versions" + q);
-    ok("versions principal tronqué récupère backup", r.ok && r.v === 2 && r.revision === 1
-      && r.interventions[0].id === "i-1", JSON.stringify(r));
-    ok("versions recovery repare principal et garde backup valide", (() => {
-      try {
-        return JSON.parse(zlib.gunzipSync(fs.readFileSync(storeFile)).toString("utf8")).revision === 1
-          && JSON.parse(zlib.gunzipSync(fs.readFileSync(`${storeFile}.bak`)).toString("utf8")).revision === 1;
-      } catch { return false; }
-    })());
-    fs.writeFileSync(storeFile, Buffer.from("gzip-truncated-again"));
-    r = await j("/versions" + q);
-    ok("versions double recovery garde backup valide", r.ok && r.revision === 1 && (() => {
-      try {
-        return JSON.parse(zlib.gunzipSync(fs.readFileSync(storeFile)).toString("utf8")).revision === 1
-          && JSON.parse(zlib.gunzipSync(fs.readFileSync(`${storeFile}.bak`)).toString("utf8")).revision === 1;
-      } catch { return false; }
-    })(), JSON.stringify(r));
-
-    const manyOps = [];
-    let prior = after, priorHash = toHash;
-    for (let i = 2; i <= 45; i += 1) {
-      const nextText = `${after.trim()} intervention ${i} ${"donnees-repetitives ".repeat(20)}\n`;
-      const nextHash = sha256(nextText);
-      manyOps.push({ type: "append", intervention: { id: `i-${i}`, fromHash: priorHash,
-        toHash: nextHash, ts: 43 + i, source: "user-save",
-        status: i === 20 ? "pending-conflict" : "applied" },
-      current: { hash: nextHash, ts: 43 + i }, texts: { [priorHash]: prior, [nextHash]: nextText } });
-      prior = nextText; priorHash = nextHash;
+    {
+      // Le serveur en mémoire de l'étage B répond comme le vrai.
+      const twin = path.join(repo, "jumeau.tex");
+      fs.writeFileSync(twin, "un\n");
+      const fake = new FakeVersions(twin);
+      const [un, deux, trois] = ["un\n", "deux\n", "trois\n"];
+      const append = (id: string, from: string, to: string, texts: object) => ({ type: "append", texts,
+        intervention: { id, fromHash: sha256(from), toHash: sha256(to), ts: 5, source: "user-save", status: "applied" } });
+      const requests: [string, number, object[]][] = [
+        ["départ", 0, [{ type: "init", base: { hash: sha256(un), kind: "session", sha: "", ts: 1 }, texts: { [sha256(un)]: un } },
+          append("t-1", un, deux, { [sha256(deux)]: deux })]],
+        ["révision passée", 0, []],
+        ["texte jamais reçu", 1, [append("t-2", deux, trois, {})]],
+        ["texte sous une autre empreinte", 1, [append("t-2", deux, trois, { [sha256(trois)]: un })]],
+        ["opération inconnue", 1, [{ type: "autre" }]],
+        ["pas déjà gardé", 1, [append("t-1", un, deux, {})]],
+        ["accepté", 2, [{ type: "review", id: "t-1", review: { baseHash: sha256(deux), textHash: sha256(deux), accepted: true }, texts: {} }]],
+        ["décision retirée", 3, [{ type: "review", id: "t-1", review: null, texts: {} }]],
+        ["décision d'un pas absent", 4, [{ type: "review", id: "x", review: { baseHash: sha256(un), textHash: sha256(un) }, texts: {} }]],
+      ];
+      for (const [label, expectedRevision, ops] of requests) {
+        const real = await send({ path: twin, expectedRevision, ops }), told = fake.post({ expectedRevision, ops });
+        const gist = ({ status, body }: { status: number; body: Record<string, any> }) =>
+          JSON.stringify([status, body.ok, body.revision, body.error, body.hashes, Object.keys(body.state ?? {}).sort()]);
+        ok(`serveur en mémoire fidèle : ${label}`, gist(real) === gist(told), `${gist(real)} ≠ ${gist(told)}`);
+      }
+      const seen = newJournal();
+      seen.absorb(fake.state());
+      const real = await reopen(twin);
+      ok("serveur en mémoire fidèle : même journal à la fin", chain(real) === chain(seen) && real.revision === seen.revision, chain(real));
     }
-    r = await j("/versions", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: file, expectedRevision: 1, ops: manyOps }) });
-    ok("versions 45 interventions ack", r.ok && r.revision === 2, JSON.stringify(r));
-    r = await j("/versions" + q);
-    ok("versions 45 préserve N ids ordre status base", r.interventions.length === 45
-      && r.interventions[0].id === "i-1" && r.interventions[19].id === "i-20"
-      && r.interventions[19].status === "pending-conflict" && r.interventions[44].id === "i-45"
-      && r.base.hash === fromHash && r.current.hash === priorHash, JSON.stringify(r.interventions));
-    ok("versions 45 chaque hash correspond", Object.entries(r.texts).every(([hash, text]) => sha256(text) === hash));
-    const compressed = fs.readFileSync(storeFile);
-    ok("versions 45 gzip compresse", compressed.length < Buffer.byteLength(JSON.stringify(r)));
-
-    const legacyFile = path.join(repo, "legacy.tex");
-    fs.writeFileSync(legacyFile, "legacy courant\n");
-    const legacyKey = crypto.createHash("md5").update(fs.realpathSync(legacyFile)).digest("hex");
-    const legacyStore = path.join(storeDir, `${legacyKey}.json`);
-    fs.writeFileSync(legacyStore, JSON.stringify({items: [
-      {b: "legacy base\n", t: 1}, {b: "legacy milieu\n", t: 2},
-    ], last: "legacy courant\n"}));
-    r = await j("/versions?path=" + encodeURIComponent(legacyFile));
-    ok("versions migration v1 → v2 conserve snapshots et chaîne", r.ok && r.v === 2
-      && r.interventions.length === 2 && r.legacySnapshots.length === 3
-      && r.texts[r.base.hash] === "legacy base\n" && r.texts[r.current.hash] === "legacy courant\n",
-    JSON.stringify(r));
-    ok("versions migration v1 réécrite gzip", zlib.gunzipSync(fs.readFileSync(legacyStore)).length > 0);
-
-    const divergentFile = path.join(repo, "legacy-divergent.tex");
-    fs.writeFileSync(divergentFile, "divergent\n");
-    const divergentKey = crypto.createHash("md5").update(fs.realpathSync(divergentFile)).digest("hex");
-    const divergentStore = path.join(storeDir, `${divergentKey}.json`);
-    const divergentRaw = JSON.stringify({items: "not-an-array", last: null, unexpected: true});
-    fs.writeFileSync(divergentStore, divergentRaw);
-    r = await j("/versions?path=" + encodeURIComponent(divergentFile));
-    ok("versions v1 divergent refuse sans reecriture", r.ok === false
-      && fs.readFileSync(divergentStore, "utf8") === divergentRaw, JSON.stringify(r));
+    {
+      // Un chapitre de 80 Ko enregistré 130 fois par deux vues du même fichier.
+      // Avant le 2026-12-23, le serveur refusait tout à partir de la 96e fois.
+      const chapter = path.join(repo, "chapitre.tex");
+      const paragraphs = Array.from({ length: 160 }, (_, i) =>
+        `Paragraphe ${i} sur l'albédo des glaciers. ${"La neige fraîche réfléchit la lumière, la suie l'assombrit. ".repeat(8)}`);
+      const textNow = () => paragraphs.join("\n\n") + "\n";
+      fs.writeFileSync(chapter, textNow());
+      const views = [await reopen(chapter), await reopen(chapter)];
+      const written: string[] = [textNow()];
+      views[0].anchorAt(written[0], { ts: 1 });
+      const answers = new Set<string>();
+      for (let i = 1; i <= 130; i++) {
+        paragraphs[(i * 37) % 160] += ` Retouche ${i}.`;
+        written.push(textNow());
+        const view = views[i % 3 ? 0 : 1];
+        saveStep(view, step(`save-${String(i).padStart(3, "0")}`, written[i - 1], written[i], i + 1));
+        answers.add(await flush(chapter, view));
+      }
+      const back = await reopen(chapter);
+      ok("130 enregistrements d'un chapitre : aucun refusé", [...answers].sort().join(" ") === "200 409,200", [...answers].join(" "));
+      ok("130 enregistrements d'un chapitre : tous là, au caractère près", back.steps.length === 130
+        && Array.from(back.steps).every((it, i) => it.before === written[i] && it.after === written[i + 1])
+        && back.anchor.text === written[0] && back.current.text === written[130], String(back.steps.length));
+      ok("un enregistrement n'envoie que son texte", heaviest < 2.2 * written[130].length, String(heaviest));
+    }
+    {
+      // Journal écrit par la version d'avant de l'app : il revient, et reste
+      // lisible par elle.
+      const old = path.join(repo, "ancien.tex");
+      fs.writeFileSync(old, "trois\n");
+      const store = path.join(repo, ".fig_thumbs", "dv_versions",
+        crypto.createHash("md5").update(fs.realpathSync(old)).digest("hex") + ".json");
+      const raw = JSON.stringify({ items: [{ b: "un\n", t: 1 }, { b: "deux\n", t: 2 }], last: "trois\n" });
+      fs.writeFileSync(store, raw);
+      const journal = await reopen(old);
+      ok("journal d'avant repris", Array.from(journal.steps, (it) => it.before + it.after).join("") === "un\ndeux\ndeux\ntrois\n"
+        && journal.anchor.text === "un\n" && journal.current.text === "trois\n" && journal.snapshots.length === 3, chain(journal));
+      saveStep(journal, step("neuf", "trois\n", "quatre\n", 3));
+      ok("journal d'avant : la suite s'y ajoute, l'ancien fichier reste intact", await flush(old, journal) === "200"
+        && (await reopen(old)).steps.length === 3 && fs.readFileSync(store, "utf8") === raw);
+    }
 
     // /commitmsg : pas de diff vs base → ok:false (pas d'appel IA)
     r = await j("/commitmsg" + q);
@@ -303,26 +291,31 @@ async function serverTests() {
 // ------------------------------------------------- B. module diff_versions.js
 function makeModuleHarness({
   headText = null,
-  serverItems = [],
-  serverLast = null,
-  serverState = null,
-  versionsPromise = null,
-  localState = null,
-  localReview = null,
+  // Journal gardé par le serveur ; `restoreGate` retient la réponse du GET.
+  server = null as FakeVersions | null,
+  restoreGate = null,
+  // À chaque envoi : une autre vue du même fichier peut écrire, et la réponse
+  // rendue ici remplace celle du serveur (`"coupure"` : aucune réponse).
+  onPost = null,
+  // Ce que garde le navigateur ; `draft` : brouillon laissé par une page fermée.
+  storage = new Map<string, string>(),
+  draft = null,
+  // Texte du fichier sur le disque, s'il diffère de l'éditeur.
+  getSaved = null,
   headTs = 0,
   filePath = "/x/m.tex",
   restoreResult = true,
   gitItems = [],
   gitTexts = {},
-  postResponses = [],
   workerAvailable = false,
   search = "",
   onMarks = null,
   onNavigate = null,
   individualReview = false,
+  readReview = null,
   // Délai au-delà duquel setTimeout est RETENU (h.runTimers) au lieu d'être
-  // synchrone. 399 retient le debounce de persistance (400 ms) : le POST part
-  // alors après le premier restore, comme dans le navigateur.
+  // synchrone. 399 retient l'envoi d'avant la réponse du serveur (400 ms) : il
+  // part alors après elle, comme dans le navigateur.
   syncTimeoutMax = 400,
 }: Record<string, any> = {}) {
   const el = () => {
@@ -357,9 +350,8 @@ function makeModuleHarness({
     return fired;
   };
   const body = el();
-  const storage = new Map();
-  if (localState !== null) storage.set("texDiffV1:" + filePath, JSON.stringify(localState));
-  if (localReview !== null) storage.set("texReviewV1:" + filePath, JSON.stringify(localReview));
+  const versions: FakeVersions = server ?? new FakeVersions(filePath);
+  if (draft !== null) storage.set("texDiffV1:" + filePath + "#fermee", draft);
   const activeHead = { text: headText, ts: headTs, sha: "abc1234" };
   const cm: Record<string, any> = {
     _v: "",
@@ -389,6 +381,8 @@ function makeModuleHarness({
       body, addEventListener(type, fn, opts) { docListeners.push({ type, fn, opts }); },
       querySelector: () => null },
     localStorage: {
+      get length() { return storage.size; },
+      key: (at: number) => [...storage.keys()][at] ?? null,
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
       removeItem: (key) => storage.delete(key),
@@ -404,15 +398,14 @@ function makeModuleHarness({
       if (url.startsWith("/versions") && opts && opts.method === "POST") {
         const payload = JSON.parse(opts.body);
         posts.push(payload);
-        const configured = postResponses[posts.length - 1];
-        const answer = typeof configured === "function" ? configured(payload) : configured;
-        const body = answer?.body || { ok: true, revision: posts.length };
-        return Promise.resolve({ status: answer?.status || 200, json: () => Promise.resolve(body) });
+        const answer = onPost?.({ count: posts.length, payload, server: versions }) ?? versions.post(payload);
+        if (answer === "coupure") return Promise.reject(new TypeError("Failed to fetch"));
+        return Promise.resolve({ status: answer.status, json: () => Promise.resolve(answer.body) });
       }
-      if (url.startsWith("/versions"))
-        return versionsPromise
-          ? versionsPromise.then((value) => ({ json: () => Promise.resolve(value) }))
-          : Promise.resolve({ json: () => Promise.resolve(serverState || { ok: true, items: serverItems, last: serverLast }) });
+      if (url.startsWith("/versions")) {
+        const reply = { json: () => Promise.resolve(state) }, state = { ok: true, ...versions.state() };
+        return Promise.resolve(restoreGate).then(() => reply);
+      }
       if (url.startsWith("/gitlog"))
         return Promise.resolve({ json: () => Promise.resolve({ok: true, items: gitItems}) });
       if (url.startsWith("/gitshow")) {
@@ -424,8 +417,9 @@ function makeModuleHarness({
       return new Promise((..._args) => {});
     },
     setInterval(f) { ctx.__tick = f; return 1; }, clearInterval(..._args) {},
-    // ≤ 400 ms : synchrone (debounce de persistance). Au-delà (toast Annuler
-    // 8 s, flash…) : retenu dans `timers`, déclenché par h.runTimers(maxDelay).
+    // ≤ 400 ms : synchrone (envoi du journal). Au-delà (toast Annuler 8 s,
+    // flash, nouvel essai…) : retenu dans `timers`, déclenché par
+    // h.runTimers(maxDelay).
     setTimeout(f: () => void, d: number) {
       if (f && (d === undefined || d <= syncTimeoutMax)) { f(); return 0; }
       const id = ++timerSeq; timers.set(id, { f, d }); return id;
@@ -461,9 +455,12 @@ function makeModuleHarness({
     getCm: () => cm, path: filePath, notify: (m) => notes.push(m),
     els: { tag, prev: null, next: null, restore, group },
     restoreText: async (text) => { restored.push(text); return restoreResult; },
+    createJournal: newJournal,
+    ...(getSaved ? { getSaved } : {}),
     ...(onMarks ? { onMarks } : {}),
     ...(onNavigate ? { onNavigate } : {}),
     ...(individualReview ? { individualReview: true } : {}),
+    ...(readReview ? { readReview } : {}),
   });
   const fireKeydown = (e) => docListeners
     .filter((l) => l.type === "keydown")
@@ -479,25 +476,36 @@ function makeModuleHarness({
     return pop?._q?.["#dvHistList"]?._children || [];
   };
   const setHead = (text, ts, sha = activeHead.sha) => Object.assign(activeHead, { text, ts, sha });
-  return { ctx, cm, dv, tag, group, restore, restored, notes, marksLog, gutterLog, scrollLog, posts, workers, headRequests, nav, storage, setHead, filePath,
+  return { ctx, cm, dv, tag, group, restore, restored, notes, marksLog, gutterLog, scrollLog, posts, server: versions, workers, headRequests, nav, storage, setHead, filePath,
     historyButton, historyRows, fireKeydown, runTimers, timers };
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function persistedState(h, filePath = h.filePath) {
-  const raw = h.storage.get("texDiffV1:" + filePath);
-  if (!raw) return { interventions: [], legacySnapshots: [], last: null };
-  const state = JSON.parse(raw);
-  if (!state.texts) return state;
+/** Ce qu'une page rouverte maintenant retrouverait : le brouillon laissé dans
+ * le navigateur, puis le journal du serveur. */
+function reopened(h): VersionJournal {
+  const journal = newJournal();
+  for (const [key, draft] of h.storage) if (key.startsWith("texDiffV1:" + h.filePath + "#")) journal.absorbDraft(draft);
+  journal.absorb(h.server.state());
+  return journal;
+}
+function persistedState(h) {
+  const { steps, snapshots, current } = reopened(h);
   return {
-    interventions: (state.interventions || []).map((it: { fromHash: string|number; toHash: string|number; }) => ({...it,
-      before: state.texts[it.fromHash], after: state.texts[it.toHash]})),
-    legacySnapshots: (state.legacySnapshots || []).map((it: { hash: string|number; }) => ({...it, text: state.texts[it.hash]})),
-    last: state.current ? state.texts[state.current.hash] : state.lastKnown ?? null,
+    interventions: Array.from(steps, ({ id, before, after, ts, source, status }) => ({ id, before, after, ts, source, status })),
+    legacySnapshots: Array.from(snapshots, ({ text, ts, label }) => ({ text, ts, label })),
+    last: current?.text ?? null,
   };
 }
-
-const persistedInterventions = (h, filePath?: undefined) => persistedState(h, filePath).interventions;
+const persistedInterventions = (h) => persistedState(h).interventions;
+/** Décisions de la revue qu'une page rouverte retrouverait, par intervention. */
+function persistedReview(h): Record<string, { base: string; text: string; accepted?: true }> {
+  const journal = reopened(h);
+  return Object.fromEntries(Array.from(journal.steps).flatMap(({ id }) => {
+    const choice = journal.decision(id);
+    return choice ? [[id, { base: choice.base, text: choice.text, ...(choice.accepted ? { accepted: true as const } : {}) }]] : [];
+  }));
+}
 
 function assertPersistedInterventions(name: string, h, expected, expectedLegacy = []) {
   const payload = persistedState(h);
@@ -516,7 +524,7 @@ function assertPersistedInterventions(name: string, h, expected, expectedLegacy 
   const legacyOk = Array.isArray(legacy) && legacy.length === expectedLegacy.length
     && expectedLegacy.every((want, i) => legacy[i] && legacy[i].text === want.text
       && legacy[i].ts === want.ts && typeof legacy[i].label === "string");
-  contractOk(`${name}: /versions persists {before, after, source, status}`,
+  contractOk(`${name}: une page rouverte retrouve {before, after, source, status}`,
     valuesOk && legacyOk, JSON.stringify(payload));
 }
 
@@ -688,7 +696,8 @@ async function moduleTests() {
     ok("suppression nette → triangle", h2.gutterLog.length === 1 && h2.gutterLog[0].html.includes("dv-del"));
   }
 
-  // B6. persistance durable v2 côté client via ops/révision.
+  // B6. Un enregistrement part aussitôt, en opérations ; une fois le serveur
+  // d'accord, il ne reste rien dans le navigateur.
   {
     const h = makeModuleHarness({ headText: "base\n" });
     h.cm._v = "base MODIFIEE\n";
@@ -696,16 +705,18 @@ async function moduleTests() {
     await sleep(30);
     const p = h.posts[h.posts.length - 1];
     const stored = persistedState(h);
-    ok("persist POST compact ops+revision seulement", p
+    ok("persist POST compact ops+revision seulement", h.posts.length === 1
       && Object.keys(p).sort().join(",") === "expectedRevision,ops,path"
       && p.ops.some((op: { type: string; }) => op.type === "append")
       && stored.interventions.length === 1
       && stored.interventions[0].before === "base\n"
       && stored.interventions[0].after === "base MODIFIEE\n"
       && stored.last === "base MODIFIEE\n", JSON.stringify(p));
+    ok("persist acquitté : plus de brouillon dans le navigateur", h.storage.size === 0, JSON.stringify([...h.storage.keys()]));
   }
   {
-    const h = makeModuleHarness({ headText: "v base\n", serverItems: [{ b: "ancienne version\n", t: 1 }], serverLast: "v base\n" });
+    const h = makeModuleHarness({ headText: "v base\n",
+      server: journalOf("ancienne version\n", [step("s-1", "ancienne version\n", "v base\n", 1)], "v base\n") });
     h.cm._v = "v base\n";
     h.ctx.__tick();
     await sleep(30);
@@ -715,11 +726,34 @@ async function moduleTests() {
 
   // B7. rattrapage : fichier changé pendant que l'app était fermée → version
   {
-    const h = makeModuleHarness({ headText: "t base\n", serverItems: [], serverLast: "t base AVANT fermeture\n" });
-    h.cm._v = "t base APRES agent\n";
+    const known = "t base AVANT fermeture\n", now = "t base APRES agent\n";
+    const h = makeModuleHarness({ headText: "t base\n", server: journalOf(known, [], known) });
+    h.cm._v = now;
     h.ctx.__tick();
     await sleep(30);
     ok("rattrapage hors-session", h.notes.some((n) => /app était fermée/.test(n)), h.notes.join("|"));
+    const saved = persistedState(h);
+    ok("rattrapage hors-session : une écriture de l'agent, une seule fois", saved.interventions.length === 1
+      && saved.interventions[0].before === known && saved.interventions[0].after === now
+      && saved.interventions[0].source === "external-reload" && saved.last === now, JSON.stringify(saved));
+  }
+  // B7b. Un brouillon non enregistré remis dans l'éditeur n'est pas une
+  // écriture de l'agent : le rattrapage lit le fichier, pas l'éditeur
+  // (2026-12-23). Tant que le fichier n'est pas lu, il attend.
+  {
+    const disk = "texte du fichier\n";
+    let saved: string | null = null;
+    const h = makeModuleHarness({ headText: disk, server: journalOf(disk, [], disk), getSaved: () => saved });
+    h.cm._v = "texte du fichier et ce que je tapais\n";
+    h.ctx.__tick();
+    await sleep(30);
+    ok("fichier pas encore lu : l'historique attend", h.headRequests.length === 0, JSON.stringify(h.headRequests));
+    saved = disk;
+    h.ctx.__tick();
+    await sleep(30);
+    ok("brouillon remis à l'ouverture : aucune intervention inventée",
+      h.headRequests.length === 1 && h.posts.length === 0 && persistedInterventions(h).length === 0,
+      JSON.stringify({ posts: h.posts, notes: h.notes }));
   }
 
   // B8. cible par défaut du ± = base (cumulatif), et stable pendant l'affichage
@@ -934,37 +968,16 @@ async function moduleTests() {
         && !python.dv.isEquivalent("if ready:\n    run()\n", "if ready:\n  run()\n"));
   }
 
-  // B13. migration v1 : `last` est le dernier buffer réel de l'ancien format,
-  // donc il complète la dernière paire. Sans `last`, le snapshot reste orphelin.
-  {
-    const before = "snapshot v1 avec successeur last\n";
-    const current = "texte courant connu du serveur\n";
-    const edited = "texte courant puis vraie sauvegarde\n";
-    const h = makeModuleHarness({
-      headText: current,
-      serverState: { ok: true, v: 1, items: [{ b: before, t: 42 }], last: current },
-    });
-    h.cm._v = current;
-    h.ctx.__tick();
-    await sleep(0); await sleep(0); await sleep(0);
-    h.tag.onclick();
-    contractOk("snapshot v1 suivi par last : N=1", h.nav()?.count.textContent === "tout · 1", h.nav()?.count.textContent);
-    if (h.dv.isShown()) h.tag.onclick();
-    h.cm._v = edited;
-    h.dv.push(current, edited, { source: "user-save", status: "applied" });
-    await sleep(0);
-    assertPersistedInterventions("migration snapshot v1 legacy", h, [
-      { before, after: current, source: "legacy", status: "applied" },
-      { before: current, after: edited, source: "user-save", status: "applied" },
-    ]);
-  }
+  // B13. Les textes isolés des tout premiers journaux restent dans la liste de
+  // l'historique, sans compter parmi les interventions. (La reprise de ces
+  // journaux se fait côté serveur : versions_journal.rs, et l'étage A.)
   {
     const orphan = "snapshot v1 reellement orphelin\n";
     const current = "buffer courant sans lien invente\n";
     const edited = "buffer courant sauvegarde ensuite\n";
     const h = makeModuleHarness({
       headText: current,
-      serverState: {ok: true, v: 1, items: [{b: orphan, t: 42}], last: null},
+      server: journalOf(null, [], null, {snapshots: [{text: orphan, ts: 42, label: "session 1"}]}),
     });
     h.cm._v = current;
     h.ctx.__tick();
@@ -974,69 +987,29 @@ async function moduleTests() {
     if(h.dv.isShown()) h.tag.onclick();
     h.cm._v = edited;
     h.dv.push(current, edited, {source: "user-save", status: "applied"});
-    assertPersistedInterventions("migration snapshot v1 orphelin sans last", h, [
+    await sleep(0);
+    assertPersistedInterventions("texte isolé d'un premier journal", h, [
       {before: current, after: edited, source: "user-save", status: "applied"},
     ], [{text: orphan, ts: 42}]);
-    contractOk("snapshot v1 sans last : N=0 avant push", count === "tout · 0", count);
+    contractOk("texte isolé : N=0 avant push", count === "tout · 0", count);
+    while(!h.historyRows().length) await h.historyButton().onclick();
+    contractOk("texte isolé : consultable dans la liste de l'historique",
+      h.historyRows().some((row) => row.querySelector(".msg")?.textContent === "session 1"),
+      JSON.stringify(h.historyRows().map((row) => row.querySelector(".msg")?.textContent)));
   }
 
-  // B14. Compatibilité migration : une réponse v1 vide ne doit pas masquer le
-  // journal v2 plus riche du localStorage.
-  {
-    const base = "base locale v2\n";
-    const current = "etat restaure depuis local v2\n";
-    const next = "nouvelle sauvegarde apres reload\n";
-    const old = { id: "local-1", before: base, after: current, ts: 50,
-      source: "user-save", status: "applied" };
-    const h = makeModuleHarness({
-      headText: base,
-      serverState: { ok: true, v: 1, items: [], last: current },
-      localState: { v: 2, interventions: [old], legacySnapshots: [], last: current },
-    });
-    h.cm._v = current;
-    h.ctx.__tick();
-    await sleep(0); await sleep(0); await sleep(0);
-    h.tag.onclick();
-    const reloaded = h.nav()?.count.textContent === "tout · 1";
-    if(h.dv.isShown()) h.tag.onclick();
-    h.cm._v = next;
-    h.dv.push(current, next, {source: "user-save", status: "applied"});
-    const saved = persistedInterventions(h);
-    contractOk("reload v2 local survit a une reponse serveur v1 vide",
-      reloaded && saved.length === 2 && saved[0].id === "local-1"
-        && saved[1].before === current && saved[1].after === next,
-      JSON.stringify({count: h.nav()?.count.textContent, saved}));
-  }
-  {
-    const base = "base locale v1 fallback\n";
-    const current = "after locale v1 fallback\n";
-    const h = makeModuleHarness({
-      headText: base,
-      serverState: {ok: true, v: 1, items: [], last: null},
-      localState: {v: 1, items: [{b: base, t: 10}, {b: current, t: 20}], last: current},
-    });
-    h.cm._v = current;
-    h.ctx.__tick();
-    await sleep(0); await sleep(0); await sleep(0);
-    h.tag.onclick();
-    contractOk("fallback local v1 survit a une reponse serveur v1 vide",
-      h.nav()?.count.textContent === "tout · 1", h.nav()?.count.textContent);
-  }
+  // B14. Ce qu'une page fermée n'a pas eu le temps d'envoyer revient de son
+  // brouillon, se range par date parmi les pas du serveur, et part.
   {
     const pre = "etat prehistorique\n", base = "base partagee\n", a = "etat a\n", b = "etat b\n";
     const current = "etat local le plus recent\n", next = "etat runtime suivant\n";
-    const shared = {id: "shared-20", before: a, after: b, ts: 20, source: "user-save", status: "applied"};
+    const shared = step("shared-20", a, b, 20);
     const h = makeModuleHarness({
       headText: pre,
-      localState: {v: 2, interventions: [
-        {id: "local-10", before: base, after: a, ts: 10, source: "user-save", status: "applied"},
-        shared,
-        {id: "local-30", before: b, after: current, ts: 30, source: "user-save", status: "applied"},
-      ], legacySnapshots: [], last: current},
-      serverState: {ok: true, v: 2, interventions: [
-        {id: "server-5", before: pre, after: base, ts: 5, source: "legacy", status: "applied"},
-        {...shared},
-      ], legacySnapshots: [], last: b},
+      draft: draftOf(null, (journal) => {
+        for (const it of [step("local-10", base, a, 10), shared, step("local-30", b, current, 30)]) saveStep(journal, it);
+      }),
+      server: journalOf(pre, [step("server-5", pre, base, 5, "legacy"), shared], b, {currentTs: 20}),
     });
     h.cm._v = current;
     h.ctx.__tick();
@@ -1046,23 +1019,21 @@ async function moduleTests() {
     if(h.dv.isShown()) h.tag.onclick();
     h.cm._v = next;
     h.dv.push(current, next, {source: "user-save", status: "applied"});
+    await sleep(0);
     const saved = persistedInterventions(h);
-    contractOk("reconciliation v2 garde local plus recent et ordre chronologique",
-      count === "tout · 4" && saved.length === 5
-        && saved.slice(0, 4).map((it) => it.id).join(",") === "server-5,local-10,shared-20,local-30"
-        && saved.filter((it: { id: string; }) => it.id === "shared-20").length === 1,
-      JSON.stringify({count, ids: saved.map((it) => it.id), saved}));
+    contractOk("brouillon d'une page fermée : ses pas se rangent par date, sans doublon",
+      count === "tout · 4" && saved.length === 5 && h.storage.size === 0
+        && saved.slice(0, 4).map((it) => it.id).join(",") === "server-5,local-10,shared-20,local-30",
+      JSON.stringify({count, ids: saved.map((it) => it.id)}));
   }
   {
     const base = "base autorite serveur\n", local = "etat local ancien\n";
     const server = "etat serveur reellement recent\n", next = "etat apres reconciliation serveur\n";
-    const shared = {id: "shared-10", before: base, after: local, ts: 10, source: "user-save", status: "applied"};
+    const shared = step("shared-10", base, local, 10);
     const h = makeModuleHarness({
       headText: base,
-      localState: {v: 2, interventions: [shared], legacySnapshots: [], last: local},
-      serverState: {ok: true, v: 2, interventions: [shared,
-        {id: "server-20", before: local, after: server, ts: 20, source: "external-reload", status: "applied"},
-      ], legacySnapshots: [], last: server},
+      draft: draftOf(null, (journal) => saveStep(journal, shared)),
+      server: journalOf(base, [shared, step("server-20", local, server, 20, "external-reload")], server, {currentTs: 20}),
     });
     h.cm._v = server;
     h.ctx.__tick();
@@ -1072,24 +1043,21 @@ async function moduleTests() {
     if(h.dv.isShown()) h.tag.onclick();
     h.cm._v = next;
     h.dv.push(server, next, {source: "user-save", status: "applied"});
+    await sleep(0);
     const saved = persistedInterventions(h);
-    contractOk("reconciliation v2 accepte serveur vraiment plus recent",
-      count === "tout · 2" && saved.slice(0, 2).map((it) => it.id).join(",") === "shared-10,server-20",
+    contractOk("brouillon plus vieux que le serveur : aucun rattrapage inventé",
+      count === "tout · 2" && saved.slice(0, 2).map((it) => it.id).join(",") === "shared-10,server-20" && saved.length === 3,
       JSON.stringify({count, ids: saved.map((it) => it.id)}));
   }
   {
     const base = "base egalite autorite\n", sharedAfter = "etat partage\n";
     const local = "last local a egalite\n", server = "last serveur a egalite\n";
     const next = "etat suivant egalite\n";
-    const shared = {id: "eq-shared", before: base, after: sharedAfter, ts: 10, source: "user-save", status: "applied"};
+    const shared = step("eq-shared", base, sharedAfter, 10);
     const h = makeModuleHarness({
       headText: base,
-      localState: {v: 2, interventions: [shared,
-        {id: "eq-local", before: sharedAfter, after: local, ts: 20, source: "user-save", status: "applied"},
-      ], legacySnapshots: [], last: local},
-      serverState: {ok: true, v: 2, interventions: [shared,
-        {id: "eq-server", before: sharedAfter, after: server, ts: 20, source: "external-reload", status: "applied"},
-      ], legacySnapshots: [], last: server},
+      draft: draftOf(null, (journal) => { saveStep(journal, shared); saveStep(journal, step("eq-local", sharedAfter, local, 20)); }),
+      server: journalOf(base, [shared, step("eq-server", sharedAfter, server, 20, "external-reload")], server, {currentTs: 20}),
     });
     h.cm._v = local;
     h.ctx.__tick();
@@ -1099,39 +1067,16 @@ async function moduleTests() {
     if(h.dv.isShown()) h.tag.onclick();
     h.cm._v = next;
     h.dv.push(local, next, {source: "user-save", status: "applied"});
+    await sleep(0);
     const saved = persistedInterventions(h);
-    contractOk("reconciliation v2 egalite donne autorite au local",
+    contractOk("même milliseconde : l'état local fait foi, l'ordre ne bouge pas",
       count === "tout · 3" && saved.slice(0, 3).map((it) => it.id).join(",") === "eq-shared,eq-local,eq-server",
       JSON.stringify({count, ids: saved.map((it) => it.id)}));
   }
-  {
-    const base = "base timestamp inconnu\n", local = "last local timestamp inconnu\n";
-    const server = "last serveur date mais incertain\n", next = "etat suivant inconnu\n";
-    const h = makeModuleHarness({
-      headText: base,
-      localState: {v: 2, interventions: [
-        {id: "null-local", before: base, after: local, ts: null, source: "legacy", status: "applied"},
-      ], legacySnapshots: [], last: local},
-      serverState: {ok: true, v: 2, interventions: [
-        {id: "dated-server", before: base, after: server, ts: 20, source: "external-reload", status: "applied"},
-      ], legacySnapshots: [], last: server},
-    });
-    h.cm._v = local;
-    h.ctx.__tick();
-    await sleep(0); await sleep(0); await sleep(0);
-    h.tag.onclick();
-    const count = h.nav()?.count.textContent;
-    if(h.dv.isShown()) h.tag.onclick();
-    h.cm._v = next;
-    h.dv.push(local, next, {source: "user-save", status: "applied"});
-    const saved = persistedInterventions(h);
-    contractOk("reconciliation v2 timestamp absent reste conservative",
-      count === "tout · 2" && saved.slice(0, 2).map((it) => it.id).join(",") === "null-local,dated-server",
-      JSON.stringify({count, ids: saved.map((it) => it.id)}));
-  }
 
-  // B15. Un conflit pending journalise l'after externe, mais `last` reste le
-  // vrai buffer local qui n'a pas reçu cet after.
+  // B15. Le dernier texte connu du fichier est celui du disque, même quand
+  // l'éditeur en montre un autre : après un conflit ou une fusion, la page
+  // rouverte ne prend pas la version de l'agent pour une nouvelle écriture.
   {
     const base = "base avant conflit\n";
     const mine = "buffer local non applique\n";
@@ -1140,9 +1085,16 @@ async function moduleTests() {
     h.cm._v = mine;
     h.dv.push(base, disk, {source: "external-conflict", status: "pending-conflict"});
     const payload = persistedState(h);
-    contractOk("pending conflict persiste le vrai buffer dans last",
-      payload?.last === mine && payload?.interventions?.[0]?.after === disk,
+    contractOk("conflit : le dernier texte connu est celui du fichier",
+      payload.last === disk && payload.interventions[0]?.after === disk,
       JSON.stringify(payload));
+    const merged = "buffer local non applique et after externe\n";
+    const fused = makeModuleHarness({headText: base, getSaved: () => disk});
+    fused.cm._v = merged;
+    fused.dv.push(mine, merged, {source: "external-merge", status: "applied"});
+    contractOk("fusion : le dernier texte connu est celui du fichier",
+      persistedState(fused).last === disk && persistedInterventions(fused)[0]?.after === merged,
+      JSON.stringify(persistedState(fused)));
     h.tag.onclick();
     h.nav()?.prev.onclick();
     const timelineTitle = h.nav()?.count.title || "";
@@ -1157,16 +1109,14 @@ async function moduleTests() {
   }
 
   // B16b. ⌘S AVANT le premier restore (dans les 300 ms du chargement) alors
-  // qu'une AUTRE vue du même fichier a laissé son journal dans le localStorage,
-  // partagé par l'origine : le restore remplaçait le journal par celui de
-  // l'autre vue et l'intervention disparaissait, la page n'envoyant plus qu'un
-  // set-current (diff.spec « two open pages », count 1, 2026-10-18).
+  // qu'une AUTRE vue du même fichier a laissé son brouillon dans le
+  // localStorage, partagé par l'origine : rien ne se perd, ni d'un côté ni de
+  // l'autre (diff.spec « two open pages », 2026-10-18).
   {
-    const base = "base deux vues\n", mine = "edition de cette vue avant restore\n";
-    const otherView = durableState("/x/m.tex", 0, base, [], base);
-    const server = {ok: true, ...durableState("/x/m.tex", 1, base, [], base)};
-    const h = makeModuleHarness({headText: base, localState: otherView, serverState: server,
-      syncTimeoutMax: 399});
+    const base = "base deux vues\n", mine = "edition de cette vue avant restore\n", theirs = "edition de l'autre vue\n";
+    const server = journalOf(base, [], base, {revision: 1});
+    const h = makeModuleHarness({headText: base, server, syncTimeoutMax: 399,
+      draft: draftOf(server, (journal) => saveStep(journal, step("autre-vue", base, theirs, 5)))});
     h.cm._v = mine;
     h.dv.push(base, mine, {source: "user-save", status: "applied"});
     h.ctx.__tick();
@@ -1174,170 +1124,224 @@ async function moduleTests() {
     h.runTimers(400);
     await sleep(0); await sleep(0); await sleep(0);
     const appends = h.posts.flatMap((post) => post.ops || []).filter((op) => op.type === "append");
-    contractOk("push avant le premier restore survit au journal d'une autre vue",
+    contractOk("push avant le premier restore : les pas des deux vues partent",
       h.posts.length === 1 && h.posts[0].expectedRevision === 1
-        && appends.length === 1 && appends[0].intervention.toHash === sha256(mine)
-        && persistedInterventions(h).some((it: { after: string; }) => it.after === mine),
+        && appends.map((op) => op.intervention.toHash).join() === [theirs, mine].map(sha256).join()
+        && persistedInterventions(h).map((it) => it.after).join("") === theirs + mine,
       JSON.stringify({posts: h.posts, notes: h.notes}));
   }
 
-  // B16. Si un push arrive pendant le GET initial, sa génération gagne : la
-  // réponse stale ne peut ni doubler l'action ni inverser le journal.
+  // B16c. Deux vues ouvertes enregistrent ensemble : chacune n'envoie que ce
+  // qu'elle a écrit. Elles partageaient un brouillon, et chacune renvoyait
+  // aussi le travail de l'autre : un refus et une révision de trop.
   {
-    let resolveVersions;
-    const versionsPromise = new Promise((resolve) => { resolveVersions = resolve; });
+    const base = "base deux vues ouvertes\n", storage = new Map(), server = journalOf(base, [], base, {revision: 1});
+    const views = ["edition de gauche\n", "edition de droite\n"].map((text) => ({text, h: makeModuleHarness({headText: base, server, storage})}));
+    for (const {h} of views) { h.cm._v = base; h.ctx.__tick(); }
+    await sleep(0); await sleep(0); await sleep(0);
+    for (const {h, text} of views) { h.cm._v = text; h.dv.push(base, text, {source: "user-save", status: "applied"}); }
+    for (let i = 0; i < 6; i++) await sleep(0);
+    const sent = views.map(({h}) => [...new Set(h.posts.flatMap((post) => post.ops)
+      .filter((op) => op.type === "append").map((op) => op.intervention.toHash))].join());
+    contractOk("deux vues ouvertes : chacune n'envoie que son travail",
+      sent.join(" ") === views.map(({text}) => sha256(text)).join(" ") && server.steps.length === 2 && storage.size === 0,
+      JSON.stringify({sent, steps: server.steps, left: [...storage.keys()]}));
+  }
+  // B16d. Plusieurs pages fermées avant la réponse du serveur : la suivante
+  // reprend tout, et ne laisse rien derrière. Un brouillon d'un autre fichier,
+  // même au nom voisin, n'est pas touché.
+  {
+    const base = "base pages fermees\n", server = journalOf(base, [], base, {revision: 1});
+    const left = ["premiere page\n", "seconde page\n"].map((text, i) =>
+      draftOf(server, (journal) => saveStep(journal, step("fermee-" + i, base, text, i + 1))));
+    const storage = new Map([["texDiffV1:/x/m.tex", "journal d'une vieille version"], ["texDiffV1:/x/m.tex#aa", left[0]],
+      ["texDiffV1:/x/m.tex#bb", left[1]], ["texDiffV1:/x/m.tex.bak#cc", "autre fichier"], ["ailleurs", "rien à voir"]]);
+    const h = makeModuleHarness({headText: base, server, storage});
+    h.cm._v = "seconde page\n"; h.ctx.__tick();
+    for (let i = 0; i < 6; i++) await sleep(0);
+    contractOk("pages fermées : la suivante reprend tous leurs brouillons",
+      server.steps.map((it) => it.id).join() === "fermee-0,fermee-1"
+        && [...storage.keys()].join() === "texDiffV1:/x/m.tex.bak#cc,ailleurs",
+      JSON.stringify({steps: server.steps, left: [...storage.keys()]}));
+  }
+
+  // B16. Si un push arrive pendant le GET initial, sa réponse est plus fraîche :
+  // celle du GET ne peut ni doubler l'action ni inverser le journal.
+  {
+    let answer;
+    const restoreGate = new Promise((resolve) => { answer = resolve; });
     const base = "base course get\n";
     const edited = "edition runtime pendant get\n";
     const final = "edition suivante ordonnee\n";
-    const h = makeModuleHarness({headText: base, versionsPromise});
+    const h = makeModuleHarness({headText: base, restoreGate});
     h.cm._v = base;
     h.ctx.__tick();
     h.cm._v = edited;
     h.dv.push(base, edited, {source: "user-save", status: "applied"});
-    resolveVersions({ok: true, v: 2, interventions: [
-      {id: "stale-duplicate", before: base, after: edited, ts: 1, source: "user-save", status: "applied"},
-    ], legacySnapshots: [], last: edited});
+    await sleep(0);
+    answer();
     await sleep(0); await sleep(0); await sleep(0);
     h.tag.onclick();
     const count = h.nav()?.count.textContent;
     if(h.dv.isShown()) h.tag.onclick();
     h.cm._v = final;
     h.dv.push(edited, final, {source: "user-save", status: "applied"});
+    await sleep(0);
     const saved = persistedInterventions(h);
     contractOk("push pendant GET ignore la reponse stale sans doublon ni inversion",
       count === "tout · 1" && saved.length === 2
         && saved[0].before === base && saved[0].after === edited
-        && saved[1].before === edited && saved[1].after === final,
-      JSON.stringify({count, saved}));
+        && saved[1].before === edited && saved[1].after === final
+        && h.posts.map((post) => post.expectedRevision).join() === "0,1",
+      JSON.stringify({count, saved, posts: h.posts.map((post) => post.expectedRevision)}));
   }
 
-  // B17. 409 : fusion append-only par id puis un seul retry avec la révision
-  // serveur. Les pending locaux restent présents dans le second POST.
+  // B17. 409 : une autre vue du même fichier a écrit entre-temps. Son état est
+  // repris, et ce que nous avons écrit repart à la suite.
   {
     const base = "base concurrence\n", remote = "etat page distante\n", local = "etat page locale\n";
-    const remoteEntry = {id: "remote-1", before: base, after: remote, ts: 10,
-      source: "external-reload", status: "applied"};
-    const state = durableState("/x/m.tex", 1, base, [remoteEntry], remote);
-    const h = makeModuleHarness({headText: base, postResponses: [
-      {status: 409, body: {ok: false, error: "revision-conflict", revision: 1, state}},
-      {status: 200, body: {ok: true, revision: 2}},
-    ]});
+    const h = makeModuleHarness({headText: base, server: journalOf(base, [], base), onPost: ({server, count}) => {
+      if (count === 1) otherView(server, (journal) => saveStep(journal, step("remote-1", base, remote, 10, "external-reload")));
+    }});
     h.cm._v = local;
     h.dv.push(base, local, {source: "user-save", status: "applied"});
     await sleep(0); await sleep(0); await sleep(0);
     const retry = h.posts[1];
     contractOk("409 retry unique utilise revision serveur et garde pending local",
       h.posts.length === 2 && retry?.expectedRevision === 1
-        && persistedInterventions(h).some((it: { id: string; }) => it.id === "remote-1")
-        && persistedInterventions(h).some((it: { before: string; after: string; }) => it.before === base && it.after === local),
+        && persistedInterventions(h).some((it) => it.id === "remote-1")
+        && persistedInterventions(h).some((it) => it.before === base && it.after === local),
       JSON.stringify(h.posts));
   }
-  // B17b. Deux vues qui enregistrent ensemble peuvent se croiser deux fois :
-  // l'autre vue réécrit entre la fusion du 409 et la reprise. La reprise
-  // fusionne à nouveau au lieu d'arrêter la persistance de toute la session
-  // (problème 20 de l'audit du 2026-10-18, docs/TESTS_INSTABLES.md).
+  // B17b. Deux vues qui enregistrent ensemble peuvent se croiser plusieurs
+  // fois (problème 20 de l'audit du 2026-10-18, docs/TESTS_INSTABLES.md).
   {
-    const base = "base double conflit\n", r1 = "etat distant un\n", r2 = "etat distant deux\n";
+    const base = "base double conflit\n", texts = [base, "etat distant un\n", "etat distant deux\n"];
     const local = "etat local double conflit\n";
-    const e1 = {id: "remote-1", before: base, after: r1, ts: 10, source: "user-save", status: "applied"};
-    const e2 = {id: "remote-2", before: r1, after: r2, ts: 11, source: "user-save", status: "applied"};
-    const h = makeModuleHarness({headText: base, postResponses: [
-      {status: 409, body: {ok: false, error: "revision-conflict", revision: 1,
-        state: durableState("/x/m.tex", 1, base, [e1], r1)}},
-      {status: 409, body: {ok: false, error: "revision-conflict", revision: 2,
-        state: durableState("/x/m.tex", 2, base, [e1, e2], r2)}},
-      {status: 200, body: {ok: true, revision: 3}},
-    ]});
+    const h = makeModuleHarness({headText: base, server: journalOf(base, [], base), onPost: ({server, count}) => {
+      if (count < 3) otherView(server, (journal) => saveStep(journal, step(`remote-${count}`, texts[count - 1], texts[count], 9 + count)));
+    }});
     h.cm._v = local;
     h.dv.push(base, local, {source: "user-save", status: "applied"});
     await sleep(0); await sleep(0); await sleep(0); await sleep(0);
     const appended = (post) => (post?.ops || []).filter((op) => op.type === "append")
       .map((op) => op.intervention.toHash);
     contractOk("deux 409 de suite : nouvelle fusion puis reprise acquittée",
-      h.posts.length === 3 && h.posts[1].expectedRevision === 1 && h.posts[2].expectedRevision === 2
+      h.posts.map((post) => post.expectedRevision).join() === "0,1,2"
         && appended(h.posts[2]).join() === sha256(local)
-        && !h.notes.some((note) => /persistance du diff arrêtée/.test(note))
-        && persistedInterventions(h).some((it: { id: string; }) => it.id === "remote-2"),
+        && h.notes.length === 0
+        && persistedInterventions(h).map((it) => it.after).join("") === texts[1] + texts[2] + local,
       JSON.stringify({posts: h.posts.map((post) => post.expectedRevision), notes: h.notes}));
   }
   {
-    // … mais un conflit qui ne cesse jamais s'arrête, visible, sans boucler.
-    const base = "base conflit sans fin\n", remote = "etat distant sans fin\n", local = "etat local sans fin\n";
-    const entry = {id: "remote-sans-fin", before: base, after: remote, ts: 10, source: "user-save", status: "applied"};
-    const h = makeModuleHarness({headText: base, postResponses: Array.from({length: 12}, (_, i) => ({
-      status: 409, body: {ok: false, error: "revision-conflict", revision: i + 1,
-        state: durableState("/x/m.tex", i + 1, base, [entry], remote)}}))});
+    // … et une vue qui écrit sans arrêt ne fait ni boucler ni renoncer : on
+    // attend, on le dit au deuxième essai manqué, et tout finit par passer.
+    const base = "base conflit sans fin\n", local = "etat local sans fin\n";
+    let busy = true;
+    const h = makeModuleHarness({headText: base, server: journalOf(base, [], base), onPost: ({server, count}) => {
+      if (busy) otherView(server, (journal) => journal.setCurrent(`etat distant ${count}\n`, count));
+    }});
+    const settle = async () => { for (let i = 0; i < 12; i++) await sleep(0); };
     h.cm._v = local;
     h.dv.push(base, local, {source: "user-save", status: "applied"});
-    for (let i = 0; i < 12; i++) await sleep(0);
-    contractOk("409 sans fin : arrêt visible après un nombre borné de reprises",
-      h.posts.length === 5 && h.notes.some((note) => /conflit de révision répété/.test(note)),
+    await settle();
+    contractOk("409 sans fin : un essai se borne à cinq envois, sans rien dire",
+      h.posts.length === 5 && h.notes.length === 0, JSON.stringify({posts: h.posts.length, notes: h.notes}));
+    h.runTimers(); await settle();
+    contractOk("409 sans fin : le deuxième essai manqué se voit",
+      h.posts.length === 10 && /non enregistré/.test(h.notes.at(-1)), JSON.stringify({posts: h.posts.length, notes: h.notes}));
+    busy = false;
+    h.runTimers(); await settle();
+    contractOk("409 sans fin : tout finit par passer, et le message s'efface",
+      h.notes.at(-1) === "" && h.server.steps.length === 1 && h.storage.size === 0,
       JSON.stringify({posts: h.posts.length, notes: h.notes}));
   }
+
+  // B20. Serveur coupé ou en erreur (2026-12-23) : le pas attend dans le
+  // navigateur, repart tout seul, et une coupure brève ne dit rien.
   {
-    const base = "base id conflict\n", local = "local divergent\n", remote = "remote divergent\n";
-    const state = durableState("/x/m.tex", 1, base, [{id: "same-id", before: base, after: remote,
-      ts: 10, source: "user-save", status: "applied"}], remote);
-    const h = makeModuleHarness({headText: base, postResponses: [
-      {status: 409, body: {ok: false, error: "revision-conflict", revision: 1, state}},
-    ]});
+    const base = "base coupure\n", local = "ecrit pendant la coupure\n";
+    const h = makeModuleHarness({headText: base, server: journalOf(base, [], base),
+      onPost: ({count}) => ["coupure", {status: 500, body: {ok: false, error: "disque plein"}}][count - 1]});
     h.cm._v = local;
     h.dv.push(base, local, {source: "user-save", status: "applied"});
-    // Remplacer l'id généré par l'id distant dans le payload conflictuel simule
-    // deux contenus sous le même id (la fusion doit STOP, pas choisir).
-    state.interventions[0].id = h.posts[0]?.ops?.find((op: { type: string; }) => op.type === "append")?.intervention?.id || "same-id";
-    await sleep(0); await sleep(0);
-    contractOk("409 même id contenu divergent STOP visible sans retry",
-      h.posts.length === 1 && h.notes.some((note) => /persistance du diff arrêtée/.test(note)),
-      JSON.stringify({posts: h.posts, notes: h.notes}));
+    await sleep(0);
+    contractOk("serveur coupé : le pas reste dans le navigateur, sans message",
+      h.server.steps.length === 0 && h.notes.length === 0 && persistedInterventions(h)[0]?.after === local,
+      JSON.stringify({notes: h.notes, saved: persistedInterventions(h)}));
+    h.runTimers(); await sleep(0);
+    contractOk("serveur coupé : le deuxième échec se voit", /non enregistré/.test(h.notes.at(-1)), JSON.stringify(h.notes));
+    h.runTimers(); await sleep(0);
+    contractOk("serveur revenu : le pas est gardé, le message et le brouillon s'effacent",
+      h.server.steps.length === 1 && h.notes.at(-1) === "" && h.storage.size === 0,
+      JSON.stringify({notes: h.notes, posts: h.posts.length}));
   }
+  // B21. Un pas que le serveur refuse pour de bon est mis de côté, et dit ; les
+  // suivants s'enregistrent (avant : plus rien n'était gardé, sans un mot).
   {
-    const base = "base locale A\n", otherBase = "base distante B\n", local = "edition locale\n";
-    const state = durableState("/x/m.tex", 1, otherBase, [], otherBase);
-    const h = makeModuleHarness({headText: base, postResponses: [
-      {status: 409, body: {ok: false, error: "revision-conflict", revision: 1, state}},
-    ]});
+    const base = "base refus\n", local = "pas refuse\n", next = "pas suivant\n";
+    const h = makeModuleHarness({headText: base, server: journalOf(base, [], base), onPost: ({payload}) =>
+      payload.ops.some((op) => op.intervention?.toHash === sha256(local))
+        ? {status: 400, body: {ok: false, error: "bad request: invalid intervention"}} : undefined});
     h.cm._v = local;
     h.dv.push(base, local, {source: "user-save", status: "applied"});
-    await sleep(0); await sleep(0);
-    contractOk("409 base divergente STOP visible sans retry",
-      h.posts.length === 1 && h.notes.some((note) => /conflit de base/.test(note)),
-      JSON.stringify({posts: h.posts, notes: h.notes}));
+    await sleep(0); await sleep(0); await sleep(0);
+    contractOk("pas refusé : il est mis de côté et dit",
+      h.notes.filter((note) => /non enregistrée/.test(note)).length === 1, JSON.stringify(h.notes));
+    h.cm._v = next;
+    h.dv.push(local, next, {source: "user-save", status: "applied"});
+    await sleep(0); await sleep(0); await sleep(0);
+    contractOk("pas refusé : le suivant s'enregistre",
+      h.server.steps.length === 1 && h.server.text(h.server.steps[0].toHash) === next && h.storage.size === 0,
+      JSON.stringify({steps: h.server.steps, notes: h.notes}));
+  }
+  // B22. Fichier hors du projet : le serveur ne garde rien. L'historique vit le
+  // temps de la page, sans envoi, sans brouillon, sans message.
+  {
+    const base = "base hors projet\n", local = "edition hors projet\n";
+    const server = new FakeVersions("/x/m.tex");
+    server.state = () => ({ok: false});
+    const h = makeModuleHarness({headText: base, server});
+    h.cm._v = base;
+    h.ctx.__tick();
+    await sleep(0); await sleep(0); await sleep(0);
+    h.cm._v = local;
+    h.dv.push(base, local, {source: "user-save", status: "applied"});
+    await sleep(0);
+    contractOk("hors du projet : le pas compte, rien ne part, rien ne reste",
+      h.nav()?.count.textContent === "tout · 1" && h.posts.length === 0 && h.storage.size === 0 && h.notes.length === 0,
+      JSON.stringify({count: h.nav()?.count.textContent, posts: h.posts, notes: h.notes}));
   }
   {
-    const base = "base reload conflict\n", local = "contenu local\n", remote = "contenu remote\n";
-    const common = {id: "reload-same-id", before: base, ts: 10, source: "user-save", status: "applied"};
-    const h = makeModuleHarness({headText: base,
-      localState: {v: 2, interventions: [{...common, after: local}], legacySnapshots: [], last: local},
-      serverState: {ok: true, v: 2, interventions: [{...common, after: remote}], legacySnapshots: [], last: remote},
+    // Même identifiant sous un autre contenu, autre texte de départ : le
+    // serveur fait foi, et la suite s'enregistre (avant : arrêt définitif).
+    const base = "base locale\n", otherBase = "base du serveur\n", local = "contenu local\n", remote = "contenu remote\n";
+    const next = "edition suivante\n";
+    const h = makeModuleHarness({headText: null,
+      server: journalOf(otherBase, [step("same-id", otherBase, remote, 10)], remote, {currentTs: 10, revision: 1}),
+      draft: draftOf(null, (journal) => { journal.anchorAt(base, {ts: 1}); saveStep(journal, step("same-id", base, local, 20)); }),
     });
     h.cm._v = local; h.ctx.__tick();
     await sleep(0); await sleep(0); await sleep(0);
-    contractOk("reload même id contenu divergent STOP visible",
-      h.notes.some((note) => /identifiant d'intervention divergent/.test(note)), JSON.stringify(h.notes));
-  }
-  {
-    const localBase = "base locale reload\n", serverBase = "base serveur reload\n";
-    const local = durableState("/x/m.tex", 0, localBase, [], localBase);
-    const remote = {ok: true, ...durableState("/x/m.tex", 1, serverBase, [], serverBase)};
-    const h = makeModuleHarness({headText: null, localState: local, serverState: remote});
-    h.cm._v = localBase; h.ctx.__tick();
-    await sleep(0); await sleep(0); await sleep(0);
-    contractOk("reload bases divergentes STOP visible",
-      h.notes.some((note) => /conflit de base/.test(note)), JSON.stringify(h.notes));
+    h.cm._v = next;
+    h.dv.push(local, next, {source: "user-save", status: "applied"});
+    await sleep(0); await sleep(0);
+    const saved = persistedInterventions(h);
+    contractOk("journal du serveur différent : il fait foi, la suite s'enregistre",
+      saved.map((it) => it.after).join("") === remote + next && h.server.text(h.server.base.hash) === otherBase
+        && h.storage.size === 0 && !h.notes.some((note) => /conflit|arrêtée|non enregistré/.test(note)),
+      JSON.stringify({saved, notes: h.notes}));
   }
   {
     const base = "base pending restart\n", current = "intervention locale non acquittee\n";
-    const localEntry = {id: "local-pending-restart", before: base, after: current, ts: 10,
-      source: "user-save", status: "applied"};
-    const localState = durableState("/x/m.tex", 0, base, [localEntry], current);
-    const serverState = {ok: true, ...durableState("/x/m.tex", 0, base, [], current)};
-    const h = makeModuleHarness({headText: base, localState, serverState});
+    const server = journalOf(base, [], base);
+    const h = makeModuleHarness({headText: base, server,
+      draft: draftOf(server, (journal) => saveStep(journal, step("local-pending-restart", base, current, 10)))});
     h.cm._v = current; h.ctx.__tick();
     await sleep(0); await sleep(0); await sleep(0);
     const appends = h.posts.flatMap((post) => post.ops || []).filter((op) => op.type === "append");
     contractOk("restart programme flush des ids locaux non acquittes",
-      appends.length === 1 && appends[0].intervention.id === "local-pending-restart",
+      appends.length === 1 && appends[0].intervention.id === "local-pending-restart" && h.storage.size === 0,
       JSON.stringify(h.posts));
   }
   {
@@ -1346,12 +1350,10 @@ async function moduleTests() {
     const entries = [];
     for(let i = 1; i <= 45; i += 1){
       states.push(`etat exact ${i} sur quarante-cinq\n`);
-      entries.push({id: `nav-${String(i).padStart(2, "0")}`, before: states[i - 1], after: states[i],
-        ts: i, source: "user-save", status: i === 20 ? "pending-conflict" : "applied"});
+      entries.push(step(`nav-${String(i).padStart(2, "0")}`, states[i - 1], states[i], i, "user-save",
+        i === 20 ? "pending-conflict" : "applied"));
     }
-    const localState = durableState("/x/m.tex", 3, base, entries, states[45]);
-    const h = makeModuleHarness({headText: null, localState,
-      serverState: {ok: true, v: 1, items: [], last: states[45]}});
+    const h = makeModuleHarness({headText: null, server: journalOf(base, entries, states[45], {revision: 3})});
     h.cm._v = states[45]; h.ctx.__tick();
     await sleep(0); await sleep(0); await sleep(0);
     h.tag.onclick(); const nav = h.nav();
@@ -1367,8 +1369,8 @@ async function moduleTests() {
       JSON.stringify({count: nav?.count.textContent, buffer: h.cm._v, title: nav?.count.title}));
   }
 
-  // B17. L'absence de timestamp v1 reste `null`, donc non filtrable par la
-  // date Git. Zéro inventerait un passé fictif et ferait disparaître la paire.
+  // B17c. Un pas sans date (très vieux journal) reste sans date, donc non
+  // filtrable par la date Git : zéro inventerait un passé et le ferait disparaître.
   {
     const base = "base legacy sans timestamp\n";
     const after = "after legacy valide\n";
@@ -1376,7 +1378,7 @@ async function moduleTests() {
     const h = makeModuleHarness({
       headText: base,
       headTs: Math.floor(Date.now() / 1000) - 60,
-      serverState: {ok: true, v: 1, items: [{b: base}, {b: after}], last: after},
+      server: journalOf(base, [step("sans-date", base, after, null, "legacy")], after),
     });
     h.cm._v = after;
     h.ctx.__tick();
@@ -1387,7 +1389,7 @@ async function moduleTests() {
     h.cm._v = final;
     h.dv.push(after, final, {source: "user-save", status: "applied"});
     const saved = persistedInterventions(h);
-    contractOk("migration v1 sans timestamp reste visible sous base Git",
+    contractOk("pas sans date : visible sous base Git",
       count === "tout · 1" && saved[0]?.source === "legacy" && saved[0]?.ts === null,
       JSON.stringify({count, saved}));
   }
@@ -1423,8 +1425,8 @@ async function moduleTests() {
 
   // B19. La base suit le dépôt. `gitBase` saute les commits « auto: » : un
   // nouveau sha SIGNIFIE un vrai commit — ce qui vient d'y entrer quitte le
-  // cumul « tout » et le ruban. L'ancre du journal PERSISTÉ, elle, ne bouge
-  // jamais : la déplacer ferait diverger `serverBaseHash` (« conflit de base »).
+  // cumul « tout » et le ruban. Le texte de départ du journal, lui, ne bouge
+  // jamais.
   {
     const now = Math.floor(Date.now() / 1000);
     const base = "alpha original avec beaucoup de contexte stable entre les zones\nomega original fin\n";
@@ -1433,23 +1435,20 @@ async function moduleTests() {
     const s3 = s2.replace("contexte stable", "contexte retouche");
     const h = makeModuleHarness({
       headText: base, headTs: now - 600,
-      serverState: {ok: true, v: 2, interventions: [
-        {id: "b19-1", before: base, after: s1, ts: (now - 500) * 1000, source: "user-save", status: "applied"},
-        {id: "b19-2", before: s1, after: s2, ts: (now - 400) * 1000, source: "user-save", status: "applied"},
-      ], legacySnapshots: [], last: s2},
+      server: journalOf(base, [step("b19-1", base, s1, (now - 500) * 1000), step("b19-2", s1, s2, (now - 400) * 1000)], s2),
     });
     h.cm._v = s2;
     h.ctx.__tick();
     await sleep(0); await sleep(0); await sleep(0);
     const before = h.nav()?.count.textContent;
-    const anchorBefore = JSON.parse(h.storage.get("texDiffV1:" + h.filePath)).base.hash;
+    const anchorBefore = h.server.base.hash;
     // commit significatif de s2 (le jalon du bouton commit), puis une sauvegarde
     h.setHead(s2, now - 100, "c0ffee1");
     h.cm._v = s3;
     h.dv.push(s2, s3, {source: "user-save", status: "applied"});
     await sleep(0); await sleep(0);
     const after = h.nav()?.count.textContent;
-    const anchorAfter = JSON.parse(h.storage.get("texDiffV1:" + h.filePath)).base.hash;
+    const anchorAfter = h.server.base.hash;
     const saved = persistedInterventions(h);
     contractOk("base git avancee purge le cumul des interventions committees",
       before === "tout · 2" && after === "tout · 1"
@@ -1738,16 +1737,17 @@ async function latexStudioTests() {
     // pour que le harnais échoue sur la cause, pas sur un symptôme aval.
     const featureContext: import("node:vm").Context = { console: { error(..._args) {}, warn: (...a) => console.error("[loadPdf]", ...a.map(String)), log(..._args) {} } };
     vm.runInNewContext(fs.readFileSync(path.join(ASSETS, "latex_features.bundle.js"), "utf8"), featureContext);
-    let now = 100000, requests = [], timers = [], cursorLine = 5;
-    const flush = () => { const t = timers; timers = []; t.forEach((f) => f()); };
+    let now = 100000, requests = [], cursorLine = 5, lastTimer = 0;
+    const timers = new Map<number, () => void>();
+    const flush = () => { const t = [...timers.values()]; timers.clear(); t.forEach((f) => f()); };
     const right = {
       style: { display: "" }, scrollTop: 0, clientWidth: 900, clientHeight: 700,
-      classList: { _s: new Set(), contains(c) { return this._s.has(c); } },
-      querySelectorAll: () => [], appendChild(..._args) {},
+      classList: { _s: new Set(), contains(c) { return this._s.has(c); }, add(c) { this._s.add(c); } },
+      querySelectorAll: () => [], appendChild(..._args) {}, addEventListener(..._args) {},
     };
     const fakeWindow = {
       performance: {now: () => now}, parent: {} as Record<string, any>, devicePixelRatio: 1,
-      setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout(..._args) {}, addEventListener(..._args) {},
+      setTimeout: (fn) => { timers.set(++lastTimer, fn); return lastTimer; }, clearTimeout: (id) => { timers.delete(id); }, addEventListener(..._args) {},
       fetch: async (_url, init: { body: string; }) => { requests.push(JSON.parse(init.body)); return {json: async () => ({page: 1, y: 2})}; },
     };
     const api = featureContext.AtelierStudioLatex.createLatexPdfSyncController({
@@ -1767,7 +1767,8 @@ async function latexStudioTests() {
         createTextNode: (text) => ({textContent: text}),
       }, window: fakeWindow,
     });
-    await api.loadPdf();
+    cursorLine = 2; await api.loadPdf();
+    ok("autosync : le PDF paraît au passage du curseur", requests.length === 1 && requests[0].line === 3);
     requests = []; cursorLine = 5; api.autoForwardSync(); flush();
     ok("autosync : navigation → forward silencieux", requests.length === 1 && requests[0].dir === "view");
     requests = []; api.autoForwardSync(); flush();
@@ -1914,13 +1915,13 @@ async function timelineTests() {
   {
     const now = Date.now();
     // base = s2 (les interventions 1 et 2 sont DÉJÀ dans le commit-base) ;
-    // le serveur restaure deux vieilles versions d'avant la base
+    // le serveur rend deux vieilles versions d'avant la base
     const h3 = makeModuleHarness({
       headText: s2,
       headTs: Math.floor(now / 1000) - 60,
-      serverItems: [{ b: base, t: now - 300000 }, { b: s1, t: now - 200000 }],
-      serverLast: s2,
+      server: journalOf(base, [step("i-1", base, s1, now - 300000), step("i-2", s1, s2, now - 200000)], s2),
     });
+    h3.cm._v = s2; h3.ctx.__tick();
     await sleep(0); await sleep(0); await sleep(0);
     // une seule intervention vivante depuis la base : i3
     h3.cm._v = s3;
@@ -1938,6 +1939,15 @@ async function timelineTests() {
     h3.tag.onclick();
   }
 
+  // un fichier aux fins de ligne Windows : l'éditeur n'a que des « \n »
+  {
+    const h = makeModuleHarness({ headText: "un\r\ndeux\r\ntrois\r\n" });
+    h.cm._v = "un\ndeux\nquatre\n"; h.ctx.__tick();
+    await sleep(0); await sleep(0); await sleep(0);
+    ok("fins de ligne Windows : le texte de départ est comparable à l'éditeur",
+      persistedState(h) && reopened(h).anchor?.text === "un\ndeux\ntrois\n", JSON.stringify(reopened(h).anchor?.text));
+  }
+
   // une écriture externe pendant une vue historique : retour au présent propre
   const h2 = makeModuleHarness({ headText: base });
   await sleep(0); await sleep(0);
@@ -1949,9 +1959,23 @@ async function timelineTests() {
   ok("timeline h2 : en voyage", h2.dv.isBusy());
   // l'hôte recharge (agent) : setValue puis push — le module doit lâcher tt
   h2.cm._v = s3;
-  h2.dv.push(s2, s3);
+  h2.dv.push(s2, s3, { source: "external-reload", status: "applied" });
   ok("timeline écriture externe : sortie du voyage", !h2.dv.isBusy());
   ok("timeline écriture externe : buffer = disque (pas d'écrasement)", h2.cm._v === s3);
+  // une sauvegarde pendant le voyage (compilation) : l'hôte enregistre le
+  // document, pas la vieille version affichée, et rien n'a changé l'éditeur
+  const h4 = makeModuleHarness({ headText: base });
+  await sleep(0); await sleep(0);
+  h4.cm._v = s1; h4.dv.push(base, s1);
+  h4.cm._v = s2; h4.dv.push(s1, s2);
+  h4.cm._v = s3; // retouche pas encore enregistrée
+  h4.tag.onclick();
+  const nav4 = h4.nav();
+  nav4.prev.onclick(); nav4.prev.onclick();
+  ok("timeline sauvegarde : une vieille version est affichée", h4.dv.isBusy() && h4.cm._v !== s3, h4.cm._v);
+  ok("timeline sauvegarde : le document à enregistrer reste le vrai", h4.dv.documentText() === s3, h4.dv.documentText());
+  h4.dv.push(s2, s3, { source: "user-save", status: "applied" });
+  ok("timeline sauvegarde : le document revient à l'écran", !h4.dv.isBusy() && h4.cm._v === s3, h4.cm._v);
 
   // fichier NON SUIVI (pas de HEAD) : « tout » doit rester CUMULATIF (1ʳᵉ snapshot
   // → buffer), pas seulement le dernier delta — bug « je ne vois que Smith2020 »
@@ -2031,17 +2055,17 @@ async function readingMarksTests() {
     ok("del non tronqué : marque publiée", !!del, JSON.stringify(published.at(-1)));
     ok("del non tronqué : texte complet (> 160 car., sans ⋯)",
       del && del.text.length > 160 && !del.text.includes("⋯"), del && del.text.length + " car.");
-    // la marque porte le CONTEXTE SUIVANT la coupe : la Lecture y ancre le
-    // barré déplié à sa vraie position dans la prose, pas en tête de bloc
-    ok("del : contexte suivant publié (next)", del && typeof del.next === "string" && del.next.startsWith("fin"), del && JSON.stringify(del.next));
+    // la marque porte sa PLACE dans le texte d'aujourd'hui : la Lecture y déplie
+    // le barré, dans la phrase, pas en tête de bloc
+    ok("del : place publiée", del && longAfter.slice(del.at).startsWith("fin"), del && JSON.stringify(del.at));
     h.tag.onclick();
   }
-  // R3b. remplacement : le contexte suivant d'une suppression = le texte AJOUTÉ
-  // qui la remplace (présent dans la prose rendue, donc ancrable) — les deux
-  // chemins cm5 et cm6 publient le même contrat
+  // R3b. remplacement : la place d'une suppression est celle du texte AJOUTÉ qui
+  // la remplace — les deux chemins cm5 et cm6 publient le même contrat, avec le
+  // texte pour lequel les marques sont faites
   for (const native of [false, true]) {
-    const published = [];
-    const h = makeModuleHarness({ onMarks: (list) => published.push(list) });
+    const published = [], texts = [];
+    const h = makeModuleHarness({ onMarks: (list, text) => { published.push(list); texts.push(text); } });
     if (native) { h.cm.hasNativeMergeDiff = true; h.cm.showMergeDiff = () => []; }
     const b2 = "intro formally RAQDPS-FW with emissions considered here\n";
     const a2 = "intro officially designated RAQDPS-FW with emissions considered here\n";
@@ -2049,10 +2073,31 @@ async function readingMarksTests() {
     h.dv.push(b2, a2);
     h.tag.onclick();
     await sleep(50);
-    const del2 = (published.at(-1) || []).find((m: { kind: string; }) => m.kind === "del");
-    ok(`del remplacement (${native ? "cm6" : "cm5"}) : next ancre sur le texte de remplacement`,
-      del2 && typeof del2.next === "string" && /officially/.test(del2.next), del2 && JSON.stringify(del2));
+    const marks = published.at(-1) || [], del2 = marks.find((m: { kind: string; }) => m.kind === "del");
+    ok(`del remplacement (${native ? "cm6" : "cm5"}) : à la place du texte de remplacement`,
+      del2 && a2.slice(del2.at).startsWith("officially"), del2 && JSON.stringify(del2));
+    ok(`marques (${native ? "cm6" : "cm5"}) : chacune à sa place, dans le texte publié avec elles`,
+      texts.at(-1) === a2 && marks.every((m: { kind: string; at: number; text: string; }) => m.kind === "del" || a2.startsWith(m.text, m.at)), JSON.stringify(marks));
     h.tag.onclick();
+  }
+  // R3c. l'agent écrit encore, comparaison ouverte : les marques laissent la
+  // place aux suivantes, sans un instant sans marque (elles clignotaient)
+  for (const native of [false, true]) {
+    const published: Array<{count: number; text: string}> = [];
+    const h = makeModuleHarness({ onMarks: (list, text) => published.push({count: list.length, text}) });
+    if (native) { h.cm.hasNativeMergeDiff = true; h.cm.showMergeDiff = () => []; }
+    h.cm._v = "un DEUX trois\n";
+    h.dv.push("un deux trois\n", h.cm._v);
+    h.tag.onclick();
+    await sleep(50);
+    const opened = published.length;
+    h.cm._v = "un DEUX TROIS\n";
+    h.dv.push("un DEUX trois\n", h.cm._v);
+    await sleep(50);
+    ok(`marques (${native ? "cm6" : "cm5"}) : pas de clignotement quand l'agent écrit encore`,
+      published.length > opened && published.slice(opened).every(({count}) => count > 0) && published.at(-1).text === h.cm._v, JSON.stringify(published));
+    h.tag.onclick();
+    ok(`marques (${native ? "cm6" : "cm5"}) : retirées en fermant`, published.at(-1).count === 0, JSON.stringify(published.at(-1)));
   }
   // R4. onNavigate : l'hôte peut router ⌥↓/⌥↑ vers la Lecture (retour true =
   // pas de défilement éditeur)
@@ -2126,7 +2171,7 @@ async function individualReviewCardTests() {
   }
 
   // 3. ⌥↩ (document, altKey+code Enter) garde le bloc courant via decideMergeChunk
-  // et range la décision dans reviewState (persisté sous texReviewV1:<path>)
+  // et range la décision au journal
   {
     const h = makeModuleHarness({ individualReview: true });
     h.cm.hasNativeMergeDiff = true;
@@ -2146,8 +2191,8 @@ async function individualReviewCardTests() {
     await sleep(50);
     ok("revue individuelle : ⌥↩ garde le bloc courant via decideMergeChunk(\"accept\", ch)",
       calls.length === 1 && calls[0][0] === "accept" && calls[0][1] === 0, JSON.stringify(calls));
-    const saved = JSON.parse(h.storage.get("texReviewV1:" + h.filePath) || "{}");
-    ok("revue individuelle : ⌥↩ enregistre la base ajustée dans reviewState",
+    const saved = persistedReview(h);
+    ok("revue individuelle : ⌥↩ enregistre la base ajustée au journal",
       !!it && saved[it.id] && saved[it.id].base === "<base ajustée>", JSON.stringify(saved));
     h.tag.onclick();
   }
@@ -2267,11 +2312,8 @@ async function durableReviewTests() {
     await sleep(50);
     ok("revue durable : une décision différente repart", reviewOps(h).length === 2
       && reviewOps(h)[1].review.baseHash === sha256(adjusted2), JSON.stringify(reviewOps(h)));
-    // Le snapshot local (texDiffV1) porte aussi la décision (repli).
-    const local = JSON.parse(h.storage.get("texDiffV1:" + h.filePath) || "{}");
-    ok("revue durable : compactState inclut review dans le snapshot local",
-      local.review?.[it.id]?.baseHash === sha256(adjusted2) && local.texts?.[sha256(adjusted2)] === adjusted2,
-      JSON.stringify(local.review));
+    ok("revue durable : une page rouverte retrouve la dernière décision",
+      persistedReview(h)[it.id]?.base === adjusted2, JSON.stringify(persistedReview(h)));
     h.tag.onclick();
   }
 
@@ -2305,11 +2347,11 @@ async function durableReviewTests() {
     const entries = []; let prev = "base longue\n";
     for (let i = 1; i <= n; i++) {
       const next = `version ${i} ${filler}\n`;
-      entries.push({ id: `i-${i}`, before: prev, after: next, ts: i, source: "external-reload", status: "applied" });
+      entries.push(step(`i-${String(i).padStart(3, "0")}`, prev, next, i, "external-reload"));
       prev = next;
     }
-    const serverState = durableState("/x/long.tex", 7, "base longue\n", entries, prev);
-    const h = makeModuleHarness({ individualReview: true, headText: null, serverState: { ok: true, ...serverState } });
+    const h = makeModuleHarness({ individualReview: true, headText: null,
+      server: journalOf("base longue\n", entries, prev, { revision: 7 }) });
     h.cm.hasNativeMergeDiff = true;
     h.cm.showMergeDiff = onePoint;
     h.cm._v = prev; h.ctx.__tick();
@@ -2330,17 +2372,14 @@ async function durableReviewTests() {
       JSON.stringify(h.nav()?.count.textContent));
   }
 
-  // 3. Rechargement depuis un état serveur qui porte `review` : reviewState est
-  // reconstruit (le serveur fait foi, localStorage vide au redémarrage) et
-  // l'intervention acceptée est absente de l'historique ‹ n/N ›.
+  // 3. Rechargement depuis un état serveur qui porte `review` (localStorage
+  // vide au redémarrage) : l'intervention acceptée est absente de l'historique
+  // ‹ n/N ›.
   {
     const base = "base durable\n", mid = "milieu durable\n", last = "fin durable\n";
-    const serverState = durableState("/x/m.tex", 2, base, [
-      { id: "i-1", before: base, after: mid, ts: 1, source: "user-save", status: "applied" },
-      { id: "i-2", before: mid, after: last, ts: 2, source: "user-save", status: "applied" },
-    ], last);
-    serverState.review = { "i-2": { baseHash: sha256(last), textHash: sha256(last), accepted: true } };
-    const h = makeModuleHarness({ individualReview: true, headText: null, serverState: { ok: true, ...serverState } });
+    const h = makeModuleHarness({ individualReview: true, headText: null,
+      server: journalOf(base, [step("i-1", base, mid, 1), step("i-2", mid, last, 2)], last,
+        { revision: 2, review: { "i-2": { base: last, text: last, accepted: true } } }) });
     h.cm.hasNativeMergeDiff = true;
     h.cm.showMergeDiff = onePoint;
     h.cm._v = last; h.ctx.__tick();
@@ -2348,8 +2387,8 @@ async function durableReviewTests() {
     const count = h.nav()?.count.textContent;
     ok("revue durable : l'intervention acceptée côté serveur quitte l'historique (compteur 1/1)",
       count === "1/1", JSON.stringify({ count, notes: h.notes }));
-    const saved = JSON.parse(h.storage.get("texReviewV1:" + h.filePath) || "{}");
-    ok("revue durable : reviewState reconstruit depuis le serveur",
+    const saved = persistedReview(h);
+    ok("revue durable : la décision du serveur est intacte",
       saved["i-2"]?.accepted === true && saved["i-2"].base === last && saved["i-2"].text === last, JSON.stringify(saved));
     ok("revue durable : rien à re-poster après reconstruction (décision acquittée)",
       reviewOps(h).length === 0, JSON.stringify(h.posts));
@@ -2359,12 +2398,8 @@ async function durableReviewTests() {
   // repart de la base ajustée, pas du `before` de l'intervention (symptôme 3).
   {
     const base = "base partielle\n", last = "fin partielle\n", adjusted = "base partielle ajustée\n";
-    const serverState = durableState("/x/m.tex", 1, base, [
-      { id: "i-1", before: base, after: last, ts: 1, source: "user-save", status: "applied" },
-    ], last);
-    serverState.texts[sha256(adjusted)] = adjusted;
-    serverState.review = { "i-1": { baseHash: sha256(adjusted), textHash: sha256(last) } };
-    const h = makeModuleHarness({ individualReview: true, headText: null, serverState: { ok: true, ...serverState } });
+    const h = makeModuleHarness({ individualReview: true, headText: null,
+      server: journalOf(base, [step("i-1", base, last, 1)], last, { revision: 1, review: { "i-1": { base: adjusted, text: last } } }) });
     h.cm.hasNativeMergeDiff = true;
     const compared: string[] = [];
     h.cm.showMergeDiff = (b) => { compared.push(b); return onePoint(); };
@@ -2399,8 +2434,7 @@ async function durableReviewTests() {
     const ops = reviewOps(h);
     ok("revue durable (annulation) : l'annulation poste review:null pour l'id",
       ops.length === 2 && ops[1].id === it.id && ops[1].review === null, JSON.stringify(ops));
-    const local = JSON.parse(h.storage.get("texDiffV1:" + h.filePath) || "{}");
-    ok("revue durable (annulation) : le snapshot local ne porte plus la décision", !local.review?.[it.id], JSON.stringify(local.review));
+    ok("revue durable (annulation) : une page rouverte n'a plus la décision", !persistedReview(h)[it.id], JSON.stringify(persistedReview(h)));
     h.tag.onclick();
   }
 
@@ -2408,16 +2442,9 @@ async function durableReviewTests() {
   // acquittées ; la décision locale non acquittée repart à la reprise.
   {
     const base = "base conflit\n", mid = "milieu conflit\n", last = "fin conflit\n";
-    const remote = durableState("/x/m.tex", 5, base, [
-      { id: "i-1", before: base, after: mid, ts: 1, source: "user-save", status: "applied" },
-      { id: "i-2", before: mid, after: last, ts: 2, source: "user-save", status: "applied" },
-    ], last);
-    remote.review = { "i-1": { baseHash: sha256(mid), textHash: sha256(mid), accepted: true } };
-    const initial = { ...durableState("/x/m.tex", 4, base, remote.interventions.map((it) => ({
-      id: it.id, before: remote.texts[it.fromHash], after: remote.texts[it.toHash], ts: it.ts, source: it.source, status: it.status })), last) };
-    const h = makeModuleHarness({ individualReview: true, headText: null, serverState: { ok: true, ...initial },
-      postResponses: [(payload) => payload.ops.some((op: { type: string; }) => op.type === "review")
-        ? { status: 409, body: { ok: false, error: "revision-conflict", revision: 5, state: remote } } : undefined] });
+    const h = makeModuleHarness({ individualReview: true, headText: null,
+      server: journalOf(base, [step("i-1", base, mid, 1), step("i-2", mid, last, 2)], last, { revision: 4 }),
+      onPost: ({server, count}) => { if (count === 1) otherView(server, (journal) => journal.accept(journal.steps[0])); } });
     h.cm.hasNativeMergeDiff = true;
     h.cm.showMergeDiff = onePoint;
     h.cm._v = last; h.ctx.__tick();
@@ -2433,38 +2460,60 @@ async function durableReviewTests() {
       h.posts.length === 2 && retry.expectedRevision === 5
         && ops.filter((op: { id: string; }) => op.id === "i-2").length === 2 && !ops.some((op: { id: string; }) => op.id === "i-1"),
       JSON.stringify(h.posts.map((post) => ({ rev: post.expectedRevision, ops: post.ops.map((op) => op.type + ":" + (op.id || "")) }))));
-    const saved = JSON.parse(h.storage.get("texReviewV1:" + h.filePath) || "{}");
+    const saved = persistedReview(h);
     ok("revue durable (409) : la décision du serveur est adoptée (i-1 accepté), la locale conservée",
       saved["i-1"]?.accepted === true && saved["i-2"]?.base === adjusted, JSON.stringify(saved));
     h.tag.onclick();
   }
 
-  // 4. Repli localStorage : une décision locale jamais acquittée est rejouée
-  // au serveur au rechargement ; sur un id commun, le serveur fait foi.
+  // 4. Une décision que le serveur n'a jamais reçue revient du brouillon et
+  // repart au rechargement ; celles du serveur restent.
   {
     const base = "base repli\n", mid = "milieu repli\n", last = "fin repli\n";
-    const serverState = durableState("/x/m.tex", 2, base, [
-      { id: "i-1", before: base, after: mid, ts: 1, source: "user-save", status: "applied" },
-      { id: "i-2", before: mid, after: last, ts: 2, source: "user-save", status: "applied" },
-    ], last);
-    serverState.review = { "i-2": { baseHash: sha256(last), textHash: sha256(last), accepted: true } };
+    const server = journalOf(base, [step("i-1", base, mid, 1), step("i-2", mid, last, 2)], last,
+      { revision: 2, review: { "i-2": { base: last, text: last, accepted: true } } });
     const localAdjusted = "base ajustée locale\n";
-    const h = makeModuleHarness({ individualReview: true, headText: null,
-      serverState: { ok: true, ...serverState },
-      localReview: { "i-1": { base: localAdjusted, text: mid }, "i-2": { base: mid, text: last } } });
+    const h = makeModuleHarness({ individualReview: true, headText: null, server,
+      draft: draftOf(server, (journal) => journal.decide("i-1", { base: localAdjusted, text: mid })) });
     h.cm.hasNativeMergeDiff = true;
     h.cm.showMergeDiff = onePoint;
     h.cm._v = last; h.ctx.__tick();
     await sleep(0); await sleep(0); await sleep(0);
-    const saved = JSON.parse(h.storage.get("texReviewV1:" + h.filePath) || "{}");
-    ok("revue durable : le serveur gagne sur un id commun (i-2 accepté)",
+    const saved = persistedReview(h);
+    ok("revue durable : la décision du serveur reste (i-2 accepté)",
       saved["i-2"]?.accepted === true && saved["i-2"].base === last, JSON.stringify(saved));
-    ok("revue durable : la décision locale orpheline est conservée (i-1)",
+    ok("revue durable : la décision du brouillon est gardée (i-1)",
       saved["i-1"]?.base === localAdjusted, JSON.stringify(saved));
     const ops = reviewOps(h);
     ok("revue durable : seule la décision locale non acquittée est rejouée",
       ops.length === 1 && ops[0].id === "i-1" && ops[0].review?.baseHash === sha256(localAdjusted)
         && ops[0].texts?.[sha256(localAdjusted)] === localAdjusted, JSON.stringify(h.posts));
+  }
+
+  // Le même document ouvert deux fois : ce que l'auteur enregistre dans une
+  // vue n'est pas une proposition d'agent dans l'autre.
+  for (const [what, source, shown] of [
+    ["enregistrée par l'auteur", "user-save", false], ["écrite par l'agent", "external-reload", true],
+  ] as const) {
+    const base = "avant deux vues\n", after = "apres deux vues\n";
+    const h = makeModuleHarness({ individualReview: true, headText: null, server: journalOf(base, [], base) });
+    h.cm.hasNativeMergeDiff = true;
+    h.cm.showMergeDiff = onePoint;
+    h.cm._v = base; h.ctx.__tick();
+    await sleep(0); await sleep(0); await sleep(0);
+    // L'autre vue a déjà raconté l'écriture quand celle-ci la voit sur le disque.
+    const other = newJournal();
+    other.absorb(h.server.state());
+    saveStep(other, step("autre-vue", base, after, Date.now(), source));
+    const batch = other.batch()!;
+    h.server.post(JSON.parse(JSON.stringify({ expectedRevision: other.revision, ops: batch.ops })));
+    h.cm._v = after;
+    h.dv.push(base, after, { source: "external-reload", status: "applied" });
+    await sleep(0); await sleep(0); await sleep(0);
+    ok(`deux vues : une écriture ${what} n'est racontée qu'une fois`,
+      persistedInterventions(h).length === 1 && h.server.steps[0]?.id === "autre-vue", JSON.stringify(h.server.steps));
+    ok(`deux vues : la revue ${shown ? "reste ouverte" : "se referme"} quand elle est ${what}`,
+      h.dv.isShown() === shown && h.cm._v === after, JSON.stringify({ shown: h.dv.isShown(), notes: h.notes }));
   }
 }
 
@@ -2511,8 +2560,8 @@ async function reviewCompletionTests() {
     // de la 1ʳᵉ intervention → pas de transplantation, base inchangée (repli).
     ok("intervention décidée : la revue reste ouverte sur l'intervention précédente (repli : base inchangée)",
       h.dv.isShown() === true && compared.at(-1) === base, JSON.stringify(compared));
-    const saved = JSON.parse(h.storage.get("texReviewV1:" + h.filePath) || "{}");
-    ok("intervention décidée : reviewState porte accepted:true", saved[ids[1]]?.accepted === true, JSON.stringify(saved));
+    const saved = persistedReview(h);
+    ok("intervention décidée : le journal porte accepted:true", saved[ids[1]]?.accepted === true, JSON.stringify(saved));
     const last2 = reviewOps(h).filter((op) => op.id === ids[1]).at(-1);
     ok("intervention décidée : l'op review journalise accepted:true",
       !!last2 && last2.review?.accepted === true && last2.review.baseHash === sha256(last), JSON.stringify(reviewOps(h)));
@@ -2544,8 +2593,8 @@ async function reviewCompletionTests() {
     ok("transplantation : compteur 1/1 après la clôture de la 2ᵉ", h.nav()?.count.textContent === "1/1", h.nav()?.count.textContent);
     ok("transplantation : la 1ʳᵉ se compare à sa base + delta accepté (P3 n'est plus un bloc)",
       compared.at(-1) === seeded, JSON.stringify(compared));
-    const saved = JSON.parse(h.storage.get("texReviewV1:" + h.filePath) || "{}");
-    ok("transplantation : base transplantée dans reviewState sans accepted",
+    const saved = persistedReview(h);
+    ok("transplantation : base transplantée au journal sans accepted",
       saved[ids[0]]?.base === seeded && saved[ids[0]].accepted === undefined && saved[ids[1]]?.accepted === true, JSON.stringify(saved));
     const opsPrev = reviewOps(h).filter((op) => op.id === ids[0]);
     ok("transplantation : journalisée par une op review", opsPrev.length === 1 && opsPrev[0].review?.baseHash === sha256(seeded),
@@ -2555,7 +2604,7 @@ async function reviewCompletionTests() {
     ok("transplantation : toast Annuler offert", !!undo && undo.hidden === false);
     await undo.onclick();
     await sleep(50);
-    const restored = JSON.parse(h.storage.get("texReviewV1:" + h.filePath) || "{}");
+    const restored = persistedReview(h);
     ok("transplantation (annulation) : la 2ᵉ revient (2/2) et la base transplantée est rendue",
       h.nav()?.count.textContent === "2/2" && restored[ids[0]] === undefined && restored[ids[1]]?.accepted === undefined,
       JSON.stringify({ count: h.nav()?.count.textContent, restored }));
@@ -2692,6 +2741,148 @@ async function undoToastTests() {
     JSON.stringify([...h.timers.values()].map((t) => t.d)));
 }
 
+// ------------------------------ refuser ne défait que l'agent (2026-12-23)
+// « Tout refuser » remettait le texte d'avant l'agent, sur l'écran et sur le
+// disque, et effaçait ce que l'auteur avait écrit depuis. La lecture des
+// auteurs (`studio/core/review_authors.ts`) a ses propres essais ; ici, ce que
+// le module en fait : texte écrit, base gardée, revue refermée, annulation.
+async function refusalKeepsAuthorTests() {
+  const { readReview, diffBlocks } = studioCore;
+  const agent = { source: "external-reload", status: "applied" };
+  const base = "Intro line here.\n\nNothing changes here.\n\nThe albedo fell by 12% over the decade.\n\nThe end stays as it was.\n";
+  const agentText = base.replace("The albedo fell by 12% over the decade.", "Over ten years, the surface became 12% darker.");
+  const typed = agentText.replace("The end stays as it was.", "The end stays as it was. Mine is new here.");
+  const setup = (options: Record<string, any> = {}) => {
+    const h = makeModuleHarness({ individualReview: true, readReview, ...options });
+    const host = fakeReviewHost();
+    h.cm.getWrapperElement = () => ({ parentElement: host });
+    h.cm.hasNativeMergeDiff = true;
+    // Un passage = un bloc de lignes, comme dans l'éditeur.
+    let compared = "";
+    h.cm.showMergeDiff = (b: string) => { compared = b; return diffBlocks(b, h.cm._v).map((c) => ({ pos: h.cm.posFromIndex(c.fromB), ch: c.fromB })); };
+    h.cm.decideMergeChunk = (kind: string, ch: number) => {
+      const live = h.cm._v, range = diffBlocks(compared, live).find((c) => c.toB >= ch);
+      return kind === "reject"
+        ? { kind, current: live, text: live.slice(0, range.fromB) + compared.slice(range.fromA, range.toA) + live.slice(range.toB), base: compared, range }
+        : { kind, current: live, text: live, base: compared.slice(0, range.fromA) + live.slice(range.fromB, range.toB) + compared.slice(range.toA), range };
+    };
+    const bar = () => host._children.find((c) => c && c.className === "dv-review-bar");
+    const undo = () => host._children.find((c) => c && c.id === "diffUndo");
+    const refuseAll = async () => { bar()._children[3].onclick({ preventDefault() {} }); await sleep(50); };
+    const key = async (code: string) => { h.fireKeydown({ altKey: true, metaKey: false, ctrlKey: false, code, key: code }); await sleep(50); };
+    return { h, undo, refuseAll, key, compared: () => compared };
+  };
+
+  // 1. Tout refuser : le passage de l'agent part, la phrase de l'auteur reste.
+  {
+    const { h, undo, refuseAll } = setup();
+    h.cm._v = agentText; h.dv.push(base, agentText, agent);
+    await sleep(50);
+    h.cm._v = typed; h.dv.push(agentText, typed, { source: "user-save", status: "applied" });
+    await sleep(50);
+    if (!h.dv.isShown()) h.tag.onclick();
+    await refuseAll();
+    const expected = base.replace("The end stays as it was.", "The end stays as it was. Mine is new here.");
+    ok("tout refuser : le texte de l'auteur reste à l'écran", h.cm._v === expected, JSON.stringify(h.cm._v));
+    ok("tout refuser : le texte de l'auteur reste sur le disque", h.restored.at(-1) === expected, JSON.stringify(h.restored));
+    ok("tout refuser : la revue se ferme et le message le dit",
+      h.dv.isShown() === false && h.notes.at(-1) === "Modifications de l'agent refusées, ton texte est gardé", JSON.stringify(h.notes));
+    // Annuler rend tout : le passage de l'agent, la revue, le fichier.
+    await undo().onclick();
+    await sleep(50);
+    ok("tout refuser, puis Annuler : le texte de l'agent revient, le fichier aussi, la revue rouvre",
+      h.cm._v === typed && h.restored.at(-1) === typed && h.dv.isShown() === true, JSON.stringify({ text: h.cm._v, notes: h.notes }));
+  }
+
+  // 2. Sans rien de l'auteur, rien ne change : texte d'avant, message d'avant.
+  {
+    const { h, refuseAll } = setup();
+    h.cm._v = agentText; h.dv.push(base, agentText, agent);
+    await sleep(50);
+    await refuseAll();
+    ok("tout refuser sans l'auteur : le texte d'avant l'agent revient", h.cm._v === base && h.restored.at(-1) === base, JSON.stringify(h.cm._v));
+    ok("tout refuser sans l'auteur : message « décidées »", h.notes.at(-1) === "Toutes les modifications sont décidées", JSON.stringify(h.notes));
+  }
+
+  // 3. Refuser un passage où l'auteur a écrit au milieu : sa phrase reste ; il
+  // ne reste ensuite que du texte de l'auteur, la revue n'a plus rien à décider.
+  {
+    const { h, key } = setup();
+    const live = agentText.replace("darker.", "darker. Mine is in the passage.");
+    h.cm._v = agentText; h.dv.push(base, agentText, agent);
+    await sleep(50);
+    h.cm._v = live;
+    await key("Backspace");
+    const expected = base.replace("decade.", "decade. Mine is in the passage.");
+    ok("refuser un passage : la phrase de l'auteur y reste", h.cm._v === expected && h.restored.at(-1) === expected, JSON.stringify(h.cm._v));
+    ok("refuser un passage : la revue se ferme, plus rien de l'agent",
+      h.dv.isShown() === false && h.notes.at(-1) === "Modifications de l'agent refusées, ton texte est gardé", JSON.stringify(h.notes));
+  }
+
+  // 4. Deux passages de l'agent : on en refuse un, l'autre reste à décider ;
+  // une nouvelle écriture de l'agent se lit sur la base ajustée, puis tout
+  // refuser rend le texte de l'auteur seul.
+  {
+    const { h, key, refuseAll, compared } = setup();
+    const two = agentText.replace("Intro line here.", "The agent wrote another intro.");
+    const live = two.replace("darker.", "darker. Mine is in the passage.");
+    h.cm._v = two; h.dv.push(base, two, agent);
+    await sleep(50);
+    h.cm._v = live;
+    h.cm.currentReviewOffset = () => live.indexOf("Over ten");
+    await key("Backspace");
+    const kept = two.replace("Over ten years, the surface became 12% darker.", "The albedo fell by 12% over the decade. Mine is in the passage.");
+    ok("refuser un passage sur deux : l'autre reste à décider", h.cm._v === kept && h.dv.isShown() === true
+      && h.notes.at(-1) === "Passage refusé, ton texte est gardé", JSON.stringify({ text: h.cm._v, notes: h.notes }));
+    ok("refuser un passage sur deux : la base garde la phrase de l'auteur",
+      compared() === base.replace("decade.", "decade. Mine is in the passage."), JSON.stringify(compared()));
+    const again = kept.replace("The end stays as it was.", "The end was changed by the agent too.");
+    h.cm._v = again; h.dv.push(kept, again, agent);
+    await sleep(50);
+    await refuseAll();
+    ok("tout refuser après une décision en route : seul le texte de l'auteur reste",
+      h.cm._v === base.replace("decade.", "decade. Mine is in the passage."), JSON.stringify(h.cm._v));
+  }
+
+  // 5. Accepter le dernier passage de l'agent ferme la revue, même si l'auteur
+  // a écrit ailleurs : ses propres phrases ne sont pas à accepter.
+  {
+    const { h, key } = setup();
+    h.cm._v = agentText; h.dv.push(base, agentText, agent);
+    await sleep(50);
+    h.cm._v = typed;
+    h.cm.currentReviewOffset = () => typed.indexOf("Over ten");
+    await key("Enter");
+    ok("accepter le dernier passage de l'agent : la revue se ferme", h.cm._v === typed && h.dv.isShown() === false
+      && h.notes.at(-1) === "Toutes les modifications sont acceptées", JSON.stringify(h.notes));
+  }
+
+  // 6. Lecture impossible : on revient au refus simple, sans bloquer.
+  {
+    const { h, refuseAll } = setup({ readReview: () => { throw new Error("essai"); } });
+    const error = h.ctx.console.error;
+    h.ctx.console.error = () => {};
+    try {
+      h.cm._v = agentText; h.dv.push(base, agentText, agent);
+      await sleep(50);
+      await refuseAll();
+    } finally { h.ctx.console.error = error; }
+    ok("lecture des auteurs en échec : le refus simple reste possible", h.cm._v === base && h.restored.at(-1) === base, JSON.stringify(h.cm._v));
+  }
+
+  // 7. Fichier aux fins de ligne Windows : la lecture se fait en lignes simples.
+  {
+    const { h, refuseAll } = setup();
+    const crlf = (text: string) => text.replace(/\n/g, "\r\n");
+    h.cm._v = agentText; h.dv.push(crlf(base), crlf(agentText), agent);
+    await sleep(50);
+    h.cm._v = typed;
+    await refuseAll();
+    ok("tout refuser, fins de ligne Windows : le texte de l'auteur reste, sans retour chariot",
+      h.cm._v === base.replace("The end stays as it was.", "The end stays as it was. Mine is new here."), JSON.stringify(h.cm._v));
+  }
+}
+
 // ----------------------------------- revue cumulée des passages d'agent (2026-10-18)
 // Diff unifié (maquette A) : toutes les écritures d'agent non décidées se
 // voient et se décident ensemble dans le texte vivant, avec une barre en bas
@@ -2775,7 +2966,7 @@ async function cumulativeReviewTests() {
     const acceptBtn = bar._children[4];
     acceptBtn.onclick({ preventDefault() {} });
     await sleep(50);
-    const saved = JSON.parse(h.storage.get("texReviewV1:" + h.filePath) || "{}");
+    const saved = persistedReview(h);
     ok("revue cumulée (tout accepter) : les deux interventions sont acceptées",
       saved[ids[0]]?.accepted === true && saved[ids[1]]?.accepted === true, JSON.stringify(saved));
     ok("revue cumulée (tout accepter) : revue fermée, compteur à 0, rien d'écrit",
@@ -2785,7 +2976,7 @@ async function cumulativeReviewTests() {
     const undo = host._children.find((c) => c && c.id === "diffUndo");
     await undo.onclick();
     await sleep(50);
-    const restoredState = JSON.parse(h.storage.get("texReviewV1:" + h.filePath) || "{}");
+    const restoredState = persistedReview(h);
     ok("revue cumulée (annulation) : les deux interventions reviennent à décider (2/2)",
       h.dv.isShown() === true && h.nav()?.count.textContent === "2/2" && !restoredState[ids[0]] && !restoredState[ids[1]],
       JSON.stringify({ count: h.nav()?.count.textContent, restoredState }));
@@ -2821,6 +3012,7 @@ try {
   await durableReviewTests();
   await reviewCompletionTests();
   await cumulativeReviewTests();
+  await refusalKeepsAuthorTests();
   await undoToastTests();
   if (CONTRACT_FAILURES.length)
     throw new Error(`${CONTRACT_FAILURES.length} explicit intervention contract assertion(s) failed`);

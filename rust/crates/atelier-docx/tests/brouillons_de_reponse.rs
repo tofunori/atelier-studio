@@ -31,6 +31,20 @@ fn le_brouillon_de_l_agent_reste_hors_du_document() {
     assert!(drafts::list(&path).unwrap().is_empty());
 }
 
+/// La demande d'effacer peut arriver après le brouillon suivant : elle n'emporte
+/// que celui que l'utilisateur a vu.
+#[test]
+fn effacer_un_brouillon_laisse_le_plus_recent() {
+    let (_dir, path) = doc();
+    let seen = drafts::put(&path, 1, "Première version.", "Claude").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let next = drafts::put(&path, 1, "Autre version.", "Claude").unwrap();
+    assert!(!drafts::clear_until(&path, 1, seen.at).unwrap());
+    assert_eq!(drafts::list(&path).unwrap()[&1], next);
+    assert!(drafts::clear_until(&path, 1, next.at).unwrap());
+    assert!(drafts::list(&path).unwrap().is_empty());
+}
+
 #[test]
 fn seul_un_commentaire_de_tete_existant_recoit_un_brouillon() {
     let (_dir, path) = doc();

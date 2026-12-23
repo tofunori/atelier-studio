@@ -658,10 +658,12 @@ pub async fn stat(State(state): State<AppState>, headers: HeaderMap, Query(q): Q
 pub struct DraftBody {
     path: String,
     comment: u32,
+    /// L'instant du brouillon que la page montrait.
+    at: Option<u64>,
 }
 
-/// `POST /docx/draft/clear` — `{path, comment}` : le brouillon de l'agent a
-/// été envoyé (sous le nom de l'utilisateur) ou écarté.
+/// `POST /docx/draft/clear` — `{path, comment, at}` : le brouillon de l'agent a
+/// été envoyé (sous le nom de l'utilisateur) ou écarté. Un plus récent reste.
 pub async fn clear_draft(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<DraftBody>) -> impl IntoResponse {
     if !request_allowed(&headers, &state) {
         return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
@@ -670,7 +672,7 @@ pub async fn clear_draft(State(state): State<AppState>, headers: HeaderMap, Json
         Ok(p) => p,
         Err(r) => return r,
     };
-    match tokio::task::spawn_blocking(move || atelier_docx::drafts::clear(&path, body.comment)).await {
+    match tokio::task::spawn_blocking(move || atelier_docx::drafts::clear_until(&path, body.comment, body.at.unwrap_or(u64::MAX))).await {
         Ok(Ok(had)) => (StatusCode::OK, Json(json!({"ok": true, "cleared": had}))).into_response(),
         Ok(Err(e)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.0),
         Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),

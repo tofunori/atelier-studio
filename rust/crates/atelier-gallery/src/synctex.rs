@@ -17,6 +17,8 @@
 //! - les formulaires pdfTeX (`<`…`>` et références `f`) sont ignorés : le CLI
 //!   les remplace par des proxys que ce lecteur ne reconstruit pas, et ni
 //!   pdfLaTeX ordinaire ni tectonic n'en écrivent ;
+//! - une ligne ne mène jamais au numéro d'une page tant qu'une page montre son
+//!   texte ou celui d'une voisine (voir [`Synctex::left_behind`]) ;
 //! - un fichier tronqué rend ce qui a été lu au lieu de rien.
 
 use flate2::read::MultiGzDecoder;
@@ -1133,26 +1135,26 @@ impl Synctex {
                 -(offset + 1)
             }
         };
+        let mut left_behind = None;
         for _ in 0..100 {
-            // Comme en C : au-delà de la dernière ligne connue, la
-            // recherche s'arrête de bouger.
-            if line > max_line {
-                continue;
-            }
             let index = i64::from(tag) + i64::from(line);
-            if index >= 0 {
+            if index >= 0 && line <= max_line {
                 let bucket = &self.friends[(index as usize) % NUMBER_OF_LISTS];
-                let roots = self
-                    .display_candidates(bucket, tag, line, true)
-                    .or_else(|| self.display_candidates(bucket, tag, line, false));
-                if let Some(roots) = roots {
+                let head = |exclude_box: bool, typeset: bool| {
+                    let roots = self.display_candidates(bucket, tag, line, exclude_box, typeset)?;
                     // Indice de page 0 (le CLI sans `page_hint`) : la plus
                     // petite page gagne.
                     let chain = roots
                         .iter()
                         .min_by_key(|chain| self.nodes[chain[0]].page.abs())?;
-                    return Some(self.vertically_sorted_head(chain, tag, line));
+                    Some(self.vertically_sorted_head(chain, tag, line))
+                };
+                if let Some(node) = head(true, true).or_else(|| head(false, true)) {
+                    return Some(node);
                 }
+                left_behind = left_behind
+                    .or_else(|| head(true, false))
+                    .or_else(|| head(false, false));
             }
             line += offset;
             offset = step(offset);
@@ -1161,21 +1163,26 @@ impl Synctex {
                 offset = step(offset);
             }
         }
-        None
+        left_behind
     }
 
     /// `_synctex_display_query_v2` : chaînes de résultats par page, dans
-    /// l'ordre exact où le C les construit.
+    /// l'ordre exact où le C les construit. `typeset` écarte ce que TeX a
+    /// laissé derrière lui en sortant une page.
     fn display_candidates(
         &self,
         bucket: &[usize],
         tag: i32,
         line: i32,
         exclude_box: bool,
+        typeset: bool,
     ) -> Option<Vec<Vec<usize>>> {
         let mut matches = bucket.iter().rev().copied().filter(|&id| {
             let n = &self.nodes[id];
-            !(exclude_box && n.kind.is_box()) && n.tag == tag && n.line == line
+            !(exclude_box && n.kind.is_box())
+                && n.tag == tag
+                && n.line == line
+                && !(typeset && self.left_behind(id))
         });
         let first = matches.next()?;
         let page = self.nodes[first].page;
@@ -1199,6 +1206,57 @@ impl Synctex {
             }
         }
         Some(roots)
+    }
+
+    /// Ce nœud porte-t-il la ligne que TeX lisait en SORTANT la page, et non
+    /// celle de son texte ? C'est le cas de l'en-tête et du pied, composés à ce
+    /// moment-là, et de tous les filets de la page : TeX n'écrit pas leur
+    /// ligne. Le début d'une page menait ainsi au numéro de la page d'avant.
+    ///
+    /// Une page peut aussi partir pendant qu'on lit une ligne qu'elle montre
+    /// (un titre, une bibliographie posée par une seule commande) : TeX a alors
+    /// déjà coupé ce texte en lignes, et sa boîte, dans le corps de la page,
+    /// porte elle-même cette ligne.
+    fn left_behind(&self, id: usize) -> bool {
+        let node = &self.nodes[id];
+        let same = |other: usize| {
+            let other = &self.nodes[other];
+            (other.tag, other.line) == (node.tag, node.line)
+        };
+        let Some((page, body)) = self.page_body(node.page) else {
+            return false;
+        };
+        if !same(page) {
+            return false;
+        }
+        let in_body = std::iter::successors(node.parent, |&n| self.nodes[n].parent)
+            .take_while(|&n| n != page)
+            .any(|n| n == body);
+        let own_box = node
+            .parent
+            .is_some_and(|parent| parent != body && same(parent));
+        !(in_body && (node.kind.is_box() || own_box))
+    }
+
+    /// La boîte d'une page et, dedans, celle de son corps : la grande vbox que
+    /// la routine de sortie de TeX pose entre l'en-tête et le pied. Elles
+    /// portent la même ligne.
+    fn page_body(&self, page: i32) -> Option<(usize, usize)> {
+        let sheet = self.sheets.iter().find(|sheet| sheet.page == page)?;
+        let vboxes = |id: usize| {
+            let children = self.nodes[id].children.iter().copied();
+            children.filter(|&child| self.nodes[child].kind == Kind::Vbox)
+        };
+        let size = |id: usize| self.nodes[id].height + self.nodes[id].depth;
+        let root = vboxes(sheet.node).next()?;
+        let inner = |&id: &usize| {
+            vboxes(id).find(|&child| {
+                let (node, outer) = (&self.nodes[child], &self.nodes[root]);
+                (node.tag, node.line) == (outer.tag, outer.line) && 2 * size(child) > size(root)
+            })
+        };
+        let body = std::iter::successors(Some(root), inner).last()?;
+        (body != root).then_some((root, body))
     }
 
     /// Tête de `_synctex_vertically_sorted_v2` : le premier nœud dont le
@@ -1740,6 +1798,11 @@ mod tests {
         Synctex::parse(&bytes, &dir)
     }
 
+    /// Dans ces documents, le corps d'une page finit à 544 points et son numéro
+    /// est à 574.
+    const BODY_END: f64 = 545.0;
+    const FOOT: f64 = 574.0;
+
     /// Rejoue les réponses enregistrées du CLI ; le projet a « bougé » depuis
     /// la compilation (`/compil/<moteur>/`), comme un dossier déplacé ou
     /// synchronisé sur une autre machine.
@@ -1747,7 +1810,7 @@ mod tests {
         let synctex = fixture(engine);
         let root = fixture_root();
         let answers = fs::read_to_string(root.join(engine).join("cli_answers.tsv")).unwrap();
-        let (mut views, mut edits) = (0, 0);
+        let (mut views, mut edits, mut feet) = (0, 0, 0);
         for line in answers
             .lines()
             .filter(|l| !l.starts_with('#') && !l.is_empty())
@@ -1763,6 +1826,12 @@ mod tests {
                     }
                     let hit = hit.unwrap_or_else(|| panic!("aucune réponse : {line}"));
                     let (x, y): (f64, f64) = (f[4].parse().unwrap(), f[5].parse().unwrap());
+                    // Écart voulu : le CLI mène ces lignes au numéro de page.
+                    if y > FOOT {
+                        feet += 1;
+                        assert!(hit.y < BODY_END, "{line} → {hit:?}");
+                        continue;
+                    }
                     assert_eq!(hit.page, f[3].parse::<i32>().unwrap(), "{line}");
                     assert!(
                         (hit.x - x).abs() < 0.01 && (hit.y - y).abs() < 0.01,
@@ -1792,6 +1861,7 @@ mod tests {
             }
         }
         assert!(views > 100 && edits > 1000, "{views} view, {edits} edit");
+        assert_eq!(feet, 8, "lignes que le CLI mène à un numéro de page");
     }
 
     #[test]
@@ -1802,6 +1872,27 @@ mod tests {
     #[test]
     fn matches_the_cli_on_tectonic_output() {
         assert_matches_cli("tectonic");
+    }
+
+    /// TeX compose le pied d'une page pendant qu'il lit la suite : ces lignes
+    /// menaient au numéro d'une page, souvent la mauvaise.
+    #[test]
+    fn a_line_never_leads_to_a_page_number() {
+        for engine in ["pdflatex", "tectonic"] {
+            let synctex = fixture(engine);
+            let at = |file: &str, line: i32| {
+                let hit = synctex.view(&fixture_root().join(file), line, 1).unwrap();
+                (hit.page, hit.y.round() as i32)
+            };
+            // Une équation qui commence la page suivante.
+            assert_eq!(at("chapitres/methode.tex", 11).0, 2, "{engine}");
+            // Une ligne vide : la fin du paragraphe d'au-dessus.
+            assert_eq!(at("chapitres/methode.tex", 32), (2, 330), "{engine}");
+            // \newpage : le titre qui le suit, en haut de la page.
+            assert_eq!(at("chapitres/methode.tex", 33), (3, 62), "{engine}");
+            // \end{document} : le dernier mot du document.
+            assert_eq!(at("main.tex", 48), (3, 397), "{engine}");
+        }
     }
 
     #[test]

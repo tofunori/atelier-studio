@@ -138,6 +138,8 @@ export interface LatexAnnotationsController {
   syncFromMarks(): void;
   togglePanel(force?: boolean): void;
   annotations(): readonly LatexAnnotation[];
+  /** La première note sur un passage, pendant qu'on l'écrit. */
+  draft(): LatexAnnotation | null;
   marks(): Readonly<Record<string, StudioTextMarker>>;
   /** Recolorer / retirer un commentaire depuis ailleurs que le popover —
    *  la marge de la Lecture traite ses marques toutes pareilles. */
@@ -177,6 +179,8 @@ function escapeHtml(value: string): string {
   })[character] || character);
 }
 
+const samePlace = (a: StudioPosition | undefined, b: StudioPosition): boolean => a?.line === b.line && a.ch === b.ch;
+
 export function findAnnotationRange(
   documentText: string,
   annotation: Pick<LatexAnnotation, "text" | "from">,
@@ -186,42 +190,18 @@ export function findAnnotationRange(
   if (!target.trim()) return null;
   let near = 0;
   try { near = editor.indexFromPos(annotation.from); } catch { /* stale position */ }
-  const candidates: Array<[number, number]> = [];
-  let index = documentText.indexOf(target);
-  while (index >= 0 && candidates.length < 50) {
-    candidates.push([index, index + target.length]);
-    index = documentText.indexOf(target, index + 1);
-  }
-  if (!candidates.length) {
-    const map: number[] = [];
-    let normalized = "";
-    for (let sourceIndex = 0; sourceIndex < documentText.length; sourceIndex += 1) {
-      const character = documentText[sourceIndex] || "";
-      if (/\s/.test(character)) {
-        if (normalized && normalized.at(-1) !== " ") {
-          normalized += " ";
-          map.push(sourceIndex);
-        }
-      } else {
-        normalized += character;
-        map.push(sourceIndex);
-      }
-    }
-    const normalizedTarget = target.replace(/\s+/g, " ").trim();
-    if (normalizedTarget) {
-      let normalizedIndex = normalized.indexOf(normalizedTarget);
-      while (normalizedIndex >= 0 && candidates.length < 50) {
-        const from = map[normalizedIndex];
-        const finalSourceIndex = map[normalizedIndex + normalizedTarget.length - 1];
-        if (from !== undefined && finalSourceIndex !== undefined) candidates.push([from, finalSourceIndex + 1]);
-        normalizedIndex = normalized.indexOf(normalizedTarget, normalizedIndex + 1);
-      }
+  // La plus proche de sa place : un mot fréquent revient des centaines de fois avant elle.
+  const before = documentText.lastIndexOf(target, near), after = documentText.indexOf(target, near);
+  const start = after < 0 || (before >= 0 && near - before <= after - near) ? before : after;
+  let found = start < 0 ? null : {from: start, to: start + target.length};
+  if (!found) {
+    // Un paragraphe recoupé n'a plus les mêmes blancs.
+    const words = target.trim().split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    for (const {index, 0: text} of documentText.matchAll(new RegExp(words.join("\\s+"), "g"))) {
+      if (!found || Math.abs(index! - near) < Math.abs(found.from - near)) found = {from: index!, to: index! + text.length};
     }
   }
-  if (!candidates.length) return null;
-  candidates.sort((left, right) => Math.abs(left[0] - near) - Math.abs(right[0] - near));
-  const best = candidates[0];
-  return best ? {from: editor.posFromIndex(best[0]), to: editor.posFromIndex(best[1])} : null;
+  return found && {from: editor.posFromIndex(found.from), to: editor.posFromIndex(found.to)};
 }
 
 export function createLatexAnnotationsController(
@@ -240,7 +220,7 @@ export function createLatexAnnotationsController(
   const relation = `tex-comments:${options.path}`;
   let all: LatexAnnotation[] = [];
   let marks: Record<string, StudioTextMarker> = {};
-  const badges:Record<string,{clear():void}>={};
+  const badges: Record<string, StudioBookmark> = {};
   let current: LatexAnnotation | null = null;
   let openedAt = 0;
   let reanchorTimer: number | null = null;
@@ -258,7 +238,8 @@ export function createLatexAnnotationsController(
   const roundsRel = `tex-rounds:${options.path}`;
   let history: RoundRecord[] = [];
   const historyKnown = new Set<string>();
-  const roundBlocks: Record<string, Array<{clear(): void}>> = {};
+  /** Notes dont le paragraphe est encadré, avec ce paragraphe tel qu'il était. */
+  const frames: Record<string, {above: StudioBookmark; below: StudioBookmark; block: HTMLElement; paragraph: string}> = {};
   const wordMarks: Record<string, StudioTextMarker[]> = {};
   let activeId: string | null = null;
   let filter: "all" | "mine" | "agent" | "reviewer" = "all";
@@ -353,26 +334,70 @@ export function createLatexAnnotationsController(
       }
     } catch { /* stale range; next anchor pass retries */ }
   };
+  // L'agent écrit, ou répond : le bloc d'une note se refait. La réponse qu'on y
+  // tape passe au nouveau, avec le curseur et le clavier.
+  const replyField = (block: HTMLElement): HTMLInputElement | null => block.querySelector<HTMLInputElement>(".texr-input");
+  const replies: Record<string, {field: HTMLInputElement; focused: boolean}> = {};
+  const setReplyAside = (id: string, block: HTMLElement): void => {
+    const field = replyField(block);
+    if (!field) return;
+    replies[id] = {field, focused: doc.activeElement === field};
+    // Le temps de refaire ce bloc-ci : une réponse partie ne revient pas plus tard.
+    queueMicrotask(() => { delete replies[id]; });
+  };
+  const resumeReply = (id: string, block: HTMLElement): void => {
+    const before = replies[id], field = replyField(block);
+    if (!before || !field) return;
+    field.value = before.field.value;
+    const [row, was] = [field, before.field].map(input => input.closest<HTMLElement>(".texr-again-row"));
+    if (row && was) row.hidden = was.hidden;
+    if (!before.focused) return;
+    const {selectionStart, selectionEnd} = before.field;
+    queueMicrotask(() => { field.focus({preventScroll: true}); field.setSelectionRange(selectionStart, selectionEnd); });
+  };
   const clearMark = (id: string): void => {
     try { marks[id]?.clear(); } catch { /* already cleared */ }
     delete marks[id];
     badges[id]?.clear();delete badges[id];
-    for (const block of roundBlocks[id] || []) { try { block.clear(); } catch { /* déjà retiré */ } }
-    delete roundBlocks[id];
+    const framed = frames[id];
+    if (framed) {
+      setReplyAside(id, framed.block);
+      for (const edge of [framed.above, framed.below]) { try { edge.clear(); } catch { /* déjà retiré */ } }
+      delete frames[id];
+    }
     for (const word of wordMarks[id] || []) { try { word.clear(); } catch { /* déjà retiré */ } }
     delete wordMarks[id];
     delete numberRoots[id];
     delete shownNumber[id];
     delete shownReview[id];
   };
-  /** Cale une note sur son passage : déjà dessus, retrouvé, ou perdu. */
+  /** Cale une note sur son passage : déjà dessus, retrouvé, ou perdu. Sa marque
+   *  a suivi le texte : elle seule sait où est passé ce mot-là, quand il revient
+   *  dix fois et que l'agent a écrit au-dessus. */
   const anchor = (annotation: LatexAnnotation, activeEditor: AnnotationEditor, documentText: string): "here" | "moved" | "lost" => {
-    try { if (activeEditor.getRange(annotation.from, annotation.to) === annotation.text) return "here"; } catch { /* stale */ }
-    const range = findAnnotationRange(documentText, annotation, activeEditor);
+    const followed = marks[annotation.id]?.find();
+    const range = [followed, annotation].find((one) => {
+      try { return one && activeEditor.getRange(one.from, one.to) === annotation.text; } catch { return false; /* stale */ }
+    }) ?? findAnnotationRange(documentText, {text: annotation.text, from: (followed ?? annotation).from}, activeEditor);
     if (!range) return "lost";
+    if (samePlace(range.from, annotation.from) && samePlace(range.to, annotation.to)) return "here";
     annotation.from = {...range.from};
     annotation.to = {...range.to};
     return "moved";
+  };
+  const together = (activeEditor: AnnotationEditor, work: () => void): void => {
+    if (activeEditor.marksTogether) activeEditor.marksTogether(work); else work();
+  };
+  /** Ses marques l'ont suivie, son paragraphe est le même : la refaire
+   *  volerait un clic en route, ou la réponse qu'on tape. */
+  const undisturbed = ({id, from, to}: LatexAnnotation, source: readonly string[]): boolean => {
+    const followed = marks[id]?.find(), framed = frames[id], badge = badges[id];
+    if (!samePlace(followed?.from, from) || !samePlace(followed?.to, to)) return false;
+    if (badge) return samePlace(badge.find(), from);
+    if (!framed) return true;
+    const {start, end} = paragraphOf(source, from.line, to.line);
+    return source.slice(start, end + 1).join("\n") === framed.paragraph
+      && samePlace(framed.above.find(), {line: start, ch: 0}) && samePlace(framed.below.find(), {line: end, ch: source[end]!.length});
   };
   const anchorAll = (): void => {
     const activeEditor = editor();
@@ -380,27 +405,30 @@ export function createLatexAnnotationsController(
     const documentText = activeEditor.getValue();
     let changed = false;
     renumber();
-    for (const annotation of all) {
-      clearMark(annotation.id);
-      if (annotation.loose) continue;
-      const found = anchor(annotation, activeEditor, documentText);
-      if (found === "lost") continue;
-      if (found === "moved") changed = true;
-      mark(annotation);
-    }
-    if (changed) save();
+    const source = documentText.split("\n");
+    together(activeEditor, () => {
+      for (const annotation of all) {
+        const found = annotation.loose ? "lost" : anchor(annotation, activeEditor, documentText);
+        if (found === "moved") changed = true;
+        if (found !== "lost" && undisturbed(annotation, source)) continue;
+        clearMark(annotation.id);
+        if (found !== "lost") mark(annotation);
+      }
+    });
+    if (notes().some(({id, number}) => shownNumber[id] !== undefined && shownNumber[id] !== number)) refreshNumbers();
+    if (changed) { syncReviewer(); save(); }
     void rereadReview();
   };
   const syncFromMarks = (): void => {
     const activeEditor = editor();
     if (!activeEditor) return;
-    const undone = followUndo(activeEditor);
+    const documentText = activeEditor.getValue(), undone = followUndo(activeEditor);
     let changed = undone;
     for (const annotation of all) {
       if (annotation.loose) continue;
       const range = marks[annotation.id]?.find();
       if (!range) {
-        const anchored = findAnnotationRange(activeEditor.getValue(), annotation, activeEditor);
+        const anchored = findAnnotationRange(documentText, annotation, activeEditor);
         if (anchored) {
           annotation.from = {...anchored.from};
           annotation.to = {...anchored.to};
@@ -410,8 +438,7 @@ export function createLatexAnnotationsController(
         continue;
       }
       const text = activeEditor.getRange(range.from, range.to);
-      if (text.trim() && (text !== annotation.text || range.from.line !== annotation.from.line
-        || range.from.ch !== annotation.from.ch || range.to.ch !== annotation.to.ch)) {
+      if (text.trim() && (text !== annotation.text || !samePlace(range.from, annotation.from) || !samePlace(range.to, annotation.to))) {
         annotation.text = text;
         annotation.from = {...range.from};
         annotation.to = {...range.to};
@@ -465,88 +492,75 @@ export function createLatexAnnotationsController(
     options.onNotesChanged?.();
   };
 
+  /** Encadre le paragraphe d'une note : un en-tête au-dessus, un bloc dessous,
+   *  et ce que la version proposée retirerait. */
+  function frame(annotation: LatexAnnotation, activeEditor: AnnotationEditor, header: HTMLElement, proposed: string | undefined,
+    blockFor: (around: {lineBefore: string; lineAfter: string}) => HTMLElement): void {
+    const {id, from, to} = annotation, source = activeEditor.getValue().split("\n"), {start, end} = paragraphOf(source, from.line, to.line);
+    numberRoots[id]?.push(header);
+    header.addEventListener("mousedown", event => event.preventDefault());
+    const above = activeEditor.setBookmark({line: start, ch: 0}, {widget: header, insertLeft: true, block: true});
+    // Le paragraphe entier tel qu'il deviendrait, sous le paragraphe actuel.
+    const block = blockFor({
+      lineBefore: [...source.slice(start, from.line), (source[from.line] || "").slice(0, from.ch)].join("\n"),
+      lineAfter: [(source[to.line] || "").slice(to.ch), ...source.slice(to.line + 1, end + 1)].join("\n"),
+    });
+    block.dataset.texr = id;
+    resumeReply(id, block);
+    const below = activeEditor.setBookmark({line: end, ch: (source[end] || "").length}, {widget: block, block: true});
+    frames[id] = {above, below, block, paragraph: source.slice(start, end + 1).join("\n")};
+    if (proposed === undefined) return;
+    const base = activeEditor.indexFromPos(from);
+    wordMarks[id] = removedRanges(annotation.text, proposed).map(([first, last]) =>
+      activeEditor.markText(activeEditor.posFromIndex(base + first), activeEditor.posFromIndex(base + last), {className: "texr-del-word"}));
+  }
   function markRound(annotation: LatexAnnotation, activeEditor: AnnotationEditor): void {
     if (typeof activeEditor.setBookmark !== "function" || !annotation.reply) return;
-    const blocks: Array<{clear(): void}> = [];
-    const source = activeEditor.getValue().split("\n");
-    const paragraph = paragraphOf(source, annotation.from.line, annotation.to.line);
-    const header = noteHeader(doc, numberOf(annotation), annotation.comment, false);
-    numberRoots[annotation.id]?.push(header);
-    header.addEventListener("mousedown", event => event.preventDefault());
-    header.onclick = () => { activeId = annotation.id; buildPanel(); };
-    blocks.push(activeEditor.setBookmark({line: paragraph.start, ch: 0}, {widget: header, insertLeft: true, block: true}));
-    const endLine = activeEditor.getLine(annotation.to.line) || "";
-    const reply = annotation.reply;
-    const block = reply.kind === "propose"
-      ? proposalBlock(doc, {
-        number: numberOf(annotation), comment: annotation.comment, passage: annotation.text, reply,
-        // Le paragraphe entier tel qu'il deviendrait, sous le paragraphe actuel.
-        lineBefore: [...source.slice(paragraph.start, annotation.from.line), (source[annotation.from.line] || "").slice(0, annotation.from.ch)].join("\n"),
-        lineAfter: [endLine.slice(annotation.to.ch), ...source.slice(annotation.to.line + 1, paragraph.end + 1)].join("\n"),
-        position: {index: pending().filter(a => a.rstate === "prop").findIndex(a => a.id === annotation.id) + 1,
-          total: pending().filter(a => a.rstate === "prop").length},
-      }, {
-        accept: () => decide(annotation.id, "acc"),
-        reject: () => decide(annotation.id, "rej"),
-        again: words => ask(annotation.id, "again", words),
-        move: step => move(step, annotation.id),
-      })
-      : questionBlock(doc, reply.question || "", reply.author || "L’agent", words => ask(annotation.id, "answer", words));
-    block.dataset.texr = annotation.id;
-    block.classList.toggle("is-active", activeId === annotation.id);
-    block.addEventListener("mousedown", event => {
-      if (!(event.target as Element | null)?.closest("input")) event.preventDefault();
-      // ⌘↩ vise la proposition touchée en dernier ; une question n'en est pas une.
-      if (reply.kind === "propose" && activeId !== annotation.id) { activeId = annotation.id; buildPanel(); }
+    const {id, reply} = annotation, propose = reply.kind === "propose", header = noteHeader(doc, numberOf(annotation), annotation.comment, false);
+    header.onclick = () => { activeId = id; buildPanel(); };
+    frame(annotation, activeEditor, header, propose ? reply.text || "" : undefined, around => {
+      const proposals = pending().filter(a => a.rstate === "prop");
+      const block = propose
+        ? proposalBlock(doc, {
+          number: numberOf(annotation), comment: annotation.comment, passage: annotation.text, reply, ...around,
+          position: {index: proposals.findIndex(a => a.id === id) + 1, total: proposals.length},
+        }, {
+          accept: () => decide(id, "acc"),
+          reject: () => decide(id, "rej"),
+          again: words => ask(id, "again", words),
+          move: step => move(step, id),
+        })
+        : questionBlock(doc, reply.question || "", reply.author || "L’agent", words => ask(id, "answer", words));
+      block.classList.toggle("is-active", activeId === id);
+      block.addEventListener("mousedown", event => {
+        if (!(event.target as Element | null)?.closest("input")) event.preventDefault();
+        // ⌘↩ vise la proposition touchée en dernier ; une question n'en est pas une.
+        if (propose && activeId !== id) { activeId = id; buildPanel(); }
+      });
+      return block;
     });
-    const lastLine = activeEditor.getLine(paragraph.end) || "";
-    blocks.push(activeEditor.setBookmark({line: paragraph.end, ch: lastLine.length}, {widget: block, block: true}));
-    roundBlocks[annotation.id] = blocks;
-    if (reply.kind === "propose") {
-      const base = activeEditor.indexFromPos(annotation.from);
-      wordMarks[annotation.id] = removedRanges(annotation.text, reply.text || "").map(([from, to]) =>
-        activeEditor.markText(activeEditor.posFromIndex(base + from), activeEditor.posFromIndex(base + to), {className: "texr-del-word"}));
-    }
   }
   // ---- Notes de l'agent (agent_notes.ts) ----------------------------------
   function markAgent(annotation: LatexAnnotation, activeEditor: AnnotationEditor): void {
     if (typeof activeEditor.setBookmark !== "function") return;
-    const blocks: Array<{clear(): void}> = [];
-    const source = activeEditor.getValue().split("\n");
-    const paragraph = paragraphOf(source, annotation.from.line, annotation.to.line);
-    const header = agentHeader(doc, numberOf(annotation), annotation);
-    numberRoots[annotation.id]?.push(header);
-    header.dataset.texa = annotation.id;
-    header.addEventListener("mousedown", event => event.preventDefault());
-    header.onclick = () => { activeId = annotation.id; markSeen(annotation.id); };
-    blocks.push(activeEditor.setBookmark({line: paragraph.start, ch: 0}, {widget: header, insertLeft: true, block: true}));
-    const endLine = activeEditor.getLine(annotation.to.line) || "";
-    const block = agentBlock(doc, {
-      note: annotation,
-      lineBefore: [...source.slice(paragraph.start, annotation.from.line), (source[annotation.from.line] || "").slice(0, annotation.from.ch)].join("\n"),
-      lineAfter: [endLine.slice(annotation.to.ch), ...source.slice(annotation.to.line + 1, paragraph.end + 1)].join("\n"),
-    }, {
-      accept: () => acceptAgent(annotation.id),
-      reject: () => closeAgent(annotation.id, "rej"),
-      resolve: () => closeAgent(annotation.id, "res"),
-      remove: () => { remove(annotation.id); buildPanel(); },
-      reply: words => replyAgent(annotation.id, words),
-      seen: () => markSeen(annotation.id),
+    const {id} = annotation, header = agentHeader(doc, numberOf(annotation), annotation);
+    header.dataset.texa = id;
+    header.onclick = () => { activeId = id; markSeen(id); };
+    frame(annotation, activeEditor, header, currentSuggestion(annotation)?.text, around => {
+      const block = agentBlock(doc, {note: annotation, ...around}, {
+        accept: () => acceptAgent(id),
+        reject: () => closeAgent(id, "rej"),
+        resolve: () => closeAgent(id, "res"),
+        remove: () => { remove(id); buildPanel(); },
+        reply: words => replyAgent(id, words),
+        seen: () => markSeen(id),
+      });
+      block.addEventListener("mousedown", event => {
+        if (!(event.target as Element | null)?.closest("input")) event.preventDefault();
+        activeId = id;
+      });
+      return block;
     });
-    block.dataset.texr = annotation.id;
-    block.addEventListener("mousedown", event => {
-      if (!(event.target as Element | null)?.closest("input")) event.preventDefault();
-      activeId = annotation.id;
-    });
-    const lastLine = activeEditor.getLine(paragraph.end) || "";
-    blocks.push(activeEditor.setBookmark({line: paragraph.end, ch: lastLine.length}, {widget: block, block: true}));
-    roundBlocks[annotation.id] = blocks;
-    const suggestion = currentSuggestion(annotation);
-    if (suggestion) {
-      const base = activeEditor.indexFromPos(annotation.from);
-      wordMarks[annotation.id] = removedRanges(annotation.text, suggestion.text).map(([from, to]) =>
-        activeEditor.markText(activeEditor.posFromIndex(base + from), activeEditor.posFromIndex(base + to), {className: "texr-del-word"}));
-    }
   }
   /** Résoudre, rejeter ou accepter : la note quitte la page et reste dans l'historique. */
   function closeAgent(id: string, decision: "res" | "rej" | "acc", proposal?: string): void {
@@ -1632,7 +1646,15 @@ export function createLatexAnnotationsController(
   };
   // Le passage reste allumé pendant qu'on écrit sa première note : le champ
   // prend le clavier et la sélection s'efface.
-  let lit: {clear(): void} | null = null;
+  let lit: StudioTextMarker | null = null;
+  /** Cette première note, sur ce qui est allumé : la marque a suivi ce que
+   *  l'agent a écrit au-dessus, ou dans le passage même. */
+  const draft = (): LatexAnnotation | null => {
+    if (!current || !lit) return null;
+    const place = lit.find(), text = place && editor()?.getRange(place.from, place.to);
+    if (place && text) Object.assign(current, {from: {...place.from}, to: {...place.to}, text});
+    return current;
+  };
   const readingRegistry = (): Map<string, unknown> | undefined =>
     (win as unknown as {CSS?: {highlights?: Map<string, unknown>}}).CSS?.highlights;
   const closeNote = (): void => {
@@ -1678,18 +1700,24 @@ export function createLatexAnnotationsController(
       text: String(selection.text), comment: "", kind:"comment",
       number:1 + Math.max(0,...all.map(a=>a.number || 0)),
     };
+    // La capsule date d'un instant : l'agent a pu écrire au-dessus depuis.
+    const activeEditor = editor();
+    if (activeEditor) anchor(current, activeEditor, activeEditor.getValue());
     light(current, Boolean(selection.anchor));
     show(current, true, selection.anchor);
   };
   let saving = false;
   const persistCurrent = async (chat = false): Promise<void> => {
     if(!current || saving) return;
-    const annotation=current;
+    const annotation=draft() ?? current, activeEditor=editor();
     annotation.comment=textarea.value.trim();
     annotation.kind="comment";
     annotation.number ||= 1 + Math.max(0,...all.map(a=>a.number || 0));
     if(!all.some(a=>a.id===annotation.id)) all.push(annotation);
-    clearMark(annotation.id);mark(annotation);refreshNumbers();
+    const found=activeEditor && !annotation.loose ? anchor(annotation,activeEditor,activeEditor.getValue()) : "lost";
+    clearMark(annotation.id);
+    if(found!=="lost") mark(annotation);
+    refreshNumbers();
     saving=true;noteUI.busy(true);
     const saved=await save();
     saving=false;noteUI.busy(false);
@@ -1888,7 +1916,8 @@ export function createLatexAnnotationsController(
       // posé ici avant la fin du chargement : gardé, il partira à la
       // prochaine écriture (jamais jeté, jamais à la place du stock)
       const localOnly = all.filter((annotation) => !serverIds.has(String(annotation.id)) && !knownIds.has(String(annotation.id)));
-      for (const annotation of all) clearMark(annotation.id);
+      const shown = editor(), previous = all, clear = (): void => previous.forEach(({id}) => clearMark(id));
+      if (shown) together(shown, clear); else clear();
       all = [...server, ...localOnly];
       // Les notes de l'agent arrivent sans numéro : le suivant, une fois pour toutes.
       for (const annotation of all) if ((isAgentNote(annotation) || isReviewerNote(annotation)) && !annotation.number) annotation.number = nextNumber();
@@ -1956,9 +1985,11 @@ export function createLatexAnnotationsController(
     const serverIds = new Set(server.map(a => String(a.id)));
     let arrived = false, changed = false;
     // Une note du relecteur sans passage ici attend d'être relue (rereadReview).
+    // Le serveur vient de dire où elle est : sa marque d'avant ne compte plus.
     const place = (note: LatexAnnotation): void => {
-      if (activeEditor && anchor(note, activeEditor, documentText) === "lost" && isReviewerNote(note)) clearMark(note.id);
-      else remark(note);
+      clearMark(note.id);
+      if (activeEditor && anchor(note, activeEditor, documentText) === "lost" && isReviewerNote(note)) return;
+      mark(note);
     };
     for (const stored of server) {
       const local = all.find(a => a.id === stored.id);
@@ -2049,6 +2080,7 @@ export function createLatexAnnotationsController(
     setColor,
     drop: remove,
     annotations: () => all.filter(annotation => !isPast(annotation)),
+    draft,
     marks: () => marks,
     refreshPdfNotes: async (fresh = false) => { await loadPdfNotes(fresh); await locateTexNotes(); },
     layerNotes: () => notes().flatMap((annotation): LatexPdfLayerNote[] => {

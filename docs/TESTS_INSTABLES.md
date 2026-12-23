@@ -375,3 +375,63 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   publier, et l'essai tourne en horloge virtuelle. Preuve, avec la même pause :
   48 échecs sur 120 avant, 0 sur 200 après. L'essai neuf d'une écriture juste avant
   la publication : 30 sur 30 sans le correctif, 0 sur 30 avec.
+
+### `rust/crates/atelier-runtime/src/server_socket_tests.rs` — `synchronous_read_timeout_keeps_budget_until_os_work_finishes_across_reconnect`
+
+- **Vu** : run 51429232834 (PR #308, job `linux`), le 2026-12-23.
+- **Symptôme** : `left: String("error") right: "history"`.
+- **Cause** : l'essai. Il donne 50 ms à chaque lecture pour montrer qu'une
+  lecture bloquée rend la main. Ses deux lectures ordinaires (`listThreads` puis
+  `getHistory`) ont le même délai, qu'une machine chargée peut dépasser.
+- **Statut** : corrigé le 2026-12-23. L'essai redemande ces deux lectures tant
+  que la réponse est `REQUEST_TIMEOUT`, dix secondes au plus.
+- **Mesures** (binaire seul, 3 instances par tour) : jamais reproduit ici avec le
+  délai de 50 ms, 162 passages sur 162 sous charge. Avec un délai de 2 ms et
+  6 boucles CPU, ces deux lectures échouent 12 fois sur 42 avant, 0 sur 42 après ;
+  les autres échecs (6 et 8) viennent de ce délai, qui expire avant que les huit
+  lectures bloquées aient commencé. Essai livré, 8 boucles : 36 sur 36.
+
+### `gallery/tests/e2e/latex_reading_rest.spec.ts` — « scrolling far into what has not taken shape yet never shows a sleeping block, nor a jump » (projet `webkit-pdf-refresh`)
+
+- **Vu** : run 51429232834 (PR #308, e2e 1/2), le 2026-12-23.
+- **Symptôme** : le bloc suivi monte de 403 px après la première image, puis ne
+  bouge plus.
+- **Cause** : l'essai. Il choisissait le bloc à suivre pendant que l'image se
+  prépare, avant que la page ait repris sa place. Il a suivi une figure juste
+  au-dessus du paragraphe lu. La page tient ce paragraphe, et la figure grandit
+  vers le haut quand son image arrive (403 px).
+- **Statut** : corrigé le 2026-12-23. Le bloc se choisit dans la première image
+  peinte, et la sonde qui filme passe après tous les observateurs de la page.
+- **Mesures** : cause déduite des positions du run, pas reproduite : 0 échec sur
+  plus de 150 films dans WebKitGTK. Après : 6 essais sur 6 dans Chromium, 6 films
+  sur 6 dans WebKitGTK, et l'essai échoue toujours si la page cesse de reprendre
+  sa place.
+
+### `gallery/tests/e2e/docx_studio.spec.ts` — « docx: Proposer demande au chat un brouillon de réponse, que l'on relit et envoie sous son nom » (projet `chromium`)
+
+- **Vu** : run 51439265825 (PR #308, e2e 2/2), le 2026-12-23.
+- **Symptôme** : `expect(field).toHaveValue("Bonne remarque, …")`, « element(s)
+  not found » : la carte reste sur « Rédaction du brouillon ».
+- **Cause** : un défaut de l'app. Demander une autre version efface le brouillon
+  affiché, mais la demande ne disait pas lequel. Quand elle arrivait après le
+  brouillon suivant, elle l'emportait aussi, et il ne venait jamais.
+- **Statut** : corrigé le 2026-12-23. La page dit la date du brouillon qu'elle
+  montrait (`at`), et le serveur laisse un plus récent en place. L'essai retient
+  la demande jusqu'à ce que le nouveau brouillon soit écrit.
+- **Mesures** : avec 150 ms de retard sur cette demande, 2 échecs sur 6 avant.
+  Essai livré, 3 instances à la fois : 10 échecs sur 12 avant, 0 sur 30 après.
+
+### `gallery/tests/e2e/latex_reading_rest.spec.ts` — « a whole thesis opens on the sentence you read, and nothing moves while the rest takes shape » (projet `webkit-pdf-refresh`)
+
+- **Vu** : run 51449679506 (PR #308, e2e 1/2), le 2026-12-23.
+- **Symptôme** : la phrase suivie passe de 357,27 à 358,45 px quand le dernier
+  bloc se réveille (`parti de {"top":357.27,"asleep":350,"seen":0}`).
+- **Cause** : un défaut de l'app. Une correction défile d'un nombre entier de
+  pixels et garde la fraction qui manque pour la suivante. Le défilement qu'elle
+  produit passait pour un geste : la Lecture reprenait son repère là où elle
+  était, et oubliait la fraction. Quelques corrections de suite faisaient plus
+  d'un pixel.
+- **Statut** : corrigé le 2026-12-23. `reading_place.ts` reconnaît ses propres
+  défilements et garde le repère.
+- **Mesures** : la même ouverture filmée dans WebKitGTK, 15 films sur 15 glissent
+  de plus d'un pixel avant (1,11 px), 0 sur 15 après (0,44 px au plus).

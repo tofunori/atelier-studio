@@ -264,7 +264,8 @@ export function proposalBlock(doc: Document, view: ProposalView, actions: {
     + "</div></div>";
   const again = root.querySelector<HTMLElement>(".texr-again-row")!;
   const input = root.querySelector<HTMLInputElement>(".texr-input")!;
-  const send = () => actions.again(input.value.trim());
+  // Vidé d'abord : le bloc refait reprend ce qui s'y trouve.
+  const send = () => { const words = input.value.trim(); input.value = ""; again.hidden = true; actions.again(words); };
   root.querySelector<HTMLButtonElement>(".texr-accept")!.onclick = () => actions.accept();
   root.querySelector<HTMLButtonElement>(".texr-reject")!.onclick = () => actions.reject();
   root.querySelector<HTMLButtonElement>(".texr-again")!.onclick = () => {
@@ -291,7 +292,7 @@ export function questionBlock(doc: Document, question: string, author: string, a
     + '<div class="texr-field"><input type="text" class="texr-input" aria-label="Ta réponse" placeholder="Répondre…">'
     + `<button type="button" class="texr-send" aria-label="Envoyer la réponse" title="Envoyer (Entrée)">${roundIcons.send}</button></div>`;
   const input = root.querySelector<HTMLInputElement>(".texr-input")!;
-  const send = () => { if (input.value.trim()) answer(input.value.trim()); };
+  const send = () => { const words = input.value.trim(); input.value = ""; if (words) answer(words); };
   root.querySelector<HTMLButtonElement>(".texr-send")!.onclick = send;
   input.addEventListener("keydown", event => {
     event.stopPropagation();

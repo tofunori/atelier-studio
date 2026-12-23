@@ -9,6 +9,8 @@ export interface EditorViewportSnapshot {
 
 export interface RevealLineRangeOptions {
   fromLine: number;
+  /** Colonne du curseur : un paragraphe entier peut tenir sur une ligne. */
+  ch?: number;
   toLine?: number;
   contextAfter?: number;
   margin?: number;
@@ -39,9 +41,10 @@ export function revealLineRange(editor: StudioEditor, options: RevealLineRangeOp
   const fromLine = clampLine(editor, options.fromLine);
   const toLine = clampLine(editor, options.toLine ?? fromLine);
   const scrollLine = clampLine(editor, Math.max(fromLine, toLine) + (options.contextAfter ?? 0));
-  const from = {line: Math.min(fromLine, toLine), ch: 0};
-  const to = {line: scrollLine, ch: 0};
-  editor.setCursor({line: fromLine, ch: 0});
+  const cursor = {line: fromLine, ch: options.ch ? Math.min(options.ch, editor.getLine(fromLine).length) : 0};
+  const from = fromLine <= toLine ? cursor : {line: toLine, ch: 0};
+  const to = scrollLine > cursor.line ? {line: scrollLine, ch: 0} : cursor;
+  editor.setCursor(cursor);
   editor.scrollIntoView({from, to}, options.margin ?? 120);
   if (options.focus) editor.focus();
   return {from, to};

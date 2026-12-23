@@ -274,7 +274,8 @@ test('latex deterministic parity', async ({page}) => {
     'script.py': 'unused = 1\n'}, async ({root, url}) => {
     let quotePayload = null;
     await page.route('**/compile', route => route.fulfill({status: 200, contentType: 'application/json',
-      body: JSON.stringify({ok: false, log: '! Controlled compile failure\nl.2 deterministic'})}));
+      body: JSON.stringify({ok: false, log: './main.tex:2: Controlled compile failure\nl.2 deterministic',
+        issues: [{severity: 'error', message: 'Controlled compile failure', file: './main.tex', name: 'main.tex', line: 2, sameFile: true}]})}));
     await page.route('**/quote', async route => {
       quotePayload = route.request().postDataJSON();
       await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, message: 'added'})});
@@ -330,7 +331,7 @@ test('latex deterministic parity', async ({page}) => {
 
     await page.locator('#build').click();
     await expect(page.locator('#texlog')).toHaveClass(/open/);
-    await expect(page.locator('#tlBody')).toContainText('Controlled compile failure');
+    await expect(page.locator('#tlIssues')).toContainText('Controlled compile failure');
 
     await page.evaluate(() => document.getElementById('openFile').click());
     await expect(page.locator('#picker')).toHaveClass(/show/);
@@ -665,6 +666,61 @@ test('latex fluid text preserves source through resize edit selection and reload
   });
 });
 
+// Un espace frappé en fin de ligne était avalé par le raccord avec la ligne
+// suivante : le curseur sautait après lui, et le mot suivant se collait à
+// « Phrase deux. ». Écrire « Ajout ici. » au-dessus d'une ligne le coupait en deux.
+test('latex fluid text writes what is typed where the caret is, at both ends of a source line', async ({page}) => {
+  await withProject({'fluid.tex': 'départ\n'}, async ({url}) => {
+    await page.goto(url('latex_studio.html', 'fluid.tex'));
+    await expectEngine(page, 'cm6');
+    const write = async (source: string, line: number, ch: number, keys: string[]) => {
+      await page.evaluate(([source, line, ch]) => { cm.setValue(source); cm.setCursor({line, ch}); cm.focus(); }, [source, line, ch] as const);
+      for (const key of keys) await (/^(Enter|Backspace|Delete|ArrowRight)$/.test(key) ? page.keyboard.press(key) : page.keyboard.type(key));
+      return page.evaluate(() => ({source: cm.getValue(), screen: [...document.querySelectorAll('.cm-line')].map((row) => {
+        const shown = row.cloneNode(true) as HTMLElement;
+        shown.querySelector('.cm-ghostText')?.remove();
+        return shown.textContent;
+      }).join('\n')}));
+    };
+    expect(await write('Phrase une.\nPhrase deux.\n', 0, 11, [' Ajout.']))
+      .toEqual({source: 'Phrase une. Ajout.\nPhrase deux.\n', screen: 'Phrase une. Ajout. Phrase deux.\n'});
+    expect((await write('un mot\nautre mot\n', 0, 6, [', puis'])).source).toBe('un mot, puis\nautre mot\n');
+    expect((await write('Phrase une.\n\nPhrase deux.\n', 1, 0, ['Enter', 'Ajout ici.'])).source).toBe('Phrase une.\n\nAjout ici.\nPhrase deux.\n');
+    // Effacer le premier mot d'une ligne, puis en écrire un autre.
+    expect(await write('Il recule\nà grande vitesse\n', 1, 1, ['Backspace', 'en']))
+      .toEqual({source: 'Il recule\nen grande vitesse\n', screen: 'Il recule en grande vitesse\n'});
+    // Une touche passe ou efface un seul espace, que la ligne finisse par un blanc ou non.
+    for (const source of ['Phrase une.\nPhrase deux.\n', 'Phrase une. \n  Phrase deux.\n']) {
+      expect((await write(source, 0, 11, ['ArrowRight', 'X'])).screen).toBe('Phrase une. XPhrase deux.\n');
+      expect((await write(source, 0, 11, ['ArrowRight', 'Backspace'])).screen).toBe('Phrase une.Phrase deux.\n');
+      expect((await write(source, 0, 11, ['Delete'])).screen).toBe('Phrase une.Phrase deux.\n');
+    }
+    // Un clic sur l'espace du raccord pose le curseur tout de suite.
+    await write('Phrase une.\nPhrase deux.\n', 1, 5, []);
+    const space = (await page.locator('.cm-fluid-space').boundingBox())!;
+    await page.mouse.click(space.x + 1, space.y + space.height / 2);
+    expect(await page.evaluate(() => cm.getCursor())).toEqual({line: 0, ch: 11});
+  });
+});
+
+test('latex fluid text keeps the paragraphs below still while a formula or an environment is typed', async ({page}) => {
+  const paragraph = (name: string) => `${name} recule de quelques mètres chaque été\net la phrase continue ici,\npuis sur une troisième ligne.`;
+  await withProject({'fluid.tex': 'départ\n'}, async ({url}) => {
+    await page.goto(url('latex_studio.html', 'fluid.tex'));
+    await expectEngine(page, 'cm6');
+    const below = () => page.evaluate(() => ['Troisième', 'Quatrième'].map((name) =>
+      [...document.querySelectorAll('.cm-line')].find((row) => row.textContent!.startsWith(name))!.getBoundingClientRect().top));
+    for (const [line, typed] of [[1, ' $'], [1, ' $x + y$ ok'], [1, ' \\(x'], [1, ' \\emph{mot'], [3, '\\begin{itemize}'], [3, '\\['], [3, '$$']] as const) {
+      await page.evaluate(([source, line]) => { cm.setValue(source); cm.setCursor({line, ch: cm.getLine(line).length}); cm.focus(); },
+        [`${paragraph('Premier')}\n\n\n${['Troisième', 'Quatrième'].map(paragraph).join('\n\n')}\n`, line] as const);
+      const before = await below();
+      for (const key of typed) {
+        await page.keyboard.type(key);
+        expect(await below(), `${typed} après ${key}`).toEqual(before);
+      }
+    }
+  });
+});
 
 test('latex individual review automatically opens, accepts, rejects and protects disk conflicts', async ({page}) => {
   const before = '\\section{Results}\nOriginal first paragraph.\n\nUnchanged context.\n\nOriginal second paragraph.\n';
@@ -728,6 +784,50 @@ test('latex individual review automatically opens, accepts, rejects and protects
 });
 
 
+test('latex individual review keeps what the author wrote when the agent is refused', async ({page}) => {
+  // « Tout refuser » remettait le texte d'avant l'agent : ce que l'auteur avait
+  // tapé depuis disparaissait de l'écran et du disque (2026-12-23).
+  const before = ['The first paragraph stays.', 'The albedo fell by 12% over the decade.', 'A quiet paragraph.', 'Snow depth was stable.', 'The end.'].join('\n\n') + '\n';
+  const after = before.replace('The albedo fell by 12% over the decade.', 'Over ten years, the surface became 12% darker.')
+    .replace('Snow depth was stable.', 'Snow depth did not change during the season.');
+  await withProject({'sample.tex': before}, async ({root, url}) => {
+    const file = path.join(root, 'sample.tex');
+    await page.goto(url('latex_studio.html', 'sample.tex'));
+    await expectEngine(page, 'cm6');
+    await page.waitForTimeout(700);
+    writeFileSync(file, after);
+    await expect(page.locator('.dv-review-bar')).toBeVisible({timeout: 10000});
+    const type = async (at: string, text: string) => {
+      await page.evaluate(at => { const index = cm.getValue().indexOf(at) + at.length; cm.focus(); cm.setCursor(cm.posFromIndex(index)); }, at);
+      await page.keyboard.type(text);
+    };
+    await type('12% darker.', ' Mine is in the passage.');
+    await type('The end.', ' Mine is elsewhere.');
+    const typed = after.replace('12% darker.', '12% darker. Mine is in the passage.').replace('The end.', 'The end. Mine is elsewhere.');
+    const shows = (text: string) => expect.poll(() => page.evaluate(() => cm.getValue())).toBe(text);
+    await shows(typed);
+    // Un seul passage refusé : la phrase de l'auteur y reste, l'autre passage attend.
+    await page.evaluate(() => cm.setCursor(cm.posFromIndex(cm.getValue().indexOf('Over ten years'))));
+    await page.keyboard.press('Alt+Backspace');
+    const one = typed.replace('Over ten years, the surface became 12% darker.', 'The albedo fell by 12% over the decade.');
+    await shows(one);
+    expect(readFileSync(file, 'utf8')).toBe(one);
+    await expect(page.locator('.dv-review-bar')).toBeVisible();
+    // Le reste de l'agent refusé d'un coup : la revue se ferme, tout ce que
+    // l'auteur a écrit est encore là.
+    await page.locator('.dv-review-bar').getByRole('button', {name: 'Tout refuser', exact: true}).click();
+    const mine = before.replace('over the decade.', 'over the decade. Mine is in the passage.').replace('The end.', 'The end. Mine is elsewhere.');
+    await shows(mine);
+    expect(readFileSync(file, 'utf8')).toBe(mine);
+    await expect(page.locator('.dv-review-bar')).toBeHidden();
+    // « Annuler » rend le passage de l'agent, et la revue.
+    await page.locator('#diffUndo').click();
+    await shows(one);
+    expect(readFileSync(file, 'utf8')).toBe(one);
+    await expect(page.locator('.dv-review-bar')).toBeVisible();
+  });
+});
+
 test('latex individual review accepts all permanently without writing the file', async ({page}) => {
   await withProject({'sample.tex':'Original.\n'}, async ({root,url}) => {
     await page.goto(url('latex_studio.html','sample.tex'));
@@ -758,7 +858,8 @@ test('latex toolbar console docks below editor and follows real compile states',
   await withProject({'sample.tex':'\\section{Results}\nValid text.\n'}, async ({url}) => {
     await page.goto(url('latex_studio.html','sample.tex'));await expectEngine(page,'cm6');
     let release;const gate=new Promise(r=>release=r);
-    await page.route('**/compile',async route=>{await gate;await route.fulfill({json:{ok:false,log:'! Undefined control sequence.\nl.2 \\bad'}})});
+    await page.route('**/compile',async route=>{await gate;await route.fulfill({json:{ok:false,log:'./sample.tex:2: Undefined control sequence.\nl.2 \\bad',
+      issues:[{severity:'error',message:'Undefined control sequence: \\bad',file:'./sample.tex',name:'sample.tex',line:2,sameFile:true}]}})});
     await page.locator('#build').click();await expect(page.locator('#build')).toHaveAttribute('aria-busy','true');
     release();await expect(page.locator('#texlog')).toBeVisible();await expect(page.locator('#build')).toHaveAttribute('data-compile','err');
     const editor=await page.locator('#split').boundingBox(),consoleBox=await page.locator('#texlog').boundingBox();

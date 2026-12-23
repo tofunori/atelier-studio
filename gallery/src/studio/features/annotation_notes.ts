@@ -127,16 +127,27 @@ export function textBounds(spans: ReadonlyArray<{left: number; right: number}>, 
 
 // ---- Correspondance texte : PDF ↔ source LaTeX ---------------------------
 
+/** Lettres et chiffres que donne un caractère : en minuscules, sans accent ni
+ *  ligature ; rien pour un signe. L'ASCII, tiré d'une table, fait presque tout
+ *  un manuscrit : le plier en entier doit rester sous la durée d'une image. */
+function foldCharacter(character: string): string {
+  const plain = character.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  let kept = "";
+  for (const letter of plain) if (/[\p{L}\p{N}]/u.test(letter)) kept += letter;
+  return kept;
+}
+const ASCII_FOLDS = Array.from({length: 128}, (_, code) => foldCharacter(String.fromCharCode(code)));
+
 /** Lettres et chiffres seulement, en minuscules, sans accents ni ligatures,
  *  avec pour chaque caractère retenu son indice dans le texte d'origine. */
 export function foldText(text: string): {folded: string; map: number[]} {
   let folded = "";
   const map: number[] = [];
   for (let index = 0; index < text.length; index += 1) {
-    const plain = (text[index] || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
-    for (const character of plain) {
-      if (/[\p{L}\p{N}]/u.test(character)) { folded += character; map.push(index); }
-    }
+    const kept = ASCII_FOLDS[text.charCodeAt(index)] ?? foldCharacter(text[index]!);
+    if (!kept) continue;
+    folded += kept;
+    for (let count = kept.length; count > 0; count -= 1) map.push(index);
   }
   return {folded, map};
 }
@@ -147,7 +158,8 @@ export function foldText(text: string): {folded: string; map: number[]} {
 export function foldLatex(source: string): {folded: string; map: number[]} {
   let folded = "";
   const map: number[] = [];
-  const dropArgument = /^\\(?:cite[a-zA-Z]*|ref|eqref|autoref|cref|Cref|label|pageref|url|href|includegraphics|input|include|bibliography[a-zA-Z]*|usepackage|documentclass|begin|end)\b/;
+  const command = /\\[a-zA-Z@]+\*?/y;
+  const dropArgument = /\\(?:cite[a-zA-Z]*|ref|eqref|autoref|cref|Cref|label|pageref|url|href|includegraphics|input|include|bibliography[a-zA-Z]*|usepackage|documentclass|begin|end)\b/y;
   let index = 0;
   while (index < source.length) {
     const character = source[index]!;
@@ -161,11 +173,10 @@ export function foldLatex(source: string): {folded: string; map: number[]} {
       continue;
     }
     if (character === "\\") {
-      const rest = source.slice(index);
-      const name = rest.match(/^\\([a-zA-Z@]+)\*?/);
-      if (name) {
-        index += name[0].length;
-        if (dropArgument.test(rest)) {
+      command.lastIndex = dropArgument.lastIndex = index;
+      if (command.test(source)) {
+        index = command.lastIndex;
+        if (dropArgument.test(source)) {
           // arguments optionnels puis obligatoires : rien de lisible dedans
           for (let guard = 0; guard < 4; guard += 1) {
             while (source[index] === " ") index += 1;
@@ -184,13 +195,22 @@ export function foldLatex(source: string): {folded: string; map: number[]} {
       index += 2; // \' \` \% … : accent ou caractère échappé
       continue;
     }
-    const plain = character.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
-    for (const letter of plain) {
-      if (/[\p{L}\p{N}]/u.test(letter)) { folded += letter; map.push(index); }
+    const kept = ASCII_FOLDS[source.charCodeAt(index)] ?? foldCharacter(character);
+    if (kept) {
+      folded += kept;
+      for (let count = kept.length; count > 0; count -= 1) map.push(index);
     }
     index += 1;
   }
   return {folded, map};
+}
+
+let lastSource = {text: "", tex: foldLatex("")};
+/** Le même pli, gardé pour le texte qu'on interroge à répétition : toutes les
+ *  notes d'un PDF y cherchent leur passage l'une après l'autre. */
+export function foldSource(text: string): {folded: string; map: number[]} {
+  if (lastSource.text !== text) lastSource = {text, tex: foldLatex(text)};
+  return lastSource.tex;
 }
 
 function occurrences(haystack: string, needle: string, limit = 60): number[] {
@@ -232,7 +252,7 @@ export function anchorPdfQuote(source: string, quote: string, lineHint: number |
     return {from: {line, ch: lead}, to: {line, ch: text.length}, text: text.slice(lead), match: "line"};
   };
   const target = foldText(quote).folded;
-  const tex = foldLatex(source);
+  const tex = foldSource(source);
   if (target.length >= 4) {
     const near = lineHint === null ? 0 : lines.slice(0, Math.max(0, lineHint)).reduce((sum, line) => sum + line.length + 1, 0);
     const pick = (starts: number[], length: number): [number, number] | null => {

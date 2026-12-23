@@ -764,6 +764,19 @@ export default function AtelierPane({
     });
   }, [documentFrame, onCloseAgent, onCloseTab, onSelectTab, updateWorkspaceWithFlip]);
 
+  // La même ligne demandée une deuxième fois (même pilule du chat, même mot du
+  // PDF) : l'URL de l'onglet n'a pas changé, le lecteur a pu s'en éloigner.
+  useEffect(() => {
+    const again = (event: Event) => {
+      const { tabId, line } = (event as CustomEvent<{ tabId: string; line: string }>).detail;
+      if (!loadedFramesRef.current.has(tabId)) return;
+      pendingGotoRef.current.set(tabId, line);
+      bumpFrameEpoch();
+    };
+    window.addEventListener("atelier-goto-line-again", again);
+    return () => window.removeEventListener("atelier-goto-line-again", again);
+  }, []);
+
   // Ligne reciblée sur un document déjà chargé : message, pas rechargement.
   useEffect(() => {
     for (const [tabId, line] of pendingGotoRef.current) {
