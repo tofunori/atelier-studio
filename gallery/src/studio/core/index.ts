@@ -6,6 +6,8 @@ export * from "./editor_contract";
 export * from "./editor_wrap";
 export * from "./file_picker";
 export * from "./live_context";
+export * from "./review_authors";
+export * from "./text_diff";
 export * from "./document_session";
 export * from "./draft_keeper";
 export * from "./selection_bridge";

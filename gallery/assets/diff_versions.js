@@ -37,6 +37,10 @@
 //       l'ouverture de la comparaison passent d'abord par l'hôte ; true =
 //       la vue visible (Lecture) a pris le changement en charge, l'éditeur
 //       masqué ne défile pas.
+//     readReview: (history) => ({agentLeft, refuse}), // OPTIONNEL — qui a
+//       écrit quoi dans la revue cumulée (studio/core/review_authors.ts).
+//       Sans lui, refuser remet le texte d'avant, retouches de l'auteur
+//       comprises.
 const createDiffVersions = function(opts){
   const { getCm, path, notify, els, restoreText, onMarks, onNavigate } = opts;
   const launchParams = (() => {
@@ -1019,11 +1023,34 @@ const createDiffVersions = function(opts){
     if(undoTimer){ clearTimeout(undoTimer); undoTimer = null; }
     if(undoButton) undoButton.hidden = true;
   }
+  /** Qui a écrit quoi dans la revue cumulée : `base` face à `live`. `last` :
+   * décision que l'on s'apprête à enregistrer. Null sans écriture d'agent. */
+  function reviewAuthors(span, base        , live        , last = null){
+    if(typeof opts.readReview !== "function" || !span) return null;
+    // L'éditeur lit tout en fins de ligne simples ; le disque, pas toujours.
+    const lf = (text) => text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+    const writes = [], decided = [];
+    const decide = (state) => { if(typeof state?.base === "string" && typeof state.text === "string") decided.push({after: writes.length - 1, base: lf(state.base), text: lf(state.text)}); };
+    for(const it of span){
+      if(AGENT_SOURCES.has(it.source)) writes.push({before: lf(it.before), after: lf(it.after)});
+      decide(reviewState[it.id]);
+    }
+    decide(last);
+    try{ return opts.readReview({writes, decided, base: lf(base), live: lf(live)}); }
+    catch(e){ console.error("revue : auteurs illisibles", e); return null; }
+  }
   async function decideReview(decision){
     if(reviewBusy || tt || !shown) return;
     const cm = getCm(), it = interList()[navMode];
     if(!it || navMode !== interList().length - 1 || cm.getValue() !== decision.current) {notify("Ce passage a changé — afficher la dernière intervention");return;}
     const span = pendingAgentSpan(interList());
+    // Refuser un passage ne défait que ce que l'agent y a fait : une phrase que
+    // l'auteur a tapée au milieu reste. Un passage tout entier de l'auteur
+    // revient, lui, à l'ancien texte.
+    if(decision.kind === "reject" && decision.range){
+      const out = reviewAuthors(span, decision.base, decision.current)?.refuse(decision.range);
+      if(out?.agent) decision = {...decision, text: out.text, base: out.base, kept: out.kept};
+    }
     reviewBusy = true; cm.setOption("readOnly", true); updateNav();
     const oldState = reviewState[it.id];
     // Plus aucun bloc après cette décision : l'intervention est entièrement
@@ -1034,7 +1061,10 @@ const createDiffVersions = function(opts){
       if(cm.getValue() !== decision.current && cm.getValue() !== decision.text){notify("Le document a changé pendant la décision");return;}
       reviewUndo = {id: it.id, previous: oldState, text: decision.current, result: decision.text, kind: decision.kind};
       if(cm.getValue() !== decision.text) cm.setValue(decision.text);
-      completed = equivalent(liveText(), decision.base);
+      // Fini aussi quand il ne reste que des passages de l'auteur : ses propres
+      // phrases ne sont pas à accepter.
+      completed = equivalent(liveText(), decision.base)
+        || reviewAuthors(span, decision.base, decision.text, decision)?.agentLeft() === false;
       reviewState[it.id] = {base: decision.base, text: decision.text, ...(completed ? {accepted: true} : {})};
       // Revue cumulée entièrement décidée : chaque passage d'agent qu'elle
       // couvrait est décidé avec elle (annulable avec la décision).
@@ -1050,7 +1080,7 @@ const createDiffVersions = function(opts){
       saveReviewState();persist(decision.text);
       if(!completed){
         render();
-        notify(decision.kind === "accept" ? "Passage accepté" : "Passage refusé");
+        notify(decision.kind === "accept" ? "Passage accepté" : decision.kept ? "Passage refusé, ton texte est gardé" : "Passage refusé");
         showUndo();
       }
     }catch(e){notify("Décision non enregistrée : sauvegarde indisponible");}finally{reviewBusy = false;cm.setOption("readOnly", !!tt);updateNav();}
@@ -1060,7 +1090,8 @@ const createDiffVersions = function(opts){
     // Revue cumulée : il ne reste que des sauvegardes de l'auteur, rien à décider.
     if(span && !pendingAgentSpan(remaining)){
       toggle(false);
-      notify(decision.kind === "accept" ? "Toutes les modifications sont acceptées" : "Toutes les modifications sont décidées");
+      notify(decision.kind === "accept" ? "Toutes les modifications sont acceptées"
+        : decision.kept ? "Modifications de l'agent refusées, ton texte est gardé" : "Toutes les modifications sont décidées");
     } else if(remaining.length){
       // La précédente devient la dernière et se comparera au texte vivant, qui
       // contient déjà les changements que l'on vient d'accepter : les lui
@@ -1175,13 +1206,16 @@ const createDiffVersions = function(opts){
     reviewBarAccept = btn("dv-rb-act fill", "<span>Tout accepter</span>", "Tout accepter", () => decideAll("accept"));
     reviewBar.append(reviewBarWho, nav, sep, reviewBarReject, reviewBarAccept);
   }
-  /** Tout accepter / tout refuser les passages affichés par la revue vivante. */
+  /** Tout accepter / tout refuser les passages affichés par la revue vivante.
+   * Refuser défait tout ce que l'agent a fait, et garde ce que l'auteur a
+   * écrit depuis (« Tout refuser » l'effaçait, 2026-12-23). */
   function decideAll(kind                     ){
     const cm = getCm();
     if(!cm || !shown || tt || reviewBusy || !extCmp || !changePts.length) return;
     const current = cm.getValue();
-    const target = kind === "accept" ? current : extCmp.before;
-    void decideReview({kind, current, text: target, base: target});
+    if(kind === "accept"){ void decideReview({kind, current, text: current, base: current}); return; }
+    const out = reviewAuthors(pendingAgentSpan(interList()), extCmp.before, current)?.refuse();
+    void decideReview({kind, current, text: out ? out.text : extCmp.before, base: out ? out.base : extCmp.before, kept: out?.kept});
   }
   function updateReviewBar(it){
     if(!reviewBar) return;

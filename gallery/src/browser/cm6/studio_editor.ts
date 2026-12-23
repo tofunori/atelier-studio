@@ -23,9 +23,9 @@ const texReviewDiff = {...REVIEW_DIFF, override: (a: string, b: string) =>
   reviewDiffByLine(a, b, (x, y) => computeTextDiff(x, y, REVIEW_DIFF))
     .map((c) => new Change(c.fromA, c.toA, c.fromB, c.toB))};
 
-// Décision sur un bloc du diff unifié : le texte résultant (`text`) et la
-// base ajustée (`base`) — partagé par les boutons dans le texte (gouttière)
-// et par ceux de la barre (variante C, `decideMergeChunk`).
+// Décision sur un bloc du diff unifié : le texte résultant (`text`), la base
+// ajustée (`base`) et l'endroit (`range`) — partagé par les boutons dans le
+// texte (gouttière) et par ceux de la barre (variante C, `decideMergeChunk`).
 function decideMergeChunkIn(view: EditorView, kind: string, chunk: Chunk){
   const state = view.state;
   const orig = getOriginalDoc(state), current = state.doc.toString();
@@ -39,7 +39,11 @@ function decideMergeChunkIn(view: EditorView, kind: string, chunk: Chunk){
     if(chunk.fromB !== chunk.toB && chunk.toA <= orig.length) insert += state.lineBreak;
     base = base.slice(0, chunk.fromA) + insert + base.slice(Math.min(orig.length, chunk.toA));
   }
-  return {kind, current, text, base};
+  const range = {
+    fromA: Math.min(orig.length, chunk.fromA), toA: Math.min(orig.length, chunk.toA),
+    fromB: Math.min(state.doc.length, chunk.fromB), toB: Math.min(state.doc.length, chunk.toB),
+  };
+  return {kind, current, text, base, range};
 }
 import {autocompletion, startCompletion, closeBrackets, closeBracketsKeymap} from "@codemirror/autocomplete";
 import {python} from "@codemirror/lang-python";

@@ -1,4 +1,5 @@
 import type {StudioEditor} from "./editor_contract";
+import type {ReviewHistory, ReviewReader} from "./review_authors";
 
 export interface StudioDiffJournal {
   push(before: string, after: string, metadata?: Record<string, unknown>): unknown;
@@ -24,6 +25,8 @@ export interface StudioDiffFactoryOptions {
   /** Navigation entre changements (⌥↓/⌥↑) — true = la vue visible a pris le
    *  changement en charge, l'éditeur masqué ne défile pas. */
   onNavigate?(line: number, index: number, total: number): boolean;
+  /** Qui a écrit quoi dans la revue : refuser ne défait que l'agent. */
+  readReview?(history: ReviewHistory): ReviewReader;
 }
 
 export interface StudioDiffControllerOptions {
@@ -35,6 +38,7 @@ export interface StudioDiffControllerOptions {
   restoreText(text: string): Promise<boolean>;
   onMarks?(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
   onNavigate?(line: number, index: number, total: number): boolean;
+  readReview?(history: ReviewHistory): ReviewReader;
   enableSelectionQuote?: boolean;
   hideEmbeddedIdentity?: boolean;
   postToHost?(message: unknown): void;
@@ -69,6 +73,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     restoreText: options.restoreText,
     onMarks: options.onMarks,
     onNavigate: options.onNavigate,
+    readReview: options.readReview,
   });
   let quotePill: HTMLButtonElement | null = null;
   let selectedText = "";

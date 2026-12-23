@@ -320,6 +320,7 @@ function makeModuleHarness({
   onMarks = null,
   onNavigate = null,
   individualReview = false,
+  readReview = null,
   // Délai au-delà duquel setTimeout est RETENU (h.runTimers) au lieu d'être
   // synchrone. 399 retient le debounce de persistance (400 ms) : le POST part
   // alors après le premier restore, comme dans le navigateur.
@@ -464,6 +465,7 @@ function makeModuleHarness({
     ...(onMarks ? { onMarks } : {}),
     ...(onNavigate ? { onNavigate } : {}),
     ...(individualReview ? { individualReview: true } : {}),
+    ...(readReview ? { readReview } : {}),
   });
   const fireKeydown = (e) => docListeners
     .filter((l) => l.type === "keydown")
@@ -2692,6 +2694,150 @@ async function undoToastTests() {
     JSON.stringify([...h.timers.values()].map((t) => t.d)));
 }
 
+// ------------------------------ refuser ne défait que l'agent (2026-12-23)
+// « Tout refuser » remettait le texte d'avant l'agent, sur l'écran et sur le
+// disque, et effaçait ce que l'auteur avait écrit depuis. La lecture des
+// auteurs (`studio/core/review_authors.ts`) a ses propres essais ; ici, ce que
+// le module en fait : texte écrit, base gardée, revue refermée, annulation.
+async function refusalKeepsAuthorTests() {
+  const core: import("node:vm").Context = vm.createContext({ console });
+  vm.runInContext(fs.readFileSync(path.join(ASSETS, "studio_core.bundle.js"), "utf8"), core);
+  const { readReview, diffBlocks } = core.AtelierStudioCore;
+  const agent = { source: "external-reload", status: "applied" };
+  const base = "Intro line here.\n\nNothing changes here.\n\nThe albedo fell by 12% over the decade.\n\nThe end stays as it was.\n";
+  const agentText = base.replace("The albedo fell by 12% over the decade.", "Over ten years, the surface became 12% darker.");
+  const typed = agentText.replace("The end stays as it was.", "The end stays as it was. Mine is new here.");
+  const setup = (options: Record<string, any> = {}) => {
+    const h = makeModuleHarness({ individualReview: true, readReview, ...options });
+    const host = fakeReviewHost();
+    h.cm.getWrapperElement = () => ({ parentElement: host });
+    h.cm.hasNativeMergeDiff = true;
+    // Un passage = un bloc de lignes, comme dans l'éditeur.
+    let compared = "";
+    h.cm.showMergeDiff = (b: string) => { compared = b; return diffBlocks(b, h.cm._v).map((c) => ({ pos: h.cm.posFromIndex(c.fromB), ch: c.fromB })); };
+    h.cm.decideMergeChunk = (kind: string, ch: number) => {
+      const live = h.cm._v, range = diffBlocks(compared, live).find((c) => c.toB >= ch);
+      return kind === "reject"
+        ? { kind, current: live, text: live.slice(0, range.fromB) + compared.slice(range.fromA, range.toA) + live.slice(range.toB), base: compared, range }
+        : { kind, current: live, text: live, base: compared.slice(0, range.fromA) + live.slice(range.fromB, range.toB) + compared.slice(range.toA), range };
+    };
+    const bar = () => host._children.find((c) => c && c.className === "dv-review-bar");
+    const undo = () => host._children.find((c) => c && c.id === "diffUndo");
+    const refuseAll = async () => { bar()._children[3].onclick({ preventDefault() {} }); await sleep(50); };
+    const key = async (code: string) => { h.fireKeydown({ altKey: true, metaKey: false, ctrlKey: false, code, key: code }); await sleep(50); };
+    return { h, undo, refuseAll, key, compared: () => compared };
+  };
+
+  // 1. Tout refuser : le passage de l'agent part, la phrase de l'auteur reste.
+  {
+    const { h, undo, refuseAll } = setup();
+    h.cm._v = agentText; h.dv.push(base, agentText, agent);
+    await sleep(50);
+    h.cm._v = typed; h.dv.push(agentText, typed, { source: "user-save", status: "applied" });
+    await sleep(50);
+    if (!h.dv.isShown()) h.tag.onclick();
+    await refuseAll();
+    const expected = base.replace("The end stays as it was.", "The end stays as it was. Mine is new here.");
+    ok("tout refuser : le texte de l'auteur reste à l'écran", h.cm._v === expected, JSON.stringify(h.cm._v));
+    ok("tout refuser : le texte de l'auteur reste sur le disque", h.restored.at(-1) === expected, JSON.stringify(h.restored));
+    ok("tout refuser : la revue se ferme et le message le dit",
+      h.dv.isShown() === false && h.notes.at(-1) === "Modifications de l'agent refusées, ton texte est gardé", JSON.stringify(h.notes));
+    // Annuler rend tout : le passage de l'agent, la revue, le fichier.
+    await undo().onclick();
+    await sleep(50);
+    ok("tout refuser, puis Annuler : le texte de l'agent revient, le fichier aussi, la revue rouvre",
+      h.cm._v === typed && h.restored.at(-1) === typed && h.dv.isShown() === true, JSON.stringify({ text: h.cm._v, notes: h.notes }));
+  }
+
+  // 2. Sans rien de l'auteur, rien ne change : texte d'avant, message d'avant.
+  {
+    const { h, refuseAll } = setup();
+    h.cm._v = agentText; h.dv.push(base, agentText, agent);
+    await sleep(50);
+    await refuseAll();
+    ok("tout refuser sans l'auteur : le texte d'avant l'agent revient", h.cm._v === base && h.restored.at(-1) === base, JSON.stringify(h.cm._v));
+    ok("tout refuser sans l'auteur : message « décidées »", h.notes.at(-1) === "Toutes les modifications sont décidées", JSON.stringify(h.notes));
+  }
+
+  // 3. Refuser un passage où l'auteur a écrit au milieu : sa phrase reste ; il
+  // ne reste ensuite que du texte de l'auteur, la revue n'a plus rien à décider.
+  {
+    const { h, key } = setup();
+    const live = agentText.replace("darker.", "darker. Mine is in the passage.");
+    h.cm._v = agentText; h.dv.push(base, agentText, agent);
+    await sleep(50);
+    h.cm._v = live;
+    await key("Backspace");
+    const expected = base.replace("decade.", "decade. Mine is in the passage.");
+    ok("refuser un passage : la phrase de l'auteur y reste", h.cm._v === expected && h.restored.at(-1) === expected, JSON.stringify(h.cm._v));
+    ok("refuser un passage : la revue se ferme, plus rien de l'agent",
+      h.dv.isShown() === false && h.notes.at(-1) === "Modifications de l'agent refusées, ton texte est gardé", JSON.stringify(h.notes));
+  }
+
+  // 4. Deux passages de l'agent : on en refuse un, l'autre reste à décider ;
+  // une nouvelle écriture de l'agent se lit sur la base ajustée, puis tout
+  // refuser rend le texte de l'auteur seul.
+  {
+    const { h, key, refuseAll, compared } = setup();
+    const two = agentText.replace("Intro line here.", "The agent wrote another intro.");
+    const live = two.replace("darker.", "darker. Mine is in the passage.");
+    h.cm._v = two; h.dv.push(base, two, agent);
+    await sleep(50);
+    h.cm._v = live;
+    h.cm.currentReviewOffset = () => live.indexOf("Over ten");
+    await key("Backspace");
+    const kept = two.replace("Over ten years, the surface became 12% darker.", "The albedo fell by 12% over the decade. Mine is in the passage.");
+    ok("refuser un passage sur deux : l'autre reste à décider", h.cm._v === kept && h.dv.isShown() === true
+      && h.notes.at(-1) === "Passage refusé, ton texte est gardé", JSON.stringify({ text: h.cm._v, notes: h.notes }));
+    ok("refuser un passage sur deux : la base garde la phrase de l'auteur",
+      compared() === base.replace("decade.", "decade. Mine is in the passage."), JSON.stringify(compared()));
+    const again = kept.replace("The end stays as it was.", "The end was changed by the agent too.");
+    h.cm._v = again; h.dv.push(kept, again, agent);
+    await sleep(50);
+    await refuseAll();
+    ok("tout refuser après une décision en route : seul le texte de l'auteur reste",
+      h.cm._v === base.replace("decade.", "decade. Mine is in the passage."), JSON.stringify(h.cm._v));
+  }
+
+  // 5. Accepter le dernier passage de l'agent ferme la revue, même si l'auteur
+  // a écrit ailleurs : ses propres phrases ne sont pas à accepter.
+  {
+    const { h, key } = setup();
+    h.cm._v = agentText; h.dv.push(base, agentText, agent);
+    await sleep(50);
+    h.cm._v = typed;
+    h.cm.currentReviewOffset = () => typed.indexOf("Over ten");
+    await key("Enter");
+    ok("accepter le dernier passage de l'agent : la revue se ferme", h.cm._v === typed && h.dv.isShown() === false
+      && h.notes.at(-1) === "Toutes les modifications sont acceptées", JSON.stringify(h.notes));
+  }
+
+  // 6. Lecture impossible : on revient au refus simple, sans bloquer.
+  {
+    const { h, refuseAll } = setup({ readReview: () => { throw new Error("essai"); } });
+    const error = h.ctx.console.error;
+    h.ctx.console.error = () => {};
+    try {
+      h.cm._v = agentText; h.dv.push(base, agentText, agent);
+      await sleep(50);
+      await refuseAll();
+    } finally { h.ctx.console.error = error; }
+    ok("lecture des auteurs en échec : le refus simple reste possible", h.cm._v === base && h.restored.at(-1) === base, JSON.stringify(h.cm._v));
+  }
+
+  // 7. Fichier aux fins de ligne Windows : la lecture se fait en lignes simples.
+  {
+    const { h, refuseAll } = setup();
+    const crlf = (text: string) => text.replace(/\n/g, "\r\n");
+    h.cm._v = agentText; h.dv.push(crlf(base), crlf(agentText), agent);
+    await sleep(50);
+    h.cm._v = typed;
+    await refuseAll();
+    ok("tout refuser, fins de ligne Windows : le texte de l'auteur reste, sans retour chariot",
+      h.cm._v === base.replace("The end stays as it was.", "The end stays as it was. Mine is new here."), JSON.stringify(h.cm._v));
+  }
+}
+
 // ----------------------------------- revue cumulée des passages d'agent (2026-10-18)
 // Diff unifié (maquette A) : toutes les écritures d'agent non décidées se
 // voient et se décident ensemble dans le texte vivant, avec une barre en bas
@@ -2821,6 +2967,7 @@ try {
   await durableReviewTests();
   await reviewCompletionTests();
   await cumulativeReviewTests();
+  await refusalKeepsAuthorTests();
   await undoToastTests();
   if (CONTRACT_FAILURES.length)
     throw new Error(`${CONTRACT_FAILURES.length} explicit intervention contract assertion(s) failed`);

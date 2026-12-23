@@ -62,6 +62,7 @@ import {
   installChatAttach,
   installStudioCommands,
   liveContextComments,
+  readReview,
   revealLineRange,
   type StudioDiffController,
   type StudioDiffFactoryOptions,
@@ -1010,6 +1011,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   });
   diff = createStudioDiffController({
     individualReview: true,
+    readReview,
     factory: dependencies.diffFactory,
     getEditor: () => editor,
     path,

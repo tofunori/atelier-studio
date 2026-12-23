@@ -713,6 +713,50 @@ test('latex individual review automatically opens, accepts, rejects and protects
 });
 
 
+test('latex individual review keeps what the author wrote when the agent is refused', async ({page}) => {
+  // « Tout refuser » remettait le texte d'avant l'agent : ce que l'auteur avait
+  // tapé depuis disparaissait de l'écran et du disque (2026-12-23).
+  const before = ['The first paragraph stays.', 'The albedo fell by 12% over the decade.', 'A quiet paragraph.', 'Snow depth was stable.', 'The end.'].join('\n\n') + '\n';
+  const after = before.replace('The albedo fell by 12% over the decade.', 'Over ten years, the surface became 12% darker.')
+    .replace('Snow depth was stable.', 'Snow depth did not change during the season.');
+  await withProject({'sample.tex': before}, async ({root, url}) => {
+    const file = path.join(root, 'sample.tex');
+    await page.goto(url('latex_studio.html', 'sample.tex'));
+    await expectEngine(page, 'cm6');
+    await page.waitForTimeout(700);
+    writeFileSync(file, after);
+    await expect(page.locator('.dv-review-bar')).toBeVisible({timeout: 10000});
+    const type = async (at: string, text: string) => {
+      await page.evaluate(at => { const index = cm.getValue().indexOf(at) + at.length; cm.focus(); cm.setCursor(cm.posFromIndex(index)); }, at);
+      await page.keyboard.type(text);
+    };
+    await type('12% darker.', ' Mine is in the passage.');
+    await type('The end.', ' Mine is elsewhere.');
+    const typed = after.replace('12% darker.', '12% darker. Mine is in the passage.').replace('The end.', 'The end. Mine is elsewhere.');
+    const shows = (text: string) => expect.poll(() => page.evaluate(() => cm.getValue())).toBe(text);
+    await shows(typed);
+    // Un seul passage refusé : la phrase de l'auteur y reste, l'autre passage attend.
+    await page.evaluate(() => cm.setCursor(cm.posFromIndex(cm.getValue().indexOf('Over ten years'))));
+    await page.keyboard.press('Alt+Backspace');
+    const one = typed.replace('Over ten years, the surface became 12% darker.', 'The albedo fell by 12% over the decade.');
+    await shows(one);
+    expect(readFileSync(file, 'utf8')).toBe(one);
+    await expect(page.locator('.dv-review-bar')).toBeVisible();
+    // Le reste de l'agent refusé d'un coup : la revue se ferme, tout ce que
+    // l'auteur a écrit est encore là.
+    await page.locator('.dv-review-bar').getByRole('button', {name: 'Tout refuser', exact: true}).click();
+    const mine = before.replace('over the decade.', 'over the decade. Mine is in the passage.').replace('The end.', 'The end. Mine is elsewhere.');
+    await shows(mine);
+    expect(readFileSync(file, 'utf8')).toBe(mine);
+    await expect(page.locator('.dv-review-bar')).toBeHidden();
+    // « Annuler » rend le passage de l'agent, et la revue.
+    await page.locator('#diffUndo').click();
+    await shows(one);
+    expect(readFileSync(file, 'utf8')).toBe(one);
+    await expect(page.locator('.dv-review-bar')).toBeVisible();
+  });
+});
+
 test('latex individual review accepts all permanently without writing the file', async ({page}) => {
   await withProject({'sample.tex':'Original.\n'}, async ({root,url}) => {
     await page.goto(url('latex_studio.html','sample.tex'));
