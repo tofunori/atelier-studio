@@ -245,3 +245,16 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   à chaque `loading` : WebKit n'envoie jamais `loadingdone`. Un test neuf
   retient la police. Preuve, Chromium : 6 échecs sur 6 avant, 6 réussites sur 6
   après.
+
+### `gallery/tests/e2e/latex_lezer.spec.ts` — « LaTeX Lezer : coloration par nœuds, pliage, plan par arbre »
+
+- **Vu** : run 51311974029 (PR #293), le 2026-12-23, projet `chromium`.
+- **Symptôme** : `colors.section` vaut `null` : la ligne `\section` est
+  affichée, sans couleur.
+- **Cause** : l'essai lisait les couleurs une seule fois, dès l'ouverture.
+  CodeMirror se donne 20 ms pour lire le document (`Work.Apply`) ; au-delà, il
+  affiche le texte et finit au repos, 100 ms plus tard. Sur une machine chargée
+  la première lecture dépasse ce temps. Rien à corriger dans l'éditeur.
+- **Statut** : corrigé le 2026-12-23. L'essai attend les couleurs. Preuve,
+  Chromium avec une horloge qui épuise les 20 ms : 12 échecs sur 12 avant, la
+  même erreur, et 12 réussites sur 12 après.
