@@ -29,7 +29,7 @@ declare global {
   var __releaseDrain: () => void;
   var __reviewRowsBeforeSelection: InjectedTestValue;
   var __rewrapAll: () => number;
-  var __scrollTrace: InjectedTestValue;
+  var __rowTrace: number[];
   var __setValueCalls: number;
   var __waitingForDestroy: boolean;
   var __waitingForDrain: boolean;

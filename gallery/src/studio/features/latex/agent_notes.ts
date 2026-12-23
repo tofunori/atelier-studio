@@ -149,7 +149,13 @@ export function agentBlock(doc: Document, view: AgentBlockView, actions: AgentBl
     + "</div></div>";
   const row = root.querySelector<HTMLElement>(".texr-again-row")!;
   const input = root.querySelector<HTMLInputElement>(".texr-input")!;
-  const send = () => { const words = input.value.trim(); if (words) actions.reply(words); };
+  // Vidé d'abord : le bloc refait reprend ce qui s'y trouve.
+  const send = () => {
+    const words = input.value.trim();
+    if (!words) return;
+    input.value = ""; row.hidden = true;
+    actions.reply(words);
+  };
   root.querySelector<HTMLButtonElement>(".texr-accept")?.addEventListener("click", () => actions.accept());
   root.querySelector<HTMLButtonElement>(".texa-reject")?.addEventListener("click", () => actions.reject());
   root.querySelector<HTMLButtonElement>(".texa-resolve")?.addEventListener("click", () => actions.resolve());

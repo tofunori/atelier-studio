@@ -2,7 +2,6 @@ import type {StudioEditor} from "../../core/editor_contract";
 
 interface StatusEditor extends StudioEditor {
   clearGutter(gutter: string): void;
-  reconfigurePreservingViewport?(fn: () => void): void;
   deferWhileSelecting?(fn: () => void): void;
 }
 
@@ -360,12 +359,9 @@ export function createStudioStatusBar(options: StudioStatusBarOptions): StudioSt
     if (!editor) return;
     const enabled = isVisualEditorEnabled(storage);
     if (Boolean(editor.getOption("latexVisual")) === enabled) return;
-    // Les lignes changent de hauteur (titres, formules) : garder la ligne
-    // lue plutôt que les pixels (piège n°17), et jamais pendant un glisser.
-    const apply = () => {
-      if (editor.reconfigurePreservingViewport) editor.reconfigurePreservingViewport(() => editor.setOption("latexVisual", enabled));
-      else editor.setOption("latexVisual", enabled);
-    };
+    // Les lignes changent de hauteur (titres, formules) : l'éditeur garde la
+    // ligne lue à sa place (piège n°17). Jamais pendant un glisser.
+    const apply = () => editor.setOption("latexVisual", enabled);
     if (editor.deferWhileSelecting) editor.deferWhileSelecting(apply);
     else apply();
   };

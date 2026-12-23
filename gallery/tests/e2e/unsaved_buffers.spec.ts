@@ -44,6 +44,12 @@ async function serverDraft(port: number, file: string) {
   return (await response.json()).draft;
 }
 
+/** Qui a écrit chaque pas de l'historique, du plus ancien au plus récent. */
+async function versionSources(port: number, file: string): Promise<string[]> {
+  const response = await fetch(`http://127.0.0.1:${port}/versions?path=${encodeURIComponent(file)}`);
+  return (await response.json()).interventions.map((step: {source: string}) => step.source);
+}
+
 /** Hôte d'une autre origine (autre port), comme l'app (tauri://localhost) : il
  * reçoit les messages de l'éditeur et lui parle par postMessage. Servi par un
  * vrai serveur local : une page interceptée serait « publique » pour Chromium,
@@ -89,8 +95,11 @@ for (const [asset, file, initial] of [
       expect(readFileSync(target, 'utf8')).toBe(initial);
       expect((await serverDraft(port, target))?.text).toContain('brouillon perdu ?');
 
+      // HEAD se lit une fois l'historique repris et comparé au fichier.
+      const caughtUp = page.waitForResponse((r) => r.url().includes('/githead'));
       await page.reload();
       await expect.poll(() => buffer(page)).toContain('brouillon perdu ?');
+      await caughtUp;
       if (asset === 'latex_studio.html') await expect(page.locator('#ddot')).toBeVisible();
       else await expect(page.locator('#state')).toHaveClass(/dirty/);
       await expect(page.locator('#state')).toContainText(/brouillon non enregistré/i);
@@ -101,6 +110,9 @@ for (const [asset, file, initial] of [
       expect((await saved).ok()).toBe(true);
       expect(readFileSync(target, 'utf8')).toContain('brouillon perdu ?');
       await expect.poll(() => serverDraft(port, target)).toBeNull();
+      // Un seul pas, et c'est la sauvegarde : le brouillon remis dans l'éditeur
+      // ne passe pas pour une écriture de l'agent.
+      await expect.poll(() => versionSources(port, target)).toEqual(['user-save']);
     });
   });
 }
@@ -252,5 +264,83 @@ test('latex: a save refused with 409 keeps the buffer and reports the conflict',
     await page.keyboard.press(SAVE);
     expect((await kept).ok()).toBe(true);
     expect(readFileSync(target, 'utf8')).toBe('Local. Phrase un.\nPhrase deux.\n');
+  });
+});
+
+// Disque lent (réseau, iCloud, disque endormi) : le fichier est écrit, sa
+// réponse traîne, et la sonde passe toutes les deux secondes (2026-12-23).
+test('latex: words typed during a slow save are neither doubled nor taken for the agent', async ({page}) => {
+  const start = 'Premier paragraphe.\n\nSecond paragraphe.\n';
+  await withProject({'main.tex': start}, async ({root, port, url}) => {
+    const target = path.join(root, 'main.tex');
+    let slow = true;
+    await page.route('**/codesave', async (route) => {
+      const response = await route.fetch();
+      if (slow) await new Promise((resolve) => setTimeout(resolve, 3000));
+      await route.fulfill({response});
+    });
+    await page.goto(url('latex_studio.html', 'main.tex'));
+    await expect.poll(() => buffer(page)).toBe(start);
+    await typeAtEnd(page, '\nUn paragraphe de plus. ');
+    await page.keyboard.press(SAVE);
+    await expect.poll(() => readFileSync(target, 'utf8')).toContain('Un paragraphe de plus.');
+    await page.keyboard.type('Et sa suite.');
+    await expect(page.locator('#ddot'), 'la suite reste à enregistrer').toBeVisible();
+    await page.keyboard.press(SAVE);
+    slow = false;
+    await expect.poll(() => readFileSync(target, 'utf8')).toContain('Et sa suite.');
+    await expect(page.locator('#ddot')).toBeHidden();
+    await expect.poll(() => versionSources(port, target)).toEqual(['user-save', 'user-save']);
+    expect(await buffer(page)).toBe(readFileSync(target, 'utf8'));
+    expect((await buffer(page))!.match(/paragraphe de plus/g)).toHaveLength(1);
+  });
+});
+
+test('latex: compiling while an old version is shown saves the document, not the old version', async ({page}) => {
+  await withProject({'main.tex': 'Départ.\n'}, async ({root, url}) => {
+    const target = path.join(root, 'main.tex');
+    await page.route('**/compile', (route) => route.fulfill({json: {ok: false, log: ''}}));
+    await page.goto(url('latex_studio.html', 'main.tex'));
+    await expect.poll(() => buffer(page)).toBe('Départ.\n');
+    await page.locator('.cm-content').click();
+    for (const word of ['Un. ', 'Deux. ']) {
+      await page.keyboard.type(word);
+      await page.keyboard.press(SAVE);
+      await expect.poll(() => readFileSync(target, 'utf8')).toContain(word.trim());
+    }
+    await page.keyboard.type('Pas encore enregistré. ');
+    const document = await buffer(page);
+    await page.locator('#diffTag').click();
+    await page.keyboard.press('Alt+ArrowLeft');
+    await expect.poll(() => buffer(page), 'une vieille version est à l’écran').not.toContain('Deux.');
+
+    const compiled = page.waitForRequest('**/compile');
+    await page.evaluate(() => { (globalThis as any).compile(); });
+    await compiled;
+    expect(readFileSync(target, 'utf8')).toBe(document);
+    await expect.poll(() => buffer(page), 'le document revient à l’écran').toBe(document);
+  });
+});
+
+test('latex: a mouse button released elsewhere never costs a typed word', async ({page}) => {
+  const start = 'Premier paragraphe.\n\nSecond paragraphe.\n';
+  await withProject({'main.tex': start}, async ({root, url}) => {
+    const target = path.join(root, 'main.tex');
+    await page.goto(url('latex_studio.html', 'main.tex'));
+    await expect.poll(() => buffer(page)).toBe(start);
+    // Le bouton s'enfonce dans le texte ; sa remontée n'arrive jamais.
+    await page.locator('.cm-line').first().hover();
+    await page.mouse.down();
+    externalWrite(target, 'Premier paragraphe.\n\nSecond paragraphe, vu par l’agent.\n');
+    await page.waitForTimeout(2500);
+    await page.keyboard.type('X');
+    await expect.poll(() => buffer(page), {timeout: 8000}).toContain('vu par l’agent');
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const text = (await buffer(page))!;
+    expect(text).toContain('X');
+    expect(text).toContain('vu par l’agent');
+    await page.keyboard.press(SAVE);
+    await expect.poll(() => readFileSync(target, 'utf8')).toBe(text);
   });
 });

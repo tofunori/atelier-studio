@@ -122,12 +122,19 @@ pub fn put(doc: &Path, comment: u32, text: &str, author: &str) -> Result<Draft> 
 
 /// Retire le brouillon (envoyé, ou écarté par l'utilisateur). Vrai s'il y en avait un.
 pub fn clear(doc: &Path, comment: u32) -> Result<bool> {
+    clear_until(doc, comment, u64::MAX)
+}
+
+/// Retire le brouillon que l'utilisateur a vu, celui de l'instant `at`. Un
+/// brouillon plus récent reste : l'agent l'a posé pendant que la demande arrivait.
+pub fn clear_until(doc: &Path, comment: u32, at: u64) -> Result<bool> {
     let store = store_for(doc)?;
     let lock = crate::lock_file(doc)?;
     lock.lock()?;
     let mut drafts = read(&store);
-    let had = drafts.remove(&comment).is_some();
+    let had = drafts.get(&comment).is_some_and(|draft| draft.at <= at);
     if had {
+        drafts.remove(&comment);
         write(&store, &drafts)?;
     }
     Ok(had)

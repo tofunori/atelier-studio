@@ -1,9 +1,14 @@
 import type {StudioEditor} from "./editor_contract";
+import type {ReviewHistory, ReviewReader} from "./review_authors";
+import {VersionJournal} from "./version_journal";
 
 export interface StudioDiffJournal {
   push(before: string, after: string, metadata?: Record<string, unknown>): unknown;
   isShown(): boolean;
   isBusy(): boolean;
+  /** Le texte du document, même quand l'éditeur en montre une vieille version ;
+   *  `null` sans éditeur. */
+  documentText(): string | null;
 }
 
 export interface StudioDiffFactoryOptions {
@@ -19,11 +24,22 @@ export interface StudioDiffFactoryOptions {
     restore: HTMLElement | null;
   };
   restoreText(text: string): Promise<boolean>;
+  /** Journal vide des versions du document : la fabrique le remplit et le fait
+   *  garder par le serveur. */
+  createJournal(): VersionJournal;
+  /** Texte du fichier sur le disque ; `null` tant qu'il n'est pas lu. Le tampon
+   *  peut porter un brouillon pas encore enregistré. */
+  getSaved?(): string | null;
   /** Marques du diff en termes de source, pour les vues sans éditeur. */
-  onMarks?(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
+  /** `at` : place de la marque dans `text`, le texte comparé. */
+  onMarks?(marks: ReadonlyArray<{kind: string; line: number; at: number; text: string}>, text: string): void;
   /** Navigation entre changements (⌥↓/⌥↑) — true = la vue visible a pris le
    *  changement en charge, l'éditeur masqué ne défile pas. */
   onNavigate?(line: number, index: number, total: number): boolean;
+  /** Lignes que montre la vue qui remplace l'éditeur ; null quand on le voit. */
+  shownLines?(): {from: number; to: number} | null;
+  /** Qui a écrit quoi dans la revue : refuser ne défait que l'agent. */
+  readReview?(history: ReviewHistory): ReviewReader;
 }
 
 export interface StudioDiffControllerOptions {
@@ -33,8 +49,12 @@ export interface StudioDiffControllerOptions {
   path: string | null;
   notify(message: string): void;
   restoreText(text: string): Promise<boolean>;
-  onMarks?(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
+  getSaved?(): string | null;
+  /** `at` : place de la marque dans `text`, le texte comparé. */
+  onMarks?(marks: ReadonlyArray<{kind: string; line: number; at: number; text: string}>, text: string): void;
   onNavigate?(line: number, index: number, total: number): boolean;
+  shownLines?(): {from: number; to: number} | null;
+  readReview?(history: ReviewHistory): ReviewReader;
   enableSelectionQuote?: boolean;
   hideEmbeddedIdentity?: boolean;
   postToHost?(message: unknown): void;
@@ -54,11 +74,18 @@ export interface StudioDiffController extends StudioDiffJournal {
 export function createStudioDiffController(options: StudioDiffControllerOptions): StudioDiffController {
   const doc = options.document || document;
   const win = options.window || window;
+  // Un message vide retire celui du diff, jamais celui qu'un autre a affiché
+  // depuis (une sauvegarde refusée, par exemple).
+  let said = "";
+  const notify = (message: string): void => {
+    if (message || doc.getElementById("state")?.textContent === said) options.notify(message);
+    said = message;
+  };
   const journal = options.factory({
     getCm: options.getEditor,
     individualReview: options.individualReview,
     path: options.path,
-    notify: options.notify,
+    notify,
     els: {
       group: doc.getElementById("diffGrp"),
       tag: doc.getElementById("diffTag"),
@@ -67,8 +94,12 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
       restore: doc.getElementById("diffRestore"),
     },
     restoreText: options.restoreText,
+    createJournal: () => new VersionJournal(),
+    getSaved: options.getSaved,
     onMarks: options.onMarks,
     onNavigate: options.onNavigate,
+    shownLines: options.shownLines,
+    readReview: options.readReview,
   });
   let quotePill: HTMLButtonElement | null = null;
   let selectedText = "";
@@ -157,6 +188,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     push: journal.push.bind(journal),
     isShown: journal.isShown.bind(journal),
     isBusy: journal.isBusy.bind(journal),
+    documentText: journal.documentText.bind(journal),
     destroy: () => {
       if (bindTimer !== null) win.clearTimeout(bindTimer);
       boundHost?.removeEventListener("mouseup", onHostMouseUp);

@@ -144,10 +144,13 @@ describe("isTrustedAtelierMessage", () => {
     expect(from({ ...learn, word: "a".repeat(101) })).toBe(false);
   });
 
-  it("accepte l'ouverture d'un fichier du manuscrit à une ligne, bornée", () => {
+  it("accepte l'ouverture d'un fichier du manuscrit à une ligne et une colonne, bornées", () => {
     const ok = { type: "atelier-open-file", nonce, path: "/Users/t/these/sections/discussion.tex", line: 18 };
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", ok), nonce)).toBe(true);
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, line: undefined }), nonce)).toBe(true);
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, ch: 34 }), nonce)).toBe(true);
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, ch: -1 }), nonce)).toBe(false);
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, line: undefined, ch: 34 }), nonce)).toBe(false);
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, line: 0 }), nonce)).toBe(false);
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, line: "18" }), nonce)).toBe(false);
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, path: "" }), nonce)).toBe(false);

@@ -29,7 +29,7 @@ test("le canvas est plafonné à 2x quelle que soit la densité de l'écran", ()
   // plus aucun dimensionnement de canvas sur devicePixelRatio brut
   assert.doesNotMatch(html, /cv\.width = vp\.width \* devicePixelRatio/);
   assert.doesNotMatch(html, /ctx\.scale\(devicePixelRatio/);
-  assert.match(html, /cv\.width = Math\.round\(vp\.width \* DPR\)/);
+  assert.match(html, /cv\.width = Math\.round\(vp\.width\) \* DPR; cv\.height = Math\.round\(vp\.height\) \* DPR;/);
   assert.match(html, /ctx\.scale\(DPR, DPR\)/);
 });
 
@@ -65,8 +65,11 @@ test("onVisibleReady sonne après les pages visibles, avant l'anticipation", () 
   assert.ok(tail.indexOf("onVisibleReady()") < tail.lastIndexOf("for (const n of plan.lookahead)"));
 });
 
-test("le squelette pose toujours toutes les pages à leur taille finale", () => {
-  assert.match(html, /div\.style\.width = vp1\.width \+ "px"; div\.style\.height = vp1\.height \+ "px";/);
+test("le squelette pose toujours toutes les pages à leur taille finale, en pixels entiers", () => {
+  // Une page entre deux pixels serait étirée d'une rangée : tout son texte en sort flou.
+  assert.match(html, /function sizePage\(div, vp\)\{ div\.style\.width = Math\.round\(vp\.width\) \+ "px"; div\.style\.height = Math\.round\(vp\.height\) \+ "px"; \}/);
+  assert.match(html, /vp = known \? known\.getViewport\(\{scale\}\) : vp1;\s*sizePage\(div, vp\);/);
+  assert.match(html, /\.pg canvas\{display:block;width:100%;height:100%\}/);
   assert.match(html, /div\.dataset\.vscale = vp1\.scale;/);   // synctex
 });
 

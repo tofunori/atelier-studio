@@ -4,6 +4,7 @@ import {
   addRecentStudioFile,
   attachEditorSelection,
   createDiskMerge,
+  createDocumentDisk,
   createDocumentSession,
   createDraftKeeper,
   formatDraftTime,
@@ -19,6 +20,7 @@ import {
   type StudioDiffJournal,
   type StudioEditor,
   type StudioEditorFactory,
+  watchDisk,
 } from "../core";
 
 export interface CodeSurfaceDependencies {
@@ -36,12 +38,6 @@ export interface CodeSurface {
   diff: StudioDiffController;
 }
 
-interface CodeResponse {
-  text?: string;
-  mtime?: number;
-  error?: string;
-}
-
 export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): CodeSurface {
   const doc = dependencies.document || document;
   const win = dependencies.window || window;
@@ -54,6 +50,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
   doc.title = path ? filename : "Editor";
   let editor: StudioEditor | null = null;
   let session: ReturnType<typeof createDocumentSession> | null = null;
+  let opened = false; // fichier lu, brouillon de secours remis
   // EDIT-20 : un seul langage d'état — gris pour la routine (point de 6 px
   // pour « Modifié », « Enregistré » qui s'efface), couleur d'erreur pour
   // les échecs, jamais de vert ni de jaune.
@@ -104,11 +101,14 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
   });
   const postToHost = (payload: Record<string, unknown>): void =>
     (win as Window & {__atelierPost?(p: Record<string, unknown>): void}).__atelierPost?.(payload);
+  // Ce qui s'enregistre est toujours le document, même pendant que l'éditeur
+  // en montre une vieille version.
+  const documentText = (): string => diff.documentText() ?? "";
   // Brouillon de secours : le tampon modifié survit au démontage de l'iframe
   // et revient, modifié, à la réouverture (audit 2026-10-18, problème 1).
   const drafts = createDraftKeeper({
     path,
-    getText: () => editor?.getValue() || "",
+    getText: documentText,
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
     save: () => save(),
@@ -119,27 +119,9 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     if (session) return session;
     if (!path) throw new Error("No file path");
     session = createDocumentSession({
-      read: async () => {
-        const response = await win.fetch(`/code?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as CodeResponse;
-        if (result.error || typeof result.text !== "string") throw new Error(result.error || "Invalid code response");
-        return {text: result.text, mtime: Number(result.mtime)};
-      },
-      stat: async () => {
-        const response = await win.fetch(`/statfile?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as {mtime?: number};
-        const mtime = Number(result.mtime);
-        return Number.isFinite(mtime) ? mtime : null;
-      },
-      write: async (text, mtime) => {
-        const response = await win.fetch("/codesave", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({path, text, mtime}),
-        });
-        return response.json();
-      },
-      getText: () => editor?.getValue() || "",
+      ...createDocumentDisk(path, (input, init) => win.fetch(input, init)),
+      getText: documentText,
+      busy: () => diff.isBusy() || Boolean(editor?.isSelecting?.()),
       applyText: (text) => {
         if (editor) editor.setValue(text);
         else initializeEditor(text);
@@ -158,7 +140,9 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
           csv.activate();
           setState("saved", "");
         } else if (event.kind === "saved") {
-          setState("saved", `Enregistré à ${at()}`, true);
+          // Des mots tapés pendant l'écriture restent à enregistrer.
+          if (session!.state.dirty) setState("dirty", "Modifié");
+          else setState("saved", `Enregistré à ${at()}`, true);
           if (event.previousText !== null && event.previousText !== event.snapshot.text) {
             diff.push(event.previousText, event.snapshot.text, {source: "user-save", status: "applied"});
           }
@@ -241,19 +225,11 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
   const diff = createStudioDiffController({
     factory: dependencies.diffFactory,
     getEditor: () => editor,
+    getSaved: () => opened ? session?.state.baseline ?? null : null,
     path,
     notify: (message) => setState("saved", message),
     restoreText: async (text) => {
-      if (!path) return false;
-      const currentSession = ensureSession();
-      const response = await win.fetch("/codesave", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({path, text, mtime: currentSession.state.mtime}),
-      });
-      const result = await response.json() as CodeResponse;
-      if (result.error || !Number.isFinite(Number(result.mtime))) return false;
-      currentSession.acceptSaved({text, mtime: Number(result.mtime)}, true);
+      if (!path || !await ensureSession().replace(text)) return false;
       setState("saved", "version restaurée");
       return true;
     },
@@ -287,10 +263,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     window: win,
     storage: win.localStorage,
   });
-  win.setInterval(() => {
-    if (win.document.hidden) return; // onglet masqué : aucune sonde
-    if (editor && !diff.isBusy()) void ensureSession().pollOnce();
-  }, 2000);
+  watchDisk(win, () => { if (editor) void ensureSession().pollOnce(); });
   const load = async (): Promise<unknown> => {
     if (!path) return null;
     const snapshot = await ensureSession().load();
@@ -303,6 +276,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
         : `brouillon non enregistré${since} restauré — ⌘S pour l'enregistrer`);
       csv.onDocumentChanged();
     }
+    opened = true;
     return snapshot;
   };
   void load().catch(() => undefined); // l'échec s'affiche par l'événement « error »

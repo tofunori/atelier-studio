@@ -17,9 +17,9 @@ Ce qui semblait être « je perds mes diffs au redémarrage » était en fait la
 perte silencieuse du `localStorage` de l'iframe entre deux lancements.
 
 **Règle** : toute donnée d'éditeur qui doit survivre au redémarrage se persiste
-**côté serveur** (`GET/POST /versions` → `.fig_thumbs/dv_versions/<md5>.json`).
-Le `localStorage` reste comme cache/fallback + migration, jamais comme source
-de vérité.
+**côté serveur** (`GET/POST /versions` → `.fig_thumbs/dv_versions/<md5>.v3.json`,
+§26). Le `localStorage` ne tient qu'un brouillon : ce que le serveur n'a pas
+encore reçu, pour une page rechargée entre-temps. Jamais la source de vérité.
 
 ## 2. `if(dirty) return` dans le poll de rechargement externe DÉTRUIT le travail de l'agent
 
@@ -73,10 +73,9 @@ Trois garde-fous :
 - l'avancée est **retenue** pendant un voyage dans le temps (`tt` ou
   `navMode >= 0`) et réglée au retour à « tout » — renuméroter les
   interventions sous les yeux déplacerait la vue affichée (cf. §8) ;
-- l'ancre du journal **persisté** (`journalBase`) ne bouge JAMAIS : la base du
-  state v2 est posée à l'`init` et le serveur ne la réécrit pas. La déplacer
-  fait diverger `serverBaseHash` → « conflit de base » au prochain POST,
-  persistance arrêtée, historique perdu au redémarrage ;
+- le texte de départ du journal (`journal.anchor`) ne bouge JAMAIS : posé une
+  fois (`init`), ni l'éditeur ni le serveur ne le remplacent. C'est la base
+  D'AFFICHAGE (`baseVersion`) qui avance ;
 - une base explicite (`?base=…`, visionneuse de diff) n'est jamais rebasée.
 
 Ensuite — et c'est ce qui bloquait vraiment — **un arbre propre ne veut pas
@@ -449,8 +448,18 @@ même façon ; les bundles, eux, passent (esbuild résout sans extension).
 - Le paquet est sous AGPL-3.0 (grammaire de production d'Overleaf). Le câblage
   CM6 (styleTags, pliage, plan, diagnostics) est à nous, dans
   `latex_lang/index.mjs` ; `.bib` reste sur le mode flux `stex`.
-- La grammaire ne connaît pas tout TeX : les diagnostics de structure sont des
-  AVERTISSEMENTS ancrés sur l'ouverture orpheline ; les erreurs de compilation
+- Les alertes de structure ne viennent PLUS des nœuds d'erreur de l'arbre
+  (2026-12-23). `syntaxTree(state)` est partiel : 20 ms par changement, puis un
+  travail de fond qui s'arrête 100 000 caractères après l'écran. À la coupe, le
+  parseur referme de force tout ce qui est ouvert : `\begin{document}` passait
+  pour un environnement oublié dès l'ouverture d'une thèse d'un seul fichier. Et
+  même complet, l'arbre accuse le début du document pour une accolade de trop au
+  chapitre 5. `latex_lang/structure.ts` lit donc le texte entier (877 Ko en une
+  dizaine de millisecondes) et souligne l'accolade ou l'environnement fautif.
+  Avant de toucher à ses règles, les rejouer sur de vrais documents : paquets
+  Ubuntu `texlive-publishers`, `texlive-science`, `texlive-humanities` (774
+  fichiers, 3 alertes, toutes justes) et le guide de KOMA-Script (89, aucune).
+- Ces alertes restent des AVERTISSEMENTS ; les erreurs de compilation
   (`! … l.N`) sont les seules « erreurs », posées via `cm.setDiagnostics` dans
   un champ dédié que le linter relit (sinon la première frappe les effaçait).
 
@@ -475,11 +484,9 @@ Cause : deux mécanismes distincts, à ne pas confondre.
    (5850 → 3430).
 
 **Règles** :
-- Restaurer une ANCRE DE TEXTE, pas des pixels : `view.scrollSnapshot()` avant
-  la reconfiguration, puis `view.dispatch({effects: snapshot})` après DEUX
-  frames (la hauteur réestimée n'est connue qu'après le cycle de mesure) —
-  façade `reconfigurePreservingViewport` de `cm6/studio_editor.mjs`. La
-  fermeture de la revue avait déjà ce réflexe, l'ouverture non.
+- Restaurer une ANCRE DE TEXTE, pas des pixels. Depuis le 2026-12-23 c'est
+  `place.hold(…)` (`cm6/held_place.ts`, piège n°29) qui le fait, sans attendre
+  deux images : `scrollSnapshot` et `reconfigurePreservingViewport` ont disparu.
 - Différer TOUTE reconfiguration tant qu'un geste de sélection est en cours
   (`pointerdown` → `pointerup`, plus `pointercancel`) : remplacer le buffer ET
   ouvrir la vue Diff reconstruisent le DOM sous le pointeur, ce qui détache
@@ -487,8 +494,9 @@ Cause : deux mécanismes distincts, à ne pas confondre.
   `deferWhileSelecting` met le travail en file et l'exécute au relâchement ; le
   buffer passe AVANT la revue, qui doit comparer le texte à jour.
 - Un test qui verrouille la position interroge l'ancre via
-  `cm.getViewportAnchor()`, jamais `getScrollInfo().top` : dans cet éditeur le
-  pixel n'est pas stable, la ligne l'est.
+  `cm.getViewportAnchor()` ou la hauteur d'une rangée à l'écran
+  (`cm.charCoords`), jamais `getScrollInfo().top` : dans cet éditeur le pixel
+  défilé n'est pas stable, la ligne l'est.
 
 **Vérification** : `editor_cm6_scroll.spec.js` (rechargement pendant un glisser,
 écriture pendant que la revue est ouverte, fusion distante) en WebKit **et**
@@ -544,16 +552,19 @@ le journal de l'autre vue (`replaceWithV2`), puis n'envoyait plus qu'un
 révision et écriture sans verrou : deux POST à la même révision pouvaient être
 acquittés tous les deux, le second écrasant le premier.
 
-**Règles** : `restoreVersions` capture les interventions de la vue
-(`runtimeBefore`) avant de recharger le journal et les remet ensuite
-(`keepRuntime`) ; un 409 fusionne puis réessaie au plus
-`REVISION_CONFLICT_RETRIES` fois avant l'avis d'arrêt ; le serveur prend un
-verrou de fichier (`<journal>.lock`, flock) autour de lecture + contrôle +
-écriture. Une révision « en trop » n'est pas une perte : la baseline (init)
-d'une vue compte une révision. Vérifier `count` et `distinctIds`, et la
-révision exacte seulement après avoir attendu cette baseline.
+**Règles** : chaque page a son brouillon (`texDiffV1:<path>#<page>`). À
+l'ouverture, elle reprend ceux qu'elle trouve pour ce fichier (`takeDrafts`),
+puis n'y regarde plus : un brouillon commun, relu en cours de route, faisait
+envoyer à chaque vue ouverte le travail de l'autre (un 409 et une révision de
+trop, 2026-12-23). Les pas du serveur et les siens se rangent par date, sans
+doublon, car un pas porte son identifiant ; un 409 rend l'état du serveur, elle
+y remet ce qu'il n'a pas et repart ; le serveur prend un verrou de fichier
+(flock) autour de lecture + contrôle + écriture. Une révision « en trop » n'est
+pas une perte : la baseline (`init`) d'une vue compte une révision. Vérifier
+`count` et `distinctIds`, et la révision exacte seulement après avoir attendu
+cette baseline.
 
-**Vérification** : B16b, B17b et « 409 sans fin » dans `diff_suite.mts` ;
+**Vérification** : B16b à B16d, B17b et « 409 sans fin » dans `diff_suite.mts` ;
 `des_post_versions_concurrents_ne_perdent_aucune_intervention` dans
 `rust/crates/atelier-gallery/tests/http_smoke.rs` ; les deux tests « two open
 pages » de `diff.spec.ts`. Historique : [TESTS_INSTABLES.md](TESTS_INSTABLES.md).
@@ -680,6 +691,477 @@ Relevé dans WebKitGTK 2.52.6 avec de vraies touches, pour le Word (PR #307).
 Verrouillé, pour le clavier et les accents, par `gallery/tests/e2e/docx_attente.spec.ts`
 et `docx_barre.spec.ts`, dans les deux moteurs ; pour ⇧Tab, par
 `gallery/tests/unit/studio_runtime.test.mts`.
+
+## 26. À la 96e sauvegarde d'un chapitre, l'historique refusait tout, en silence (2026-12-23)
+
+**Symptôme** : sur un gros `.tex`, l'historique et les décisions de la revue
+s'arrêtaient un jour, sans message ; et chaque ⌘S gelait un peu plus longtemps
+(540 ms à la fin). Neuf sauvegardes suffisaient pour une thèse d'un seul fichier.
+
+**Cause** : le journal gardait chaque version en entier. À 8 Mio le serveur
+refusait l'écriture, donc toutes les suivantes, et l'éditeur se taisait ; en
+attendant, il récrivait tout le journal à chaque ⌘S, ici et dans le navigateur.
+
+**Règles**
+- Le journal est dans `rust/crates/atelier-store/src/versions_journal.rs`
+  (format v3) : les textes y sont coupés en morceaux partagés, une sauvegarde ne
+  coûte que ses paragraphes changés. S'il devient lourd (4 Mio), il **replie**
+  les vieilles séances de l'auteur, puis laisse partir les pas les plus anciens,
+  les passages encore à décider en dernier. Il ne refuse jamais une sauvegarde
+  pour ça.
+- Côté éditeur, `gallery/src/studio/core/version_journal.ts` (pur) dit ce qui
+  reste à envoyer ; `diff_versions.ts` envoie, réessaie (5 s, puis jusqu'à
+  60 s) et le dit au deuxième échec. Un élément refusé pour de bon est mis de
+  côté et annoncé, les suivants passent : aucun arrêt définitif.
+- Toute opération se rejoue sans effet. 409 : une autre vue a écrit, l'état est
+  dans la réponse. 422 : le serveur n'a plus ces textes, on les renvoie. 400 :
+  demande mal formée, rien n'est écrit.
+- Les pas et les décisions rendent leur texte à la demande (accesseurs) : ne
+  jamais les étaler (`{...pas}`), ce serait relire tout le document.
+- Le dernier texte connu (`current`) est celui du **disque** (`getSaved`), pas
+  celui de l'éditeur : un brouillon remis à l'ouverture, ou une fusion pas encore
+  enregistrée, passerait sinon pour une écriture de l'agent.
+- L'ancien fichier `<md5>.json` (v1, v2) est lu puis laissé intact : une version
+  d'avant de l'app le lit encore, et ce qu'elle y ajoute revient au journal.
+
+**Vérification** : les essais de `versions_journal.rs` ; `version_journal.test.mts` ;
+l'étage A de `diff_suite.mts` (le vrai journal contre le vrai serveur,
+130 enregistrements d'un chapitre de 80 Ko) ; « a version the server cannot
+keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
+(`versions_server.mts`) est comparé au vrai, réponse par réponse.
+
+## 27. Enregistrer, sonder, montrer une vieille version : trois gestes qui se croisent (2026-12-23)
+
+**Symptômes**, tous reproduits dans la vraie page :
+- compiler (⌘B, ou la compilation automatique) pendant qu'une vieille version
+  était affichée (`‹`) **écrivait la vieille version** par-dessus le document ;
+- sur un disque lent, les mots de l'auteur passaient pour ceux de l'agent, et un
+  paragraphe pouvait être doublé, à l'écran et dans le fichier ;
+- un bouton de souris relâché hors de la fenêtre : le texte de l'agent restait
+  en attente ; ⌘S l'écrasait, puis son arrivée effaçait les mots tapés ;
+- le fichier supprimé ailleurs, ou une réponse perdue, bloquait ⌘S pour de bon.
+
+**Règles** (`gallery/src/studio/core/document_session.ts`)
+- Une seule écriture à la fois ; la suivante part avec la date que la précédente
+  a reçue. Deux ⌘S pendant une écriture n'en font qu'une de plus.
+- Une sonde qui croise une écriture ne conclut rien : elle a pu lire le fichier
+  avant, et la date après.
+- Un texte envoyé sans réponse reste **le nôtre** : retrouvé sur le disque, il
+  n'est ni un conflit, ni une écriture d'agent.
+- `getText()` rend le document **tel qu'il sera enregistré**
+  (`diff.documentText()`), jamais ce que l'écran montre : `cm.getValue()` peut
+  être une vieille version. Tout ce qui écrit (enregistrer, compiler, brouillon)
+  passe par là.
+- `busy()` : une vieille version affichée ou une sélection en cours suspend la
+  sonde. Le texte de l'agent entre à la sonde suivante, jamais sous le geste.
+- Une touche termine le geste de souris resté ouvert (`settleBeforeInput`,
+  `studio_editor.ts`) avant d'être traitée.
+- Les fins de ligne Windows sont rendues au fichier comme elles étaient ;
+  l'éditeur, git et le journal ne comparent que des « \n ».
+- Deux vues du même document : la même écriture ne se raconte qu'une fois
+  (`VersionJournal.absorb`) ; sinon l'auteur aurait à accepter ses propres mots.
+- Chaque demande a une limite de temps (`document_disk.ts`).
+
+**Vérification** : `document_session.test.mts` ;
+`document_session_simulation.test.mts` joue des séances au hasard (frappe, ⌘S,
+agent, disque lent, réponses perdues, vieilles versions) et compte chaque mot ;
+la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
+
+## 28. Une erreur LaTeX se lit dans `main.log`, pas dans ce que latexmk affiche (2026-12-23)
+
+**Symptômes**, sur une thèse en chapitres :
+- la faute du chapitre 3 soulignait la même ligne du chapitre 5, seul ouvert ;
+- recompiler sans rien changer après un échec vidait la liste : latexmk ne
+  relance pas TeX, il dit seulement « Nothing to do » ;
+- des centaines d'avertissements déjà réglés : la sortie de latexmk empile
+  toutes les passes, et la première ne connaît aucune référence ;
+- une virgule oubliée dans le `.bib` : « échec », sans dire où.
+
+**Règles** (`rust/crates/atelier-gallery/src/tex_log.rs`, `read_compile`)
+- Lire le journal que TeX annonce (« Transcript written on … »), jamais la
+  sortie de latexmk : il ne contient que la dernière passe, et il est encore là
+  quand rien n'est recompilé. La bibliographie a le sien (`.blg`).
+- latexmk part avec `-file-line-error` (chaque erreur nomme son fichier) et
+  `max_print_line=1000` (sans quoi TeX coupe les noms de fichiers et les
+  messages à 79 caractères).
+- Un avertissement ne nomme pas son fichier : on le déduit des parenthèses que
+  TeX ouvre et ferme. Si elles ne tombent pas juste, l'avertissement reste, son
+  lien disparaît : mieux vaut pas de lien qu'un lien vers un autre chapitre.
+- Une compilation ratée donne toujours au moins une erreur.
+- `file` est ce que TeX écrit ; `name`, `source` et `sameFile` s'ajoutent **par
+  requête** (`link_issues`), car une compilation répond à plusieurs panneaux.
+- Côté page, on ne souligne que `sameFile` ; les autres s'ouvrent par
+  `atelier-open-file`. Aucune lecture de journal en JavaScript.
+
+**Vérification** : `tex_log.rs` (extraits de vrais journaux), `http_smoke.rs`
+(faux latexmk, deuxième compilation « Nothing to do ») et
+`latex_compile_errors.spec.ts` (deux chapitres, une seule ligne soulignée).
+
+## 29. « Texte fluide » : le curseur ne doit jamais se trouver dans un blanc caché (2026-12-23)
+
+Symptôme : en mode « texte fluide » (réglage de départ des `.tex`), taper
+« ␣Ajout. » à la fin d'une ligne de source donnait `Phrase une. \nAjout.Phrase
+deux.` ; écrire « Ajout ici. » au-dessus d'une ligne coupait la phrase en deux
+dans le fichier ; effacer le premier mot d'une ligne puis en écrire un autre le
+collait au suivant. Chromium et WebKit pareil.
+
+Cause : le raccord entre deux lignes cachait TOUS les blancs entre leurs mots.
+L'espace qu'on venait de frapper y entrait, le curseur de l'éditeur se trouvait
+à l'intérieur d'un morceau remplacé, le navigateur posait le sien de l'autre
+côté, et la lettre suivante partait là.
+
+**Règles** (`cm6/fluid_text.ts`) :
+- Seuls le saut de ligne et le retrait de la ligne suivante sont remplacés. Les
+  blancs en fin de ligne restent du texte ordinaire.
+- Un curseur laissé dans un blanc par un effacement (`held`) garde visibles les
+  blancs qui le suivent, jusqu'à ce qu'il parte.
+- `atomicRanges` est un ensemble à part : une touche passe ou efface ce qui se
+  lit comme un seul espace.
+- Un widget qui remplace du texte rend `ignoreEvent() { return false; }` : sinon
+  un clic dessus échappe à l'éditeur et le curseur n'arrive qu'après coup.
+- Ce qui est en train d'être tapé reste un moment ouvert (`$`, `\(`, `{`,
+  `\begin{i`) : il ne protège que son paragraphe. Sinon tous les paragraphes
+  plus bas se défont à la première touche, et le texte saute (315 px mesurés).
+  Un environnement ne va plus loin que si son `\end` vient vraiment.
+- Le préambule (jusqu'à `\begin{document}`) et une formule `$$…$$` sur sa propre
+  ligne ne sont jamais de la prose : leurs lignes restent comme elles sont.
+- Une touche ne relit que son paragraphe (`reread`) ; tout le document n'est relu
+  que si la ligne porte un `\begin` ou un `\end`. L'essai unitaire compare,
+  après des retouches au hasard, cette lecture à celle du document entier :
+  toute règle ajoutée à `readParagraph` y passe.
+- Pour vérifier un changement ici : des gestes au hasard au clavier dans la
+  vraie page, et après chaque lettre `source = avant + lettre au curseur`.
+
+Même symptôme de lenteur, autre cause : la gouttière demande à chaque touche où
+se plie chaque ligne visible, et `trimTrailingBlank` copiait pour cela la section
+ou le document entier. Avec les deux, taper à la fin d'un `.tex` de 877 Ko
+prenait plus de temps que la frappe : jusqu'à trois secondes de retard à l'écran
+(17 ms après la correction). Un chapitre de 80 Ko ne montre rien de tout cela :
+essayer aussi un manuscrit entier, et taper vers sa fin.
+
+## 30. Du texte au PDF et retour : SyncTeX dit seulement où chercher (2026-12-23)
+
+Symptôme : un clic dans le PDF posait le curseur sur la bonne ligne une fois sur
+deux et presque jamais sur le mot cliqué ; du texte ajouté sans recompiler
+décalait tout ; le repère bleu sautait au numéro en bas de la page d'avant.
+
+Cause : SyncTeX ne connaît que des LIGNES, celles du texte tel qu'il a été
+compilé. Un paragraphe de thèse tient souvent sur une seule ligne de source :
+vingt lignes du PDF, un seul numéro. Et TeX compose l'en-tête et le pied en
+lisant déjà la suite : ils portent la ligne du paragraphe d'après.
+
+**Règles**
+- Le mot se retrouve par le TEXTE : quelques mots autour du clic, repliés
+  (accents, ligatures, commandes) puis cherchés près de la ligne annoncée
+  (`features/latex/sync_words.ts`, sans DOM : tout s'y essaie dans Node). SyncTeX
+  ne sert plus qu'à dire où commencer.
+- Ce qui n'est pas un mot de la source (un numéro de citation, de figure,
+  d'équation) mène à la commande écrite entre les deux mots voisins, jamais au
+  premier nombre pareil des environs.
+- Une ligne se traduit du texte compilé vers celui de l'écran et retour
+  (`followLines()` de l'éditeur). Le repère change quand la compilation RÉPOND,
+  pas quand le PDF s'affiche : SyncTeX lit le fichier du disque.
+- Le texte d'une page se lit avec la matrice de SA vue : une page en paysage
+  (`pdflscape`) a ses coordonnées tournées, et celles de SyncTeX y sont fausses.
+- Ne jamais attendre une page sans limite (`soon`, 600 ms) : un PDF en cours de
+  remplacement ne répond pas, et le clic suivant attendrait derrière.
+- Un passage déjà sous les yeux ne fait défiler personne, et le PDF qu'on vient
+  de cliquer ne suit pas le curseur que ce clic a posé : la main qui continue de
+  faire défiler se faisait ramener en arrière 350 ms plus tard.
+- Le suivi du curseur part tout seul, 350 ms après un déplacement : il ne coupe
+  jamais un clic dont SyncTeX cherche encore la ligne (`gesture`, `pdf_sync.ts`).
+- Un fichier que LaTeX fabrique (`.toc`, `.bbl`, `.aux`…) ne s'ouvre jamais.
+- Côté serveur (`synctex.rs`), un point de l'en-tête ou du pied n'est rendu que
+  si la ligne n'a rien d'autre (`left_behind`, `page_body`).
+
+Pour vérifier : des mots tirés au hasard dans une vraie thèse, dans les deux
+sens, à jour puis avec des lignes ajoutées sans recompiler. Un document de deux
+pages ne montre rien. WebKit aussi : c'est lui qui a montré le PDF ramené en
+arrière.
+
+## 31. Le diff te laisse où tu lis : une rangée tenue, jamais un `scrollTop` (2026-12-23)
+
+Symptôme : accepter ou refuser un passage au milieu d'un chapitre renvoyait au
+tout premier passage, compteur bloqué à « 1 / 63 ». Quand l'agent écrivait, la
+phrase en cours partait de 277 pixels (1 061 sans « Texte fluide ») ; fermer le
+diff montrait une image au mauvais endroit, puis la page glissait.
+
+Cause : chaque décision reconstruit la revue, et la revue se plaçait sur son
+premier passage. Ailleurs, on remettait le même `scrollTop` (le texte ajouté
+au-dessus poussait donc la ligne lue), ou l'on corrigeait deux images trop tard.
+
+**Règles**
+- Tout ce qui change la page (texte de l'agent, revue, largeur de ligne, éditeur
+  visuel) passe par `place.hold(…)` : la rangée du CURSEUR si on la voit, sinon le
+  début du paragraphe au milieu de l'écran, est remise à sa hauteur avant que
+  l'écran ne soit repeint (microtâche, puis `measureNow`). Pendant une décision,
+  c'est le texte juste au-dessus du passage qu'on tient (`holdPassage`).
+- Ne jamais comparer deux `scrollTop` : CodeMirror réestime ce qui n'est pas
+  dessiné, et le nombre change de plusieurs centaines sans que rien ne bouge à
+  l'écran. Un essai relève la hauteur d'une rangée APRÈS chaque image peinte
+  (message posté depuis `requestAnimationFrame`).
+- En « Texte fluide », `lineBlockAt()` rend le PARAGRAPHE entier, coupé en ancien
+  texte, texte et décision : la boîte d'un passage se lit dans ces morceaux
+  (`boxOf`), sinon la vue défile de 300 à 900 pixels pour rien.
+- Aller à un passage ne fait défiler que s'il n'est pas déjà visible en entier
+  (`reveal`). Le passage courant suit le défilement, et une touche ne décide
+  jamais un passage hors de l'écran : elle le montre d'abord.
+- En Lecture l'éditeur est caché : c'est elle qui dit quelles lignes on voit
+  (`shownLines`). Écrire `scrollTop`, même à sa propre valeur, arrête un
+  défilement doux en cours.
+- Une ligne de plus de 20 000 caractères n'est pas dessinée en entier et sa
+  hauteur est devinée, parfois à zéro : `fluid_text.ts` coupe un paragraphe
+  démesuré en blocs de 10 000.
+
+Pour vérifier : `latex_diff_place.spec.ts` (Chromium et WebKit), et des décisions
+au hasard dans un long chapitre, la hauteur du texte au-dessus relevée à chaque
+image.
+
+## 32. Un passage : un paragraphe entier, un seul alignement, et seul ce passage se relit (2026-12-23)
+
+Symptôme : une figure ajoutée avant une autre se lisait à cheval sur les deux
+(de son `\centering` au `\begin{figure}` suivant). Un paragraphe retiré se mêlait
+à son voisin retouché. Refuser rendait parfois une phrase en double, ou collait
+ton paragraphe à celui qui revenait. Sur 327 passages, chaque décision arrêtait
+l'écran une demi-seconde.
+
+Causes : deux alignements différents, l'un pour l'écran, l'autre pour savoir qui a
+écrit quoi ; un écart calculé en caractères, alors que deux figures commencent et
+finissent par les mêmes lignes ; tout le texte relu à chaque décision.
+
+**Règles**
+- L'écran (`review_tokens.ts`) et le refus (`review_authors.ts`) partent des mêmes
+  lignes et des mêmes paragraphes (`text_diff.ts` : `diffLines`,
+  `changedParagraphs`). Les lignes d'abord, les mots ensuite, à l'intérieur d'un
+  paragraphe. Dans le doute, c'est l'agent qui a retiré : refuser le rend.
+- Des lignes ajoutées ou retirées glissent jusqu'au début d'un paragraphe, dans
+  les textes ENTIERS (`toParagraphs`), une fois réunis les changements qui se
+  touchent.
+- `@codemirror/merge` retouche ce que rend `diffConfig.override` : un ajout pur de
+  plus de trois signes, dont la première ligne se répète juste après, descend
+  d'une ligne. `pinned()` coupe ces ajouts en deux pour qu'ils restent en place.
+  Il colle aussi en un seul passage deux changements séparés par une seule ligne.
+- Un changement posé SUR une ligne vide donne un passage vide, impossible à
+  décider : il commence toujours à une ligne écrite.
+- `unifiedMergeView` mis à jour sur place garde les vieux blocs (ils sont rangés
+  par changement, avec le texte d'avant) : reconfigurer la revue en entier.
+- D'une décision à l'autre, reprendre l'écart d'avant (`followLines`,
+  `ReviewDiff`, `readReview`). Un passage neuf qui en touche un ancien se relit
+  avec lui : un paragraphe rendu à côté de son retrait restait à décider sans fin.
+- Verrouiller la frappe pendant une décision : `readOnly`, jamais `editable`. Une
+  page non éditable perd le clavier, et la lettre suivante ne va nulle part.
+- Une ligne vide peut tenir pour moitié dans un passage, pour moitié dehors :
+  raccorder deux morceaux regarde le blanc des deux côtés (`join`, `keptApart`).
+
+Pour vérifier : `review_passages.test.mts` joue la vraie revue sur des histoires au
+hasard, avec des phrases répétées et des figures bâties pareil. Un texte où toutes
+les lignes sont différentes ne montre rien. Changer la graine après une retouche.
+Reste ambigu : deux paragraphes identiques qui se suivent, dont l'un s'en va.
+
+## 33. Une sélection garde les mots choisis, ou disparaît avec eux (2026-12-23)
+
+Symptôme (Thierry) : « quand l'agent a fait une modification au texte et que je
+retourne dans latex et je sélectionne du texte, ça va sélectionner tout le texte ou
+le paragraphe ». Rejoué à la souris : 33 lettres choisies en devenaient 424 dans
+l'éditeur, 82 000 en mode Lecture (tout le chapitre), et 6 000 dans le volet PDF.
+
+Cinq causes, dont deux propres au mode Lecture et une au PDF :
+1. **CodeMirror suit une plage par ses deux bouts** (`SelectionRange.map`). Prise à
+   l'intérieur d'un texte remplacé, elle se retourne et couvre tout le texte neuf.
+   Un écart lettre à lettre n'aide pas : deux phrases sans rapport ont toujours
+   quelques lettres communes, où un bout s'accroche.
+2. **Le texte de l'agent arrivait après le retour dans la page.** Un onglet caché
+   ne sonde pas le disque, et le rythme est de deux secondes : le premier geste
+   était déjà commencé.
+3. **En Lecture, la sélection tient aux nœuds de la page.** Retirer un nœud, ou
+   seulement le déplacer, renvoie le bout qu'il portait au niveau du dessus. Pour un
+   paragraphe réécrit, `updateBlocks` retirait et reposait tous les suivants.
+4. **En Lecture, ce qui n'est pas la prose est au bout du document.** Une note en
+   marge, une pastille, le plan, la barre : la souris passe dessus, et le navigateur
+   choisit tout jusque-là.
+5. **Sur une page du PDF, il n'y a de texte que sous les lettres.** pdf.js pose un
+   morceau transparent par bout de ligne. Entre deux, sur un interligne, une marge ou
+   le gris, le navigateur va jusqu'au bout de la page.
+
+**Règles**
+- Une seule règle dans les deux vues, `keptRange` (`core/kept_range.ts`) : il reste
+  au moins la moitié du texte choisi, et il fait au moins la moitié de la plage.
+  Sinon un curseur. L'éditeur la pose par `selectionKeeper` (un
+  `transactionFilter`), la Lecture par `prose.keep`.
+- Un texte venu d'ailleurs se compare mot à mot (`diffTokens`), jamais lettre à
+  lettre : les deux morceaux restent justes, et cinq paragraphes réécrits coûtaient
+  125 ms d'arrêt.
+- Relire le disque passe par `watchDisk` : au rythme, et dès qu'on revient (onglet,
+  fenêtre, souris qui entre).
+- En Lecture, un bloc intact ne quitte jamais la page : retirer d'abord les blocs
+  périmés, insérer ensuite. Rien ne se redessine bouton enfoncé.
+- Un élément qui flotte sur la prose laisse passer la souris pendant un geste
+  (`html.tex-choosing`, dans `latex_studio.css`) : l'ajouter à cette liste. Hors de
+  la prose, la sélection va au texte affiché le plus proche (`settle`).
+- `user-select: none` ne protège pas un geste qui PART de la barre : WebKit commence
+  alors au texte le plus proche. C'est `mousedown` qu'il faut empêcher.
+- Dans le volet PDF, c'est nous qui disons quelle lettre est sous la souris
+  (`pdf_selection.ts`) : la plus proche, dans sa colonne et dans sa ligne. Le geste
+  est à nous dès `mousedown` : empêcher `mousemove` n'arrête aucun des deux moteurs.
+  En échange, plus rien n'amène le clavier dans le cadre. Sans `win.focus()`, il
+  reste dans le chat, et « copier » ne copie rien.
+- Ce qu'on pose sur une feuille (pastille, repère) est en `user-select: none` : son
+  numéro se copiait au milieu d'un texte qui passe d'une page à l'autre.
+- Une page en paysage (`pdflscape`) est une page droite affichée tournée : sa couche
+  de texte tourne par `data-main-rotation`, dans `latex_studio.css`.
+
+Pour vérifier : `latex_selection.spec.ts` et `latex_pdf_selection.spec.ts` tracent à
+la vraie souris, avant, pendant et après une écriture de l'agent. Un test qui pose la
+sélection par programme ne voit ni la cause 2, ni la 4, ni la 5.
+Vider la sélection avant chaque nouveau tracé : appuyer dans du texte déjà choisi
+commence le glisser-déposer du navigateur, et la sélection ne bouge pas (Linux) ou se
+vide (Mac).
+
+## 34. D'une vue à l'autre, la même phrase à la même hauteur (2026-12-23)
+
+Symptôme, sur une thèse de 357 pages : le volet PDF s'ouvrait à la page 316 quand on
+écrivait la page 174, et revenait à la page 1 après la Lecture. La Lecture, elle,
+s'ouvrait à la fin du chapitre. Ouvrir le volet poussait la phrase lue de 20 à 400
+pixels, parfois hors de l'écran.
+
+Quatre causes :
+1. **`#right` est un seul panneau, que le PDF et la Lecture se partagent.** Le
+   défilement de l'un devenait celui de l'autre, et une réponse de SyncTeX arrivée
+   pendant la Lecture la renvoyait en haut.
+2. **Un volet fermé n'a pas de largeur.** Les feuilles s'y mettaient en page quand
+   même, larges d'un pixel, et le défilement gardé ne voulait plus rien dire.
+3. **Le source et la prose n'ont pas les mêmes lignes.** Seuls les mots sont communs.
+4. **Quand on apprend que la largeur a changé, le texte s'est déjà replié** : il est
+   trop tard pour regarder où l'on lisait.
+
+**Règles**
+- Hors de l'écran (`pdfOnScreen`), le PDF ne se met pas en page et ne défile pas. Un
+  PDF recompilé entre-temps devient le document courant, ses feuilles attendent.
+- À la première ouverture, le PDF paraît d'emblée au passage du curseur. Il attend la
+  réponse 600 ms au plus (`soon`) : au-delà il paraît au paragraphe, et le suivi du
+  curseur finit le chemin. Ensuite, on garde la page lue et la part de cette page,
+  jamais un `scrollTop` : une feuille mesurée en la dessinant change la hauteur de
+  toutes les suivantes (`sizePage`).
+- Une feuille est large et haute d'un nombre entier de pixels, et son dessin a
+  exactement sa taille (`sheetWidth`). À cheval sur deux pixels, le navigateur l'étire
+  d'une rangée : tout le texte de la page en sort flou, avec des traits en moins.
+- `scrollbar-gutter: stable` est sans effet dans WebKit sur une barre au style
+  d'Atelier. Le volet prend donc sa barre avec les premières feuilles (`.pdf-paged`),
+  sinon elles sont dessinées 6 px trop larges, puis rétrécies.
+- La Lecture tient sa place par `createReadingPlace` : `show`/`here` pour passer
+  d'une vue à l'autre par les mots (`samePassage`), `hold` autour d'un redessin,
+  `settle` quand la prose change de taille toute seule, `stayOn` quand on vient de
+  toucher un bloc.
+- L'éditeur retient à chaque défilement la rangée qu'on lit (`onResize` de
+  `held_place.ts`) et la remet quand sa largeur change.
+- Aller à une ligne passe par `place.go`. Demandé dans la même image qu'un volet qui
+  s'ouvre ou se ferme, un `scrollIntoView` ordinaire était défait aussitôt : la
+  largeur changeait, et l'ancienne place revenait. Trouvé par la CI du Mac, d'où
+  l'air d'un essai instable.
+- Corriger un défilement par un nombre ENTIER de pixels, arrondi au plus proche.
+  WebKit coupe les fractions : à chaque écriture de l'agent il manquait un demi-pixel,
+  toujours du même côté, et la phrase descendait. Ce qui reste se rend à la
+  correction suivante (`steady`, `owed`).
+- Corriger dans un `ResizeObserver`, jamais dans un `requestAnimationFrame` : il passe
+  après la mise en page et avant le dessin, donc le mauvais endroit n'est jamais peint.
+- `overflow-anchor: none` sur `#right`. Chromium corrige de lui-même, WebKit non : sans
+  cette ligne, les deux corrections s'ajoutent dans l'un des deux.
+- Onglet caché : dans Chromium les boîtes tombent à zéro et le `ResizeObserver` sonne ;
+  dans WebKitGTK rien ne change. `document.hidden` reste faux dans les deux. Ne rien
+  mesurer quand `clientHeight` est nul, et redessiner au retour.
+
+Pour vérifier : `latex_place.spec.ts` suit un mot à l'écran, à chaque image PEINTE.
+Pour cela, mesurer dans `requestAnimationFrame` puis de nouveau dans son propre
+`ResizeObserver`, créé en dernier : la première mesure seule montre des places que
+personne n'a vues.
+
+## 35. Une thèse entière dans la Lecture : l'écran d'abord, le reste par tranches (2026-12-23)
+
+Ouvrir la Lecture d'une thèse d'un seul fichier (877 Ko, 1 300 blocs) figeait la
+fenêtre 2,7 secondes dans WebKit, la rouvrir 2 secondes ; un chapitre, 0,5 et 0,3.
+Chromium n'en montrait presque rien : ces gels se mesurent dans WebKitGTK.
+
+**D'où vient le temps, dans WebKit**
+- Chaque police de KaTeX qui arrive en retard refait le style et la mise en page de
+  TOUTE la prose. Elles se chargent ensemble, quand la page est calme (`formulaFonts`).
+- Un bloc qui remonte remet en page une bonne part des suivants : ses voisins « évitent
+  les flottants » et leurs marges se mêlent. D'où `display:flow-root;width:100%` sur
+  chaque bloc direct, et des marges portées par le bloc lui-même (`eq-first`, `eq-last`).
+- `reading.lang = …`, même à la même valeur, refait le style de toute la prose. Poser
+  un élément entre ses blocs aussi : les notes de marge et les pastilles vivent dans
+  deux calques, après elle.
+- Remplacer un paragraphe par un autre élément dérange tous les suivants. Un
+  paragraphe retouché garde son élément et change de texte (`updateBlocks`).
+
+**Le texte loin de l'écran attend son tour** (`reading_rest.ts`)
+- Un bloc endormi porte `.tr-rest` et une hauteur écrite, connue ou estimée. L'écran et
+  ses abords (une demi-hauteur de chaque côté) se réveillent avant de paraître, le
+  reste par tranches d'une dizaine de millisecondes, du plus proche au plus loin.
+- Rien ne bouge : l'écart d'un réveil est repris par le bloc endormi le plus loin du
+  même côté. Il se mesure sur la page (haut et bas du bloc lu), pas bloc par bloc : une
+  figure sans image change aussi de marges.
+- Ce que le défilement corrige est un nombre entier de pixels ; la fraction qui manque
+  est due à la correction suivante. L'événement de défilement qui suit une correction
+  n'est donc pas un geste : reprendre le repère à ce moment-là l'oublie, et la phrase
+  lue glisse de plus d'un pixel en quelques réveils (`ours`, `reading_place.ts`).
+- Ne JAMAIS mesurer dans un bloc endormi. Passer par `boxOf` (le cadre du bloc), ou
+  appeler `rest.around(bloc)` avant. `#texread[data-resting]` dit qu'il en reste.
+- Avant ce qui remettrait toute la prose en forme (police, largeur, réouverture),
+  `lieDown` la rendort ; avant de la cacher, `remember` retient ses hauteurs.
+- `content-visibility` n'existe qu'à partir de Safari 18. Sans lui, tout se met en forme
+  d'un coup, comme avant.
+
+Pour vérifier : `latex_reading_rest.spec.ts` filme ce qui est peint et compare la page
+finale à celle qu'on aurait eue sans attendre. `latex_reading_rest.test.mts` rejoue les
+mêmes gestes sur une mise en page imitée.
+
+## 36. La Lecture lit le LaTeX, et ses mots mènent à la source (2026-12-23)
+
+Symptômes : du texte disparaissait ou sortait dans le désordre (130 et 1 275
+passages sur 995 vrais fichiers), une ligne de `%%%%%` figeait la page, une note
+posée en Lecture tombait trois fois sur dix sur un autre mot.
+
+**Le lecteur** (`reading_source.ts` coupe la source en blocs, `reading_commands.ts`
+connaît les commandes, `reading_render.ts` écrit la page)
+- Un argument se lit accolade par accolade (`argumentsAt`), jamais avec une
+  expression régulière : elle s'arrête à la première accolade fermée. Une
+  répétition où deux branches se recouvrent (`(?:\s|%.*)*`) ne finit jamais sur une
+  ligne de `%`.
+- Une commande inconnue se montre telle qu'elle est écrite, avec ses arguments ; d'un
+  environnement inconnu, le contenu se lit entre ses deux bornes. Rien ne disparaît.
+- Un élément porte la ligne d'où il vient (`data-line`), en ordre croissant dans la
+  page : `lineIndex` y cherche par moitiés.
+- Les étiquettes des autres chapitres viennent de `reading_context.ts` (300 fichiers
+  au plus, chacun lu une fois).
+
+**Du mot affiché au mot écrit, et retour** (`reading_words.ts`)
+- La page et la source se coupent en mots avec la MÊME règle, puis se comparent
+  comme deux versions d'un texte (`diffLists`). Chercher les mots affichés dans la
+  source tombe sur la première occurrence, souvent la mauvaise.
+- Une citation, une formule, un renvoi se prennent en entier.
+- Une marque du diff porte sa place et le texte pour lequel elle est faite. Entre une
+  écriture et son nouveau rendu, celles d'avant restent : rien ne clignote.
+- Une barre de coupe et ce qu'elle a déplié restent d'un rendu à l'autre
+  (`reading_cuts.ts`) ; seul un paragraphe réécrit perd la sienne.
+
+**Les notes dans l'éditeur** (`annotations.ts`)
+- Après une écriture de l'agent, une note se cherche d'abord là où sa marque a suivi
+  le texte, puis à sa place gardée, puis au plus près. Au chargement, ou quand le
+  serveur vient de la replacer, sa place gardée passe d'abord.
+- Une note dont le paragraphe n'a pas bougé n'est pas refaite : la refaire volait le
+  clic en route et la réponse qu'on tapait. Refaite, elle reprend cette réponse, le
+  curseur et le clavier.
+- Une note neuve se pose sur ce qui est resté allumé (`draft()`), pas sur les lignes
+  relevées quand la boîte s'est ouverte : l'agent a pu écrire au-dessus entre-temps.
+- Cent marques se posent en un geste (`marksTogether`) : une mise à jour de
+  l'éditeur, pas quatre par note.
+- Dans WebKit, une image où la mise en page change repasse sur TOUS les
+  `CSS.highlights`, même loin de l'écran (400 plages : 40 à 50 ms de plus). Défiler
+  n'en souffre pas.
+
+Pour vérifier : `latex_reading_render.test.mts`, `latex_reading_words.test.mts`,
+`latex_notes.spec.ts`. Un changement du lecteur s'essaie sur de vrais fichiers, pas
+sur les exemples qu'on a en tête.
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

@@ -97,3 +97,48 @@ test('LaTeX Lezer : diagnostics de structure et de compilation', async ({page}) 
     await expect.poll(() => page.locator('.cm-lintRange-warning').count(), {timeout: 5000}).toBeGreaterThan(0);
   });
 });
+
+// L'arbre de la coloration s'arrête un peu plus loin que l'écran et referme là
+// tout ce qui est ouvert : \begin{document} passait pour un environnement oublié
+// dès l'ouverture d'une thèse d'un seul fichier, et après toute accolade de trop.
+test('LaTeX Lezer : sur un long document, seules les vraies fautes sont soulignées, là où elles sont', async ({page}) => {
+  const paragraph = 'Le glacier recule un peu plus chaque été, et la neige de printemps ne suffit plus à le couvrir.\n\n';
+  const text = ['\\documentclass{article}\n\\begin{document}\nUne accolade de trop } ici.\n\n', paragraph.repeat(3000),
+    'Une autre } là.\n\n', paragraph.repeat(20), '\\end{document}\n'].join('');
+  await withTex(text, async ({url}) => {
+    await open(page, url);
+    const alerts = page.locator('.cm-lintRange-warning');
+    await expect(alerts.first()).toBeVisible();
+    await expect(alerts).toHaveText(['}']);
+    // L'analyse de la coloration avance encore après l'ouverture : rien ne s'ajoute.
+    await page.waitForTimeout(1500);
+    await expect(alerts).toHaveText(['}']);
+    await page.evaluate(() => cm.scrollIntoView({line: cm.lastLine() - 42, ch: 0}, 100));
+    await expect(page.locator('.cm-line', {hasText: 'Une autre } là.'}).locator('.cm-lintRange-warning')).toHaveText('}');
+    await expect(alerts).toHaveCount(1);
+  });
+});
+
+test('LaTeX Lezer : une touche à la fin d’un long document ne le recopie pas', async ({page}) => {
+  const phrases = Array.from({length: 3000}, (_, i) => `La phrase ${i} du manuscrit remplit sa ligne.`).join('\n\n');
+  const long = DOC.replace('Suite.', phrases);
+  await withTex(long, async ({url}) => {
+    await open(page, url);
+    // La gouttière demande où se plie chaque ligne visible : le document et la
+    // section qui les contiennent ne doivent pas être recopiés pour répondre.
+    await page.evaluate(() => {
+      cm.setCursor({line: cm.lineCount() - 5, ch: 0});
+      cm.getOutline();
+      cm.focus();
+      const slice = String.prototype.slice;
+      window.copied = 0;
+      String.prototype.slice = function(from, to) {
+        const part = slice.call(this, from, to);
+        window.copied += part.length;
+        return part;
+      };
+    });
+    await page.keyboard.type('Dix touches');
+    expect(await page.evaluate(() => window.copied)).toBeLessThan(5 * long.length);
+  });
+});

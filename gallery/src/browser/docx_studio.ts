@@ -7805,9 +7805,10 @@
   }
 
   function clearAgentDraft(id: number) {
-    if (!agentDrafts[String(id)]) return;
+    const seen = agentDrafts[String(id)];
+    if (!seen) return;
     delete agentDrafts[String(id)];
-    api("/docx/draft/clear", { path: PATH, comment: id }).catch(() => { /* il sera écrasé au prochain brouillon */ });
+    api("/docx/draft/clear", { path: PATH, comment: id, at: seen.at }).catch(() => { /* il sera écrasé au prochain brouillon */ });
   }
 
   /** Brouillons lus au sondage : versés dans le champ s'il est vide (ou porte

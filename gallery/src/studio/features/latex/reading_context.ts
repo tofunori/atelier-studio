@@ -1,4 +1,8 @@
 import type {ReadingContext} from "./reading";
+import {declaredEnvironments} from "./reading_source";
+
+/** Une thèse : un fichier par section, et le .aux de chacun. */
+const MAX_FILES = 300;
 
 /** Balanced groups handle nested BibTeX titles and aux labels without running TeX. */
 export function texGroup(text: string, start: number): {value: string; end: number} | null {
@@ -17,9 +21,11 @@ const plain = (s: string) => s.replace(/\\([~'`"^=])\s*\{?([a-zA-Z])\}?/g, (_m, 
 }).replace(/\\(?:textit|textbf|emph)\b/g, "").replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
 
 export function parseReadingContext(tex: string, bib: string, aux: string): ReadingContext {
+  return {citations: citationsIn(bib), ...labelsIn(aux), ...declarationsIn(tex)};
+}
+
+function citationsIn(bib: string): NonNullable<ReadingContext["citations"]> {
   const citations: NonNullable<ReadingContext["citations"]> = {};
-  const references: Record<string, string> = {};
-  const macros: Record<string, string> = {};
   const entries = /@\w+\s*\{\s*([^,\s]+)\s*,/g;
   for (let entry = entries.exec(bib); entry; entry = entries.exec(bib)) {
     const group = texGroup(bib, bib.indexOf("{", entry.index));
@@ -51,16 +57,72 @@ export function parseReadingContext(tex: string, bib: string, aux: string): Read
       authors: authors.length ? (authors.length > 6 ? `${authors.slice(0, 6).map(fullName).join(", ")} et al.` : authors.map(fullName).join(", ")) : undefined,
       venue: plain(fields.journal || fields.journaltitle || fields.booktitle || fields.publisher || "") || undefined};
   }
+  return citations;
+}
+
+/** « \newlabel{sec:neige}{{2.1}{34}{La neige}{…}} » : numéro, page et titre. */
+function labelsIn(aux: string): Required<Pick<ReadingContext, "references" | "places">> {
+  const references: Record<string, string> = {}, places: NonNullable<ReadingContext["places"]> = {};
   for (const match of aux.matchAll(/\\newlabel\{([^}]+)\}\{/g)) {
     const outer = texGroup(aux, match.index! + match[0].length - 1);
-    const number = outer && texGroup(outer.value, 0);
+    const number = outer && texGroup(outer.value, 0), page = number && texGroup(outer.value, number.end), title = page && texGroup(outer.value, page.end);
     if (number?.value) references[match[1]!] = plain(number.value);
+    if (page) places[match[1]!] = {page: page.value, title: title?.value ?? ""};
   }
-  for (const match of tex.matchAll(/\\(?:newcommand|renewcommand|providecommand)\*?\s*\{(\\\w+)\}\s*\{/g)) {
-    const group = texGroup(tex, match.index! + match[0].length - 1);
-    if (group && !group.value.includes("#")) macros[match[1]!] = group.value;
+  return {references, places};
+}
+
+/** Ce que le document déclare : ses macros (« #1 » y prend l'argument ; celles dont
+ *  un argument a une valeur par défaut restent telles quelles), le nom de ses
+ *  théorèmes, les dossiers de ses images et jusqu'où ses titres sont numérotés. */
+function declarationsIn(tex: string): Pick<ReadingContext, "macros" | "environments" | "imageFolders" | "sectionDepth"> {
+  const macros: Record<string, string> = {};
+  const command = /\\(?:(?:re)?newcommand|providecommand|DeclareRobustCommand)\*?\s*(?:\{\s*(\\[a-zA-Z]+)\s*\}|(\\[a-zA-Z]+))\s*(?:\[\d\]\s*)?(?=\{)|\\def\s*(\\[a-zA-Z]+)(?:#\d)*(?=\{)|\\(DeclareMathOperator\*?)\s*\{?\s*(\\[a-zA-Z]+)\s*\}?\s*(?=\{)/g;
+  for (let match = command.exec(tex); match; match = command.exec(tex)) {
+    const group = texGroup(tex, command.lastIndex);
+    if (!group) continue;
+    macros[(match[1] ?? match[2] ?? match[3] ?? match[5])!] = match[4] ? `\\operatorname${match[4].endsWith("*") ? "*" : ""}{${group.value}}` : group.value;
+    command.lastIndex = group.end;
   }
-  return {citations, references, macros};
+  const depth = /\\setcounter\s*\{secnumdepth\}\s*\{(-?\d+)\}/.exec(tex)?.[1];
+  const folders = /\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)\s*\}/.exec(tex)?.[1];
+  return {
+    macros, environments: declaredEnvironments(tex),
+    imageFolders: folders ? [...folders.matchAll(/\{([^{}]*)\}/g)].map((folder) => folder[1]!) : [],
+    ...(depth ? {sectionDepth: Number(depth)} : {}),
+  };
+}
+
+/** Ce qu'un .tex apporte au document, et les fichiers qu'il appelle. */
+function readTex(text: string) {
+  // Un « % \\input{ancien} » ne compte pas ; les lignes gardent leur rang.
+  const tex = text.replace(/\\[\s\S]|%.*/g, (part) => part[0] === "%" ? "" : part);
+  const labels: Array<{key: string; line: number}> = [];
+  let line = 1, seen = 0;
+  for (const label of tex.matchAll(/\\label\{([^}]+)\}/g)) {
+    for (let next = tex.indexOf("\n", seen); next >= 0 && next < label.index!; next = tex.indexOf("\n", seen)) { line += 1; seen = next + 1; }
+    labels.push({key: label[1]!, line});
+  }
+  const documents = [...tex.matchAll(/\\externaldocument(?:\[([^\]]*)\])?(?:\[[^\]]*\])?\{([^}]+)\}/g)]
+    .map((match) => ({prefix: match[1] || "", name: match[2]!}));
+  const files = [...tex.matchAll(/\\(bibliography|addbibresource|input|include|subfile)(?:\[[^\]]*\])?\{([^}]+)\}/g)].flatMap((match) => {
+    const extension = /^(?:bib|add)/.test(match[1]!) ? ".bib" : ".tex";
+    return match[2]!.split(",").map((name) => name.trim()).filter((name) => name && !/[\\#]/.test(name))
+      .map((name) => name.endsWith(extension) ? name : name + extension);
+  });
+  return {labels, documents, files, declared: declarationsIn(tex)};
+}
+
+const known = new Map<string, {text: string; facts: unknown}>();
+/** Un fichier relu sans changement n'est pas analysé de nouveau : après chaque
+ *  enregistrement, seul celui qu'on vient d'écrire l'est. */
+function once<T>(path: string, text: string, read: (text: string) => T): T {
+  const entry = known.get(path);
+  if (entry?.text === text) return entry.facts as T;
+  const facts = read(text);
+  known.set(path, {text, facts});
+  if (known.size > MAX_FILES) known.delete(known.keys().next().value!);
+  return facts;
 }
 
 /** Keep file contents only while the source revision is unchanged. A failed
@@ -82,7 +144,7 @@ export function createReadingContextReader(
       const text = await read(path);
       if (stamp !== null) {
         cache.set(path, {revision: stamp, text});
-        if (cache.size > 96) cache.delete(cache.keys().next().value!);
+        if (cache.size > MAX_FILES) cache.delete(cache.keys().next().value!);
       }
       return text;
     })().finally(() => pending.delete(path));
@@ -124,62 +186,55 @@ export async function loadReadingContext(root: string, read: (path: string) => P
     return task;
   };
   const seen = new Set<string>();
-  let tex = "", bib = "";
-  const aux: Array<{text: string; path: string; prefix: string; external: boolean}> = [];
+  const context: ReadingContext & {macros: Record<string, string>} = {citations: {}, references: {}, places: {}, macros: {}, environments: {}, imageFolders: []};
+  const aux: Array<ReturnType<typeof labelsIn> & {path: string; prefix: string; external: boolean}> = [];
   const referenceTargets: NonNullable<ReadingContext["referenceTargets"]> = {};
   const visit = async (path: string, depth = 0, prefix = "", external = false): Promise<void> => {
     const key = `${external}:${prefix}:${path}`;
-    if (seen.has(key) || seen.size >= 48 || depth > 5) return;
+    if (seen.has(key) || seen.size >= MAX_FILES || depth > 5) return;
     seen.add(key);
     const text = await readOnce(path);
-    if (path.endsWith(".bib")) { bib += "\n" + text; return; }
+    if (path.endsWith(".bib")) { Object.assign(context.citations!, once(path, text, citationsIn)); return; }
     if (path.endsWith(".aux")) {
-      aux.push({text, path, prefix, external});
+      aux.push({...once(path, text, labelsIn), path, prefix, external});
       const children = [...text.matchAll(/\\@input\{([^}]+)\}/g)].map(child => resolve(path.slice(0,path.lastIndexOf("/")+1), child[1]!));
-      for (const child of children.slice(0, 48 - seen.size)) void readOnce(child);
+      for (const child of children.slice(0, MAX_FILES - seen.size)) void readOnce(child);
       for (const child of children) await visit(child, depth+1, prefix, external);
       return;
     }
-    if (!external) tex += "\n" + text;
-    for (const label of text.matchAll(/\\label\{([^}]+)\}/g)) {
-      const labelKey = prefix + label[1]!;
-      if (!external || !referenceTargets[labelKey]) referenceTargets[labelKey] = {path, line: text.slice(0, label.index).split("\n").length, ...(external ? {external: true} : {})};
+    const {labels, documents, files, declared} = once(path, text, readTex);
+    if (!external) {
+      Object.assign(context.macros, declared.macros);
+      Object.assign(context.environments!, declared.environments);
+      context.sectionDepth = declared.sectionDepth ?? context.sectionDepth;
+      if (declared.imageFolders!.length) context.imageFolders = declared.imageFolders!.map((folder) => resolve(dir, folder));
+    }
+    for (const label of labels) {
+      const labelKey = prefix + label.key;
+      if (!external || !referenceTargets[labelKey]) referenceTargets[labelKey] = {path, line: label.line, ...(external ? {external: true} : {})};
     }
     const base = path.slice(0, path.lastIndexOf("/") + 1);
-    const prefetch: string[] = [];
-    for (const imported of text.matchAll(/\\externaldocument(?:\[[^\]]*\])?(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
-      prefetch.push(resolve(base, imported[1]! + ".aux"), resolve(dir, imported[1]!.split("/").at(-1)! + ".tex"));
+    // Companion TeX supplies the real source location for SyncTeX.
+    const companion = (name: string): string => resolve(dir, name.split("/").at(-1)! + ".tex");
+    const prefetch = [...documents.flatMap(({name}) => [resolve(base, name + ".aux"), companion(name)]), ...files.map((name) => resolve(dir, name))];
+    for (const child of prefetch.slice(0, Math.max(0, MAX_FILES - reads.size))) void readOnce(child);
+    for (const document of documents) {
+      await visit(resolve(base, document.name + ".aux"), depth + 1, prefix + document.prefix, true);
+      await visit(companion(document.name), depth + 1, prefix + document.prefix, true);
     }
-    for (const dependency of text.matchAll(/\\(bibliography|addbibresource|input|include)(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
-      const ext = /bibliography|addbibresource/.test(dependency[1]!) ? ".bib" : ".tex";
-      for (const name of dependency[2]!.split(",")) {
-        if (name.trim() && !/[\\#]/.test(name)) prefetch.push(resolve(base, name.trim().endsWith(ext) ? name.trim() : name.trim() + ext));
-      }
-    }
-    for (const child of prefetch.slice(0, Math.max(0, 48 - reads.size))) void readOnce(child);
-    for (const document of text.matchAll(/\\externaldocument(?:\[([^\]]*)\])?(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
-      const importedPrefix = prefix + (document[1] || "");
-      await visit(resolve(base, document[2]! + ".aux"), depth + 1, importedPrefix, true);
-      // Companion TeX supplies the real source location for SyncTeX.
-      const name = document[2]!.split("/").at(-1)!;
-      await visit(resolve(dir, name + ".tex"), depth + 1, importedPrefix, true);
-    }
-    for (const match of text.matchAll(/\\(bibliography|addbibresource|input|include)(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
-      const ext = /bibliography|addbibresource/.test(match[1]!) ? ".bib" : ".tex";
-      for (const name of match[2]!.split(",")) {
-        if (!name.trim() || /[\\#]/.test(name)) continue;
-        const rel = name.trim().endsWith(ext) ? name.trim() : name.trim() + ext;
-        await visit(resolve(base, rel), depth + 1, prefix, external);
-      }
+    for (const name of files) {
+      // LaTeX part du dossier du document ; `import` et `subfiles`, de celui du fichier.
+      const here = resolve(dir, name), beside = resolve(base, name);
+      await visit(here === beside || await readOnce(here).catch(() => "") ? here : beside, depth + 1, prefix, external);
     }
   };
   await visit(root);
   await visit(resolve(dir, root.split("/").at(-1)!.replace(/\.tex$/, ".aux")));
   if (compiledAux) await visit(compiledAux);
-  const context = parseReadingContext(tex, bib, "");
   // Local labels win over unprefixed external imports, for numbers AND targets.
   for (const chunk of [...aux.filter(a => a.external), ...aux.filter(a => !a.external)]) {
-    for (const [key, number] of Object.entries(parseReadingContext("", "", chunk.text).references || {})) {
+    for (const [key, place] of Object.entries(chunk.places)) context.places![chunk.prefix + key] = place;
+    for (const [key, number] of Object.entries(chunk.references)) {
       context.references![chunk.prefix + key] = number;
       const targetKey = chunk.prefix + key;
       if (chunk.external && !referenceTargets[targetKey]) referenceTargets[targetKey] = {path: chunk.path.replace(/\.aux$/, ".tex"), line: 1, external: true};

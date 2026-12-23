@@ -258,3 +258,4 @@ export function createSelectionActions(host: HTMLElement, options: {
   group.append(more,menu);host.append(group);
 }
 export * from "./annotation_notes";
+export {passageAt} from "./latex/sync_words";
