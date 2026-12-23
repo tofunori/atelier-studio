@@ -64,9 +64,17 @@ impl Edition {
     /// auteurs sont ceux de la référence d'avant.
     pub fn write(&self, r: &Reference, year: &str, again: bool) -> Vec<RunIn> {
         let mut out = Line::default();
-        out.text(&if again { "———".into() } else { self.authors(r) });
-        out.stop();
-        out.text(&format!(" {}. ", if year.is_empty() { "n.d" } else { year }));
+        let names = if again { "———".into() } else { self.authors(r) };
+        let year = if year.is_empty() { r.dated() } else { year.into() };
+        // Sans auteur, le titre passe devant l'année.
+        let named = !names.is_empty();
+        if named {
+            out.text(&names);
+            out.stop();
+            out.text(&format!(" {year}"));
+            out.stop();
+            out.text(" ");
+        }
         let chapter = matches!(r.kind.as_str(), "incollection" | "inbook");
         let journal = r.first(&["journal", "journaltitle"]).filter(|_| matches!(r.kind.as_str(), "article" | "periodical"));
         let book = r.field("booktitle").filter(|_| chapter || matches!(r.kind.as_str(), "inproceedings" | "conference"));
@@ -84,6 +92,10 @@ impl Edition {
             out.field(title.into_iter().map(|(r, own)| (RunIn { text: r.text.replace('“', "‘").replace('”', "’"), ..r }, own)).collect(), false);
             out.stop();
             out.text("”");
+        }
+        if !named {
+            out.text(&format!(" {year}"));
+            out.stop();
         }
         let (volume, number) = (r.field("volume").map(span), r.first(&["number", "issue"]).map(span));
         let pages = r.first(&["pages", "eid", "article-number"]).map(|p| self.pages(&plain(&printed(p))));
@@ -105,7 +117,7 @@ impl Edition {
             out.field(self.title(book, None), true);
             let editors = r.names("editor").0;
             if !editors.is_empty() {
-                out.text(&format!(", edited by {}", listed(editors.iter().map(straight).collect(), true)));
+                out.text(&format!(", edited by {}", listed(editors.iter().map(straight).collect(), false)));
             }
             match (volume, pages.filter(|_| !chapter || self.older)) {
                 (Some(v), Some(p)) if serial => out.text(&format!(" {v}: {p}")),
@@ -115,19 +127,19 @@ impl Edition {
             }
             out.stop();
         }
-        if journal.is_none() && !serial {
-            self.issue(r, thesis, &mut out);
-        }
         let link = r.doi().map(|d| format!("https://doi.org/{d}")).or_else(|| r.url());
+        if journal.is_none() && !serial {
+            self.issue(r, thesis, link.is_some(), &mut out);
+        }
         if let Some(link) = link {
             out.text(&format!(" {link}."));
         }
         out.0
     }
 
-    /// Édition, genre, éditeur.
-    fn issue(&self, r: &Reference, thesis: bool, out: &mut Line) {
-        let text = |field: &str| r.field(field).map(|v| plain(&printed(v))).filter(|v| !v.contains("http"));
+    /// Édition, genre, éditeur ; `linked` : l'adresse se dit après.
+    fn issue(&self, r: &Reference, thesis: bool, linked: bool, out: &mut Line) {
+        let text = |field: &str| r.field(field).map(|v| plain(&printed(v))).filter(|v| !v.is_empty() && !(linked && v.contains("http")));
         if let Some(edition) = text("edition") {
             out.text(&format!(" {}", ordinal(&edition)));
             out.stop();

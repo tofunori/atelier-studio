@@ -442,6 +442,38 @@ fn a_corrected_card_corrects_its_entry() {
     assert_eq!(shown(&mut c.tracked)[6..], [MARTIN, &ROY.replace("over Glaciers", "over [+Alpine +]Glaciers"), TREMBLAY]);
 }
 
+/// Sous presse, sans date, sans auteur : comme Pandoc les écrit.
+#[test]
+fn a_work_without_a_year_or_an_author_is_written_as_pandoc_writes_it() {
+    let card = |kind: &str, key: &str, fields: &[(&str, &str)]| Reference::read(kind, key, fields.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect());
+    let with = |body: &str| {
+        let mut tex = tex(body);
+        tex.bib.extend([
+            card("article", "late", &[("author", "Martin, Alex"), ("title", "Late ice"), ("year", "in press"), ("journal", "Annals of Ice")]),
+            card("misc", "pits", &[("author", "Roy, Camille"), ("title", "Snow pits"), ("howpublished", "Available at \\url{https://example.org/pits}")]),
+            card("misc", "atlas", &[("title", "The atlas of ice"), ("year", "2002"), ("howpublished", "\\url{https://example.org/atlas}")]),
+        ]);
+        tex
+    };
+    let late = "Martin, Alex. in press. “Late Ice.” /Annals of Ice/.";
+    let pits = "Roy, Camille. n.d. /Snow Pits/. Available at <https://example.org/pits>.";
+    let atlas = "/The Atlas of Ice/. 2002. <https://example.org/atlas>.";
+    let body = BODY.replace("in the north.", "in the north \\citep{late}, where pits were dug \\citep{pits}.");
+    let c = carry(listed(&[MARTIN, late, pits, ROY]), &with(&body));
+    assert_eq!((c.changed, c.listed, c.unlisted, left(&c)), (1, 0, 0, vec![]));
+    let mut c = carry(listed(&[MARTIN, ROY]), &with(&body));
+    assert_eq!(shown(&mut c.clean)[2], "Snow covers the ice in early June. Melt starts late in the north (Martin in press), where pits were dug (Roy, n.d.).");
+    assert_eq!(shown(&mut c.clean)[6..], [late, MARTIN, ROY, pits]);
+    let mut c = carry(listed(&[MARTIN, ROY]), &with(&BODY.replace("in the north.", "in the north \\citep{atlas}.")));
+    assert_eq!(shown(&mut c.clean)[6..], [MARTIN, ROY, atlas]);
+    // La fiche reçoit sa date : l'entrée aussi, sans se dédoubler.
+    let mut dated = with(&body);
+    let year = dated.bib.iter_mut().find(|r| r.key == "late").unwrap();
+    *year = card("article", "late", &[("author", "Martin, Alex"), ("title", "Late ice"), ("year", "2026"), ("journal", "Annals of Ice")]);
+    let mut c = carry(listed(&[late, MARTIN, pits, ROY]), &dated);
+    assert_eq!(shown(&mut c.tracked)[6..], [&late.replace("in press", "[-in press-][+2026+]"), MARTIN, pits, ROY]);
+}
+
 #[test]
 fn a_list_composed_another_way_is_not_written_in() {
     let theirs = ["[1] A. Martin, C. Roy, Dark ice in the north, Annals of Ice 7 (2019) 101-108.", "[2] C. Roy, Smoke over glaciers, Journal of Snow 7 (2021) 101-108."];

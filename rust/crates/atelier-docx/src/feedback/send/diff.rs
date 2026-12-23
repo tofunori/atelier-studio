@@ -398,7 +398,8 @@ impl Differ<'_, '_> {
         let head = |p: usize| d.said.iter().find(|s| s.para == p && !s.is_end()).map_or(0, |s| s.at.start);
         let tail = |p: usize| d.said.iter().rfind(|s| s.para == p && !s.is_end()).map_or(0, |s| s.at.end);
         let mut out = Vec::new();
-        let mut doubts = Vec::new();
+        // Ce qu'un renvoi d'avant a déjà écrit faute de mieux se redit.
+        let mut doubts = d.doubts.clone();
         let mut last: Option<(usize, usize)> = None;
         for next in same.iter().copied().map(Some).chain([None]) {
             let (j, i) = last.map_or((0, 0), |(j, i)| (j + 1, i + 1));
@@ -417,7 +418,6 @@ impl Differ<'_, '_> {
             let to = next.map_or((paras.end - 1, tail(paras.end - 1)), |(b, _)| (d.said[b].para, d.said[b].at.start));
             let trail = next.filter(|_| last.is_some() || i < t).map_or(String::new(), |(_, t)| d.target[t].before.clone());
             if let Some(change) = self.change(d, same, from, to, i..t, trail) {
-                doubts.extend(d.doubts.iter().filter(|x| d.target[i..t].iter().any(|tok| tok.atom == x.atom)).cloned());
                 doubts.extend(self.released(&d.said[j..b], &d.target[i..t]));
                 out.push(change);
             }

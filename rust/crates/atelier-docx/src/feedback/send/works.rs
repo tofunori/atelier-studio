@@ -86,7 +86,8 @@ pub(super) fn entries(page: &Page, model: &DocModel) -> Vec<Entry> {
             (same || c.is_told(&start, &words)).then_some((same, cited.contains_key(c.r.key.as_str()), !taken.contains(c.r.key.as_str())))
         };
         let best = cards.iter().filter_map(|c| Some((score(c)?, c.r))).max_by_key(|x| x.0).map(|x| x.1);
-        let year = best.and_then(|r| year_in(&text, &r.year)).or_else(|| (1500..2100).filter_map(|y| year_in(&text, &y.to_string())).next()).unwrap_or_default();
+        let dated = |r: &Reference| if r.year.is_empty() { Some(r.dated()).filter(|y| text.contains(y.as_str())) } else { year_in(&text, &r.year) };
+        let year = best.and_then(dated).or_else(|| (1500..2100).filter_map(|y| year_in(&text, &y.to_string())).next()).unwrap_or_default();
         taken.extend(best.map(|r| r.key.as_str()));
         let names = if again { last } else { text.split_once(year.as_str()).map_or("", |t| t.0) };
         out.push(Entry { para, key: best.map(|r| r.key.clone()), names: names.trim_end_matches([' ', '.']).into(), year, again });
@@ -98,22 +99,31 @@ pub(super) fn entries(page: &Page, model: &DocModel) -> Vec<Entry> {
 struct Card<'a> {
     r: &'a Reference,
     doi: Option<String>,
-    family: String,
+    /// Par quoi elle commence : son premier auteur, sinon son titre.
+    opens: String,
     title: Vec<String>,
 }
 
 impl Card<'_> {
     fn new(r: &Reference) -> Card<'_> {
-        let title = words(&plain(&printed(r.field("title").unwrap_or_default()))).into_iter().collect();
-        Card { r, doi: r.doi().map(|d| d.to_lowercase()), family: r.families.first().map(|f| fold(f)).unwrap_or_default(), title }
+        let title = titled(r);
+        Card { r, doi: r.doi().map(|d| d.to_lowercase()), opens: fold(r.families.first().unwrap_or(&title)), title: words(&title).into_iter().collect() }
     }
 
-    /// Cette entrée commence par son auteur et dit son année et son titre.
+    /// Cette entrée commence par son auteur et dit son titre ; son année aussi,
+    /// si toutes deux en ont une.
     fn is_told(&self, start: &str, words: &HashSet<String>) -> bool {
-        let year = |w: &String| !self.r.year.is_empty() && w.strip_prefix(self.r.year.as_str()).is_some_and(|l| l.len() < 2 && l.chars().all(char::is_alphabetic));
+        let lettered = |w: &str| w.len() < 2 && w.chars().all(char::is_alphabetic);
+        let any = |w: &String| w.get(..4).and_then(|y| y.parse().ok()).is_some_and(|y| (1500..2100).contains(&y)) && lettered(&w[4..]);
+        let same = |w: &String| w.strip_prefix(self.r.year.as_str()).is_some_and(lettered);
+        let dated = self.r.year.is_empty() || words.iter().any(same) || !words.iter().any(any);
         let told = self.title.iter().filter(|w| words.contains(*w)).count();
-        !self.family.is_empty() && start.starts_with(&self.family) && !self.title.is_empty() && told * 10 >= self.title.len() * 9 && words.iter().any(year)
+        !self.opens.is_empty() && start.starts_with(&self.opens) && !self.title.is_empty() && told * 10 >= self.title.len() * 9 && dated
     }
+}
+
+fn titled(r: &Reference) -> String {
+    plain(&printed(r.field("title").unwrap_or_default()))
 }
 
 /// Ce que dit une entrée, ses auteurs rétablis, et si un tiret en tient lieu.
@@ -161,7 +171,9 @@ type Rank = (Vec<String>, String, String);
 
 fn rank(r: &Reference, year: &str) -> Rank {
     let names = r.names(if r.field("author").is_some() { "author" } else { "editor" }).0;
-    (names.iter().flat_map(|n| [fold(&n.family), fold(&n.given)]).collect(), year.into(), fold(&plain(&printed(r.field("title").unwrap_or_default()))))
+    let title = fold(&titled(r));
+    let first = if names.is_empty() { vec![title.clone()] } else { names.iter().flat_map(|n| [fold(&n.family), fold(&n.given)]).collect() };
+    (first, year.into(), title)
 }
 
 /// D'après l'entrée seule : « Roy, Camille, and Alex Martin. 2024. »
@@ -230,7 +242,8 @@ pub(super) fn works(page: &Page, script: &Script, voice: &Voice) -> Works {
     missing.sort_by_key(|x| x.1);
     let mut fresh: Vec<Line> = Vec::new();
     for (key, atom) in missing {
-        let (r, (short, year)) = (bib[key], voice.work(key).unwrap_or_default());
+        let r = bib[key];
+        let (short, year) = voice.work(key).unwrap_or_else(|| (titled(r), r.dated()));
         let sound = |e: Edition| e.write(r, &year, false).iter().filter_map(|r| r.latex.as_deref()).all(|l| math::check_latex(l).is_ok());
         if list.edition.is_some_and(sound) {
             fresh.push(Line { rank: rank(r, &year), names: names(r).unwrap_or_default(), says: Says::New(r, year, None) });
@@ -347,7 +360,11 @@ fn tells(edition: &Edition, r: &Reference, year: &str, text: &str) -> bool {
     let field = |names: &[&str]| r.first(names).is_none_or(|v| printed(v).split(|x| x.0.latex.is_some() || x.0.sub || x.0.sup).all(|runs| has(&plain(runs))));
     let page = r.field("pages").map(|p| plain(&printed(p))).unwrap_or_default();
     let doi = r.doi().is_none_or(|d| doi_in(text) == Some(d.to_lowercase()));
-    let dated = if year.is_empty() { !r.year.is_empty() || has("n.d.") } else { year_in(text, year.get(..4).unwrap_or(year)).as_deref() == Some(year) };
+    // Sans année dans la fiche, celle de l'entrée reste.
+    let dated = match year.get(..4).filter(|y| y.parse::<u32>().is_ok()) {
+        Some(number) => year_in(text, number).as_deref() == Some(year),
+        None => year == "n.d." || has(year),
+    };
     has(&edition.authors(r)) && dated && field(&["title"]) && field(&["journal", "journaltitle", "booktitle"]) && field(&["volume"]) && has(page.split(['–', '-']).next().unwrap_or_default()) && doi
 }
 

@@ -55,6 +55,13 @@ impl Reference {
         (all, more)
     }
 
+    /// Son année telle qu'elle s'imprime : « 2024 », « in press » ; « n.d. »
+    /// si la fiche ne la dit pas.
+    pub(super) fn dated(&self) -> String {
+        let said = || self.first(&["year", "date"]).map(|y| plain(&printed(y))).filter(|y| !y.is_empty());
+        if self.year.is_empty() { said().unwrap_or("n.d.".into()) } else { self.year.clone() }
+    }
+
     pub(super) fn doi(&self) -> Option<String> {
         let raw = |name| self.field(name).map(bare_link);
         let doi = raw("doi").or_else(|| raw("url").filter(|u| u.contains("doi.org/10.")))?;
@@ -122,6 +129,8 @@ pub(super) fn printed(value: &str) -> Vec<(RunIn, bool)> {
             }
             Kind::Space => out.push((RunIn { text: " ".into(), ..run }, false)),
             Kind::Word | Kind::Mark => out.push((run, !open.is_empty())),
+            // Une adresse : `\url{…}`.
+            Kind::Ref if !run.is_blank() => out.push((run, true)),
             Kind::Math => match (a.shown.strip_prefix('^'), a.shown.strip_prefix('_')) {
                 (Some(up), _) if plain_script(up) => out.push((RunIn { text: up.into(), sup: true, ..run }, true)),
                 (_, Some(down)) if plain_script(down) => out.push((RunIn { text: down.into(), sub: true, ..run }, true)),
@@ -174,10 +183,17 @@ mod tests {
     fn a_field_reads_as_it_prints() {
         let shown = |v: &str| plain(&printed(v));
         assert_eq!(shown("Snow and Ice: {A} User's Guide, 2002--2023"), "Snow and Ice: A User’s Guide, 2002–2023");
+        assert_eq!(shown("Available at \\url{https://example.org/a\\_b%20c}"), "Available at https://example.org/a_b%20c");
         assert_eq!(shown("M{\\\"u}ller, Wi\\'sniewski, \\v{Z}ak, Ko\\c{c}, {\\'{\\i}}, \\O degaard \\& 5\\% of it"), "Müller, Wiśniewski, Žak, Koç, í, Ødegaard & 5% of it");
         let runs = printed("PM$_{2.5}$ \\emph{in situ}");
         let seen: Vec<(&str, bool, bool)> = runs.iter().map(|(r, _)| (r.text.as_str(), r.sub, r.i)).collect();
         assert_eq!(seen, [("PM", false, false), ("2.5", true, false), (" ", false, false), ("in", false, true), (" ", false, true), ("situ", false, true)]);
+    }
+
+    #[test]
+    fn a_year_can_be_said_in_words() {
+        let dated = |fields: &[(&str, &str)]| work("article", fields).dated();
+        assert_eq!([dated(&[("date", "2024-05")]), dated(&[("year", "{in press}")]), dated(&[])], ["2024", "in press", "n.d."]);
     }
 
     #[test]

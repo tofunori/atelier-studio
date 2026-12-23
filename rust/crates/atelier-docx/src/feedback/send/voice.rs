@@ -471,7 +471,8 @@ impl Citing {
     fn letters(&mut self, tex: &TexText, list: &[Entry]) {
         let mut same: BTreeMap<(String, String), Vec<(bool, String, &str)>> = BTreeMap::new();
         for key in cited(tex).into_keys() {
-            let Some((names, mut year)) = self.work(&tex.bib, key) else { continue };
+            // « in press », « n.d. » n'en portent pas.
+            let Some((names, mut year)) = self.work(&tex.bib, key).filter(|w| w.1.starts_with(|c: char| c.is_ascii_digit())) else { continue };
             let known = self.works.contains_key(key);
             if let Some(e) = list.iter().find(|e| !known && e.key.as_deref() == Some(key) && e.year.get(..4) == year.get(..4)) {
                 year.clone_from(&e.year);
@@ -511,7 +512,7 @@ impl Citing {
         if let Some(known) = self.works.get(key) {
             return Some(known.clone());
         }
-        let r = bib.iter().find(|r| r.key == key && !r.families.is_empty() && !r.year.is_empty())?;
+        let r = bib.iter().find(|r| r.key == key && !r.families.is_empty())?;
         let names = match r.families.as_slice() {
             [one] => one.clone(),
             [first, ..] if r.families.len() >= self.many => format!("{first} et al."),
@@ -519,7 +520,7 @@ impl Citing {
             [first @ .., last] => format!("{}, {} {last}", first.join(", "), self.and),
             [] => return None,
         };
-        Some((names, r.year.clone()))
+        Some((names, r.dated()))
     }
 
     /// Une citation en clair ; à défaut, la clé qu'on ne connaît pas.
@@ -533,8 +534,8 @@ impl Citing {
                 _ => works.push((names, vec![year])),
             }
         }
-        let comma = if self.comma { "," } else { "" };
-        let all = |works: &[(String, Vec<String>)]| works.iter().map(|(names, years)| format!("{names}{comma} {}", years.join(", "))).collect::<Vec<_>>().join("; ");
+        let comma = |years: &[String]| if self.comma || years[0].starts_with("n.d.") { "," } else { "" };
+        let all = |works: &[(String, Vec<String>)]| works.iter().map(|(names, years)| format!("{names}{} {}", comma(years), years.join(", "))).collect::<Vec<_>>().join("; ");
         let lead = if before.is_empty() { String::new() } else { format!("{before} ") };
         let trail = if after.is_empty() { String::new() } else { format!(", {after}") };
         let narrative = || works.iter().map(|(names, years)| format!("{names} ({lead}{}{trail})", years.join(", "))).collect::<Vec<_>>().join("; ");
