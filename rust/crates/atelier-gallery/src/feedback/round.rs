@@ -20,6 +20,7 @@ use atelier_docx::feedback::{self, Edit, Feedback, Sent, key_halves, same_person
 use atelier_docx::identity::clearly_after;
 use atelier_docx::{Docx, DocxError, marks};
 use axum::http::StatusCode;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -83,6 +84,31 @@ pub fn my_names(desk: &Desk) -> Vec<String> {
 /// Les retours inscrits pour ce document.
 pub fn rounds(store: &Map<String, Value>, key: &str) -> Vec<Value> {
     store.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+/// Ce qu'une note est pour la ronde en cours, celle du dernier retour lu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Part {
+    /// À voir, ou réglée par l'auteur depuis : « Suivant » y passe.
+    Walk,
+    /// Le texte y répondait déjà quand ce retour est arrivé.
+    Still,
+    /// Finie avant ce retour, ou fermée par lui.
+    Past,
+}
+
+/// Même règle dans l'éditeur (`partOf`, reviewer_round.ts).
+pub fn part_of(note: &Value, rounds: &[Value]) -> Part {
+    let last = rounds.iter().max_by_key(|r| r["imported"].as_u64());
+    let since = last.and_then(|r| r["imported"].as_u64()).unwrap_or(0);
+    let at = |field: &str| note["review"][field].as_u64();
+    match at("stateAt") {
+        _ if state_of(note) != "done" => Part::Walk,
+        Some(done) if done >= since && at("settledAt") != Some(done) => Part::Walk,
+        None if last.is_some_and(|r| r["rev"] == note["review"]["rev"]) => Part::Still,
+        _ => Part::Past,
+    }
 }
 
 /// Lit un retour et le range dans les notes du document.
@@ -458,7 +484,7 @@ fn others(store: &Map<String, Value>, since: &HashMap<String, bool>) -> Vec<Othe
             edit: is_edit(n),
             open: state_of(n) == "todo",
             touched: is_touched(n),
-            settled: !text(n, "/review/settled").is_empty(),
+            settled: n["review"]["settledAt"].is_u64(),
             resent,
             twin: false,
         })
@@ -474,7 +500,7 @@ fn close(store: &mut Map<String, Value>, others: &[Other], ids: &HashSet<String>
         for note in list.as_array_mut().into_iter().flatten().filter(|n| is_reviewer(n) && wanted.contains(text(n, "/id"))) {
             note["review"]["state"] = json!("done");
             note["review"]["stateAt"] = json!(now);
-            note["review"]["settled"] = json!("renvoi");
+            note["review"]["settledAt"] = json!(now);
             n += 1;
         }
     }
@@ -530,6 +556,10 @@ mod tests {
 
     fn known(desk: &Desk) -> Vec<Value> {
         rounds(&store(desk), &desk.rounds_key())
+    }
+
+    fn part(desk: &Desk, comment: &str) -> Part {
+        part_of(&one(desk, comment), &known(desk))
     }
 
     /// La copie envoyée, rangée à côté du projet.
@@ -644,7 +674,7 @@ mod tests {
         assert_eq!(done.woven, Woven { added: 1, settled: 4, ..Woven::default() });
         assert_eq!(in_state(&desk, "todo"), ["Show it."]);
         assert_eq!(in_state(&desk, "agenda"), ["Cite someone."]);
-        assert_eq!(one(&desk, VERY)["review"]["settled"], "renvoi");
+        assert_eq!(part(&desk, VERY), Part::Past);
 
         // Rouverte, elle le reste.
         touch(&desk, VERY, |n| {
@@ -653,6 +683,35 @@ mod tests {
         });
         receive(&desk, "Article_v2_CR.docx", &second).unwrap();
         assert_eq!(in_state(&desk, "todo"), [VERY, "Show it."]);
+        let settled = one(&desk, VERY)["review"]["settledAt"].as_u64().unwrap();
+        touch(&desk, VERY, |n| {
+            n["review"]["state"] = json!("done");
+            n["review"]["stateAt"] = json!(settled + 1);
+        });
+        assert_eq!(part(&desk, VERY), Part::Walk, "réglée par l'auteur, cette fois");
+    }
+
+    #[test]
+    fn a_round_is_what_it_brings_and_what_is_left() {
+        let (dir, desk) = desk();
+        send(dir.path(), "Article.docx", &sent(), "2026-12-16T15:00:00Z");
+        std::fs::write(&desk.root, TEX.replace("starts late", "starts very late")).unwrap();
+        receive(&desk, "Article_CR.docx", &returned()).unwrap();
+        let parts = || ["Which summers?", HIDES, VERY].map(|c| part(&desk, c));
+        assert_eq!(parts(), [Part::Walk, Part::Walk, Part::Still], "déjà dans le texte");
+        let now = known(&desk)[0]["imported"].clone();
+        touch(&desk, HIDES, |n| {
+            n["review"]["state"] = json!("done");
+            n["review"]["stateAt"] = now.clone();
+        });
+        assert_eq!(parts(), [Part::Walk, Part::Walk, Part::Still], "réglée pendant la ronde");
+
+        let mut second = Word { saved_at: "2026-12-27T15:00:00Z", ..returned() };
+        second.paras[3] = under(&[2], "The model converges in every zone.");
+        second.said.push((2, "Camille Roy", "2026-12-27T10:00:00Z", "How fast?", None));
+        receive(&desk, "Article_CR2.docx", &second).unwrap();
+        assert_eq!(parts(), [Part::Walk, Part::Past, Part::Past]);
+        assert_eq!(part(&desk, "How fast?"), Part::Walk);
     }
 
     #[test]

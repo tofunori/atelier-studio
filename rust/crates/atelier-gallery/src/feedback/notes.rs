@@ -160,7 +160,7 @@ pub fn mark_of(note: &Value) -> String {
 /// Ce que l'auteur ou l'agent font d'une note : le champ de `review` qui date
 /// le geste, et ce qu'il écrit.
 const GESTURES: [(&str, &[&str]); 5] = [
-    ("/stateAt", &["state", "stateAt", "settled"]),
+    ("/stateAt", &["state", "stateAt", "settledAt"]),
     ("/chatAt", &["chatAt"]),
     ("/refused", &["refused"]),
     ("/accepted", &["accepted"]),

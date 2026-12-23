@@ -38,7 +38,7 @@ mod samples;
 mod sent;
 
 use desk::{Desk, NOTES, ROUNDS, Refusal};
-use round::{Against, Ask, Received};
+use round::{Against, Ask, Part, Received, part_of};
 
 /// Valeur de `by` des notes du relecteur.
 pub const REVIEWER_BY: &str = "reviewer";
@@ -100,13 +100,13 @@ fn safe_name(name: &str) -> String {
 
 /// Les retours du document et l'état de chacune de leurs notes, tous fichiers
 /// confondus, dans l'ordre de lecture : avancement et ordre du jour du
-/// panneau.
+/// panneau. Les comptes sont ceux de la ronde en cours.
 pub fn status_of(store: &Map<String, Value>, root_key: &str) -> Value {
-    let row = |(i, (path, note)): (usize, (String, Value))| {
+    let rounds = round::rounds(store, root_key);
+    let row = |(path, note): (String, Value)| {
         let review = &note["review"];
         let dated = |field: &str| review[field].as_u64().unwrap_or(0) > 0;
         json!({
-            "n": i + 1,
             "path": path,
             "id": note["id"],
             "number": note["number"],
@@ -115,6 +115,7 @@ pub fn status_of(store: &Map<String, Value>, root_key: &str) -> Value {
             "author": note["author"],
             "text": note["text"],
             "state": state_of(&note),
+            "part": part_of(&note, &rounds),
             "kind": review["kind"],
             "edit": review["edit"]["status"],
             "refused": dated("refused"),
@@ -128,9 +129,9 @@ pub fn status_of(store: &Map<String, Value>, root_key: &str) -> Value {
             "chat": !review["chatAt"].is_null(),
         })
     };
-    let notes: Vec<Value> = ordered(store, root_key).into_iter().enumerate().map(row).collect();
+    let notes: Vec<Value> = ordered(store, root_key).into_iter().map(row).collect();
     // Ses retouches de texte se comptent à part (« Ses modifications »).
-    let (edits, comments): (Vec<&Value>, Vec<&Value>) = notes.iter().partition(|n| n["kind"] == "edit");
+    let (edits, comments): (Vec<&Value>, Vec<&Value>) = notes.iter().filter(|n| n["part"] != "past").partition(|n| n["kind"] == "edit");
     let of = |list: &[&Value], wanted: &dyn Fn(&Value) -> bool| list.iter().filter(|n| wanted(n)).count();
     let todo = |n: &Value| n["state"] == "todo";
     let counts = json!({
@@ -150,7 +151,7 @@ pub fn status_of(store: &Map<String, Value>, root_key: &str) -> Value {
         // Passages retouchés depuis son retour que Claude n'a pas encore jugés.
         "unassessed": of(&comments, &|n| todo(n) && n["fit"] == "changed" && n["assessed"] == false),
     });
-    json!({"ok": true, "rounds": round::rounds(store, root_key), "notes": notes, "counts": counts})
+    json!({"ok": true, "rounds": rounds, "notes": notes, "counts": counts})
 }
 
 /// Le document ouvert dans l'éditeur, par le fichier qu'il montre.
@@ -416,26 +417,22 @@ pub fn next_of(
     at: &str,
     mode: &str,
 ) -> Value {
-    // Ses retouches (`edit`) et ses commentaires se parcourent séparément.
+    let rounds = round::rounds(store, root_key);
     let all = ordered(store, root_key);
-    let edits = match all
-        .iter()
-        .find(|(_, n)| !at.is_empty() && n.get("id").and_then(Value::as_str) == Some(at))
-    {
-        Some((_, n)) => is_edit(n),
-        None => mode == "edit",
-    };
-    let list: Vec<(String, Value)> = all
-        .into_iter()
-        .filter(|(_, n)| is_edit(n) == edits)
-        .collect();
-    let total = list.len();
     let id_of = |note: &Value| {
         note.get("id")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string()
     };
+    let asked = all.iter().find(|(_, n)| !at.is_empty() && id_of(n) == at);
+    // Ses retouches (`edit`) et ses commentaires se parcourent séparément.
+    let edits = asked.map_or(mode == "edit", |(_, n)| is_edit(n));
+    // Le compte est celui de la ronde en cours, sauf pour une note d'avant.
+    let walked = |n: &Value| part_of(n, &rounds) == Part::Walk;
+    let past = asked.is_some_and(|(_, n)| !walked(n));
+    let list: Vec<&(String, Value)> = all.iter().filter(|(_, n)| is_edit(n) == edits && (past || walked(n))).collect();
+    let total = list.len();
     if !at.is_empty() {
         return match list.iter().position(|(_, note)| id_of(note) == at) {
             Some(i) => {
@@ -851,9 +848,8 @@ mod tests {
         assert_eq!(status["counts"]["done"], 1);
         assert_eq!(first["review"]["state"], "done");
         assert_eq!(status["counts"]["edits"], json!({"total": 2, "apply": 2, "changed": 0, "done": 0, "todo": 2}));
-        // numérotées d'un bout à l'autre du document
-        let numbers: Vec<u64> = status["notes"].as_array().unwrap().iter().filter_map(|n| n["n"].as_u64()).collect();
-        assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7]);
+        let still: Vec<&Value> = status["notes"].as_array().unwrap().iter().filter(|n| n["part"] == "still").map(|n| &n["id"]).collect();
+        assert_eq!(still, [&first["id"]]);
         // réimporter n'ajoute rien
         let (again, _) = run(root, &main, "revCK.docx", fixture_docx()).unwrap();
         assert_eq!((again.woven.added, again.woven.known), (0, 7));
@@ -1002,13 +998,13 @@ mod tests {
 
         let first = next_of(&store, &key, "", "", "");
         assert_eq!(first["note"]["n"], 1);
-        assert_eq!(first["note"]["total"], 5);
-        // Thierry a déjà répondu à l'un d'eux dans Word.
+        // Thierry a déjà répondu au cinquième dans Word.
+        assert_eq!(first["note"]["total"], 4);
         assert_eq!(first["remaining"], 4);
         let first_id = first["note"]["id"].as_str().unwrap().to_string();
         let first_file = first["note"]["path"].as_str().unwrap().to_string();
         let second = next_of(&store, &key, &first_id, "", "");
-        assert_eq!(second["note"]["n"], 3);
+        assert_eq!(second["note"]["n"], 2);
         assert_eq!(second["remaining"], 3);
         // `at` rend le commentaire demandé, quel que soit son état
         assert_eq!(
@@ -1058,7 +1054,7 @@ mod tests {
             .unwrap()
             .push(json!({"id": "c1", "by": "user", "text": "x", "comment": "à moi"}));
         assert!(set_state(&mut store, &key, &methods, "c1", Some("done"), false).is_err());
-        assert_eq!(next_of(&store, &key, "", "", "")["note"]["n"], 3);
+        assert_eq!(next_of(&store, &key, "", "", "")["note"]["n"], 2);
         assert_eq!(next_of(&store, &key, "", "", "")["remaining"], 3);
 
         // L'agent en juge un déjà réglé : « open » le saute, « likely » ne voit que lui
@@ -1074,7 +1070,7 @@ mod tests {
             .unwrap();
         note["review"]["likely"] =
             json!({"settled": true, "reason": "la phrase dit maintenant 70°"});
-        assert_eq!(next_of(&store, &key, "", "", "open")["note"]["n"], 4);
+        assert_eq!(next_of(&store, &key, "", "", "open")["note"]["n"], 3);
         let only = next_of(&store, &key, "", "", "likely");
         assert_eq!(only["note"]["id"], likely_id.as_str());
         assert_eq!(only["remaining"], 1);
