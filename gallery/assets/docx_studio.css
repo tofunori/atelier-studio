@@ -388,6 +388,8 @@ body.d-follow #paper [data-link]{cursor:pointer}
 .chip.eq .katex{font-family:inherit;font-size:1.05em;line-height:1.2;color:inherit}
 .chip.eq .katex .mathnormal{font-family:inherit;font-style:italic}
 .chip.eq .katex .mathrm{font-family:inherit}
+/* Des lettres qui se suivent sont des variables : ni ligature, ni crénage. */
+.chip.eq .katex :is(.mathnormal,.mathrm){font-kerning:none;font-variant-ligatures:none}
 .chip.eq .katex-display{margin:0}
 .chip.eq.raw{font:400 .8em/1.5 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);color:var(--text-muted)}
 /* Ajout et suppression en suivi : le soulignement et le trait ne

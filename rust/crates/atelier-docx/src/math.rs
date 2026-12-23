@@ -14,10 +14,10 @@ use roxmltree::Node;
 
 /// Lettres grecques et symboles : Unicode (OMML) ↔ commande LaTeX.
 const SYMBOLS: &[(&str, &str)] = &[
-    ("α", "alpha"), ("β", "beta"), ("γ", "gamma"), ("δ", "delta"), ("ε", "epsilon"), ("ϵ", "varepsilon"),
+    ("α", "alpha"), ("β", "beta"), ("γ", "gamma"), ("δ", "delta"), ("ε", "varepsilon"), ("ϵ", "epsilon"),
     ("ζ", "zeta"), ("η", "eta"), ("θ", "theta"), ("ϑ", "vartheta"), ("ι", "iota"), ("κ", "kappa"),
     ("λ", "lambda"), ("μ", "mu"), ("ν", "nu"), ("ξ", "xi"), ("π", "pi"), ("ρ", "rho"), ("σ", "sigma"),
-    ("τ", "tau"), ("υ", "upsilon"), ("φ", "phi"), ("ϕ", "varphi"), ("χ", "chi"), ("ψ", "psi"), ("ω", "omega"),
+    ("τ", "tau"), ("υ", "upsilon"), ("φ", "varphi"), ("ϕ", "phi"), ("χ", "chi"), ("ψ", "psi"), ("ω", "omega"),
     ("Γ", "Gamma"), ("Δ", "Delta"), ("Θ", "Theta"), ("Λ", "Lambda"), ("Ξ", "Xi"), ("Π", "Pi"), ("Σ", "Sigma"),
     ("Υ", "Upsilon"), ("Φ", "Phi"), ("Ψ", "Psi"), ("Ω", "Omega"),
     ("∞", "infty"), ("∂", "partial"), ("∇", "nabla"), ("±", "pm"), ("∓", "mp"), ("×", "times"), ("÷", "div"),
@@ -47,7 +47,7 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 /// Commandes de mise en page sans équivalent dans l'OMML : ignorées.
 const IGNORED: &[&str] = &[
-    "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", "limits", "nolimits", "mathstrut", "middle",
+    "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", "mathstrut", "middle",
     "big", "Big", "bigg", "Bigg", "bigl", "Bigl", "biggl", "Biggl", "bigr", "Bigr", "biggr", "Biggr", "bigm", "Bigm", "biggm", "Biggm",
 ];
 /// Commandes dont l'argument est de la prose : ses blancs comptent.
@@ -61,7 +61,7 @@ const ALPHABETS: &[(&str, &str, &str)] = &[
 const COMMANDS: &[(&str, usize)] = &[
     ("frac", 2), ("dfrac", 2), ("tfrac", 2), ("binom", 2), ("underset", 2), ("overset", 2), ("stackrel", 2), ("sqrt", 1),
     ("boldsymbol", 1), ("bm", 1), ("mathit", 1), ("operatorname*", 1), ("overline", 1), ("underline", 1), ("overbrace", 1), ("underbrace", 1),
-    ("left", 0), ("right", 0), ("quad", 0), ("qquad", 0), ("begin", 0), ("end", 0),
+    ("left", 0), ("right", 0), ("quad", 0), ("qquad", 0), ("begin", 0), ("end", 0), ("limits", 0), ("nolimits", 0),
 ];
 const ENVS: &[&str] = &["matrix", "pmatrix", "bmatrix", "vmatrix", "smallmatrix", "aligned", "align", "split", "gathered", "gather", "cases"];
 const FUNCS: &[&str] = &["sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "log", "ln", "exp", "lim", "max", "min", "sup", "inf", "det", "arg"];
@@ -108,7 +108,9 @@ fn sign_to_latex(c: char) -> String {
         '°' => "^{\\circ}".into(),
         'µ' => "\\mu ".into(),
         '∆' => "\\Delta ".into(),
-        '\u{2009}' => "\\,".into(),
+        '\u{2006}' | '\u{2009}' => "\\,".into(),
+        '\u{205F}' => "\\:".into(),
+        '\u{2004}' | '\u{2005}' => "\\;".into(),
         '\u{2001}' | '\u{2003}' => "\\quad ".into(),
         '\u{a0}' => "~".into(),
         // Tient la place d'une base absente (« m⁻² »).
@@ -225,20 +227,19 @@ fn one_group(s: &str) -> bool {
     false
 }
 
-/// Une base, son indice, son exposant ; des primes se collent à la base.
+/// Une base, son indice, son exposant ; des primes se collent à la base, ou à
+/// l'exposant qui les suit : `T'_{s}`, `T_{s}'^{2}`.
 fn scripted_latex(base: &str, sub: Option<&str>, sup: Option<&str>) -> String {
-    let mut out = atom(base);
-    let primes = sup.filter(|s| !s.is_empty() && s.chars().all(|c| c == '\''));
-    out.push_str(primes.unwrap_or(""));
-    if let Some(sub) = sub {
-        out.push_str(&format!("_{{{sub}}}"));
+    let base = atom(base);
+    let sub = sub.map(|sub| format!("_{{{sub}}}")).unwrap_or_default();
+    let Some(sup) = sup else { return base + &sub };
+    let (primes, sup) = sup.split_at(sup.len() - sup.trim_start_matches('\'').len());
+    if sup.is_empty() && !primes.is_empty() {
+        return base + primes + &sub;
     }
-    if let Some(sup) = sup.filter(|_| primes.is_none()) {
-        // Un « ° » mis en exposant n'y monte qu'une fois.
-        let sup = if sup == "^{\\circ}" { "\\circ" } else { sup };
-        out.push_str(&format!("^{{{sup}}}"));
-    }
-    out
+    // Un « ° » mis en exposant n'y monte qu'une fois.
+    let sup = if sup == "^{\\circ}" { "\\circ" } else { sup };
+    format!("{base}{sub}{primes}^{{{sup}}}")
 }
 
 fn arg(n: Option<Node>) -> String {
@@ -327,6 +328,9 @@ fn elem(n: Node) -> String {
             if let Some((over, under)) = choice(n).filter(|_| beg == "(" && end == ")") {
                 return format!("\\binom{{{over}}}{{{under}}}");
             }
+            if let Some(lines) = conditions(n).filter(|_| beg == "{" && end.is_empty()) {
+                return format!("\\begin{{cases}}{}\\end{{cases}}", lines.join(" \\\\ "));
+            }
             let parts: Vec<String> = n.children().filter(|c| is_m(*c, "e")).map(seq).collect();
             let delim = |c: &str| match c {
                 "" => ".".to_string(),
@@ -345,6 +349,12 @@ fn elem(n: Node) -> String {
             let chr = val(pr, "chr").unwrap_or_else(|| "∫".into());
             let cmd = NARY.iter().find(|(u, _)| *u == chr).map(|(_, c)| format!("\\{c}")).unwrap_or_else(|| sym_to_latex(&chr));
             let mut s = cmd;
+            // Leur place, quand ce n'est pas celle que LaTeX leur donne.
+            match val(pr, "limLoc").as_deref() {
+                Some("undOvr") if s.ends_with("int") => s.push_str("\\limits"),
+                Some("subSup") if !s.ends_with("int") => s.push_str("\\nolimits"),
+                _ => {}
+            }
             let hidden = |k: &str| val(pr, k).is_some_and(|v| v == "1" || v == "on" || v == "true");
             let sub = part("sub");
             let sup = part("sup");
@@ -358,7 +368,11 @@ fn elem(n: Node) -> String {
         }
         "func" => {
             let name = part("fName");
-            let name = if name.starts_with('\\') { name.replacen("\\mathrm{", "\\operatorname{", 1) } else { format!("\\operatorname{{{name}}}") };
+            let name = match name.strip_prefix("\\mathrm{") {
+                Some(rest) => format!("\\operatorname{{{rest}"),
+                None if name.starts_with('\\') => name,
+                None => format!("\\operatorname{{{name}}}"),
+            };
             let e = part("e");
             // D'un seul tenant, l'argument se passe d'accolades : `\log x_{i}`.
             let mut parser = Parser { toks: tokenize(&e), i: 0 };
@@ -389,6 +403,8 @@ fn elem(n: Node) -> String {
                 format!("\\{brace}{{{e}}}")
             } else if e.starts_with(&format!("\\{brace}{{")) || under && e.strip_prefix('\\').is_some_and(|f| LIMITS.contains(&f)) {
                 format!("{e}{mark}{{{lim}}}")
+            } else if let Some(name) = e.strip_prefix("\\mathrm{").and_then(|e| e.strip_suffix('}')).filter(|n| under && n.chars().all(char::is_alphabetic)) {
+                format!("\\operatorname*{{{name}}}_{{{lim}}}")
             } else {
                 format!("\\{}{{{lim}}}{{{e}}}", if under { "underset" } else { "overset" })
             }
@@ -398,9 +414,10 @@ fn elem(n: Node) -> String {
             format!("\\begin{{matrix}}{}\\end{{matrix}}", rows.join(" \\\\ "))
         }
         "eqArr" => {
-            // « & » marque l'alignement des lignes, comme en LaTeX.
+            // « & » marque l'alignement des lignes, comme en LaTeX ; sans lui, elles se centrent.
             let rows: Vec<String> = n.children().filter(|c| is_m(*c, "e")).map(|e| seq(e).replace("\\&", "&")).collect();
-            format!("\\begin{{aligned}}{}\\end{{aligned}}", rows.join(" \\\\ "))
+            let env = if rows.iter().any(|r| r.contains('&')) { "aligned" } else { "gathered" };
+            format!("\\begin{{{env}}}{}\\end{{{env}}}", rows.join(" \\\\ "))
         }
         "oMath" | "e" | "box" | "borderBox" | "phant" | "num" | "den" | "sub" | "sup" | "deg" | "lim" | "fName" => seq(n),
         "oMathPara" => n.children().filter(|c| is_m(*c, "oMath")).map(seq).collect::<Vec<_>>().join(" \\\\ "),
@@ -409,14 +426,29 @@ fn elem(n: Node) -> String {
     }
 }
 
-/// Le dessus et le dessous d'une fraction sans barre, seule entre ses
-/// parenthèses : un coefficient binomial.
-fn choice(d: Node) -> Option<(String, String)> {
+/// Ce qui est seul entre des parenthèses, si c'est un `m:name`.
+fn alone_in<'a, 'i>(d: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     let mut parts = d.children().filter(|c| is_m(*c, "e"));
     let (e, None) = (parts.next()?, parts.next()) else { return None };
     let mut inside = e.children().filter(|c| c.is_element() && !is_m(*c, "ctrlPr"));
-    let (f, None) = (inside.next()?, inside.next()) else { return None };
-    (is_m(f, "f") && val(child(f, "fPr"), "type").as_deref() == Some("noBar")).then(|| (arg(child(f, "num")), arg(child(f, "den"))))
+    let (only, None) = (inside.next()?, inside.next()) else { return None };
+    is_m(only, name).then_some(only)
+}
+
+/// Le dessus et le dessous d'une fraction sans barre, seule entre ses
+/// parenthèses : un coefficient binomial.
+fn choice(d: Node) -> Option<(String, String)> {
+    let f = alone_in(d, "f").filter(|f| val(child(*f, "fPr"), "type").as_deref() == Some("noBar"))?;
+    Some((arg(child(f, "num")), arg(child(f, "den"))))
+}
+
+/// Les lignes que tient une accolade ouvrante seule : une valeur, sa condition.
+fn conditions(d: Node) -> Option<Vec<String>> {
+    alone_in(d, "eqArr")?.children().filter(|c| is_m(*c, "e")).map(|e| {
+        let line = seq(e);
+        let cells: Vec<&str> = line.split("\\&").map(|c| c.trim().trim_end_matches("\\quad").trim_end()).collect();
+        (cells.len() < 3).then(|| cells.join(" & "))
+    }).collect()
 }
 
 /// Version d'une équation qui porte des suivis : telle qu'elle est
@@ -599,7 +631,9 @@ fn tokenize(s: &str) -> Vec<Tok> {
                         Tok::Row
                     }
                     Some(',') => Tok::Ch('\u{2009}'),
-                    Some(';' | ':' | ' ') => Tok::Ch(' '),
+                    Some(':') => Tok::Ch('\u{205F}'),
+                    Some(';') => Tok::Ch('\u{2005}'),
+                    Some(' ') => Tok::Ch(if prose > 0 { ' ' } else { '\u{a0}' }),
                     Some('|') => Tok::Ch('‖'),
                     Some('!') | None => continue,
                     Some(o) => Tok::Ch(o),
@@ -759,9 +793,20 @@ impl Parser {
                 found.sup = Some(self.group());
             } else if self.next_if(&Tok::Ch('\'')) {
                 found.primes.push('′');
+            } else if self.bounds().is_some() {
+                self.i += 1;
             } else {
                 return found;
             }
+        }
+    }
+
+    /// Où `\limits` et `\nolimits` mettent les bornes d'une somme.
+    fn bounds(&self) -> Option<&'static str> {
+        match self.peek() {
+            Some(Tok::Cmd(c)) if c == "limits" => Some("undOvr"),
+            Some(Tok::Cmd(c)) if c == "nolimits" => Some("subSup"),
+            _ => None,
         }
     }
 
@@ -877,11 +922,12 @@ impl Parser {
             return r(u);
         }
         if let Some((u, _)) = NARY.iter().find(|(_, cmd)| *cmd == c) {
+            let bounds = self.bounds().map(|at| format!(r#"<m:limLoc m:val="{at}"/>"#)).unwrap_or_default();
             let (sub, sup) = self.scripts().split();
             let e = self.operand();
             let hide = |v: &Option<String>, k: &str| if v.is_none() { format!(r#"<m:{k} m:val="1"/>"#) } else { String::new() };
             return format!(
-                r#"<m:nary><m:naryPr><m:chr m:val="{u}"/>{}{}</m:naryPr><m:sub>{}</m:sub><m:sup>{}</m:sup><m:e>{e}</m:e></m:nary>"#,
+                r#"<m:nary><m:naryPr><m:chr m:val="{u}"/>{bounds}{}{}</m:naryPr><m:sub>{}</m:sub><m:sup>{}</m:sup><m:e>{e}</m:e></m:nary>"#,
                 hide(&sub, "subHide"),
                 hide(&sup, "supHide"),
                 sub.clone().unwrap_or_default(),
@@ -892,10 +938,11 @@ impl Parser {
             let e = self.group();
             return format!(r#"<m:acc><m:accPr><m:chr m:val="{u}"/></m:accPr><m:e>{e}</m:e></m:acc>"#);
         }
-        if FUNCS.contains(&c) {
-            let name = dress(&r(c), "", "p");
+        let named = c.starts_with("operatorname");
+        if named || FUNCS.contains(&c) {
+            let name = dress(&if named { self.group() } else { r(c) }, "", "p");
             let Scripts { primes, mut sub, sup } = self.scripts();
-            let name = match sub.take_if(|_| LIMITS.contains(&c)) {
+            let name = match sub.take_if(|_| c.ends_with('*') || LIMITS.contains(&c)) {
                 Some(lim) => format!("<m:limLow><m:e>{name}</m:e><m:lim>{lim}</m:lim></m:limLow>"),
                 None => name,
             };
@@ -914,10 +961,6 @@ impl Parser {
         match c {
             "mathit" => self.group(),
             "boldsymbol" | "bm" => bold(&self.group()),
-            "operatorname*" => {
-                let name = dress(&self.group(), "", "p");
-                if self.next_if(&Tok::Sub) { format!("<m:limLow><m:e>{name}</m:e><m:lim>{}</m:lim></m:limLow>", self.group()) } else { name }
-            }
             "frac" | "dfrac" | "tfrac" => {
                 let num = self.group();
                 let den = self.group();
@@ -966,6 +1009,7 @@ impl Parser {
             "quad" => r("\u{2003}"),
             "qquad" => r("\u{2003}\u{2003}"),
             "begin" => self.environment(),
+            "limits" | "nolimits" => String::new(),
             other => r(&format!("\\{other}")),
         }
     }
@@ -1259,8 +1303,45 @@ mod tests {
             (r"10^{-3}", r"10^{-3}"),
             (r"20^\circ", r"20^{\circ}"),
             (r"\begin{aligned} a &= b \\[2pt] c &= d \end{aligned}", r"\begin{aligned}a&=b \\ c&=d\end{aligned}"),
+            (r"\begin{gathered} a \\ b \end{gathered}", r"\begin{gathered}a \\ b\end{gathered}"),
+            (r"\begin{cases} 0 & x<0 \\ 1 & x \ge 0 \end{cases}", r"\begin{cases}0 & x<0 \\ 1 & x\geq 0\end{cases}"),
+            (r"T'_s^2", r"T_{s}'^{2}"),
+            (r"a\,b\:c\;d\ e", r"a\,b\:c\;d~e"),
+            (r"\operatorname*{argmin}_\theta f", r"\operatorname*{argmin}_{\theta} f"),
+            // Des bornes ne disent leur place que si ce n'est pas celle de LaTeX.
+            (r"\sum\limits_{i} x", r"\sum_{i} x"),
+            (r"\sum\nolimits_{i} x", r"\sum\nolimits_{i} x"),
+            (r"\int\limits_0^1 f", r"\int\limits_{0}^{1} f"),
+            // Les lettres grecques sont celles que LaTeX imprime.
+            (r"\varepsilon\phi", r"\varepsilon \phi"),
         ] {
             assert_eq!(latex_of(&from_latex(src)), read, "{src}");
+        }
+    }
+
+    /// Le panneau écrit les équations avec les mêmes tables (docx_math.ts) : une
+    /// seule fixture les tient toutes deux.
+    #[test]
+    fn le_panneau_ecrit_le_latex_que_la_base_lit() {
+        let shared: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/equations.json")).unwrap();
+        let signs = shared["signes"].as_object().unwrap();
+        for (name, sign) in signs {
+            assert_eq!(symbol(name), sign.as_str(), "\\{name}");
+        }
+        // « \circ » seul se lit de deux façons, un degré ou un rond.
+        let known: Vec<&str> = SYMBOLS.iter().chain(ALIASES).map(|(_, c)| *c).filter(|c| *c != "circ" && !c.contains('{')).collect();
+        assert_eq!(known.iter().filter(|c| !signs.contains_key(**c)).collect::<Vec<_>>(), Vec::<&&str>::new());
+
+        let commands: Vec<&str> = shared["commandes"].as_array().unwrap().iter().filter_map(|c| c.as_str()).collect();
+        assert_eq!(commands.iter().filter(|c| arity(c).is_none() && !IGNORED.contains(c)).collect::<Vec<_>>(), Vec::<&&str>::new());
+        let ours = NARY.iter().chain(ACCENTS).map(|(_, c)| *c).chain(PROSE.iter().chain(FUNCS).chain(IGNORED).copied()).chain(ALPHABETS.iter().map(|(c, ..)| *c));
+        assert_eq!(ours.filter(|c| !commands.contains(c)).collect::<Vec<_>>(), Vec::<&str>::new());
+
+        let read = |latex: &str| lines_from_latex(latex).unwrap().iter().map(|l| latex_of(l)).collect::<Vec<_>>();
+        for pair in shared["formes"].as_array().unwrap() {
+            let (typed, page) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
+            check_latex(page).unwrap_or_else(|e| panic!("{page} : {e}"));
+            assert_eq!(read(page), read(typed), "{typed}");
         }
     }
 
@@ -1287,6 +1368,8 @@ mod tests {
         assert!(from_latex(r"\sum\limits_{i} x").contains(r#"<m:sub><m:r><m:t>i</m:t></m:r></m:sub>"#));
         assert!(from_latex(r"\log_{10} x").contains("<m:sub><m:r><m:t>10</m:t></m:r></m:sub></m:sSub></m:fName>"));
         assert!(from_latex(r"\max_{i} x").contains("<m:fName><m:limLow>"));
+        assert!(from_latex(r"\operatorname*{argmin}_{i} x").contains("<m:fName><m:limLow>"));
+        assert_eq!(text_of(&from_latex(r"\varepsilon\epsilon\varphi\phi")), "εϵφϕ");
         assert!(from_latex(r"2 \times 10^{-3}").contains("<m:sSup><m:e><m:r><m:t>10</m:t></m:r></m:e><m:sup><m:r><m:t>−3</m:t></m:r></m:sup></m:sSup>"));
     }
 

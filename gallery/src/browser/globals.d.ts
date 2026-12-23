@@ -12,6 +12,7 @@ declare global {
   var AtelierDocxTableMouse: import('./docx_table_mouse').DocxTableMouseApi;
   var AtelierDocxPictures: import('./docx_pictures').DocxPicturesApi;
   var AtelierDocxRuler: import('./docx_ruler').DocxRulerApi;
+  var AtelierDocxMath: import('./docx_math').DocxMathApi;
   var AtelierPdfPassage: import('./pdf_passage').AtelierPdfPassageApi;
   var AtelierPdfReading: import('./pdf_reading').AtelierPdfReadingApi;
   var AtelierPdfSelection: import('./pdf_selection').AtelierPdfSelectionApi;

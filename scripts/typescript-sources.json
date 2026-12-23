@@ -113,6 +113,10 @@
       "output": "gallery/assets/docx_ruler.js"
     },
     {
+      "source": "gallery/src/browser/docx_math.ts",
+      "output": "gallery/assets/docx_math.js"
+    },
+    {
       "source": "gallery/src/browser/docx_studio.ts",
       "output": "gallery/assets/docx_studio.js"
     }
