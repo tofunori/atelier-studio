@@ -346,21 +346,17 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 
 ### `gallery/tests/e2e/docx_studio.spec.ts` — « ResizeObserver loop completed with undelivered notifications. » (projet `webkit-docx`)
 
-- **Vu** : run 51336393471 (main 9de167e, « en séance, les gestes reviennent en
-  delta et le fichier s'écrit d'un coup ») et run 51376823258 (PR #305, « ce
-  qu'on tape pendant qu'un geste attend le serveur se fait à son tour, sans figer
-  la page »), le 2026-12-23. Tout essai qui vérifie qu'aucune erreur n'est
-  survenue peut tomber dessus.
-- **Symptôme** : tous les gestes de l'essai réussissent ; seul ce message reste
-  dans la liste des erreurs. Safari le lance quand un élément surveillé change de
-  taille entre deux annonces de la même image ; l'annonce part à l'image d'après.
-- **Ce qui est écarté** : aucun des observateurs du Word ne change une taille sur
-  le moment, ils attendent tous l'image suivante. Aucun cas dans WebKitGTK 2.52.6
-  (87 ouvertures suivies de frappe, dont 75 sous charge) ni dans Chromium, barres
-  de défilement visibles (les 69 essais du fichier, plus 60 passages de ces deux
-  essais avec 8 workers).
-- **Statut** : ouvert. Le message ne dit pas quel élément a changé. Depuis le
-  2026-12-23, l'essai le nomme : une seconde erreur « Taille en retard : … » donne
-  l'élément, son ancienne taille et la nouvelle (`nameLateSizes`). La prochaine
-  occurrence donnera la cause.
-- **Propriétaire** : Thierry (proposé). **Échéance** : 2027-01-31.
+- **Vu** : le 2026-12-23, sur trois essais différents : run 51336393471 (main
+  9de167e, « en séance, les gestes reviennent en delta… »), runs 51376823258 (« ce
+  qu'on tape pendant qu'un geste attend le serveur… ») et 51388970389 (« la frappe,
+  Entrée et le retour arrière… ») de la PR #305.
+- **Symptôme** : tous les gestes réussissent ; seul ce message reste dans la liste
+  des erreurs.
+- **Cause** (la page, dans WebKit) : la réponse du serveur est parfois traitée au
+  milieu d'une mise en page, et le pied passe alors de « Enregistrement… » à
+  « Enregistré ». Au run 51388970389, l'essai a nommé l'élément : `ftSave`, de 88,8
+  à 69,4 px. Détail : `docs/PIEGES_CONNUS.md` §24.
+- **Statut** : corrigé le 2026-12-23. `api()` traite chaque réponse dans une tâche
+  neuve. Preuve, avec l'essai neuf qui rend chaque réponse au mauvais moment, dans
+  Chromium : 6 échecs sur 6 avant, le même élément et les mêmes tailles, 0 sur 40
+  après avec 8 workers. Pas rejoué sur macOS avant la CI.

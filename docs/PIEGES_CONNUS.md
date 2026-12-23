@@ -636,6 +636,24 @@ chaque mise à l'échelle : 13 clics sur 60 y étaient perdus.
 Verrouillé par `gallery/tests/e2e/docx_studio.spec.ts` et
 `gallery/tests/unit/docx_versions.test.mts`.
 
+## 24. WebKit peut traiter la réponse du serveur au milieu d'une mise en page
+
+Quand une réponse arrive juste avant une image où rien d'autre n'attend, la suite
+d'un `await fetch` peut tourner entre deux annonces de `ResizeObserver`. Ce
+qu'elle change alors dans la page est annoncé une image trop tard, et WebKit
+lance « ResizeObserver loop completed with undelivered notifications. » Mesuré
+dans WebKitGTK 2.52.6 : 3 réponses sur 18 768. Dans le Word, c'était le pied, qui
+passe de « Enregistrement… » à « Enregistré ».
+
+- Une réponse qui change la page se traite dans une tâche neuve : `freshTask()`,
+  dans `api()` de `docx_studio.ts`. Pas `setTimeout`, qui attend une seconde quand
+  le panneau est caché, ni `requestAnimationFrame`, qui n'y tourne pas.
+- Le message ne nomme personne. Les essais du Word disent quel élément a changé,
+  et ses deux tailles (`nameLateSizes`).
+
+Verrouillé par `gallery/tests/e2e/docx_studio.spec.ts`, qui rend chaque réponse à
+ce moment précis, dans les deux moteurs.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

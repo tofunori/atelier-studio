@@ -328,6 +328,13 @@
    *  dans le document, des paragraphes et des commentaires qu'on ne voit pas. */
   const PEEK_URLS = new Set(["/docx/versions/name", "/docx/versions/restore", "/docx/version", "/docx/prefs"]);
   const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
+  /** Une tâche neuve, hors de la mise en page en cours. WebKit peut livrer la
+   *  réponse du serveur pendant que la page annonce ses tailles : ce qu'elle
+   *  changerait alors arriverait en retard (docs/PIEGES_CONNUS.md, §24). Pas
+   *  de minuterie : elle attend une seconde quand le panneau est caché. */
+  const relay = new MessageChannel(), relayed                 = [];
+  relay.port1.onmessage = () => relayed.shift()?.();
+  const freshTask = () => new Promise      ((go) => { relayed.push(go); relay.port2.postMessage(0); });
   async function api(url        , body          )               {
     if (peek && body !== undefined && !PEEK_URLS.has(url)) throw new Error("Une version d’avant ne se modifie pas.");
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
@@ -337,6 +344,7 @@
     });
     let data      = null;
     try { data = await res.json(); } catch { /* corps vide */ }
+    await freshTask();
     if (!res.ok) {
       const msg = (data && data.error) || `erreur ${res.status}`;
       // Écriture refusée par le garde-fou : la séance est revenue au dernier

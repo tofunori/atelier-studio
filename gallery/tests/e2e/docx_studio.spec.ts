@@ -2616,6 +2616,39 @@ test("docx: ce qu'on tape pendant qu'un geste attend le serveur se fait à son t
   expect(errors).toEqual([]);
 });
 
+// WebKit traite parfois la réponse du serveur pendant que la page annonce ses
+// tailles : ce qui change alors arrive en retard (« ResizeObserver loop… »).
+// L'essai rend chaque réponse à ce moment précis, dans les deux moteurs.
+test("docx: une réponse du serveur ne change rien au milieu d'une mise en page", async ({page, project}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await open(page, project);
+  await page.evaluate(() => {
+    // Plus profond que le pied : une taille du pied changée ensuite est en retard.
+    const probe = document.body.appendChild(document.createElement('div'));
+    probe.innerHTML = '<div>'.repeat(12);
+    probe.style.cssText = 'position:fixed;visibility:hidden';
+    const deep = Array.from(probe.querySelectorAll('div')).pop()!;
+    const waiting: (() => void)[] = [];
+    let width = 0;
+    new ResizeObserver(() => waiting.splice(0).forEach((go) => go())).observe(deep);
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const data = await json.call(this);
+      await new Promise<void>((go) => { waiting.push(go); deep.style.width = `${++width}px`; });
+      return data;
+    };
+  });
+  await caretAfter(page, 3, 'Ces valeurs');
+  await page.keyboard.type(' ');
+  for (const text of ['Ces valeurs d', 'Ces valeurs du', 'Ces valeurs du b', 'Ces valeurs du ba', 'Ces valeurs du bas']) {
+    await page.keyboard.type(text.slice(text.endsWith(' b') ? -2 : -1));
+    await expect.poll(async () => (await disk(page, project)).paragraphs[3].text).toContain(text);
+    await expect(page.locator('#ftSave')).toHaveText('Enregistré');
+  }
+  expect(errors).toEqual([]);
+});
+
 test('docx: couper puis coller aussitôt remet le texte tel quel, même si le serveur tarde', async ({page, project}) => {
   await open(page, project);
   await page.locator('#btnTrack').click();
