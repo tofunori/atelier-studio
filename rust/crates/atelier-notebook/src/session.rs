@@ -17,6 +17,7 @@ use crate::nbformat::{
 use crate::proposals::CellProposal;
 use crate::wire::{ConnectionFile, JupyterMessage, LiveVariable, PYTHON_VARIABLES_EXPR};
 use crate::zmtp::{ZmqSocketType, ZmtpSocket, ZmtpWriter};
+use atelier_core::durable;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -1457,13 +1458,35 @@ impl RunningBackend {
     }
 }
 
-/// Empreinte du fichier sur le disque, prise à l'ouverture et à chaque
-/// enregistrement, pour repérer une modification faite hors d'Atelier.
-#[derive(Debug, Clone)]
+/// Empreinte de la dernière version du fichier qu'Atelier a lue ou écrite,
+/// pour repérer une modification faite hors d'Atelier.
+#[derive(Debug, Clone, Default)]
 struct DiskSig {
     len: u64,
     mtime: Option<SystemTime>,
     sha: String,
+}
+
+impl DiskSig {
+    /// `text` est ce qu'on vient de lire ou d'écrire, et `mtime` sa date. Une
+    /// empreinte relue sur le disque après coup serait parfois celle d'un agent
+    /// venu juste après : sa version passerait pour la nôtre.
+    fn of(text: &str, mtime: Option<SystemTime>) -> Self {
+        Self {
+            len: text.len() as u64,
+            mtime,
+            sha: sha256_hex(text.as_bytes()),
+        }
+    }
+}
+
+/// Lit le cahier et son empreinte : la date d'abord, le texte ensuite. Une
+/// version qui arrive pendant la lecture aura une autre date, et sera relue.
+fn read_notebook(path: &Path) -> Result<(NotebookDocument, DiskSig), NotebookError> {
+    let mtime = std::fs::metadata(path)?.modified().ok();
+    let text = std::fs::read_to_string(path)?;
+    let doc = NotebookDocument::parse_str(&text)?;
+    Ok((doc, DiskSig::of(&text, mtime)))
 }
 
 fn read_disk_sig(path: &Path) -> Option<DiskSig> {
@@ -1474,6 +1497,22 @@ fn read_disk_sig(path: &Path) -> Option<DiskSig> {
         mtime: meta.modified().ok(),
         sha: sha256_hex(&bytes),
     })
+}
+
+/// Texte saisi dans une cellule. `base` est celui d'où la saisie est partie :
+/// si la cellule en porte un autre, un agent l'a changée entre-temps.
+pub struct CellDraft {
+    pub source: String,
+    pub base: Option<String>,
+}
+
+impl<S: Into<String>> From<S> for CellDraft {
+    fn from(source: S) -> Self {
+        Self {
+            source: source.into(),
+            base: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1516,8 +1555,7 @@ pub struct NotebookWorkspace {
 type WeakWorkspace = std::sync::Weak<NotebookWorkspace>;
 
 impl NotebookWorkspace {
-    pub fn new(path: PathBuf, doc: NotebookDocument) -> Self {
-        let disk_sig = read_disk_sig(&path);
+    fn new(path: PathBuf, (doc, sig): (NotebookDocument, DiskSig)) -> Self {
         Self {
             path,
             doc: AsyncMutex::new(doc),
@@ -1531,7 +1569,7 @@ impl NotebookWorkspace {
             last_activity: Mutex::new(Instant::now()),
             edit_seq: AtomicU64::new(0),
             backup: Mutex::new((0, None)),
-            disk_sig: Mutex::new(disk_sig),
+            disk_sig: Mutex::new(Some(sig)),
             disk_changed: Mutex::new(false),
             recovery: Mutex::new(None),
             pending_input: Mutex::new(None),
@@ -1550,9 +1588,36 @@ impl NotebookWorkspace {
         *self.unsaved.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn record_disk_sig(&self) {
-        *self.disk_sig.lock().unwrap_or_else(|e| e.into_inner()) = read_disk_sig(&self.path);
+    /// Le document en mémoire et le fichier portent la même version.
+    fn mark_synced(&self, sig: DiskSig) {
+        *self.unsaved.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        *self.disk_sig.lock().unwrap_or_else(|e| e.into_inner()) = Some(sig);
         *self.disk_changed.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+
+    /// Remplace le document en mémoire (`doc`, verrouillé) par celui du fichier.
+    fn adopt(&self, doc: &mut NotebookDocument, (fresh, sig): (NotebookDocument, DiskSig)) {
+        let mut proposals = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
+        *proposals = std::mem::take(&mut *proposals)
+            .into_iter()
+            .filter_map(|p| p.after_reload(&fresh))
+            .collect();
+        *doc = fresh;
+        self.mark_synced(sig);
+    }
+
+    /// Écrit `doc` sur le disque. `false` : le fichier a changé hors d'Atelier,
+    /// il reste tel quel. Demandé au tout dernier moment, parce qu'un agent
+    /// peut écrire pendant les millisecondes où notre texte part sur le disque.
+    fn write(&self, doc: &NotebookDocument) -> Result<bool, NotebookError> {
+        // Dossier déplacé ou supprimé : ne pas le recréer à l'ancienne place.
+        std::fs::metadata(durable::parent_dir(&self.path))?;
+        let text = doc.to_ipynb_string()?;
+        let written = durable::replace_durable(&self.path, text.as_bytes(), || !self.check_disk())?;
+        if written.is_some() {
+            self.mark_synced(DiskSig::of(&text, written));
+        }
+        Ok(written.is_some())
     }
 
     /// Le fichier a-t-il changé sur le disque depuis la dernière lecture ou
@@ -1869,8 +1934,8 @@ impl NotebookManager {
             return Ok(existing);
         }
 
-        let doc = NotebookDocument::open(&canonical)?;
-        let ws = Arc::new(NotebookWorkspace::new(canonical.clone(), doc));
+        let opened = read_notebook(&canonical)?;
+        let ws = Arc::new(NotebookWorkspace::new(canonical.clone(), opened));
         *ws.recovery.lock().unwrap_or_else(|e| e.into_inner()) = self.find_recovery(&ws).await;
         map.insert(canonical, Arc::clone(&ws));
         Ok(ws)
@@ -1916,39 +1981,62 @@ impl NotebookManager {
     }
 
     fn write_recovery(&self, ws: &NotebookWorkspace, doc: &NotebookDocument) {
-        let rp = self.recovery_path(&ws.path);
-        if let Some(dir) = rp.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if doc.save_atomic(&rp).is_ok() {
+        let Ok(text) = doc.to_ipynb_string() else {
+            return;
+        };
+        if durable::write_durable(&self.recovery_path(&ws.path), text.as_bytes()).is_ok() {
             *ws.backup.lock().unwrap_or_else(|e| e.into_inner()) =
                 (ws.edit_seq.load(Ordering::Relaxed), Some(Instant::now()));
         }
     }
 
-    /// Relit le fichier si l'onglet n'a aucun changement à lui. Rend `true`
-    /// si le document a été remplacé.
-    async fn reload_if_clean(&self, ws: &Arc<NotebookWorkspace>) -> bool {
-        let clean = !ws.is_unsaved()
-            && ws
-                .proposals
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_empty()
-            && ws
+    /// Relit un fichier modifié ailleurs si l'utilisateur n'y a aucun
+    /// changement à lui, et prévient l'onglet : un agent qui écrit le cahier
+    /// puis le lit aussitôt passe par ici avant la veille.
+    async fn reload_if_clean(&self, ws: &NotebookWorkspace) {
+        {
+            // Sous verrou : un texte posé pendant la lecture serait effacé.
+            let mut doc = ws.doc.lock().await;
+            let running = ws
                 .busy_cell
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .is_none();
-        if !clean || !ws.check_disk() {
-            return false;
+                .is_some();
+            if running || ws.is_unsaved() || !ws.check_disk() {
+                return;
+            }
+            let Ok(fresh) = read_notebook(&ws.path) else {
+                return;
+            };
+            ws.adopt(&mut doc, fresh);
         }
-        let Ok(fresh) = NotebookDocument::open(&ws.path) else {
-            return false;
-        };
-        *ws.doc.lock().await = fresh;
-        ws.record_disk_sig();
-        true
+        self.emit(NotebookPushEvent::SnapshotReplaced {
+            path: ws.path.display().to_string(),
+            snapshot: Box::new(ws.snapshot().await),
+        });
+    }
+
+    /// Le fichier porte-t-il une version qu'Atelier n'a ni lue ni écrite ?
+    /// L'onglet l'apprend dès que la réponse change : son bandeau propose
+    /// alors de recharger le fichier ou de garder sa version.
+    fn note_disk_change(&self, ws: &NotebookWorkspace, changed: bool) {
+        let before = std::mem::replace(
+            &mut *ws.disk_changed.lock().unwrap_or_else(|e| e.into_inner()),
+            changed,
+        );
+        if before != changed {
+            self.emit(NotebookPushEvent::DiskChanged {
+                path: ws.path.display().to_string(),
+                changed,
+            });
+        }
+    }
+
+    /// Le document remplace une version que l'utilisateur n'a pas vue, et qui
+    /// n'est plus que dans le fichier : enregistrer demandera laquelle garder.
+    fn protect_file(&self, ws: &NotebookWorkspace) {
+        *ws.disk_sig.lock().unwrap_or_else(|e| e.into_inner()) = Some(DiskSig::default());
+        self.note_disk_change(ws, true);
     }
 
     /// Enregistre. Si le fichier a changé ailleurs depuis l'ouverture,
@@ -1956,17 +2044,20 @@ impl NotebookManager {
     /// et l'onglet propose de recharger ou de garder sa version.
     pub async fn save(&self, path: &Path, force: bool) -> Result<NotebookSnapshot, NotebookError> {
         let ws = self.get_or_open(path).await?;
-        if !force && ws.check_disk() {
-            *ws.disk_changed.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            return Ok(ws.snapshot().await);
-        }
-        {
+        let written = {
             let doc = ws.doc.lock().await;
-            doc.save_atomic(&ws.path)?;
-            *ws.unsaved.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            if force {
+                // Remplace la version présente au moment du choix, pas une
+                // autre qui arriverait pendant l'écriture.
+                *ws.disk_sig.lock().unwrap_or_else(|e| e.into_inner()) = read_disk_sig(&ws.path);
+            }
+            ws.write(&doc)?
+        };
+        if written {
+            self.remove_recovery(&ws);
+        } else {
+            self.note_disk_change(&ws, true);
         }
-        ws.record_disk_sig();
-        self.remove_recovery(&ws);
         Ok(ws.snapshot().await)
     }
 
@@ -1974,10 +2065,10 @@ impl NotebookManager {
     /// variables restent).
     pub async fn reload(&self, path: &Path) -> Result<NotebookSnapshot, NotebookError> {
         let ws = self.get_or_open(path).await?;
-        let fresh = NotebookDocument::open(&ws.path)?;
-        *ws.doc.lock().await = fresh;
-        *ws.unsaved.lock().unwrap_or_else(|e| e.into_inner()) = false;
-        ws.record_disk_sig();
+        {
+            let mut doc = ws.doc.lock().await;
+            ws.adopt(&mut doc, read_notebook(&ws.path)?);
+        }
         self.remove_recovery(&ws);
         Ok(ws.snapshot().await)
     }
@@ -1985,10 +2076,18 @@ impl NotebookManager {
     /// Reprend les changements de la copie de secours (non enregistrés).
     pub async fn restore_recovery(&self, path: &Path) -> Result<NotebookSnapshot, NotebookError> {
         let ws = self.get_or_open(path).await?;
-        let copy = NotebookDocument::open(&self.recovery_path(&ws.path))?;
-        *ws.doc.lock().await = copy;
+        let saved = self.recovery_path(&ws.path);
+        let copy = NotebookDocument::open(&saved)?;
+        {
+            let mut doc = ws.doc.lock().await;
+            *doc = copy;
+            ws.mark_dirty();
+        }
         *ws.recovery.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        ws.mark_dirty();
+        let date = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        if date(&ws.path) > date(&saved) {
+            self.protect_file(&ws);
+        }
         Ok(ws.snapshot().await)
     }
 
@@ -2050,29 +2149,10 @@ impl NotebookManager {
             self.workspaces.lock().await.values().cloned().collect();
         for ws in list {
             self.check_kernel_alive(&ws).await;
-            let path = ws.path.display().to_string();
-
-            if self.reload_if_clean(&ws).await {
-                self.remove_recovery(&ws);
-                let snapshot = ws.snapshot().await;
-                self.emit(NotebookPushEvent::SnapshotReplaced {
-                    path,
-                    snapshot: Box::new(snapshot),
-                });
-                continue;
-            }
+            self.reload_if_clean(&ws).await;
+            let doc = ws.doc.lock().await;
             if ws.is_unsaved() {
-                let changed = ws.check_disk();
-                let flipped = {
-                    let mut flag = ws.disk_changed.lock().unwrap_or_else(|e| e.into_inner());
-                    std::mem::replace(&mut *flag, changed) != changed
-                };
-                if flipped {
-                    self.emit(NotebookPushEvent::DiskChanged {
-                        path: path.clone(),
-                        changed,
-                    });
-                }
+                self.note_disk_change(&ws, ws.check_disk());
                 // Copie de secours, sauf si une copie d'une session
                 // précédente attend encore la décision de l'utilisateur.
                 let pending_choice = ws
@@ -2084,7 +2164,6 @@ impl NotebookManager {
                 let seq = ws.edit_seq.load(Ordering::Relaxed);
                 let due = last.is_none_or(|t| t.elapsed() >= RECOVERY_INTERVAL);
                 if !pending_choice && seq != seq_done && due {
-                    let doc = ws.doc.lock().await.clone();
                     self.write_recovery(&ws, &doc);
                 }
             }
@@ -2331,7 +2410,7 @@ impl NotebookManager {
         path: &Path,
         project_root: Option<&Path>,
         cell_id: &str,
-        override_source: Option<String>,
+        typed: Option<CellDraft>,
     ) -> Result<NotebookSnapshot, String> {
         let ws = self.get_or_open(path).await.map_err(|e| e.to_string())?;
         let _gate = ws.exec_gate.lock().await;
@@ -2346,10 +2425,11 @@ impl NotebookManager {
                 .find_cell_index(cell_id)
                 .ok_or_else(|| format!("cellule `{cell_id}` introuvable"))?;
             if doc.cells[idx].cell_type != CellKind::Code {
+                drop(doc);
                 return Ok(ws.snapshot().await);
             }
-            if let Some(src) = override_source {
-                doc.cells[idx].source = src;
+            if let Some(typed) = typed {
+                self.type_into(&ws, &mut doc.cells[idx], typed);
             }
             // L'onglet apprend d'abord que la cellule tourne, puis que ses
             // sorties sont effacées : il garde leur hauteur pendant
@@ -2476,7 +2556,7 @@ impl NotebookManager {
         &self,
         path: &Path,
         cell_id: &str,
-        source: String,
+        typed: CellDraft,
         cell_type: Option<CellKind>,
     ) -> Result<NotebookSnapshot, String> {
         let ws = self.get_or_open(path).await.map_err(|e| e.to_string())?;
@@ -2485,17 +2565,30 @@ impl NotebookManager {
             let idx = doc
                 .find_cell_index(cell_id)
                 .ok_or_else(|| format!("cellule `{cell_id}` introuvable"))?;
-            doc.cells[idx].source = source;
-            if let Some(kind) = cell_type {
+            self.type_into(&ws, &mut doc.cells[idx], typed);
+            if let Some(kind) = cell_type.filter(|k| *k != doc.cells[idx].cell_type) {
                 doc.cells[idx].cell_type = kind;
                 if kind != CellKind::Code {
                     doc.cells[idx].outputs.clear();
                     doc.cells[idx].execution_count = None;
                 }
+                ws.mark_dirty();
             }
-            ws.mark_dirty();
         }
         Ok(ws.snapshot().await)
+    }
+
+    /// Pose le texte saisi dans la cellule.
+    fn type_into(&self, ws: &NotebookWorkspace, cell: &mut NotebookCell, typed: CellDraft) {
+        if typed.source == cell.source {
+            return;
+        }
+        let changed_meanwhile = typed.base.is_some_and(|base| base != cell.source);
+        cell.source = typed.source;
+        ws.mark_dirty();
+        if changed_meanwhile {
+            self.protect_file(ws);
+        }
     }
 
     pub async fn insert_cell(
@@ -2616,36 +2709,34 @@ impl NotebookManager {
         proposal_id: &str,
     ) -> Result<(Option<String>, NotebookSnapshot), String> {
         let ws = self.get_or_open(path).await.map_err(|e| e.to_string())?;
-        let proposal = {
-            let mut list = ws.proposals.lock().unwrap_or_else(|e| e.into_inner());
-            let pos = list
-                .iter()
-                .position(|p| p.id == proposal_id)
-                .ok_or_else(|| "proposition introuvable ou déjà traitée".to_string())?;
-            list.remove(pos)
-        };
-
-        if ws.check_disk() {
-            ws.proposals
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(0, proposal);
-            *ws.disk_changed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let mut doc = ws.doc.lock().await;
+        let proposal = ws
+            .proposals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|p| p.id == proposal_id)
+            .cloned()
+            .ok_or_else(|| "proposition introuvable ou déjà traitée".to_string())?;
+        // Sur une copie : la carte et le cahier restent tels quels tant que
+        // rien n'est écrit.
+        let mut next = doc.clone();
+        let affected_cell_id = proposal
+            .apply_to(&mut next)
+            .ok_or_else(|| "cellule cible introuvable dans le cahier".to_string())?;
+        if !ws.write(&next).map_err(|e| e.to_string())? {
+            self.note_disk_change(&ws, true);
             return Err(
                 "le fichier a changé hors d'Atelier : recharge-le ou garde ta version d'abord"
                     .into(),
             );
         }
-        let affected_cell_id = {
-            let mut doc = ws.doc.lock().await;
-            let cid = proposal
-                .apply_to(&mut doc)
-                .ok_or_else(|| "cellule cible introuvable dans le cahier".to_string())?;
-            doc.save_atomic(&ws.path).map_err(|e| e.to_string())?;
-            *ws.unsaved.lock().unwrap_or_else(|e| e.into_inner()) = false;
-            cid
-        };
-        ws.record_disk_sig();
+        *doc = next;
+        drop(doc);
+        ws.proposals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| p.id != proposal_id);
         self.remove_recovery(&ws);
 
         let revision = ws.doc.lock().await.revision();
@@ -2935,8 +3026,8 @@ mod tests {
         )
         .unwrap();
 
-        let doc = NotebookDocument::open(&nb_file).unwrap();
-        let ws = Arc::new(NotebookWorkspace::new(nb_file.clone(), doc));
+        let opened = read_notebook(&nb_file).unwrap();
+        let ws = Arc::new(NotebookWorkspace::new(nb_file.clone(), opened));
 
         let spec = DiscoveredKernel {
             id: "zmq:test".into(),

@@ -27,7 +27,7 @@ const FR = french({
   newCode: "Nouveau code",
   gateway: "Adresse de la passerelle",
   adminToken: "Jeton administrateur",
-  adminHint: "Hors de l’app seulement. Conservé sur ce Mac.",
+  adminHint: "Hors de l’app seulement. Jamais enregistré.",
 });
 
 const EN: typeof FR = {
@@ -53,7 +53,7 @@ const EN: typeof FR = {
   newCode: "New code",
   gateway: "Gateway address",
   adminToken: "Administrator token",
-  adminHint: "Outside the app only. Kept on this Mac.",
+  adminHint: "Outside the app only. Never saved.",
 };
 
 export const remoteDevicesText = () => (getResolvedLanguage() === "en" ? EN : FR);
