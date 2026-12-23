@@ -34,7 +34,7 @@ async function fixture(t: test.TestContext) {
   t.after(() => {controller.destroy(); win.close();});
   const actions = win.document.querySelector(".markdown-selection-actions");
   const note = win.document.querySelector(".markdown-annotation-editor");
-  const add = actions.querySelector('[aria-label="Ajouter au chat"]');
+  const add = actions.querySelector('.atelier-more-menu [aria-label="Joindre au chat"]');
   const input = note.querySelector("textarea");
   const select = async (text, capture = true) => {
     const node = win.document.querySelector(".ProseMirror").firstChild;
@@ -47,10 +47,9 @@ async function fixture(t: test.TestContext) {
     }
   };
   const annotate = () => actions.querySelector('[aria-label="Annoter"]').click();
-  // Variante A : seule la pilule « Envoyer au chat » livre au chat ;
-  // « ↵ Enregistrer » (save = true) garde la note sans rien envoyer.
-  const submit = (value = "my note", direct = true) => {
-    input.value = value; note.querySelector(direct ? ".send-direct" : ".send2").click();
+  // Une ligne, deux sorties : la bulle joint au chat, ✓ garde la note.
+  const submit = (value = "my note", chat = true) => {
+    input.value = value; note.querySelector(chat ? ".note-chat" : ".note-keep").click();
   };
   const ack = (ok = true, requestId = posts.at(-1)?.requestId, extra: Record<string, any> = {}) => win.dispatchEvent(new win.MessageEvent("message", {
     source: win.top, data: {type: "atelier-add-to-chat-ack", nonce: "test-nonce", requestId, ok, error: "Ajout refusé", ...extra},
@@ -119,10 +118,10 @@ test("WYSIWYG note remains busy until ACK and refusal retries without another an
   f.input.dispatchEvent(new f.win.KeyboardEvent("keydown", {key: "Enter", bubbles: true})); await tick();
   assert.equal(f.writes.length, 1); assert.equal(f.posts.length, 1);
   assert.equal(f.input.disabled, true); assert.equal(f.note.getAttribute("aria-busy"), "true");
-  assert.equal(f.note.style.display, "flex");
+  assert.equal(f.note.style.display, "block");
   f.ack(false); await tick();
   assert.equal(f.input.disabled, false); assert.equal(f.input.value, "my note");
-  assert.equal(f.note.style.display, "flex"); assert.match(f.note.textContent, /Ajout refusé/);
+  assert.equal(f.note.style.display, "block"); assert.match(f.note.textContent, /Ajout refusé/);
   f.submit(); await tick();
   assert.equal(f.writes.length, 1); assert.equal(f.posts.length, 2);
   assert.equal(f.posts[0].requestId, f.posts[1].requestId);
@@ -131,10 +130,11 @@ test("WYSIWYG note remains busy until ACK and refusal retries without another an
   assert.equal(f.note.style.display, "none"); assert.equal(f.win.getSelection().rangeCount, 0);
 });
 
-test("WYSIWYG variante A : Enregistrer et Entrée gardent la note sans rien envoyer au chat", async t => {
+test("WYSIWYG ✓ et Entrée gardent la note sans rien mettre dans le chat", async t => {
   const f = await fixture(t);
   f.annotate();
-  assert.equal(f.note.querySelector(".atelier-note-quote").textContent, "First passage.");
+  assert.equal(f.note.querySelectorAll("textarea").length, 1);
+  assert.equal(f.note.textContent, "", "ni citation ni mot sur les boutons");
   f.submit("pour moi", false); await tick(); await tick();
   assert.equal(f.writes.length, 1); assert.equal(f.writes[0].annots[0].comment, "pour moi");
   assert.equal(f.posts.length, 0); assert.equal(f.note.style.display, "none");
@@ -144,15 +144,15 @@ test("WYSIWYG variante A : Enregistrer et Entrée gardent la note sans rien envo
   assert.equal(f.writes.length, 2); assert.equal(f.posts.length, 0); assert.equal(f.note.style.display, "none");
 });
 
-test("WYSIWYG direct note timeout retries without duplicating its persisted mark or direct insertion", async t => {
+test("WYSIWYG note timeout retries without duplicating its persisted mark, and never sends the chat by itself", async t => {
   const f = await fixture(t);
-  f.annotate(); f.submit("direct note", true); await tick(); await f.timeout();
-  assert.equal(f.input.value, "direct note"); assert.equal(f.input.disabled, false);
+  f.annotate(); f.submit("slow note"); await tick(); await f.timeout();
+  assert.equal(f.input.value, "slow note"); assert.equal(f.input.disabled, false);
   assert.match(f.note.textContent, /non confirmé/);
-  f.submit("direct note", true); await tick();
+  f.submit("slow note"); await tick();
   assert.equal(f.writes.length, 1); assert.equal(f.posts.length, 4);
   assert.equal(new Set(f.posts.map(p => p.requestId)).size, 1);
-  assert.ok(f.posts.every(p => p.direct === true));
+  assert.ok(f.posts.every(p => p.direct === undefined));
   f.ack(); await tick(); assert.equal(f.note.style.display, "none");
 });
 
@@ -186,7 +186,7 @@ test("late note ACK does not close or enable a newer pending draft", async t => 
   f.win.document.dispatchEvent(new f.win.KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
   await f.select("Second passage."); f.annotate(); f.submit("second note"); await tick();
   f.ack(true, firstId); await tick();
-  assert.equal(f.note.style.display, "flex"); assert.equal(f.input.value, "second note");
+  assert.equal(f.note.style.display, "block"); assert.equal(f.input.value, "second note");
   assert.equal(f.input.disabled, true); assert.equal(f.win.getSelection().toString(), "Second passage.");
   f.ack(); await tick(); assert.equal(f.note.style.display, "none");
 });
@@ -220,7 +220,7 @@ test("failed deletion keeps the refused note retryable and restores its saved ma
   f.annotate(); f.submit(); await tick(); f.ack(false); await tick();
   f.setWriter(() => response({error: "disk full"}, false));
   f.note.querySelector(".delete-note").click(); await tick();
-  assert.equal(f.note.style.display, "flex"); assert.equal(f.input.value, "my note");
+  assert.equal(f.note.style.display, "block"); assert.equal(f.input.value, "my note");
   assert.equal(f.input.disabled, false); assert.match(f.note.textContent, /Suppression non enregistrée/);
   f.setWriter(() => response({}));
   f.note.querySelector(".delete-note").click(); await tick();
@@ -246,4 +246,31 @@ test("destroying the editor prevents an in-flight quote from posting later", asy
   f.setQuote(() => new Promise(done => {resolve = done;}));
   f.add.click(); f.controller.destroy(); resolve(response({message: "late quote"})); await tick();
   assert.equal(f.posts.length, 0);
+});
+
+test("rien d'écrit ne se perd : Échap et un clic à côté gardent la note, vide elle s'en va", async t => {
+  const f = await fixture(t);
+  f.annotate(); f.input.value = "gardée par Échap";
+  f.input.dispatchEvent(new f.win.KeyboardEvent("keydown", {key: "Escape", bubbles: true})); await tick(); await tick();
+  assert.equal(f.writes.length, 1); assert.equal(f.writes[0].annots[0].comment, "gardée par Échap");
+  assert.equal(f.note.style.display, "none");
+  await f.select("Second passage."); f.annotate(); f.input.value = "gardée par le clic";
+  f.input.dispatchEvent(new f.win.MouseEvent("mousedown", {bubbles: true})); await tick();
+  assert.equal(f.note.style.display, "block", "un clic dans la boîte ne la ferme pas");
+  f.win.document.querySelector(".ProseMirror").dispatchEvent(new f.win.MouseEvent("mousedown", {bubbles: true})); await tick(); await tick();
+  assert.equal(f.writes.length, 2); assert.equal(f.writes[1].annots.at(-1).comment, "gardée par le clic");
+  assert.equal(f.note.style.display, "none"); assert.equal(f.posts.length, 0);
+  await f.select("First passage."); f.annotate();
+  f.input.dispatchEvent(new f.win.KeyboardEvent("keydown", {key: "Escape", bubbles: true})); await tick();
+  assert.equal(f.writes.length, 2, "une boîte vide ne laisse rien");
+  assert.equal(f.note.style.display, "none");
+});
+
+test("quitter la boîte quand le disque refuse la rouvre avec son texte", async t => {
+  const f = await fixture(t);
+  f.setWriter(() => response({error: "disk full"}, false));
+  f.annotate(); f.input.value = "à ne pas perdre";
+  f.input.dispatchEvent(new f.win.KeyboardEvent("keydown", {key: "Escape", bubbles: true})); await tick(); await tick();
+  assert.equal(f.note.style.display, "block"); assert.equal(f.input.value, "à ne pas perdre");
+  assert.match(f.note.textContent, /Enregistrement impossible/);
 });

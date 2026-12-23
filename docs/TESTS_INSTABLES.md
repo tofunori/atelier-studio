@@ -154,11 +154,26 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   le défaut précède les correctifs du 409. Une pause de 2 s avant le reload
   ne change rien (10 sur 12) : ce n'est pas une écriture en vol coupée par
   le rechargement.
-- **Statut** : ouvert. Le test attend qu'aucune intervention ne reste à revoir
-  après rechargement, alors que le journal du serveur en rend trois. Il faut
-  établir laquelle des deux est la règle voulue avant de corriger le code ou
-  l'attente.
-- **Propriétaire** : Thierry (proposé). **Échéance** : 2026-11-01, décider d'abord de la règle voulue.
+- **Vu en CI macOS** : run 51357163242 (PR #305, projet `chromium`,
+  2026-12-23), `#diffTag` encore actif.
+- **Règle** : le journal des versions survit au rechargement
+  (`docs/PIEGES_CONNUS.md` §1). `3/3` est donc la bonne réponse, et `0`
+  l'attente fautive.
+- **Cause** (l'essai) : il passait par deux hasards. Le journal part 400 ms
+  après le dernier enregistrement : un rechargement plus rapide trouvait un
+  serveur vide. Et l'éditeur restaure le journal un instant après son
+  ouverture : l'essai lisait parfois l'état d'avant. Sous charge, les deux
+  fenêtres se ferment et la vraie réponse apparaît.
+- **Statut** : corrigé le 2026-12-23. L'essai attend que le serveur tienne les
+  trois interventions, recharge, puis exige `3/3` et le dernier texte. Preuve,
+  `--repeat-each=40 --workers=8` dans Chromium Linux : 17 échecs sur 40 avant,
+  0 sur 40 après.
+- **Reste à corriger dans le code** (constaté ici, hors de l'essai) : une page
+  fermée moins de 400 ms après un enregistrement perd ces interventions dans
+  l'historique. Le texte, lui, est bien sur le disque. Piste : envoyer
+  l'écriture en attente sur `pagehide` dans `diff_versions.ts`.
+- **Propriétaire** : Thierry (proposé). **Échéance** : 2027-01-31, pour ce
+  reste seulement.
 
 ### `gallery/tests/e2e/pdf_toolbar.spec.ts:383` et `:477`
 
@@ -183,13 +198,19 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   job CI `mobile-native` ou sur le Mac.
 - **Propriétaire** : Thierry (proposé). **Échéance** : 2026-11-15, job CI mobile-native ou Mac.
 
-### `zotero.rs:1051` — `add_pdfs_reports_zotero_off`
+### `rust/crates/atelier-workspace/src/zotero.rs` — `add_pdfs_reports_zotero_off`
 
-- **Vu** : run 164 (job 108731485458).
+- **Vu** : run 164 (job 108731485458) ; run 51371051583 (PR #305, job `verify`),
+  le 2026-12-23.
 - **Symptôme** : « error sending request » reçu au lieu de « zotero-off ».
-- **Statut** : ouvert. Probablement une dépendance à l'état du réseau local
-  (un port Zotero joignable ou non) plutôt qu'un réglage simulé.
-- **Propriétaire** : Thierry (proposé). **Échéance** : 2026-11-15.
+- **Cause** : l'essai. Pour simuler Zotero fermé, il ouvrait un port, le
+  relâchait, puis s'y connectait. Un essai voisin, qui demande lui aussi un port
+  libre, pouvait le recevoir entre les deux : la connexion réussissait, puis
+  l'envoi échouait autrement. Aucun lien avec un vrai Zotero.
+- **Statut** : corrigé le 2026-12-23. L'essai garde le port sans jamais écouter :
+  la connexion est refusée et personne ne peut le prendre. Preuve, avec un voisin
+  qui réclame ce port à chaque passage : 40 échecs sur 40 avant, la même erreur,
+  0 sur 40 après ; puis 40 passages réussis sur 40.
 
 ### Vitest — `EnvironmentTeardownError` dans `src/components/chat/turnAnatomy.test.tsx`
 
@@ -309,3 +330,33 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 - **Statut** : corrigé le 2026-12-23. L'essai attend cette image. Preuve,
   Chromium avec des images retardées de 400 ms : 10 échecs sur 12 avant, 12
   réussites sur 12 après.
+
+### `gallery/tests/e2e/docx_studio.spec.ts` — « au zoom, seule la page change de taille, la marge de revue reste en place » (projet `webkit-docx`)
+
+- **Vu** : run 51357163242 (PR #305, 2026-12-23).
+- **Symptôme** : position de la marge attendue 1058, reçue 1064.
+- **Cause** (l'essai) : dézoomée, la page tient entière et la barre de
+  défilement (6 px sur le Mac) disparaît quand la page se pose, 160 ms après le
+  geste. La marge reste à 24 px du bord utile ; c'est ce bord qui bouge. L'essai
+  mesurait depuis la gauche de la fenêtre et réussissait quand il lisait avant.
+- **Statut** : corrigé le 2026-12-23. L'essai mesure la largeur de la marge et
+  son écart au bord utile, pendant le geste puis une fois la page posée. Preuve,
+  Chromium avec barres de défilement visibles : 6 échecs sur 6 avant en lisant
+  400 ms plus tard, 0 sur 20 après.
+
+### `gallery/tests/e2e/docx_studio.spec.ts` — « ResizeObserver loop completed with undelivered notifications. » (projet `webkit-docx`)
+
+- **Vu** : le 2026-12-23, sur trois essais différents : run 51336393471 (main
+  9de167e, « en séance, les gestes reviennent en delta… »), runs 51376823258 (« ce
+  qu'on tape pendant qu'un geste attend le serveur… ») et 51388970389 (« la frappe,
+  Entrée et le retour arrière… ») de la PR #305.
+- **Symptôme** : tous les gestes réussissent ; seul ce message reste dans la liste
+  des erreurs.
+- **Cause** (la page, dans WebKit) : la réponse du serveur est parfois traitée au
+  milieu d'une mise en page, et le pied passe alors de « Enregistrement… » à
+  « Enregistré ». Au run 51388970389, l'essai a nommé l'élément : `ftSave`, de 88,8
+  à 69,4 px. Détail : `docs/PIEGES_CONNUS.md` §24.
+- **Statut** : corrigé le 2026-12-23. `api()` traite chaque réponse dans une tâche
+  neuve. Preuve, avec l'essai neuf qui rend chaque réponse au mauvais moment, dans
+  Chromium : 6 échecs sur 6 avant, le même élément et les mêmes tailles, 0 sur 40
+  après avec 8 workers. Pas rejoué sur macOS avant la CI.

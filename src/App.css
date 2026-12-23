@@ -3793,7 +3793,7 @@ mark.reader-search { background:rgba(232,154,56,.35);color:inherit; }
 .file-card-title{font-size:var(--fs-m);font-weight:500;letter-spacing:-.01em;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .file-card-meta{font-size:var(--fs-s);color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .file-card-dot{margin:0 4px}
-::highlight(chat-highlight-amber){background:rgba(255,213,74,.40)}
+::highlight(chat-note),::highlight(chat-highlight-amber){background:rgba(255,213,74,.40)}
 ::highlight(chat-highlight-green){background:rgba(120,220,140,.40)}
 ::highlight(chat-highlight-blue){background:rgba(120,170,255,.40)}
 ::highlight(chat-highlight-red){background:rgba(255,140,160,.40)}

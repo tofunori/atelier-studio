@@ -1239,3 +1239,9 @@
 ::highlight(nb-hl-blue) { background: rgba(120, 170, 255, .40); }
 ::highlight(nb-hl-red) { background: rgba(255, 140, 160, .40); }
 ::highlight(nb-note) { text-decoration: underline dotted var(--text-muted); text-underline-offset: 3px; }
+
+/* En sombre, une cellule de code est plus claire que les surfaces flottantes :
+   la capsule et la note montent d'un cran pour s'en détacher. */
+:root:not([data-theme="light"]) :is(.nb-selection, .nb-note-editor) {
+  --surface-overlay: color-mix(in srgb, var(--fg) 8%, var(--bg-pop));
+}

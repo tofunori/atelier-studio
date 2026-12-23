@@ -194,7 +194,7 @@ test('PDF and shared annotations inherit light/dark colors and the host UI scale
   await reader.locator('body').evaluate(() => {
     const note = document.createElement('div'); note.id = 'test-note';
     document.body.appendChild(note);
-    window.AtelierAnnotationUI.createNoteEditor(note, {onSubmit(..._args) {}, onDelete(..._args) {}, placeholder: 'Note'});
+    window.AtelierAnnotationUI.createNoteEditor(note, {onKeep(..._args) {}, onDelete(..._args) {}, placeholder: 'Note'});
   });
   for (const [scheme, base, bg, ink] of [['light', 12, '#ffffff', '#202124'], ['dark', 18, '#242930', '#dadee3']] as [string,number,string,string][]) {
     await page.evaluate(({scheme, base, bg, ink}) => document.querySelector('iframe').contentWindow.postMessage({
@@ -219,8 +219,8 @@ test('PDF and shared annotations inherit light/dark colors and the host UI scale
     expect(values.noteFont).toBeCloseTo(Math.max(12, 13 * base / 15), 1);
     expect(values.navFont).toBeCloseTo(Math.max(11, 11 * base / 15), 1);
     expect(values.readingControls).toBeCloseTo(Math.max(11, 12 * base / 15), 1);
-    // variante A (2026-11-09) : boutons de 32 px à l’échelle 100 %, suivent l’échelle de l’app
-    expect(values.capsuleHeight).toBe(Math.max(32, 30 * base / 15 + 2));
+    // boutons de 28 px à l’échelle 100 % (2026-12-23), qui suivent l’échelle de l’app
+    expect(values.capsuleHeight).toBe(Math.max(28, 30 * base / 15 - 2));
   }
 });
 
