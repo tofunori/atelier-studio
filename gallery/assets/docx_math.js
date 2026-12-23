@@ -285,6 +285,21 @@ function createDocxMathApi() {
 
   // ---- ce que KaTeX dessine pendant qu'on écrit
   const tag = (key        , s        ) => `\\htmlData{k=${key}}{${s}}`;
+  /** La commande de cet élément que la base ne saurait pas écrire ; vide s'il n'y en a pas. */
+  function strange(a          )         {
+    if (a.k === "grid") return /^(matrix|aligned|gathered|cases)$/.test(a.tex) ? "" : a.tex;
+    const own = a.k === "sym" ? [a.tex] : a.k === "fence" ? [a.tex, a.end ] : [];
+    return (own.find((t) => t[0] === "\\" && !/^\\[{}|,:;%#&_$]$/.test(t) && !known(t.slice(1))) || "").slice(1);
+  }
+  /** Le même élément, tel que KaTeX sait le dessiner : ce qu'il ne connaît pas
+   *  ne doit ni l'arrêter, ni lui passer une commande à lui. */
+  function drawable(a          )           {
+    if (a.k === "sym") return strange(a) ? { ...a, tex: `\\texttt{\\textbackslash ${strange(a).replace(/[^a-zA-Z]/g, "")}}` } : a;
+    if (a.k === "grid") return strange(a) ? { ...a, tex: "matrix" } : a;
+    if (a.k === "big") return { ...a, tex: a.tex.replace(/\{[^]*/, (name) => name.replace(/\\[a-zA-Z]+/g, "")) };
+    const side = (t        ) => /^([()[\].|/]|\\[{}|]|\\[lr](angle|floor|ceil)|\\(up|down)arrow)$/.test(t) ? t : ".";
+    return a.k === "fence" ? { ...a, tex: side(a.tex), end: side(a.end ) } : a;
+  }
   /** Une case vide, à la taille d'une lettre. */
   const HOLE = "\\rule[-.18em]{.7em}{.98em}";
   /** Une lettre ou un chiffre. */
@@ -296,6 +311,7 @@ function createDocxMathApi() {
    *  sur une lettre seule que sur un groupe : elle reste nue. Au premier
    *  niveau, une ligne se coupe encore après un signe d'opération. */
   function marks(lines           )         {
+    const ink = (a          ) => compose(drawable(a), inner, core);
     const all = (A            , one                                    ) => {
       let out = "";
       for (let i = 0, n = 1; i < A.length; i = n++) {
@@ -305,16 +321,15 @@ function createDocxMathApi() {
       return out;
     };
     const inner = (r         )         => empty(r) ? tag(`r${r.id}`, HOLE) : all(r.atoms, (a, i) => tag(`a${a.id}`, body(a, r.atoms, i)));
-    const bare = (a          ) => a.k === "sym" ? a.tex : compose(a, inner, core);
     const core = (r         )         => {
       if (empty(r) || !short(r)) return inner(r);
       const last = r.atoms[r.atoms.length - 1];
-      return all(r.atoms.slice(0, -1), (a) => tag(`a${a.id}`, a.tex)) + bare(last);
+      return all(r.atoms.slice(0, -1), (a) => tag(`a${a.id}`, ink(a))) + ink(last);
     };
     const body = (a          , A            , i        ) => {
-      if (a.k === "sym") return a.tex === "," && digit(A[i - 1]) && digit(A[i + 1]) ? "{,}" : a.tex;
+      if (a.tex === "," && digit(A[i - 1]) && digit(A[i + 1])) return "{,}";
       if (a.k === "cmd") return `\\texttt{\\textbackslash ${a.tex}}`;
-      return a.k === "text" && empty(a.rows[0]) ? tag(`r${a.rows[0] .id}`, HOLE) : compose(a, inner, core);
+      return a.k === "text" && empty(a.rows[0]) ? tag(`r${a.rows[0] .id}`, HOLE) : ink(a);
     };
     const top = (r         ) => empty(r) ? inner(r) : all(r.atoms, (a, i) => {
       const s = tag(`a${a.id}`, body(a, r.atoms, i)), k = role(a), was = role(r.atoms[i - 1]), then = role(r.atoms[i + 1]);
@@ -854,9 +869,7 @@ function createDocxMathApi() {
       goTo: (r         ) => enter(r),
       /** La première commande que Word ne sait pas écrire. */
       unknown()                {
-        for (const r of boxes(clean())) for (const a of r.atoms) {
-          if (a.k === "grid" ? !/^(matrix|aligned|gathered|cases)$/.test(a.tex) : /^\\[a-zA-Z]+$/.test(a.tex) && !known(a.tex.slice(1))) return a.tex.replace(/^\\/, "");
-        }
+        for (const r of boxes(clean())) for (const a of r.atoms) if (strange(a)) return strange(a);
         return null;
       },
     };

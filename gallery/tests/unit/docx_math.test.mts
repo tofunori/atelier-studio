@@ -274,3 +274,12 @@ test("chaque élément porte sa marque, et une lettre seule reste nue", () => {
   const blank = press(open("", true), "a/");
   assert.match(blank.marks(), new RegExp(`\\\\htmlData\\{k=r${blank.at.row}\\}\\{\\\\rule`), "une case vide se voit");
 });
+
+test("ce que Word n'écrit pas se montre tel quel, et ne passe rien à KaTeX", () => {
+  const e = open("a+\\foo", true);
+  assert.equal(e.unknown(), "foo");
+  assert.ok(e.marks().includes("{\\texttt{\\textbackslash foo}}"));
+  for (const latex of ["\\htmlClass{a}{b}", "\\left\\href x \\right)", "\\begin{\\htmlData}x\\end{\\htmlData}", "\\operatorname*{\\htmlId\\url{x}}_{i}", "\\text{\\href{a}{b}}"]) {
+    assert.doesNotMatch(open(latex, true).marks(), /\\(href|url|includegraphics|html(?!Data\{k=|Class\{m(bin|rel)\}))/, latex);
+  }
+});
