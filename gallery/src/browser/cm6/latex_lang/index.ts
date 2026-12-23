@@ -1,7 +1,8 @@
 // latex_lang — LaTeX pour CodeMirror 6 sur le parseur LR incrémental
 // d'Overleaf (@overleaf/lezer-latex, AGPL-3.0). Le paquet ne livre que le
 // parseur : ce module porte le câblage CM6 — styleTags, pliage, plan par
-// nœuds, diagnostics de structure — dans le vocabulaire d'Atelier.
+// nœuds — dans le vocabulaire d'Atelier. Les alertes de structure se lisent
+// dans le texte (structure.ts), pas dans l'arbre.
 //
 // Nœuds utiles (sonde 2026-09-06) : Book/Part/Chapter/Section/SubSection/
 // SubSubSection/Paragraph/SubParagraph { SectioningCommand{…CtrlSeq,
@@ -9,10 +10,11 @@
 // { BeginEnv{Begin, EnvNameGroup}, Content, EndEnv } ; Comment ; DollarMath/
 // DisplayMath/BracketMath ; Math ; ⚠ (erreur : groupe/env non fermé).
 import {LRLanguage, LanguageSupport, foldNodeProp, foldInside, syntaxTree, ensureSyntaxTree} from "@codemirror/language";
-import {EditorState} from "@codemirror/state";
+import {EditorState, type Text} from "@codemirror/state";
 import type {SyntaxNode} from "@lezer/common";
 import {styleTags, tags as t} from "@lezer/highlight";
 import {parser} from "@overleaf/lezer-latex";
+import {latexStructureIssues, type StructureIssue} from "./structure.ts";
 
 const SECTION_LEVELS = {
   Book: 0, Part: 0, Chapter: 1, Section: 1, SubSection: 2, SubSubSection: 3, Paragraph: 3, SubParagraph: 3,
@@ -135,43 +137,14 @@ export function latexOutline(state: EditorState) {
   return items;
 }
 
+const structureIssues = new WeakMap<Text, StructureIssue[]>();
+
 /**
- * Diagnostics de structure tirés des nœuds d'erreur du parseur : accolade ou
- * environnement laissés ouverts, \end sans \begin. Sévérité « warning » — la
- * grammaire d'Overleaf ne connaît pas tout TeX (\def acrobatiques, catcodes).
+ * Accolades, environnements et formules mal fermés, lus dans le texte entier.
+ * Sévérité « warning » : TeX permet des tours que cette lecture ne connaît pas.
  */
-export function latexStructureDiagnostics(state: EditorState, limit = 40) {
-  const tree = syntaxTree(state);
-  const diagnostics: { from: number; to: number; severity: string; source: string; message: string; }[] = [];
-  tree.iterate({
-    enter(node) {
-      if (!node.type.isError || diagnostics.length >= limit) return diagnostics.length < limit;
-      let from = node.from;
-      let to = node.to;
-      // Un nœud d'erreur vide marque l'endroit où le parseur attendait une
-      // fermeture : souligner un caractère, pas un point de largeur nulle.
-      if (to === from) {
-        if (from >= state.doc.length) from = Math.max(0, from - 1);
-        to = Math.min(state.doc.length, from + 1);
-      }
-      if (to <= from) return false;
-      const parent = node.node.parent;
-      const context = parent?.name || "";
-      let message = "structure invalide (accolade ou environnement non fermé ?)";
-      // Ancrer sur l'OUVERTURE restée sans fermeture (l'accolade, le \begin)
-      // plutôt que sur l'endroit lointain où le parseur a renoncé.
-      if (/Environment/.test(context)) {
-        message = "environnement non fermé ou \\end inattendu";
-        const begin = parent.getChild("BeginEnv");
-        if (begin) { from = begin.from; to = begin.to; }
-      } else if (/Group|Argument/.test(context)) {
-        message = "accolade non fermée";
-        const brace = parent.getChild("OpenBrace") || parent.getChild("OpenBracket");
-        if (brace) { from = brace.from; to = brace.to; }
-      }
-      diagnostics.push({from, to, severity: "warning", source: "structure", message});
-      return false;
-    },
-  });
-  return diagnostics;
+export function latexStructureDiagnostics(state: EditorState) {
+  let issues = structureIssues.get(state.doc);
+  if (!issues) structureIssues.set(state.doc, issues = latexStructureIssues(state.doc.toString()));
+  return issues.map((issue) => ({...issue, severity: "warning", source: "structure"}));
 }

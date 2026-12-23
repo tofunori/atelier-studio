@@ -448,8 +448,18 @@ même façon ; les bundles, eux, passent (esbuild résout sans extension).
 - Le paquet est sous AGPL-3.0 (grammaire de production d'Overleaf). Le câblage
   CM6 (styleTags, pliage, plan, diagnostics) est à nous, dans
   `latex_lang/index.mjs` ; `.bib` reste sur le mode flux `stex`.
-- La grammaire ne connaît pas tout TeX : les diagnostics de structure sont des
-  AVERTISSEMENTS ancrés sur l'ouverture orpheline ; les erreurs de compilation
+- Les alertes de structure ne viennent PLUS des nœuds d'erreur de l'arbre
+  (2026-12-23). `syntaxTree(state)` est partiel : 20 ms par changement, puis un
+  travail de fond qui s'arrête 100 000 caractères après l'écran. À la coupe, le
+  parseur referme de force tout ce qui est ouvert : `\begin{document}` passait
+  pour un environnement oublié dès l'ouverture d'une thèse d'un seul fichier. Et
+  même complet, l'arbre accuse le début du document pour une accolade de trop au
+  chapitre 5. `latex_lang/structure.ts` lit donc le texte entier (877 Ko en une
+  dizaine de millisecondes) et souligne l'accolade ou l'environnement fautif.
+  Avant de toucher à ses règles, les rejouer sur de vrais documents : paquets
+  Ubuntu `texlive-publishers`, `texlive-science`, `texlive-humanities` (774
+  fichiers, 3 alertes, toutes justes) et le guide de KOMA-Script (89, aucune).
+- Ces alertes restent des AVERTISSEMENTS ; les erreurs de compilation
   (`! … l.N`) sont les seules « erreurs », posées via `cm.setDiagnostics` dans
   un champ dédié que le linter relit (sinon la première frappe les effaçait).
 

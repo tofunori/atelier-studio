@@ -602,7 +602,7 @@ const restingSelectionMatches = [
   EditorView.baseTheme({".cm-selectionMatch": {backgroundColor: "rgba(140, 160, 190, .18)"}}),
 ];
 
-// ---- diagnostics : structure (arbre) + compilation (log latexmk) ----------
+// ---- diagnostics : structure (texte) + compilation (log latexmk) ----------
 // @codemirror/lint remplace l'ensemble des diagnostics à chaque passe du
 // linter ; les erreurs de compilation vivent donc dans un champ que la source
 // unique relit, sinon la première frappe après ⌘B les effacerait.
