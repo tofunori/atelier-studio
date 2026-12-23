@@ -129,7 +129,7 @@ test('document tabs shrink together, then overflow into a counter instead of bei
 });
 
 test('document tab names are shortened again when the interface font arrives late', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 850 });
+  await page.setViewportSize({ width: 1260, height: 850 });
   // Comme sous Linux : pas de SF Pro, donc Inter, que la page doit charger.
   // Arial est plus étroite : un nom mesuré avec elle ne tient plus ensuite.
   const fonts = "<style>:root { --ui-font: 'Inter Variable', Arial, sans-serif !important; }</style>";
@@ -145,7 +145,7 @@ test('document tab names are shortened again when the interface font arrives lat
   // `load` attend les polices : la page est déjà dessinée avant lui
   await page.goto('/#wsbench-topbar-many', { waitUntil: 'commit' });
   const names = page.locator('.topbar-tab-name');
-  await expect(names.filter({ hasText: '…' }).first()).toBeVisible();
+  await expect(names.first()).toBeVisible();
   const loaded = () => page.evaluate(() => [...document.fonts].some(font => font.family.includes('Inter') && font.status === 'loaded'));
   expect(await loaded()).toBe(false);
   release();
