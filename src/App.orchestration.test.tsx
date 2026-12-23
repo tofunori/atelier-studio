@@ -1511,6 +1511,74 @@ describe("orchestration App — caractérisation", () => {
       'iframe[src^="http://127.0.0.1:18790/.fig_thumbs/latex_studio.html"]')).toHaveLength(1);
   });
 
+  it("« Fichiers ouverts » ramène le document, et la barre dit toujours ce qui est devant", async () => {
+    const { sock } = await mountApp();
+    await pushThreads(sock, [THREAD_A]);
+    await selectThread(sock, "Fil A — albédo");
+    const iframe = document.querySelector<HTMLIFrameElement>('iframe[data-atelier-role="gallery"]')!;
+    fireEvent.load(iframe);
+    await act(async () => { await flushMicrotasks(2); });
+    const nonce = /atelier_nonce=([\w-]+)/.exec(iframe.getAttribute("src") ?? "")?.[1] ?? "";
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "atelier-open-tab", nonce, title: "methods.tex",
+          url: "http://127.0.0.1:18790/.fig_thumbs/latex_studio.html?path=%2Fp%2Fmethods.tex&v=1" },
+        origin: "http://127.0.0.1:18790",
+        source: iframe.contentWindow,
+      }));
+      await flushMicrotasks(4);
+    });
+    const devant = () => [...document.querySelectorAll<HTMLElement>("[data-workspace-content]")]
+      .filter((layer) => layer.style.display === "block")
+      .map((layer) => layer.dataset.workspaceContent!.replace(/^document:.*/, "document"));
+    const fichiersOuverts = () => screen.queryByRole("button", { name: t("atelier.ide") });
+    const ouvrirFichiersOuverts = async () => {
+      fireEvent.click(screen.getByRole("button", { name: t("topbar.surfaces") }));
+      await act(async () => { await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(0); await flushMicrotasks(6); });
+      fireEvent.click(within(screen.getByRole("menu")).getByText(t("atelier.ide")));
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); await flushMicrotasks(6); });
+    };
+    expect(devant()).toEqual(["document"]);
+
+    // l'onglet Galerie de la barre : la galerie passe devant ET la barre le dit
+    fireEvent.click(document.querySelector<HTMLElement>(".topbar-gallery-main")!);
+    await act(async () => { await flushMicrotasks(4); });
+    expect(devant()).toEqual(["surface:atelier"]);
+    expect(fichiersOuverts()).toBeNull();
+
+    await ouvrirFichiersOuverts();
+    expect(devant()).toEqual(["document"]);
+
+    // plus rien d'ouvert : l'écran « Aucun fichier ouvert », pas la galerie
+    fireEvent.click(document.querySelector<HTMLElement>(".topbar-tab-close")!);
+    await act(async () => { await flushMicrotasks(4); });
+    expect(devant()).toEqual(["surface:atelier"]);
+    await ouvrirFichiersOuverts();
+    expect(devant()).toEqual(["ide"]);
+    expect(screen.getByText(t("ide.empty-title"))).toBeTruthy();
+    expect(fichiersOuverts()).toBeTruthy();
+  });
+
+  it("une citation d'un PDF des Connaissances montre ce PDF, à la page citée", async () => {
+    await mountApp();
+    fireEvent.load(document.querySelector<HTMLIFrameElement>('iframe[data-atelier-role="gallery"]')!);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("kb-sources", { detail: [{ id: "kb-1", kind: "pdf",
+        title: "Guide de terrain", origin: "/ailleurs/guide.pdf", chars: 42, addedAt: FIXED_ISO, updatedAt: FIXED_ISO }] }));
+      await flushMicrotasks(4);
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("kb-cite-open", { detail: { id: "kb-1", loc: "p.12" } }));
+      await flushMicrotasks(6);
+    });
+    const devant = [...document.querySelectorAll<HTMLElement>("[data-workspace-content]")]
+      .filter((layer) => layer.style.display === "block");
+    expect(devant).toHaveLength(1);
+    const src = devant[0].querySelector("iframe")?.getAttribute("src") ?? "";
+    expect(src).toContain("file=kb-pdf%2Fkb-1");
+    expect(src).toContain("page=12");
+  });
+
   it("ouvre les PNG dans la Galerie, les PDF dans leur lecteur et les SVG dans leur éditeur", async () => {
     const { sock } = await mountApp();
     await pushThreads(sock, [THREAD_A]);

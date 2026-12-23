@@ -26,7 +26,8 @@ import { t } from "../lib/i18n";
 import { replayFrameShortcut } from "../lib/frameShortcuts";
 import { loadGalleryFavorites, setGalleryFavorite } from "../lib/galleryFavorites";
 import { GallerySkeleton } from "./GallerySkeleton";
-import { Button, IconButton, RowButton } from "./ui";
+import { IconButton } from "./ui";
+import { OpenFilesHome } from "./OpenFilesHome";
 import { AgentDetailPanel, type AgentDisplay } from "./chat/AgentActivity";
 import ThreadAgent from "./chat/ThreadAgent";
 import type { ThreadEventStore } from "../lib/threadEventStore";
@@ -79,7 +80,7 @@ import {
   type WorkspacePointerDragStartDetail,
 } from "../lib/workspaceDrag";
 
-import { CodeXmlIcon, PanelRightIcon } from "lucide-react";
+import { PanelRightIcon } from "lucide-react";
 export type AtelierTab = {
   id: string;
   url: string;
@@ -1035,8 +1036,11 @@ export default function AtelierPane({
       return null;
     };
     const onSelect = (event: Event) => {
-      const found = holderOf(String((event as CustomEvent).detail?.id ?? ""));
+      const id = String((event as CustomEvent).detail?.id ?? "");
+      const found = holderOf(id);
       if (found) selectRef(found.pane.id, found.ref);
+      // « Aucun fichier ouvert » n'a pas d'onglet tant qu'on ne le demande pas
+      else if (id === "ide") setWorkspace((current) => activateWorkspaceTab(current, { kind: "ide" }));
     };
     const onClose = (event: Event) => {
       const ref = refOf(String((event as CustomEvent).detail?.id ?? ""));
@@ -1277,30 +1281,6 @@ export default function AtelierPane({
     );
   }
 
-  function renderIdeHome() {
-    return (
-      <div className="ide-home">
-        <CodeXmlIcon size={30} />
-        <div className="ide-home-title">{t("ide.empty-title")}</div>
-        <div className="ide-home-sub">{t("ide.empty-sub")}</div>
-        {recentFiles.length > 0 && (
-          <div className="ide-home-recents">
-            <div className="ide-home-label">{t("ide.recent")}</div>
-            {recentFiles.map((relative) => (
-              <RowButton key={relative} className="ide-home-file" onClick={() => onOpenFile(relative)} title={relative}>
-                <span className="ide-home-name">{relative.split("/").pop()}</span>
-                {relative.includes("/") && <span className="ide-home-dir">{relative.split("/").slice(0, -1).join("/")}</span>}
-              </RowButton>
-            ))}
-          </div>
-        )}
-        {!showExplorer && (
-          <Button variant="secondary" className="ide-home-browse" onClick={onOpenExplorer}>{t("ide.browse")}</Button>
-        )}
-      </div>
-    );
-  }
-
   function renderContent(paneNode: WorkspacePaneNode, ref: WorkspaceTabRef, active: boolean) {
     const display = active ? "flex" : "none";
     if (ref.kind === "document") {
@@ -1338,7 +1318,11 @@ export default function AtelierPane({
         />
       );
     }
-    if (ref.kind === "ide") return <div key="ide" className="workspace-tab-content" style={{ display }}>{renderIdeHome()}</div>;
+    if (ref.kind === "ide") return (
+      <div key="ide" className="workspace-tab-content" style={{ display }}>
+        <OpenFilesHome recentFiles={recentFiles} onOpenFile={onOpenFile} onBrowse={showExplorer ? undefined : onOpenExplorer} />
+      </div>
+    );
     if (ref.kind === "agent") {
       if (!agent || agent.threadId !== ref.threadId || !onCloseAgent) return null;
       return (

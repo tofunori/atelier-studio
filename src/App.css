@@ -865,29 +865,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   .gallery-skeleton-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gallery-skeleton-filter-short, .gallery-skeleton-action-short { display: none; }
 }
-/* écran d'accueil IDE (onglet sentinelle "ide" : aucun fichier ouvert) */
-.ide-home { position: absolute; inset: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 8px; padding: 24px;
-  color: var(--text-muted); background: var(--bg); }
-.ide-home-title { font-size: var(--fs-l); font-weight: 500; letter-spacing: -0.01em;
-  color: var(--text-secondary); margin-top: 4px; }
-.ide-home-sub { font-size: var(--fs-m); color: var(--text-muted); max-width: 340px; text-align: center; }
-.ide-home-recents { display: flex; flex-direction: column; width: min(360px, 90%);
-  margin-top: 16px; gap: 1px; }
-.ide-home-label { padding: 0 12px 6px; font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
-.ide-home-file { display: flex; align-items: baseline; gap: 8px; padding: 4px 12px;
-  border: none; background: transparent; border-radius: var(--r-s); cursor: pointer;
-  font-family: inherit; font-size: var(--fs-m); color: var(--text-secondary); text-align: left;
-  transition: background-color var(--ease); min-width: 0; }
-.ide-home-file:hover { background: var(--bg-ctl); color: var(--text-primary); }
-.ide-home-name { font-weight: 500; flex: none; }
-.ide-home-dir { font-size: var(--fs-xs); color: var(--text-muted); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.ide-home-browse { margin-top: 16px; padding: 4px 16px; border: 1px solid var(--border2);
-  background: transparent; border-radius: var(--r-s); cursor: pointer; font-family: inherit;
-  font-size: var(--fs-m); color: var(--text-muted); transition: color var(--ease), border-color var(--ease); }
-.ide-home-browse:hover { color: var(--text-primary); border-color: var(--border-strong); }
 /* Composer style Synara */
 .composer { margin: 8px auto 12px; width: calc(100% - 32px); max-width: 760px;
   display: block; }
@@ -934,8 +911,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .composer-bar .send > svg { width: 14px; height: 14px; }
 .composer-bar .ghost:hover:not(:disabled) { background: var(--bg-ctl); }
 /* désactivé : l'opacité unique de button.ghost:disabled, pas un second gris */
-.composer-bar .composer-dictation { flex: none; margin-left: 6px; border-radius: 50%;
-  color: var(--text-primary); }
+.composer-bar .composer-dictation { flex: none; margin-left: 6px; border-radius: 50%; }
 .composer-bar .composer-dictation svg { width: 14px; height: 14px; }
 .composer-bar .composer-dictation[aria-pressed="true"] { color: var(--status-error); }
 .composer-recording-bar { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }

@@ -8,7 +8,7 @@ import {
   type ClipboardEvent, type KeyboardEvent,
 } from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import { ArrowUpIcon, ClockIcon, FolderIcon, FolderOpenIcon, MessageCircleIcon, SquareIcon } from "lucide-react";
+import { ArrowUpIcon, FolderIcon, FolderOpenIcon, HistoryIcon, MessageCircleIcon, SquareIcon } from "lucide-react";
 import { MinusIcon, PlusIcon, ReplyIcon } from "./icons";
 import { AnnotatedBubble } from "./chat/AnnotatedBubble";
 import { LiveClock } from "./chat/LiveClock";
@@ -430,7 +430,7 @@ export default function QuickAsk({
               align="end"
               label={t("qa.recents")}
               className="qa-recents-menu"
-              trigger={<IconButton size="s" label={t("qa.recents")} title={t("qa.recents")}><ClockIcon /></IconButton>}
+              trigger={<IconButton size="s" label={t("qa.recents")} title={t("qa.recents")}><HistoryIcon /></IconButton>}
               items={recents.length
                 ? recents.map(recentItem)
                 : [{ key: "none", label: t("qa.no-recents"), disabled: true }]}

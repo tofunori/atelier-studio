@@ -17,7 +17,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  ClockIcon,
+  CircleDashedIcon,
   CpuIcon,
   HistoryIcon,
   MessageSquareIcon,
@@ -543,7 +543,7 @@ function CellStatus({ state }: { state: CellRunState }) {
     case "queued":
       return (
         <span className="nb-run" data-state="queued">
-          <ClockIcon size={12} strokeWidth={1.4} />
+          <CircleDashedIcon size={12} strokeWidth={1.4} />
           <b>{t("notebook.run-queued")}</b>
         </span>
       );

@@ -32,7 +32,7 @@ import { materializeHarnessHistory, mergeHarnessHistory, replaceHarnessHistory, 
 import { rebuildReplayQuotePastes } from "./lib/replayQuotes";
 import { pickActiveProjectFromDisk } from "./lib/projectHydration";
 import { stylePin, togglePin } from "./lib/pins";
-import { atelierTabIdentity, stableTabId } from "./lib/workspaceLayout";
+import { atelierTabIdentity, externalTabRef, stableTabId, workspaceTabId } from "./lib/workspaceLayout";
 import type { QaContext } from "./lib/quickAskContext";
 import type { QuickAskSign } from "./lib/quickAskTurn";
 import {
@@ -1222,6 +1222,10 @@ export default function App() {
   const switchToSurface = useCallback((surface: Surface) => {
     setLayout((l) => (l === "chat" ? "split" : l));
     setActiveSurface(surface);
+    // La surface « atelier », c'est la galerie : l'app et le workspace doivent
+    // désigner le même onglet. Sans quoi la barre du haut annonçait « Fichiers
+    // ouverts » au-dessus de la galerie. Un FICHIER s'ouvre par revealAtelierTab.
+    if (surface === "atelier") setActiveTab("gallery");
     setSurfaceRequest((request) => ({ surface, sequence: (request?.sequence ?? 0) + 1 }));
   }, []);
   // Barre du haut : l'icône Galerie ramène aussi à la grille. switchToSurface
@@ -1296,7 +1300,7 @@ export default function App() {
   useEffect(() => {
     if (!showAtelier || !tabRequest) return;
     // le workspace parle en `document:<id>` / `surface:atelier`, pas en id brut
-    const id = tabRequest.id.startsWith("agent:") ? tabRequest.id : `document:${tabRequest.id}`;
+    const id = workspaceTabId(externalTabRef(tabRequest.id));
     window.dispatchEvent(new CustomEvent("workspace-select-tab", { detail: { id } }));
   }, [showAtelier, tabRequest]);
   useEffect(() => {
@@ -1399,7 +1403,7 @@ export default function App() {
             projectRoot: activeProjectRef.current ?? undefined,
           }]);
           setActiveTab(tabId);
-          switchToSurface("atelier");
+          revealAtelierTab(tabId);
           return;
         }
         openLocal(source.origin);
@@ -1462,20 +1466,20 @@ export default function App() {
   // ouvert) sans passer par la Galerie ; sans fichier ouvert, montre l'écran
   // d'accueil IDE (onglet sentinelle "ide" : fichiers récents + explorateur).
   // Task 25 (fix) : useCallback — passé nommé (`onSelectIde`) à TopBarMemo.
-  // Deps exactes : switchToSurface (déjà stabilisé) + activeTab (lu dans le
-  // corps) ; visibleAtelierTabsRef (ref) et setters useState omis (stables).
+  // Aucune dep : refs et setters useState seulement (stables).
+  const lastFileTabRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (visibleAtelierTabsRef.current.some((tb) => tb.id === activeTab)) lastFileTabRef.current = activeTab;
+  }, [activeTab]);
   const goToIde = useCallback(() => {
-    switchToSurface("atelier");
     const fileTabs = visibleAtelierTabsRef.current.filter((tb) => tb.kind !== "term");
-    if (fileTabs.length) {
-      // garder l'onglet fichier actif s'il y en a un, sinon le dernier ouvert
-      const keep = fileTabs.find((tb) => tb.id === activeTab) ?? fileTabs[fileTabs.length - 1];
-      setActiveTab(keep.id);
-    } else {
-      setActiveTab("ide");
-      setShowExplorer(true);
-    }
-  }, [switchToSurface, activeTab]);
+    // le dernier fichier regardé s'il est encore ouvert, sinon le dernier ouvert
+    const keep = fileTabs.find((tb) => tb.id === lastFileTabRef.current) ?? fileTabs[fileTabs.length - 1];
+    if (!keep) setShowExplorer(true);
+    const id = keep?.id ?? "ide";
+    setActiveTab(id);
+    revealAtelierTab(id);
+  }, []);
   // explorateur de fichiers : togglé depuis la TopBar (l'état vit ici pour que
   // le bouton reflète son état actif). Fermé par défaut à chaque démarrage —
   // pas de persistance : il ne se rouvre plus tout seul, on l'ouvre au besoin.
@@ -2702,13 +2706,12 @@ export default function App() {
         // on lit l'état courant via la ref pour décider, puis on commit les deux.
         const existing = atelierTabsRef.current.find((t) => t.url === abs);
         if (existing) {
-          // Fichier DÉJÀ ouvert : setActiveTab ne suffit pas. Revenir à la
-          // galerie par le rail (switchToSurface) ne touche pas `activeTab` —
-          // l'app croit encore être sur ce document pendant que la galerie est
-          // à l'écran. Re-poser la même valeur est alors un no-op React :
-          // l'effet de réconciliation ne rejoue pas et RIEN ne se passe
-          // (vécu 2026-08-24). On demande donc l'activation au workspace par
-          // le même canal que la barre d'onglets, qui agit à id inchangé.
+          // Fichier DÉJÀ ouvert : setActiveTab ne suffit pas. Une autre surface
+          // peut être devant sans que `activeTab` ait bougé. Re-poser la même
+          // valeur est alors un no-op React : l'effet de réconciliation ne
+          // rejoue pas et RIEN ne se passe (vécu 2026-08-24). On demande donc
+          // l'activation au workspace par le même canal que la barre
+          // d'onglets, qui agit à id inchangé.
           setActiveTab(existing.id);
           setLayout((l) => (l === "chat" ? "split" : l));
           window.dispatchEvent(new CustomEvent("workspace-select-tab", {

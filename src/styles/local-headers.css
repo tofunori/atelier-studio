@@ -261,7 +261,7 @@
 .topbar[data-chat-attached] .topbar-start > .project-chat-tabs > :not(.project-chat-tabs-list):not(.project-chat-tabs-spring),
 .topbar[data-atelier-attached] .topbar-right > :not(.topbar-atelier-tabs):not(.flex),
 .topbar-tabs .topbar-tab-more { align-self: flex-end; margin-bottom: calc((var(--tb-line) - var(--tb-h, var(--control-height))) / 2); }
-.topbar .topbar-tab-more, .topbar .topbar-layout-controls { --tb-h: var(--control-height-s); }
+.topbar .topbar-tab-more, .topbar :is(.topbar-layout-controls, .topbar-linux-win-controls) { --tb-h: var(--control-height-s); }
 .topbar .topbar-div { --tb-h: 16px; }
 .topbar:not([data-chat-attached]) .topbar-start,
 .topbar:not([data-atelier-attached]) .topbar-right { box-sizing: border-box; padding-top: 8px; }
