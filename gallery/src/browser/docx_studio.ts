@@ -2718,12 +2718,14 @@
   }
 
   // ---- habiller
+  /** Un objet se tient dans ce morceau, hors du fil du texte. */
+  const isBare = (c: Chunk) => !!c.el.querySelector(".fl,.d-fr,.d-ex,.d-pad");
   /** Retire les intervalles glissés dans un texte dont les lignes ont pu
    *  changer. `hurt` : paragraphe dont les nœuds de texte se recollent. Où un
-   *  objet se tient hors du fil du texte, tous s'en vont : sa place et celle
-   *  des mots autour se comptent comme si rien ne coupait la page. */
+   *  objet se tient, tous s'en vont : sa place et celle des mots autour se
+   *  comptent comme si rien ne coupait la page. */
   function strip(c: Chunk, hurt: (p: Element) => void) {
-    const bare = !!c.el.querySelector(".fl,.d-fr,.d-ex,.d-pad");
+    const bare = isBare(c);
     if (!c.loose && !touched.size && !bare) return;
     for (const g of Array.from(c.el.querySelectorAll<HTMLElement>(bare ? ".d-gap:not(tr)" : "span.d-gap"))) {
       const p = g.closest(".d-p") as HTMLElement | null;
@@ -3365,6 +3367,9 @@
     for (; n < left.length && (!n || performance.now() - t0 < 6); n++) {
       const c = left[n];
       const slept = c.off, h = c.css;
+      // À l'écran, un morceau où se tient un objet perd ses intervalles le temps
+      // d'être mesuré : il attend la passe, qui les repose dans la même image.
+      if (!slept && isBare(c)) { c.exact = false; c.tries = 0; due = true; continue; }
       wake(c);
       strip(c, () => undefined);
       Wrap.around(c.el, wrapPage(c));
