@@ -57,7 +57,7 @@ fn a_word_swap_is_ready_to_accept() {
     assert_eq!(e.latex.as_deref(), Some("Values below 0.05 are discarded."));
     assert_eq!(
         e.diff,
-        vec![("", "Values below 0.05 are ".to_string()), ("-", "removed.".to_string()), ("+", "discarded.".to_string())]
+        [("", "Values below 0.05 are "), ("-", "removed"), ("+", "discarded"), ("", ".")].map(|(op, text)| (op, text.to_string()))
     );
 }
 
