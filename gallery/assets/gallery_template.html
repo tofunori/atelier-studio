@@ -863,10 +863,10 @@
     <span id="annotPanelStatus" role="status"></span>
     <button type="button" id="annotSentBtn" aria-pressed="false" aria-controls="annotSent" hidden>Envoyées<span id="annotSentN"></span></button>
     <div id="annotSendRow">
-      <button type="button" id="annotSendAll" title="Envoyer toutes les notes au chat (⌘↵)" disabled><svg class="ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a8 8 0 0 1-8 8H6l-3 3V11a9 9 0 0 1 18 0Z"/></svg><span class="lbl">Envoyer au chat</span><kbd>⌘↵</kbd><svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><svg class="ic-err" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v6M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg></button>
+      <button type="button" id="annotSendAll" title="Envoyer toutes les notes au chat (⌘↵)" disabled><svg class="ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a8 8 0 0 1-8 8H6l-3 3V11a9 9 0 0 1 18 0Z"/></svg><span class="lbl">Envoyer au chat</span><kbd data-keys>⌘↵</kbd><svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><svg class="ic-err" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v6M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg></button>
       <button type="button" id="annotSendMore" title="Autres envois" aria-label="Autres envois" aria-haspopup="menu" aria-expanded="false" aria-controls="annotSendMenu" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
       <div id="annotSendMenu" class="menu" role="menu" data-closed>
-        <div class="mi"><button type="button" class="lbl" role="menuitem" data-send="direct">Envoyer au chat</button><span class="ct">⌘↵</span></div>
+        <div class="mi"><button type="button" class="lbl" role="menuitem" data-send="direct">Envoyer au chat</button><span class="ct" data-keys>⌘↵</span></div>
         <div class="mi"><button type="button" class="lbl" role="menuitem" data-send="draft" id="annotSendDraft">Ajouter au brouillon du chat</button></div>
         <div class="mi" id="annotTargetItem"><button type="button" class="lbl" role="menuitem" id="annotTarget">Session cible…</button></div>
       </div>

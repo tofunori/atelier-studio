@@ -60,7 +60,6 @@ function installAnnotKitApi() {
   const SAY = EMBEDDED
     ? {idle: 'Ajouter au chat', busy: 'Ajout…', ok: 'Ajouté', err: 'Ajout impossible'}
     : {idle: 'Envoyer à Claude', busy: 'Envoi…', ok: 'Envoyé', err: 'Envoi impossible'};
-  const MOD = /Linux|Win/i.test(navigator.platform) ? 'Ctrl+' : '⌘';
 
   const nonce = () => { try { return window.__atelierNonce || sessionStorage.getItem('atelier_nonce') || ''; } catch { return window.__atelierNonce || ''; } };
   const escapeText = (text: string) => text.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
@@ -110,11 +109,11 @@ function installAnnotKitApi() {
     const bar = element('<div class="atelier-draw" role="toolbar" aria-label="Outils d’annotation">'
       + TOOLS.map(t => button(`data-tool="${t.tool}" aria-pressed="false"`, t.name, icon(t.icon), t.key)).join('')
       + '<i></i>'
-      + button('data-act="undo"', 'Annuler', icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'), MOD + 'Z')
+      + button('data-act="undo"', 'Annuler', icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'), '⌘Z')
       + button('data-act="clear"', 'Tout effacer', icon('<path d="M4 6h16M9 6V4h6v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/>'))
       + '<i></i>'
       + (EMBEDDED ? '' : button('data-act="target"', 'Choisir la session Claude cible', icon('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/>')))
-      + `<button type="button" class="atelier-draw-send" title="${SAY.idle} (${MOD}↵)">`
+      + `<button type="button" class="atelier-draw-send" title="${SAY.idle} (⌘↵)">`
       + icon('<path d="m5 12 4 4L19 6"/>', 'ok') + icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 17h.01"/>', 'err')
       + `<span role="status">${SAY.idle}</span></button></div>`);
     const note = element('<div class="atelier-draw-note"></div>');

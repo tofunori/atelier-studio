@@ -13,7 +13,7 @@ function setState(cls: string, txt: string){
   const failed = /\berr\b/.test(cls), changed = /\bdirty\b/.test(cls), busy = txt.endsWith("…");
   stateEl.className = ("doc-save " + cls).trim();
   stateEl.dataset.state = changed ? "dirty" : "saved";
-  stateEl.textContent = txt || "Enregistré";
+  stateEl.textContent = window.__atelierKeys?.(txt) || txt || "Enregistré";
   if(failed || busy) return;
   stateEl.insertAdjacentHTML("afterbegin", changed ? "<i></i>"
     : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8.5 3.4 3.4L13 4.8"/></svg>');

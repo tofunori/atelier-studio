@@ -15,7 +15,7 @@
      survol, element.title continue de lire et d'écrire le libellé (le code
      des éditeurs qui met à jour un title en cours de survol reste correct) ;
    - un raccourci entre parenthèses final (« Compiler (⌘B) ») s'affiche en
-     second segment, en gris atténué ;
+     second segment, en gris atténué, avec les touches de la machine ;
    - les zones de contenu de l'utilisateur (texte du PDF, éditeur, rendu
      Markdown ou LaTeX) gardent leur comportement natif. */
 export interface AtelierTooltipApi {
@@ -23,6 +23,18 @@ export interface AtelierTooltipApi {
   hide(): void;
   readonly element: HTMLDivElement | null;
 }
+
+/** Les pages écrivent leurs raccourcis comme sur un Mac ; ailleurs, « ⇧⌘Z » se
+    lit « Ctrl+Maj+Z », dans l'ordre de shortcutLabel (src/lib). Un texte qui
+    n'est pas une infobulle passe par ici quand il s'affiche, ou porte
+    `data-keys` s'il est écrit dans la page. */
+function installAtelierKeys(): (text: string) => string {
+  const mac = !/Linux|Win/i.test(navigator.platform);
+  return mac ? (text) => text : (text) => text.replace(/([⌃⌥⇧⌘]+)(\S?)/g, (_, held: string, key: string) =>
+    [/[⌃⌘]/.test(held) && "Ctrl", held.includes("⌥") && "Alt", held.includes("⇧") && "Maj", key].filter(Boolean).join("+"));
+}
+const atelierKeys = window.__atelierKeys = installAtelierKeys();
+document.querySelectorAll("[data-keys]").forEach((el) => { el.textContent = atelierKeys(el.textContent || ""); });
 
 function installAtelierTooltip(): AtelierTooltipApi {
   if (window.__atelierTooltip) return window.__atelierTooltip;
@@ -114,8 +126,8 @@ function installAtelierTooltip(): AtelierTooltipApi {
   function render() {
     if (!current || !bubble) return;
     const [text, key] = splitShortcut(labelOf(current));
-    (bubble.firstChild as HTMLElement).textContent = text;
-    (bubble.lastChild as HTMLElement).textContent = key;
+    (bubble.firstChild as HTMLElement).textContent = atelierKeys(text);
+    (bubble.lastChild as HTMLElement).textContent = atelierKeys(key);
     if (!text.trim()) hide(false);
   }
 

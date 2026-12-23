@@ -134,7 +134,7 @@ test("envoi des notes de figure : aucun glyphe emoji/texte, libellé textuel et 
   // Libellé textuel (Button = action textuelle), états d'envoi = <svg> inline.
   const send = galleryTemplate.match(/<button type="button" id="annotSendAll"[\s\S]*?<\/button>/);
   assert.ok(send, "balisage #annotSendAll introuvable");
-  assert.match(send[0], /<svg class="ic-send"[\s\S]*<span class="lbl">Envoyer au chat<\/span><kbd>⌘↵<\/kbd><svg class="ic-ok"/, "envoi = bulle SVG (seule en fenêtre étroite) + libellé + raccourci + coche SVG");
+  assert.match(send[0], /<svg class="ic-send"[\s\S]*<span class="lbl">Envoyer au chat<\/span><kbd data-keys>⌘↵<\/kbd><svg class="ic-ok"/, "envoi = bulle SVG (seule en fenêtre étroite) + libellé + raccourci + coche SVG");
   assert.match(send[0], /<svg class="ic-err"/);
   const more = galleryTemplate.match(/<button type="button" id="annotSendMore"[\s\S]*?<\/button>/);
   assert.ok(more && /<svg /.test(more[0]), "le chevron des autres envois doit être un <svg> inline");

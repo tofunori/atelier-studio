@@ -10,6 +10,8 @@
 // Le réglage vit dans /state (clé texToolbar) avec un cache local, comme
 // l'éditeur visuel : le port du serveur change d'un lancement à l'autre.
 
+import {keys} from "../../core/keys";
+
 export type ToolbarZone = "left" | "right";
 /** Un texte n'offre que ce qui le concerne : la compilation est au .tex, les
  * références au .tex et au .bib, le reste à tous. */
@@ -41,9 +43,9 @@ export const LATEX_TOOLBAR_ITEMS: readonly ToolbarItemSpec[] = [
   {key: "references", id: "bibBtn", label: "Références (Crossref)", zone: "right", on: true, menuAct: "references", only: ["tex", "bib"]},
   {key: "annotations", id: "texcBtn", label: "Annotations", zone: "right", on: true, menuAct: "comments"},
   {key: "chat", id: "chatAdd", label: "Ajouter au chat", zone: "right", on: true},
-  {key: "outline", id: "outlineBtn", label: "Plan du document", zone: "right", on: false, kbd: "⌘⇧O", menuAct: "outline", only: ["tex"]},
+  {key: "outline", id: "outlineBtn", label: "Plan du document", zone: "right", on: false, kbd: "⇧⌘O", menuAct: "outline", only: ["tex"]},
   {key: "find", id: "findBtn", label: "Rechercher", zone: "right", on: false, kbd: "⌘F", menuAct: "find"},
-  {key: "rewrapall", id: "rewrapAllBtn", label: "Reformater le document", zone: "right", on: false, kbd: "⇧⌥Q", menuAct: "rewrapall", only: ["tex"]},
+  {key: "rewrapall", id: "rewrapAllBtn", label: "Reformater le document", zone: "right", on: false, kbd: "⌥⇧Q", menuAct: "rewrapall", only: ["tex"]},
   {key: "compile", id: "build", label: "Compiler", zone: "right", on: true, kbd: "⌘B", only: ["tex"]},
   {key: "poppdf", id: "popPdf", label: "Ouvrir le PDF dans un onglet", zone: "right", on: false, menuAct: "poppdf", only: ["tex"]},
   {key: "console", id: "consoleBtn", label: "Console de compilation", zone: "right", on: false, menuAct: "console", only: ["tex"]},
@@ -299,7 +301,7 @@ export function createLatexToolbarLayout(options: LatexToolbarLayoutOptions = {}
     const spec = specOf(entry.key)!;
     return `<button type="button" class="tbc-row" role="menuitemcheckbox" aria-checked="${entry.on}" draggable="true" data-key="${spec.key}" title="Glisser pour changer l’ordre ; ⌥↑ ⌥↓ au clavier">`
       + `<span class="tbc-grip">${SVG(ICONS.grip, 14)}</span><span class="tbc-ic">${iconFor(spec)}</span>`
-      + `<span class="tbc-label">${escapeText(spec.label)}</span>${spec.kbd ? `<em>${escapeText(spec.kbd)}</em>` : ""}`
+      + `<span class="tbc-label">${escapeText(spec.label)}</span>${spec.kbd ? `<em>${keys(spec.kbd)}</em>` : ""}`
       + `<span class="tbc-ck">${SVG(ICONS.check)}</span></button>`;
   };
   const render = (focusKey?: string): void => {

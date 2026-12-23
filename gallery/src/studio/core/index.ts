@@ -6,6 +6,7 @@ export * from "./document_foot";
 export * from "./editor_contract";
 export * from "./editor_wrap";
 export * from "./file_picker";
+export * from "./keys";
 export * from "./live_context";
 export * from "./document_session";
 export * from "./draft_keeper";

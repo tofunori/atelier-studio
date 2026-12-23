@@ -16,7 +16,7 @@
      survol, element.title continue de lire et d'écrire le libellé (le code
      des éditeurs qui met à jour un title en cours de survol reste correct) ;
    - un raccourci entre parenthèses final (« Compiler (⌘B) ») s'affiche en
-     second segment, en gris atténué ;
+     second segment, en gris atténué, avec les touches de la machine ;
    - les zones de contenu de l'utilisateur (texte du PDF, éditeur, rendu
      Markdown ou LaTeX) gardent leur comportement natif. */
 
@@ -24,6 +24,18 @@
 
 
 
+
+/** Les pages écrivent leurs raccourcis comme sur un Mac ; ailleurs, « ⇧⌘Z » se
+    lit « Ctrl+Maj+Z », dans l'ordre de shortcutLabel (src/lib). Un texte qui
+    n'est pas une infobulle passe par ici quand il s'affiche, ou porte
+    `data-keys` s'il est écrit dans la page. */
+function installAtelierKeys()                           {
+  const mac = !/Linux|Win/i.test(navigator.platform);
+  return mac ? (text) => text : (text) => text.replace(/([⌃⌥⇧⌘]+)(\S?)/g, (_, held        , key        ) =>
+    [/[⌃⌘]/.test(held) && "Ctrl", held.includes("⌥") && "Alt", held.includes("⇧") && "Maj", key].filter(Boolean).join("+"));
+}
+const atelierKeys = window.__atelierKeys = installAtelierKeys();
+document.querySelectorAll("[data-keys]").forEach((el) => { el.textContent = atelierKeys(el.textContent || ""); });
 
 function installAtelierTooltip()                    {
   if (window.__atelierTooltip) return window.__atelierTooltip;
@@ -115,8 +127,8 @@ function installAtelierTooltip()                    {
   function render() {
     if (!current || !bubble) return;
     const [text, key] = splitShortcut(labelOf(current));
-    (bubble.firstChild               ).textContent = text;
-    (bubble.lastChild               ).textContent = key;
+    (bubble.firstChild               ).textContent = atelierKeys(text);
+    (bubble.lastChild               ).textContent = atelierKeys(key);
     if (!text.trim()) hide(false);
   }
 

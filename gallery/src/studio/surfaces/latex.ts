@@ -62,6 +62,7 @@ import {
   cursorLabel,
   installChatAttach,
   installStudioCommands,
+  keys,
   liveContextComments,
   renderSaveState,
   revealLineRange,
@@ -236,8 +237,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     if (!speaks && stickyNotice) return;
     stickyNotice = false;
     state.className = speaks ? kind : "";
-    state.textContent = speaks ? message : "";
-    state.title = speaks ? message : "";
+    state.textContent = state.title = speaks ? keys(message) : "";
     if (stateTimer !== null) win.clearTimeout(stateTimer);
     // Un indice est passager ; une erreur reste jusqu'à ce qu'autre chose la
     // remplace.

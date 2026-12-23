@@ -10,6 +10,7 @@ import {
   createDraftKeeper,
   formatDraftTime,
   installStudioCommands,
+  keys,
   type StudioEditor,
   type StudioEditorFactory,
 } from "../core";
@@ -54,7 +55,7 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
   let session: ReturnType<typeof createDocumentSession> | null = null;
   const setState = (kind: string, message: string): void => {
     state.className = kind;
-    state.textContent = message;
+    state.textContent = keys(message);
   };
   const preview = createMarkdownPreviewController({
     path,
