@@ -58,24 +58,29 @@ export interface ReviewArrival {
   date?: string;
 }
 
-/** Où en est la ronde, et ce qu'il y a à faire maintenant. */
+/** Où en est l'aller-retour, et ce qu'il y a à faire maintenant. */
 export interface ReviewStep {
-  kind: "arrived" | "open" | "idle";
-  /** Chez qui, ou de qui. */
+  /** Un retour attend, des points restent à traiter, le Word est parti, il
+   *  peut repartir ; `idle` : ce document n'est jamais allé en Word. */
+  kind: "arrived" | "open" | "away" | "send" | "idle";
+  /** De qui, ou chez qui ; vide : on ne le sait pas. */
   name: string;
   /** Points encore à traiter, sur ceux de la ronde. */
   left: number;
   total: number;
 }
 
-export function reviewStep(walk: readonly WalkNote[], arrival: ReviewArrival | null): ReviewStep {
+export function reviewStep(walk: readonly WalkNote[], arrival: ReviewArrival | null,
+  {rounds = [], sent}: Partial<Pick<ReviewStatus, "rounds" | "sent">> = {}): ReviewStep {
   const open = walk.filter(note => note.state === "todo");
-  const names = new Set(open.map(reviewerName));
-  const [first = ""] = names;
-  return {
-    kind: arrival ? "arrived" : open.length ? "open" : "idle",
-    name: arrival ? reviewerName(arrival) : names.size > 1 ? "Relecteurs" : first,
-    left: open.length,
-    total: walk.length,
-  };
+  const last = latestRound(rounds);
+  const counts = {left: open.length, total: walk.length};
+  if (arrival) return {kind: "arrived", name: reviewerName(arrival), ...counts};
+  if (open.length) {
+    const [first = "", ...others] = new Set(open.map(reviewerName));
+    return {kind: "open", name: others.length ? "Relecteurs" : first, ...counts};
+  }
+  const away = sent && sent.at > (last?.imported || 0);
+  const to = away ? sent.to : last?.reviewer;
+  return {kind: away ? "away" : last ? "send" : "idle", name: to ? reviewerName({author: to}) : "", ...counts};
 }

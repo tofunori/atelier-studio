@@ -22,6 +22,7 @@ import {
 import {latestRound, nextOpen, partOf, walkOf, type RoundPart, type WalkNote} from "./reviewer_round";
 import {createReviewerOverlay} from "./reviewer_overlay";
 import {createReviewerStep} from "./reviewer_step";
+import {revealLineRange} from "../../core/viewport";
 import type {StudioBookmark, StudioEditor, StudioPosition, StudioRange, StudioTextMarker} from "../../core/editor_contract";
 
 interface AnnotationEditor extends StudioEditor {
@@ -114,6 +115,10 @@ export interface LatexAnnotationsOptions {
   onError?(message: string): void;
   /** Ramène la vue Source (les propositions s'y affichent). */
   revealSource?(): void;
+  /** Le renvoi en Word part du fichier enregistré, avec les numéros du
+   *  document compilé ; `false` : refusé, ou il ne compile pas. */
+  saveSource?(): Promise<boolean>;
+  compile?(): Promise<boolean>;
   /** Notes du PDF compilé, mêlées à celles du .tex (variante B, 2026-11-09). */
   pdfNotes?: LatexPdfNotesSource;
   /** Prévenu quand la liste ou la numérotation change : la couche du PDF
@@ -985,7 +990,16 @@ export function createLatexAnnotationsController(
   }
   // ---- Le bouton de l'aller-retour (reviewer_step.ts) ---------------------
   const step = createReviewerStep({
-    path: options.path, document: doc, window: win, walk, rounds: () => reviewStatus?.rounds || [],
+    path: options.path, document: doc, window: win, walk, status: () => reviewStatus,
+    saveSource: async () => await options.saveSource?.() ?? true,
+    compile: async () => await options.compile?.() ?? false,
+    openFile: (path, line) => {
+      const editor = path === options.path && line ? options.getEditor() : null;
+      if (!editor || !line) { options.postToHost({type: "atelier-open-file", path, ...(line && {line})}); return; }
+      options.revealSource?.();
+      revealLineRange(editor, {fromLine: line - 1, focus: true});
+    },
+    onSent: loadReviewStatus,
     onRead: async () => {
       reread.clear();
       await reloadReview();

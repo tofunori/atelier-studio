@@ -9,7 +9,8 @@
 //! - `round` : un retour, comparé à la copie envoyée (`sent`), entre dans les
 //!   notes ; chaque ronde est inscrite dans l'entrée `tex-review:<racine>` du
 //!   store, et le .docx gardé dans `.fig_thumbs/retours/` ;
-//! - `arrival` : le prochain retour, repéré dès qu'il arrive.
+//! - `arrival` : le prochain retour, repéré dès qu'il arrive ;
+//! - `send` : le Word à lui renvoyer, remis au texte du .tex.
 
 use atelier_core::{pdf_annots, safe_project_path};
 use axum::{
@@ -22,7 +23,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{AppState, request_allowed};
@@ -35,7 +36,9 @@ mod project;
 mod round;
 #[cfg(test)]
 mod samples;
+mod send;
 mod sent;
+mod start;
 
 use desk::{Desk, NOTES, ROUNDS, Refusal};
 use round::{Against, Ask, Part, Received, part_of};
@@ -48,20 +51,28 @@ fn json_error(status: StatusCode, message: impl Into<String>) -> axum::response:
     (status, Json(json!({"error": message.into()}))).into_response()
 }
 
-/// Répond avec ce que rend `job`, qui lit et écrit sur le disque.
+/// Fait `job`, qui lit et écrit sur le disque ; `Err` : ce qu'il faut répondre.
+async fn run<T: Send + 'static>(
+    state: AppState,
+    headers: HeaderMap,
+    job: impl FnOnce(&Path) -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, axum::response::Response> {
+    if !request_allowed(&headers, &state) {
+        return Err(json_error(StatusCode::FORBIDDEN, "cross-origin blocked"));
+    }
+    match tokio::task::spawn_blocking(move || job(&state.root)).await {
+        Ok(done) => done.map_err(|(status, message)| json_error(status, message)),
+        Err(_) => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "opération interrompue")),
+    }
+}
+
+/// Répond avec ce que rend `job`.
 async fn answer(
     state: AppState,
     headers: HeaderMap,
     job: impl FnOnce(&Path) -> Result<Value, Refusal> + Send + 'static,
 ) -> axum::response::Response {
-    if !request_allowed(&headers, &state) {
-        return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
-    }
-    match tokio::task::spawn_blocking(move || job(&state.root)).await {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err((status, message))) => json_error(status, message),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "opération interrompue"),
-    }
+    run(state, headers, job).await.map_or_else(|refused| refused, |value| (StatusCode::OK, Json(value)).into_response())
 }
 
 fn read_store(desk: &Desk) -> Result<Map<String, Value>, Refusal> {
@@ -164,11 +175,14 @@ pub struct DeskQuery {
 }
 
 /// `GET /review/status?path=` — retours importés pour le document du fichier
-/// ouvert, avec l'état de chaque note.
+/// ouvert, avec l'état de chaque note, et le dernier Word renvoyé.
 pub async fn status(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
     answer(state, headers, move |project| {
         let desk = Desk::open(project, &q.path)?;
-        Ok(status_of(&read_store(&desk)?, &desk.rounds_key()))
+        let store = read_store(&desk)?;
+        let mut out = status_of(&store, &desk.rounds_key());
+        out["sent"] = send::last(&store, &desk);
+        Ok(out)
     })
     .await
 }
@@ -293,8 +307,8 @@ pub async fn refresh(State(state): State<AppState>, headers: HeaderMap, Json(bod
 pub async fn arrival(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
     answer(state, headers, move |project| {
         let desk = Desk::open(project, &q.path)?;
-        let rounds = round::rounds(&read_store(&desk)?, &desk.rounds_key());
-        let found = arrival::waiting(&desk, &rounds, &round::my_names(&desk));
+        let store = read_store(&desk)?;
+        let found = arrival::waiting(&desk, &round::rounds(&store, &desk.rounds_key()), &send::sends(&store, &desk), &round::my_names(&desk));
         Ok(json!({"ok": true, "arrival": found.map(|a| json!({"id": a.id, "name": a.name, "author": a.author, "date": a.date}))}))
     })
     .await
@@ -317,6 +331,64 @@ pub async fn dismiss(State(state): State<AppState>, headers: HeaderMap, Json(bod
         Ok(json!({"ok": true}))
     })
     .await
+}
+
+#[derive(Deserialize)]
+pub struct SendQuery {
+    path: String,
+    /// Montrer en suivi ce qui a changé depuis ce que le relecteur a lu.
+    #[serde(default)]
+    tracked: bool,
+    /// Le Word d'où partir, quand la réponse a demandé de choisir (`between`).
+    #[serde(default)]
+    from: String,
+    /// Son nom, s'il est dans le corps.
+    #[serde(default)]
+    name: String,
+    /// Partir du texte enregistré, quand la réponse dit qu'il en reste à
+    /// enregistrer (`unsaved`).
+    #[serde(default)]
+    as_saved: bool,
+    /// Ce que la compilation a donné, quand la réponse l'a demandée
+    /// (`compile`).
+    #[serde(default)]
+    numbers: send::Numbers,
+}
+
+/// `POST /review/send?path=&tracked=` — écrit le Word à renvoyer au relecteur,
+/// à côté du fichier principal. Corps : le .docx d'où partir, ou rien : on le
+/// trouve.
+pub async fn send(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SendQuery>,
+    body: Bytes,
+) -> impl IntoResponse {
+    answer(state, headers, move |project| {
+        let from = match () {
+            _ if !body.is_empty() => send::From::File(q.name, body.to_vec()),
+            _ if !q.from.is_empty() => send::From::Known(q.from),
+            _ => send::From::Find,
+        };
+        send::send(&Desk::open(project, &q.path)?, send::Order { from, tracked: q.tracked, as_saved: q.as_saved, numbers: q.numbers })
+    })
+    .await
+}
+
+/// `POST /review/show?path=` — montre dans son dossier le dernier Word
+/// renvoyé.
+pub async fn show(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
+    let found = run(state, headers, move |project| {
+        let desk = Desk::open(project, &q.path)?;
+        send::last(&read_store(&desk)?, &desk)["path"].as_str().map(PathBuf::from).ok_or((StatusCode::NOT_FOUND, "Ce fichier n’est plus là.".into()))
+    });
+    match found.await {
+        Ok(path) => {
+            crate::gallery::reveal(&path).await;
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(refused) => refused,
+    }
 }
 
 /// L'agent a jugé que la retouche de Thierry règle déjà ce commentaire
