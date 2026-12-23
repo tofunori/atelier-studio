@@ -1271,7 +1271,7 @@ describe("contrat lot 2 (socle)", () => {
       ".row-time", ".sidebar li.thread-recency-label", ".sidebar button.pnav-more", ".pnav-row .prov-ico",
       ".cmdk-footer", ".resume-date", ".tool-duration", ".timeline-stamp", ".msg-actions", ".msg-actions button",
       ".agent-row-type", ".changed-files-dir", ".file-path-dir", ".hl-foot", ".kb-meta", ".ur-l", ".ur-sub",
-      ".ur-mrow em", ".pasted-thumb figcaption", ".appsnap-local-note", ".calculs-run-hint", ".evidence-group-loc",
+      ".ur-mrow em", ".pasted-thumb figcaption", ".calculs-run-hint", ".evidence-group-loc",
     ]) {
       const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const rule = appSheets.match(new RegExp(`(^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`, "m"))?.[2] ?? "";
@@ -1289,7 +1289,6 @@ describe("contrat lot 2 (socle)", () => {
     expect(primitives).toMatch(/\.tool-state-dot\s*\{[^}]*background:\s*var\(--status-error\)/);
     expect(primitives).toMatch(/\.tool-state-ring\s*\{[^}]*border:\s*1px solid currentColor/);
     expect(appCss).toMatch(/\.tool-output\.is-compact \.tool-output-head, \.activity-thought-head \{\s*grid-template-columns:\s*15px minmax\(0, 1fr\) auto auto;/);
-    expect(appCss).not.toMatch(/\.appsnap-local-note\s*\{[^}]*margin:\s*-/);
     // l'accent écrit passe par --accent-text (lisible) ; --accent reste le remplissage
     expect([...all.matchAll(/(^|[^-\w])color:\s*var\(--accent\)/g)].length).toBeLessThanOrEqual(2);
     expect(tokens).toContain("--accent-text: var(--accent)");

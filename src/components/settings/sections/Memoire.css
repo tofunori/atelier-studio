@@ -1,8 +1,9 @@
 /* Réglages › Mémoire : listes sobres dans les cartes de réglages. */
 .memoire-studio { container-type: inline-size; }
-.memoire-liste, .memoire-import { display: flex; flex-direction: column; gap: 12px; padding: 16px 0; }
+.memoire-liste { display: flex; flex-direction: column; gap: 12px; padding: 8px 0 0; }
+.memoire-import { display: flex; flex-direction: column; gap: 12px; padding-bottom: 12px; }
 .memoire-outils { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.memoire-outils .memoire-recherche { flex: 1; min-width: 160px; border-color: transparent; background: var(--bg-ctl); }
+.memoire-recherche { flex: 1; min-width: 160px; }
 .memoire-studio .ui-btn-label { display: inline-flex; align-items: center; gap: 8px; }
 .memoire-total { margin: 0; color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 .memoire-items, .memoire-import-projets { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
@@ -18,8 +19,6 @@
 .memoire-editeur textarea { font-size: var(--fs-body-s); line-height: 1.5; }
 .memoire-editeur-actions { display: flex; gap: 8px; }
 .memoire-plus { align-self: flex-start; }
-.memoire-import-tete { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.memoire-import-hint { color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; }
 .memoire-import-projet { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border-subtle); }
 .memoire-import-nom { flex: 1; min-width: 160px; display: flex; flex-direction: column; gap: 4px; color: var(--text-primary); font-size: var(--fs-body-s); }
 .memoire-import-compte { color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }

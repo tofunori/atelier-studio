@@ -1,9 +1,10 @@
 // Textes du groupe « Appareils distants » de la section Général. L'app iPhone
 // cite « Ajouter », « Copier le lien de connexion » et le chemin des Réglages
 // mot pour mot (mobile-native, GalleryConnectionSheet) : les garder d'accord.
+import { french } from "../../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../../lib/i18n";
 
-const FR = {
+const FR = french({
   devices: "iPhone et iPad",
   devicesHint: "Atelier les relie à ce Mac par Tailscale.",
   add: "Ajouter",
@@ -28,7 +29,7 @@ const FR = {
   gateway: "Adresse de la passerelle",
   adminToken: "Jeton administrateur",
   adminHint: "Hors de l’app seulement. Conservé sur ce Mac.",
-};
+});
 
 const EN: typeof FR = {
   devices: "iPhone and iPad",

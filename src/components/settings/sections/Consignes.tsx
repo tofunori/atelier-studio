@@ -2,6 +2,7 @@ import { useState } from "react";
 import { normaliserNom, nouvelId, type Consigne } from "../../../lib/consignes";
 import type { SectionProps } from "../shared";
 import { DEFAULT_SETTINGS, type Settings } from "../../../lib/settings";
+import { frenchSpaces } from "../../../lib/frenchSpaces";
 import { getResolvedLanguage, t } from "../../../lib/i18n";
 import { Check, ChevronDown, LockIcon, Mic, Plus, Square, Undo2, WandSparkles, X } from "lucide-react";
 import { useConsigneAssistant, type ConsigneRewriteMode, type ConsigneRewriteRequest } from "./useConsigneAssistant";
@@ -88,7 +89,7 @@ export function Consignes(p: {
   const selected = p.consignes.find(c => c.id === selectedId) ?? null;
   const assist = p.assist ?? DEFAULT_SETTINGS.consignesAssist;
   const fr = getResolvedLanguage() === "fr";
-  const copy = (frText: string, enText: string) => fr ? frText : enText;
+  const copy = (frText: string, enText: string) => fr ? frenchSpaces(frText) : enText;
   function patchSelected(patch: Partial<Consigne>) {
     if (!selected) return;
     p.onChange(p.consignes.map(c => c.id === selected.id ? { ...c, ...patch } : c));

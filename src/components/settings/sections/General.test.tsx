@@ -109,7 +109,9 @@ describe("Section Général", () => {
       },
     });
     fireEvent.click(screen.getByRole("button", { name: "Diagnostic et maintenance" }));
-    expect(screen.getByText("2.0.0 · build 9bcdc0e du 2026-10-18 22:48 · pid 4242 · port ? · /tmp/atelier")).toBeInTheDocument();
+    expect(screen.getByText("2.0.0 · build 9bcdc0e du 2026-10-18 22:48 · pid 4242 · port ?")).toBeInTheDocument();
+    // le dossier a sa ligne à lui, entier dans la bulle
+    expect(screen.getByTitle("/tmp/atelier")).toHaveTextContent("/tmp/atelier");
   });
 
   it("n'a plus de Select « provider par défaut » ni « modèle par défaut » (doublon retiré, correction C3)", () => {

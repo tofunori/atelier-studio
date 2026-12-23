@@ -2357,7 +2357,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   padding: var(--pad-y, 6px) 8px; min-height: var(--control-height);
   border-radius: var(--r-m); cursor: pointer; font-size: var(--fs-l); }
 .set-nav-item { position: relative; }
-.set-nav-item > .ui-btn-label, .theme-row > .ui-btn-label { display: contents; }
+.set-nav-item > .ui-btn-label { display: contents; }
 .set-nav-item:hover { background: var(--surface-hover); }
 .set-restore { background: transparent; border: 1px solid var(--border2); border-radius: var(--r-m);
   color: var(--text-muted); padding: 6px 12px; cursor: pointer; font-size: var(--fs-m); }
@@ -2410,17 +2410,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .set-consignes-reformuler { flex-shrink: 0; }
 .set-consignes-assist { max-width: 320px; }
 
-.appsnap-intro { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 16px;
-  align-items: start; margin: 0 0 28px; padding: 24px 26px; border: 1px solid var(--border2);
-  border-radius: var(--r-m); background: color-mix(in srgb, var(--bg-card) 70%, transparent); }
-.appsnap-intro-icon { width: 44px; height: 44px; display: grid; place-items: center;
-  border: 1px solid var(--border2); border-radius: var(--r-m); color: var(--text-secondary); background: var(--bg-ctl); }
-.appsnap-intro-icon svg { width: 23px; height: 23px; stroke-width: 1.5; }
-.appsnap-intro-title { color: var(--text-primary); font-size: var(--fs-l); font-weight: 500; line-height: 1.35; }
-.appsnap-intro p { margin: 8px 0 0; color: var(--text-secondary); font-size: var(--fs-l); line-height: 1.55; }
-.appsnap-key, .appsnap-shortcut kbd { padding: 2px 8px; }
-.appsnap-shortcut { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--fs-m); }
-.appsnap-local-note { margin: 0 0 28px; color: var(--text-muted); font-size: var(--fs-m); line-height: 1.5; }
 .setup-model-count, .setup-version { color: var(--text-muted); font-size: var(--fs-m); white-space: nowrap; }
 .setup-version { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 /* Premier lancement (Réglages > Environnement, fenêtre de bienvenue) : sans
@@ -2469,9 +2458,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .set-saved.on { opacity: 1; }
 .set-saved.failed { color: var(--status-warning); }
 @media (prefers-reduced-motion: reduce) { .set-saved { transition: none; } }
-/* Ancre de la pastille « Enregistré » : réserve la hauteur avant même son
-   apparition, pour que son arrivée ne fasse pas sauter le contenu. */
-.set-body-status { display: flex; justify-content: flex-end; height: 20px; margin-bottom: 4px; }
 /* interrupteur iOS — éteint : piste pleine à 18 % d'encre, sans contour, pour
    qu'il se lise comme un contrôle et pas comme un contrôle désactivé (SET-05).
    La pastille est celle du Switch shadcn (les anciennes .switch-knob étaient
@@ -2480,14 +2466,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   background: color-mix(in srgb, var(--text-primary) 18%, transparent); border: 1px solid transparent; cursor: pointer; padding: 0;
   transition: background var(--motion-standard) var(--ease-out), border-color var(--motion-standard) var(--ease-out); }
 .switch.on { background: var(--switch-on-track); border-color: transparent; }
-/* pastille couleur : fond = couleur choisie, hex par-dessus */
-.color-pill { position: relative; display: inline-flex; align-items: center; gap: 8px;
-  padding: 6px 16px; border-radius: var(--r-pill); font-size: var(--fs-m); cursor: pointer;
-  border: 1px solid rgba(128,128,128,0.3); min-width: 84px; justify-content: center;
-  font-variant-numeric: tabular-nums; }
-.color-pill input[type="color"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-.color-dot { width: 10px; height: 10px; border-radius: 50%;
-  border: 1.5px solid currentColor; opacity: 0.55; }
 /* grille d'aperçus des images collées (Réglages → Avancé) */
 .pasted-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
   gap: 8px; padding: 12px 16px 12px; border-top: 1px solid var(--border); }
@@ -2732,27 +2710,6 @@ button.ghost { background: transparent; border: none; color: var(--text-muted);
 button.ghost:hover { background: var(--bg-ctl); color: var(--text-primary); }
 button.ghost.on { background: var(--bg-ctl); color: var(--text-primary); }
 button.ghost:disabled { opacity: var(--disabled-opacity); cursor: default; }
-/* galerie de thèmes */
-.theme-search { display: block; width: 100%; box-sizing: border-box;
-  background: var(--bg-ctl); border: 1px solid var(--border2); border-radius: var(--r-m);
-  color: inherit; padding: 8px 16px; font-size: var(--fs-l); margin-bottom: 8px; }
-.theme-gallery { margin-bottom: 4px; }
-.theme-current { border: 1px solid var(--border2); border-radius: var(--r-m);
-  background: var(--bg-card); margin-bottom: 6px; }
-.theme-current .theme-row { border-radius: var(--r-m); }
-.theme-check { display: inline-flex; align-items: center; justify-content: center; width: 16px; color: var(--text-primary); }
-.theme-row { display: flex; align-items: center; gap: 12px; padding: 8px 16px;
-  border-radius: var(--r-m); cursor: pointer;
-  /* bouton natif (a11y plan 021) : reset du chrome navigateur */
-  width: 100%; background: transparent; border: none; font: inherit;
-  color: inherit; text-align: left; }
-.theme-row:hover { background: var(--bg-card); }
-.theme-row.on { background: transparent; }
-.theme-row.on:hover { background: transparent; }
-.theme-name { width: 170px; font-size: var(--fs-l); }
-.theme-strip { flex: 1; display: flex; height: 18px; border-radius: var(--r-s); overflow: hidden;
-  border: 1px solid rgba(128,128,128,0.25); }
-.theme-strip span { flex: 1; }
 /* Empty prompts reserve one full line at the selected chat size. The
    measured auto-resize enables scrolling only at its 220px ceiling. */
 .ta-wrap textarea { flex: none;
@@ -4570,14 +4527,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
  * focus and destructive/primary actions need stronger emphasis. */
 .set-restore { border-color: transparent; font-weight: 400; }
 .set-restore:hover { background: var(--surface-inset); color: var(--text-primary); }
-.theme-options-trigger { width: 100%; justify-content: space-between; margin-top: 4px; font-weight: 400; }
-.theme-options-trigger[data-panel-open] .ui-disclosure-chevron { transform: rotate(90deg); }
-.theme-options .theme-search { margin-top: 8px; }
-.theme-options .theme-gallery { max-height: 240px; overflow-y: auto; }
-@media (prefers-reduced-motion: reduce) {
-  .theme-options-trigger svg { transition: none; }
-}
-
 /* Reading tools occupy space only when requested. */
 ::highlight(reader-search) { background:rgba(232,154,56,.35); }
 mark.reader-search { background:rgba(232,154,56,.35);color:inherit; }

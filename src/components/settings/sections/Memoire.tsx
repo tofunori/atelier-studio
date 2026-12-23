@@ -1,20 +1,20 @@
 // Réglages › Mémoire (chantier 3 du plan rattrapage-claude-science) : les
-// deux interrupteurs, l'import des souvenirs de Claude Science projet par
-// projet, et la liste des souvenirs à relire, corriger ou effacer. Le
-// magasin vit côté Rust ; tout passe par `requete` (messages ws memory*).
+// deux interrupteurs, la liste des souvenirs à relire, corriger ou effacer,
+// puis l'import de ceux de Claude Science, projet par projet. Le magasin vit
+// côté Rust ; tout passe par `requete` (messages ws memory*).
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash2 } from "lucide-react";
 import type { SectionProps } from "../shared";
 import type { Settings } from "../../../lib/settings";
 import { dayText } from "../../../lib/dateText";
+import { formatNumber } from "../../../lib/formatNumber";
 import { t } from "../../../lib/i18n";
 import {
   cibleParDefaut, demanderMemoire, libelleOrigine, messageErreur, nomDeProjet,
   type ProjetClaudeScience, type ReponseMemoire, type Souvenir,
 } from "../../../lib/memoire";
-import { Button, EmptyState, IconButton, InlineNotice, Select } from "../../ui";
+import { Button, EmptyState, IconButton, InlineNotice, SearchField, Select } from "../../ui";
 import { Group, Row, Toggle } from "../primitives";
-import { Input } from "../../shadcn/input";
 import { Textarea } from "../../shadcn/textarea";
 import "./Memoire.css";
 
@@ -81,10 +81,11 @@ export function Memoire(p: {
     return [...tous].sort((a, b) => nomDeProjet(a).localeCompare(nomDeProjet(b)));
   }, [p.projets, compte]);
 
+  const avecCompte = (nom: string, root: string) => (compte[root] ? `${nom} · ${formatNumber(compte[root])}` : nom);
   const optionsFiltre = [
     { value: TOUS, label: t("memoire.filter-all") },
-    { value: GLOBAL, label: `${t("memoire.all-projects")} · ${compte[""] ?? 0}` },
-    ...projets.map((root) => ({ value: root, label: `${nomDeProjet(root)} · ${compte[root] ?? 0}` })),
+    { value: GLOBAL, label: avecCompte(t("memoire.all-projects"), "") },
+    ...projets.map((root) => ({ value: root, label: avecCompte(nomDeProjet(root), root) })),
   ];
 
   async function enregistrer() {
@@ -122,13 +123,11 @@ export function Memoire(p: {
         </Row>
       </Group>
 
-      <ImportClaudeScience projets={projets} requete={p.requete} onImporte={() => void charger(0)} />
-
       <Group label={t("memoire.group-list")}>
         <div className="memoire-liste">
           <div className="memoire-outils">
             <Select title={t("memoire.filter")} value={filtre} onChange={setFiltre} options={optionsFiltre} />
-            <Input className="memoire-recherche" value={recherche} placeholder={t("memoire.search")}
+            <SearchField className="memoire-recherche" value={recherche} placeholder={t("memoire.search")}
               aria-label={t("memoire.search")} onChange={(e) => setRecherche(e.target.value)} />
             <Button variant="secondary" disabled={!p.requete} onClick={() => setEdition({ id: null, text: "" })}>
               <Plus size={14} aria-hidden="true" />{t("memoire.add")}
@@ -139,8 +138,11 @@ export function Memoire(p: {
             <EditeurSouvenir texte={edition.text} onTexte={(text) => setEdition({ id: null, text })}
               onEnregistrer={enregistrer} onAnnuler={() => setEdition(null)} />
           )}
-          <p className="memoire-total">{t(total === 1 ? "memoire.count-one" : "memoire.count", { n: total })}</p>
-          {items.length === 0 && !edition && <EmptyState className="ui-empty--inline" title={t("memoire.empty")} />}
+          {/* sans recherche, le nombre est déjà dans la liste des projets */}
+          {recherche.trim() !== "" && total > 0 && <p className="memoire-total">{t(total === 1 ? "memoire.count-one" : "memoire.count", { n: formatNumber(total) })}</p>}
+          {items.length === 0 && !edition && (recherche
+            ? <EmptyState title={t("memoire.no-match", { query: recherche })} />
+            : <EmptyState title={t("memoire.empty")} description={t("memoire.empty-desc")} />)}
           <ul className="memoire-items">
             {items.map((m) => (
               <li key={m.id} className="memoire-item">
@@ -178,6 +180,8 @@ export function Memoire(p: {
           )}
         </div>
       </Group>
+
+      <ImportClaudeScience projets={projets} requete={p.requete} onImporte={() => void charger(0)} />
     </div>
   );
 }
@@ -254,14 +258,13 @@ function ImportClaudeScience(p: { projets: string[]; requete: Requete | null; on
   const aImporter = sources?.some((s) => (cibles[s.id] ?? AUCUNE) !== AUCUNE) ?? false;
 
   return (
-    <Group label={t("memoire.group-import")}>
-      <div className="memoire-import">
-        <div className="memoire-import-tete">
-          <Button variant="secondary" loading={enCours && !sources} disabled={!p.requete} onClick={lire}>
-            <Download size={14} aria-hidden="true" />{sources ? t("memoire.import-reread") : t("memoire.import-read")}
-          </Button>
-          <span className="memoire-import-hint">{t("memoire.import-hint")}</span>
-        </div>
+    <Group>
+      <Row title={t("memoire.group-import")} desc={t("memoire.import-hint")}>
+        <Button variant="secondary" loading={enCours && !sources} disabled={!p.requete} onClick={lire}>
+          {sources ? t("memoire.import-reread") : t("memoire.import-read")}
+        </Button>
+      </Row>
+      {(erreur || sources) && <div className="memoire-import">
         {erreur && <InlineNotice tone="error" className="set-notice">{erreur}</InlineNotice>}
         {sources && sources.length === 0 && <p className="set-empty">{t("memoire.import-none")}</p>}
         {sources && sources.length > 0 && (
@@ -290,7 +293,7 @@ function ImportClaudeScience(p: { projets: string[]; requete: Requete | null; on
             </div>
           </>
         )}
-      </div>
+      </div>}
     </Group>
   );
 }

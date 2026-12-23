@@ -50,6 +50,8 @@ function props(over: Partial<SectionProps> = {}): SectionProps {
 // les rangées portent aussi leur intitulé (role=group) : on vise le champ
 const field = (name: string) => screen.getByRole("textbox", { name }) as HTMLInputElement;
 const saveButton = () => screen.getByRole("button", { name: "Enregistrer" }) as HTMLButtonElement;
+/** Rien à enregistrer : la barre n'existe pas. */
+const noSaveBar = () => expect(screen.queryByRole("button", { name: "Enregistrer" })).toBeNull();
 const sentTypes = () => vi.mocked(wsSend).mock.calls.map(([msg]) => (msg as { type: string }).type);
 
 describe("Intégrations — brouillon ↔ configuration", () => {
@@ -86,19 +88,36 @@ describe("Intégrations — section", () => {
   it("redemande l'état à l'ouverture ; rien à enregistrer tant que rien ne change", () => {
     renderUi(<Integrations {...props()} />);
     expect(sentTypes()).toEqual(["integrations"]);
-    expect(saveButton().disabled).toBe(true);
+    noSaveBar();
     // les champs reprennent la configuration en vigueur
     expect((field("Ragdoc · Hôte SSH") as HTMLInputElement).value).toBe("nas");
     expect((field("gbrain · Hôte SSH") as HTMLInputElement).value).toBe("nas");
   });
 
-  it("montre l'état effectif, et le dossier Zotero détecté en indication", () => {
+  it("dit où Zotero est cherché, et s'il y est", () => {
     renderUi(<Integrations {...props()} />);
-    expect(screen.getAllByText("Actif")).toHaveLength(2); // Ragdoc, gbrain
-    expect(screen.getAllByText("Non configuré")).toHaveLength(4); // NAS, Narval, Rorqual, Crossref
     expect(screen.getByText("Introuvable")).toBeTruthy();
-    expect(screen.getByText("/Users/x/Zotero · emplacement par défaut")).toBeTruthy();
-    expect(field("Dossier de données Zotero").getAttribute("placeholder")).toBe("/Users/x/Zotero");
+    expect(screen.getByTitle("À l’emplacement par défaut")).toBeTruthy();
+    expect(screen.getByText("/Users/x/Zotero")).toBeTruthy();
+    expect(field("Dossier de données Zotero").value).toBe("");
+  });
+
+  it("nomme les services décidés par une variable d'environnement, et se tait sinon", () => {
+    renderUi(<Integrations {...props()} />);
+    expect(screen.queryByText(/variables d’environnement/)).toBeNull();
+    act(() => applyIntegrationsMessage({
+      type: "integrations", config: CONFIG, effective: { ragdoc: true, gbrain: "ssh", fromEnv: ["ragdoc", "nas", "inconnu"] },
+    }));
+    expect(screen.getByText(/variables d’environnement passent avant ces champs : Ragdoc, NAS/)).toBeTruthy();
+  });
+
+  it("Annuler rend les valeurs en vigueur et la barre s'en va", () => {
+    renderUi(<Integrations {...props()} />);
+    fireEvent.change(field("Hôte du NAS"), { target: { value: "autre" } });
+    fireEvent.click(screen.getByRole("button", { name: "Annuler" }));
+    expect(field("Hôte du NAS").value).toBe("");
+    noSaveBar();
+    expect(sentTypes()).not.toContain("saveIntegrations");
   });
 
   it("Enregistrer envoie la configuration ENTIÈRE, puis se referme sur la réponse", () => {
@@ -113,8 +132,7 @@ describe("Intégrations — section", () => {
 
     act(() => applyIntegrationsMessage({ type: "integrations", config: expected, effective: { ragdoc: true, gbrain: "ssh", nasHost: "nas2" } }));
     expect(onSaved).toHaveBeenCalledTimes(1);
-    expect(saveButton().disabled).toBe(true);
-    expect(screen.getByText("Ces réglages s’appliquent à l’enregistrement.")).toBeTruthy();
+    noSaveBar();
   });
 
   it("un refus s'affiche et garde la saisie", () => {
