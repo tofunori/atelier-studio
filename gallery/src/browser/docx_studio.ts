@@ -7220,6 +7220,7 @@
   /** Supprime un message de la carte (une réponse seule, ou le commentaire de
    *  tête et tout son fil). Rien ne demande confirmation : le toast (ou ⌘Z) annule. */
   function deleteMessage(id: number, root: boolean, n: number, key: string) {
+    if (root) leaveCard(id);
     structural(async () => {
       const ok = await sendOp({ op: "delete_comment", id });
       if (!ok) return;
@@ -7504,6 +7505,13 @@
     glide(dy);
   }
 
+  /** Sa fiche va se fermer. Si elle a le clavier, la page le reprend, au bout du
+   *  passage commenté ; s'il n'est plus à l'écran, là où l'on écrivait. */
+  function leaveCard(id: number) {
+    if (heldCard() !== `c${id}`) return;
+    const on = Array.from(paper.querySelectorAll(`.cmt[data-c~="${id}"]`)).at(-1), end = on && posOf(on, on.childNodes.length);
+    backToText(end ? { a: end, b: end } : heldSel());
+  }
   function focusCard(key: string, scroll: boolean) {
     if (key !== focusKey) focusedAt = Date.now();
     focusKey = key;
@@ -7565,6 +7573,7 @@
       if (act === "reject") return;
       const c = focusKey.startsWith("c") ? commentMap.get(Number(focusKey.slice(1))) : undefined;
       if (!c) { step(1); return; }
+      leaveCard(c.id);
       const n = navOrder.indexOf(focusKey);
       const next = navOrder.length > 1 ? navOrder[(n + 1) % navOrder.length] : "";
       structural(async () => {
@@ -7872,6 +7881,7 @@
       if (resolving.has(c.id)) return;
       if (!want && Date.now() - focusedAt < REOPEN_GUARD_MS) return;
       resolving.add(c.id);
+      if (want) leaveCard(c.id);
       structural(async () => {
         try {
           const cur = commentMap.get(c.id);
@@ -7972,26 +7982,29 @@
     if (r) highlights().set("docx-draft", makeHighlight([r])); else highlights().delete("docx-draft");
   }
   function cancelDraft() {
+    const held = heldCard() === "draft";
     draft = null;
     if (focusKey === "draft") focusKey = "";
     renderCards();
+    if (held) backToText(heldSel());
   }
   function postDraft() {
-    if (waits(postDraft)) return;
-    const ta = cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null;
-    const text = ta ? ta.value.trim() : "";
-    if (!draft || !text) { ta?.focus(); return; }
-    if (draft.lost) { status("Le passage a changé : sélectionne-le de nouveau pour commenter.", true); return; }
-    const d = draft;
-    const before = new Set(model!.comments.map((c) => c.id));
-    structural(async () => {
-      const ok = await sendOp({ op: "comment_range", paragraph: ref(d.idx), start: d.s, end: d.e, text }, () => null);
-      if (!ok) return;
+    const field = () => cardsEl.querySelector<HTMLTextAreaElement>('[data-key="draft"] textarea');
+    const d = draft, text = field()?.value.trim() || "";
+    if (!d || !text) { field()?.focus(); return; }
+    const end = { idx: d.idx, off: d.e };
+    submitFrom({ a: end, b: end }, async () => {
+      // Un double clic l'a déjà envoyé.
+      if (draft !== d) return true;
+      if (d.lost) { status("Le passage a changé : sélectionne-le de nouveau pour commenter.", true); return false; }
+      const before = new Set(model!.comments.map((c) => c.id));
+      if (!await sendOp({ op: "comment_range", paragraph: ref(d.idx), start: d.s, end: d.e, text })) return false;
       draft = null;
       const made = model!.comments.find((c) => !before.has(c.id) && isTop(c));
       focusKey = made ? `c${made.id}` : "";
       renderCards();
-    });
+      return true;
+    }, () => field()?.focus({ preventScroll: true }));
   }
 
   // ------------------------------------------------- bulle d'une modification
@@ -9512,6 +9525,7 @@
     // Un nouveau brouillon part d'une zone vide.
     const old = cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null;
     if (old) old.value = "";
+    leaveSel();
     hideSelbar();
     getSelection()?.removeAllRanges();
     focusKey = "draft";
@@ -10987,7 +11001,7 @@
     else if (bub.classList.contains("show")) hideBubble();
     else if (findOpen()) leaveFind();
     else if (focusKey === "draft") cancelDraft();
-    else if (focusKey) { focusKey = ""; renderCards(); }
+    else if (focusKey) { leaveCard(Number(focusKey.slice(1))); focusKey = ""; renderCards(); }
     else if (verOn) versions.escape();
   });
 

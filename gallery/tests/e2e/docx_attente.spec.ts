@@ -36,7 +36,7 @@ async function open(page: Page, project: Project) {
   await expect(para(page, BAR.long)).toBeVisible();
 }
 const para = (page: Page, idx: number) => page.locator(`.d-p[data-idx="${idx}"]`);
-type Model = {paragraphs: {text: string; segments: {text: string; rev?: string; link?: string}[]}[]};
+type Model = {paragraphs: {text: string; segments: {text: string; rev?: string; link?: string}[]}[]; comments: {text: string; done: boolean}[]};
 const disk = async (page: Page, project: Project) =>
   (await (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(path.join(project.root, NAME))}`)).json()) as Model;
 const saved = async (page: Page, project: Project, idx: number) => (await disk(page, project)).paragraphs[idx].text;
@@ -277,6 +277,73 @@ test("docx: une adresse refusée se corrige aussitôt, et la suite de la phrase 
   await page.keyboard.press('Escape');
   await expect(small(page)).toHaveCount(0);
   expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.three, chosen: ''});
+});
+
+/** Commente `needle` : le champ du brouillon, `text` déjà tapé. */
+async function comment(page: Page, idx: number, needle: string, text: string) {
+  await choose(page, idx, needle);
+  await page.click('#btnComment');
+  const field = page.locator('#cards [data-key="draft"] textarea');
+  await expect(field).toBeFocused();
+  await page.keyboard.type(text);
+  return field;
+}
+const said = async (page: Page, project: Project) => (await disk(page, project)).comments.map((c) => [c.text, c.done]);
+
+test('docx: un commentaire envoyé rend le clavier à la page, et la phrase continue au bout du passage', async ({page, project}) => {
+  await open(page, project);
+  // La suite se tape sans attendre la réponse.
+  const op = await hold(page, '**/docx/op');
+  await comment(page, BAR.two, 'niveau', 'Lequel ?');
+  await page.keyboard.press(`${MOD}+Enter`);
+  await op.asked;
+  await page.keyboard.type(' à bulle');
+  op.go();
+  await expect.poll(() => saved(page, project, BAR.two)).toBe('Vérifier le niveau à bulle.');
+  expect(await said(page, project)).toEqual([['Lequel ?', false]]);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.two, chosen: ''});
+  // Refusé, le champ reprend le clavier avec ce qu'on y a écrit.
+  await page.unroute('**/docx/op');
+  const field = await comment(page, BAR.three, 'pile', 'La grosse');
+  await page.route('**/docx/op', (route) => route.fulfill({status: 400, json: {error: 'document occupé'}}), {times: 1});
+  await page.keyboard.press(`${MOD}+Enter`);
+  await expect(page.locator('#toast')).toContainText('document occupé');
+  await expect(field).toBeFocused();
+  await page.keyboard.type(' ?');
+  await page.locator('#cards [data-key="draft"] [data-act="post"]').click();
+  await page.keyboard.type(' ronde');
+  await expect.poll(() => saved(page, project, BAR.three)).toBe('Changer la pile ronde.');
+  expect(await said(page, project)).toEqual([['Lequel ?', false], ['La grosse ?', false]]);
+});
+
+test("docx: renoncer à un commentaire, quitter une réponse ou régler : le clavier revient où l'on était", async ({page, project}) => {
+  await open(page, project);
+  // Renoncer rend le passage choisi, par Échap comme par le bouton.
+  await comment(page, BAR.three, 'pile', 'La gro');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#cards [data-key="draft"]')).toHaveCount(0);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.three, chosen: 'pile'});
+  await comment(page, BAR.three, 'pile', 'La gro');
+  await page.locator('#cards [data-key="draft"] [data-act="cancel"]').click();
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.three, chosen: 'pile'});
+  // Quitter une réponse mène au bout du passage commenté.
+  await comment(page, BAR.two, 'niveau', 'Lequel ?');
+  await page.keyboard.press(`${MOD}+Enter`);
+  const card = page.locator('#cards .it[data-key^="c"]'), reply = card.locator('textarea').first();
+  await click(page, BAR.long, 'glace nue', 3);
+  await para(page, BAR.two).locator('.cmt').click();
+  await reply.click();
+  await page.keyboard.type('Celui');
+  await page.keyboard.press('Escape');
+  await expect(card.locator('textarea')).toHaveCount(0);
+  await page.keyboard.type(' à bulle');
+  await expect.poll(() => saved(page, project, BAR.two)).toBe('Vérifier le niveau à bulle.');
+  // Régler aussi, si l'on répondait ; qui écrivait ailleurs y reste.
+  await para(page, BAR.two).locator('.cmt').first().click();
+  await reply.click();
+  await card.locator('[data-act="resolve"]').first().click();
+  await expect.poll(() => said(page, project)).toEqual([['Lequel ?', true]]);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.two, chosen: ''});
 });
 
 /** Un accent en deux temps, joué comme WebKit l'envoie (relevé dans WebKitGTK, et
