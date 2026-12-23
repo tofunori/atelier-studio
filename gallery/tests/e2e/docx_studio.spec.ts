@@ -1716,8 +1716,9 @@ test('docx: pendant que le panneau change de taille, la page s\'étire sans se r
   const drag = (on: boolean) => page.evaluate((v) => postMessage({type: 'atelier-pane-resize', on: v}, '*'), on);
   await drag(true);
   for (const width of [1300, 1180, 1060, 960]) await page.setViewportSize({width, height: 900});
+  // La page suit à l'image d'après : lue tout de suite, elle ne s'étirait parfois pas encore.
+  await expect.poll(async () => (await state()).stretching).toBe(true);
   const during = await state();
-  expect(during.stretching).toBe(true);
   expect(during.transform).toContain('scale(');
   expect(during.pt).toBe(before.pt);
   // Lâcher : une seule vraie mise à l'échelle, le passage lu reste au milieu.
