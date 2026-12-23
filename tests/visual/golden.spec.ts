@@ -67,18 +67,37 @@ test.describe("golden — chat et composer (#chatbench)", () => {
     // quand le panneau est trop étroit) au lieu de défiler horizontalement.
     expect(result.scrollContainers).toEqual([]);
   });
-  for (const width of [820, 500]) {
+  for (const width of [820, 540]) {
     test(`tableaux de prose sans défilement horizontal ${width}`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 900 });
+      await page.setViewportSize({ width, height: 1600 });
       await page.goto("/#chatbench-tables", { waitUntil: "networkidle" });
-      await page.locator(".md-table").first().waitFor();
-      const tables = await page.locator(".msg .md-table").evaluateAll((nodes) => nodes.map((node) => ({
-        overflows: node.scrollWidth > node.clientWidth + 1,
-        display: getComputedStyle(node.querySelector("table")!).display,
-      })));
-      expect(tables.map((t) => t.overflows)).toEqual([false, false, false]);
-      // Panneau étroit : 3 et 5 colonnes passent en fiches, 2 colonnes restent un tableau.
-      expect(tables.map((t) => t.display)).toEqual(width < 600 ? ["block", "block", "table"] : ["table", "table", "table"]);
+      await page.locator(".int-plan .md-table").waitFor();
+      const tables = await page.locator(".md-table").evaluateAll((nodes) => nodes.map((node) => {
+        // Mots ordinaires repris à la ligne au milieu (« Méth-ode »).
+        const cut: string[] = [];
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const text = walker.currentNode as Text;
+          if (text.parentElement!.closest(".long-word")) continue;
+          for (const word of text.data.matchAll(/[\p{L}\p{N}]{2,}/gu)) {
+            const range = document.createRange();
+            range.setStart(text, word.index);
+            range.setEnd(text, word.index + word[0].length);
+            if (new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size > 1) cut.push(word[0]);
+          }
+        }
+        return {
+          overflows: node.scrollWidth > node.clientWidth + 1,
+          cut,
+          display: getComputedStyle(node.querySelector("table")!).display,
+        };
+      }));
+      expect(tables.filter((t) => t.overflows || t.cut.length)).toEqual([]);
+      // Panneau étroit : 3 colonnes et plus passent en fiches, 2 colonnes restent
+      // un tableau ; le plan proposé et le plan à valider, écrits plus petit, aussi.
+      expect(tables.map((t) => t.display)).toEqual(width < 600
+        ? ["block", "block", "table", "table", "block", "table", "table"]
+        : ["table", "table", "table", "table", "table", "table", "table"]);
     });
   }
 });

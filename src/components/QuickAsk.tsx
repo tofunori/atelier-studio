@@ -1,14 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
 import { t } from "../lib/i18n";
 import { AlertIcon, ArrowUpRightIcon, CloseIcon, MinusIcon, ProviderIcon, ReplyIcon, ZapIcon } from "./icons";
 import { wsSend } from "../lib/wsBus";
 import { buildQuickAskPrompt, type QaContext } from "../lib/quickAskContext";
-import { normalizeMathDelimiters } from "../lib/markdown";
 import { chatSelection, threadModelKey } from "../lib/quickAskModel";
 import { resizeBox, type ResizeEdge } from "../lib/quickAskBox";
 import { clampToolbarLeft } from "../lib/selectionToolbar";
-import { useMdPlugins } from "./chat/md";
+import { AgentProse } from "./chat/md";
 import type { ProviderInfo } from "../lib/providers";
 import { modelDisplayLabel } from "../lib/modelCatalog";
 import { Textarea } from "./shadcn/textarea";
@@ -131,7 +129,6 @@ export default function QuickAsk({
   onInject: (text: string) => void;
   onPromote: (qaId: string, title: string) => void;
 }) {
-  const mdPlugins = useMdPlugins();
   const [qaId, setQaId] = useState<string>(() => crypto.randomUUID());
   const [msgs, setMsgs] = useState<QaMsg[]>([]);
   const [text, setText] = useState("");
@@ -598,9 +595,7 @@ export default function QuickAsk({
                 <p className="qa-msg-error" role="alert"><AlertIcon size={12} /><span>{msg.text.replace(/^⚠\s*/, "")}</span></p>
               ) : msg.role === "assistant" ? (
                 <>
-                  <ReactMarkdown remarkPlugins={mdPlugins.remark} rehypePlugins={mdPlugins.rehype}>
-                    {normalizeMathDelimiters(msg.text)}
-                  </ReactMarkdown>
+                  <div className="chat-md"><AgentProse text={msg.text} streaming={!!msg.streaming} /></div>
                   {!msg.streaming && !isQaError(msg) && (
                     <IconButton className="qa-inject-one" label={t("qa.inject")} title={t("qa.inject")}
                       onClick={() => { onInject(msg.text); onMinimize(); }}>
