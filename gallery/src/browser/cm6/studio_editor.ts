@@ -13,6 +13,7 @@ import {diff as computeTextDiff, getChunks, goToNextChunk, goToPreviousChunk, un
 import {reviewAnchored, setReviewFocus, currentReviewOffset} from "./review_anchored.ts";
 import {reviewUnified} from "./review_unified.ts";
 import {reviewDiffByLine} from "./review_tokens.ts";
+import {lineFollowers} from "./line_follower.ts";
 
 const REVIEW_DIFF = {scanLimit: 1000, timeout: 250};
 // LaTeX : le diff de revue aligne d'abord les lignes, puis les mots dans les
@@ -465,7 +466,8 @@ type MarkInput = {id: number; from: number; to: number; spec: Parameters<typeof 
 const addMark = StateEffect.define<MarkInput>();     // {id, from, to, spec}
 const clearMark = StateEffect.define<number>();   // id
 const addLineCls = StateEffect.define<{line: number; cls: string}>();  // {line, cls}  (0-based)
-const clearLineCls = StateEffect.define<{line: number; cls: string}>();// {line, cls}
+// `line` null : partout. Une ligne marquée a pu descendre depuis.
+const clearLineCls = StateEffect.define<{line: number | null; cls: string}>();
 const setValueAnno = Annotation.define();
 class NodeWidget extends WidgetType {
   declare node: HTMLElement;
@@ -816,13 +818,12 @@ const lineClsField = StateField.define({
           decos = decos.update({add: [Decoration.line({class: e.value.cls}).range(l.from)]});
         }
       } else if (e.is(clearLineCls)) {
-        const lineNo = e.value.line + 1;
-        if (lineNo >= 1 && lineNo <= tr.state.doc.lines) {
-          const from = tr.state.doc.line(lineNo).from;
-          const cls = e.value.cls;
+        const {line, cls} = e.value;
+        if (line === null || line >= 0 && line < tr.state.doc.lines) {
+          const from = line === null ? null : tr.state.doc.line(line + 1).from;
           decos = decos.update({filter: (f, t, d) => {
             const decorationClass = d.spec.class || d.spec.attributes?.class;
-            return !(f === from && decorationClass === cls);
+            return !((from === null || f === from) && decorationClass === cls);
           }});
         }
       }
@@ -899,12 +900,13 @@ export function createStudioEditor(parent, opts) {
   };
   window.addEventListener("atelier-theme-applied", onHostTheme);
 
+  const followers = lineFollowers();
   view = new EditorView({
     parent,
     state: EditorState.create({
       doc: opts.value || "",
       extensions: [
-        FRENCH_PHRASES,
+        FRENCH_PHRASES, followers.extension,
         ...(opts.ext === "tex" ? [autocompletion({override: [bibliographyCompletion]}), keymap.of([{key:"Ctrl-Space", run:startCompletion}]), latexDiagnosticsExtension(), todoKeywords] : []),
         // Pas de fond de ligne active en .tex : une ligne logique y est un
         // paragraphe entier (texte fluide ou non), donc un clic grisait tout
@@ -1113,6 +1115,7 @@ export function createStudioEditor(parent, opts) {
     deferWhileSelecting,
     /** Une sélection est en cours à la souris : le texte ne doit pas bouger. */
     isSelecting: () => selectionGestureActive || pendingDocumentValue != null,
+    followLines: () => followers.follow(view),
     getLine: (n: number) => (n >= 0 && n < doc().lines ? doc().line(n + 1).text : ""),
     lineCount: () => doc().lines,
     lastLine: () => doc().lines - 1,

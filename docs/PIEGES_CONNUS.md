@@ -714,6 +714,44 @@ prenait plus de temps que la frappe : jusqu'à trois secondes de retard à l'éc
 (17 ms après la correction). Un chapitre de 80 Ko ne montre rien de tout cela :
 essayer aussi un manuscrit entier, et taper vers sa fin.
 
+## 24. Du texte au PDF et retour : SyncTeX dit seulement où chercher (2026-12-23)
+
+Symptôme : un clic dans le PDF posait le curseur sur la bonne ligne une fois sur
+deux et presque jamais sur le mot cliqué ; du texte ajouté sans recompiler
+décalait tout ; le repère bleu sautait au numéro en bas de la page d'avant.
+
+Cause : SyncTeX ne connaît que des LIGNES, celles du texte tel qu'il a été
+compilé. Un paragraphe de thèse tient souvent sur une seule ligne de source :
+vingt lignes du PDF, un seul numéro. Et TeX compose l'en-tête et le pied en
+lisant déjà la suite : ils portent la ligne du paragraphe d'après.
+
+**Règles**
+- Le mot se retrouve par le TEXTE : quelques mots autour du clic, repliés
+  (accents, ligatures, commandes) puis cherchés près de la ligne annoncée
+  (`features/latex/sync_words.ts`, sans DOM : tout s'y essaie dans Node). SyncTeX
+  ne sert plus qu'à dire où commencer.
+- Ce qui n'est pas un mot de la source (un numéro de citation, de figure,
+  d'équation) mène à la commande écrite entre les deux mots voisins, jamais au
+  premier nombre pareil des environs.
+- Une ligne se traduit du texte compilé vers celui de l'écran et retour
+  (`followLines()` de l'éditeur). Le repère change quand la compilation RÉPOND,
+  pas quand le PDF s'affiche : SyncTeX lit le fichier du disque.
+- Le texte d'une page se lit avec la matrice de SA vue : une page en paysage
+  (`pdflscape`) a ses coordonnées tournées, et celles de SyncTeX y sont fausses.
+- Ne jamais attendre une page sans limite (`soon`, 600 ms) : un PDF en cours de
+  remplacement ne répond pas, et le clic suivant attendrait derrière.
+- Un passage déjà sous les yeux ne fait défiler personne, et le PDF qu'on vient
+  de cliquer ne suit pas le curseur que ce clic a posé : la main qui continue de
+  faire défiler se faisait ramener en arrière 350 ms plus tard.
+- Un fichier que LaTeX fabrique (`.toc`, `.bbl`, `.aux`…) ne s'ouvre jamais.
+- Côté serveur (`synctex.rs`), un point de l'en-tête ou du pied n'est rendu que
+  si la ligne n'a rien d'autre (`left_behind`, `page_body`).
+
+Pour vérifier : des mots tirés au hasard dans une vraie thèse, dans les deux
+sens, à jour puis avec des lignes ajoutées sans recompiler. Un document de deux
+pages ne montre rien. WebKit aussi : c'est lui qui a montré le PDF ramené en
+arrière.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

@@ -29,6 +29,7 @@ import {
   type KatexRenderer,
   type LatexAnnotationsController,
   type LatexCompileLog,
+  type LatexCompileResponse,
   type CompileChipKind,
   type LatexOutlineController,
   type LatexPdfControls,
@@ -70,6 +71,7 @@ import {
   type StudioDiffJournal,
   type StudioEditor,
   type StudioEditorFactory,
+  type StudioLineFollower,
   type StudioPosition,
 } from "../core";
 
@@ -78,7 +80,8 @@ interface LatexSurfaceEditor extends StudioEditor {
   addKeyMap(map: Record<string, () => unknown>): void;
   onInput(callback: () => void): void;
   addLineClass(line: number, where: string, className: string): void;
-  removeLineClass(line: number, where: string, className: string): void;
+  /** `line` null : partout où cette classe est posée. */
+  removeLineClass(line: number | null, where: string, className: string): void;
   charCoords(position: StudioPosition, mode: "window"): {left: number; top: number; bottom: number};
   somethingSelected(): boolean;
   getGutterElement(): HTMLElement;
@@ -340,12 +343,12 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           if (!result.line) return null;
           // un autre fichier du document (\input) : pas une ligne d'ici
           if (!sameSourceFile(result.input, path)) return null;
-          return result.line;
+          return compiledLines ? compiledLines.now(result.line - 1) + 1 : result.line;
         },
         sourceView: async (line) => {
           if (!pdfPath) return null;
           const response = await win.fetch("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({dir: "view", tex: path, pdf: pdfPath, line})});
+            body: JSON.stringify({dir: "view", tex: path, pdf: pdfPath, line: compiledLines ? compiledLines.then(line - 1) + 1 : line})});
           const result = await response.json() as {page?: number; y?: number};
           return result.page ? {page: result.page, y: result.y || 0} : null;
         },
@@ -434,6 +437,16 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     });
     return pdfControls;
   };
+  // Le PDF et SyncTeX montrent le texte de la dernière compilation : ses lignes
+  // sont suivies pendant qu'on continue d'écrire.
+  let compiledLines: StudioLineFollower | null = null;
+  // Le PDF qui va s'afficher est celui de notre compilation : ses lignes sont
+  // déjà suivies. Un autre (l'agent a compilé au terminal) repart d'ici.
+  let ownPdfComing = false;
+  const followCompiled = (lines: StudioLineFollower | undefined): void => {
+    compiledLines?.stop();
+    compiledLines = lines ?? null;
+  };
   const ensurePdfSync = (): LatexPdfSyncController => {
     if (pdfSync) return pdfSync;
     pdfSync = createLatexPdfSyncController({
@@ -457,8 +470,11 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       setState,
       document: doc,
       window: win,
-      revealLine: (target, line) => revealLineRange(target, {fromLine: line, margin: 120, focus: true}),
-      openFile: (file, line) => dependencies.postToHost({type: "atelier-open-file", path: file, line}),
+      revealLine: (target, line, ch) => revealLineRange(target, {fromLine: line, ch, margin: 120, focus: true}),
+      openFile: (file, line, ch) => dependencies.postToHost({type: "atelier-open-file", path: file, line, ch}),
+      readFile: (file) => readContextFile(file),
+      lines: {then: (line) => compiledLines?.then(line) ?? line, now: (line) => compiledLines?.now(line) ?? line},
+      onNewDocument: () => { if (!ownPdfComing) followCompiled(editor?.followLines?.()); },
     });
     return pdfSync;
   };
@@ -466,15 +482,23 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let readingContext: ReadingContext = {};
   let readingRoot: string | null = null;
   let readingContextGeneration = 0;
+  const askFile = async (route: "code" | "statfile", file: string): Promise<Record<string, unknown> | null> => {
+    // `AbortSignal.timeout` manque au WebKit de macOS 12.
+    const stop = new AbortController(), timer = win.setTimeout(() => stop.abort(), 5000);
+    try {
+      const response = await win.fetch(`/${route}?path=${encodeURIComponent(file)}`, {signal: stop.signal});
+      return response.ok ? await response.json() : null;
+    } finally {
+      win.clearTimeout(timer);
+    }
+  };
   const readContextFile = createReadingContextReader(async (file) => {
-    const response = await win.fetch(`/code?path=${encodeURIComponent(file)}`, {signal: AbortSignal.timeout(5000)});
-    if (!response.ok) throw new Error(`Lecture impossible : ${file}`);
-    return String((await response.json()).text || "");
+    const reply = await askFile("code", file);
+    if (!reply) throw new Error(`Lecture impossible : ${file}`);
+    return String(reply.text || "");
   }, async file => {
-    const response = await win.fetch(`/statfile?path=${encodeURIComponent(file)}`, {signal: AbortSignal.timeout(5000)});
-    if (!response.ok) return null;
-    const stat = await response.json();
-    return typeof stat.mtime === "number" ? `${stat.mtime}:${stat.size ?? ""}` : null;
+    const stat = await askFile("statfile", file);
+    return typeof stat?.mtime === "number" ? `${stat.mtime}:${stat.size ?? ""}` : null;
   });
   const refreshReadingContext = async (): Promise<void> => {
     if (!readingRoot) return;
@@ -680,23 +704,21 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   // sans jeter le tampon.
   let pendingGotoLine: string | null = null;
   const revealRequestedLines = (lineParameter: string | null): void => {
-    const match = lineParameter ? /^(\d+)(?:-(\d+))?$/.exec(lineParameter) : null;
+    // « 42 », « 42-45 », ou « 42:17 » : la ligne et la colonne d'un mot.
+    const match = lineParameter ? /^(\d+)(?::(\d+))?(?:-(\d+))?$/.exec(lineParameter) : null;
     if (!match) return;
     const fromLine = Math.max(0, Number.parseInt(match[1] || "1", 10) - 1);
-    const toLine = match[2] ? Number.parseInt(match[2], 10) - 1 : fromLine;
+    const ch = Number.parseInt(match[2] || "0", 10);
+    const toLine = match[3] ? Number.parseInt(match[3], 10) - 1 : fromLine;
     win.setTimeout(() => {
       if (!editor) return;
       if (reader?.isReading() && reader.revealSourceLine(fromLine)) return;
-      revealLineRange(editor, {fromLine, toLine, contextAfter: 3, margin: 120});
+      revealLineRange(editor, {fromLine, ch, toLine, contextAfter: 3, margin: 120});
       for (let line = fromLine; line <= Math.min(toLine, editor.lineCount() - 1); line += 1) {
         editor.addLineClass(line, "background", "cm-line-flash");
       }
-      win.setTimeout(() => {
-        if (!editor) return;
-        for (let line = fromLine; line <= Math.min(toLine, editor.lineCount() - 1); line += 1) {
-          editor.removeLineClass(line, "background", "cm-line-flash");
-        }
-      }, 2600);
+      // Partout : des lignes ajoutées entre-temps ont pu les faire descendre.
+      win.setTimeout(() => editor?.removeLineClass(null, "background", "cm-line-flash"), 2600);
     }, 60);
   };
   win.addEventListener("message", (event) => {
@@ -736,6 +758,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       },
     }) as LatexSurfaceEditor;
     win.cm = editor;
+    followCompiled(editor.followLines?.());
     if (win.__ENGINE === "cm6") win.CodeMirrorPass = editor.Pass;
     editor.on("cursorActivity", () => {
       const cursor = editor!.getCursor();
@@ -908,12 +931,20 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     isDirty: () => ensureSession().state.dirty,
     save,
     requestCompile: async (force = false) => {
-      const response = await win.fetch("/compile", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({path, force}),
-      });
-      return response.json();
+      const lines = editor?.followLines?.();
+      let result: LatexCompileResponse | null = null;
+      try {
+        const response = await win.fetch("/compile", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({path, force}),
+        });
+        return result = await response.json() as LatexCompileResponse;
+      } finally {
+        // Échec qui laisse le PDF d'avant : on regarde toujours son texte.
+        if (result && !result.stale) followCompiled(lines);
+        else lines?.stop();
+      }
     },
     requestProgress: async () => {
       const response = await win.fetch(`/compile/progress?path=${encodeURIComponent(path || "")}`);
@@ -933,7 +964,8 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     onCompiled: (response) => {
       if (response.pdf) pdfPath = response.pdf;
       void refreshReadingContext();
-      void loadPdf();
+      ownPdfComing = true;
+      void loadPdf().finally(() => { ownPdfComing = false; });
       channel?.postMessage({t: "compiled"});
       void annotations?.refreshPdfNotes(true);
     },

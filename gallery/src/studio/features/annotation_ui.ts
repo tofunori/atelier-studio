@@ -208,3 +208,4 @@ export function createSelectionActions(host: HTMLElement, options: {
 }
 export * from "./annotation_notes";
 export * from "./note_card";
+export {passageAt} from "./latex/sync_words";

@@ -139,6 +139,23 @@ describe("AtelierPane — documents non enregistrés", () => {
     expect(posted).toHaveBeenCalledWith({ type: "atelier-goto-line", line: "42" }, ORIGIN);
   });
 
+  it("la même ligne demandée une deuxième fois y ramène, une fois la page chargée", () => {
+    const { container } = renderPane([{ ...TABS[0], url: `${MAIN_URL}&line=42:7` }]);
+    const frame = documentFrame(container);
+    const posted = vi.spyOn(frame.contentWindow!, "postMessage");
+    const again = () => act(() => {
+      window.dispatchEvent(new CustomEvent("atelier-goto-line-again", { detail: { tabId: "main", line: "42:7" } }));
+    });
+    const lines = () => posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "atelier-goto-line");
+    again();
+    expect(lines(), "la page en cours de chargement ira d'elle-même").toEqual([]);
+    fireEvent.load(frame);
+    again();
+    again();
+    expect(lines()).toEqual(Array(2).fill([{ type: "atelier-goto-line", line: "42:7" }, ORIGIN]));
+    expect(documentFrame(container)).toBe(frame);
+  });
+
   it("un vrai rechargement d'un document modifié attend son brouillon", async () => {
     const { container, setTabs } = renderPane();
     const frame = documentFrame(container);

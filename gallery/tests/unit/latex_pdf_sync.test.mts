@@ -1,0 +1,245 @@
+// Renvoi entre le .tex et son PDF (pdf_sync.ts) : le mot cliqué, dans le bon
+// fichier, à sa ligne d'aujourd'hui ; un repère qui ne fait pas sauter la page.
+// SyncTeX, l'éditeur et pdf.js sont imités ; le choix du mot a ses essais dans
+// sync_words.test.mts.
+import test from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import {fileURLToPath} from "node:url";
+import {build} from "esbuild";
+import {JSDOM} from "jsdom";
+
+const compiled = await build({entryPoints: [fileURLToPath(new URL("../../src/studio/features/latex/pdf_sync.ts", import.meta.url))],
+  bundle: true, write: false, format: "iife", globalName: "PdfSync", platform: "browser"});
+const context: vm.Context = {console};
+vm.runInNewContext(compiled.outputFiles[0]!.text, context);
+
+type Query = {dir: "view" | "edit"; line?: number; page?: number};
+type Answer = Record<string, unknown>;
+type Message = Record<string, unknown> & {t: string};
+
+const PAGE = {width: 600, height: 1000}, LEFT = 40, LETTER = 5;
+const heightOf = (line: number): number => 60 + line * 20;
+const flush = async (): Promise<void> => { for (let turn = 0; turn < 60; turn += 1) await new Promise((next) => setImmediate(next)); };
+
+interface Setup {
+  /** Le texte ouvert dans l'éditeur ; absent : la page n'est qu'un lecteur. */
+  source?: string;
+  cursor?: {line: number; ch: number};
+  /** Les lignes imprimées, page par page. */
+  printed: string[][];
+  answer(query: Query): Answer | Promise<Answer>;
+  /** Lecture du texte d'une page. */
+  readPage?(page: number, items: unknown[]): Promise<unknown>;
+  options?: Record<string, unknown>;
+}
+
+async function open(t: test.TestContext, setup: Setup) {
+  const dom = new JSDOM('<div id="right"></div><div id="marker"></div>', {pretendToBeVisual: true}), win = dom.window;
+  t.after(() => win.close());
+  const right = win.document.getElementById("right")!, marker = win.document.getElementById("marker")!;
+  Object.defineProperties(right, {clientWidth: {value: PAGE.width + 56}, clientHeight: {value: 800}});
+  // JSDOM ne met rien en page : des feuilles de 1000 px, l'une sous l'autre.
+  Object.defineProperties(win.HTMLElement.prototype, {
+    offsetHeight: {configurable: true, get() { return this.classList.contains("pdfpage") ? PAGE.height : 0; }},
+    offsetTop: {configurable: true, get() { return (Number(this.dataset.page || 1) - 1) * PAGE.height; }},
+    scrollIntoView: {configurable: true, value() {}},
+  });
+  Object.assign(win.HTMLCanvasElement.prototype, {getContext: () => ({scale() {}})});
+  win.setInterval = (() => 1) as unknown as typeof win.setInterval;
+  const queries: Query[] = [], hints: string[] = [], opened: unknown[][] = [], posted: Message[] = [], marked: Array<number | null> = [];
+  let place: {line: number; ch: number} | null = null;
+  win.fetch = (async (url: string, request?: {body: string}) => {
+    if (!url.startsWith("/synctex")) return {ok: true, json: async () => ({mtime: 1})};
+    const query = JSON.parse(request!.body) as Query;
+    queries.push(query);
+    const answer = await setup.answer(query);
+    return {ok: true, json: async () => answer};
+  }) as unknown as typeof win.fetch;
+  const lines = (setup.source ?? "").split("\n");
+  const editor = setup.source === undefined ? null : {
+    getCursor: () => place ?? setup.cursor ?? {line: 0, ch: 0}, lineCount: () => lines.length, getLine: (line: number) => lines[line] ?? "",
+    addLineClass: (line: number) => { marked.push(line); }, removeLineClass: (line: number | null) => { if (line === null) marked.length = 0; },
+  };
+  const itemsOf = (page: number): unknown[] => (setup.printed[page - 1] ?? []).map((str, line) => ({
+    str, width: str.length * LETTER, height: 10, transform: [10, 0, 0, 10, LEFT, PAGE.height - heightOf(line)]}));
+  const pdf = {numPages: setup.printed.length, getPage: async (page: number) => ({
+    getViewport: ({scale}: {scale: number}) => ({width: PAGE.width * scale, height: PAGE.height * scale, transform: [scale, 0, 0, -scale, 0, PAGE.height * scale]}),
+    getTextContent: () => setup.readPage?.(page, itemsOf(page)) ?? Promise.resolve({items: itemsOf(page)}),
+    render: () => ({promise: Promise.resolve()}),
+  })};
+  const channel: {onmessage: ((event: {data: Message}) => void) | null; postMessage(message: Message): void} = {onmessage: null, postMessage: (message) => { posted.push(JSON.parse(JSON.stringify(message)) as Message); }};
+  const sync = context.PdfSync.createLatexPdfSyncController({
+    path: "main.tex", isPdfMode: false, getPdfPath: () => "main.pdf", getZoom: () => 1, getEditor: () => editor,
+    right, marker, pdfjs: {getDocument: () => ({promise: Promise.resolve(pdf)})}, channel,
+    setState: (_kind: string, message: string) => { hints.push(message); },
+    revealLine: (_editor: unknown, line: number, ch: number) => { place = {line, ch}; sync.autoForwardSync(); },
+    openFile: (...target: unknown[]) => { opened.push(target); },
+    document: win.document, window: win, ...setup.options,
+  });
+  await sync.loadPdf();
+  await flush();
+  return {sync, right, marker, queries, hints, opened, posted, marked, channel,
+    place: () => place,
+    /** Le curseur bouge dans le texte, comme sous un clic. */
+    moveTo(line: number, ch: number) { place = {line, ch}; sync.autoForwardSync(); },
+    /** Ce que lit l'auteur à droite du curseur. */
+    atCursor: () => place && (lines[place.line] ?? "").slice(place.ch),
+    markerAt: () => ({page: Number((marker.parentElement as HTMLElement | null)?.dataset.page), y: Number.parseFloat(marker.style.top) + 14}),
+    async click(word: string, page = 1) {
+      const line = setup.printed[page - 1]!.findIndex((text) => text.includes(word)), text = setup.printed[page - 1]![line]!;
+      await sync.synctexEdit(page, LEFT + (text.indexOf(word) + word.length / 2) * LETTER, heightOf(line) - 3);
+    },
+  };
+}
+
+const PARAGRAPH = "La neige fraîche renvoie presque toute la lumière du soleil. Une fine couche de suie suffit "
+  + "pourtant à l'assombrir, et la fonte commence alors plus tôt dans la saison.";
+const PRINTED = ["La neige fraîche renvoie presque toute la lumière du soleil. Une fine",
+  "couche de suie suffit pourtant à l’assombrir, et la fonte commence alors", "plus tôt dans la saison."];
+
+test("clic dans le PDF : au mot, à sa ligne d'aujourd'hui", async (t) => {
+  // Quarante lignes ajoutées en tête depuis la compilation : SyncTeX dit encore 3.
+  const added = Array.from({length: 40}, (_, index) => `% note ${index}`);
+  const h = await open(t, {source: [...added, "\\section{Neige}", "", PARAGRAPH].join("\n"), printed: [["1 Neige", "", ...PRINTED]],
+    answer: () => ({line: 3, sameFile: true, source: "/projet/main.tex"}),
+    options: {lines: {then: (line: number) => line - 40, now: (line: number) => line + 40}}});
+  await h.click("assombrir");
+  assert.match(h.atCursor()!, /^assombrir, et la fonte/);
+  assert.deepEqual(h.place()!.line, 42);
+  assert.deepEqual(h.marked, [42], "une seule ligne éclairée");
+  await h.click("Neige");
+  assert.equal(h.place()!.line, 40);
+  assert.deepEqual(h.marked, [40]);
+});
+
+test("clic dans le PDF : un chapitre s'ouvre au mot cliqué", async (t) => {
+  const chapter = ["\\chapter{Neige}", "", PARAGRAPH].join("\n"), source = "/projet/chapitres/neige.tex";
+  const h = await open(t, {source: "\\include{chapitres/neige}", printed: [PRINTED], answer: () => ({line: 3, sameFile: false, source}),
+    options: {readFile: async (file: string) => { assert.equal(file, source); return chapter; }}});
+  await h.click("fonte");
+  assert.deepEqual(h.opened, [[source, 3, PARAGRAPH.indexOf("fonte")]]);
+  assert.equal(h.place(), null, "l'onglet courant ne bouge pas");
+});
+
+test("clic dans le PDF : un chapitre illisible s'ouvre quand même, à sa ligne", async (t) => {
+  const source = "/projet/chapitres/neige.tex";
+  const h = await open(t, {source: "", printed: [PRINTED], answer: () => ({line: 3, sameFile: false, source}),
+    options: {readFile: async () => { throw new Error("disque lent"); }}});
+  await h.click("fonte");
+  assert.deepEqual(h.opened, [[source, 3, 0]]);
+});
+
+test("clic dans la table des matières : le titre dans le texte, jamais le fichier de LaTeX", async (t) => {
+  const source = ["\\tableofcontents", "\\section{Fonte de la neige au printemps}", PARAGRAPH].join("\n");
+  const h = await open(t, {source, printed: [["Table des matières", "1 Fonte de la neige au printemps . . . . 4"]],
+    answer: () => ({line: 7, sameFile: false, source: "/projet/main.toc"})});
+  await h.click("printemps");
+  assert.deepEqual(h.opened, []);
+  assert.equal(h.place()?.line, 1);
+  // Un titre d'un autre chapitre : on le dit, sans ouvrir ni sauter au hasard.
+  const other = await open(t, {source: PARAGRAPH, printed: [["Table des matières", "2 Bilan radiatif des glaciers de montagne . . . . 9"]],
+    answer: () => ({line: 7, sameFile: false, source: "/projet/main.toc"})});
+  await other.click("radiatif");
+  assert.deepEqual([other.opened, other.place()], [[], null]);
+  assert.match(other.hints.at(-1)!, /écrit par LaTeX/);
+});
+
+test("clic dans le PDF : seule la dernière demande compte", async (t) => {
+  let release = (): void => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let asked = 0;
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: async () => {
+    if ((asked += 1) === 1) await gate;
+    return {line: 1, sameFile: true, source: "/projet/main.tex"};
+  }});
+  const late = h.click("neige");
+  await h.click("suie");
+  assert.match(h.atCursor()!, /^suie suffit/);
+  release();
+  await late;
+  assert.match(h.atCursor()!, /^suie suffit/, "une réponse en retard ne déplace plus rien");
+});
+
+test("clic dans le PDF : serveur muet, un message et rien d'autre", async (t) => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: async () => { throw new Error("arrêté"); }});
+  await h.click("neige");
+  assert.equal(h.place(), null);
+  assert.match(h.hints.at(-1)!, /ne répond pas/);
+  await h.sync.synctexView();
+  assert.equal(h.hints.length, 2);
+  await h.sync.synctexView(true);
+  assert.equal(h.hints.length, 2, "le suivi du curseur ne dérange personne");
+});
+
+test("clic dans un PDF ouvert à part : l'éditeur va au mot, ou ouvre le chapitre", async (t) => {
+  const passage = {text: PRINTED.join("\n"), at: PRINTED.join("\n").indexOf("couche")}, source = "/projet/chapitres/neige.tex";
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({}),
+    options: {readFile: async () => ["\\chapter{Neige}", PARAGRAPH].join("\n")}});
+  h.channel.onmessage!({data: {t: "jump", line: 1, sameFile: true, source: "/projet/main.tex", passage}});
+  await flush();
+  assert.match(h.atCursor()!, /^couche de suie/);
+  h.channel.onmessage!({data: {t: "jump", line: 2, sameFile: false, source, passage}});
+  await flush();
+  assert.deepEqual(h.opened, [[source, 2, PARAGRAPH.indexOf("couche")]]);
+  // Et le lecteur sans éditeur transmet le mot, pas seulement la ligne.
+  const reader = await open(t, {printed: [PRINTED], answer: () => ({line: 1, sameFile: true, source: "/projet/main.tex"})});
+  await reader.click("couche");
+  const sent = reader.posted.at(-1) as Message & {line: number; passage: {text: string; at: number}};
+  assert.deepEqual([sent.t, sent.line], ["jump", 1]);
+  const {text, at} = sent.passage;
+  assert.equal(/\S*$/.exec(text.slice(0, at))![0] + /^\S*/.exec(text.slice(at))![0], "couche");
+});
+
+test("du curseur au PDF : la ligne du mot, demandée dans le texte compilé", async (t) => {
+  const source = ["% une ligne de plus", PARAGRAPH].join("\n");
+  const h = await open(t, {source, cursor: {line: 1, ch: PARAGRAPH.indexOf("saison")}, printed: [["Avant-propos"], PRINTED],
+    answer: () => ({page: 2, y: heightOf(0)}), options: {lines: {then: (line: number) => line - 1, now: (line: number) => line + 1}}});
+  await h.sync.synctexView();
+  assert.equal(h.queries[0]!.line, 1, "la ligne qu'elle avait à la compilation");
+  assert.deepEqual(h.markerAt(), {page: 2, y: heightOf(2)});
+  assert.deepEqual(h.posted, [{t: "view", page: 2, y: heightOf(2)}], "le PDF ouvert à part reçoit le même endroit");
+  assert.equal(h.right.scrollTop, 1000 + heightOf(2) - 400, "la page est centrée sur le repère");
+});
+
+test("du curseur au PDF : un passage déjà sous les yeux ne bouge pas", async (t) => {
+  let y = heightOf(6);
+  const h = await open(t, {source: "Rien de commun.", printed: [Array.from({length: 40}, (_, line) => `Ligne imprimée ${line}`)], answer: () => ({page: 1, y})});
+  h.right.scrollTop = 30;
+  await h.sync.synctexView(true);
+  assert.deepEqual([h.right.scrollTop, h.markerAt().y], [30, heightOf(6)]);
+  // Le curseur avance dans la même ligne : pas de nouvel éclair.
+  h.marker.classList.remove("on");
+  await h.sync.synctexView(true);
+  assert.equal(h.marker.classList.contains("on"), false);
+  await h.sync.synctexView();
+  assert.equal(h.marker.classList.contains("on"), true, "demandé exprès : le repère se montre");
+  y = heightOf(44);
+  await h.sync.synctexView(true);
+  assert.equal(h.right.scrollTop, heightOf(44) - 400);
+});
+
+test("une page de PDF lente ne retient aucun renvoi", {timeout: 10_000}, async (t) => {
+  const h = await open(t, {source: ["Un.", "", PARAGRAPH].join("\n"), cursor: {line: 2, ch: 90}, printed: [PRINTED],
+    answer: ({dir}) => dir === "view" ? {page: 1, y: heightOf(0)} : {line: 3, sameFile: true, source: "/projet/main.tex"},
+    readPage: () => new Promise(() => {})});
+  await h.click("suie");
+  assert.deepEqual(h.place(), {line: 2, ch: 0}, "à défaut du mot, sa ligne");
+  await h.sync.synctexView();
+  assert.deepEqual(h.markerAt(), {page: 1, y: heightOf(0)});
+});
+
+test("le PDF suit le curseur, mais pas celui qu'un clic dans le PDF vient de poser", async (t) => {
+  const h = await open(t, {source: ["Un.", "", PARAGRAPH].join("\n"), printed: [PRINTED, ["Autre page"]],
+    answer: ({dir}) => dir === "view" ? {page: 1, y: heightOf(0)} : {line: 3, sameFile: true, source: "/projet/main.tex"}});
+  const asked = (): number => h.queries.filter(({dir}) => dir === "view").length;
+  await h.click("suie");
+  h.right.scrollTop = 1200; // la main continue de lire plus loin
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  assert.deepEqual([asked(), h.right.scrollTop], [0, 1200]);
+  h.moveTo(2, 2);
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  await flush();
+  assert.equal(asked(), 1);
+  assert.equal(h.markerAt().page, 1);
+});

@@ -54,6 +54,15 @@ export interface StudioLineDiagnostic {
   source?: string;
 }
 
+/** Un texte tel qu'il était à un instant, suivi au fil des retouches. */
+export interface StudioLineFollower {
+  /** Ligne qu'avait alors cette ligne d'aujourd'hui. */
+  then(line: number): number;
+  /** Ligne qu'a aujourd'hui cette ligne d'alors. */
+  now(line: number): number;
+  stop(): void;
+}
+
 export interface StudioEditor {
   readonly hasNativeGhost: boolean;
   /** Moteur cm6 + grammaire LaTeX : plan et diagnostics par arbre syntaxique. */
@@ -66,6 +75,8 @@ export interface StudioEditor {
   setValue(value: string): void;
   /** Une sélection est en cours à la souris : le texte ne doit pas bouger. */
   isSelecting?(): boolean;
+  /** Suit les lignes à partir du texte de cet instant. */
+  followLines?(): StudioLineFollower;
   getSelection(): string;
   getCursor(which?: "from" | "to" | "anchor" | "head"): StudioPosition;
   setCursor(position: StudioPosition): void;

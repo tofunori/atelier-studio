@@ -12,6 +12,7 @@ function editorHarness(){
   const calls = [];
   const editor = {
     lineCount: () => 100,
+    getLine: () => "un paragraphe entier sur une seule ligne",
     getCursor: (which: string) => which === "anchor" ? {line:40,ch:2} : {line:41,ch:5},
     getScrollInfo: () => ({left:12,top:900}),
     operation: (fn) => fn(),
@@ -44,5 +45,16 @@ test("line reveal uses a CM5-compatible range and clamps context", () => {
     ["cursor",{line:96,ch:0}],
     ["reveal",{from:{line:96,ch:0},to:{line:99,ch:0}},150],
     ["focus"],
+  ]);
+});
+
+test("a revealed word puts the cursor and the scroll at its column, within its line", () => {
+  const h = editorHarness();
+  revealLineRange(h.editor, {fromLine:12, ch:14});
+  revealLineRange(h.editor, {fromLine:12, ch:9000, contextAfter:3});
+  const end = "un paragraphe entier sur une seule ligne".length;
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [
+    ["cursor",{line:12,ch:14}], ["reveal",{from:{line:12,ch:14},to:{line:12,ch:14}},120],
+    ["cursor",{line:12,ch:end}], ["reveal",{from:{line:12,ch:end},to:{line:15,ch:0}},120],
   ]);
 });

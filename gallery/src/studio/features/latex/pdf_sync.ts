@@ -1,13 +1,16 @@
 import type {StudioEditor} from "../../core/editor_contract";
+import {linesOf, passageAt, placeInPages, placeInSource, type PageItem, type PageText, type Passage, type SourcePlace} from "./sync_words";
 
 interface SyncEditor extends StudioEditor {
   addLineClass(line: number, where: string, className: string): void;
-  removeLineClass(line: number, where: string, className: string): void;
+  /** `line` null : partout où cette classe est posée. */
+  removeLineClass(line: number | null, where: string, className: string): void;
 }
 
 interface PdfViewport {
   width: number;
   height: number;
+  transform?: number[];
 }
 
 interface PdfPage {
@@ -35,6 +38,7 @@ export interface SyncChannel {
   postMessage(message: unknown): void;
 }
 
+/** Réponse de `/synctex`. */
 interface SyncResponse {
   page?: number;
   y?: number;
@@ -46,6 +50,16 @@ interface SyncResponse {
   /** Faux quand le clic tombe dans un fichier inclus (`\input`, chapitre…). */
   sameFile?: boolean;
 }
+
+/** Ce qui passe d'un onglet à l'autre du même document. */
+interface SyncMessage extends SyncResponse {
+  t?: "compiled" | "view" | "jump" | "want-view";
+  /** Le texte sous le pointeur, pour un clic dans un PDF ouvert à part. */
+  passage?: Passage | null;
+}
+
+/** Fichiers que LaTeX écrit lui-même : rien à y corriger. */
+const GENERATED = /\.(?:toc|lof|lot|loa|lol|bbl|aux|ind|gls|glo|acr|idx|out|nav|snm|bcf|thm)$/i;
 
 export interface LatexPdfSyncOptions {
   path: string;
@@ -61,10 +75,17 @@ export interface LatexPdfSyncOptions {
   channel: SyncChannel | null;
   tokenQuery?: string;
   setState(kind: "hint" | "err", message: string): void;
-  revealLine(editor: SyncEditor, line: number): void;
+  revealLine(editor: SyncEditor, line: number, ch: number): void;
   /** Ouvre un autre fichier du projet à une ligne : un clic dans le PDF peut
    *  tomber dans un `\input`, un chapitre, un fichier de figures LaTeX… */
-  openFile?(path: string, line: number): void;
+  openFile?(path: string, line: number, ch: number): void;
+  /** Le texte de ce fichier, pour y trouver d'avance le mot cliqué. */
+  readFile?(path: string): Promise<string>;
+  /** SyncTeX connaît les lignes du texte compilé : celle qu'y avait une ligne
+   *  d'aujourd'hui, et l'inverse. */
+  lines?: {then(line: number): number; now(line: number): number};
+  /** Un autre PDF a pris la place de celui qu'on regardait. */
+  onNewDocument?(): void;
   document?: Document;
   window?: Window;
   now?: () => number;
@@ -77,7 +98,8 @@ export interface LatexPdfSyncController {
   synctexView(silent?: boolean): Promise<void>;
   synctexEdit(page: number, x: number, y: number): Promise<void>;
   autoForwardSync(): void;
-  jumpToLine(line: number): void;
+  /** Ligne en base 1, colonne en base 0. */
+  jumpToLine(line: number, ch?: number): void;
   requestView(): void;
   noteEdit(): void;
   handleResize(width: number): void;
@@ -86,7 +108,7 @@ export interface LatexPdfSyncController {
    *  les notes du PDF compilé se situent dans la source par SyncTeX. */
   pageSize(page: number): Promise<{width: number; height: number} | null>;
   /** Texte d'une page (items pdf.js), pour retrouver un passage du .tex. */
-  pageText(page: number): Promise<Array<{str?: string; transform?: number[]; width?: number; height?: number}> | null>;
+  pageText(page: number): Promise<PageItem[] | null>;
   /** Gabarit affiché d'une page (vue scindée), s'il existe. */
   pageElement(page: number): HTMLElement | null;
   /** Appelé après chaque mise en page (pages remplacées). */
@@ -155,10 +177,13 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   };
   let lastEditAt = 0;
   let forwardTimer: number | null = null;
-  let forwardLine = -1;
-  let lastSyncLine: number | null = null;
+  let forwardPlace = "";
   let lastRequestView = 0;
   let markerTimer: number | null = null;
+  let marked: {page: number; y: number} | null = null;
+  // Un clic dans le PDF et le curseur qui bouge se répondent : seule la
+  // dernière demande compte, une réponse en retard ne déplace plus rien.
+  let lastRequest = 0;
   const layoutListeners: Array<() => void> = [];
   // Document ouvert à part quand la vue scindée n'a encore rien chargé : les
   // notes du PDF en ont besoin pour leur taille de page et leur texte.
@@ -179,17 +204,59 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     return sideDocument.document;
   };
 
-  const jumpToLine = (line: number): void => {
-    const editor = options.getEditor();
-    if (!editor) return;
-    const target = line - 1;
-    options.revealLine(editor, target);
-    if (lastSyncLine !== null) editor.removeLineClass(lastSyncLine, "background", "cm-syncline");
-    editor.addLineClass(target, "background", "cm-syncline");
-    lastSyncLine = target;
+  const viewportOf = async (page: number): Promise<PdfViewport | null> => {
+    const known = pdfDocument ? dimensions.get(page) : undefined;
+    if (known) return known;
+    const pdf = await documentForNotes();
+    if (!pdf || page < 1 || page > pdf.numPages) return null;
+    return (await pageFor(pdf, page)).getViewport({scale: 1});
+  };
+  const itemsOf = async (page: number): Promise<PageItem[] | null> => {
+    const pdf = await documentForNotes();
+    if (!pdf || page < 1 || page > pdf.numPages) return null;
+    let cache = textCache.get(pdf);
+    if (!cache) { cache = new Map(); textCache.set(pdf, cache); }
+    let pending = cache.get(page);
+    if (!pending) {
+      const proxy = await pageFor(pdf, page);
+      if (!proxy.getTextContent) return null;
+      pending = proxy.getTextContent().catch(error => { cache!.delete(page); throw error; });
+      cache.set(page, pending);
+    }
+    const {items} = await pending as {items?: PageItem[]};
+    return Array.isArray(items) ? items : null;
+  };
+  /** Le texte de cette page, ou de la plus proche que le document possède. */
+  const readPage = async (wanted: number): Promise<PageText | null> => {
+    const pdf = await documentForNotes();
+    if (!pdf) return null;
+    const page = Math.max(1, Math.min(pdf.numPages, wanted));
+    const [items, viewport] = await Promise.all([itemsOf(page), viewportOf(page)]);
+    return items && viewport && {page, items, view: viewport.transform ?? [1, 0, 0, -1, 0, viewport.height]};
   };
 
-  const showMarker = (page: number, y0: number): boolean => {
+  const jumpTo = (editor: SyncEditor, {line, ch}: SourcePlace): void => {
+    options.revealLine(editor, line, ch);
+    editor.removeLineClass(null, "background", "cm-syncline");
+    editor.addLineClass(line, "background", "cm-syncline");
+  };
+  const jumpToLine = (line: number, ch = 0): void => {
+    const editor = options.getEditor();
+    if (editor) jumpTo(editor, {line: line - 1, ch});
+  };
+  // Un paragraphe peut tenir sur une seule ligne : le PDF y suit aussi.
+  const followed = ({line, ch}: SourcePlace): string => `${line}:${Math.floor((ch || 0) / 40)}`;
+  /** Le passage cliqué dans le PDF y est déjà sous les yeux : le suivi du
+   *  curseur ne l'y ramène pas, la main peut continuer de le faire défiler. */
+  const jumpFromPdf = (editor: SyncEditor, place: SourcePlace): void => {
+    jumpTo(editor, place);
+    forwardPlace = followed(editor.getCursor());
+    if (forwardTimer !== null) win.clearTimeout(forwardTimer);
+    forwardTimer = null;
+  };
+
+  /** `silent` : le PDF suit le curseur, personne ne l'a demandé. */
+  const showMarker = (page: number, y0: number, silent = false): boolean => {
     const element = pages[page];
     const viewport = viewports[page];
     if (!element || !viewport) return false;
@@ -201,81 +268,114 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         viewport.scale = Math.max(1, lastWidth - PDF_PAGE_GUTTER) * renderedZoom / base.width;
         viewport.height = base.height;
         element.style.height = `${base.height * viewport.scale}px`;
-        showMarker(page, y0);
+        showMarker(page, y0, silent);
       }).catch(error => console.warn("SyncTeX page:", error));
       return true;
     }
     const y = y0 * viewport.scale;
-    element.appendChild(options.marker);
-    options.marker.style.top = `${y - 14}px`;
-    options.marker.style.display = "block";
-    element.scrollIntoView({block: "nearest"});
-    options.right.scrollTop = element.offsetTop + y - options.right.clientHeight / 2;
+    const {right, marker} = options, place = element.offsetTop + y - right.scrollTop;
+    const inSight = place >= right.clientHeight * .08 && place <= right.clientHeight * .92;
+    // Le curseur avance dans la même ligne du PDF : le repère y est déjà passé.
+    if (silent && inSight && marked?.page === page && Math.abs(marked.y - y0) < 4) return true;
+    marked = {page, y: y0};
+    element.appendChild(marker);
+    marker.style.top = `${y - 14}px`;
+    marker.style.display = "block";
+    // Un passage qu'on a déjà sous les yeux ne bouge pas : le repère suffit.
+    if (!inSight) {
+      element.scrollIntoView({block: "nearest"});
+      right.scrollTop = element.offsetTop + y - right.clientHeight / 2;
+    }
     // Apparition puis extinction en fondu (classe .on, transition CSS) ; un
     // nouveau saut annule l'extinction programmée par le précédent.
     if (markerTimer !== null) win.clearTimeout(markerTimer);
-    void options.marker.offsetWidth;
-    options.marker.classList.add("on");
+    void marker.offsetWidth;
+    marker.classList.add("on");
     markerTimer = win.setTimeout(() => {
-      options.marker.classList.remove("on");
-      markerTimer = win.setTimeout(() => { markerTimer = null; options.marker.style.display = "none"; }, 160);
+      marker.classList.remove("on");
+      markerTimer = win.setTimeout(() => { markerTimer = null; marker.style.display = "none"; }, 160);
     }, 2400);
     return true;
   };
 
-  const synctexView = async (silent = false): Promise<void> => {
-    const editor = options.getEditor();
-    if (!editor) return;
+  const ask = async (query: Record<string, unknown>): Promise<SyncResponse> => {
     const response = await win.fetch("/synctex", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({
-        dir: "view", tex: options.path, pdf: options.getPdfPath(),
-        line: editor.getCursor().line + 1,
-      }),
+      body: JSON.stringify({...query, tex: options.path, pdf: options.getPdfPath()}),
     });
-    const result = await response.json() as SyncResponse;
-    if (!result.page) {
-      if (!silent) options.setState("hint", "SyncTeX : pas de correspondance ici");
-      return;
-    }
-    options.channel?.postMessage({t: "view", page: result.page, y: result.y});
-    if (pdfDocument && !showMarker(result.page, result.y || 0) && !silent) {
+    return await response.json() as SyncResponse;
+  };
+  /** Ce résultat, ou rien s'il tarde : le renvoi n'attend pas une page lourde. */
+  const soon = <T>(work: Promise<T>): Promise<T | null> => Promise.race([
+    work.catch(() => null), new Promise<null>(resolve => { win.setTimeout(() => resolve(null), 600); }),
+  ]);
+  const NO_ANSWER = "SyncTeX : le serveur de l'app ne répond pas, réessaie";
+  const NO_MATCH = "SyncTeX : pas de correspondance ici";
+
+  const synctexView = async (silent = false): Promise<void> => {
+    const editor = options.getEditor();
+    if (!editor) return;
+    const request = ++lastRequest, cursor = editor.getCursor();
+    const hint = (message: string): void => { if (!silent) options.setState("hint", message); };
+    let found: SyncResponse;
+    try {
+      found = await ask({dir: "view", line: (options.lines?.then(cursor.line) ?? cursor.line) + 1});
+    } catch { if (request === lastRequest) hint(NO_ANSWER); return; }
+    if (request !== lastRequest) return;
+    if (!found.page) { hint(NO_MATCH); return; }
+    // SyncTeX donne le début du paragraphe ; le texte de la page, le mot.
+    const start = {page: found.page, y: found.y || 0};
+    const place = await soon(placeInPages(editor, cursor, start, readPage)) ?? start;
+    if (request !== lastRequest) return;
+    options.channel?.postMessage({t: "view", ...place} satisfies SyncMessage);
+    if (pdfDocument && !showMarker(place.page, place.y, silent) && !silent) {
       options.setState("err", "SyncTeX : cette page n'est pas encore affichée");
     }
   };
 
-  const synctexEdit = async (page: number, x: number, y: number): Promise<void> => {
-    const response = await win.fetch("/synctex", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({dir: "edit", tex: options.path, pdf: options.getPdfPath(), page, x, y}),
-    });
-    const result = await response.json() as SyncResponse;
-    if (!result.line) {
-      options.setState("hint", "SyncTeX : pas de correspondance ici");
-      return;
-    }
+  /** Mener au passage cliqué dans un PDF : au mot si le texte s'y retrouve,
+   *  sinon à la ligne que donne SyncTeX. */
+  const follow = async (found: SyncResponse, passage: Passage | null, request: number): Promise<void> => {
+    const editor = options.getEditor(), source = (found.source || "").trim();
     // Le clic peut tomber dans un fichier inclus (`\input`, chapitre) : la
     // ligne seule ne veut rien dire dans l'onglet courant. Le serveur dit si
     // la cible est le fichier déjà ouvert (`sameFile`) et, sinon, quel chemin
     // ouvrir (`source`, toujours un fichier du projet, ou null).
-    const source = (result.source || "").trim();
-    if (result.sameFile === false) {
-      if (source && options.openFile) {
-        options.openFile(source, result.line);
+    if (found.line && found.sameFile === false && !GENERATED.test(source)) {
+      if (!source || !options.openFile) {
+        // Fichier hors projet (`.sty`, copie restée ailleurs) ou studio seul,
+        // sans ouverture d'onglet : sa ligne ne veut rien dire dans le fichier
+        // affiché, on ne saute pas au hasard.
+        options.setState("hint", source
+          ? "SyncTeX : ce passage vient d'un autre fichier"
+          : "SyncTeX : ce passage vient d'un fichier hors du projet");
         return;
       }
-      // Fichier hors projet (`.sty`, copie restée ailleurs) ou studio seul,
-      // sans ouverture d'onglet : sa ligne ne veut rien dire dans le fichier
-      // affiché, on ne saute pas au hasard.
-      options.setState("hint", source
-        ? "SyncTeX : ce passage vient d'un autre fichier"
-        : "SyncTeX : ce passage vient d'un fichier hors du projet");
+      const text = passage && options.readFile ? await soon(options.readFile(source)) : null;
+      const place = passage && text ? placeInSource(linesOf(text), passage, found.line - 1) : null;
+      if (request === lastRequest) options.openFile(source, place ? place.line + 1 : found.line, place?.ch ?? 0);
       return;
     }
-    jumpToLine(result.line);
-    options.channel?.postMessage({t: "jump", line: result.line});
+    if (found.line && found.sameFile !== false) {
+      const line = options.lines?.now(found.line - 1) ?? found.line - 1;
+      if (editor) jumpFromPdf(editor, passage && placeInSource(editor, passage, line) || {line, ch: 0});
+      else options.channel?.postMessage({...found, t: "jump", passage} satisfies SyncMessage);
+      return;
+    }
+    // Table des matières, titre courant, PDF sans SyncTeX : reste le texte.
+    const place = editor && passage && placeInSource(editor, passage, null);
+    if (place) jumpFromPdf(editor, place);
+    else options.setState("hint", found.line ? "SyncTeX : ce passage est écrit par LaTeX, pas dans ton texte" : NO_MATCH);
+  };
+
+  const synctexEdit = async (page: number, x: number, y: number): Promise<void> => {
+    const request = ++lastRequest;
+    let found: SyncResponse, text: PageText | null;
+    try {
+      [found, text] = await Promise.all([ask({dir: "edit", page, x, y}), soon(readPage(page))]);
+    } catch { if (request === lastRequest) options.setState("hint", NO_ANSWER); return; }
+    if (request === lastRequest) await follow(found, text && passageAt(text, x, y), request);
   };
 
   const loadPdf = async (): Promise<void> => {
@@ -561,7 +661,11 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       lastWidth = paneWidth;
       renderedZoom = options.getZoom();
       options.right.scrollTop = scroll;
-      if (previousDocument && previousDocument !== nextDocument) destroyDocument(previousDocument);
+      if (previousDocument && previousDocument !== nextDocument) {
+        destroyDocument(previousDocument);
+        marked = null;
+        options.onNewDocument?.();
+      }
       if (sideDocument) { const side = sideDocument; sideDocument = null; void side.document.then(pdf => pdf.destroy?.()).catch(() => undefined); }
       for (const listener of layoutListeners) { try { listener(); } catch (error) { console.warn("PDF layout:", error); } }
 
@@ -641,9 +745,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   const autoForwardSync = (): void => {
     const editor = options.getEditor();
     if (!editor || options.isPdfMode || !pdfPaneVisible()) return;
-    const line = editor.getCursor().line;
-    if (line === forwardLine || wallNow() - lastEditAt < 300) return;
-    forwardLine = line;
+    const place = followed(editor.getCursor());
+    if (place === forwardPlace || wallNow() - lastEditAt < 300) return;
+    forwardPlace = place;
     if (forwardTimer !== null) win.clearTimeout(forwardTimer);
     forwardTimer = win.setTimeout(() => { void synctexView(true); }, 350);
   };
@@ -692,11 +796,11 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     }
   });
   if (options.channel) options.channel.onmessage = (event: MessageEvent) => {
-    const message = (event.data || {}) as {t?: string; page?: number; y?: number; line?: number};
+    const message = (event.data || {}) as SyncMessage;
     if (options.isPdfMode) {
       if (message.t === "compiled") void loadPdf();
       else if (message.t === "view" && message.page) showMarker(message.page, message.y || 0);
-    } else if (message.t === "jump" && message.line) jumpToLine(message.line);
+    } else if (message.t === "jump") void follow(message, message.passage ?? null, ++lastRequest);
     else if (message.t === "want-view") void synctexView();
   };
 
@@ -716,36 +820,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     },
     hasDocument: () => Boolean(pdfDocument),
     pageSize: async (page: number) => {
-      const known = pdfDocument ? dimensions.get(page) : undefined;
-      if (known) return {width: known.width, height: known.height};
-      const opened = documentForNotes();
-      if (!opened) return null;
-      try {
-        const pdf = await opened;
-        if (page < 1 || page > pdf.numPages) return null;
-        const base = (await pageFor(pdf, page)).getViewport({scale: 1});
-        return {width: base.width, height: base.height};
-      } catch { return null; }
+      const viewport = await viewportOf(page).catch(() => null);
+      return viewport && {width: viewport.width, height: viewport.height};
     },
-    pageText: async (page: number) => {
-      const opened = documentForNotes();
-      if (!opened) return null;
-      try {
-        const pdf = await opened;
-        if (page < 1 || page > pdf.numPages) return null;
-        let cache = textCache.get(pdf);
-        if (!cache) { cache = new Map(); textCache.set(pdf, cache); }
-        let pending = cache.get(page);
-        if (!pending) {
-          const proxy = await pageFor(pdf, page);
-          if (!proxy.getTextContent) return null;
-          pending = proxy.getTextContent().catch(error => { cache!.delete(page); throw error; });
-          cache.set(page, pending);
-        }
-        const content = await pending as {items?: Array<{str?: string; transform?: number[]; width?: number; height?: number}>};
-        return Array.isArray(content?.items) ? content.items : null;
-      } catch { return null; }
-    },
+    pageText: (page: number) => itemsOf(page).catch(() => null),
     pageElement: (page: number) => pages[page] || null,
     onLayout: (listener: () => void) => { layoutListeners.push(listener); },
   };
