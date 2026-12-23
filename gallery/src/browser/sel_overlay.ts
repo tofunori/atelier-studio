@@ -17,6 +17,10 @@ function __ct(){try{return JSON.parse(localStorage.getItem('claudeTargetV1')||'n
    auto-submits (/quote with direct:true). No animations by design. */
 (function(){
   if (window.__claudeSelOverlay) return; window.__claudeSelOverlay = true;
+  // Le serveur isole les pages HTML d'un projet (« sandbox » sans origine) : d'ici, ni
+  // /quote, ni /save, ni l'app ne répondent. Une page isolée ne montre donc ni pilule ni
+  // crayon : ils tournaient sans fin. Les rendre demande une page de confiance autour.
+  if (self.origin === 'null') return;
   var REL = decodeURIComponent(location.pathname.replace(/^\//,''));
   var NAME = REL.split('/').pop();
 
@@ -145,7 +149,7 @@ function __ct(){try{return JSON.parse(localStorage.getItem('claudeTargetV1')||'n
 
   document.addEventListener('keydown', function(e){ if (e.key === 'Escape' && api) api.cancel(); });
 
-  /* ---- drawn-annotation mode (shared AnnotKit over the whole document) ---- */
+  /* ---- annoter : le plateau commun (annot_kit.js) sur tout le document ---- */
   // bouton de dessin : 32 px, sans bordure, surface élevée ; actif en graphite
   var akBtnCss = '#csel-annot-btn{position:fixed;right:16px;bottom:16px;z-index:901;width:32px;height:32px;padding:0;'
     +'border-radius:999px;border:0;background:var(--surface-overlay,#24282d);color:var(--text-secondary,#b9bec4);'
@@ -153,18 +157,22 @@ function __ct(){try{return JSON.parse(localStorage.getItem('claudeTargetV1')||'n
     +'display:flex;align-items:center;justify-content:center;user-select:none;-webkit-user-select:none;'
     +'transition:background 120ms ease-out,color 120ms ease-out}'
     +'#csel-annot-btn:hover{color:var(--text-primary,#dadee3)}'
-    +'#csel-annot-btn.on{background:var(--surface-hover,#2c2f34);color:var(--text-primary,#dadee3)}'
+    +'#csel-annot-btn[aria-pressed=true]{background:var(--surface-hover,#2c2f34);color:var(--text-primary,#dadee3)}'
+    +'#csel-annot-btn[data-state=err]{color:var(--status-error,#e06c75)}'
     +'#csel-annot-btn:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}'
     +'@media (prefers-reduced-motion:reduce){#csel-annot-btn{transition:none}}'
-    +'#csel-annot-overlay{position:absolute;left:0;top:0;z-index:900;pointer-events:none;background:transparent}';
+    +'#csel-annot-overlay{position:absolute;left:0;top:0;z-index:900;pointer-events:none;background:transparent;touch-action:none}';
   var akSt = document.createElement('style'); akSt.textContent = akBtnCss;
   document.head.appendChild(akSt);
 
   var akBtn = document.createElement('button');
   akBtn.id = 'csel-annot-btn';
-  akBtn.title = 'Dessiner des annotations sur ce document';
-  var PEN = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.3 2.5l2.2 2.2L5.8 12.4l-3 .8.8-3zM10 3.8l2.2 2.2"/></svg>';
-  akBtn.innerHTML = PEN;
+  akBtn.type = 'button';
+  akBtn.setAttribute('aria-label', 'Annoter ce document');
+  akBtn.setAttribute('aria-pressed', 'false');
+  akBtn.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2.5l3 3M11.5 3.5L4 11l-1.5 3.5L6 13l7.5-7.5z"/></svg>';
+  function akState(state: string, title: string){ akBtn.dataset.state = state; akBtn.title = title; }
+  akState('', 'Annoter ce document');
   document.body.appendChild(akBtn);
   themeScope([pill, tgMenu, akBtn]);
 
@@ -172,37 +180,28 @@ function __ct(){try{return JSON.parse(localStorage.getItem('claudeTargetV1')||'n
   akOverlay.id = 'csel-annot-overlay';
   document.body.appendChild(akOverlay);
 
-  var annot = null;                             // AnnotKit api (lazy)
+  var annot: ReturnType<typeof window.AnnotKit.create> = null;       // créé au premier clic
 
   function docSize(){
+    // Mesuré sans le calque : il empêcherait la page de rétrécir avec la fenêtre.
+    akOverlay.style.display = 'none';
     var de = document.documentElement, b = document.body;
-    var w = Math.max(de.scrollWidth, b ? b.scrollWidth : 0, de.clientWidth);
-    var h = Math.min(20000, Math.max(de.scrollHeight, b ? b.scrollHeight : 0, de.clientHeight));
+    var w = Math.max(de.scrollWidth, b.scrollWidth, de.clientWidth);
+    var h = Math.min(20000, Math.max(de.scrollHeight, b.scrollHeight, de.clientHeight));
+    akOverlay.style.display = '';
     return { w: w, h: h };
   }
-  function sizeOverlay(){
-    var d = docSize();
-    akOverlay.width = d.w; akOverlay.height = d.h;      // pixel space = CSS size (1:1)
-    akOverlay.style.width = d.w + 'px'; akOverlay.style.height = d.h + 'px';
-    if (annot && annot.enabled) annot.redraw();
-  }
+  function sizeOverlay(){ var d = docSize(); annot.fit(d.w, d.h); }
 
-  function makeHost(){
-    return {
-      overlay: akOverlay,
-      name: function(){ return NAME + '-annot'; },
-      exportBase: function(){
-        var d = docSize();
-        return fetch('/rasterize?path=' + encodeURIComponent(REL) + '&w=' + d.w + '&h=' + d.h)
-          .then(function(r){ if (!r.ok) throw new Error('rasterize ' + r.status); return r.blob(); })
-          .then(function(blob){ return new Promise<{src: HTMLImageElement;w:number;h:number}>(function(res, rej){
-            var img = new Image();
-            img.onload = function(){ res({ src: img, w: img.naturalWidth, h: img.naturalHeight }); };
-            img.onerror = rej;
-            img.src = URL.createObjectURL(blob);
-          }); });
-      }
-    };
+  /** La page photographiée par le serveur, à la largeur où on la lit. */
+  async function pageBase(){
+    var d = docSize();
+    var r = await fetch('/rasterize?path=' + encodeURIComponent(REL) + '&w=' + d.w + '&h=' + d.h);
+    if (!r.ok) throw new Error('rasterize ' + r.status);
+    var url = URL.createObjectURL(await r.blob()), img = new Image();
+    try { await new Promise(function(res, rej){ img.onload = res; img.onerror = rej; img.src = url; }); }
+    finally { URL.revokeObjectURL(url); }
+    return { src: img, w: img.naturalWidth, h: img.naturalHeight };
   }
 
   function loadKit(){
@@ -218,14 +217,20 @@ function __ct(){try{return JSON.parse(localStorage.getItem('claudeTargetV1')||'n
 
   akBtn.addEventListener('click', function(){
     sharedUiReady.then(loadKit).then(function(){
-      if (!annot){
-        sizeOverlay();
-        annot = window.AnnotKit.create(makeHost());
-      }
-      var on = annot.toggle();
-      akBtn.classList.toggle('on', on);
-      if (on){ hideAll(); sizeOverlay(); }         // don't fight the text-selection pill
-    }).catch(function(){ akBtn.textContent = '!'; setTimeout(function(){ akBtn.innerHTML = PEN; }, 1600); });
+      akState('', 'Annoter ce document');
+      if (!annot) annot = window.AnnotKit.create({
+        overlay: akOverlay,
+        name: function(){ return NAME; },
+        rel: function(){ return REL; },
+        exportBase: pageBase,
+        adopt: themeScope,
+        onToggle: function(on){
+          akBtn.setAttribute('aria-pressed', String(on));
+          if (on){ hideAll(); sizeOverlay(); }     // la pilule de sélection laisse la place
+        }
+      });
+      annot.toggle();
+    }).catch(function(e){ console.warn('annotation', e); akState('err', 'Annotation indisponible, réessaie'); });
   });
 
   window.addEventListener('resize', function(){ if (annot && annot.enabled) sizeOverlay(); });

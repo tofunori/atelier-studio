@@ -673,12 +673,6 @@
   #galFoot{display:none}
   html.emb #galFoot{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:9}
   html.emb body{padding-bottom:28px}
-  .gal-size{-webkit-appearance:none;appearance:none;width:96px;height:20px;margin:0;padding:0;border:0;background:transparent;cursor:pointer}
-  .gal-size::-webkit-slider-runnable-track{height:2px;border-radius:999px;background:color-mix(in srgb,var(--doc-ink) 18%,transparent)}
-  .gal-size::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;margin-top:-4px;border-radius:999px;background:var(--doc-ink2);
-    transition:background-color var(--motion-fast) ease-out}
-  .gal-size:hover::-webkit-slider-thumb{background:var(--doc-ink)}
-  .gal-size:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px);border-radius:6px}
   @media (max-width:520px){main{padding:12px;gap:12px}.card:hover,.card:focus-within{transform:none}}
   @media (prefers-reduced-motion:reduce){
     input[type=search],.csel-btn,select,button,.chip,.fchip,.menu .mi,.csel-menu div,.card,.thumb img,.hov,.selbox,.star{transition:none!important}
@@ -820,7 +814,7 @@
   </div>
 </header>
 <main id="grid" data-slot="gallery-grid" role="listbox" aria-label="Fichiers du projet" tabindex="0"></main>
-<footer id="galFoot" class="doc-foot"><span id="galCount" class="doc-where" role="status"></span><span class="doc-gap"></span><input id="galSize" class="gal-size" type="range" min="150" max="320" step="5" aria-label="Taille des vignettes" title="Taille des vignettes"></footer>
+<footer id="galFoot" class="doc-foot"><span id="galCount" class="doc-where" role="status"></span><span class="doc-gap"></span><input id="galSize" class="doc-range" type="range" min="150" max="320" step="5" aria-label="Taille des vignettes" title="Taille des vignettes"></footer>
 <div id="inspScrim"></div>
 <aside id="inspector" data-slot="sheet-content" aria-label="Informations">
   <div id="inspHead">
