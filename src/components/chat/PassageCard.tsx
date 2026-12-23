@@ -12,7 +12,7 @@ import { wsSend } from "../../lib/wsBus";
 import { evidencePinsSnapshot, isPinned, subscribeEvidencePins } from "../../lib/evidencePins";
 import { citeLabel } from "./turnParts";
 import { IconButton, RowButton, Tooltip } from "../ui";
-import { gbrainCiteLabel, humanizeGbrainSlug, openGbrainPassage, openRagdocPassage, openZoteroPassage, useMdPlugins, type PassageRef } from "./md";
+import { gbrainCiteLabel, humanizeGbrainSlug, openGbrainPassage, openRagdocPassage, openZoteroPassage, useMdPlugins, MD_COMPONENTS, type PassageRef } from "./md";
 
 import { ExternalLinkIcon, FileTextIcon, LucidePin } from "lucide-react";
 function DocIcon({ size = 15 }: { size?: number }) {
@@ -95,7 +95,7 @@ export function PassageCard({ refData }: { refData: PassageRef }) {
           {/* Isolated prose renderer: a quoted link must not become a nested
               PassageCard or an executable file/source action. */}
           <ReactMarkdown remarkPlugins={plugins.remark} rehypePlugins={plugins.rehype}
-            components={{ a: ({ children }) => <span>{children}</span> }}>
+            components={{ a: ({ children }) => <span>{children}</span>, table: MD_COMPONENTS.table }}>
             {quote}
           </ReactMarkdown>
         </div>

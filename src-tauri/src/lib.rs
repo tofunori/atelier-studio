@@ -19,10 +19,15 @@ mod dictation;
 mod discussions;
 mod identity;
 mod inbox;
+#[cfg(target_os = "linux")]
+mod linux_notifications;
 mod local_image;
 mod macos_badge_permission;
 #[cfg(target_os = "macos")]
+mod macos_notifications;
+#[cfg(target_os = "macos")]
 mod macos_services;
+mod notifications;
 mod process_registry;
 mod remote_gateway;
 mod sidecar;
@@ -163,6 +168,7 @@ pub fn run() {
         .manage(boot_clock)
         .manage(atelier_workspace::QuitGuard::new())
         .manage(inbox::InboxState::default())
+        .manage(notifications::ClickState::default())
         .manage(updater::PendingUpdate::default())
         .on_window_event(unsaved_guard::on_window_event);
     // ⌘Q passe par la garde des documents modifiés (voir unsaved_guard)
@@ -172,7 +178,6 @@ pub fn run() {
         .on_menu_event(unsaved_guard::on_menu_event);
     builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
@@ -185,6 +190,8 @@ pub fn run() {
             // le setup, avant qu'un lancement à froid par le service livre
             // son appel en attente.
             inbox::install_services(app.handle());
+            // Même raison : le clic sur une notification peut relancer l'app.
+            notifications::install(app.handle());
             macos_badge_permission::request_badge_authorization_native();
             // Connecteur Claude : lancé (ou remplacé par la nouvelle version)
             // à chaque démarrage, sans onglet Terminal.
@@ -217,6 +224,8 @@ pub fn run() {
             local_image::local_image_save_to_gallery,
             macos_badge_permission::request_badge_authorization,
             macos_badge_permission::set_badge_count,
+            notifications::notification_send,
+            notifications::notification_take_click,
             sidecar::sidecar_port,
             browser::browser_show,
             browser::browser_bounds,

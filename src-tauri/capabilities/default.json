@@ -16,7 +16,6 @@
       "identifier": "opener:allow-open-path",
       "allow": [{ "path": "**" }]
     },
-    "notification:default",
     "dialog:default",
     "dialog:allow-confirm",
     "core:webview:allow-create-webview-window",

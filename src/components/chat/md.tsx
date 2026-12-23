@@ -36,7 +36,7 @@ import remarkGfm from "remark-gfm";
 import remarkInlineHtml from "../../lib/remarkInlineHtml";
 import { t } from "../../lib/i18n";
 import { LruCache } from "../../lib/lruCache";
-import { hardenPartialMarkdown } from "../../lib/markdown";
+import { hardenPartialMarkdown, normalizeMathDelimiters } from "../../lib/markdown";
 import { splitInsightBlocks } from "../../lib/insightBlocks";
 import rehypeTableLabels from "../../lib/rehypeTableLabels";
 import rehypeWordFade from "../../lib/rehypeWordFade";
@@ -933,6 +933,16 @@ export function useMdPlugins(): MdPlugins {
     return () => { mathListeners.delete(cb); };
   }, []);
   return plugins;
+}
+
+/** Prose de l'agent hors du fil (plan proposé, plan à valider, Quick Ask) :
+ *  même rendu qu'une réponse, donc les mêmes tableaux et les mêmes liens. Un
+ *  `<a>` nu y remplaçait toute l'app par la page du lien. */
+export function AgentProse({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const plugins = useMdPlugins();
+  return <MdBody text={normalizeMathDelimiters(text)} streaming={streaming}
+    components={streaming ? MD_COMPONENTS_STREAMING : MD_COMPONENTS}
+    remarkPlugins={plugins.remark} rehypePlugins={plugins.rehype} />;
 }
 
 // compat : consommateurs non-composants (valeur au boot, sans maths)

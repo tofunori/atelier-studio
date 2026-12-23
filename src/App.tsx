@@ -120,7 +120,8 @@ import { pluginSkillsForPrompt, revalidateQueuedPluginSkills } from "./lib/plugi
 import { parseLinkedAgentMention } from "./lib/linkedAgents";
 import { linkedAgentSummaries, linkedConversationForProvider, nestingParentId } from "./lib/threadLinks";
 import { catalogSkillForPrompt } from "./lib/skills";
-import { init as initNotify, notifyRunDone, notifyReview } from "./lib/notify";
+import { notifyRunDone, notifyReview } from "./lib/notify";
+import { followNotificationClicks } from "./lib/notificationClicks";
 import { railViewStore } from "./lib/railViewStore";
 import { CloseIcon } from "./components/icons";
 import { loadSettings, saveSettings, withBootPromotions, migrateRetiredModels, Settings, ProviderId, DEFAULT_SETTINGS, ViewId } from "./lib/settings";
@@ -530,7 +531,6 @@ export default function App() {
     draggedRef.current = dragging;
     announcePaneResize(dragging);
   }, [dragging]);
-  useEffect(() => { initNotify().catch(() => {}); }, []);
   useEffect(() => {
     setDockBadge(unread.size).catch(() => {});
   }, [unread]);
@@ -3274,10 +3274,11 @@ export default function App() {
   // lib/tourDriver) : l'App publie de quoi ouvrir le projet d'exemple et
   // préparer chaque arrêt, relu à chaque appel.
   const tourContext = useRef<TourAppContext | null>(null);
+  const closeOverlays = () => { setShowSettings(false); setProjectsHome(null); setPaletteOpen(false); setGalleryFullscreen(false); closeSetupWelcome(); };
   useLayoutEffect(() => {
     tourContext.current = {
       activeProject, atelierUrl, openFileTab, selectProject, selectSurfaceFromBar, switchToSurface, addProject,
-      closeOverlays: () => { setShowSettings(false); setProjectsHome(null); setPaletteOpen(false); setGalleryFullscreen(false); closeSetupWelcome(); },
+      closeOverlays,
       setProjects, setActiveView, setLayout, setActiveTab,
     };
   });
@@ -4657,12 +4658,22 @@ export default function App() {
     openThreadFromSignalRef.current = (threadId: string) => {
       const th = allThreadsRef.current.find((thread) => thread.id === threadId);
       if (!th) return;
+      closeOverlays();
       setActiveView("chats");
       if (!th.projectRoot) setActiveProject(null);
       selectThread(th.id, th.projectRoot);
       setLayout(current => current === "atelier" ? "split" : current);
     };
   });
+  // Clic sur une notification du système. S'il a relancé Atelier, il attend la
+  // liste des fils ; un fil supprimé entre-temps est simplement oublié.
+  const [clickedThread, setClickedThread] = useState<string | null>(null);
+  useEffect(() => followNotificationClicks(setClickedThread), []);
+  useEffect(() => {
+    if (!clickedThread || !threads.length) return;
+    setClickedThread(null);
+    openThreadFromSignalRef.current(clickedThread);
+  }, [clickedThread, threads]);
   const railInbox = useMemo(() => ({
     signals: railView?.signals.threads ?? NO_SIGNALS,
     threads: allThreads,

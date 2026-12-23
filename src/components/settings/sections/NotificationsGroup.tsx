@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { Group, Row, Toggle } from "../primitives";
 import { t } from "../../../lib/i18n";
-import { isInAppEnabled, isSystemEnabled, setInAppEnabled } from "../../../lib/notifyPrefs";
+import { isInAppEnabled, isSystemEnabled, setInAppEnabled, setSystemEnabled } from "../../../lib/notifyPrefs";
 import { Button, InlineNotice } from "../../ui";
 
 export function NotificationsGroup(p: { onSaved: () => void }) {
@@ -12,12 +12,10 @@ export function NotificationsGroup(p: { onSaved: () => void }) {
   const [inApp, setInApp] = useState(isInAppEnabled);
   const [test, setTest] = useState<"" | "sent" | "failed">("");
 
-  const changeSystem = async (enabled: boolean) => {
+  const changeSystem = (enabled: boolean) => {
     setSystem(enabled);
     setTest("");
-    // notify.ts remet aussi la permission à redemander ; chargé à la demande
-    const notify = await import("../../../lib/notify");
-    notify.setEnabled(enabled);
+    setSystemEnabled(enabled);
     p.onSaved();
   };
   const sendTest = async () => {
@@ -32,7 +30,7 @@ export function NotificationsGroup(p: { onSaved: () => void }) {
   return (
     <Group label={t("settings.group.notifications")}>
       <Row title={t("settings.notifications-system")} desc={t("settings.notifications-system-desc")}>
-        <Toggle label={t("settings.notifications-system")} checked={system} onChange={(v) => { void changeSystem(v); }} />
+        <Toggle label={t("settings.notifications-system")} checked={system} onChange={changeSystem} />
       </Row>
       <Row title={t("settings.notifications-in-app")} desc={t("settings.notifications-in-app-desc")}>
         <Toggle label={t("settings.notifications-in-app")} checked={inApp}

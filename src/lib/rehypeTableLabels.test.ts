@@ -21,6 +21,18 @@ describe("rehypeTableLabels", () => {
     expect(second.children[0].children).toHaveLength(2);
   });
 
+  it("laisse se couper un identifiant d'un seul tenant, jamais un mot ordinaire ni une formule", () => {
+    const long = "posterieur_region_bande_v14_final.parquet";
+    const math = el("span", [txt("\\alpha_{r,b}(t)=\\beta_0+\\beta_1\\log(1+D)")], { className: ["katex"] });
+    const cells = [el("td", [txt(`voir ${long}, colonne x`)]), el("td", [txt("caractéristiques radiométriques")]), el("td", [el("strong", [txt(long)])]), el("td", [math])];
+    rehypeTableLabels()(el("table", [el("thead", [el("tr", [el("th")])]), el("tbody", [el("tr", cells)])]) as any);
+    const span = (value: string) => el("span", [txt(value)], { className: ["long-word"] });
+    expect(cells[0].children).toEqual([txt("voir "), span(`${long},`), txt(" colonne x")]);
+    expect(cells[1].children).toEqual([txt("caractéristiques radiométriques")]);
+    expect(cells[2].children[0].children).toEqual([span(long)]);
+    expect(cells[3].children).toEqual([math]);
+  });
+
   it("laisse intact un tableau sans en-têtes", () => {
     const td = el("td", [txt("x")]);
     const table = el("table", [el("thead", [el("tr", [el("th")])]), el("tbody", [el("tr", [td])])]);
