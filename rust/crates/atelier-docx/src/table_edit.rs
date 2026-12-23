@@ -186,15 +186,22 @@ pub fn table_header(docx: &mut Docx, paragraph: &str, rows: usize) -> Result<Lan
     })
 }
 
-/// Donne aux colonnes de la grille les largeurs `widths`, en points.
-pub fn column_widths(docx: &mut Docx, paragraph: &str, widths: &[f32]) -> Result<Landed> {
-    rework(docx, paragraph, None, |t, [at, _], _| {
+/// Donne aux colonnes de la grille les largeurs `widths`, en points, et pousse
+/// le tableau de `shift` vers la droite : son bord gauche, quand on le tire.
+pub fn column_widths(docx: &mut Docx, paragraph: &str, widths: &[f32], shift: f32) -> Result<Landed> {
+    rework(docx, paragraph, None, |t, [at, _], around| {
         if widths.len() != t.grid.len() || widths.iter().any(|w| !w.is_finite() || *w <= 0.0) {
             return err(format!("ce tableau a {} colonnes : donner autant de largeurs, en points", t.grid.len()));
         }
         t.grid = widths.iter().map(|w| (w * 20.0).round().clamp(20.0, 31_680.0) as u32).collect();
         if t.props.get("tblW").is_some_and(|raw| raw.contains("\"pct\"")) {
             t.put("tblW", "<w:tblW w:w=\"0\" w:type=\"dxa\"/>".into());
+        }
+        if shift.is_finite() && shift != 0.0 {
+            let own = t.props.get("tblInd").filter(|raw| !raw.contains("\"pct\"")).and_then(|raw| attr(raw, "w")?.parse::<f32>().ok());
+            let style = || around.styles.get(t.props.get("tblStyle").and_then(|raw| attr(raw, "val"))).indent.unwrap_or(0.0) * 20.0;
+            let to = (own.unwrap_or_else(style) + shift * 20.0).round().clamp(-31_680.0, 31_680.0) as i32;
+            t.put("tblInd", format!("<w:tblInd w:w=\"{to}\" w:type=\"dxa\"/>"));
         }
         t.sync();
         Ok(at)

@@ -95,6 +95,7 @@
   /** Forme d'un tableau : `Para.cell` en cite le rang, la rangée et la cellule. */
   type Table = import("./docx_tables").DocxTable;
   type TableSize = import("./docx_table_ui").TableSize;
+  type DocxPlace = import("./docx_carry").DocxPlace;
   type Note = { id: string; kind: string; number?: number; paragraphs: Para[]; tables?: Table[] };
   type HeaderFooter = { id: string; kind: string; which: string; paragraphs: Para[]; tables?: Table[] };
   /** `group` : meneur d'un geste fait de plusieurs suivis (figure déplacée :
@@ -518,12 +519,14 @@
   function tintRows() {
     for (const td of tinted) td.classList.remove("d-rev");
     tinted = [];
+    if (!model?.changes.some((c) => c.kind.startsWith("row-"))) return;
+    // Un suivi peut en couvrir plusieurs : c'est la rangée qui dit le sien.
     const marks = new Map<Element, Change>();
-    for (const c of model?.changes || []) {
-      if (!c.kind.startsWith("row-") || !c.paragraph) continue;
-      const tr = byRank[where().idx.get(c.paragraph) ?? -1]?.closest("tr");
+    model.paragraphs.forEach((p, k) => {
+      const rev = p.cell && tablesOf(p.story || "")[p.cell[0]]?.rows[p.cell[1]]?.rev;
+      const c = rev === undefined ? undefined : changeById().get(rev), tr = c && byRank[k]?.closest("tr");
       if (tr) marks.set(tr, c);
-    }
+    });
     for (const [tr, c] of marks) {
       const at = Tables.drawnOf(tr.closest("table")), r = at ? at.rows.indexOf(tr as HTMLTableRowElement) : -1;
       if (!at || r < 0) continue;
@@ -2329,7 +2332,7 @@
       });
     }
   }
-  /** Lignes d'un morceau à leur place dans la page ; un paragraphe sans texte en compte une. */
+  /** Lignes d'un morceau à leur place dans la page ; un paragraphe sans texte en compte une, une rangée de tableau aussi. */
   function eachLine(c: Chunk, run: (bl: Block, top: number, bottom: number) => void) {
     let y = c.top, g = 0;
     const cuts = c.cuts;
@@ -2340,7 +2343,8 @@
         if (g < cuts.length && cuts[g].b === b && cuts[g].line === i) y += cuts[g++].h;
         run(bl, y + bl.at + L[2 * i], y + bl.at + L[2 * i + 1]);
       }
-      if (!m && bl.h && !bl.row) run(bl, y + bl.at + bl.before, y + bl.at + bl.before + bl.lh);
+      if (bl.row) run(bl, y + bl.at, y + bl.at + bl.h);
+      else if (!m && bl.h) run(bl, y + bl.at + bl.before, y + bl.at + bl.before + bl.lh);
     });
   }
   /** Hauteur dans la page d'un point du morceau relevé sans ses intervalles. */
@@ -2585,9 +2589,9 @@
     const size = (ln?.size || 10) * ptPx;
     const x = ln ? ((pg.left - ln.distance) * ptPx).toFixed(2) : "";
     let n = c.line, sheet = c.sheet, html = "";
-    let bar: { bl: Block; sheet: number; top: number; bottom: number } | null = null;
+    let bar: { bl: Block; sheet: number; top: number; bottom: number; ink: string } | null = null;
     const close = () => {
-      if (bar) html += `<i style="top:${bar.top.toFixed(2)}px;height:${(bar.bottom - bar.top).toFixed(2)}px;background:${esc(bar.bl.el.style.getPropertyValue("--rev-color"))}"></i>`;
+      if (bar) html += `<i style="top:${bar.top.toFixed(2)}px;height:${(bar.bottom - bar.top).toFixed(2)}px;background:${esc(bar.ink)}"></i>`;
       bar = null;
     };
     eachLine(c, (bl, top, bottom) => {
@@ -2595,7 +2599,9 @@
       if (bar && bar.bl === bl && bar.sheet === p) bar.bottom = bottom;
       else {
         close();
-        if (bl.el.classList.contains("changed")) bar = { bl, sheet: p, top, bottom };
+        // Une rangée de tableau porte le trait de ses cellules retouchées.
+        const mark = bl.row ? bl.el.querySelector<HTMLElement>(".d-p.changed") : bl.el.classList.contains("changed") ? bl.el : null;
+        if (mark) bar = { bl, sheet: p, top, bottom, ink: mark.style.getPropertyValue("--rev-color") };
       }
       if (!ln || !bl.num) return;
       if (p !== sheet) { sheet = p; if (ln.restart === "newPage") n = ln.start; }
@@ -2685,6 +2691,7 @@
     spy();
     rest();
     later();
+    TableMouse.refresh();
   }
   /** Rendort ce que la vue a quitté depuis longtemps : rien ne bouge, sa hauteur est connue. */
   function rest(on = wanted(reach())) {
@@ -5298,6 +5305,75 @@
     send: sendOp,
     icon: (name, size = 14) => ic(name, size),
   });
+  // ---- porter un bloc ailleurs (docx_carry.ts)
+  // Une figure ou un tableau se pose entre deux blocs de son conteneur, le
+  // corps du texte ou sa cellule, et jamais entre un autre et sa légende.
+  const Carry = AtelierDocxCarry.mount({ scroller, pass: () => passes, begin: () => { hideBubble(); closeMenu(); } });
+  type Unit = { first: number; last: number };
+  /** Les blocs voisins du paragraphe `k` ; un objet et sa légende n'en font qu'un. */
+  function unitsAround(k: number): Unit[] {
+    const P = model!.paragraphs, tables = tablesOf(P[k].story || ""), out: Unit[] = [];
+    for (const b of AtelierDocxCarry.blocksAround(P, k)) {
+      const side = b.table && tables[P[b.first].cell![0]]?.caption, own = b.table ? null : figBlock(b.first);
+      const first = own?.first ?? b.first - (side === "above" ? 1 : 0), last = own?.last ?? b.last + (side === "below" ? 1 : 0);
+      const prev = out[out.length - 1];
+      if (prev && first <= prev.last) prev.last = Math.max(prev.last, last); else out.push({ first, last });
+    }
+    return out;
+  }
+  const sameCell = (a: number, b: number) => String(model!.paragraphs[a].cell || "") === String(model!.paragraphs[b].cell || "");
+  /** La place entre deux de ces blocs, dite par un paragraphe du conteneur de `near` ; aucune entre deux tableaux. */
+  function between(a: Unit | undefined, b: Unit | undefined, near: number): { to: number; after: boolean } | null {
+    return b && sameCell(b.first, near) ? { to: b.first, after: false } : a && sameCell(a.last, near) ? { to: a.last, after: true } : null;
+  }
+  /** Où poser les paragraphes [first, last], dans le conteneur de `near` ; `noop` : là où ils sont. */
+  function places(near: number, first: number, last: number): DocxPlace[] {
+    const host = scroller.getBoundingClientRect(), dx = scroller.scrollLeft - host.left, dy = scroller.scrollTop - host.top;
+    const boxOf = (k: number) => {
+      const el = byRank[k], q = awake(el) ? (sameCell(k, near) ? el : el.closest("table.d-t") || el).getBoundingClientRect() : farRect(el, true);
+      return q?.height ? q : null;
+    };
+    const seen = unitsAround(near).flatMap((u) => {
+      const a = boxOf(u.first), b = boxOf(u.last);
+      return a || b ? [{ ...u, head: (a || b)!, foot: (b || a)!, mine: u.first >= first && u.last <= last }] : [];
+    });
+    const out: DocxPlace[] = [];
+    for (let i = 0; i <= seen.length; i++) {
+      const a = seen[i - 1], b = seen[i], at = between(a, b, near);
+      if (!at || (a && b && figGone(a.last) && figGone(b.first))) continue;
+      const q = at.after ? a.foot : b.head, gap = a && b ? b.head.top - a.foot.bottom : -1;
+      const y = gap >= 0 && gap < 48 ? b.head.top - gap / 2 : b ? b.head.top - 6 : a.foot.bottom + 6;
+      out.push({ x: q.left + dx, y: y + dy, w: q.width, ...at, noop: !!a?.mine || !!b?.mine });
+    }
+    return out;
+  }
+  /** Suit un paragraphe d'un document à l'autre : son rang du moment. */
+  function track(idx: number) {
+    const was = model!.paragraphs, at = { idx, off: 0 };
+    return () => selFrom(was, model!.paragraphs, { a: at, b: at }).a.idx;
+  }
+  /** Ce que la souris trouve autour d'un tableau (docx_table_mouse.ts). */
+  const TableMouse = AtelierDocxTableMouse.mount({
+    Tables, ui: TableUi, Carry: AtelierDocxCarry, carry: Carry, scroller, paper, readSel, landed, structural, waits, track, places, status,
+    model: () => model,
+    tables: (story, m) => tablesOf(story, m as Model),
+    awake: (el) => awake(el),
+    above: (el) => !!el.closest("#cards,#figui"),
+    quiet: (sel) => { tabbed = spanKey(sel); },
+    free: () => !locked() && !openMenu && !ghost && !stretch,
+    node: (idx) => paraNode(idx),
+    copy: copyOf,
+    pt: () => ptPx,
+    room: (table) => {
+      const neu = model!.new_table, box = table.parentElement!, cs = getComputedStyle(box);
+      return neu && box.classList.contains("d-k") ? [neu.indent, neu.indent + neu.width]
+        : [0, (box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / ptPx];
+    },
+    reveal: (idx) => reveal(paraNode(idx)),
+    ref: (idx) => refFor(model!, idx),
+    send: sendOp,
+    icon: (name, size) => ic(name, size),
+  });
   /** Lignes, colonnes, cellules et bordures du tableau sous le curseur (vide hors tableau). */
   const tableItems = (): Item[] => TableUi.items();
   /** Les images du projet, sous le bouton d'où l'on vient. */
@@ -7394,28 +7470,12 @@
   // La taille et le texte de remplacement ne se suivent pas (Word non plus).
   type FigSel = { idx: number; index: number; key: string };
   type FigBlock = { fig: number; first: number; last: number };
-  type FigSlot = { x: number; y: number; w: number; to: number; after: boolean; noop: boolean };
-  type FigDrag = {
-    kind: "move" | "size"; x0: number; y0: number; x: number; y: number; on: boolean; raf: number;
-    blk: FigBlock | null; slots: FigSlot[]; slot: FigSlot | null;
-    corner: string; img: HTMLElement | null; css0: string; w0: number; h0: number; w: number; unit: number; max: number;
-    /** Mise en page où les places ont été relevées. */
-    pass: number;
-  };
   let fig: FigSel | null = null;
-  let figDrag: FigDrag | null = null;
   const figLayer = document.createElement("div");
   figLayer.id = "figui";
-  figLayer.innerHTML = `<div class="fg-frame"></div><div class="fg-was"></div><div class="fg-box"><i class="fg-h tl" data-h="tl"></i><i class="fg-h tr" data-h="tr"></i><i class="fg-h bl" data-h="bl"></i><i class="fg-h br" data-h="br"></i></div><div class="fg-bar"></div><div class="fg-cap" role="toolbar" aria-label="Figure sélectionnée"></div>`;
+  figLayer.innerHTML = `<div class="fg-frame"></div><div class="fg-was"></div><div class="fg-box"><i class="fg-h tl" data-h="tl"></i><i class="fg-h tr" data-h="tr"></i><i class="fg-h bl" data-h="bl"></i><i class="fg-h br" data-h="br"></i></div><div class="fg-cap" role="toolbar" aria-label="Figure sélectionnée"></div>`;
   scroller.appendChild(figLayer);
-  const [figFrame, figWas, figBox, figBar, figCap] = Array.from(figLayer.children) as HTMLElement[];
-  const figGhost = document.createElement("div");
-  figGhost.className = "fg-ghost";
-  figGhost.setAttribute("aria-hidden", "true");
-  const figTip = document.createElement("div");
-  figTip.className = "fg-tip";
-  figTip.setAttribute("role", "status");
-  document.body.append(figGhost, figTip);
+  const [figFrame, figWas, figBox, figCap] = Array.from(figLayer.children) as HTMLElement[];
   const FIG_INLINE = "Cette figure est dans une ligne de texte : elle ne se déplace pas d'un bloc.";
 
   const paraNode = (idx: number): HTMLElement | null => byRank[idx] || null;
@@ -7547,7 +7607,7 @@
   }
   function figClear() {
     if (!fig) return;
-    if (figDrag) figEnd(true);
+    Carry.stop();
     fig = null;
     document.body.classList.remove("fig-on");
     figWatch.disconnect();
@@ -7556,7 +7616,7 @@
   }
   /** Après chaque modèle : la figure prise le reste si elle existe encore. */
   function figSync() {
-    if (figDrag) figEnd(true);
+    Carry.stop();
     if (!fig || !model) return;
     let idx = fig.idx;
     if (!model.paragraphs[idx] || figKey(idx) !== fig.key) idx = figIdxOf(fig.key);
@@ -7568,52 +7628,14 @@
     figQueue();
   }
 
-  /** Paragraphes du même conteneur que `k` (le corps, ou sa cellule), dans l'ordre. */
-  function figKin(k: number): number[] {
-    const ps = model!.paragraphs, cell = String(ps[k].cell || "");
-    const out: number[] = [];
-    for (let i = 0; i < (model!.body ?? ps.length); i++) if (String(ps[i].cell || "") === cell) out.push(i);
-    return out;
-  }
-  /** Où poser le bloc : entre deux paragraphes de son conteneur, jamais entre
-   *  une autre figure et sa légende. `noop` : la place qu'il occupe déjà. */
-  function figSlots(blk: FigBlock): FigSlot[] {
-    const hr = scroller.getBoundingClientRect();
-    const dx = scroller.scrollLeft - hr.left, dy = scroller.scrollTop - hr.top;
-    const els: HTMLElement[] = [], rects: DOMRect[] = [], idxs: number[] = [];
-    for (const k of figKin(blk.fig)) {
-      const el = byRank[k];
-      const r = awake(el) ? el.getBoundingClientRect() : farRect(el, true);
-      if (r?.height) { els.push(el); rects.push(r); idxs.push(k); }
-    }
-    const owners = idxs.map(figOwner);
-    const gone = idxs.map(figGone);
-    const mine = (k: number) => k >= blk.first && k <= blk.last;
-    const out: FigSlot[] = [];
-    for (let i = 0; i <= els.length; i++) {
-      const a = i > 0 ? i - 1 : -1, b = i < els.length ? i : -1;
-      if (a < 0 && b < 0) break;
-      if (a >= 0 && b >= 0 && ((owners[a] >= 0 && owners[a] === owners[b] && owners[a] !== blk.fig) || (gone[a] && gone[b]))) continue;
-      const noop = (a >= 0 && mine(idxs[a])) || (b >= 0 && mine(idxs[b]));
-      const q = rects[b >= 0 ? b : a];
-      let y: number;
-      if (a >= 0 && b >= 0) {
-        const gap = rects[b].top - rects[a].bottom;
-        y = gap >= 0 && gap < 48 ? rects[a].bottom + gap / 2 : rects[b].top - 6;
-      } else y = b >= 0 ? rects[b].top - 6 : rects[a].bottom + 6;
-      out.push({ x: q.left + dx, y: y + dy, w: q.width, to: idxs[b >= 0 ? b : a], after: b < 0, noop });
-    }
-    return out;
-  }
   /** Déplace le bloc devant le paragraphe `to` (ou juste après lui). */
   function figMoveTo(to: number, after: boolean) {
-    if (!fig || !model || !model.paragraphs[to]) return;
-    const toKey = figKey(to);
+    if (!fig || !model?.paragraphs[to]) return;
+    const dest = track(to);
     structural(async () => {
-      const t = figIdxOf(toKey);
-      if (!fig || !model || t < 0) return;
+      if (!fig || !model) return;
       const got: { r?: { moved?: boolean; paragraph?: string; changes?: number[] } } = {};
-      const ok = await sendOp({ op: "move_figure", paragraph: ref(fig.idx), to: ref(t), after }, (_m, r) => { got.r = r; return null; });
+      const ok = await sendOp({ op: "move_figure", paragraph: ref(fig.idx), to: ref(dest()), after }, (_m, r) => { got.r = r; return null; });
       const r = got.r;
       if (!ok || !r || !model) return;
       const k = /^p\d+$/.test(r.paragraph || "") ? Number(r.paragraph!.slice(1)) : -1;
@@ -7624,149 +7646,62 @@
       if (r.moved) status(r.changes && r.changes.length ? "Figure déplacée, en suivi" : "Figure déplacée");
     });
   }
-  /** ⌥↑ / ⌥↓ : d'un paragraphe, en sautant une autre figure d'un bloc. */
+  /** ⌥↑ / ⌥↓ : d'un bloc, un autre objet et sa légende compris. */
   function figStep(dir: number) {
     if (!fig || !model) return;
     const blk = figBlock(fig.idx);
     if (!blk) { status(FIG_INLINE); return; }
-    const sib = figKin(blk.fig);
-    let j = sib.indexOf(dir < 0 ? blk.first : blk.last) + dir;
-    while (j >= 0 && j < sib.length && figGone(sib[j])) j += dir;
-    if (j < 0 || j >= sib.length) { status(dir < 0 ? "Rien au-dessus où poser la figure" : "Rien en dessous où poser la figure"); return; }
-    const own = figOwner(sib[j]);
-    const other = own >= 0 ? figBlock(own) : null;
-    figMoveTo(other ? (dir < 0 ? other.first : other.last) : sib[j], dir > 0);
+    const all = unitsAround(blk.fig);
+    let j = all.findIndex((u) => u.last >= blk.fig) + dir;
+    while (all[j] && figGone(all[j].first)) j += dir;
+    const at = all[j] && (dir < 0 ? between(all[j - 1], all[j], blk.fig) : between(all[j], all[j + 1], blk.fig));
+    if (at) figMoveTo(at.to, at.after); else status(dir < 0 ? "Rien au-dessus où poser la figure" : "Rien en dessous où poser la figure");
   }
 
   // Gestes à la souris : glisser le bloc, ou tirer un coin pour la taille.
-  function figArm(e: MouseEvent, corner = "") {
-    if (!fig || figDrag) return;
-    figDrag = { kind: corner ? "size" : "move", x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, raf: 0, blk: figBlock(fig.idx), slots: [], slot: null, corner, img: null, css0: "", w0: 0, h0: 0, w: 0, unit: 1, max: 0, pass: 0 };
-    if (corner) {
-      const chip = figChip(fig);
-      const img = chip ? (chip.querySelector("img") as HTMLElement | null) : null;
-      const host = chip ? (chip.closest(".d-p") as HTMLElement | null) : null;
-      if (!img || !host) { figDrag = null; return; }
-      const r = img.getBoundingClientRect();
-      const cs = getComputedStyle(host);
-      const d = figDrag;
-      d.img = img;
-      d.css0 = img.style.width;
-      d.w0 = d.w = r.width;
-      d.h0 = r.height;
-      d.unit = model!.page ? ptPx * 0.75 : 1;
-      d.max = Math.max(r.width, host.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0));
-      const sr = scroller.getBoundingClientRect();
-      figWas.style.transform = `translate(${Math.round(r.left - sr.left + scroller.scrollLeft)}px, ${Math.round(r.top - sr.top + scroller.scrollTop)}px)`;
-      figWas.style.width = `${Math.round(r.width)}px`;
-      figWas.style.height = `${Math.round(r.height)}px`;
-    }
-    addEventListener("mousemove", figMove);
-    addEventListener("mouseup", figUp);
-  }
-  function figMove(e: MouseEvent) {
-    const d = figDrag;
-    if (!d || !fig) return;
-    d.x = e.clientX;
-    d.y = e.clientY;
-    if (d.kind === "size") { figSizing(d); return; }
-    if (!d.on) {
-      if (Math.hypot(d.x - d.x0, d.y - d.y0) < 5) return;
-      if (!d.blk) { figEnd(true); status(FIG_INLINE); return; }
-      d.on = true;
-      d.slots = figSlots(d.blk);
-      d.pass = passes;
-      hideBubble();
-      closeMenu();
-      document.body.classList.add("fig-drag");
-      for (let k = d.blk.first; k <= d.blk.last; k++) paraNode(k)?.classList.add("fg-from");
-      const img = figChip(fig)?.querySelector("img");
-      figGhost.replaceChildren();
-      if (img) {
-        const copy = img.cloneNode() as HTMLImageElement;
-        copy.removeAttribute("style");
-        copy.alt = "";
-        figGhost.appendChild(copy);
-      }
-      figGhost.classList.add("on");
-      d.raf = requestAnimationFrame(figAuto);
-    }
-    figAim(d);
-  }
-  /** La vignette suit le pointeur ; la barre prend la place la plus proche. */
-  function figAim(d: FigDrag) {
-    const host = scroller.getBoundingClientRect();
-    figGhost.style.transform = `translate(${d.x + 12}px, ${d.y + 12}px)`;
-    const y = d.y - host.top + scroller.scrollTop;
-    // Des feuilles se sont mesurées en chemin : les places ont bougé.
-    if (d.blk && d.pass !== passes) { d.slots = figSlots(d.blk); d.pass = passes; }
-    let best: FigSlot | null = null;
-    for (const s of d.slots) if (!best || Math.abs(s.y - y) < Math.abs(best.y - y)) best = s;
-    d.slot = best && !best.noop ? best : null;
-    figBar.classList.toggle("on", !!d.slot);
-    if (d.slot) {
-      figBar.style.transform = `translate(${Math.round(d.slot.x)}px, ${Math.round(d.slot.y - 1)}px)`;
-      figBar.style.width = `${Math.round(d.slot.w)}px`;
-    }
-  }
-  /** Près d'un bord, la page défile sous la figure qu'on tient. */
-  function figAuto() {
-    const d = figDrag;
-    if (!d || !d.on || d.kind !== "move") return;
-    const sr = scroller.getBoundingClientRect();
-    const v = d.y < sr.top + 56 ? -(sr.top + 56 - d.y) / 4 : d.y > sr.bottom - 56 ? (d.y - sr.bottom + 56) / 4 : 0;
-    if (v) {
-      scroller.scrollTop += Math.max(-24, Math.min(24, Math.round(v)));
-      figAim(d);
-    }
-    d.raf = requestAnimationFrame(figAuto);
+  function figGrab(e: MouseEvent) {
+    Carry.grab(e, () => {
+      const blk = fig && figBlock(fig.idx), img = fig && figChip(fig)?.querySelector("img");
+      if (!blk || !img) { status(FIG_INLINE); return null; }
+      const ghost = img.cloneNode() as HTMLImageElement, from: Element[] = [];
+      ghost.removeAttribute("style");
+      ghost.alt = "";
+      for (let k = blk.first; k <= blk.last; k++) { const p = paraNode(k); if (p) from.push(p); }
+      return { ghost, from, places: () => places(blk.fig, blk.first, blk.last), drop: (at) => figMoveTo(at.to, !!at.after) };
+    });
   }
   /** Un coin tiré : proportions gardées, largeur annoncée en centimètres. */
-  function figSizing(d: FigDrag) {
-    if (!d.img) return;
-    const sx = d.corner.includes("r") ? 1 : -1, sy = d.corner.includes("b") ? 1 : -1;
-    const kx = (d.w0 + sx * (d.x - d.x0)) / d.w0, ky = (d.h0 + sy * (d.y - d.y0)) / d.h0;
-    d.w = Math.max(24 * d.unit, Math.min(d.max, d.w0 * (Math.abs(kx - 1) > Math.abs(ky - 1) ? kx : ky)));
-    if (!d.on) {
-      if (Math.abs(d.w - d.w0) < 2) return;
-      d.on = true;
-      hideBubble();
-      closeMenu();
-      document.body.classList.add("fig-size");
-      figWas.classList.add("on");
-      figTip.classList.add("on");
-    }
-    d.img.style.width = `${d.w}px`;
-    figTip.textContent = `${figCm(d.w / d.unit)} cm`;
-    figTip.style.transform = `translate(${d.x + 14}px, ${d.y + 14}px)`;
-    figPlace();
-  }
-  function figUp() {
-    const d = figDrag;
-    if (!d) return;
-    if (d.kind === "size") {
-      const changed = d.on && Math.abs(d.w - d.w0) >= 2;
-      const width = Math.round(d.w / d.unit);
-      figEnd(!changed);
-      if (changed) figResize(width);
-      return;
-    }
-    const slot = d.on ? d.slot : null;
-    figEnd(false);
-    if (slot) figMoveTo(slot.to, slot.after);
-  }
-  /** Fin d'un geste ; `cancel` : la taille en cours revient à ce qu'elle était. */
-  function figEnd(cancel: boolean) {
-    const d = figDrag;
-    if (!d) return;
-    figDrag = null;
-    removeEventListener("mousemove", figMove);
-    removeEventListener("mouseup", figUp);
-    cancelAnimationFrame(d.raf);
-    document.body.classList.remove("fig-drag", "fig-size");
-    paper.querySelectorAll(".fg-from").forEach((x) => x.classList.remove("fg-from"));
-    for (const el of [figGhost, figBar, figWas, figTip]) el.classList.remove("on");
-    if (d.kind === "size" && cancel && d.img) { d.img.style.width = d.css0; figQueue(); }
+  function figSize(e: MouseEvent, corner: string) {
+    const img = fig && figChip(fig)?.querySelector("img"), box = img?.closest<HTMLElement>(".d-p");
+    if (!img || !box) return;
+    const r = img.getBoundingClientRect(), cs = getComputedStyle(box), css = img.style.width;
+    const unit = model!.page ? ptPx * 0.75 : 1;
+    const max = Math.max(r.width, box.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0));
+    const sx = corner.includes("r") ? 1 : -1, sy = corner.includes("b") ? 1 : -1;
+    let w = r.width;
+    Carry.follow(e, {
+      cursor: sx === sy ? "nwse-resize" : "nesw-resize", slack: 2,
+      start: () => {
+        const o = scroller.getBoundingClientRect();
+        figWas.style.transform = `translate(${Math.round(r.left - o.left + scroller.scrollLeft)}px, ${Math.round(r.top - o.top + scroller.scrollTop)}px)`;
+        figWas.style.width = `${Math.round(r.width)}px`;
+        figWas.style.height = `${Math.round(r.height)}px`;
+        figWas.classList.add("on");
+      },
+      move: (m) => {
+        const kx = 1 + sx * (m.clientX - e.clientX) / r.width, ky = 1 + sy * (m.clientY - e.clientY) / r.height;
+        w = Math.max(24 * unit, Math.min(max, r.width * (Math.abs(kx - 1) > Math.abs(ky - 1) ? kx : ky)));
+        img.style.width = `${w}px`;
+        Carry.say(`${figCm(w / unit)} cm`, m);
+        figPlace();
+      },
+      end: (ok) => {
+        figWas.classList.remove("on");
+        if (ok && Math.abs(w - r.width) >= 2) { figResize(Math.round(w / unit)); return; }
+        img.style.width = css;
+        figQueue();
+      },
+    });
   }
   function figResize(width: number) {
     structural(async () => {
@@ -7859,15 +7794,15 @@
     e.preventDefault();
     const idx = Number(p.dataset.idx);
     if (!fig || fig.idx !== idx || fig.index !== index) figSelect(idx, index); else figCaret();
-    figArm(e);
+    figGrab(e);
   });
   figLayer.addEventListener("mousedown", (e) => {
     if (e.button !== 0 || !fig) return;
     const t = e.target as HTMLElement;
     const h = t.closest<HTMLElement>(".fg-h");
     e.preventDefault();
-    if (h) figArm(e, h.dataset.h || "br");
-    else if (t.closest(".fg-cap") && !t.closest("button")) figArm(e);
+    if (h) figSize(e, h.dataset.h!);
+    else if (t.closest(".fg-cap") && !t.closest("button")) figGrab(e);
   });
   figCap.addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act="more"]');
@@ -7884,10 +7819,6 @@
   // rend la main au curseur.
   document.addEventListener("keydown", (e) => {
     if (!fig || e.isComposing) return;
-    if (figDrag) {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); figEnd(true); }
-      return;
-    }
     const t = e.target as HTMLElement | null;
     if (openMenu || (t && t !== paper && t !== document.body && !figLayer.contains(t))) return;
     const mod = e.metaKey || e.ctrlKey;
@@ -8857,14 +8788,15 @@
     selbar.style.top = `${y}px`;
     selbar.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left))}px`;
   }
-  /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un repos.
-   *  D'une cellule à l'autre avec Tab, la cellule choisie est une étape, pas un passage. */
-  function askSelbar() {
+  /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un
+   *  repos, ou tout de suite (`now`). Une cellule atteinte avec Tab, des rangées
+   *  choisies dans la marge : une étape, pas un passage (`quiet`). */
+  function askSelbar(now = false) {
     const at = selRange() && readSel();
     if (!at || (tabbed && tabbed === spanKey(at))) { hideSelbar(); return; }
     tabbed = "";
     if (press) { if (selbarOn || selbarTimer) hideSelbar(); return; }
-    if (selbarOn) { placeSelbar(); return; }
+    if (selbarOn || now) { placeSelbar(); return; }
     clearTimeout(selbarTimer);
     selbarTimer = window.setTimeout(placeSelbar, REST);
   }
@@ -8883,8 +8815,7 @@
     if (!press) return;
     const drag = press.drag;
     press = null;
-    if (!selRange()) return;
-    if (drag) placeSelbar(); else askSelbar();
+    askSelbar(drag);
   };
   for (const end of ["pointerup", "pointercancel", "dragend"] as const) document.addEventListener(end, released, true);
   const WORD_COLOR: Record<string, string> = { amber: "yellow", green: "green", blue: "cyan", red: "magenta" };

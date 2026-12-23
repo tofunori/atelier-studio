@@ -267,6 +267,8 @@ fn en_suivi_la_ligne_barree_ne_barre_pas_la_cellule_qui_continue() {
     assert_eq!(away.len(), 2, "{away:?}");
     assert!(m.paragraphs.iter().any(|p| p.text == "a" && !p.no_read));
     let row = m.changes.iter().find(|c| c.kind == "row-del").unwrap().id;
+    // La ligne cite son suivi, pour que le panneau la teinte.
+    assert_eq!(m.tables[0].rows.iter().map(|r| r.rev).collect::<Vec<_>>(), [Some(row), None]);
     // Refusée, rien n'a bougé ; acceptée, le texte passe à la ligne qui reste.
     let mut no = reopen(&d);
     decide_group(&mut no, row, Decision::Reject).unwrap();
@@ -462,6 +464,11 @@ fn les_largeurs_des_colonnes_se_donnent_en_points() {
     let x = d.part("word/document.xml").unwrap().unwrap();
     assert!(x.contains(r#"<w:tblW w:w="8010" w:type="dxa"/>"#) && x.contains(r#"<w:tcW w:w="4010" w:type="dxa"/>"#), "{x}");
     assert!(play(&mut d, json!({"op": "column_widths", "paragraph": "p1", "widths": [120.0]}), false, "Thierry").unwrap_err().contains("3 colonnes"));
+    // Le bord gauche tiré de 20 points vers la droite, puis de 5 vers la gauche.
+    let from = d.model().unwrap().tables[0].indent;
+    go(&mut d, json!({"op": "column_widths", "paragraph": "p1", "widths": [100.0, 80.5, 200.0], "shift": 20.0}));
+    go(&mut d, json!({"op": "column_widths", "paragraph": "p1", "widths": [105.0, 80.5, 200.0], "shift": -5.0}));
+    assert_eq!((grid(&mut d, 0), d.model().unwrap().tables[0].indent - from), (vec![105.0, 80.5, 200.0], 15.0));
 }
 
 #[test]

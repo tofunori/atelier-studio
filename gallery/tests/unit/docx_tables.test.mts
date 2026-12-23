@@ -7,7 +7,7 @@ import type {DocxCell, DocxTable, DocxTablesApi} from "../../src/browser/docx_ta
 const source = await readFile(new URL("../../assets/docx_tables.js", import.meta.url), "utf8");
 const module = {exports: {} as DocxTablesApi};
 vm.runInNewContext(source, {module, exports: module.exports, globalThis: {} as Record<string, unknown>, Math, JSON, WeakMap}, {filename: "docx_tables.js"});
-const {slots, originOf, areaOf, rectOf, within, roomOf, headRows, faceOf, lookCss} = module.exports;
+const {slots, originOf, areaOf, rectOf, within, unbroken, roomOf, headRows, faceOf, lookCss} = module.exports;
 /** Une valeur du bac à sable, comparable à celles d'ici. */
 const plain = <T,>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 
@@ -55,6 +55,26 @@ test("les cellules d'un rectangle viennent dans l'ordre du texte, couvertes comp
   assert.deepEqual(plain(within(t, {r0: 0, r1: 2, c0: 0, c1: 2})), [[0, 0], [0, 1], [1, 0], [1, 1]]);
 });
 
+test("une rangée choisie laisse la cellule qui la dépasse", () => {
+  const t = table(["a1×2 b c", "· d e", "f3×1"]);
+  const row = (r: number) => ({r0: r, r1: r + 1, c0: 0, c1: 3});
+  assert.deepEqual(plain(within(t, row(0), true)), [[0, 1], [0, 2]]);
+  assert.deepEqual(plain(within(t, row(1), true)), [[1, 1], [1, 2]]);
+  assert.deepEqual(plain(within(t, {r0: 0, r1: 2, c0: 0, c1: 3}, true)), [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]]);
+  // Une colonne aussi laisse celle qui en réunit plusieurs.
+  assert.deepEqual(plain(within(t, {r0: 0, r1: 3, c0: 1, c1: 2}, true)), [[0, 1], [1, 1]]);
+});
+
+test("un rectangle que des fusions dépassent se découpe en rectangles entiers", () => {
+  const t = table(["a1×2 b c", "· d e", "f3×1"]);
+  const all = {r0: 0, r1: 3, c0: 0, c1: 3}, row = {r0: 1, r1: 2, c0: 0, c1: 3};
+  // Rien ne dépasse : le même rectangle, tel quel.
+  assert.equal(unbroken(t, all)[0], all);
+  const parts = plain(unbroken(t, row));
+  assert.ok(parts.every((q) => q.c0 >= 1), JSON.stringify(parts));
+  assert.deepEqual(plain(parts.flatMap((q) => within(t, q))), [[1, 1], [1, 2]]);
+});
+
 test("la largeur du texte d'une cellule compte ses colonnes, moins ses marges", () => {
   const t = table(["a2×1 b", "c d e"]);
   assert.deepEqual([roomOf(t, 0, 0), roomOf(t, 0, 1), roomOf(t, 1, 0)], [90, 40, 40]);
@@ -70,6 +90,8 @@ test("deux tableaux de même face se dessinent pareil, quelle que soit leur lég
   const a = table(["a b", "c d"]), b = table(["a b", "c d"], {caption: "above"});
   assert.equal(faceOf(a), faceOf(b));
   assert.notEqual(faceOf(a), faceOf(table(["a2×1", "c d"])));
+  // Ni la rangée que son suivi teinte.
+  assert.equal(faceOf(a), faceOf({...table(["a b", "c d"]), rows: a.rows.map((r) => ({...r, rev: 7}))}));
   assert.equal(faceOf(undefined), "");
 });
 

@@ -46,6 +46,8 @@
 
 
 
+
+
 /** Place d'une cellule : première colonne, colonnes couvertes. */
 
 /** Rangées et colonnes [r0, r1) × [c0, c1). */
@@ -100,12 +102,25 @@ function createDocxTablesApi() {
     }
     return rect;
   }
-  /** Les cellules que touche un rectangle, couvertes comprises, dans l'ordre du texte. */
-  function within(t           , q          )                     {
+  const inside = (a          , q          ) => a.r0 >= q.r0 && a.r1 <= q.r1 && a.c0 >= q.c0 && a.c1 <= q.c1;
+  /** Les cellules que touche un rectangle, couvertes comprises, dans l'ordre
+   *  du texte ; `whole` : celles-là seules qui y tiennent en entier. */
+  function within(t           , q          , whole = false)                     {
     const out                     = [];
     const all = slots(t);
     for (let r = Math.max(0, q.r0); r < Math.min(q.r1, all.length); r++) {
-      all[r].forEach(([col, cols], k) => { if (col < q.c1 && col + cols > q.c0) out.push([r, k]); });
+      all[r].forEach(([col, cols], k) => { if (col < q.c1 && col + cols > q.c0 && (!whole || inside(areaOf(t, r, k), q))) out.push([r, k]); });
+    }
+    return out;
+  }
+  /** Le rectangle, sans les rangées ou les colonnes où une fusion en déborde. */
+  function unbroken(t           , q          )             {
+    let out = [q];
+    for (const [r, k] of within(t, q)) {
+      const a = areaOf(t, r, k);
+      if (inside(a, q)) continue;
+      out = out.flatMap((x) => (a.c0 < q.c0 || a.c1 > q.c1 ? [{ ...x, r1: Math.min(x.r1, a.r0) }, { ...x, r0: Math.max(x.r0, a.r1) }]
+        : [{ ...x, c1: Math.min(x.c1, a.c0) }, { ...x, c0: Math.max(x.c0, a.c1) }])).filter((x) => x.r0 < x.r1 && x.c0 < x.c1);
     }
     return out;
   }
@@ -126,11 +141,12 @@ function createDocxTablesApi() {
 
   // ---- ce qui se dessine
   const faces = new WeakMap                ();
-  /** Deux tableaux de même face se dessinent pareil ; la légende n'est pas dans le tableau. */
+  /** Deux tableaux de même face se dessinent pareil ; la légende n'est pas
+   *  dans le tableau, et la teinte d'une rangée suivie se pose à part. */
   function faceOf(t                       )         {
     if (!t) return "";
     let s = faces.get(t);
-    if (s === undefined) faces.set(t, (s = JSON.stringify({ ...t, caption: undefined })));
+    if (s === undefined) faces.set(t, (s = JSON.stringify({ ...t, caption: undefined, rows: t.rows.map((r) => (r.rev === undefined ? r : { ...r, rev: undefined })) })));
     return s;
   }
   const u = (v        ) => `calc(var(--pt,1.3333px) * ${Math.round(v * 1000) / 1000})`;
@@ -243,5 +259,5 @@ function createDocxTablesApi() {
     }));
   }
 
-  return { slots, originOf, areaOf, rectOf, within, roomOf, headRows, faceOf, lookCss, drawnOf, dress, respan };
+  return { slots, originOf, areaOf, rectOf, within, unbroken, roomOf, headRows, faceOf, lookCss, drawnOf, dress, respan };
 }

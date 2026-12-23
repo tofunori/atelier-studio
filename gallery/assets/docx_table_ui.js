@@ -28,7 +28,8 @@
 
 /** Ce que Retour arrière et Couper emportent : le texte des cellules, ou elles avec lui. */
 
-/** Des cellules d'un tableau. `at` : un de ses paragraphes. */
+/** Des cellules d'un tableau. `at` : un de ses paragraphes. Une fusion qui
+ *  déborde de rangées ou de colonnes entières (`kind`) n'en fait pas partie. */
 
 /** Un choix de cellules ; `from`, `to` : d'où il part et jusqu'où il va, pour l'étendre au clavier. */
 
@@ -213,10 +214,11 @@ function createDocxTableUiApi() {
       const p = m.paragraphs[idx], table = p?.cell && host.tables(p.story || "", m)[p.cell[0]];
       return table ? { table, cell: [p.cell [1], p.cell [2]] } : null;
     }
+    const inside = (p           ) => Tables.within(p.table, p.rect, p.kind === "rows" || p.kind === "cols");
     /** Les cellules qu'on y voit, dans l'ordre du texte. */
-    function cellsIn(p      , m = host.model() )         {
+    function cellsIn(p           , m = host.model() )         {
       const spans = cellSpans(m, p.at), out         = [];
-      for (const [r, k] of Tables.within(p.table, p.rect)) {
+      for (const [r, k] of inside(p)) {
         const [first, last] = spans[r]?.[k] || [0, -1], ps           = [];
         for (let i = first; i <= last; i++) if (!host.veiled(i, m)) ps.push(i);
         if (ps.length) out.push({ r, k, ps });
@@ -228,17 +230,20 @@ function createDocxTableUiApi() {
     /** Ces cellules, dites par la sélection de la page : du début de la première à la fin de la dernière. */
     const span = (cells        , m = host.model() )           => ({ a: { idx: cells[0].ps[0], off: 0 }, b: endOf(tail(cells[cells.length - 1]), m) });
 
-    /** Tient un choix prêt, dans les rangs de `m` ; rend la sélection à poser. */
-    function hold(m       , at        , rect      , kind           = "cells", ends                                 )                  {
+    /** Tient un choix prêt, dans les rangs de `m` ; rend la sélection à poser.
+     *  Sans rectangle, tout le tableau. */
+    function hold(m       , at        , rect             , kind           = "cells", ends                                 )                  {
       const table = tableAt(m, at)?.table;
-      const cells = table && rect.r1 <= table.rows.length && rect.c1 <= table.grid.length ? cellsIn({ table, rect, at }, m) : [];
+      if (!table) return null;
+      rect ||= { r0: 0, r1: table.rows.length, c0: 0, c1: table.grid.length };
+      const cells = rect.r1 <= table.rows.length && rect.c1 <= table.grid.length ? cellsIn({ table, rect, at, kind }, m) : [];
       if (!cells.length) return null;
       const sel = span(cells, m), end = cells[cells.length - 1];
-      held = { m, table: table , rect, at: sel.a.idx, kind, key: keyOf(sel), from: ends?.from || [cells[0].r, cells[0].k], to: ends?.to || [end.r, end.k] };
+      held = { m, table, rect, at: sel.a.idx, kind, key: keyOf(sel), from: ends?.from || [cells[0].r, cells[0].k], to: ends?.to || [end.r, end.k] };
       return sel;
     }
     /** Choisit des cellules ; `quiet` : sans appeler la capsule. */
-    function choose(at        , rect      , kind           = "cells", ends                                 , quiet = false)          {
+    function choose(at        , rect             , kind           = "cells", ends                                 , quiet = false)          {
       const sel = hold(host.model() , at, rect, kind, ends);
       if (!sel) return false;
       if (quiet) host.quiet(sel);
@@ -285,7 +290,7 @@ function createDocxTableUiApi() {
       const want = new Map                     ();
       if (drawn) {
         const { table, rect } = pick ;
-        for (const [r, k] of Tables.within(table, rect)) {
+        for (const [r, k] of inside(pick )) {
           const td = drawn.cells[r]?.[k], a = Tables.areaOf(table, r, k);
           if (td) want.set(td, (a.r0 <= rect.r0 ? "t" : "") + (a.r1 >= rect.r1 ? "b" : "") + (a.c0 <= rect.c0 ? "l" : "") + (a.c1 >= rect.c1 ? "r" : ""));
         }
@@ -301,13 +306,12 @@ function createDocxTableUiApi() {
       const pick = now(), el = pick && host.node(pick.at);
       if (!pick || !host.awake(el)) return null;
       const drawn = Tables.drawnOf(el .closest("table.d-t"));
+      const all = inside(pick), ends = [all[0]?.[0], all[all.length - 1]?.[0]];
       let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
       // Sa première rangée et sa dernière suffisent.
-      for (const y of new Set([pick.rect.r0, pick.rect.r1 - 1])) {
-        for (const [i, k] of Tables.within(pick.table, { ...pick.rect, r0: y, r1: y + 1 })) {
-          const [r0, k0] = Tables.originOf(pick.table, i, k), q = drawn?.cells[r0]?.[k0]?.getBoundingClientRect();
-          if (q?.width) { l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); }
-        }
+      for (const [i, k] of all) if (ends.includes(i)) {
+        const [r0, k0] = Tables.originOf(pick.table, i, k), q = drawn?.cells[r0]?.[k0]?.getBoundingClientRect();
+        if (q?.width) { l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); }
       }
       return r > l ? new DOMRect(l, t, r - l, b - t) : null;
     }
@@ -329,7 +333,7 @@ function createDocxTableUiApi() {
     function pieces(pick           )            {
       const { table, rect } = pick, all = Tables.slots(table);
       const shown = new Map(cellsIn(pick).map((c) => [String([c.r, c.k]), c.ps]));
-      const under = (r        , k        ) => String(Tables.originOf(table, r, k)) !== String([r, k]);
+      const under = (r        , k        ) => { const o = Tables.originOf(table, r, k); return o[0] >= rect.r0 && String(o) !== String([r, k]); };
       const rowOf = (r        ) => Tables.within(table, { ...rect, r0: r, r1: r + 1 });
       // Une rangée que la vue cache ne se copie pas.
       const here = (r        ) => rowOf(r).some(([, k]) => shown.has(String([r, k])) || under(r, k));
@@ -338,12 +342,12 @@ function createDocxTableUiApi() {
         const row          = [];
         let next = rect.c0;
         for (const [, k] of rowOf(r)) {
-          const [col, cols] = all[r][k];
+          const col = Math.max(rect.c0, all[r][k][0]), end = Math.min(rect.c1, all[r][k][0] + all[r][k][1]);
           let rows = 0;
-          for (let i = r; i < Tables.areaOf(table, r, k).r1; i++) if (here(i)) rows++;
+          for (let i = r; i < Math.min(rect.r1, Tables.areaOf(table, r, k).r1); i++) if (here(i)) rows++;
           if (col > next) row.push({ cols: col - next, rows: 1, ps: [] });
-          row.push({ cols, rows, ps: shown.get(String([r, k])) || [], under: under(r, k) });
-          next = col + cols;
+          row.push({ cols: end - col, rows, ps: shown.get(String([r, k])) || [], under: under(r, k) });
+          next = end;
         }
         out.push(row);
       }
@@ -372,9 +376,9 @@ function createDocxTableUiApi() {
       host.structural(async () => { if (await host.send(op, caret) && note) host.status(`Fait sans suivi : Word ne suit pas ${free}`); });
     }
     /** Le début de la cellule (`r`, `k`), par son premier paragraphe. */
-    const paraOf = (p      , [r, k]                  ) => cellSpans(host.model() , p.at)[r]?.[k]?.[0] ?? p.at;
+    const paraOf = (p           , [r, k]                  ) => cellSpans(host.model() , p.at)[r]?.[k]?.[0] ?? p.at;
     /** Deux cellules qui tiennent tout le rectangle, d'un coin à l'autre. */
-    function corners(p      )                                    {
+    function corners(p           )                                    {
       const { table, rect } = p, all = Tables.within(table, rect), end = all[all.length - 1];
       const q = Tables.rectOf(table, all[0], end);
       const full = q.r0 === rect.r0 && q.r1 === rect.r1 && q.c0 === rect.c0 && q.c1 === rect.c1;
@@ -382,13 +386,10 @@ function createDocxTableUiApi() {
       const [a, b] = full ? [all[0], end] : [all.filter(([r]) => r === rect.r0).pop() || all[0], all.find(([r]) => r === rect.r1 - 1) || end];
       return { paragraph: host.ref(paraOf(p, a)), to: host.ref(paraOf(p, b)) };
     }
-    /** Une cellule qui touche ce bord du rectangle. */
-    function edgeRef(p      , where                                     )         {
-      const all = Tables.slots(p.table), { r0, r1, c0, c1 } = p.rect;
-      const hit = Tables.within(p.table, p.rect).find(([r, k]) => {
-        const [col, cols] = all[r][k];
-        return where === "top" ? r === r0 : where === "bottom" ? r === r1 - 1 : where === "left" ? col === c0 : col + cols === c1;
-      });
+    /** Une cellule qui commence ou finit à ce bord du rectangle. */
+    function edgeRef(p           , where                                     )         {
+      const side = { top: "r0", bottom: "r1", left: "c0", right: "c1" }[where]              ;
+      const hit = Tables.within(p.table, p.rect).find((c) => Tables.areaOf(p.table, ...c)[side] === p.rect[side]);
       return host.ref(hit ? paraOf(p, hit) : p.at);
     }
 
@@ -403,10 +404,11 @@ function createDocxTableUiApi() {
       act(ops.length === 1 ? ops[0] : { op: "batch", ops }, (m) => host.cellAt(m, story || "", t, head.r, head.k));
     }
     /** Supprime les rangées, les colonnes ou le tableau. */
-    function remove(p      , kind          ) {
+    function remove(p           , kind          ) {
       if (kind === "table") act({ op: "delete_table", paragraph: host.ref(p.at) }, host.landed);
       else if (kind === "rows") act({ op: "delete_row", ...corners(p) }, host.landed);
-      else act({ op: "delete_column", ...corners(p) }, host.landed, "les colonnes");
+      // Des colonnes entières : leur première rangée les borne, pas un titre qui les réunit plus bas.
+      else act({ op: "delete_column", ...corners(p.kind === "cols" ? { ...p, rect: { ...p.rect, r1: 1 } } : p) }, host.landed, "les colonnes");
     }
     /** Retour arrière (`back`), Suppr (`clear`) ou Couper (`cut`) sur des
      *  cellules ; faux : c'est du texte, à effacer comme tel. */
@@ -421,7 +423,7 @@ function createDocxTableUiApi() {
 
     // ----------------------------------------------------------- menu
     /** Les cellules choisies, ou celle du curseur ; `null` hors d'un tableau. */
-    function scope()                                      {
+    function scope()                                           {
       const sel = host.readSel(), m = host.model(), pick = pickOf(sel);
       if (pick) return { ...pick, picked: true };
       const here = sel && m && tableAt(m, sel.a.idx);
@@ -431,6 +433,7 @@ function createDocxTableUiApi() {
       const p = host.locked() ? null : scope();
       if (!p) return [];
       const { table, rect, picked } = p, cells = cellsIn(p), one = cells.length === 1;
+      const area = one && Tables.areaOf(table, cells[0].r, cells[0].k), tied = !!area && (area.r1 - area.r0) * (area.c1 - area.c0) > 1;
       const tall = rect.r1 - rect.r0, wide = rect.c1 - rect.c0, rows = picked ? tall : 1, cols = picked ? wide : 1;
       const row = (above         ) => act({ op: "insert_row", paragraph: edgeRef(p, above ? "top" : "bottom"), above, count: rows }, host.landed);
       const col = (left         ) => act({ op: "insert_column", paragraph: edgeRef(p, left ? "left" : "right"), left, count: cols }, host.landed, "les colonnes");
@@ -441,8 +444,8 @@ function createDocxTableUiApi() {
         { label: many(cols, "Colonne à droite"), icon: host.icon("colMore"), run: () => col(false) },
         { label: many(cols, "Colonne à gauche"), run: () => col(true) },
         { label: "", sep: true },
-        one && tall * wide > 1 ? { label: "Défaire la fusion", icon: host.icon("merge"), run: () => split(p) }
-          : { label: "Fusionner les cellules", icon: host.icon("merge"), disabled: one, run: () => merge(p) },
+        tied ? { label: "Défaire la fusion", icon: host.icon("merge"), run: () => split(p) }
+          : { label: "Fusionner les cellules", icon: host.icon("merge"), disabled: one || Tables.unbroken(table, rect)[0] !== rect, run: () => merge(p) },
         { label: "Fractionner la cellule…", icon: host.icon("split"), disabled: !one, run: () => openSplit(p) },
         { label: "Bordures", icon: host.icon("borders"), sub: () => [{ label: "Bordures", row: [], grid: "tb-b", make: openBorders }] },
         { label: "", sep: true },
@@ -458,20 +461,20 @@ function createDocxTableUiApi() {
         ] },
       ];
     }
-    function looks(p      )         {
+    function looks(p           )         {
       return host.model() .table_styles .map((s) => ({
         label: styleLabel(s.name), on: s.name === p.table.style, run: () => act({ op: "table_style", paragraph: host.ref(p.at), style: s.id }),
       }));
     }
     /** Réunit les cellules ; la nouvelle reste choisie. */
-    function merge(p      ) {
+    function merge(p           ) {
       act({ op: "merge_cells", ...corners(p) }, (m, r) => {
         const at = host.landed(m, r);
         return at && (hold(m, at.a.idx, p.rect) || at);
       }, "les fusions");
     }
     /** Fractionne la cellule, ou défait sa fusion si l'on ne dit pas en combien. */
-    function split(p      , into                                   = {}) {
+    function split(p           , into                                   = {}) {
       act({ op: "split_cell", paragraph: host.ref(p.at), ...into }, host.landed, "les fusions");
     }
 
@@ -494,16 +497,20 @@ function createDocxTableUiApi() {
     const pen = { size: 0.5, color: "auto" };
     let panel                     = null;
     let page                               = "";
-    /** Les cellules à border : celles qu'on a choisies, sinon tout le tableau. */
+    /** Les cellules à border, celles qu'on a choisies ou tout le tableau, en
+     *  rectangles qui ne coupent aucune fusion ; et leurs traits. */
     function framed() {
       const p = scope();
       if (!p) return null;
-      const all = { r0: 0, r1: p.table.rows.length, c0: 0, c1: p.table.grid.length };
-      return { p, rect: p.picked ? p.rect : all, lines: linesOf(Tables, p.table, p.picked ? p.rect : all) };
+      const parts = p.picked ? Tables.unbroken(p.table, p.rect) : [{ r0: 0, r1: p.table.rows.length, c0: 0, c1: p.table.grid.length }];
+      const each = parts.map((q) => linesOf(Tables, p.table, q));
+      return { p, parts, lines: Object.fromEntries(SIDES.map(([s]) => [s, each.flatMap((l) => l[s])]))                                       };
     }
+    /** Ce que toutes ont de même. */
+    const common =     (l     ) => (l.length && l.every((x) => x === l[0]) ? l[0] : undefined);
     /** Le panneau des bordures, dans le menu : il reste ouvert d'un geste au suivant. */
     function openBorders(row             ) {
-      const now = framed(), common =     (l     ) => (l.length && l.every((x) => x === l[0]) ? l[0] : undefined);
+      const now = framed();
       const drawn = Object.values(now?.lines || {}).flat().filter((e)            => !!e);
       pen.size = common(drawn.map((e) => e.size)) ?? pen.size;
       pen.color = common(drawn.map((e) => e.color || "auto")) ?? pen.color;
@@ -535,7 +542,7 @@ function createDocxTableUiApi() {
     function drawBorders() {
       const now = framed(), back = panel?.closest(".menu")?.querySelector             (".mi-back");
       if (!panel || !back || !now) return;
-      const { p, rect, lines } = now, n = p.picked ? cellsIn(p).length : 0;
+      const { p, parts, lines } = now, n = p.picked ? cellsIn(p).length : 0;
       back.querySelector(".mi-l span") .textContent = page || "Bordures";
       const note = back.querySelector("small") || back.appendChild(document.createElement("small"));
       note.textContent = page ? "" : !n ? "tout le tableau" : n > 1 ? `${n} cellules` : "une cellule";
@@ -545,7 +552,7 @@ function createDocxTableUiApi() {
       } else if (page === "Couleur") {
         panel.innerHTML = `<div class="mi-row pal">${COLORS.map(([c, name]) => button("color", c, name, dot(c), c === pen.color)).join("")}</div>`;
       } else {
-        const has = presetOf(Tables, p.table, rect);
+        const has = common(parts.map((q) => presetOf(Tables, p.table, q)));
         const more = (label        , value        ) => button("turn", label, label, `<span>${label}</span><span class="tb-v">${value}${host.icon("right", 14)}</span>`);
         panel.innerHTML = `<div class="tb-4">${PRESETS.map(([k, name, on]) => button("preset", k, name, `${sketch(on, 28)}<span>${name}</span>`, k === has)).join("")}</div>`
           + `<div class="tb-6">${SIDES.map(([s, name]) => button("side", s, name, sketch([s], 18), ruled(lines[s]), !lines[s].length)).join("")}</div>`
@@ -557,8 +564,11 @@ function createDocxTableUiApi() {
       if (what === "turn") { turn(v               ); return; }
       const now = framed();
       if (!now) return;
-      const { p, lines } = now;
-      const send = (how    ) => act({ op: "table_borders", ...(p.picked ? corners(p) : { paragraph: host.ref(p.at) }), ...how, line: { ...pen } });
+      const { p, parts, lines } = now;
+      const send = (how    ) => {
+        const ops = parts.map((rect) => ({ op: "table_borders", ...(p.picked ? corners({ ...p, rect }) : { paragraph: host.ref(p.at) }), ...how, line: { ...pen } }));
+        if (ops.length) act(ops.length > 1 ? { op: "batch", ops } : ops[0]);
+      };
       if (what === "preset") send({ preset: v });
       else if (what === "side") send({ sides: [v], on: !ruled(lines[v             ]) });
       else {
@@ -577,10 +587,10 @@ function createDocxTableUiApi() {
     pop.setAttribute("aria-label", "Fractionner la cellule");
     pop.tabIndex = -1;
     document.body.appendChild(pop);
-    let parts                                                  = null;
+    let into                                                       = null;
     const PARTS                                              = [["cols", "Colonnes", "colonne", 12], ["rows", "Lignes", "ligne", 50]];
-    function openSplit(p      ) {
-      parts = { of: p, cols: 2, rows: 1 };
+    function openSplit(p           ) {
+      into = { of: p, cols: 2, rows: 1 };
       const step = (k        , d        , label        ) => `<button class="mini" data-k="${k}" data-d="${d}" aria-label="${label}">${host.icon(d < 0 ? "minus" : "plus", 14)}</button>`;
       pop.innerHTML = `<div class="mi-head">Fractionner la cellule</div>${PARTS.map(([k, label, one]) => `<div class="tb-n"><span>${label}</span>${step(k, -1, `Une ${one} de moins`)}<output></output>${step(k, 1, `Une ${one} de plus`)}</div>`).join("")}<div class="c-foot"><button class="btn">Fractionner</button></div>`;
       count();
@@ -593,20 +603,20 @@ function createDocxTableUiApi() {
     }
     /** Montre en combien, après `d` de plus. */
     function count(k                  , d = 0) {
-      if (!parts) return;
-      if (k) parts[k] = Math.max(1, Math.min(PARTS.find((x) => x[0] === k) [3], parts[k] + d));
-      pop.querySelectorAll("output").forEach((o, i) => { o.textContent = String(parts [PARTS[i][0]]); });
-      pop.querySelector                   (".btn") .disabled = parts.cols * parts.rows < 2;
+      if (!into) return;
+      if (k) into[k] = Math.max(1, Math.min(PARTS.find((x) => x[0] === k) [3], into[k] + d));
+      pop.querySelectorAll("output").forEach((o, i) => { o.textContent = String(into [PARTS[i][0]]); });
+      pop.querySelector                   (".btn") .disabled = into.cols * into.rows < 2;
     }
     function closeSplit(back = true) {
-      if (!parts) return;
-      parts = null;
+      if (!into) return;
+      into = null;
       pop.classList.remove("show");
       if (back) paper.focus({ preventScroll: true });
     }
     function submit() {
-      if (!parts || parts.cols * parts.rows < 2) return;
-      const { of, rows, cols } = parts;
+      if (!into || into.cols * into.rows < 2) return;
+      const { of, rows, cols } = into;
       closeSplit();
       split(of, { rows, cols });
     }
@@ -622,7 +632,7 @@ function createDocxTableUiApi() {
       if (e.key === "Enter" && e.target === pop) { e.preventDefault(); submit(); }
       if (ARROW[e.key]) { e.preventDefault(); count(...ARROW[e.key]); }
     });
-    document.addEventListener("mousedown", (e) => { if (parts && !pop.contains(e.target        )) closeSplit(false); });
+    document.addEventListener("mousedown", (e) => { if (into && !pop.contains(e.target        )) closeSplit(false); });
 
     // -------------------------------------------------- souris et clavier
     // Trois clics dans une cellule d'un seul paragraphe la choisissent, comme
@@ -676,7 +686,7 @@ function createDocxTableUiApi() {
       if (panel?.isConnected) drawBorders();
     }
 
-    return { pickOf, choose, seen, paint, refresh, box, paras, first, text, html, erase, items };
+    return { pickOf, choose, hold, seen, paint, refresh, box, paras, first, text, html, erase, items, act, edgeRef };
   }
 
   return { mount, sizeGrid, cellSpans, linesOf, presetOf, styleLabel, many };

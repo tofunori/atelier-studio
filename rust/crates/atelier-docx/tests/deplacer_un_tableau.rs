@@ -216,6 +216,10 @@ fn en_suivi_le_deplacement_est_un_seul_geste() {
     assert!(all.iter().all(|c| c.group == Some(lead) && ids.contains(&c.id)), "{all:?}");
     let head = all.iter().find(|c| c.id == lead).unwrap();
     assert_eq!((head.kind.as_str(), head.text.as_str(), head.paragraph.as_deref()), ("ins", "tableau déplacé", Some("p1")));
+    // Un suivi pour toutes les lignes d'une place : chacune le cite.
+    let of = |kind: &str| all.iter().find(|c| c.kind == kind).map(|c| c.id);
+    let rows: Vec<_> = d.model().unwrap().tables.iter().map(|t| t.rows.iter().map(|r| r.rev).collect::<Vec<_>>()).collect();
+    assert_eq!(rows, [vec![of("row-ins"); 2], vec![of("row-del"); 2]]);
     // Le signet du renvoi suit la copie neuve.
     let xml = d.document_xml();
     assert_eq!(xml.matches("w:name=\"_Ref1\"").count(), 1);
@@ -258,7 +262,10 @@ fn cellules_fusionnees_largeurs_et_bordures_suivent() {
     settles(&make, &|d| mv(d, "p3", "p0", false, true), "Tableau 1. Bilans de masse./▦ a b  c d/Un./Deux.");
     let mut d = make();
     mv(&mut d, "p3", "p0", false, true);
-    assert_eq!(d.model().unwrap().tables, [before.clone(), atelier_docx::tables::Table { caption: None, ..before }]);
+    // La même forme aux deux places ; seul le suivi de leurs lignes diffère.
+    let mut both = d.model().unwrap().tables;
+    both.iter_mut().flat_map(|t| &mut t.rows).for_each(|r| r.rev = None);
+    assert_eq!(both, [before.clone(), atelier_docx::tables::Table { caption: None, ..before }]);
 }
 
 // --------------------------------------------------- d'autres suivis avec

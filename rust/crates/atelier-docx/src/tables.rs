@@ -5,11 +5,12 @@
 //! paragraphes du modèle, qui citent le tableau, la rangée et la cellule.
 
 use crate::table_style::{self as style, BOTTOM, Edge, Edges, LEFT, Pad, RIGHT, Spot, TOP, TableStyle, TableStyles, Uses};
+use crate::erase::row_rev;
 use crate::layout::Partial;
 use crate::structure::holds;
 use crate::table_move::caption_of;
 use crate::walk;
-use crate::xml::{inner_range, is_w, w_attr, w_child, w_in};
+use crate::xml::{id_of, inner_range, is_w, w_attr, w_child, w_in};
 use roxmltree::{Node, NodeId};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -53,6 +54,9 @@ pub struct Row {
     /// Colonnes de la grille laissées vides avant la première cellule.
     #[serde(skip_serializing_if = "none")]
     pub before: usize,
+    /// Le suivi qui la barre, sinon celui qui l'ajoute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
     pub cells: Vec<Cell>,
 }
 
@@ -317,6 +321,7 @@ pub(crate) fn read(tbl: Node, frame: &Frame) -> Table {
             header: on(pr, "tblHeader"),
             whole: on(pr, "cantSplit"),
             before: slots[r].first().map_or(0, |c| c.col),
+            rev: ["del", "ins"].iter().find_map(|kind| id_of(row_rev(l.node, kind)?)),
             cells,
         });
     }

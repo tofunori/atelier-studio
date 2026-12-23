@@ -111,8 +111,9 @@ pub enum Op {
     },
     /// Répète les `rows` premières lignes en haut de chaque page.
     TableHeader { paragraph: String, rows: usize },
-    /// Largeur de chaque colonne de la grille, en points.
-    ColumnWidths { paragraph: String, widths: Vec<f32> },
+    /// Largeur de chaque colonne de la grille, et de combien le tableau va
+    /// vers la droite, en points.
+    ColumnWidths { paragraph: String, widths: Vec<f32>, #[serde(default)] shift: f32 },
     /// Style de tableau, par son identifiant ou son nom.
     TableStyle { paragraph: String, style: String },
     /// Appel de note à la position `at`, et la note qui porte `text`.
@@ -423,7 +424,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::SplitCell { paragraph, rows, cols } => json!(table_edit::split_cell(docx, paragraph, *rows, *cols)?),
         Op::TableBorders { paragraph, to, preset, sides, on, line } => json!(table_edit::table_borders(docx, paragraph, to.as_deref(), *preset, sides, *on, line)?),
         Op::TableHeader { paragraph, rows } => json!(table_edit::table_header(docx, paragraph, *rows)?),
-        Op::ColumnWidths { paragraph, widths } => json!(table_edit::column_widths(docx, paragraph, widths)?),
+        Op::ColumnWidths { paragraph, widths, shift } => json!(table_edit::column_widths(docx, paragraph, widths, *shift)?),
         Op::TableStyle { paragraph, style } => json!(table_edit::table_style(docx, paragraph, style)?),
         Op::InsertNote { paragraph, at, text, endnote } => json!(crate::objects::insert_note(docx, paragraph, *at, text, *endnote, tracked, sig)?),
         Op::InsertImage { paragraph, at, path, alt, bytes } => {

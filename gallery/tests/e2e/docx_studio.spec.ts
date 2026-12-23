@@ -1330,7 +1330,7 @@ test("docx: une figure se déplace à la main avec sa légende, en suivi, et se 
   await page.mouse.move(dest.x + 80, dest.y + 4, {steps: 8});
   await expect(page.locator('body')).toHaveClass(/fig-drag/);
   await expect(page.locator('.fg-ghost')).toHaveClass(/on/);
-  await expect(page.locator('#figui .fg-bar')).toBeVisible();
+  await expect(page.locator('.fg-bar')).toBeVisible();
   await page.mouse.up();
   await expect.poll(async () => figAt(await disk(page, project))).toBe(1);
   await expect(page.locator('body')).not.toHaveClass(/fig-drag/);
