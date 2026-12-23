@@ -1355,12 +1355,7 @@ pub async fn export_png(
         )
             .into_response();
     }
-    let head = if body.svg.len() > 4000 {
-        &body.svg[..4000]
-    } else {
-        &body.svg
-    };
-    if !head.contains("<svg") {
+    if !crate::files::text_head(&body.svg, 4000).contains("<svg") {
         return json_error(StatusCode::BAD_REQUEST, "not an svg payload");
     }
     let dpi = body

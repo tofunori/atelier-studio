@@ -1,10 +1,9 @@
 import { useMemo, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { t } from "../../lib/i18n";
 import type { AgentEvent } from "../../lib/ws";
 import { wsSend } from "../../lib/wsBus";
+import { AgentProse } from "./md";
 import { Tick } from "./toolPresentation";
 import { Button, CopyTextButton, IconButton } from "../ui";
 
@@ -52,8 +51,8 @@ export function ProposedPlanCard({ event, threadId }: { event: PlanEvent; thread
           </IconButton>
         ) : null}
       </header>
-      <div className={`proposed-plan-body${!expanded && collapsible ? " is-preview" : ""}`}>
-        <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{markdown}</ReactMarkdown>
+      <div className={`proposed-plan-body chat-md${!expanded && collapsible ? " is-preview" : ""}`}>
+        <AgentProse text={markdown} />
       </div>
       <footer className="proposed-plan-actions">
         <CopyTextButton variant="ghost" text={event.markdown} />

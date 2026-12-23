@@ -2,11 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const core = vi.hoisted(() => ({ invoke: vi.fn() }));
 const events = vi.hoisted(() => ({ handlers: new Map<string, (e: { payload: unknown }) => void>() }));
-const plugin = vi.hoisted(() => ({
-  isPermissionGranted: vi.fn(async () => true),
-  requestPermission: vi.fn(async () => "granted"),
-  sendNotification: vi.fn(),
-}));
 vi.mock("@tauri-apps/api/core", () => core);
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, handler: (e: { payload: unknown }) => void) => {
@@ -14,7 +9,6 @@ vi.mock("@tauri-apps/api/event", () => ({
     return () => events.handlers.delete(name);
   }),
 }));
-vi.mock("@tauri-apps/plugin-notification", () => plugin);
 
 import {
   checkForUpdate,
@@ -45,16 +39,15 @@ describe("vérification", () => {
     await checkForUpdate();
     expect(core.invoke).toHaveBeenCalledWith("update_check");
     expect(getUpdateState()).toMatchObject({ phase: { kind: "available", info: INFO }, cardOpen: true });
-    expect(plugin.sendNotification).not.toHaveBeenCalled();
+    expect(core.invoke).not.toHaveBeenCalledWith("notification_send", expect.anything());
   });
 
   it("Atelier en arrière-plan : notification système en plus", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     core.invoke.mockResolvedValueOnce(INFO);
     await checkForUpdate();
-    await vi.waitFor(() => expect(plugin.sendNotification).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Atelier", body: expect.stringContaining("2.5.0") }),
-    ));
+    await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith("notification_send",
+      { title: "Atelier", body: expect.stringContaining("2.5.0"), target: "" }));
   });
 
   it("« Plus tard » tient 24 h pour la même version, pas pour la suivante", () => {

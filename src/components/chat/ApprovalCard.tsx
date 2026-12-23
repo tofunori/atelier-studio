@@ -8,8 +8,6 @@
 // du provider, touche n = n-ième choix ; sans choix (Codex) = les quatre
 // réponses fixes 1 autoriser · 2 toujours (session) · 3 refuser · 4 arrêter.
 import { Fragment, lazy, Suspense, useEffect, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type { InteractionResponse } from "../../lib/ws";
 import { t } from "../../lib/i18n";
 import { Input } from "../shadcn/input";
@@ -18,6 +16,7 @@ import { LazyDropdownMenu, type LazyDropdownMenuItem } from "../ui/LazyDropdownM
 import type { InteractionEvent } from "./HarnessInteraction";
 import { sendInteractionAnswer } from "./interactionAnswer";
 import { commandLines } from "./commandLines";
+import { AgentProse } from "./md";
 import { EDIT, homePaths, MORE, requestTitle, RUN } from "../../lib/requestText";
 import { approvalReasons, approvalWords, quoted, withoutYes } from "./approvalWords";
 import "./ApprovalCard.css";
@@ -130,8 +129,8 @@ function DoneLine({ e, lines, verdict }: { e: InteractionEvent; lines: string[];
       </RowButton>
       {open && lines.length ? <CommandBlock lines={lines} command={e.title === RUN} /> : null}
       {open && e.markdown ? (
-        <div className="int-plan is-final">
-          <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{e.markdown}</ReactMarkdown>
+        <div className="int-plan chat-md is-final">
+          <AgentProse text={e.markdown} />
         </div>
       ) : null}
     </div>
@@ -167,8 +166,8 @@ function Context({ e }: { e: InteractionEvent }) {
     <>
       {e.forTitle ? <div className="int-for">{t("interaction.for-linked", { title: e.forTitle })}</div> : null}
       {e.markdown ? (
-        <div className="int-plan">
-          <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{e.markdown}</ReactMarkdown>
+        <div className="int-plan chat-md">
+          <AgentProse text={e.markdown} />
         </div>
       ) : null}
       {files.length ? (

@@ -1,10 +1,10 @@
-import {
-  isPermissionGranted,
-  requestPermission,
-  sendNotification,
-} from "@tauri-apps/plugin-notification";
-import { isInAppEnabled, isSystemEnabled, setSystemEnabled } from "./notifyPrefs";
+import { invoke } from "@tauri-apps/api/core";
+import { isInAppEnabled, isSystemEnabled } from "./notifyPrefs";
 import { t } from "./i18n";
+
+/** Ce que le clic sur une notification du système doit montrer (lu par
+ *  notificationClicks.ts) ; vide quand il suffit de ramener Atelier devant. */
+export type NotificationTarget = `thread:${string}` | `article:${string}` | "";
 
 type NotifyRunDoneArgs = {
   threadId: string;
@@ -23,7 +23,7 @@ type NotifyReviewArgs = {
 };
 
 type EmitNotificationArgs = {
-  threadId: string;
+  target: NotificationTarget;
   title: string;
   body?: string;
   respectAttention: boolean;
@@ -31,40 +31,12 @@ type EmitNotificationArgs = {
   onOpen?: () => void;
 };
 
-export const pendingNotificationThread = new Map<number, string>();
-
-let cachedPermissionGranted: boolean | null = null;
-let permissionRequest: Promise<boolean> | null = null;
-
-const readEnabled = isSystemEnabled;
-
 function shouldNotifyAwayFromApp(): boolean {
   return document.hidden || !document.hasFocus();
 }
 
 function truncateText(value: string, maxLength: number): string {
   return Array.from(value).slice(0, maxLength).join("");
-}
-
-function nextNotificationId(): number {
-  return Math.floor(Math.random() * 2_000_000_000);
-}
-
-async function resolvePermission(): Promise<boolean> {
-  // Hors de la fenêtre Tauri (tests jsdom, navigateur nu), le plugin n'existe
-  // pas : ne jamais laisser une notification faire tomber l'appelant.
-  try {
-    let granted = await isPermissionGranted();
-    if (!granted) {
-      const permission = await requestPermission();
-      granted = permission === "granted";
-    }
-    cachedPermissionGranted = granted;
-    return granted;
-  } catch {
-    cachedPermissionGranted = false;
-    return false;
-  }
 }
 
 async function emitNotification(args: EmitNotificationArgs): Promise<boolean> {
@@ -76,48 +48,16 @@ async function emitNotification(args: EmitNotificationArgs): Promise<boolean> {
     // bandeau dans l'app, avec « Ouvrir », prend le relais.
     return import("./notifyBanner").then((m) => m.showInAppBanner(args.title, args.body, args.onOpen), () => false);
   }
-  if (!readEnabled()) return false;
-  if (!(await init())) return false;
-
-  const id = nextNotificationId();
+  if (!isSystemEnabled()) return false;
   try {
-    sendNotification({
-      id,
-      title: args.title,
-      body: args.body,
-      extra: { threadId: args.threadId },
-      autoCancel: true,
-    });
+    // Envoi par la coquille, seule à recevoir le clic (src-tauri/src/notifications.rs).
+    await invoke("notification_send", { title: args.title, body: args.body ?? "", target: args.target });
+    return true;
   } catch {
+    // Refusée par le système, ou hors de la fenêtre Tauri (tests jsdom,
+    // navigateur nu) : ne jamais faire tomber l'appelant.
     return false;
   }
-  pendingNotificationThread.set(id, args.threadId);
-  return true;
-}
-
-export async function init(): Promise<boolean> {
-  if (!readEnabled()) {
-    return false;
-  }
-
-  if (cachedPermissionGranted !== null) return cachedPermissionGranted;
-  if (permissionRequest) return permissionRequest;
-
-  permissionRequest = resolvePermission().finally(() => {
-    permissionRequest = null;
-  });
-
-  return permissionRequest;
-}
-
-export function setEnabled(enabled: boolean): void {
-  setSystemEnabled(enabled);
-  // une réactivation redemande la permission au prochain envoi
-  if (enabled) cachedPermissionGranted = null;
-}
-
-export function isEnabled(): boolean {
-  return readEnabled();
 }
 
 export async function notifyRunDone(args: NotifyRunDoneArgs): Promise<boolean> {
@@ -126,7 +66,7 @@ export async function notifyRunDone(args: NotifyRunDoneArgs): Promise<boolean> {
   const body = args.ok ? summary : t("notify.failed", { summary });
 
   return emitNotification({
-    threadId: args.threadId,
+    target: `thread:${args.threadId}`,
     title,
     body,
     respectAttention: true,
@@ -140,14 +80,14 @@ export async function notifyReview(args: NotifyReviewArgs): Promise<boolean> {
   const body = count > 0 ? truncateText(args.issues.join(" ; "), 100) : undefined;
 
   return emitNotification({
-    threadId: args.threadId,
+    target: `thread:${args.threadId}`,
     title: t("notify.review", { n: count }),
     body,
     respectAttention: true,
   });
 }
 
-type NotifyArticleArgs = { file: string; ok: boolean; detail?: string };
+type NotifyArticleArgs = { requestId: string; file: string; ok: boolean; detail?: string };
 
 /** Import d'article (plan 053) : la conversion dure des minutes et Thierry
  *  part faire autre chose — la notification système est le seul rappel qui le
@@ -156,16 +96,22 @@ type NotifyArticleArgs = { file: string; ok: boolean; detail?: string };
 export async function notifyArticleReady(args: NotifyArticleArgs): Promise<boolean> {
   const file = truncateText(args.file, 60);
   return emitNotification({
-    threadId: "article",
+    target: `article:${args.requestId}`,
     title: t(args.ok ? "notify.article-ready" : "notify.article-failed"),
     body: args.detail ? truncateText(`${file} · ${args.detail}`, 100) : file,
     respectAttention: true,
   });
 }
 
+/** Nouvelle version trouvée pendant qu'on est ailleurs (appUpdate.ts) : la
+ *  carte de mise à jour attend déjà dans l'app que le clic ramène. */
+export async function notifyUpdateFound(body: string): Promise<boolean> {
+  return emitNotification({ target: "", title: "Atelier", body, respectAttention: true });
+}
+
 export async function demoNotification(): Promise<boolean> {
   return emitNotification({
-    threadId: "demo",
+    target: "",
     title: "Atelier",
     body: t("notify.test"),
     respectAttention: false,

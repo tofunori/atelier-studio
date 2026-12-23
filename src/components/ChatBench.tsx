@@ -445,6 +445,14 @@ const REVUE: AgentEvent[] = [
 // Tableaux de prose larges (capture Thierry 2026-10-31) : ils doivent tenir
 // dans le panneau sans défilement horizontal, et s'empiler en fiches quand le
 // panneau devient trop étroit.
+const PLAN_TABLE = [
+  "# Refaire la figure 3",
+  "",
+  "| Méthode | Source (lue) | Principe |",
+  "| --- | --- | --- |",
+  "| Couche de surface | Doherty et al. 2014, *ACP*, p. 11700 : 1 à 3 cm dans CLM4 | On répartit le dépôt dans les 2 premiers centimètres de neige, de masse volumique ρ |",
+  "| Dilution dans les précipitations | Khan et al. 2023, p. 6 : « 0.43 mg m⁻² mm⁻¹ » | On divise le dépôt par la lame d’eau de la même période |",
+].join("\n");
 const WIDE_TABLES: AgentEvent[] = [
   { kind: "user", text: "Compare les méthodes de conversion masse → concentration.", ts: ts(300) } as AgentEvent,
   {
@@ -468,9 +476,21 @@ const WIDE_TABLES: AgentEvent[] = [
       "| --- | ---: |",
       "| Hiver | 0,72 |",
       "| Été | 0,41 |",
+      "",
+      // un identifiant d'un seul tenant, et une colonne par année
+      "| Variable | Fichier |",
+      "| --- | --- |",
+      "| RAQDPS_FW_PM25_depot_humide_JJA_moyenne_par_bande | posterieur_region_bande_v14_final.parquet, colonne depot_humide_log1p_centre_reduit |",
+      "",
+      "| Région | 2012 | 2013 | 2014 | 2015 | 2016 | 2017 | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 |",
+      `|:---|${"---:|".repeat(12)}`,
+      "| Rocheuses canadiennes | 0,698 | 0,694 | 0,690 | 0,686 | 0,682 | 0,678 | 0,674 | 0,670 | 0,666 | 0,662 | 0,658 | 0,654 |",
     ].join("\n"),
     ts: ts(295),
   } as AgentEvent,
+  { kind: "proposed_plan", planId: "tables-plan", markdown: PLAN_TABLE, ts: ts(294) } as AgentEvent,
+  { kind: "interaction", requestId: "tables-appr", interactionType: "approval", title: "Plan prêt à exécuter", markdown: PLAN_TABLE,
+    choices: [{ optionId: "oui", label: "Oui", kind: "allow_once" }], state: "pending", ts: ts(293) } as AgentEvent,
   { kind: "done", ok: true, result: "ok", projectRoot: "/tmp/bench", filesChanged: [], ts: ts(290) } as AgentEvent,
 ];
 

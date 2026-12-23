@@ -6408,13 +6408,12 @@
   function openLane(auto = false) {
     if (auto && (laneOff || paneWait || !document.body.classList.contains("no-lane"))) return;
     settleStretch();
+    // Les feuilles d'abord : leur barre de défilement compte dans la place à demander.
+    flushLines();
     const b = document.body.classList;
     laneOff = false;
     laneHere = true;
     try { localStorage.removeItem(LANE_KEY); } catch { /* choix gardé pour la session */ }
-    // Les feuilles d'abord : une page pas encore coupée n'a pas de barre de
-    // défilement, et la place demandée serait trop courte de sa largeur.
-    flushLines();
     const pg = model?.page;
     // À l'ouverture, la page vise 85 % ; au bouton, elle garde sa taille
     // (au moins les 75 % sous lesquels la marge ne tient pas). Un zoom choisi

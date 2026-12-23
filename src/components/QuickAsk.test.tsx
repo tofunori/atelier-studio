@@ -4,7 +4,9 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 
 const { wsSendMock } = vi.hoisted(() => ({ wsSendMock: vi.fn((_msg: Record<string, unknown>) => true) }));
 vi.mock("../lib/wsBus", () => ({ wsSend: wsSendMock }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => undefined) }));
 
+import { openUrl } from "@tauri-apps/plugin-opener";
 import QuickAsk from "./QuickAsk";
 import { renderUi, resetTestState } from "../test/render";
 import { makeProviderInfo } from "../test/fixtures";
@@ -350,6 +352,22 @@ describe("rendu des réponses", () => {
     const { container } = renderQuickAsk();
     receive(ask("pourquoi"), { kind: "done", ok: false, result: "" });
     expect(container.querySelector(".qa-msg.assistant .qa-msg-error")?.textContent).toContain(t("qa.turn-failed"));
+  });
+
+  it("rend un tableau et un lien comme dans le chat", () => {
+    const { container } = renderQuickAsk();
+    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "compare" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const qaId = wsSendMock.mock.calls[wsSendMock.mock.calls.length - 1]?.[0]?.qaId as string;
+    const text = "| Méthode | Source |\n| --- | --- |\n| Dilution | [Khan](https://example.org/khan) |";
+    act(() => {
+      window.dispatchEvent(new CustomEvent("qa-event", { detail: { qaId, event: { kind: "text", text } } }));
+    });
+    expect(screen.getByRole("table").closest(".md-table")).toBeInTheDocument();
+    // un <a> nu remplaçait toute l'app par la page du lien
+    expect(fireEvent.click(screen.getByRole("link", { name: "Khan" }))).toBe(false);
+    expect(openUrl).toHaveBeenCalledWith("https://example.org/khan");
   });
 
   it("rend les maths que le modèle écrit en \\[...\\], comme le chat", async () => {

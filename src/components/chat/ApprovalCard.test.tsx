@@ -275,7 +275,7 @@ describe("ApprovalCard — en attente", () => {
         <HarnessInteraction
           event={makeEvent({
             requestId: "req-exit-plan", title: "Plan prêt à exécuter", detail: undefined, feedback: true,
-            markdown: "## Étapes\n\n1. Lire le panel\n2. Refaire la figure",
+            markdown: "## Étapes\n\n1. Lire le panel\n2. Refaire la figure\n\n| Figure | Source |\n| --- | --- |\n| 3 | panel |",
             choices: [
               { optionId: "plan_auto", label: "Oui, et accepter les modifications", kind: "allow_always" },
               { optionId: "plan_manual", label: "Oui, en validant chaque modification", kind: "allow_once" },
@@ -286,6 +286,7 @@ describe("ApprovalCard — en attente", () => {
         />,
       );
       expect(await screen.findByRole("heading", { name: "Étapes" })).toBeInTheDocument();
+      expect(screen.getByRole("table").closest(".md-table")).toBeInTheDocument();
       await pick(t("interaction.deny"), t("interaction.feedback-open"));
       const input = await screen.findByLabelText(t("interaction.feedback-placeholder"));
       fireEvent.change(input, { target: { value: "ajoute un test" } });

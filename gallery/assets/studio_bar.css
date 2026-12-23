@@ -116,6 +116,8 @@
 .doc-foot button:disabled{opacity:.45;cursor:default}
 .doc-foot button svg{display:block;width:12px;height:12px;flex:none}
 .doc-foot .doc-where{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* rien à dire à gauche : la note qui suit part du bord, pas après un espace vide */
+.doc-foot .doc-where:empty{margin-right:-16px}
 .doc-zoom{display:inline-flex;align-items:center;gap:2px;margin-right:-4px}
 .doc-zoom .doc-pct{min-width:40px}
 

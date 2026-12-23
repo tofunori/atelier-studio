@@ -2,7 +2,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, MessageCircle, Plus, X } from "lucide-react";
 import { t } from "../lib/i18n";
 import { ChevronIcon } from "./icons";
-import ReactMarkdown from "react-markdown";
+import { AgentProse } from "./chat/md";
 import { ThreadEventStoreContext, useLiveTailText, useThreadEvents } from "../hooks/useThreadEvents";
 import type { ThreadEventStore } from "../lib/threadEventStore";
 import type { AgentEvent } from "../lib/ws";
@@ -25,8 +25,9 @@ type Props = {
 /** La réponse, lue au fil de son écriture : la liste affichée du fil ne bouge
  * pas tant que seul le texte grandit (voir threadEventStore). */
 function LatestAnswer({ threadId, event }: { threadId: string | null; event: Extract<AgentEvent, { kind: "text" | "streaming" }> }) {
-  const text = useDeferredValue(useLiveTailText(event.kind === "streaming" ? threadId : null, "streaming", event.text));
-  return useMemo(() => <ReactMarkdown>{text}</ReactMarkdown>, [text]);
+  const streaming = event.kind === "streaming";
+  const text = useDeferredValue(useLiveTailText(streaming ? threadId : null, "streaming", event.text));
+  return useMemo(() => <AgentProse text={text} streaming={streaming} />, [text, streaming]);
 }
 
 export function ReadingChatOverlay(props: Props) {
@@ -55,7 +56,7 @@ export function ReadingChatOverlay(props: Props) {
       <RowButton className="reading-latest-toggle" aria-expanded={expanded} aria-controls="reading-latest-response" onClick={() => setExpanded(value => !value)}>
         <MessageCircle /><span>{t(working ? "reading.working" : "reading.latest")}</span><ChevronIcon size={12} open={expanded} />
       </RowButton>
-      {expanded && <section id="reading-latest-response" className="reading-latest-response" aria-label={t("reading.latest")}>
+      {expanded && <section id="reading-latest-response" className="reading-latest-response chat-md" aria-label={t("reading.latest")}>
         {latest ? <ThreadEventStoreContext.Provider value={store}><LatestAnswer threadId={threadId} event={latest} /></ThreadEventStoreContext.Provider> : <p className="reading-chat-empty">{t("reading.none")}</p>}
       </section>}
       <form className="reading-chat-input" onSubmit={event => {event.preventDefault(); props.onSend(false);}}>
