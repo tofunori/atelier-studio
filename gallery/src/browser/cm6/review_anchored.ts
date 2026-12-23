@@ -1,8 +1,10 @@
 type MeasureRequest<T> = {read(view: EditorView): T; write(value: T, view: EditorView): void};
-interface ReviewConfig { readOnly?: boolean; onLatest?: () => void; decide(kind: string, chunk: Chunk): {kind: string; current: string; text: string; base: string}; onDecision(decision: {kind: string; current: string; text: string; base: string}): unknown; }
+interface ReviewConfig { readOnly?: boolean; onLatest?: () => void; decide(kind: string, chunk: Chunk): {kind: string; current: string; text: string; base: string}; onDecision(decision: {kind: string; current: string; text: string; base: string}): unknown; onCurrent?: (at: number) => void; }
 import {EditorState, StateEffect, StateEffectType, StateField} from "@codemirror/state";
-import {Decoration, EditorView, WidgetType, ViewPlugin, layer, RectangleMarker} from "@codemirror/view";
-import {Chunk, getChunks} from "@codemirror/merge";
+import {Decoration, EditorView, WidgetType, ViewPlugin, layer, RectangleMarker, type ViewUpdate} from "@codemirror/view";
+import {Chunk} from "@codemirror/merge";
+import {measureNow} from "./held_place.ts";
+import {changedPart, firstPassageAfter, isOnScreen, nearestPassage, passagesOf, stepPassage} from "./review_place.ts";
 
 // Revue « ancrée au passage » (variante F2, 2026-09-10) : la décision est
 // posée SUR le changement qu'elle gouverne, pas dans une carte ni une barre.
@@ -33,22 +35,15 @@ export function currentReviewOffset(state: EditorState) {
   return chunk ? chunk.fromB : null;
 }
 
-function currentChunk(state: EditorState) {
-  const chunks = getChunks(state)?.chunks || [];
-  if (!chunks.length) return null;
-  const at = state.field(reviewFocus, false);
+/** Rang du passage courant ; -1 sans passage. */
+function currentIndex(state: EditorState): number {
+  const chunks = passagesOf(state), at = state.field(reviewFocus, false);
   const pos = at == null ? state.selection.main.head : Math.max(0, Math.min(state.doc.length, at));
-  return chunks[firstChunkEndingAtOrAfter(chunks, pos)] || chunks[chunks.length - 1];
+  return Math.min(chunks.length - 1, firstPassageAfter(chunks, pos));
 }
 
-function firstChunkEndingAtOrAfter(chunks, pos: number) {
-  let low = 0, high = chunks.length;
-  while (low < high) {
-    const mid = (low + high) >> 1;
-    if (chunks[mid].endB < pos) low = mid + 1;
-    else high = mid;
-  }
-  return low;
+function currentChunk(state: EditorState): Chunk | null {
+  return passagesOf(state)[currentIndex(state)] || null;
 }
 
 function chunkKey(chunk: Chunk) {
@@ -63,24 +58,9 @@ function svg(d: string) {
   return s;
 }
 
-/** Étendue RÉELLE du changement côté B : les modifications inline du chunk
- * (mots) quand le moteur les connaît, sinon le chunk entier. C'est ce qui
- * permet de poser la pilule après le dernier mot changé et de tracer le
- * trait sur les mots, pas sur tout le paragraphe (une ligne source). */
-function extentB(state, chunk: Chunk) {
-  const doc = state.doc;
-  const inline = (chunk.changes || []).filter((c) => c.toB > c.fromB || c.toA > c.fromA);
-  if (inline.length) {
-    const from = Math.min(doc.length, chunk.fromB + Math.min(...inline.map((c) => c.fromB)));
-    const to = Math.min(doc.length, Math.max(from, chunk.fromB + Math.max(...inline.map((c) => c.toB))));
-    return {from, to: Math.min(to, Math.max(from, chunk.endB)), count: inline.length};
-  }
-  return {from: Math.min(doc.length, chunk.fromB), to: Math.min(doc.length, Math.max(chunk.fromB, chunk.endB)), count: 1};
-}
-
 function describe(state, chunk: Chunk) {
   const doc = state.doc;
-  const ext = extentB(state, chunk);
+  const ext = changedPart(state, chunk);
   const first = doc.lineAt(ext.from).number;
   const last = doc.lineAt(Math.max(ext.from, ext.to - 1)).number;
   const where = first === last ? `l. ${first}` : `l. ${first}–${last}`;
@@ -140,14 +120,14 @@ class PillWidget extends WidgetType {
 }
 
 function pillDecorations(state: EditorState, config) {
-  const chunks = getChunks(state)?.chunks || [];
+  const chunks = passagesOf(state);
   if (!chunks.length) return Decoration.none;
   // Une rangée SOUS chaque passage (la courante en accent) : on décide là où
   // l'on est, sans avoir à ramener le passage courant à l'écran (Thierry
   // 2026-09-11). Rangée à part entière sous la dernière ligne changée : une
   // pilule inline au milieu d'une phrase se fondait dans le texte.
   const ranges = chunks.map(chunk => {
-    const at = state.doc.lineAt(extentB(state, chunk).to).to;
+    const at = state.doc.lineAt(changedPart(state, chunk).to).to;
     return Decoration.widget({widget: new PillWidget(chunk, describe(state, chunk), config), block: true, side: 1}).range(at);
   });
   return Decoration.set(ranges, true);
@@ -181,8 +161,58 @@ const activePill = ViewPlugin.fromClass(class {
   }
 });
 
+/** Le passage courant est celui qu'on a sous les yeux : quand il sort de
+ *  l'écran, le plus proche de ce qu'on lit prend sa place. Le compteur et les
+ *  raccourcis partent ainsi de là où l'on est ; ils restaient au premier
+ *  passage, « 1 / 63 » jusqu'au bout du chapitre. */
+function followScreen(onCurrent: (at: number) => void) {
+  return ViewPlugin.fromClass(class {
+    declare view: EditorView;
+    declare look: MeasureRequest<number>;
+    told = "";
+    gone = false;
+
+    constructor(view: EditorView) {
+      this.view = view;
+      // Le choix se fait une fois la page posée : une navigation désigne son
+      // passage avant de l'avoir amené à l'écran.
+      this.look = {read: () => this.wanted(), write: () => queueMicrotask(() => this.follow())};
+      view.scrollDOM.addEventListener("scroll", this.check, {passive: true});
+      this.check();
+    }
+    check = (): void => { this.view.requestMeasure(this.look); };
+    wanted(): number {
+      const {view} = this, at = currentIndex(view.state), chunk = passagesOf(view.state)[at];
+      return !chunk || isOnScreen(view, chunk) ? at : nearestPassage(view);
+    }
+    follow(): void {
+      if (this.gone) return;
+      const {view} = this;
+      let at = this.wanted();
+      if (at !== currentIndex(view.state)) {
+        measureNow(view);
+        at = this.wanted();
+        const chunk = passagesOf(view.state)[at];
+        if (chunk && at !== currentIndex(view.state)) view.dispatch({effects: setReviewFocus.of(chunk.fromB)});
+      }
+      const told = [at, passagesOf(view.state).length, stepPassage(view, at, -1), stepPassage(view, at, 1)].join();
+      if (told === this.told) return;
+      this.told = told;
+      onCurrent(at);
+    }
+    update(update: ViewUpdate): void {
+      if (update.docChanged || update.viewportChanged || update.geometryChanged || update.selectionSet
+        || update.transactions.some((tr) => tr.effects.some((e) => e.is(setReviewFocus)))) this.check();
+    }
+    destroy(): void {
+      this.gone = true;
+      this.view.scrollDOM.removeEventListener("scroll", this.check);
+    }
+  });
+}
+
 function bracketMarkers(view: EditorView) {
-  const chunks = getChunks(view.state)?.chunks || [];
+  const chunks = passagesOf(view.state);
   if (!chunks.length) return [];
   const current = currentChunk(view.state);
   const scroll = view.scrollDOM.getBoundingClientRect();
@@ -196,11 +226,11 @@ function bracketMarkers(view: EditorView) {
   const pillsByChunk = new Map([...view.contentDOM.querySelectorAll<HTMLElement>(".atelier-review-pill[data-review-chunk]")]
     .map(pill => [pill.dataset.reviewChunk, pill]));
   const markers = [];
-  const first = firstChunkEndingAtOrAfter(chunks, view.viewport.from);
+  const first = firstPassageAfter(chunks, view.viewport.from);
   for (let i = first; i < chunks.length; i++) {
     const chunk = chunks[i];
     if (chunk.fromB > view.viewport.to) break;
-    const ext = extentB(view.state, chunk);
+    const ext = changedPart(view.state, chunk);
     const a = view.coordsAtPos(ext.from, 1);
     const b = view.coordsAtPos(ext.to, -1);
     if (!a || !b) continue;
@@ -218,7 +248,8 @@ function bracketMarkers(view: EditorView) {
 }
 
 /** Extensions de la revue ancrée. `config` : {onDecision, decide(kind, chunk),
- * readOnly, onLatest}. Sans `onDecision`, la pilule passe en lecture seule. */
+ * readOnly, onLatest, onCurrent}. Sans `onDecision`, la pilule passe en lecture
+ * seule. */
 export function reviewAnchored(config) {
   // Décoration en BLOC (rangée sous le passage) : CodeMirror l'exige depuis
   // un champ d'état, jamais depuis un plugin de vue.
@@ -237,5 +268,6 @@ export function reviewAnchored(config) {
       || update.transactions.some(tr => tr.effects.some(e => e.is(setReviewFocus))),
     markers: view => bracketMarkers(view),
   });
-  return [reviewFocus, pills, activePill, brackets, EditorView.editorAttributes.of({class: "atelier-review-anchored"})];
+  return [reviewFocus, pills, activePill, brackets, config.onCurrent ? followScreen(config.onCurrent) : [],
+    EditorView.editorAttributes.of({class: "atelier-review-anchored"})];
 }

@@ -42,12 +42,14 @@ type JournalStep = import("../studio/core/version_journal.ts").JournalStep;
 //       l'ouverture de la comparaison passent d'abord par l'hôte ; true =
 //       la vue visible (Lecture) a pris le changement en charge, l'éditeur
 //       masqué ne défile pas.
+//     shownLines: () => ({from, to}) | null, // OPTIONNEL — lignes que montre
+//       la vue qui remplace l'éditeur (Lecture) ; null quand on voit l'éditeur.
 //     readReview: (history) => ({agentLeft, refuse}), // OPTIONNEL — qui a
 //       écrit quoi dans la revue cumulée (studio/core/review_authors.ts).
 //       Sans lui, refuser remet le texte d'avant, retouches de l'auteur
 //       comprises.
 const createDiffVersions = function(opts){
-  const { getCm, path, notify, els, restoreText, onMarks, onNavigate } = opts;
+  const { getCm, path, notify, els, restoreText, onMarks, onNavigate, shownLines } = opts;
   const launchParams = (() => {
     try{ return new URLSearchParams(location.search); }
     catch(e){ return {get: () => null}; }
@@ -580,7 +582,31 @@ const createDiffVersions = function(opts){
     renderRequestId++; clearTimeout(renderTimer); renderTimer = null;
     if(diffWorker){ try{ diffWorker.terminate(); }catch(e){} diffWorker = null; }
   }
-  function render({navigate = true} = {}){
+  /** Lignes que montre la vue Lecture ; null quand on voit l'éditeur. */
+  function readerLines(): {from: number; to: number} | null {
+    return typeof shownLines === "function" ? shownLines() : null;
+  }
+  /** Passage où se placer : celui qu'on a sous les yeux, sinon le plus proche. */
+  function nearestChange(cm){
+    const reader = readerLines();
+    if(!reader && typeof cm.nearestPassage === "function") return Math.max(0, cm.nearestPassage());
+    const cur = cm.getCursor(), line = reader ? (reader.from + reader.to) / 2 : cur.line, curCh = cm.indexFromPos(cur);
+    let best = Infinity, at = 0;
+    changePts.forEach((p, k) => {
+      const d = Math.abs(p.pos.line - line) * 100000 + Math.abs(p.ch - curCh);
+      if(d < best){ best = d; at = k; }
+    });
+    return at;
+  }
+  /** Rien ne se décide sans avoir été vu. */
+  function isChangeSeen(cm){
+    const reader = readerLines(), line = changePts[changeAt]?.pos.line;
+    if(reader) return line >= reader.from && line <= reader.to;
+    return typeof cm.passageOnScreen !== "function" || cm.passageOnScreen(changeAt);
+  }
+  /** `navigate` : montrer un passage. `from` : le premier à partir de cette
+   * position du texte (après une décision), sinon celui qu'on a sous les yeux. */
+  function render({navigate = true, from = null}: {navigate?: boolean; from?: number | null} = {}){
     const v = curVersion(), cm = getCm();
     if(!v || !cm) return;
     clearMarks(); changePts = []; reviewWords = null;
@@ -597,27 +623,15 @@ const createDiffVersions = function(opts){
       // du volet éditeur ; `toolbar: true` = ni gouttière ni bouton dans le texte.
       // Variante F2 (2026-09-10) : décision ancrée au passage (pilule inline +
       // trait en rangées visuelles) ; ni gouttière, ni carte, ni barre.
-      const openMerge = () => {
-        changePts = cm.showMergeDiff(v.before, individualReview
-          ? {onDecision: !tt ? decideReview : null, individual: true, anchored: true, onLatest: () => showStep(interList().length - 1)}
-          : undefined) || [];
-      };
-      // Ouverture à la demande (`navigate`) : l'utilisateur veut aller au
-      // passage, gotoChange s'en charge. Ouverture déclenchée par une écriture
-      // externe : la revue s'ouvre SANS déplacer la lecture — la
-      // reconfiguration change la géométrie (chunks repliés/insérés), donc on
-      // restaure l'ancre de texte au lieu de laisser CodeMirror réancrer.
-      if(!navigate && typeof cm.reconfigurePreservingViewport === "function")
-        cm.reconfigurePreservingViewport(openMerge);
-      else openMerge();
+      // L'éditeur garde en place la ligne qu'on lit pendant qu'il ouvre la
+      // revue (l'ancien texte s'insère, les zones inchangées se replient).
+      changePts = cm.showMergeDiff(v.before, individualReview
+        ? {onDecision: !tt ? decideReview : null, individual: true, anchored: true, onLatest: () => showStep(interList().length - 1), onCurrent}
+        : undefined) || [];
       changeAt = 0;
       if(changePts.length){
-        const cur = cm.getCursor(), curCh = cm.indexFromPos(cur);
-        let best = Infinity;
-        changePts.forEach((p, k) => {
-          const d = Math.abs(p.pos.line - cur.line) * 100000 + Math.abs(p.ch - curCh);
-          if(d < best){ best = d; changeAt = k; }
-        });
+        const next = from == null ? -1 : changePts.findIndex(p => p.ch >= from);
+        changeAt = from == null ? nearestChange(cm) : next < 0 ? changePts.length - 1 : next;
       }
       const note = changePts.length
         ? changePts.length + " bloc" + (changePts.length > 1 ? "s" : "") + " modifié" + (changePts.length > 1 ? "s" : "")
@@ -626,10 +640,11 @@ const createDiffVersions = function(opts){
       updateNav();
       // Revue individuelle : ce mode ne replie pas les zones inchangées, donc
       // un passage hors écran laissait « Diff · 140/140 » sans rien de visible
-      // (vécu 2026-09-10). Recentrer sur le premier bloc du passage à chaque
-      // ouverture ; « tout » garde le bloc le plus proche du curseur.
-      if(changePts.length && navigate) gotoChange(individualReview ? 0 : changeAt, true);
-      else if(!changePts.length && navigate && typeof cm.setReviewFocus === "function") cm.setReviewFocus(null);
+      // (vécu 2026-09-10). On montre toujours un passage : celui qu'on a sous
+      // les yeux s'il y en a un (rien ne bouge), sinon le plus proche. Aller au
+      // premier renvoyait en tête du chapitre après chaque décision.
+      if(changePts.length && navigate) gotoChange(changeAt, true, from == null);
+      else if(typeof cm.setReviewFocus === "function") cm.setReviewFocus(changePts[changeAt]?.ch ?? null);
       nativeShown = true;
     }
     const wsn = (s) => s.replace(/\s+/g, " ").trim();
@@ -811,7 +826,7 @@ const createDiffVersions = function(opts){
   let reviewWords: {added: number; removed: number} | null = null;
   let reviewBusy = false;
   interface Decided {id: string; previous: {base: string; text: string; accepted: boolean} | null}
-  let reviewUndo: Decided & {kind: string; text: string; result: string; others: Decided[]} = null;
+  let reviewUndo: Decided & {kind: string; text: string; result: string; at: number | null; others: Decided[]} = null;
   /** Décision d'avant, textes en main : le journal ne garde que ce qu'il cite. */
   function decidedBefore(id: string): Decided {
     const choice = journal.decision(id);
@@ -830,6 +845,8 @@ const createDiffVersions = function(opts){
   function decideCurrent(kind: string){
     const cm = getCm();
     if(!cm || !shown || tt || reviewBusy || !changePts.length || typeof cm.decideMergeChunk !== "function") return;
+    // Loin de tout passage, la touche amène d'abord le plus proche.
+    if(!isChangeSeen(cm)){ gotoChange(nearestChange(cm), true); return; }
     // Le passage courant peut avoir été choisi au clic (revue ancrée) : l'hôte
     // fait foi ; repli sur ‹ › si l'hôte ne sait pas.
     const live = typeof cm.currentReviewOffset === "function" ? cm.currentReviewOffset() : null;
@@ -871,7 +888,17 @@ const createDiffVersions = function(opts){
     try{ return opts.readReview({writes, decided, base: lf(base), live: lf(live)}); }
     catch(e){ console.error("revue : auteurs illisibles", e); return null; }
   }
+  /** Décide un passage. Au-dessus de lui, rien ne change de place ; en dessous,
+   * le texte remonte. Puis vient le passage suivant. */
   async function decideReview(decision){
+    const {fromB = null, toB = null} = decision.range || {}, release = holdPassage(fromB, toB);
+    try{ await applyDecision(decision, fromB); }finally{ release(); }
+  }
+  function holdPassage(from: number | null, to: number | null = from): () => void {
+    const cm = getCm();
+    return from != null && typeof cm?.holdPassage === "function" ? cm.holdPassage(from, Math.max(from, to - 1)) : () => {};
+  }
+  async function applyDecision(decision, at: number | null){
     if(reviewBusy || tt || !shown) return;
     const cm = getCm(), it = interList()[navMode];
     if(!it || navMode !== interList().length - 1 || cm.getValue() !== decision.current) {notify("Ce passage a changé — afficher la dernière intervention");return;}
@@ -892,7 +919,7 @@ const createDiffVersions = function(opts){
       if(decision.kind === "reject" && (!restoreText || !await restoreText(decision.text))){notify("Refus non enregistré : le fichier a changé ou la sauvegarde a échoué");return;}
       if(cm.getValue() !== decision.current && cm.getValue() !== decision.text){notify("Le document a changé pendant la décision");return;}
       if(decision.kind === "reject") journal.setCurrent(decision.text, Date.now());
-      reviewUndo = {...before, text: decision.current, result: decision.text, kind: decision.kind, others: []};
+      reviewUndo = {...before, text: decision.current, result: decision.text, kind: decision.kind, at, others: []};
       if(cm.getValue() !== decision.text) cm.setValue(decision.text);
       // Fini aussi quand il ne reste que des passages de l'auteur : ses propres
       // phrases ne sont pas à accepter.
@@ -911,7 +938,7 @@ const createDiffVersions = function(opts){
       extCmp = {...extCmp, before: decision.base};
       persist();
       if(!completed){
-        render();
+        render({from: at});
         notify(decision.kind === "accept" ? "Passage accepté" : decision.kept ? "Passage refusé, ton texte est gardé" : "Passage refusé");
         showUndo();
       }
@@ -965,17 +992,23 @@ const createDiffVersions = function(opts){
     undoButton.onclick = async () => {
       const undo = reviewUndo, cm = getCm();
       if(!undo || reviewBusy || tt || cm.getValue() !== undo.result){notify("Annulation indisponible : le document a changé");return;}
+      const release = holdPassage(undo.at);
+      let restored = false;
       reviewBusy = true; cm.setOption("readOnly", true);
       try{
-        if(undo.kind === "reject" && !await restoreText(undo.text)){notify("Annulation non enregistrée : le fichier a changé");return;}
-        cm.setValue(undo.text);
-        if(undo.kind === "reject") journal.setCurrent(undo.text, Date.now());
-        // Passages d'agent décidés avec la revue cumulée, et base transplantée
-        // dans l'intervention précédente à la clôture : rendus aussi.
-        for(const {id, previous} of [undo, ...undo.others]) journal.decide(id, previous);
-        persist();reviewUndo = null;hideUndo();
-      }catch(e){notify("Annulation non enregistrée : sauvegarde indisponible");return;}finally{reviewBusy = false;cm.setOption("readOnly", !!tt);}
-      showStep(interList().findIndex(it=>it.id === undo.id));
+        if(undo.kind === "reject" && !await restoreText(undo.text)) notify("Annulation non enregistrée : le fichier a changé");
+        else {
+          cm.setValue(undo.text);
+          if(undo.kind === "reject") journal.setCurrent(undo.text, Date.now());
+          // Passages d'agent décidés avec la revue cumulée, et base transplantée
+          // dans l'intervention précédente à la clôture : rendus aussi.
+          for(const {id, previous} of [undo, ...undo.others]) journal.decide(id, previous);
+          persist();reviewUndo = null;hideUndo();
+          restored = true;
+        }
+      }catch(e){notify("Annulation non enregistrée : sauvegarde indisponible");}finally{reviewBusy = false;cm.setOption("readOnly", !!tt);}
+      // Le passage rendu revient sous les yeux.
+      try{ if(restored) showStep(interList().findIndex(it=>it.id === undo.id), {from: undo.at}); }finally{ release(); }
     };
     // Pas d'ajout à la barre : monté comme toast dans le volet éditeur (showUndo).
   }
@@ -1025,10 +1058,10 @@ const createDiffVersions = function(opts){
     nav.className = "dv-rb-nav";
     // Passages = flèches haut/bas, comme #diffPrev/#diffNext (⌥↑ ⌥↓) ; les
     // chevrons gauche/droite restent aux interventions (EDIT-15).
-    reviewBarPrev = btn("dv-rb-icon", icon("m5 12 7-7 7 7M12 19V5"), "Passage précédent", () => gotoChange(changeAt - 1, true));
+    reviewBarPrev = btn("dv-rb-icon", icon("m5 12 7-7 7 7M12 19V5"), "Passage précédent", () => stepChange(-1));
     reviewBarCount = document.createElement("span");
     reviewBarCount.className = "dv-rb-count";
-    reviewBarNext = btn("dv-rb-icon", icon("M12 5v14m7-7-7 7-7-7"), "Passage suivant", () => gotoChange(changeAt + 1, true));
+    reviewBarNext = btn("dv-rb-icon", icon("M12 5v14m7-7-7 7-7-7"), "Passage suivant", () => stepChange(1));
     nav.append(reviewBarPrev, reviewBarCount, reviewBarNext);
     const sep = document.createElement("span");
     sep.className = "dv-rb-sep";
@@ -1063,8 +1096,8 @@ const createDiffVersions = function(opts){
     const author = authorOf((span ? span[span.length - 1] : it).source);
     reviewBarWho.textContent = author + " · " + n + " passage" + (n > 1 ? "s" : "");
     reviewBarCount.textContent = (at + 1) + " / " + n;
-    reviewBarPrev.disabled = reviewBusy || at <= 0;
-    reviewBarNext.disabled = reviewBusy || at >= n - 1;
+    reviewBarPrev.disabled = reviewBusy || nextChange(-1) < 0;
+    reviewBarNext.disabled = reviewBusy || nextChange(1) < 0;
     reviewBarReject.disabled = reviewBusy;
     reviewBarAccept.disabled = reviewBusy;
   }
@@ -1147,7 +1180,7 @@ const createDiffVersions = function(opts){
     }
     return span[0].before;
   }
-  function showStep(j: number, {navigate = true} = {}){
+  function showStep(j: number, view: {navigate?: boolean; from?: number | null} = {}){
     if(reviewBusy) return;
     hideUndo();
     cancelGutter();
@@ -1182,7 +1215,7 @@ const createDiffVersions = function(opts){
     if(individualReview){ shown = true; els.tag.classList.add("on"); els.tag.setAttribute("aria-pressed", "true"); cm.setOption("readOnly", !!tt); }
     extCmp = {before: from,
       label: "intervention " + (j + 1) + "/" + list.length + " · " + interventionLabel(it)};
-    render({navigate});
+    render(view);
   }
   function flashAt(pos){
     const cm = getCm();
@@ -1195,19 +1228,53 @@ const createDiffVersions = function(opts){
       if(flashLine != null){ try{ cm.removeLineClass(flashLine, "wrap", "dv-flash"); }catch(e){} flashLine = null; }
     }, 700);
   }
-  function gotoChange(k: number, flash: boolean){
+  /** Les passages tels qu'ils sont à présent : ce qu'on tape les déplace. */
+  function refreshChanges(cm){
+    if(typeof cm?.reviewPassages === "function") changePts = cm.reviewPassages();
+  }
+  /** L'éditeur a changé de passage courant : défilement, clic, frappe. */
+  function onCurrent(at: number){
     const cm = getCm();
+    if(!cm || !shown) return;
+    refreshChanges(cm);
+    changeAt = Math.max(0, at);
+    updateNav();
+  }
+  /** Passage suivant (1) ou précédent (-1) à partir de ce qu'on a sous les
+   * yeux ; -1 quand il n'y en a plus de ce côté. */
+  function nextChange(step: -1 | 1): number {
+    const cm = getCm(), reader = readerLines();
+    if(!reader && typeof cm?.stepPassage === "function") return cm.stepPassage(changeAt, step);
+    let to = changeAt + step;
+    // En Lecture, rien ne désigne le passage courant : hors de vue, on part de
+    // ce qu'on voit, passage à l'écran compris.
+    if(reader && !isChangeSeen(cm)) to = step > 0
+      ? changePts.filter(p => p.pos.line < reader.from).length
+      : changePts.filter(p => p.pos.line <= reader.to).length - 1;
+    return to >= 0 && to < changePts.length ? to : -1;
+  }
+  function stepChange(step: -1 | 1){
+    const to = nextChange(step);
+    gotoChange(to < 0 ? changeAt : to, true);
+  }
+  /** `part` : ne rien déplacer si une partie du passage se voit déjà. */
+  function gotoChange(k: number, flash: boolean, part = false){
+    const cm = getCm();
+    refreshChanges(cm);
     if(!cm || !changePts.length) return;
     changeAt = Math.max(0, Math.min(changePts.length - 1, k));
     const target = changePts[changeAt];
+    // ⌥↩ et ⌥⌫ décident le passage montré, en Lecture aussi.
+    if(typeof cm.setReviewFocus === "function") cm.setReviewFocus(target.ch);
     // L'hôte peut router la navigation vers une autre vue (Lecture) : s'il
     // prend le changement en charge (true), l'éditeur masqué ne défile pas.
     if(typeof onNavigate === "function" && onNavigate(target.pos.line, changeAt, changePts.length)){
       updateNav();
       return;
     }
-    if(typeof cm.setReviewFocus === "function") cm.setReviewFocus(target.ch);
-    cm.scrollIntoView(target.pos, 120);
+    // Sous le passage, la place de la barre flottante de revue.
+    if(typeof cm.revealPassage === "function") cm.revealPassage(changeAt, {above: 48, below: individualReview ? 72 : 48, part});
+    else cm.scrollIntoView(target.pos, 120);
     if(flash) flashAt(target.pos);
     updateNav();
   }
@@ -1562,13 +1629,6 @@ const createDiffVersions = function(opts){
     if(next && !curVersion()) return;
     const cm = getCm();
     if(!cm) return;
-    // En diff unifié, les grandes zones inchangées sont repliées. Un même
-    // scrollTop ne pointe donc plus vers la même ligne après leur dépliage.
-    // Capturer une ancre logique AVANT de retirer le diff (et avant ttExit,
-    // qui peut remplacer le buffer affiché), puis la recentrer après mesure.
-    const viewportAnchor = !next
-      ? (typeof cm.getViewportAnchor === "function" ? cm.getViewportAnchor() : cm.getCursor())
-      : null;
     if(next && individualReview){
       showStep(navMode < 0 ? interList().length - 1 : navMode);
       return;
@@ -1583,23 +1643,25 @@ const createDiffVersions = function(opts){
       if(scrollLine != null) cm.scrollIntoView({line: scrollLine, ch: 0}, 120);
     }
     else {
-      cancelRender();
-      hideUndo();
-      ttExit(); // vue historique : TOUJOURS restaurer le buffer réel en sortant
-      navMode = -1;
-      extCmp = null; clearMarks();
-      settleRebase();
-      if(typeof cm.hideMergeDiff === "function") cm.hideMergeDiff();
-      cm.setOption("readOnly", false); cm.refresh(); notify("");
-      changePts = [];
-      updateNav();
-      if(flashLine != null){ try{ cm.removeLineClass(flashLine, "wrap", "dv-flash"); }catch(e){} flashLine = null; }
-      const restoreViewport = () => {
-        if(shown || !viewportAnchor) return;
-        cm.scrollIntoView(viewportAnchor, 120);
+      const close = () => {
+        cancelRender();
+        hideUndo();
+        ttExit(); // vue historique : TOUJOURS restaurer le buffer réel en sortant
+        navMode = -1;
+        extCmp = null; clearMarks();
+        settleRebase();
+        if(typeof cm.hideMergeDiff === "function") cm.hideMergeDiff();
+        cm.setOption("readOnly", false); cm.refresh(); notify("");
+        changePts = [];
+        updateNav();
+        if(flashLine != null){ try{ cm.removeLineClass(flashLine, "wrap", "dv-flash"); }catch(e){} flashLine = null; }
       };
-      // CM6 recalcule la géométrie du document après la reconfiguration de
-      // unifiedMergeView. Deux frames évitent de recentrer sur l'ancien layout.
+      // Le texte se referme (ancien texte retiré, zones dépliées) : la ligne
+      // qu'on lisait garde sa place.
+      if(typeof cm.holdPlace === "function"){ cm.holdPlace(close); return; }
+      const viewportAnchor = typeof cm.getViewportAnchor === "function" ? cm.getViewportAnchor() : cm.getCursor();
+      close();
+      const restoreViewport = () => { if(!shown) cm.scrollIntoView(viewportAnchor, 120); };
       if(typeof requestAnimationFrame === "function")
         requestAnimationFrame(() => requestAnimationFrame(restoreViewport));
       else setTimeout(restoreViewport, 0);
@@ -2219,8 +2281,8 @@ const createDiffVersions = function(opts){
   updateNav();
 
   els.tag.onclick = () => toggle();
-  if(els.prev) els.prev.onclick = () => gotoChange(changeAt - 1, true);
-  if(els.next) els.next.onclick = () => gotoChange(changeAt + 1, true);
+  if(els.prev) els.prev.onclick = () => stepChange(-1);
+  if(els.next) els.next.onclick = () => stepChange(1);
   if(els.restore) els.restore.onclick = async () => {
     const target = displayedText();
     if(target === null) return;
@@ -2240,7 +2302,7 @@ const createDiffVersions = function(opts){
     if(e.key === "Escape"){ e.preventDefault(); e.stopPropagation(); toggle(false); return; }
     if(e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "ArrowDown" || e.code === "ArrowUp") && changePts.length){
       e.preventDefault(); e.stopPropagation();
-      gotoChange(changeAt + (e.code === "ArrowDown" ? 1 : -1), true);
+      stepChange(e.code === "ArrowDown" ? 1 : -1);
     }
     // ⌥↩ / ⌥⌫ : garder / ignorer le bloc courant (carte de revue, variante E)
     if(e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "Enter" || e.code === "Backspace") && individualReview && changePts.length){

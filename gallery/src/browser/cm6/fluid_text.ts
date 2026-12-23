@@ -14,6 +14,10 @@ export interface FluidJoin {
 const LITERAL = /^(?:verbatim\*?|lstlisting|minted)$/;
 const EDGE = /\\(?:begin|end)/;
 const MARK = /\\(?:(begin|end)\{([^}]+)\}|(?:verb\*?|lstinline)(?:\[[^\]]*\])?([^\w\s])|(par|newline|linebreak)\b|([^]))|[%${}]/g;
+/** A paragraph longer than this reads as several blocks. From 20 000 characters
+ *  on, CodeMirror leaves most of a line undrawn and guesses its height, at times
+ *  as nothing at all: the text on screen then jumped by hundreds of pixels. */
+const LONGEST_BLOCK = 10_000;
 const NONE: readonly string[] = [];
 /** Open from the first line to \begin{document}: settings are never prose. */
 const PREAMBLE: readonly string[] = ["preamble"];
@@ -111,12 +115,12 @@ function readLines(doc: Text, first: number, last: number, before: readonly stri
   const close = () => {
     if (!paragraph.length) return;
     const {prose, open: left, settled} = readParagraph(paragraph, open);
-    let from = start;
+    let from = start, block = start;
     paragraph.forEach((line, index) => {
-      if (index && prose[index] && prose[index - 1]) {
+      if (index && prose[index] && prose[index - 1] && from + line.length - block <= LONGEST_BLOCK) {
         const above = paragraph[index - 1], lineEnd = from - 1;
         joins.push({from: lineEnd - above.length + above.trimEnd().length, lineEnd, to: from + line.length - line.trimStart().length});
-      }
+      } else block = from;
       from += line.length + 1;
     });
     // One that never closes is being typed: it stops with its paragraph.

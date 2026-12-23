@@ -35,6 +35,8 @@ export interface StudioDiffFactoryOptions {
   /** Navigation entre changements (⌥↓/⌥↑) — true = la vue visible a pris le
    *  changement en charge, l'éditeur masqué ne défile pas. */
   onNavigate?(line: number, index: number, total: number): boolean;
+  /** Lignes que montre la vue qui remplace l'éditeur ; null quand on le voit. */
+  shownLines?(): {from: number; to: number} | null;
   /** Qui a écrit quoi dans la revue : refuser ne défait que l'agent. */
   readReview?(history: ReviewHistory): ReviewReader;
 }
@@ -49,6 +51,7 @@ export interface StudioDiffControllerOptions {
   getSaved?(): string | null;
   onMarks?(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
   onNavigate?(line: number, index: number, total: number): boolean;
+  shownLines?(): {from: number; to: number} | null;
   readReview?(history: ReviewHistory): ReviewReader;
   enableSelectionQuote?: boolean;
   hideEmbeddedIdentity?: boolean;
@@ -93,6 +96,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     getSaved: options.getSaved,
     onMarks: options.onMarks,
     onNavigate: options.onNavigate,
+    shownLines: options.shownLines,
     readReview: options.readReview,
   });
   let quotePill: HTMLButtonElement | null = null;

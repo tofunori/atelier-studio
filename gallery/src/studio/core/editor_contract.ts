@@ -94,6 +94,8 @@ export interface StudioEditor {
   scrollTo(left: number | null, top: number | null): void;
   getScrollInfo(): StudioScrollInfo;
   getViewportAnchor(): StudioPosition;
+  /** Change la page (largeur, habillage…) sans déplacer la ligne qu'on lit. */
+  holdPlace?(change: () => void): void;
   getWrapperElement(): HTMLElement;
   focus(): void;
   refresh(): void;

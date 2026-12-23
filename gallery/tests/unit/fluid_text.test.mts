@@ -90,6 +90,19 @@ test('after any edit, only the touched paragraphs are read again, with the same 
   }
 });
 
+// Au-delà de 20 000 caractères, CodeMirror devine la hauteur d'une ligne.
+test('a paragraph without end reads as several blocks, wherever it is typed in', () => {
+  const lines = Array.from({length: 700}, (_, index) => `Line ${index + 1}: alpha beta gamma delta epsilon`);
+  const blocks = projected(lines.join('\n')).split('\n');
+  assert.equal(blocks.join(' '), lines.join(' '));
+  assert.equal(blocks.length, 3);
+  for (const block of blocks) assert.ok(block.length <= 10_000 && block.length > 8000, `${block.length} caractères`);
+  const typed = EditorState.create({doc: lines.join('\n'), extensions: [fluidText]}).update({changes: {from: 40, insert: ' and more words'.repeat(20)}}).state;
+  const breaks: number[] = [];
+  typed.field(fluidText).hidden.between(0, typed.doc.length, (from) => { breaks.push(from); });
+  assert.deepEqual(breaks, fluidJoins(typed.doc.toString()).map(({from}) => from));
+});
+
 test('typing in a long document leaves the other paragraphs alone', () => {
   const doc = 'The glacier recedes\na little more $x$ each year.\n\n'.repeat(5000);
   let state = EditorState.create({doc, extensions: [fluidText]});

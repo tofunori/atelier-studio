@@ -10,7 +10,7 @@ import type {StudioLineFollower} from "../../studio/core/editor_contract";
 
 /** Où est passée cette position ? Dans un passage remplacé d'un bloc (l'agent,
  *  un rechargement), à la même hauteur de ce passage. */
-function moved(changes: ChangeDesc, position: number): number {
+export function moved(changes: ChangeDesc, position: number): number {
   let place = -1;
   changes.iterChangedRanges((fromA, toA, fromB, toB) => {
     if (position > fromA && position < toA) place = fromB + Math.round((position - fromA) / (toA - fromA) * (toB - fromB));

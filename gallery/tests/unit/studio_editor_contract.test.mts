@@ -46,8 +46,10 @@ test("CM6 facade exposes the complete engine-neutral diff contract", () => {
 });
 
 test("CM6 preserves viewport state and accepts CM5 scroll ranges", () => {
-  assert.match(source, /captureScrollableState/);
-  assert.match(source, /scrollSnapshot is intentionally not used here/);
+  // Une reconfiguration tient la ligne que l'utilisateur lit (essais
+  // latex_diff_place), jamais un nombre de pixels défilés (piège n°25).
+  assert.match(source, /place = heldPlace\(\(\) => view\)/);
+  assert.doesNotMatch(source, /scrollSnapshot\(/);
   // Le rechargement agent ne remplace que la portion modifiée : un changement
   // [0, length] fait remapper toute position (ancre de souris comprise) vers
   // une extrémité du document — sélection fantôme au clic (piège n°10).

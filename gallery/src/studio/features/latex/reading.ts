@@ -90,6 +90,9 @@ export interface LatexReadingController {
   /** Navigation ⌥↓/⌥↑ d'une comparaison : révèle le bloc du changement et
    *  affiche un compteur transitoire (la barre d'état est masquée en Lecture). */
   revealChange(line: number, index: number, total: number): boolean;
+  /** Lignes de source (à partir de 0) que la Lecture montre en ce moment ;
+   *  null hors vue Lecture. */
+  shownLines(): {from: number; to: number} | null;
   /** Marques du diff en termes de SOURCE, publiées par le moteur de
    *  comparaison. Liste vide = comparaison fermée, la prose redevient calme. */
   setDiffMarks(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
@@ -731,6 +734,8 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let lineIndex: Array<{line: number; node: HTMLElement}> = [];
   let lastSource: string | null = null;
   let lastContext = "";
+  /** Ligne vers laquelle la Lecture défile en ce moment. */
+  let heading: {line: number} | null = null;
   const blockSignature = (html: string): string => html.replace(/data-(?:line(?:-end)?|pdf-line)="\d+"/g, 'data-anchor=""');
   const updateBlocks = (htmlBlocks: string[]): void => {
     const reusable = new Map<string, typeof renderedBlocks>();
@@ -917,7 +922,12 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     applyDiffMarks();   // le rendu est reconstruit à chaque frappe : repeindre
     options.onRendered?.();
     const restored = anchorLine && reading.querySelector<HTMLElement>(`[data-line="${anchorLine}"]`);
-    if (restored) options.right.scrollTop += restored.getBoundingClientRect().top - viewportTop - offset;
+    const off = restored ? restored.getBoundingClientRect().top - viewportTop - offset : 0;
+    // Écrire `scrollTop`, même à sa valeur, arrête un défilement doux : la
+    // Lecture restait en chemin vers le passage suivant.
+    if (Math.abs(off) < 1) return;
+    options.right.scrollTop += off;
+    if (heading) revealSourceLine(heading.line);
   };
   const syncMode = (): void => {
     editButton.classList.toggle("on", options.right.style.display === "none" && !enabled);
@@ -1321,13 +1331,16 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   // curseur ne montre RIEN. On vise donc l'ancre `data-line` la plus proche
   // avant la ligne demandée — le rendu n'a pas d'ancre pour chaque ligne
   // source, la plus proche en amont est le bon voisinage.
-  const revealSourceLine = (line: number): boolean => {
+  const revealSourceLine = (line: number, stay = false): boolean => {
     if (!enabled) return false;
     const target = blockForLine(line + 1) || reading.querySelector<HTMLElement>("[data-line]");
     if (!target) return false;
-    target.scrollIntoView({block: "start", behavior: win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+    const screen = options.right.getBoundingClientRect(), box = target.getBoundingClientRect();
+    if (!stay || box.top < screen.top || box.bottom > screen.bottom)
+      target.scrollIntoView({block: "start", behavior: win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
     target.classList.add("tr-jump");
-    win.setTimeout(() => target?.classList.remove("tr-jump"), 900);
+    const trip = heading = {line};
+    win.setTimeout(() => { target.classList.remove("tr-jump"); if (heading === trip) heading = null; }, 900);
     return true;
   };
 
@@ -1336,7 +1349,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let navPill: HTMLElement | null = null;
   let navPillTimer = 0;
   const revealChange = (line: number, index: number, total: number): boolean => {
-    if (!revealSourceLine(line)) return false;
+    if (!revealSourceLine(line, true)) return false;
     if (!navPill) {
       navPill = doc.createElement("span");
       navPill.className = "tr-navpill";
@@ -1350,6 +1363,22 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     return true;
   };
 
+  const shownLines = (): {from: number; to: number} | null => {
+    if (!enabled || !lineIndex.length) return null;
+    const screen = options.right.getBoundingClientRect();
+    /** Rang du premier bloc dont ce bord passe sous cette hauteur. */
+    const below = (edge: "top" | "bottom", y: number): number => {
+      let lo = 0, hi = lineIndex.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (lineIndex[mid]!.node.getBoundingClientRect()[edge] <= y) lo = mid + 1; else hi = mid;
+      }
+      return lo;
+    };
+    const first = lineIndex[Math.min(below("bottom", screen.top + 4), lineIndex.length - 1)]!, next = lineIndex[below("top", screen.bottom - 4)];
+    return {from: first.line - 1, to: next ? next.line - 2 : (options.getEditor()?.lineCount() ?? first.line) - 1};
+  };
+
   return {bind, render, setRead, syncMode, isReading: () => enabled,
-    revealSourceLine, revealChange, setDiffMarks, refreshAnnotations: applyAnnotationHighlights};
+    revealSourceLine, revealChange, shownLines, setDiffMarks, refreshAnnotations: applyAnnotationHighlights};
 }

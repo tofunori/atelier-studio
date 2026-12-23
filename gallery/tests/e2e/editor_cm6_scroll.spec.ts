@@ -30,9 +30,21 @@ async function waitForEditor(page: Page) {
   await expect(page.locator('.cm-editor')).toBeVisible();
 }
 
+/** Amène cette ligne à l'écran et l'y attend. Sa place se vérifie en TEXTE : la
+ *  hauteur d'un paragraphe de 700 lignes est une estimation, et un nombre de
+ *  pixels défilés ne désigne pas une ligne. */
+async function scrollToLine(page: Page, line: number) {
+  await page.evaluate((target) => cm.scrollIntoView({line: target, ch: 0}, 80), line);
+  await expect.poll(() => page.evaluate((target) => {
+    const row = cm.charCoords({line: target, ch: 10}, 'window');
+    const box = document.querySelector('.cm-scroller').getBoundingClientRect();
+    return row.top >= box.top && row.bottom <= box.bottom;
+  }, line)).toBe(true);
+  expect(await page.evaluate(() => cm.getScrollInfo().top)).toBeGreaterThan(1000);
+}
+
 async function firstPointerSelection(page: Page, line = 450) {
-  await page.evaluate((targetLine) => cm.scrollIntoView({line: targetLine, ch: 0}, 80), line);
-  await expect.poll(() => page.evaluate(() => cm.getScrollInfo().top)).toBeGreaterThan(4000);
+  await scrollToLine(page, line);
   await page.locator('#moreBtn').focus();
   const points = await page.evaluate((targetLine) => ({
     from: cm.charCoords({line: targetLine, ch: 10}, 'window'),
@@ -130,7 +142,7 @@ test('CM5 range-shaped scrollIntoView targets the range instead of line zero', a
     await page.evaluate(() => cm.scrollIntoView({
       from: {line: 520, ch: 5}, to: {line: 520, ch: 28},
     }, 80));
-    await expect.poll(() => page.evaluate(() => cm.getScrollInfo().top)).toBeGreaterThan(5000);
+    await expect.poll(() => page.evaluate(() => cm.getScrollInfo().top)).toBeGreaterThan(1000);
     const coords = await page.evaluate(() => cm.charCoords({line: 520, ch: 12}, 'window'));
     expect(coords.top).toBeGreaterThan(70);
     expect(coords.bottom).toBeLessThan(760);
@@ -171,14 +183,7 @@ test('external reload during an active drag does not expand the selection or res
   await withLongLatex(async ({target, lines, url}) => {
     await page.goto(url);
     await waitForEditor(page);
-    await page.evaluate(() => cm.scrollIntoView({line: 480, ch: 0}, 80));
-    await expect.poll(() => page.evaluate(() => cm.getScrollInfo().top)).toBeGreaterThan(4000);
-    await expect.poll(() => page.evaluate(() => {
-      const scroller = document.querySelector('.cm-scroller');
-      const c = cm.charCoords({line: 480, ch: 10}, 'window');
-      const box = scroller.getBoundingClientRect();
-      return c.top >= box.top && c.bottom <= box.bottom;
-    })).toBe(true);
+    await scrollToLine(page, 480);
     await page.locator('#moreBtn').focus();
     await page.evaluate(() => {
       const originalSetValue = cm.setValue.bind(cm);
@@ -235,8 +240,7 @@ test('external reload while Diff is open refreshes the review without navigating
   await withLongLatex(async ({target, lines, url}) => {
     await page.goto(url);
     await waitForEditor(page);
-    await page.evaluate(() => cm.scrollIntoView({line: 480, ch: 0}, 80));
-    await expect.poll(() => page.evaluate(() => cm.getScrollInfo().top)).toBeGreaterThan(1000);
+    await scrollToLine(page, 480);
     const anchorBefore = await page.evaluate(() => cm.getViewportAnchor());
 
     // Le premier passage est volontairement loin dans le document : le
@@ -292,12 +296,14 @@ test('external merge keeps a distant selection and viewport while the review ope
     });
     const beforeSelection = await page.evaluate(() => cm.getSelection());
     expect(beforeSelection.length).toBeGreaterThan(5);
-    await expect.poll(() => page.evaluate(() => cm.getScrollInfo().top)).toBeGreaterThan(1000);
-    const beforeTop = await page.evaluate(() => cm.getScrollInfo().top);
+    await scrollToLine(page, 480);
+    // La hauteur de la rangée du curseur, relevée une fois chaque image peinte.
     await page.evaluate(() => {
-      const scroller = document.querySelector('.cm-scroller');
-      window.__scrollTrace = [];
-      scroller.addEventListener('scroll', () => window.__scrollTrace.push(scroller.scrollTop));
+      const top = () => cm.charCoords(cm.getCursor(), 'window').top;
+      const painted = new MessageChannel();
+      const trace = window.__rowTrace = [top()];
+      painted.port1.onmessage = () => { trace.push(top()); requestAnimationFrame(() => painted.port2.postMessage(0)); };
+      requestAnimationFrame(() => painted.port2.postMessage(0));
     });
 
     // Deux retouches très éloignées sur disque obligent la fusion à conserver
@@ -316,15 +322,17 @@ test('external merge keeps a distant selection and viewport while the review ope
     }), {timeout: 7000}).toBe(true);
 
     const state = await page.evaluate(() => ({
-      top: cm.getScrollInfo().top,
       selection: cm.getSelection(),
       diffOpen: document.querySelector('#diffTag')?.classList.contains('on'),
-      trace: window.__scrollTrace,
+      trace: window.__rowTrace,
     }));
-    expect(Math.abs(state.top - beforeTop)).toBeLessThanOrEqual(4);
     expect(state.selection).toBe(beforeSelection);
     expect(state.diffOpen).toBe(true);
-    expect(state.trace.every((value) => Math.abs(value - beforeTop) <= 4)).toBe(true);
+    // Des mots et l'ancien texte s'ajoutent au-dessus : la ligne qu'on lit ne
+    // bouge pas, pas même le temps d'une image.
+    const [before, ...after] = state.trace;
+    expect(after.length).toBeGreaterThan(20);
+    expect(after.filter((top) => Math.abs(top - before) > 1), JSON.stringify({before})).toEqual([]);
     await expect(page.locator('#diffTag')).toHaveClass(/\bon\b/);
     await expect(page.locator('.dv-count')).toHaveText('1/1');
   });

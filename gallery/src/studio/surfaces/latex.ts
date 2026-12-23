@@ -1039,6 +1039,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       if (!reader?.isReading()) return false;
       return reader.revealChange(line, index, total);
     },
+    shownLines: () => reader?.shownLines() ?? null,
     restoreText: async (text) => {
       if (!path || !await ensureSession().replace(text)) return false;
       setState("ok", "version restaurée");

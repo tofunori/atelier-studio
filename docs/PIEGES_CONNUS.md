@@ -484,11 +484,9 @@ Cause : deux mécanismes distincts, à ne pas confondre.
    (5850 → 3430).
 
 **Règles** :
-- Restaurer une ANCRE DE TEXTE, pas des pixels : `view.scrollSnapshot()` avant
-  la reconfiguration, puis `view.dispatch({effects: snapshot})` après DEUX
-  frames (la hauteur réestimée n'est connue qu'après le cycle de mesure) —
-  façade `reconfigurePreservingViewport` de `cm6/studio_editor.mjs`. La
-  fermeture de la revue avait déjà ce réflexe, l'ouverture non.
+- Restaurer une ANCRE DE TEXTE, pas des pixels. Depuis le 2026-12-23 c'est
+  `place.hold(…)` (`cm6/held_place.ts`, piège n°25) qui le fait, sans attendre
+  deux images : `scrollSnapshot` et `reconfigurePreservingViewport` ont disparu.
 - Différer TOUTE reconfiguration tant qu'un geste de sélection est en cours
   (`pointerdown` → `pointerup`, plus `pointercancel`) : remplacer le buffer ET
   ouvrir la vue Diff reconstruisent le DOM sous le pointeur, ce qui détache
@@ -496,8 +494,9 @@ Cause : deux mécanismes distincts, à ne pas confondre.
   `deferWhileSelecting` met le travail en file et l'exécute au relâchement ; le
   buffer passe AVANT la revue, qui doit comparer le texte à jour.
 - Un test qui verrouille la position interroge l'ancre via
-  `cm.getViewportAnchor()`, jamais `getScrollInfo().top` : dans cet éditeur le
-  pixel n'est pas stable, la ligne l'est.
+  `cm.getViewportAnchor()` ou la hauteur d'une rangée à l'écran
+  (`cm.charCoords`), jamais `getScrollInfo().top` : dans cet éditeur le pixel
+  défilé n'est pas stable, la ligne l'est.
 
 **Vérification** : `editor_cm6_scroll.spec.js` (rechargement pendant un glisser,
 écriture pendant que la revue est ouverte, fusion distante) en WebKit **et**
@@ -751,6 +750,44 @@ Pour vérifier : des mots tirés au hasard dans une vraie thèse, dans les deux
 sens, à jour puis avec des lignes ajoutées sans recompiler. Un document de deux
 pages ne montre rien. WebKit aussi : c'est lui qui a montré le PDF ramené en
 arrière.
+
+## 25. Le diff te laisse où tu lis : une rangée tenue, jamais un `scrollTop` (2026-12-23)
+
+Symptôme : accepter ou refuser un passage au milieu d'un chapitre renvoyait au
+tout premier passage, compteur bloqué à « 1 / 63 ». Quand l'agent écrivait, la
+phrase en cours partait de 277 pixels (1 061 sans « Texte fluide ») ; fermer le
+diff montrait une image au mauvais endroit, puis la page glissait.
+
+Cause : chaque décision reconstruit la revue, et la revue se plaçait sur son
+premier passage. Ailleurs, on remettait le même `scrollTop` (le texte ajouté
+au-dessus poussait donc la ligne lue), ou l'on corrigeait deux images trop tard.
+
+**Règles**
+- Tout ce qui change la page (texte de l'agent, revue, largeur de ligne, éditeur
+  visuel) passe par `place.hold(…)` : la rangée du CURSEUR si on la voit, sinon le
+  début du paragraphe au milieu de l'écran, est remise à sa hauteur avant que
+  l'écran ne soit repeint (microtâche, puis `measureNow`). Pendant une décision,
+  c'est le texte juste au-dessus du passage qu'on tient (`holdPassage`).
+- Ne jamais comparer deux `scrollTop` : CodeMirror réestime ce qui n'est pas
+  dessiné, et le nombre change de plusieurs centaines sans que rien ne bouge à
+  l'écran. Un essai relève la hauteur d'une rangée APRÈS chaque image peinte
+  (message posté depuis `requestAnimationFrame`).
+- En « Texte fluide », `lineBlockAt()` rend le PARAGRAPHE entier, coupé en ancien
+  texte, texte et décision : la boîte d'un passage se lit dans ces morceaux
+  (`boxOf`), sinon la vue défile de 300 à 900 pixels pour rien.
+- Aller à un passage ne fait défiler que s'il n'est pas déjà visible en entier
+  (`reveal`). Le passage courant suit le défilement, et une touche ne décide
+  jamais un passage hors de l'écran : elle le montre d'abord.
+- En Lecture l'éditeur est caché : c'est elle qui dit quelles lignes on voit
+  (`shownLines`). Écrire `scrollTop`, même à sa propre valeur, arrête un
+  défilement doux en cours.
+- Une ligne de plus de 20 000 caractères n'est pas dessinée en entier et sa
+  hauteur est devinée, parfois à zéro : `fluid_text.ts` coupe un paragraphe
+  démesuré en blocs de 10 000.
+
+Pour vérifier : `latex_diff_place.spec.ts` (Chromium et WebKit), et des décisions
+au hasard dans un long chapitre, la hauteur du texte au-dessus relevée à chaque
+image.
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

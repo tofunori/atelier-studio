@@ -43,11 +43,15 @@ export function createEditorWrapController(options: EditorWrapOptions): EditorWr
     const editor = options.getEditor();
     if (editor) {
       const wrapper = editor.getWrapperElement();
-      wrapper.style.maxWidth = fixed ? `calc(${value}ch + 70px)` : "";
-      wrapper.style.borderRight = fixed ? "1px solid var(--border-subtle, var(--border))" : "";
-      editor.setOption("lineWrapping", value !== "off");
-      editor.setOption("fluidText", value === "fluid");
-      editor.refresh();
+      const change = (): void => {
+        wrapper.style.maxWidth = fixed ? `calc(${value}ch + 70px)` : "";
+        wrapper.style.borderRight = fixed ? "1px solid var(--border-subtle, var(--border))" : "";
+        editor.setOption("lineWrapping", value !== "off");
+        editor.setOption("fluidText", value === "fluid");
+        editor.refresh();
+      };
+      if (editor.holdPlace) editor.holdPlace(change);
+      else change();
     }
     if (select) {
       ensureOption(value);
