@@ -90,8 +90,10 @@ fn annuler_et_retablir_dans_la_seance() {
         assert_eq!(shown, full(s), "{what} : delta ≠ modèle complet");
     };
     let rev = s.revision().to_string();
+    assert_eq!(s.steps(), (None, None), "document jamais retouché");
     let a = s.apply(Some(&rev), &json!({"op": "split", "paragraph": "p1", "at": 3}), true, &sig("Thierry")).unwrap();
     follow(&s, &a.delta, "Entrée");
+    assert_eq!(s.steps(), (Some("paragraphe".into()), None));
     // Une note ajoute des styles : ils partent avec elle, et reviennent.
     let b = s.apply(Some(&a.revision), &json!({"op": "insert_note", "paragraph": "p2", "at": 2, "text": "Une note."}), true, &sig("Thierry")).unwrap();
     follow(&s, &b.delta, "note");
@@ -114,6 +116,8 @@ fn annuler_et_retablir_dans_la_seance() {
         let mut read = Docx::open(&path).unwrap();
         assert_eq!(*s.styles(), json!(atelier_docx::format::styles(&mut read).unwrap()), "les styles du fichier");
         assert!(s.undo(&rev, redo).is_err(), "plus rien dans ce sens");
+        let (undo, again) = s.steps();
+        assert_eq!((undo.is_some(), again.is_some()), (redo, !redo), "les boutons le savent");
     }
 
     // Une retouche de l'agent que le panneau n'a pas encore vue : ⌘Z ne

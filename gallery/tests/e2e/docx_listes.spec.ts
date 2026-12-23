@@ -144,33 +144,34 @@ test('docx: un élément de plus en tête ne redessine pas les suivants, leur nu
   expect(fresh).toEqual(['Radiomètre à deux voies.', 'Boussole.']);
 });
 
-test('docx: le menu Paragraphe met en liste et en sort, Tab sur plusieurs paragraphes ne les efface pas', async ({page, project}) => {
+test('docx: les boutons de liste mettent en liste et en sortent, Tab sur plusieurs paragraphes ne les efface pas', async ({page, project}) => {
   await open(page, project);
   const select = (from: number, to: number) => page.evaluate(([a, b]) => {
     const text = (i: number) => document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT).nextNode() as Text;
     document.getElementById('paper')!.focus({preventScroll: true});
     getSelection()!.setBaseAndExtent(text(a), 0, text(b), text(b).length);
   }, [from, to]);
-  const item = async (name: string) => {
-    await page.click('#btnAlign');
-    const it = page.locator('.menu.show').getByRole('menuitem', {name});
-    await expect(it).toBeVisible();
-    const on = await it.locator('svg').count() > 0;
-    await it.click();
+  /** Clique le bouton, et dit s'il était enfoncé. */
+  const list = async (name: 'Liste à puces' | 'Liste numérotée') => {
+    const button = page.locator('#fmtbar').getByRole('button', {name, exact: true});
+    const on = await button.getAttribute('aria-pressed');
+    await button.click();
     return on;
   };
   // Un paragraphe ordinaire, puis avec le titre qui suit : rien ne s'efface.
   await select(1, 2);
   await page.keyboard.press('Shift+Tab');
   await caretIn(page, 1, 4);
-  expect(await item('Liste à puces')).toBe(false);
+  expect(await list('Liste à puces')).toBe('false');
   await expect.poll(async () => (await shown(page))[1]).toBe('• Le premier r');
-  expect(await item('Liste à puces')).toBe(true);
+  await expect(page.locator('#btnBullets')).toHaveAttribute('aria-pressed', 'true');
+  expect(await list('Liste à puces')).toBe('true');
   await expect.poll(async () => (await shown(page))[1]).toBe('Le premier r');
   // Une sélection entière change de niveau d'un coup.
   await select(12, 13);
   await page.keyboard.press('Tab');
   await expect.poll(async () => (await shown(page)).slice(12, 14)).toEqual(['o Bassin nord.', 'o Bassin sud.']);
-  expect(await item('Liste numérotée')).toBe(false);
+  await expect(page.locator('#btnNumbers')).toHaveAttribute('aria-pressed', 'false');
+  await list('Liste numérotée');
   await expect.poll(async () => (await shown(page)).slice(12, 14)).toEqual(['a. Bassin nord.', 'b. Bassin sud.']);
 });

@@ -288,6 +288,9 @@ test('docx: fermer puis rouvrir la marge des commentaires, ouvrir puis fermer le
   await expect(page.locator('#cards .it').first()).toBeVisible();
   await middle(page);
   await settled(page);
+  // Le panneau garde la ligne du milieu : celle qu'on suit s'y met d'abord.
+  await page.evaluate((y) => { const s = document.getElementById('scroll')!; s.scrollTop += y - s.clientHeight / 2; }, (await mark(page)).y);
+  await settled(page);
   const m = await mark(page);
   const start = await pt(page);
   // La ligne lue reste en place à la fin, et sur chaque image en chemin.
