@@ -116,7 +116,7 @@ test("saving while the first draft is still on its way clears it once it has lan
   land();
   await h.settle();
   await h.settle();
-  assert.deepEqual(JSON.parse(JSON.stringify(bodies(h.requests)[1] ?? null)), {path: "/p/a.svg", clear: true},
+  assert.deepEqual(bodies(h.requests)[1], {path: "/p/a.svg", clear: true},
     "sinon le brouillon périmé reviendrait à la prochaine ouverture");
 });
 
