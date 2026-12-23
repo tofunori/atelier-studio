@@ -64,22 +64,28 @@ fn is_rev(rev: &str) -> bool {
     !rev.is_empty() && rev.len() <= 64 && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Cet état est-il gardé ?
+fn size(p: &Path) -> u64 {
+    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Cet état est-il gardé ? Un fichier vide, laissé par une coupure de
+/// courant, ne garde rien.
 pub(crate) fn has(dir: &Path, rev: &str) -> bool {
-    is_rev(rev) && (recipe_path(dir, rev).is_file() || whole(dir, rev).is_file())
+    is_rev(rev) && (size(&recipe_path(dir, rev)) > 0 || size(&whole(dir, rev)) > 0)
 }
 
 /// Les révisions de tous les états gardés.
 pub(crate) fn all(dir: &Path) -> HashSet<String> {
     let names = |d: PathBuf, ext: &'static str| {
-        std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(move |e| Some(e.file_name().to_str()?.strip_suffix(ext)?.to_string()))
+        let full = std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.metadata().is_ok_and(|m| m.len() > 0));
+        full.filter_map(move |e| Some(e.file_name().to_str()?.strip_suffix(ext)?.to_string()))
     };
     names(dir.to_path_buf(), ".docx").chain(names(dir.join(RECIPES), ".json")).filter(|r| is_rev(r)).collect()
 }
 
 /// Poids d'une copie entière d'avant ; 0 pour un état gardé par parties.
 pub(crate) fn whole_weight(dir: &Path, rev: &str) -> u64 {
-    std::fs::metadata(whole(dir, rev)).map(|m| m.len()).unwrap_or(0)
+    size(&whole(dir, rev))
 }
 
 /// Poids de toutes les parties gardées.
@@ -179,28 +185,55 @@ fn vouch(p: &Path) {
     s.insert(p.to_path_buf());
 }
 
-/// Met la partie à l'abri si elle n'y est pas. Tous les états partagent leurs
-/// figures : une partie déjà là est relue une fois par programme, et refaite
-/// si le disque l'a abîmée.
+/// La partie est-elle là, et intacte ? Tous les états partagent leurs
+/// figures : elle est relue une fois par programme, puis crue sur sa taille.
+fn sound(p: &Path, slice: &[u8]) -> bool {
+    let ok = size(p) == slice.len() as u64 && (vouched(p) || std::fs::read(p).is_ok_and(|b| b == slice));
+    if ok {
+        vouch(p);
+    }
+    ok
+}
+
+/// Met la partie à l'abri si elle n'y est pas, ou si le disque l'a abîmée.
 fn put(folder: &Path, print: &str, slice: &[u8]) -> Result<()> {
     let p = folder.join(print);
-    let sound = std::fs::metadata(&p).is_ok_and(|m| m.len() == slice.len() as u64) && (vouched(&p) || std::fs::read(&p).is_ok_and(|b| b == slice));
-    if !sound {
+    if !sound(&p, slice) {
         write_atomic_as(&p, slice, false)?;
+        vouch(&p);
     }
-    vouch(&p);
     Ok(())
 }
 
-/// Garde l'état `rev` (`bytes`). `near` : un état déjà gardé dont on a aussi
-/// les octets (celui d'avant). `durable` : forcé sur le disque (version
-/// arrivée de l'extérieur, version nommée) ; sinon l'état double le document,
-/// déjà forcé.
+/// L'état `rev`, dont on a les octets, se relirait-il en entier ? Une coupure
+/// de courant a pu laisser vide ou tronquée sa recette, ou l'une de ses parties.
+fn stands(dir: &Path, rev: &str, bytes: &[u8]) -> bool {
+    if size(&whole(dir, rev)) == bytes.len() as u64 {
+        return true;
+    }
+    let Some(recipe) = read_recipe(dir, rev) else { return false };
+    let folder = dir.join(PARTS);
+    let mut rest = bytes;
+    let mut next = |n: usize| rest.split_at_checked(n).map(|(head, tail)| {
+        rest = tail;
+        head
+    });
+    let intact = recipe.pieces.iter().all(|piece| match piece {
+        Piece::Part { p, n } => next(*n as usize).is_some_and(|slice| sound(&folder.join(p), slice)),
+        Piece::Plain { b } => BASE64.decode(b).is_ok_and(|b| next(b.len()) == Some(&b[..])),
+    });
+    intact && rest.is_empty()
+}
+
+/// Garde l'état `rev` (`bytes`), ou le refait s'il est abîmé. `near` : un état
+/// déjà gardé dont on a aussi les octets (celui d'avant). `durable` : forcé
+/// sur le disque (version arrivée de l'extérieur, version nommée) ; sinon
+/// l'état double le document, déjà forcé.
 pub(crate) fn keep(dir: &Path, rev: &str, bytes: &[u8], near: Option<(&str, &[u8])>, durable: bool) -> Result<()> {
     if !is_rev(rev) {
         return err("révision illisible");
     }
-    if !has(dir, rev) {
+    if !stands(dir, rev, bytes) {
         let folder = dir.join(PARTS);
         std::fs::create_dir_all(&folder)?;
         std::fs::create_dir_all(dir.join(RECIPES))?;
@@ -251,31 +284,26 @@ pub(crate) fn settle(dir: &Path, rev: &str) -> Result<()> {
 
 /// Les octets d'un état gardé, vérifiés.
 pub(crate) fn read(dir: &Path, rev: &str) -> Result<Vec<u8>> {
-    if !is_rev(rev) {
+    if !has(dir, rev) {
         return err("version introuvable dans l'historique");
     }
-    let bytes = match (std::fs::read(whole(dir, rev)), read_recipe(dir, rev)) {
-        (Ok(b), _) => b,
-        (Err(_), Some(recipe)) => {
-            let folder = dir.join(PARTS);
-            let mut out = Vec::with_capacity(recipe.len as usize);
-            for piece in recipe.pieces {
-                match piece {
-                    Piece::Part { p, .. } => match std::fs::read(folder.join(&p)) {
-                        Ok(b) => out.extend_from_slice(&b),
-                        Err(_) => return err("une partie de cette version manque dans l'historique"),
-                    },
-                    Piece::Plain { b } => out.extend(BASE64.decode(b).unwrap_or_default()),
-                }
-            }
-            out
-        }
-        (Err(_), None) => return err("version introuvable dans l'historique"),
-    };
-    if revision_of(&bytes) != rev {
-        return err("cette version est abîmée dans l'historique");
+    let sound = |b: &Vec<u8>| revision_of(b) == rev;
+    if let Some(b) = std::fs::read(whole(dir, rev)).ok().filter(sound) {
+        return Ok(b);
     }
-    Ok(bytes)
+    let recipe = read_recipe(dir, rev);
+    let folder = dir.join(PARTS);
+    let mut out = Vec::with_capacity(recipe.as_ref().map_or(0, |r| r.len as usize));
+    for piece in recipe.into_iter().flat_map(|r| r.pieces) {
+        match piece {
+            Piece::Part { p, .. } => match std::fs::read(folder.join(&p)) {
+                Ok(b) => out.extend_from_slice(&b),
+                Err(_) => return err("une partie de cette version manque dans l'historique"),
+            },
+            Piece::Plain { b } => out.extend(BASE64.decode(b).unwrap_or_default()),
+        }
+    }
+    if sound(&out) { Ok(out) } else { err("cette version est abîmée dans l'historique") }
 }
 
 /// Oublie un état ; ses parties partent avec [`sweep`] si plus rien ne les cite.
@@ -287,17 +315,24 @@ pub(crate) fn remove(dir: &Path, rev: &str) {
 }
 
 /// Efface les parties que plus aucun état ne cite, et rend le poids libéré.
-/// Une seule recette illisible, et rien n'est touché : on ne saurait plus ce
-/// qu'elle cite.
+/// Une seule recette d'un Atelier plus récent, et rien n'est touché : on ne
+/// sait pas ce qu'elle cite.
 pub(crate) fn sweep(dir: &Path) -> Result<u64> {
     let mut cited: HashSet<String> = HashSet::new();
     let Ok(recipes) = std::fs::read_dir(dir.join(RECIPES)) else { return Ok(0) };
     for e in recipes {
         let e = e?;
-        let name = e.file_name();
-        let Some(rev) = name.to_str().and_then(|n| n.strip_suffix(".json")).filter(|r| is_rev(r)) else { continue };
-        let Some(recipe) = read_recipe(dir, rev) else { return Ok(0) };
-        cited.extend(recipe.pieces.into_iter().filter_map(|p| if let Piece::Part { p, .. } = p { Some(p) } else { None }));
+        if !e.file_name().to_str().and_then(|n| n.strip_suffix(".json")).is_some_and(is_rev) {
+            continue;
+        }
+        let text = std::fs::read(e.path())?;
+        match serde_json::from_slice::<Recipe>(&text) {
+            Ok(r) => cited.extend(r.pieces.into_iter().filter_map(|p| if let Piece::Part { p, .. } = p { Some(p) } else { None })),
+            // Même plus du JSON : une coupure de courant l'a emportée, et rien
+            // ne la rendra.
+            Err(_) if serde_json::from_slice::<serde::de::IgnoredAny>(&text).is_err() => std::fs::remove_file(e.path())?,
+            Err(_) => return Ok(0),
+        }
     }
     let mut freed = 0;
     for e in std::fs::read_dir(dir.join(PARTS)).into_iter().flatten().flatten() {
@@ -428,18 +463,50 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_recipe_stops_the_sweep() {
+    fn a_recipe_from_a_later_atelier_stops_the_sweep() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let a = package("un", &[&noise(6, 5000)]);
         let ra = revision_of(&a);
         keep(dir, &ra, &a, None, false).unwrap();
-        std::fs::write(recipe_path(dir, "abcdef"), b"{").unwrap();
+        let later = recipe_path(dir, "abcdef");
+        std::fs::write(&later, br#"{"v":2,"parts":["x"]}"#).unwrap();
         remove(dir, &ra);
         let left = parts(dir);
         assert!(left > 0);
         assert_eq!(sweep(dir).unwrap(), 0);
         assert_eq!(parts(dir), left);
+        // Emportée par une coupure, elle n'arrête plus rien.
+        std::fs::write(&later, b"").unwrap();
+        assert!(sweep(dir).unwrap() > 0);
+        assert_eq!((parts(dir), later.exists()), (0, false));
+    }
+
+    #[test]
+    fn what_a_power_cut_took_is_kept_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let fig = noise(8, 30_000);
+        let a = package("un", &[&fig]);
+        let ra = revision_of(&a);
+        let cut = |p: &Path, len: u64| std::fs::OpenOptions::new().write(true).open(p).unwrap().set_len(len).unwrap();
+        keep(dir, &ra, &a, None, false).unwrap();
+        let part = dir.join(PARTS).join(print_of(&fig));
+        for (what, p, len) in [("recette vide", recipe_path(dir, &ra), 0), ("recette tronquée", recipe_path(dir, &ra), 40), ("partie tronquée", part.clone(), 500)] {
+            cut(&p, len);
+            assert!(read(dir, &ra).is_err(), "{what} : jamais rendue pour bonne");
+            assert_eq!(all(dir).contains(&ra), len > 0, "{what}");
+            keep(dir, &ra, &a, None, false).unwrap();
+            assert_eq!(read(dir, &ra).unwrap(), a, "{what} : refaite dès qu'on a de nouveau ses octets");
+        }
+        // De la bonne taille, mais vidée ; Atelier a redémarré entre-temps.
+        std::fs::write(&part, vec![0; fig.len()]).unwrap();
+        SOUND.lock().unwrap().take();
+        keep(dir, &ra, &a, None, false).unwrap();
+        assert_eq!(read(dir, &ra).unwrap(), a);
+        // Une copie entière d'avant, tronquée elle aussi.
+        std::fs::write(whole(dir, &ra), &a[..100]).unwrap();
+        assert_eq!(read(dir, &ra).unwrap(), a);
     }
 
     #[test]

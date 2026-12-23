@@ -623,14 +623,12 @@ pub fn name(path: &Path, rev: &str, at: &str, name: &str) -> Result<String> {
     let name = clean_name(name);
     locked(path, || {
         let dir = history::dir_for(path);
+        let now = Some(std::fs::read(path)?).filter(|b| revision_of(b) == rev);
         if !states::has(&dir, rev) {
             // Un document jamais retouché ici : sa première version est
             // celle que l'on nomme.
-            let bytes = std::fs::read(path)?;
-            if revision_of(&bytes) != rev {
-                return err("version introuvable dans l'historique");
-            }
-            history::arrive(path, &bytes, rev, true)?;
+            let Some(bytes) = &now else { return err("version introuvable dans l'historique") };
+            history::arrive(path, bytes, rev, true)?;
         }
         let mut j = history::open_journal(&dir);
         if history::catch_up(&dir, &mut j) {
@@ -638,7 +636,11 @@ pub fn name(path: &Path, rev: &str, at: &str, name: &str) -> Result<String> {
         }
         let v = View::of(gather(&dir, &j));
         let Some(m) = v.find(rev, at).map(|i| &v.moments[i]) else { return err("version introuvable dans l'historique") };
-        states::settle(&dir, rev)?;
+        // Un nom promet que la version reste : elle est relue avant.
+        match &now {
+            Some(bytes) => states::keep(&dir, rev, bytes, None, true)?,
+            None => states::read(&dir, rev).and_then(|_| states::settle(&dir, rev))?,
+        }
         append(&dir, &[Moment { at: crate::iso_now(), kind: Kind::Name, rev: rev.to_string(), label: name, text: m.at.clone(), ..Default::default() }], true)?;
         Ok(m.at.clone())
     })
@@ -648,7 +650,8 @@ pub fn name(path: &Path, rev: &str, at: &str, name: &str) -> Result<String> {
 
 /// Replie les versions finies depuis plus de `days` jours : elles gardent
 /// leur dernier état et le compte de leurs retouches. Ce que les piles, les
-/// versions reçues et les jalons citent ne part jamais.
+/// versions reçues et les jalons citent ne part jamais ; une version dont le
+/// dernier état manque garde ceux qui restent.
 fn fold(dir: &Path, j: &mut Journal, now: i64, days: i64) -> Result<()> {
     if behind(j) {
         import(dir, j)?;
@@ -657,6 +660,7 @@ fn fold(dir: &Path, j: &mut Journal, now: i64, days: i64) -> Result<()> {
     let log = read_log(dir);
     let names: Vec<Moment> = log.iter().filter(|m| m.kind == Kind::Name).cloned().collect();
     let v = View::of(log);
+    let kept = states::all(dir);
     let mut keep: HashSet<&str> = j.bases.iter().map(|b| b.revision.as_str()).chain(j.milestones.iter().map(|m| m.revision.as_str())).collect();
     keep.insert(&j.last);
     for s in j.undo.iter().chain(&j.redo) {
@@ -667,7 +671,7 @@ fn fold(dir: &Path, j: &mut Journal, now: i64, days: i64) -> Result<()> {
     for r in &v.runs {
         let (first, end) = (&v.moments[r.first], &v.moments[r.last]);
         keep.extend([end.rev.as_str(), first.from.as_str()]);
-        if r.first == r.last || seconds(&end.at) >= now - days * 24 * 3600 {
+        if r.first == r.last || seconds(&end.at) >= now - days * 24 * 3600 || !kept.contains(&end.rev) {
             keep.extend(v.moments[r.first..=r.last].iter().map(|m| m.rev.as_str()));
             out.extend_from_slice(&v.moments[r.first..=r.last]);
             continue;

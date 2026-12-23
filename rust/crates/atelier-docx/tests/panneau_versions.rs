@@ -298,6 +298,41 @@ fn un_etat_abime_ne_remplace_rien() {
     assert!(versions::copy_of(&path, &start.rev, &start.at).is_err());
 }
 
+/// Une coupure de courant emporte ce que le disque n'avait pas encore écrit.
+#[test]
+fn nommer_relit_la_version_et_refait_celle_du_document() {
+    let (_d, path) = temp_doc();
+    let first = mine(&path, insert("Un. "));
+    let last = mine(&path, insert("Deux. "));
+    let r = &rows(&path)[0];
+    let steps = trail::steps(&path, &r.rev, &r.at);
+    let recipe = |rev: &str| history::dir_for(&path).join("etats").join(format!("{rev}.json"));
+    for rev in [&first, &last] {
+        std::fs::write(recipe(rev), b"{\"v\":1,").unwrap();
+    }
+    assert!(trail::name(&path, &first, &steps[1].at, "Avant").unwrap_err().0.contains("abîmée"), "perdue : on ne la promet pas");
+    trail::name(&path, &last, &steps[0].at, "Après la panne").unwrap();
+    assert_eq!(history::state_bytes(&path, &last).unwrap(), std::fs::read(&path).unwrap());
+    assert_eq!(rows(&path)[0].name, "Après la panne");
+}
+
+#[test]
+fn un_document_pris_au_milieu_d_un_enregistrement_n_est_pas_une_version() {
+    let (_d, path) = temp_doc();
+    mine(&path, insert("Un. "));
+    let before = rows(&path).len();
+    let kept = || std::fs::read_dir(history::dir_for(&path).join("etats")).unwrap().count();
+    let states = kept();
+    let word = from_word(&path, "2.2 Glace");
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+    history::look(&path).unwrap();
+    assert_eq!((rows(&path).len(), kept()), (before, states));
+    std::fs::write(&path, &whole).unwrap();
+    history::look(&path).unwrap();
+    assert_eq!((rows(&path)[0].rev.as_str(), rows(&path).len()), (word.as_str(), before + 1));
+}
+
 // --------------------------------------------------------------- la copie
 
 #[test]
@@ -420,6 +455,23 @@ fn le_menage_replie_le_detail_et_garde_chaque_version() {
     let rev = s.revision().to_string();
     s.restore(&rev, (&r[1].rev, &r[1].at), "Thierry").unwrap();
     assert_eq!(on_disk(&path), last);
+}
+
+#[test]
+fn une_version_dont_le_dernier_etat_manque_garde_ceux_qui_restent() {
+    let _turn = tidying();
+    let (_d, path) = temp_doc();
+    mine(&path, insert("Un. "));
+    let middle = mine(&path, insert("Deux. "));
+    let last = mine(&path, insert("Trois. "));
+    std::fs::remove_file(history::dir_for(&path).join("etats").join(format!("{last}.json"))).unwrap();
+    from_word(&path, "2.2 Glace");
+    Session::open(&path).unwrap().sync().unwrap();
+    a_month_later(&path);
+    trail::tidy_all();
+    let r = rows(&path);
+    assert_eq!((r.len(), r[1].rev.as_str(), r[1].steps), (3, middle.as_str(), 2), "{r:?}");
+    assert!(history::state_bytes(&path, &middle).is_ok());
 }
 
 #[test]

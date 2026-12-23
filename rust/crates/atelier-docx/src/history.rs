@@ -238,9 +238,11 @@ pub(crate) fn arrive(path: &Path, bytes: &[u8], rev: &str, first: bool) -> Resul
     }
     let mut changed = catch_up(&dir, &mut j);
     if trail::last(&dir).is_none_or(|m| m.rev != rev) {
+        // Lu d'abord : un fichier pris au milieu d'un enregistrement n'est pas
+        // une version.
+        let docx = Docx::from_bytes(bytes.to_vec())?;
         states::keep(&dir, rev, bytes, None, true)?;
-        let moment = trail::outside(&dir, path, rev, &Docx::from_bytes(bytes.to_vec())?);
-        trail::append(&dir, &[moment], true)?;
+        trail::append(&dir, &[trail::outside(&dir, path, rev, &docx)], true)?;
     }
     if first && !j.bases.iter().any(|b| b.revision == rev) {
         j.bases.push(Base { revision: rev.to_string(), at: crate::iso_now(), bytes: bytes.len() as u64 });
