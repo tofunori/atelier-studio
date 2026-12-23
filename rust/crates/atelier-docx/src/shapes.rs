@@ -148,6 +148,13 @@ pub struct TextRun {
     pub color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// Crénage, ligatures, espacement : voir [`crate::model::Segment`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kern: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liga: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<f32>,
 }
 
 impl Shape {
@@ -1059,6 +1066,9 @@ fn run(r: Node, cx: &Cx, look: &Look, runs: &mut Vec<TextRun>, fields: &mut Vec<
         // L'encre ordinaire est noire sur un dessin.
         color: s.color.map(|c| if c == "auto" { "000000".into() } else { c }),
         highlight: s.highlight,
+        kern: s.kern,
+        liga: s.liga,
+        spacing: s.spacing,
     });
 }
 

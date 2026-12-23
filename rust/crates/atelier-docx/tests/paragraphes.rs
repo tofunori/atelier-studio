@@ -141,6 +141,54 @@ fn l_espace_retenu_entre_voisins_du_meme_style_se_lit_et_se_rend() {
     assert!(ppr(&d, 3).ends_with("<w:contextualSpacing/>") && look(&mut d, 3).held_after.is_none());
 }
 
+/// Comme un Word récent : crénage et ligatures demandés partout, un titre qui
+/// resserre ses lettres et ne crène qu'à partir de 14 points, un style qui
+/// retire tout, un style de caractère qui écarte.
+const LETTRES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:docDefaults><w:rPrDefault><w:rPr><w:kern w:val="2"/><w:sz w:val="24"/><w14:ligatures w14:val="standardContextual"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Titre"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:spacing w:val="-10"/><w:kern w:val="28"/><w:sz w:val="56"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Sans"><w:name w:val="Sans"/><w:basedOn w:val="Normal"/><w:rPr><w:kern w:val="0"/><w14:ligatures w14:val="none"/></w:rPr></w:style>
+<w:style w:type="character" w:styleId="Large"><w:name w:val="Large"/><w:rPr><w:spacing w:val="20"/></w:rPr></w:style>
+</w:styles>"#;
+
+#[test]
+fn les_lettres_se_serrent_ou_s_ecartent_comme_le_document_le_demande() {
+    let run = |rpr: &str, text: &str| format!("<w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r>");
+    let mixed = [
+        run("", "a"),
+        run("<w:kern w:val=\"0\"/>", "b"),
+        run("<w14:ligatures w14:val=\"none\"/>", "c"),
+        run("<w:spacing w:val=\"-6\"/>", "d"),
+        run("<w:rStyle w:val=\"Large\"/>", "e"),
+        run("<w:rStyle w:val=\"Large\"/><w:spacing w:val=\"0\"/><w:kern w:val=\"2\"/>", "f"),
+    ]
+    .concat();
+    let body = [para("", "Texte."), para(&style("Titre"), "Titre."), para(&style("Sans"), "Sans."), format!("<w:p>{mixed}</w:p>")];
+    let mut d = with_body_and(&body, &[("word/styles.xml", LETTRES)]);
+    let letters = |l: &Look| (l.kern, l.liga, l.spacing);
+    // Du document, puis du style.
+    assert_eq!(letters(&look(&mut d, 0)), (Some(1.0), true, None));
+    assert_eq!(letters(&look(&mut d, 1)), (Some(14.0), true, Some(-0.5)));
+    assert_eq!(letters(&look(&mut d, 2)), (None, false, None));
+    // Un passage ne dit que ce qui le distingue de son paragraphe.
+    let model = d.model().unwrap();
+    for p in &model.paragraphs[..3] {
+        assert!(p.segments.iter().all(|s| (s.kern, s.liga, s.spacing) == (None, None, None)), "{:?}", p.segments);
+    }
+    let said: Vec<_> = model.paragraphs[3].segments.iter().map(|s| (s.text.as_str(), s.kern, s.liga, s.spacing)).collect();
+    assert_eq!(
+        said,
+        [("a", None, None, None), ("b", Some(0.0), None, None), ("c", None, Some(false), None), ("d", None, None, Some(-0.3)), ("e", None, None, Some(1.0)), ("f", None, None, None)]
+    );
+
+    // Un document qui ne demande rien, comme ceux d'avant 2023 : rien.
+    let mut plain = doc(&[&para("", "Texte.")]);
+    assert_eq!(letters(&look(&mut plain, 0)), (None, false, None));
+    let said = serde_json::to_string(&plain.model().unwrap().paragraphs[0]).unwrap();
+    assert!(!said.contains("kern") && !said.contains("liga") && !said.contains("spacing"), "{said}");
+}
+
 #[test]
 fn en_suivi_un_reglage_se_refuse() {
     let own = r#"<w:spacing w:after="0"/><w:ind w:left="284"/>"#;

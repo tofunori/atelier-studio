@@ -38,6 +38,8 @@
 
 
 
+
+
   /** Place d'un objet hors du fil du texte, en points : `x` depuis le bord
    *  gauche de la colonne, `y` depuis le haut du paragraphe, espace avant
    *  compris (ou de la feuille, `page_y`). `gap` : le blanc gardé autour (haut,
@@ -95,6 +97,8 @@
 
 
   /** Apparence résolue par la base (styles de Word), en points. */
+
+
 
 
 
@@ -715,10 +719,10 @@
   }
 
   // ------------------------------------------------------------------ rendu
-  /** Texte d'un segment avec sa mise en forme (gras, italique…). */
-  function styled(s     )       {
+  /** Texte d'un segment avec sa mise en forme (gras, italique…) ; `look` : ce que donne son paragraphe. */
+  function styled(s     , look       = {})       {
     let inner       = document.createTextNode(s.text);
-    const wrap = (tag        , cls = "") => { const w = document.createElement(tag); if (cls) w.className = cls; w.appendChild(inner); inner = w; };
+    const wrap = (tag        , cls = "") => { const w = document.createElement(tag); if (cls) w.className = cls; w.appendChild(inner); inner = w; return w; };
     if (s.b) wrap("b");
     if (s.i) wrap("i");
     // Retirés là où le style du paragraphe les donne.
@@ -726,9 +730,27 @@
     if (s.i === false) wrap("span", "d-ni");
     if (s.u) wrap("u");
     if (s.strike) wrap("s");
-    if (s.sup) wrap("sup");
-    if (s.sub) wrap("sub");
+    if (s.sup) raise(wrap("sup"), s, look);
+    if (s.sub) raise(wrap("sub"), s, look, -0.14);
     return inner;
+  }
+  /** Exposant ou indice : 0,65 fois le corps, au demi-point près, comme Word le dessine. Sa ligne n'en grandit pas (docx_studio.css). */
+  function raise(el             , s     , look       = {}, by = 0.33) {
+    const size = s.size || look.size;
+    if (!size || !model .page) return;
+    el.style.fontSize = shU(Math.round(size * 1.3) / 2);
+    el.style.verticalAlign = shU(Math.round(size * by * 100) / 100);
+  }
+  /** Le document demande-t-il le crénage à cette taille ? */
+  const kerned = (from                    , size                    ) => !!from && (size ?? 10) >= from;
+  /** Les lettres se suivent comme chez Word : ni crénage ni ligature (docx_studio.css), sauf là où
+   *  le document les demande. `given` : ce que reçoit déjà le passage de son paragraphe. */
+  function dressLetters(st                     , l                                                                    , given       = {}) {
+    if (!model .page) return;
+    const kern = kerned(l.kern ?? given.kern, l.size ?? given.size);
+    if (kern !== kerned(given.kern, given.size)) st.fontKerning = kern ? "normal" : "none";
+    if (l.liga !== undefined && l.liga !== !!given.liga) st.fontVariantLigatures = l.liga ? "normal" : "none";
+    if (l.spacing !== undefined && l.spacing !== (given.spacing || 0)) st.letterSpacing = shU(l.spacing);
   }
   // ------------------------------------------------ numéros et puces
   // Le numéro d'un élément de liste (`Para.num`, compté par la base) se
@@ -736,13 +758,14 @@
   // curseur, ni la sélection, ni la lecture du texte ne rencontrent.
   const pen = document.createElement("canvas").getContext("2d") ;
   const inkWidths = new Map                ();
-  /** Largeur de `text` dans cette police (au sens de `canvas`), pour un corps de 1. */
+  /** Largeur de `text` dans cette police (au sens de `canvas`), pour un corps de 1, lettre à lettre : sans crénage. */
   function inkWidth(text        , face        )         {
     const key = `${face}|${text}`;
     let w = inkWidths.get(key);
     if (w === undefined) {
       pen.font = face;
-      w = pen.measureText(text).width / 100;
+      w = 0;
+      for (const [c] of text.matchAll(/.\uFE0E?/gsu)) w += pen.measureText(c).width / 100;
       if (inkWidths.size > 4000) inkWidths.clear();
       inkWidths.set(key, w);
     }
@@ -803,6 +826,7 @@
     if (l.i) st.fontStyle = "italic";
     if (l.caps) st.textTransform = "uppercase";
     if (l.color && l.color !== "000000") st.color = `#${l.color}`;
+    dressLetters(st, l);
     if (l.line_exact) st.lineHeight = shU(l.line_exact);
     else if (l.line_min) st.lineHeight = `max(1.15em, ${shU(l.line_min)})`;
     else if (l.line) st.lineHeight = String(1.15 * l.line);
@@ -816,9 +840,10 @@
     dressNum(el, t.num, l);
     for (const r of t.runs) {
       const span = document.createElement("span");
-      span.appendChild(styled(r       ));
+      span.appendChild(styled(r       , l));
       if (r.font) span.style.fontFamily = `"${r.font}", "Times New Roman", serif`;
       if (r.size) span.style.fontSize = shU(r.size);
+      dressLetters(span.style, r, l);
       if (r.color) span.style.color = `#${r.color}`;
       if (r.highlight && r.highlight !== "white" && r.highlight !== "black") span.style.backgroundColor = HIGHLIGHT[r.highlight] || `color-mix(in srgb, ${r.highlight} 40%, transparent)`;
       el.appendChild(span);
@@ -972,11 +997,12 @@
     return el;
   }
 
-  /** Police et taille posées sur un passage, par-dessus celles du style. */
+  /** Police, taille et lettres posées sur un passage, par-dessus celles du style (`look`). */
   let paperFace = "";
-  function dressFace(el             , s     ) {
+  function dressFace(el             , s     , look       ) {
     if (s.font) el.style.fontFamily = `"${s.font}", ${(paperFace ||= getComputedStyle(paper).fontFamily)}`;
     if (s.size) el.style.fontSize = model .page ? `calc(var(--pt) * ${s.size})` : `${s.size}pt`;
+    dressLetters(el.style, s, look);
   }
   const rgb = (hex        ) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
   /** Couleur franche : ni noir, ni gris, ni presque. */
@@ -1117,9 +1143,11 @@
           node.classList.add(label === "zotero-bibliographie" ? "flow" : "fld");
           if (s.cite) { node.classList.add("cite"); node.dataset.cite = s.cite; }
           if (label === "zotero-bibliographie") node.classList.add("bibl");
-          node.appendChild(styled(s));
+          node.appendChild(styled(s, p.look));
+          dressFace(node, s, p.look);
           dressInk(node, s);
         } else {
+          if (isNote) { dressFace(node, s, p.look); raise(node, s, p.look); }
           node.textContent = isNote && s.number ? String(s.number) : s.text || (label === "image" ? "[figure]" : label === "équation" ? "[équation]" : `[${label || "objet"}]`);
         }
         node.contentEditable = "false";
@@ -1132,8 +1160,8 @@
         } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : `Champ ${label}`) : (isNote ? (label === "note" ? "Note de bas de page" : "Note de fin") : s.media ? (s.alt || "Figure") : label);
       } else {
         node = document.createElement("span");
-        node.appendChild(styled(s));
-        dressFace(node, s);
+        node.appendChild(styled(s, p.look));
+        dressFace(node, s, p.look);
         dressInk(node, s);
         if (s.highlight && s.highlight !== "white" && s.highlight !== "black") node.style.backgroundColor = HIGHLIGHT[s.highlight] || `color-mix(in srgb, ${s.highlight} 40%, transparent)`;
       }
@@ -1196,7 +1224,7 @@
     if (!any) {
       el.appendChild(document.createElement("br"));
       // Vide, sa ligne (et le curseur) ont la police et la taille de sa marque.
-      if (p.mark) dressFace(el, p.mark);
+      if (p.mark) dressFace(el, p.mark, p.look);
     }
     // Images et dessins flottants : après le texte, dans l'ordre d'empilement de Word.
     for (const [node] of late.sort((a, b) => a[1] - b[1])) el.appendChild(node);
@@ -2140,6 +2168,7 @@
     if (l.i) st.fontStyle = "italic";
     if (l.caps) st.textTransform = "uppercase";
     if (l.color && l.color !== "000000") { el.classList.add("ink"); st.setProperty("--ink", `#${l.color}`); }
+    dressLetters(st, l);
     // Word compte une ligne simple à environ 1,15 fois la taille du corps.
     if (l.line_exact) st.lineHeight = u(l.line_exact);
     else if (l.line_min) st.lineHeight = `max(1.15em, ${u(l.line_min)})`;
@@ -4364,10 +4393,12 @@
   const segLen = (g     ) => (removedSeg(g) ? 0 : cp(g.text));
   const segsText = (segs       ) => segs.filter((g) => !removedSeg(g)).map((g) => g.text).join("");
   const FMT = ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight", "color"]         ;
+  /** Ce qui serre ou écarte les lettres : la barre n'en parle pas, la frappe le prolonge. */
+  const LETTERS = ["kern", "liga", "spacing"]         ;
   /** Mise en forme d'un segment, pour la frappe qui le prolonge. */
   function fmtOf(g             )      {
     const o      = { text: "", kind: "text" };
-    if (g) for (const k of FMT) if (g[k] !== undefined) (o         )[k] = g[k];
+    if (g) for (const k of [...FMT, ...LETTERS]) if (g[k] !== undefined) (o         )[k] = g[k];
     return o;
   }
   /** Le segment avec ces propriétés, dites comme la base les dira : gras,
@@ -4377,7 +4408,7 @@
   function dressed(g     , props        , look       = {})      {
     const n      = { ...g }, to = n         ;
     if (!props) return n;
-    if (props.plain) for (const k of FMT) if (!g.link || (k !== "u" && k !== "color")) delete to[k];
+    if (props.plain) for (const k of [...FMT, ...LETTERS]) if (!g.link || (k !== "u" && k !== "color")) delete to[k];
     for (const [k, v] of Object.entries(props)) {
       const said = k === "b" || k === "i" ? !!look[k] : k === "color" ? look.color || "auto" : false;
       const want = k === "b" || k === "i" ? !!v : k === "color" ? (v && v !== "auto" ? String(v).toUpperCase() : "auto") : v && v !== "none" ? v : false;

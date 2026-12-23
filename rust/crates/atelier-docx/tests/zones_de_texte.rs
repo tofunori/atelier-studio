@@ -100,6 +100,26 @@ fn le_modele_porte_les_zones_de_texte_posees_sur_la_figure() {
     assert!(svg.find("<image ").unwrap() < svg.find("Niveau initial").unwrap(), "les zones par-dessus la figure");
 }
 
+/// Dans une zone aussi, les lettres se serrent ou s'écartent comme le document
+/// le demande, et seulement là.
+#[test]
+fn les_lettres_d_une_zone_suivent_ce_que_dit_le_passage() {
+    let with = |rpr: &str| {
+        let doc = with_document(|doc| {
+            let one = text_box(0, 0, 2540000, 381000, 2, &["Niveau"]).replace("<w:r><w:t>Niveau", &format!("<w:r>{rpr}<w:t>Niveau"));
+            let at = doc.find("<w:r><w:drawing><wp:inline").expect("la figure de la fixture");
+            format!("{}{one}{}", &doc[..at], &doc[at..])
+        });
+        let mut doc = doc;
+        let model = doc.model().unwrap();
+        let shape = model.paragraphs.iter().flat_map(|p| &p.shapes).next().unwrap();
+        let run = &shape.parts[0].text[0].runs[0];
+        (run.text.clone(), run.kern, run.spacing)
+    };
+    assert_eq!(with(""), ("Niveau".into(), None, None));
+    assert_eq!(with("<w:rPr><w:spacing w:val=\"40\"/><w:kern w:val=\"16\"/></w:rPr>"), ("Niveau".into(), Some(8.0), Some(2.0)));
+}
+
 #[test]
 fn la_lecture_de_l_agent_donne_leur_texte() {
     let model = on_figure().model().unwrap();

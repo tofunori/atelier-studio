@@ -243,6 +243,12 @@ body.no-side .side{display:none}
 /* Page à l'échelle du document (format, marges, styles de Word) : --pt = un point. */
 #paper.pg{box-sizing:border-box;max-width:none;flex:none;font-size:calc(var(--pt) * 10);line-height:1.15}
 #paper.pg .d-p.lk{margin:0;min-height:0}
+/* Les lettres se suivent comme chez Word : ni crénage (« AV ») ni ligature (« fi »), sauf là où le document les demande (docx_studio.ts, dressLetters). */
+#paper.pg,#sheets,#lnums{font-kerning:none;font-variant-ligatures:none}
+/* Exposants et indices à la taille de Word ; ils ne font pas grandir leur ligne. */
+:is(#paper,#sheets) :is(sup,sub){font-size:.65em;line-height:0}
+:is(#paper,#sheets) sup{vertical-align:.51em}
+:is(#paper,#sheets) sub{vertical-align:-.22em}
 /* Morceaux de deux ou trois feuilles (docx_studio.ts, « mise en page par morceaux ») : seuls ceux qui entourent la vue se mettent en page ; les autres dorment à leur hauteur calculée. */
 .d-k{display:contents}
 #paper.pg>.d-k{display:flow-root;contain:style}
@@ -319,7 +325,7 @@ body.fig-drag :is(#figui,#selbar){visibility:hidden}
 #paper .d-trim{--edge:calc(100% - var(--pr,0px) + 1px);clip-path:polygon(-9999px -9999px,var(--edge) -9999px,var(--edge) calc(100% + 9999px),-9999px calc(100% + 9999px))}
 #paper .d-trim.d-lean{--edge:calc(100% - var(--pr,0px) + .15em)}
 /* Numéros et puces, devant le texte et hors du texte (docx_studio.ts, dressNum) : une case de `--nw`, jusqu'où commence le texte. Hauteur nulle : la ligne garde l'interligne du paragraphe. */
-.d-num::before{content:attr(data-num);display:inline-block;width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
+.d-num::before{content:attr(data-num);display:inline-block;width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-kerning:none;font-variant-ligatures:none;letter-spacing:normal;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
 body.v-final .d-num[data-read]::before{content:attr(data-read);width:var(--nw-read);margin-left:var(--nx-read,0)}
 body.v-original .d-num[data-orig]::before{content:attr(data-orig);width:var(--nw-orig);margin-left:var(--nx-orig,0)}
 body.v-revue .d-num:is(.mark-ins,.mark-del)::before{color:var(--rev-color)}
@@ -384,24 +390,26 @@ body.c-spot:not(.no-margin) .cmt:not(.on):not(.done){background:color-mix(in srg
 ::highlight(docx-held){background-color:color-mix(in srgb,var(--doc-sel) 30%,transparent)}
 /* ⌘ tenu (Ctrl hors du Mac) : un clic sur un lien l'ouvre. */
 body.d-follow #paper [data-link]{cursor:pointer}
-.chip{border-radius:6px;padding:0 4px;background:color-mix(in srgb,currentColor 7%,transparent);white-space:nowrap}
+.chip{--tint:color-mix(in srgb,currentColor 7%,transparent);border-radius:6px;padding:0 4px;background:var(--tint);white-space:nowrap}
 .chip.fld{white-space:inherit;-webkit-box-decoration-break:clone;box-decoration-break:clone}
-.chip[data-field="page"],.chip[data-field="numpages"],.chip[data-field="sectionpages"]{background:none;padding:0}
+/* Un champ ou un appel de note n'occupe que son texte, comme chez Word : sa pastille déborde sur les blancs voisins sans déplacer une lettre. */
+.chip:is(.fld,.note){padding:0;box-shadow:-3px 0 0 var(--tint),3px 0 0 var(--tint)}
+.chip:is([data-field="page"],[data-field="numpages"],[data-field="sectionpages"]){background:none;padding:0;box-shadow:none}
 .chip.flow{white-space:inherit;padding:0;border-radius:0;background:none}
 /* Citations Zotero vivantes : un clic les modifie ; la bibliographie s'actualise. */
 .chip.cite{cursor:pointer;transition:background-color 120ms ease-out,box-shadow 120ms ease-out}
-.chip.cite:hover{background:color-mix(in srgb,currentColor 11%,transparent)}
-.chip.cite.on{box-shadow:0 0 0 1.5px color-mix(in srgb,currentColor 28%,transparent)}
+.chip.cite:hover{--tint:color-mix(in srgb,currentColor 11%,transparent)}
+.chip.cite.on{--tint:color-mix(in srgb,currentColor 18%,transparent)}
 .chip.bibl{cursor:pointer;transition:background-color 120ms ease-out}
 .chip.bibl:hover{background:color-mix(in srgb,currentColor 5%,transparent)}
 .chip.obj{font:400 12px/1.5 var(--ui-font);color:var(--text-muted)}
-.chip.note{font-size:10px;vertical-align:super;padding:0 2px}
+.chip.note{font-size:.65em;line-height:0;vertical-align:.51em}
 /* Équations (KaTeX) : police, taille et encre de la page ; les symboles
    seuls gardent les fontes de KaTeX. Un clic ouvre l'équation sur place. */
 .chip.eq{padding:0;border-radius:6px;background:none;color:inherit;cursor:pointer;transition:background-color 120ms ease-out}
 .chip.eq:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
 .chip.eq.disp{display:block;width:fit-content;margin-inline:auto;text-align:center;white-space:normal}
-.chip.eq .katex{font-family:inherit;font-size:1.05em;line-height:1.2;color:inherit}
+.chip.eq .katex{font-family:inherit;font-size:1.05em;line-height:1.2;font-kerning:auto;font-variant-ligatures:normal;letter-spacing:normal;color:inherit}
 .chip.eq .katex .mathnormal{font-family:inherit;font-style:italic}
 .chip.eq .katex .mathrm{font-family:inherit}
 /* Des lettres qui se suivent sont des variables : ni ligature, ni crénage. */
@@ -434,7 +442,7 @@ body.v-original .chip.eq{cursor:default}
 body.v-original .chip.eq:hover{background:none}
 /* Zones de texte et formes dessinées dans Word : posées à leur place, en points du document, en lecture seule.
    Leurs couleurs (fond, trait, texte) sont celles du document, portées par le style de chaque pièce. */
-.d-sh{position:relative;display:inline-block;vertical-align:bottom;box-sizing:border-box;font:400 calc(var(--pt,1.3333px) * 10)/1.15 'Times New Roman',Georgia,'Iowan Old Style',serif;text-indent:0;text-align:left;text-transform:none;text-decoration:none;letter-spacing:normal;white-space:normal;cursor:default;user-select:none;-webkit-user-select:none}
+.d-sh{position:relative;display:inline-block;vertical-align:bottom;box-sizing:border-box;font:400 calc(var(--pt,1.3333px) * 10)/1.15 'Times New Roman',Georgia,'Iowan Old Style',serif;font-kerning:none;font-variant-ligatures:none;text-indent:0;text-align:left;text-transform:none;text-decoration:none;letter-spacing:normal;white-space:normal;cursor:default;user-select:none;-webkit-user-select:none}
 .d-sh.shf{position:absolute;display:block;pointer-events:none}
 #paper.pg .d-sh.shf,#sheets .d-sh.shf{z-index:1}
 #paper.pg .d-sh.shf.bh,#sheets .d-sh.shf.bh{z-index:-1}

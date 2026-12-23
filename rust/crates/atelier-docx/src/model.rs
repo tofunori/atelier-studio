@@ -173,6 +173,14 @@ pub struct Segment {
     /// paragraphe en couleur. Absent : celle du paragraphe.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Crénage, ligatures et espacement des caractères, là où ils ne sont pas
+    /// ceux du paragraphe (`Look`) ; un crénage de 0 est retiré.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kern: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liga: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<f32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<u32>,
     /// Appel de note : numéro affiché.
@@ -323,7 +331,7 @@ pub(crate) fn heading_levels(styles_xml: Option<&str>) -> HashMap<String, u8> {
 /// Un segment sans texte dans cette mise en forme, style de caractère
 /// compris, dans un paragraphe qui a l'apparence `look`.
 pub(crate) fn plain_seg(fmt: Fmt, look: &Look, styles: &Styles) -> Segment {
-    let Fmt { b, i, u, strike, sup, sub, font, size, highlight, color, style } = fmt;
+    let Fmt { b, i, u, strike, sup, sub, font, size, highlight, color, kern, liga, spacing, style } = fmt;
     let own = style.as_deref().map(|id| styles.character(id)).unwrap_or_default();
     let given = styles.given(look, &own);
     // Dit par le passage lui-même, ou retiré à ce que donne le paragraphe.
@@ -343,6 +351,9 @@ pub(crate) fn plain_seg(fmt: Fmt, look: &Look, styles: &Styles) -> Segment {
         size: size.map(|s| s as f32 / 2.0).or(own.size),
         highlight,
         color: color.or(own.color).filter(|c| c != "auto" || look.color.is_some()),
+        kern: kern.map(|k| k as f32 / 2.0).or(own.kern).filter(|k| *k != look.kern.unwrap_or(0.0)),
+        liga: liga.or(own.liga).filter(|on| *on != look.liga),
+        spacing: spacing.map(|s| s as f32 / 20.0).or(own.spacing).filter(|s| *s != look.spacing.unwrap_or(0.0)),
         ..Segment::default()
     }
 }

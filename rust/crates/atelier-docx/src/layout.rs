@@ -52,6 +52,16 @@ pub struct Look {
     /// Couleur `RRGGBB` du texte.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Crénage (« AV » resserré) : la taille, en points, à partir de laquelle
+    /// le document le demande. Absent : jamais, comme chez Word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kern: Option<f32>,
+    /// Ligatures (« fi » d'un seul tenant), seulement là où il les demande.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub liga: bool,
+    /// Espace ajouté après chaque caractère, en points ; négatif, il resserre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<f32>,
     /// Paragraphe exclu de la numérotation des lignes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_ln: bool,
@@ -118,6 +128,10 @@ pub(crate) struct Run {
     pub font: Option<String>,
     /// `RRGGBB`, ou `auto` : l'encre ordinaire, qui efface une couleur reçue.
     pub color: Option<String>,
+    /// Crénage à partir de cette taille ; 0 : retiré.
+    pub kern: Option<f32>,
+    pub liga: Option<bool>,
+    pub spacing: Option<f32>,
 }
 
 impl Run {
@@ -125,7 +139,7 @@ impl Run {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
-        take!(b, i, u, caps, size, font, color);
+        take!(b, i, u, caps, size, font, color, kern, liga, spacing);
     }
 
     /// La couleur, sauf l'encre ordinaire.
@@ -174,6 +188,9 @@ impl Partial {
             size: self.run.size,
             font: self.run.font.clone(),
             color: self.run.ink(),
+            kern: self.run.kern.filter(|k| *k > 0.0),
+            liga: self.run.liga == Some(true),
+            spacing: self.run.spacing.filter(|s| *s != 0.0),
             u: self.run.u == Some(true),
             no_ln: self.no_ln.unwrap_or(false),
             keep_next: self.keep_next.unwrap_or(false),
@@ -211,6 +228,24 @@ pub(crate) fn on(n: Option<Node>) -> Option<bool> {
 pub(crate) fn color_of(rpr: Node) -> Option<String> {
     let v = w_attr(w_child(rpr, "color")?, "val")?;
     if v == "auto" { Some(v.into()) } else { (v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit())).then(|| v.to_ascii_uppercase()) }
+}
+
+/// Crénage d'un `w:rPr` : la taille, en demi-points, à partir de laquelle il
+/// joue ; 0 : jamais.
+pub(crate) fn kern_of(rpr: Node) -> Option<u32> {
+    w_attr(w_child(rpr, "kern")?, "val")?.trim().parse().ok()
+}
+
+/// Un `w:rPr` demande-t-il les ligatures ordinaires (`w14:ligatures`) ?
+pub(crate) fn liga_of(rpr: Node) -> Option<bool> {
+    let n = rpr.children().find(|c| c.has_tag_name((xml::W14, "ligatures")))?;
+    let v = n.attribute((xml::W14, "val"))?;
+    Some(v == "all" || v.to_ascii_lowercase().contains("standard"))
+}
+
+/// Espacement des caractères d'un `w:rPr`, en vingtièmes de point.
+pub(crate) fn spacing_of(rpr: Node) -> Option<i32> {
+    w_attr(w_child(rpr, "spacing")?, "val")?.trim().parse().ok()
 }
 
 /// Polices du thème (`minorHAnsi`, `majorHAnsi`).
@@ -251,6 +286,9 @@ fn run_of(rpr: Option<Node>, theme: &Theme) -> Run {
         size: w_child(r, "sz").and_then(|n| w_attr(n, "val")).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 2.0),
         font,
         color: color_of(r),
+        kern: kern_of(r).map(|v| v as f32 / 2.0),
+        liga: liga_of(r),
+        spacing: spacing_of(r).map(|v| v as f32 / 20.0),
     }
 }
 
@@ -533,6 +571,9 @@ impl Styles {
             size: own.size.or(look.size),
             font: own.font.clone().or_else(|| look.font.clone()),
             color: own.color.clone().or_else(|| look.color.clone()),
+            kern: own.kern.or(look.kern),
+            liga: own.liga.or(Some(look.liga)),
+            spacing: own.spacing.or(look.spacing),
         }
     }
 
