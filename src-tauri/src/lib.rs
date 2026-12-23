@@ -16,6 +16,7 @@ mod cli {
 mod claude_connector;
 mod clipboard;
 mod dictation;
+mod essai;
 mod discussions;
 mod identity;
 mod inbox;
@@ -192,6 +193,7 @@ pub fn run() {
             inbox::install_services(app.handle());
             // Même raison : le clic sur une notification peut relancer l'app.
             notifications::install(app.handle());
+            essai::install(app.handle());
             macos_badge_permission::request_badge_authorization_native();
             // Connecteur Claude : lancé (ou remplacé par la nouvelle version)
             // à chaque démarrage, sans onglet Terminal.
@@ -225,6 +227,7 @@ pub fn run() {
             macos_badge_permission::request_badge_authorization,
             macos_badge_permission::set_badge_count,
             notifications::notification_send,
+            essai::essai_note,
             notifications::notification_take_click,
             sidecar::sidecar_port,
             browser::browser_show,
