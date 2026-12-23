@@ -34,6 +34,8 @@ beforeEach(() => {
   localStorage.setItem("atelier-studio.projects", JSON.stringify(["/science"]));
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+// Le premier essai du fichier paie le chargement de tous les morceaux de l'app :
+// sur une machine chargée, les 5 s d'office n'y suffisent pas.
 it("creates isolated discussions, preserves context through settings hydration and sends in their own workspace", async () => {
   renderUi(<App />); await settle(); const sock = FakeWS.last();
   await act(async () => { sock.open(); }); await settle();
@@ -70,7 +72,7 @@ it("creates isolated discussions, preserves context through settings hydration a
   const pinned = JSON.parse(localStorage.getItem("atelier-studio.pinnedTabs") ?? "{}");
   expect(pinned[second.projectRoot]?.[0]?.url).toContain("md_studio.html");
   expect(decodeURIComponent(pinned[second.projectRoot][0].url)).toContain(second.projectRoot + "/brouillon.md");
-});
+}, 20_000);
 
 it("migrates an idle legacy free chat without losing its native session", async () => {
   renderUi(<App />); await settle(); const sock = FakeWS.last();

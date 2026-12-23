@@ -2,7 +2,10 @@
 // `projectHistory` (rust/crates/atelier-runtime/src/project_history.rs),
 // regroupement par jour, libellés. Les textes vivent ICI, dans le chunk
 // paresseux de la surface, et non dans i18n.ts : l'entrée JS est pleine.
+import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
+import { clockText, dateLocale } from "../../lib/dateText";
+import { providerName } from "../../lib/providerName";
 
 export type HistoryRef =
   | { git: string }
@@ -47,7 +50,7 @@ export type HistoryFilter = "all" | "versions" | "agent" | "me" | "commits";
 
 export type HistoryText = { state: "text"; text: string } | { state: "missing" | "binary" | "large" };
 
-const FR = {
+const FR = french({
   title: "Historique",
   all: "Tout",
   versions: "Versions",
@@ -56,11 +59,11 @@ const FR = {
   commits: "Commits",
   filters: "Filtrer l’historique",
   allFiles: "Tous les fichiers",
-  compare: "Comparer…",
-  timeline: "Revenir au fil",
+  compare: "Comparer",
+  timeline: "Revenir à l’historique",
   saveVersion: "Enregistrer une version",
   versionName: "Nom de la version",
-  versionPlaceholder: "Envoyé à Christophe",
+  versionPlaceholder: "Envoyée à la revue",
   versionHelp: "Garde l’état de tout le projet tel qu’il est maintenant.",
   save: "Enregistrer",
   cancel: "Annuler",
@@ -70,7 +73,7 @@ const FR = {
   yourChanges: "Tes modifications",
   saves: (n: number) => `${n} sauvegarde${n > 1 ? "s" : ""}`,
   range: (a: string, b: string) => (a === b ? a : `${a} à ${b}`),
-  conversation: (title: string) => `conversation « ${title} »`,
+  conversation: (title: string) => `chat « ${title} »`,
   commit: "Commit",
   version: "Version",
   filesSincePrevious: (n: number) => `${n} fichier${n > 1 ? "s" : ""} depuis la précédente`,
@@ -80,8 +83,10 @@ const FR = {
   undoRestore: "Annuler cette restauration",
   compareNow: "Comparer avec maintenant",
   thisChange: "Voir ce changement",
-  openConversation: "Ouvrir la conversation",
+  openConversation: "Ouvrir le chat",
   openFile: "Ouvrir le fichier",
+  moreFiles: (n: number) => `${n} autre${n > 1 ? "s" : ""} fichier${n > 1 ? "s" : ""}`,
+  fileList: "Revenir aux fichiers",
   removeVersion: "Retirer cette version",
   restored: (path: string) => `${path} restauré. La restauration apparaît dans l’historique.`,
   restoreFailed: (error: string) => `Restauration impossible : ${error}`,
@@ -89,6 +94,7 @@ const FR = {
   versionFailed: (error: string) => `Version non enregistrée : ${error}`,
   loading: "Chargement de l’historique…",
   empty: "Aucun changement pour l’instant",
+  noMatch: "Aucun changement ne correspond",
   emptyHelp: "Les tours de l’agent qui modifient des fichiers, tes sauvegardes dans les éditeurs, les commits et les versions que tu nommes apparaîtront ici.",
   noProject: "Ouvre un projet pour voir son historique.",
   noRepo: "Ce projet n’est pas un dépôt Git : les versions nommées et la restauration ne sont pas disponibles.",
@@ -104,10 +110,9 @@ const FR = {
   now: "Maintenant",
   before: (title: string) => `Avant : ${title}`,
   compareEmpty: "Aucune différence entre ces deux moments.",
-  compareHint: "Choisis deux moments à comparer.",
   between: (n: number) => `${n} fichier${n > 1 ? "s" : ""} changé${n > 1 ? "s" : ""}`,
   agentLabel: "Agent",
-};
+});
 
 type Strings = typeof FR;
 
@@ -121,11 +126,11 @@ const EN: Strings = {
   commits: "Commits",
   filters: "Filter history",
   allFiles: "All files",
-  compare: "Compare…",
+  compare: "Compare",
   timeline: "Back to timeline",
   saveVersion: "Save version",
   versionName: "Version name",
-  versionPlaceholder: "Sent to supervisor",
+  versionPlaceholder: "Sent to the journal",
   versionHelp: "Keeps the whole project as it is now.",
   save: "Save",
   cancel: "Cancel",
@@ -135,7 +140,7 @@ const EN: Strings = {
   yourChanges: "Your changes",
   saves: (n: number) => `${n} save${n > 1 ? "s" : ""}`,
   range: (a: string, b: string) => (a === b ? a : `${a} to ${b}`),
-  conversation: (title: string) => `conversation “${title}”`,
+  conversation: (title: string) => `chat “${title}”`,
   commit: "Commit",
   version: "Version",
   filesSincePrevious: (n: number) => `${n} file${n > 1 ? "s" : ""} since the previous one`,
@@ -145,8 +150,10 @@ const EN: Strings = {
   undoRestore: "Undo this restore",
   compareNow: "Compare with now",
   thisChange: "Show this change",
-  openConversation: "Open conversation",
+  openConversation: "Open chat",
   openFile: "Open file",
+  moreFiles: (n: number) => `${n} more file${n > 1 ? "s" : ""}`,
+  fileList: "Back to files",
   removeVersion: "Remove this version",
   restored: (path: string) => `${path} restored. The restore appears in the history.`,
   restoreFailed: (error: string) => `Could not restore: ${error}`,
@@ -154,6 +161,7 @@ const EN: Strings = {
   versionFailed: (error: string) => `Version not saved: ${error}`,
   loading: "Loading history…",
   empty: "No changes yet",
+  noMatch: "No matching change",
   emptyHelp: "Agent turns that change files, your saves in the editors, commits and the versions you name will show up here.",
   noProject: "Open a project to see its history.",
   noRepo: "This project is not a Git repository: named versions and restore are unavailable.",
@@ -169,7 +177,6 @@ const EN: Strings = {
   now: "Now",
   before: (title: string) => `Before: ${title}`,
   compareEmpty: "No differences between these two moments.",
-  compareHint: "Pick two moments to compare.",
   between: (n: number) => `${n} file${n > 1 ? "s" : ""} changed`,
   agentLabel: "Agent",
 };
@@ -178,21 +185,13 @@ export function strings(): Strings {
   return getResolvedLanguage() === "en" ? EN : FR;
 }
 
-function locale() {
-  return getResolvedLanguage() === "en" ? "en-CA" : "fr-CA";
-}
-
 // Un formateur par locale et par forme : en construire un par ligne coûte cher.
 const formatters = new Map<string, Intl.DateTimeFormat>();
 function formatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${locale()}|${JSON.stringify(options)}`;
+  const key = `${dateLocale()}|${JSON.stringify(options)}`;
   let found = formatters.get(key);
-  if (!found) { found = new Intl.DateTimeFormat(locale(), options); formatters.set(key, found); }
+  if (!found) { found = new Intl.DateTimeFormat(dateLocale(), options); formatters.set(key, found); }
   return found;
-}
-
-export function formatTime(ts: number): string {
-  return formatter({ hour: "2-digit", minute: "2-digit" }).format(new Date(ts));
 }
 
 function dayKey(ts: number) {
@@ -246,13 +245,6 @@ export function historyPaths(entries: HistoryEntry[]): string[] {
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([path]) => path);
 }
 
-export function providerName(provider?: string | null): string {
-  const p = (provider ?? "").trim();
-  if (!p) return strings().agentLabel;
-  const known: Record<string, string> = { claude: "Claude", codex: "Codex", grok: "Grok", opencode: "OpenCode", kimi: "Kimi", antigravity: "Antigravity" };
-  return known[p.toLowerCase()] ?? p.charAt(0).toUpperCase() + p.slice(1);
-}
-
 export function entryTitle(entry: HistoryEntry): string {
   const s = strings();
   if (entry.kind === "edit") return s.yourChanges;
@@ -279,11 +271,11 @@ export function entryMeta(entry: HistoryEntry): string {
   const s = strings();
   switch (entry.kind) {
     case "turn":
-      return [providerName(entry.provider), entry.threadTitle ? s.conversation(entry.threadTitle) : "", fileNames(entry.files)]
+      return [entry.provider ? providerName(entry.provider) : s.agentLabel, entry.threadTitle ? s.conversation(entry.threadTitle) : "", fileNames(entry.files)]
         .filter(Boolean).join(" · ");
     case "edit":
       return [fileNames(entry.files),
-        `${s.saves(entry.saves ?? 0)}, ${s.range(formatTime(entry.start ?? entry.ts), formatTime(entry.ts))}`].join(" · ");
+        `${s.saves(entry.saves ?? 0)}, ${s.range(clockText(entry.start ?? entry.ts), clockText(entry.ts))}`].join(" · ");
     case "commit":
       return [`${s.commit} ${entry.shortSha ?? ""}`.trim(), s.files(entry.files.length)].join(" · ");
     case "version":
@@ -295,7 +287,7 @@ export function entryMeta(entry: HistoryEntry): string {
 
 /** Libellé court d'un moment, pour les menus De / À et la restauration. */
 export function momentLabel(entry: HistoryEntry): string {
-  const when = `${dayLabel(entry.ts)} ${formatTime(entry.ts)}`;
+  const when = `${dayLabel(entry.ts)} ${clockText(entry.ts)}`;
   const s = strings();
   if (entry.kind === "version") return `${entry.title} · ${when}`;
   if (entry.kind === "commit") return `${entry.title} · ${entry.shortSha ?? ""}`;
@@ -317,5 +309,5 @@ export function restoreTarget(entry: HistoryEntry, file: HistoryFile): HistoryRe
 }
 
 export function restoreLabel(entry: HistoryEntry): string {
-  return `${entryTitle(entry)}, ${dayLabel(entry.ts).toLowerCase()} ${formatTime(entry.ts)}`;
+  return `${entryTitle(entry)}, ${dayLabel(entry.ts).toLowerCase()} ${clockText(entry.ts)}`;
 }

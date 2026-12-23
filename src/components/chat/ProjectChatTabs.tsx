@@ -101,14 +101,14 @@ export function ProjectChatTabs(p: {
         variant="ghost"
         className="project-chat-tab"
         aria-current={chat.id === p.activeId ? "page" : undefined}
-        aria-label={`${title}${isUnread ? ` — ${unreadLabel}` : ""}`}
+        aria-label={`${title}${isUnread ? ` · ${unreadLabel}` : ""}`}
         title={isUnread ? unreadLabel : undefined}
         onClick={() => p.onSelect(chat.id)}
         // double-clic = renommer sur place, comme un onglet de document
         onDoubleClick={rename ? () => setEditing(chat.id) : undefined}
       >{pinned && <PinIcon size={12} className="project-chat-pin" fill="currentColor" />}<span className="project-chat-tab-label">{title}</span>{isUnread && <span className="project-chat-tab-unread" aria-hidden="true" />}</Button>}
       {p.controls && !pinned && editing !== chat.id && <IconButton size="s" className="project-chat-tab-close document-tab-close"
-        label={`${t("action.close-tab")} — ${title}`}
+        label={`${t("action.close-tab")} · ${title}`}
         onClick={() => p.controls!.onClose([chat.id])}><X size={12} aria-hidden="true" /></IconButton>}
         </>;
         return LoadedTabMenu && menuReady && (p.controls || p.actions)

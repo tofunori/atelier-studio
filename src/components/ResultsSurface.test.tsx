@@ -117,7 +117,7 @@ describe("ResultsSurface", () => {
     const row = rowOf("figures/fig3_regional_years.png").closest(".res-row") as HTMLElement;
     expect(within(row).getByText("v5")).toBeTruthy();
     expect(within(row).getByText("fig3_regional.py")).toBeTruthy();
-    expect(within(row).getByText("9 nov. 11:40")).toBeTruthy();
+    expect(within(row).getByText("9 nov. 11 h 40")).toBeTruthy();
     expect(within(row).getByText("périmé")).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Retirer l’étoile" }).getAttribute("aria-pressed")).toBe("true");
     expect(within(rowOf("tables/tendances_regions.csv")).getByText("cellule 29")).toBeTruthy();
@@ -140,9 +140,9 @@ describe("ResultsSurface", () => {
     fireEvent.click(within(filters).getByRole("radio", { name: "Tout" }));
     expect(rowNames()).toHaveLength(3);
 
-    fireEvent.change(screen.getByRole("searchbox", { name: "Chercher" }), { target: { value: "tectonic" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Rechercher…" }), { target: { value: "tectonic" } });
     expect(rowNames()).toEqual(["main.pdf"]);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Chercher" }), { target: { value: "zzz" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Rechercher…" }), { target: { value: "zzz" } });
     expect(screen.getByText("Aucun résultat ne correspond.")).toBeTruthy();
   });
 
@@ -167,9 +167,9 @@ describe("ResultsSurface", () => {
     reply({ type: "projectResultDetail", projectRoot: ROOT, requestId: request.requestId, path: fig3.path, result: fig3Detail });
 
     const detail = document.querySelector(".res-detail") as HTMLElement;
-    expect(within(detail).getByText("v5 · 9 nov. " + year + " à 11:40 · PNG 2400 × 1500 · 212 Ko")).toBeTruthy();
-    expect(within(detail).getByRole("status").textContent)
-      .toBe("Périmé. panel_bayes_JJA.parquet a changé le 9 nov. à 13:10, après cette version.");
+    expect(within(detail).getByText("v5 · 9 nov. " + year + " à 11 h 40 · PNG 2400 × 1500 · 212 Ko")).toBeTruthy();
+    expect(within(detail).getByRole("status"))
+      .toHaveTextContent("Périmé. panel_bayes_JJA.parquet a changé le 9 nov. à 13 h 10, après cette version.");
 
     // recette
     expect(within(detail).getByText("analysis/fig3_regional.py")).toBeTruthy();

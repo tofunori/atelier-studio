@@ -1,0 +1,123 @@
+/* La colonne de gauche d'une surface (SurfaceRail.tsx). Elle prend un quart du
+   volet, entre deux bornes : un nom long se lit dès qu'il y a la place. */
+.surface-rail {
+  flex: none;
+  width: clamp(200px, 24cqi, 264px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding: var(--sp-2);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.surface-rail ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.surface-rail ul ul { margin-top: 2px; }
+
+.surface-rail-item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 var(--sp-2) 0 calc(var(--sp-2) + var(--rail-depth, 0) * var(--sp-3));
+  border-radius: var(--r-s);
+  color: var(--text-secondary);
+  font-size: var(--fs-m);
+  text-align: left;
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+.surface-rail-item > svg { flex: none; width: 14px; height: 14px; color: var(--text-muted); }
+.surface-rail-item:hover { background: var(--surface-hover); }
+.surface-rail-item:is(:hover, [aria-current="true"]) { color: var(--text-primary); }
+.surface-rail-item.drop { background: var(--drop-fill); box-shadow: var(--drop-ring); }
+.surface-rail-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.surface-rail-n { flex: none; color: var(--text-muted); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+
+/* Un dossier qui en contient d'autres : son chevron se pose sur son icône, sous
+   le pointeur ou au clavier. Replié, le chevron reste, sans quoi rien ne dirait
+   qu'il y a quelque chose dedans. */
+.surface-rail-row { position: relative; }
+
+.surface-rail-fold.ui-iconbtn {
+  position: absolute;
+  z-index: 1;
+  top: 4px;
+  left: calc(5px + var(--rail-depth, 0) * var(--sp-3));
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+}
+
+.surface-rail-fold svg { width: 12px; height: 12px; transition: transform var(--motion-fast) var(--ease-out); }
+.surface-rail-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+.surface-rail-row:is(:hover, [data-folded]) > .surface-rail-fold, .surface-rail-fold:focus-visible { opacity: 1; }
+.surface-rail-row:is(:hover, [data-folded]) > .surface-rail-item > svg,
+.surface-rail-fold:focus-visible + .surface-rail-item > svg { visibility: hidden; }
+
+.surface-rail-title {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  margin-top: var(--sp-2);
+  padding-left: var(--sp-2);
+  color: var(--eyebrow-color);
+  font-size: var(--eyebrow-size);
+  font-weight: var(--eyebrow-weight);
+  letter-spacing: var(--eyebrow-tracking);
+}
+
+.surface-rail-title svg { width: 14px; height: 14px; }
+
+/* ---- repliée dans la barre ------------------------------------------------ */
+.doc-bar .surface-rail-where { display: none; min-width: 0; flex: 0 1 auto; }
+.surface-rail-where .ui-btn-label { min-width: 0; }
+.surface-rail-where .surface-rail-choice { max-width: 160px; }
+
+.surface-rail-choice {
+  min-width: 0;
+  overflow: hidden;
+  padding-left: calc(var(--rail-depth, 0) * var(--sp-3));
+  text-overflow: ellipsis;
+}
+
+.surface-rail-choice-n {
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--sp-3);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Colonne masquée à la main, ou volet étroit : le menu prend le relais. */
+[data-rail="off"] .surface-rail { display: none; }
+[data-rail="off"] .doc-bar .surface-rail-where { display: inline-flex; }
+
+@container pane (max-width: 640px) {
+  .surface-rail { display: none; }
+  .doc-bar .surface-rail-where { display: inline-flex; }
+  .doc-bar .surface-rail-toggle { display: none; }
+}
+
+@container pane (max-width: 460px) {
+  .doc-bar .surface-rail-where { flex: none; }
+  .surface-rail-where .surface-rail-choice { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surface-rail-item, .surface-rail-fold svg { transition: none; }
+}

@@ -1873,15 +1873,15 @@ test('docx: le bouton Commentaires ferme la marge, le choix tient au rechargemen
   await expect(body).not.toHaveClass(/lane-over/);
 });
 
-for (const late of [false, true]) test(`docx: dans l'app, le bouton Commentaires élargit le panneau de la place de la marge et le rend en la fermant${late ? ', même quand les feuilles tardent' : ''}`, async ({page, project}) => {
-  // Document puis images en retard : la place se demande avant que la page soit coupée en feuilles.
-  if (late) {
-    await page.route('**/docx/model?*', async (route) => { await new Promise((r) => setTimeout(r, 400)); await route.continue(); });
-    await page.addInitScript(() => {
-      const frame = window.requestAnimationFrame;
-      window.requestAnimationFrame = (run) => frame(() => window.setTimeout(() => run(performance.now()), 60));
-    });
-  }
+test('docx: dans l\'app, le bouton Commentaires élargit le panneau de la place de la marge et le rend en la fermant', async ({page, project}) => {
+  // L'image qui coupe les feuilles arrive toujours après la demande de place :
+  // l'ordre où la page, encore sans barre de défilement, demandait 6 px de
+  // moins et s'ouvrait à 84 %.
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => cb.name === 'runLines' ? -setTimeout(() => raf(cb), 60) : raf(cb);
+    window.cancelAnimationFrame = (id) => { if (id < 0) clearTimeout(-id); else caf(id); };
+  });
   // L'hôte joue le rôle de l'app : il élargit l'iframe de ce qu'elle demande.
   const src = `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(project.doc)}`;
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
@@ -1993,6 +1993,11 @@ test('docx: dans l\'app, un seul panneau : Plan et Commentaires suivent la surfa
   expect(await page.evaluate(() => (window as unknown as {got: {type: string}[]}).got.some((m) => m.type === 'atelier-docs-panel-count'))).toBe(true);
   await tell(false, 'plan');
   await expect(body).toHaveClass(/\bno-side\b/);
+  // Volet étroit : le panneau se pose sur le document, qui garde sa largeur.
+  await page.locator('#f').evaluate((f: HTMLIFrameElement) => { f.style.width = '520px'; });
+  await tell(true, 'plan');
+  await expect(body).not.toHaveClass(/\bno-side\b/);
+  await expect.poll(async () => (await frame.locator('.main').boundingBox())!.width).toBe(520);
 });
 
 // ---------------------------------------------------------------- tri des suivis

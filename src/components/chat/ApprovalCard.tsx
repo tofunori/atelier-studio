@@ -17,27 +17,15 @@ import type { InteractionEvent } from "./HarnessInteraction";
 import { sendInteractionAnswer } from "./interactionAnswer";
 import { commandLines } from "./commandLines";
 import { AgentProse } from "./md";
+import { EDIT, homePaths, requestTitle, RUN } from "../../lib/requestText";
+import { approvalWords, quoted, withoutYes } from "./approvalWords";
+import "./ApprovalCard.css";
 
 import { BanIcon, ChevronDownIcon, ChevronUpIcon, InfoIcon, PencilIcon, ShieldCheckIcon, SquareTerminalIcon } from "lucide-react";
 const AtelierDiffView = lazy(() => import("../AtelierDiffView"));
 
 type Kind = "allow_once" | "allow_always" | "reject_once" | "reject_always";
 type Opt = { key: string; label: string; kind: Kind; stop: boolean; respond: (message?: string) => InteractionResponse };
-
-const RUN = "Exécution de commande";
-const EDIT = "Modification de fichiers";
-const PLAN = "Plan prêt à exécuter";
-
-/** « Oui, et ne plus demander pour … » → « Ne plus demander pour … » (le
- *  bouton dit déjà « Autoriser »). */
-const sansOui = (label: string, upper = true) => {
-  const m = /^Oui, et (.)/.exec(label);
-  if (!m) return label;
-  return (upper ? m[1].toUpperCase() : m[1]) + label.slice(m[0].length);
-};
-
-/** Chemins personnels raccourcis : /Users/nom/… → ~/… (affichage seulement). */
-const home = (s: string) => s.replace(/(?<![\w.~/-])\/(?:Users|home)\/[^/\s'"]+(?=[/\s'"]|$)/g, "~");
 
 const Icon = ({ title }: { title: string }) => (
   title === RUN ? <SquareTerminalIcon className="appr-ico" size={14} /> : title === EDIT ? <PencilIcon className="appr-ico" size={14} /> : <ShieldCheckIcon className="appr-ico" size={14} />
@@ -91,6 +79,17 @@ const isReject = (o: Opt) => o.kind === "reject_once" || o.kind === "reject_alwa
 
 type Done = { key: string; message?: string };
 
+/** Le serveur garde les 80 premiers caractères du choix. */
+const kept = (o: Opt) => o.label.slice(0, 80);
+
+/** Ce qui suit le choix dans le résumé : une consigne entre guillemets, un
+ *  tour arrêté ; jamais ce que le verdict dit déjà. */
+const said = (part: string) => {
+  if (/^(autorisé une fois|refusé)$/i.test(part)) return "";
+  const message = /^« (.*) »$/.exec(part)?.[1];
+  return message != null ? quoted(message) : approvalWords(part);
+};
+
 /** Verdict d'une carte répondue : autorisée ou non, et ce qui mérite d'être
  *  gardé (règle retenue, consigne, tour arrêté) — jamais une redite. */
 function verdictOf(e: InteractionEvent, opts: Opt[], done: Done | null) {
@@ -100,18 +99,15 @@ function verdictOf(e: InteractionEvent, opts: Opt[], done: Done | null) {
   const summary = local ? "" : e.answerSummary ?? "";
   const picked = local ? opts.find((o) => o.key === local.key)
     : e.state === "answered"
-      ? opts.filter((o) => summary.startsWith(o.label)).sort((a, b) => b.label.length - a.label.length)[0]
+      ? opts.filter((o) => summary.startsWith(kept(o))).sort((a, b) => b.label.length - a.label.length)[0]
       : undefined;
   const allowed = local || e.state === "answered"
     ? picked ? !isReject(picked) : /^(autoris|toujours|oui|allow)/i.test(summary)
     : false;
-  const rest = local ? (local.message ? `« ${local.message} »` : "")
-    : picked ? summary.slice(picked.label.length).replace(/^ · /, "") : summary;
+  const rest = local ? (local.message ? quoted(local.message) : "")
+    : (picked ? summary.slice(kept(picked).length) : summary).split(" · ").map(said).filter(Boolean).join(" · ");
   const plain = !picked || picked === primary || picked === firstReject || picked.stop;
-  const sub = [
-    picked && !plain ? sansOui(picked.label, false) : "",
-    /^(autorisé une fois|refusé)$/i.test(rest) ? "" : rest,
-  ].filter(Boolean).join(" · ");
+  const sub = [picked && !plain ? withoutYes(picked.label, false) : "", rest].filter(Boolean).join(" · ");
   const what = e.title === RUN ? "cmd" : e.title === EDIT ? "edit" : "req";
   const label = e.state === "expired" ? t("interaction.expired-title")
     : t(`interaction.${what}-${allowed ? "allowed" : "denied"}` as Parameters<typeof t>[0]);
@@ -144,8 +140,6 @@ function DoneLine({ e, lines, verdict }: { e: InteractionEvent; lines: string[];
 function CommandHead({ e, detail, lines }: { e: InteractionEvent; detail: string; lines: string[] }) {
   const [open, setOpen] = useState(false);
   const long = lines.length > 1 || detail.length > 72;
-  const title = e.title === RUN ? t("interaction.run") : e.title === EDIT ? t("interaction.edit")
-    : e.title === PLAN ? t("interaction.title-plan") : e.title;
   const command = long ? (
     <RowButton className="appr-cmd" aria-expanded={open} aria-label={t("interaction.show-command")} onClick={() => setOpen(!open)}>
       <code>{open ? "" : detail.replace(/\s*\n\s*/g, " ")}</code>
@@ -156,7 +150,7 @@ function CommandHead({ e, detail, lines }: { e: InteractionEvent; detail: string
     <>
       <div className="appr-l1">
         <Icon title={e.title} />
-        <span className="appr-title">{title}</span>
+        <span className="appr-title">{requestTitle(e.title)}</span>
         {detail ? command : null}
       </div>
       {open && long ? <CommandBlock lines={lines} /> : null}
@@ -176,7 +170,7 @@ function Context({ e }: { e: InteractionEvent }) {
       ) : null}
       {e.preview ? (
         <div className="int-preview">
-          <Suspense fallback={<span className="muted">{t("common.loading")}</span>}>
+          <Suspense fallback={<span className="muted">{t("action.loading")}</span>}>
             <AtelierDiffView before={e.preview.oldText} after={e.preview.newText} path={e.preview.path} compact />
           </Suspense>
         </div>
@@ -206,9 +200,9 @@ function Actions({ e, opts, run, onConsigne }: {
     separatorBefore,
   });
   const denyItems: LazyDropdownMenuItem[] = [
-    ...rejects.filter((o) => !o.stop).map((o) => item(o, o.label)),
+    ...rejects.filter((o) => !o.stop).map((o) => item(o, approvalWords(o.label))),
     ...(onConsigne ? [{ key: "consigne", label: t("interaction.feedback-open"), onSelect: onConsigne }] : []),
-    ...rejects.filter((o) => o.stop).map((o, index) => item(o, o.label, index === 0)),
+    ...rejects.filter((o) => o.stop).map((o, index) => item(o, approvalWords(o.label), index === 0)),
   ];
   return (
     <span className="appr-actions">
@@ -228,8 +222,8 @@ function Actions({ e, opts, run, onConsigne }: {
       ) : null}
       {primary ? (
         <span className="appr-split">
-          <Button variant="primary" className="appr-allow" aria-label={primary.label} onClick={() => run(primary)}>
-            {e.choices?.length ? sansOui(primary.label) : t("interaction.allow")}<kbd aria-hidden="true">{keyOf(primary)}</kbd>
+          <Button variant="primary" className="appr-allow" aria-label={approvalWords(primary.label)} onClick={() => run(primary)}>
+            {e.choices?.length ? withoutYes(primary.label) : t("interaction.allow")}<kbd aria-hidden="true">{keyOf(primary)}</kbd>
           </Button>
           {allows.length ? (
             <LazyDropdownMenu
@@ -237,7 +231,7 @@ function Actions({ e, opts, run, onConsigne }: {
               onOpenChange={(next) => setMenu(next ? "allow" : "")}
               align="end"
               label={t("interaction.more-allow")}
-              items={allows.map((o) => item(o, sansOui(o.label)))}
+              items={allows.map((o) => item(o, withoutYes(o.label)))}
               trigger={(
                 <Button variant="primary" className="appr-allow-more" aria-label={t("interaction.more-allow")} aria-haspopup="menu">
                   <Chevron />
@@ -312,7 +306,7 @@ export default function ApprovalCard({ event: e, threadId }: { event: Interactio
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const detail = home(e.detail ?? "");
+  const detail = homePaths(e.detail ?? "");
   const lines = e.title === RUN ? commandLines(detail) : detail ? [detail] : [];
   if (final) return <DoneLine e={e} lines={lines} verdict={verdictOf(e, opts, done)} />;
 

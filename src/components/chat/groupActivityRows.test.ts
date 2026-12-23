@@ -49,9 +49,9 @@ describe('groupActivityRows', () => {
     ]);
     expect(result[0].type === 'actions' && result[0].actions[1]).toMatchObject({ status: 'failed', exitCode: 1 });
   });
-  it('does not swallow pending permissions', () => {
-    const permission = event({ kind: 'permission', toolName: 'Bash', requestId: 'approval', answered: null, input: {} }, 1);
-    expect(groupActivityRows([tools('Read', 0), permission, tools('Read', 2)])[1]).toBe(permission);
+  it('does not swallow pending approvals', () => {
+    const approval = event({ kind: 'interaction', interactionType: 'approval', title: 'Exécution de commande', requestId: 'approval', state: 'pending' }, 1);
+    expect(groupActivityRows([tools('Read', 0), approval, tools('Read', 2)])[1]).toBe(approval);
   });
   it('keeps an agent-first batch stable as its source group grows', () => {
     const first = { ...tools('spawn_agent', 0), type: 'agents' as const, key: 'agents:first:first' };

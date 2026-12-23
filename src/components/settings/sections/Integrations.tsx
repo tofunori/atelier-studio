@@ -5,8 +5,9 @@
 //
 // Contrairement aux autres sections (réglages locaux enregistrés à chaque
 // frappe), celle-ci écrit un fichier CÔTÉ SERVEUR que celui-ci valide : un
-// brouillon local, un seul bouton Enregistrer qui envoie `saveIntegrations`
-// avec la configuration entière, et le refus éventuel affiché tel quel. La
+// brouillon local, et une barre au bas de la page dès qu'il diffère de ce qui
+// est en vigueur. Enregistrer envoie `saveIntegrations` avec la configuration
+// entière ; le refus éventuel s'affiche tel quel, dans la même barre. La
 // réponse (message `integrations`) arrive par le store lib/integrations.
 import { useEffect, useRef, useState } from "react";
 import { Group, Row } from "../primitives";
@@ -16,12 +17,13 @@ import {
   requestIntegrations,
   saveIntegrations,
   useIntegrations,
-  type ClusterTarget,
   type IntegrationsConfig,
   type IntegrationsEffective,
+  type ServiceId,
 } from "../../../lib/integrations";
 import { Button, InlineNotice, Select, StatusBadge } from "../../ui";
 import { Input } from "../../shadcn/input";
+import "./Integrations.css";
 
 type GbrainMode = "off" | "local" | "ssh";
 
@@ -84,9 +86,16 @@ export function configFromDraft(draft: IntegrationsDraft): IntegrationsConfig {
 
 const SAVE_TIMEOUT_MS = 10_000;
 
-function clusterDesc(target: ClusterTarget | null) {
-  if (!target) return "";
-  return target.gateway ? `${target.gateway} → ${target.host}` : target.host;
+function serviceName(id: ServiceId) {
+  switch (id) {
+    case "ragdoc": return "Ragdoc";
+    case "nas": return t("calculs.host-nas");
+    case "narval": return "Narval";
+    case "rorqual": return "Rorqual";
+    case "crossref": return "Crossref";
+    case "zotero": return "Zotero";
+    default: return "gbrain";
+  }
 }
 
 function zoteroSourceLabel(source: IntegrationsEffective["zoteroSource"]) {
@@ -96,14 +105,6 @@ function zoteroSourceLabel(source: IntegrationsEffective["zoteroSource"]) {
     case "zotero-prefs": return t("settings.integrations-zotero-source-prefs");
     default: return t("settings.integrations-zotero-source-default");
   }
-}
-
-function ActiveBadge({ on }: { on: boolean }) {
-  return (
-    <StatusBadge status={on ? "success" : "neutral"}>
-      {on ? t("settings.integrations-active") : t("settings.integrations-inactive")}
-    </StatusBadge>
-  );
 }
 
 export default function Integrations(p: SectionProps) {
@@ -171,7 +172,7 @@ export default function Integrations(p: SectionProps) {
 
   // `label` = nom accessible : préfixé du service quand l'intitulé de rangée
   // (« Hôte SSH ») se répète d'un groupe à l'autre.
-  const text = (key: keyof IntegrationsDraft, label: string, placeholder?: string) => (
+  const text = (key: keyof IntegrationsDraft, label: string) => (
     <Input
       className="set-text"
       aria-label={label}
@@ -179,18 +180,15 @@ export default function Integrations(p: SectionProps) {
       autoCapitalize="none"
       autoCorrect="off"
       value={draft[key] as string}
-      placeholder={placeholder}
       onChange={(e) => edit({ [key]: e.target.value } as Partial<IntegrationsDraft>)}
     />
   );
 
-  const gbrainDesc = eff.gbrain === "ssh"
-    ? [t("settings.integrations-gbrain-ssh"), str(integ.config.gbrain?.sshHost)].filter(Boolean).join(" · ")
-    : eff.gbrain === "local" ? t("settings.integrations-gbrain-local") : "";
-  const zoteroStatus = t("settings.integrations-zotero-status", {
-    path: eff.zoteroDir,
-    source: zoteroSourceLabel(eff.zoteroSource),
-  });
+  function revert() {
+    touched.current = false;
+    setRefusal(null);
+    setDraft(draftFromConfig(integ.config));
+  }
 
   return (
     <>
@@ -203,34 +201,11 @@ export default function Integrations(p: SectionProps) {
         </InlineNotice>
       )}
 
-      {/* Ce qui s'applique VRAIMENT (fichier + variables d'environnement +
-          détection) — pas le brouillon ci-dessous. */}
-      <Group label={t("settings.integrations-status")}>
-        <Row title="Ragdoc" desc={eff.ragdoc && integ.config.ragdoc
-          ? `${integ.config.ragdoc.host}:${integ.config.ragdoc.root}` : undefined}>
-          <ActiveBadge on={eff.ragdoc} />
-        </Row>
-        <Row title="gbrain" desc={gbrainDesc || undefined}>
-          <ActiveBadge on={eff.gbrain !== null} />
-        </Row>
-        <Row title={t("calculs.host-nas")} desc={eff.nasHost ?? undefined}>
-          <ActiveBadge on={Boolean(eff.nasHost)} />
-        </Row>
-        <Row title="Narval" desc={clusterDesc(eff.clusters.narval) || undefined}>
-          <ActiveBadge on={Boolean(eff.clusters.narval)} />
-        </Row>
-        <Row title="Rorqual" desc={clusterDesc(eff.clusters.rorqual) || undefined}>
-          <ActiveBadge on={Boolean(eff.clusters.rorqual)} />
-        </Row>
-        <Row title="Crossref">
-          <ActiveBadge on={eff.crossref} />
-        </Row>
-        <Row title="Zotero" desc={zoteroStatus}>
-          <StatusBadge status={eff.zoteroFound ? "success" : "warning"}>
-            {eff.zoteroFound ? t("settings.integrations-found") : t("settings.integrations-not-found")}
-          </StatusBadge>
-        </Row>
-      </Group>
+      {eff.fromEnv.length > 0 && (
+        <InlineNotice tone="info" className="set-notice">
+          {t("settings.integrations-from-env", { services: eff.fromEnv.map(serviceName).join(", ") })}
+        </InlineNotice>
+      )}
 
       <Group label="Ragdoc">
         <Row title={t("settings.integrations-ssh-host")} desc={t("settings.integrations-ragdoc-host-desc")}>
@@ -280,33 +255,29 @@ export default function Integrations(p: SectionProps) {
         <Row title={t("settings.integrations-crossref")} desc={t("settings.integrations-crossref-desc")}>
           {text("crossrefMailto", t("settings.integrations-crossref"))}
         </Row>
-        <Row title={t("settings.integrations-zotero")} desc={t("settings.integrations-zotero-desc")}>
-          {text("zoteroDir", t("settings.integrations-zotero"), eff.zoteroDir)}
+        <Row title={t("settings.integrations-zotero")} desc={t("settings.integrations-zotero-desc")}
+          detail={eff.zoteroDir}>
+          <StatusBadge status={eff.zoteroFound ? "success" : "warning"} title={zoteroSourceLabel(eff.zoteroSource)}>
+            {eff.zoteroFound ? t("settings.integrations-found") : t("settings.integrations-not-found")}
+          </StatusBadge>
+          {text("zoteroDir", t("settings.integrations-zotero"))}
         </Row>
       </Group>
 
-      {refusal && (
-        <InlineNotice tone="error" className="set-notice">
-          {t("settings.integrations-refused", { error: refusal })}
-        </InlineNotice>
+      {(dirty || saving) && (
+        <div className="set-save">
+          {refusal && (
+            <InlineNotice tone="error">{t("settings.integrations-refused", { error: refusal })}</InlineNotice>
+          )}
+          <div className="set-save-row">
+            <span className="set-save-state" role="status">
+              {saving ? t("settings.integrations-saving") : t("settings.integrations-unsaved")}
+            </span>
+            <Button variant="ghost" disabled={saving} onClick={revert}>{t("action.cancel")}</Button>
+            <Button variant="primary" disabled={invalid || !connected} loading={saving} onClick={save}>{t("action.save")}</Button>
+          </div>
+        </div>
       )}
-      <div className="set-headline">
-        <p className="set-sub" role="status">
-          {saving
-            ? t("settings.integrations-saving")
-            : dirty ? t("settings.integrations-unsaved") : t("settings.integrations-apply-note")}
-        </p>
-        <span className="set-headline-actions">
-          <Button
-            variant="primary"
-            disabled={!dirty || invalid || !connected}
-            loading={saving}
-            onClick={save}
-          >
-            {t("action.save")}
-          </Button>
-        </span>
-      </div>
     </>
   );
 }

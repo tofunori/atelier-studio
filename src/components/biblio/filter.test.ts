@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { filterItems, foldText, groupByYear, groupsForSort, matchesQuery, sortItems } from "./filter";
+import { filterItems, foldText, matchesQuery, sortItems } from "./filter";
 import type { ZoteroItem } from "./types";
 
 function item(partial: Partial<ZoteroItem> & { key: string }): ZoteroItem {
@@ -56,42 +56,5 @@ describe("recherche locale", () => {
   });
   it("une requête vide ne filtre rien", () => {
     expect(filterItems(corpus, "   ")).toHaveLength(3);
-  });
-});
-
-describe("regroupement par année (surtitres de la liste)", () => {
-  it("regroupe dans l'ordre de première apparition, sans réordonner", () => {
-    const groups = groupByYear(sortItems(corpus, "year"));
-    expect(groups.map((g) => [g.year, g.items.map((i) => i.key)])).toEqual([
-      ["2020", ["B"]],
-      ["2001", ["A"]],
-      ["1998", ["C"]],
-    ]);
-  });
-
-  it("rassemble deux éléments de la même année même s'ils ne se suivent pas", () => {
-    const mixed = [
-      item({ key: "X", year: "2020" }),
-      item({ key: "Y", year: "1999" }),
-      item({ key: "Z", year: "2020" }),
-    ];
-    expect(groupByYear(mixed).map((g) => [g.year, g.items.length])).toEqual([["2020", 2], ["1999", 1]]);
-  });
-
-  it("une référence sans année tombe dans le groupe vide", () => {
-    expect(groupByYear([item({ key: "N", year: "" })])).toEqual([
-      { year: "", items: [expect.objectContaining({ key: "N" })] },
-    ]);
-  });
-
-  it("les surtitres n'existent QUE pour les tris par date/année", () => {
-    for (const sort of ["year", "added"] as const) {
-      expect(groupsForSort(corpus, sort).length).toBe(3);
-    }
-    for (const sort of ["title", "author"] as const) {
-      const groups = groupsForSort(corpus, sort);
-      expect(groups).toHaveLength(1);
-      expect(groups[0].items).toHaveLength(3);
-    }
   });
 });

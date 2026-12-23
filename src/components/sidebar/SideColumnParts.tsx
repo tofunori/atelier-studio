@@ -5,7 +5,9 @@
 // bas (autres projets, Discussions libres, réglages, quota). Chargé à part de
 // l'entrée (budget JS plein, cf. scripts/check_entry_budget.mts).
 import { useState, useSyncExternalStore } from "react";
+import { compactNumber, formatPercent } from "../../lib/formatNumber";
 import { t } from "../../lib/i18n";
+import { shortcutLabel } from "../../lib/shortcutLabel";
 import { isDiscussionContext } from "../../lib/discussions";
 import type { ViewId } from "../../lib/settings";
 import { articleImportSnapshot, subscribeArticleImport } from "../../lib/articleImports";
@@ -17,7 +19,8 @@ import { RowButton } from "../ui/RowButton";
 import { LazyDropdownMenu } from "../ui/LazyDropdownMenu";
 import RailInbox, { type RailInboxProps } from "../RailInbox";
 import RailActivity from "../RailActivity";
-import { RailSignalMark, SIGNAL_LABEL } from "../RailSignalMark";
+import { RailSignalMark } from "../RailSignalMark";
+import { signalLabel } from "../../lib/railSignalLabel";
 import type { ProjMeta, RailSignals } from "../Rail";
 import { ProjIcon } from "./projectIcons";
 import { AllProjectsGlyph } from "./AllProjectsGlyph";
@@ -103,18 +106,16 @@ export function SideBottom(p: SideBottomProps) {
   const usage = useSyncExternalStore(subscribeUsage, readUsageSnapshot);
   const detail = worstDetailOf(usage);
   const ocUsage = openCodeSummaryOf(usage);
-  const fmtCompactTok = (n: number) =>
-    n >= 1e6 ? `${(n / 1e6).toFixed(1)} M` : n >= 1000 ? `${Math.round(n / 1000)} k` : `${n}`;
   const usageLabel = detail
-    ? `${detail.name} · ${Math.round(detail.pct)} %`
+    ? `${detail.name} · ${formatPercent(detail.pct)}`
     : ocUsage
-      ? `OpenCode · ${fmtCompactTok(ocUsage.tokens)} tok`
+      ? `OpenCode · ${compactNumber(ocUsage.tokens)} tok`
       : t("usage.title");
   const usageTip = [
     t("usage.title"),
-    detail ? `${detail.name} ${Math.round(detail.pct)} %` : null,
-    ocUsage ? `OpenCode ${fmtCompactTok(ocUsage.tokens)} tok (${ocUsage.turns})` : null,
-  ].filter(Boolean).join(" — ");
+    detail ? `${detail.name} ${formatPercent(detail.pct)}` : null,
+    ocUsage ? `OpenCode ${compactNumber(ocUsage.tokens)} tok` : null,
+  ].filter(Boolean).join(" · ");
   const articleJobs = useSyncExternalStore(subscribeArticleImport, articleImportSnapshot).jobs.length;
   const ragdocOn = useIntegrations().effective.ragdoc;
   const discussions = p.signals?.discussions ?? 0;
@@ -125,7 +126,7 @@ export function SideBottom(p: SideBottomProps) {
       <div className="scol-sec">
         {p.onAllProjects ? (
           <span>
-            <RowButton className="scol-sec-link" title={`${t("projects.all")} (⇧⌘P)`} onClick={p.onAllProjects}>
+            <RowButton className="scol-sec-link" title={`${t("projects.all")} (${shortcutLabel("mod+shift+P")})`} onClick={p.onAllProjects}>
               {t("sidebar.projects")}
               <ChevronRightGlyph />
             </RowButton>
@@ -143,13 +144,13 @@ export function SideBottom(p: SideBottomProps) {
           const name = root.split("/").pop() ?? root;
           const signal = p.signals ? p.signals.projects[root] ?? null : (p.running.has(root) ? "run" : null);
           const notes = p.signals?.notes[root] ?? [];
-          const tip = [root, ...(notes.length ? notes : signal ? [SIGNAL_LABEL[signal]] : [])].join("\n");
+          const tip = [root, ...(notes.length ? notes : signal ? [signalLabel(signal)] : [])].join("\n");
           return (
             <RowButton
               key={root}
               className={`scol-row scol-proj ${dragOver === root && dragRoot !== root ? "drag-over" : ""}`}
               title={tip}
-              aria-label={signal ? `${name} — ${SIGNAL_LABEL[signal]}` : name}
+              aria-label={signal ? `${name} · ${signalLabel(signal)}` : name}
               data-signal={signal ?? undefined}
               draggable
               onDragStart={(e) => { setDragRoot(root); e.dataTransfer.effectAllowed = "move"; }}
@@ -193,7 +194,7 @@ export function SideBottom(p: SideBottomProps) {
           <RowButton data-tour="projects" className="scol-row scol-all" aria-keyshortcuts="Meta+Shift+P" onClick={p.onAllProjects}>
             <span className="scol-row-ico"><AllProjectsGlyph /></span>
             <span className="scol-row-label">{t("projects.all")}</span>
-            <span className="scol-kbd" aria-hidden="true">⇧⌘P</span>
+            <span className="scol-kbd" aria-hidden="true">{shortcutLabel("mod+shift+P")}</span>
           </RowButton>
         )}
       </div>

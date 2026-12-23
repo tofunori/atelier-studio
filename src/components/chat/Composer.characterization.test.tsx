@@ -9,7 +9,7 @@ import Chat from "../Chat";
 import { renderUi, resetTestState } from "../../test/render";
 import { FIXED_TS, makeCapabilities, makeProviderInfo } from "../../test/fixtures";
 import { t } from "../../lib/i18n";
-import { splitModelLabel } from "./ComposerControls";
+import { splitModelLabel } from "../../lib/modelCatalog";
 
 function chatProps(over: Partial<Parameters<typeof Chat>[0]> = {}): Parameters<typeof Chat>[0] {
   return {
@@ -126,6 +126,39 @@ describe("composer — caractérisation", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     expect(ta().value).toBe("Analyse ");
     expect(screen.queryByRole("listbox", { name: "Suggestions" })).toBeNull();
+  });
+
+  it("« @ » ne liste un fichier récent qu'une fois, et la première rangée est la choisie", () => {
+    renderUi(<Chat {...chatProps({
+      files: ["figures/carte.png", "figures/fig1.png", "notes/fig-notes.md"],
+      recentFiles: ["figures/fig1.png"],
+    })} />);
+    const rows = () => screen.getAllByRole("option").map((row) => row.textContent);
+    fireEvent.change(ta(), { target: { value: "@" } });
+    expect(rows().filter((row) => row?.startsWith("fig1.png"))).toHaveLength(1);
+    fireEvent.change(ta(), { target: { value: "@fig" } });
+    expect(rows()).toEqual(["figures", "fig1.pngfigures", "fig-notes.mdnotes", "carte.pngfigures"]);
+    expect(screen.getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("« @ » suit un nom accentué, dans le menu comme dans la pilule", () => {
+    // un nom écrit par le Mac : « é » = « e » suivi de son accent
+    const summer = "données/bilan_été.csv".normalize("NFD");
+    renderUi(<Chat {...chatProps({ files: ["données/bilan_hiver.csv", summer] })} />);
+    fireEvent.change(ta(), { target: { value: "@été" } });
+    expect(screen.getAllByRole("option").map((row) => row.textContent?.normalize())).toEqual(["bilan_été.csvdonnées"]);
+    fireEvent.change(ta(), { target: { value: `voir @${summer} ` } });
+    expect(document.querySelector(".at-mention")?.textContent?.normalize()).toBe("@bilan_été.csv");
+  });
+
+  it("« / » range les commandes d'Atelier avant les compétences, sous leur titre", () => {
+    renderUi(<Chat {...chatProps({ commands: [
+      { name: "albedo", source: "user" }, { name: "figures", source: "project" }, { name: "plan", source: "builtin" },
+    ] })} />);
+    fireEvent.change(ta(), { target: { value: "/" } });
+    expect([...document.querySelectorAll(".suggest > li")].map((row) => row.textContent)).toEqual([
+      "Commands", "/planPlan before acting", "Project skills", "/figures", "My skills", "/albedo",
+    ]);
   });
 
   it("@Agent apparaît avant les références et s'insère au clavier", () => {
@@ -324,7 +357,7 @@ describe("composer — caractérisation", () => {
     expect(ta().value).toBe("");
   });
 
-  it("collage image : transmet le data URL au contexte", () => {
+  it("collage image : transmet le data URL au contexte", async () => {
     const onPasteImage = vi.fn();
     class TestFileReader {
       result: string | ArrayBuffer | null = null;
@@ -342,7 +375,7 @@ describe("composer — caractérisation", () => {
         getData: () => "",
       },
     });
-    expect(onPasteImage).toHaveBeenCalledWith("data:image/png;base64,atelier");
+    await waitFor(() => expect(onPasteImage).toHaveBeenCalledWith("data:image/png;base64,atelier"));
   });
 });
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fmtClock } from "./clock";
+import { fmtClock } from "../../lib/duration";
 
 /** Chrono qui défile à la seconde, au format unique des durées : commande en
  * cours dans le fil, temps du tour à côté du bouton Arrêter du compositeur. */

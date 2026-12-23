@@ -6,12 +6,14 @@
 // taille et les pages. Clic : ouvrir le fichier dans Atelier.
 // Chargé à la demande (budget d'entrée JS) : turns.tsx le monte en lazy.
 import type { ChatFileRef } from "../../lib/ws";
-import { getResolvedLanguage, t } from "../../lib/i18n";
-import { formatFileSize, useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
+import { t } from "../../lib/i18n";
+import { useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
+import { formatFileSize } from "../../lib/fileSize";
+import { useLocalImage } from "../../hooks/useLocalImage";
 import { RowButton } from "../ui";
 import "./ChatReview.css";
 
-import { CircleCheckIcon, FileIcon, FolderIcon, MessageSquareIcon, PenLineIcon, TriangleAlertIcon } from "lucide-react";
+import { CircleCheckIcon, FileIcon, FolderIcon, ImageIcon, MessageSquareIcon, PenLineIcon, TriangleAlertIcon } from "lucide-react";
 import type { DocxReplyAsk } from "../../lib/docxReplyAsk";
 import type { ChatReviewRef } from "../../lib/reviewSession";
 import { wordDiff } from "../../lib/wordDiff";
@@ -110,8 +112,20 @@ function Glyph({ folder }: { folder: boolean }) {
   );
 }
 
+const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
+
+/** Une figure jointe se montre : sa vignette tient lieu de carreau. Tant
+ *  qu'elle n'est pas lue, ou si elle ne se lit pas, le carreau ordinaire. */
+function PictureTile({ path }: { path: string }) {
+  const { url, broken } = useLocalImage(path);
+  return (
+    <span className="file-card-tile is-picture" aria-hidden="true">
+      {url ? <img src={url} alt="" draggable={false} onError={broken} /> : <ImageIcon size={14} />}
+    </span>
+  );
+}
+
 function cardText(ref: ChatFileRef, meta: FileCardMeta | null, tag: string | null) {
-  const lang = getResolvedLanguage();
   const title = meta?.title || ref.title;
   const pages = meta?.pages ? t("chat.file-pages", { n: meta.pages }) : null;
   const lines = ref.lines && ref.kind !== "folder" ? `L. ${ref.lines}` : ref.lines ?? null;
@@ -124,8 +138,9 @@ function cardText(ref: ChatFileRef, meta: FileCardMeta | null, tag: string | nul
     const parts = [journal, year, pages, lines].filter(Boolean) as string[];
     return { title, parts: parts.length ? parts : [tag ?? "", ref.name].filter(Boolean) };
   }
-  const size = meta?.size != null ? formatFileSize(meta.size, lang) : null;
-  return { title: ref.name, parts: [tag, size, pages, lines].filter(Boolean) as string[] };
+  // Le carreau porte déjà le type, et le nom son extension : dessous, le reste.
+  const size = meta?.size != null ? formatFileSize(meta.size) : null;
+  return { title: ref.name, parts: [size, pages, lines].filter(Boolean) as string[] };
 }
 
 export function ChatFileCards({ items }: { items: (ChatFileRef | string)[] }) {
@@ -145,10 +160,12 @@ export function ChatFileCards({ items }: { items: (ChatFileRef | string)[] }) {
         const text = cardText(ref, meta, tag);
         const body = (
           <>
-            <span className="file-card-tile" aria-hidden="true">
-              <Glyph folder={folder} />
-              {tag && <span className="file-card-tag">{tag}</span>}
-            </span>
+            {ref.path && !folder && !meta?.missing && PICTURE.test(ref.path) ? <PictureTile path={ref.path} /> : (
+              <span className="file-card-tile" aria-hidden="true">
+                <Glyph folder={folder} />
+                {tag && <span className="file-card-tag">{tag}</span>}
+              </span>
+            )}
             <span className="file-card-text">
               <span className="file-card-title">{text.title}</span>
               {text.parts.length > 0 && (

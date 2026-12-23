@@ -1,6 +1,7 @@
 // Réglages › Claude : types de l'état du connecteur et mise en forme
 // (chemins, heures, libellés des actions), hors du fichier du composant.
 import { t, type I18nKey } from "../../../lib/i18n";
+import { clockText, dayText } from "../../../lib/dateText";
 
 export type ClaudeActivity = { t: number; tool: string; path?: string; ok?: boolean };
 
@@ -23,10 +24,6 @@ export type ClaudeAction = (action: string, payload?: Record<string, unknown>) =
 /** Outils trop bavards pour le journal (une page de PDF = un appel). */
 const QUIET = new Set(["render_pdf_page", "render_figure", "list_revisions"]);
 
-const TIME = new Intl.DateTimeFormat("fr-CA", { hour: "2-digit", minute: "2-digit" });
-const DAY = new Intl.DateTimeFormat("fr-CA", { day: "numeric", month: "short" });
-export const DATE = new Intl.DateTimeFormat("fr-CA", { day: "numeric", month: "short", year: "numeric" });
-
 export function shortPath(path: string, home?: string | null): string {
   return home && path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
 }
@@ -39,8 +36,8 @@ export function baseName(path: string): string {
 /** « 18:42 » aujourd'hui, « 9 nov. · 18:42 » sinon. */
 export function when(seconds: number, now = new Date()): string {
   const d = new Date(seconds * 1000);
-  const time = TIME.format(d);
-  return d.toDateString() === now.toDateString() ? time : `${DAY.format(d)} · ${time}`;
+  const time = clockText(d);
+  return d.toDateString() === now.toDateString() ? time : `${dayText(d, now)} · ${time}`;
 }
 
 export function actionLabel(tool: string): string {

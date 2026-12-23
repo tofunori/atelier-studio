@@ -1,2 +1,38 @@
-.plugin-catalog-toolbar { display: flex; gap: 8px; padding: 8px 20px; }
-.plugin-catalog-search { padding: 0 20px 12px; }
+/* Les rangées débordent de 12 px : leur signe tombe sur le bord du titre. La
+   hauteur est posée d'avance, la fenêtre ne saute pas quand la liste arrive. */
+.plugin-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 280px;
+  margin: 0 calc(-1 * var(--sp-3));
+}
+
+.plugin-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 48px;
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.plugin-row.ui-rowbtn:hover { background: var(--surface-hover); }
+.plugin-row.ui-rowbtn:focus-visible { outline: none; background: var(--fill-secondary); }
+
+.plugin-icon { flex: none; display: grid; place-items: center; width: 20px; height: 20px; color: var(--text-muted); }
+.plugin-icon > img { width: 20px; height: 20px; border-radius: var(--radius-control); object-fit: contain; }
+
+.plugin-text { flex: 1; min-width: 0; font-size: var(--fs-body); line-height: 1.4; }
+.plugin-text > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-text > small { color: var(--text-muted); font-size: var(--fs-body-s); }
+.plugin-row[data-off] .plugin-text > span { color: var(--text-secondary); }
+
+.plugin-row > code { flex: none; color: var(--text-muted); font: var(--fs-body-s) / 1.4 var(--font-code); }
+.plugin-state { flex: none; color: var(--text-muted); font-size: var(--fs-body-s); }
+
+.plugin-more { align-self: flex-start; }
+.plugin-wait { margin: auto; color: var(--text-muted); }
+.plugin-list > .ui-empty { margin: auto; }

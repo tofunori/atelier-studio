@@ -122,8 +122,6 @@ export default function TopBarSurfaces(p: SurfaceProps & { documentActive?: bool
   const gallery = targets.find((target) => target.id === "atelier")!;
   const galleryLabel = t("atelier.gallery-title");
   const current = currentSurface(p, p.documentActive ?? false);
-  // nom court : « IDE — éditeurs et fichiers ouverts » → « IDE »
-  const currentName = current?.label.split(" — ")[0];
   return <span className="topbar-surfaces" role="group" aria-label={t("topbar.surfaces")}>
     <span data-tour="gallery-button" className="topbar-gallery-tab document-tab-shell topbar-surface-drag" data-active={gallery.active} data-pinned=""
       {...dragProps("atelier")}
@@ -142,7 +140,7 @@ export default function TopBarSurfaces(p: SurfaceProps & { documentActive?: bool
         : undefined}>
       <RowButton className="topbar-surface-main" aria-current="page" title={current.label} onClick={current.onSelect}>
         <span className="topbar-surface-icon">{current.icon}</span>
-        <span className="topbar-surface-name">{currentName}</span>
+        <span className="topbar-surface-name">{current.label}</span>
       </RowButton>
     </span>}
   </span>;

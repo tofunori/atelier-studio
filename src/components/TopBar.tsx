@@ -4,13 +4,15 @@ import { ChatHeaderSlot } from "./ChatHeaderSlot";
 import { syncTabEdges, useToolbarDividerAlignment } from "./useToolbarDividerAlignment";
 import "../styles/local-headers.css";
 import { t } from "../lib/i18n";
-import { IconButton, SegmentedControl } from "./ui";
+import { shortcutLabel } from "../lib/shortcutLabel";
+import type { QuickAskSign } from "../lib/quickAskTurn";
+import { IconButton, SegmentedControl, Spinner } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import TopBarSurfaces, { SurfacesMenu, buildTargets } from "./TopBarSurfaces";
 import TopBarTabs, { isDocumentTab, type PaneTab } from "./TopBarTabs";
 import { WorkspacePaneMenuSlot } from "./WorkspacePaneMenuSlot";
 import type { Surface } from "./surfaces";
-import { MoreIcon } from "./icons";
+import { MoreIcon, ZapIcon } from "./icons";
 
 
 import { Columns2Icon, MinusIcon, PanelRightIcon, SquareIcon, XIcon } from "lucide-react";
@@ -72,9 +74,6 @@ function LayoutAtelierIcon() {
   );
 }
 
-/** Surfaces dont le haut est une barre d'outils pleine largeur. */
-const TOOLBAR_FIRST_SURFACES: ReadonlySet<Surface> = new Set<Surface>(["atelier", "browser", "terminal"]);
-
 type Layout = "chat" | "split" | "atelier";
 
 /**
@@ -91,6 +90,7 @@ type Layout = "chat" | "split" | "atelier";
  * panneau carré quand l'onglet en part (syncTabEdges).
  */
 export default function TopBar({
+  home = false,
   dividerVisible,
   chatTabControls,
   chatTabActions,
@@ -105,6 +105,7 @@ export default function TopBar({
   onSetLayout,
   onOpenPalette,
   onQuickAsk,
+  quickAsk = null,
   activeSurface,
   showAtelier,
   showExplorer,
@@ -118,6 +119,9 @@ export default function TopBar({
   onSelectTab,
   onCloseTab,
 }: {
+  /** L'accueil des projets couvre l'app : la barre se tait (elle agirait sur
+   *  ce qu'on ne voit pas) et ne garde que la fenêtre. */
+  home?: boolean;
   dividerVisible?: boolean;
   chatTabControls?: ChatTabControls;
   chatTabActions?: ChatTabActions;
@@ -132,6 +136,8 @@ export default function TopBar({
   onSetLayout: (layout: Layout) => void;
   onOpenPalette: () => void;
   onQuickAsk: () => void;
+  /** Une question rapide attend, repliée : sans signe, on l'oublierait. */
+  quickAsk?: QuickAskSign | null;
   activeSurface: Surface;
   showAtelier: boolean;
   showExplorer: boolean;
@@ -156,11 +162,11 @@ export default function TopBar({
   const surfaces = { activeSurface, showAtelier, ideActive, showExplorer, onSelectSurface, onSelectIde, onToggleExplorer, onToggleAnnots };
   const documentActive = showAtelier && tabs.some((tab) => tab.id === activeTab && isDocumentTab(tab));
   const chatVisible = layout !== "atelier";
-  // Surfaces qui commencent par une barre d'outils (--surface-header) : l'onglet
-  // actif de l'atelier prend alors le ton de cette barre pour s'y fondre
-  // (variante Graphite, 2026-11-15). Les autres gardent le fond du panneau.
-  // Un document actif (LaTeX, PDF, Word, code) ouvre toujours sur sa barre.
-  const atelierTopBar = showAtelier && (documentActive || TOOLBAR_FIRST_SURFACES.has(activeSurface));
+  // Tout ce que l'atelier ouvre commence par une barre (--surface-header) :
+  // l'onglet actif en prend le ton pour s'y fondre (Graphite, 2026-11-15).
+  // Seuls l'accueil de l'éditeur et les Preuves, des pages sans barre, gardent
+  // le fond du panneau.
+  const atelierTopBar = showAtelier && (documentActive || (!ideActive && activeSurface !== "preuves"));
   const handleTopBarMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !isNonMacTauriWindow()) return;
     const target = e.target as HTMLElement | null;
@@ -173,7 +179,7 @@ export default function TopBar({
     void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().startDragging()).catch(() => {});
   };
   return (
-    <div ref={barRef} className="topbar" data-tauri-drag-region data-layout={split ? "split" : layout}
+    <div ref={barRef} className="topbar" data-tauri-drag-region data-home={home ? "" : undefined} data-layout={split ? "split" : layout}
       onMouseDown={handleTopBarMouseDown}
       data-chat-attached={chatVisible ? "" : undefined} data-atelier-attached={showAtelier && layout !== "chat" ? "" : undefined}
       data-atelier-top={atelierTopBar ? "bar" : undefined}>
@@ -190,6 +196,17 @@ export default function TopBar({
         </span>
         <WorkspacePaneMenuSlot />
         <span className="flex" data-tauri-drag-region />
+        {quickAsk && (
+          <IconButton
+            className="topbar-qa"
+            label={quickAsk === "answered" ? `${t("qa.open")} · ${t("qa.answered")}` : t("qa.open")}
+            title={`${t(quickAsk === "answered" ? "qa.answered" : "qa.open")} (${shortcutLabel("mod+alt+K")})`}
+            onClick={onQuickAsk}
+          >
+            {quickAsk === "busy" ? <Spinner size={14} aria-hidden="true" /> : <ZapIcon />}
+            {quickAsk === "answered" && <span className="topbar-qa-dot" aria-hidden="true" />}
+          </IconButton>
+        )}
         <SurfacesMenu {...surfaces} />
         <span className="topbar-div" />
         <div className="topbar-layout-controls" data-tour="layout">
@@ -198,9 +215,9 @@ export default function TopBar({
           value={layout}
           onChange={(v) => onSetLayout(v as Layout)}
           options={[
-            { value: "chat", label: <LayoutChatIcon />, ariaLabel: t("layout.chat"), title: `${t("layout.chat")} (⌘1)` },
-            { value: "split", label: <LayoutSplitIcon />, ariaLabel: t("layout.split"), title: `${t("layout.split")} (⌘0)` },
-            { value: "atelier", label: <LayoutAtelierIcon />, ariaLabel: t("layout.atelier"), title: `${t("layout.atelier")} (⌘2)` },
+            { value: "chat", label: <LayoutChatIcon />, ariaLabel: t("layout.chat"), title: `${t("layout.chat")} (${shortcutLabel("mod+1")})` },
+            { value: "split", label: <LayoutSplitIcon />, ariaLabel: t("layout.split"), title: `${t("layout.split")} (${shortcutLabel("mod+0")})` },
+            { value: "atelier", label: <LayoutAtelierIcon />, ariaLabel: t("layout.atelier"), title: `${t("layout.atelier")} (${shortcutLabel("mod+2")})` },
           ]}
         />
         </div>

@@ -65,11 +65,11 @@ it("Ragdoc non configuré : aucun message Ragdoc, sa section disparaît, la base
   expect(types).not.toContain("ragdocSearch");
   // la surface reçoit « pas de Ragdoc » : ni corpus, ni recherche, ni envoi
   expect(surface.props?.ragdoc).toBe(false);
-  expect(surface.props?.ragdocWorkspace).toBeFalsy();
+  expect(surface.props?.ragdocWorkspace).toBeUndefined();
   expect(surface.props?.gbrain).toBeUndefined();
   expect(surface.props?.onPromote).toBeUndefined();
   expect(surface.props?.onAddArticle).toBeUndefined();
-  expect(surface.props?.corpusStatus).toBeNull();
+  expect(surface.props?.ragdocCount).toBe(0);
   // …mais la base locale se charge toujours
   expect(surface.props?.onAddFiles).toBeTypeOf("function");
   expect(surface.props?.onAddNote).toBeTypeOf("function");

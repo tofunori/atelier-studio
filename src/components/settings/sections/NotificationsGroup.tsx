@@ -42,7 +42,7 @@ export function NotificationsGroup(p: { onSaved: () => void }) {
             {t(test === "sent" ? "settings.notifications-test-sent" : "settings.notifications-test-failed")}
           </InlineNotice>
         )}
-        <Button disabled={!system} onClick={() => { void sendTest(); }}>{t("settings.notifications-test")}</Button>
+        <Button disabled={!system} onClick={() => { void sendTest(); }}>{t("settings.notifications-test-send")}</Button>
       </Row>
     </Group>
   );

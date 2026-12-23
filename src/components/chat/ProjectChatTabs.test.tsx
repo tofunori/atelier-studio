@@ -29,7 +29,7 @@ describe("project chat navigation", () => {
     const props = { chats, controls, unread: new Set(["a", "b"]), onSelect, onNew: vi.fn() };
     const { container, rerender } = render(<ProjectChatTabs {...props} activeId="a" />);
     expect(container.querySelectorAll(".project-chat-tab-unread")).toHaveLength(1);
-    const unreadTab = screen.getByRole("button", { name: "Albédo — Tour terminé · non lu" });
+    const unreadTab = screen.getByRole("button", { name: "Albédo · Tour terminé · non lu" });
     expect(unreadTab).toHaveAttribute("title", "Tour terminé · non lu");
     fireEvent.click(unreadTab);
     expect(onSelect).toHaveBeenCalledWith("b");

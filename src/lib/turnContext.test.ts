@@ -17,10 +17,10 @@ describe('turn context provenance', () => {
     expect(contextMessage([user],{...user,meta:makeMeta({messageId:'other',eventId:'other'})})).toBeNull();
   });
   it('adds the server receipt to the optimistic message without losing the local image', () => {
-    const optimistic: AgentEvent = {kind:'user',text:'Question',imageUrl:'local-image',meta:{provisional:true,messageId:'message-context'}};
+    const optimistic: AgentEvent = {kind:'user',text:'Question',images:[{name:'capture.png',src:'local-image'}],meta:{provisional:true,messageId:'message-context'}};
     const live = reduceHarnessEvent([optimistic], user);
     expect(live).toHaveLength(1);
-    expect(live[0]).toMatchObject({context:snapshot,imageUrl:'local-image'});
+    expect(live[0]).toMatchObject({context:snapshot,images:[{name:'capture.png',src:'local-image'}]});
     expect(materializeHarnessHistory([user])[0]).toMatchObject({context:snapshot});
   });
   it('extracts only actual successful results in this turn', () => {

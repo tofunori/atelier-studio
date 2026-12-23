@@ -70,7 +70,7 @@ test('folded composer keeps every control reachable in the « … » tray', asyn
   await expect(page.locator('.composer-bar .permission-select')).toHaveCount(0);
   await expect(page.locator('.composer-bar .composer-turn-clock')).toHaveCount(0);
   // le spécialiste reste dans la barre, réduit à son glyphe
-  await expect(page.getByRole('button', { name: 'Spécialiste du fil', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Spécialiste du chat', exact: true })).toBeVisible();
   await more.click();
   const tray = page.locator('.composer-tray');
   await expect(tray).toBeVisible();
@@ -103,5 +103,5 @@ test('tiny composer moves the specialist into the tray', async ({ page }) => {
   await page.goto('/#chatbench-menus-running-specialiste');
   await expect(page.locator('.composer-bar .specialiste-pilule')).toHaveCount(0);
   await page.getByRole('button', { name: 'Autres réglages du message', exact: true }).click();
-  await expect(page.locator('.composer-tray').getByRole('button', { name: 'Spécialiste du fil', exact: true })).toBeVisible();
+  await expect(page.locator('.composer-tray').getByRole('button', { name: 'Spécialiste du chat', exact: true })).toBeVisible();
 });

@@ -48,7 +48,7 @@ export function DocumentsBench() {
       if (e.data?.type === "atelier-theme-request" && e.source) (e.source as Window).postMessage(themeMessage(settings, "bench"), e.origin);
     };
     window.addEventListener("message", onMsg);
-    if (HASH.includes("-new")) window.setTimeout(() => (document.querySelector(".docs-new") as HTMLElement | null)?.click(), 400);
+    if (HASH.includes("-new")) window.setTimeout(() => (document.querySelector(".docs-surface .bar-act") as HTMLElement | null)?.click(), 400);
     return () => { stop(); window.removeEventListener("message", onMsg); };
   }, []);
   return (

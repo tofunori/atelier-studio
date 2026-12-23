@@ -1,66 +1,46 @@
-// Section Modèles (lot B1, tâche 4) : câblage du tableau dense sur la
-// dérivation pure `buildModelRows` (tâche 2) et le composant présentationnel
-// `ModelsGrid` (tâche 3). Cette tâche solde aussi la dette du lot 1 : les
-// groupes ex-« setup » et ex-« providers » listaient le MÊME ensemble de
-// fournisseurs l'un sous l'autre (statut d'installation d'un côté, ordre du
-// picker de l'autre) — un fournisseur n'apparaît désormais qu'une fois dans
-// la page, dans le tableau (prêt) ou dans « Non disponibles » (absent).
+// Section Modèles : ce que l'app sait des modèles (catalogue, favoris,
+// fournisseurs à débloquer) et les réglages qui en dépendent.
 //
-// Le vieux bloc « effort par modèle » (Settings.tsx:820-844, une liste plate
-// CLAUDE_MODELS + providerModels + customModels) disparaît aussi : c'est la
-// colonne Effort du tableau qui porte ce réglage maintenant, ligne par ligne
-// — le garder aurait recréé une troisième liste des mêmes modèles. Même sort
-// pour le bloc de recherche/favoris réservé à opencode (Settings.tsx:1053-
-// 1117) : la recherche et les favoris de ModelsGrid couvrent déjà TOUS les
-// fournisseurs (spec §6.2).
+// De haut en bas (spec §6.1/§6.2) :
+//   1. Au lancement d'une conversation : fournisseur de départ, et ce qu'un
+//      nouveau fil donnera.
+//   2. Le catalogue : ModelsGrid, une ligne par modèle. L'effort par modèle,
+//      le défaut et les favoris s'y règlent ; il n'y a pas d'autre liste des
+//      mêmes modèles.
+//   3. Les favoris, puis OpenCode (ses modèles et sa connexion).
+//   4. Non disponibles : ce qui manque à chaque fournisseur, et le bouton qui
+//      le règle.
+//   5. Avancé : ordre du sélecteur, fournisseurs par API, modèles ajoutés à la
+//      main, routes d'OpenCode.
 //
-// Structure de page (spec §6.1/§6.2, dans cet ordre) :
-//   1. Au lancement d'une conversation — fournisseur de départ (segmenté) +
-//      rangée récapitulative en lecture seule.
-//   2. Le tableau — ModelsGrid.
-//   3. Non disponibles — fournisseurs sans aucun modèle exploitable.
-//   4. Avancé — ordre du sélecteur, fournisseurs API, slugs personnalisés.
-//
-// Le bloc « Runtime » (Node/sidecar) de l'ancienne section setup n'a PAS sa
-// place ici : ce ne sont ni des fournisseurs ni des modèles, et la
-// structure à 4 blocs ci-dessus ne lui laisse nulle part où aller. Sur
-// consigne du coordinateur (revue de cette tâche), il est restauré dans
-// General.tsx → Avancé, fusionné avec la rangée Sidecar qui y existait déjà
-// (même connexion, pas deux badges d'état pour la même chose). L'action
-// « copier le diagnostic » de l'ancienne section, elle, reste abandonnée
-// (aucune nouvelle destination évidente) — mais PAS « actualiser » : une
-// action « Recharger » est restaurée en tête du bloc 2 ci-dessous (correction
-// de revue, importants), sans quoi rien ne pousse un nouveau providerStatus
-// après le montage (ex. après un `grok login` réussi).
-import React, { useEffect, useState } from "react";
+// Le moteur (version, connexion) se lit dans General.tsx › Avancé.
+import React, { useCallback, useEffect, useState } from "react";
 import { confirm as tauriConfirm } from "@tauri-apps/plugin-dialog";
 import { Advanced, Group, Row, Toggle } from "../primitives";
 import type { ApiProviderRow, ProviderCatalogRow, SectionProps, SetupStatus } from "../shared";
 import type { Settings } from "../../../lib/settings";
 import { t } from "../../../lib/i18n";
+import { effortName } from "../../../lib/effortOrder";
 import { modelDisplayLabel } from "../../../lib/modelCatalog";
 import { buildModelRows, type ModelRow } from "../models/buildModelRows";
 import { ModelsGrid } from "../models/ModelsGrid";
+import { ApiProviderForm } from "../models/ApiProviderForm";
 import { groupRoutes, type Route } from "../models/groupRoutes";
 import { OpenCodeRouter } from "../models/OpenCodeRouter";
-import { ArrowDownIcon, ArrowUpIcon, PlusIcon, ProviderIcon } from "../../icons";
-import { Button, IconButton, InlineNotice, Select, SegmentedControl, StatusBadge } from "../../ui";
-import { Checkbox, CheckboxIndicator } from "../../shadcn/checkbox";
-import { Field, FieldGroup, FieldLabel } from "../../shadcn/field";
+import { ArrowDownIcon, ArrowUpIcon } from "../../icons";
+import { Button, IconButton, InlineNotice, Select } from "../../ui";
 import { Input } from "../../shadcn/input";
 import {
   OPENCODE_GO_LOGIN_COMMAND,
   OPENCODE_PROVIDER_LOGIN_COMMAND,
+  agentStateLabel,
   installPlan,
-  runSetupCommand,
   useSetupEnvironment,
   withResolvedBinary,
   type SetupCommandKind,
 } from "../../../lib/setupEnvironment";
-import { wsReady } from "../../../lib/wsBus";
-import { SetupCommandFallback, SetupInlineTerminal } from "../../setup/SetupRows";
+import { SetupCommandOutput, useSetupCommand } from "../../setup/SetupRows";
 
-// Copié tel quel de Settings.tsx:85-109 — seul consommateur restant.
 function normalizeApiProviderRows(value: unknown): ApiProviderRow[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => {
@@ -79,6 +59,7 @@ function normalizeApiProviderRows(value: unknown): ApiProviderRow[] {
       models,
       defaultModel: typeof row.defaultModel === "string" ? row.defaultModel : models[0],
       keySet: Boolean(row.keySet ?? row.hasApiKey),
+      keyMissing: Boolean(row.keyMissing ?? !(row.keySet ?? row.hasApiKey)),
       apiKeyEnv: typeof row.apiKeyEnv === "string" ? row.apiKeyEnv : null,
       modelReasoning: row.modelReasoning && typeof row.modelReasoning === "object"
         ? row.modelReasoning as Record<string, unknown>
@@ -86,13 +67,6 @@ function normalizeApiProviderRows(value: unknown): ApiProviderRow[] {
     }];
   });
 }
-
-// SetupStatus/SetupProvider (message setupStatus) vivent dans shared.ts —
-// General.tsx les consomme aussi (Runtime/Sidecar, repli Avancé) depuis la
-// correction de revue de cette tâche. Ici, seul consommateur restant :
-// enrichir les lignes « Non disponibles » avec le détail d'auth (login
-// requis, commande de terminal…) que le catalogue providerStatus n'expose
-// pas (voir buildModelRows.ts, commentaire d'en-tête).
 
 // Filtre textuel du tableau : appliqué ICI (pas dans ModelsGrid, qui reste
 // présentationnel — voir son commentaire d'en-tête). Ne trie ni ne réordonne
@@ -107,12 +81,9 @@ function filterModelRows(rows: ModelRow[], filter: string): ModelRow[] {
     || row.providerLabel.toLowerCase().includes(q));
 }
 
-// Ordre du picker : providerOrder d'abord, puis le reste dans l'ordre du
-// catalogue. Extrait en fonction pure (correction de revue, importants) :
-// avant, seul le bloc « ordre du sélecteur » d'Avancé appliquait ce tri —
-// le tableau lisait `provs` brut, donc les deux blocs de LA MÊME PAGE
-// donnaient un ordre différent pour LE MÊME réglage. Une seule fonction,
-// deux appelants.
+// Ordre du sélecteur : providerOrder d'abord, puis le reste dans l'ordre du
+// catalogue. Un seul tri pour toute la page : le tableau, « Non disponibles »
+// et « Ordre du sélecteur » montrent le même réglage.
 function sortProvidersByOrder(provs: ProviderCatalogRow[], order: string[]): ProviderCatalogRow[] {
   return [...provs].sort((a, b) => {
     const ra = order.indexOf(a.id), rb = order.indexOf(b.id);
@@ -137,93 +108,41 @@ function routeGateways(routes: Route[]): { id: string; count: number }[] {
 export default function Models(p: SectionProps) {
   const save = (patch: Partial<Settings>) => { p.set(patch); p.onSaved(); };
   const s = p.s;
+  const online = p.ws?.readyState === 1;
   const customModels = s.customModels ?? [];
   const modelEfforts = s.modelEfforts ?? {};
   const favoriteModels = s.favoriteModels ?? {};
 
-  // État local déménagé de Settings.tsx : setup (auth des fournisseurs
-  // absents), provs (catalogue vivant, source de buildModelRows) +
-  // apiProvs/apiForm/apiModels* (fournisseurs API), slug* (ajout de slug).
   const [setup, setSetup] = useState<SetupStatus | null>(null);
   const [provs, setProvs] = useState<ProviderCatalogRow[] | null>(null);
   const [apiProvs, setApiProvs] = useState<ApiProviderRow[]>([]);
-  const [apiForm, setApiForm] = useState<{
-    id: string; label: string; baseURL: string; protocol: "openai" | "anthropic";
-    apiKey: string; models: string; modelMetadata?: Record<string, { label?: string; reasoning?: any }>;
-  } | null>(null);
-  const [apiModels, setApiModels] = useState<{ id: string; label: string; reasoning?: any }[] | null>(null);
-  const [apiModelsError, setApiModelsError] = useState("");
-  const [apiModelsBusy, setApiModelsBusy] = useState(false);
-  const [apiModelsQuery, setApiModelsQuery] = useState("");
+  // Formulaire ouvert : l'id du fournisseur modifié, "" pour un nouveau.
+  const [apiForm, setApiForm] = useState<string | null>(null);
+  const closeApiForm = useCallback(() => setApiForm(null), []);
   const [slugProv, setSlugProv] = useState<"claude" | "codex">("codex");
   const [slugText, setSlugText] = useState("");
   const [modelFilter, setModelFilter] = useState("");
-  // État du routeur opencode (repli Avancé, tâche 5) : passerelle active et
-  // recherche, LOCAUX à cette page — comme `modelFilter` ci-dessus, jamais
-  // persistés dans Settings (ce ne sont pas des réglages, juste l'état de
-  // navigation d'un outil de curation).
+  // Routes d'OpenCode : passerelle et recherche ne sont pas des réglages,
+  // comme `modelFilter`, elles ne survivent pas à la page.
   const [routerGateway, setRouterGateway] = useState<string | null>(null);
   const [routerQuery, setRouterQuery] = useState("");
   // « Revérifier » (Non disponibles) : redétection des CLI d'agents installés
   // depuis le lancement. En attente jusqu'au prochain providerStatus, 10 s au plus.
   const [rechecking, setRechecking] = useState(false);
   const [opencodeScanning, setOpencodeScanning] = useState(false);
-  // Connexion/installation sans terminal de projet : terminal PTY en ligne si
-  // le bus WS est actif, sinon commande affichée à copier.
-  const [loginFallback, setLoginFallback] = useState<{ id: string; command: string } | null>(null);
-  const [inlineTerm, setInlineTerm] = useState<{ id: string; command: string; nonce: number } | null>(null);
   const setupEnv = useSetupEnvironment();
+  // Une seule commande à la fois ; sa sortie se pose sous la rangée qui l'a
+  // demandée.
+  const command = useSetupCommand("models");
+  const [commandRow, setCommandRow] = useState("");
+  const run = (id: string, text: string, kind: SetupCommandKind) => {
+    setCommandRow(id);
+    command.run(text, kind);
+  };
+  const outputUnder = (id: string) => commandRow === id && <SetupCommandOutput command={command} />;
 
-  function triggerRowCommand(id: string, command: string, kind: SetupCommandKind) {
-    const ran = runSetupCommand(command, { kind, origin: "models" });
-    if (ran === "terminal") {
-      setLoginFallback(null);
-      setInlineTerm(null);
-      return;
-    }
-    if (wsReady()) {
-      setLoginFallback(null);
-      setInlineTerm((prev) => ({ id, command, nonce: (prev?.nonce ?? 0) + 1 }));
-      return;
-    }
-    setInlineTerm(null);
-    setLoginFallback({ id, command });
-  }
-
-  function authLabel(auth: string) {
-    const labels: Record<string, string> = {
-      ready: t("settings.setup-auth-ready"),
-      missing_key: t("settings.setup-auth-key"),
-      login_needed: t("settings.setup-auth-login"),
-      login_or_models_needed: t("settings.setup-auth-login-models"),
-      check_provider_config: t("settings.setup-auth-provider-config"),
-      not_installed: t("settings.setup-auth-not-installed"),
-      unknown: t("settings.setup-auth-unknown"),
-      // états de la sonde Kimi (plan 046 étape 10)
-      version_unsupported: t("settings.setup-auth-version-unsupported"),
-      model_config_needed: t("settings.setup-auth-model-config"),
-      protocol_error: t("settings.setup-auth-protocol-error"),
-    };
-    return labels[auth] ?? auth;
-  }
-
-  function authClass(auth: string): "success" | "warning" | "error" {
-    if (auth === "ready") return "success";
-    if (
-      auth === "check_provider_config" ||
-      auth === "unknown" ||
-      auth === "model_config_needed" ||
-      auth === "version_unsupported"
-    )
-      return "warning";
-    return "error";
-  }
-
-  // Abonnement WebSocket (inchangé) : cette section n'écoute que ses propres
-  // types de message (providerStatus, setupStatus, apiProviders,
-  // listApiModels). providerStatus est aussi écouté par General.tsx — sans
-  // effet de bord, chaque section ne fait que dériver son propre état local
-  // en lecture seule.
+  // Trois messages, en lecture seule. La détection des modèles d'un
+  // fournisseur par API appartient à son formulaire.
   useEffect(() => {
     const ws = p.ws;
     if (!ws || ws.readyState !== 1) return;
@@ -242,11 +161,6 @@ export default function Models(p: SectionProps) {
       }
       if (m.type === "setupStatus") setSetup(m.status ?? null);
       if (m.type === "apiProviders") setApiProvs(normalizeApiProviderRows(m.providers));
-      if (m.type === "apiModels") {
-        setApiModelsBusy(false);
-        setApiModels(m.models ?? null);
-        setApiModelsError(m.error ?? "");
-      }
     };
     ws.addEventListener("message", onMessage);
     ws.send(JSON.stringify({ type: "providerStatus" }));
@@ -255,9 +169,6 @@ export default function Models(p: SectionProps) {
     return () => ws.removeEventListener("message", onMessage);
   }, [p.ws]);
 
-  // Ordre du tableau ET de « Non disponibles » : celui réglé dans Avancé →
-  // Ordre du sélecteur (correction de revue, importants : deux vues
-  // contradictoires du même réglage sur la même page).
   const provsOrdonnes = provs ? sortProvidersByOrder(provs, s.providerOrder ?? []) : null;
   const hiddenSet = new Set(s.hiddenProviders ?? []);
 
@@ -270,47 +181,42 @@ export default function Models(p: SectionProps) {
   // quelques lignes plus bas.
   const { rows, unavailable } = buildModelRows(provsOrdonnes, s);
 
-  // Correction de revue (C2) : `buildModelRows` ne connaît que `ok`
-  // (catalogue providerStatus) — pas l'authentification (message
-  // setupStatus, canal séparé, voir buildModelRows.ts). Un fournisseur
-  // installé (`ok: true`) peut retomber sur un catalogue statique
-  // (send.rs:1541) alors qu'il n'est PAS authentifié (auth ≠ "ready") :
-  // sans ce croisement, sa ligne s'affichait « Prêt » dans le tableau, et
-  // comme buildModelRows ne le classait pas non plus dans `unavailable`
-  // (il A des modèles), aucun bouton « Se connecter » n'était accessible
-  // nulle part dans l'app pour lui.
-  const authByProvider = new Map((setup?.providers ?? []).map((sp) => [sp.id, sp.auth]));
+  const setupOf = (id: string) => setup?.providers.find((provider) => provider.id === id) ?? null;
+  /** Ce qui manque à un fournisseur, en toutes lettres ; null : rien. */
+  const missing = (row: ProviderCatalogRow): string | null => {
+    // La liste des fournisseurs par API suit chaque enregistrement ;
+    // setupStatus, lui, date de l'ouverture de la page.
+    const withoutKey = apiProvs.some((provider) => provider.id === row.id && provider.keyMissing);
+    const auth = row.kind === "api" ? (withoutKey ? "missing_key" : "ready") : setupOf(row.id)?.auth;
+    if (auth && auth !== "ready") return agentStateLabel(auth);
+    return row.ok ? null : agentStateLabel(row.kind === "api" ? "missing_key" : "not_installed");
+  };
+  // `buildModelRows` ne connaît que `ok` (catalogue), pas la connexion
+  // (setupStatus, autre message). Un agent installé mais déconnecté garde un
+  // catalogue statique (send.rs) : sans ce croisement il passait pour prêt, et
+  // aucun bouton de connexion n'existait pour lui. OpenCode fait exception :
+  // il n'annonce que les routes ouvertes ici, les gratuites comprises, donc
+  // son catalogue suffit, connecté ou pas.
+  const blocked = new Map((provs ?? []).flatMap((row) => {
+    const reason = row.ok && row.id === "opencode" ? null : missing(row);
+    return reason ? [[row.id, reason] as const] : [];
+  }));
   const rowsAvecAuth: ModelRow[] = rows.map((row) => {
-    // OpenCode n'expose via `opencode models` que les routes effectivement
-    // accessibles (modèles Zen gratuits inclus, même avec 0 clé payante).
-    if (row.provider === "opencode" && row.status === "ready") {
-      return row;
-    }
-    const auth = authByProvider.get(row.provider);
-    if (row.status === "ready" && auth && auth !== "ready") {
-      return { ...row, status: "absent" };
-    }
-    return row;
+    const reason = blocked.get(row.provider);
+    return reason ? { ...row, status: "absent", reason } : row;
   });
   // Le TABLEAU, lui, respecte hiddenProviders (démasquer se fait depuis
   // Avancé → Ordre du sélecteur, pas depuis ici).
   const filteredRows = filterModelRows(rowsAvecAuth.filter((row) => !hiddenSet.has(row.provider)), modelFilter);
 
-  // « Non disponibles » : union de `unavailable` (buildModelRows — zéro
-  // modèle) ET des fournisseurs qui ONT des modèles mais dont la ligne est
-  // passée « absent » (ok:false d'origine, OU croisement d'auth ci-dessus).
-  // Un fournisseur peut avoir des modèles ET être inutilisable (C2) : il
-  // reste visible dans le tableau (pour qu'on voie CE qu'il proposerait),
-  // et gagne aussi une entrée ici pour porter l'action qui débloque —
-  // deux vues avec un rôle distinct (parcourir vs. agir), pas la double
-  // liste « installé/détecté » du lot 1 qui listait TOUJOURS tous les
-  // fournisseurs des deux côtés. Non filtré par hiddenSet, volontairement
-  // (voir commentaire sur `provsOrdonnes` plus haut).
-  const unavailableIds = new Set(unavailable.map((row) => row.id));
-  const bloques = new Set(rowsAvecAuth.filter((row) => row.status === "absent").map((row) => row.provider));
+  // « Non disponibles » : les fournisseurs sans aucun modèle, et ceux qui en
+  // montrent sans pouvoir s'en servir. Le tableau dit ce qu'ils proposeraient,
+  // cette liste porte le bouton qui les débloque. Les fournisseurs masqués y
+  // restent, volontairement (voir `provsOrdonnes`).
+  const sansModele = new Set(unavailable.map((row) => row.id));
   const nonDisponibles = [
     ...unavailable,
-    ...(provsOrdonnes ?? []).filter((row) => bloques.has(row.id) && !unavailableIds.has(row.id)),
+    ...(provsOrdonnes ?? []).filter((row) => blocked.has(row.id) && !sansModele.has(row.id)),
   ];
 
   function refreshCatalog() {
@@ -340,6 +246,29 @@ export default function Models(p: SectionProps) {
     return () => window.clearTimeout(timer);
   }, [rechecking]);
 
+  function moveProvider(id: string, step: -1 | 1) {
+    const ids = (provsOrdonnes ?? []).map((row) => row.id);
+    const from = ids.indexOf(id);
+    const to = from + step;
+    if (to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    save({ providerOrder: ids });
+  }
+
+  function addSlug() {
+    const id = slugText.trim();
+    if (!id) return;
+    save({ customModels: [...customModels, { provider: slugProv, id }] });
+    setSlugText("");
+  }
+
+  async function deleteApiProvider(provider: ApiProviderRow) {
+    const ok = await tauriConfirm(
+      t("settings.api-delete-confirm", { id: provider.label || provider.id }), { kind: "warning" },
+    ).catch(() => false);
+    if (ok && p.ws?.readyState === 1) p.ws.send(JSON.stringify({ type: "deleteApiProvider", id: provider.id }));
+  }
+
   function handleSetDefault(row: ModelRow) {
     save({ defaultModel: { ...s.defaultModel, [row.provider]: row.modelId } });
   }
@@ -368,6 +297,8 @@ export default function Models(p: SectionProps) {
   // même forme que pour n'importe quel autre (voir handleToggleFavorite
   // ci-dessus) — aucun champ dédié à inventer.
   const opencodeProvider = (provs ?? []).find((row) => row.id === "opencode") ?? null;
+  const connectOpenCode = (text: string) =>
+    run("opencode-login", withResolvedBinary(text, setupOf("opencode")?.binPath), "login");
   const opencodeRoutes: Route[] = opencodeProvider?.routes ?? [];
   const showOpenCodeRouter = opencodeRoutes.length > 0;
   const pinnedRouteIds = favoriteModels.opencode ?? [];
@@ -409,7 +340,8 @@ export default function Models(p: SectionProps) {
     plan: t("permission.plan"),
   };
   const providerLabelFor = (id: string) =>
-    id === "claude" ? "Claude" : id === "codex" ? "Codex" : id === "opencode" ? "OpenCode" : id;
+    id === "claude" ? "Claude" : id === "codex" ? "Codex" : id === "opencode" ? "OpenCode"
+      : provs?.find((row) => row.id === id)?.label ?? id;
   const defaultProviderOptions = [
     { value: "claude", label: "Claude" },
     { value: "codex", label: "Codex" },
@@ -425,7 +357,6 @@ export default function Models(p: SectionProps) {
       <h1>{t("settings.models")}</h1>
       <p className="set-sub">{t("settings.models-sub")}</p>
 
-      {/* Bloc 1 : Au lancement d'une conversation (spec §6.1). */}
       <h2>{t("settings.models-startup")}</h2>
       <Group>
         <Row title={t("settings.default-provider")} desc={t("settings.default-provider-desc")}>
@@ -436,66 +367,38 @@ export default function Models(p: SectionProps) {
             options={defaultProviderOptions}
           />
         </Row>
+        {/* Lecture seule : ce qu'un nouveau fil donnera avec ces réglages. */}
         <Row
           title={t("settings.models-new-thread")}
-          desc={t("settings.models-new-thread-desc", {
-            provider: providerLabelFor(s.defaultProvider),
-            model: activeModelLabel,
-            effort: activeEffort || t("common.provider-default"),
-            permission: permissionLabels[s.defaultPermissionMode] ?? s.defaultPermissionMode,
-          })}
-        >
-          {/* Lecture seule, dérivée (spec §6.1) : aucun contrôle, seule la
-              description de la rangée porte l'information. */}
-          <></>
-        </Row>
+          desc={[
+            providerLabelFor(s.defaultProvider),
+            activeModelLabel,
+            activeEffort
+              ? t("settings.models-effort-named", { effort: effortName(activeEffort) })
+              : t("settings.models-effort-default"),
+            permissionLabels[s.defaultPermissionMode] ?? s.defaultPermissionMode,
+          ].join(" · ")}
+        />
       </Group>
 
-      {p.ws?.readyState !== 1 && (
+      {!online && (
         <InlineNotice tone="warning" className="set-notice">
           {t("settings.sidecar-disconnected-notice")}
         </InlineNotice>
       )}
 
-      {/* Bloc 2 : le tableau dense (spec §6.2, tâche 3). En-tête avec action
-          d'actualisation (correction de revue, importants) : sans elle,
-          aucun moyen de constater un `grok login` réussi sans quitter la
-          section et y revenir — rien ne pousse un nouveau providerStatus
-          après le montage. */}
+      {/* « Actualiser » : rien ne pousse un nouveau catalogue après le montage,
+          par exemple quand une connexion vient de réussir. */}
       <div className="set-headline">
         <h2>{t("settings.models-table")}</h2>
         <span className="set-headline-actions">
-          <Button
-            variant="ghost"
-            className="set-btn quiet"
-            disabled={p.ws?.readyState !== 1}
-            onClick={refreshCatalog}
-          >
+          <Button variant="ghost" className="set-btn quiet" disabled={!online} onClick={refreshCatalog}>
             {t("action.refresh")}
           </Button>
         </span>
       </div>
-      {/* Explication de priorité de l'effort (correction de revue,
-          importants) : le comportement (l'effort PAR MODÈLE, colonne
-          Effort, prime sur l'effort par défaut du fournisseur) n'a pas
-          changé depuis l'ancien Settings.tsx:820-844 — seule l'explication
-          avait disparu avec la liste plate qui la portait. */}
       <p className="set-sub">{t("settings.model-effort-sub")}</p>
       {provs === null ? (
-        // Un seul message à la fois : avant, « Vérification… » et le vide
-        // générique de ModelsGrid (rows=[] tant que provs est null)
-        // s'affichaient TOUS LES DEUX — correction de revue, importants.
-        //
-        // Mineur signalé en revue, laissé tel quel : tant que `provs` n'est
-        // pas arrivé, AUCUN defaultModel[provider] n'est réglable — même
-        // celui de Claude, qui restait pourtant réglable hors ligne avant
-        // C3 via la liste statique CLAUDE_MODELS de l'ex-Select General.tsx
-        // (supprimé, doublon du marqueur radio de cette table — voir
-        // GeneralModelsDefaults.test.tsx). Remettre une liste statique de
-        // secours ici recréerait exactement la duplication que C3 a retirée
-        // ; le réglage existant (dans `s.defaultModel.claude`) n'est pas
-        // perdu, juste temporairement non modifiable tant que le sidecar
-        // n'a pas répondu.
         <p className="set-empty">{t("settings.checking")}</p>
       ) : (
         <ModelsGrid
@@ -505,91 +408,49 @@ export default function Models(p: SectionProps) {
           onSetEffort={handleSetEffort}
           filter={modelFilter}
           onFilterChange={setModelFilter}
-          // Seuil de la feuille modale, calculé UNE fois par la coquille
-          // (SettingsPage) — voir SectionProps.narrow. Pas de second
-          // ResizeObserver ici (tâche 5).
           compact={p.narrow ?? false}
         />
       )}
 
-      {/* Bloc 2b : Modèles favoris + passerelles OpenCode accessibles directement en bas du catalogue */}
       {provs !== null && (
         <>
           <h2>{t("settings.favorites-title")}</h2>
-          <p className="set-sub">{t("settings.favorites-sub")}</p>
-          <Group>
-            {favoriteRows.length > 0 ? (
-              favoriteRows.map((fav) => (
-                <Row
-                  key={`fav-${fav.key}`}
-                  title={fav.label}
-                  desc={`${providerLabelFor(fav.provider)} · ${fav.modelId}`}
-                >
-                  <ProviderIcon provider={fav.provider} size={13} />
-                  <Button
-                    variant="ghost"
-                    className="set-btn quiet"
-                    onClick={() => handleToggleFavorite(fav)}
-                  >
+          <p className="set-sub">
+            {t(favoriteRows.length > 0 ? "settings.favorites-sub" : "settings.favorites-empty")}
+          </p>
+          {favoriteRows.length > 0 && (
+            <Group>
+              {favoriteRows.map((row) => (
+                <Row key={row.key} title={row.label} desc={providerLabelFor(row.provider)} detail={row.modelId}>
+                  <Button variant="ghost" className="set-btn quiet" onClick={() => handleToggleFavorite(row)}>
                     {t("action.remove")}
                   </Button>
                 </Row>
-              ))
-            ) : (
-              <p className="set-empty">{t("settings.favorites-empty")}</p>
-            )}
-            {opencodeProvider?.ok && (() => {
-              const ocSetup = setup?.providers.find((sp) => sp.id === "opencode") ?? null;
-              const ocInline = inlineTerm?.id === "opencode-quick" ? inlineTerm : null;
-              const ocFallback = loginFallback?.id === "opencode-quick" ? loginFallback.command : null;
-              return (
-                <>
-                  <Row
-                    title={t("settings.opencode-actions-title")}
-                    desc={t("settings.opencode-actions-desc")}
-                  >
-                    <Button
-                      variant="secondary"
-                      disabled={opencodeScanning || p.ws?.readyState !== 1}
-                      onClick={scanOpenCodeModels}
-                    >
-                      {opencodeScanning ? t("settings.opencode-router.scanning") : t("settings.opencode-router.scan-models")}
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      onClick={() => triggerRowCommand("opencode-quick", withResolvedBinary(OPENCODE_GO_LOGIN_COMMAND, ocSetup?.binPath), "login")}
-                    >
-                      {t("setup.connect-opencode-go")}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      className="set-btn quiet"
-                      onClick={() => triggerRowCommand("opencode-quick", withResolvedBinary(OPENCODE_PROVIDER_LOGIN_COMMAND, ocSetup?.binPath), "login")}
-                    >
-                      {t("setup.add-provider")}
-                    </Button>
-                  </Row>
-                  {ocInline && (
-                    <SetupInlineTerminal
-                      key={`${ocInline.nonce}:${ocInline.command}`}
-                      command={ocInline.command}
-                      onClose={() => setInlineTerm(null)}
-                    />
-                  )}
-                  {ocFallback && (
-                    <SetupCommandFallback key={ocFallback} command={ocFallback} onHide={() => setLoginFallback(null)} />
-                  )}
-                </>
-              );
-            })()}
-          </Group>
+              ))}
+            </Group>
+          )}
         </>
       )}
 
-      {/* Bloc 3 : Non disponibles — fournisseurs sans accès utilisable pour
-          l'instant (voir le commentaire sur `nonDisponibles` ci-dessus).
-          L'information d'installation de l'ancienne section setup devient
-          ici la pastille d'état et le bouton de la ligne. */}
+      {opencodeProvider?.ok && (
+        <Group label="OpenCode">
+          <Row title={t("settings.opencode-actions-title")} desc={t("settings.opencode-actions-desc")}>
+            <Button disabled={opencodeScanning || !online} onClick={scanOpenCodeModels}>
+              {t(opencodeScanning ? "settings.opencode-router.scanning" : "settings.opencode-router.scan-models")}
+            </Button>
+          </Row>
+          <Row title={t("settings.opencode-login-title")} desc={t("settings.opencode-login-desc")}>
+            <Button onClick={() => connectOpenCode(OPENCODE_GO_LOGIN_COMMAND)}>
+              {t("setup.connect-opencode-go")}
+            </Button>
+            <Button onClick={() => connectOpenCode(OPENCODE_PROVIDER_LOGIN_COMMAND)}>
+              {t("setup.add-provider")}
+            </Button>
+          </Row>
+          {outputUnder("opencode-login")}
+        </Group>
+      )}
+
       {nonDisponibles.length > 0 && (
         <>
           <div className="set-headline">
@@ -599,85 +460,46 @@ export default function Models(p: SectionProps) {
                 variant="ghost"
                 className="set-btn quiet"
                 title={t("settings.providers-recheck-title")}
-                disabled={rechecking || p.ws?.readyState !== 1}
+                disabled={rechecking || !online}
                 onClick={recheckProviders}
               >
-                {rechecking ? t("settings.checking") : t("settings.providers-recheck")}
+                {t(rechecking ? "settings.checking" : "settings.providers-recheck")}
               </Button>
             </span>
           </div>
-          <p className="set-sub">{t("settings.models-unavailable-sub")}</p>
           <Group>
             {nonDisponibles.map((row) => {
-              const su = setup?.providers.find((sp) => sp.id === row.id) ?? null;
-              const fallback = loginFallback?.id === row.id ? loginFallback.command : null;
-              const inline = inlineTerm?.id === row.id ? inlineTerm : null;
+              const su = setupOf(row.id);
               const install = su && (!su.installed || su.auth === "not_installed") ? su.installCommand : null;
               const plan = install ? installPlan(install, setupEnv.tools) : null;
+              // Juste après une installation, le dossier du binaire n'est pas
+              // forcément dans le PATH : la commande part avec son chemin.
+              const login = (text: string) => run(row.id, withResolvedBinary(text, su?.binPath), "login");
               return (
                 <React.Fragment key={row.id}>
-                <Row
-                  title={row.label}
-                  desc={su
-                    ? (su.kind === "api"
-                      ? `${t("settings.provider-api")} · ${su.defaultModel ?? ""}`
-                      : (su.binPath || t("settings.path-missing")))
-                    : (row.kind === "api" ? t("settings.key-missing") : t("settings.path-missing"))}
-                >
-                  <StatusBadge status={row.ok ? "success" : "error"}>
-                    {row.ok ? t("settings.detected") : t("settings.absent")}
-                  </StatusBadge>
-                  {su && (
-                    <StatusBadge status={authClass(su.auth)}>{authLabel(su.auth)}</StatusBadge>
-                  )}
-                  {plan ? (
-                    <Button
-                      variant="secondary"
-                      onClick={() => triggerRowCommand(row.id, plan.command, "install")}
-                    >
-                      {plan.homebrewFirst ? t("setup.install-homebrew-first") : t("setup.install")}
-                    </Button>
-                  ) : null}
-                  {row.id === "opencode" && su?.auth === "login_needed" ? (
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        const command = withResolvedBinary(OPENCODE_GO_LOGIN_COMMAND, su.binPath);
-                        triggerRowCommand(row.id, command, "login");
-                      }}
-                    >
-                      {t("setup.connect-opencode-go")}
-                    </Button>
-                  ) : null}
-                  {su?.auth === "login_needed" && su.loginCommand ? (
-                    // ouvre le terminal Atelier avec la commande exacte
-                    // annoncée par le harnais (binaire résolu : juste après
-                    // une installation, son dossier n'est pas forcément dans
-                    // le PATH) ; sans projet, terminal intégré en ligne (ou
-                    // commande à copier si hors-ligne). Après le login : la
-                    // ligne se rafraîchit au prochain providerStatus/setupStatus.
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        const command = withResolvedBinary(su.loginCommand!, su.binPath);
-                        triggerRowCommand(row.id, command, "login");
-                      }}
-                    >
-                      {t("settings.setup-login-terminal")}
-                    </Button>
-                  ) : null}
-                  {row.version && <span className="setup-version">{row.version}</span>}
-                </Row>
-                {inline && (
-                  <SetupInlineTerminal
-                    key={`${inline.nonce}:${inline.command}`}
-                    command={inline.command}
-                    onClose={() => setInlineTerm(null)}
-                  />
-                )}
-                {fallback && (
-                  <SetupCommandFallback key={fallback} command={fallback} onHide={() => setLoginFallback(null)} />
-                )}
+                  <Row
+                    title={row.label}
+                    desc={missing(row) ?? t("settings.models-grid.empty-title")}
+                    detail={su?.binPath ?? undefined}
+                  >
+                    {su?.version && <span className="setup-version">{su.version}</span>}
+                    {plan && (
+                      <Button onClick={() => run(row.id, plan.command, "install")}>
+                        {t(plan.homebrewFirst ? "setup.install-homebrew-first" : "setup.install")}
+                      </Button>
+                    )}
+                    {row.id === "opencode" && su?.auth === "login_needed" && (
+                      <Button onClick={() => login(OPENCODE_GO_LOGIN_COMMAND)}>
+                        {t("setup.connect-opencode-go")}
+                      </Button>
+                    )}
+                    {su?.auth === "login_needed" && su.loginCommand && (
+                      <Button onClick={() => login(su.loginCommand!)}>
+                        {t("setup.sign-in")}
+                      </Button>
+                    )}
+                  </Row>
+                  {outputUnder(row.id)}
                 </React.Fragment>
               );
             })}
@@ -685,177 +507,70 @@ export default function Models(p: SectionProps) {
         </>
       )}
 
-      {/* Bloc 4 : Avancé — ordre du sélecteur, fournisseurs API, slugs
-          personnalisés (spec §6.1/§6.2). Chaque sous-bloc porte désormais son
-          étiquette : le groupe « ordre du sélecteur » n'en avait AUCUNE
-          avant cette tâche (revue du lot 1). */}
       <Advanced count={showOpenCodeRouter ? 4 : 3}>
-        <p className="set-sub">{t("settings.providers-visibility-sub")}</p>
-        {provs === null && <p className="set-empty">{t("settings.checking")}</p>}
-        {provs && (() => {
-          // Même tri que le tableau (fonction `sortProvidersByOrder`
-          // partagée ci-dessus) : UNE source d'ordre pour toute la page.
-          // Non filtré par `hiddenSet` ici — c'est justement l'endroit pour
-          // démasquer un fournisseur masqué.
-          const sorted = sortProvidersByOrder(provs, s.providerOrder ?? []);
-          const move = (id: string, dir: -1 | 1) => {
-            const ids = sorted.map((x) => x.id);
-            const i = ids.indexOf(id);
-            const j = i + dir;
-            if (j < 0 || j >= ids.length) return;
-            [ids[i], ids[j]] = [ids[j], ids[i]];
-            save({ providerOrder: ids });
-          };
-          return (
-            <Group label={t("settings.models-picker-order")}>
-              {sorted.map((pr, i) => (
-                <Row key={pr.id} title={pr.label}
-                  desc={pr.ok
-                    ? (pr.kind === "api" ? t("settings.provider-api") : pr.version ?? "")
-                    : (pr.kind === "api" ? t("settings.key-missing") : t("settings.path-missing"))}>
-                  <StatusBadge status={pr.ok ? "success" : "error"}>
-                    {pr.ok ? t("settings.detected") : t("settings.absent")}
-                  </StatusBadge>
-                  <IconButton size="s" className="set-btn quiet" disabled={i === 0}
-                    label={t("settings.provider-up")} onClick={() => move(pr.id, -1)}><ArrowUpIcon size={12} /></IconButton>
-                  <IconButton size="s" className="set-btn quiet" disabled={i === sorted.length - 1}
-                    label={t("settings.provider-down")} onClick={() => move(pr.id, 1)}><ArrowDownIcon size={12} /></IconButton>
-                  <Toggle label={pr.label} checked={!hiddenSet.has(pr.id)} onChange={(v) => {
-                    const next = new Set(s.hiddenProviders ?? []);
-                    if (v) next.delete(pr.id); else next.add(pr.id);
-                    save({ hiddenProviders: [...next] });
-                  }} />
-                </Row>
-              ))}
-            </Group>
-          );
-        })()}
+        {provsOrdonnes === null ? (
+          <p className="set-empty">{t("settings.checking")}</p>
+        ) : (
+          // Les fournisseurs masqués y sont : c'est ici qu'on les remontre.
+          <Group label={t("settings.models-picker-order")} desc={t("settings.providers-visibility-sub")}>
+            {provsOrdonnes.map((row, index) => (
+              <Row
+                key={row.id}
+                title={row.label}
+                desc={missing(row) ?? t("settings.api-models-count", { n: row.models?.length ?? 0 })}
+              >
+                <IconButton
+                  size="s"
+                  className="set-btn quiet"
+                  disabled={index === 0}
+                  label={t("settings.provider-up")}
+                  onClick={() => moveProvider(row.id, -1)}
+                ><ArrowUpIcon size={12} /></IconButton>
+                <IconButton
+                  size="s"
+                  className="set-btn quiet"
+                  disabled={index === provsOrdonnes.length - 1}
+                  label={t("settings.provider-down")}
+                  onClick={() => moveProvider(row.id, 1)}
+                ><ArrowDownIcon size={12} /></IconButton>
+                <Toggle label={row.label} checked={!hiddenSet.has(row.id)} onChange={(shown) => {
+                  const next = new Set(hiddenSet);
+                  if (shown) next.delete(row.id); else next.add(row.id);
+                  save({ hiddenProviders: [...next] });
+                }} />
+              </Row>
+            ))}
+          </Group>
+        )}
 
         <Group label={t("settings.api-providers")}>
-          {apiProvs.map((ap) => (
-            <Row key={ap.id} title={ap.label}
-              desc={`${ap.baseURL} · ${ap.protocol} · ${ap.models.length} ${t("settings.api-models-count")}${ap.keySet ? "" : " · " + t("settings.key-missing")}`}>
-              <Button variant="ghost" className="set-btn quiet" onClick={() => setApiForm({
-                id: ap.id, label: ap.label, baseURL: ap.baseURL, protocol: ap.protocol,
-                apiKey: "", models: ap.models.join(", "),
-                modelMetadata: Object.fromEntries(Object.entries(ap.modelReasoning ?? {})
-                  .map(([modelId, reasoning]) => [modelId, { reasoning }])),
-              })}>{t("action.edit")}</Button>
-              <Button variant="ghost" className="set-btn quiet set-destructive" onClick={() =>
-                void (async () => {
-                  const ok = await tauriConfirm(t("settings.api-delete-confirm", { id: ap.label || ap.id }), { kind: "warning" }).catch(() => false);
-                  if (ok && p.ws?.readyState === 1) p.ws.send(JSON.stringify({ type: "deleteApiProvider", id: ap.id }));
-                })()
-              }>{t("action.delete")}</Button>
+          {apiProvs.map((provider) => (apiForm === provider.id ? (
+            <ApiProviderForm key={provider.id} ws={p.ws} provider={provider} onClose={closeApiForm} />
+          ) : (
+            <Row
+              key={provider.id}
+              title={provider.label}
+              desc={[
+                provider.protocol === "anthropic" ? "Anthropic" : "OpenAI",
+                t("settings.api-models-count", { n: provider.models.length }),
+                provider.keyMissing && agentStateLabel("missing_key"),
+              ].filter(Boolean).join(" · ")}
+              detail={provider.baseURL}
+            >
+              <Button variant="ghost" className="set-btn quiet" onClick={() => setApiForm(provider.id)}>
+                {t("action.edit")}
+              </Button>
+              <Button variant="ghost" className="set-btn quiet set-destructive" onClick={() => void deleteApiProvider(provider)}>
+                {t("action.delete")}
+              </Button>
             </Row>
-          ))}
-          {!apiForm && (
+          )))}
+          {apiForm === "" ? (
+            <ApiProviderForm ws={p.ws} provider={null} onClose={closeApiForm} />
+          ) : (
             <Row title={t("settings.api-add")} desc={t("settings.api-add-desc")}>
-              <Button onClick={() => setApiForm({
-                id: "", label: "", baseURL: "", protocol: "openai", apiKey: "", models: "", modelMetadata: {},
-              })}>{t("action.add")}</Button>
+              <Button onClick={() => setApiForm("")}>{t("action.add")}</Button>
             </Row>
-          )}
-          {apiForm && (
-            <div className="set-row" style={{ display: "block" }}>
-              <FieldGroup className="tw:gap-2">
-                <Field>
-                  <FieldLabel className="tw:sr-only">{t("settings.api-label-ph")}</FieldLabel>
-                  <Input className="set-text" placeholder={t("settings.api-label-ph")} value={apiForm.label}
-                    onChange={(e) => setApiForm({ ...apiForm, label: e.target.value, id: apiForm.id || e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") })} />
-                </Field>
-                <Field>
-                  <FieldLabel className="tw:sr-only">Base URL</FieldLabel>
-                  <Input className="set-text" placeholder="https://openrouter.ai/api/v1" value={apiForm.baseURL}
-                    onChange={(e) => setApiForm({ ...apiForm, baseURL: e.target.value })} />
-                </Field>
-                <Field>
-                  <FieldLabel className="tw:sr-only">Protocol</FieldLabel>
-                  <SegmentedControl
-                    label="Protocol"
-                    value={apiForm.protocol}
-                    onChange={(protocol) => {
-                      if (protocol === "openai" || protocol === "anthropic") setApiForm({ ...apiForm, protocol });
-                    }}
-                    className="api-protocol"
-                    options={[
-                      { value: "openai", label: "OpenAI (/chat/completions)", ariaLabel: "OpenAI", className: "tw:px-2.5" },
-                      { value: "anthropic", label: "Anthropic (/v1/messages)", ariaLabel: "Anthropic", className: "tw:px-2.5" },
-                    ]}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel className="tw:sr-only">{t("settings.api-key-ph")}</FieldLabel>
-                  <Input className="set-text" type="password" placeholder={t("settings.api-key-ph")} value={apiForm.apiKey}
-                    onChange={(e) => setApiForm({ ...apiForm, apiKey: e.target.value })} />
-                </Field>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <Field className="tw:min-w-0 tw:flex-1">
-                    <FieldLabel className="tw:sr-only">{t("settings.api-models-ph")}</FieldLabel>
-                    <Input className="set-text" style={{ flex: 1 }} placeholder={t("settings.api-models-ph")} value={apiForm.models}
-                      onChange={(e) => setApiForm({ ...apiForm, models: e.target.value })} />
-                  </Field>
-                  <Button variant="ghost" className="set-btn quiet" loading={apiModelsBusy} onClick={() => {
-                    if (p.ws?.readyState !== 1) return;
-                    setApiModelsBusy(true); setApiModels(null); setApiModelsError(""); setApiModelsQuery("");
-                    p.ws.send(JSON.stringify({ type: "listApiModels", provider: {
-                      id: apiForm.id, baseURL: apiForm.baseURL, protocol: apiForm.protocol,
-                      ...(apiForm.apiKey ? { apiKey: apiForm.apiKey } : {}),
-                    } }));
-                  }}>{t("settings.api-detect")}</Button>
-                </div>
-                {apiModelsError && <InlineNotice tone="error" className="set-notice">{apiModelsError}</InlineNotice>}
-                {apiModels && (() => {
-                  const selected = new Set(apiForm.models.split(",").map((m) => m.trim()).filter(Boolean));
-                  const q = apiModelsQuery.toLowerCase();
-                  const shown = apiModels.filter((m) => !q || m.id.toLowerCase().includes(q)).slice(0, 200);
-                  const toggle = (id: string) => {
-                    const next = new Set(selected);
-                    if (next.has(id)) next.delete(id); else next.add(id);
-                    const model = apiModels.find((m) => m.id === id);
-                    const modelMetadata = { ...(apiForm.modelMetadata ?? {}) };
-                    if (model?.reasoning) modelMetadata[id] = { label: model.label, reasoning: model.reasoning };
-                    setApiForm({ ...apiForm, models: [...next].join(", "), modelMetadata });
-                  };
-                  return (
-                    <div style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 8 }}>
-                      <Field>
-                        <FieldLabel className="tw:sr-only">{t("settings.api-filter-ph")}</FieldLabel>
-                        <Input className="set-text" placeholder={t("settings.api-filter-ph")} value={apiModelsQuery}
-                          onChange={(e) => setApiModelsQuery(e.target.value)} />
-                      </Field>
-                      <div style={{ maxHeight: 220, overflowY: "auto", marginTop: 6 }}>
-                        {shown.map((m) => (
-                          <label key={m.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "3px 4px", cursor: "pointer" }}>
-                            <Checkbox
-                              checked={selected.has(m.id)}
-                              aria-label={m.label || m.id}
-                              onCheckedChange={() => toggle(m.id)}
-                            >
-                              <CheckboxIndicator />
-                            </Checkbox>
-                            <span style={{ fontSize: "var(--fs-m)" }}>{m.id}</span>
-                            {m.reasoning && <StatusBadge>reasoning</StatusBadge>}
-                          </label>
-                        ))}
-                        {shown.length === 0 && <p className="set-empty">{t("settings.api-no-match")}</p>}
-                      </div>
-                      <p className="set-sub" style={{ margin: "6px 0 0" }}>
-                        {t("settings.api-detect-count", { total: apiModels.length, sel: selected.size })}
-                      </p>
-                    </div>
-                  );
-                })()}
-                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                  <Button variant="ghost" className="set-btn quiet" onClick={() => setApiForm(null)}>{t("action.cancel")}</Button>
-                  <Button onClick={() => {
-                    if (p.ws?.readyState !== 1) return;
-                    p.ws.send(JSON.stringify({ type: "saveApiProvider", provider: apiForm }));
-                    setApiForm(null);
-                  }}>{t("action.save")}</Button>
-                </div>
-              </FieldGroup>
-            </div>
           )}
         </Group>
 
@@ -870,96 +585,46 @@ export default function Models(p: SectionProps) {
                 { value: "codex", label: "Codex" },
               ]}
             />
-            <Input className="set-text" placeholder={t("settings.slug-placeholder")} value={slugText}
-              onChange={(e) => setSlugText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && slugText.trim()) {
-                  save({ customModels: [...customModels, { provider: slugProv, id: slugText.trim() }] });
-                  setSlugText("");
-                }
-              }} />
-            <Button onClick={() => {
-              if (!slugText.trim()) return;
-              save({ customModels: [...customModels, { provider: slugProv, id: slugText.trim() }] });
-              setSlugText("");
-            }}><PlusIcon />{t("action.add")}</Button>
+            <Input
+              className="set-text"
+              aria-label={t("settings.slug-add")}
+              placeholder={t("settings.slug-placeholder")}
+              value={slugText}
+              onChange={(event) => setSlugText(event.target.value)}
+              onKeyDown={(event) => { if (event.key === "Enter") addSlug(); }}
+            />
+            <Button disabled={!slugText.trim()} onClick={addSlug}>{t("action.add")}</Button>
           </Row>
-          {customModels.length > 0 ? (
-            customModels.map((m, i) => (
-              <Row key={m.provider + ":" + m.id + ":" + i} title={m.id} desc={m.provider === "claude" ? "Claude" : "Codex"}>
-                <Button variant="ghost" className="set-btn quiet set-destructive" onClick={() =>
-                  save({ customModels: customModels.filter((_, j) => j !== i) })
-                }>{t("action.remove")}</Button>
-              </Row>
-            ))
-          ) : (
-            <p className="set-empty">{t("settings.no-custom-models")}</p>
-          )}
+          {customModels.map((model, index) => (
+            <Row key={`${model.provider}:${model.id}:${index}`} title={model.id} desc={providerLabelFor(model.provider)}>
+              <Button
+                variant="ghost"
+                className="set-btn quiet set-destructive"
+                onClick={() => save({ customModels: customModels.filter((_, other) => other !== index) })}
+              >
+                {t("action.remove")}
+              </Button>
+            </Row>
+          ))}
         </Group>
 
-        {/* Routeur opencode (spec §7.2, tâche 5) : outil de curation, pas la
-            vue quotidienne — n'apparaît que si le catalogue expose des
-            routes opencode. `groups` passé NON filtré à dessein (voir le
-            commentaire sur `openCodeGroups` ci-dessus) : le composant filtre
-            lui-même en interne pour garder les épinglées visibles hors
-            filtre. */}
-        {showOpenCodeRouter && (() => {
-          const ocSetup = setup?.providers.find((sp) => sp.id === "opencode") ?? null;
-          const routerInline = inlineTerm?.id === "opencode-router" ? inlineTerm : null;
-          const routerFallback = loginFallback?.id === "opencode-router" ? loginFallback.command : null;
-          return (
-            <div className="set-group">
-              <div className="set-headline">
-                <div className="set-group-label">{t("settings.opencode-router.section-title")}</div>
-                <span className="set-headline-actions">
-                  <Button
-                    variant="ghost"
-                    className="set-btn quiet"
-                    disabled={opencodeScanning || p.ws?.readyState !== 1}
-                    onClick={scanOpenCodeModels}
-                  >
-                    {opencodeScanning ? t("settings.opencode-router.scanning") : t("settings.opencode-router.scan-models")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    className="set-btn quiet"
-                    onClick={() => triggerRowCommand("opencode-router", withResolvedBinary(OPENCODE_GO_LOGIN_COMMAND, ocSetup?.binPath), "login")}
-                  >
-                    {t("setup.connect-opencode-go")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    className="set-btn quiet"
-                    onClick={() => triggerRowCommand("opencode-router", withResolvedBinary(OPENCODE_PROVIDER_LOGIN_COMMAND, ocSetup?.binPath), "login")}
-                  >
-                    {t("setup.add-provider")}
-                  </Button>
-                </span>
-              </div>
-              <p className="set-sub">{t("settings.opencode-router.section-desc")}</p>
-              {routerInline && (
-                <SetupInlineTerminal
-                  key={`${routerInline.nonce}:${routerInline.command}`}
-                  command={routerInline.command}
-                  onClose={() => setInlineTerm(null)}
-                />
-              )}
-              {routerFallback && (
-                <SetupCommandFallback key={routerFallback} command={routerFallback} onHide={() => setLoginFallback(null)} />
-              )}
-              <OpenCodeRouter
-                groups={openCodeGroups}
-                gateways={openCodeGateways}
-                activeGateway={routerGateway}
-                query={routerQuery}
-                onGatewayChange={setRouterGateway}
-                onQueryChange={setRouterQuery}
-                onTogglePin={handleToggleRoutePin}
-                pinned={pinnedRouteIds}
-              />
-            </div>
-          );
-        })()}
+        {/* Outil de curation, pas la vue quotidienne : seulement si OpenCode
+            publie des routes. `groups` part NON filtré (voir `openCodeGroups`)
+            pour garder les épinglées visibles hors filtre. */}
+        {showOpenCodeRouter && (
+          <Group label={t("settings.opencode-router.section-title")} desc={t("settings.opencode-router.section-desc")}>
+            <OpenCodeRouter
+              groups={openCodeGroups}
+              gateways={openCodeGateways}
+              activeGateway={routerGateway}
+              query={routerQuery}
+              onGatewayChange={setRouterGateway}
+              onQueryChange={setRouterQuery}
+              onTogglePin={handleToggleRoutePin}
+              pinned={pinnedRouteIds}
+            />
+          </Group>
+        )}
       </Advanced>
     </>
   );

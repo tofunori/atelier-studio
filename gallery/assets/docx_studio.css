@@ -187,14 +187,17 @@ body:not(.no-ruler) :is(#cards,.tri){top:12px}
 
 /* ---- plan et commentaires ---- */
 .side{width:240px;flex-shrink:0;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border-subtle,var(--border))}
-/* Dans Atelier, le panneau prolonge celui de la liste des documents :
-   même largeur, même fond, onglets en tête. */
-body.hosted .side{width:264px;background:var(--surface-panel,var(--bg));border-right:4px solid var(--surface-canvas,var(--bg))}
-/* Onglets du panneau : le même segment que celui de la liste (ui-seg d'Atelier). */
-body.hosted .side .tabs{order:-1;margin:12px 12px 8px;padding:4px;border-radius:10px;background:var(--surface-inset,var(--bg-ctl))}
-body.hosted .tabs button{padding:0 8px}
-body.hosted .tabs button:hover{color:var(--text-secondary)}
-body.hosted .tabs button[aria-selected="true"]{background:var(--surface-app,var(--bg));font-weight:400}
+/* Dans Atelier, le panneau tient la place de la liste des documents : même
+   largeur, même filet, et la même barre en tête (.doc-bar, à la hauteur de
+   celle du document). La surface règle les mêmes mesures dans
+   src/components/DocumentsSurface.css (.docs-side). */
+body.hosted .side{width:264px;background:var(--surface-panel,var(--bg))}
+body.hosted .side .tabs{order:-1;flex:none;align-items:center;gap:4px;height:var(--surface-header-height,44px);margin:0;padding:0 8px;border-radius:0;background:var(--surface-header,transparent);border-bottom:1px solid var(--chrome-line,var(--border-subtle,var(--border)))}
+body.hosted .tabs button{flex:none;height:28px;padding:0 8px;color:var(--text-secondary)}
+body.hosted .tabs button:hover{background:var(--surface-hover);color:var(--text-primary)}
+body.hosted .tabs button[aria-selected="true"]{background:color-mix(in srgb,var(--text-primary,var(--txt)) 10%,transparent);font-weight:400}
+/* Volet étroit : le panneau se pose sur le document au lieu de le serrer. */
+@media (max-width:640px){body.hosted .side{position:absolute;inset:0 auto 0 0;z-index:5;border-right:0;box-shadow:var(--elevation-overlay,var(--elev))}}
 body:not(.hosted) #tabDocs{display:none}
 body.no-side .side{display:none}
 .rev{padding:12px 16px}

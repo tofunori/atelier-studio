@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState } from "react"
+import type { DialogSurfaceProps } from "./DialogSurface"
 
 // Même modèle que LazyDropdownMenu : le composant résolu est stocké au niveau
 // module. Une fois le chunk arrivé, tout rendu suivant est synchrone — plus de
@@ -12,15 +13,7 @@ const dialogModule = import("./DialogSurface").then((module) => {
   return module
 })
 
-export function LazyDialog(props: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  title: ReactNode
-  description?: ReactNode
-  closeLabel?: string
-  className?: string
-  children: ReactNode
-}) {
+export function LazyDialog(props: DialogSurfaceProps) {
   const [ready, setReady] = useState(LoadedSurface != null)
 
   useEffect(() => {

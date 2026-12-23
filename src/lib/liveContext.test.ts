@@ -111,5 +111,8 @@ describe("nouvelles sources (2026-11-09)", () => {
       .toEqual({ kind: "article", path: "zotero/K1", name: "Ryan et al. 2018", title: "Dark zone", url: "https://doi.org/10.1/x" });
     expect(articleLiveContext({ key: "K2", title: "Solo", creators: "Box, J.", year: "2012", doi: "https://doi.org/10.2/y" }))
       .toMatchObject({ name: "Box 2012", url: "https://doi.org/10.2/y" });
+    // tel que le serveur Rust le rend : les noms seuls, séparés par des virgules
+    expect(articleLiveContext({ key: "K3", title: "Duo", creators: "Ryan, Hubbard", year: "2018" }).name).toBe("Ryan et al. 2018");
+    expect(articleLiveContext({ key: "K4", title: "Solo", creators: "Ryan", year: "2018" }).name).toBe("Ryan 2018");
   });
 });

@@ -51,6 +51,18 @@ describe("Section Général", () => {
     expect(screen.getByText("Serveur Atelier")).toBeInTheDocument();
   });
 
+  it("propose l’heure par des exemples, sous la langue", async () => {
+    const set = vi.fn();
+    renderUi(<General {...props({ set })} />);
+    const format = screen.getByRole("combobox", { name: "Format d’heure" });
+    expect(format).toHaveTextContent("Selon la langue");
+    fireEvent.click(format);
+    const option = await screen.findByRole("option", { name: "14 h 05" });
+    fireEvent.pointerDown(option);
+    fireEvent.click(option);
+    expect(set).toHaveBeenCalledWith({ timeFormat: "24h" });
+  });
+
   it("changer un réglage appelle set ET onSaved", () => {
     const set = vi.fn();
     const onSaved = vi.fn();
@@ -109,7 +121,9 @@ describe("Section Général", () => {
       },
     });
     fireEvent.click(screen.getByRole("button", { name: "Diagnostic et maintenance" }));
-    expect(screen.getByText("2.0.0 · build 9bcdc0e du 2026-10-18 22:48 · pid 4242 · port ? · /tmp/atelier")).toBeInTheDocument();
+    expect(screen.getByText("2.0.0 · build 9bcdc0e du 2026-10-18 22:48 · pid 4242 · port ?")).toBeInTheDocument();
+    // le dossier a sa ligne à lui, entier dans la bulle
+    expect(screen.getByTitle("/tmp/atelier")).toHaveTextContent("/tmp/atelier");
   });
 
   it("n'a plus de Select « provider par défaut » ni « modèle par défaut » (doublon retiré, correction C3)", () => {
@@ -120,7 +134,7 @@ describe("Section Général", () => {
     // providerStatus dans le menu par défaut », dont le sujet (le Select
     // codex par défaut) a disparu de cette section.
     renderUi(<General {...props()} />);
-    expect(screen.queryByRole("combobox", { name: "Provider par défaut" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Fournisseur par défaut" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Modèle Claude par défaut" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Modèle Codex par défaut" })).toBeNull();
     // L'effort par défaut du fournisseur reste ICI : réglage différent

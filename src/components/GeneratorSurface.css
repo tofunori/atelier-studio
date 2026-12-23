@@ -1,0 +1,33 @@
+/* Générateur : la barre commune, la scène qui montre la dernière image, le champ
+ * où la décrire (la carte du chat, à la même largeur) et, sous une image, le pied
+ * qui dit où elle est enregistrée. */
+.gen-surface { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface-panel); }
+.gen-surface .bar-count { padding-left: var(--sp-1); }
+
+/* La scène prend ce qui reste ; l'image y tient entière, jamais agrandie. */
+.gen-stage { position: relative; flex: 1; min-height: 0; display: flex; overflow: auto; }
+.gen-image { position: absolute; inset: var(--sp-5); display: flex; align-items: center; justify-content: center; cursor: zoom-in; }
+.gen-image img { display: block; max-width: 100%; max-height: 100%; border-radius: var(--r-s);
+  transition: opacity var(--motion-standard) var(--ease-out); }
+.gen-image:focus-visible { outline: none; }
+.gen-image:focus-visible img { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: 2px; }
+/* L'image d'avant reste en filigrane pendant que la suivante se fait. */
+.gen-stage[data-busy] .gen-image img { opacity: .2; }
+
+.gen-status { position: relative; margin: auto; padding: var(--sp-5); display: flex; flex-direction: column; align-items: center;
+  gap: var(--sp-1); color: var(--text-secondary); font-size: var(--fs-body); font-weight: 500; letter-spacing: -0.01em; text-align: center;
+  pointer-events: none; }
+.gen-status svg { margin-bottom: var(--sp-2); }
+.gen-elapsed { color: var(--text-muted); font-size: var(--fs-body-s); font-weight: 400; letter-spacing: 0; line-height: 1.5; font-variant-numeric: tabular-nums; }
+
+.gen-ask { flex: none; box-sizing: border-box; width: calc(100% - 32px); max-width: 760px; margin: 0 auto var(--sp-4);
+  display: flex; flex-direction: column; gap: var(--sp-2); }
+.gen-field { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); border: 1px solid transparent;
+  border-radius: var(--radius-composer); background: color-mix(in srgb, var(--bg-card) 55%, var(--bg-ctl)); box-shadow: var(--float-lift);
+  transition: border-color var(--motion-fast) var(--ease-out); }
+.gen-field:focus-within { border-color: color-mix(in srgb, var(--border-interactive) 85%, var(--text-muted)); }
+.gen-field textarea { min-height: 0; padding: 0 var(--sp-1); resize: none; outline: none; color: var(--text-primary);
+  font-family: var(--ui-font); font-size: var(--fs-l); line-height: 1.5; }
+.gen-field textarea::placeholder { color: var(--text-muted); }
+.gen-field textarea:read-only { color: var(--text-muted); }
+.gen-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); }

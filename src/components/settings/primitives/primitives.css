@@ -1,0 +1,28 @@
+/* Un groupe de réglages et ses rangées : le mot à gauche, le réglage à droite.
+   Les Réglages et la fenêtre de bienvenue partagent ces rangées. */
+.set-group { margin-bottom: var(--sp-8); }
+.set-group-label { margin: 0 0 8px; color: var(--text-muted); font-size: var(--fs-body-s); font-weight: 500; line-height: 1.3; }
+.set-group-desc { margin: -4px 0 8px; color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; }
+
+.set-row { display: flex; align-items: center; gap: 20px; min-height: 48px; padding: calc(var(--pad-y, 6px) + 6px) 0; }
+.set-card > .set-row + .set-row { border-top: 1px solid var(--border); }
+.set-row-icon { flex: none; display: grid; place-items: center; width: 16px; margin-right: -8px; color: var(--text-secondary); }
+.set-row-txt { flex: 1; min-width: 0; }
+.set-row-title { font-size: var(--fs-body); }
+.set-row-desc { max-width: 440px; margin-top: 4px; color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; overflow-wrap: anywhere; }
+
+/* un chemin, une adresse : une ligne, coupée au bout ; l'entier est dans la bulle */
+.set-row-detail {
+  max-width: 440px;
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font: var(--fs-label) / 1.5 var(--code-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.set-row-ctl { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; max-width: 58%; }
+.set-row-ctl > .custom-select { max-width: 100%; }

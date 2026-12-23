@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { chatSelection, qaPromotePayload, threadModelKey } from "./quickAskModel";
+import type { ProviderInfo } from "./providers";
+import { chatSelection, qaPromotePayload, resolveSelection, startingSelection, threadModelKey } from "./quickAskModel";
 
 describe("threadModelKey", () => {
   it("vise la clé que le chat écrit pour un fil", () => {
@@ -69,5 +70,59 @@ describe("qaPromotePayload", () => {
     expect(
       qaPromotePayload({ qaId: "qa-1", newThreadId: "t-1", title: "x", activeProject: null }).projectRoot,
     ).toBe("");
+  });
+});
+
+const agent = (id: string, over: Partial<ProviderInfo> = {}): ProviderInfo => ({
+  id, label: id, kind: "cli", ok: true, version: null, models: [`${id}-1`, `${id}-2`], defaultModel: `${id}-1`,
+  efforts: ["low", "medium", "high"],
+  capabilities: { resume: false, steering: false, queue: false, goals: false, tools: false },
+  ...over,
+});
+
+describe("point de départ chez un agent", () => {
+  it("suit les réglages : le modèle choisi, puis son effort, puis celui de l'agent", () => {
+    const defaults = {
+      defaultModels: { codex: "codex-2" },
+      defaultEfforts: { codex: "low" },
+      modelEfforts: { "codex:codex-2": "medium" },
+    };
+    expect(startingSelection(agent("codex"), defaults)).toEqual({ provider: "codex", model: "codex-2", effort: "medium" });
+    expect(startingSelection(agent("codex"), defaults, "codex-1")).toEqual({ provider: "codex", model: "codex-1", effort: "low" });
+  });
+
+  it("sans réglage, laisse l'effort en automatique, ou haut s'il faut en choisir un", () => {
+    expect(startingSelection(agent("codex")).effort).toBe("");
+    expect(startingSelection(agent("grok")).effort).toBe("high");
+  });
+
+  it("ignore un modèle préféré qui n'existe plus", () => {
+    expect(startingSelection(agent("codex"), { defaultModels: { codex: "disparu" } }).model).toBe("codex-1");
+    expect(startingSelection(agent("codex", { models: [], defaultModel: "" })).model).toBe("");
+  });
+});
+
+describe("choix ramené à ce qui existe", () => {
+  const catalog = [agent("codex"), agent("grok")];
+
+  it("garde un choix encore valable", () => {
+    const wanted = { provider: "grok", model: "grok-2", effort: "low" };
+    expect(resolveSelection(wanted, catalog)).toBe(wanted);
+  });
+
+  it("laisse la place au premier agent quand le sien n'est plus là", () => {
+    expect(resolveSelection({ provider: "kimi", model: "k2", effort: "" }, catalog).provider).toBe("codex");
+  });
+
+  it("remplace un modèle ou un effort disparu, pas le reste", () => {
+    expect(resolveSelection({ provider: "grok", model: "vieux", effort: "low" }, catalog))
+      .toEqual({ provider: "grok", model: "grok-1", effort: "high" });
+    expect(resolveSelection({ provider: "grok", model: "grok-2", effort: "ultra" }, catalog))
+      .toEqual({ provider: "grok", model: "grok-2", effort: "high" });
+  });
+
+  it("attend la détection sans rien changer", () => {
+    const wanted = { provider: "kimi", model: "k2", effort: "" };
+    expect(resolveSelection(wanted, [])).toBe(wanted);
   });
 });

@@ -231,7 +231,7 @@ describe("ChatHeader", () => {
   // catalogue courant, jamais le texte envoyé au provider.
   it("rappelle la consigne active du fil", () => {
     render(<ChatHeader {...base} consigneDuFil={{ id: "concis", texte: "x" }} />);
-    expect(screen.getByTitle("Consigne du fil : Concis")).toBeTruthy();
+    expect(screen.getByTitle("Consigne du chat : Concis")).toBeTruthy();
   });
 
   it("n'affiche rien quand le fil n'a pas de consigne", () => {
@@ -241,6 +241,6 @@ describe("ChatHeader", () => {
 
   it("consigne supprimée du catalogue → repli neutre, le fil garde son id", () => {
     render(<ChatHeader {...base} consigneDuFil={{ id: "disparue", texte: "x" }} />);
-    expect(screen.getByTitle("Consigne du fil : (supprimée)")).toBeTruthy();
+    expect(screen.getByTitle("Consigne du chat : (supprimée)")).toBeTruthy();
   });
 });

@@ -1,7 +1,7 @@
 import { MinusIcon, PlusIcon } from "lucide-react";
 import { t } from "../../lib/i18n";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../shadcn/collapsible";
-import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
 import { RowButton } from "../ui/RowButton";
 import { GitFileRow } from "./GitFileRow";
 import type { GitFile, GitGroup, SelectedFile } from "./types";
@@ -28,25 +28,21 @@ export function GitFileSection({
   onRevert: (path: string) => void;
   onIgnore: (pattern: string) => void;
 }) {
-  if (!files.length && group !== "changes") return null;
+  if (!files.length) return null;
+  const allLabel = group === "staged" ? t("git.unstage-all") : t("git.stage-all");
 
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} className="git-group">
       <div className="git-group-head">
-        <CollapsibleTrigger
-          disabled={!files.length}
-          render={<RowButton className="git-group-h" />}
-        >
+        <CollapsibleTrigger render={<RowButton className="git-group-h" />}>
           <span className="chev" aria-hidden><ChevronIcon size={12} open={open} /></span>
           <span>{t(`git.group-${group}` as any)}</span>
           <span className="git-group-n">{files.length}</span>
         </CollapsibleTrigger>
-        {!!files.length && (
-          <Button variant="ghost" className="git-group-action" onClick={() => onUpdateStage(files.map((file) => file.path))}>
-            {group === "staged" ? <MinusIcon data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
-            {group === "staged" ? t("git.unstage-all") : t("git.stage-all")}
-          </Button>
-        )}
+        <IconButton size="s" label={allLabel} title={allLabel}
+          onClick={() => onUpdateStage(files.map((file) => file.path))}>
+          {group === "staged" ? <MinusIcon /> : <PlusIcon />}
+        </IconButton>
       </div>
       <CollapsibleContent>
         {files.map((file) => (

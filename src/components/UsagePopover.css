@@ -1,0 +1,27 @@
+/* Le quota, ouvert depuis le pied de la colonne ou le rail. Même famille que la
+   fenêtre de contexte du chat : un titre, puis un encart par fournisseur, où
+   durées, jauges, parts et heures tombent sur les mêmes colonnes. */
+.ur-pop { display: flex; flex-direction: column; gap: 8px; width: 336px;
+  max-height: min(560px, var(--available-height)); overflow-y: auto; padding: 8px;
+  border-radius: var(--radius-surface); background: var(--bg-pop); box-shadow: var(--elevation-overlay);
+  color: var(--text-secondary); font-size: var(--fs-m); line-height: 16px; font-variant-numeric: tabular-nums; }
+.ur-pop [data-slot="popover-title"] { padding: 4px 4px 0; color: var(--text-primary); }
+.ur-card { padding: 12px; border-radius: var(--r-s); background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+.ur-card h3 { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 8px; font-size: var(--fs-m); font-weight: 500;
+  letter-spacing: normal; color: var(--text-primary); }
+.ur-card h3 span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-s); font-weight: 400; color: var(--text-muted); }
+.ur-card :is(p, ul) { margin: 0; padding: 0; list-style: none; }
+.ur-card ul { display: grid; gap: 8px; }
+.ur-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 36px 88px; align-items: center; gap: 8px; }
+.ur-value { text-align: right; color: var(--text-primary); }
+.ur-meter { display: block; height: 4px; overflow: hidden; border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent); }
+.ur-meter i { display: block; height: 100%; border-radius: var(--r-pill); background: var(--text-secondary); }
+.ur-meter[data-tone="warning"] i { background: var(--status-warning); }
+.ur-meter[data-tone="error"] i { background: var(--status-error); }
+.ur-reset { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: var(--fs-s); color: var(--text-muted); }
+.ur-reset svg { flex: none; }
+.ur-model { display: grid; grid-template-columns: minmax(0, 1fr) max-content 48px; gap: 8px; }
+.ur-model > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ur-model > :nth-child(2) { color: var(--text-muted); }
+.ur-note { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 4px 4px; font-size: var(--fs-s); color: var(--text-muted); }

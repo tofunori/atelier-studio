@@ -80,27 +80,6 @@ export function useFileCards(paths: string[]): (path: string | undefined) => Fil
   return fileCardFor;
 }
 
-/** Taille lisible dans la langue de l'interface (« 3,1 Mo », « 3.1 MB »). */
-export function formatFileSize(bytes: number, lang: string): string {
-  const units = ["byte", "kilobyte", "megabyte", "gigabyte"] as const;
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1000 && unit < units.length - 1) {
-    value /= 1000;
-    unit += 1;
-  }
-  try {
-    return new Intl.NumberFormat(lang, {
-      style: "unit",
-      unit: units[unit],
-      unitDisplay: "short",
-      maximumFractionDigits: unit >= 2 ? 1 : 0,
-    }).format(value);
-  } catch {
-    return `${Math.round(value)} ${["B", "KB", "MB", "GB"][unit]}`;
-  }
-}
-
 /** Pour les tests. */
 export function resetFileCards() {
   cache.clear();

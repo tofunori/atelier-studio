@@ -195,7 +195,7 @@ const withRoles = (preset: ThemePreset, roles: Record<string, string>): ThemePre
   ({ ...preset, vars: { ...preset.vars, ...roles } });
 
 export const THEME_PRESETS: ThemePreset[] = [
-  T("atelier", "Atelier (défaut)", true,
+  T("atelier", "Atelier", true,
     "#1e2124", "#161a1e", "#24282d", "#24282d", "#2c2f34",
     "#383c41", "#43474c", "#dadee3", "#b9bec4", "#90969d", "#62666c", "#e77f3e",
     ["#161a1e", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#dcdfe4", "#5a616d", "#ff7a85", "#a9d47f", "#f0ca79", "#74bdf7", "#d894e8", "#6cd0dd", "#ffffff"]),

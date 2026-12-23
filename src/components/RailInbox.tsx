@@ -5,6 +5,7 @@
 // l'entrée (budget JS plein, cf. scripts/check_entry_budget.mts).
 import { useState, useSyncExternalStore } from "react";
 import { articleImportSnapshot, subscribeArticleImport } from "../lib/articleImports";
+import { t } from "../lib/i18n";
 import { useIntegrations } from "../lib/integrations";
 import type { AttentionMap, RailSignal } from "../lib/railSignals";
 import type { Thread } from "../lib/ws";
@@ -47,7 +48,7 @@ function inboxTrigger(variant: RailInboxProps["variant"], rowLabel: string | und
       <RowButton className={`scol-row ${s.open ? "on" : ""}`} aria-label={s.label} title={s.label}
         aria-haspopup="dialog" aria-expanded={s.open}>
         <span className="scol-row-ico"><InboxGlyph size={14} /></span>
-        <span className="scol-row-label">{rowLabel ?? "À traiter"}</span>
+        <span className="scol-row-label">{rowLabel ?? t("sidebar.to-review")}</span>
         {s.count > 0 && <span className={`scol-count ${wait}`} aria-hidden="true">{s.count > 99 ? "99+" : s.count}</span>}
       </RowButton>
     );
@@ -69,14 +70,12 @@ export default function RailInbox(p: RailInboxProps) {
   const signals = Object.values(p.signals);
   const count = signals.filter((signal) => signal !== "run").length + articleFailures;
   const waiting = signals.includes("wait");
-  const label = count
-    ? `À traiter — ${count} élément${count > 1 ? "s" : ""}`
-    : "À traiter — rien en attente";
+  const label = count ? t("inbox.label", { n: count }) : t("inbox.label-empty");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger render={inboxTrigger(p.variant, p.rowLabel, { open, label, count, waiting })} />
-      <MenuPanelContent className="rail-inbox" side="right" align="start" sideOffset={8} aria-label="À traiter">
+      <MenuPanelContent className="rail-inbox" side="right" align="start" sideOffset={8} aria-label={t("sidebar.to-review")}>
         {open && <RailInboxPanel {...p} ragdocOn={ragdocOn} jobs={imports.jobs} onClose={() => setOpen(false)} />}
       </MenuPanelContent>
     </Popover>

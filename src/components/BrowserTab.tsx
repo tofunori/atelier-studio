@@ -1,764 +1,545 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+// Le navigateur. La page est une vue NATIVE de Tauri posée sur la zone sous la
+// barre : aucune restriction X-Frame-Options (x.com, GitHub… s'affichent), mais
+// rien de ce que dessine React ne passe devant elle. Ce qu'elle a à dire se dit
+// donc dans la barre, et elle s'efface sous un menu ouvert (lib/pageCover.ts).
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import {
+  ArrowLeftIcon, ArrowRightIcon, CheckIcon, HouseIcon, MessageCircleIcon, PinIcon, PlusIcon, RefreshCwIcon,
+} from "lucide-react";
 
-import { wsSend } from "../lib/wsBus";
-import { t } from "../lib/i18n";
-import { publishSurfaceLiveContext } from "../lib/liveContext";
 import { composeBrowserBounds } from "../lib/browserBounds";
-import { startSelectionPoll } from "../lib/browserSelectionPoll";
+import {
+  MAX_TABS, addressFrom, mergeBookmarks, newPage, readBookmarks, readHistory, readSearchEngine, readSession,
+  readableAddress, retitle, samePage, searchUrl, siteOf, visit, writeBookmarks, writeHistory, writeSearchEngine,
+  writeSession, type BrowserPage, type BrowserSearchEngine,
+} from "../lib/browserModel";
 import { chatButtonState } from "../lib/browserSelectionAffordance";
-import { CloseIcon, RefreshIcon, StarFilledIcon, StarIcon } from "./icons";
+import { startSelectionPoll } from "../lib/browserSelectionPoll";
+import { french } from "../lib/frenchSpaces";
+import { getResolvedLanguage } from "../lib/i18n";
+import { publishSurfaceLiveContext } from "../lib/liveContext";
+import { watchCover } from "../lib/pageCover";
+import { wsSend } from "../lib/wsBus";
+import { BrowserHome, type LocalServer } from "./BrowserHome";
+import { StarFilledIcon, StarIcon } from "./icons";
 import { Input } from "./shadcn/input";
-import { Button, IconButton, RowButton, showError, showSuccess } from "./ui";
+import { IconButton, showError, showSuccess } from "./ui";
+import { SurfaceBar } from "./ui/SurfaceBar";
+import { TabStrip } from "./ui/SurfaceTabs";
+import "./BrowserTab.css";
 
-import { BookPlusIcon, CheckIcon, MessageCircleIcon } from "lucide-react";
-type LocalServer = { port: number; title: string | null };
-type BrowserAddMode = "selection" | "page";
-type BrowserCapture = { text: string; title: string; url: string };
-type BrowserPaneTab = {
-  id: string;
-  label: string;
-  title: string;
-  url: string | null;
-  input: string;
+const FR = french({
+  tabs: "Onglets du navigateur",
+  newTab: "Nouvel onglet",
+  close: (name: string) => `Fermer ${name}`,
+  back: "Précédent",
+  forward: "Suivant",
+  reload: "Recharger la page",
+  home: "Page d’accueil",
+  address: "Rechercher ou entrer une adresse",
+  star: "Ajouter aux favoris",
+  unstar: "Retirer des favoris",
+  addPage: "Ajouter la page au chat",
+  addSelection: "Ajouter la sélection au chat",
+  pageAdded: "Page ajoutée au chat",
+  selectionAdded: "Sélection ajoutée au chat",
+  pin: "Épingler la page dans la base",
+  pinning: "Épinglage de la page…",
+  pinned: "Page épinglée dans la base",
+  pinFailed: "La page n’a pas pu être épinglée",
+  imported: (n: number, engine: string) =>
+    `${n === 1 ? "1 favori importé" : `${n} favoris importés`} · recherche avec ${engine}`,
+  importFailed: "Les favoris de Vivaldi n’ont pas pu être importés",
+});
+const EN: typeof FR = {
+  tabs: "Browser tabs",
+  newTab: "New tab",
+  close: (name) => `Close ${name}`,
+  back: "Back",
+  forward: "Forward",
+  reload: "Reload page",
+  home: "Home page",
+  address: "Search or enter an address",
+  star: "Add bookmark",
+  unstar: "Remove bookmark",
+  addPage: "Add page to chat",
+  addSelection: "Add selection to chat",
+  pageAdded: "Page added to chat",
+  selectionAdded: "Selection added to chat",
+  pin: "Pin page to the knowledge base",
+  pinning: "Pinning page…",
+  pinned: "Page pinned to the knowledge base",
+  pinFailed: "The page could not be pinned",
+  imported: (n, engine) => `${n === 1 ? "1 bookmark" : `${n} bookmarks`} imported · searching with ${engine}`,
+  importFailed: "Could not import bookmarks from Vivaldi",
 };
-type BrowserLink = { url: string; title: string; ts: number };
-type BrowserSession = { tabs: BrowserPaneTab[]; activeTabId: string };
-type BrowserSearchEngine = { name: string; template: string };
-type BrowserVivaldiImport = {
-  bookmarks: Array<{ title: string; url: string }>;
-  search: BrowserSearchEngine | null;
-};
 
-const BOOKMARKS_KEY = "atelier-studio.browser.bookmarks";
-const HISTORY_KEY = "atelier-studio.browser.history";
-const SESSION_KEY = "atelier-studio.browser.session";
-const SEARCH_KEY = "atelier-studio.browser.search";
-const MAX_HISTORY = 80;
+type Capture = { text: string; title: string; url: string };
+type VivaldiImport = { bookmarks: { title: string; url: string }[]; search: BrowserSearchEngine | null };
+/** Ce que la barre d'adresse dit un instant à la place de l'adresse. */
+type Note = { about: "chat" | "pin"; tone: "busy" | "ok" | "error"; text: string };
 
-function readLinks(key: string): BrowserLink[] {
-  try {
-    const raw = JSON.parse(localStorage.getItem(key) ?? "[]");
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .filter((item): item is BrowserLink =>
-        typeof item?.url === "string" &&
-        typeof item?.title === "string" &&
-        typeof item?.ts === "number")
-      .slice(0, key === HISTORY_KEY ? MAX_HISTORY : 200);
-  } catch {
-    return [];
-  }
-}
+const call = (command: string, args: Record<string, unknown>) => { invoke(command, args).catch(() => {}); };
 
-function writeLinks(key: string, links: BrowserLink[]) {
-  localStorage.setItem(key, JSON.stringify(links));
-}
-
-function readSearchEngine(): BrowserSearchEngine {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SEARCH_KEY) ?? "{}");
-    if (typeof raw?.name === "string" && typeof raw?.template === "string" && raw.template.includes("{searchTerms}")) {
-      return { name: raw.name || "Search", template: raw.template };
-    }
-  } catch {}
-  return { name: "Google", template: "https://www.google.com/search?q={searchTerms}" };
-}
-
-function writeSearchEngine(engine: BrowserSearchEngine) {
-  localStorage.setItem(SEARCH_KEY, JSON.stringify(engine));
-}
-
-function makeBrowserLabel(id: string) {
-  return `embedded-browser-${id.replace(/-/g, "")}`;
-}
-
-function makeBrowserTab(seed: Partial<BrowserPaneTab> = {}): BrowserPaneTab {
-  const id = seed.id && /^[a-zA-Z0-9_-]{8,80}$/.test(seed.id) ? seed.id : crypto.randomUUID();
-  return {
-    id,
-    label: seed.label && /^embedded-browser-[a-zA-Z0-9_-]{8,96}$/.test(seed.label)
-      ? seed.label
-      : makeBrowserLabel(id),
-    title: seed.title || t("browser.new-tab"),
-    url: seed.url || null,
-    input: seed.input || seed.url || "",
-  };
-}
-
-function readSession(): BrowserSession {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "{}");
-    const savedTabs: unknown[] = Array.isArray(raw?.tabs) ? raw.tabs : [];
-    const tabs = savedTabs
-      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
-      .map((item) => makeBrowserTab({
-        id: typeof item.id === "string" ? item.id : undefined,
-        label: typeof item.label === "string" ? item.label : undefined,
-        title: typeof item.title === "string" ? item.title : undefined,
-        url: typeof item.url === "string" && item.url ? item.url : null,
-        input: typeof item.input === "string" ? item.input : undefined,
-      }))
-      .slice(0, 12);
-    if (tabs.length === 0) {
-      const tab = makeBrowserTab();
-      return { tabs: [tab], activeTabId: tab.id };
-    }
-    const activeTabId = typeof raw?.activeTabId === "string" && tabs.some((tab: BrowserPaneTab) => tab.id === raw.activeTabId)
-      ? raw.activeTabId
-      : tabs[0].id;
-    return { tabs, activeTabId };
-  } catch {
-    const tab = makeBrowserTab();
-    return { tabs: [tab], activeTabId: tab.id };
-  }
-}
-
-function writeSession(session: BrowserSession) {
-  localStorage.setItem(SESSION_KEY, JSON.stringify({
-    tabs: session.tabs.map((tab) => ({
-      id: tab.id,
-      label: tab.label,
-      title: tab.title,
-      url: tab.url,
-      input: tab.input,
-    })),
-    activeTabId: session.activeTabId,
-  }));
-}
-
-// Navigateur NATIF : webview enfant Tauri superposée à la zone de contenu —
-// aucune restriction X-Frame-Options (x.com, github, tout s'affiche).
-export default function BrowserTab(p: {
-  tabId: string;
-  visible: boolean;
-  onTitle: (title: string) => void;
-  paneControls?: ReactNode;
-}) {
-  const initialSessionRef = useRef<BrowserSession | null>(null);
-  if (initialSessionRef.current === null) initialSessionRef.current = readSession();
-  const [tabs, setTabs] = useState<BrowserPaneTab[]>(() => initialSessionRef.current?.tabs ?? [makeBrowserTab()]);
-  const [activeTabId, setActiveTabId] = useState(() => initialSessionRef.current?.activeTabId ?? tabs[0]?.id ?? "");
-  const [bookmarks, setBookmarks] = useState<BrowserLink[]>(() => readLinks(BOOKMARKS_KEY));
-  const [history, setHistory] = useState<BrowserLink[]>(() => readLinks(HISTORY_KEY));
-  const [searchEngine, setSearchEngine] = useState<BrowserSearchEngine>(() => readSearchEngine());
-  const [importNote, setImportNote] = useState("");
+export default function BrowserTab({ visible, paneControls }: { visible: boolean; paneControls?: ReactNode }) {
+  const s = getResolvedLanguage() === "en" ? EN : FR;
+  const [saved] = useState(readSession);
+  const [tabs, setTabs] = useState(saved.tabs);
+  const [activeTabId, setActiveTabId] = useState(saved.activeTabId);
+  const [bookmarks, setBookmarks] = useState(readBookmarks);
+  const [history, setHistory] = useState(readHistory);
+  const [engine, setEngine] = useState(readSearchEngine);
+  const [importing, setImporting] = useState(false);
   const [servers, setServers] = useState<LocalServer[] | null>(null);
-  // épinglage base de connaissances (plan 049 T2) : retour visuel bref
-  const [kbFlash, setKbFlash] = useState<"ok" | "err" | null>(null);
-  const kbPendingRef = useRef(false);
-  // Sélection dans la webview NATIVE : invisible du DOM hôte — sondée à
-  // intervalle court (browserSelectionPoll) tant que la surface est visible.
-  // La pilule « Ajouter la sélection » n'existe que pendant une sélection :
-  // l'affordance vit dans la barre, seul endroit au-dessus de la page
-  // (rien ne peut flotter par-dessus une child-webview native).
+  const [note, setNote] = useState<Note | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [covered, setCovered] = useState(false);
+  // La page native ne transmet aucun événement de sélection : elle est sondée
+  // (browserSelectionPoll). `sampled` garde le dernier texte lu, celui que le
+  // bouton envoie : jamais de nouvelle capture au clic.
   const [hasSelection, setHasSelection] = useState(false);
-  // dernier échantillon NON VIDE de la sonde : c'est LUI que la pilule envoie
-  // (jamais de re-capture au clic — voir browserSelectionPoll.ts)
-  const lastSelectionRef = useRef("");
+  const sampled = useRef("");
 
-  useEffect(() => {
-    const onKbAdded = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { ok?: boolean } | undefined;
-      setKbFlash(detail?.ok ? "ok" : "err");
-      // Le résultat se lit aussi dans un toast, pas seulement dans l'infobulle
-      // et une teinte de 2,4 s (GAP-11) — seulement pour l'ajout lancé ici.
-      if (!kbPendingRef.current) return;
-      kbPendingRef.current = false;
-      if (detail?.ok) void showSuccess(t("browser.added-kb"));
-      else void showError(t("browser.add-kb-error"));
-    };
-    window.addEventListener("kb-source-added", onKbAdded);
-    return () => window.removeEventListener("kb-source-added", onKbAdded);
-  }, []);
-
-  useEffect(() => {
-    if (!kbFlash) return;
-    const timer = setTimeout(() => setKbFlash(null), 2400);
-    return () => clearTimeout(timer);
-  }, [kbFlash]);
-  const scanned = useRef(false);
-  const barRef = useRef<HTMLDivElement>(null);
-  const controlsRef = useRef<HTMLDivElement>(null);
+  const chromeRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
   const tabsRef = useRef(tabs);
   const activeTabIdRef = useRef(activeTabId);
-  // correction d'origine auto-calibrée : on demande une position, on relit la
-  // position réelle, l'écart devient la correction (indépendant des conventions
-  // de coordonnées Tauri/macOS)
-  const corrRef = useRef({ x: 0, y: 0 });
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const active = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const currentTab = () => tabsRef.current.find((tab) => tab.id === activeTabIdRef.current);
 
-  async function calibrate(label: string, wanted: { x: number; y: number }) {
-    try {
-      const [ax] = await invoke<[number, number]>("browser_probe", { label });
-      const dx = wanted.x - ax;
-      // La coordonnée Y doit rester ancrée sous le chrome Browser React.
-      // Selon la convention native macOS/Tauri, probe peut rapporter une origine
-      // qui fait remonter la webview par-dessus les contrôles si on l'applique.
-      const dy = 0;
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-        corrRef.current = { x: corrRef.current.x + dx, y: corrRef.current.y + dy };
-        const r = rect();
-        if (r) await invoke("browser_bounds", { label, ...r });
-      }
-    } catch {}
+  function updateTab(id: string, patch: Partial<BrowserPage>) {
+    setTabs((current) => current.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)));
   }
 
-  function scan() {
-    if (!wsSend({ type: "scanLocal" })) setTimeout(scan, 700);
-  }
+  useEffect(() => writeSession({ tabs, activeTabId }), [tabs, activeTabId]);
+  useEffect(() => writeBookmarks(bookmarks), [bookmarks]);
+  useEffect(() => writeHistory(history), [history]);
+
+  // ---- la vue native --------------------------------------------------------
+  // Correction d'origine auto-calibrée : on demande une position, on relit la
+  // position réelle, l'écart devient la correction (indépendant des conventions
+  // de coordonnées de Tauri et de macOS). En X seulement : en Y, l'origine
+  // rapportée ferait remonter la page par-dessus la barre.
+  const shiftX = useRef(0);
+  // Une adresse demandée pendant que la surface est cachée attend son retour.
+  const undelivered = useRef(new Set<string>());
 
   function rect() {
-    const el = areaRef.current;
-    const r = el?.getBoundingClientRect();
-    if (!el || !r || r.width < 10) return null;
-    // Composition PURE (contrat + historique : src/lib/browserBounds.ts).
-    // Fenêtre en titleBarStyle Overlay → origine native == origine DOM : le
-    // rect de .browser-body est la cible telle quelle. L'ancien ajout de la
-    // hauteur de .browser-bar la comptait DEUX fois (elle est déjà au-dessus
-    // de .browser-body dans le flux) : bande de fond sombre de ~36 px entre
-    // la barre et la page, jamais rattrapée — la calibration ne corrige que X.
-    const composed = composeBrowserBounds({
-      area: r,
-      pane: el.closest(".pane-slot")?.getBoundingClientRect(),
-      surfaces: el.closest(".pane-surfaces")?.getBoundingClientRect(),
-      chromeBottom: barRef.current?.getBoundingClientRect().bottom,
+    const area = areaRef.current;
+    const box = area?.getBoundingClientRect();
+    if (!area || !box || box.width < 10) return null;
+    // La fenêtre est en titleBarStyle Overlay : origine native = origine du DOM
+    // (contrat et historique dans lib/browserBounds.ts).
+    const bounds = composeBrowserBounds({
+      area: box,
+      pane: area.closest(".pane-slot")?.getBoundingClientRect(),
+      surfaces: area.closest(".pane-surfaces")?.getBoundingClientRect(),
+      chromeBottom: chromeRef.current?.getBoundingClientRect().bottom,
       viewport: { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight },
     });
-    if (!composed) return null;
-    return {
-      x: composed.x + corrRef.current.x,
-      y: composed.y + corrRef.current.y,
-      w: composed.w,
-      h: composed.h,
-    };
+    return bounds && { ...bounds, x: bounds.x + shiftX.current };
+  }
+
+  async function calibrate(label: string, wantedX: number) {
+    try {
+      const [x] = await invoke<[number, number]>("browser_probe", { label });
+      if (Math.abs(wantedX - x) <= 1) return;
+      shiftX.current += wantedX - x;
+      const box = rect();
+      if (box) await invoke("browser_bounds", { label, ...box });
+    } catch { /* vue pas encore prête */ }
   }
 
   function syncBounds() {
-    const r = rect();
-    const active = tabsRef.current.find((tab) => tab.id === activeTabIdRef.current);
-    if (r && active?.url) invoke("browser_bounds", { label: active.label, ...r }).catch(() => {});
+    const box = rect();
+    const tab = currentTab();
+    if (box && tab?.url) call("browser_bounds", { label: tab.label, ...box });
   }
 
-  function showNativeTab(tab: BrowserPaneTab, forceNavigate = false) {
+  function showPage(tab: BrowserPage, navigate = false) {
     if (!tab.url) return;
-    const r0 = rect();
-    if (!r0) return;
-    const wanted = { x: r0.x, y: r0.y };
-    const showFresh = () => {
-      invoke("browser_show", { label: tab.label, url: tab.url, x: r0.x, y: r0.y, w: r0.w, h: r0.h })
-        .then(() => setTimeout(() => calibrate(tab.label, wanted), 150))
+    const box = rect();
+    if (!box) {
+      if (navigate) undelivered.current.add(tab.id);
+      return;
+    }
+    const load = () => {
+      invoke("browser_show", { label: tab.label, url: tab.url, ...box })
+        .then(() => setTimeout(() => void calibrate(tab.label, box.x), 150))
         .catch(() => {});
     };
-    if (forceNavigate) {
-      showFresh();
-      return;
-    }
+    if (undelivered.current.delete(tab.id) || navigate) return load();
     invoke<string>("browser_url", { label: tab.label })
-      .then((currentUrl) => {
-        if (!currentUrl) {
-          showFresh();
-          return;
-        }
-        invoke("browser_show_again", { label: tab.label }).catch(() => {});
-        invoke("browser_bounds", { label: tab.label, ...r0 }).catch(() => {});
+      .then((url) => {
+        if (!url) return load();
+        call("browser_show_again", { label: tab.label });
+        call("browser_bounds", { label: tab.label, ...box });
       })
-      .catch(showFresh);
+      .catch(load);
   }
 
-  function tabTitleFor(u: string) {
-    try { return new URL(u).hostname || "browser"; } catch { return "browser"; }
-  }
-
-  function compactUrl(u: string) {
-    try {
-      const parsed = new URL(u);
-      const path = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/$/, "");
-      return `${parsed.hostname}${path}`;
-    } catch {
-      return u;
-    }
-  }
-
-  function persistBookmarkLinks(next: BrowserLink[]) {
-    setBookmarks(next);
-    writeLinks(BOOKMARKS_KEY, next);
-  }
-
-  function rememberHistory(url: string, title: string) {
-    const clean = url.trim();
-    if (!clean) return;
-    setHistory((current) => {
-      const next = [
-        { url: clean, title: title || tabTitleFor(clean), ts: Date.now() },
-        ...current.filter((item) => item.url !== clean),
-      ].slice(0, MAX_HISTORY);
-      writeLinks(HISTORY_KEY, next);
-      return next;
-    });
-  }
-
-  function searchUrl(query: string) {
-    const template = searchEngine.template.includes("{searchTerms}")
-      ? searchEngine.template
-      : "https://www.google.com/search?q={searchTerms}";
-    return template.replace("{searchTerms}", encodeURIComponent(query));
-  }
-
-  function toggleBookmark() {
-    if (!activeTab?.url) return;
-    const existing = bookmarks.some((item) => item.url === activeTab.url);
-    const next = existing
-      ? bookmarks.filter((item) => item.url !== activeTab.url)
-      : [{ url: activeTab.url, title: activeTab.title || tabTitleFor(activeTab.url), ts: Date.now() }, ...bookmarks];
-    persistBookmarkLinks(next);
-  }
-
-  function updateTab(id: string, patch: Partial<BrowserPaneTab>) {
-    setTabs((current) => current.map((tab) => tab.id === id ? { ...tab, ...patch } : tab));
-  }
-
-  function navigate(raw: string, tabId = activeTabIdRef.current) {
-    let u = raw.trim();
-    if (!u) return;
-    const tab = tabsRef.current.find((item) => item.id === tabId);
-    if (!tab) return;
-    if (!/^https?:\/\//.test(u)) {
-      u = /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(u) || u.startsWith("localhost") || u.startsWith("127.")
-        ? (u.startsWith("localhost") || u.startsWith("127.") ? "http://" : "https://") + u
-        : searchUrl(u);
-    }
-    const title = tabTitleFor(u);
-    setActiveTabId(tabId);
-    updateTab(tabId, { url: u, input: u, title });
-    rememberHistory(u, title);
-    showNativeTab({ ...tab, url: u, input: u, title }, true);
-    p.onTitle(title);
-  }
-
-  async function addCurrentPageToChat() {
-    if (!activeTab) return;
-    const capture = await invoke<BrowserCapture>("browser_capture_selection", { label: activeTab.label }).catch(async () => ({
-      text: "",
-      title: "",
-      url: await invoke<string>("browser_url", { label: activeTab.label }).catch(() => activeTab.url ?? ""),
-    }));
-    const selected = capture.text.trim();
-    const currentUrl = capture.url || activeTab.url || "";
-    const mode: BrowserAddMode = selected ? "selection" : "page";
-    const text = selected || [
-      "Page web ajoutée au contexte.",
-      capture.title ? `Titre: ${capture.title}` : "",
-      currentUrl ? `URL: ${currentUrl}` : "",
-    ].filter(Boolean).join("\n");
-    if (!text) return;
-    window.dispatchEvent(new CustomEvent("browser-add-to-chat", {
-      detail: { text, url: currentUrl, mode },
-    }));
-  }
-
-  // Navigation commandée (citations kb, plan 052) : « browser-open-url »
-  // ouvre l'URL dans l'onglet actif — navigate lit ses refs, pas de stale.
+  const shown = visible && !covered;
   useEffect(() => {
-    const onOpen = (e: Event) => {
-      const url = (e as CustomEvent).detail?.url;
-      if (typeof url === "string" && url) navigate(url);
-    };
-    window.addEventListener("browser-open-url", onOpen);
-    return () => window.removeEventListener("browser-open-url", onOpen);
-    // eslint volontairement muet : navigate est stable via refs
-  }, []);
-
-  async function addCurrentPageToKb() {
-    if (!activeTab?.url) return;
-    const grab = (maxChars: number) =>
-      invoke<BrowserCapture>("browser_capture_page", { label: activeTab.label, maxChars })
-        .catch(() => null);
-    // Canal chunké (WebKit tronque les titres à 1000 car.) : un seul appel,
-    // le Rust réassemble — plafond 24k, kb-search fouille au-delà.
-    const capture = await grab(24000);
-    const url = capture?.url || activeTab.url || "";
-    if (!url) {
-      setKbFlash("err");
-      return;
-    }
-    const text = capture?.text?.trim() ?? "";
-    // Texte capturé transmis tel quel (pas de re-fetch : login possible) ;
-    // sans texte, le backend re-télécharge la page (publique) — via:"browser"
-    // permet un message d'échec non circulaire. Réponse kbAdded/kbError
-    // relayée par App en événement "kb-source-added".
-    const sent = wsSend({
-      type: "kbAdd",
-      kind: "web",
-      origin: url,
-      title: capture?.title || activeTab.title || "",
-      via: "browser",
-      ...(text ? { text } : {}),
-    });
-    if (!sent) { setKbFlash("err"); void showError(t("browser.add-kb-error")); }
-    else kbPendingRef.current = true;
-  }
-
-  function newTab() {
-    const tab = makeBrowserTab();
-    setTabs((current) => [...current, tab]);
-    setActiveTabId(tab.id);
-    scan();
-  }
-
-  function closeTab(id: string) {
-    const tab = tabsRef.current.find((item) => item.id === id);
-    if (tab?.url) invoke("browser_close", { label: tab.label }).catch(() => {});
-    setTabs((current) => {
-      if (current.length === 1) {
-        const fresh = makeBrowserTab();
-        setActiveTabId(fresh.id);
-        return [fresh];
-      }
-      const idx = current.findIndex((item) => item.id === id);
-      const next = current.filter((item) => item.id !== id);
-      if (id === activeTabIdRef.current) {
-        const fallback = next[Math.max(0, idx - 1)] ?? next[0];
-        setActiveTabId(fallback.id);
-      }
-      return next;
-    });
-  }
-
-  async function importFromVivaldi() {
-    setImportNote(t("browser.vivaldi-importing"));
-    const result = await invoke<BrowserVivaldiImport>("browser_import_vivaldi").catch((error) => {
-      setImportNote(String(error || t("browser.vivaldi-import-failed")));
-      return null;
-    });
-    if (!result) return;
-    const imported = result.bookmarks
-      .filter((item) => item.url && /^https?:\/\//.test(item.url))
-      .map((item) => ({
-        url: item.url,
-        title: item.title || tabTitleFor(item.url),
-        ts: Date.now(),
-      }));
-    const seen = new Set<string>();
-    const next = [...imported, ...bookmarks]
-      .filter((item) => {
-        if (seen.has(item.url)) return false;
-        seen.add(item.url);
-        return true;
-      })
-      .slice(0, 200);
-    persistBookmarkLinks(next);
-    if (result.search?.template) {
-      setSearchEngine(result.search);
-      writeSearchEngine(result.search);
-    }
-    setImportNote(t("browser.vivaldi-imported", { count: String(imported.length), search: result.search?.name ?? searchEngine.name }));
-  }
-
-  // visibilité : montrer/cacher la webview native avec la surface
-  useEffect(() => {
+    const timers: number[] = [];
     for (const tab of tabsRef.current) {
       if (!tab.url) continue;
-      if (p.visible && tab.id === activeTabIdRef.current) {
-        setTimeout(() => showNativeTab(tab), 30);
-      } else {
-        invoke("browser_hide", { label: tab.label }).catch(() => {});
-      }
+      if (shown && tab.id === activeTabId) timers.push(window.setTimeout(() => showPage(tab), 30));
+      else call("browser_hide", { label: tab.label });
     }
-    const active = tabsRef.current.find((tab) => tab.id === activeTabIdRef.current);
-    p.onTitle(active?.title || "browser");
-  }, [p.visible, activeTabId, tabs.length]);
+    return () => timers.forEach(window.clearTimeout);
+  }, [shown, activeTabId, tabs.length]);
+
+  useEffect(() => (visible && areaRef.current ? watchCover(areaRef.current, setCovered) : undefined), [visible]);
 
   useEffect(() => {
-    writeSession({ tabs, activeTabId });
-  }, [tabs, activeTabId]);
-
-  // « Le chat sait ce que tu regardes » (2026-11-09) : l'adresse de l'onglet
-  // actif. AtelierPane ne la publie que si le navigateur est l'onglet actif.
-  const activeBrowserTab = tabs.find((tab) => tab.id === activeTabId);
-  const activeUrl = activeBrowserTab?.url ?? "";
-  const activeTitle = activeBrowserTab?.title ?? "";
-  useEffect(() => {
-    let context = null;
-    try {
-      const u = new URL(activeUrl);
-      if (u.protocol === "https:" || u.protocol === "http:") {
-        const name = `${u.hostname}${u.pathname === "/" ? "" : u.pathname}`.slice(0, 120);
-        const title = activeTitle.trim() && activeTitle !== t("browser.new-tab") ? activeTitle.trim().slice(0, 300) : undefined;
-        context = { path: activeUrl, url: activeUrl, name, kind: "web" as const, ...(title ? { title } : {}) };
-      }
-    } catch { /* onglet vide */ }
-    publishSurfaceLiveContext("browser", context);
-  }, [activeUrl, activeTitle]);
-  useEffect(() => () => publishSurfaceLiveContext("browser", null), []);
-
-  // suivre la taille du pane
-  useEffect(() => {
-    const el = areaRef.current;
-    if (!el) return;
-    const pane = el.closest(".pane-slot");
-    const surfaces = el.closest(".pane-surfaces");
-    const ro = new ResizeObserver(() => syncBounds());
-    ro.observe(el);
-    if (barRef.current) ro.observe(barRef.current);
-    if (pane) ro.observe(pane);
-    if (surfaces) ro.observe(surfaces);
+    const area = areaRef.current;
+    if (!area) return;
+    const observer = new ResizeObserver(syncBounds);
+    for (const box of [area, chromeRef.current, area.closest(".pane-slot"), area.closest(".pane-surfaces")]) {
+      if (box) observer.observe(box);
+    }
     window.addEventListener("resize", syncBounds);
     return () => {
-      ro.disconnect();
+      observer.disconnect();
       window.removeEventListener("resize", syncBounds);
     };
   }, []);
 
-  // synchroniser l'URL (navigation interne à la webview)
-  useEffect(() => {
-    const t = setInterval(async () => {
-      const active = tabsRef.current.find((tab) => tab.id === activeTabIdRef.current);
-      if (!p.visible || !active?.url) return;
-      try {
-        const u = await invoke<string>("browser_url", { label: active.label });
-        if (u && u !== active.url) {
-          const title = tabTitleFor(u);
-          updateTab(active.id, { url: u, input: u, title });
-          rememberHistory(u, title);
-          p.onTitle(title);
-        }
-      } catch {}
-    }, 1200);
-    return () => clearInterval(t);
-  }, [p.visible]);
-
-  // page d'accueil : scan des serveurs locaux
-  useEffect(() => {
-    const onServers = (e: Event) => setServers((e as CustomEvent).detail);
-    window.addEventListener("local-servers", onServers);
-    if (!scanned.current) {
-      scanned.current = true;
-      scan();
-    }
-    return () => window.removeEventListener("local-servers", onServers);
-  }, []);
-
   useEffect(() => () => {
-    for (const tab of tabsRef.current) {
-      if (tab.url) invoke("browser_hide", { label: tab.label }).catch(() => {});
-    }
+    for (const tab of tabsRef.current) if (tab.url) call("browser_hide", { label: tab.label });
   }, []);
 
+  // ---- où l'on est ----------------------------------------------------------
+  function navigate(raw: string, tabId = activeTabIdRef.current) {
+    const tab = tabsRef.current.find((item) => item.id === tabId);
+    if (!tab || !raw.trim()) return;
+    const url = addressFrom(raw) ?? searchUrl(engine, raw);
+    const next = { ...tab, url, input: url, title: siteOf(url) };
+    setActiveTabId(tabId);
+    updateTab(tabId, next);
+    setHistory((current) => visit(current, url, next.title, Date.now()));
+    showPage(next, true);
+    fieldRef.current?.blur();
+  }
+
+  // Citations de la base et liens du chat : « browser-open-url » ouvre l'adresse
+  // dans l'onglet actif.
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   useEffect(() => {
-    const active = tabsRef.current.find((tab) => tab.id === activeTabIdRef.current);
-    if (!p.visible || !active?.url) {
-      setHasSelection(false);
-      return;
-    }
-    const label = active.label;
+    const onOpen = (event: Event) => {
+      const url = (event as CustomEvent).detail?.url;
+      if (typeof url === "string" && url) navigateRef.current(url);
+    };
+    window.addEventListener("browser-open-url", onOpen);
+    return () => window.removeEventListener("browser-open-url", onOpen);
+  }, []);
+
+  // Un lien suivi dans la page change l'adresse sans passer par nous.
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      const tab = currentTab();
+      if (!visible || !tab?.url) return;
+      const url = await invoke<string>("browser_url", { label: tab.label }).catch(() => "");
+      if (!url || url === tab.url) return;
+      const title = siteOf(url) === siteOf(tab.url) ? tab.title : siteOf(url);
+      // Ce que l'on est en train d'écrire ne se fait pas effacer.
+      updateTab(tab.id, { url, title, ...(tab.input === tab.url ? { input: url } : {}) });
+      setHistory((current) => visit(current, url, siteOf(url), Date.now()));
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [visible]);
+
+  /** Le titre d'une page n'est connu qu'une fois lu dedans. */
+  function learnTitle(tabId: string, capture: Capture) {
+    const title = (capture.title ?? "").trim();
+    const tab = tabsRef.current.find((item) => item.id === tabId);
+    // Un titre « __ATELIER… » est une capture en cours, pas celui de la page.
+    if (!title || title.startsWith("__ATELIER") || !tab || capture.url !== tab.url) return;
+    if (tab.title !== title) updateTab(tabId, { title });
+    setHistory((current) => retitle(current, capture.url, title));
+  }
+
+  useEffect(() => {
+    const tab = currentTab();
+    setHasSelection(false);
+    if (!visible || !tab?.url) return;
     return startSelectionPoll(
       async () => {
-        const c = await invoke<BrowserCapture>("browser_capture_selection", { label });
-        return c.text ?? "";
+        const capture = await invoke<Capture>("browser_capture_selection", { label: tab.label });
+        learnTitle(tab.id, capture);
+        return capture.text ?? "";
       },
       (text) => {
-        if (text) lastSelectionRef.current = text;
+        if (text) sampled.current = text;
         setHasSelection(Boolean(text));
       },
     );
-  }, [p.visible, activeTabId]);
+  }, [visible, activeTabId, Boolean(active.url)]);
 
-  function addSampledSelectionToChat() {
-    const text = lastSelectionRef.current.trim();
-    if (!text || !activeTab) return;
-    setHasSelection(false);
-    lastSelectionRef.current = "";
-    window.dispatchEvent(new CustomEvent("browser-add-to-chat", {
-      detail: { text, url: activeTab.url ?? "", mode: "selection" satisfies BrowserAddMode },
-    }));
+  // « Le chat sait ce que tu regardes » : AtelierPane ne publie cette adresse
+  // que si le navigateur est l'onglet actif.
+  useEffect(() => {
+    const url = active.url ?? "";
+    publishSurfaceLiveContext("browser", /^https?:/.test(url)
+      ? { path: url, url, name: readableAddress(url).slice(0, 120), kind: "web", title: active.title.slice(0, 300) }
+      : null);
+  }, [active.url, active.title]);
+  useEffect(() => () => publishSurfaceLiveContext("browser", null), []);
+
+  // ---- onglets et accueil ---------------------------------------------------
+  const focusField = useRef(false);
+  useEffect(() => {
+    if (!focusField.current) return;
+    focusField.current = false;
+    fieldRef.current?.focus();
+  });
+
+  const scanTimer = useRef(0);
+  function scan() {
+    window.clearTimeout(scanTimer.current);
+    if (!wsSend({ type: "scanLocal" })) scanTimer.current = window.setTimeout(scan, 700);
+  }
+  useEffect(() => {
+    const onServers = (event: Event) => setServers((event as CustomEvent).detail);
+    window.addEventListener("local-servers", onServers);
+    scan();
+    return () => {
+      window.removeEventListener("local-servers", onServers);
+      window.clearTimeout(scanTimer.current);
+    };
+  }, []);
+
+  function addTab() {
+    const tab = newPage();
+    setTabs((current) => [...current, tab]);
+    setActiveTabId(tab.id);
+    focusField.current = true;
+    scan();
   }
 
+  function closeTab(id: string) {
+    const at = tabs.findIndex((tab) => tab.id === id);
+    if (tabs[at]?.url) call("browser_close", { label: tabs[at].label });
+    const rest = tabs.filter((tab) => tab.id !== id);
+    setTabs(rest);
+    if (id === activeTabId) setActiveTabId(rest[Math.max(0, at - 1)].id);
+  }
+
+  function goHome() {
+    call("browser_hide", { label: active.label });
+    updateTab(active.id, { url: null, input: "", title: "" });
+    focusField.current = true;
+    scan();
+  }
+
+  async function importFromVivaldi() {
+    setImporting(true);
+    try {
+      const { bookmarks: found, search } = await invoke<VivaldiImport>("browser_import_vivaldi");
+      const links = found
+        .filter(({ url }) => /^https?:\/\//.test(url))
+        .map(({ url, title }) => ({ url, title: title || siteOf(url), ts: Date.now() }));
+      setBookmarks((current) => mergeBookmarks(links, current));
+      if (search?.template) {
+        setEngine(search);
+        writeSearchEngine(search);
+      }
+      void showSuccess(s.imported(links.length, search?.name || engine.name));
+    } catch (error) {
+      void showError(typeof error === "string" && error ? error : s.importFailed);
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  // ---- ce que l'on fait de la page ------------------------------------------
+  // La page couvre les notifications de l'app : la barre d'adresse répond.
+  useEffect(() => {
+    if (!note) return;
+    const timer = window.setTimeout(() => setNote(null), note.tone === "busy" ? 20_000 : note.tone === "ok" ? 2400 : 5000);
+    return () => window.clearTimeout(timer);
+  }, [note]);
+
+  function sendToChat(text: string, url: string, mode: "selection" | "page") {
+    window.dispatchEvent(new CustomEvent("browser-add-to-chat", { detail: { text, url, mode } }));
+    setNote({ about: "chat", tone: "ok", text: mode === "selection" ? s.selectionAdded : s.pageAdded });
+  }
+
+  async function addToChat() {
+    if (hasSelection && sampled.current) {
+      sendToChat(sampled.current, active.url ?? "", "selection");
+      sampled.current = "";
+      setHasSelection(false);
+      return;
+    }
+    const capture = await invoke<Capture>("browser_capture_selection", { label: active.label }).catch(() => null);
+    const url = capture?.url || active.url || "";
+    const selection = capture?.text.trim();
+    if (selection) return sendToChat(selection, url, "selection");
+    const title = capture?.title || active.title;
+    sendToChat(["Page web ajoutée au contexte.", title && `Titre: ${title}`, `URL: ${url}`].filter(Boolean).join("\n"), url, "page");
+  }
+
+  const pinning = useRef(false);
+  useEffect(() => {
+    const onAdded = (event: Event) => {
+      const ok = (event as CustomEvent).detail?.ok === true;
+      if (!pinning.current) return;
+      pinning.current = false;
+      setNote({ about: "pin", tone: ok ? "ok" : "error", text: ok ? s.pinned : s.pinFailed });
+    };
+    window.addEventListener("kb-source-added", onAdded);
+    return () => window.removeEventListener("kb-source-added", onAdded);
+  }, [s]);
+
+  async function pin() {
+    if (!active.url || pinning.current) return;
+    pinning.current = true;
+    setNote({ about: "pin", tone: "busy", text: s.pinning });
+    // Le texte lu dans la page part tel quel (elle peut demander une connexion) ;
+    // sans texte, le serveur la télécharge de nouveau. Au-delà de 24 000
+    // caractères, kb-search fouille le cache.
+    const capture = await invoke<Capture>("browser_capture_page", { label: active.label, maxChars: 24000 }).catch(() => null);
+    const text = capture?.text?.trim();
+    const sent = wsSend({
+      type: "kbAdd",
+      kind: "web",
+      origin: capture?.url || active.url,
+      title: capture?.title || active.title,
+      via: "browser",
+      ...(text ? { text } : {}),
+    });
+    if (sent) return;
+    pinning.current = false;
+    setNote({ about: "pin", tone: "error", text: s.pinFailed });
+  }
+
+  const starred = active.url !== null && bookmarks.some((item) => samePage(item.url, active.url!));
+  function toggleStar() {
+    const { url, title } = active;
+    if (!url) return;
+    setBookmarks((current) => (starred
+      ? current.filter((item) => !samePage(item.url, url))
+      : mergeBookmarks([{ url, title, ts: Date.now() }], current)));
+  }
+
+  // ---- la barre d'adresse ---------------------------------------------------
+  const untouched = active.url !== null && active.input === active.url;
+  const justFocused = useRef(false);
+  useLayoutEffect(() => {
+    if (editing) fieldRef.current?.select();
+  }, [editing]);
+
+  function onFieldKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Enter") navigate(event.currentTarget.value, active.id);
+    else if (event.key === "Escape") updateTab(active.id, { input: active.url ?? "" });
+    else if (event.key === "ArrowDown" && !active.url) areaRef.current?.querySelector<HTMLElement>(".browser-link")?.focus();
+    else return;
+    event.preventDefault();
+  }
+
+  const chat = chatButtonState(hasSelection);
+  const chatLabel = hasSelection ? s.addSelection : s.addPage;
+  const onPage = active.url !== null;
+  const run = (js: string) => call("browser_eval", { label: active.label, js });
+  const tabName = (tab: BrowserPage) => tab.title || s.newTab;
+  const plus = (
+    <IconButton label={s.newTab} title={s.newTab} disabled={tabs.length >= MAX_TABS} onClick={addTab}><PlusIcon /></IconButton>
+  );
+  const pane = paneControls && <div className="workspace-pane-controls-slot">{paneControls}</div>;
+
   return (
-    <div className="browser-tab" style={{ display: p.visible ? "flex" : "none" }}>
-      <div className="browser-chrome" ref={barRef}>
-        <div className="browser-tabs" role="tablist" aria-label={t("browser.tabs")}>
-          {tabs.map((tab) => (
-            <RowButton
-              key={tab.id}
-              className={`browser-mini-tab ${tab.id === activeTabId ? "on" : ""}`}
-              role="tab"
-              aria-selected={tab.id === activeTabId}
-              onClick={() => setActiveTabId(tab.id)}
-              title={tab.url ?? tab.title}
-            >
-              <span className="browser-mini-title">{tab.title}</span>
-              <span
-                className="browser-mini-close"
-                role="button"
-                aria-label={t("action.close-tab")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeTab(tab.id);
-                }}
-              >
-                <CloseIcon />
-              </span>
-            </RowButton>
-          ))}
-          <IconButton size="s" className="browser-tab-add" onClick={newTab} title={t("action.new-tab")} label={t("action.new-tab")}>+</IconButton>
-          {p.paneControls && <div className="workspace-pane-controls-slot">{p.paneControls}</div>}
-        </div>
-        <div className="browser-bar" ref={controlsRef}>
-          <IconButton size="s" className="ghost" label={t("browser.back")} onClick={() => invoke("browser_eval", { label: activeTab?.label, js: "history.back()" })} title={t("browser.back")}>←</IconButton>
-          <IconButton size="s" className="ghost" label={t("browser.forward")} onClick={() => invoke("browser_eval", { label: activeTab?.label, js: "history.forward()" })} title={t("browser.forward")}>→</IconButton>
-          <IconButton size="s" className="ghost" label={t("action.reload")} onClick={() => invoke("browser_eval", { label: activeTab?.label, js: "location.reload()" })} title={t("action.reload")}>
-            <RefreshIcon />
-          </IconButton>
-          {/* Option A : AUCUN élément n'apparaît — ce bouton change d'état.
-              Sélection = accent + bulle PLEINE + envoi de la sélection ;
-              sans sélection = gris, contour, envoi de la page. La pilule
-              orange précédente décalait la barre de 180 px en surgissant. */}
-          <IconButton
-            size="s"
-            data-testid="browser-add-to-chat"
-            data-has-selection={hasSelection ? "true" : "false"}
-            label={t(chatButtonState(hasSelection).titleKey)}
-            className={chatButtonState(hasSelection).className}
-            title={t(chatButtonState(hasSelection).titleKey)}
-            onClick={() => {
-              if (hasSelection) addSampledSelectionToChat();
-              else void addCurrentPageToChat();
-            }}
+    <div className="browser-tab" style={{ display: visible ? "flex" : "none" }}>
+      <div className="browser-chrome" ref={chromeRef}>
+        {tabs.length > 1 && (
+          <TabStrip
+            label={s.tabs}
+            active={active.id}
+            onActivate={setActiveTabId}
+            after={plus}
+            tabs={tabs.map((tab) => ({
+              id: tab.id,
+              label: tabName(tab),
+              title: tab.url ?? s.newTab,
+              close: { label: s.close(tabName(tab)), onClose: () => closeTab(tab.id) },
+            }))}
           >
-            <MessageCircleIcon size={14} fill={chatButtonState(hasSelection).filled ? "currentColor" : "none"} />
-          </IconButton>
-          <IconButton
-            size="s"
-            className={`ghost${kbFlash === "ok" ? " kb-flash-ok" : ""}${kbFlash === "err" ? " kb-flash-err" : ""}`}
-            label={t("browser.add-kb")}
-            disabled={!activeTab?.url}
-            title={kbFlash === "ok" ? t("browser.added-kb") : kbFlash === "err" ? t("browser.add-kb-error") : t("browser.add-kb")}
-            onClick={() => { void addCurrentPageToKb(); }}
-          >
-            {kbFlash === "ok" ? (
-              // confirmation visible : coche accent pendant le flash
-              <CheckIcon size={14} />
-            ) : (
-              <BookPlusIcon size={14} />
+            {pane}
+          </TabStrip>
+        )}
+        <SurfaceBar>
+          <IconButton label={s.back} title={s.back} disabled={!onPage} onClick={() => run("history.back()")}><ArrowLeftIcon /></IconButton>
+          <IconButton className="browser-wide" label={s.forward} title={s.forward} disabled={!onPage} onClick={() => run("history.forward()")}><ArrowRightIcon /></IconButton>
+          <IconButton label={s.reload} title={s.reload} disabled={!onPage} onClick={() => run("location.reload()")}><RefreshCwIcon /></IconButton>
+          <IconButton label={s.home} title={s.home} disabled={!onPage} onClick={goHome}><HouseIcon /></IconButton>
+          <div className="browser-address" data-note={note ? "" : undefined}>
+            <Input
+              ref={fieldRef}
+              className="browser-url"
+              aria-label={s.address}
+              placeholder={s.address}
+              title={onPage && !editing ? active.url! : undefined}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              value={untouched && !editing ? readableAddress(active.url!) : active.input}
+              onChange={(event) => updateTab(active.id, { input: event.target.value })}
+              onKeyDown={onFieldKey}
+              onFocus={() => { justFocused.current = true; setNote(null); setEditing(true); }}
+              onBlur={() => setEditing(false)}
+              onMouseUp={(event) => {
+                // Le clic qui donne le focus garde l'adresse entière sélectionnée.
+                const field = event.currentTarget;
+                if (justFocused.current && field.selectionStart === field.selectionEnd) field.select();
+                justFocused.current = false;
+              }}
+            />
+            <span className="browser-note" role="status" data-tone={note?.tone}>{note?.text}</span>
+            {onPage && (
+              <IconButton size="s" className="browser-star" label={starred ? s.unstar : s.star} title={starred ? s.unstar : s.star} onClick={toggleStar}>
+                {starred ? <StarFilledIcon /> : <StarIcon />}
+              </IconButton>
             )}
-          </IconButton>
+          </div>
+          {/* Une sélection dans la page n'ajoute rien à la barre et n'y décale
+              rien : ce bouton passe à l'accent, bulle pleine (option A). */}
           <IconButton
-            size="s"
-            label={activeTab?.url && bookmarks.some((item) => item.url === activeTab.url) ? t("browser.bookmarked") : t("browser.bookmark")}
-            className={`ghost ${activeTab?.url && bookmarks.some((item) => item.url === activeTab.url) ? "on" : ""}`}
-            disabled={!activeTab?.url}
-            title={activeTab?.url && bookmarks.some((item) => item.url === activeTab.url) ? t("browser.bookmarked") : t("browser.bookmark")}
-            onClick={toggleBookmark}
+            data-testid="browser-add-to-chat"
+            data-has-selection={hasSelection}
+            className={chat.className}
+            label={chatLabel}
+            title={chatLabel}
+            disabled={!onPage}
+            onClick={() => void addToChat()}
           >
-            {activeTab?.url && bookmarks.some((item) => item.url === activeTab.url) ? <StarFilledIcon size={14} /> : <StarIcon size={14} />}
+            <MessageCircleIcon fill={chat.filled ? "currentColor" : "none"} />
           </IconButton>
-          <Input
-            className="browser-url"
-            placeholder={t("browser.placeholder")}
-            value={activeTab?.input ?? ""}
-            onChange={(e) => activeTab && updateTab(activeTab.id, { input: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && activeTab) navigate(e.currentTarget.value, activeTab.id);
-            }}
-            onFocus={(e) => e.target.select()}
-          />
-          {activeTab?.url && (
-            <IconButton size="s" className="ghost" label={t("browser.close-home")} title={t("browser.close-home")}
-              onClick={() => {
-                invoke("browser_hide", { label: activeTab.label }).catch(() => {});
-                updateTab(activeTab.id, { url: null, input: "", title: t("browser.new-tab") });
-                scan();
-              }}><CloseIcon /></IconButton>
-          )}
-        </div>
+          <IconButton label={s.pin} title={s.pin} disabled={!onPage || note?.tone === "busy"} onClick={() => void pin()}>
+            {note?.about === "pin" && note.tone === "ok" ? <CheckIcon /> : <PinIcon />}
+          </IconButton>
+          {tabs.length === 1 && <>{plus}{pane}</>}
+        </SurfaceBar>
       </div>
       <div className="browser-body" ref={areaRef}>
-        {!activeTab?.url && (
-          <div className="browser-home">
-            <div className="browser-home-command">
-              <Input
-                className="browser-home-search"
-                placeholder={t("browser.placeholder")}
-                value={activeTab?.input ?? ""}
-                onChange={(e) => activeTab && updateTab(activeTab.id, { input: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && activeTab) navigate(e.currentTarget.value, activeTab.id);
-                }}
-                autoComplete="off"
-              />
-              <div className="browser-home-hint">{t("browser.home-muted")}</div>
-            </div>
-
-            <div className="browser-home-grid">
-              <section className="browser-hub-section">
-                <div className="browser-hub-head">
-                  <span className="browser-hub-title">{t("browser.bookmarks")}</span>
-                  <span className="browser-hub-actions">
-                    <Button variant="ghost" className="browser-hub-text-btn" onClick={importFromVivaldi}>{t("browser.import-vivaldi")}</Button>
-                    <span className="browser-hub-count">{bookmarks.length}</span>
-                  </span>
-                </div>
-                <div className="browser-hub-list">
-                  {importNote && <div className="browser-hub-note">{importNote}</div>}
-                  {bookmarks.length === 0 && <div className="browser-hub-empty">{t("browser.no-bookmarks")}</div>}
-                  {bookmarks.slice(0, 8).map((item) => (
-                    <RowButton key={item.url} className="browser-hub-item" onClick={() => activeTab && navigate(item.url, activeTab.id)}>
-                      <span className="browser-hub-status bookmark" />
-                      <span className="browser-hub-item-main">
-                        <span className="browser-hub-item-title">{item.title || tabTitleFor(item.url)}</span>
-                        <span className="browser-hub-item-sub">{compactUrl(item.url)}</span>
-                      </span>
-                    </RowButton>
-                  ))}
-                </div>
-              </section>
-
-              <section className="browser-hub-section">
-                <div className="browser-hub-head">
-                  <span className="browser-hub-title">{t("browser.recent")}</span>
-                  <span className="browser-hub-count">{history.length}</span>
-                </div>
-                <div className="browser-hub-list">
-                  {history.length === 0 && <div className="browser-hub-empty">{t("browser.no-history")}</div>}
-                  {history.slice(0, 8).map((item) => (
-                    <RowButton key={item.url} className="browser-hub-item" onClick={() => activeTab && navigate(item.url, activeTab.id)}>
-                      <span className="browser-hub-status recent" />
-                      <span className="browser-hub-item-main">
-                        <span className="browser-hub-item-title">{item.title || tabTitleFor(item.url)}</span>
-                        <span className="browser-hub-item-sub">{compactUrl(item.url)}</span>
-                      </span>
-                    </RowButton>
-                  ))}
-                </div>
-              </section>
-
-              <section className="browser-hub-section">
-                <div className="browser-hub-head">
-                  <span className="browser-hub-title">{t("browser.local")}</span>
-                  <IconButton className="ghost browser-hub-refresh" label={t("action.rescan")} title={t("action.rescan")} onClick={scan}>
-                    <RefreshIcon />
-                  </IconButton>
-                </div>
-                <div className="browser-hub-list">
-                  {servers === null && <div className="browser-hub-empty">{t("browser.scanning")}</div>}
-                  {servers?.length === 0 && <div className="browser-hub-empty">{t("browser.empty")}</div>}
-                  {servers?.map((s) => (
-                    <RowButton key={s.port} className="browser-hub-item" onClick={() => activeTab && navigate(`http://localhost:${s.port}`, activeTab.id)}>
-                      <span className="browser-hub-status local" />
-                      <span className="browser-hub-item-main">
-                        <span className="browser-hub-item-title">{s.title || `localhost:${s.port}`}</span>
-                        <span className="browser-hub-item-sub">localhost:{s.port}</span>
-                      </span>
-                    </RowButton>
-                  ))}
-                </div>
-              </section>
-            </div>
-          </div>
+        {!onPage && (
+          <BrowserHome
+            query={active.input}
+            engine={engine.name}
+            bookmarks={bookmarks}
+            history={history}
+            servers={servers}
+            importing={importing}
+            onOpen={(address) => navigate(address, active.id)}
+            onScan={() => { setServers(null); scan(); }}
+            onImport={() => void importFromVivaldi()}
+            onLeaveUp={() => fieldRef.current?.focus()}
+          />
         )}
       </div>
     </div>

@@ -20,6 +20,8 @@ export type DiscardKind = "close" | "quit";
 export interface DiscardRequest {
   kind: DiscardKind;
   documents: UnsavedDocument[];
+  /** L'éditeur est là pour enregistrer : le dialogue le propose d'abord. */
+  onSave?: () => void;
 }
 
 const entries = new Map<string, UnsavedDocument>();
@@ -75,14 +77,16 @@ export function subscribeUnsavedDocuments(listener: () => void): () => void {
 
 /** Demande confirmation (dialogue monté par UnsavedDocumentsGuard). Une
  * seconde demande pendant qu'une première est ouverte la remplace : la
- * première est refusée. */
-export function confirmDiscard(kind: DiscardKind, documents: UnsavedDocument[]): Promise<boolean> {
+ * première est refusée. « Enregistrer » (`onSave`) refuse aussi l'abandon :
+ * la suite appartient à l'appelant. */
+export function confirmDiscard(kind: DiscardKind, documents: UnsavedDocument[], onSave?: () => void): Promise<boolean> {
   if (!documents.length) return Promise.resolve(true);
   if (!requestListeners.size) return Promise.resolve(false); // aucun dialogue : ne jamais jeter en silence
   pendingRequest?.resolve(false);
   return new Promise<boolean>((resolve) => {
-    pendingRequest = { kind, documents, resolve };
-    for (const listener of [...requestListeners]) listener({ kind, documents });
+    const request = { kind, documents, onSave };
+    pendingRequest = { ...request, resolve };
+    for (const listener of [...requestListeners]) listener(request);
   });
 }
 
@@ -95,7 +99,10 @@ export function answerDiscard(ok: boolean): void {
 
 export function subscribeDiscardRequests(listener: (request: DiscardRequest | null) => void): () => void {
   requestListeners.add(listener);
-  if (pendingRequest) listener({ kind: pendingRequest.kind, documents: pendingRequest.documents });
+  if (pendingRequest) {
+    const { kind, documents, onSave } = pendingRequest;
+    listener({ kind, documents, onSave });
+  }
   return () => { requestListeners.delete(listener); };
 }
 
@@ -204,8 +211,9 @@ function frameOrigin(frame: HTMLIFrameElement): string {
 }
 
 /** Envoie une demande à l'éditeur d'une iframe et attend son accusé
- * (`ackType`, venant de cette iframe et de son origine). `false` après
- * `timeoutMs` : page figée, pas un éditeur, ou ancienne version. */
+ * (`ackType`, venant de cette iframe et de son origine). `false` si l'accusé
+ * dit `ok: false`, ou après `timeoutMs` : page figée, pas un éditeur, ou
+ * ancienne version. */
 export function requestFrame(
   frame: HTMLIFrameElement,
   type: string,
@@ -227,7 +235,8 @@ export function requestFrame(
     };
     const onMessage = (event: MessageEvent) => {
       if (event.source !== target || (origin !== "*" && event.origin !== origin)) return;
-      if ((event.data as { type?: string } | null)?.type === ackType) finish(true);
+      const data = event.data as { type?: string; ok?: boolean } | null;
+      if (data?.type === ackType) finish(data.ok !== false);
     };
     const timer = win.setTimeout(() => finish(false), timeoutMs);
     win.addEventListener("message", onMessage);

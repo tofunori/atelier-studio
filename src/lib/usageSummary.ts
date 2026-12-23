@@ -1,3 +1,5 @@
+import { providerName } from "./providerName";
+
 type Limit = { used_percent?: number | null; window_minutes?: number; resets_at?: number | null } | null;
 type LimitsData = { primary?: Limit; secondary?: Limit };
 export type ProviderUsage =
@@ -14,13 +16,29 @@ export type Usage = {
   models: Record<string, { turns: number; output: number }>;
 };
 
-const PROVIDER_NAMES: Record<string, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  grok: "Grok",
-  kimi: "Kimi",
-  opencode: "OpenCode",
-};
+/** Une fenêtre de quota. `percent` est nul quand elle s'est remise à zéro
+ *  depuis le relevé : Codex et Grok ne disent leur quota que pendant un tour,
+ *  l'ancien pourcentage ne vaut plus rien passé `resetsAt`. */
+export type QuotaWindow = { minutes: number; percent: number | null; resetsAt: number | null };
+
+const FIVE_HOURS = 300;
+const WEEK = 10_080;
+
+/** Les fenêtres dont un fournisseur donne la part utilisée, la plus courte
+ *  d'abord. La durée vient du fournisseur, sinon de la place dans la réponse. */
+export function quotaWindows(usage: ProviderUsage | undefined, now = Date.now()): QuotaWindow[] {
+  if (usage?.kind !== "limits") return [];
+  const { primary, secondary } = usage.data ?? {};
+  return [{ limit: primary, minutes: FIVE_HOURS }, { limit: secondary, minutes: WEEK }].flatMap(({ limit, minutes }) => {
+    if (limit?.used_percent == null) return [];
+    const resetsAt = limit.resets_at ? limit.resets_at * 1000 : null;
+    return [{
+      minutes: limit.window_minutes || minutes,
+      percent: resetsAt != null && resetsAt <= now ? null : limit.used_percent,
+      resetsAt,
+    }];
+  });
+}
 
 // Retain messages received before the optional usage panel is first mounted.
 let latestUsage: Usage | null = null;
@@ -42,14 +60,8 @@ export function worstDetailOf(
   if (!u) return null;
   let best: { provider: string; name: string; pct: number } | null = null;
   for (const [id, p] of Object.entries(u.providers ?? {})) {
-    if (p?.kind !== "limits") continue;
-    const candidates = [p.data?.primary?.used_percent, p.data?.secondary?.used_percent].filter(
-      (v): v is number => v != null,
-    );
-    if (!candidates.length) continue;
-    const pct = Math.max(...candidates);
-    if (!best || pct > best.pct) {
-      best = { provider: id, name: PROVIDER_NAMES[id] ?? id, pct };
+    for (const { percent } of quotaWindows(p)) {
+      if (percent != null && (!best || percent > best.pct)) best = { provider: id, name: providerName(id), pct: percent };
     }
   }
   return best;
@@ -63,9 +75,4 @@ export function openCodeSummaryOf(
   const tokens = (oc.data.input ?? 0) + (oc.data.output ?? 0);
   if (tokens <= 0 && (oc.data.turns ?? 0) <= 0) return null;
   return { tokens, turns: oc.data.turns ?? 0, cost: oc.data.cost ?? 0 };
-}
-
-/** Pire pourcentage toutes limites confondues — pour le point sur l'icône. */
-export function worstOf(u: Usage | null): number | null {
-  return worstDetailOf(u)?.pct ?? null;
 }

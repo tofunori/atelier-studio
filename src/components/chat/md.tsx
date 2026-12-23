@@ -4,9 +4,11 @@
 // le streaming (MdBody/MdBlock).
 import { lazy, memo, Suspense, useContext, useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { localImagePreviewUrl } from "../../lib/localImage";
+import { useLocalImage } from "../../hooks/useLocalImage";
+import { pictureName } from "../../lib/pictures";
 import { FigureGalleryBar } from "../FigureGalleryBar";
-import { MdThreadContext } from "./mdThread";
+import { PictureButton } from "../Pictures";
+import { MdLinkContext, MdThreadContext } from "./mdThread";
 import { useStreamingHighlight } from "./useStreamingHighlight";
 // `lib/core` + enregistrement EXPLICITE, jamais `lib/common` : common tire
 // 36 langages (375 Ko de source, 13 % de l'entrée) pour la quinzaine
@@ -41,9 +43,8 @@ import { splitInsightBlocks } from "../../lib/insightBlocks";
 import rehypeTableLabels from "../../lib/rehypeTableLabels";
 import rehypeWordFade from "../../lib/rehypeWordFade";
 import { MermaidBlock } from "../MermaidBlock";
-import { CopyIcon } from "../icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { IconButton, RowButton } from "../ui";
+import { CopyButton, RowButton } from "../ui";
 import { PassageCard } from "./PassageCard";
 import { fileRefFromLink } from "./fileRefLink";
 import { setPendingPassageOpen } from "../../lib/pendingPassageOpen";
@@ -131,9 +132,9 @@ export function parseZoteroPassageRef(href: string): ZoteroPassageRef | null {
 /** Le lien dit où il mène : une section numérotée, une page, ou l'article
  *  entier quand il ne porte que sa clé Zotero. */
 export function zoteroPassageTitle(ref: ZoteroPassageRef): string {
-  if (ref.section) return `Ouvrir le PDF à la section ${ref.section}`;
-  if (ref.page) return `Ouvrir le PDF à la page ${ref.page}`;
-  return "Ouvrir le PDF dans le lecteur";
+  if (ref.section) return t("passage.open-section", { section: ref.section });
+  if (ref.page) return t("passage.open-page", { page: ref.page });
+  return t("passage.open");
 }
 
 export function openZoteroPassage(ref: ZoteroPassageRef) {
@@ -505,7 +506,6 @@ export function hasRegisteredLanguage(lang: string): boolean {
 // allowAuto=false colore quand même les langages explicites (```python…),
 // il n'exclut que la détection automatique sur les blocs sans langue.
 export function renderCodeBlock(props: any, allowAuto: boolean, transient = false) {
-  const [copied, setCopied] = useState(false);
   const child = props.children?.props ?? {};
   const lang = /language-([\w-]+)/.exec(String(child.className ?? ""))?.[1] ?? "";
   const raw = mdText(child.children);
@@ -521,19 +521,7 @@ export function renderCodeBlock(props: any, allowAuto: boolean, transient = fals
     <div className="codeblock not-typeset">
       <div className="codeblock-bar">
         <span className="codeblock-lang">{label}</span>
-        <IconButton
-          className={`codeblock-copy${copied ? " copied" : ""}`}
-          label={copied ? t("chat.output-copied") : t("chat.output-copy")}
-          title={copied ? t("chat.output-copied") : t("chat.output-copy")}
-          onClick={() => {
-            void navigator.clipboard.writeText(raw).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1200);
-            });
-          }}
-        >
-          <CopyIcon size={12} />
-        </IconButton>
+        <CopyButton text={raw} />
       </div>
       <pre>
         <code
@@ -586,32 +574,26 @@ export function PreBlock(props: any) {
   return <MarkdownCodeBlock {...props} />;
 }
 
-/** Local paths in Markdown are files, not routes under tauri://localhost. */
-export function MarkdownImage({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
+/** Image d'un texte : elle s'agrandit d'un clic. Un chemin local est un fichier
+ *  du disque, pas une route de tauri://localhost ; dans un chat, il s'ouvre ou
+ *  s'enregistre dans la galerie. */
+export function MarkdownImage({ src = "", alt, title }: { src?: string; alt?: string; title?: string }) {
   const threadId = useContext(MdThreadContext);
-  const local = Boolean(src?.startsWith("/") && !src.startsWith("//"));
-  const [preview, setPreview] = useState<{ source: string; url?: string; failed?: boolean } | null>(null);
-  useEffect(() => {
-    if (!local || !src) return;
-    let disposed = false;
-    let objectUrl: string | undefined;
-    void localImagePreviewUrl(src).then(url => {
-      if (url.startsWith("blob:")) objectUrl = url;
-      if (disposed) { if (objectUrl) URL.revokeObjectURL(objectUrl); return; }
-      setPreview({ source: src, url });
-    }).catch(() => { if (!disposed) setPreview({ source: src, failed: true }); });
-    return () => { disposed = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [src, local]);
+  const linked = useContext(MdLinkContext);
+  const local = src.startsWith("/") && !src.startsWith("//");
+  const { url, failed, broken } = useLocalImage(local ? src : null, local ? null : src);
   if (!src) return null;
-  const current = preview?.source === src ? preview : null;
-  if (local && current?.failed) return <span className="md-image-error">Image indisponible : {alt || src.split("/").pop()}</span>;
-  if (local && !current?.url) return <span role="status">Chargement de l’image…</span>;
-  const img = <img className="md-inline-image" src={local ? current?.url : src} alt={alt || ""} title={title}
-    onError={() => { if (local) setPreview({ source: src, failed: true }); }} />;
-  // Figure locale d'un fil (graphique du noyau, image produite) : l'ouvrir ou
-  // l'enregistrer dans la galerie depuis le chat.
-  if (!local || !threadId) return img;
-  return <span className="md-figure">{img}<FigureGalleryBar path={src} threadId={threadId} /></span>;
+  const name = alt || pictureName(src);
+  if (failed) return <span className="md-image-note">{t("chat.image-unavailable", { name })}</span>;
+  if (!url) return <span className="md-image-note" role="status">{t("chat.image-loading")}</span>;
+  const image = <img className="md-inline-image" src={url} alt={alt || ""} title={title} onError={broken} />;
+  if (linked) return image;
+  return (
+    <span className="md-figure">
+      <PictureButton picture={local ? { name, path: src } : { name, src }}>{image}</PictureButton>
+      {local && threadId ? <FigureGalleryBar path={src} threadId={threadId} /> : null}
+    </span>
+  );
 }
 
 // Pastille « cellule N » : vérification et popover chargés à la première citation.
@@ -667,7 +649,7 @@ export const MD_COMPONENTS = {
         </RowButton>
       );
     const ragdocPassage = parseRagdocPassageRef(href);
-    if (ragdocPassage) return <RowButton className="file-ref" onClick={() => openRagdocPassage(ragdocPassage)} title="Lire dans Ragdoc">{label}</RowButton>;
+    if (ragdocPassage) return <RowButton className="file-ref" onClick={() => openRagdocPassage(ragdocPassage)} title={t("passage.open-ragdoc")}>{label}</RowButton>;
     const gbrainPassage = parseGbrainPassageRef(href);
     if (gbrainPassage)
       return (
@@ -713,7 +695,7 @@ export const MD_COMPONENTS = {
         href={href}
         onClick={(e) => { e.preventDefault(); if (/^https?:/.test(href)) openUrl(href); }}
       >
-        {props.children}
+        <MdLinkContext.Provider value>{props.children}</MdLinkContext.Provider>
       </a>
     );
   },

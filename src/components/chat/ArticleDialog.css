@@ -1,0 +1,41 @@
+/* La file des imports, au-dessus de celui qu'on regarde. Le signe de chacun
+   tombe sur le bord du titre ; au-delà de trois rangées, elle défile. */
+.article-jobs {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 2px var(--sp-1);
+  max-height: 88px;
+  margin: 0 calc(-1 * var(--sp-2));
+  overflow-y: auto;
+}
+
+.article-job {
+  min-width: 0;
+  height: var(--control-height-m);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-s);
+  color: var(--text-muted);
+  font-size: var(--fs-body-s);
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+.article-job > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.article-job > small { flex: none; margin-left: auto; font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+.article-job:hover { background: var(--surface-hover); color: var(--text-primary); }
+.article-job[aria-selected="true"] { background: var(--bg-ctl); color: var(--text-primary); }
+
+/* Où en est un import : son signe, son fichier, une phrase entière. */
+.article-state { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; column-gap: var(--sp-3); }
+.article-state .run-line-meta { overflow-wrap: anywhere; }
+
+/* Ce que le corpus a déjà. À droite, le mot du bouton tombe sur le bord. */
+.article-dups > h3 { margin: 0 0 var(--sp-1); color: var(--eyebrow-color); font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight); letter-spacing: var(--eyebrow-tracking); }
+.article-dup { min-width: 0; display: flex; align-items: center; gap: var(--sp-3); color: var(--text-muted); font-size: var(--fs-body-s); }
+.article-dup > code { min-width: 0; overflow: hidden; color: var(--text-secondary); font: var(--fs-body-s) / 1.5 var(--font-code); text-overflow: ellipsis; white-space: nowrap; }
+.article-dup > span { flex: 1; white-space: nowrap; }
+.article-dup > .ui-btn { margin-right: calc(-1 * var(--sp-2)); }

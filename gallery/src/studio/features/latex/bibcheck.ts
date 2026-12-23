@@ -1,4 +1,5 @@
 import type {StudioBookmark, StudioEditor} from "../../core/editor_contract";
+import {keys} from "../../core/keys";
 
 /* Panneau « Références » : vérifie les entrées de la .bib contre Crossref.
  * Le serveur (Rust, /bibcheck/*) compare et PROPOSE ; rien ne touche la
@@ -316,7 +317,7 @@ export function createLatexBibCheckController(options: LatexBibCheckOptions): La
         <div class="bc-acts"><button type="button" class="bp-btn" data-act="zotero">Ouvrir dans Zotero</button><button type="button" class="bp-gh" data-act="apply">Corriger la .bib quand même</button>${ignore}<span class="bp-sp"></span>${nav}</div>`;
     }
     const apply = canApply
-      ? `<button type="button" class="bp-btn" data-act="apply">${svg("check", 13)}<span>${result.status === "candidate" ? "Ajouter ce DOI" : "Appliquer"}</span><span class="bp-k">⌘↩</span></button>`
+      ? `<button type="button" class="bp-btn" data-act="apply">${svg("check", 13)}<span>${result.status === "candidate" ? "Ajouter ce DOI" : "Appliquer"}</span><span class="bp-k">${keys("⌘↩")}</span></button>`
       : "";
     return `<div class="bc-acts">${apply}${ignore}${doiLink}<span class="bp-sp"></span>${nav}</div>`;
   };
@@ -490,7 +491,7 @@ export function createLatexBibCheckController(options: LatexBibCheckOptions): La
     clearCard();
     editor.replaceRange(result.proposed, editor.posFromIndex(at), editor.posFromIndex(at + result.old.length), "+bibcheck");
     const saved = await options.save();
-    if (!saved) options.notify("err", "Correction appliquée mais pas encore enregistrée (⌘S).");
+    if (!saved) options.notify("err", keys("Correction appliquée mais pas encore enregistrée (⌘S)."));
     const fresh = await recheck(result);
     const remaining = reviewList();
     if (needsReview(fresh)) select(resultId(fresh.bib, fresh.key));

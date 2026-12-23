@@ -1,3 +1,5 @@
+import { onMac, shortcutLabel } from "./shortcutLabel";
+
 export type TerminalShortcut =
   | { kind: "new-tab" }
   | { kind: "close-tab" }
@@ -33,6 +35,7 @@ export function terminalShortcutFor(event: TerminalKeyEvent): TerminalShortcut |
       case "KeyT": return { kind: "new-tab" };
       case "KeyW": return { kind: "close-tab" };
       case "KeyD": return { kind: "split-vertical" };
+      case "KeyO": return { kind: "split-horizontal" };
       case "KeyK": return { kind: "clear" };
       case "Equal":
       case "NumpadAdd": return { kind: "font-increase" };
@@ -77,4 +80,13 @@ export function terminalShortcutFor(event: TerminalKeyEvent): TerminalShortcut |
     case "Numpad0": return { kind: "font-reset" };
     default: return null;
   }
+}
+
+const KEYS = { "new-tab": "T", "split-vertical": "D", "split-horizontal": "shift+D" } as const;
+const LINUX_KEYS = { "new-tab": "shift+T", "split-vertical": "shift+D", "split-horizontal": "shift+O" } as const;
+
+/** Un raccourci du terminal tel qu'il s'écrit : ⌘T sur Mac, Ctrl+Maj+T ailleurs,
+ *  où Ctrl+T appartient au shell. */
+export function terminalShortcutLabel(kind: keyof typeof KEYS, mac = onMac()): string {
+  return shortcutLabel(`mod+${(mac ? KEYS : LINUX_KEYS)[kind]}`, mac);
 }

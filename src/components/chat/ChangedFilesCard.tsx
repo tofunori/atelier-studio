@@ -10,8 +10,20 @@ import { FileTypeIcon, Tick } from "./toolPresentation";
 import { t } from "../../lib/i18n";
 import type { ChangedFile } from "./changedFiles";
 
-export function ChangedFilesCard({ files, onToggleFile, canDiff, openPaths, renderFileDiff }: {
+/** Le compte seul : en tête de la carte, ou dans la ligne de pied d'une
+ * réponse, à côté de l'heure. */
+export function ChangedFilesCount({ count }: { count: number }) {
+  return (
+    <span className="changed-files-count">
+      {count === 1 ? t("chat.files-modified-one") : t("chat.files-modified", { count })}
+    </span>
+  );
+}
+
+export function ChangedFilesCard({ files, onToggleFile, canDiff, openPaths, renderFileDiff, headless = false }: {
   files: ChangedFile[];
+  /** le compte vit déjà dans la ligne de pied de la réponse */
+  headless?: boolean;
   /** un chemin sans diff possible reste une ligne inerte plutôt qu'un clic
    * qui resterait bloqué sur « Chargement… » */
   canDiff?: (path: string) => boolean;
@@ -30,9 +42,7 @@ export function ChangedFilesCard({ files, onToggleFile, canDiff, openPaths, rend
       {/* En-tête : le compte, rien d'autre (Thierry 2026-08-21). « Voir le
           diff » faisait doublon avec le clic par fichier ; « Annuler les
           fichiers » avec l'annulation du tour, portée par la bulle user. */}
-      <div className="changed-files-head">
-        <span className="changed-files-count">{(files.length === 1 ? t("chat.files-modified-one") : t("chat.files-modified", { count: files.length }))}</span>
-      </div>
+      {!headless && <div className="changed-files-head"><ChangedFilesCount count={files.length} /></div>}
       <div className={`changed-files-list${anyOpen ? " is-expanded" : ""}`}>
         {files.map((f) => {
           // Dossier atténué + nom vif : deux `methods_en.tex` de dossiers

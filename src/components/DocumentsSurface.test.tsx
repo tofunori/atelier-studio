@@ -4,9 +4,9 @@ import { renderUi, resetTestState } from "../test/render";
 import { setLanguage } from "../lib/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import DocumentsSurface from "./DocumentsSurface";
+import { shortDate } from "./documentsDate";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue("http://127.0.0.1:18791/figures_index.html") }));
-import { shortDate } from "./documentsDate";
 
 const GALLERY = "http://127.0.0.1:8765/figures_index.html#atelier_nonce=abc";
 const NOW = Date.now();
@@ -39,7 +39,9 @@ describe("DocumentsSurface", () => {
     renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
     const row = await screen.findByText("Chapitre1_brouillon.docx");
     expect(screen.getByText("3 suivis")).toBeTruthy();
-    expect(screen.getByText("Dans le projet")).toBeTruthy();
+    // Rien d'ouvert : la surface est la liste, sans panneau ni titre de groupe.
+    expect(document.querySelector(".docs-side")).toBeNull();
+    expect(screen.queryByText("Dans le projet")).toBeNull();
     fireEvent.click(row);
     const frame = document.querySelector("iframe.docs-frame") as HTMLIFrameElement;
     const url = new URL(frame.src);
@@ -48,6 +50,7 @@ describe("DocumentsSurface", () => {
     expect(url.hash).toBe("#atelier_nonce=abc");
     // Ouvert = récent, et l'onglet survit au remontage.
     expect(screen.getByText("Récents")).toBeTruthy();
+    expect(screen.getByText("Dans le projet")).toBeTruthy();
     cleanup();
     renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
     expect(screen.getByRole("tab", { name: "Chapitre1_brouillon.docx" })).toBeTruthy();
@@ -71,7 +74,7 @@ describe("DocumentsSurface", () => {
   it("crée un article dans documents/ et l'ouvre", async () => {
     renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
     await screen.findByText("Plan de thèse.docx");
-    fireEvent.click(screen.getByRole("button", { name: /Nouveau/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Nouveau document" }));
     fireEvent.change(await screen.findByLabelText("Nom"), { target: { value: "Chapitre 3" } });
     fireEvent.click(screen.getByRole("button", { name: "Créer" }));
     await waitFor(() => expect(posted).toEqual([{ name: "Chapitre 3", dir: "documents", template: "article" }]));
@@ -80,7 +83,7 @@ describe("DocumentsSurface", () => {
 
   it("masque le panneau au bouton et au raccourci ⌘\\, et s'en souvient", async () => {
     renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
-    await screen.findByText("Plan de thèse.docx");
+    fireEvent.click(await screen.findByText("Plan de thèse.docx"));
     const side = document.querySelector(".docs-side") as HTMLElement;
     fireEvent.click(screen.getByRole("button", { name: /Masquer le panneau/ }));
     expect(side.hidden).toBe(true);
@@ -94,10 +97,7 @@ describe("DocumentsSurface", () => {
 
   it("un seul panneau : Plan et Commentaires passent au document ouvert, au même endroit", async () => {
     renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
-    await screen.findByText("Plan de thèse.docx");
-    // Sans document ouvert, seuls les documents ont quelque chose à montrer.
-    expect((screen.getByRole("radio", { name: "Plan" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByText("Chapitre1_brouillon.docx"));
+    fireEvent.click(await screen.findByText("Chapitre1_brouillon.docx"));
     const frame = document.querySelector("iframe.docs-frame") as HTMLIFrameElement;
     expect(new URL(frame.src).searchParams.get("panel")).toBe("host");
     const sent: unknown[] = [];
@@ -117,9 +117,67 @@ describe("DocumentsSurface", () => {
     await waitFor(() => expect(document.querySelector(".docs-panel-count")?.textContent).toBe("7"));
   });
 
+  it("sans document ouvert, ⌘\\ reste à l'app", async () => {
+    renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
+    await screen.findByText("Plan de thèse.docx");
+    // fireEvent rend false quand un écouteur a retenu la touche.
+    expect(fireEvent.keyDown(window, { key: "\\", metaKey: true })).toBe(true);
+    fireEvent.click(screen.getByText("Plan de thèse.docx"));
+    expect(fireEvent.keyDown(window, { key: "\\", metaKey: true })).toBe(false);
+  });
+
+  it("refermer le dernier document rend la liste entière", async () => {
+    renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
+    fireEvent.click(await screen.findByText("Plan de thèse.docx"));
+    fireEvent.click(screen.getByRole("button", { name: "Fermer Plan de thèse.docx" }));
+    expect(document.querySelector("iframe.docs-frame")).toBeNull();
+    expect(screen.getByRole("button", { name: "Nouveau document" })).toBeTruthy();
+    expect(screen.getByText("Chapitre1_brouillon.docx")).toBeTruthy();
+  });
+
+  it("volet étroit : le panneau, fermé d'abord, se referme sur le document choisi", async () => {
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(420);
+    try {
+      renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
+      fireEvent.click(await screen.findByText("Plan de thèse.docx"));
+      const surface = document.querySelector(".docs-surface") as HTMLElement;
+      // Fermé d'abord : on vient d'ouvrir un document pour le lire.
+      expect(surface.dataset.panel).toBe("closed");
+      fireEvent.click(screen.getByRole("button", { name: /Afficher le panneau/ }));
+      expect(surface.dataset.panel).toBe("docs");
+      fireEvent.click(screen.getByText("Chapitre1_brouillon.docx"));
+      expect(surface.dataset.panel).toBe("closed");
+      // Ce choix-là ne se retient pas pour les volets larges.
+      expect(localStorage.getItem("atelier-studio.documents.list-hidden")).toBeNull();
+    } finally { width.mockRestore(); }
+  });
+
+  it("dit quand rien ne correspond à la recherche", async () => {
+    renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
+    await screen.findByText("Plan de thèse.docx");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "budget" } });
+    expect(screen.getByText("Aucun document ne porte « budget » dans son nom.")).toBeTruthy();
+  });
+
+  it("projet sans document Word : l'état vide, sans champ de recherche", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ documents: [] }), { status: 200 })));
+    renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
+    expect(await screen.findByText("Aucun document Word dans ce projet")).toBeTruthy();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Nouveau document" })).toBeTruthy();
+  });
+
+  it("parle anglais quand l'app parle anglais", async () => {
+    setLanguage("en");
+    renderUi(<DocumentsSurface galleryUrl={GALLERY} projectRoot="/p" visible />);
+    fireEvent.click(await screen.findByText("Plan de thèse.docx"));
+    expect(screen.getByRole("radio", { name: "Outline" })).toBeTruthy();
+    expect(screen.getByText("3 changes")).toBeTruthy();
+  });
+
   it("dates courtes : heure aujourd'hui, hier, sinon jour et mois", () => {
     const now = new Date(2026, 9, 19, 20, 0);
-    expect(shortDate(new Date(2026, 9, 19, 18, 39).getTime(), now)).toMatch(/^modifié 18/);
+    expect(shortDate(new Date(2026, 9, 19, 18, 39).getTime(), now)).toMatch(/^18/);
     expect(shortDate(new Date(2026, 9, 18, 9, 0).getTime(), now)).toBe("hier");
     expect(shortDate(new Date(2026, 9, 2).getTime(), now)).toMatch(/2/);
   });

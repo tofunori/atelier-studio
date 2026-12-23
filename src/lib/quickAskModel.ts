@@ -5,6 +5,9 @@
 // chat et la question de côté partait chez Grok, sans qu'aucun écran ne le
 // dise. Le choix du chat vit sous la clé écrite par Chat.tsx — on la relit à
 // l'ouverture, le seul moment où ça compte.
+import { effortLevelsFor } from "./effortOrder";
+import type { ProviderInfo } from "./providers";
+
 export type QaSelection = { provider: string; model: string; effort: string };
 
 export function threadModelKey(threadId: string | null): string | null {
@@ -53,4 +56,33 @@ export function qaPromotePayload(input: {
     title: input.title,
     projectRoot: input.activeProject ?? "",
   };
+}
+
+export type QaDefaults = {
+  defaultModels?: Record<string, string>;
+  defaultEfforts?: Record<string, string>;
+  modelEfforts?: Record<string, string>;
+};
+
+/** Point de départ chez un agent : ce que disent les réglages, sinon ce que
+ *  l'agent annonce. L'effort est haut quand rien ne le dit et qu'il faut en
+ *  choisir un : la question est courte, la réponse doit être juste. */
+export function startingSelection(info: ProviderInfo, defaults: QaDefaults = {}, model?: string): QaSelection {
+  const preferred = defaults.defaultModels?.[info.id] ?? "";
+  const chosen = model ?? (info.models.includes(preferred) ? preferred : info.defaultModel || info.models[0] || "");
+  const levels = effortLevelsFor(info, info.id, chosen);
+  const saved = defaults.modelEfforts?.[`${info.id}:${chosen}`] ?? defaults.defaultEfforts?.[info.id];
+  const effort = [saved, "", "high"].find((level) => level != null && levels.includes(level)) ?? levels[0] ?? "";
+  return { provider: info.id, model: chosen, effort };
+}
+
+/** Le choix demandé, ramené à ce qui existe : un agent désinstallé laisse la
+ *  place au premier qui répond, un modèle ou un effort disparu à celui de
+ *  départ. Tant que rien n'est détecté, le choix passe tel quel. */
+export function resolveSelection(wanted: QaSelection, catalog: ProviderInfo[], defaults: QaDefaults = {}): QaSelection {
+  const info = catalog.find((candidate) => candidate.id === wanted.provider);
+  if (!info) return catalog[0] ? startingSelection(catalog[0], defaults) : wanted;
+  if (!info.models.includes(wanted.model)) return startingSelection(info, defaults);
+  if (effortLevelsFor(info, info.id, wanted.model).includes(wanted.effort)) return wanted;
+  return startingSelection(info, defaults, wanted.model);
 }

@@ -2076,7 +2076,7 @@ const createDiffVersions = function(opts){
       if(histPop.style.display !== "none"){ histPop.style.display = "none"; return; }
       const name = path.split("/").pop();
       histPop.innerHTML =
-        '<div style="font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted,var(--muted));padding:4px 8px">Historique — ' + name + '</div>'
+        '<div style="font-size:var(--fs-label, 11px);font-weight:500;color:var(--text-muted,var(--muted));padding:4px 8px">Historique de ' + name + '</div>'
         + '<div id="dvHistList"><div style="padding:7px 10px;font-size:var(--fs-label, 11px);opacity:.5">chargement…</div></div>';
       const rc = histBtn.getBoundingClientRect();
       histPop.style.display = "flex";

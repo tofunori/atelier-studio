@@ -42,6 +42,7 @@
 </script>
 <script src="/.fig_thumbs/toastui/toastui-editor-all.min.js"></script>
 <link rel="stylesheet" href="/.fig_thumbs/annotation_ui.css">
+<link rel="stylesheet" href="/.fig_thumbs/studio_bar.css">
 <script src="/.fig_thumbs/markdown_features.bundle.js"></script>
 <script src="/.fig_thumbs/studio_core.bundle.js"></script>
 <style>
@@ -49,31 +50,23 @@
   :root{--ui-font:-apple-system,'SF Pro Text','Inter Variable',sans-serif;--code-font:ui-monospace,'SF Mono',Menlo,monospace;--bg:#212429;--bar:#1a1d22;--border:#333a45;--fg:#dadee3;--muted:#868d9a;--radius-control:6px}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
     font-family:var(--ui-font)}
-  /* Pas de barre de titre : le nom du fichier vit déjà dans l'onglet hôte.
-     L'état de sauvegarde et le bouton ⌘S rejoignent la barre d'outils, à
-     droite, en laissant la place aux contrôles flottants de l'hôte (étoile,
-     commentaire, fermer) ancrés en haut à droite du cadre. */
-  #mdTools{display:none;align-items:center;gap:8px;margin-left:auto;padding-right:128px;
-    font-size:var(--fs-body-s, 12px);color:var(--muted);white-space:nowrap}
-  #mdTools.mounted{display:flex}
-  .toastui-editor-defaultUI-toolbar .toastui-editor-toolbar-group:has(#mdTools){margin-left:auto}
-  #state{font-variant-numeric:tabular-nums}
+  body{display:flex;flex-direction:column}
   #loadState{padding:24px;color:var(--muted);font:var(--fs-body,13px)/1.6 var(--ui-font)}
-  #loadRetry{margin-top:12px;font:inherit;color:var(--fg);background:var(--surface-inset,var(--bar));border:1px solid var(--border);border-radius:var(--radius-control);padding:4px 12px}
-  #save:disabled{opacity:.45;cursor:default}
-  #loadRetry:focus-visible,#save:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-  #state{color:var(--text-muted,var(--muted))}
-  #state.dirty::before{content:"";display:inline-block;width:6px;height:6px;margin-right:8px;border-radius:999px;background:currentColor;vertical-align:1px}
+  #loadRetry{margin-top:12px;height:28px;padding:0 12px;border:0;border-radius:var(--radius-control);font:inherit;color:var(--fg);background:var(--fill-secondary,var(--surface-inset,var(--bar)))}
+  #loadRetry:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+  /* L'éditeur Toast UI fabrique sa propre barre d'outils : elle se pose dans
+     celle du document, entre les vues (à gauche) et « Ajouter au chat » (à
+     droite). Sa largeur est vraie, donc son « … » replie les bons outils. */
+  .doc-bar{position:relative;z-index:21;pointer-events:none}
+  .doc-bar>*{pointer-events:auto}
+  #ed{flex:1;min-height:0;margin-top:calc(-1 * var(--surface-header-height,44px))}
+  #ed .toastui-editor-toolbar{position:relative;z-index:22;box-sizing:border-box;height:var(--surface-header-height,44px);margin:0 44px 0 var(--md-views,160px)}
+  #ed .toastui-editor-md-tab-container{display:none!important}
+  /* pied : l'état d'enregistrement, et de quoi enregistrer quand il le faut */
   #state.err{color:var(--status-error,#e06c75)}
-  #save{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
-    border:none;border-radius:6px;background:transparent;color:var(--text-secondary,var(--muted));cursor:pointer;padding:0;
-    transition:background-color var(--motion-fast,120ms) ease-out,color var(--motion-fast,120ms) ease-out}
-  #save:hover{background:var(--surface-hover,var(--surface-inset,#2c313a));color:var(--fg)}
-  #save svg{width:16px;height:16px}
-  #ed #save{margin:0}
+  #save{display:none}
+  body.is-dirty #save{display:inline-flex}
   #ed .toastui-editor-toolbar-item-wrapper{display:flex;align-items:center;margin:0;height:28px;line-height:normal}
-  @media (prefers-reduced-motion:reduce){#save{transition:none}}
-  #ed{height:100vh}
   /* Toast UI suit le thème de l'app (classe toastui-editor-dark posée d'après
      le color-scheme, voir md_studio_3.ts), et ses surfaces comme sa prose
      passent par les jetons : le rendu ne dépend plus de la palette codée en
@@ -97,8 +90,8 @@
   #ed .toastui-editor-contents blockquote{border-color:var(--border-strong,var(--border))}
   #ed .toastui-editor-contents blockquote p,#ed .toastui-editor-contents blockquote ul,
   #ed .toastui-editor-contents blockquote ol{color:var(--text-secondary,var(--muted))}
-  #ed .toastui-editor-contents code{color:var(--text-primary,var(--fg));
-    background-color:var(--surface-inset,var(--bar))}
+  #ed .toastui-editor-contents code{padding:1px 4px;border-radius:6px;font-family:var(--code-font);font-size:var(--fs-body,13px);letter-spacing:0;
+    color:var(--text-primary,var(--fg));background-color:color-mix(in srgb,var(--text-primary,var(--fg)) 7%,transparent)}
   #ed .toastui-editor-contents pre{background-color:var(--surface-inset,var(--bar))}
   #ed .toastui-editor-contents pre code{background-color:transparent}
   #ed .toastui-editor-contents table,#ed .toastui-editor-contents table th,
@@ -106,13 +99,10 @@
   #ed .toastui-editor-contents table th{background-color:var(--surface-inset,var(--bar));
     color:var(--text-primary,var(--fg))}
   #ed .toastui-editor-contents hr{border-color:var(--border-subtle,var(--border))}
-  /* EDIT-03 / EDIT-09 : la barre Toast UI au système — 44 px comme les autres
-     éditeurs, boutons fantômes 28 px, icônes SVG (lucide, trait 1,4) peintes
-     par masque à la couleur du texte au lieu de la planche PNG réduite. */
-  /* Graphite (2026-11-15) : la barre s'éclaircit d'un cran en sombre ; ses filets et fonds de contrôle suivent son ton (--chrome-*, translucides en sombre). */
-  #ed .toastui-editor-defaultUI-toolbar{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill);--card2:var(--chrome-fill)}
-  #ed .toastui-editor-defaultUI-toolbar{height:var(--surface-header-height,44px);box-sizing:border-box;padding:0 12px;
-    background:var(--surface-header,var(--bar));border-bottom:1px solid var(--border-subtle,var(--border))}
+  /* Icônes SVG (lucide, trait 1,4) peintes par masque à la couleur du texte,
+     à la place de la planche PNG de Toast UI ; boutons fantômes de 28 px. */
+  #ed .toastui-editor-defaultUI-toolbar{--border-subtle:var(--chrome-line);--surface-inset:var(--chrome-fill);
+    height:100%;box-sizing:border-box;padding:0;align-items:center;background:transparent;border:0}
   #ed .toastui-editor-toolbar-group{display:flex;align-items:center;gap:4px}
   #ed .toastui-editor-defaultUI-toolbar .toastui-editor-toolbar-icons{position:relative;width:28px;height:28px;margin:0;padding:0;
     border:0;border-radius:6px;background:transparent!important;opacity:1;transform:none;color:var(--text-secondary,var(--muted));
@@ -120,7 +110,7 @@
   #ed .toastui-editor-toolbar-icons::before{content:"";position:absolute;inset:6px;background-color:currentColor;
     -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;-webkit-mask-size:16px;mask-size:16px}
   #ed .toastui-editor-defaultUI-toolbar .toastui-editor-toolbar-icons:hover{background:var(--surface-hover,var(--surface-inset))!important;color:var(--text-primary,var(--fg));border:0}
-  #ed .toastui-editor-defaultUI-toolbar .toastui-editor-toolbar-icons.active{background:color-mix(in srgb,var(--primary,var(--accent)) 13%,transparent)!important;color:var(--primary,var(--accent))}
+  #ed .toastui-editor-defaultUI-toolbar .toastui-editor-toolbar-icons.active{background:color-mix(in srgb,var(--text-primary,var(--fg)) 10%,transparent)!important;color:var(--text-primary,var(--fg))}
   #ed .toastui-editor-defaultUI-toolbar .toastui-editor-toolbar-icons:disabled{opacity:.45}
   #ed .toastui-editor-defaultUI-toolbar .toastui-editor-toolbar-icons:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
   #ed .toastui-editor-toolbar-icons.heading::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12h12M6 20V4M18 20V4'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12h12M6 20V4M18 20V4'/%3E%3C/svg%3E")}
@@ -140,7 +130,7 @@
   #ed .toastui-editor-toolbar-icons.indent::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8l4 4-4 4M21 12H11M21 6H11M21 18H11'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8l4 4-4 4M21 12H11M21 6H11M21 18H11'/%3E%3C/svg%3E")}
   #ed .toastui-editor-toolbar-icons.outdent::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 8l-4 4 4 4M21 12H11M21 6H11M21 18H11'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 8l-4 4 4 4M21 12H11M21 6H11M21 18H11'/%3E%3C/svg%3E")}
   #ed .toastui-editor-toolbar-icons.more::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h.01M12 12h.01M19 12h.01'/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h.01M12 12h.01M19 12h.01'/%3E%3C/svg%3E")}
-  #ed .toastui-editor-toolbar-divider{margin:0 8px;width:1px;height:16px;background:var(--border-subtle,var(--border))}
+  #ed .toastui-editor-toolbar-divider{margin:0 8px 0 4px;width:1px;height:16px;background:var(--border-subtle,var(--border))}
   .toastui-editor-defaultUI-toolbar button{border:none}
   @media (prefers-reduced-motion:reduce){#ed .toastui-editor-toolbar-icons{transition:none}}
   /* Popups (titre, lien, image, tableau) : surface élevée, sans bordure. */
@@ -160,13 +150,19 @@
     box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)));font:12px/1.4 var(--ui-font)!important;padding:4px 8px}
   .toastui-editor-tooltip .arrow{display:none}
   #ed .toastui-editor-contents{font-family:var(--ui-font)}
-  #ed .toastui-editor-ww-container .toastui-editor-contents,#ed .toastui-editor-md-container .toastui-editor-contents{padding:16px 24px}
-  #ed .toastui-editor-mode-switch{background:var(--bar);
-    border-top:1px solid var(--border);font-size:var(--fs-label, 11px)}
-  #ed .toastui-editor-mode-switch .tab-item{border-color:var(--border);background-color:var(--bar);
-    color:var(--text-muted,var(--muted))}
-  #ed .toastui-editor-mode-switch .tab-item.active{border-top-color:var(--bg);background-color:var(--bg);
-    color:var(--text-primary,var(--fg))}
+  #ed .toastui-editor-ww-container .toastui-editor-contents{box-sizing:border-box;max-width:760px;margin:0 auto;padding:24px 24px 64px}
+  #ed .toastui-editor-contents h1,#ed .toastui-editor-contents h2{border:0;padding:0}
+  #ed .toastui-editor-contents h1{margin:0 0 16px;font-size:24px;line-height:1.3;font-weight:600;letter-spacing:-0.01em}
+  #ed .toastui-editor-contents h2{margin:32px 0 8px;font-size:18px;line-height:1.3;font-weight:600;letter-spacing:-0.01em}
+  #ed .toastui-editor-contents h3,#ed .toastui-editor-contents h4{margin:24px 0 8px;font-size:15px;line-height:1.3;font-weight:600}
+  #ed .toastui-editor-contents p{margin:12px 0}
+  /* source : la même écriture que les autres éditeurs de texte */
+  #ed .toastui-editor-md-container .ProseMirror{box-sizing:border-box;padding:16px 24px 64px;font-family:var(--code-font);font-size:var(--fs-body,13px)}
+  #ed .toastui-editor-md-container .ProseMirror *{font-family:inherit!important;font-size:inherit!important;line-height:inherit!important}
+  #ed .toastui-editor-md-code,#ed .toastui-editor-md-code-block,#ed .toastui-editor-md-code-block-line-background{color:var(--text-primary,var(--fg));background-color:color-mix(in srgb,var(--text-primary,var(--fg)) 7%,transparent)}
+  #ed .toastui-editor-md-code-block{background-color:transparent}
+  #ed :is(.toastui-editor-md-delimiter,.toastui-editor-md-code.toastui-editor-md-delimiter,.toastui-editor-md-list-item-bullet,.toastui-editor-md-table,.toastui-editor-md-thematic-break){color:var(--text-muted,var(--muted))}
+  #ed :is(.toastui-editor-md-link,.toastui-editor-md-link-url,.toastui-editor-md-link-desc){color:var(--text-secondary,var(--muted))}
   .markdown-selection-actions{position:fixed;z-index:9999}
   .markdown-annotation-editor{position:fixed;z-index:10000;width:min(560px,calc(100vw - 16px));
     padding:12px;border:0;border-radius:10px;
@@ -178,12 +174,22 @@
 </style>
 </head>
 <body>
-<div id="mdTools">
-  <span id="state" role="status" aria-live="polite"></span>
-  <button id="save" title="Sauvegarder (&#8984;S)" aria-label="Sauvegarder (Commande S)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5h8l2.5 2.5v8.5H3z"/><path d="M5.5 2.5v3.5h5V2.5M5.5 13.5V9.5h5v4"/></svg></button>
-</div>
+<header class="doc-bar" aria-label="Outils du document">
+  <div id="mdViews" class="doc-seg" role="group" aria-label="Vue">
+    <button id="mdText" type="button" class="on" aria-pressed="true" title="Texte mis en forme" aria-label="Texte mis en forme"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5V3h10v2M8 3v10M6 13h4"/></svg><span class="mode-label">Texte</span></button>
+    <button id="mdSource" type="button" aria-pressed="false" title="Source Markdown" aria-label="Source Markdown"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 4.5-3.5 3.5 3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg><span class="mode-label">Source</span></button>
+    <span class="doc-sep" aria-hidden="true"></span>
+  </div>
+  <span class="doc-gap"></span>
+  <button id="chatAdd" aria-label="Ajouter au chat" title="Ajouter ce fichier au chat"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-6l-5 4v-4H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z"/><path d="M12 7.6v4.8M9.6 10h4.8"/></svg></button>
+</header>
 <div id="loadState"><div id="loadMessage" role="status" aria-live="polite">Chargement…</div><button id="loadRetry" type="button" hidden>Réessayer</button></div>
 <div id="ed" hidden></div>
+<footer id="docFoot" class="doc-foot" hidden>
+  <span id="mdWords" class="doc-where"></span><span class="doc-gap"></span>
+  <button id="save" type="button" title="Enregistrer (&#8984;S)">Enregistrer</button>
+  <span id="state" class="doc-save" role="status" aria-live="polite"></span>
+</footer>
 <script data-atelier-source="gallery/src/browser/pages/md_studio_3.ts">
 const path = new URLSearchParams(location.search).get("path");
 document.title = (path || "").split("/").pop() || "md studio";
@@ -194,7 +200,16 @@ let baseText         = null;
 
 // EDIT-20 : gris pour la routine (point de 6 px pour « Modifié »), couleur
 // d'erreur pour les échecs et les conflits, heure en fr-CA.
-function setState(cls        , txt        ){ stateEl.className = cls; stateEl.textContent = txt; }
+// Sans message, le document est à jour : « Enregistré », comme dans les autres éditeurs.
+function setState(cls        , txt        ){
+  const failed = /\berr\b/.test(cls), changed = /\bdirty\b/.test(cls), busy = txt.endsWith("…");
+  stateEl.className = ("doc-save " + cls).trim();
+  stateEl.dataset.state = changed ? "dirty" : "saved";
+  stateEl.textContent = window.__atelierKeys?.(txt) || txt || "Enregistré";
+  if(failed || busy) return;
+  stateEl.insertAdjacentHTML("afterbegin", changed ? "<i></i>"
+    : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8.5 3.4 3.4L13 4.8"/></svg>');
+}
 const savedAt = () => new Date().toLocaleTimeString("fr-CA", {hour: "2-digit", minute: "2-digit"});
 
 /* Brouillon de secours (audit 2026-10-18, problème 1) : le tampon modifié
@@ -208,6 +223,7 @@ const drafts = studioCore ? studioCore.createDraftKeeper({
   getText: () => editor ? editor.getMarkdown() : "",
   getBase: () => ({text: baseText, mtime: diskMtime}),
   isDirty: () => dirty,
+  save: () => save(),
   postToHost: (payload) => { if(window.__atelierPost) window.__atelierPost(payload); },
 }) : {
   noteChange(){}, setDirty(_dirty         ){}, announce(){},
@@ -216,6 +232,7 @@ const drafts = studioCore ? studioCore.createDraftKeeper({
 function setDirty(next         ){
   if(dirty === next) return;
   dirty = next;
+  document.body.classList.toggle("is-dirty", next);
   drafts.setDirty(next);
 }
 
@@ -237,6 +254,42 @@ function watchEditorScheme(){
   if(ui) new MutationObserver(syncEditorScheme).observe(ui, {attributes: true, attributeFilter: ["class"]});
   syncEditorScheme();
 }
+
+/* Vues : le texte mis en forme ou sa source. La barre de Toast UI se range à
+   droite de ce choix ; sa place suit la largeur du nom affiché. */
+const viewButtons = {
+  wysiwyg: document.getElementById("mdText")                     ,
+  markdown: document.getElementById("mdSource")                     ,
+};
+function placeToolbar(){
+  const views = document.getElementById("mdViews")                  ;
+  (document.getElementById("ed")                  ).style.setProperty("--md-views", Math.ceil(views.getBoundingClientRect().right + 4) + "px");
+}
+function showView(mode                        ){
+  for(const [name, button] of Object.entries(viewButtons)){
+    button.classList.toggle("on", name === mode);
+    button.setAttribute("aria-pressed", String(name === mode));
+  }
+  placeToolbar();
+}
+for(const mode of ["wysiwyg", "markdown"]         ){
+  viewButtons[mode].onclick = () => {
+    if(!editor || loading) return;
+    // Changer de vue réécrit le tampon (Toast UI l'annonce comme une frappe) :
+    // regarder la source n'est pas modifier le document.
+    loading = true;
+    try { editor.changeMode(mode); } finally { loading = false; }
+  };
+}
+
+function countWords(){
+  const text         = editor ? editor.getMarkdown() : "";
+  const words = (text.replace(/`{3}[\s\S]*?`{3}/g, " ").match(/[\p{L}\p{N}]+(?:['’.,-][\p{L}\p{N}]+)*/gu) || []).length;
+  (document.getElementById("mdWords")                   ).textContent = words.toLocaleString("fr-CA") + (words > 1 ? " mots" : " mot");
+}
+// Relire tout le document à chaque frappe se sentirait sur un long texte.
+let countTimer = 0;
+function countWordsSoon(){ clearTimeout(countTimer); countTimer = window.setTimeout(countWords, 300); }
 
 async function loadDocument(){
   const loadState = (document.getElementById("loadState")                  );
@@ -264,20 +317,24 @@ async function loadDocument(){
       height: "100%",
       theme: editorIsDark() ? "dark" : "light",
       usageStatistics: false,
-      hideModeSwitch: false,
+      hideModeSwitch: true,
+      // Du plus utile au plus rare : la barre replie par la fin.
       toolbarItems: [
-        ["heading", "bold", "italic", "strike"],
-        ["hr", "quote"],
+        ["heading", "bold", "italic"],
         ["ul", "ol", "task"],
-        ["table", "link", "image", "code", "codeblock"],
-        // dernier groupe = état + ⌘S, poussé à droite (voir CSS :has(#mdTools))
-        [{ name: "mdTools", el: (document.getElementById("mdTools")                  ) }],
+        ["link", "table", "image"],
+        ["quote", "code", "codeblock"],
+        ["strike", "hr"],
       ],
     });
     watchEditorScheme();
+    editor.on("changeMode", showView);
+    (document.getElementById("docFoot")               ).hidden = false;
+    showView("wysiwyg");
+    countWords();
     editor.on("change", () => {
       if(loading) return;
-      localRevision += 1; setDirty(true); drafts.noteChange(); setState("dirty", "Modifié");
+      localRevision += 1; setDirty(true); drafts.noteChange(); setState("dirty", "Modifié"); countWordsSoon();
       if(selectionActions) selectionActions.refresh();
     });
     if(window.self !== window.top){
@@ -288,7 +345,6 @@ async function loadDocument(){
     }
     loading = false;
     setState("", "");
-    (document.getElementById("mdTools")                  ).classList.add("mounted");
     loadState.hidden = true;
     const restored = await drafts.restore((draft) => {
       const plan = studioCore.planDraftRestore(draft, {text: j.text, mtime: j.mtime});
@@ -297,7 +353,7 @@ async function loadDocument(){
       editor.setMarkdown(plan.text, false);
       loading = false;
       baseText = plan.base; diskMtime = plan.baseMtime; localRevision += 1;
-      setDirty(true);
+      setDirty(true); countWords();
       return plan.outcome;
     });
     if(restored.outcome !== "none"){
@@ -315,8 +371,8 @@ async function loadDocument(){
 (document.getElementById("loadRetry")                     ).onclick = loadDocument;
 void loadDocument();
 
-async function save(){
-  if(!editor || loading || saving) return;
+async function save()                   {
+  if(!editor || loading || saving) return false;
   const text = editor.getMarkdown();
   const button = (document.getElementById("save")                     );
   saving = true; button.disabled = true; button.setAttribute("aria-busy", "true");
@@ -329,21 +385,32 @@ async function save(){
     const j = await r.json();
     if(j.error === "conflit"){
       if(Number.isFinite(j.mtime)) diskMtime = j.mtime;
-      setDirty(true); setState("dirty err", "Conflit avec le disque — ⌘S pour écraser"); return;
+      setDirty(true); setState("dirty err", "Conflit avec le disque — ⌘S pour écraser"); return false;
     }
     if(!r.ok || j.error || !Number.isFinite(j.mtime)) throw new Error(j.error || ("Réponse invalide (HTTP " + r.status + ")"));
     diskMtime = j.mtime; localRevision += 1; baseText = text;
     // Une retouche faite pendant l'écriture n'appartient pas au texte confirmé.
     setDirty(editor.getMarkdown() !== text);
     setState(dirty ? "dirty" : "", dirty ? "Modifié" : "Enregistré à " + savedAt());
+    return true;
   } catch(error) {
     setDirty(true);
     setState("dirty err", "Échec de l'enregistrement : " + (error.name === "AbortError" ? "délai dépassé — réessayer" : error.message));
+    return false;
   } finally {
     clearTimeout(timeout); saving = false; button.disabled = false; button.removeAttribute("aria-busy");
   }
 }
 (document.getElementById("save")                     ).onclick = save;
+if(studioCore) studioCore.installChatAttach({
+  button: document.getElementById("chatAdd"),
+  path,
+  postToHost: (payload) => { if(window.__atelierPost) window.__atelierPost(payload); },
+  notify: (message, kind) => {
+    setState(kind === "error" ? "err" : dirty ? "dirty" : "", message);
+    if(kind !== "error") setTimeout(() => { if(stateEl.textContent === message) setState(dirty ? "dirty" : "", dirty ? "Modifié" : ""); }, 2400);
+  },
+});
 document.addEventListener("keydown", (e) => {
   if((e.metaKey || e.ctrlKey) && e.key === "s"){ e.preventDefault(); save(); }
 });
@@ -363,7 +430,7 @@ setInterval(async () => {
       diskMtime = full.mtime; baseText = full.text;
       editor.setMarkdown(full.text, false);
       if(selectionActions) selectionActions.refresh();
-      loading = false;
+      loading = false; countWords();
       setState("", "Rechargé depuis le disque à " + savedAt());
     }
   }catch(e){} finally { polling = false; loading = false; }

@@ -635,7 +635,7 @@ fn sanitize_gallery_state(request: &Value) -> Value {
         let mut widths = json!({});
         for key in ["name", "type", "size", "mtime", "status"] {
             if let Some(width) = p.get("widths").and_then(|w| w.get(key)).and_then(Value::as_f64) {
-                widths[key] = json!(width.clamp(70.0, 800.0));
+                widths[key] = json!(width.clamp(70.0, 2400.0));
             }
         }
         state["presentation"] = json!({

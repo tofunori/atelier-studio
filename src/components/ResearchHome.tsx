@@ -3,10 +3,11 @@
 // (lib/researchHome) : aucune requête, aucune donnée inventée ; toutes les
 // actions viennent d'App (vrais workflows uniquement). Composer inchangé
 // en dessous — pas de second champ de saisie ici.
-import type { ReactElement } from "react";
+import { dayText } from "../lib/dateText";
+import { fmtDuration } from "../lib/duration";
 import { t } from "../lib/i18n";
+import { providerName } from "../lib/providerName";
 import {
-  type HomeArtefactKind,
   type HomeAttentionItem,
   type HomeContinueItem,
   type HomeRelativeDate,
@@ -17,7 +18,7 @@ import { openSetupWelcome, useSetupNeeded } from "../lib/setupEnvironment";
 import "../styles/research-home.css";
 import { FileGlyph } from "./fileGlyphs";
 
-import { ArrowDownToLineIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { HistoryIcon, LayoutGridIcon, PlusIcon, SearchIcon } from "lucide-react";
 /** Paquet passé d'App à la timeline (via Chat) — modèle dérivé + vrais workflows. */
 export type ResearchHomeBundle = {
   model: ResearchHomeModel;
@@ -36,43 +37,22 @@ export type ResearchHomeActions = {
   onResumeSession: () => void;
 };
 
+/** `short` : la colonne d'une liste dont le titre dit déjà de quel temps on
+ * parle (« Modifiés récemment ») se lit en « 17 min », pas en phrase. */
 function relLabel(rel: HomeRelativeDate | null, short = false): string | null {
   if (!rel) return null;
   switch (rel.kind) {
-    case "now": return t("home.rel.now");
-    case "minutes": return t("home.rel.min", { n: rel.n });
-    case "hours": return t("home.rel.hours", { n: rel.n });
-    case "days": return t("home.rel.days", { n: rel.n });
+    case "now": return t(short ? "time.short.now" : "time.just-now");
+    case "minutes": return short ? t("time.short.min", { n: rel.n }) : t("time.minutes-ago", { count: rel.n });
+    case "hours": return short ? t("time.short.h", { n: rel.n }) : t("time.hours-ago", { count: rel.n });
+    case "days": return short ? t("time.short.d", { n: rel.n }) : t("time.days-ago", { count: rel.n });
     case "date": {
       const d = new Date(rel.iso);
       if (Number.isNaN(d.getTime())) return rel.iso;
-      // colonne de dates d'une liste : « 7 juil. », l'année seulement si elle change
-      return short
-        ? d.toLocaleDateString(undefined, {
-            day: "numeric", month: "short",
-            ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}),
-          })
-        : d.toLocaleDateString();
+      return dayText(d);
     }
   }
 }
-
-function fmtDuration(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s} s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m} min`;
-  return `${Math.floor(m / 60)} h ${m % 60} min`;
-}
-
-// Le jeu de glyphes partagé (lot 3) : un seul dessin par type dans l'app.
-const KIND_GLYPHS: Record<HomeArtefactKind, ReactElement> = {
-  figure: <FileGlyph kind="image" />,
-  document: <FileGlyph kind="note" />,
-  code: <FileGlyph kind="code" />,
-  data: <FileGlyph kind="data" />,
-  other: <FileGlyph kind="file" />,
-};
 
 // maps EXHAUSTIVES (le compilateur exige chaque variante — pas de clé i18n
 // dynamique qui dégraderait en silence si un statut/type est ajouté)
@@ -91,48 +71,36 @@ export function focusComposer() {
     document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
 }
 
+/** Ce qu'on faisait, et comment y revenir. Pas de carte ni de titre de section :
+ * le nom de la conversation EST le titre de la page. Toute la zone se clique
+ * (le bouton s'étire dessus, research-home.css) ; il reste le seul bouton. */
 function ContinueCard(p: { item: HomeContinueItem; onResume: ResearchHomeActions["onResume"] }) {
   const { item } = p;
   const rel = relLabel(item.relative);
+  const running = item.status === "running";
   return (
     <section className="rh-section rh-sec-continue" aria-label={t("home.continue")}>
-      <h2>{t("home.continue")}</h2>
       <div className="rh-continue">
         <div className="t">{item.title}</div>
+        {/* une phrase, pas une rangée d'étiquettes : « Claude · terminé il y a
+            30 min ». « inactif » n'apprend rien : l'heure suffit. */}
         <div className="meta">
           <span>{providerName(item.provider)}</span>
           <span className="sep">·</span>
-          {item.status === "running" ? (
-            <StatusBadge status="running">{t("home.status.running")}</StatusBadge>
-          ) : (
-            <span>{t(STATUS_KEYS[item.status])}</span>
+          {running && <StatusBadge status="running">{t("home.status.running")}</StatusBadge>}
+          {running && item.runningForMs != null && (
+            <span>{t("home.running-for", { t: fmtDuration(item.runningForMs) })}</span>
           )}
-          {item.status === "running" && item.runningForMs != null && (
-            <>
-              <span className="sep">·</span>
-              <span>{t("home.running-for", { t: fmtDuration(item.runningForMs) })}</span>
-            </>
-          )}
-          {rel && item.status !== "running" && (
-            // date relative jamais seule : l'ISO du record reste accessible
-            <>
-              <span className="sep">·</span>
-              <span title={item.updatedAtIso ?? undefined}>{rel}</span>
-            </>
-          )}
-          {item.hasUsage && (
-            <>
-              <span className="sep">·</span>
-              <span>{t("home.usage-recorded")}</span>
-            </>
-          )}
+          {!running && item.status !== "idle" && <span>{t(STATUS_KEYS[item.status])}</span>}
+          {/* date relative jamais seule : l'ISO du record reste accessible */}
+          {!running && rel && <span title={item.updatedAtIso ?? undefined}>{rel}</span>}
         </div>
         {item.lastAction && <div className="last">{item.lastAction}</div>}
         <div className="act">
           {/* L'action de la carte est en relief (--fill-primary) : un contour
               sur une carte claire se lirait comme un bouton blanc. */}
           <Button variant="primary" onClick={() => p.onResume(item.threadId, item.projectRoot)}>
-            {item.status === "running" ? t("home.back-to-thread") : t("home.resume")}
+            {running ? t("home.back-to-thread") : t("home.resume")}
           </Button>
         </div>
       </div>
@@ -170,7 +138,7 @@ function AttentionList(p: { items: HomeAttentionItem[]; onResume: ResearchHomeAc
           return (
             <InlineNotice key={it.key} tone="warning">
               <span className="body">
-                <span>{it.title} — {t("home.status.interrupted")}</span>
+                <span>{it.title} · {t("home.status.interrupted")}</span>
                 {it.detail && <span className="d">{it.detail}</span>}
               </span>
               {it.threadId && it.projectRoot && (
@@ -184,14 +152,6 @@ function AttentionList(p: { items: HomeAttentionItem[]; onResume: ResearchHomeAc
       </div>
     </section>
   );
-}
-
-/** Nom affiché du fournisseur (« Claude », pas l'identifiant brut). */
-const PROVIDER_NAMES: Record<string, string> = {
-  claude: "Claude", codex: "Codex", grok: "Grok", opencode: "OpenCode", kimi: "Kimi", antigravity: "Antigravity",
-};
-function providerName(id: string): string {
-  return PROVIDER_NAMES[id] ?? (id ? id.charAt(0).toUpperCase() + id.slice(1) : id);
 }
 
 export function ResearchHome(p: ResearchHomeBundle) {
@@ -240,11 +200,11 @@ export function ResearchHome(p: ResearchHomeBundle) {
           <span className="name">{t("home.search-file")}</span>
         </RowButton>
         <RowButton className="rh-row" onClick={actions.onOpenGallery}>
-          {KIND_GLYPHS.figure}
+          <LayoutGridIcon size={14} />
           <span className="name">{t("home.open-gallery")}</span>
         </RowButton>
         <RowButton className="rh-row" onClick={actions.onResumeSession}>
-          <ArrowDownToLineIcon size={14} />
+          <HistoryIcon size={14} />
           <span className="name">{t("action.resume-session")}</span>
         </RowButton>
       </div>
@@ -261,15 +221,16 @@ export function ResearchHome(p: ResearchHomeBundle) {
             <RowButton
               key={a.rel}
               className="rh-row"
-              title={`${t("home.open-in-atelier")} — ${a.rel}`}
+              title={`${t("home.open-in-atelier")} · ${a.rel}`}
               onClick={() => actions.onOpenArtefact(a.rel)}
             >
-              {KIND_GLYPHS[a.kind]}
-              {/* Le chemin se lit d'un trait : dossier en retrait, nom en clair.
-                  Le glyphe dit déjà le type ; la colonne de droite dit quand. */}
+              {/* Le nom d'abord, comme partout ailleurs dans l'app ; le dossier
+                  suit en retrait et cède la place quand la ligne est courte. Le
+                  glyphe est celui des onglets : un PDF n'est pas une image. */}
+              <FileGlyph name={a.name} />
               <span className="path">
-                {a.dir && <span className="dir">{a.dir}/</span>}
                 <span className="name">{a.name}</span>
+                {a.dir && <span className="dir">{a.dir}</span>}
               </span>
               {when && <span className="when" title={a.modifiedAtIso ?? undefined}>{when}</span>}
             </RowButton>
@@ -301,7 +262,6 @@ export function ResearchHome(p: ResearchHomeBundle) {
               // Projet sans conversation (SHELL-17) : l'emplacement « Continuer »
               // garde sa géométrie et porte l'action, au lieu d'une phrase grise.
               <section className="rh-section rh-sec-continue" aria-label={t("home.continue")}>
-                <h2>{t("home.continue")}</h2>
                 <div className="rh-continue is-empty">
                   <div className="t">{t("home.no-threads")}</div>
                   <p className="rh-hint">{t("home.no-threads-hint")}</p>

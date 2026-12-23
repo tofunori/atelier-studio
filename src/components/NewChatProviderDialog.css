@@ -1,0 +1,19 @@
+/* La rangée choisie se voit à son fond, comme dans un menu ; le mot reste sur
+   le bord du titre. */
+.new-chat-agents { display: flex; flex-direction: column; margin: 0 calc(-1 * var(--sp-3)) calc(-1 * var(--sp-2)); }
+
+.new-chat-agent.ui-rowbtn {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  height: 40px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  text-align: left;
+}
+
+.new-chat-agent.ui-rowbtn:focus { outline: none; background: var(--fill-secondary); }
+.new-chat-agent > svg { flex: none; color: var(--text-secondary); }
+.new-chat-agent > small { margin-left: auto; color: var(--text-muted); font-size: var(--fs-body-s); }

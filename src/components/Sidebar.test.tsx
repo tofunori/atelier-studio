@@ -5,7 +5,7 @@
 // qui disparaît avec la liste de projets (le rail/topbar restent les seuls
 // sélecteurs globaux).
 import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
-import { fireEvent, screen, cleanup, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, cleanup, waitFor, within } from "@testing-library/react";
 import Sidebar from "./Sidebar";
 import { renderUi, resetTestState } from "../test/render";
 import { makeThread, PROJECT_ROOT, OTHER_PROJECT_ROOT, FIXED_ISO } from "../test/fixtures";
@@ -266,13 +266,13 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
     // les fils suivent leur parent, dans l'ordre de lancement, sans s'aligner avec lui
     expect(rows.indexOf("Fil A · Résumé")).toBe(rows.indexOf("Réviser le chapitre 2") + 1);
     expect(document.querySelectorAll(".pnav-child")).toHaveLength(3);
-    expect(screen.getByRole("button", { name: `Fil A · Résumé — ${t("sidebar.child.running")}` })).toBeTruthy();
-    expect(screen.getByRole("button", { name: `Fil B · §2.3 — ${t("sidebar.child.review")}` })).toBeTruthy();
-    expect(screen.getByRole("button", { name: `Fil C · Discussion — ${t("sidebar.child.waiting")}` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `Fil A · Résumé · ${t("sidebar.child.running")}` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `Fil B · §2.3 · ${t("sidebar.child.review")}` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `Fil C · Discussion · ${t("sidebar.child.waiting")}` })).toBeTruthy();
     // les fils ne comptent plus dans la famille ⊶
     expect(screen.queryByRole("button", { name: t("linkedConversation.markerLabel", { count: 4 }) })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: `Fil C · Discussion — ${t("sidebar.child.waiting")}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Fil C · Discussion · ${t("sidebar.child.waiting")}` }));
     expect(p.onSelect).toHaveBeenCalledWith("ccc", PROJECT_ROOT);
 
     fireEvent.click(toggle);
@@ -428,7 +428,7 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
       ],
     }));
     // le popup Base UI (resume-pop) monte en portal après une microtâche
-    const searchbox = await screen.findByPlaceholderText(`${t("sidebar.search")}…`);
+    const searchbox = await screen.findByRole("searchbox", { name: t("action.search") });
     fireEvent.change(searchbox, { target: { value: "projet-a" } });
     expect(screen.queryByText("Session B")).toBeNull();
     fireEvent.click(screen.getByText("Session A"));
@@ -654,6 +654,42 @@ describe("Research Navigator — sections et déduplication", () => {
     fireEvent.click(rowMenuBtns[0]);
     fireEvent.click(screen.getByText(t("action.rename")));
     expect(screen.getByDisplayValue("Analyse albédo")).toBeTruthy();
+  });
+});
+
+describe("Sidebar — une vue ouverte à la place des chats", () => {
+  const view = { id: "highlights", searchLabel: "Chercher dans les surlignés", render: (query: string) => <p>vue « {query} »</p> };
+
+  it("garde l'en-tête, les rangées et la recherche, qui filtre alors la vue", () => {
+    const p = makeProps({ threads: projectThreads(), nav: <nav>rangées</nav> });
+    const { rerender } = renderUi(<Sidebar {...p} />);
+    fireEvent.change(screen.getByRole("searchbox", { name: t("sidebar.search-local") }), { target: { value: "albédo" } });
+    rerender(<Sidebar {...p} view={view} />);
+    expect(screen.queryByText("Analyse albédo")).toBeNull();
+    expect(screen.getByRole("button", { name: t("project.actions") })).toBeTruthy();
+    expect(screen.getByText("rangées")).toBeTruthy();
+    // la recherche repart de zéro : elle ne porte plus sur la même liste
+    const field = screen.getByRole("searchbox", { name: view.searchLabel });
+    expect(field).toHaveValue("");
+    fireEvent.change(field, { target: { value: "suie" } });
+    expect(screen.getByText("vue « suie »")).toBeTruthy();
+    rerender(<Sidebar {...p} />);
+    expect(screen.getByText("Analyse albédo")).toBeTruthy();
+    expect(screen.getByText("Notes méthodo")).toBeTruthy();
+  });
+
+  it("oublie les chats sélectionnés : Suppr ne doit rien retirer sans le montrer", async () => {
+    const p = makeProps({ threads: projectThreads() });
+    const { rerender } = renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
+    fireEvent.click(screen.getByText("Révision figure"), { metaKey: true });
+    expect(document.querySelectorAll(".multi-sel")).toHaveLength(2);
+    rerender(<Sidebar {...p} view={view} />);
+    fireEvent.keyDown(document.body, { key: "Delete" });
+    await act(async () => {});
+    rerender(<Sidebar {...p} />);
+    expect(document.querySelectorAll(".multi-sel")).toHaveLength(0);
+    expect(p.onDelete).not.toHaveBeenCalled();
   });
 });
 

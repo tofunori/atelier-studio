@@ -171,8 +171,9 @@ export function artefactKind(rel: string): HomeArtefactKind {
   return EXT_KINDS[ext] ?? "other";
 }
 
-function shortPath(root: string): string {
-  return root.replace(/^\/Users\/[^/]+/, "~");
+/** « ~/Documents/… » : le dossier personnel raccourci, sur Mac comme sous Linux. */
+export function shortPath(root: string): string {
+  return root.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
 }
 
 export function deriveResearchHomeModel(inputs: ResearchHomeInputs): ResearchHomeModel {
@@ -197,7 +198,10 @@ export function deriveResearchHomeModel(inputs: ResearchHomeInputs): ResearchHom
     const tb = b.when.at ?? -Infinity;
     return tb - ta || a.t.id.localeCompare(b.t.id); // tri stable : départage par id
   });
-  const chosen = running[0] ?? byRecency[0] ?? null;
+  // Une conversation ouverte puis laissée vide n'est pas un travail à
+  // reprendre : elle ne passe devant les autres que si elles sont toutes vides.
+  const started = byRecency.find((d) => d.t.sessionId != null || d.rec != null || d.status !== "idle");
+  const chosen = running[0] ?? started ?? byRecency[0] ?? null;
 
   const continueItem: HomeContinueItem | null = chosen
     ? {

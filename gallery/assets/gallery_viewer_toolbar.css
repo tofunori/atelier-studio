@@ -1,77 +1,96 @@
-/* Precision Native: the viewer's width controls disclosure, including host split panes. */
+/* Visionneuse de figure, sur l'anatomie commune des documents (studio_bar.css) :
+   barre de 44 px, figure posée sur la table, bande des versions et des notes,
+   pied de 28 px. La largeur du volet règle ce qui se montre (container query). */
 #lb.responsive-viewer{container-type:inline-size;container-name:figure-viewer}
-#lb.responsive-viewer #lbHead{height:48px;min-height:48px;padding:8px;gap:4px;box-sizing:border-box}
-#lb.responsive-viewer #lbHead .lb-space{min-width:0}
-#lb.responsive-viewer #lbHead>button,#lb.responsive-viewer summary{width:auto;min-width:32px;height:32px;padding:0 8px;flex:none;border-radius:6px;font-size:13px;box-sizing:border-box;gap:8px}
-#lb.responsive-viewer svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
-/* « Annoter » actif est neutre, comme « vN » : seules les marques portent l'encre. */
-#lb.responsive-viewer #lbAnnot[aria-pressed=true]{color:var(--txt);background:color-mix(in srgb,var(--txt) 9%,transparent)}
-#lb.responsive-viewer #lbZoomMenu{position:relative;flex:none}
-#lb.responsive-viewer #lbZoomMenu summary{display:flex;align-items:center;justify-content:center;cursor:pointer;list-style:none;color:var(--txt)}
+#lb.responsive-viewer svg{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* ── La barre : ⓘ, Annoter et sa palette à gauche ; vN, chat, « … », plein
+   écran et fermer à droite. */
+#lb.responsive-viewer #lbHead{position:relative;width:100%;overflow:visible}
+#lbHead .lb-space{flex:1 1 auto;min-width:0}
+#lb.responsive-viewer #lbAnnot{gap:8px;padding:0 8px}
+#lb.responsive-viewer #lbHistBtn{gap:4px;padding:0 8px;font-variant-numeric:tabular-nums}
+#lb.responsive-viewer #lbHistBtn[hidden]{display:none}
+/* Une version ancienne est affichée : le numéro le signale, sans ouvrir la bande. */
+#lb.responsive-viewer #lbHistBtn.pending .lbh-v{color:var(--status-warning,#e0b74a)}
+
+/* La palette : dans la barre, après « Annoter », la figure ne bouge pas quand le
+   mode s'ouvre ; dans un volet étroit, une bande à elle, jamais sur la figure. */
+#lb.responsive-viewer.annot #annotBar{display:flex;align-items:center;gap:4px;flex:none}
+#lb.responsive-viewer #lbHead #annotBar::before,#annotBar i{content:"";display:block;flex:none;width:1px;height:16px;margin:0 4px;background:var(--chrome-line,var(--border))}
+#annotBand{display:none;flex:none;width:100%;justify-content:center;box-sizing:border-box;padding:8px 8px 0}
+#lb.responsive-viewer.annot #annotBand:not(:empty){display:flex}
+#annotBand #annotBar{padding:4px;border-radius:10px;background:var(--surface-overlay,var(--card));box-shadow:var(--elev);box-sizing:border-box}
+#annotBand #annotBar button{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:28px;min-width:28px;height:28px;margin:0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;
+  transition:background-color var(--motion-fast,120ms) ease-out,color var(--motion-fast,120ms) ease-out}
+#annotBand #annotBar button svg{width:16px;height:16px}
+@media(hover:hover){#annotBand #annotBar button:hover:not(:disabled){background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--txt)}}
+#lb.responsive-viewer #annotBar button.sel{background:color-mix(in srgb,var(--txt) 10%,transparent);color:var(--txt)}
+#lb.responsive-viewer #annotBar button:disabled{opacity:.35;cursor:default}
+@media (prefers-reduced-motion:reduce){#annotBand #annotBar button{transition:none}}
+/* Volet très étroit : les sept outils tiennent encore sur une ligne. */
+@container figure-viewer (max-width:320px){#annotBand #annotBar{gap:0}#annotBand #annotBar i{display:none}}
+
+/* Les deux menus : « … » sous la barre, le zoom au-dessus du pied. */
+#lb.responsive-viewer summary{cursor:pointer;list-style:none}
 #lb.responsive-viewer summary::-webkit-details-marker{display:none}
-#lb.responsive-viewer .viewer-menu,#lb.responsive-viewer #lbMore>div{position:absolute;top:40px;right:0;width:224px;max-width:calc(100cqw - 16px);padding:4px;background:var(--card);border-radius:10px;box-shadow:var(--elev);z-index:110;box-sizing:border-box}
-/* GAL-13 : les menus du visionneur s'ouvrent en fondu court, comme .menu */
+#lb.responsive-viewer .viewer-menu,#lb.responsive-viewer #lbMore>div{position:absolute;right:0;z-index:110;display:grid;gap:0;width:208px;max-width:calc(100cqw - 16px);box-sizing:border-box;padding:4px;border-radius:10px;background:var(--surface-overlay,var(--card));box-shadow:var(--elev)}
+#lb.responsive-viewer #lbMore{position:static;flex:none}
+#lb.responsive-viewer #lbMore>div{right:8px;top:40px}
+#lb.responsive-viewer .viewer-menu>button,#lb.responsive-viewer #lbMore>div>button,#lb.responsive-viewer #lbOverflow button{display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%;height:28px;margin:0;padding:0 8px;border:0;border-radius:6px;box-sizing:border-box;background:transparent;color:var(--txt);font:400 12px/1.5 var(--ui-font);white-space:nowrap;cursor:pointer}
+@media(hover:hover){#lb.responsive-viewer .viewer-menu>button:hover,#lb.responsive-viewer #lbMore>div>button:hover,#lb.responsive-viewer #lbOverflow button:hover:not(:disabled){background:var(--chrome-fill)}}
 #lb.responsive-viewer details[open]>.viewer-menu,#lb.responsive-viewer #lbMore[open]>div{animation:menu-in var(--motion-standard,140ms) var(--ease-out,ease-out)}
 @media (prefers-reduced-motion:reduce){#lb.responsive-viewer details[open]>.viewer-menu,#lb.responsive-viewer #lbMore[open]>div{animation:none}}
-#lb.responsive-viewer #lbZoomMenu .viewer-menu{left:0;right:auto}
-#lb.responsive-viewer #lbZoom{display:flex;position:static!important;opacity:1;pointer-events:auto;transform:none;width:100%;gap:2px}
-#lb.responsive-viewer #lbZoom #lbFit{flex:1}
-#lb.responsive-viewer .viewer-menu>button,#lb.responsive-viewer #lbOverflow button{display:flex;align-items:center;justify-content:flex-start;width:100%;height:28px;border:0;background:transparent;color:var(--txt);font:inherit;font-size:12px;gap:8px;padding:0 8px;box-sizing:border-box;white-space:nowrap}
 #lb.responsive-viewer #lbOverflow{display:none}
-/* Palette d'annotation (lot 1, 2026-11-16) : une bande à elle entre la barre et
-   la figure, jamais posée sur la figure. Outils à plat, outil actif neutre. */
-#annotBand{display:none;flex:none;width:100%;justify-content:center;padding:8px 8px 0;box-sizing:border-box}
-#lb.responsive-viewer.annot #annotBand{display:flex}
-#lb.responsive-viewer #annotBar{position:static!important;transform:none!important;display:flex!important;align-items:center;width:max-content;max-width:100%;padding:4px;gap:4px;background:var(--card);border:0;border-radius:10px;box-shadow:var(--elev);box-sizing:border-box}
-#lb.responsive-viewer #annotBar>button{display:inline-flex;align-items:center;justify-content:center;width:32px;min-width:32px;height:32px;padding:0;box-sizing:border-box;border-radius:6px;color:var(--muted);opacity:1;transition:background-color var(--motion-fast,120ms) ease-out,color var(--motion-fast,120ms) ease-out}
-#lb.responsive-viewer #annotBar>button.sel{background:color-mix(in srgb,var(--txt) 9%,transparent);color:var(--txt)}
-#lb.responsive-viewer #annotBar>button:disabled{opacity:.35}
-#lb.responsive-viewer #annotBar i{display:block;flex:none;width:1px;height:16px;margin:0 4px;background:var(--border)}
-@media (prefers-reduced-motion:reduce){#lb.responsive-viewer #annotBar>button{transition:none}}
-/* Volet très étroit : les sept outils tiennent encore sur une ligne. */
-@container figure-viewer (max-width:320px){#lb.responsive-viewer #annotBar{gap:0}#lb.responsive-viewer #annotBar>button{width:28px;min-width:28px}#lb.responsive-viewer #annotBar i{display:none}}
-#lb.responsive-viewer #lbSheet{max-width:calc(100% - 16px);box-sizing:border-box}
-/* Légende : une ligne à elle sous la figure ; une figure agrandie ne passe plus dessous. */
-#lb.responsive-viewer #lbFigureCaption{flex:none;width:100%;box-sizing:border-box;padding:0 16px 12px;text-align:center;font-size:11px;line-height:1.5;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
-#lb.responsive-viewer.vw #lbFigureCaption{display:none}
-#lb.responsive-viewer.dark-backdrop #lbFigureCaption{color:color-mix(in srgb,var(--on-media,#fff) 72%,transparent)}
-#lb.responsive-viewer #lbViewport,#lb.responsive-viewer.annot #lbViewport{padding:24px 24px 12px}
-#lb.responsive-viewer.annot #lbViewport{padding-top:16px}
-#lb.responsive-viewer #lbHead{border-bottom:1px solid color-mix(in srgb,var(--txt) 4%,transparent)}
-#lb.responsive-viewer button:focus-visible,#lb.responsive-viewer summary:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-@media(hover:hover){#lb.responsive-viewer button:hover,#lb.responsive-viewer summary:hover{background:color-mix(in srgb,var(--txt) 6%,transparent)}}
-@container figure-viewer (max-width:760px){#lb.responsive-viewer .viewer-label{display:none}#lb.responsive-viewer #lbViewport,#lb.responsive-viewer.annot #lbViewport{padding-left:16px;padding-right:16px}}
-@container figure-viewer (max-width:490px){
-  #lb.responsive-viewer #lbInfoBtn,#lb.responsive-viewer #lbAdd{display:none}
-  #lb.responsive-viewer #lbZoomMenu{position:static;width:0;min-width:0}
-  #lb.responsive-viewer #lbZoomMenu summary{display:none}
-  #lb.responsive-viewer #lbZoomMenu .viewer-menu{left:auto;right:8px;top:54px}
-  #lb.responsive-viewer #lbHead{gap:2px}
-  #lb.responsive-viewer #lbOverflow{display:block}
-  #lb.responsive-viewer #lbOverflow .viewer-label{display:inline}
+#lbBackground{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;font-size:12px;color:var(--muted)}
+#lbBackground>span{flex:1}
+#lb.responsive-viewer #lbBackground button{width:16px;min-width:16px;height:16px;padding:0;border-radius:999px;background:var(--swatch);box-shadow:inset 0 0 0 1px var(--border-strong)}
+#lb.responsive-viewer #lbBackground button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--border-strong),0 0 0 2px var(--surface-overlay,var(--card)),0 0 0 3px var(--txt)}
+
+/* ── La figure, posée sur la table comme une page. */
+#lbBody{background:var(--figure-backdrop,var(--doc-table,var(--bg)))}
+#lb.responsive-viewer:not(.fs) #lbImg{border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+@container figure-viewer (max-width:760px){#lb.responsive-viewer #lbViewport{padding:16px}}
+
+/* ── Le pied : ‹ 3 / 22 ›, le nom, les dimensions ; à droite le zoom. */
+#lb.responsive-viewer #lbFoot{position:relative;width:100%;overflow:visible}
+#lbFigureNavigation{display:inline-flex;align-items:center;gap:2px;flex:none;margin-left:-4px}
+#lbPosition{min-width:44px;text-align:center}
+#lbFigureCaption{color:var(--doc-ink2)}
+#lbFacts{flex:none}
+#lb.responsive-viewer .doc-foot svg{width:12px;height:12px}
+#lb.responsive-viewer #lbZoomMenu{position:relative;flex:none}
+#lb.responsive-viewer #lbZoomMenu summary{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:20px;padding:0 4px;box-sizing:border-box;border-radius:6px;font-size:11px;font-variant-numeric:tabular-nums;transition:background-color var(--motion-fast,120ms) ease-out,color var(--motion-fast,120ms) ease-out}
+#lb.responsive-viewer #lbZoomMenu summary:hover,#lb.responsive-viewer #lbZoomMenu[open] summary{background:var(--doc-hover);color:var(--doc-ink)}
+#lb.responsive-viewer #lbZoomMenu .viewer-menu{bottom:26px;right:-24px;width:112px}
+#lb.responsive-viewer #lbZoomMenu .viewer-menu button[aria-pressed=true]::after{content:"";width:12px;height:12px;margin-left:auto;background:currentColor;-webkit-mask:var(--doc-check) center/12px no-repeat;mask:var(--doc-check) center/12px no-repeat}
+@media (prefers-reduced-motion:reduce){#lb.responsive-viewer #lbZoomMenu summary{transition:none}}
+
+/* La palette ouverte dans une barre moyenne prend la place du mot « Annoter ». */
+@container figure-viewer (max-width:660px){#lb.responsive-viewer.annot #lbAnnot .viewer-label{display:none}#lb.responsive-viewer.annot #lbAnnot{padding:0}}
+/* ── Volet étroit : d'abord les libellés, puis les outils passent dans « … ». */
+@container figure-viewer (max-width:520px){
+  #lb.responsive-viewer .viewer-label,#lbFacts{display:none}
+  #lb.responsive-viewer #lbAnnot{padding:0}
 }
-@container figure-viewer (max-width:300px){#lb.responsive-viewer #lbHead{padding:4px}}
-#lb.responsive-viewer #lbMore{position:static}
-#lb.responsive-viewer #lbMore>div{right:8px;top:54px}
+@container figure-viewer (max-width:380px){
+  #lb.responsive-viewer #lbInfoBtn,#lb.responsive-viewer #lbAdd{display:none}
+  #lb.responsive-viewer #lbOverflow{display:block}
+  #lbFigureCaption{display:none}
+}
+@container figure-viewer (max-width:300px){#lb.responsive-viewer #lbHead{padding:0 4px;gap:0}}
 
 /* Atelier promotes the embedded gallery iframe into the macOS window's top
    layer. Keep the reader toolbar persistent there and reserve the traffic-light
    area; the host title bar remains overlaid above the webview. */
 html.emb #lb.responsive-viewer.fs #lbHead{display:flex;padding-left:112px}
-html.emb #lb.responsive-viewer.fs #lbHead .lbBtn{opacity:1;pointer-events:auto}
+html.emb #lb.responsive-viewer.fs #lbFoot{display:flex}
 @media(max-width:360px){
   html.emb #lb.responsive-viewer.fs #lbHead{margin-top:40px;padding-left:8px}
 }
-/* GAL-27 : le libellé de zoom garde sa largeur quand les chiffres changent */
-#lb.responsive-viewer #lbZoomLabel{display:inline-block;min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
 
 /* Historique de la figure (bande A, 2026-11-12) : bouton horloge « vN » dans la
    barre, bande des versions sous la figure, comparaison de deux versions. */
-#lb.responsive-viewer #lbHistBtn{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
-#lb.responsive-viewer #lbHistBtn[hidden]{display:none}
-#lb.responsive-viewer #lbHistBtn.on{color:var(--txt);background:color-mix(in srgb,var(--txt) 9%,transparent)}
-/* Une version ancienne est affichée : le numéro le signale, sans ouvrir la bande. */
-#lb.responsive-viewer #lbHistBtn.pending .lbh-v{color:var(--status-warning,#e0b74a)}
 /* Bande du bas à deux onglets (2026-11-16) : « Versions » et « Notes » se
    partagent une bande de hauteur fixe ; changer d'onglet ne déplace jamais la
    figure. En-tête : les onglets à gauche, les actions de l'onglet à droite. */
@@ -116,9 +135,9 @@ html.emb #lb.responsive-viewer.fs #lbHead .lbBtn{opacity:1;pointer-events:auto}
 #lbStripRow .lbs-pile .lbs-th i:nth-child(3){transform:translate(0,3px) scale(.88)}
 #lbStripRow .lbs-pile .lbs-th i img{max-width:100%;max-height:100%;object-fit:contain}
 #lbStripRow .lbs-pile .lbs-mk{z-index:1}
-#lbStripRow .lbs-more{position:absolute;right:4px;bottom:4px;z-index:1;height:20px;padding:0 8px;border-radius:999px;background:var(--card);color:var(--txt);font-size:11px;font-weight:500;line-height:20px;box-shadow:var(--elev);font-variant-numeric:tabular-nums}
+#lbStripRow .lbs-more{position:absolute;right:4px;bottom:4px;z-index:1;height:20px;padding:0 8px;border-radius:999px;background:var(--surface-overlay,var(--card));color:var(--txt);font-size:11px;font-weight:500;line-height:20px;box-shadow:var(--elev);font-variant-numeric:tabular-nums}
 #lbStrip{position:relative}
-#lbVersGrid{position:absolute;left:16px;bottom:calc(100% + 4px);z-index:5;width:min(640px,calc(100% - 32px));max-height:min(440px,60vh);display:flex;flex-direction:column;gap:8px;padding:12px;box-sizing:border-box;border-radius:10px;background:var(--card);box-shadow:var(--elev);color:var(--txt);animation:lvg-in var(--motion-fast,140ms) ease-out}
+#lbVersGrid{position:absolute;left:16px;bottom:calc(100% + 4px);z-index:5;width:min(640px,calc(100% - 32px));max-height:min(440px,60vh);display:flex;flex-direction:column;gap:8px;padding:12px;box-sizing:border-box;border-radius:10px;background:var(--surface-overlay,var(--card));box-shadow:var(--elev);color:var(--txt);animation:lvg-in var(--motion-fast,140ms) ease-out}
 #lbVersGrid[hidden]{display:none}
 @keyframes lvg-in{from{opacity:0;transform:translateY(4px)}}
 #lbVersGrid .lvg-head{flex:none;display:flex;align-items:baseline;gap:8px;padding:0 4px}
@@ -145,7 +164,7 @@ html.emb #lb.responsive-viewer.fs #lbHead .lbBtn{opacity:1;pointer-events:auto}
 #lbStripSide #lbCompareBtn:disabled{opacity:.4;cursor:default}
 #lbStripSide #lbCompareBtn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
 #lbStripSize{font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
-#lb.comparing #lbViewport,#lb.comparing #lbFigureCaption{display:none!important}
+#lb.comparing #lbViewport{display:none!important}
 #lbCompare{flex:1;min-height:0;width:100%;display:flex;flex-direction:column;cursor:default}
 #lbCompare[hidden]{display:none}
 #lbCompare .lbc-bar{display:flex;align-items:center;gap:8px;padding:8px 16px;border-bottom:1px solid var(--border);font-size:12px;color:var(--txt);font-variant-numeric:tabular-nums;white-space:nowrap}

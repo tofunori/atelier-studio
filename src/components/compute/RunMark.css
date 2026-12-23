@@ -1,0 +1,8 @@
+/* Marque d'état d'un calcul : grise, sauf l'échec. L'avancement ne prend
+   jamais l'accent (décision du 2026-09-06). */
+.run-mark { display: block; flex: none; width: 16px; height: 16px; color: var(--text-muted); }
+.run-mark[data-tone="failed"] { color: var(--status-error); }
+.run-mark[data-tone="running"] circle { stroke-width: 2; }
+.run-mark .run-mark-track { stroke: var(--fill-secondary-hover); }
+.run-mark .run-mark-arc { stroke: var(--text-secondary); }
+.run-mark .run-mark-core { fill: var(--text-secondary); stroke: none; }
