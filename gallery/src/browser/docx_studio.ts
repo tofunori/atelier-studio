@@ -304,6 +304,8 @@
   }
   /** Le même texte, ses raccourcis écrits pour ce clavier. */
   const kb = (text: string) => (MAC ? text : text.replace(/[⌘⌥⇧]+[^\s()"<]/gu, keys));
+  /** Marques de mise en forme : le raccourci de Word, qui n'est pas le même sur Mac. */
+  const MARKS_KEYS = MAC ? "⌘8" : "⇧⌘8";
   const ICON = { check: ic("check", 14), warn: ic("warn", 14) };
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
 
@@ -1072,7 +1074,7 @@
   /** Notes, en-têtes et pieds, à la suite du corps : tout ce qui n'est pas lui. */
   function drawEnds(into: HTMLElement[]) {
     const m = model!, paged = !!m.page;
-    for (const c of chunks) if (c.end) { c.marge?.remove(); c.el.remove(); }
+    for (const c of chunks) if (c.end) { unlay(c); c.el.remove(); }
     for (const z of Array.from(paper.children)) if (z.classList.contains("d-zone")) z.remove();
     const ends: Chunk[] = [];
     const more = () => { const c = newChunk(); c.end = true; ends.push(c); return c.el; };
@@ -1129,6 +1131,7 @@
     extra.clear();
     touched.clear();
     lnLayer.replaceChildren();
+    signLayer.replaceChildren();
     paper.replaceChildren(...chunks.map((c) => c.el));
     drawEnds(byRank);
     changesRedrawn();
@@ -1222,7 +1225,7 @@
       c.tries = 0;
       soon(c);
       // Vidé : le morceau s'en va (il en reste toujours un).
-      if (chunks.length > 1 && !c.el.querySelector(".d-p")) { c.marge?.remove(); c.el.remove(); chunks.splice(chunks.indexOf(c), 1); due = true; }
+      if (chunks.length > 1 && !c.el.querySelector(".d-p")) { unlay(c); c.el.remove(); chunks.splice(chunks.indexOf(c), 1); due = true; }
       else if (!composing) halve(c);
     }
     if (hit.size) askLines();
@@ -1238,10 +1241,12 @@
   const GAP = 24;
   const lnLayer = $("lnums");
   const sheets = $("sheets");
+  const signLayer = $("marks");
   let ptPx = PT;
   function pageSetup() {
     const pg = model?.page;
     paper.classList.toggle("pg", !!pg);
+    ($("btnMarks") as HTMLButtonElement).disabled = !pg;
     if (!pg) { sheets.replaceChildren(); lnLayer.replaceChildren(); return; }
     const u = (v: number) => `calc(var(--pt) * ${v})`;
     paper.style.width = u(pg.width);
@@ -1354,7 +1359,7 @@
     paneDragging = d.on === true;
     if (!paneDragging) settleStretch();
   });
-  const stretchLayers = () => [paper, sheets, lnLayer, $("selpaint")];
+  const stretchLayers = () => [paper, sheets, lnLayer, signLayer, $("selpaint")];
   const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
   function stretchTo(next: number, room: number, around: Spot) {
     const k = next / ptPx;
@@ -1720,7 +1725,7 @@
   let laidOutHidden = false;
   function followPaper() {
     const left = paper.offsetLeft, x = `${left}px`, y = `${paper.offsetTop}px`;
-    for (const l of [sheets, lnLayer]) {
+    for (const l of [sheets, lnLayer, signLayer]) {
       if (l.style.left !== x) l.style.left = x;
       if (l.style.top !== y) l.style.top = y;
     }
@@ -1896,6 +1901,9 @@
     host: HTMLElement;
     /** Compté par les numéros de ligne. */
     num: boolean;
+    /** Où tombe son texte, de gauche à droite et de haut en bas : ce qu'on a
+     *  dessiné dessus reste juste tant que c'est pareil. */
+    trace?: string;
   };
   /** Intervalle posé dans la page : avant le bloc `b` (`line` 0) ou avant une de ses lignes. */
   type Gap = { el: HTMLElement; b: number; line: number; h: number };
@@ -1930,6 +1938,8 @@
     sheet: number;
     marge: HTMLElement | null;
     sig: string;
+    /** Ses marques de mise en forme, quand on les montre. */
+    signs: SVGSVGElement | null;
   };
   let chunks: Chunk[] = [];
   /** Élément de chaque paragraphe, par rang. */
@@ -1961,7 +1971,7 @@
     // Un morceau neuf dort : ouvrir un manuscrit ne met en page que ce qu'on voit.
     const off = !!model?.page;
     el.className = off ? "d-k off" : "d-k";
-    const c: Chunk = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "" };
+    const c: Chunk = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "", signs: null };
     chunkAt.set(el, c);
     return c;
   }
@@ -1972,6 +1982,13 @@
   }
   /** Échelle de l'image en cours : la page s'étire pendant un zoom ou un glissement. */
   const kNow = () => (stretch ? stretchPt / ptPx : 1);
+  /** Retire ce qu'un morceau dessine autour de son texte. */
+  function unlay(c: Chunk) {
+    c.marge?.remove();
+    c.signs?.remove();
+    c.marge = c.signs = null;
+    c.sig = "";
+  }
 
   function wake(c: Chunk) {
     if (!c.off) return;
@@ -1984,9 +2001,7 @@
     if (!c.off) {
       c.off = true;
       c.el.classList.add("off");
-      c.marge?.remove();
-      c.marge = null;
-      c.sig = "";
+      unlay(c);
       c.css = -1;
     }
     if (Math.abs(h - c.css) > 0.004) { c.css = h; c.el.style.height = `${h}px`; }
@@ -2026,6 +2041,12 @@
       next: l.keep_next, whole: l.keep_lines, loose: l.widow_off, fresh: l.page_break_before,
     };
   };
+  /** Place des cellules d'une rangée. Les colonnes se règlent sur leur texte :
+   *  une lettre dans une rangée peut déplacer toutes les autres. */
+  const colsOf = (tr: HTMLTableRowElement, left: number) => Array.from(tr.cells, (td) => {
+    const q = td.getBoundingClientRect();
+    return `${(q.left - left).toFixed(1)}:${q.width.toFixed(1)}:${q.height.toFixed(1)}`;
+  }).join(" ");
   function keepBlocks(c: Chunk, blocks: Block[]) {
     c.blocks = blocks;
     for (const bl of blocks) blockAt.set(bl.el, bl);
@@ -2105,7 +2126,13 @@
       if (!r.height && !el.getClientRects().length) { blocks.push(paraBlock(c, el, host, box, low, 0, [], 0)); return; }
       const at = r.top - top - from;
       const frags: number[] = [], forced: number[] = [];
-      const add = (q: DOMRect) => { if (q.height > 0) { const d = r.top + acc - from; frags.push(q.top - d, q.bottom - d); } };
+      let trace = 0;
+      const add = (q: DOMRect) => {
+        if (!(q.height > 0)) return;
+        const y = q.top - (r.top + acc - from);
+        frags.push(y, y + q.height);
+        trace = Math.imul(Math.imul(Math.imul(trace, 31) + Math.round((q.left - all.left) * 8), 31) + Math.round(q.width * 8), 31) + Math.round(y * 8);
+      };
       const walk = (n: Node) => {
         for (let x = n.firstChild; x; x = x.nextSibling) {
           if (x.nodeType === 3) {
@@ -2128,6 +2155,7 @@
       const lead = host === el ? 0 : r.top - host.getBoundingClientRect().top;
       const bl = paraBlock(c, el, host, box, at, lead, linesFrom(frags), r.height - (acc - from));
       if (forced.length) Object.assign(bl, forcedLines(bl.lines, forced));
+      bl.trace = `${trace}|`;
       blocks.push(bl);
       low = at + bl.h;
     };
@@ -2138,7 +2166,7 @@
         for (const x of Array.from(tr.querySelectorAll<HTMLElement>(".d-p,[data-ch],[data-c]"))) mark(x);
         // Masquée par la vue, elle non plus ne prend aucune place.
         const at = r.height ? r.top - top - acc : low;
-        blocks.push({ y: 0, at, lead: 0, lines: [], h: r.height, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false });
+        blocks.push({ y: 0, at, lead: 0, lines: [], h: r.height, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false, trace: colsOf(tr as HTMLTableRowElement, all.left) });
         low = at + r.height;
       },
       gap: (g) => passed(g, 0),
@@ -2524,7 +2552,106 @@
     for (const c of on) if (!c.off) { loadFigures(c.el); placePageShapes(pg, [c.el]); decorate(c, pg); }
     const font = pg.line_numbers?.font;
     if (font) lnLayer.style.fontFamily = `"${font}", "Times New Roman", serif`;
+    drawSigns();
     fillSheets();
+  }
+
+  // ---- marques de mise en forme
+  // Espaces, tabulations, sauts et fins de paragraphe (docx_marks.ts), sur un
+  // calque au-dessus de la page : le texte ne bouge pas. Un dessin par bloc,
+  // gardé tant que son texte et sa coupe sont les mêmes ; la mise en page n'a
+  // qu'à le déplacer. Ce qu'on voit se relit dans la passe même ; le reste des
+  // morceaux éveillés suit, 4 ms par image, comme ce que le défilement découvre.
+  const SIGNS_KEY = "docxMarks";
+  let signed = (() => { try { return localStorage.getItem(SIGNS_KEY) === "1"; } catch { return false; } })();
+  type SignDraw = { g: SVGGElement; trace: string; era: number; y: number };
+  const signs = new WeakMap<Element, SignDraw>();
+  /** Compte de ce qui refait toutes les lignes (taille, vue, marges, police). */
+  let signEra = 0;
+  let signFrame = 0;
+  const SVG = "http://www.w3.org/2000/svg";
+  /** Le texte de ce paragraphe a changé : sa rangée, ou lui, est à relire. */
+  function spoil(el: Element | null) {
+    for (let x = el; x && !x.classList.contains("d-k"); x = x.parentElement) { const s = signs.get(x); if (s) s.era = -1; }
+  }
+  /** Blocs d'un morceau : leur haut dans la page, et la place de leur texte (relevé, coupures). */
+  function eachTop(c: Chunk, run: (bl: Block, top: number, bottom: number, trace: string) => void) {
+    let y = c.top, g = 0;
+    c.blocks.forEach((bl, b) => {
+      if (c.cuts[g]?.b === b && !c.cuts[g].line) y += c.cuts[g++].h;
+      const top = y + bl.at;
+      let trace = bl.trace || "";
+      for (; c.cuts[g]?.b === b; g++) { trace += `${c.cuts[g].line}:${c.cuts[g].h.toFixed(1)} `; y += c.cuts[g].h; }
+      if (bl.h) run(bl, top, y + bl.at + bl.h, trace);
+    });
+  }
+  /** Fin de paragraphe à montrer : un suivi dessine déjà la sienne, une vue peut ne pas l'avoir. */
+  const endShown = (p: HTMLElement) => !p.classList.contains(view === "original" ? "mark-ins" : "mark-del") && (view !== "revue" || !p.classList.contains("mark-ins"));
+  function drawSigns() {
+    cancelAnimationFrame(signFrame);
+    signFrame = 0;
+    // Une passe attend : elle rappellera, avec les bonnes places.
+    if (!signed || !model?.page || linesFrame) return;
+    const t0 = performance.now(), [a, b] = viewSpan();
+    const todo: { bl: Block; trace: string; far: number }[] = [];
+    for (const c of chunks) if (!c.off && c.exact) eachTop(c, (bl, top, bottom, trace) => {
+      const s = signs.get(bl.el);
+      if (!s || s.era !== signEra || s.trace !== trace) todo.push({ bl, trace, far: Math.max(0, a - bottom, top - b) });
+    });
+    // Page étirée : rien ne s'y lit juste, on ne montre que ce qui est gardé.
+    if (todo.length && !stretch) {
+      todo.sort((x, y) => x.far - y.far);
+      const left = paper.getBoundingClientRect().left;
+      const moving = t0 - scrolledAt < 120;
+      const got: string[] = [];
+      // Lire d'abord, écrire ensuite : une seule mise en page.
+      for (const w of todo) {
+        if (got.length && (w.far > 0 || moving) && performance.now() - t0 > 4) break;
+        got.push(AtelierDocxMarks.draw(AtelierDocxMarks.read(w.bl.el, left, endShown)));
+      }
+      got.forEach((html, k) => {
+        const { bl, trace } = todo[k];
+        let s = signs.get(bl.el);
+        if (!s) signs.set(bl.el, (s = { g: document.createElementNS(SVG, "g"), trace, era: signEra, y: NaN }));
+        s.g.innerHTML = html;
+        s.trace = trace;
+        s.era = signEra;
+      });
+      if (got.length < todo.length) signFrame = requestAnimationFrame(drawSigns);
+    }
+    for (const c of chunks) if (!c.off && c.exact) placeSigns(c);
+  }
+  /** Met les dessins d'un morceau à leur hauteur ; un bloc à relire n'en a pas, plutôt qu'un faux. */
+  function placeSigns(c: Chunk) {
+    const keep = new Set<Element>();
+    eachTop(c, (bl, top, _, trace) => {
+      const s = signs.get(bl.el);
+      if (!s || s.era !== signEra || s.trace !== trace || !s.g.firstChild) return;
+      keep.add(s.g);
+      const y = Math.round((top - c.top) * 100) / 100;
+      if (s.y !== y) { s.y = y; s.g.setAttribute("transform", `translate(0 ${y})`); }
+    });
+    if (!keep.size) { c.signs?.remove(); c.signs = null; return; }
+    if (!c.signs) signLayer.append((c.signs = document.createElementNS(SVG, "svg")));
+    const top = `${c.top.toFixed(2)}px`;
+    if (c.signs.style.top !== top) c.signs.style.top = top;
+    for (const g of keep) if (g.parentNode !== c.signs) c.signs.append(g);
+    if (c.signs.childElementCount > keep.size) for (const g of Array.from(c.signs.children)) if (!keep.has(g)) g.remove();
+  }
+  function showSigns() {
+    document.body.classList.toggle("signs", signed);
+    const b = $("btnMarks");
+    b.classList.toggle("on", signed);
+    b.setAttribute("aria-pressed", String(signed));
+  }
+  function toggleSigns() {
+    if (!model?.page) return;
+    signed = !signed;
+    try { if (signed) localStorage.setItem(SIGNS_KEY, "1"); else localStorage.removeItem(SIGNS_KEY); } catch { /* choix gardé pour la session */ }
+    showSigns();
+    drawSigns();
+    // Éteintes, elles s'effacent, puis s'en vont.
+    if (!signed) setTimeout(() => { if (!signed) for (const c of chunks) { c.signs?.remove(); c.signs = null; } }, 200);
   }
 
   // ---- demander une passe
@@ -2532,8 +2659,8 @@
   function scheduleLines(idx?: number) {
     if (typeof idx === "number") {
       const el = byRank[idx], c = chunkOf(el);
-      if (c) { c.exact = false; c.tries = 0; touched.add(el); soon(c); }
-    } else for (const c of chunks) { c.exact = false; c.loose = true; c.tries = 0; }
+      if (c) { c.exact = false; c.tries = 0; touched.add(el); spoil(el); soon(c); }
+    } else { signEra++; for (const c of chunks) { c.exact = false; c.loose = true; c.tries = 0; } }
     askLines();
   }
   /** Une retouche loin de la vue se mesure avec la passe qui vient (quelques morceaux ; au-delà, en fond). */
@@ -2742,28 +2869,34 @@
     for (const sh of Array.from(filled.keys())) if (!near.has(sh)) { sh.replaceChildren(); filled.delete(sh); }
   }
 
-  /** Redessine un paragraphe. À la même hauteur et sans coupure dedans, rien
-   *  ne bouge en dessous : la mise en page reste valable (presque toutes les
-   *  frappes). `quick` : sans mesurer, une passe suit de toute façon. */
+  /** Redessine un paragraphe. À la même hauteur, sans coupure dedans et les
+   *  colonnes en place, rien ne bouge autour : la mise en page reste valable
+   *  (presque toutes les frappes). `quick` : sans mesurer, une passe suit de
+   *  toute façon. */
   function repaint(idx: number, quick = false) {
     const old = byRank[idx];
     if (!old || !old.isConnected) { scheduleLines(); return; }
     const c = chunkOf(old), bl = blockAt.get(old);
     const same = !quick && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
+    const tr = same < 0 ? null : old.closest("tr"), cols = tr && colsOf(tr, 0);
     const next = renderPara(idx);
     keepFigures([old], next);
     if (!c?.off) loadFigures(next);
     old.replaceWith(next);
     byRank[idx] = next;
+    const drawn = signs.get(old);
+    if (drawn) { signs.delete(old); signs.set(next, drawn); }
+    spoil(next);
     if (c && bl) {
       // Le bloc suit son élément : sa place reste connue jusqu'à la prochaine mesure.
       bl.el = next;
       if (bl.host === old) bl.host = next;
       blockAt.set(next, bl);
     }
-    if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02) {
+    if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02 && (!tr || colsOf(tr, 0) === cols)) {
       const bar = (el: HTMLElement) => el.classList.contains("changed") && el.style.getPropertyValue("--rev-color");
       if (bar(next) !== bar(old)) decorate(c, model!.page!);
+      drawSigns();
       c.stale = true;
       later(400);
       return;
@@ -4831,6 +4964,7 @@
     ${drop("btnLine", "far5", "Interligne et espacement", ic("leading"))}
     <span class="vs far8"></span>
     ${drop("btnInsert", "far8", "Insérer", ic("plus"))}
+    <button class="ib far2" id="btnMarks" aria-label="Marques de mise en forme" aria-pressed="false" data-tooltip="Marques de mise en forme (${MARKS_KEYS}) : espaces, tabulations, sauts, fins de paragraphe">${ic("pilcrow")}</button>
     <span class="vs tbl"></span>
     <button class="dd tbl" id="ddTable" aria-label="Tableau" aria-haspopup="menu" data-tooltip="Lignes et colonnes du tableau"><span class="alt">${ic("table")}</span><span>Tableau</span>${ic("down", 12)}</button>
     <button class="ib" id="btnOver" aria-label="Autres outils" aria-haspopup="menu" data-tooltip="Ce qui ne tient pas dans la barre">${ic("more")}</button>
@@ -4854,6 +4988,8 @@
     el.addEventListener("mousedown", (e) => e.preventDefault());
     el.querySelectorAll<HTMLElement>("[data-run]").forEach((b) => b.addEventListener("click", () => toggleRun(b.dataset.run!)));
   }
+  showSigns();
+  tool("btnMarks", toggleSigns);
   tool("btnUndo", () => undo(false));
   tool("btnRedo", () => undo(true));
   tool("btnComment", () => askComment());
@@ -5664,7 +5800,10 @@
         ...(gone("btnOutdent") ? [{ label: "Diminuer le retrait", icon: ic("outdent", 14), disabled, run: () => indent(-1) }, { label: "Augmenter le retrait", icon: ic("indent", 14), disabled, run: () => indent(1) }] : []),
       ],
       gone("btnAlign") ? [{ label: "Alignement", icon: ic("alLeft", 14), disabled, sub: alignItems }, { label: "Interligne", icon: ic("leading", 14), disabled, sub: lineItems }] : [],
-      gone("btnInsert") ? [{ label: "Insérer", icon: ic("plus", 14), disabled, sub: insertItems }] : [],
+      [
+        ...(gone("btnInsert") ? [{ label: "Insérer", icon: ic("plus", 14), disabled, sub: insertItems }] : []),
+        ...(gone("btnMarks") ? [{ label: "Marques de mise en forme", icon: ic("pilcrow", 14), key: MARKS_KEYS, on: signed, disabled: !model?.page, run: toggleSigns }] : []),
+      ],
     ];
     return groups.filter((g) => g.length).flatMap((g, k) => (k ? [{ label: "", sep: true }, ...g] : g));
   }
@@ -10013,6 +10152,8 @@
   document.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && !e.altKey && e.key.toLowerCase() === "f") { e.preventDefault(); openFind(); return; }
+    // Avec ou sans Maj, sur les deux systèmes : la touche 8 n'écrit rien d'autre ici.
+    if (mod && !e.altKey && e.code === "Digit8") { e.preventDefault(); toggleSigns(); return; }
     if (e.key !== "Escape" || e.defaultPrevented) return;
     if (bub.classList.contains("show")) hideBubble();
     else if (findOpen()) closeFind();

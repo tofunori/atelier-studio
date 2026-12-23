@@ -266,6 +266,13 @@ body.blanche #paper{--ink-part:100%;--noir-part:100%}
    teinte de son auteur, une couleur franche se voit. Barré, toujours la teinte. */
 body.v-revue #paper .ins:is(.d-ink:not(.d-vif),.d-auto){color:var(--rev-color)}
 body.v-revue #paper .del:is(.d-ink,.d-auto){color:color-mix(in srgb,var(--rev-color) 58%,var(--paper-bg))}
+/* Marques de mise en forme (docx_marks.ts) : au-dessus du texte, sans y toucher. */
+#marks{position:absolute;left:0;top:0;width:0;height:0;z-index:1;pointer-events:none;color:var(--text-muted);opacity:0;transition:opacity 120ms ease-out}
+body.signs #marks{opacity:1}
+body.blanche #marks{color:var(--doc-ink-muted)}
+#marks svg{position:absolute;left:0;width:1px;height:1px;overflow:visible}
+#marks path{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
+#marks text{fill:currentColor;font-family:var(--ui-font)}
 #lnums{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;user-select:none;-webkit-user-select:none;color:var(--text-muted);font-family:"Times New Roman",serif}
 body.blanche #lnums{color:var(--doc-ink)}
 #lnums span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}
@@ -287,7 +294,7 @@ body.blanche #caret{background:var(--doc-ink)}
 @keyframes caret-blink{50%{opacity:0}}
 body.blanche #paper{background:var(--doc-paper);color:var(--doc-ink);--text-primary:var(--doc-ink);--text-muted:var(--doc-ink-muted);--text-secondary:var(--doc-ink-muted)}
 /* Panneau redimensionné ou zoom : la page et ses calques s’étirent au compositeur (docx_studio.ts, stretchTo) ; ce qui n’est pas dans la page (curseur, trait de rappel, cadre de figure, numéros du chat) attend la fin du geste. */
-body.stretching #paper,body.stretching #sheets,body.stretching #lnums,body.stretching #selpaint{will-change:transform}
+body.stretching :is(#paper,#sheets,#lnums,#marks,#selpaint){will-change:transform}
 body.stretching :is(#caret,#leader,#figui,#chatnums,#selbar){visibility:hidden}
 #paper .loading{font:400 13px/1.5 var(--ui-font);color:var(--text-muted)}
 .d-p{position:relative;margin:0 0 12px;white-space:pre-wrap;min-height:1.7em}

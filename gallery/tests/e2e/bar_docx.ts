@@ -12,39 +12,70 @@ const run = (text: string, look = '') => `<w:r>${look ? `<w:rPr>${look}</w:rPr>`
 const link = (rel: string, text: string) => `<w:hyperlink r:id="${rel}">${run(text, '<w:rStyle w:val="Lienhypertexte"/>')}</w:hyperlink>`;
 const LONG = 'La neige fraîche renvoie presque toute la lumière du soleil, la glace nue en garde plus de la moitié, et la poussière déposée entre les deux change la fonte de tout le bassin. ';
 
+type Para = (body: string, style?: string, more?: string) => string;
+const item = (para: Para, text: string, num: number) => para(run(text), 'Paragraphedeliste', `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${num}"/></w:numPr>`);
+const cell = (para: Para, text: string) => `<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${para(run(text))}</w:tc>`;
+const table = (rows: string[][]) => `<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>${rows.map((r) => `<w:tr>${r.join('')}</w:tr>`).join('')}</w:tbl>`;
+
 /**
  * Document inventé de trois pages : un titre gras et bleu par son style, un
  * sous-titre italique, du gras, de la couleur et des liens à même le texte,
  * deux listes numérotées séparées, un tableau. Bâti par le test : il se lit.
  */
 export function barDocx(): Buffer {
-  let n = 0;
-  const para = (body: string, style = '', more = '') => {
-    n += 1;
-    const id = (0x10000000 + n).toString(16).toUpperCase();
-    return `<w:p w14:paraId="${id}"><w:pPr>${style ? `<w:pStyle w:val="${style}"/>` : ''}${more}</w:pPr>${body}</w:p>`;
-  };
-  const item = (text: string, num: number) => para(run(text), 'Paragraphedeliste', `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${num}"/></w:numPr>`);
-  const cell = (text: string) => `<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${para(run(text))}</w:tc>`;
-  const body = [
+  return pack((para) => [
     para(run('Méthodes de terrain'), 'Titre1'),
     para(run('La station mesure l\'') + run('albédo', '<w:b/>') + run(' toutes les dix minutes, du lever au coucher.')),
     para(run('Les données sont sur ') + link('rIdA', 'le site du relevé') + run(' et dans l\'annexe.')),
     para(run('Nuages'), 'Titre2'),
     para(run('Les jours ') + run('couverts', '<w:color w:val="B3261E"/>') + run(' sont écartés du calcul.')),
     para('', '', '<w:rPr><w:b/><w:color w:val="B3261E"/></w:rPr>'),
-    item('Nettoyer le dôme.', 1),
-    item('Vérifier le niveau.', 1),
+    item(para, 'Nettoyer le dôme.', 1),
+    item(para, 'Vérifier le niveau.', 1),
     para(run('Au retour, on recommence avec le second capteur.')),
-    item('Changer la pile.', 1),
-    item('Noter l\'heure.', 1),
+    item(para, 'Changer la pile.', 1),
+    item(para, 'Noter l\'heure.', 1),
     para(run(LONG.repeat(4).trim())),
     para(run('Tableau 1. Moyennes de septembre.'), 'Lgende'),
-    `<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid><w:tr>${cell('Neige')}${cell('0,81')}</w:tr><w:tr>${cell('Glace')}${cell('0,37')}</w:tr></w:tbl>`,
+    table([[cell(para, 'Neige'), cell(para, '0,81')], [cell(para, 'Glace'), cell(para, '0,37')]]),
     para(link('rIdA', 'Le relevé') + run(' est public.')),
     para(link('rIdA', 'Neige') + link('rIdB', 'Glace')),
     ...Array.from({length: 12}, () => para(run(LONG.repeat(4).trim()))),
-  ];
+  ]);
+}
+
+/** Rang des paragraphes de `marksDocx`. */
+export const MARKS = {spaces: 0, tabs: 1, hard: 2, lines: 3, empty: 4, center: 5, right: 6, both: 7, pageBreak: 8, item: 9, cell: 10, below: 12, added: 14, last: 15};
+
+/** Document inventé pour les marques de mise en forme : une sorte par paragraphe. */
+export function marksDocx(): Buffer {
+  const align = (how: string) => `<w:jc w:val="${how}"/>`;
+  return pack((para) => [
+    para(run('Un espace,  puis deux.')),
+    para(run('Station') + '<w:r><w:tab/></w:r>' + run('42') + '<w:r><w:tab/></w:r>' + run('mètres')),
+    para(run('Il fait 12\u00a0°C à 8\u202fh.')),
+    para(run('Première ligne') + '<w:r><w:br/></w:r>' + run('seconde ligne')),
+    para(''),
+    para(run('Au centre'), '', align('center')),
+    para(run('À droite'), '', align('right')),
+    para(run(LONG.repeat(2).trim()), '', align('both')),
+    para(run('Fin de page.') + '<w:r><w:br w:type="page"/></w:r>'),
+    item(para, 'Nettoyer le dôme.', 1),
+    table([[cell(para, 'Neige fraîche'), cell(para, '')], [cell(para, 'Glace'), cell(para, 'Un tiers')]]),
+    para(run('Un paragraphe ajouté.'), '', '<w:rPr><w:ins w:id="901" w:author="Marie Roy" w:date="2026-12-01T10:00:00Z"/></w:rPr>'),
+    para(run('Et la fin.')),
+    ...Array.from({length: 40}, () => para(run(LONG.repeat(4).trim()))),
+  ]);
+}
+
+/** Le paquet Word : ce corps, et des styles, des listes et des liens à lui. */
+function pack(write: (para: Para) => string[]): Buffer {
+  let n = 0;
+  const body = write((text, style = '', more = '') => {
+    n += 1;
+    const id = (0x10000000 + n).toString(16).toUpperCase();
+    return `<w:p w14:paraId="${id}"><w:pPr>${style ? `<w:pStyle w:val="${style}"/>` : ''}${more}</w:pPr>${text}</w:p>`;
+  });
   const level = (k: number, fmt: string, text: string) =>
     `<w:lvl w:ilvl="${k}"><w:start w:val="1"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${720 * (k + 1)}" w:hanging="360"/></w:pPr></w:lvl>`;
   const style = (id: string, name: string, ppr: string, rpr: string) =>
