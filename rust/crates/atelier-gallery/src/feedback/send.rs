@@ -126,7 +126,10 @@ pub fn send(desk: &Desk, order: Order) -> Result<Value, Refusal> {
     let absent = past.absent(&model.comments);
 
     let mut left = carried.left;
+    // Une figure à refaire en entier dit déjà tout de son image.
+    let told: Vec<(PathBuf, usize)> = left.iter().filter(|l| l.why == "figure").filter_map(|l| Some((l.file.clone()?, l.line?))).collect();
     let newer = project::pictures(&desk.project, &desk.root, &tex).into_iter().filter(|p| !from.pictures.is_empty() && local(p.modified) > from.pictures);
+    let newer = newer.filter(|p| !told.iter().any(|(file, line)| *file == p.file && p.figure.contains(line)));
     left.extend(newer.map(|p| Left { why: "image", file: Some(p.file), line: Some(p.line), text: p.name }));
 
     let day = sig.date.get(..10).unwrap_or(&sig.date);
@@ -460,6 +463,11 @@ mod tests {
         };
         assert_eq!(told("2026-12-01T10:00:00Z"), []);
         assert_eq!(told("2026-12-23T10:00:00Z"), [(json!("carte.png"), json!(11))]);
+        // Dans une figure que le Word n'a pas, la figure suffit.
+        let figure = "\n\\begin{figure}\n\\includegraphics{carte.png}\n\\caption{A map of every zone.}\n\\end{figure}\n\\end{document}";
+        std::fs::write(&desk.root, TEX.replace("\\end{document}", figure)).unwrap();
+        assert_eq!(told("2026-12-23T10:00:00Z"), []);
+        assert_eq!(go(&desk, From::Find, false)["sent"]["left"][0]["why"], "figure");
     }
 
     #[test]

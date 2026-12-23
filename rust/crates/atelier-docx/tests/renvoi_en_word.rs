@@ -304,6 +304,14 @@ The energy left for melt is\n\\begin{equation*}\nE = \\frac{Q}{L_f}\n\\end{equat
     assert!(model.paragraphs[3].segments.iter().any(|s| s.display));
 }
 
+/// Pandoc fait d'un degré une équation : rien devant, « ° » en exposant.
+#[test]
+fn an_equation_that_shows_the_same_sign_stays() {
+    let t = tex("Summer air warmed by 1.3~$^{\\circ}$C at the camp, or 0.05~$^\\circ$C~yr$^{-1}$.");
+    let mut c = carry(word(&["Summer air warmed by 1.2\u{a0}$\u{200b}^{\\circ}$C at the camp, or 0.05\u{a0}$\u{200b}^{\\circ}$C\u{a0}yr$\u{200b}^{-1}$."]), &t);
+    assert_eq!(shown(&mut c.tracked), ["Summer air warmed by [-1.2-][+1.3+]\u{a0}${}^{\\circ}$C at the camp, or 0.05\u{a0}${}^{\\circ}$C\u{a0}yr${}^{-1}$."]);
+}
+
 #[test]
 fn a_table_of_the_same_shape_is_compared_cell_by_cell() {
     let table = |v: &str| format!("\\section{{Results}}\nThe zones differ, as the table shows for each of them.\n\\begin{{table}}\n\\begin{{tabular}}{{lr}}\n\\toprule\nZone & Albedo \\\\\n\\midrule\nNorth & {v} \\\\\nSouth & 0.48 \\\\\n\\bottomrule\n\\end{{tabular}}\n\\end{{table}}\nMelt starts late in the north of the range.\n");
@@ -406,6 +414,11 @@ fn what_surrounds_a_citation_is_read_as_latex_prints_it() {
     let body = BODY.replace("smoke arrives \\citep{roy2021}.", "smoke arrives. With thin snow~\\citep[\\S12.2--12.3]{martin2019}, the ice darkens sooner.");
     let mut c = carry(word(&TEXT), &tex(&body));
     assert_eq!(shown(&mut c.clean)[1], "Glaciers darken in summer when smoke arrives. With thin snow\u{a0}(Martin and Roy 2019, §12.2–12.3), the ice darkens sooner.");
+    // Le point de « p. » n'est pas celui de la phrase.
+    let said = "Dark ice melts faster, see also (e.g., Roy 2021; Tremblay, Martin, and Roy 2023, 3). The effect has been known since the 1950s.";
+    let mut c = carry(word(&[said]), &tex("Dark ice melts faster, see also \\citep[e.g.,][p.~3]{roy2021,tremblay2023}. The effect has been known since the 1950s."));
+    assert_eq!(shown(&mut c.tracked), [said.replace("2023, 3)", "2023, [+p.\u{a0}+]3)")]);
+    assert_eq!(left(&c), []);
 }
 
 #[test]
@@ -596,12 +609,12 @@ fn what_word_says_under_the_title_stays_and_a_missing_author_is_told() {
 #[test]
 fn a_footnote_that_differs_is_told() {
     let mut paras = TEXT;
-    paras[2] = "Snow covers the ice†Seen on daily images.† in early June. Melt starts late in the north.†After Roy (2021), $M>0$.†";
-    let body = BODY.replace("the ice in", "the ice\\footnote{Seen on daily images.} in").replace("in the north.", "in the north.\\footnote{After \\citet{roy2021}, $M > 0$.}");
+    paras[2] = "Snow covers the ice†Seen on daily images (https://example.org/map).† in early June. Melt starts late in the north.†After Roy (2021), $M>0$.†";
+    let body = BODY.replace("the ice in", "the ice\\footnote{Seen on daily images (\\url{https://example.org/map}).} in").replace("in the north.", "in the north.\\footnote{After \\citet{roy2021}, $M > 0$.}");
     assert_eq!(left(&carry(word(&paras), &tex(&body))), []);
     // Une note corrigée ne se dit qu'une fois.
-    assert_eq!(left(&carry(word(&paras), &tex(&body.replace("daily", "weekly")))), [("note", "Seen on weekly images.")]);
-    assert_eq!(left(&carry(word(&paras), &tex(&body.replace("\\footnote{Seen on daily images.}", "")))), [("extra", "Seen on daily images.")]);
+    assert_eq!(left(&carry(word(&paras), &tex(&body.replace("daily", "weekly")))), [("note", "Seen on weekly images (https://example.org/map).")]);
+    assert_eq!(left(&carry(word(&paras), &tex(&body.replace("\\footnote{Seen on daily images (\\url{https://example.org/map}).}", "")))), [("extra", "Seen on daily images (https://example.org/map).")]);
     let c = carry(word(&paras), &tex(&body.replace("arrives", "arrives\\footnote{By the end of July.}")));
     assert_eq!(left(&c), [("note", "By the end of July.")]);
     assert_eq!(c.left[0].line, Some(4));
@@ -672,4 +685,20 @@ fn a_named_item_keeps_its_name() {
     let body = BODY.replace("\\section{Methods}\n", "\\section{Methods}\n\\begin{description}\n\\item[Zone] a band of one glacier.\n\\item[Season] from June to August.\n\\end{description}\n");
     let mut c = carry(word(&TEXT), &tex(&body));
     assert_eq!(items(&mut c.clean)[4..6], ["Zone a band of one glacier.", "Season from June to August."]);
+}
+
+/// Une adresse est d'un seul tenant, et le lien qui la montre y mène.
+#[test]
+fn a_web_address_stays_and_its_link_follows_it() {
+    let said = |latex: &str, there: &str| {
+        let mut c = carry(word(&[&format!("The daily maps are free at {there} since 2021.")]), &tex(&format!("The daily maps are free at {latex} since 2021.")));
+        let mut links: Vec<String> = c.clean.model().unwrap().paragraphs[0].segments.iter().filter_map(|s| s.link.clone()).collect();
+        links.dedup();
+        assert_eq!(left(&c), []);
+        [shown(&mut c.tracked)[0].replace("The daily maps are free at ", "").replace(" since 2021.", ""), links.join(" ")]
+    };
+    let map = "https://example.org/~alex/snow_line%20map";
+    assert_eq!(said("\\url{https://example.org/~alex/snow\\_line%20map}", &format!("<{map}>")), [&format!("<{map}>"), map]);
+    assert_eq!(said("\\url{https://example.org/new}", "<https://example.org/old>"), ["<https://example.org/>[-<old>-][+<new>+]", "https://example.org/new"]);
+    assert_eq!(said("\\href{https://example.org/new}{this page}", "<that page>"), ["[-<that>-][+<this>+]< page>", "https://example.org/new"]);
 }

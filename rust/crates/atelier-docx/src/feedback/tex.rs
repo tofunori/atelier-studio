@@ -159,7 +159,7 @@ const LAYOUT_ENVS: [&str; 9] = [
 /// Commandes dont les arguments ne sont pas du texte lu par le relecteur, et
 /// combien elles en ont (les notes de bas de page se lisent ailleurs dans
 /// Word).
-const SKIP_ARGS: [(&str, usize); 49] = [
+const SKIP_ARGS: [(&str, usize); 48] = [
     ("label", 1),
     ("includegraphics", 1),
     ("usepackage", 1),
@@ -181,7 +181,6 @@ const SKIP_ARGS: [(&str, usize); 49] = [
     ("thispagestyle", 1),
     ("hypersetup", 1),
     ("graphicspath", 1),
-    ("url", 1),
     ("footnote", 1),
     ("footnotetext", 1),
     ("thanks", 1),
@@ -464,8 +463,13 @@ fn skip_spaces(b: &[u8], mut i: usize) -> usize {
 }
 
 /// Fin (exclusive) du groupe ouvert en `i` par `open`, en tenant compte des
-/// groupes imbriqués et des caractères échappés.
+/// groupes imbriqués, des caractères échappés et des commentaires.
 pub(super) fn group_end(b: &[u8], i: usize, open: u8, close: u8) -> usize {
+    closing(b, i, open, close, true)
+}
+
+/// La même ; dans une adresse, « % » n'ouvre pas de commentaire.
+fn closing(b: &[u8], i: usize, open: u8, close: u8, comments: bool) -> usize {
     let mut depth = 0usize;
     let mut k = i;
     while k < b.len() {
@@ -478,7 +482,7 @@ pub(super) fn group_end(b: &[u8], i: usize, open: u8, close: u8) -> usize {
                     return k + 1;
                 }
             }
-            b'%' => {
+            b'%' if comments => {
                 while k < b.len() && b[k] != b'\n' {
                     k += 1;
                 }
@@ -488,6 +492,22 @@ pub(super) fn group_end(b: &[u8], i: usize, open: u8, close: u8) -> usize {
         k += 1;
     }
     b.len()
+}
+
+/// Où mène ce lien : « \url{…} », « \href{…}{ ».
+pub(super) fn target(source: &str) -> Option<String> {
+    let at = source.find('{').filter(|_| matches!(command_name(source), "url" | "href"))?;
+    Some(address(&source[at + 1..closing(source.as_bytes(), at, b'{', b'}', false).saturating_sub(1).max(at + 1)]))
+}
+
+/// Une adresse telle qu'elle s'imprime : « a\_b » dit « a_b ».
+fn address(latex: &str) -> String {
+    let mut chars = latex.chars().filter(|c| !c.is_whitespace()).peekable();
+    std::iter::from_fn(|| {
+        let c = chars.next()?;
+        if c == '\\' { chars.next_if(char::is_ascii_punctuation).or(Some(c)) } else { Some(c) }
+    })
+    .collect()
 }
 
 /// Fin de la valeur donnée à un réglage de TeX : « =-1 », « 2pt ».
@@ -804,8 +824,11 @@ impl<'a> Reader<'a> {
 
     /// Un morceau d'équation d'un seul tenant.
     fn whole(&mut self, file: usize, text: &str, start: usize, end: usize, math: Option<(usize, usize)>) {
-        let shown = bare(&text[start.min(end)..end]);
-        self.push_in(Kind::Math, file, start, end, &shown, math);
+        match bare(&text[start.min(end)..end]).as_str() {
+            // « 5$^\circ$C » : « ° » se lit, comme dans le texte.
+            "^°" => self.push_in(Kind::Mark, file, start, end, "°", math),
+            shown => self.push_in(Kind::Math, file, start, end, shown, math),
+        }
     }
 
     fn push(&mut self, kind: Kind, file: usize, start: usize, end: usize, shown: &str) {
@@ -1048,9 +1071,10 @@ impl<'a> Reader<'a> {
             return end;
         }
         let j = k + usize::from(b.get(k) == Some(&b'*') && k < to);
+        let link = matches!(name, "url" | "nolinkurl" | "path" | "href");
         let arg = |j: usize| -> Option<(usize, usize)> {
             let s = skip_spaces(b, j);
-            (s < to && b[s] == b'{').then(|| (s, group_end(b, s, b'{', b'}').min(to)))
+            (s < to && b[s] == b'{').then(|| (s, closing(b, s, b'{', b'}', !link).min(to)))
         };
         let skip_options = |mut j: usize| -> usize {
             loop {
@@ -1172,6 +1196,11 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        // Une adresse se lit d'un seul tenant.
+        if link && name != "href" && let Some((s, e)) = arg(j) {
+            self.print(file, i, e, &address(&text[s + 1..e.saturating_sub(1).max(s + 1)]), None);
+            return e;
+        }
         if matches!(name, "textsuperscript" | "textsubscript") {
             let (s, end) = arg(j).unwrap_or((j, j));
             let mark = if name == "textsubscript" { '_' } else { '^' };
@@ -1277,7 +1306,7 @@ impl<'a> Reader<'a> {
                     self.push_in(Kind::Open, file, i, i + 1, "", whole);
                     self.math(file, text, inner.0, inner.1, whole);
                     self.push_in(Kind::Close, file, inner.1, end, "", whole);
-                    self.script(file, text, end, after, whole);
+                    self.whole(file, text, end, after, whole);
                     i = after;
                 }
                 '}' => {
@@ -1286,7 +1315,7 @@ impl<'a> Reader<'a> {
                 }
                 '^' | '_' => {
                     let end = scripts_end(text, i, to).max(i + 1);
-                    self.script(file, text, i, end, whole);
+                    self.whole(file, text, i, end, whole);
                     i = end;
                 }
                 '\\' => i = self.math_command(file, text, i, to, whole),
@@ -1310,7 +1339,7 @@ impl<'a> Reader<'a> {
                         self.whole(file, text, i, after, whole);
                     } else {
                         self.push_in(Kind::Word, file, i, end, &text[i..end], whole);
-                        self.script(file, text, end, after, whole);
+                        self.whole(file, text, end, after, whole);
                     }
                     i = after;
                 }
@@ -1344,17 +1373,6 @@ impl<'a> Reader<'a> {
             self.push_in(Kind::Mark, file, end, after, "′", whole);
         }
         after
-    }
-
-    /// Un exposant derrière un nombre, ou seul (« 5$^\circ$C ») : « ° » se
-    /// lit, le reste est un signe.
-    fn script(&mut self, file: usize, text: &str, start: usize, end: usize, whole: Option<(usize, usize)>) {
-        let inner = text[start..end].trim().trim_start_matches('^').trim_start_matches('{').trim_end_matches('}').trim();
-        if matches!(inner, "\\circ" | "∘" | "°") {
-            self.push_in(Kind::Mark, file, start, end, "°", whole);
-        } else {
-            self.whole(file, text, start, end, whole);
-        }
     }
 
     fn math_command(&mut self, file: usize, text: &str, i: usize, to: usize, whole: Option<(usize, usize)>) -> usize {
@@ -1633,6 +1651,7 @@ mod tests {
             "a{b{c}d}e}f \\iffalse no \\fi g \\unknown h \\unknown{i}{j} \\footnote{k \\emph{l}} m",
             "é–à “q” `r' ``s'' t---u m⁻² CO₂ 10\u{a0}km",
             "\\texorpdfstring{$\\alpha$ now}{alpha} \\texorpdfstring{b} \\texorpdfstring{c \\addcontentsline{toc}{section}{d}",
+            "\\url{https://example.org/a%20b} \\href{https://example.org/%7E}{c} \\url d \\path{e} \\url{} \\url{f",
         ] {
             covers(latex(t));
         }
@@ -1649,6 +1668,7 @@ mod tests {
         assert_eq!(seen("$\\gamma \\sim \\mathrm{HalfNormal}(0.5)$"), "γ ∼ HalfNormal(0.5)");
         assert_eq!(seen("$-\\Delta \\alpha$ and $d-1$ and $70^\\circ$"), "−Δα and d−1 and 70°");
         assert_eq!(seen("5~$^{\\circ}$C or 5$^\\circ$ but yr$^{-1}$"), "5\u{a0}°C or 5° but yr[m]");
+        assert_eq!(seen("5~${}^{\\circ}$C but yr${}^{-1}$"), "5\u{a0}°C but yr[m]");
         assert_eq!(seen("$3.34\\times {10}^{5}$ or $10^{-3}$"), "3.34× 10[m] or 10[m]");
         assert_eq!(seen("$T_s$, $\\hat{k}=0.72$, $\\mathbf{R}_a$, $\\mathbf R$"), "[m], [m]=0.72, [m], R");
     }
@@ -1661,6 +1681,10 @@ mod tests {
         assert_eq!(seen("Universit\\'e d'\\'{e}t\\'e"), "Université d’été");
         assert_eq!(seen("a % comment\nb"), "a b");
         assert_eq!(seen("Student-\\texorpdfstring{$t$}{t} models\\addcontentsline{toc}{section}{Models}"), "Student-t models");
+        // Une adresse d'un seul tenant, « % » compris.
+        let link = "at \\url{https://example.org/snow\\_line%20map} or \\href{https://example.org/%7Ecamille}{her page} now";
+        assert_eq!(seen(link), "at https://example.org/snow_line%20map or her page now");
+        assert_eq!(read_piece(link).iter().filter(|a| a.kind == Kind::Ref).count(), 1);
     }
 
     #[test]

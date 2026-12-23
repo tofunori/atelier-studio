@@ -240,13 +240,14 @@ impl<'a> Finder<'a> {
             // Un texte fixe imprimé par une macro, une équation que Word a
             // écrite en plusieurs morceaux.
             Kind::Ref | Kind::Math => {
+                let whole = s.exact.replace(' ', "");
                 let mut joined = String::new();
-                for back in 1..=8.min(end - from) {
+                for back in 1..=end - from {
                     joined.insert_str(0, self.units[end - back].exact.trim());
-                    if back > 1 && joined == s.exact.replace(' ', "") {
-                        offer(back, 24);
+                    if back > 1 && joined == whole {
+                        offer(back, 24.max(whole.len().min(40) as i32));
                     }
-                    if joined.len() > s.exact.len() {
+                    if !whole.ends_with(&joined) {
                         break;
                     }
                 }

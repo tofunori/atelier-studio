@@ -3,7 +3,7 @@
 
 use super::aside::{dates, dropped, names, notes};
 use super::blocks::{Block, What, blocks};
-use super::diff::{Change, Differ};
+use super::diff::{Change, Differ, Lead};
 use super::formula::{canonical, formula_source};
 use super::pairs::{Pair, Role, pairs, roles};
 use super::seeds::Seed;
@@ -62,6 +62,7 @@ pub(super) struct Plan {
     pub lists: BTreeMap<usize, (ListSet, Vec<usize>)>,
     pub equations: Vec<(usize, String)>,
     pub changes: Vec<Change>,
+    pub leads: Vec<Lead>,
     pub left: Vec<Left>,
     /// Les auteurs et les notes, que rien ici ne récrit.
     pub aside: Vec<Left>,
@@ -137,10 +138,11 @@ pub(super) fn plan(model: &DocModel, tex: &TexText, today: &str) -> Result<Plan>
 
 impl Planner<'_, '_> {
     fn text(&mut self, pair: &Pair) {
-        let (changes, doubts) = self.differ.changes(self.blocks, pair);
+        let (changes, doubts, leads) = self.differ.changes(self.blocks, pair);
         for change in changes {
             self.push(change);
         }
+        self.out.leads.extend(leads);
         for d in doubts {
             self.out.left.push(self.at(d.kind, d.atom, d.text));
         }
@@ -464,13 +466,14 @@ pub(super) fn missed(model: &DocModel, tex: &TexText, today: &str) -> Result<Vec
     let runs = |lines: &[Vec<RunIn>]| -> String { lines.iter().flatten().map(|r| r.latex.as_deref().unwrap_or(&r.text)).collect() };
     let changes = again.changes.iter().map(|c| (c.atom, Some(shown(c.from.0)).filter(|t| !t.is_empty()).unwrap_or_else(|| excerpt(&runs(&c.new)))));
     let equations = again.equations.iter().map(|(_, latex)| (None, excerpt(latex)));
+    let leads = again.leads.iter().map(|l| (None, l.url.clone()));
     let fresh = again.fresh.iter().map(|(_, new)| match new {
         New::Text(lines) => (None, excerpt(&runs(lines))),
         New::Work(line, _) => (None, excerpt(&runs(std::slice::from_ref(line)))),
         New::Equation(latex) => (None, excerpt(latex)),
     });
     let mut out: Vec<Left> = Vec::new();
-    for (atom, text) in changes.chain(equations).chain(fresh) {
+    for (atom, text) in changes.chain(equations).chain(leads).chain(fresh) {
         if out.last().is_none_or(|l| l.text != text) {
             out.push(at(tex, "refused", atom, text));
         }

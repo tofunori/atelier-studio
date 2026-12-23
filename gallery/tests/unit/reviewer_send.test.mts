@@ -45,6 +45,7 @@ test("un passage à reprendre dans Word mène à sa ligne, s'il en a une", () =>
   const extra = row({why: "extra", text: "We thank the reviewers."});
   assert.equal(extra.hint, "N’est plus dans le LaTeX");
   assert.equal(extra.run, undefined);
+  assert.equal(row({why: "image", file: "/p/main.tex", line: 7, text: "figures/snowline.pdf"}).label, "snowline.pdf");
   assert.equal(row({why: "table", file: "/p/main.tex", line: 7, text: ""}).label, "Tableau", "sans texte, sa nature le nomme");
   assert.equal(row({why: "inconnu", text: ""}).label, "À vérifier");
 });

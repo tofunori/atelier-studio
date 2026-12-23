@@ -57,6 +57,8 @@ pub(super) fn exact(kind: Kind, shown: &str) -> String {
             "º" | "∘" => "°".into(),
             _ => shown.into(),
         },
+        // Un texte d'un seul tenant (une adresse), signe par signe.
+        Kind::Ref => shown.chars().map(|c| if c.is_alphanumeric() { plain_letter(c).to_string() } else { exact(Kind::Mark, c.encode_utf8(&mut [0; 4])) }).collect(),
         _ => shown.chars().map(plain_letter).collect(),
     }
 }

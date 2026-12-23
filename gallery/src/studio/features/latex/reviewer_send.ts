@@ -90,7 +90,7 @@ export function sentLines(sent: ReviewSent, change?: CardRow): CardLine[] {
 }
 
 export function leftRow({why, file, line, text}: SentLeft, open: (path: string, line: number) => void): CardRow {
-  const label = LEFT[why] || "À vérifier", said = clip(text, 90);
+  const label = LEFT[why] || "À vérifier", said = clip(why === "image" ? baseName(text) : text, 90);
   return {
     label: said || label,
     hint: [file && baseName(file), line && `l. ${line}`, said && label].filter(Boolean).join(" · "),

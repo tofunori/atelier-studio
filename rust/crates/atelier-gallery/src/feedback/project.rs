@@ -8,6 +8,7 @@
 use crate::bib;
 use atelier_core::safe_project_path;
 use atelier_docx::feedback::{self, Label, Reference, TexText};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -188,6 +189,8 @@ pub struct Picture {
     /// Le .tex qui l'appelle, et à quelle ligne.
     pub file: PathBuf,
     pub line: usize,
+    /// Les lignes de la figure où elle se trouve.
+    pub figure: Range<usize>,
     pub name: String,
     /// Sa dernière écriture.
     pub modified: SystemTime,
@@ -210,9 +213,12 @@ pub fn pictures(project: &Path, root: &Path, tex: &TexText) -> Vec<Picture> {
     };
     let mut out = Vec::new();
     for (file, text) in tex.files.iter().zip(&sources) {
-        for call in calls(text, "\\includegraphics") {
-            let Some(modified) = find(call.argument) else { continue };
-            out.push(Picture { file: file.path.clone(), line: text[..call.at].matches('\n').count() + 1, name: call.argument.to_string(), modified });
+        let line = |at: usize| text[..at].matches('\n').count() + 1;
+        for Call { at, argument: name, .. } in calls(text, "\\includegraphics") {
+            let Some(modified) = find(name) else { continue };
+            let begin = text[..at].rfind("\\begin{figure").filter(|begin| !text[*begin..at].contains("\\end{figure")).unwrap_or(at);
+            let end = text[at..].find("\\end{figure").filter(|_| begin < at).map_or(at, |end| at + end);
+            out.push(Picture { file: file.path.clone(), line: line(at), figure: line(begin)..line(end) + 1, name: name.to_string(), modified });
         }
     }
     out

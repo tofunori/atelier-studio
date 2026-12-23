@@ -13,8 +13,9 @@ use super::voice::{Doubt, Tok, Voice};
 use crate::feedback::latex::command_name;
 use crate::feedback::locate::Finder;
 use crate::feedback::merge::Page;
-use crate::feedback::tex::Kind;
+use crate::feedback::tex::{Kind, target};
 use crate::feedback::word::{exact, text_of};
+use crate::link::address;
 use crate::paste::RunIn;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -38,6 +39,15 @@ impl Change {
     }
 }
 
+/// Un lien de Word, désigné par ses premiers caractères une fois le reste
+/// récrit, et où il doit mener.
+#[derive(Debug, Clone)]
+pub(super) struct Lead {
+    pub para: usize,
+    pub at: Range<usize>,
+    pub url: String,
+}
+
 /// Au-delà de tant de couples, un passage est récrit d'un bloc.
 const CELLS: usize = 4_000_000;
 
@@ -57,12 +67,31 @@ struct Draft {
 }
 
 impl Differ<'_, '_> {
-    /// Ce qui change dans ces paragraphes, dans l'ordre, et ce qu'on n'a pas
-    /// su écrire à coup sûr.
-    pub fn changes(&mut self, blocks: &[Block], pair: &Pair) -> (Vec<Change>, Vec<Doubt>) {
-        let draft = self.draft(&blocks[pair.blocks.clone()], &pair.paras);
+    /// Ce qui change dans ces paragraphes, dans l'ordre, ce qu'on n'a pas su
+    /// écrire à coup sûr, et les liens qui mènent ailleurs.
+    pub fn changes(&mut self, blocks: &[Block], pair: &Pair) -> (Vec<Change>, Vec<Doubt>, Vec<Lead>) {
+        let blocks = &blocks[pair.blocks.clone()];
+        let draft = self.draft(blocks, &pair.paras);
         let same = self.tidy(&draft);
-        self.write(&draft, &same, &pair.paras)
+        let (changes, doubts) = self.write(&draft, &same, &pair.paras);
+        (changes, doubts, self.leads(&draft, &same, blocks[0].atoms.start..blocks[blocks.len() - 1].atoms.end))
+    }
+
+    /// Les liens que Word garde et que le .tex fait mener ailleurs.
+    fn leads(&self, d: &Draft, same: &[(usize, usize)], atoms: Range<usize>) -> Vec<Lead> {
+        let tex = self.page.tex;
+        let lead = |k: usize| {
+            let shown = target(tex.source(&tex.atoms[k]))?;
+            let url = address(&shown).ok()?;
+            let inside = k..self.page.pair[k].unwrap_or(k + 1);
+            let kept = same.iter().filter(|(_, i)| inside.contains(&d.target[*i].atom));
+            let (said, to, i) = kept.filter_map(|&(j, i)| Some((&d.said[j], self.script.segment(&d.said[j])?.link.as_ref()?, i))).next()?;
+            // Une adresse qui se lit est un lien d'un bout à l'autre.
+            let whole = tex.atoms[k].kind == Kind::Ref && (i == 0 || d.target[i - 1].atom != k);
+            let len = if whole { shown.chars().count() } else { 1 };
+            (*to != url).then_some(Lead { para: said.para, at: said.at.start..said.at.start + len, url })
+        };
+        atoms.filter_map(lead).collect()
     }
 
     /// Le texte d'un paragraphe que Word n'a pas encore, sur le ton du
@@ -89,7 +118,7 @@ impl Differ<'_, '_> {
         let units = doc.para_start[paras.start]..doc.para_start[paras.end];
         let near = || units.clone().filter_map(|u| Some((u, page.atom[u].filter(|k| atoms.contains(k))?))).collect();
         let mut links: HashMap<usize, usize> = self.finder.pairs(units.clone(), &atoms).map_or_else(near, |all| all.into_iter().collect());
-        self.surrounded(&atoms, &mut links);
+        self.surrounded(&units, &atoms, &mut links);
         let mut back: HashMap<usize, usize> = HashMap::new();
         links.iter().for_each(|(&u, &k)| {
             back.entry(k).and_modify(|v| *v = u.min(*v)).or_insert(u);
@@ -137,23 +166,28 @@ impl Differ<'_, '_> {
 
     /// Une citation que Word écrit déjà avec ce qui l'entoure : « (Roy 2021,
     /// §12.2) » est d'un seul tenant.
-    fn surrounded(&self, atoms: &Range<usize>, links: &mut HashMap<usize, usize>) {
+    fn surrounded(&self, units: &Range<usize>, atoms: &Range<usize>, links: &mut HashMap<usize, usize>) {
         let (tex, doc) = (self.page.tex, self.page.doc);
-        for k in atoms.clone().filter(|&k| tex.atoms[k].kind == Kind::Cite && tex.source(&tex.atoms[k]).contains('[')) {
-            let Some(text) = self.voice.cites_like(tex.source(&tex.atoms[k]), &tex.atoms[k].shown) else { continue };
-            let Some(u) = links.iter().filter(|l| *l.1 == k).map(|l| *l.0).min() else { continue };
-            let end = doc.para_start[doc.para_of(u) + 1];
-            let whole = (doc.para_start[doc.para_of(u)]..u + 1).rev().find_map(|from| {
+        let mut next = units.start;
+        for k in atoms.clone().filter(|&k| tex.atoms[k].kind == Kind::Cite) {
+            let source = tex.source(&tex.atoms[k]);
+            let (before, after) = self.voice.options(source);
+            if before.is_empty() && after.is_empty() {
+                continue;
+            }
+            let Some(text) = self.voice.cites_like(source, &tex.atoms[k].shown).map(|t| dense(&t)) else { continue };
+            let whole = (next..units.end).filter(|&u| !doc.units[u].blank()).find_map(|from| {
                 let mut size = 0;
-                let to = 1 + (from..end).find(|&v| {
-                    size += doc.units[v].text.len();
+                let to = 1 + (from..doc.para_start[doc.para_of(from) + 1]).find(|&v| {
+                    size += dense(&doc.units[v].text).len();
                     size >= text.len()
                 })?;
-                (text_of(&doc.units[from..to]) == text).then_some(from..to)
+                (dense(&text_of(&doc.units[from..to])) == text).then_some(from..to)
             });
-            whole.into_iter().flatten().for_each(|v| {
-                links.insert(v, k);
-            });
+            let Some(whole) = whole else { continue };
+            next = whole.end;
+            links.retain(|_, a| *a != k);
+            links.extend(whole.map(|v| (v, k)));
         }
     }
 
@@ -260,7 +294,7 @@ impl Differ<'_, '_> {
         let doc = self.page.doc;
         let at = said[0].units.start..said[said.len() - 1].units.end;
         let Some(run) = known.authors.runs_ending(&doc.units, doc.para_start[said[0].para], at.end).into_iter().find(|r| r.units == at) else {
-            return self.voice.cites_like(source, &keys.join(",")).is_some_and(|text| text == units.iter().map(|u| u.text.as_str()).collect::<String>());
+            return self.voice.cites_like(source, &keys.join(",")).is_some_and(|text| dense(&text) == dense(&text_of(units)));
         };
         let (before, after) = self.voice.options(source);
         let mut left = keys;
@@ -437,6 +471,11 @@ impl Differ<'_, '_> {
         }
         Some(Change { from, to, new: runs_of(&new, &trail), atom })
     }
+}
+
+/// Un texte sans ses blancs : Word n'en montre pas entre deux phrases.
+fn dense(text: &str) -> String {
+    text.split_whitespace().collect()
 }
 
 /// Le texte neuf, morceau par morceau, un élément par paragraphe.

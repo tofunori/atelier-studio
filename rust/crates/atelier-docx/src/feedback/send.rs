@@ -31,7 +31,7 @@ use crate::ops::Op;
 use crate::paste::RunIn;
 use crate::review::{self, Decision};
 use crate::{Docx, Result, Signature, batch, err, math};
-use diff::Change;
+use diff::{Change, Lead};
 use plan::{New, Plan, missed, plan};
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -96,6 +96,9 @@ fn play(docx: &mut Docx, plan: &Plan, sig: &Signature) -> Result<()> {
                 math::write_math(docx, &id(sown.new[k]), 0, &math::try_from_latex(latex)?, true, true, sig)?;
             }
         }
+    }
+    for Lead { para, at, url } in &plan.leads {
+        steps.push(((sown.old[*para], at.start), vec![Op::Link { paragraph: id(sown.old[*para]), start: at.start, end: at.end, url: url.clone(), text: None }]));
     }
     for Change { from, to, new, .. } in &plan.changes {
         let at = (sown.old[from.0], from.1);
@@ -202,7 +205,7 @@ pub fn probe(docx: &Docx, tex: &TexText, full: bool) -> Result<String> {
         if matches!(roles[pair.paras.start], pairs::Role::Front | pairs::Role::Display) {
             continue;
         }
-        let (changes, doubts) = differ.changes(&blocks, pair);
+        let (changes, doubts, _) = differ.changes(&blocks, pair);
         count += changes.len();
         let mut line = String::new();
         let mut at = (pair.paras.start, 0);
