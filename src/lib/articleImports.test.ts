@@ -12,7 +12,9 @@ import {
   articleImportSnapshot, closeArticleDialog, resetArticleImportForTests,
   stageLabel, startArticleImport, setAutoWrite, restoreArticleJobs,
   enqueueArticlePaths, runArticleQueue, pauseArticleQueue, approveArticleJob, rejectArticleJob,
+  dismissArticleImport, reopenArticleImport,
 } from "./articleImports";
+import { notifyArticleReady } from "./notify";
 import { wsSend } from "./wsBus";
 import { resetIntegrationsForTests, setIntegrationsForTests } from "./integrations";
 import { setLanguage } from "./i18n";
@@ -64,6 +66,29 @@ describe("étapes de conversion", () => {
     emit("article-progress", { requestId: id, stage: "upload" });
     expect(jobs()[0]?.phase).toBe(phase);
     expect(jobs()[0]?.stage ?? null).toBeNull();
+  });
+});
+
+describe("notification du système", () => {
+  it("porte sa fiche, que le clic rouvre même avant que Ragdoc réponde", () => {
+    startArticleImport("/tmp/aoki.pdf");
+    const id = jobs()[0].requestId;
+    emit("article-imported", { requestId: id, draftId: "d1", path: "/tmp/aoki.pdf", duplicates: [] });
+    expect(notifyArticleReady).toHaveBeenCalledWith(expect.objectContaining({ requestId: id, ok: true }));
+    startArticleImport("/tmp/flanner.pdf");
+    closeArticleDialog();
+    setIntegrationsForTests({ ragdoc: false });
+    reopenArticleImport(id);
+    expect(articleImportSnapshot()).toMatchObject({ open: true, focused: id });
+  });
+
+  it("une fiche ignorée entre-temps ne rouvre rien", () => {
+    startArticleImport("/tmp/aoki.pdf");
+    const id = jobs()[0].requestId;
+    dismissArticleImport(id);
+    closeArticleDialog();
+    reopenArticleImport(id);
+    expect(articleImportSnapshot().open).toBe(false);
   });
 });
 

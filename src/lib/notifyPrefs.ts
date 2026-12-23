@@ -1,6 +1,6 @@
 // Préférences de notification (Réglages › Général › Notifications). À part de
-// notify.ts pour que la section des réglages les lise sans charger le plugin
-// de notification (ni casser les tests qui le simulent).
+// notify.ts pour que la section des réglages les lise sans charger l'envoi
+// (ni casser les tests qui le simulent).
 const SYSTEM_KEY = "atelier-studio.notifications";
 const IN_APP_KEY = "atelier-studio.notifications.in-app";
 
