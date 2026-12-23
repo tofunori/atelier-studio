@@ -128,37 +128,7 @@ mod tests {
     use crate::layout::Look;
 
     fn seg(text: &str) -> Segment {
-        Segment {
-            text: text.into(),
-            kind: "text",
-            label: None,
-            change: None,
-            rev: None,
-            no_original: false,
-            editable: true,
-            b: false,
-            i: false,
-            u: false,
-            strike: false,
-            sup: false,
-            sub: false,
-            font: None,
-            size: None,
-            highlight: None,
-            comments: vec![],
-            number: None,
-            whole: false,
-            cite: None,
-            media: None,
-            width: None,
-            height: None,
-            alt: None,
-            crop: None,
-            chart: false,
-            latex: None,
-            display: false,
-            shape: None,
-        }
+        Segment { text: text.into(), kind: "text", editable: true, ..Segment::default() }
     }
 
     fn para(id: usize, segments: Vec<Segment>) -> Para {

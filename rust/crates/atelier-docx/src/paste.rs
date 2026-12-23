@@ -6,7 +6,7 @@
 //! signée, comme la frappe ; chaque nouveau paragraphe naît d'une coupe
 //! suivie (Entrée).
 
-use crate::edit::{END, insert_raw, run_len, run_starts, run_xml, target, toks_of};
+use crate::edit::{END, insert_raw, link_at, run_len, run_starts, run_xml, target, toks_of};
 use crate::story::{local_index, ranked};
 use crate::{Docx, Result, Signature, batch, err, math, structure, walk, xml};
 use serde::{Deserialize, Serialize};
@@ -81,11 +81,15 @@ fn spot(docx: &mut Docx, paragraph: &str, at: usize) -> Result<Spot> {
     let starts = run_starts(&t);
     let span = |ri: usize| starts[ri].map(|s| (s, s + run_len(&t, ri)));
     let n = t.inline.runs.len();
-    let pick = (0..n)
-        .find(|&ri| span(ri).is_some_and(|(s, e)| s < at && at < e))
-        .or_else(|| (0..n).rev().find(|&ri| span(ri).is_some_and(|(s, e)| e == at && e > s)))
-        .or_else(|| (0..n).find(|&ri| span(ri).is_some_and(|(s, _)| s == at)));
-    Ok(Spot { root, near: pick.map(|ri| t.inline.runs[ri].rpr.clone()), mark: t.mark_rpr })
+    let inside = (0..n).find(|&ri| span(ri).is_some_and(|(s, e)| s < at && at < e));
+    let before = || (0..n).rev().find(|&ri| span(ri).is_some_and(|(s, e)| e == at && e > s));
+    let after = || (0..n).find(|&ri| span(ri).is_some_and(|(s, _)| s == at));
+    // Au bord d'un lien, on colle à côté : l'autre voisin d'abord.
+    let left = t.links_left(at, at);
+    let plain = |ri: &usize| link_at(&left, &t.inline.runs[*ri].range).is_none();
+    let pick = inside.or_else(|| before().filter(plain)).or_else(|| after().filter(plain)).or_else(before).or_else(after);
+    let near = pick.map(|ri| t.rpr_beside(ri, &left)).transpose()?;
+    Ok(Spot { root, near, mark: t.mark_rpr })
 }
 
 fn struck_after(docx: &mut Docx, paragraph: &str, at: usize) -> Result<bool> {

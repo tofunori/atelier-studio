@@ -5,12 +5,12 @@
 //! c'est elle qui porte `w:pPr/w:rPr/w:ins`. Joindre deux paragraphes
 //! supprime la marque du premier.
 
-use crate::edit::{END, cut, rev_attrs, run_len, run_starts, run_xml, target};
+use crate::edit::{END, Target, cut, rev_attrs, run_len, run_starts, run_xml, target};
 use crate::erase::{is_struck_table, neighbour};
 use crate::math::{self, View};
-use crate::walk::{RevKind, content_after_ppr};
+use crate::walk::{Piece, RevKind, content_after_ppr};
 use crate::xml::{self, W, W14, inner_range, is_w, open_tag, w_attr, w_child};
-use crate::{Docx, Result, Signature, err};
+use crate::{Docx, DocxError, Result, Signature, err};
 use roxmltree::Node;
 use std::ops::Range;
 
@@ -49,6 +49,112 @@ fn ppr_for_first_half(src: &str, ppr: Option<Node>, mark: Option<&str>) -> Strin
     if inner.is_empty() { String::new() } else { format!("<w:pPr>{inner}</w:pPr>") }
 }
 
+/// Où passe une coupe dans le XML d'un paragraphe.
+pub(crate) struct CutPoint {
+    /// Entre deux éléments, ou au début du run à couper.
+    pub pos: usize,
+    /// Le run à couper, et à quel caractère.
+    pub run: Option<(usize, usize)>,
+    /// Les enveloppes (lien, suivi) à fermer, puis à rouvrir : la plus grande
+    /// d'abord.
+    pub wraps: Vec<Wrap>,
+}
+
+pub(crate) struct Wrap {
+    pub name: &'static str,
+    open: String,
+    /// Celui d'un suivi : la moitié rouverte en prend un neuf.
+    id: Option<String>,
+}
+
+impl CutPoint {
+    /// Ferme les enveloppes `which`.
+    pub(crate) fn shut(&self, which: impl Fn(&Wrap) -> bool) -> String {
+        self.wraps.iter().rev().filter(|w| which(w)).map(|w| format!("</w:{}>", w.name)).collect()
+    }
+
+    /// Les rouvre ; `ids` : un numéro neuf pour chacune.
+    pub(crate) fn again(&self, ids: &[u32], which: impl Fn(&Wrap) -> bool) -> String {
+        let fresh = |(w, id): (&Wrap, &u32)| match &w.id {
+            Some(old) => w.open.replacen(&format!("w:id=\"{old}\""), &format!("w:id=\"{id}\""), 1),
+            None => w.open.clone(),
+        };
+        self.wraps.iter().zip(ids).filter(|(w, _)| which(w)).map(fresh).collect()
+    }
+}
+
+/// Le point de coupe à la position `at` du texte courant de `p`.
+pub(crate) fn cut_point(src: &str, p: Node, t: &Target, at: usize) -> Result<CutPoint> {
+    let starts = run_starts(t);
+    // Les morceaux qu'on voit, et où ils sont écrits (quand on le sait).
+    let seen = || t.inline.pieces.iter().zip(&t.spans).filter_map(|(pc, span)| span.filter(|(s, e)| e > s).map(|x| (pc, x)));
+    let spot = |pc: &Piece| pc.unit.clone().or_else(|| pc.run.map(|(ri, _)| t.inline.runs[ri].range.clone()));
+
+    // Point de coupe dans le XML : (position, run découpé éventuel).
+    let mut cut_at: Option<(usize, Option<(usize, usize)>)> = (at == END).then(|| (t.p_inner_end.unwrap_or(t.p_range.end), None));
+    for (ri, run) in t.inline.runs.iter().enumerate() {
+        let Some(rs) = starts[ri] else { continue };
+        let re = rs + run_len(t, ri);
+        if rs < at && at < re {
+            cut_at = Some((run.range.start, Some((ri, at - rs))));
+            break;
+        }
+    }
+    if cut_at.is_none() {
+        // Frontière : après le dernier morceau qui finit en `at`.
+        // Seul le dernier compte : un jeton intérieur d'un run (tabulation
+        // suivie de texte) n'est pas une frontière, mais il n'empêche rien.
+        let last = seen().filter(|(_, (_, pe))| *pe <= at).last();
+        let pos = match last {
+            None => None,
+            Some((piece, (_, pe))) => {
+                Some(match piece.run {
+                    // Champ ou objet entier : la coupe passe après sa marque de fin.
+                    _ if piece.unit.is_some() => piece.unit.as_ref().unwrap().end,
+                    Some((ri, _)) if starts[ri].is_some_and(|rs| rs + run_len(t, ri) == pe) => t.inline.runs[ri].range.end,
+                    Some(_) => return err("coupe impossible à cet endroit"),
+                    // On ne sait pas où il finit : au bout de ce qui le tient,
+                    // ou devant ce qui le suit.
+                    None => match seen().find(|(pc, (s, _))| *s >= at && pc.top == piece.top) {
+                        None => piece.top.end,
+                        Some((next, _)) => spot(next).ok_or_else(|| DocxError("coupe impossible à cet endroit : placer le curseur ailleurs".into()))?.start,
+                    },
+                })
+            }
+        };
+        let content = content_after_ppr(p);
+        let pos = pos.or_else(|| content.as_ref().map(|r| r.start)).unwrap_or_else(|| t.ppr_end.or(t.p_inner_end).unwrap_or(t.p_range.end));
+        cut_at = Some((pos, None));
+    }
+    let (mut pos, run) = cut_at.unwrap();
+    let over = |r: &Range<usize>, pos: usize| r.start < pos && pos < r.end;
+    // Ce qui est ouvert à cet endroit, du plus grand au plus petit.
+    let mut open: Vec<Node> = Vec::new();
+    while let Some(n) = open.last().unwrap_or(&p).children().find(|n| n.is_element() && over(&n.range(), pos)) {
+        open.push(n);
+    }
+    let kind = |n: &Node| ["ins", "hyperlink"].into_iter().find(|k| is_w(*n, k));
+    if t.inside_unit(at).is_some() || t.inline.pieces.iter().any(|pc| pc.unit.as_ref().is_some_and(|u| over(u, pos))) || open.iter().any(|n| kind(n).is_none()) {
+        return err("coupe au milieu d'un champ ou d'un suivi : placer le curseur ailleurs");
+    }
+    // Collée au bord d'une enveloppe, la coupe passe dehors ; au milieu,
+    // l'enveloppe est fermée puis rouverte. Le passage qu'un autre y a barré
+    // suit sa moitié.
+    while let Some(r) = open.last().filter(|_| run.is_none()).map(|n| n.range()) {
+        let within = |pc: &Piece| pc.top == r || spot(pc).is_some_and(|x| r.start <= x.start && x.end <= r.end);
+        if !seen().any(|(pc, (_, e))| e > at && within(pc)) {
+            pos = r.end;
+        } else if !seen().any(|(pc, (s, _))| s < at && within(pc)) {
+            pos = r.start;
+        } else {
+            break;
+        }
+        open.pop();
+    }
+    let wraps = open.iter().filter_map(|n| Some(Wrap { name: kind(n)?, open: open_tag(src, *n), id: w_attr(*n, "id").filter(|_| is_w(*n, "ins")).map(str::to_string) })).collect();
+    Ok(CutPoint { pos, run, wraps })
+}
+
 /// Coupe le paragraphe à la position `at` (en caractères du texte courant),
 /// ou à sa toute fin ([`END`]). Rend le suivi posé sur la nouvelle marque.
 pub fn split(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &Signature) -> Result<Option<u32>> {
@@ -60,71 +166,9 @@ pub fn split(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &S
     if at != END && at > len {
         return err("position au-delà de la fin du paragraphe");
     }
-    let p = doc.descendants().find(|n| is_w(*n, "p") && n.range() == t.p_range).unwrap();
-    let starts = run_starts(&t);
-
-    // Point de coupe dans le XML : (position, run découpé éventuel).
-    let mut cut_at: Option<(usize, Option<(usize, usize)>)> = (at == END).then(|| (t.p_inner_end.unwrap_or(t.p_range.end), None));
-    for (ri, run) in t.inline.runs.iter().enumerate() {
-        let Some(rs) = starts[ri] else { continue };
-        let re = rs + run_len(&t, ri);
-        if rs < at && at < re {
-            cut_at = Some((run.range.start, Some((ri, at - rs))));
-            break;
-        }
-    }
-    if cut_at.is_none() {
-        // Frontière : après le dernier morceau qui finit en `at`.
-        // Seul le dernier compte : un jeton intérieur d'un run (tabulation
-        // suivie de texte) n'est pas une frontière, mais il n'empêche rien.
-        let last = t.inline.pieces.iter().zip(&t.spans).filter(|(_, span)| span.is_some_and(|(ps, pe)| pe <= at && pe > ps)).last();
-        let pos = match last {
-            None => None,
-            Some((piece, span)) => {
-                let pe = span.unwrap().1;
-                Some(match piece.run {
-                    // Champ ou objet entier : la coupe passe après sa marque de fin.
-                    _ if piece.unit.is_some() => piece.unit.as_ref().unwrap().end,
-                    Some((ri, _)) if starts[ri].is_some_and(|rs| rs + run_len(&t, ri) == pe) => t.inline.runs[ri].range.end,
-                    Some(_) => return err("coupe impossible à cet endroit"),
-                    None => piece.top.end,
-                })
-            }
-        };
-        let content = content_after_ppr(p);
-        let pos = pos.or_else(|| content.as_ref().map(|r| r.start)).unwrap_or_else(|| t.ppr_end.or(t.p_inner_end).unwrap_or(t.p_range.end));
-        cut_at = Some((pos, None));
-    }
-    let (mut pos, split_run) = cut_at.unwrap();
-    let over = |r: &Range<usize>| r.start < pos && pos < r.end;
-    // Coupe dans un enveloppant (w:ins d'une frappe, w:hyperlink…) : collée à
-    // un bord, elle passe dehors ; au milieu, il est fermé puis rouvert. Le
-    // passage qu'un autre y a barré suit sa moitié.
-    let around = t.inline.pieces.iter().find(|pc| pc.run.is_some() && over(&pc.top)).map(|pc| pc.top.clone());
-    if t.inside_unit(at).is_some() || t.inline.pieces.iter().any(|pc| pc.run.is_none() && (pc.unit.as_ref().is_some_and(over) || over(&pc.top) && around.as_ref() != Some(&pc.top))) {
-        return err("coupe au milieu d'un champ ou d'un suivi : placer le curseur ailleurs");
-    }
-    let mut wrap: Option<(String, String, Option<String>)> = None;
-    if let Some(top) = around {
-        let spans = || t.inline.pieces.iter().zip(&t.spans).filter(|(pc, _)| pc.top == top).filter_map(|(_, s)| *s).filter(|(s, e)| e > s);
-        let before = spans().any(|(s, _)| s < at);
-        let after = spans().any(|(_, e)| e > at);
-        if split_run.is_none() && !after {
-            pos = top.end;
-        } else if split_run.is_none() && !before {
-            pos = top.start;
-        } else {
-            let node = doc.descendants().find(|n| n.is_element() && n.range() == top).unwrap();
-            let direct = node.children().any(|c| is_w(c, "r") && (c.range().start == pos || c.range().end == pos));
-            if !direct {
-                return err("coupe impossible à cet endroit : placer le curseur ailleurs");
-            }
-            let open = open_tag(&src, node);
-            let name: String = open[1..].chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/').collect();
-            let rev = ["ins", "del", "moveFrom", "moveTo"].iter().any(|k| is_w(node, k));
-            wrap = Some((format!("</{name}>"), open, w_attr(node, "id").filter(|_| rev).map(str::to_string)));
-        }
-    }
+    let p = t.node_in(&doc)?;
+    let cut_at = cut_point(&src, p, &t, at)?;
+    let CutPoint { pos, run: split_run, .. } = cut_at;
 
     let ppr = w_child(p, "pPr");
     let content: Range<usize> = content_after_ppr(p).unwrap_or(pos..pos);
@@ -139,14 +183,9 @@ pub fn split(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &S
     let first_content = if content.start < pos { &src[content.start..pos] } else { "" };
     let second_content = if resume < content.end { &src[resume..content.end] } else { "" };
 
-    let ids = crate::edit::next_ids(docx, 2)?;
+    let ids = crate::edit::next_ids(docx, 1 + cut_at.wraps.len() as u32)?;
     let id = ids[0];
-    // La moitié rouverte d'un suivi prend un identifiant neuf.
-    let (wrap_close, wrap_open) = match wrap {
-        Some((close, open, Some(old))) => (close, open.replacen(&format!("w:id=\"{old}\""), &format!("w:id=\"{}\"", ids[1]), 1)),
-        Some((close, open, None)) => (close, open),
-        None => (String::new(), String::new()),
-    };
+    let (wrap_open, wrap_close) = (cut_at.again(&ids[1..], |_| true), cut_at.shut(|_| true));
     let mark = tracked.then(|| marker("ins", id, sig));
     // Première moitié : nouveau paragraphe (paraId neuf), mêmes propriétés.
     let pid = crate::edit::fresh_para_id(docx, &format!("{}{at}{}{id}", t.text, sig.date))?;

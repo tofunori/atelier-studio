@@ -244,7 +244,7 @@ fn notes_en_tetes_et_pieds_se_retouchent_comme_le_corps() {
     assert!(m.comments.iter().any(|x| x.parent == Some(cid) && x.author == "Claude"));
     let h = &m.headers[0].paragraphs;
     assert_eq!((h[0].text.as_str(), h[1].text.as_str()), ("Chapitre 2", " – Albédo des glaciers tropicaux"));
-    assert!(h[0].segments[0].b);
+    assert_eq!(h[0].segments[0].b, Some(true));
     assert_eq!(m.headers[1].paragraphs[0].align.as_deref(), Some("right"));
     // Les identifiants restent uniques d'une partie à l'autre.
     let mut ids: Vec<u32> = m.changes.iter().map(|c| c.id).collect();

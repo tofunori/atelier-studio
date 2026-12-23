@@ -229,6 +229,18 @@ pub(crate) fn hand_over(src: &str, from: Node, to: Node) -> Vec<(Range<usize>, S
     mark.into_iter().chain([(body(to), text)]).collect()
 }
 
+/// La cellule d'un paragraphe ; une zone de texte n'en a pas.
+pub(crate) fn cell_of<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    p.ancestors().take_while(|n| !is_w(*n, "txbxContent")).find(|n| is_w(*n, "tc"))
+}
+
+/// Ce que le style de son tableau donne au texte d'un paragraphe.
+pub(crate) fn around(p: Node, styles: &TableStyles) -> Option<Partial> {
+    let tc = cell_of(p)?;
+    let tbl = tc.ancestors().find(|n| is_w(*n, "tbl"))?;
+    texts(tbl, styles).into_iter().find(|(id, _)| *id == tc.id()).map(|(_, t)| t)
+}
+
 /// Ce que le style du tableau donne au texte de chaque cellule ; rien, si le
 /// style n'en dit rien.
 pub(crate) fn texts(tbl: Node, styles: &TableStyles) -> Vec<(NodeId, Partial)> {

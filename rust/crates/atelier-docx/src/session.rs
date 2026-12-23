@@ -246,6 +246,15 @@ impl Session {
         self.pending.len()
     }
 
+    /// Ce qu'Annuler et Rétablir feraient maintenant (`None` : rien).
+    pub fn steps(&self) -> (Option<String>, Option<String>) {
+        if let Some(last) = self.pending.last() {
+            return (Some(last.label.clone()), None);
+        }
+        let h = history::status(&self.path, &self.disk_rev);
+        (h.undo_label, h.redo_label)
+    }
+
     /// Des retouches attendent et c'est le moment de les écrire.
     pub fn due(&self, now: Instant) -> bool {
         !self.pending.is_empty()
@@ -668,11 +677,13 @@ fn same_ref(a: &Option<String>, b: &Option<String>, s: Shift) -> bool {
 /// Le même numéro de liste, à son compte près : ce que [`recount`] renvoie à part.
 fn same_num(a: &Option<Num>, b: &Option<Num>) -> bool {
     let (Some(a), Some(b)) = (a, b) else { return a.is_none() && b.is_none() };
-    let Num { id, level, label: _, bullet, styled, read: _, original: _, suffix, align, tab, b: bold, i, caps, size, font, color } = a;
+    let Num { id, level, label: _, bullet, styled, format, scheme, read: _, original: _, suffix, align, tab, b: bold, i, caps, size, font, color } = a;
     *id == b.id
         && *level == b.level
         && *bullet == b.bullet
         && *styled == b.styled
+        && *format == b.format
+        && *scheme == b.scheme
         && *suffix == b.suffix
         && *align == b.align
         && *tab == b.tab

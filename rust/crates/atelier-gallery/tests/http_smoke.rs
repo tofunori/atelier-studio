@@ -2934,6 +2934,7 @@ fn le_panneau_docx_lit_retouche_et_refuse_une_version_perimee() {
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["revision"], rev0.as_str());
     assert!(v["model"]["changes"].as_array().unwrap().iter().any(|c| c["id"] == 101));
+    assert_eq!(v["model"]["steps"], serde_json::json!({"undo": null, "redo": "accepter"}), "ce que la barre peut proposer");
     let (st, body) = http(srv.port, "POST", "/docx/undo", Some(&undo(&rev0, false)));
     assert_eq!(st, 409, "rien à annuler : {body}");
     let (st, body) = http(srv.port, "POST", "/docx/undo", Some(&undo(&rev0, true)));
@@ -3008,8 +3009,10 @@ fn le_panneau_en_seance_recoit_des_deltas_et_ecrit_d_un_coup() {
         rev = v["revision"].as_str().unwrap().to_string();
         assert_eq!(d["revision"], rev.as_str());
         shown = atelier_docx::session::apply_delta(&shown, d).expect("delta applicable");
+        shown["steps"] = d["steps"].clone();
     }
     assert_eq!(fs::read(&target).unwrap(), original, "rien n'est encore écrit");
+    assert_eq!(shown["steps"], serde_json::json!({"undo": "accepter", "redo": null}));
     // Le sondage voit la révision de la séance et les retouches en attente.
     let (_, body) = http(srv.port, "GET", "/docx/stat?path=seance.docx", None);
     let v = json_of(&body);

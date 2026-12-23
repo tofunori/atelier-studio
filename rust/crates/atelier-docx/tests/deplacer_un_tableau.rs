@@ -71,8 +71,6 @@ fn body(d: &mut Docx) -> String {
     out.join("/")
 }
 
-const START: &str = "Un./Deux./Tableau 1. Bilans de masse./▦ Glacier Bilan Peyto −1,2/Trois./Quatre.";
-
 /// Suivis du corps (la fixture en garde un dans une note).
 fn changes(d: &mut Docx) -> Vec<atelier_docx::model::Change> {
     d.model().unwrap().changes.into_iter().filter(|c| c.paragraph.as_deref().is_some_and(|p| !p.contains('.'))).collect()

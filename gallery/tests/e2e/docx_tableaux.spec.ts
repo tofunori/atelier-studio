@@ -263,7 +263,7 @@ test('docx: glisser d\'une cellule à l\'autre choisit un rectangle, et les gest
   expect(await picked(page)).toEqual(['0,71', '0,42', '0,68', '0,39']);
   // Centrer : pareil.
   await page.click('#btnAlign');
-  await page.locator('.menu.show').getByRole('menuitem', {name: 'Centrer', exact: true}).click();
+  await page.locator('.menu.show .mi', {hasText: 'Centrer'}).click();
   await expect(page.locator('#paper .d-t .d-p.a-center')).toHaveText(['0,71', '0,42', '0,68', '0,39']);
   expect(await picked(page)).toEqual(['0,71', '0,42', '0,68', '0,39']);
   // Suppr les vide, d'un seul geste ; le curseur est dans la première.

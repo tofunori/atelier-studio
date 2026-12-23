@@ -4,7 +4,7 @@
 //! référence au run XML qui permettra de le retoucher.
 
 use crate::story::Scope;
-use crate::xml::{M, W, id_of, inner_range, is_w, start_tag, w_attr, w_child};
+use crate::xml::{M, R, W, id_of, inner_range, is_w, start_tag, w_attr, w_child};
 use roxmltree::{Document, Node, NodeId};
 use std::ops::Range;
 
@@ -44,9 +44,10 @@ impl RevKind {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fmt {
-    pub b: bool,
-    pub i: bool,
-    pub u: bool,
+    /// Gras, italique, souligné : mis, retirés (`w:val="0"`), ou non dits.
+    pub b: Option<bool>,
+    pub i: Option<bool>,
+    pub u: Option<bool>,
     pub strike: bool,
     pub sup: bool,
     pub sub: bool,
@@ -55,6 +56,8 @@ pub struct Fmt {
     pub size: Option<u32>,
     /// Surlignage de Word (`yellow`, `green`, `cyan`, `magenta`…).
     pub highlight: Option<String>,
+    /// Couleur `RRGGBB`, ou `auto`.
+    pub color: Option<String>,
     /// Style de caractère (`w:rStyle`).
     pub style: Option<String>,
 }
@@ -148,6 +151,20 @@ pub struct Piece {
     /// Figure sans `unit` : ce qui la retient (pour la remplacer ou dire
     /// pourquoi on ne peut pas).
     pub lock: Option<Lock>,
+    /// Le lien qui l'enveloppe.
+    pub link: Option<Link>,
+}
+
+/// Un lien : un `w:hyperlink`, ou un champ `HYPERLINK` (Word en fait un quand
+/// le lien est posé en suivi).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    /// Le `w:hyperlink` dans le XML ; `None` pour un champ.
+    pub at: Option<Range<usize>>,
+    /// Relation qui porte l'adresse (`r:id`).
+    pub rel: Option<String>,
+    /// Signet du document (`w:anchor`), ou adresse écrite dans le champ.
+    pub to: Option<String>,
 }
 
 /// Ce qui empêche d'effacer une figure d'un bloc.
@@ -218,6 +235,8 @@ struct FieldFrame {
     clean: bool,
     /// Citation Zotero : son `citationID`.
     cite: Option<String>,
+    /// Champ `HYPERLINK` : son adresse.
+    link: Option<Link>,
 }
 
 /// État qui traverse les paragraphes : commentaires ouverts, champs ouverts
@@ -308,13 +327,12 @@ fn held<'a, 'i>(parent: Node<'a, 'i>, name: &str) -> Vec<Node<'a, 'i>> {
 pub fn fmt_of(rpr: Option<Node>) -> Fmt {
     let mut f = Fmt::default();
     let Some(rpr) = rpr else { return f };
-    let on = |name: &str| {
-        w_child(rpr, name).is_some_and(|n| !matches!(w_attr(n, "val"), Some("0" | "false" | "off" | "none")))
-    };
+    let on = |name: &str| crate::layout::on(w_child(rpr, name));
     f.b = on("b");
     f.i = on("i");
     f.u = on("u");
-    f.strike = on("strike") || on("dstrike");
+    f.strike = on("strike") == Some(true) || on("dstrike") == Some(true);
+    f.color = crate::layout::color_of(rpr);
     f.font = w_child(rpr, "rFonts").and_then(|n| w_attr(n, "ascii").or(w_attr(n, "hAnsi"))).map(str::to_string);
     f.style = w_child(rpr, "rStyle").and_then(|n| w_attr(n, "val")).map(str::to_string);
     f.highlight = w_child(rpr, "highlight").and_then(|n| w_attr(n, "val")).filter(|v| *v != "none").map(str::to_string);
@@ -345,12 +363,13 @@ struct Ctx<'s> {
     top: Range<usize>,
     /// Le run est-il dans un conteneur où on accepte de le découper ?
     editable_parent: bool,
+    link: Option<Link>,
 }
 
 /// Parcourt le contenu d'un paragraphe.
 pub fn inline(src: &str, p: Node, state: &mut State) -> Inline {
     let mut out = Inline::default();
-    let mut ctx = Ctx { src, revs: Vec::new(), rev_authors: Vec::new(), simple_field: None, top: 0..0, editable_parent: true };
+    let mut ctx = Ctx { src, revs: Vec::new(), rev_authors: Vec::new(), simple_field: None, top: 0..0, editable_parent: true, link: None };
     for mark in marks_before(p) {
         visit(mark, &mut ctx, state, &mut out);
     }
@@ -447,12 +466,15 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
     match name {
         "r" => run(node, ctx, state, out),
         "hyperlink" | "smartTag" | "customXml" | "dir" | "bdo" => {
-            let keep = ctx.editable_parent;
-            ctx.editable_parent = keep && name == "hyperlink";
+            let keep = (ctx.editable_parent, ctx.link.clone());
+            ctx.editable_parent = keep.0 && name == "hyperlink";
+            if name == "hyperlink" {
+                ctx.link = Some(Link { at: Some(node.range()), rel: node.attribute((R, "id")).map(str::to_string), to: w_attr(node, "anchor").map(str::to_string) });
+            }
             for c in node.children().filter(|n| n.is_element()) {
                 visit(c, ctx, state, out);
             }
-            ctx.editable_parent = keep;
+            (ctx.editable_parent, ctx.link) = keep;
         }
         "sdt" => {
             if let Some(content) = w_child(node, "sdtContent") {
@@ -563,12 +585,14 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
                         first_piece: out.pieces.len(),
                         clean: ctx.revs.is_empty() && ctx.simple_field.is_none(),
                         cite: None,
+                        link: None,
                     }),
                     Some("separate") => {
                         if let Some(f) = state.fields.last_mut() {
                             f.in_result = true;
                             f.kind = classify_field(&f.instr);
                             f.cite = crate::cite::citation_id_of(&f.instr);
+                            f.link = crate::link::of_field(&f.instr);
                         }
                     }
                     Some("end") => {
@@ -681,6 +705,9 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
         push(ctx, state, out, text, kind, fmt.clone(), run_ref);
         let last = out.pieces.last_mut().unwrap();
         last.cite = cite;
+        if let Some(link) = state.fields.iter().rev().find_map(|f| f.link.clone()) {
+            last.link = Some(link);
+        }
         last.page_break = forced;
         last.media = media.clone();
         // Objet seul dans son run, hors suivi et hors champ : supprimable.
@@ -779,6 +806,7 @@ fn push(ctx: &Ctx, state: &State, out: &mut Inline, text: String, kind: Kind, fm
         cite: None,
         inner_revs: Vec::new(),
         lock: None,
+        link: ctx.link.clone(),
     });
 }
 

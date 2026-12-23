@@ -216,3 +216,25 @@ fn le_style_du_tableau_regle_le_texte_de_ses_cellules() {
     let corps = styled("Accent", "<w:pPr><w:pStyle w:val=\"Corps\"/></w:pPr>");
     assert_eq!(said(&corps[2]), (Some(true), Some("1F3864".into()), Some("center".into()), Some(10.0), Some(6.0)));
 }
+
+#[test]
+fn un_reglage_dans_une_cellule_se_compare_a_ce_que_son_style_de_tableau_lui_donne() {
+    let para = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let rows: Vec<String> = (0..2).map(|r| row("", &[para(&format!("a{r}")), para(&format!("b{r}"))])).collect();
+    let style = r#"<w:tblStyle w:val="Accent"/><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/>"#;
+    let mut d = doc(&[tbl(style, &[2000, 2000], &rows)], &[("word/styles.xml", TEXTS)]);
+    let mut set = |v: serde_json::Value| {
+        atelier_docx::ops::apply(&mut d, &serde_json::from_value(v).unwrap(), false, &sig("Thierry")).unwrap();
+        d.model().unwrap().paragraphs.into_iter().map(|p| (p.look, p.segments)).collect::<Vec<_>>()
+    };
+    let props = |p: &str, props: serde_json::Value| serde_json::json!({"op": "format_paragraph", "paragraph": p, "props": props});
+    // Huit points après : ceux du document, que le style du tableau ramène à zéro. Il faut les écrire.
+    let m = set(props("p4", serde_json::json!({"after": 8.0, "line": 1.08})));
+    assert_eq!((m[4].0.after, m[4].0.line.map(|v| (v * 100.0).round())), (Some(8.0), Some(108.0)));
+    // L'en-tête est centré par le style : le mettre à gauche s'écrit aussi.
+    let m = set(props("p2", serde_json::json!({"align": "left"})));
+    assert_eq!((m[1].0.align.as_deref(), m[2].0.align.as_deref()), (Some("center"), Some("left")));
+    // De même pour le gras de la première colonne, qu'on retire.
+    let m = set(serde_json::json!({"op": "format_range", "paragraph": "p3", "start": 0, "end": 2, "props": {"b": false}}));
+    assert_eq!(m[3].1.iter().map(|s| s.b).collect::<Vec<_>>(), [Some(false)]);
+}

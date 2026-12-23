@@ -68,6 +68,10 @@ pub struct Look {
     /// Pas d'espace entre paragraphes du même style.
     #[serde(skip)]
     pub contextual: bool,
+    /// Souligné par le style : chaque segment le dit lui-même (`Segment::u`),
+    /// un trait posé sur tout le bloc ne se retirerait plus par endroits.
+    #[serde(skip)]
+    pub u: bool,
 }
 
 /// Ce que dit un style, ou un paragraphe, de sa mise en page : le reste vient
@@ -102,9 +106,11 @@ enum Line {
 pub(crate) struct Run {
     pub b: Option<bool>,
     pub i: Option<bool>,
+    pub u: Option<bool>,
     pub caps: Option<bool>,
     pub size: Option<f32>,
     pub font: Option<String>,
+    /// `RRGGBB`, ou `auto` : l'encre ordinaire, qui efface une couleur reçue.
     pub color: Option<String>,
 }
 
@@ -113,7 +119,12 @@ impl Run {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
-        take!(b, i, caps, size, font, color);
+        take!(b, i, u, caps, size, font, color);
+    }
+
+    /// La couleur, sauf l'encre ordinaire.
+    pub(crate) fn ink(&self) -> Option<String> {
+        self.color.clone().filter(|c| c != "auto")
     }
 }
 
@@ -156,7 +167,8 @@ impl Partial {
             caps: self.run.caps,
             size: self.run.size,
             font: self.run.font.clone(),
-            color: self.run.color.clone(),
+            color: self.run.ink(),
+            u: self.run.u == Some(true),
             no_ln: self.no_ln.unwrap_or(false),
             keep_next: self.keep_next.unwrap_or(false),
             keep_lines: self.keep_lines.unwrap_or(false),
@@ -182,8 +194,15 @@ pub(crate) fn indents(ppr: Node) -> [Option<f32>; 3] {
     ]
 }
 
-fn on(n: Option<Node>) -> Option<bool> {
+/// Une propriété à bascule : mise, retirée (`w:val="0"`), ou absente.
+pub(crate) fn on(n: Option<Node>) -> Option<bool> {
     n.map(|n| !matches!(w_attr(n, "val"), Some("0" | "false" | "off" | "none")))
+}
+
+/// Couleur directe d'un `w:rPr` : `RRGGBB`, ou `auto`.
+pub(crate) fn color_of(rpr: Node) -> Option<String> {
+    let v = w_attr(w_child(rpr, "color")?, "val")?;
+    if v == "auto" { Some(v.into()) } else { (v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit())).then(|| v.to_ascii_uppercase()) }
 }
 
 /// Polices du thème (`minorHAnsi`, `majorHAnsi`).
@@ -219,10 +238,11 @@ fn run_of(rpr: Option<Node>, theme: &Theme) -> Run {
     Run {
         b: on(w_child(r, "b")),
         i: on(w_child(r, "i")),
+        u: on(w_child(r, "u")),
         caps: on(w_child(r, "caps")),
         size: w_child(r, "sz").and_then(|n| w_attr(n, "val")).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 2.0),
         font,
-        color: w_child(r, "color").and_then(|n| w_attr(n, "val")).filter(|v| *v != "auto" && v.len() == 6).map(str::to_string),
+        color: color_of(r),
     }
 }
 
@@ -384,11 +404,14 @@ impl Styles {
     /// son style. `None` si la liste n'est pas définie : Word n'écrit rien.
     pub(crate) fn numbering(&self, p: Node) -> Option<(u32, u8)> {
         let ppr = w_child(p, "pPr");
-        let direct = NumPr::read(ppr).unwrap_or_default();
+        self.numbered(self.style_of(ppr), NumPr::read(ppr).unwrap_or_default())
+    }
+
+    fn numbered(&self, style: Option<&str>, direct: NumPr) -> Option<(u32, u8)> {
         let (num, level) = match direct.id {
             Some(num) => (num, direct.level.unwrap_or(0)),
             None => {
-                let (num, level) = self.numbering_of_style(self.style_of(ppr)?)?;
+                let (num, level) = self.numbering_of_style(style?)?;
                 (num, direct.level.unwrap_or(level))
             }
         };
@@ -403,6 +426,12 @@ impl Styles {
     /// Nom interne d'un style, en minuscules (`list paragraph`).
     pub(crate) fn name_of(&self, style: &str) -> Option<&str> {
         self.by_id.get(style).map(|s| s.name.as_str())
+    }
+
+    /// Le style des liens, sous l'un de ses noms (« Hyperlink », « Followed
+    /// Hyperlink », « Internet Link » dans LibreOffice).
+    pub(crate) fn is_link(&self, style: &str) -> bool {
+        self.name_of(style).is_some_and(|n| n.contains("hyperlink") || n.contains("internet link"))
     }
 
     /// Style de paragraphe qui porte ce nom interne.
@@ -430,32 +459,40 @@ impl Styles {
     /// document, et derrière le style du paragraphe.
     pub(crate) fn paragraph_in(&self, p: Node, cell: Option<&Partial>) -> Look {
         let ppr = w_child(p, "pPr");
-        let direct = NumPr::read(ppr).unwrap_or_default().id;
-        let mut acc = self.defaults.clone();
-        if let Some(c) = cell {
-            acc.over(c);
-        }
-        if let Some(s) = self.style_of(ppr) {
-            // Une liste retirée à la main emporte ses retraits.
-            acc.over(&self.chain(s, direct != Some(0)));
-        }
-        if direct.is_some()
-            && let Some((num, level)) = self.numbering(p)
-        {
-            acc.list(&self.lists, num, level);
-        }
+        let mut acc = self.base(self.style_of(ppr), NumPr::read(ppr).unwrap_or_default(), cell);
         // Propriétés directes ; le `w:rPr` de `w:pPr` ne vaut que pour la marque ¶.
         acc.over(&partial_of(ppr, None, &Theme::default()));
         acc.look()
     }
 
+    /// Ce qu'un paragraphe reçoit de son style et de sa liste (`direct` : le
+    /// `w:numPr` qu'il porte), avant ses propres réglages.
+    fn base(&self, style: Option<&str>, direct: NumPr, cell: Option<&Partial>) -> Partial {
+        let mut acc = self.defaults.clone();
+        if let Some(c) = cell {
+            acc.over(c);
+        }
+        if let Some(s) = style {
+            // Une liste retirée à la main emporte ses retraits.
+            acc.over(&self.chain(s, direct.id != Some(0)));
+        }
+        if direct.id.is_some()
+            && let Some((num, level)) = self.numbered(style, direct)
+        {
+            acc.list(&self.lists, num, level);
+        }
+        acc
+    }
+
+    /// L'apparence qu'aurait un paragraphe de ce style et de cette liste, dans
+    /// cette cellule, sans aucun réglage à lui.
+    pub(crate) fn received(&self, style: Option<&str>, direct: NumPr, cell: Option<&Partial>) -> Look {
+        self.base(style.or(self.default_para.as_deref()), direct, cell).look()
+    }
+
     /// Apparence du texte courant : un paragraphe sans style ni retouche.
     pub(crate) fn text(&self) -> Look {
-        let mut acc = self.defaults.clone();
-        if let Some(d) = &self.default_para {
-            acc.over(&self.chain(d, true));
-        }
-        acc.look()
+        self.received(None, NumPr::default(), None)
     }
 
     /// Mise en forme de la marque ¶ (`w:pPr/w:rPr`), style de caractère compris.
@@ -469,6 +506,26 @@ impl Styles {
     /// Mise en forme d'un style de caractère (`w:rStyle`).
     pub(crate) fn character(&self, id: &str) -> Run {
         self.chain(id, false).run
+    }
+
+    /// Ce qu'un passage reçoit de son paragraphe (`look`) et de son style de
+    /// caractère (`own`), avant toute mise en forme directe. Gras et italique
+    /// basculent, comme chez Word : « Accentuation » dans un titre en italique
+    /// se lit droit.
+    pub(crate) fn given(&self, look: &Look, own: &Run) -> Run {
+        let flip = |para: Option<bool>, own: Option<bool>, always: Option<bool>| match own {
+            Some(true) => Some(para != Some(true) || always == Some(true)),
+            _ => para,
+        };
+        Run {
+            b: flip(look.b, own.b, self.defaults.run.b),
+            i: flip(look.i, own.i, self.defaults.run.i),
+            u: own.u.or(Some(look.u)),
+            caps: own.caps.or(look.caps),
+            size: own.size.or(look.size),
+            font: own.font.clone().or_else(|| look.font.clone()),
+            color: own.color.clone().or_else(|| look.color.clone()),
+        }
     }
 
     /// Police et taille des numéros de ligne.
@@ -487,7 +544,8 @@ impl Styles {
 /// Format de la page et numérotation des lignes (dernière section du corps).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Page {
-    /// Dimensions et marges, en points.
+    /// Dimensions et marges, en points. La reliure compte dans la marge
+    /// gauche.
     pub width: f32,
     pub height: f32,
     pub top: f32,
@@ -547,7 +605,7 @@ pub(crate) fn page_in(doc: &roxmltree::Document, styles: &Styles) -> Option<Page
         top: get(mar, "top", 72.0).abs(),
         right: get(mar, "right", 72.0),
         bottom: get(mar, "bottom", 72.0).abs(),
-        left: get(mar, "left", 72.0),
+        left: get(mar, "left", 72.0) + get(mar, "gutter", 0.0),
         header: get(mar, "header", 36.0),
         footer: get(mar, "footer", 36.0),
         line_numbers,

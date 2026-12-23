@@ -7,6 +7,7 @@ declare global {
   var AtelierDocxPages: import('./docx_pages').DocxPagesApi;
   var AtelierDocxTables: import('./docx_tables').DocxTablesApi;
   var AtelierDocxTableUi: import('./docx_table_ui').DocxTableUiApi;
+  var AtelierDocxRuler: import('./docx_ruler').DocxRulerApi;
   var AtelierPdfPassage: import('./pdf_passage').AtelierPdfPassageApi;
   var AtelierPdfReading: import('./pdf_reading').AtelierPdfReadingApi;
   var AtelierPdfSelection: import('./pdf_selection').AtelierPdfSelectionApi;
