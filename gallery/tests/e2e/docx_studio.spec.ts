@@ -43,7 +43,34 @@ const test = base.extend<{project: {root: string; url: string; doc: string}}>({
 type Para = {text: string; align?: string; heading?: number; segments: {text: string; media?: string; rev?: string; highlight?: string; u?: boolean}[]};
 type Model = {revision: string; paragraphs: Para[]; notes: {paragraphs: Para[]}[]; headers: {paragraphs: Para[]}[]; changes: {id: number; kind: string; author: string; text: string; date: string}[]; comments: {id: number; author: string; date: string; text: string; parent?: number; done: boolean; quote: string}[]; unreadComments?: number[]; bookmark?: {marks?: {id: number; color: string}[]; last?: number}};
 
+/** « ResizeObserver loop… » ne dit pas quel élément a changé de taille. La
+ *  notification en retard part à l'image suivante : elle le nomme. Voir
+ *  docs/TESTS_INSTABLES.md. */
+const nameLateSizes = (page: Page) => page.addInitScript(() => {
+  const Native = window.ResizeObserver, seen = new WeakMap<Element, string>();
+  let late = false;
+  window.ResizeObserver = class extends Native {
+    constructor(tell: ResizeObserverCallback) {
+      super((entries, watcher) => {
+        const sizes = entries.map(({target: t, contentRect: r}) => {
+          const was = seen.get(t) || 'neuf', now = `${r.width} × ${r.height}`;
+          seen.set(t, now);
+          return `${t.id || t.className || t.tagName} ${was} → ${now}`;
+        });
+        if (late) setTimeout(() => { throw new Error(`Taille en retard : ${sizes.join(' ; ')}`); });
+        tell(entries, watcher);
+      });
+    }
+  };
+  window.addEventListener('error', (e) => {
+    if (!e.message.startsWith('ResizeObserver loop')) return;
+    late = true;
+    setTimeout(() => { late = false; }, 100);
+  });
+});
+
 async function open(page: Page, project: {url: string; doc: string}) {
+  await nameLateSizes(page);
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
   await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(project.doc)}`);
   await expect(page.locator('.d-p[data-idx="0"]')).toContainText('2.2 Fraction de glace');

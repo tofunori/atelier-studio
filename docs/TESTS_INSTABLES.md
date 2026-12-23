@@ -343,3 +343,24 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   son écart au bord utile, pendant le geste puis une fois la page posée. Preuve,
   Chromium avec barres de défilement visibles : 6 échecs sur 6 avant en lisant
   400 ms plus tard, 0 sur 20 après.
+
+### `gallery/tests/e2e/docx_studio.spec.ts` — « ResizeObserver loop completed with undelivered notifications. » (projet `webkit-docx`)
+
+- **Vu** : run 51336393471 (main 9de167e, « en séance, les gestes reviennent en
+  delta et le fichier s'écrit d'un coup ») et run 51376823258 (PR #305, « ce
+  qu'on tape pendant qu'un geste attend le serveur se fait à son tour, sans figer
+  la page »), le 2026-12-23. Tout essai qui vérifie qu'aucune erreur n'est
+  survenue peut tomber dessus.
+- **Symptôme** : tous les gestes de l'essai réussissent ; seul ce message reste
+  dans la liste des erreurs. Safari le lance quand un élément surveillé change de
+  taille entre deux annonces de la même image ; l'annonce part à l'image d'après.
+- **Ce qui est écarté** : aucun des observateurs du Word ne change une taille sur
+  le moment, ils attendent tous l'image suivante. Aucun cas dans WebKitGTK 2.52.6
+  (87 ouvertures suivies de frappe, dont 75 sous charge) ni dans Chromium, barres
+  de défilement visibles (les 69 essais du fichier, plus 60 passages de ces deux
+  essais avec 8 workers).
+- **Statut** : ouvert. Le message ne dit pas quel élément a changé. Depuis le
+  2026-12-23, l'essai le nomme : une seconde erreur « Taille en retard : … » donne
+  l'élément, son ancienne taille et la nouvelle (`nameLateSizes`). La prochaine
+  occurrence donnera la cause.
+- **Propriétaire** : Thierry (proposé). **Échéance** : 2027-01-31.
