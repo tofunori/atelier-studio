@@ -216,3 +216,32 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   (`flushLines`) avant de mesurer. Le test force maintenant l'ordre
   défavorable. Preuve, Chromium avec barres visibles : 6 échecs sur 6 avant,
   12 réussites sur 12 après.
+
+### `gallery/tests/e2e/figure_compare.spec.ts` — « compare slider drags on the compositor only, without rebuilding the stage » (projet `webkit-compare`)
+
+- **Vu** : runs 51132563071 et 51302760237 (PR #293), 51280740589 (PR #296),
+  les 2026-12-22 et 23.
+- **Symptôme** : après un clic au milieu, la moitié gauche montre la version B :
+  `expect(near(colors[0], [188,223,235])).toBe(true)` reçoit `false`.
+- **Cause** : un défaut de la page, pas du test. Début et Fin font glisser la
+  poignée 140 ms. Un clic qui la touche en route gardait l'écart avec sa place
+  d'arrivée, donc toute la course : la coupure restait au bout au lieu de venir
+  au pointeur.
+- **Statut** : corrigé le 2026-12-23 (trouvé dans la PR #296, repris dans la
+  #293). L'écart n'est gardé que s'il tient dans la poignée, 12 px. Le test
+  l'attrape maintenant pendant qu'elle glisse. Preuve, Chromium : 12 échecs sur
+  12 avant, 12 réussites sur 12 après.
+
+### `tests/visual/topbar-divider.spec.ts` — « document tabs shrink together, then overflow into a counter instead of being cut »
+
+- **Vu** : run 51286249898 (PR #296), le 2026-12-23.
+- **Symptôme** : un nom d'onglet reste coupé alors que la place suffit.
+- **Cause** : un défaut de l'app, pas du test. Sans SF Pro (Linux, Mac de la
+  CI), la police de l'interface est Inter. Quand elle arrive après la première
+  mesure, la barre garde sa largeur mais pas les lettres, et rien ne remesurait
+  les noms.
+- **Statut** : corrigé le 2026-12-23 (trouvé dans la PR #296, repris dans la
+  #293). `TopBarTabs` remesure quand `document.fonts.ready` se tient, redemandé
+  à chaque `loading` : WebKit n'envoie jamais `loadingdone`. Un test neuf
+  retient la police. Preuve, Chromium : 6 échecs sur 6 avant, 6 réussites sur 6
+  après.
