@@ -2449,8 +2449,9 @@
   function gapEl(host: HTMLElement | null, h: number, spot?: StrutSpot | null): HTMLElement {
     if (host?.tagName === "TR") {
       const tr = document.createElement("tr");
+      // Sans cellule : le curseur n'y entre pas, et les colonnes ne bougent pas.
       tr.className = "d-gap";
-      tr.innerHTML = `<td colspan="99" style="padding:0;border:0"><div style="height:${h}px"></div></td>`;
+      gapHeight(tr, h);
       return tr;
     }
     const g = document.createElement(host ? "div" : "span");
@@ -2462,7 +2463,7 @@
   }
   function gapHeight(g: HTMLElement, h: number) {
     const strut = struts.get(g);
-    if (!strut) { (g.tagName === "TR" ? g.querySelector("div")! : g).style.height = `${h}px`; return; }
+    if (!strut) { g.style.height = `${h}px`; return; }
     strut.h = h;
     g.style.setProperty("--h", `${h}px`);
     if (strut.more) g.style.setProperty("--m", `${strut.more}px`);
@@ -2564,14 +2565,14 @@
     blank(c, held);
     return true;
   }
-  /** Le morceau tient-il la hauteur calculée ? Une rangée d'intervalle prend
-   *  un demi-filet de tableau, un étai peut être moins haut que sa ligne, un
-   *  intervalle moins haut qu'une ligne : on corrige, ou on remesure. */
+  /** Le morceau tient-il la hauteur calculée ? Une rangée d'intervalle se
+   *  règle sur les filets du tableau, un étai peut être moins haut que sa
+   *  ligne, un intervalle moins haut qu'une ligne : on corrige, ou on remesure. */
   function fits(c: Chunk): boolean {
     prop(c);
     for (const g of c.gaps) if (g.el.tagName === "TR") {
       const d = g.el.getBoundingClientRect().height - g.h;
-      if (Math.abs(d) > 0.01) gapHeight(g.el, Math.max(0, parseFloat(g.el.querySelector("div")!.style.height) - d));
+      if (Math.abs(d) > 0.01) gapHeight(g.el, Math.max(0, parseFloat(g.el.style.height) - d));
     }
     if (Math.abs(c.el.getBoundingClientRect().height - c.h - c.add) <= 0.3 || c.tries >= 3) return true;
     c.tries++;
@@ -3060,7 +3061,10 @@
   };
 
   function posOf(node: Node, offset: number): Pos | null {
-    let p = paraEl(node);
+    // Dans l'intervalle entre deux feuilles : ce qui le suit.
+    const gap = (node instanceof Element ? node : node.parentElement)?.closest(".d-gap");
+    if (gap && paper.contains(gap)) { node = gap.parentNode!; offset = Array.prototype.indexOf.call(node.childNodes, gap) + 1; }
+    const p = paraEl(node);
     if (!p && node instanceof Element && (node === paper || paper.contains(node))) {
       // Sélection posée entre des paragraphes (⌘A, tableau) : début du
       // paragraphe qui suit, ou fin du dernier.
@@ -3180,6 +3184,8 @@
     const b = end ? domOf(onView(end)) : null;
     if (b) r.setEnd(b.node, b.offset); else r.collapse(true);
     const s = getSelection();
+    // Déjà là : au pli d'une ligne, le navigateur sait de quel côté du pli il est, et l'oublierait.
+    if (!b && s?.isCollapsed && s.focusNode === a.node && s.focusOffset === a.offset && document.activeElement === paper) return;
     s?.removeAllRanges();
     s?.addRange(r);
   }
@@ -8559,14 +8565,10 @@
     const s = getSelection();
     return s && s.rangeCount ? spotBox(s.getRangeAt(0)) : null;
   }
-  /** Cadre du début d'une plage. */
+  /** Cadre du début d'une plage : celui du curseur, s'il y est. */
   function spotBox(range: Range): DOMRect | null {
-    const r = range.cloneRange();
-    r.collapse(true);
-    const rects = r.getClientRects();
-    if (rects.length) return rects[0];
-    const el = (r.startContainer instanceof Element ? r.startContainer : r.startContainer.parentElement) as HTMLElement | null;
-    return el ? el.getBoundingClientRect() : null;
+    const s = getSelection();
+    return (s?.focusNode === range.startContainer && s.focusOffset === range.startOffset && caretNow()) || caretRect(range.startContainer, range.startOffset);
   }
   /** Cadre d'un passage, ou de la place du curseur, ramené à la vue ; `null` s'il dort, loin d'elle. */
   function passBox(sel: Sel): DOMRect | null {
@@ -9365,8 +9367,9 @@
    *  objet entier (équation, citation, note), sinon le curseur vient là, comme
    *  dans Word. Où rien ne s'écrit, le mot. */
   function pickAt(t: Element, x: number, y: number, was: Sel | null): Sel | null {
+    const line = inBlank(t) ? lineFor(x, y) : null, spot = line && AtelierDocxCaret.spot(line, x);
     const range = document.caretRangeFromPoint(x, y), chip = t.closest<HTMLElement>(".chip[data-off]:not([data-del])"), p = chip && paraEl(chip);
-    const at = p ? { idx: Number(p.dataset.idx), off: Number(chip!.dataset.off) } : range && paper.contains(range.startContainer) ? posOf(range.startContainer, range.startOffset) : null;
+    const at = p ? { idx: Number(p.dataset.idx), off: Number(chip!.dataset.off) } : spot ? posOf(spot.node, spot.at) : range && paper.contains(range.startContainer) ? posOf(range.startContainer, range.startOffset) : null;
     if (!at) return was;
     let to: Sel = { a: at, b: at };
     if (was && within(was, at, x, y)) to = was;
@@ -9861,21 +9864,55 @@
   // Curseur dessiné à la place du natif : WebKit lui donne toute la hauteur
   // de ligne (1,7), Word le garde à la hauteur des lettres.
   const caret = $("caret");
-  /** Où est le curseur, et dans quel élément ; null hors de la page ou sur une sélection. */
-  function caretNow(): { r: DOMRect; el: HTMLElement } | null {
-    const s = getSelection();
-    const node = s && s.rangeCount ? s.focusNode : null;
-    if (!s || !node || !s.isCollapsed || !paper.contains(node) || document.activeElement !== paper) return null;
-    let r: DOMRect | undefined = s.getRangeAt(0).getClientRects()[0];
-    const el = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement) as HTMLElement;
-    // Paragraphe vide : sa ligne est celle de son `<br>`, après le retrait et le numéro.
-    if (!r || !r.height) r = el.querySelector(":scope > br")?.getBoundingClientRect();
-    if (!r || !r.height) {
+  const mid = (r: { top: number; bottom: number }) => (r.top + r.bottom) / 2;
+  /** Entre le bout d'une ligne et le début de la suivante, la même place : est-on en haut ? */
+  type Side = (up: DOMRect, low: DOMRect) => boolean;
+  /** Cadre du curseur à une place de la page. */
+  function caretRect(node: Node, at: number, side: Side = () => false): DOMRect {
+    const el = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement) as HTMLElement, p = paraEl(node);
+    const cs = getComputedStyle(el), size = Math.round((parseFloat(cs.fontSize) || 15) * 1.25);
+    const { up, low, fold } = p ? AtelierDocxCaret.stand(p, node, at, size) : { up: null, low: null, fold: false };
+    let r: DOMRect | null | undefined;
+    // Au pli d'une ligne, WebKit rend toujours le bas, Chromium le haut.
+    if (fold) r = up && low ? (side(up, low) ? up : low) : up || low;
+    else {
+      const range = document.createRange();
+      range.setStart(node, at);
+      r = range.getClientRects()[0];
+      if (!r?.height) r = up || low;
+    }
+    if (!r?.height) {
       const box = el.getBoundingClientRect();
-      const cs = getComputedStyle(el);
       r = new DOMRect(box.left + parseFloat(cs.paddingLeft || "0"), box.top + parseFloat(cs.paddingTop || "0"), 0, parseFloat(cs.lineHeight) || box.height);
     }
-    return { r, el };
+    const h = Math.min(r.height, size);
+    return new DOMRect(r.left, r.top + (r.height - h) / 2, 0, h);
+  }
+  /** Ce que le dernier geste dit du côté du pli, dans la page ; sans lui, on est en bas, comme Word. */
+  let gesture: Side | null = null;
+  /** Le côté choisi pour cette place : une réponse du serveur ou un zoom ne le change pas. */
+  let lean: { idx: number; off: number; up: boolean | null } | null = null;
+  /** Du côté dont la ligne est à la hauteur `y` de la page. */
+  const by = (y: number): Side => (up, low) => Math.abs(mid(up) - y) < Math.abs(mid(low) - y);
+  /** Cadre du curseur ; null hors de la page ou sur une sélection. */
+  function caretNow(): DOMRect | null {
+    const s = getSelection();
+    let node = s && s.rangeCount ? s.focusNode : null, at = s?.focusOffset || 0;
+    if (!s || !node || !s.isCollapsed || !paper.contains(node) || document.activeElement !== paper) return null;
+    const pos = posOf(node, at);
+    // Entre deux blocs, ou dans un objet : là où la frappe ira.
+    if (pos && (node instanceof Element ? node : node.parentElement!).closest(".d-p, [data-chip], .d-gap")?.matches(".d-p") !== true) {
+      const d = domOf(pos);
+      if (d) { node = d.node; at = d.offset; }
+    }
+    if (pos && (lean?.idx !== pos.idx || lean.off !== pos.off)) lean = { ...pos, up: null };
+    const r = caretRect(node, at, (up, low) => {
+      const o = paper.getBoundingClientRect(), on = (q: DOMRect) => new DOMRect(q.left - o.left, q.top - o.top, 0, q.height);
+      if (!lean) return false;
+      return lean.up ??= !!gesture?.(on(up), on(low));
+    });
+    if (lean) lean.up ??= false;
+    return r;
   }
   // La vue suit le curseur : après une frappe, une Entrée, un effacement ou
   // un collage, sa ligne reste à 40 px au moins des bords (écrite en bas de
@@ -9886,33 +9923,209 @@
     if (linesFrame || stretch) { chase = true; return; }
     chase = false;
     undoReveal();
-    const c = caretNow();
-    if (!c) return;
+    const r = caretNow();
+    if (!r) return;
     const host = scroller.getBoundingClientRect();
     const slip = (from: number, to: number, size: number, edge: number) => (from < edge ? from - edge : to > size - edge ? to - size + edge : 0);
-    let dy = slip(c.r.top - host.top, c.r.bottom - host.top, scroller.clientHeight, EDGE);
+    let dy = slip(r.top - host.top, r.bottom - host.top, scroller.clientHeight, EDGE);
     // Loin de la vue : la ligne revient au tiers, avec ce qui l'entoure.
-    if (Math.abs(dy) > scroller.clientHeight) dy = c.r.top - host.top - scroller.clientHeight / 3;
-    const dx = slip(c.r.left - host.left, c.r.right - host.left, scroller.clientWidth, EDGE);
+    if (Math.abs(dy) > scroller.clientHeight) dy = r.top - host.top - scroller.clientHeight / 3;
+    const dx = slip(r.left - host.left, r.right - host.left, scroller.clientWidth, EDGE);
     if (Math.abs(dy) >= 1) nudge(dy);
     if (Math.abs(dx) >= 1) { scroller.scrollLeft += dx; if (still) still.x = scroller.scrollLeft; }
   }
   function placeCaret() {
-    const box = caretNow();
-    if (!box) { caret.classList.remove("on"); return; }
-    const { r, el } = box;
-    const fs = parseFloat(getComputedStyle(el).fontSize) || 15;
-    const h = Math.min(r.height, Math.round(fs * 1.25));
+    const r = caretNow();
+    if (!r) { caret.classList.remove("on"); return; }
     const host = scroller.getBoundingClientRect();
-    const at = `translate(${Math.round(r.left - host.left + scroller.scrollLeft)}px, ${Math.round(r.top + (r.height - h) / 2 - host.top + scroller.scrollTop)}px)`;
-    if (caret.classList.contains("on") && caret.style.transform === at && caret.style.height === `${h}px`) return;
-    caret.style.height = `${h}px`;
+    const at = `translate(${Math.round(r.left - host.left + scroller.scrollLeft)}px, ${Math.round(r.top - host.top + scroller.scrollTop)}px)`;
+    if (caret.classList.contains("on") && caret.style.transform === at && caret.style.height === `${r.height}px`) return;
+    caret.style.height = `${r.height}px`;
     caret.style.transform = at;
     // Relance le clignotement à chaque déplacement, comme Word.
     caret.classList.remove("on");
     void caret.offsetWidth;
     caret.classList.add("on");
   }
+
+  // ---- où la main et les flèches mettent le curseur
+  type Line = import("./docx_caret").DocxLine;
+  /** La ligne la plus proche de la hauteur `y` de l'écran. */
+  const lineAt = (all: Line[], y: number) => {
+    let k = -1, far = Infinity;
+    all.forEach((l, i) => { const d = Math.max(l.top - y, y - l.bottom, 0); if (d < far) { far = d; k = i; } });
+    return k;
+  };
+  /** La cellule d'une rangée la plus proche de la colonne `x` de l'écran. */
+  function cellNear(tr: Element, x: number): HTMLElement | null {
+    let best: HTMLElement | null = null, far = Infinity;
+    for (const td of Array.from((tr as HTMLTableRowElement).cells)) {
+      const q = td.getBoundingClientRect(), d = Math.max(q.left - x, x - q.right, 0);
+      if (q.width && d < far) { best = td; far = d; }
+    }
+    return best;
+  }
+  /** Pose le curseur sur une ligne affichée, à la colonne `x` de l'écran ; `grow` : la sélection va jusque-là. */
+  function putOn(line: Line, x: number, grow = false) {
+    const { node, at } = AtelierDocxCaret.spot(line, x), s = getSelection()!;
+    gesture = by(mid(line) - paper.getBoundingClientRect().top);
+    lean = null;
+    if (grow && paper.contains(s.anchorNode)) s.extend(node, at); else s.collapse(node, at);
+    placeCaret();
+  }
+
+  // ↑ et ↓. Laissés au navigateur, ils passaient d'une cellule à sa voisine au
+  // lieu de celle du dessous, et repartaient du mauvais côté d'un pli dès que la
+  // page avait reposé le curseur. Comme dans Word : la ligne d'à côté, sous la
+  // même colonne, et dans un tableau la cellule du dessus ou du dessous.
+  /** Colonne d'où est partie une suite de ↑ et de ↓, en px de la page, et la place où la suite en est. */
+  let goal: { x: number; at: Pos } | null = null;
+  function stepLine(way: -1 | 1): boolean {
+    const r = caretNow(), sel = readSel();
+    if (!r || !sel || stretch) return false;
+    const p = paraNode(sel.a.idx), td = p?.closest("td");
+    // Un tableau dans un tableau : au navigateur.
+    if (!p || td?.querySelector("table") || td?.parentElement!.closest("td")) return false;
+    const left = () => paper.getBoundingClientRect().left;
+    const x = goal?.at.idx === sel.a.idx && goal.at.off === sel.a.off ? goal.x : r.left - left();
+    const own = AtelierDocxCaret.lines(td || p);
+    let line: Line | undefined = own[lineAt(own, mid(r)) + way];
+    const reach = (el: HTMLElement) => {
+      attend(el);
+      const cell = el.closest("tr"), all = AtelierDocxCaret.lines(cell ? cellNear(cell, x + left()) || el : el);
+      line = way > 0 ? all[0] : all[all.length - 1];
+    };
+    let tr: Element | null | undefined = td?.parentElement, from = sel.a.idx;
+    // Les rangées que couvre une cellule fusionnée, une rangée d'intervalle ou masquée ne comptent pas.
+    for (let n = way > 0 && td ? td.rowSpan : 1; !line && tr; ) {
+      tr = way > 0 ? tr.nextElementSibling : tr.previousElementSibling;
+      if (tr && !tr.classList.contains("d-gap") && (tr as HTMLElement).offsetHeight && !--n) reach(tr as HTMLElement);
+    }
+    if (!line && td) {
+      const all = td.closest("table")!.querySelectorAll<HTMLElement>(".d-p");
+      from = Number(all[way > 0 ? all.length - 1 : 0].dataset.idx);
+    }
+    for (let k = line ? -1 : beside(from, way); !line && k >= 0; k = beside(k, way)) reach(byRank[k]);
+    // Au bout du texte, le curseur reste où il est.
+    if (line) { putOn(line, x + left()); followCaret(); }
+    goal = { x, at: readSel()?.a || sel.a };
+    return true;
+  }
+  /** Curseur dans un passage barré ou un objet, après un clic ou une flèche :
+   *  le navigateur n'en sort pas. On se met au bord, du côté demandé. */
+  function leave(way: -1 | 1): boolean {
+    const s = getSelection(), n = s?.isCollapsed && paper.contains(s.focusNode) && !writes(s.focusNode) ? s.focusNode : null;
+    let el = (n instanceof HTMLElement ? n : n?.parentElement)?.closest<HTMLElement>("[data-off]");
+    if (!el || locked()) return false;
+    for (let x: Element | null = el; x && (x === el || (x as HTMLElement).dataset.del); x = way > 0 ? x.nextElementSibling : x.previousElementSibling) el = x as HTMLElement;
+    lean = null;
+    s!.collapse(el.parentNode, Array.prototype.indexOf.call(el.parentNode!.childNodes, el) + (way > 0 ? 1 : 0));
+    return true;
+  }
+  paper.addEventListener("keydown", (e) => {
+    // Sur le Mac, Début et Fin font défiler la page, sans le curseur.
+    if (e.defaultPrevented || e.isComposing || fig || (MAC && /^(Home|End)$/.test(e.key))) return;
+    const bare = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+    const way = /^(ArrowDown|ArrowRight|End)$/.test(e.key) ? 1 : /^(ArrowUp|ArrowLeft|Home)$/.test(e.key) ? -1 : 0;
+    if (!way) return;
+    if (/^Arrow(Up|Down)$/.test(e.key)) { if (bare && stepLine(way)) e.preventDefault(); return; }
+    if (leave(way) && bare && /^Arrow/.test(e.key)) e.preventDefault();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (/^(Shift|Control|Alt|Meta)$/.test(e.key)) return;
+    if (!/^Arrow(Up|Down)$/.test(e.key)) goal = null;
+    gesture = null;
+    if (e.target !== paper) return;
+    // Fin (⌘→) va au bout de la ligne ; une page plus loin, à la même colonne.
+    if (MAC ? e.metaKey && e.key === "ArrowRight" : e.key === "End" && !e.ctrlKey) gesture = () => true;
+    else if (/^Page(Up|Down)$/.test(e.key)) {
+      const x = (caretNow()?.left ?? 0) - paper.getBoundingClientRect().left;
+      gesture = (up, low) => Math.abs(up.left - x) < Math.abs(low.left - x);
+    }
+  }, true);
+
+  // Un clic dans un blanc : au pied d'une page, entre deux feuilles, dans la
+  // marge le long d'un tableau, dans le gris autour. Le navigateur y perdait le
+  // curseur, ou le posait au bout du document (2026-12-23). Comme dans Word : la
+  // ligne la plus proche sur la même feuille, et la lettre la plus proche.
+  /** La ligne ou la rangée la plus proche de la hauteur `y` de la page, sur la même feuille ; `far` : à combien. */
+  function lineNear(y: number): { bl: Block; y: number; far: number } | null {
+    const stride = model!.page!.height * ptPx + GAP;
+    const top = clamp(Math.floor((y + GAP / 2) / stride), 0, pageCount - 1) * stride, bottom = top + stride - GAP;
+    let best: { bl: Block; y: number; far: number } | null = null;
+    const look = (bl: Block, a: number, b: number) => {
+      const far = Math.max(a - y, y - b, 0);
+      if (b > top && a < bottom && (!best || far < best.far)) best = { bl, y: (a + b) / 2, far };
+    };
+    for (let i = chunkFrom(top); i < chunks.length && chunks[i].top < bottom; i++) {
+      eachLine(chunks[i], look);
+      for (const bl of chunks[i].blocks) if (bl.row && bl.h) { const at = pageY(chunks[i], bl.at); look(bl, at, at + bl.h); }
+    }
+    return best;
+  }
+  /** Hors du texte, d'une cellule et d'un en-tête : rien que du blanc. */
+  const inBlank = (t: Element) => (t === scroller || paper.contains(t)) && !t.closest(".d-p, td, .d-zone");
+  /** La ligne affichée la plus proche d'un point de l'écran. */
+  function lineFor(x: number, y: number): Line | null {
+    if (!model?.page || stretch) return null;
+    const near = lineNear(y - paper.getBoundingClientRect().top);
+    if (!near) return null;
+    attend(near.bl.el);
+    const box = near.bl.row ? cellNear(near.bl.el, x) : near.bl.el, all = box ? AtelierDocxCaret.lines(box) : [];
+    return all[lineAt(all, near.far ? near.y + paper.getBoundingClientRect().top : y)] || null;
+  }
+  scroller.addEventListener("mousedown", (e) => {
+    const t = e.target as Element;
+    if (e.button || secondary(e) || e.defaultPrevented || !model?.page || stretch || locked() || !inBlank(t)) return;
+    // La barre de défilement, et la marge des commentaires : le curseur reste au texte.
+    if (t === scroller && (e.offsetX >= scroller.clientWidth || e.offsetY >= scroller.clientHeight)) return;
+    if (t === scroller && !document.body.classList.contains("no-margin") && e.clientX > paper.getBoundingClientRect().right) {
+      if (document.activeElement === paper) e.preventDefault();
+      return;
+    }
+    // À côté d'une ligne de texte, dans la page, le navigateur voit juste.
+    const near = lineNear(e.clientY - paper.getBoundingClientRect().top);
+    if (!near || (t !== scroller && !near.far && !near.bl.row)) return;
+    const line = lineFor(e.clientX, e.clientY);
+    if (!line) return;
+    e.preventDefault();
+    paper.focus({ preventScroll: true });
+    putOn(line, e.clientX, e.shiftKey);
+    const r = caretNow(), v = scroller.getBoundingClientRect();
+    if (r && (r.bottom < v.top || r.top > v.bottom)) followCaret();
+    const grow = (ev: MouseEvent) => {
+      if (!(ev.buttons & 1)) { stop(); return; }
+      const to = press?.drag ? lineFor(ev.clientX, ev.clientY) : null;
+      if (to) putOn(to, ev.clientX, true);
+    };
+    const stop = () => { window.removeEventListener("mousemove", grow, true); window.removeEventListener("mouseup", stop, true); };
+    window.addEventListener("mousemove", grow, true);
+    window.addEventListener("mouseup", stop, true);
+  });
+  window.addEventListener("mousedown", (e) => {
+    goal = gesture = null;
+    if (e.button || !paper.contains(e.target as Node)) return;
+    gesture = by(e.clientY - paper.getBoundingClientRect().top);
+    lean = null;
+    // De l'autre côté du même pli, la sélection ne change pas : rien ne le dirait.
+    setTimeout(placeCaret);
+  }, true);
+  // Un triple clic prend le paragraphe : le navigateur s'arrêtait à un saut de
+  // ligne, à un dessin, à un passage barré. Refait au relâchement : une main
+  // qui tremble peut avoir réduit la sélection.
+  const wholePara = (e: MouseEvent) => {
+    const p = paraEl(e.target as Node);
+    if (e.detail < 3 || e.button || e.shiftKey || e.defaultPrevented || !p || !paper.contains(p)) return;
+    const idx = Number(p.dataset.idx), take = () => {
+      const sel = readSel(), P = model?.paragraphs;
+      if (!P || !sel || getSelection()!.isCollapsed || sel.a.idx !== idx || !(sel.b.idx === idx || (sel.b.idx === idx + 1 && !sel.b.off))) return;
+      const end = beside(idx, 1) === idx + 1 && together(P[idx], P[idx + 1]) ? { idx: idx + 1, off: 0 } : { idx, off: cp(P[idx].text) };
+      if (sel.a.off || sel.b.idx !== end.idx || sel.b.off !== end.off) setCaret({ idx, off: 0 }, end);
+    };
+    if (e.type === "click") take(); else setTimeout(take);
+  };
+  paper.addEventListener("mousedown", wholePara);
+  paper.addEventListener("click", wholePara);
   // Sélection dessinée (2026-11-12) : sur la page à l'échelle, la sélection
   // native est transparente (CSS, --sel-bg) et #selpaint peint dessous les
   // rectangles des seuls nœuds texte, à la hauteur des lettres comme le

@@ -1,7 +1,8 @@
 import {zip} from './zip.ts';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
-  + ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"';
+  + ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+  + ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
@@ -16,6 +17,13 @@ const LONG = 'La neige fraîche renvoie presque toute la lumière du soleil, la 
 type Para = (body: string, style?: string, more?: string) => string;
 const item = (para: Para, text: string, num: number) => para(run(text), 'Paragraphedeliste', `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${num}"/></w:numPr>`);
 const cell = (para: Para, text: string) => `<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${para(run(text))}</w:tc>`;
+/** Un rectangle dans la ligne, de la taille d'un petit dessin (en points). */
+const shape = (id: number, w: number, h: number) => {
+  const size = `cx="${w * 12700}" cy="${h * 12700}"`;
+  return `<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent ${size}/><wp:docPr id="${id}" name="Forme ${id}"/><wp:cNvGraphicFramePr/>`
+    + `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext ${size}/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`
+    + '<a:solidFill><a:srgbClr val="C6E0B4"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>';
+};
 const table = (rows: string[][]) => `<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>${rows.map((r) => `<w:tr>${r.join('')}</w:tr>`).join('')}</w:tbl>`;
 
 /**
@@ -78,13 +86,6 @@ export function cutDocx(): Buffer {
   const BR = '<w:r><w:br/></w:r>', PAGE = '<w:r><w:br w:type="page"/></w:r>';
   const text = (n: number) => run(LONG.repeat(n).trim());
   let ids = 0;
-  /** Un rectangle dans la ligne, de la taille d'un petit dessin (en points). */
-  const shape = (w: number, h: number) => {
-    const id = ++ids, size = `cx="${w * 12700}" cy="${h * 12700}"`;
-    return `<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent ${size}/><wp:docPr id="${id}" name="Forme ${id}"/><wp:cNvGraphicFramePr/>`
-      + `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext ${size}/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`
-      + '<a:solidFill><a:srgbClr val="C6E0B4"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>';
-  };
   return pack((para) => {
     /** La cale : il reste `left` lignes de 13,8 points au bas de sa feuille de 648. */
     const wedge = (left: number) => para(run('Cale.'), '', `<w:pageBreakBefore/><w:spacing w:after="0" w:line="${Math.round((648 - (left + 0.5) * 13.8) * 20)}" w:lineRule="exact"/>`);
@@ -93,12 +94,31 @@ export function cutDocx(): Buffer {
       wedge(4), para(PAGE + text(2)),
       wedge(5), para(run('Neige.') + BR.repeat(9) + text(2)),
       wedge(4), para(run('Fin de la première partie.') + PAGE + text(2)),
-      wedge(9), para(Array.from({length: 14}, () => run(`${LONG.slice(0, 48)} `) + shape(40, 30)).join(run(' ')) + run(' Fin.')),
+      wedge(9), para(Array.from({length: 14}, () => run(`${LONG.slice(0, 48)} `) + shape(++ids, 40, 30)).join(run(' ')) + run(' Fin.')),
       wedge(4), para(run(`Voir https://exemple.ca/${Array.from({length: 40}, (_, k) => `releves/albedo-${k}00/station-du-nord`).join('/')} et la suite du texte.`)),
       wedge(7), table(Array.from({length: 8}, (_, k) => [cell(para, `Bassin ${k + 1}`), cell(para, `0,${40 + k}`)])),
       para(run('Et la fin.')),
     ];
   });
+}
+
+/** Rang des paragraphes de `caretDocx` ; `cells`, la première des six cellules. */
+export const CARET = {wrap: 0, short: 1, after: 2, struck: 3, broken: 4, cells: 5, objects: 11, last: 12};
+
+/** Document inventé pour le curseur : des lignes repliées, un passage barré de
+ *  plusieurs lignes, un saut de ligne et un dessin, un tableau, des objets. */
+export function caretDocx(): Buffer {
+  const del = (text: string) => `<w:del w:id="902" w:author="Marie Roy" w:date="2026-12-01T10:00:00Z"><w:r><w:delText xml:space="preserve">${text}</w:delText></w:r></w:del>`;
+  return pack((para) => [
+    para(run(LONG.repeat(3).trim())),
+    para(run('Court.')),
+    para(run(LONG.repeat(2).trim())),
+    para(run('Avant, ') + del(LONG.repeat(3)) + run(LONG.repeat(2).trim())),
+    para(run('Une ligne') + '<w:r><w:br/></w:r>' + run('puis un dessin ') + shape(1, 40, 30) + run(' et la suite.')),
+    table([[cell(para, 'Neige'), cell(para, LONG.trim())], [cell(para, 'Glace'), cell(para, '0,37')], [cell(para, 'Roche'), cell(para, '0,20')]]),
+    para(run('Une forme ') + shape(2, 40, 30) + shape(3, 40, 30) + run(' puis ') + '<m:oMath><m:r><m:t>x=12</m:t></m:r></m:oMath>' + shape(4, 40, 30)),
+    para(run('Et la fin, sur une seule ligne.')),
+  ]);
 }
 
 /** Le paquet Word : ce corps, et des styles, des listes et des liens à lui. */

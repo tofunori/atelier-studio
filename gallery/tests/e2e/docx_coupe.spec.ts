@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
 import {CUT, cutDocx} from './bar_docx.ts';
+import {caret, drawn, ends, type Line, lineOf, readLines} from './docx_places.ts';
 import {removeTempRoot} from './temp-root.ts';
 
 // Panneau .docx, fins de feuille : un paragraphe qui passe d'une feuille à la
@@ -44,64 +45,13 @@ async function open(page: Page, project: Project) {
   await expect.poll(() => page.locator('#sheets .sheet').count()).toBe(14);
 }
 
-type Line = {from: number; top: number; bottom: number; left: number; right: number};
-/** Montre la fin de feuille qui coupe le paragraphe `idx`, et rend ses lignes,
- *  lettre à lettre : rang de la première, et place à l'écran. `cut` : la
- *  première de la feuille suivante. */
+/** Les lignes du paragraphe `idx`, la fin de feuille qui le coupe au milieu de la vue. */
 async function linesOf(page: Page, idx: number): Promise<{lines: Line[]; cut: number; length: number}> {
-  const read = (show: boolean) => page.evaluate(([i, go]) => {
-    const p = document.querySelector<HTMLElement>(`#paper .d-p[data-idx="${i}"]`)!, range = document.createRange(), lines: Line[] = [];
-    const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-    let at = 0;
-    for (let t = w.nextNode() as Text | null; t; t = w.nextNode() as Text | null) for (let k = 0; k < t.length; k++, at++) {
-      range.setStart(t, k);
-      range.setEnd(t, k + 1);
-      // WebKit rend deux cadres à la première lettre d'une ligne : le bon est le dernier.
-      const q = Array.from(range.getClientRects()).at(-1);
-      if (!q || !q.height) continue;
-      const line = lines.at(-1);
-      if (line && q.top < line.bottom - 2) line.right = Math.max(line.right, q.right);
-      else lines.push({from: at, top: q.top, bottom: q.bottom, left: q.left, right: q.right});
-    }
-    const cut = lines.findIndex((l, n) => n > 0 && l.top - lines[n - 1].bottom > 100);
-    if (go && cut > 0) {
-      const view = document.getElementById('scroll')!, box = view.getBoundingClientRect();
-      view.scrollTop += (lines[cut - 1].bottom + lines[cut].top) / 2 - (box.top + box.bottom) / 2;
-    }
-    return {lines, cut, length: at};
-  }, [idx, show] as const);
   await page.locator(`#paper .d-p[data-idx="${idx}"]`).evaluate((p) => p.scrollIntoView());
-  await expect.poll(async () => (await read(true)).cut).toBeGreaterThan(0);
+  await expect.poll(async () => (await readLines(page, idx, true)).cut).toBeGreaterThan(0);
   await page.waitForTimeout(200);
-  return read(false);
+  return readLines(page, idx);
 }
-
-/** Pose le curseur dans le paragraphe `idx`, après ses `at` premières lettres. */
-const caret = (page: Page, idx: number, at: number) => page.evaluate(([i, n]) => {
-  document.getElementById('paper')!.focus({preventScroll: true});
-  const w = document.createTreeWalker(document.querySelector(`#paper .d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT);
-  let left = n;
-  for (let t = w.nextNode() as Text | null; t; t = w.nextNode() as Text | null) {
-    if (left <= t.length) { getSelection()!.collapse(t, left); return; }
-    left -= t.length;
-  }
-  throw new Error(`p${i} n'a pas ${n} lettres`);
-}, [idx, at] as const);
-
-/** Les deux bouts de la sélection : rang du paragraphe, et nombre de lettres avant. */
-const ends = (page: Page) => page.evaluate(() => {
-  const s = getSelection()!, range = document.createRange();
-  const spot = (node: Node, at: number) => {
-    const p = (node instanceof Element ? node : node.parentElement!).closest<HTMLElement>('.d-p');
-    range.setStart(node, at);
-    // Entre deux blocs : le début du paragraphe qui suit.
-    if (!p) return [Number(Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p')).find((x) => range.comparePoint(x, 0) >= 0)?.dataset.idx), 0];
-    range.setStart(p, 0);
-    range.setEnd(node, at);
-    return [Number(p.dataset.idx), range.toString().length];
-  };
-  return s.rangeCount ? [spot(s.anchorNode!, s.anchorOffset), spot(s.focusNode!, s.focusOffset)] : [];
-});
 
 test('docx: les flèches traversent une fin de feuille comme n\'importe quelle ligne', async ({page, project}) => {
   await open(page, project);
@@ -126,8 +76,6 @@ test('docx: les flèches traversent une fin de feuille comme n\'importe quelle l
 test('docx: un triple clic prend tout le paragraphe, de part et d\'autre d\'une fin de feuille', async ({page, project}) => {
   await open(page, project);
   for (const [name, idx] of Object.entries(CASES)) await test.step(name, async () => {
-    // Un triple clic s'arrête encore à un saut de ligne ou à un dessin.
-    if (idx !== CUT.plain && idx !== CUT.address) return;
     const {lines, cut, length} = await linesOf(page, idx);
     for (const n of [cut - 1, cut]) {
       const l = lines[n];
@@ -188,4 +136,67 @@ test('docx: on écrit de part et d\'autre d\'une fin de feuille, et la page se c
   await page.reload();
   await expect.poll(() => page.locator('#sheets .sheet').count()).toBe(14);
   await expect.poll(places).toEqual(typed);
+});
+
+test('docx: un clic dans le blanc d\'une feuille va à la ligne la plus proche de cette feuille', async ({page, project}) => {
+  await open(page, project);
+  for (const [name, idx] of Object.entries(CASES)) await test.step(name, async () => {
+    const {lines, cut} = await linesOf(page, idx), x = lines[cut].left + 60;
+    const at = async () => lineOf(lines, await drawn(page)) - cut;
+    // Au pied de la feuille, puis dans la marge du haut de la suivante.
+    await page.mouse.click(x, lines[cut - 1].bottom + 40);
+    expect(await at(), `${name} : au pied`).toBe(-1);
+    await page.mouse.click(x, lines[cut].top - 40);
+    expect(await at(), `${name} : en haut`).toBe(0);
+    if (idx !== CUT.plain) return;
+    // Dans le gris, à gauche de la page : la même ligne, à son début.
+    const paper = (await page.locator('#paper').boundingBox())!, middle = (n: number) => (lines[n].top + lines[n].bottom) / 2;
+    await page.mouse.click(paper.x - 12, middle(cut - 1));
+    expect((await ends(page))[0], 'dans le gris').toEqual([idx, lines[cut - 1].from]);
+    // ⇧ étend jusque-là, et un glissé qui part d'un blanc choisit d'une feuille à l'autre.
+    await page.keyboard.down('Shift');
+    await page.mouse.click(x, lines[cut].top - 40);
+    await page.keyboard.up('Shift');
+    const [from, to] = await ends(page);
+    expect([from, to[0]], '⇧').toEqual([[idx, lines[cut - 1].from], idx]);
+    expect(to[1], '⇧').toBeGreaterThan(lines[cut].from);
+    await page.mouse.move(x, lines[cut - 1].bottom + 40);
+    await page.mouse.down();
+    await page.mouse.move(x, lines[cut].top - 40, {steps: 4});
+    await page.mouse.move(x, middle(cut + 1), {steps: 4});
+    await page.mouse.up();
+    const [a, b] = (await ends(page)).map(([, n]) => lines.filter((l) => l.from <= n).length - 1 - cut);
+    expect([a, b], 'glissé').toEqual([-1, 1]);
+  });
+});
+
+test('docx: dans un tableau coupé par une fin de feuille, les flèches et les clics gardent leur colonne', async ({page, project}) => {
+  await open(page, project);
+  // La fin de feuille passe entre deux rangées : la dernière cellule d'avant, et la première d'après.
+  await page.locator(`.d-p[data-idx="${CUT.table + 8}"]`).evaluate((p) => p.scrollIntoView({block: 'center'}));
+  await page.waitForTimeout(200);
+  const cells = await page.locator('#paper td .d-p').evaluateAll((els) => els.map((e) => ({idx: Number((e as HTMLElement).dataset.idx), ...e.getBoundingClientRect().toJSON()} as {idx: number; left: number; top: number; bottom: number; width: number})));
+  const next = cells.findIndex((c, n) => n > 1 && c.top - cells[n - 2].bottom > 100), below = cells[next + 1], above = cells[next - 1];
+  expect([above.idx, below.idx].map((k) => k > CUT.table + 1 && k < CUT.last - 1)).toEqual([true, true]);
+  const column = Array.from({length: 8}, (_, k) => CUT.table + 1 + 2 * k), seen: number[] = [];
+  await caret(page, column[0], 2);
+  for (const key of [...Array(8).fill('ArrowDown'), ...Array(8).fill('ArrowUp')]) { await page.keyboard.press(key); seen.push((await drawn(page))!.idx); }
+  expect(seen).toEqual([...column.slice(1), CUT.last, ...[...column].reverse()]);
+  expect((await ends(page))[0], 'revenu à la même lettre').toEqual([column[0], 2]);
+  // ← et → passent d'une cellule à l'autre sans s'arrêter entre les feuilles.
+  await caret(page, above.idx, 4);
+  await page.keyboard.press('ArrowRight');
+  expect((await ends(page))[0]).toEqual([below.idx - 1, 0]);
+  await page.keyboard.press('ArrowLeft');
+  expect((await ends(page))[0]).toEqual([above.idx, 4]);
+  // Au pied de la feuille, et dans la marge du haut de la suivante : la cellule de la même colonne, où l'on écrit.
+  const text = async (idx: number) => (await (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(path.join(project.root, NAME))}`)).json()).paragraphs[idx].text as string;
+  const now = (await page.locator(`.d-p[data-idx="${above.idx}"]`).boundingBox())!, then = (await page.locator(`.d-p[data-idx="${below.idx}"]`).boundingBox())!;
+  await page.mouse.click(now.x + now.width - 5, now.y + now.height + 45);
+  await page.keyboard.type('X');
+  await page.mouse.click(then.x + then.width - 5, then.y - 45);
+  await page.keyboard.type('Y');
+  const rank = (idx: number) => (idx - CUT.table) >> 1;
+  await expect.poll(() => text(above.idx)).toBe(`0,${40 + rank(above.idx)}X`);
+  await expect.poll(() => text(below.idx)).toBe(`0,${40 + rank(below.idx)}Y`);
 });
