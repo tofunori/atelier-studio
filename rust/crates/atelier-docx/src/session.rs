@@ -723,7 +723,7 @@ fn recount(a: &Para, b: &Para, rank: usize) -> Option<Value> {
 /// ensemble. Leur numéro de liste peut compter autrement ([`recount`]).
 fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
     // Déstructuré : un champ ajouté à `Para` ne compile pas tant qu'il n'est pas comparé ici.
-    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure } = a;
+    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure, frame } = a;
     let caption = |p: &Option<crate::figure::FigureBlock>| p.as_ref().map(|f| f.caption.clone());
     *para_id == b.para_id
         && *text == b.text
@@ -738,6 +738,7 @@ fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
         && *mark == b.mark
         && *look == b.look
         && *shapes == b.shapes
+        && *frame == b.frame
         && match (caption(figure), caption(&b.figure)) {
             (Some(x), Some(y)) => same_ref(&x, &y, Shift { from: 0, by, tables }),
             (x, y) => x == y,

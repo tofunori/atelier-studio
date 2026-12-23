@@ -204,7 +204,12 @@ pub struct Media {
     pub crop: Option<[f64; 4]>,
     /// Graphique d'Excel (`c:chart`) plutôt qu'une image.
     pub chart: bool,
-    /// Position dans le XML du `w:drawing`, `w:pict` ou `w:object` qui la porte.
+    /// Hors du fil du texte ([`crate::float`]) : sa place parmi les mots ne dit
+    /// plus que le paragraphe où elle s'ancre.
+    pub floats: bool,
+    /// Le `w:drawing`, `w:pict` ou `w:object` qui la porte, et sa position dans
+    /// le XML.
+    pub node: NodeId,
     pub at: Range<usize>,
 }
 
@@ -789,7 +794,8 @@ fn media_of(node: Node) -> Option<Media> {
         let c = [frac("l"), frac("t"), frac("r"), frac("b")].map(|v| v.unwrap_or(0.0));
         c.iter().any(|v| *v != 0.0).then_some(c)
     });
-    Some(Media { rel, cx, cy, descr, crop, chart: is_chart, at: node.range() })
+    let floats = crate::shapes::Anchor::of(node).is_some();
+    Some(Media { rel, cx, cy, descr, crop, chart: is_chart, floats, node: node.id(), at: node.range() })
 }
 
 fn push(ctx: &Ctx, state: &State, out: &mut Inline, text: String, kind: Kind, fmt: Fmt, run: Option<(usize, usize)>) {

@@ -6,6 +6,7 @@ use atelier_docx::Docx;
 use atelier_docx::check::problems;
 use atelier_docx::model::Change;
 use atelier_docx::ops::{Op, apply};
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 pub fn text(t: &str) -> String {
@@ -28,6 +29,21 @@ pub fn table(cells: &[&str], width: u32) -> String {
 pub fn doc(body: &[String]) -> Docx {
     let list = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
     with_body_and(body, &[("word/numbering.xml", list)])
+}
+
+/// PNG minimal (en-tête seulement) de `w` × `h` px : 96 par pouce.
+pub fn png(w: u32, h: u32) -> Vec<u8> {
+    [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &w.to_be_bytes(), &h.to_be_bytes(), &[8, 6, 0, 0, 0]].concat()
+}
+
+/// La même, telle que le panneau l'envoie.
+pub fn data(w: u32, h: u32) -> String {
+    base64::engine::general_purpose::STANDARD.encode(png(w, h))
+}
+
+/// Texte de chaque paragraphe (« ▣ » pour une image).
+pub fn texts(d: &mut Docx) -> Vec<String> {
+    d.model().unwrap().paragraphs.iter().map(|p| p.text.replace('\u{FFFC}', "▣")).collect()
 }
 
 pub fn play(d: &mut Docx, op: Value, tracked: bool, who: &str) -> Value {

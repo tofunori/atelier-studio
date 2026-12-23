@@ -5,6 +5,7 @@
 //! paragraphe : sans paragraphe, le passage doit être unique dans le document.
 
 use crate::erase::{Erased, delete_range};
+use crate::float::{self, Wrap};
 use crate::format::{self, ParaProps, RunProps};
 use crate::list_edit::{self, ListSet};
 use crate::lists::ListFormat;
@@ -149,6 +150,10 @@ pub enum Op {
     /// paragraphe, proportions gardées. Jamais en suivi : Word ne suit pas
     /// la taille d'une image.
     ResizeImage { paragraph: String, index: usize, width: u32 },
+    /// Habillage de la `index`-ième figure : dans la ligne, le texte autour,
+    /// au-dessus et au-dessous, devant ou derrière ; et sa place. Une figure
+    /// garde sa légende avec elle. Jamais en suivi, comme dans Word.
+    WrapImage { paragraph: String, index: usize, #[serde(flatten)] ask: Wrap },
     /// Texte de remplacement de la `index`-ième figure (hors suivi).
     SetImageAlt { paragraph: String, index: usize, alt: String },
     /// Corrige la `index`-ième équation (depuis 0) du paragraphe d'après son
@@ -222,6 +227,7 @@ impl Op {
             Op::MoveImage { .. } => "déplacement d'image",
             Op::MoveTable { .. } => "déplacement de tableau",
             Op::ResizeImage { .. } => "taille d'image",
+            Op::WrapImage { .. } => "habillage d'image",
             Op::SetImageAlt { .. } => "texte de remplacement",
             Op::ReplaceMath { .. } | Op::InsertMath { .. } => "équation",
             Op::MoveMath { .. } => "déplacement d'équation",
@@ -429,6 +435,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::MoveFigure { paragraph, to, after } => crate::figure::move_figure(docx, paragraph, to, *after, tracked, sig)?,
         Op::MoveTable { paragraph, to, after } => crate::table_move::move_table(docx, paragraph, to, *after, tracked, sig)?,
         Op::ResizeImage { paragraph, index, width } => crate::figure::resize(docx, paragraph, *index, *width)?,
+        Op::WrapImage { paragraph, index, ask } => float::wrap(docx, paragraph, *index, ask, tracked, sig)?,
         Op::SetImageAlt { paragraph, index, alt } => crate::figure::set_alt(docx, paragraph, *index, alt)?,
         Op::ReplaceMath { paragraph, index, latex, display } => json!(equation::replace(docx, paragraph, *index, latex, *display, tracked, sig)?),
         Op::InsertMath { paragraph, at, latex, display, over } => {

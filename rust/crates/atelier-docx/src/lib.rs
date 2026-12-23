@@ -57,6 +57,7 @@ pub mod equation;
 pub mod erase;
 pub mod feedback;
 pub mod figure;
+pub mod float;
 mod gesture;
 pub mod layout;
 pub mod link;

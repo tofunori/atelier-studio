@@ -4,6 +4,7 @@ use crate::math::View;
 use crate::objects::px;
 use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
+use crate::float::Float;
 use crate::format::StyleInfo;
 use crate::layout::{Look, Page, Partial, Styles};
 use crate::link::Links;
@@ -119,6 +120,10 @@ pub struct Para {
     /// sa légende (corps du document seulement).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub figure: Option<crate::figure::FigureBlock>,
+    /// Le cadre qui le tient à côté du texte, seul ou avec ses voisins qui ont
+    /// le même : une figure et sa légende.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Float>,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -197,6 +202,9 @@ pub struct Segment {
     /// Figure qui est un graphique d'Excel (rendu par `crate::chart`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chart: bool,
+    /// Image hors du fil du texte : sa place, et ce que font les mots autour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub float: Option<Float>,
     /// Équation en LaTeX (affichée avec KaTeX, corrigée comme un .tex).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latex: Option<String>,
@@ -602,7 +610,10 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
                     acc.quotes.entry(*c).or_default().push_str(&piece.text);
                 }
             }
-            let seg = seg_of(piece, &look, styles, links);
+            let mut seg = seg_of(piece, &look, styles, links);
+            if let Some(m) = piece.media.as_ref().filter(|m| m.floats) {
+                seg.float = doc.get_node(m.node).and_then(|n| Float::of(n, draw, pref.cell.is_some()));
+            }
             let cut = drawn.iter().any(|(s, at, own)| *at == pi && !own && !s.floats());
             match segments.last_mut() {
                 Some(last) if !cut && last.kind == "text" && seg.kind == "text" && Segment { text: String::new(), ..last.clone() } == Segment { text: String::new(), ..seg.clone() } => {
@@ -646,6 +657,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             look,
             shapes,
             figure: None,
+            frame: ppr.filter(|_| *scope == Scope::Body && pref.cell.is_none()).and_then(|n| Float::frame(n, draw.page)),
         });
     }
     if *scope == Scope::Body {

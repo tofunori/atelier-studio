@@ -13,6 +13,7 @@
 use crate::blend::{Source, blend, restyled};
 use crate::feedback::align;
 use crate::figure::FigureBlock;
+use crate::float::Float;
 use crate::model::{Author, Change, Comment, DocModel, HeaderFooter, Note, Para, Segment};
 use crate::shapes::Shape;
 use crate::story::{ENDNOTES, FOOTNOTES};
@@ -519,6 +520,7 @@ struct Face<'a> {
     link: Option<&'a str>,
     /// Taille d'une image, et son recadrage.
     frame: (Option<u32>, Option<u32>, Option<[u64; 4]>),
+    float: Option<&'a Float>,
     display: bool,
 }
 
@@ -532,6 +534,7 @@ fn face<'a>(p: &'a Para, s: &'a Segment) -> Face<'a> {
         color: s.color.as_deref().or(l.color.as_deref()).filter(|c| *c != "auto"),
         link: s.link.as_deref(),
         frame: (s.width, s.height, s.crop.map(|c| c.map(f64::to_bits))),
+        float: s.float.as_ref(),
         display: s.display,
     }
 }
@@ -549,7 +552,8 @@ fn faces<'a>(p: &'a Para, runs: impl Iterator<Item = (usize, usize)>) -> Vec<(Fa
     out
 }
 
-/// La forme d'un paragraphe : style, alignement, retraits, interligne, liste.
+/// La forme d'un paragraphe : style, alignement, retraits, interligne, liste,
+/// cadre.
 fn same_build(p: &Para, q: &Para) -> bool {
     let build = |p: &Para| {
         let l = &p.look;
@@ -557,7 +561,7 @@ fn same_build(p: &Para, q: &Para) -> bool {
         (p.num.as_ref().map(|n| (n.bullet, n.level, n.format)), lengths, l.page_break_before)
     };
     let side = |p: &Para| p.look.align.clone().or_else(|| p.align.clone()).filter(|a| a != "left");
-    p.style == q.style && side(p) == side(q) && build(p) == build(q)
+    p.style == q.style && side(p) == side(q) && build(p) == build(q) && p.frame == q.frame
 }
 
 // -------------------------------------------------------------- le résultat
@@ -764,6 +768,7 @@ impl Cx<'_> {
             look: p.look.clone(),
             shapes,
             figure: p.figure.as_ref().map(|_| FigureBlock::default()),
+            frame: p.frame.clone(),
         });
     }
 

@@ -63,6 +63,7 @@ pub(crate) fn pair(paragraphs: &[Para], marked: &[Marked], by_id: &HashMap<u32, 
     }
     let held: HashMap<u32, &Segment> = held.into_iter().filter_map(|(id, s)| Some((id, s?))).collect();
     shifted(&held, changes);
+    vacated(paragraphs, by_id, changes);
     laid(paragraphs, changes);
     for m in marked {
         retouched(m, by_id, changes);
@@ -105,6 +106,21 @@ fn shifted(held: &HashMap<u32, &Segment>, changes: &mut [Change]) {
         }
         for i in [new, old] {
             changes[i].group = Some(lead);
+        }
+    }
+}
+
+/// La ligne qu'un objet déplacé laisse vide, barrée avec lui, rejoint son geste.
+fn vacated(paragraphs: &[Para], by_id: &HashMap<u32, usize>, changes: &mut [Change]) {
+    let at = |id: Option<u32>| by_id.get(&id?).copied();
+    for p in paragraphs {
+        if let [s] = &p.segments[..]
+            && let (Some(old), Some(mark)) = (at(s.change), at(p.mark_change))
+            && [old, mark].map(|i| changes[i].kind.as_str()) == ["del", "paragraph-del"]
+            && (&changes[old].author, &changes[old].date) == (&changes[mark].author, &changes[mark].date)
+            && changes[mark].group.is_none()
+        {
+            changes[mark].group = changes[old].group;
         }
     }
 }

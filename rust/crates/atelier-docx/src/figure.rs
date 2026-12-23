@@ -11,6 +11,7 @@
 //! Word ne suit ni la taille d'une image ni son texte de remplacement :
 //! ces deux retouches s'écrivent toujours hors suivi.
 
+use crate::float::{fit_frame, unframe};
 use crate::model::{Change, DocModel, Para, Segment};
 use crate::moving::{Move, Picked, Thing, attr_edit, move_blocks};
 use crate::objects::{EMU_PX, px};
@@ -266,6 +267,8 @@ pub(crate) fn near_drawing(node: Node) -> bool {
 /// Déplace la figure du paragraphe `paragraph` du corps, avec sa légende,
 /// devant le paragraphe `to` (ou juste `after` lui).
 pub fn move_figure(docx: &mut Docx, paragraph: &str, to: &str, after: bool, tracked: bool, sig: &Signature) -> Result<Value> {
+    // Hors du fil du texte, elle y revient ; Word ne suit pas ce geste.
+    let tracked = !unframe(docx, paragraph)? && tracked;
     move_blocks(docx, Thing::Figure, paragraph, to, after, tracked, sig, |model, paras, at, _| {
         let Some(block) = model.paragraphs.get(at).and_then(|p| p.figure.as_ref()) else {
             return err("cette figure ne se déplace pas d'un bloc : elle doit être seule dans son paragraphe (sa légende juste dessous). Dans une ligne de texte, la couper-coller dans Word");
@@ -323,6 +326,7 @@ pub fn resize(docx: &mut Docx, paragraph: &str, index: usize, width: u32) -> Res
     let out = xml::splice(&src, edits)?;
     drop(doc);
     docx.set_part(&story.part, out);
+    fit_frame(docx, paragraph, new_cx as f32 / EMU_PT)?;
     Ok(json!({"tracked": false, "width": px(new_cx), "height": px(scale(cy))}))
 }
 

@@ -37,8 +37,8 @@ const MAX_DEPTH: usize = 12;
 #[derive(Serialize, Debug, Clone, PartialEq, Default)]
 pub struct Shape {
     /// Coin haut-gauche, en points : `x` depuis le bord gauche de la
-    /// colonne du paragraphe d'ancrage, `y` depuis le haut de son texte
-    /// (ou depuis le haut de la feuille si `page_y`).
+    /// colonne du paragraphe d'ancrage, `y` depuis le haut de ce paragraphe,
+    /// son espace d'avant compris (ou de la feuille si `page_y`).
     pub x: f32,
     pub y: f32,
     /// Taille du cadre, en points.
@@ -303,109 +303,180 @@ pub(crate) fn read(node: Node, cx: &Cx, in_cell: bool) -> Option<Shape> {
     }
 }
 
-enum Pos<'a> {
+/// Une place dans un repère : tant de points, ou un alignement.
+#[derive(Clone, Copy)]
+pub(crate) enum Pos<'a> {
     Offset(f32),
     Align(&'a str),
 }
 
-/// Place le cadre d'après son ancrage : horizontal (`hf` = d'où part la
-/// mesure) et vertical (`vf`).
-fn place(s: &mut Shape, hf: &str, hp: Pos, vf: &str, vp: Pos, cx: &Cx, in_cell: bool) {
-    // Dans une cellule, Word mesure depuis la cellule : sa largeur n'est pas connue ici.
-    let span = cx.page.filter(|_| !in_cell).map(|p| {
-        let colw = p.width - p.left - p.right;
-        match hf {
-            "page" => (-p.left, p.width - p.left),
-            "leftMargin" | "insideMargin" => (-p.left, 0.0),
-            "rightMargin" | "outsideMargin" => (colw, colw + p.right),
-            _ => (0.0, colw),
+/// Ce que dit l'ancre d'un dessin sorti de la ligne.
+pub(crate) struct Anchor<'a> {
+    pub wrap: &'static str,
+    /// Ordre d'empilement (`relativeHeight`).
+    pub z: i64,
+    /// D'où partent ses deux mesures, et ce qu'elles valent.
+    pub h: (&'a str, Pos<'a>),
+    pub v: (&'a str, Pos<'a>),
+}
+
+/// Où elle le pose : `x` et `y` se lisent comme ceux de [`Shape`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Spot {
+    pub x: f32,
+    pub y: f32,
+    pub align: Option<&'static str>,
+    pub page_y: bool,
+}
+
+impl<'a> Anchor<'a> {
+    /// L'ancre que porte `node` (`w:drawing`, `w:pict`), et la taille de son
+    /// dessin en points ; `None` s'il est dans la ligne.
+    pub(crate) fn of(node: Node<'a, '_>) -> Option<(Anchor<'a>, (f32, f32))> {
+        if let Some(host) = kid(node, "anchor") {
+            return Some((Self::dml(host), size_of(host)?));
         }
-    });
-    match (hp, span) {
-        (Pos::Offset(o), Some((l, _))) => s.x = l + o,
-        (Pos::Offset(o), None) => s.x = o,
-        (Pos::Align(a), Some((l, r))) => {
-            s.x = match a {
-                "center" => l + (r - l - s.w) / 2.0,
-                "right" | "outside" => r - s.w,
-                _ => l,
-            }
-        }
-        (Pos::Align(a), None) => {
-            s.align = match a {
-                "center" => Some("center"),
-                "right" | "outside" => Some("right"),
-                _ => None,
-            }
-        }
+        let el = node.children().find(|c| is_vml_shape(*c))?;
+        let st = Css::parse(el.attribute("style")?);
+        Some((Self::vml(el, &st, vml_corner(&st))?, (st.pt("width").unwrap_or(0.0), st.pt("height").unwrap_or(0.0))))
     }
-    match (vf, cx.page) {
-        ("paragraph" | "line" | "character", _) | (_, None) => {
-            if let Pos::Offset(o) = vp {
-                s.y = o;
+
+    /// Celle d'un `wp:anchor`.
+    fn dml(host: Node<'a, '_>) -> Anchor<'a> {
+        let pos = |name: &str| -> (&'a str, Pos<'a>) {
+            let Some(p) = kid(host, name) else { return ("", Pos::Offset(0.0)) };
+            let offset = kid(p, "posOffset").and_then(|o| o.text()).and_then(|t| t.trim().parse::<f64>().ok()).map(|v| v as f32 / EMU);
+            let align = kid(p, "align").and_then(|a| a.text()).map(str::trim);
+            (p.attribute("relativeFrom").unwrap_or(""), match (offset, align) {
+                (None, Some(a)) => Pos::Align(a),
+                (o, _) => Pos::Offset(o.unwrap_or(0.0)),
+            })
+        };
+        let wrap = match host.children().filter(|c| c.is_element()).map(|c| local(c)).find(|n| n.starts_with("wrap")) {
+            Some("wrapSquare" | "wrapTight" | "wrapThrough") => "square",
+            Some("wrapTopAndBottom") => "topAndBottom",
+            _ if truthy(host.attribute("behindDoc")) => "behind",
+            _ => "front",
+        };
+        Anchor { wrap, z: host.attribute("relativeHeight").and_then(|v| v.parse().ok()).unwrap_or(0), h: pos("positionH"), v: pos("positionV") }
+    }
+
+    /// Celle d'une forme de l'ancien Word, dont le coin est à `corner`.
+    fn vml(el: Node, st: &Css<'a>, corner: (f32, f32)) -> Option<Anchor<'a>> {
+        if !st.get("position").is_some_and(|p| p.eq_ignore_ascii_case("absolute")) {
+            return None;
+        }
+        let z = st.get("z-index").and_then(|z| z.parse().ok()).unwrap_or(0);
+        let wrap = el.children().find(|c| c.is_element() && local(*c) == "wrap");
+        let wrap = match wrap.and_then(|w| w.attribute("type")) {
+            Some("square" | "tight" | "through") => "square",
+            Some("topAndBottom") => "topAndBottom",
+            _ if z < 0 => "behind",
+            _ => "front",
+        };
+        let from = |v: Option<&str>| match v.map(str::to_ascii_lowercase).as_deref() {
+            Some("page") => "page",
+            Some("margin") => "margin",
+            Some("left-margin-area" | "inner-margin-area") => "leftMargin",
+            Some("right-margin-area" | "outer-margin-area") => "rightMargin",
+            Some("top-margin-area") => "topMargin",
+            Some("bottom-margin-area") => "bottomMargin",
+            _ => "paragraph",
+        };
+        let h = match st.get("mso-position-horizontal") {
+            Some(a @ ("left" | "center" | "right" | "inside" | "outside")) => Pos::Align(a),
+            _ => Pos::Offset(corner.0),
+        };
+        let v = match st.get("mso-position-vertical") {
+            Some(a @ ("top" | "center" | "bottom" | "inside" | "outside")) => Pos::Align(a),
+            _ => Pos::Offset(corner.1),
+        };
+        Some(Anchor { wrap, z, h: (from(st.get("mso-position-horizontal-relative")), h), v: (from(st.get("mso-position-vertical-relative")), v) })
+    }
+
+    /// Où est posé un cadre de `w` × `h` points.
+    pub(crate) fn place(&self, (w, h): (f32, f32), cx: &Cx, in_cell: bool) -> Spot {
+        let mut s = Spot::default();
+        // Dans une cellule, Word mesure depuis la cellule : sa largeur n'est pas connue ici.
+        let span = cx.page.filter(|_| !in_cell).map(|p| {
+            let colw = p.width - p.left - p.right;
+            match self.h.0 {
+                "page" => (-p.left, p.width - p.left),
+                "leftMargin" | "insideMargin" => (-p.left, 0.0),
+                "rightMargin" | "outsideMargin" => (colw, colw + p.right),
+                _ => (0.0, colw),
+            }
+        });
+        match (self.h.1, span) {
+            (Pos::Offset(o), Some((l, _))) => s.x = l + o,
+            (Pos::Offset(o), None) => s.x = o,
+            (Pos::Align(a), Some((l, r))) => {
+                s.x = match a {
+                    "center" => l + (r - l - w) / 2.0,
+                    "right" | "outside" => r - w,
+                    _ => l,
+                }
+            }
+            (Pos::Align(a), None) => {
+                s.align = match a {
+                    "center" => Some("center"),
+                    "right" | "outside" => Some("right"),
+                    _ => None,
+                }
             }
         }
-        (from, Some(p)) => {
-            let (t, b) = match from {
-                "page" => (0.0, p.height),
-                "topMargin" | "insideMargin" => (0.0, p.top),
-                "bottomMargin" | "outsideMargin" => (p.height - p.bottom, p.height),
-                _ => (p.top, p.height - p.bottom),
-            };
-            s.y = match vp {
-                Pos::Offset(o) => t + o,
-                Pos::Align("center") => t + (b - t - s.h) / 2.0,
-                Pos::Align("bottom" | "outside") => b - s.h,
-                Pos::Align(_) => t,
-            };
-            s.page_y = true;
+        match (self.v.0, cx.page) {
+            ("paragraph" | "line" | "character", _) | (_, None) => {
+                if let Pos::Offset(o) = self.v.1 {
+                    s.y = o;
+                }
+            }
+            (from, Some(p)) => {
+                let (t, b) = match from {
+                    "page" => (0.0, p.height),
+                    "topMargin" | "insideMargin" => (0.0, p.top),
+                    "bottomMargin" | "outsideMargin" => (p.height - p.bottom, p.height),
+                    _ => (p.top, p.height - p.bottom),
+                };
+                s.y = match self.v.1 {
+                    Pos::Offset(o) => t + o,
+                    Pos::Align("center") => t + (b - t - h) / 2.0,
+                    Pos::Align("bottom" | "outside") => b - h,
+                    Pos::Align(_) => t,
+                };
+                s.page_y = true;
+            }
         }
+        s
     }
+}
+
+impl Shape {
+    /// Le dessin posé où le dit son ancre ; sans ancre, dans la ligne.
+    fn at(anchor: Option<Anchor>, (w, h): (f32, f32), parts: Vec<Part>, cx: &Cx, in_cell: bool) -> Shape {
+        let Some(a) = anchor else { return Shape { w, h, wrap: "inline", parts, ..Default::default() } };
+        let Spot { x, y, align, page_y } = a.place((w, h), cx, in_cell);
+        Shape { x, y, w, h, wrap: a.wrap, align, page_y, z: a.z, seg: None, parts }
+    }
+}
+
+/// Taille (`wp:extent`) d'un dessin, en points.
+fn size_of(host: Node) -> Option<(f32, f32)> {
+    kid(host, "extent").map(|e| (emu(e, "cx"), emu(e, "cy")))
 }
 
 // ------------------------------------------------------------ DrawingML
 
 fn drawing(d: Node, cx: &Cx, in_cell: bool) -> Option<Shape> {
     let host = d.children().find(|c| c.is_element() && matches!(local(*c), "anchor" | "inline"))?;
-    let ext = kid(host, "extent")?;
-    let (w, h) = (emu(ext, "cx"), emu(ext, "cy"));
+    let size = size_of(host)?;
     let data = kid(host, "graphic").and_then(|g| kid(g, "graphicData"))?;
     let mut parts = Vec::new();
-    dml_children(data, Tf::ID, (w, h), cx, &mut parts, 0);
+    dml_children(data, Tf::ID, size, cx, &mut parts, 0);
     if parts.is_empty() {
         return None;
     }
-    let mut s = Shape { w, h, wrap: "inline", parts, ..Default::default() };
-    if local(host) == "inline" {
-        return Some(s);
-    }
-    s.z = host.attribute("relativeHeight").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let behind = truthy(host.attribute("behindDoc"));
-    s.wrap = match host.children().filter(|c| c.is_element()).map(local).find(|n| n.starts_with("wrap")) {
-        Some("wrapSquare" | "wrapTight" | "wrapThrough") => "square",
-        Some("wrapTopAndBottom") => "topAndBottom",
-        _ if behind => "behind",
-        _ => "front",
-    };
-    let pos = |name: &str| -> (String, Option<f32>, Option<String>) {
-        let Some(p) = kid(host, name) else { return (String::new(), Some(0.0), None) };
-        let from = p.attribute("relativeFrom").unwrap_or("").to_string();
-        let offset = kid(p, "posOffset").and_then(|o| o.text()).and_then(|t| t.trim().parse::<f64>().ok()).map(|v| v as f32 / EMU);
-        let align = kid(p, "align").and_then(|a| a.text()).map(|t| t.trim().to_string());
-        (from, offset, align)
-    };
-    let (hf, ho, ha) = pos("positionH");
-    let (vf, vo, va) = pos("positionV");
-    let hp = match (&ha, ho) {
-        (Some(a), None) => Pos::Align(a),
-        (_, o) => Pos::Offset(o.unwrap_or(0.0)),
-    };
-    let vp = match (&va, vo) {
-        (Some(a), None) => Pos::Align(a),
-        (_, o) => Pos::Offset(o.unwrap_or(0.0)),
-    };
-    place(&mut s, &hf, hp, &vf, vp, cx, in_cell);
-    Some(s)
+    Some(Shape::at((local(host) == "anchor").then(|| Anchor::dml(host)), size, parts, cx, in_cell))
 }
 
 /// `a:off` et `a:ext` d'un `a:xfrm`, en points.
@@ -749,11 +820,16 @@ fn is_vml_shape(n: Node) -> bool {
     n.is_element() && n.tag_name().namespace() == Some(V) && matches!(local(n), "rect" | "roundrect" | "oval" | "line" | "shape" | "group" | "polyline")
 }
 
+/// Coin haut-gauche que donne le style d'une forme, en points.
+fn vml_corner(st: &Css) -> (f32, f32) {
+    (st.pt("margin-left").or(st.pt("left")).unwrap_or(0.0), st.pt("margin-top").or(st.pt("top")).unwrap_or(0.0))
+}
+
 fn vml(pict: Node, cx: &Cx, in_cell: bool) -> Option<Shape> {
     let el = pict.children().find(|c| is_vml_shape(*c))?;
     let st = Css::parse(el.attribute("style").unwrap_or(""));
     let (mut w, mut h) = (st.pt("width").unwrap_or(0.0), st.pt("height").unwrap_or(0.0));
-    let (mut x, mut y) = (st.pt("margin-left").or(st.pt("left")).unwrap_or(0.0), st.pt("margin-top").or(st.pt("top")).unwrap_or(0.0));
+    let (mut x, mut y) = vml_corner(&st);
     let mut parts = Vec::new();
     if local(el) == "group" {
         vml_group(el, Tf::ID, [0.0, 0.0, w, h], cx, &mut parts, 0);
@@ -768,38 +844,7 @@ fn vml(pict: Node, cx: &Cx, in_cell: bool) -> Option<Shape> {
     if parts.is_empty() || (w <= 0.0 && h <= 0.0) {
         return None;
     }
-    let mut s = Shape { w, h, wrap: "inline", parts, ..Default::default() };
-    if !st.get("position").is_some_and(|p| p.eq_ignore_ascii_case("absolute")) {
-        return Some(s);
-    }
-    s.z = st.get("z-index").and_then(|z| z.parse().ok()).unwrap_or(0);
-    let wrap = el.children().find(|c| c.is_element() && local(*c) == "wrap");
-    s.wrap = match wrap.and_then(|w| w.attribute("type")) {
-        Some("square" | "tight" | "through") => "square",
-        Some("topAndBottom") => "topAndBottom",
-        _ if s.z < 0 => "behind",
-        _ => "front",
-    };
-    let rel = |v: Option<&str>| match v.map(str::to_ascii_lowercase).as_deref() {
-        Some("page") => "page",
-        Some("margin") => "margin",
-        Some("left-margin-area" | "inner-margin-area") => "leftMargin",
-        Some("right-margin-area" | "outer-margin-area") => "rightMargin",
-        Some("top-margin-area") => "topMargin",
-        Some("bottom-margin-area") => "bottomMargin",
-        _ => "paragraph",
-    };
-    let (hf, vf) = (rel(st.get("mso-position-horizontal-relative")), rel(st.get("mso-position-vertical-relative")));
-    let hp = match st.get("mso-position-horizontal") {
-        Some(a @ ("left" | "center" | "right" | "inside" | "outside")) => Pos::Align(a),
-        _ => Pos::Offset(x),
-    };
-    let vp = match st.get("mso-position-vertical") {
-        Some(a @ ("top" | "center" | "bottom" | "inside" | "outside")) => Pos::Align(a),
-        _ => Pos::Offset(y),
-    };
-    place(&mut s, if hf == "paragraph" { "column" } else { hf }, hp, vf, vp, cx, in_cell);
-    Some(s)
+    Some(Shape::at(Anchor::vml(el, &st, (x, y)), (w, h), parts, cx, in_cell))
 }
 
 /// Bouts d'un `v:line` (`from="9pt,10.9pt" to="153pt,10.9pt"`).
@@ -1032,17 +1077,17 @@ pub type Pictures = std::collections::HashMap<String, (Vec<u8>, &'static str)>;
 
 /// La figure d'un paragraphe qui ne contient qu'elle : son segment et sa
 /// place, en points, dans le repère des dessins du paragraphe (bord gauche
-/// de la colonne, haut du texte). Les zones de texte qu'un auteur pose sur
-/// un schéma sont ancrées à ce paragraphe : c'est sur cette figure qu'elles
-/// se dessinent. `None` : paragraphe de cellule, texte ou autre figure à
-/// côté, on ne sait pas où elle tombe.
+/// de la colonne, haut du paragraphe). Les zones de texte qu'un auteur pose
+/// sur un schéma sont ancrées à ce paragraphe : c'est sur cette figure
+/// qu'elles se dessinent. `None` : paragraphe de cellule, texte ou autre
+/// figure à côté, on ne sait pas où elle tombe.
 pub fn lone_figure(para: &crate::model::Para, page: Option<&Page>) -> Option<(usize, [f32; 4])> {
     if para.cell.is_some() {
         return None;
     }
     let mut found = None;
     for (i, s) in para.segments.iter().enumerate() {
-        if matches!(s.rev, Some("del" | "moveFrom")) {
+        if matches!(s.rev, Some("del" | "moveFrom")) || s.float.is_some() {
             continue;
         }
         if s.media.is_some() {
@@ -1068,7 +1113,7 @@ pub fn lone_figure(para: &crate::model::Para, page: Option<&Page>) -> Option<(us
         (Some("center" | "right"), None) => return None,
         _ => left + para.look.first.unwrap_or(0.0),
     };
-    Some((i, [x, 0.0, w, h]))
+    Some((i, [x, para.look.before.unwrap_or(0.0), w, h]))
 }
 
 fn esc(s: &str) -> String {

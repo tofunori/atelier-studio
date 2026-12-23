@@ -3,6 +3,7 @@
 //! densité, sans dépasser la place qu'elle a ([`crate::place`]).
 
 use crate::edit;
+use crate::float::{flat, like, settle, unframe};
 use crate::layout::{page_of, twips};
 use crate::model::{Sheet, flush_tables};
 use crate::moving::attr_edit;
@@ -10,7 +11,7 @@ use crate::objects::{EMU_PX, max_docpr, nth_figure, picture_run, sniff};
 use crate::place::{Held, Kind, Load, Place, Seat, Shift, lay, lost};
 use crate::story::{local_index, parse_ref};
 use crate::tables::Frame;
-use crate::walk;
+use crate::walk::{self, Media};
 use crate::xml::{self, is_w, w_attr, w_child, w_in};
 use crate::{DOCUMENT, Docx, DocxError, Result, Signature, err};
 use base64::Engine as _;
@@ -23,7 +24,7 @@ use std::sync::Arc;
 /// Points → EMU.
 pub(crate) const EMU_PT: f32 = 12_700.0;
 /// Plus haute que cela, en points, une image ne tient pas dans une ligne.
-const TALL: f32 = 36.0;
+pub(crate) const TALL: f32 = 36.0;
 /// Ce que laisse sous elle l'image la plus haute, pour sa légende, en points.
 const CAPTION: f32 = 48.0;
 
@@ -206,7 +207,12 @@ pub fn insert_all(docx: &mut Docx, paragraph: &str, at: usize, place: Place, pic
 pub fn replace(docx: &mut Docx, paragraph: &str, index: usize, picture: &Picture, tracked: bool, sig: &Signature) -> Result<Added> {
     let (at, old) = nth_figure(docx, paragraph, index)?;
     let picture = Picture { alt: if picture.alt.is_empty() { old.descr.clone() } else { picture.alt.clone() }, ..picture.clone() };
-    let (run, id, _) = write(docx, paragraph, &picture, (old.cx > 0).then_some((old.cx as f32 / EMU_PT, old.cy as f32 / EMU_PT)))?;
+    let (mut run, id, _) = write(docx, paragraph, &picture, (old.cx > 0).then_some((old.cx as f32 / EMU_PT, old.cy as f32 / EMU_PT)))?;
+    if old.floats {
+        let (_, src) = docx.story_src(paragraph)?;
+        let doc = xml::parse(&src)?;
+        run = doc.get_node(old.node).map_or(Ok(run.clone()), |old| like(&src, old, &run))?;
+    }
     let changes = edit::replace_raw(docx, paragraph, at, at + 1, &run, tracked, sig)?.changes;
     Ok(Added { id, seat: Seat { paragraph: paragraph.to_string(), index, at, changes, own: false } })
 }
@@ -230,24 +236,40 @@ fn write(docx: &mut Docx, paragraph: &str, picture: &Picture, old: Option<(f32, 
 
 // ------------------------------------------------------ déplacement
 
-/// Porte la `index`-ième image du paragraphe à un autre endroit du même texte.
+/// Porte la `index`-ième image du paragraphe à un autre endroit du même texte,
+/// parmi les mots ou entre deux paragraphes. Une image que le texte entourait
+/// revient ainsi dans son fil.
 pub fn shift(docx: &mut Docx, paragraph: &str, index: usize, to: &Shift, tracked: bool, sig: &Signature) -> Result<Value> {
     let (at, media) = nth_figure(docx, paragraph, index)?;
-    let (_, src) = docx.story_src(paragraph)?;
+    let held = Held { paragraph, index, at, len: 1 };
+    let seat = if media.floats && !to.copy {
+        Some(settle(docx, paragraph, index, Some(to), sig)?)
+    } else {
+        // Sa légende ne reste pas seule dans leur cadre.
+        let tracked = (to.copy || !unframe(docx, paragraph)?) && tracked;
+        pull(docx, &held, &media, to, tracked, sig)?
+    };
+    Ok(held.tell(seat))
+}
+
+/// Tire l'image `held` jusqu'à `to`. `None` : elle y est déjà.
+pub(crate) fn pull(docx: &mut Docx, held: &Held, media: &Media, to: &Shift, tracked: bool, sig: &Signature) -> Result<Option<Seat>> {
+    let (_, src) = docx.story_src(held.paragraph)?;
     let doc = xml::parse(&src)?;
-    let run = doc.descendants().find(|n| n.range() == media.at).and_then(|n| n.ancestors().find(|a| is_w(*a, "r"))).ok_or_else(|| DocxError("figure introuvable dans le document".into()))?;
+    let run = doc.get_node(media.node).and_then(|n| n.ancestors().find(|a| is_w(*a, "r"))).ok_or_else(|| DocxError("figure introuvable dans le document".into()))?;
+    let line = xml::under_root(&xml::open_tag(&src, doc.root_element()), &flat(&src, run)?);
+    let doc = xml::parse(&line)?;
     // Chaque dessin a son numéro.
     let mut next = max_docpr(docx)?;
     let mut edits = Vec::new();
-    for n in run.descendants().filter(|n| n.tag_name().name() == "docPr") {
+    for n in doc.descendants().filter(|n| n.tag_name().name() == "docPr") {
         next += 1;
-        edits.extend(attr_edit(&src, n, "id", &next.to_string()).map(|(r, v)| (r.start - run.range().start..r.end - run.range().start, v)));
+        edits.extend(attr_edit(&line, n, "id", &next.to_string()));
     }
-    let moved = xml::splice(&src[run.range()], edits)?;
-    drop(doc);
-    let held = Held { paragraph, index, at, len: 1 };
-    let seat = held.shift(docx, to, &load(&moved, media.cy as f32 / EMU_PT > TALL), tracked, sig)?;
-    Ok(held.tell(seat))
+    let moved = xml::splice(&line, edits)?;
+    let doc = xml::parse(&moved)?;
+    let run = doc.root_element().first_element_child().map_or(0..0, |r| r.range());
+    held.shift(docx, to, &load(&moved[run], media.cy as f32 / EMU_PT > TALL), tracked, sig)
 }
 
 #[cfg(test)]

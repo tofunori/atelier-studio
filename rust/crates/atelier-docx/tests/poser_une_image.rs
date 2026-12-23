@@ -8,25 +8,9 @@ use atelier_docx::history;
 use atelier_docx::model::Para;
 use atelier_docx::session::{Session, apply_delta};
 use atelier_docx::{Docx, picture};
-use base64::Engine as _;
 use common::pose::*;
 use common::*;
 use serde_json::{Value, json};
-
-/// PNG minimal (en-tête seulement) de `w` × `h` px : 96 par pouce.
-fn png(w: u32, h: u32) -> Vec<u8> {
-    [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &w.to_be_bytes(), &h.to_be_bytes(), &[8, 6, 0, 0, 0]].concat()
-}
-
-/// La même, telle que le panneau l'envoie.
-fn data(w: u32, h: u32) -> String {
-    base64::engine::general_purpose::STANDARD.encode(png(w, h))
-}
-
-/// Texte de chaque paragraphe (« ▣ » pour une image).
-fn texts(d: &mut Docx) -> Vec<String> {
-    d.model().unwrap().paragraphs.iter().map(|p| p.text.replace('\u{FFFC}', "▣")).collect()
-}
 
 /// Taille, en pixels, de la première image du paragraphe.
 fn size(p: &Para) -> (u32, u32) {

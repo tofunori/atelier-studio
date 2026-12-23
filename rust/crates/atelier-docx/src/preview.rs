@@ -116,6 +116,7 @@ fn estimate(para: &Para, width: f32) -> f32 {
     let images: f32 = para
         .segments
         .iter()
+        .filter(|s| s.float.as_ref().is_none_or(|f| f.wrap == "topAndBottom"))
         .filter_map(|s| s.media.as_ref().and(s.height))
         .map(|h| h as f32 * 0.75)
         .sum();
@@ -149,6 +150,7 @@ mod tests {
             look: Look::default(),
             shapes: vec![],
             figure: None,
+            frame: None,
         }
     }
 
