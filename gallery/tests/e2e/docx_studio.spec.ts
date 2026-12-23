@@ -1927,23 +1927,26 @@ test('docx: un clic dans le pied compte, même si la page se remet à jour penda
 test('docx: au zoom, seule la page change de taille, la marge de revue reste en place', async ({page, project}) => {
   await page.setViewportSize({width: 1400, height: 900});
   await open(page, project);
-  const cards = page.locator('#cards');
-  await expect(cards).toBeVisible();
-  const box = async () => (await cards.boundingBox())!;
+  await expect(page.locator('#cards')).toBeVisible();
+  // Largeur de la marge et écart au bord droit. La page dézoomée peut tenir
+  // entière : la barre de défilement s'en va et rend ses 6 px.
+  const margin = () => page.evaluate(() => {
+    const scroll = document.getElementById('scroll')!;
+    const cards = document.getElementById('cards')!.getBoundingClientRect();
+    return {width: Math.round(cards.width), right: Math.round(scroll.getBoundingClientRect().left + scroll.clientWidth - cards.right)};
+  });
   const pageWidth = () => page.locator('#paper').evaluate((el) => el.getBoundingClientRect().width);
   await page.keyboard.press('ControlOrMeta+0');
   await page.locator('#foot [data-z="out"]').click();
-  const before = await box();
+  const before = await margin();
+  expect(before.right).toBe(24);
   const w0 = await pageWidth();
   for (let i = 0; i < 3; i++) await page.locator('#foot [data-z="out"]').click();
   await expect.poll(pageWidth).toBeLessThan(w0 * 0.8);
-  const after = await box();
-  // La marge garde sa largeur et sa place : le dézoom ne la fait pas grandir.
-  expect(after.width).toBeCloseTo(before.width, 0);
-  expect(after.x).toBeCloseTo(before.x, 0);
-  // Et elle reste collée au bord droit du panneau.
-  const right = await page.locator('#scroll').evaluate((el) => el.getBoundingClientRect().left + el.clientWidth);
-  expect(right - (after.x + after.width)).toBeCloseTo(24, 0);
+  // Le dézoom ne la fait ni grandir ni bouger, pendant le geste et une fois la page posée.
+  expect(await margin()).toEqual(before);
+  await expect(page.locator('body')).not.toHaveClass(/stretching/);
+  await expect.poll(margin).toEqual(before);
 });
 
 test('docx: le bouton Commentaires ferme la marge, le choix tient au rechargement, et faute d\'app la rouvre par-dessus la page', async ({page, project}) => {
