@@ -453,6 +453,20 @@ body.v-original .chip.eq:hover{background:none}
 .chip.fig img{display:block;max-width:100%;height:auto}
 .chip.fig.del img{opacity:.4;outline:2px solid var(--rev-color);outline-offset:2px}
 .chip.fig.ins img{outline:2px solid var(--rev-color);outline-offset:2px}
+/* Hors du fil du texte, les mots autour (docx_wrap.ts). `--y` : la hauteur que dit le document, depuis le haut du paragraphe ; `--h` : ce dont ses lettres y sont plus basses que dans Word ; `--g` : ce que les intervalles entre les feuilles y ajoutent. `.d-fr` : une figure et sa légende, à côté du paragraphe qui les suit ; `.d-ex` : la place qu'un objet garde sur un bord ; `.d-pad` : celle qu'il garde au milieu d'une ligne. */
+.chip.fig.fl{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--g,0px));z-index:1;max-width:none}
+.chip.fig.fl img{max-width:none}
+.chip.fig.fl.bh{z-index:-1}
+.d-fr{position:relative;z-index:1;height:0}
+.d-fb{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--g,0px));width:max-content;max-width:100%}
+.d-ex{pointer-events:none;user-select:none;-webkit-user-select:none}
+.d-pad{display:inline-block;height:0;text-indent:0;pointer-events:none;user-select:none;-webkit-user-select:none}
+.d-pad.d-end{display:inline}
+.d-pad.d-end::before{content:"\A";white-space:pre}
+.d-pad.d-wash:not(.d-end){position:relative}
+.d-pad.d-wash:not(.d-end)::before{content:"";position:absolute;inset:-.95em 0 -.28em;background:var(--wash,var(--paper-bg))}
+.d-raw{white-space:pre!important;text-align:left!important}
+.d-p.d-in{text-indent:var(--in)!important}
 body.v-final .chip.fig img,body.v-original .chip.fig img{opacity:1;outline:0}
 /* En-têtes, pieds et notes : en retrait de couleur, comme dans Word. */
 .d-zone{font-size:12px;line-height:1.5;color:var(--text-muted)}

@@ -6,6 +6,7 @@ declare global {
   var AtelierCsv: import('./csv_table').AtelierCsvApi;
   var AtelierDocxCaret: import('./docx_caret').DocxCaretApi;
   var AtelierDocxMarks: import('./docx_marks').DocxMarksApi;
+  var AtelierDocxWrap: import('./docx_wrap').DocxWrapApi;
   var AtelierDocxModel: import('./docx_model').DocxModelApi;
   var AtelierDocxPages: import('./docx_pages').DocxPagesApi;
   var AtelierDocxTables: import('./docx_tables').DocxTablesApi;

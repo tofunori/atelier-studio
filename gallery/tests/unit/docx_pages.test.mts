@@ -274,6 +274,38 @@ test("sur des documents tirés au hasard, chaque ligne tient dans sa feuille et 
   }
 });
 
+test("une image et les lignes qui la longent changent de feuille ensemble", () => {
+  // 28 lignes, puis un paragraphe dont une image tient les lignes 2 à 6.
+  const beside = {line: 2, top: 48, bottom: 168};
+  assert.deepEqual(cutsOf(run([{n: 28}, {n: 12}])), [[1, 5]], "sans image, la feuille se remplit");
+  const r = run([{n: 28}, {n: 12, hold: [beside]}]);
+  assert.deepEqual(cutsOf(r), [[1, 2]]);
+  assert.equal(placed(r)[1][2][0], TOP(1) + 2);
+  // Seule une ligne resterait au-dessus d'elle : le paragraphe part entier.
+  assert.deepEqual(cutsOf(run([{n: 28}, {n: 12, hold: [{line: 1, top: 24, bottom: 168}]}])), [[1, 0]]);
+  // Elle tient sur la feuille : rien ne change.
+  assert.deepEqual(cutsOf(run([{n: 20}, {n: 20, hold: [beside]}])), [[1, 13]]);
+});
+
+test("l'image commence en haut de la feuille, même plus haute que sa ligne", () => {
+  const r = run([{n: 28}, {n: 12, hold: [{line: 2, top: 41, bottom: 168}]}]);
+  assert.deepEqual(cutsOf(r), [[1, 2]]);
+  assert.equal(placed(r)[1][2][0] - 2 - 7, TOP(1));
+});
+
+test("une image retient aussi les paragraphes suivants qu'elle longe", () => {
+  assert.deepEqual(cutsOf(run([{n: 26}, {n: 3}, {n: 3}, {n: 3}])), [[3, 0]]);
+  assert.deepEqual(cutsOf(run([{n: 26}, {n: 3, hold: [{line: 0, top: 0, bottom: 200}]}, {n: 3}, {n: 3}])), [[1, 0]]);
+  // Plus haute qu'une feuille, elle ne retient rien : le texte continuerait sans fin.
+  assert.deepEqual(cutsOf(run([{n: 26}, {n: 3, hold: [{line: 0, top: 0, bottom: 900}]}, {n: 3}, {n: 3}])), [[3, 0]]);
+});
+
+test("en haut d'une feuille, l'espace avant où se tient une image reste", () => {
+  const top = (r: ReturnType<typeof run>) => r.blocks[1].y + r.shift[1];
+  assert.equal(top(run([{n: 33}, {n: 4, before: 40}])), TOP(1) - 40);
+  assert.equal(top(run([{n: 33}, {n: 4, before: 40, hold: [{line: 0, top: 10, bottom: 100}]}])), TOP(1) - 10);
+});
+
 test("un manuscrit de 10 000 paragraphes se coupe en quelques millisecondes", () => {
   const {blocks, end} = flow(anyDocument(9, 10_000));
   cut(blocks, SHEET, end);

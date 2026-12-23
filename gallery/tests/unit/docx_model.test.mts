@@ -123,6 +123,23 @@ test("une figure déplacée part d'un endroit et arrive à l'autre, sans toucher
   assert.deepEqual(h, [{from: 1, to: 2, at: 1, end: 1, shape: false}, {from: 6, to: 6, at: 5, end: 6, shape: false}]);
 });
 
+test("une figure et sa légende à côté du texte ne font qu'un bloc", () => {
+  const frame = {wrap: "square", x: 0, y: 12, align: "left"};
+  const P = list(["Un.", {text: "FIG", frame}, {text: "Figure 1.", frame}, "Deux.", "Trois."]);
+  const typed = reread(P);
+  typed[2].text = "Figure 1. Un lac.";
+  assert.deepEqual(hunks(P, typed), [{from: 1, to: 3, at: 1, end: 3, shape: true}]);
+  // Changée de côté, elle se redessine entière ; le texte autour, non.
+  const moved = reread(P);
+  moved[1].frame = moved[2].frame = {...frame, align: "right"};
+  assert.deepEqual(hunks(P, moved), [{from: 1, to: 3, at: 1, end: 3, shape: false}]);
+  // Deux figures qui se suivent restent deux.
+  const two = list(["Un.", {text: "FIG", frame}, {text: "FIG", frame: {...frame, y: 40}}, "Deux."]);
+  const one = reread(two);
+  one[2].text = "AUTRE";
+  assert.deepEqual(hunks(two, one), [{from: 2, to: 3, at: 2, end: 3, shape: true}]);
+});
+
 test("des paragraphes vides en nombre ne ralentissent ni ne trompent", () => {
   const P = list(Array.from({length: 4000}, (_, i) => (i % 3 ? "" : `Texte ${i}`)));
   const N = reread(P.filter((_, i) => i !== 10 && i !== 3000).map((p, i) => ({...p, id: `p${i}`})));

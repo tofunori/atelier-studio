@@ -32,6 +32,8 @@
 
 
 
+
+
 /** Les paragraphes du corps au rang `from` et après ont avancé de `by`, et leurs tableaux de `tables`. */
 
 /** Les paragraphes [from, to) deviennent [at, end). `shape` : même découpage
@@ -152,14 +154,18 @@ function createDocxModelApi() {
   }
 
   // ---- ce qui a changé
-  /** Rang où commence chaque bloc : un paragraphe, ou un tableau entier ; puis la fin. */
+  /** Le cadre d'une figure posée à côté du texte ; vide : le paragraphe suit les autres. */
+  const frameOf = (p          ) => (p.frame && !p.cell ? JSON.stringify(p.frame) : "");
+  /** Rang où commence chaque bloc : un paragraphe, un tableau entier, ou une
+   *  figure et sa légende à côté du texte ; puis la fin. */
   function blockStarts(list                     , end        )           {
     const out           = [];
-    let table = -1;
+    let table = -1, frame = "";
     for (let k = 0; k < end; k++) {
-      const c = list[k].cell;
-      if (!c || c[0] !== table) out.push(k);
+      const c = list[k].cell, f = frameOf(list[k]);
+      if (c ? c[0] !== table : !f || f !== frame) out.push(k);
       table = c ? c[0] : -1;
+      frame = f;
     }
     out.push(end);
     return out;
@@ -194,6 +200,7 @@ function createDocxModelApi() {
       for (let k = 0; k < len; k++) {
         const c = P[p + k].cell, e = N[n + k].cell;
         if (!c !== !e || (c && e && (c[1] !== e[1] || c[2] !== e[2]))) return false;
+        if (frameOf(P[p + k]) !== frameOf(N[n + k])) return false;
         // Une rangée se cache quand tout y est caché : redessinée avec son tableau.
         if (c && (P[p + k].no_read !== N[n + k].no_read || P[p + k].no_original !== N[n + k].no_original)) return false;
       }
@@ -279,5 +286,5 @@ function createDocxModelApi() {
     return a && !/[ivx]/i.test(a[2]) ? a[1] + String.fromCharCode(a[2].charCodeAt(0) + 1) + a[3] : "";
   }
 
-  return { applyDelta, movedRef, movedPara, inStory, rootOf, same, hunks, nextLabel };
+  return { applyDelta, movedRef, movedPara, inStory, rootOf, same, hunks, frameOf, nextLabel };
 }

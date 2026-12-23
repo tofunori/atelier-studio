@@ -8,7 +8,8 @@
 //
 // Règles de Word : veuves et orphelines, « garder avec le suivant », « lignes
 // solidaires », saut avant, sauts forcés, rangées jamais coupées, en-tête de
-// tableau répété, espace avant qui tombe en haut de feuille.
+// tableau répété, espace avant qui tombe en haut de feuille. Une image et les
+// lignes qui la longent changent de feuille ensemble.
 (function (root, factory) {
   "use strict";
   const api = factory();
@@ -48,6 +49,10 @@ export type DocxBlock = {
   forced?: number[];
   /** Saut forcé en fin de bloc : le suivant change de feuille. */
   tail?: boolean;
+  /** Objets que le texte contourne : la ligne où chacun commence, son haut et
+   *  le bas de ce qu'il tient à côté de lui, depuis le haut du bloc. Rien ne se
+   *  coupe entre les deux, même dans les blocs suivants. */
+  hold?: { line: number; top: number; bottom: number }[];
 };
 /** Feuille, en px : hauteur, intervalle entre deux feuilles, marges du haut et du bas. */
 export type DocxSheet = { height: number; gap: number; top: number; bottom: number };
@@ -89,6 +94,11 @@ function createDocxPagesApi() {
     let over = 0;
     let force = false;
     const topAt = (b: number) => blocks[b].y + shift[b];
+    /** Haut de la ligne `i`, ou de l'objet qui commence à côté d'elle s'il est plus haut. */
+    const topBy = (bl: DocxBlock, i: number, top: number) => (bl.hold || []).reduce((y, h) => (h.line === i ? Math.min(y, h.top) : y), top);
+    /** Bas de ce qui part avec la ligne `i` : elle, et l'objet qui commence là
+     *  avec les lignes qui le longent. Plus haut qu'une feuille, il ne la retient pas. */
+    const lowBy = (bl: DocxBlock, i: number) => (bl.hold || []).reduce((y, h) => (h.line === i && h.bottom - Math.min(h.top, bl.lines[2 * i]) <= room ? Math.max(y, h.bottom) : y), bl.lines[2 * i + 1]);
     const turn = (to: number) => { if (to > page) { page = to; over = 0; } };
     // Le bloc ouvre-t-il la feuille courante ?
     const opens = (b: number) => topAt(b) <= topOf(page) + over + 1;
@@ -101,7 +111,9 @@ function createDocxPagesApi() {
     const push = (b: number, free: boolean) => {
       const bl = blocks[b];
       over = free && bl.head && bl.head + bl.h <= room ? bl.head : 0;
-      const h = snap(topOf(page + 1) + over - (free ? bl.before : 0) - (bl.y - bl.lead + shift[b]));
+      // Un objet posé dans cet espace le garde : il sortirait de la feuille.
+      const before = free ? Math.max(0, Math.min(bl.before, topBy(bl, 0, Infinity))) : 0;
+      const h = snap(topOf(page + 1) + over - before - (bl.y - bl.lead + shift[b]));
       cuts.push(over ? { b, line: 0, h, head: over } : { b, line: 0, h });
       sum = shift[b] + h;
       shift[b] = sum;
@@ -156,7 +168,7 @@ function createDocxPagesApi() {
       let head = 0;
       let again = false;
       while (i < m) {
-        const top = bl.y + sum + lines[2 * i], bottom = bl.y + sum + lines[2 * i + 1];
+        const top = bl.y + sum + lines[2 * i], bottom = bl.y + sum + lowBy(bl, i);
         // On ne passe à la feuille suivante sans coupure qu'après une ligne plus
         // haute que la feuille, jamais par la seule grandeur d'un interligne.
         const on = i && bl.y + sum + lines[2 * i - 1] > bottomOf(page) + 0.5 ? pageAt(top) : page;
@@ -188,7 +200,7 @@ function createDocxPagesApi() {
         if (at <= head && !must) { i++; continue; }
         const lt = lines[2 * at], lb = lines[2 * at + 1];
         const lead = Math.max(0, ((bl.lh || lb - lt) - (lb - lt)) / 2);
-        const h = snap(topOf(page + 1) + lead - (bl.y + sum + lt));
+        const h = snap(topOf(page + 1) - (bl.y + sum + topBy(bl, at, lt - lead)));
         cuts.push({ b, line: at, h });
         sum += h;
         page++;
