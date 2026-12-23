@@ -75,7 +75,7 @@ fn id_marche_pour_la_mise_en_forme_le_commentaire_et_l_ajout_de_paragraphe() {
     let (i, pid) = find(&mut d, "retenu ici");
     let r = format!("id:{pid}");
     apply(&mut d, &op(json!({"op": "format_range", "paragraph": r, "start": 0, "end": 3, "props": {"b": true}})), true, &t).unwrap();
-    assert!(d.model().unwrap().paragraphs[i].segments.iter().any(|s| s.b));
+    assert!(d.model().unwrap().paragraphs[i].segments.iter().any(|s| s.b == Some(true)));
     apply(&mut d, &op(json!({"op": "comment_range", "paragraph": r, "start": 0, "end": 3, "text": "Vu."})), true, &t).unwrap();
     assert!(d.model().unwrap().comments.iter().any(|c| c.text == "Vu."));
     let n = d.model().unwrap().paragraphs.len();

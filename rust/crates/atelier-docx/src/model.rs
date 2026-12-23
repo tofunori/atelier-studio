@@ -121,10 +121,13 @@ pub struct Segment {
     pub no_original: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub editable: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub b: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub i: bool,
+    /// Gras et italique : absent, comme le paragraphe (`Para::look`) ; faux,
+    /// ils sont retirés là où le paragraphe les donne.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub i: Option<bool>,
+    /// Souligné, y compris par un style.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub u: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -141,6 +144,10 @@ pub struct Segment {
     /// Surlignage de Word (`yellow`, `green`…).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// Couleur du texte, `RRGGBB` ; `auto` : l'encre ordinaire dans un
+    /// paragraphe en couleur. Absent : celle du paragraphe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<u32>,
     /// Appel de note : numéro affiché.
@@ -281,34 +288,49 @@ pub(crate) fn heading_levels(styles_xml: Option<&str>) -> HashMap<String, u8> {
     out
 }
 
-/// Un segment sans texte dans cette mise en forme, style de caractère compris.
-fn plain_seg(fmt: Fmt, styles: &Styles) -> Segment {
-    let Fmt { b, i, u, strike, sup, sub, font, size, highlight, style } = fmt;
-    let mut seg = Segment { kind: "text", b, i, u, strike, sup, sub, font, size: size.map(|s| s as f32 / 2.0), highlight, ..Segment::default() };
-    if let Some(cs) = style.as_deref().map(|id| styles.character(id)) {
-        seg.b |= cs.b == Some(true);
-        seg.i |= cs.i == Some(true);
-        seg.size = seg.size.or(cs.size);
-        seg.font = seg.font.or(cs.font);
+/// Un segment sans texte dans cette mise en forme, style de caractère
+/// compris, dans un paragraphe qui a l'apparence `look`.
+pub(crate) fn plain_seg(fmt: Fmt, look: &Look, styles: &Styles) -> Segment {
+    let Fmt { b, i, u, strike, sup, sub, font, size, highlight, color, style } = fmt;
+    let own = style.as_deref().map(|id| styles.character(id)).unwrap_or_default();
+    let given = styles.given(look, &own);
+    // Dit par le passage lui-même, ou retiré à ce que donne le paragraphe.
+    let says = |direct: Option<bool>, own: Option<bool>, given: Option<bool>, para: Option<bool>| {
+        let on = direct.unwrap_or(given == Some(true));
+        (if on { direct.or(own).is_some() } else { para == Some(true) }).then_some(on)
+    };
+    Segment {
+        kind: "text",
+        b: says(b, own.b, given.b, look.b),
+        i: says(i, own.i, given.i, look.i),
+        u: u.or(given.u) == Some(true),
+        strike,
+        sup,
+        sub,
+        font: font.or(own.font),
+        size: size.map(|s| s as f32 / 2.0).or(own.size),
+        highlight,
+        color: color.or(own.color).filter(|c| c != "auto" || look.color.is_some()),
+        ..Segment::default()
     }
-    seg
 }
 
 /// La marque de paragraphe, si sa mise en forme n'est pas celle du dernier
 /// texte (sans suppressions).
-fn mark_of(ppr: Option<roxmltree::Node>, segments: &[Segment], styles: &Styles) -> Option<Segment> {
-    let mark = plain_seg(walk::fmt_of(ppr.and_then(|n| w_child(n, "rPr"))), styles);
+fn mark_of(ppr: Option<roxmltree::Node>, segments: &[Segment], look: &Look, styles: &Styles) -> Option<Segment> {
+    let mark = plain_seg(walk::fmt_of(ppr.and_then(|n| w_child(n, "rPr"))), look, styles);
     let end = segments.iter().rfind(|s| s.kind == "text" && !matches!(s.rev, Some("del" | "moveFrom")));
     let same = match end {
         Some(s) => {
-            (s.b, s.i, s.u, s.strike, s.sup, s.sub) == (mark.b, mark.i, mark.u, mark.strike, mark.sup, mark.sub) && s.font == mark.font && s.size == mark.size && s.highlight == mark.highlight
+            (s.b, s.i, s.u, s.strike, s.sup, s.sub) == (mark.b, mark.i, mark.u, mark.strike, mark.sup, mark.sub)
+                && s.font == mark.font && s.size == mark.size && s.highlight == mark.highlight && s.color == mark.color
         }
-        None => mark == Segment { kind: "text", ..Segment::default() },
+        None => mark == Segment { kind: "text", u: look.u, ..Segment::default() },
     };
     (!same).then_some(mark)
 }
 
-fn seg_of(p: &walk::Piece, styles: &Styles) -> Segment {
+fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles) -> Segment {
     let (kind, label) = match &p.kind {
         Kind::Text => ("text", None),
         Kind::Tab => ("tab", None),
@@ -335,7 +357,7 @@ fn seg_of(p: &walk::Piece, styles: &Styles) -> Segment {
         chart: p.media.as_ref().is_some_and(|m| m.chart),
         latex: p.math.clone(),
         display: p.math_display,
-        ..plain_seg(p.fmt.clone(), styles)
+        ..plain_seg(p.fmt.clone(), look, styles)
     }
 }
 
@@ -363,6 +385,10 @@ impl Sheet {
             offered,
             next,
         }
+    }
+
+    pub(crate) fn styles(&self) -> &Styles {
+        &self.styles
     }
 
     pub(crate) fn offered(&self) -> &[StyleInfo] {
@@ -464,6 +490,7 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
         // Avant ses zones de texte : elles comptent après lui.
         let num = draw.number(p);
         let inline = walk::inline(src, p, &mut state);
+        let look = styles.paragraph(p);
         let ppr = w_child(p, "pPr");
         let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);
         let heading = style.as_ref().and_then(|s| sheet.levels.get(s).copied()).or_else(|| {
@@ -507,7 +534,7 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
                     acc.quotes.entry(*c).or_default().push_str(&piece.text);
                 }
             }
-            let seg = seg_of(piece, styles);
+            let seg = seg_of(piece, &look, styles);
             let cut = drawn.iter().any(|(s, at, own)| *at == pi && !own && !s.floats());
             match segments.last_mut() {
                 Some(last) if !cut && last.kind == "text" && seg.kind == "text" && Segment { text: String::new(), ..last.clone() } == Segment { text: String::new(), ..seg.clone() } => {
@@ -546,9 +573,9 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
             no_original: no_original[index],
             mark_change,
             text,
-            mark: mark_of(ppr, &segments, styles),
+            mark: mark_of(ppr, &segments, &look, styles),
             segments,
-            look: styles.paragraph(p),
+            look,
             shapes,
             figure: None,
         });

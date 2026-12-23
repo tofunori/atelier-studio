@@ -68,6 +68,10 @@ pub struct Look {
     /// Pas d'espace entre paragraphes du même style.
     #[serde(skip)]
     pub contextual: bool,
+    /// Souligné par le style : chaque segment le dit lui-même (`Segment::u`),
+    /// un trait posé sur tout le bloc ne se retirerait plus par endroits.
+    #[serde(skip)]
+    pub u: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -100,9 +104,11 @@ enum Line {
 pub(crate) struct Run {
     pub b: Option<bool>,
     pub i: Option<bool>,
+    pub u: Option<bool>,
     pub caps: Option<bool>,
     pub size: Option<f32>,
     pub font: Option<String>,
+    /// `RRGGBB`, ou `auto` : l'encre ordinaire, qui efface une couleur reçue.
     pub color: Option<String>,
 }
 
@@ -111,7 +117,12 @@ impl Run {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
-        take!(b, i, caps, size, font, color);
+        take!(b, i, u, caps, size, font, color);
+    }
+
+    /// La couleur, sauf l'encre ordinaire.
+    pub(crate) fn ink(&self) -> Option<String> {
+        self.color.clone().filter(|c| c != "auto")
     }
 }
 
@@ -154,7 +165,8 @@ impl Partial {
             caps: self.run.caps,
             size: self.run.size,
             font: self.run.font.clone(),
-            color: self.run.color.clone(),
+            color: self.run.ink(),
+            u: self.run.u == Some(true),
             no_ln: self.no_ln.unwrap_or(false),
             keep_next: self.keep_next.unwrap_or(false),
             keep_lines: self.keep_lines.unwrap_or(false),
@@ -180,8 +192,15 @@ pub(crate) fn indents(ppr: Node) -> [Option<f32>; 3] {
     ]
 }
 
-fn on(n: Option<Node>) -> Option<bool> {
+/// Une propriété à bascule : mise, retirée (`w:val="0"`), ou absente.
+pub(crate) fn on(n: Option<Node>) -> Option<bool> {
     n.map(|n| !matches!(w_attr(n, "val"), Some("0" | "false" | "off" | "none")))
+}
+
+/// Couleur directe d'un `w:rPr` : `RRGGBB`, ou `auto`.
+pub(crate) fn color_of(rpr: Node) -> Option<String> {
+    let v = w_attr(w_child(rpr, "color")?, "val")?;
+    if v == "auto" { Some(v.into()) } else { (v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit())).then(|| v.to_ascii_uppercase()) }
 }
 
 /// Polices du thème (`minorHAnsi`, `majorHAnsi`).
@@ -202,10 +221,11 @@ fn run_of(rpr: Option<Node>, theme: &Theme) -> Run {
     Run {
         b: on(w_child(r, "b")),
         i: on(w_child(r, "i")),
+        u: on(w_child(r, "u")),
         caps: on(w_child(r, "caps")),
         size: w_child(r, "sz").and_then(|n| w_attr(n, "val")).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 2.0),
         font,
-        color: w_child(r, "color").and_then(|n| w_attr(n, "val")).filter(|v| *v != "auto" && v.len() == 6).map(str::to_string),
+        color: color_of(r),
     }
 }
 
@@ -445,6 +465,26 @@ impl Styles {
     /// Mise en forme d'un style de caractère (`w:rStyle`).
     pub(crate) fn character(&self, id: &str) -> Run {
         self.chain(id, false).run
+    }
+
+    /// Ce qu'un passage reçoit de son paragraphe (`look`) et de son style de
+    /// caractère (`own`), avant toute mise en forme directe. Gras et italique
+    /// basculent, comme chez Word : « Accentuation » dans un titre en italique
+    /// se lit droit.
+    pub(crate) fn given(&self, look: &Look, own: &Run) -> Run {
+        let flip = |para: Option<bool>, own: Option<bool>, always: Option<bool>| match own {
+            Some(true) => Some(para != Some(true) || always == Some(true)),
+            _ => para,
+        };
+        Run {
+            b: flip(look.b, own.b, self.defaults.run.b),
+            i: flip(look.i, own.i, self.defaults.run.i),
+            u: own.u.or(Some(look.u)),
+            caps: own.caps.or(look.caps),
+            size: own.size.or(look.size),
+            font: own.font.clone().or_else(|| look.font.clone()),
+            color: own.color.clone().or_else(|| look.color.clone()),
+        }
     }
 
     /// Police et taille des numéros de ligne.

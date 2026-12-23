@@ -4,7 +4,7 @@
 //! passage qui traverse une citation Zotero, une figure ou le suivi d'un
 //! autre auteur est refusé avec une explication.
 
-use crate::format::{RunProps, typed_rpr};
+use crate::format::{Ground, RunProps, typed_rpr};
 use crate::walk::{self, Inline, Kind, Piece, Tok};
 use crate::xml::{self, escape_attr, escape_text};
 use crate::{Docx, DocxError, Result, Signature, err};
@@ -28,12 +28,21 @@ pub(crate) struct Target {
     /// Balise ouvrante de la racine (espaces de noms) : pour relire le seul
     /// paragraphe retouché.
     pub root_open: String,
+    /// Ce que le paragraphe donne à son texte ; lu quand la frappe a sa
+    /// propre mise en forme.
+    pub ground: Option<Ground>,
+    node: roxmltree::NodeId,
 }
 
 /// La toute fin d'un paragraphe, après son texte barré.
 pub(crate) const END: usize = usize::MAX;
 
 impl Target {
+    /// Le paragraphe, dans le document d'où vient la cible.
+    pub(crate) fn node_in<'a, 'i>(&self, doc: &'a Document<'i>) -> Result<Node<'a, 'i>> {
+        doc.get_node(self.node).ok_or_else(|| crate::DocxError("paragraphe perdu".into()))
+    }
+
     /// Du texte barré, et rien d'autre, après la position `at` ?
     pub(crate) fn struck_after(&self, at: usize) -> bool {
         let last = self.inline.pieces.iter().zip(&self.spans).rfind(|(p, _)| !p.text.is_empty());
@@ -89,6 +98,8 @@ pub(crate) fn target_at(src: &str, p: Node, state: &mut walk::State) -> Target {
         p_inner_end: xml::inner_range(p).map(|r| r.end),
         mark_rpr: walk::mark_rpr(src, p),
         root_open: xml::open_tag(src, p.document().root_element()),
+        ground: None,
+        node: p.id(),
     }
 }
 
@@ -330,9 +341,13 @@ fn replace_at(docx: &mut Docx, paragraph: &str, start: usize, end: usize, fill: 
     let (story, src) = docx.story_src(paragraph)?;
     let doc = xml::parse(&src)?;
     xml::require_w_prefix(&doc)?;
-    let t = target(&src, &doc, paragraph)?;
+    let mut t = target(&src, &doc, paragraph)?;
     if start > end || end != END && end > t.text.chars().count() {
         return err(if start == end { "position au-delà de la fin du paragraphe" } else { "passage au-delà de la fin du paragraphe" });
+    }
+    if let Fill::Text(_, Some(props)) = fill {
+        props.check()?;
+        t.ground = Some(Ground::of(docx, t.node_in(&doc)?)?);
     }
     drop(doc);
     replace_span(docx, &story.part, &src, &t, start, end, fill, tracked, sig)
@@ -479,7 +494,7 @@ pub(crate) fn span_edits(src: &str, t: &Target, s: usize, e: usize, fill: Fill, 
     let plain_run = |rpr: &str| -> Result<String> {
         Ok(match fill {
             Fill::Raw(run) => run.to_string(),
-            Fill::Text(text, props) => run_xml("<w:r>", &typed_rpr(&t.root_open, rpr, props)?, &toks_of(text), false),
+            Fill::Text(text, props) => run_xml("<w:r>", &typed_rpr(&t.root_open, rpr, props, t.ground.as_ref())?, &toks_of(text), false),
         })
     };
     let new_run = |rpr: &str| -> Result<String> {

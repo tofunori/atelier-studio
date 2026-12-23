@@ -72,7 +72,7 @@ fn accepter_les_mineurs_ne_touche_ni_au_fond_ni_aux_nombres() {
     // Le paragraphe vide inséré est gardé, sans marque ; « MODIS » reste en italique.
     assert_eq!(m.paragraphs.len(), 6);
     assert!(m.paragraphs[4].mark_change.is_none());
-    assert!(m.paragraphs[2].segments.iter().any(|s| s.text == "MODIS" && s.i));
+    assert!(m.paragraphs[2].segments.iter().any(|s| s.text == "MODIS" && s.i == Some(true)));
     // Le tri suivant ne montre plus de mineurs.
     let t = triage::triage(&m);
     assert!(t.groups.iter().filter(|g| g.minor).all(|g| g.items.is_empty()));

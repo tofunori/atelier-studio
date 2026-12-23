@@ -458,8 +458,8 @@ impl Numbers {
                 i: run.i,
                 caps: run.caps,
                 size: run.size,
+                color: run.ink(),
                 font: run.font,
-                color: run.color,
             })
         });
         if ppr.is_some_and(|n| w_child(n, "sectPr").is_some()) {

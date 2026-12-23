@@ -44,9 +44,10 @@ impl RevKind {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fmt {
-    pub b: bool,
-    pub i: bool,
-    pub u: bool,
+    /// Gras, italique, souligné : mis, retirés (`w:val="0"`), ou non dits.
+    pub b: Option<bool>,
+    pub i: Option<bool>,
+    pub u: Option<bool>,
     pub strike: bool,
     pub sup: bool,
     pub sub: bool,
@@ -55,6 +56,8 @@ pub struct Fmt {
     pub size: Option<u32>,
     /// Surlignage de Word (`yellow`, `green`, `cyan`, `magenta`…).
     pub highlight: Option<String>,
+    /// Couleur `RRGGBB`, ou `auto`.
+    pub color: Option<String>,
     /// Style de caractère (`w:rStyle`).
     pub style: Option<String>,
 }
@@ -293,13 +296,12 @@ fn cells<'a, 'i>(tr: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
 pub fn fmt_of(rpr: Option<Node>) -> Fmt {
     let mut f = Fmt::default();
     let Some(rpr) = rpr else { return f };
-    let on = |name: &str| {
-        w_child(rpr, name).is_some_and(|n| !matches!(w_attr(n, "val"), Some("0" | "false" | "off" | "none")))
-    };
+    let on = |name: &str| crate::layout::on(w_child(rpr, name));
     f.b = on("b");
     f.i = on("i");
     f.u = on("u");
-    f.strike = on("strike") || on("dstrike");
+    f.strike = on("strike") == Some(true) || on("dstrike") == Some(true);
+    f.color = crate::layout::color_of(rpr);
     f.font = w_child(rpr, "rFonts").and_then(|n| w_attr(n, "ascii").or(w_attr(n, "hAnsi"))).map(str::to_string);
     f.style = w_child(rpr, "rStyle").and_then(|n| w_attr(n, "val")).map(str::to_string);
     f.highlight = w_child(rpr, "highlight").and_then(|n| w_attr(n, "val")).filter(|v| *v != "none").map(str::to_string);

@@ -1,9 +1,11 @@
 //! Mise en forme de base : caractères (gras, italique, souligné, barré,
-//! exposant, indice, police, taille) et paragraphes (style, alignement).
+//! exposant, indice, police, taille, couleur) et paragraphes (style,
+//! alignement).
 //! En suivi, l'ancienne mise en forme est gardée dans `w:rPrChange` ou
 //! `w:pPrChange`, comme le fait Word.
 
 use crate::edit::{cut, find_in, run_len, run_starts, run_xml, target};
+use crate::layout::{Look, Run};
 use crate::story::{self, Scope};
 use crate::walk::{self, ParaRef};
 use crate::xml::{self, W, escape_attr, is_w, w_attr, w_child};
@@ -12,6 +14,7 @@ use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Ordre des enfants de `w:rPr` (CT_RPr) : Word refuse un ordre fantaisiste.
 const RPR_ORDER: &[&str] = &[
@@ -39,6 +42,20 @@ pub struct RunProps {
     /// Surlignage de Word (`yellow`, `green`, `cyan`, `magenta`…) ; `none`
     /// ou chaîne vide le retire.
     pub highlight: Option<String>,
+    /// Couleur du texte, `RRGGBB` ; `auto` ou chaîne vide : l'encre ordinaire.
+    pub color: Option<String>,
+    /// D'abord tout effacer : le texte revient à la mise en forme de son
+    /// paragraphe.
+    pub plain: Option<bool>,
+}
+
+impl RunProps {
+    pub(crate) fn check(&self) -> Result<()> {
+        match self.color.as_deref() {
+            Some(c) if !(c.is_empty() || c == "auto" || c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit())) => err(format!("couleur inconnue : {c} (RRGGBB, ou auto)")),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -96,10 +113,6 @@ pub(crate) fn set(kids: &mut Vec<Child>, name: &str, value: Option<String>) {
     }
 }
 
-fn has(kids: &[Child], name: &str) -> bool {
-    kids.iter().any(|(n, _, w)| *w && n == name)
-}
-
 fn val(kids: &[Child], name: &str) -> Option<String> {
     kids.iter().find(|(n, _, w)| *w && n == name).and_then(|(_, raw, _)| raw.split("w:val=\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string))
 }
@@ -110,25 +123,74 @@ fn ordered(mut kids: Vec<Child>, order: &[&str]) -> String {
     kids.into_iter().map(|k| k.1).collect()
 }
 
-fn toggle(kids: &mut Vec<Child>, name: &str, on: Option<bool>) {
-    match on {
-        Some(true) => set(kids, name, Some(format!("<w:{name}/>"))),
-        // Retirer la mise en forme directe ; si elle venait du style, la
-        // neutraliser explicitement.
-        Some(false) if has(kids, name) && val(kids, name).is_none() => set(kids, name, None),
-        Some(false) => set(kids, name, Some(format!("<w:{name} w:val=\"0\"/>"))),
-        None => {}
+/// Ce qu'un paragraphe donne à son texte avant toute mise en forme directe :
+/// on n'écrit que ce qui en diffère, et ⌘B retire aussi le gras d'un titre.
+pub(crate) struct Ground {
+    sheet: Arc<crate::model::Sheet>,
+    look: Look,
+}
+
+impl Ground {
+    pub(crate) fn of(docx: &mut Docx, p: Node) -> Result<Ground> {
+        let sheet = docx.sheet()?;
+        let look = sheet.styles().paragraph(p);
+        Ok(Ground { sheet, look })
+    }
+
+    /// Ce que reçoit un passage de ces propriétés, style de caractère compris.
+    fn given(&self, kids: &[Child]) -> Run {
+        let own = val(kids, "rStyle").map(|id| self.sheet.styles().character(&id)).unwrap_or_default();
+        self.sheet.styles().given(&self.look, &own)
+    }
+
+    /// Un style de caractère qui dit ce qu'est le passage (un appel de note,
+    /// un lien), pas seulement son allure.
+    fn says_what(&self, kids: &[Child]) -> bool {
+        let name = val(kids, "rStyle").and_then(|id| self.sheet.styles().name_of(&id).map(str::to_string));
+        name.is_some_and(|n| n.ends_with(" reference") || n.contains("hyperlink"))
     }
 }
 
-fn apply_run(kids: &mut Vec<Child>, p: &RunProps) {
-    toggle(kids, "b", p.b);
-    toggle(kids, "i", p.i);
-    toggle(kids, "strike", p.strike);
-    match p.u {
-        Some(true) => set(kids, "u", Some("<w:u w:val=\"single\"/>".into())),
-        Some(false) => set(kids, "u", None),
-        None => {}
+/// Propriétés de caractère qui ne sont pas de la mise en forme : langue,
+/// texte caché, sens d'écriture.
+const NOT_LOOKS: &[&str] = &["noProof", "vanish", "webHidden", "rtl", "cs", "lang", "eastAsianLayout", "specVanish", "oMath"];
+
+/// Met (`true`) ou retire (`false`) une propriété à bascule ; `given` : ce que
+/// le passage reçoit déjà de ses styles.
+fn toggle(kids: &mut Vec<Child>, name: &str, on: Option<bool>, given: Option<bool>) {
+    let Some(on) = on else { return };
+    let direct = match (on, given == Some(true)) {
+        (true, false) => Some(format!("<w:{name}/>")),
+        (false, true) => Some(format!("<w:{name} w:val=\"0\"/>")),
+        _ => None,
+    };
+    set(kids, name, direct);
+}
+
+fn apply_run(kids: &mut Vec<Child>, p: &RunProps, ground: Option<&Ground>) {
+    if p.plain == Some(true) {
+        let named = ground.is_some_and(|g| g.says_what(kids));
+        kids.retain(|(n, _, w)| !*w || NOT_LOOKS.contains(&n.as_str()) || named && n == "rStyle");
+    }
+    let given = ground.map(|g| g.given(kids)).unwrap_or_default();
+    toggle(kids, "b", p.b, given.b);
+    toggle(kids, "i", p.i, given.i);
+    if p.strike.is_some() {
+        set(kids, "dstrike", None);
+    }
+    toggle(kids, "strike", p.strike, None);
+    if let Some(on) = p.u {
+        let direct = match (on, given.u == Some(true)) {
+            (true, false) => Some("<w:u w:val=\"single\"/>"),
+            (false, true) => Some("<w:u w:val=\"none\"/>"),
+            _ => None,
+        };
+        set(kids, "u", direct.map(str::to_string));
+    }
+    if let Some(c) = &p.color {
+        let wanted = if c.is_empty() || c == "auto" { "auto".to_string() } else { c.to_ascii_uppercase() };
+        let same = given.color.as_deref().unwrap_or("auto") == wanted;
+        set(kids, "color", (!same).then(|| format!("<w:color w:val=\"{wanted}\"/>")));
     }
     match p.highlight.as_deref() {
         Some("" | "none") => set(kids, "highlight", None),
@@ -172,13 +234,13 @@ pub(crate) fn paste_rpr(root_open: &str, rpr: &str, b: bool, i: bool, u: bool, s
 /// `w:rPr` d'un texte tapé : celui du passage voisin, ajusté par la mise en
 /// forme choisie avant de taper. Une mise en forme suivie du voisin ne le
 /// suit pas : ce texte est neuf, rien n'y a changé.
-pub(crate) fn typed_rpr(root_open: &str, rpr: &str, props: Option<&RunProps>) -> Result<String> {
+pub(crate) fn typed_rpr(root_open: &str, rpr: &str, props: Option<&RunProps>, ground: Option<&Ground>) -> Result<String> {
     if props.is_none() && !rpr.contains("<w:rPrChange") {
         return Ok(rpr.to_string());
     }
     let (mut kids, _change) = children_of(root_open, rpr)?;
     if let Some(p) = props {
-        apply_run(&mut kids, p);
+        apply_run(&mut kids, p, ground);
     }
     let inner = ordered(kids, RPR_ORDER);
     Ok(if inner.is_empty() { String::new() } else { format!("<w:rPr>{inner}</w:rPr>") })
@@ -189,10 +251,10 @@ fn change_attrs(id: u32, sig: &Signature) -> String {
 }
 
 /// Nouveau `w:rPr` d'un run.
-fn new_rpr(root_open: &str, rpr: &str, p: &RunProps, tracked: bool, id: u32, sig: &Signature) -> Result<String> {
+fn new_rpr(root_open: &str, rpr: &str, p: &RunProps, ground: &Ground, tracked: bool, id: u32, sig: &Signature) -> Result<String> {
     let (mut kids, change) = children_of(root_open, rpr)?;
     let old: String = kids.iter().map(|k| k.1.clone()).collect();
-    apply_run(&mut kids, p);
+    apply_run(&mut kids, p, Some(ground));
     let mut inner = ordered(kids, RPR_ORDER);
     match change {
         // Le premier état d'origine reste la référence, comme chez Word.
@@ -201,11 +263,6 @@ fn new_rpr(root_open: &str, rpr: &str, p: &RunProps, tracked: bool, id: u32, sig
         None => {}
     }
     Ok(if inner.is_empty() { String::new() } else { format!("<w:rPr>{inner}</w:rPr>") })
-}
-
-fn root_open(src: &str) -> Result<String> {
-    let doc = xml::parse(src)?;
-    Ok(xml::open_tag(src, doc.root_element()))
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -219,11 +276,12 @@ pub fn format_range(docx: &mut Docx, paragraph: &str, start: usize, end: usize, 
     if start >= end {
         return err("sélection vide");
     }
+    props.check()?;
     let (story, src) = docx.story_src(paragraph)?;
     let doc = xml::parse(&src)?;
     xml::require_w_prefix(&doc)?;
     let t = target(&src, &doc, paragraph)?;
-    let open = root_open(&src)?;
+    let ground = Ground::of(docx, t.node_in(&doc)?)?;
     drop(doc);
     let starts = run_starts(&t);
     let id = crate::edit::next_ids(docx, 1)?[0];
@@ -242,7 +300,7 @@ pub fn format_range(docx: &mut Docx, paragraph: &str, start: usize, end: usize, 
             continue;
         }
         let (before, mid, after) = cut(&run.toks, start.saturating_sub(rs), end.min(re) - rs);
-        let rpr = new_rpr(&open, &run.rpr, props, tracked, id, sig)?;
+        let rpr = new_rpr(&t.root_open, &run.rpr, props, &ground, tracked, id, sig)?;
         let mut out = String::new();
         if !before.is_empty() {
             out.push_str(&run_xml(&run.start_tag, &run.rpr, &before, false));
