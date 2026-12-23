@@ -12,6 +12,7 @@ import { clampToolbarLeft } from "../lib/selectionToolbar";
 import { useMdPlugins } from "./chat/md";
 import type { ProviderInfo } from "../lib/providers";
 import { modelDisplayLabel } from "../lib/modelCatalog";
+import { effortName } from "../lib/effortOrder";
 import { Textarea } from "./shadcn/textarea";
 import { Button, IconButton, RowButton, Select as ProductSelect } from "./ui";
 import { Field, FieldGroup, FieldLabel } from "./shadcn/field";
@@ -418,7 +419,7 @@ export default function QuickAsk({
     model: selectedModel,
     effort: selectedEffort,
   };
-  const effortLabel = (value: string) => value ? value[0].toUpperCase() + value.slice(1) : t("common.auto-default");
+  const effortLabel = (value: string) => value ? effortName(value) : t("common.auto-default");
 
   function ask() {
     const q = text.trim();

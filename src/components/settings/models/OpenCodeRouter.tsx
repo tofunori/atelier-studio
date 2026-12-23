@@ -12,14 +12,12 @@
 // routés (voir l'en-tête de groupRoutes.ts) — afficher mille groupes au
 // hasard serait pire que rien. Le catalogue ne se parcourt pas, il se filtre.
 import { useMemo, useState } from "react";
+import { ChevronRightIcon, PinIcon } from "lucide-react";
 import { EmptyState, RowButton, SearchField, SegmentedControl, type SegmentedOption } from "../../ui";
 import { t } from "../../../lib/i18n";
+import { cn } from "../../../lib/utils";
 import { filterGroups, type ModelGroup, type Route } from "./groupRoutes";
-
-import { ChevronRightIcon, LucidePin } from "lucide-react";
-function cx(...parts: Array<string | false | null | undefined>): string {
-  return parts.filter(Boolean).join(" ");
-}
+import "./OpenCodeRouter.css";
 
 // Sentinelle du choix « toutes les passerelles » dans le SegmentedControl —
 // distincte de tout id de passerelle réel, jamais transmise à onGatewayChange
@@ -38,23 +36,18 @@ function pluralCount(key: string, count: number, vars?: Record<string, string | 
   return t((count === 1 ? `${key}-one` : `${key}-other`) as Parameters<typeof t>[0], { count, ...vars });
 }
 
-// Petit trombone monochrome — pas d'icône « pin » dans src/components/icons.tsx
-// (revue : StarIcon sert déjà à un autre contrat, « favori de fournisseur »
-// dans ModelsGrid ; l'épinglage de route est une action distincte, elle
-// mérite son propre glyphe plutôt qu'une réutilisation trompeuse). Décoratif
-// : le nom accessible vient du RowButton englobant (aria-label + aria-pressed).
-function PinIcon({ size = 13 }: { size?: number }) {
+// L'épingle, pas l'étoile : l'étoile de la table garde un MODÈLE en tête du
+// sélecteur, l'épingle choisit la ROUTE qui y mène.
+function PinButton({ route, pinned, onToggle }: { route: Route; pinned: boolean; onToggle: (route: Route) => void }) {
   return (
-    <LucidePin size={size} />
-  );
-}
-
-// Chevron de dépliage — état porté par une classe (rotation CSS), jamais par
-// deux glyphes distincts : un seul tracé, cohérent avec le reste de l'app
-// (transitions 120–150ms, prefers-reduced-motion respecté côté CSS).
-function ChevronIcon({ open }: { open: boolean }) {
-  return (
-    <ChevronRightIcon size={12} className={cx("ocr-chevron", open && "ocr-chevron--open")} />
+    <RowButton
+      className="ocr-pin"
+      aria-pressed={pinned}
+      aria-label={t(pinned ? "settings.opencode-router.route-unpin" : "settings.opencode-router.route-pin", { id: route.id })}
+      onClick={() => onToggle(route)}
+    >
+      <PinIcon size={14} />
+    </RowButton>
   );
 }
 
@@ -169,23 +162,16 @@ export function OpenCodeRouter(props: {
       {pinnedRoutes.length > 0 && (
         <section className="ocr-pinned" aria-label={t("settings.opencode-router.pinned-title")}>
           <div className="ocr-pinned-head">
-            <h3 className="ocr-pinned-title">{t("settings.opencode-router.pinned-title")}</h3>
-            <p className="ocr-pinned-hint">{t("settings.opencode-router.pinned-hint")}</p>
+            <h3>{t("settings.opencode-router.pinned-title")}</h3>
+            <p>{t("settings.opencode-router.pinned-hint")}</p>
           </div>
-          <ul className="ocr-pinned-list">
+          <ul className="ocr-list">
             {pinnedRoutes.map(({ route, label }) => (
-              <li key={route.id} className="ocr-pinned-item">
+              <li key={route.id} className="ocr-line">
                 <span className="ocr-pinned-model">{label}</span>
-                <span className="ocr-pinned-gateway">{route.gateway}</span>
-                <span className="ocr-pinned-id" title={route.id}>{route.id}</span>
-                <RowButton
-                  className="ocr-pin-btn"
-                  aria-pressed={true}
-                  aria-label={t("settings.opencode-router.route-unpin", { id: route.id })}
-                  onClick={() => onTogglePin(route)}
-                >
-                  <PinIcon />
-                </RowButton>
+                <span className="ocr-id" title={route.id}>{route.id}</span>
+                <span className="ocr-note">{route.gateway}</span>
+                <PinButton route={route} pinned onToggle={onTogglePin} />
               </li>
             ))}
           </ul>
@@ -204,7 +190,7 @@ export function OpenCodeRouter(props: {
             description={t("settings.opencode-router.no-match-desc")}
           />
         ) : (
-          <ul className="ocr-groups">
+          <ul className="ocr-list ocr-groups">
             {filtered.map((group) => (
               <GroupRow
                 key={group.key}
@@ -238,7 +224,7 @@ function GroupRow(props: {
     : t("settings.opencode-router.group-expand", { model: group.label });
 
   return (
-    <li className="ocr-group">
+    <li>
       <RowButton
         className="ocr-group-trigger"
         aria-expanded={open}
@@ -246,34 +232,27 @@ function GroupRow(props: {
         aria-label={triggerLabel}
         onClick={onToggleOpen}
       >
-        <ChevronIcon open={open} />
+        <ChevronRightIcon size={12} className={cn("ocr-chevron", open && "ocr-chevron--open")} />
         <span className="ocr-group-label">{group.label}</span>
-        {group.vendor && <span className="ocr-group-vendor">{group.vendor}</span>}
+        {group.vendor && <span className="ocr-note">{group.vendor}</span>}
         <span className="ocr-group-meta">
-          <span className="ocr-group-count">{pluralCount("settings.opencode-router.group-routes", group.routes.length)}</span>
-          {visiblePinnedCount > 0 && (
-            <span className="ocr-group-pinned">{pluralCount("settings.opencode-router.group-pinned", visiblePinnedCount)}</span>
-          )}
+          {[
+            pluralCount("settings.opencode-router.group-routes", group.routes.length),
+            visiblePinnedCount > 0 && pluralCount("settings.opencode-router.group-pinned", visiblePinnedCount),
+          ].filter(Boolean).join(" · ")}
         </span>
       </RowButton>
 
       {open && (
-        <ul id={routesId} className="ocr-routes">
+        <ul id={routesId} className="ocr-list ocr-routes">
           {group.routes.map((route) => {
             const pinned = pinnedSet.has(route.id);
             return (
-              <li key={route.id} className="ocr-route">
-                <span className="ocr-route-gateway">{route.gateway}</span>
-                <span className="ocr-route-id" title={route.id}>{route.id}</span>
-                {route.free && <span className="ocr-route-free">{t("settings.opencode-router.route-free")}</span>}
-                <RowButton
-                  className="ocr-pin-btn"
-                  aria-pressed={pinned}
-                  aria-label={t(pinned ? "settings.opencode-router.route-unpin" : "settings.opencode-router.route-pin", { id: route.id })}
-                  onClick={() => onTogglePin(route)}
-                >
-                  <PinIcon />
-                </RowButton>
+              <li key={route.id} className="ocr-line">
+                <span className="ocr-gateway" title={route.gateway}>{route.gateway}</span>
+                <span className="ocr-id" title={route.id}>{route.id}</span>
+                {route.free && <span className="ocr-note">{t("settings.opencode-router.route-free")}</span>}
+                <PinButton route={route} pinned={pinned} onToggle={onTogglePin} />
               </li>
             );
           })}

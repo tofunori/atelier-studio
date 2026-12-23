@@ -27,6 +27,12 @@ describe("Row", () => {
     const { container } = renderUi(<Row title="Langue"><span /></Row>);
     expect(container.querySelector(".set-row-desc")).toBeNull();
   });
+
+  it("un chemin tient sur sa ligne, entier dans la bulle ; sans contrôle, pas de zone vide", () => {
+    const { container } = renderUi(<Row title="Git" desc="Versions" detail="/usr/bin/git" />);
+    expect(screen.getByText("/usr/bin/git")).toHaveAttribute("title", "/usr/bin/git");
+    expect(container.querySelector(".set-row-ctl")).toBeNull();
+  });
 });
 
 describe("Group", () => {

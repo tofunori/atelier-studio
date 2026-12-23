@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { sortEffortLevels } from "./effortOrder";
+import { effortName, sortEffortLevels } from "./effortOrder";
+
+describe("effortName", () => {
+  it("donne le nom que les CLI affichent, et garde un palier inconnu tel quel", () => {
+    expect(["low", "xhigh", "ultracode", "none"].map(effortName)).toEqual(["Low", "Extra High", "Ultracode", "Off"]);
+    expect(effortName("turbo")).toBe("turbo");
+  });
+});
 
 describe("sortEffortLevels", () => {
   it("redresse une liste annoncée du plus fort au plus faible (cas Grok)", () => {

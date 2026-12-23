@@ -32,6 +32,7 @@ function KernelGlyph() {
 import type { Consigne, ConsigneDuFil } from "../../lib/consignes";
 import type { Specialiste } from "../../lib/specialistes";
 import { codexSupportsFastMode, groupAntigravityModels, modelDisplayLabel } from "../../lib/modelCatalog";
+import { effortName } from "../../lib/effortOrder";
 import { OPENCODE_GO_LOGIN_COMMAND, launchAgentSetupCommand } from "../../lib/setupEnvironment";
 import { wsSend } from "../../lib/wsBus";
 import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RotateCwIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
@@ -220,26 +221,14 @@ export function ComposerControls(p: {
   const activeProviderInfo = providerInfo();
   const effortTitle = activeProviderInfo?.kind === "api" ? t("chat.thinking") : t("chat.effort");
   const effortLevels = levelsFor(provider, resolvedModelId());
-  const effortLabels: Record<string, string> = {
-    "": activeProviderInfo?.kind === "api"
+  const effortText = (level: string): string => {
+    if (level) return effortName(level);
+    return activeProviderInfo?.kind === "api"
       ? autoReasoningLabel(activeProviderInfo, resolvedModelId())
-      : t("common.auto-default"),
-    none: "Off",
-    // thinking Kimi : valeurs natives off/on (plan 046, décision 10)
-    off: "Off",
-    on: "On",
-    minimal: "Minimal",
-    low: "Low",
-    medium: "Medium",
-    high: "High",
-    xhigh: "Extra High",
-    max: "Max",
-    // Cran terminal de Claude Code : xhigh + orchestration multi-agents, posé
-    // par --settings côté Rust. Session seulement, comme /effort ultracode.
-    ultracode: "Ultracode",
+      : t("common.auto-default");
   };
   const effortIndex = Math.max(0, effortLevels.indexOf(effort));
-  const effortSummary = effortLabels[effort] ?? effort;
+  const effortSummary = effortText(effort);
   // Palier rétabli par ↺ : préférence du modèle, sinon défaut annoncé par le
   // catalogue, sinon medium. Sert aussi à éteindre ↺ et à marquer « par défaut ».
   const effortDefault = (() => {
@@ -708,7 +697,7 @@ export function ComposerControls(p: {
                   <div className={`model-list ${menuProvider === "opencode" ? "has-search" : ""}`}>
                     <div className="model-list-head">
                       <MenuTitle value={menuInfo?.kind === "api" && !menuInfo.ok
-                        ? <small>{t("settings.key-missing")}</small>
+                        ? <small>{t("settings.setup-auth-key")}</small>
                         : splitModelLabel(modelButtonLabel).name}>
                         <ProviderIcon provider={menuProvider} size={12} /> {menuInfo?.label ?? menuProvider}
                       </MenuTitle>
@@ -1004,12 +993,12 @@ export function ComposerControls(p: {
                       })}
                     </div>
                     <div className="ef-scale" aria-hidden="true">
-                      <span>{effortLabels[effortLevels[0]] ?? effortLevels[0]}</span>
+                      <span>{effortText(effortLevels[0])}</span>
                       {(() => {
                         const last = effortLevels[effortLevels.length - (effortHasUltra ? 2 : 1)];
-                        return <span>{effortLabels[last] ?? last}</span>;
+                        return <span>{effortText(last)}</span>;
                       })()}
-                      {effortHasUltra && <span>{effortLabels[effortLevels[effortLevels.length - 1]] ?? effortLevels[effortLevels.length - 1]}</span>}
+                      {effortHasUltra && <span>{effortText(effortLevels[effortLevels.length - 1])}</span>}
                     </div>
                     </div>}
                   </div>

@@ -1,0 +1,64 @@
+/* Table des modèles (Réglages › Modèles). La table déborde de 8 px de chaque
+   côté : les anneaux tombent sur le bord des titres, le survol les dépasse. */
+.mg-root { margin-bottom: 32px; border-bottom: 1px solid var(--border-subtle); }
+.mg-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.mg-search { flex: 0 1 320px; }
+.mg-count { color: var(--text-muted); font-size: var(--fs-m); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Onze lignes et demie : la ligne coupée dit qu'il y en a d'autres. */
+.mg-scroll { position: relative; max-height: 448px; margin: 0 -8px; overflow: auto; scroll-padding-top: 40px; }
+.mg-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.mg-table thead th { height: 0; padding: 0; line-height: 0; }
+.mg-table td { padding: 0; }
+.mg-col-model { width: 236px; }
+.mg-col-effort { width: 136px; }
+.mg-col-favorite { width: 36px; }
+
+/* En-tête de fournisseur : il reste en haut tant que ses modèles défilent. */
+.mg-head { position: sticky; top: 0; z-index: 1; height: 32px; padding: 0 8px; background: var(--bg); text-align: left;
+  color: var(--text-muted); font-size: var(--fs-m); font-weight: 500; }
+.mg-table td.mg-head { padding: 0 8px; font-weight: 400; }
+.mg-group ~ .mg-group .mg-head { top: -16px; height: 48px; padding-top: 16px; }
+.mg-provider { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; color: var(--text-secondary); }
+.mg-provider svg { flex: none; }
+.mg-reason { color: var(--text-muted); font-weight: 400; }
+.mg-reason::before { content: "·"; margin-right: 8px; }
+
+.mg-row td { height: 36px; transition: background-color var(--ease); }
+.mg-row td:first-child { border-radius: var(--r-s) 0 0 var(--r-s); }
+.mg-row td:last-child { border-radius: 0 var(--r-s) var(--r-s) 0; }
+.mg-row:hover td, div.mg-row:hover { background: var(--surface-hover); }
+
+.mg-pick { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; min-height: 36px; padding: 0 8px;
+  border-radius: var(--r-s); text-align: left; }
+.mg-pick:focus-visible { outline-offset: -2px; }
+.mg-ring { flex: none; width: 14px; height: 14px; border: 1px solid var(--control-edge); border-radius: var(--r-pill);
+  transition: border-color var(--ease), background-color var(--ease), box-shadow var(--ease); }
+.mg-pick:hover .mg-ring { border-color: var(--text-muted); }
+.mg-pick[aria-checked="true"] .mg-ring { border-color: var(--accent); background: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--bg); }
+.mg-name { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.mg-label { font-size: var(--fs-l); }
+.mg-label, .mg-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-id { color: var(--text-muted); font-family: var(--code-font); font-size: var(--fs-s); }
+.mg-group--off .mg-label { color: var(--text-muted); }
+
+/* L'effort hérité s'efface ; celui qu'on a choisi se lit d'un coup d'œil. */
+.mg-effort { width: 100%; }
+.mg-effort .custom-select-trigger { width: 100%; justify-content: space-between; color: var(--text-muted); font-size: var(--fs-m); }
+.mg-effort--set .custom-select-trigger { color: var(--text-primary); }
+
+.mg-fav { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin: 0 4px;
+  border-radius: var(--r-s); color: var(--text-disabled); transition: color var(--ease); }
+.mg-row:hover .mg-fav { color: var(--text-muted); }
+.mg-row .mg-fav:hover { color: var(--text-primary); }
+.mg-row .mg-fav[aria-pressed="true"] { color: var(--text-secondary); }
+.mg-fav[aria-pressed="true"] svg { fill: currentColor; }
+
+/* Feuille étroite : la même ligne, l'identifiant sous le nom. */
+div.mg-row { display: flex; align-items: center; min-height: 48px; border-radius: var(--r-s);
+  transition: background-color var(--ease); }
+div.mg-row .mg-pick { flex: 1; }
+div.mg-row .mg-effort { flex: none; width: 112px; }
+div.mg-head { display: flex; align-items: center; }
+@media (prefers-reduced-motion: reduce) { .mg-row td, div.mg-row, .mg-ring, .mg-fav { transition: none; } }

@@ -176,7 +176,7 @@ describe("OpenCodeRouter — règle n°4 : les épinglées sont visibles en têt
 describe("OpenCodeRouter — accessibilité", () => {
   it("le champ de recherche a un rôle et un nom accessible", () => {
     renderUi(<Fixture />);
-    expect(screen.getByRole("searchbox", { name: /filtrer les routes opencode/i })).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: /filtrer les routes/i })).toBeInTheDocument();
   });
 
   it("les puces de passerelle forment un groupe de contrôles nommés", () => {

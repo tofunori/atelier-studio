@@ -22,6 +22,7 @@ import { Advanced, Group, Row, Toggle } from "../primitives";
 import type { SectionProps, SetupStatus } from "../shared";
 import type { Settings } from "../../../lib/settings";
 import { formatFileSize } from "../../../lib/fileSize";
+import { effortName } from "../../../lib/effortOrder";
 import { setLanguage, t } from "../../../lib/i18n";
 import { onMac } from "../../../lib/shortcutLabel";
 import { BUILD_IDENTITY, versionWithBuild } from "../../../lib/buildIdentity";
@@ -36,11 +37,7 @@ import { UpdatesGroup } from "./UpdatesGroup";
 // déplacés ici.
 const CLAUDE_EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
 const CODEX_EFFORTS = ["", "low", "medium", "high", "xhigh"];
-/** Mêmes libellés que le sélecteur d'effort du composer (SET-28). */
-const EFFORT_LABELS: Record<string, string> = {
-  low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max",
-};
-const effortOption = (l: string) => ({ value: l, label: l === "" ? t("common.auto-default") : EFFORT_LABELS[l] ?? l });
+const effortOption = (level: string) => ({ value: level, label: level ? effortName(level) : t("common.auto-default") });
 
 export default function General(p: SectionProps) {
   // Un seul point de sortie : toute écriture confirme (pastille « Enregistré »).

@@ -15,6 +15,7 @@
 // Les réglages Modèles et Général écoutent `setupStatus` sur la socket brute
 // pour leur propre état local ; ce store ne les remplace pas.
 import { useSyncExternalStore } from "react";
+import { t } from "./i18n";
 import { wsSend } from "./wsBus";
 
 export type SetupProviderStatus = {
@@ -131,6 +132,23 @@ export function normalizeTools(value: unknown): EnvironmentTool[] {
       installUrl: url && url.startsWith("https://") ? url : null,
     }];
   });
+}
+
+/** L'état d'un fournisseur en toutes lettres, avec les mêmes mots dans la
+ *  table des modèles, « Non disponibles », Environnement et la bienvenue. */
+export function agentStateLabel(auth: string): string {
+  switch (auth) {
+    case "ready": return t("settings.setup-auth-ready");
+    case "missing_key": return t("settings.setup-auth-key");
+    case "login_needed": return t("settings.setup-auth-login");
+    case "login_or_models_needed": return t("settings.setup-auth-login-models");
+    case "check_provider_config": return t("settings.setup-auth-provider-config");
+    case "not_installed": return t("settings.setup-auth-not-installed");
+    case "version_unsupported": return t("settings.setup-auth-version-unsupported");
+    case "model_config_needed": return t("settings.setup-auth-model-config");
+    case "protocol_error": return t("settings.setup-auth-protocol-error");
+    default: return t("settings.setup-auth-unknown");
+  }
 }
 
 /** Agents proposés au premier lancement, dans l'ordre affiché. */

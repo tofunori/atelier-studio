@@ -127,7 +127,7 @@ describe("accueil — contenu et pied de fenêtre", () => {
     relay({ type: "environmentStatus", tools: TOOLS });
     expect(setupEnvironmentSnapshot().welcomeOpen).toBe(true);
     expect(within(dialog).getByText(t("setup.welcome-ready", { agent: "Claude Code" }))).toBeInTheDocument();
-    expect(within(within(dialog).getByRole("group", { name: "Claude Code" })).getByText(t("setup.ready")))
+    expect(within(within(dialog).getByRole("group", { name: "Claude Code" })).getByText(t("settings.setup-auth-ready")))
       .toBeInTheDocument();
 
     const finish = within(dialog).getByRole("button", { name: t("setup.finish") });

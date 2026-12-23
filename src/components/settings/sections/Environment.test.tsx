@@ -68,9 +68,9 @@ describe("Section Environnement", () => {
     relay(setupStatus([CLAUDE_READY, CODEX_LOGGED_OUT]));
     relay({ type: "environmentStatus", tools: TOOLS });
 
-    expect(within(row("Claude Code")).getByText(t("setup.ready"))).toBeInTheDocument();
+    expect(within(row("Claude Code")).getByText(t("settings.setup-auth-ready"))).toBeInTheDocument();
     expect(within(row("Claude Code")).getByText("2.1.283")).toBeInTheDocument();
-    expect(within(row("Codex")).getByText(t("setup.login-needed"))).toBeInTheDocument();
+    expect(within(row("Codex")).getByText(t("settings.setup-auth-login"))).toBeInTheDocument();
     for (const title of ["Homebrew", t("setup.tool-git-title"), "LaTeX", "Zotero"]) {
       expect(row(title)).toBeInTheDocument();
     }

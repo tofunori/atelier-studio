@@ -25,6 +25,7 @@
 .set-search { flex: none; min-width: 0; }
 .settings-refined .set-search .ui-search-icon { left: 12px; }
 .settings-refined .set-search .ui-search-input { padding-left: 32px; }
+.settings-refined .ui-search .ui-search-input { border-color: transparent; background: var(--bg-ctl); }
 .settings-refined .set-nav nav { display: grid; gap: 4px; margin-top: 20px; }
 .settings-refined .set-nav-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 38px; padding: var(--pad-y, 6px) 12px; border-radius: var(--radius-control); font-size: var(--settings-label); font-weight: 400; }
 .settings-refined .set-nav-item svg { width: 14px; height: 14px; flex: none; color: var(--text-muted); }
@@ -46,11 +47,15 @@
 /* UN intitulé de groupe (SET-03) : 12/500 --text-muted, 8 px en dessous ;
    les h2 de section (Modèles) prennent le même traitement */
 .settings-refined .set-group-label, .settings-refined .set-body h2 { margin: 0 0 8px; font-size: var(--settings-small); font-weight: 500; line-height: 1.3; letter-spacing: 0; text-transform: none; color: var(--text-muted); }
+.set-group-desc { margin: -4px 0 8px; color: var(--text-muted); font-size: var(--settings-small); line-height: 1.5; }
 .settings-refined .set-card { border: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
 .settings-refined .set-row { min-height: 48px; gap: 20px; padding: 12px 0; }
 .settings-refined .set-row-txt { min-width: 0; }
 .settings-refined .set-row-title { font-size: var(--settings-label); font-weight: 400; }
-.settings-refined .set-row-desc { max-width: 360px; font-size: var(--settings-small); line-height: 1.5; margin-top: 4px; overflow-wrap: anywhere; }
+.settings-refined .set-row-desc { max-width: 440px; font-size: var(--settings-small); line-height: 1.5; margin-top: 4px; overflow-wrap: anywhere; }
+/* un chemin, une adresse : une ligne, coupée au bout ; l'entier est dans la bulle */
+.set-row-detail { max-width: 440px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-muted); font-family: var(--code-font); font-size: var(--fs-s); line-height: 1.5; }
 .settings-refined .set-row-ctl { flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 58%; gap: 8px; }
 .settings-refined .set-row-ctl > .custom-select { max-width: 100%; }
 .settings-refined .set-row .custom-select-trigger { min-height: var(--control-height); width: auto; border-color: transparent; box-shadow: none; font-size: var(--settings-small); }
@@ -84,12 +89,7 @@
 .settings-refined .set-consignes-form [data-slot="input"] { border-color: transparent; box-shadow: none; font-size: var(--fs-body); }
 .settings-refined .set-consignes-field-header { flex-wrap: wrap; }
 .settings-refined .set-empty { color: var(--text-muted); font-size: var(--settings-small); }
-.settings-refined .set-sub ~ .set-sub { margin: 4px 0 16px; text-transform: none; letter-spacing: 0; font-size: var(--settings-small); }
-.settings-refined .mg-table th { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: var(--settings-meta); }
-.settings-refined .mg-row--default, .settings-refined .mg-card--default { box-shadow: none; }
-.settings-refined .mg-cards { padding: 0; gap: 16px; }
-.settings-refined .mg-card { border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0; padding: 12px 0; background: transparent; }
-.settings-refined .mg-model-name { font-size: var(--settings-label); font-weight: 400; }
+.settings-refined .set-sub ~ .set-sub { margin: 0 0 16px; font-size: var(--settings-small); font-weight: 400; letter-spacing: 0; }
 .settings-refined .set-search-result { display: flex; justify-content: space-between; width: 100%; min-height: 64px; padding: 12px 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0; text-align: left; font-size: var(--settings-label); }
 .set-search-result > .ui-btn-label { display: contents; }
 .set-search-result small { display: block; margin-top: 4px; color: var(--text-muted); font-size: var(--settings-small); }
@@ -115,6 +115,8 @@
 .set-compact-heading > .custom-select { margin-left: auto; min-width: 0; }
 .set-compact-heading .custom-select-trigger { background: transparent; border-color: transparent; box-shadow: none; }
 .settings-page.settings-refined.narrow:is(.embedded, :not(.embedded)) .set-body { padding: 24px 26px 32px; }
+/* un champ entre une liste et un bouton : il cède de la place, la ligne reste une ligne */
+.settings-refined.narrow .set-row-ctl > .set-text:not(:only-child) { flex: 1 1 128px; width: auto; min-width: 0; }
 .set-mobile-footer { margin-top: 28px; }
 .settings-refined .set-body-status { min-height: 0; height: 0; overflow: visible; position: relative; }
 .settings-refined .set-body-status .set-saved { position: absolute; top: -19px; right: 0; font-size: var(--settings-meta); }
@@ -133,7 +135,6 @@
   .set-preview-rail { padding: 12px 6px; }
   .set-preview-chat { padding: 12px 12px; }
   .settings-refined .set-headline { flex-wrap: wrap; }
-  .settings-refined .mg-toolbar { flex-wrap: wrap; }
   .settings-refined .set-consignes-item { max-width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .settings-refined [data-search-match] { animation: none; } }

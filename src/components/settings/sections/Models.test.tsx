@@ -195,7 +195,7 @@ describe("Section Modèles", () => {
       },
     });
     expect(screen.getByText("Grok CLI")).toBeInTheDocument();
-    const bouton = screen.getByRole("button", { name: t("settings.setup-login-terminal") });
+    const bouton = screen.getByRole("button", { name: t("setup.sign-in") });
 
     // Terminal intégré disponible (projet ouvert) : App enregistre ce lanceur
     // (runSetupCommand), qui finit par l'événement `atelier-terminal-command`
@@ -244,7 +244,7 @@ describe("Section Modèles", () => {
       },
     });
     // Un seul bouton de connexion : Codex (prêt) n'en a pas.
-    const boutons = screen.getAllByRole("button", { name: t("settings.setup-login-terminal") });
+    const boutons = screen.getAllByRole("button", { name: t("setup.sign-in") });
     expect(boutons).toHaveLength(1);
     fireEvent.click(boutons[0]);
     expect(opener).toHaveBeenCalledWith("/Users/t/.local/bin/claude auth login", { kind: "login", origin: "models" });
@@ -270,7 +270,7 @@ describe("Section Modèles", () => {
     let dispatched = false;
     const onCommand = () => { dispatched = true; };
     window.addEventListener("atelier-terminal-command", onCommand);
-    fireEvent.click(screen.getByRole("button", { name: t("settings.setup-login-terminal") }));
+    fireEvent.click(screen.getByRole("button", { name: t("setup.sign-in") }));
     window.removeEventListener("atelier-terminal-command", onCommand);
     expect(dispatched).toBe(false);
     const fallback = screen.getByRole("group", { name: t("setup.fallback-label") });
@@ -303,17 +303,15 @@ describe("Section Modèles", () => {
         }],
       },
     });
-    // La ligne existe bien dans le tableau (le modèle reste consultable)…
-    const table = screen.getByRole("table");
-    const [ligne] = within(table).getAllByText("grok-4.6").map((el) => el.closest("tr"));
-    expect(ligne).not.toBeNull();
-    // …mais son état n'est PAS « Prêt ».
-    expect(within(ligne as HTMLElement).queryByText(t("settings.models-grid.status-ready"))).toBeNull();
-    expect(within(ligne as HTMLElement).getByText(t("settings.models-grid.status-absent"))).toBeInTheDocument();
+    // Le modèle reste consultable dans le tableau, mais son fournisseur n'y
+    // passe pas pour prêt : l'en-tête dit ce qui manque.
+    const groupe = within(screen.getByRole("table")).getByRole("radiogroup");
+    expect(within(groupe).getByText("grok-4.6")).toBeInTheDocument();
+    expect(within(groupe).getByText(t("settings.setup-auth-login"))).toBeInTheDocument();
     // Et une action de connexion existe quelque part dans la page (bloc Non
     // disponibles) — ce n'était nulle part avant ce correctif, alors que la
     // ligne semblait pourtant « prête ».
-    expect(screen.getByRole("button", { name: t("settings.setup-login-terminal") })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: t("setup.sign-in") })).toBeInTheDocument();
   });
 
   it("respecte providerOrder ET hiddenProviders dans le tableau (même réglage que « Ordre du sélecteur »)", () => {
@@ -550,7 +548,62 @@ describe("Section Modèles", () => {
     expect(key.split(":")[1]).not.toBe(modelId);
   });
 
-  it("permet de choisir OpenCode comme fournisseur par défaut, garde ses modèles gratuits « Prêt » et liste les favoris en bas", async () => {
+  it("dit en toutes lettres ce que donnera un nouveau fil", () => {
+    const ws = fakeWsOuvert();
+    const s = {
+      ...DEFAULT_SETTINGS, defaultProvider: "exemple", defaultPermissionMode: "acceptEdits",
+      defaultModel: { exemple: "m1" }, modelEfforts: { "exemple:m1": "xhigh" },
+    } as SectionProps["s"];
+    renderUi(<Models {...props({ ws, s })} />);
+    emit(ws, {
+      type: "providerStatus",
+      providers: [{ id: "exemple", label: "Mon exemple", ok: true, kind: "api", models: ["m1"], efforts: ["low", "xhigh"] }],
+    });
+    const rangee = screen.getByRole("group", { name: t("settings.models-new-thread") });
+    expect(rangee).toHaveTextContent(`Mon exemple · m1 · effort Extra High · ${t("permission.accept-edits")}`);
+  });
+
+  it("un fournisseur par API sans clé est à débloquer ; une fois la clé enregistrée, il ne l'est plus", () => {
+    const ws = fakeWsOuvert();
+    renderUi(<Models {...props({ ws })} />);
+    emit(ws, {
+      type: "providerStatus",
+      providers: [{ id: "exemple", label: "Exemple", ok: true, kind: "api", models: ["m1"], efforts: [] }],
+    });
+    const exemple = (keySet: boolean) => ({
+      type: "apiProviders",
+      providers: [{ id: "exemple", label: "Exemple", baseURL: "https://exemple.test/v1", protocol: "openai", models: ["m1"], keySet }],
+    });
+    emit(ws, exemple(false));
+    const groupe = within(screen.getByRole("table")).getByRole("radiogroup");
+    expect(within(groupe).getByText(t("settings.setup-auth-key"))).toBeInTheDocument();
+    expect(screen.getByText(t("settings.models-unavailable"))).toBeInTheDocument();
+    emit(ws, exemple(true));
+    expect(within(groupe).queryByText(t("settings.setup-auth-key"))).toBeNull();
+    expect(screen.queryByText(t("settings.models-unavailable"))).toBeNull();
+  });
+
+  it("modifier un fournisseur par API ouvre son formulaire à la place de sa rangée", () => {
+    const ws = fakeWsOuvert();
+    renderUi(<Models {...props({ ws })} />);
+    emit(ws, { type: "providerStatus", providers: [] });
+    emit(ws, {
+      type: "apiProviders",
+      providers: [{ id: "exemple", label: "Exemple", baseURL: "https://exemple.test/v1", protocol: "openai", models: ["m1"], keySet: true }],
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Avancé/ }));
+    const rangee = screen.getByRole("group", { name: "Exemple" });
+    fireEvent.click(within(rangee).getByRole("button", { name: t("action.edit") }));
+    expect(screen.queryByRole("group", { name: "Exemple" })).toBeNull();
+    const formulaire = screen.getByRole("form", { name: "Exemple" });
+    expect(within(formulaire).getByLabelText(t("settings.api-url"), { selector: "input" })).toHaveValue("https://exemple.test/v1");
+    // Un autre peut encore s'ajouter : la rangée d'ajout reste.
+    expect(screen.getByRole("group", { name: t("settings.api-add") })).toBeInTheDocument();
+    fireEvent.click(within(formulaire).getByRole("button", { name: t("action.cancel") }));
+    expect(screen.getByRole("group", { name: "Exemple" })).toBeInTheDocument();
+  });
+
+  it("permet de choisir OpenCode comme fournisseur par défaut, garde ses modèles gratuits prêts et liste les favoris en bas", async () => {
     const ws = fakeWsOuvert();
     const set = vi.fn();
     const s = { ...DEFAULT_SETTINGS, favoriteModels: { opencode: ["opencode/beam-free"] } };
@@ -581,8 +634,9 @@ describe("Section Modèles", () => {
       },
     });
 
+    // Déconnecté, mais ses modèles gratuits servent : rien ne manque.
     const table = screen.getByRole("table");
-    expect(within(table).getByText(t("settings.models-grid.status-ready"))).toBeInTheDocument();
+    expect(within(table).queryByText(t("settings.setup-auth-login"))).toBeNull();
     expect(screen.getByText(t("settings.favorites-title"))).toBeInTheDocument();
 
     const trigger = screen.getByRole("combobox", { name: t("settings.default-provider") });

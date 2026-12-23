@@ -33,6 +33,30 @@ const EFFORT_RANK: Record<string, number> = {
 
 const UNKNOWN_RANK = 90;
 
+// Le nom d'un palier est celui que les CLI affichent, sans traduction : c'est
+// sous ce nom que l'utilisateur le retrouve dans leurs messages et leur aide.
+const EFFORT_NAMES: Record<string, string> = {
+  none: "Off",
+  // thinking Kimi : valeurs natives off/on (plan 046, décision 10)
+  off: "Off",
+  on: "On",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+  ultracode: "Ultracode",
+};
+
+/** Nom affiché d'un palier, le même dans le chat, la question rapide et les
+ *  réglages. Un palier inconnu garde l'identifiant annoncé par le CLI. Le
+ *  palier vide n'a pas de nom ici : « Auto » dans le chat, « Par défaut » dans
+ *  la table des modèles, il ne veut pas dire la même chose. */
+export function effortName(level: string): string {
+  return EFFORT_NAMES[level] ?? level;
+}
+
 /** Trie des niveaux d'effort du plus rapide au plus intelligent. Tri stable :
  *  un niveau inconnu du barème garde sa place relative, après les niveaux
  *  connus — on ne devine jamais où placer un palier qu'on ne comprend pas. */
