@@ -7,6 +7,9 @@ const stagewrap = (document.getElementById("stagewrap") as HTMLDivElement);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 let svg: SVGSVGElement = null, hbox: HTMLDivElement = null;
+let layer: import('../svg_layer').SvgLayerTracker = null;  // les retouches de la figure affichée (svg_layer.ts)
+let diskMtime = 0, readMtime = 0;                          // date de la figure affichée ; date de la dernière lecture tentée
+let loading = false, saving = false;
 const CONTAINER = /^(figure|axes|matplotlib\.axis|xtick|ytick)_/;   // frames you grab INTO, not themselves
 function meaningful(el){
   let g = el && el.closest ? el.closest("[id]") : null;
@@ -27,7 +30,7 @@ function showHover(el){                                   // a silent highlight 
 // ---- always-on element move + a polygon-lasso multi-select ----
 let drag = null, dirty = false, lassoMode = false;
 let zoom = 1, spaceDown = false, panning = null;         // zoom factor (0.25–8) + space-drag pan state
-let addMode = false, editing = false, addCounter = 0;
+let addMode = false, editing = false;
 const lassoBtn = (document.getElementById("lassotoggle") as HTMLButtonElement);
 function setLasso(on: boolean){
   lassoMode = on;
@@ -72,6 +75,7 @@ let selBoxEl: HTMLDivElement = null, selHandleEls = [];
 let lasso = null, lassoEl: SVGSVGElement = null;
 function stagePt(e: { clientX: number; clientY: number; }){ const s = stage.getBoundingClientRect(); return { x: e.clientX - s.left, y: e.clientY - s.top }; }
 function hiliteMoveSet(){
+  rangeCommit();                                            // a slider released on its start value fires no "change": its gesture ends here
   ov.querySelectorAll<HTMLElement>(".movehi").forEach(b => b.remove());
   for(const el of moveSet){
     let b; try{ b = rectIn(el); }catch(err){ continue; }
@@ -93,8 +97,6 @@ function hiliteMoveSet(){
 }
 function clearMoveSet(){ moveSet = []; hiliteMoveSet(); }
 // ==== contextual edit bar: fill / stroke / stroke-width / opacity / font family+size+style ====
-const SHAPE_SEL = "path,rect,circle,ellipse,line,polyline,polygon,text,tspan";
-const styledProps = new Map();                              // el -> { prop: value } posed during this session (feeds the v2 sidecar)
 const propsPanel = (document.getElementById("ctxbar") as HTMLDivElement);
 const propFill = (document.getElementById("p-fill") as HTMLInputElement), propStroke = (document.getElementById("p-stroke") as HTMLInputElement);
 const propStrokeW = (document.getElementById("p-strokew") as HTMLInputElement), propOpacity = (document.getElementById("p-opacity") as HTMLInputElement);
@@ -102,33 +104,20 @@ const propFontSize = (document.getElementById("p-fontsize") as HTMLInputElement)
 const propFontFam = (document.getElementById("p-fontfam") as HTMLSelectElement);
 const ctxText = (document.getElementById("ctx-text") as HTMLSpanElement), ctxStroke = (document.getElementById("ctx-stroke") as HTMLSpanElement), lblFill = (document.getElementById("lbl-fill") as HTMLSpanElement);
 const propBold = propsPanel.querySelector<HTMLElement>('[data-prop="font-weight"]'), propItal = propsPanel.querySelector<HTMLElement>('[data-prop="font-style"]');
-function styleTargets(el){                                  // the shapes/texts a style applies to: the element itself if it's one, else its descendants
-  return (el.matches && el.matches(SHAPE_SEL)) ? [el] : Array.from(el.querySelectorAll(SHAPE_SEL));
-}
-function collectStyleEls(prop: string|string[]){                             // union of targets across the whole selection (font-size → text/tspan only)
-  const out = [];
-  for(const el of moveSet){
-    for(const t of styleTargets(el)){
-      if(prop.indexOf("font-") === 0 && !(t.matches && t.matches("text,tspan"))) continue;   // font props only make sense on text
-      if(out.indexOf(t) < 0) out.push(t);
-    }
-  }
-  return out;
-}
+function collectStyleEls(prop: string){ return Array.from(new Set(moveSet.flatMap(el => layer.targets(el, prop)))); }   // union of targets across the whole selection
 function selHasText(){ return moveSet.some(el => (el.matches && el.matches("text,tspan")) || (el.querySelector && el.querySelector("text,tspan"))); }
-function selHasShape(){ return moveSet.some(el => styleTargets(el).some(t => !(t.matches && t.matches("text,tspan")))); }
+function selHasShape(){ return moveSet.some(el => layer.targets(el).some(t => !t.matches("text,tspan"))); }
 function styleSnap(els){ return els.map((el) => ({ el, style: el.getAttribute("style") })); }   // full inline-style attribute, restored verbatim
 function styleRestore(it){ if(it.style === null) it.el.removeAttribute("style"); else it.el.setAttribute("style", it.style); }
-function markStyled(el, prop: string|number, val){
-  el.style.setProperty(prop, val);                         // inline priority wins over matplotlib's own style attribute
-  el.setAttribute("data-styled", "1");
-  let m = styledProps.get(el); if(!m){ m = {}; styledProps.set(el, m); } m[prop] = val;
+function applyStyle(els, prop: string, val: string){
+  for(const el of els) el.style.setProperty(prop, val);    // inline priority wins over matplotlib's own style attribute
+  for(const el of moveSet) if(layer.targets(el, prop).length) layer.mark(el, prop, val);   // one gesture on a group = one retouch, on the group
 }
 function commitStyle(prop: string, val: string){                            // one gesture = one history entry (color / number / × buttons)
   const els = collectStyleEls(prop);
   if(!els.length) return;
   const before = styleSnap(els);
-  for(const el of els) markStyled(el, prop, val);
+  applyStyle(els, prop, val);
   pushUndo({ type: "style", items: before, after: styleSnap(els) });
   setDirty(true); fillPropsPanel();
   if(editing){                                              // live WYSIWYG: the inline editor follows font changes made while typing
@@ -139,7 +128,7 @@ function commitStyle(prop: string, val: string){                            // o
 let rangeGesture = null;                                    // coalesce a slider drag into a single 'style' entry (input = live preview, change = commit)
 function rangeLive(prop: string, val){
   if(!rangeGesture){ const els = collectStyleEls(prop); if(!els.length) return; rangeGesture = { prop, els, before: styleSnap(els) }; }
-  for(const el of rangeGesture.els) markStyled(el, prop, val);
+  applyStyle(rangeGesture.els, prop, val);
   setDirty(true);
 }
 function rangeCommit(){ if(!rangeGesture) return; pushUndo({ type: "style", items: rangeGesture.before, after: styleSnap(rangeGesture.els) }); rangeGesture = null; }
@@ -151,7 +140,7 @@ function rgbToHex(c: string){                                       // getComput
   const h = (n) => Math.max(0, Math.min(255, Math.round(n || 0))).toString(16).padStart(2, "0");
   return "#" + h(p[0]) + h(p[1]) + h(p[2]);
 }
-function firstStyleEl(){ for(const el of moveSet){ const ts = styleTargets(el); if(ts.length) return ts[0]; } return null; }
+function firstStyleEl(){ for(const el of moveSet){ const ts = layer.targets(el); if(ts.length) return ts[0]; } return null; }
 function firstTextEl(){ for(const el of moveSet){ if(el.matches && el.matches("text,tspan")) return el; const t = el.querySelector && el.querySelector("text,tspan"); if(t) return t; } return null; }
 function firstFamily(ff: string){ return (ff || "").split(",")[0].trim().replace(/^["']|["']$/g, ""); }
 function cssFamily(f: string){ return /^[A-Za-z][A-Za-z0-9\-]*$/.test(f) ? f : '"' + f + '"'; }   // quote families with spaces/dots
@@ -205,20 +194,24 @@ propsPanel.addEventListener("pointerdown", e => {           // bar buttons must 
 });
 const STD_FAMILIES = ["DejaVu Sans", "DejaVu Serif", "Helvetica", "Arial", "Times New Roman", "STIXGeneral", "Georgia", "Verdana", "Courier New"];
 function populateFamilies(){                                // figure's own fonts first, then the standards
+  propFontFam.replaceChildren();
   for(const f of STD_FAMILIES){ const o = document.createElement("option"); o.value = f; o.textContent = f; propFontFam.appendChild(o); }
   const seen = new Set();
   (svg as Element).querySelectorAll<HTMLElement>("text,tspan").forEach((t) => { const f = firstFamily(getComputedStyle(t).fontFamily); if(f && !seen.has(f)){ seen.add(f); famOption(f); } });
 }
-// ---- dirty-state (accent dot on the save button + beforeunload guard) ----
+// ---- dirty-state (accent dot on the save button) ----
 function setDirty(v: boolean){ dirty = v; const b = (document.getElementById("savesvg") as HTMLButtonElement); if(b) b.classList.toggle("dirty", v); }
 // ---- undo/redo history (two stacks; each entry holds enough to undo AND redo) ----
 // move       : { items:<before snapshot>, after:<after snapshot> } — restoreXf both ways
 // style      : { items:<before styleSnap>, after:<after styleSnap> } — styleRestore both ways
-// delete     : { items:[{el,parent,next}], removed:[<removedLog recs>] }
+// delete     : { items:[{el,parent,next}] } — removed in order, put back in reverse
 // add        : { el, parent, next }
-// edit       : { el, before, after }
+// edit       : { el, before:<child nodes>, after:<child nodes> }
+// retouches  : { undo, redo, note, kept } — the layer put back on a redone figure, as one gesture
+// every entry also holds was/now: the retouch tracking (svg_layer.ts) before and after it
 let undoStack = [], redoStack = [];
-let removedLog = [];                                        // ids+labels of elements deleted from the figure (for the sidecar)
+let tracked = null;                                         // the retouch tracking after the last gesture
+let savedEntry = null;                                      // the last gesture that is in the file (null = the figure as it was opened)
 let nudgeState = null;                                      // coalesces a burst of arrow-key nudges into one history entry
 function snapshot(els){ return els.map((el) => ({ el,                       // full pre-op state, restored verbatim on undo/redo
   orig: el.hasAttribute("data-orig") ? el.getAttribute("data-orig") : null,
@@ -234,46 +227,58 @@ function updateHist(){                                      // buttons follow th
   const u = (document.getElementById("undobtn") as HTMLButtonElement); if(u) u.disabled = undoStack.length === 0;
   const r = (document.getElementById("redobtn") as HTMLButtonElement); if(r) r.disabled = redoStack.length === 0;
 }
-function pushUndo(entry){ undoStack.push(entry); redoStack.length = 0; nudgeState = null; updateHist(); }  // any new action clears redo + breaks nudge burst
+function lastEntry(){ return undoStack[undoStack.length - 1] || null; }
+/** Un geste fait ici n'est pas dans le fichier. Des retouches seulement remises
+ *  sur une figure refaite n'en sont pas un : le calque du disque les garde. */
+function unsavedWork(){ return dirty && !(undoStack.length === 1 && undoStack[0].kept); }
+/* Brouillon de secours, comme les autres éditeurs (draft_keeper.ts) : ce geste
+   survit à l'onglet fermé, et l'app demande avant de le fermer. Sans le bundle
+   partagé, l'éditeur reste utilisable, simplement sans filet. */
+const studioCore = typeof AtelierStudioCore === "undefined" ? null : AtelierStudioCore;
+const drafts = studioCore ? studioCore.createDraftKeeper({
+  path: file || null,
+  getText: () => { const edits = layer.collect(); return JSON.stringify({ svg: currentSVGText(edits), edits }); },
+  getBase: () => ({ text: null, mtime: diskMtime }),
+  isDirty: unsavedWork,
+  postToHost: (payload) => { if(window.__atelierPost) window.__atelierPost(payload); },
+}) : {
+  setDirty(_dirty: boolean){},
+  restore: async (_adopt: unknown) => ({ outcome: "none" as const, savedAt: null as number | null }),
+};
+function settleDirty(v: boolean){ setDirty(v); drafts.setDirty(unsavedWork()); }   // à la fin d'un geste, jamais pendant : le brouillon relit toute la figure
+function pushUndo(entry){                                   // any new action clears redo + breaks nudge burst
+  entry.was = tracked; entry.now = tracked = layer.snapshot();
+  undoStack.push(entry); redoStack.length = 0; nudgeState = null; updateHist();
+  settleDirty(true);
+}
 function reinsert(it){                                      // put a detached node back at its original DOM position
   if(it.next && it.next.parentNode === it.parent) it.parent.insertBefore(it.el, it.next);
   else it.parent.appendChild(it.el);
 }
-function removedForget(recs){ for(const rec of recs){ const i = removedLog.indexOf(rec); if(i >= 0) removedLog.splice(i, 1); } }
-function removedReadd(recs){ for(const rec of recs){ if(removedLog.indexOf(rec) < 0) removedLog.push(rec); } }
-function undo(){
-  const entry = undoStack.pop();
-  if(!entry) return;
-  if(entry.type === "delete"){ for(const it of entry.items) reinsert(it); removedForget(entry.removed); }
-  else if(entry.type === "edit"){ entry.el.textContent = entry.before; }                 // restore the previous text
-  else if(entry.type === "add"){ if(entry.el.parentNode) entry.el.remove(); }            // remove the text we added
-  else if(entry.type === "style"){ for(const it of entry.items) styleRestore(it); }      // restore the previous inline style attribute
-  else { for(const it of entry.items) restoreXf(it); }                                   // move : back to "before"
-  redoStack.push(entry); nudgeState = null;
-  setDirty(true); hiliteMoveSet(); updateHist();
+function replay(entry, back: boolean){                      // one gesture, backwards (undo) or forwards (redo)
+  if(entry.type === "delete"){ if(back) entry.items.slice().reverse().forEach(reinsert); else entry.items.forEach((it) => it.el.remove()); }
+  else if(entry.type === "edit") entry.el.replaceChildren(...(back ? entry.before : entry.after));
+  else if(entry.type === "add"){ if(back) entry.el.remove(); else reinsert(entry); }
+  else if(entry.type === "style") (back ? entry.items : entry.after).forEach(styleRestore);
+  else if(entry.type === "retouches"){ if(back) entry.undo(); else entry.redo(); showNote("retouches", ...(back ? [] : entry.note)); }
+  else (back ? entry.items : entry.after).forEach(restoreXf);                              // move
+  tracked = back ? entry.was : entry.now; layer.restore(tracked);
+  moveSet = moveSet.filter(el => svg.contains(el)); nudgeState = null;
+  settleDirty(lastEntry() !== savedEntry);                                                 // back on what the file holds = nothing left to save
+  hiliteMoveSet(); showHover(null); updateHist();
 }
-function redo(){
-  const entry = redoStack.pop();
-  if(!entry) return;
-  if(entry.type === "delete"){ for(const it of entry.items) it.el.remove(); removedReadd(entry.removed); }
-  else if(entry.type === "edit"){ entry.el.textContent = entry.after; }                  // re-apply the new text
-  else if(entry.type === "add"){ reinsert(entry); }                                       // re-insert the text we added
-  else if(entry.type === "style"){ for(const it of entry.after) styleRestore(it); }       // re-apply the new inline style attribute
-  else { for(const it of entry.after) restoreXf(it); }                                    // move : forward to "after"
-  undoStack.push(entry); nudgeState = null;
-  setDirty(true); hiliteMoveSet(); updateHist();
-}
+function undo(){ const entry = undoStack.pop(); if(entry){ redoStack.push(entry); replay(entry, true); } }
+function redo(){ const entry = redoStack.pop(); if(entry){ undoStack.push(entry); replay(entry, false); } }
+function outermost(els){ return els.filter((el) => !els.some((o) => o !== el && o.contains(el))); }   // never act on a node whose ancestor is in the set too
 function deleteSel(){                                       // remove the selected element(s) from the figure; ⌘Z restores them
   if(!moveSet.length) return;
-  const items = moveSet.map(el => ({ el, parent: el.parentNode, next: el.nextSibling }));
-  const removed = [];
-  for(const it of items){
-    const id = it.el.id, text = id ? elemText(it.el) : null;   // read the label BEFORE detaching (comment-anchored labels need the sibling)
-    it.el.remove();
-    if(id){ const rec = { id, text }; removedLog.push(rec); removed.push(rec); }
-  }
-  pushUndo({ type: "delete", items, removed });
-  setDirty(true); clearMoveSet();
+  const items = outermost(moveSet).map((el) => {
+    layer.remove(el);                                       // named BEFORE detaching: its label and its place are read around it
+    const it = { el, parent: el.parentNode, next: el.nextSibling };
+    el.remove(); return it;
+  });
+  pushUndo({ type: "delete", items });
+  clearMoveSet(); showHover(null);                          // the grab-preview would frame a hole
 }
 function nudge(dxu: number, dyu: number){                                   // move moveSet by whole user units in each element's parent space (like drag)
   if(!moveSet.length) return;
@@ -287,7 +292,7 @@ function nudge(dxu: number, dyu: number){                                   // m
     el.setAttribute("transform", "translate(" + dx + "," + dy + ") " + el.getAttribute("data-orig"));
   }
   const after = snapshot(moveSet);
-  if(merge){ nudgeState.entry.after = after; nudgeState.t = now; }   // same burst → keep the first "before", refresh "after"
+  if(merge){ nudgeState.entry.after = after; nudgeState.t = now; settleDirty(true); }   // same burst → keep the first "before", refresh "after"
   else { const entry = { type: "move", items: before, after }; pushUndo(entry); nudgeState = { t: now, before, entry }; }
   setDirty(true); hiliteMoveSet();
 }
@@ -329,7 +334,9 @@ function editText(el: SVGTextElement, o){                                   // i
         if(after === ""){ el.remove(); }                                                  // empty new label → discard it
         else { el.textContent = after; pushUndo({ type: "add", el, parent: el.parentNode, next: el.nextSibling }); setDirty(true); }
       } else if(after !== before){
-        el.textContent = after; pushUndo({ type: "edit", el, before, after }); setDirty(true);
+        const nodes = Array.from(el.childNodes);                                           // undo gives these back, tspans included
+        layer.rewrite(el); el.textContent = after;
+        pushUndo({ type: "edit", el, before: nodes, after: Array.from(el.childNodes) });
       }
     } else if(o.isNew){ el.remove(); }                                                     // Esc on a new label → discard
     if(!el.parentNode) clearMoveSet(); else hiliteMoveSet();                               // discarded label → drop the dead selection
@@ -349,7 +356,8 @@ function placeTextAt(e){                                    // create a new <tex
   if(proto && proto.getAttribute("style")) t.setAttribute("style", proto.getAttribute("style"));
   t.style.fill = "#000"; t.style.textAnchor = "start"; t.style.fontSize = "12px";
   t.setAttribute("x", String(p.x)); t.setAttribute("y", String(p.y));
-  t.setAttribute("id", "added_text_" + (++addCounter));
+  let n = 1; while(svg.querySelector("#added_text_" + n)) n += 1;
+  t.setAttribute("id", "added_text_" + n);
   svg.appendChild(t);
   const s = stagePt(e);
   editText(t, { isNew: true, x: s.x, y: s.y });
@@ -504,7 +512,7 @@ function endResize(e){
   hiliteMoveSet();
 }
 function startDrag(targets, e){
-  const set = targets.filter((el) => !targets.some((o) => o !== el && o.contains(el)));  // never move a node whose ancestor moves too
+  const set = outermost(targets);
   drag = { moved: false, before: snapshot(set), items: set.map((el) => {
     if(!el.hasAttribute("data-orig")) el.setAttribute("data-orig", el.getAttribute("transform") || "");
     if(!el.hasAttribute("data-orig0")) el.setAttribute("data-orig0", el.getAttribute("transform") || "");  // pristine, for the edits sidecar
@@ -519,9 +527,15 @@ function capture(e: { pointerId: number; }){ if(svg.setPointerCapture && e.point
 // silently breaks the native dblclick-to-edit-text handler, so double-click detection is done
 // by hand here instead, off pointerdown timing (which always fires).
 let lastClickEl = null, lastClickAt = 0, dblPending = null;
+function takeKeyboard(){                                   // same preventDefault(): the keys would stay in the chat, or in a field of the edit bar
+  const field = document.activeElement;
+  if(field instanceof HTMLElement && field !== document.body) field.blur();
+  if(!document.hasFocus()) window.focus();
+}
 function onDown(e){
   if(editing || spaceDown) return;                        // space held → the stagewrap pan handler owns this pointer
   if(!svg || (e.button !== undefined && e.button !== 0)) return;
+  takeKeyboard();
   if(addMode){ e.preventDefault(); setAdd(false); placeTextAt(e); return; }   // place a new text label at the click (leave add mode first so the props panel can show)
   if(lassoMode){                                          // click vertices to build a polygon (dbl-click / Enter / click 1st pt = close)
     e.preventDefault();
@@ -716,11 +730,11 @@ document.addEventListener("keydown", e => {
   else if(lassoMode) setLasso(false);
   else if(moveSet.length) clearMoveSet();
 });
-function currentSVGText(){                                // serialize current view, minus bookkeeping attrs
-  const clone = svg.cloneNode(true);
-  (clone as Element).querySelectorAll<HTMLElement>("[data-orig],[data-dx],[data-dy],[data-orig0],[data-styled]").forEach((el) => {
-    el.removeAttribute("data-orig"); el.removeAttribute("data-dx"); el.removeAttribute("data-dy"); el.removeAttribute("data-orig0"); el.removeAttribute("data-styled");
-  });
+function currentSVGText(edits = layer.collect()){          // serialize current view, minus bookkeeping attrs
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  for(const name of ["data-orig", "data-dx", "data-dy", "data-orig0"]) clone.querySelectorAll("[" + name + "]").forEach(el => el.removeAttribute(name));
+  if(AtelierSvgLayer.isEmpty(edits)) clone.removeAttribute(AtelierSvgLayer.MARK);
+  else clone.setAttribute(AtelierSvgLayer.MARK, "1");      // « ces retouches sont déjà dans le fichier » : une figure refaite par son script ne l'a plus
   return '<?xml version="1.0" encoding="utf-8" standalone="no"?>\n' + new XMLSerializer().serializeToString(clone);
 }
 // GAL-20 : l'état d'une action garde la largeur du bouton — icône d'état
@@ -740,71 +754,43 @@ function flash(btn: HTMLElement, state: "busy" | "ok" | "err", msg: string, ms?:
   if(state === "busy") return;
   btn._flashTimer = setTimeout(() => { btn.innerHTML = btn._html; btn.title = btn._title; delete btn.dataset.state; }, ms || 1700);
 }
-function elemText(el){                                    // the label string: literal <text>, else matplotlib's preceding <!-- comment -->
-  let t = (el.textContent || "").trim();
-  if(t) return t;
-  let p = el.previousSibling;
-  while(p && p.nodeType === 3 && !(p.textContent || "").trim()) p = p.previousSibling;   // skip whitespace
-  return (p && p.nodeType === 8) ? (p.textContent || "").trim() : "";
+/** Réponse du serveur, toujours un objet : un refus (413…) n'arrive pas en JSON. */
+async function postJSON(url: string, body: object){
+  try{
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const text = await r.text();
+    try{ return JSON.parse(text); }catch(e){ return { error: r.status === 413 ? "figure trop lourde" : "réponse " + r.status }; }
+  }catch(e){ return { error: "serveur injoignable" }; }
 }
-function collectEdits(){                                  // v2 sidecar: transforms (deltas) + added texts + removed ids + style overrides
-  const transforms = [];
-  (svg as Element).querySelectorAll<HTMLElement>("[data-orig0]").forEach((el) => {     // per moved/resized element: id + label + the editor DELTA (its own original stripped)
-    const xf = el.getAttribute("transform") || "", o0 = el.getAttribute("data-orig0") || "";
-    let delta = xf;
-    if(o0 && xf.endsWith(o0)) delta = xf.slice(0, xf.length - o0.length).trim();   // original is always the inner suffix
-    if(!delta) return;                                    // back to pristine (e.g. undone) → no edit to persist
-    transforms.push({ id: el.id || null, text: elemText(el) || null, delta: delta });
-  });
-  const added = [];
-  (svg as Element).querySelectorAll<HTMLElement>('[id^="added_text_"]').forEach((el) => {   // texts created in the editor (survive a matplotlib regen)
-    added.push({ id: el.id, x: parseFloat(el.getAttribute("x")) || 0, y: parseFloat(el.getAttribute("y")) || 0,
-      content: el.textContent || "", style: el.getAttribute("style") || "", transform: el.getAttribute("transform") || "" });
-  });
-  const styles = [];
-  styledProps.forEach((m, el) => {                          // per styled element: re-read the CURRENT inline value of each prop we ever set
-    if(!svg.contains(el)) return;                           // element deleted → drop it
-    const props = {};
-    for(const k in m){ const v = el.style.getPropertyValue(k); if(v) props[k] = v; }   // undone props read back empty → omitted
-    if(!Object.keys(props).length) return;
-    const id = el.id || null, text = elemText(el) || null;
-    if(!id && !text){                                       // no id, no label (bare matplotlib shape) → anchor by nearest id-bearing ancestor + index
-      const anc = el.parentNode && el.parentNode.closest ? el.parentNode.closest("[id]") : null;   // ascendant, never el itself
-      if(anc){
-        const tag = el.tagName.toLowerCase();
-        styles.push({ id: null, text: null, anchor: anc.id, tag: tag,
-          index: Array.from(anc.querySelectorAll(tag)).indexOf(el), props: props });
-        return;
-      }
-    }
-    styles.push({ id: id, text: text, props: props });      // has id/label, or no anchor → best-effort as before
-  });
-  return { version: 2, transforms: transforms, added: added, removed: removedLog.slice(), styles: styles };
-}
-function saveSVG(){
-  if(!svg) return;
+async function saveSVG(){
+  if(!svg || saving) return;
   const b = (document.getElementById("savesvg") as HTMLButtonElement);
   flash(b, "busy", "Enregistrement…");
-  fetch("/save-svg", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rel: file, name: file.split("/").pop(), svg: currentSVGText(), edits: collectEdits() }) })
-    .then(r => r.json()).then(j => { if(j && j.ok) setDirty(false); flash(b, (j && j.ok) ? "ok" : "err", (j && j.ok) ? "Enregistré" : "Échec de l’enregistrement" + (j && j.error ? " : " + j.error : "")); })
-    .catch(() => flash(b, "err", "Échec de l’enregistrement : serveur injoignable"));
+  saving = true; nudgeState = null;
+  const edits = layer.collect(), sent = lastEntry();
+  const j = await postJSON("/save-svg", { rel: file, name: file.split("/").pop(), svg: currentSVGText(edits), edits, mtime: diskMtime });
+  saving = false;
+  if(j.ok){
+    diskMtime = readMtime = j.mtime; savedEntry = sent;
+    settleDirty(lastEntry() !== sent);                     // a gesture made meanwhile is not in the file
+    for(const subject of ["retouches", "draft", "disk"]) showNote(subject);
+    flash(b, "ok", "Enregistré");
+  } else if(j.error === "conflit" && await load(layer.collect())){
+    flash(b, "err", "Figure refaite par son script entre-temps : tes retouches y sont remises. Vérifie, puis enregistre.", 4000);
+  } else flash(b, "err", "Échec de l’enregistrement : " + (j.error || "erreur inconnue"));
 }
-function exportPNG(){
+async function exportPNG(){
   if(!svg) return;
   const b = (document.getElementById("exportpng") as HTMLButtonElement);
   const dpi = parseInt((document.getElementById("dpi") as HTMLSelectElement).value, 10) || 300;
   flash(b, "busy", "Rendu du PNG…");
-  fetch("/export-png", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rel: file, name: file.split("/").pop(), svg: currentSVGText(), dpi: dpi }) })
-    .then(r => r.json()).then(j => flash(b, (j && j.ok) ? "ok" : "err", (j && j.ok) ? ("PNG exporté à " + j.dpi + " dpi" + (j.path ? " → " + j.path : "")) : ("Échec de l’export : " + ((j && j.error) || "erreur inconnue")), 2200))
-    .catch(() => flash(b, "err", "Échec de l’export : serveur injoignable"));
+  const j = await postJSON("/export-png", { rel: file, name: file.split("/").pop(), svg: currentSVGText(), dpi: dpi });
+  flash(b, j.ok ? "ok" : "err", j.ok ? ("PNG exporté à " + j.dpi + " dpi" + (j.path ? " → " + j.path : "")) : ("Échec de l’export : " + (j.error || "erreur inconnue")), 2200);
 }
 (document.getElementById("savesvg") as HTMLButtonElement).onclick = saveSVG;
 (document.getElementById("exportpng") as HTMLButtonElement).onclick = exportPNG;
 (document.getElementById("undobtn") as HTMLButtonElement).onclick = undo;
 (document.getElementById("redobtn") as HTMLButtonElement).onclick = redo;
-window.addEventListener("beforeunload", e => { if(dirty){ e.preventDefault(); e.returnValue = ""; } });
 (document.getElementById("clearsel") as HTMLButtonElement).onclick = () => clearMoveSet();
 (document.getElementById("delsel") as HTMLButtonElement).onclick = deleteSel;
 (document.getElementById("addtext") as HTMLButtonElement).onclick = () => setAdd(!addMode);
@@ -814,61 +800,129 @@ function onFullscreenChange(){ if(!fsActiveEl() && document.body.classList.conta
 document.addEventListener("fullscreenchange", onFullscreenChange);
 document.addEventListener("webkitfullscreenchange", onFullscreenChange);
 
-/** Dit, sans bloquer, que du contenu actif a été retiré à l'affichage — et
- *  donc aussi du fichier si on enregistre. */
+/** Messages de la barre, un par sujet : dits, jamais bloquants. Sans texte, le sujet s'efface. */
+const notes: Record<string, { text: string; title: string }> = {};
+function showNote(subject: string, text = "", title = ""){
+  if(text) notes[subject] = { text, title }; else delete notes[subject];
+  const note = (document.getElementById("sanitized") as HTMLSpanElement), all = Object.values(notes);
+  note.textContent = all.map(n => n.text).join(" · ");
+  note.title = all.map(n => n.title).filter(Boolean).join(" ");
+  note.hidden = !all.length;
+}
+/** Dit que du contenu actif a été retiré à l'affichage — et donc aussi du
+ *  fichier si on enregistre. */
 function showSanitized(report: { total: number; removed: Record<string, number> }){
-  const note = (document.getElementById("sanitized") as HTMLSpanElement);
-  if(!note) return;
-  if(!report || !report.total){ note.hidden = true; note.textContent = ""; return; }
-  note.textContent = "Contenu actif retiré (" + report.total + ")";
-  note.title = "Retiré à l'affichage pour la sécurité : " + AtelierSvgSanitize.describe(report)
+  showNote("sanitized", report && report.total ? "Contenu actif retiré (" + report.total + ")" : "",
+    "Retiré à l'affichage pour la sécurité : " + AtelierSvgSanitize.describe(report)
     + ". Enregistrer écrit la version assainie et perd ce contenu : le .orig.bak"
-    + " n'est créé qu'au premier enregistrement du fichier, et ne suit pas ses régénérations.";
-  note.hidden = false;
+    + " n'est créé qu'au premier enregistrement du fichier, et ne suit pas ses régénérations.");
+}
+/** « Figure refaite : 3 retouches remises, 1 introuvable », et lesquelles. */
+function retouchNote(put: ReturnType<typeof layer.adopt>): [string, string] {
+  const some = (n: number, one: string, many: string) => n + " " + (n > 1 ? many : one);
+  const { applied, missing } = put, lost = missing.length;
+  const text = [applied && some(applied, "retouche remise", "retouches remises"),
+    lost && (applied ? some(lost, "introuvable", "introuvables") : some(lost, "retouche introuvable", "retouches introuvables"))].filter(Boolean).join(", ");
+  const names = Array.from(new Set(missing.map(entry => entry.text ? "« " + entry.text + " »" : entry.id || entry.anchor)));
+  return ["Figure refaite : " + text,
+    (lost ? "Sans élément correspondant dans la nouvelle figure : " + names.slice(0, 6).join(", ") + (names.length > 6 ? "…" : "")
+      + ". Rien n'est perdu : l'éditeur réessaiera quand la figure changera. " : "")
+    + (applied ? "Enregistrer écrit les retouches dans la nouvelle figure ; Annuler rend celle du script." : "")];
 }
 
-async function load(){
-  try{
-    const ver = new URLSearchParams(location.search).get("v") || "";
-    const r = await fetch("/" + file.split("/").map(encodeURIComponent).join("/") + (ver ? "?v=" + ver : ""));
-    if(!r.ok) throw new Error(String(r.status));
-    const txt = await r.text();
-    // DOMParser handles the <?xml?> + <!DOCTYPE> prefix that innerHTML mangles; CSS sizes it via viewBox
-    const doc = new DOMParser().parseFromString(txt, "image/svg+xml");
-    const root = doc.querySelector<SVGSVGElement>("svg");
-    if(!root || doc.querySelector<HTMLElement>("parsererror")) throw new Error("could not parse SVG");
-    // Le SVG vient du projet (peut-être d'un dépôt cloné) : on retire script,
-    // on*, javascript:, foreignObject… DANS le document de DOMParser, où rien
-    // ne s'exécute, avant de l'insérer dans cette page de confiance.
-    showSanitized(AtelierSvgSanitize.sanitize(root));
-    svg = document.importNode(root, true);
-    plot.textContent = "";
-    plot.appendChild(svg);
-    if(!(svg as Element).getAttribute("viewBox")){                      // some exports drop the root viewBox → the SVG collapses to ~150px and clips; rebuild it from the content
-      try{ const bb = svg.getBBox();
-        if(bb.width && bb.height){ svg.setAttribute("viewBox", bb.x + " " + bb.y + " " + bb.width + " " + bb.height); svg.removeAttribute("width"); svg.removeAttribute("height"); }
-      }catch(e){}
-    }
-    try{ const f = ((svg as Element).querySelector<SVGGraphicsElement>('[id^="figure"]') || svg).getBBox(); figArea = f.width * f.height; }catch(e){}
-    (svg as Element).querySelectorAll<HTMLElement>('[id^="added_text_"]').forEach(el => {   // resume numbering after reload — never reuse an existing added_text id
-      const n = parseInt(el.id.slice("added_text_".length), 10);
-      if(n > addCounter) addCounter = n;
-    });
-    populateFamilies();
-    svg.addEventListener("pointerdown", onDown);
-    svg.addEventListener("dblclick", e => {                 // dbl-click: close the polygon, else edit a text label
-      if(addMode) return;
-      if(lassoMode){ e.preventDefault(); finishPoly(); return; }
-      const t = e.target && (e.target as Element).closest ? (e.target as Element).closest<SVGTextElement>("text") : null;
-      if(t){ e.preventDefault(); editText(t, {}); }
-    });
-    svg.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    svg.addEventListener("pointercancel", onUp);
-    svg.addEventListener("mouseleave", () => { if(!drag && !lasso) showHover(null); });
-    try{ new ResizeObserver(() => hiliteMoveSet()).observe(svg); }catch(e){}
-  }catch(e){ plot.innerHTML = '<div id="err" class="state"><b>Impossible de charger ' + esc(file) + '</b><span>' + esc(e.message) + '</span></div>'; }
+async function readFigure(mtime: number){
+  const r = await fetch("/" + file.split("/").map(encodeURIComponent).join("/") + "?v=" + mtime);   // une adresse par date : jamais une version en cache
+  if(!r.ok) throw new Error(String(r.status));
+  return r.text();
 }
+function showFigure(txt: string){
+  // DOMParser handles the <?xml?> + <!DOCTYPE> prefix that innerHTML mangles; CSS sizes it via viewBox
+  const doc = new DOMParser().parseFromString(txt, "image/svg+xml");
+  const root = doc.querySelector<SVGSVGElement>("svg");
+  if(!root || doc.querySelector<HTMLElement>("parsererror")) throw new Error("could not parse SVG");
+  clearMoveSet(); showHover(null); lasso = null; lassoRemove();
+  undoStack = []; redoStack = []; nudgeState = null; updateHist();
+  // Le SVG vient du projet (peut-être d'un dépôt cloné) : on retire script,
+  // on*, javascript:, foreignObject… DANS le document de DOMParser, où rien
+  // ne s'exécute, avant de l'insérer dans cette page de confiance.
+  showSanitized(AtelierSvgSanitize.sanitize(root));
+  svg = document.importNode(root, true);
+  layer = AtelierSvgLayer.track(svg);
+  plot.replaceChildren(svg);
+  if(!(svg as Element).getAttribute("viewBox")){                      // some exports drop the root viewBox → the SVG collapses to ~150px and clips; rebuild it from the content
+    try{ const bb = svg.getBBox();
+      if(bb.width && bb.height){ svg.setAttribute("viewBox", bb.x + " " + bb.y + " " + bb.width + " " + bb.height); svg.removeAttribute("width"); svg.removeAttribute("height"); }
+    }catch(e){}
+  }
+  try{ const f = ((svg as Element).querySelector<SVGGraphicsElement>('[id^="figure"]') || svg).getBBox(); figArea = f.width * f.height; }catch(e){}
+  populateFamilies();
+  svg.addEventListener("pointerdown", onDown);
+  svg.addEventListener("dblclick", e => {                 // dbl-click: close the polygon, else edit a text label
+    if(addMode) return;
+    if(lassoMode){ e.preventDefault(); finishPoly(); return; }
+    const t = e.target && (e.target as Element).closest ? (e.target as Element).closest<SVGTextElement>("text") : null;
+    if(t){ e.preventDefault(); editText(t, {}); }
+  });
+  svg.addEventListener("pointermove", onMove);
+  svg.addEventListener("pointercancel", onUp);
+  svg.addEventListener("mouseleave", () => { if(!drag && !lasso) showHover(null); });
+  try{ new ResizeObserver(() => hiliteMoveSet()).observe(svg); }catch(e){}
+}
+window.addEventListener("pointerup", onUp);
+
+/** Ouvre la figure, ou la relit quand son script l'a refaite. `mine` : retouches
+ *  pas encore enregistrées, à remettre sur la figure relue. Une figure
+ *  illisible (en cours d'écriture) laisse à l'écran celle qui y est. */
+async function load(mine = null): Promise<boolean> {
+  loading = true;
+  try{
+    const r = await fetch("/svg-layer?path=" + encodeURIComponent(file));
+    if(!r.ok) throw new Error(String(r.status));
+    const disk = await r.json();
+    readMtime = disk.mtime;
+    let draft: { svg: string; edits: object; mtime: number } = null, when = "";
+    if(!svg){                                              // première ouverture : un brouillon attend peut-être
+      const restored = await drafts.restore(found => {
+        try{ const d = JSON.parse(found.text); if(typeof d.svg === "string" && d.edits) draft = { ...d, mtime: Number(found.baseMtime) }; }catch(e){}
+        return draft ? "restored" : "none";
+      });
+      when = draft && studioCore ? studioCore.formatDraftTime(restored.savedAt) : "";
+    }
+    const same = draft && Math.abs(draft.mtime - disk.mtime) <= 0.001;   // la figure n'a pas changé depuis le brouillon
+    showFigure(same ? draft.svg : await readFigure(disk.mtime));
+    diskMtime = disk.mtime; showNote("disk");
+    const unsaved = draft ? draft.edits : mine;
+    // Enregistrée par l'éditeur, la figure porte déjà ses retouches ; refaite
+    // par son script, elle les a perdues : elles sont à remettre, avec les
+    // dernières en date si certaines n'étaient pas enregistrées.
+    const settled = same || svg.hasAttribute(AtelierSvgLayer.MARK);
+    if(settled) layer.adopt(same ? draft.edits : disk.layer, true);
+    tracked = layer.snapshot();
+    const put = same ? null : layer.adopt(unsaved || (settled ? null : disk.layer), false);
+    savedEntry = null;
+    if(put && put.applied) pushUndo({ type: "retouches", undo: put.undo, redo: put.redo, note: retouchNote(put), kept: !unsaved });
+    else tracked = layer.snapshot();
+    if(unsaved || (put && put.applied)) savedEntry = {};   // rien de tout cela n'est dans le fichier, même une fois tout annulé
+    settleDirty(!!savedEntry);
+    showNote("retouches", ...(put && (put.applied || put.missing.length) ? retouchNote(put) : []));
+    showNote("draft", draft ? "Brouillon non enregistré" + (when ? " du " + when : "") + " restauré" : "");
+    return true;
+  }catch(e){
+    if(!svg) plot.innerHTML = '<div id="err" class="state"><b>Impossible de charger ' + esc(file) + '</b><span>' + esc(e.message) + '</span></div>';
+    return false;
+  }finally{ loading = false; }
+}
+/** Le script a refait la figure (agent, terminal) : la relire, sauf s'il y a un travail en cours. */
+async function pollDisk(){
+  if(loading || saving || document.hidden || !stage.clientWidth) return;
+  const seen = readMtime;
+  let mtime = NaN;
+  try{ mtime = (await (await fetch("/statfile?path=" + encodeURIComponent(file))).json()).mtime; }catch(e){}
+  if(!Number.isFinite(mtime) || Math.abs(mtime - seen) <= 0.001 || seen !== readMtime || loading || saving) return;
+  if(unsavedWork()) showNote("disk", "Figure refaite par son script", "Enregistrer la relit et y remet tes retouches.");
+  else if(!drag && !resizing && !editing && !lasso && !annotOn) await load();
+}
+setInterval(pollDisk, 2500);
 window.addEventListener("resize", () => hiliteMoveSet());
 
 // --- drawn annotation (shared AnnotKit): a transparent overlay over the rendered
@@ -925,4 +979,4 @@ function setAnnot(on: boolean){
 annotBtn.onclick = () => setAnnot(!annotOn);
 window.addEventListener("resize", () => { if(annotOn){ sizeAnnot(); annotApi.redraw(); } });
 
-load();
+void load();

@@ -1771,6 +1771,7 @@ fn save_svg_ecrit_le_calque_de_retouches_v2_et_le_lecteur_le_reapplique() {
                    "style": "fill: #000", "transform": ""}],
         "removed": [{"id": "legend_1", "text": null}],
         "styles": [{"id": "title_1", "text": "title", "props": {"fill": "rgb(204, 0, 0)"}}],
+        "texts": [],
     });
     save(v2.clone());
     assert_eq!(read_sidecar(), v2);
@@ -1795,12 +1796,13 @@ fn save_svg_ecrit_le_calque_de_retouches_v2_et_le_lecteur_le_reapplique() {
         )
     );
 
-    // 3. Une liste absente vaut liste vide ; le fichier garde les quatre.
+    // 3. Une liste absente vaut liste vide ; le fichier les garde toutes.
     save(serde_json::json!({"version": 2, "removed": [{"id": "legend_1"}]}));
     assert_eq!(
         read_sidecar(),
         serde_json::json!({
             "version": 2, "transforms": [], "added": [], "removed": [{"id": "legend_1"}], "styles": [],
+            "texts": [],
         })
     );
 
@@ -1830,6 +1832,79 @@ fn save_svg_ecrit_le_calque_de_retouches_v2_et_le_lecteur_le_reapplique() {
     assert_eq!((report.applied, report.missing), (1, 0));
     save(serde_json::json!([]));
     assert!(!sidecar.exists(), "un tableau vide supprime toujours le fichier");
+}
+
+/// Ce que l'éditeur lit à l'ouverture, et le garde-fou qu'il en tire : une
+/// figure refaite depuis par son script n'est pas écrasée par l'ancien dessin.
+#[test]
+fn save_svg_n_ecrase_pas_une_figure_refaite_depuis_son_ouverture() {
+    let srv = start_server();
+    let figure = srv.root.join("fig.svg");
+    fs::write(&figure, "<svg><g id=\"text_1\"/></svg>").unwrap();
+    let layer = || -> serde_json::Value {
+        let (st, body) = http(srv.port, "GET", "/svg-layer?path=fig.svg", None);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let save = |svg: &str, mtime: f64| {
+        let body = serde_json::json!({
+            "rel": "fig.svg", "svg": svg, "mtime": mtime,
+            "edits": {"version": 2, "transforms": [{"id": "text_1", "delta": "translate(1,2)"}]},
+        })
+        .to_string();
+        let (st, body) = http(srv.port, "POST", "/save-svg", Some(&body));
+        (st, serde_json::from_str::<serde_json::Value>(&body).unwrap())
+    };
+
+    // Jamais retouchée : pas de calque, mais une date.
+    let opened = layer();
+    assert_eq!(opened["layer"], serde_json::Value::Null);
+    let first = opened["mtime"].as_f64().unwrap();
+
+    // Enregistrer rend la nouvelle date : l'enregistrement suivant passe.
+    let (st, answer) = save("<svg><g id=\"text_1\" transform=\"translate(1,2)\"/></svg>", first);
+    assert_eq!(st, 200, "{answer}");
+    let second = answer["mtime"].as_f64().unwrap();
+    let reopened = layer();
+    assert_eq!(reopened["mtime"].as_f64(), Some(second));
+    assert_eq!(reopened["layer"]["transforms"][0]["id"], "text_1");
+    let (st, _) = save("<svg><g id=\"text_1\" transform=\"translate(1,2)\"/></svg>", second);
+    assert_eq!(st, 200);
+
+    // Le script refait la figure : l'ancien dessin est refusé, rien n'est écrit.
+    let redone = "<svg><g id=\"text_1\"/><g id=\"text_2\"/></svg>";
+    fs::write(&figure, redone).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    fs::File::options().write(true).open(&figure).unwrap().set_modified(later).unwrap();
+    let (st, answer) = save("<svg><g id=\"text_1\" transform=\"translate(9,9)\"/></svg>", second);
+    assert_eq!(st, 409, "{answer}");
+    assert_eq!(answer["error"], "conflit");
+    assert_eq!(answer["mtime"], layer()["mtime"]);
+    assert_eq!(fs::read_to_string(&figure).unwrap(), redone);
+
+    // Un calque illisible n'empêche pas d'ouvrir la figure ; une figure absente
+    // ou hors du projet se refuse.
+    fs::write(srv.root.join("fig.edits.json"), "{oups").unwrap();
+    assert_eq!(layer()["layer"], serde_json::Value::Null);
+    assert_eq!(http(srv.port, "GET", "/svg-layer?path=nope.svg", None).0, 404);
+    assert_eq!(http(srv.port, "GET", "/svg-layer?path=../nope.svg", None).0, 403);
+}
+
+/// Une carte vectorielle dépasse vite 2 Mio, le plafond par défaut d'axum :
+/// l'enregistrement et l'export PNG répondaient 413.
+#[test]
+fn une_figure_de_plus_de_deux_mio_s_enregistre() {
+    let srv = start_server();
+    let figure = srv.root.join("carte.svg");
+    fs::write(&figure, "<svg/>").unwrap();
+    let big = format!("<svg><!--{}--></svg>", "é".repeat(3 * 1024 * 1024));
+    let body = serde_json::json!({"rel": "carte.svg", "svg": big}).to_string();
+    let (st, answer) = http(srv.port, "POST", "/save-svg", Some(&body));
+    assert_eq!(st, 200, "{answer}");
+    assert_eq!(fs::read_to_string(&figure).unwrap(), big);
+    // L'export lit le même corps : jamais 413 (501 sans rsvg-convert).
+    let (st, answer) = http(srv.port, "POST", "/export-png", Some(&body));
+    assert_ne!(st, 413, "{answer}");
 }
 // --- HTTP Range / ETag / 304 (Porte : PDF/vidéo streamables + cache) -------
 

@@ -64,7 +64,13 @@ pub struct SaveSvgBody {
     name: Option<String>,
     svg: String,
     edits: Option<Value>,
+    /// Date de la figure que l'éditeur a ouverte (celle de `/svg-layer`).
+    mtime: Option<f64>,
 }
+
+/// Plafond du corps JSON de `/save-svg` et `/export-png` : les 64 Mo acceptés
+/// pour la figure, plus l'échappement JSON. Sans lui, axum coupait à 2 Mio.
+pub const SVG_BODY_MAX: usize = 96 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -81,11 +87,20 @@ fn project_rel(root: &Path, full: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Début de `text`, `max` octets au plus, coupé entre deux caractères : un
+/// accent à cheval sur la limite faisait paniquer la route.
+pub(crate) fn text_head(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// Validate that `svg` is a well-formed document whose root element is `<svg>`.
 /// Mirrors Python `xml.etree.ElementTree` + tag check (no external entities).
 fn validate_svg_payload(svg: &str) -> Result<(), String> {
-    let head = if svg.len() > 4000 { &svg[..4000] } else { svg };
-    if !head.contains("<svg") {
+    if !text_head(svg, 4000).contains("<svg") {
         return Err("not an svg payload".into());
     }
     // Minimal well-formedness: balanced angle brackets on the opening root, and
@@ -571,12 +586,13 @@ enum EditsSidecar {
     Write(Value),
 }
 
-/// Calque de retouches durable à poser à côté de la figure, dans le format
-/// que relisent `reapply_svg_edits.py` et `atelier_core::svg_edits`.
+/// Calque de retouches durable à poser à côté de la figure. L'éditeur SVG le
+/// relit à l'ouverture (`GET /svg-layer`) et remet les retouches sur une figure
+/// que son script a refaite.
 ///
 /// - Objet v2 de l'éditeur SVG (`{version: 2, transforms, added, removed,
-///   styles}`) : écrit à la RACINE du fichier, les quatre listes toujours
-///   présentes (absente ou `null` = vide). Les quatre vides : suppression.
+///   styles, texts}`) : écrit à la RACINE du fichier, toutes les listes
+///   présentes (absente ou `null` = vide). Toutes vides : suppression.
 /// - Tableau (ancien format, deltas seuls) : enveloppe `{"svg", "edits"}`
 ///   d'origine ; tableau vide : suppression.
 /// - Tout le reste, dont un objet v2 dont une liste n'est pas un tableau :
@@ -611,7 +627,36 @@ fn edits_sidecar(svg_name: &str, edits: &Value) -> Option<EditsSidecar> {
     })
 }
 
+/// `plot.svg` → `plot.edits.json`, à côté de la figure.
+fn edits_path(svg: &Path) -> PathBuf {
+    let stem = svg.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    svg.with_file_name(format!("{stem}.edits.json"))
+}
+
+/// `GET /svg-layer?path=` — ce que l'éditeur SVG doit savoir avant d'ouvrir une
+/// figure : sa date et son calque de retouches (`null` s'il n'y en a pas, ou
+/// s'il est illisible : la figure s'ouvre quand même).
+pub async fn svg_layer(
+    State(state): State<AppState>,
+    Query(query): Query<PathQuery>,
+) -> impl IntoResponse {
+    let Ok(path) = safe_project_path(&state.root, &query.path) else {
+        return json_error(StatusCode::FORBIDDEN, "outside the project");
+    };
+    let Ok(mtime) = file_mtime_secs(&path) else {
+        return json_error(StatusCode::NOT_FOUND, "not found");
+    };
+    let layer = std::fs::read(edits_path(&path))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    (StatusCode::OK, Json(json!({"mtime": mtime, "layer": layer}))).into_response()
+}
+
 /// `POST /save-svg` — overwrite in-project SVG + one-time `.orig.bak` + edits sidecar.
+///
+/// `mtime` : la figure que l'éditeur avait ouverte. Refaite depuis (script,
+/// agent, autre fenêtre), elle n'est pas écrasée par l'ancien dessin : 409,
+/// et l'éditeur remet ses retouches sur la nouvelle.
 pub async fn save_svg(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -620,8 +665,7 @@ pub async fn save_svg(
     if !request_allowed(&headers, &state) {
         return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
     }
-    // Axum already enforced Content-Length via body limit defaults; mirror 64 MB
-    // on the payload string (same as Python's Content-Length cap).
+    // La route plafonne le corps (`SVG_BODY_MAX`) ; la figure, elle, à 64 Mo.
     if body.svg.is_empty() || body.svg.len() > 64 * 1024 * 1024 {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -648,6 +692,14 @@ pub async fn save_svg(
     if !is_svg || !dst.is_file() || dst.is_symlink() {
         return json_error(StatusCode::BAD_REQUEST, "bad/non-svg/symlink path");
     }
+    let disk_mtime = file_mtime_secs(&dst).unwrap_or(0.0);
+    if body.mtime.is_some_and(|opened| (disk_mtime - opened).abs() > 0.001) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "conflit", "mtime": disk_mtime})),
+        )
+            .into_response();
+    }
     if let Err(error) = ensure_orig_backup(&dst) {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
     }
@@ -661,13 +713,7 @@ pub async fn save_svg(
         .as_ref()
         .and_then(|edits| edits_sidecar(svg_name, edits))
     {
-        let ep = {
-            let mut p = dst.clone();
-            // plot.svg → plot.edits.json
-            let stem = dst.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
-            p.set_file_name(format!("{stem}.edits.json"));
-            p
-        };
+        let ep = edits_path(&dst);
         match layer {
             EditsSidecar::Remove => {
                 if ep.exists() && !ep.is_symlink() {
@@ -688,6 +734,7 @@ pub async fn save_svg(
         Json(json!({
             "ok": true,
             "path": project_rel(&state.root, &dst),
+            "mtime": file_mtime_secs(&dst).unwrap_or(0.0),
         })),
     )
         .into_response()
@@ -767,12 +814,25 @@ mod tests {
     }
 
     #[test]
+    fn un_accent_a_cheval_sur_la_limite_ne_fait_pas_paniquer() {
+        // Octet 4000 au milieu du « é » : `&svg[..4000]` paniquait.
+        let pad = " ".repeat(4000 - "<svg><!--".len() - 1);
+        let svg = format!("<svg><!--{pad}é--></svg>");
+        assert!(!svg.is_char_boundary(4000));
+        assert!(validate_svg_payload(&svg).is_ok());
+        assert_eq!(text_head("été", 1), "");
+        assert_eq!(text_head("été", 3), "ét");
+        assert_eq!(text_head("été", 40), "été");
+    }
+
+    #[test]
     fn le_calque_v2_s_ecrit_a_la_racine_et_le_tableau_sous_son_enveloppe() {
         let delta = json!({"id": "t", "delta": "translate(1,1)"});
         assert_eq!(
             edits_sidecar("fig.svg", &json!({"version": 2, "transforms": [delta.clone()], "added": null})),
             Some(EditsSidecar::Write(json!({
                 "version": 2, "transforms": [delta.clone()], "added": [], "removed": [], "styles": [],
+                "texts": [],
             })))
         );
         assert_eq!(

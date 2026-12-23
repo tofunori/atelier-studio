@@ -2823,7 +2823,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/findscript", get(files::findscript))
         .route("/findfile", get(files::findfile))
         .route("/codesave", post(files::codesave))
-        .route("/save-svg", post(files::save_svg))
+        // Éditeur SVG : figure et calque de retouches. Une figure de plus de
+        // 2 Mio ne s'enregistrait pas, faute de plafond propre à ces routes.
+        .route("/svg-layer", get(files::svg_layer))
+        .route(
+            "/save-svg",
+            post(files::save_svg)
+                .layer(axum::extract::DefaultBodyLimit::max(files::SVG_BODY_MAX)),
+        )
         .route("/selinfo", post(files::selinfo))
         // Brouillons de secours des éditeurs : un tampon non enregistré
         // survit au démontage de l'iframe (onglet fermé, projet changé, app
@@ -2887,7 +2894,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/texrevisions", get(documents::get_texrevisions))
         .route("/pdfannot-codes", post(codes::post_pdfannot_codes))
         .route("/codebook", get(codes::get_codebook).post(codes::post_codebook))
-        .route("/export-png", post(documents::export_png))
+        .route(
+            "/export-png",
+            post(documents::export_png)
+                .layer(axum::extract::DefaultBodyLimit::max(files::SVG_BODY_MAX)),
+        )
         // Panneau .docx (copie corrigée du directeur, aller-retour avec Word)
         .route("/docx/model", get(docx::model))
         .route("/docx/stat", get(docx::stat))

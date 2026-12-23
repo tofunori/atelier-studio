@@ -1,5 +1,8 @@
 //! Re-apply SVG editor deltas (matplotlib id / label text matching).
 //! Port of `reapply_svg_edits.py` — pure string transforms, no shell.
+//!
+//! L'éditeur SVG n'appelle pas ce lecteur : il remet lui-même les retouches à
+//! l'ouverture (`gallery/src/browser/svg_layer.ts`), sur l'arbre de la figure.
 
 use crate::CoreError;
 use serde_json::{Map, Value};
@@ -14,15 +17,16 @@ pub struct ReapplyReport {
     pub missing_detail: Vec<String>,
 }
 
-/// Les quatre listes du calque v2, dans l'ordre du contrat `.edits.json`.
-pub const V2_SECTIONS: [&str; 4] = ["transforms", "added", "removed", "styles"];
+/// Les listes du calque v2, dans l'ordre du contrat `.edits.json`.
+pub const V2_SECTIONS: [&str; 5] = ["transforms", "added", "removed", "styles", "texts"];
 
 /// Calque de retouches lu depuis un `.edits.json`.
 ///
 /// v1 (hérité) : une liste nue, ou `{"svg": …, "edits": [...]}` — seulement
 /// des deltas de transformation. v2 : `{"version": 2, "transforms", "added",
-/// "removed", "styles"}` à la racine, tel que l'éditeur SVG l'envoie et que
-/// `POST /save-svg` l'écrit.
+/// "removed", "styles", "texts"}` à la racine, tel que l'éditeur SVG l'envoie
+/// et que `POST /save-svg` l'écrit. Ce lecteur n'écrit pas les textes corrigés
+/// (`texts`) : il les rapporte comme non appliqués.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edits {
     Transforms(Vec<Value>),
@@ -31,11 +35,12 @@ pub enum Edits {
         added: Vec<Value>,
         removed: Vec<Value>,
         styles: Vec<Value>,
+        texts: Vec<Value>,
     },
 }
 
-/// Vrai si `value` est un calque v2 : `version == 2`, ou l'une des quatre
-/// listes présente (même reconnaissance que `load_edits` en Python).
+/// Vrai si `value` est un calque v2 : `version == 2`, ou l'une des listes
+/// présente (même reconnaissance que `load_edits` en Python).
 pub fn is_v2(value: &Value) -> bool {
     let Some(object) = value.as_object() else {
         return false;
@@ -78,6 +83,7 @@ pub fn parse_edits(parsed: &Value) -> Edits {
                         .is_some_and(|props| !props.is_empty())
                 })
                 .collect(),
+            texts: section("texts"),
         };
     }
     let list = if let Some(edits) = parsed.get("edits").and_then(Value::as_array) {
@@ -540,14 +546,15 @@ pub fn reapply(raw: &str, edits: &[Value]) -> (String, ReapplyReport) {
 /// contrat : transformations → styles → suppressions → ajouts. Tout élément
 /// introuvable est rapporté dans `missing_detail`, le reste est appliqué.
 pub fn reapply_edits(raw: &str, edits: &Edits) -> (String, ReapplyReport) {
-    let (transforms, added, removed, styles) = match edits {
+    let (transforms, added, removed, styles, texts) = match edits {
         Edits::Transforms(list) => return reapply(raw, list),
         Edits::V2 {
             transforms,
             added,
             removed,
             styles,
-        } => (transforms, added, removed, styles),
+            texts,
+        } => (transforms, added, removed, styles, texts),
     };
     // Les ids et libellés ne bougent pas pendant les passes qui suivent.
     let by_text = comment_id_map(raw);
@@ -605,7 +612,15 @@ pub fn reapply_edits(raw: &str, edits: &Edits) -> (String, ReapplyReport) {
         report.applied += added.len();
     }
 
-    report.total = transforms.len() + added.len() + removed.len() + styles.len();
+    for edit in texts {
+        report.missing_detail.push(format!(
+            "texts id={} text={:?} (non pris en charge ici)",
+            edit.get("id").map(prop_text).unwrap_or_default(),
+            edit.get("text").map(prop_text).unwrap_or_default(),
+        ));
+    }
+
+    report.total = transforms.len() + added.len() + removed.len() + styles.len() + texts.len();
     report.missing = report.missing_detail.len();
     (out, report)
 }
@@ -754,16 +769,18 @@ mod tests {
             added,
             removed,
             styles,
+            texts,
         } = parse_edits(&v2_edits())
         else {
             panic!("calque v2 attendu");
         };
         assert_eq!(
-            (transforms.len(), added.len(), removed.len(), styles.len()),
-            (1, 1, 1, 1)
+            (transforms.len(), added.len(), removed.len(), styles.len(), texts.len()),
+            (1, 1, 1, 1, 0)
         );
-        // Sans `version`, une seule des quatre listes suffit.
+        // Sans `version`, une seule des listes suffit.
         assert!(is_v2(&json!({"styles": []})));
+        assert!(is_v2(&json!({"texts": []})));
         assert!(!is_v2(&json!({"svg": "fig.svg", "edits": []})));
         assert!(!is_v2(&json!([])));
     }
@@ -812,6 +829,14 @@ mod tests {
         assert_eq!(report.missing, 1);
         assert!(out.contains("id=\"legend_1\""));
         assert!(out.contains("id=\"added_text_1\""));
+    }
+
+    #[test]
+    fn un_texte_corrige_est_rapporte_et_ne_touche_pas_a_la_figure() {
+        let edits = json!({"version": 2, "texts": [{"id": "title_1", "text": "My Title", "content": "Mon titre"}]});
+        let (out, report) = reapply_edits(SVG, &parse_edits(&edits));
+        assert_eq!((report.applied, report.total, report.missing), (0, 1, 1));
+        assert_eq!(out, SVG);
     }
 
     #[test]

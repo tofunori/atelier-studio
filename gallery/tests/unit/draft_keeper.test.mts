@@ -93,6 +93,33 @@ test("returning to a clean buffer clears the draft and tells the host", async ()
   assert.deepEqual(JSON.parse(JSON.stringify(h.posted.map((payload) => payload.dirty))), [true, false]);
 });
 
+test("saving while the first draft is still on its way clears it once it has landed", async () => {
+  const h = harness();
+  let dirty = true;
+  let land = () => {};
+  const slow = async (url: string, init?: Request["init"]) => {
+    const answer = await h.fetchImpl(url, init);
+    if (!JSON.parse(init!.body!).clear) await new Promise<void>((resolve) => { land = resolve; });
+    return answer;
+  };
+  const keeper = createDraftKeeper({
+    path: "/p/a.svg", getText: () => "typed", getBase: () => ({text: null, mtime: 7}),
+    isDirty: () => dirty, fetchImpl: slow, window: h.win,
+  });
+  keeper.setDirty(true);
+  h.runTimers();
+  await h.settle();
+  dirty = false;
+  keeper.setDirty(false);
+  await h.settle();
+  assert.equal(bodies(h.requests).length, 1, "l’effacement attend son tour");
+  land();
+  await h.settle();
+  await h.settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(bodies(h.requests)[1] ?? null)), {path: "/p/a.svg", clear: true},
+    "sinon le brouillon périmé reviendrait à la prochaine ouverture");
+});
+
 test("pagehide sends the last draft with keepalive", async () => {
   const h = harness();
   const keeper = createDraftKeeper({
