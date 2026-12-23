@@ -8,7 +8,8 @@
 //! panneau .docx ou dans Word.
 
 use atelier_docx::ops::{self, Op};
-use atelier_docx::picture::{Picture, Place};
+use atelier_docx::picture::Picture;
+use atelier_docx::place::Place;
 use atelier_docx::unread::Mark;
 use atelier_docx::{Docx, Signature};
 use serde_json::{Value, json};
@@ -175,6 +176,7 @@ fn op_of(action: &str, req: &Value) -> Result<Op, String> {
             paragraph: paragraph.ok_or("paragraph manquant : le paragraphe de l'équation (p65)")?,
             index: usize_arg(req, "equation").unwrap_or(1).checked_sub(1).ok_or("equation : numéro à partir de 1 ({équation 1 : …} dans read)")?,
             latex: need("latex")?,
+            display: req.get("display").and_then(Value::as_bool),
         },
         // Figure ({image N : …} dans read) effacée d'un bloc, en suivi.
         "delete_figure" => Op::DeleteImage {
@@ -870,7 +872,8 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
                 Some(f) => ops::place_after(d, paragraph.as_deref(), f, occurrence)?,
                 None => (paragraph.clone().unwrap_or_default(), 0),
             };
-            ops::apply(d, &Op::InsertMath { paragraph: p, at, latex: latex.clone(), display }, true, &sig)
+            let at = if display { usize::MAX } else { at };
+            ops::apply(d, &Op::InsertMath { paragraph: p, at, latex: latex.clone(), display, over: None }, true, &sig)
         })
         .map_err(|e| e.0)?
     } else {
@@ -1096,7 +1099,7 @@ mod tests {
         // Seul le symbole changé est en suivi, et Atelier sait que c'est l'agent.
         let m = Docx::open(&path).unwrap().model().unwrap();
         let mine: Vec<_> = m.changes.iter().filter(|c| c.author == "Thierry").map(|c| (c.kind.as_str(), c.text.as_str())).collect();
-        assert_eq!(mine, [("del", "α"), ("ins", "β")]);
+        assert_eq!(mine, [("del", "α"), ("ins", "équation modifiée")]);
         let marks = atelier_docx::marks::list(&path, &m).unwrap();
         assert!(m.changes.iter().filter(|c| c.author == "Thierry").all(|c| marks.get(&c.id).map(String::as_str) == Some("Claude")), "{marks:?}");
 
@@ -1128,7 +1131,9 @@ mod tests {
         let m = Docx::open(&path).unwrap().model().unwrap();
         let s = m.paragraphs[1].segments.iter().find(|s| s.latex.is_some()).unwrap();
         assert!(s.display && s.rev == Some("ins"), "{s:?}");
-        assert!(m.changes.iter().filter(|c| c.author == "Thierry").count() >= 4);
+        // Deux gestes : la seconde se décide avec sa ligne.
+        let told: Vec<_> = m.changes.iter().filter(|c| c.author == "Thierry" && c.group == Some(c.id)).map(|c| c.text.as_str()).collect();
+        assert_eq!(told, ["équation", "équation"]);
         let e = run(root, "claude", "insert_equation", &json!({"path": "article.docx", "latex": "x"})).unwrap_err();
         assert!(e.contains("find manquant"), "{e}");
     }

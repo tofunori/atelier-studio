@@ -16,10 +16,11 @@
 //! monte vers le groupe le plus sérieux : un mineur mal rangé s'accepterait
 //! d'un geste sans être lu.
 
+use crate::gesture::{self, SHIFTED};
 use crate::model::{DocModel, Para, Segment};
 use crate::table_move::MOVED;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -148,8 +149,18 @@ pub fn triage(model: &DocModel) -> Triage {
     // Rangées de tableau ajoutées ou barrées d'un geste, tableau déplacé : une
     // seule fiche, qui porte tous ses suivis et le texte de ses cellules. De
     // même pour une image ajoutée avec sa ligne.
-    let table_of = |id: u32| by_id.get(&id).and_then(|c| c.group).filter(|g| by_id.get(g).is_some_and(|c| c.leads_gesture()));
-    let is_move = |g: u32| by_id.get(&g).is_some_and(|c| c.text == MOVED);
+    let lead_of = |id: u32| by_id.get(&id).and_then(|c| by_id.get(&c.group?).copied());
+    let table_of = |id: u32| lead_of(id).filter(|c| c.leads_gesture() && !gesture::rewrites(c)).map(|c| c.id);
+    let is_move = |g: u32| by_id.get(&g).is_some_and(|c| c.text == MOVED || c.text == SHIFTED);
+    // Une équation se lit avant et après, avec toutes ses marques.
+    let whole = |mut ids: Vec<u32>| {
+        for lead in ids.clone().into_iter().filter_map(lead_of).filter(|c| gesture::rewrites(c)) {
+            ids.extend(model.changes.iter().filter(|c| c.group == lead.group).map(|c| c.id));
+        }
+        let mut told = HashSet::new();
+        ids.retain(|id| told.insert(*id));
+        ids
+    };
     let mut cells: HashMap<u32, String> = HashMap::new();
     let mut placed: Vec<(Class, Item)> = Vec::new();
     // id → rang dans `placed` : un suivi coupé en morceaux reste une fiche.
@@ -189,7 +200,7 @@ pub fn triage(model: &DocModel) -> Triage {
                     && by_id.get(&n.change.unwrap()).map(|c| c.author.as_str()) == Some(author.as_str())
             });
             let end = if pair.is_some() { i + 1 } else { i };
-            let ids: Vec<u32> = runs[i..=end].iter().filter_map(|r| r.change).collect();
+            let ids = whole(runs[i..=end].iter().filter_map(|r| r.change).collect());
             let old: String = runs[i..=end].iter().filter(|r| r.removes).map(|r| r.text.as_str()).collect();
             let new: String = runs[i..=end].iter().filter(|r| !r.removes).map(|r| r.text.as_str()).collect();
             if let Some(&k) = seen.get(&id) {
@@ -218,7 +229,7 @@ pub fn triage(model: &DocModel) -> Triage {
             let (before, after) = expand(&prefix, &old, &new, &suffix);
             let kind = if moved {
                 "déplacement"
-            } else if ids.len() == 2 {
+            } else if end > i {
                 "remplacement"
             } else if runs[i].removes {
                 "suppression"

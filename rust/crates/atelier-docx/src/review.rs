@@ -56,8 +56,9 @@ pub fn decide_group(docx: &mut Docx, id: u32, decision: Decision) -> Result<Vec<
             decide_set(docx, &rows.ids, decision)?;
             return Ok(rows.ids);
         }
-        // Une image passée d'une ligne à une autre, ou ajoutée avec sa ligne.
-        let mates = crate::figure::mates(docx, node, id)?;
+        // Une image ou une équation passée d'une ligne à une autre, ou ajoutée
+        // avec sa ligne.
+        let mates = crate::gesture::mates(docx, node, id)?;
         if !mates.is_empty() {
             decide_set(docx, &mates, decision)?;
             return Ok(mates);
@@ -86,10 +87,11 @@ fn marks_of<'a, 'i>(doc: &'a Document<'i>, id: u32) -> Vec<Node<'a, 'i>> {
     doc.descendants().filter(|n| n.is_element() && id_of(*n) == Some(id) && change_kind(*n).is_some()).collect()
 }
 
-/// Marques du même geste que `node` dans son équation (vide hors équation).
+/// Marques du même geste que `node` dans son équation (vide hors équation) :
+/// celles de son auteur. Word date chaque signe, qui ne se décide pas à part.
 fn math_group(node: Node) -> Vec<u32> {
-    let Some(eq) = node.ancestors().find(|a| a.tag_name().namespace() == Some(xml::M) && matches!(a.tag_name().name(), "oMath" | "oMathPara")) else { return Vec::new() };
-    let same = |n: Node| w_attr(n, "author") == w_attr(node, "author") && w_attr(n, "date") == w_attr(node, "date");
+    let Some(eq) = node.ancestors().filter(|a| crate::math::is_equation(*a)).last() else { return Vec::new() };
+    let same = |n: Node| w_attr(n, "author") == w_attr(node, "author");
     eq.descendants().filter(|n| n.is_element() && n.tag_name().namespace() == Some(W) && change_kind(*n).is_some() && same(*n)).filter_map(id_of).collect()
 }
 

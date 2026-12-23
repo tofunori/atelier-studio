@@ -4,7 +4,6 @@ use crate::math::View;
 use crate::objects::px;
 use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
-use crate::figure::ADDED;
 use crate::format::StyleInfo;
 use crate::layout::{Look, Page, Partial, Styles};
 use crate::link::Links;
@@ -16,7 +15,7 @@ use crate::table_style::TableStyles;
 use crate::tables::{self, Table};
 use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
-use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, views};
+use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, gesture, views};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -384,8 +383,8 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         alt: p.media.as_ref().map(|m| m.descr.clone()).filter(|d| !d.is_empty()),
         crop: p.media.as_ref().and_then(|m| m.crop),
         chart: p.media.as_ref().is_some_and(|m| m.chart),
-        latex: p.math.clone(),
-        display: p.math_display,
+        latex: p.math.as_ref().map(|f| f.latex.clone()),
+        display: p.math.as_ref().is_some_and(|f| f.display),
         ..plain_seg(fmt, look, styles)
     }
 }
@@ -406,10 +405,10 @@ pub(crate) struct Sheet {
 
 impl Change {
     /// Parle-t-il pour tout un geste : des rangées de tableau ajoutées ou
-    /// barrées ensemble, un tableau déplacé, une image ajoutée avec sa ligne ?
-    /// Tous ses suivis n'en font alors qu'un pour qui les lit.
+    /// barrées ensemble, un tableau déplacé, une image ajoutée avec sa ligne,
+    /// une équation ? Tous ses suivis n'en font alors qu'un pour qui les lit.
     pub(crate) fn leads_gesture(&self) -> bool {
-        self.kind.starts_with("row-") || self.group == Some(self.id) && matches!(self.text.as_str(), MOVED | ADDED)
+        self.kind.starts_with("row-") || gesture::speaks(self)
     }
 }
 
@@ -538,6 +537,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
     // Le style d'un tableau règle aussi le texte de ses cellules.
     let texts: HashMap<roxmltree::NodeId, Partial> = table_nodes.iter().flat_map(|t| tables::texts(*t, &sheet.tables)).collect();
     let mut paragraphs = Vec::new();
+    let mut marked = Vec::new();
     // Conteneur de chaque paragraphe : une figure et sa légende partagent le leur.
     let mut parents: Vec<Option<roxmltree::NodeId>> = Vec::new();
     let mut state = walk::State::default();
@@ -549,6 +549,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
         // Avant ses zones de texte : elles comptent après lui.
         let num = draw.number(p);
         let inline = walk::inline(src, p, &mut state);
+        marked.extend(gesture::marked(&inline.pieces));
         let look = styles.paragraph_in(p, if texts.is_empty() { None } else { tables::cell_of(p).and_then(|tc| texts.get(&tc.id())) });
         let ppr = w_child(p, "pPr");
         let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);
@@ -647,8 +648,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
         crate::figure::blocks(&mut paragraphs, &parents, &sheet.captions, &acc.changes);
         crate::figure::pair(&paragraphs, &mut acc.changes);
     }
-    crate::figure::pair_shifted(&paragraphs, &mut acc.changes);
-    crate::figure::pair_added(&paragraphs, &mut acc.changes);
+    gesture::pair(&paragraphs, &marked, &acc.by_id, &mut acc.changes);
     if rows {
         // Un tableau déplacé : son ancienne place et la nouvelle, d'un geste.
         let moved = crate::table_move::moves(root, &sheet.captions);

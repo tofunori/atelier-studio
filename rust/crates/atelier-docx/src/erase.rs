@@ -16,7 +16,7 @@
 
 use crate::edit::{self, Fill, Target, rev_attrs, run_len, run_starts, span_edits, target_at};
 use crate::moving::deleted_run;
-use crate::math::{self, View, is_m};
+use crate::math::{View, added_by, is_equation};
 use crate::paste::{self, Ink, RunIn};
 use crate::review::{Kept, kept, kept_but};
 use crate::story::{local_index, parse_ref, ranked};
@@ -253,7 +253,7 @@ impl Pen<'_> {
         if is_w(c, "fldSimple") {
             return self.long_field(c);
         }
-        (is_m(c, "oMath") || is_m(c, "oMathPara")).then_some(c).filter(|c| !self.own(*c)).map(|c| self.src[c.range()].to_string())
+        (is_equation(c) && !self.own(c)).then(|| self.src[c.range()].to_string())
     }
 
     /// Un champ simple n'a pas sa place dans un `w:del` : il y entre sous sa
@@ -278,11 +278,7 @@ impl Pen<'_> {
         if is_w(c, "ins") {
             return w_attr(c, "author") == Some(me);
         }
-        if !(is_m(c, "oMath") || is_m(c, "oMathPara")) {
-            return false;
-        }
-        let revs = math::inner_revisions(c);
-        !revs.is_empty() && revs.iter().all(|r| r.author == me) && math::text_view(c, View::Before).is_empty()
+        is_equation(c) && added_by(c, me)
     }
 }
 

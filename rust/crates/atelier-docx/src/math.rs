@@ -131,13 +131,22 @@ struct Face {
     prose: bool,
 }
 
+/// Ce que tient un run dans la version lue. Word 365 pose ses marques entre le
+/// run et son contenu (`m:r > w:ins > m:rPr, m:t`) : on regarde au travers.
+fn held<'a, 'i>(run: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    run.children()
+        .filter(|c| c.is_element() && !gone(*c, view()))
+        .flat_map(|c| if rev_name(c).is_some() { held(c) } else { vec![c] })
+        .collect()
+}
+
 fn face(run: Node) -> Face {
-    let pr = child(run, "rPr");
+    let pr = held(run).into_iter().find(|c| is_m(*c, "rPr"));
     Face { sty: val(pr, "sty").unwrap_or_default(), scr: val(pr, "scr").unwrap_or_default(), prose: pr.is_some_and(|p| child(p, "nor").is_some()) }
 }
 
 fn text_in(run: Node) -> String {
-    run.children().filter(|c| is_m(*c, "t")).filter_map(|c| c.text()).collect()
+    held(run).into_iter().filter(|c| is_m(*c, "t")).filter_map(|c| c.text()).collect()
 }
 
 /// Des signes d'un même dessin. Seules les lettres prennent l'alphabet : un
@@ -259,6 +268,10 @@ fn seq(n: Node) -> String {
         }
         if is_m(c, "r") {
             let (face, text) = (face(c), text_in(c));
+            if text.is_empty() {
+                // Un saut de ligne, ou un signe que cette version n'a pas.
+                continue;
+            }
             match &mut row {
                 Some((last, texts)) if *last == face => texts.push_str(&text),
                 _ => {
@@ -506,6 +519,17 @@ pub fn inner_revisions(n: Node) -> Vec<InnerRev> {
             })
         })
         .collect()
+}
+
+pub(crate) fn is_equation(n: Node) -> bool {
+    is_m(n, "oMath") || is_m(n, "oMathPara")
+}
+
+/// Une équation que `author` a ajoutée, encore en suivi : tous ses signes
+/// portent sa marque, et il n'y avait rien avant elle.
+pub(crate) fn added_by(eq: Node, author: &str) -> bool {
+    let revs = inner_revisions(eq);
+    !revs.is_empty() && revs.iter().all(|r| r.author == author) && text_view(eq, View::Before).is_empty()
 }
 
 /// Clé de comparaison d'un élément d'équation : son LaTeX.
@@ -996,14 +1020,27 @@ impl Parser {
 
 /// OMML d'une équation écrite en LaTeX (`m:oMath`, espace de noms déclaré).
 pub fn from_latex(latex: &str) -> String {
-    let mut p = Parser { toks: tokenize(latex), i: 0 };
-    let mut body = String::new();
-    while p.peek().is_some() {
-        body.push_str(&p.seq(false));
-        // Accolade fermante ou séparateur orphelin : on le passe.
-        p.next();
-    }
+    alone(&lines(latex).concat())
+}
+
+fn alone(body: &str) -> String {
     format!(r#"<m:oMath xmlns:m="{M}">{body}</m:oMath>"#)
+}
+
+/// L'intérieur de chacune des lignes d'une équation, que sépare un `\\` hors
+/// de tout environnement.
+fn lines(latex: &str) -> Vec<String> {
+    let mut p = Parser { toks: tokenize(latex), i: 0 };
+    let mut out = vec![String::new()];
+    while p.peek().is_some() {
+        out.last_mut().expect("une ligne").push_str(&p.seq(false));
+        // Accolade fermante ou séparateur orphelin : on le passe.
+        if p.next() == Some(Tok::Row) {
+            out.push(String::new());
+        }
+    }
+    out.retain(|l| !l.is_empty());
+    out
 }
 
 /// Combien d'arguments prend une commande ; `None` : elle n'a pas
@@ -1121,187 +1158,16 @@ pub fn check_latex(latex: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// [`from_latex`] après [`check_latex`] : refuse plutôt que d'écrire une
-/// équation fausse.
-pub fn try_from_latex(latex: &str) -> crate::Result<String> {
-    check_latex(latex).map_err(|e| crate::DocxError(format!("LaTeX non converti : {e}")))?;
-    Ok(from_latex(latex))
-}
-
-// ------------------------------------------------- retouche dans le document
-
-/// Équations de premier niveau d'un paragraphe, dans l'ordre de lecture du
-/// panneau : celles d'une suppression en suivi ne comptent pas (on ne les
-/// retouche plus), ni celles des zones de texte (hors du flux lu).
-fn equations_of<'a, 'i>(p: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
-    p.descendants()
-        .filter(|n| is_m(*n, "oMath") || is_m(*n, "oMathPara"))
-        .filter(|n| {
-            let mut up = n.ancestors().skip(1).take_while(|a| *a != p);
-            !up.any(|a| {
-                is_m(a, "oMath")
-                    || is_m(a, "oMathPara")
-                    || crate::xml::is_w(a, "del")
-                    || crate::xml::is_w(a, "moveFrom")
-                    || a.tag_name().name() == "txbxContent"
-                    || a.tag_name().name() == "AlternateContent"
-            })
-        })
-        .collect()
-}
-
-/// Remplace la `index`-ième équation (depuis 0) du paragraphe par celle
-/// écrite en `latex`. En suivi : l'ancienne passe dans un `w:del`, la
-/// nouvelle dans un `w:ins`, signés `sig` ; une équation que l'auteur a
-/// lui-même ajoutée se réécrit sans nouvelle trace. Rend les suivis créés.
-pub fn replace_math(docx: &mut crate::Docx, paragraph: &str, index: usize, latex: &str, tracked: bool, sig: &crate::Signature) -> crate::Result<Vec<u32>> {
-    use crate::xml::{escape_attr, is_w, w_attr};
-    let omml = try_from_latex(latex)?;
-    let (story, src) = docx.story_src(paragraph)?;
-    let doc = crate::xml::parse(&src)?;
-    crate::xml::require_w_prefix(&doc)?;
-    let t = crate::edit::target(&src, &doc, paragraph)?;
-    let p = doc.descendants().find(|n| is_w(*n, "p") && n.range() == t.p_range).unwrap();
-    let eqs = equations_of(p);
-    let Some(node) = eqs.get(index).copied() else {
-        return crate::err(format!("équation {} introuvable dans {paragraph} ({} équation(s))", index + 1, eqs.len()));
-    };
-    let old = &src[node.range()];
-    if !old.starts_with("<m:") {
-        return crate::err("équation écrite avec un préfixe inhabituel : à corriger dans Word");
+/// Les lignes d'une équation écrite en LaTeX, chacune en OMML (`m:oMath`) :
+/// refuse plutôt que d'en écrire une fausse.
+pub(crate) fn lines_from_latex(latex: &str) -> crate::Result<Vec<String>> {
+    let wrong = |e: String| crate::DocxError(format!("LaTeX non converti : {e}"));
+    check_latex(latex).map_err(wrong)?;
+    let out: Vec<String> = lines(latex).iter().map(|l| alone(l)).collect();
+    if out.iter().all(|l| text_of(l).is_empty()) {
+        return Err(wrong("équation vide".into()));
     }
-    // Équation en display : la nouvelle garde son cadre et ses réglages (alignement).
-    let new = if is_m(node, "oMathPara") {
-        let pr = child(node, "oMathParaPr").map(|n| &src[n.range()]).unwrap_or("");
-        format!(r#"<m:oMathPara xmlns:m="{M}">{pr}{omml}</m:oMathPara>"#)
-    } else {
-        omml.clone()
-    };
-    let rev = node.ancestors().skip(1).take_while(|a| *a != p).find(|a| is_w(*a, "ins") || is_w(*a, "moveTo"));
-    let attrs = |id: u32| format!(r#"w:id="{id}" w:author="{}" w:date="{}""#, escape_attr(&sig.author), escape_attr(&sig.date));
-    let mut changes = Vec::new();
-    // En suivi, hors d'un ajout : noté dans l'équation, comme Word (seuls
-    // les symboles qui changent sont barrés ou ajoutés).
-    if tracked && rev.is_none() {
-        let inner = inner_revisions(node);
-        if let Some(other) = inner.iter().find(|r| r.author != sig.author) {
-            return crate::err(format!("équation déjà retouchée en suivi par {} : accepter ou refuser ce suivi d'abord", other.author));
-        }
-        if !inner.is_empty() {
-            // Sa propre correction se reprend depuis l'équation d'origine :
-            // un seul suivi, de l'ancienne à la nouvelle.
-            let ids: Vec<u32> = inner.iter().map(|r| r.id).collect();
-            drop(doc);
-            let mut work = docx.clone();
-            crate::review::decide_set(&mut work, &ids, crate::review::Decision::Reject)?;
-            let changes = replace_math(&mut work, paragraph, index, latex, tracked, sig)?;
-            *docx = work;
-            return Ok(changes);
-        }
-        let target = if is_m(node, "oMathPara") {
-            let lines: Vec<_> = node.children().filter(|c| is_m(*c, "oMath")).collect();
-            (lines.len() == 1).then(|| lines[0])
-        } else {
-            Some(node)
-        };
-        let new_doc = roxmltree::Document::parse(&omml).map_err(|e| crate::DocxError(format!("équation illisible : {e}")))?;
-        if let Some(target) = target {
-            let start = crate::edit::next_ids(docx, 1)?[0];
-            let mut marks = crate::math_track::Marks { author: sig.author.clone(), date: sig.date.clone(), next: start, ids: Vec::new() };
-            if let Some(body) = crate::math_track::merge(&src, target, &omml, new_doc.root_element(), &mut marks) {
-                // Le préfixe m: peut n'être déclaré que sur l'équation elle-même.
-                let text = crate::xml::splice(&src, vec![(target.range(), format!(r#"<m:oMath xmlns:m="{M}">{body}</m:oMath>"#))])?;
-                drop(doc);
-                docx.set_part(&story.part, text);
-                return Ok(marks.ids);
-            }
-        }
-    }
-    let out = match rev {
-        // Son propre ajout : se réécrit sur place.
-        Some(r) if is_w(r, "ins") && w_attr(r, "author") == Some(sig.author.as_str()) => new,
-        Some(r) if tracked => {
-            let who = w_attr(r, "author").unwrap_or("un autre auteur");
-            return crate::err(format!("équation ajoutée ou déplacée en suivi par {who} : accepter ou refuser ce suivi d'abord"));
-        }
-        _ if !tracked => new,
-        _ => {
-            let parent = node.parent().filter(|a| is_w(*a, "p") || is_w(*a, "hyperlink") || is_w(*a, "smartTag") || is_w(*a, "customXml"));
-            if parent.is_none() {
-                return crate::err("équation dans un champ ou un contrôle de contenu : à corriger dans Word, ou sans suivi");
-            }
-            let ids = crate::edit::next_ids(docx, 2)?;
-            changes = ids.clone();
-            let gone = old
-                .replace("<w:t>", "<w:delText>")
-                .replace("<w:t ", "<w:delText ")
-                .replace("</w:t>", "</w:delText>")
-                .replace("<w:instrText", "<w:delInstrText")
-                .replace("</w:instrText>", "</w:delInstrText>");
-            format!("<w:del {}>{gone}</w:del><w:ins {}>{new}</w:ins>", attrs(ids[0]), attrs(ids[1]))
-        }
-    };
-    let text = crate::xml::splice(&src, vec![(node.range(), out)])?;
-    drop(doc);
-    docx.set_part(&story.part, text);
-    Ok(changes)
-}
-
-/// Une équation insérée : son paragraphe et les suivis posés.
-#[derive(Debug, serde::Serialize)]
-pub struct Inserted {
-    pub paragraph: String,
-    pub changes: Vec<u32>,
-}
-
-/// Nouvelle équation écrite en `latex`, à la position `at` de `paragraph`
-/// ou, `display`, seule et centrée dans un paragraphe neuf qui le suit
-/// (`m:oMathPara`, comme Word). En suivi, chaque symbole et chaque
-/// structure porte sa marque d'ajout, comme Word les note.
-pub fn insert_math(docx: &mut crate::Docx, paragraph: &str, at: usize, latex: &str, display: bool, tracked: bool, sig: &crate::Signature) -> crate::Result<Inserted> {
-    let omml = try_from_latex(latex)?;
-    let (target, pos) = if display {
-        // Comme Entrée en fin de paragraphe : un paragraphe neuf, puis l'équation.
-        let model = docx.model()?;
-        let Some(p) = model.all_paragraphs().find(|p| p.id == paragraph || p.para_id.as_deref() == Some(paragraph)) else {
-            return crate::err(format!("paragraphe {paragraph} introuvable"));
-        };
-        let (id, end) = (p.id.clone(), p.text.chars().count());
-        crate::structure::split(docx, &id, end, tracked, sig)?;
-        let local = id.rsplit('.').next().unwrap_or(&id);
-        let n: usize = local.trim_start_matches('p').parse().map_err(|_| crate::DocxError(format!("paragraphe {id} : rang illisible")))?;
-        (format!("{}p{}", &id[..id.len() - local.len()], n + 1), 0)
-    } else {
-        (paragraph.to_string(), at)
-    };
-    let mut changes = write_math(docx, &target, pos, &omml, display, tracked, sig)?;
-    if tracked && display {
-        let m = docx.model()?;
-        changes.extend(m.changes.iter().filter(|c| c.author == sig.author && c.date == sig.date && c.kind == "paragraph-ins").map(|c| c.id));
-        changes.sort_unstable();
-        changes.dedup();
-    }
-    Ok(Inserted { paragraph: target, changes })
-}
-
-/// Pose l'équation `omml` à la position `at` d'un paragraphe ; `display` :
-/// centrée sur sa ligne, dans un paragraphe qui n'a qu'elle.
-pub(crate) fn write_math(docx: &mut crate::Docx, paragraph: &str, at: usize, omml: &str, display: bool, tracked: bool, sig: &crate::Signature) -> crate::Result<Vec<u32>> {
-    let mut changes = Vec::new();
-    let body = if tracked {
-        let doc = roxmltree::Document::parse(omml).map_err(|e| crate::DocxError(format!("équation illisible : {e}")))?;
-        let start = crate::edit::next_ids(docx, 1)?[0];
-        let mut marks = crate::math_track::Marks { author: sig.author.clone(), date: sig.date.clone(), next: start, ids: Vec::new() };
-        let inner = crate::math_track::inserted(omml, doc.root_element(), &mut marks);
-        changes = marks.ids;
-        format!(r#"<m:oMath xmlns:m="{M}">{inner}</m:oMath>"#)
-    } else {
-        omml.to_string()
-    };
-    let raw = if display { format!(r#"<m:oMathPara xmlns:m="{M}"><m:oMathParaPr><m:jc m:val="centerGroup"/></m:oMathParaPr>{body}</m:oMathPara>"#) } else { body };
-    // Les marques sont dans l'équation : l'insertion elle-même n'en ajoute pas.
-    crate::edit::insert_raw(docx, paragraph, at, &raw, false, sig)?;
-    Ok(changes)
+    Ok(out)
 }
 
 /// Texte affiché d'une équation (positions du panneau) : celui des `m:t`.

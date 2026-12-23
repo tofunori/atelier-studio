@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod pose;
+
 use atelier_docx::{Docx, Signature};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};

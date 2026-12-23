@@ -263,6 +263,18 @@ fn notes_en_tetes_et_pieds_se_retouchent_comme_le_corps() {
     assert!(!d.part("word/footnotes.xml").unwrap().unwrap().contains("commentRangeStart"));
 }
 
+#[test]
+fn entree_au_debut_d_une_note_laisse_son_numero_en_tete() {
+    for tracked in [false, true] {
+        let mut d = open("christophe");
+        apply(&mut d, &op(json!({"op": "split", "paragraph": "n1.p0", "at": 0})), tracked, &sig("Thierry")).unwrap();
+        let x = d.part("word/footnotes.xml").unwrap().unwrap();
+        let lines: Vec<&str> = x.split("</w:p>").skip(2).collect();
+        assert!(lines[0].contains("<w:footnoteRef/>") && !lines[0].contains("Seuil") && lines[1].contains("Seuil"), "{x}");
+        assert_eq!(d.model().unwrap().notes[0].paragraphs.len(), 2);
+    }
+}
+
 /// Position (en caractères) et longueur du premier segment qui répond à `f`.
 fn seg(d: &mut atelier_docx::Docx, f: impl Fn(&atelier_docx::model::Segment) -> bool) -> (String, usize, usize) {
     let m = d.model().unwrap();

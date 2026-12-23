@@ -9,7 +9,7 @@
 //! bloc : refusé, l'objet retrouve sa place avec ses signets.
 
 use crate::erase::{needs_stand_in, neighbour, own_row, row_mark, rows_of};
-use crate::math::{self, View, is_m};
+use crate::math::{added_by, is_equation};
 use crate::model::{DocModel, change_kind};
 use crate::review::{self, Decision};
 use crate::story::{Scope, local_index, parse_ref};
@@ -241,7 +241,7 @@ impl Copier<'_> {
                 wrap.push_str(&self.run(c)?);
                 continue;
             }
-            if is_equation(c) && !own_equation(c, &self.sig.author) {
+            if is_equation(c) && !added_by(c, &self.sig.author) {
                 wrap.push_str(&self.copy(c)?);
                 continue;
             }
@@ -341,16 +341,6 @@ impl Copier<'_> {
 /// Une mise en forme en attente.
 fn is_format(n: Node) -> bool {
     change_kind(n).as_deref() == Some("format")
-}
-
-fn is_equation(n: Node) -> bool {
-    is_m(n, "oMath") || is_m(n, "oMathPara")
-}
-
-/// Une équation que `author` a ajoutée, encore en suivi.
-fn own_equation(n: Node, author: &str) -> bool {
-    let revs = math::inner_revisions(n);
-    !revs.is_empty() && revs.iter().all(|r| r.author == author) && math::text_view(n, View::Before).is_empty()
 }
 
 /// Suivis portés par un bloc (zones de texte des dessins comprises).

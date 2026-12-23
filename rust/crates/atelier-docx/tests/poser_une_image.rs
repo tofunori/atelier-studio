@@ -5,11 +5,11 @@
 mod common;
 use atelier_docx::check::problems;
 use atelier_docx::history;
-use atelier_docx::model::{Change, Para};
-use atelier_docx::ops::{Op, apply};
+use atelier_docx::model::Para;
 use atelier_docx::session::{Session, apply_delta};
 use atelier_docx::{Docx, picture};
 use base64::Engine as _;
+use common::pose::*;
 use common::*;
 use serde_json::{Value, json};
 
@@ -23,43 +23,9 @@ fn data(w: u32, h: u32) -> String {
     base64::engine::general_purpose::STANDARD.encode(png(w, h))
 }
 
-fn text(t: &str) -> String {
-    styled(t, "")
-}
-
-fn styled(t: &str, ppr: &str) -> String {
-    let run = if t.is_empty() { String::new() } else { format!("<w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r>") };
-    if ppr.is_empty() { format!("<w:p>{run}</w:p>") } else { format!("<w:p><w:pPr>{ppr}</w:pPr>{run}</w:p>") }
-}
-
-/// Un tableau d'une ligne, une cellule par texte, larges de `width` twips.
-fn table(cells: &[&str], width: u32) -> String {
-    let grid: String = cells.iter().map(|_| format!("<w:gridCol w:w=\"{width}\"/>")).collect();
-    let cells: String = cells.iter().map(|t| format!("<w:tc><w:tcPr><w:tcW w:w=\"{width}\" w:type=\"dxa\"/></w:tcPr>{}</w:tc>", text(t))).collect();
-    format!("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>")
-}
-
-/// Un document qui a ce corps, et une liste à puces (`numId` 1).
-fn doc(body: &[String]) -> Docx {
-    let list = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
-    with_body_and(body, &[("word/numbering.xml", list)])
-}
-
-fn play(d: &mut Docx, op: Value, tracked: bool, who: &str) -> Value {
-    let op: Op = serde_json::from_value(op).unwrap();
-    let out = apply(d, &op, tracked, &sig(who)).unwrap();
-    *d = reopen(d);
-    out
-}
-
 /// Texte de chaque paragraphe (« ▣ » pour une image).
 fn texts(d: &mut Docx) -> Vec<String> {
     d.model().unwrap().paragraphs.iter().map(|p| p.text.replace('\u{FFFC}', "▣")).collect()
-}
-
-/// Suivis du corps (la fixture en garde un dans une note).
-fn changes(d: &mut Docx) -> Vec<Change> {
-    d.model().unwrap().changes.into_iter().filter(|c| c.paragraph.as_deref().is_none_or(|p| !p.contains('.'))).collect()
 }
 
 /// Taille, en pixels, de la première image du paragraphe.
@@ -68,70 +34,24 @@ fn size(p: &Para) -> (u32, u32) {
     (s.width.unwrap(), s.height.unwrap())
 }
 
-/// Texte, style et allure de chaque paragraphe : ce qu'on voit de la page.
-fn page(d: &mut Docx) -> Vec<Value> {
-    d.model().unwrap().paragraphs.iter().map(|p| json!([p.text, p.style, p.look, p.cell, p.num.as_ref().map(|n| &n.label)])).collect()
-}
-
 /// Pose une image haute à `at` du paragraphe `to` et rend le texte de la page.
 fn pose(body: &[String], to: &str, at: usize, place: &str) -> Vec<String> {
     posed(body, json!({"paragraph": to, "at": at, "place": place}))
 }
 
-/// Pose une image haute là où le dit `spot`, et rend le texte de la page. En
-/// suivi, accepter donne la même page que sans lui, et refuser celle de départ,
-/// d'un coup ou un suivi à la fois ; rien que Word refuserait.
+/// Pose une image haute là où le dit `spot`, sans suivi puis en suivi, et rend
+/// le texte de la page.
 fn posed(body: &[String], mut spot: Value) -> Vec<String> {
     spot["op"] = "insert_images".into();
     spot["images"] = json!([{"path": "Carte.png", "data": data(300, 200)}]);
-    let start = doc(body);
-    let mut plain = start.clone();
-    let before = problems(&mut plain).unwrap();
-    let r = play(&mut plain, spot.clone(), false, "Thierry");
-    assert_eq!(problems(&mut plain).unwrap(), before);
-    let r = &r["images"][0];
-    assert_eq!(r["changes"], json!([]));
-    let m = plain.model().unwrap();
-    let home = m.paragraphs.iter().find(|p| r["paragraph"] == json!(p.id)).unwrap();
-    let k = home.segments.iter().filter(|s| s.media.is_some()).position(|s| r["id"] == json!(s.media));
-    assert_eq!(Some(json!(k)), Some(r["index"].clone()), "l'image est là où la réponse le dit");
-
-    let mut d = start.clone();
-    let r = play(&mut d, spot, true, "Thierry");
-    assert_eq!(problems(&mut d).unwrap(), before);
-    let mut mine: Vec<u32> = changes(&mut d).iter().map(|c| c.id).collect();
-    mine.sort_unstable();
-    let mut told: Vec<u32> = [&r["changes"], &r["images"][0]["changes"]].iter().flat_map(|l| l.as_array().unwrap()).map(|v| v.as_u64().unwrap() as u32).collect();
-    told.sort_unstable();
-    assert_eq!(told, mine, "la réponse dit tous les suivis posés");
-    // Seule sur sa ligne, elle ne fait qu'un geste avec sa ligne.
-    let m = d.model().unwrap();
-    let home = m.paragraphs.iter().find(|p| r["images"][0]["paragraph"] == json!(p.id)).unwrap();
-    if let [image] = &home.segments[..] {
-        let new: Vec<&Change> = m.changes.iter().filter(|c| mine.contains(&c.id) && !c.kind.ends_with("del")).collect();
-        assert!(new.iter().all(|c| c.group == image.change), "{new:?}");
-        assert_eq!(new.iter().find(|c| Some(c.id) == image.change).unwrap().text, "image");
-        for (c, decision) in new.iter().flat_map(|c| [(c, "accept"), (c, "reject")]) {
-            let mut d = d.clone();
-            play(&mut d, json!({"op": decision, "id": c.id}), true, "Thierry");
-            assert_eq!(changes(&mut d).len(), mine.len() - new.len(), "un seul clic la décide, par n'importe lequel de ses suivis");
-        }
+    let [mut plain, mut tracked] = both_ways(&doc(body), &spot);
+    let home = |(d, r): &mut (Docx, Value)| d.model().unwrap().paragraphs.into_iter().find(|p| r["images"][0]["paragraph"] == json!(p.id)).unwrap();
+    let k = home(&mut plain).segments.iter().filter(|s| s.media.is_some()).position(|s| plain.1["images"][0]["id"] == json!(s.media));
+    assert_eq!(Some(json!(k)), Some(plain.1["images"][0]["index"].clone()), "l'image est là où la réponse le dit");
+    if home(&mut tracked).segments.len() == 1 {
+        one_gesture(&tracked.0, "image");
     }
-    let mut accepted = d.clone();
-    play(&mut accepted, json!({"op": "accept_all"}), true, "Thierry");
-    assert_eq!(page(&mut accepted), page(&mut plain), "accepter donne la même page que sans suivi");
-    let mut one_by_one = d.clone();
-    for id in told {
-        if changes(&mut one_by_one).iter().any(|c| c.id == id) {
-            play(&mut one_by_one, json!({"op": "reject", "id": id}), true, "Thierry");
-        }
-    }
-    play(&mut d, json!({"op": "reject_all"}), true, "Thierry");
-    for d in [&mut d, &mut one_by_one] {
-        assert_eq!(page(d), page(&mut start.clone()), "refuser rend la page de départ");
-        assert_eq!(problems(d).unwrap(), before);
-    }
-    texts(&mut plain)
+    texts(&mut plain.0)
 }
 
 #[test]
@@ -409,9 +329,8 @@ fn deplacer_sur_place_copier_ou_sortir_de_la_ligne() {
     assert_eq!(texts(&mut d), ["Un deux.", "▣Trois."]);
     assert_eq!(changes(&mut d).iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["ins"]);
     // Celle d'un autre, encore en suivi, attend sa décision.
-    let mut d = inline(true, "Marie Roy");
-    let e = apply(&mut d, &serde_json::from_value(json!({"op": "move_image", "paragraph": "p0", "index": 0, "to": "p1", "at": 0})).unwrap(), true, &sig("Thierry")).unwrap_err();
-    assert!(e.0.contains("en suivi par Marie Roy"), "{e}");
+    let e = refused(&inline(true, "Marie Roy"), json!({"op": "move_image", "paragraph": "p0", "index": 0, "to": "p1", "at": 0}), true, "Thierry");
+    assert!(e.contains("en suivi par Marie Roy"), "{e}");
     // Hors de sa ligne, seule entre deux paragraphes ; et retour dans une ligne.
     let mut d = inline(false, "Thierry");
     let start = page(&mut d);
@@ -427,8 +346,8 @@ fn deplacer_sur_place_copier_ou_sortir_de_la_ligne() {
     play(&mut d, json!({"op": "move_image", "paragraph": "p1", "index": 0, "to": "p2", "at": 0}), false, "Thierry");
     assert_eq!(texts(&mut d), ["Un deux.", "", "▣Trois."]);
     // Pas d'une histoire à l'autre.
-    let e = apply(&mut d, &serde_json::from_value(json!({"op": "move_image", "paragraph": "p2", "index": 0, "to": "n1.p0", "at": 0})).unwrap(), true, &sig("Thierry")).unwrap_err();
-    assert!(e.0.contains("même texte"), "{e}");
+    let e = refused(&d, json!({"op": "move_image", "paragraph": "p2", "index": 0, "to": "n1.p0", "at": 0}), true, "Thierry");
+    assert!(e.contains("même texte"), "{e}");
 }
 
 #[test]

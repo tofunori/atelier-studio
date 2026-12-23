@@ -124,7 +124,8 @@ pub(crate) fn cut_point(src: &str, p: Node, t: &Target, at: usize) -> Result<Cut
             }
         };
         let content = content_after_ppr(p);
-        let pos = pos.or_else(|| content.as_ref().map(|r| r.start)).unwrap_or_else(|| t.ppr_end.or(t.p_inner_end).unwrap_or(t.p_range.end));
+        let start = || note_sign(p).map(|r| r.range().end).or_else(|| content.as_ref().map(|r| r.start));
+        let pos = pos.or_else(start).unwrap_or_else(|| t.ppr_end.or(t.p_inner_end).unwrap_or(t.p_range.end));
         cut_at = Some((pos, None));
     }
     let (mut pos, run) = cut_at.unwrap();
@@ -447,6 +448,13 @@ pub(crate) fn is_idle(n: Node) -> bool {
 /// on efface le texte autour de lui.
 pub(crate) fn is_anchor(n: Node) -> bool {
     n.tag_name().namespace() == Some(W) && matches!(n.tag_name().name(), "commentReference" | "annotationRef" | "footnoteRef" | "endnoteRef" | "separator" | "continuationSeparator")
+}
+
+/// Le run qui porte le numéro d'une note, devant sa première ligne : il y reste,
+/// quoi qu'on pose au début du texte.
+pub(crate) fn note_sign<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    let sign = |c: Node| is_w(c, "footnoteRef") || is_w(c, "endnoteRef");
+    p.children().find(|r| is_w(*r, "r") && r.children().any(sign) && r.children().filter(|c| c.is_element()).all(is_idle))
 }
 
 /// Balise de plage permise entre deux paragraphes comme dans un paragraphe :

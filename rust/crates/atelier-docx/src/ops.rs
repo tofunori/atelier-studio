@@ -11,9 +11,10 @@ use crate::lists::ListFormat;
 use crate::margins::{self, Margins};
 use crate::review::{self, Decision};
 use crate::model::{DocModel, Segment};
-use crate::picture::{self, Picture, Place, Shift};
+use crate::picture::{self, Picture};
+use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
-use crate::{Docx, Result, Signature, comments, edit, err, link, structure};
+use crate::{Docx, Result, Signature, comments, edit, equation, err, link, structure};
 use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -150,13 +151,16 @@ pub enum Op {
     ResizeImage { paragraph: String, index: usize, width: u32 },
     /// Texte de remplacement de la `index`-ième figure (hors suivi).
     SetImageAlt { paragraph: String, index: usize, alt: String },
-    /// Corrige la `index`-ième équation (depuis 0) du paragraphe d'après
-    /// son LaTeX : en suivi, l'ancienne supprimée et la nouvelle insérée.
-    ReplaceMath { paragraph: String, index: usize, latex: String },
-    /// Nouvelle équation écrite en LaTeX : à la position `at` du paragraphe,
-    /// ou, avec `display`, seule et centrée dans un paragraphe neuf après
-    /// `paragraph` (`at` ignoré). En suivi, notée comme Word.
-    InsertMath { paragraph: String, #[serde(default)] at: usize, latex: String, #[serde(default)] display: bool },
+    /// Corrige la `index`-ième équation (depuis 0) du paragraphe d'après son
+    /// LaTeX ; en suivi, seuls les signes qui changent sont barrés ou ajoutés.
+    /// `display` la centre sur sa ligne, ou la rend au texte.
+    ReplaceMath { paragraph: String, index: usize, latex: String, #[serde(default)] display: Option<bool> },
+    /// Nouvelle équation, écrite en LaTeX, à la position `at` du paragraphe :
+    /// dans la ligne, ou centrée sur la sienne (`display`). `over` : à la place
+    /// du texte qui va de `at` jusque-là.
+    InsertMath { paragraph: String, #[serde(default)] at: usize, latex: String, #[serde(default)] display: bool, #[serde(default)] over: Option<Until> },
+    /// Porte la `index`-ième équation du paragraphe à un autre endroit du texte.
+    MoveMath { paragraph: String, index: usize, #[serde(flatten)] to: Shift },
     /// Collage riche : morceaux mis en forme et équations, un paragraphe
     /// par élément de `paragraphs`.
     InsertRuns { paragraph: String, at: usize, paragraphs: Vec<Vec<crate::paste::RunIn>> },
@@ -220,6 +224,7 @@ impl Op {
             Op::ResizeImage { .. } => "taille d'image",
             Op::SetImageAlt { .. } => "texte de remplacement",
             Op::ReplaceMath { .. } | Op::InsertMath { .. } => "équation",
+            Op::MoveMath { .. } => "déplacement d'équation",
             Op::InsertRuns { .. } => "collage",
             Op::InsertCitation { .. } | Op::EditCitation { .. } => "citation",
             Op::InsertBibliography { .. } | Op::SetCitationStyle { .. } | Op::RefreshCitations {} => "bibliographie",
@@ -415,10 +420,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::InsertNote { paragraph, at, text, endnote } => json!(crate::objects::insert_note(docx, paragraph, *at, text, *endnote, tracked, sig)?),
         Op::InsertImage { paragraph, at, place, picture } => json!(picture::insert(docx, paragraph, *at, *place, picture, tracked, sig)?),
         Op::InsertImages { paragraph, at, place, images, over } => {
-            let from = match over {
-                Some(o) => delete_range(docx, paragraph, *at, &o.to, o.end, "", &[], tracked, sig)?,
-                None => Erased { paragraph: paragraph.clone(), at: *at, changes: Vec::new() },
-            };
+            let from = cleared(docx, paragraph, *at, over.as_ref(), tracked, sig)?;
             json!({"images": picture::insert_all(docx, &from.paragraph, from.at, *place, images, tracked, sig)?, "changes": from.changes})
         }
         Op::ReplaceImage { paragraph, index, picture } => json!(picture::replace(docx, paragraph, *index, picture, tracked, sig)?),
@@ -428,10 +430,14 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::MoveTable { paragraph, to, after } => crate::table_move::move_table(docx, paragraph, to, *after, tracked, sig)?,
         Op::ResizeImage { paragraph, index, width } => crate::figure::resize(docx, paragraph, *index, *width)?,
         Op::SetImageAlt { paragraph, index, alt } => crate::figure::set_alt(docx, paragraph, *index, alt)?,
-        Op::ReplaceMath { paragraph, index, latex } => {
-            json!({"changes": crate::math::replace_math(docx, paragraph, *index, latex, tracked, sig)?})
+        Op::ReplaceMath { paragraph, index, latex, display } => json!(equation::replace(docx, paragraph, *index, latex, *display, tracked, sig)?),
+        Op::InsertMath { paragraph, at, latex, display, over } => {
+            let from = cleared(docx, paragraph, *at, over.as_ref(), tracked, sig)?;
+            let mut seat = equation::insert(docx, &from.paragraph, from.at, latex, *display, tracked, sig)?;
+            seat.changes.splice(0..0, from.changes);
+            json!(seat)
         }
-        Op::InsertMath { paragraph, at, latex, display } => json!(crate::math::insert_math(docx, paragraph, *at, latex, *display, tracked, sig)?),
+        Op::MoveMath { paragraph, index, to } => equation::shift(docx, paragraph, *index, to, tracked, sig)?,
         Op::InsertRuns { paragraph, at, paragraphs } => json!(crate::paste::insert_runs(docx, paragraph, *at, paragraphs, tracked, sig)?),
         Op::InsertCitation { paragraph, at, items } => json!(crate::cite::insert_citation(docx, paragraph, *at, items, tracked, sig)?),
         Op::EditCitation { citation, items } => json!(crate::cite::edit_citation(docx, citation, items, tracked, sig)?),
@@ -440,6 +446,15 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::RefreshCitations {} => json!({"updated": crate::cite::refresh_all(docx)?, "tracked": false}),
         Op::Batch { ops } => json!({"results": crate::batch::run(docx, ops, tracked, sig)?}),
     })
+}
+
+/// Le texte de `at` jusqu'à `over` effacé, pour ce qu'on pose à sa place : où
+/// le poser.
+fn cleared(docx: &mut Docx, paragraph: &str, at: usize, over: Option<&Until>, tracked: bool, sig: &Signature) -> Result<Erased> {
+    match over {
+        Some(o) => delete_range(docx, paragraph, at, &o.to, o.end, "", &[], tracked, sig),
+        None => Ok(Erased { paragraph: paragraph.into(), at, changes: Vec::new() }),
+    }
 }
 
 /// Une ligne du texte pour l'agent : identifiant, style, contenu annoté.

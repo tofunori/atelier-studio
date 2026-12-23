@@ -1,28 +1,23 @@
 //! Images posées dans le texte : un fichier du projet, un fichier déposé dans
 //! la page, une image collée. Chacune prend sa vraie taille, d'après sa
-//! densité, sans dépasser la place qu'elle a. Elle va dans la ligne, ou seule
-//! dans un paragraphe pareil à celui des autres figures du document. Une image
-//! se déplace aussi entre deux mots, ou hors de sa ligne.
+//! densité, sans dépasser la place qu'elle a ([`crate::place`]).
 
-use crate::edit::{self, END, fresh_para_id, next_ids, target};
-use crate::erase::neighbour;
-use crate::format::{Child, PPR_ORDER, ParaProps, apply_para, children_of, ordered, rewrite_paragraphs, set_style};
+use crate::edit;
 use crate::layout::{page_of, twips};
-use crate::math::View;
 use crate::model::{Sheet, flush_tables};
-use crate::moving::{attr_edit, own_runs};
+use crate::moving::attr_edit;
 use crate::objects::{EMU_PX, max_docpr, nth_figure, picture_run, sniff};
-use crate::story::{Scope, local_index, parse_ref, ranked};
-use crate::structure::{has_section, mark_struck, marker, open_at, own_mark, reads};
-use crate::tables::{Frame, cell_of};
-use crate::walk::{self, RevKind};
+use crate::place::{Held, Kind, Load, Place, Seat, Shift, lay, lost};
+use crate::story::{local_index, parse_ref};
+use crate::tables::Frame;
+use crate::walk;
 use crate::xml::{self, is_w, w_attr, w_child, w_in};
 use crate::{DOCUMENT, Docx, DocxError, Result, Signature, err};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use roxmltree::Node;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 
 /// Points → EMU.
@@ -68,41 +63,12 @@ pub fn fill(raw: &mut Value, read: &mut dyn FnMut(&str) -> Result<Vec<u8>>) -> R
     Ok(())
 }
 
-/// Où va une image : dans la ligne, au curseur ; seule dans son paragraphe ;
-/// ou, `Auto`, seule si elle est haute et que le curseur est au bord d'un
-/// texte, dans la ligne sinon.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Place {
-    #[default]
-    Line,
-    Own,
-    Auto,
-}
-
-/// Une image en place : son paragraphe, son rang parmi les images de ce
-/// paragraphe, et sa position dans son texte.
-#[derive(Debug, Clone, Serialize)]
-pub struct Seat {
-    pub paragraph: String,
-    pub index: usize,
-    pub at: usize,
-    pub changes: Vec<u32>,
-    /// Seule dans son paragraphe, par choix de [`Place`].
-    #[serde(skip)]
-    own: bool,
-}
-
 /// Une image ajoutée au document : sa relation, et sa place.
 #[derive(Debug, Clone, Serialize)]
 pub struct Added {
     pub id: String,
     #[serde(flatten)]
     pub seat: Seat,
-}
-
-fn lost(paragraph: &str) -> DocxError {
-    DocxError(format!("paragraphe {paragraph} introuvable"))
 }
 
 // ------------------------------------------------------------ taille
@@ -208,10 +174,14 @@ fn column(sect: Option<Node>, sheet: &Sheet) -> (f32, f32) {
 // ------------------------------------------------------------- pose
 
 /// Pose l'image à la position `at` du paragraphe.
-#[allow(clippy::too_many_arguments)]
 pub fn insert(docx: &mut Docx, paragraph: &str, at: usize, place: Place, picture: &Picture, tracked: bool, sig: &Signature) -> Result<Added> {
     let (run, id, tall) = write(docx, paragraph, picture, None)?;
-    Ok(Added { id, seat: lay(docx, paragraph, at, place, tall, &run, tracked, sig)? })
+    Ok(Added { id, seat: lay(docx, paragraph, at, place, &load(&run, tall), tracked, sig)? })
+}
+
+/// Le run d'une image, prêt à poser.
+fn load(run: &str, tall: bool) -> Load<'_> {
+    Load { kind: Kind::Image, line: run, own: run, tall }
 }
 
 /// Pose plusieurs images d'un geste, l'une après l'autre : dans la ligne, ou
@@ -258,206 +228,13 @@ fn write(docx: &mut Docx, paragraph: &str, picture: &Picture, old: Option<(f32, 
     Ok((run, id, size.1 > TALL))
 }
 
-/// Pose le run d'une image à la position `at` du paragraphe ; `tall` : elle est
-/// trop haute pour une ligne de texte.
-#[allow(clippy::too_many_arguments)]
-fn lay(docx: &mut Docx, paragraph: &str, at: usize, place: Place, tall: bool, run: &str, tracked: bool, sig: &Signature) -> Result<Seat> {
-    let (story, src) = docx.story_src(paragraph)?;
-    let doc = xml::parse(&src)?;
-    xml::require_w_prefix(&doc)?;
-    let t = target(&src, &doc, paragraph)?;
-    let paras = walk::paragraphs_in(&doc, &story.scope);
-    let k = local_index(&paras, &story.local).ok_or_else(|| lost(paragraph))?;
-    let (p, here) = (paras[k].node, ranked(paragraph, k));
-    let len = t.text.chars().count();
-    let own = match place {
-        Place::Line => false,
-        Place::Own => true,
-        Place::Auto => tall && (at == 0 || at >= len),
-    };
-    if !own {
-        let index = t.inline.pieces.iter().zip(&t.spans).filter(|(p, span)| p.media.is_some() && span.is_some_and(|(s, _)| s < at)).count();
-        drop(doc);
-        let changes = edit::insert_raw(docx, &here, at, run, tracked, sig)?.changes;
-        return Ok(Seat { paragraph: here, index, at, changes, own });
-    }
-    // Une ligne vide la reçoit, ou une ligne dont tout le texte est barré.
-    if len == 0 && (t.inline.pieces.is_empty() || !mark_struck(p)) {
-        drop(doc);
-        return into_empty(docx, &here, run, false, tracked, sig);
-    }
-    // Le paragraphe s'ouvre au milieu de son texte, et à sa fin devant un saut de
-    // section, qui reste derrière l'image. En suivi, une Entrée sépare l'image de
-    // ce qu'elle suit : refusée, elle rend la ligne d'avant telle quelle.
-    let before = at == 0 && len > 0;
-    if if before { tracked && !reads(p, Some(View::Before)) } else { at < len || tracked || has_section(p) } {
-        drop(doc);
-        let (second, mark) = open_at(docx, &here, if at < len { at } else { END }, tracked, sig)?;
-        let mut seat = match (before, at < len) {
-            (true, _) => into_empty(docx, &here, run, true, tracked, sig)?,
-            (_, true) => lay(docx, &second, 0, Place::Own, tall, run, tracked, sig)?,
-            _ => into_empty(docx, &second, run, true, tracked, sig)?,
-        };
-        seat.changes.splice(0..0, mark);
-        return Ok(seat);
-    }
-    // Un paragraphe neuf, devant ou derrière celui-ci.
-    let sheet = docx.sheet()?;
-    let mut props = apart(&sheet, &src, p, story.scope == Scope::Body)?;
-    let mut body = run.to_string();
-    let mut changes = Vec::new();
-    if tracked {
-        changes = next_ids(docx, 2)?;
-        props.push(("rPr".into(), format!("<w:rPr>{}</w:rPr>", marker("ins", changes[0], sig)), true));
-        body = format!("<w:ins {}>{run}</w:ins>", edit::rev_attrs(changes[1], sig));
-    }
-    let id = if src.contains(" w14:paraId=\"") { format!(" w14:paraId=\"{}\"", fresh_para_id(docx, &format!("{here}{}{}", src.len(), sig.date))?) } else { String::new() };
-    let props = ordered(props, PPR_ORDER);
-    let props = if props.is_empty() { props } else { format!("<w:pPr>{props}</w:pPr>") };
-    let (place, k) = if before { (p.range().start, k) } else { (p.range().end, k + 1) };
-    let out = xml::splice(&src, vec![(place..place, format!("<w:p{id}>{props}{body}</w:p>"))])?;
-    drop(doc);
-    docx.set_part(&story.part, out);
-    Ok(Seat { paragraph: ranked(paragraph, k), index: 0, at: 0, changes, own })
-}
-
-/// Pose le run d'une image dans un paragraphe vide, qui prend l'allure de ceux
-/// des autres figures. S'il n'a pas été ouvert pour elle (`opened`), un titre,
-/// une puce ou un alignement choisi reste ce qu'il est.
-fn into_empty(docx: &mut Docx, paragraph: &str, run: &str, opened: bool, tracked: bool, sig: &Signature) -> Result<Seat> {
-    let (story, src) = docx.story_src(paragraph)?;
-    let doc = xml::parse(&src)?;
-    let p = target(&src, &doc, paragraph)?.node_in(&doc)?;
-    let sheet = docx.sheet()?;
-    let chosen = matches!(sheet.paragraph(p).align.as_deref(), Some("center" | "right")) || sheet.styles.numbering(p).is_some() || is_titled(p, &sheet);
-    let body = story.scope == Scope::Body;
-    let props = if opened || !chosen && body && cell_of(p).is_none() { Some(apart(&sheet, &src, p, body)?) } else { None };
-    // Né d'une Entrée de l'auteur, il se fond, si elle est refusée, dans celui
-    // d'avant ou d'après, qui garde son allure : rien à noter de la sienne.
-    let side = |after| neighbour(p, after, &|_| false).filter(|n| is_w(*n, "p"));
-    let born = side(false).is_some_and(|q| own_mark(q, sig)) || own_mark(p, sig) && side(true).is_some_and(|q| reads(q, Some(View::Before)));
-    drop(doc);
-    let mut changes = next_ids(docx, 1)?;
-    if let Some(props) = props {
-        rewrite_paragraphs(docx, &[paragraph.to_string()], tracked && !born, sig, |_, kids| {
-            kids.retain(|k| k.2 && (["rPr", "sectPr"].contains(&k.0.as_str()) || !opened && k.0 == "pageBreakBefore"));
-            kids.extend(props.iter().cloned());
-        })?;
-    }
-    if next_ids(docx, 1)? == changes {
-        // Rien à suivre dans sa mise en forme.
-        changes.clear();
-    }
-    changes.extend(edit::insert_raw(docx, paragraph, 0, run, tracked, sig)?.changes);
-    Ok(Seat { paragraph: paragraph.to_string(), index: 0, at: 0, changes, own: true })
-}
-
-/// Propriétés du paragraphe d'une image seule à côté de `p`. Dans le corps :
-/// celles de l'image seule la plus proche, sinon le style du texte, centré et
-/// sans retrait. Ailleurs (une cellule, une note, un en-tête) : celles de `p`.
-fn apart(sheet: &Sheet, src: &str, p: Node, body: bool) -> Result<Vec<Child>> {
-    // Ce qui ne vaut que pour l'autre paragraphe.
-    const HIS: [&str; 6] = ["rPr", "sectPr", "numPr", "framePr", "pageBreakBefore", "outlineLvl"];
-    let root = xml::open_tag(src, p.document().root_element());
-    let like = |n: Node| -> Result<Vec<Child>> {
-        let (mut kids, _) = children_of(&root, w_child(n, "pPr").map_or("", |x| &src[x.range()]))?;
-        kids.retain(|k| !(k.2 && HIS.contains(&k.0.as_str())));
-        Ok(kids)
-    };
-    if !body || cell_of(p).is_some() {
-        return like(p);
-    }
-    let near = |n: Option<(usize, Node)>| n.map_or(usize::MAX, |(d, _)| d);
-    let seen = |(_, n): &(usize, Node)| is_figure(*n, sheet);
-    let before = p.prev_siblings().skip(1).filter(|n| n.is_element()).enumerate().find(seen);
-    let after = p.next_siblings().skip(1).filter(|n| n.is_element()).enumerate().find(seen);
-    if let Some((_, n)) = if near(after) < near(before) { after } else { before } {
-        return like(n);
-    }
-    let style = style_of(p).filter(|_| !is_titled(p, sheet));
-    let mut kids = Vec::new();
-    if let Some(s) = style {
-        set_style(&mut kids, Some(s));
-    }
-    // Un interligne exact couperait l'image à la hauteur d'une ligne.
-    let exact = sheet.styles.received(style, Default::default(), None).line_exact.is_some();
-    let props = ParaProps { align: Some("center".into()), left: Some(0.0), right: Some(0.0), first: Some(0.0), line: exact.then_some(1.0), ..Default::default() };
-    apply_para(&mut kids, &props, &sheet.styles, None);
-    Ok(kids)
-}
-
-fn style_of<'a>(p: Node<'a, '_>) -> Option<&'a str> {
-    w_in(w_child(p, "pPr"), "pStyle").and_then(|n| w_attr(n, "val"))
-}
-
-/// Un titre, ou une légende.
-fn is_titled(p: Node, sheet: &Sheet) -> bool {
-    style_of(p).is_some_and(|s| sheet.captions.contains(s) || sheet.offered().iter().any(|o| o.id == s && o.heading.is_some()))
-}
-
-/// Un paragraphe où une image en ligne est seule, sans être un titre ni une
-/// légende.
-fn is_figure(p: Node, sheet: &Sheet) -> bool {
-    if !is_w(p, "p") || is_titled(p, sheet) {
-        return false;
-    }
-    let mut seen = false;
-    for r in own_runs(p) {
-        if r.ancestors().skip(1).take_while(|a| *a != p).any(|a| RevKind::of(a).is_some_and(RevKind::removes)) {
-            continue;
-        }
-        for c in r.children().filter(|c| c.is_element()) {
-            if is_w(c, "t") && !c.text().unwrap_or_default().trim().is_empty() {
-                return false;
-            }
-            seen |= is_w(c, "drawing") && c.descendants().any(|n| n.tag_name().name() == "inline") && c.descendants().any(|n| n.tag_name().name() == "blip");
-        }
-    }
-    seen
-}
-
-/// L'image de ce paragraphe y est-elle seule ?
-fn alone(docx: &mut Docx, paragraph: &str) -> Result<bool> {
-    let (_, src) = docx.story_src(paragraph)?;
-    let doc = xml::parse(&src)?;
-    Ok(target(&src, &doc, paragraph)?.text.chars().count() == 1)
-}
-
 // ------------------------------------------------------ déplacement
 
-/// Une image à un autre endroit du texte.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Shift {
-    /// Le paragraphe d'arrivée et la position dans son texte, l'image encore à
-    /// sa place.
-    pub to: String,
-    pub at: usize,
-    #[serde(default)]
-    pub place: Place,
-    /// L'original reste où il est.
-    #[serde(default)]
-    pub copy: bool,
-}
-
 /// Porte la `index`-ième image du paragraphe à un autre endroit du même texte.
-/// En suivi, l'ancienne place est barrée et la nouvelle ajoutée, comme un
-/// couper-coller dans Word : le modèle y reconnaît un seul geste.
 pub fn shift(docx: &mut Docx, paragraph: &str, index: usize, to: &Shift, tracked: bool, sig: &Signature) -> Result<Value> {
-    let (from, media) = nth_figure(docx, paragraph, index)?;
-    let (story, src) = docx.story_src(paragraph)?;
-    let there = parse_ref(&to.to)?;
-    if there.part != story.part {
-        return err("une image se déplace dans le même texte : pas du corps à une note, un en-tête ou un pied de page");
-    }
+    let (at, media) = nth_figure(docx, paragraph, index)?;
+    let (_, src) = docx.story_src(paragraph)?;
     let doc = xml::parse(&src)?;
-    let same = there.scope == story.scope && {
-        let paras = walk::paragraphs_in(&doc, &story.scope);
-        local_index(&paras, &there.local) == local_index(&paras, &story.local)
-    };
-    let still = same && !to.copy && (to.at == from || to.at == from + 1);
-    if still && (to.place == Place::Line || alone(docx, paragraph)?) {
-        return Ok(json!({"moved": false, "paragraph": paragraph, "index": index, "at": from, "changes": []}));
-    }
     let run = doc.descendants().find(|n| n.range() == media.at).and_then(|n| n.ancestors().find(|a| is_w(*a, "r"))).ok_or_else(|| DocxError("figure introuvable dans le document".into()))?;
     // Chaque dessin a son numéro.
     let mut next = max_docpr(docx)?;
@@ -468,16 +245,9 @@ pub fn shift(docx: &mut Docx, paragraph: &str, index: usize, to: &Shift, tracked
     }
     let moved = xml::splice(&src[run.range()], edits)?;
     drop(doc);
-    let mut changes = Vec::new();
-    let mut at = to.at;
-    if !to.copy {
-        changes = edit::replace_range(docx, paragraph, from, from + 1, "", tracked, sig)?.changes;
-        at -= usize::from(same && at > from);
-    }
-    let tall = media.cy as f32 / EMU_PT > TALL;
-    let seat = lay(docx, &to.to, at, to.place, tall, &moved, tracked, sig)?;
-    changes.extend(&seat.changes);
-    Ok(json!({"moved": true, "paragraph": seat.paragraph, "index": seat.index, "at": seat.at, "changes": changes}))
+    let held = Held { paragraph, index, at, len: 1 };
+    let seat = held.shift(docx, to, &load(&moved, media.cy as f32 / EMU_PT > TALL), tracked, sig)?;
+    Ok(held.tell(seat))
 }
 
 #[cfg(test)]

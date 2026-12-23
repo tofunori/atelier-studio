@@ -3,6 +3,7 @@
 //! leurs commentaires actifs et, pour le texte simple hors suivi, la
 //! référence au run XML qui permettra de le retoucher.
 
+use crate::math::{self, View};
 use crate::story::Scope;
 use crate::xml::{M, R, W, id_of, inner_range, is_w, start_tag, w_attr, w_child};
 use roxmltree::{Document, Node, NodeId};
@@ -137,10 +138,7 @@ pub struct Piece {
     pub unit_ins: Option<String>,
     /// Image : relation vers le fichier, taille affichée.
     pub media: Option<Media>,
-    /// Équation : son LaTeX.
-    pub math: Option<String>,
-    /// Équation en display (`m:oMathPara`) : centrée sur sa ligne.
-    pub math_display: bool,
+    pub math: Option<Formula>,
     /// Saut de page (ou de colonne) forcé : `w:br w:type="page"`.
     pub page_break: bool,
     /// Résultat d'une citation Zotero : son `citationID`.
@@ -153,6 +151,17 @@ pub struct Piece {
     pub lock: Option<Lock>,
     /// Le lien qui l'enveloppe.
     pub link: Option<Link>,
+}
+
+/// Une équation du texte. Retouchée en suivi à l'intérieur, elle donne deux
+/// morceaux, l'ancienne version barrée puis la nouvelle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Formula {
+    pub latex: String,
+    /// Centrée sur sa ligne (`m:oMathPara`).
+    pub display: bool,
+    /// Sa place dans le XML.
+    pub at: Range<usize>,
 }
 
 /// Un lien : un `w:hyperlink`, ou un champ `HYPERLINK` (Word en fait un quand
@@ -398,27 +407,25 @@ fn marks_before<'a, 'i>(p: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
 fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
     let ns = node.tag_name().namespace();
     let name = node.tag_name().name();
-    if ns == Some(M) && (name == "oMath" || name == "oMathPara") && ctx.revs.is_empty() {
-        // Retouchée en suivi à l'intérieur (comme Word le note) : l'ancienne
-        // version barrée, puis la nouvelle ajoutée, chacune avec ses marques.
-        let inner = crate::math::inner_revisions(node);
+    if ns == Some(M) && (name == "oMath" || name == "oMathPara") {
+        let formula = |latex: String| Some(Formula { latex, display: name == "oMathPara", at: node.range() });
+        let inner = if ctx.revs.is_empty() { math::inner_revisions(node) } else { Vec::new() };
         if !inner.is_empty() {
-            use crate::math::View;
-            for (view, kind, rk) in [(View::Before, "del", RevKind::Del), (View::Now, "ins", RevKind::Ins)] {
-                let mine: Vec<(u32, String)> = inner.iter().filter(|r| r.kind == kind).map(|r| (r.id, r.text.clone())).collect();
-                // Accepter ou refuser l'une décide tout le geste (`review::decide`) :
-                // sans marque de ce genre, la version porte la première du geste.
-                let rid = mine.first().map(|(id, _)| *id).unwrap_or(inner[0].id);
-                // Équation neuve : rien avant elle à montrer barré. Équation
-                // effacée symbole par symbole : rien après elle.
-                if mine.is_empty() && crate::math::text_view(node, view).is_empty() {
-                    continue;
-                }
-                push(ctx, state, out, crate::math::text_view(node, view), Kind::Object("équation".into()), Fmt::default(), None);
+            // Retouchée en suivi à l'intérieur (comme Word le note) : l'ancienne
+            // version barrée, puis la nouvelle ajoutée, chacune avec ses marques.
+            // Neuve, ou effacée en entier, elle n'en a qu'une, qui les porte toutes.
+            let mut shown = [(View::Before, RevKind::Del), (View::Now, RevKind::Ins)].map(|(v, kind)| (v, kind, math::text_view(node, v))).to_vec();
+            if let Some(empty) = shown.iter().position(|(_, _, text)| text.is_empty()) {
+                shown.remove(empty);
+            }
+            let both = shown.len() == 2;
+            for (view, kind, text) in shown {
+                let mine: Vec<(u32, String)> = inner.iter().filter(|r| !both || r.kind == kind.name()).map(|r| (r.id, r.text.clone())).collect();
+                push(ctx, state, out, text, Kind::Object("équation".into()), Fmt::default(), None);
                 let last = out.pieces.last_mut().expect("morceau poussé");
-                last.math = Some(crate::math::to_latex_view(node, view));
-                last.math_display = name == "oMathPara";
-                last.rev = Some((rk, rid));
+                last.math = formula(math::to_latex_view(node, view));
+                // Sans marque de ce genre, la version porte la première de toutes.
+                last.rev = Some((kind, mine.first().map_or(inner[0].id, |(id, _)| *id)));
                 last.inner_revs = mine;
                 // Elle s'efface d'un bloc comme une autre, ses suivis avec elle.
                 if view == View::Now && ctx.top == node.range() {
@@ -427,13 +434,10 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             }
             return;
         }
-    }
-    if ns == Some(M) && (name == "oMath" || name == "oMathPara") {
         let text: String = node.descendants().filter(|n| n.tag_name().namespace() == Some(M) && n.tag_name().name() == "t").filter_map(|n| n.text()).collect();
         push(ctx, state, out, text, Kind::Object("équation".into()), Fmt::default(), None);
         if let Some(last) = out.pieces.last_mut() {
-            last.math = Some(crate::math::to_latex(node));
-            last.math_display = name == "oMathPara";
+            last.math = formula(math::to_latex(node));
             if ctx.revs.is_empty() && ctx.top == node.range() {
                 last.unit = Some(node.range());
             } else if ctx.revs.len() == 1 && ctx.revs[0].0 == RevKind::Ins {
@@ -801,7 +805,6 @@ fn push(ctx: &Ctx, state: &State, out: &mut Inline, text: String, kind: Kind, fm
         unit_ins: None,
         media: None,
         math: None,
-        math_display: false,
         page_break: false,
         cite: None,
         inner_revs: Vec::new(),
