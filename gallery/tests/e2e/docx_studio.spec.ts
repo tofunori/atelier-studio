@@ -685,7 +685,8 @@ test("docx: Échap dans la boîte de note rend le curseur au bout du passage", a
     before[idx] = before[idx].replace(words, `${words} ici`);
     await expect.poll(async () => (await disk(page, project)).paragraphs.map(p => p.text)).toEqual(before);
   }
-  // Un clic à côté, dans le même paragraphe : le curseur reste au clic.
+  // Un clic à côté, sur le ¶ barré qui finit le même paragraphe : le curseur
+  // reste au clic. WebKit le mettait au début, note ou pas.
   await select(page, 3, 'Ces valeurs');
   await page.locator('#selbar [aria-label="Annoter"]').click();
   await note.fill('Notée en passant');

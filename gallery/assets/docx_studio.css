@@ -309,8 +309,9 @@ body.v-revue .d-num.mark-del::before{text-decoration:line-through}
 /* Sans les feuilles de Word : 24 px par niveau. */
 #paper:not(.pg) .d-p.d-num{padding-left:calc(24px*var(--nl,1));text-indent:-24px}
 #paper:not(.pg) .d-p.d-num::before{width:auto;min-width:24px;margin:0;padding-right:4px}
-.d-p.mark-del::after{content:'¶';color:var(--rev-color);text-decoration:line-through}
-.d-p.mark-ins::after{content:'¶';color:var(--rev-color)}
+/* Sans `pointer-events:none`, WebKit met au début du paragraphe le curseur d'un clic sur ce ¶. */
+.d-p.mark-del::after{content:'¶';color:var(--rev-color);text-decoration:line-through;pointer-events:none}
+.d-p.mark-ins::after{content:'¶';color:var(--rev-color);pointer-events:none}
 /* Hors des feuilles, le trait longe le paragraphe ; sur les feuilles, il est sur #lnums. */
 .d-p.changed:not(.d-num)::before{content:'';position:absolute;left:-28px;top:4px;bottom:4px;width:2px;border-radius:999px;background:var(--rev-color,var(--text-muted))}
 table.d-t{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:13px}
