@@ -227,16 +227,27 @@ test('docx: une feuille ne se coupe jamais au milieu d\'un mot', async ({page, p
   for (const part of [0, 0.35, 0.7, 1]) {
     await page.locator('#scroll').evaluate((s, f) => { s.scrollTop = (s.scrollHeight - s.clientHeight) * f; }, part);
     await calm(page);
-    // Ce qui précède et ce qui suit chaque saut de page posé dans un paragraphe.
-    const seen = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k:not(.off) .d-p span.d-gap')).map((g) => {
-      const p = g.closest('.d-p')!, r = document.createRange();
-      r.setStart(p, 0);
-      r.setEndBefore(g);
-      const before = r.toString();
-      r.setStartAfter(g);
-      r.setEnd(p, p.childNodes.length);
-      return [before.slice(-12), r.toString().slice(0, 12)];
-    }));
+    // Ce qui précède et ce qui suit chaque passage d'une feuille à l'autre, lettre à lettre.
+    const [seen, asked] = await page.evaluate(() => {
+      const cut = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k:not(.off) .d-p span.d-gap'), (g) => g.closest('.d-p')!);
+      const out: [string, string][] = [], r = document.createRange();
+      for (const p of new Set(cut)) {
+        const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+        let before = '', low = Infinity;
+        for (let t = w.nextNode() as Text | null; t; t = w.nextNode() as Text | null) for (let k = 0; k < t.length; k++) {
+          r.setStart(t, k);
+          r.setEnd(t, k + 1);
+          const q = Array.from(r.getClientRects()).at(-1);
+          if (q?.height) {
+            if (q.top > low + 100) out.push([before.slice(-12), t.data.slice(k, k + 12)]);
+            low = q.bottom;
+          }
+          before += t.data[k];
+        }
+      }
+      return [out, cut.length] as const;
+    });
+    expect(seen.length, `à ${part}`).toBe(asked);
     cuts += seen.length;
     // WebKit laissait la première lettre de la ligne sur la feuille d'avant.
     expect(seen.filter(([a, b]) => /[^\s-]$/.test(a) && /^\S/.test(b)), `à ${part}`).toEqual([]);

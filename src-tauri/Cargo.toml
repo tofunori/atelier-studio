@@ -47,6 +47,10 @@ objc2-app-kit = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-user-notifications = "0.3.2"
 
+# La vue web de Tauri sous Linux (même version que la sienne) : coller depuis un menu.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0"
+
 [dev-dependencies]
 tempfile = "3"
 

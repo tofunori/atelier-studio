@@ -24,6 +24,12 @@ const ZONES = path.join(path.dirname(FIXTURE), 'zones.docx');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGO4WR5uX7EVAAsuAxTa261lAAAAAElFTkSuQmCC', 'base64');
 
 const test = base.extend<{project: {root: string; url: string; doc: string}}>({
+  // Un signal du navigateur, pas une erreur du panneau : une mesure de plus
+  // attend l'image suivante. L'app l'ignore de même (src/lib/runtimeErrors.ts).
+  page: async ({page}, use) => {
+    await page.addInitScript(() => addEventListener('error', e => { if (!e.error && e.message.startsWith('ResizeObserver loop')) e.preventDefault(); }));
+    await use(page);
+  },
   project: async ({}, use) => {
     const root = await mkdtemp(path.join(tmpdir(), 'atelier-docx-'));
     await copyFile(FIXTURE, path.join(root, NAME));
@@ -264,11 +270,11 @@ test('docx: accepter, refuser, commenter, répondre et annuler depuis la marge',
   await expect(page.locator('#paper .cmt[data-c~="1"]').first()).toHaveClass(/\bdone\b/);
   await expect(page.locator('#paper .cmt:not(.done)')).toHaveCount(0);
 
-  // Annoter depuis la capsule commune d'Atelier : une boîte s'ouvre sous le
-  // passage, ⌘Entrée en fait un commentaire Word signé dans la marge.
+  // Annoter depuis la capsule du passage : une boîte s'ouvre dessous,
+  // ⌘Entrée en fait un commentaire Word signé dans la marge.
   await page.locator('.d-p[data-idx="4"]').scrollIntoViewIfNeeded();
   await select(page, 4, "fin d'été");
-  await expect(page.locator('#selbar.atelier-selection')).toBeVisible();
+  await expect(page.locator('#selbar')).toBeVisible();
   await page.locator('#selbar [aria-label="Annoter"]').click();
   const note = page.locator('.nbox.show textarea');
   await expect(note).toBeFocused();
@@ -595,9 +601,9 @@ test("docx: une note sur un passage part dans la boîte du chat, le passage gard
     w.AtelierStudioCore = {...(w.AtelierStudioCore || {}), requestChatAttachment: (o: {payload: Record<string, unknown>}) => { w.__sent!.push(o.payload); return Promise.resolve(); }};
   });
   const before = (await disk(page, project)).comments.length;
-  // Ajouter au chat ouvre la même boîte ; Entrée envoie au chat.
+  // La boîte d'une note mène aussi au chat : Entrée l'y envoie.
   await select(page, 2, 'compromis');
-  await page.locator('#selbar [aria-label="Ajouter au chat"]').click();
+  await page.locator('#selbar [aria-label="Annoter"]').click();
   const note = page.locator('.nbox.show textarea');
   await expect(note).toBeFocused();
   await note.fill('Trop vague, lequel ?');
@@ -734,15 +740,15 @@ test('docx: la capsule surligne et souligne en suivi', async ({page, project}) =
   await open(page, project);
   await select(page, 2, 'compromis');
   await page.locator('#selbar [aria-label="Choisir la couleur du surlignage"]').click();
-  await page.locator('#selbar [aria-label="Surligner en vert"]').click();
+  await page.locator('.menu.show [aria-label="Vert"]').click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[2].segments.find(s => s.text === 'compromis')?.highlight).toBe('green');
   await expect(page.locator('.d-p[data-idx="2"] span', {hasText: /^compromis$/})).toHaveCSS('background-color', 'rgba(120, 220, 140, 0.4)');
   await select(page, 2, 'compromis');
-  await page.locator('#selbar [aria-label="Souligner"]').click();
+  await page.locator('#selbar [aria-label="Souligné"]').click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[2].segments.find(s => s.text === 'compromis')?.u).toBe(true);
   // Même teinte une seconde fois : le surlignage part.
   await select(page, 2, 'compromis');
-  await page.locator('#selbar [aria-label="Surligner"]').click();
+  await page.locator('#selbar [aria-label="Surlignage"]').click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[2].segments.find(s => s.text === 'compromis')?.highlight ?? null).toBe(null);
   const m = await disk(page, project);
   expect(m.changes.some(c => c.author === 'Thierry' && c.kind === 'format')).toBe(true);
@@ -751,7 +757,7 @@ test('docx: la capsule surligne et souligne en suivi', async ({page, project}) =
 test('docx: barre de mise en forme, vues et page blanche', async ({page, project}) => {
   await open(page, project);
   await select(page, 2, 'compromis');
-  await page.locator('[data-run="b"]').click();
+  await page.locator('#fmtbar [data-run="b"]').click();
   // Le gras se voit tout de suite, puis arrive dans le fichier en suivi.
   await expect(page.locator('.d-p[data-idx="2"] b', {hasText: 'compromis'})).toHaveCount(1);
   await expect.poll(async () => (await disk(page, project)).changes.some(c => c.author === 'Thierry' && c.kind === 'format')).toBe(true);
@@ -1485,15 +1491,19 @@ test('docx: le texte se coupe en pages comme dans Word, numéros de ligne repris
   expect(second?.n).toBe('1');
   // On écrit juste après la coupure d'un paragraphe à cheval sur deux feuilles.
   const cut = await page.evaluate(() => {
-    const gap = document.querySelector('#paper span.d-gap')!;
-    const p = gap.closest('.d-p') as HTMLElement;
-    const t = gap.nextSibling as Text;
-    const r = document.createRange();
-    r.setStart(t, 0);
-    r.collapse(true);
-    getSelection()!.removeAllRanges();
-    getSelection()!.addRange(r);
-    return {idx: Number(p.dataset.idx), next: t.data.slice(0, 12)};
+    const p = document.querySelector('#paper span.d-gap')!.closest('.d-p') as HTMLElement;
+    const r = document.createRange(), w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode() as Text | null, low = Infinity; t; t = w.nextNode() as Text | null) for (let k = 0; k < t.length; k++) {
+      r.setStart(t, k);
+      r.setEnd(t, k + 1);
+      const q = Array.from(r.getClientRects()).at(-1)!;
+      if (q.top > low + 100) {
+        getSelection()!.collapse(t, k);
+        return {idx: Number(p.dataset.idx), next: t.data.slice(k, k + 12)};
+      }
+      low = q.bottom;
+    }
+    throw new Error('aucune ligne sur la feuille suivante');
   });
   await page.keyboard.type('§');
   await expect.poll(async () => (await disk(page, project)).paragraphs[cut.idx].text).toContain(`§${cut.next}`);

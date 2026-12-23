@@ -66,8 +66,14 @@ pub struct Look {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub widow_off: bool,
     /// Pas d'espace entre paragraphes du même style.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub contextual: bool,
+    /// Espaces avant et après que ce réglage retient entre deux voisins :
+    /// `before` et `after` disent alors 0, ce que la page montre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_before: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_after: Option<f32>,
     /// Souligné par le style : chaque segment le dit lui-même (`Segment::u`),
     /// un trait posé sur tout le bloc ne se retirerait plus par endroits.
     #[serde(skip)]
@@ -176,6 +182,8 @@ impl Partial {
             // Word contrôle les veuves sauf réglage contraire.
             widow_off: self.widow == Some(false),
             contextual: self.contextual.unwrap_or(false),
+            held_before: None,
+            held_after: None,
         }
     }
 }

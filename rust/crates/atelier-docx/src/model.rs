@@ -693,8 +693,9 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
         let (a, b) = paragraphs.split_at_mut(k);
         let (prev, cur) = (a.last_mut().unwrap(), &mut b[0]);
         if prev.style == cur.style && prev.cell.is_none() == cur.cell.is_none() {
-            if prev.look.contextual { prev.look.after = Some(0.0); }
-            if cur.look.contextual { cur.look.before = Some(0.0); }
+            let held = |v: &mut Option<f32>| v.replace(0.0).filter(|v| *v > 0.0);
+            if prev.look.contextual { prev.look.held_after = held(&mut prev.look.after); }
+            if cur.look.contextual { cur.look.held_before = held(&mut cur.look.before); }
         }
     }
     let frame = tables::Frame { styles: &sheet.tables, captions: &sheet.captions, text: draw.page.map_or(468.0, |p| p.width - p.left - p.right), flush };

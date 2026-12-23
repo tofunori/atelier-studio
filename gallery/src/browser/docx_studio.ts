@@ -87,6 +87,8 @@
     left?: number; right?: number; first?: number; b?: boolean; i?: boolean; caps?: boolean;
     size?: number; font?: string; color?: string; no_ln?: boolean;
     keep_next?: boolean; keep_lines?: boolean; page_break_before?: boolean; widow_off?: boolean;
+    /** Pas d'espace entre paragraphes du même style, et ce qu'il retient : `before` et `after` disent ce qui se voit. */
+    contextual?: boolean; held_before?: number; held_after?: number;
   };
   type Page = {
     width: number; height: number; top: number; right: number; bottom: number; left: number; header: number; footer: number;
@@ -182,9 +184,19 @@
   let chain: Promise<unknown> = Promise.resolve();
   let inflight = 0;
   let structBusy = false;
-  let backlog: (() => void)[] = [];
+  /** Un geste qui attend son tour. `at` : d'où il part, si l'on était allé
+   *  ailleurs depuis le geste d'avant ; sinon, de là où celui-ci laisse le curseur. */
+  type Turn = { run: () => void; at: Sel | null };
+  let backlog: Turn[] = [];
   let focusKey = "";
-  let composing: Pos | null = null;
+  /** Où se compose une lettre (^ puis e, ou une méthode de saisie), et ce que
+   *  le navigateur en a écrit lui-même dans la page. Si la page changeait sous
+   *  elle, il la perdrait, et celles d'après avec : les réponses du serveur et
+   *  les gestes attendent qu'elle soit finie. Elle prend alors son tour parmi
+   *  eux : son rang, `slot`, et d'où elle part, `at`. */
+  let composing: (Pos & { text: string; slot: number; at: Sel | null; over?: boolean }) | null = null;
+  let afterLetter: (() => void)[] = [];
+  const letterDone = async () => { while (composing) await new Promise<void>((go) => afterLetter.push(go)); };
   // Marge des commentaires à la demande (bouton « Commentaires », 2026-11-12).
   // laneOff : marge fermée par Thierry (retenu par document) ; laneOver :
   // panneau trop étroit et non élargi, la marge passe par-dessus la page ;
@@ -310,8 +322,15 @@
     // Ouvrir ailleurs (Microsoft Word).
     ext: '<path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/><path d="m21 3-9 9"/><path d="M15 3h6v6"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    unlink: '<path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><path d="M8 2v3"/><path d="M2 8h3"/><path d="M16 19v3"/><path d="M19 16h3"/>',
+    pilcrow: '<path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/>',
+    // Presse-papiers (menu du clic droit).
+    cut: '<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    paste: '<path d="M11 14h10"/><path d="M16 4h2a2 2 0 0 1 2 2v1.344"/><path d="m17 18 4-4-4-4"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
     // Arrêter (brouillon de l'agent) : carré plein, comme l'arrêt du chat.
     again: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+    bookPlus: '<path d="M12 7v6"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M9 10h6"/>',
     pen: '<path d="M12 20h9"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.4 18.6a2 2 0 0 1-.9.5l-2.9.8.8-2.9a2 2 0 0 1 .5-.9z"/>',
     stop: '<rect width="12" height="12" x="6" y="6" rx="2.5" fill="currentColor" stroke="none"/>',
     trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
@@ -321,20 +340,15 @@
     got: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
     tag: '<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r=".6" fill="currentColor"/>',
     turn: '<path d="M3 12a9 9 0 1 0 9-9 9.7 9.7 0 0 0-6.7 2.7L3 8"/><path d="M3 3v5h5"/>',
-    copy: '<rect width="13" height="13" x="8" y="8" rx="2"/><path d="M4 16a2 2 0 0 1-1-1.7V5a2 2 0 0 1 2-2h9.3a2 2 0 0 1 1.7 1"/>',
   };
   const ic = (k: keyof typeof PATHS, size = 16) => svg(PATHS[k], size);
   const MAC = /Mac|iP/.test(navigator.platform);
-  const HELD = ["⌘", "⌥", "⇧"];
-  const KEYS: Record<string, string> = { "⌘": "Ctrl", "⌥": "Alt", "⇧": "Maj", "↩": "Entrée", "⌫": "Retour arrière" };
-  /** Un raccourci comme on le lit sur ce clavier : ⇧⌘C, ou Ctrl+Maj+C hors du Mac. */
-  function keys(k: string): string {
-    if (MAC) return k;
-    const c = [...k];
-    return [...HELD.filter((x) => c.includes(x)), c.filter((x) => !HELD.includes(x)).join("")].map((x) => KEYS[x] || x).join("+");
-  }
-  /** Le même texte, ses raccourcis écrits pour ce clavier. */
-  const kb = (text: string) => (MAC ? text : text.replace(/[⌘⌥⇧]+[^\s()"<]/gu, keys));
+  /** Un raccourci comme on le lit sur ce clavier : ⇧⌘C, ou Ctrl+Maj+C hors du
+   *  Mac. La règle est celle de toutes les pages (atelier_tooltip.ts, chargé
+   *  après celle-ci) ; une infobulle s'écrit comme sur le Mac et y passe seule. */
+  const keys = (text: string) => window.__atelierKeys?.(text) ?? text;
+  /** Marques de mise en forme : le raccourci de Word, qui n'est pas le même sur Mac. */
+  const MARKS_KEYS = MAC ? "⌘8" : "⇧⌘8";
   const ICON = { check: ic("check", 14), warn: ic("warn", 14) };
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
 
@@ -356,11 +370,9 @@
     if (peek && body !== undefined && !PEEK_URLS.has(url)) throw new Error("Une version d’avant ne se modifie pas.");
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
     const sent = delta ? { ...(body as object), delta: true } : body;
-    const res = await fetch(url, sent === undefined ? undefined : {
+    const [res, data]: [Response, any] = await fetch(url, sent === undefined ? undefined : {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sent),
-    });
-    let data: any = null;
-    try { data = await res.json(); } catch { /* corps vide */ }
+    }).then(async (r): Promise<[Response, any]> => [r, await r.json().catch(() => null /* corps vide */)]).finally(letterDone);
     if (!res.ok) {
       const msg = (data && data.error) || `erreur ${res.status}`;
       // Écriture refusée par le garde-fou : la séance est revenue au dernier
@@ -1175,7 +1187,7 @@
   /** Notes, en-têtes et pieds, à la suite du corps : tout ce qui n'est pas lui. */
   function drawEnds(into: HTMLElement[]) {
     const m = model!, paged = !!m.page;
-    for (const c of chunks) if (c.end) { c.marge?.remove(); c.el.remove(); }
+    for (const c of chunks) if (c.end) { unlay(c); c.el.remove(); }
     for (const z of Array.from(paper.children)) if (z.classList.contains("d-zone")) z.remove();
     const ends: Chunk[] = [];
     const more = () => { const c = newChunk(); c.end = true; ends.push(c); return c.el; };
@@ -1233,6 +1245,7 @@
     extra.clear();
     touched.clear();
     lnLayer.replaceChildren();
+    signLayer.replaceChildren();
     paper.replaceChildren(...chunks.map((c) => c.el));
     drawEnds(byRank);
     changesRedrawn();
@@ -1327,7 +1340,7 @@
       c.tries = 0;
       soon(c);
       // Vidé : le morceau s'en va (il en reste toujours un).
-      if (chunks.length > 1 && !c.el.querySelector(".d-p")) { c.marge?.remove(); c.el.remove(); chunks.splice(chunks.indexOf(c), 1); due = true; }
+      if (chunks.length > 1 && !c.el.querySelector(".d-p")) { unlay(c); c.el.remove(); chunks.splice(chunks.indexOf(c), 1); due = true; }
       else if (!composing) halve(c);
     }
     if (hit.size) askLines();
@@ -1343,10 +1356,12 @@
   const GAP = 24;
   const lnLayer = $("lnums");
   const sheets = $("sheets");
+  const signLayer = $("marks");
   let ptPx = PT;
   function pageSetup() {
     const pg = model?.page;
     paper.classList.toggle("pg", !!pg);
+    ($("btnMarks") as HTMLButtonElement).disabled = !pg;
     if (!pg) { sheets.replaceChildren(); lnLayer.replaceChildren(); return; }
     const u = (v: number) => `calc(var(--pt) * ${v})`;
     paper.style.width = u(pg.width);
@@ -1460,7 +1475,7 @@
     paneDragging = d.on === true;
     if (!paneDragging) settleStretch();
   });
-  const stretchLayers = () => [paper, sheets, lnLayer, $("selpaint")];
+  const stretchLayers = () => [paper, sheets, lnLayer, signLayer, $("selpaint")];
   const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
   function stretchTo(next: number, room: number, around: Spot) {
     const k = next / ptPx;
@@ -1693,6 +1708,19 @@
     }
     return best;
   }
+  /** Un paragraphe coupé en deux (Entrée, un collage) : c'est sa fin, de rang
+   *  `idx`, qui garde l'identité. Rend le paragraphe neuf où est resté son
+   *  début, et la longueur de ce début ; `null` : il n'a pas été coupé. */
+  function cutFrom(was: Para[], now: Para[], from: number, idx: number): { idx: number; len: number } | null {
+    const text = was[from]?.text, tail = now[idx]?.text;
+    if (text === undefined || tail === undefined || text === tail) return null;
+    const first = from ? homeOf(was, now, from - 1) + 1 : 0;
+    if (first >= idx) return null;
+    const head = now[first].text;
+    let len = 0;
+    while (len < head.length && head[len] === text[len]) len++;
+    return len && tail.endsWith(text.slice(len)) ? { idx: first, len } : null;
+  }
   /** Rang, dans le texte `B`, du caractère de rang `at` du texte `A`. */
   function shiftedAt(A: string[], B: string[], at: number): number {
     const h = diffHunks(A, B);
@@ -1709,13 +1737,19 @@
     }
     return at + d;
   }
+  /** Rang du paragraphe où est maintenant le repère `w`. */
+  function rankOf(w: Place): number {
+    const now = model!.paragraphs, idx = homeOf(w.was, now, w.idx!), head = cutFrom(w.was, now, w.idx!, idx), p = head && paraNode(head.idx);
+    // Son texte à l'écran peut en dire plus que le document : ce qui est barré.
+    return p && w.text.startsWith(flowString(p).slice(0, w.at + 1)) && flowString(p).length > w.at ? head!.idx : idx;
+  }
   /** Le même caractère, relevé à nouveau : des paragraphes ont pu s'ajouter
    *  avant lui, son texte changer, la page s'étirer. */
   function remark(w: Place): Place | null {
     if (!model) return null;
     if (w.idx === null) return { ...w, from: scroller.scrollTop };
     const ps = model.paragraphs;
-    const idx = homeOf(w.was, ps, w.idx);
+    const idx = rankOf(w);
     const p = paraNode(idx);
     if (!p) return null;
     const c = chunkOf(p);
@@ -1858,7 +1892,7 @@
   let laidOutHidden = false;
   function followPaper() {
     const left = paper.offsetLeft, x = `${left}px`, y = `${paper.offsetTop}px`;
-    for (const l of [sheets, lnLayer]) {
+    for (const l of [sheets, lnLayer, signLayer]) {
       if (l.style.left !== x) l.style.left = x;
       if (l.style.top !== y) l.style.top = y;
     }
@@ -1878,6 +1912,7 @@
       else if (pageSel()) applyPara({ [mark]: value });
       else placeRuler();
     },
+    open: () => askPara(),
   });
   /** Bord gauche de la feuille dans la vue, et taille d'un point. */
   const rulerAt = { x: 0, pt: 0 };
@@ -1933,12 +1968,12 @@
   }, { passive: true });
 
   // Barre d'état : page, mots, revue, enregistrement, signature et zoom.
-  foot.innerHTML = kb(`<button class="fb" id="ftPage" aria-haspopup="dialog" data-tooltip="Aller à une page"></button><button class="fb far4" id="ftWords" aria-haspopup="dialog" data-tooltip="Compte des mots et des caractères"></button><button class="fb far3" id="ftOpen"></button>
+  foot.innerHTML = `<button class="fb" id="ftPage" aria-haspopup="dialog" data-tooltip="Aller à une page"></button><button class="fb far4" id="ftWords" aria-haspopup="dialog" data-tooltip="Compte des mots et des caractères"></button><button class="fb far3" id="ftOpen"></button>
     <span class="sp"></span>
     <button id="ftWord" aria-label="Ouvrir dans Microsoft Word" data-tooltip="Voir ce document dans Microsoft Word (copie de lecture, à jour)">${ic("ext", 12)}<span class="far2">Ouvrir dans Word</span></button>
     <span class="sv" id="ftSave" role="status" aria-live="polite"></span>
     <button class="fb far1" id="who" aria-haspopup="dialog" data-tooltip="Nom inscrit sur tes retouches et commentaires"></button>
-    <span class="zoom" id="zoom" role="group" aria-label="Zoom" hidden><button class="z-step" data-z="out" aria-label="Zoom arrière" data-tooltip="Zoom arrière (⌘−)">${ic("minus", 12)}</button><button class="z-pct" id="zoomPct" aria-haspopup="menu" data-tooltip="Choisir le zoom"></button><button class="z-step" data-z="in" aria-label="Zoom avant" data-tooltip="Zoom avant (⌘+)">${ic("plus", 12)}</button></span>`);
+    <span class="zoom" id="zoom" role="group" aria-label="Zoom" hidden><button class="z-step" data-z="out" aria-label="Zoom arrière" data-tooltip="Zoom arrière (⌘−)">${ic("minus", 12)}</button><button class="z-pct" id="zoomPct" aria-haspopup="menu" data-tooltip="Choisir le zoom"></button><button class="z-step" data-z="in" aria-label="Zoom avant" data-tooltip="Zoom avant (⌘+)">${ic("plus", 12)}</button></span>`;
   const zoomEl = $("zoom");
   const zoomLabel = zoomEl.querySelector(".z-pct") as HTMLElement;
   function showZoom(px: number) {
@@ -2032,9 +2067,17 @@
     host: HTMLElement;
     /** Compté par les numéros de ligne. */
     num: boolean;
+    /** Où tombe son texte, de gauche à droite et de haut en bas : ce qu'on a
+     *  dessiné dessus reste juste tant que c'est pareil. */
+    trace?: string;
   };
-  /** Intervalle posé dans la page : avant le bloc `b` (`line` 0) ou avant une de ses lignes. */
-  type Gap = { el: HTMLElement; b: number; line: number; h: number };
+  /** Place dans le texte d'un paragraphe : un caractère, ou un objet entier.
+   *  `y` : sa hauteur dans le paragraphe sans intervalles. */
+  type Mark = { node: Node; at: number; y?: number };
+  /** Intervalle posé dans la page : avant le bloc `b` (`line` 0) ou avant une
+   *  de ses lignes. `see` : le début de cette ligne, et un mot de celle d'avant
+   *  si elle tient un dessin, tant qu'on n'a pas vu où ils tombent. */
+  type Gap = { el: HTMLElement; b: number; line: number; h: number; see?: { head: Mark; word: Mark | null } };
   type Chunk = {
     el: HTMLElement;
     blocks: Block[];
@@ -2066,6 +2109,8 @@
     sheet: number;
     marge: HTMLElement | null;
     sig: string;
+    /** Ses marques de mise en forme, quand on les montre. */
+    signs: SVGSVGElement | null;
   };
   let chunks: Chunk[] = [];
   /** Élément de chaque paragraphe, par rang. */
@@ -2097,7 +2142,7 @@
     // Un morceau neuf dort : ouvrir un manuscrit ne met en page que ce qu'on voit.
     const off = !!model?.page;
     el.className = off ? "d-k off" : "d-k";
-    const c: Chunk = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "" };
+    const c: Chunk = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "", signs: null };
     chunkAt.set(el, c);
     return c;
   }
@@ -2108,6 +2153,13 @@
   }
   /** Échelle de l'image en cours : la page s'étire pendant un zoom ou un glissement. */
   const kNow = () => (stretch ? stretchPt / ptPx : 1);
+  /** Retire ce qu'un morceau dessine autour de son texte. */
+  function unlay(c: Chunk) {
+    c.marge?.remove();
+    c.signs?.remove();
+    c.marge = c.signs = null;
+    c.sig = "";
+  }
 
   function wake(c: Chunk) {
     if (!c.off) return;
@@ -2120,9 +2172,7 @@
     if (!c.off) {
       c.off = true;
       c.el.classList.add("off");
-      c.marge?.remove();
-      c.marge = null;
-      c.sig = "";
+      unlay(c);
       c.css = -1;
     }
     if (Math.abs(h - c.css) > 0.004) { c.css = h; c.el.style.height = `${h}px`; }
@@ -2162,10 +2212,10 @@
       next: l.keep_next, whole: l.keep_lines, loose: l.widow_off, fresh: l.page_break_before,
     };
   };
-  const rowBlock = (tr: HTMLElement, at: number, h: number): Block => {
+  const rowBlock = (tr: HTMLElement, at: number, h: number, trace?: string): Block => {
     // Comme Word, le premier paragraphe d'une rangée dit si elle reste avec la suivante.
     const first = tr.querySelector<HTMLElement>(".d-p");
-    return { y: 0, at, lead: 0, lines: [], h, lh: 0, before: 0, box: 0, row: true, next: !!first && lookOf(first).keep_next, el: tr, host: tr, num: false };
+    return { y: 0, at, lead: 0, lines: [], h, lh: 0, before: 0, box: 0, row: true, next: !!first && lookOf(first).keep_next, el: tr, host: tr, num: false, trace };
   };
   /** Hauteur de l'en-tête que chaque rangée d'un tableau du corps retrouve
    *  au-dessus d'elle quand elle ouvre une feuille. */
@@ -2185,6 +2235,12 @@
       if (r++ < head) tall += bl.h; else if (tall) bl.head = tall;
     }
   }
+  /** Place des cellules d'une rangée. Les colonnes se règlent sur leur texte :
+   *  une lettre dans une rangée peut déplacer toutes les autres. */
+  const colsOf = (tr: HTMLTableRowElement, left: number) => Array.from(tr.cells, (td) => {
+    const q = td.getBoundingClientRect();
+    return `${(q.left - left).toFixed(1)}:${q.width.toFixed(1)}:${q.height.toFixed(1)}`;
+  }).join(" ");
   function keepBlocks(c: Chunk, blocks: Block[]) {
     c.blocks = blocks;
     for (const bl of blocks) blockAt.set(bl.el, bl);
@@ -2247,6 +2303,7 @@
     const { linesFrom, forcedLines } = AtelierDocxPages;
     // Hauteur gardée d'un étirement : le texte reprend la sienne.
     if (c.el.style.height) c.el.style.removeProperty("height");
+    prop(c);
     const all = c.el.getBoundingClientRect(), top = all.top;
     const range = document.createRange();
     const blocks: Block[] = [];
@@ -2254,14 +2311,25 @@
     // Hauteur des intervalles déjà passés.
     let acc = 0;
     let low = 0;
-    const passed = (g: HTMLElement, line: number) => {
-      const h = g.getBoundingClientRect().height;
-      gaps.push({ el: g, b: blocks.length, line, h });
-      acc += h;
+    /** Étai croisé dans la ligne en cours : il ne descend que les suivantes. */
+    let hung: { gap: Gap; y: number; frags: number[] } | null = null;
+    /** Intervalles au-dessus de ce qui est affiché à la hauteur `y`. */
+    const above = (y: number) => {
+      if (hung && y > hung.y) { hung.gap.line = linesFrom(hung.frags).length >> 1; acc += hung.gap.h; hung = null; }
+      return acc;
+    };
+    /** Un intervalle, après les lignes `frags` d'un paragraphe posé en `base`. */
+    const passed = (g: HTMLElement, frags: number[] = [], base = 0) => {
+      above(Infinity);
+      const strut = struts.get(g);
+      const h = strut ? strut.h : g.getBoundingClientRect().height;
+      const gap: Gap = { el: g, b: blocks.length, line: linesFrom(frags).length >> 1, h };
+      gaps.push(gap);
+      if (strut) hung = { gap, y: base + acc + (frags[frags.length - 1] || 0) + h / 2, frags }; else acc += h;
     };
     const mark = (el: HTMLElement) => {
       const q = el.getClientRects()[0];
-      if (q) spots.set(el, [q.top - top - acc, q.height, ptPx]); else spots.delete(el);
+      if (q) spots.set(el, [q.top - top - above(q.top), q.height, ptPx]); else spots.delete(el);
     };
     const para = (el: HTMLElement, host: HTMLElement, box: number) => {
       const r = el.getBoundingClientRect();
@@ -2271,7 +2339,13 @@
       if (!r.height && !el.getClientRects().length) { blocks.push(paraBlock(c, el, host, box, low, 0, [], 0)); return; }
       const at = r.top - top - from;
       const frags: number[] = [], forced: number[] = [];
-      const add = (q: DOMRect) => { if (q.height > 0) { const d = r.top + acc - from; frags.push(q.top - d, q.bottom - d); } };
+      let trace = 0;
+      const add = (q: DOMRect) => {
+        if (!(q.height > 0)) return;
+        const y = q.top - (r.top + above(q.top) - from);
+        frags.push(y, y + q.height);
+        trace = Math.imul(Math.imul(Math.imul(trace, 31) + Math.round((q.left - all.left) * 8), 31) + Math.round(q.width * 8), 31) + Math.round(y * 8);
+      };
       const walk = (n: Node) => {
         for (let x = n.firstChild; x; x = x.nextSibling) {
           if (x.nodeType === 3) {
@@ -2282,18 +2356,20 @@
           }
           if (!(x instanceof HTMLElement)) continue;
           const k = x.classList;
-          if (k.contains("d-gap")) { passed(x, linesFrom(frags).length >> 1); continue; }
+          if (k.contains("d-gap")) { passed(x, frags, r.top - from); continue; }
           if (k.contains("shf")) continue;
           if (x.dataset.ch || x.dataset.c) mark(x);
-          if (k.contains("pbr")) forced.push(x.getBoundingClientRect().top - r.top - (acc - from));
+          if (k.contains("pbr")) { const y = x.getBoundingClientRect().top; forced.push(y - r.top - (above(y) - from)); }
           if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") add(x.getBoundingClientRect());
           else walk(x);
         }
       };
       walk(el);
+      above(Infinity);
       const lead = host === el ? 0 : r.top - host.getBoundingClientRect().top;
       const bl = paraBlock(c, el, host, box, at, lead, linesFrom(frags), r.height - (acc - from));
       if (forced.length) Object.assign(bl, forcedLines(bl.lines, forced));
+      bl.trace = `${trace}|`;
       blocks.push(bl);
       low = at + bl.h;
     };
@@ -2304,10 +2380,10 @@
         for (const x of Array.from(tr.querySelectorAll<HTMLElement>(".d-p,[data-ch],[data-c]"))) mark(x);
         // Masquée par la vue, elle non plus ne prend aucune place.
         const at = r.height ? r.top - top - acc : low;
-        blocks.push(rowBlock(tr, at, r.height));
+        blocks.push(rowBlock(tr, at, r.height, colsOf(tr as HTMLTableRowElement, all.left)));
         low = at + r.height;
       },
-      gap: (g) => passed(g, 0),
+      gap: (g) => passed(g),
     });
     const h = AtelierDocxPages.snap(all.height - acc);
     repeatHeads(c, blocks);
@@ -2447,18 +2523,23 @@
     for (const g of Array.from(c.el.querySelectorAll<HTMLElement>("span.d-gap"))) {
       const p = g.closest(".d-p") as HTMLElement | null;
       if (!p || (!c.loose && !touched.has(p)) || (composing && p === byRank[composing.idx])) continue;
-      const parent = g.parentNode!;
-      g.remove();
-      parent.normalize();
+      pull(g, p);
       hurt(p);
     }
   }
-  /** Début de la ligne `line` d'un paragraphe, là où glisser son intervalle
-   *  (mêmes lignes que `linesFrom`). */
-  function lineHead(el: HTMLElement, line: number): { node: Node; at: number } | null {
+  /** Retire l'intervalle `g` du texte du paragraphe `p`, et ce qui allait avec. */
+  function pull(g: HTMLElement, p: HTMLElement) {
+    const up = g.parentNode!;
+    for (const art of struts.get(g)?.held || []) { art.classList.remove("d-held"); art.style.removeProperty("top"); }
+    g.remove();
+    up.normalize();
+    p.style.removeProperty("clip-path");
+  }
+  /** Début de la ligne `line` d'un paragraphe (mêmes lignes que `linesFrom`). */
+  function lineHead(el: HTMLElement, line: number): Mark | null {
     const range = document.createRange();
     let n = 0, low = 0;
-    let out: { node: Node; at: number } | null = null;
+    let out: Mark | null = null;
     /** Vrai si ce morceau de texte ouvre la ligne cherchée. */
     const opens = (q: DOMRect) => {
       if (q.height <= 0) return false;
@@ -2498,21 +2579,135 @@
     walk(el);
     return out;
   }
-  function gapEl(host: HTMLElement | null, h: number): HTMLElement {
+  // Un paragraphe coupé par la fin d'une feuille. Un bloc glissé entre deux
+  // lignes arrêtait tout : ↑ et ↓ n'en sortaient pas, un triple clic ne prenait
+  // que la moitié du paragraphe, ← s'y arrêtait une fois de trop (mesuré,
+  // 2026-12-23). C'est donc la dernière ligne de la feuille qui grandit : un
+  // étai vide, dont seul l'interligne compte.
+  /** Étais posés : ce dont ils descendent la suite, ce qu'il a fallu y ajouter
+   *  dans une ligne plus haute que son texte (une équation), et les dessins que
+   *  la ligne tient par le bas : ils se remontent d'autant. */
+  const struts = new WeakMap<Element, { h: number; more: number; held: HTMLElement[] }>();
+  type StrutSpot = Mark & { held: HTMLElement[]; word: Mark | null };
+  const LIFT = 1000;
+  /** Où glisser l'étai : dans la ligne qui va de `from` à `to`, devant son
+   *  dernier blanc entre deux mots ; sinon après son dernier mot, devant le
+   *  blanc ou le saut qui la finit ; sinon (une adresse plus longue que la
+   *  ligne) au milieu, entre deux lettres, loin d'où WebKit choisit de couper ;
+   *  sinon devant un dessin. Il y reste, et le texte ne bouge pas. null : un
+   *  dessin seul sur sa ligne, sauf s'il ouvre le paragraphe (`top`), ou que le
+   *  texte contourne. */
+  function strutSpot(el: HTMLElement, from: Mark | null, to: Mark, top: boolean): StrutSpot | null {
+    const range = document.createRange();
+    const held: HTMLElement[] = [];
+    let some = false, word: Mark | null = null, gap: Mark | null = null, out: Mark | null = null;
+    /** Entre deux lettres, et devant un dessin ou un autre signe. */
+    const inner: Mark[] = [], other: Mark[] = [];
+    const seen = () => { if (gap) out = gap; gap = null; some = true; };
+    const after = (n: Node): Node | null => {
+      for (let x: Node | null = n; x && x !== el; x = x.parentNode) if (x.nextSibling) return x.nextSibling;
+      return null;
+    };
+    for (let n = from?.node || null; n && (n !== to.node || to.at); ) {
+      if (n.nodeType === 3) {
+        const t = n as Text, end = t === to.node ? to.at : t.length;
+        range.selectNodeContents(t);
+        // Masqué par la vue (barré, en Lecture) : pas à cette ligne.
+        if (range.getClientRects().length) for (let k = t === from!.node ? from!.at : 0; k < end; k++) {
+          const s = t.data[k];
+          if (s === "\n") { out ||= gap || { node: t, at: k }; break; }
+          if (s !== " " && s !== "\t") {
+            if (some && !out) (/^(\p{L}{2}|\d\d)$/u.test(t.data.slice(k ? k - 1 : 0, k + 1)) ? inner : /[\p{M}\p{Cs}\u200d]/u.test(s) ? [] : other).push({ node: t, at: k });
+            seen();
+            word ||= { node: t, at: k };
+          } else if (some) gap ||= { node: t, at: k };
+        }
+        if (t === to.node) break;
+        n = after(t);
+        continue;
+      }
+      const x = n as HTMLElement, k = x.classList;
+      const art = k?.contains("fig") || k?.contains("d-sh") ? x : k?.contains("sh") ? x.querySelector<HTMLElement>(".d-sh") : null;
+      if (art && !art.classList.contains("shf")) {
+        if (/\b(wl|wr|blk)\b/.test(art.className)) return null;
+        held.push(art);
+      }
+      const whole = art || k?.contains("d-gap") || k?.contains("anc") || (x.dataset?.chip && !k.contains("fld") && !k.contains("flow"));
+      if (whole && !k.contains("d-gap") && !k.contains("anc") && x.getClientRects().length) {
+        if (some || top) other.push({ node: x, at: 0 });
+        seen();
+        if (!art) word ||= { node: x, at: 0 };
+      }
+      n = (!whole && x.firstChild) || after(x);
+    }
+    const spot = out || gap || inner[inner.length >> 1] || other[other.length >> 1];
+    return spot && { ...spot, held, word: held.length ? word : null };
+  }
+  /** Intervalle à poser : devant un bloc (`host`), en étai dans une ligne, ou
+   *  faute de mieux sur une ligne à lui. */
+  function gapEl(host: HTMLElement | null, h: number, spot?: StrutSpot | null): HTMLElement {
     if (host?.tagName === "TR") {
       const tr = document.createElement("tr");
+      // Sans cellule : le curseur n'y entre pas, et les colonnes ne bougent pas.
       tr.className = "d-gap";
-      const cols = Tables.drawnOf(host.closest("table"))?.shape.grid.length || 99;
-      tr.innerHTML = `<td colspan="${cols}" style="padding:0;border:0"><div style="height:${h}px"></div></td>`;
+      gapHeight(tr, h);
       return tr;
     }
     const g = document.createElement(host ? "div" : "span");
-    g.className = "d-gap";
-    g.contentEditable = "false";
-    g.style.height = `${h}px`;
+    g.className = spot ? "d-gap d-strut" : "d-gap";
+    if (spot) struts.set(g, { h, more: 0, held: spot.held }); else g.contentEditable = "false";
+    if (spot?.word) { g.classList.add("d-up"); g.style.setProperty("--up", `${LIFT}px`); }
+    gapHeight(g, h);
     return g;
   }
-  const gapHeight = (g: HTMLElement, h: number) => { (g.tagName === "TR" ? g.querySelector("div")! : g).style.height = `${h}px`; };
+  function gapHeight(g: HTMLElement, h: number) {
+    const strut = struts.get(g);
+    if (!strut) { g.style.height = `${h}px`; return; }
+    strut.h = h;
+    g.style.setProperty("--h", `${h}px`);
+    if (strut.more) g.style.setProperty("--m", `${strut.more}px`);
+    for (const art of strut.held) { art.classList.add("d-held"); art.style.top = `${-h}px`; }
+  }
+  /** Hauteur du haut d'une place dans le paragraphe `el`, telle qu'à l'écran. */
+  function markTop(el: HTMLElement, m: Mark): number {
+    const q = m.node.nodeType === 3 ? glyphRect(document.createRange(), m.node as Text, m.at) : (m.node as Element).getBoundingClientRect();
+    return ((q ? q.top : NaN) - el.getBoundingClientRect().top) / kNow();
+  }
+  /** Règle les étais neufs, d'après ce qu'ils donnent : la ligne d'après descend
+   *  juste d'autant ; la leur, si un dessin y portait le texte plus bas, l'y
+   *  garde (posé d'abord `LIFT` px trop bas, on lit de combien le remonter). */
+  function prop(c: Chunk) {
+    let b = -1, sum = 0;
+    for (const g of c.gaps) {
+      if (!g.line) continue;
+      if (g.b !== b) { b = g.b; sum = 0; }
+      const el = c.blocks[b].el, see = g.see, strut = struts.get(g.el);
+      const off = (m: Mark) => markTop(el, m) - m.y! - sum;
+      g.see = undefined;
+      if (see?.word && g.el.isConnected) g.el.style.setProperty("--up", `${LIFT - off(see.word)}px`);
+      sum += g.h;
+      const d = see && g.el.isConnected ? off(see.head) : 0;
+      if (strut && Math.abs(d) > 0.01) { strut.more -= d; gapHeight(g.el, g.h); }
+    }
+  }
+  /** Rien ne se peint entre deux feuilles : WebKit teinte un passage trouvé ou
+   *  retenu sur toute la hauteur de sa ligne, donc de l'étai. Le bord droit est
+   *  celui de `.d-trim`. Un dessin ancré au paragraphe, lui, va dans les marges. */
+  function blank(c: Chunk, skip: HTMLElement | null) {
+    const bands = new Map<HTMLElement, string>();
+    let b = -1, sum = 0;
+    for (const g of c.gaps) {
+      if (!g.line) continue;
+      if (g.b !== b) { b = g.b; sum = 0; }
+      const { el, lines } = c.blocks[b];
+      // Un trait sous les lettres dépasse un peu.
+      const top = lines[2 * g.line - 1] + sum + 3;
+      sum += g.h;
+      const low = lines[2 * g.line] + sum - 1;
+      if (el !== skip && top < low && !el.querySelector(":scope > .shf")) bands.set(el, `${bands.get(el) || ""}var(--edge,calc(100% + 9999px)) ${top.toFixed(2)}px,-9998px ${top.toFixed(2)}px,-9998px ${low.toFixed(2)}px,var(--edge,calc(100% + 9999px)) ${low.toFixed(2)}px,`);
+    }
+    for (const [el, band] of bands) el.style.clipPath = `polygon(-9999px -9999px,var(--edge,calc(100% + 9999px)) -9999px,${band}var(--edge,calc(100% + 9999px)) calc(100% + 9999px),-9999px calc(100% + 9999px))`;
+  }
   /** Pose dans un morceau éveillé les intervalles que la coupe lui donne ;
    *  seuls ceux qui changent sont touchés. Rend vrai si la page a bougé. */
   function dress(c: Chunk, hurt: (p: Element) => void): boolean {
@@ -2534,42 +2729,54 @@
       } else add.push(w);
     }
     drop.push(...c.gaps.slice(j));
-    if (!drop.length && !add.length) return moved;
+    if (!drop.length && !add.length) { if (moved) blank(c, held); return moved; }
     // Tableaux où un saut de feuille arrive ou s'en va : leurs fusions s'y coupent.
     const split = new Set<Element>();
     const splits = (row: HTMLElement) => { const t = row.tagName === "TR" && row.closest("table"); if (t) split.add(t); };
     for (const g of drop) {
-      const parent = g.el.parentNode;
+      const p = c.blocks[g.b]?.el;
       splits(g.el);
-      g.el.remove();
-      if (g.line) { parent?.normalize(); hurt(c.blocks[g.b]?.el); }
+      if (g.line && p && g.el.parentNode) { pull(g.el, p); hurt(p); } else g.el.remove();
     }
     // Lectures d'abord, puis les insertions, de la fin vers le début : une
     // seule mise en page, et chaque place relevée reste bonne.
-    const heads = add.map((w) => (w.line ? lineHead(c.blocks[w.b].el, w.line) : null));
+    const heads = add.map((w) => {
+      if (!w.line) return null;
+      const el = c.blocks[w.b].el, head = lineHead(el, w.line);
+      if (!head) return null;
+      const spot = strutSpot(el, lineHead(el, w.line - 1), head, w.line === 1);
+      const past = keep.reduce((n, g) => (g.b === w.b && g.line && g.line < w.line ? n + g.h : n), 0);
+      for (const m of [head, spot?.word]) if (m) m.y = markTop(el, m) - past;
+      return { head, spot };
+    });
     for (let k = add.length - 1; k >= 0; k--) {
-      const w = add[k], bl = c.blocks[w.b];
-      const el = gapEl(w.line ? null : bl.host, w.h);
-      if (w.line) {
-        const at = heads[k];
-        if (!at) continue;
-        const rest = at.at ? (at.node as Text).splitText(at.at) : at.node;
+      const w = add[k], bl = c.blocks[w.b], at = heads[k];
+      if (w.line && !at) continue;
+      const el = gapEl(w.line ? null : bl.host, w.h, at?.spot);
+      const gap: Gap = { el, b: w.b, line: w.line, h: w.h };
+      if (at) {
+        const { node, at: from } = at.spot || at.head;
+        const rest = from ? (node as Text).splitText(from) : node;
         rest.parentNode!.insertBefore(el, rest);
+        const now = (m: Mark) => (m.node === node && m.at >= from ? { ...m, node: rest, at: m.at - from } : m);
+        if (at.spot) gap.see = { head: now(at.head), word: at.spot.word && now(at.spot.word) };
         hurt(bl.el);
       } else { bl.host.before(el); splits(el); }
-      keep.push({ el, b: w.b, line: w.line, h: w.h });
+      keep.push(gap);
     }
     for (const t of split) Tables.respan(t, hides());
     c.gaps = keep.sort((x, y) => x.b - y.b || x.line - y.line);
+    blank(c, held);
     return true;
   }
-  /** Le morceau tient-il la hauteur calculée ? Une rangée d'intervalle prend
-   *  un demi-filet de tableau, un intervalle peut être moins haut qu'une ligne :
-   *  on corrige, ou on remesure. */
+  /** Le morceau tient-il la hauteur calculée ? Une rangée d'intervalle se
+   *  règle sur les filets du tableau, un étai peut être moins haut que sa
+   *  ligne, un intervalle moins haut qu'une ligne : on corrige, ou on remesure. */
   function fits(c: Chunk): boolean {
+    prop(c);
     for (const g of c.gaps) if (g.el.tagName === "TR") {
       const d = g.el.getBoundingClientRect().height - g.h;
-      if (Math.abs(d) > 0.01) gapHeight(g.el, Math.max(0, parseFloat(g.el.querySelector("div")!.style.height) - d));
+      if (Math.abs(d) > 0.01) gapHeight(g.el, Math.max(0, parseFloat(g.el.style.height) - d));
     }
     if (Math.abs(c.el.getBoundingClientRect().height - c.h - c.add) <= 0.3 || c.tries >= 3) return true;
     c.tries++;
@@ -2609,7 +2816,7 @@
       for (let k = Math.max(0, i - 1); k <= i + 1 && k < chunks.length; k++) out.add(chunks[k]);
     }
     const now = performance.now();
-    const going = aim && aim.idx !== null && now < aimUntil ? byRank[homeOf(aim.was, model!.paragraphs, aim.idx)] : null;
+    const going = aim && aim.idx !== null && now < aimUntil ? byRank[rankOf(aim)] : null;
     for (const el of [home, going, fig ? byRank[fig.idx] : null, Equation.busy ? byRank[eqSpot()!.a.idx] : null]) { const c = chunkOf(el); if (c) out.add(c); }
     for (const [c, until] of extra) if (c.el.isConnected && until > now) out.add(c); else extra.delete(c);
     return out;
@@ -2632,7 +2839,7 @@
     const ends = keep ? [byRank[keep.a.idx], byRank[keep.b.idx]] : [];
     let jolt = false;
     const hurt = (p: Element) => { if (ends.includes(p as HTMLElement)) jolt = true; };
-    const home = place && place.idx !== null ? byRank[homeOf(place.was, model!.paragraphs, place.idx)] : null;
+    const home = place && place.idx !== null ? byRank[rankOf(place)] : null;
     for (let turn = 0; turn < 12; turn++) {
       if (due) cutAll(pg);
       const near = wanted(far, home), on = Array.from(near);
@@ -2645,7 +2852,7 @@
       for (const c of raw) strip(c, hurt);
       for (const c of raw) measure(c);
       if (due) cutAll(pg);
-      const worn = on.filter((c) => dress(c, hurt));
+      const worn = on.filter((c) => dress(c, hurt) || c.gaps.some((g) => g.see));
       for (const c of worn) if (!fits(c)) more = true;
       if (steady()) more = true;
       if (!more && !due) break;
@@ -2700,7 +2907,106 @@
     for (const c of on) if (!c.off) { loadFigures(c.el); placePageShapes(pg, [c.el]); decorate(c, pg); }
     const font = pg.line_numbers?.font;
     if (font) lnLayer.style.fontFamily = `"${font}", "Times New Roman", serif`;
+    drawSigns();
     fillSheets();
+  }
+
+  // ---- marques de mise en forme
+  // Espaces, tabulations, sauts et fins de paragraphe (docx_marks.ts), sur un
+  // calque au-dessus de la page : le texte ne bouge pas. Un dessin par bloc,
+  // gardé tant que son texte et sa coupe sont les mêmes ; la mise en page n'a
+  // qu'à le déplacer. Ce qu'on voit se relit dans la passe même ; le reste des
+  // morceaux éveillés suit, 4 ms par image, comme ce que le défilement découvre.
+  const SIGNS_KEY = "docxMarks";
+  let signed = (() => { try { return localStorage.getItem(SIGNS_KEY) === "1"; } catch { return false; } })();
+  type SignDraw = { g: SVGGElement; trace: string; era: number; y: number };
+  const signs = new WeakMap<Element, SignDraw>();
+  /** Compte de ce qui refait toutes les lignes (taille, vue, marges, police). */
+  let signEra = 0;
+  let signFrame = 0;
+  const SVG = "http://www.w3.org/2000/svg";
+  /** Le texte de ce paragraphe a changé : sa rangée, ou lui, est à relire. */
+  function spoil(el: Element | null) {
+    for (let x = el; x && !x.classList.contains("d-k"); x = x.parentElement) { const s = signs.get(x); if (s) s.era = -1; }
+  }
+  /** Blocs d'un morceau : leur haut dans la page, et la place de leur texte (relevé, coupures). */
+  function eachTop(c: Chunk, run: (bl: Block, top: number, bottom: number, trace: string) => void) {
+    let y = c.top, g = 0;
+    c.blocks.forEach((bl, b) => {
+      if (c.cuts[g]?.b === b && !c.cuts[g].line) y += c.cuts[g++].h;
+      const top = y + bl.at;
+      let trace = bl.trace || "";
+      for (; c.cuts[g]?.b === b; g++) { trace += `${c.cuts[g].line}:${c.cuts[g].h.toFixed(1)} `; y += c.cuts[g].h; }
+      if (bl.h) run(bl, top, y + bl.at + bl.h, trace);
+    });
+  }
+  /** Fin de paragraphe à montrer : un suivi dessine déjà la sienne, une vue peut ne pas l'avoir. */
+  const endShown = (p: HTMLElement) => !p.classList.contains(view === "original" ? "mark-ins" : "mark-del") && (view !== "revue" || !p.classList.contains("mark-ins"));
+  function drawSigns() {
+    cancelAnimationFrame(signFrame);
+    signFrame = 0;
+    // Une passe attend : elle rappellera, avec les bonnes places.
+    if (!signed || !model?.page || linesFrame) return;
+    const t0 = performance.now(), [a, b] = viewSpan();
+    const todo: { bl: Block; trace: string; far: number }[] = [];
+    for (const c of chunks) if (!c.off && c.exact) eachTop(c, (bl, top, bottom, trace) => {
+      const s = signs.get(bl.el);
+      if (!s || s.era !== signEra || s.trace !== trace) todo.push({ bl, trace, far: Math.max(0, a - bottom, top - b) });
+    });
+    // Page étirée : rien ne s'y lit juste, on ne montre que ce qui est gardé.
+    if (todo.length && !stretch) {
+      todo.sort((x, y) => x.far - y.far);
+      const left = paper.getBoundingClientRect().left;
+      const moving = t0 - scrolledAt < 120;
+      const got: string[] = [];
+      // Lire d'abord, écrire ensuite : une seule mise en page.
+      for (const w of todo) {
+        if (got.length && (w.far > 0 || moving) && performance.now() - t0 > 4) break;
+        got.push(AtelierDocxMarks.draw(AtelierDocxMarks.read(w.bl.el, left, endShown)));
+      }
+      got.forEach((html, k) => {
+        const { bl, trace } = todo[k];
+        let s = signs.get(bl.el);
+        if (!s) signs.set(bl.el, (s = { g: document.createElementNS(SVG, "g"), trace, era: signEra, y: NaN }));
+        s.g.innerHTML = html;
+        s.trace = trace;
+        s.era = signEra;
+      });
+      if (got.length < todo.length) signFrame = requestAnimationFrame(drawSigns);
+    }
+    for (const c of chunks) if (!c.off && c.exact) placeSigns(c);
+  }
+  /** Met les dessins d'un morceau à leur hauteur ; un bloc à relire n'en a pas, plutôt qu'un faux. */
+  function placeSigns(c: Chunk) {
+    const keep = new Set<Element>();
+    eachTop(c, (bl, top, _, trace) => {
+      const s = signs.get(bl.el);
+      if (!s || s.era !== signEra || s.trace !== trace || !s.g.firstChild) return;
+      keep.add(s.g);
+      const y = Math.round((top - c.top) * 100) / 100;
+      if (s.y !== y) { s.y = y; s.g.setAttribute("transform", `translate(0 ${y})`); }
+    });
+    if (!keep.size) { c.signs?.remove(); c.signs = null; return; }
+    if (!c.signs) signLayer.append((c.signs = document.createElementNS(SVG, "svg")));
+    const top = `${c.top.toFixed(2)}px`;
+    if (c.signs.style.top !== top) c.signs.style.top = top;
+    for (const g of keep) if (g.parentNode !== c.signs) c.signs.append(g);
+    if (c.signs.childElementCount > keep.size) for (const g of Array.from(c.signs.children)) if (!keep.has(g)) g.remove();
+  }
+  function showSigns() {
+    document.body.classList.toggle("signs", signed);
+    const b = $("btnMarks");
+    b.classList.toggle("on", signed);
+    b.setAttribute("aria-pressed", String(signed));
+  }
+  function toggleSigns() {
+    if (!model?.page) return;
+    signed = !signed;
+    try { if (signed) localStorage.setItem(SIGNS_KEY, "1"); else localStorage.removeItem(SIGNS_KEY); } catch { /* choix gardé pour la session */ }
+    showSigns();
+    drawSigns();
+    // Éteintes, elles s'effacent, puis s'en vont.
+    if (!signed) setTimeout(() => { if (!signed) for (const c of chunks) { c.signs?.remove(); c.signs = null; } }, 200);
   }
 
   // ---- demander une passe
@@ -2708,8 +3014,8 @@
   function scheduleLines(idx?: number) {
     if (typeof idx === "number") {
       const el = byRank[idx], c = chunkOf(el);
-      if (c) { c.exact = false; c.tries = 0; touched.add(el); soon(c); }
-    } else for (const c of chunks) { c.exact = false; c.loose = true; c.tries = 0; }
+      if (c) { c.exact = false; c.tries = 0; touched.add(el); spoil(el); soon(c); }
+    } else { signEra++; for (const c of chunks) { c.exact = false; c.loose = true; c.tries = 0; } }
     askLines();
   }
   /** Une retouche loin de la vue se mesure avec la passe qui vient (quelques morceaux ; au-delà, en fond). */
@@ -2957,9 +3263,10 @@
     for (const sh of Array.from(filled.keys())) if (!near.has(sh)) { sh.replaceChildren(); filled.delete(sh); }
   }
 
-  /** Redessine un paragraphe. À la même hauteur et sans coupure dedans, rien
-   *  ne bouge en dessous : la mise en page reste valable (presque toutes les
-   *  frappes). `quick` : sans mesurer, une passe suit de toute façon. */
+  /** Redessine un paragraphe. À la même hauteur, sans coupure dedans et les
+   *  colonnes en place, rien ne bouge autour : la mise en page reste valable
+   *  (presque toutes les frappes). `quick` : sans mesurer, une passe suit de
+   *  toute façon. */
   function repaint(idx: number, quick = false) {
     const old = byRank[idx];
     if (!old || !old.isConnected) { scheduleLines(); return; }
@@ -2968,20 +3275,25 @@
     const table = old.closest("table"), at = Tables.drawnOf(table);
     const copied = !!table && !!at && headCopies.has(table) && at.rows.slice(0, Tables.headRows(at.shape)).some((tr) => tr.contains(old));
     const same = !quick && !copied && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
+    const tr = same < 0 ? null : old.closest("tr"), cols = tr && colsOf(tr, 0);
     const next = renderPara(idx);
     keepFigures([old], next);
     if (!c?.off) loadFigures(next);
     old.replaceWith(next);
     byRank[idx] = next;
+    const drawn = signs.get(old);
+    if (drawn) { signs.delete(old); signs.set(next, drawn); }
+    spoil(next);
     if (c && bl) {
       // Le bloc suit son élément : sa place reste connue jusqu'à la prochaine mesure.
       bl.el = next;
       if (bl.host === old) bl.host = next;
       blockAt.set(next, bl);
     }
-    if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02) {
+    if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02 && (!tr || colsOf(tr, 0) === cols)) {
       const bar = (el: HTMLElement) => el.classList.contains("changed") && el.style.getPropertyValue("--rev-color");
       if (bar(next) !== bar(old)) decorate(c, model!.page!);
+      drawSigns();
       c.stale = true;
       later(400);
       return;
@@ -2996,7 +3308,10 @@
   };
 
   function posOf(node: Node, offset: number): Pos | null {
-    let p = paraEl(node);
+    // Dans l'intervalle entre deux feuilles : ce qui le suit.
+    const gap = (node instanceof Element ? node : node.parentElement)?.closest(".d-gap");
+    if (gap && paper.contains(gap)) { node = gap.parentNode!; offset = Array.prototype.indexOf.call(node.childNodes, gap) + 1; }
+    const p = paraEl(node);
     if (!p && node instanceof Element && (node === paper || paper.contains(node))) {
       // Sélection posée entre des paragraphes (⌘A, tableau) : début du
       // paragraphe qui suit, ou fin du dernier.
@@ -3009,13 +3324,16 @@
     }
     if (!p || !paper.contains(p)) return null;
     const idx = Number(p.dataset.idx);
+    // La lettre qui se compose est dans la page, pas dans le document : elle ne compte pas.
+    const ink = composing?.idx === idx ? composing : null;
     if (node === p) {
-      const child = p.childNodes[offset] as HTMLElement | undefined;
-      return { idx, off: child && child.dataset && child.dataset.off !== undefined ? Number(child.dataset.off) : Number(p.dataset.len) };
+      let child = p.childNodes[offset] as HTMLElement | null | undefined;
+      if (child?.classList?.contains("d-gap")) child = child.nextSibling as HTMLElement | null;
+      return { idx, off: child && child.dataset && child.dataset.off !== undefined ? Number(child.dataset.off) : ink && child?.nodeType === 3 ? ink.off : Number(p.dataset.len) };
     }
     const el = node.nodeType === 3 ? node.parentElement! : (node as HTMLElement);
     const span = el.closest("[data-off]") as HTMLElement | null;
-    if (!span || !p.contains(span)) return { idx, off: Number(p.dataset.len) };
+    if (!span || !p.contains(span)) return { idx, off: ink ? ink.off : Number(p.dataset.len) };
     const base = Number(span.dataset.off);
     const len = Number(span.dataset.len);
     if (span.dataset.chip || span.dataset.del) {
@@ -3024,7 +3342,9 @@
     const r = document.createRange();
     r.selectNodeContents(span);
     try { r.setEnd(node, offset); } catch { return { idx, off: base }; }
-    return { idx, off: base + Math.min(len, cp(r.toString())) };
+    let n = cp(r.toString());
+    if (ink && n > ink.off - base) n = Math.max(ink.off - base, n - Math.max(0, cp(span.textContent!) - len));
+    return { idx, off: base + clamp(n, 0, len) };
   }
 
   function domOf(pos: Pos): { node: Node; offset: number } | null {
@@ -3058,6 +3378,7 @@
   }
 
   function readSel(): Sel | null {
+    if (ghost) return ghost.sel;
     const s = getSelection();
     if (!s || !s.rangeCount) return null;
     const r = s.getRangeAt(0);
@@ -3083,7 +3404,8 @@
     const at = (pos: Pos): Pos => {
       const p = was[pos.idx];
       if (!p || was === now) return pos;
-      const idx = homeOf(was, now, pos.idx);
+      const idx = homeOf(was, now, pos.idx), head = cutFrom(was, now, pos.idx, idx);
+      if (head && pos.off < cp(p.text.slice(0, head.len))) return { idx: head.idx, off: pos.off };
       const q = now[idx];
       return { idx, off: !q || q.text === p.text ? pos.off : shiftedAt(Array.from(p.text), Array.from(q.text), pos.off) };
     };
@@ -3115,8 +3437,15 @@
     const r = document.createRange();
     r.setStart(a.node, a.offset);
     const b = end ? domOf(onView(end)) : null;
+    if (ghost) {
+      const from = posOf(a.node, a.offset) || pos;
+      ghost.sel = { a: from, b: (b && posOf(b.node, b.offset)) || from };
+      return;
+    }
     if (b) r.setEnd(b.node, b.offset); else r.collapse(true);
     const s = getSelection();
+    // Déjà là : au pli d'une ligne, le navigateur sait de quel côté du pli il est, et l'oublierait.
+    if (!b && s?.isCollapsed && s.focusNode === a.node && s.focusOffset === a.offset && document.activeElement === paper) return;
     s?.removeAllRanges();
     s?.addRange(r);
     TableUi.paint();
@@ -3158,16 +3487,22 @@
   }
   /** Passe la page à `next`, déjà normalisé : seul ce qui change se redessine. */
   function drawModel(next: Model, caret?: Sel | null | "keep", outside = false) {
-    const prev = model, plan = ghost;
-    const kept = plan && selFrom(plan.base.paragraphs, next.paragraphs, plan.sel), held = plan && !plan.loose ? readSel() : null;
-    const sel = caret === "keep" ? (plan ? (plan.loose ? kept : null) : selIn(next)) : caret;
-    endGhost();
+    const prev = model, plan = sketch, waiting = structBusy || backlog.length > 0;
+    if (waiting && caret === "keep") observe();
+    // Rien à voir avec l'objet en projet : il se redessinera sur le document à
+    // jour, et le curseur restera où on l'a mis entre-temps.
+    const again = plan && !plan.done ? plan : null, kept = again && selFrom(again.base.paragraphs, next.paragraphs, again.sel);
+    const held = again && !again.loose ? readSel() : null;
+    const sel = caret !== "keep" ? caret : !again ? selIn(next) : again.loose ? kept : null;
+    endSketch();
     if (prev && !outside) holdFor(prev, next); else holdPlace(!outside);
     changeById();
     const bars = formatsBy;
     model = next;
+    if (waiting && prev && !again) carry(prev.paragraphs, next.paragraphs);
     redraw(prev, bars);
     if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    if (waiting && !again) { if (caret === "keep") glance(); else stay(); }
     TableUi.refresh();
     if (draft) rebaseSeg(draft);
     if (popOn) { paintHeld(); seatPop(); }
@@ -3184,12 +3519,11 @@
     }
     triSync();
     if (!linesFrame) restorePlace();
-    // Rien à voir avec l'objet en projet : il se redessine sur le document à
-    // jour, et le curseur reste où on l'a mis entre-temps.
-    if (plan && !plan.done) {
-      showGhost(plan.make, plan.loose, kept);
-      const to = held && (ghost ? selFrom(prev!.paragraphs, model!.paragraphs, held) : kept);
+    if (again) {
+      showSketch(again.make, again.loose, kept);
+      const to = held && (sketch ? selFrom(prev!.paragraphs, model!.paragraphs, held) : kept);
       if (to) setCaret(to.a, collapsed(to) ? undefined : to.b);
+      if (waiting) { carry(prev!.paragraphs, model!.paragraphs); glance(); }
     }
     Equation.refresh();
   }
@@ -3278,22 +3612,22 @@
     return op;
   }
 
-  /** `trace` : le suivi, tel qu'il était au moment du geste. */
-  async function sendOp(op: Op, caret?: (m: Model, result: any) => Sel | null, trace = tracked): Promise<boolean> {
-    if (peek) { refuse(); return false; }
+  /** Envoie une retouche ; faux : refusée. Un refus se dit aussitôt : la
+   *  relecture qui le suit ne retient que les gestes d'après. `trace` : le
+   *  suivi, tel qu'il était au moment du geste. */
+  function sendOp(op: Op, caret?: (m: Model, result: any) => Sel | null, trace = tracked): Promise<boolean> {
+    if (peek) { refuse(); return Promise.resolve(false); }
     op = withExpect(op);
-    return enqueue(async () => {
+    return new Promise((answer) => void enqueue(async () => {
       saving(1);
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
           const base = real();
           try {
             const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked: trace, op });
-            const fresh = modelFromResponse(r, model)!;
-            const sel = caret ? caret(fresh, r.result) : "keep";
-            applyModel(fresh, sel);
-            if (caret && sel) followCaret();
-            return true;
+            land(modelFromResponse(r, model)!, caret && ((m) => caret(m, r.result)));
+            answer(true);
+            return;
           } catch (e: any) {
             if (e.status === 409 && attempt < 2) {
               // Word ou l'agent a écrit entre-temps : relire, et refaire le
@@ -3305,20 +3639,20 @@
               applyModel(fresh, "keep", true);
               if (moved) { op = moved; continue; }
               status("Le document a changé pendant ce geste : refais-le sur la version à jour.", true);
-              return false;
+              return;
             }
             throw e;
           }
         }
-        return false;
       } catch (e: any) {
         status(e.message || String(e), true);
+        answer(false);
         try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
-        return false;
       } finally {
         saving(-1);
+        answer(false);
       }
-    });
+    }));
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF: Record<string, string[]> = {
@@ -3690,6 +4024,7 @@
     changeById();
     const bars = formatsBy;
     model = next;
+    if (turning) carry(prev.paragraphs, next.paragraphs);
     redraw(prev, bars);
     if (!linesFrame) restorePlace();
   }
@@ -3733,38 +4068,38 @@
    *  choisit la taille n'y est que le temps du menu (`loose`) ; choisi, il
    *  reste jusqu'à ce que la base donne le vrai (`done`), qui prend sa place
    *  trait pour trait. Une équation y est dès qu'on l'écrit. */
-  type Ghost = { base: Model; sel: Sel; make: (m: Model, sel: Sel) => Made | null; at: Pos; loose: boolean; done?: boolean };
-  let ghost: Ghost | null = null;
+  type Sketch = { base: Model; sel: Sel; make: (m: Model, sel: Sel) => Made | null; at: Pos; loose: boolean; done?: boolean };
+  let sketch: Sketch | null = null;
   /** Le document tel que la base le connaît. */
-  const real = (): Model => ghost?.base || model!;
+  const real = (): Model => sketch?.base || model!;
   /** Montre un objet là où est le curseur, ou à la place de celui qu'on montrait. */
-  function showGhost(make: Ghost["make"], loose: boolean, sel = ghost ? ghost.sel : readSel()) {
+  function showSketch(make: Sketch["make"], loose: boolean, sel = sketch ? sketch.sel : readSel()) {
     const base = real(), made = sel && make(base, sel);
     if (!made) return;
-    ghost = { base, sel, make, at: made.at, loose };
+    sketch = { base, sel, make, at: made.at, loose };
     document.body.classList.toggle("ghosting", loose);
     paint(made.next);
     if (made.table) paraNode(made.at.idx)?.closest("table")?.classList.add("d-ghost");
   }
   /** Le tableau en projet est choisi : le curseur est déjà dans sa première case. */
-  function keepGhost() {
-    if (!ghost) return;
-    ghost.loose = false;
+  function keepSketch() {
+    if (!sketch) return;
+    sketch.loose = false;
     document.body.classList.remove("ghosting");
-    setCaret(ghost.at);
+    setCaret(sketch.at);
   }
   /** L'objet en projet n'en est plus un : le document qu'on va dessiner dit ce qu'il devient. */
-  function endGhost() {
-    if (!ghost) return;
-    ghost = null;
+  function endSketch() {
+    if (!sketch) return;
+    sketch = null;
     document.body.classList.remove("ghosting");
     paper.querySelector("table.d-ghost")?.classList.remove("d-ghost");
   }
   /** Renonce à l'objet en projet : la page et le curseur reviennent à ce qu'ils étaient. */
-  function dropGhost() {
-    if (!ghost) return;
-    const { base, sel } = ghost;
-    endGhost();
+  function dropSketch() {
+    if (!sketch) return;
+    const { base, sel } = sketch;
+    endSketch();
     paint(base);
     setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
   }
@@ -4091,6 +4426,7 @@
     return sel && TableUi.first(sel);
   }
   function typeText(text: string) {
+    if (opened()) { document.execCommand("insertText", false, text); return; }
     if (waits(() => typeText(text))) return;
     const sel = writeSel();
     if (!sel || !model) return;
@@ -4128,7 +4464,7 @@
       if (op) ops.push(op);
     });
     // L'équation qu'on écrivait part avec, si Word sait l'écrire.
-    const eq = Equation.now(), at = eq && eq.latex && !eq.same && !eq.bad ? (eqAt ? eqSpot() : ghost?.sel) : null;
+    const eq = Equation.now(), at = eq && eq.latex && !eq.same && !eq.bad ? (eqAt ? eqSpot() : sketch?.sel) : null;
     if (at) ops.push(eqOp(real(), at, eq!, eqAt));
     if (!ops.length) return;
     const op = ops.length === 1 ? ops[0] : { op: "batch", ops };
@@ -4140,18 +4476,90 @@
     } catch { /* page déjà déchargée */ }
   }
 
-  /** Un geste attend-il sa réponse ? `again` se fera alors à son tour. Tout
-   *  ce qui part de la sélection le demande d'abord : la réponse la change.
-   *  Une équation qu'on écrivait se termine avant ; si elle ne peut pas, elle
-   *  garde la page, et le geste n'a pas lieu. */
-  const waits = (again: () => void) => !Equation.finish("away") || (structBusy && backlog.push(again) > 0);
-  /** Un geste que la page ne sait pas montrer d'avance (collage, plusieurs
-   *  paragraphes, revue…) : les gestes en attente partent d'abord, et les
-   *  suivants attendent son résultat (les positions en dépendent). */
+  // ---- la file des gestes
+  // La page ne sait pas montrer d'avance ce que font certains gestes (collage,
+  // plusieurs paragraphes, revue…). Jusqu'à la réponse, ce qu'on fait se met en
+  // file, puis se rejoue dans l'ordre. L'écran montre toujours où l'on est, soi :
+  // la réponse et ce qui se rejoue n'y ramènent pas le curseur si l'on est allé
+  // ailleurs, et chaque geste part d'où on l'a fait (des lettres tapées après un
+  // clic allaient à la place d'avant, 2026-12-23).
+  /** Où l'on était au dernier regard, dans la page ou dans un champ ; `moved` : on y est allé depuis le dernier geste. */
+  const user = { sel: null as Sel | null, field: null as HTMLElement | null, moved: false };
+  /** Où le dernier geste fini laisse le curseur. */
+  let landing: Sel | null = null;
+  /** Des gestes se rejouent ; ceux qu'ils font en route passent avant la suite. */
+  let turning = false, nested = 0;
+  /** On est ailleurs : la sélection des gestes rejoués, qui n'est pas celle de l'écran. */
+  let ghost: { sel: Sel | null } | null = null;
+  /** Le champ qui a le clavier, s'il n'est pas à la page. */
+  const fieldNow = () => {
+    const el = document.activeElement;
+    return el instanceof HTMLElement && el.matches("input, textarea, select") ? el : null;
+  };
+  /** Le champ qu'un geste vient d'ouvrir en se rejouant (⌘K pressé pendant l'attente) : la suite s'y tape. */
+  const opened = () => { const on = turning ? fieldNow() : null; return on !== user.field ? on : null; };
+  const sameSel = (p: Sel | null, q: Sel | null) => (p && q ? spanKey(p) === spanKey(q) : p === q);
+  /** Relève où l'on est, sans en déduire qu'on y est allé : c'est la page qui a bougé. */
+  function glance() { user.sel = readSel(); user.field = fieldNow(); }
+  /** On est là où le geste laisse le curseur. */
+  function stay() { glance(); user.moved = false; landing = user.sel; }
+  /** Est-on allé ailleurs depuis le dernier geste ? */
+  function observe(): boolean {
+    const { sel, field } = user;
+    glance();
+    return user.moved ||= user.field !== field || (!field && !sameSel(user.sel, sel));
+  }
+  /** D'où part le geste qu'on fait maintenant. */
+  function whence(): Sel | null {
+    const at = observe() ? user.sel : null;
+    if (!user.field) user.moved = false;
+    return at;
+  }
+  /** Ces places suivent leur texte quand le document change. */
+  function carry(was: Para[], now: Para[]) {
+    const to = (s: Sel | null) => s && selFrom(was, now, s);
+    user.sel = to(user.sel);
+    landing = to(landing);
+    for (const t of backlog) t.at = to(t.at);
+  }
+  /** Remet le clavier et la sélection où l'on est, si un geste les en a ôtés. */
+  function giveBack() {
+    const { sel, field } = user, on = fieldNow();
+    if (field) { if (on !== field) field.focus({ preventScroll: true }); return; }
+    if (!sel) return;
+    if (on) paper.focus({ preventScroll: true });
+    if (!sameSel(readSel(), sel)) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    user.sel = readSel();
+  }
+  /** Un geste attend-il sa réponse ? `run` se fera alors à son tour. Tout ce
+   *  qui part de la sélection le demande d'abord : la réponse la change. Une
+   *  équation qu'on écrivait se termine avant ; si elle ne peut pas, elle garde
+   *  la page, et le geste n'a pas lieu. */
+  function waits(run: () => void): boolean {
+    if (!Equation.finish("away")) return true;
+    if (!structBusy && !composing) return false;
+    if (turning) backlog.splice(nested++, 0, { run, at: null });
+    else backlog.push({ run, at: whence() });
+    return true;
+  }
+  /** La réponse d'un geste : `caret`, où il laisse le curseur. Si l'on est
+   *  allé ailleurs, seule sa suite partira de là. */
+  function land(next: Model, caret?: (m: Model) => Sel | null) {
+    const away = structBusy && (observe() || backlog.some((t) => t.at));
+    // Lu même alors : il peut fermer la fenêtre d'où le geste est parti.
+    const sel = caret ? caret(next) : "keep";
+    if (!away) { applyModel(next, sel); if (caret && sel) followCaret(); return; }
+    giveBack();
+    applyModel(next, "keep", true);
+    if (sel && sel !== "keep") landing = sel;
+  }
+  /** Un geste que la page ne sait pas montrer d'avance : ceux qui sont partis
+   *  arrivent d'abord, et les suivants attendent son résultat. */
   function structural(fn: () => Promise<void>) {
     if (peek) { refuse(); return; }
     if (waits(() => structural(fn))) return;
     structBusy = true;
+    if (turning) landing = readSel(); else stay();
     (async () => {
       try {
         await ship();
@@ -4166,9 +4574,38 @@
   /** Ce qu'on a fait pendant l'attente, un geste après l'autre, chacun comme
    *  s'il venait d'être fait ; le premier qui attend à son tour retient la suite. */
   function resume() {
-    const next = structBusy ? undefined : backlog.shift();
-    if (!next) return;
-    try { next(); } finally { resume(); }
+    if (structBusy || composing || turning || !backlog.length) return;
+    ghost = observe() || backlog.some((t) => t.at) ? { sel: landing } : null;
+    turning = true;
+    while (!structBusy && !composing && backlog.length) {
+      const t = backlog.shift()!;
+      nested = 0;
+      if (ghost && t.at) {
+        ghost.sel = t.at;
+        // Fait dans la page, et non dans la fenêtre qu'un geste d'avant vient d'ouvrir.
+        if (opened()) paper.focus({ preventScroll: true });
+      }
+      try { t.run(); } catch (e) { reportError(e); }
+    }
+    turning = false;
+    const last = ghost;
+    ghost = null;
+    if (user.moved || backlog.some((t) => t.at)) giveBack();
+    else {
+      if (last?.sel && !fieldNow()) { paper.focus({ preventScroll: true }); setCaret(last.sel.a, collapsed(last.sel) ? undefined : last.sel.b); }
+      stay();
+      if (last) followCaret();
+    }
+    if (last) syncToolbar();
+  }
+
+  /** Envoie ce que dit une petite fenêtre. La page a le clavier aussitôt, en
+   *  `at` : la suite s'y écrit, au lieu de se perdre dans un champ qui va
+   *  disparaître. Refusé, `back` le rend au champ, sauf si l'on a déjà continué. */
+  function submitFrom(at: Sel | null, send: () => Promise<boolean>, back: () => void) {
+    paper.focus({ preventScroll: true });
+    if (at) setCaret(at.a, collapsed(at) ? undefined : at.b);
+    structural(async () => { if (!(await send()) && !observe() && !backlog.length) back(); });
   }
 
   /** La sélection, élargie aux objets « d'un bloc » qu'elle entame. */
@@ -4260,6 +4697,7 @@
   }
 
   function deleteKey(kind: string) {
+    if (opened()) { document.execCommand(kind.endsWith("Forward") ? "forwardDelete" : "delete"); return; }
     if (waits(() => deleteKey(kind))) return;
     const sel = readSel();
     if (!sel || !model) return;
@@ -4314,6 +4752,8 @@
   }
 
   function enterKey() {
+    const into = opened();
+    if (into) { into.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); return; }
     if (waits(enterKey)) return;
     const sel = writeSel();
     if (!sel || !model) return;
@@ -4432,14 +4872,24 @@
   paper.addEventListener("beforeinput", (e: InputEvent) => {
     if (locked()) { e.preventDefault(); return; }
     const t = e.inputType;
-    if (t === "insertCompositionText") return; // l'IME écrit, on reprend à compositionend
-    e.preventDefault();
     keepStill();
+    // Une lettre se compose : le navigateur l'écrit, puis la retire pour la
+    // lettre faite. Ce n'est pas un effacement : la lettre d'après s'en allait,
+    // ou la fin du paragraphe (2026-12-23).
+    if (t === "insertCompositionText") return;
+    if (t === "deleteCompositionText") { if (composing) composing.text = ""; return; }
+    e.preventDefault();
+    if (t === "deleteByComposition") { clearFor(); return; }
+    // Sous Linux, elle vient après une première fin, vide. Sur le Mac, abandonnée
+    // par un clic, elle est vide, et ce qui en est écrit reste dans la page.
+    if (t === "insertFromComposition") { if (composing) letter(e.data || composing.text); else if (e.data) typeText(e.data); return; }
+    // Le navigateur ne la compose plus, sans l'avoir dit : ce qui suit vient après elle.
+    if (composing) letter(composing.text);
     if (t === "insertText" || t === "insertReplacementText") {
       const data = e.data ?? e.dataTransfer?.getData("text/plain") ?? "";
       if (!data) return;
       // La correction vise un mot qu'un geste en cours peut déplacer : il reste alors comme tapé.
-      if (t === "insertReplacementText") { if (!structBusy) replaceWord(e, data); return; }
+      if (t === "insertReplacementText") { if (!structBusy && !composing) replaceWord(e, data); return; }
       typeText(data);
     } else if (t === "insertParagraph") {
       enterKey();
@@ -4463,17 +4913,52 @@
     else if (t === "formatSubscript") toggleRun("sub");
   });
 
-  paper.addEventListener("compositionstart", () => { composing = readSel()?.a || null; });
-  paper.addEventListener("compositionend", (e: CompositionEvent) => {
-    const at = composing;
-    composing = null;
-    if (!at || !model) return;
-    const data = e.data || "";
-    // Effacer ce que l'IME a écrit directement dans la page.
-    repaint(at.idx);
-    setCaret(at);
-    if (data) typeText(data);
+  /** Une lettre va se composer sur un passage choisi : il s'en va d'abord,
+   *  comme sous une lettre ordinaire, et elle s'écrit à son début. */
+  function clearFor() {
+    closeLetter();
+    const sel = readSel();
+    if (!sel || collapsed(sel)) return;
+    deleteKey("deleteByComposition");
+    const left = readSel();
+    if (left && !collapsed(left)) { setCaret(left.a); glance(); }
+  }
+  // WebKit annonce que le passage choisi s'en va, puis le quitte ; Chromium commence sans le dire.
+  paper.addEventListener("compositionstart", () => {
+    clearFor();
+    const pos = readSel()?.a, waiting = structBusy || backlog.length > 0, at = waiting ? whence() : (stay(), null);
+    composing = pos ? { ...pos, text: "", slot: backlog.length, at } : null;
+    // Ses lignes bougent pendant qu'on compose, sa coupure non : rien n'y est masqué.
+    if (pos) byRank[pos.idx]?.style.removeProperty("clip-path");
   });
+  paper.addEventListener("compositionupdate", (e: CompositionEvent) => { if (composing) composing.text = e.data || ""; });
+  /** La lettre est finie. Le navigateur est encore dans l'événement qui le dit,
+   *  ou en train de passer le clavier à un champ : la page change juste après. */
+  function letter(text: string) {
+    composing!.text = text;
+    if (composing!.over) return;
+    composing!.over = true;
+    queueMicrotask(closeLetter);
+  }
+  /** Ce que le navigateur a écrit de la lettre s'en va, et elle se tape comme
+   *  une autre, à son tour, là où on l'a commencée. Puis vient ce qui l'attendait. */
+  function closeLetter() {
+    const c = composing;
+    if (!c) return;
+    observe();
+    composing = null;
+    repaint(c.idx);
+    // Son paragraphe vient d'être redessiné : la sélection a pu y rester.
+    if (!user.field && !fieldNow()) giveBack();
+    backlog.splice(c.slot, 0, { run: () => { if (c.text) typeText(c.text); }, at: c.at });
+    for (const go of afterLetter.splice(0)) go();
+    resume();
+  }
+  // Chromium ne dit la lettre qu'ici. Sur le Mac, si le clavier est passé à un
+  // champ, c'est ce champ qui reçoit la fin, vide.
+  document.addEventListener("compositionend", (e) => { if (composing) letter((paper.contains(e.target as Node) && e.data) || composing.text); }, true);
+  // Le clavier est parti sans que la fin soit dite.
+  paper.addEventListener("focusout", () => setTimeout(() => { if (composing && document.activeElement !== paper) letter(composing.text); }));
 
   /** Vrai là où le navigateur écrit : ni dans une citation, ni dans une figure. */
   const writes = (n: Node | null | undefined) => !!(n instanceof HTMLElement ? n : n?.parentElement)?.isContentEditable;
@@ -4494,7 +4979,7 @@
     // Curseur dans un passage barré, sélection qui commence ou finit dans une
     // citation : le navigateur n'y écrirait rien. On se met au bord, et la
     // touche fait son effet.
-    if (!locked() && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || (!mod && [...e.key].length === 1))) {
+    if (!locked() && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || e.keyCode === 229 || (!mod && [...e.key].length === 1))) {
       const s = getSelection();
       const r = s && s.rangeCount ? s.getRangeAt(0) : null;
       const sel = r && (!writes(r.startContainer) || !writes(r.endContainer)) ? readSel() : null;
@@ -4517,6 +5002,13 @@
     const to = ALIGN.find((a) => a[3] === cmd);
     if (to) { e.preventDefault(); applyPara({ align: to[0] }); return; }
     if (cmd === "⌘K") { e.preventDefault(); askLink(); return; }
+    // ⇧⌘V, comme Word : le texte seul (⌥ en plus, celui du Mac). Ailleurs, le navigateur colle de lui-même.
+    if (e.shiftKey && (MAC ? e.metaKey : e.ctrlKey) && (e.key.toLowerCase() === "v" || e.code === "KeyV")) {
+      if (!MAC) { awaitPaste({ bare: true, asked: false }); return; }
+      e.preventDefault();
+      pasteHere(true);
+      return;
+    }
     if (e.key === "Tab" && !e.metaKey) {
       e.preventDefault();
       if (locked()) return;
@@ -4551,9 +5043,42 @@
   });
   paper.addEventListener("paste", (e: ClipboardEvent) => {
     e.preventDefault();
+    const { bare = false, asked = false } = pasting || {};
+    awaitPaste(null);
     if (locked() || !model || !e.clipboardData) return;
-    pasteFrom(e.clipboardData);
+    if (!pasteFrom(e.clipboardData, bare) && asked) status(NOTHING);
   });
+  /** Le collage attendu : le texte seul (`bare`) ? demandé d'un menu (`asked`) ? */
+  let pasting: { bare: boolean; asked: boolean } | null = null;
+  let pasteTimer = 0;
+  const NOTHING = "Rien à coller ici";
+  /** Annonce le collage qui vient, ou l'oublie (`null`) ; un menu dit s'il ne vient pas. */
+  function awaitPaste(what: typeof pasting) {
+    clearTimeout(pasteTimer);
+    pasting = what;
+    if (what) pasteTimer = window.setTimeout(() => { pasting = null; if (what.asked) status(NOTHING); }, 1500);
+  }
+  /** « Coller » d'un menu. Une page ne lit pas le presse-papiers d'elle-même :
+   *  l'app fait coller le système là où est le clavier, et la page reçoit le
+   *  même collage qu'avec ⌘V. Hors de l'app, le navigateur en demande la permission. */
+  function pasteHere(bare: boolean) {
+    if (locked()) return;
+    paper.focus({ preventScroll: true });
+    if (parent !== window) {
+      awaitPaste({ bare, asked: true });
+      parent.postMessage({ type: "atelier-paste", nonce: LANE_NONCE }, "*");
+      return;
+    }
+    (async () => {
+      const dt = new DataTransfer();
+      for (const item of await navigator.clipboard.read()) {
+        for (const type of ["text/html", "text/plain"]) if (item.types.includes(type)) dt.setData(type, await (await item.getType(type)).text());
+        const image = item.types.find((t) => t.startsWith("image/"));
+        if (image) dt.items.add(new File([await item.getType(image)], `image.${image.slice(6)}`, { type: image }));
+      }
+      if (!pasteFrom(dt, bare)) status(NOTHING);
+    })().catch(() => status(`Le navigateur refuse le presse-papiers : colle avec ${keys("⌘V")}`, true));
+  }
 
   // ------------------------------------------------- collage et copie riches
   // Le navigateur n'extrait que des morceaux { texte, gras, italique,
@@ -4641,18 +5166,20 @@
   const runsFromText = (text: string): RunIn[][] => text.replace(/\r\n?/g, "\n").split("\n").map((l) => splitMath(l, PLAIN).filter((r) => r.latex !== undefined || r.text));
   const rich = (paras: RunIn[][]) => paras.some((p) => p.some((r) => r.latex !== undefined || r.b || r.i || r.u || r.sup || r.sub));
   /** Colle le contenu de `dt` à la place de la sélection : ses images, ou son
-   *  texte avec sa mise en forme et ses équations, sinon comme de la frappe. */
-  function pasteFrom(dt: DataTransfer) {
+   *  texte avec sa mise en forme et ses équations, sinon comme de la frappe ;
+   *  `bare` : le texte seul, lettre pour lettre. Faux s'il n'y a rien à coller. */
+  function pasteFrom(dt: DataTransfer, bare = false): boolean {
     // Lu tout de suite : le presse-papiers se referme avec l'événement.
     const html = dt.getData("text/html");
     const text = dt.getData("text/plain");
     const images = Pictures.pasted(dt.files, text, html);
-    if (images.length) { pastePictures(images); return; }
+    if (images.length) { pastePictures(images); return true; }
     let paras = html ? runsFromHtml(html) : [];
-    if (!rich(paras)) paras = text ? runsFromText(text) : paras;
-    if (!paras.length) return;
-    const plain = rich(paras) ? null : text || paras.map((p) => p.map((r) => r.text || "").join("")).join("\n");
-    if (plain !== "") putRuns(paras, plain);
+    if (!bare && !rich(paras)) paras = text ? runsFromText(text) : paras;
+    const plain = !bare && rich(paras) ? null : text || paras.map((p) => p.map((r) => r.text ?? r.latex).join("")).join("\n");
+    if (plain === "") return false;
+    putRuns(paras, plain);
+    return true;
   }
   /** Pose un collage à la place de la sélection : `plain`, ou `paras` s'il a sa mise en forme. */
   function putRuns(paras: RunIn[][], plain: string | null) {
@@ -4824,11 +5351,12 @@
   }
   function applyRun(props: Props) {
     if (waits(() => applyRun(props))) return;
-    let sel = pageSel();
+    const sel = pageSel();
     if (!sel || !model) return;
+    let keep = sel;
     if (collapsed(sel)) {
-      // Comme Word : dans un mot, le mot ; au bout d'un mot, dans un blanc ou
-      // un paragraphe vide, ce qu'on va taper.
+      // Comme Word : dans un mot, le mot, et le curseur reste où il est ; au bout
+      // d'un mot, dans un blanc ou un paragraphe vide, ce qu'on va taper.
       const { idx, off } = sel.a;
       const [s, e] = wordBounds(virtualText(idx), off);
       if (s === off || off === e) {
@@ -4836,14 +5364,13 @@
         syncToolbar();
         return;
       }
-      sel = { a: { idx, off: s }, b: { idx, off: e } };
+      keep = { a: { idx, off: s }, b: { idx, off: e } };
     }
-    const keep = sel;
     // À l'écran tout de suite, puis envoyé (positions inchangées).
     const ranges = runRanges(keep).map((r) => ({ ...r, t: model!.paragraphs[r.idx].text }));
     if (!ranges.length) return;
     pushPend({ k: "fmt", idx: ranges[0].idx, s: 0, e: 0, w: "", expect: ranges[0].t, ranges, props, tracked });
-    setCaret(keep.a, collapsed(keep) ? undefined : keep.b);
+    setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     ship();
     syncToolbar();
   }
@@ -4853,15 +5380,15 @@
     applyRun({ [key]: !(currentFace() as Props | null)?.[key] });
   }
 
+  /** Le geste qui règle ces paragraphes, chacun selon `of` ; `null` : rien n'y change. */
+  function paraOp(idxs: number[], of: (p: Para) => Record<string, unknown>): Op | null {
+    const ops: Op[] = idxs.map((k) => ({ op: "format_paragraph", paragraph: ref(k), props: of(model!.paragraphs[k]) })).filter((o) => Object.keys(o.props).length);
+    return ops.length > 1 ? { op: "batch", ops } : ops[0] || null;
+  }
   function applyPara(props: Record<string, unknown>) {
     if (waits(() => applyPara(props))) return;
     const sel = pageSel();
-    if (!sel) return;
-    structural(async () => {
-      const ops: Op[] = [];
-      for (const k of parasOf(sel)) ops.push({ op: "format_paragraph", paragraph: ref(k), props });
-      await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, () => sel);
-    });
+    if (sel) structural(async () => { await sendOp(paraOp(parasOf(sel), () => props)!, () => sel); });
   }
 
   // ------------------------------------------------------------ menus
@@ -4884,8 +5411,9 @@
   let menuBack: { el: HTMLElement; sel: Sel | null } | null = null;
   /** Ce que la barre lève pour un menu ouvert : son bouton, ou le couple qu'il forme avec l'action. */
   const anchor = (trigger: HTMLElement): HTMLElement => trigger.closest<HTMLElement>(".duo") || trigger;
-  function closeMenu(refocus = false) {
-    if (ghost?.loose) dropGhost();
+  /** `stay` : un clic dans la capsule ferme le menu du clic droit, et elle reste. */
+  function closeMenu(refocus = false, stay = false) {
+    if (sketch?.loose) dropSketch();
     const m = openMenu, trigger = openTrigger, back = menuBack;
     openMenu = null;
     openTrigger = null;
@@ -4901,7 +5429,10 @@
       back.el.focus({ preventScroll: true });
       if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     } else if (!back && (refocus || inside)) trigger?.focus({ preventScroll: true });
+    if (!trigger && !stay) unstack();
   }
+  /** D'où part un menu : un bouton, un point, ou la place que `seat` calcule de sa taille. */
+  type MenuAt = HTMLElement | { x: number; y: number; seat?: (w: number, h: number) => [number, number] };
   type Item = {
     label: string; html?: string; on?: boolean; danger?: boolean; sep?: boolean; head?: boolean; disabled?: boolean; run?: () => void;
     /** Dessin devant le texte ; les rangées qui n'en ont pas s'alignent sur les autres. */
@@ -4918,16 +5449,18 @@
   /** Indication grise à droite d'une rangée de menu (raccourci, date). */
   const hint = (text: string) => `<span class="mi-k">${esc(text)}</span>`;
   /** Ouvre un menu sous son bouton, ou là où l'on a cliqué. */
-  function showMenu(at: HTMLElement | { x: number; y: number }, items: Item[], alignRight = false, width = 0) {
+  function showMenu(at: MenuAt, items: Item[], alignRight = false, width = 0) {
     const trigger = at instanceof HTMLElement ? at : null;
     if (trigger && openTrigger === trigger) { closeMenu(); return; }
     lastTrigger = trigger;
     closeMenu();
-    hideSelbar(); // la capsule laisse la place au menu
+    if (!trigger || !selbar.contains(trigger)) hideSelbar(); // la capsule laisse la place au menu, sauf au sien
     const m = document.createElement("div");
     m.className = "menu";
     m.setAttribute("role", "menu");
-    if (width) m.style.width = m.style.minWidth = `${width}px`;
+    // Ouvert d'un point, il s'élargit au besoin : hors du Mac, les raccourcis sont longs.
+    if (width) m.style.minWidth = `${width}px`;
+    if (width && trigger) m.style.width = `${width}px`;
     const button = (it: Item, cls: string, html: string, go: () => void) => {
       const b = document.createElement("button");
       b.className = `mi${cls}${it.danger ? " danger" : ""}`;
@@ -4935,8 +5468,17 @@
       b.disabled = !!it.disabled;
       b.innerHTML = html;
       b.addEventListener("mousedown", (e) => e.preventDefault());
-      b.addEventListener("click", go);
+      // Le second clic d'un double-clic tomberait sur la rangée du menu suivant.
+      b.addEventListener("click", (e) => { if (e.detail < 2) go(); });
       return b;
+    };
+    /** Sous le bouton ; faute de place, au-dessus. Un menu de la capsule part de son bord à elle. */
+    const spot = (w: number, h: number): [number, number] => {
+      if (!(at instanceof HTMLElement) && at.seat) return at.seat(w, h);
+      const r = at instanceof HTMLElement ? anchor(at).getBoundingClientRect() : new DOMRect(at.x, at.y, 0, 0);
+      const { top, bottom } = trigger && selbar.contains(trigger) ? selbar.getBoundingClientRect() : r, gap = trigger ? 4 : 0;
+      return [Math.max(8, Math.min(innerWidth - w - 8, alignRight ? r.right - w : r.left)),
+        bottom + gap + h <= innerHeight - 8 ? bottom + gap : top - gap - h > 8 ? top - gap - h : Math.max(8, innerHeight - 8 - h)];
     };
     /** Écrit les rangées ; `back` ramène au menu dont elles ont pris la place. */
     const fill = (rows: Item[], from = "", back?: () => void) => {
@@ -4975,12 +5517,9 @@
         m.appendChild(b);
       }
       if (!m.isConnected) document.body.appendChild(m);
-      const r = trigger ? anchor(trigger).getBoundingClientRect() : new DOMRect((at as { x: number }).x, (at as { y: number }).y, 0, 0);
-      const w = m.offsetWidth, h = m.offsetHeight, gap = trigger ? 4 : 0;
-      // Pas de place dessous : le menu s'ouvre au-dessus de son bouton.
-      const top = r.bottom + gap + h <= innerHeight - 8 ? r.bottom + gap : r.top - gap - h > 8 ? r.top - gap - h : Math.max(8, innerHeight - 8 - h);
+      const [left, top] = spot(m.offsetWidth, m.offsetHeight);
       m.style.top = `${top}px`;
-      m.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, alignRight ? r.right - w : r.left))}px`;
+      m.style.left = `${left}px`;
       m.scrollTop = 0;
       if (inside) m.querySelector<HTMLElement>(".mi:not(.mi-back):not(:disabled)")?.focus({ preventScroll: true });
     };
@@ -5040,10 +5579,19 @@
       hit?.scrollIntoView({ block: "nearest" });
     }
   }, true);
+  // Le second clic d'un double-clic sur une rangée peut tomber à côté du menu
+  // qui l'a remplacée : il ne le ferme pas, et la page ne le reçoit pas.
+  for (const kind of ["mousedown", "click", "dblclick"] as const) window.addEventListener(kind, (e) => {
+    const t = e.target as Node;
+    if (!openMenu || e.button || e.detail < 2 || openMenu.contains(t) || openTrigger?.contains(t)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
   /** Sans accent ni majuscule. */
   const plainText = (s: string) => s.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   document.addEventListener("mousedown", (e) => {
-    if (openMenu && !openMenu.contains(e.target as Node) && !(openTrigger && openTrigger.contains(e.target as Node))) closeMenu();
+    const t = e.target as Node, bar = selbar.contains(t);
+    if (openMenu ? !openMenu.contains(t) && !(openTrigger && openTrigger.contains(t)) : !bar) { if (openMenu) closeMenu(false, bar); else unstack(); }
   });
   // À l'ouverture et dans l'Original, qui ne s'édite pas, rien n'a le curseur :
   // les touches de lecture défilent quand même la page. Depuis un bouton de la
@@ -5095,7 +5643,14 @@
     `<button class="ib drop ${far}" id="${id}" aria-label="${name}" aria-haspopup="menu" data-tooltip="${name}">${icon}${chev}</button>`;
   /** Un dessin souligné de la couleur que pose le bouton. */
   const inked = (icon: string) => `<span class="ic">${icon}<i class="tint"></i></span>`;
-  fmtbar.innerHTML = kb(`<div class="bar bar1">
+  // Les outils que la barre et la capsule d'un passage ont en commun : les
+  // mêmes dessins, les mêmes noms, les mêmes menus.
+  const GIS = `<button class="ib" data-run="b" aria-label="Gras" data-tooltip="Gras (⌘B)"><span class="g">G</span></button>
+    <button class="ib" data-run="i" aria-label="Italique" data-tooltip="Italique (⌘I)"><span class="g i">I</span></button>
+    <button class="ib" data-run="u" aria-label="Souligné" data-tooltip="Souligné (⌘U)"><span class="g u">S</span></button>`;
+  const colors = (id: string, far: string) => `${duo(`${id}Ink`, far, "Couleur du texte", inked(ic("ink")), "Choisir la couleur du texte")}
+    ${duo(`${id}Mark`, far, "Surlignage", inked(ic("marker")), "Choisir la couleur du surlignage")}`;
+  fmtbar.innerHTML = `<div class="bar bar1">
     <button class="ib on" id="btnNav" aria-label="Plan et commentaires" aria-pressed="true" data-tooltip="Plan et commentaires">${ic("plan")}</button>
     <span class="vs far6"></span>
     <button class="ib far5" id="btnUndo" aria-label="Annuler" data-tooltip="Annuler (⌘Z)">${ic("undo")}</button>
@@ -5111,7 +5666,7 @@
     <button class="ib far2" id="btnFind" aria-label="Rechercher" data-tooltip="Rechercher et remplacer (⌘F)">${ic("search")}</button>
     <span class="vs far2"></span>
     <button class="ib far3" id="btnComment" aria-label="Commenter" data-tooltip="Commenter la sélection (⌥⌘A)">${ic("msgPlus")}</button>
-    <button class="track far7 on" id="btnTrack" aria-label="Suivi" aria-pressed="true" data-tooltip="Suivi des modifications (⇧⌘E) : chaque retouche reste visible dans Word"><span class="sw"><i></i></span><span class="far1">Suivi</span></button>
+    <button class="track far7 on" id="btnTrack" aria-label="Suivi" aria-pressed="true" data-tooltip="Suivi des modifications : chaque retouche reste visible dans Word (⇧⌘E)"><span class="sw"><i></i></span><span class="far1">Suivi</span></button>
     <button class="ib far4" id="btnVer" aria-label="Versions" aria-pressed="false" data-tooltip="Versions du document">${ic("hist")}</button>
     <button class="ib lanebtn" id="btnLane" aria-label="Marge de révision" aria-pressed="false" data-tooltip="Afficher la marge (⇧⌘M)">${ic("marge")}<span class="n" id="laneN"></span></button>
   </div><div class="bar bar2">
@@ -5119,13 +5674,10 @@
     <button class="dd w-font far3" id="ddFont" aria-haspopup="menu" data-tooltip="Police"><span></span>${ic("down", 12)}</button>
     <button class="dd w-size far4" id="ddSize" aria-haspopup="menu" data-tooltip="Taille"><span></span>${ic("down", 12)}</button>
     <span class="vs"></span>
-    <button class="ib" data-run="b" aria-label="Gras" data-tooltip="Gras (⌘B)"><span class="g">G</span></button>
-    <button class="ib" data-run="i" aria-label="Italique" data-tooltip="Italique (⌘I)"><span class="g i">I</span></button>
-    <button class="ib" data-run="u" aria-label="Souligné" data-tooltip="Souligné (⌘U)"><span class="g u">S</span></button>
+    ${GIS}
     <button class="ib chev-only" id="btnMore" aria-label="Autres mises en forme" aria-haspopup="menu" data-tooltip="Barré, exposant, indice">${chev}</button>
     <span class="vs far6"></span>
-    ${duo("btnInk", "far6", "Couleur du texte", inked(ic("ink")), "Choisir la couleur du texte")}
-    ${duo("btnMark", "far6", "Surlignage", inked(ic("marker")), "Choisir la couleur du surlignage")}
+    ${colors("btn", "far6")}
     <span class="vs far7"></span>
     ${duo("btnBullets", "far7", "Liste à puces", ic("bullets"), "Choisir une puce")}
     ${duo("btnNumbers", "far7", "Liste numérotée", ic("numbers"), "Choisir une numérotation")}
@@ -5136,17 +5688,33 @@
     ${drop("btnLine", "far5", "Interligne et espacement", ic("leading"))}
     <span class="vs far8"></span>
     ${drop("btnInsert", "far8", "Insérer", ic("plus"))}
+    <button class="ib far2" id="btnMarks" aria-label="Marques de mise en forme" aria-pressed="false" data-tooltip="Marques de mise en forme : espaces, tabulations, sauts, fins de paragraphe (${MARKS_KEYS})">${ic("pilcrow")}</button>
     <span class="vs tbl"></span>
     <button class="dd tbl" id="ddTable" aria-label="Tableau" aria-haspopup="menu" data-tooltip="Lignes et colonnes du tableau"><span class="alt">${ic("table")}</span><span>Tableau</span>${ic("down", 12)}</button>
     <button class="ib" id="btnOver" aria-label="Autres outils" aria-haspopup="menu" data-tooltip="Ce qui ne tient pas dans la barre">${ic("more")}</button>
-  </div>`);
+  </div>`;
   const [row1, row2] = Array.from(fmtbar.children) as HTMLElement[];
-  // La barre ne prend jamais le clavier : la sélection reste dans la page.
-  fmtbar.addEventListener("mousedown", (e) => e.preventDefault());
+  // La capsule d'un passage choisi (et du clic droit) : ce qu'on fait le plus
+  // souvent à un passage, sans aller à la barre ; puis la note, le commentaire
+  // et Claude. Un volet étroit n'en garde que l'essentiel (`cp-w`).
+  const selbar = $("selbar");
+  selbar.setAttribute("role", "toolbar");
+  selbar.setAttribute("aria-label", "Passage choisi");
+  selbar.innerHTML = `<button class="dd cp-f cp-w" id="cpStyle" aria-haspopup="menu" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
+    <span class="vs cp-f cp-w"></span><span class="cp-g cp-f">${GIS}</span><span class="cp-g cp-f cp-w">${colors("cp", "")}</span><span class="vs cp-f cp-p"></span>
+    <button class="ib cp-p" id="cpNote" aria-label="Annoter" data-tooltip="Annoter le passage, ou l'ajouter au chat">${ic("note")}</button>
+    <button class="ib cp-p" id="cpComment" aria-label="Commenter" data-tooltip="Commenter (⌥⌘A)">${ic("msgPlus")}</button>
+    <button class="ib cp-p" id="cpAsk" aria-label="Demander à Claude" data-tooltip="Demander à Claude"${W.__atelierPost ? "" : " hidden"}>${ic("bot")}</button>`;
   /** `go` reçoit le bouton, sous lequel s'ouvre son menu. Une équation
    *  ouverte se termine d'abord : le menu parle du curseur de la page. */
   const tool = (id: string, go: (at: HTMLElement) => void) => $(id).addEventListener("click", () => { if (Equation.finish("away")) go($(id)); });
-  fmtbar.querySelectorAll<HTMLElement>("[data-run]").forEach((b) => b.addEventListener("click", () => toggleRun(b.dataset.run!)));
+  for (const el of [fmtbar, selbar]) {
+    // Ni l'une ni l'autre ne prend le clavier : la sélection reste dans la page.
+    el.addEventListener("mousedown", (e) => e.preventDefault());
+    el.querySelectorAll<HTMLElement>("[data-run]").forEach((b) => b.addEventListener("click", () => toggleRun(b.dataset.run!)));
+  }
+  showSigns();
+  tool("btnMarks", toggleSigns);
   tool("btnUndo", () => undo(false));
   tool("btnRedo", () => undo(true));
   tool("btnComment", () => askComment());
@@ -5242,7 +5810,7 @@
       { label: "Effacer la mise en forme", icon: ic("plain", 14), run: () => applyRun({ plain: true }) },
     ];
   }
-  tool("ddStyle", (at) => showMenu(at, styleItems(), false, 248));
+  for (const id of ["ddStyle", "cpStyle"]) tool(id, (at) => showMenu(at, styleItems(), false, 248));
   tool("ddFont", (at) => showMenu(at, fontItems()));
   tool("ddSize", (at) => showMenu(at, sizeItems(), false, 88));
   tool("btnMore", (at) => showMenu(at, moreItems()));
@@ -5319,16 +5887,22 @@
       ...(here.length ? [{ label: "Dans ce document", head: true }, { label: "Dans ce document", grid: "pal sq", row: here.map((c) => cell(c, c)) }] : []),
     ];
   }
+  /** Le trait sous la lettre et le surligneur : la couleur qu'ils posent. */
   function tintBar() {
-    ($("btnInk").querySelector(".tint") as HTMLElement).style.setProperty("--c", blackish(lastInk) ? "var(--text-primary)" : `#${lastInk}`);
-    ($("btnMark").querySelector(".tint") as HTMLElement).style.setProperty("--c", markTint(lastMark));
+    const tint = (id: string, c: string) => ($(id).querySelector(".tint") as HTMLElement).style.setProperty("--c", c);
+    for (const at of ["btn", "cp"]) {
+      tint(`${at}Ink`, blackish(lastInk) ? "var(--text-primary)" : `#${lastInk}`);
+      tint(`${at}Mark`, markTint(lastMark));
+    }
   }
   tintBar();
-  tool("btnInk", () => inkIn(lastInk));
-  tool("btnInkMenu", (at) => showMenu(at, inkItems(), false, 224));
-  // Comme dans Word : le même surlignage, posé deux fois, s'en va.
-  tool("btnMark", () => markIn(currentFace()?.highlight === lastMark ? "none" : lastMark));
-  tool("btnMarkMenu", (at) => showMenu(at, markItems(), false, 224));
+  for (const at of ["btn", "cp"]) {
+    tool(`${at}Ink`, () => inkIn(lastInk));
+    tool(`${at}InkMenu`, (b) => showMenu(b, inkItems(), false, 224));
+    // Comme dans Word : le même surlignage, posé deux fois, s'en va.
+    tool(`${at}Mark`, () => markIn(currentFace()?.highlight === lastMark ? "none" : lastMark));
+    tool(`${at}MarkMenu`, (b) => showMenu(b, markItems(), false, 224));
+  }
 
   // ---- listes et paragraphes
   /** Les formats de liste, montrés par leurs trois premières lignes. */
@@ -5401,9 +5975,178 @@
       { label: "Interligne", head: true },
       ...withNow([1, 1.15, 1.5, 2, 2.5, 3], c?.line).map((n) => ({ label: frNum(n, 1), on: Math.abs(n - (c?.line ?? 0)) < 0.005, run: () => applyPara({ line: n }) })),
       { label: "", sep: true },
-      c?.before ? { label: "Supprimer l'espace avant le paragraphe", run: () => applyPara({ before: 0 }) } : { label: "Ajouter un espace avant le paragraphe", run: () => applyPara({ before: 12 }) },
-      c?.after ? { label: "Supprimer l'espace après le paragraphe", run: () => applyPara({ after: 0 }) } : { label: "Ajouter un espace après le paragraphe", run: () => applyPara({ after: 8 }) },
+      // Une liste retient l'espace entre ses paragraphes : demandé ici, il se montre.
+      c?.before ? { label: "Supprimer l'espace avant le paragraphe", run: () => applyPara({ before: 0 }) } : { label: "Ajouter un espace avant le paragraphe", run: () => applyPara({ before: 12, contextual: false }) },
+      c?.after ? { label: "Supprimer l'espace après le paragraphe", run: () => applyPara({ after: 0 }) } : { label: "Ajouter un espace après le paragraphe", run: () => applyPara({ after: 8, contextual: false }) },
+      { label: "", sep: true },
+      { label: "Paragraphe…", run: () => askPara(lastTrigger) },
     ];
+  }
+
+  // -------------------------------------------------- fenêtre « Paragraphe »
+  // Conduite reprise de celle de wordcraft (`dialogs/paragraph.rs`, licence
+  // MIT) : ce que les paragraphes choisis ont en commun se montre ; ce qui
+  // diffère reste vide, et chacun le garde. « Appliquer » n'envoie que ce qui
+  // a changé, d'un seul geste.
+  type ParaForm = {
+    left: number; right: number; kind: "none" | "first" | "hang"; by: number;
+    before: number; after: number; rule: "line" | "line_exact" | "line_min"; gap: number;
+    contextual: boolean; keep_next: boolean; keep_lines: boolean; page_break_before: boolean; widow: boolean;
+  };
+  type ParaKey = keyof ParaForm;
+  /** Comme dans Word, « Gauche » est la place de la première ligne d'un retrait suspendu. */
+  function formOf(p: Para): ParaForm {
+    const l = p.look || {}, first = l.first ?? 0, rule = l.line_exact ? "line_exact" : l.line_min ? "line_min" : "line";
+    return {
+      left: (l.left ?? 0) + Math.min(0, first), right: l.right ?? 0, kind: first > 0 ? "first" : first < 0 ? "hang" : "none", by: Math.abs(first),
+      before: l.held_before ?? l.before ?? 0, after: l.held_after ?? l.after ?? 0, rule, gap: l[rule] ?? 1,
+      contextual: !!l.contextual, keep_next: !!l.keep_next, keep_lines: !!l.keep_lines, page_break_before: !!l.page_break_before, widow: !l.widow_off,
+    };
+  }
+  /** Les réglages que la base écrit pour ce que dit la fenêtre. */
+  const propsOf = ({ kind, by, rule, gap, ...f }: ParaForm): Record<string, unknown> =>
+    ({ ...f, left: f.left + (kind === "hang" ? by : 0), first: kind === "hang" ? -by : kind === "first" ? by : 0, [rule]: gap });
+  const { write, read, step: stepped } = AtelierDocxRuler;
+
+  /** Sous le bouton `from`, sinon près des paragraphes choisis. */
+  function askPara(from?: HTMLElement | null) {
+    if (waits(() => askPara(from))) return;
+    const sel = pageSel();
+    if (!sel || !model) return;
+    const was = model.paragraphs, idxs = parasOf(sel), first = idxs[0], last = idxs[idxs.length - 1];
+    const forms = idxs.map((k) => formOf(was[k])), whole: Sel = { a: { idx: first, off: 0 }, b: { idx: last, off: cp(was[last].text) } };
+    const on = () => selFrom(was, model!.paragraphs, whole);
+    /** Ce que la fenêtre montre ; une clé absente : les paragraphes en diffèrent. */
+    const now: Partial<ParaForm> = {};
+    const same = (key: ParaKey) => { if (forms.every((f) => f[key] === forms[0][key])) (now as Record<string, unknown>)[key] = forms[0][key]; };
+    (["left", "right", "kind", "before", "after", "rule", "contextual", "keep_next", "keep_lines", "page_break_before", "widow"] as const).forEach(same);
+    if (now.kind) same("by");
+    if (now.rule) same("gap");
+    /** Ce qui vient d'être réglé ici. */
+    const want: Partial<ParaForm> = {};
+    const set = (more: Partial<ParaForm>) => { Object.assign(now, more); Object.assign(want, more); };
+
+    const field = (key: ParaKey, name: string) => `<input data-f="${key}" aria-label="${name}" autocomplete="off" spellcheck="false" placeholder="–">`;
+    const two = (group: string, a: [ParaKey, string], b: [ParaKey, string], cls = "") => `<span class="${cls}">${group}</span><div class="p-two ${cls}">${[a, b].map(([key, name]) => `<label>${name}</label>${field(key, `${name} (${group.toLowerCase()})`)}`).join("")}</div>`;
+    const pick = (key: ParaKey, group: string, value: [ParaKey, string], choices: [string, string][]) => `<span>${group}</span><div class="p-pick"><div class="p-seg" role="radiogroup" aria-label="${group}" data-f="${key}">${
+      choices.map(([v, name]) => `<button role="radio" data-v="${v}">${name}</button>`).join("")}</div>${field(...value)}</div>`;
+    const box = (key: ParaKey, name: string, cls = "") => `<label class="p-chk ${cls}"><input type="checkbox" data-f="${key}">${name}</label>`;
+    const html = `<div class="p-form">${two("Retraits", ["left", "Gauche"], ["right", "Droite"])}${
+      pick("kind", "Première ligne", ["by", "Retrait de la première ligne"], [["none", "Aucun"], ["first", "Retrait"], ["hang", "Suspendu"]])}${
+      two("Espacement", ["before", "Avant"], ["after", "Après"], "p-new")}${
+      pick("rule", "Interligne", ["gap", "Valeur de l'interligne"], [["line", "Multiple"], ["line_exact", "Exact"], ["line_min", "Au moins"]])}${
+      box("contextual", "Pas d'espace entre paragraphes du même style")}${box("keep_next", "Garder avec le paragraphe suivant", "p-new")}${
+      box("keep_lines", "Garder les lignes ensemble")}${box("page_break_before", "Commencer une nouvelle page")}${
+      box("widow", "Éviter les lignes seules en haut ou en bas de page")}</div><div class="c-foot"><button class="btn p" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Appliquer</button></div>`;
+    closeMenu();
+    hideSelbar();
+    if (from?.isConnected) { if (!popUnder(from, html, 392, on)) return; }
+    else {
+      if (!passBox(whole)?.height) reveal(rangeOf(whole));
+      showPopAt(() => passBox(on()), html, 392, on);
+    }
+    pop.setAttribute("aria-label", "Paragraphe");
+
+    const fields = Array.from(pop.querySelectorAll<HTMLInputElement>("input:not([type])")), keyOf = (el: HTMLElement) => el.dataset.f as ParaKey;
+    const unit = (key: ParaKey): import("./docx_ruler").DocxUnit => (key === "gap" ? now.rule === "line" || !now.rule ? "li" : "pt" : key === "before" || key === "after" ? "pt" : "cm");
+    const shown = (key: ParaKey) => { const v = now[key]; return typeof v !== "number" || (key === "by" && now.kind === "none") ? "" : write(v, unit(key)); };
+    /** Écrit ce que la fenêtre sait, sauf le champ où l'on tape. */
+    const paint = (but?: HTMLInputElement) => {
+      for (const i of fields) if (i !== but) { i.value = shown(keyOf(i)); i.removeAttribute("aria-invalid"); }
+      for (const g of pop.querySelectorAll<HTMLElement>(".p-seg")) {
+        const v = now[keyOf(g)], l = Array.from(g.children) as HTMLButtonElement[], cur = l.find((b) => b.dataset.v === v);
+        for (const b of l) { b.setAttribute("aria-checked", String(b === cur)); b.tabIndex = b === (cur || l[0]) ? 0 : -1; }
+      }
+    };
+    for (const i of pop.querySelectorAll<HTMLInputElement>("[type=checkbox]")) {
+      const key = keyOf(i);
+      i.checked = !!now[key];
+      i.indeterminate = now[key] === undefined;
+      i.addEventListener("change", () => set({ [key]: i.checked }));
+    }
+    /** Lit un champ ; `false` : il ne se lit pas, ou Word n'en voudrait pas. Vidé, il redit ce qu'il disait. */
+    const take = (i: HTMLInputElement): boolean => {
+      const key = keyOf(i), text = i.value.trim(), lines = unit(key) === "li";
+      if (!text || text === shown(key)) return true;
+      const v = read(text, unit(key)) ?? (lines ? read(text, "pt") : null), exact = lines && read(text, "li") === null;
+      if (v === null || Math.abs(v) > (lines && !exact ? 132 : 1584) || (unit(key) !== "cm" && v < 0) || (key === "gap" && !v)) return false;
+      // Négatif, le retrait de la première ligne est suspendu.
+      if (key === "by") set({ kind: v < 0 || now.kind === "hang" ? "hang" : "first", by: Math.abs(v) });
+      // Des points dans un interligne multiple : il devient exact. Des lignes, là où les paragraphes diffèrent : il est multiple.
+      else if (key === "gap") set({ rule: exact ? "line_exact" : now.rule || "line", gap: v });
+      else set({ [key]: v });
+      return true;
+    };
+    /** Le type choisi, avec une valeur d'usage quand il n'en a pas. */
+    const choose = (key: ParaKey, v: string) => {
+      if (key === "kind") set(v === "none" || now.by ? { kind: v as ParaForm["kind"] } : { kind: v as ParaForm["kind"], by: read("1,25", "cm")! });
+      else {
+        const lines = v === "line", had = now.rule && (now.rule === "line") === lines && now.gap;
+        set({ rule: v as ParaForm["rule"], gap: had || (lines ? 1 : Math.round((was[first].look?.size || 11) * 1.2)) });
+      }
+      paint();
+    };
+    for (const g of pop.querySelectorAll<HTMLElement>(".p-seg")) {
+      const value = g.nextElementSibling as HTMLInputElement;
+      g.addEventListener("click", (e) => {
+        const b = (e.target as Element).closest<HTMLButtonElement>("button");
+        if (!b) return;
+        choose(keyOf(g), b.dataset.v!);
+        // Le type choisi à la souris, on tape sa valeur.
+        if (b.dataset.v !== "none") { value.focus(); value.select(); }
+      });
+      g.addEventListener("keydown", (e) => {
+        const way = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+        if (!way) return;
+        e.preventDefault();
+        const l = Array.from(g.children) as HTMLButtonElement[], b = l[(l.indexOf(e.target as HTMLButtonElement) + way + l.length) % l.length];
+        choose(keyOf(g), b.dataset.v!);
+        b.focus();
+      });
+    }
+    for (const i of fields) {
+      i.addEventListener("input", () => i.removeAttribute("aria-invalid"));
+      i.addEventListener("change", () => { take(i); paint(); });
+      i.addEventListener("keydown", (e) => {
+        const way = e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0, key = keyOf(i);
+        if (!way) return;
+        e.preventDefault();
+        take(i);
+        i.value = write(Math.max(unit(key) === "cm" && key !== "by" ? -Infinity : 0, stepped(Number(now[key]) || 0, unit(key), way)), unit(key));
+        take(i);
+        paint();
+        i.select();
+      });
+    }
+    let sent = false;
+    const apply = () => {
+      if (sent) return;
+      const bad = fields.find((i) => !take(i));
+      if (bad) { bad.setAttribute("aria-invalid", "true"); bad.focus(); bad.select(); return; }
+      if (!Object.keys(want).length) { hidePop(); return; }
+      sent = true;
+      const end = on().b;
+      submitFrom(popSel() || { a: end, b: end }, async () => {
+        const { a, b } = on();
+        const op = paraOp(Array.from({ length: b.idx - a.idx + 1 }, (_, k) => a.idx + k), (p) => {
+          const had = propsOf(formOf(p));
+          return Object.fromEntries(Object.entries(propsOf({ ...formOf(p), ...want })).filter(([key, v]) => had[key] !== v));
+        });
+        if (!op) { hidePop(); return true; }
+        return sent = await sendOp(op, () => {
+          const back = popSel();
+          hidePop(false);
+          return back;
+        });
+      }, () => fields[0].focus());
+    };
+    const button = (x: string) => pop.querySelector<HTMLButtonElement>(`[data-x="${x}"]`)!;
+    button("send").addEventListener("click", apply);
+    button("cancel").addEventListener("click", () => hidePop());
+    pop.querySelector(".p-form")!.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter" && !(e as KeyboardEvent).isComposing) { e.preventDefault(); apply(); } });
+    paint();
+    fields[0].focus();
+    fields[0].select();
   }
   tool("btnBullets", () => listButton(true));
   tool("btnBulletsMenu", (at) => showMenu(at, bulletItems(), false, 224));
@@ -5504,7 +6247,7 @@
     awake: (el) => awake(el),
     above: (el) => !!el.closest("#cards,#figui"),
     quiet: (sel) => { tabbed = spanKey(sel); },
-    free: () => !locked() && !openMenu && !ghost && !stretch && !Equation.busy,
+    free: () => !locked() && !openMenu && !sketch && !stretch && !Equation.busy,
     node: (idx) => paraNode(idx),
     copy: copyOf,
     pt: () => ptPx,
@@ -5581,7 +6324,7 @@
     else if (sel) addPictures(load, atSel(sel, true));
   }
   /** Les images du projet, à choisir dans un menu. */
-  async function projectPictures(at: HTMLElement, then: (path: string) => void) {
+  async function projectPictures(at: MenuAt, then: (path: string) => void) {
     let list: { path: string }[] = [];
     try { list = (await api("/docx/figures")).figures || []; } catch (err: any) { status(err.message || String(err), true); return; }
     showMenu(at, list.length
@@ -5645,23 +6388,23 @@
     Carry.put();
     if (!locked()) status("Seules les images se déposent dans la page : PNG, JPEG, GIF, WebP, SVG ou TIFF.", true);
   });
-  const sizeTable = (size: TableSize) => showGhost((m, sel) => withTable(m, sel.b, size), true);
+  const sizeTable = (size: TableSize) => showSketch((m, sel) => withTable(m, sel.b, size), true);
   /** Pose un tableau de cette taille ; le curseur va dans sa première case. */
   function insertTable(size: TableSize) {
     // L'objet d'avant n'est pas encore écrit : il finit d'abord.
-    if (ghost && !ghost.loose && waits(() => insertTable(size))) { closeMenu(); return; }
+    if (sketch && !sketch.loose && waits(() => insertTable(size))) { closeMenu(); return; }
     sizeTable(size);
-    if (ghost) ghost.loose = false;
+    if (sketch) sketch.loose = false;
     closeMenu();
     paper.focus({ preventScroll: true });
-    keepGhost();
+    keepSketch();
     structural(async () => {
-      const at = (ghost?.sel || readSel())?.b;
+      const at = (sketch?.sel || readSel())?.b;
       const ok = at && await sendOp({ op: "insert_table", paragraph: refFor(real(), at.idx), at: at.off, ...size }, (m, r) => {
-        if (ghost) ghost.done = true;
+        if (sketch) sketch.done = true;
         return landed(m, r);
       });
-      if (!ok) dropGhost();
+      if (!ok) dropSketch();
     });
   }
   /** Le menu « Insérer ». */
@@ -5671,8 +6414,8 @@
     return [
       off || cell ? { label: "Tableau", icon: ic("table", 14), disabled: true, html: `<span>Tableau</span>${cell ? hint("déjà dans un tableau") : ""}` }
         : { label: "Tableau", row: [], grid: "tb-ins", make: (row) => AtelierDocxTableUi.sizeGrid(row, (size) => {
-          if (!openMenu?.contains(row) || (ghost && !ghost.loose)) return;
-          if (size) sizeTable(size); else dropGhost();
+          if (!openMenu?.contains(row) || (sketch && !sketch.loose)) return;
+          if (size) sizeTable(size); else dropSketch();
         }, insertTable) },
       { label: "", sep: true },
       { label: "Image…", icon: ic("image", 14), disabled: off, run: insertPictures },
@@ -5757,21 +6500,20 @@
       if (sent) return;
       sent = true;
       const words = as && next && (as.value !== shown || s === e) && as.value.trim() ? { text: as.value } : {};
-      structural(async () => {
+      // Posé, on écrit à la suite ; retiré, ou sur plusieurs paragraphes, rien ne bouge.
+      const after = one && !!next, end = on().b;
+      submitFrom(after ? { a: end, b: end } : popSel(), async () => {
         const { a, b } = on(), ops: Op[] = [];
         for (let k = a.idx; k <= b.idx; k++) {
           const start = k === a.idx ? a.off : 0, end = k === b.idx ? b.off : cp(virtualText(k));
           if (one || start < end) ops.push({ op: "link", paragraph: ref(k), start, end, url: next, ...words });
         }
-        sent = await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, (m, r) => {
-          // Posé, on écrit à la suite ; retiré, ou sur plusieurs paragraphes, rien ne bouge.
-          const back = one && next ? { a: { idx: a.idx, off: r.end }, b: { idx: a.idx, off: r.end } } : popSel();
+        return sent = await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, (m, r) => {
+          const back = after ? { a: { idx: a.idx, off: r.end }, b: { idx: a.idx, off: r.end } } : popSel();
           hidePop(false);
-          paper.focus({ preventScroll: true });
           return back;
         });
-        if (!sent) { to!.focus(); to!.select(); }
-      });
+      }, () => { to!.focus(); to!.select(); });
     };
     const save = () => { if (to!.value.trim()) put(old && to!.value === url ? old.url : to!.value); };
     button("send")!.addEventListener("click", save);
@@ -5782,6 +6524,14 @@
       if (ev.key === "Enter" && !ev.isComposing) save();
       else if (ev.key === "Escape") { ev.stopPropagation(); hidePop(); }
     }));
+  }
+  /** Retire le lien où est le curseur ; son texte reste. */
+  function unlink() {
+    if (waits(unlink)) return;
+    const sel = readSel();
+    if (!sel || locked()) return;
+    const { idx, off } = sel.a, l = linkAt(virtualSegments(idx), off, sel.b.idx === idx ? sel.b.off : off, true);
+    if (l) structural(async () => { await sendOp({ op: "link", paragraph: ref(idx), start: l.s, end: l.e, url: "" }); });
   }
   /** Le lien sous le pointeur, à suivre avec ⌘ (Ctrl hors du Mac). */
   const follows = (e: MouseEvent | KeyboardEvent) => (MAC ? e.metaKey : e.ctrlKey);
@@ -5996,7 +6746,10 @@
         ...(gone("btnOutdent") ? [{ label: "Diminuer le retrait", icon: ic("outdent", 14), disabled, run: () => indent(-1) }, { label: "Augmenter le retrait", icon: ic("indent", 14), disabled, run: () => indent(1) }] : []),
       ],
       gone("btnAlign") ? [{ label: "Alignement", icon: ic("alLeft", 14), disabled, sub: alignItems }, { label: "Interligne", icon: ic("leading", 14), disabled, sub: lineItems }] : [],
-      gone("btnInsert") ? [{ label: "Insérer", icon: ic("plus", 14), disabled, sub: insertItems }] : [],
+      [
+        ...(gone("btnInsert") ? [{ label: "Insérer", icon: ic("plus", 14), disabled, sub: insertItems }] : []),
+        ...(gone("btnMarks") ? [{ label: "Marques de mise en forme", icon: ic("pilcrow", 14), key: MARKS_KEYS, on: signed, disabled: !model?.page, run: toggleSigns }] : []),
+      ],
     ];
     return groups.filter((g) => g.length).flatMap((g, k) => (k ? [{ label: "", sep: true }, ...g] : g));
   }
@@ -6054,6 +6807,8 @@
   /** Le texte d'un bouton que la page remet à jour toute seule : réécrit
    *  pendant l'appui, même à l'identique, il fait perdre le clic à WebKit. */
   const say = (id: string, html: string) => { if (news(id, html)) $(id).innerHTML = html; };
+  /** Gras, italique, souligné : leur bouton de la barre et celui de la capsule. */
+  const runs = ["b", "i", "u"].map((k) => [k, [fmtbar, selbar].map((el) => el.querySelector<HTMLElement>(`[data-run="${k}"]`)!)] as const);
   function syncToolbar() {
     if (!model) return;
     // Le clavier est ailleurs (recherche, fiche) : la barre reste comme elle
@@ -6066,18 +6821,18 @@
         ($(id).firstElementChild as HTMLElement).textContent = v;
         $(id).setAttribute("aria-label", `${name} : ${v}`);
       };
-      const press = (b: HTMLElement, key: string, on: boolean) => {
-        if (!news(key, on)) return;
-        b.classList.toggle("on", on);
-        b.setAttribute("aria-pressed", String(on));
+      const press = (key: string, on: boolean, ...buttons: HTMLElement[]) => {
+        if (news(key, on)) for (const b of buttons) { b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
       };
-      field("ddStyle", "Style", c?.style ? styleLabel(model.styles.find((s) => s.id === c.style)?.name || c.style) : "–");
+      const style = c?.style ? styleLabel(model.styles.find((s) => s.id === c.style)?.name || c.style) : "–";
+      field("ddStyle", "Style", style);
+      field("cpStyle", "Style", style);
       field("ddFont", "Police", face?.font === null ? "–" : face?.font || "Police du style");
       field("ddSize", "Taille", face?.size ? frNum(face.size) : "–");
-      for (const b of fmtbar.querySelectorAll<HTMLElement>("[data-run]")) press(b, b.dataset.run!, !!(face as Props | null)?.[b.dataset.run!]);
+      for (const [k, both] of runs) press(k, !!(face as Props | null)?.[k], ...both);
       if (news("more", !!(face?.strike || face?.sup || face?.sub))) $("btnMore").classList.toggle("on", !!said.get("more"));
-      press($("btnBullets"), "bullets", allInList(true, sel));
-      press($("btnNumbers"), "numbers", allInList(false, sel));
+      press("bullets", allInList(true, sel), $("btnBullets"));
+      press("numbers", allInList(false, sel), $("btnNumbers"));
       const al = ALIGN.find(([a]) => a === c?.align) || ALIGN[0];
       if (news("align", al[0])) $("btnAlign").firstElementChild!.innerHTML = al[2];
       if (news("table", !!at && !!model.paragraphs[at.a.idx]?.cell)) { row2.classList.toggle("in-table", !!said.get("table")); foldBars(); }
@@ -6093,7 +6848,7 @@
     for (const [id, name, key, what] of [["btnUndo", "Annuler", "⌘Z", steps?.undo], ["btnRedo", "Rétablir", "⇧⌘Z", steps?.redo]] as const) {
       const off = !!steps && !what && !(busy && id === "btnUndo");
       if (news(`${id}-off`, off)) ($(id) as HTMLButtonElement).disabled = off;
-      const tip = `${name}${what && !busy ? ` : ${what}` : ""} (${keys(key)})`;
+      const tip = `${name}${what && !busy ? ` : ${what}` : ""} (${key})`;
       if (news(id, tip)) $(id).dataset.tooltip = tip;
     }
   }
@@ -6930,7 +7685,7 @@
     const fresh = unreadCount();
     laneBtn.classList.toggle("unread", any && fresh > 0);
     laneBtn.dataset.tooltip = !any && !on ? "Aucun commentaire ni modification"
-      : `${on ? "Masquer" : "Afficher"} les commentaires (${keys("⇧⌘M")})${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
+      : `${on ? "Masquer" : "Afficher"} les commentaires (⇧⌘M)${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
     $("ftOpen").dataset.tooltip = laneBtn.dataset.tooltip;
   }
   /** Fils non lus encore présents dans le document. */
@@ -7206,7 +7961,7 @@
     ($("btnAccept") as HTMLButtonElement).disabled = !count || locked();
     ($("btnReject") as HTMLButtonElement).disabled = !count || navMode === "com" || locked();
     if (peek) versions.count(curCh >= 0 ? changeOrder().findIndex((x) => x.id === curCh) : -1, count);
-    $("btnAccept").dataset.tooltip = kb(navMode === "com" ? "Régler le commentaire en cours (⌥⌘↩)" : "Accepter la modification en cours (⌥⌘↩)");
+    $("btnAccept").dataset.tooltip = navMode === "com" ? "Régler le commentaire en cours (⌥⌘↩)" : "Accepter la modification en cours (⌥⌘↩)";
     $("btnAccept").setAttribute("aria-label", navMode === "com" ? "Régler le commentaire" : "Accepter la modification");
   }
 
@@ -7389,7 +8144,7 @@
   });
 
   function decide(ids: number[], act: "accept" | "reject", note?: string) {
-    ids = ids.filter((id) => !deciding.has(id));
+    ids = ids.filter((id) => changeMap.has(id) && !deciding.has(id));
     if (!ids.length) return;
     ids.forEach((id) => deciding.add(id));
     hideBubble();
@@ -7823,7 +8578,7 @@
   paper.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
     const s = getSelection();
-    if (s && !s.isCollapsed) return;
+    if ((s && !s.isCollapsed) || secondary(e)) return;
     // Une équation s'ouvre en LaTeX (fenêtre de l'équation, plus bas).
     if (eqChip(t)) return;
     const ch = view === "revue" ? t.closest(".ins[data-ch],.del[data-ch]") as HTMLElement | null : null;
@@ -8161,15 +8916,16 @@
       const ok = await sendOp({ op: "resize_image", paragraph: ref(fig.idx), index: fig.index, width }, () => null);
       // Refusée, ou ramenée à la même largeur : la page reprend la taille du document.
       if (fig) { repaint(fig.idx); figSync(); }
-      if (ok) status(`Image à ${figCm(width)} cm de large${tracked ? kb(". Word ne suit pas les tailles : ⌘Z pour revenir.") : ""}`);
+      if (ok) status(`Image à ${figCm(width)} cm de large${tracked ? `. Word ne suit pas les tailles : ${keys("⌘Z")} pour revenir.` : ""}`);
     });
   }
 
   // Menu de la figure : remplacer, texte de remplacement, supprimer.
-  function figMenu(trigger: HTMLElement) {
-    showMenu(trigger, [
+  function figMenu(at: MenuAt, more: Item[] = []) {
+    showMenu(at, [
+      ...more,
       { label: "Remplacer par un fichier…", run: () => pickPictures(false, (files) => figSwap(() => Pictures.read(files))) },
-      { label: "Remplacer par une figure du projet…", run: () => void projectPictures(trigger, (path) => figSwap(async () => [{ path }])) },
+      { label: "Remplacer par une figure du projet…", run: () => void projectPictures(at, (path) => figSwap(async () => [{ path }])) },
       { label: "", sep: true },
       { label: "Texte de remplacement…", run: figAlt },
       { label: "", sep: true },
@@ -8223,7 +8979,7 @@
   }
 
   paper.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || locked() || !model) return;
+    if (e.button !== 0 || secondary(e) || locked() || !model) return;
     const chip = figChipAt(e.target);
     const p = chip ? (chip.closest(".d-p") as HTMLElement | null) : null;
     if (!chip || !p || p.dataset.idx === undefined) return;
@@ -8236,7 +8992,7 @@
     figGrab(e);
   });
   figLayer.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || !fig) return;
+    if (e.button !== 0 || secondary(e) || !fig) return;
     const t = e.target as HTMLElement;
     const h = t.closest<HTMLElement>(".fg-h");
     e.preventDefault();
@@ -8293,7 +9049,7 @@
   let eqBack: DocxMath | null = null;
   /** Où est en ce moment l'équation qu'on écrit. */
   function eqSpot(): Sel | null {
-    if (!eqAt) return ghost && { a: ghost.at, b: { idx: ghost.at.idx, off: ghost.at.off + 1 } };
+    if (!eqAt) return sketch && { a: sketch.at, b: { idx: sketch.at.idx, off: sketch.at.off + 1 } };
     const now = model!.paragraphs;
     if (eqAt.was !== now) { eqAt.sel = selFrom(eqAt.was, now, eqAt.sel); eqAt.was = now; }
     return eqAt.sel;
@@ -8303,7 +9059,7 @@
     const at = eqSpot()?.a, el = at && eqsIn(at.idx).find((x) => Number(x.dataset.off) === at.off);
     return el && (!eqAt || el.dataset.latex === eqAt.latex) ? el : null;
   }
-  const giveBack = (eq: EquationEnd, why: string) => rescue([eq.latex || eq.math.source()], why);
+  const rescueEq = (eq: EquationEnd, why: string) => rescue([eq.latex || eq.math.source()], why);
   const Equation = AtelierDocxEquation.mount({
     Maths: AtelierDocxMath, mac: MAC, scroller,
     chip: eqNode,
@@ -8318,8 +9074,8 @@
     done: endEq,
     lost(eq) {
       eqAt = null;
-      dropGhost();
-      giveBack(eq, "L'équation n'est plus dans le document.");
+      dropSketch();
+      rescueEq(eq, "L'équation n'est plus dans le document.");
     },
   });
   /** Rang, parmi les équations non barrées du paragraphe, de celle qui commence en `off`. */
@@ -8359,10 +9115,10 @@
   function newEq(sel: Sel, eq: { latex: string; display: boolean; text?: string; math?: DocxMath }, was = model!.paragraphs) {
     if (waits(() => newEq(sel, eq, was))) return;
     hush();
-    showGhost((m, s) => withEquation(m, s, eq.latex, eq.display), false, selFrom(was, model!.paragraphs, sel));
-    if (!ghost) return;
+    showSketch((m, s) => withEquation(m, s, eq.latex, eq.display), false, selFrom(was, model!.paragraphs, sel));
+    if (!sketch) return;
     Equation.open({ ...eq, fresh: true });
-    if (!Equation.busy) dropGhost();
+    if (!Equation.busy) dropSketch();
   }
   /** Le passage choisi, sans les blancs du bord, quand il peut devenir une
    *  équation : court, dans un seul paragraphe, fait de texte et d'équations. */
@@ -8389,24 +9145,24 @@
   function endEq(eq: EquationEnd, way: EquationWay) {
     const from = eqAt, spot = eqSpot(), was = model!.paragraphs, on = document.activeElement as HTMLElement | null;
     eqAt = null;
-    if (!spot) { giveBack(eq, "L'équation n'est plus dans le document."); return; }
+    if (!spot) { rescueEq(eq, "L'équation n'est plus dans le document."); return; }
     // Un clic dans la page a déjà posé le curseur ; un autre champ garde le clavier.
     const clicked = way === "away" && on === paper ? readSel() : null, elsewhere = way === "away" && !!on?.matches("input,textarea") && !on.closest("#eqcard,.eq-field");
-    const write = !!eq.latex && !eq.bad && !eq.same, sel = from ? spot : ghost!.sel, rest = cp(real().paragraphs[sel.b.idx].text) > sel.b.off;
-    if (write) showGhost((m, s) => withEquation(m, s, eq.latex, eq.display), false, sel);
+    const write = !!eq.latex && !eq.bad && !eq.same, sel = from ? spot : sketch!.sel, rest = cp(real().paragraphs[sel.b.idx].text) > sel.b.off;
+    if (write) showSketch((m, s) => withEquation(m, s, eq.latex, eq.display), false, sel);
     else if (from) repaint(spot.a.idx);
-    else dropGhost();
+    else dropSketch();
     if (clicked) {
       const to = selFrom(was, model!.paragraphs, clicked);
       setCaret(to.a, collapsed(to) ? undefined : to.b);
     } else if (!elsewhere) {
-      const first = write ? ghost!.at : sel.a, last = write ? { idx: first.idx, off: first.off + 1 } : sel.b;
+      const first = write ? sketch!.at : sel.a, last = write ? { idx: first.idx, off: first.off + 1 } : sel.b;
       paper.focus({ preventScroll: true });
       if (write || from) setCaret(way === "before" || way === "up" ? first : last); else setCaret(first, collapsed(sel) ? undefined : last);
       if (way === "up" || way === "down") getSelection()!.modify("move", way === "up" ? "backward" : "forward", "line");
       followCaret();
     }
-    if (eq.bad) giveBack(eq, `Word n'a pas la commande \\${eq.bad}.`);
+    if (eq.bad) rescueEq(eq, `Word n'a pas la commande \\${eq.bad}.`);
     if (from && !eq.latex) {
       // Vidée : elle s'efface, comme n'importe quel passage.
       const gone = () => eraseSel(selFrom(was, model!.paragraphs, spot));
@@ -8415,21 +9171,22 @@
     if (!write) return;
     const trace = tracked, now = readSel(), still = /^(done|after|before)$/.test(way) && now ? spanKey(now) : "";
     structural(async () => {
-      const at = ghost?.sel;
+      const at = sketch?.sel;
       const ok = at && await sendOp(eqOp(real(), at, eq, from), (next, r) => {
-        if (ghost) ghost.done = true;
+        if (sketch) sketch.done = true;
         const s = readSel();
         return s && (spanKey(s) === still ? eqCaret(next, r, eq.display && rest, way) : selFrom(model!.paragraphs, next.paragraphs, s));
       }, trace);
       if (ok) { eqBack = null; return; }
-      const to = ghost?.sel;
-      dropGhost();
+      // Lu avant que l'équation s'en aille : le curseur bouge avec elle.
+      const to = sketch?.sel, left = observe() || !!backlog.length;
+      dropSketch();
       // La base a refusé : l'équation se rouvre telle qu'on l'écrivait, sauf si l'on est passé à autre chose.
-      if (to && eqBack !== eq.math && !backlog.length) {
+      if (to && eqBack !== eq.math && !left) {
         eqBack = eq.math;
         if (from) editEq({ ...from, was: model!.paragraphs, sel: to }, undefined, eq.math);
         else newEq(to, { latex: eq.latex, display: eq.display, math: eq.math });
-      } else giveBack(eq, "L'équation n'a pas pu s'écrire dans le document.");
+      } else rescueEq(eq, "L'équation n'a pas pu s'écrire dans le document.");
     });
   }
   /** Où va le curseur une fois l'équation écrite : contre elle, ou au début de
@@ -8483,7 +9240,7 @@
       <label for="citeSuf">Suffixe</label><input id="citeSuf" type="text" autocomplete="off" placeholder="fig. 2">
       <label class="cchk"><input id="citeNoAuth" type="checkbox">Sans l'auteur, seulement l'année</label>
     </div>
-    <div class="cfoot"><button type="button" class="btn q danger" id="citeDel" hidden>Retirer</button><span class="ck" id="citeHint">↵ ajouter · ⌘↵ insérer</span><button type="button" class="btn q cst" id="citeStyle" aria-haspopup="menu"><span></span>${ic("down", 12)}</button><button type="button" class="btn" id="citeOk">Insérer</button></div>`;
+    <div class="cfoot"><button type="button" class="btn q danger" id="citeDel" hidden>Retirer</button><span class="ck" id="citeHint" data-keys>↵ ajouter · ⌘↵ insérer</span><button type="button" class="btn q cst" id="citeStyle" aria-haspopup="menu"><span></span>${ic("down", 12)}</button><button type="button" class="btn" id="citeOk">Insérer</button></div>`;
   document.body.appendChild(citePop);
   const citeQ = citePop.querySelector("#citeQ") as HTMLInputElement;
   const citeList = citePop.querySelector("#citeList") as HTMLElement;
@@ -8625,14 +9382,10 @@
     const s = getSelection();
     return s && s.rangeCount ? spotBox(s.getRangeAt(0)) : null;
   }
-  /** Cadre du début d'une plage. */
+  /** Cadre du début d'une plage : celui du curseur, s'il y est. */
   function spotBox(range: Range): DOMRect | null {
-    const r = range.cloneRange();
-    r.collapse(true);
-    const rects = r.getClientRects();
-    if (rects.length) return rects[0];
-    const el = (r.startContainer instanceof Element ? r.startContainer : r.startContainer.parentElement) as HTMLElement | null;
-    return el ? el.getBoundingClientRect() : null;
+    const s = getSelection();
+    return (s?.focusNode === range.startContainer && s.focusOffset === range.startOffset && caretNow()) || caretRect(range.startContainer, range.startOffset);
   }
   /** Cadre d'un passage, ou de la place du curseur, ramené à la vue ; `null` s'il dort, loin d'elle. */
   function passBox(sel: Sel): DOMRect | null {
@@ -8708,7 +9461,8 @@
     if (!t || !model) return;
     if (!remove && !picks.length) { if (t.citation) remove = true; else return; }
     const items = remove ? [] : pickOps();
-    closeCite(false);
+    // La page a le clavier avant le geste : la suite s'écrira après la citation.
+    closeCite(true);
     structural(async () => {
       if (t.citation) {
         await sendOp({ op: "edit_citation", citation: t.citation, items } as Op, () => ({ a: { idx: t.idx, off: t.off }, b: { idx: t.idx, off: t.off } }));
@@ -8773,10 +9527,13 @@
   const citeAnchor = document.createElement("span");
   citeAnchor.style.cssText = "position:fixed;width:0;height:0;pointer-events:none";
   document.body.appendChild(citeAnchor);
-  function biblMenu(x: number, y: number) {
+  function citeSpot({ x, y }: { x: number; y: number }): HTMLElement {
     citeAnchor.style.left = `${x}px`;
     citeAnchor.style.top = `${y}px`;
-    const el = citeAnchor;
+    return citeAnchor;
+  }
+  function biblMenu(x: number, y: number) {
+    const el = citeSpot({ x, y });
     showMenu(el, [
       { label: "Bibliographie Zotero", head: true },
       { label: "Actualiser", run: refreshCitations },
@@ -9066,7 +9823,7 @@
     scrolledAt = performance.now();
     if (bub.classList.contains("show")) placeBubble();
     if (document.body.classList.contains("no-lane")) placePop();
-    if (selbarOn) placeSelbar();
+    if (selbarOn || stacked !== null) placeSelbar();
     if (popOn) seatPop();
     if (!spyFrame) spyFrame = requestAnimationFrame(() => { spyFrame = 0; wakeNear(); dealNear(); spy(); });
   }, { passive: true });
@@ -9093,13 +9850,16 @@
   // Tab tourne dans la petite fenêtre, boutons compris (Safari les saute).
   pop.addEventListener("keydown", (e) => {
     if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
-    const l = Array.from(pop.querySelectorAll<HTMLElement>("input, button:not(:disabled)")), k = l.indexOf(document.activeElement as HTMLElement);
+    const l = Array.from(pop.querySelectorAll<HTMLElement>("input, button:not(:disabled,[tabindex='-1'])")), k = l.indexOf(document.activeElement as HTMLElement);
     if (!l.length) return;
     e.preventDefault();
     const next = l[(k + (e.shiftKey ? l.length - 1 : 1)) % l.length];
     next.focus();
     if (next instanceof HTMLInputElement) next.select();
   });
+  // Sur le Mac, un bouton cliqué ne prend pas le clavier, et le champ le
+  // perdait : la page ne le retrouvait plus en fermant.
+  pop.addEventListener("mousedown", (e) => { if ((e.target as Element).closest("button, .p-chk")) e.preventDefault(); });
   /** Ce qui avait le clavier quand la petite fenêtre s'est ouverte, et le reprend ; `was` : les paragraphes d'alors. */
   let popBack: { el: HTMLElement; sel: Sel | null; was: Para[] } | null = null;
   /** La sélection qu'avait la page, là où elle est maintenant. */
@@ -9154,11 +9914,11 @@
     paintHeld();
   }
   /** La petite fenêtre d'un bouton ; un second clic la referme (rend alors `false`). */
-  function popUnder(from: HTMLElement, html: string, width?: number): boolean {
+  function popUnder(from: HTMLElement, html: string, width?: number, on?: () => Sel): boolean {
     const again = popShut === from || popFrom === from;
     popShut = null;
     if (again) { hidePop(); return false; }
-    showPopAt(() => from.getBoundingClientRect(), html, width);
+    showPopAt(() => from.getBoundingClientRect(), html, width, on);
     popFrom = from;
     from.classList.add("open");
     from.setAttribute("aria-expanded", "true");
@@ -9174,71 +9934,89 @@
   function quoteOf(sel: Sel) {
     return `${PATH} (${model!.paragraphs[sel.a.idx].id}${sel.b.idx !== sel.a.idx ? `-${model!.paragraphs[sel.b.idx].id}` : ""}) : « ${selectionText(sel)} »`;
   }
+  /** Le passage à commenter : ce qui est choisi, sinon le mot où est le curseur, comme dans Word ; `null` : rien. */
+  function toComment(): { idx: number; s: number; e: number } | null {
+    const sel = model && !locked() ? readSel() : null;
+    if (!sel) return null;
+    // Un commentaire Word ne couvre pas plus d'un paragraphe : le premier où quelque chose est choisi.
+    if (!collapsed(sel)) return runRanges(sel)[0] || null;
+    const { idx, off } = sel.a, [s, e] = wordBounds(virtualText(idx), off);
+    return s < e ? { idx, s, e } : null;
+  }
   // Commenter : un brouillon s'ouvre dans la marge (ou en fenêtre sous le
   // passage quand le panneau est étroit) ; il peut aussi partir au chat.
   function askComment() {
-    const sel = readSel();
-    if (!sel || collapsed(sel) || !model) { status("Sélectionne d'abord le passage à commenter."); return; }
     if (locked()) return;
-    {
-      // Brouillon dans la marge, en face du passage (un seul paragraphe :
-      // un commentaire Word ne couvre pas plus).
-      const at = runRanges(sel)[0];
-      if (!at) { status("Sélectionne d'abord le passage à commenter."); return; }
-      draft = { ...at, was: model.paragraphs, quote: Array.from(virtualText(at.idx)).slice(at.s, at.e).join("") };
-      // Un nouveau brouillon part d'une zone vide.
-      const old = cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null;
-      if (old) old.value = "";
-      hideSelbar();
-      getSelection()?.removeAllRanges();
-      focusKey = "draft";
-      renderCards();
-      requestAnimationFrame(() => (cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null)?.focus());
-      return;
-    }
+    const at = toComment();
+    if (!at) { status("Choisis d'abord le passage à commenter."); return; }
+    draft = { ...at, was: model!.paragraphs, quote: Array.from(virtualText(at.idx)).slice(at.s, at.e).join("") };
+    // Un nouveau brouillon part d'une zone vide.
+    const old = cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null;
+    if (old) old.value = "";
+    hideSelbar();
+    getSelection()?.removeAllRanges();
+    focusKey = "draft";
+    renderCards();
+    requestAnimationFrame(() => (cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null)?.focus());
   }
 
-  // Capsule de sélection commune à Atelier (PDF, LaTeX, Markdown, code).
-  // Surligner et souligner deviennent une mise en forme Word, en suivi si actif.
-  const selbar = $("selbar");
-  // Elle attend que le geste soit fini : pendant qu'on glisse, elle sautait
+  // La capsule attend que le geste soit fini : pendant qu'on glisse, elle sautait
   // d'une ligne à l'autre sous le pointeur. Un repos de 200 ms sépare aussi le
   // double clic du triple. Ensuite elle suit son passage, page défilée ou non.
   const REST = 200;
   /** Appelée pour la sélection courante ; `selbarOn` : elle a sa place, à l'écran ou non. */
   let selbarOn = false, selbarTimer = 0;
+  /** Posée par un clic droit, au-dessus de son menu, elle y reste : où était la page alors ; `null` : non. */
+  let stacked: number | null = null;
   /** Bouton de la souris enfoncé dans la page : d'où il est parti, s'il a glissé. */
   let press: { x: number; y: number; drag: boolean } | null = null;
   function hideSelbar() {
     clearTimeout(selbarTimer);
     selbarTimer = 0;
     selbarOn = false;
-    selbar.classList.remove("show");
+    stacked = null;
+    selbar.classList.remove("show", "bare");
+    if (openTrigger && selbar.contains(openTrigger)) closeMenu();
   }
+  /** Fini avec le clic droit : la capsule s'en va avec son menu. */
+  function unstack() { if (stacked !== null) hideSelbar(); }
   /** Sélection de la page qui a droit à la capsule. */
   function selRange(): Range | null {
-    const s = getSelection(), at = peek ? null : readSel();
+    const s = getSelection(), at = peek || pop.classList.contains("show") ? null : readSel();
     return s && s.rangeCount && at && !collapsed(at) && paper.contains(s.anchorNode) ? s.getRangeAt(0) : null;
   }
   /** Au-dessus du passage ; faute de place, dessous ; un passage plus haut que
    *  la vue la garde en haut de la page. Hors de la vue, elle s'efface. */
   function placeSelbar() {
     selbarTimer = 0;
+    if (stacked !== null) {
+      // Un cheveu (WebKit recadre la page) ne compte pas ; la page défilée, si.
+      if (Math.abs(scroller.scrollTop - stacked) < 8) return;
+      if (openMenu && !openTrigger) closeMenu(); else unstack();
+      return;
+    }
     const range = selRange(), r = range && (TableUi.box() || selBox(range));
     if (!r) { hideSelbar(); return; }
+    // Un double clic dans une modification ouvre sa bulle, puis choisit le mot : la capsule prend la place.
+    if (!selbarOn) hideBubble();
     selbarOn = true;
     const v = scroller.getBoundingClientRect(), top = v.top + 8, end = v.top + scroller.clientHeight - 8;
     selbar.classList.toggle("show", r.bottom > v.top && r.top < end);
     const h = selbar.offsetHeight, w = selbar.offsetWidth;
     if (!h) return;
-    const y = r.top - h - 8 >= top ? r.top - h - 8 : r.bottom + 8 + h <= end ? r.bottom + 8 : top;
+    const y = Math.round(r.top - h - 8 >= top ? r.top - h - 8 : r.bottom + 8 + h <= end ? r.bottom + 8 : top);
+    const x = Math.round(Math.max(8, Math.min(innerWidth - w - 8, r.left)));
+    const moved = selbar.style.top !== `${y}px` || selbar.style.left !== `${x}px`;
     selbar.style.top = `${y}px`;
-    selbar.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left))}px`;
+    selbar.style.left = `${x}px`;
+    // Son menu ne la suit pas : page défilée, il se ferme.
+    if (moved && openTrigger && selbar.contains(openTrigger)) closeMenu();
   }
   /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un
    *  repos, ou tout de suite (`now`). Une cellule atteinte avec Tab, des rangées
    *  choisies dans la marge : une étape, pas un passage (`quiet`). */
   function askSelbar(now = false) {
+    if (stacked !== null) return;
     const at = selRange() && readSel();
     if (!at || (tabbed && tabbed === spanKey(at))) { hideSelbar(); return; }
     tabbed = "";
@@ -9249,7 +10027,7 @@
   }
   scroller.addEventListener("pointerdown", (e) => {
     // La barre de défilement ne rend pas toujours le relâchement.
-    if (e.button || cardsEl.contains(e.target as Node) || (e.target === scroller && (e.offsetX >= scroller.clientWidth || e.offsetY >= scroller.clientHeight))) return;
+    if (e.button || secondary(e) || cardsEl.contains(e.target as Node) || (e.target === scroller && (e.offsetX >= scroller.clientWidth || e.offsetY >= scroller.clientHeight))) return;
     press = { x: e.clientX, y: e.clientY, drag: false };
     hideSelbar();
   }, true);
@@ -9265,29 +10043,270 @@
     askSelbar(drag);
   };
   for (const end of ["pointerup", "pointercancel", "dragend"] as const) document.addEventListener(end, released, true);
-  const WORD_COLOR: Record<string, string> = { amber: "yellow", green: "green", blue: "cyan", red: "magenta" };
-  UI?.createSelectionActions(selbar, {
-    // Les deux gestes ouvrent la même boîte de note (variante A, 2026-11-12).
-    onAdd: openNote,
-    onAnnotate: openNote,
-    onAsk: W.__atelierPost ? () => {
-      const sel = readSel();
-      if (!sel || collapsed(sel)) return;
-      hideSelbar();
-      W.__atelierPost!({ type: "atelier-quick-ask", text: selectionText(sel), path: PATH, page: model!.paragraphs[sel.a.idx].id });
-    } : undefined,
-    onHighlight: (name: string) => {
-      const sel = readSel();
-      if (!sel || collapsed(sel)) return;
-      const word = WORD_COLOR[name] || "yellow";
-      // Même teinte déjà posée : on la retire, comme le surligneur de Word.
-      applyRun({ highlight: currentFace()?.highlight === word ? "none" : word });
-    },
-    highlightColor: "amber",
-    onMark: () => toggleRun("u"),
-    marks: ["ul"],
+  /** Pose une question à Claude sur le passage choisi, dans la petite boîte du chat. */
+  function askClaude() {
+    const sel = readSel();
+    if (!sel || collapsed(sel) || !model) return;
+    hideSelbar();
+    W.__atelierPost?.({ type: "atelier-quick-ask", text: selectionText(sel), path: PATH, page: model.paragraphs[sel.a.idx].id });
+  }
+  // La boîte de note a ses deux sorties, le commentaire et le chat (variante A, 2026-11-12).
+  tool("cpNote", () => openNote());
+  tool("cpComment", () => askComment());
+  tool("cpAsk", askClaude);
+  // ---------------------------------------------------------- clic droit
+  // Ce qu'on peut faire de ce qui est sous la main : l'objet d'abord
+  // (équation, citation, figure), puis le presse-papiers, le commentaire, la
+  // modification, le lien, le tableau. La capsule vient avec le menu, comme la
+  // mini-barre de Word : on s'en sert sans le fermer d'abord. ⇧ laisse venir
+  // le menu du système ; les champs et la marge le gardent.
+  /** Clic droit, ou Ctrl+clic sur le Mac. */
+  function secondary(e: MouseEvent) { return e.button === 2 || (MAC && e.button === 0 && e.ctrlKey); }
+  /** Le passage choisi au moment d'appuyer : sur le Mac, WebKit choisit le mot sous la main avant de dire « contextmenu ». */
+  let aimed: { sel: Sel | null } | null = null;
+  document.addEventListener("mousedown", (e) => {
+    aimed = secondary(e) ? { sel: readSel() } : null;
+    stackTurn++;
+    // Le navigateur ne déplace pas le curseur : `pickAt` le fait.
+    if (aimed && !e.shiftKey && scroller.contains(e.target as Node) && !cardsEl.contains(e.target as Node)) e.preventDefault();
+  }, true);
+  document.addEventListener("contextmenu", (e) => {
+    const t = e.target as Element, by = aimed, s = getSelection();
+    aimed = null;
+    // Hors de la page, un texte choisi (d'une bulle, d'une fiche) garde le menu du système, pour le copier.
+    if ((by && e.shiftKey) || t.closest("input, textarea, #cards") || (s && !s.isCollapsed && !paper.contains(s.anchorNode))) return;
+    e.preventDefault();
+    if (by) rightClick(t, { x: e.clientX, y: e.clientY, was: by.sel }); else menuKey();
   });
-  // Capsule du texte des bulles : les gestes vers Claude, pas la mise en forme.
+  // La touche Menu et ⇧F10. Chromium demanderait le menu lui-même, mais en faisant défiler la page.
+  document.addEventListener("keydown", (e) => {
+    if ((e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) || (document.activeElement !== paper && !fig)) return;
+    e.preventDefault();
+    if (!openMenu) menuKey();
+  });
+  /** Le menu, sans la souris : sous le curseur ou le passage, ou celui de la figure prise. */
+  function menuKey() {
+    if (!model) return;
+    const more = figCap.querySelector<HTMLElement>('[data-act="more"]');
+    if (fig && more) { figMenu(more, figMore(fig)); return; }
+    const sel = document.activeElement === paper ? readSel() : null, range = sel && rangeOf(sel);
+    if (!sel || !range) return;
+    if (!passBox(sel)?.height) reveal(range);
+    // Un objet choisi au clavier est l'enfant où commence le passage.
+    const { startContainer: n, startOffset: k } = range, at = collapsed(sel) ? null : n.childNodes[k];
+    openStack(at instanceof Element ? at : n instanceof Element ? n : n.parentElement!, sel, passBox(sel));
+  }
+  function rightClick(t: Element, { x, y, was }: { x: number; y: number; was: Sel | null }) {
+    hideBubble();
+    const f = !model || locked() ? null : figLayer.contains(t) ? fig : figAt(t);
+    if (f) {
+      if (fig?.key !== f.key || fig.index !== f.index) figSelect(f.idx, f.index);
+      figMenu({ x, y }, figMore(f));
+      return;
+    }
+    const sel = model && paper.contains(t) ? pickAt(t, x, y, was) : null;
+    if (!sel) return;
+    // La ligne cliquée reste lisible : la pile se pose dessous.
+    const hit = t.closest(".chip") || document.caretRangeFromPoint(x, y), r = hit instanceof Element ? hit.getBoundingClientRect() : hit && spotBox(hit);
+    openStack(t, sel, r && y > r.top - 4 && y < r.bottom + 4 && r.height < 80 ? new DOMRect(x, r.top, 0, r.height) : new DOMRect(x, y - 8, 0, 16));
+  }
+  /** Ce que le clic droit ajoute au menu d'une figure : la modification qui l'a posée. */
+  function figMore(f: FigSel): Item[] {
+    const more = decisions(figChip(f), null);
+    return more.length ? [...more, { label: "", sep: true }] : [];
+  }
+  /** Le menu demandé en dernier : un clic ou une touche d'ici là, et il n'est plus attendu. */
+  let stackTurn = 0;
+  function openStack(t: Element, sel: Sel, line: DOMRect | null) {
+    if (!line) return;
+    syncToolbar();
+    const turn = ++stackTurn, show = (bad: Misspelt | null) => {
+      if (turn !== stackTurn) return;
+      const items = pageItems(t, sel, bad);
+      if (items.length) showStack(line, items, !peek && (!locked() || !collapsed(sel)));
+    };
+    const asked = misspelt(sel);
+    if (asked) void asked.then(show); else show(null);
+  }
+  // L'orthographe. Sur le Mac, le menu du système, que celui-ci remplace,
+  // proposait des corrections : l'app les lui demande pour nous. Sous Linux,
+  // la vue web ne corrige pas, il n'y a rien à reprendre.
+  type SpellFound = { start: number; end: number; guesses: string[] } | null;
+  /** Un mot mal écrit : où il commence dans ce que `wordBounds` tient pour un mot (« l'ortographe »), et quoi mettre à la place. */
+  type Misspelt = { lead: number; word: string; guesses: string[] };
+  let spellId = 0, spellDone: ((found: SpellFound) => void) | null = null;
+  window.addEventListener("message", (e) => {
+    const d = e.data as { type?: string; id?: number; found?: SpellFound } | null;
+    if (e.source === parent && d?.type === "atelier-spelling-done" && d.id === spellId) spellDone?.(d.found ?? null);
+  });
+  /** Le mot sous la main est-il mal écrit ? Le menu attend la réponse, un quart
+   *  de seconde au plus ; `null` s'il n'y a pas à demander. */
+  function misspelt(sel: Sel): Promise<Misspelt | null> | null {
+    const { idx, off } = sel.a;
+    if (!MAC || parent === window || !LANE_NONCE || locked() || sel.b.idx !== idx) return null;
+    const text = virtualText(idx), [s, e] = wordBounds(text, off);
+    if (s === e || (!collapsed(sel) && (s !== off || e !== sel.b.off))) return null;
+    // Ce qui entoure le mot dit au système dans quelle langue on écrit.
+    const part = (a: number, b: number) => Array.from(text).slice(Math.max(0, a), b).join("");
+    const before = part(s - 500, s), word = part(s, e), id = ++spellId;
+    return new Promise((done) => {
+      const late = setTimeout(() => spellDone?.(null), 250);
+      spellDone = (f) => {
+        clearTimeout(late);
+        spellDone = null;
+        const [a, b] = f ? [f.start - before.length, f.end - before.length] : [0, 0];
+        done(f && a >= 0 && b > a ? { lead: cp(word.slice(0, a)), word: word.slice(a, b), guesses: f.guesses } : null);
+      };
+      parent.postMessage({ type: "atelier-spelling", nonce: LANE_NONCE, id, text: before + word + part(e, e + 200), start: before.length, end: before.length + word.length }, "*");
+    });
+  }
+  function spellItems(bad: Misspelt): Item[] {
+    return [
+      ...(bad.guesses.length ? bad.guesses.map((w) => ({ label: w, run: () => correct(bad, w) })) : [{ label: "Aucune suggestion", disabled: true }]),
+      { label: "Ajouter au dictionnaire", icon: ic("bookPlus", 14), run: () => parent.postMessage({ type: "atelier-spelling-learn", nonce: LANE_NONCE, word: bad.word }, "*") },
+    ];
+  }
+  /** Met `guess` à la place du mot, s'il est encore sous la main. */
+  function correct(bad: Misspelt, guess: string) {
+    if (waits(() => correct(bad, guess))) return;
+    const at = readSel()?.a;
+    if (!at) return;
+    const text = virtualText(at.idx), s = wordBounds(text, at.off)[0] + bad.lead, e = s + cp(bad.word);
+    if (Array.from(text).slice(s, e).join("") !== bad.word) return;
+    textEdit(at.idx, s, e, guess, true);
+    setCaret({ idx: at.idx, off: s + cp(guess) });
+  }
+  /** La figure sous la main. */
+  function figAt(t: Element): FigSel | null {
+    const chip = figChipAt(t), p = chip && paraEl(chip), idx = Number(p?.dataset.idx ?? NaN);
+    return p && model!.paragraphs[idx] ? { idx, index: figChips(p).indexOf(chip!), key: figKey(idx) } : null;
+  }
+  /** Ce sur quoi porte le menu : le passage choisi si la main est dedans, un
+   *  objet entier (équation, citation, note), sinon le curseur vient là, comme
+   *  dans Word. Où rien ne s'écrit, le mot. */
+  function pickAt(t: Element, x: number, y: number, was: Sel | null): Sel | null {
+    const line = inBlank(t) ? lineFor(x, y) : null, spot = line && AtelierDocxCaret.spot(line, x);
+    const range = document.caretRangeFromPoint(x, y), chip = t.closest<HTMLElement>(".chip[data-off]:not([data-del])"), p = chip && paraEl(chip);
+    const at = p ? { idx: Number(p.dataset.idx), off: Number(chip!.dataset.off) } : spot ? posOf(spot.node, spot.at) : range && paper.contains(range.startContainer) ? posOf(range.startContainer, range.startOffset) : null;
+    if (!at) return was;
+    let to: Sel = { a: at, b: at };
+    if (was && within(was, at, x, y)) to = was;
+    else if (p) to = { a: at, b: { idx: at.idx, off: at.off + Number(chip!.dataset.len) } };
+    else if (locked()) { const [s, e] = wordBounds(virtualText(at.idx), at.off); to = { a: { idx: at.idx, off: s }, b: { idx: at.idx, off: e } }; }
+    if (!locked() && document.activeElement !== paper) paper.focus({ preventScroll: true });
+    setCaret(to.a, collapsed(to) ? undefined : to.b);
+    return to;
+  }
+  /** La main est-elle dans le passage `sel` ? À ses deux bouts, c'est la lettre cliquée qui le dit. */
+  function within(sel: Sel, at: Pos, x: number, y: number): boolean {
+    const from = at.idx - sel.a.idx || at.off - sel.a.off, to = sel.b.idx - at.idx || sel.b.off - at.off;
+    if (collapsed(sel) || from < 0 || to < 0) return false;
+    if (from && to) return true;
+    const part = rangeOf({ a: at.idx === sel.a.idx ? sel.a : { idx: at.idx, off: 0 }, b: at.idx === sel.b.idx ? sel.b : { idx: at.idx, off: cp(virtualText(at.idx)) } });
+    return !!part && Array.from(part.getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  }
+  /** Les modifications que touche un passage ; d'un geste (figure déplacée, rangées), celle qui le mène. */
+  function changesIn({ a, b }: Sel): number[] {
+    const out = new Set<number>(), range = rangeOf({ a, b });
+    const add = (id?: number) => { if (id !== undefined && changeMap.has(id)) out.add(headOf(id)); };
+    for (let k = a.idx; k <= b.idx; k++) {
+      const from = k === a.idx ? a.off : 0, to = k === b.idx ? b.off : Infinity;
+      let o = 0;
+      for (const g of virtualSegments(k)) {
+        const n = segLen(g);
+        // Un texte barré n'a pas de longueur : au bord du passage, la page dit s'il est dedans.
+        if (g.change !== undefined && (n ? o < to && o + n > from : o > from && o < to || ((o === from || o === to) && range && passagesOf(g.change).some((el) => range.intersectsNode(el))))) add(g.change);
+        o += n;
+      }
+      if (k < b.idx) add(model!.paragraphs[k].mark_change);
+    }
+    return [...out];
+  }
+  /** Accepter ou refuser ce qui est sous la main, ou tout ce que touche le passage choisi. */
+  function decisions(t: Element | null, sel: Sel | null): Item[] {
+    if (view !== "revue") return [];
+    const some = sel && !collapsed(sel) ? changesIn(sel) : [], id = some.length > 1 ? -1 : some[0] ?? chAt(t);
+    // La barre et ses raccourcis visent la même.
+    if (navMode === "ch" && id !== curCh) { setCurCh(id); updateNav(); }
+    const ids = some.length > 1 ? some : id < 0 ? [] : [id];
+    // Entre deux versions, elle se montre ; il n'y a rien à décider.
+    if (!ids.length || peek) return [];
+    const n = ids.length, c = changeMap.get(id), w = c?.group !== undefined ? gestureOf(c) : null, all = `les ${nf(n)} modifications`;
+    return [
+      { label: n > 1 ? `Accepter ${all}` : w?.yes || "Accepter la modification", icon: ic("check", 14), key: n > 1 ? "" : "⌥⌘↩", run: () => decide(ids, "accept", n > 1 ? `${nf(n)} modifications acceptées` : w?.accepted || "Modification acceptée") },
+      { label: n > 1 ? `Refuser ${all}` : w?.no || "Refuser la modification", icon: ic("x", 14), key: n > 1 ? "" : "⌥⌘⌫", run: () => decide(ids, "reject", n > 1 ? `${nf(n)} modifications refusées` : w?.refused || "Modification refusée") },
+    ];
+  }
+  /** L'objet choisi, tel qu'il est dans la page au moment d'agir. */
+  function chipNow(kind: string, go: (el: HTMLElement) => void) {
+    if (waits(() => chipNow(kind, go))) return;
+    const at = readSel()?.a, el = at && paraNode(at.idx)?.querySelector<HTMLElement>(`:scope > .chip.${kind}[data-off="${at.off}"]:not([data-del])`);
+    if (el) go(el);
+  }
+  /** Les rangées du clic droit, par groupes. */
+  function pageItems(t: Element, sel: Sel, bad: Misspelt | null): Item[] {
+    const off = locked(), bare = collapsed(sel), { idx } = sel.a, p = model!.paragraphs[idx];
+    const link = linkAt(virtualSegments(idx), sel.a.off, sel.b.idx === idx ? sel.b.off : sel.a.off, true);
+    const cite = citeChip(t);
+    if (off && bare && !link) return [];
+    // Dans l'Original et une version d'avant, rien ne s'écrit : les rangées qui écrivent n'y sont pas.
+    const groups: Item[][] = [
+      bad ? spellItems(bad) : [],
+      off ? [] : eqChip(t) ? [{ label: "Modifier l'équation…", icon: ic("pen", 14), run: () => chipNow("eq", openEq) }]
+        : cite?.classList.contains("bibl") ? [
+          { label: "Actualiser la bibliographie", icon: ic("again", 14), run: refreshCitations },
+          { label: "Changer de style…", run: () => void citeStyleMenu(citeSpot(cite.getBoundingClientRect())) },
+        ] : cite ? [{ label: "Modifier la citation…", icon: ic("quote", 14), run: () => chipNow("cite", (el) => void openCite(el)) }] : [],
+      [
+        ...(off ? [] : [{ label: "Couper", icon: ic("cut", 14), key: "⌘X", disabled: bare, run: () => document.execCommand("cut") }]),
+        { label: "Copier", icon: ic("copy", 14), key: "⌘C", disabled: bare, run: () => document.execCommand("copy") },
+        ...(off ? [] : [
+          { label: "Coller", icon: ic("paste", 14), key: "⌘V", run: () => pasteHere(false) },
+          { label: "Coller le texte seul", key: "⇧⌘V", run: () => pasteHere(true) },
+        ]),
+      ],
+      [
+        ...(off ? [] : [{ label: "Commenter", icon: ic("msgPlus", 14), key: "⌥⌘A", disabled: !toComment(), run: askComment }]),
+        ...(W.__atelierPost && !peek ? [{ label: "Demander à Claude", icon: ic("bot", 14), disabled: bare, run: askClaude }] : []),
+      ],
+      decisions(t, sel),
+      [
+        ...(link && WEB.test(link.url) ? [{ label: "Ouvrir le lien", icon: ic("ext", 14), run: () => openLink(link.url) }] : []),
+        ...(off ? [] : [{ label: link ? "Modifier le lien…" : "Lien…", icon: ic("link", 14), key: "⌘K", run: askLink }]),
+        ...(off || !link ? [] : [{ label: "Retirer le lien", icon: ic("unlink", 14), run: unlink }]),
+        ...(off ? [] : [{ label: "Paragraphe…", icon: ic("pilcrow", 14), run: () => askPara() }]),
+        ...(off || !p.cell ? [] : [{ label: "Tableau", icon: ic("table", 14), sub: tableItems }]),
+      ],
+    ];
+    return groups.filter((g) => g.length).flatMap((g, k): Item[] => (k ? [{ label: "", sep: true }, ...g] : g));
+  }
+  /** Le menu du clic droit et, avec `bar`, la capsule au-dessus : sous la ligne `line` ; faute de place, au-dessus d'elle. */
+  function showStack(line: DOMRect, items: Item[], bar: boolean) {
+    let over: boolean | null = null;
+    const bare = !selRange(), x = line.left;
+    showMenu({ x, y: line.bottom, seat: (w, h) => {
+      if (bar && stacked === null) {
+        stacked = scroller.scrollTop;
+        selbar.classList.toggle("bare", bare);
+        selbar.classList.add("show");
+      }
+      const cap = bar ? selbar.offsetHeight + 8 : 0, all = cap + h;
+      over ??= line.bottom + 8 + all > innerHeight - 8 && line.top - 8 - all >= 8;
+      const top = Math.round(clamp(over ? line.top - 8 - all : line.bottom + 8, 8, Math.max(8, innerHeight - 8 - all)));
+      const left = Math.round(clamp(x, 8, Math.max(8, innerWidth - 8 - Math.max(w, bar ? selbar.offsetWidth : 0))));
+      selbar.style.top = `${top}px`;
+      selbar.style.left = `${left}px`;
+      return [left, top + cap];
+    } }, items, false, 260);
+  }
+  // Toute touche hors du menu en a fini avec la pile du clic droit.
+  document.addEventListener("keydown", (e) => {
+    if (openMenu || ["Shift", "Alt", "Meta", "Control", "CapsLock"].includes(e.key)) return;
+    unstack();
+    stackTurn++;
+  }, true);
+  // Capsule du texte des bulles : celle, commune, d'Atelier (PDF, LaTeX,
+  // Markdown). Les gestes vers Claude, pas la mise en forme.
   const bubbar = document.createElement("div");
   bubbar.id = "bubbar";
   document.body.appendChild(bubbar);
@@ -9520,7 +10539,7 @@
     const word = !locked();
     nbox.innerHTML = `<div class="nb-src">${ic("note", 12)}<span>¶ ${n} · « ${esc(clip(oneLine(selectionText(sel)), 90))} »</span></div>
       <textarea class="c-input" rows="2" placeholder="Ta note…" aria-label="Ta note"></textarea>
-      <div class="ac"><button class="btn q" data-act="doc"${word ? "" : " disabled"} data-tooltip="${word ? "Garder comme commentaire Word, avec ceux des relecteurs" : "Passe en vue Révision pour commenter"}">${ic("note", 14)}Annotation<kbd>⌘↵</kbd></button>
+      <div class="ac"><button class="btn q" data-act="doc"${word ? "" : " disabled"} data-tooltip="${word ? "Garder comme commentaire Word, avec ceux des relecteurs" : "Passe en vue Révision pour commenter"}">${ic("note", 14)}Annotation<kbd>${keys("⌘↵")}</kbd></button>
       <button class="btn p" data-act="chat" data-tooltip="Ajouter le passage et ta note à la boîte du chat">${ic("chat", 14)}Au chat<kbd>↵</kbd></button></div>`;
     showNbox(rect);
   }
@@ -9559,7 +10578,7 @@
     nbox.classList.remove("line");
     nbox.innerHTML = `<div class="nb-src">${ic("chat", 12)}<span>Bulle de ${esc(firstName(c.author))}${n ? ` · ¶ ${n}` : ""} · « ${esc(clip(oneLine(bub.quote), 90))} »</span></div>
       <textarea class="c-input" rows="2" placeholder="Ta note…" aria-label="Ta note"></textarea>
-      <div class="ac"><button class="btn q" data-act="doc" data-tooltip="Répondre dans ce fil en citant le passage">${ic("undo", 14)}Répondre<kbd>⌘↵</kbd></button>
+      <div class="ac"><button class="btn q" data-act="doc" data-tooltip="Répondre dans ce fil en citant le passage">${ic("undo", 14)}Répondre<kbd>${keys("⌘↵")}</kbd></button>
       <button class="btn p" data-act="chat" data-tooltip="Ajouter le passage et ta note à la boîte du chat">${ic("chat", 14)}Au chat<kbd>↵</kbd></button></div>`;
     showNbox(rect);
   }
@@ -9664,21 +10683,55 @@
   // Curseur dessiné à la place du natif : WebKit lui donne toute la hauteur
   // de ligne (1,7), Word le garde à la hauteur des lettres.
   const caret = $("caret");
-  /** Où est le curseur, et dans quel élément ; null hors de la page ou sur une sélection. */
-  function caretNow(): { r: DOMRect; el: HTMLElement } | null {
-    const s = getSelection();
-    const node = s && s.rangeCount ? s.focusNode : null;
-    if (!s || !node || !s.isCollapsed || !paper.contains(node) || document.activeElement !== paper) return null;
-    let r: DOMRect | undefined = s.getRangeAt(0).getClientRects()[0];
-    const el = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement) as HTMLElement;
-    // Paragraphe vide : sa ligne est celle de son `<br>`, après le retrait et le numéro.
-    if (!r || !r.height) r = el.querySelector(":scope > br")?.getBoundingClientRect();
-    if (!r || !r.height) {
+  const mid = (r: { top: number; bottom: number }) => (r.top + r.bottom) / 2;
+  /** Entre le bout d'une ligne et le début de la suivante, la même place : est-on en haut ? */
+  type Side = (up: DOMRect, low: DOMRect) => boolean;
+  /** Cadre du curseur à une place de la page. */
+  function caretRect(node: Node, at: number, side: Side = () => false): DOMRect {
+    const el = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement) as HTMLElement, p = paraEl(node);
+    const cs = getComputedStyle(el), size = Math.round((parseFloat(cs.fontSize) || 15) * 1.25);
+    const { up, low, fold } = p ? AtelierDocxCaret.stand(p, node, at, size) : { up: null, low: null, fold: false };
+    let r: DOMRect | null | undefined;
+    // Au pli d'une ligne, WebKit rend toujours le bas, Chromium le haut.
+    if (fold) r = up && low ? (side(up, low) ? up : low) : up || low;
+    else {
+      const range = document.createRange();
+      range.setStart(node, at);
+      r = range.getClientRects()[0];
+      if (!r?.height) r = up || low;
+    }
+    if (!r?.height) {
       const box = el.getBoundingClientRect();
-      const cs = getComputedStyle(el);
       r = new DOMRect(box.left + parseFloat(cs.paddingLeft || "0"), box.top + parseFloat(cs.paddingTop || "0"), 0, parseFloat(cs.lineHeight) || box.height);
     }
-    return { r, el };
+    const h = Math.min(r.height, size);
+    return new DOMRect(r.left, r.top + (r.height - h) / 2, 0, h);
+  }
+  /** Ce que le dernier geste dit du côté du pli, dans la page ; sans lui, on est en bas, comme Word. */
+  let gesture: Side | null = null;
+  /** Le côté choisi pour cette place : une réponse du serveur ou un zoom ne le change pas. */
+  let lean: { idx: number; off: number; up: boolean | null } | null = null;
+  /** Du côté dont la ligne est à la hauteur `y` de la page. */
+  const by = (y: number): Side => (up, low) => Math.abs(mid(up) - y) < Math.abs(mid(low) - y);
+  /** Cadre du curseur ; null hors de la page ou sur une sélection. */
+  function caretNow(): DOMRect | null {
+    const s = getSelection();
+    let node = s && s.rangeCount ? s.focusNode : null, at = s?.focusOffset || 0;
+    if (!s || !node || !s.isCollapsed || !paper.contains(node) || document.activeElement !== paper) return null;
+    const pos = posOf(node, at);
+    // Entre deux blocs, ou dans un objet : là où la frappe ira.
+    if (pos && (node instanceof Element ? node : node.parentElement!).closest(".d-p, [data-chip], .d-gap")?.matches(".d-p") !== true) {
+      const d = domOf(pos);
+      if (d) { node = d.node; at = d.offset; }
+    }
+    if (pos && (lean?.idx !== pos.idx || lean.off !== pos.off)) lean = { ...pos, up: null };
+    const r = caretRect(node, at, (up, low) => {
+      const o = paper.getBoundingClientRect(), on = (q: DOMRect) => new DOMRect(q.left - o.left, q.top - o.top, 0, q.height);
+      if (!lean) return false;
+      return lean.up ??= !!gesture?.(on(up), on(low));
+    });
+    if (lean) lean.up ??= false;
+    return r;
   }
   // La vue suit le curseur : après une frappe, une Entrée, un effacement ou
   // un collage, sa ligne reste à 40 px au moins des bords (écrite en bas de
@@ -9686,10 +10739,11 @@
   const EDGE = 40;
   let chase = false;
   function followCaret() {
+    if (ghost) return;
     if (linesFrame || stretch) { chase = true; return; }
     chase = false;
     undoReveal();
-    const r = Equation.busy ? Equation.at() : caretNow()?.r;
+    const r = Equation.busy ? Equation.at() : caretNow();
     if (!r) return;
     const host = scroller.getBoundingClientRect();
     const slip = (from: number, to: number, size: number, edge: number) => (from < edge ? from - edge : to > size - edge ? to - size + edge : 0);
@@ -9701,21 +10755,223 @@
     if (Math.abs(dx) >= 1) { scroller.scrollLeft += dx; if (still) still.x = scroller.scrollLeft; }
   }
   function placeCaret() {
-    const box = caretNow();
-    if (!box) { caret.classList.remove("on"); return; }
-    const { r, el } = box;
-    const fs = parseFloat(getComputedStyle(el).fontSize) || 15;
-    const h = Math.min(r.height, Math.round(fs * 1.25));
+    const r = caretNow();
+    if (!r) { caret.classList.remove("on"); return; }
     const host = scroller.getBoundingClientRect();
-    const at = `translate(${Math.round(r.left - host.left + scroller.scrollLeft)}px, ${Math.round(r.top + (r.height - h) / 2 - host.top + scroller.scrollTop)}px)`;
-    if (caret.classList.contains("on") && caret.style.transform === at && caret.style.height === `${h}px`) return;
-    caret.style.height = `${h}px`;
+    const at = `translate(${Math.round(r.left - host.left + scroller.scrollLeft)}px, ${Math.round(r.top - host.top + scroller.scrollTop)}px)`;
+    if (caret.classList.contains("on") && caret.style.transform === at && caret.style.height === `${r.height}px`) return;
+    caret.style.height = `${r.height}px`;
     caret.style.transform = at;
     // Relance le clignotement à chaque déplacement, comme Word.
     caret.classList.remove("on");
     void caret.offsetWidth;
     caret.classList.add("on");
   }
+
+  // ---- où la main et les flèches mettent le curseur
+  type Line = import("./docx_caret").DocxLine;
+  /** La ligne la plus proche de la hauteur `y` de l'écran. */
+  const lineAt = (all: Line[], y: number) => {
+    let k = -1, far = Infinity;
+    all.forEach((l, i) => { const d = Math.max(l.top - y, y - l.bottom, 0); if (d < far) { far = d; k = i; } });
+    return k;
+  };
+  /** La cellule d'une rangée la plus proche de la colonne `x` de l'écran. */
+  function cellNear(tr: Element, x: number): HTMLElement | null {
+    let best: HTMLElement | null = null, far = Infinity;
+    for (const td of Array.from((tr as HTMLTableRowElement).cells)) {
+      const q = td.getBoundingClientRect(), d = Math.max(q.left - x, x - q.right, 0);
+      if (q.width && d < far) { best = td; far = d; }
+    }
+    return best;
+  }
+  /** Pose le curseur sur une ligne affichée, à la colonne `x` de l'écran ; `grow` : la sélection va jusque-là. */
+  function putOn(line: Line, x: number, grow = false) {
+    const { node, at } = AtelierDocxCaret.spot(line, x), s = getSelection()!;
+    gesture = by(mid(line) - paper.getBoundingClientRect().top);
+    lean = null;
+    if (grow && paper.contains(s.anchorNode)) s.extend(node, at); else s.collapse(node, at);
+    placeCaret();
+  }
+
+  // ↑ et ↓. Laissés au navigateur, ils passaient d'une cellule à sa voisine au
+  // lieu de celle du dessous, et repartaient du mauvais côté d'un pli dès que la
+  // page avait reposé le curseur. Comme dans Word : la ligne d'à côté, sous la
+  // même colonne, et dans un tableau la cellule du dessus ou du dessous.
+  /** Colonne d'où est partie une suite de ↑ et de ↓, en px de la page, et la place où la suite en est. */
+  let goal: { x: number; at: Pos } | null = null;
+  function stepLine(way: -1 | 1): boolean {
+    const r = caretNow(), sel = readSel();
+    if (!r || !sel || stretch) return false;
+    const p = paraNode(sel.a.idx), td = p?.closest("td");
+    // Un tableau dans un tableau : au navigateur.
+    if (!p || td?.querySelector("table") || td?.parentElement!.closest("td")) return false;
+    const left = () => paper.getBoundingClientRect().left;
+    const x = goal?.at.idx === sel.a.idx && goal.at.off === sel.a.off ? goal.x : r.left - left();
+    const own = AtelierDocxCaret.lines(td || p);
+    let line: Line | undefined = own[lineAt(own, mid(r)) + way];
+    const reach = (el: HTMLElement) => {
+      attend(el);
+      const cell = el.closest("tr"), all = AtelierDocxCaret.lines(cell ? cellNear(cell, x + left()) || el : el);
+      line = way > 0 ? all[0] : all[all.length - 1];
+    };
+    let tr: Element | null | undefined = td?.parentElement, from = sel.a.idx;
+    // Les rangées que couvre une cellule fusionnée, une rangée d'intervalle ou masquée ne comptent pas.
+    for (let n = way > 0 && td ? td.rowSpan : 1; !line && tr; ) {
+      tr = way > 0 ? tr.nextElementSibling : tr.previousElementSibling;
+      if (tr && !tr.classList.contains("d-gap") && (tr as HTMLElement).offsetHeight && !--n) reach(tr as HTMLElement);
+    }
+    if (!line && td) {
+      const all = td.closest("table")!.querySelectorAll<HTMLElement>(".d-p");
+      from = Number(all[way > 0 ? all.length - 1 : 0].dataset.idx);
+    }
+    for (let k = line ? -1 : beside(from, way); !line && k >= 0; k = beside(k, way)) reach(byRank[k]);
+    // Au bout du texte, le curseur reste où il est.
+    if (line) putOn(line, x + left());
+    goal = { x, at: readSel()?.a || sel.a };
+    return true;
+  }
+  /** Curseur dans un passage barré ou un objet, après un clic ou une flèche :
+   *  le navigateur n'en sort pas. On se met au bord, du côté demandé. */
+  function leave(way: -1 | 1): boolean {
+    const s = getSelection(), n = s?.isCollapsed && paper.contains(s.focusNode) && !writes(s.focusNode) ? s.focusNode : null;
+    let el = (n instanceof HTMLElement ? n : n?.parentElement)?.closest<HTMLElement>("[data-off]");
+    if (!el || locked()) return false;
+    for (let x: Element | null = el; x && (x === el || (x as HTMLElement).dataset.del); x = way > 0 ? x.nextElementSibling : x.previousElementSibling) el = x as HTMLElement;
+    lean = null;
+    s!.collapse(el.parentNode, Array.prototype.indexOf.call(el.parentNode!.childNodes, el) + (way > 0 ? 1 : 0));
+    return true;
+  }
+  /** Le pas d'une flèche, à faire à son tour : tant qu'un geste n'a pas fini,
+   *  on ne sait pas d'où elle part. `null` : elle va à une place connue, aussitôt. */
+  function arrowTurn(e: KeyboardEvent, way: -1 | 1): (() => void) | null {
+    const mods = [e.metaKey && "meta", e.ctrlKey && "ctrl", e.altKey && "alt"].filter(Boolean).join(), grow = e.shiftKey;
+    const side: Record<string, string> = { "": "character", [MAC ? "alt" : "ctrl"]: "word", ...(MAC ? { meta: "lineboundary" } : {}) };
+    const unit = /^Arrow(Left|Right)$/.test(e.key) ? side[mods] : mods ? "" : /^Arrow/.test(e.key) ? "line" : "lineboundary";
+    if (!unit) return null;
+    return () => {
+      const sel = readSel(), was = ghost;
+      if (!sel || opened()) return;
+      // Le pas se fait dans la page : si l'on est ailleurs, elle prête sa sélection un instant.
+      ghost = null;
+      if (was) { if (fieldNow()) paper.focus({ preventScroll: true }); setCaret(sel.a, collapsed(sel) ? undefined : sel.b); }
+      attend(byRank[sel.b.idx]);
+      lean = null;
+      gesture = unit === "lineboundary" && way > 0 ? () => true : null;
+      if (unit !== "line") goal = null;
+      const done = unit === "line" ? !grow && stepLine(way) : leave(way) && !grow && unit === "character";
+      if (!done) getSelection()!.modify(grow ? "extend" : "move", way > 0 ? "forward" : "backward", unit);
+      if (was) { was.sel = readSel(); ghost = was; } else followCaret();
+    };
+  }
+  paper.addEventListener("keydown", (e) => {
+    // Sur le Mac, Début et Fin font défiler la page, sans le curseur.
+    if (e.defaultPrevented || e.isComposing || fig || (MAC && /^(Home|End)$/.test(e.key))) return;
+    const bare = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+    const way = /^(ArrowDown|ArrowRight|End)$/.test(e.key) ? 1 : /^(ArrowUp|ArrowLeft|Home)$/.test(e.key) ? -1 : 0;
+    if (!way) return;
+    const turn = (structBusy || composing) && !locked() ? arrowTurn(e, way) : null;
+    if (turn && !observe()) { e.preventDefault(); waits(turn); return; }
+    if (/^Arrow(Up|Down)$/.test(e.key)) { if (bare && stepLine(way)) { e.preventDefault(); followCaret(); } return; }
+    if (leave(way) && bare && /^Arrow/.test(e.key)) e.preventDefault();
+  });
+  window.addEventListener("keydown", (e) => {
+    // Le navigateur ne la compose plus, sans l'avoir dit : on ne l'attend pas.
+    if (composing && !e.isComposing && e.keyCode !== 229) letter(composing.text);
+    if (/^(Shift|Control|Alt|Meta)$/.test(e.key)) return;
+    if (!/^Arrow(Up|Down)$/.test(e.key)) goal = null;
+    gesture = null;
+    if (e.target !== paper) return;
+    // Fin (⌘→) va au bout de la ligne ; une page plus loin, à la même colonne.
+    if (MAC ? e.metaKey && e.key === "ArrowRight" : e.key === "End" && !e.ctrlKey) gesture = () => true;
+    else if (/^Page(Up|Down)$/.test(e.key)) {
+      const x = (caretNow()?.left ?? 0) - paper.getBoundingClientRect().left;
+      gesture = (up, low) => Math.abs(up.left - x) < Math.abs(low.left - x);
+    }
+  }, true);
+
+  // Un clic dans un blanc : au pied d'une page, entre deux feuilles, dans la
+  // marge le long d'un tableau, dans le gris autour. Le navigateur y perdait le
+  // curseur, ou le posait au bout du document (2026-12-23). Comme dans Word : la
+  // ligne la plus proche sur la même feuille, et la lettre la plus proche.
+  /** La ligne ou la rangée la plus proche de la hauteur `y` de la page, sur la même feuille ; `far` : à combien. */
+  function lineNear(y: number): { bl: Block; y: number; far: number } | null {
+    const stride = model!.page!.height * ptPx + GAP;
+    const top = clamp(Math.floor((y + GAP / 2) / stride), 0, pageCount - 1) * stride, bottom = top + stride - GAP;
+    let best: { bl: Block; y: number; far: number } | null = null;
+    const look = (bl: Block, a: number, b: number) => {
+      const far = Math.max(a - y, y - b, 0);
+      if (b > top && a < bottom && (!best || far < best.far)) best = { bl, y: (a + b) / 2, far };
+    };
+    for (let i = chunkFrom(top); i < chunks.length && chunks[i].top < bottom; i++) {
+      eachLine(chunks[i], look);
+      for (const bl of chunks[i].blocks) if (bl.row && bl.h) { const at = pageY(chunks[i], bl.at); look(bl, at, at + bl.h); }
+    }
+    return best;
+  }
+  /** Hors du texte, d'une cellule et d'un en-tête : rien que du blanc. */
+  const inBlank = (t: Element) => (t === scroller || paper.contains(t)) && !t.closest(".d-p, td, .d-zone");
+  /** La ligne affichée la plus proche d'un point de l'écran. */
+  function lineFor(x: number, y: number): Line | null {
+    if (!model?.page || stretch) return null;
+    const near = lineNear(y - paper.getBoundingClientRect().top);
+    if (!near) return null;
+    attend(near.bl.el);
+    const box = near.bl.row ? cellNear(near.bl.el, x) : near.bl.el, all = box ? AtelierDocxCaret.lines(box) : [];
+    return all[lineAt(all, near.far ? near.y + paper.getBoundingClientRect().top : y)] || null;
+  }
+  scroller.addEventListener("mousedown", (e) => {
+    const t = e.target as Element;
+    if (e.button || secondary(e) || e.defaultPrevented || !model?.page || stretch || locked() || !inBlank(t)) return;
+    // La barre de défilement, et la marge des commentaires : le curseur reste au texte.
+    if (t === scroller && (e.offsetX >= scroller.clientWidth || e.offsetY >= scroller.clientHeight)) return;
+    if (t === scroller && !document.body.classList.contains("no-margin") && e.clientX > paper.getBoundingClientRect().right) {
+      if (document.activeElement === paper) e.preventDefault();
+      return;
+    }
+    // À côté d'une ligne de texte, dans la page, le navigateur voit juste.
+    const near = lineNear(e.clientY - paper.getBoundingClientRect().top);
+    if (!near || (t !== scroller && !near.far && !near.bl.row)) return;
+    const line = lineFor(e.clientX, e.clientY);
+    if (!line) return;
+    e.preventDefault();
+    paper.focus({ preventScroll: true });
+    putOn(line, e.clientX, e.shiftKey);
+    const r = caretNow(), v = scroller.getBoundingClientRect();
+    if (r && (r.bottom < v.top || r.top > v.bottom)) followCaret();
+    const grow = (ev: MouseEvent) => {
+      if (!(ev.buttons & 1)) { stop(); return; }
+      const to = press?.drag ? lineFor(ev.clientX, ev.clientY) : null;
+      if (to) putOn(to, ev.clientX, true);
+    };
+    const stop = () => { window.removeEventListener("mousemove", grow, true); window.removeEventListener("mouseup", stop, true); };
+    window.addEventListener("mousemove", grow, true);
+    window.addEventListener("mouseup", stop, true);
+  });
+  window.addEventListener("mousedown", (e) => {
+    goal = gesture = null;
+    if (e.button || !paper.contains(e.target as Node)) return;
+    gesture = by(e.clientY - paper.getBoundingClientRect().top);
+    lean = null;
+    // De l'autre côté du même pli, la sélection ne change pas : rien ne le dirait.
+    setTimeout(placeCaret);
+  }, true);
+  // Un triple clic prend le paragraphe : le navigateur s'arrêtait à un saut de
+  // ligne, à un dessin, à un passage barré. Refait au relâchement : une main
+  // qui tremble peut avoir réduit la sélection.
+  const wholePara = (e: MouseEvent) => {
+    const p = paraEl(e.target as Node);
+    if (e.detail < 3 || e.button || e.shiftKey || e.defaultPrevented || !p || !paper.contains(p)) return;
+    const idx = Number(p.dataset.idx), take = () => {
+      const sel = readSel(), P = model?.paragraphs;
+      if (!P || !sel || getSelection()!.isCollapsed || sel.a.idx !== idx || !(sel.b.idx === idx || (sel.b.idx === idx + 1 && !sel.b.off))) return;
+      const end = beside(idx, 1) === idx + 1 && together(P[idx], P[idx + 1]) ? { idx: idx + 1, off: 0 } : { idx, off: cp(P[idx].text) };
+      if (sel.a.off || sel.b.idx !== end.idx || sel.b.off !== end.off) setCaret({ idx, off: 0 }, end);
+    };
+    if (e.type === "click") take(); else setTimeout(take);
+  };
+  paper.addEventListener("mousedown", wholePara);
+  paper.addEventListener("click", wholePara);
   // Sélection dessinée (2026-11-12) : sur la page à l'échelle, la sélection
   // native est transparente (CSS, --sel-bg) et #selpaint peint dessous les
   // rectangles des seuls nœuds texte, à la hauteur des lettres comme le
@@ -9781,12 +11037,13 @@
   paper.addEventListener("load", imageArrived, true);
   paper.addEventListener("error", imageArrived, true);
   // Les seules polices que la page charge sont celles des équations (KaTeX) :
-  // arrivées après coup, elles changent les lignes qui en portent.
-  document.fonts?.addEventListener?.("loadingdone", () => {
+  // arrivées après coup, elles changent les lignes qui en portent. WebKit ne dit
+  // jamais « loadingdone » : on attend `ready`, renouvelé à chaque chargement.
+  document.fonts?.addEventListener?.("loading", () => void document.fonts.ready.then(() => {
     let late = false;
     for (const c of chunks) if (c.el.querySelector(".katex")) { c.exact = false; c.loose = late = true; c.tries = 0; }
     if (late || !model?.page) askLines();
-  });
+  }));
   // Le bout du texte où ⌘↑, ⌘↓, Ctrl+Origine et Ctrl+Fin envoient le curseur
   // dort peut-être : on le réveille avant que le navigateur l'y mène. Lui
   // s'arrête dès que la ligne est visible, collée au bord : la vue va jusqu'au
@@ -9847,7 +11104,7 @@
   cardsEl.addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "a") draftSelSync(); });
   cardsEl.addEventListener("focusout", () => requestAnimationFrame(() => { if (!bubbleSelAt() && !bubbar.matches(":hover")) bubbar.classList.remove("show"); }));
   document.addEventListener("selectionchange", () => {
-    if (ghost?.loose) return;
+    if (sketch?.loose) return;
     // Le curseur change de morceau : ses voisins se réveillent avant que les flèches y mènent.
     const on = chunkOf(getSelection()?.focusNode);
     if (on !== caretIn) { caretIn = on; if (on) wakeNear(); }
@@ -10111,8 +11368,11 @@
   document.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && !e.altKey && e.key.toLowerCase() === "f") { e.preventDefault(); openFind(); return; }
+    // Avec ou sans Maj, sur les deux systèmes : la touche 8 n'écrit rien d'autre ici.
+    if (mod && !e.altKey && e.code === "Digit8") { e.preventDefault(); toggleSigns(); return; }
     if (e.key !== "Escape" || e.defaultPrevented) return;
-    if (bub.classList.contains("show")) hideBubble();
+    if (pop.classList.contains("show")) hidePop();
+    else if (bub.classList.contains("show")) hideBubble();
     else if (findOpen()) closeFind();
     else if (focusKey === "draft") cancelDraft();
     else if (focusKey) { focusKey = ""; renderCards(); }
@@ -10491,7 +11751,7 @@
     // Une équation mal écrite n'arrête pas : elle va dans le presse-papiers.
     if (!Equation.finish("away")) Equation.finish("away");
     await ship();
-    if (!pend.length && !inflight && !structBusy) return;
+    if (!pend.length && !inflight && !structBusy && !composing && !backlog.length) return;
     if (performance.now() > end) throw new Error("des retouches ne sont pas encore enregistrées, réessaie dans un instant");
     await new Promise((r) => setTimeout(r, 20));
     return quiet(end);

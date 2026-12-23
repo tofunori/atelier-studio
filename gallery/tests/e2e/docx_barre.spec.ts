@@ -1,5 +1,5 @@
-import {test as base, expect, type Page} from '@playwright/test';
-import {mkdtemp, writeFile} from 'node:fs/promises';
+import {test as base, expect, type Frame, type Page} from '@playwright/test';
+import {copyFile, mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
@@ -30,16 +30,19 @@ const test = base.extend<{project: Project}>({
   },
 });
 
-async function open(page: Page, project: Project, width = 1200) {
+async function openFile(page: Page, project: Project, name: string, width = 1200) {
   await page.setViewportSize({width, height: 900});
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
-  await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}`);
+  await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, name))}`);
+}
+async function open(page: Page, project: Project, width = 1200) {
+  await openFile(page, project, NAME, width);
   await expect(page.locator(`.d-p[data-idx="${BAR.long}"]`)).toBeVisible();
 }
 
 type Seg = {text: string; b?: boolean; i?: boolean; u?: boolean; color?: string; highlight?: string; size?: number; link?: string; rev?: string};
-type Para = {text: string; style?: string; align?: string; heading?: number; segments: Seg[]; num?: {label: string; bullet?: boolean}; look?: {left?: number; first?: number; right?: number; line?: number; before?: number; after?: number}};
-type Model = {page: {left: number; right: number}; paragraphs: Para[]; changes: {kind: string; author: string}[]; steps: {undo: string | null; redo: string | null}};
+type Para = {text: string; style?: string; align?: string; heading?: number; segments: Seg[]; num?: {label: string; bullet?: boolean}; look?: {left?: number; first?: number; right?: number; line?: number; line_exact?: number; before?: number; after?: number; held_after?: number; keep_next?: boolean}};
+type Model = {page: {left: number; right: number}; paragraphs: Para[]; changes: {kind: string; author: string}[]; comments: {quote: string; text: string}[]; steps: {undo: string | null; redo: string | null}};
 const disk = async (page: Page, project: Project): Promise<Model> =>
   (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(path.join(project.root, NAME))}`)).json();
 /** Dans le fichier, le morceau de `idx` qui contient `needle`. */
@@ -75,14 +78,14 @@ const look = (page: Page, idx: number, needle: string) => page.evaluate(([i, n])
   throw new Error(`introuvable : ${n}`);
 }, [idx, needle] as const);
 
-const menu = (page: Page) => page.locator('.menu.show');
+const menu = (page: Page | Frame) => page.locator('.menu.show');
 /** Ouvre le menu du bouton et y choisit une rangée ou une case. */
 async function pick(page: Page, button: string, ...names: string[]) {
   await page.click(button);
   for (const name of names) await menu(page).locator('.mi').filter({hasText: name}).or(menu(page).locator(`.mi[aria-label="${name}"]`)).first().click();
 }
 /** Où est le curseur : l'élément qui a le clavier, le paragraphe, le nombre de lettres choisies. */
-const focus = (page: Page) => page.evaluate(() => {
+const focus = (page: Page | Frame) => page.evaluate(() => {
   const s = getSelection()!, n = s.anchorNode, el = n && (n.nodeType === 3 ? n.parentElement : n as Element);
   return {on: document.activeElement?.id, idx: Number(el?.closest<HTMLElement>('.d-p')?.dataset.idx ?? -1), chars: s.toString().length};
 });
@@ -122,7 +125,7 @@ test('docx: une couleur se pose du bouton ou du menu, se voit tout de suite, et 
 test("docx: sur un passage à moitié gras, G met tout en gras, puis l'enlève", async ({page, project}) => {
   await open(page, project);
   await select(page, BAR.bold, "mesure l'albédo toutes");
-  const bold = page.locator('[data-run="b"]');
+  const bold = page.locator('#fmtbar [data-run="b"]');
   await expect(bold).toHaveAttribute('aria-pressed', 'false');
   await page.keyboard.press(`${MOD}+b`);
   await expect(bold).toHaveAttribute('aria-pressed', 'true');
@@ -214,7 +217,7 @@ test('docx: Annuler et Rétablir nomment leur geste ; éteints, ils ne prennent 
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   expect(await focus(page)).toEqual({on: 'paper', idx: BAR.bold, chars: 0});
   await select(page, BAR.bold, 'station');
-  await page.click('[data-run="i"]');
+  await page.click('#fmtbar [data-run="i"]');
   await expect(undo).toBeEnabled();
   await expect(undo).toHaveAttribute('data-tooltip', /^Annuler : mise en forme/);
   await expect(redo).toBeDisabled();
@@ -224,6 +227,37 @@ test('docx: Annuler et Rétablir nomment leur geste ; éteints, ils ne prennent 
   expect((await look(page, BAR.bold, 'station')).italic).toBe(false);
   await redo.click();
   await expect.poll(async () => (await look(page, BAR.bold, 'station')).italic).toBe(true);
+});
+
+test('docx: au survol, une icône dit son nom et son raccourci ; sous un menu ouvert, la barre se tait', async ({page, project}) => {
+  await open(page, project);
+  const tip = page.locator('.atelier-tooltip[data-open]'), name = tip.locator('.atelier-tooltip-label'), key = tip.locator('.atelier-tooltip-key');
+  const mac = process.platform === 'darwin';
+  await page.hover('#btnFind');
+  await expect(name).toHaveText('Rechercher et remplacer');
+  await expect(key).toHaveText(mac ? '⌘F' : 'Ctrl+F');
+  await page.hover('#btnMarks');
+  await expect(name).toHaveText(/^Marques de mise en forme/);
+  await expect(key).toHaveText(mac ? '⌘8' : 'Ctrl+Maj+8');
+  // Le geste à annuler change sous la souris : la bulle suit.
+  await select(page, BAR.bold, 'station');
+  await page.click('#fmtbar [data-run="i"]');
+  await page.hover('#btnUndo');
+  await expect(name).toHaveText(/^Annuler : mise en forme/);
+  await page.keyboard.type('x');
+  await expect(name).toHaveText(/^Annuler : (?!mise en forme)/);
+  // Un menu ouvert : ni son bouton ni le voisin ne posent leur bulle dessus.
+  await page.click('#ddStyle');
+  await expect(menu(page)).toHaveCount(1);
+  for (const id of ['ddFont', 'ddStyle']) {
+    await page.hover(`#${id}`);
+    await page.waitForTimeout(600);
+    await expect(tip).toHaveCount(0);
+  }
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);
+  await page.hover('#ddFont');
+  await expect(name).toHaveText('Police');
 });
 
 test('docx: les menus de la barre au clavier, et le curseur qui revient à sa place', async ({page, project}) => {
@@ -260,7 +294,7 @@ test('docx: les menus de la barre au clavier, et le curseur qui revient à sa pl
 const TOOLS: [string, string][] = [
   ['#btnUndo', 'Annuler'], ['#btnRedo', 'Rétablir'], ['#btnFind', 'Rechercher'], ['#btnComment', 'Commenter la sélection'], ['#btnTrack', 'Suivi des modifications'], ['#btnVer', 'Versions'],
   ['#ddFont', 'Police'], ['#ddSize', 'Taille'], ['#btnInk', 'Couleur du texte'], ['#btnMark', 'Surlignage'], ['#btnBullets', 'Puces'], ['#btnNumbers', 'Numéros'],
-  ['#btnOutdent', 'Diminuer le retrait'], ['#btnIndent', 'Augmenter le retrait'], ['#btnAlign', 'Alignement'], ['#btnLine', 'Interligne'], ['#btnInsert', 'Insérer'],
+  ['#btnOutdent', 'Diminuer le retrait'], ['#btnIndent', 'Augmenter le retrait'], ['#btnAlign', 'Alignement'], ['#btnLine', 'Interligne'], ['#btnInsert', 'Insérer'], ['#btnMarks', 'Marques de mise en forme'],
 ];
 test('docx: trop étroite, la barre se replie : tout tient, et « … » rend ce qui manque', async ({page, project}) => {
   await open(page, project, 1400);
@@ -347,6 +381,366 @@ test("docx: le pied mène à une page, et la frappe y reprend", async ({page, pr
   expect(box.y + box.height).toBeGreaterThan(view.y);
   expect(box.y).toBeLessThan(view.y + 200);
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+});
+
+test("docx: la capsule d'un passage a les outils de la barre, et ses menus partent de son bord", async ({page, project}) => {
+  await open(page, project);
+  const capsule = page.locator('#selbar'), shown = () => capsule.evaluate((el) => Array.from(el.querySelectorAll<HTMLElement>('button')).filter((b) => b.offsetWidth).map((b) => b.getAttribute('aria-label')!));
+  await select(page, BAR.color, 'couverts');
+  await expect(capsule).toHaveClass(/show/);
+  expect((await shown()).filter((name) => name !== 'Demander à Claude')).toEqual(['Style : Normal', 'Gras', 'Italique', 'Souligné', 'Couleur du texte', 'Choisir la couleur du texte', 'Surlignage', 'Choisir la couleur du surlignage', 'Annoter', 'Commenter']);
+  await capsule.locator('[data-run="b"]').click();
+  await expect(capsule.locator('[data-run="b"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#fmtbar [data-run="b"]')).toHaveAttribute('aria-pressed', 'true');
+  expect((await look(page, BAR.color, 'couverts')).bold).toBe(true);
+  // Le menu s'ouvre à 4 px de la capsule, sans la couvrir ; le clavier y entre et elle reste.
+  await page.click('#cpInkMenu');
+  await expect(menu(page)).toBeVisible();
+  const cap = (await capsule.boundingBox())!;
+  await expect.poll(async () => { const m = (await menu(page).boundingBox())!; return Math.round(Math.min(Math.abs(m.y - cap.y - cap.height), Math.abs(cap.y - m.y - m.height))); }).toBe(4);
+  await page.keyboard.press('ArrowDown');
+  await expect(menu(page).locator('.mi').first()).toBeFocused();
+  await page.waitForTimeout(260);
+  await expect(capsule).toHaveClass(/show/);
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);
+  await expect(capsule).toHaveClass(/show/);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
+  await pick(page, '#cpStyle', 'Titre 2');
+  await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.color].heading).toBe(2);
+  await expect(page.locator('#cpStyle')).toHaveAttribute('aria-label', 'Style : Titre 2');
+  // Un menu de la barre prend sa place ; dans l'Original, qui ne s'écrit pas, elle n'a plus que la note.
+  await page.click('#ddView');
+  await expect(capsule).not.toHaveClass(/show/);
+  await menu(page).getByRole('menuitem', {name: 'Original', exact: true}).click();
+  await select(page, BAR.two, 'niveau');
+  await expect(capsule).toHaveClass(/show/);
+  expect((await shown()).filter((name) => name !== 'Demander à Claude')).toEqual(['Annoter']);
+});
+
+test("docx: dans un volet étroit, la capsule tient sans dépasser", async ({page, project}) => {
+  await open(page, project, 420);
+  await select(page, BAR.one, 'dôme');
+  const capsule = page.locator('#selbar');
+  await expect(capsule).toHaveClass(/show/);
+  const box = (await capsule.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(8);
+  expect(box.x + box.width).toBeLessThanOrEqual(412);
+  for (const id of ['#cpStyle', '#cpInk', '#cpMark']) await expect(page.locator(id)).toBeHidden();
+  for (const name of ['Gras', 'Italique', 'Souligné', 'Annoter', 'Commenter']) await expect(capsule.locator(`[aria-label="${name}"]`)).toBeVisible();
+});
+
+/** Le milieu de `needle` dans le paragraphe `idx`, à l'écran. */
+const middle = (page: Page | Frame, idx: number, needle: string) => page.evaluate(([i, n]) => {
+  const w = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT);
+  for (let t = w.nextNode() as Text | null; t; t = w.nextNode() as Text | null) {
+    const k = t.data.indexOf(n as string);
+    if (k < 0) continue;
+    const g = document.createRange();
+    g.setStart(t, k);
+    g.setEnd(t, k + (n as string).length);
+    const r = g.getClientRects()[0];
+    return {x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), top: r.top, bottom: r.bottom};
+  }
+  throw new Error(`introuvable : ${n}`);
+}, [idx, needle] as const);
+/** Clic droit au milieu de `needle`. */
+async function rightClick(page: Page, idx: number, needle: string) {
+  const at = await middle(page, idx, needle);
+  await page.mouse.click(at.x, at.y, {button: 'right'});
+  await expect(menu(page)).toBeVisible();
+  return at;
+}
+/** Les rangées du menu ; entre crochets, celles qui sont éteintes. « Demander à Claude » dépend de l'app autour. */
+const rows = (page: Page | Frame) => menu(page).evaluate((m) => Array.from(m.children).map((x) => {
+  const label = x.querySelector('span span, span')?.textContent || '';
+  return x.classList.contains('mi-sep') ? '|' : (x as HTMLButtonElement).disabled ? `[${label}]` : label;
+}).filter((label) => !label.includes('Claude')));
+const row = (page: Page | Frame, name: string) => menu(page).locator('.mi').filter({hasText: name}).first();
+const PASTE = ['Coller', 'Coller le texte seul'];
+
+test('docx: le clic droit dans un passage le garde, et la capsule vient avec le menu', async ({page, project}) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, project);
+  const capsule = page.locator('#selbar');
+  await select(page, BAR.color, 'couverts');
+  const at = await rightClick(page, BAR.color, 'couverts');
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
+  expect(await rows(page)).toEqual(['Couper', 'Copier', ...PASTE, '|', 'Commenter', '|', 'Lien…', 'Paragraphe…']);
+  // La ligne reste lisible : la capsule 8 px dessous, le menu 8 px sous elle, du même bord.
+  const stack = async () => { const c = (await capsule.boundingBox())!, m = (await menu(page).boundingBox())!; return {left: c.x - m.x, gap: Math.round(m.y - c.y - c.height), under: Math.round(c.y - at.bottom)}; };
+  await expect.poll(stack).toEqual({left: 0, gap: 8, under: 8});
+  await row(page, 'Copier').click();
+  await expect(menu(page)).toHaveCount(0);
+  await expect(capsule).not.toHaveClass(/show/);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('couverts');
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
+  // On se sert de la capsule sans fermer le menu d'abord : il part, elle reste, avec son menu à elle.
+  await rightClick(page, BAR.color, 'couverts');
+  await capsule.locator('[data-run="i"]').click();
+  await expect(menu(page)).toHaveCount(0);
+  await expect(capsule).toHaveClass(/show/);
+  expect((await look(page, BAR.color, 'couverts')).italic).toBe(true);
+  await pick(page, '#cpStyle', 'Titre 2');
+  await expect(capsule).toHaveClass(/show/);
+  await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.color].heading).toBe(2);
+  // La première touche dans la page en a fini avec elle.
+  await page.keyboard.press('ArrowRight');
+  await expect(capsule).not.toHaveClass(/show/);
+  await rightClick(page, BAR.one, 'dôme');
+  await expect(row(page, 'Couper')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);
+  await expect(capsule).not.toHaveClass(/show/);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.one, chars: 0});
+});
+
+test('docx: le clic droit ailleurs amène le curseur, et vaut pour le mot', async ({page, project}) => {
+  await open(page, project);
+  await select(page, BAR.color, 'couverts');
+  await rightClick(page, BAR.two, 'niveau');
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.two, chars: 0});
+  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', ...PASTE, '|', 'Commenter', '|', 'Lien…', 'Paragraphe…']);
+  // Rien n'est choisi : la capsule n'a que ce qui vaut pour un mot.
+  for (const id of ['#cpNote', '#cpComment']) await expect(page.locator(id)).toBeHidden();
+  await page.locator('#selbar [data-run="b"]').click();
+  expect((await look(page, BAR.two, 'niveau')).bold).toBe(true);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.two, chars: 0});
+  await expect.poll(async () => (await piece(page, project, BAR.two, 'niveau'))?.b).toBe(true);
+  await rightClick(page, BAR.two, 'niveau');
+  await row(page, 'Commenter').click();
+  const draft = page.locator('#cards [data-key="draft"] textarea');
+  await expect(draft).toBeFocused();
+  await draft.fill('Lequel ?');
+  await page.keyboard.press(`${MOD}+Enter`);
+  await expect.poll(async () => (await disk(page, project)).comments.map((c) => [c.quote, c.text])).toEqual([['niveau', 'Lequel ?']]);
+});
+
+test('docx: le clic droit accepte une modification, ou toutes celles du passage', async ({page, project}) => {
+  await open(page, project);
+  await select(page, BAR.long, 'La neige', 2);
+  await page.keyboard.type(' belle');
+  await select(page, BAR.long, 'fraîche', 7);
+  await page.keyboard.type(' et sèche');
+  await expect.poll(async () => (await disk(page, project)).changes.length).toBe(2);
+  await rightClick(page, BAR.long, 'belle');
+  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', ...PASTE, '|', 'Commenter', '|', 'Accepter la modification', 'Refuser la modification', '|', 'Lien…', 'Paragraphe…']);
+  // La barre vise la même modification.
+  await expect(page.locator('#revMenu')).toHaveText(/1\s*\/\s*2/);
+  await page.keyboard.press('Escape');
+  await select(page, BAR.long, 'La belle neige fraîche et sèche');
+  await rightClick(page, BAR.long, 'belle');
+  await row(page, 'Refuser les 2 modifications').click();
+  await expect.poll(async () => (await disk(page, project)).changes.length).toBe(0);
+  await expect(page.locator(`.d-p[data-idx="${BAR.long}"]`)).toContainText('La neige fraîche renvoie');
+});
+
+test("docx: le clic droit sur un lien l'ouvre, le modifie ou le retire", async ({page, project}) => {
+  await open(page, project);
+  await rightClick(page, BAR.link, 'site');
+  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', ...PASTE, '|', 'Commenter', '|', 'Ouvrir le lien', 'Modifier le lien…', 'Retirer le lien', 'Paragraphe…']);
+  await row(page, 'Modifier le lien').click();
+  await expect(address(page)).toHaveValue('https://exemple.ca/releve');
+  await page.keyboard.press('Escape');
+  await rightClick(page, BAR.link, 'site');
+  await row(page, 'Retirer le lien').click();
+  await expect.poll(async () => (await piece(page, project, BAR.link, 'site'))?.link).toBeUndefined();
+  await expect(page.locator(`.d-p[data-idx="${BAR.link}"]`)).toContainText('sont sur le site du relevé et dans');
+  await rightClick(page, BAR.link, 'site');
+  expect(await rows(page)).not.toContain('Ouvrir le lien');
+});
+
+/** Met un passage dans le presse-papiers, avec sa mise en forme et sans. */
+const clip = (page: Page, html: string, text: string) => page.evaluate(([h, t]) => navigator.clipboard.write([new ClipboardItem({
+  'text/html': new Blob([h], {type: 'text/html'}), 'text/plain': new Blob([t], {type: 'text/plain'}),
+})]), [html, text] as const);
+const said = (page: Page) => page.locator('#toast.show');
+
+test('docx: le clic droit colle, avec la mise en forme ou le texte seul', async ({page, project}) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, project);
+  const text = 'neige vieille de masse $m_0$';
+  await clip(page, '<p>neige <b>vieille</b> de masse $m_0$</p>', text);
+  // À la place du passage : le gras et l'équation suivent.
+  await select(page, BAR.two, 'niveau');
+  await rightClick(page, BAR.two, 'niveau');
+  await row(page, 'Coller').click();
+  await expect(page.locator(`.d-p[data-idx="${BAR.two}"] .chip.eq`)).toBeVisible();
+  expect((await piece(page, project, BAR.two, 'vieille'))?.b).toBe(true);
+  // Le texte seul : ce qui est écrit, lettre pour lettre, du menu comme de la touche.
+  const written = async (idx: number) => (await disk(page, project)).paragraphs[idx].text;
+  await select(page, BAR.three, 'pile');
+  await rightClick(page, BAR.three, 'pile');
+  await row(page, 'Coller le texte seul').click();
+  await expect.poll(() => written(BAR.three)).toContain(text);
+  expect((await piece(page, project, BAR.three, 'vieille'))?.b).toBeFalsy();
+  await select(page, BAR.color, 'couverts');
+  await page.keyboard.press(`${MOD}+Shift+v`);
+  await expect.poll(() => written(BAR.color)).toContain(text);
+  await expect.poll(() => focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 0});
+  await clip(page, '', '');
+  await rightClick(page, BAR.one, 'dôme');
+  await row(page, 'Coller').click();
+  await expect(said(page)).toHaveText('Rien à coller ici');
+});
+
+/** Le panneau dans une page qui tient lieu de l'app : `script` y répond aux messages et range dans `asked` ce qu'il veut garder. */
+async function inApp(page: Page, project: Project, script: string): Promise<Frame> {
+  await open(page, project);
+  await page.setContent(`<body style="margin:0"><iframe id="f" name="f" style="border:0;width:1000px;height:800px"></iframe><script>window.asked = [];${script}</script></body>`);
+  await page.locator('#f').evaluate((f: HTMLIFrameElement, url) => { f.src = url; }, `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}#atelier_nonce=essai`);
+  await expect(page.frameLocator('#f').locator(`.d-p[data-idx="${BAR.long}"]`)).toBeVisible();
+  return page.frame('f')!;
+}
+const asked = (page: Page) => page.evaluate(() => (window as unknown as {asked: unknown[]}).asked);
+
+test("docx: dans l'app, « Coller » passe par elle, et dit s'il ne vient rien", async ({page, project}) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const inside = await inApp(page, project, "addEventListener('message', (e) => { if (e.data?.type === 'atelier-paste') window.asked.push(e.data); });");
+  await clip(page, '<p>masse $m_0$</p>', 'masse $m_0$');
+  const para = (idx: number) => inside.locator(`.d-p[data-idx="${idx}"]`);
+  const choose = async (idx: number, name: string) => {
+    await para(idx).click({button: 'right'});
+    await row(inside, name).click();
+  };
+  await choose(BAR.two, 'Coller le texte seul');
+  await expect.poll(() => asked(page)).toEqual([{type: 'atelier-paste', nonce: 'essai'}]);
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('f');
+  // L'app fait coller le système : ici, la touche. La rangée choisie décide de ce qu'on en garde.
+  await page.keyboard.press(`${MOD}+v`);
+  await expect(para(BAR.two)).toContainText('masse $m_0$');
+  await para(BAR.three).click();
+  await page.keyboard.press(`${MOD}+v`);
+  await expect(para(BAR.three).locator('.chip.eq')).toBeVisible();
+  await choose(BAR.one, 'Coller');
+  await expect(inside.locator('#toast.show')).toHaveText('Rien à coller ici');
+});
+
+test('docx: sur le Mac, le clic droit offre les corrections du système', async ({page, project}) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', {get: () => 'MacIntel'}));
+  const inside = await inApp(page, project, `
+    const bad = {albédo: ['albedo', 'albédos'], dôme: []};
+    addEventListener('message', (e) => {
+      const d = e.data;
+      if (d?.type === 'atelier-spelling-learn') window.asked.push(d);
+      if (d?.type !== 'atelier-spelling' || window.mute) return;
+      const at = Object.keys(bad).find((w) => d.text.slice(d.start, d.end).endsWith(w));
+      e.source.postMessage({type: 'atelier-spelling-done', id: d.id, found: at ? {start: d.end - at.length, end: d.end, guesses: bad[at]} : null}, '*');
+    });`);
+  const press = async (idx: number, needle: string) => { const at = await middle(inside, idx, needle); await page.mouse.click(at.x, at.y, {button: 'right'}); };
+  // « l'albédo » : seul « albédo » est à corriger, et il reste en gras.
+  await press(BAR.bold, 'albédo');
+  await expect(menu(inside)).toBeVisible();
+  expect((await rows(inside)).slice(0, 5)).toEqual(['albedo', 'albédos', 'Ajouter au dictionnaire', '|', '[Couper]']);
+  await row(inside, 'albédos').click();
+  await expect.poll(async () => (await piece(page, project, BAR.bold, 'albédos'))?.b).toBe(true);
+  expect((await disk(page, project)).paragraphs[BAR.bold].text).toContain("l'albédos toutes");
+  await page.keyboard.type('!');
+  await expect(inside.locator(`.d-p[data-idx="${BAR.bold}"]`)).toContainText('albédos! toutes');
+  // Rien à proposer : le menu le dit, et le mot peut entrer au dictionnaire.
+  await press(BAR.one, 'dôme');
+  await expect(menu(inside)).toBeVisible();
+  expect((await rows(inside)).slice(0, 3)).toEqual(['[Aucune suggestion]', 'Ajouter au dictionnaire', '|']);
+  await row(inside, 'Ajouter au dictionnaire').click();
+  await expect.poll(() => asked(page)).toEqual([{type: 'atelier-spelling-learn', nonce: 'essai', word: 'dôme'}]);
+  // Un mot juste, ou une app qui ne répond pas : le menu ordinaire.
+  await press(BAR.two, 'niveau');
+  await expect(menu(inside)).toBeVisible();
+  expect((await rows(inside))[0]).toBe('[Couper]');
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { (window as unknown as {mute: boolean}).mute = true; });
+  await press(BAR.one, 'dôme');
+  await expect(menu(inside)).toBeVisible();
+  expect((await rows(inside))[0]).toBe('[Couper]');
+  await page.keyboard.press('Escape');
+  // Un clic pendant l'attente : le menu demandé avant lui ne vient plus.
+  await press(BAR.one, 'dôme');
+  const at = await middle(inside, BAR.three, 'pile');
+  await page.mouse.click(at.x, at.y);
+  await page.waitForTimeout(400);
+  await expect(menu(inside)).toHaveCount(0);
+});
+
+test("docx: le clic droit sur un objet le choisit et l'offre en premier", async ({page, project}) => {
+  await copyFile(path.join(import.meta.dirname, 'fixtures', 'christophe.docx'), path.join(project.root, 'Objets.docx'));
+  await openFile(page, project, 'Objets.docx');
+  for (const [css, first] of [['.chip.eq', "Modifier l'équation…"], ['.chip.cite', 'Modifier la citation…']] as const) {
+    await page.locator(`#paper ${css}`).first().click({button: 'right'});
+    await expect(menu(page)).toBeVisible();
+    expect((await rows(page)).slice(0, 4)).toEqual([first, '|', 'Couper', 'Copier']);
+    expect((await focus(page)).chars).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+  }
+  await page.locator('#paper .chip.eq').first().click({button: 'right'});
+  await row(page, "Modifier l'équation").click();
+  await expect(page.locator('.eqcard.show')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('#paper .chip.fig img').first().click({button: 'right'});
+  await expect(row(page, 'Texte de remplacement')).toBeVisible();
+  await expect(page.locator('#figui')).toHaveClass(/on/);
+  await expect(page.locator('#selbar')).not.toHaveClass(/show/);
+  await page.keyboard.press('Escape');
+  await page.locator('#paper td .d-p').first().click({button: 'right'});
+  await row(page, 'Tableau').click();
+  await expect(row(page, 'Ligne au-dessous')).toBeVisible();
+  // Un double clic sur « Tableau » ne vaut pas un clic sur la rangée qui prend sa place.
+  await page.keyboard.press('Escape');
+  await page.locator('#paper td .d-p').first().click({button: 'right'});
+  const tall = await page.locator('#paper table tr').count();
+  await row(page, 'Tableau').dblclick();
+  await expect(menu(page)).toBeVisible();
+  await expect(page.locator('#paper table tr')).toHaveCount(tall);
+});
+
+test("docx: au bord de la fenêtre, le menu et sa capsule restent en vue et laissent lire la ligne", async ({page, project}) => {
+  await open(page, project);
+  await page.setViewportSize({width: 1200, height: 560});
+  await page.locator('#scroll').evaluate((el) => { el.scrollTop = 0; });
+  const view = (await page.locator('#scroll').boundingBox())!;
+  // La dernière ligne en vue, près du bord droit de la page.
+  const spot = await page.evaluate((bottom) => {
+    for (let y = bottom - 12; y > 0; y -= 4) {
+      const g = document.caretRangeFromPoint(500, y), r = g?.getClientRects()[0];
+      if (r && y > r.top + 4 && y < r.bottom - 4 && g!.startContainer.nodeType === 3) return {y, top: r.top};
+    }
+    throw new Error('aucune ligne');
+  }, view.y + view.height);
+  await page.mouse.click(500, spot.y, {button: 'right'});
+  await expect(menu(page)).toBeVisible();
+  const under = async () => { const m = (await menu(page).boundingBox())!, c = (await page.locator('#selbar').boundingBox())!; return {line: Math.round(spot.top - m.y - m.height), gap: Math.round(m.y - c.y - c.height), high: c.y >= 8}; };
+  await expect.poll(under).toEqual({line: 8, gap: 8, high: true});
+  // La page défile : le menu ne la suit pas, il se ferme.
+  await page.mouse.move(500, 200);
+  await page.mouse.wheel(0, 120);
+  await expect(menu(page)).toHaveCount(0);
+  await expect(page.locator('#selbar')).not.toHaveClass(/show/);
+});
+
+test("docx: la touche Menu ouvre le clic droit sans faire défiler ; dans l'Original, il ne fait que copier", async ({page, project}) => {
+  await open(page, project);
+  const scroll = () => page.locator('#scroll').evaluate((el) => el.scrollTop);
+  await select(page, BAR.color, 'couverts');
+  const before = await scroll();
+  for (const key of ['ContextMenu', 'Shift+F10']) {
+    await page.keyboard.press(key);
+    await expect(row(page, 'Couper')).toBeFocused();
+    expect(await scroll()).toBe(before);
+    await page.keyboard.press('Escape');
+    await expect(menu(page)).toHaveCount(0);
+    expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
+  }
+  await pick(page, '#ddView', 'Original');
+  await page.evaluate(() => getSelection()!.removeAllRanges());
+  await rightClick(page, BAR.two, 'niveau');
+  expect(await rows(page)).toContain('Copier');
+  for (const name of ['Couper', ...PASTE, 'Commenter', 'Lien…', 'Paragraphe…']) expect(await rows(page)).not.toContain(name);
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe('niveau');
+  // Sur la barre, le navigateur n'a pas de menu à lui ; dans un champ, si.
+  const native = (css: string) => page.locator(css).evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true})));
+  expect(await native('#fmtbar')).toBe(false);
+  await page.keyboard.press('Escape');
+  await page.click('#btnFind');
+  expect(await native('#fQ')).toBe(true);
 });
 
 test("docx: le pied compte les mots choisis, et ceux du document", async ({page, project}) => {
@@ -525,6 +919,156 @@ const links = (page: Page, idx: number) => page.evaluate((i) => {
   }
   return out;
 }, idx);
+
+/** La fenêtre « Paragraphe » ; ce que disent ses champs, ses choix et ses cases (« ? » : les paragraphes en diffèrent). */
+const paraWin = (page: Page) => page.locator('.pop.show[aria-label="Paragraphe"]');
+const form = (page: Page) => paraWin(page).evaluate((w) => Object.fromEntries([
+  ...Array.from(w.querySelectorAll<HTMLInputElement>('input'), (i) => [i.dataset.f, i.type !== 'checkbox' ? i.value : i.indeterminate ? '?' : i.checked ? '✓' : '']),
+  ...Array.from(w.querySelectorAll<HTMLElement>('.p-seg'), (g) => [g.dataset.f, g.querySelector('[aria-checked="true"]')?.textContent || '?']),
+]));
+
+test("docx: la fenêtre « Paragraphe » dit les réglages, et n'écrit que ce qu'on y change", async ({page, project}) => {
+  await open(page, project);
+  const sent: {op: string; props?: Record<string, number | boolean>; ops?: {props: Record<string, number | boolean>}[]}[] = [];
+  page.on('request', (r) => { if (r.url().endsWith('/docx/op')) sent.push(r.postDataJSON().op); });
+  await select(page, BAR.color, 'écartés', 3);
+  await pick(page, '#btnLine', 'Paragraphe…');
+  expect(await form(page)).toEqual({
+    left: '0 cm', right: '0 cm', kind: 'Aucun', by: '', before: '0 pt', after: '6 pt', rule: 'Multiple', gap: '1',
+    contextual: '', keep_next: '', keep_lines: '', page_break_before: '', widow: '✓',
+  });
+  // Le paragraphe reste teinté pendant que la fenêtre a le clavier.
+  expect(await page.evaluate(() => CSS.highlights.has('docx-held'))).toBe(true);
+  // Suspendu : une valeur d'usage, qu'on remplace en tapant ; Entrée applique.
+  await paraWin(page).getByRole('radio', {name: 'Suspendu'}).click();
+  await expect(paraWin(page).locator('[data-f="by"]')).toBeFocused();
+  expect((await form(page)).by).toBe('1,25 cm');
+  await page.keyboard.type('1');
+  await page.keyboard.press('Enter');
+  await expect(paraWin(page)).toHaveCount(0);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 0});
+  // Comme dans Word : la première ligne reste au bord, la suite rentre.
+  await expect.poll(async () => Math.round((await disk(page, project)).paragraphs[BAR.color].look!.left! / CM * 100)).toBe(100);
+  expect(sent).toHaveLength(1);
+  expect(Object.keys(sent[0].props!).sort()).toEqual(['first', 'left']);
+  expect(sent[0].props!.first).toBeCloseTo(-CM, 3);
+  // La frappe reprend où était le curseur.
+  await page.keyboard.type('X');
+  await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.color].text).toContain('écaXrtés');
+  await page.click('#btnLine');
+  await row(page, 'Paragraphe…').click();
+  expect(await form(page)).toMatchObject({left: '0 cm', kind: 'Suspendu', by: '1 cm'});
+  // Rien de changé : « Appliquer » referme sans rien envoyer.
+  const before = sent.length;
+  await paraWin(page).getByRole('button', {name: 'Appliquer'}).click();
+  await expect(paraWin(page)).toHaveCount(0);
+  expect(await focus(page)).toMatchObject({on: 'paper', idx: BAR.color});
+  expect(sent).toHaveLength(before);
+});
+
+test('docx: la fenêtre « Paragraphe » laisse à chacun ce qui diffère, et tout se défait d\'un coup', async ({page, project}) => {
+  await open(page, project);
+  const several = () => page.evaluate(([a, b]) => {
+    const at = (i: number) => document.querySelector(`.d-p[data-idx="${i}"]`)!;
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.setBaseAndExtent(at(a), 0, at(b), at(b).childNodes.length);
+  }, [BAR.one, BAR.between]);
+  await several();
+  const chosen = await focus(page);
+  await pick(page, '#btnLine', 'Paragraphe…');
+  // Deux rangées de liste et un paragraphe ordinaire.
+  expect(await form(page)).toMatchObject({left: '', right: '0 cm', kind: '?', by: '', before: '0 pt', after: '6 pt', rule: 'Multiple', gap: '1', contextual: '?', keep_next: ''});
+  await paraWin(page).locator('[data-f="after"]').fill('12');
+  await paraWin(page).getByText('Garder avec le paragraphe suivant').click();
+  await paraWin(page).getByRole('button', {name: 'Appliquer'}).click();
+  await expect(paraWin(page)).toHaveCount(0);
+  expect(await focus(page)).toEqual(chosen);
+  const three = async () => (await disk(page, project)).paragraphs.slice(BAR.one, BAR.between + 1).map(({look: l}) => [l!.held_after ?? l!.after, !!l!.keep_next, l!.left ?? 0, l!.first ?? 0]);
+  await expect.poll(three).toEqual([[12, true, 36, -18], [12, true, 36, -18], [12, true, 0, 0]]);
+  await page.click('#btnUndo');
+  await expect.poll(three).toEqual([[6, false, 36, -18], [6, false, 36, -18], [6, false, 0, 0]]);
+  // Interlignes de types différents : un nombre tapé vaut pour tous, en lignes.
+  const gap = async (text: string) => {
+    await pick(page, '#btnLine', 'Paragraphe…');
+    const had = await form(page);
+    await paraWin(page).locator('[data-f="gap"]').fill(text);
+    await page.keyboard.press('Enter');
+    await expect(paraWin(page)).toHaveCount(0);
+    return [had.rule, had.gap];
+  };
+  const lines = async () => (await disk(page, project)).paragraphs.slice(BAR.one, BAR.between + 1).map(({look: l}) => [l!.line, l!.line_exact]);
+  await select(page, BAR.two, 'niveau');
+  expect(await gap('14 pt')).toEqual(['Multiple', '1']);
+  await expect.poll(async () => (await lines())[1]).toEqual([undefined, 14]);
+  await several();
+  expect(await gap('1,5')).toEqual(['?', '']);
+  await expect.poll(lines).toEqual([[1.5, undefined], [1.5, undefined], [1.5, undefined]]);
+});
+
+test('docx: la fenêtre « Paragraphe » au clavier : pas, choix, valeur illisible, Échap', async ({page, project}) => {
+  await open(page, project);
+  let sent = 0;
+  page.on('request', (r) => { if (r.url().endsWith('/docx/op')) sent += 1; });
+  await rightClick(page, BAR.color, 'écartés');
+  await row(page, 'Paragraphe…').click();
+  const win = paraWin(page), field = (key: string) => win.locator(`[data-f="${key}"]`);
+  await expect(field('left')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  expect((await form(page)).left).toBe('0,5 cm');
+  // Tab passe par chaque réglage, une seule fois par choix ; les flèches y choisissent.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(win.getByRole('radio', {name: 'Aucun'})).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(win.getByRole('radio', {name: 'Retrait'})).toBeFocused();
+  expect(await form(page)).toMatchObject({kind: 'Retrait', by: '1,25 cm'});
+  await page.keyboard.press('Tab');
+  // Négatif, le retrait de la première ligne devient suspendu.
+  await page.keyboard.type('-0,5');
+  await page.keyboard.press('Tab');
+  expect(await form(page)).toMatchObject({kind: 'Suspendu', by: '0,5 cm'});
+  await expect(field('before')).toBeFocused();
+  // Des points dans un interligne multiple : c'est un interligne exact.
+  await field('gap').fill('14 pt');
+  await page.keyboard.press('Tab');
+  expect(await form(page)).toMatchObject({rule: 'Exact', gap: '14 pt'});
+  await win.getByRole('radio', {name: 'Multiple'}).click();
+  expect(await form(page)).toMatchObject({rule: 'Multiple', gap: '1'});
+  // Illisible ou hors de ce que Word accepte, la fenêtre reste, le champ à reprendre ; rien ne part.
+  for (const [key, text] of [['after', 'beaucoup'], ['after', '-3'], ['left', '90 cm'], ['gap', '0']]) {
+    await field(key).fill(text);
+    await page.keyboard.press('Enter');
+    await expect(field(key)).toBeFocused();
+    await expect(field(key)).toHaveAttribute('aria-invalid', 'true');
+    await field(key).fill('');
+  }
+  await page.keyboard.press('Escape');
+  await expect(win).toHaveCount(0);
+  expect(await focus(page)).toMatchObject({on: 'paper', idx: BAR.color});
+  expect(sent).toBe(0);
+  // Un double-clic sur un repère de la règle y mène aussi.
+  await page.locator('.rl-h.left').dblclick();
+  await expect(win).toBeVisible();
+  await page.keyboard.press('Escape');
+  // Dans un volet étroit, par « … », elle tient sans dépasser.
+  await page.setViewportSize({width: 400, height: 900});
+  await expect(page.locator('#btnLine')).toBeHidden();
+  await pick(page, '#btnOver', 'Interligne', 'Paragraphe…');
+  await expect.poll(async () => { const b = (await win.boundingBox())!; return [b.x >= 8, b.x + b.width <= 392]; }).toEqual([true, true]);
+});
+
+test("docx: dans une liste, un espace demandé après une rangée se voit", async ({page, project}) => {
+  await open(page, project);
+  const after = async () => (await disk(page, project)).paragraphs[BAR.one].look!.after;
+  // Le style des listes de Word retient l'espace entre leurs rangées.
+  expect(await after()).toBe(0);
+  await select(page, BAR.one, 'dôme', 2);
+  await pick(page, '#btnLine', "Ajouter un espace après le paragraphe");
+  await expect.poll(after).toBe(8);
+  await page.click('#btnLine');
+  await expect(row(page, "Supprimer l'espace après le paragraphe")).toBeVisible();
+});
 
 test("docx: ⌘K pose un lien, le change et le retire ; la page reprend le clavier où il était", async ({page, project}) => {
   await open(page, project);

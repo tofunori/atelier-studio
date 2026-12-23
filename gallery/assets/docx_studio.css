@@ -91,7 +91,7 @@ button:focus-visible,[role="button"]:focus-visible,[contenteditable]:focus-visib
 #inkWell{position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}
 /* La couleur que pose le bouton, sous son dessin. */
 .tint{position:absolute;left:0;right:0;bottom:-3px;height:3px;border-radius:999px;background:color-mix(in srgb,var(--c) 70%,var(--text-muted))}
-#btnInk .ic svg{transform:translateY(-1px)}
+:is(#btnInk,#cpInk) .ic svg{transform:translateY(-1px)}
 /* Navigation des suivis : ⌃ compteur ⌄, puis refuser / accepter. */
 .cnt{height:28px;min-width:52px;margin:0 -2px;padding:0 4px;text-align:center;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;flex-shrink:0;transition:background-color 120ms ease-out,color 120ms ease-out}
 .cnt b{font-weight:500;color:var(--text-primary)}
@@ -179,8 +179,8 @@ body:not(.no-ruler) :is(#cards,.tri){top:12px}
 .rl.mixed .rl-h{opacity:.45}
 .rl.bare :is(.rl-h,.rl-m),.rl.in-cell .rl-m{display:none}
 /* Pendant le geste : un filet sur la page, et la mesure. */
-.rl-veil{position:fixed;inset:0;z-index:var(--z-popover,120);cursor:ew-resize;opacity:0;visibility:hidden;transition:opacity 120ms ease-out,visibility 0s linear 120ms}
-.rl-veil.show{opacity:1;visibility:visible;transition:opacity 120ms ease-out}
+.rl-veil{position:fixed;inset:0;z-index:var(--z-popover,120);cursor:ew-resize;opacity:0;visibility:hidden;pointer-events:none;transition:opacity 120ms ease-out,visibility 0s linear 120ms}
+.rl-veil.show{opacity:1;visibility:visible;pointer-events:auto;transition:opacity 120ms ease-out}
 .rl-line{position:absolute;left:0;width:1px;background:var(--text-muted)}
 .rl-tip{position:absolute;left:8px;top:8px;display:flex;gap:8px;padding:4px 8px;border-radius:6px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font-size:11px;color:var(--text-muted);white-space:nowrap}
 .rl-tip b{font-weight:500;color:var(--text-primary);font-variant-numeric:tabular-nums}
@@ -236,7 +236,8 @@ body.no-side .side{display:none}
 
 /* ---- page ---- */
 /* Le texte garde sa place par le code (docx_studio.ts, holdPlace), pas par l'ancrage du navigateur : deux mécanismes se corrigeraient l'un l'autre. */
-#scroll{position:relative;flex:1 1 auto;min-width:0;overflow:auto;overflow-anchor:none;padding:24px calc(var(--lane,312px) + 48px) 72px 24px;background:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--scroll-track:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset))}
+/* La barre de défilement a toujours sa place : venue après la première mesure, elle refaisait la mise en page à chaque ouverture (scrollbar-gutter ne la réserve pas dans WebKit quand la barre a son propre style). */
+#scroll{position:relative;flex:1 1 auto;min-width:0;overflow:auto scroll;overflow-anchor:none;padding:24px calc(var(--lane,312px) + 48px) 72px 24px;background:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--scroll-track:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset))}
 #paper{position:relative;max-width:760px;min-height:calc(100% - 24px);margin:0 auto;padding:48px 64px;border-radius:6px;background:var(--surface-raised,var(--card));color:var(--text-primary);box-shadow:var(--lift);font:400 15px/1.7 'Times New Roman',Georgia,'Iowan Old Style',serif;outline:none;caret-color:transparent;word-wrap:break-word}
 /* Curseur dessiné : fin, couleur de l'encre, à la hauteur des lettres (le curseur natif de WebKit prend toute la hauteur de ligne). */
 /* Page à l'échelle du document (format, marges, styles de Word) : --pt = un point. */
@@ -256,6 +257,11 @@ body.blanche #sheets .sheet{background:var(--doc-paper);color:var(--doc-ink)}
 #sheets .d-p{position:relative;white-space:pre-wrap;min-height:0}
 #paper.pg .d-gap{display:inline-block;width:100%;vertical-align:top;pointer-events:none;user-select:none;-webkit-user-select:none}
 #paper.pg div.d-gap{display:block}
+#paper.pg tr.d-gap{display:table-row}
+/* Paragraphe coupé en deux feuilles : la dernière ligne de la première grandit, rien ne s'intercale dans le texte (docx_studio.ts, strutSpot). L'étai est vide : ni signe, ni boîte où poser le curseur, seulement un interligne plus grand de `--h`, descendu de moitié pour ne pousser que vers le bas (2 px de jeu en haut : WebKit arrondit les interlignes). `--m` : le reste à descendre, `--up` : le texte à remonter ou à descendre d'autant (voir prop). */
+#paper.pg .d-gap.d-strut{display:inline;width:auto;line-height:calc(1lh + var(--h) - 2px);vertical-align:calc(var(--h) / -2 - 1px - var(--m,0px));user-select:auto;-webkit-user-select:auto}
+#paper.pg .d-strut.d-up::after{content:"";line-height:0;vertical-align:calc(var(--h) / 2 + var(--m,0px) + var(--up))}
+#paper .d-held{position:relative}
 body.blanche :is(#paper,#sheets) .d-p.ink{color:var(--ink)}
 /* Un passage, retouché à même le texte ou par son style de caractère. */
 .d-nb{font-weight:normal}
@@ -270,6 +276,13 @@ body.v-revue :is(#paper,#sheets) .ins:is(.d-ink:not(.d-vif),.d-auto){color:var(-
 body.v-revue :is(#paper,#sheets) .del:is(.d-ink,.d-auto){color:color-mix(in srgb,var(--rev-color) 58%,var(--paper-bg))}
 /* En-tête d'un tableau, répété en haut des feuilles qu'il traverse. */
 #sheets .d-head{position:absolute;top:var(--mt,0);left:var(--ml,0);right:var(--mr,0)}
+/* Marques de mise en forme (docx_marks.ts) : au-dessus du texte, sans y toucher. */
+#marks{position:absolute;left:0;top:0;width:0;height:0;z-index:1;pointer-events:none;color:var(--text-muted);opacity:0;transition:opacity 120ms ease-out}
+body.signs #marks{opacity:1}
+body.blanche #marks{color:var(--doc-ink-muted)}
+#marks svg{position:absolute;left:0;width:1px;height:1px;overflow:visible}
+#marks path{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
+#marks text{fill:currentColor;font-family:var(--ui-font)}
 #lnums{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;user-select:none;-webkit-user-select:none;color:var(--text-muted);font-family:"Times New Roman",serif}
 body.blanche #lnums{color:var(--doc-ink)}
 #lnums span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}
@@ -291,7 +304,7 @@ body.blanche #caret{background:var(--doc-ink)}
 @keyframes caret-blink{50%{opacity:0}}
 body.blanche #paper{background:var(--doc-paper);color:var(--doc-ink);--text-primary:var(--doc-ink);--text-muted:var(--doc-ink-muted);--text-secondary:var(--doc-ink-muted)}
 /* Panneau redimensionné ou zoom : la page et ses calques s’étirent au compositeur (docx_studio.ts, stretchTo) ; ce qui n’est pas dans la page (curseur, trait de rappel, cadre de figure, numéros du chat) attend la fin du geste. */
-body.stretching #paper,body.stretching #sheets,body.stretching #lnums,body.stretching #selpaint{will-change:transform}
+body.stretching :is(#paper,#sheets,#lnums,#marks,#selpaint){will-change:transform}
 body.stretching :is(#caret,#leader,#figui,#carry,#tableui,#chatnums,#selbar){visibility:hidden}
 body.ghosting :is(#caret,#selpaint,#selbar,#figui,#tableui){visibility:hidden}
 body.fig-drag :is(#figui,#selbar){visibility:hidden}
@@ -303,8 +316,8 @@ body.fig-drag :is(#figui,#selbar){visibility:hidden}
 .d-p.h3{font-size:15px;font-weight:600;line-height:1.3;margin:16px 0 8px}
 .d-p.a-center{text-align:center}.d-p.a-right{text-align:right}.d-p.a-both{text-align:justify}
 /* Traits et fonds s'arrêtent au bord du texte (docx_studio.ts, renderPara) : le blanc où la ligne se coupe pend dans la marge. L'italique y déborde un peu, de lui-même. */
-#paper .d-trim{clip-path:inset(-9999px calc(var(--pr,0px) - 1px) -9999px -9999px)}
-#paper .d-trim.d-lean{clip-path:inset(-9999px calc(var(--pr,0px) - .15em) -9999px -9999px)}
+#paper .d-trim{--edge:calc(100% - var(--pr,0px) + 1px);clip-path:polygon(-9999px -9999px,var(--edge) -9999px,var(--edge) calc(100% + 9999px),-9999px calc(100% + 9999px))}
+#paper .d-trim.d-lean{--edge:calc(100% - var(--pr,0px) + .15em)}
 /* Numéros et puces, devant le texte et hors du texte (docx_studio.ts, dressNum) : une case de `--nw`, jusqu'où commence le texte. Hauteur nulle : la ligne garde l'interligne du paragraphe. */
 .d-num::before{content:attr(data-num);display:inline-block;width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
 body.v-final .d-num[data-read]::before{content:attr(data-read);width:var(--nw-read);margin-left:var(--nx-read,0)}
@@ -652,7 +665,7 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 
 /* ---- menus (modèle commun d'Atelier : sans bordure, ombre douce) ---- */
 /* En sombre, un fond de contrôle plein se confond avec une surface élevée : filets et fonds y sont translucides, comme sur la barre. */
-.menu,.pop,.find{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
+.menu,.pop,.find,#selbar{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill)}
 .menu{position:fixed;z-index:var(--z-popover,120);min-width:180px;max-height:60vh;overflow:auto;padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);opacity:0;transform:translateY(-4px);transition:opacity 120ms ease-out,transform 120ms ease-out;pointer-events:none}
 .menu.show{opacity:1;transform:none;pointer-events:auto}
 .mi{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;font-size:12px;font-weight:400;color:var(--text-primary);text-align:left;cursor:pointer;white-space:nowrap}
@@ -721,9 +734,18 @@ body.blanche .mi-row.tb-b{--auto:var(--doc-ink)}
 /* ---- surfaces élevées : bulle, recherche, signature, toast ---- */
 #selbar,#bubbar{position:fixed;z-index:var(--z-popover,120)}
 #selbar:not(.show),#bubbar:not(.show){display:none}
+/* La capsule d'un passage : les outils de la barre, sur la surface d'un menu. */
+#selbar{display:flex;align-items:center;gap:2px;height:36px;padding:0 4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);white-space:nowrap;animation:atelier-pop-in 120ms ease-out}
+#selbar .cp-g{display:flex;gap:2px}
+#selbar .dd{padding:0 6px 0 8px}
+#cpStyle>span{max-width:112px}
+#selbar button:focus-visible{outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
+/* L'Original ne s'écrit pas ; un curseur seul n'a rien à annoter. */
+body.v-original #selbar :is(.cp-f,#cpComment),#selbar.bare .cp-p{display:none}
+@media (max-width:439px){#selbar .cp-w{display:none}}
 .d-note-editor{position:fixed;z-index:var(--z-popover,120)}
 .d-note-editor:not(.show){display:none}
-.pop{position:fixed;z-index:var(--z-popover,120);width:300px;padding:12px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);visibility:hidden;opacity:0;transform:translateY(4px);pointer-events:none;transition:opacity 120ms ease-out,transform 120ms ease-out,visibility 0s linear 120ms}
+.pop{position:fixed;z-index:var(--z-popover,120);width:300px;max-width:calc(100vw - 16px);padding:12px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);visibility:hidden;opacity:0;transform:translateY(4px);pointer-events:none;transition:opacity 120ms ease-out,transform 120ms ease-out,visibility 0s linear 120ms}
 .pop.show{visibility:visible;opacity:1;transform:none;pointer-events:auto;transition:opacity 120ms ease-out,transform 120ms ease-out}
 .pop .c-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:12px}
 .pop label{display:block;font-size:12px;color:var(--text-muted)}
@@ -731,6 +753,25 @@ body.blanche .mi-row.tb-b{--auto:var(--doc-ink)}
 .pop .p-f{display:grid;grid-template-columns:48px minmax(0,1fr);align-items:center;gap:12px}
 .pop .p-f+.p-f{margin-top:8px}
 .pop .p-f input{margin:0}
+/* Fenêtre « Paragraphe » : le nom du réglage à gauche, ses champs à droite, alignés d'une rangée à l'autre. */
+.p-form{display:grid;grid-template-columns:88px minmax(0,1fr);align-items:center;gap:8px 12px;max-height:calc(100vh - 72px);overflow-y:auto;font-size:12px;color:var(--text-primary)}
+.pop .p-form input:not([type]){margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.p-two{display:grid;grid-template-columns:40px minmax(0,1fr) 36px minmax(0,1fr);align-items:center;gap:8px}
+.p-pick{display:grid;grid-template-columns:minmax(0,1fr) 84px;gap:8px}
+/* Un peu d'air entre les retraits, l'espacement et les enchaînements. */
+.p-form .p-new{margin-top:8px}
+.p-seg{display:flex;gap:2px;height:28px;padding:2px;border-radius:6px;background:var(--bg-ctl,var(--surface-inset))}
+.p-seg button{flex:1 1 auto;min-width:0;padding:0 4px;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-muted);white-space:nowrap;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+.p-seg button:hover{color:var(--text-primary)}
+.p-seg button[aria-checked="true"]{background:var(--press);color:var(--text-primary);font-weight:500}
+.p-seg button:focus-visible{outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
+.pop .p-chk{grid-column:1/-1;display:flex;align-items:center;gap:8px;color:var(--text-primary)}
+/* Cases à cocher, tracées comme nos icônes : celles du système restent blanches dans le thème sombre. */
+:is(.pop .p-chk,.citepal .cchk) input{-webkit-appearance:none;appearance:none;flex:none;position:relative;width:16px;height:16px;margin:0 -2px;padding:0;background:none;color:var(--text-muted);cursor:pointer;--box:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.875' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='4'/%3E%3C/svg%3E")}
+:is(.pop .p-chk,.citepal .cchk) input::before{content:"";position:absolute;inset:0;background:currentColor;-webkit-mask:var(--box) center/16px no-repeat;mask:var(--box) center/16px no-repeat}
+:is(.pop .p-chk,.citepal .cchk) input:checked{color:var(--text-primary);--box:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.875' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='4'/%3E%3Cpath d='m8 12.5 2.5 2.5L16 9.5'/%3E%3C/svg%3E")}
+:is(.pop .p-chk,.citepal .cchk) input:indeterminate{color:var(--text-primary);--box:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.875' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='4'/%3E%3Cpath d='M8 12h8'/%3E%3C/svg%3E")}
+.pop input[aria-invalid="true"]{outline:1px solid var(--status-error);outline-offset:0}
 .pop .p-page{display:flex;align-items:center;gap:8px;white-space:nowrap}
 .pop .p-page input{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 .p-count{width:100%;border-spacing:0;font-size:12px;color:var(--text-muted)}
@@ -789,7 +830,6 @@ body.blanche .mi-row.tb-b{--auto:var(--doc-ink)}
 .citepal .cdet input[type="text"]::placeholder{color:var(--text-disabled,var(--muted2))}
 .citepal .cchk{grid-column:1/-1;display:flex;align-items:center;gap:8px;color:var(--text-secondary)!important}
 .citepal .cchk{justify-content:flex-start;font-size:12px}
-.citepal .cchk input{flex:none;width:14px;height:14px;margin:0;padding:0;accent-color:var(--text-secondary)}
 .citepal .cfoot{display:flex;align-items:center;gap:8px;min-height:40px;padding:6px 8px 6px 12px;border-top:1px solid var(--border-subtle,var(--border))}
 .citepal .ck{flex:1;min-width:0;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .citepal .btn.danger{color:var(--status-error);padding:0 8px}

@@ -1,0 +1,384 @@
+import {test as base, expect, type Page} from '@playwright/test';
+import {mkdtemp, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
+import {BAR, barDocx} from './bar_docx.ts';
+import {removeTempRoot} from './temp-root.ts';
+
+// Panneau .docx, pendant qu'un geste attend sa réponse, ou un accent sa lettre :
+// écrire, aller ailleurs, chercher. Chaque chose se fait là où on l'a faite, dans
+// l'ordre. L'essai retient la réponse, agit, puis la laisse venir.
+const NAME = 'Attente.docx';
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+
+type Project = {root: string; url: string};
+const test = base.extend<{project: Project}>({
+  project: async ({}, use) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'atelier-docx-'));
+    await writeFile(path.join(root, NAME), barDocx());
+    const port = await freePort();
+    const server = spawnGalleryServer({root, port, watch: false});
+    try {
+      await waitForServer(port, {child: server});
+      await use({root, url: `http://127.0.0.1:${port}`});
+    } finally {
+      await stopGalleryServer(server);
+      await removeTempRoot(root);
+    }
+  },
+});
+
+async function open(page: Page, project: Project) {
+  await page.setViewportSize({width: 1200, height: 900});
+  await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
+  await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}`);
+  await expect(para(page, BAR.long)).toBeVisible();
+}
+const para = (page: Page, idx: number) => page.locator(`.d-p[data-idx="${idx}"]`);
+type Model = {paragraphs: {text: string; segments: {text: string; rev?: string; link?: string}[]}[]};
+const disk = async (page: Page, project: Project) =>
+  (await (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(path.join(project.root, NAME))}`)).json()) as Model;
+const saved = async (page: Page, project: Project, idx: number) => (await disk(page, project)).paragraphs[idx].text;
+const linked = async (page: Page, project: Project, idx: number) =>
+  (await disk(page, project)).paragraphs[idx].segments.filter((s) => s.link && s.rev !== 'del').map((s) => [s.text, s.link]);
+
+/** Retient les réponses de `url` : `asked`, la première est partie ; `go()` les laisse venir, celles d'après aussi. */
+async function hold(page: Page, url: string) {
+  let go = () => {}, ask = () => {};
+  const gate = new Promise<void>((r) => { go = r; }), asked = new Promise<void>((r) => { ask = r; });
+  await page.route(url, async (route) => {
+    const response = await route.fetch();
+    ask();
+    await gate;
+    await route.fulfill({response});
+  });
+  return {asked, go};
+}
+
+/** Après `at` lettres de `needle`, à l'écran. */
+const spot = (page: Page, idx: number, needle: string, at: number) => page.evaluate(([i, n, o]) => {
+  const w = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT);
+  for (let t = w.nextNode() as Text | null; t; t = w.nextNode() as Text | null) {
+    const k = t.data.indexOf(n);
+    if (k < 0) continue;
+    const r = document.createRange();
+    r.setStart(t, k + o);
+    r.setEnd(t, k + o + 1);
+    const box = Array.from(r.getClientRects()).pop()!;
+    return {x: box.left + 1, y: box.top + box.height / 2};
+  }
+  throw new Error(`introuvable : ${n}`);
+}, [idx, needle, at] as const);
+async function click(page: Page, idx: number, needle: string, at: number) {
+  await para(page, idx).scrollIntoViewIfNeeded();
+  const p = await spot(page, idx, needle, at);
+  await page.mouse.click(p.x, p.y);
+}
+/** Choisit `needle`, comme en glissant la souris. */
+const choose = (page: Page, idx: number, needle: string) => page.evaluate(([i, n]) => {
+  const w = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT);
+  for (let t = w.nextNode() as Text | null; t; t = w.nextNode() as Text | null) {
+    const k = t.data.indexOf(n);
+    if (k < 0) continue;
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.setBaseAndExtent(t, k, t, k + n.length);
+    return;
+  }
+  throw new Error(`introuvable : ${n}`);
+}, [idx, needle] as const);
+const paste = (page: Page, text: string) => page.evaluate((t) => {
+  const data = new DataTransfer();
+  data.setData('text/plain', t);
+  document.getElementById('paper')!.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+}, text);
+/** La petite fenêtre du lien, et son champ. */
+const small = (page: Page) => page.locator('.pop.show[role="dialog"]');
+const address = (page: Page) => small(page).getByLabel('Adresse');
+const painted = (page: Page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+/** Où est le clavier ; dans la page, le paragraphe et ce qui est choisi. */
+const keyboard = (page: Page) => page.evaluate(() => {
+  const s = getSelection()!, on = document.activeElement!.id;
+  const el = s.focusNode instanceof Element ? s.focusNode : s.focusNode?.parentElement;
+  return on === 'paper' ? {on, idx: Number(el!.closest<HTMLElement>('.d-p')!.dataset.idx), chosen: s.toString()} : {on};
+});
+/** Le geste a eu sa réponse : l'élément de liste a sa puce. */
+const bullet = (page: Page, idx: number) => expect.poll(() => para(page, idx).evaluate((p) => getComputedStyle(p, '::before').content)).toContain('•');
+
+test("docx: aller ailleurs pendant qu'un geste finit : le curseur y reste, et chaque lettre va où on l'a tapée", async ({page, project}) => {
+  await open(page, project);
+  await click(page, BAR.two, 'niveau', 3);
+  const op = await hold(page, '**/docx/op');
+  await page.click('#btnBullets');
+  await op.asked;
+  await page.keyboard.type('A');
+  await click(page, BAR.long, 'glace nue', 3);
+  await page.keyboard.type('B');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('C');
+  op.go();
+  await expect(para(page, BAR.two)).toContainText('nivAeau');
+  await expect(para(page, BAR.long)).toContainText('glaBcCe nue');
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.long, chosen: ''});
+  await page.keyboard.type('D');
+  await expect(para(page, BAR.long)).toContainText('glaBcCDe nue');
+  await bullet(page, BAR.two);
+  await expect.poll(() => saved(page, project, BAR.long)).toContain('glaBcCDe nue');
+  expect(await saved(page, project, BAR.two)).toBe('Vérifier le nivAeau.');
+});
+
+test("docx: allé lire plus loin, la réponse ne ramène ni la vue ni le passage qu'on avait choisi", async ({page, project}) => {
+  await open(page, project);
+  const far = BAR.links + 9;
+  await choose(page, BAR.long, 'glace nue');
+  const op = await hold(page, '**/docx/op');
+  await page.click('#btnLine');
+  await page.locator('.menu .mi', {hasText: '1,5'}).first().click();
+  await op.asked;
+  await click(page, far, 'glace nue', 3);
+  const y = async () => (await spot(page, far, 'glace nue', 3)).y, height = () => para(page, BAR.long).evaluate((p: HTMLElement) => p.offsetHeight);
+  const was = await y(), tall = await height();
+  op.go();
+  await expect.poll(height).toBeGreaterThan(tall);
+  await painted(page);
+  expect(Math.abs(await y() - was)).toBeLessThan(1.5);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: far, chosen: ''});
+  await page.keyboard.type('Z');
+  await expect.poll(() => saved(page, project, far)).toContain('glaZce nue');
+});
+
+test('docx: une lettre, une flèche, une sélection au clavier gardent leur tour', async ({page, project}) => {
+  await open(page, project);
+  await click(page, BAR.two, 'niveau', 3);
+  const op = await hold(page, '**/docx/op');
+  await page.click('#btnBullets');
+  await op.asked;
+  await page.keyboard.type('A');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('B');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.type('C');
+  op.go();
+  await expect.poll(() => saved(page, project, BAR.two)).toBe('Vérifier le nivBCeau.');
+  await bullet(page, BAR.two);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.two, chosen: ''});
+});
+
+test("docx: chercher pendant l'attente : le champ garde le clavier, et la lettre d'avant va dans le texte", async ({page, project}) => {
+  await open(page, project);
+  await click(page, BAR.two, 'niveau', 3);
+  const op = await hold(page, '**/docx/op');
+  await page.click('#btnBullets');
+  await op.asked;
+  await page.keyboard.type('A');
+  await page.keyboard.press(`${MOD}+f`);
+  await page.keyboard.type('gl');
+  op.go();
+  await expect(para(page, BAR.two)).toContainText('nivAeau');
+  await page.keyboard.type('ace');
+  await expect(page.locator('#fQ')).toHaveValue('glace');
+  expect(await keyboard(page)).toEqual({on: 'fQ'});
+  await expect.poll(() => saved(page, project, BAR.two)).toBe('Vérifier le nivAeau.');
+  expect(await saved(page, project, BAR.long)).not.toContain('gl ');
+});
+
+test('docx: coller plusieurs paragraphes, puis écrire ailleurs dans celui qui se coupe', async ({page, project}) => {
+  await open(page, project);
+  await click(page, BAR.long, 'glace nue', 3);
+  let op = await hold(page, '**/docx/op');
+  await paste(page, 'Un.\nDeux.\nTrois ');
+  await op.asked;
+  await click(page, BAR.long, 'neige', 2);
+  await page.keyboard.type('Z');
+  op.go();
+  await expect.poll(() => saved(page, project, BAR.long)).toMatch(/^La neZige fraîche .* la glaUn\.$/);
+  expect(await saved(page, project, BAR.long + 2)).toMatch(/^Trois ce nue en garde/);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.long, chosen: ''});
+  // Après la coupe : la fin du paragraphe a changé de rang, le curseur la suit.
+  await click(page, BAR.long + 2, 'plus de', 4);
+  op = await hold(page, '**/docx/op');
+  await paste(page, 'Quatre.\nCinq ');
+  await op.asked;
+  await click(page, BAR.long + 2, 'poussière', 3);
+  await page.keyboard.type('Y');
+  op.go();
+  await expect.poll(() => saved(page, project, BAR.long + 3)).toMatch(/^Cinq  de la moitié, et la pouYssière/);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.long + 3, chosen: ''});
+});
+
+test('docx: deux gestes attendent, puis un clic : le curseur ne revient jamais en arrière', async ({page, project}) => {
+  await open(page, project);
+  await click(page, BAR.one, 'dôme', 2);
+  const op = await hold(page, '**/docx/op');
+  await page.click('#btnBullets');
+  await op.asked;
+  await click(page, BAR.between, 'retour', 2);
+  await page.click('#btnBullets');
+  await click(page, BAR.long, 'glace nue', 3);
+  await page.evaluate(() => {
+    const w = window as unknown as {__seen: string[]};
+    w.__seen = [];
+    document.addEventListener('selectionchange', () => { const n = getSelection()!.focusNode; w.__seen.push((n instanceof Element ? n : n?.parentElement)?.closest<HTMLElement>('.d-p')?.dataset.idx || 'hors de la page'); });
+  });
+  await page.keyboard.type('W');
+  op.go();
+  await expect.poll(() => saved(page, project, BAR.long)).toContain('glaWce nue');
+  await bullet(page, BAR.one);
+  await bullet(page, BAR.between);
+  expect(new Set(await page.evaluate(() => (window as unknown as {__seen: string[]}).__seen))).toEqual(new Set([String(BAR.long)]));
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.long, chosen: ''});
+});
+
+test("docx: ⌘K, l'adresse et la suite tapés pendant l'attente posent le lien comme si de rien n'était", async ({page, project}) => {
+  await open(page, project);
+  await choose(page, BAR.one, 'dôme');
+  const op = await hold(page, '**/docx/op');
+  await page.click('#btnBullets');
+  await op.asked;
+  await page.keyboard.press(`${MOD}+k`);
+  await page.keyboard.type('exemple.ca');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type(' neuf');
+  op.go();
+  await expect.poll(() => saved(page, project, BAR.one)).toBe('Nettoyer le dôme neuf.');
+  expect(await linked(page, project, BAR.one)).toEqual([['dôme', 'https://exemple.ca']]);
+  await expect(small(page)).toHaveCount(0);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.one, chosen: ''});
+});
+
+test("docx: une adresse refusée se corrige aussitôt, et la suite de la phrase n'est jamais perdue", async ({page, project}) => {
+  await open(page, project);
+  await choose(page, BAR.two, 'niveau');
+  // Le refus se dit sans attendre la relecture qui le suit.
+  const read = await hold(page, '**/docx/model**');
+  await page.keyboard.press(`${MOD}+k`);
+  await page.keyboard.type('file:///etc/passwd');
+  await page.keyboard.press('Enter');
+  await expect(address(page)).toBeFocused();
+  await page.keyboard.type('exemple.ca');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type(' à bulle');
+  read.go();
+  await expect.poll(() => saved(page, project, BAR.two)).toBe('Vérifier le niveau à bulle.');
+  expect(await linked(page, project, BAR.two)).toEqual([['niveau', 'https://exemple.ca']]);
+  // La phrase continue pendant l'envoi : le refus ne reprend pas le clavier, et la fenêtre reste pour corriger.
+  await choose(page, BAR.three, 'pile');
+  const op = await hold(page, '**/docx/op');
+  await page.keyboard.press(`${MOD}+k`);
+  await page.keyboard.type('file:///etc/passwd');
+  await page.keyboard.press('Enter');
+  await op.asked;
+  await page.keyboard.type(' ro');
+  op.go();
+  await expect(page.locator('#toast')).toContainText('un lien mène à un site');
+  await page.keyboard.type('nde');
+  await expect.poll(() => saved(page, project, BAR.three)).toBe('Changer la pile ronde.');
+  await expect(address(page)).toHaveValue('file:///etc/passwd');
+  await page.keyboard.press('Escape');
+  await expect(small(page)).toHaveCount(0);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.three, chosen: ''});
+});
+
+/** Un accent en deux temps, joué comme WebKit l'envoie (relevé dans WebKitGTK, et
+ *  lu dans WebCore pour le Mac) : le ^ attend dans la page, puis s'en va quand la
+ *  lettre arrive ; sur le Mac, un clic ailleurs l'y laisse. Chromium n'en dit pas
+ *  autant : l'essai suit donc ces événements à la main, dans les deux moteurs. */
+const accent = (page: Page, step: '^' | 'Linux' | 'Mac' | 'laissé') => page.evaluate(async (what) => {
+  const paper = document.getElementById('paper')!, s = getSelection()!;
+  const say = async (type: string, data: string, at: EventTarget = paper) => { at.dispatchEvent(new CompositionEvent(type, {data, bubbles: true, cancelable: true})); await null; };
+  const input = async (inputType: string, data: string | null, cancelable: boolean) => {
+    const e = new InputEvent('beforeinput', {data, bubbles: true, cancelable});
+    // Chromium vide les noms qu'il ne connaît pas.
+    Object.defineProperty(e, 'inputType', {value: inputType});
+    const free = paper.dispatchEvent(e);
+    await null;
+    return free;
+  };
+  if (what === 'laissé') {
+    if (await input('insertFromComposition', '', true)) throw new Error("la page n'a pas pris l'accent en charge");
+    await say('compositionend', '', document.activeElement!);
+    return;
+  }
+  const t = s.focusNode as Text, k = s.focusOffset;
+  if (what === '^') {
+    await say('compositionstart', '');
+    await say('compositionupdate', '^');
+    await input('insertCompositionText', '^', false);
+    t.insertData(k, '^');
+    s.collapse(t, k + 1);
+    return;
+  }
+  s.setBaseAndExtent(t, k - 1, t, k);
+  await input('deleteCompositionText', null, false);
+  t.deleteData(k - 1, 1);
+  s.collapse(t, k - 1);
+  if (what === 'Linux') await say('compositionend', '');
+  if (await input('insertFromComposition', 'ê', true)) throw new Error("la page n'a pas pris l'accent en charge");
+  await say('compositionend', 'ê');
+}, step);
+
+test("docx: un accent en deux temps arrive une fois, à sa place, même si une réponse tombe entre les deux touches", async ({page, project}) => {
+  await open(page, project);
+  for (const [idx, needle, system, before, after] of [
+    [BAR.two, ' le niveau', 'Linux', 'Vérifierr^ le niveau.', 'Vérifierrêz le niveau.'],
+    [BAR.three, ' la pile', 'Mac', 'Changerr^ la pile.', 'Changerrêz la pile.'],
+  ] as const) {
+    await click(page, idx, needle, 0);
+    const op = await hold(page, '**/docx/op');
+    await page.keyboard.type('r');
+    await op.asked;
+    await accent(page, '^');
+    const come = page.waitForResponse('**/docx/op');
+    op.go();
+    await (await come).finished();
+    await painted(page);
+    // Redessinée, la page perdrait le ^ : sur Linux, plus rien ne s'écrirait ensuite.
+    expect(await para(page, idx).textContent(), system).toBe(before);
+    await accent(page, system);
+    await page.keyboard.type('z');
+    await expect(para(page, idx), system).toHaveText(after);
+    await expect.poll(() => saved(page, project, idx), system).toBe(after);
+    expect(await keyboard(page), system).toEqual({on: 'paper', idx, chosen: ''});
+  }
+  expect(await saved(page, project, BAR.between)).toBe('Au retour, on recommence avec le second capteur.');
+});
+
+test("docx: un accent laissé en plan reste où on l'a tapé, et le curseur où l'on a cliqué", async ({page, project}) => {
+  await open(page, project);
+  await click(page, BAR.two, ' le niveau', 0);
+  await accent(page, '^');
+  await click(page, BAR.long, 'glace nue', 3);
+  await accent(page, 'laissé');
+  await page.keyboard.type('z');
+  await expect.poll(() => saved(page, project, BAR.long)).toContain('glazce nue');
+  expect(await saved(page, project, BAR.two)).toBe('Vérifier^ le niveau.');
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.long, chosen: ''});
+  // Dans la recherche aussi : le ^ reste dans le texte, la lettre va au champ.
+  await click(page, BAR.three, ' la pile', 0);
+  await accent(page, '^');
+  await page.keyboard.press(`${MOD}+f`);
+  await page.evaluate(() => document.activeElement!.dispatchEvent(new CompositionEvent('compositionend', {data: '', bubbles: true})));
+  await page.keyboard.type('z');
+  await expect(page.locator('#fQ')).toHaveValue('z');
+  await expect.poll(() => saved(page, project, BAR.three)).toBe('Changer^ la pile.');
+  expect(await keyboard(page)).toEqual({on: 'fQ'});
+});
+
+test("docx: un accent tapé pendant qu'un geste finit garde son tour (vraie composition)", async ({page, project, browserName}) => {
+  test.skip(browserName !== 'chromium', 'le protocole de Chromium est le seul à composer pour de vrai');
+  await open(page, project);
+  const ime = await page.context().newCDPSession(page);
+  await click(page, BAR.two, ' le niveau', 0);
+  const op = await hold(page, '**/docx/op');
+  await page.click('#btnBullets');
+  await op.asked;
+  await page.keyboard.type('r');
+  await ime.send('Input.imeSetComposition', {text: '^', selectionStart: 1, selectionEnd: 1});
+  op.go();
+  await painted(page);
+  await ime.send('Input.insertText', {text: 'ê'});
+  await page.keyboard.type('z');
+  await expect.poll(() => saved(page, project, BAR.two)).toBe('Vérifierrêz le niveau.');
+  await bullet(page, BAR.two);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.two, chosen: ''});
+});

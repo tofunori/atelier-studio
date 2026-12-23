@@ -122,6 +122,25 @@ fn les_enchainements_se_posent_et_se_retirent() {
     assert!(ppr(&d, 1).ends_with(r#"<w:keepNext w:val="0"/>"#) && !look(&mut d, 1).keep_next);
 }
 
+/// Le style d'une liste retient l'espace entre ses paragraphes : la page n'en
+/// montre pas, la valeur réglée se lit quand même, et le réglage se lève.
+#[test]
+fn l_espace_retenu_entre_voisins_du_meme_style_se_lit_et_se_rend() {
+    let own = r#"<w:spacing w:before="120"/><w:contextualSpacing/>"#;
+    let mut d = doc(&[&para(own, "Un."), &para(own, "Deux."), &para("", "Trois."), &para(&style("Corps"), "Quatre.")]);
+    let l = look(&mut d, 0);
+    assert_eq!((l.contextual, l.before, l.held_before, l.after, l.held_after), (true, Some(6.0), None, Some(0.0), Some(8.0)));
+    let l = look(&mut d, 1);
+    assert_eq!((l.before, l.held_before, l.after, l.held_after), (Some(0.0), Some(6.0), Some(0.0), Some(8.0)));
+    assert_eq!((look(&mut d, 2).contextual, look(&mut d, 2).after, look(&mut d, 2).held_after), (false, Some(8.0), None));
+    set(&mut d, "p1", json!({"contextual": false}), false);
+    assert_eq!(ppr(&d, 1), r#"<w:spacing w:before="120"/>"#);
+    let l = look(&mut d, 1);
+    assert_eq!((l.contextual, l.before, l.held_before, l.after), (false, Some(6.0), None, Some(8.0)));
+    set(&mut d, "p3", json!({"contextual": true}), false);
+    assert!(ppr(&d, 3).ends_with("<w:contextualSpacing/>") && look(&mut d, 3).held_after.is_none());
+}
+
 #[test]
 fn en_suivi_un_reglage_se_refuse() {
     let own = r#"<w:spacing w:after="0"/><w:ind w:left="284"/>"#;

@@ -16,13 +16,13 @@ const TOP = (k: number) => k * STRIDE + 100;
 const BOTTOM = (k: number) => k * STRIDE + 900;
 
 type Spec = Partial<DocxBlock> & {n?: number};
-/** Blocs mis bout à bout : `n` lignes de 20 px dans un interligne de 24. */
-function flow(specs: Spec[], line = 24): {blocks: DocxBlock[]; end: number} {
+/** Blocs mis bout à bout : `n` lignes de 20 px au milieu de leur interligne, 24 si `lh` n'en dit rien. */
+function flow(specs: Spec[]): {blocks: DocxBlock[]; end: number} {
   let y = 100;
   const blocks = specs.map(({n = 1, ...rest}) => {
-    const before = rest.before ?? 0;
+    const before = rest.before ?? 0, line = rest.lh ?? 24;
     const lines: number[] = [];
-    for (let i = 0; i < n; i++) lines.push(before + i * line + 2, before + i * line + 22);
+    for (let i = 0; i < n; i++) lines.push(before + i * line + line / 2 - 10, before + i * line + line / 2 + 10);
     const bl: DocxBlock = {y, lead: 0, lines, h: before + n * line, lh: line, before, box: 0, ...rest};
     y += bl.h;
     return bl;
@@ -79,6 +79,27 @@ test("l'espace avant disparaît en haut d'une feuille après un saut naturel, pa
   const wanted = run([{n: 4}, {n: 4, before: 48, fresh: true}]);
   assert.deepEqual(cutsOf(wanted), [[1, 0]]);
   assert.equal(placed(wanted)[1][0][0], TOP(1) + 48 + 2);
+});
+
+test("un grand espace avant ne fait pas sauter une fin de feuille", () => {
+  // Un titre de chapitre, au bas d'une feuille presque pleine : sa première
+  // ligne tomberait dans l'intervalle, dans la marge ou dans le texte de la suivante.
+  for (const before of [130, 200, 400]) {
+    const natural = run([{n: 32}, {n: 4, before}, {n: 2}]);
+    assert.deepEqual(cutsOf(natural), [[1, 0]], `${before} px`);
+    // Un intervalle ne remonte rien : plus grand que lui, l'espace garde son surplus.
+    assert.equal(placed(natural)[1][0][0], TOP(1) + 2 + Math.max(0, before - (TOP(1) - 868)));
+    const wanted = run([{n: 32}, {n: 4, before, fresh: true}, {n: 2}]);
+    assert.deepEqual(cutsOf(wanted), [[1, 0]], `${before} px, saut voulu`);
+    assert.equal(placed(wanted)[1][0][0], TOP(1) + before + 2);
+  }
+});
+
+test("un interligne énorme ne fait pas sauter une fin de feuille non plus", () => {
+  // Les lettres de la deuxième ligne tomberaient d'elles-mêmes sur la feuille d'après.
+  const r = run([{n: 4, lh: 760}]);
+  assert.deepEqual(cutsOf(r), [[0, 1], [0, 2], [0, 3]]);
+  assert.deepEqual(placed(r)[0].map(([top]) => top), [0, 1, 2, 3].map((k) => TOP(k) + 370));
 });
 
 test("lignes solidaires : le paragraphe part entier, et se coupe s'il dépasse une feuille", () => {
@@ -208,8 +229,9 @@ function anyDocument(seed: number, size: number): Spec[] {
       continue;
     }
     const n = r() < 0.04 ? 0 : 1 + Math.floor(r() * r() * 14);
-    const s: Spec = {n, before: n && r() < 0.3 ? 12 : 0, next: r() < 0.12, whole: r() < 0.05, loose: r() < 0.1, fresh: r() < 0.01, tail: r() < 0.01};
+    const s: Spec = {n, before: n && r() < 0.3 ? (r() < 0.1 ? 100 + Math.floor(r() * 300) : 12) : 0, next: r() < 0.12, whole: r() < 0.05, loose: r() < 0.1, fresh: r() < 0.01, tail: r() < 0.01};
     if (n > 3 && r() < 0.02) s.forced = [2];
+    if (r() < 0.03) s.lh = 24 + Math.floor(r() * 740);
     // Une figure : une seule ligne, haute.
     if (r() < 0.03) {
       const h = Math.round((150 + r() * 400) * 64) / 64;
@@ -245,8 +267,10 @@ test("sur des documents tirés au hasard, chaque ligne tient dans sa feuille et 
       if (bl.row) assert.ok(Math.abs(top - TOP(Math.floor(top / STRIDE)) - (c.head || 0)) < 0.02, `graine ${seed} : rangée mal posée`);
       if (c.head) assert.equal(c.head, bl.head);
     }
-    // L'espace avant (12) et le demi-interligne (2) peuvent mordre sur la marge du bas.
-    assert.ok(r.cuts.every((c) => c.h >= 224 - 12 - 2.02), `graine ${seed} : intervalle trop court`);
+    // L'espace avant, le demi-interligne de la ligne d'avant et la tolérance (0,5) peuvent mordre sur la marge du bas.
+    const half = (b: number) => (b < 0 || r.blocks[b].row ? 0 : (r.blocks[b].lh - 20) / 2);
+    const above = (c: DocxCuts["cuts"][number]) => { let b = c.b - (c.line ? 0 : 1); while (b >= 0 && !r.blocks[b].h) b--; return half(b); };
+    assert.ok(r.cuts.every((c) => c.h >= 224 - (c.line ? 0 : r.blocks[c.b].before) - above(c) - 0.52), `graine ${seed} : intervalle trop court`);
   }
 });
 
