@@ -32,6 +32,7 @@ const CHROME_FILES = [
   "assets/pdf_reading.css",
   "assets/docx_studio.css",
   "assets/docx_studio.html",
+  "assets/docx_versions.css",
   // barre et panneaux React de la galerie (GAL-14)
   "react-ui/styles.css",
 ];
@@ -262,7 +263,7 @@ test("aucun bouton des éditeurs ne prend l'encre comme fond : jetons --fill-*",
   // d'atterrissage d'une figure qu'on glisse (.docx)
   const allowed = new Set(["#caret", ".tr-mark[data-here] .tr-mark-sign", ".fg-bar", ".fg-bar::before,.fg-bar::after"]);
   const files = ["assets/latex_studio.css", "assets/pdf_viewer.html", "assets/docx_studio.css",
-    "assets/annotation_ui.css", "src/browser/annot_kit.ts", "src/browser/diff_versions.ts", "react-ui/styles.css"];
+    "assets/docx_versions.css", "assets/annotation_ui.css", "src/browser/annot_kit.ts", "src/browser/diff_versions.ts", "react-ui/styles.css"];
   const offenders: string[] = [];
   for (const rel of files) {
     const css = read(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/'\s*\+\s*'|"\s*\+\s*"/g, "");
