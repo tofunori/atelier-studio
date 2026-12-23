@@ -1,4 +1,4 @@
-// Fil piloté (#chatlive[-light]) : le vrai magasin d'événements, le vrai
+// Fil piloté (#chatlive[-light][?vue=detaille]) : le vrai magasin d'événements, le vrai
 // lissage et la vraie timeline, nourris par l'essai à travers `window.__fil`
 // au lieu d'un serveur. Le défilement ne se vérifie pas dans jsdom, qui n'a
 // pas de mise en page : tests/visual/chat-defilement.spec.ts joue ici les
@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import ThreadChat from "./ThreadChat";
 import type { AgentEvent } from "../lib/ws";
 import type { ProviderInfo } from "../lib/providers";
+import type { TranscriptView } from "../lib/settings";
 import { createThreadEventStore } from "../lib/threadEventStore";
 import { createStreamCoalescer, STREAM_COALESCE_KINDS } from "../lib/streamCoalesce";
 import { reduceHarnessEvents } from "../lib/harnessEvents";
@@ -39,6 +40,8 @@ const appliquer = (id: string, batch: AgentEvent[]) => store.update((prev) => {
 const lissage = createStreamCoalescer(
   (id, event) => appliquer(id, [event]), undefined, undefined, undefined, appliquer,
 );
+
+const vueDemandee = () => (/[?&]vue=(\w+)/u.exec(window.location.hash)?.[1] ?? "normal") as TranscriptView;
 
 export function ChatLiveBench() {
   const [fil, setFil] = useState<string | null>(null);
@@ -85,7 +88,8 @@ export function ChatLiveBench() {
         onRevert={noop} onFork={noop} onEditSend={noop}
         onNewChat={noop} onOpenProject={noop}
         highlights={[]}
-        defaults={{ defaultProvider: "claude", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "acceptEdits" }}
+        defaults={{ defaultProvider: "claude", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "acceptEdits",
+          transcriptView: vueDemandee() }}
         providers={PROVIDERS}
         onStylePin={noop} onTogglePin={noop}
         disabled={false}

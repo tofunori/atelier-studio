@@ -358,7 +358,9 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    ici : la liste intègre ce padding à son modèle de contenu (extractPadding) —
    défini en CSS seul, tous ses scrollToEnd visaient 24+8 px trop haut et la
    ligne « esc Interrompre » restait sous le composer (2026-08-23). */
-.messages { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 0 40px; }
+/* 40 px de marge, dont 8 dans la rangée : la liste coupe ce qui dépasse d'une
+   rangée, et le fond d'une ligne survolée ou ouverte dépasse de 8 px. */
+.messages { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 0 32px; }
 /* Sous la barre d'onglets (languette d'un seul tenant, 2026-11-09) : le texte
    qui défile s'efface sur 16 px au lieu d'être coupé net sous l'onglet actif.
    Un voile du fond du panneau, pas un masque : rien à recomposer pendant le
@@ -369,22 +371,16 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 [data-panel-id="chat"] .timeline-scroll-wrap::after { content: ""; position: absolute; inset: auto 0 0; height: 16px;
   z-index: 1; pointer-events: none; background: linear-gradient(to top, var(--bg), transparent); }
 .messages.is-first-turn-settling { visibility: hidden; }
-.timeline-virtual-row { position: relative; max-width: var(--chat-col, 760px); width: 100%; margin: 0 auto; padding-bottom: 12px; }
+.timeline-virtual-row { position: relative; max-width: var(--chat-col, 760px); width: calc(100% - 16px); margin: 0 auto; padding-bottom: 12px; }
 /* Rythme des tours (2026-12-22) : 40 px AVANT le message qui ouvre un tour,
    24 px entre lui et sa réponse. Un tour se lit alors comme un seul bloc. Les
    actions du message (heure, copier, modifier…) paraissent dans ces 24 px au
    survol : elles ne réservent plus de rangée vide. */
 .timeline-virtual-row.opens-turn { padding-top: 28px; padding-bottom: 24px; }
 .timeline-virtual-row.opens-turn.is-first { padding-top: 0; }
-/* Le slot actif prolonge le dernier segment du tour : il doit rester proche du
-   texte/de l'action qui le précède, sans compacter le reste du transcript.
-   Ex :has() + combinateur frère (coûteux : réévalué à chaque mutation du fil,
-   donc à chaque frappe du stream, sur des rangées virtualisées) — l'adjacence
-   à .active-turn-tail est maintenant calculée dans ChatTimeline (virtualItems)
-   et posée comme classe sur la rangée elle-même (perf lot 2, tâche 4). */
-.timeline-virtual-row.before-active-tail {
-  padding-bottom: 2px;
-}
+/* Le statut vivant garde le rythme des autres rangées : la phrase d'attente se
+   tient déjà où l'étape écrira sa ligne, et rien ne descend quand le premier
+   outil arrive (2026-12-23). */
 /* Géométrie verrouillée du fil (plan 066, L3). LegendList positionne déjà
    chaque ligne en `position: absolute` avec `contain: paint layout style`
    (@legendapp/list/react.js) et mesure chacune : content-visibility
@@ -1245,13 +1241,14 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   78% { transform: translateX(14.04px) scale(1); opacity: .55; }
   100% { transform: translateX(18px) scale(.4); opacity: 0; }
 }
-.turn-tail-row .turn-activity-glyph .tg-layer,
-.turn-tail-row .turn-activity-glyph .tg-dot { animation-iteration-count: infinite; }
-/* Figé avec le reflet : grains fixes (une animation masquée ne tourne pas) */
+.turn-tail-row .turn-activity-glyph .tg-layer, .turn-tail-row .turn-activity-glyph .tg-dot,
+.ui-activity-icon .turn-activity-glyph .tg-layer, .ui-activity-icon .turn-activity-glyph .tg-dot { animation-iteration-count: infinite; }
+/* Figé avec le reflet : grains fixes (une animation masquée ne tourne pas).
+   Ceux d'une ligne d'étape, eux, vont avec le reflet de son libellé. */
 .turn-tail-row.is-settled .turn-activity-glyph .tg-moving,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-activity-glyph .tg-moving { display: none; }
+.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-tail-row .turn-activity-glyph .tg-moving { display: none; }
 .turn-tail-row.is-settled .turn-activity-glyph .tg-still,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-activity-glyph .tg-still { display: inline; }
+.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-tail-row .turn-activity-glyph .tg-still { display: inline; }
 @media (prefers-reduced-motion: reduce) {
   .turn-activity-glyph .tg-moving { display: none; }
   .turn-activity-glyph .tg-still { display: inline; }
@@ -1602,7 +1599,10 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 /* rappel d'interruption + attente chronométrée sur UNE ligne : le silence
    s'écrit à droite d'un contrôle déjà présent, donc rien ne se réagence
    quand il apparaît ou s'efface. */
-.turn-tail-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.turn-tail-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding-block: 4px; }
+/* Mêmes cotes qu'une ligne d'étape (ActivityBatch.css) : la phrase ne bouge pas
+   quand le premier outil arrive. */
+.turn-tail-row .turn-quiet { line-height: 1.6; }
 .turn-tail-row .stop-hint { align-self: center; }
 .stop-hint:hover { color: var(--text-secondary); }
 .follow-up-submit { border-radius: var(--r-pill); }
@@ -4162,38 +4162,9 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
   .tool-output.is-compact .tool-output-head, .activity-thought-head,
   .tool-output.is-compact .tool-output-icon, .activity-thought-head > svg:not(.tool-tick),
   .tool-output.is-compact .tool-output-head > .tool-tick, .activity-thought-head > .tool-tick { transition: none; } }
-/* Ligne vivante : verbe au plein contraste, commande en mono, puis les trois
-   dernières lignes de sortie (Codex seulement : Claude n'envoie la sortie
-   qu'à la fin de la commande), alignées sur le texte, sans cadre. */
-.activity-live-label { color: var(--text-primary); }
-/* Compte des actions devant le chrono de la grappe vivante (variante B) :
-   même corps que le chrono, collé à lui. */
-.activity-cluster-count, .activity-cluster-count + .activity-cluster-sep { font-size: var(--fs-m); }
-.activity-cluster-sep + .turn-activity-elapsed { padding-left: 0; }
-.activity-live-target { margin-left: 8px; padding: 0; background: none; border-radius: 0;
-  color: var(--text-muted); font-family: var(--code-font); font-size: var(--fs-m); }
-.activity-live-tail { margin: -4px 0 4px 23px; min-width: 0; color: var(--text-muted);
-  font: var(--fs-s)/1.6 var(--code-font); font-variant-numeric: tabular-nums; }
-.activity-live-tail > div { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.activity-live-tail > div:first-child:not(:last-child) { opacity: .55; }
-.activity-live-tail > div:last-child { color: var(--text-muted); }
 /* Temps du tour, à côté du bouton Arrêter. */
 .composer-turn-clock { align-self: center; padding: 0 4px; color: var(--text-muted);
   font-size: var(--fs-m); font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* Une ÉTAPE : la ligne de synthèse, ses erreurs (toujours visibles) puis
-   l'unique ligne de statut vivant du fil. */
-/* Grappe d'une étape : le déclencheur .ui-activity (max-width + marges auto,
-   pensé pour flotter au centre de la colonne) doit ici occuper toute la
-   largeur, comme dans .working-stack — sinon la ligne de synthèse se centre. */
-.activity-cluster { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.activity-cluster > .ui-activity { width: 100%; max-width: none; margin: 0; }
-/* Les durées d'un groupe ouvert se calent au même bord droit que la sienne. */
-.activity-cluster .ui-activity-detail { padding-right: 0; }
-.activity-cluster-live { width: 100%; max-width: none; margin: 0; }
-.activity-cluster-live .turn-quiet { min-width: 0; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.activity-batch-thought { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 8px 4px; color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); line-height: 1.6; white-space: pre-wrap; }
-.activity-batch-thought svg { flex: 0 0 auto; margin-top: 2px; }
 .activity-thought { min-width: 0; color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); }
 .activity-thought-head { display: grid; min-height: 28px; align-items: center; gap: 8px; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; }
 .activity-thought-preview code { font-family: var(--code-font); font-size: var(--fs-m); color: inherit; background: none; padding: 0; }

@@ -305,6 +305,8 @@
 .ui-activity-label { flex: 1 1 auto; min-width: 0; padding-right: 16px; margin-right: -8px; color: var(--text-secondary);
   overflow: hidden; text-overflow: clip; white-space: nowrap;
   mask-image: linear-gradient(90deg, black calc(100% - 16px), transparent); }
+/* Rien à sa droite : il finit au bord de la colonne. */
+.ui-activity-label.is-alone { margin-right: 0; }
 .ui-activity-icon { width: var(--activity-icon-size); height: var(--activity-icon-size); flex: none;
   display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted);
   transition: opacity var(--motion-fast) ease; }

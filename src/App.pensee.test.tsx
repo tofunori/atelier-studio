@@ -26,15 +26,15 @@ installAppHarness();
 
 const attendre = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); await flushMicrotasks(4); });
 
-/** Les pensées à l'écran, dans l'ordre : la ligne, et le corps s'il est ouvert. */
-const pensees = () => [...document.querySelectorAll<HTMLElement>(".activity-thought")].map((feuille) => ({
-  ligne: feuille.querySelector(".activity-thought-preview")?.textContent ?? "",
-  corps: feuille.querySelector(".activity-thought-body")?.textContent ?? null,
-}));
-const lignes = () => pensees().map((pensee) => pensee.ligne);
-const ouvrir = async (rang = 0) => {
+/** Les lignes du travail qui disent une pensée, dans l'ordre du fil. */
+const lignes = () => [...document.querySelectorAll<HTMLElement>(".activity-cluster > .ui-activity")]
+  .filter((ligne) => ligne.querySelector(".ui-activity-icon[data-activity-icon='thinking']"))
+  .map((ligne) => ligne.querySelector(".ui-activity-label")?.textContent ?? "");
+/** Le texte des pensées ouvertes. */
+const corps = () => [...document.querySelectorAll(".activity-thought-body")].map((texte) => texte.textContent?.trim() ?? "");
+const ouvrir = async () => {
   await act(async () => {
-    fireEvent.click(document.querySelectorAll(".activity-thought-head")[rang]);
+    fireEvent.click(document.querySelector(".activity-cluster > .ui-activity .ui-activity-trigger")!);
     await flushMicrotasks(4);
   });
 };
@@ -95,6 +95,7 @@ describe("la pensée en direct", () => {
     const agent = await tour(sock, "claude", "explique le bilan de masse");
     const debut = "Je pèse les deux méthodes. La première suit la neige au sol, bande par bande, et demande des mesures que nous n'avons pas pour tous les glaciers de la région. ";
     await agent.pense(debut);
+    await attendre(400);
     expect(lignes()).toHaveLength(1);
     expect(lignes()[0]).toContain("Je pèse les deux méthodes.");
     await ouvrir();
@@ -103,8 +104,9 @@ describe("la pensée en direct", () => {
     await attendre(1500);
     // la ligne dit où l'agent en est, pas où il a commencé
     expect(lignes()).toEqual(["La seconde part des images et tient mieux compte de l'albédo."]);
-    expect(pensees()[0].corps).toContain("Je pèse les deux méthodes.");
-    expect(pensees()[0].corps).toContain("La seconde part des images");
+    expect(corps()).toHaveLength(1);
+    expect(corps()[0]).toContain("Je pèse les deux méthodes.");
+    expect(corps()[0]).toContain("La seconde part des images");
   });
 
   it("apparaît dès son premier mot, même après un premier morceau vide", async () => {
@@ -112,6 +114,7 @@ describe("la pensée en direct", () => {
     await openThread(sock);
     const agent = await tour(sock, "claude", "explique le bilan de masse");
     await agent.pense("\n\n");
+    await attendre(400);
     expect(lignes()).toEqual([]);
     await agent.pense("Je relis la question.");
     expect(lignes()).toEqual(["Je relis la question."]);
@@ -127,12 +130,12 @@ describe("la pensée en direct", () => {
     for (const phrase of phrases.slice(1)) await agent.pense(phrase);
     await attendre(1500);
     const entier = phrases.join("").trim();
-    expect(pensees()[0].corps?.trim()).toBe(entier);
+    expect(corps()).toEqual([entier]);
     const longueurs: number[] = [];
-    const observer = new MutationObserver(() => longueurs.push(pensees()[0]?.corps?.trim().length ?? 0));
+    const observer = new MutationObserver(() => longueurs.push(corps()[0]?.length ?? 0));
     observer.observe(document.body, { childList: true, characterData: true, subtree: true });
     await agent.garde({ kind: "thinking", text: entier });
-    for (let i = 0; i < 10; i += 1) { await attendre(40); longueurs.push(pensees()[0]?.corps?.trim().length ?? 0); }
+    for (let i = 0; i < 10; i += 1) { await attendre(40); longueurs.push(corps()[0]?.length ?? 0); }
     observer.disconnect();
     expect(Math.min(...longueurs)).toBe(entier.length);
   });
@@ -170,7 +173,7 @@ describe("la pensée de Codex", () => {
     expect(lignes()).toEqual(["Plan de la correction"]);
     await ouvrir();
     await attendre(1500);
-    const enDirect = pensees()[0].corps ?? "";
+    const [enDirect] = corps();
     expect(enDirect).not.toContain("**");
     for (const { titre, texte } of premiere) {
       expect(fois(enDirect, titre)).toBe(1);
@@ -179,15 +182,17 @@ describe("la pensée de Codex", () => {
 
     await finit(agent, premiere);
     await attendre(1500);
-    const finie = pensees();
-    expect(finie).toHaveLength(1);
-    expect(finie[0].ligne).toBe("Lecture du réducteur · Plan de la correction");
+    // finie, elle rend la ligne à ce qui suit et garde son texte ouvert dessous
+    expect(lignes()).toEqual([]);
+    expect(corps()).toHaveLength(1);
     for (const { titre, texte } of premiere) {
-      expect(fois(finie[0].corps ?? "", titre)).toBe(1);
-      expect(fois(finie[0].corps ?? "", texte)).toBe(1);
+      expect(fois(corps()[0], titre)).toBe(1);
+      expect(fois(corps()[0], texte)).toBe(1);
     }
 
     await agent.commande("cmd-1", "npm test");
+    expect(travail()).toEqual(["Lecture du réducteur · Plan de la correction", expect.stringContaining("npm test")]);
+    expect(corps()).toHaveLength(1);
     await pense(agent, seconde);
     await finit(agent, seconde);
     await agent.ecrit("Voilà.");

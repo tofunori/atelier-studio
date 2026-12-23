@@ -532,7 +532,7 @@ const GRAIN_LAYERS: ReadonlyArray<{ name: string; xs: readonly number[]; y: numb
   { name: "slide", xs: [1, 1, 1], y: 10.5 },
 ];
 
-function GrainGlyph() {
+export function GrainGlyph() {
   return (
     <svg className="turn-activity-glyph" viewBox="0 0 20 20" fill="none" aria-hidden="true">
       <g className="tg-moving">

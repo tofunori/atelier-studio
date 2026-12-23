@@ -36,17 +36,13 @@ export function activeTurnStatus(turn: ChatTurnViewModel, _events?: AgentEvent[]
     return { kind: 'processing', label: t('chat.connection-uncertain') };
   }
 
-  const activeAgents = lifecycle.runningAgents.length;
-  const runningTools = lifecycle.runningTools;
-  const runningCount = activeAgents + runningTools.length;
-  if (activeAgents > 0 && runningTools.length === 0) {
-    return {
-      kind: 'action',
-      label: t(activeAgents === 1 ? 'chat.agent-running' : 'chat.agents-running', { n: activeAgents }),
-    };
-  }
-  if (runningCount > 1) return { kind: 'action', label: t('chat.tools-running', { n: runningCount }) };
-  if (runningTools.length === 1) return { kind: 'action', label: activeToolLabel(runningTools[0]!) };
+  // Un sous-agent a sa propre rangée : dès que l'agent principal agit, le statut
+  // dit ce que LUI fait.
+  const [tool, ...otherTools] = lifecycle.runningTools;
+  if (otherTools.length) return { kind: 'action', label: t('chat.tools-running', { n: otherTools.length + 1 }) };
+  if (tool) return { kind: 'action', label: activeToolLabel(tool) };
+  const agents = lifecycle.runningAgents.length;
+  if (agents) return { kind: 'action', label: t(agents === 1 ? 'chat.agent-running' : 'chat.agents-running', { n: agents }) };
 
   const latestActivity = lifecycle.latestActivity;
   if (lifecycle.state.kind === 'activity' && latestActivity && latestActivity.status !== 'completed' && latestActivity.status !== 'failed') {

@@ -140,8 +140,8 @@ test("lire la sortie d'une commande : ni elle ni le fil ne bougent quand la rép
   await commencer(page);
   await page.evaluate(() => { window.__essai.outil("journal"); window.__essai.outil("journal", true, 60); });
   await page.waitForTimeout(300);
+  // Une étape d'une seule commande s'ouvre droit sur sa sortie.
   await replies(page).last().click();
-  await page.locator(".tool-output-head").last().click();
   const sortie = page.locator(".tool-output pre").last();
   await expect(sortie).toBeVisible();
   await page.waitForTimeout(700);
@@ -170,7 +170,6 @@ test("la sortie d'une commande en cours se lit par sa fin, jusqu'à ce qu'on rem
   await lignes(30);
   await page.waitForTimeout(300);
   await replies(page).last().click();
-  await page.locator(".tool-output-head").last().click();
   const sortie = page.locator(".tool-output pre").last();
   await expect(sortie).toBeVisible();
   const sous = () => sortie.evaluate((pre) => pre.scrollHeight - pre.clientHeight - pre.scrollTop);

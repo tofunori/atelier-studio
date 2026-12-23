@@ -545,6 +545,26 @@ describe("ToolOutputLine — rangée compacte", () => {
     kind: "tool_update", id: "x", name: "Bash", status: "completed", output: "",
     ...extra,
   } as AgentEvent as Extract<AgentEvent, { kind: "tool_update" }>);
+  /** La même rangée, pour un appel que la personne a autorisé. */
+  const allowed = (extra: Record<string, unknown>) => (
+    <ToolVerdictsContext.Provider value={{ blocking: new Set(), declined: new Set(), allowed: new Map([["x", "command"]]) }}>
+      <ToolOutputLine compact event={update(extra)} />
+    </ToolVerdictsContext.Provider>);
+
+  it("une recherche en cours dit ce qu'elle cherche, ou l'endroit où elle cherche", () => {
+    setLanguage("fr");
+    const says = (name: string, detail: string, input: Record<string, unknown> = {}) =>
+      activeToolLabel(update({ name, detail, input, status: "inProgress" }));
+    expect(says("Grep", "ndsi")).toBe("Cherche « ndsi »");
+    expect(says("WebSearch", "albédo des glaciers")).toBe("Cherche « albédo des glaciers » sur le web");
+    expect(says("WebFetch", "https://tc.copernicus.org/articles/")).toBe("Consulte https://tc.copernicus.org/articles/");
+    const codex = (search: Record<string, string>) => says("Bash", "", { command: "rg ndsi", commandActions: [{ type: "search", ...search }] });
+    expect(codex({ query: "ndsi" })).toBe("Cherche « ndsi »");
+    expect(codex({ query: "ndsi", path: "src" })).toBe("Recherche dans src");
+    // une commande brute ne se lit pas dans une phrase
+    expect(says("Bash", "", { command: "grep -rn ndsi src" })).toBe("Recherche dans le code");
+    setLanguage("en");
+  });
 
   it("une action réussie ne se signale pas : ni mot d'état ni coche, la colonne reste posée", () => {
     const { container } = renderUi(<ToolOutputLine compact event={update({ name: "Read", input: { file_path: "/a/b/App.tsx" } })} />);
@@ -554,18 +574,18 @@ describe("ToolOutputLine — rangée compacte", () => {
   });
 
   it("une action autorisée porte le bouclier et son verdict dans la colonne d'état", () => {
-    const { container } = renderUi(<ToolOutputLine compact authorized="Commande autorisée" event={update({ input: { command: "ls" } })} />);
+    const { container } = renderUi(allowed({ input: { command: "ls" } }));
     const status = container.querySelector(".tool-status") as HTMLElement;
-    expect(status).toHaveAttribute("aria-label", "Commande autorisée");
+    expect(status).toHaveAttribute("aria-label", t("interaction.cmd-allowed"));
     expect(status.querySelector(".tool-status-icon")).toBeTruthy();
   });
 
   it("un appel sans succès et le travail en cours passent avant le bouclier", () => {
-    const failed = renderUi(<ToolOutputLine compact authorized="Commande autorisée" event={update({ status: "failed", exitCode: 2 })} />);
+    const failed = renderUi(allowed({ status: "failed", exitCode: 2 }));
     expect(failed.container.querySelector(".tool-status")).toHaveAttribute("aria-label", t("tools.setback.soft-title"));
     expect(failed.container.querySelector(".tool-status-icon")).toBeNull();
     failed.unmount();
-    const running = renderUi(<ToolOutputLine compact authorized="Commande autorisée" event={update({ status: "inProgress" })} />);
+    const running = renderUi(allowed({ status: "inProgress" }));
     expect(running.container.querySelector(".tool-status .tool-run-ring")).toBeTruthy();
     expect(running.container.querySelector(".tool-status")).not.toHaveAttribute("aria-label");
   });
@@ -685,6 +705,42 @@ describe("ToolOutputLine — rangée compacte", () => {
   it("affiche la durée en compact", () => {
     const { container } = renderUi(<ToolOutputLine compact event={update({ durationMs: 2400 })} />);
     expect(container.querySelector(".tool-duration")?.textContent).toBe("2.4 s");
+  });
+});
+
+describe("ce que dit une commande pendant qu'elle tourne", () => {
+  type Update = Extract<AgentEvent, { kind: "tool_update" }>;
+  const bash = (command: string, description?: string): Update =>
+    ({ kind: "tool_update", id: "run", name: "Bash", status: "inProgress", output: "", input: { command, description } });
+
+  it("garde la phrase de l'agent, que la commande liste, lise ou calcule", () => {
+    expect(activeToolLabel(bash("ls -la these", "Liste le dossier de la thèse"))).toBe("Liste le dossier de la thèse");
+    expect(activeToolLabel(bash("cat notes.md | head -50", "Relit les notes"))).toBe("Relit les notes");
+    expect(activeToolLabel(bash("make figures", "Trace les figures"))).toBe("Trace les figures");
+  });
+
+  it("nomme le dossier qu'elle liste, jamais la commande entière", () => {
+    const lists = (command: string) => activeToolLabel(bash(command));
+    const place = (target: string) => t("chat.activity-listing-target", { target });
+    expect(lists("ls -la these && which pandoc latexmk")).toBe(place("these"));
+    expect(lists("ls these | head -5")).toBe(place("these"));
+    expect(lists('ls "these finale"')).toBe(place("these finale"));
+    expect(lists("ls -la src/components")).toBe(place("components"));
+    for (const bare of ["ls", "ls -la", "ls .", "tree -L 2"]) {
+      expect(lists(bare), bare).toBe(t("chat.activity-listing"));
+    }
+  });
+
+  it("parle au présent dans sa rangée, au passé une fois finie", () => {
+    const row = (event: Update) => {
+      const { container, unmount } = renderUi(<ToolOutputLine compact event={event} />);
+      const said = [".tool-output-name", ".tool-output-target"].map((part) => container.querySelector(part)?.textContent ?? "");
+      unmount();
+      return said;
+    };
+    expect(row(bash("make figures"))).toEqual(["Runningmake figures", "make figures"]);
+    expect(row({ ...bash("make figures"), status: "completed" })).toEqual(["Ran a commandmake figures", "make figures"]);
+    expect(row({ ...bash(""), name: "Read", input: { file_path: "/p/plot.py" } })).toEqual(["Reading plot.py", ""]);
   });
 });
 

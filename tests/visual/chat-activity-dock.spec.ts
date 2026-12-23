@@ -51,8 +51,9 @@ test('live activity stays in the transcript tail and shows above the composer at
   // d'anneau dans la colonne d'état, une seule boucle par rangée.
   const sweep = page.locator('.activity-cluster.is-active .ui-activity-label.is-shimmering');
   await expect(sweep).toBeVisible();
-  await expect(sweep).toHaveCSS('animation-name', 'label-sweep');
-  await expect(sweep).toHaveCSS('animation-duration', '1.6s');
+  // Une phrase chasse l'autre en fondu, à côté du reflet (2026-12-23).
+  await expect(sweep).toHaveCSS('animation-name', /^label-sweep, phrase-in-[ab]$/);
+  await expect(sweep).toHaveCSS('animation-duration', /^1\.6s, /);
   await expect(page.locator('.activity-cluster.is-active .ui-activity-state .tool-run-ring')).toHaveCount(0);
   await expect(status).toHaveCSS('animation-name', 'none');
   await expect(status).toContainText('Rédaction', { timeout: 10000 });
@@ -88,8 +89,10 @@ test('tool disclosures keep readable sizing, a chevron in place of the icon on h
   const trigger = page.locator('.ui-activity-trigger').first();
   await expect(trigger).toBeVisible();
   await expect(trigger).toHaveCSS('font-size', '13px');
-  await expect(trigger).toHaveCSS('min-height', '36px');
-  await expect(trigger.locator('.ui-activity-icon svg')).toHaveCSS('width', '14px');
+  // Une étape = une ligne, aussi haute que les rangées qu'elle ouvre.
+  await expect(trigger).toHaveCSS('min-height', '28px');
+  // Entre deux outils, les trois grains tiennent la place de l'icône.
+  await expect(trigger.locator('.ui-activity-icon svg.turn-activity-glyph')).toHaveCSS('width', '15px');
   // Variante A « rangées calmes » (2026-11-14) : le chevron n'a plus de
   // colonne. Caché au repos, il prend la place de l'icône de tête au survol,
   // au focus et à l'ouverture ; la durée, elle, se cale au bord droit.

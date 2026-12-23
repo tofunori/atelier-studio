@@ -2,14 +2,14 @@ import type { ProjectedTimelineItem, ToolAction } from '../../lib/chat/turnViewM
 import { collerPensee } from '../../lib/harnessEvents';
 import { distinctToolActions } from './toolPresentation';
 import type { AgentEvent } from '../../lib/ws';
+import { type EditEvent, editedFile } from './editRows';
 
 /**
- * A chronological leaf in the activity surface.  Synthetic edit rows retain
- * their source event so the leaf can expose the original interaction without
- * rebuilding lifecycle state in the renderer.
- */
+ * A chronological leaf in the activity surface. An edit keeps the event that
+ * says what changed: on the call that made it (`placeEdits`), or on a row of
+ * its own when the agent reports no call. */
 export type ActivityAction = ToolAction & {
-  editEvent?: Extract<AgentEvent, { kind: 'edit' }>;
+  editEvent?: EditEvent;
   /** A thought still being written: its row in the conversation, and what the
    * same leaf already says before it. The list is not published while text
    * alone arrives, so the leaf reads that row itself. */
@@ -47,25 +47,29 @@ export function groupActivityRows(rows: Input[]): (ProjectedTimelineItem | Actio
     else append(action, index, key);
     lastThought = action;
   };
+  // One leaf per file; the first one may be the call itself.
+  const appendEdit = (event: EditEvent, index: number, key: string, call?: ToolAction) => {
+    event.files.forEach((file, at) => {
+      const editEvent = { ...event, files: [file] };
+      append(call && at === 0 ? { ...call, editEvent } : { ...editedFile(file.path), editEvent }, index, key);
+    });
+  };
   for (const row of rows) {
     if (row.type === 'actions' || row.type === 'agents') {
       lastThought = null;
-      row.actions.forEach((action, i) => {
+      row.actions.forEach((action: ActivityAction, i) => {
         const meta = action.meta && 'eventId' in action.meta ? action.meta : null;
         const identity = meta?.itemId ?? ('id' in action && action.id ? action.id : meta?.eventId ?? `${row.index}:${i}`);
-        append(action, row.index, `${meta?.turnId ?? 'legacy'}:${identity}`);
+        const key = `${meta?.turnId ?? 'legacy'}:${identity}`;
+        if (action.editEvent?.files.length) appendEdit(action.editEvent, row.index, key, action);
+        else append(action, row.index, key);
       });
     } else if (row.type === 'event' && row.event.kind === 'tool' && row.event.name === '__thinking') {
       lastThought = null;
       append(row.event, row.index, row.key);
     } else if (row.type === 'event' && row.event.kind === 'edit') {
-      row.event.files.forEach((file) => {
-        const action: ActivityAction = {
-          kind: 'tool', name: `__edits:${file.path}`,
-          editEvent: { ...row.event as Extract<AgentEvent, { kind: 'edit' }>, files: [file] },
-        };
-        append(action, row.index, `${row.key}:${file.path}`);
-      });
+      lastThought = null;
+      appendEdit(row.event, row.index, row.key);
     } else if (row.type === 'event' && (row.event.kind === 'thinking' || row.event.kind === 'thinking_live')) {
       appendThought(row.event, row.index, row.key);
     } else {

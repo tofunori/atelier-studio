@@ -2071,17 +2071,14 @@ describe("orchestration App — caractérisation", () => {
     });
 
     // les DEUX actions existent : le tool du turn 2 ne remplace pas celui du
-    // turn 1 (détails visibles en dépliant chaque groupe d'outils)
-    // Rendu consolidé : liste plate d'actions, une rangée `.tool-output` par
-    // appel (plus de disclosure par groupe).
-    const rows = [...document.querySelectorAll(".tool-output-head")] as HTMLElement[];
-    expect(rows.length).toBeGreaterThanOrEqual(2);
+    // turn 1. Le tour rouvert montre la sienne en rangée, le tour en cours tient
+    // la sienne sur sa ligne ; un clic sur chacune lit sa sortie.
+    const rows = [...document.querySelectorAll(".tool-output-head, .activity-cluster > .ui-activity .ui-activity-trigger")] as HTMLElement[];
+    expect(rows).toHaveLength(2);
     await act(async () => {
       rows.forEach((r) => r.click());
       await flushMicrotasks(2);
     });
-    // La rangée compacte n'affiche plus le `detail` : ce sont les sorties
-    // distinctes qui prouvent que le tour 2 n'a pas remplacé le tour 1.
     expect(screen.getByText(/sortie un/)).toBeTruthy();
     expect(screen.getByText(/sortie deux/)).toBeTruthy();
   });

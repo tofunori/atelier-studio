@@ -1,0 +1,62 @@
+/* Une étape du travail de l'agent tient sur UNE ligne (« A · Une ligne par
+   étape », Thierry 2026-12-23) : 28 px, l'icône en tête, le texte à 23 px du
+   bord comme les rangées qu'elle ouvre et comme la ligne vivante seule. */
+.activity-cluster { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* Le déclencheur .ui-activity, pensé pour flotter au centre de la colonne,
+   occupe ici toute la largeur. */
+.activity-cluster > .ui-activity { --activity-icon-size: 14px; width: 100%; max-width: none; margin: 0; }
+.activity-cluster > .ui-activity > .ui-activity-trigger { min-height: 28px; padding-block: 4px; }
+@media (max-width: 650px), (pointer: coarse) {
+  .activity-cluster > .ui-activity > .ui-activity-trigger { min-height: 44px; }
+}
+.activity-cluster > .ui-activity > .ui-activity-trigger > .ui-activity-icon { margin-right: 1px; }
+.activity-cluster .ui-activity-icon > .turn-activity-glyph { width: 15px; height: 15px; margin-right: -1px; }
+/* Une phrase coupée finit de pâlir avant l'espace qui la sépare du compte. */
+.activity-cluster > .ui-activity > .ui-activity-trigger > .ui-activity-label { margin-right: 0; }
+
+/* Finie, l'étape s'efface derrière le texte de la réponse. */
+.activity-cluster > .ui-activity:not(.is-running) > .ui-activity-trigger > .ui-activity-label { color: var(--text-muted);
+  transition: color var(--motion-fast) ease; }
+.activity-cluster > .ui-activity:not(.is-running) > .ui-activity-trigger:hover > .ui-activity-label { color: var(--text-secondary); }
+.activity-cluster .ui-activity-label .tool-output-target { margin-left: 8px; color: var(--text-muted);
+  font-family: var(--code-font); font-size: var(--fs-m); }
+.activity-cluster .ui-activity-label .edit-line-file { margin-left: 8px; color: inherit; }
+.activity-cluster .ui-activity-label code { padding: 0; background: none; color: inherit;
+  font-family: var(--code-font); font-size: var(--fs-m); }
+
+/* Le détail : une fine règle sous l'icône, les rangées alignées sur elle, leurs
+   durées au même bord droit que celle de la ligne. */
+.activity-cluster > .ui-activity > .ui-activity-detail { margin: 0 0 4px 8px; padding: 0 0 0 16px; }
+.activity-action-list .edit-line-head { min-height: 28px; padding-block: 4px; }
+/* Seule action de la ligne : son détail, sans la rangée qui la nomme. */
+.activity-action-list.is-bare { padding-top: 4px; }
+.activity-action-list.is-bare :is(.tool-output-body, .tool-query-chips, .activity-thought-body, .edit-line-card) { margin-left: 0; }
+
+/* Pendant le travail : la phrase en cours au plein contraste, la commande en
+   mono, puis les trois dernières lignes de sortie (Codex seulement : Claude
+   n'envoie la sortie qu'à la fin de la commande), alignées sur le texte. */
+.activity-cluster .activity-cluster-live { width: 100%; max-width: none; margin: 0; }
+.activity-cluster-live .turn-quiet { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-cluster > .ui-activity .turn-quiet { line-height: inherit; }
+.activity-cluster .activity-live-label { color: var(--text-primary); }
+.activity-cluster .activity-live-target { margin-left: 8px; }
+/* Compte des actions devant le chrono de l'appel (variante B, 2026-11-01) :
+   même corps que lui, collé à lui. */
+.activity-cluster-count, .activity-cluster-count + .activity-cluster-sep { font-size: var(--fs-m); }
+.activity-cluster-sep + .turn-activity-elapsed { padding-left: 0; }
+.activity-live-tail { margin: -4px 0 4px 23px; min-width: 0; color: var(--text-muted);
+  font: var(--fs-s)/1.6 var(--code-font); font-variant-numeric: tabular-nums; }
+.activity-live-tail > div { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.activity-live-tail > div:first-child:not(:last-child) { opacity: .55; }
+
+/* Une phrase chasse l'autre en fondu. Il se pose sur le libellé qui porte le
+   reflet, à côté de lui : faire pâlir un élément à l'intérieur effacerait le
+   texte (le reflet est découpé dans ses lettres). */
+.activity-cluster .ui-activity-label.is-shimmering:is(.is-phrase-a, .is-phrase-b) {
+  animation: label-sweep var(--sweep-period) linear infinite, phrase-in-a var(--motion-standard) var(--ease-out); }
+.activity-cluster .ui-activity-label.is-shimmering.is-phrase-b { animation-name: label-sweep, phrase-in-b; }
+@keyframes phrase-in-a { from { opacity: 0; } }
+@keyframes phrase-in-b { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .activity-cluster .ui-activity-label.is-shimmering:is(.is-phrase-a, .is-phrase-b) { animation: none; }
+}

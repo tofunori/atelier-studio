@@ -3,7 +3,7 @@ import { useChatHeaderHost } from "./ChatHeaderSlot";
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {groupAgentRows} from './chat/groupAgentRows';
 import type { LinkedAgentSummary } from "../lib/threadLinks";
-import { groupActivityRows } from './chat/groupActivityRows';
+import { groupActivityRows, type ActivityAction } from './chat/groupActivityRows';
 import { fuseApprovals } from './chat/approvalFusion';
 import { ToolVerdictsContext, useToolVerdicts } from './chat/toolVerdicts';
 import { open } from "@tauri-apps/plugin-dialog";
@@ -29,7 +29,8 @@ import { effortLevelsFor } from "../lib/effortOrder";
 import { MdThreadContext } from "./chat/mdThread";
 import { PictureThumbs } from "./Pictures";
 import { pictureAt } from "../lib/pictures";
-import { ToolOutputLine, distinctToolActions, imagePathsForActions, isSummarizableTool, Tick, toolCategory } from "./chat/toolPresentation";
+import { ToolOutputLine, distinctToolActions, imagePathsForActions, isSummarizableTool, Tick } from "./chat/toolPresentation";
+import { placeEdits } from "./chat/editRows";
 import { fmtClock } from "../lib/duration";
 import { ChatTimeline, type OpenToolGroups } from "./chat/ChatTimeline";
 import { useWorkFolds } from "./chat/useWorkFolds";
@@ -878,15 +879,19 @@ export default function Chat(p: {
     for (const path of paths) p.onAttachPath?.(path as string);
   }
 
-  type EditEvent = Extract<AgentEvent, { kind: "edit" }>;
-
   const turnViewModels = React.useMemo(
     () => buildChatTurnViewModels(p.events, p.workingSince),
     [p.events, p.workingSince],
   );
-  // Appels refusés par l'utilisateur, et échecs qui ont arrêté le travail :
-  // les rangées d'outil s'en servent pour ne garder du rouge que là.
-  const toolVerdicts = useToolVerdicts(p.events, turnViewModels);
+  const projectedTimeline = React.useMemo(
+    () => projectChatTimeline(p.events, turnViewModels, folds.open, folds.held),
+    [folds.open, folds.held, p.events, turnViewModels],
+  );
+  // Reçus d'autorisation simples : fondus en bouclier dans la ligne de l'action.
+  const fused = React.useMemo(() => fuseApprovals(projectedTimeline), [projectedTimeline]);
+  // Appels refusés ou permis par l'utilisateur, et échecs qui ont arrêté le
+  // travail : les rangées d'outil s'en servent pour ne garder du rouge que là.
+  const toolVerdicts = useToolVerdicts(p.events, turnViewModels, fused.shields);
 
   // Tous les sous-agents du fil, du plus récent au plus ancien : le menu de
   // l'en-tête et la vue d'un agent lisent la même liste. Un agent revu à un
@@ -910,56 +915,6 @@ export default function Chat(p: {
   }, [p.events, p.eventsByThreadId, turnViewModels, toolVerdicts]);
   const viewedAgent = viewedAgentId ? threadSubagents.find((entry) => entry.agent.threadId === viewedAgentId)?.agent ?? null : null;
 
-  const { mergedEdits, editTurns } = React.useMemo(() => {
-    const merged = new Map<number, EditEvent>();
-    const turnsWithEdits = new Set<number>();
-    for (const turn of turnViewModels) {
-      const files = new Map<string, EditEvent["files"][number]>();
-      let lastEdit = -1;
-      let projectRoot: string | null | undefined;
-      let baseSha: string | null | undefined;
-      for (let index = turn.startIndex; index < turn.endIndex; index += 1) {
-        const event = p.events[index];
-        if (event.kind !== "edit") continue;
-        lastEdit = index;
-        projectRoot = event.projectRoot;
-        baseSha = event.baseSha ?? baseSha;
-        for (const file of event.files ?? []) {
-          const previous = files.get(file.path);
-          files.set(file.path, {
-            path: file.path,
-            add: file.add == null && previous?.add == null ? null : (previous?.add ?? 0) + (file.add ?? 0),
-            del: file.del == null && previous?.del == null ? null : (previous?.del ?? 0) + (file.del ?? 0),
-            // avant/après du provider (diff inline sans git). Ce sont des
-            // FRAGMENTS (old_string/new_string d'UNE édition) : croiser le
-            // vieux d'une édition avec le neuf d'une autre raconterait un
-            // faux diff — deux éditions du même fichier ⇒ pas de snippet,
-            // le clic retombe sur gitDiff qui dit vrai.
-            ...(previous == null
-              ? { oldText: file.oldText, newText: file.newText, unified: file.unified, change: file.change, from: file.from }
-              // créé puis repris dans la même réponse : il reste créé
-              : { change: file.change === "delete" ? file.change : previous.change === "add" ? previous.change : undefined, from: previous.from }),
-          });
-        }
-      }
-      if (lastEdit < 0) continue;
-      for (let index = turn.startIndex; index < turn.endIndex; index += 1) turnsWithEdits.add(index);
-      merged.set(lastEdit, {
-        kind: "edit",
-        projectRoot,
-        baseSha,
-        files: [...files.values()],
-        ts: (p.events[lastEdit] as EditEvent).ts,
-      });
-    }
-    return { mergedEdits: merged, editTurns: turnsWithEdits };
-  }, [p.events, turnViewModels]);
-
-  const projectedTimeline = React.useMemo(
-    () => projectChatTimeline(p.events, turnViewModels, folds.open, folds.held),
-    [folds.open, folds.held, p.events, turnViewModels],
-  );
-
   // Un seul format de durée dans tout le fil (« 44 s », « 3 min 47 s »).
   const fmtWorkDur = fmtClock;
 
@@ -970,19 +925,21 @@ export default function Chat(p: {
     return "id" in action && action.id ? String(action.id) : `event:${at}`;
   };
 
-  // Reçus d'autorisation simples : fondus en bouclier dans la rangée de l'action.
-  const fused = React.useMemo(() => fuseApprovals(projectedTimeline), [projectedTimeline]);
+  const edits = React.useMemo(() => placeEdits(p.events, turnViewModels), [p.events, turnViewModels]);
   const repeatedTitles = React.useMemo(() => titresRepris(p.events), [p.events]);
   const renderedEvents = React.useMemo(() => {
     const rows: Array<
       ProjectedTimelineItem |
-      { type: "actions"; actions: ToolAction[]; index: number; key: string }
+      { type: "actions"; actions: ActivityAction[]; index: number; key: string }
     > = [];
-    // Déjà dit par une autre rangée : la carte des fichiers modifiés, ou la
-    // pensée qui contient ce titre.
+    // Déjà dit par une autre rangée : l'appel qui a fait cette modification, ou
+    // la pensée qui contient ce titre.
     const isRepeated = (row: Extract<ProjectedTimelineItem, { type: "event" }>) =>
-      repeatedTitles.has(row.index) || (isSummarizableTool(row.event) && editTurns.has(row.index) &&
-      toolCategory(row.event.name, "detail" in row.event ? row.event.detail : undefined) === "edit");
+      repeatedTitles.has(row.index) || edits.told.has(row.index);
+    const withEdit = (action: ToolAction, index: number): ActivityAction => {
+      const editEvent = edits.byCall.get(index);
+      return editEvent ? { ...action, editEvent } : action;
+    };
     // Les outils gardent leur position chronologique pendant le tour.
     // Le regroupement terminal est déjà porté par projectChatTimeline.
     const visibleTimeline = fused.rows;
@@ -996,11 +953,6 @@ export default function Chat(p: {
       if (isRepeated(row)) {
         continue;
       }
-      if (event.kind === "edit") {
-        const merged = mergedEdits.get(row.index);
-        if (merged) rows.push({ ...row, event: merged });
-        continue;
-      }
       if (!isSummarizableTool(event)) {
         rows.push(row);
         continue;
@@ -1012,16 +964,18 @@ export default function Chat(p: {
         rows.push(row);
         continue;
       }
-      const actionRows = [{ action: event, index: row.index }];
+      const actionRows = [{ action: withEdit(event, row.index), index: row.index }];
       let nextOffset = offset + 1;
       while (nextOffset < visibleTimeline.length) {
         const next = visibleTimeline[nextOffset];
-        if (next.type !== "event" || !isSummarizableTool(next.event)) break;
-        if (isImageGenerationAction(next.event)) break;
-        if (!isRepeated(next)) actionRows.push({ action: next.event, index: next.index });
+        if (next.type !== "event") break;
+        if (!isRepeated(next)) {
+          if (!isSummarizableTool(next.event) || isImageGenerationAction(next.event)) break;
+          actionRows.push({ action: withEdit(next.event, next.index), index: next.index });
+        }
         nextOffset += 1;
       }
-      const actions = distinctToolActions(actionRows.map(({ action }) => action));
+      const actions = distinctToolActions(actionRows.map(({ action }) => action)) as ActivityAction[];
       const firstIdentity = actionId(actionRows[0].action, actionRows[0].index);
       rows.push({
         type: "actions",
@@ -1032,7 +986,7 @@ export default function Chat(p: {
       offset = nextOffset - 1;
     }
     return groupAgentRows(groupActivityRows(rows), turnViewModels, p.events);
-  }, [editTurns, mergedEdits, p.events, fused, repeatedTitles, turnViewModels]);
+  }, [edits, p.events, fused, repeatedTitles, turnViewModels]);
 
   // Le pli d'un tour attend si ce qu'il va avaler est sous les yeux : jusque-là
   // le travail reste tel quel, sans même l'en-tête du pli, qui pousserait le
@@ -1067,17 +1021,16 @@ export default function Chat(p: {
   const quoteAnnotated = !!quoteText && marks.some((m) => m.text === quoteText);
   const quoteCtx = quoteContext(quote, p.events, p.threadTitle ?? "");
 
-  function renderToolLine(e: Extract<AgentEvent, { kind: "tool" | "tool_update" }>, key: React.Key) {
+  // `bare` : le détail seul, quand la ligne juste au-dessus nomme déjà l'outil.
+  function renderToolLine(e: Extract<AgentEvent, { kind: "tool" | "tool_update" }>, key: React.Key, bare = false) {
     const pictures = imagePathsForActions([e]).map(pictureAt);
-    const receipt = e.kind === "tool_update" ? fused.shields.get(e.id) : undefined;
-    const authorized = receipt && t(receipt.title === "Exécution de commande" ? "interaction.cmd-allowed" : "interaction.req-allowed");
     const detailKey = `${p.threadId}:${actionId(e, Number(key) || 0)}`;
     if (pictures.length > 0 && e.kind === "tool_update") {
       if (isImageGenerationAction(e)) {
         return <div key={key} className="tool-image-deliverable"><PictureThumbs pictures={pictures} whole /></div>;
       }
       return <ToolOutputLine key={detailKey} event={e} expanded={toolDetails[detailKey]}
-        compact={p.defaults.transcriptView !== 'detaille'} authorized={authorized}
+        compact={p.defaults.transcriptView !== 'detaille'} bare={bare}
         preview={<PictureThumbs pictures={pictures} />}
         onExpandedChange={(expanded) => {
           setToolDetails(prev => ({ ...prev, [detailKey]: expanded }));
@@ -1114,7 +1067,7 @@ export default function Chat(p: {
       );
     }
     return <ToolOutputLine key={detailKey} event={e} expanded={toolDetails[detailKey]}
-      compact={p.defaults.transcriptView !== 'detaille'} authorized={authorized}
+      compact={p.defaults.transcriptView !== 'detaille'} bare={bare}
       onExpandedChange={(expanded) => {
         setToolDetails(prev => ({ ...prev, [detailKey]: expanded }));
       }} />;
@@ -1307,8 +1260,7 @@ export default function Chat(p: {
         threadTitle={p.threadTitle || t("app.new-chat-title")}
         onClose={() => setViewedAgentId(null)}
         renderToolLine={renderToolLine} plugins={p.plugins ?? []} threadId={p.threadId}
-        hideThinking={p.defaults.transcriptView === "resume"}
-        thinkingCollapsed={p.defaults.transcriptView !== "reflexion" && p.defaults.transcriptView !== "detaille"} /> : null}
+        view={p.defaults.transcriptView} /> : null}
       </div>
     </div>
     </ToolVerdictsContext.Provider>

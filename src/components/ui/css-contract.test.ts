@@ -488,9 +488,11 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // le signe de la ligne vivante devient trois grains en enchaînement. Ils
     // battent au MÊME rythme que le reflet (harmoniques de --sweep-period,
     // donc aucun battement contre lui) et se figent avec lui ; leur répétition
-    // infinie est posée en une seule règle.
+    // infinie est posée en une seule règle. AMENDÉ le 2026-12-23 (« A · Une
+    // ligne par étape ») : la ligne d'une étape qui attend porte le même signe,
+    // il va avec le reflet de son libellé.
     expect(loops.sort()).toEqual([
-      ".turn-tail-row .turn-activity-glyph .tg-layer, .turn-tail-row .turn-activity-glyph .tg-dot",
+      ".turn-tail-row .turn-activity-glyph .tg-layer, .turn-tail-row .turn-activity-glyph .tg-dot, .ui-activity-icon .turn-activity-glyph .tg-layer, .ui-activity-icon .turn-activity-glyph .tg-dot",
       ".turn-working-shimmer",
       ".ui-activity-label.is-shimmering .tool-ticker-row, .ui-activity-label.is-shimmering:not(:has(.tool-ticker))",
       // anneau d'une action en cours (colonne d'état d'une rangée à plat,
@@ -502,9 +504,9 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // La ligne du bas se fige aussi quand une grappe vivante balaie (variante
     // B, 2026-11-01) : jamais deux reflets en même temps.
     expect(appCss).toMatch(/\.messages:has\(\.ui-activity-state \.tool-run-ring, \.tool-status \.tool-run-ring, \.ui-activity-label\.is-shimmering\) \.turn-working-shimmer/);
-    // Les grains se figent dans les mêmes cas que le reflet (grains fixes),
-    // et toutes leurs durées dérivent de --sweep-period.
-    expect(appCss).toMatch(/\.messages:has\(\.ui-activity-state \.tool-run-ring, \.tool-status \.tool-run-ring, \.ui-activity-label\.is-shimmering\) \.turn-activity-glyph \.tg-moving/);
+    // Les grains de la ligne du bas se figent dans les mêmes cas que le reflet
+    // (grains fixes), et toutes leurs durées dérivent de --sweep-period.
+    expect(appCss).toMatch(/\.messages:has\(\.ui-activity-state \.tool-run-ring, \.tool-status \.tool-run-ring, \.ui-activity-label\.is-shimmering\) \.turn-tail-row \.turn-activity-glyph \.tg-moving/);
     const grainRules = rules.filter((r) => /\.tg-/.test(r.selector) && /animation(-duration)?:/.test(r.body));
     expect(grainRules.length).toBeGreaterThan(0);
     for (const r of grainRules) expect(r.body, r.selector).toMatch(/var\(--(sweep-period|grain-hold)\)/);

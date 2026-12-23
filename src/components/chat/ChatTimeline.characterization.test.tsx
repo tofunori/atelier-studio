@@ -205,11 +205,8 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     expect(cluster.getAttribute("aria-expanded")).toBe("false");
     expect(document.querySelector(".tool-output-head")).toBeNull();
     act(() => { cluster.click(); });
-    const row = document.querySelector(".tool-output-head") as HTMLElement;
-    expect(row).toBeTruthy();
-    expect(row.getAttribute("aria-expanded")).toBe("false");
-    act(() => { row.click(); });
-    expect(document.querySelector(".tool-output-head")?.getAttribute("aria-expanded")).toBe("true");
+    // Une seule action : son nom vient d'être cliqué, son détail se lit aussitôt.
+    expect(document.querySelector(".tool-output-head")).toBeNull();
     expect(document.querySelector(".tool-output.open")).toBeTruthy();
     expect(screen.getAllByText(/avant\.csv/).length).toBeGreaterThan(0);
   });

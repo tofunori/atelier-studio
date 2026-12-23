@@ -13,14 +13,19 @@ type ToolUpdate = Extract<AgentEvent, { kind: "tool_update" }>;
  * (conversation coupée, historique importé). */
 type LeftRunning = "stopped" | "background" | "unknown";
 
+/** Ce que l'utilisateur a permis : une commande, ou une autre demande. */
+type Allowed = "command" | "request";
+
 /** `blocking` : échecs que l'agent n'a PAS rattrapés (le tour s'est arrêté
  * dessus) : les seuls à garder du rouge. `declined` : appels refusés par
- * l'utilisateur à la demande d'autorisation. `left` : appels restés « en
+ * l'utilisateur à la demande d'autorisation. `allowed` : appels qu'il a permis
+ * d'un simple « Autoriser », dont le reçu vit dans leur ligne. `left` : appels restés « en
  * cours » dans une réponse finie. `idleAgents` : sous-agents (par fil) dont la
  * réponse n'attend plus rien. */
 export type ToolVerdicts = {
   blocking: ReadonlySet<string>;
   declined: ReadonlySet<string>;
+  allowed?: ReadonlyMap<string, Allowed>;
   left?: ReadonlyMap<string, LeftRunning>;
   idleAgents?: ReadonlySet<string>;
 };
@@ -174,20 +179,30 @@ export function collectToolVerdicts(events: readonly AgentEvent[], turns: readon
 }
 
 const ids = (set: ReadonlySet<string> | undefined) => [...(set ?? [])].sort();
+type Receipts = ReadonlyMap<string, Extract<AgentEvent, { kind: "interaction" }>>;
+const NO_RECEIPTS: Receipts = new Map();
 
 /** Verdicts du fil, à identité STABLE tant que leur contenu ne change pas :
  * le fil reçoit un événement par bout de texte, et chaque rangée d'outil lit
  * ce contexte — une nouvelle référence les ferait toutes se redessiner. Le
- * contenu passe par une clé texte : le rendu reste pur, sans ref à écrire. */
-export function useToolVerdicts(events: readonly AgentEvent[], turns: readonly ChatTurnViewModel[]): ToolVerdicts {
+ * contenu passe par une clé texte : le rendu reste pur, sans ref à écrire.
+ * `receipts` : les accords simples, par appel (`fuseApprovals`). */
+export function useToolVerdicts(
+  events: readonly AgentEvent[], turns: readonly ChatTurnViewModel[], receipts: Receipts = NO_RECEIPTS,
+): ToolVerdicts {
   const key = useMemo(() => {
     const found = collectToolVerdicts(events, turns);
-    return found === NONE ? ""
-      : JSON.stringify([ids(found.blocking), ids(found.declined), [...(found.left ?? [])].sort(), ids(found.idleAgents)]);
-  }, [events, turns]);
+    const allowed = [...receipts].map(([id, { title }]) => [id, title === "Exécution de commande" ? "command" : "request"]).sort();
+    return found === NONE && !allowed.length ? ""
+      : JSON.stringify([ids(found.blocking), ids(found.declined), [...(found.left ?? [])].sort(), ids(found.idleAgents), allowed]);
+  }, [events, turns, receipts]);
   return useMemo(() => {
     if (!key) return NONE;
-    const [blocking, declined, left, idleAgents] = JSON.parse(key) as [string[], string[], [string, LeftRunning][], string[]];
-    return { blocking: new Set(blocking), declined: new Set(declined), left: new Map(left), idleAgents: new Set(idleAgents) };
+    const [blocking, declined, left, idleAgents, allowed] = JSON.parse(key) as
+      [string[], string[], [string, LeftRunning][], string[], [string, Allowed][]];
+    return {
+      blocking: new Set(blocking), declined: new Set(declined), allowed: new Map(allowed),
+      left: new Map(left), idleAgents: new Set(idleAgents),
+    };
   }, [key]);
 }

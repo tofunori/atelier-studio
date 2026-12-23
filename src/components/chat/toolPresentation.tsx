@@ -20,7 +20,7 @@ import { FileGlyph } from "../fileGlyphs";
 import { useOutputPlace } from "./outputPlace";
 import {
   COMPLETED_STATUS, lastOutputLine, normalizedStatus, setbackReason, ToolVerdictsContext, toolOutcome, toolSetback,
-  type ToolOutcome, type ToolSetback,
+  type ToolOutcome, type ToolSetback, type ToolVerdicts,
 } from "./toolVerdicts";
 
 export type ToolCat =
@@ -35,7 +35,8 @@ export type ActivityIcon = {
 };
 
 type ToolAction = Extract<AgentEvent, { kind: "tool" | "tool_update" }>;
-export type SummaryPartKind =
+type ToolUpdate = Extract<AgentEvent, { kind: "tool_update" }>;
+type SummaryPartKind =
   | "integrations" | "loaded-tools" | "file-changes" | "exploration"
   | "visualization" | "commands" | "web-search" | "images" | "agents"
   | "todo" | "permissions" | "compaction" | "thinking" | "tools";
@@ -44,6 +45,10 @@ type SemanticToolActivity = {
   action: ToolAction;
   kind: ToolCat;
   target: string;
+  /** Chemin du fichier que vise l'appel ; vide s'il n'en vise pas. */
+  path: string;
+  /** Une recherche vise un texte, ou un endroit ; une commande brute, aucun des deux. */
+  aim?: "text" | "place";
   sourceKey: string | null;
   interrupted: boolean;
 };
@@ -55,6 +60,8 @@ export type ToolActivitySummary = {
   icon?: ActivityIcon;
   actionCount: number;
   parts: { kind: SummaryPartKind; count: number }[];
+  /** La seule action à dire, quand il n'y en a qu'une : elle garde sa phrase. */
+  single?: ToolAction;
 };
 
 const SEARCH_CMD = /^\s*!?\s*#?\s*(rg|grep|egrep|fgrep|ag|ack|find|fd|glob)\b/;
@@ -215,21 +222,29 @@ export function ToolStateGlyph({ outcome }: { outcome: ToolOutcome | "setback" |
  * n'a plus sa ligne, il vit dans la colonne d'état de l'action. */
 const AuthorizedGlyph = () => <ShieldCheckIcon className="tool-status-icon" size={12} />;
 
-/** Nom porté par l'input d'un appel : le fichier, le motif, ou la première
- * ligne de la commande. Sert à nommer une rangée dont le libellé sémantique
- * reste générique (« Commande exécutée ») — `semanticActivity` reste la source
- * du libellé, ce n'en est que le complément nominal. */
-/** Nom du fichier que vise un appel, sans son chemin ; vide s'il n'en vise pas. */
-function toolInputFile(input: unknown): string {
+const baseName = (path: string) => path.split(/[/\\]/u).pop() || path;
+
+/** Chemin du fichier que vise un appel ; vide s'il n'en vise pas. */
+export function toolInputPath(input: unknown): string {
   if (input == null || typeof input !== "object") return "";
   const o = input as Record<string, unknown>;
   for (const key of ["path", "file_path", "filePath", "notebook_path"]) {
     const value = typeof o[key] === "string" ? (o[key] as string).trim() : "";
-    if (value) return value.split(/[/\\]/u).pop() || value;
+    if (value) return value;
   }
   return "";
 }
 
+/** Le même fichier, que son chemin soit entier ou relatif au projet. */
+export const sameFile = (a: string, b: string) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+
+/** Nom du fichier que vise un appel, sans son chemin. */
+const toolInputFile = (input: unknown) => baseName(toolInputPath(input));
+
+/** Nom porté par l'input d'un appel : le fichier, le motif, ou la première
+ * ligne de la commande. Sert à nommer une rangée dont le libellé sémantique
+ * reste générique (« Commande exécutée ») — `semanticActivity` reste la source
+ * du libellé, ce n'en est que le complément nominal. */
 export function toolInputName(input: unknown): string {
   if (input == null || typeof input !== "object") return "";
   const o = input as Record<string, unknown>;
@@ -245,11 +260,68 @@ export function toolInputName(input: unknown): string {
   return "";
 }
 
+/** Ce que dit la ligne d'un appel, qu'elle soit la sienne ou celle d'une étape
+ * qui n'a que lui : le libellé sémantique d'abord, complété par le NOM que
+ * porte l'input quand ce libellé reste générique (« Commande exécutée »). La
+ * phrase rédigée par l'agent, quand il y en a une, remplace les deux. Tant que
+ * l'appel tourne, rien n'est « exécuté » : les mots de la ligne vivante. */
+export function toolHead(event: ToolUpdate, verdicts: ToolVerdicts) {
+  const outcome = toolOutcome(event);
+  // Un appel qui n'a pas abouti n'est une alerte que s'il a arrêté le
+  // travail : sinon la rangée se grise et dit pourquoi, sans rouge.
+  const setback = toolSetback(event, verdicts);
+  const blocking = setback === "blocking";
+  const phrase = toolPhrase(event);
+  // Un appel qui n'a pas abouti sur un fichier ne dit pas « consulté » ou
+  // « modifié » : le nom du fichier seul, puis la raison.
+  const missedFile = setback && !phrase ? toolInputFile(event.input) : "";
+  const [now] = outcome === "running" && !setback ? tickerRows([event]) : [];
+  const label = phrase || missedFile || (now ? now.pre?.trim() || now.label : summarizeActivity([event]).label);
+  const name = phrase || missedFile ? "" : now ? now.code ?? "" : toolInputName(event.input);
+  // La réussite est l'état normal et ne se signale pas : seul parle l'accord
+  // que l'utilisateur a donné pour cet appel.
+  const allowed = outcome === "done" ? verdicts.allowed?.get(event.id) : undefined;
+  return {
+    outcome, setback, blocking, label,
+    target: name && !label.toLowerCase().includes(name.toLowerCase()) ? name : "",
+    why: setback && !blocking ? setbackReason(event, setback) : "",
+    shield: allowed && t(allowed === "command" ? "interaction.cmd-allowed" : "interaction.req-allowed"),
+  };
+}
+
+type ToolHead = ReturnType<typeof toolHead>;
+
+export function ToolHeadLabel({ head }: { head: ToolHead }) {
+  return (
+    <>
+      {head.label}
+      {head.target ? <span className="tool-output-target">{head.target}</span> : null}
+      {head.why ? <span className="tool-output-why">{head.why}</span> : null}
+    </>
+  );
+}
+
+/** Un échec bloquant montre son code de sortie, plus parlant que sa durée. */
+export function toolHeadTime(event: ToolUpdate, blocking: boolean): string | null {
+  if (blocking && event.exitCode != null && event.exitCode !== 0) return `exit ${event.exitCode}`;
+  return event.durationMs != null && event.durationMs > 0 ? fmtToolDur(event.durationMs) : null;
+}
+
+/** Colonne d'état : seuls parlent le travail en cours, l'autorisation donnée,
+ * une décision de l'utilisateur (refus, arrêt) et l'échec qui arrête le travail. */
+export function toolHeadState({ outcome, setback, blocking, shield }: ToolHead): { node: ReactNode; title?: string } {
+  const title = setback ? t(SETBACK_TITLE[setback]) : shield;
+  if (shield) return { node: <AuthorizedGlyph />, title };
+  if (setback === "declined") return { node: <BanIcon className="tool-status-icon" size={12} />, title };
+  if (setback === "stopped") return { node: <SquareIcon className="tool-status-icon" size={12} />, title };
+  return { node: (setback && !blocking) || outcome === "done" ? null : <ToolStateGlyph outcome={outcome} />, title };
+}
+
 export const ToolOutputLine = memo(function ToolOutputLine(
-  { event, expanded, onExpandedChange, compact = false, preview, authorized }: {
-    event: Extract<AgentEvent, { kind: "tool_update" }>;
-    /** Verdict de l'autorisation donnée pour cette action (« Commande autorisée »). */
-    authorized?: string;
+  { event, expanded, onExpandedChange, compact = false, bare = false, preview }: {
+    event: ToolUpdate;
+    /** Son nom vient d'être cliqué juste au-dessus : le détail seul, ouvert. */
+    bare?: boolean;
     expanded?: boolean;
     onExpandedChange?: (open: boolean) => void;
     compact?: boolean;
@@ -263,29 +335,17 @@ export const ToolOutputLine = memo(function ToolOutputLine(
   const cleanOutput = useMemo(() => stripAnsi(event.output), [event.output]);
   const output = useMemo(() => truncateToolOutput(cleanOutput, event.outputLines), [cleanOutput, event.outputLines]);
   const inputView = toolInputView(event.input);
-  const outcome = toolOutcome(event);
-  // Un appel qui n'a pas abouti n'est une alerte que s'il a arrêté le
-  // travail : sinon la rangée se grise et dit pourquoi, sans rouge.
-  const setback = toolSetback(event, useContext(ToolVerdictsContext));
-  const blocking = setback === "blocking";
-  const why = setback && !blocking ? setbackReason(event, setback) : "";
+  const head = toolHead(event, useContext(ToolVerdictsContext));
+  const { outcome, setback, blocking, why, shield } = head;
   const icon = activityIconForAction(event, [], true);
-  const [localOpen, setLocalOpen] = useState(blocking && !compact);
-  const open = expanded ?? localOpen;
+  // Sans entrée ni sortie, il n'y a rien à montrer à la place de la rangée.
+  const headless = bare && Boolean(inputView || cleanOutput.trim() || preview);
+  const [localOpen, setLocalOpen] = useState((blocking && !compact) || headless);
+  const open = headless || (expanded ?? localOpen);
   const turnId = event.meta && "turnId" in event.meta ? event.meta.turnId : "";
   const outputPlace = useOutputPlace(`${turnId}:${event.id}`, outcome === "running", open ? output : "");
   const setOpen = (next: boolean) => { setLocalOpen(next); onExpandedChange?.(next); };
   const summary = event.detail || toolOutputSummary(cleanOutput, event.outputLines, event.outputLength) || (inputView ? t("tools.payload-input") : "");
-  // Rangée compacte : le libellé sémantique d'abord, complété par le NOM que
-  // porte l'input quand ce libellé reste générique (« Commande exécutée »).
-  // La phrase rédigée par l'agent, quand il y en a une, remplace les deux.
-  const phrase = compact ? toolPhrase(event) : "";
-  // Un appel qui n'a pas abouti sur un fichier ne dit pas « consulté » ou
-  // « modifié » : le nom du fichier seul, puis la raison.
-  const missedFile = compact && setback && !phrase ? toolInputFile(event.input) : "";
-  const compactLabel = compact ? (phrase || missedFile || summarizeActivity([event]).label) : "";
-  const compactTarget = compact && !phrase && !missedFile ? toolInputName(event.input) : "";
-  const compactNamed = Boolean(compactTarget) && !compactLabel.toLowerCase().includes(compactTarget.toLowerCase());
   const trimmedOutput = output.trim();
   // Requêtes d'une recherche web (Rust web_search_update → input.queries) :
   // une seule requête tient déjà dans le résumé de la ligne, donc pas de pilule.
@@ -300,22 +360,16 @@ export const ToolOutputLine = memo(function ToolOutputLine(
       && isJsonText(trimmedOutput),
     [cleanOutput.length, trimmedOutput],
   );
-  // Colonne d'état : la réussite est l'état normal et ne se signale pas. Seuls
-  // parlent le travail en cours, l'autorisation donnée, une décision de
-  // l'utilisateur (refus, arrêt) et l'échec qui arrête le travail.
-  const shield = outcome === "done" && authorized ? authorized : undefined;
-  const stateTitle = setback ? t(SETBACK_TITLE[setback]) : shield;
+  const state = toolHeadState(head);
   const blockingLine = blocking && compact ? lastOutputLine(cleanOutput) : "";
   return (
     <div className={`tool-output ${open ? "open" : "collapsed"} ${blocking ? "failed" : ""} ${setback && !blocking ? "is-soft" : ""} ${outcome === "done" ? "is-done" : ""}${compact ? " is-compact" : ""}`}>
-      <RowButton className="tool-output-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+      {headless ? null : <RowButton className="tool-output-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span className="tool-output-icon" data-activity-icon={icon.cat}>
           <ToolGlyph icon={icon} />
         </span>
         <span className="tool-output-name">
-          {compact ? compactLabel : eventLabel(event.name)}
-          {compactNamed ? <span className="tool-output-target">{compactTarget}</span> : null}
-          {compact && why ? <span className="tool-output-why">{why}</span> : null}
+          {compact ? <ToolHeadLabel head={head} /> : eventLabel(event.name)}
           {!compact && event.source ? <span className="tool-source">{event.source}</span> : null}
         </span>
         {/* Rangée compacte : icône · texte · état · durée, la durée calée au
@@ -323,18 +377,8 @@ export const ToolOutputLine = memo(function ToolOutputLine(
             l'icône de tête au survol et à l'ouverture (App.css). */}
         {compact ? (
           <>
-            {/* Un échec bloquant montre son code de sortie, plus parlant que sa durée. */}
-            <span className="tool-duration">
-              {blocking && event.exitCode != null && event.exitCode !== 0
-                ? `exit ${event.exitCode}`
-                : event.durationMs != null && event.durationMs > 0 ? fmtToolDur(event.durationMs) : null}
-            </span>
-            <span className="tool-status" title={stateTitle} aria-label={stateTitle}>
-              {shield ? <AuthorizedGlyph />
-                : setback === "declined" ? <BanIcon className="tool-status-icon" size={12} />
-                : setback === "stopped" ? <SquareIcon className="tool-status-icon" size={12} />
-                : (setback && !blocking) || outcome === "done" ? null : <ToolStateGlyph outcome={outcome} />}
-            </span>
+            <span className="tool-duration">{toolHeadTime(event, blocking)}</span>
+            <span className="tool-status" title={state.title} aria-label={state.title}>{state.node}</span>
             <Tick open={open} />
           </>
         ) : null}
@@ -353,7 +397,7 @@ export const ToolOutputLine = memo(function ToolOutputLine(
             {blocking ? t("chat.action-failed") : why}
           </span>
         )}
-      </RowButton>
+      </RowButton>}
       {blockingLine && !open ? <div className="tool-output-reason">{blockingLine}</div> : null}
       {queries.length > 1 && (!compact || open) && (
         <div className="tool-query-chips" data-testid="tool-query-chips">
@@ -564,12 +608,14 @@ function significantCommand(raw: string): string {
 }
 
 function shellTool(name: string): boolean {
+  if (name.startsWith("__edits:")) return false; // le nom porte un chemin (« terminal.ts »)
   const normalized = name.toLowerCase();
   return normalized === "bash" || normalized === "execute" || normalized.includes("shell") ||
     normalized.includes("terminal") || normalized.includes("command");
 }
 
 function actionTarget(action: ToolAction): string {
+  if (action.name.startsWith("__edits:")) return action.name.slice("__edits:".length);
   if (action.kind !== "tool_update" || action.input == null || typeof action.input !== "object") {
     return "detail" in action && action.detail?.trim() ? action.detail.trim() : "";
   }
@@ -595,21 +641,23 @@ function conciseActionTarget(name: string, target: string, kind: ToolCat): strin
   // chemin coupé en tête (« Lit …e/Documents/projet/scripts/trace.py »).
   if (!shellTool(name)) {
     if ((kind !== "read" && kind !== "edit") || target.includes("\n")) return target;
-    return target.split(/[/\\]/u).pop() || target;
+    return baseName(target);
   }
   const command = shellCommand(target);
   if (kind === "command") return significantCommand(target);
   if (kind !== "read" && kind !== "list") return command;
   const firstClause = command.split(/\s*(?:;|&&|\|\|)\s*/u, 1)[0] ?? command;
-  const tokens = firstClause.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/gu) ?? [];
-  const candidate = [...tokens].reverse().find((token) => {
-    const clean = token.replace(/^["']|["']$/gu, "");
-    return !clean.startsWith("-") && /(?:[/\\]|\.[a-z0-9]{1,8}$)/iu.test(clean);
-  });
-  if (!candidate) return command;
-  const clean = candidate.replace(/^["']|["']$/gu, "");
-  const segments = clean.split(/[/\\]/u);
-  return segments[segments.length - 1] ?? clean;
+  const words = (text: string) => (text.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/gu) ?? [])
+    .map((word) => word.replace(/^["']|["']$/gu, "")).filter((word) => !word.startsWith("-"));
+  const path = words(firstClause).reverse().find((word) => /(?:[/\\]|\.[a-z0-9]{1,8}$)/iu.test(word));
+  if (path) {
+    const segments = path.split(/[/\\]/u);
+    return segments[segments.length - 1] ?? path;
+  }
+  // Un nom sans barre ni extension (`ls -la these | head`) ; `ls`, `ls .` et
+  // `tree -L 2` n'en ont pas.
+  const last = words(firstClause.split("|", 1)[0]).pop() ?? "";
+  return /^(?:\.*|\d+|ls|tree)$/iu.test(last) ? "" : last;
 }
 
 function actionIdentity(action: ToolAction, index: number): string {
@@ -618,7 +666,7 @@ function actionIdentity(action: ToolAction, index: number): string {
   return itemId ? `${meta?.turnId ?? "legacy"}:${itemId}` : `event:${index}`;
 }
 
-function structuredCommandActivity(action: ToolAction): { kind: "read" | "search" | "list"; target: string } | null {
+function structuredCommandActivity(action: ToolAction): { kind: "read" | "search" | "list"; target: string; aim: "text" | "place" } | null {
   if (action.kind !== "tool_update" || action.input == null || typeof action.input !== "object") return null;
   const input = action.input as Record<string, unknown>;
   if (!Array.isArray(input.commandActions)) return null;
@@ -635,7 +683,7 @@ function structuredCommandActivity(action: ToolAction): { kind: "read" | "search
   const kind = picked.type === "read" ? "read" : picked.type === "search" ? "search" : "list";
   const target = [picked.name, picked.path, picked.query, picked.command]
     .find((value): value is string => typeof value === "string" && value.trim().length > 0) ?? "";
-  return { kind, target };
+  return { kind, target, aim: target === picked.query ? "text" : "place" };
 }
 
 /** Dernier état de chaque appel, dans l'ordre de première apparition. */
@@ -647,6 +695,13 @@ export function distinctToolActions(actions: ToolAction[]): ToolAction[] {
 
 function normalizeKey(value: string) {
   return value.trim().toLowerCase().split(/[^a-z0-9]+/g).filter(Boolean).join("-");
+}
+
+function searchAim(name: string, kind: ToolCat, target: string): SemanticToolActivity["aim"] {
+  if (kind === "web") return /^(?:https?:\/\/|www\.|\S+\.\S+$)/iu.test(target) ? "place" : "text";
+  if (shellTool(name)) return undefined;
+  // « search » : la commande d'un sous-agent, réduite à l'endroit où il cherche.
+  return name === "search" ? "place" : "text";
 }
 
 function semanticActivity(action: ToolAction): SemanticToolActivity {
@@ -666,7 +721,10 @@ function semanticActivity(action: ToolAction): SemanticToolActivity {
   const sourceKey = kind === "integration"
     ? (action.name.split(/[/:]/)[0]?.replace(/^mcp__/, "") || source || null)
     : kind === "skill" ? target : null;
-  return { action, kind, target, sourceKey, interrupted: INTERRUPTED_STATUS.test(status) };
+  const path = kind === "read" || kind === "edit"
+    ? (action.kind === "tool_update" && toolInputPath(action.input)) || (shellTool(action.name) ? target : rawTarget) : "";
+  const aim = structuredCommand?.aim ?? searchAim(action.name, kind, target);
+  return { action, kind, target, path, aim, sourceKey, interrupted: INTERRUPTED_STATUS.test(status) };
 }
 
 function partKind(kind: ToolCat): SummaryPartKind {
@@ -729,14 +787,14 @@ export function activeToolLabel(action: Extract<AgentEvent, { kind: "tool" | "to
   // Étape de raisonnement : le titre EST le libellé — aucune conjugaison. Une
   // pensée entière (transcription d'un sous-agent) y tient sur une ligne.
   if (action.name === "__thinking-step") return thoughtPreview(action.detail ?? "", true) || t("event.thinking");
+  // La phrase de l'agent dit déjà ce que fait la commande, au présent.
+  const phrase = toolPhrase(action);
+  if (phrase) return phrase;
   const activity = semanticActivity(action);
   const target = activity.target;
   const cat = activity.kind;
   const status = action.kind === "tool_update" ? normalizedStatus(action.status) : "";
   if (cat === "command") {
-    // La phrase de l'agent dit déjà ce que fait la commande, au présent.
-    const phrase = toolPhrase(action);
-    if (phrase) return phrase;
     const completed = COMPLETED_STATUS.test(status);
     if (/\b(test|vitest|jest|pytest|cargo test|swift test|xcodebuild test)\b/iu.test(target)) {
       return t(completed ? "chat.activity-ran-tests" : "chat.activity-running-tests");
@@ -749,11 +807,14 @@ export function activeToolLabel(action: Extract<AgentEvent, { kind: "tool" | "to
       : t("chat.activity-command-completed");
   }
   if (cat === "permission") return t("chat.activity-awaiting");
-  const key = cat === "search" ? "chat.activity-searching"
-    : cat === "read" ? "chat.activity-reading"
+  if (cat === "search" || cat === "web") {
+    const search = cat === "web" ? "chat.activity-web" : "chat.activity-searching";
+    if (!target || !activity.aim) return t(search);
+    return t(`${search}-${activity.aim === "text" ? "for" : "target"}`, { target });
+  }
+  const key = cat === "read" ? "chat.activity-reading"
     : cat === "list" ? "chat.activity-listing"
     : cat === "edit" ? "chat.activity-editing"
-    : cat === "web" ? "chat.activity-web"
     : cat === "image" ? "chat.activity-image"
     : cat === "visualization" ? "chat.activity-visualization"
     : cat === "integration" ? "chat.activity-integration"
@@ -763,8 +824,7 @@ export function activeToolLabel(action: Extract<AgentEvent, { kind: "tool" | "to
     : cat === "todo" ? "chat.activity-planning"
     : cat === "command" ? "chat.activity-command"
     : "chat.activity-tool";
-  const conciseTarget = conciseActionTarget(action.name, target, cat);
-  return conciseTarget ? t(`${key}-target`, { target: conciseTarget }) : t(key);
+  return target ? t(`${key}-target`, { target }) : t(key);
 }
 
 /** Un outil dont l'agent écrit encore les arguments, parfois longtemps : un
@@ -804,8 +864,7 @@ const TARGET_CLAUSE_KEY: Partial<Record<SummaryPartKind, Parameters<typeof t>[0]
 /** Une clause de bilan nomme un fichier par son nom, jamais par son chemin. */
 function clauseTarget(kind: SummaryPartKind, target: string): string {
   if (kind !== "file-changes" && kind !== "exploration" && kind !== "images") return target;
-  const segments = target.split(/[/\\]/u);
-  return segments[segments.length - 1] || target;
+  return baseName(target);
 }
 
 /** Le nommage exige une cible nominale : une recherche (`rg -n …`, web) ou un
@@ -823,27 +882,30 @@ function summaryClause(kind: SummaryPartKind, items: SemanticToolActivity[]): st
   return t(`tools.summary.${kind}-n`, { n: items.length });
 }
 
+/** Un fichier repris dix fois reste UN fichier modifié, et il a forcément été
+ * lu : le bilan ne le compte et ne le nomme qu'une fois (« trace.py modifié »,
+ * jamais « trace.py modifié, trace.py consulté »). */
+function oncePerEditedFile(items: SemanticToolActivity[]): SemanticToolActivity[] {
+  const edited: string[] = [];
+  const seen = (item: SemanticToolActivity) => item.path !== "" && edited.some((path) => sameFile(path, item.path));
+  const kept = items.filter((item) => {
+    if (item.kind !== "edit") return true;
+    if (seen(item)) return false;
+    if (item.path) edited.push(item.path);
+    return true;
+  });
+  return kept.filter((item) => item.kind !== "read" || !seen(item));
+}
+
 /** Même contrat que Codex : parties dans un ordre sémantique fixe et icône de
  * l'item représentatif de la première partie, jamais une catégorie dominante. */
-/** Catégorie de synthèse d'une action (commandes, exploration, agents…) :
- * sert à former les grappes par série de même catégorie dans le fil. */
-export function activityPartKind(action: ToolAction): SummaryPartKind {
-  return partKind(semanticActivity(action).kind);
-}
-
-/** Un fichier modifié a forcément été lu : le bilan ne le nomme qu'une fois
- * (« trace.py modifié », jamais « trace.py modifié, trace.py consulté »). */
-function withoutReadsOfEdited(items: SemanticToolActivity[]): SemanticToolActivity[] {
-  const edited = items.flatMap((item) => (item.kind === "edit" && item.target ? [item.target] : []));
-  if (!edited.length) return items;
-  const same = (a: string, b: string) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
-  return items.filter((item) => item.kind !== "read" || !item.target || !edited.some((target) => same(target, item.target)));
-}
-
 export function summarizeActivity(actions: ToolAction[], plugins: PluginCatalogEntry[] = []): ToolActivitySummary {
   const items = distinctToolActions(actions).map(semanticActivity);
+  // Une modification ratée n'a modifié aucun fichier : le petit anneau la dit.
+  const held = items.filter(({ kind, action }) => (
+    kind !== "edit" || action.kind !== "tool_update" || toolOutcome(action) !== "failed"));
   const byPart = new Map<SummaryPartKind, SemanticToolActivity[]>();
-  for (const item of withoutReadsOfEdited(items)) {
+  for (const item of oncePerEditedFile(held.length ? held : items)) {
     const part = partKind(item.kind);
     const existing = byPart.get(part);
     if (existing) existing.push(item);
@@ -870,6 +932,8 @@ export function summarizeActivity(actions: ToolAction[], plugins: PluginCatalogE
     icon: firstItem ? iconForActivity(firstItem, plugins) : undefined,
     actionCount: items.length,
     parts: ordered.map(({ kind, items: partItems }) => ({ kind, count: partItems.length })),
+    single: ordered.length === 1 && ordered[0].items.length === 1 && (held.length === items.length || items.length === 1)
+      ? ordered[0].items[0].action : undefined,
   };
 }
 

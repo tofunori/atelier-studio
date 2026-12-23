@@ -62,10 +62,10 @@ export type Settings = {
    * les miroirs disque/localStorage existants restent valides, plus consommée. */
   thinkingCollapsed: boolean;
   /** Vue de la transcription (sélecteur du header de conversation) :
-   * normal = pensée en fenêtre de 4 lignes, runs repliés ;
-   * reflexion = pensée en flux complet ;
-   * detaille = pensée complète + lignes d'outils dépliées d'office ;
-   * resume = pensée masquée, bilans et réponses seulement. */
+   * normal = une ligne par étape, outils et pensées derrière elle ;
+   * reflexion = la pensée ouverte à sa place, une ligne par série d'outils ;
+   * detaille = une rangée par action, pensées et diffs ouverts ;
+   * resume = une ligne par étape, sans la pensée. */
   transcriptView: TranscriptView;
   /** Horodatage début → fin sur les lignes durables du transcript (défaut off). */
   displayTimestamps: boolean;

@@ -195,14 +195,19 @@ export function DoneDiffToggle({ event, threadId, changedFiles, line }: {
 // captures/fichiers-modifies-2026-10-18) : même grille que les autres lignes
 // d'outil — icône, verbe, nom, puis +N −N et chevron à droite. Toute la ligne
 // déplie le diff ; le fichier s'ouvre depuis l'en-tête de la carte.
-export function EditLine({ event, threadId }: {
+// `unfolded` : les diffs que l'événement porte s'ouvrent seuls (vue
+// « Détaillé ») ; `bare` : le diff seul, son nom vient d'être cliqué au-dessus.
+export function EditLine({ event, threadId, unfolded = false, bare = false }: {
   event: Extract<AgentEvent, { kind: "edit" }>;
   threadId: string | null;
+  unfolded?: boolean;
+  bare?: boolean;
 }) {
   if (!event.files?.length) return null;
   return (
     <div className="edit-lines">
-      {event.files.map((file) => <EditFileLine key={file.path} file={file} event={event} threadId={threadId} />)}
+      {event.files.map((file) => <EditFileLine key={file.path} file={file} event={event} threadId={threadId}
+        unfolded={unfolded} bare={bare} />)}
     </div>
   );
 }
@@ -211,16 +216,14 @@ type EditedFile = Extract<AgentEvent, { kind: "edit" }>["files"][number];
 type EditEvent = Extract<AgentEvent, { kind: "edit" }>;
 type FileDiffView = { rows: DiffRow[]; numbered: boolean };
 
-/** Diff git d'un fichier, demandé au premier dépliage quand l'événement ne
- * porte pas déjà l'avant/après. */
-function useGitDiffOnDemand(file: EditedFile, event: EditEvent, threadId: string | null) {
+/** Diff git d'un fichier, demandé dès qu'il est `wanted` : montré, alors que
+ * l'événement ne porte pas l'avant/après. Un échec se redemande en rouvrant. */
+function useGitDiffOnDemand(file: EditedFile, event: EditEvent, threadId: string | null, wanted: boolean) {
   const [diff, setDiff] = useState<ChatDiffPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // demande en vol, lue par le délai d'attente sans passer par un updater
   const pending = useRef(false);
-  const timer = useRef<number | null>(null);
-  useEffect(() => () => { if (timer.current != null) window.clearTimeout(timer.current); }, []);
 
   useEffect(() => {
     const onDiff = (ev: Event) => {
@@ -242,10 +245,10 @@ function useGitDiffOnDemand(file: EditedFile, event: EditEvent, threadId: string
     return () => window.removeEventListener("git-diff", onDiff);
   }, [event.projectRoot, file.path]);
 
-  const request = () => {
-    if (diff != null || loading) return;
+  const missing = wanted && diff == null;
+  useEffect(() => {
+    if (!missing) return;
     setError(null);
-    setLoading(true);
     const sent = wsSend({
       type: "gitDiff",
       requestId: crypto.randomUUID(),
@@ -255,16 +258,18 @@ function useGitDiffOnDemand(file: EditedFile, event: EditEvent, threadId: string
       baseSha: event.baseSha,
       scope: "changes",
     });
-    if (!sent) { setLoading(false); return; }
+    setLoading(sent);
+    if (!sent) return;
     pending.current = true;
-    timer.current = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       if (!pending.current) return;
       pending.current = false;
       setLoading(false);
       setError(t("chat.diff-timeout"));
     }, 8000);
-  };
-  return { diff, loading, error, request };
+    return () => { window.clearTimeout(timer); pending.current = false; };
+  }, [missing, threadId, event.projectRoot, event.baseSha, file.path]);
+  return { diff, loading, error };
 }
 
 /** L'événement porte son diff. Les anciens historiques de Codex donnaient à sa
@@ -295,45 +300,78 @@ function editCounts(file: EditedFile, view: FileDiffView | null, created: boolea
   return { add: file.add ?? counted.add, del: created ? 0 : file.del ?? counted.del };
 }
 
-function EditFileLine({ file, event, threadId }: {
+export function EditGlyph({ file }: { file: EditedFile }) {
+  if (isCreatedFile(file)) return <LucideFilePlus size={14} />;
+  return file.change === "delete" ? <LucideFileMinus size={14} /> : <LucidePencil size={14} />;
+}
+
+/** « Modifié » et le nom du fichier, ses deux noms s'il a été renommé. */
+export function EditName({ file }: { file: EditedFile }) {
+  const base = file.path.split("/").pop() || file.path;
+  const was = file.from?.split("/").pop();
+  return (
+    <>
+      <span className="edit-line-verb">
+        {t(isCreatedFile(file) ? "chat.created" : file.change === "delete" ? "chat.deleted" : "chat.edited")}
+      </span>
+      <span className="edit-line-file">{was && was !== base ? `${was} → ${base}` : base}</span>
+    </>
+  );
+}
+
+export function EditCounts({ add, del }: { add: number; del: number }) {
+  return (
+    <span className="edit-line-counts">
+      {add > 0 && <span className="edit-line-add">+{add}</span>}
+      {del > 0 && <span className="edit-line-del">−{del}</span>}
+    </span>
+  );
+}
+
+/** Un fichier touché plusieurs fois se dit en une fois : créé puis retouché, il
+ * reste « Créé » ; ses +N −N s'additionnent. */
+export function editHead(events: readonly EditEvent[]) {
+  const files = events.flatMap(({ files: touched }) => touched);
+  const last = files[files.length - 1];
+  const head = { file: last.change !== "delete" && isCreatedFile(files[0]) ? files[0] : last, add: 0, del: 0 };
+  for (const file of files) {
+    const created = isCreatedFile(file);
+    const { add, del } = editCounts(file, editFileView(file, null, created || file.change === "delete"), created);
+    head.add += add;
+    head.del += del;
+  }
+  return head;
+}
+
+function EditFileLine({ file, event, threadId, unfolded, bare }: {
   file: EditedFile;
   event: EditEvent;
   threadId: string | null;
+  unfolded: boolean;
+  bare: boolean;
 }) {
   // avant/après portés par l'événement (input du tool) : diff immédiat, sans
-  // aller-retour git. `unified` = variante Codex (diff unifié brut).
+  // aller-retour git. `unified` = variante Codex (diff unifié brut). Un diff à
+  // demander attend le clic : pas de rafale de sous-processus git.
   const hasSnippet = hasDiff(file);
-  // Façon Claude Code desktop (demande Thierry 2026-08-22) : un diff déjà
-  // porté par l'événement s'ouvre tout seul ; les autres restent au clic,
-  // pour ne pas déclencher une rafale de sous-processus git pendant le tour.
-  const [open, setOpen] = useState(hasSnippet);
-  const git = useGitDiffOnDemand(file, event, threadId);
+  const [opened, setOpened] = useState(bare || (hasSnippet && unfolded));
+  const open = bare || opened;
+  const git = useGitDiffOnDemand(file, event, threadId, open && !hasSnippet);
   const created = isCreatedFile(file);
   const deleted = file.change === "delete";
   const view = useMemo(() => editFileView(file, git.diff, created || deleted), [file, git.diff, created, deleted]);
-  const { add, del } = editCounts(file, view, created);
-  const base = file.path.split("/").pop() || file.path;
-  const was = file.from?.split("/").pop();
-
-  const toggle = () => {
-    setOpen(!open);
-    if (!open && !hasSnippet) git.request();
-  };
 
   return (
     <div className={`edit-line${open ? " is-open" : ""}`}>
-      <RowButton className="edit-line-head" aria-expanded={open} onClick={toggle} title={file.from ? `${file.from} → ${file.path}` : file.path}>
-        <span className="edit-line-icon">
-          {created ? <LucideFilePlus size={14} /> : deleted ? <LucideFileMinus size={14} /> : <PencilIcon />}
-        </span>
-        <span className="edit-line-verb">{t(created ? "chat.created" : deleted ? "chat.deleted" : "chat.edited")}</span>
-        <span className="edit-line-file">{was && was !== base ? `${was} → ${base}` : base}</span>
-        <span className="edit-line-counts">
-          {add > 0 && <span className="edit-line-add">+{add}</span>}
-          {del > 0 && <span className="edit-line-del">−{del}</span>}
-        </span>
-        <Tick open={open} />
-      </RowButton>
+      {bare ? null : (
+        <RowButton className="edit-line-head" aria-expanded={open} onClick={() => setOpened(!open)}
+          title={file.from ? `${file.from} → ${file.path}` : file.path}>
+          <span className="edit-line-icon"><EditGlyph file={file} /></span>
+          <EditName file={file} />
+          <EditCounts {...editCounts(file, view, created)} />
+          <Tick open={open} />
+        </RowButton>
+      )}
       {open && (
         <EditLineCard path={file.path} baseSha={event.baseSha} created={created} deleted={deleted} view={view} git={git} />
       )}

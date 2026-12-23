@@ -70,6 +70,13 @@ describe('activité unique du tour', () => {
     expect(status([...events,tool('read','completed')]).label).toBe('Exécute les tests');
     expect(status([...events,tool('read','completed'),tool('tests','completed','Bash')]).kind).toBe('processing');
   });
+  it('un sous-agent a sa propre rangée : le statut dit ce que fait l’agent principal', () => {
+    const spawned=tool('spawn','completed','spawn_agent',{agentActivity:{tool:'spawn_agent',receiverThreadIds:['a'],agentsStates:{a:{status:'running'}}}});
+    const tests=tool('tests','running','Bash',{detail:'npm test'});
+    expect(status([user,spawned]).label).toBe('Un agent travaille…');
+    expect(status([user,spawned,tests]).label).toBe('Exécute les tests');
+    expect(status([user,spawned,tests,tool('read')]).label).toBe('2 actions en cours…');
+  });
   it.each(['Read','Grep','list_files','Edit','Bash','web_search','view_image','image_generation','mcp__zotero__search','TodoWrite','context_compact','unknown_tool'])('priorise la famille %s puis attend le modèle', name => {
     expect(status([user, tool('x','in_progress',name)]).kind).toBe('action');
     expect(status([user, tool('x','completed',name)]).kind).toBe('processing');

@@ -75,7 +75,8 @@ describe("ce que l'agent dit attendre", () => {
     await durable(sock, 10, outil("running"));
     await durable(sock, 11, outil("completed", { output: "ok" }));
     await direct(sock, 12, essai(3));
-    await attendre(300);
+    // la commande finie garde la ligne le temps d'être lue
+    await attendre(500);
     expect(document.querySelector(".messages .activity-cluster-live")).not.toBeNull();
     expect(ligne()).toBe("Modèle surchargé, nouvel essai 3/10 dans 5 s");
   });
@@ -94,7 +95,7 @@ describe("ce que l'agent dit attendre", () => {
   });
 
   it.each([
-    ["une pensée", { kind: "thinking_delta", text: "Je relis la légende." }, "Thinking…"],
+    ["une pensée", { kind: "thinking_delta", text: "Je relis la légende." }, "Je relis la légende."],
     ["un outil", { ...outil("running"), kind: "tool_update" }, "Running make carte"],
     ["un texte", { kind: "text", text: "Voici la carte." }, "Waiting for the model…"],
   ])("s'efface dès que %s arrive", async (_quoi, event, attendu) => {

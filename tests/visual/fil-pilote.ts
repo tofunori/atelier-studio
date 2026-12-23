@@ -23,6 +23,8 @@ export type Piloteur = {
   poser(): void;
   /** Une commande, en cours ou finie, avec `lignes` lignes de sortie. */
   outil(id: string, fin?: boolean, lignes?: number): void;
+  /** Une pensée : en direct, puis entière quand elle est finie. */
+  penser(texte: string, fin?: boolean): void;
   finir(): void;
   /** Relève chaque image PEINTE jusqu'à `arreter()`, avec la place d'un repère :
    * le texte donné, ou « lecture » : le premier paragraphe entier de la vue. */
@@ -107,6 +109,9 @@ export function installerPiloteur() {
         output: Array.from({ length: lignes }, (_, i) => `ligne ${i + 1} de ${id}`).join("\n"),
         ...(fin ? { durationMs: 800 } : {}), ts: Date.now(), meta: { ...meta(), itemId: id },
       });
+    },
+    penser(texte, fin = false) {
+      recevoir({ kind: fin ? "thinking" : "thinking_delta", text: texte, ts: Date.now(), meta: meta(fin) });
     },
     finir() {
       essai.poser();

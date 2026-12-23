@@ -127,7 +127,7 @@ describe("ouvrir une conversation pendant qu'une réponse s'écrit", () => {
   const question = { ...events.user("explique le bilan de masse"), meta: serverMeta("e-1", 1, { ts: Date.now() - 9_000 }) };
   const historique = (sock: FakeWS) => push(sock, { type: "history", threadId: "thread-A", events: [question] });
   const reponse = () => [...document.querySelectorAll(".assistant-message .chat-md")].map((node) => node.textContent?.trim());
-  const pensee = () => document.querySelector(".activity-thought-preview")?.textContent ?? "";
+  const pensee = () => document.querySelector(".activity-cluster .ui-activity-label")?.textContent ?? "";
   /** Les fils dont on a demandé au serveur ce qui s'y écrit, sur cette connexion. */
   const salues = (sock: FakeWS) => sent(sock, "clientHello").map((hello) => hello.threadId).filter(Boolean);
 

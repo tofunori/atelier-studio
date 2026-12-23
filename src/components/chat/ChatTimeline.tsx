@@ -8,8 +8,9 @@ import {createNoteEditor,createSelectionActions} from "../../../gallery/src/stud
 // noms locaux d'origine pour garantir l'équivalence pixel.
 import React, { Suspense, lazy, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { stabilizeVirtualRows, virtualRowType } from "./virtualRows";
-import { isWebSearchName, isSummarizableTool } from "./toolPresentation";
+import { flattenLoneSteps, stabilizeVirtualRows, virtualRowType } from "./virtualRows";
+import { isWebSearchName } from "./toolPresentation";
+import { workActions } from "./editRows";
 import { SourcesCard } from "./SourcesCard";
 import { AgentEvent } from "../../lib/ws";
 import type { ProjectedTimelineItem, ToolAction } from "../../lib/chat/turnViewModel";
@@ -82,14 +83,12 @@ type RenderedItem =
 
 export type TimelineVirtualItem =
   | { type: "empty"; key: "timeline-empty" }
-  // beforeActiveTail : ex-sélecteur :has() (App.css) — vrai pour la rangée qui
-  // PRÉCÈDE immédiatement celle du slot actif (active-turn-tail). Porté par la
-  // rangée elle-même (pas par `item`, dont la forme vient de renderedEvents/
-  // turnViewModel) pour rester un changement local à ce fichier ; sameVirtualRow
-  // (virtualRows.ts) le compare explicitement pour qu'un flip invalide le cache.
   // done : fin de tour qui suit directement une réponse — elle se lit dans la
   // ligne de pied de cette réponse, pas dans une rangée à part.
-  | { type: "rendered"; key: string; item: RenderedItem; beforeActiveTail?: boolean; done?: ClosingEvent }
+  // flat : seule étape du pli ouvert juste au-dessus (flattenLoneSteps).
+  // Portés par la rangée, pas par `item` : sameVirtualRow (virtualRows.ts) les
+  // compare, sinon la liste garderait l'ancienne rangée.
+  | { type: "rendered"; key: string; item: RenderedItem; done?: ClosingEvent; flat?: boolean }
   // Statut vivant du tour quand aucune étape d'activité ne peut le porter
   // (réflexion seule, tout début de tour) : il vit DANS le flux, plus dans un
   // dock au-dessus du composeur (spec « grappes d'activité », 2026-09-10).
@@ -115,9 +114,9 @@ export type TimelineList = {
   eventsByThreadId?: ReadonlyMap<string, AgentEvent[]>;
   toolDetails?: Readonly<Record<string, boolean>>;
   openFolds: ReadonlySet<string>; onToggleFold: (key: string) => void;
-  /** Séries d'outils ouvertes, par étape (clé de rangée). */
+  /** Lignes d'activité ouvertes, par étape (clé de rangée). */
   openToolGroups: OpenToolGroups; setOpenToolGroups: React.Dispatch<React.SetStateAction<OpenToolGroups>>;
-  renderToolLine: (e: ToolAction, key: React.Key) => ReactNode;
+  renderToolLine: (e: ToolAction, key: React.Key, bare?: boolean) => ReactNode;
   fmtWorkDur: (ms: number) => string;
   plugins: PluginCatalogEntry[];
   onOpenAgent: (agent: AgentDisplay) => void;
@@ -284,12 +283,10 @@ export function ChatTimeline(p: {
   };
   const { editing, setEditing, pins, onTogglePin, onRevert, onEditSend, onFork, setPasteView, commands, defaults, onQuote } = p.msg;
   // Vue de la transcription (sélecteur du header, façon Claude Code desktop) :
-  // elle remplace l'ancien booléen thinkingCollapsed. « normal » replie la
-  // pensée à sa ligne ; « reflexion » et « detaille » la déplient ;
-  // « resume » la masque ; « detaille » déplie aussi les lignes d'outils.
+  // « normal » tient chaque étape sur une ligne ; « reflexion » montre aussi la
+  // pensée, à sa place ; « detaille » garde une rangée par action ; « resume »
+  // masque la pensée. Voir ActivityBatch.
   const vue = defaults.transcriptView ?? "normal";
-  const penseeRepliee = vue !== "reflexion" && vue !== "detaille";
-  const penseeMasquee = vue === "resume";
   const { messagesRef, readerRef, onFollow, onMessagesMouseUp } = p.scroll;
   const { onStop } = p.working;
   const { pinMenu, setPinMenu, onStylePin } = p.chapters;
@@ -435,16 +432,7 @@ export function ChatTimeline(p: {
     if (workingSince != null && !latestTurnSettled && !activeTail && activeStepKey == null) {
       rows.push({ type: "live-status", key: "message-live-status" });
     }
-    // Marge du tour actif (ex :has() + combinateur frère, App.css ~216) : le
-    // slot actif doit rester proche du texte qui le précède. L'adjacence est
-    // connue ICI en O(n) — un :has() la refait à chaque mutation du fil (donc
-    // à chaque frappe du stream), sur un DOM viré par la liste virtualisée.
-    const tailIndex = rows.findIndex((row) => row.type === "rendered" && row.item.type === "active-turn-tail");
-    if (tailIndex > 0) {
-      const before = rows[tailIndex - 1];
-      if (before.type === "rendered") rows[tailIndex - 1] = { ...before, beforeActiveTail: true };
-    }
-    const stable = stabilizeVirtualRows(prevRowsRef.current, rows);
+    const stable = stabilizeVirtualRows(prevRowsRef.current, flattenLoneSteps(rows));
     // Seules les rangées "rendered" portent un `item` : sameVirtualRow
     // compare alors les DEUX à undefined pour "empty"/"live-status" et les
     // déclare toujours identiques — or leur rendu dépend de props externes
@@ -499,9 +487,11 @@ export function ChatTimeline(p: {
     activeMessageEnd,
     activeStepKey,
     activeStatusLabel: activeStatus?.label ?? null,
+    activeStatusKind: activeStatus?.kind ?? null,
+    vue,
     delegateKey,
     delegatePlan,
-  }), [firstRowKey, editing, openFolds, toolDetails, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, activeStepKey, activeStatus?.label, delegateKey, delegatePlan]);
+  }), [firstRowKey, editing, openFolds, toolDetails, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, activeStepKey, activeStatus?.label, activeStatus?.kind, vue, delegateKey, delegatePlan]);
   // Marge annotée : dérivée des événements déjà projetés. L'ancienne référence
   // est conservée quand la marge ne change pas (les deltas de stream ne créent
   // jamais d'entrée) — même discipline d'identité que listExtraData.
@@ -802,15 +792,12 @@ export function ChatTimeline(p: {
           // posée par React, jamais un sélecteur de position (:last-child),
           // qui romprait le budget de style récursif (typeset.contract).
           const isLiveStream = item.type === "event" && item.event.kind === "streaming";
-          // before-active-tail : posée par virtualItems (adjacence à
-          // active-turn-tail) — remplace les deux :has() d'App.css ~216.
-          const beforeActiveTail = row.type === "rendered" && row.beforeActiveTail === true;
           // Un message de la personne ouvre un tour : plus d'air AVANT lui
           // qu'entre lui et sa réponse. La première rangée n'a rien au-dessus.
           const opensTurn = item.type === "event" && item.event.kind === "user";
           return (
           <div
-            className={`timeline-virtual-row${isLiveStream ? " is-live-stream" : ""}${beforeActiveTail ? " before-active-tail" : ""}${opensTurn ? " opens-turn" : ""}${opensTurn && row.key === firstRowKey ? " is-first" : ""}`}
+            className={`timeline-virtual-row${isLiveStream ? " is-live-stream" : ""}${opensTurn ? " opens-turn" : ""}${opensTurn && row.key === firstRowKey ? " is-first" : ""}`}
             id={messageId}
             data-message-id={messageId}
             // sans la ligne vivante, qui disparaît de toute façon avec le tour
@@ -837,7 +824,7 @@ export function ChatTimeline(p: {
               <ActivityFold
                 key={fold.key}
                 fold={fold}
-                actions={events.slice(fold.start, fold.end).filter(isSummarizableTool)}
+                actions={workActions(events.slice(fold.start, fold.end))}
                 plugins={plugins}
                 open={open}
                 duration={fold.ms != null ? fmtWorkDur(fold.ms) : null}
@@ -852,14 +839,13 @@ export function ChatTimeline(p: {
           if (item.type === "actions") {
             const isActiveStep = activeStepKey === row.key;
             return <ActivityStep key={item.key} actions={item.actions} plugins={plugins}
+              view={vue} flat={row.type === "rendered" && row.flat}
               open={openToolGroups[row.key]}
               onToggle={(open) => setOpenToolGroups((prev) => ({ ...prev, [row.key]: open }))}
               active={isActiveStep}
               liveLabel={isActiveStep ? activeStatus?.label : undefined}
               liveKind={isActiveStep ? activeStatus?.kind : undefined}
-              liveSince={workingSince ?? undefined}
-              hideThinking={penseeMasquee} thinkingCollapsed={penseeRepliee} threadId={threadId}
-              eventsByThreadId={eventsByThreadId}
+              threadId={threadId} eventsByThreadId={eventsByThreadId}
               onOpenAgent={onOpenAgent} renderToolLine={renderToolLine} />;
           }
           if (item.type === "agents") {
