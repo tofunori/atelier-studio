@@ -14,7 +14,7 @@ use crate::layout::{Run, Styles, indents, twips};
 use crate::walk::{self, RevKind};
 use crate::xml::{self, is_w, w_attr, w_child};
 use roxmltree::Node;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 /// Une liste de Word a neuf niveaux.
@@ -23,6 +23,55 @@ pub(crate) const LEVELS: usize = 9;
 /// n'en fait pas une page.
 const MAX_TEXT: usize = 64;
 const MAX_LABEL: usize = 256;
+
+/// Un format du menu des listes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListFormat {
+    /// Le niveau du paragraphe, numéroté : `1.`, `a.`, `i.`.
+    Decimal,
+    Letter,
+    Roman,
+    /// Le niveau du paragraphe, à puce : `•`, `○`, `▪`, `–`.
+    Disc,
+    Circle,
+    Square,
+    Dash,
+    /// Toute la liste, niveau après niveau : `1.` `a.` `i.` ; `1` `1.1`
+    /// `1.1.1` ; `•` `–` `•`.
+    Outline,
+    Legal,
+    Mixed,
+}
+
+impl ListFormat {
+    /// Règle-t-il tous les niveaux de la liste ?
+    pub(crate) fn whole(self) -> bool {
+        matches!(self, ListFormat::Outline | ListFormat::Legal | ListFormat::Mixed)
+    }
+
+    pub(crate) fn bullet(self) -> bool {
+        matches!(self, ListFormat::Disc | ListFormat::Circle | ListFormat::Square | ListFormat::Dash | ListFormat::Mixed)
+    }
+
+    /// Le format du seul niveau `k`.
+    pub(crate) fn at(self, k: usize) -> ListFormat {
+        match self {
+            ListFormat::Outline => [ListFormat::Decimal, ListFormat::Letter, ListFormat::Roman][k % 3],
+            ListFormat::Mixed => [ListFormat::Disc, ListFormat::Dash][k % 2],
+            f => f,
+        }
+    }
+
+    /// Le modèle de numéro du niveau `k` ; vide pour une puce.
+    pub(crate) fn text(self, k: usize) -> String {
+        match self.at(k) {
+            ListFormat::Legal => (1..=k + 1).map(|i| format!("%{i}")).collect::<Vec<_>>().join("."),
+            f if f.bullet() => String::new(),
+            _ => format!("%{}.", k + 1),
+        }
+    }
+}
 
 /// Numéro ou puce d'un paragraphe de liste, tel que Word le dessine.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -38,6 +87,12 @@ pub struct Num {
     /// La liste vient du style du paragraphe, pas du paragraphe lui-même.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub styled: bool,
+    /// Le format du menu que suivent ce niveau, puis la liste entière, s'ils
+    /// en suivent un.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<ListFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<ListFormat>,
     /// Le numéro qu'il aurait tous les suivis acceptés, ou refusés, quand ce
     /// n'est pas `label` ; vide : le paragraphe n'y est plus.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,6 +280,23 @@ impl Level {
     pub(crate) fn bullet(&self) -> bool {
         self.format == Format::Bullet
     }
+
+    /// Ce niveau, de rang `k`, est-il écrit au format `f` du menu ?
+    fn follows(&self, f: ListFormat, k: usize) -> bool {
+        let one_of = |signs: &[&str]| self.bullet() && signs.contains(&self.text.as_str());
+        match f.at(k) {
+            ListFormat::Decimal => self.format == Format::Decimal && self.text == f.text(k),
+            ListFormat::Letter => self.format == Format::LowerLetter && self.text == f.text(k),
+            ListFormat::Roman => self.format == Format::LowerRoman && self.text == f.text(k),
+            // Avec ou sans le point final.
+            ListFormat::Legal => self.format == Format::Decimal && self.text.strip_suffix('.').unwrap_or(&self.text) == f.text(k),
+            ListFormat::Disc => one_of(&["\u{2022}", "\u{25CF}", "\u{00B7}"]),
+            ListFormat::Circle => one_of(&["o", "\u{25CB}", "\u{25E6}"]),
+            ListFormat::Square => one_of(&["\u{25AA}", "\u{25A0}"]),
+            ListFormat::Dash => one_of(&["\u{2013}", "-", "\u{2212}", "\u{2014}"]),
+            ListFormat::Outline | ListFormat::Mixed => false,
+        }
+    }
 }
 
 /// Les niveaux d'une définition (`w:abstractNum`), que plusieurs listes
@@ -311,15 +383,38 @@ impl Lists {
         list.own.get(&level).or_else(|| self.definitions.get(&list.definition)?.levels.get(level)?.as_ref())
     }
 
+    /// La liste `id` suit-elle le format `f` ? À son niveau `level`, ou, pour
+    /// un format de toute la liste, à ses trois premiers niveaux.
+    pub(crate) fn follows(&self, id: u32, level: usize, f: ListFormat) -> bool {
+        let at = |k: usize| self.level(id, k).is_some_and(|l| l.follows(f, k));
+        if f.whole() { (0..3).all(at) } else { at(level) }
+    }
+
+    /// Sa définition : les listes qui la partagent comptent ensemble.
+    pub(crate) fn definition(&self, id: u32) -> Option<u32> {
+        self.lists.get(&id).map(|l| l.definition)
+    }
+
+    /// Recommence-t-elle au premier niveau, au lieu de continuer celles de sa
+    /// définition ?
+    pub(crate) fn restarts(&self, id: u32) -> bool {
+        self.lists.get(&id).is_some_and(|l| l.starts[0].is_some())
+    }
+
+    /// Ces deux listes écrivent-elles leur niveau `level` de la même façon ?
+    pub(crate) fn alike(&self, a: u32, b: u32, level: usize) -> bool {
+        self.level(a, level).zip(self.level(b, level)).is_some_and(|(a, b)| a.format == b.format && a.text == b.text)
+    }
+
     /// Niveau de la liste `id` qui numérote le style `style`.
     pub(crate) fn level_of(&self, id: u32, style: &str) -> Option<u8> {
         (0..LEVELS).find(|k| self.level(id, *k).is_some_and(|l| l.style.as_deref() == Some(style))).map(|k| k as u8)
     }
 
-    /// Une liste à puces toute simple (`•` au premier niveau), s'il y en a
-    /// une : des puces n'ont rien à compter, elles se partagent.
-    pub(crate) fn plain_bullets(&self) -> Option<u32> {
-        self.lists.keys().copied().filter(|id| self.level(*id, 0).is_some_and(|l| l.bullet() && l.text == "\u{2022}" && l.style.is_none())).min()
+    /// Une liste au format `f` dès le premier niveau, et qu'aucun style ne
+    /// retient, s'il y en a une.
+    pub(crate) fn shared(&self, f: ListFormat) -> Option<u32> {
+        self.lists.keys().copied().filter(|id| self.follows(*id, 0, f) && self.level(*id, 0).is_some_and(|l| l.style.is_none())).min()
     }
 }
 
@@ -440,6 +535,8 @@ impl Numbers {
             let read = other(&mut self.read, rev.is_some_and(RevKind::removes));
             let original = other(&mut self.original, rev.is_some_and(|r| !r.removes()));
             let def = lists.level(id, k)?;
+            let first = |all: &[ListFormat]| all.iter().copied().find(|f| lists.follows(id, k, *f));
+            use ListFormat::{Circle, Dash, Decimal, Disc, Legal, Letter, Mixed, Outline, Roman, Square};
             // Le numéro prend la mise en forme de la marque ¶, puis celle de son niveau.
             let mut run = styles.mark_run(ppr);
             run.over(&def.run);
@@ -449,6 +546,8 @@ impl Numbers {
                 label,
                 bullet: def.bullet(),
                 styled: NumPr::read(ppr).and_then(|n| n.id).is_none(),
+                format: first(&[Decimal, Letter, Roman, Disc, Circle, Square, Dash]),
+                scheme: first(&[Outline, Legal, Mixed]),
                 read,
                 original,
                 suffix: def.suffix,

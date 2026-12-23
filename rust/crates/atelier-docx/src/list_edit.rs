@@ -5,12 +5,14 @@
 
 use crate::format::{Child, ParaProps, apply_para, rewrite_paragraphs, set, set_style};
 use crate::layout::Styles;
-use crate::lists::NumPr;
+use crate::lists::{ListFormat, Lists, NumPr};
+use crate::numbering::{self, Levels};
 use crate::walk::ParaRef;
 use crate::xml::{self, is_w, w_attr, w_child};
-use crate::{Docx, DocxError, NUMBERING, Result, SETTINGS, STYLES, Signature, err, story, walk};
+use crate::{Docx, DocxError, Result, SETTINGS, STYLES, Signature, err, story, walk};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +29,10 @@ pub enum ListSet {
     /// Un niveau plus profond, ou moins profond (Tab, ⇧Tab).
     In,
     Out,
+    /// Ce numéro repart de 1, et les suivants avec lui.
+    Restart,
+    /// La liste reprend le compte de la précédente.
+    Continue,
 }
 
 /// Ce qui change dans les propriétés d'un paragraphe. Champ absent : rien.
@@ -59,11 +65,13 @@ pub fn set_list(docx: &mut Docx, refs: &[String], how: ListSet, tracked: bool, s
     }
     // Liste où entrer, et style des paragraphes de liste du document.
     let into = match how {
+        ListSet::Restart => return restart(docx, &refs[0], tracked, sig),
+        ListSet::Continue => return resume(docx, &refs[0], tracked, sig),
         ListSet::Bullet | ListSet::Number => {
             let bullet = how == ListSet::Bullet;
-            let id = match list_above(docx, &refs[0], bullet)? {
-                Some(id) => id,
-                None => new_list(docx, bullet)?,
+            let id = match list_above(docx, &refs[0], |lists, id, level| lists.level(id, level).is_some_and(|l| l.bullet() == bullet))? {
+                Some((id, _)) => id,
+                None => numbering::create(docx, if bullet { ListFormat::Disc } else { ListFormat::Decimal })?,
             };
             Some((id, list_paragraph(docx)?))
         }
@@ -75,7 +83,11 @@ pub fn set_list(docx: &mut Docx, refs: &[String], how: ListSet, tracked: bool, s
         match (how, &into) {
             // Word ne met rien devant les lignes vides d'une sélection.
             (ListSet::Bullet | ListSet::Number, Some(_)) if refs.len() > 1 && blank(p) => Plan::default(),
-            (ListSet::Bullet | ListSet::Number, Some((id, style))) => enter(styles, p, *id, style.as_deref()),
+            (ListSet::Bullet | ListSet::Number, Some((id, style))) => {
+                // Au niveau où il était déjà.
+                let level = styles.numbering(p).map_or(0, |(_, level)| level);
+                enter(styles, p, (*id, level), style.as_deref())
+            }
             (ListSet::In, _) => step(styles, p, 1),
             (ListSet::Out, _) => step(styles, p, -1),
             (ListSet::Unmark, _) => unmark(styles, p),
@@ -121,12 +133,200 @@ fn default_tab(docx: &mut Docx) -> Result<i32> {
     Ok(own.filter(|v| *v > 0).unwrap_or(720))
 }
 
-/// Le paragraphe entre dans la liste `id`, au niveau où il était déjà.
-fn enter(styles: &Styles, p: Node, id: u32, style: Option<&str>) -> Plan {
+/// Donne aux paragraphes `refs`, d'une même histoire, le format `f` du menu.
+/// Une liste garde ses niveaux et ses retraits : seul change ce qui s'écrit
+/// devant, au niveau des paragraphes choisis (à tous, pour un format de toute
+/// la liste). `all` : le curseur est dans la liste sans rien y choisir, elle
+/// change d'un bout à l'autre. Les titres, que leur style numérote, changent
+/// ensemble. Rend le nombre de paragraphes choisis qui ont changé.
+pub fn set_format(docx: &mut Docx, refs: &[String], f: ListFormat, all: bool, tracked: bool, sig: &Signature) -> Result<usize> {
+    let sheet = docx.sheet()?;
+    let styles = sheet.styles();
+    let Survey { items, at, blank } = Survey::of(docx, styles, refs)?;
+    // Les niveaux à changer : par liste telle qu'elle se lit, et par liste de titres.
+    let mut lists: BTreeMap<usize, (u32, Levels)> = BTreeMap::new();
+    let mut titles: BTreeMap<u32, Levels> = BTreeMap::new();
+    for i in at.iter().filter_map(|k| items[*k]).filter(|i| !styles.lists.follows(i.id, i.level.into(), f)) {
+        match i.title {
+            true if f.bullet() => {}
+            true => _ = titles.entry(i.id).or_default().insert(i.level),
+            false => _ = lists.entry(i.list).or_insert_with(|| (i.id, Levels::new())).1.insert(i.level),
+        }
+    }
+    let mut to: HashMap<usize, u32> = HashMap::new();
+    for (list, (id, levels)) in &lists {
+        to.insert(*list, numbering::copy(docx, *id, levels, f)?);
+    }
+    for (id, levels) in &titles {
+        numbering::change(docx, *id, levels, f)?;
+    }
+    let titled = at.iter().filter_map(|k| items[*k]).filter(|i| i.title && titles.get(&i.id).is_some_and(|l| l.contains(&i.level))).count();
+    // Le reste de la sélection entre dans sa première liste, dans celle juste
+    // au-dessus si elle est déjà à ce format, ou dans une neuve.
+    let loose = |k: usize| match items[k] {
+        Some(i) => i.title && f.bullet(),
+        None => at.len() == 1 || !blank.contains(&k),
+    };
+    let into = if !at.iter().any(|k| loose(*k)) {
+        None
+    } else if let Some(i) = at.iter().filter_map(|k| items[*k]).find(|i| !i.title) {
+        Some((to.get(&i.list).copied().unwrap_or(i.id), if f.whole() { 0 } else { i.level }))
+    } else if let Some((id, level)) = list_above(docx, &refs[0], |lists, id, level| lists.follows(id, level, f))? {
+        Some((id, if f.whole() { 0 } else { level }))
+    } else {
+        Some((numbering::create(docx, f)?, 0))
+    };
+    let style = if into.is_some() { list_paragraph(docx)? } else { None };
+    let mine: HashSet<usize> = at.iter().copied().collect();
+    let moved = |k: usize| items[k].and_then(|i| Some((*to.get(&i.list)?, i.level)));
+    let picked: Vec<usize> = (0..items.len()).filter(|k| if mine.contains(k) { loose(*k) || moved(*k).is_some() } else { all && moved(*k).is_some() }).collect();
+    let mut next = picked.iter();
+    let done = rewrite_paragraphs(docx, &ranks(&refs[0], &picked), tracked, sig, |p, kids| {
+        let Some(k) = next.next() else { return };
+        match (moved(*k), into) {
+            (Some(num), _) => Plan { num: Some(Some(num)), ind: f.whole().then(|| right_only(w_child(p, "pPr"))), ..Plan::default() },
+            (None, Some(into)) => enter(styles, p, into, style.as_deref()),
+            _ => Plan::default(),
+        }
+        .apply(kids);
+    })?;
+    Ok(done + titled)
+}
+
+/// « Recommencer à 1 » : ce paragraphe prend une liste qui repart de 1 à son
+/// niveau, et ceux qui suivent dans la sienne la prennent aussi.
+fn restart(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature) -> Result<usize> {
+    let sheet = docx.sheet()?;
+    let styles = sheet.styles();
+    let Survey { items, at, .. } = Survey::of(docx, styles, &[paragraph.to_string()])?;
+    let Some(here) = items[at[0]].filter(|i| !i.bullet) else { return err("ce paragraphe n'a pas de numéro") };
+    let id = numbering::restarted(docx, here.id, here.level)?;
+    let after = docx.sheet()?;
+    // Ceux qu'un style numérote continuent d'eux-mêmes : la définition, et son
+    // compte, restent les mêmes.
+    let picked: Vec<usize> = (at[0]..items.len()).filter(|k| *k == at[0] || items[*k].is_some_and(|i| i.direct && i.id == here.id)).collect();
+    let mut next = picked.iter();
+    rewrite_paragraphs(docx, &ranks(paragraph, &picked), tracked, sig, |p, kids| {
+        let Some(item) = next.next().and_then(|k| items[*k]) else { return };
+        repoint(styles, after.styles(), p, kids, Some((id, item.level)));
+    })
+}
+
+/// « Continuer la liste précédente » : la liste du paragraphe reprend le
+/// compte de celle qui la précède, de préférence une au même format.
+fn resume(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature) -> Result<usize> {
+    let sheet = docx.sheet()?;
+    let styles = sheet.styles();
+    let Survey { items, at, .. } = Survey::of(docx, styles, &[paragraph.to_string()])?;
+    let here = items[at[0]].filter(|i| !i.bullet);
+    if here.is_some_and(|i| i.title && i.direct) {
+        // Un titre recommencé rend la main à son style.
+        return rewrite_paragraphs(docx, &[paragraph.to_string()], tracked, sig, |p, kids| repoint(styles, styles, p, kids, None));
+    }
+    let above = || (0..at[0]).rev().filter_map(|k| items[k]).filter(|i| !i.title && !i.bullet && here.is_none_or(|h| h.list != i.list));
+    let alike = |i: &Item| here.is_some_and(|h| styles.lists.alike(h.id, i.id, h.level.into()));
+    let Some(to) = above().find(alike).or_else(|| above().next()).filter(|_| here.is_none_or(|h| !h.title)) else { return err("aucune liste numérotée plus haut à continuer") };
+    let Some(here) = here else {
+        let style = list_paragraph(docx)?;
+        return rewrite_paragraphs(docx, &[paragraph.to_string()], tracked, sig, |p, kids| enter(styles, p, (to.id, 0), style.as_deref()).apply(kids));
+    };
+    // Toute sa liste, à partir de l'endroit où l'autre s'arrête.
+    let end = (0..at[0]).rev().find(|k| items[*k].is_some_and(|i| i.list == to.list)).unwrap_or(0);
+    let picked: Vec<usize> = (end..items.len()).filter(|k| items[*k].is_some_and(|i| i.list == here.list)).collect();
+    let same = styles.lists.definition(to.id) == styles.lists.definition(here.id);
+    let mut next = picked.iter();
+    rewrite_paragraphs(docx, &ranks(paragraph, &picked), tracked, sig, |p, kids| {
+        let Some(item) = next.next().and_then(|k| items[*k]) else { return };
+        let level = (0..=item.level).rev().find(|l| styles.lists.level(to.id, usize::from(*l)).is_some()).unwrap_or(0);
+        Plan { num: Some(Some((to.id, level))), ind: (!same).then(|| right_only(w_child(p, "pPr"))), ..Plan::default() }.apply(kids);
+    })
+}
+
+/// Change la liste du paragraphe (`None` : celle de son style) sans que son
+/// texte bouge. `after` : les styles et les listes qui la connaissent.
+fn repoint(styles: &Styles, after: &Styles, p: Node, kids: &mut Vec<Child>, num: Option<(u32, u8)>) {
+    let look = styles.paragraph(p);
+    Plan { num: Some(num), ..Plan::default() }.apply(kids);
+    let same = |v: Option<f32>| Some(v.unwrap_or(0.0));
+    apply_para(kids, &ParaProps { left: same(look.left), right: same(look.right), first: same(look.first), ..Default::default() }, after);
+}
+
+/// Un paragraphe d'une histoire qui a un numéro ou une puce.
+#[derive(Clone, Copy)]
+struct Item {
+    id: u32,
+    level: u8,
+    /// Le rang de sa liste telle qu'elle se lit : les listes d'une même
+    /// définition se suivent, un départ forcé en commence une autre.
+    list: usize,
+    bullet: bool,
+    /// Le paragraphe porte sa liste lui-même.
+    direct: bool,
+    /// Il suit les numéros de son style, comme un titre : les changer change
+    /// le style.
+    title: bool,
+}
+
+/// Les listes d'une histoire, avant qu'un geste n'y touche.
+struct Survey {
+    /// Tous ses paragraphes, dans l'ordre de lecture.
+    items: Vec<Option<Item>>,
+    /// Les rangs des paragraphes demandés, et ceux d'entre eux qui sont vides.
+    at: Vec<usize>,
+    blank: HashSet<usize>,
+}
+
+impl Survey {
+    fn of(docx: &mut Docx, styles: &Styles, refs: &[String]) -> Result<Survey> {
+        let Some(first) = refs.first() else { return err("aucun paragraphe à mettre en liste") };
+        let (here, src) = docx.story_src(first)?;
+        let doc = xml::parse(&src)?;
+        let paras = walk::paragraphs_in(&doc, &here.scope);
+        let mut seats = story::Seats::default();
+        let mut at = Vec::with_capacity(refs.len());
+        for r in refs {
+            let s = story::parse_ref(r)?;
+            let k = seats.find(&paras, &s.local).filter(|_| s.part == here.part && s.scope == here.scope);
+            at.push(k.ok_or_else(|| DocxError(format!("paragraphe {r} introuvable")))?);
+        }
+        let blank = at.iter().copied().filter(|k| self::blank(paras[*k].node)).collect();
+        // Par définition, la liste en cours ; et les départs forcés déjà servis.
+        let (mut now, mut seen, mut count) = (HashMap::new(), HashSet::new(), 0);
+        let items = paras.iter().map(|q| {
+            let (id, level) = styles.numbering(q.node)?;
+            let definition = styles.lists.definition(id)?;
+            let forced = level == 0 && seen.insert(id) && styles.lists.restarts(id);
+            if forced || !now.contains_key(&definition) {
+                now.insert(definition, count);
+                count += 1;
+            }
+            let ppr = w_child(q.node, "pPr");
+            let direct = NumPr::read(ppr).is_some_and(|n| n.id.is_some());
+            let style = style_of(ppr).or(styles.default_style()).filter(|s| !list_family(styles, s));
+            let given = style.and_then(|s| styles.numbering_of_style(s));
+            Some(Item {
+                id,
+                level,
+                list: now[&definition],
+                bullet: styles.lists.level(id, level.into())?.bullet(),
+                direct,
+                title: given.is_some_and(|(g, _)| !direct || styles.lists.definition(g) == Some(definition)),
+            })
+        });
+        Ok(Survey { items: items.collect(), at, blank })
+    }
+}
+
+/// Les références, dans l'histoire de `paragraph`, des paragraphes de ces rangs.
+fn ranks(paragraph: &str, at: &[usize]) -> Vec<String> {
+    at.iter().map(|k| story::ranked(paragraph, *k)).collect()
+}
+
+/// Le paragraphe entre dans une liste, à ce niveau.
+fn enter(styles: &Styles, p: Node, into: (u32, u8), style: Option<&str>) -> Plan {
     let ppr = w_child(p, "pPr");
-    let level = styles.numbering(p).map_or(0, |(_, level)| level);
     let plain = style_of(ppr).is_none_or(|s| Some(s) == styles.default_style());
-    Plan { style: plain.then(|| style.map(str::to_string)), num: Some(Some((id, level))), ind: Some(right_only(ppr)) }
+    Plan { style: plain.then(|| style.map(str::to_string)), num: Some(Some(into)), ind: Some(right_only(ppr)) }
 }
 
 /// Plus de liste du tout. Un style qui ne sert qu'aux listes s'en va aussi ;
@@ -227,16 +427,16 @@ fn blank(p: Node) -> bool {
     !p.descendants().any(|n| (is_w(n, "t") && n.text().is_some_and(|t| !t.is_empty())) || matches!(n.tag_name().name(), "drawing" | "pict" | "object" | "oMath" | "sym"))
 }
 
-/// Liste où continuer : celle du paragraphe lui-même, sinon celle du
-/// paragraphe juste au-dessus, si elle est du même genre.
-fn list_above(docx: &mut Docx, first: &str, bullet: bool) -> Result<Option<u32>> {
+/// Liste et niveau où continuer : ceux du paragraphe lui-même, sinon ceux du
+/// paragraphe juste au-dessus, s'ils conviennent.
+fn list_above(docx: &mut Docx, first: &str, fits: impl Fn(&Lists, u32, usize) -> bool) -> Result<Option<(u32, u8)>> {
     let sheet = docx.sheet()?;
     let styles = sheet.styles();
     let mut found = None;
     each(docx, &[first.to_string()], |p, before| {
         let of = |p: Node| {
-            let (id, level) = styles.numbering(p).filter(|_| NumPr::read(w_child(p, "pPr")).is_some_and(|n| n.id.is_some()))?;
-            styles.lists.level(id, level as usize).filter(|l| l.bullet() == bullet).map(|_| id)
+            let direct = NumPr::read(w_child(p, "pPr")).is_some_and(|n| n.id.is_some());
+            styles.numbering(p).filter(|(id, level)| direct && fits(&styles.lists, *id, usize::from(*level)))
         };
         found = of(p).or_else(|| of(before?));
     })?;
@@ -285,64 +485,4 @@ fn list_paragraph(docx: &mut Docx) -> Result<Option<String>> {
     );
     docx.set_part(STYLES, format!("{}{style}{}", &src[..end], &src[end..]));
     Ok(Some("ListParagraph".into()))
-}
-
-/// Une liste neuve, aux niveaux de Word : • ○ ▪, ou 1. a. i. Des puces n'ont
-/// rien à compter : celles du document resservent.
-fn new_list(docx: &mut Docx, bullet: bool) -> Result<u32> {
-    if bullet && let Some(id) = docx.sheet()?.styles().lists.plain_bullets() {
-        return Ok(id);
-    }
-    let src = match docx.part(NUMBERING)? {
-        Some(s) => s,
-        None => {
-            let empty = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"></w:numbering>"#;
-            docx.create_part(
-                NUMBERING,
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
-                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering",
-                empty.to_string(),
-            )?;
-            empty.to_string()
-        }
-    };
-    let doc = xml::parse(&src)?;
-    xml::require_w_prefix(&doc)?;
-    let root = doc.root_element();
-    let after = |tag: &str, attr: &str| root.children().filter(|n| is_w(*n, tag)).filter_map(|n| w_attr(n, attr)?.trim().parse::<u32>().ok()).max();
-    let definition = after("abstractNum", "abstractNumId").map_or(0, |m| m + 1);
-    let id = after("num", "numId").map_or(1, |m| m + 1);
-    let levels: String = (0..crate::lists::LEVELS).map(|k| level_xml(k, bullet)).collect();
-    // Identité de la liste pour Word (`w:nsid`), qui s'en sert au collage.
-    let nsid = xml::new_para_id(&src, definition);
-    let definition_xml = format!(r#"<w:abstractNum w:abstractNumId="{definition}"><w:nsid w:val="{nsid}"/><w:multiLevelType w:val="hybridMultilevel"/>{levels}</w:abstractNum>"#);
-    let list_xml = format!(r#"<w:num w:numId="{id}"><w:abstractNumId w:val="{definition}"/></w:num>"#);
-    // Ordre du schéma : images de puces, définitions, listes, puis le reste.
-    let end = xml::inner_range(root).map_or_else(|| src.rfind("</").unwrap_or(src.len()), |r| r.end);
-    let first = |tags: &[&str]| root.children().find(|n| tags.iter().any(|t| is_w(*n, t))).map(|n| n.range().start);
-    let at_definition = first(&["num", "numIdMacAtCleanup"]).unwrap_or(end);
-    let at_list = first(&["numIdMacAtCleanup"]).unwrap_or(end);
-    drop(doc);
-    let edits = if at_definition == at_list { vec![(at_list..at_list, definition_xml + &list_xml)] } else { vec![(at_definition..at_definition, definition_xml), (at_list..at_list, list_xml)] };
-    let out = xml::splice(&src, edits)?;
-    docx.set_part(NUMBERING, out);
-    Ok(id)
-}
-
-/// Un niveau tel que Word le crée : 1,27 cm de plus à chaque cran.
-fn level_xml(k: usize, bullet: bool) -> String {
-    let left = 720 * (k + 1);
-    let (format, text, side, hanging, font) = match (bullet, k % 3) {
-        (true, 0) => ("bullet", "\u{F0B7}".to_string(), "left", 360, "Symbol"),
-        (true, 1) => ("bullet", "o".into(), "left", 360, "Courier New"),
-        (true, _) => ("bullet", "\u{F0A7}".into(), "left", 360, "Wingdings"),
-        (false, 0) => ("decimal", format!("%{}.", k + 1), "left", 360, ""),
-        (false, 1) => ("lowerLetter", format!("%{}.", k + 1), "left", 360, ""),
-        (false, _) => ("lowerRoman", format!("%{}.", k + 1), "right", 180, ""),
-    };
-    let rpr = if font.is_empty() { String::new() } else { format!(r#"<w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:hint="default"/></w:rPr>"#) };
-    format!(
-        r#"<w:lvl w:ilvl="{k}"><w:start w:val="1"/><w:numFmt w:val="{format}"/><w:lvlText w:val="{text}"/><w:lvlJc w:val="{side}"/><w:pPr><w:ind w:left="{left}" w:hanging="{hanging}"/></w:pPr>{rpr}</w:lvl>"#
-    )
 }

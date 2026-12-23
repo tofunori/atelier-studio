@@ -4,7 +4,7 @@
 mod common;
 
 use atelier_docx::list_edit::ListSet;
-use atelier_docx::lists::Num;
+use atelier_docx::lists::{ListFormat, Num};
 use atelier_docx::model::Para;
 use atelier_docx::ops::{self, Op};
 use atelier_docx::review::{Decision, decide_all};
@@ -67,6 +67,24 @@ fn labels(d: &mut Docx) -> Vec<String> {
 fn list(d: &mut Docx, refs: &[&str], set: ListSet, tracked: bool) -> i64 {
     let op = Op::List { paragraphs: refs.iter().map(|r| r.to_string()).collect(), set };
     ops::apply(d, &op, tracked, &sig("Thierry")).unwrap()["changed"].as_i64().unwrap()
+}
+
+/// Un format du menu, pour ces paragraphes ou pour toute leur liste.
+fn format(d: &mut Docx, refs: &[&str], format: ListFormat, all: bool) -> i64 {
+    let op = Op::ListFormat { paragraphs: refs.iter().map(|r| r.to_string()).collect(), format, all };
+    ops::apply(d, &op, false, &sig("Thierry")).unwrap()["changed"].as_i64().unwrap()
+}
+
+/// Titres 1 à 3, que leur style numérote (`1`, `1.1`, `1.1.1`).
+fn titled(body: &[String]) -> Docx {
+    let level = |k: usize, text: &str| lvl(k, "decimal", text, &format!(r#"<w:pStyle w:val="Titre{}"/>"#, k + 1));
+    let n = numbering(&[&(level(0, "%1") + &level(1, "%1.%2") + &level(2, "%1.%2.%3"))], &[(4, 0, "")]);
+    let title = |k: u8| format!(r#"<w:style w:type="paragraph" w:styleId="Titre{k}"><w:name w:val="heading {k}"/><w:pPr><w:numPr><w:ilvl w:val="{}"/><w:numId w:val="4"/></w:numPr><w:ind w:left="{}" w:firstLine="0"/></w:pPr></w:style>"#, k - 1, 100 * k as u32);
+    with_body_and(body, &[("word/numbering.xml", &n), ("word/styles.xml", &styles(&(title(1) + &title(2) + &title(3))))])
+}
+
+fn title(k: u8) -> String {
+    format!(r#"<w:p><w:pPr><w:pStyle w:val="Titre{k}"/></w:pPr><w:r><w:t>Titre</w:t></w:r></w:p>"#)
 }
 
 #[test]
@@ -364,4 +382,211 @@ fn la_seance_annule_une_liste_et_rend_les_numeros_qui_changent() {
     s.flush().unwrap();
     let mut d = Docx::from_bytes(std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(labels(&mut d), ["1.", "-", "2."]);
+}
+
+#[test]
+fn un_format_change_toute_la_liste_ou_la_seule_selection() {
+    let n = numbering(&[&ordinary()], &[(1, 0, "")]);
+    let five = |sub: usize| (0..5).map(|k| item(1, u8::from(k == sub), "x")).collect::<Vec<_>>();
+    // Le curseur dans la liste : elle change d'un bout à l'autre, à ce niveau.
+    let mut d = doc(&five(2), &n);
+    assert_eq!(format(&mut d, &["p3"], ListFormat::Roman, true), 5);
+    assert_eq!(labels(&mut d), ["i.", "ii.", "a.", "iii.", "iv."]);
+    let p = paras(&mut reopen(&d));
+    let num = p[0].num.as_ref().unwrap();
+    // Les chiffres romains s'alignent à droite, plus près du texte.
+    assert_eq!((num.format, num.align, p[0].look.left, p[0].look.first), (Some(ListFormat::Roman), Some("right"), Some(36.0), Some(-9.0)));
+    assert_eq!(format(&mut d, &["p0"], ListFormat::Decimal, true), 5);
+    let p = paras(&mut d);
+    assert_eq!((p[0].num.as_ref().unwrap().align, p[0].look.first), (None, Some(-18.0)));
+    assert_eq!(format(&mut d, &["p0"], ListFormat::Decimal, true), 0, "déjà à ce format");
+    // Quelques éléments choisis : eux seuls, dans une liste à eux.
+    let mut d = doc(&five(9), &n);
+    assert_eq!(format(&mut d, &["p1", "p2"], ListFormat::Letter, false), 2);
+    assert_eq!(labels(&mut d), ["1.", "a.", "b.", "2.", "3."]);
+    // Et chacun à son niveau.
+    let mut d = doc(&five(2), &n);
+    format(&mut d, &["p1", "p2"], ListFormat::Disc, false);
+    assert_eq!(labels(&mut d), ["1.", "•", "•", "2.", "3."]);
+}
+
+#[test]
+fn un_numero_devient_une_puce_et_l_inverse() {
+    // Une puce de Word : son signe vit dans une police de symboles.
+    let symbol = lvl(0, "bullet", "\u{F0B7}", "").replace("</w:lvl>", r#"<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:hint="default"/><w:color w:val="B3261E"/></w:rPr></w:lvl>"#);
+    let n = numbering(&[&symbol], &[(1, 0, "")]);
+    for (f, label) in [(ListFormat::Circle, "o"), (ListFormat::Square, "▪"), (ListFormat::Dash, "–"), (ListFormat::Letter, "a."), (ListFormat::Disc, "•")] {
+        let mut d = doc(&[item(1, 0, "x")], &n);
+        assert_eq!(format(&mut d, &["p0"], f, true), i64::from(f != ListFormat::Disc));
+        let num = nums(&mut reopen(&d))[0].clone().unwrap();
+        assert_eq!((num.label.as_str(), num.format, num.color.as_deref()), (label, Some(f), Some("B3261E")), "sa couleur reste");
+        let font = if f == ListFormat::Circle { Some("Courier New") } else { None };
+        assert_eq!(num.font.as_deref(), font, "un numéro n'a rien à faire en Symbol");
+        // Et retour.
+        format(&mut d, &["p0"], ListFormat::Disc, true);
+        assert_eq!(labels(&mut d), ["•"]);
+    }
+}
+
+#[test]
+fn un_format_de_toute_la_liste_regle_ses_niveaux() {
+    let n = numbering(&[&ordinary()], &[(1, 0, "")]);
+    let body: Vec<String> = [0, 1, 1, 2, 0].iter().map(|l| item(1, *l, "x")).collect();
+    for (f, wanted) in [
+        (ListFormat::Legal, ["1", "1.1", "1.2", "1.2.1", "2"]),
+        (ListFormat::Mixed, ["•", "–", "–", "•", "•"]),
+        (ListFormat::Outline, ["1.", "a.", "b.", "i.", "2."]),
+    ] {
+        let mut d = doc(&body, &n);
+        let changed = format(&mut d, &["p3"], f, true);
+        assert_eq!((labels(&mut d), changed), (wanted.map(str::to_string).to_vec(), if f == ListFormat::Outline { 0 } else { 5 }));
+        assert_eq!(nums(&mut d)[0].as_ref().unwrap().scheme, Some(f));
+    }
+    // `1.1.1` prend plus de place que `i.` : le texte s'écarte avec lui.
+    let mut d = doc(&body, &n);
+    format(&mut d, &["p0"], ListFormat::Legal, true);
+    let p = paras(&mut d);
+    assert_eq!([0, 1, 3].map(|k| (p[k].look.left, p[k].look.first)), [(Some(18.0), Some(-18.0)), (Some(39.6), Some(-21.6)), (Some(61.2), Some(-25.2))]);
+}
+
+#[test]
+fn des_paragraphes_ordinaires_entrent_dans_la_liste_du_format_choisi() {
+    let mut d = with_body_and(&[plain("a"), plain(""), plain("b"), plain("c"), plain("d")], &[("word/styles.xml", &styles(""))]);
+    assert_eq!(format(&mut d, &["p0", "p1", "p2"], ListFormat::Letter, false), 2, "pas de numéro devant une ligne vide");
+    assert_eq!(labels(&mut d), ["a.", "-", "b.", "-", "-"]);
+    // Juste après, au même format : la liste continue. À un autre : une neuve.
+    format(&mut d, &["p3"], ListFormat::Letter, true);
+    format(&mut d, &["p4"], ListFormat::Decimal, true);
+    assert_eq!(labels(&mut d), ["a.", "-", "b.", "c.", "1."]);
+    // Une sélection qui mêle liste et texte devient une seule liste.
+    format(&mut d, &["p3", "p4"], ListFormat::Dash, false);
+    assert_eq!(labels(&mut d), ["a.", "-", "b.", "–", "–"]);
+    format(&mut d, &["p1"], ListFormat::Dash, false);
+    let got = nums(&mut d);
+    let list_of = |k: usize| got[k].as_ref().map(|n| (n.label.as_str(), n.id));
+    assert_eq!(list_of(1), list_of(3), "seule, une ligne vide prend sa puce ; des puces se partagent");
+}
+
+#[test]
+fn les_titres_numerotes_changent_ensemble() {
+    let mut d = titled(&[title(1), title(2), title(2), title(1), title(2)]);
+    assert_eq!(labels(&mut d), ["1", "1.1", "1.2", "2", "2.1"]);
+    let look = |d: &mut Docx| paras(d).into_iter().map(|p| (p.look.left, p.look.first, p.style)).collect::<Vec<_>>();
+    let before = look(&mut d);
+    // Choisi sur un titre 2 : tous les titres 2, et eux seulement.
+    assert_eq!(format(&mut d, &["p1"], ListFormat::Letter, true), 1);
+    assert_eq!(labels(&mut d), ["1", "a.", "b.", "2", "a."]);
+    assert_eq!(format(&mut d, &["p1"], ListFormat::Legal, true), 1);
+    assert_eq!(labels(&mut d), ["1", "1.1", "1.2", "2", "2.1"]);
+    assert_eq!(look(&mut d), before, "ni leur place ni leur style n'ont changé");
+    assert!(!d.document_xml().contains("w:numPr"), "leur style les numérote toujours");
+    // Une puce, elle, ne vaut que pour ce titre.
+    format(&mut d, &["p1"], ListFormat::Square, true);
+    assert_eq!(labels(&mut d), ["1", "▪", "1.1", "2", "2.1"]);
+}
+
+#[test]
+fn une_copie_de_liste_garde_ce_qui_ne_change_pas() {
+    // Un format libre (`001`) s'écrit à côté du format simple ; l'ordre compte.
+    let free = format!(
+        r#"<w:lvl w:ilvl="1" w:tplc="0409000F"><w:start w:val="7"/><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w14"><w:numFmt w:val="custom" w:format="001, 002, 003, ..."/></mc:Choice><mc:Fallback><w:numFmt w:val="decimal"/></mc:Fallback></mc:AlternateContent><w:lvlText w:val="%2)"/><w:lvlJc w:val="left"/></w:lvl>"#
+    );
+    let own = r#"<w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride>"#;
+    let n = numbering(&[&(lvl(0, "decimal", "%1.", r#"<w:isLgl/>"#) + &free)], &[(1, 0, own)]);
+    let mut d = doc(&[item(1, 0, "x"), item(1, 1, "x"), item(1, 1, "x"), item(1, 0, "x")], &n);
+    assert_eq!(labels(&mut d), ["5.", "007)", "008)", "6."]);
+    format(&mut d, &["p0"], ListFormat::Letter, true);
+    assert_eq!(labels(&mut d), ["e.", "007)", "008)", "f."], "elle part du même numéro");
+    let xml = d.part("word/numbering.xml").unwrap().unwrap();
+    let copy = &xml[xml.rfind("<w:abstractNum ").unwrap()..];
+    let place = |s: &str| copy.find(s).unwrap_or_else(|| panic!("{s} : {copy}"));
+    assert!(place(r#"<w:start w:val="7"/>"#) < place("<mc:AlternateContent") && place("<mc:AlternateContent") < place(r#"<w:lvlText w:val="%2)"/>"#));
+    assert!(!copy.contains("isLgl"));
+}
+
+#[test]
+fn recommencer_a_un_puis_continuer_la_liste() {
+    let n = numbering(&[&ordinary()], &[(1, 0, "")]);
+    let body = [item(1, 0, "x"), item(1, 0, "x"), plain("Entre les deux."), item(1, 0, "x"), item(1, 1, "x"), item(1, 0, "x"), plain("Après.")];
+    let mut d = doc(&body, &n);
+    assert_eq!(labels(&mut d), ["1.", "2.", "-", "3.", "a.", "4.", "-"]);
+    assert_eq!(list(&mut d, &["p3"], ListSet::Restart, false), 3);
+    assert_eq!(labels(&mut d), ["1.", "2.", "-", "1.", "a.", "2.", "-"]);
+    let p = paras(&mut d);
+    assert_eq!((p[3].look.left, p[3].look.first), (Some(36.0), Some(-18.0)));
+    // Un format ne touche plus qu'à la deuxième.
+    format(&mut d, &["p5"], ListFormat::Letter, true);
+    assert_eq!(labels(&mut d), ["1.", "2.", "-", "a.", "a.", "b.", "-"]);
+    // Continuer, depuis n'importe lequel de ses éléments.
+    assert_eq!(list(&mut d, &["p5"], ListSet::Continue, false), 3);
+    assert_eq!(labels(&mut d), ["1.", "2.", "-", "3.", "a.", "4.", "-"]);
+    // Un paragraphe ordinaire reprend le compte de la liste d'avant.
+    assert_eq!(list(&mut d, &["p6"], ListSet::Continue, false), 1);
+    assert_eq!(labels(&mut d)[6], "5.");
+    // Le sous-niveau aussi peut repartir, sans que le premier bouge.
+    let mut d = doc(&[item(1, 0, "x"), item(1, 1, "x"), item(1, 1, "x"), item(1, 1, "x"), item(1, 0, "x")], &n);
+    list(&mut d, &["p2"], ListSet::Restart, false);
+    assert_eq!(labels(&mut d), ["1.", "a.", "a.", "b.", "2."]);
+    let nothing = |d: &mut Docx, set| ops::apply(d, &Op::List { paragraphs: vec!["p0".into()], set }, false, &sig("Thierry")).unwrap_err().0;
+    assert_eq!(nothing(&mut d, ListSet::Continue), "aucune liste numérotée plus haut à continuer");
+    assert_eq!(nothing(&mut doc(&[plain("x")], &n), ListSet::Restart), "ce paragraphe n'a pas de numéro");
+}
+
+#[test]
+fn continuer_prefere_la_liste_au_meme_format() {
+    let bullets = lvl(0, "bullet", "•", "");
+    let n = numbering(&[&ordinary(), &lvl(0, "lowerLetter", "%1)", ""), &ordinary(), &bullets], &[(1, 0, ""), (2, 1, ""), (3, 2, ""), (4, 3, "")]);
+    let mut d = doc(&[item(1, 0, "x"), item(2, 0, "x"), item(4, 0, "x"), item(3, 0, "x"), item(3, 0, "x")], &n);
+    assert_eq!(labels(&mut d), ["1.", "a)", "•", "1.", "2."]);
+    list(&mut d, &["p4"], ListSet::Continue, false);
+    assert_eq!(labels(&mut d), ["1.", "a)", "•", "2.", "3."]);
+    list(&mut d, &["p2"], ListSet::Continue, false);
+    assert_eq!(labels(&mut d), ["1.", "a)", "b)", "2.", "3."], "une puce prend la plus proche");
+}
+
+#[test]
+fn un_titre_recommence_puis_reprend_la_suite_sans_bouger() {
+    let mut d = titled(&[title(1), title(2), title(1), title(2), title(1)]);
+    let place = |d: &mut Docx| paras(d).into_iter().map(|p| (p.look.left, p.look.first.unwrap_or(0.0))).collect::<Vec<_>>();
+    let before = (place(&mut d), d.document_xml().to_string());
+    assert_eq!(list(&mut d, &["p2"], ListSet::Restart, false), 1);
+    assert_eq!(labels(&mut d), ["1", "1.1", "1", "1.1", "2"]);
+    assert_eq!(place(&mut d), before.0, "les retraits de sa liste ne prennent pas la place de ceux de son style");
+    assert_eq!(list(&mut d, &["p2"], ListSet::Continue, false), 1);
+    assert_eq!((labels(&mut d), d.document_xml() == before.1), (["1", "1.1", "2", "2.1", "3"].map(str::to_string).to_vec(), true), "tout est revenu comme avant");
+}
+
+#[test]
+fn en_suivi_un_format_de_liste_se_refuse() {
+    let n = numbering(&[&ordinary()], &[(1, 0, "")]);
+    let mut d = doc(&[item(1, 0, "x"), item(1, 0, "x")], &n);
+    let op = Op::ListFormat { paragraphs: vec!["p0".into()], format: ListFormat::Legal, all: true };
+    ops::apply(&mut d, &op, true, &sig("Thierry")).unwrap();
+    assert_eq!(labels(&mut d), ["1", "2"]);
+    decide_all(&mut d, Decision::Reject, None).unwrap();
+    assert_eq!(labels(&mut d), ["1.", "2."]);
+}
+
+#[test]
+fn libreoffice_lit_les_memes_numeros() {
+    let all: Vec<String> = (0..9).map(|k| format!("p{k}")).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let mut d = with_body_and(&(0..9).map(|k| plain(&format!("texte {k}"))).collect::<Vec<_>>(), &[("word/styles.xml", &styles(""))]);
+    list(&mut d, &all, ListSet::Number, false);
+    list(&mut d, &["p1", "p2", "p3", "p6"], ListSet::In, false);
+    list(&mut d, &["p2"], ListSet::Restart, false);
+    list(&mut d, &["p5"], ListSet::Restart, false);
+    let same = |d: &mut Docx, wanted: [&str; 9]| {
+        assert_eq!(labels(d), wanted);
+        let Some(txt) = libreoffice_text(&d.to_bytes().unwrap()) else { return };
+        // Dans son texte brut, une puce change de forme avec son niveau, quelle que soit la nôtre.
+        let read: Vec<String> = txt.trim_start_matches('\u{feff}').lines().map(|l| l.trim().split(" texte").next().unwrap().replace('◦', "•")).filter(|l| !l.is_empty()).collect();
+        assert_eq!(read, wanted, "{txt}");
+    };
+    same(&mut d, ["1.", "a.", "a.", "b.", "2.", "1.", "a.", "2.", "3."]);
+    format(&mut d, &["p7"], ListFormat::Legal, true);
+    same(&mut d, ["1.", "a.", "a.", "b.", "2.", "1", "1.1", "2", "3"]);
+    format(&mut d, &["p1", "p2", "p3"], ListFormat::Disc, false);
+    list(&mut d, &["p8"], ListSet::Continue, false);
+    same(&mut d, ["1.", "•", "•", "•", "2.", "3.", "a.", "4.", "5."]);
 }

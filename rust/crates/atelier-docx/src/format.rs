@@ -145,7 +145,7 @@ pub(crate) fn val(kids: &[Child], name: &str) -> Option<String> {
 }
 
 /// Attributs de la première balise de `raw`, tels qu'écrits.
-fn attrs(raw: &str) -> Vec<(&str, &str)> {
+pub(crate) fn attrs(raw: &str) -> Vec<(&str, &str)> {
     let mut out = Vec::new();
     let mut rest = raw.trim_start_matches('<');
     while let Some(eq) = rest.find('=') {
@@ -159,7 +159,7 @@ fn attrs(raw: &str) -> Vec<(&str, &str)> {
     out
 }
 
-fn attr<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
     attrs(raw).into_iter().find(|(n, _)| *n == name).map(|(_, v)| v)
 }
 

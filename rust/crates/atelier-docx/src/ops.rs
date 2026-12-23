@@ -6,6 +6,7 @@
 
 use crate::format::{self, ParaProps, RunProps};
 use crate::list_edit::{self, ListSet};
+use crate::lists::ListFormat;
 use crate::review::{self, Decision};
 use crate::model::{DocModel, Segment};
 use crate::{Docx, Result, Signature, comments, edit, err, structure};
@@ -59,8 +60,12 @@ pub enum Op {
     FormatParagraph { paragraph: String, props: ParaProps },
     /// Puces et numéros des paragraphes : les mettre (`bullet`, `number`),
     /// les retirer (`off` ; `unmark` laisse le texte en retrait), changer de
-    /// niveau (`in`, `out`).
+    /// niveau (`in`, `out`), repartir de 1 (`restart`) ou reprendre le compte
+    /// de la liste précédente (`continue`).
     List { paragraphs: Vec<String>, set: ListSet },
+    /// Format des numéros ou des puces des paragraphes, `all` : de toute leur
+    /// liste.
+    ListFormat { paragraphs: Vec<String>, format: ListFormat, #[serde(default)] all: bool },
     /// Un cran de retrait de plus (`by` = 1) ou de moins (-1) : le niveau
     /// d'un élément de liste, sinon le taquet par défaut suivant.
     Indent { paragraphs: Vec<String>, by: i8 },
@@ -151,7 +156,7 @@ impl Op {
             Op::Resolve { .. } => "résolution",
             Op::DeleteComment { .. } => "suppression de commentaire",
             Op::FormatRange { .. } | Op::FormatText { .. } | Op::FormatParagraph { .. } | Op::Indent { .. } => "mise en forme",
-            Op::List { .. } => "liste",
+            Op::List { .. } | Op::ListFormat { .. } => "liste",
             Op::InsertNote { .. } => "note",
             Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
             Op::InsertImage { .. } | Op::ReplaceImage { .. } | Op::DeleteImage { .. } => "figure",
@@ -342,6 +347,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             json!({})
         }
         Op::List { paragraphs, set } => json!({"changed": list_edit::set_list(docx, paragraphs, *set, tracked, sig)?}),
+        Op::ListFormat { paragraphs, format, all } => json!({"changed": list_edit::set_format(docx, paragraphs, *format, *all, tracked, sig)?}),
         Op::Indent { paragraphs, by } => json!({"changed": list_edit::indent(docx, paragraphs, *by, tracked, sig)?}),
         Op::InsertRow { paragraph, above } => {
             crate::table::insert_row(docx, paragraph, *above, tracked, sig)?;

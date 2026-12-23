@@ -668,11 +668,13 @@ fn same_ref(a: &Option<String>, b: &Option<String>, s: Shift) -> bool {
 /// Le même numéro de liste, à son compte près : ce que [`recount`] renvoie à part.
 fn same_num(a: &Option<Num>, b: &Option<Num>) -> bool {
     let (Some(a), Some(b)) = (a, b) else { return a.is_none() && b.is_none() };
-    let Num { id, level, label: _, bullet, styled, read: _, original: _, suffix, align, tab, b: bold, i, caps, size, font, color } = a;
+    let Num { id, level, label: _, bullet, styled, format, scheme, read: _, original: _, suffix, align, tab, b: bold, i, caps, size, font, color } = a;
     *id == b.id
         && *level == b.level
         && *bullet == b.bullet
         && *styled == b.styled
+        && *format == b.format
+        && *scheme == b.scheme
         && *suffix == b.suffix
         && *align == b.align
         && *tab == b.tab
