@@ -443,6 +443,32 @@ test('docx: dans une note, une image reste dans la ligne', async ({page, desk}) 
   await expect(wrapButton(page)).toHaveCount(0);
 });
 
+test('docx: en Lecture et dans l\'Original, le texte ne contourne que les images de la vue', async ({page, desk}) => {
+  let id = 900;
+  const by = () => `w:id="${++id}" w:author="Marie Roy" w:date="2026-10-02T10:00:00Z"`;
+  const ins = (xml: string) => `<w:ins ${by()}>${xml}</w:ins>`, del = (xml: string) => `<w:del ${by()}>${xml.replaceAll('w:t', 'w:delText')}</w:del>`;
+  const mark = (kind: 'ins' | 'del') => `<w:rPr><w:${kind} ${by()}/></w:rPr>`;
+  const left = float({y: 10, w: 150, h: 120, align: 'left'}), both = float({x: 150, y: 20, w: 150, h: 90}), top = float({y: 0, w: 200, h: 70, align: 'center', way: 'topAndBottom'});
+  const more = run('et une phrase de plus qui tient sur plus d\'une ligne entière à côté de l\'image et déplace tout ce qui la suit ');
+  const [a, b, c, d, e] = [2, 3, 4, 5, 6].map((n) => run(words(n)));
+  const suivi = [para('Un titre'), para(left + a + ins(more) + del(b) + c), para(ins(b), mark('ins')), para(del(c), mark('del')), para(ins(both) + d), para(del(top) + e), para(c)];
+  const views = {
+    Lecture: [para('Un titre'), para(left + a + more + c), para(b), para(both + d), para(e), para(c)],
+    Original: [para('Un titre'), para(left + a + b + c), para(c), para(d), para(top + e), para(c)],
+  };
+  const flat = async () => (await shown(page)).map((s) => ({...s, idx: 0}));
+  for (const [name, clean] of Object.entries(views)) {
+    await desk.open(suivi);
+    await page.locator('#ddView').click();
+    await page.locator('.menu.show').getByRole('menuitem', {name, exact: true}).click();
+    await still(page);
+    const seen = await flat();
+    expect(images(seen)).toHaveLength(2);
+    await desk.open(clean);
+    expect(apart(seen, await flat()), name).toEqual([]);
+  }
+});
+
 test('docx: soixante pages pleines d\'images habillées se posent en quelques tours, et une phrase de plus en tête n\'y refait presque rien', async ({page, desk}) => {
   // Un morceau endormi se réveille pour chaque mesure : on les compte, sans chronomètre.
   await page.context().addInitScript(() => {

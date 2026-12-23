@@ -147,7 +147,7 @@ export const shown = (page: Page): Promise<Spot[]> => page.evaluate(() => {
     }
     end();
   }
-  for (const img of Array.from(document.querySelectorAll('#paper .chip.fig[data-chip]:not(.del) img'))) if (!img.closest('.d-k.off') && img.getClientRects().length) out.push({kind: 'image', idx: Number(img.closest<HTMLElement>('.d-p')!.dataset.idx), ...at(img.getBoundingClientRect()), text: ''});
+  for (const img of Array.from(document.querySelectorAll(document.body.matches('.v-original') ? '#paper .chip.fig[data-chip] img' : '#paper .chip.fig[data-chip]:not(.del) img'))) if (!img.closest('.d-k.off') && img.getClientRects().length) out.push({kind: 'image', idx: Number(img.closest<HTMLElement>('.d-p')!.dataset.idx), ...at(img.getBoundingClientRect()), text: ''});
   return out;
 });
 /** Ce que l'une des deux pages montre et pas l'autre, à un point près. */

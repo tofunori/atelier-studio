@@ -335,7 +335,14 @@ test('docx: dans un long manuscrit, déposer une image ou en glisser une ne rede
   const row = async (idx: number) => (await page.locator(`.d-p[data-idx="${idx}"]`).boundingBox())!;
   const a = await row(at);
   // Le fichier passe au-dessus de la page : un trait le suit, la page ne le sait pas.
-  expect(await touched(page, async () => { for (let k = 0; k < 12; k++) await send(['dragover'], a.x + 40 + k * 20, a.y - 60 + k * 10); })).toBe(0);
+  expect(await touched(page, async () => {
+    for (let k = 0; k < 12; k++) await send(['dragover'], a.x + 40 + k * 20, a.y - 60 + k * 10);
+    await send(['dragover'], a.x + 40, a.y + 2);
+  })).toBe(0);
+  // Tenu au milieu d'un paragraphe, il y fait sa place : ce passage seul se recompose, et revient quand le fichier s'en va.
+  const hole = page.locator('#paper .d-hole');
+  expect(await touched(page, async () => { await send(['dragover'], a.x + 240, a.y + a.height / 2); await expect(hole).toHaveCount(1); })).toBeLessThan(12);
+  expect(await touched(page, async () => { await send(['dragover'], a.x + 40, a.y + 2); await expect(hole).toHaveCount(0); })).toBeLessThan(12);
   let reply = answer(page);
   expect(await touched(page, async () => { await send(['dragover', 'drop'], a.x + 40, a.y + 2); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(30);
   const added = page.locator(`.d-p[data-idx="${at}"] img`);
