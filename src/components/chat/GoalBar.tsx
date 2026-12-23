@@ -21,20 +21,24 @@ export const GoalGlyph = ({ size = 16 }: { size?: number }) => (
 
 const Pencil = () => <PencilIcon size={14} />;
 
-export function GoalBar({ goal, onGoal, onStop }: {
+export function GoalBar({ goal, working, open, onOpen, onGoal, onStop }: {
   goal: GoalInfo;
-  onGoal: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => void;
+  /** Une réponse est en cours. Sans elle, un objectif actif attend. */
+  working: boolean;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  /** `false` : rien n'est parti. */
+  onGoal: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => boolean | void;
   onStop: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState(goal.objective);
   const [elapsed, setElapsed] = useState(goal.timeUsedSeconds || 0);
   const editButton = useRef<HTMLButtonElement>(null);
-  const active = goal.status === "active";
-  const resumable = goal.status === "paused" || goal.status === "blocked";
-  const statusLabel = goal.status === "blocked" ? t("goal.status.awaiting")
-    : t(`goal.status.${goal.status}` as Parameters<typeof t>[0]);
+  const state = goal.status === "active" && !working ? "awaiting" : goal.status;
+  const active = state === "active";
+  const resumable = state === "awaiting" || state === "paused" || state === "blocked" || state === "usageLimited";
+  const statusLabel = t(`goal.status.${state === "blocked" ? "awaiting" : state}`);
   useEffect(() => { if (!editing) setEditText(goal.objective); }, [goal.objective, editing]);
   const clock = useRef({ key: goal.createdAt ?? goal.objective, base: goal.timeUsedSeconds || 0, at: performance.now(), running: active });
   useEffect(() => {
@@ -49,19 +53,19 @@ export function GoalBar({ goal, onGoal, onStop }: {
     const id = window.setInterval(() => setElapsed(base + (performance.now() - started) / 1000), 1000);
     return () => window.clearInterval(id);
   }, [goal, active]);
+  const toggle = () => { onOpen(!open); setEditing(false); };
   const finishEdit = () => { setEditing(false); editButton.current?.focus(); };
   const save = () => {
     const value = editText.trim();
     if (!value) return;
-    if (value !== goal.objective) onGoal("set", value, goal.status === "paused" ? "paused" : "active");
+    if (value !== goal.objective && onGoal("set", value, goal.status === "paused" ? "paused" : "active") === false) return;
     finishEdit();
   };
   return (
-    <div className={`goal-bar ${goal.status}${open ? " open" : ""}`}>
+    <div className={`goal-bar ${state}${open ? " open" : ""}`}>
       <div className="goal-head">
         <span className="goal-bar-glyph" title={statusLabel}><GoalGlyph /></span>
-        <RowButton className="goal-bar-summary" title={t("goal.expand")} aria-label={`${t("goal.expand")} — ${statusLabel}`} aria-expanded={open}
-          onClick={() => { setOpen(!open); setEditing(false); }}>
+        <RowButton className="goal-bar-summary" title={t("goal.expand")} aria-label={`${t("goal.expand")} — ${statusLabel}`} aria-expanded={open} onClick={toggle}>
           <span className="goal-bar-obj" title={goal.objective}>{goal.objective}</span>
         </RowButton>
         <span className="goal-bar-time" title={t("goal.time")} aria-label={`${t("goal.time")} : ${fmtGoalTime(elapsed)}`}>{fmtGoalTime(elapsed)}</span>
@@ -70,11 +74,11 @@ export function GoalBar({ goal, onGoal, onStop }: {
             onClick={() => onGoal("set", goal.objective, resumable ? "active" : "paused")}>
             {resumable ? <PlayIcon size={14} /> : <PauseIcon size={14} />}
           </RowButton>}
-          <RowButton ref={editButton} className="goal-bar-control" title={t("goal.edit")} aria-label={t("goal.edit")} onClick={() => { setOpen(true); setEditing(true); }}><Pencil /></RowButton>
-          <RowButton className="goal-bar-control goal-bar-stop" title={t("goal.stop")} aria-label={t("goal.stop")} onClick={() => { onGoal("clear"); onStop(); }}>
+          <RowButton ref={editButton} className="goal-bar-control" title={t("goal.edit")} aria-label={t("goal.edit")} onClick={() => { onOpen(true); setEditing(true); }}><Pencil /></RowButton>
+          <RowButton className="goal-bar-control goal-bar-stop" title={t("goal.stop")} aria-label={t("goal.stop")} onClick={() => { if (onGoal("clear") !== false) onStop(); }}>
             <SquareIcon size={14} />
           </RowButton>
-          <RowButton className="goal-bar-control" title={open ? t("action.close") : t("goal.details")} aria-label={t("goal.details")} aria-expanded={open} onClick={() => { setOpen(!open); setEditing(false); }}>
+          <RowButton className="goal-bar-control" title={open ? t("action.close") : t("goal.details")} aria-label={t("goal.details")} aria-expanded={open} onClick={toggle}>
             <ChevronDownIcon size={12} className="goal-bar-chev" />
           </RowButton>
         </span>

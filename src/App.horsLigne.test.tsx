@@ -235,7 +235,7 @@ describe("ce qui ne peut pas partir reste entre les mains de Thierry", () => {
     })] });
     await openThread(sock, codex, [codex]);
     await cut(sock);
-    for (const command of ["/clear", "/compact", "/review", "/goal finir la figure 2", "/export"]) {
+    for (const command of ["/clear", "/compact", "/review", "/goal clear", "/export"]) {
       await type(command);
       expect(composer().value, command).toBe(command);
       expect(waiting(), command).toEqual([]);

@@ -66,7 +66,6 @@ import type { TourAppContext } from "./lib/tourDriver";
 import { usageFromHistory } from "./lib/historyUsage";
 import {
   attachmentsOfMessage,
-  optimisticGoal,
   outgoingTurn,
   parseGoalCommand,
   promptWithAttachments,
@@ -181,7 +180,7 @@ import {
 import { playAppSnapSound } from "./lib/appSnapSound";
 import { arrivalAttachments, arrivalFilesToOpen, drainInbox, onInboxArrival, type InboxArrival } from "./lib/inbox";
 import {
-  type PendingGoal, type PendingResend, type PendingRevert, type TurnSettings, createThreadActions,
+  type PendingResend, type PendingRevert, type TurnSettings, createThreadActions,
 } from "./lib/threadActions";
 import { RevertConfirmDialog } from "./components/chat/RevertConfirmDialog";
 import { whenGalleryFrameReady } from "./lib/galleryFrameReady";
@@ -377,6 +376,9 @@ export default function App() {
   workingSinceRef.current = workingSince;
   // Tour vivant de chaque fil, et Stop demandés pendant une coupure.
   const liveTurns = useRef<Record<string, string>>({});
+  // Étape native en cours dans la réponse de chaque fil : Codex en ouvre une
+  // autre, dans la même réponse, tant qu'il poursuit un objectif.
+  const nativeSteps = useRef<Record<string, { turnId: string; nativeTurnId: string }>>({});
   const pendingStops = useRef(new Map<string, string | undefined>());
   // Dernier message parti de chaque fil : son accusé dit si le chrono tourne encore.
   const lastSentRef = useRef<Record<string, string>>({});
@@ -872,6 +874,7 @@ export default function App() {
     updateDraft: updateComposerDraft,
     enqueueTurn,
     removeQueuedTurn,
+    steerNextQueuedTurn,
     reorderQueuedTurn,
     restoreQueuedTurn,
     moveQueuedTurns,
@@ -1199,10 +1202,6 @@ export default function App() {
 
   // à l'ouverture d'un chat Codex avec session : recharge le goal actif (s'il existe)
   const goalFetched = useRef<Set<string>>(new Set());
-  // goal en attente : /goal (ou Goal…) tapé AVANT que la session Codex existe
-  // (chat neuf) — l'objectif part comme premier message, et le goal est posé
-  // automatiquement au premier threads-update qui apporte le sessionId
-  const pendingGoal = useRef<PendingGoal | null>(null);
   useEffect(() => {
     if (!activeId || goalFetched.current.has(activeId)) return;
     const t = threads.find((th) => th.id === activeId);
@@ -1825,15 +1824,6 @@ export default function App() {
           pendingLinkedSelection.current = null;
           selectThread(linkedSelection.threadId, linkedSelection.projectRoot);
         }
-        // goal en attente : la session Codex vient d'apparaître → le poser
-        const pg = pendingGoal.current;
-        if (pg?.threadId) {
-          const th = msg.threads.find((t: Thread) => t.id === pg.threadId);
-          if (th?.sessionId && th.provider === "codex" && ws.current?.readyState === 1) {
-            pendingGoal.current = null;
-            ws.current.send(JSON.stringify({ type: "goalSet", threadId: pg.threadId, objective: pg.objective }));
-          }
-        }
         // thread déplacé vers un autre projet (moveThread) : s'il est actif, le
         // suivre — le chat "voyage" avec l'utilisateur (spec déplacer-chat-projet)
         const activeId = activeIdRef.current;
@@ -1890,6 +1880,14 @@ export default function App() {
           delete liveTurns.current[msg.threadId];
         }
         if (msg.event.kind === "started") {
+          const { turnId, nativeTurnId } = eventMeta ?? {};
+          if (turnId && nativeTurnId) {
+            const step = nativeSteps.current[msg.threadId];
+            if (step?.turnId === turnId && step.nativeTurnId !== nativeTurnId) {
+              steerNextQueuedTurn(`thread:${msg.threadId}`);
+            }
+            nativeSteps.current[msg.threadId] = { turnId, nativeTurnId };
+          }
           setWorkingSince((p) => (p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() }));
           return;
         }
@@ -3642,11 +3640,6 @@ export default function App() {
   function sendTurn(source: Thread, turn: QueuedTurn, mode: "steer" | "queue"): boolean {
     const sock = ws.current;
     if (sock?.readyState !== 1) return false;
-    // `/goal objectif` avant toute session Codex : l'objectif part comme premier
-    // message, puis se pose dès que la session existe (liste des fils).
-    const goal = turn.provider === "codex" ? parseGoalCommand(turn.prompt) : null;
-    const objective = goal?.arg && !goal.isClear ? goal.arg : null;
-    const outgoing = objective ? { ...turn, prompt: objective, display: turn.display ?? turn.prompt } : turn;
     // Synara : un provider est immuable dès que le fil possède un historique.
     // Le changement crée une destination distincte ; le backend copie le journal
     // et injecte le contexte dans la même transaction que le premier send.
@@ -3668,7 +3661,7 @@ export default function App() {
     } : source;
     refreshConsigne(source);
     const { bubble, payload } = outgoingTurn({
-      turn: outgoing,
+      turn,
       target: {
         id: target.id,
         projectRoot: source.projectRoot ?? "",
@@ -3690,15 +3683,7 @@ export default function App() {
       moveQueuedTurns(`thread:${source.id}`, `thread:${target.id}`,
         (entry) => entry.provider === turn.provider && entry.id !== turn.id);
     }
-    if (objective) pendingGoal.current = { threadId: target.id, objective };
-    setEvents((current) => ({
-      ...current,
-      [target.id]: [
-        ...(current[source.id] ?? priorEvents),
-        bubble,
-        ...(objective ? [optimisticGoal(objective)] : []),
-      ],
-    }));
+    setEvents((current) => ({ ...current, [target.id]: [...(current[source.id] ?? priorEvents), bubble] }));
     // Le chrono d'un tour en cours ne repart pas de zéro quand on lui parle.
     setWorkingSince((current) => ({ ...current, [target.id]: current[target.id] ?? Date.now() }));
     lastSentRef.current[target.id] = turn.id;
@@ -3742,7 +3727,6 @@ export default function App() {
       });
       if (!threadsRef.current.some((thread) => thread.id === threadId)) publishedOn.delete(threadId);
     }
-    if (pendingGoal.current?.threadId === threadId) pendingGoal.current = null;
     // La suite de la file répondait à ce message : elle attend le prochain envoi.
     heldQueues.current.add(home);
     returnToComposer(home, turn);
@@ -3776,41 +3760,18 @@ export default function App() {
     thread: Thread | undefined, provider: string, prompt: string,
   ): { waits: boolean; run: () => boolean } | null {
     const command = prompt.trim();
-    // `/goal` sur un thread CODEX : goal natif app-server (set/clear/status),
-    // pas un message texte (codex exec n'interprète pas /goal). Côté Claude,
-    // /goal passe tel quel : la CLI a son goal natif (v2.1.139+).
-    const goal = provider === "codex" ? parseGoalCommand(prompt) : null;
-    const objective = goal?.arg && !goal.isClear ? goal.arg : null;
-    if (goal && !(thread?.provider === "codex" && thread.sessionId)) {
-      // Pas de session Codex à interroger ni à nettoyer. Un objectif, lui, part
-      // comme premier message (sendTurn).
-      return objective ? null : { waits: false, run: () => true };
-    }
-    if (!thread) return null;
     const send = (message: Record<string, unknown>) => {
-      if (ws.current?.readyState !== 1) return false;
+      if (!thread || ws.current?.readyState !== 1) return false;
       ws.current.send(JSON.stringify({ ...message, threadId: thread.id }));
       return true;
     };
-    if (goal) {
-      return {
-        waits: false,
-        run: () => {
-          const sent = send(objective ? { type: "goalSet", objective }
-            : goal.isClear ? { type: "goalClear" } : { type: "goalGet", explicit: true });
-          // trace visible dans le fil : la commande tapée, comme un message
-          if (sent) setEvents((current) => ({
-            ...current,
-            [thread.id]: [
-              ...(current[thread.id] ?? []),
-              { kind: "user", text: command, ts: Date.now() } as AgentEvent,
-              ...(objective ? [optimisticGoal(objective)] : []),
-            ],
-          }));
-          return sent;
-        },
-      };
+    // Codex : `/goal <objectif>` est un message, il porte son objectif
+    // (outgoingTurn). Côté Claude, /goal passe tel quel : la CLI a le sien.
+    if (provider === "codex" && parseGoalCommand(prompt)?.isClear) {
+      const set = thread?.provider === "codex" && thread.sessionId;
+      return { waits: false, run: () => !set || send({ type: "goalClear" }) };
     }
+    if (!thread) return null;
     // archive locale (pas d'appel agent)
     if (command === "/export") {
       return {
@@ -4451,7 +4412,7 @@ export default function App() {
   const threadActions = createThreadActions({
     ws, activeId, activeProject, allThreads,
     activeIdRef, activeProjectRef, allThreadsRef, eventsRef,
-    pendingRevert, pendingResend, pendingGoal,
+    pendingRevert, pendingResend,
     setActiveId, setEvents, setDraftThreads, setInjectText, requestHistory,
     refuseOffline, editedTurn, stopResending,
     knownToServer: (id) => threadsRef.current.some((thread) => thread.id === id) || Boolean(publishedOn.get(id)),

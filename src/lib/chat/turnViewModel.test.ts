@@ -639,6 +639,45 @@ describe("chat turn view model", () => {
     }
   });
 
+  it("un tour que l'utilisateur n'a pas ouvert se replie comme les autres, sous son annonce", () => {
+    const work = (turnId: string, first: AgentEvent): AgentEvent[] => [
+      { kind: "started", meta: { ...meta(`${turnId}-s`, turnId, 1), durable: false } },
+      first,
+      { kind: "tool_update", id: "c", name: "Bash", output: "ok", status: "completed", meta: meta(`${turnId}-c`, turnId, 3) },
+      { kind: "text", text: "La figure 2 est finie.", meta: meta(`${turnId}-r`, turnId, 4) },
+      { kind: "done", ok: true, result: "", meta: meta(`${turnId}-d`, turnId, 5) },
+    ];
+    const notice: AgentEvent = { kind: "tool", name: "__notice", detail: "Codex poursuit l'objectif.", meta: meta("n", "a", 2) };
+    const delivery: AgentEvent = {
+      kind: "agent_message", text: "Voici le tableau.", deliveryId: "d", agentLinkId: "l", handle: "codex",
+      sourceThreadId: "x", sourceProvider: "codex", targetThreadId: "thread-A", targetProvider: "codex",
+      status: "delivering", direction: "received", ts: T0, meta: meta("m", "b", 2),
+    } as unknown as AgentEvent;
+    for (const events of [work("a", notice), work("b", delivery)]) {
+      const turns = buildChatTurnViewModels(events, null);
+      expect(turns[0].fold).toMatchObject({ start: 2, end: 3, hasDetail: true, status: "worked" });
+      expect(projectChatTimeline(events, turns, new Set()).map((row) => row.type === "event" ? row.event.kind : row.type))
+        .toEqual([events[1].kind, "fold", "text", "done"]);
+    }
+  });
+
+  it("une compaction se lit : seule dans son tour, ou après la réponse", () => {
+    const compacted = (id: string, sequence: number): AgentEvent =>
+      ({ kind: "tool", name: "__compacted", meta: meta(id, "a", sequence) });
+    const alone: AgentEvent[] = [compacted("c", 1), { kind: "done", ok: true, result: "", meta: meta("d", "a", 2) }];
+    expect(buildChatTurnViewModels(alone, null)[0].fold).toBeNull();
+    const after: AgentEvent[] = [
+      { kind: "user", text: "Fais-le", meta: meta("u", "a", 1) },
+      { kind: "tool_update", id: "t", name: "Bash", output: "ok", status: "completed", meta: meta("t", "a", 2) },
+      { kind: "text", text: "Terminé.", meta: meta("r", "a", 3) },
+      compacted("c", 4),
+      { kind: "done", ok: true, result: "", meta: meta("d", "a", 5) },
+    ];
+    const turns = buildChatTurnViewModels(after, null);
+    expect(turns[0].finalAssistantIndex).toBe(2);
+    expect(turns[0].fold).toMatchObject({ start: 1, end: 2 });
+  });
+
   it("produit Worked/Stopped/Failed depuis le terminal et sa durée", () => {
     const completed = buildChatTurnViewModels([
       { kind: "user", text: "Q", ts: T0 },

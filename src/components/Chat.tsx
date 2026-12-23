@@ -12,7 +12,8 @@ import { wsSend } from "../lib/wsBus";
 import { eventLabel, t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import { fileSearch } from "../lib/fileSearch";
-import { slashCommandHint } from "../lib/slashCommands";
+import { parseNativeSlashCommand, slashCommandHint } from "../lib/slashCommands";
+import { goalInPrompt } from "../lib/turnPayload";
 import type { Pin } from "../lib/pins";
 import { buildHighlightContext } from "../lib/highlightContext";
 import { annotationCarried, buildAnnotationBlock, snapSelectionToWords, undeliveredMarks } from "../lib/annotations";
@@ -49,6 +50,7 @@ import { codexSupportsFastMode, modelDisplayLabel, replaceRetiredModel } from ".
 import type { TurnSettings } from "../lib/threadActions";
 import { pluginCanAttach, type PluginCatalogEntry } from "../lib/plugins";
 import { sendMotion } from "../lib/chat/sendMotion";
+import { currentGoal } from "../lib/chat/currentGoal";
 import type { ReaderScroll } from "../lib/chat/readerScroll";
 import { titresRepris } from "../lib/chat/thinkingDedup";
 import { modePourFournisseur } from "./chat/modeApresPlan";
@@ -223,7 +225,8 @@ export default function Chat(p: {
   onStylePin: (index: number, patch: { color?: string; style?: string; label?: string }) => void;
   onTogglePin: (index: number, label: string) => void;
   disabled: boolean;
-  onGoal?: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => void;
+  /** `false` : rien n'est parti. */
+  onGoal?: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => boolean | void;
   onFavoriteModelsChange?: (favorites: Record<string, string[]>) => void;
   onOpenModelSettings?: () => void;
   /** L'application hôte peut ouvrir l'agent dans son panneau secondaire. */
@@ -1077,15 +1080,9 @@ export default function Chat(p: {
   // redéplie ; l'ancien transfert actif→terminal laissait tout déplié dès qu'on
   // avait regardé une sortie en cours de route (Thierry 2026-09-10).
 
-  // Copie + reverse O(n) du fil : mémoïsé, sinon chaque delta du stream
-  // re-parcourt tout l'historique pour retrouver le dernier goal.
-  const latestGoal = React.useMemo(
-    () => [...p.events].reverse().find((e): e is Extract<AgentEvent, { kind: "goal" }> => e.kind === "goal"),
-    [p.events],
-  );
+  const latestGoal = React.useMemo(() => currentGoal(p.events), [p.events]);
   const goalKey = latestGoal ? `${latestGoal.goal?.objective ?? ""}|${latestGoal.ts ?? ""}` : null;
-  const activeGoal = latestGoal && !latestGoal.cleared && goalKey !== goalDismissed
-    ? latestGoal.goal : null;
+  const activeGoal = goalKey !== goalDismissed ? latestGoal?.goal ?? null : null;
   const activeModelId = resolvedModelId(provider);
   const modelButtonLabel = activeModelId ? modelIdLabel(provider, activeModelId) : "";
   // popover de sélection : la sélection courante correspond-elle à un mark
@@ -1291,22 +1288,26 @@ export default function Chat(p: {
           usage: p.usage, disabled: p.disabled, workingSince: p.workingSince,
           onStop: p.onStop,
           // les annotations partent en tête du message PUIS sont consommées :
-          // la conversation garde la trace, le fil se nettoie (spec 2026-08-22)
-          onSubmit: (prompt, ...rest) => {
-            const block = buildAnnotationBlock(offeredMarks);
-            return p.onSubmit(block ? `${block}\n\n${prompt}` : prompt, ...rest);
+          // la conversation garde la trace, le fil se nettoie (spec 2026-08-22).
+          // Une commande n'est pas un message, sauf l'objectif donné à Codex :
+          // elles attendent le suivant.
+          onSubmit: (prompt, provider, ...options) => {
+            const isolated = options[5];
+            const carries = !isolated
+              && (!parseNativeSlashCommand(prompt) || (provider === "codex" && goalInPrompt(prompt) !== null));
+            const block = carries ? buildAnnotationBlock(offeredMarks) : "";
+            return p.onSubmit(block ? `${block}\n\n${prompt}` : prompt, provider, ...options);
           },
           onOpenModelSettings: p.onOpenModelSettings,
           followUpMode: p.followUpMode ?? "queue",
           onFollowUpModeChange: p.onFollowUpModeChange,
-          // interception clear : fermeture optimiste de la pastille avant
-          // (et indépendamment de) l'écho goal/cleared du sidecar
-          onGoal: p.onGoal
-            ? (action, objective, status) => {
-                if (action === "clear") setGoalDismissed(goalKey);
-                p.onGoal!(action, objective, status);
-              }
-            : undefined,
+          // effacer ferme la barre sans attendre l'écho de Codex, si la
+          // demande est partie
+          onGoal: p.onGoal && ((action, objective, status) => {
+            const sent = p.onGoal!(action, objective, status);
+            if (action === "clear" && sent !== false) setGoalDismissed(goalKey);
+            return sent;
+          }),
           activeGoal,
           defaults: p.defaults,
           consigneDuFil: p.consigneDuFil ?? null,

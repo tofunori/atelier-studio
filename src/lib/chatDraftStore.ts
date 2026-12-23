@@ -335,6 +335,15 @@ export function useChatDraftStore(activeKey: string) {
     }));
   }, [updateDraft]);
 
+  /** La réponse en cours passe à une nouvelle étape : le premier message qui
+   * attend y entre, sans attendre qu'elle finisse. */
+  const steerNextQueuedTurn = useCallback((key: string) => {
+    if (!draftsRef.current[key]?.queuedTurns.length) return;
+    updateDraft(key, (draft) => ({
+      ...draft, queuedTurns: draft.queuedTurns.map((turn, index) => index ? turn : { ...turn, steer: true }),
+    }));
+  }, [updateDraft]);
+
   const reorderQueuedTurn = useCallback((key: string, draggedId: string, targetId: string) => {
     if (draggedId === targetId) return;
     updateDraft(key, (draft) => {
@@ -429,6 +438,7 @@ export function useChatDraftStore(activeKey: string) {
     updateDraft,
     enqueueTurn,
     removeQueuedTurn,
+    steerNextQueuedTurn,
     reorderQueuedTurn,
     restoreQueuedTurn,
     moveQueuedTurns,

@@ -1952,6 +1952,11 @@ describe("orchestration App — caractérisation", () => {
         meta: { schemaVersion: 1, eventId: "e2", provider: "claude", threadId: "thread-A", turnId: "turn-1", sequence: 3, ts: 2, durable: true, origin: "provider" },
       },
     });
+    // Le tour 1 est fini : son travail est replié, comme celui de tout tour.
+    await act(async () => {
+      fireEvent.click(document.querySelector(".ui-activity.is-summary .ui-activity-trigger")!);
+      await flushMicrotasks(4);
+    });
     // turn 2 : le provider réutilise le même id d'item (ids Codex/Claude non
     // globalement uniques) — l'identité d'un item est (turnId, itemId)
     await push(sock, {

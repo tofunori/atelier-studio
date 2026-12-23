@@ -560,6 +560,8 @@ export type SendOptions = {
   discussionDocument?: string;
   provider: string;
   prompt: string;
+  /** Objectif Codex que ce message fixe : posé quand l'agent a pris le message. */
+  goal?: string;
   inputs?: (
     | { type: "text"; text: string }
     | { type: "local_image"; path: string }

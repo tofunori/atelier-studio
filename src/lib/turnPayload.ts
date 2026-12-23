@@ -6,6 +6,7 @@ import type { DraftAttachment, QueuedTurn } from "./chatDraftStore";
 import type { ProviderCapabilities } from "./providers";
 import type { PluginSkill } from "./plugins";
 import { annotationDisplayText } from "./annotationDisplayText";
+import { parseAnnotationBlock } from "./annotations";
 import { localImagePathsForAttachments, picturePathsForAttachments } from "./chatAttachments";
 import { fileAttachment, pastedTextAttachment } from "./composerAttachments";
 import { buildZoteroReferenceText } from "./zoteroReference";
@@ -233,7 +234,8 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
 }) {
   const { attachments, liveContext } = turn;
   const shown = turn.display ?? turn.prompt;
-  const fullPrompt = promptWithAttachments(turn.prompt, attachments);
+  const goal = turn.provider === "codex" ? goalInPrompt(turn.prompt) : null;
+  const fullPrompt = promptWithAttachments(goal?.prompt ?? turn.prompt, attachments);
   const imagePaths = localImagePathsForAttachments(attachments, target.projectRoot);
   const pictures = picturePathsForAttachments(attachments, target.projectRoot);
   // skillsAttach (kimi) : /nom du catalogue ⇒ SKILL.md joint + consigne
@@ -259,6 +261,7 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
     ...(target.discussionDocument ? { discussionDocument: target.discussionDocument } : {}),
     provider: turn.provider,
     prompt: fullPrompt,
+    ...(goal ? { goal: goal.objective } : {}),
     clientMessageId: turn.id,
     displayEvent: { ...archivedUserEvent(bubble, attachments, pictures), ...trace },
     ...(inputs ? { inputs } : {}),
@@ -280,24 +283,11 @@ export function provisionalTitle(turn: Pick<QueuedTurn, "prompt" | "display" | "
 }
 
 /** La bulle d'un message que le serveur n'a pas pris quitte la conversation :
- *  son texte retourne au champ. Une bulle déjà confirmée par le serveur reste,
- *  et l'objectif affiché avec le message part avec lui. */
+ *  son texte retourne au champ. Une bulle déjà confirmée par le serveur reste. */
 export function withoutBubble(events: AgentEvent[], messageId: string): AgentEvent[] {
   const at = events.findIndex((e) =>
     e.kind === "user" && e.meta !== undefined && "provisional" in e.meta && e.meta.messageId === messageId);
-  if (at < 0) return events;
-  const next = events[at + 1];
-  const goal = next?.kind === "goal" && !next.meta;
-  return [...events.slice(0, at), ...events.slice(at + (goal ? 2 : 1))];
-}
-
-/** Objectif Codex montré tout de suite, avant que l'agent le confirme. */
-export function optimisticGoal(objective: string): AgentEvent {
-  return {
-    kind: "goal",
-    goal: { objective, status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0 },
-    ts: Date.now(),
-  };
+  return at < 0 ? events : [...events.slice(0, at), ...events.slice(at + 1)];
 }
 
 const GOAL_CLEAR_WORDS = ["clear", "stop", "off", "reset", "none", "cancel"];
@@ -308,4 +298,14 @@ export function parseGoalCommand(prompt: string): { arg: string; isClear: boolea
   if (!match) return null;
   const arg = (match[1] ?? "").trim();
   return { arg, isClear: GOAL_CLEAR_WORDS.includes(arg.toLowerCase()) };
+}
+
+/** Message qui fixe un objectif Codex (`/goal <objectif>`) : l'objectif, et ce
+ *  que l'agent lit, passages annotés compris. `null` : tout autre message. */
+export function goalInPrompt(prompt: string): { objective: string; prompt: string } | null {
+  const text = prompt.trim();
+  const typed = parseAnnotationBlock(text)?.tail ?? text;
+  const goal = parseGoalCommand(typed);
+  if (!goal?.arg || goal.isClear) return null;
+  return { objective: goal.arg, prompt: `${text.slice(0, text.length - typed.length)}${goal.arg}` };
 }

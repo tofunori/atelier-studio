@@ -38,9 +38,6 @@ export type PendingRevert = {
   payload?: Record<string, unknown>;
 };
 
-/** Objectif Codex posé avant que la session existe (premier message). */
-export type PendingGoal = { threadId: string | null; objective: string };
-
 export type ThreadActionsContext = {
   ws: Ref<WebSocket | null>;
   /** Valeurs du rendu courant (les callbacks inline les capturaient ainsi). */
@@ -53,7 +50,6 @@ export type ThreadActionsContext = {
   eventsRef: Ref<ThreadEvents>;
   pendingRevert: Ref<PendingRevert | null>;
   pendingResend: Ref<PendingResend | null>;
-  pendingGoal: Ref<PendingGoal | null>;
   setActiveId: (id: string | null) => void;
   setEvents: (update: (previous: ThreadEvents) => ThreadEvents) => void;
   setDraftThreads: (update: (previous: Thread[]) => Thread[]) => void;
@@ -219,26 +215,19 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       ctx.requestHistory(ctx.activeId, undefined, { force: true });
     },
 
-    goal(action: "set" | "clear", objective?: string, status?: "active" | "paused") {
+    /** Objectif Codex déjà fixé : le corriger, le mettre en pause, le reprendre
+     *  ou l'effacer. En fixer un passe par un message (`/goal …`). `false` :
+     *  rien n'est parti. */
+    goal(action: "set" | "clear", objective?: string, status?: "active" | "paused"): boolean {
       const activeId = ctx.activeId;
-      if (!activeId) return;
-      const th = ctx.allThreadsRef.current.find((t) => t.id === activeId);
-      if (!th?.sessionId) {
-        // pas encore de session : mémoriser (posé au premier message)
-        // ou oublier — goalSet/goalClear échoueraient côté sidecar
-        ctx.pendingGoal.current =
-          action === "set" && objective ? { threadId: activeId, objective } : null;
-        return;
-      }
-      if (!open()) { ctx.refuseOffline(); return; }
-      if (action === "clear") ctx.pendingGoal.current = null;
-      // le router sidecar relaie déjà `status` à thread/goal/set (Codex
-      // app-server) — pause = status:"paused", reprise = "active"
+      if (!activeId || !ctx.allThreadsRef.current.find((t) => t.id === activeId)?.sessionId) return false;
+      if (!open()) return ctx.refuseOffline();
       send(
         action === "set"
           ? { type: "goalSet", threadId: activeId, objective, ...(status ? { status } : {}) }
           : { type: "goalClear", threadId: activeId },
       );
+      return true;
     },
   };
 }

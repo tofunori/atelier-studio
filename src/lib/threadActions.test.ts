@@ -23,7 +23,6 @@ function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
     eventsRef: { current: {} },
     pendingRevert: { current: null },
     pendingResend: { current: null },
-    pendingGoal: { current: null },
     setActiveId: vi.fn(),
     setEvents: (update) => { events = update(events); },
     setDraftThreads: (update) => { drafts = update(drafts); },
@@ -213,22 +212,23 @@ describe("révisions du fil actif", () => {
 });
 
 describe("objectif Codex", () => {
-  it("sans session : mémorise l'objectif pour le premier message", () => {
-    const h = setup({ allThreadsRef: { current: [makeThread({ id: "t1", provider: "codex", sessionId: undefined })] } });
-    h.actions.goal("set", "Réduire l'erreur");
-    expect(h.ctx.pendingGoal.current).toEqual({ threadId: "t1", objective: "Réduire l'erreur" });
-    expect(h.sent).toEqual([]);
-  });
+  const conversation = (sessionId?: string) => ({ allThreadsRef: { current: [makeThread({ id: "t1", provider: "codex", sessionId })] } });
 
-  it("avec session : pose, met en pause ou efface l'objectif", () => {
-    const h = setup({ allThreadsRef: { current: [makeThread({ id: "t1", provider: "codex", sessionId: "s" })] } });
-    h.ctx.pendingGoal.current = { threadId: "t1", objective: "x" };
-    h.actions.goal("set", "Obj", "paused");
-    h.actions.goal("clear");
+  it("change, met en pause ou efface l'objectif en place", () => {
+    const h = setup(conversation("s"));
+    expect(h.actions.goal("set", "Obj", "paused")).toBe(true);
+    expect(h.actions.goal("clear")).toBe(true);
     expect(h.sent).toEqual([
       { type: "goalSet", threadId: "t1", objective: "Obj", status: "paused" },
       { type: "goalClear", threadId: "t1" },
     ]);
-    expect(h.ctx.pendingGoal.current).toBeNull();
+  });
+
+  it("dit que rien n'est parti : sans session, ou hors connexion", () => {
+    expect(setup(conversation()).actions.goal("clear")).toBe(false);
+    const h = setup(conversation("s"), false);
+    expect(h.actions.goal("clear")).toBe(false);
+    expect(h.ctx.refuseOffline).toHaveBeenCalledOnce();
+    expect(h.sent).toEqual([]);
   });
 });

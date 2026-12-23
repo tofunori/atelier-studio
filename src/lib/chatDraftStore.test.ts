@@ -194,6 +194,19 @@ describe("useChatDraftStore — texte hors de l'état React", () => {
     expect(prompts("thread:t2")).toEqual(["zéro", "un", "trois"]);
   });
 
+  it("fait entrer le premier message qui attend dans la réponse en cours, lui seul", () => {
+    localStorage.setItem(STORAGE, JSON.stringify({ version: 1, drafts: {
+      "thread:t1": { prompt: "", attachments: [], queuedTurns: [queued("q1", "un"), queued("q2", "deux")], followUpMode: "queue", updatedAt: 1 },
+    } }));
+    const { result } = renderHook(() => useChatDraftStore("thread:t1"));
+    act(() => { result.current.steerNextQueuedTurn("thread:t1"); });
+    expect(result.current.drafts["thread:t1"].queuedTurns.map((turn) => turn.steer ?? false)).toEqual([true, false]);
+    // rien n'attend : rien ne change
+    const before = result.current.drafts;
+    act(() => { result.current.steerNextQueuedTurn("thread:t2"); });
+    expect(result.current.drafts).toBe(before);
+  });
+
   it("oublie tout d'une conversation supprimée, sur le disque aussi", () => {
     localStorage.setItem(STORAGE, JSON.stringify({ version: 1, drafts: {
       "thread:t1": { prompt: "gardé", attachments: [], queuedTurns: [queued("q1", "un")], followUpMode: "queue", updatedAt: 1 },

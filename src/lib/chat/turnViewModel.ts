@@ -121,6 +121,24 @@ function isToolAction(event: AgentEvent): event is ToolAction {
   );
 }
 
+/** Une compaction est une annotation, comme un avis : seule dans son tour elle
+ * se lit, et après la réponse elle ne la renvoie pas dans le pli. */
+function isWork(event: AgentEvent) {
+  return isToolAction(event) && event.name !== "__compacted";
+}
+
+/** Première ligne repliable d'un tour : celle qui suit le message, ou, dans un
+ * tour que l'utilisateur n'a pas ouvert, celle qui suit son annonce (message
+ * d'un agent lié, avis de l'agent qui reprend seul). */
+function workStart(events: AgentEvent[], indexes: number[], userIndex: number | null): number | null {
+  if (userIndex != null) return userIndex + 1;
+  return indexes.find((index) => {
+    const event = events[index];
+    return event.kind !== "agent_message" && !NON_VISUAL_TIMELINE_KINDS.has(event.kind)
+      && !(event.kind === "tool" && event.name === "__notice");
+  }) ?? null;
+}
+
 /** Generated images are deliverables, so their tool row stays autonomous and
  * visible after a completed turn instead of being swallowed by the activity
  * fold. */
@@ -261,7 +279,7 @@ function terminalAssistantIndex(
     if (index >= terminalIndex) return false;
     const event = events[index];
     if (isCodexSupervision(event)) return false;
-    return isAssistantText(event) || isToolAction(event) || event.kind === "activity" || event.kind === "edit";
+    return isAssistantText(event) || isWork(event) || event.kind === "activity" || event.kind === "edit";
   }) ?? null;
   if (lastVisible != null && isAssistantText(events[lastVisible])) return lastVisible;
   // Repli : le dernier item visible est du travail, mais un propos substantiel
@@ -364,11 +382,11 @@ export function buildChatTurnViewModels(
     const activeTailIndex = isActive ? events.length : null;
 
     let fold: ChatTurnViewModel["fold"] = null;
-    if (terminalIndex != null && userIndex != null) {
+    const foldStart = workStart(events, indexes, userIndex);
+    if (terminalIndex != null && foldStart != null) {
       const foldEnd = finalAssistantIndex != null ? finalAssistantIndex : terminalIndex;
-      const foldStart = userIndex + 1;
       const containsWork = indexes.some((index) => index >= foldStart && index < foldEnd && (
-        isReasoning(events[index]) || isToolAction(events[index]) ||
+        isReasoning(events[index]) || isWork(events[index]) ||
         (events[index].kind === "activity" && !isCodexSupervision(events[index])) || isAssistantText(events[index])
       ));
       // Sans travail à replier, un échec garde sa durée (« Échec après 3 s »)

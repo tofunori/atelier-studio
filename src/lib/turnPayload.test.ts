@@ -3,7 +3,7 @@ import {
   archivedUserEvent,
   attachmentsOfMessage,
   loosePictures,
-  optimisticGoal,
+  goalInPrompt,
   outgoingTurn,
   parseGoalCommand,
   promptWithAttachments,
@@ -124,6 +124,22 @@ describe("parseGoalCommand", () => {
   });
 });
 
+describe("goalInPrompt", () => {
+  it("sépare l'objectif de ce que l'agent lit, passages annotés compris", () => {
+    expect(goalInPrompt(" /goal finir la figure 3 ")).toEqual({ objective: "finir la figure 3", prompt: "finir la figure 3" });
+    const block = buildAnnotationBlock([{ text: "seuil hypsométrique", kind: "an", note: "à quelle altitude ?" }]);
+    expect(goalInPrompt(`${block}\n\n/goal finir la figure 3`)).toEqual({
+      objective: "finir la figure 3", prompt: `${block}\n\nfinir la figure 3`,
+    });
+  });
+
+  it("ne voit pas d'objectif dans les autres messages", () => {
+    for (const prompt of ["", "/goal", "/goal clear", "/goals finir", "fixe un /goal finir", "/compact"]) {
+      expect(goalInPrompt(prompt), prompt).toBeNull();
+    }
+  });
+});
+
 const turn = (over: Partial<QueuedTurn> = {}): QueuedTurn => ({
   id: "m-1", prompt: "trace la carte", provider: "claude", model: "opus", effort: "high", permissionMode: "acceptEdits",
   fastMode: false, attachments: [], webSearch: false, additionalDirectories: [], pluginSkills: [], autoReview: null, createdAt: 1, ...over,
@@ -144,14 +160,26 @@ describe("outgoingTurn", () => {
     expect(payload).not.toHaveProperty("autoReview");
   });
 
-  it("montre la commande tapée quand le texte envoyé diffère", () => {
+  it("un objectif Codex part avec son message, qui montre la commande tapée", () => {
     const { bubble, payload } = outgoingTurn({
-      turn: turn({ provider: "codex", prompt: "finir la figure 2", display: "/goal finir la figure 2" }),
+      turn: turn({ provider: "codex", prompt: "/goal finir la figure 2", attachments: [paste] }),
       target, mode: "queue", handoffFromThreadId: "t-0", capabilities: undefined, pluginSkills: [], commands: [],
       kb: { count: 1, titles: ["Note"] },
     });
     expect(bubble).toMatchObject({ text: "/goal finir la figure 2", kb: { count: 1, titles: ["Note"] } });
-    expect(payload).toMatchObject({ prompt: "finir la figure 2", displayEvent: { text: "/goal finir la figure 2" }, handoffFromThreadId: "t-0" });
+    expect(payload).toMatchObject({
+      prompt: `${paste.text}\n\nfinir la figure 2`, goal: "finir la figure 2",
+      displayEvent: { text: "/goal finir la figure 2" }, handoffFromThreadId: "t-0",
+    });
+  });
+
+  it("chez un autre agent, `/goal` reste sa propre commande", () => {
+    const { payload } = outgoingTurn({
+      turn: turn({ prompt: "/goal finir la figure 2" }),
+      target, mode: "queue", capabilities: undefined, pluginSkills: [], commands: [], kb: null,
+    });
+    expect(payload.prompt).toBe("/goal finir la figure 2");
+    expect(payload).not.toHaveProperty("goal");
   });
 });
 
@@ -195,9 +223,8 @@ describe("withoutBubble", () => {
   const provisional = (messageId: string): AgentEvent => ({ kind: "user", text: messageId, ts: 1, meta: { provisional: true, messageId } });
   const reply = { kind: "text", text: "réponse" } as AgentEvent;
 
-  it("retire la bulle refusée et l'objectif affiché avec elle, rien d'autre", () => {
+  it("retire la bulle refusée, rien d'autre", () => {
     expect(withoutBubble([reply, provisional("m-1"), reply], "m-1")).toEqual([reply, reply]);
-    expect(withoutBubble([provisional("m-1"), optimisticGoal("finir"), reply], "m-1")).toEqual([reply]);
   });
 
   it("laisse une bulle que le serveur a écrite, et la même liste quand rien ne change", () => {

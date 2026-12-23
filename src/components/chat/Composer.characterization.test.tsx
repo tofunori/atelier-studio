@@ -9,6 +9,8 @@ import Chat from "../Chat";
 import { renderUi, resetTestState } from "../../test/render";
 import { FIXED_TS, makeCapabilities, makeProviderInfo } from "../../test/fixtures";
 import { t } from "../../lib/i18n";
+import type { AgentEvent } from "../../lib/ws";
+import { buildAnnotationBlock, type Mark } from "../../lib/annotations";
 import { splitModelLabel } from "./ComposerControls";
 
 function chatProps(over: Partial<Parameters<typeof Chat>[0]> = {}): Parameters<typeof Chat>[0] {
@@ -274,6 +276,27 @@ describe("composer — caractérisation", () => {
       "steer",
       false,
     );
+  });
+
+  it("un passage annoté part avec un message, objectif Codex compris, jamais avec une commande", () => {
+    const mark = { text: "seuil hypsométrique", kind: "an", note: "à quelle altitude ?" };
+    localStorage.setItem("atelier-studio.marks.fil-annote", JSON.stringify([mark]));
+    const onSubmit = vi.fn();
+    renderUi(<Chat {...chatProps({
+      onSubmit, threadId: "fil-annote", threadProvider: "codex",
+      defaults: { defaultProvider: "codex", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+    })} />);
+    const submitted = (text: string) => {
+      fireEvent.change(ta(), { target: { value: text } });
+      fireEvent.submit(ta().closest("form")!);
+      return onSubmit.mock.lastCall![0];
+    };
+    for (const command of ["/compact", "/clear", "/goal clear"]) expect(submitted(command)).toBe(command);
+    // elle attend toujours le message suivant
+    expect(document.querySelector(".anno-pill")).toBeTruthy();
+    for (const message of ["Précise.", "/goal Finir le chapitre"]) {
+      expect(submitted(message)).toBe(`${buildAnnotationBlock([mark as Mark])}\n\n${message}`);
+    }
   });
 
   it("annotation seule pendant un tour : propose Queue et Enter la met en file", () => {
@@ -922,10 +945,12 @@ describe("composer — barre hiérarchisée (plan 020)", () => {
     expect(document.querySelector(".composer-bar .send.stop")).toBeTruthy();
   });
 
-  it("goal : le menu ouvre l’éditeur et Enregistrer transmet l’objectif", () => {
+  it("goal : le menu ouvre l’éditeur, et Définir envoie `/goal …` comme s’il était tapé", () => {
     const onGoal = vi.fn();
+    const onSubmit = vi.fn();
     renderUi(<Chat {...chatProps({
       onGoal,
+      onSubmit,
       threadProvider: "codex",
       defaults: { defaultProvider: "codex", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
       providers: [makeProviderInfo({
@@ -939,7 +964,31 @@ describe("composer — barre hiérarchisée (plan 020)", () => {
     expect(goalInput).toBeTruthy();
     fireEvent.change(goalInput, { target: { value: "Polir le compositeur" } });
     fireEvent.click(screen.getByText(t("goal.set")));
-    expect(onGoal).toHaveBeenCalledWith("set", "Polir le compositeur", undefined);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0]).toBe("/goal Polir le compositeur");
+    expect(onSubmit.mock.calls[0][1]).toBe("codex");
+    expect(onSubmit.mock.calls[0][7]).toEqual([]);
+    expect(onGoal).not.toHaveBeenCalled();
+    expect(document.querySelector(".goal-editor")).toBeNull();
+  });
+
+  it("goal : avec un objectif en place, le menu en déplie les détails au lieu de ne rien faire", () => {
+    const goal = { kind: "goal", goal: { objective: "Polir le compositeur", status: "paused", tokensUsed: 0 }, ts: FIXED_TS } as unknown as AgentEvent;
+    const props = chatProps({
+      onGoal: vi.fn(),
+      events: [goal],
+      threadProvider: "codex",
+      defaults: { defaultProvider: "codex", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+      providers: [makeProviderInfo({ id: "codex", label: "Codex", capabilities: makeCapabilities({ goals: true }) })],
+    });
+    const view = renderUi(<Chat {...props} />);
+    fireEvent.click(screen.getByTitle(t("action.add-file-image")));
+    fireEvent.click(screen.getByText(t("goal.menu")));
+    expect(document.querySelector(".goal-bar.open")).toBeTruthy();
+    expect(document.querySelector(".goal-editor")).toBeNull();
+    // l'objectif retiré, aucun éditeur ne surgit à sa place
+    view.rerender(<Chat {...props} events={[{ ...goal, goal: null, cleared: true } as unknown as AgentEvent]} />);
+    expect(document.querySelector(".goal-bar, .goal-editor")).toBeNull();
   });
 
   it("contexte : l’indicateur expose un libellé et les métriques de session", async () => {
