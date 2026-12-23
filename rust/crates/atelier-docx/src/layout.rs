@@ -1,9 +1,10 @@
 //! Mise en page résolue comme Word la calcule : valeurs par défaut du
 //! document (`w:docDefaults`), chaîne des styles (`w:basedOn`, style de
-//! paragraphe par défaut), puis propriétés directes du paragraphe. Tout est
-//! rendu en points pour que le panneau dessine la page à l'échelle, avec la
-//! section (format, marges, numéros de ligne).
+//! paragraphe par défaut), retraits de la liste, puis propriétés directes du
+//! paragraphe. Tout est rendu en points pour que le panneau dessine la page à
+//! l'échelle, avec la section (format, marges, numéros de ligne).
 
+use crate::lists::{Lists, NumPr};
 use crate::xml::{self, is_w, w_attr, w_child};
 use roxmltree::Node;
 use serde::Serialize;
@@ -106,7 +107,7 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    fn over(&mut self, o: &Run) {
+    pub(crate) fn over(&mut self, o: &Run) {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
@@ -121,6 +122,14 @@ impl Partial {
         }
         take!(align, before, after, line, left, right, first, contextual, no_ln, keep_next, keep_lines, page_break_before, widow);
         self.run.over(&o.run);
+    }
+
+    /// Retraits du niveau `level` de la liste `num`.
+    fn list(&mut self, lists: &Lists, num: u32, level: u8) {
+        if let Some(l) = lists.level(num, level as usize) {
+            let [left, right, first] = l.indents;
+            self.over(&Partial { left, right, first, ..Default::default() });
+        }
     }
 
     fn look(&self) -> Look {
@@ -157,8 +166,18 @@ impl Partial {
     }
 }
 
-fn twips(n: Node, attr: &str) -> Option<f32> {
+pub(crate) fn twips(n: Node, attr: &str) -> Option<f32> {
     w_attr(n, attr).and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 20.0)
+}
+
+/// Retraits gauche, droit et de première ligne (`w:ind`), en points.
+pub(crate) fn indents(ppr: Node) -> [Option<f32>; 3] {
+    let Some(i) = w_child(ppr, "ind") else { return [None; 3] };
+    [
+        twips(i, "left").or_else(|| twips(i, "start")),
+        twips(i, "right").or_else(|| twips(i, "end")),
+        twips(i, "hanging").map(|h| -h).or_else(|| twips(i, "firstLine")),
+    ]
 }
 
 fn on(n: Option<Node>) -> Option<bool> {
@@ -215,11 +234,7 @@ fn partial_of(ppr: Option<Node>, rpr: Option<Node>, theme: &Theme) -> Partial {
             });
         }
     }
-    if let Some(i) = w_child(n, "ind") {
-        p.left = twips(i, "left").or_else(|| twips(i, "start"));
-        p.right = twips(i, "right").or_else(|| twips(i, "end"));
-        p.first = twips(i, "hanging").map(|h| -h).or_else(|| twips(i, "firstLine"));
-    }
+    [p.left, p.right, p.first] = indents(n);
     p.contextual = on(w_child(n, "contextualSpacing"));
     p.no_ln = on(w_child(n, "suppressLineNumbers"));
     p.keep_next = on(w_child(n, "keepNext"));
@@ -230,7 +245,10 @@ fn partial_of(ppr: Option<Node>, rpr: Option<Node>, theme: &Theme) -> Partial {
 }
 
 struct StyleDef {
+    /// Nom interne de Word, en minuscules (`heading 1`, `list bullet 2`…).
+    name: String,
     based_on: Option<String>,
+    num: Option<NumPr>,
     props: Partial,
 }
 
@@ -242,10 +260,11 @@ pub struct Styles {
     default_para: Option<String>,
     /// Style de caractère des numéros de ligne (`line number`).
     line_number: Option<String>,
+    pub(crate) lists: Lists,
 }
 
 impl Styles {
-    pub fn parse(styles_xml: Option<&str>, theme_xml: Option<&str>) -> Styles {
+    pub fn parse(styles_xml: Option<&str>, theme_xml: Option<&str>, numbering_xml: Option<&str>) -> Styles {
         let mut theme = Theme::default();
         if let Some(t) = theme_xml.and_then(|t| xml::parse(t).ok()) {
             let face = |tag: &str| {
@@ -259,7 +278,7 @@ impl Styles {
             theme.major = face("majorFont");
             theme.minor = face("minorFont");
         }
-        let mut out = Styles::default();
+        let mut out = Styles { lists: Lists::parse(numbering_xml, &|rpr| run_of(rpr, &theme)), ..Styles::default() };
         let Some(doc) = styles_xml.and_then(|s| xml::parse(s).ok()) else {
             out.theme_fonts(theme);
             return out;
@@ -283,7 +302,9 @@ impl Styles {
             out.by_id.insert(
                 id.to_string(),
                 StyleDef {
+                    name,
                     based_on: w_child(st, "basedOn").and_then(|n| w_attr(n, "val")).map(str::to_string),
+                    num: NumPr::read(w_child(st, "pPr")),
                     props: partial_of(w_child(st, "pPr"), w_child(st, "rPr"), &theme),
                 },
             );
@@ -301,52 +322,139 @@ impl Styles {
         self.defaults.run.size.get_or_insert(10.0);
     }
 
-    /// Propriétés cumulées d'un style et de ses parents.
-    fn chain(&self, id: &str) -> Partial {
-        let mut ids = Vec::new();
-        let mut cur = Some(id.to_string());
-        while let Some(c) = cur {
-            if ids.contains(&c) || ids.len() > 20 {
+    /// Un style et ses parents, du plus proche au plus lointain.
+    fn lineage<'a>(&'a self, id: &'a str) -> Vec<(&'a str, &'a StyleDef)> {
+        let mut out: Vec<(&str, &StyleDef)> = Vec::new();
+        let mut cur = Some(id);
+        while let Some((id, def)) = cur.and_then(|id| self.by_id.get_key_value(id)) {
+            if out.len() > 20 || out.iter().any(|(seen, _)| seen == id) {
                 break;
             }
-            cur = self.by_id.get(&c).and_then(|s| s.based_on.clone());
-            ids.push(c);
+            out.push((id, def));
+            cur = def.based_on.as_deref();
         }
+        out
+    }
+
+    /// Propriétés cumulées d'un style et de ses parents. `listed` : les
+    /// retraits de la liste du style comptent, juste sous ceux du style qui
+    /// la porte.
+    fn chain(&self, id: &str, listed: bool) -> Partial {
+        let line = self.lineage(id);
+        let carrier = self.style_list(&line).filter(|_| listed);
         let mut p = Partial::default();
-        for id in ids.iter().rev() {
-            if let Some(s) = self.by_id.get(id) {
-                p.over(&s.props);
+        for (k, (_, s)) in line.iter().enumerate().rev() {
+            if let Some((at, num, level)) = carrier
+                && at == k
+            {
+                p.list(&self.lists, num, level);
             }
+            p.over(&s.props);
         }
         p
+    }
+
+    /// Liste d'une lignée de styles : rang du style qui la porte, `w:numId`,
+    /// niveau. Un niveau qui nomme le style l'emporte sur `w:ilvl`.
+    fn style_list(&self, line: &[(&str, &StyleDef)]) -> Option<(usize, u32, u8)> {
+        let mut level = None;
+        for (k, (_, def)) in line.iter().enumerate() {
+            let Some(n) = def.num else { continue };
+            level = level.or(n.level);
+            let Some(num) = n.id else { continue };
+            if num == 0 {
+                return None;
+            }
+            let named = line[..=k].iter().find_map(|(id, _)| self.lists.level_of(num, id));
+            return Some((k, num, named.or(level).unwrap_or(0)));
+        }
+        None
+    }
+
+    fn style_of<'a>(&'a self, ppr: Option<Node<'a, '_>>) -> Option<&'a str> {
+        ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).or(self.default_para.as_deref())
+    }
+
+    /// Liste (`w:numId`) et niveau d'un paragraphe : les siens, sinon ceux de
+    /// son style. `None` si la liste n'est pas définie : Word n'écrit rien.
+    pub(crate) fn numbering(&self, p: Node) -> Option<(u32, u8)> {
+        let ppr = w_child(p, "pPr");
+        let direct = NumPr::read(ppr).unwrap_or_default();
+        let (num, level) = match direct.id {
+            Some(num) => (num, direct.level.unwrap_or(0)),
+            None => {
+                let (num, level) = self.numbering_of_style(self.style_of(ppr)?)?;
+                (num, direct.level.unwrap_or(level))
+            }
+        };
+        self.lists.level(num, level as usize).map(|_| (num, level))
+    }
+
+    /// Liste et niveau que donne un style de paragraphe.
+    pub(crate) fn numbering_of_style(&self, style: &str) -> Option<(u32, u8)> {
+        self.style_list(&self.lineage(style)).map(|(_, num, level)| (num, level))
+    }
+
+    /// Nom interne d'un style, en minuscules (`list paragraph`).
+    pub(crate) fn name_of(&self, style: &str) -> Option<&str> {
+        self.by_id.get(style).map(|s| s.name.as_str())
+    }
+
+    /// Style de paragraphe qui porte ce nom interne.
+    pub(crate) fn named(&self, name: &str) -> Option<&str> {
+        self.by_id.iter().find(|(_, s)| s.name == name).map(|(id, _)| id.as_str())
+    }
+
+    /// Retraits gauche, droit et de première ligne d'un style, sans ceux de sa liste.
+    pub(crate) fn style_indents(&self, style: &str) -> [Option<f32>; 3] {
+        let p = self.chain(style, false);
+        [p.left, p.right, p.first]
+    }
+
+    pub(crate) fn default_style(&self) -> Option<&str> {
+        self.default_para.as_deref()
     }
 
     /// Apparence d'un paragraphe (`w:p`).
     pub fn paragraph(&self, p: Node) -> Look {
         let ppr = w_child(p, "pPr");
-        let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string).or_else(|| self.default_para.clone());
+        let direct = NumPr::read(ppr).unwrap_or_default().id;
         let mut acc = self.defaults.clone();
-        if let Some(s) = style {
-            acc.over(&self.chain(&s));
+        if let Some(s) = self.style_of(ppr) {
+            // Une liste retirée à la main emporte ses retraits.
+            acc.over(&self.chain(s, direct != Some(0)));
+        }
+        if direct.is_some()
+            && let Some((num, level)) = self.numbering(p)
+        {
+            acc.list(&self.lists, num, level);
         }
         // Propriétés directes ; le `w:rPr` de `w:pPr` ne vaut que pour la marque ¶.
         acc.over(&partial_of(ppr, None, &Theme::default()));
         acc.look()
     }
 
+    /// Mise en forme de la marque ¶ (`w:pPr/w:rPr`), style de caractère compris.
+    pub(crate) fn mark_run(&self, ppr: Option<Node>) -> Run {
+        let Some(rpr) = ppr.and_then(|n| w_child(n, "rPr")) else { return Run::default() };
+        let mut run = w_child(rpr, "rStyle").and_then(|n| w_attr(n, "val")).map(|id| self.character(id)).unwrap_or_default();
+        run.over(&run_of(Some(rpr), &Theme::default()));
+        run
+    }
+
     /// Mise en forme d'un style de caractère (`w:rStyle`).
     pub(crate) fn character(&self, id: &str) -> Run {
-        self.chain(id).run
+        self.chain(id, false).run
     }
 
     /// Police et taille des numéros de ligne.
     fn line_number_run(&self) -> Run {
         let mut r = self.defaults.run.clone();
         if let Some(d) = &self.default_para {
-            r.over(&self.chain(d).run);
+            r.over(&self.chain(d, false).run);
         }
         if let Some(l) = &self.line_number {
-            r.over(&self.chain(l).run);
+            r.over(&self.chain(l, false).run);
         }
         r
     }

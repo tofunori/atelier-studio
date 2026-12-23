@@ -95,10 +95,11 @@ test('docx: la frappe, Entrée et le retour arrière arrivent en suivi signé da
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   await open(page, project);
-  // Marge de revue : une pastille par paragraphe modifié, une fiche par commentaire.
-  await expect(page.locator('#cards .it.grp')).toHaveCount(9);
+  // Marge de revue : une pastille par paragraphe modifié (une seule pour la
+  // rangée ajoutée et ses deux cellules), une fiche par commentaire.
+  await expect(page.locator('#cards .it.grp')).toHaveCount(7);
   await expect(page.locator('#cards .it[data-key="c1"]')).toContainText('Pourquoi 0,6');
-  await expect(page.locator('#foot')).toContainText('11 modifications');
+  await expect(page.locator('#foot')).toContainText('9 modifications');
 
   await caretAfter(page, 2, 'retenu ici');
   await page.keyboard.type(', fixé a priori,');
@@ -1303,11 +1304,11 @@ test("docx: une figure se déplace à la main avec sa légende, en suivi, et se 
   // Lecture : l'ancienne place ne laisse ni figure ni ligne vide.
   await page.locator('#ddView').click();
   await page.locator('.menu.show .mi', {hasText: 'Lecture'}).click();
-  await expect(page.locator('#paper .d-p.mv-old').first()).toBeHidden();
+  await expect(page.locator('#paper .d-p.no-read').first()).toBeHidden();
   await expect(page.locator('#paper .chip.fig img:visible')).toHaveCount(1);
   await page.locator('#ddView').click();
   await page.locator('.menu.show .mi', {hasText: 'Révision'}).click();
-  await expect(page.locator('#paper .d-p.mv-old').first()).toBeVisible();
+  await expect(page.locator('#paper .d-p.no-read').first()).toBeVisible();
 
   // Refuser la fiche la remet à sa place, sans trace.
   await page.locator('#cards .ch.mv [data-act="rejectAll"]').click();
@@ -1597,25 +1598,30 @@ test("docx: la barre de marge d'un paragraphe retouché coupé sur deux feuilles
   const para = page.locator(`.d-p[data-idx="${idx}"]`);
   await expect(para).toHaveClass(/changed/, {timeout: 6000});
   await expect(para.locator('span.d-gap')).toHaveCount(1);
-  // Trait mauve hors de l'intervalle entre les feuilles, de chaque côté.
-  const bar = await para.evaluate(el => {
-    const g = getComputedStyle(el, '::before');
+  // Marge des commentaires fermée, la barre se voit : un trait par feuille,
+  // hors de l'intervalle, le long du paragraphe.
+  await page.click('#btnLane');
+  await expect(page.locator('body')).toHaveClass(/no-lane/);
+  await expect(page.locator('body')).not.toHaveClass(/stretching|lane-out|lane-in/);
+  const bar = await para.evaluate((el) => {
     const box = el.getBoundingClientRect();
-    const top = box.top + 4;
-    const sheets = Array.from(document.querySelectorAll('#sheets .sheet')).map(s => s.getBoundingClientRect());
-    const k = sheets.findIndex(s => s.top <= box.top && s.bottom > box.top);
-    // Forme calculée : « couleur position » deux fois par segment.
-    const pts = Array.from(g.backgroundImage.matchAll(/(rgba?\([^)]*\)) ([\d.]+)px/g)).map(x => ({c: x[1], y: top + Number(x[2])}));
-    const stops: {c: string; a: number; b: number}[] = [];
-    for (let i = 0; i + 1 < pts.length; i += 2) stops.push({c: pts[i].c, a: pts[i].y, b: pts[i + 1].y});
-    return {img: g.backgroundImage, stops, gapTop: sheets[k].bottom, gapBottom: sheets[k + 1].top};
+    const sheets = Array.from(document.querySelectorAll('#sheets .sheet')).map((s) => s.getBoundingClientRect());
+    const k = sheets.findIndex((s) => s.top <= box.top && s.bottom > box.top);
+    const traits = Array.from(document.querySelectorAll('#lnums i')).map((i) => i.getBoundingClientRect()).filter((r) => r.bottom > box.top + 1 && r.top < box.bottom - 1);
+    return {box: {top: box.top, bottom: box.bottom, left: box.left}, gap: [sheets[k].bottom, sheets[k + 1].top], edge: sheets[k].left, traits: traits.map((r) => ({top: r.top, bottom: r.bottom, left: r.left, width: r.width}))};
   });
-  expect(bar.img).toContain('linear-gradient');
-  const painted = bar.stops.filter(x => !/rgba\(0, 0, 0, 0\)/.test(x.c));
-  expect(painted.length).toBe(2);
-  for (const seg of painted) expect(seg.b <= bar.gapTop + 0.5 || seg.a >= bar.gapBottom - 0.5).toBe(true);
-  expect(painted[0].b).toBeLessThanOrEqual(bar.gapTop + 0.5);
-  expect(painted[1].a).toBeGreaterThanOrEqual(bar.gapBottom - 0.5);
+  expect(bar.traits).toHaveLength(2);
+  const [up, down] = bar.traits;
+  expect(up.bottom).toBeLessThanOrEqual(bar.gap[0]);
+  expect(down.top).toBeGreaterThanOrEqual(bar.gap[1]);
+  expect(up.top).toBeGreaterThanOrEqual(bar.box.top - 1);
+  expect(down.bottom).toBeLessThanOrEqual(bar.box.bottom + 1);
+  for (const t of bar.traits) {
+    expect(t.bottom - t.top).toBeGreaterThan(10);
+    expect(t.width).toBe(2);
+    expect(t.left).toBeGreaterThan(bar.edge);
+    expect(t.left).toBeLessThan(bar.box.left);
+  }
 });
 
 test('docx: feuilles et numéros de ligne suivent la page quand le panneau change de taille ou revient', async ({page, project}) => {
@@ -1679,8 +1685,9 @@ test('docx: pendant que le panneau change de taille, la page s\'étire sans se r
   await page.waitForTimeout(300);
   const state = () => page.evaluate(() => {
     const sc = document.getElementById('scroll')!;
-    const top = sc.getBoundingClientRect().top;
-    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p')).find((b) => b.getBoundingClientRect().bottom > top)!;
+    const mid = sc.getBoundingClientRect().top + sc.clientHeight / 2;
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p')).find((b) => b.getBoundingClientRect().bottom > mid)!;
+    const b = p.getBoundingClientRect();
     const paper = document.getElementById('paper')!;
     const sheet = document.querySelector('#sheets .sheet')!.getBoundingClientRect();
     const pr = paper.getBoundingClientRect();
@@ -1689,8 +1696,8 @@ test('docx: pendant que le panneau change de taille, la page s\'étire sans se r
       stretching: document.body.classList.contains('stretching'),
       transform: paper.style.transform,
       gaps: document.querySelectorAll('#paper .d-gap').length,
-      top: p.textContent!.slice(0, 40),
-      y: p.getBoundingClientRect().top - top,
+      read: p.textContent!.slice(0, 40),
+      part: (mid - b.top) / b.height,
       aligned: Math.abs(sheet.left - pr.left) < 1 && Math.abs(sheet.width - pr.width) < 1,
     };
   });
@@ -1705,15 +1712,15 @@ test('docx: pendant que le panneau change de taille, la page s\'étire sans se r
   expect(during.stretching).toBe(true);
   expect(during.transform).toContain('scale(');
   expect(during.pt).toBe(before.pt);
-  // Lâcher : une seule vraie mise à l'échelle, le passage lu reste en haut.
+  // Lâcher : une seule vraie mise à l'échelle, le passage lu reste au milieu.
   await drag(false);
   await expect.poll(async () => (await state()).stretching).toBe(false);
   await expect.poll(async () => (await state()).aligned).toBe(true);
   const after = await state();
   expect(after.transform).toBe('');
   expect(after.pt).not.toBe(before.pt);
-  expect(after.top).toBe(before.top);
-  expect(Math.abs(after.y - before.y)).toBeLessThan(6);
+  expect(after.read).toBe(before.read);
+  expect(Math.abs(after.part - before.part)).toBeLessThan(0.05);
   // Un changement de taille isolé (sans séparateur tiré) se met en page tout de suite.
   await page.waitForTimeout(300);
   await page.setViewportSize({width: 1200, height: 900});
@@ -1764,7 +1771,7 @@ test('docx: une bibliographie Zotero passe à la ligne et se coupe en feuilles p
     // Chaque ligne affichée tombe dans la zone de texte d'une feuille.
     const out: string[] = [];
     const range = document.createRange();
-    for (const el of Array.from(paper.querySelectorAll(':scope > .d-p'))) {
+    for (const el of Array.from(paper.querySelectorAll(':scope > .d-k > .d-p'))) {
       const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       for (let t = w.nextNode(); t; t = w.nextNode()) {
         range.selectNodeContents(t);
@@ -1795,7 +1802,8 @@ test('docx: zoom au curseur et aux touches, retour à la largeur du panneau', as
   const before = Number((await label.textContent())!.replace(/\D/g, ''));
   await page.locator('#foot [data-z="in"]').click();
   await expect(label).toHaveText(`${before + 10} %`);
-  expect(await pt()).toBeCloseTo((4 / 3) * (before + 10) / 100, 3);
+  // La page s'étire tout de suite, puis se met en page une fois le zoom posé.
+  await expect.poll(pt).toBeCloseTo((4 / 3) * (before + 10) / 100, 3);
   await page.keyboard.press('ControlOrMeta+Minus');
   await expect(label).toHaveText(`${before} %`);
   // Le pourcentage remet la page à la largeur du panneau.
@@ -2349,6 +2357,79 @@ test("docx: en suivi, effacer le texte d'origine le barre aussitôt ; effacer sa
   expect(errors).toEqual([]);
 });
 
+/** Sélection de la fin de `from` (paragraphe `a`) à la fin de `to` (paragraphe `b`). */
+async function selectAcross(page: Page, a: number, from: string, b: number, to: string) {
+  await page.evaluate(([i, x, j, y]) => {
+    const end = (idx: number, needle: string) => {
+      const walker = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${idx}"]`)!, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+        const k = t.data.indexOf(needle);
+        if (k >= 0) return [t, k + needle.length] as const;
+      }
+      throw new Error(`introuvable : ${needle}`);
+    };
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.setBaseAndExtent(...end(i, x), ...end(j, y));
+  }, [a, from, b, to] as const);
+}
+
+test("docx: ce qu'on tape pendant qu'un geste attend le serveur se fait à son tour, sans figer la page", async ({page, project}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await open(page, project);
+  await page.locator('#btnTrack').click(); // sans suivi : le texte part vraiment
+  await expect(page.locator('#btnTrack')).toHaveAttribute('aria-pressed', 'false');
+  const hold = await holdOps(page);
+  await selectAcross(page, 2, 'retenu ici', 3, 'Ces valeurs');
+  await page.keyboard.press('Backspace');
+  await expect.poll(hold.count).toBe(1);
+  // Chaque touche part de la place que laisse la précédente.
+  for (const key of ['Enter', 'a', 'Backspace', 'b', 'Delete', 'Tab']) await page.keyboard.press(key);
+  hold.release();
+  await expect(page.locator('.d-p[data-idx="3"]')).toContainText('sont systématiquement');
+  await expect.poll(async () => (await disk(page, project)).paragraphs.slice(2, 4).map(p => p.text)).toEqual([
+    'Le seuil de 0,6 retenu ici',
+    'b\tsont systématiquement inférieures à celles du produit MCD43A3,',
+  ]);
+  await expect(page.locator('#foot')).toContainText('Enregistré');
+  expect(errors).toEqual([]);
+});
+
+test('docx: couper puis coller aussitôt remet le texte tel quel, même si le serveur tarde', async ({page, project}) => {
+  await open(page, project);
+  await page.locator('#btnTrack').click();
+  await expect(page.locator('#btnTrack')).toHaveAttribute('aria-pressed', 'false');
+  const texts = async () => (await disk(page, project)).paragraphs.map(p => p.text);
+  const before = await texts();
+  const hold = await holdOps(page);
+  await selectAcross(page, 2, 'retenu ici', 3, 'Ces valeurs');
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    for (const type of ['cut', 'paste']) document.querySelector('#paper')!.dispatchEvent(new ClipboardEvent(type, {clipboardData: dt, bubbles: true, cancelable: true}));
+  });
+  hold.release();
+  await expect.poll(hold.count).toBe(2);
+  await expect(page.locator('#foot')).toContainText('Enregistré');
+  await expect.poll(texts).toEqual(before);
+});
+test('docx: « Remplacer » pressé deux fois sans attendre change deux passages et rien autour', async ({page, project}) => {
+  await open(page, project);
+  const texts = async () => (await disk(page, project)).paragraphs.map(p => p.text);
+  let left = 2;
+  const want = (await texts()).map(t => t.replace(/pixels/gi, w => (left-- > 0 ? 'px' : w)));
+  const hold = await holdOps(page);
+  await page.locator('#paper').focus();
+  await page.keyboard.press('ControlOrMeta+f');
+  await page.keyboard.type('pixels');
+  await expect(page.locator('#fN')).toHaveText(/^1 sur \d+$/);
+  await page.locator('#fMore').click();
+  await page.locator('#fR').fill('px');
+  for (let k = 0; k < 2; k++) await page.locator('#fR').press('Enter');
+  hold.release();
+  await expect.poll(hold.count).toBe(2);
+  await expect(page.locator('#foot')).toContainText('Enregistré');
+  await expect.poll(texts).toEqual(want);
+});
 test("docx: un refus du serveur (409, Word ouvert) rend la saisie et remet l'écran à l'état du fichier", async ({page, project}) => {
   await open(page, project);
   const before = (await disk(page, project)).paragraphs[2].text;
@@ -2374,6 +2455,8 @@ test("docx: un refus du serveur (409, Word ouvert) rend la saisie et remet l'éc
   await expect(page.locator('#toast')).toHaveClass(/err/);
   await expect.poll(() => shownText(page, 2)).toBe(before);
   expect((await disk(page, project)).paragraphs[2].text).toBe(before);
+  // Plus rien n'est en route : le pied ne reste pas sur « Enregistrement… ».
+  await expect(page.locator('#ftSave')).toHaveText('Enregistré');
   // Word ouvert (423) sur une Entrée suivie de frappe : même chose.
   status = 423;
   hold();

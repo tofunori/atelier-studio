@@ -228,9 +228,9 @@ pub fn compute_tool_definition() -> Value {
 }
 
 pub const DOCX_TOOL_NAME: &str = "atelier_docx";
-const DOCX_ACTIONS: [&str; 26] = [
+const DOCX_ACTIONS: [&str; 27] = [
     "read", "images", "review_progress", "edit", "equation", "insert_equation", "insert_paragraph", "join", "split", "comment", "edit_comment", "withdraw_comment", "reply", "draft_reply", "checked", "format",
-    "insert_note", "insert_figure", "replace_figure", "delete_figure", "move_figure", "insert_row", "delete_row", "cite_search", "cite", "bibliography",
+    "insert_note", "insert_figure", "replace_figure", "delete_figure", "move_figure", "insert_row", "delete_row", "delete_table", "cite_search", "cite", "bibliography",
 ];
 
 /// Documents Word du projet (panneau .docx). Les retouches de l'agent sont
@@ -243,8 +243,8 @@ pub fn docx_tool_definition() -> Value {
     yourself). read: p0…, notes n1.p0…, header1.p0…, tracked [+ins+]#id [-del-]#id, comments c1…. \
     images: figures, charts, text boxes as shown. Writes are tracked changes or comments in the \
     user's name; only the user decides. find = exact current text (+paragraph or \
-    occurrence). insert_note/insert_figure/cite go after find. cite: live Zotero citation, keys \
-    from cite_search; bibliography: add/refresh it. insert_row/delete_row: by a cell. join: p8 into \
+    occurrence). insert_note/insert_figure/cite: after find. cite: live Zotero citation, keys \
+    from cite_search; bibliography: add/refresh. insert_row/delete_row/delete_table: by a cell. join: p8 into \
     p7. split: after find. equation N/insert_equation: from latex. replace_figure/delete_figure/move_figure: \
     image N. edit_comment/withdraw_comment: yours or the user's. draft_reply: a \
     draft the user sends. review_progress: reviewer comments then vs now.",
@@ -254,8 +254,8 @@ pub fn docx_tool_definition() -> Value {
             "properties": {
                 "action": { "type": "string", "enum": DOCX_ACTIONS },
                 "path": { "type": "string", "description": "Path of the .docx, relative to the project or absolute" },
-                "from": { "type": "integer", "description": "read / images: first paragraph number" },
-                "to": { "type": "integer", "description": "read / images: last paragraph number" },
+                "from": { "type": "integer", "description": "read / images / format list: first paragraph number" },
+                "to": { "type": "integer", "description": "read / images / format list: last paragraph number" },
                 "start": { "type": "integer", "description": "images: resume at figure N (4 per call); review_progress: at comment N (40 per call)" },
                 "author": { "type": "string", "description": "review_progress: the reviewer (name or initials); default every author but the user" },
                 "since": { "type": "string", "description": "review_progress: a copy of the file as received, if Atelier kept none" },
@@ -281,6 +281,7 @@ pub fn docx_tool_definition() -> Value {
                 "highlight": { "type": "string", "description": "yellow, green, cyan, magenta…; none removes" },
                 "style": { "type": "string", "description": "format: paragraph style id (whole paragraph)" },
                 "align": { "type": "string", "enum": ["left", "center", "right", "both"] },
+                "list": { "type": "string", "enum": ["bullet", "number", "off", "in", "out"], "description": "format: Word list of the whole paragraph, or of paragraphs from..to: bullets, numbers (continue the list just above), none, one level deeper or shallower. Word writes the numbers: never type them" },
                 "query": { "type": "string", "description": "cite_search: author, year or title words, searched in the user's Zotero" },
                 "limit": { "type": "integer", "description": "cite_search: at most N items (8)" },
                 "keys": { "type": "array", "items": { "type": "string" }, "description": "cite: Zotero item keys from cite_search, in citation order; with citation, [] removes it" },

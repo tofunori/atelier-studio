@@ -1,4 +1,4 @@
-import { renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImperativePanelHandle } from "react-resizable-panels";
 import { useDocxPaneRequests } from "./useDocxPaneRequests";
@@ -34,7 +34,7 @@ describe("useDocxPaneRequests", () => {
     vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => { replies.push(message); });
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
   });
-  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
   const send = (data: Record<string, unknown>, origin = ORIGIN) =>
     window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-docx-pane", nonce: "n1", ...data }, origin, source: frame.contentWindow }));
@@ -54,6 +54,16 @@ describe("useDocxPaneRequests", () => {
     send({ action: "widen", px: 500 });
     expect(size).toBe(70);
     expect(replies[replies.length - 1]).toMatchObject({ action: "widen", ok: false });
+  });
+
+  it("ne bouge pas le panneau quand la marge veut toute la place ou rien et qu'elle manque", () => {
+    renderHook(() => useDocxPaneRequests({ current: handle }, `${ORIGIN}/`, true));
+    send({ action: "widen", px: 500, whole: true });
+    expect(size).toBe(40);
+    expect(replies[replies.length - 1]).toMatchObject({ action: "widen", ok: false });
+    send({ action: "widen", px: 150, whole: true });
+    expect(size).toBeCloseTo(55);
+    expect(replies[replies.length - 1]).toMatchObject({ action: "widen", ok: true });
   });
 
   it("ne rend pas la largeur si le panneau a été retouché à la main", () => {

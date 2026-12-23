@@ -6,7 +6,7 @@
 use crate::edit::{self, EditResult};
 use crate::story::{ENDNOTES, FOOTNOTES, Scope, is_real_note, parse_ref};
 use crate::xml::{self, escape_attr, escape_text, is_w, w_attr};
-use crate::{DOCUMENT, Docx, Result, Signature, err};
+use crate::{DOCUMENT, Docx, Result, STYLES, Signature, err};
 use serde::Serialize;
 
 const CT_FOOTNOTES: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml";
@@ -14,7 +14,6 @@ const CT_ENDNOTES: &str = "application/vnd.openxmlformats-officedocument.wordpro
 const REL_FOOTNOTES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
 const REL_ENDNOTES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
-pub(crate) const STYLES: &str = "word/styles.xml";
 /// Pixels → EMU (96 ppp).
 pub(crate) const EMU_PX: u64 = 9525;
 
@@ -103,7 +102,7 @@ pub fn media(docx: &mut Docx, paragraph: &str, rel: &str) -> Result<Option<(Vec<
 
 /// Thème du document (`word/theme/theme1.xml`) : couleurs et police des graphiques.
 pub fn theme(docx: &mut Docx) -> Result<Option<Vec<u8>>> {
-    docx.binary("word/theme/theme1.xml")
+    docx.binary(crate::THEME)
 }
 
 /// Prépare une image pour le navigateur : graphique d'Excel dessiné en SVG

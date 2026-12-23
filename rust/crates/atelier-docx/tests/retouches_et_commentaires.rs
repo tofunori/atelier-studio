@@ -1,6 +1,6 @@
 mod common;
 
-use atelier_docx::{comments, edit};
+use atelier_docx::{check, comments, edit};
 use common::*;
 
 #[test]
@@ -64,6 +64,26 @@ fn remplacer_sans_suivi_et_echapper_le_texte() {
     assert!(d.model().unwrap().changes.iter().all(|c| c.author == "Christophe"));
 }
 
+/// Un commentaire posé sur une citation et la suite : la citation effacée
+/// sans suivi, le commentaire garde ses deux bornes et son passage.
+#[test]
+fn un_objet_efface_rend_les_bornes_du_commentaire_qu_il_portait() {
+    let field = concat!(
+        "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> ADDIN ZOTERO_ITEM CSL_CITATION {} </w:instrText></w:r>",
+        "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:commentRangeStart w:id=\"1\"/><w:r><w:t>(Roy, 2020)</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>",
+    );
+    let p = format!("<w:p><w:r><w:t xml:space=\"preserve\">La glace fond </w:t></w:r>{field}<w:r><w:t xml:space=\"preserve\"> vite.</w:t></w:r><w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r></w:p>");
+    let mut d = with_body(&[p]);
+    let clean = check::problems(&mut d).unwrap();
+    let text = para_text(&mut d, "p0");
+    let s = text.chars().position(|c| c == '(').unwrap();
+    edit::replace_range(&mut d, "p0", s, s + 11, "", false, &sig("Thierry")).unwrap();
+    assert_eq!(para_text(&mut d, "p0"), "La glace fond  vite.");
+    let mut d = reopen(&d);
+    assert_eq!(check::problems(&mut d).unwrap(), clean);
+    assert_eq!(d.model().unwrap().comments.iter().find(|c| c.id == 1).unwrap().quote, " vite.");
+}
+
 #[test]
 fn inserer_et_supprimer() {
     let mut d = open("christophe");
@@ -116,6 +136,19 @@ fn commenter_repondre_resoudre_supprimer() {
 // Un paquet où un même paraId a deux entrées commentsExtended : la lecture
 // garde la dernière, la résolution doit donc les mettre toutes à jour,
 // sinon le fil résolu revient ouvert à la réouverture.
+#[test]
+fn commenter_un_paragraphe_vide_reste_dedans() {
+    for empty in ["<w:p></w:p>", "<w:p/>", "<w:p><w:pPr/></w:p>"] {
+        let mut d = with_body(&[empty.into(), "<w:p><w:r><w:t>Suite.</w:t></w:r></w:p>".into()]);
+        let base = check::problems(&mut d).unwrap();
+        let id = comments::add_range(&mut d, "p0", 0, 0, "À remplir.", &sig("Claude")).unwrap().id;
+        let mut d = reopen(&d);
+        assert_eq!(check::problems(&mut d).unwrap(), base, "{empty}");
+        let m = d.model().unwrap();
+        assert_eq!(m.comments.iter().find(|c| c.id == id).unwrap().paragraph.as_deref(), Some("p0"), "{empty}");
+    }
+}
+
 #[test]
 fn resoudre_tient_meme_avec_une_entree_commentsextended_en_double() {
     use std::io::Write;

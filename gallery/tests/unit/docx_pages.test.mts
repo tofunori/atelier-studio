@@ -1,0 +1,244 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import vm from "node:vm";
+import type {DocxBlock, DocxCuts, DocxPagesApi, DocxSheet} from "../../src/browser/docx_pages.ts";
+
+const source = await readFile(new URL("../../assets/docx_pages.js", import.meta.url), "utf8");
+const module = {exports: {} as DocxPagesApi};
+vm.runInNewContext(source, {module, exports: module.exports, globalThis: {} as Record<string, unknown>, Math, Float64Array}, {filename: "docx_pages.js"});
+const {cut, linesFrom, forcedLines, numSpot} = module.exports;
+
+// Feuille de 1000 px, marges de 100, intervalle de 24 : 800 px de texte.
+const SHEET: DocxSheet = {height: 1000, gap: 24, top: 100, bottom: 100};
+const STRIDE = 1024;
+const TOP = (k: number) => k * STRIDE + 100;
+const BOTTOM = (k: number) => k * STRIDE + 900;
+
+type Spec = Partial<DocxBlock> & {n?: number};
+/** Blocs mis bout à bout : `n` lignes de 20 px dans un interligne de 24. */
+function flow(specs: Spec[], line = 24): {blocks: DocxBlock[]; end: number} {
+  let y = 100;
+  const blocks = specs.map(({n = 1, ...rest}) => {
+    const before = rest.before ?? 0;
+    const lines: number[] = [];
+    for (let i = 0; i < n; i++) lines.push(before + i * line + 2, before + i * line + 22);
+    const bl: DocxBlock = {y, lead: 0, lines, h: before + n * line, lh: line, before, box: 0, ...rest};
+    y += bl.h;
+    return bl;
+  });
+  return {blocks, end: y};
+}
+const run = (specs: Spec[], sheet = SHEET): DocxCuts & {blocks: DocxBlock[]} => {
+  const {blocks, end} = flow(specs);
+  return {...cut(blocks, sheet, end), blocks};
+};
+/** Haut et bas de chaque ligne une fois les intervalles posés. */
+function placed(r: DocxCuts & {blocks: DocxBlock[]}): [number, number][][] {
+  return r.blocks.map((bl, b) => {
+    const mine = r.cuts.filter((c) => c.b === b && c.line > 0);
+    const out: [number, number][] = [];
+    for (let i = 0; i < bl.lines.length / 2; i++) {
+      const s = r.shift[b] + mine.filter((c) => c.line <= i).reduce((a, c) => a + c.h, 0);
+      out.push([bl.y + s + bl.lines[2 * i], bl.y + s + bl.lines[2 * i + 1]]);
+    }
+    return out;
+  });
+}
+const cutsOf = (r: DocxCuts) => Array.from(r.cuts, (c) => [c.b, c.line]);
+
+test("un texte qui tient sur une feuille n'est pas coupé", () => {
+  const r = run([{n: 10}, {n: 20}]);
+  assert.deepEqual(cutsOf(r), []);
+  assert.equal(r.pages, 1);
+  assert.equal(r.total, 0);
+});
+
+test("un paragraphe se coupe à la ligne, et la suite commence en haut de la feuille", () => {
+  const r = run([{n: 40}]);
+  assert.deepEqual(cutsOf(r), [[0, 33]]);
+  assert.equal(r.pages, 2);
+  const lines = placed(r)[0];
+  // La ligne poussée garde son demi-interligne au-dessus d'elle.
+  assert.equal(lines[33][0], TOP(1) + 2);
+  assert.ok(lines[32][1] <= BOTTOM(0));
+});
+
+test("veuves et orphelines : jamais une ligne seule, sauf si le document le permet", () => {
+  // 32 lignes d'abord : il reste une ligne et demie en bas de feuille.
+  assert.deepEqual(cutsOf(run([{n: 32}, {n: 5}])), [[1, 0]], "orpheline");
+  assert.deepEqual(cutsOf(run([{n: 32}, {n: 5, loose: true}])), [[1, 1]], "orpheline permise");
+  assert.deepEqual(cutsOf(run([{n: 34}])), [[0, 32]], "veuve");
+  assert.deepEqual(cutsOf(run([{n: 34, loose: true}])), [[0, 33]], "veuve permise");
+});
+
+test("l'espace avant disparaît en haut d'une feuille après un saut naturel, pas après un saut voulu", () => {
+  const natural = run([{n: 33}, {n: 4, before: 48}]);
+  assert.deepEqual(cutsOf(natural), [[1, 0]]);
+  assert.equal(placed(natural)[1][0][0], TOP(1) + 2);
+  const wanted = run([{n: 4}, {n: 4, before: 48, fresh: true}]);
+  assert.deepEqual(cutsOf(wanted), [[1, 0]]);
+  assert.equal(placed(wanted)[1][0][0], TOP(1) + 48 + 2);
+});
+
+test("lignes solidaires : le paragraphe part entier, et se coupe s'il dépasse une feuille", () => {
+  assert.deepEqual(cutsOf(run([{n: 20}, {n: 20, whole: true}])), [[1, 0]]);
+  assert.deepEqual(cutsOf(run([{n: 20}, {n: 40, whole: true}])), [[1, 0], [1, 33]]);
+});
+
+test("garder avec le suivant : un titre suit son texte, une chaîne trop longue se coupe", () => {
+  assert.deepEqual(cutsOf(run([{n: 31}, {n: 1, next: true}, {n: 6}])), [[1, 0]]);
+  assert.deepEqual(cutsOf(run([{n: 30}, {n: 1, next: true}, {n: 1, next: true}, {n: 6}])), [[1, 0]]);
+  // Tout le document est chaîné : il se coupe comme du texte courant.
+  const long = run(Array.from({length: 60}, () => ({n: 2, next: true})));
+  assert.ok(long.cuts.length >= 3 && long.pages === long.cuts.length + 1);
+  // Une note n'emmène pas le corps.
+  assert.deepEqual(cutsOf(run([{n: 31}, {n: 1, next: true}, {n: 6, box: 1}])), [[2, 0]]);
+});
+
+test("une chaîne peut tenir la feuille jusqu'au milieu du paragraphe qui la finit", () => {
+  // Titre + 40 lignes : seules les deux premières lignes comptent dans la chaîne.
+  const r = run([{n: 20}, {n: 1, next: true}, {n: 40}]);
+  assert.deepEqual(cutsOf(r), [[2, 12]]);
+});
+
+test("sauts forcés : dans un paragraphe, à sa fin, et avant un paragraphe", () => {
+  assert.deepEqual(cutsOf(run([{n: 5, forced: [2]}, {n: 1}])), [[0, 2]]);
+  const tail = run([{n: 5, tail: true}, {n: 1}]);
+  assert.deepEqual(cutsOf(tail), [[1, 0]]);
+  assert.equal(tail.pages, 2);
+  // En tête de document, « saut de page avant » ne crée pas de feuille vide.
+  assert.deepEqual(cutsOf(run([{n: 2, fresh: true}, {n: 2}])), []);
+  // Un paragraphe ou une rangée masqués par la vue ne consomment pas le saut.
+  assert.deepEqual(cutsOf(run([{n: 5, tail: true}, {n: 0}, {n: 1}])), [[2, 0]]);
+  assert.deepEqual(cutsOf(run([{n: 5, tail: true}, {n: 0, row: true}, {n: 0, fresh: true}, {n: 1}])), [[3, 0]]);
+});
+
+test("ce que la vue masque ne sépare pas un titre de son texte", () => {
+  // Le titre part avec son texte ; la coupure se pose devant un bloc à l'écran.
+  assert.deepEqual(cutsOf(run([{n: 31}, {n: 1, next: true}, {n: 0}, {n: 0, row: true}, {n: 6}])), [[1, 0]]);
+  const r = run([{n: 32}, {n: 0}, {n: 6, before: 24}]);
+  assert.deepEqual(cutsOf(r), [[2, 0]]);
+  assert.equal(placed(r)[2][0][0], TOP(1) + 2);
+});
+
+test("une rangée de tableau passe entière, avec ou sans saut forcé avant elle", () => {
+  const rows = Array.from({length: 12}, () => ({n: 0, h: 90, row: true, box: 7}));
+  const r = run([{n: 5}, ...rows]);
+  assert.deepEqual(cutsOf(r), [[8, 0]]);
+  assert.equal(r.blocks[8].y + r.shift[8], TOP(1));
+  assert.deepEqual(cutsOf(run([{n: 1, tail: true}, {n: 0, h: 30, row: true}])), [[1, 0]]);
+});
+
+test("une rangée ou une image plus haute que la feuille déborde sans tout bloquer", () => {
+  const r = run([{n: 3}, {n: 0, h: 1500, row: true}, {n: 3}]);
+  assert.deepEqual(cutsOf(r), [[1, 0]]);
+  assert.equal(r.pages, 3);
+  const tall = run([{n: 0, lines: [0, 1500], h: 1500}, {n: 3}]);
+  assert.deepEqual(cutsOf(tall), []);
+  assert.equal(tall.pages, 2);
+});
+
+test("une feuille qui ne tient qu'une ligne se coupe quand même", () => {
+  const tiny: DocxSheet = {height: 50, gap: 24, top: 10, bottom: 10};
+  const r = run([{n: 12}, {n: 7, whole: true}, {n: 3, next: true}, {n: 2}], tiny);
+  assert.ok(r.pages >= 20 && r.pages <= 30, `${r.pages} feuilles`);
+});
+
+test("une note part avec son numéro, posé plus haut qu'elle", () => {
+  const r = run([{n: 33}, {n: 4, lead: 6, box: 3}]);
+  assert.deepEqual(cutsOf(r), [[1, 0]]);
+  assert.equal(r.blocks[1].y - 6 + r.shift[1], TOP(1));
+});
+
+test("les lignes se forment des morceaux qui se chevauchent, et les sauts trouvent la leur", () => {
+  assert.deepEqual(Array.from(linesFrom([0, 20, 4, 24, 26, 46, 24, 40])), [0, 24, 24, 46]);
+  const lines = [0, 20, 24, 44, 48, 68];
+  assert.deepEqual({...forcedLines(lines, [25])}.forced.length, 1);
+  assert.equal(forcedLines(lines, [25]).forced[0], 2);
+  assert.equal(forcedLines(lines, [25]).tail, false);
+  assert.equal(forcedLines(lines, [49]).tail, true);
+  assert.equal(forcedLines([], [4]).tail, false);
+});
+
+/** Tirage reproductible. */
+function rng(seed: number) {
+  let s = seed >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+function anyDocument(seed: number, size: number): Spec[] {
+  const r = rng(seed);
+  const specs: Spec[] = [];
+  let box = 1;
+  while (specs.length < size) {
+    if (r() < 0.05) {
+      box++;
+      for (let k = Math.floor(r() * 12) + 1; k > 0; k--) specs.push({n: 0, h: 20 + Math.floor(r() * 80), row: true, box});
+      continue;
+    }
+    const n = r() < 0.04 ? 0 : 1 + Math.floor(r() * r() * 14);
+    const s: Spec = {n, before: n && r() < 0.3 ? 12 : 0, next: r() < 0.12, whole: r() < 0.05, loose: r() < 0.1, fresh: r() < 0.01, tail: r() < 0.01};
+    if (n > 3 && r() < 0.02) s.forced = [2];
+    // Une figure : une seule ligne, haute.
+    if (r() < 0.03) {
+      const h = Math.round((150 + r() * 400) * 64) / 64;
+      Object.assign(s, {n: 0, before: 0, lines: [0, h], h});
+    }
+    specs.push(s);
+  }
+  return specs;
+}
+
+test("sur des documents tirés au hasard, chaque ligne tient dans sa feuille et l'ordre reste", () => {
+  for (let seed = 1; seed <= 60; seed++) {
+    const r = run(anyDocument(seed, 400));
+    let last = -Infinity;
+    placed(r).forEach((lines, b) => {
+      const bl = r.blocks[b];
+      const spans = bl.row ? [[bl.y + r.shift[b], bl.y + r.shift[b] + bl.h] as [number, number]] : lines;
+      for (const [top, bottom] of spans) {
+        assert.ok(top >= last - 0.02, `graine ${seed}, bloc ${b} : une ligne remonte`);
+        last = top;
+        const k = Math.floor(top / STRIDE);
+        assert.ok(bottom <= BOTTOM(k) + 0.6 && top >= TOP(k) - 0.02, `graine ${seed}, bloc ${b} : ligne hors de la feuille ${k + 1}`);
+      }
+    });
+    // Les coupures sont dans l'ordre, une par changement de feuille.
+    for (let i = 1; i < r.cuts.length; i++) {
+      const a = r.cuts[i - 1], z = r.cuts[i];
+      assert.ok(a.b < z.b || (a.b === z.b && a.line < z.line), `graine ${seed} : coupures en désordre`);
+    }
+    // L'espace avant (12) et le demi-interligne (2) peuvent mordre sur la marge du bas.
+    assert.ok(r.cuts.every((c) => c.h >= 224 - 12 - 2.02), `graine ${seed} : intervalle trop court`);
+  }
+});
+
+test("un manuscrit de 10 000 paragraphes se coupe en quelques millisecondes", () => {
+  const {blocks, end} = flow(anyDocument(9, 10_000));
+  cut(blocks, SHEET, end);
+  const t = performance.now();
+  for (let k = 0; k < 10; k++) cut(blocks, SHEET, end);
+  const ms = (performance.now() - t) / 10;
+  assert.ok(ms < 25, `${ms.toFixed(1)} ms`);
+});
+
+test("un numéro de liste et son texte se placent comme dans Word", () => {
+  // Du numéro au texte, en points depuis le bord de la colonne.
+  const at = (num: Parameters<typeof numSpot>[0], look: {left?: number; first?: number}, wide: number) => {
+    const {back, room} = numSpot(num, look, wide, 3);
+    const label = (look.left || 0) + (look.first || 0) - back;
+    return [label, label + room].map((x) => Math.round(x * 100) / 100);
+  };
+  const hang = {left: 36, first: -18};
+  assert.deepEqual(at({}, hang, 9), [18, 36], "en saillie, le texte va au retrait de gauche");
+  assert.deepEqual(at({}, hang, 18), [18, 72], "un numéro qui touche le retrait pousse au taquet suivant");
+  assert.deepEqual(at({}, hang, 30), [18, 72], "un numéro trop large aussi");
+  assert.deepEqual(at({}, {left: 0, first: 0}, 9), [0, 36], "sans retrait : tous les 36 points");
+  assert.deepEqual(at({}, {left: 36, first: 0}, 9), [36, 72], "sans saillie, le retrait n'est pas un taquet");
+  assert.deepEqual(at({tab: 28.35}, hang, 9), [18, 28.35], "le taquet de la liste passe avant");
+  assert.deepEqual(at({tab: 20}, hang, 9), [18, 36], "sauf si le numéro l'a déjà dépassé");
+  assert.deepEqual(at({suffix: "space"}, hang, 9), [18, 30]);
+  assert.deepEqual(at({suffix: "nothing"}, hang, 9), [18, 27]);
+  assert.deepEqual(at({align: "right"}, {left: 108, first: -9}, 12), [87, 108], "aligné à droite, il finit où commence la ligne");
+  assert.deepEqual(at({align: "center"}, hang, 10), [13, 36]);
+});

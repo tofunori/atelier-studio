@@ -863,10 +863,10 @@ fn bibliography_style(docx: &mut Docx) -> Result<String> {
         }
     }
     // Comme Word : retrait suspendu d'un demi-pouce.
-    if let Some(src) = docx.part(crate::objects::STYLES)? {
+    if let Some(src) = docx.part(crate::STYLES)? {
         let close = src.rfind("</w:styles>").ok_or_else(|| DocxError("styles.xml illisible".into()))?;
         let st = r#"<w:style w:type="paragraph" w:styleId="Bibliography"><w:name w:val="Bibliography"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="37"/><w:unhideWhenUsed/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="720" w:hanging="720"/></w:pPr></w:style>"#;
-        docx.set_part(crate::objects::STYLES, format!("{}{st}{}", &src[..close], &src[close..]));
+        docx.set_part(crate::STYLES, format!("{}{st}{}", &src[..close], &src[close..]));
         return Ok("Bibliography".into());
     }
     Ok(String::new())

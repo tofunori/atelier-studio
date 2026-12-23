@@ -10,9 +10,11 @@
 //! - `e3.p0` : note de fin ;
 //! - `header1.p0`, `footer2.p0` : en-tête ou pied de page (`word/header1.xml`…).
 
+use crate::walk::ParaRef;
 use crate::xml::{id_of, is_w, w_attr};
 use crate::{DOCUMENT, Docx, Result, err};
 use roxmltree::{Document, Node};
+use std::collections::{HashMap, HashSet};
 
 pub const FOOTNOTES: &str = "word/footnotes.xml";
 pub const ENDNOTES: &str = "word/endnotes.xml";
@@ -55,15 +57,56 @@ pub(crate) fn parse_ref(r: &str) -> Result<StoryRef> {
 /// Rang, dans `paras`, du paragraphe désigné par `local` : `p<i>`,
 /// `id:<paraId>` ou un `w14:paraId` nu (sans tenir compte de la casse, Word
 /// écrit l'hexadécimal en majuscules mais le lit dans les deux).
-pub(crate) fn local_index(paras: &[crate::walk::ParaRef], local: &str) -> Option<usize> {
-    if let Some(i) = local.strip_prefix('p').and_then(|n| n.parse::<usize>().ok()) {
-        return (i < paras.len()).then_some(i);
+pub(crate) fn local_index(paras: &[ParaRef], local: &str) -> Option<usize> {
+    match rank(local) {
+        Some(i) => (i < paras.len()).then_some(i),
+        None => {
+            let pid = bare(local);
+            paras.iter().position(|p| !pid.is_empty() && para_id(p).is_some_and(|v| v.eq_ignore_ascii_case(pid)))
+        }
     }
-    let pid = local.strip_prefix("id:").unwrap_or(local);
-    if pid.is_empty() {
-        return None;
+}
+
+/// La référence, par son rang, du `k`-ième paragraphe de la même histoire
+/// que `paragraph` : `p7`, `n3.p7`…
+pub(crate) fn ranked(paragraph: &str, k: usize) -> String {
+    match paragraph.rsplit_once('.') {
+        Some((story, _)) => format!("{story}.p{k}"),
+        None => format!("p{k}"),
     }
-    paras.iter().position(|p| p.node.attribute((crate::xml::W14, "paraId")).is_some_and(|v| v.eq_ignore_ascii_case(pid)))
+}
+
+fn rank(local: &str) -> Option<usize> {
+    local.strip_prefix('p').and_then(|n| n.parse().ok())
+}
+
+fn bare(local: &str) -> &str {
+    local.strip_prefix("id:").unwrap_or(local)
+}
+
+fn para_id<'a>(p: &ParaRef<'a, '_>) -> Option<&'a str> {
+    p.node.attribute((crate::xml::W14, "paraId"))
+}
+
+/// [`local_index`] pour toute une sélection dans les mêmes paragraphes : les
+/// `w14:paraId` ne sont lus qu'une fois.
+#[derive(Default)]
+pub(crate) struct Seats(Option<HashMap<String, usize>>);
+
+impl Seats {
+    pub(crate) fn find(&mut self, paras: &[ParaRef], local: &str) -> Option<usize> {
+        if rank(local).is_some() {
+            return local_index(paras, local);
+        }
+        let ids = self.0.get_or_insert_with(|| {
+            let mut ids = HashMap::new();
+            for (i, id) in paras.iter().enumerate().filter_map(|(i, p)| Some((i, para_id(p)?))) {
+                ids.entry(id.to_ascii_uppercase()).or_insert(i);
+            }
+            ids
+        });
+        ids.get(&bare(local).to_ascii_uppercase()).copied()
+    }
 }
 
 /// Conteneur des paragraphes d'une histoire dans sa partie.
@@ -90,6 +133,13 @@ impl Docx {
         Ok((story, src))
     }
 
+    /// Parties qui partagent les identifiants : les histoires et les commentaires.
+    pub(crate) fn numbered_parts(&self) -> Vec<String> {
+        let mut parts = self.story_parts();
+        parts.push(crate::COMMENTS.to_string());
+        parts
+    }
+
     /// Parties qui portent des histoires (corps, notes, en-têtes, pieds).
     pub(crate) fn story_parts(&self) -> Vec<String> {
         let mut out = vec![DOCUMENT.to_string()];
@@ -111,21 +161,26 @@ impl Docx {
 /// Retire les notes dont l'appel a disparu (appel effacé sans suivi, ou
 /// suppression acceptée) : Word ne garde pas de note orpheline.
 pub(crate) fn drop_orphan_notes(docx: &mut Docx) -> Result<()> {
+    // Sur un extrait, presque tous les appels sont ailleurs : à la fin du lot.
+    if let Some(c) = &mut docx.census {
+        c.orphans = true;
+        return Ok(());
+    }
     for (part, tag) in [(FOOTNOTES, "footnote"), (ENDNOTES, "endnote")] {
         let Some(src) = docx.part(part)? else { continue };
-        let mut refs = String::new();
+        // Tous les appels en un passage : un manuscrit porte des dizaines de notes.
+        let call = format!("{tag}Reference w:id=\"");
+        let mut called: HashSet<String> = HashSet::new();
         for p in docx.story_parts().into_iter().filter(|p| p != part) {
-            refs.push_str(&docx.part(&p)?.unwrap_or_default());
+            let text = docx.part(&p)?.unwrap_or_default();
+            called.extend(text.match_indices(&call).filter_map(|(i, _)| text[i + call.len()..].split_once('"')).map(|(id, _)| id.to_string()));
         }
         let doc = crate::xml::parse(&src)?;
         let edits: Vec<_> = doc
             .root_element()
             .children()
             .filter(|n| is_w(*n, tag) && is_real_note(*n))
-            .filter(|n| {
-                let id = w_attr(*n, "id").unwrap_or("").trim();
-                !refs.contains(&format!("{tag}Reference w:id=\"{id}\""))
-            })
+            .filter(|n| !called.contains(w_attr(*n, "id").unwrap_or("").trim()))
             .map(|n| (n.range(), String::new()))
             .collect();
         if edits.is_empty() {
