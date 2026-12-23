@@ -532,6 +532,8 @@ test('docx: annuler ramène à l\'écran le passage que l\'annulation change', a
   await expect(page.locator('#paper')).toContainText(text.trim());
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
   const idx = await page.evaluate((t) => Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).findIndex((p) => p.textContent!.includes(t)), text.trim());
+  // Le curseur revient à l'écran à l'image qui suit la frappe : défiler avant elle serait défait.
+  await settled(page);
   await middle(page, 0.8);
   await settled(page);
   const seen = () => page.evaluate((k) => {

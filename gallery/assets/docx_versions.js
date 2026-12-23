@@ -240,7 +240,7 @@ function createDocxVersionsApi() {
     let shown                  = null;
     let counted                   = [-1, 0];
     let naming                                                               = null;
-    let barHtml = "";
+    let barHtml = "", endHtml = "";
     let listTurn = 0, showTurn = 0, passTimer = 0;
     let busy = false;
 
@@ -287,7 +287,7 @@ function createDocxVersionsApi() {
           : `${d ? time(s.at, o.near ? clock(d) : `${nth(d)} ${SHORT[d.getMonth()]}, ${clock(d)}`) : ""}<span>${[esc(g.lead), quote && `« ${quote} »`].filter(Boolean).join(" ")}</span>`)
         + "</div>";
     }
-    /** Redessine la liste ; une rangée inchangée garde son élément, donc le clavier et le clic en cours. */
+    /** Redessine la liste ; ce qui n'a pas changé garde son élément, donc le clavier et le clic en cours. */
     function render() {
       const had = inList(), mold = document.createElement("template");
       const next               = new Map();
@@ -314,10 +314,11 @@ function createDocxVersionsApi() {
       let at = tree.firstElementChild;
       for (const { el } of next.values()) if (el === at) at = at.nextElementSibling; else tree.insertBefore(el, at);
       drawn = next;
-      end.innerHTML = failed ? `<p>${esc(failed)}</p>`
+      const html = failed ? `<p>${esc(failed)}</p>`
         : !known ? '<p class="wait">Lecture des versions…</p>'
         : more ? `<button class="btn q" data-a="more">${many(more, "version plus ancienne", "versions plus anciennes")}</button>`
         : rows.length < 2 ? "<p>Les versions s’ajoutent ici à mesure que tu travailles. Rien ne s’efface.</p>" : "";
+      if (html !== endHtml) end.innerHTML = endHtml = html;
       settle();
       const input = tree.querySelector                  (".ver-n");
       if (input) { if (document.activeElement !== input) { input.focus({ preventScroll: true }); input.select(); } }

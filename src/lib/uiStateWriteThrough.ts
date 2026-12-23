@@ -12,11 +12,17 @@
 // (fonctions/listeners restaurés) pour les environnements de test.
 import { createUiStateFlusher } from "./uistate";
 
+/** Gardées autrefois, effacées au démarrage : d'ici, et de ui.json au premier
+ *  envoi. Le jeton d'administration de la passerelle iPhone donne la main sur
+ *  tous les appareils reliés : il ne se garde nulle part. */
+const RETIRED_KEYS = ["atelier-studio.remote-admin-token"];
+
 /** Surface minimale de Storage utilisée — injectable en test (le localStorage
  *  de jsdom est un Proxy qui transforme `setItem = fn` en item stocké). */
 export type StorageLike = {
   setItem: (k: string, v: string) => void;
   getItem: (k: string) => string | null;
+  removeItem?: (k: string) => void;
   key: (i: number) => string | null;
   readonly length: number;
 };
@@ -56,7 +62,7 @@ export function installUiStateWriteThrough(
   // injectés en test. `this` départage localStorage de sessionStorage.
   const target = (typeof Storage !== "undefined" && storage instanceof Storage
     ? (Storage.prototype as unknown)
-    : storage) as StorageLike & { removeItem?: (k: string) => void };
+    : storage) as StorageLike;
   const origSet = target.setItem; // non lié : restauré À L'IDENTIQUE au cleanup
   const origRemove = target.removeItem;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,6 +100,7 @@ export function installUiStateWriteThrough(
     };
   target.setItem = patchedSet;
   if (patchedRemove) target.removeItem = patchedRemove;
+  for (const key of RETIRED_KEYS) if (storage.getItem(key) !== null) storage.removeItem?.(key);
   // flush avant fermeture/masquage (keepalive survit à l'unload) : un pin
   // ajouté juste avant de quitter n'est plus perdu par le debounce de 500 ms.
   const onPageHide = () => void flushNow(true);

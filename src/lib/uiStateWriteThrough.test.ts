@@ -119,6 +119,31 @@ describe("installUiStateWriteThrough", () => {
     sessionStorage.clear();
   });
 
+  it("efface au démarrage le jeton d'administration gardé autrefois, ici et dans ui.json", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue({});
+    localStorage.clear();
+    localStorage.setItem("atelier-studio.remote-admin-token", "secret");
+    localStorage.setItem("atelier-studio.theme", "dark");
+    controller = installUiStateWriteThrough(fetchImpl as unknown as typeof fetch, localStorage);
+    expect(localStorage.getItem("atelier-studio.remote-admin-token")).toBeNull();
+
+    // l'envoi remplace ui.json en entier : le jeton en sort aussi
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({ "atelier-studio.theme": "dark" });
+    localStorage.clear();
+  });
+
+  it("sans ancien jeton, le démarrage n'écrit rien", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue({});
+    localStorage.clear();
+    localStorage.setItem("atelier-studio.theme", "dark");
+    controller = installUiStateWriteThrough(fetchImpl as unknown as typeof fetch, localStorage);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    localStorage.clear();
+  });
+
   it("garde une écriture sale sans sidecar puis l'envoie au premier flushNow", async () => {
     resetSidecarInfo();
     const fetchImpl = vi.fn().mockResolvedValue({});

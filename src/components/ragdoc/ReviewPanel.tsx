@@ -130,7 +130,10 @@ function Draft({ job, review, galleryUrl, page, onPage }: {
       <div className="rd-compare">
         {viewer && (
           <section className="rd-original" aria-label={s.original}>
-            <iframe data-atelier-role="ragdoc-pdf" title={s.original} src={viewer} />
+            {/* Le PDF vient d'ailleurs : sa page ne peut ni ouvrir de fenêtre, ni
+                changer de page l'app. `allow-same-origin` lui rend sa propre origine
+                (le serveur de la galerie), qui n'est jamais celle de l'app. */}
+            <iframe data-atelier-role="ragdoc-pdf" title={s.original} src={viewer} sandbox="allow-scripts allow-same-origin" />
           </section>
         )}
         <Extraction review={review} galleryUrl={galleryUrl} page={page} onPage={onPage} />
