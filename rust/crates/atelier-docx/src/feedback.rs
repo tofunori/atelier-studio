@@ -48,8 +48,6 @@ pub use bib::Reference;
 pub use edits::{Edit, edit_key, key_halves};
 pub use labels::{Label, read_labels};
 pub use round::{Closeness, Past, Sent, closeness, is_mine, same_person};
-#[doc(hidden)]
-pub use send::{probe, probe_works};
 pub use send::{Carried, Left, carry};
 pub use tex::{TexFile, TexText, TexToken, read_tex};
 

@@ -22,10 +22,7 @@ mod works;
 
 pub use plan::Left;
 
-use super::locate::Finder;
-use super::merge::Page;
 use super::tex::TexText;
-use super::word;
 use crate::model::DocModel;
 use crate::ops::Op;
 use crate::paste::RunIn;
@@ -33,7 +30,6 @@ use crate::review::{self, Decision};
 use crate::{Docx, Result, Signature, batch, err, math};
 use diff::{Change, Lead};
 use plan::{New, Plan, missed, plan};
-use std::fmt::Write as _;
 use std::ops::Range;
 
 /// Ce Word, remis au texte du .tex.
@@ -169,103 +165,4 @@ fn check(base: &DocModel, tracked: &Docx, clean: &DocModel) -> Result<()> {
         return err("le renvoi perdrait un commentaire : rien n'a été écrit");
     }
     Ok(())
-}
-
-#[doc(hidden)]
-pub fn probe_works(bib: &[super::Reference], edition: usize) -> Vec<(String, String)> {
-    let e = chicago::EDITIONS[edition];
-    let said = |runs: Vec<crate::paste::RunIn>| -> String { runs.iter().map(shown).collect::<String>() };
-    bib.iter().map(|r| (r.key.clone(), said(e.write(r, &r.year, false)))).collect()
-}
-
-#[doc(hidden)]
-pub fn probe(docx: &Docx, tex: &TexText, full: bool) -> Result<String> {
-    let mut docx = docx.clone();
-    review::decide_all(&mut docx, Decision::Accept, None)?;
-    let model = docx.model()?;
-    let french = word::is_french(tex.tokens.iter().map(|t| t.word.as_str()));
-    let doc = word::read(&model, french);
-    let page = Page::new(&doc, tex);
-    let blocks = blocks::blocks(&page);
-    let roles = pairs::roles(&model, &page, &blocks);
-    let found = pairs::pairs(&model, &page, &blocks, &roles);
-    let script = signs::Script::new(&model, &page);
-    let voice = voice::Voice::learn(&page, &script);
-    let mut differ = diff::Differ { page: &page, script: &script, voice: &voice, finder: Finder::new(&doc, tex) };
-    let mut out = String::new();
-    let said = |b: usize| -> String { page.said(blocks[b].atoms.clone()).trim().chars().take(70).collect() };
-    let text = |p: usize| -> String { model.paragraphs[p].text.trim().chars().take(70).collect() };
-    let _ = writeln!(out, "{} paragraphes, {} blocs, {} couples", roles.len(), blocks.len(), found.pairs.len());
-    let (mut gone, mut come, mut count, mut kept) = (0, 0, 0, 0);
-    for pair in &found.pairs {
-        if full {
-            let mark = if pair.paras.len() != 1 || pair.blocks.len() != 1 { "≠" } else { " " };
-            let _ = writeln!(out, "{mark} p{:?} {:?} ↔ b{:?} {:?} | {} | {}", pair.paras, roles[pair.paras.start], pair.blocks, blocks[pair.blocks.start].what, text(pair.paras.start), said(pair.blocks.start));
-        }
-        if matches!(roles[pair.paras.start], pairs::Role::Front | pairs::Role::Display) {
-            continue;
-        }
-        let (changes, doubts, _) = differ.changes(&blocks, pair);
-        count += changes.len();
-        let mut line = String::new();
-        let mut at = (pair.paras.start, 0);
-        let mut plain = |line: &mut String, to: (usize, usize), out: bool| {
-            while at < to {
-                let end = if at.0 == to.0 { to.1 } else { script.len(at.0) };
-                let text = script.raw(at.0, at.1..end);
-                if out { gone += text.chars().count() } else { kept += text.chars().count() }
-                line.push_str(&text);
-                at = if at.0 == to.0 { to } else { (at.0 + 1, 0) };
-                if at.0 <= to.0 && at.1 == 0 && at.0 > pair.paras.start && end != to.1 {
-                    line.push('¶');
-                }
-            }
-        };
-        for c in &changes {
-            plain(&mut line, c.from, false);
-            if c.from != c.to {
-                line.push_str("[-");
-                plain(&mut line, c.to, true);
-                line.push_str("-]");
-            }
-            let new: Vec<String> = c.new.iter().map(|runs| runs.iter().map(shown).collect::<String>()).collect();
-            let new = new.join("¶");
-            come += new.chars().count();
-            if !new.is_empty() {
-                let _ = write!(line, "[+{new}+]");
-            }
-        }
-        plain(&mut line, (pair.paras.end - 1, script.len(pair.paras.end - 1)), false);
-        if !changes.is_empty() {
-            let _ = writeln!(out, "p{:?} {line}", pair.paras);
-        }
-        for d in doubts {
-            let _ = writeln!(out, "   ? {} {}", d.kind, d.text);
-        }
-    }
-    let _ = writeln!(out, "{count} retouches, {gone} caractères en moins, {come} en plus, {kept} gardés");
-    for p in &found.gone {
-        let _ = writeln!(out, "- p{p} {:?} | {}", roles[*p], text(*p));
-    }
-    for p in &found.kept {
-        let _ = writeln!(out, "= p{p} {:?} | {}", roles[*p], text(*p));
-    }
-    for (b, after) in &found.fresh {
-        let _ = writeln!(out, "+ b{b:?} {:?} après {after:?} | {}", blocks[b.start].what, said(b.start));
-    }
-    let _ = writeln!(out, "tableaux perdus : {:?}", found.tables);
-    Ok(out)
-}
-
-fn shown(run: &crate::paste::RunIn) -> String {
-    if let Some(latex) = &run.latex {
-        return format!("${latex}$");
-    }
-    let mut text = run.text.clone();
-    for (on, open, close) in [(run.sup, "^{", "}"), (run.sub, "_{", "}"), (run.i, "/", "/"), (run.b, "*", "*"), (run.u, "~", "~")] {
-        if on {
-            text = format!("{open}{text}{close}");
-        }
-    }
-    text
 }
