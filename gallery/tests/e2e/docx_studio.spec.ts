@@ -24,6 +24,12 @@ const ZONES = path.join(path.dirname(FIXTURE), 'zones.docx');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGO4WR5uX7EVAAsuAxTa261lAAAAAElFTkSuQmCC', 'base64');
 
 const test = base.extend<{project: {root: string; url: string; doc: string}}>({
+  // Un signal du navigateur, pas une erreur du panneau : une mesure de plus
+  // attend l'image suivante. L'app l'ignore de même (src/lib/runtimeErrors.ts).
+  page: async ({page}, use) => {
+    await page.addInitScript(() => addEventListener('error', e => { if (!e.error && e.message.startsWith('ResizeObserver loop')) e.preventDefault(); }));
+    await use(page);
+  },
   project: async ({}, use) => {
     const root = await mkdtemp(path.join(tmpdir(), 'atelier-docx-'));
     await copyFile(FIXTURE, path.join(root, NAME));
