@@ -437,3 +437,127 @@ test('docx: l\'en-tête répété et le style du tableau se règlent depuis son 
   await page.keyboard.press('Escape');
   await expect.poll(() => picked(page)).toEqual([]);
 });
+
+// ------------------------------------------------------------ insérer
+/** La case « 4 colonnes, 3 lignes » de la grille d'insertion. */
+const size = (page: Page, cols: number, rows: number) => page.locator('.menu.show')
+  .getByRole('menuitem', {name: `${cols} colonne${cols > 1 ? 's' : ''}, ${rows} ligne${rows > 1 ? 's' : ''}`, exact: true});
+/** Où est chaque paragraphe à l'écran, au dixième de pixel, et le bord de chaque feuille. */
+const places = (page: Page) => page.evaluate(() => {
+  const at = (el: Element) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 10) / 10).join(' '); };
+  return [...Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p')).filter((p) => p.getClientRects().length).map((p) => `${p.dataset.idx} ${(p.textContent || '').slice(0, 12)} ${at(p)}`),
+    ...Array.from(document.querySelectorAll('#sheets .sheet')).map(at)];
+});
+/** Deux images de suite : la page a fini de se mettre en forme. */
+const settled = (page: Page) => page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done()))); }));
+
+test('docx: la grille d\'insertion dessine le tableau dans la page, et la rend telle quelle', async ({page, project}) => {
+  await open(page, project);
+  await select(page, 1, 10);
+  await settled(page);
+  const before = await places(page), ghost = page.locator('#paper table.d-ghost');
+  await page.click('#btnInsert');
+  await size(page, 4, 3).hover();
+  await expect(ghost.locator('td')).toHaveCount(12);
+  await expect(page.locator('.tb-ins b')).toHaveText('4 × 3');
+  await expect(page.locator('.tb-ins .on')).toHaveCount(12);
+  // Le paragraphe s'ouvre là où est le curseur ; ce qui est au-dessus n'a pas bougé.
+  expect((await seen(page)).slice(0, 3)).toEqual(['Mesures', 'Le tableau', '|']);
+  expect((await places(page))[0]).toBe(before[0]);
+  await size(page, 2, 5).hover();
+  await expect(ghost.locator('td')).toHaveCount(10);
+  // La souris quitte la grille : la page est celle d'avant, au pixel près, et le curseur aussi.
+  await page.locator('.menu.show').getByRole('menuitem', {name: 'Note de bas de page'}).hover();
+  await expect(ghost).toHaveCount(0);
+  await expect.poll(() => places(page)).toEqual(before);
+  expect(await caret(page)).toBe('1 « Le tableau »');
+  // Échap aussi ; et la frappe reprend où elle était.
+  await size(page, 3, 3).hover();
+  await expect(ghost).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(ghost).toHaveCount(0);
+  await expect.poll(() => places(page)).toEqual(before);
+  await page.keyboard.type(' clair');
+  await expect.poll(async () => (await seen(page))[1]).toBe('Le tableau clair donne l\'albédo de chaque bassin.');
+  await expect(page.locator('#paper table.d-t')).toHaveCount(2);
+});
+
+test('docx: le tableau posé est celui qu\'on a vu, où que soit le curseur', async ({page, project}) => {
+  test.setTimeout(90_000);
+  await open(page, project, false);
+  // Devant un paragraphe, dedans, après lui ; sur une ligne vide après un
+  // tableau, devant un autre ; collé à un tableau ; au bout du document.
+  for (const [idx, off, home] of [[0, 0, 0], [1, 10, 2], [1, -1, 2], [11, 0, 12], [12, 0, 12], [14, 0, 14], [23, 0, 24], [23, -1, 24]] as const) {
+    await select(page, idx, off);
+    await settled(page);
+    const before = await places(page);
+    await page.click('#btnInsert');
+    await size(page, 3, 2).hover();
+    await expect(page.locator('#paper table.d-ghost td')).toHaveCount(6);
+    await settled(page);
+    const shown = await places(page);
+    await size(page, 3, 2).click();
+    await expect(page.locator('#paper table.d-ghost')).toHaveCount(0);
+    await expect(page.locator('#paper table.d-t')).toHaveCount(3);
+    await settled(page);
+    expect(await places(page), `en ${idx}, ${off}`).toEqual(shown);
+    expect(await caret(page)).toBe(`${home} «  »`);
+    await page.keyboard.type('Site');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('Juin');
+    await expect.poll(async () => (await seen(page)).slice(home, home + 3)).toEqual(['|Site', '|Juin', '|']);
+    await expect(async () => {
+      await page.keyboard.press(`${MOD}+z`);
+      await page.waitForTimeout(120);
+      expect(await places(page)).toEqual(before);
+    }).toPass({timeout: 15_000});
+  }
+});
+
+test('docx: un tableau s\'insère au clavier, et la frappe qui suit y entre tout de suite', async ({page, project}) => {
+  await open(page, project);
+  await select(page, 12, -1);
+  await page.locator('#btnInsert').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.tb-ins b')).toHaveText('1 × 1');
+  for (const key of ['ArrowRight', 'ArrowRight', 'ArrowDown']) await page.keyboard.press(key);
+  await expect(page.locator('#paper table.d-ghost td')).toHaveCount(6);
+  await expect(page.locator('.tb-ins b')).toHaveText('3 × 2');
+  // Sous la grille, on la quitte ; on y revient.
+  await page.keyboard.press('End');
+  await expect(page.locator('#paper table.d-ghost')).toHaveCount(0);
+  await page.keyboard.press('Home');
+  await expect(page.locator('#paper table.d-ghost td')).toHaveCount(1);
+  await page.keyboard.press('ArrowRight');
+  // Sans attendre la base : ce qu'on tape est pour la première case.
+  await page.route('**/docx/op', async (r) => { await new Promise((d) => setTimeout(d, 400)); await r.continue(); });
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Sud');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Nord');
+  await expect.poll(async () => (await seen(page)).slice(13, 16)).toEqual(['|Sud', '|Nord', 'Stations']);
+  // En suivi, c'est un ajout d'un seul geste.
+  await expect(card(page, 'Tableau ajouté')).toHaveCount(1);
+  await card(page, 'Tableau ajouté').locator('[data-act="rejectAll"]').click();
+  await expect.poll(() => seen(page)).toEqual(ALL);
+});
+
+test('docx: dans une cellule, « Insérer » ne propose pas de tableau, et un refus rend la page', async ({page, project}) => {
+  await open(page, project, false);
+  await select(page, 6, 1);
+  await page.click('#btnInsert');
+  await expect(page.locator('.tb-ins')).toHaveCount(0);
+  await expect(page.locator('.menu.show').getByRole('menuitem', {name: /^Tableau/})).toBeDisabled();
+  await page.keyboard.press('Escape');
+  // Le serveur refuse : le projet s'efface, la page et le curseur reviennent.
+  await select(page, 1, 10);
+  await settled(page);
+  const before = await places(page);
+  await page.route('**/docx/op', (r) => r.fulfill({status: 500, contentType: 'application/json', body: '{"error":"disque plein"}'}));
+  await page.click('#btnInsert');
+  await size(page, 2, 2).click();
+  await expect(page.locator('#toast')).toContainText('disque plein');
+  await expect(page.locator('#paper table.d-ghost')).toHaveCount(0);
+  await expect.poll(() => places(page)).toEqual(before);
+  expect(await caret(page)).toBe('1 « Le tableau »');
+});

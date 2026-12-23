@@ -87,6 +87,7 @@
   };
   /** Forme d'un tableau : `Para.cell` en cite le rang, la rangée et la cellule. */
   type Table = import("./docx_tables").DocxTable;
+  type TableSize = import("./docx_table_ui").TableSize;
   type Note = { id: string; kind: string; number?: number; paragraphs: Para[]; tables?: Table[] };
   type HeaderFooter = { id: string; kind: string; which: string; paragraphs: Para[]; tables?: Table[] };
   /** `group` : meneur d'un geste fait de plusieurs suivis (figure déplacée :
@@ -106,6 +107,8 @@
     notes?: Note[]; headers?: HeaderFooter[]; page?: Page;
     /** Tableaux du corps, et styles de tableau que le document propose. */
     tables?: Table[]; table_styles?: { id: string; name: string }[];
+    /** Ce que serait un tableau neuf : largeur et retrait en points, allure de ses cellules et d'une ligne vide à côté. */
+    new_table?: { width: number; indent: number; cell: Look; line: Look };
     /** Ajouté ici : nombre de paragraphes du corps, en tête de `paragraphs`. */
     body?: number;
     /** Suivis signés du nom de l'utilisateur mais proposés par l'agent : numéro → « Claude ». */
@@ -158,7 +161,8 @@
   let chain: Promise<unknown> = Promise.resolve();
   let inflight = 0;
   let structBusy = false;
-  let backlog: (() => Promise<void>)[] = [];
+  /** Ce qu'on a fait pendant un geste en vol, dans l'ordre. */
+  let backlog: (() => void)[] = [];
   let focusKey = "";
   let composing: Pos | null = null;
   // Marge des commentaires à la demande (bouton « Commentaires », 2026-11-12).
@@ -1648,6 +1652,14 @@
     if (aim && performance.now() < aimUntil) place = aim;
     else place = own ? markLine(scroller.getBoundingClientRect().top) : gaze();
   }
+  /** À appeler avant de dessiner notre propre retouche, de `prev` à `next`.
+   *  Rien ne bouge de ce qui la précède ; mais si elle commence au-dessus de la
+   *  vue, des hauteurs y changent : la première ligne visible garde sa place. */
+  function holdFor(prev: Model, next: Model) {
+    const N = next.paragraphs, k = prev.paragraphs.findIndex((p, i) => p !== N[i] && !(N[i] && alike(p, N[i])));
+    const el = k >= 0 ? paraNode(k) : null;
+    if (el && (!awake(el) || el.getBoundingClientRect().top < scroller.getBoundingClientRect().top)) holdPlace(true);
+  }
   /** Hauteur que doit avoir le repère `w` à l'échelle `pt`. */
   const dueY = (w: Place, pt: number) => w.fix + (w.y - w.fix) * (pt / w.pt);
   /** `now`, le repère `w` relevé à nouveau : à un pixel près de sa hauteur,
@@ -2846,12 +2858,11 @@
     return { a, b };
   }
   const collapsed = (s: Sel) => s.a.idx === s.b.idx && s.a.off === s.b.off;
-  /** La sélection d'écran, dite dans les rangs de `next` : l'agent a pu
-   *  ajouter des paragraphes ou des mots avant elle. */
-  function selIn(next: Model): Sel | null {
-    const s = readSel();
-    if (!s || !model) return s;
-    const was = model.paragraphs;
+  /** La sélection d'écran, ou `s` dans `m`, dite dans les rangs de `next` :
+   *  l'agent a pu ajouter des paragraphes ou des mots avant elle. */
+  function selIn(next: Model, s = readSel(), m = model): Sel | null {
+    if (!s || !m) return s;
+    const was = m.paragraphs;
     const at = (pos: Pos): Pos => {
       const p = was[pos.idx];
       if (!p) return pos;
@@ -2920,9 +2931,10 @@
    *  ne bouge pas. Sinon c'est nous, et c'est ce qui précède la retouche. */
   function applyModel(next: Model, caret?: Sel | null | "keep", outside = false) {
     next = normalize(next);
-    const prev = model;
-    const sel = caret === "keep" ? selIn(next) : caret;
-    holdPlace(!outside);
+    const prev = model, plan = ghost;
+    const sel = caret === "keep" ? selIn(next, plan?.sel, plan?.base) : caret;
+    endGhost();
+    if (prev && !outside) holdFor(prev, next); else holdPlace(!outside);
     changeById();
     const bars = formatsBy;
     model = next;
@@ -2943,6 +2955,8 @@
     }
     triSync();
     if (!linesFrame) restorePlace();
+    // Rien à voir avec le tableau en projet : il se redessine sur le document à jour.
+    if (plan && !plan.done) { showGhost(plan.size); if (plan.sent) keepGhost(); }
   }
 
   /** État d'enregistrement dans le pied ; tout autre message passe en toast. */
@@ -3026,7 +3040,7 @@
       status("Enregistrement…");
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
-          const base = model!;
+          const base = real();
           try {
             const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked, op });
             const fresh = modelFromResponse(r, model)!;
@@ -3063,7 +3077,7 @@
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF: Record<string, string[]> = {
-    insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], split: ["at"],
+    insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], insert_table: ["at"], split: ["at"],
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
@@ -3245,10 +3259,11 @@
   }
   /** `p3` → `p4` (décalage d'un rang) ; autre forme inchangée. */
   const bumpId = (id: string, d: number) => id.replace(/p(\d+)$/, (_, n) => `p${Number(n) + d}`);
-  /** `m` avec ces paragraphes, dont la suite (dès `from`) a avancé de `d` :
-   *  les rangs que citent suivis et commentaires avancent avec elle. */
-  function withParas(m: Model, paragraphs: Para[], from: number, d: number, story: string): Model {
-    for (let k = from; k < paragraphs.length; k++) if ((paragraphs[k].story || "") === story) paragraphs[k] = movedPara(paragraphs[k], d);
+  /** `m` avec ces paragraphes, dont la suite (dès `from`) a avancé de `d`, et
+   *  ses tableaux de `tables` : les rangs que citent suivis et commentaires
+   *  avancent avec elle. */
+  function withParas(m: Model, paragraphs: Para[], from: number, d: number, story: string, tables = 0): Model {
+    for (let k = from; k < paragraphs.length; k++) if ((paragraphs[k].story || "") === story) paragraphs[k] = movedPara(paragraphs[k], d, tables);
     if (story) return { ...m, paragraphs };
     const move = <T extends { paragraph?: string }>(c: T): T => {
       const to = c.paragraph && movedRef(c.paragraph, { from: from - d, by: d });
@@ -3367,16 +3382,75 @@
   /** Dessine un état local : seuls les paragraphes qui ont changé. */
   function paint(next: Model) {
     const prev = model!;
-    // Un paragraphe qui commence au-dessus de la vue va changer de hauteur :
-    // la première ligne visible garde sa place.
-    const k = prev.paragraphs.findIndex((p, i) => p !== next.paragraphs[i]);
-    const el = k >= 0 ? paraNode(k) : null;
-    if (el && (!awake(el) || el.getBoundingClientRect().top < scroller.getBoundingClientRect().top)) holdPlace(true);
+    holdFor(prev, next);
     changeById();
     const bars = formatsBy;
     model = next;
     redraw(prev, bars);
     if (!linesFrame) restorePlace();
+  }
+
+  // ---- un tableau montré avant d'être posé
+  /** `m` avec un tableau vide là où la base le poserait (table_edit.rs) :
+   *  devant le paragraphe, après lui, ou entre ses deux moitiés. `null` : dans
+   *  une cellule ou une note, on n'en montre pas d'avance. */
+  function withTable(m: Model, { idx, off }: Pos, { rows, cols }: TableSize): { next: Model; first: number } | null {
+    const neu = m.new_table, p = m.paragraphs[idx];
+    if (!neu || !p || p.cell || p.story) return null;
+    const len = cp(p.text), inside = off > 0 && off < len;
+    if (inside) m = applySplit(m, { k: "split", idx: idx++, s: off, e: off, w: "", expect: p.text, tracked });
+    const P = m.paragraphs, before = inside || (len ? !off : !P[idx - 1]?.cell), at = before ? idx : idx + 1;
+    // Une ligne vide sépare deux tableaux, et finit le texte.
+    const gap = before ? !!P[at - 1]?.cell : at >= (m.body ?? P.length) || !!P[at].cell;
+    const first = at + Number(before && gap), end = first + rows * cols, t = P.reduce((n, q, k) => (k < at && q.cell ? Math.max(n, q.cell[0] + 1) : n), 0);
+    const paragraphs = P.slice(0, at), empty = { text: "", segments: [] };
+    for (let k = first; k < end; k++) paragraphs[k] = { ...empty, id: `p${k}`, cell: [t, Math.floor((k - first) / cols), (k - first) % cols], look: neu.cell };
+    if (gap) { const k = before ? at : end; paragraphs[k] = { ...empty, id: `p${k}`, look: neu.line }; }
+    const from = paragraphs.length, line = { size: 0.5 }, tables = (m.tables || []).slice();
+    tables.splice(t, 0, {
+      grid: Array(cols).fill(neu.width / cols), indent: neu.indent || undefined, looks: [{ top: line, right: line, bottom: line, left: line, pad: [0, 5.4, 0, 5.4] }],
+      rows: Array.from({ length: rows }, () => ({ cells: Array.from({ length: cols }, () => ({})) })),
+    });
+    return { next: { ...withParas(m, paragraphs.concat(P.slice(at)), from, from - at, "", 1), tables }, first };
+  }
+  /** Le tableau de la grille d'insertion, dans la page pendant qu'on en
+   *  choisit la taille : `model` le contient, `base` est le vrai document.
+   *  `sent` : choisi, il reste là jusqu'à ce que la base donne le vrai
+   *  (`done`), qui prend sa place trait pour trait. */
+  let ghost: { base: Model; sel: Sel; size: TableSize; first: number; sent?: boolean; done?: boolean } | null = null;
+  /** Le document tel que la base le connaît. */
+  const real = (): Model => ghost?.base || model!;
+  /** Montre un tableau de cette taille là où est le curseur. */
+  function showGhost(size: TableSize) {
+    const base = real(), sel = ghost ? ghost.sel : readSel();
+    const made = sel && !ghost?.sent && withTable(base, sel.b, size);
+    if (!made) return;
+    ghost = { base, sel, size, first: made.first };
+    document.body.classList.add("ghosting");
+    paint(made.next);
+    paraNode(made.first)?.closest("table")?.classList.add("d-ghost");
+  }
+  /** Le tableau en projet est choisi : le curseur est déjà dans sa première case. */
+  function keepGhost() {
+    if (!ghost) return;
+    ghost.sent = true;
+    document.body.classList.remove("ghosting");
+    setCaret({ idx: ghost.first, off: 0 });
+  }
+  /** Le tableau en projet n'en est plus un : le document qu'on va dessiner dit ce qu'il devient. */
+  function endGhost() {
+    if (!ghost) return;
+    ghost = null;
+    document.body.classList.remove("ghosting");
+    paper.querySelector("table.d-ghost")?.classList.remove("d-ghost");
+  }
+  /** Renonce au tableau en projet : la page et le curseur reviennent à ce qu'ils étaient. */
+  function dropGhost() {
+    if (!ghost) return;
+    const { base, sel } = ghost;
+    endGhost();
+    paint(base);
+    setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
   }
 
   /** Référence de paragraphes pour la base, dans l'état `m` : leur paraId
@@ -3748,7 +3822,7 @@
    *  paragraphes, revue…) : les gestes en attente partent d'abord, et les
    *  suivants attendent son résultat (les positions en dépendent). */
   function structural(fn: () => Promise<void>) {
-    if (structBusy) { backlog.push(fn); return; }
+    if (waits(() => structural(fn))) return;
     structBusy = true;
     (async () => {
       try {
@@ -3757,10 +3831,19 @@
         await chain;
       } finally {
         structBusy = false;
-        const next = backlog.shift();
-        if (next) structural(next);
+        replay();
       }
     })();
+  }
+  /** Vrai si un geste est en vol : `again` se jouera à sa fin. */
+  function waits(again: () => void): boolean {
+    if (structBusy) backlog.push(again);
+    return structBusy;
+  }
+  /** Ce qui attendait, comme si on venait de le faire, jusqu'au prochain geste. */
+  function replay() {
+    const next = !structBusy && backlog.shift();
+    if (next) try { next(); } finally { replay(); }
   }
 
   /** Met `text` (une fin de ligne : un paragraphe de plus), ou le collage
@@ -3841,9 +3924,9 @@
   }
 
   function deleteKey(kind: string) {
+    if (waits(() => deleteKey(kind))) return;
     const sel = readSel();
     if (!sel || !model) return;
-    if (structBusy) { backlog.push(async () => deleteKey(kind)); return; }
     if (TableUi.erase(sel, kind.endsWith("Backward") ? "back" : "clear")) return;
     if (!collapsed(sel)) { eraseSel(sel); return; }
     const { idx, off } = sel.a;
@@ -3895,9 +3978,9 @@
   }
 
   function enterKey() {
+    if (waits(enterKey)) return;
     const sel = writeSel();
     if (!sel || !model) return;
-    if (structBusy) { backlog.push(async () => enterKey()); return; }
     if (!collapsed(sel)) {
       structural(() => replaceSel(sel, "\n"));
       return;
@@ -3978,9 +4061,9 @@
    *  niveau d'un élément, depuis son début ou sur plusieurs à la fois (⇧, de
    *  partout) ; ailleurs, le caractère. */
   function tabKey(back: boolean) {
+    if (waits(() => tabKey(back))) return;
     const sel = readSel();
     if (!sel || !model) return;
-    if (structBusy) { backlog.push(async () => tabKey(back)); return; }
     if (model.paragraphs[sel.a.idx].cell) { tabCell(sel.a.idx, back ? -1 : 1); return; }
     const many = sel.a.idx !== sel.b.idx;
     const whole = sel.a.off === 0 && (many || sel.b.off === cp(virtualText(sel.a.idx)));
@@ -4010,14 +4093,13 @@
     if (t === "insertText" || t === "insertReplacementText") {
       const data = e.data ?? e.dataTransfer?.getData("text/plain") ?? "";
       if (!data) return;
-      if (structBusy) { backlog.push(async () => { typeText(data); }); return; }
+      if (waits(() => typeText(data))) return;
       if (t === "insertReplacementText") { replaceWord(e, data); return; }
       typeText(data);
     } else if (t === "insertParagraph") {
       enterKey();
     } else if (t === "insertLineBreak") {
-      if (structBusy) { backlog.push(async () => { typeText("\n"); }); return; }
-      typeText("\n");
+      if (!waits(() => typeText("\n"))) typeText("\n");
     } else if (t === "insertFromPaste" || t === "insertFromDrop" || t === "insertFromYank") {
       // Le collage passe d'ordinaire par l'événement `paste` (plus bas) ;
       // ici, ce qui reste (glisser, yank) avec sa mise en forme.
@@ -4083,8 +4165,7 @@
       if (view === "original") return;
       // ⌥Tab (Ctrl+Tab sous Linux) : le caractère, même dans un tableau ou une liste.
       if (!e.altKey && !e.ctrlKey) tabKey(e.shiftKey);
-      else if (structBusy) backlog.push(async () => typeText("\t"));
-      else typeText("\t");
+      else if (!waits(() => typeText("\t"))) typeText("\t");
     }
   });
 
@@ -4111,7 +4192,7 @@
     e.clipboardData?.setData("text/html", selectionHtml(sel));
     if (view === "original") return;
     const cut = () => { const now = readSel(); if (now && !TableUi.erase(now, "cut") && !collapsed(now)) eraseSel(now); };
-    if (structBusy) backlog.push(async () => cut()); else cut();
+    if (!waits(cut)) cut();
   });
   paper.addEventListener("paste", (e: ClipboardEvent) => {
     e.preventDefault();
@@ -4419,6 +4500,7 @@
   /** Ce que la barre lève pour un menu ouvert : son bouton, ou le couple qu'il forme avec l'action. */
   const anchor = (trigger: HTMLElement): HTMLElement => trigger.closest<HTMLElement>(".duo") || trigger;
   function closeMenu(refocus = false) {
+    if (!ghost?.sent) dropGhost();
     const m = openMenu, trigger = openTrigger, back = menuBack;
     openMenu = null;
     openTrigger = null;
@@ -4788,18 +4870,40 @@
       : [{ label: "Aucune image PNG, JPEG ou GIF dans le projet" }];
     showMenu(trigger, items);
   }
-  function insertMenu(trigger: HTMLElement) {
-    const sel = readSel();
-    const p = currentPara();
-    const off = !sel || view === "original";
-    showMenu(trigger, [
-      { label: "Note de bas de page", disabled: off || !!(p && p.story), run: insertNote },
+  /** Pose un tableau de cette taille ; le curseur va dans sa première case. */
+  function insertTable(size: TableSize) {
+    showGhost(size);
+    if (ghost) ghost.sent = true;
+    closeMenu();
+    paper.focus({ preventScroll: true });
+    keepGhost();
+    structural(async () => {
+      const at = (ghost?.sel || readSel())?.b;
+      const ok = at && await sendOp({ op: "insert_table", paragraph: refFor(real(), at.idx), at: at.off, ...size }, (m, r) => {
+        if (ghost) ghost.done = true;
+        return landed(m, r);
+      });
+      if (!ok) dropGhost();
+    });
+  }
+  /** Le menu « Insérer ». */
+  function insertItems(trigger: HTMLElement): Item[] {
+    const sel = readSel(), p = currentPara(), off = !sel || view === "original";
+    return [
+      off || p?.cell ? { label: "Tableau", disabled: true, html: `<span>Tableau</span>${p?.cell ? hint("déjà dans un tableau") : ""}` }
+        : { label: "Tableau", row: [], grid: "tb-ins", make: (row) => AtelierDocxTableUi.sizeGrid(row, (size) => {
+          if (!openMenu?.contains(row)) return;
+          if (size) showGhost(size); else dropGhost();
+        }, insertTable) },
+      { label: "", sep: true },
+      { label: "Note de bas de page", disabled: off || !!p?.story, run: insertNote },
       { label: "Figure du projet…", disabled: off, run: () => void figureMenu(trigger) },
       { label: "", sep: true },
       { label: "Citation Zotero…", html: `<span>Citation Zotero…</span>${hint("⇧⌘C")}`, disabled: off, run: () => openCite(null) },
       { label: "Bibliographie Zotero", disabled: off, run: () => void insertBibliography() },
-    ]);
+    ];
   }
+  const insertMenu = (trigger: HTMLElement) => showMenu(trigger, insertItems(trigger), false, 244);
   $("btnInsert").addEventListener("click", (e) => insertMenu(e.currentTarget as HTMLElement));
 
   type View = "revue" | "final" | "original";
@@ -8628,6 +8732,7 @@
   cardsEl.addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "a") draftSelSync(); });
   cardsEl.addEventListener("focusout", () => requestAnimationFrame(() => { if (!bubbleSelAt() && !bubbar.matches(":hover")) bubbar.classList.remove("show"); }));
   document.addEventListener("selectionchange", () => {
+    if (ghost && !ghost.sent) return;
     // Le curseur change de morceau : ses voisins se réveillent avant que les flèches y mènent.
     const on = chunkOf(getSelection()?.focusNode);
     if (on !== caretIn) { caretIn = on; if (on) wakeNear(); }

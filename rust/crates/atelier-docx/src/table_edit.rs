@@ -4,7 +4,7 @@
 
 use crate::edit::{END, fresh_para_ids, next_ids, target};
 use crate::erase::neighbour;
-use crate::layout::page_in;
+use crate::layout::{Look, Page, Styles, page_in};
 use crate::story::ranked;
 use crate::structure::{has_section, marker};
 use crate::table::{At, Landed, rework};
@@ -15,10 +15,42 @@ use crate::walk;
 use crate::xml::{self, is_w};
 use crate::{Docx, Result, Signature, err};
 use roxmltree::Node;
+use serde::Serialize;
 use std::ops::Range;
 
 /// Rangées d'un tableau qu'on crée, au plus.
 const MAX_ROWS: usize = 200;
+
+/// Ce que serait un tableau neuf : l'éditeur le dessine avant de le poser.
+#[derive(Serialize, Debug, Clone, PartialEq, Default)]
+pub struct NewTable {
+    /// Sa largeur, et son retrait depuis la marge du texte, en points.
+    pub width: f32,
+    pub indent: f32,
+    /// L'allure de ses cellules vides, puis d'une ligne vide à côté de lui.
+    pub cell: Look,
+    pub line: Look,
+}
+
+impl NewTable {
+    pub(crate) fn read(styles: &Styles, page: Option<&Page>, flush: bool) -> Self {
+        let line = styles.text();
+        let cell = Look { align: None, before: Some(0.0), after: Some(0.0), line: Some(1.0), line_exact: None, line_min: None, left: None, right: None, first: None, ..line.clone() };
+        NewTable { width: width(page, flush) as f32 / 20.0, indent: if flush { 0.0 } else { -PAD }, cell, line }
+    }
+}
+
+/// Marge gauche et droite des cellules, en points : celle que Word donne.
+const PAD: f32 = 5.4;
+
+/// Largeur d'un tableau neuf, en vingtièmes de point : celle du texte. Avant
+/// Word 2013, son bord déborde dans les marges (`flush` : non), pour que ses
+/// mots s'alignent sur ceux de la page.
+fn width(page: Option<&Page>, flush: bool) -> u32 {
+    let text = page.map_or(468.0, |p| p.width - p.left - p.right);
+    let out = if flush { 0.0 } else { 2.0 * PAD };
+    ((text + out) * 20.0).round() as u32
+}
 
 /// Un tableau de `rows` lignes et `cols` colonnes égales, sur la largeur du
 /// texte, à la position `at` du paragraphe : devant lui, après lui, ou entre
@@ -55,11 +87,7 @@ pub fn insert_table(docx: &mut Docx, paragraph: &str, at: usize, rows: usize, co
     let next = neighbour(p, true, &|_| false);
     let gap = if before { table(neighbour(p, false, &|_| false)) } else { !next.is_some_and(|n| is_w(n, "p")) };
 
-    let flush = crate::model::flush_tables(docx)?;
-    let text = page_in(&doc, &sheet.styles).map_or(468.0, |p| p.width - p.left - p.right);
-    // Avant Word 2013, le bord du tableau déborde dans la marge, pour que son
-    // texte s'aligne sur celui de la page.
-    let wide = (text * 20.0) as u32 + if flush { 0 } else { 216 };
+    let wide = width(page_in(&doc, &sheet.styles).as_ref(), crate::model::flush_tables(docx)?);
     let grid: Vec<u32> = (0..cols as u32).map(|c| wide * (c + 1) / cols as u32 - wide * c / cols as u32).collect();
     let mut draft = Draft::new(rows, grid, &cell_paragraph(&sheet.styles.text()));
     match sheet.tables.named("Table Grid") {

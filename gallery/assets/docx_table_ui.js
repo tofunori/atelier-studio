@@ -34,6 +34,7 @@
 
 /** Une cellule qu'on voit, et ses paragraphes. */
 
+
 /** Bords d'un groupe de cellules, et traits entre elles, au nom que le moteur leur donne. */
 
 
@@ -82,6 +83,35 @@ function createDocxTableUiApi() {
   const keyOf = (s          ) => `${s.a.idx}:${s.a.off} ${s.b.idx}:${s.b.off}`;
   /** « Colonne à droite », ou « 3 colonnes à droite ». */
   const many = (n        , one        ) => (n > 1 ? `${n} ${one.charAt(0).toLowerCase()}${one.slice(1).replace(/^\p{L}+/u, "$&s")}` : one);
+
+  // ---- la grille d'insertion
+  const MOST            = { rows: 6, cols: 10 };
+  /** Remplit une rangée de menu d'une grille où choisir la taille d'un
+   *  tableau. `show` : celle qu'on survole ou qu'on parcourt au clavier,
+   *  `null` quand on la quitte ; `pick` : celle qu'on choisit. */
+  function sizeGrid(row             , show                                  , pick                           ) {
+    const sizes = Array.from({ length: MOST.rows * MOST.cols }, (_, k)            => ({ rows: Math.floor(k / MOST.cols) + 1, cols: (k % MOST.cols) + 1 }));
+    const say = (n        , one        ) => `${n} ${one}${n > 1 ? "s" : ""}`;
+    row.innerHTML = `<div class="tb-h"><span>Tableau</span><b></b></div><div class="tb-g">${sizes
+      .map((s) => `<button class="mi mi-cell" role="menuitem" aria-label="${say(s.cols, "colonne")}, ${say(s.rows, "ligne")}"></button>`).join("")}</div>`;
+    const grid = row.querySelector             (".tb-g") , cells = Array.from(grid.children);
+    const sizeAt = (t                    )                   => sizes[cells.indexOf((t                  )?.closest?.(".mi-cell")           )] || null;
+    let at                   = null, frame = 0;
+    // La page se redessine une fois par image, sur la dernière case vue.
+    const to = (size                  ) => {
+      if (size === at) return;
+      at = size;
+      row.querySelector("b") .textContent = size ? `${size.cols} × ${size.rows}` : "";
+      cells.forEach((c, k) => c.classList.toggle("on", !!size && sizes[k].rows <= size.rows && sizes[k].cols <= size.cols));
+      frame ||= requestAnimationFrame(() => { frame = 0; show(at); });
+    };
+    grid.addEventListener("mousedown", (e) => e.preventDefault());
+    grid.addEventListener("pointerover", (e) => to(sizeAt(e.target) || at));
+    grid.addEventListener("pointerleave", () => to(sizeAt(document.activeElement)));
+    grid.addEventListener("focusin", (e) => to(sizeAt(e.target)));
+    grid.addEventListener("focusout", (e) => { if (!grid.contains(e.relatedTarget               )) to(null); });
+    grid.addEventListener("click", (e) => { const size = sizeAt(e.target); if (size) pick(size); });
+  }
 
   // ---- les cellules et leurs paragraphes
 
@@ -649,5 +679,5 @@ function createDocxTableUiApi() {
     return { pickOf, choose, seen, paint, refresh, box, paras, first, text, html, erase, items };
   }
 
-  return { mount, cellSpans, linesOf, presetOf, styleLabel, many };
+  return { mount, sizeGrid, cellSpans, linesOf, presetOf, styleLabel, many };
 }

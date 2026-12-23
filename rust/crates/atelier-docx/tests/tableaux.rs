@@ -5,6 +5,7 @@
 mod common;
 
 use atelier_docx::Docx;
+use atelier_docx::layout::Look;
 use atelier_docx::ops::{Op, apply};
 use atelier_docx::review::{Decision, decide_group};
 use atelier_docx::table_style::Edge;
@@ -135,6 +136,9 @@ fn le_bord_d_un_tableau_neuf_tombe_ou_word_le_pose() {
     // sur celui de la page, et le tableau déborde de 5,4 pt de chaque côté.
     for (mode, wide, indent) in [(15, 468.0, 0.0), (14, 478.8, -5.4)] {
         let mut d = with_body_and(&[para("Avant."), para("")], &[("word/settings.xml", &settings(mode))]);
+        // Le panneau le montre avant de le poser : il en sait la largeur et le retrait.
+        let told = d.model().unwrap().new_table;
+        assert!((told.width - wide).abs() < 0.01 && (told.indent - indent).abs() < 0.01, "mode {mode} : {told:?}");
         go(&mut d, json!({"op": "insert_table", "paragraph": "p1", "at": 0, "rows": 1, "cols": 4}));
         let t = &d.model().unwrap().tables[0];
         assert!((t.grid.iter().sum::<f32>() - wide).abs() < 0.01 && (t.indent - indent).abs() < 0.01, "mode {mode} : {t:?}");
@@ -196,10 +200,15 @@ fn en_suivi_un_tableau_neuf_est_un_seul_geste() {
 fn les_cellules_neuves_sont_serrees_meme_dans_un_texte_double_interligne() {
     let styles = r#"<?xml version="1.0"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="160" w:line="480" w:lineRule="auto"/><w:ind w:firstLine="360"/><w:jc w:val="both"/></w:pPr></w:style><w:style w:type="table" w:default="1" w:styleId="TableauNormal"><w:name w:val="Normal Table"/></w:style><w:style w:type="table" w:styleId="Grilledutableau"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders></w:tblPr></w:style></w:styles>"#;
     let mut d = with_body_and(&[para("Avant."), para("")], &[("word/styles.xml", styles)]);
+    let told = d.model().unwrap().new_table;
     go(&mut d, json!({"op": "insert_table", "paragraph": "p1", "at": 0, "rows": 1, "cols": 2}));
     let m = d.model().unwrap();
     let look = &m.paragraphs[1].look;
     assert_eq!((look.after, look.line, look.first, look.align.as_deref()), (Some(0.0), Some(1.0), Some(0.0), Some("left")));
+    // Le panneau la dessine d'avance à la même allure, et la ligne vide d'à côté comme le texte.
+    let drawn = |l: &Look| ([l.before, l.after, l.left, l.right, l.first].map(|v| v.unwrap_or(0.0)), l.line.unwrap_or(1.0), l.line_exact, l.size, l.font.clone(), l.align.clone().unwrap_or("left".into()));
+    assert_eq!(drawn(&told.cell), drawn(look));
+    assert_eq!(told.line, m.paragraphs[0].look);
     // La grille vient du style de Word, pas de traits posés à la main.
     let x = d.part("word/document.xml").unwrap().unwrap();
     assert!(x.contains(r#"<w:tblStyle w:val="Grilledutableau"/>"#) && !x.contains("<w:tblBorders>"), "{x}");

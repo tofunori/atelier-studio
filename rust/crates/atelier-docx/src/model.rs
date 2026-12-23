@@ -7,7 +7,7 @@ use crate::format::StyleInfo;
 use crate::layout::{Look, Page, Styles};
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
-use crate::table_edit::{self, TableLook};
+use crate::table_edit::{self, NewTable, TableLook};
 use crate::table_move::MOVED;
 use crate::table_style::TableStyles;
 use crate::tables::{self, Table};
@@ -30,6 +30,7 @@ pub struct DocModel {
     /// Styles de tableau à proposer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub table_styles: Vec<TableLook>,
+    pub new_table: NewTable,
     /// Notes de bas de page et de fin, dans l'ordre de leurs appels.
     pub notes: Vec<Note>,
     /// En-têtes et pieds de page.
@@ -736,6 +737,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
 
     Ok(DocModel {
         revision: docx.revision(),
+        new_table: NewTable::read(&sheet.styles, page.as_ref(), flush),
         page,
         paragraphs,
         tables,
