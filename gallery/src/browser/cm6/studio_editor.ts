@@ -1031,6 +1031,9 @@ export function createStudioEditor(parent, opts) {
     view.dispatch({effects: updateGutters.of(updates)});
   });
 
+  let gatheredMarks: StateEffect<unknown>[] | null = null;
+  const applyMark = (effect: StateEffect<unknown>) => { if (gatheredMarks) gatheredMarks.push(effect); else view.dispatch({effects: effect}); };
+
   const reviewPassages = () => passagesOf(view.state).map((chunk) => {
     const offset = Math.min(chunk.fromB, doc().length);
     return {pos: toPos(offset), ch: offset};
@@ -1148,15 +1151,27 @@ export function createStudioEditor(parent, opts) {
       if (top != null) view.scrollDOM.scrollTop = top;
     },
     // --- decorations ---
+    /** Poser et retirer cent marques d'un geste : l'écran se met à jour une
+     *  fois. Une par une, cent vingt notes le figeaient plus d'une seconde. */
+    marksTogether: (work) => {
+      if (gatheredMarks) return work();
+      const effects = gatheredMarks = [];
+      try { return work(); } finally {
+        gatheredMarks = null;
+        if (effects.length) view.dispatch({effects});
+      }
+    },
     markText: (from, to, spec) => {
-      const id = ++markId;
-      view.dispatch({effects: addMark.of({id, from: toOffset(from), to: toOffset(to), spec: {class: spec.className, attributes: spec.attributes}})});
+      const id = ++markId, start = toOffset(from), end = toOffset(to);
+      // Refusée ici : dans un lot, elle emporterait toutes les autres.
+      if (start >= end) throw new RangeError("Marque sans texte");
+      applyMark(addMark.of({id, from: start, to: end, spec: {class: spec.className, attributes: spec.attributes}}));
       let cleared = false;
       return {
         clear: () => {
           if (cleared) return;
           cleared = true;
-          view.dispatch({effects: clearMark.of(id)});
+          applyMark(clearMark.of(id));
         },
         find: () => {
           if (cleared) return undefined;
@@ -1172,14 +1187,13 @@ export function createStudioEditor(parent, opts) {
     },
     setBookmark: (pos, spec) => {
       const id = ++markId;
-      view.dispatch({effects: addMark.of({id, from: toOffset(pos), to: toOffset(pos), spec,
-        widget: spec.widget})});
+      applyMark(addMark.of({id, from: toOffset(pos), to: toOffset(pos), spec, widget: spec.widget}));
       let cleared = false;
       return {
         clear: () => {
           if (cleared) return;
           cleared = true;
-          view.dispatch({effects: clearMark.of(id)});
+          applyMark(clearMark.of(id));
         },
         find: () => {
           if (cleared) return undefined;

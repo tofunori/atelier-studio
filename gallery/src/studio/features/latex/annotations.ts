@@ -169,6 +169,8 @@ function escapeHtml(value: string): string {
   })[character] || character);
 }
 
+const samePlace = (a: StudioPosition, b: StudioPosition): boolean => a.line === b.line && a.ch === b.ch;
+
 export function findAnnotationRange(
   documentText: string,
   annotation: Pick<LatexAnnotation, "text" | "from">,
@@ -178,42 +180,18 @@ export function findAnnotationRange(
   if (!target.trim()) return null;
   let near = 0;
   try { near = editor.indexFromPos(annotation.from); } catch { /* stale position */ }
-  const candidates: Array<[number, number]> = [];
-  let index = documentText.indexOf(target);
-  while (index >= 0 && candidates.length < 50) {
-    candidates.push([index, index + target.length]);
-    index = documentText.indexOf(target, index + 1);
-  }
-  if (!candidates.length) {
-    const map: number[] = [];
-    let normalized = "";
-    for (let sourceIndex = 0; sourceIndex < documentText.length; sourceIndex += 1) {
-      const character = documentText[sourceIndex] || "";
-      if (/\s/.test(character)) {
-        if (normalized && normalized.at(-1) !== " ") {
-          normalized += " ";
-          map.push(sourceIndex);
-        }
-      } else {
-        normalized += character;
-        map.push(sourceIndex);
-      }
-    }
-    const normalizedTarget = target.replace(/\s+/g, " ").trim();
-    if (normalizedTarget) {
-      let normalizedIndex = normalized.indexOf(normalizedTarget);
-      while (normalizedIndex >= 0 && candidates.length < 50) {
-        const from = map[normalizedIndex];
-        const finalSourceIndex = map[normalizedIndex + normalizedTarget.length - 1];
-        if (from !== undefined && finalSourceIndex !== undefined) candidates.push([from, finalSourceIndex + 1]);
-        normalizedIndex = normalized.indexOf(normalizedTarget, normalizedIndex + 1);
-      }
+  // La plus proche de sa place : un mot fréquent revient des centaines de fois avant elle.
+  const before = documentText.lastIndexOf(target, near), after = documentText.indexOf(target, near);
+  const start = after < 0 || (before >= 0 && near - before <= after - near) ? before : after;
+  let found = start < 0 ? null : {from: start, to: start + target.length};
+  if (!found) {
+    // Un paragraphe recoupé n'a plus les mêmes blancs.
+    const words = target.trim().split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    for (const {index, 0: text} of documentText.matchAll(new RegExp(words.join("\\s+"), "g"))) {
+      if (!found || Math.abs(index! - near) < Math.abs(found.from - near)) found = {from: index!, to: index! + text.length};
     }
   }
-  if (!candidates.length) return null;
-  candidates.sort((left, right) => Math.abs(left[0] - near) - Math.abs(right[0] - near));
-  const best = candidates[0];
-  return best ? {from: editor.posFromIndex(best[0]), to: editor.posFromIndex(best[1])} : null;
+  return found && {from: editor.posFromIndex(found.from), to: editor.posFromIndex(found.to)};
 }
 
 export function createLatexAnnotationsController(
@@ -350,37 +328,47 @@ export function createLatexAnnotationsController(
     delete numberRoots[id];
     delete shownNumber[id];
   };
+  const together = (activeEditor: AnnotationEditor, work: () => void): void => {
+    if (activeEditor.marksTogether) activeEditor.marksTogether(work); else work();
+  };
   const anchorAll = (): void => {
     const activeEditor = editor();
     if (!activeEditor) return;
     const documentText = activeEditor.getValue();
     let changed = false;
     renumber();
-    for (const annotation of all) {
-      clearMark(annotation.id);
-      if (annotation.loose) continue;
-      let exact = false;
-      try { exact = activeEditor.getRange(annotation.from, annotation.to) === annotation.text; } catch { /* stale */ }
-      if (!exact) {
-        const range = findAnnotationRange(documentText, annotation, activeEditor);
+    together(activeEditor, () => {
+      for (const annotation of all) {
+        // Sa marque a suivi le texte : elle seule sait où est passé ce mot-là,
+        // quand il revient dix fois et que l'agent a écrit au-dessus.
+        const followed = marks[annotation.id]?.find();
+        clearMark(annotation.id);
+        if (annotation.loose) continue;
+        let range = [followed, annotation].find((one) => {
+          try { return one && activeEditor.getRange(one.from, one.to) === annotation.text; } catch { return false; /* stale */ }
+        });
+        range ??= findAnnotationRange(documentText, {text: annotation.text, from: (followed ?? annotation).from}, activeEditor) ?? undefined;
         if (!range) continue;
-        annotation.from = {...range.from};
-        annotation.to = {...range.to};
-        changed = true;
+        if (range !== annotation && !(samePlace(range.from, annotation.from) && samePlace(range.to, annotation.to))) {
+          annotation.from = {...range.from};
+          annotation.to = {...range.to};
+          changed = true;
+        }
+        mark(annotation);
       }
-      mark(annotation);
-    }
+    });
     if (changed) save();
   };
   const syncFromMarks = (): void => {
     const activeEditor = editor();
     if (!activeEditor) return;
+    const documentText = activeEditor.getValue();
     let changed = false;
     for (const annotation of all) {
       if (annotation.loose) continue;
       const range = marks[annotation.id]?.find();
       if (!range) {
-        const anchored = findAnnotationRange(activeEditor.getValue(), annotation, activeEditor);
+        const anchored = findAnnotationRange(documentText, annotation, activeEditor);
         if (anchored) {
           annotation.from = {...anchored.from};
           annotation.to = {...anchored.to};
@@ -390,8 +378,7 @@ export function createLatexAnnotationsController(
         continue;
       }
       const text = activeEditor.getRange(range.from, range.to);
-      if (text.trim() && (text !== annotation.text || range.from.line !== annotation.from.line
-        || range.from.ch !== annotation.from.ch || range.to.ch !== annotation.to.ch)) {
+      if (text.trim() && (text !== annotation.text || !samePlace(range.from, annotation.from) || !samePlace(range.to, annotation.to))) {
         annotation.text = text;
         annotation.from = {...range.from};
         annotation.to = {...range.to};
@@ -1759,7 +1746,8 @@ export function createLatexAnnotationsController(
       // posé ici avant la fin du chargement : gardé, il partira à la
       // prochaine écriture (jamais jeté, jamais à la place du stock)
       const localOnly = all.filter((annotation) => !serverIds.has(String(annotation.id)) && !knownIds.has(String(annotation.id)));
-      for (const annotation of all) clearMark(annotation.id);
+      const shown = editor(), previous = all, clear = (): void => previous.forEach(({id}) => clearMark(id));
+      if (shown) together(shown, clear); else clear();
       all = [...server, ...localOnly];
       // Les notes de l'agent arrivent sans numéro : le suivant, une fois pour toutes.
       for (const annotation of all) if ((isAgentNote(annotation) || isReviewerNote(annotation)) && !annotation.number) annotation.number = nextNumber();

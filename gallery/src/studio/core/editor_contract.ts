@@ -95,6 +95,8 @@ export interface StudioEditor {
   indexFromPos(position: StudioPosition): number;
   markText(from: StudioPosition, to: StudioPosition, options?: Record<string, unknown>): StudioTextMarker;
   setBookmark(position: StudioPosition, options?: Record<string, unknown>): StudioBookmark;
+  /** Marques posées et retirées pendant `work` : une seule mise à jour de l'écran. */
+  marksTogether?<T>(work: () => T): T;
   operation<T>(callback: () => T): T;
   scrollIntoView(target: StudioPosition | StudioRange, margin?: number): void;
   scrollTo(left: number | null, top: number | null): void;
