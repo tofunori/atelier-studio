@@ -459,7 +459,7 @@ export interface ReviewComment {
   edit?: {status?: string; before?: string; after?: string; ready?: boolean} | null;
 }
 
-const clip = (text: string | undefined, max: number): string => {
+export const clip = (text: string | undefined, max: number): string => {
   const flat = (text || "").replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
@@ -533,6 +533,37 @@ export interface ReviewRound {
   sent?: {name?: string; at?: string; exact?: boolean; chosen?: boolean} | null;
 }
 
+/** Ce que le Word renvoyé ne dit pas encore comme le .tex. */
+export interface SentLeft {
+  /** Pourquoi : `LEFT` (reviewer_send.ts). */
+  why: string;
+  file: string | null;
+  /** Base 1. */
+  line: number | null;
+  text: string;
+}
+
+/** Le dernier Word renvoyé (`POST /review/send`). */
+export interface ReviewSent {
+  /** Quand (ms). */
+  at: number;
+  name: string;
+  /** Où il est ; `null` : plus à sa place. */
+  path: string | null;
+  /** Écrit avec les changements en suivi. */
+  tracked: boolean;
+  /** Le relecteur de la ronde qu'il suit ; `null` : aucun retour avant lui. */
+  to: string | null;
+  /** Le Word dont il est parti, et ce qui en a changé. */
+  from: {name: string};
+  counts: {changed: number; added: number; removed: number; listed: number; unlisted: number};
+  /** Commentaires que ce Word de départ n'avait pas. */
+  absent: Array<{reviewer: string; comments: number}>;
+  left: SentLeft[];
+  /** Les numéros des figures et des équations datent d'avant le texte. */
+  numbers: "old" | null;
+}
+
 /** Ce que l'import a trouvé (`POST /review/import`, `/review/compare`). */
 export interface ImportReport {
   reviewer: string;
@@ -577,6 +608,7 @@ export interface ReviewStatusNote {
 
 export interface ReviewStatus {
   rounds: ReviewRound[];
+  sent?: ReviewSent | null;
   /** Toutes ses notes, dans l'ordre du document. */
   notes: ReviewStatusNote[];
   /** La ronde en cours, commentaires seulement ; `edits` compte ses retouches
@@ -593,7 +625,7 @@ export function shortDate(iso: string | undefined): string {
   return `${date.getDate()} ${MONTHS[date.getMonth()]}`;
 }
 
-const plural = (n: number, one: string, many = one + "s"): string => `${n} ${n > 1 ? many : one}`;
+export const plural = (n: number, one: string, many = one + "s"): string => `${n} ${n > 1 ? many : one}`;
 
 export interface ComparedAction {
   /** « C'est bien elle », ou en choisir une autre sur le disque. */

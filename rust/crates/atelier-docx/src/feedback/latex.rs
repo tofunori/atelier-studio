@@ -7,21 +7,13 @@
 //! pourquoi ([`Why`]) : l'auteur tranchera.
 
 use super::Why;
+use super::bib::Reference;
 use super::edits::fold;
 use super::tex::{Atom, Kind, TexText};
 use super::word::{Unit, exact, text_of, units_in};
 use crate::math;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-
-/// Un ouvrage de la bibliographie du projet.
-#[derive(Debug, Clone, Default)]
-pub struct Reference {
-    pub key: String,
-    /// Noms de famille de ses auteurs, dans l'ordre.
-    pub families: Vec<String>,
-    pub year: String,
-}
 
 // ---------------------------------------------------------------------------
 // Citations écrites en clair
@@ -44,11 +36,25 @@ impl Item {
         format!("{}{} {}", self.names.join("+"), if self.many { "+" } else { "" }, self.year)
     }
 
+    /// Ses noms et son année, tels qu'ils sont écrits ; vrai si une virgule les
+    /// sépare.
+    pub fn parts(&self) -> (&str, bool, &str) {
+        // « Warren 1982, 2013 » : les noms finissent à la première année.
+        let first = self.text.char_indices().map(|x| x.0).find(|&k| self.text.get(k..k + 4).is_some_and(is_year));
+        let names = self.text[..first.unwrap_or(self.text.len())].trim_end();
+        (names.trim_end_matches(','), names.ends_with(','), &self.year)
+    }
+
     /// Cette référence de la bibliographie est-elle celle qu'il cite ?
     fn is(&self, r: &Reference) -> bool {
         let families: Vec<String> = r.families.iter().map(|f| fold(f)).collect();
         let named = self.names.len() <= families.len() && self.names.iter().zip(&families).all(|(a, b)| a == b);
         named && r.year.get(..4) == self.year.get(..4)
+    }
+
+    /// Autant d'auteurs : « Ren » seul, « Ren and Wang », « Ren et al. ».
+    fn counts(&self, r: &Reference) -> bool {
+        if self.many { r.families.len() > 2 } else { r.families.len() == self.names.len() }
     }
 
     /// Cette clé porte-t-elle son nom (« ren2021 », « Ren_etal_2021 ») ?
@@ -74,7 +80,7 @@ pub(super) struct Run {
     pub form: Form,
     pub items: Vec<Item>,
     /// « e.g., » devant la première.
-    prefix: String,
+    pub prefix: String,
 }
 
 const PARTICLES: [&str; 18] = ["van", "von", "der", "den", "de", "del", "della", "di", "da", "du", "des", "dos", "la", "le", "ten", "ter", "zu", "af"];
@@ -356,7 +362,8 @@ struct Class {
     /// « fig » pour « Figs. 2a and 3 » (vu du 3), « s-fig » pour
     /// « Supplementary Fig. 4 ».
     name: String,
-    /// Signe où commence ce mot.
+    /// Le mot, et le signe où commence ce qui l'annonce (« Supplementary »).
+    word: usize,
     from: usize,
     /// Rien ne permet d'y voir un nombre ordinaire : il suit le mot, ou le mot
     /// en annonce plusieurs.
@@ -389,7 +396,7 @@ fn class_of(units: &[Unit], at: usize) -> Option<Class> {
                 _ => None,
             });
             let from = before.filter(|_| kind.is_some()).unwrap_or(k);
-            return Some(Class { name: format!("{}{class}", kind.unwrap_or("")), from, sure: next || word.ends_with('s') });
+            return Some(Class { name: format!("{}{class}", kind.unwrap_or("")), word: k, from, sure: next || word.ends_with('s') });
         }
         let digits = is_number(&word);
         next &= !digits;
@@ -456,8 +463,21 @@ fn pointer_at(units: &[Unit], at: usize) -> Option<Pointer> {
     (class.sure || panel).then_some(Pointer { number, to: (class.name, name), from: class.from })
 }
 
+/// Commandes qui impriment aussi le mot : « Fig. 3 ».
+pub(super) fn is_worded(source: &str) -> bool {
+    matches!(command_name(source), "cref" | "Cref" | "autoref")
+}
+
+/// Le signe où commence ce mot, si le numéro écrit en `at` le suit : juste
+/// derrière, ou dans une liste si la commande en désigne plusieurs.
+pub(super) fn worded(units: &[Unit], at: usize, source: &str) -> Option<usize> {
+    let many = label_in(source).filter(|_| is_worded(source))?.contains(',');
+    let word = class_of(units, at)?.word;
+    (units[word..at].iter().any(|u| is_number(&u.text)) == many).then_some(word)
+}
+
 /// « \ref{fig:map} » → « fig:map ».
-fn label_in(source: &str) -> Option<&str> {
+pub(super) fn label_in(source: &str) -> Option<&str> {
     source.split_once('{')?.1.split_once('}').map(|(label, _)| label)
 }
 
@@ -524,7 +544,7 @@ impl Known {
             let count = |(free, held): &mut (usize, usize)| if hard { *held += 1 } else { *free += 1 };
             match w[2].kind {
                 Kind::Cite if tex.source(&w[2]).starts_with(paren) => count(&mut cites),
-                Kind::Ref => count(&mut refs),
+                Kind::Ref if w[2].shown.is_empty() && !is_worded(tex.source(&w[2])) => count(&mut refs),
                 Kind::Word if hard && is_number(&w[0].shown) => {
                     tied.insert(w[2].shown.clone());
                 }
@@ -567,6 +587,10 @@ impl Known {
 
     /// Ces signes de Word répondent à ce renvoi du .tex.
     pub fn learn_ref(&mut self, units: &[Unit], at: Range<usize>, source: &str) {
+        // « \cref{fig:map,fig:dose} » : lequel des deux ?
+        if label_in(source).is_some_and(|l| l.contains(',')) {
+            return;
+        }
         let number: String = units[at.clone()].iter().map(|u| u.text.as_str()).collect();
         let Some(class) = class_of(units, at.start) else { return };
         let source = closed(source);
@@ -580,7 +604,24 @@ impl Known {
 
     /// Cet ouvrage est-il celui que désigne cette clé ?
     pub fn agrees(&self, item: &Item, key: &str) -> bool {
-        self.cites.get(&item.sign()).is_some_and(|k| k == key) || self.bib.iter().any(|r| r.key == key && item.is(r)) || item.names_key(key)
+        let Some(r) = self.bib.iter().find(|r| r.key == key && !r.families.is_empty() && r.year.len() >= 4) else {
+            return self.cites.get(&item.sign()).is_some_and(|k| k == key) || item.names_key(key);
+        };
+        // Un nom que la bibliographie écrit autrement (« WMO ») : la clé le
+        // porte. « Ren 2021 » n'est pas « Ren et al. 2021 » s'il y a les deux.
+        let better = || !item.counts(r) && self.bib.iter().any(|o| item.is(o) && item.counts(o));
+        r.year.get(..4) == item.year.get(..4) && (item.is(r) || item.names_key(key)) && !better()
+    }
+
+    /// Ce qu'imprime cette commande de citation.
+    pub fn form(&self, command: &str) -> Form {
+        match command.trim_end_matches('*') {
+            "citet" | "Citet" | "textcite" | "Textcite" => Form::Narrative,
+            "citealp" | "citealt" | "Citealp" | "Citealt" => Form::Bare,
+            "cite" if self.paren == "\\citep" => Form::Narrative,
+            "cite" => Form::Bare,
+            _ => Form::Paren,
+        }
     }
 
     fn key_of(&self, item: &Item) -> Option<String> {
@@ -595,8 +636,7 @@ impl Known {
         };
         let mut hits: Vec<&Reference> = self.bib.iter().filter(|r| item.is(r)).collect();
         if hits.len() > 1 {
-            // « Ren » seul, « Ren and Wang », « Ren et al. » : le compte y est.
-            hits.retain(|r| if item.many { r.families.len() > 2 } else { r.families.len() == item.names.len() });
+            hits.retain(|r| item.counts(r));
         }
         if let Some(key) = one(hits.iter().map(|r| &r.key).collect()) {
             return Some(key);
@@ -714,7 +754,8 @@ pub(super) fn said_of<'a>(atoms: impl IntoIterator<Item = &'a Atom>, source: imp
             Kind::Word | Kind::Mark | Kind::Math => out.push_str(&exact(a.kind, &a.shown)),
             Kind::Space => out.push(' '),
             Kind::Cite => out.push_str(&said_cite(&a.shown)),
-            Kind::Ref => out.push_str(&said_ref(source(a))),
+            Kind::Ref if a.shown.is_empty() => out.push_str(&said_ref(source(a))),
+            Kind::Ref => out.push_str(&exact(a.kind, &a.shown)),
             _ => {}
         }
     }
@@ -870,7 +911,9 @@ pub(super) fn render(units: &[Unit], range: Range<usize>, known: &Known, in_math
             i = run.units.end;
             continue;
         }
-        if let Some(found) = reference(i) {
+        // « \cref{fig:map} » écrit lui-même le mot qui annonce son numéro.
+        let named = || (i + 1..range.end.min(i + 5)).find_map(|k| reference(k).filter(|r| matches!(r, Ok((source, _)) if worded(units, k, source) == Some(i))));
+        if let Some(found) = reference(i).or_else(named) {
             let (source, end) = found?;
             w.text(source);
             w.said.push_str(&said_ref(source));
@@ -982,7 +1025,7 @@ mod tests {
     }
 
     fn work(key: &str, families: &[&str], year: &str) -> Reference {
-        Reference { key: key.into(), families: families.iter().map(|f| f.to_string()).collect(), year: year.into() }
+        Reference { key: key.into(), families: families.iter().map(|f| f.to_string()).collect(), year: year.into(), ..Reference::default() }
     }
 
     fn with_bib(tex: &str, bib: Vec<Reference>) -> Known {
@@ -1099,6 +1142,18 @@ mod tests {
         // Des nombres qui ne sont pas des renvois.
         assert_eq!(latex("(Fig. 2 and 20 sites; Fig. 1), or 16.5% of 4", &k).as_deref(), Some("(Fig. \\ref{fig:zones} and 20 sites; Fig. \\ref{fig:map}), or 16.5\\% of 4"));
         assert_eq!(latex("Fig. 2a and 1b", &k).as_deref(), Some("Fig. \\ref{fig:zones}a and \\ref{fig:map}b"));
+    }
+
+    #[test]
+    fn a_command_that_says_fig_replaces_the_word_too() {
+        let mut k = Known::default();
+        let seen = units_in("Fig. 1 and Fig. 2");
+        for (at, source) in [("1", "\\cref{fig:map}"), ("2", "\\cref{fig:zones}")] {
+            let i = seen.iter().position(|u| u.text == at).unwrap();
+            k.learn_ref(&seen, i..i + 1, source);
+        }
+        assert_eq!(latex("see Fig. 2c, or Figs. 1 and 2", &k).as_deref(), Some("see \\cref{fig:zones}c, or \\cref{fig:map} and \\cref{fig:zones}"));
+        assert_eq!(written("see Fig. 7", &k), Err(Why::new("ref", "Fig. 7")));
     }
 
     #[test]

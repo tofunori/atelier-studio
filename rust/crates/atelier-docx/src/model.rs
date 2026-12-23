@@ -748,7 +748,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     })
 }
 
-fn read_comments(xml_text: Option<&str>, ext: Option<&str>, quotes: &BTreeMap<u32, String>, anchors: &HashMap<u32, String>) -> Result<Vec<Comment>> {
+pub(crate) fn read_comments(xml_text: Option<&str>, ext: Option<&str>, quotes: &BTreeMap<u32, String>, anchors: &HashMap<u32, String>) -> Result<Vec<Comment>> {
     let Some(text) = xml_text else { return Ok(Vec::new()) };
     let doc = xml::parse(text)?;
     // paraId du dernier paragraphe d'un commentaire → id du commentaire

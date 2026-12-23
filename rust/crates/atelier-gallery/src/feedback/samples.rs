@@ -27,6 +27,8 @@ pub struct Word<'a> {
     pub saved_at: &'a str,
     pub paras: Vec<String>,
     pub said: Vec<Said<'a>>,
+    /// Commentaires fermés.
+    pub closed: Vec<u32>,
     /// Refait par un outil à cette date ; `None` : écrit par Word.
     pub packed: Option<zip::DateTime>,
 }
@@ -58,7 +60,7 @@ impl Word<'_> {
         });
         let threads = self.said.iter().map(|(id, _, _, _, parent)| {
             let parent = parent.map_or(String::new(), |p| format!(" w15:paraIdParent=\"5C0000{p:02}\""));
-            format!("<w15:commentEx w15:paraId=\"5C0000{id:02}\"{parent} w15:done=\"0\"/>")
+            format!("<w15:commentEx w15:paraId=\"5C0000{id:02}\"{parent} w15:done=\"{}\"/>", u8::from(self.closed.contains(id)))
         });
         let family = if self.family.is_empty() { String::new() } else { format!("<w15:docId w15:val=\"{{{}}}\"/>", self.family) };
         let relation = |i: u32, kind: &str, target: &str| format!("<Relationship Id=\"rId{i}\" Type=\"{kind}\" Target=\"{target}\"/>");
@@ -142,6 +144,7 @@ pub fn sent() -> Word<'static> {
             text("The model converges in every zone."),
         ],
         said: Vec::new(),
+        closed: Vec::new(),
         packed: None,
     }
 }
@@ -161,6 +164,21 @@ pub fn returned() -> Word<'static> {
         said: vec![(1, "Camille Roy", at, "Which summers?", None)],
         ..sent()
     }
+}
+
+/// Son retour, où Alex lui a répondu le 21.
+pub fn answered() -> Word<'static> {
+    let mut w = Word { saved_by: "Alex Martin", saved_at: "2026-12-21T15:00:00Z", ..returned() };
+    w.said.push((2, "Alex Martin", "2026-12-21T09:00:00Z", "2000 to 2024.", Some(1)));
+    w
+}
+
+/// Un essai qu'Alex a laissé de côté : un autre texte, et une réponse de plus.
+pub fn aside() -> Word<'static> {
+    let mut w = Word { saved_at: "2026-12-22T15:00:00Z", ..answered() };
+    w.paras[2] = text("In northern valleys, surface melt begins only after the solstice.");
+    w.said.push((3, "Alex Martin", "2026-12-22T09:00:00Z", "Every one of them.", Some(1)));
+    w
 }
 
 /// L'article d'Alex Martin ouvert dans l'éditeur (`these/article/main.tex`).

@@ -15,6 +15,7 @@ hex = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 metafile = "1.0.1"
 base64 = "0.22"
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 xattr = "1"
