@@ -174,7 +174,7 @@ test("le numéro d'un élément neuf se devine, ou reste vide", () => {
 });
 
 test("les numéros recomptés arrivent seuls, et rien ne se redessine", () => {
-  const item = (text: string, num: object) => ({text, num: {level: 0, ...num}});
+  const item = (text: string, num: NonNullable<Para["num"]>) => ({text, num: {level: 0, ...num}});
   const P = list(["Bassin", item("Neige.", {label: "1."}), item("Glace.", {label: "2.", original: "1."}), "Fin."]);
   const m = {revision: "a", paragraphs: P, changes: [], comments: []};
   const n = applyDelta(m, {base: "a", revision: "b", shift: {from: 1, by: 1}, paragraphs: {start: 1, remove: 0, insert: [{id: "p1", text: "Suie.", num: {level: 0, label: "1."}}]}, labels: [[2, "2.", null, "1."], [3, "3.", null, null]]});
