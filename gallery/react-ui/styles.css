@@ -28,6 +28,9 @@ html.gallery-react-mounted #selBar { display:none!important;margin:0!important;p
 .gallery-command-bar.doc-bar button:is([data-gallery-command="folder"],[data-gallery-command="filters"][data-gallery-active="true"],[data-project-folder-menu]) { width:auto;padding:0 8px;gap:6px; }
 .gallery-command-bar.doc-bar button[data-gallery-command="folder"] { max-width:200px;min-width:0; }
 .gallery-command-bar.doc-bar :is([data-gallery-command="folder"],[data-project-folder-menu]) svg:last-child { width:12px;height:12px;color:var(--doc-ink3); }
+/* ce bouton-là vient de l'app, dont la page n'a pas la feuille : sans ceci, son
+   chevron tombe sous le dossier */
+.gallery-command-bar.doc-bar [data-project-folder-menu] .ui-btn-label { display:contents; }
 .gallery-folder-label { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 [data-gallery-command="folder"] .gallery-folder-count { font-size:var(--fs-label, 11px);color:var(--doc-ink3);font-variant-numeric:tabular-nums; }
 .gallery-filter-count { font-variant-numeric:tabular-nums; }
