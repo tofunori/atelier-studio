@@ -1,6 +1,6 @@
 //! 1 200 gestes au hasard (frappe, effacement, Entrée, retour arrière,
-//! commentaires, mise en forme, accepter / refuser) par trois auteurs, en
-//! suivi ou non, sur chaque document d'essai. Après chaque geste réussi le
+//! tableaux, commentaires, mise en forme, accepter / refuser) par trois
+//! auteurs, en suivi ou non, sur chaque document d'essai. Après chaque geste réussi le
 //! paquet doit se rouvrir, se lire, et ne porter aucun défaut que le
 //! document d'origine n'avait pas ; un geste refusé ne doit rien changer.
 
@@ -37,7 +37,8 @@ const BITS: [&str; 10] = ["a", "é", "glace ", "Albédo", " ", "\t", ",", "0,04"
 fn gesture(rng: &mut Rng, d: &mut Docx) -> Option<Value> {
     let m = d.model().ok()?;
     let paras: Vec<_> = m.paragraphs.iter().filter(|p| !p.id.contains('.')).collect();
-    let p = *rng.pick(&paras);
+    let k = rng.below(paras.len());
+    let p = paras[k];
     let n = p.text.chars().count();
     let (a, b) = {
         let x = rng.below(n + 1);
@@ -50,8 +51,9 @@ fn gesture(rng: &mut Rng, d: &mut Docx) -> Option<Value> {
     }
     let change = (!m.changes.is_empty()).then(|| m.changes[rng.below(m.changes.len())].id);
     let comment = (!m.comments.is_empty()).then(|| m.comments[rng.below(m.comments.len())].id);
-    Some(match rng.below(14) {
-        0..=3 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": text}),
+    Some(match rng.below(20) {
+        0..=2 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": text}),
+        3 => json!({"op": "insert", "paragraph": p.id, "at": a, "with": text, "props": {"b": rng.below(2) == 0, "size": 14.0}}),
         4..=5 => json!({"op": "replace_range", "paragraph": p.id, "start": a, "end": b, "with": if rng.below(2) == 0 { String::new() } else { text }}),
         6 => json!({"op": "split", "paragraph": p.id, "at": a}),
         7 => json!({"op": "join", "paragraph": p.id}),
@@ -69,7 +71,25 @@ fn gesture(rng: &mut Rng, d: &mut Docx) -> Option<Value> {
             Some(c) => json!({"op": if rng.below(2) == 0 { "accept" } else { "reject" }, "id": c}),
             None => return None,
         },
-        _ => json!({"op": if rng.below(2) == 0 { "accept_all" } else { "reject_all" }, "author": rng.pick(&AUTHORS)}),
+        13 => json!({"op": if rng.below(2) == 0 { "accept_all" } else { "reject_all" }, "author": rng.pick(&AUTHORS)}),
+        // Ceux-ci touchent aussi aux styles et aux listes du document.
+        14 => json!({"op": "list", "paragraphs": [p.id], "set": rng.pick(&["bullet", "number", "in", "out", "off", "unmark"])}),
+        15 => json!({"op": "insert_note", "paragraph": p.id, "at": a, "text": "Une note.", "endnote": rng.below(2) == 0}),
+        16 | 17 => {
+            let q = paras[(k + 1 + rng.below(5)).min(paras.len() - 1)];
+            let (start, end) = (if rng.below(2) == 0 { 0 } else { a }, rng.below(q.text.chars().count() + 1));
+            let with = [String::new(), format!("{text}\n{text}"), "\n".into(), text][rng.below(4)].clone();
+            json!({"op": "delete_range", "paragraph": p.id, "start": start, "to": q.id, "end": end, "with": with})
+        }
+        _ => {
+            let cells: Vec<_> = paras.iter().filter(|p| p.cell.is_some()).collect();
+            let p = (!cells.is_empty()).then(|| *rng.pick(&cells))?;
+            match rng.below(5) {
+                0 => json!({"op": "delete_table", "paragraph": p.id}),
+                1 | 2 => json!({"op": "delete_row", "paragraph": p.id}),
+                _ => json!({"op": "insert_row", "paragraph": p.id, "above": rng.below(2) == 0}),
+            }
+        }
     })
 }
 
@@ -89,7 +109,12 @@ fn run(name: &str, bytes: Vec<u8>, seed: u64, steps: usize) {
                 ok += 1;
                 let bytes = d.to_bytes().unwrap_or_else(|e| panic!("{name} pas {step} {v} : paquet illisible : {e}"));
                 let mut again = Docx::from_bytes(bytes).unwrap_or_else(|e| panic!("{name} pas {step} {v} : réouverture : {e}"));
-                again.model().unwrap_or_else(|e| panic!("{name} pas {step} {v} ({author}, suivi {tracked}) : lecture : {e}"));
+                let read = again.model().unwrap_or_else(|e| panic!("{name} pas {step} {v} ({author}, suivi {tracked}) : lecture : {e}"));
+                // En mémoire, styles et listes gardés d'un geste à l'autre :
+                // le même modèle que relu du paquet.
+                let mut kept = d.model().unwrap();
+                kept.revision.clone_from(&read.revision);
+                assert!(json!(kept) == json!(read), "{name} pas {step} {v} ({author}, suivi {tracked}) : le modèle en mémoire n'est pas celui du paquet");
                 let now = check::problems(&mut again).unwrap();
                 for (k, n) in &now {
                     let was = base.get(k).copied().unwrap_or(0);

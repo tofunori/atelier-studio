@@ -39,7 +39,7 @@ fn aubry() -> CiteItem {
 fn doc_with(text: &[&str]) -> Docx {
     let mut d = Docx::from_bytes(create(Template::Blank).unwrap()).unwrap();
     let s = common::sig("Thierry Laurent");
-    ops::apply(&mut d, &Op::Insert { paragraph: "p0".into(), at: 0, with: text[0].into() }, false, &s).unwrap();
+    ops::apply(&mut d, &Op::Insert { paragraph: "p0".into(), at: 0, with: text[0].into(), props: None }, false, &s).unwrap();
     for (k, t) in text.iter().enumerate().skip(1) {
         ops::apply(&mut d, &Op::InsertParagraph { after: format!("p{}", k - 1), text: (*t).into() }, false, &s).unwrap();
     }

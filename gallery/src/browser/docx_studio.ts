@@ -27,13 +27,23 @@
     cite?: string;
     /** Objet qui est un dessin : son rang dans `Para.shapes`. */
     shape?: number;
+    /** Barré, mais ajouté d'abord : l'Original ne le montre pas non plus. */
+    no_original?: boolean;
   };
   /** Texte d'une zone de texte : paragraphes et leurs passages mis en forme. */
   type ShapeRun = {
     text: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; sup?: boolean; sub?: boolean;
     font?: string; size?: number; color?: string; highlight?: string;
   };
-  type ShapeText = { look: Look; list?: boolean; runs: ShapeRun[] };
+  type ShapeText = { look: Look; num?: Num; runs: ShapeRun[] };
+  /** Numéro ou puce, compté par la base comme Word le ferait. */
+  type Num = {
+    id: number; level: number; label: string; bullet?: boolean; styled?: boolean;
+    /** Le numéro tous les suivis acceptés, ou refusés, s'il change ; vide : le paragraphe n'y est plus. */
+    read?: string; original?: string;
+    suffix?: "space" | "nothing"; align?: "center" | "right"; tab?: number;
+    b?: boolean; i?: boolean; caps?: boolean; size?: number; font?: string; color?: string;
+  };
   /** Pièce d'un dessin : rectangle, ellipse, tracé ou image, en points dans le cadre. */
   type ShapePart = {
     geom: string; x: number; y: number; w: number; h: number; rot?: number;
@@ -48,9 +58,14 @@
     z: number; seg?: number; parts: ShapePart[];
   };
   type Para = {
-    id: string; para_id?: string; style?: string; heading?: number; list?: boolean; align?: string;
+    id: string; para_id?: string; style?: string; heading?: number; num?: Num; align?: string;
     cell?: [number, number, number]; mark_change?: number; text: string; segments: Seg[]; look?: Look;
+    /** Absent de la Lecture (barré en entier, ou sa ligne de tableau l'est), de l'Original (ajouté de même). */
+    no_read?: boolean; no_original?: boolean;
     shapes?: Shape[];
+    /** Mise en forme de la marque de paragraphe, quand elle n'est pas celle
+     *  de la fin du texte : la frappe d'un paragraphe vide la prend. */
+    mark?: Seg;
     /** Figure qui se déplace d'un bloc : seule dans son paragraphe (ou avec
      *  sa légende) ; `caption` est le paragraphe de légende voisin. */
     figure?: { caption?: string };
@@ -83,7 +98,8 @@
     revision: string; paragraphs: Para[]; changes: Change[]; comments: Comment[];
     authors: { name: string; changes: number; comments: number }[];
     other_parts: { part: string; changes: number }[];
-    styles: { id: string; name: string; heading?: number }[];
+    /** `next` : style du paragraphe qui suit après Entrée, s'il change. */
+    styles: { id: string; name: string; heading?: number; next?: string }[];
     mtime: number; openInWord: boolean;
     notes?: Note[]; headers?: HeaderFooter[]; page?: Page;
     /** Ajouté ici : nombre de paragraphes du corps, en tête de `paragraphs`. */
@@ -149,6 +165,11 @@
   const LANE_KEY = `docxLaneOff:${PATH}`;
   let laneOff = (() => { try { return localStorage.getItem(LANE_KEY) === "1"; } catch { return false; } })();
   let laneOver = false;
+  // La marge ne vient ni ne part pendant qu'on écrit : la première modification
+  // d'un document propre rétrécissait la page d'un tiers sous les yeux, la
+  // dernière décision l'agrandissait. `laneHere` dit si elle a sa place ; cela
+  // se décide à l'ouverture, au changement de vue (null) et au bouton.
+  let laneHere: boolean | null = null;
   let holdPt = 0;
   let widened = false;
   // Ouverture d'un document annoté dans l'app (2026-11-13) : la marge s'ouvre
@@ -169,7 +190,7 @@
   document.documentElement.style.setProperty("--lane", `${laneW}px`);
   let laneGrip: HTMLElement | null = null;
   let paneWait = 0;
-  let paneAction = "";
+  let paneAction = "", paneWhole = false;
   const cp = (s: string) => Array.from(s).length;
 
   // ---------------------------------------------------------------- icônes
@@ -239,6 +260,7 @@
    *  `api` le rejoue sur le dernier modèle reçu et rend `r.model` comme
    *  avant. Base différente (autre onglet, relecture) : modèle complet. */
   const DELTA_URLS = new Set(["/docx/op", "/docx/undo"]);
+  const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
   async function api(url: string, body?: unknown): Promise<any> {
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
     const sent = delta ? { ...(body as object), delta: true } : body;
@@ -267,29 +289,6 @@
   }
   const enc = encodeURIComponent;
 
-  /** Rejoue un delta du serveur (`{base, revision, paragraphs?: {start,
-   *  remove, insert}, changes?, comments?, notes?, headers?, …}`) sur son
-   *  modèle précédent ; `null` s'il ne part pas de cette révision. Les
-   *  listes non touchées restent partagées : rien ne modifie un modèle reçu. */
-  function applyDelta(prev: any, d: any): any | null {
-    if (!prev || !d || prev.revision !== d.base) return null;
-    const next: any = { ...prev };
-    for (const key of ["paragraphs", "changes", "comments"]) {
-      const sp = d[key];
-      if (!sp) continue;
-      const list: any[] = prev[key] || [];
-      if (sp.start + sp.remove > list.length) return null;
-      next[key] = list.slice(0, sp.start).concat(sp.insert, list.slice(sp.start + sp.remove));
-    }
-    if (d.paragraphs) {
-      next.paragraphs = next.paragraphs.map((p: any, i: number) => (p.id === `p${i}` ? p : { ...p, id: `p${i}` }));
-    }
-    for (const key of ["notes", "headers", "authors", "other_parts", "page", "styles"]) {
-      if (key in d) next[key] = d[key];
-    }
-    next.revision = d.revision;
-    return next;
-  }
   /** Le modèle que rend une réponse de retouche (delta déjà rejoué par
    *  `api`), normalisé ; `null` si elle n'en porte pas. */
   function modelFromResponse(r: any, _base: Model | null): Model | null {
@@ -338,10 +337,10 @@
       lastOpened = m.bookmark.last ?? null;
     }
     if (m.body !== undefined) return m;
-    const body: Para[] = m.paragraphs.map((p) => ({ ...p, story: "" }));
+    const body: Para[] = m.paragraphs.map((p) => inStory(p, ""));
     const rest: Para[] = [];
-    for (const n of m.notes || []) for (const p of n.paragraphs) rest.push({ ...p, story: n.id });
-    for (const h of m.headers || []) for (const p of h.paragraphs) rest.push({ ...p, story: h.id });
+    for (const n of m.notes || []) for (const p of n.paragraphs) rest.push(inStory(p, n.id));
+    for (const h of m.headers || []) for (const p of h.paragraphs) rest.push(inStory(p, h.id));
     return { ...m, body: body.length, paragraphs: body.concat(rest) };
   }
   const storyAt = (idx: number) => (model && model.paragraphs[idx] ? model.paragraphs[idx].story || "" : "");
@@ -353,6 +352,18 @@
     while (b + 1 < model!.paragraphs.length && storyAt(b + 1) === st) b++;
     return [a, b];
   }
+  /** Paragraphe que la vue ne montre pas. */
+  const veiled = (idx: number, m = model!) => (view === "final" ? !!m.paragraphs[idx].no_read : view === "original" && !!m.paragraphs[idx].no_original);
+  /** Le paragraphe montré qui précède (−1) ou suit (1) dans la même histoire ; −1 : aucun. */
+  function beside(idx: number, step: -1 | 1, m = model!): number {
+    const P = m.paragraphs, story = P[idx].story || "";
+    let k = idx + step;
+    while (P[k] && (P[k].story || "") === story && veiled(k, m)) k += step;
+    return P[k] && (P[k].story || "") === story ? k : -1;
+  }
+  /** Le paragraphe `idx`, ou celui qu'on voit là où la vue le cache : le
+   *  suivant, sinon le précédent. */
+  const seenAt = (idx: number) => { if (!veiled(idx)) return idx; const next = beside(idx, 1); return next < 0 ? beside(idx, -1) : next; };
   /** Référence d'un paragraphe pour le moteur, par rang dans son histoire
    *  (`p3`, `n1.p0`, `header1.p0`) ; `story`/`start` pour un paragraphe
    *  qu'un lot vient de créer. */
@@ -392,7 +403,43 @@
   const shownAuthor = (c: Change) => proposer(c) || c.author;
   const authorColor = (name: string) => `var(--doc-${authorKey(name)})`;
   const uiColor = (name: string) => `var(--ui-${authorKey(name)})`;
-  const changeById = () => new Map((model?.changes || []).map((c) => [c.id, c] as const));
+  // Les mêmes tables pour tout un rendu : refaites à chaque paragraphe, elles
+  // prenaient plus d'une seconde à l'ouverture d'un long manuscrit.
+  let changesOf: Change[] | undefined;
+  let changesBy = new Map<number, Change>();
+  let formatsBy = new Map<string, Change>();
+  function changeById(): Map<number, Change> {
+    const list = model?.changes || [];
+    if (list !== changesOf) {
+      changesOf = list;
+      changesBy = new Map(list.map((c) => [c.id, c] as const));
+      formatsBy = new Map();
+      for (const c of list) if (c.kind === "format" && c.paragraph && !formatsBy.has(c.paragraph)) formatsBy.set(c.paragraph, c);
+    }
+    return changesBy;
+  }
+  // Un geste fait de plusieurs suivis se lit et se décide d'un coup ; le
+  // moteur nomme son meneur (`group`) et décide les autres avec lui.
+  /** Rangées de tableau ajoutées ou barrées d'un geste, avec leur contenu. */
+  const isRows = (c: Change) => c.group !== undefined && !!changeById().get(c.group)?.kind.startsWith("row-");
+  /** Figure déplacée : l'ancienne place et la nouvelle. */
+  const isMove = (c: Change) => c.group !== undefined && !isRows(c);
+  /** Le suivi qui représente le geste de `id` : le sien, s'il est seul. */
+  const headOf = (id: number) => changeById().get(id)?.group ?? id;
+  /** Ce qu'un suivi apporte au dessin de ses paragraphes sans être dans leur
+   *  texte : qui l'a proposé, et s'il déplace une figure. */
+  let changesDrawn = new Map<number, string>();
+  /** Note ce qui se dessine maintenant ; rend les suivis qui ne se dessinent plus pareil. */
+  function changesRedrawn(): Set<number> {
+    const now = new Map<number, string>(), odd = new Set<number>();
+    for (const c of model?.changes || []) {
+      const face = `${c.kind} ${isMove(c)} ${shownAuthor(c)}`, had = changesDrawn.get(c.id);
+      if (had !== undefined && had !== face) odd.add(c.id);
+      now.set(c.id, face);
+    }
+    changesDrawn = now;
+    return odd;
+  }
 
   // ------------------------------------------------- paragraphe « virtuel »
   /** Segments du paragraphe affiché : les gestes en attente (frappe,
@@ -457,6 +504,7 @@
   /** Les équations dessinées avant l'arrivée de KaTeX, redessinées ; leur
    *  paragraphe repasse à la mise en page (hauteur mesurée après rendu). */
   function upgradeEquations() {
+    holdPlace(true);
     const touched = new Set<number>();
     for (const el of Array.from(document.querySelectorAll<HTMLElement>(".chip.eq[data-wait]"))) {
       delete el.dataset.wait;
@@ -466,6 +514,7 @@
       if (p && p.dataset.idx !== undefined) touched.add(Number(p.dataset.idx));
     }
     for (const idx of touched) scheduleLines(idx);
+    if (!linesFrame) restorePlace();
   }
 
   // ------------------------------------------------------------------ rendu
@@ -481,6 +530,58 @@
     if (s.sub) wrap("sub");
     return inner;
   }
+  // ------------------------------------------------ numéros et puces
+  // Le numéro d'un élément de liste (`Para.num`, compté par la base) se
+  // dessine devant le texte sans en faire partie : `::before`, que ni le
+  // curseur, ni la sélection, ni la lecture du texte ne rencontrent.
+  const pen = document.createElement("canvas").getContext("2d")!;
+  const inkWidths = new Map<string, number>();
+  /** Largeur de `text` dans cette police (au sens de `canvas`), pour un corps de 1. */
+  function inkWidth(text: string, face: string): number {
+    const key = `${face}|${text}`;
+    let w = inkWidths.get(key);
+    if (w === undefined) {
+      pen.font = face;
+      w = pen.measureText(text).width / 100;
+      if (inkWidths.size > 4000) inkWidths.clear();
+      inkWidths.set(key, w);
+    }
+    return w;
+  }
+  /** Pose le numéro d'un paragraphe à la place que Word lui donne, avec ceux
+   *  qu'il a dans les vues Lecture et Original quand ils diffèrent. Rend vrai
+   *  si le texte qui suit commence ailleurs. */
+  function dressNum(el: HTMLElement, num: Num | undefined, look: Look): boolean {
+    const st = el.style, was = st.getPropertyValue("--nw") + st.getPropertyValue("--nw-read") + st.getPropertyValue("--nw-orig");
+    el.classList.toggle("d-num", !!num);
+    for (const k of ["num", "read", "orig"]) delete el.dataset[k];
+    for (const k of ["--nw", "--nx", "--nw-read", "--nx-read", "--nw-orig", "--nx-orig", "--n-font", "--n-size", "--n-b", "--n-i", "--n-caps", "--n-ink"]) st.removeProperty(k);
+    if (num) {
+      const font = num.font || look.font, size = num.size || look.size || 10;
+      const face = `${num.i ?? look.i ? "italic " : ""}${num.b ?? look.b ? "bold " : ""}100px ${font ? `"${font}", ` : ""}"Times New Roman", serif`;
+      const put = (key: "num" | "read" | "orig", label: string, end: string) => {
+        // Un symbole reste à l'encre du texte, jamais un émoji en couleur.
+        const shown = ((num.caps ?? look.caps) ? label.toUpperCase() : label).replace(/\p{Extended_Pictographic}/gu, "$&\uFE0E");
+        el.dataset[key] = shown;
+        const { back, room } = AtelierDocxPages.numSpot(num, look, inkWidth(shown, face) * size, inkWidth(" ", face) * size);
+        st.setProperty(`--nw${end}`, shU(Math.round(room * 100) / 100));
+        if (back) st.setProperty(`--nx${end}`, shU(-Math.round(back * 100) / 100));
+      };
+      put("num", num.label, "");
+      if (num.read !== undefined) put("read", num.read, "-read");
+      if (num.original !== undefined) put("orig", num.original, "-orig");
+      if (num.font) st.setProperty("--n-font", `"${num.font}", "Times New Roman", serif`);
+      if (num.size) st.setProperty("--n-size", shU(num.size));
+      if (num.b !== undefined) st.setProperty("--n-b", num.b ? "bold" : "normal");
+      if (num.i !== undefined) st.setProperty("--n-i", num.i ? "italic" : "normal");
+      if (num.caps !== undefined) st.setProperty("--n-caps", num.caps ? "uppercase" : "none");
+      if (num.color && num.color !== "000000") st.setProperty("--n-ink", `#${num.color}`);
+      // Sans les feuilles de Word, le retrait se règle au niveau (docx_studio.css).
+      if (!model!.page) st.setProperty("--nl", String(num.level + 1));
+    }
+    return was !== st.getPropertyValue("--nw") + st.getPropertyValue("--nw-read") + st.getPropertyValue("--nw-orig");
+  }
+
   // ------------------------------------------- zones de texte et formes
   // Word laisse poser sur la page des zones de texte, des traits et des
   // formes ancrés à un paragraphe : un élève y écrit ses valeurs par-dessus
@@ -512,7 +613,7 @@
     if (l.right) st.paddingRight = shU(l.right);
     if (l.first) st.textIndent = shU(l.first);
     if (l.align && l.align !== "left") el.classList.add(`a-${l.align}`);
-    if (t.list) el.appendChild(document.createTextNode("• "));
+    dressNum(el, t.num, l);
     for (const r of t.runs) {
       const span = document.createElement("span");
       span.appendChild(styled(r as Seg));
@@ -565,7 +666,7 @@
     } else if (part.geom === "image" && part.media) {
       const img = document.createElement("img");
       const size = `&size=${Math.round(part.w / 0.75)}x${Math.round(part.h / 0.75)}`;
-      img.src = `/docx/media?path=${enc(PATH)}&para=${enc(p.id)}&rel=${enc(part.media)}${size}`;
+      img.src = mediaUrl(p, part.media, size);
       img.alt = "";
       img.draggable = false;
       el.appendChild(img);
@@ -620,18 +721,52 @@
   }
   /** Dessins ancrés à la page : leur hauteur se compte depuis le haut de la
    *  feuille où tombe leur paragraphe, connue après la coupe en feuilles. */
-  function placePageShapes(pg: Page) {
+  function placePageShapes(pg: Page, roots: Iterable<HTMLElement>) {
     const stride = pg.height * ptPx + GAP;
-    const o = paper.getBoundingClientRect().top;
-    for (const el of Array.from(paper.querySelectorAll<HTMLElement>(".d-sh[data-py]"))) {
+    const found: [HTMLElement, number][] = [];
+    for (const root of roots) for (const el of Array.from(root.querySelectorAll<HTMLElement>(".d-sh[data-py]"))) {
       const host = el.parentElement;
-      if (!host) continue;
-      const top = host.getBoundingClientRect().top - o;
+      if (host) found.push([el, (host.getBoundingClientRect().top - paper.getBoundingClientRect().top) / kNow()]);
+    }
+    for (const [el, top] of found) {
       const sheet = Math.max(0, Math.floor(top / stride)) * stride;
-      el.style.top = `${sheet + Number(el.dataset.py) * ptPx - top}px`;
+      const y = `${sheet + Number(el.dataset.py) * ptPx - top}px`;
+      if (el.style.top !== y) el.style.top = y;
     }
   }
 
+  /** Police et taille posées sur un passage, par-dessus celles du style. */
+  let paperFace = "";
+  function dressFace(el: HTMLElement, s: Seg) {
+    if (s.font) el.style.fontFamily = `"${s.font}", ${(paperFace ||= getComputedStyle(paper).fontFamily)}`;
+    if (s.size) el.style.fontSize = model!.page ? `calc(var(--pt) * ${s.size})` : `${s.size}pt`;
+  }
+
+  /** Adresse d'une image : elle nomme l'histoire (corps, note, en-tête), pas
+   *  le rang du paragraphe, qu'une Entrée décale. L'image reste la même. */
+  const mediaUrl = (p: Para, rel: string, more: string) => `/docx/media?path=${enc(PATH)}&para=${enc(p.story ? `${p.story}.p0` : "p0")}&rel=${enc(rel)}${more}`;
+  /** Image vide d'un pixel, le temps que la vraie soit utile. */
+  const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+  /** Charge les figures d'un endroit qu'on va voir. */
+  function loadFigures(root: ParentNode) {
+    for (const img of Array.from(root.querySelectorAll<HTMLImageElement>("img[data-src]"))) { img.src = img.dataset.src!; delete img.dataset.src; }
+  }
+  /** Une figure déjà chargée garde son image quand on redessine son
+   *  paragraphe : une neuve clignoterait le temps de se décoder. */
+  function keepFigures(olds: Element[], next: ParentNode) {
+    const fresh = Array.from(next.querySelectorAll<HTMLImageElement>("img[data-src]"));
+    if (!fresh.length) return;
+    const had = new Map<string, HTMLImageElement>();
+    for (const o of olds) for (const img of Array.from(o.querySelectorAll<HTMLImageElement>("img:not([data-src])"))) had.set(img.getAttribute("src") || "", img);
+    for (const img of fresh) {
+      const src = img.dataset.src!, old = had.get(src);
+      if (!old) continue;
+      had.delete(src);
+      old.style.cssText = img.style.cssText;
+      old.alt = img.alt;
+      img.replaceWith(old);
+    }
+  }
   function renderPara(idx: number): HTMLElement {
     const p = model!.paragraphs[idx];
     const el = document.createElement("p");
@@ -640,16 +775,16 @@
     if (p.look && model!.page) applyLook(el, p.look);
     else if (p.heading !== undefined && p.heading !== null) el.classList.add(`h${Math.min(p.heading, 3)}`);
     if (p.align && p.align !== "left") el.classList.add(`a-${p.align}`);
-    if (p.list) el.classList.add("list");
+    if (p.num) dressNum(el, p.num, p.look || {});
     const changes = changeById();
     const mark = p.mark_change !== undefined ? changes.get(p.mark_change) : undefined;
     let changed = mark;
     if (mark) {
       el.classList.add(mark.kind === "paragraph-del" ? "mark-del" : "mark-ins");
       el.dataset.ch = String(mark.id);
-      // Figure déplacée : l'ancienne place disparaît en Lecture, la nouvelle en Original.
-      if (mark.group !== undefined) el.classList.add(mark.kind === "paragraph-del" ? "mv-old" : "mv-new");
     }
+    el.classList.toggle("no-read", !!p.no_read);
+    el.classList.toggle("no-original", !!p.no_original);
     if (p.pend_mark) {
       el.classList.remove("mark-del", "mark-ins");
       el.classList.add(p.pend_mark === "del" ? "mark-del" : "mark-ins", "changed");
@@ -701,7 +836,10 @@
           const crop = s.crop && s.width && s.height ? `&crop=${s.crop.join(",")}` : "";
           // Taille du cadre : un graphique d'Excel se dessine à ses dimensions.
           const size = s.width && s.height ? `&size=${s.width}x${s.height}` : "";
-          img.src = `/docx/media?path=${enc(PATH)}&para=${enc(p.id)}&rel=${enc(s.media)}${crop}${size}`;
+          const src = mediaUrl(p, s.media, crop + size);
+          img.decoding = "async";
+          // Une figure loin de la vue attend son tour : sa place est réservée, `loadFigures` la charge en approchant.
+          if (model!.page && s.width && s.height) { img.src = BLANK; img.dataset.src = src; } else img.src = src;
           img.alt = s.alt || "Figure";
           img.draggable = false;
           if (s.width) img.style.width = model!.page ? `calc(var(--pt) * ${s.width * 0.75})` : `${s.width}px`;
@@ -736,8 +874,7 @@
       } else {
         node = document.createElement("span");
         node.appendChild(styled(s));
-        if (s.font) node.style.fontFamily = `"${s.font}", ${getComputedStyle(paper).fontFamily}`;
-        if (s.size) node.style.fontSize = model!.page ? `calc(var(--pt) * ${s.size})` : `${s.size}pt`;
+        dressFace(node, s);
         if (s.highlight && s.highlight !== "white" && s.highlight !== "black") node.style.backgroundColor = HIGHLIGHT[s.highlight] || `color-mix(in srgb, ${s.highlight} 40%, transparent)`;
       }
       node.dataset.off = String(off);
@@ -753,10 +890,11 @@
       } else if (s.rev && s.change !== undefined) {
         const c = changes.get(s.change);
         node.classList.add(removed ? "del" : "ins");
+        node.classList.toggle("no-original", !!s.no_original);
         node.dataset.ch = String(s.change);
         node.style.setProperty("--rev-color", authorColor(c ? shownAuthor(c) : ""));
         // Ancienne place d'une figure déplacée : réduite, la nouvelle se lit d'abord.
-        if (removed && s.media && c && c.group !== undefined) el.classList.add("fg-old");
+        if (removed && s.media && c && isMove(c)) el.classList.add("fg-old");
         changed = changed || c;
       }
       if (s.kind === "break" && s.label === "page") node.classList.add("pbr");
@@ -771,15 +909,26 @@
     }
     // Mise en forme suivie : liseré seulement, pas de carte par segment.
     if (!changed) {
-      const fmt = (model!.changes || []).find((c) => c.paragraph === p.id && c.kind === "format");
+      const fmt = formatsBy.get(p.id);
       if (fmt) changed = fmt;
     }
     if (changed) {
       el.classList.add("changed");
       el.style.setProperty("--rev-color", authorColor(shownAuthor(changed)));
     }
+    // Le blanc où la ligne se coupe pend dans la marge, avec son trait ou son
+    // fond : on le coupe au bord du texte, à un débord d'italique près. Une
+    // figure ou une équation plus large que la page garde son débord.
+    if (!shapes.length && segs.some((s) => s.rev || s.ghost || s.gdel || s.u || s.strike || s.highlight || s.comments?.length) && !segs.some((s) => s.media || s.latex !== undefined || s.shape !== undefined)) {
+      el.classList.add("d-trim");
+      if (p.look?.i || segs.some((s) => s.i)) el.classList.add("d-lean");
+    }
     inFlow(segs.length, Infinity);
-    if (!any) el.appendChild(document.createElement("br"));
+    if (!any) {
+      el.appendChild(document.createElement("br"));
+      // Vide, sa ligne (et le curseur) ont la police et la taille de sa marque.
+      if (p.mark) dressFace(el, p.mark);
+    }
     // Dessins flottants : après le texte, dans l'ordre d'empilement de Word.
     const floating = shapes.filter(shFloats).sort((a, b) => a.z - b.z);
     for (const sh of floating) el.appendChild(renderShape(p, sh));
@@ -787,73 +936,213 @@
     return el;
   }
 
-  function renderAll() {
-    if (!model) return;
-    const frag = document.createDocumentFragment();
-    let table: HTMLTableElement | null = null;
-    let tIdx = -1;
-    let row: HTMLTableRowElement | null = null;
-    let rIdx = -1;
-    let cell: HTMLTableCellElement | null = null;
-    let cIdx = -1;
+  /** Bloc du corps (paragraphe, ou tableau entier), et la place qu'il prend à
+   *  peu près, en lignes. `calm` : un dessin que le texte contourne. */
+  type Drawn = { el: HTMLElement; lines: number; calm: boolean };
+  /** Lignes que prendra un paragraphe, à peu près. */
+  const roughLines = (p: Para) => p.segments.reduce((n, g) => n + (g.media ? (g.height || 200) / 20 : g.text.length / 90), 1);
+  /** Dessine les paragraphes [from, to) du corps ; chacun se range dans `into`, à son rang. */
+  function drawBody(from: number, to: number, into: HTMLElement[]): Drawn[] {
+    const out: Drawn[] = [];
+    let table: HTMLTableElement | null = null, row: HTMLTableRowElement | null = null, cell: HTMLTableCellElement | null = null;
+    let tIdx = -1, rIdx = -1, cIdx = -1;
+    for (let idx = from; idx < to; idx++) {
+      const p = model!.paragraphs[idx], el = (into[idx] = renderPara(idx));
+      if (!p.cell) {
+        table = null;
+        out.push({ el, lines: roughLines(p), calm: !!p.shapes?.some((sh) => sh.wrap === "square" && !shFloats(sh)) });
+        continue;
+      }
+      const [t, r, c] = p.cell;
+      if (!table || t !== tIdx) {
+        table = document.createElement("table");
+        table.className = "d-t no-read no-original";
+        out.push({ el: table, lines: 0, calm: false });
+        tIdx = t; rIdx = -1;
+      }
+      if (r !== rIdx) { row = table.insertRow(); row.className = "no-read no-original"; rIdx = r; cIdx = -1; out[out.length - 1].lines += 2; }
+      if (c !== cIdx) { cell = row!.insertCell(); cIdx = c; }
+      // Une vue cache une rangée, ou un tableau, dont elle ne montre aucun paragraphe.
+      for (const x of [table, row!]) {
+        if (!p.no_read) x.classList.remove("no-read");
+        if (!p.no_original) x.classList.remove("no-original");
+      }
+      cell!.appendChild(el);
+    }
+    return out;
+  }
+  /** Range des blocs par morceaux de deux ou trois feuilles (voir « mise en
+   *  page par morceaux »). Un tableau n'est jamais coupé entre deux, ni un
+   *  dessin que le texte contourne séparé de ce qui l'entoure. */
+  function pack(blocks: Drawn[]): Chunk[] {
+    const out: Chunk[] = [];
+    let lines = 0, count = 0, calm = 0;
+    for (const b of blocks) {
+      if (!out.length || ((lines >= CHUNK_LINES || count >= CHUNK_BLOCKS) && calm <= 0)) { out.push(newChunk()); lines = count = 0; }
+      out[out.length - 1].el.appendChild(b.el);
+      lines += b.lines;
+      count++;
+      calm = b.calm ? 12 : calm - 1;
+    }
+    return out;
+  }
+  /** Notes, en-têtes et pieds, à la suite du corps : tout ce qui n'est pas lui. */
+  function drawEnds(into: HTMLElement[]) {
+    const m = model!, paged = !!m.page;
+    for (const c of chunks) if (c.end) { c.marge?.remove(); c.el.remove(); }
+    for (const z of Array.from(paper.children)) if (z.classList.contains("d-zone")) z.remove();
+    const ends: Chunk[] = [];
+    const more = () => { const c = newChunk(); c.end = true; ends.push(c); return c.el; };
+    const headers = document.createDocumentFragment(), footers = document.createDocumentFragment();
     const zones = new Map<string, HTMLElement>();
+    let notes: HTMLElement | null = null, lines = 0;
     const zone = (story: string): HTMLElement => {
-      let z = zones.get(story);
-      if (z) return z;
-      z = document.createElement("div");
-      const note = (model!.notes || []).find((n) => n.id === story);
-      const hf = (model!.headers || []).find((h) => h.id === story);
+      const had = zones.get(story);
+      if (had) return had;
+      const z = document.createElement("div");
+      const note = (m.notes || []).find((n) => n.id === story);
       if (note) {
+        if (!notes || (paged && lines >= CHUNK_LINES)) {
+          const cls = notes ? "d-notes more" : "d-notes";
+          notes = document.createElement("div");
+          notes.className = cls;
+          more().appendChild(notes);
+          lines = 0;
+        }
         z.className = "d-note";
         z.innerHTML = `<span class="d-note-n" contenteditable="false">${note.number ?? ""}</span><div class="d-note-b"></div>`;
-        notesBox.appendChild(z);
+        notes.appendChild(z);
         zones.set(story, z.lastElementChild as HTMLElement);
         return z.lastElementChild as HTMLElement;
       }
+      const hf = (m.headers || []).find((h) => h.id === story);
       z.className = `d-zone ${hf && hf.kind === "footer" ? "d-ftr" : "d-hdr"}`;
       if (hf && hf.which !== "default") {
         z.innerHTML = `<div class="d-zone-l" contenteditable="false">${hf.kind === "footer" ? "Pied de page" : "En-tête"} ${hf.which === "first" ? "de la première page" : "des pages paires"}</div>`;
       }
       // En pages, l'en-tête et le pied courants sont épinglés dans les marges
       // (et répétés sur chaque feuille) ; les particuliers suivent le texte.
-      if (model!.page && hf) {
-        if (hf.which === "default") { z.classList.add("pinned"); (hf.kind === "footer" ? footers : headers).appendChild(z); }
-        else footers.appendChild(z);
-      } else (hf && hf.kind === "footer" ? footers : headers).appendChild(z);
+      if (paged && hf && hf.which !== "default") more().appendChild(z);
+      else {
+        if (paged && hf) z.classList.add("pinned");
+        (hf && hf.kind === "footer" ? footers : headers).appendChild(z);
+      }
       zones.set(story, z);
       return z;
     };
-    const headers = document.createDocumentFragment();
-    const footers = document.createDocumentFragment();
-    const notesBox = document.createElement("div");
-    notesBox.className = "d-notes";
-    model.paragraphs.forEach((p, idx) => {
-      if (p.story) {
-        zone(p.story).appendChild(renderPara(idx));
-        return;
-      }
-      if (!p.cell) {
-        table = null; tIdx = -1;
-        frag.appendChild(renderPara(idx));
-        return;
-      }
-      const [t, r, c] = p.cell;
-      if (!table || t !== tIdx) {
-        table = document.createElement("table");
-        table.className = "d-t";
-        frag.appendChild(table);
-        tIdx = t; rIdx = -1;
-      }
-      if (r !== rIdx) { row = table.insertRow(); rIdx = r; cIdx = -1; }
-      if (c !== cIdx) { cell = row!.insertCell(); cIdx = c; }
-      cell!.appendChild(renderPara(idx));
-    });
-    frag.insertBefore(headers, frag.firstChild);
-    if (notesBox.childElementCount) frag.appendChild(notesBox);
-    frag.appendChild(footers);
-    paper.replaceChildren(frag);
+    for (let idx = m.body ?? m.paragraphs.length; idx < m.paragraphs.length; idx++) {
+      const p = m.paragraphs[idx];
+      zone(p.story || "").appendChild((into[idx] = renderPara(idx)));
+      lines += roughLines(p);
+    }
+    chunks = chunks.filter((c) => !c.end).concat(ends);
+    paper.prepend(headers);
+    paper.append(...ends.map((c) => c.el), footers);
+  }
+  function renderAll() {
+    if (!model) return;
+    byRank = new Array(model.paragraphs.length);
+    chunks = pack(drawBody(0, model.body ?? model.paragraphs.length, byRank));
+    extra.clear();
+    touched.clear();
+    lnLayer.replaceChildren();
+    paper.replaceChildren(...chunks.map((c) => c.el));
+    drawEnds(byRank);
+    changesRedrawn();
     paper.contentEditable = view === "original" ? "false" : "true";
     pageSetup();
+  }
+  /** Ce qui, hors du texte des paragraphes, décide de la forme de la fin :
+   *  les histoires dans l'ordre, et le genre de chaque en-tête. */
+  const endShape = (m: Model) => JSON.stringify([m.paragraphs.slice(m.body ?? m.paragraphs.length).map((p) => p.story), (m.headers || []).map((h) => [h.id, h.kind, h.which])]);
+
+  /** Passe de l'état affiché (`prev`) à `model`, en ne touchant qu'à ce qui a
+   *  changé : les paragraphes retouchés sur place, les blocs ajoutés ou
+   *  retirés, et la fin si une note ou un en-tête s'ajoute. `bars` : les mises
+   *  en forme suivies d'avant, une barre de marge qui n'est pas dans le texte. */
+  function redraw(prev: Model | null, bars: Map<string, Change>) {
+    const next = model!;
+    const P = prev?.paragraphs || [], N = next.paragraphs;
+    const pn = prev?.body ?? P.length, nn = next.body ?? N.length;
+    if (!prev || !pn || !nn || !byRank.length || !chunks.length || JSON.stringify(prev.page) !== JSON.stringify(next.page)) { renderAll(); return; }
+    const list = hunks(P, N, pn, nn);
+    // Presque tout est neuf : repartir de zéro coûte moins.
+    const fresh = list.reduce((n, h) => n + (h.shape ? 0 : h.end - h.at), 0);
+    if (fresh > 400 && fresh > nn / 2) { renderAll(); return; }
+    const old = byRank, now: HTMLElement[] = [];
+    /** Rang d'avant de chaque paragraphe gardé ; −1 : dessiné ici. */
+    const from: number[] = [];
+    const todo: number[] = [];
+    const hit = new Set<Chunk>();
+    const keep = (p: number) => { from[now.length] = p; now.push(old[p]); };
+    const top = (el: Element) => { while (!el.parentElement!.classList.contains("d-k")) el = el.parentElement!; return el as HTMLElement; };
+    let p = 0;
+    for (const h of list) {
+      while (p < h.from) keep(p++);
+      if (h.shape) {
+        while (p < h.to) { if (!alike(P[p], N[now.length])) todo.push(now.length); keep(p++); }
+        continue;
+      }
+      const gone = Array.from(new Set(old.slice(h.from, h.to).map(top)));
+      const mark = document.createComment("");
+      if (gone.length) gone[0].before(mark);
+      else if (h.from) top(old[h.from - 1]).after(mark);
+      else top(old[0]).before(mark);
+      const into = chunkAt.get(mark.parentElement!)!;
+      for (const c of [into, ...gone.map((el) => chunkAt.get(el.parentElement!)!)]) hit.add(c);
+      const frag = document.createDocumentFragment();
+      for (const b of drawBody(h.at, h.end, now)) frag.appendChild(b.el);
+      for (let k = h.at; k < h.end; k++) from[k] = -1;
+      keepFigures(gone, frag);
+      if (!into.off) loadFigures(frag);
+      for (const el of gone) el.remove();
+      mark.replaceWith(frag);
+      p = h.to;
+    }
+    while (p < pn) keep(p++);
+    // La fin : ses paragraphes un à un si sa forme est la même, sinon tout.
+    const sameEnds = endShape(prev) === endShape(next);
+    if (sameEnds) while (p < P.length) { if (!alike(P[p], N[now.length])) todo.push(now.length); keep(p++); }
+    byRank = now;
+    if (!sameEnds) { drawEnds(now); due = true; askLines(); }
+    else for (const [k, n] of (next.notes || []).entries()) {
+      if (n.number === prev.notes?.[k]?.number || !n.paragraphs.length) continue;
+      const at = N.findIndex((q, i) => i >= nn && q.story === n.id);
+      const num = now[at]?.closest(".d-note")?.firstElementChild;
+      if (num) num.textContent = String(n.number ?? "");
+    }
+    for (let k = 0; k < now.length; k++) if (now[k] !== old[k]) now[k].dataset.idx = String(k);
+    changeById();
+    // Ce qui change le dessin d'un paragraphe sans toucher à son texte.
+    const odd = changesRedrawn();
+    if (odd.size || bars.size || formatsBy.size) {
+      const mine = new Set(todo);
+      const moved = (q: Para) => (q.mark_change !== undefined && odd.has(q.mark_change)) || q.segments.some((s) => s.change !== undefined && odd.has(s.change));
+      for (let k = 0; k < now.length; k++) {
+        // Dessiné ici, bloc neuf ou fin refaite : il est à jour.
+        if (!(from[k] >= 0) || mine.has(k)) continue;
+        const a = bars.get(P[from[k]].id), b = formatsBy.get(N[k].id);
+        if (a?.id !== b?.id || (b && odd.has(b.id)) || (odd.size && moved(N[k]))) todo.push(k);
+      }
+    }
+    // Beaucoup d'un coup : la passe qui vient les mesure ensemble.
+    for (const k of todo) repaint(k, todo.length > 8);
+    // Les éléments de liste comptés autrement : leur numéro seul.
+    const drawn = new Set(todo);
+    for (let k = 0; k < now.length; k++) {
+      const num = N[k].num, was = from[k] >= 0 ? P[from[k]].num : undefined;
+      if (num === was || !num || !was || drawn.has(k) || (num.label === was.label && num.read === was.read && num.original === was.original)) continue;
+      if (dressNum(now[k], num, N[k].look || {})) scheduleLines(k);
+    }
+    for (const c of hit) {
+      c.exact = false;
+      c.tries = 0;
+      soon(c);
+      // Vidé : le morceau s'en va (il en reste toujours un).
+      if (chunks.length > 1 && !c.el.querySelector(".d-p")) { c.marge?.remove(); c.el.remove(); chunks.splice(chunks.indexOf(c), 1); due = true; }
+      else if (!composing) halve(c);
+    }
+    if (hit.size) askLines();
   }
 
   // ----------------------------------------------- page à l'échelle de Word
@@ -887,52 +1176,82 @@
       return v >= ZOOM_MIN && v <= ZOOM_MAX ? v : null;
     } catch { return null; }
   })();
-  function fitPage(force = false) {
+  /** Met la page à l'échelle du panneau, ou du zoom, et la recoupe tout de
+   *  suite : jamais une image peinte entre les deux. `force` : la page vient
+   *  d'être redessinée, l'appelant demande la coupe. Rend vrai si elle est faite. */
+  function fitPage(force = false): boolean {
     const pg = model?.page;
-    if (!pg) return;
+    if (!pg) return false;
     const cs = getComputedStyle(scroller);
     const room = scroller.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     const next = holdPt || (zoom ? PT * zoom / 100 : PT * Math.max(0.4, Math.min(1.5, room / (pg.width * PT))));
     showZoom(next);
     const cw = scroller.clientWidth;
-    if (!force && Math.abs(next - ptPx) < 1e-3) { endStretch(); fitW = cw ? room : 0; fitCW = cw; followPaper(); return; }
+    const w = cw ? room : 0;
+    if (!force && Math.abs(next - ptPx) < 2e-3) { pivot = null; endStretch(); fitW = w; fitCW = cw; followPaper(); return false; }
     // Panneau tiré par l'app (séparateur) : la page s'étire au compositeur,
     // la vraie mise en page attend la fin du geste (comme le PDF).
     // Étirement : panneau qui bouge (séparateur tiré ou changements en
     // rafale) ou marge des fiches tirée ; une marge qui s'ouvre ou se ferme
-    // (même largeur de panneau) se met en page tout de suite.
-    const w = cw ? room : 0;
-    if (!force && zoom === null && !holdPt && fitW && w && w !== fitW && !laidOutHidden
-      && (paneDragging || (cw !== fitCW && liveWidth()))) { stretchTo(next, room); return; }
+    // (même largeur de panneau) se met en page tout de suite. Le zoom, qui
+    // pose son `pivot`, passe aussi par l'étirement.
+    if (!force && w && !laidOutHidden && (pivot || (zoom === null && !holdPt && fitW && w !== fitW
+      && (paneDragging || (cw !== fitCW && liveWidth()))))) {
+      pivot ||= gazeSpot();
+      if (pivot) { stretchTo(next, room, pivot); return false; }
+    }
+    if (!force) holdPlace();
+    pivot = null;
     endStretch();
     fitW = w;
     fitCW = cw;
-    ptPx = next;
-    document.documentElement.style.setProperty("--pt", `${next.toFixed(4)}px`);
+    // L'échelle écrite dans la page et celle des calculs : la même, au chiffre près.
+    const to = Math.round(next * 1e4) / 1e4;
+    if (!force && to !== ptPx) rescale(to / ptPx);
+    ptPx = to;
+    document.documentElement.style.setProperty("--pt", `${to}px`);
     scheduleLines();
+    if (!force) flushLines();
+    return !force;
   }
-  function setZoom(next: number | null) {
-    zoom = next === null ? null : Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(next)));
-    try {
-      if (zoom === null) localStorage.removeItem("docxZoom");
-      else localStorage.setItem("docxZoom", String(zoom));
-    } catch { /* stockage indisponible : le zoom vaut pour cette session */ }
+  /** Change le zoom sans bouger ce qu'on regarde : le point `at` (pincement,
+   *  molette), sinon la ligne du curseur ou celle du milieu de la vue. */
+  function setZoom(next: number | null, at?: Spot) {
+    zoom = next === null ? null : clamp(next, ZOOM_MIN, ZOOM_MAX);
+    clearTimeout(zoomSave);
+    zoomSave = window.setTimeout(saveZoom, 200);
+    pivot ||= at ? pointerSpot(at) : gazeSpot();
     fitPage();
   }
-  const zoomPct = () => Math.round((stretchPt || ptPx) / PT * 100);
+  let zoomSave = 0;
+  function saveZoom() {
+    clearTimeout(zoomSave);
+    zoomSave = 0;
+    try {
+      if (zoom === null) localStorage.removeItem("docxZoom");
+      else localStorage.setItem("docxZoom", String(Math.round(zoom * 10) / 10));
+    } catch { /* stockage indisponible : le zoom vaut pour cette session */ }
+  }
+  window.addEventListener("pagehide", () => { if (zoomSave) saveZoom(); });
+  /** Zoom affiché en ce moment, en pour cent (étirement compris). */
+  const zoomNow = () => (stretchPt || ptPx) / PT * 100;
+  const zoomPct = () => Math.round(zoomNow());
   // Redimensionnement en direct. Refaire la coupe d'un long manuscrit à
   // chaque image coûte des centaines de ms (6 images/s sur 65 pages) : tant
   // que la largeur du panneau bouge, la page et ses calques gardent leur mise
-  // en page et suivent par une transformation (zoom autour du haut visible),
-  // puis la page se recoupe une fois, au lâcher du séparateur (l'app le
-  // signale) ou 160 ms après le dernier changement. Un changement isolé
-  // (ouverture, panneau qui apparaît) se met en page tout de suite.
+  // en page et suivent par une transformation (autour de la ligne regardée,
+  // le `pivot`), puis la page se recoupe une fois, au lâcher du séparateur
+  // (l'app le signale) ou 160 ms après le dernier changement. Un changement
+  // isolé (ouverture, panneau qui apparaît) se met en page tout de suite. Le
+  // zoom suit le même chemin : une page de 136 feuilles répond à l'image
+  // suivante au lieu d'attendre une demi-seconde.
   // `fitW` : largeur utile du panneau (sans la marge des fiches) à la
   // dernière mise à l'échelle réelle.
   let fitW = 0;
   let fitCW = 0;
   let stretchTimer = 0;
-  let stretchY = -1;
+  /** Pivot de l'étirement, depuis le coin de la page (px, taille d'avant) ; null : page à sa taille réelle. */
+  let stretch: Spot | null = null;
   let stretchPt = 0;
   let paneDragging = false;
   let widthChangedAt = -1e9;
@@ -940,7 +1259,7 @@
     const now = performance.now();
     const burst = now - widthChangedAt < 250;
     widthChangedAt = now;
-    return paneDragging || burst || stretchY >= 0;
+    return paneDragging || burst || !!stretch;
   }
   window.addEventListener("message", (e) => {
     const d = e.data as { type?: string; on?: boolean } | null;
@@ -948,57 +1267,357 @@
     paneDragging = d.on === true;
     if (!paneDragging) settleStretch();
   });
-  const stretchLayers = () => [paper, sheets, lnLayer];
-  function stretchTo(next: number, room: number) {
+  const stretchLayers = () => [paper, sheets, lnLayer, $("selpaint")];
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  function stretchTo(next: number, room: number, around: Spot) {
     const k = next / ptPx;
     stretchPt = next;
     followPaper();
-    // La page se centre dans le panneau, comme après la mise en page réelle.
-    const left = parseFloat(getComputedStyle(scroller).paddingLeft) + Math.max(0, (room - paper.offsetWidth * k) / 2);
-    const dx = left - paper.offsetLeft;
-    if (stretchY < 0) {
-      stretchY = Math.max(0, scroller.scrollTop - paper.offsetTop);
+    const cs = getComputedStyle(scroller);
+    const padL = parseFloat(cs.paddingLeft), padR = parseFloat(cs.paddingRight), padB = parseFloat(cs.paddingBottom);
+    const w = paper.offsetWidth * k, h = paper.offsetHeight * k;
+    const x0 = paper.offsetLeft - scroller.scrollLeft, y0 = paper.offsetTop - scroller.scrollTop;
+    if (!stretch) {
+      stretch = { x: around.x - x0, y: around.y - y0 };
       document.body.classList.add("stretching");
     }
+    // Le pivot reste sous les yeux ; la page se centre et s'arrête aux bornes
+    // du défilement, comme après la mise en page réelle.
+    const fx = x0 + stretch.x * (1 - k), fy = y0 + stretch.y * (1 - k);
+    const left = w <= room ? padL + (room - w) / 2 : clamp(fx, scroller.clientWidth - padR - w, padL);
+    const top = clamp(fy, Math.min(paper.offsetTop, scroller.clientHeight - padB - h), paper.offsetTop);
     for (const l of stretchLayers()) {
-      l.style.transformOrigin = `0 ${stretchY}px`;
-      l.style.transform = `translateX(${dx.toFixed(1)}px) scale(${k.toFixed(4)})`;
+      l.style.transformOrigin = `${(stretch.x + paper.offsetLeft - l.offsetLeft).toFixed(2)}px ${(stretch.y + paper.offsetTop - l.offsetTop).toFixed(2)}px`;
+      l.style.transform = `translate(${(left - fx).toFixed(2)}px, ${(top - fy).toFixed(2)}px) scale(${k.toFixed(6)})`;
     }
+    // Page rétrécie : la vue découvre des feuilles qui dormaient.
+    wakeNear();
     clearTimeout(stretchTimer);
-    // Fin du geste : la page reprend sa taille réelle, à la largeur atteinte.
-    // Le bloc en haut de l'écran y reste : la coupe refaite ne fait pas sauter la lecture.
-    stretchTimer = window.setTimeout(settleStretch, paneDragging ? 1000 : 160);
+    // Fin du geste : la page reprend sa taille réelle, là où l'étirement l'a
+    // laissée : la coupe refaite ne fait pas sauter la lecture.
+    stretchTimer = window.setTimeout(settleStretch, paneDragging || pinch ? 1000 : 160);
   }
   function settleStretch() {
-    if (stretchY < 0) return;
+    if (!stretch) return;
+    // Repère relevé sur la page étirée : ce qu'on voit à la fin du geste est
+    // ce qui reste.
+    place = pivot && remark(pivot.on);
+    if (place) {
+      exact(place, pivot!.on);
+      place.from = undefined;
+      place.left = paper.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
+    }
+    pivot = null;
     fitW = 0;
-    keepTop = topBlock();
     endStretch();
     layoutCards();
-    if (!linesFrame) keepTop = null;
-  }
-  let keepTop: { el: HTMLElement; y: number } | null = null;
-  function topBlock() {
-    const blocks = flowBlocks();
-    const top = scroller.getBoundingClientRect().top;
-    let lo = 0, hi = blocks.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (blocks[mid].getBoundingClientRect().bottom <= top) lo = mid + 1; else hi = mid;
-    }
-    const el = blocks[lo];
-    return el ? { el, y: el.getBoundingClientRect().top - top } : null;
+    flushLines();
+    restorePlace();
   }
   function endStretch() {
-    if (stretchY < 0) return;
+    if (!stretch) return;
     clearTimeout(stretchTimer);
     stretchTimer = 0;
-    stretchY = -1;
+    stretch = null;
     stretchPt = 0;
     document.body.classList.remove("stretching");
     for (const l of stretchLayers()) { l.style.removeProperty("transform"); l.style.removeProperty("transform-origin"); }
     // Une coupe demandée pendant l'étirement (frappe, relecture) passe maintenant.
-    if (dirtyAll) scheduleLines();
+    if (waiting) { waiting = false; askLines(); }
+  }
+
+  // ------------------------------------------- le texte garde sa place
+  // Zoom, marge des commentaires, Plan, vue, retouche de l'agent plus haut :
+  // les lignes et les feuilles se refont, et ce qu'on lisait partait de 150 à
+  // 800 px (2026-12-22). Avant le changement, on retient un caractère et sa
+  // hauteur à l'écran ; la coupe finie, la vue le remet au même endroit. Le
+  // premier repère pris vaut jusqu'à cette mise en page. Le navigateur, lui,
+  // n'ancre rien (`overflow-anchor: none`) : un seul mécanisme, le même sous
+  // WebKit et Chromium.
+  /** Point de la vue, depuis le coin du panneau. */
+  type Spot = { x: number; y: number };
+  type Place = {
+    /** Paragraphe suivi ; null : le haut du document. */
+    idx: number | null;
+    /** Paragraphes où ce rang est vrai (pour le retrouver), et son texte à l'écran. */
+    was: Para[];
+    text: string;
+    /** Caractère suivi, dans le texte à l'écran. */
+    at: number;
+    /** Milieu de sa ligne, depuis le haut de la vue, à l'échelle `pt`. */
+    y: number;
+    pt: number;
+    /** Hauteur qui ne bouge pas : celle du caractère, sauf s'il est loin du
+     *  point voulu (une figure occupe le milieu de la vue). */
+    fix: number;
+    /** Défilement au relevé : ce que l'utilisateur défile ensuite compte. */
+    from?: number;
+    /** Bord gauche de la page, à garder aussi (zoom sous le pointeur). */
+    left?: number;
+  };
+  let place: Place | null = null;
+  /** Ce qui ne bouge pas pendant qu'on zoome ou qu'on tire le panneau : un
+   *  point de la vue et le caractère qui s'y trouve. */
+  let pivot: (Spot & { on: Place }) | null = null;
+  /** Dernier repère remis : tant qu'on n'a pas défilé, c'est encore lui
+   *  (zoomer puis revenir retombe exactement au même endroit). */
+  let kept: { on: Place; top: number } | null = null;
+
+  /** Texte du fil d'un paragraphe, nœud par nœud (sans les zones de texte posées dessus). */
+  function flowText(p: HTMLElement): Text[] {
+    const out: Text[] = [];
+    const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode() as Text | null; t; t = walk.nextNode() as Text | null) if (t.data && !t.parentElement?.closest(".d-sh")) out.push(t);
+    return out;
+  }
+  const flowString = (p: HTMLElement) => flowText(p).map((t) => t.data).join("");
+  /** Rectangle du caractère de rang `at` ; masqué (Lecture, Original), celui
+   *  du texte visible le plus proche, sinon le haut du paragraphe. */
+  function charRect(p: HTMLElement, at: number): DOMRect | null {
+    const nodes = flowText(p);
+    const range = document.createRange();
+    const look = (t: Text, k: number) => {
+      range.setStart(t, k);
+      range.setEnd(t, k + 1);
+      const r = range.getClientRects()[0];
+      return r && r.height ? r : null;
+    };
+    let k = 0, left = at;
+    while (k < nodes.length && left >= nodes[k].length) left -= nodes[k++].length;
+    for (let j = k; j < nodes.length; j++) { const r = look(nodes[j], j === k ? left : 0); if (r) return r; }
+    for (let j = k - 1; j >= 0; j--) { const r = look(nodes[j], nodes[j].length - 1); if (r) return r; }
+    const b = p.getBoundingClientRect();
+    return b.height ? new DOMRect(b.left, b.top, b.width, 0) : null;
+  }
+  /** Repère sur le caractère de rang `at` du paragraphe `p`, là où il est maintenant. */
+  function markAt(p: HTMLElement, at: number): Place | null {
+    const r = charRect(p, at);
+    const idx = Number(p.dataset.idx);
+    if (!r || !model?.paragraphs[idx]) return null;
+    const y = r.top + r.height / 2 - scroller.getBoundingClientRect().top;
+    return { idx, was: model.paragraphs, text: flowString(p), at, y, fix: y, pt: stretchPt || ptPx, from: scroller.scrollTop };
+  }
+  /** Repère sur un point du DOM (début d'un passage, curseur). */
+  function markNode(node: Node, offset: number): Place | null {
+    const p = paraEl(node);
+    if (!p || !paper.contains(p)) return null;
+    const r = document.createRange();
+    r.setStart(p, 0);
+    r.setEnd(node, offset);
+    let at = 0;
+    for (const t of flowText(p)) {
+      if (t === node) { at += offset; break; }
+      if (r.comparePoint(t, 0) > 0) break;
+      at += t.length;
+    }
+    return markAt(p, at);
+  }
+  /** Paragraphes et rangées affichés autour de la hauteur `y` de l'écran, dans l'ordre. */
+  function blocksAt(y: number): HTMLElement[] {
+    const out: HTMLElement[] = [];
+    const on = { para: (el: HTMLElement) => { out.push(el); }, row: (tr: HTMLElement) => { out.push(tr); } };
+    if (!model?.page) for (const c of chunks) eachBlock(c, on);
+    else {
+      const from = chunkFrom((y - paper.getBoundingClientRect().top) / kNow());
+      for (let i = from, n = 0; i < chunks.length && n < 2; i++) if (!chunks[i].off) { eachBlock(chunks[i], on); n++; }
+    }
+    return out.filter((x) => x.offsetHeight > 0);
+  }
+  /** Repère sur le premier caractère de la ligne affichée à la hauteur `y` (écran), sinon de la suivante. */
+  function markLine(y: number): Place | null {
+    const blocks = blocksAt(y);
+    if (!blocks.length) return null;
+    let lo = 0, hi = blocks.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (blocks[mid].getBoundingClientRect().bottom <= y) lo = mid + 1; else hi = mid;
+    }
+    let el = blocks[lo];
+    if (el.tagName === "TR") {
+      const cells = Array.from(el.querySelectorAll(".d-p")) as HTMLElement[];
+      el = cells.find((x) => x.getBoundingClientRect().bottom > y) || cells[0] || el;
+    }
+    const range = document.createRange();
+    let at = 0;
+    for (const t of flowText(el)) {
+      range.selectNodeContents(t);
+      const b = range.getBoundingClientRect();
+      if (!b.height || b.bottom <= y) { at += t.length; continue; }
+      let i = 0, z = t.length - 1;
+      while (i < z) {
+        const mid = (i + z) >> 1;
+        range.setStart(t, mid);
+        range.setEnd(t, mid + 1);
+        if (range.getBoundingClientRect().bottom <= y) i = mid + 1; else z = mid;
+      }
+      return markAt(el, at + i);
+    }
+    return markAt(el, 0);
+  }
+  /** Rang, dans `now`, du paragraphe qui était au rang `from` de `was` : même
+   *  paraId (Word en donne un à chacun, d'autres logiciels non), sinon sa
+   *  place parmi les paragraphes restés pareils, sinon le texte qui lui
+   *  ressemble le plus entre ceux qui ont changé. */
+  function homeOf(was: Para[], now: Para[], from: number): number {
+    const p = was[from];
+    if (was === now || !p) return from;
+    if (p.para_id) for (let d = 0; d < now.length; d++) {
+      if (now[from + d]?.para_id === p.para_id) return from + d;
+      if (now[from - d]?.para_id === p.para_id) return from - d;
+    }
+    const same = (a: Para, b: Para) => a.text === b.text && (a.story || "") === (b.story || "");
+    const most = Math.min(was.length, now.length);
+    let i = 0;
+    while (i < most && same(was[i], now[i])) i++;
+    if (from < i) return from;
+    let j = 0;
+    while (j < most - i && same(was[was.length - 1 - j], now[now.length - 1 - j])) j++;
+    if (from >= was.length - j) return from + now.length - was.length;
+    // Part du texte commune au début et à la fin des deux paragraphes.
+    const alike = (a: string, b: string) => {
+      const n = Math.min(a.length, b.length);
+      let s = 0, e = 0;
+      while (s < n && a[s] === b[s]) s++;
+      while (e < n - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+      return (s + e + 1) / (Math.max(a.length, b.length) + 1);
+    };
+    let best = Math.max(0, Math.min(from, now.length - 1 - j)), top = 0;
+    for (let k = i; k < now.length - j; k++) {
+      const v = alike(p.text, now[k].text);
+      if (v > top || (v === top && Math.abs(k - from) < Math.abs(best - from))) { best = k; top = v; }
+    }
+    return best;
+  }
+  /** Rang, dans le texte `B`, du caractère de rang `at` du texte `A`. */
+  function shiftedAt(A: string[], B: string[], at: number): number {
+    const h = diffHunks(A, B);
+    if (!h) return Math.min(at, B.length);
+    let d = 0, past = 0;
+    for (const { oa, ol, nl } of h) {
+      // Un mot ajouté ou retiré se lit de deux façons (« mot␣ » ou « ␣mot ») :
+      // celle qui finit au curseur.
+      let s = oa;
+      if (!ol !== !nl) while (s + ol > at && s > past && A[s - 1] === (ol ? A[s + ol - 1] : B[s + d + nl - 1])) s--;
+      if (s + ol <= at) d += nl - ol;
+      else if (s < at) return s + d + Math.min(at - s, nl);
+      past = oa + ol;
+    }
+    return at + d;
+  }
+  /** Le même caractère, relevé à nouveau : des paragraphes ont pu s'ajouter
+   *  avant lui, son texte changer, la page s'étirer. */
+  function remark(w: Place): Place | null {
+    if (!model) return null;
+    if (w.idx === null) return { ...w, from: scroller.scrollTop };
+    const ps = model.paragraphs;
+    const idx = homeOf(w.was, ps, w.idx);
+    const p = paraNode(idx);
+    if (!p) return null;
+    const c = chunkOf(p);
+    if (c?.off) { wake(c); if (c.exact) dress(c, () => undefined); else askLines(); }
+    // Paragraphe masqué par la vue (inséré, vu dans l'Original) : son voisin.
+    if (!p.offsetHeight) {
+      const shown = (el: HTMLElement | null) => awake(el) && el!.offsetHeight > 0;
+      for (let d = 1; d < ps.length; d++) {
+        const after = paraNode(idx + d), before = paraNode(idx - d);
+        if (shown(after)) return markAt(after!, 0);
+        if (shown(before)) return markAt(before!, flowString(before!).length);
+      }
+    }
+    const now = flowString(p);
+    return markAt(p, now === w.text ? w.at : shiftedAt(w.text.split(""), now.split(""), w.at));
+  }
+  const onScreen = () => !!model && !!scroller.clientWidth && !!paper.offsetWidth && byRank.length > 0;
+  /** Repère sur la ligne du curseur, si elle est à l'écran. */
+  function markCaret(): Place | null {
+    const s = getSelection();
+    const w = s && s.rangeCount && s.focusNode ? markNode(s.focusNode, s.focusOffset) : null;
+    return w && w.y >= 0 && w.y <= scroller.clientHeight ? w : null;
+  }
+  /** Ce qu'on regarde : la ligne du curseur si elle est à l'écran, sinon celle
+   *  du milieu de la vue ; tout en haut du document, le haut de la page. */
+  function gaze(): Place | null {
+    const w = markCaret();
+    if (w) return w;
+    const top = scroller.getBoundingClientRect().top;
+    if (paper.getBoundingClientRect().top - top >= paper.offsetTop - 0.5) return { idx: null, was: [], text: "", at: 0, y: 0, fix: 0, pt: ptPx, from: scroller.scrollTop };
+    const mid = scroller.clientHeight / 2;
+    const near = (x: Place | null) => !!x && Math.abs(x.y - mid) <= 48;
+    let on = kept && Math.abs(scroller.scrollTop - kept.top) < 1 ? remark(kept.on) : null;
+    if (on) exact(on, kept!.on);
+    if (!near(on)) on = markLine(top + mid);
+    if (on && !near(on)) on.fix = mid;
+    return on;
+  }
+  /** À appeler avant tout ce qui déplace le texte. `own` : on écrit dans la
+   *  page ; ce qui précède la retouche ne bouge pas, donc le haut de la vue. */
+  function holdPlace(own = false) {
+    undoReveal();
+    if (place || !onScreen()) return;
+    if (aim && performance.now() < aimUntil) place = aim;
+    else place = own ? markLine(scroller.getBoundingClientRect().top) : gaze();
+  }
+  /** Hauteur que doit avoir le repère `w` à l'échelle `pt`. */
+  const dueY = (w: Place, pt: number) => w.fix + (w.y - w.fix) * (pt / w.pt);
+  /** `now`, le repère `w` relevé à nouveau : à un pixel près de sa hauteur,
+   *  c'est la même. WebKit ne défile que par pixels entiers, et l'écart d'un
+   *  pas s'ajoutait au suivant (5 px perdus en dix pas de zoom). */
+  function exact(now: Place, w: Place) {
+    const y = dueY(w, now.pt);
+    if (Math.abs(now.y - y) < 1.5) now.y = now.fix = y;
+  }
+  /** Défile de `dy`, au pixel le plus proche là où WebKit tronque. */
+  function nudge(dy: number) {
+    const to = scroller.scrollTop + dy;
+    scroller.scrollTop = to;
+    if (Math.abs(scroller.scrollTop - to) > 0.5) scroller.scrollTop = Math.round(to);
+    if (still) still.y = scroller.scrollTop;
+  }
+  // WebKit amène lui-même le curseur au milieu de la vue à la fin d'une
+  // frappe, même traitée par nous, et avant que la page soit recoupée : en
+  // écrivant tout en bas, la vue sautait d'un demi-écran. Elle revient où
+  // elle était avant toute mesure ; `followCaret` défile de ce qu'il faut.
+  let still: Spot | null = null;
+  function keepStill() {
+    undoReveal();
+    if (!still) requestAnimationFrame(() => { undoReveal(); still = null; });
+    still = { x: scroller.scrollLeft, y: scroller.scrollTop };
+  }
+  function undoReveal() {
+    if (!still) return;
+    if (scroller.scrollTop !== still.y) scroller.scrollTop = still.y;
+    if (scroller.scrollLeft !== still.x) scroller.scrollLeft = still.x;
+  }
+  /** Remet le repère à sa hauteur ; sans effet si rien n'a bougé. */
+  function restorePlace() {
+    const w = place;
+    place = null;
+    if (!w || w.idx === null || !onScreen()) return;
+    const now = remark(w);
+    if (!now) return;
+    const dy = now.y - dueY(w, ptPx);
+    if (w === aim) { glide(dy); return; }
+    if (Math.abs(dy) >= 0.5) nudge(dy);
+    if (w.left !== undefined) {
+      const dx = paper.getBoundingClientRect().left - scroller.getBoundingClientRect().left - w.left;
+      if (Math.abs(dx) >= 0.5) scroller.scrollLeft += dx;
+    }
+    kept = { on: w, top: scroller.scrollTop };
+  }
+  /** Pivot sous le pointeur (pincement, molette) : la ligne qui s'y trouve. */
+  function pointerSpot(at: Spot) {
+    const on = onScreen() ? markLine(scroller.getBoundingClientRect().top + at.y) : null;
+    if (on) on.fix = at.y;
+    return on && { ...at, on };
+  }
+  /** Pivot sans pointeur : ce qu'on regarde. */
+  function gazeSpot() {
+    const on = onScreen() ? gaze() : null;
+    if (!on) return null;
+    const host = scroller.getBoundingClientRect(), b = paper.getBoundingClientRect();
+    const r = on.idx !== null && markCaret() ? charRect(paraNode(on.idx)!, on.at) : null;
+    const mid = (Math.max(b.left, host.left) + Math.min(b.right, host.left + scroller.clientWidth)) / 2;
+    return { x: (r ? r.left : mid) - host.left, y: on.idx === null ? b.top - host.top : on.fix, on };
   }
   // Feuilles et numéros de ligne sont dessinés par
   // rapport au coin de la page ; leurs calques suivent la page quand elle
@@ -1029,6 +1648,25 @@
   zoomEl.querySelector('[data-z="out"]')!.addEventListener("click", () => setZoom(zoomPct() - ZOOM_STEP));
   zoomEl.querySelector('[data-z="in"]')!.addEventListener("click", () => setZoom(zoomPct() + ZOOM_STEP));
   zoomLabel.addEventListener("click", () => setZoom(null));
+  // Pincer sur le pavé tactile, ou molette avec ⌘ ou ⌃ : la page grandit sous
+  // le pointeur. WebKit (macOS) envoie ses gestes, Chromium et WebKitGTK une
+  // molette avec ⌃.
+  let pinch: { pct: number; at: Spot } | null = null;
+  const spotOf = (e: MouseEvent): Spot => { const b = scroller.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
+  scroller.addEventListener("wheel", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !model?.page) return;
+    e.preventDefault();
+    const d = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? e.deltaY * 16 : e.deltaY;
+    if (!pinch && d) setZoom(zoomNow() * Math.exp(-clamp(d, -12, 12) * 0.01), spotOf(e));
+  }, { passive: false });
+  const onGesture = (type: string, run: (e: MouseEvent & { scale: number }) => void) => scroller.addEventListener(type, (e) => {
+    if (!model?.page) return;
+    e.preventDefault();
+    run(e as MouseEvent & { scale: number });
+  });
+  onGesture("gesturestart", (e) => { pinch = { pct: zoomNow(), at: spotOf(e) }; });
+  onGesture("gesturechange", (e) => { if (pinch) setZoom(pinch.pct * e.scale, pinch.at); });
+  onGesture("gestureend", () => { pinch = null; settleStretch(); });
   document.addEventListener("keydown", (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     if (e.key === "=" || e.key === "+") { e.preventDefault(); setZoom(zoomPct() + ZOOM_STEP); }
@@ -1055,441 +1693,904 @@
     if (l.before) st.paddingTop = u(l.before);
     if (l.after) st.paddingBottom = u(l.after);
     if (l.left) st.paddingLeft = u(l.left);
-    if (l.right) st.paddingRight = u(l.right);
+    if (l.right) { st.paddingRight = u(l.right); st.setProperty("--pr", u(l.right)); }
     if (l.first) st.textIndent = u(l.first);
     if (l.no_ln) el.dataset.noLn = "1";
     if (l.align && l.align !== "left") el.classList.add(`a-${l.align}`);
   }
 
-  // Mise en page différée à l'image suivante. `dirtyFrom` : premier
-  // paragraphe retouché ; la coupe repart une feuille avant lui, le début du
-  // document garde ses coupures (la frappe ne refait pas tout le manuscrit).
+  // --------------------------------------------- mise en page par morceaux
+  // Un manuscrit de 400 feuilles ne se remet pas en page à chaque geste :
+  // glisser un intervalle dans 8 000 paragraphes d'un seul tenant coûtait
+  // 11 ms, et il en faut un par feuille (ouverture en 11 s, Entrée en 4 s au
+  // début du document, 2026-12-22). Le texte est donc rangé par morceaux de
+  // deux ou trois feuilles (`.d-k`) :
+  // - un morceau se mesure une fois, comme si le texte coulait sans feuilles ;
+  // - docx_pages.ts en tire toutes les coupures par le calcul, page intacte ;
+  // - seuls les morceaux proches de la vue reçoivent leurs intervalles et se
+  //   dessinent. Les autres dorment (`content-visibility`) à leur hauteur
+  //   calculée, et se mesurent en fond, par petites tranches.
+  // Rien ne se lit donc à l'écran dans un morceau endormi : sa place vient des
+  // mesures (`topOf`, `spotOf`), ou on le réveille d'abord (`attend`).
+  type Cut = import("./docx_pages").DocxCut;
+  type Block = import("./docx_pages").DocxBlock & {
+    /** Haut dans le morceau, sans les intervalles. */
+    at: number;
+    /** Paragraphe ou rangée, et ce devant quoi se glisse son intervalle (la note entière pour son premier paragraphe). */
+    el: HTMLElement;
+    host: HTMLElement;
+    /** Compté par les numéros de ligne. */
+    num: boolean;
+  };
+  /** Intervalle posé dans la page : avant le bloc `b` (`line` 0) ou avant une de ses lignes. */
+  type Gap = { el: HTMLElement; b: number; line: number; h: number };
+  type Chunk = {
+    el: HTMLElement;
+    blocks: Block[];
+    /** Hauteur sans les intervalles, et somme de ses intervalles. */
+    h: number;
+    add: number;
+    /** Haut dans la page, sans puis avec les intervalles. */
+    y: number;
+    top: number;
+    /** Rang de son premier bloc dans la coupe. */
+    from: number;
+    /** Mesuré à la taille courante ; sinon ses mesures sont une estimation. */
+    exact: boolean;
+    /** Texte refait à la même hauteur : à relire en fond, rien ne presse. */
+    stale: boolean;
+    /** Lignes toutes à refaire (taille, police, vue) : ses intervalles ne tombent plus entre deux lignes. */
+    loose: boolean;
+    off: boolean;
+    /** Notes et en-têtes particuliers : après le corps. */
+    end?: boolean;
+    /** Coupures voulues (`b` depuis son premier bloc), et intervalles posés. */
+    cuts: Cut[];
+    gaps: Gap[];
+    /** Hauteur écrite quand il s'est endormi. */
+    css: number;
+    tries: number;
+    /** Numéro de sa première ligne, et la feuille où elle tombe. */
+    line: number;
+    sheet: number;
+    marge: HTMLElement | null;
+    sig: string;
+  };
+  let chunks: Chunk[] = [];
+  /** Élément de chaque paragraphe, par rang. */
+  let byRank: HTMLElement[] = [];
+  const chunkAt = new WeakMap<Element, Chunk>();
+  const blockAt = new WeakMap<Element, Block>();
+  /** Place des passages suivis et commentés, relevée avec le reste : [haut dans le morceau sans intervalles, hauteur, échelle du relevé]. */
+  const spots = new WeakMap<Element, [number, number, number]>();
+  /** Paragraphes retouchés sur place (IME, équation, image) : les intervalles qu'ils portent sont à reprendre. */
+  const touched = new Set<HTMLElement>();
+  /** Morceaux à garder éveillés où qu'ils soient, jusqu'à l'heure dite : le
+   *  passage qu'on va montrer, une retouche loin de la vue. */
+  const extra = new Map<Chunk, number>();
+  /** Une mesure a changé depuis la dernière coupe. */
+  let due = false;
+  /** Passe demandée pendant un étirement : elle attend sa fin. */
+  let waiting = false;
+  /** Juste après un zoom : d'abord la vue, le voisinage à l'image suivante. */
+  let tight = false;
+  let boxes = 0;
+  let pageCount = 1;
   let linesFrame = 0;
-  let dirtyFrom: number | null = null;
-  let dirtyTo = -1;
-  let dirtyAll = false;
-  function scheduleLines(from?: number) {
-    if (typeof from === "number") { dirtyFrom = dirtyFrom === null ? from : Math.min(dirtyFrom, from); dirtyTo = Math.max(dirtyTo, from); }
-    else dirtyAll = true;
-    if (linesFrame) return;
-    linesFrame = requestAnimationFrame(() => {
-      linesFrame = 0;
-      // Page étirée : ses mesures sont faussées, la coupe attend la fin du geste.
-      if (stretchY >= 0) { dirtyAll = true; return; }
-      const from = dirtyAll ? null : dirtyFrom;
-      const to = dirtyTo;
-      dirtyAll = false;
-      dirtyFrom = null;
-      dirtyTo = -1;
-      layoutPages(from, to);
-      paintSel();
-      paintNotes();
+  /** Compte des mises en page : ce qui garde des hauteurs les relit quand il change. */
+  let passes = 0;
+
+  const CHUNK_LINES = 120, CHUNK_BLOCKS = 64;
+  function newChunk(): Chunk {
+    const el = document.createElement("div");
+    // Un morceau neuf dort : ouvrir un manuscrit ne met en page que ce qu'on voit.
+    const off = !!model?.page;
+    el.className = off ? "d-k off" : "d-k";
+    const c: Chunk = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "" };
+    chunkAt.set(el, c);
+    return c;
+  }
+  /** Morceau d'un nœud ; null hors du texte, dans l'en-tête ou le pied épinglés, ou sans feuilles. */
+  function chunkOf(n: Node | null | undefined): Chunk | null {
+    const k = n && model?.page ? (n instanceof Element ? n : n.parentElement)?.closest(".d-k") : null;
+    return (k && chunkAt.get(k)) || null;
+  }
+  /** Échelle de l'image en cours : la page s'étire pendant un zoom ou un glissement. */
+  const kNow = () => (stretch ? stretchPt / ptPx : 1);
+
+  function wake(c: Chunk) {
+    if (!c.off) return;
+    c.off = false;
+    c.el.classList.remove("off");
+    c.el.style.removeProperty("height");
+  }
+  /** Endort un morceau à la hauteur `h`, celle que le calcul lui donne. */
+  function doze(c: Chunk, h = c.h + c.add) {
+    if (!c.off) {
+      c.off = true;
+      c.el.classList.add("off");
+      c.marge?.remove();
+      c.marge = null;
+      c.sig = "";
+      c.css = -1;
+    }
+    if (Math.abs(h - c.css) > 0.004) { c.css = h; c.el.style.height = `${h}px`; }
+  }
+
+  // ---- mesurer
+  const NO_LOOK: Look = {};
+  const lookOf = (el: HTMLElement): Look => model!.paragraphs[Number(el.dataset.idx)]?.look || NO_LOOK;
+  /** Interligne d'un paragraphe, en px (voir `applyLook`). */
+  const lineOf = (l: Look) => {
+    const em = (l.size || 10) * ptPx;
+    return l.line_exact ? l.line_exact * ptPx : l.line_min ? Math.max(1.15 * em, l.line_min * ptPx) : 1.15 * (l.line ?? 1) * em;
+  };
+  /** Les blocs d'un morceau, dans l'ordre : paragraphes, rangées de tableau, notes, en-têtes particuliers. */
+  function eachBlock(c: Chunk, on: { para(el: HTMLElement, host: HTMLElement, box: number): void; row(tr: HTMLElement): void; gap?(g: HTMLElement): void }) {
+    const run = (root: Element, first: HTMLElement | null, box: number) => {
+      let host = first;
+      for (const x of Array.from(root.children) as HTMLElement[]) {
+        const k = x.classList;
+        if (k.contains("d-p")) { on.para(x, host || x, box); host = null; }
+        else if (k.contains("d-gap")) on.gap?.(x);
+        else if (x.tagName === "TABLE") {
+          for (const tr of Array.from((x as HTMLTableElement).rows)) if (tr.classList.contains("d-gap")) on.gap?.(tr); else on.row(tr);
+        } else if (k.contains("d-notes")) run(x, null, 0);
+        // Une note emporte son numéro, un en-tête particulier son étiquette.
+        else if (k.contains("d-note")) run(x.lastElementChild!, x, ++boxes);
+        else if (k.contains("d-zone")) run(x, x, ++boxes);
+      }
+    };
+    run(c.el, null, 0);
+  }
+  const paraBlock = (c: Chunk, el: HTMLElement, host: HTMLElement, box: number, at: number, lead: number, lines: number[], h: number): Block => {
+    const l = lookOf(el);
+    return {
+      y: 0, at, lead, lines, h, lh: lineOf(l), before: (l.before || 0) * ptPx, box, el, host,
+      num: el.parentElement === c.el && !l.no_ln,
+      next: l.keep_next, whole: l.keep_lines, loose: l.widow_off, fresh: l.page_break_before,
+    };
+  };
+  function keepBlocks(c: Chunk, blocks: Block[]) {
+    c.blocks = blocks;
+    for (const bl of blocks) blockAt.set(bl.el, bl);
+    due = true;
+  }
+
+  /** Hauteurs probables d'un morceau jamais mesuré, d'après la longueur de
+   *  ses textes : assez justes pour la barre de défilement, le temps que la
+   *  mesure passe. */
+  function guess(c: Chunk, pg: Page) {
+    const px = ptPx;
+    const wide = pg.width - pg.left - pg.right;
+    const blocks: Block[] = [];
+    let y = 0;
+    /** Lignes probables d'un paragraphe large de `width` points : [avant, lignes, dernière en bas, après]. */
+    const tall = (el: HTMLElement, width: number) => {
+      const idx = Number(el.dataset.idx), p = model!.paragraphs[idx];
+      if (veiled(idx)) return { lines: [], h: 0 };
+      const l = p.look || NO_LOOK, lh = lineOf(l);
+      const room = Math.max(24, width - (l.left || 0) - (l.right || 0));
+      const lines: number[] = [];
+      let at = (l.before || 0) * px;
+      for (const s of p.segments) if (s.media && s.height) { const h = s.height * 0.75 * px; lines.push(at, at + h); at += h; }
+      const chars = Number(el.dataset.len);
+      for (let n = Math.ceil(chars * (l.size || 10) * 0.46 / room) || (lines.length ? 0 : 1); n > 0; n--) { lines.push(at, at + lh); at += lh; }
+      return { lines, h: at + (l.after || 0) * px };
+    };
+    eachBlock(c, {
+      para: (el, host, box) => {
+        const { lines, h } = tall(el, wide);
+        blocks.push(paraBlock(c, el, host, box, y, 0, lines, h));
+        y += h;
+      },
+      row: (tr) => {
+        const cells = Array.from((tr as HTMLTableRowElement).cells);
+        let h = 0;
+        for (const td of cells) {
+          let s = 9;
+          for (const el of Array.from(td.children) as HTMLElement[]) if (el.classList.contains("d-p")) s += tall(el, wide / cells.length - 12).h;
+          if (s > 9) h = Math.max(h, s);
+        }
+        blocks.push({ y: 0, at: y, lead: 0, lines: [], h, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false });
+        y += h;
+      },
+    });
+    c.h = AtelierDocxPages.snap(y);
+    keepBlocks(c, blocks);
+  }
+
+  /** Mesure un morceau éveillé, page non étirée, sans compter les intervalles
+   *  qu'il porte. Rend vrai si une hauteur, une ligne ou une règle a changé. */
+  function measure(c: Chunk): boolean {
+    const { linesFrom, forcedLines } = AtelierDocxPages;
+    // Hauteur gardée d'un étirement : le texte reprend la sienne.
+    if (c.el.style.height) c.el.style.removeProperty("height");
+    const all = c.el.getBoundingClientRect(), top = all.top;
+    const range = document.createRange();
+    const blocks: Block[] = [];
+    const gaps: Gap[] = [];
+    // Hauteur des intervalles déjà passés.
+    let acc = 0;
+    let low = 0;
+    const passed = (g: HTMLElement, line: number) => {
+      const h = g.getBoundingClientRect().height;
+      gaps.push({ el: g, b: blocks.length, line, h });
+      acc += h;
+    };
+    const mark = (el: HTMLElement) => {
+      const q = el.getClientRects()[0];
+      if (q) spots.set(el, [q.top - top - acc, q.height, ptPx]); else spots.delete(el);
+    };
+    const para = (el: HTMLElement, host: HTMLElement, box: number) => {
+      const r = el.getBoundingClientRect();
+      const from = acc;
+      if (el.dataset.ch) mark(el);
+      // Masqué par la vue (inséré, vu dans l'Original) : il ne prend aucune place.
+      if (!r.height && !el.getClientRects().length) { blocks.push(paraBlock(c, el, host, box, low, 0, [], 0)); return; }
+      const at = r.top - top - from;
+      const frags: number[] = [], forced: number[] = [];
+      const add = (q: DOMRect) => { if (q.height > 0) { const d = r.top + acc - from; frags.push(q.top - d, q.bottom - d); } };
+      const walk = (n: Node) => {
+        for (let x = n.firstChild; x; x = x.nextSibling) {
+          if (x.nodeType === 3) {
+            range.selectNodeContents(x);
+            const rs = range.getClientRects();
+            for (let k = 0; k < rs.length; k++) add(rs[k]);
+            continue;
+          }
+          if (!(x instanceof HTMLElement)) continue;
+          const k = x.classList;
+          if (k.contains("d-gap")) { passed(x, linesFrom(frags).length >> 1); continue; }
+          if (k.contains("shf")) continue;
+          if (x.dataset.ch || x.dataset.c) mark(x);
+          if (k.contains("pbr")) forced.push(x.getBoundingClientRect().top - r.top - (acc - from));
+          if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") add(x.getBoundingClientRect());
+          else walk(x);
+        }
+      };
+      walk(el);
+      const lead = host === el ? 0 : r.top - host.getBoundingClientRect().top;
+      const bl = paraBlock(c, el, host, box, at, lead, linesFrom(frags), r.height - (acc - from));
+      if (forced.length) Object.assign(bl, forcedLines(bl.lines, forced));
+      blocks.push(bl);
+      low = at + bl.h;
+    };
+    eachBlock(c, {
+      para,
+      row: (tr) => {
+        const r = tr.getBoundingClientRect();
+        for (const x of Array.from(tr.querySelectorAll<HTMLElement>(".d-p,[data-ch],[data-c]"))) mark(x);
+        // Masquée par la vue, elle non plus ne prend aucune place.
+        const at = r.height ? r.top - top - acc : low;
+        blocks.push({ y: 0, at, lead: 0, lines: [], h: r.height, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false });
+        low = at + r.height;
+      },
+      gap: (g) => passed(g, 0),
+    });
+    const h = AtelierDocxPages.snap(all.height - acc);
+    const was = c.blocks;
+    const near = (x: number, y: number) => Math.abs(x - y) < 0.02;
+    const same = near(h, c.h) && was.length === blocks.length && blocks.every((bl, i) => {
+      const o = was[i], A = bl.lines, B = o.lines;
+      if (!near(bl.at, o.at) || !near(bl.h, o.h) || !near(bl.lead, o.lead) || A.length !== B.length || bl.num !== o.num || bl.next !== o.next || bl.whole !== o.whole
+        || bl.loose !== o.loose || bl.fresh !== o.fresh || bl.tail !== o.tail || String(bl.forced || "") !== String(o.forced || "")) return false;
+      for (let k = 0; k < A.length; k++) if (!near(A[k], B[k])) return false;
+      return true;
+    });
+    c.h = h;
+    c.gaps = gaps;
+    c.exact = true;
+    c.loose = c.stale = false;
+    for (const el of Array.from(touched)) if (!el.isConnected || c.el.contains(el)) touched.delete(el);
+    const fresh = due;
+    keepBlocks(c, blocks);
+    if (same) due = fresh;
+    return !same;
+  }
+
+  /** Zoom : les mesures suivent l'échelle, `k` fois. Seul ce qu'on voit se
+   *  remet en page tout de suite ; le reste se remesure en fond. */
+  function rescale(k: number) {
+    tight = chunks.length > 6;
+    const on = wanted(reach());
+    for (const c of chunks) {
+      c.h = AtelierDocxPages.snap(c.h * k);
+      for (const bl of c.blocks) {
+        bl.at *= k; bl.lead *= k; bl.h *= k; bl.lh *= k; bl.before *= k;
+        const L = bl.lines as number[];
+        for (let i = 0; i < L.length; i++) L[i] *= k;
+      }
+      if (!on.has(c)) doze(c);
+    }
+    due = true;
+  }
+  /** Coupe en deux un morceau que des Entrées ont trop grossi. */
+  function halve(c: Chunk) {
+    if (c.end || c.el.childElementCount <= 2.5 * CHUNK_BLOCKS) return;
+    const n = newChunk();
+    const kids = Array.from(c.el.children);
+    n.el.append(...kids.slice(kids.length >> 1));
+    c.el.after(n.el);
+    chunks.splice(chunks.indexOf(c) + 1, 0, n);
+    soon(n);
+    halve(c);
+    halve(n);
+  }
+
+  // ---- couper
+  /** Recoupe tout le document, par le calcul : la place de chaque morceau et ses coupures. */
+  function cutAll(pg: Page) {
+    due = false;
+    const px = ptPx;
+    const flow: Block[] = [];
+    let y = pg.top * px;
+    for (const c of chunks) {
+      c.y = y;
+      c.from = flow.length;
+      for (const bl of c.blocks) { bl.y = y + bl.at; flow.push(bl); }
+      y += c.h;
+    }
+    const got = AtelierDocxPages.cut(flow, { height: pg.height * px, gap: GAP, top: pg.top * px, bottom: pg.bottom * px }, y);
+    let i = 0, sum = 0;
+    for (const c of chunks) {
+      const end = c.from + c.blocks.length;
+      c.top = c.y + sum;
+      c.cuts = [];
+      c.add = 0;
+      for (; i < got.cuts.length && got.cuts[i].b < end; i++) {
+        const g = got.cuts[i];
+        c.cuts.push({ b: g.b - c.from, line: g.line, h: g.h });
+        c.add += g.h;
+      }
+      sum += c.add;
+      if (c.off) doze(c);
+    }
+    pageCount = got.pages;
+    const ln = pg.line_numbers;
+    if (!ln) return;
+    // Numéro de la première ligne de chaque morceau.
+    const stride = pg.height * px + GAP;
+    let n = ln.start, sheet = 0;
+    for (const c of chunks) {
+      c.line = n;
+      c.sheet = sheet;
+      eachLine(c, (bl, at) => {
+        if (!bl.num) return;
+        const p = Math.floor(at / stride);
+        if (p !== sheet) { sheet = p; if (ln.restart === "newPage") n = ln.start; }
+        n++;
+      });
+    }
+  }
+  /** Lignes d'un morceau à leur place dans la page ; un paragraphe sans texte en compte une. */
+  function eachLine(c: Chunk, run: (bl: Block, top: number, bottom: number) => void) {
+    let y = c.top, g = 0;
+    const cuts = c.cuts;
+    c.blocks.forEach((bl, b) => {
+      if (g < cuts.length && cuts[g].b === b && !cuts[g].line) y += cuts[g++].h;
+      const L = bl.lines, m = L.length >> 1;
+      for (let i = 0; i < m; i++) {
+        if (g < cuts.length && cuts[g].b === b && cuts[g].line === i) y += cuts[g++].h;
+        run(bl, y + bl.at + L[2 * i], y + bl.at + L[2 * i + 1]);
+      }
+      if (!m && bl.h && !bl.row) run(bl, y + bl.at + bl.before, y + bl.at + bl.before + bl.lh);
     });
   }
-  /** Blocs du flux, dans l'ordre : paragraphes, lignes de tableau, notes,
-   *  en-têtes et pieds particuliers ; les en-tête et pied courants sont épinglés. */
-  function flowBlocks(): HTMLElement[] {
-    const blocks: HTMLElement[] = [];
-    for (const c of Array.from(paper.children) as HTMLElement[]) {
-      if (c.classList.contains("d-p")) blocks.push(c);
-      // Les rangées d'intervalle d'une coupe précédente ne sont pas des blocs.
-      else if (c.tagName === "TABLE") blocks.push(...(Array.from((c as HTMLTableElement).rows) as HTMLElement[]).filter((r) => !r.classList.contains("d-gap")));
-      else if ((c.classList.contains("d-notes") || c.classList.contains("d-zone")) && !c.classList.contains("pinned")) blocks.push(...(Array.from(c.querySelectorAll(".d-p")) as HTMLElement[]));
+  /** Hauteur dans la page d'un point du morceau relevé sans ses intervalles. */
+  function pageY(c: Chunk, at: number): number {
+    let y = c.top + at;
+    for (const g of c.cuts) {
+      const bl = c.blocks[g.b];
+      if (!bl || bl.at + (g.line ? bl.lines[2 * g.line] : -bl.lead) > at + 0.5) break;
+      y += g.h;
     }
-    return blocks;
+    return y;
   }
-  function layoutPages(from: number | null = null, to = -1) {
+  /** Haut d'un paragraphe dans la page, par le calcul ; null hors des morceaux. */
+  function topOf(el: Element | null | undefined): number | null {
+    const c = chunkOf(el);
+    if (!c || !el) return null;
+    const bl = blockAt.get(el) || blockAt.get(el.closest("tr") || el);
+    return bl ? pageY(c, bl.at) : c.top;
+  }
+
+  // ---- habiller
+  /** Retire les intervalles glissés dans un texte dont les lignes ont pu
+   *  changer. `hurt` : paragraphe dont les nœuds de texte se recollent. */
+  function strip(c: Chunk, hurt: (p: Element) => void) {
+    if (!c.loose && !touched.size) return;
+    for (const g of Array.from(c.el.querySelectorAll<HTMLElement>("span.d-gap"))) {
+      const p = g.closest(".d-p") as HTMLElement | null;
+      if (!p || (!c.loose && !touched.has(p)) || (composing && p === byRank[composing.idx])) continue;
+      const parent = g.parentNode!;
+      g.remove();
+      parent.normalize();
+      hurt(p);
+    }
+  }
+  /** Début de la ligne `line` d'un paragraphe, là où glisser son intervalle
+   *  (mêmes lignes que `linesFrom`). */
+  function lineHead(el: HTMLElement, line: number): { node: Node; at: number } | null {
+    const range = document.createRange();
+    let n = 0, low = 0;
+    let out: { node: Node; at: number } | null = null;
+    /** Vrai si ce morceau de texte ouvre la ligne cherchée. */
+    const opens = (q: DOMRect) => {
+      if (q.height <= 0) return false;
+      if (n && (q.top + q.bottom) / 2 < low) { low = Math.max(low, q.bottom); return false; }
+      low = q.bottom;
+      return n++ === line;
+    };
+    const walk = (root: Node): boolean => {
+      for (let x = root.firstChild; x; x = x.nextSibling) {
+        if (x.nodeType === 3) {
+          const t = x as Text;
+          range.selectNodeContents(t);
+          const rs = range.getClientRects();
+          for (let k = 0; k < rs.length; k++) {
+            if (!opens(rs[k])) continue;
+            const top = rs[k].top;
+            let lo = k ? 1 : 0, hi = k ? t.length - 1 : 0;
+            // Premier caractère dont le haut atteint la ligne.
+            while (lo < hi) {
+              const mid = (lo + hi) >> 1;
+              range.setStart(t, mid);
+              range.setEnd(t, mid + 1);
+              const r = range.getClientRects()[0] || range.getBoundingClientRect();
+              if (r.top >= top - 1) hi = mid; else lo = mid + 1;
+            }
+            out = { node: t, at: lo };
+            return true;
+          }
+          continue;
+        }
+        if (!(x instanceof HTMLElement)) continue;
+        const k = x.classList;
+        if (k.contains("d-gap") || k.contains("shf")) continue;
+        if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") {
+          if (opens(x.getBoundingClientRect())) { out = { node: x, at: 0 }; return true; }
+        } else if (walk(x)) return true;
+      }
+      return false;
+    };
+    walk(el);
+    return out;
+  }
+  function gapEl(host: HTMLElement | null, h: number): HTMLElement {
+    if (host?.tagName === "TR") {
+      const tr = document.createElement("tr");
+      tr.className = "d-gap";
+      tr.innerHTML = `<td colspan="99" style="padding:0;border:0"><div style="height:${h}px"></div></td>`;
+      return tr;
+    }
+    const g = document.createElement(host ? "div" : "span");
+    g.className = "d-gap";
+    g.contentEditable = "false";
+    g.style.height = `${h}px`;
+    return g;
+  }
+  const gapHeight = (g: HTMLElement, h: number) => { (g.tagName === "TR" ? g.querySelector("div")! : g).style.height = `${h}px`; };
+  /** Pose dans un morceau éveillé les intervalles que la coupe lui donne ;
+   *  seuls ceux qui changent sont touchés. Rend vrai si la page a bougé. */
+  function dress(c: Chunk, hurt: (p: Element) => void): boolean {
+    // Un texte en cours de composition (IME) garde ses nœuds : sa coupure attend.
+    const held = composing ? byRank[composing.idx] : null;
+    const busy = (g: { b: number; line: number }) => !!held && g.line > 0 && c.blocks[g.b]?.el === held;
+    const keep: Gap[] = c.gaps.filter(busy), drop: Gap[] = [];
+    const add: Cut[] = [];
+    let moved = false, j = 0;
+    if (held) c.gaps = c.gaps.filter((g) => !busy(g));
+    for (const w of c.cuts) {
+      if (busy(w)) continue;
+      while (j < c.gaps.length && (c.gaps[j].b < w.b || (c.gaps[j].b === w.b && c.gaps[j].line < w.line))) drop.push(c.gaps[j++]);
+      const g = c.gaps[j];
+      if (g && g.b === w.b && g.line === w.line) {
+        j++;
+        keep.push(g);
+        if (Math.abs(g.h - w.h) > 0.004) { gapHeight(g.el, w.h); g.h = w.h; moved = true; }
+      } else add.push(w);
+    }
+    drop.push(...c.gaps.slice(j));
+    if (!drop.length && !add.length) return moved;
+    for (const g of drop) {
+      const parent = g.el.parentNode;
+      g.el.remove();
+      if (g.line) { parent?.normalize(); hurt(c.blocks[g.b]?.el); }
+    }
+    // Lectures d'abord, puis les insertions, de la fin vers le début : une
+    // seule mise en page, et chaque place relevée reste bonne.
+    const heads = add.map((w) => (w.line ? lineHead(c.blocks[w.b].el, w.line) : null));
+    for (let k = add.length - 1; k >= 0; k--) {
+      const w = add[k], bl = c.blocks[w.b];
+      const el = gapEl(w.line ? null : bl.host, w.h);
+      if (w.line) {
+        const at = heads[k];
+        if (!at) continue;
+        const rest = at.at ? (at.node as Text).splitText(at.at) : at.node;
+        rest.parentNode!.insertBefore(el, rest);
+        hurt(bl.el);
+      } else bl.host.before(el);
+      keep.push({ el, b: w.b, line: w.line, h: w.h });
+    }
+    c.gaps = keep.sort((x, y) => x.b - y.b || x.line - y.line);
+    return true;
+  }
+  /** Le morceau tient-il la hauteur calculée ? Une rangée d'intervalle prend
+   *  un demi-filet de tableau, un intervalle peut être moins haut qu'une ligne :
+   *  on corrige, ou on remesure. */
+  function fits(c: Chunk): boolean {
+    for (const g of c.gaps) if (g.el.tagName === "TR") {
+      const d = g.el.getBoundingClientRect().height - g.h;
+      if (Math.abs(d) > 0.01) gapHeight(g.el, Math.max(0, parseFloat(g.el.querySelector("div")!.style.height) - d));
+    }
+    if (Math.abs(c.el.getBoundingClientRect().height - c.h - c.add) <= 0.3 || c.tries >= 3) return true;
+    c.tries++;
+    c.exact = false;
+    return false;
+  }
+
+  // ---- la vue
+  /** Marge éveillée au-dessus et au-dessous de la vue. Un court document reste entier à l'écran. */
+  const reach = () => (chunks.length <= 6 ? Infinity : tight ? scroller.clientHeight / 2 : Math.max(1.25 * scroller.clientHeight, 3 * model!.page!.height * ptPx));
+  /** Haut et bas de la vue, dans la page à son échelle de mise en page. */
+  function viewSpan(): [number, number] {
+    const k = kNow(), top = scroller.getBoundingClientRect().top - paper.getBoundingClientRect().top;
+    return [top / k, (top + scroller.clientHeight) / k];
+  }
+  /** Premier morceau dont le bas passe `y` (page). */
+  function chunkFrom(y: number): number {
+    let lo = 0, hi = chunks.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1, c = chunks[mid];
+      if (c.top + c.h + c.add <= y) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+  /** Morceaux dont on a besoin : la vue et ses alentours (`far`), le curseur et
+   *  ses voisins (les flèches y vont), le repère, ce qu'on tient. */
+  function wanted(far: number, home: Element | null = null): Set<Chunk> {
+    if (far === Infinity) return new Set(chunks);
+    const out = new Set<Chunk>();
+    const [a, b] = viewSpan();
+    for (let i = chunkFrom(a - far); i < chunks.length && chunks[i].top < b + far; i++) out.add(chunks[i]);
+    const s = getSelection();
+    if (s?.rangeCount) for (const n of [s.anchorNode, s.focusNode]) {
+      const c = chunkOf(n);
+      if (!c) continue;
+      const i = chunks.indexOf(c);
+      for (let k = Math.max(0, i - 1); k <= i + 1 && k < chunks.length; k++) out.add(chunks[k]);
+    }
+    const now = performance.now();
+    const going = aim && aim.idx !== null && now < aimUntil ? byRank[homeOf(aim.was, model!.paragraphs, aim.idx)] : null;
+    for (const el of [home, going, fig ? byRank[fig.idx] : null]) { const c = chunkOf(el); if (c) out.add(c); }
+    for (const [c, until] of extra) if (c.el.isConnected && until > now) out.add(c); else extra.delete(c);
+    return out;
+  }
+  /** Remet le repère à sa hauteur sans l'oublier ; vrai si la vue a bougé. */
+  function steady(): boolean {
+    const w = place;
+    if (!w || w.idx === null || w === aim) return false;
+    const now = remark(w);
+    if (!now) return false;
+    const was = scroller.scrollTop;
+    const dy = now.y - dueY(w, ptPx);
+    if (Math.abs(dy) < 0.5) return false;
+    nudge(dy);
+    return Math.abs(scroller.scrollTop - was) >= 0.5;
+  }
+  /** Mesure, coupe et habille ce dont la vue a besoin, jusqu'à ce que plus rien ne bouge. */
+  function settle(pg: Page, far = reach()) {
+    const s = getSelection();
+    const keep = s && s.rangeCount && paper.contains(s.anchorNode) ? readSel() : null;
+    const ends = keep ? [byRank[keep.a.idx], byRank[keep.b.idx]] : [];
+    let jolt = false;
+    const hurt = (p: Element) => { if (ends.includes(p as HTMLElement)) jolt = true; };
+    const home = place && place.idx !== null ? byRank[homeOf(place.was, model!.paragraphs, place.idx)] : null;
+    for (let turn = 0; turn < 12; turn++) {
+      if (due) cutAll(pg);
+      const on = Array.from(wanted(far, home));
+      let more = false;
+      for (const c of on) if (c.off) { wake(c); more = true; }
+      const raw = on.filter((c) => !c.exact);
+      for (const c of raw) strip(c, hurt);
+      for (const c of raw) measure(c);
+      if (due) cutAll(pg);
+      const worn = on.filter((c) => dress(c, hurt));
+      for (const c of worn) if (!fits(c)) more = true;
+      if (steady()) more = true;
+      if (!more && !due) break;
+    }
+    if (jolt && keep && !composing) setCaret(keep.a, collapsed(keep) ? undefined : keep.b);
+  }
+  /** Marge d'un morceau éveillé, sur le calque des numéros : un numéro par
+   *  ligne affichée du corps, comme `w:lnNumType`, et un trait par feuille le
+   *  long d'un paragraphe retouché (d'un seul tenant, il traversait le saut de
+   *  page, 2026-11-16). */
+  function decorate(c: Chunk, pg: Page) {
+    const ln = pg.line_numbers;
+    const stride = pg.height * ptPx + GAP;
+    const size = (ln?.size || 10) * ptPx;
+    const x = ln ? ((pg.left - ln.distance) * ptPx).toFixed(2) : "";
+    let n = c.line, sheet = c.sheet, html = "";
+    let bar: { bl: Block; sheet: number; top: number; bottom: number } | null = null;
+    const close = () => {
+      if (bar) html += `<i style="top:${bar.top.toFixed(2)}px;height:${(bar.bottom - bar.top).toFixed(2)}px;background:${esc(bar.bl.el.style.getPropertyValue("--rev-color"))}"></i>`;
+      bar = null;
+    };
+    eachLine(c, (bl, top, bottom) => {
+      const p = Math.floor(top / stride);
+      if (bar && bar.bl === bl && bar.sheet === p) bar.bottom = bottom;
+      else {
+        close();
+        if (bl.el.classList.contains("changed")) bar = { bl, sheet: p, top, bottom };
+      }
+      if (!ln || !bl.num) return;
+      if (p !== sheet) { sheet = p; if (ln.restart === "newPage") n = ln.start; }
+      if (n % ln.count_by === 0) html += `<span style="left:${x}px;top:${(bottom - size * 1.15).toFixed(2)}px">${n}</span>`;
+      n++;
+    });
+    close();
+    if (!html) { c.marge?.remove(); c.marge = null; c.sig = ""; return; }
+    if (!c.marge) {
+      c.marge = document.createElement("div");
+      let next: HTMLElement | null = null;
+      for (let k = chunks.indexOf(c) + 1; k < chunks.length && !next; k++) next = chunks[k].marge;
+      lnLayer.insertBefore(c.marge, next);
+    }
+    const sig = `${size}|${html}`;
+    if (c.sig === sig) return;
+    c.sig = sig;
+    c.marge.style.fontSize = `${size}px`;
+    c.marge.innerHTML = html;
+  }
+  /** Tout ce qui se dessine autour du texte éveillé. */
+  function trim(pg: Page, on: Iterable<Chunk>) {
+    for (const c of on) if (!c.off) { loadFigures(c.el); placePageShapes(pg, [c.el]); decorate(c, pg); }
+    const font = pg.line_numbers?.font;
+    if (font) lnLayer.style.fontFamily = `"${font}", "Times New Roman", serif`;
+    fillSheets();
+  }
+
+  // ---- demander une passe
+  /** Mise en page à l'image suivante : le paragraphe `idx` seul, ou tout le document. */
+  function scheduleLines(idx?: number) {
+    if (typeof idx === "number") {
+      const el = byRank[idx], c = chunkOf(el);
+      if (c) { c.exact = false; c.tries = 0; touched.add(el); soon(c); }
+    } else for (const c of chunks) { c.exact = false; c.loose = true; c.tries = 0; }
+    askLines();
+  }
+  /** Une retouche loin de la vue se mesure avec la passe qui vient (quelques morceaux ; au-delà, en fond). */
+  function soon(c: Chunk) {
+    if (extra.size < 4 || extra.has(c)) extra.set(c, performance.now() + 200);
+  }
+  function askLines() {
+    if (!linesFrame) linesFrame = requestAnimationFrame(runLines);
+  }
+  function runLines() {
+    linesFrame = 0;
+    undoReveal();
+    // Page étirée : ses mesures sont faussées, la passe attend la fin du geste.
+    if (stretch) { waiting = true; return; }
+    layoutPages();
+    paintSel();
+    paintNotes();
+    placeCaret();
+    if (chase) followCaret();
+    if (selbarOn) placeSelbar();
+  }
+  /** La mise en page en attente, tout de suite : avant de mesurer où aller. */
+  function flushLines() {
+    if (!linesFrame) return;
+    cancelAnimationFrame(linesFrame);
+    runLines();
+  }
+  function layoutPages() {
     const pg = model?.page;
-    if (!pg) return;
+    if (!pg) { restorePlace(); return; }
     // Surface masquée (autre onglet, autre surface) : rien ne se mesure, la
     // coupe attend que la page revienne à l'écran.
     if (!scroller.clientWidth || !paper.offsetWidth) { laidOutHidden = true; return; }
     laidOutHidden = false;
-    const s = getSelection();
-    const keep = s && s.rangeCount && paper.contains(s.anchorNode) ? readSel() : null;
-    const blocks = flowBlocks();
-    const stride = pg.height * ptPx + GAP;
-    const o = paper.getBoundingClientRect().top;
-    // Premier bloc à recouper : le premier de la feuille qui précède le paragraphe retouché.
-    let start = 0;
-    let page = 0;
-    const el = from === null ? null : paper.querySelector(`.d-p[data-idx="${from}"]`);
-    const at = el ? blocks.findIndex((b) => b === el || b.contains(el)) : -1;
-    if (at > 0) {
-      page = Math.max(0, Math.floor((blocks[at].getBoundingClientRect().top - o) / stride) - 1);
-      const limit = page * stride - 1;
-      start = blocks.findIndex((b) => b.getBoundingClientRect().top - o >= limit);
-      if (start <= 0) { start = 0; page = 0; }
+    for (const c of chunks) if (!c.blocks.length) guess(c, pg);
+    // Sans repère, la ligne du haut de la vue garde sa place.
+    holdPlace(true);
+    if (place && place.from !== undefined) {
+      const d = place.from - scroller.scrollTop;
+      place.y += d;
+      place.fix += d;
+      place.from = scroller.scrollTop;
     }
-    // Mise en page complète : toutes les coupures repartent de zéro. Sinon
-    // chaque bloc retire ses propres coupures au moment d'être recoupé, et la
-    // coupe s'arrête dès qu'un bloc après la retouche retombe à sa place
-    // d'avant (la suite du manuscrit est alors identique).
-    if (from === null) {
-      for (const g of Array.from(paper.querySelectorAll(".d-gap"))) {
-        const parent = g.parentNode;
-        g.remove();
-        parent?.normalize();
-      }
-      blockTops = new WeakMap();
-    }
-    let until = Infinity;
-    if (from !== null) {
-      const last = paper.querySelector(`.d-p[data-idx="${Math.max(from, to)}"]`);
-      const k = last ? blocks.findIndex((b) => b === last || b.contains(last)) : -1;
-      until = k >= 0 ? k : Infinity;
-    }
-    paper.style.minHeight = "";
-    const pages = paginate(pg, blocks, start, page, until, from !== null);
-    placePageShapes(pg);
-    if (keep) setCaret(keep.a, collapsed(keep) ? undefined : keep.b);
+    settle(pg);
+    passes++;
     followPaper();
-    if (keepTop && from === null) {
-      const k = keepTop;
-      keepTop = null;
-      if (k.el.isConnected) scroller.scrollTop += k.el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - k.y;
-    }
-    drawSheets(pg, pages);
-    drawLines(pg);
-    splitBars(pg);
-    pageCount = pages;
+    drawSheets(pg);
+    placePageShapes(pg, pinned);
+    trim(pg, chunks);
+    restorePlace();
     placeCards();
     spy();
-    if (findOpen()) runFind(false);
+    rest();
+    later();
+  }
+  /** Rendort ce que la vue a quitté depuis longtemps : rien ne bouge, sa hauteur est connue. */
+  function rest(on = wanted(reach())) {
+    const far = 2 * reach();
+    const [a, b] = viewSpan();
+    for (const c of chunks) if (!c.off && !on.has(c) && (c.top + c.h + c.add < a - far || c.top > b + far)) doze(c);
+  }
+  /** Amène près de l'écran les morceaux dont la vue approche, et rendort ceux
+   *  qu'elle a quittés. Aucune hauteur ne change si tout est déjà mesuré. */
+  function wakeNear() {
+    const pg = model?.page;
+    if (!pg || linesFrame || laidOutHidden || chunks.length <= 6) return;
+    const far = reach();
+    const on = wanted(far);
+    const news = Array.from(on).filter((c) => c.off || !c.exact);
+    if (news.length) {
+      if (stretch) {
+        // Page étirée : on montre ce qui est déjà coupé, on ne mesure rien.
+        for (const c of news) if (c.off) {
+          wake(c);
+          if (c.exact) dress(c, () => undefined); else c.el.style.height = `${c.h + c.add}px`;
+        }
+        trim(pg, news);
+      } else if (news.every((c) => c.exact)) { settle(pg, far); trim(pg, news); }
+      else layoutPages();
+      figQueue();
+      paintNotes();
+      paintSel();
+      placeCaret();
+    } else fillSheets();
+    if (!stretch) rest(on);
+  }
+  /** Réveille et mesure un passage où qu'il soit : avant de lire sa place, ou d'y aller. */
+  function attend(n: Node | null | undefined) {
+    const c = chunkOf(n), pg = model?.page;
+    if (!c || !pg || laidOutHidden || stretch) return;
+    // Assez longtemps pour y arriver ; ensuite la vue le garde.
+    extra.set(c, performance.now() + 1200);
+    if (c.off || !c.exact) { if (c.exact) { settle(pg); trim(pg, [c]); } else layoutPages(); }
+  }
+  /** Le paragraphe est-il à l'écran, mesurable tel quel ? */
+  const awake = (el: Element | null | undefined) => !!el && !chunkOf(el)?.off;
+  /** Cadre d'un passage qui dort, par le calcul : la colonne du texte, à sa
+   *  hauteur dans la page. `whole` : celui du paragraphe entier. */
+  function farRect(el: HTMLElement, whole = false): DOMRect | null {
+    const c = chunkOf(el), pg = model?.page;
+    if (!c || !pg) return null;
+    const p = el.closest<HTMLElement>(".d-p");
+    // Dans un tableau, le bloc est la rangée : la place du paragraphe est notée à part.
+    const own = p && blockAt.get(p);
+    const s = !whole ? spots.get(el) : p && !own ? spots.get(p) : undefined;
+    const bl = own || (p && blockAt.get(p.closest("tr") || p));
+    const at = s ? s[0] * ptPx / s[2] : bl?.at, h = s ? s[1] * ptPx / s[2] : bl?.h;
+    if (at === undefined || !h) return null;
+    const o = paper.getBoundingClientRect(), k = kNow();
+    return new DOMRect(o.left + pg.left * ptPx * k, o.top + pageY(c, at) * k, (pg.width - pg.left - pg.right) * ptPx * k, h * k);
   }
 
-  type Line = { top: number; bottom: number; atom: Node; frag: number };
-  /** Lignes affichées d'un paragraphe, en coordonnées de la page, sans les intervalles. */
-  function linesOf(el: HTMLElement, o: number): Line[] {
-    const frags: Line[] = [];
-    const range = document.createRange();
-    const walk = (n: Node) => {
-      for (let c = n.firstChild; c; c = c.nextSibling) {
-        if (c.nodeType === 3) {
-          range.selectNodeContents(c);
-          Array.from(range.getClientRects()).forEach((r, k) => { if (r.height > 0) frags.push({ top: r.top - o, bottom: r.bottom - o, atom: c!, frag: k }); });
-        } else if (c instanceof HTMLElement) {
-          if (c.classList.contains("d-gap") || c.classList.contains("shf")) continue;
-          if ((c.dataset.chip && !c.classList.contains("fld") && !c.classList.contains("flow")) || c.tagName === "BR" || c.tagName === "IMG") {
-            const r = c.getBoundingClientRect();
-            if (r.height > 0) frags.push({ top: r.top - o, bottom: r.bottom - o, atom: c, frag: 0 });
-          } else walk(c);
-        }
-      }
-    };
-    walk(el);
-    const lines: Line[] = [];
-    for (const f of frags) {
-      const last = lines[lines.length - 1];
-      if (last && f.top < last.bottom - 2) { last.bottom = Math.max(last.bottom, f.bottom); last.top = Math.min(last.top, f.top); }
-      else lines.push({ ...f });
-    }
-    return lines;
+  // ---- mesurer en fond
+  let backTimer = 0;
+  let scrolledAt = -1e9;
+  function later(ms = 30) {
+    if (!backTimer && (tight || chunks.some((c) => !c.exact || c.stale))) backTimer = window.setTimeout(backfill, ms);
   }
-  /** Début d'une ligne : (nœud, décalage) où glisser l'intervalle. */
-  function lineStart(line: Line, o: number): { node: Node; before: Node | null } {
-    const a = line.atom;
-    if (a.nodeType !== 3 || line.frag === 0) return { node: a.parentNode!, before: a };
-    const t = a as Text;
-    const r = document.createRange();
-    let lo = 1, hi = t.length - 1;
-    // Premier caractère dont le haut atteint la ligne.
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      r.setStart(t, mid); r.setEnd(t, mid + 1);
-      const rect = r.getClientRects()[0] || r.getBoundingClientRect();
-      if (rect.top - o >= line.top - 1) hi = mid; else lo = mid + 1;
+  /** Mesure ce qui ne l'est pas encore, par tranches courtes, du plus près au
+   *  plus loin. Rien ne bouge à l'écran avant la fin : une seule passe pose
+   *  alors les vraies hauteurs. */
+  function backfill() {
+    backTimer = 0;
+    if (!model?.page || laidOutHidden) return;
+    if (stretch || linesFrame || composing || performance.now() - scrolledAt < 120) { later(120); return; }
+    if (tight) { tight = false; wakeNear(); later(); return; }
+    const t0 = performance.now();
+    const [a, b] = viewSpan(), mid = (a + b) / 2;
+    const left = chunks.filter((c) => !c.exact || c.stale).sort((x, y) => Math.abs(x.top - mid) - Math.abs(y.top - mid));
+    const at = scroller.scrollTop;
+    let n = 0;
+    for (; n < left.length && (!n || performance.now() - t0 < 6); n++) {
+      const c = left[n];
+      const slept = c.off, h = c.css;
+      wake(c);
+      strip(c, () => undefined);
+      measure(c);
+      if (slept) doze(c, h);
     }
-    const rest = t.splitText(lo);
-    return { node: rest.parentNode!, before: rest };
-  }
-  function gapEl(inline: boolean, h: number) {
-    const g = document.createElement(inline ? "span" : "div");
-    g.className = "d-gap";
-    g.dataset.run = String(gapRun);
-    g.contentEditable = "false";
-    g.style.height = `${Math.max(0, h)}px`;
-    return g;
+    if (scroller.scrollTop !== at) scroller.scrollTop = at;
+    if (n < left.length) later(16);
+    else if (due) askLines();
   }
 
-  /** Haut de chaque bloc (par rapport à la page) à la dernière coupe. */
-  let blockTops = new WeakMap<Element, number>();
-  let gapRun = 0;
-  /** Coupures laissées par une coupe précédente : avant le bloc (ou sa note) et dedans. */
-  function staleGaps(el: HTMLElement, withBefore: boolean): Element[] {
-    const out: Element[] = Array.from(el.querySelectorAll(".d-gap")).filter((g) => (g as HTMLElement).dataset.run !== String(gapRun));
-    if (withBefore) {
-      const host = el.closest(".d-note") && !el.previousElementSibling ? el.closest(".d-note") as HTMLElement : el;
-      for (let p = host.previousElementSibling; p && p.classList.contains("d-gap") && (p as HTMLElement).dataset.run !== String(gapRun); p = p.previousElementSibling) out.push(p);
-    }
-    return out;
-  }
-  /** Coupe le flux en feuilles ; rend le nombre de feuilles. `until` : dernier
-   *  bloc retouché ; passé lui, la coupe s'arrête au premier bloc resté en place. */
-  function paginate(pg: Page, blocks: HTMLElement[], start = 0, page0 = 0, until = Infinity, partial = false): number {
-    gapRun++;
-    const pt = ptPx, pageH = pg.height * pt, stride = pageH + GAP;
-    // Positions relues par rapport à la page à chaque mesure : WebKit
-    // ancre le défilement pendant qu'on insère les intervalles (le panneau
-    // défile sous la mise en page), une origine figée fausserait chaque coupe.
-    const O = () => paper.getBoundingClientRect().top;
-    const topOf = (k: number) => k * stride + pg.top * pt;
-    const bottomOf = (k: number) => k * stride + pageH - pg.bottom * pt;
-    const pageAt = (y: number) => Math.max(0, Math.floor(y / stride));
-    const lookOf = (el: Element) => (el as HTMLElement).dataset.idx !== undefined ? model!.paragraphs[Number((el as HTMLElement).dataset.idx)]?.look || {} : {};
-    const topOfEl = (el: Element) => el.getBoundingClientRect().top - O();
-    // Intervalle avant un bloc entier ; le premier paragraphe d'une note emporte son numéro.
-    const gapBefore = (el: HTMLElement, target: number) => {
-      const host = el.closest(".d-note") && !el.previousElementSibling ? el.closest(".d-note") as HTMLElement : el;
-      const h = target - topOfEl(host);
-      if (host.tagName === "TR") {
-        const tr = document.createElement("tr");
-        tr.className = "d-gap";
-        tr.dataset.run = String(gapRun);
-        tr.innerHTML = `<td colspan="99" style="padding:0;border:0"><div style="height:${Math.max(0, h)}px"></div></td>`;
-        host.before(tr);
-      } else host.before(gapEl(false, h));
-    };
-    let page = page0;
-    let forceNext = false;
-    let done = blocks.length;
-    // Dernier bloc déjà visité avant un retour en arrière (chaîne « garder
-    // avec le suivant ») : ses coupures sont retirées, la coupe ne peut pas
-    // s'arrêter avant de l'avoir recoupé.
-    let replay = -1;
-    for (let b = start; b < blocks.length; b++) {
-      const el = blocks[b];
-      // Un bloc sorti de la page en cours de route n'a plus de position :
-      // mesuré, il vaudrait le défilement, et la coupe sauterait d'un coup
-      // à la feuille affichée (texte qui déborde des feuilles, 2026-11-16).
-      if (!el.isConnected) continue;
-      if (partial) {
-        // Passé la retouche, un bloc qui n'a pas bougé clôt la coupe.
-        if (b > until && b > replay && !forceNext) {
-          const was = blockTops.get(el);
-          if (was !== undefined && Math.abs(topOfEl(el) - was) < 0.5) { done = b; break; }
-        }
-        const stale = staleGaps(el, b > start);
-        if (stale.length) {
-          for (const g of stale) { const parent = g.parentNode; g.remove(); parent?.normalize(); }
-        }
-      }
-      if (el.tagName === "TR") {
-        const r = el.getBoundingClientRect();
-        const top = r.top - O(), bottom = r.bottom - O();
-        page = Math.max(page, pageAt(top));
-        if ((forceNext || bottom > bottomOf(page) + 0.5) && top > topOf(page) + 1) { gapBefore(el, topOf(page + 1)); page++; }
-        forceNext = false;
-        continue;
-      }
-      const lk = lookOf(el);
-      let lines = linesOf(el, O());
-      if (!lines.length) continue;
-      page = Math.max(page, pageAt(lines[0].top));
-      if ((forceNext || (lk.page_break_before && b > 0)) && topOfEl(el) > topOf(page) + 1) {
-        gapBefore(el, topOf(page + 1));
-        page++;
-        lines = linesOf(el, O());
-      }
-      forceNext = false;
-      // Sauts de page forcés dans le paragraphe : la ligne qui suit change de feuille.
-      const forced = (Array.from(el.querySelectorAll(".pbr")) as HTMLElement[]).map((x) => x.getBoundingClientRect().top - O());
-      let i = 0;
-      let restart = false;
-      while (i < lines.length) {
-        const ln = lines[i];
-        page = Math.max(page, pageAt(ln.top));
-        const breakHere = i > 0 && forced.some((y) => y >= lines[i - 1].top - 1 && y < ln.top - 1);
-        if (!breakHere && ln.bottom <= bottomOf(page) + 0.5) { i++; continue; }
-        let at = i;
-        if (!breakHere) {
-          if (lk.keep_lines) at = 0;
-          else if (!lk.widow_off) {
-            if (at === 1) at = 0; // orpheline : une seule ligne en bas de feuille
-            else if (at === lines.length - 1 && at >= 2) at -= 1; // veuve : une seule ligne en haut de la suivante
-          }
-        }
-        if (at === 0) {
-          // Les paragraphes « garder avec le suivant » partent avec lui.
-          const chained = (j: number) => blocks[j].classList.contains("d-p") && blocks[j].parentElement === el.parentElement && lookOf(blocks[j]).keep_next;
-          let k = b;
-          while (k > start && chained(k - 1) && topOfEl(blocks[k - 1]) > topOf(page) + 1) k--;
-          // Comme Word, une chaîne qui ne tient pas sur une feuille (une
-          // bibliographie entière, par exemple) se coupe comme du texte courant.
-          if (k !== b) {
-            let head = k, tail = b;
-            while (head > 0 && chained(head - 1)) head--;
-            while (tail + 1 < blocks.length && chained(tail) && blocks[tail + 1].parentElement === el.parentElement) tail++;
-            const end = linesOf(blocks[tail], O());
-            const reach = end.length ? end[Math.min(1, end.length - 1)].bottom : blocks[tail].getBoundingClientRect().bottom - O();
-            if (reach - topOfEl(blocks[head]) > bottomOf(0) - topOf(0)) k = b;
-          }
-          const first = blocks[k];
-          if (topOfEl(first) <= topOf(page) + 1) {
-            // Déjà en haut de feuille : couper dans le paragraphe, ou laisser déborder.
-            if (i === 0) { i++; continue; }
-            at = i;
-          } else {
-            // Comme Word, l'espace avant disparaît en haut d'une feuille après un saut naturel.
-            const before = first.classList.contains("d-p") ? parseFloat(getComputedStyle(first).paddingTop) || 0 : 0;
-            gapBefore(first, topOf(page + 1) - before);
-            page++;
-            if (k !== b) { replay = Math.max(replay, b); b = k - 1; restart = true; break; }
-            lines = linesOf(el, O());
-            i = 0;
-            continue;
-          }
-        }
-        const target = topOf(page + 1);
-        const L = parseFloat(getComputedStyle(el).lineHeight) || (lines[at].bottom - lines[at].top);
-        const lead = Math.max(0, (L - (lines[at].bottom - lines[at].top)) / 2);
-        const want = lines[at].top;
-        const { node, before } = lineStart(lines[at], O());
-        const gap = gapEl(true, target - (want - lead));
-        node.insertBefore(gap, before);
-        // Ajustement : la ligne repoussée doit commencer au haut de la feuille.
-        const moved = linesOf(el, O())[at];
-        if (moved) gap.style.height = `${Math.max(0, parseFloat(gap.style.height) + (target + lead - moved.top))}px`;
-        page++;
-        lines = linesOf(el, O());
-        i = at + 1;
-      }
-      if (restart) continue;
-      // Saut de page en fin de paragraphe : le bloc suivant change de feuille.
-      const lastLine = lines[lines.length - 1];
-      if (forced.some((y) => y >= lastLine.top - 1)) forceNext = true;
-    }
-    // Positions retenues pour la prochaine coupe (lectures seules, une mise en page).
-    const o = O();
-    for (let b = start; b < done; b++) blockTops.set(blocks[b], blocks[b].getBoundingClientRect().top - o);
-    const end = paper.scrollHeight;
-    return Math.max(1, pageAt(Math.max(0, end - pg.bottom * pt - 1)) + 1);
-  }
-
-  /** Barre de marge d'un paragraphe retouché coupé sur deux feuilles : un
-   *  trait par feuille, rien dans l'intervalle (la barre traversait le saut
-   *  de page, 2026-11-16). La barre (`::before`, de 4 px sous le haut à 4 px
-   *  au-dessus du bas) prend un dégradé à arrêts francs. */
-  function splitBars(pg: Page) {
-    const stride = pg.height * ptPx + GAP;
-    for (const el of Array.from(paper.querySelectorAll<HTMLElement>(".d-p[style*='--bar']"))) el.style.removeProperty("--bar");
-    for (const el of Array.from(paper.querySelectorAll<HTMLElement>(".d-p.changed"))) {
-      if (!el.querySelector(".d-gap")) continue;
-      const o = paper.getBoundingClientRect().top;
-      const box = el.getBoundingClientRect();
-      const top = box.top - o + 4, h = box.height - 8;
-      if (h <= 0) continue;
-      const lines = linesOf(el, o);
-      if (!lines.length) continue;
-      // Lignes regroupées par feuille : [haut de la première, bas de la dernière].
-      const runs: [number, number][] = [];
-      let sheet = -1;
-      for (const ln of lines) {
-        const k = Math.floor(ln.top / stride);
-        if (k !== sheet) { runs.push([ln.top, ln.bottom]); sheet = k; } else runs[runs.length - 1][1] = ln.bottom;
-      }
-      if (runs.length < 2) continue;
-      const px = (y: number) => `${Math.max(0, Math.min(h, y - top)).toFixed(1)}px`;
-      const stops: string[] = [];
-      runs.forEach(([a, b], i) => {
-        const from = i === 0 ? "0px" : px(a);
-        const to = i === runs.length - 1 ? `${h.toFixed(1)}px` : px(b);
-        if (i > 0) stops.push(`transparent ${px(runs[i - 1][1])} ${from}`);
-        stops.push(`var(--rev-color) ${from} ${to}`);
-      });
-      el.style.setProperty("--bar", `linear-gradient(to bottom, ${stops.join(", ")})`);
-    }
-  }
-
+  // ---- feuilles
   /** Champs PAGE et NUMPAGES d'un en-tête ou d'un pied : le numéro de la feuille. */
   function pageFields(zone: HTMLElement, n: number, pages: number) {
     for (const f of Array.from(zone.querySelectorAll("[data-field]")) as HTMLElement[]) {
       const kind = f.dataset.field;
-      if (kind === "page") f.textContent = String(n);
-      else if (kind === "numpages" || kind === "sectionpages") f.textContent = String(pages);
+      const text = kind === "page" ? String(n) : kind === "numpages" || kind === "sectionpages" ? String(pages) : null;
+      if (text !== null && f.textContent !== text) f.textContent = text;
     }
   }
-  /** Feuilles derrière le texte, en-tête et pied de page répétés. */
-  function drawSheets(pg: Page, pages: number) {
+  /** Feuilles remplies (en-tête et pied répétés), et ce qu'elles montrent. */
+  const filled = new Map<HTMLElement, string>();
+  let pinned: HTMLElement[] = [];
+  let zoneSig = "", sheetSig = "";
+  /** Feuilles derrière le texte. Leurs en-têtes et pieds ne se remplissent que près de la vue. */
+  function drawSheets(pg: Page) {
     const pt = ptPx, pageH = pg.height * pt, stride = pageH + GAP;
-    paper.style.minHeight = `${pages * stride - GAP}px`;
-    const pinned = Array.from(paper.querySelectorAll(":scope > .d-zone.pinned")) as HTMLElement[];
+    const min = `${pageCount * stride - GAP}px`;
+    if (paper.style.minHeight !== min) paper.style.minHeight = min;
+    pinned = Array.from(paper.querySelectorAll<HTMLElement>(":scope > .d-zone.pinned"));
     for (const z of pinned) {
-      if (z.classList.contains("d-ftr")) z.style.top = `${pageH - pg.footer * pt - z.offsetHeight}px`;
-      else z.style.top = `${pg.header * pt}px`;
+      loadFigures(z);
+      const top = z.classList.contains("d-ftr") ? `${pageH - pg.footer * pt - z.offsetHeight}px` : `${pg.header * pt}px`;
+      if (z.style.top !== top) z.style.top = top;
     }
-    for (const z of pinned) pageFields(z, 1, pages);
-    const frag = document.createDocumentFragment();
-    for (let k = 0; k < pages; k++) {
-      const sh = document.createElement("div");
-      sh.className = "sheet";
-      sh.style.left = "0";
-      sh.style.top = `${k * stride}px`;
-      sh.style.width = `${paper.offsetWidth}px`;
-      sh.style.height = `${pageH}px`;
-      if (k > 0) {
-        for (const z of pinned) {
-          const c = z.cloneNode(true) as HTMLElement;
-          c.removeAttribute("contenteditable");
-          c.querySelectorAll("[contenteditable]").forEach((x) => x.removeAttribute("contenteditable"));
-          c.querySelectorAll("[data-idx]").forEach((x) => x.removeAttribute("data-idx"));
-          pageFields(c, k + 1, pages);
-          sh.appendChild(c);
-        }
-      }
-      frag.appendChild(sh);
+    for (const z of pinned) pageFields(z, 1, pageCount);
+    zoneSig = `${pageCount}|${pinned.map((z) => z.outerHTML).join("")}`;
+    const w = paper.offsetWidth, sig = `${stride}|${w}`;
+    while (sheets.childElementCount > pageCount) { filled.delete(sheets.lastElementChild as HTMLElement); sheets.lastElementChild!.remove(); }
+    const from = sig === sheetSig ? sheets.childElementCount : 0;
+    sheetSig = sig;
+    for (let k = from; k < pageCount; k++) {
+      let sh = sheets.children[k] as HTMLElement | undefined;
+      if (!sh) { sh = document.createElement("div"); sh.className = "sheet"; sheets.appendChild(sh); }
+      sh.style.cssText = `left:0;top:${k * stride}px;width:${w}px;height:${pageH}px`;
     }
-    sheets.replaceChildren(frag);
+  }
+  function fillSheets() {
+    const pg = model?.page;
+    if (!pg || !sheets.childElementCount) return;
+    const stride = pg.height * ptPx + GAP, far = reach();
+    const [a, b] = viewSpan();
+    const from = far === Infinity ? 0 : Math.max(0, Math.floor((a - far) / stride));
+    const to = far === Infinity ? sheets.childElementCount - 1 : Math.min(sheets.childElementCount - 1, Math.floor((b + far) / stride));
+    const near = new Set<Element>();
+    // La première feuille porte les vrais, qu'on peut modifier.
+    for (let k = Math.max(1, from); pinned.length && k <= to; k++) {
+      const sh = sheets.children[k] as HTMLElement;
+      near.add(sh);
+      if (filled.get(sh) === zoneSig) continue;
+      filled.set(sh, zoneSig);
+      sh.replaceChildren(...pinned.map((z) => {
+        const c = z.cloneNode(true) as HTMLElement;
+        c.removeAttribute("contenteditable");
+        c.querySelectorAll("[contenteditable]").forEach((x) => x.removeAttribute("contenteditable"));
+        c.querySelectorAll("[data-idx]").forEach((x) => x.removeAttribute("data-idx"));
+        pageFields(c, k + 1, pageCount);
+        return c;
+      }));
+    }
+    for (const sh of Array.from(filled.keys())) if (!near.has(sh)) { sh.replaceChildren(); filled.delete(sh); }
   }
 
-  // Numéros de ligne de Word, dans la marge de gauche, comptés ligne
-  // affichée par ligne affichée sur les paragraphes du corps.
-  function drawLines(pg: Page) {
-    const ln = pg.line_numbers;
-    if (!ln) { lnLayer.replaceChildren(); return; }
-    const pt = ptPx, stride = pg.height * pt + GAP;
-    const o = paper.getBoundingClientRect().top;
-    const x = (pg.left - ln.distance) * pt;
-    const size = (ln.size || 10) * pt;
-    const frag = document.createDocumentFragment();
-    let n = ln.start;
-    let page = 0;
-    for (const el of Array.from(paper.children) as HTMLElement[]) {
-      if (!el.classList.contains("d-p") || el.dataset.noLn) continue;
-      let lines = linesOf(el, o);
-      if (!lines.length) {
-        const top = el.getBoundingClientRect().top - o + parseFloat(getComputedStyle(el).paddingTop);
-        lines = [{ top, bottom: top + size * 1.15, atom: el, frag: 0 }];
-      }
-      for (const line of lines) {
-        const p = Math.floor(line.top / stride);
-        if (p !== page) { page = p; if (ln.restart === "newPage") n = ln.start; }
-        if (n % ln.count_by === 0) {
-          const num = document.createElement("span");
-          num.textContent = String(n);
-          num.style.fontSize = `${size}px`;
-          num.style.left = `${x}px`;
-          num.style.top = `${line.bottom - size * 1.15}px`;
-          frag.appendChild(num);
-        }
-        n++;
-      }
-    }
-    if (ln.font) lnLayer.style.fontFamily = `"${ln.font}", "Times New Roman", serif`;
-    lnLayer.replaceChildren(frag);
-  }
-
-  let pageCount = 1;
-
-  function repaint(idx: number) {
-    const old = paper.querySelector(`.d-p[data-idx="${idx}"]`) as HTMLElement | null;
-    if (!old) { scheduleLines(); return; }
-    // Hauteur inchangée et pas de coupure dedans : rien ne bouge en dessous,
-    // la mise en page reste valable (le cas de presque toutes les frappes).
-    const same = model?.page && !old.querySelector(".d-gap") ? old.offsetHeight : -1;
+  /** Redessine un paragraphe. À la même hauteur et sans coupure dedans, rien
+   *  ne bouge en dessous : la mise en page reste valable (presque toutes les
+   *  frappes). `quick` : sans mesurer, une passe suit de toute façon. */
+  function repaint(idx: number, quick = false) {
+    const old = byRank[idx];
+    if (!old || !old.isConnected) { scheduleLines(); return; }
+    const c = chunkOf(old), bl = blockAt.get(old);
+    const same = !quick && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
     const next = renderPara(idx);
+    keepFigures([old], next);
+    if (!c?.off) loadFigures(next);
     old.replaceWith(next);
-    if (same >= 0 && next.offsetHeight === same) return;
+    byRank[idx] = next;
+    if (c && bl) {
+      // Le bloc suit son élément : sa place reste connue jusqu'à la prochaine mesure.
+      bl.el = next;
+      if (bl.host === old) bl.host = next;
+      blockAt.set(next, bl);
+    }
+    if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02) {
+      const bar = (el: HTMLElement) => el.classList.contains("changed") && el.style.getPropertyValue("--rev-color");
+      if (bar(next) !== bar(old)) decorate(c, model!.page!);
+      c.stale = true;
+      later(400);
+      return;
+    }
     scheduleLines(idx);
   }
 
@@ -1504,11 +2605,11 @@
     if (!p && node instanceof Element && (node === paper || paper.contains(node))) {
       // Sélection posée entre des paragraphes (⌘A, tableau) : début du
       // paragraphe qui suit, ou fin du dernier.
-      const child = node.childNodes[offset] as Node | undefined;
-      const after = child ? (child instanceof Element ? (child.matches(".d-p") ? child : child.querySelector(".d-p")) : null) : null;
+      let after: Element | null = null;
+      for (let x: Node | null = node.childNodes[offset] || null; x && !after; x = x.nextSibling) if (x instanceof Element) after = x.matches(".d-p") ? x : x.querySelector(".d-p");
       if (after) return { idx: Number((after as HTMLElement).dataset.idx), off: 0 };
       const all = Array.from(node.querySelectorAll(".d-p")) as HTMLElement[];
-      const before = all.length ? all[all.length - 1] : (Array.from(paper.querySelectorAll(".d-p")) as HTMLElement[]).pop();
+      const before = all.length ? all[all.length - 1] : byRank[byRank.length - 1];
       return before ? { idx: Number(before.dataset.idx), off: Number(before.dataset.len) } : null;
     }
     if (!p || !paper.contains(p)) return null;
@@ -1532,7 +2633,7 @@
   }
 
   function domOf(pos: Pos): { node: Node; offset: number } | null {
-    const p = paper.querySelector(`.d-p[data-idx="${pos.idx}"]`) as HTMLElement | null;
+    const p = paraNode(pos.idx);
     if (!p) return null;
     const spans = Array.from(p.querySelectorAll(":scope > [data-off]")) as HTMLElement[];
     for (const s of spans) {
@@ -1576,13 +2677,45 @@
     return { a, b };
   }
   const collapsed = (s: Sel) => s.a.idx === s.b.idx && s.a.off === s.b.off;
+  /** La sélection d'écran, dite dans les rangs de `next` : l'agent a pu
+   *  ajouter des paragraphes ou des mots avant elle. */
+  function selIn(next: Model): Sel | null {
+    const s = readSel();
+    if (!s || !model) return s;
+    const was = model.paragraphs;
+    const at = (pos: Pos): Pos => {
+      const p = was[pos.idx];
+      if (!p) return pos;
+      const idx = homeOf(was, next.paragraphs, pos.idx);
+      const q = next.paragraphs[idx];
+      return { idx, off: !q || q.text === p.text ? pos.off : shiftedAt(Array.from(p.text), Array.from(q.text), pos.off) };
+    };
+    const a = at(s.a);
+    return { a, b: collapsed(s) ? a : at(s.b) };
+  }
+
+  /** La marque du paragraphe est barrée : il se joindra au suivant. */
+  const markGone = (p: Para) => (p.pend_mark ? p.pend_mark === "del" : p.mark_change !== undefined && changeById().get(p.mark_change)?.kind === "paragraph-del");
+  /** Une place que la vue cache va au texte montré le plus proche : le début
+   *  du paragraphe que rejoint ce qui est barré, la fin de celui auquel il
+   *  s'est joint, ou la suite d'une rangée ou d'un tableau barrés. */
+  function onView(pos: Pos): Pos {
+    const P = model!.paragraphs;
+    let k = pos.idx;
+    if (!P[k] || !veiled(k)) return pos;
+    while (veiled(k) && markGone(P[k]) && together(P[k], P[k + 1])) k++;
+    if (!veiled(k)) return { idx: k, off: 0 };
+    const next = beside(k, 1), prev = beside(k, -1);
+    if (next >= 0 && (prev < 0 || (P[k].cell && !together(P[prev], P[k])))) return { idx: next, off: 0 };
+    return prev >= 0 ? { idx: prev, off: cp(P[prev].text) } : pos;
+  }
 
   function setCaret(pos: Pos, end?: Pos) {
-    const a = domOf(pos);
+    const a = domOf(onView(pos));
     if (!a) return;
     const r = document.createRange();
     r.setStart(a.node, a.offset);
-    const b = end ? domOf(end) : null;
+    const b = end ? domOf(onView(end)) : null;
     if (b) r.setEnd(b.node, b.offset); else r.collapse(true);
     const s = getSelection();
     s?.removeAllRanges();
@@ -1594,22 +2727,29 @@
    *  premier) et les coupes gardent valides les rangs qu'on vise ensuite. */
   const ref = (idx: number) => refIn(storyAt(idx), storySpan(idx)[0], idx);
 
-  function applyModel(next: Model, caret?: Sel | null) {
+  /** Où la base a laissé le curseur, dans les rangs de `m`. */
+  function landed(m: Model, r: { paragraph?: string; at?: number } | null): Sel | null {
+    const idx = r?.paragraph ? idxOfRef(m, r.paragraph) : -1;
+    if (idx < 0) return null;
+    const pos = { idx, off: Math.min(r!.at || 0, cp(m.paragraphs[idx].text)) };
+    return { a: pos, b: pos };
+  }
+
+  /** `caret` : la sélection à poser, dans les rangs de `next` ; « keep »
+   *  garde celle de l'écran sur son texte.
+   *  `outside` : le changement vient de Word ou de l'agent, ce qu'on regarde
+   *  ne bouge pas. Sinon c'est nous, et c'est ce qui précède la retouche. */
+  function applyModel(next: Model, caret?: Sel | null | "keep", outside = false) {
     next = normalize(next);
     const prev = model;
+    const sel = caret === "keep" ? selIn(next) : caret;
+    holdPlace(!outside);
+    changeById();
+    const bars = formatsBy;
     model = next;
-    const sameShape = prev && prev.paragraphs.length === next.paragraphs.length && paper.querySelector(".d-p")
-      && prev.paragraphs.every((p, i) => p.story === next.paragraphs[i].story && JSON.stringify(p.cell) === JSON.stringify(next.paragraphs[i].cell))
-      && JSON.stringify((prev.notes || []).map((n) => n.number)) === JSON.stringify((next.notes || []).map((n) => n.number));
-    if (sameShape) {
-      next.paragraphs.forEach((p, i) => {
-        if (JSON.stringify(p) !== JSON.stringify(prev!.paragraphs[i])) repaint(i);
-      });
-    } else if (!patchParas(prev, next)) {
-      renderAll();
-    }
-    if (caret) setCaret(caret.a, collapsed(caret) ? undefined : caret.b);
-    rebaseDraft();
+    redraw(prev, bars);
+    if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    if (draft) rebaseSeg(draft);
     renderCards();
     figSync();
     renderStatus();
@@ -1622,6 +2762,7 @@
       notice.innerHTML = `${ICON.warn}<span>Ce document est aussi ouvert dans Word. Ferme-le dans Word avant de le retoucher ici : Word écraserait ces retouches à son prochain enregistrement.</span>`;
     }
     triSync();
+    if (!linesFrame) restorePlace();
   }
 
   /** État d'enregistrement dans le pied ; tout autre message passe en toast. */
@@ -1698,20 +2839,20 @@
     return op;
   }
 
-  async function sendOp(op: Op, caret?: (m: Model, result: any) => Sel | null, expectIdx?: number): Promise<boolean> {
+  async function sendOp(op: Op, caret?: (m: Model, result: any) => Sel | null): Promise<boolean> {
     op = withExpect(op);
     return enqueue(async () => {
       inflight++;
       status("Enregistrement…");
-      const expectText = expectIdx !== undefined && model ? virtualTextReal(expectIdx) : null;
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
           const base = model!;
           try {
             const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked, op });
             const fresh = modelFromResponse(r, model)!;
-            const sel = caret ? caret(fresh, r.result) : readSel();
+            const sel = caret ? caret(fresh, r.result) : "keep";
             applyModel(fresh, sel);
+            if (caret && sel) followCaret();
             status("Enregistré dans le .docx");
             return true;
           } catch (e: any) {
@@ -1721,9 +2862,8 @@
               // a retouché dans son paragraphe (commentaire posé, collage,
               // remplacement perdus quand l'agent écrivait, 2026-11-14).
               const fresh: Model = normalize(await api(`/docx/model?path=${enc(PATH)}`));
-              const same = expectIdx !== undefined && fresh.paragraphs[expectIdx] && fresh.paragraphs[expectIdx].text === expectText;
-              const moved = same ? op : moveOp(op, base, fresh);
-              applyModel(fresh, readSel());
+              const moved = moveOp(op, base, fresh);
+              applyModel(fresh, "keep", true);
               if (moved) { op = moved; continue; }
               status("Le document a changé pendant ce geste : refais-le sur la version à jour.", true);
               return false;
@@ -1734,7 +2874,7 @@
         return false;
       } catch (e: any) {
         status(e.message || String(e), true);
-        try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), readSel()); } catch { /* le message reste */ }
+        try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
         return false;
       } finally {
         inflight--;
@@ -1747,7 +2887,7 @@
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
-  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "insert_column", "delete_column"]);
+  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column"]);
   /** Rang dans `m` du paragraphe que désigne `r` (forme de `refFor`/`refIn`). */
   function idxOfRef(m: Model, r: string): number {
     const dot = r.lastIndexOf(".");
@@ -1764,6 +2904,21 @@
     const k = start < 0 ? -1 : start + Number(n[1]);
     return k >= 0 && m.paragraphs[k] && (m.paragraphs[k].story || "") === st ? k : -1;
   }
+  /** Rang dans `fresh` du paragraphe `i` de `base`, retrouvé sans doute ; −1 sinon. */
+  function foundAgain(base: Model, fresh: Model, i: number): number {
+    const p = i >= 0 ? base.paragraphs[i] : null;
+    if (!p) return -1;
+    const hits = p.para_id ? fresh.paragraphs.map((q, k) => (q.para_id === p.para_id ? k : -1)).filter((k) => k >= 0) : [];
+    const j = hits.length === 1 ? hits[0] : fresh.paragraphs[i]?.text === p.text ? i : -1;
+    return j >= 0 && (fresh.paragraphs[j].story || "") === (p.story || "") ? j : -1;
+  }
+  /** Le passage [s, e) du paragraphe `i` de `base`, dans le paragraphe `j` de `fresh` ; null si l'autre l'a retouché. */
+  function movedIn(base: Model, fresh: Model, i: number, j: number, s: number, e: number): [number, number] | null {
+    const p = base.paragraphs[i], f = fresh.paragraphs[j];
+    if (f.text === p.text) return [s, e];
+    const h = p.para_id ? diffHunks(Array.from(p.text), Array.from(f.text)) : null;
+    return h && moveRange(h, s, e);
+  }
   /** Le geste `op`, calculé sur `base`, refait sur `fresh` après une
    *  écriture de l'autre ; null s'il ne s'y retrouve pas sans doute
    *  (paragraphe introuvable, ou retouche de l'autre dans le passage). */
@@ -1775,34 +2930,38 @@
       const out = ops.map((o) => moveOp(o, base, fresh));
       return out.every(Boolean) ? { ...op, ops: out as Op[] } : null;
     }
+    if (Array.isArray(op.paragraphs)) {
+      const out = (op.paragraphs as string[]).map((paragraph) => moveOp({ op: "format_paragraph", paragraph }, base, fresh)?.paragraph);
+      return out.every(Boolean) ? { ...op, paragraphs: out } : null;
+    }
     if (op.expect) return op; // visé par identifiant : le serveur vérifie la cible
     const keys = POS_OF[op.op as string];
-    if (!keys && !WHOLE_PARA.has(op.op as string) && op.op !== "join") return null;
-    const i = idxOfRef(base, String(op.paragraph || ""));
-    const p = i >= 0 ? base.paragraphs[i] : null;
-    if (!p) return null;
-    let j = p.para_id ? fresh.paragraphs.findIndex((q) => q.para_id === p.para_id) : -1;
-    if (j >= 0 && fresh.paragraphs.filter((q) => q.para_id === p.para_id).length !== 1) j = -1;
-    if (j < 0 && fresh.paragraphs[i] && fresh.paragraphs[i].text === p.text) j = i;
-    const f = j >= 0 ? fresh.paragraphs[j] : null;
-    if (!f || (f.story || "") !== (p.story || "")) return null;
+    if (!keys && !WHOLE_PARA.has(op.op as string) && op.op !== "join" && op.op !== "delete_range") return null;
+    const i = idxOfRef(base, String(op.paragraph || "")), j = foundAgain(base, fresh, i);
+    if (j < 0) return null;
+    const p = base.paragraphs[i], f = fresh.paragraphs[j];
     const out: Op = { ...op, paragraph: refFor(fresh, j) };
+    if (op.op === "delete_range") {
+      // Tout ce qu'on efface est encore ce qu'on a vu.
+      const to = idxOfRef(base, String(op.to || "")), end = foundAgain(base, fresh, to), n = to - i;
+      if (n < 0 || end - j !== n) return null;
+      for (let k = 1; k < n; k++) if (fresh.paragraphs[j + k].text !== base.paragraphs[i + k].text) return null;
+      const s = Number(op.start), e = Number(op.end);
+      const head = movedIn(base, fresh, i, j, s, n ? cp(p.text) : e), tail = n ? movedIn(base, fresh, to, end, 0, e) : head;
+      return head && tail && { ...out, start: head[0], to: refFor(fresh, end), end: tail[1] };
+    }
     if (op.op === "join") {
       const a = base.paragraphs[i - 1], b = fresh.paragraphs[j - 1];
       return f.text === p.text && a && b && a.text === b.text ? out : null;
     }
-    if (!keys || f.text === p.text) return out;
-    if (!p.para_id) return null;
-    const h = diffHunks(Array.from(p.text), Array.from(f.text));
-    if (!h) return null;
-    const s = Number(op[keys[0]]), e = keys[1] ? Number(op[keys[1]]) : s;
-    const at = moveRange(h, s, e);
+    if (!keys) return out;
+    const s = Number(op[keys[0]]);
+    const at = movedIn(base, fresh, i, j, s, keys[1] ? Number(op[keys[1]]) : s);
     if (!at) return null;
     out[keys[0]] = at[0];
     if (keys[1]) out[keys[1]] = at[1];
     return out;
   }
-  const virtualTextReal = (idx: number) => model!.paragraphs[idx] ? model!.paragraphs[idx].text : "";
 
   // ------------------------------------------- gestes montrés d'avance
   // Frappe, effacement, Entrée, jointure et mise en forme s'affichent tout
@@ -1815,6 +2974,7 @@
   // les suivants sont rejoués sur le modèle du serveur. Un refus rend
   // l'écran à l'état du serveur et la saisie perdue à l'utilisateur.
   // Invariant : file vide ⇒ `model` est l'état du serveur.
+  type Props = Record<string, unknown>;
   type Pend = {
     k: "text" | "split" | "join" | "fmt";
     /** Paragraphe visé, rang dans l'état qui précède le geste (join : le second). */
@@ -1830,9 +2990,10 @@
     seal?: boolean;
     /** join : texte attendu du paragraphe précédent. */
     expectPrev?: string;
-    /** fmt : plages (avec leur texte attendu) et propriétés. */
+    /** fmt : plages (avec leur texte attendu). */
     ranges?: { idx: number; s: number; e: number; t: string }[];
-    props?: Record<string, unknown>;
+    /** fmt : propriétés posées ; text : celles choisies avant de taper. */
+    props?: Props;
   };
   let pend: Pend[] = [];
   let confirmed: Model | null = null;
@@ -1843,11 +3004,40 @@
   const removedSeg = (g: Seg) => g.rev === "del" || g.rev === "moveFrom";
   const segLen = (g: Seg) => (removedSeg(g) ? 0 : cp(g.text));
   const segsText = (segs: Seg[]) => segs.filter((g) => !removedSeg(g)).map((g) => g.text).join("");
+  const FMT = ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight"] as const;
   /** Mise en forme d'un segment, pour la frappe qui le prolonge. */
-  function fmtOf(g: Seg | null): Seg {
+  function fmtOf(g?: Seg | null): Seg {
     const o: Seg = { text: "", kind: "text" };
-    if (g) for (const k of ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight"] as const) if (g[k] !== undefined) (o as Record<string, unknown>)[k] = g[k];
+    if (g) for (const k of FMT) if (g[k]) (o as Props)[k] = g[k];
     return o;
+  }
+  /** Le segment avec ces propriétés ; faux ou « none » retire. */
+  function dressed(g: Seg, props?: Props): Seg {
+    const n = { ...g };
+    for (const [k, v] of Object.entries(props || {})) {
+      if (!v || v === "none") delete (n as Props)[k];
+      else (n as Props)[k] = v;
+    }
+    return n;
+  }
+  /** Segment de texte dont la frappe en [s, e) prend la mise en forme : celui
+   *  qui contient la position (en limite, celui de gauche), comme la base. */
+  function hostSeg(segs: Seg[], s: number, e = s): Seg | null {
+    let o = 0;
+    for (const g of segs) {
+      const len = segLen(g);
+      if (len && g.kind === "text" && o <= s && (s === e ? s <= o + len : s < o + len)) return g;
+      o += len;
+    }
+    return null;
+  }
+  const liveText = (segs: Seg[]) => segs.filter((g) => g.kind === "text" && segLen(g));
+  /** `q`, tiré de `p` par un geste, en garde la marque de paragraphe : dite
+   *  seulement quand elle n'est pas celle de la fin du texte, comme la base. */
+  function keepMark(p: Para, q: Para): Para {
+    const mark = fmtOf(p.mark || liveText(p.segments).pop());
+    const end = fmtOf(liveText(q.segments).pop());
+    return { ...q, mark: FMT.some((k) => mark[k] !== end[k]) ? mark : undefined };
   }
   /** Coupe les segments à la position `at` du texte courant ; les segments
    *  vides (suppressions) en limite vont à droite, comme dans la base. */
@@ -1870,11 +3060,16 @@
   }
   /** `p3` → `p4` (décalage d'un rang) ; autre forme inchangée. */
   const bumpId = (id: string, d: number) => id.replace(/p(\d+)$/, (_, n) => `p${Number(n) + d}`);
+  /** `m` avec ces paragraphes, dont la suite (dès `from`) a avancé de `d` :
+   *  les rangs que citent suivis et commentaires avancent avec elle. */
   function withParas(m: Model, paragraphs: Para[], from: number, d: number, story: string): Model {
-    if (d) for (let k = from; k < paragraphs.length; k++) {
-      if ((paragraphs[k].story || "") === story) paragraphs[k] = { ...paragraphs[k], id: bumpId(paragraphs[k].id, d) };
-    }
-    return { ...m, paragraphs, body: m.body !== undefined && !story ? m.body + d : m.body };
+    for (let k = from; k < paragraphs.length; k++) if ((paragraphs[k].story || "") === story) paragraphs[k] = movedPara(paragraphs[k], d);
+    if (story) return { ...m, paragraphs };
+    const move = <T extends { paragraph?: string }>(c: T): T => {
+      const to = c.paragraph && movedRef(c.paragraph, { from: from - d, by: d });
+      return to === c.paragraph ? c : { ...c, paragraph: to };
+    };
+    return { ...m, paragraphs, changes: m.changes.map(move), comments: m.comments.map(move), body: m.body !== undefined ? m.body + d : m.body };
   }
 
   /** Frappe ou effacement : [s, e) remplacé par `w`. En suivi, le texte
@@ -1884,18 +3079,10 @@
     if (!p) return m;
     const chs = new Map(m.changes.map((c) => [c.id, c] as const));
     const own = (g: Seg) => !!g.ghost || (g.rev === "ins" && g.change !== undefined && chs.get(g.change)?.author === author);
-    // Mise en forme de la frappe : le segment de texte qui contient la
-    // position (en limite, celui de gauche), comme la base.
-    let tpl: Seg | null = null;
-    let o = 0;
-    for (const g of p.segments) {
-      const len = segLen(g);
-      if (len && g.kind === "text" && o <= x.s && (x.s === x.e ? x.s <= o + len : x.s < o + len)) { tpl = g; break; }
-      o += len;
-    }
+    const look = dressed(fmtOf(hostSeg(p.segments, x.s, x.e) || p.mark), x.props);
     const out: Seg[] = [];
     let placed = !x.w;
-    const put = () => { placed = true; out.push({ ...fmtOf(tpl), text: x.w, ghost: true, rev: "ins" }); };
+    const put = () => { placed = true; out.push({ ...look, text: x.w, ghost: true, rev: "ins" }); };
     let off = 0;
     for (const g of p.segments) {
       const len = segLen(g);
@@ -1913,7 +3100,7 @@
     }
     if (!placed) put();
     const paragraphs = m.paragraphs.slice();
-    paragraphs[x.idx] = { ...p, segments: out, text: segsText(out) };
+    paragraphs[x.idx] = keepMark(p, { ...p, segments: out, text: segsText(out) });
     return { ...m, paragraphs };
   }
 
@@ -1923,12 +3110,16 @@
     const p = m.paragraphs[x.idx];
     if (!p) return m;
     const [L, R] = cutSegs(p.segments, x.s);
-    const first: Para = { ...p, para_id: undefined, mark_change: undefined, pend_mark: x.tracked ? "ins" : undefined, segments: L, text: segsText(L) };
-    let second: Para = { ...p, id: bumpId(p.id, 1), segments: R, text: segsText(R) };
-    // Entrée en fin de titre : la suite prend l'allure du texte courant.
-    if (x.s >= cp(p.text) && p.heading !== undefined && p.heading !== null) {
-      const plain = m.paragraphs.find((q) => (q.story || "") === (p.story || "") && !q.cell && !q.list && (q.heading === undefined || q.heading === null));
-      if (plain) second = { ...second, style: plain.style, heading: plain.heading, look: plain.look, align: plain.align };
+    const first = keepMark(p, { ...p, para_id: undefined, mark_change: undefined, pend_mark: x.tracked ? "ins" : undefined, segments: L, text: segsText(L) });
+    // Le numéro suivant, en attendant que la base ait tout recompté.
+    const num = p.num && { ...p.num, label: nextLabel(p.num.label, p.num.bullet), read: undefined, original: undefined };
+    let second = keepMark(p, { ...p, id: bumpId(p.id, 1), num, segments: R, text: segsText(R) });
+    // Entrée en fin de titre ou de légende : la suite prend le style suivant,
+    // et l'allure d'un paragraphe qui l'a déjà.
+    const next = x.s >= cp(p.text) ? m.styles.find((s) => s.id === (p.style || "Normal")) : undefined;
+    if (next?.next) {
+      const like = m.paragraphs.find((q) => (q.style || "Normal") === next.next && (q.story || "") === (p.story || "") && !q.cell && !q.num);
+      second = { ...second, style: next.next, heading: m.styles.find((s) => s.id === next.next)?.heading, mark: undefined, num: undefined, ...(like ? { look: like.look, align: like.align } : {}) };
     }
     const paragraphs = m.paragraphs.slice(0, x.idx).concat([first, second], m.paragraphs.slice(x.idx + 1));
     return withParas(m, paragraphs, x.idx + 2, 1, p.story || "");
@@ -1936,7 +3127,8 @@
 
   /** Jointure du paragraphe `idx` au précédent. En suivi, la marque
    *  précédente est barrée (les deux restent séparés) ; défaire sa propre
-   *  Entrée, ou sans suivi, les fond pour de bon. */
+   *  Entrée, ou sans suivi, les fond pour de bon : le premier garde sa mise
+   *  en forme ; vide, il prend celle du second. */
   function applyJoin(m: Model, x: Pend): Model {
     const q = m.paragraphs[x.idx];
     const p = m.paragraphs[x.idx - 1];
@@ -1947,12 +3139,16 @@
     const paragraphs = m.paragraphs.slice();
     if (x.tracked && isDel) return m;
     if (x.tracked && !ownIns) {
-      paragraphs[x.idx - 1] = { ...p, pend_mark: "del" };
+      // En Lecture, une ligne vide ne se joint à l'autre qu'en disparaissant.
+      const live = (o: Para) => o.segments.some((g) => !removedSeg(g) && !g.gdel);
+      paragraphs[x.idx - 1] = { ...p, pend_mark: "del", ...(live(p) ? {} : { no_read: true }) };
+      if (live(p) && !live(q)) paragraphs[x.idx] = { ...q, no_read: true };
       return { ...m, paragraphs };
     }
-    const looks = ownIns && p.style !== q.style ? { style: p.style, heading: p.heading, look: p.look, align: p.align, list: p.list } : {};
+    const reads = (o: Para) => o.segments.some((g) => g.text);
+    const like = reads(p) || !reads(q) ? p : q;
     const segments = p.segments.concat(q.segments);
-    const merged: Para = { ...q, ...looks, id: p.id, segments, text: segsText(segments) };
+    const merged = keepMark(like, { ...q, style: like.style, heading: like.heading, look: like.look, align: like.align, num: like.num, id: p.id, segments, text: segsText(segments) });
     paragraphs.splice(x.idx - 1, 2, merged);
     return withParas(m, paragraphs, x.idx, -1, q.story || "");
   }
@@ -1966,16 +3162,10 @@
       const [A, rest] = cutSegs(p.segments, r.s);
       const [B, C] = cutSegs(rest, r.e - r.s);
       const mid = B.map((g) => {
-        if (removedSeg(g) || g.kind !== "text") return g;
-        const n: Seg = { ...g };
-        for (const [k, v] of Object.entries(x.props || {})) {
-          if (v === false || v === null || v === undefined) delete (n as Record<string, unknown>)[k];
-          else (n as Record<string, unknown>)[k] = v;
-        }
-        return n;
+        return removedSeg(g) || g.kind !== "text" ? g : dressed(g, x.props);
       });
       const segments = A.concat(mid, C);
-      paragraphs[r.idx] = { ...p, segments, text: segsText(segments) };
+      paragraphs[r.idx] = keepMark(p, { ...p, segments, text: segsText(segments) });
     }
     return { ...m, paragraphs };
   }
@@ -1992,77 +3182,46 @@
   /** Dessine un état local : seuls les paragraphes qui ont changé. */
   function paint(next: Model) {
     const prev = model!;
+    // Un paragraphe qui commence au-dessus de la vue va changer de hauteur :
+    // la première ligne visible garde sa place.
+    const k = prev.paragraphs.findIndex((p, i) => p !== next.paragraphs[i]);
+    const el = k >= 0 ? paraNode(k) : null;
+    if (el && (!awake(el) || el.getBoundingClientRect().top < scroller.getBoundingClientRect().top)) holdPlace(true);
+    changeById();
+    const bars = formatsBy;
     model = next;
-    if (prev.paragraphs.length === next.paragraphs.length) {
-      next.paragraphs.forEach((p, i) => { if (p !== prev.paragraphs[i]) repaint(i); });
-    } else if (!patchParas(prev, next)) {
-      renderAll();
-    }
+    redraw(prev, bars);
+    if (!linesFrame) restorePlace();
   }
 
-  /** Le nombre de paragraphes a changé (Entrée, jointure, réponse du
-   *  serveur) : insère ou retire seulement les `.d-p` concernés, renumérote
-   *  la suite et relance la mise en page à partir de là. Rend `false` quand
-   *  la forme ne s'y prête pas (tableau, note renumérotée) : il faut alors
-   *  tout redessiner. `model` vaut déjà `next`. */
-  function patchParas(prev: Model | null, next: Model): boolean {
-    if (!prev || !paper.querySelector(".d-p")) return false;
-    if (JSON.stringify((prev.notes || []).map((n) => n.number)) !== JSON.stringify((next.notes || []).map((n) => n.number))) return false;
-    const P = prev.paragraphs, N = next.paragraphs;
-    const same = (a: Para, b: Para) => a === b || JSON.stringify(a) === JSON.stringify(b);
-    // La suite garde son contenu mais pas son rang (`p12` → `p13`).
-    const sameShifted = (a: Para, b: Para) => a === b || (a.story === b.story && JSON.stringify({ ...a, id: "" }) === JSON.stringify({ ...b, id: "" }));
-    let i = 0;
-    while (i < P.length && i < N.length && same(P[i], N[i])) i++;
-    let j = 0;
-    while (j < P.length - i && j < N.length - i && sameShifted(P[P.length - 1 - j], N[N.length - 1 - j])) j++;
-    const pe = P.length - j, ne = N.length - j;
-    const plain = (p: Para) => !p.story && !p.cell;
-    for (let k = i; k < pe; k++) if (!plain(P[k])) return false;
-    for (let k = i; k < ne; k++) if (!plain(N[k])) return false;
-    const els: HTMLElement[] = [];
-    for (let k = i; k < pe; k++) {
-      const el = paper.querySelector(`.d-p[data-idx="${k}"]`) as HTMLElement | null;
-      if (!el || el.parentElement !== paper) return false;
-      els.push(el);
-    }
-    // Point d'insertion (repère posé avant de renuméroter) : à la place des
-    // retirés, sinon après le bloc qui précède, sinon avant celui qui suit.
-    const top = (el: Element | null) => { while (el && el.parentElement !== paper) el = el.parentElement; return el; };
-    const mark = document.createComment("");
-    if (els.length) paper.insertBefore(mark, els[0]);
-    else {
-      const a = i > 0 && !P[i - 1].story ? top(paper.querySelector(`.d-p[data-idx="${i - 1}"]`)) : null;
-      const b = pe < P.length && !P[pe].story ? top(paper.querySelector(`.d-p[data-idx="${pe}"]`)) : null;
-      if (a) a.after(mark);
-      else if (b) paper.insertBefore(mark, b);
-      else return false;
-    }
-    for (const el of els) el.remove();
-    const d = ne - pe;
-    if (d) for (const el of Array.from(paper.querySelectorAll(".d-p")) as HTMLElement[]) {
-      const k = Number(el.dataset.idx);
-      if (k >= pe) el.dataset.idx = String(k + d);
-    }
-    const frag = document.createDocumentFragment();
-    for (let k = i; k < ne; k++) frag.appendChild(renderPara(k));
-    mark.replaceWith(frag);
-    scheduleLines(Math.max(0, Math.min(i, N.length - 1)));
-    return true;
+  /** Référence de paragraphes pour la base, dans l'état `m` : leur paraId
+   *  (stable quand une Entrée décale les rangs) s'il est unique, sinon leur
+   *  rang dans leur histoire. Un seul passage, même pour tout le texte ; pour
+   *  une frappe ou une Entrée, on ne compte que l'identifiant visé. */
+  function refsFor(m: Model, idxs: number[]): string[] {
+    const P = m.paragraphs, few = idxs.length < 5;
+    const seen = new Map<string, number>(), first: number[] = [];
+    if (!few) P.forEach((p, i) => {
+      if (p.para_id) seen.set(p.para_id, (seen.get(p.para_id) || 0) + 1);
+      first.push(i && (P[i - 1].story || "") === (p.story || "") ? first[i - 1] : i);
+    });
+    const sole = (pid: string) => {
+      if (!few) return seen.get(pid) === 1;
+      let n = 0;
+      for (const p of P) if (p.para_id === pid && ++n > 1) return false;
+      return n === 1;
+    };
+    const head = (i: number, st: string) => {
+      if (!few) return first[i];
+      while (i && (P[i - 1].story || "") === st) i--;
+      return i;
+    };
+    return idxs.map((i) => {
+      const st = P[i].story || "", pid = P[i].para_id;
+      return pid && sole(pid) ? `${st ? `${st}.` : ""}id:${pid}` : refIn(st, head(i, st), i);
+    });
   }
-
-  /** Référence d'un paragraphe pour la base, dans l'état `m` : son paraId
-   *  (stable quand une Entrée décale les rangs) s'il est unique, sinon son
-   *  rang dans son histoire. */
-  function refFor(m: Model, idx: number): string {
-    const p = m.paragraphs[idx];
-    const st = p.story || "";
-    let start = idx;
-    while (start > 0 && (m.paragraphs[start - 1].story || "") === st) start--;
-    const pid = p.para_id;
-    if (pid && m.paragraphs.filter((q) => q.para_id === pid).length === 1) return `${st ? `${st}.` : ""}id:${pid}`;
-    return refIn(st, start, idx);
-  }
+  const refFor = (m: Model, idx: number) => refsFor(m, [idx])[0];
   /** Retouche à envoyer pour le geste `x`, sur l'état `m` qui le précède ;
    *  `null` si le paragraphe visé n'est plus celui qu'on croit. */
   function opOf(x: Pend, m: Model): Op | null {
@@ -2077,12 +3236,14 @@
     if (x.k === "fmt") {
       const rs = x.ranges || [];
       if (rs.some((r) => !m.paragraphs[r.idx] || m.paragraphs[r.idx].text !== r.t)) return null;
-      const ops = rs.map((r) => ({ op: "format_range", paragraph: refFor(m, r.idx), start: r.s, end: r.e, props: x.props }));
+      const to = refsFor(m, rs.map((r) => r.idx));
+      const ops = rs.map((r, i) => ({ op: "format_range", paragraph: to[i], start: r.s, end: r.e, props: x.props }));
       return ops.length === 1 ? ops[0] : { op: "batch", ops };
     }
+    const props = x.w && x.props ? { props: x.props } : {};
     return x.s === x.e
-      ? { op: "insert", paragraph: refFor(m, x.idx), at: x.s, with: x.w }
-      : { op: "replace_range", paragraph: refFor(m, x.idx), start: x.s, end: x.e, with: x.w };
+      ? { op: "insert", paragraph: refFor(m, x.idx), at: x.s, with: x.w, ...props }
+      : { op: "replace_range", paragraph: refFor(m, x.idx), start: x.s, end: x.e, with: x.w, ...props };
   }
 
   function pushPend(x: Pend) {
@@ -2094,11 +3255,14 @@
 
   /** Remplace [a, b) du paragraphe `idx` (positions affichées) par `t`, à
    *  l'écran tout de suite ; se fond avec le geste précédent s'il touche le
-   *  même passage et n'est pas encore parti. */
-  function textEdit(idx: number, a: number, b: number, t: string, seal = false) {
+   *  même passage et n'est pas encore parti. `props` : mise en forme choisie
+   *  avant de taper. */
+  function textEdit(idx: number, a: number, b: number, t: string, seal = false, props?: Props) {
     const n = pend.length;
     const last = pend[n - 1];
-    if (!seal && last && last.k === "text" && !last.sent && !last.seal && last.idx === idx && last.tracked === tracked && a <= last.s + cp(last.w) && b >= last.s) {
+    // Un texte tapé avec sa mise en forme ne la donne qu'à ce qui le prolonge.
+    const alike = !props && (!last?.props || !t || (a === b ? a > last.s : a >= last.s && a < last.s + cp(last.w)));
+    if (!seal && alike && last && last.k === "text" && !last.sent && !last.seal && last.idx === idx && last.tracked === tracked && a <= last.s + cp(last.w) && b >= last.s) {
       const w = Array.from(last.w);
       const left = w.slice(0, Math.max(0, Math.min(w.length, a - last.s))).join("");
       const right = w.slice(Math.max(0, Math.min(w.length, b - last.s))).join("");
@@ -2106,9 +3270,11 @@
       last.s = Math.min(last.s, a);
       last.w = left + t + right;
       if (last.s === last.e && !last.w) {
-        // Sa frappe effacée avant de partir : rien à envoyer.
+        // Sa frappe effacée avant de partir : rien à envoyer. La mise en
+        // forme choisie pour elle attend la suite.
         pend.pop();
         stages.pop();
+        if (last.props) wish = { at: { idx, off: last.s }, props: last.props };
       } else {
         stages[n - 1] = applyPend(n > 1 ? stages[n - 2] : confirmed!, last);
       }
@@ -2117,7 +3283,7 @@
       paint(next);
     } else {
       if (a === b && !t) return;
-      pushPend({ k: "text", idx, s: a, e: b, w: t, expect: model!.paragraphs[idx].text, tracked, seal });
+      pushPend({ k: "text", idx, s: a, e: b, w: t, expect: model!.paragraphs[idx].text, tracked, seal, props });
     }
     clearTimeout(idleTimer);
     idleTimer = window.setTimeout(ship, IDLE_MS);
@@ -2281,16 +3447,15 @@
           if (!rebaseOnto(confirmed!, fresh)) throw e;
           confirmed = fresh;
           restage();
-          applyModel(shown(), readSel());
+          applyModel(shown(), "keep", true);
           op = opOf(x, confirmed);
           if (!op) throw e;
         }
       }
       const fresh = serverModelOf(r, confirmed!) || normalize(await api(`/docx/model?path=${enc(PATH)}`));
       pend.shift();
-      const sel = readSel();
-      if (pend.length) { confirmed = fresh; restage(); applyModel(shown(), sel); }
-      else { confirmed = null; stages = []; applyModel(fresh, sel); status(SAVED); }
+      if (pend.length) { confirmed = fresh; restage(); applyModel(shown(), "keep"); }
+      else { confirmed = null; stages = []; applyModel(fresh, "keep"); status(SAVED); }
     } catch (e: any) {
       await fail(e);
     } finally {
@@ -2310,17 +3475,39 @@
     confirmed = null;
     clearTimeout(idleTimer);
     const why = e.status === 409 ? "Le document a changé pendant la frappe." : sentence(e.message || String(e));
-    if (truth) applyModel(truth, readSel());
+    if (truth) applyModel(truth, "keep");
     if (lost.length) rescue(lost, why);
     else status(e.message || String(e), true);
     try {
       const fresh: Model = normalize(await api(`/docx/model?path=${enc(PATH)}`));
-      if (!pend.length) applyModel(fresh, readSel());
-      else if (truth && rebaseOnto(truth, fresh)) { confirmed = fresh; restage(); applyModel(shown(), readSel()); }
+      if (!pend.length) applyModel(fresh, "keep");
+      else if (truth && rebaseOnto(truth, fresh)) { confirmed = fresh; restage(); applyModel(shown(), "keep"); }
     } catch { /* le message reste */ }
   }
 
   // ------------------------------------------------------------- frappe
+  /** Mise en forme choisie sans sélection (⌘B au bout d'un mot), pour ce
+   *  qu'on va taper ici : elle tombe dès que le curseur va ailleurs. */
+  let wish: { at: Pos; props: Props } | null = null;
+  const wishAt = (at: Pos) => (wish && wish.at.idx === at.idx && wish.at.off === at.off ? wish.props : undefined);
+  /** Mise en forme que prend le texte tapé à la position `at`. */
+  const typedFmt = (at: Pos): Seg => dressed(fmtOf(hostSeg(virtualSegments(at.idx), at.off) || model!.paragraphs[at.idx].mark), wishAt(at));
+  /** Ce qu'on tape en `at` ressemblera à `want`. */
+  function writeLike(at: Pos, want: Seg) {
+    wish = null;
+    const base = typedFmt(at) as Props;
+    const props: Props = {};
+    for (const k of FMT) {
+      const v = (want as Props)[k];
+      if ((v || null) === (base[k] || null)) continue;
+      // « Sans police » ou « sans taille » ne s'écrit pas : le style décide.
+      if (v) props[k] = v;
+      else if (k === "highlight") props[k] = "none";
+      else if (k !== "font" && k !== "size") props[k] = false;
+    }
+    if (Object.keys(props).length) wish = { at, props };
+  }
+
   function typeText(text: string) {
     const sel = readSel();
     if (!sel || !model) return;
@@ -2330,13 +3517,18 @@
         const [s, e] = expandWhole(sel.a.idx, sel.a.off, sel.b.off);
         textEdit(sel.a.idx, s, e, text, s !== sel.a.off || e !== sel.b.off);
         setCaret({ idx: sel.a.idx, off: s + cp(text) });
+        followCaret();
         return;
       }
-      structural(async () => { await replaceSel(sel, text); });
+      // Un passage à la ligne (⇧Entrée) reste dans le paragraphe.
+      structural(() => replaceSel(sel, text.replace(/\n/g, "\v")));
       return;
     }
-    textEdit(sel.a.idx, sel.a.off, sel.a.off, text);
+    const props = wishAt(sel.a);
+    wish = null;
+    textEdit(sel.a.idx, sel.a.off, sel.a.off, text, false, props);
     setCaret({ idx: sel.a.idx, off: sel.a.off + cp(text) });
+    followCaret();
   }
 
   /** Fermeture du panneau : la file ne tournera plus. Tout geste qui n'est
@@ -2381,51 +3573,23 @@
     })();
   }
 
-  /** Ops qui effacent la sélection [a, b) (du dernier paragraphe au premier). */
-  function deleteOps(sel: Sel): Op[] {
-    const { a, b } = sel;
-    if (a.idx === b.idx) {
-      if (a.off === b.off) return [];
-      const [s, e] = expandWhole(a.idx, a.off, b.off);
-      return [{ op: "replace_range", paragraph: ref(a.idx), start: s, end: e, with: "" }];
-    }
-    const ops: Op[] = [];
-    if (b.off > 0) ops.push({ op: "replace_range", paragraph: ref(b.idx), start: 0, end: expandWhole(b.idx, 0, b.off)[1], with: "" });
-    for (let k = b.idx; k > a.idx; k--) {
-      if (k < b.idx) {
-        const len = model!.paragraphs[k].text.length ? cp(model!.paragraphs[k].text) : 0;
-        if (len) ops.push({ op: "replace_range", paragraph: ref(k), start: 0, end: len, with: "" });
-      }
-      ops.push({ op: "join", paragraph: ref(k) });
-    }
-    const lenA = cp(model!.paragraphs[a.idx].text);
-    if (lenA > a.off) ops.push({ op: "replace_range", paragraph: ref(a.idx), start: expandWhole(a.idx, a.off, lenA)[0], end: lenA, with: "" });
-    return ops;
+  /** Met `text` (une fin de ligne : un paragraphe de plus), ou le collage
+   *  `paragraphs`, à la place de la sélection. D'un seul geste : la base sait,
+   *  comme Word, ce que deviennent les paragraphes et les tableaux traversés. */
+  async function replaceSel({ a, b }: Sel, text: string, paragraphs?: RunIn[][]) {
+    const one = a.idx === b.idx;
+    const start = expandWhole(a.idx, a.off, one ? b.off : cp(virtualText(a.idx)))[0];
+    const end = expandWhole(b.idx, one ? a.off : 0, b.off)[1];
+    await sendOp({ op: "delete_range", paragraph: ref(a.idx), start, to: ref(b.idx), end, with: text.replace(/\r\n?/g, "\n"), ...(paragraphs ? { paragraphs } : {}) }, landed);
   }
-
-  async function replaceSel(sel: Sel, text: string) {
-    const lines = text.replace(/\r\n?/g, "\n").split("\n");
-    const ops = deleteOps(sel);
-    const story = storyAt(sel.a.idx);
-    const start = storySpan(sel.a.idx)[0];
-    let idx = sel.a.idx;
-    let at = sel.a.off;
-    // Après une jointure suivie, les paragraphes restent séparés (marque
-    // supprimée) : on écrit dans le premier, à la position de départ.
-    lines.forEach((line, k) => {
-      if (k > 0) {
-        ops.push({ op: "split", paragraph: refIn(story, start, idx), at });
-        idx += 1;
-        at = 0;
-      }
-      if (line) {
-        ops.push({ op: "insert", paragraph: refIn(story, start, idx), at, with: line });
-        at += cp(line);
-      }
-    });
-    if (!ops.length) return;
-    const op = ops.length === 1 ? ops[0] : { op: "batch", ops };
-    await sendOp(op, () => ({ a: { idx, off: at }, b: { idx, off: at } }), sel.a.idx);
+  /** Efface la sélection ; dans un seul paragraphe, à l'écran tout de suite. */
+  function eraseSel(sel: Sel) {
+    if (sel.a.idx !== sel.b.idx) { structural(() => replaceSel(sel, "")); return; }
+    const { idx, off } = sel.a;
+    const [s, e] = expandWhole(idx, off, sel.b.off);
+    textEdit(idx, s, e, "", s !== off || e !== sel.b.off);
+    setCaret({ idx, off: s });
+    followCaret();
   }
 
   function wordBounds(text: string, off: number): [number, number] {
@@ -2437,48 +3601,73 @@
     return [s, e];
   }
 
-  /** Jointure du paragraphe `idx` au précédent, montrée d'avance ; hors
-   *  d'une même histoire ou d'une même cellule, la base tranche (et
-   *  explique son refus). */
+  /** Deux paragraphes voisins du même texte, ou de la même cellule : ils se joignent. */
+  const together = (p?: Para, q?: Para) => !!p && !!q && (p.story || "") === (q.story || "") && String(p.cell) === String(q.cell);
+  /** Jointure du paragraphe `idx` au précédent, montrée d'avance. */
   function joinAt(idx: number, caret: Pos) {
-    const q = model!.paragraphs[idx], p = model!.paragraphs[idx - 1];
-    if (!p || !q || (p.story || "") !== (q.story || "") || JSON.stringify(p.cell) !== JSON.stringify(q.cell)) {
-      structural(async () => { await sendOp({ op: "join", paragraph: ref(idx) }, () => ({ a: caret, b: caret })); });
+    const P = model!.paragraphs;
+    pushPend({ k: "join", idx, s: 0, e: 0, w: "", expect: P[idx].text, expectPrev: P[idx - 1].text, tracked });
+    setCaret(caret);
+    followCaret();
+    ship();
+  }
+  /** Retour arrière au début d'un paragraphe, Suppr à sa fin : il rejoint son
+   *  voisin à l'écran, sans s'arrêter à ce que la vue cache entre les deux. */
+  function joinNext(idx: number, step: -1 | 1) {
+    const P = model!.paragraphs, near = beside(idx, step);
+    if (near < 0) return;
+    if (!together(P[idx], P[near])) { tableEdge(idx, near, step); return; }
+    const first = Math.min(idx, near), end = { idx: first, off: cp(virtualText(first)) };
+    if (Math.abs(near - idx) === 1) joinAt(first + 1, end);
+    else structural(() => replaceSel({ a: end, b: { idx: Math.max(idx, near), off: 0 } }, ""));
+  }
+  /** Retour arrière juste après un tableau, Suppr juste avant : comme dans
+   *  Word, le curseur entre dans la cellule voisine (celle de `near`), et la
+   *  ligne vide qu'il quitte s'en va, sauf si elle sépare deux tableaux ou
+   *  finit le texte. Devant un tableau, Suppr ne quitte qu'une ligne vide.
+   *  Au bord d'une cellule, il ne se passe rien. */
+  function tableEdge(idx: number, near: number, step: -1 | 1) {
+    const P = model!.paragraphs, p = P[idx], empty = !virtualText(idx);
+    if (p.cell || (step > 0 && !empty)) return;
+    const into = (k: number, m: Model): Sel => {
+      const pos = { idx: k, off: step < 0 ? cp(m.paragraphs[k].text) : 0 };
+      return { a: pos, b: pos };
+    };
+    const [before, after] = [beside(idx, -1), beside(idx, 1)].map((k) => P[k]);
+    if (!empty || (before?.cell && after?.cell) || !after) {
+      setCaret(into(near, model!).a);
+      followCaret();
       return;
     }
-    pushPend({ k: "join", idx, s: 0, e: 0, w: "", expect: q.text, expectPrev: p.text, tracked });
-    setCaret(caret);
-    ship();
+    structural(async () => {
+      await sendOp({ op: "delete_range", paragraph: ref(idx), start: 0, to: ref(idx + 1), end: 0, with: "" }, (m, r) => {
+        const at = landed(m, r)?.a.idx ?? -1;
+        if (at < 0) return null;
+        // En suivi, la ligne barrée est encore là : le curseur la passe.
+        const k = step > 0 && m.paragraphs[at].cell && !veiled(at, m) ? at : beside(at, step, m);
+        return k < 0 ? null : into(k, m);
+      });
+    });
   }
 
   function deleteKey(kind: string) {
     const sel = readSel();
     if (!sel || !model) return;
     if (structBusy) { backlog.push(async () => deleteKey(kind)); return; }
-    if (!collapsed(sel)) {
-      if (sel.a.idx === sel.b.idx) {
-        const [s, e] = expandWhole(sel.a.idx, sel.a.off, sel.b.off);
-        textEdit(sel.a.idx, s, e, "", s !== sel.a.off || e !== sel.b.off);
-        setCaret({ idx: sel.a.idx, off: s });
-        return;
-      }
-      structural(() => replaceSel(sel, ""));
-      return;
-    }
+    if (!collapsed(sel)) { eraseSel(sel); return; }
     const { idx, off } = sel.a;
     const text = Array.from(virtualText(idx));
     const len = text.length;
     const back = kind.endsWith("Backward");
     if (back && off === 0) {
-      if (idx === storySpan(idx)[0]) return;
-      joinAt(idx, { idx: idx - 1, off: cp(model.paragraphs[idx - 1].text) });
+      // Comme Word : le numéro s'en va et le texte reste en place, puis le
+      // retrait de la liste, et le paragraphe rejoint enfin le précédent.
+      const p = model.paragraphs[idx];
+      if (p.num || ofList(p)) { setList(p.num ? "unmark" : "off", sel); return; }
+      joinNext(idx, -1);
       return;
     }
-    if (!back && off >= len) {
-      if (idx === storySpan(idx)[1]) return;
-      joinAt(idx + 1, { idx, off });
-      return;
-    }
+    if (!back && off >= len) { joinNext(idx, 1); return; }
     let s = off, e = off;
     if (kind === "deleteContentBackward") s = off - 1;
     else if (kind === "deleteContentForward") e = off + 1;
@@ -2500,6 +3689,7 @@
     const chip = s2 !== s || e2 !== e || segsIn(idx, s2, e2).some((g) => g.kind !== "text");
     textEdit(idx, s2, e2, "", chip);
     setCaret({ idx, off: s2 });
+    followCaret();
   }
   /** Segments (non effacés) qui touchent [s, e) du paragraphe affiché. */
   function segsIn(idx: number, s: number, e: number): Seg[] {
@@ -2522,9 +3712,100 @@
       return;
     }
     const { idx, off } = sel.a;
-    pushPend({ k: "split", idx, s: off, e: off, w: "", expect: model.paragraphs[idx].text, tracked });
+    const p = model.paragraphs[idx];
+    // Sur un élément vide : un niveau de moins, puis la fin de la liste.
+    if (p.num && !virtualText(idx) && (p.heading ?? null) === null) { setList(p.num.level > 0 ? "out" : "off", sel); return; }
+    const look = typedFmt(sel.a);
+    pushPend({ k: "split", idx, s: off, e: off, w: "", expect: p.text, tracked });
+    // On continue d'écrire comme avant l'Entrée, sauf après un titre.
+    const next = model.paragraphs[idx + 1];
+    if (!next.text && (next.style || "Normal") === (p.style || "Normal")) writeLike({ idx: idx + 1, off: 0 }, look);
     setCaret({ idx: idx + 1, off: 0 });
+    followCaret();
     ship();
+  }
+
+  // ------------------------------------------------------------- listes
+  type ListSet = "bullet" | "number" | "off" | "unmark" | "in" | "out";
+  /** Paragraphes que touche une sélection ; finie au tout début d'un
+   *  paragraphe (triple clic), elle ne le prend pas. */
+  function parasOf(sel: Sel): number[] {
+    const last = sel.b.off === 0 && sel.b.idx > sel.a.idx ? sel.b.idx - 1 : sel.b.idx;
+    return Array.from({ length: last - sel.a.idx + 1 }, (_, k) => sel.a.idx + k);
+  }
+  /** Sans numéro, mais encore au retrait d'un style de liste (« List Paragraph »). */
+  const ofList = (p: Para) => !!(p.look?.left || p.look?.first) && /^list( |$)/i.test(model!.styles.find((s) => s.id === p.style)?.name || "");
+  /** Met des paragraphes en liste, les en sort ou change leur niveau ; la
+   *  base recompte les numéros de tout le document. */
+  function setList(set: ListSet, sel: Sel, idxs = parasOf(sel)) {
+    structural(async () => { await sendOp({ op: "list", paragraphs: refsFor(model!, idxs), set }, () => sel); });
+  }
+  /** Les paragraphes choisis sont-ils tous dans une liste de cette sorte ? Les lignes vides ne comptent pas. */
+  function allInList(bullet: boolean): boolean {
+    const sel = readSel();
+    if (!sel || !model) return false;
+    const rows = parasOf(sel).map((k) => model!.paragraphs[k]);
+    const full = rows.length > 1 ? rows.filter((p) => p.text) : rows;
+    return !!full.length && full.every((p) => p.num && !p.num.styled && !!p.num.bullet === bullet);
+  }
+  function toggleList(bullet: boolean) {
+    const sel = readSel();
+    if (sel && model && view !== "original") setList(allInList(bullet) ? "off" : bullet ? "bullet" : "number", sel);
+  }
+  /** Tabulation dans un tableau : le texte de la cellule suivante (⇧ : de la
+   *  précédente) est choisi ; après la dernière, une ligne de plus. */
+  /** Cellule choisie par Tab : la capsule ne s'ouvre pas pour elle. */
+  let tabbed = "";
+  const spanKey = (s: Sel) => `${s.a.idx}:${s.a.off} ${s.b.idx}:${s.b.off}`;
+  function tabCell(idx: number, step: -1 | 1) {
+    const P = model!.paragraphs, [t] = P[idx].cell!, story = P[idx].story || "";
+    const cellOf = (k: number) => (P[k]?.cell?.[0] === t && (P[k].story || "") === story ? String(P[k].cell) : "");
+    let k = idx, last = idx;
+    while (cellOf(k) && (cellOf(k) === cellOf(idx) || veiled(k))) { if (!veiled(k)) last = k; k += step; }
+    if (cellOf(k)) {
+      let far = k;
+      while (cellOf(far + step) === cellOf(k)) far += step;
+      const [a, b] = step > 0 ? [k, far] : [far, k];
+      setCaret({ idx: a, off: 0 }, { idx: b, off: cp(P[b].text) });
+      tabbed = spanKey({ a: { idx: a, off: 0 }, b: { idx: b, off: cp(P[b].text) } });
+      followCaret();
+    } else if (step > 0) {
+      const below = P[last].cell![1] + 1;
+      structural(async () => {
+        await sendOp({ op: "insert_row", paragraph: ref(last) }, (m) => cellAt(m, story, t, below, 0));
+      });
+    }
+  }
+  /** Le curseur au début d'une cellule. */
+  function cellAt(m: Model, story: string, t: number, row: number, col: number): Sel | null {
+    const k = m.paragraphs.findIndex((q) => (q.story || "") === story && String(q.cell) === String([t, row, col]));
+    return k >= 0 ? { a: { idx: k, off: 0 }, b: { idx: k, off: 0 } } : null;
+  }
+  /** Tabulation : dans un tableau, la cellule voisine ; dans une liste, le
+   *  niveau d'un élément, depuis son début ou sur plusieurs à la fois (⇧, de
+   *  partout) ; ailleurs, le caractère. */
+  function tabKey(back: boolean) {
+    const sel = readSel();
+    if (!sel || !model) return;
+    if (structBusy) { backlog.push(async () => tabKey(back)); return; }
+    if (model.paragraphs[sel.a.idx].cell) { tabCell(sel.a.idx, back ? -1 : 1); return; }
+    const many = sel.a.idx !== sel.b.idx;
+    const whole = sel.a.off === 0 && (many || sel.b.off === cp(virtualText(sel.a.idx)));
+    const items = parasOf(sel).filter((k) => model!.paragraphs[k].num);
+    if (items.length && (back || many || whole || (sel.a.off === 0 && collapsed(sel)))) setList(back ? "out" : "in", sel, items);
+    else if (!back && !many) typeText("\t");
+  }
+
+  /** Mot corrigé par le correcteur : celui qu'il désigne, que le curseur soit
+   *  dessus (menu) ou déjà plus loin (correction pendant la frappe). */
+  function replaceWord(e: InputEvent, word: string) {
+    const r = e.getTargetRanges()[0];
+    const a = r && posOf(r.startContainer, r.startOffset), b = r && posOf(r.endContainer, r.endOffset);
+    const sel = readSel();
+    if (!a || !b || a.idx !== b.idx || !sel) { typeText(word); return; }
+    const { idx, off } = sel.b, grown = cp(word) - (b.off - a.off);
+    textEdit(idx === a.idx ? idx : a.idx, a.off, b.off, word, true);
+    setCaret({ idx, off: idx === a.idx && off >= b.off ? off + grown : off });
   }
 
   paper.addEventListener("beforeinput", (e: InputEvent) => {
@@ -2532,11 +3813,12 @@
     const t = e.inputType;
     if (t === "insertCompositionText") return; // l'IME écrit, on reprend à compositionend
     e.preventDefault();
+    keepStill();
     if (t === "insertText" || t === "insertReplacementText") {
       const data = e.data ?? e.dataTransfer?.getData("text/plain") ?? "";
       if (!data) return;
       if (structBusy) { backlog.push(async () => { typeText(data); }); return; }
-      if (t === "insertReplacementText") { const sel = readSel(); if (sel) structural(() => replaceSel(sel, data)); return; }
+      if (t === "insertReplacementText") { replaceWord(e, data); return; }
       typeText(data);
     } else if (t === "insertParagraph") {
       enterKey();
@@ -2574,11 +3856,27 @@
     if (data) typeText(data);
   });
 
+  /** Vrai là où le navigateur écrit : ni dans une citation, ni dans une figure. */
+  const writes = (n: Node | null | undefined) => !!(n instanceof HTMLElement ? n : n?.parentElement)?.isContentEditable;
   paper.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && view !== "original") {
       const eq = selectedEq();
       if (eq) { e.preventDefault(); openEq(eq); return; }
+    }
+    // Curseur dans un passage barré, sélection qui commence ou finit dans une
+    // citation : le navigateur n'y écrirait rien. On se met au bord, et la
+    // touche fait son effet.
+    if (view !== "original" && !e.isComposing && (/^(Enter|Backspace|Delete)$/.test(e.key) || (!mod && [...e.key].length === 1))) {
+      const s = getSelection();
+      const r = s && s.rangeCount ? s.getRangeAt(0) : null;
+      const sel = r && (!writes(r.startContainer) || !writes(r.endContainer)) ? readSel() : null;
+      if (sel && collapsed(sel) && (r!.startContainer.parentElement as HTMLElement).closest(".bibl")) {
+        e.preventDefault();
+        status("Zotero écrit cette bibliographie : clique dessus pour l'actualiser");
+        return;
+      }
+      if (sel) setCaret(sel.a, sel.b);
     }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); undo(e.shiftKey); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); undo(true); return; }
@@ -2587,7 +3885,22 @@
       toggleRun(({ b: "b", i: "i", u: "u" } as Record<string, string>)[e.key.toLowerCase()]);
       return;
     }
-    if (e.key === "Tab" && !mod) { e.preventDefault(); if (view !== "original") typeText("\t"); }
+    if (e.key === "Tab" && !e.metaKey) {
+      e.preventDefault();
+      if (view === "original") return;
+      // ⌥Tab (Ctrl+Tab sous Linux) : le caractère, même dans un tableau ou une liste.
+      if (!e.altKey && !e.ctrlKey) tabKey(e.shiftKey);
+      else if (structBusy) backlog.push(async () => typeText("\t"));
+      else typeText("\t");
+    }
+  });
+
+  // Retour arrière là où rien ne s'écrit (un bouton, la vue Original) : WebKit
+  // y lit « page précédente » et quitterait le document.
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Backspace" || e.defaultPrevented) return;
+    const t = e.target as HTMLElement | null;
+    if (!t?.closest?.("input, textarea") && !(writes(t) && writes(getSelection()?.focusNode))) e.preventDefault();
   });
 
   paper.addEventListener("copy", (e: ClipboardEvent) => {
@@ -2603,7 +3916,9 @@
     e.preventDefault();
     e.clipboardData?.setData("text/plain", selectionText(sel));
     e.clipboardData?.setData("text/html", selectionHtml(sel));
-    if (view !== "original") structural(() => replaceSel(sel, ""));
+    if (view === "original") return;
+    if (!structBusy) { eraseSel(sel); return; }
+    backlog.push(async () => { const now = readSel(); if (now && !collapsed(now)) eraseSel(now); });
   });
   paper.addEventListener("paste", (e: ClipboardEvent) => {
     e.preventDefault();
@@ -2697,8 +4012,8 @@
   }
   const runsFromText = (text: string): RunIn[][] => text.replace(/\r\n?/g, "\n").split("\n").map((l) => splitMath(l, PLAIN).filter((r) => r.latex !== undefined || r.text));
   const rich = (paras: RunIn[][]) => paras.some((p) => p.some((r) => r.latex !== undefined || r.b || r.i || r.u || r.sup || r.sub));
-  /** Colle le contenu de `dt` à la place de la sélection : mis en forme
-   *  ou avec des équations, par `insert_runs` ; sinon comme de la frappe. */
+  /** Colle le contenu de `dt` à la place de la sélection : avec sa mise en
+   *  forme et ses équations, sinon comme de la frappe. */
   function pasteFrom(sel: Sel, dt: DataTransfer) {
     const html = dt.getData("text/html");
     const text = dt.getData("text/plain");
@@ -2711,18 +4026,8 @@
       return;
     }
     structural(async () => {
-      const ops = deleteOps(sel);
-      const story = storyAt(sel.a.idx);
-      const start = storySpan(sel.a.idx)[0];
-      ops.push({ op: "insert_runs", paragraph: refIn(story, start, sel.a.idx), at: sel.a.off, paragraphs: paras });
-      const op = ops.length === 1 ? ops[0] : { op: "batch", ops };
-      await sendOp(op, (_m, result) => {
-        const r = result && result.results ? result.results[result.results.length - 1] : result;
-        const rank = Number(String(r?.paragraph || "").split(".").pop()!.replace(/^p/, ""));
-        if (!Number.isFinite(rank) || typeof r?.at !== "number") return null;
-        const pos = { idx: start + rank, off: r.at };
-        return { a: pos, b: pos };
-      }, sel.a.idx);
+      if (!collapsed(sel)) await replaceSel(sel, "", paras);
+      else await sendOp({ op: "insert_runs", paragraph: ref(sel.a.idx), at: sel.a.off, paragraphs: paras }, landed);
     });
   }
   /** La sélection en HTML : italiques, exposants… et équations en MathML
@@ -2781,7 +4086,9 @@
       await enqueue(async () => {
         try {
           const r = await api("/docx/undo", { path: PATH, revision: model!.revision, redo });
-          applyModel(r.model, readSel());
+          const before = model!;
+          applyModel(r.model, "keep");
+          showUndone(before);
           status(r.label ? `${redo ? "Rétabli" : "Annulé"} : ${r.label}` : redo ? "Rétabli" : "Annulé");
         } catch (e: any) {
           status(e.message || String(e), true);
@@ -2790,21 +4097,64 @@
     });
   }
 
-  // ------------------------------------------------------ mise en forme
-  function segAt(pos: Pos): Seg | null {
-    if (!model || !model.paragraphs[pos.idx]) return null;
-    let off = 0;
-    let found: Seg | null = null;
-    for (const s of virtualSegments(pos.idx)) {
-      if (s.rev === "del" || s.rev === "moveFrom") continue;
-      const len = cp(s.text);
-      if (s.kind === "text" && pos.off >= off && pos.off <= off + len) {
-        found = s;
-        if (pos.off < off + len) break;
-      }
-      off += len;
+  /** Chaque caractère d'un paragraphe avec son visage, et sa place dans le texte. */
+  function charsOf(p: Para | undefined): [string, number][] {
+    const out: [string, number][] = [];
+    let at = 0;
+    for (const { text, ...face } of p?.segments || []) {
+      const f = JSON.stringify(face), gone = face.rev === "del" || face.rev === "moveFrom";
+      for (const c of text) out.push([c + f, gone ? at : at++]);
     }
-    return found;
+    return out;
+  }
+  /** Après Annuler ou Rétablir, le passage touché vient à l'écran s'il n'y
+   *  est pas : un geste défait hors de la vue passait inaperçu. Dès qu'on en
+   *  voit un bout, la page ne bouge pas. */
+  function showUndone(prev: Model) {
+    const a = prev.paragraphs, b = model!.paragraphs, n = Math.min(a.length, b.length);
+    let k = 0, z = 0;
+    while (k < n && alike(a[k], b[k])) k++;
+    if (k === a.length && k === b.length) return;
+    while (z < n - k && alike(a[a.length - 1 - z], b[b.length - 1 - z])) z++;
+    const from = Math.min(k, b.length - 1), to = Math.max(from, b.length - 1 - z);
+    // Du premier caractère qui a changé au dernier : le texte, ou son visage.
+    const len = cp(b[to].text), A = charsOf(a[k]), B = charsOf(b[from]);
+    let i = 0;
+    while (i < A.length && i < B.length && A[i][0] === B[i][0]) i++;
+    let s = B[i]?.[1] ?? cp(b[from].text), e = len;
+    if (from === to && A.length && B.length) {
+      let j = 0;
+      while (j < Math.min(A.length, B.length) - i && A[A.length - 1 - j][0] === B[B.length - 1 - j][0]) j++;
+      e = j ? B[B.length - j][1] : len;
+      // Rien de changé dans le texte (style, alignement) : le paragraphe entier.
+      if (i === A.length && i === B.length) { s = 0; e = len; }
+    }
+    s = Math.max(0, Math.min(s, cp(b[from].text) - 1));
+    flushLines();
+    const first = domOf({ idx: from, off: s }), last = domOf({ idx: to, off: Math.max(from === to ? s + 1 : 0, e) });
+    if (first && last) {
+      const r = document.createRange();
+      r.setStart(first.node, first.offset);
+      r.setEnd(last.node, last.offset);
+      const box = chunkOf(first.node)?.off && chunkOf(first.node) === chunkOf(last.node) ? null : selBox(r), v = scroller.getBoundingClientRect();
+      if (box && box.height && box.bottom > v.top + 16 && box.top < v.top + scroller.clientHeight - 16) return;
+    }
+    reveal(rangeAt(from, s, s + 1) || paraNode(from));
+  }
+
+  // ------------------------------------------------------ mise en forme
+  /** Mise en forme au curseur (celle que prendra la frappe), ou celle du
+   *  début de la sélection. */
+  function currentSeg(): Seg | null {
+    const sel = readSel();
+    if (!sel || !model || !model.paragraphs[sel.b.idx]) return null;
+    if (collapsed(sel)) return typedFmt(sel.a);
+    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
+      const s = k === sel.a.idx ? sel.a.off : 0;
+      const g = hostSeg(virtualSegments(k), s, s + 1);
+      if (g) return g;
+    }
+    return null;
   }
 
   function runRanges(sel: Sel): Op[] {
@@ -2818,14 +4168,20 @@
     return ops;
   }
 
-  function applyRun(props: Record<string, unknown>) {
+  function applyRun(props: Props) {
     let sel = readSel();
     if (!sel || !model || view === "original") return;
     if (collapsed(sel)) {
-      // Comme Word : sans sélection, le mot sous le curseur.
-      const [s, e] = wordBounds(virtualText(sel.a.idx), sel.a.off);
-      if (s === e) return;
-      sel = { a: { idx: sel.a.idx, off: s }, b: { idx: sel.a.idx, off: e } };
+      // Comme Word : dans un mot, le mot ; au bout d'un mot, dans un blanc ou
+      // un paragraphe vide, ce qu'on va taper.
+      const { idx, off } = sel.a;
+      const [s, e] = wordBounds(virtualText(idx), off);
+      if (s === off || off === e) {
+        writeLike(sel.a, dressed(typedFmt(sel.a), props));
+        syncToolbar();
+        return;
+      }
+      sel = { a: { idx, off: s }, b: { idx, off: e } };
     }
     const keep = sel;
     if (structBusy) {
@@ -2852,11 +4208,8 @@
   }
 
   function toggleRun(key: string) {
-    const sel = readSel();
-    if (!sel) return;
-    const seg = segAt(sel.a.off === sel.b.off || sel.a.idx !== sel.b.idx ? sel.a : { idx: sel.a.idx, off: sel.a.off + 1 });
-    const on = !!(seg && (seg as Record<string, unknown>)[key]);
-    const props: Record<string, unknown> = { [key]: !on };
+    const on = !!(currentSeg() as Props | null)?.[key];
+    const props: Props = { [key]: !on };
     if (key === "sup" && !on) props.sub = false;
     if (key === "sub" && !on) props.sup = false;
     applyRun(props);
@@ -2867,7 +4220,7 @@
     if (!sel || !model || view === "original") return;
     structural(async () => {
       const ops: Op[] = [];
-      for (let k = sel.a.idx; k <= sel.b.idx; k++) ops.push({ op: "format_paragraph", paragraph: ref(k), props });
+      for (const k of parasOf(sel)) ops.push({ op: "format_paragraph", paragraph: ref(k), props });
       await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, () => sel);
     });
   }
@@ -2879,13 +4232,31 @@
   let keyboardLast = false;
   document.addEventListener("keydown", () => { keyboardLast = true; }, true);
   document.addEventListener("pointerdown", () => { keyboardLast = false; }, true);
+  // Le clavier reste à la page : on clique un bouton (barre, menu, pied,
+  // Plan, fiche), puis on continue d'écrire là où on était. Un champ, lui,
+  // prend le focus normalement.
+  document.addEventListener("mousedown", (e) => {
+    const b = (e.target as Element).closest?.("button");
+    if (b && !paper.contains(b) && document.activeElement === paper) e.preventDefault();
+  }, true);
+  /** Ce qui avait le clavier à l'ouverture du menu, et qui le reprend. */
+  let menuBack: { el: HTMLElement; sel: Sel | null } | null = null;
   function closeMenu(refocus = false) {
-    if (openMenu) { openMenu.classList.remove("show"); const m = openMenu; setTimeout(() => m.remove(), 150); }
-    openTrigger?.classList.remove("open");
-    openTrigger?.setAttribute("aria-expanded", "false");
-    if (refocus) openTrigger?.focus();
+    const m = openMenu, trigger = openTrigger, back = menuBack;
     openMenu = null;
     openTrigger = null;
+    menuBack = null;
+    if (!m) return;
+    const inside = m.contains(document.activeElement);
+    const sel = back?.el === paper ? readSel() || back.sel : null;
+    m.classList.remove("show");
+    setTimeout(() => m.remove(), 150);
+    trigger?.classList.remove("open");
+    trigger?.setAttribute("aria-expanded", "false");
+    if (back && inside) {
+      back.el.focus({ preventScroll: true });
+      if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    } else if (!back && (refocus || inside)) trigger?.focus({ preventScroll: true });
   }
   type Item = { label: string; html?: string; on?: boolean; danger?: boolean; sep?: boolean; head?: boolean; disabled?: boolean; run?: () => void; row?: Item[] };
   /** Indication grise à droite d'une rangée de menu (raccourci, date). */
@@ -2944,22 +4315,44 @@
     trigger.setAttribute("aria-expanded", "true");
     openMenu = m;
     openTrigger = trigger;
-    // Flèches, Début, Fin ; Échap rend le focus au bouton, Tab ferme.
-    const focusable = () => Array.from(m.querySelectorAll<HTMLButtonElement>(".mi:not(:disabled)"));
-    m.addEventListener("keydown", (e) => {
-      const l = focusable();
-      const k = l.indexOf(document.activeElement as HTMLButtonElement);
-      const go = (i: number) => { e.preventDefault(); l[(i + l.length) % l.length]?.focus(); };
-      if (e.key === "ArrowDown") go(k + 1);
-      else if (e.key === "ArrowUp") go(k < 0 ? l.length - 1 : k - 1);
-      else if (e.key === "Home") go(0);
-      else if (e.key === "End") go(l.length - 1);
-      else if (e.key === "Tab") closeMenu();
-    });
-    if (keyboardLast) focusable()[0]?.focus({ preventScroll: true });
+    const had = document.activeElement as HTMLElement | null;
+    menuBack = had && had !== document.body && had !== trigger ? { el: had, sel: had === paper ? readSel() : null } : null;
+    if (keyboardLast) menuItems()[0]?.focus({ preventScroll: true });
   }
+  const menuItems = () => Array.from(openMenu?.querySelectorAll<HTMLButtonElement>(".mi:not(:disabled)") || []);
+  // Menu ouvert : flèches, Début et Fin y entrent, même quand le clavier est
+  // resté dans la page ; Tab le ferme, et une touche de frappe le ferme puis
+  // s'écrit dans la page. Échap est traité plus bas.
+  document.addEventListener("keydown", (e) => {
+    if (!openMenu || e.metaKey || e.ctrlKey || e.altKey) return;
+    const l = menuItems();
+    const k = l.indexOf(document.activeElement as HTMLButtonElement);
+    const to = e.key === "ArrowDown" ? k + 1 : e.key === "ArrowUp" ? (k < 0 ? l.length : k) - 1 : e.key === "Home" ? 0 : e.key === "End" ? l.length - 1 : null;
+    if (to !== null) { e.preventDefault(); e.stopPropagation(); l[(to + l.length) % l.length]?.focus({ preventScroll: true }); return; }
+    if (e.key === "Tab" || (k < 0 && e.key === "Enter")) { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+    else if (k < 0 && (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete")) closeMenu();
+  }, true);
   document.addEventListener("mousedown", (e) => {
     if (openMenu && !openMenu.contains(e.target as Node) && !(openTrigger && openTrigger.contains(e.target as Node))) closeMenu();
+  });
+  // À l'ouverture et dans l'Original, qui ne s'édite pas, rien n'a le curseur :
+  // les touches de lecture défilent quand même la page. Depuis un bouton de la
+  // barre aussi, sauf Espace et les flèches, qui sont à lui.
+  document.addEventListener("keydown", (e) => {
+    const t = e.target as Element | null;
+    if (!model || openMenu || e.defaultPrevented || e.altKey || e.isComposing) return;
+    const free = !t || t === document.body || t === document.documentElement;
+    if (!free && !t!.closest(".bar button, #foot button")) return;
+    const h = scroller.clientHeight * 0.9, end = scroller.scrollHeight;
+    let by = 0;
+    if (e.metaKey || e.ctrlKey) by = e.key === "Home" || (free && e.key === "ArrowUp") ? -end : e.key === "End" || (free && e.key === "ArrowDown") ? end : 0;
+    else if (e.key === "PageDown" || e.key === "PageUp") by = e.key === "PageDown" ? h : -h;
+    else if (e.key === "Home" || e.key === "End") by = e.key === "End" ? end : -end;
+    else if (free && e.key === " ") by = e.shiftKey ? -h : h;
+    else if (free && (e.key === "ArrowDown" || e.key === "ArrowUp")) by = e.key === "ArrowDown" ? 40 : -40;
+    if (!by) return;
+    e.preventDefault();
+    scroller.scrollTop += by;
   });
   // ⌘Z hors de la page (après un geste dans la marge : suppression d'un
   // message, ruban…) : annule aussi, sauf dans un champ qui a son propre retour.
@@ -3061,8 +4454,7 @@
   }
   $("ddStyle").addEventListener("click", (e) => styleMenu(e.currentTarget as HTMLElement));
   function fontMenu(trigger: HTMLElement) {
-    const sel = readSel();
-    const cur = sel ? segAt(sel.a)?.font : undefined;
+    const cur = currentSeg()?.font || currentPara()?.look?.font;
     const used = new Set<string>(FONTS);
     model?.paragraphs.forEach((p) => p.segments.forEach((s) => { if (s.font) used.add(s.font); }));
     showMenu(trigger, Array.from(used).sort().map((f) => ({
@@ -3071,25 +4463,21 @@
   }
   $("ddFont").addEventListener("click", (e) => fontMenu(e.currentTarget as HTMLElement));
   function sizeMenu(trigger: HTMLElement) {
-    const sel = readSel();
-    const cur = sel ? segAt(sel.a)?.size : undefined;
+    const cur = currentSeg()?.size || currentPara()?.look?.size;
     showMenu(trigger, SIZES.map((n) => ({ label: String(n).replace(".", ","), on: n === cur, run: () => applyRun({ size: n }) })));
   }
   $("ddSize").addEventListener("click", (e) => sizeMenu(e.currentTarget as HTMLElement));
-  const listStyle = (re: RegExp) => (model?.styles || []).find((s) => re.test(s.name) || re.test(s.id));
   const ALIGN: [string, string, string][] = [["left", "Aligner à gauche", ic("alLeft")], ["center", "Centrer", ic("alCenter")], ["right", "Aligner à droite", ic("alRight")], ["both", "Justifier", ic("alBoth")]];
   /** Paragraphe : alignement et listes dans un seul menu. */
   function paraMenu(trigger: HTMLElement) {
     const cur = currentPara()?.align || "left";
-    const bullets = listStyle(/puce|bullet/i), numbers = listStyle(/num[ée]ro|number/i);
-    const style = currentPara()?.style;
     showMenu(trigger, [
       { label: "Alignement", head: true },
       ...ALIGN.map(([a, label]) => ({ label, on: cur === a, run: () => applyPara({ align: a }) })),
       { label: "", sep: true },
       { label: "Liste", head: true },
-      { label: "Liste à puces", disabled: !bullets, on: !!bullets && style === bullets.id, run: () => bullets && applyPara({ style: bullets.id }) },
-      { label: "Liste numérotée", disabled: !numbers, on: !!numbers && style === numbers.id, run: () => numbers && applyPara({ style: numbers.id }) },
+      { label: "Liste à puces", on: allInList(true), run: () => toggleList(true) },
+      { label: "Liste numérotée", on: allInList(false), run: () => toggleList(false) },
     ]);
   }
   $("btnAlign").addEventListener("click", (e) => paraMenu(e.currentTarget as HTMLElement));
@@ -3122,13 +4510,9 @@
     const p = sel && model ? model.paragraphs[sel.a.idx] : null;
     if (!sel || !p || !p.cell || view === "original") return [];
     const [t, r, c] = p.cell;
-    const story = p.story || "";
     // Curseur dans la première cellule de la ligne voulue, après le geste.
-    const toCell = (row: number, col: number) => (m: Model) => {
-      const k = m.paragraphs.findIndex((q) => (q.story || "") === story && q.cell && q.cell[0] === t && q.cell[1] === row && q.cell[2] === col);
-      return k >= 0 ? { a: { idx: k, off: 0 }, b: { idx: k, off: 0 } } : null;
-    };
-    const run = (op: Op, caret: ((m: Model) => Sel | null) | undefined, note?: string) => structural(async () => {
+    const toCell = (row: number, col: number) => (m: Model) => cellAt(m, p.story || "", t, row, col);
+    const run = (op: Op, caret: (m: Model, r: any) => Sel | null, note?: string) => structural(async () => {
       const ok = await sendOp(op, caret);
       if (ok && note) status(note);
     });
@@ -3139,8 +4523,9 @@
       { label: "Insérer une colonne à gauche", run: () => run({ op: "insert_column", paragraph: ref(sel.a.idx), left: true }, toCell(r, c), direct && `Colonne ajoutée ${direct}`) },
       { label: "Insérer une colonne à droite", run: () => run({ op: "insert_column", paragraph: ref(sel.a.idx) }, toCell(r, c + 1), direct && `Colonne ajoutée ${direct}`) },
       { label: "", sep: true },
-      { label: "Supprimer la ligne", danger: true, run: () => run({ op: "delete_row", paragraph: ref(sel.a.idx) }, () => null) },
-      { label: "Supprimer la colonne", danger: true, run: () => run({ op: "delete_column", paragraph: ref(sel.a.idx) }, () => null, direct && `Colonne supprimée ${direct}`) },
+      { label: "Supprimer la ligne", danger: true, run: () => run({ op: "delete_row", paragraph: ref(sel.a.idx) }, landed) },
+      { label: "Supprimer la colonne", danger: true, run: () => run({ op: "delete_column", paragraph: ref(sel.a.idx) }, (m) => toCell(r, c)(m) || toCell(r, c - 1)(m), direct && `Colonne supprimée ${direct}`) },
+      { label: "Supprimer le tableau", danger: true, run: () => run({ op: "delete_table", paragraph: ref(sel.a.idx) }, landed) },
     ];
   }
   async function figureMenu(trigger: HTMLElement) {
@@ -3176,17 +4561,32 @@
 
   type View = "revue" | "final" | "original";
   const VIEW_LABEL: Record<View, string> = { revue: "Révision", final: "Lecture", original: "Original" };
+  /** La page avait le clavier quand on est passé à la vue Original. */
+  let typedHere = false;
   function setView(next: View) {
+    holdPlace();
     view = next;
     document.body.classList.remove("v-revue", "v-final", "v-original");
     document.body.classList.add(`v-${view}`);
     const label = VIEW_LABEL[view];
     const dv = $("ddView").firstElementChild as HTMLElement;
     if (dv.textContent !== label) dv.textContent = label;
+    // L'original ne s'écrit pas : la page y perd le clavier. Elle le retrouve
+    // en redevenant modifiable, sauf si autre chose l'a pris entre-temps.
+    if (view === "original" && document.activeElement === paper) typedHere = true;
     paper.contentEditable = view === "original" ? "false" : "true";
+    if (view !== "original" && typedHere) {
+      typedHere = false;
+      if (document.activeElement === document.body) paper.focus({ preventScroll: true });
+    }
+    // Le curseur était dans un passage barré que la Lecture ne montre pas.
+    const sel = document.activeElement === paper ? readSel() : null;
+    if (sel && model && [sel.a, sel.b].some((p) => veiled(p.idx))) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     hideBubble();
+    laneHere = null;
     if (view === "original") figClear(); else figQueue();
     renderCards();
+    if (findOpen()) runFind(false);
     scheduleLines();
   }
   function setPage(next: string, save: boolean) {
@@ -3363,11 +4763,6 @@
     const sel = readSel();
     return sel && model ? model.paragraphs[sel.a.idx] || null : null;
   }
-  /** Mise en forme sous le curseur, ou du premier caractère sélectionné. */
-  function currentSeg() {
-    const sel = readSel();
-    return sel ? segAt(sel.a.off === sel.b.off || sel.a.idx !== sel.b.idx ? sel.a : { idx: sel.a.idx, off: sel.a.off + 1 }) : null;
-  }
 
   function syncToolbar() {
     if (!model) return;
@@ -3401,7 +4796,12 @@
   // ------------------------------------------------------- marge de revue
   // À droite de la page : une fiche par commentaire, alignée sur son passage,
   // et une rangée par paragraphe retouché, qui s'ouvre sur ses modifications.
-  type LaneItem = { key: string; kind: "chip" | "comment" | "draft"; idx: number; anchor: HTMLElement | null; ids: number[]; author: string; done?: boolean; move?: boolean };
+  /** `at` : place dans la page (voir `where`) ; `idx` : son paragraphe, 1e9 hors du texte. */
+  type LaneItem = {
+    key: string; kind: "chip" | "comment" | "draft"; idx: number; at: number; anchor?: HTMLElement | null; ids: number[]; author: string; done?: boolean;
+    /** Un seul geste, à décider d'un coup : figure déplacée, rangées de tableau. */
+    whole?: boolean;
+  };
   let lane: LaneItem[] = [];
   let navOrder: string[] = [];
   let changeMap = new Map<number, Change>();
@@ -3410,7 +4810,7 @@
   let commentMap = new Map<number, Comment>();
   const openChips = new Set<string>();
   /** Commentaire en cours d'écriture, sur un passage d'un paragraphe. */
-  let draft: { idx: number; s: number; e: number; quote: string; pid: string; lost?: boolean } | null = null;
+  let draft: Span | null = null;
   /** Réponses en cours d'écriture, par fiche : un redessin ou Échap ne les perd pas. */
   const replyDrafts = new Map<string, string>();
   /** Message de l'utilisateur rouvert pour être modifié en place (le sien
@@ -3462,61 +4862,122 @@
   /** Suivi qui n'est qu'une part d'un geste groupé (son meneur le représente). */
   const follower = (c: Change) => c.group !== undefined && c.group !== c.id;
   /** Suivis comptés et parcourus : un geste groupé compte pour un. */
-  const shownChanges = () => (model ? model.changes.filter((c) => !follower(c)) : []);
-  const kindLabel = (c: Change) => (c.group !== undefined ? "Figure déplacée" : c.kind === "ins" ? "Insertion" : c.kind === "del" ? "Suppression" : c.kind.startsWith("move") ? "Déplacement" : KIND[c.kind] || c.kind);
+  let shownOf: Change[] | null = null;
+  let shownIs: Change[] = [];
+  function shownChanges(): Change[] {
+    const all = model?.changes || [];
+    if (all !== shownOf) { shownOf = all; shownIs = all.filter((c) => !follower(c)); }
+    return shownIs;
+  }
+  const kindLabel = (c: Change) => (c.group !== undefined ? gestureOf(c).name : c.kind === "ins" ? "Insertion" : c.kind === "del" ? "Suppression" : c.kind.startsWith("move") ? "Déplacement" : KIND[c.kind] || c.kind);
+  /** Les mots d'un geste de plusieurs suivis : son nom, ce que font ✕ et ✓, et
+   *  ce qui s'est passé ensuite. */
+  function gestureOf(c: Change): { name: string; no: string; yes: string; refused: string; accepted: string } {
+    if (isMove(c)) return { name: "Figure déplacée", no: "Remettre à sa place", yes: "Accepter le déplacement", refused: "Figure remise à sa place", accepted: "Déplacement accepté" };
+    // Le moteur dit « tableau », « ligne de tableau » ou « 3 lignes de tableau ».
+    const lead = changeById().get(c.group!)!, n = parseInt(lead.text, 10) || 1, gone = lead.kind === "row-del";
+    const what = lead.text === "tableau" ? "tableau" : n > 1 ? "lignes" : "ligne", end = what === "lignes" ? "es" : what === "ligne" ? "e" : "";
+    const the = what === "tableau" ? "le tableau" : what === "ligne" ? "la ligne" : "les lignes", one = what === "tableau" ? "Tableau" : what === "ligne" ? "Ligne" : "Lignes";
+    return gone
+      ? { name: `${n > 1 ? `${nf(n)} lignes` : one} supprimé${end}`, no: `Garder ${the}`, yes: "Accepter la suppression", refused: `${one} gardé${end}`, accepted: "Suppression acceptée" }
+      : { name: `${n > 1 ? `${nf(n)} lignes` : one} ajouté${end}`, no: `Retirer ${the}`, yes: "Accepter l'ajout", refused: `${one} retiré${end}`, accepted: "Ajout accepté" };
+  }
+
+  // ---- où sont les suivis et les commentaires
+  // Lu dans le modèle, une fois par état : la page n'est pas parcourue, et ce
+  // qui est loin de l'écran compte comme le reste.
+  /** Une place dans la page, en un nombre qui se compare : partie de la page,
+   *  paragraphe, segment. Hors du texte : `NOWHERE`, après tout le reste. */
+  const PART = 1e13, STEP = 1e6, NOWHERE = 1e15;
+  type Where = {
+    /** Premier passage de chaque suivi (sinon son paragraphe) et de chaque commentaire. */
+    ch: Map<number, { at: number; idx: number }>;
+    com: Map<number, { at: number; idx: number }>;
+    /** Rang de chaque paragraphe, et où il commence. */
+    idx: Map<string, number>;
+    start: number[];
+    /** Suivis de chaque paragraphe, dans l'ordre du texte ; ceux qui ne sont nulle part. */
+    per: Map<number, number[]>;
+    loose: number[];
+  };
+  let whereOf: Model | null = null;
+  let whereIs: Where;
+  function where(): Where {
+    const m = model!;
+    if (whereOf === m) return whereIs;
+    const w: Where = { ch: new Map(), com: new Map(), idx: new Map(), start: [], per: new Map(), loose: [] };
+    const known = changeById(), body = m.body ?? m.paragraphs.length;
+    const zones = new Map((m.headers || []).map((h) => [h.id, h] as const));
+    const meet = (c: Change, k: number, seg: number) => {
+      if (w.ch.has(c.id)) return;
+      w.ch.set(c.id, { at: w.start[k] + seg, idx: k });
+      if (c.group !== undefined) return;
+      const l = w.per.get(k);
+      if (l) l.push(c.id); else w.per.set(k, [c.id]);
+    };
+    m.paragraphs.forEach((p, k) => {
+      if (!w.idx.has(p.id)) w.idx.set(p.id, k);
+      // L'en-tête et le pied courants sont épinglés avant et après le texte.
+      const z = p.story ? zones.get(p.story) : undefined;
+      const part = !z ? (k < body ? 1 : 2) : m.page && z.which !== "default" ? 2 : z.kind === "footer" ? 3 : 0;
+      w.start.push(part * PART + k * STEP);
+      const mark = p.mark_change !== undefined && known.get(p.mark_change);
+      if (mark) meet(mark, k, 0);
+      p.segments.forEach((g, j) => {
+        const c = g.change !== undefined && known.get(g.change);
+        if (c) meet(c, k, j + 1);
+        for (const id of g.comments || []) if (!w.com.has(id)) w.com.set(id, { at: w.start[k] + j + 1, idx: k });
+      });
+    });
+    // Mise en forme, rangée de tableau : rien dans le texte, mais un paragraphe.
+    for (const c of m.changes) {
+      if (w.ch.has(c.id)) continue;
+      const k = c.paragraph ? w.idx.get(c.paragraph) : undefined;
+      if (k !== undefined) meet(c, k, 0); else if (c.group === undefined) w.loose.push(c.id);
+    }
+    whereOf = m;
+    return (whereIs = w);
+  }
 
   function collectLane(): LaneItem[] {
     if (!model) return [];
-    const m = model;
+    const m = model, w = where();
     const items: LaneItem[] = [];
-    const nodes = new Map((Array.from(paper.querySelectorAll<HTMLElement>(".d-p[data-idx]"))).map((el) => [Number(el.dataset.idx), el] as const));
-    const idxOf = new Map<string, number>();
-    m.paragraphs.forEach((p, i) => { if (!idxOf.has(p.id)) idxOf.set(p.id, i); });
-    // Modifications groupées par paragraphe, dans l'ordre du texte.
-    const per = new Map<number, number[]>();
-    const seen = new Set<number>();
-    // Figure déplacée : une seule fiche, en face de sa nouvelle place.
+    // Un geste de plusieurs suivis : une seule fiche, en face de la nouvelle
+    // place d'une figure ou de la première des rangées.
     for (const c of m.changes) {
-      if (c.group === undefined) continue;
-      seen.add(c.id);
       if (c.group !== c.id) continue;
-      const idx = m.paragraphs.findIndex((p) => !p.story && p.segments.some((s) => s.change === c.id));
-      items.push({ key: `g${c.id}`, kind: "chip", idx: idx >= 0 ? idx : 1e9, anchor: idx >= 0 ? nodes.get(idx) || null : null, ids: [c.id], author: shownAuthor(c), move: true });
+      const p = w.ch.get(c.id);
+      items.push({ key: `g${c.id}`, kind: "chip", idx: p ? p.idx : 1e9, at: p ? p.at : NOWHERE, ids: [c.id], author: shownAuthor(c), whole: true });
     }
-    const add = (idx: number, id: number) => {
-      if (seen.has(id) || !changeMap.has(id)) return;
-      seen.add(id);
-      const l = per.get(idx);
-      if (l) l.push(id); else per.set(idx, [id]);
-    };
-    m.paragraphs.forEach((p, idx) => {
-      if (p.mark_change !== undefined) add(idx, p.mark_change);
-      for (const s of p.segments) if (s.change !== undefined) add(idx, s.change);
-    });
-    const loose: number[] = [];
-    for (const c of m.changes) {
-      if (seen.has(c.id)) continue;
-      const idx = c.paragraph ? idxOf.get(c.paragraph) : undefined;
-      if (idx !== undefined) add(idx, c.id);
-      else { seen.add(c.id); loose.push(c.id); }
-    }
-    for (const [idx, ids] of per) {
+    // Modifications groupées par paragraphe. Un paragraphe copié peut porter
+    // le même identifiant que l'original : chacun garde sa fiche.
+    const taken = new Set<string>();
+    for (const [idx, ids] of w.per) {
       const p = m.paragraphs[idx];
-      items.push({ key: `p${p.para_id || p.id}`, kind: "chip", idx, anchor: nodes.get(idx) || null, ids, author: lead(ids) });
+      let key = `p${p.para_id || p.id}`;
+      if (taken.has(key)) key = `p${p.id}`;
+      taken.add(key);
+      items.push({ key, kind: "chip", idx, at: w.start[idx], ids, author: lead(ids) });
     }
-    if (loose.length) items.push({ key: "loose", kind: "chip", idx: 1e9, anchor: null, ids: loose, author: lead(loose) });
-    // Fiches de commentaire : ancrées au premier passage surligné.
-    const first = new Map<number, HTMLElement>();
-    for (const el of Array.from(paper.querySelectorAll<HTMLElement>(".cmt[data-c]"))) {
-      for (const id of el.dataset.c!.split(" ")) if (!first.has(Number(id))) first.set(Number(id), el);
-    }
+    if (w.loose.length) items.push({ key: "loose", kind: "chip", idx: 1e9, at: NOWHERE, ids: w.loose, author: lead(w.loose) });
+    // Fiches de commentaire : en face du premier passage surligné, sinon du paragraphe.
     for (const c of m.comments) {
       if (!isTop(c)) continue;
-      const idx = c.paragraph ? idxOf.get(c.paragraph) ?? -1 : -1;
-      items.push({ key: `c${c.id}`, kind: "comment", idx: idx >= 0 ? idx : 1e9, anchor: first.get(c.id) || (idx >= 0 ? nodes.get(idx) || null : null), ids: [c.id], author: c.author, done: c.done });
+      const k = c.paragraph ? w.idx.get(c.paragraph) : undefined;
+      const p = w.com.get(c.id) || (k !== undefined ? { at: w.start[k], idx: k } : { at: NOWHERE, idx: 1e9 });
+      items.push({ key: `c${c.id}`, kind: "comment", idx: p.idx, at: p.at, ids: [c.id], author: c.author, done: c.done });
     }
-    if (draft) items.push({ key: "draft", kind: "draft", idx: draft.idx, anchor: nodes.get(draft.idx) || null, ids: [], author });
+    if (draft) items.push({ key: "draft", kind: "draft", idx: draft.idx, at: w.start[draft.idx] ?? NOWHERE, ids: [], author });
     return items;
+  }
+  /** Le passage d'une fiche dans la page, retrouvé si la frappe l'a redessiné
+   *  ou décalé ; sinon son paragraphe, ou ce qui se voit à sa place. */
+  function anchorOf(it: LaneItem): HTMLElement | null {
+    if (it.anchor?.isConnected) return it.anchor;
+    const id = it.ids[0], now = it.anchor === undefined || it.kind === "draft" ? undefined : where()[it.kind === "chip" ? "ch" : "com"].get(id);
+    const k = now ? now.idx : it.idx, p = model!.paragraphs[k] ? paraNode(seenAt(k)) : null;
+    return (it.anchor = (it.kind === "comment" && p?.querySelector<HTMLElement>(`.cmt[data-c~="${id}"]`)) || p);
   }
 
   function commentHTML(c: Comment, on: boolean): string {
@@ -3598,7 +5059,7 @@
       }
       // Un remplacement = un retrait et un ajout : on compte les passages touchés.
       // Rappel discret au bout de la rangée : crayon + nombre, clic = voir dans le texte.
-      const fixed = new Set(agentFixes(c.id).map((id) => changeMap.get(id)?.paragraph ?? `#${id}`)).size;
+      const fixed = new Set(agentFixes(c.id).map((id) => { const x = changeMap.get(id); return x && x.group === undefined && x.paragraph ? x.paragraph : `#${headOf(id)}`; })).size;
       const fixTip = fixed === 1 ? "1 correction de Claude en suivi · voir" : `${fixed} corrections de Claude en suivi · voir`;
       const fix = fixed ? `<button class="mini fx" data-act="see-fix" aria-label="${fixTip}" data-tooltip="${fixTip}">${ic("pen", 14)}<span>${fixed}</span></button>` : "";
       // En bas, seulement l'état du fil : Résoudre, et le crayon des corrections.
@@ -3614,17 +5075,17 @@
       <div class="ac"><button class="btn q" data-act="cancel">Annuler</button><button class="mini" data-act="ask" aria-label="Envoyer au chat" data-tooltip="Envoyer le passage et la note au chat">${ic("chat", 14)}</button><button class="btn p" data-act="post">Commenter</button></div></div>`;
   }
   function chipHTML(it: LaneItem, open: boolean): string {
-    if (it.move) {
-      const c = changeMap.get(it.ids[0]);
-      const at = c?.date ? `${dateFr(c.date)}, ${timeFr(c.date)}` : "";
-      return `<div class="ch mv"><div class="row" data-act="show" role="button" tabindex="0" aria-label="Figure déplacée : la montrer dans la page">${avatar(it.author, true)}<span class="lbl"><b>Figure déplacée</b>${at ? `<small>${at}</small>` : ""}</span>
-        <span class="gr"><button class="mini no" data-act="rejectAll" aria-label="Refuser : remettre la figure à sa place" data-tooltip="Remettre à sa place">${ic("x", 14)}</button><button class="mini ok" data-act="acceptAll" aria-label="Accepter le déplacement" data-tooltip="Accepter le déplacement">${ic("check", 14)}</button></span></div></div>`;
+    const lead = it.whole ? changeMap.get(it.ids[0]) : undefined;
+    if (lead) {
+      const g = gestureOf(lead), at = lead.date ? `${dateFr(lead.date)}, ${timeFr(lead.date)}` : "";
+      return `<div class="ch mv"><div class="row" data-act="show" role="button" tabindex="0" aria-label="${g.name} : montrer dans la page">${avatar(it.author, true)}<span class="lbl"><b>${g.name}</b>${at ? `<small>${at}</small>` : ""}</span>
+        <span class="gr"><button class="mini no" data-act="rejectAll" aria-label="Refuser : ${g.no[0].toLowerCase()}${g.no.slice(1)}" data-tooltip="${g.no}">${ic("x", 14)}</button><button class="mini ok" data-act="acceptAll" aria-label="${g.yes}" data-tooltip="${g.yes}">${ic("check", 14)}</button></span></div></div>`;
     }
     const list = it.ids.map((id) => changeMap.get(id)).filter(Boolean) as Change[];
     const n = list.length;
     // Fermée, la rangée est un seul arrêt du clavier ; ouverte, ses boutons aussi.
     const tab = open ? "" : ' tabindex="-1"';
-    let h = `<div class="row" data-act="toggle" role="button" tabindex="0" aria-expanded="${open}">${avatar(it.author, true)}<span class="lbl"><b>${nf(n)}</b> ${n > 1 ? "modifications" : "modification"}${it.key === "loose" ? " hors du texte" : ""}</span>
+    let h = `<div class="row" data-act="toggle" role="button" tabindex="0" aria-expanded="${open}">${avatar(it.author, true)}<span class="lbl"><b>${nf(n)}</b><span class="wd"> ${n > 1 ? "modifications" : "modification"}${it.key === "loose" ? " hors du texte" : ""}</span></span>
       <span class="gr"><button class="mini no" data-act="rejectAll"${tab} aria-label="Tout refuser dans ce paragraphe" data-tooltip="Tout refuser ici">${ic("x", 14)}</button><button class="mini ok" data-act="acceptAll"${tab} aria-label="Tout accepter dans ce paragraphe" data-tooltip="Tout accepter ici">${ic("check", 14)}</button></span>
       <span class="cv">${ic("down", 14)}</span></div>`;
     if (open) {
@@ -3640,10 +5101,7 @@
   }
 
   /** Avant/après dans le document, pour ordonner fiches et navigation. */
-  function byPosition(a: LaneItem, b: LaneItem) {
-    if (a.anchor && b.anchor && a.anchor !== b.anchor) return a.anchor.compareDocumentPosition(b.anchor) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
-    return a.idx - b.idx || (a.ids[0] ?? 0) - (b.ids[0] ?? 0);
-  }
+  const byPosition = (a: LaneItem, b: LaneItem) => a.at - b.at || (a.ids[0] ?? 0) - (b.ids[0] ?? 0);
 
   /** Commentaire de tête du fil : une réponse a son propre ancrage dans la
    *  page, mais c'est la tête qui porte l'état « résolu » (Word comme nous). */
@@ -3656,20 +5114,135 @@
     }
     return c;
   }
+  // ---- les fiches près de la vue
+  // Un long manuscrit en porte des centaines. Toutes ont leur place dans la
+  // marge (`stack`), par le calcul ; seules celles qu'on va voir ont un
+  // élément, que le défilement amène et retire. Un document court les garde toutes.
+  type Slot = { it: LaneItem; y: number; h: number; pos: number };
+  let stack: Slot[] = [];
+  /** Étendue de la marge déjà servie (px sous son haut). */
+  let dealt: [number, number] = [0, 0];
+  /** Les fiches qui ont leur élément, et ce que chacune montre. */
+  const cards = new Map<string, HTMLElement>();
+  const cardHTML = new WeakMap<HTMLElement, string>();
+  /** Défilement des listes ouvertes dont la fiche est loin. */
+  const listTops = new Map<string, number>();
+  /** Sans lui, aucune fiche : une modification ne se montre qu'en Révision. */
+  const laneShown = (it: LaneItem) => it.kind !== "chip" || view === "revue";
+
+  /** Hauteurs mesurées, par genre de fiche : une fiche loin de l'écran prend
+   *  celle de ses semblables, et la sienne en arrivant. */
+  const seenH = new Map<string, number>();
+  /** Fils qui ont des réponses. */
+  let answered = new Set<number>();
+  const ruler = document.createElement("canvas").getContext("2d");
+  const textW = new Map<string, number>();
+  function widthOf(s: string): number {
+    const t = s.slice(0, 160);
+    let w = textW.get(t);
+    if (w === undefined) {
+      if (ruler && !textW.size) ruler.font = `12px ${getComputedStyle(cardsEl).fontFamily}`;
+      if (textW.size > 4000) textW.clear();
+      textW.set(t, (w = ruler ? ruler.measureText(t).width : t.length * 6));
+    }
+    return w;
+  }
+  /** Ce qui décide de la hauteur d'une fiche fermée : son genre et ses lignes. */
+  function shapeOf(it: LaneItem): string {
+    if (it.kind === "chip") return openChips.has(it.key) && !it.whole ? `open${Math.min(it.ids.length, 10)}` : "chip";
+    const c = it.kind === "comment" && commentMap.get(it.ids[0]);
+    if (!c || c.done) return "done";
+    const quote = oneLine(c.quote || "") || unread.has(c.id);
+    return `c${quote ? 1 : 0}${widthOf(oneLine(c.text)) > laneW - 24 ? 2 : 1}${answered.has(c.id) ? 1 : 0}`;
+  }
+  function likelyH(it: LaneItem): number {
+    const k = shapeOf(it), h = seenH.get(k);
+    if (h) return h;
+    if (k.startsWith("open")) return 36 + 28 * Math.min(it.ids.length, 9);
+    return k[0] !== "c" || k === "chip" ? 32 : 52 + 24 * Number(k[1]) + 18 * Number(k[2]) + 24 * Number(k[3]);
+  }
+
+  /** Met dans sa fiche ce qu'elle montre ; rien ne se réécrit si rien n'a changé. */
+  function fillCard(el: HTMLElement, it: LaneItem) {
+    const on = it.key === focusKey;
+    const html = it.kind === "chip" ? chipHTML(it, openChips.has(it.key)) : it.kind === "draft" ? draftHTML() : commentHTML(commentMap.get(it.ids[0])!, on);
+    if (cardHTML.get(el) !== html) {
+      const ta = el.querySelector("textarea");
+      const was = ta ? ta.value : "";
+      el.innerHTML = html;
+      cardHTML.set(el, html);
+      const next = el.querySelector<HTMLTextAreaElement>("textarea:not(.c-edit)");
+      const back = it.kind === "draft" ? was : replyDrafts.get(it.key) || "";
+      if (next && back) next.value = back;
+      if (next) fitInput(next);
+      const ed = el.querySelector<HTMLTextAreaElement>("textarea.c-edit");
+      if (ed && editing) { ed.value = editing.text; fitInput(ed); }
+    }
+    el.classList.toggle("on", on);
+    el.classList.toggle("grp", it.kind === "chip");
+    if (it.kind === "chip") {
+      const ids = it.ids.join(" ");
+      if (el.dataset.ids !== ids) el.dataset.ids = ids;
+    }
+  }
+  /** Fiche qui a la main : la marge ne la retire pas sous le clavier. */
+  const heldCard = () => { const a = document.activeElement; return a && cardsEl.contains(a) ? (a.closest(".it") as HTMLElement | null)?.dataset.key : undefined; };
+  /** Ces fiches paraissent à leur place, sans venir du haut de la marge. */
+  function landCards(els: HTMLElement[]) {
+    if (!els.length) return;
+    for (const el of els) el.style.transition = "none";
+    requestAnimationFrame(() => { for (const el of els) el.style.transition = ""; });
+  }
+  /** Donne un élément aux fiches de `near`, le retire aux autres ; ce qui est
+   *  déjà en place n'est pas touché. Rend les nouvelles. */
+  function dealCards(near: (it: LaneItem) => boolean): HTMLElement[] {
+    const want = lane.filter((it) => laneShown(it) && near(it));
+    const keys = new Set(want.map((it) => it.key));
+    for (const [key, el] of Array.from(cards)) {
+      if (keys.has(key)) continue;
+      const l = el.querySelector(".lst");
+      if (l && l.scrollTop) listTops.set(key, l.scrollTop); else listTops.delete(key);
+      cards.delete(key);
+      el.remove();
+    }
+    const news: HTMLElement[] = [];
+    let at = cardsEl.firstElementChild;
+    for (const it of want) {
+      let el = cards.get(it.key);
+      if (el && el === at) { at = at.nextElementSibling; continue; }
+      const fresh = !el;
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "it";
+        el.dataset.key = it.key;
+        cards.set(it.key, el);
+        news.push(el);
+      }
+      cardsEl.insertBefore(el, at);
+      if (!fresh) continue;
+      fillCard(el, it);
+      const top = listTops.get(it.key), l = top ? el.querySelector(".lst") : null;
+      if (l) l.scrollTop = top!;
+    }
+    landCards(news);
+    return news;
+  }
+
   function renderCards() {
     if (!model) return;
     changeMap = changeById();
     commentMap = new Map(model.comments.map((c) => [c.id, c] as const));
+    answered = new Set(model.comments.filter((c) => !isTop(c)).map((c) => c.parent!));
     settleChecks();
     lane = collectLane();
     navOrder = lane.filter((it) => it.kind === "comment" && !it.done).sort(byPosition).map((it) => it.key);
-    if (focusKey && !lane.some((it) => it.key === focusKey)) focusKey = "";
-    // Les fiches inchangées gardent leur élément (et leur hauteur mesurée) :
-    // une réponse du disque ne reconstruit que ce qui a bougé.
-    const prev = new Map((Array.from(cardsEl.children) as HTMLElement[]).map((el) => [el.dataset.key!, el]));
+    const byKey = new Map(lane.map((it) => [it.key, it] as const));
+    if (focusKey && !byKey.has(focusKey)) focusKey = "";
+    const open = byKey.get(focusKey);
+    if (open?.kind === "comment") { markSeen(open.ids[0]); noteOpened(open.ids[0]); }
     // Ce que la marge tient en main avant le redessin : réponses en cours,
     // focus et sélection dans une zone de saisie, défilement des listes.
-    for (const [key, el] of prev) {
+    for (const [key, el] of cards) {
       const ta = el.querySelector<HTMLTextAreaElement>("textarea:not(.c-edit)");
       if (ta && key !== "draft") { if (ta.value) replyDrafts.set(key, ta.value); else replyDrafts.delete(key); }
       const ed = el.querySelector<HTMLTextAreaElement>("textarea.c-edit");
@@ -3678,50 +5251,27 @@
     // Une sélection dans le texte d'une bulle survit au redessin de sa fiche.
     const keepBub = readBubbleSel();
     const act = document.activeElement as HTMLElement | null;
-    const keep = act && cardsEl.contains(act) ? { key: (act.closest(".it") as HTMLElement | null)?.dataset.key, ta: act.tagName === "TEXTAREA", s: (act as HTMLTextAreaElement).selectionStart, e: (act as HTMLTextAreaElement).selectionEnd } : null;
-    const lists = new Map<string, number>();
-    for (const [key, el] of prev) { const l = el.querySelector(".lst"); if (l && l.scrollTop) lists.set(key, l.scrollTop); }
-    const frag = document.createDocumentFragment();
-    for (const it of lane) {
-      if (it.kind === "chip" && view !== "revue") continue;
-      const on = it.key === focusKey;
-      if (on && it.kind === "comment") { markSeen(it.ids[0]); noteOpened(it.ids[0]); }
-      const html = it.kind === "chip" ? chipHTML(it, openChips.has(it.key)) : it.kind === "draft" ? draftHTML() : commentHTML(commentMap.get(it.ids[0])!, on);
-      let el = prev.get(it.key);
-      if (!el) {
-        el = document.createElement("div");
-        el.className = "it";
-        el.dataset.key = it.key;
-      }
-      if (el.dataset.html !== html) {
-        const ta = el.querySelector("textarea");
-        const was = ta ? ta.value : "";
-        el.innerHTML = html;
-        el.dataset.html = html;
-        const next = el.querySelector<HTMLTextAreaElement>("textarea:not(.c-edit)");
-        const back = it.kind === "draft" ? was : replyDrafts.get(it.key) || "";
-        if (next && back) next.value = back;
-        if (next) fitInput(next);
-        const ed = el.querySelector<HTMLTextAreaElement>("textarea.c-edit");
-        if (ed && editing) { ed.value = editing.text; fitInput(ed); }
-      }
-      el.classList.toggle("on", on);
-      el.classList.toggle("grp", it.kind === "chip");
-      if (it.kind === "chip") el.dataset.ids = it.ids.join(" ");
-      frag.appendChild(el);
+    const keep = act && cardsEl.contains(act) ? { key: heldCard(), ta: act.tagName === "TEXTAREA", s: (act as HTMLTextAreaElement).selectionStart, e: (act as HTMLTextAreaElement).selectionEnd } : null;
+    // Les fiches en place gardent leur élément : une réponse du disque ne
+    // reconstruit que ce qui a bougé. La fiche ouverte a toujours le sien ;
+    // les autres viennent avec leur place (`placeCards`).
+    for (const [key, el] of cards) {
+      const it = byKey.get(key), l = el.querySelector(".lst"), top = l ? l.scrollTop : 0;
+      if (!it || !laneShown(it)) continue;
+      fillCard(el, it);
+      const now = top ? el.querySelector(".lst") : null;
+      if (now && now.scrollTop !== top) now.scrollTop = top;
     }
-    cardsEl.replaceChildren(frag);
+    dealCards((it) => cards.has(it.key) || it.key === focusKey || it.kind === "draft");
     if (keepBub && !readBubbleSel()) {
       rebaseBub(keepBub);
       const r = bubRange(keepBub);
       const sl = getSelection();
       if (r && sl) { sl.removeAllRanges(); sl.addRange(r); } else bubbar.classList.remove("show");
     }
-    for (const [key, top] of lists) { const l = cardsEl.querySelector(`[data-key="${key}"] .lst`); if (l) l.scrollTop = top; }
-    if (keep?.key) {
-      const host = cardsEl.querySelector(`[data-key="${keep.key}"]`);
-      const t = keep.ta ? host?.querySelector("textarea") : null;
-      if (t) { t.focus({ preventScroll: true }); try { t.setSelectionRange(keep.s, keep.e); } catch { /* zone remplacée */ } }
+    if (keep?.key && keep.ta) {
+      const t = cards.get(keep.key)?.querySelector("textarea");
+      if (t && t !== document.activeElement) { t.focus({ preventScroll: true }); try { t.setSelectionRange(keep.s, keep.e); } catch { /* zone remplacée */ } }
     }
     // Passages commentés : actif en évidence, réglés sans fond.
     const active = focusKey.startsWith("c") ? Number(focusKey.slice(1)) : -1;
@@ -3731,11 +5281,11 @@
       el.classList.toggle("on", ids.some((id) => threadOf(id)?.id === active));
     }
     // Projecteur (2026-11-16) : une fiche ouverte, les autres et leurs passages reculent.
-    document.body.classList.toggle("c-spot", lane.some((it) => it.key === focusKey));
+    document.body.classList.toggle("c-spot", !!focusKey);
     paintDraft();
     layoutCards();
     renderSide();
-    paintNotes();
+    if (!linesFrame) paintNotes();
   }
 
   function layoutCards() {
@@ -3746,33 +5296,34 @@
     // la poser par-dessus la page (lane-over) ; pendant que l'app élargit le
     // panneau (holdPt), elle reste ouverte et se dévoile avec lui.
     const pg = model?.page;
+    if (!pg) holdPlace();
     const room = scroller.clientWidth - 24 - laneW - 48;
-    const narrow = !holdPt && (innerWidth < 760 || (!!pg && zoom === null && room < pg.width * PT * 0.75));
+    // La règle ne regarde pas le zoom : zoomer n'ouvre ni ne ferme la marge.
+    const narrow = !holdPt && (innerWidth < 760 || (!!pg && room < pg.width * PT * 0.75));
     if (autoLane && pg && scroller.clientWidth) {
       autoLane = false;
-      if (narrow && !laneOff && parent !== window && cardsEl.childElementCount && !paneWait) window.setTimeout(() => openLane(true));
+      if (narrow && !laneOff && parent !== window && lane.some(laneShown) && !paneWait) window.setTimeout(() => openLane(true));
     }
     if (!narrow) laneOver = false;
-    b.toggle("no-lane", laneOff || (narrow && !laneOver));
-    b.toggle("lane-over", !laneOff && narrow && laneOver);
+    const any = lane.some(laneShown);
+    if (model) laneHere ??= any;
+    b.toggle("no-lane", laneOff || (any && !laneHere) || (narrow && !laneOver));
+    b.toggle("lane-over", !laneOff && !!laneHere && narrow && laneOver);
     if (!b.contains("no-lane")) { b.remove("lane-pop"); cardsEl.style.removeProperty("width"); cardsEl.style.removeProperty("top"); }
     // Sans fiche à montrer, la marge disparaît : la page reprend la largeur du panneau.
-    b.toggle("no-margin", !cardsEl.childElementCount || b.contains("no-lane"));
+    b.toggle("no-margin", !laneHere || b.contains("no-lane"));
     syncLaneBtn();
-    fitPage();
+    if (fitPage()) return;
+    if (!pg && !linesFrame) restorePlace();
     placeCards();
   }
 
-  /** Rectangle du passage d'une fiche ; l'ancrage est retrouvé si la frappe a
-   *  redessiné son paragraphe, et le paragraphe sert de repli quand le passage
-   *  est masqué (Lecture, Original). */
+  /** Rectangle du passage d'une fiche ; le paragraphe sert de repli quand le
+   *  passage est masqué (Lecture, Original). */
   function anchorRect(it: LaneItem, line = false): DOMRect | null {
-    let a = it.anchor;
-    if (a && !a.isConnected) {
-      a = (it.kind === "comment" ? paper.querySelector<HTMLElement>(`.cmt[data-c~="${it.ids[0]}"]`) : null) || paper.querySelector<HTMLElement>(`.d-p[data-idx="${it.idx}"]`);
-      it.anchor = a;
-    }
+    const a = anchorOf(it);
     if (!a) return null;
+    if (!awake(a)) return farRect(a, line);
     if (!line) { const q = a.getClientRects()[0]; if (q) return q; }
     const p = line ? a : (a.closest(".d-p") as HTMLElement | null);
     if (!p) return null;
@@ -3847,70 +5398,122 @@
     gripFrame = requestAnimationFrame(() => { gripFrame = 0; gripScrollX = scroller.scrollLeft; placeLaneGrip(); });
   }, { passive: true });
 
+  /** Hauteur en face de laquelle une fiche veut être, `base` étant le haut de
+   *  la marge ; rien si son passage n'est pas dans la page. */
+  function wantedY(it: LaneItem, base: number, dr: Range | null): number | null {
+    if (it.kind === "draft" && dr) {
+      const q = dr.getClientRects()[0] || dr.getBoundingClientRect();
+      return q.top + q.height / 2 - base - 22;
+    }
+    if (it.kind !== "chip") {
+      const q = anchorRect(it);
+      return q && q.top + Math.min(q.height, 24) / 2 - base - 22;
+    }
+    // Rangée centrée sur la première ligne du paragraphe.
+    const r = anchorRect(it, true);
+    if (!r) return null;
+    if (model!.page) {
+      const l = lookOf(it.anchor!);
+      return r.top + ((l.before || 0) * ptPx + lineOf(l) / 2) * kNow() - base - 16;
+    }
+    const cs = getComputedStyle(it.anchor!);
+    return r.top + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.lineHeight) || 20) / 2 - base - 16;
+  }
+  /** Sans passage à l'écran : au bas de la pile. */
+  const LAST = 1e12;
+  /** Empile les fiches : chacune en face de son passage, jamais l'une sur
+   *  l'autre. Rend le rang de la fiche active, qui reste en face du sien
+   *  pendant que les autres s'écartent. */
+  function pile(): number {
+    const GAP_Y = 8, k = stack.findIndex((r) => r.it.key === focusKey);
+    let bottom = 0;
+    if (k >= 0) {
+      stack[k].pos = stack[k].y === LAST ? 0 : Math.max(0, stack[k].y);
+      let top = stack[k].pos - GAP_Y;
+      for (let i = k - 1; i >= 0; i--) { stack[i].pos = Math.min(stack[i].y, top - stack[i].h); top = stack[i].pos - GAP_Y; }
+      bottom = stack[k].pos + stack[k].h + GAP_Y;
+    }
+    for (let i = k + 1; i < stack.length; i++) { const r = stack[i]; r.pos = r.y === LAST ? bottom : Math.max(r.y, bottom); bottom = r.pos + r.h + GAP_Y; }
+    return k;
+  }
+  /** Amène les fiches qu'on va voir et les pose. Une fiche qui arrive dit sa
+   *  vraie hauteur : la pile se refait si elle surprend. */
+  function settleCards(): number {
+    const far = reach(), held = heldCard();
+    const sr = scroller.getBoundingClientRect(), base = cardsEl.getBoundingClientRect().top;
+    dealt = [sr.top - base - far, sr.bottom - base + far];
+    let k = pile();
+    for (let round = 0; round < 4; round++) {
+      const spot = new Map(stack.map((r) => [r.it, r] as const));
+      const news = dealCards((it) => {
+        const r = spot.get(it);
+        return it.key === focusKey || it.kind === "draft" || it.key === held || (!!r && r.pos + r.h > dealt[0] && r.pos < dealt[1]);
+      });
+      // Une lecture pour toutes, avant d'écrire quoi que ce soit.
+      let odd = false;
+      for (const r of stack) {
+        const el = cards.get(r.it.key);
+        const h = el ? el.offsetHeight : 0;
+        if (!h) continue;
+        if (r.it.key !== focusKey && r.it.kind !== "draft") seenH.set(shapeOf(r.it), h);
+        if (h !== r.h) { r.h = h; odd = true; }
+      }
+      if (!odd && !news.length) break;
+      if (odd) k = pile();
+    }
+    let end = 0;
+    stack.forEach((r, i) => {
+      end = Math.max(end, r.pos + r.h);
+      const el = cards.get(r.it.key);
+      if (!el) return;
+      const t = `translate(${i === k && r.it.kind !== "chip" ? -8 : 0}px, ${Math.round(r.pos)}px)`;
+      if (el.style.transform !== t) el.style.transform = t;
+    });
+    const tall = `${Math.max(0, end)}px`;
+    if (cardsEl.style.height !== tall) cardsEl.style.height = tall;
+    return k;
+  }
+  /** Au défilement : les fiches dont la vue approche. */
+  function dealNear() {
+    const b = document.body.classList, far = reach();
+    if (far === Infinity || !stack.length || b.contains("no-lane") || b.contains("no-margin") || !cardsEl.offsetWidth) return;
+    const sr = scroller.getBoundingClientRect(), base = cardsEl.getBoundingClientRect().top;
+    if (sr.top - base - far / 2 < dealt[0] || sr.bottom - base + far / 2 > dealt[1]) settleCards();
+  }
+
   function placeCards() {
     updateNav();
-    if (document.body.classList.contains("no-lane")) { placePop(); return; }
-    if (document.body.classList.contains("no-margin")) { leader.classList.remove("on"); return; }
-    const els = Array.from(cardsEl.children) as HTMLElement[];
+    const b = document.body.classList;
+    const closed = b.contains("no-lane");
+    if (closed || b.contains("no-margin") || !cardsEl.offsetWidth) {
+      // Marge fermée ou masquée : la fiche active suffit (un document court les garde toutes).
+      const all = reach() === Infinity, held = heldCard();
+      dealCards((it) => all || it.key === focusKey || it.kind === "draft" || it.key === held);
+      stack = [];
+      if (closed) placePop(); else leader.classList.remove("on");
+      return;
+    }
     // La marge reste fixée au bord droit du panneau : seul le document zoome.
     // Elle ne suit la page que si celle-ci, agrandie, déborde jusque-là.
     const left = `${Math.max(paper.offsetLeft + paper.offsetWidth + 24, scroller.clientWidth - 24 - cardsEl.offsetWidth)}px`;
     if (cardsEl.style.left !== left) cardsEl.style.left = left;
     placeLaneGrip();
     // Lectures d'abord, puis toutes les écritures : une seule mise en page
-    // pour toute la marge (des centaines de fiches sur une copie révisée).
+    // pour toute la marge.
     const base = cardsEl.getBoundingClientRect().top;
-    const byKey = new Map(lane.map((c) => [c.key, c]));
     const dr = draft ? draftRange() : null;
-    const rows = els.map((el) => {
-      const it = byKey.get(el.dataset.key!)!;
-      let y = 1e6;
-      if (it.kind === "draft" && dr) {
-        const q = dr.getClientRects()[0] || dr.getBoundingClientRect();
-        y = q.top + q.height / 2 - base - 22;
-      } else if (it.kind === "chip") {
-        // Rangée centrée sur la première ligne du paragraphe.
-        const r = anchorRect(it, true);
-        if (r) {
-          const cs = getComputedStyle(it.anchor!);
-          const line = parseFloat(cs.lineHeight) || 20;
-          y = r.top + (parseFloat(cs.paddingTop) || 0) + line / 2 - base - 16;
-        }
-      } else {
-        const q = anchorRect(it);
-        if (q) y = q.top + Math.min(q.height, 24) / 2 - base - 22;
-      }
-      return { el, it, y, h: el.offsetHeight, pos: 0 };
-    });
-    rows.sort((a, b) => a.y - b.y || (a.it.kind === "chip" ? -1 : 1) - (b.it.kind === "chip" ? -1 : 1));
-    const GAP_Y = 8;
-    const k = rows.findIndex((r) => r.it.key === focusKey);
-    if (k < 0) {
-      let bottom = 0;
-      for (const r of rows) { r.pos = Math.max(r.y === 1e6 ? bottom : r.y, bottom); bottom = r.pos + r.h + GAP_Y; }
-    } else {
-      // La fiche active reste en face de son passage ; les autres s'écartent.
-      rows[k].pos = Math.max(0, rows[k].y === 1e6 ? 0 : rows[k].y);
-      let bottom = rows[k].pos + rows[k].h + GAP_Y;
-      for (let i = k + 1; i < rows.length; i++) { rows[i].pos = Math.max(rows[i].y === 1e6 ? bottom : rows[i].y, bottom); bottom = rows[i].pos + rows[i].h + GAP_Y; }
-      let top = rows[k].pos - GAP_Y;
-      for (let i = k - 1; i >= 0; i--) { rows[i].pos = Math.min(rows[i].y, top - rows[i].h); top = rows[i].pos - GAP_Y; }
-    }
-    let end = 0;
-    rows.forEach((r, i) => {
-      const t = `translate(${i === k && r.it.kind !== "chip" ? -8 : 0}px, ${Math.round(r.pos)}px)`;
-      if (r.el.style.transform !== t) r.el.style.transform = t;
-      end = Math.max(end, r.pos + r.h);
-    });
-    cardsEl.style.height = `${Math.max(0, end)}px`;
+    if (!stack.length) landCards(Array.from(cards.values()));
+    stack = lane.filter(laneShown).map((it) => ({ it, y: wantedY(it, base, dr) ?? LAST, h: cards.get(it.key)?.offsetHeight || likelyH(it), pos: 0 }));
+    stack.sort((a, c) => a.y - c.y || (a.it.kind === "chip" ? -1 : 1) - (c.it.kind === "chip" ? -1 : 1));
+    const k = settleCards();
     // Trait de rappel entre le passage et la fiche active.
     const pg = model?.page;
-    if (k >= 0 && rows[k].it.kind !== "chip" && rows[k].y !== 1e6) {
+    if (k >= 0 && stack[k].it.kind !== "chip" && stack[k].y !== LAST) {
       const x0 = paper.offsetLeft + paper.offsetWidth - (pg ? pg.right * ptPx : 64) + 8;
       const x1 = cardsEl.offsetLeft - 12;
       leader.style.left = `${x0}px`;
       leader.style.width = `${Math.max(0, x1 - x0)}px`;
-      leader.style.top = `${cardsEl.offsetTop + rows[k].pos + 22}px`;
+      leader.style.top = `${cardsEl.offsetTop + stack[k].pos + 22}px`;
       leader.classList.add("on");
     } else leader.classList.remove("on");
   }
@@ -3947,14 +5550,14 @@
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   function syncLaneBtn() {
     const laneBtn = $("btnLane");
-    const any = cardsEl.childElementCount > 0;
-    const on = any && !document.body.classList.contains("no-lane");
+    const any = lane.some(laneShown);
+    const on = !!laneHere && !document.body.classList.contains("no-lane");
     laneBtn.classList.toggle("on", on);
     laneBtn.setAttribute("aria-pressed", String(on));
-    (laneBtn as HTMLButtonElement).disabled = !any;
+    (laneBtn as HTMLButtonElement).disabled = !any && !on;
     const fresh = unreadCount();
     laneBtn.classList.toggle("unread", any && fresh > 0);
-    laneBtn.dataset.tooltip = !any ? "Aucun commentaire ni modification"
+    laneBtn.dataset.tooltip = !any && !on ? "Aucun commentaire ni modification"
       : `${on ? "Masquer" : "Afficher"} les commentaires (⇧⌘M)${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
   }
   /** Fils non lus encore présents dans le document. */
@@ -4049,10 +5652,12 @@
     }
     status("Aucun ruban dans ce document");
   }
-  function askPane(action: "widen" | "restore", px: number) {
+  /** `whole` : toute la place ou rien, sans bouger le panneau pour une part. */
+  function askPane(action: "widen" | "restore", px: number, whole = false) {
     clearTimeout(paneWait);
     paneAction = action;
-    parent.postMessage({ type: "atelier-docx-pane", action, px, nonce: LANE_NONCE }, "*");
+    paneWhole = whole;
+    parent.postMessage({ type: "atelier-docx-pane", action, px, whole, nonce: LANE_NONCE }, "*");
     // Sans réponse (galerie seule, banc d'essai), on n'attend pas plus.
     paneWait = window.setTimeout(() => paneDone(action, false), 700);
   }
@@ -4062,7 +5667,8 @@
     paneAction = "";
     holdPt = 0;
     document.body.classList.remove("lane-in");
-    if (action === "widen") { widened = ok; laneOver = true; }
+    // Ouverte d'elle-même, la marge ne couvre pas le texte : sans la place, elle reste fermée.
+    if (action === "widen") { widened = ok; laneOver = ok || !paneWhole; }
     layoutCards();
   }
   window.addEventListener("message", (e) => {
@@ -4078,9 +5684,13 @@
     const b = document.body.classList;
     const finish = () => {
       b.remove("lane-out");
-      laneOff = true;
       laneOver = false;
-      try { localStorage.setItem(LANE_KEY, "1"); } catch { /* choix gardé pour la session */ }
+      // Vide, elle rend sa place ; ce n'est pas un choix à retenir pour ce document.
+      if (!lane.some(laneShown)) laneHere = false;
+      else {
+        laneOff = true;
+        try { localStorage.setItem(LANE_KEY, "1"); } catch { /* choix gardé pour la session */ }
+      }
       if (widened && parent !== window) { widened = false; holdPt = ptPx; askPane("restore", 0); }
       layoutCards();
     };
@@ -4093,19 +5703,23 @@
     settleStretch();
     const b = document.body.classList;
     laneOff = false;
+    laneHere = true;
     try { localStorage.removeItem(LANE_KEY); } catch { /* choix gardé pour la session */ }
     const pg = model?.page;
     // À l'ouverture, la page vise 85 % ; au bouton, elle garde sa taille
-    // (au moins les 75 % sous lesquels la marge ne tient pas).
-    const base = auto ? PT * OPEN_ZOOM : Math.max(ptPx, PT * 0.75);
+    // (au moins les 75 % sous lesquels la marge ne tient pas). Un zoom choisi
+    // reste tel quel, sans demander plus de place qu'une page à 120 %.
+    const base = zoom !== null ? clamp(ptPx, PT * 0.75, PT * 1.2) : auto ? PT * OPEN_ZOOM : Math.max(ptPx, PT * 0.75);
     let need = Math.max(0, 760 - innerWidth);
-    if (pg && zoom === null) need = Math.max(need, base * pg.width + 24 + laneW + 48 - scroller.clientWidth);
+    if (pg) need = Math.max(need, base * pg.width + 24 + laneW + 48 - scroller.clientWidth);
     need = Math.ceil(need);
     if (need > 0 && parent === window) laneOver = true;
     else if (need > 0) {
-      holdPt = zoom === null ? base : 0;
+      holdPt = zoom === null ? base : ptPx;
       if (!reduced()) b.add("lane-in");
-      askPane("widen", need);
+      askPane("widen", need, auto);
+      // Le premier pas du panneau qui s'élargit met la marge en place ; refusée, rien n'a bougé.
+      if (auto) return;
     }
     layoutCards();
   }
@@ -4133,39 +5747,50 @@
     updateNav();
     step(1);
   }
-  /** Toutes les modifications, dans l'ordre de la page : premier passage de
-   *  chacune, sinon son paragraphe (mise en forme, marque de paragraphe,
-   *  ligne de tableau), sinon à la fin. Le total est celui de la barre d'état. */
-  function changeOrder(): { id: number; el: HTMLElement | null }[] {
-    const first = new Map<number, HTMLElement>();
-    paper.querySelectorAll<HTMLElement>("[data-ch]").forEach((el) => {
-      const id = Number(el.dataset.ch);
-      if (!first.has(id)) first.set(id, el);
-    });
-    const paraOf = new Map<number, number>();
-    for (const it of lane) if (it.kind === "chip") for (const id of it.ids) paraOf.set(id, it.idx);
-    const out = shownChanges().map((c) => c.id).map((id) => {
-      const k = paraOf.get(id);
-      return { id, el: first.get(id) || (k !== undefined && k < 1e9 ? paper.querySelector<HTMLElement>(`.d-p[data-idx="${k}"]`) : null) };
-    });
-    return out.sort((x, y) => {
-      if (x.el && y.el && x.el !== y.el) return x.el.compareDocumentPosition(y.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
-      if (!x.el !== !y.el) return x.el ? -1 : 1;
-      return x.id - y.id;
-    });
+  /** Toutes les modifications, dans l'ordre de la page ; celles qui ne sont
+   *  nulle part, à la fin. Le total est celui de la barre d'état. */
+  let orderOf: Model | null = null;
+  let orderIs: { id: number; at: number }[] = [];
+  function changeOrder(): { id: number; at: number }[] {
+    if (!model || orderOf === model) return model ? orderIs : [];
+    const w = where();
+    orderOf = model;
+    return (orderIs = shownChanges().map((c) => ({ id: c.id, at: w.ch.get(c.id)?.at ?? NOWHERE })).sort((x, y) => x.at - y.at || x.id - y.id));
+  }
+  /** Une modification dans la page : son premier passage, sinon son paragraphe
+   *  (mise en forme, rangée de tableau). */
+  function changeNode(id: number): HTMLElement | null {
+    const p = model && where().ch.get(id), el = p ? paraNode(p.idx) : null;
+    const sel = `[data-ch="${id}"]`;
+    return el && (el.matches(sel) ? el : el.querySelector<HTMLElement>(sel) || el);
   }
   function setCurCh(id: number) {
     curCh = id;
     markCur();
   }
+  /** Les passages d'une modification dans la page ; pour des rangées ajoutées
+   *  ou barrées d'un geste, ceux de toutes leurs cellules. */
+  function passagesOf(id: number): HTMLElement[] {
+    const P = model!.paragraphs, w = where(), c = changeMap.get(id), out: HTMLElement[] = [];
+    const ids = new Set(c && isRows(c) ? model!.changes.filter((x) => x.group === c.group).map((x) => x.id) : [id]);
+    const at = Array.from(ids, (x) => w.ch.get(x)?.idx).filter((k): k is number => k !== undefined);
+    const last = Math.max(...at), has = (x: number | undefined) => x !== undefined && ids.has(x);
+    // Une modification peut courir sur plusieurs paragraphes de suite.
+    for (let k = Math.min(...at); P[k] && (k <= last || has(P[k].mark_change) || P[k].segments.some((g) => has(g.change))); k++) {
+      const el = paraNode(k);
+      if (el) for (const x of [el, ...Array.from(el.querySelectorAll<HTMLElement>("[data-ch]"))]) if (ids.has(Number(x.dataset.ch))) out.push(x);
+    }
+    return out;
+  }
   /** Le passage courant reste teinté, même après un nouveau rendu de la page. */
+  let curEls: HTMLElement[] = [];
   function markCur() {
-    const want = curCh >= 0 ? `[data-ch="${curCh}"]` : "";
-    paper.querySelectorAll<HTMLElement>(".nav-on").forEach((x) => { if (!want || !x.matches(want)) x.classList.remove("nav-on"); });
-    if (!want) return;
-    const els = paper.querySelectorAll<HTMLElement>(want);
-    if (els.length) els.forEach((x) => x.classList.add("nav-on"));
-    else changeOrder().find((x) => x.id === curCh)?.el?.classList.add("nav-on");
+    const p = model && curCh >= 0 ? where().ch.get(curCh) : undefined;
+    const now = p ? passagesOf(curCh) : [], el = p && !now.length ? paraNode(p.idx) : null;
+    if (el) now.push(el);
+    for (const el of curEls) if (!now.includes(el)) el.classList.remove("nav-on");
+    for (const el of now) el.classList.add("nav-on");
+    curEls = now;
   }
   function updateNav() {
     const el = $("revMenu");
@@ -4178,9 +5803,8 @@
       label = !count ? "Aucun commentaire" : cur ? `Commentaire ${n + 1} sur ${nf(count)}` : pl(count, "commentaire ouvert", "commentaires ouverts");
     } else {
       if (curCh >= 0 && !changeMap.has(curCh)) setCurCh(-1);
-      const order = changeOrder();
-      const n = curCh >= 0 ? order.findIndex((x) => x.id === curCh) : -1;
-      count = order.length;
+      const n = curCh >= 0 ? changeOrder().findIndex((x) => x.id === curCh) : -1;
+      count = shownChanges().length;
       cur = n >= 0;
       html = !count ? "Aucune modification" : cur ? `<b>${n + 1}</b> / ${nf(count)}` : `– / ${nf(count)}`;
       label = !count ? "Aucune modification" : cur ? `Modification ${n + 1} sur ${nf(count)}` : pl(count, "modification", "modifications");
@@ -4197,14 +5821,43 @@
   }
 
   const smooth = (): ScrollBehavior => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
-  /** Amène un passage dans la vue s'il en est sorti. */
-  function reveal(el: Element | Range | null) {
+  /** Passage en route vers l'écran : une mise en page en chemin (réponse du
+   *  serveur, marge qui s'ouvre) corrige son arrivée au lieu de l'arrêter.
+   *  Tout geste de l'utilisateur reprend la main. */
+  let aim: Place | null = null;
+  let aimUntil = 0;
+  for (const ev of ["wheel", "pointerdown", "keydown"]) window.addEventListener(ev, () => { aim = null; undoReveal(); still = null; }, { capture: true, passive: true });
+  function glide(dy: number) {
+    aimUntil = performance.now() + 700;
+    if (Math.abs(dy) >= 1) scroller.scrollTo({ top: scroller.scrollTop + dy, behavior: smooth() });
+  }
+  /** Amène un passage dans la vue s'il en est sorti, au tiers de la hauteur ;
+   *  avec `at`, son haut se pose toujours à cette hauteur. */
+  function reveal(el: Element | Range | null, at?: number) {
     if (!el) return;
-    // Passage masqué (Lecture, Original) : son paragraphe.
-    if (el instanceof Element && !el.getClientRects().length) el = el.closest(".d-p");
+    aim = null;
+    flushLines();
+    still = null;
+    attend(el instanceof Element ? el : el.startContainer);
+    // Passage masqué (Lecture, Original) : son paragraphe, ou ce qui se voit à sa place.
+    if (el instanceof Element && !el.getClientRects().length) {
+      const p: HTMLElement | null = el.closest(".d-p"), k = p ? Number(p.dataset.idx) : NaN;
+      el = p && model?.paragraphs[k] ? paraNode(seenAt(k)) : p;
+      if (el) attend(el);
+    }
     if (!el || !el.getClientRects().length) return;
     const q = el.getBoundingClientRect(), sr = scroller.getBoundingClientRect();
-    if (q.top < sr.top + 80 || q.bottom > sr.bottom - 160) scroller.scrollBy({ top: q.top - sr.top - sr.height / 3, behavior: smooth() });
+    if (at === undefined && q.top >= sr.top + 80 && q.bottom <= sr.bottom - 160) return;
+    let dy = q.top - sr.top - (at ?? sr.height / 3);
+    // Loin : on saute à un écran du passage, et la fin se fait en glissant.
+    if (Math.abs(dy) > 2.5 * sr.height) {
+      scroller.scrollTop += dy - Math.sign(dy) * sr.height;
+      wakeNear();
+      dy = el.getBoundingClientRect().top - sr.top - (at ?? sr.height / 3);
+    }
+    const on = el instanceof Element ? markNode(el, 0) : markNode(el.startContainer, el.startOffset);
+    aim = on && { ...on, y: on.y - dy, fix: on.y - dy, from: undefined };
+    glide(dy);
   }
 
   function focusCard(key: string, scroll: boolean) {
@@ -4213,7 +5866,7 @@
     hideBubble();
     renderCards();
     const it = lane.find((c) => c.key === key);
-    if (it && scroll) reveal(it.anchor);
+    if (it && scroll) reveal(anchorOf(it));
   }
 
   /** Nœud du curseur dans la page, s'il y est. */
@@ -4224,7 +5877,7 @@
   function goCh(id: number) {
     setCurCh(id);
     hideBubble();
-    reveal(paper.querySelector<HTMLElement>(`[data-ch="${id}"]`) || changeOrder().find((x) => x.id === id)?.el || null);
+    reveal(changeNode(id));
     updateNav();
   }
   function step(dir: number) {
@@ -4241,7 +5894,10 @@
     else {
       // Sans modification courante, on part du curseur, comme Word.
       const node = caretNode();
-      const after = node ? order.findIndex((x) => !!x.el && !!(node.compareDocumentPosition(x.el) & Node.DOCUMENT_POSITION_FOLLOWING) && !x.el.contains(node)) : -1;
+      const p = node ? (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(".d-p") : null;
+      const from = p ? where().start[Number(p.dataset.idx)] : NOWHERE;
+      const follows = (el: HTMLElement | null) => !!el && !!(node!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) && !el.contains(node);
+      const after = order.findIndex((x) => x.at >= from && x.at < NOWHERE && (x.at >= from + STEP || follows(changeNode(x.id))));
       if (dir > 0) n = after < 0 ? 0 : after;
       else n = ((after < 0 ? order.length : after) - 1 + order.length) % order.length;
     }
@@ -4251,8 +5907,12 @@
   function targetCh(): number {
     if (curCh >= 0 && changeMap.has(curCh)) return curCh;
     const node = caretNode();
-    const el = node ? (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-ch]") : null;
-    return el && changeMap.has(Number(el.dataset.ch)) ? Number(el.dataset.ch) : -1;
+    return chAt(node instanceof Element ? node : node?.parentElement);
+  }
+  /** Modification d'un endroit de la page (celle qui mène son geste) ; −1 : aucune. */
+  function chAt(el: Element | null | undefined): number {
+    const id = Number(el?.closest<HTMLElement>("[data-ch]")?.dataset.ch ?? NaN);
+    return changeMap.has(id) ? headOf(id) : -1;
   }
   /** ✓ / ✕ de la barre : décide et passe à la suivante, comme Word. */
   function decideCurrent(act: "accept" | "reject") {
@@ -4452,10 +6112,14 @@
 
   /** Montre une modification dans la page, et la sélectionne de l'œil. */
   function showChange(id: number) {
-    const els = Array.from(paper.querySelectorAll<HTMLElement>(`.ins[data-ch="${id}"],.del[data-ch="${id}"]`));
+    reveal(pickChange(id)[0] || changeNode(id));
+  }
+  /** Sélectionne ses passages de l'œil, sans bouger la page. */
+  function pickChange(id: number): HTMLElement[] {
+    const els = passagesOf(id).filter((x) => x.matches(".ins,.del"));
     paper.querySelectorAll(".ins.sel,.del.sel").forEach((x) => x.classList.remove("sel"));
     els.forEach((x) => x.classList.add("sel"));
-    reveal(els[0] || paper.querySelector(`.d-p[data-ch="${id}"]`));
+    return els;
   }
 
   // Les boutons de la marge ne volent pas la sélection de la page. Le texte
@@ -4476,9 +6140,12 @@
     if (t.closest(".tx") && readBubbleSel()) return;
     if (it.kind === "chip") {
       const row = t.closest(".cr") as HTMLElement | null;
-      if (it.move) {
-        if (act === "acceptAll" || act === "rejectAll") decide(it.ids, act === "acceptAll" ? "accept" : "reject", act === "acceptAll" ? "Déplacement accepté" : "Figure remise à sa place");
-        else { setCurCh(it.ids[0]); showChange(it.ids[0]); updateNav(); }
+      const lead = it.whole ? changeMap.get(it.ids[0]) : undefined;
+      if (lead) {
+        const g = gestureOf(lead);
+        if (act === "acceptAll") decide(it.ids, "accept", g.accepted);
+        else if (act === "rejectAll") decide(it.ids, "reject", g.refused);
+        else { setCurCh(lead.id); showChange(lead.id); updateNav(); }
         return;
       }
       if (act === "acceptAll" || act === "rejectAll") {
@@ -4497,7 +6164,7 @@
       else if (act === "post") postDraft();
       else if (act === "ask" && draft) {
         const note = (host.querySelector("textarea") as HTMLTextAreaElement | null)?.value.trim() || "";
-        const q = `${PATH} (${model!.paragraphs[draft.idx]?.id ?? draft.pid}) : « ${draft.quote} »`;
+        const q = `${PATH} (${model!.paragraphs[draft.idx]?.id ?? `p${draft.idx}`}) : « ${draft.quote} »`;
         toChat(note ? `${q}\n${note}` : q);
         cancelDraft();
       }
@@ -4578,7 +6245,10 @@
       structural(async () => {
         const ok = await sendOp({ op: "reply", parent: c.id, text });
         if (ok) { clearAgentDraft(c.id); fixBase.delete(c.id); asking.delete(c.id); renderCards(); }
-        if (!ok) { const again = cardsEl.querySelector(`[data-key="${it.key}"] textarea`) as HTMLTextAreaElement | null; if (again && !again.value) again.value = text; }
+        if (!ok) {
+          const again = cards.get(it.key)?.querySelector("textarea");
+          if (!again) replyDrafts.set(it.key, text); else if (!again.value) again.value = text;
+        }
       });
     } else if (act === "del-msg") {
       const mid = Number((t.closest("[data-cid]") as HTMLElement).dataset.cid);
@@ -4619,7 +6289,7 @@
       reflowFrame = 0;
       if (!scroller.clientWidth) return;
       layoutCards();
-      if (laidOutHidden) scheduleLines();
+      if (laidOutHidden) askLines(); else wakeNear();
     });
   }).observe(scroller);
 
@@ -4637,27 +6307,6 @@
     return r;
   }
   const draftRange = () => (draft && !draft.lost ? rangeAt(draft.idx, draft.s, draft.e) : null);
-  /** Après une relecture du fichier, le brouillon retrouve son passage (le
-   *  texte a pu bouger dans le paragraphe, ou le paragraphe changer de rang). */
-  function rebaseDraft() {
-    if (!draft || !model) return;
-    const d = draft;
-    let idx = d.idx;
-    const pidOf = (q: Para) => q.para_id || q.id;
-    if (!model.paragraphs[idx] || pidOf(model.paragraphs[idx]) !== d.pid) idx = model.paragraphs.findIndex((q) => pidOf(q) === d.pid);
-    if (idx < 0) { d.lost = true; return; }
-    const text = virtualText(idx);
-    const n = cp(d.quote);
-    let best = -1;
-    if (d.quote) {
-      for (let i = text.indexOf(d.quote); i >= 0; i = text.indexOf(d.quote, i + 1)) {
-        const at = cp(text.slice(0, i));
-        if (best < 0 || Math.abs(at - d.s) < Math.abs(best - d.s)) best = at;
-      }
-    }
-    if (best < 0) { d.lost = true; return; }
-    d.idx = idx; d.s = best; d.e = best + n; d.lost = false;
-  }
   function paintDraft() {
     if (!HL) return;
     const r = draftRange();
@@ -4697,7 +6346,7 @@
     const c = changeMap.get(id);
     if (!c) return;
     const mine = c.author === author;
-    showChange(id);
+    pickChange(id);
     const at = c.date ? `${dateFr(c.date)}, ${timeFr(c.date)}` : "";
     // Thierry, 2026-11-15 : « juste un crochet et un x », sur toutes les
     // modifications, les siennes comprises (elles n'avaient qu'un ✕
@@ -4752,8 +6401,7 @@
     if (ch) changeBubble(ch); else hideBubble();
     // Le compteur suit le passage cliqué (ou se remet à « – » ailleurs).
     if (navMode === "ch") {
-      const on = t.closest<HTMLElement>("[data-ch]");
-      const id = on && changeMap.has(Number(on.dataset.ch)) ? Number(on.dataset.ch) : -1;
+      const id = chAt(t);
       if (id !== curCh) { setCurCh(id); updateNav(); }
     }
     const cm = t.closest(".cmt[data-c]") as HTMLElement | null;
@@ -4780,6 +6428,8 @@
     kind: "move" | "size"; x0: number; y0: number; x: number; y: number; on: boolean; raf: number;
     blk: FigBlock | null; slots: FigSlot[]; slot: FigSlot | null;
     corner: string; img: HTMLElement | null; css0: string; w0: number; h0: number; w: number; unit: number; max: number;
+    /** Mise en page où les places ont été relevées. */
+    pass: number;
   };
   let fig: FigSel | null = null;
   let figDrag: FigDrag | null = null;
@@ -4797,7 +6447,7 @@
   document.body.append(figGhost, figTip);
   const FIG_INLINE = "Cette figure est dans une ligne de texte : elle ne se déplace pas d'un bloc.";
 
-  const paraNode = (idx: number) => paper.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`);
+  const paraNode = (idx: number): HTMLElement | null => byRank[idx] || null;
   const figKey = (idx: number) => { const p = model!.paragraphs[idx]; return `${p.story || ""}|${p.para_id || p.id}`; };
   const figIdxOf = (key: string) => (model ? model.paragraphs.findIndex((_, k) => figKey(k) === key) : -1);
   /** Figures d'un paragraphe qu'on peut prendre : celles qui ne sont pas barrées. */
@@ -4947,16 +6597,24 @@
     figQueue();
   }
 
+  /** Paragraphes du même conteneur que `k` (le corps, ou sa cellule), dans l'ordre. */
+  function figKin(k: number): number[] {
+    const ps = model!.paragraphs, cell = String(ps[k].cell || "");
+    const out: number[] = [];
+    for (let i = 0; i < (model!.body ?? ps.length); i++) if (String(ps[i].cell || "") === cell) out.push(i);
+    return out;
+  }
   /** Où poser le bloc : entre deux paragraphes de son conteneur, jamais entre
    *  une autre figure et sa légende. `noop` : la place qu'il occupe déjà. */
   function figSlots(blk: FigBlock): FigSlot[] {
-    const host = paraNode(blk.first)?.parentElement;
-    if (!host) return [];
-    const els = (Array.from(host.children) as HTMLElement[]).filter((el) => el.matches(".d-p") && el.getClientRects().length);
     const hr = scroller.getBoundingClientRect();
     const dx = scroller.scrollLeft - hr.left, dy = scroller.scrollTop - hr.top;
-    const rects = els.map((el) => el.getBoundingClientRect());
-    const idxs = els.map((el) => Number(el.dataset.idx));
+    const els: HTMLElement[] = [], rects: DOMRect[] = [], idxs: number[] = [];
+    for (const k of figKin(blk.fig)) {
+      const el = byRank[k];
+      const r = awake(el) ? el.getBoundingClientRect() : farRect(el, true);
+      if (r?.height) { els.push(el); rects.push(r); idxs.push(k); }
+    }
     const owners = idxs.map(figOwner);
     const gone = idxs.map(figGone);
     const mine = (k: number) => k >= blk.first && k <= blk.last;
@@ -5000,9 +6658,7 @@
     if (!fig || !model) return;
     const blk = figBlock(fig.idx);
     if (!blk) { status(FIG_INLINE); return; }
-    const host = paraNode(blk.first)?.parentElement;
-    if (!host) return;
-    const sib = (Array.from(host.children) as HTMLElement[]).filter((el) => el.matches(".d-p")).map((el) => Number(el.dataset.idx));
+    const sib = figKin(blk.fig);
     let j = sib.indexOf(dir < 0 ? blk.first : blk.last) + dir;
     while (j >= 0 && j < sib.length && figGone(sib[j])) j += dir;
     if (j < 0 || j >= sib.length) { status(dir < 0 ? "Rien au-dessus où poser la figure" : "Rien en dessous où poser la figure"); return; }
@@ -5014,7 +6670,7 @@
   // Gestes à la souris : glisser le bloc, ou tirer un coin pour la taille.
   function figArm(e: MouseEvent, corner = "") {
     if (!fig || figDrag) return;
-    figDrag = { kind: corner ? "size" : "move", x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, raf: 0, blk: figBlock(fig.idx), slots: [], slot: null, corner, img: null, css0: "", w0: 0, h0: 0, w: 0, unit: 1, max: 0 };
+    figDrag = { kind: corner ? "size" : "move", x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, raf: 0, blk: figBlock(fig.idx), slots: [], slot: null, corner, img: null, css0: "", w0: 0, h0: 0, w: 0, unit: 1, max: 0, pass: 0 };
     if (corner) {
       const chip = figChip(fig);
       const img = chip ? (chip.querySelector("img") as HTMLElement | null) : null;
@@ -5048,6 +6704,7 @@
       if (!d.blk) { figEnd(true); status(FIG_INLINE); return; }
       d.on = true;
       d.slots = figSlots(d.blk);
+      d.pass = passes;
       hideBubble();
       closeMenu();
       document.body.classList.add("fig-drag");
@@ -5070,6 +6727,8 @@
     const host = scroller.getBoundingClientRect();
     figGhost.style.transform = `translate(${d.x + 12}px, ${d.y + 12}px)`;
     const y = d.y - host.top + scroller.scrollTop;
+    // Des feuilles se sont mesurées en chemin : les places ont bougé.
+    if (d.blk && d.pass !== passes) { d.slots = figSlots(d.blk); d.pass = passes; }
     let best: FigSlot | null = null;
     for (const s of d.slots) if (!best || Math.abs(s.y - y) < Math.abs(best.y - y)) best = s;
     d.slot = best && !best.noop ? best : null;
@@ -5304,7 +6963,7 @@
   let eqAt: EqTarget | null = null;
   let eqFrame = 0;
   /** L'équation `index` du paragraphe `idx` dans la page (après un redessin). */
-  const eqEl = (t: EqTarget) => (Array.from(paper.querySelectorAll(`.d-p[data-idx="${t.idx}"] > .chip.eq`)) as HTMLElement[]).filter((e) => !e.classList.contains("del"))[t.index] || null;
+  const eqEl = (t: EqTarget) => (Array.from(paraNode(t.idx)?.querySelectorAll(":scope > .chip.eq") || []) as HTMLElement[]).filter((e) => !e.classList.contains("del"))[t.index] || null;
   function previewEq() {
     eqFrame = 0;
     const tex = eqSrc.value;
@@ -5405,7 +7064,7 @@
       } catch (e: any) {
         status(SAVED);
         if (e.status === 409) {
-          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), readSel()); } catch { /* le message suffit */ }
+          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message suffit */ }
           if (eqAt === t) eqErr.textContent = "Le document a changé entre-temps : vérifie l'équation, puis Remplacer.";
         } else if (eqAt === t) {
           eqErr.textContent = sentence(e.message || String(e));
@@ -5446,7 +7105,7 @@
   function selectedEq(): HTMLElement | null {
     const sel = readSel();
     if (!sel || collapsed(sel) || sel.a.idx !== sel.b.idx) return null;
-    const p = paper.querySelector(`.d-p[data-idx="${sel.a.idx}"]`);
+    const p = paraNode(sel.a.idx);
     const el = p ? (Array.from(p.querySelectorAll(":scope > .chip.eq")) as HTMLElement[]).find((x) => !x.classList.contains("del") && Number(x.dataset.off) === sel.a.off && Number(x.dataset.off) + Number(x.dataset.len) === sel.b.off) : null;
     return el || null;
   }
@@ -5748,7 +7407,7 @@
   }
   function setCiteStyle(st: CiteStyle) {
     structural(async () => {
-      const ok = await sendOp({ op: "set_citation_style", style: { id: st.id, format: st.format } } as Op, () => readSel());
+      const ok = await sendOp({ op: "set_citation_style", style: { id: st.id, format: st.format } } as Op);
       if (ok) { status(`Style : ${st.title}. Citations et bibliographie mises à jour, hors suivi.`); void loadCiteInfo(); }
     });
   }
@@ -5821,7 +7480,7 @@
     if (t && !paper.contains(t) && (t.tagName === "TEXTAREA" || t.tagName === "INPUT")) return;
     e.preventDefault();
     const sel = readSel();
-    const p = sel ? paper.querySelector(`.d-p[data-idx="${sel.a.idx}"]`) : null;
+    const p = sel ? paraNode(sel.a.idx) : null;
     const on = p ? (Array.from(p.querySelectorAll(".chip.cite")) as HTMLElement[]).find((x) => Number(x.dataset.off) <= sel!.a.off && sel!.a.off <= Number(x.dataset.off) + Number(x.dataset.len)) : null;
     void openCite(on || null);
   });
@@ -5838,7 +7497,7 @@
   let tab: "plan" | "com" = "plan";
   let sentCount = -1;
   const pane = $("pane");
-  type Head = { idx: number; text: string; lvl: number };
+  type Head = { idx: number; text: string; lvl: number; num: string };
   let heads: Head[] = [];
   /** Relecteur principal : l'auteur qui a le plus retouché ou commenté. */
   function reviewer(): string {
@@ -5874,11 +7533,12 @@
       parent.postMessage({ type: "atelier-docs-panel-count", comments: sentCount }, "*");
     }
     heads = [];
+    headTops = null;
     model.paragraphs.forEach((p, idx) => {
       // Le titre du document (niveau 0) n'est pas une section du plan.
       if (p.story || p.heading === undefined || p.heading === null || p.heading < 1) return;
       const text = oneLine(virtualText(idx));
-      if (text) heads.push({ idx, text, lvl: p.heading <= 1 ? 1 : 2 });
+      if (text) heads.push({ idx, text, lvl: p.heading <= 1 ? 1 : 2, num: p.num?.label || "" });
     });
     if (document.body.classList.contains("no-side")) return;
     const idxOf = new Map<string, number>();
@@ -5892,7 +7552,7 @@
         const nx = heads.findIndex((x, j) => j > k && x.lvl <= h.lvl);
         const end = nx >= 0 ? heads[nx].idx : model!.body ?? 1e9;
         const n = open.filter((i) => i >= h.idx && i < end).length;
-        return `<button class="ol${h.lvl === 2 ? " l2" : ""}" data-i="${h.idx}"><span>${esc(h.text)}</span>${n ? `<i>${nf(n)}</i>` : ""}</button>`;
+        return `<button class="ol${h.lvl === 2 ? " l2" : ""}" data-i="${h.idx}">${h.num ? `<small>${esc(h.num)}</small>` : ""}<span>${esc(h.text)}</span>${n ? `<i>${nf(n)}</i>` : ""}</button>`;
       }).join("") : `<div class="more">Aucun titre dans ce document.</div>`;
     } else {
       let sec: string | null = null;
@@ -5968,8 +7628,7 @@
     const f = t.closest(".tf .f") as HTMLElement | null;
     if (f) { ribbonFilter = f.dataset.tab || ""; renderSide(); return; }
     if (o) {
-      const el = paper.querySelector(`.d-p[data-idx="${o.dataset.i}"]`);
-      if (el) scroller.scrollBy({ top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 32, behavior: smooth() });
+      reveal(paraNode(Number(o.dataset.i)), 32);
     } else if (c) focusCard(c.dataset.key!, true);
   });
   /** Section en cours dans le plan, page en cours dans le pied. */
@@ -5981,13 +7640,20 @@
     else if (r.bottom > pr.bottom) pane.scrollTop += r.bottom - pr.bottom + 8;
   }
   let spyCur = -2, sideKey = "";
+  /** Hauteur de chaque titre dans la page, relevée une fois par mise en page (`headPass`). */
+  let headTops: number[] | null = null, headPass = -1;
   function spy() {
-    if (!model) return;
+    // Une mise en page attend : c'est elle qui mesurera, une seule fois.
+    if (!model || linesFrame) return;
     const sr = scroller.getBoundingClientRect();
     if (tab === "plan" && !document.body.classList.contains("no-side")) {
       let cur = -1;
-      for (const h of heads) {
-        const el = paper.querySelector(`.d-p[data-idx="${h.idx}"]`);
+      if (model.page) {
+        if (!headTops || headPass !== passes) { headPass = passes; headTops = heads.map((h) => topOf(byRank[h.idx]) ?? Infinity); }
+        const y = (sr.top + 140 - paper.getBoundingClientRect().top) / kNow();
+        for (let i = 0; i < heads.length && headTops[i] < y; i++) cur = heads[i].idx;
+      } else for (const h of heads) {
+        const el = paraNode(h.idx);
         if (el && el.getBoundingClientRect().top - sr.top < 140) cur = h.idx; else if (el) break;
       }
       if (cur !== spyCur) {
@@ -5999,16 +7665,18 @@
     const pg = model.page;
     if (pg) {
       const stride = pg.height * ptPx + GAP;
-      const y = sr.top + sr.height / 2 - paper.getBoundingClientRect().top;
-      $("ftPage").textContent = `Page ${nf(Math.min(pageCount, Math.max(1, Math.floor(y / stride) + 1)))} sur ${nf(pageCount)}`;
-    } else $("ftPage").textContent = "";
+      const y = (sr.top + sr.height / 2 - paper.getBoundingClientRect().top) / kNow();
+      say(`Page ${nf(Math.min(pageCount, Math.max(1, Math.floor(y / stride) + 1)))} sur ${nf(pageCount)}`);
+    } else say("");
   }
+  const say = (text: string) => { const el = $("ftPage"); if (el.textContent !== text) el.textContent = text; };
   let spyFrame = 0;
   scroller.addEventListener("scroll", () => {
+    scrolledAt = performance.now();
     if (bub.classList.contains("show")) placeBubble();
     if (document.body.classList.contains("no-lane")) placePop();
-    cancelAnimationFrame(spyFrame);
-    spyFrame = requestAnimationFrame(spy);
+    if (selbarOn) placeSelbar();
+    if (!spyFrame) spyFrame = requestAnimationFrame(() => { spyFrame = 0; wakeNear(); dealNear(); spy(); });
   }, { passive: true });
 
   // ---------------------------------------------- chat, commentaire, signature
@@ -6048,12 +7716,11 @@
       // Brouillon dans la marge, en face du passage (un seul paragraphe :
       // un commentaire Word ne couvre pas plus).
       const end = sel.a.idx === sel.b.idx ? sel.b.off : cp(virtualText(sel.a.idx));
-      const p = model.paragraphs[sel.a.idx];
-      draft = { idx: sel.a.idx, s: sel.a.off, e: end, quote: Array.from(virtualText(sel.a.idx)).slice(sel.a.off, end).join(""), pid: p.para_id || p.id };
+      draft = { idx: sel.a.idx, was: model.paragraphs, s: sel.a.off, e: end, quote: Array.from(virtualText(sel.a.idx)).slice(sel.a.off, end).join("") };
       // Un nouveau brouillon part d'une zone vide.
       const old = cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null;
       if (old) old.value = "";
-      selbar.classList.remove("show");
+      hideSelbar();
       getSelection()?.removeAllRanges();
       focusKey = "draft";
       renderCards();
@@ -6065,6 +7732,70 @@
   // Capsule de sélection commune à Atelier (PDF, LaTeX, Markdown, code).
   // Surligner et souligner deviennent une mise en forme Word, en suivi si actif.
   const selbar = $("selbar");
+  // Elle attend que le geste soit fini : pendant qu'on glisse, elle sautait
+  // d'une ligne à l'autre sous le pointeur. Un repos de 200 ms sépare aussi le
+  // double clic du triple. Ensuite elle suit son passage, page défilée ou non.
+  const REST = 200;
+  /** Appelée pour la sélection courante ; `selbarOn` : elle a sa place, à l'écran ou non. */
+  let selbarOn = false, selbarTimer = 0;
+  /** Bouton de la souris enfoncé dans la page : d'où il est parti, s'il a glissé. */
+  let press: { x: number; y: number; drag: boolean } | null = null;
+  function hideSelbar() {
+    clearTimeout(selbarTimer);
+    selbarTimer = 0;
+    selbarOn = false;
+    selbar.classList.remove("show");
+  }
+  /** Sélection de la page qui a droit à la capsule. */
+  function selRange(): Range | null {
+    const s = getSelection(), at = readSel();
+    return s && s.rangeCount && at && !collapsed(at) && paper.contains(s.anchorNode) ? s.getRangeAt(0) : null;
+  }
+  /** Au-dessus du passage ; faute de place, dessous ; un passage plus haut que
+   *  la vue la garde en haut de la page. Hors de la vue, elle s'efface. */
+  function placeSelbar() {
+    selbarTimer = 0;
+    const range = selRange(), r = range && selBox(range);
+    if (!r) { hideSelbar(); return; }
+    selbarOn = true;
+    const v = scroller.getBoundingClientRect(), top = v.top + 8, end = v.top + scroller.clientHeight - 8;
+    selbar.classList.toggle("show", r.bottom > v.top && r.top < end);
+    const h = selbar.offsetHeight, w = selbar.offsetWidth;
+    if (!h) return;
+    const y = r.top - h - 8 >= top ? r.top - h - 8 : r.bottom + 8 + h <= end ? r.bottom + 8 : top;
+    selbar.style.top = `${y}px`;
+    selbar.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left))}px`;
+  }
+  /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un repos.
+   *  D'une cellule à l'autre avec Tab, la cellule choisie est une étape, pas un passage. */
+  function askSelbar() {
+    const at = selRange() && readSel();
+    if (!at || (tabbed && tabbed === spanKey(at))) { hideSelbar(); return; }
+    tabbed = "";
+    if (press) { if (selbarOn || selbarTimer) hideSelbar(); return; }
+    if (selbarOn) { placeSelbar(); return; }
+    clearTimeout(selbarTimer);
+    selbarTimer = window.setTimeout(placeSelbar, REST);
+  }
+  scroller.addEventListener("pointerdown", (e) => {
+    // La barre de défilement ne rend pas toujours le relâchement.
+    if (e.button || cardsEl.contains(e.target as Node) || (e.target === scroller && (e.offsetX >= scroller.clientWidth || e.offsetY >= scroller.clientHeight))) return;
+    press = { x: e.clientX, y: e.clientY, drag: false };
+    hideSelbar();
+  }, true);
+  document.addEventListener("pointermove", (e) => {
+    if (!press) return;
+    if (!e.buttons) released();
+    else if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) press.drag = true;
+  }, { capture: true, passive: true });
+  const released = () => {
+    if (!press) return;
+    const drag = press.drag;
+    press = null;
+    if (!selRange()) return;
+    if (drag) placeSelbar(); else askSelbar();
+  };
+  for (const end of ["pointerup", "pointercancel", "dragend"] as const) document.addEventListener(end, released, true);
   const WORD_COLOR: Record<string, string> = { amber: "yellow", green: "green", blue: "cyan", red: "magenta" };
   UI?.createSelectionActions(selbar, {
     // Les deux gestes ouvrent la même boîte de note (variante A, 2026-11-12).
@@ -6073,7 +7804,7 @@
     onAsk: W.__atelierPost ? () => {
       const sel = readSel();
       if (!sel || collapsed(sel)) return;
-      selbar.classList.remove("show");
+      hideSelbar();
       W.__atelierPost!({ type: "atelier-quick-ask", text: selectionText(sel), path: PATH, page: model!.paragraphs[sel.a.idx].id });
     } : undefined,
     onHighlight: (name: string) => {
@@ -6081,8 +7812,7 @@
       if (!sel || collapsed(sel)) return;
       const word = WORD_COLOR[name] || "yellow";
       // Même teinte déjà posée : on la retire, comme le surligneur de Word.
-      const seg = segAt({ idx: sel.a.idx, off: sel.a.off + 1 });
-      applyRun({ highlight: seg?.highlight === word ? "none" : word });
+      applyRun({ highlight: currentSeg()?.highlight === word ? "none" : word });
     },
     highlightColor: "amber",
     onMark: () => toggleRun("u"),
@@ -6109,7 +7839,8 @@
   // de l'auteur, dans la marge avec ceux des relecteurs ; « Au chat » (↵)
   // empile le passage et la note dans la boîte du chat. Le passage envoyé
   // garde un pointillé et son numéro tant qu'il attend dans la boîte.
-  type Span = { idx: number; s: number; e: number; pid: string; quote: string; lost?: boolean };
+  /** Passage gardé : son paragraphe (rang dans `was`), ses bornes, ses mots. */
+  type Span = { idx: number; was: Para[]; s: number; e: number; quote: string; lost?: boolean };
   const nbox = document.createElement("div");
   nbox.className = "pop nbox";
   nbox.setAttribute("role", "dialog");
@@ -6124,22 +7855,21 @@
   type Bub = { cid: number; s: number; e: number; quote: string; lost?: boolean; draft?: boolean };
   let noting: { sel: Sel | null; segs: Span[]; bub?: Bub } | null = null;
   let toChatList: { text: string; segs: Span[]; bub?: Bub }[] = [];
-  const pidOfIdx = (idx: number) => model!.paragraphs[idx].para_id || model!.paragraphs[idx].id;
   function segsOf(sel: Sel): Span[] {
     const out: Span[] = [];
     for (let k = sel.a.idx; k <= sel.b.idx; k++) {
       const chars = Array.from(virtualText(k));
       const s = k === sel.a.idx ? sel.a.off : 0, e = k === sel.b.idx ? sel.b.off : chars.length;
-      if (e > s) out.push({ idx: k, s, e, pid: pidOfIdx(k), quote: chars.slice(s, e).join("") });
+      if (e > s) out.push({ idx: k, was: model!.paragraphs, s, e, quote: chars.slice(s, e).join("") });
     }
     return out;
   }
-  /** Après une relecture du fichier, le passage retrouve sa place. */
+  /** Après une relecture du fichier, le passage retrouve sa place (le texte a
+   *  pu bouger dans le paragraphe, ou le paragraphe changer de rang) ; perdu,
+   *  il la retrouvera si ses mots reviennent. */
   function rebaseSeg(d: Span) {
     if (!model) return;
-    let idx = d.idx;
-    if (!model.paragraphs[idx] || pidOfIdx(idx) !== d.pid) idx = model.paragraphs.findIndex((_, i) => pidOfIdx(i) === d.pid);
-    if (idx < 0) { d.lost = true; return; }
+    const idx = homeOf(d.was, model.paragraphs, d.idx);
     const text = virtualText(idx);
     let best = -1;
     for (let i = text.indexOf(d.quote); d.quote && i >= 0; i = text.indexOf(d.quote, i + 1)) {
@@ -6147,7 +7877,7 @@
       if (best < 0 || Math.abs(at - d.s) < Math.abs(best - d.s)) best = at;
     }
     if (best < 0) { d.lost = true; return; }
-    d.idx = idx; d.s = best; d.e = best + cp(d.quote); d.lost = false;
+    d.idx = idx; d.was = model.paragraphs; d.s = best; d.e = best + cp(d.quote); d.lost = false;
   }
   const segRanges = (segs: Span[]) => segs.filter((g) => !g.lost).map((g) => rangeAt(g.idx, g.s, g.e)).filter(Boolean) as Range[];
   // ------------------------------------------- texte des bulles (variante A)
@@ -6286,7 +8016,9 @@
       // Marge en fenêtre (fixe) : le numéro ne suivrait pas la bulle.
       if (it.bub && document.body.classList.contains("no-lane")) return;
       const rs = it.bub ? bubRanges(it.bub) : segRanges(it.segs);
-      const rects = rs.length ? rs[rs.length - 1].getClientRects() : null;
+      const last = rs[rs.length - 1];
+      // Passage qui dort, loin de la vue : son numéro viendra avec lui.
+      const rects = last && !chunkOf(last.endContainer)?.off ? last.getClientRects() : null;
       const r = rects && rects.length ? rects[rects.length - 1] : null;
       if (!r) return;
       const n = document.createElement("i");
@@ -6310,7 +8042,7 @@
     const segs = segsOf(sel);
     if (!segs.length) return;
     const rect = s.getRangeAt(0).getBoundingClientRect();
-    selbar.classList.remove("show");
+    hideSelbar();
     s.removeAllRanges();
     noting = { sel, segs };
     nbox.classList.remove("line");
@@ -6463,23 +8195,53 @@
   // Curseur dessiné à la place du natif : WebKit lui donne toute la hauteur
   // de ligne (1,7), Word le garde à la hauteur des lettres.
   const caret = $("caret");
-  function placeCaret() {
+  /** Où est le curseur, et dans quel élément ; null hors de la page ou sur une sélection. */
+  function caretNow(): { r: DOMRect; el: HTMLElement } | null {
     const s = getSelection();
     const node = s && s.rangeCount ? s.focusNode : null;
-    if (!s || !node || !s.isCollapsed || !paper.contains(node) || document.activeElement !== paper) { caret.classList.remove("on"); return; }
-    const range = s.getRangeAt(0);
-    let r: DOMRect | undefined = range.getClientRects()[0];
+    if (!s || !node || !s.isCollapsed || !paper.contains(node) || document.activeElement !== paper) return null;
+    let r: DOMRect | undefined = s.getRangeAt(0).getClientRects()[0];
     const el = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement) as HTMLElement;
+    // Paragraphe vide : sa ligne est celle de son `<br>`, après le retrait et le numéro.
+    if (!r || !r.height) r = el.querySelector(":scope > br")?.getBoundingClientRect();
     if (!r || !r.height) {
       const box = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
       r = new DOMRect(box.left + parseFloat(cs.paddingLeft || "0"), box.top + parseFloat(cs.paddingTop || "0"), 0, parseFloat(cs.lineHeight) || box.height);
     }
+    return { r, el };
+  }
+  // La vue suit le curseur : après une frappe, une Entrée, un effacement ou
+  // un collage, sa ligne reste à 40 px au moins des bords (écrite en bas de
+  // l'écran, elle en sortait, 2026-12-22). Jamais après une relecture.
+  const EDGE = 40;
+  let chase = false;
+  function followCaret() {
+    if (linesFrame || stretch) { chase = true; return; }
+    chase = false;
+    undoReveal();
+    const c = caretNow();
+    if (!c) return;
+    const host = scroller.getBoundingClientRect();
+    const slip = (from: number, to: number, size: number, edge: number) => (from < edge ? from - edge : to > size - edge ? to - size + edge : 0);
+    let dy = slip(c.r.top - host.top, c.r.bottom - host.top, scroller.clientHeight, EDGE);
+    // Loin de la vue : la ligne revient au tiers, avec ce qui l'entoure.
+    if (Math.abs(dy) > scroller.clientHeight) dy = c.r.top - host.top - scroller.clientHeight / 3;
+    const dx = slip(c.r.left - host.left, c.r.right - host.left, scroller.clientWidth, EDGE);
+    if (Math.abs(dy) >= 1) nudge(dy);
+    if (Math.abs(dx) >= 1) { scroller.scrollLeft += dx; if (still) still.x = scroller.scrollLeft; }
+  }
+  function placeCaret() {
+    const box = caretNow();
+    if (!box) { caret.classList.remove("on"); return; }
+    const { r, el } = box;
     const fs = parseFloat(getComputedStyle(el).fontSize) || 15;
     const h = Math.min(r.height, Math.round(fs * 1.25));
     const host = scroller.getBoundingClientRect();
+    const at = `translate(${Math.round(r.left - host.left + scroller.scrollLeft)}px, ${Math.round(r.top + (r.height - h) / 2 - host.top + scroller.scrollTop)}px)`;
+    if (caret.classList.contains("on") && caret.style.transform === at && caret.style.height === `${h}px`) return;
     caret.style.height = `${h}px`;
-    caret.style.transform = `translate(${Math.round(r.left - host.left + scroller.scrollLeft)}px, ${Math.round(r.top + (r.height - h) / 2 - host.top + scroller.scrollTop)}px)`;
+    caret.style.transform = at;
     // Relance le clignotement à chaque déplacement, comme Word.
     caret.classList.remove("on");
     void caret.offsetWidth;
@@ -6503,7 +8265,9 @@
       const top = host.top - 64, bottom = host.bottom + 64;
       const dx = scroller.scrollLeft - host.left, dy = scroller.scrollTop - host.top;
       const sub = document.createRange();
-      for (const block of Array.from(paper.children)) {
+      const blocks: Element[] = pinned.slice();
+      for (const c of chunks) if (!c.off && range.intersectsNode(c.el)) blocks.push(...Array.from(c.el.children));
+      for (const block of blocks) {
         if (!range.intersectsNode(block)) continue;
         const b = block.getBoundingClientRect();
         if (b.bottom < top || b.top > bottom) continue;
@@ -6538,23 +8302,65 @@
     const sel = readSel();
     scheduleLines(sel ? sel.a.idx : undefined);
   });
-  // Une image qui arrive après la mise en page déplace la suite : on recoupe.
+  // Une image qui arrive après la mise en page déplace la suite, si sa place n'était pas réservée : on recoupe.
   const imageArrived = (e: Event) => {
     const img = e.target as HTMLElement;
-    if (img.tagName !== "IMG") return;
+    if (img.tagName !== "IMG" || (e.type === "load" && img.style.width && img.style.aspectRatio)) return;
     const idx = (img.closest(".d-p") as HTMLElement | null)?.dataset.idx;
     scheduleLines(idx === undefined ? undefined : Number(idx));
   };
   paper.addEventListener("load", imageArrived, true);
   paper.addEventListener("error", imageArrived, true);
-  document.fonts?.ready.then(() => scheduleLines()).catch(() => undefined);
+  // Les seules polices que la page charge sont celles des équations (KaTeX) :
+  // arrivées après coup, elles changent les lignes qui en portent.
+  document.fonts?.addEventListener?.("loadingdone", () => {
+    let late = false;
+    for (const c of chunks) if (c.el.querySelector(".katex")) { c.exact = false; c.loose = late = true; c.tries = 0; }
+    if (late || !model?.page) askLines();
+  });
+  // Le bout du texte où ⌘↑, ⌘↓, Ctrl+Origine et Ctrl+Fin envoient le curseur
+  // dort peut-être : on le réveille avant que le navigateur l'y mène. Lui
+  // s'arrête dès que la ligne est visible, collée au bord : la vue va jusqu'au
+  // haut de la première feuille, ou suit le curseur comme à la frappe. Et ⌘A,
+  // qui chez lui saute ce qui dort, se pose ici : tout le texte où l'on est.
+  paper.addEventListener("keydown", (e) => {
+    if (!model?.page || e.altKey || composing) return;
+    if (e.metaKey ? e.key === "ArrowUp" || e.key === "ArrowDown" : e.ctrlKey && (e.key === "Home" || e.key === "End")) {
+      const at = readSel();
+      const [a, b] = storySpan(at ? at.a.idx : 0);
+      const up = e.key === "ArrowUp" || e.key === "Home";
+      attend(byRank[up ? a : b]);
+      requestAnimationFrame(() => { if (up && !a) scroller.scrollTop = 0; else followCaret(); });
+    } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "a") {
+      const at = readSel();
+      if (!at) return;
+      e.preventDefault();
+      const [a, b] = storySpan(at.a.idx);
+      setCaret({ idx: a, off: 0 }, { idx: b, off: cp(model.paragraphs[b].text) });
+    }
+  });
+  /** Morceau où se trouve le bout mobile de la sélection. */
+  let caretIn: Chunk | null = null;
+  /** Cadre d'une sélection à l'écran ; d'une très longue, la part affichée
+   *  seulement : le navigateur mettrait en page tout ce qui dort entre ses deux bouts. */
+  function selBox(range: Range): DOMRect | null {
+    if (!model?.page || chunks.length <= 6 || chunkOf(range.startContainer) === chunkOf(range.endContainer)) return range.getBoundingClientRect();
+    const [a, b] = viewSpan();
+    const on: Chunk[] = [];
+    for (let i = chunkFrom(a); i < chunks.length && chunks[i].top < b; i++) if (!chunks[i].off && range.intersectsNode(chunks[i].el)) on.push(chunks[i]);
+    if (!on.length) return null;
+    const r = range.cloneRange(), first = on[0].el, last = on[on.length - 1].el;
+    if (range.comparePoint(first, 0) === 0) r.setStart(first, 0);
+    if (range.comparePoint(last, last.childNodes.length) === 0) r.setEnd(last, last.childNodes.length);
+    return r.getBoundingClientRect();
+  }
   paper.addEventListener("blur", () => caret.classList.remove("on"));
   addEventListener("resize", placeCaret);
   /** Capsule des bulles (message ou brouillon) : vrai si elle est montrée. */
   function syncBubbar(): boolean {
     const at = bubbleSelAt();
     if (!at) { bubbar.classList.remove("show"); return false; }
-    selbar.classList.remove("show");
+    hideSelbar();
     const r = at.rect;
     bubbar.classList.add("show");
     bubbar.style.top = `${Math.max(8, r.top - bubbar.offsetHeight - 8)}px`;
@@ -6572,14 +8378,19 @@
   cardsEl.addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "a") draftSelSync(); });
   cardsEl.addEventListener("focusout", () => requestAnimationFrame(() => { if (!bubbleSelAt() && !bubbar.matches(":hover")) bubbar.classList.remove("show"); }));
   document.addEventListener("selectionchange", () => {
+    // Le curseur change de morceau : ses voisins se réveillent avant que les flèches y mènent.
+    const on = chunkOf(getSelection()?.focusNode);
+    if (on !== caretIn) { caretIn = on; if (on) wakeNear(); }
     placeCaret();
     paintSel();
+    // L'IME déplace le curseur en écrivant : on garde le choix jusqu'à la fin.
+    if (wish && !composing) { const at = readSel(); if (!at || !collapsed(at) || !wishAt(at.a)) wish = null; }
     syncToolbar();
     const s = getSelection();
     const bub = readBubbleSel();
     if (!bub && readDraftSel()) { syncBubbar(); return; }
     if (bub && s) {
-      selbar.classList.remove("show");
+      hideSelbar();
       const r = s.getRangeAt(0).getBoundingClientRect();
       bubbar.classList.add("show");
       bubbar.style.top = `${Math.max(8, r.top - bubbar.offsetHeight - 8)}px`;
@@ -6587,22 +8398,25 @@
       return;
     }
     bubbar.classList.remove("show");
-    const sel = readSel();
-    if (!s || !s.rangeCount || !sel || collapsed(sel) || !paper.contains(s.anchorNode)) { selbar.classList.remove("show"); return; }
-    const r = s.getRangeAt(0).getBoundingClientRect();
-    selbar.classList.add("show");
-    selbar.style.top = `${Math.max(8, r.top - selbar.offsetHeight - 8)}px`;
-    selbar.style.left = `${Math.max(8, Math.min(innerWidth - selbar.offsetWidth - 8, r.left))}px`;
+    askSelbar();
   });
 
+  const wordCount = new WeakMap<object, number>();
+  /** Mots d'un paragraphe, comptés une fois tant qu'il ne change pas. */
+  function wordsOf(p: Para): number {
+    const key = rootOf(p);
+    let n = wordCount.get(key);
+    if (n === undefined) wordCount.set(key, n = (p.text.match(/\S+/g) || []).length);
+    return n;
+  }
   function renderStatus() {
     if (!model) return;
-    const pending = model.changes.filter(byAgent);
+    const pending = shownChanges().filter(byAgent);
     const agentNames = Array.from(new Set(pending.map(shownAuthor)));
     const other = model.other_parts.reduce((n, o) => n + o.changes, 0);
     const open = model.comments.filter((c) => !c.done && isTop(c)).length;
     let words = 0;
-    for (let k = 0; k < (model.body ?? model.paragraphs.length); k++) words += (virtualText(k).match(/\S+/g) || []).length;
+    for (let k = 0; k < (model.body ?? model.paragraphs.length); k++) words += wordsOf(model.paragraphs[k]);
     $("ftWords").textContent = pl(words, "mot", "mots");
     $("laneN").textContent = open ? nf(open) : "";
     $("ftOpen").innerHTML = [
@@ -6628,6 +8442,7 @@
       author = v;
       hidePop();
       api("/docx/prefs", { author: v }).catch(() => undefined);
+      holdPlace(true);
       renderAll();
       renderCards();
       renderStatus();
@@ -6681,7 +8496,14 @@
         }
       }
       // En Original, les insertions sont masquées : rien à trouver dedans.
-      if (view === "original") hits = hits.filter((h) => { const r = rangeAt(h.idx, h.s, h.e); return !!r && r.getClientRects().length > 0; });
+      if (view === "original") hits = hits.filter((h) => {
+        let off = 0;
+        return model!.paragraphs[h.idx].segments.some((g) => {
+          const from = off;
+          if (g.rev !== "del" && g.rev !== "moveFrom") off += cp(g.text);
+          return off > h.s && from < h.e && g.rev !== "ins" && g.rev !== "moveTo";
+        });
+      });
     }
     if (reset) hitK = 0;
     hitK = Math.min(hitK, Math.max(0, hits.length - 1));
@@ -6870,6 +8692,7 @@
     const q = (s: string) => `« ${esc(clip(oneLine(visible(s)) || visible(s), 80))} »`;
     if (it.kind === "paragraphe") return it.after ? "Paragraphe ajouté" : "Paragraphes fusionnés";
     if (it.kind === "mise en forme") return it.after ? q(it.after) : "Mise en forme";
+    if (it.kind === "tableau") { const c = changeMap.get(it.ids[0]), t = it.before || it.after; return `${c ? kindLabel(c) : TRI_KIND.tableau}${t ? ` · ${q(t)}` : ""}`; }
     if (it.before && it.after) return `${q(it.before)} → ${q(it.after)}`;
     if (it.after) return `+ ${q(it.after)}`;
     if (it.before) return `− ${q(it.before)}`;
@@ -6950,7 +8773,7 @@
     for (const id of it.ids) els = els.concat(Array.from(paper.querySelectorAll<HTMLElement>(`.ins[data-ch="${id}"],.del[data-ch="${id}"],.d-p[data-ch="${id}"]`)));
     if (!els.length && it.paragraph) {
       const idx = model?.paragraphs.findIndex((p) => p.id === it.paragraph) ?? -1;
-      const p = idx >= 0 ? paper.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`) : null;
+      const p = paraNode(idx);
       if (p) els = [p];
     }
     els.forEach((x) => x.classList.add("tri-on"));
@@ -7052,14 +8875,14 @@
       status(SAVING);
       try {
         const r = await api("/docx/decide-set", { path: PATH, revision: model!.revision, ids, decision, author });
-        applyModel(r.model, readSel());
+        applyModel(r.model, "keep");
         status(SAVED);
         const left: number = r.result?.skipped?.length || 0;
         status(left ? `${note} ; ${pl(left, "laissé", "laissés")} : à traiter dans Word` : note);
       } catch (e: any) {
         ids.forEach((id) => triDone.delete(id));
         if (e.status === 409) {
-          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), readSel()); } catch { /* le message reste */ }
+          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
           status("Le document a changé entre-temps : refais le geste sur la version à jour.", true);
         } else status(e.message || String(e), true);
         renderTri();
@@ -7135,7 +8958,7 @@
 
   // ------------------------------------------------- relecture du disque
   async function poll() {
-    if (document.hidden || !model || pend.length || inflight || structBusy) return;
+    if (document.hidden || !model || pend.length || inflight || structBusy || stretch) return;
     try {
       const s = await api(`/docx/stat?path=${enc(PATH)}`);
       const sig = JSON.stringify(s.drafts || {});
@@ -7159,8 +8982,7 @@
       // Un geste parti pendant la lecture : son retour fait foi, pas ce modèle.
       if (pend.length || inflight || structBusy) return;
       if (fresh.revision === model.revision) { model.mtime = fresh.mtime; model.openInWord = fresh.openInWord; notice.classList.toggle("show", fresh.openInWord); return; }
-      const sel = readSel();
-      applyModel(fresh, sel);
+      applyModel(fresh, "keep", true);
       status("Document relu : modifié par l'agent ou par Word");
     } catch { /* fichier momentanément remplacé : on réessaie */ }
   }
@@ -7171,9 +8993,12 @@
   function revealPara(idx: number) {
     let at = -1;
     const go = () => {
-      const el = paper.querySelector(`.d-p[data-idx="${idx}"]`);
+      flushLines();
+      const el = paraNode(idx);
       if (!el || (at >= 0 && scroller.scrollTop !== at)) return;
+      attend(el);
       scroller.scrollBy({ top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 32 });
+      wakeNear();
       at = scroller.scrollTop;
     };
     requestAnimationFrame(() => requestAnimationFrame(go));

@@ -144,6 +144,10 @@ fn runs_of(p: &Para) -> Vec<Run> {
 /// Range tous les suivis du modèle.
 pub fn triage(model: &DocModel) -> Triage {
     let by_id: HashMap<u32, &crate::model::Change> = model.changes.iter().map(|c| (c.id, c)).collect();
+    // Rangées de tableau ajoutées ou barrées d'un geste : une seule fiche,
+    // qui porte tous ses suivis et le texte de ses cellules.
+    let rows_of = |id: u32| by_id.get(&id).and_then(|c| c.group).filter(|g| by_id.get(g).is_some_and(|c| c.kind.starts_with("row-")));
+    let mut cells: HashMap<u32, String> = HashMap::new();
     let mut placed: Vec<(Class, Item)> = Vec::new();
     // id → rang dans `placed` : un suivi coupé en morceaux reste une fiche.
     let mut seen: HashMap<u32, usize> = HashMap::new();
@@ -158,10 +162,19 @@ pub fn triage(model: &DocModel) -> Triage {
                 i += 1;
                 continue;
             };
+            if let Some(g) = rows_of(id) {
+                let text = cells.entry(g).or_default();
+                if !text.is_empty() {
+                    text.push_str(" · ");
+                }
+                text.push_str(&runs[i].text);
+                i += 1;
+                continue;
+            }
             let author = by_id.get(&id).map(|c| c.author.clone()).unwrap_or_default();
             // Remplacement : retrait et ajout côte à côte, du même auteur.
             let pair = runs.get(i + 1).filter(|n| {
-                n.change.is_some_and(|nid| nid != id && !seen.contains_key(&nid))
+                n.change.is_some_and(|nid| nid != id && !seen.contains_key(&nid) && rows_of(nid).is_none())
                     && n.removes != runs[i].removes
                     && !n.moved
                     && !runs[i].moved
@@ -215,7 +228,8 @@ pub fn triage(model: &DocModel) -> Triage {
     // Suivis sans texte dans la page : mise en forme, marques, tableaux.
     let para_of: HashMap<&str, &Para> = paras.iter().map(|p| (p.id.as_str(), *p)).collect();
     for c in &model.changes {
-        if seen.contains_key(&c.id) {
+        let rows = rows_of(c.id);
+        if seen.contains_key(&c.id) || rows.is_some_and(|g| g != c.id) {
             continue;
         }
         let para = c.paragraph.as_deref().and_then(|id| para_of.get(id));
@@ -231,13 +245,15 @@ pub fn triage(model: &DocModel) -> Triage {
                 let (b, a) = if c.kind == "paragraph-ins" { ("", "¶") } else { ("¶", "") };
                 (if empty { Class::Espaces } else { Class::Fond }, "paragraphe", b.to_string(), a.to_string())
             }
-            "row-ins" | "row-del" | "cell" => (Class::Fond, "tableau", String::new(), String::new()),
+            "row-del" => (Class::Fond, "tableau", cells.remove(&c.id).unwrap_or_default(), String::new()),
+            "row-ins" | "cell" => (Class::Fond, "tableau", String::new(), cells.remove(&c.id).unwrap_or_default()),
             "del" | "moveFrom" => (classify("", &c.text, "", ""), if c.kind == "del" { "suppression" } else { "déplacement" }, c.text.clone(), String::new()),
             _ => (classify("", "", &c.text, ""), if c.kind == "moveTo" { "déplacement" } else { "insertion" }, String::new(), c.text.clone()),
         };
         let class = if kind == "déplacement" { Class::Fond } else { class };
         seen.insert(c.id, placed.len());
-        placed.push((class, Item { ids: vec![c.id], kind, author: c.author.clone(), paragraph: c.paragraph.clone(), before: clip(&before), after: clip(&after) }));
+        let ids = if rows.is_some() { model.changes.iter().filter(|x| x.group == rows).map(|x| x.id).collect() } else { vec![c.id] };
+        placed.push((class, Item { ids, kind, author: c.author.clone(), paragraph: c.paragraph.clone(), before: clip(&before), after: clip(&after) }));
     }
 
     let total = placed.iter().map(|(_, it)| it.ids.len()).sum();

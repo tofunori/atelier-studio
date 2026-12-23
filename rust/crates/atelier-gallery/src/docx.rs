@@ -1029,26 +1029,10 @@ pub async fn undo(State(state): State<AppState>, headers: HeaderMap, Json(body):
     let job = move || -> Result<Value, (StatusCode, String)> {
         let status_of = |e: &atelier_docx::DocxError| if e.is_open_in_word() { StatusCode::LOCKED } else { StatusCode::CONFLICT };
         if let Some(s) = existing(&path) {
-            // Séance ouverte : chaque retouche est un pas de l'historique une
-            // fois écrite ; on écrit, on annule sur le disque, la séance relit.
             let mut g = lock_session(&s);
-            g.flush().map_err(|e| (status_of(&e), e.0))?;
-            if let Some(e) = g.take_error() {
-                return Err((StatusCode::CONFLICT, e));
-            }
-            // Relu avant de comparer : sinon ⌘Z annulerait une retouche de
-            // l'agent que le panneau n'a pas encore vue.
-            let _ = g.sync();
-            if g.revision() != body.revision || g.pending() > 0 {
-                return Err((StatusCode::CONFLICT, "conflit : le document a changé depuis ; recharger puis refaire".into()));
-            }
-            let disk = std::fs::read(&path).map(|b| atelier_docx::revision_of(&b)).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            let old = (g.model().clone(), g.styles().clone(), g.revision().to_string());
-            let done = history::undo(&path, &disk, body.redo).map_err(|e| (status_of(&e), e.0))?;
-            g.sync().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.0))?;
-            let mut out = json!({"ok": true, "revision": g.revision(), "label": done.label});
+            let (label, mut d) = g.undo(&body.revision, body.redo).map_err(|e| (status_of(&e), e.0))?;
+            let mut out = json!({"ok": true, "revision": g.revision(), "label": label});
             if body.delta {
-                let mut d = atelier_docx::session::delta(&old.0, g.model(), &old.1, g.styles(), &old.2);
                 d["mtime"] = json!(mtime_ms(&path));
                 d["openInWord"] = json!(atelier_docx::open_in_word(&path));
                 out["delta"] = d;

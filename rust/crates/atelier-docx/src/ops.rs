@@ -5,6 +5,7 @@
 //! paragraphe : sans paragraphe, le passage doit être unique dans le document.
 
 use crate::format::{self, ParaProps, RunProps};
+use crate::list_edit::{self, ListSet};
 use crate::review::{self, Decision};
 use crate::model::{DocModel, Segment};
 use crate::{Docx, Result, Signature, comments, edit, err, structure};
@@ -12,7 +13,7 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     Accept { id: u32 },
@@ -22,8 +23,23 @@ pub enum Op {
     /// Remplace un passage cité (`with` vide = supprimer).
     Replace { paragraph: Option<String>, find: String, occurrence: Option<usize>, with: String },
     /// Remplace les caractères [start, end) (frappe, retour arrière, Suppr).
-    ReplaceRange { paragraph: String, start: usize, end: usize, with: String },
-    Insert { paragraph: String, at: usize, with: String },
+    /// `props` : mise en forme choisie avant de taper (⌘B sans sélection),
+    /// posée sur le seul texte ajouté.
+    ReplaceRange { paragraph: String, start: usize, end: usize, with: String, #[serde(default)] props: Option<RunProps> },
+    /// Efface de `start` dans `paragraph` à `end` dans `to`, par-dessus les
+    /// paragraphes et les tableaux, puis écrit `with` (`\n` : un paragraphe
+    /// de plus, `\u{b}` : à la ligne) ou le collage `paragraphs`.
+    DeleteRange {
+        paragraph: String,
+        start: usize,
+        to: String,
+        end: usize,
+        #[serde(default)]
+        with: String,
+        #[serde(default)]
+        paragraphs: Vec<Vec<crate::paste::RunIn>>,
+    },
+    Insert { paragraph: String, at: usize, with: String, #[serde(default)] props: Option<RunProps> },
     /// Entrée : coupe le paragraphe à la position `at`.
     Split { paragraph: String, at: usize },
     /// Retour arrière en début de paragraphe : le recolle au précédent.
@@ -41,9 +57,15 @@ pub enum Op {
     FormatRange { paragraph: String, start: usize, end: usize, props: RunProps },
     FormatText { paragraph: Option<String>, find: String, occurrence: Option<usize>, props: RunProps },
     FormatParagraph { paragraph: String, props: ParaProps },
+    /// Puces et numéros des paragraphes : les mettre (`bullet`, `number`),
+    /// les retirer (`off` ; `unmark` laisse le texte en retrait), changer de
+    /// niveau (`in`, `out`).
+    List { paragraphs: Vec<String>, set: ListSet },
     /// Ligne vide au-dessus ou en dessous de celle du paragraphe (cellule).
     InsertRow { paragraph: String, #[serde(default)] above: bool },
     DeleteRow { paragraph: String },
+    /// Tout le tableau de la cellule `paragraph`.
+    DeleteTable { paragraph: String },
     /// Colonne vide à gauche ou à droite (jamais en suivi).
     InsertColumn { paragraph: String, #[serde(default)] left: bool },
     DeleteColumn { paragraph: String },
@@ -120,14 +142,15 @@ impl Op {
             Op::Reject { .. } => "refuser",
             Op::AcceptAll { .. } => "tout accepter",
             Op::RejectAll { .. } => "tout refuser",
-            Op::Replace { .. } | Op::ReplaceRange { .. } | Op::Insert { .. } => "retouche",
+            Op::Replace { .. } | Op::ReplaceRange { .. } | Op::DeleteRange { .. } | Op::Insert { .. } => "retouche",
             Op::Split { .. } | Op::Join { .. } | Op::InsertParagraph { .. } => "paragraphe",
             Op::Comment { .. } | Op::CommentRange { .. } | Op::Reply { .. } | Op::EditComment { .. } => "commentaire",
             Op::Resolve { .. } => "résolution",
             Op::DeleteComment { .. } => "suppression de commentaire",
             Op::FormatRange { .. } | Op::FormatText { .. } | Op::FormatParagraph { .. } => "mise en forme",
+            Op::List { .. } => "liste",
             Op::InsertNote { .. } => "note",
-            Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
+            Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
             Op::InsertImage { .. } | Op::ReplaceImage { .. } | Op::DeleteImage { .. } => "figure",
             Op::MoveFigure { .. } => "déplacement de figure",
             Op::ResizeImage { .. } => "taille de figure",
@@ -255,10 +278,13 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             let (p, occ) = locate(docx, paragraph.as_deref(), find, *occurrence)?;
             json!({"paragraph": p, "result": edit::replace(docx, &p, find, occ, with, tracked, sig)?})
         }
-        Op::ReplaceRange { paragraph, start, end, with } => {
-            json!(edit::replace_range(docx, paragraph, *start, *end, with, tracked, sig)?)
+        Op::ReplaceRange { paragraph, start, end, with, props } => {
+            json!(edit::type_over(docx, paragraph, *start, *end, with, props.as_ref(), tracked, sig)?)
         }
-        Op::Insert { paragraph, at, with } => json!(edit::insert(docx, paragraph, *at, with, tracked, sig)?),
+        Op::DeleteRange { paragraph, start, to, end, with, paragraphs } => {
+            json!(crate::erase::delete_range(docx, paragraph, *start, to, *end, with, paragraphs, tracked, sig)?)
+        }
+        Op::Insert { paragraph, at, with, props } => json!(edit::type_over(docx, paragraph, *at, *at, with, props.as_ref(), tracked, sig)?),
         Op::Split { paragraph, at } => {
             structure::split(docx, paragraph, *at, tracked, sig)?;
             json!({})
@@ -312,14 +338,13 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             format::format_paragraph(docx, paragraph, props, tracked, sig)?;
             json!({})
         }
+        Op::List { paragraphs, set } => json!({"changed": list_edit::set_list(docx, paragraphs, *set, tracked, sig)?}),
         Op::InsertRow { paragraph, above } => {
             crate::table::insert_row(docx, paragraph, *above, tracked, sig)?;
             json!({})
         }
-        Op::DeleteRow { paragraph } => {
-            crate::table::delete_row(docx, paragraph, tracked, sig)?;
-            json!({})
-        }
+        Op::DeleteRow { paragraph } => json!(crate::table::delete_row(docx, paragraph, tracked, sig)?),
+        Op::DeleteTable { paragraph } => json!(crate::table::delete_table(docx, paragraph, tracked, sig)?),
         Op::InsertColumn { paragraph, left } => {
             crate::table::insert_column(docx, paragraph, *left)?;
             json!({"tracked": false})
@@ -353,25 +378,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::InsertBibliography { after } => json!({"entries": crate::cite::insert_bibliography(docx, after)?, "tracked": false}),
         Op::SetCitationStyle { style } => json!({"style": crate::cite::set_style(docx, style)?, "tracked": false}),
         Op::RefreshCitations {} => json!({"updated": crate::cite::refresh_all(docx)?, "tracked": false}),
-        Op::Batch { ops } => {
-            // Sur une copie : une étape qui échoue n'en laisse aucune à moitié.
-            let mut results = Vec::with_capacity(ops.len());
-            let mut work = docx.clone();
-            // Suivis déjà décidés avec un autre (le geste d'une équation).
-            let mut decided: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
-            for (k, op) in ops.iter().enumerate() {
-                if let Op::Accept { id } | Op::Reject { id } = op
-                    && decided.contains(&(*id as u64)) {
-                        results.push(json!({"decided": [], "already": id}));
-                        continue;
-                    }
-                let r = apply(&mut work, op, tracked, sig).map_err(|e| crate::DocxError(format!("étape {} ({}) : {}", k + 1, op.label(), e.0)))?;
-                decided.extend(r.get("decided").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
-                results.push(r);
-            }
-            *docx = work;
-            json!({"results": results})
-        }
+        Op::Batch { ops } => json!({"results": crate::batch::run(docx, ops, tracked, sig)?}),
     })
 }
 
@@ -484,6 +491,14 @@ fn para_line(p: &crate::model::Para) -> String {
         && st != "Normal" {
             let _ = write!(head, " [{st}]");
         }
+    // Le numéro que Word affiche : il n'est écrit nulle part dans le texte.
+    if let Some(n) = p.num.as_ref().filter(|n| !n.label.is_empty()) {
+        let _ = if n.bullet { write!(head, " [puce") } else { write!(head, " [numéro {}", n.label) };
+        if n.level > 0 && p.heading.is_none() {
+            let _ = write!(head, ", niveau {}", n.level + 1);
+        }
+        head.push(']');
+    }
     if let Some([t, r, c]) = p.cell {
         let _ = write!(head, " [tableau {t} ligne {r} cellule {c}]");
     }
@@ -522,6 +537,12 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
         let _ = writeln!(
             out,
             "Zones de texte : {boxes}. L'auteur les a posées sur la page, souvent par-dessus une figure pour y écrire ses propres valeurs : leur texte ({{zone de texte : …}}) fait partie du document au même titre que le reste, et l'action images montre chaque figure avec les zones posées dessus."
+        );
+    }
+    if model.all_paragraphs().any(|p| p.num.is_some()) {
+        let _ = writeln!(
+            out,
+            "Listes : [puce] et [numéro 2.1] devant un paragraphe sont écrits par Word, qui les recompte lui-même ; ne jamais les taper dans le texte. Les mettre, les retirer ou changer de niveau : action format, avec paragraph et list."
         );
     }
     let _ = writeln!(out, "Notation : [+ajout+]#id, [-suppression-]#id, ⟦c#id⟧…⟦/c#id⟧ = passage commenté, {{citation <id> : …}} = citation Zotero vivante (la changer avec l'action cite et son id, jamais à la main), {{équation N : LaTeX}} = équation Word (objet OMML), la N-ième du paragraphe, écrite en LaTeX (la corriger avec l'action equation : paragraph, equation=N, latex) ; {{objet : …}} non retouchable ; {{image N : …}} et {{graphique Excel N : …}} = N-ième figure du paragraphe, à voir avec l'action images, à remplacer (replace_figure : paragraph, image=N, figure) ou effacer (delete_figure) ; {{zone de texte : …}} = texte d'un cadre posé sur la page (lignes séparées par /), non retouchable ici.\n");
@@ -567,7 +588,14 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
     if !model.changes.is_empty() {
         out.push_str("\nSuivis :\n");
         for c in &model.changes {
-            let _ = writeln!(out, "#{} {} {} {}{} « {} »", c.id, c.kind, c.author, c.date.get(..10).unwrap_or(""), c.paragraph.as_deref().map(|p| format!(" ({p})")).unwrap_or_default(), c.text);
+            // Des rangées de tableau ajoutées ou barrées d'un geste : une ligne pour toutes.
+            let rows = c.group.filter(|g| model.changes.iter().any(|x| x.id == *g && x.kind.starts_with("row-")));
+            if rows.is_some_and(|g| g != c.id) {
+                continue;
+            }
+            let with: Vec<String> = model.changes.iter().filter(|x| rows.is_some() && x.group == rows && x.id != c.id).map(|x| format!("#{}", x.id)).collect();
+            let with = if with.is_empty() { String::new() } else { format!(", d'un seul geste avec {}", with.join(" ")) };
+            let _ = writeln!(out, "#{} {} {} {}{} « {} »{with}", c.id, c.kind, c.author, c.date.get(..10).unwrap_or(""), c.paragraph.as_deref().map(|p| format!(" ({p})")).unwrap_or_default(), c.text);
         }
     }
     if !model.comments.is_empty() {

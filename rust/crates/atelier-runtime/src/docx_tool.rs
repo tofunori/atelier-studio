@@ -126,6 +126,16 @@ fn duplicate_of(path: &Path, d: &mut Docx, paragraph: Option<&str>, find: &str, 
     Ok(None)
 }
 
+/// Paragraphes à mettre en liste : `paragraph`, ou ceux de `from` à `to`.
+fn list_paragraphs(req: &Value, paragraph: Option<String>) -> Result<Vec<String>, String> {
+    const MOST: usize = 500;
+    match (paragraph, usize_arg(req, "from"), usize_arg(req, "to")) {
+        (Some(p), None, None) => Ok(vec![p]),
+        (None, Some(from), Some(to)) if from <= to && to - from < MOST => Ok((from..=to).map(|k| format!("p{k}")).collect()),
+        _ => Err(format!("format list : paragraph (p12), ou from et to (numéros du premier et du dernier paragraphe, {MOST} au plus)")),
+    }
+}
+
 /// Traduit l'appel de l'agent en retouche. Seules les retouches proposables
 /// sont exposées : jamais accepter, refuser, résoudre ni supprimer.
 fn op_of(action: &str, req: &Value) -> Result<Op, String> {
@@ -168,6 +178,7 @@ fn op_of(action: &str, req: &Value) -> Result<Op, String> {
         "join" => Op::Join { paragraph: paragraph.ok_or("paragraph manquant : le second des deux paragraphes à réunir (p8 pour réunir p7 et p8)")? },
         "insert_row" => Op::InsertRow { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")?, above: req.get("above").and_then(Value::as_bool).unwrap_or(false) },
         "delete_row" => Op::DeleteRow { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")? },
+        "delete_table" => Op::DeleteTable { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")? },
         "comment" => Op::Comment { paragraph, find: need("find")?, occurrence, text: need("text")? },
         // Ses propres commentaires seulement (contrôlé dans `run`) : corriger
         // plutôt qu'en poser un second au même endroit (Thierry, 2026-11-13).
@@ -180,10 +191,14 @@ fn op_of(action: &str, req: &Value) -> Result<Op, String> {
         "format" => {
             let has_para = req.get("style").is_some() || req.get("align").is_some();
             let has_run = ["bold", "italic", "underline", "strike", "superscript", "subscript", "font", "size", "highlight"].iter().any(|k| req.get(*k).is_some());
-            if has_para == has_run {
-                return Err("format : soit style/align (paragraphe entier, avec paragraph), soit bold/italic/… (passage find)".into());
+            let has_list = req.get("list").is_some();
+            if [has_para, has_run, has_list].iter().filter(|x| **x).count() != 1 {
+                return Err("format : une seule chose à la fois, style/align ou list (paragraphe entier, avec paragraph), ou bold/italic/… (passage find)".into());
             }
-            if has_para {
+            if has_list {
+                let set = serde_json::from_value(req["list"].clone()).map_err(|_| "list : bullet, number, off, in ou out")?;
+                Op::List { paragraphs: list_paragraphs(req, paragraph)?, set }
+            } else if has_para {
                 let props = serde_json::from_value(json!({"style": req.get("style"), "align": req.get("align")})).map_err(|e| e.to_string())?;
                 Op::FormatParagraph { paragraph: paragraph.ok_or("paragraph manquant")?, props }
             } else {
@@ -630,7 +645,7 @@ fn cite_action(project_root: &str, provider: &str, action: &str, req: &Value, pa
             let model = d.model()?;
             let before = model.all_paragraphs().find(|x| x.id == p).and_then(|x| x.text.chars().nth(at.wrapping_sub(1)));
             if before.is_some_and(|c| !c.is_whitespace() && !"([«“'\u{a0}".contains(c)) {
-                ops::apply(d, &Op::Insert { paragraph: p.clone(), at, with: " ".into() }, true, &sig)?;
+                ops::apply(d, &Op::Insert { paragraph: p.clone(), at, with: " ".into(), props: None }, true, &sig)?;
                 at += 1;
             }
             let mut r = ops::apply(d, &Op::InsertCitation { paragraph: p.clone(), at, items: items.clone() }, true, &sig)?;
@@ -895,6 +910,12 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let model = docx.model().map_err(|e| e.0)?;
         let text = ops::outline(&model, p, Some(p + 1), READ_MAX_CHARS);
         out["now"] = json!(text.lines().find(|l| l.starts_with(&format!("p{p} "))).unwrap_or(""));
+    } else if let (Some(_), Some(from), Some(to)) = (req.get("list"), usize_arg(req, "from"), usize_arg(req, "to")) {
+        // Une liste : le début de chaque paragraphe, avec son numéro.
+        let model = Docx::open(&path).and_then(|mut d| d.model()).map_err(|e| e.0)?;
+        let text = ops::outline(&model, from, Some(to + 1), READ_MAX_CHARS);
+        let heads: Vec<String> = text.lines().skip_while(|l| !l.starts_with(&format!("p{from} "))).take(to - from + 1).map(|l| l.chars().take(90).collect()).collect();
+        out["now"] = json!(heads);
     }
     out["note"] = json!(if action == "replace_figure" {
         "Figure remplacée en suivi, à la même place et à la même largeur, dans le même paragraphe (même style) : l'ancienne barrée, la nouvelle ajoutée juste après. Regarde-la avec images (paragraph) avant de le dire à l'utilisateur ; il accepte ou refuse."
@@ -1086,6 +1107,33 @@ mod tests {
     }
 
     #[test]
+    fn l_agent_met_une_liste_de_word_en_suivi() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        std::fs::create_dir_all(dir.path().join(".fig_thumbs")).unwrap();
+        std::fs::write(dir.path().join(".fig_thumbs/docx_prefs.json"), r#"{"author":"Thierry"}"#).unwrap();
+        let root = dir.path().to_str().unwrap();
+        let ask = |args: Value| {
+            let mut req = json!({"path": "article.docx"});
+            req.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+            run(root, "claude", "format", &req)
+        };
+        // Plusieurs paragraphes de suite : une seule liste, et son début relu.
+        let r = ask(json!({"list": "number", "from": 1, "to": 2})).unwrap();
+        assert_eq!((r["author"].as_str(), r["result"]["changed"].as_i64()), (Some("Thierry"), Some(2)), "{r}");
+        let now: Vec<&str> = r["now"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(now.len() == 2 && now[0].starts_with("p1 ") && now[0].contains("[numéro 1.]") && now[1].contains("[numéro 2.]"), "{now:?}");
+        // Un niveau de plus, par son seul paragraphe.
+        let r = ask(json!({"list": "in", "paragraph": "p2"})).unwrap();
+        assert!(r["now"].as_str().unwrap().contains("[numéro a., niveau 2]"), "{r}");
+        let text = run(root, "claude", "read", &json!({"path": "article.docx"})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(text.contains("Listes : [puce] et [numéro 2.1]"), "{text}");
+        for bad in [json!({"list": "number"}), json!({"list": "number", "from": 4, "to": 1}), json!({"list": "roman", "paragraph": "p1"}), json!({"list": "off", "paragraph": "p1", "align": "left"})] {
+            assert!(ask(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn le_bilan_des_commentaires_part_de_la_version_recue_meme_apres_accepter() {
         let dir = tempfile::tempdir().unwrap();
         let path = fixture(dir.path());
@@ -1098,7 +1146,7 @@ mod tests {
         // Thierry accepte une retouche de Christophe : elle disparaît du fichier...
         let origin = atelier_docx::history::Origin { source: "panneau", author: "Thierry", label: "accepter" };
         let sig = atelier_docx::Signature::now("Thierry");
-        atelier_docx::edit_file_as(&path, None, &origin, |d| ops::apply(d, &Op::Accept { id: 106 }, true, &sig)).unwrap();
+        atelier_docx::edit_file_as(&path, None, &origin, |d| ops::apply(d, &Op::Accept { id: 101 }, true, &sig)).unwrap();
         // ... mais le bilan part de la version reçue, gardée par l'historique.
         let out = run(root, "claude", "review_progress", &json!({"path": "article.docx"})).unwrap();
         let text = out["text"].as_str().unwrap();
@@ -1193,7 +1241,12 @@ mod tests {
         run(root, "claude", "delete_row", &json!({"path": "article.docx", "paragraph": cell})).unwrap();
         let m = Docx::open(&path).unwrap().model().unwrap();
         assert!(m.changes.iter().any(|c| c.kind == "row-ins" && c.author == "Thierry"));
-        assert!(m.changes.iter().any(|c| c.kind == "row-del" && c.author == "Thierry"));
+        let struck = |m: &atelier_docx::model::DocModel| m.changes.iter().filter(|c| c.kind == "row-del" && c.author == "Thierry").count();
+        let rows = struck(&m);
+        assert!(rows > 0);
+        run(root, "claude", "delete_table", &json!({"path": "article.docx", "paragraph": cell})).unwrap();
+        assert!(struck(&Docx::open(&path).unwrap().model().unwrap()) > rows);
+        assert!(run(root, "claude", "delete_table", &json!({"path": "article.docx", "paragraph": "p0"})).is_err());
 
         // Réunir deux paragraphes coupés par une marque de paragraphe, puis
         // couper un paragraphe : toujours en suivi signé.

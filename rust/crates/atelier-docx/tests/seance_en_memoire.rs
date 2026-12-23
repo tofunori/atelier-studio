@@ -80,6 +80,53 @@ fn les_retouches_se_confirment_sans_ecrire_puis_s_ecrivent_d_un_coup() {
 }
 
 #[test]
+fn annuler_et_retablir_dans_la_seance() {
+    let (_d, path) = temp_doc(&build("christophe"));
+    let mut s = Session::open(&path).unwrap();
+    let start = mem_text(&s);
+    let mut shown = full(&s);
+    let mut follow = |s: &Session, d: &Value, what: &str| {
+        shown = apply_delta(&shown, d).unwrap_or_else(|| panic!("{what} : delta inapplicable"));
+        assert_eq!(shown, full(s), "{what} : delta ≠ modèle complet");
+    };
+    let rev = s.revision().to_string();
+    let a = s.apply(Some(&rev), &json!({"op": "split", "paragraph": "p1", "at": 3}), true, &sig("Thierry")).unwrap();
+    follow(&s, &a.delta, "Entrée");
+    // Une note ajoute des styles : ils partent avec elle, et reviennent.
+    let b = s.apply(Some(&a.revision), &json!({"op": "insert_note", "paragraph": "p2", "at": 2, "text": "Une note."}), true, &sig("Thierry")).unwrap();
+    follow(&s, &b.delta, "note");
+    let done = mem_text(&s);
+
+    // Une révision que le panneau n'affiche plus : rien n'est annulé.
+    assert!(s.undo(&a.revision, false).unwrap_err().is_conflict());
+    let mut rev = s.revision().to_string();
+    for (redo, labels, text) in [(false, 2, &start), (true, 2, &done), (false, 2, &start)] {
+        for _ in 0..labels {
+            let (label, d) = s.undo(&rev, redo).unwrap();
+            assert!(!label.is_empty());
+            assert_eq!(d["base"], json!(rev));
+            follow(&s, &d, &label);
+            rev = s.revision().to_string();
+            assert_eq!(rev, revision_of(&std::fs::read(&path).unwrap()), "la séance tient ce que le fichier contient");
+            assert_eq!(disk_text(&path), mem_text(&s));
+        }
+        assert_eq!(&mem_text(&s), text);
+        let mut read = Docx::open(&path).unwrap();
+        assert_eq!(*s.styles(), json!(atelier_docx::format::styles(&mut read).unwrap()), "les styles du fichier");
+        assert!(s.undo(&rev, redo).is_err(), "plus rien dans ce sens");
+    }
+
+    // Une retouche de l'agent que le panneau n'a pas encore vue : ⌘Z ne
+    // l'annule pas, le panneau relit d'abord.
+    atelier_docx::edit_file_as(&path, Some(&rev), &Origin { source: "agent", author: "Claude", label: "retouche" }, |d| {
+        apply(d, &Op::Insert { paragraph: "p1".into(), at: 0, with: "Agent. ".into(), props: None }, true, &sig("Claude"))
+    }).unwrap();
+    assert!(s.undo(&rev, false).unwrap_err().is_conflict());
+    let (_, _) = s.undo(&s.revision().to_string(), false).unwrap();
+    assert_eq!(mem_text(&s), start);
+}
+
+#[test]
 fn le_journal_est_rejoue_apres_un_arret_brutal() {
     let (_d, path) = temp_doc(&build("christophe"));
     let rev0 = revision_of(&std::fs::read(&path).unwrap());
@@ -272,4 +319,134 @@ fn une_resolution_apres_une_longue_lecture_n_est_pas_perdue() {
     let m = Docx::open(&path).unwrap().model().unwrap();
     assert!(m.comments.iter().find(|c| c.id == 1).unwrap().done);
     assert!(m.paragraphs[1].text.starts_with("Névé "));
+}
+
+/// Un manuscrit de plusieurs sections : texte, figure et sa légende, passage
+/// suivi, passage commenté, le tout répété `n` fois.
+fn long_manuscript(n: usize) -> Vec<u8> {
+    let (_, data) = entries(&build("christophe")).into_iter().find(|(n, _)| n == "word/document.xml").unwrap();
+    let d = String::from_utf8(data).unwrap();
+    let i = d.find("<w:drawing").unwrap();
+    let a = d[..i].rfind("<w:r>").unwrap();
+    let drawing = &d[a..i + d[i..].find("</w:r>").unwrap() + 6];
+    let mut body = Vec::new();
+    for k in 0..n {
+        let id = 1000 + 2 * k;
+        body.push(format!("<w:p><w:r><w:t>Section {k} : la neige ancienne fond avant la neige fraîche.</w:t></w:r></w:p>"));
+        body.push(format!("<w:p>{drawing}</w:p>"));
+        body.push(format!("<w:p><w:pPr><w:pStyle w:val=\"Lgende\"/></w:pPr><w:r><w:t>Figure {k}. Albédo par zone.</w:t></w:r></w:p>"));
+        body.push(format!("<w:p><w:r><w:t xml:space=\"preserve\">Un ajout </w:t></w:r><w:ins w:id=\"{id}\" w:author=\"Marie Roy\" w:date=\"2026-10-19T15:00:00Z\"><w:r><w:t>suivi</w:t></w:r></w:ins><w:r><w:t>.</w:t></w:r></w:p>"));
+    }
+    with_body(&body).to_bytes().unwrap()
+}
+
+/// Thierry, 2026-12-22 : des centaines de pages, et chaque geste reste
+/// immédiat. Une Entrée au début décale le rang de tout ce qui suit (légende
+/// des figures, suivis, commentaires) : le delta dit le décalage, il ne
+/// renvoie pas le document.
+#[test]
+fn une_entree_au_debut_ne_renvoie_pas_tout_le_document() {
+    let (_d, path) = temp_doc(&long_manuscript(200));
+    let mut s = Session::open(&path).unwrap();
+    let mut shown = full(&s);
+    let whole = serde_json::to_vec(&shown).unwrap().len();
+    let gestures = [
+        json!({"op": "comment_range", "paragraph": "p400", "start": 0, "end": 7, "text": "Laquelle ?"}),
+        json!({"op": "comment_range", "paragraph": "p0", "start": 0, "end": 7, "text": "Pourquoi ?"}),
+        json!({"op": "split", "paragraph": "p0", "at": 10}),
+        json!({"op": "insert_paragraph", "after": "p1", "text": "Une ligne de plus."}),
+        // Entre une figure et sa légende : la légende n'est plus sa voisine.
+        json!({"op": "split", "paragraph": "p4", "at": 0}),
+        json!({"op": "join", "paragraph": "p4"}),
+        json!({"op": "join", "paragraph": "p1"}),
+        // Un geste sur tout le document peut le renvoyer, pourvu qu'il soit juste.
+        json!({"op": "reject_all", "author": "Thierry"}),
+    ];
+    for g in gestures {
+        let rev = s.revision().to_string();
+        let a = s.apply(Some(&rev), &g, true, &sig("Thierry")).unwrap_or_else(|e| panic!("{g} : {e}"));
+        let next = apply_delta(&shown, &a.delta).unwrap_or_else(|| panic!("{g} : delta inapplicable"));
+        assert_eq!(next, full(&s), "{g} : delta ≠ modèle complet");
+        let sent = serde_json::to_vec(&a.delta).unwrap().len();
+        assert!(sent < 2_000 || g["op"] == "reject_all", "{g} : {sent} octets renvoyés sur {whole}");
+        shown = next;
+    }
+}
+
+/// Un tableau de moins au début change le rang de tous les tableaux suivants,
+/// que porte chacune de leurs cellules : seul le décalage voyage.
+#[test]
+fn un_tableau_de_moins_au_debut_ne_renvoie_pas_les_suivants() {
+    let para = |text: String| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let row = |k: usize| format!("<w:tr><w:tc><w:tcPr/>{}</w:tc><w:tc><w:tcPr/>{}</w:tc></w:tr>", para(format!("Bande {k}")), para("0,42".into()));
+    let mut body = Vec::new();
+    for k in 0..100 {
+        body.push(para(format!("Bassin {k}, albédo moyen de la fin de l'été.")));
+        body.push(format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>{}{}</w:tbl>", row(1), row(2)));
+    }
+    body.push(para("Fin.".into()));
+    let (_d, path) = temp_doc(&with_body(&body).to_bytes().unwrap());
+    let mut s = Session::open(&path).unwrap();
+    let mut shown = full(&s);
+    let whole = serde_json::to_vec(&shown).unwrap().len();
+    let table = |m: &Value| m["paragraphs"].as_array().unwrap().iter().rev().find_map(|p| p["cell"][0].as_u64());
+    assert_eq!(table(&shown), Some(99));
+    for (g, tracked, last) in [
+        (json!({"op": "delete_table", "paragraph": "p1"}), true, 99),
+        (json!({"op": "delete_table", "paragraph": "p6"}), false, 98),
+        (json!({"op": "delete_range", "paragraph": "p5", "start": 3, "to": "p11", "end": 0, "with": ""}), false, 97),
+        (json!({"op": "accept_all", "author": null}), true, 96),
+    ] {
+        let rev = s.revision().to_string();
+        let a = s.apply(Some(&rev), &g, tracked, &sig("Thierry")).unwrap_or_else(|e| panic!("{g} : {e}"));
+        let next = apply_delta(&shown, &a.delta).unwrap_or_else(|| panic!("{g} : delta inapplicable"));
+        assert_eq!(next, full(&s), "{g} : delta ≠ modèle complet");
+        assert_eq!(table(&next), Some(last), "{g}");
+        let sent = serde_json::to_vec(&a.delta).unwrap().len();
+        assert!(sent < 5_000, "{g} : {sent} octets renvoyés sur {whole}");
+        println!("{g} : {sent} octets sur {whole}");
+        shown = next;
+    }
+}
+
+/// Titres numérotés : un titre de plus au début change le numéro de tous les
+/// suivants, jusqu'au bout du document. Seuls les numéros voyagent.
+#[test]
+fn un_titre_de_plus_au_debut_ne_renvoie_que_les_numeros() {
+    let ns = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let level = |k: usize, text: &str| format!(r#"<w:lvl w:ilvl="{k}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Titre{n}"/><w:lvlText w:val="{text}"/><w:lvlJc w:val="left"/></w:lvl>"#, n = k + 1);
+    let numbering = format!(r#"<w:numbering {ns}><w:abstractNum w:abstractNumId="0">{}{}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#, level(0, "%1"), level(1, "%1.%2"));
+    let style = |k: usize| format!(r#"<w:style w:type="paragraph" w:styleId="Titre{k}"><w:name w:val="heading {k}"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:ilvl w:val="{}"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="{}"/></w:pPr></w:style>"#, k - 1, k - 1);
+    let styles = format!(r#"<w:styles {ns}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>{}{}</w:styles>"#, style(1), style(2));
+    let head = |k: usize, text: String| format!(r#"<w:p><w:pPr><w:pStyle w:val="Titre{k}"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#);
+    let mut body = Vec::new();
+    for k in 0..100 {
+        body.push(head(1, format!("Bassin {k}")));
+        body.push(head(2, "Relevés".into()));
+        body.push("<w:p><w:r><w:t>La neige ancienne fond avant la neige fraîche, et la glace qui paraît dessous fond plus vite encore.</w:t></w:r></w:p>".to_string());
+    }
+    let doc = with_body_and(&body, &[("word/numbering.xml", &numbering), ("word/styles.xml", &styles)]);
+    let (_d, path) = temp_doc(&doc.to_bytes().unwrap());
+    let mut s = Session::open(&path).unwrap();
+    let mut shown = full(&s);
+    let label = |m: &Value, k: usize| m["paragraphs"][k]["num"]["label"].as_str().map(str::to_string);
+    assert_eq!(label(&shown, 298).as_deref(), Some("100.1"));
+    let whole = serde_json::to_vec(&shown).unwrap().len();
+    for (g, last) in [
+        (json!({"op": "format_paragraph", "paragraph": "p2", "props": {"style": "Titre1"}}), "101.1"),
+        (json!({"op": "split", "paragraph": "p0", "at": 3}), "102.1"),
+        (json!({"op": "list", "paragraphs": ["p0"], "set": "off"}), "101.1"),
+        (json!({"op": "accept_all", "author": null}), "101.1"),
+        (json!({"op": "replace_range", "paragraph": "p5", "start": 0, "end": 3, "with": "Un"}), "101.1"),
+    ] {
+        let rev = s.revision().to_string();
+        let a = s.apply(Some(&rev), &g, true, &sig("Thierry")).unwrap_or_else(|e| panic!("{g} : {e}"));
+        let next = apply_delta(&shown, &a.delta).unwrap_or_else(|| panic!("{g} : delta inapplicable"));
+        assert_eq!(next, full(&s), "{g} : delta ≠ modèle complet");
+        let n = next["paragraphs"].as_array().unwrap().len();
+        assert_eq!(label(&next, n - 2).as_deref(), Some(last), "{g}");
+        let sent = serde_json::to_vec(&a.delta).unwrap().len();
+        assert!(sent < 8_000 && sent * 12 < whole, "{g} : {sent} octets renvoyés sur {whole}");
+        shown = next;
+    }
 }

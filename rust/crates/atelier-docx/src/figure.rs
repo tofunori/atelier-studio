@@ -271,7 +271,7 @@ fn splice_within(src: &str, range: Range<usize>, edits: Vec<(Range<usize>, Strin
 
 /// Run effacé en suivi : son texte devient `w:delText` (celui d'une zone
 /// de texte posée sur la figure, dans le dessin, reste tel quel).
-fn deleted_run(src: &str, r: Node) -> String {
+pub(crate) fn deleted_run(src: &str, r: Node) -> String {
     let mut out = open_tag(src, r);
     for c in r.children() {
         let text = &src[c.range()];
@@ -594,23 +594,24 @@ fn group_of(model: &crate::model::DocModel, id: u32) -> Option<(Vec<u32>, Vec<us
     (!old.is_empty() && !new.is_empty()).then_some((ids, old, new))
 }
 
+/// Le suivi `node` peut-il être d'une figure déplacée ? Contrôle rapide,
+/// avant de lire tout le modèle : il est dans un paragraphe à marque suivie,
+/// près d'un dessin.
+pub(crate) fn near_drawing(node: Node) -> bool {
+    let Some(p) = node.ancestors().find(|a| is_w(*a, "p")) else { return false };
+    let marked = |q: &Node| is_w(*q, "p") && mark_rev(*q).is_some();
+    let drawn = |q: Node| q.descendants().any(|n| is_w(n, "drawing") || is_w(n, "pict") || is_w(n, "object"));
+    marked(&p)
+        && (drawn(p)
+            || p.next_siblings().skip(1).filter(|n| n.is_element()).take_while(marked).any(drawn)
+            || p.prev_siblings().skip(1).filter(|n| n.is_element()).take_while(marked).any(drawn))
+}
+
 /// Accepte ou refuse d'un bloc la figure déplacée dont le suivi `id` fait
 /// partie ; `None` si `id` n'est pas d'un tel geste. Refusée, la copie
 /// neuve (avec ses signets et ses commentaires) reprend l'ancienne place.
 pub(crate) fn settle(docx: &mut Docx, id: u32, decision: Decision) -> Result<Option<Vec<u32>>> {
-    // Contrôle rapide avant de lire tout le modèle : le suivi est dans un
-    // paragraphe à marque suivie, près d'un dessin.
     let Some(src) = docx.part(DOCUMENT)? else { return Ok(None) };
-    {
-        let doc = xml::parse(&src)?;
-        let Some(node) = doc.descendants().find(|n| n.is_element() && id_of(*n) == Some(id) && change_kind(*n).is_some()) else { return Ok(None) };
-        let Some(p) = node.ancestors().find(|a| is_w(*a, "p")) else { return Ok(None) };
-        let marked = |q: &Node| is_w(*q, "p") && mark_rev(*q).is_some();
-        let drawn = |q: Node| q.descendants().any(|n| is_w(n, "drawing") || is_w(n, "pict") || is_w(n, "object"));
-        if !marked(&p) || !(drawn(p) || p.next_siblings().skip(1).filter(|n| n.is_element()).take_while(marked).any(drawn) || p.prev_siblings().skip(1).filter(|n| n.is_element()).take_while(marked).any(drawn)) {
-            return Ok(None);
-        }
-    }
     let model = docx.model()?;
     let Some((ids, old, new)) = group_of(&model, id) else { return Ok(None) };
     if !settle_block(docx, &src, &ids, &old, &new, decision)? {
@@ -676,7 +677,7 @@ pub(crate) fn settle_all(docx: &mut Docx, decision: Decision, author: Option<&st
             break;
         }
         let model = docx.model()?;
-        let next = model.changes.iter().find(|c| c.group == Some(c.id) && !tried.contains(&c.id) && author.is_none_or(|a| c.author == a));
+        let next = model.changes.iter().find(|c| c.group == Some(c.id) && !c.kind.starts_with("row-") && !tried.contains(&c.id) && author.is_none_or(|a| c.author == a));
         let Some(lead) = next.map(|c| c.id) else { break };
         tried.insert(lead);
         if let Some((ids, old, new)) = group_of(&model, lead)
