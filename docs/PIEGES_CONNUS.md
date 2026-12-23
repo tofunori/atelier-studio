@@ -681,6 +681,39 @@ Verrouillé, pour le clavier et les accents, par `gallery/tests/e2e/docx_attente
 et `docx_barre.spec.ts`, dans les deux moteurs ; pour ⇧Tab, par
 `gallery/tests/unit/studio_runtime.test.mts`.
 
+## 26. Une image que le texte contourne décide de la coupe des pages, et la coupe décide d'où est l'image
+
+Vécu en ajoutant l'habillage au Word (`docx_wrap.ts`, `docx_nest.ts`, `docx_studio.ts`).
+Règles relevées dans LibreOffice sur des documents d'essai, pas vérifiées dans Word.
+
+- **La page ne dépend que du document, jamais du chemin des gestes.** Le texte se coupe
+  d'abord sans ses images ; la feuille de chacune se cherche ensuite à partir de rien
+  (`restless`). Repartir du dernier résultat laissait deux pages différentes pour le
+  même document, selon l'ordre des retouches.
+- **Une image reste sur la feuille de la ligne qui porte son ancre**, sans sortir du
+  papier. Si elle pousse son paragraphe hors de la page, il part en entier avec elle,
+  et son titre aussi (`sent`). Celle du paragraphe suivant qui remonte en tête de feuille
+  garde sa place (`air`) : sans cette règle, les deux coupes alternaient sans fin.
+- **Un morceau qui porte une image habillée perd ses sauts de page pendant qu'on le
+  mesure** (`isBare`). Éveillé, il ne se mesure que dans une passe : sinon le saut
+  disparaît de l'écran. Endormi, sa feuille se cherche sur une coupe que la page ne voit
+  pas (`hunt`, `unseen`).
+- **Un morceau ne se coupe jamais entre une image et les lignes qu'elle touche** (`pack`,
+  `halve`). Une image collée à la frontière de deux morceaux figeait l'ouverture d'un
+  document de 200 pages.
+- **La dernière ligne d'une feuille est aussi haute que le saut** (`.d-strut`) : tout ce
+  qu'on réserve entre elle et la feuille suivante la pousse ou la rétrécit.
+- **Un élément vide qui a une hauteur arrête le curseur**, dans les deux moteurs : la cale
+  qui écarte une ligne (`.d-pad`) a une hauteur nulle et pousse avec sa marge.
+- **À deux zooms, une ligne peut se replier ailleurs** (arrondi au sous-pixel) : ne comparer
+  deux dessins qu'au même zoom.
+- **Un geste qui montre l'objet avant de l'écrire** (grille d'un tableau, image tenue,
+  équation ouverte) passe par `sketch` : la page suit toujours `model`, et une seule
+  opération part à la fin.
+
+Verrouillé par `docx_habillage.spec.ts` (dont soixante pages pleines d'images, et des
+gestes au hasard comparés à une page neuve), `docx_wrap.test.mts` et `docx_pages.test.mts`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 
