@@ -126,13 +126,30 @@ fn duplicate_of(path: &Path, d: &mut Docx, paragraph: Option<&str>, find: &str, 
     Ok(None)
 }
 
-/// Paragraphes à mettre en liste : `paragraph`, ou ceux de `from` à `to`.
-fn list_paragraphs(req: &Value, paragraph: Option<String>) -> Result<Vec<String>, String> {
+/// Réglages d'un paragraphe entier : leur nom pour l'agent et pour le moteur.
+const PARA_KEYS: [(&str, &str); 8] = [
+    ("style", "style"), ("align", "align"), ("indent_left", "left"), ("indent_right", "right"), ("first_line", "first"),
+    ("space_before", "before"), ("space_after", "after"), ("line_spacing", "line"),
+];
+/// Mise en forme d'un passage : de même.
+const RUN_KEYS: [(&str, &str); 11] = [
+    ("bold", "b"), ("italic", "i"), ("underline", "u"), ("strike", "strike"), ("superscript", "sup"), ("subscript", "sub"),
+    ("font", "font"), ("size", "size"), ("highlight", "highlight"), ("color", "color"), ("clear", "plain"),
+];
+
+/// Les réglages de `keys` que l'appel donne ; rien s'il n'en donne aucun.
+fn props_of(req: &Value, keys: &[(&str, &str)]) -> Option<Value> {
+    let given: serde_json::Map<String, Value> = keys.iter().filter_map(|(k, engine)| Some((engine.to_string(), req.get(*k).filter(|v| !v.is_null())?.clone()))).collect();
+    (!given.is_empty()).then_some(Value::Object(given))
+}
+
+/// Paragraphes à mettre en forme : `paragraph`, ou ceux de `from` à `to`.
+fn whole_paragraphs(req: &Value, paragraph: Option<String>) -> Result<Vec<String>, String> {
     const MOST: usize = 500;
     match (paragraph, usize_arg(req, "from"), usize_arg(req, "to")) {
         (Some(p), None, None) => Ok(vec![p]),
         (None, Some(from), Some(to)) if from <= to && to - from < MOST => Ok((from..=to).map(|k| format!("p{k}")).collect()),
-        _ => Err(format!("format list : paragraph (p12), ou from et to (numéros du premier et du dernier paragraphe, {MOST} au plus)")),
+        _ => Err(format!("format d'un paragraphe entier : paragraph (p12), ou from et to (numéros du premier et du dernier paragraphe, {MOST} au plus)")),
     }
 }
 
@@ -188,29 +205,34 @@ fn op_of(action: &str, req: &Value) -> Result<Op, String> {
             parent: req.get("comment").and_then(Value::as_u64).ok_or("comment manquant : numéro du commentaire (c3 → 3)")? as u32,
             text: need("text")?,
         },
-        "format" => {
-            let has_para = req.get("style").is_some() || req.get("align").is_some();
-            let has_run = ["bold", "italic", "underline", "strike", "superscript", "subscript", "font", "size", "highlight"].iter().any(|k| req.get(*k).is_some());
-            let has_list = req.get("list").is_some();
-            if [has_para, has_run, has_list].iter().filter(|x| **x).count() != 1 {
-                return Err("format : une seule chose à la fois, style/align ou list (paragraphe entier, avec paragraph), ou bold/italic/… (passage find)".into());
+        "format" => match (props_of(req, &PARA_KEYS), props_of(req, &RUN_KEYS), req.get("list")) {
+            (None, None, Some(list)) => {
+                // Seul, un paragraphe vaut pour toute sa liste, comme le curseur.
+                let all = paragraph.is_some();
+                let paragraphs = whole_paragraphs(req, paragraph)?;
+                match serde_json::from_value(list.clone()) {
+                    Ok(set) => Op::List { paragraphs, set },
+                    Err(_) => {
+                        let format = serde_json::from_value(list.clone()).map_err(|_| "list : bullet, number, off, in, out, restart, continue, ou un format (decimal, letter, roman, disc, circle, square, dash, outline, legal, mixed)")?;
+                        Op::ListFormat { paragraphs, format, all }
+                    }
+                }
             }
-            if has_list {
-                let set = serde_json::from_value(req["list"].clone()).map_err(|_| "list : bullet, number, off, in ou out")?;
-                Op::List { paragraphs: list_paragraphs(req, paragraph)?, set }
-            } else if has_para {
-                let props = serde_json::from_value(json!({"style": req.get("style"), "align": req.get("align")})).map_err(|e| e.to_string())?;
-                Op::FormatParagraph { paragraph: paragraph.ok_or("paragraph manquant")?, props }
-            } else {
-                let props = serde_json::from_value(json!({
-                    "b": req.get("bold"), "i": req.get("italic"), "u": req.get("underline"), "strike": req.get("strike"),
-                    "sup": req.get("superscript"), "sub": req.get("subscript"), "font": req.get("font"), "size": req.get("size"),
-                    "highlight": req.get("highlight"),
-                }))
-                .map_err(|e| e.to_string())?;
-                Op::FormatText { paragraph, find: need("find")?, occurrence, props }
+            (Some(props), None, None) => {
+                let props: atelier_docx::format::ParaProps = serde_json::from_value(props).map_err(|e| e.to_string())?;
+                let mut ops: Vec<Op> = whole_paragraphs(req, paragraph)?.into_iter().map(|paragraph| Op::FormatParagraph { paragraph, props: props.clone() }).collect();
+                if ops.len() == 1 { ops.remove(0) } else { Op::Batch { ops } }
             }
-        }
+            (None, Some(props), None) => Op::FormatText { paragraph, find: need("find")?, occurrence, props: serde_json::from_value(props).map_err(|e| e.to_string())? },
+            _ => return Err("format : une seule chose à la fois, un réglage de paragraphe entier (style, align, indent_left… avec paragraph, ou from et to), une liste (list) ou un passage (find, avec bold, color…)".into()),
+        },
+        "link" => Op::LinkText {
+            paragraph,
+            find: need("find")?,
+            occurrence,
+            url: req.get("url").and_then(Value::as_str).ok_or("url manquant : l'adresse du lien (un site, un DOI, un courriel), ou \"\" pour le retirer")?.to_string(),
+            text: str_arg(req, "text").map(str::to_string),
+        },
         _ => return Err(format!("action inconnue : {action}")),
     })
 }
@@ -900,6 +922,8 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
     if result.get("already").is_some() {
         return Ok(json!({"ok": true, "result": result, "note": "Ce commentaire est déjà dans le document : rien n'a été ajouté."}));
     }
+    // Plusieurs paragraphes d'un geste : combien, pas un résultat vide chacun.
+    let result = result.get("results").and_then(Value::as_array).map(|all| json!({"changed": all.len()})).unwrap_or(result);
     // Suivis et commentaires : Atelier se souvient qu'ils viennent de l'agent.
     remember(&path, &sig, provider)?;
     // Le paragraphe touché, relu tel qu'il est maintenant sur le disque.
@@ -910,8 +934,8 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let model = docx.model().map_err(|e| e.0)?;
         let text = ops::outline(&model, p, Some(p + 1), READ_MAX_CHARS);
         out["now"] = json!(text.lines().find(|l| l.starts_with(&format!("p{p} "))).unwrap_or(""));
-    } else if let (Some(_), Some(from), Some(to)) = (req.get("list"), usize_arg(req, "from"), usize_arg(req, "to")) {
-        // Une liste : le début de chaque paragraphe, avec son numéro.
+    } else if let ("format", Some(from), Some(to)) = (action, usize_arg(req, "from"), usize_arg(req, "to")) {
+        // Le début de chaque paragraphe, avec son style et son numéro.
         let model = Docx::open(&path).and_then(|mut d| d.model()).map_err(|e| e.0)?;
         let text = ops::outline(&model, from, Some(to + 1), READ_MAX_CHARS);
         let heads: Vec<String> = text.lines().skip_while(|l| !l.starts_with(&format!("p{from} "))).take(to - from + 1).map(|l| l.chars().take(90).collect()).collect();
@@ -927,6 +951,8 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         "Figure déplacée en suivi avec sa légende : ancienne place barrée, nouvelle ajoutée (`now` = son nouveau paragraphe). L'utilisateur accepte ou refuse le déplacement d'un seul geste ; les numéros de figure se recalculent dans Word."
     } else if action == "edit_comment" {
         "Commentaire de l'utilisateur corrigé dans le .docx, toujours à son nom : dis-lui en une phrase ce que tu as changé."
+    } else if action == "link" {
+        "C'est fait dans le document, sans suivi : Word ne suit pas un lien (seul un texte changé avec lui est proposé en suivi). Dis-le à l'utilisateur en une phrase."
     } else if action == "withdraw_comment" {
         "Bulle retirée du .docx, c'est fait (rien à valider) : dis-le à l'utilisateur en une phrase."
     } else {
@@ -1128,9 +1154,53 @@ mod tests {
         assert!(r["now"].as_str().unwrap().contains("[numéro a., niveau 2]"), "{r}");
         let text = run(root, "claude", "read", &json!({"path": "article.docx"})).unwrap()["text"].as_str().unwrap().to_string();
         assert!(text.contains("Listes : [puce] et [numéro 2.1]"), "{text}");
-        for bad in [json!({"list": "number"}), json!({"list": "number", "from": 4, "to": 1}), json!({"list": "roman", "paragraph": "p1"}), json!({"list": "off", "paragraph": "p1", "align": "left"})] {
+        // Un format : toute la liste du paragraphe, à son niveau.
+        let r = ask(json!({"list": "roman", "paragraph": "p1"})).unwrap();
+        assert!(r["now"].as_str().unwrap().contains("[numéro i.]"), "{r}");
+        assert!(ask(json!({"list": "restart", "paragraph": "p1"})).is_ok());
+        for bad in [json!({"list": "number"}), json!({"list": "number", "from": 4, "to": 1}), json!({"list": "gras", "paragraph": "p1"}), json!({"list": "off", "paragraph": "p1", "align": "left"})] {
             assert!(ask(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn l_agent_regle_des_paragraphes_une_couleur_et_un_lien() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture(dir.path());
+        std::fs::create_dir_all(dir.path().join(".fig_thumbs")).unwrap();
+        std::fs::write(dir.path().join(".fig_thumbs/docx_prefs.json"), r#"{"author":"Thierry"}"#).unwrap();
+        let root = dir.path().to_str().unwrap();
+        let ask = |action: &str, args: Value| {
+            let mut req = json!({"path": "article.docx"});
+            req.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+            run(root, "claude", action, &req)
+        };
+        let model = || Docx::open(&path).unwrap().model().unwrap();
+        // Plusieurs paragraphes d'un geste, en suivi.
+        let r = ask("format", json!({"from": 1, "to": 2, "align": "both", "indent_left": 36, "first_line": -18, "space_after": 6, "line_spacing": 1.5})).unwrap();
+        assert_eq!((r["result"].clone(), r["now"].as_array().unwrap().len()), (json!({"changed": 2}), 2), "{r}");
+        for p in &model().paragraphs[1..=2] {
+            assert!(p.mark_change.is_none() && p.align.as_deref() == Some("both"), "{p:?}");
+        }
+        assert_eq!(model().changes.iter().filter(|c| c.kind == "format" && c.author == "Thierry").count(), 2);
+        // Une couleur sur un passage, puis plus rien.
+        let word = model().paragraphs[2].text.split_whitespace().find(|w| w.chars().all(char::is_alphabetic) && w.len() > 3).unwrap().to_string();
+        let color = |c: Option<&str>| model().paragraphs[2].segments.iter().any(|s| s.text.contains(&word) && s.color.as_deref() == c);
+        ask("format", json!({"paragraph": "p2", "find": word, "occurrence": 1, "color": "B3261E"})).unwrap();
+        assert!(color(Some("B3261E")));
+        ask("format", json!({"paragraph": "p2", "find": word, "occurrence": 1, "clear": true})).unwrap();
+        assert!(color(None));
+        // Un lien, relu avec son adresse ; retiré, plus rien.
+        let r = ask("link", json!({"paragraph": "p2", "find": word, "occurrence": 1, "url": "10.5194/tc-14-1-2020"})).unwrap();
+        assert!(r["now"].as_str().unwrap().contains(&format!("{word}{{lien : https://doi.org/10.5194/tc-14-1-2020}}")), "{r}");
+        assert!(r["note"].as_str().unwrap().contains("sans suivi"));
+        let r = ask("link", json!({"paragraph": "p2", "find": word, "occurrence": 1, "url": ""})).unwrap();
+        assert!(!r["now"].as_str().unwrap().contains("lien :"), "{r}");
+        for bad in [json!({"find": word, "paragraph": "p2", "occurrence": 1}), json!({"url": "exemple.ca"}), json!({"find": word, "paragraph": "p2", "occurrence": 1, "url": "file:///etc/hosts"})] {
+            assert!(ask("link", bad.clone()).is_err(), "{bad}");
+        }
+        assert!(ask("format", json!({"paragraph": "p2", "find": word, "color": "rouge"})).is_err());
+        assert!(ask("format", json!({"paragraph": "p2", "find": word, "bold": true, "align": "left"})).is_err());
     }
 
     #[test]

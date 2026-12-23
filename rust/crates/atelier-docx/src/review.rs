@@ -532,7 +532,9 @@ fn reject_format(src: &str, change: Node) -> Result<Vec<(Range<usize>, String)>>
     let new_inner = match name {
         "rPrChange" => format!("{}{old_inner}", keep(&["ins", "del", "moveFrom", "moveTo"])),
         "pPrChange" => format!("{old_inner}{}", keep(&["rPr", "sectPr"])),
-        _ => return err("cette mise en forme se traite dans Word (tableau ou section)"),
+        // Les en-têtes d'une section ne sont pas suivis.
+        "sectPrChange" => format!("{}{old_inner}", keep(&["headerReference", "footerReference"])),
+        _ => return err("cette mise en forme se traite dans Word (tableau)"),
     };
     Ok(vec![(parent_inner, new_inner)])
 }

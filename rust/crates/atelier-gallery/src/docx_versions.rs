@@ -295,7 +295,7 @@ pub async fn restore(State(state): State<AppState>, headers: HeaderMap, Json(bod
         let s = docx::session_or_one(&path).map_err(refused)?;
         let mut g = docx::lock_session(&s);
         let (label, mut delta) = g.restore(&body.revision, (&body.rev, &body.at), &author).map_err(refused)?;
-        docx::dress_delta(&mut delta, &path);
+        docx::dress_delta(&mut delta, &g);
         Ok(json!({"ok": true, "revision": g.revision(), "label": label, "delta": delta}))
     };
     answer(tokio::task::spawn_blocking(job).await)

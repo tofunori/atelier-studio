@@ -30,9 +30,10 @@
   <div class="pane side-scroll" id="pane" role="tabpanel" aria-labelledby="tabPlan"></div>
 </aside>
 <div class="col">
-<div class="bar" id="fmtbar" role="toolbar" aria-label="Écrire et réviser"></div>
-<div class="bar ver-bar" id="verbar" role="toolbar" aria-label="Version ouverte" hidden></div>
+<div id="fmtbar" role="toolbar" aria-label="Écrire et réviser"></div>
+<div class="ver-bar" id="verbar" role="toolbar" aria-label="Version ouverte" hidden></div>
 <div class="notice" id="notice" role="status"></div>
+<div id="ruler" aria-hidden="true"></div>
 <div class="main">
   <div id="scroll" class="side-scroll">
     <div id="sheets" aria-hidden="true"></div>
@@ -70,6 +71,7 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="/.fig_thumbs/docx_model.js"></script>
 <script src="/.fig_thumbs/docx_pages.js"></script>
+<script src="/.fig_thumbs/docx_ruler.js"></script>
 <script src="/.fig_thumbs/docx_versions.js"></script>
 <script src="/.fig_thumbs/docx_studio.js"></script>
 </body>

@@ -336,6 +336,54 @@ fn une_mise_en_forme_se_signale_sans_toucher_au_texte() {
     assert_eq!(m.changes.iter().map(|c| c.group).collect::<Vec<_>>(), [Some(1), Some(1)]);
 }
 
+/// Tout ce que la barre sait faire se voit : une couleur, un gras posé ou
+/// retiré, un lien, un format de liste. Redire l'ordinaire ne se voit pas.
+#[test]
+fn une_couleur_un_gras_un_lien_et_un_format_de_liste_se_signalent() {
+    let text = "Le texte qui suit.";
+    let look = |old: &str, new: &str| {
+        let run = |rpr: &str| format!(r#"<w:p><w:r><w:t xml:space="preserve">Le texte </w:t></w:r><w:r><w:rPr>{rpr}</w:rPr><w:t>qui suit.</w:t></w:r></w:p>"#);
+        let m = between(&[run(old)], &[run(new)]);
+        assert_eq!(body(&m), text, "{old} → {new}");
+        kinds(&m).iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    for (old, new) in [("", r#"<w:color w:val="B3261E"/>"#), (r#"<w:color w:val="B3261E"/>"#, r#"<w:color w:val="1F6F43"/>"#), ("", "<w:b/>"), ("<w:i/>", "")] {
+        assert_eq!(look(old, new), ["format"], "{old} → {new}");
+    }
+    for (old, new) in [("", r#"<w:color w:val="auto"/>"#), (r#"<w:b w:val="0"/>"#, "")] {
+        assert!(look(old, new).is_empty(), "{old} → {new}");
+    }
+
+    let edit = |old: &Docx, ops: Value| {
+        let mut new = reopen(old);
+        for o in ops.as_array().unwrap() {
+            apply(&mut new, &serde_json::from_value::<Op>(o.clone()).unwrap(), false, &sig("Thierry")).unwrap();
+        }
+        reopen(&new)
+    };
+    let seen = |old: &Docx, new: &Docx| compared(&mut reopen(old), &mut reopen(new));
+    // Un lien n'écrit rien dans le texte ; le poser, le changer et le retirer se voient.
+    let plain = doc(&[p(text)]);
+    let link = |url: &str| json!([{"op": "link", "paragraph": "p0", "start": 9, "end": 17, "url": url}]);
+    let one = edit(&plain, link("https://example.org/un"));
+    let two = edit(&one, link("https://example.org/deux"));
+    for (old, new) in [(&plain, &one), (&one, &two), (&two, &plain)] {
+        let m = seen(old, new);
+        assert_eq!((body(&m).as_str(), kinds(&m)), (text, vec!["format"]));
+    }
+    // Des numéros aux lettres : chaque élément de la liste, d'un seul geste.
+    let items = doc(&["Un.", "Deux.", "Trois."].map(p));
+    let numbers = edit(&items, json!([{"op": "list", "paragraphs": ["p0", "p1", "p2"], "set": "number"}]));
+    let letters = edit(&numbers, json!([{"op": "list_format", "paragraphs": ["p0"], "format": "letter", "all": true}]));
+    let m = seen(&numbers, &letters);
+    assert_eq!(body(&m), "Un.\nDeux.\nTrois.");
+    assert_eq!(kinds(&m), ["format"; 3]);
+    assert!(m.changes[0].group.is_some() && m.changes.iter().all(|c| c.group == m.changes[0].group));
+    // Un élément de moins : les autres changent de numéro, pas d'allure.
+    let m = seen(&numbers, &edit(&numbers, json!([{"op": "delete_range", "paragraph": "p0", "start": 0, "to": "p1", "end": 0}])));
+    assert_eq!(kinds(&m), ["del"], "{}", show(&m));
+}
+
 // ------------------------------------------------------------------ au hasard
 
 struct Rng(u64);

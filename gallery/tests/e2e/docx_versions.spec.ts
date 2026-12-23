@@ -225,6 +225,9 @@ test('docx: une version prend la place du document, puis le document revient là
   await expect(titles(page)).toHaveText(['Maintenant', 'Toi', 'Claude', 'Reçue de Marie Roy']);
   expect(await drift(page, m, () => look(page, CLAUDE)), `regarder : ${m.text}`).toBeLessThan(STILL);
   await expect(page.locator('#fmtbar')).toBeHidden();
+  // La règle dit la page de cette version, sans les retraits du paragraphe où l'on écrivait.
+  await expect(page.locator('#ruler .rl-band')).toBeVisible();
+  await expect(page.locator('#ruler .rl-h').first()).toBeHidden();
   await expect(page.locator('#verbar .qui')).toHaveText('Claude, 3 retouches');
   await expect(page.locator('#ftSave')).toHaveText('Lecture seule');
 
@@ -250,6 +253,8 @@ test('docx: une version prend la place du document, puis le document revient là
   await calm(page);
   expect(await away(page, m), `revenir : ${m.text}`).toBeLessThan(STILL);
   expect(await caretAt(page)).toBe(caret);
+  await expect(page.locator('#ruler .rl-h').first()).toBeVisible();
+  await expect(page.locator('#btnInk')).toBeEnabled();
   await page.keyboard.type('Ici ');
   await expect.poll(async () => (await doc.text())[m.idx]).toContain('Ici ');
   // Ce qui vient de s'écrire est une version de plus : la liste la montre d'elle-même.

@@ -497,6 +497,8 @@ struct Face<'a> {
     font: Option<&'a str>,
     size: Option<u32>,
     highlight: Option<&'a str>,
+    color: Option<&'a str>,
+    link: Option<&'a str>,
     /// Taille d'une image, et son recadrage.
     frame: (Option<u32>, Option<u32>, Option<[u64; 4]>),
     display: bool,
@@ -505,10 +507,12 @@ struct Face<'a> {
 fn face<'a>(p: &'a Para, s: &'a Segment) -> Face<'a> {
     let l = &p.look;
     Face {
-        marks: [s.b || l.b == Some(true), s.i || l.i == Some(true), s.u, s.strike, s.sup, s.sub],
+        marks: [s.b.unwrap_or(l.b == Some(true)), s.i.unwrap_or(l.i == Some(true)), s.u, s.strike, s.sup, s.sub],
         font: s.font.as_deref().or(l.font.as_deref()),
         size: s.size.or(l.size).map(f32::to_bits),
         highlight: s.highlight.as_deref(),
+        color: s.color.as_deref().or(l.color.as_deref()).filter(|c| *c != "auto"),
+        link: s.link.as_deref(),
         frame: (s.width, s.height, s.crop.map(|c| c.map(f64::to_bits))),
         display: s.display,
     }
@@ -532,7 +536,7 @@ fn same_build(p: &Para, q: &Para) -> bool {
     let build = |p: &Para| {
         let l = &p.look;
         let lengths = [l.before, l.after, l.line, l.line_exact, l.line_min, l.left, l.right, l.first].map(|v| v.unwrap_or(0.0).to_bits());
-        (p.num.as_ref().map(|n| (n.bullet, n.level)), lengths, l.page_break_before)
+        (p.num.as_ref().map(|n| (n.bullet, n.level, n.format)), lengths, l.page_break_before)
     };
     let side = |p: &Para| p.look.align.clone().or_else(|| p.align.clone()).filter(|a| a != "left");
     p.style == q.style && side(p) == side(q) && build(p) == build(q)

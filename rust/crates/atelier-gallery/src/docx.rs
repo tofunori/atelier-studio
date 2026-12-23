@@ -182,9 +182,10 @@ pub fn start() {
 }
 
 /// Ce que le panneau attend d'un delta en plus du document.
-pub(crate) fn dress_delta(delta: &mut Value, path: &Path) {
-    delta["mtime"] = json!(mtime_ms(path));
-    delta["openInWord"] = json!(atelier_docx::open_in_word(path));
+pub(crate) fn dress_delta(delta: &mut Value, g: &Session) {
+    delta["steps"] = steps_json(g.steps());
+    delta["mtime"] = json!(mtime_ms(g.path()));
+    delta["openInWord"] = json!(atelier_docx::open_in_word(g.path()));
 }
 
 /// Une révision de séance (montrée au panneau) traduite en révision du
@@ -209,6 +210,11 @@ fn disk_revision(path: &Path, revision: Option<String>) -> Option<String> {
     Some(std::fs::read(path).map(|b| atelier_docx::revision_of(&b)).unwrap_or(rev))
 }
 
+/// Ce qu'Annuler et Rétablir feraient, pour les deux boutons de la barre.
+fn steps_json((undo, redo): (Option<String>, Option<String>)) -> Value {
+    json!({"undo": undo, "redo": redo})
+}
+
 /// Modèle complet servi depuis la séance (révision de la séance).
 fn session_model_json(g: &mut Session) -> Result<Value, String> {
     let agent = atelier_docx::marks::list(g.path(), g.model()).unwrap_or_default();
@@ -221,6 +227,7 @@ fn session_model_json(g: &mut Session) -> Result<Value, String> {
     // Signet « où j'en étais » et dernier fil ouvert.
     v["bookmark"] = json!(atelier_docx::bookmark::place(g.path(), g.model()));
     v["styles"] = g.styles().clone();
+    v["steps"] = steps_json(g.steps());
     v["mtime"] = json!(mtime_ms(g.path()));
     v["openInWord"] = json!(atelier_docx::open_in_word(g.path()));
     Ok(v)
@@ -301,11 +308,13 @@ fn model_value(docx: &mut Docx, model: atelier_docx::DocModel, path: &Path) -> R
     let agent = atelier_docx::marks::list(path, &model).unwrap_or_default();
     let unread = atelier_docx::unread::list(path, &model).unwrap_or_default();
     let place = atelier_docx::bookmark::place(path, &model);
+    let past = history::status(path, &model.revision);
     let mut v = serde_json::to_value(model).map_err(|e| e.to_string())?;
     v["agentChanges"] = json!(agent);
     v["unreadComments"] = json!(unread);
     v["bookmark"] = json!(place);
     v["styles"] = json!(styles);
+    v["steps"] = steps_json((past.undo_label, past.redo_label));
     v["mtime"] = json!(mtime_ms(path));
     v["openInWord"] = json!(atelier_docx::open_in_word(path));
     Ok(v)
@@ -697,6 +706,7 @@ pub async fn op(State(state): State<AppState>, headers: HeaderMap, Json(body): J
             let mut g = lock_session(&s);
             let a = g.apply(body.revision.as_deref(), &body.op, body.tracked, &sig).map_err(|e| (refusal(&e), e.0))?;
             let mut delta = a.delta;
+            delta["steps"] = steps_json(g.steps());
             delta["mtime"] = json!(mtime_ms(&path));
             delta["openInWord"] = json!(false);
             return Ok(json!({"ok": true, "result": a.result, "revision": a.revision, "delta": delta}));
@@ -1088,7 +1098,7 @@ pub async fn undo(State(state): State<AppState>, headers: HeaderMap, Json(body):
             let (label, mut d) = g.undo(&body.revision, body.redo).map_err(|e| (status_of(&e), e.0))?;
             let mut out = json!({"ok": true, "revision": g.revision(), "label": label});
             if body.delta {
-                dress_delta(&mut d, &path);
+                dress_delta(&mut d, &g);
                 out["delta"] = d;
             } else {
                 out["model"] = session_model_json(&mut g).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;

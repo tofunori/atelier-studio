@@ -102,26 +102,30 @@ body.ver-under .ver{top:auto;left:0;width:auto;height:var(--ver-h);box-shadow:in
 }
 
 /* ---------- la barre, pendant qu'on regarde une version ---------- */
-/* Elle prend la place des outils d'un coup, avec la page : même hauteur, rien ne saute. */
+/* Elle prend la place des deux rangées d'outils d'un coup, avec la page : même
+   hauteur, rien ne saute. En haut, la version ; en bas, comment la lire. */
 body.ver-past #fmtbar,body:not(.ver-past) .ver-bar,.ver-bar[hidden]{display:none}
-.bar.ver-bar{container-type:inline-size}
+.ver-bar{flex-shrink:0;container-type:inline-size;background:var(--surface-header,transparent)}
 .ver-bar h1{flex:0 1 auto;min-width:64px;margin:0 0 0 4px;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:600;line-height:28px;letter-spacing:-0.01em;color:var(--text-primary);font-variant-numeric:tabular-nums}
 .ver-bar .qui{display:inline-flex;align-items:center;gap:8px;flex:0 1000 auto;min-width:0;margin-left:12px;font-size:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
 .ver-bar .qui i{flex:none;width:7px;height:7px;border-radius:999px;background:var(--who,var(--text-muted))}
 .ver-bar .qui span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.ver-bar .ib:disabled{opacity:.45;cursor:default;background:transparent;color:var(--text-secondary)}
 /* D'une version à l'autre, les flèches ne bougent pas sous la souris. */
-.ver-bar .dd[data-a="show"]{min-width:112px;justify-content:space-between}
-.ver-bar .cnt{min-width:60px;padding:0 4px;line-height:28px;text-align:center;cursor:default}
+.ver-bar .dd{min-width:112px;justify-content:space-between}
+.ver-bar .cnt{min-width:60px;margin:0;line-height:28px;cursor:default}
 .ver-bar .cnt:hover{background:transparent;color:var(--text-muted)}
 .ver-bar .btn{flex-shrink:0;gap:8px;margin-left:4px}
 .ver-bar .btn[data-a="restore"]{gap:0}
+/* Éteint, il dit pourquoi au survol. */
+.ver-bar .btn:disabled{background:var(--bg-ctl,var(--surface-inset));pointer-events:auto;cursor:default}
 .ver-bar .btn[data-a="copy"] svg{display:none}
 /* Étroite, elle garde ses gestes et perd ses mots. */
-@container (max-width:920px){.ver-bar .btn[data-a="copy"]{padding:0 8px}.ver-bar .btn[data-a="copy"] svg{display:block}.ver-bar .btn[data-a="copy"] span{display:none}}
-@container (max-width:700px){.ver-bar .btn[data-a="restore"] span{display:none}}
-@container (max-width:640px){.ver-bar .qui{display:none}}
-@container (max-width:520px){.ver-bar .vs,.ver-bar .cnt{display:none}}
+@container (max-width:760px){.ver-bar .btn[data-a="copy"]{padding:0 8px}.ver-bar .btn[data-a="copy"] svg{display:block}.ver-bar .btn[data-a="copy"] span{display:none}}
+@container (max-width:560px){.ver-bar .btn[data-a="restore"] span{display:none}}
+@container (max-width:420px){.ver-bar .qui{display:none}}
+/* La règle montre la page de cette version ; rien ne s'y prend. */
+body.ver-past #ruler{pointer-events:none}
+body.ver-past #ruler .rl-h{display:none}
 
 /* La page montrée n'est pas à toucher : ni crayon, ni ✕ ✓, ni réponse, ni
    signature, et c'est le document que Word ouvrirait, pas cette version. */

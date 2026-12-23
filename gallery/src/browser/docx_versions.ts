@@ -159,7 +159,7 @@ function createDocxVersionsApi() {
     "commentaire": ["commentaire", "commentaires"], "résolution": ["commentaire réglé", "commentaires réglés"], "suppression de commentaire": ["commentaire supprimé", "commentaires supprimés"],
     "accepter": ["suivi accepté", "suivis acceptés"], "refuser": ["suivi refusé", "suivis refusés"],
     "tout accepter": ["tout accepté"], "tout refuser": ["tout refusé"], "accepter un ensemble": ["lot accepté", "lots acceptés"], "refuser un ensemble": ["lot refusé", "lots refusés"],
-    "mise en forme": ["mise en forme", "mises en forme"], "annuler": ["annulation", "annulations"],
+    "lien": ["lien", "liens"], "marges": ["marges de la page"], "mise en forme": ["mise en forme", "mises en forme"], "annuler": ["annulation", "annulations"],
   };
   /** Ce qu'il y a dans une version, le plus fréquent d'abord : « 18 retouches, 1 figure ». */
   function facts(v: DocxVersion): string {
@@ -449,12 +449,12 @@ function createDocxVersionsApi() {
       const said = g ? [people([{ source: s.source, author: s.author || "" }]), [small(g.lead), g.quote && `« ${g.quote} »`].filter(Boolean).join(" ")].join(", ")
         : [origin(one, host.me(), isFirst(v)), small(facts(one))].filter(Boolean).join(", ");
       const name = nameOf(sel), show = shown || mode, there = isCurrent(state);
-      const html = `<button class="ib" data-a="back" aria-label="Revenir au document" data-tooltip="Revenir au document (Échap)">${icon("back")}</button>
+      const html = `<div class="bar"><button class="ib" data-a="back" aria-label="Revenir au document" data-tooltip="Revenir au document (Échap)">${icon("back")}</button>
         <h1>${esc(name || dated(state.at))}</h1><span class="qui"><i></i><span>${esc(name ? `${dated(state.at)} · ${said}` : said)}</span></span><span class="sp"></span>
-        <button class="ib" data-a="prev" aria-label="Changement précédent" data-tooltip="Changement précédent (${keys("⌥⌘↑")})">${icon("up")}</button><span class="cnt" role="status"></span><button class="ib" data-a="next" aria-label="Changement suivant" data-tooltip="Changement suivant (${keys("⌥⌘↓")})">${icon("down")}</button><span class="vs"></span>
-        <button class="dd" data-a="show" aria-haspopup="menu" aria-label="Montrer : ${small(SHOW[show].long)}" data-tooltip="Ce que montre la page"><span>${SHOW[show].short}</span>${icon("down", 12)}</button><span class="vs"></span>
         <button class="btn q" data-a="copy" aria-label="Ouvrir une copie" data-tooltip="Ouvrir cette version dans un autre fichier, à côté du document">${icon("copy", 15)}<span>Ouvrir une copie</span></button>
-        <button class="btn" data-a="restore"${busy || there ? " disabled" : ""} aria-label="Restaurer cette version" data-tooltip="${there ? "Le document est déjà dans cet état" : `Remettre le document dans cet état. Rien n’est perdu, ${keys("⌘Z")} annule.`}">Restaurer<span>&nbsp;cette version</span></button>`;
+        <button class="btn" data-a="restore"${busy || there ? " disabled" : ""} aria-label="Restaurer cette version" data-tooltip="${there ? "Le document est déjà dans cet état" : `Remettre le document dans cet état. Rien n’est perdu, ${keys("⌘Z")} annule.`}">Restaurer<span>&nbsp;cette version</span></button></div>
+        <div class="bar bar2"><button class="dd" data-a="show" aria-haspopup="menu" aria-label="Montrer : ${small(SHOW[show].long)}" data-tooltip="Ce que montre la page"><span>${SHOW[show].short}</span>${icon("down", 12)}</button><span class="vs"></span>
+        <button class="ib" data-a="prev" aria-label="Changement précédent" data-tooltip="Changement précédent (${keys("⌥⌘↑")})">${icon("up")}</button><span class="cnt" role="status"></span><button class="ib" data-a="next" aria-label="Changement suivant" data-tooltip="Changement suivant (${keys("⌥⌘↓")})">${icon("down")}</button></div>`;
       bar.style.setProperty("--who", hueOf(s || v.hands[0] || {}));
       if (html !== barHtml) {
         const focus = bar.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.a : "";
