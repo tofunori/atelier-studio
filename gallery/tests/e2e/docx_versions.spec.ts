@@ -580,6 +580,20 @@ test('docx: ce qui s\'écrit ailleurs pendant qu\'on regarde une version est là
   await page.keyboard.press('Escape');
   await expect(page.locator('body')).not.toHaveClass(past);
   await expect(page.locator('#paper')).toContainText('nettement');
+
+  // Restaurer quand la page n'a pas encore vu ce qui vient de s'écrire : c'est gardé d'abord.
+  await page.route('**/docx/stat*', (route) => route.abort());
+  const replies: number[] = [];
+  page.on('response', (r) => { if (r.url().includes('/docx/versions/restore')) replies.push(r.status()); });
+  await look(page, (await titles(page).count()) - 1);
+  await doc.word(40, 5, 'clairement');
+  await bar(page, 'restore').click();
+  await expect(page.locator('body')).not.toHaveClass(past);
+  expect(replies).toEqual([409, 200]);
+  await expect(page.locator('#paper')).not.toContainText('nettement');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(page.locator('#paper')).toContainText('nettement');
+  await expect(page.locator('#paper')).toContainText('clairement');
 });
 
 test('docx: ouvert dans Word, une version se regarde mais ne remplace pas le document ; ses équations se composent', async ({page, project}) => {

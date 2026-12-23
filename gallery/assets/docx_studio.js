@@ -9094,12 +9094,12 @@
 
   /** Attend que tout ce qui est écrit soit enregistré : une version prend la
    *  place d'un document au repos, et une copie comprend ce qu'on vient de taper. */
-  async function quiet() {
-    for (const end = performance.now() + 4000; performance.now() < end; await new Promise((r) => setTimeout(r, 20))) {
-      await ship();
-      if (!pend.length && !inflight && !structBusy) return;
-    }
-    throw new Error("des retouches ne sont pas encore enregistrées, réessaie dans un instant");
+  async function quiet(end = performance.now() + 4000)                {
+    await ship();
+    if (!pend.length && !inflight && !structBusy) return;
+    if (performance.now() > end) throw new Error("des retouches ne sont pas encore enregistrées, réessaie dans un instant");
+    await new Promise((r) => setTimeout(r, 20));
+    return quiet(end);
   }
   /** Dernière version demandée : une réponse en retard ne remplace rien. */
   let peekTurn = 0;
@@ -9111,9 +9111,9 @@
     await rest();
     // Sans `api`, qui y verrait un nouvel état du document.
     const res = await fetch(`/docx/versions/model?path=${enc(PATH)}&rev=${enc(state.rev)}&at=${enc(state.at)}&show=${show}${step ? "&step=true" : ""}`);
-    const got = await res.json().catch(() => null)                                                       ;
+    if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `erreur ${res.status}`);
+    const got                             = await res.json();
     if (turn !== peekTurn) return null;
-    if (!res.ok || !got) throw new Error(got?.error || `erreur ${res.status}`);
     if (hasMath(got)) await loadKatex();
     await rest();
     if (turn !== peekTurn) return null;
@@ -9206,22 +9206,22 @@
   }
   /** Remet le document dans un état d'avant : une retouche de plus, que ⌘Z annule. */
   function restoreVersion(state           )                   {
+    const put = async ()                  => {
+      const { revision } = peek ? peek.next ?? peek.live : model ;
+      const r = await api("/docx/versions/restore", { path: PATH, revision, rev: state.rev, at: state.at, author });
+      applyModel(r.model, "keep", true);
+      return r.label;
+    };
     return enqueue(async () => {
       saving(1);
       let done = "";
       try {
-        for (let again = true; !done; again = false) {
-          const revision = (peek ? peek.next ?? peek.live : model ).revision;
-          try {
-            const r = await api("/docx/versions/restore", { path: PATH, revision, rev: state.rev, at: state.at, author });
-            applyModel(r.model, "keep", true);
-            done = r.label;
-          } catch (e     ) {
-            // Word ou l'agent a écrit entre-temps : son état est gardé, on part de lui.
-            if (e.status !== 409 || !again) throw e;
-            applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep", true);
-          }
-        }
+        done = await put().catch(async (e) => {
+          // Word ou l'agent a écrit entre-temps : son état est gardé, on part de lui.
+          if (e.status !== 409) throw e;
+          applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep", true);
+          return put();
+        });
         leavePeek("here");
       } catch (e     ) {
         status(`Restauration impossible : ${e.message}`, true);
