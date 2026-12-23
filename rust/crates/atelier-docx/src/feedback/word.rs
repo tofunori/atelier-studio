@@ -126,6 +126,8 @@ pub(super) struct Sentence {
 #[derive(Debug, Default)]
 pub(super) struct Doc {
     pub units: Vec<Unit>,
+    /// Caractères de chaque signe dans `Para::text`.
+    pub spans: Vec<Range<usize>>,
     /// Phrase de chaque signe.
     pub sentence: Vec<usize>,
     /// Premier signe de chaque paragraphe, puis la fin.
@@ -178,6 +180,8 @@ struct Char {
     rev: Rev,
     change: Option<u32>,
     segment: usize,
+    /// Où il commence et finit dans `Para::text`.
+    at: (usize, usize),
 }
 
 /// Les caractères d'un paragraphe, et celui où commence chaque segment.
@@ -185,6 +189,7 @@ fn chars_of(p: &Para, objects: &mut Vec<Object>) -> (Vec<Char>, Vec<usize>) {
     let mut out: Vec<Char> = Vec::new();
     let mut starts = Vec::with_capacity(p.segments.len());
     let mut field: Option<(&Option<String>, &Option<String>, Rev)> = None;
+    let mut next = 0;
     for (segment, s) in p.segments.iter().enumerate() {
         starts.push(out.len());
         let rev = match s.rev {
@@ -192,12 +197,16 @@ fn chars_of(p: &Para, objects: &mut Vec<Object>) -> (Vec<Char>, Vec<usize>) {
             Some("del" | "moveFrom") => Rev::Del,
             _ => Rev::Kept,
         };
+        // `Para::text` ne garde pas ce qui est barré.
+        let start = next;
+        next += if rev == Rev::Del { 0 } else { s.text.chars().count() };
         // Ajouté puis retiré par lui : personne ne l'a lu.
         if rev == Rev::Del && s.no_original {
             continue;
         }
         let script = if s.sup { Some('^') } else { s.sub.then_some('_') };
-        let mut push = |c: char, script: Option<char>| out.push(Char { c, script, rev, change: s.change, segment });
+        let whole = (start, next);
+        let mut push = |c: char, script: Option<char>, at: (usize, usize)| out.push(Char { c, script, rev, change: s.change, segment, at });
         let last = field.take();
         let object = match (s.kind, s.label.as_deref()) {
             ("field", Some("zotero" | "endnote")) => {
@@ -207,25 +216,29 @@ fn chars_of(p: &Para, objects: &mut Vec<Object>) -> (Vec<Char>, Vec<usize>) {
                 match objects.last_mut() {
                     Some(Object::Citation(text)) if last == Some(here) => {
                         text.push_str(&s.text);
+                        if let Some(c) = out.last_mut() {
+                            c.at.1 = next;
+                        }
                         continue;
                     }
                     _ => Object::Citation(s.text.clone()),
                 }
             }
             ("text" | "field", _) => {
-                s.text.chars().filter(|c| !is_invisible(*c)).for_each(|c| push(c, script));
+                let at = |k: usize| if rev == Rev::Del { whole } else { (start + k, start + k + 1) };
+                s.text.chars().enumerate().filter(|(_, c)| !is_invisible(*c)).for_each(|(k, c)| push(c, script, at(k)));
                 continue;
             }
             ("object", Some("note" | "note de fin")) => continue,
             ("object", _) if s.latex.is_some() => Object::Formula(tex::formula(s.latex.as_deref().unwrap_or_default())),
             _ => {
-                push(' ', None);
+                push(' ', None, whole);
                 continue;
             }
         };
         if let Some(c) = char::from_u32(OBJECT + objects.len() as u32) {
             objects.push(object);
-            push(c, None);
+            push(c, None, whole);
         }
     }
     (out, starts)
@@ -320,7 +333,7 @@ fn units_of(chars: &[Char], objects: &[Object]) -> Vec<(Unit, Range<usize>)> {
 
 /// Les signes d'un texte sans mise en forme.
 pub(super) fn units_in(text: &str) -> Vec<Unit> {
-    let chars: Vec<Char> = text.chars().map(|c| Char { c, script: None, rev: Rev::Kept, change: None, segment: 0 }).collect();
+    let chars: Vec<Char> = text.chars().map(|c| Char { c, script: None, rev: Rev::Kept, change: None, segment: 0, at: (0, 0) }).collect();
     units_of(&chars, &[]).into_iter().map(|(u, _)| u).collect()
 }
 
@@ -421,6 +434,12 @@ fn split(text: &[Char]) -> Vec<Range<usize>> {
         out.push(start..text.len());
     }
     out.into_iter().filter_map(|r| trimmed(text, r)).collect()
+}
+
+/// Les phrases d'un texte en clair, en caractères.
+pub(super) fn sentences_in(text: &str) -> Vec<Range<usize>> {
+    let chars: Vec<Char> = text.chars().enumerate().map(|(k, c)| Char { c, script: None, rev: Rev::Kept, change: None, segment: 0, at: (k, k + 1) }).collect();
+    split(&chars)
 }
 
 /// Ces caractères sans leurs blancs de tête et de queue ; `None` s'il n'y a
@@ -665,6 +684,7 @@ pub(super) fn read(model: &DocModel, french: bool) -> Doc {
                     }
                 }
                 placed.push(d.old.at[chars.start]);
+                doc.spans.push(d.old.chars[chars.start].at.0..d.old.chars[chars.end - 1].at.1);
                 doc.units.push(unit);
                 doc.sentence.push(rank);
             }
@@ -704,7 +724,12 @@ fn references(paras: &[Para]) -> Range<usize> {
     const TITLES: [&str; 7] = ["references", "reference", "bibliography", "literature cited", "références", "bibliographie", "références bibliographiques"];
     // Une colonne de tableau peut s'appeler « Reference ».
     let named = |p: &Para| p.cell.is_none() && TITLES.contains(&p.text.trim().trim_end_matches([':', '.']).to_lowercase().as_str());
-    let Some(title) = paras.iter().rposition(named) else { return 0..0 };
+    let Some(title) = paras.iter().rposition(named) else {
+        // Sans titre, les paragraphes qui en ont le style.
+        let styled = |p: &Para| p.style.as_deref().is_some_and(|s| s.to_lowercase().starts_with("bibliogra"));
+        let end = paras.iter().rposition(styled).map_or(0, |n| n + 1);
+        return (0..end).rev().take_while(|&n| styled(&paras[n])).last().unwrap_or(end)..end;
+    };
     let next = paras[title + 1..].iter().position(|p| p.heading.is_some_and(|h| h > 0)).map_or(paras.len(), |n| title + 1 + n);
     title + 1..next
 }

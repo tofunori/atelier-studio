@@ -22,14 +22,18 @@
 //!
 //! D'une ronde à l'autre, [`import_since`] compare d'abord le retour à la
 //! copie envoyée (module `round`) : il n'en reste que ce qui est neuf.
+//!
+//! Dans l'autre sens, [`carry`] pose le .tex d'aujourd'hui dans un Word du
+//! manuscrit (module `send`).
 
-use crate::model::Comment;
+use crate::model::{Comment, DocModel};
 use crate::xml::{self, M, W, W14};
 use crate::{Docx, Result};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+mod bib;
 mod diff;
 mod edits;
 mod labels;
@@ -37,12 +41,16 @@ mod latex;
 mod locate;
 mod merge;
 mod round;
+mod send;
 mod tex;
 mod word;
+pub use bib::Reference;
 pub use edits::{Edit, edit_key, key_halves};
 pub use labels::{Label, read_labels};
-pub use latex::Reference;
 pub use round::{Closeness, Past, Sent, closeness, is_mine, same_person};
+#[doc(hidden)]
+pub use send::{probe, probe_works};
+pub use send::{Carried, Left, carry};
 pub use tex::{TexFile, TexText, TexToken, read_tex};
 
 // ---------------------------------------------------------------------------
@@ -317,6 +325,16 @@ impl Overlap {
     pub fn is_stranger(&self) -> bool {
         self.shared * 10 < self.word.min(self.tex) * 3
     }
+
+    /// Mots que l'un dit et pas l'autre.
+    pub fn apart(&self) -> usize {
+        self.word + self.tex - 2 * self.shared
+    }
+}
+
+/// Ce que disent en commun ce document Word et ce .tex.
+pub fn overlap(model: &DocModel, tex: &TexText) -> Overlap {
+    merge::Page::new(&word::read(model, word::is_french(tex.tokens.iter().map(|t| t.word.as_str()))), tex).overlap()
 }
 
 impl Place {
@@ -607,12 +625,7 @@ fn place(round: round::Isolated, marks: &Marks, tex: &TexText, sent: &Sent) -> F
     }
     // Réponse dont le parent manque : traitée comme un commentaire.
     counts.placed = comments.len() + counts.replies;
-    let words = || (0..doc.units.len()).filter(|&u| doc.units[u].is_word());
-    let overlap = Overlap {
-        shared: words().filter(|&u| page.atom[u].is_some()).count(),
-        word: words().count(),
-        tex: tex.tokens.len(),
-    };
+    let overlap = page.overlap();
     let edits = edits::edits(model, &page, &reviewer);
     Feedback {
         edits,

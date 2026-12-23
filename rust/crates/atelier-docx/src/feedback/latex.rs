@@ -7,21 +7,13 @@
 //! pourquoi ([`Why`]) : l'auteur tranchera.
 
 use super::Why;
+use super::bib::Reference;
 use super::edits::fold;
 use super::tex::{Atom, Kind, TexText};
 use super::word::{Unit, exact, text_of, units_in};
 use crate::math;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-
-/// Un ouvrage de la bibliographie du projet.
-#[derive(Debug, Clone, Default)]
-pub struct Reference {
-    pub key: String,
-    /// Noms de famille de ses auteurs, dans l'ordre.
-    pub families: Vec<String>,
-    pub year: String,
-}
 
 // ---------------------------------------------------------------------------
 // Citations écrites en clair
@@ -44,11 +36,25 @@ impl Item {
         format!("{}{} {}", self.names.join("+"), if self.many { "+" } else { "" }, self.year)
     }
 
+    /// Ses noms et son année, tels qu'ils sont écrits ; vrai si une virgule les
+    /// sépare.
+    pub fn parts(&self) -> (&str, bool, &str) {
+        // « Warren 1982, 2013 » : les noms finissent à la première année.
+        let first = self.text.char_indices().map(|x| x.0).find(|&k| self.text.get(k..k + 4).is_some_and(is_year));
+        let names = self.text[..first.unwrap_or(self.text.len())].trim_end();
+        (names.trim_end_matches(','), names.ends_with(','), &self.year)
+    }
+
     /// Cette référence de la bibliographie est-elle celle qu'il cite ?
     fn is(&self, r: &Reference) -> bool {
         let families: Vec<String> = r.families.iter().map(|f| fold(f)).collect();
         let named = self.names.len() <= families.len() && self.names.iter().zip(&families).all(|(a, b)| a == b);
         named && r.year.get(..4) == self.year.get(..4)
+    }
+
+    /// Autant d'auteurs : « Ren » seul, « Ren and Wang », « Ren et al. ».
+    fn counts(&self, r: &Reference) -> bool {
+        if self.many { r.families.len() > 2 } else { r.families.len() == self.names.len() }
     }
 
     /// Cette clé porte-t-elle son nom (« ren2021 », « Ren_etal_2021 ») ?
@@ -74,7 +80,7 @@ pub(super) struct Run {
     pub form: Form,
     pub items: Vec<Item>,
     /// « e.g., » devant la première.
-    prefix: String,
+    pub prefix: String,
 }
 
 const PARTICLES: [&str; 18] = ["van", "von", "der", "den", "de", "del", "della", "di", "da", "du", "des", "dos", "la", "le", "ten", "ter", "zu", "af"];
@@ -457,7 +463,7 @@ fn pointer_at(units: &[Unit], at: usize) -> Option<Pointer> {
 }
 
 /// « \ref{fig:map} » → « fig:map ».
-fn label_in(source: &str) -> Option<&str> {
+pub(super) fn label_in(source: &str) -> Option<&str> {
     source.split_once('{')?.1.split_once('}').map(|(label, _)| label)
 }
 
@@ -580,7 +586,24 @@ impl Known {
 
     /// Cet ouvrage est-il celui que désigne cette clé ?
     pub fn agrees(&self, item: &Item, key: &str) -> bool {
-        self.cites.get(&item.sign()).is_some_and(|k| k == key) || self.bib.iter().any(|r| r.key == key && item.is(r)) || item.names_key(key)
+        let Some(r) = self.bib.iter().find(|r| r.key == key && !r.families.is_empty() && r.year.len() >= 4) else {
+            return self.cites.get(&item.sign()).is_some_and(|k| k == key) || item.names_key(key);
+        };
+        // Un nom que la bibliographie écrit autrement (« WMO ») : la clé le
+        // porte. « Ren 2021 » n'est pas « Ren et al. 2021 » s'il y a les deux.
+        let better = || !item.counts(r) && self.bib.iter().any(|o| item.is(o) && item.counts(o));
+        r.year.get(..4) == item.year.get(..4) && (item.is(r) || item.names_key(key)) && !better()
+    }
+
+    /// Ce qu'imprime cette commande de citation.
+    pub fn form(&self, command: &str) -> Form {
+        match command.trim_end_matches('*') {
+            "citet" | "Citet" | "textcite" | "Textcite" => Form::Narrative,
+            "citealp" | "citealt" | "Citealp" | "Citealt" => Form::Bare,
+            "cite" if self.paren == "\\citep" => Form::Narrative,
+            "cite" => Form::Bare,
+            _ => Form::Paren,
+        }
     }
 
     fn key_of(&self, item: &Item) -> Option<String> {
@@ -595,8 +618,7 @@ impl Known {
         };
         let mut hits: Vec<&Reference> = self.bib.iter().filter(|r| item.is(r)).collect();
         if hits.len() > 1 {
-            // « Ren » seul, « Ren and Wang », « Ren et al. » : le compte y est.
-            hits.retain(|r| if item.many { r.families.len() > 2 } else { r.families.len() == item.names.len() });
+            hits.retain(|r| item.counts(r));
         }
         if let Some(key) = one(hits.iter().map(|r| &r.key).collect()) {
             return Some(key);
@@ -982,7 +1004,7 @@ mod tests {
     }
 
     fn work(key: &str, families: &[&str], year: &str) -> Reference {
-        Reference { key: key.into(), families: families.iter().map(|f| f.to_string()).collect(), year: year.into() }
+        Reference { key: key.into(), families: families.iter().map(|f| f.to_string()).collect(), year: year.into(), ..Reference::default() }
     }
 
     fn with_bib(tex: &str, bib: Vec<Reference>) -> Known {

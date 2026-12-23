@@ -40,7 +40,8 @@ struct Sign {
     wide: bool,
 }
 
-struct Finder<'a> {
+/// Pose les signes de Word sur ceux du .tex.
+pub(super) struct Finder<'a> {
     units: &'a [Unit],
     loose: Vec<String>,
     tex: &'a TexText,
@@ -57,32 +58,11 @@ pub(super) fn is_break(tex: &TexText, k: usize) -> bool {
     let source = tex.source(a);
     let lines = source.matches('\n').count();
     let after_comment = || k > 0 && tex.atoms[k - 1].kind == Kind::Silent && tex.atoms[k - 1].end == a.start && tex.source(&tex.atoms[k - 1]).ends_with('\n');
-    a.kind == Kind::Space && (source.starts_with("\\\\") || lines > 1 || (lines == 1 && after_comment()))
+    a.kind == Kind::Space && (source.contains("\\\\") || lines > 1 || (lines == 1 && after_comment()))
 }
 
 pub(super) fn locate(doc: &Doc, tex: &TexText) -> Located {
-    let units = &doc.units;
-    let signs: Vec<Sign> = tex
-        .atoms
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| a.printed())
-        .map(|(k, a)| {
-            let exact = if a.kind == Kind::Cite { a.shown.clone() } else { exact(a.kind, &a.shown) };
-            Sign { atom: k, kind: a.kind, loose: loose(a.kind, &exact), exact, wide: is_break(tex, k) }
-        })
-        .collect();
-    let known = Known::new(tex);
-    let mut runs: HashMap<usize, Vec<Run>> = HashMap::new();
-    for p in doc.para_start.windows(2) {
-        for end in p[0] + 1..=p[1] {
-            let found = known.authors.runs_ending(units, p[0], end);
-            if !found.is_empty() {
-                runs.insert(end, found);
-            }
-        }
-    }
-    let mut finder = Finder { units, loose: units.iter().map(Unit::loose).collect(), tex, signs, runs, known, atom: vec![None; units.len()] };
+    let mut finder = Finder::new(doc, tex);
     finder.run(&doc.para_start);
     let mut back: HashMap<usize, Range<usize>> = HashMap::new();
     for (u, a) in finder.atom.iter().enumerate() {
@@ -94,7 +74,47 @@ pub(super) fn locate(doc: &Doc, tex: &TexText) -> Located {
     Located { atom: finder.atom, units: back, known: finder.known }
 }
 
-impl Finder<'_> {
+impl<'a> Finder<'a> {
+    pub fn new(doc: &'a Doc, tex: &'a TexText) -> Finder<'a> {
+        let units = &doc.units;
+        let signs: Vec<Sign> = tex
+            .atoms
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.printed())
+            .map(|(k, a)| {
+                let exact = if a.kind == Kind::Cite { a.shown.clone() } else { exact(a.kind, &a.shown) };
+                Sign { atom: k, kind: a.kind, loose: loose(a.kind, &exact), exact, wide: is_break(tex, k) }
+            })
+            .collect();
+        let known = Known::new(tex);
+        let mut runs: HashMap<usize, Vec<Run>> = HashMap::new();
+        for p in doc.para_start.windows(2) {
+            for end in p[0] + 1..=p[1] {
+                let found = known.authors.runs_ending(units, p[0], end);
+                if !found.is_empty() {
+                    runs.insert(end, found);
+                }
+            }
+        }
+        Finder { units, loose: units.iter().map(Unit::loose).collect(), tex, signs, runs, known, atom: vec![None; units.len()] }
+    }
+
+    /// Les signes de deux passages qui se répondent, sans regarder ailleurs :
+    /// (signe de Word, atome). `None` : trop longs pour les comparer.
+    pub fn pairs(&mut self, units: Range<usize>, atoms: &Range<usize>) -> Option<Vec<(usize, usize)>> {
+        let rank = |k: usize| self.signs.partition_point(|s| s.atom < k);
+        let signs = rank(atoms.start)..rank(atoms.end);
+        if units.len() * signs.len() > CELLS {
+            return None;
+        }
+        self.atom[units.clone()].fill(None);
+        if !units.is_empty() && !signs.is_empty() {
+            self.compare(units.clone(), signs);
+        }
+        Some(units.filter_map(|u| Some((u, self.atom[u]?))).collect())
+    }
+
     /// `paras` : premier signe de chaque paragraphe, puis la fin.
     fn run(&mut self, paras: &[usize]) {
         // Un titre et le paragraphe qui le suit ne font pas un seul mot.
@@ -206,12 +226,9 @@ impl Finder<'_> {
                 if digits(1) && text(2) == "S" {
                     offer(2, 22);
                 }
-                if digits(1) && text(2) == "." && digits(3) {
-                    offer(3, 24);
-                    if text(4) == "." && digits(5) {
-                        offer(5, 28);
-                    }
-                }
+                // « 2.1 », jusqu'à « 1.0.0.6 ».
+                let deep = (1..4).take_while(|n| text(2 * n) == "." && digits(2 * n + 1)).count();
+                (1..=deep).filter(|_| digits(1)).for_each(|n| offer(2 * n + 1, 20 + 4 * n as i32));
                 if text(1) == ")" && digits(2) {
                     if text(3) == "(" {
                         offer(3, 26);

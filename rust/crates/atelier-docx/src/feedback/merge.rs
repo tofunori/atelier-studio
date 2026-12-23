@@ -7,7 +7,7 @@
 //! compris. Le résultat est relu avant d'être proposé : s'il ne dit pas
 //! exactement ce qu'on attend, on y renonce.
 
-use super::{Why, align_within};
+use super::{Overlap, Why, align_within};
 use super::latex::{Known, Rendered, command_name, ends_with_command, is_year, render, said_cite, said_of};
 use super::locate::{Located, is_break, locate};
 use super::round::{Hunk, hunks};
@@ -24,13 +24,13 @@ pub(super) struct Page<'a> {
     /// Atome de chaque signe de Word.
     pub atom: Vec<Option<usize>>,
     /// Signes de Word de chaque atome.
-    units: HashMap<usize, Range<usize>>,
+    pub units: HashMap<usize, Range<usize>>,
     /// Atomes qui s'impriment, blancs exceptés.
     pub signs: Vec<usize>,
     /// Rang, dans `signs`, du premier signe à partir de chaque atome.
     pub rank: Vec<usize>,
     /// L'autre bout de chaque groupe.
-    pair: Vec<Option<usize>>,
+    pub pair: Vec<Option<usize>>,
     /// Groupes ouverts devant chaque atome, puis à la fin.
     depth: Vec<usize>,
     /// Phrase de Word qui se lit dans chaque atome.
@@ -38,7 +38,7 @@ pub(super) struct Page<'a> {
 }
 
 /// Commandes dont le texte fait un bloc : une phrase n'en sort pas.
-const BLOCKS: [&str; 16] = [
+pub(super) const BLOCKS: [&str; 16] = [
     "part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph", "title", "author", "date", "affil", "abstract", "keywords", "caption", "captionof",
     "subcaption",
 ];
@@ -85,7 +85,12 @@ impl<'a> Page<'a> {
         page
     }
 
-    fn is_sign(&self, k: usize) -> bool {
+    pub fn overlap(&self) -> Overlap {
+        let words = || (0..self.doc.units.len()).filter(|&u| self.doc.units[u].is_word());
+        Overlap { shared: words().filter(|&u| self.atom[u].is_some()).count(), word: words().count(), tex: self.tex.tokens.len() }
+    }
+
+    pub fn is_sign(&self, k: usize) -> bool {
         let a = &self.tex.atoms[k];
         a.printed() && a.kind != Kind::Space
     }
@@ -257,7 +262,7 @@ impl<'a> Page<'a> {
     }
 
     /// Ce que dit un passage du .tex.
-    fn said(&self, atoms: impl IntoIterator<Item = usize>) -> String {
+    pub fn said(&self, atoms: impl IntoIterator<Item = usize>) -> String {
         said_of(atoms.into_iter().map(|k| &self.tex.atoms[k]), |a| self.tex.source(a))
     }
 

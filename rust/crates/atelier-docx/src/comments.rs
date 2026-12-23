@@ -5,9 +5,11 @@
 //! de réponses et l'état « résolu » dans word/commentsExtended.xml (Word 2013+),
 //! reliés par le `w14:paraId` du dernier paragraphe de chaque commentaire.
 
-use crate::edit::{cut, find_in, next_ids, run_len, run_starts, run_xml, target};
+use crate::edit::{Target, cut, find_in, next_ids, run_len, run_starts, run_xml, target, target_at};
+use crate::story::Scope;
 use crate::xml::{self, W14, W15, escape_attr, escape_text, id_of, is_w};
-use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, Signature, err};
+use crate::{COMMENTS, COMMENTS_EXT, DOCUMENT, Docx, Result, Signature, err, walk};
+use roxmltree::Document;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -252,14 +254,37 @@ pub fn add_range(docx: &mut Docx, paragraph: &str, s: usize, e: usize, text: &st
         return err("passage au-delà de la fin du paragraphe");
     }
     let id = next_ids(docx, 1)?[0];
-    let starts = run_starts(&t);
+    let start_tag = format!("<w:commentRangeStart w:id=\"{id}\"/>");
+    let mut merged = marks(&t, vec![Mark { at: s, opens: true, tag: start_tag }, Mark { at: e, opens: false, tag: reference_run(id) }]);
+    // `<w:p/>` ou `<w:p></w:p>` : on réécrit le paragraphe entier.
+    if t.p_inner_end.is_none() {
+        merged = merged.into_iter().map(|(_, marks)| (t.p_range.clone(), format!("{}{marks}</w:p>", t.p_open))).collect();
+    }
+    drop(doc);
+    let out = xml::splice(&src, merged)?;
+    docx.set_part(&story.part, out);
+    let pid = append_comment(docx, id, text, sig)?;
+    set_ext(docx, &pid, None, Some(false))?;
+    Ok(CommentResult { id })
+}
 
-    // Où poser chaque borne : dans un run retouchable (découpé au besoin),
-    // sinon au bord de l'élément de premier niveau qui contient le morceau.
+/// Une borne de commentaire à poser dans un paragraphe.
+struct Mark {
+    /// Caractère du texte courant.
+    at: usize,
+    /// Devant ce caractère, et non derrière le précédent.
+    opens: bool,
+    tag: String,
+}
+
+/// Où poser chaque borne : dans un run retouchable (découpé au besoin),
+/// sinon au bord de l'élément de premier niveau qui contient le morceau.
+fn marks(t: &Target, marks: Vec<Mark>) -> Vec<(Range<usize>, String)> {
     enum Loc {
         At(usize),
         Split(usize, usize),
     }
+    let starts = run_starts(t);
     let locate = |pos: usize, is_start: bool| -> Loc {
         for (piece, span) in t.inline.pieces.iter().zip(&t.spans) {
             let Some((ps, pe)) = *span else { continue };
@@ -272,7 +297,7 @@ pub fn add_range(docx: &mut Docx, paragraph: &str, s: usize, e: usize, text: &st
                     let rel = pos - starts[ri].unwrap_or(0);
                     if rel == 0 {
                         Loc::At(t.inline.runs[ri].range.start)
-                    } else if rel >= run_len(&t, ri) {
+                    } else if rel >= run_len(t, ri) {
                         Loc::At(t.inline.runs[ri].range.end)
                     } else {
                         Loc::Split(ri, rel)
@@ -283,21 +308,20 @@ pub fn add_range(docx: &mut Docx, paragraph: &str, s: usize, e: usize, text: &st
         }
         Loc::At(t.p_inner_end.unwrap_or(t.p_range.end))
     };
-    let start_tag = format!("<w:commentRangeStart w:id=\"{id}\"/>");
-    let end_tag = reference_run(id);
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    let mut splits: BTreeMap<usize, Vec<(usize, String)>> = BTreeMap::new();
-    for (loc, tag) in [(locate(s, true), start_tag), (locate(e, false), end_tag)] {
-        match loc {
-            Loc::At(at) => edits.push((at..at, tag)),
-            Loc::Split(ri, rel) => splits.entry(ri).or_default().push((rel, tag)),
+    let mut splits: BTreeMap<usize, Vec<(usize, bool, String)>> = BTreeMap::new();
+    for m in marks {
+        match locate(m.at, m.opens) {
+            Loc::At(at) => edits.push((at..at, m.tag)),
+            Loc::Split(ri, rel) => splits.entry(ri).or_default().push((rel, !m.opens, m.tag)),
         }
     }
-    for (ri, cuts) in splits {
+    for (ri, mut cuts) in splits {
+        cuts.sort_by_key(|x| (x.0, x.1));
         let run = &t.inline.runs[ri];
         let mut out = String::new();
         let mut from = 0;
-        for (rel, tag) in &cuts {
+        for (rel, _, tag) in &cuts {
             let (_, mid, _) = cut(&run.toks, from, *rel);
             if !mid.is_empty() {
                 out.push_str(&run_xml(&run.start_tag, &run.rpr, &mid, false));
@@ -305,7 +329,7 @@ pub fn add_range(docx: &mut Docx, paragraph: &str, s: usize, e: usize, text: &st
             out.push_str(tag);
             from = *rel;
         }
-        let (_, rest, _) = cut(&run.toks, from, run_len(&t, ri));
+        let (_, rest, _) = cut(&run.toks, from, run_len(t, ri));
         if !rest.is_empty() {
             out.push_str(&run_xml(&run.start_tag, &run.rpr, &rest, false));
         }
@@ -320,16 +344,71 @@ pub fn add_range(docx: &mut Docx, paragraph: &str, s: usize, e: usize, text: &st
             _ => merged.push((r, txt)),
         }
     }
-    // `<w:p/>` ou `<w:p></w:p>` : on réécrit le paragraphe entier.
-    if t.p_inner_end.is_none() {
-        merged = merged.into_iter().map(|(_, marks)| (t.p_range.clone(), format!("{}{marks}</w:p>", t.p_open))).collect();
+    merged
+}
+
+/// Un fil de commentaires à poser sur un autre passage du corps. Les deux
+/// bouts : rang du paragraphe, caractère de son texte courant ; `None` : celui
+/// d'avant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Move {
+    /// Le commentaire, puis ses réponses.
+    pub ids: Vec<u32>,
+    pub from: Option<(usize, usize)>,
+    pub to: Option<(usize, usize)>,
+}
+
+/// Pose ces fils sur leur nouveau passage.
+pub(crate) fn anchor(docx: &mut Docx, moves: &[Move]) -> Result<()> {
+    let Some(src) = docx.part(DOCUMENT)?.filter(|_| !moves.is_empty()) else { return Ok(()) };
+    let moved = |end: fn(&Move) -> bool| -> Vec<u32> { moves.iter().filter(|m| end(m)).flat_map(|m| m.ids.iter().copied()).collect() };
+    let src = xml::splice(&src, bounds(&xml::parse(&src)?, &moved(|m| m.from.is_some()), &moved(|m| m.to.is_some())))?;
+    let doc = xml::parse(&src)?;
+    xml::require_w_prefix(&doc)?;
+    let mut wanted: BTreeMap<usize, Vec<Mark>> = BTreeMap::new();
+    for m in moves {
+        if let Some((p, at)) = m.from {
+            let tag = m.ids.iter().map(|id| format!("<w:commentRangeStart w:id=\"{id}\"/>")).collect();
+            wanted.entry(p).or_default().push(Mark { at, opens: true, tag });
+        }
+        if let Some((p, at)) = m.to {
+            wanted.entry(p).or_default().push(Mark { at, opens: false, tag: m.ids.iter().map(|id| reference_run(*id)).collect() });
+        }
+    }
+    let mut state = walk::State::default();
+    let mut edits = Vec::new();
+    for (k, p) in walk::paragraphs_in(&doc, &Scope::Body).iter().enumerate() {
+        match wanted.remove(&k) {
+            Some(list) => edits.extend(marks(&target_at(&src, p.node, &mut state), list)),
+            None => {
+                walk::inline(&src, p.node, &mut state);
+            }
+        }
+    }
+    if !wanted.is_empty() {
+        return err("passage à commenter introuvable");
     }
     drop(doc);
-    let out = xml::splice(&src, merged)?;
-    docx.set_part(&story.part, out);
-    let pid = append_comment(docx, id, text, sig)?;
-    set_ext(docx, &pid, None, Some(false))?;
-    Ok(CommentResult { id })
+    let out = xml::splice(&src, edits)?;
+    docx.set_part(DOCUMENT, out);
+    Ok(())
+}
+
+/// De quoi ôter la borne de début de ces commentaires, la borne de fin et
+/// l'appel de ceux-là.
+fn bounds(doc: &Document, starts: &[u32], ends: &[u32]) -> Vec<(Range<usize>, String)> {
+    let mut edits = Vec::new();
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        let Some(id) = id_of(n) else { continue };
+        if is_w(n, "commentRangeStart") && starts.contains(&id) || is_w(n, "commentRangeEnd") && ends.contains(&id) {
+            edits.push((n.range(), String::new()));
+        } else if is_w(n, "commentReference") && ends.contains(&id) {
+            let run = n.parent().filter(|p| is_w(*p, "r"));
+            let alone = run.filter(|r| r.children().filter(|c| c.is_element() && !is_w(*c, "rPr")).count() == 1);
+            edits.push((alone.unwrap_or(n).range(), String::new()));
+        }
+    }
+    edits
 }
 
 /// Répond au commentaire `parent` (fil de discussion de Word).
@@ -438,16 +517,7 @@ pub fn delete(docx: &mut Docx, id: u32) -> Result<()> {
     for part in docx.story_parts() {
         let Some(src) = docx.part(&part)? else { continue };
         let doc = xml::parse(&src)?;
-        let mut edits = Vec::new();
-        for n in doc.descendants().filter(|n| n.is_element() && id_of(*n).is_some_and(|i| ids.contains(&i))) {
-            if is_w(n, "commentRangeStart") || is_w(n, "commentRangeEnd") {
-                edits.push((n.range(), String::new()));
-            } else if is_w(n, "commentReference") {
-                let run = n.parent().filter(|p| is_w(*p, "r"));
-                let alone = run.is_some_and(|r| r.children().filter(|c| c.is_element() && !is_w(*c, "rPr")).count() == 1);
-                edits.push((if alone { run.unwrap().range() } else { n.range() }, String::new()));
-            }
-        }
+        let edits = bounds(&doc, &ids, &ids);
         if edits.is_empty() {
             continue;
         }
