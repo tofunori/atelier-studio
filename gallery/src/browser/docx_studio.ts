@@ -10027,6 +10027,8 @@
     while (b > a && /\s/.test(full[b - 1])) b--;
     return b > a ? { cid: Number(tx.dataset.cid), s: a, e: b, quote: full.slice(a, b) } : null;
   }
+  /** Le champ du brouillon de l'agent, dans la fiche du commentaire `id`. */
+  const agentField = (id: number) => cardsEl.querySelector<HTMLTextAreaElement>(`[data-key="c${id}"] .c-field.ad textarea`);
   /** Brouillon de l'agent (« à relire ») : le champ est une zone de texte, sa
    *  sélection ne passe pas par getSelection(). Même capsule (2026-11-15). */
   function draftField(): HTMLTextAreaElement | null {
@@ -10076,8 +10078,7 @@
   draftMarks.setAttribute("aria-hidden", "true");
   document.body.appendChild(draftMarks);
   function paintDraftMarks() {
-    const d = noting?.bub?.draft ? noting.bub : null;
-    const ta = d ? cardsEl.querySelector<HTMLTextAreaElement>(`[data-key="c${d.cid}"] .c-field.ad textarea`) : null;
+    const d = noting?.bub?.draft ? noting.bub : null, ta = d && agentField(d.cid);
     if (!d || !ta || ta.value.slice(d.s, d.e) !== d.quote) { draftMarks.replaceChildren(); return; }
     draftMarks.replaceChildren(...mirrorRects(ta, d.s, d.e).map((r) => {
       const el = document.createElement("i");
@@ -10208,16 +10209,19 @@
     }
     closeNote();
   }
-  /** Échap rend le clavier à ce qu'on annotait : le curseur au bout du passage,
-   *  ou le brouillon de l'agent. */
-  function escapeNote() {
-    const end = noting?.segs.at(-1), draft = noting?.bub?.draft ? draftField() : null;
-    if (end) rebaseSeg(end);
-    // Avant de quitter la boîte : la note gardée repeint le paragraphe.
-    if (end && !end.lost) { const p = { idx: end.idx, off: end.e }; backToText({ a: p, b: p }); }
-    leaveNote();
-    draft?.focus({ preventScroll: true });
+  /** La boîte rend le clavier à ce qu'on annotait : la page, au bout du
+   *  passage, ou le brouillon de l'agent. À faire avant de la fermer : la note
+   *  gardée repeint le paragraphe, et la suite se tape sans attendre. */
+  function quitNote() {
+    if (!noting) return;
+    const { segs, bub } = noting, end = segs.at(-1), field = bub?.draft ? agentField(bub.cid) : null;
+    if (field) { field.focus({ preventScroll: true }); field.setSelectionRange(field.selectionEnd, field.selectionEnd); }
+    if (!end) return;
+    rebaseSeg(end);
+    const p = { idx: end.idx, off: end.e };
+    backToText(end.lost ? heldSel() : { a: p, b: p });
   }
+  function escapeNote() { quitNote(); leaveNote(); }
   /** La boîte commune, sous le passage. */
   function askNote(t: Target, rect: DOMRect, o: { onKeep?(): void; keepLabel?: string }) {
     noting = t;
@@ -10286,7 +10290,7 @@
     paintDraftMarks();
   }
   /** La note devient un commentaire Word sur son passage. `quiet` : on est
-   *  déjà parti ailleurs, sa fiche ne s'ouvre pas et le curseur reste. */
+   *  déjà parti ailleurs, sa fiche ne s'ouvre pas. */
   function keepNote(t: Target, note: string, quiet = false) {
     // Un commentaire Word couvre un seul paragraphe : le premier.
     const g = t.segs[0];
@@ -10295,7 +10299,7 @@
       rebaseSeg(g);
       if (g.lost) { holdNote(t, note, true); status("Le passage a changé : sélectionne-le de nouveau, ta note t'attend.", true); return; }
       const before = new Set(model!.comments.map((c) => c.id));
-      const ok = await sendOp({ op: "comment_range", paragraph: ref(g.idx), start: g.s, end: g.e, text: note }, quiet ? undefined : () => null);
+      const ok = await sendOp({ op: "comment_range", paragraph: ref(g.idx), start: g.s, end: g.e, text: note });
       if (!ok) { holdNote(t, note, true); return; }
       const made = model!.comments.find((c) => !before.has(c.id) && isTop(c));
       if (!quiet) focusKey = made ? `c${made.id}` : "";
@@ -10319,10 +10323,10 @@
   function commitNote(dest: "doc" | "chat") {
     if (!noting || !model) return;
     const t = noting, note = noteText(), { bub } = t;
-    if (dest === "chat") { closeNote(); joinChat(t, note); return; }
+    if (dest === "chat") { quitNote(); closeNote(); joinChat(t, note); return; }
     // Rien d'écrit : rien à garder.
-    if (!note && !bub?.draft) { closeNote(); return; }
-    if (!bub) { keepNote(t, note); return; }
+    if (!note && !bub?.draft) { quitNote(); closeNote(); return; }
+    if (!bub) { quitNote(); keepNote(t, note); return; }
     const head = threadOf(bub.cid);
     if (!head) { leaveNote(false); return; }
     if (bub.draft) {
@@ -10331,7 +10335,7 @@
       if (!note) { nbox.querySelector("textarea")?.focus(); status("Écris ta note pour la retouche."); return; }
       closeNote();
       const key = `c${head.id}`;
-      const field = cardsEl.querySelector<HTMLTextAreaElement>(`[data-key="${key}"] .c-field.ad textarea`);
+      const field = agentField(head.id);
       const previous = field?.value || agentDrafts[String(head.id)]?.text;
       if (field) field.value = "";
       replyDrafts.delete(key);

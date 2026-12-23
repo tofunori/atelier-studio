@@ -316,6 +316,39 @@ test('docx: un commentaire envoyé rend le clavier à la page, et la phrase cont
   expect(await said(page, project)).toEqual([['Lequel ?', false], ['La grosse ?', false]]);
 });
 
+test('docx: une note gardée, jointe au chat ou laissée vide rend le clavier à la page, au bout du passage', async ({page, project}) => {
+  await open(page, project);
+  const annotate = async (idx: number, needle: string, text: string) => {
+    await choose(page, idx, needle);
+    await page.locator('#selbar [aria-label="Annoter"]').click();
+    await expect(page.locator('.nbox.show textarea')).toBeFocused();
+    await page.keyboard.type(text);
+  };
+  // La suite se tape sans attendre la réponse.
+  const op = await hold(page, '**/docx/op');
+  await annotate(BAR.two, 'niveau', 'Lequel ?');
+  await page.keyboard.press('Enter');
+  await op.asked;
+  await page.keyboard.type(' à bulle');
+  op.go();
+  await expect.poll(() => saved(page, project, BAR.two)).toBe('Vérifier le niveau à bulle.');
+  expect(await said(page, project)).toEqual([['Lequel ?', false]]);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.two, chosen: ''});
+  await annotate(BAR.three, 'pile', 'La grosse ?');
+  await page.locator('.nbox.show .note-keep').click();
+  await page.keyboard.type(' ronde');
+  await expect.poll(() => saved(page, project, BAR.three)).toBe('Changer la pile ronde.');
+  await annotate(BAR.four, 'heure', 'Laquelle ?');
+  await page.keyboard.press(`${MOD}+Enter`);
+  await page.keyboard.type(' locale');
+  await expect.poll(() => saved(page, project, BAR.four)).toBe("Noter l'heure locale.");
+  await annotate(BAR.one, 'dôme', '');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type(' nord');
+  await expect.poll(() => saved(page, project, BAR.one)).toBe('Nettoyer le dôme nord.');
+  expect(await said(page, project)).toEqual([['Lequel ?', false], ['La grosse ?', false]]);
+});
+
 test("docx: renoncer à un commentaire, quitter une réponse ou régler : le clavier revient où l'on était", async ({page, project}) => {
   await open(page, project);
   // Renoncer rend le passage choisi, par Échap comme par le bouton.

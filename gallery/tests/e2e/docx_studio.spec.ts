@@ -1192,6 +1192,12 @@ test("docx: Proposer demande au chat un brouillon de réponse, que l'on relit et
   const toChatSent = await page.evaluate(() => (window as unknown as {__sent: {text: string}}).__sent);
   expect(toChatSent.text).toMatch(/brouillon de réponse à Christophe\) : « annexe B »\nCommentaire : Laquelle exactement \?$/);
   await expect(field).toHaveValue("Bonne remarque, j'ajoute l'analyse en annexe B.");
+  // Échap rend le clavier au brouillon, au bout du passage.
+  await pick('annexe B');
+  await bar.locator('[aria-label="Annoter"]').click();
+  await page.locator('.nbox.show textarea').press('Escape');
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((ta: HTMLTextAreaElement) => [ta.value.slice(0, ta.selectionStart), ta.selectionEnd - ta.selectionStart])).toEqual(["Bonne remarque, j'ajoute l'analyse en annexe B", 0]);
   // Entrée (le robot) : l'agent retouche son brouillon selon la note sur le passage.
   await pick('annexe B');
   await bar.locator('[aria-label="Annoter"]').click();
