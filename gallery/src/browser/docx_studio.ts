@@ -87,6 +87,8 @@
     left?: number; right?: number; first?: number; b?: boolean; i?: boolean; caps?: boolean;
     size?: number; font?: string; color?: string; no_ln?: boolean;
     keep_next?: boolean; keep_lines?: boolean; page_break_before?: boolean; widow_off?: boolean;
+    /** Pas d'espace entre paragraphes du même style, et ce qu'il retient : `before` et `after` disent ce qui se voit. */
+    contextual?: boolean; held_before?: number; held_after?: number;
   };
   type Page = {
     width: number; height: number; top: number; right: number; bottom: number; left: number; header: number; footer: number;
@@ -278,6 +280,7 @@
     ext: '<path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/><path d="m21 3-9 9"/><path d="M15 3h6v6"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
     unlink: '<path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><path d="M8 2v3"/><path d="M2 8h3"/><path d="M16 19v3"/><path d="M19 16h3"/>',
+    pilcrow: '<path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/>',
     // Presse-papiers (menu du clic droit).
     cut: '<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
     copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
@@ -1737,6 +1740,7 @@
       else if (pageSel()) applyPara({ [mark]: value });
       else placeRuler();
     },
+    open: () => askPara(),
   });
   /** Bord gauche de la feuille dans la vue, et taille d'un point. */
   const rulerAt = { x: 0, pt: 0 };
@@ -4525,15 +4529,15 @@
     applyRun({ [key]: !(currentFace() as Props | null)?.[key] });
   }
 
+  /** Le geste qui règle ces paragraphes, chacun selon `of` ; `null` : rien n'y change. */
+  function paraOp(idxs: number[], of: (p: Para) => Record<string, unknown>): Op | null {
+    const ops: Op[] = idxs.map((k) => ({ op: "format_paragraph", paragraph: ref(k), props: of(model!.paragraphs[k]) })).filter((o) => Object.keys(o.props).length);
+    return ops.length > 1 ? { op: "batch", ops } : ops[0] || null;
+  }
   function applyPara(props: Record<string, unknown>) {
     if (waits(() => applyPara(props))) return;
     const sel = pageSel();
-    if (!sel) return;
-    structural(async () => {
-      const ops: Op[] = [];
-      for (const k of parasOf(sel)) ops.push({ op: "format_paragraph", paragraph: ref(k), props });
-      await sendOp(ops.length === 1 ? ops[0] : { op: "batch", ops }, () => sel);
-    });
+    if (sel) structural(async () => { await sendOp(paraOp(parasOf(sel), () => props)!, () => sel); });
   }
 
   // ------------------------------------------------------------ menus
@@ -4718,6 +4722,14 @@
       hit?.focus({ preventScroll: true });
       hit?.scrollIntoView({ block: "nearest" });
     }
+  }, true);
+  // Le second clic d'un double-clic sur une rangée peut tomber à côté du menu
+  // qui l'a remplacée : il ne le ferme pas, et la page ne le reçoit pas.
+  for (const kind of ["mousedown", "click", "dblclick"] as const) window.addEventListener(kind, (e) => {
+    const t = e.target as Node;
+    if (!openMenu || e.button || e.detail < 2 || openMenu.contains(t) || openTrigger?.contains(t)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
   }, true);
   /** Sans accent ni majuscule. */
   const plainText = (s: string) => s.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -5102,9 +5114,179 @@
       { label: "Interligne", head: true },
       ...withNow([1, 1.15, 1.5, 2, 2.5, 3], c?.line).map((n) => ({ label: frNum(n, 1), on: Math.abs(n - (c?.line ?? 0)) < 0.005, run: () => applyPara({ line: n }) })),
       { label: "", sep: true },
-      c?.before ? { label: "Supprimer l'espace avant le paragraphe", run: () => applyPara({ before: 0 }) } : { label: "Ajouter un espace avant le paragraphe", run: () => applyPara({ before: 12 }) },
-      c?.after ? { label: "Supprimer l'espace après le paragraphe", run: () => applyPara({ after: 0 }) } : { label: "Ajouter un espace après le paragraphe", run: () => applyPara({ after: 8 }) },
+      // Une liste retient l'espace entre ses paragraphes : demandé ici, il se montre.
+      c?.before ? { label: "Supprimer l'espace avant le paragraphe", run: () => applyPara({ before: 0 }) } : { label: "Ajouter un espace avant le paragraphe", run: () => applyPara({ before: 12, contextual: false }) },
+      c?.after ? { label: "Supprimer l'espace après le paragraphe", run: () => applyPara({ after: 0 }) } : { label: "Ajouter un espace après le paragraphe", run: () => applyPara({ after: 8, contextual: false }) },
+      { label: "", sep: true },
+      { label: "Paragraphe…", run: () => askPara(lastTrigger) },
     ];
+  }
+
+  // -------------------------------------------------- fenêtre « Paragraphe »
+  // Conduite reprise de celle de wordcraft (`dialogs/paragraph.rs`, licence
+  // MIT) : ce que les paragraphes choisis ont en commun se montre ; ce qui
+  // diffère reste vide, et chacun le garde. « Appliquer » n'envoie que ce qui
+  // a changé, d'un seul geste.
+  type ParaForm = {
+    left: number; right: number; kind: "none" | "first" | "hang"; by: number;
+    before: number; after: number; rule: "line" | "line_exact" | "line_min"; gap: number;
+    contextual: boolean; keep_next: boolean; keep_lines: boolean; page_break_before: boolean; widow: boolean;
+  };
+  type ParaKey = keyof ParaForm;
+  /** Comme dans Word, « Gauche » est la place de la première ligne d'un retrait suspendu. */
+  function formOf(p: Para): ParaForm {
+    const l = p.look || {}, first = l.first ?? 0, rule = l.line_exact ? "line_exact" : l.line_min ? "line_min" : "line";
+    return {
+      left: (l.left ?? 0) + Math.min(0, first), right: l.right ?? 0, kind: first > 0 ? "first" : first < 0 ? "hang" : "none", by: Math.abs(first),
+      before: l.held_before ?? l.before ?? 0, after: l.held_after ?? l.after ?? 0, rule, gap: l[rule] ?? 1,
+      contextual: !!l.contextual, keep_next: !!l.keep_next, keep_lines: !!l.keep_lines, page_break_before: !!l.page_break_before, widow: !l.widow_off,
+    };
+  }
+  /** Les réglages que la base écrit pour ce que dit la fenêtre. */
+  const propsOf = ({ kind, by, rule, gap, ...f }: ParaForm): Record<string, unknown> =>
+    ({ ...f, left: f.left + (kind === "hang" ? by : 0), first: kind === "hang" ? -by : kind === "first" ? by : 0, [rule]: gap });
+  const { write, read, step: stepped } = AtelierDocxRuler;
+
+  /** Sous le bouton `from`, sinon près des paragraphes choisis. */
+  function askPara(from?: HTMLElement | null) {
+    if (waits(() => askPara(from))) return;
+    const sel = pageSel();
+    if (!sel || !model) return;
+    const was = model.paragraphs, idxs = parasOf(sel), first = idxs[0], last = idxs[idxs.length - 1];
+    const forms = idxs.map((k) => formOf(was[k])), whole: Sel = { a: { idx: first, off: 0 }, b: { idx: last, off: cp(was[last].text) } };
+    const on = () => selFrom(was, model!.paragraphs, whole);
+    /** Ce que la fenêtre montre ; une clé absente : les paragraphes en diffèrent. */
+    const now: Partial<ParaForm> = {};
+    const same = (key: ParaKey) => { if (forms.every((f) => f[key] === forms[0][key])) (now as Record<string, unknown>)[key] = forms[0][key]; };
+    (["left", "right", "kind", "before", "after", "rule", "contextual", "keep_next", "keep_lines", "page_break_before", "widow"] as const).forEach(same);
+    if (now.kind) same("by");
+    if (now.rule) same("gap");
+    /** Ce qui vient d'être réglé ici. */
+    const want: Partial<ParaForm> = {};
+    const set = (more: Partial<ParaForm>) => { Object.assign(now, more); Object.assign(want, more); };
+
+    const field = (key: ParaKey, name: string) => `<input data-f="${key}" aria-label="${name}" autocomplete="off" spellcheck="false" placeholder="–">`;
+    const two = (group: string, a: [ParaKey, string], b: [ParaKey, string], cls = "") => `<span class="${cls}">${group}</span><div class="p-two ${cls}">${[a, b].map(([key, name]) => `<label>${name}</label>${field(key, `${name} (${group.toLowerCase()})`)}`).join("")}</div>`;
+    const pick = (key: ParaKey, group: string, value: [ParaKey, string], choices: [string, string][]) => `<span>${group}</span><div class="p-pick"><div class="p-seg" role="radiogroup" aria-label="${group}" data-f="${key}">${
+      choices.map(([v, name]) => `<button role="radio" data-v="${v}">${name}</button>`).join("")}</div>${field(...value)}</div>`;
+    const box = (key: ParaKey, name: string, cls = "") => `<label class="p-chk ${cls}"><input type="checkbox" data-f="${key}">${name}</label>`;
+    const html = `<div class="p-form">${two("Retraits", ["left", "Gauche"], ["right", "Droite"])}${
+      pick("kind", "Première ligne", ["by", "Retrait de la première ligne"], [["none", "Aucun"], ["first", "Retrait"], ["hang", "Suspendu"]])}${
+      two("Espacement", ["before", "Avant"], ["after", "Après"], "p-new")}${
+      pick("rule", "Interligne", ["gap", "Valeur de l'interligne"], [["line", "Multiple"], ["line_exact", "Exact"], ["line_min", "Au moins"]])}${
+      box("contextual", "Pas d'espace entre paragraphes du même style")}${box("keep_next", "Garder avec le paragraphe suivant", "p-new")}${
+      box("keep_lines", "Garder les lignes ensemble")}${box("page_break_before", "Commencer une nouvelle page")}${
+      box("widow", "Éviter les lignes seules en haut ou en bas de page")}</div><div class="c-foot"><button class="btn p" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Appliquer</button></div>`;
+    closeMenu();
+    hideSelbar();
+    if (from?.isConnected) { if (!popUnder(from, html, 392, on)) return; }
+    else {
+      if (!passBox(whole)?.height) reveal(rangeOf(whole));
+      showPopAt(() => passBox(on()), html, 392, on);
+    }
+    pop.setAttribute("aria-label", "Paragraphe");
+
+    const fields = Array.from(pop.querySelectorAll<HTMLInputElement>("input:not([type])")), keyOf = (el: HTMLElement) => el.dataset.f as ParaKey;
+    const unit = (key: ParaKey): import("./docx_ruler").DocxUnit => (key === "gap" ? now.rule === "line" || !now.rule ? "li" : "pt" : key === "before" || key === "after" ? "pt" : "cm");
+    const shown = (key: ParaKey) => { const v = now[key]; return typeof v !== "number" || (key === "by" && now.kind === "none") ? "" : write(v, unit(key)); };
+    /** Écrit ce que la fenêtre sait, sauf le champ où l'on tape. */
+    const paint = (but?: HTMLInputElement) => {
+      for (const i of fields) if (i !== but) { i.value = shown(keyOf(i)); i.removeAttribute("aria-invalid"); }
+      for (const g of pop.querySelectorAll<HTMLElement>(".p-seg")) {
+        const v = now[keyOf(g)], l = Array.from(g.children) as HTMLButtonElement[], cur = l.find((b) => b.dataset.v === v);
+        for (const b of l) { b.setAttribute("aria-checked", String(b === cur)); b.tabIndex = b === (cur || l[0]) ? 0 : -1; }
+      }
+    };
+    for (const i of pop.querySelectorAll<HTMLInputElement>("[type=checkbox]")) {
+      const key = keyOf(i);
+      i.checked = !!now[key];
+      i.indeterminate = now[key] === undefined;
+      i.addEventListener("change", () => set({ [key]: i.checked }));
+    }
+    /** Lit un champ ; `false` : il ne se lit pas, ou Word n'en voudrait pas. Vidé, il redit ce qu'il disait. */
+    const take = (i: HTMLInputElement): boolean => {
+      const key = keyOf(i), text = i.value.trim(), lines = unit(key) === "li";
+      if (!text || text === shown(key)) return true;
+      const v = read(text, unit(key)) ?? (lines ? read(text, "pt") : null), exact = lines && read(text, "li") === null;
+      if (v === null || Math.abs(v) > (lines && !exact ? 132 : 1584) || (unit(key) !== "cm" && v < 0) || (key === "gap" && !v)) return false;
+      // Négatif, le retrait de la première ligne est suspendu.
+      if (key === "by") set({ kind: v < 0 || now.kind === "hang" ? "hang" : "first", by: Math.abs(v) });
+      // Des points dans un interligne multiple : il devient exact. Des lignes, là où les paragraphes diffèrent : il est multiple.
+      else if (key === "gap") set({ rule: exact ? "line_exact" : now.rule || "line", gap: v });
+      else set({ [key]: v });
+      return true;
+    };
+    /** Le type choisi, avec une valeur d'usage quand il n'en a pas. */
+    const choose = (key: ParaKey, v: string) => {
+      if (key === "kind") set(v === "none" || now.by ? { kind: v as ParaForm["kind"] } : { kind: v as ParaForm["kind"], by: read("1,25", "cm")! });
+      else {
+        const lines = v === "line", had = now.rule && (now.rule === "line") === lines && now.gap;
+        set({ rule: v as ParaForm["rule"], gap: had || (lines ? 1 : Math.round((was[first].look?.size || 11) * 1.2)) });
+      }
+      paint();
+    };
+    for (const g of pop.querySelectorAll<HTMLElement>(".p-seg")) {
+      const value = g.nextElementSibling as HTMLInputElement;
+      g.addEventListener("click", (e) => {
+        const b = (e.target as Element).closest<HTMLButtonElement>("button");
+        if (!b) return;
+        choose(keyOf(g), b.dataset.v!);
+        // Le type choisi à la souris, on tape sa valeur.
+        if (b.dataset.v !== "none") { value.focus(); value.select(); }
+      });
+      g.addEventListener("keydown", (e) => {
+        const way = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+        if (!way) return;
+        e.preventDefault();
+        const l = Array.from(g.children) as HTMLButtonElement[], b = l[(l.indexOf(e.target as HTMLButtonElement) + way + l.length) % l.length];
+        choose(keyOf(g), b.dataset.v!);
+        b.focus();
+      });
+    }
+    for (const i of fields) {
+      i.addEventListener("input", () => i.removeAttribute("aria-invalid"));
+      i.addEventListener("change", () => { take(i); paint(); });
+      i.addEventListener("keydown", (e) => {
+        const way = e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0, key = keyOf(i);
+        if (!way) return;
+        e.preventDefault();
+        take(i);
+        i.value = write(Math.max(unit(key) === "cm" && key !== "by" ? -Infinity : 0, stepped(Number(now[key]) || 0, unit(key), way)), unit(key));
+        take(i);
+        paint();
+        i.select();
+      });
+    }
+    let sent = false;
+    const apply = () => {
+      if (sent) return;
+      const bad = fields.find((i) => !take(i));
+      if (bad) { bad.setAttribute("aria-invalid", "true"); bad.focus(); bad.select(); return; }
+      if (!Object.keys(want).length) { hidePop(); return; }
+      sent = true;
+      structural(async () => {
+        const { a, b } = on();
+        const op = paraOp(Array.from({ length: b.idx - a.idx + 1 }, (_, k) => a.idx + k), (p) => {
+          const had = propsOf(formOf(p));
+          return Object.fromEntries(Object.entries(propsOf({ ...formOf(p), ...want })).filter(([key, v]) => had[key] !== v));
+        });
+        if (!op) { hidePop(); return; }
+        sent = await sendOp(op, () => {
+          const back = popSel();
+          hidePop(false);
+          paper.focus({ preventScroll: true });
+          return back;
+        });
+        if (!sent) fields[0].focus();
+      });
+    };
+    const button = (x: string) => pop.querySelector<HTMLButtonElement>(`[data-x="${x}"]`)!;
+    button("send").addEventListener("click", apply);
+    button("cancel").addEventListener("click", () => hidePop());
+    pop.querySelector(".p-form")!.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter" && !(e as KeyboardEvent).isComposing) { e.preventDefault(); apply(); } });
+    paint();
+    fields[0].focus();
+    fields[0].select();
   }
   tool("btnBullets", () => listButton(true));
   tool("btnBulletsMenu", (at) => showMenu(at, bulletItems(), false, 224));
@@ -8555,13 +8737,16 @@
   // Tab tourne dans la petite fenêtre, boutons compris (Safari les saute).
   pop.addEventListener("keydown", (e) => {
     if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
-    const l = Array.from(pop.querySelectorAll<HTMLElement>("input, button:not(:disabled)")), k = l.indexOf(document.activeElement as HTMLElement);
+    const l = Array.from(pop.querySelectorAll<HTMLElement>("input, button:not(:disabled,[tabindex='-1'])")), k = l.indexOf(document.activeElement as HTMLElement);
     if (!l.length) return;
     e.preventDefault();
     const next = l[(k + (e.shiftKey ? l.length - 1 : 1)) % l.length];
     next.focus();
     if (next instanceof HTMLInputElement) next.select();
   });
+  // Sur le Mac, un bouton cliqué ne prend pas le clavier, et le champ le
+  // perdait : la page ne le retrouvait plus en fermant.
+  pop.addEventListener("mousedown", (e) => { if ((e.target as Element).closest("button, .p-chk")) e.preventDefault(); });
   /** Ce qui avait le clavier quand la petite fenêtre s'est ouverte, et le reprend ; `was` : les paragraphes d'alors. */
   let popBack: { el: HTMLElement; sel: Sel | null; was: Para[] } | null = null;
   /** La sélection qu'avait la page, là où elle est maintenant. */
@@ -8616,11 +8801,11 @@
     paintHeld();
   }
   /** La petite fenêtre d'un bouton ; un second clic la referme (rend alors `false`). */
-  function popUnder(from: HTMLElement, html: string, width?: number): boolean {
+  function popUnder(from: HTMLElement, html: string, width?: number, on?: () => Sel): boolean {
     const again = popShut === from || popFrom === from;
     popShut = null;
     if (again) { hidePop(); return false; }
-    showPopAt(() => from.getBoundingClientRect(), html, width);
+    showPopAt(() => from.getBoundingClientRect(), html, width, on);
     popFrom = from;
     from.classList.add("open");
     from.setAttribute("aria-expanded", "true");
@@ -8974,6 +9159,7 @@
         ...(link && WEB.test(link.url) ? [{ label: "Ouvrir le lien", icon: ic("ext", 14), run: () => openLink(link.url) }] : []),
         ...(off ? [] : [{ label: link ? "Modifier le lien…" : "Lien…", icon: ic("link", 14), key: "⌘K", run: askLink }]),
         ...(off || !link ? [] : [{ label: "Retirer le lien", icon: ic("unlink", 14), run: unlink }]),
+        ...(off ? [] : [{ label: "Paragraphe…", icon: ic("pilcrow", 14), run: () => askPara() }]),
         ...(off || !p.cell ? [] : [{ label: "Tableau", icon: ic("table", 14), sub: tableItems }]),
       ],
     ];

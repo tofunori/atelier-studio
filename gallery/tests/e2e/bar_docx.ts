@@ -65,7 +65,7 @@ export function barDocx(): Buffer {
       + style('Titre1', 'heading 1', '<w:keepNext/><w:outlineLvl w:val="0"/>', '<w:b/><w:color w:val="1F3864"/><w:sz w:val="32"/>')
       + style('Titre2', 'heading 2', '<w:keepNext/><w:outlineLvl w:val="1"/>', '<w:i/><w:sz w:val="26"/>')
       + style('Lgende', 'caption', '', '<w:i/><w:color w:val="44546A"/><w:sz w:val="18"/>')
-      + style('Paragraphedeliste', 'List Paragraph', '<w:ind w:left="720"/>', '')
+      + style('Paragraphedeliste', 'List Paragraph', '<w:ind w:left="720"/><w:contextualSpacing/>', '')
       + '<w:style w:type="character" w:default="1" w:styleId="Policepardfaut"><w:name w:val="Default Paragraph Font"/></w:style>'
       + '<w:style w:type="character" w:styleId="Lienhypertexte"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style></w:styles>'),
   ]);

@@ -91,6 +91,8 @@ pub struct ParaProps {
     pub keep_lines: Option<bool>,
     pub page_break_before: Option<bool>,
     pub widow: Option<bool>,
+    /// Pas d'espace entre paragraphes du même style.
+    pub contextual: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -531,6 +533,7 @@ pub(crate) fn apply_para(kids: &mut Vec<Child>, p: &ParaProps, styles: &Styles) 
     toggle(kids, "keepLines", p.keep_lines, Some(base.keep_lines));
     toggle(kids, "pageBreakBefore", p.page_break_before, Some(base.page_break_before));
     toggle(kids, "widowControl", p.widow, Some(!base.widow_off));
+    toggle(kids, "contextualSpacing", p.contextual, Some(base.contextual));
 }
 
 /// Un paragraphe qu'on réécrit, dans sa partie.
