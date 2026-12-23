@@ -13,6 +13,8 @@ import {removeTempRoot} from './temp-root.ts';
 const NAME = 'Curseur.docx';
 /** Sur le Mac, Début et Fin font défiler la page : au clavier, c'est ⌘← et ⌘→. */
 const [HOME, END] = process.platform === 'darwin' ? ['Meta+ArrowLeft', 'Meta+ArrowRight'] : ['Home', 'End'];
+/** Ce que le document d'essai dit une fois par phrase longue : huit fois en tout. */
+const WORD = 'glace nue';
 
 type Project = {root: string; url: string};
 const test = base.extend<{project: Project}>({
@@ -158,15 +160,91 @@ test('docx: à côté d\'un objet, le curseur est dessiné contre lui', async ({
 
 test('docx: un triple clic prend tout le paragraphe, même barré, coupé par un saut ou un dessin', async ({page, project}) => {
   await open(page, project);
-  for (const idx of [CARET.struck, CARET.broken]) {
-    await linesOf(page, idx);
-    const {lines, length} = await readLines(page, idx);
-    for (const l of lines) {
-      await page.mouse.click(l.left + 25, (l.top + l.bottom) / 2, {clickCount: 3});
-      const got = (await ends(page)).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-      expect(got[0], `p${idx}`).toEqual([idx, 0]);
-      expect([`${idx},${length}`, `${idx + 1},0`], `p${idx}`).toContain(got[1].join());
-      await page.mouse.click(l.left + 25, (l.top + l.bottom) / 2);
+  // Le choix du navigateur change avec sa version : le sien, puis un qui ne prend rien.
+  for (const own of ['celui du navigateur', 'rien']) {
+    if (own === 'rien') await page.evaluate(() => window.addEventListener('mouseup', () => getSelection()!.collapseToStart(), true));
+    for (const idx of [CARET.struck, CARET.broken]) {
+      await linesOf(page, idx);
+      const {lines, length} = await readLines(page, idx);
+      for (const [n, l] of lines.entries()) {
+        await page.mouse.click(l.left + 25, (l.top + l.bottom) / 2, {clickCount: 3});
+        const got = (await ends(page)).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        expect([[[idx, 0], [idx, length]], [[idx, 0], [idx + 1, 0]]], `p${idx}, ligne ${n}, choix de départ : ${own}`).toContainEqual(got);
+        await page.mouse.click(l.left + 25, (l.top + l.bottom) / 2);
+      }
     }
   }
+});
+
+test('docx: un triple clic qui glisse étend la sélection aux paragraphes voisins', async ({page, project}) => {
+  await open(page, project);
+  await linesOf(page, CARET.short);
+  const from = (await readLines(page, CARET.short)).lines[0], to = (await readLines(page, CARET.after)).lines[0], y = (from.top + from.bottom) / 2;
+  await page.mouse.click(from.left + 25, y, {clickCount: 2});
+  await page.mouse.down({clickCount: 3});
+  await page.mouse.move(from.left + 40, y + 12);
+  await page.mouse.move(to.left + 25, (to.top + to.bottom) / 2, {steps: 4});
+  await page.mouse.up({clickCount: 3});
+  const got = (await ends(page)).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  expect(got[0]).toEqual([CARET.short, 0]);
+  expect(got[1][0]).toBeGreaterThanOrEqual(CARET.after);
+});
+
+/** ⌘F, puis le mot tapé. */
+async function find(page: Page, word: string) {
+  await page.keyboard.press('ControlOrMeta+f');
+  await expect(page.locator('#fQ')).toBeFocused();
+  await page.keyboard.type(word);
+}
+const scrolled = (page: Page) => page.locator('#scroll').evaluate((s) => s.scrollTop);
+
+test('docx: la recherche part du curseur, et Échap laisse sur le passage trouvé', async ({page, project}) => {
+  await open(page, project);
+  const count = page.locator('#fN'), para = page.locator(`.d-p[data-idx="${CARET.after}"]`);
+  // Trois fois plus haut que le curseur, deux dans son paragraphe, trois plus bas.
+  await linesOf(page, CARET.after);
+  const at = (await para.evaluate((p) => p.textContent!)).indexOf(WORD);
+  await caret(page, CARET.after, 10);
+  await find(page, WORD);
+  await expect(count).toHaveText('4 sur 8');
+  await page.keyboard.press('Enter');
+  await expect(count).toHaveText('5 sur 8');
+  await page.keyboard.press('Shift+Enter');
+  await expect(count).toHaveText('4 sur 8');
+  await page.keyboard.press('Escape');
+  expect(await ends(page)).toEqual([[CARET.after, at], [CARET.after, at + WORD.length]]);
+  await page.keyboard.type('Z');
+  await expect(para.locator('.del')).toHaveText(WORD);
+  await expect(para.locator('.ins')).toHaveText('Z');
+  // Plus bas, le mot de la dernière fois : la page attend Entrée, puis part du clic.
+  await linesOf(page, CARET.broken);
+  const [line] = (await readLines(page, CARET.broken)).lines;
+  await page.mouse.click(line.left + 30, (line.top + line.bottom) / 2);
+  const top = await scrolled(page);
+  await find(page, '');
+  await expect(count).toHaveText('– sur 7');
+  expect(await scrolled(page)).toBe(top);
+  await page.keyboard.press('Enter');
+  await expect(count).toHaveText('7 sur 7');
+  await page.locator('#fPrev').click();
+  await expect(count).toHaveText('6 sur 7');
+  await page.keyboard.press('Escape');
+  const got = await ends(page);
+  expect(got.map(([idx]) => idx)).toEqual([CARET.struck, CARET.struck]);
+  expect(got[1][1] - got[0][1]).toBe(WORD.length);
+});
+
+test('docx: chercher un mot absent ne déplace ni la page ni le curseur', async ({page, project}) => {
+  await open(page, project);
+  const lines = await linesOf(page, CARET.wrap);
+  // En tête d'une ligne repliée : dans le texte, la même place qu'au bout de la ligne d'avant.
+  await page.mouse.click(lines[2].left + 1, (lines[2].top + lines[2].bottom) / 2);
+  const before = await drawn(page), top = await scrolled(page);
+  expect(lineOf(lines, before)).toBe(2);
+  await find(page, 'banquise');
+  await expect(page.locator('#fN')).toHaveText('Aucun');
+  expect(await scrolled(page)).toBe(top);
+  await page.keyboard.press('Escape');
+  expect(await drawn(page)).toEqual(before);
+  expect(await scrolled(page)).toBe(top);
 });

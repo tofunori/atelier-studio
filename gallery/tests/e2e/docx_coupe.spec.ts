@@ -81,10 +81,9 @@ test('docx: un triple clic prend tout le paragraphe, de part et d\'autre d\'une 
       const l = lines[n];
       if (l.right - l.left < 40) continue;
       await page.mouse.click(l.left + 30, (l.top + l.bottom) / 2, {clickCount: 3});
-      const got = (await ends(page)).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-      expect(got[0], `${name}, ligne ${n - cut} : début`).toEqual([idx, 0]);
       // WebKit et Chromium finissent au début du paragraphe suivant.
-      expect([`${idx},${length}`, `${idx + 1},0`], `${name}, ligne ${n - cut} : fin`).toContain(got[1].join());
+      const got = (await ends(page)).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      expect([[[idx, 0], [idx, length]], [[idx, 0], [idx + 1, 0]]], `${name}, ligne ${n - cut}`).toContainEqual(got);
       await page.mouse.click(l.left + 30, (l.top + l.bottom) / 2);
     }
   });

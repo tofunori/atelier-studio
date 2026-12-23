@@ -377,9 +377,9 @@ test("docx: le pied mène à une page, et la frappe y reprend", async ({page, pr
   await page.keyboard.type('Ici ');
   const p = page.locator(`.d-p[data-idx="${at.idx}"]`);
   await expect(p).toContainText('Ici ');
-  const box = (await p.boundingBox())!, view = (await page.locator('#scroll').boundingBox())!;
-  expect(box.y + box.height).toBeGreaterThan(view.y);
-  expect(box.y).toBeLessThan(view.y + 200);
+  // Lu tout de suite après la lettre, WebKit montre encore la page qu'il vient de pousser : elle revient avant l'image.
+  const view = (await page.locator('#scroll').boundingBox())!;
+  await expect.poll(async () => { const b = (await p.boundingBox())!; return [b.y + b.height > view.y, b.y < view.y + 200]; }).toEqual([true, true]);
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
 });
 
@@ -863,7 +863,7 @@ test('docx: les retraits et les marges se tirent sur la règle, à l\'écran et 
   // Une marge : toute la page se recompose, et la règle avec elle.
   expect(await pull(page, BAR.long, 'marginLeft', 1.46)).toBe('Marge gauche 4 cm');
   await expect.poll(async () => (await disk(page, project)).page.left).toBeCloseTo(4 * CM, 0);
-  await expect.poll(async () => { const r = await rule(page, BAR.long); return [r.lines[1].left - r.paper - 4 * CM * r.pt, r.zone[0] - r.lines[1].left].every((d) => Math.abs(d) < 1.5); }).toBe(true);
+  await expect.poll(async () => { const r = await rule(page, BAR.long), l = r.lines[1]; return !!l && [l.left - r.paper - 4 * CM * r.pt, r.zone[0] - l.left].every((d) => Math.abs(d) < 1.5); }).toBe(true);
   // Dans l'Original, rien ne se tire.
   await pick(page, '#ddView', 'Original');
   await expect(page.locator('.rl-h.left')).toBeHidden();
