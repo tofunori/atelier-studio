@@ -1363,6 +1363,7 @@
       l.style.transformOrigin = `${(stretch.x + paper.offsetLeft - l.offsetLeft).toFixed(2)}px ${(stretch.y + paper.offsetTop - l.offsetTop).toFixed(2)}px`;
       l.style.transform = `translate(${(left - fx).toFixed(2)}px, ${(top - fy).toFixed(2)}px) scale(${k.toFixed(6)})`;
     }
+    placeRuler(left, next);
     // Page rétrécie : la vue découvre des feuilles qui dormaient.
     wakeNear();
     clearTimeout(stretchTimer);
@@ -1698,12 +1699,81 @@
   // retour sur la surface) sans refaire la mise en page.
   let laidOutHidden = false;
   function followPaper() {
-    const x = `${paper.offsetLeft}px`, y = `${paper.offsetTop}px`;
+    const left = paper.offsetLeft, x = `${left}px`, y = `${paper.offsetTop}px`;
     for (const l of [sheets, lnLayer]) {
       if (l.style.left !== x) l.style.left = x;
       if (l.style.top !== y) l.style.top = y;
     }
+    if (!stretch) placeRuler(left - scroller.scrollLeft);
   }
+
+  // ------------------------------------------------------------- règle
+  // Elle suit la feuille (docx_ruler.ts la dessine) : sa place quand la page
+  // s'étire, se recentre ou défile de côté, ses repères quand le curseur change
+  // de paragraphe.
+  const RULER_KEY = "docxRuler";
+  let ruled = (() => { try { return localStorage.getItem(RULER_KEY) !== "0"; } catch { return true; } })();
+  document.body.classList.toggle("no-ruler", !ruled);
+  const rulerBar = AtelierDocxRuler.mount($("ruler"), scroller, {
+    move(mark, value) {
+      if (mark === "marginLeft" || mark === "marginRight") structural(async () => { await sendOp({ op: "page_margins", margins: { [mark === "marginLeft" ? "left" : "right"]: value } }); });
+      else if (pageSel()) applyPara({ [mark]: value });
+      else placeRuler();
+    },
+  });
+  /** Bord gauche de la feuille dans la vue, et taille d'un point. */
+  const rulerAt = { x: 0, pt: 0 };
+  /** Le paragraphe du curseur : sa cellule et ses retraits. */
+  let rulerFace: { td?: HTMLElement | null; para?: { left: number; first: number; right: number; mixed: boolean } | null } = {};
+  function placeRuler(x = rulerAt.x, pt = ptPx) {
+    rulerAt.x = x;
+    rulerAt.pt = pt;
+    const pg = model?.page, { td, para } = rulerFace;
+    if (ruled) rulerBar.show(pg ? { ...rulerAt, width: pg.width, left: pg.left, right: pg.right, cell: td && cellBox(td), para } : null);
+  }
+  /** Où le texte d'une cellule commence, et sa largeur, en points : relus quand
+   *  le curseur change de cellule, ou la page de taille (les marges d'une
+   *  cellule ne grandissent pas avec elle). */
+  let cellSpot: { td: HTMLElement; pt: number; at: number; wide: number } | null = null;
+  function cellBox(td: HTMLElement) {
+    // Retirée, endormie ou étirée, elle ne se mesure pas : sa dernière mesure reste.
+    if ((cellSpot?.td !== td || cellSpot.pt !== ptPx) && td.isConnected && !stretch && !chunkOf(td)?.off) {
+      const r = td.getBoundingClientRect(), s = getComputedStyle(td), px = (v: string) => parseFloat(v) || 0;
+      // Un filet est à moitié à la cellule voisine.
+      const from = r.left + px(s.borderLeftWidth) / 2 + px(s.paddingLeft), to = r.right - px(s.borderRightWidth) / 2 - px(s.paddingRight);
+      cellSpot = { td, pt: ptPx, at: (from - paper.getBoundingClientRect().left) / ptPx, wide: (to - from) / ptPx };
+    }
+    return cellSpot?.td === td ? cellSpot : null;
+  }
+  /** Les repères disent les retraits du premier paragraphe choisi ; plus clairs quand les autres en ont d'autres. */
+  function aimRuler(sel: Sel, c: Common | null) {
+    const idx = parasOf({ a: sel.a, b: sel.a })[0], p = model!.paragraphs[idx], l = p?.look;
+    rulerFace = !p ? {} : {
+      td: p.cell ? paraNode(idx)?.closest<HTMLElement>("td,th") : null,
+      para: locked() ? null : { left: l?.left ?? 0, first: l?.first ?? 0, right: l?.right ?? 0, mixed: !c || [c.left, c.first, c.right].includes(null) },
+    };
+    placeRuler(rulerAt.x, rulerAt.pt);
+  }
+  function toggleRuler() {
+    ruled = !ruled;
+    try { if (ruled) localStorage.removeItem(RULER_KEY); else localStorage.setItem(RULER_KEY, "0"); } catch { /* choix gardé pour la session */ }
+    settleStretch();
+    const top = scroller.getBoundingClientRect().top;
+    holdPlace();
+    document.body.classList.toggle("no-ruler", !ruled);
+    followPaper();
+    layoutCards();
+    restorePlace();
+    // Le haut de la vue monte ou descend avec elle ; le texte reste où on le lit.
+    nudge(scroller.getBoundingClientRect().top - top);
+  }
+  let aside = 0;
+  scroller.addEventListener("scroll", () => {
+    if (stretch || scroller.scrollLeft === aside) return;
+    aside = scroller.scrollLeft;
+    placeRuler(paper.offsetLeft - aside);
+  }, { passive: true });
+
   // Barre d'état : page, mots, revue, enregistrement, signature et zoom.
   foot.innerHTML = kb(`<button class="fb" id="ftPage" aria-haspopup="dialog" data-tooltip="Aller à une page"></button><button class="fb far4" id="ftWords" aria-haspopup="dialog" data-tooltip="Compte des mots et des caractères"></button><button class="fb far3" id="ftOpen"></button>
     <span class="sp"></span>
@@ -5037,6 +5107,8 @@
       { label: "Lecture", on: view === "final", run: () => setView("final") },
       { label: "Original", on: view === "original", run: () => setView("original") },
       { label: "", sep: true },
+      { label: "Règle", on: ruled, run: toggleRuler },
+      { label: "", sep: true },
       { label: "Page", head: true },
       { label: "Blanche", on: page === "blanche", run: () => setPage("blanche", true) },
       { label: "Thème de l'app", on: page !== "blanche", run: () => setPage("theme", true) },
@@ -5206,11 +5278,11 @@
     return sel && model ? model.paragraphs[sel.a.idx] || null : null;
   }
   /** Ce que les paragraphes choisis ont en commun ; `null` : ils diffèrent. */
-  type Common = { style: string | null; align: string | null; line: number | null; before: number | null; after: number | null };
+  type Common = { style: string | null; align: string | null; line: number | null; before: number | null; after: number | null; left: number | null; first: number | null; right: number | null };
   const commonOf = (p: Para): Common => {
     const l = p.look || {};
     // Un interligne en points (« exactement », « au moins ») n'est pas un multiple.
-    return { style: p.style || "Normal", align: p.align || l.align || "left", line: l.line_exact || l.line_min ? null : l.line ?? 1, before: l.before ?? 0, after: l.after ?? 0 };
+    return { style: p.style || "Normal", align: p.align || l.align || "left", line: l.line_exact || l.line_min ? null : l.line ?? 1, before: l.before ?? 0, after: l.after ?? 0, left: l.left ?? 0, first: l.first ?? 0, right: l.right ?? 0 };
   };
   function common(sel = readSel()): Common | null {
     if (!sel || !model) return null;
@@ -5232,7 +5304,7 @@
     if (!model) return;
     // Le clavier est ailleurs (recherche, fiche) : la barre reste comme elle
     // est. Avant tout clic dans la page, elle montre son premier paragraphe.
-    const at = readSel(), sel = at || (said.size ? null : { a: { idx: 0, off: 0 }, b: { idx: 0, off: 0 } });
+    const at = readSel(), sel = at || (said.has("ddStyle") ? null : { a: { idx: 0, off: 0 }, b: { idx: 0, off: 0 } });
     if (sel) {
       const c = common(sel), face = currentFace(sel);
       const field = (id: string, name: string, v: string) => {
@@ -5255,6 +5327,7 @@
       const al = ALIGN.find(([a]) => a === c?.align) || ALIGN[0];
       if (news("align", al[0])) $("btnAlign").firstElementChild!.innerHTML = al[2];
       if (news("table", !!at && !!model.paragraphs[at.a.idx]?.cell)) { row2.classList.toggle("in-table", !!said.get("table")); foldBars(); }
+      aimRuler(sel, c);
     }
     if (news("locked", locked())) {
       for (const b of row2.querySelectorAll("button")) if (b.id !== "btnOver") b.disabled = locked();

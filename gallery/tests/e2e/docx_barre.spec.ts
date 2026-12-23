@@ -38,8 +38,8 @@ async function open(page: Page, project: Project, width = 1200) {
 }
 
 type Seg = {text: string; b?: boolean; i?: boolean; u?: boolean; color?: string; highlight?: string; size?: number; link?: string; rev?: string};
-type Para = {text: string; style?: string; align?: string; heading?: number; segments: Seg[]; num?: {label: string; bullet?: boolean}; look?: {left?: number; first?: number; line?: number; before?: number; after?: number}};
-type Model = {paragraphs: Para[]; changes: {kind: string; author: string}[]; steps: {undo: string | null; redo: string | null}};
+type Para = {text: string; style?: string; align?: string; heading?: number; segments: Seg[]; num?: {label: string; bullet?: boolean}; look?: {left?: number; first?: number; right?: number; line?: number; before?: number; after?: number}};
+type Model = {page: {left: number; right: number}; paragraphs: Para[]; changes: {kind: string; author: string}[]; steps: {undo: string | null; redo: string | null}};
 const disk = async (page: Page, project: Project): Promise<Model> =>
   (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(path.join(project.root, NAME))}`)).json();
 /** Dans le fichier, le morceau de `idx` qui contient `needle`. */
@@ -85,6 +85,14 @@ async function pick(page: Page, button: string, ...names: string[]) {
 const focus = (page: Page) => page.evaluate(() => {
   const s = getSelection()!, n = s.anchorNode, el = n && (n.nodeType === 3 ? n.parentElement : n as Element);
   return {on: document.activeElement?.id, idx: Number(el?.closest<HTMLElement>('.d-p')?.dataset.idx ?? -1), chars: s.toString().length};
+});
+
+test("docx: dès l'ouverture, la barre et la règle disent le premier paragraphe", async ({page, project}) => {
+  await open(page, project);
+  await expect(page.locator('#ddStyle')).toHaveAttribute('aria-label', 'Style : Titre 1');
+  await expect(page.locator('#ddFont')).toHaveText('Times New Roman');
+  await expect(page.locator('#ddSize')).toHaveText('16');
+  for (const mark of ['first', 'left', 'right']) await expect(page.locator(`.rl-h.${mark}`)).toBeVisible();
 });
 
 test('docx: une couleur se pose du bouton ou du menu, se voit tout de suite, et le bouton la refait', async ({page, project}) => {
@@ -374,4 +382,130 @@ test('docx: le zoom : largeur de page, page entière, ou un pourcentage', async 
   await expect(label).not.toHaveClass(/\bon\b/);
   await page.keyboard.press(`${MOD}+0`);
   await expect(label).toHaveClass(/\bon\b/);
+});
+
+const CM = 72 / 2.54;
+/** Les repères, la zone claire de la règle, la feuille, et les bords de chaque ligne du paragraphe `idx`. */
+const rule = (page: Page, idx: number) => page.evaluate((i) => {
+  const box = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+  const at = (m: string) => { const r = box(`.rl-h.${m} svg`); return (r.left + r.right) / 2; };
+  const band = box('.rl-band'), zone = box('.rl-zone'), paper = box('#paper');
+  const p = document.querySelector(`.d-p[data-idx="${i}"]`)!, cell = p.closest('td,th')?.getBoundingClientRect(), r = document.createRange(), w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  const lines: {left: number; right: number; y: number}[] = [];
+  for (let t = w.nextNode(); t; t = w.nextNode()) {
+    r.selectNodeContents(t);
+    for (const q of r.getClientRects()) {
+      if (q.width < 1) continue;
+      const l = lines.find((x) => Math.abs(x.y - q.bottom) < 6);
+      if (l) { l.left = Math.min(l.left, q.left); l.right = Math.max(l.right, q.right); } else lines.push({left: q.left, right: q.right, y: q.bottom});
+    }
+  }
+  return {
+    first: at('first'), left: at('left'), right: at('right'), zone: [zone.left, zone.right], y: box('#ruler').top, lines, cell: cell && [cell.left, cell.right], top: p.getBoundingClientRect().top,
+    // Zéro partout : la règle est sur la feuille, et de sa largeur.
+    off: [band.left - paper.left, band.width - paper.width].map((v) => Math.round(Math.abs(v))),
+    paper: paper.left, pt: parseFloat(getComputedStyle(document.getElementById('paper')!).getPropertyValue('--pt')),
+  };
+}, idx);
+/** Tire un repère de `cm` centimètres ; rend ce que dit l'étiquette avant de le lâcher. */
+async function pull(page: Page, idx: number, mark: 'first' | 'left' | 'right' | 'marginLeft', cm: number, key?: string) {
+  const r = await rule(page, idx);
+  const x = mark === 'marginLeft' ? r.zone[0] - 6 : r[mark], y = r.y + (mark === 'first' ? 7 : mark === 'marginLeft' ? 12 : 19);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (const k of [0.4, 0.8, 1]) await page.mouse.move(x + k * cm * CM * r.pt, y);
+  await expect(page.locator('.rl-veil')).toHaveClass(/\bshow\b/);
+  const said = (await page.locator('.rl-tip > *').allTextContents()).join(' ');
+  if (key) await page.keyboard.press(key);
+  await page.mouse.up();
+  await expect(page.locator('.rl-veil')).not.toHaveClass(/\bshow\b/);
+  return said;
+}
+
+test('docx: les retraits et les marges se tirent sur la règle, à l\'écran et dans le fichier', async ({page, project}) => {
+  // Les repères vont à leur place d'un coup : on les attrape où on les lit.
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  await open(page, project);
+  const look = async (i: number) => { const l = (await disk(page, project)).paragraphs[i].look; return [l?.left ?? 0, l?.first ?? 0, l?.right ?? 0]; };
+  await select(page, BAR.long, 'neige', 2);
+  // Les repères sont là où le texte commence et finit.
+  const from = await rule(page, BAR.long);
+  expect(Math.abs(from.first - from.lines[0].left)).toBeLessThan(1.5);
+  expect(Math.abs(from.left - from.lines[1].left)).toBeLessThan(1.5);
+  // L'espace qui finit une ligne pend un peu au-delà.
+  expect(from.right).toBeGreaterThan(Math.max(...from.lines.map((l) => l.right)) - 8);
+  expect(await pull(page, BAR.long, 'left', 2)).toBe('Retrait gauche 2 cm');
+  await expect.poll(() => look(BAR.long)).toEqual([56.7, 0, 0].map((v) => expect.closeTo(v, 1)));
+  await expect.poll(async () => (await rule(page, BAR.long)).lines[1].left - from.lines[1].left - 2 * CM * from.pt).toBeCloseTo(0, 0);
+  // Le demi-pouce arrête le repère, dans les deux sens.
+  expect(await pull(page, BAR.long, 'first', -1.25)).toBe('Retrait suspendu 1,27 cm');
+  await expect.poll(() => look(BAR.long)).toEqual([56.7, -36, 0].map((v) => expect.closeTo(v, 1)));
+  expect(await pull(page, BAR.long, 'right', -3)).toBe('Retrait droit 3 cm');
+  await expect.poll(() => look(BAR.long)).toEqual([56.7, -36, 85.05].map((v) => expect.closeTo(v, 1)));
+  await expect.poll(async () => { const r = await rule(page, BAR.long); return [r.first - r.lines[0].left, r.left - r.lines[1].left].every((d) => Math.abs(d) < 1.5) && r.lines.every((l) => l.right < r.right + 8); }).toBe(true);
+  // Échap rend le repère, et rien ne part.
+  const before = await look(BAR.long), held = await rule(page, BAR.long);
+  await pull(page, BAR.long, 'left', 3, 'Escape');
+  await expect.poll(async () => (await rule(page, BAR.long)).left).toBe(held.left);
+  expect(await look(BAR.long)).toEqual(before);
+  // La page a gardé le clavier : Annuler, trois fois.
+  expect((await focus(page)).on).toBe('paper');
+  for (let k = 0; k < 3; k++) await page.keyboard.press(`${MOD}+z`);
+  await expect.poll(() => look(BAR.long)).toEqual([0, 0, 0]);
+  await expect.poll(async () => { const r = await rule(page, BAR.long); return [r.first, r.left, r.right]; }).toEqual([from.first, from.left, from.right]);
+  // Tous les paragraphes choisis, d'un geste ; des retraits différents pâlissent les repères.
+  await page.evaluate(([a, b]) => {
+    const text = (i: number) => document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    getSelection()!.setBaseAndExtent(text(a), 3, text(b), 3);
+  }, [BAR.four, BAR.long]);
+  await expect(page.locator('.rl')).toHaveClass(/\bmixed\b/);
+  const chosen = (await focus(page)).chars;
+  await pull(page, BAR.four, 'right', -2);
+  await expect.poll(async () => [(await look(BAR.four))[2], (await look(BAR.long))[2]]).toEqual([56.7, 56.7].map((v) => expect.closeTo(v, 1)));
+  expect((await focus(page)).chars).toBe(chosen);
+  // Une marge : toute la page se recompose, et la règle avec elle.
+  expect(await pull(page, BAR.long, 'marginLeft', 1.46)).toBe('Marge gauche 4 cm');
+  await expect.poll(async () => (await disk(page, project)).page.left).toBeCloseTo(4 * CM, 0);
+  await expect.poll(async () => { const r = await rule(page, BAR.long); return [r.lines[1].left - r.paper - 4 * CM * r.pt, r.zone[0] - r.lines[1].left].every((d) => Math.abs(d) < 1.5); }).toBe(true);
+  // Dans l'Original, rien ne se tire.
+  await pick(page, '#ddView', 'Original');
+  await expect(page.locator('.rl-h.left')).toBeHidden();
+  await expect(page.locator('.rl-m.l')).toBeHidden();
+});
+
+test('docx: la règle suit la feuille et la cellule du curseur ; la retirer ne déplace pas le texte', async ({page, project}) => {
+  await open(page, project, 960);
+  const onPaper = () => expect.poll(async () => (await rule(page, BAR.long)).off).toEqual([0, 0]);
+  await select(page, BAR.long, 'neige', 2);
+  // Le zoom : pendant qu'il étire la page, puis une fois la page recomposée.
+  await page.click('#zoom [data-z="in"]');
+  expect((await rule(page, BAR.long)).off).toEqual([0, 0]);
+  await page.click('#zoom [data-z="in"]');
+  await pick(page, '#foot .z-pct', '150 %');
+  await onPaper();
+  await page.locator('#scroll').evaluate((el) => { el.scrollLeft = 120; });
+  expect(await page.locator('#scroll').evaluate((el) => el.scrollLeft)).toBeGreaterThan(100);
+  await onPaper();
+  await page.keyboard.press(`${MOD}+0`);
+  await onPaper();
+  await page.click('#btnNav');
+  await onPaper();
+  await page.setViewportSize({width: 820, height: 900});
+  await onPaper();
+  // Dans un tableau, la colonne est celle de la cellule ; Tab passe à la suivante.
+  await select(page, BAR.cell, 'Neige', 1);
+  await expect.poll(async () => { const r = await rule(page, BAR.cell); return r.zone[0] > r.cell![0] && r.zone[1] < r.cell![1] && Math.abs(r.left - r.lines[0].left) < 1.5; }).toBe(true);
+  await page.keyboard.press('Tab');
+  await expect.poll(async () => { const r = await rule(page, BAR.cell); return r.zone[0] - r.cell![1]; }).toBeGreaterThan(0);
+  // Retirée, puis remise : le texte ne bouge pas, et le choix est gardé.
+  await page.locator('#scroll').evaluate((el) => { el.scrollTop = 300; });
+  const {top} = await rule(page, BAR.long);
+  await pick(page, '#ddView', 'Règle');
+  await expect(page.locator('#ruler')).toBeHidden();
+  expect(Math.abs((await page.locator(`.d-p[data-idx="${BAR.long}"]`).evaluate((el) => el.getBoundingClientRect().top)) - top)).toBeLessThan(1);
+  await page.reload();
+  await expect(page.locator(`.d-p[data-idx="${BAR.long}"]`)).toBeVisible();
+  await expect(page.locator('#ruler')).toBeHidden();
+  await pick(page, '#ddView', 'Règle');
+  await onPaper();
 });

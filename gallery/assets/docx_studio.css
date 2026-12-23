@@ -149,6 +149,42 @@ body.hosted #btnNav,body.hosted #btnNav+.vs,.bar2:not(.in-table) .tbl{display:no
 /* ---- disposition ---- */
 .main{position:relative;flex:1 1 auto;min-height:0;display:flex}
 
+/* ---- règle : la page en centimètres, ses marges, les retraits du paragraphe (docx_ruler.ts) ---- */
+#ruler{position:relative;flex-shrink:0;height:24px;overflow:hidden;background:var(--rl-bg);user-select:none;-webkit-user-select:none;touch-action:none;--rl-bg:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--rl-zone:var(--surface-raised,var(--card))}
+body.blanche #ruler{--rl-zone:var(--doc-paper)}
+:root:not([data-scheme="light"]) #ruler{--rl-zone:color-mix(in srgb,var(--rl-bg) 86%,var(--text-primary))}
+body.no-ruler #ruler,.rl[hidden]{display:none}
+body:not(.no-ruler) #scroll{padding-top:12px}
+body:not(.no-ruler) :is(#cards,.tri){top:12px}
+.rl,.rl-band{position:absolute;left:0;top:0;height:24px}
+.rl-band{overflow:visible}
+.rl-band text{font:400 10px var(--ui-font);font-variant-numeric:tabular-nums;text-anchor:middle;fill:var(--text-muted)}
+.rl-edge{fill:color-mix(in srgb,var(--rl-bg) 95%,var(--text-primary))}
+.rl-zone{fill:var(--rl-zone)}
+.rl-tick{fill:none;stroke:var(--text-muted);opacity:.6}
+/* Un repère fait 9 px, et se prend sur 17 ; le bord d'une marge se prend du côté de la marge. */
+.rl :is(.rl-h,.rl-m){position:absolute;left:0;cursor:ew-resize}
+.rl-h{width:17px;height:11px;margin-left:-8px;transition:transform 120ms ease-out,opacity 120ms ease-out}
+.rl-h:not(.first){top:13px}
+.rl-h svg{position:absolute;left:4px;top:2px;width:9px;height:7px;fill:var(--bg-pop,var(--surface-overlay));stroke:var(--text-muted);stroke-linejoin:round;transition:stroke 120ms ease-out}
+.rl-h.first svg{top:4px}
+.rl-h:is(:hover,.on) svg{stroke:var(--text-primary)}
+.rl-m{width:16px;height:24px;margin-left:-12px}
+.rl-m.r{margin-left:-4px}
+.rl-m::after{content:"";position:absolute;left:12px;top:6px;height:14px;border-left:1px solid var(--text-primary);opacity:0;transition:opacity 120ms ease-out}
+.rl-m.r::after{left:4px}
+.rl-m:is(:hover,.on)::after{opacity:.6}
+.rl.still .rl-h{transition:none}
+.rl.mixed .rl-h{opacity:.45}
+.rl.bare :is(.rl-h,.rl-m),.rl.in-cell .rl-m{display:none}
+/* Pendant le geste : un filet sur la page, et la mesure. */
+.rl-veil{position:fixed;inset:0;z-index:var(--z-popover,120);cursor:ew-resize;opacity:0;visibility:hidden;transition:opacity 120ms ease-out,visibility 0s linear 120ms}
+.rl-veil.show{opacity:1;visibility:visible;transition:opacity 120ms ease-out}
+.rl-line{position:absolute;left:0;width:1px;background:var(--text-muted)}
+.rl-tip{position:absolute;left:8px;top:8px;display:flex;gap:8px;padding:4px 8px;border-radius:6px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font-size:11px;color:var(--text-muted);white-space:nowrap}
+.rl-tip b{font-weight:500;color:var(--text-primary);font-variant-numeric:tabular-nums}
+.rl-line.flip .rl-tip{left:auto;right:8px}
+
 /* ---- plan et commentaires ---- */
 .side{width:240px;flex-shrink:0;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--border-subtle,var(--border))}
 /* Dans Atelier, le panneau prolonge celui de la liste des documents :
