@@ -23,7 +23,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{AppState, request_allowed};
@@ -51,20 +51,28 @@ fn json_error(status: StatusCode, message: impl Into<String>) -> axum::response:
     (status, Json(json!({"error": message.into()}))).into_response()
 }
 
-/// Répond avec ce que rend `job`, qui lit et écrit sur le disque.
+/// Fait `job`, qui lit et écrit sur le disque ; `Err` : ce qu'il faut répondre.
+async fn run<T: Send + 'static>(
+    state: AppState,
+    headers: HeaderMap,
+    job: impl FnOnce(&Path) -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, axum::response::Response> {
+    if !request_allowed(&headers, &state) {
+        return Err(json_error(StatusCode::FORBIDDEN, "cross-origin blocked"));
+    }
+    match tokio::task::spawn_blocking(move || job(&state.root)).await {
+        Ok(done) => done.map_err(|(status, message)| json_error(status, message)),
+        Err(_) => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "opération interrompue")),
+    }
+}
+
+/// Répond avec ce que rend `job`.
 async fn answer(
     state: AppState,
     headers: HeaderMap,
     job: impl FnOnce(&Path) -> Result<Value, Refusal> + Send + 'static,
 ) -> axum::response::Response {
-    if !request_allowed(&headers, &state) {
-        return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
-    }
-    match tokio::task::spawn_blocking(move || job(&state.root)).await {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err((status, message))) => json_error(status, message),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "opération interrompue"),
-    }
+    run(state, headers, job).await.map_or_else(|refused| refused, |value| (StatusCode::OK, Json(value)).into_response())
 }
 
 fn read_store(desk: &Desk) -> Result<Map<String, Value>, Refusal> {
@@ -173,7 +181,7 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap, Query(q):
         let desk = Desk::open(project, &q.path)?;
         let store = read_store(&desk)?;
         let mut out = status_of(&store, &desk.rounds_key());
-        out["sent"] = send::sends(&store, &desk).pop().unwrap_or_default();
+        out["sent"] = send::last(&store, &desk);
         Ok(out)
     })
     .await
@@ -337,6 +345,14 @@ pub struct SendQuery {
     /// Son nom, s'il est dans le corps.
     #[serde(default)]
     name: String,
+    /// Partir du texte enregistré, quand la réponse dit qu'il en reste à
+    /// enregistrer (`unsaved`).
+    #[serde(default)]
+    as_saved: bool,
+    /// Ce que la compilation a donné, quand la réponse l'a demandée
+    /// (`compile`).
+    #[serde(default)]
+    numbers: send::Numbers,
 }
 
 /// `POST /review/send?path=&tracked=` — écrit le Word à renvoyer au relecteur,
@@ -354,9 +370,24 @@ pub async fn send(
             _ if !q.from.is_empty() => send::From::Known(q.from),
             _ => send::From::Find,
         };
-        send::send(&Desk::open(project, &q.path)?, send::Order { from, tracked: q.tracked })
+        send::send(&Desk::open(project, &q.path)?, send::Order { from, tracked: q.tracked, as_saved: q.as_saved, numbers: q.numbers })
     })
     .await
+}
+
+/// `POST /review/show` — montre dans son dossier le dernier Word renvoyé.
+pub async fn show(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<DeskQuery>) -> impl IntoResponse {
+    let found = run(state, headers, move |project| {
+        let desk = Desk::open(project, &body.path)?;
+        send::last(&read_store(&desk)?, &desk)["path"].as_str().map(PathBuf::from).ok_or((StatusCode::NOT_FOUND, "Ce fichier n'est plus là.".into()))
+    });
+    match found.await {
+        Ok(path) => {
+            crate::gallery::reveal(&path).await;
+            Json(json!({"ok": true})).into_response()
+        }
+        Err(refused) => refused,
+    }
 }
 
 /// L'agent a jugé que la retouche de Thierry règle déjà ce commentaire

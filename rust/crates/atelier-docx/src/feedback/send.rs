@@ -1,11 +1,11 @@
 //! Le renvoi : ce que dit le .tex, posé dans un Word du manuscrit.
 //!
 //! On part du Word où la discussion avec le relecteur est la plus avancée,
-//! tous ses suivis acceptés : la mise en page, les figures et les
-//! commentaires sont déjà là. Chaque paragraphe
-//! est comparé au .tex mot à mot (modules `blocks`, `pairs`, `signs`,
-//! `diff`), ce qui change s'écrit comme ce Word l'écrit déjà (`voice`), en
-//! suivi. Ce qui ne s'écrit pas à coup sûr n'est jamais tu : [`Left`].
+//! tous ses suivis acceptés : la mise en page, les figures et les commentaires
+//! sont déjà là. Chaque paragraphe est comparé au .tex mot à mot (modules
+//! `blocks`, `pairs`, `signs`, `diff`), ce qui change s'écrit comme ce Word
+//! l'écrit déjà (`voice`), en suivi. Ce qui ne s'écrit pas à coup sûr n'est
+//! jamais tu : [`Left`].
 
 mod anchors;
 mod aside;

@@ -6,17 +6,23 @@
 //!   le texte de la copie gardé avec les autres (`sent`) : le prochain retour
 //!   s'y comparera.
 //! - Ce que le Word ne dit pas encore comme le .tex n'est jamais tu.
+//!
+//! Avant d'écrire, l'auteur tranche ce que lui seul sait : partir sans un
+//! texte pas enregistré (`unsaved`), de quel Word (`between`), et compiler
+//! quand les numéros datent d'avant le texte (`compile`).
 
 use super::desk::{Desk, Refusal};
 use super::sent::Found;
 use super::start::{Choice, Exchange, last_round};
 use super::{now_ms, project, read_store, round};
+use crate::drafts;
 use atelier_core::pdf_annots;
-use atelier_docx::feedback::{Left, carry};
+use atelier_docx::feedback::{Left, TexText, carry};
 use atelier_docx::identity::{self, local};
 use atelier_docx::model::DocModel;
 use atelier_docx::{Docx, DocxError, Signature, marks};
 use axum::http::StatusCode;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -33,15 +39,49 @@ pub enum From {
     File(String, Vec<u8>),
 }
 
+/// Les numéros des figures, des tableaux et des équations, tels que LaTeX les
+/// a donnés en compilant.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Numbers {
+    /// Demander de compiler s'ils datent d'avant le texte.
+    #[default]
+    Check,
+    /// On vient de compiler.
+    Fresh,
+    /// Ceux d'avant, faute de pouvoir compiler.
+    Old,
+}
+
 pub struct Order {
     pub from: From,
     /// Montrer au relecteur ce qui a changé depuis ce qu'il a lu.
     pub tracked: bool,
+    /// Partir du texte tel qu'il est enregistré, même s'il en reste à
+    /// enregistrer.
+    pub as_saved: bool,
+    pub numbers: Numbers,
 }
 
 /// Les envois inscrits pour ce document.
 pub fn sends(store: &Map<String, Value>, desk: &Desk) -> Vec<Value> {
     store.get(&desk.sends_key()).and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+/// Le dernier, avec son chemin s'il est encore là ; `null` : aucun.
+pub fn last(store: &Map<String, Value>, desk: &Desk) -> Value {
+    let Some(mut record) = sends(store, desk).pop() else { return Value::Null };
+    let path = desk.project.join(record["file"].as_str().unwrap_or_default());
+    record["path"] = json!(path.is_file().then(|| desk.shown(&path)));
+    record
+}
+
+/// Les fichiers du texte qu'un éditeur garde changés sans les avoir
+/// enregistrés.
+fn unsaved(desk: &Desk, tex: &TexText) -> Vec<String> {
+    let draft = |path: &Path| drafts::read_draft(&drafts::draft_file(&desk.project, path), path);
+    let waiting = tex.files.iter().filter(|f| draft(&f.path).is_some_and(|d| d["text"] != json!(f.text)));
+    waiting.map(|f| desk.shown(&f.path)).collect()
 }
 
 /// Écrit le Word à renvoyer, et rend ce qu'il faut en dire.
@@ -56,6 +96,10 @@ pub fn send(desk: &Desk, order: Order) -> Result<Value, Refusal> {
     if tex.tokens.is_empty() {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, "aucun texte LaTeX lisible à partir de ce fichier".into()));
     }
+    let unsaved = unsaved(desk, &tex);
+    if !order.as_saved && !unsaved.is_empty() {
+        return Ok(json!({"ok": false, "unsaved": unsaved}));
+    }
     let mut from = match order.from {
         From::File(name, bytes) => past.open(name, bytes).map_err(unreadable)?,
         From::Known(id) => past.chosen(&id).map_err(unreadable)?.ok_or((StatusCode::NOT_FOUND, "Ce fichier n'est plus là.".to_string()))?,
@@ -65,6 +109,9 @@ pub fn send(desk: &Desk, order: Order) -> Result<Value, Refusal> {
             None => return Err((StatusCode::NOT_FOUND, "Aucun Word de ce manuscrit n'est connu.".into())),
         },
     };
+    if order.numbers == Numbers::Check && project::numbers_behind(&desk.project, &desk.root, &tex) {
+        return Ok(json!({"ok": false, "compile": true}));
+    }
     if order.tracked {
         past.unshown(&mut from.docx).map_err(refuse)?;
     }
@@ -98,21 +145,18 @@ pub fn send(desk: &Desk, order: Order) -> Result<Value, Refusal> {
         "from": {"name": from.name, "at": from.at, "file": from.file},
         "pictures": from.pictures,
         "to": last_round(&rounds).map(|r| r["reviewer"].clone()),
-    });
-    pdf_annots::with_store(&desk.store(), |store| -> Result<((), bool), String> {
-        let list = store.entry(desk.sends_key()).or_insert_with(|| json!([])).as_array_mut();
-        list.ok_or("envois illisibles")?.push(record.clone());
-        Ok(((), true))
-    })
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(json!({
-        "ok": true,
-        "sent": record,
-        "path": desk.shown(&path),
         "counts": {"changed": carried.changed, "added": carried.added, "removed": carried.removed, "listed": carried.listed, "unlisted": carried.unlisted},
         "absent": absent,
         "left": left.iter().map(|l| json!({"why": l.why, "file": l.file.as_deref().map(|f| desk.shown(f)), "line": l.line, "text": l.text})).collect::<Vec<_>>(),
-    }))
+        "numbers": (order.numbers == Numbers::Old).then_some("old"),
+    });
+    let sent = pdf_annots::with_store(&desk.store(), |store| -> Result<(Value, bool), String> {
+        let list = store.entry(desk.sends_key()).or_insert_with(|| json!([])).as_array_mut();
+        list.ok_or("envois illisibles")?.push(record);
+        Ok((last(store, desk), true))
+    })
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(json!({"ok": true, "sent": sent}))
 }
 
 /// Écrit ce Word sous le premier nom libre : jamais par-dessus un autre.
@@ -185,12 +229,16 @@ mod tests {
     use super::*;
     use atelier_docx::{comments, edit};
 
+    fn order(from: From, tracked: bool) -> Order {
+        Order { from, tracked, as_saved: false, numbers: Numbers::Check }
+    }
+
     fn go(desk: &Desk, from: From, tracked: bool) -> Value {
-        send(desk, Order { from, tracked }).unwrap()
+        send(desk, order(from, tracked)).unwrap()
     }
 
     fn refused(desk: &Desk, from: From) -> u16 {
-        send(desk, Order { from, tracked: true }).unwrap_err().0.as_u16()
+        send(desk, order(from, true)).unwrap_err().0.as_u16()
     }
 
     /// Le Word écrit par cet envoi.
@@ -243,7 +291,7 @@ mod tests {
         assert_eq!(sends.iter().map(|s| text(s, "/from/name")).collect::<Vec<_>>(), ["Article_2026-12-16_CR.docx"; 4]);
         assert_eq!(text(&sends[0], "/rev"), Docx::open(&written(&desk, &first)).unwrap().revision());
 
-        assert_eq!(first["counts"], json!({"changed": 0, "added": 1, "removed": 0, "listed": 0, "unlisted": 0}));
+        assert_eq!(first["sent"]["counts"], json!({"changed": 0, "added": 1, "removed": 0, "listed": 0, "unlisted": 0}));
         let tracked = model(&written(&desk, &first));
         assert_eq!(texts(&tracked), REVISED);
         assert_eq!(changed(&tracked), ["It ends in September."], "les changements de Camille sont acceptés");
@@ -348,13 +396,61 @@ mod tests {
     }
 
     #[test]
+    fn a_text_not_saved_yet_waits_for_my_word() {
+        let (_dir, desk) = desk();
+        receive(&desk, "Article_CR.docx", &returned()).unwrap();
+        revise(&desk);
+        let typed = |text: String| {
+            let draft = drafts::draft_file(&desk.project, &desk.root);
+            std::fs::create_dir_all(draft.parent().unwrap()).unwrap();
+            std::fs::write(draft, json!({"path": desk.root, "text": text}).to_string()).unwrap();
+        };
+        let saved = std::fs::read_to_string(&desk.root).unwrap();
+        typed(saved.replace("September", "October"));
+        assert_eq!(go(&desk, From::Find, true), json!({"ok": false, "unsaved": [desk.root]}));
+        assert!(sends(&store(&desk), &desk).is_empty());
+        let without = send(&desk, Order { as_saved: true, ..order(From::Find, true) }).unwrap();
+        assert_eq!(texts(&model(&written(&desk, &without))), REVISED);
+        // Un brouillon qui dit la même chose n'est plus à enregistrer.
+        typed(saved);
+        assert_eq!(go(&desk, From::Find, true)["ok"], json!(true));
+    }
+
+    #[test]
+    fn numbers_older_than_the_text_ask_for_a_compilation() {
+        let (_dir, desk) = desk();
+        receive(&desk, "Article_CR.docx", &returned()).unwrap();
+        let aux = desk.root.with_extension("aux");
+        write_at(&desk.root, TEX.as_bytes(), "2026-12-20T10:00:00Z");
+        write_at(&aux, b"\\relax\n", "2026-12-20T10:01:00Z");
+        assert_eq!(go(&desk, From::Find, true)["ok"], json!(true));
+        write_at(&aux, b"\\relax\n", "2026-12-20T09:00:00Z");
+        assert_eq!(go(&desk, From::Find, true), json!({"ok": false, "compile": true}));
+        let numbers = |numbers| send(&desk, Order { numbers, ..order(From::Find, true) }).unwrap()["sent"]["numbers"].clone();
+        assert_eq!([numbers(Numbers::Fresh), numbers(Numbers::Old)], [Value::Null, json!("old")]);
+    }
+
+    #[test]
+    fn the_last_word_sent_is_known_wherever_it_went() {
+        let (_dir, desk) = desk();
+        assert_eq!(last(&store(&desk), &desk), Value::Null);
+        receive(&desk, "Article_CR.docx", &returned()).unwrap();
+        let sent = go(&desk, From::Find, true)["sent"].clone();
+        let path = written(&desk, &json!({"sent": sent}));
+        assert_eq!((&sent["path"], &sent["to"]), (&json!(path), &json!("Camille Roy")));
+        assert_eq!(last(&store(&desk), &desk), sent);
+        std::fs::rename(&path, desk.project.join("Pour Camille.docx")).unwrap();
+        assert_eq!(last(&store(&desk), &desk)["path"], Value::Null);
+    }
+
+    #[test]
     fn a_picture_remade_since_is_told() {
         let (_dir, desk) = desk();
         receive(&desk, "Article_CR.docx", &returned()).unwrap();
         std::fs::write(&desk.root, TEX.replace("\\end{document}", "\n\\includegraphics{carte.png}\n\\end{document}")).unwrap();
         let told = |at: &str| {
             write_at(&desk.project.join("carte.png"), b"image", at);
-            let left = go(&desk, From::Find, false)["left"].as_array().unwrap().clone();
+            let left = go(&desk, From::Find, false)["sent"]["left"].as_array().unwrap().clone();
             left.iter().filter(|l| l["why"] == "image").map(|l| (l["text"].clone(), l["line"].clone())).collect::<Vec<_>>()
         };
         assert_eq!(told("2026-12-01T10:00:00Z"), []);

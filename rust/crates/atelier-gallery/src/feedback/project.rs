@@ -109,16 +109,30 @@ fn reference(entry: &bib::BibEntry) -> Reference {
 fn labels(project: &Path, folder: &Path, root: &Path, sources: &[String]) -> Vec<Label> {
     let stem = root.file_stem().unwrap_or_default().to_string_lossy().to_string();
     let others: Vec<(&str, &str)> = sources.iter().flat_map(|text| calls(text, "\\externaldocument")).map(|c| (c.option, c.argument)).collect();
-    // Où LaTeX a pu écrire : à côté du .tex, dans le dossier de sortie de
-    // latexmk, à côté des documents cités.
-    let mut folders = vec![folder.to_path_buf()];
-    folders.extend(output_folders(project, folder));
+    let mut folders = compiled_in(project, folder);
+    // À côté des documents cités.
     folders.extend(others.iter().filter_map(|(_, name)| Some(folder.join(name).parent()?.to_path_buf())));
     let mut out = numbered(project, &folders, &stem, "");
     for (prefix, name) in others {
         let name = name.trim_end_matches(".aux");
         out.extend(numbered(project, &folders[..], name, prefix));
     }
+    out
+}
+
+/// Le texte a changé depuis la compilation qui a donné ses numéros. Faux si
+/// LaTeX n'en a jamais laissé ici : compiler n'y changerait rien.
+pub fn numbers_behind(project: &Path, root: &Path, tex: &TexText) -> bool {
+    let folder = root.parent().unwrap_or(project);
+    let name = root.file_stem().unwrap_or_default().to_string_lossy();
+    let Some((compiled, _)) = newest_aux(project, &compiled_in(project, folder), &name) else { return false };
+    tex.files.iter().filter_map(|f| std::fs::metadata(&f.path).ok()?.modified().ok()).any(|at| at > compiled)
+}
+
+/// Où LaTeX a pu écrire : à côté du .tex, dans le dossier de sortie de latexmk.
+fn compiled_in(project: &Path, folder: &Path) -> Vec<PathBuf> {
+    let mut out = vec![folder.to_path_buf()];
+    out.extend(output_folders(project, folder));
     out
 }
 
@@ -139,17 +153,18 @@ fn output_folders(project: &Path, folder: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Les étiquettes du `.aux` le plus récent à ce nom ; `prefix` : ce que
-/// `\externaldocument[S-]{…}` met devant chacune.
-fn numbered(project: &Path, folders: &[PathBuf], name: &str, prefix: &str) -> Vec<Label> {
+/// Le `.aux` le plus récent à ce nom, et son heure.
+fn newest_aux(project: &Path, folders: &[PathBuf], name: &str) -> Option<(SystemTime, PathBuf)> {
     let file = with_extension(name, ".aux");
     let base = Path::new(&file).file_name().map(PathBuf::from).unwrap_or_default();
     let places = folders.iter().flat_map(|d| [d.join(&file), d.join(&base)]);
-    let newest = places
-        .filter_map(|p| inside(project, &p))
-        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
-        .max();
-    let Some((_, path)) = newest else { return Vec::new() };
+    places.filter_map(|p| inside(project, &p)).filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p))).max()
+}
+
+/// Les étiquettes de ce `.aux` ; `prefix` : ce que `\externaldocument[S-]{…}`
+/// met devant chacune.
+fn numbered(project: &Path, folders: &[PathBuf], name: &str, prefix: &str) -> Vec<Label> {
+    let Some((_, path)) = newest_aux(project, folders, name) else { return Vec::new() };
     let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
     let mut parts = vec![text];
     // Un chapitre appelé par `\include` a son propre .aux.
