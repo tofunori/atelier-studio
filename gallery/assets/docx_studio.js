@@ -539,9 +539,10 @@
     if (katexWait) return katexWait;
     katexWait = new Promise((resolve) => {
       const ready = () => {
-        // Polices de KaTeX (symboles, grands opérateurs) avant la première
-        // mesure : une police arrivée après la coupe en pages la fausserait.
-        const fonts = document.fonts ? Promise.all(["1em KaTeX_Main", "italic 1em KaTeX_Math", "1em KaTeX_Size1", "1em KaTeX_Size2"].map((f) => document.fonts.load(f).catch(() => []))) : Promise.resolve();
+        // Toutes les polices de KaTeX avant la première mesure (elles viennent
+        // du poste, 10 ms de plus que les quatre d'usage) : une police arrivée
+        // après la coupe en pages la fausserait.
+        const fonts = document.fonts ? Promise.all(Array.from(document.fonts, (f) => f.load().catch(() => f))) : Promise.resolve();
         const late = new Promise((r) => setTimeout(r, 1500));
         Promise.race([fonts, late]).then(() => {
           katexLib = ((window                                ).katex) || null;
@@ -1671,10 +1672,13 @@
     return markAt(p, now === w.text ? w.at : shiftedAt(w.text.split(""), now.split(""), w.at));
   }
   const onScreen = () => !!model && !!scroller.clientWidth && !!paper.offsetWidth && byRank.length > 0;
-  /** Repère sur la ligne du curseur, si elle est à l'écran. */
-  function markCaret()               {
+  /** Repère sur la ligne du curseur, si elle est à l'écran. `held` : où il
+   *  était, quand le clavier a quitté la page. */
+  function markCaret(held             = null)               {
     const s = getSelection();
-    const w = s && s.rangeCount && s.focusNode ? markNode(s.focusNode, s.focusOffset) : null;
+    let at = s && s.rangeCount && s.focusNode ? { node: s.focusNode, offset: s.focusOffset } : null;
+    if (held && !(at && paper.contains(at.node))) at = awake(paraNode(held.b.idx)) ? domOf(held.b) : null;
+    const w = at && markNode(at.node, at.offset);
     return w && w.y >= 0 && w.y <= scroller.clientHeight ? w : null;
   }
   /** La ligne qui précède celle du repère `w`, si elle est dessinée. */
@@ -1689,8 +1693,8 @@
   }
   /** Ce qu'on regarde : la ligne du curseur si elle est à l'écran, sinon la
    *  plus proche du milieu de la vue ; tout en haut du document, le haut de la page. */
-  function gaze()               {
-    const w = markCaret();
+  function gaze(held             = null)               {
+    const w = markCaret(held);
     if (w) return w;
     const top = scroller.getBoundingClientRect().top;
     if (paper.getBoundingClientRect().top - top >= paper.offsetTop - 0.5) return { idx: null, was: [], text: "", at: 0, y: 0, fix: 0, pt: ptPx, deep: 0, tall: 0, from: scroller.scrollTop };
@@ -2163,6 +2167,24 @@
     keepBlocks(c, blocks);
   }
 
+  /** Une police d'équation est arrivée après la mesure : les lignes qui en portent se remesurent. */
+  function fontCame() {
+    let late = false;
+    for (const c of chunks) if (c.el.querySelector(".katex")) { c.exact = false; c.loose = late = true; c.tries = 0; }
+    if (late || !model?.page) askLines();
+  }
+  /** Largeur des équations, relevée avec leurs lignes. Elle seule dit à coup sûr
+   *  qu'une police est arrivée : dans WebKit sur le Mac, les signaux de
+   *  « document.fonts » n'ont pas suffi (2026-12-23). */
+  const eqWidth = new WeakMap                 ();
+  const eqWatch = new ResizeObserver((all) => {
+    const came = all.some(({ target, contentRect: { width } }) => {
+      const c = width ? chunkOf(target) : null;
+      return !!c && c.exact && !c.off && Math.abs(width - eqWidth.get(target) ) > 0.05;
+    });
+    if (came) fontCame();
+  });
+
   /** Mesure un morceau éveillé, page non étirée, sans compter les intervalles
    *  qu'il porte. Rend vrai si une hauteur, une ligne ou une règle a changé. */
   function measure(c       )          {
@@ -2251,6 +2273,10 @@
       },
       gap: (g) => passed(g),
     });
+    if (katexLib) for (const q of Array.from(c.el.querySelectorAll(".katex .base"))) {
+      if (!eqWidth.has(q)) eqWatch.observe(q);
+      eqWidth.set(q, q.getBoundingClientRect().width);
+    }
     const h = AtelierDocxPages.snap(all.height - acc);
     const was = c.blocks;
     const near = (x        , y        ) => Math.abs(x - y) < 0.02;
@@ -3227,6 +3253,21 @@
     return { a, b: collapsed(s) ? a : at(s.b) };
   }
 
+  /** Où l'on écrivait, tant que le clavier est ailleurs : le navigateur efface
+   *  alors la sélection de la page (dans un champ, partout ; dans WebKit, aussi
+   *  sur un bouton ou dans une liste, et avant même de le dire). */
+  let wrote                                   = null;
+  const heldSel = ()             => readSel() || (wrote && model ? selFrom(wrote.was, model.paragraphs, wrote.sel) : null);
+  function leaveSel(sel = readSel()) { if (sel && model) wrote = { sel, was: model.paragraphs }; }
+  /** Rend le clavier à la page, là où on écrivait ; faux si elle ne l'avait pas. */
+  function backToText(sel            )          {
+    if (!sel || locked()) return false;
+    // La place d'abord : prendre le clavier sans elle mettrait le curseur au début du document.
+    setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+    if (document.activeElement !== paper) paper.focus({ preventScroll: true });
+    return true;
+  }
+
   /** La marque du paragraphe est barrée : il se joindra au suivant. */
   const markGone = (p      ) => (p.pend_mark ? p.pend_mark === "del" : p.mark_change !== undefined && changeById().get(p.mark_change)?.kind === "paragraph-del");
   /** Une place que la vue cache va au texte montré le plus proche : le début
@@ -3303,7 +3344,7 @@
     figSync();
     renderStatus();
     syncToolbar();
-    if (findOpen()) runFind(false);
+    if (findOpen()) runFind("keep");
     // Le chat voit le document relu (commentaires de l'agent compris).
     live?.schedule();
     notice.classList.toggle("show", next.openInWord);
@@ -6044,7 +6085,7 @@
     renderCards();
     if (model) tally();
     syncToolbar();
-    if (findOpen()) runFind(false);
+    if (findOpen()) runFind("keep");
     scheduleLines();
   }
   function setPage(next        , save         ) {
@@ -9531,7 +9572,8 @@
     if (moved && openTrigger && selbar.contains(openTrigger)) closeMenu();
   }
   /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un repos.
-   *  D'une cellule à l'autre avec Tab, la cellule choisie est une étape, pas un passage. */
+   *  D'une cellule à l'autre avec Tab, la cellule choisie est une étape, pas un
+   *  passage ; ce que la recherche a trouvé non plus. */
   function askSelbar() {
     if (stacked !== null) return;
     const at = selRange() && readSel();
@@ -10482,17 +10524,23 @@
     // De l'autre côté du même pli, la sélection ne change pas : rien ne le dirait.
     setTimeout(placeCaret);
   }, true);
-  // Un triple clic prend le paragraphe : le navigateur s'arrêtait à un saut de
-  // ligne, à un dessin, à un passage barré. Refait au relâchement : une main
-  // qui tremble peut avoir réduit la sélection.
+  // Un triple clic prend le paragraphe. Le navigateur s'arrêtait à un saut de
+  // ligne, à un dessin, à un passage barré, et pas partout de la même façon :
+  // on ne lit son choix que si la main a glissé (d'autres paragraphes) ou visé
+  // un objet. Refait au relâchement : une main qui tremble l'aurait réduit.
+  let third = { x: 0, y: 0 };
   const wholePara = (e            ) => {
-    const p = paraEl(e.target        );
+    const t = e.target           , p = paraEl(t);
+    if (e.type === "mousedown") third = { x: e.clientX, y: e.clientY };
     if (e.detail < 3 || e.button || e.shiftKey || e.defaultPrevented || !p || !paper.contains(p)) return;
-    const idx = Number(p.dataset.idx), take = () => {
+    const idx = Number(p.dataset.idx), slid = Math.hypot(e.clientX - third.x, e.clientY - third.y) > 4;
+    const take = () => {
       const sel = readSel(), P = model?.paragraphs;
-      if (!P || !sel || getSelection() .isCollapsed || sel.a.idx !== idx || !(sel.b.idx === idx || (sel.b.idx === idx + 1 && !sel.b.off))) return;
+      if (!P?.[idx]?.segments.length) return;
+      if ((slid || press?.drag || t.closest("[data-chip], .d-sh"))
+        && (!sel || getSelection() .isCollapsed || sel.a.idx !== idx || !(sel.b.idx === idx || (sel.b.idx === idx + 1 && !sel.b.off)))) return;
       const end = beside(idx, 1) === idx + 1 && together(P[idx], P[idx + 1]) ? { idx: idx + 1, off: 0 } : { idx, off: cp(P[idx].text) };
-      if (sel.a.off || sel.b.idx !== end.idx || sel.b.off !== end.off) setCaret({ idx, off: 0 }, end);
+      if (!sel || sel.a.idx !== idx || sel.a.off || sel.b.idx !== end.idx || sel.b.off !== end.off) setCaret({ idx, off: 0 }, end);
     };
     if (e.type === "click") take(); else setTimeout(take);
   };
@@ -10565,11 +10613,7 @@
   // Les seules polices que la page charge sont celles des équations (KaTeX) :
   // arrivées après coup, elles changent les lignes qui en portent. WebKit ne dit
   // jamais « loadingdone » : on attend `ready`, renouvelé à chaque chargement.
-  document.fonts?.addEventListener?.("loading", () => void document.fonts.ready.then(() => {
-    let late = false;
-    for (const c of chunks) if (c.el.querySelector(".katex")) { c.exact = false; c.loose = late = true; c.tries = 0; }
-    if (late || !model?.page) askLines();
-  }));
+  document.fonts?.addEventListener?.("loading", () => void document.fonts.ready.then(fontCame));
   // Le bout du texte où ⌘↑, ⌘↓, Ctrl+Origine et Ctrl+Fin envoient le curseur
   // dort peut-être : on le réveille avant que le navigateur l'y mène. Lui
   // s'arrête dès que la ligne est visible, collée au bord : la vue va jusqu'au
@@ -10630,6 +10674,7 @@
   cardsEl.addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "a") draftSelSync(); });
   cardsEl.addEventListener("focusout", () => requestAnimationFrame(() => { if (!bubbleSelAt() && !bubbar.matches(":hover")) bubbar.classList.remove("show"); }));
   document.addEventListener("selectionchange", () => {
+    if (document.activeElement === paper) leaveSel();
     // Le curseur change de morceau : ses voisins se réveillent avant que les flèches y mènent.
     const on = chunkOf(getSelection()?.focusNode);
     if (on !== caretIn) { caretIn = on; if (on) wakeNear(); }
@@ -10738,10 +10783,13 @@
   const fR = $("fR")                    ;
   const fN = $("fN");
   let hits        = [];
-  let hitK = 0;
+  /** Le résultat où l'on est, ou -1 tant qu'on n'est allé à aucun ; et ce que
+   *  valaient alors le texte et le curseur. */
+  let hitK = -1;
+  let hitsIn         = [], hitBy               = null;
   const findOpen = () => findEl.classList.contains("show");
   /** Passage pris dans un champ, une citation ou une figure : un remplacement l'emporterait en entier. */
-  function lockedAt(idx        , s        , e        )                       {
+  function lockedAt({ idx, s, e }     )                       {
     const [a, b] = expandWhole(idx, s, e);
     if (a !== s || b !== e) return "field";
     // Le moteur retouche l'ajout d'un autre en suivi imbriqué, mais pas un
@@ -10755,7 +10803,18 @@
     }
     return "";
   }
-  function runFind(reset         ) {
+  /** Le premier résultat à partir de `at` (`back` : le dernier avant), en
+   *  faisant le tour du document. */
+  function hitFrom(at                        , back = false)         {
+    const n = hits.length;
+    if (!at) return back ? n - 1 : 0;
+    const past = hits.findIndex((h) => h.idx > at.idx || (h.idx === at.idx && (back ? h.e > at.off : h.s >= at.off)));
+    return back ? (past < 0 ? n : past || n) - 1 : Math.max(past, 0);
+  }
+  /** `to` : aller au premier résultat à partir du curseur, garder celui où
+   *  l'on est, ou n'aller à aucun. */
+  function runFind(to                           ) {
+    const old = hits[hitK], was = hitsIn;
     hits = [];
     const q = fQ.value;
     if (q && model) {
@@ -10765,10 +10824,9 @@
         const lt = text.toLowerCase();
         const fold = lt.length === text.length && lq.length === q.length;
         const hay = fold ? lt : text, needle = fold ? lq : q;
-        for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) {
-          const s = cp(text.slice(0, i));
-          const e = s + cp(text.slice(i, i + needle.length));
-          hits.push({ idx: k, s, e, locked: lockedAt(k, s, e) });
+        for (let i = hay.indexOf(needle), at = 0, s = 0; i >= 0; at = i, i = hay.indexOf(needle, i + needle.length)) {
+          s += cp(text.slice(at, i));
+          hits.push({ idx: k, s, e: s + cp(text.slice(i, i + needle.length)) });
         }
       }
       // En Original, les insertions sont masquées : rien à trouver dedans.
@@ -10781,45 +10839,73 @@
         });
       });
     }
-    if (reset) hitK = 0;
-    hitK = Math.min(hitK, Math.max(0, hits.length - 1));
-    paintFind(reset);
+    hitsIn = model?.paragraphs || [];
+    const from = to === "caret" ? heldSel()?.a : to === "keep" && old ? selFrom(was, hitsIn, { a: { idx: old.idx, off: old.s }, b: { idx: old.idx, off: old.s } }).a : null;
+    hitK = hits.length && (from || to === "caret") ? hitFrom(from) : -1;
+    if (to === "caret") hitBy = wrote;
+    paintFind(to === "caret");
   }
   function paintFind(scroll         ) {
     const q = fQ.value;
-    fN.textContent = !q ? "" : hits.length ? `${nf(hitK + 1)} sur ${nf(hits.length)}` : "Aucun";
+    fN.textContent = !q ? "" : !hits.length ? "Aucun" : `${hitK < 0 ? "–" : nf(hitK + 1)} sur ${nf(hits.length)}`;
     const cur = hits[hitK] ? rangeAt(hits[hitK].idx, hits[hitK].s, hits[hitK].e) : null;
     if (HL) {
-      const all = hits.slice(0, 2000).map((h) => rangeAt(h.idx, h.s, h.e)).filter(Boolean)           ;
+      // Au plus deux mille, autour de celui où l'on est.
+      const first = Math.max(0, Math.min((hitK < 0 ? hitFrom(heldSel()?.a) : hitK) - 1000, hits.length - 2000));
+      const all = hits.slice(first, first + 2000).map((h) => rangeAt(h.idx, h.s, h.e)).filter(Boolean)           ;
       if (all.length) highlights().set("docx-find", makeHighlight(all)); else highlights().delete("docx-find");
       if (cur) highlights().set("docx-findcur", makeHighlight([cur])); else highlights().delete("docx-findcur");
     }
-    if (scroll && cur) reveal(cur);
+    if (!scroll) return;
+    if (cur) { reveal(cur); return; }
+    // Rien de trouvé : si elle en est partie, la page revient où l'on écrivait.
+    const at = heldSel()?.b, back = at && (rangeAt(at.idx, Math.max(0, at.off - 1), Math.max(1, at.off)) || paraNode(at.idx));
+    if (!back) return;
+    const r = awake(back instanceof Range ? back.startContainer.parentElement : back) ? back.getBoundingClientRect() : null, v = scroller.getBoundingClientRect();
+    if (!r?.height || r.bottom <= v.top || r.top >= v.bottom) reveal(back);
   }
   function openFind() {
+    // Déjà dans sa barre : ce qu'on cherche se choisit, prêt à être remplacé.
+    if (findOpen() && findEl.contains(document.activeElement)) { fQ.focus(); fQ.select(); return; }
     hideBubble();
     closeMenu();
     const r = (peek ? $("verbar") : fmtbar).getBoundingClientRect();
     findEl.style.top = `${r.bottom + 8}px`;
     findEl.classList.add("show");
     $("btnFind").classList.add("on");
-    const s = getSelection();
-    const sel = readSel();
-    if (s && sel && !collapsed(sel) && sel.a.idx === sel.b.idx && paper.contains(s.anchorNode)) fQ.value = selectionText(sel);
+    leaveSel();
+    const sel = readSel(), chosen = sel && !collapsed(sel) && sel.a.idx === sel.b.idx ? selectionText(sel) : "";
+    if (chosen) fQ.value = chosen;
     fQ.focus();
     fQ.select();
-    runFind(true);
+    // Le mot de la dernière fois est encore là : la page ne part pas à sa suite.
+    runFind(chosen ? "caret" : "none");
   }
   function closeFind() {
     findEl.classList.remove("show");
     $("btnFind").classList.remove("on");
     hits = [];
+    hitK = -1;
     fN.textContent = "";
     if (HL) { highlights().delete("docx-find"); highlights().delete("docx-findcur"); }
   }
+  /** Le résultat où l'on est, si l'on n'a pas cliqué dans la page depuis. */
+  const hitNow = () => (wrote === hitBy ? hits[hitK] : undefined);
+  /** Ferme la recherche et rend le clavier à la page : le passage trouvé est
+   *  choisi, ou le curseur est là où l'on écrivait. */
+  function leaveFind() {
+    const h = hitNow(), to = h ? { a: { idx: h.idx, off: h.s }, b: { idx: h.idx, off: h.e } } : heldSel();
+    closeFind();
+    if (document.activeElement === paper) return;
+    // Le passage trouvé se rend sans la capsule : on ne l'a pas choisi à la main.
+    if (h && to) tabbed = spanKey(to);
+    backToText(to);
+  }
   function stepFind(d        ) {
     if (!hits.length) return;
-    hitK = (hitK + d + hits.length) % hits.length;
+    // Le premier pas part du curseur, comme celui qui suit un clic dans la page.
+    hitK = hitNow() ? (hitK + d + hits.length) % hits.length : hitFrom(heldSel()?.a, d < 0);
+    hitBy = wrote;
     paintFind(true);
   }
   const replacement = () => fR.value.replace(/[\r\n]+/g, " ");
@@ -10830,17 +10916,19 @@
     if (locked()) { status(peek ? "Revenir au document pour remplacer." : "Repasser en Révision pour remplacer."); return; }
     const w = replacement();
     structural(async () => {
-      runFind(false);
-      const h = hits[hitK];
-      if (!h) return;
-      if (h.locked === "field") { status("Ce passage est dans une citation ou un champ : à modifier dans Word.", true); return; }
-      if (h.locked === "rev") { status("Ce passage est un déplacement en suivi d'un autre auteur : l'accepter ou le refuser d'abord.", true); return; }
+      runFind("keep");
+      const h = hitNow();
+      // Le premier appui montre ce qui sera remplacé.
+      if (!h) { stepFind(1); return; }
+      const why = lockedAt(h);
+      if (why === "field") { status("Ce passage est dans une citation ou un champ : à modifier dans Word.", true); return; }
+      if (why === "rev") { status("Ce passage est un déplacement en suivi d'un autre auteur : l'accepter ou le refuser d'abord.", true); return; }
       const ok = await sendOp({ op: "replace_range", paragraph: ref(h.idx), start: h.s, end: h.e, with: w }, () => null);
       if (!ok) return;
       // Le résultat suivant vient après le texte qu'on vient d'écrire.
       const past = h.s + cp(w);
-      const k = hits.findIndex((x) => x.idx > h.idx || (x.idx === h.idx && x.s >= past));
-      hitK = k < 0 ? 0 : k;
+      hitK = hits.length ? hitFrom({ idx: h.idx, off: past }) : -1;
+      hitBy = wrote;
       paintFind(true);
     });
   }
@@ -10848,11 +10936,10 @@
     if (locked()) { status(peek ? "Revenir au document pour remplacer." : "Repasser en Révision pour remplacer."); return; }
     const w = replacement();
     structural(async () => {
-      runFind(false);
+      runFind("keep");
       if (!hits.length) return;
-      const free = hits.filter((h) => !h.locked);
-      const inField = hits.filter((h) => h.locked === "field").length;
-      const inRev = hits.filter((h) => h.locked === "rev").length;
+      const why = hits.map(lockedAt), free = hits.filter((_, k) => !why[k]);
+      const [inField, inRev] = ["field", "rev"].map((w) => why.filter((x) => x === w).length);
       if (!free.length) { status("Tous ces passages sont dans des champs ou des déplacements en suivi d'un autre auteur : rien à remplacer ici.", true); return; }
       const left = [inField ? pl(inField, "laissé dans un champ", "laissés dans des champs") : "", inRev ? pl(inRev, "laissé dans un suivi", "laissés dans des suivis") : ""].filter(Boolean).join(", ");
       // Du dernier au premier dans chaque paragraphe : les positions qui
@@ -10863,14 +10950,14 @@
       if (ok) status(`${pl(free.length, "passage remplacé", "passages remplacés")} ${tracedNote()}${left ? ` · ${left}` : ""}`);
     });
   }
-  fQ.addEventListener("input", () => runFind(true));
+  fQ.addEventListener("input", () => runFind("caret"));
   fQ.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
-    else if (e.key === "Escape") { e.preventDefault(); closeFind(); paper.focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); leaveFind(); }
   });
   fR.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); if (e.metaKey || e.ctrlKey) replaceAll(); else replaceOne(); }
-    else if (e.key === "Escape") { e.preventDefault(); closeFind(); paper.focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); leaveFind(); }
   });
   $("fPrev").innerHTML = ic("up", 14);
   $("fNext").innerHTML = ic("down", 14);
@@ -10878,7 +10965,7 @@
   $("fMore").innerHTML = ic("right", 14);
   $("fPrev").addEventListener("click", () => stepFind(-1));
   $("fNext").addEventListener("click", () => stepFind(1));
-  $("fClose").addEventListener("click", closeFind);
+  $("fClose").addEventListener("click", leaveFind);
   $("fMore").addEventListener("click", () => {
     const row = $("fRow2");
     row.hidden = !row.hidden;
@@ -10888,7 +10975,7 @@
   });
   $("fOne").addEventListener("click", replaceOne);
   $("fAll").addEventListener("click", replaceAll);
-  $("btnFind").addEventListener("click", () => (findOpen() ? closeFind() : openFind()));
+  $("btnFind").addEventListener("click", () => (findOpen() ? leaveFind() : openFind()));
   document.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && !e.altKey && e.key.toLowerCase() === "f") { e.preventDefault(); openFind(); return; }
@@ -10898,7 +10985,7 @@
     if (pop.classList.contains("show")) hidePop();
     else if (eqAt) closeEq(false);
     else if (bub.classList.contains("show")) hideBubble();
-    else if (findOpen()) closeFind();
+    else if (findOpen()) leaveFind();
     else if (focusKey === "draft") cancelDraft();
     else if (focusKey) { focusKey = ""; renderCards(); }
     else if (verOn) versions.escape();
@@ -11258,17 +11345,6 @@
 
 
   const verEl = $("ver"), verBar = $("verbar"), verBtn = $("btnVer");
-  /** La sélection de la page quand le clavier l'a quittée pour la liste. */
-  let textSel                                   = null;
-  const heldSel = ()             => readSel() || (textSel && model ? selFrom(textSel.was, model.paragraphs, textSel.sel) : null);
-  function leaveSel(sel = readSel()) { if (sel && model) textSel = { sel, was: model.paragraphs }; }
-  /** Rend le clavier à la page, là où on écrivait ; faux si elle ne l'avait pas. */
-  function backToText(sel            )          {
-    if (!sel || locked()) return false;
-    paper.focus({ preventScroll: true });
-    setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
-    return true;
-  }
 
   /** Attend que tout ce qui est écrit soit enregistré : une version prend la
    *  place d'un document au repos, et une copie comprend ce qu'on vient de taper. */
@@ -11307,9 +11383,9 @@
   /** Le document laisse la page à une version : ce qu'on y faisait attend. */
   function enterPeek() {
     flushLines();
-    const ta = cardsEl.querySelector                     ('[data-key="draft"] textarea');
+    const ta = cardsEl.querySelector                     ('[data-key="draft"] textarea'), sel = heldSel();
     peek = {
-      live: model , next: null, at: onScreen() ? gaze() : null, sel: heldSel(), view, nav: navMode, cur: curCh, focus: focusKey,
+      live: model , next: null, at: onScreen() ? gaze(sel) : null, sel, view, nav: navMode, cur: curCh, focus: focusKey,
       draft, note: ta?.value || "", marks: agentMarks, unread, ribbons, last: lastOpened,
     };
     putAway();
@@ -11382,7 +11458,7 @@
     flushLines();
     if (to !== "here" && p.at?.idx === null) nudge(-scroller.scrollTop);
     const sel = p.sel && selFrom(p.live.paragraphs, now.paragraphs, p.sel);
-    if (to !== "type" || !backToText(sel)) leaveSel(sel);
+    if (to === "type") backToText(sel);
     if (sel) aimRuler(sel, common(sel));
   }
   /** Remet le document dans un état d'avant : une retouche de plus, que ⌘Z annule. */
@@ -11473,7 +11549,6 @@
     versions.closed();
     if (away) leavePeek(keep ? "back" : "type"); else layoutCards();
     if (held && !keep && document.activeElement !== paper && !backToText(heldSel())) (verBtn.offsetWidth ? verBtn : $("btnOver")).focus({ preventScroll: true });
-    textSel = null;
   }
   verBtn.addEventListener("click", () => (verOn ? closeVersions() : openVersions(keyboardLast)));
   // Écrire devant une version : la page n'a pas le clavier, mais on dit pourquoi.

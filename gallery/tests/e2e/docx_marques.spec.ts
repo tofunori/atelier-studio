@@ -37,6 +37,8 @@ async function open(page: Page, project: Project) {
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
   await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}`);
   await expect(page.locator(`.d-p[data-idx="${MARKS.last}"]`)).toBeVisible();
+  // La page est coupée en feuilles.
+  await expect(page.locator('#sheets .sheet').nth(1)).toBeAttached();
 }
 
 /** Pose le curseur dans le paragraphe `idx`, après ses `at` premières lettres. */
@@ -252,9 +254,12 @@ test('docx: les marques suivent le zoom, la vue et un long défilement', async (
   }
 });
 
-test("docx: la police d'une équation arrive tard : la ligne se remesure, ses marques suivent", async ({page, project}) => {
+for (const mute of [false, true]) test(`docx: la police d'une équation arrive tard${mute ? ', sans que le navigateur le dise' : ''} : la ligne se remesure, ses marques suivent`, async ({page, project}) => {
   // WebKit n'envoie jamais « loadingdone » : le taire fait voir l'erreur partout.
-  await page.addInitScript(() => document.fonts.addEventListener('loadingdone', (e) => e.stopImmediatePropagation()));
+  // Sur le Mac, « loading » et « ready » n'ont pas suffi non plus.
+  await page.addInitScript((names) => {
+    for (const name of names) document.fonts.addEventListener(name, (e) => e.stopImmediatePropagation());
+  }, mute ? ['loading', 'loadingdone'] : ['loadingdone']);
   let land = () => {};
   const landed = new Promise<void>((resolve) => { land = resolve; });
   await page.route('**/KaTeX_AMS*', async (route) => { await landed; await route.continue(); });
