@@ -228,6 +228,13 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   // Un clic dans le PDF et le curseur qui bouge se répondent : seule la
   // dernière demande compte, une réponse en retard ne déplace plus rien.
   let lastRequest = 0;
+  // Le suivi du curseur part tout seul : il ne coupe pas un geste de l'auteur
+  // en route. Un clic dans une page lourde restait sans effet.
+  let underway = 0;
+  const gesture = async (work: (request: number) => Promise<void>): Promise<void> => {
+    const request = underway = ++lastRequest;
+    try { await work(request); } finally { if (underway === request) underway = 0; }
+  };
   const layoutListeners: Array<() => void> = [];
   // Document ouvert à part quand la vue scindée n'a encore rien chargé : les
   // notes du PDF en ont besoin pour leur taille de page et leur texte.
@@ -371,10 +378,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   };
   const wordAt = (editor: SyncEditor, cursor: SourcePlace, start: PagePlace) => placeInPages(editor, cursor, start, readPage);
 
-  const synctexView = async (silent = false): Promise<void> => {
+  const showCursor = async (request: number, silent: boolean): Promise<void> => {
     const editor = options.getEditor();
     if (!editor) return;
-    const request = ++lastRequest;
     const hint = (message: string): void => { if (!silent) options.setState("hint", message); };
     const cursor = editor.getCursor();
     let place: PagePlace | null;
@@ -388,6 +394,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     if (pdfDocument && !showMarker(place.page, place.y, silent) && !silent) {
       options.setState("err", "SyncTeX : cette page n'est pas encore affichée");
     }
+  };
+  const synctexView = async (silent = false): Promise<void> => {
+    if (!silent) await gesture((request) => showCursor(request, false));
+    else if (!underway) await showCursor(++lastRequest, true);
   };
 
   /** Mener au passage cliqué dans un PDF : au mot si le texte s'y retrouve,
@@ -425,14 +435,13 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     else options.setState("hint", found.line ? "SyncTeX : ce passage est écrit par LaTeX, pas dans ton texte" : NO_MATCH);
   };
 
-  const synctexEdit = async (page: number, x: number, y: number): Promise<void> => {
-    const request = ++lastRequest;
+  const synctexEdit = (page: number, x: number, y: number): Promise<void> => gesture(async (request) => {
     let found: SyncResponse, text: PageText | null;
     try {
       [found, text] = await Promise.all([ask({dir: "edit", page, x, y}), soon(readPage(page))]);
     } catch { if (request === lastRequest) options.setState("hint", NO_ANSWER); return; }
     if (request === lastRequest) await follow(found, text && passageAt(text, x, y), request);
-  };
+  });
 
   const loadPdf = async (): Promise<void> => {
     const token = ++loadToken;
@@ -900,7 +909,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     if (options.isPdfMode) {
       if (message.t === "compiled") void loadPdf();
       else if (message.t === "view" && message.page) showMarker(message.page, message.y || 0);
-    } else if (message.t === "jump") void follow(message, message.passage ?? null, ++lastRequest);
+    } else if (message.t === "jump") void gesture((request) => follow(message, message.passage ?? null, request));
     else if (message.t === "want-view") void synctexView();
   };
 

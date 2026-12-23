@@ -229,6 +229,17 @@ test("une page de PDF lente ne retient aucun renvoi", {timeout: 10_000}, async (
   assert.deepEqual(h.markerAt(), {page: 1, y: heightOf(0)});
 });
 
+test("un clic dans le PDF n'est pas perdu quand le PDF, au même moment, suit le curseur", async (t) => {
+  const h = await open(t, {source: ["Un.", "", PARAGRAPH].join("\n"), printed: [PRINTED], answer: async ({dir}) => {
+    if (dir === "view") return {page: 1, y: heightOf(0)};
+    await new Promise((resolve) => setTimeout(resolve, 500)); // la première lecture du SyncTeX d'une thèse
+    return {line: 3, sameFile: true, source: "/projet/main.tex"};
+  }});
+  h.moveTo(2, 2); // le PDF le suit 350 ms plus tard, pendant que le clic cherche
+  await h.click("suie");
+  assert.match(h.atCursor()!, /^suie suffit/);
+});
+
 test("le PDF suit le curseur, mais pas celui qu'un clic dans le PDF vient de poser", async (t) => {
   const h = await open(t, {source: ["Un.", "", PARAGRAPH].join("\n"), printed: [PRINTED, ["Autre page"]],
     answer: ({dir}) => dir === "view" ? {page: 1, y: heightOf(0)} : {line: 3, sameFile: true, source: "/projet/main.tex"}});
