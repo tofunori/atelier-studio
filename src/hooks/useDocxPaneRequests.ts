@@ -9,7 +9,8 @@ import type { ImperativePanelHandle } from "react-resizable-panels";
  * autres messages des éditeurs : origine de la galerie, iframe de la page,
  * nonce du fragment quand il y en a un.
  *
- * Message reçu : { type: "atelier-docx-pane", action: "widen" | "restore", px, nonce }
+ * Message reçu : { type: "atelier-docx-pane", action: "widen" | "restore", px, whole, nonce }
+ * (whole = toute la place ou rien : la marge qui s'ouvre d'elle-même ne prend pas une part à la conversation pour rien.)
  * Réponse : { type: "atelier-docx-pane-done", action, ok } (ok = place entière accordée).
  */
 const MS = 200;
@@ -43,7 +44,7 @@ export function useDocxPaneRequests(
     };
 
     const onMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: unknown; action?: unknown; px?: unknown; nonce?: unknown } | null;
+      const data = event.data as { type?: unknown; action?: unknown; px?: unknown; whole?: unknown; nonce?: unknown } | null;
       if (data?.type !== "atelier-docx-pane") return;
       const frame = Array.from(document.querySelectorAll("iframe")).find((f) => f.contentWindow === event.source);
       if (!frame) return;
@@ -82,7 +83,7 @@ export function useDocxPaneRequests(
       const share = Math.min(1, Math.max(0.1, pane.getBoundingClientRect().width / width));
       const want = px / share / (width / size);
       const target = Math.min(100 - CHAT_MIN, size + want);
-      if (target <= size + 0.1) { reply(false); return; }
+      if (target <= size + 0.1 || (data.whole === true && target < size + want - 0.1)) { reply(false); return; }
       const from = restore?.from ?? size;
       animate(size, target, () => {
         restore = { from, to: handle.getSize() };

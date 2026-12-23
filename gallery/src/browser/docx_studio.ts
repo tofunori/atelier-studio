@@ -165,6 +165,11 @@
   const LANE_KEY = `docxLaneOff:${PATH}`;
   let laneOff = (() => { try { return localStorage.getItem(LANE_KEY) === "1"; } catch { return false; } })();
   let laneOver = false;
+  // La marge ne vient ni ne part pendant qu'on écrit : la première modification
+  // d'un document propre rétrécissait la page d'un tiers sous les yeux, la
+  // dernière décision l'agrandissait. `laneHere` dit si elle a sa place ; cela
+  // se décide à l'ouverture, au changement de vue (null) et au bouton.
+  let laneHere: boolean | null = null;
   let holdPt = 0;
   let widened = false;
   // Ouverture d'un document annoté dans l'app (2026-11-13) : la marge s'ouvre
@@ -185,7 +190,7 @@
   document.documentElement.style.setProperty("--lane", `${laneW}px`);
   let laneGrip: HTMLElement | null = null;
   let paneWait = 0;
-  let paneAction = "";
+  let paneAction = "", paneWhole = false;
   const cp = (s: string) => Array.from(s).length;
 
   // ---------------------------------------------------------------- icônes
@@ -910,6 +915,13 @@
     if (changed) {
       el.classList.add("changed");
       el.style.setProperty("--rev-color", authorColor(shownAuthor(changed)));
+    }
+    // Le blanc où la ligne se coupe pend dans la marge, avec son trait ou son
+    // fond : on le coupe au bord du texte, à un débord d'italique près. Une
+    // figure ou une équation plus large que la page garde son débord.
+    if (!shapes.length && segs.some((s) => s.rev || s.ghost || s.gdel || s.u || s.strike || s.highlight || s.comments?.length) && !segs.some((s) => s.media || s.latex !== undefined || s.shape !== undefined)) {
+      el.classList.add("d-trim");
+      if (p.look?.i || segs.some((s) => s.i)) el.classList.add("d-lean");
     }
     inFlow(segs.length, Infinity);
     if (!any) {
@@ -1646,7 +1658,7 @@
     if (l.before) st.paddingTop = u(l.before);
     if (l.after) st.paddingBottom = u(l.after);
     if (l.left) st.paddingLeft = u(l.left);
-    if (l.right) st.paddingRight = u(l.right);
+    if (l.right) { st.paddingRight = u(l.right); st.setProperty("--pr", u(l.right)); }
     if (l.first) st.textIndent = u(l.first);
     if (l.no_ln) el.dataset.noLn = "1";
     if (l.align && l.align !== "left") el.classList.add(`a-${l.align}`);
@@ -1913,7 +1925,7 @@
       para,
       row: (tr) => {
         const r = tr.getBoundingClientRect();
-        for (const x of Array.from(tr.querySelectorAll<HTMLElement>("[data-ch],[data-c]"))) mark(x);
+        for (const x of Array.from(tr.querySelectorAll<HTMLElement>(".d-p,[data-ch],[data-c]"))) mark(x);
         // Masquée par la vue, elle non plus ne prend aucune place.
         const at = r.height ? r.top - top - acc : low;
         blocks.push({ y: 0, at, lead: 0, lines: [], h: r.height, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false });
@@ -2330,6 +2342,7 @@
     paintNotes();
     placeCaret();
     if (chase) followCaret();
+    if (selbarOn) placeSelbar();
   }
   /** La mise en page en attente, tout de suite : avant de mesurer où aller. */
   function flushLines() {
@@ -2412,8 +2425,10 @@
     const c = chunkOf(el), pg = model?.page;
     if (!c || !pg) return null;
     const p = el.closest<HTMLElement>(".d-p");
-    const s = whole ? undefined : spots.get(el);
-    const bl = p && (blockAt.get(p) || blockAt.get(p.closest("tr") || p));
+    // Dans un tableau, le bloc est la rangée : la place du paragraphe est notée à part.
+    const own = p && blockAt.get(p);
+    const s = !whole ? spots.get(el) : p && !own ? spots.get(p) : undefined;
+    const bl = own || (p && blockAt.get(p.closest("tr") || p));
     const at = s ? s[0] * ptPx / s[2] : bl?.at, h = s ? s[1] * ptPx / s[2] : bl?.h;
     if (at === undefined || !h) return null;
     const o = paper.getBoundingClientRect(), k = kNow();
@@ -3703,6 +3718,9 @@
   }
   /** Tabulation dans un tableau : le texte de la cellule suivante (⇧ : de la
    *  précédente) est choisi ; après la dernière, une ligne de plus. */
+  /** Cellule choisie par Tab : la capsule ne s'ouvre pas pour elle. */
+  let tabbed = "";
+  const spanKey = (s: Sel) => `${s.a.idx}:${s.a.off} ${s.b.idx}:${s.b.off}`;
   function tabCell(idx: number, step: -1 | 1) {
     const P = model!.paragraphs, [t] = P[idx].cell!, story = P[idx].story || "";
     const cellOf = (k: number) => (P[k]?.cell?.[0] === t && (P[k].story || "") === story ? String(P[k].cell) : "");
@@ -3713,6 +3731,7 @@
       while (cellOf(far + step) === cellOf(k)) far += step;
       const [a, b] = step > 0 ? [k, far] : [far, k];
       setCaret({ idx: a, off: 0 }, { idx: b, off: cp(P[b].text) });
+      tabbed = spanKey({ a: { idx: a, off: 0 }, b: { idx: b, off: cp(P[b].text) } });
       followCaret();
     } else if (step > 0) {
       const below = P[last].cell![1] + 1;
@@ -4017,17 +4036,49 @@
     });
   }
 
+  /** Chaque caractère d'un paragraphe avec son visage, et sa place dans le texte. */
+  function charsOf(p: Para | undefined): [string, number][] {
+    const out: [string, number][] = [];
+    let at = 0;
+    for (const { text, ...face } of p?.segments || []) {
+      const f = JSON.stringify(face), gone = face.rev === "del" || face.rev === "moveFrom";
+      for (const c of text) out.push([c + f, gone ? at : at++]);
+    }
+    return out;
+  }
   /** Après Annuler ou Rétablir, le passage touché vient à l'écran s'il n'y
-   *  est pas : un geste défait hors de la vue passait inaperçu. */
+   *  est pas : un geste défait hors de la vue passait inaperçu. Dès qu'on en
+   *  voit un bout, la page ne bouge pas. */
   function showUndone(prev: Model) {
-    const a = prev.paragraphs, b = model!.paragraphs;
-    let k = 0;
-    while (k < a.length && k < b.length && alike(a[k], b[k])) k++;
+    const a = prev.paragraphs, b = model!.paragraphs, n = Math.min(a.length, b.length);
+    let k = 0, z = 0;
+    while (k < n && alike(a[k], b[k])) k++;
     if (k === a.length && k === b.length) return;
-    const idx = Math.min(k, b.length - 1);
-    const h = a[k] && b[k] ? diffHunks(Array.from(a[k].text), Array.from(b[k].text)) : null;
-    const off = Math.max(0, Math.min(h ? h[0].oa : 0, cp(b[idx].text) - 1));
-    reveal(rangeAt(idx, off, off + 1) || paraNode(idx));
+    while (z < n - k && alike(a[a.length - 1 - z], b[b.length - 1 - z])) z++;
+    const from = Math.min(k, b.length - 1), to = Math.max(from, b.length - 1 - z);
+    // Du premier caractère qui a changé au dernier : le texte, ou son visage.
+    const len = cp(b[to].text), A = charsOf(a[k]), B = charsOf(b[from]);
+    let i = 0;
+    while (i < A.length && i < B.length && A[i][0] === B[i][0]) i++;
+    let s = B[i]?.[1] ?? cp(b[from].text), e = len;
+    if (from === to && A.length && B.length) {
+      let j = 0;
+      while (j < Math.min(A.length, B.length) - i && A[A.length - 1 - j][0] === B[B.length - 1 - j][0]) j++;
+      e = j ? B[B.length - j][1] : len;
+      // Rien de changé dans le texte (style, alignement) : le paragraphe entier.
+      if (i === A.length && i === B.length) { s = 0; e = len; }
+    }
+    s = Math.max(0, Math.min(s, cp(b[from].text) - 1));
+    flushLines();
+    const first = domOf({ idx: from, off: s }), last = domOf({ idx: to, off: Math.max(from === to ? s + 1 : 0, e) });
+    if (first && last) {
+      const r = document.createRange();
+      r.setStart(first.node, first.offset);
+      r.setEnd(last.node, last.offset);
+      const box = chunkOf(first.node)?.off && chunkOf(first.node) === chunkOf(last.node) ? null : selBox(r), v = scroller.getBoundingClientRect();
+      if (box && box.height && box.bottom > v.top + 16 && box.top < v.top + scroller.clientHeight - 16) return;
+    }
+    reveal(rangeAt(from, s, s + 1) || paraNode(from));
   }
 
   // ------------------------------------------------------ mise en forme
@@ -4222,6 +4273,25 @@
   }, true);
   document.addEventListener("mousedown", (e) => {
     if (openMenu && !openMenu.contains(e.target as Node) && !(openTrigger && openTrigger.contains(e.target as Node))) closeMenu();
+  });
+  // À l'ouverture et dans l'Original, qui ne s'édite pas, rien n'a le curseur :
+  // les touches de lecture défilent quand même la page. Depuis un bouton de la
+  // barre aussi, sauf Espace et les flèches, qui sont à lui.
+  document.addEventListener("keydown", (e) => {
+    const t = e.target as Element | null;
+    if (!model || openMenu || e.defaultPrevented || e.altKey || e.isComposing) return;
+    const free = !t || t === document.body || t === document.documentElement;
+    if (!free && !t!.closest(".bar button, #foot button")) return;
+    const h = scroller.clientHeight * 0.9, end = scroller.scrollHeight;
+    let by = 0;
+    if (e.metaKey || e.ctrlKey) by = e.key === "Home" || (free && e.key === "ArrowUp") ? -end : e.key === "End" || (free && e.key === "ArrowDown") ? end : 0;
+    else if (e.key === "PageDown" || e.key === "PageUp") by = e.key === "PageDown" ? h : -h;
+    else if (e.key === "Home" || e.key === "End") by = e.key === "End" ? end : -end;
+    else if (free && e.key === " ") by = e.shiftKey ? -h : h;
+    else if (free && (e.key === "ArrowDown" || e.key === "ArrowUp")) by = e.key === "ArrowDown" ? 40 : -40;
+    if (!by) return;
+    e.preventDefault();
+    scroller.scrollTop += by;
   });
   // ⌘Z hors de la page (après un geste dans la marge : suppression d'un
   // message, ruban…) : annule aussi, sauf dans un champ qui a son propre retour.
@@ -4452,6 +4522,7 @@
     const sel = document.activeElement === paper ? readSel() : null;
     if (sel && model && [sel.a, sel.b].some((p) => veiled(p.idx))) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     hideBubble();
+    laneHere = null;
     if (view === "original") figClear(); else figQueue();
     renderCards();
     if (findOpen()) runFind(false);
@@ -4953,7 +5024,7 @@
     const n = list.length;
     // Fermée, la rangée est un seul arrêt du clavier ; ouverte, ses boutons aussi.
     const tab = open ? "" : ' tabindex="-1"';
-    let h = `<div class="row" data-act="toggle" role="button" tabindex="0" aria-expanded="${open}">${avatar(it.author, true)}<span class="lbl"><b>${nf(n)}</b> ${n > 1 ? "modifications" : "modification"}${it.key === "loose" ? " hors du texte" : ""}</span>
+    let h = `<div class="row" data-act="toggle" role="button" tabindex="0" aria-expanded="${open}">${avatar(it.author, true)}<span class="lbl"><b>${nf(n)}</b><span class="wd"> ${n > 1 ? "modifications" : "modification"}${it.key === "loose" ? " hors du texte" : ""}</span></span>
       <span class="gr"><button class="mini no" data-act="rejectAll"${tab} aria-label="Tout refuser dans ce paragraphe" data-tooltip="Tout refuser ici">${ic("x", 14)}</button><button class="mini ok" data-act="acceptAll"${tab} aria-label="Tout accepter dans ce paragraphe" data-tooltip="Tout accepter ici">${ic("check", 14)}</button></span>
       <span class="cv">${ic("down", 14)}</span></div>`;
     if (open) {
@@ -5055,6 +5126,12 @@
   }
   /** Fiche qui a la main : la marge ne la retire pas sous le clavier. */
   const heldCard = () => { const a = document.activeElement; return a && cardsEl.contains(a) ? (a.closest(".it") as HTMLElement | null)?.dataset.key : undefined; };
+  /** Ces fiches paraissent à leur place, sans venir du haut de la marge. */
+  function landCards(els: HTMLElement[]) {
+    if (!els.length) return;
+    for (const el of els) el.style.transition = "none";
+    requestAnimationFrame(() => { for (const el of els) el.style.transition = ""; });
+  }
   /** Donne un élément aux fiches de `near`, le retire aux autres ; ce qui est
    *  déjà en place n'est pas touché. Rend les nouvelles. */
   function dealCards(near: (it: LaneItem) => boolean): HTMLElement[] {
@@ -5077,8 +5154,6 @@
         el = document.createElement("div");
         el.className = "it";
         el.dataset.key = it.key;
-        // Elle paraît à sa place, sans venir du haut de la marge.
-        el.style.transition = "none";
         cards.set(it.key, el);
         news.push(el);
       }
@@ -5088,7 +5163,7 @@
       const top = listTops.get(it.key), l = top ? el.querySelector(".lst") : null;
       if (l) l.scrollTop = top!;
     }
-    if (news.length) requestAnimationFrame(() => { for (const el of news) el.style.transition = ""; });
+    landCards(news);
     return news;
   }
 
@@ -5169,11 +5244,13 @@
       if (narrow && !laneOff && parent !== window && lane.some(laneShown) && !paneWait) window.setTimeout(() => openLane(true));
     }
     if (!narrow) laneOver = false;
-    b.toggle("no-lane", laneOff || (narrow && !laneOver));
-    b.toggle("lane-over", !laneOff && narrow && laneOver);
+    const any = lane.some(laneShown);
+    if (model) laneHere ??= any;
+    b.toggle("no-lane", laneOff || (any && !laneHere) || (narrow && !laneOver));
+    b.toggle("lane-over", !laneOff && !!laneHere && narrow && laneOver);
     if (!b.contains("no-lane")) { b.remove("lane-pop"); cardsEl.style.removeProperty("width"); cardsEl.style.removeProperty("top"); }
     // Sans fiche à montrer, la marge disparaît : la page reprend la largeur du panneau.
-    b.toggle("no-margin", !lane.some(laneShown) || b.contains("no-lane"));
+    b.toggle("no-margin", !laneHere || b.contains("no-lane"));
     syncLaneBtn();
     if (fitPage()) return;
     if (!pg && !linesFrame) restorePlace();
@@ -5364,6 +5441,7 @@
     // pour toute la marge.
     const base = cardsEl.getBoundingClientRect().top;
     const dr = draft ? draftRange() : null;
+    if (!stack.length) landCards(Array.from(cards.values()));
     stack = lane.filter(laneShown).map((it) => ({ it, y: wantedY(it, base, dr) ?? LAST, h: cards.get(it.key)?.offsetHeight || likelyH(it), pos: 0 }));
     stack.sort((a, c) => a.y - c.y || (a.it.kind === "chip" ? -1 : 1) - (c.it.kind === "chip" ? -1 : 1));
     const k = settleCards();
@@ -5412,13 +5490,13 @@
   function syncLaneBtn() {
     const laneBtn = $("btnLane");
     const any = lane.some(laneShown);
-    const on = any && !document.body.classList.contains("no-lane");
+    const on = !!laneHere && !document.body.classList.contains("no-lane");
     laneBtn.classList.toggle("on", on);
     laneBtn.setAttribute("aria-pressed", String(on));
-    (laneBtn as HTMLButtonElement).disabled = !any;
+    (laneBtn as HTMLButtonElement).disabled = !any && !on;
     const fresh = unreadCount();
     laneBtn.classList.toggle("unread", any && fresh > 0);
-    laneBtn.dataset.tooltip = !any ? "Aucun commentaire ni modification"
+    laneBtn.dataset.tooltip = !any && !on ? "Aucun commentaire ni modification"
       : `${on ? "Masquer" : "Afficher"} les commentaires (⇧⌘M)${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
   }
   /** Fils non lus encore présents dans le document. */
@@ -5513,10 +5591,12 @@
     }
     status("Aucun ruban dans ce document");
   }
-  function askPane(action: "widen" | "restore", px: number) {
+  /** `whole` : toute la place ou rien, sans bouger le panneau pour une part. */
+  function askPane(action: "widen" | "restore", px: number, whole = false) {
     clearTimeout(paneWait);
     paneAction = action;
-    parent.postMessage({ type: "atelier-docx-pane", action, px, nonce: LANE_NONCE }, "*");
+    paneWhole = whole;
+    parent.postMessage({ type: "atelier-docx-pane", action, px, whole, nonce: LANE_NONCE }, "*");
     // Sans réponse (galerie seule, banc d'essai), on n'attend pas plus.
     paneWait = window.setTimeout(() => paneDone(action, false), 700);
   }
@@ -5526,7 +5606,8 @@
     paneAction = "";
     holdPt = 0;
     document.body.classList.remove("lane-in");
-    if (action === "widen") { widened = ok; laneOver = true; }
+    // Ouverte d'elle-même, la marge ne couvre pas le texte : sans la place, elle reste fermée.
+    if (action === "widen") { widened = ok; laneOver = ok || !paneWhole; }
     layoutCards();
   }
   window.addEventListener("message", (e) => {
@@ -5542,9 +5623,13 @@
     const b = document.body.classList;
     const finish = () => {
       b.remove("lane-out");
-      laneOff = true;
       laneOver = false;
-      try { localStorage.setItem(LANE_KEY, "1"); } catch { /* choix gardé pour la session */ }
+      // Vide, elle rend sa place ; ce n'est pas un choix à retenir pour ce document.
+      if (!lane.some(laneShown)) laneHere = false;
+      else {
+        laneOff = true;
+        try { localStorage.setItem(LANE_KEY, "1"); } catch { /* choix gardé pour la session */ }
+      }
       if (widened && parent !== window) { widened = false; holdPt = ptPx; askPane("restore", 0); }
       layoutCards();
     };
@@ -5557,6 +5642,7 @@
     settleStretch();
     const b = document.body.classList;
     laneOff = false;
+    laneHere = true;
     try { localStorage.removeItem(LANE_KEY); } catch { /* choix gardé pour la session */ }
     const pg = model?.page;
     // À l'ouverture, la page vise 85 % ; au bouton, elle garde sa taille
@@ -5570,7 +5656,9 @@
     else if (need > 0) {
       holdPt = zoom === null ? base : ptPx;
       if (!reduced()) b.add("lane-in");
-      askPane("widen", need);
+      askPane("widen", need, auto);
+      // Le premier pas du panneau qui s'élargit met la marge en place ; refusée, rien n'a bougé.
+      if (auto) return;
     }
     layoutCards();
   }
@@ -7525,6 +7613,7 @@
     scrolledAt = performance.now();
     if (bub.classList.contains("show")) placeBubble();
     if (document.body.classList.contains("no-lane")) placePop();
+    if (selbarOn) placeSelbar();
     if (!spyFrame) spyFrame = requestAnimationFrame(() => { spyFrame = 0; wakeNear(); dealNear(); spy(); });
   }, { passive: true });
 
@@ -7569,7 +7658,7 @@
       // Un nouveau brouillon part d'une zone vide.
       const old = cardsEl.querySelector('[data-key="draft"] textarea') as HTMLTextAreaElement | null;
       if (old) old.value = "";
-      selbar.classList.remove("show");
+      hideSelbar();
       getSelection()?.removeAllRanges();
       focusKey = "draft";
       renderCards();
@@ -7581,6 +7670,70 @@
   // Capsule de sélection commune à Atelier (PDF, LaTeX, Markdown, code).
   // Surligner et souligner deviennent une mise en forme Word, en suivi si actif.
   const selbar = $("selbar");
+  // Elle attend que le geste soit fini : pendant qu'on glisse, elle sautait
+  // d'une ligne à l'autre sous le pointeur. Un repos de 200 ms sépare aussi le
+  // double clic du triple. Ensuite elle suit son passage, page défilée ou non.
+  const REST = 200;
+  /** Appelée pour la sélection courante ; `selbarOn` : elle a sa place, à l'écran ou non. */
+  let selbarOn = false, selbarTimer = 0;
+  /** Bouton de la souris enfoncé dans la page : d'où il est parti, s'il a glissé. */
+  let press: { x: number; y: number; drag: boolean } | null = null;
+  function hideSelbar() {
+    clearTimeout(selbarTimer);
+    selbarTimer = 0;
+    selbarOn = false;
+    selbar.classList.remove("show");
+  }
+  /** Sélection de la page qui a droit à la capsule. */
+  function selRange(): Range | null {
+    const s = getSelection(), at = readSel();
+    return s && s.rangeCount && at && !collapsed(at) && paper.contains(s.anchorNode) ? s.getRangeAt(0) : null;
+  }
+  /** Au-dessus du passage ; faute de place, dessous ; un passage plus haut que
+   *  la vue la garde en haut de la page. Hors de la vue, elle s'efface. */
+  function placeSelbar() {
+    selbarTimer = 0;
+    const range = selRange(), r = range && selBox(range);
+    if (!r) { hideSelbar(); return; }
+    selbarOn = true;
+    const v = scroller.getBoundingClientRect(), top = v.top + 8, end = v.top + scroller.clientHeight - 8;
+    selbar.classList.toggle("show", r.bottom > v.top && r.top < end);
+    const h = selbar.offsetHeight, w = selbar.offsetWidth;
+    if (!h) return;
+    const y = r.top - h - 8 >= top ? r.top - h - 8 : r.bottom + 8 + h <= end ? r.bottom + 8 : top;
+    selbar.style.top = `${y}px`;
+    selbar.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left))}px`;
+  }
+  /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un repos.
+   *  D'une cellule à l'autre avec Tab, la cellule choisie est une étape, pas un passage. */
+  function askSelbar() {
+    const at = selRange() && readSel();
+    if (!at || (tabbed && tabbed === spanKey(at))) { hideSelbar(); return; }
+    tabbed = "";
+    if (press) { if (selbarOn || selbarTimer) hideSelbar(); return; }
+    if (selbarOn) { placeSelbar(); return; }
+    clearTimeout(selbarTimer);
+    selbarTimer = window.setTimeout(placeSelbar, REST);
+  }
+  scroller.addEventListener("pointerdown", (e) => {
+    // La barre de défilement ne rend pas toujours le relâchement.
+    if (e.button || cardsEl.contains(e.target as Node) || (e.target === scroller && (e.offsetX >= scroller.clientWidth || e.offsetY >= scroller.clientHeight))) return;
+    press = { x: e.clientX, y: e.clientY, drag: false };
+    hideSelbar();
+  }, true);
+  document.addEventListener("pointermove", (e) => {
+    if (!press) return;
+    if (!e.buttons) released();
+    else if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) press.drag = true;
+  }, { capture: true, passive: true });
+  const released = () => {
+    if (!press) return;
+    const drag = press.drag;
+    press = null;
+    if (!selRange()) return;
+    if (drag) placeSelbar(); else askSelbar();
+  };
+  for (const end of ["pointerup", "pointercancel", "dragend"] as const) document.addEventListener(end, released, true);
   const WORD_COLOR: Record<string, string> = { amber: "yellow", green: "green", blue: "cyan", red: "magenta" };
   UI?.createSelectionActions(selbar, {
     // Les deux gestes ouvrent la même boîte de note (variante A, 2026-11-12).
@@ -7589,7 +7742,7 @@
     onAsk: W.__atelierPost ? () => {
       const sel = readSel();
       if (!sel || collapsed(sel)) return;
-      selbar.classList.remove("show");
+      hideSelbar();
       W.__atelierPost!({ type: "atelier-quick-ask", text: selectionText(sel), path: PATH, page: model!.paragraphs[sel.a.idx].id });
     } : undefined,
     onHighlight: (name: string) => {
@@ -7827,7 +7980,7 @@
     const segs = segsOf(sel);
     if (!segs.length) return;
     const rect = s.getRangeAt(0).getBoundingClientRect();
-    selbar.classList.remove("show");
+    hideSelbar();
     s.removeAllRanges();
     noting = { sel, segs };
     nbox.classList.remove("line");
@@ -8144,7 +8297,7 @@
   function syncBubbar(): boolean {
     const at = bubbleSelAt();
     if (!at) { bubbar.classList.remove("show"); return false; }
-    selbar.classList.remove("show");
+    hideSelbar();
     const r = at.rect;
     bubbar.classList.add("show");
     bubbar.style.top = `${Math.max(8, r.top - bubbar.offsetHeight - 8)}px`;
@@ -8174,7 +8327,7 @@
     const bub = readBubbleSel();
     if (!bub && readDraftSel()) { syncBubbar(); return; }
     if (bub && s) {
-      selbar.classList.remove("show");
+      hideSelbar();
       const r = s.getRangeAt(0).getBoundingClientRect();
       bubbar.classList.add("show");
       bubbar.style.top = `${Math.max(8, r.top - bubbar.offsetHeight - 8)}px`;
@@ -8182,13 +8335,7 @@
       return;
     }
     bubbar.classList.remove("show");
-    const sel = readSel();
-    if (!s || !s.rangeCount || !sel || collapsed(sel) || !paper.contains(s.anchorNode)) { selbar.classList.remove("show"); return; }
-    const r = selBox(s.getRangeAt(0));
-    if (!r) { selbar.classList.remove("show"); return; }
-    selbar.classList.add("show");
-    selbar.style.top = `${Math.max(8, r.top - selbar.offsetHeight - 8)}px`;
-    selbar.style.left = `${Math.max(8, Math.min(innerWidth - selbar.offsetWidth - 8, r.left))}px`;
+    askSelbar();
   });
 
   const wordCount = new WeakMap<object, number>();

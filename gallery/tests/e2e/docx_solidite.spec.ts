@@ -653,3 +653,211 @@ test('docx: après Entrée, on continue d\'écrire dans la même mise en forme, 
   await page.keyboard.type('Suite');
   await expect.poll(async () => { const p = (await savedParas(page, project, REVISED))[idx + 1]; return [p.style ?? 'Normal', p.text, !!p.segments[0]?.i]; }).toEqual(['Normal', 'Suite', false]);
 });
+
+test('docx: à l\'ouverture et dans l\'Original, où rien n\'a le curseur, le clavier défile la page', async ({page, project}) => {
+  await page.setViewportSize({width: 1400, height: 900});
+  await open(page, project, LONG);
+  const at = () => page.evaluate(() => { const s = document.getElementById('scroll')!; return {top: s.scrollTop, view: s.clientHeight, end: s.scrollHeight - s.clientHeight}; });
+  const press = async (key: string, want: (a: {top: number; view: number; end: number}) => number) => {
+    const a = await at();
+    await page.keyboard.press(key);
+    await expect.poll(async () => Math.abs((await at()).top - want(a)), `${key}`).toBeLessThan(2);
+  };
+  const tour = async () => {
+    await press('PageDown', (a) => a.view * 0.9);
+    await press('Space', (a) => a.top + a.view * 0.9);
+    await press('Shift+Space', (a) => a.top - a.view * 0.9);
+    await press('ArrowDown', (a) => a.top + 40);
+    await press('ArrowUp', (a) => a.top - 40);
+    await press('PageUp', () => 0);
+    await press('ArrowDown', () => 40);
+    await press('Home', () => 0);
+  };
+  await tour();
+  await page.locator('#ddView').click();
+  const original = page.locator('.menu.show').getByRole('menuitem', {name: 'Original', exact: true});
+  await expect(original).toBeVisible();
+  await original.click();
+  await expect(page.locator('body')).toHaveClass(/v-original/);
+  await settled(page);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await tour();
+  await page.keyboard.press('End');
+  await expect.poll(async () => { const a = await at(); return a.end - a.top; }).toBeLessThan(2);
+});
+
+/** Relève la capsule à chaque image ; rend ses places à l'écran (« - » : absente). */
+const watchCapsule = (page: Page) => page.evaluate(() => {
+  const w = window as unknown as {__caps: string[]};
+  const bar = document.getElementById('selbar')!;
+  w.__caps = [];
+  const tick = () => { w.__caps.push(bar.classList.contains('show') ? `${Math.round(parseFloat(bar.style.left))},${Math.round(parseFloat(bar.style.top))}` : '-'); requestAnimationFrame(tick); };
+  tick();
+});
+const capsules = (page: Page) => page.evaluate(() => { const w = window as unknown as {__caps: string[]}; const had = w.__caps; w.__caps = []; return [...new Set(had)]; });
+
+test('docx: la capsule attend la fin de la sélection, reste là quand on s\'en sert, et suit son passage', async ({page, project}) => {
+  await page.setViewportSize({width: 1300, height: 820});
+  await open(page, project, LONG);
+  const line = await page.evaluate(() => {
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p')).find((x) => x.textContent!.length > 600)!;
+    const r = document.createRange();
+    r.selectNodeContents(p);
+    const q = r.getClientRects()[0];
+    return {x: q.left, y: q.top + q.height / 2};
+  });
+  await watchCapsule(page);
+  await page.mouse.move(line.x + 40, line.y);
+  await page.mouse.down();
+  for (let k = 1; k <= 16; k++) { await page.mouse.move(line.x + 40 + k * 12, line.y + k * 3); await page.waitForTimeout(20); }
+  expect(await capsules(page), 'pendant qu\'on glisse').toEqual(['-']);
+  await page.mouse.up();
+  const bar = page.locator('#selbar');
+  await expect(bar).toBeVisible();
+  const box = () => page.evaluate(() => { const b = document.getElementById('selbar')!, s = getSelection()!.getRangeAt(0).getBoundingClientRect(); return {y: parseFloat(b.style.top), h: b.offsetHeight, top: s.top}; });
+  const a = await box();
+  expect(a.y + a.h, 'au-dessus du passage').toBeLessThanOrEqual(a.top);
+  // Une couleur, puis le gras : la capsule ne clignote pas pendant que la page se redessine.
+  await capsules(page);
+  await bar.locator('[aria-label="Surligner"]').click();
+  await expect(page.locator('#paper [style*="background-color"]').first()).toBeVisible();
+  await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+  await page.keyboard.press('ControlOrMeta+KeyB');
+  await expect(page.locator('[data-run="b"]')).toHaveClass(/on/);
+  await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
+  await settled(page);
+  expect(await capsules(page), 'pendant qu\'on met en forme').toEqual([`${Math.round(await page.evaluate(() => parseFloat(document.getElementById('selbar')!.style.left)))},${Math.round(a.y)}`]);
+  // La page défile : elle suit, puis s'efface avec son passage, et revient avec lui.
+  await page.evaluate(() => { document.getElementById('scroll')!.scrollTop += 60; });
+  await expect.poll(async () => Math.round((await box()).y - a.y)).toBe(-60);
+  await page.evaluate(() => { document.getElementById('scroll')!.scrollTop += 900; });
+  await expect(bar).toBeHidden();
+  await page.evaluate(() => { document.getElementById('scroll')!.scrollTop = 0; });
+  await expect(bar).toBeVisible();
+  // Tout choisir : elle reste sous la barre du document, jamais par-dessus.
+  await page.keyboard.press('ControlOrMeta+KeyA');
+  await expect.poll(async () => (await box()).y).toBeGreaterThanOrEqual(await page.evaluate(() => document.getElementById('scroll')!.getBoundingClientRect().top));
+  await page.keyboard.press('ArrowLeft');
+  await expect(bar).toBeHidden();
+});
+
+test('docx: la première modification d\'un document propre, son annulation et la dernière décision ne bougent pas la page', async ({page, project}) => {
+  // Vue basse : le paragraphe retouché finit plus bas que l'écran.
+  await page.setViewportSize({width: 1300, height: 620});
+  await open(page, project, LONG);
+  const lane = page.locator('#btnLane');
+  await expect(lane).toBeDisabled();
+  const idx = await page.evaluate(() => {
+    const p = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p')).find((x) => x.textContent!.length > 600)!;
+    const t = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.setBaseAndExtent(t, 10, t, 40);
+    return Number(p.dataset.idx);
+  });
+  await settled(page);
+  const m = await mark(page, 0.8);
+  expect(m.idx).toBe(idx);
+  const size = await pt(page);
+  const still = async (name: string, run: () => Promise<void>) => {
+    const off = await worst(page, m, async () => { await run(); await settled(page); });
+    expect(off, name).toBeLessThan(1);
+    expect(await pt(page), name).toBe(size);
+  };
+  await still('première modification', async () => {
+    await page.keyboard.press('ControlOrMeta+KeyB');
+    await expect(lane.locator('.n, .lbl').first()).toBeAttached();
+    await expect(lane).toBeEnabled();
+  });
+  await expect(lane).toHaveAttribute('aria-pressed', 'false');
+  await still('annulée', async () => {
+    await page.keyboard.press('ControlOrMeta+KeyZ');
+    await expect(lane).toBeDisabled();
+  });
+  // Ouverte au bouton, la marge garde sa place quand la dernière fiche s'en va.
+  await page.keyboard.press('ControlOrMeta+KeyB');
+  await expect(lane).toBeEnabled();
+  await lane.click();
+  await expect(page.locator('#cards .it').first()).toBeVisible();
+  await settled(page);
+  const small = await pt(page);
+  expect(small).toBeLessThan(size);
+  await page.locator('#navNext').click();
+  await page.locator('#btnAccept').click();
+  await expect(page.locator('#cards .it')).toHaveCount(0);
+  await settled(page);
+  expect(await pt(page), 'dernière décision').toBe(small);
+  await lane.click();
+  await expect.poll(() => pt(page)).toBe(size);
+});
+
+test('docx: faute de place, la marge ne s\'écrit pas sur le texte, et ne s\'ouvre pas d\'elle-même', async ({page, project}) => {
+  await page.setViewportSize({width: 720, height: 820});
+  await open(page, project, REVISED);
+  await page.locator('#btnLane').click();
+  await expect(page.locator('body')).toHaveClass(/lane-over/);
+  const chip = page.locator('#cards .it.grp .ch').first();
+  await expect(chip).toBeVisible();
+  // Chaque pastille tient à droite du texte ; dessous, la page se clique encore.
+  const over = () => page.evaluate(() => {
+    const right = Math.max(...Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).map((p) => p.getBoundingClientRect().right));
+    return Array.from(document.querySelectorAll<HTMLElement>('#cards .it.grp .ch')).filter((c) => c.offsetWidth).map((c) => {
+      const r = c.getBoundingClientRect();
+      const under = r.top > 60 && r.bottom < innerHeight - 40 ? document.elementFromPoint(right - 80, r.top + r.height / 2) : null;
+      return {free: r.left >= right, page: !under || !under.closest('#cards')};
+    });
+  });
+  const chips = await over();
+  expect(chips.length).toBeGreaterThan(1);
+  expect(chips.every((c) => c.free && c.page)).toBe(true);
+  // Sous le pointeur, elle dit tout et se décide.
+  await expect(chip.locator('[data-act="acceptAll"]')).toBeHidden();
+  await chip.hover();
+  await expect(chip).toContainText(/modification/);
+  await expect(chip.locator('[data-act="acceptAll"]')).toBeVisible();
+  // Dans l'app, sans la place entière, la marge attend qu'on l'ouvre.
+  await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:720px;height:800px"></iframe><script>
+    window.asks = [];
+    addEventListener('message', (e) => {
+      if (e.data?.type !== 'atelier-docx-pane') return;
+      window.asks.push(e.data);
+      e.source.postMessage({type: 'atelier-docx-pane-done', action: e.data.action, ok: false}, '*');
+    });
+  </script></body>`);
+  await page.locator('#f').evaluate((f: HTMLIFrameElement, url) => { f.src = url; }, `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, REVISED))}`);
+  const frame = page.frameLocator('#f');
+  await expect(frame.locator('#sheets .sheet').nth(1)).toBeAttached();
+  type Asks = {asks: {action: string; whole?: boolean}[]};
+  await expect.poll(() => page.evaluate(() => (window as unknown as Asks).asks.map((a) => `${a.action} ${a.whole}`).join())).toBe('widen true');
+  await expect(frame.locator('body')).toHaveClass(/no-lane/);
+  await expect(frame.locator('body')).not.toHaveClass(/lane-over|lane-in/);
+  await frame.locator('#btnLane').click();
+  await expect(frame.locator('body')).toHaveClass(/lane-over/);
+});
+
+test('docx: le trait d\'un passage suivi s\'arrête au bord du texte', async ({page, project}) => {
+  await page.setViewportSize({width: 1400, height: 900});
+  await open(page, project, REVISED);
+  // Le blanc où une ligne se coupe pend dans la marge : ni trait ni fond n'y paraissent.
+  const strips = await page.evaluate(() => {
+    const all = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k > .d-p')).filter((p) => p.offsetHeight > 60 && !p.closest('td'));
+    const long = all.filter((p) => Array.from(p.querySelectorAll<HTMLElement>('.del,.ins')).some((s) => s.getClientRects().length > 1));
+    return long.map((p) => Number(p.dataset.idx));
+  });
+  expect(strips.length).toBeGreaterThan(0);
+  for (const idx of strips.slice(0, 3)) {
+    const p = page.locator(`.d-p[data-idx="${idx}"]`);
+    await p.scrollIntoViewIfNeeded();
+    await settled(page);
+    const box = (await p.boundingBox())!;
+    const strip = (y: number) => page.screenshot({clip: {x: Math.ceil(box.x + box.width) + 2, y: Math.round(y), width: 24, height: 40}});
+    // Une bande vide de la marge, en haut de la feuille, sert de témoin.
+    const blank = await page.evaluate(() => { const s = document.getElementById('scroll')!.getBoundingClientRect(); return s.top + s.height / 2; });
+    const seen: Buffer[] = [];
+    for (let y = box.y; y + 40 <= Math.min(box.y + box.height, 860); y += 40) if (y > 60) seen.push(await strip(y));
+    expect(seen.length).toBeGreaterThan(0);
+    await page.addStyleTag({content: '#paper,#lnums{visibility:hidden}#sheets .sheet{visibility:visible}'}).then((t) => t.evaluate((e) => { (e as HTMLElement).id = 'temoin'; }));
+    const white = await strip(blank);
+    await page.evaluate(() => { document.getElementById('temoin')!.remove(); });
+    for (const s of seen) expect(s.equals(white), `paragraphe ${idx}`).toBe(true);
+  }
+});

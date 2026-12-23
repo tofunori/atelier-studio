@@ -214,7 +214,7 @@ body.blanche #caret{background:var(--doc-ink)}
 body.blanche #paper{background:var(--doc-paper);color:var(--doc-ink);--text-primary:var(--doc-ink);--text-muted:var(--doc-ink-muted);--text-secondary:var(--doc-ink-muted)}
 /* Panneau redimensionné ou zoom : la page et ses calques s’étirent au compositeur (docx_studio.ts, stretchTo) ; ce qui n’est pas dans la page (curseur, trait de rappel, cadre de figure, numéros du chat) attend la fin du geste. */
 body.stretching #paper,body.stretching #sheets,body.stretching #lnums,body.stretching #selpaint{will-change:transform}
-body.stretching :is(#caret,#leader,#figui,#chatnums){visibility:hidden}
+body.stretching :is(#caret,#leader,#figui,#chatnums,#selbar){visibility:hidden}
 #paper .loading{font:400 13px/1.5 var(--ui-font);color:var(--text-muted)}
 .d-p{position:relative;margin:0 0 12px;white-space:pre-wrap;min-height:1.7em}
 .d-p.h0{font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;margin:24px 0 16px}
@@ -222,6 +222,9 @@ body.stretching :is(#caret,#leader,#figui,#chatnums){visibility:hidden}
 .d-p.h2{font-size:18px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;margin:20px 0 8px}
 .d-p.h3{font-size:15px;font-weight:600;line-height:1.3;margin:16px 0 8px}
 .d-p.a-center{text-align:center}.d-p.a-right{text-align:right}.d-p.a-both{text-align:justify}
+/* Traits et fonds s'arrêtent au bord du texte (docx_studio.ts, renderPara) : le blanc où la ligne se coupe pend dans la marge. L'italique y déborde un peu, de lui-même. */
+#paper .d-trim{clip-path:inset(-9999px calc(var(--pr,0px) - 1px) -9999px -9999px)}
+#paper .d-trim.d-lean{clip-path:inset(-9999px calc(var(--pr,0px) - .15em) -9999px -9999px)}
 /* Numéros et puces, devant le texte et hors du texte (docx_studio.ts, dressNum) : une case de `--nw`, jusqu'où commence le texte. Hauteur nulle : la ligne garde l'interligne du paragraphe. */
 .d-num::before{content:attr(data-num);display:inline-block;width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
 body.v-final .d-num[data-read]::before{content:attr(data-read);width:var(--nw-read);margin-left:var(--nx-read,0)}
@@ -355,10 +358,20 @@ body.lane-in #cards{animation:lane-in 150ms cubic-bezier(.2,.8,.2,1) 60ms both}
 body.lane-out #cards,body.lane-out #leader{opacity:0;transform:translateX(12px);transition:opacity 120ms ease-out,transform 120ms ease-out}
 @keyframes lane-in{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:none}}
 body.lane-over #scroll{padding-right:24px}
-body.lane-over #cards{left:auto!important;right:16px;z-index:3}
+body.lane-over #cards{left:auto!important;right:16px;z-index:3;pointer-events:none}
+body.lane-over #cards .it:not(.grp){pointer-events:auto}
 body.lane-over #cards .cc{box-shadow:var(--elev-soft)}
 body.lane-over #cards .it.on .cc{box-shadow:var(--elev)}
 body.lane-over #leader{display:none}
+/* Là, une rangée repliée couvrirait le texte : elle tient en pastille dans la
+   marge de la page (qui, combien) et se déplie sous le pointeur ou au clavier. */
+body.lane-over .ch{width:max-content;max-width:100%;margin-left:auto;background:var(--card-up);box-shadow:var(--elev-soft);pointer-events:auto}
+body.lane-over .ch.open{width:auto}
+body.lane-over .ch:hover,body.lane-over .ch:focus-within,body.lane-over .ch.open{box-shadow:var(--elev)}
+body.lane-over .ch:not(:is(.open,:hover,:focus-within)){border-radius:999px}
+body.lane-over .ch:not(:is(.open,:hover,:focus-within)) .row{height:28px;margin:2px 0;padding:0 8px 0 4px;gap:4px}
+body.lane-over .ch:not(:is(.open,:hover,:focus-within)) :is(.wd,.gr,.cv),body.lane-over .ch.mv:not(:is(:hover,:focus-within)) .lbl{display:none}
+body.lane-over .ch.mv:not(:is(:hover,:focus-within)) .row::after{content:"1";font-weight:500;font-variant-numeric:tabular-nums;color:var(--text-secondary)}
 .it{position:absolute;left:0;right:0;top:0;will-change:transform;transition:transform 140ms ease-out,opacity 140ms ease-out}
 /* Projecteur : les autres fiches reculent, le survol en ramène une */
 body.c-spot #cards .it:not(.on){opacity:.5}
