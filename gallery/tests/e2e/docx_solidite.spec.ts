@@ -151,6 +151,23 @@ async function highest(page: Page, run: () => Promise<void>): Promise<number> {
 const middle = (page: Page, part = 0.5) => page.evaluate((f) => { const s = document.getElementById('scroll')!; s.scrollTop = (s.scrollHeight - s.clientHeight) * f; }, part);
 const pt = (page: Page) => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pt')));
 
+test("docx: à l'ouverture, la page se met à sa place d'un seul coup", async ({page, project}) => {
+  // Les échelles écrites dans la page, l'une après l'autre. Le Chromium de Playwright cache les
+  // barres de défilement : c'est WebKit, où elles prennent leur place, qui garde cet essai.
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    Object.assign(window, {scales: seen});
+    new MutationObserver(() => {
+      const pt = document.documentElement.style.getPropertyValue('--pt');
+      if (pt && pt !== seen.at(-1)) seen.push(pt);
+    }).observe(document, {attributes: true, attributeFilter: ['style'], subtree: true});
+  });
+  for (const name of [REVISED, LONG, CITED]) {
+    await open(page, project, name);
+    expect(await page.evaluate(() => (window as unknown as {scales: string[]}).scales), name).toHaveLength(1);
+  }
+});
+
 test('docx: le zoom garde à sa place la ligne qu\'on lit, ou celle du curseur', async ({page, project}) => {
   await page.setViewportSize({width: 1400, height: 900});
   await open(page, project, LONG);

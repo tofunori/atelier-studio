@@ -235,7 +235,8 @@ body.no-side .side{display:none}
 
 /* ---- page ---- */
 /* Le texte garde sa place par le code (docx_studio.ts, holdPlace), pas par l'ancrage du navigateur : deux mécanismes se corrigeraient l'un l'autre. */
-#scroll{position:relative;flex:1 1 auto;min-width:0;overflow:auto;overflow-anchor:none;padding:24px calc(var(--lane,312px) + 48px) 72px 24px;background:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--scroll-track:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset))}
+/* La barre de défilement a toujours sa place : venue après la première mesure, elle refaisait la mise en page à chaque ouverture (scrollbar-gutter ne la réserve pas dans WebKit quand la barre a son propre style). */
+#scroll{position:relative;flex:1 1 auto;min-width:0;overflow:auto scroll;overflow-anchor:none;padding:24px calc(var(--lane,312px) + 48px) 72px 24px;background:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset));--scroll-track:color-mix(in srgb,var(--surface-app,var(--bg)) 60%,var(--surface-inset))}
 #paper{position:relative;max-width:760px;min-height:calc(100% - 24px);margin:0 auto;padding:48px 64px;border-radius:6px;background:var(--surface-raised,var(--card));color:var(--text-primary);box-shadow:var(--lift);font:400 15px/1.7 'Times New Roman',Georgia,'Iowan Old Style',serif;outline:none;caret-color:transparent;word-wrap:break-word}
 /* Curseur dessiné : fin, couleur de l'encre, à la hauteur des lettres (le curseur natif de WebKit prend toute la hauteur de ligne). */
 /* Page à l'échelle du document (format, marges, styles de Word) : --pt = un point. */
