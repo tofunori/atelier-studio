@@ -11,7 +11,8 @@ import type { ImperativePanelHandle } from "react-resizable-panels";
  *
  * Message reçu : { type: "atelier-docx-pane", action: "widen" | "restore", px, whole, nonce }
  * (whole = toute la place ou rien : la marge qui s'ouvre d'elle-même ne prend pas une part à la conversation pour rien.)
- * Réponse : { type: "atelier-docx-pane-done", action, ok } (ok = place entière accordée).
+ * Réponse : { type: "atelier-docx-pane-done", action, ok, moved } (ok = place entière accordée ;
+ * moved = le panneau a bougé, même pour une part : la marge la rendra en se fermant).
  */
 const MS = 200;
 const CHAT_MIN = 30;
@@ -60,7 +61,7 @@ export function useDocxPaneRequests(
       } catch { return; }
       const action = data.action === "restore" ? "restore" : data.action === "widen" ? "widen" : null;
       if (!action) return;
-      const reply = (ok: boolean) => (event.source as Window | null)?.postMessage({ type: "atelier-docx-pane-done", action, ok }, event.origin);
+      const reply = (ok: boolean, moved = ok) => (event.source as Window | null)?.postMessage({ type: "atelier-docx-pane-done", action, ok, moved }, event.origin);
       const handle = panel.current;
       const host = document.querySelector<HTMLElement>('[data-panel-id="atelier"]');
       const chat = document.querySelector<HTMLElement>('[data-panel-id="chat"]');
@@ -89,7 +90,7 @@ export function useDocxPaneRequests(
       const from = restore?.from ?? size;
       animate(size, target, () => {
         restore = { from, to: handle.getSize() };
-        reply(target >= size + want - 0.1);
+        reply(target >= size + want - 0.1, true);
       });
     };
     window.addEventListener("message", onMessage);
