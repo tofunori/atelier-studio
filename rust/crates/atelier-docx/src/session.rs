@@ -31,7 +31,7 @@ use crate::history::{self, Chained, Origin};
 use crate::lists::Num;
 use crate::model::{Change, Comment, DocModel, Para};
 use crate::ops::{self, Op};
-use crate::{CONFLICT, Docx, DocxError, Result, Signature, err, format, lock_file, prepare, refuse_if_open_in_word, revision_of, write_atomic};
+use crate::{CONFLICT, Docx, DocxError, Result, Signature, err, format, gist, lock_file, prepare, refuse_if_open_in_word, revision_of, write_known};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::File;
@@ -86,22 +86,6 @@ fn stamp(path: &Path) -> Option<Stamp> {
 
 fn journal_of(path: &Path) -> PathBuf {
     history::dir_for(path).join(JOURNAL)
-}
-
-/// Force le journal sur le disque. Sur macOS, `fsync` simple (le contenu
-/// part vers le disque ; survit à l'arrêt d'Atelier ou du système) plutôt
-/// que `F_FULLFSYNC`, qui viderait le cache du disque entier à chaque frappe.
-fn sync_journal(f: &File) -> std::io::Result<()> {
-    #[cfg(target_vendor = "apple")]
-    {
-        use std::os::fd::AsRawFd;
-        if unsafe { libc::fsync(f.as_raw_fd()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
-    }
-    #[cfg(not(target_vendor = "apple"))]
-    f.sync_data()
 }
 
 fn read_journal(path: &Path) -> Option<Vec<Entry>> {
@@ -178,6 +162,11 @@ pub struct Session {
     error: Option<String>,
 }
 
+/// L'historique ne fait jamais échouer une ouverture ni une relecture.
+fn untold(path: &Path, e: DocxError) {
+    eprintln!("atelier-docx : historique non tenu pour {} : {e}", path.display());
+}
+
 fn styles_of(docx: &mut Docx) -> Result<Value> {
     Ok(json!(format::styles(docx)?))
 }
@@ -198,6 +187,13 @@ impl Session {
         let model = docx.model()?;
         let disk_rev = model.revision.clone();
         let styles = styles_of(&mut docx)?;
+        // Word a pu l'enregistrer depuis la dernière séance : cet état-là
+        // rejoint les versions du document, s'il en a déjà.
+        let held = Held::new(&lock)?;
+        if stamp(&path) == st {
+            history::arrive(&path, &bytes, &disk_rev, false).unwrap_or_else(|e| untold(&path, e));
+        }
+        drop(held);
         let nonce = format!("s{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
         let now = Instant::now();
         Ok(Session {
@@ -355,7 +351,7 @@ impl Session {
         }
         let mut f = std::fs::OpenOptions::new().create(true).append(!fresh).write(true).truncate(fresh).open(&jpath)?;
         f.write_all(text.as_bytes())?;
-        sync_journal(&f)?;
+        crate::sync_light(&f)?;
         #[cfg(all(unix, not(target_vendor = "apple")))]
         if fresh && let Some(dir) = jpath.parent() && let Ok(d) = File::open(dir) {
             let _ = d.sync_all();
@@ -408,6 +404,7 @@ impl Session {
                 ));
             }
         }
+        history::arrive(&self.path, &bytes, &rev, false).unwrap_or_else(|e| untold(&self.path, e));
         self.restart(Docx::from_bytes(bytes)?, now)?;
         Ok(true)
     }
@@ -491,6 +488,20 @@ impl Session {
     /// celle de l'agent. `expected` : révision affichée par le panneau.
     /// Rend ce qui a été annulé et le delta du modèle.
     pub fn undo(&mut self, expected: &str, redo: bool) -> Result<(String, Value)> {
+        self.replace(expected, |s| history::step_back(&s.path, &s.disk, &s.disk_rev, redo).map(|(done, docx)| (done.label, docx)))
+    }
+
+    /// Remet le document dans l'état de cette version (révision et date) : un
+    /// pas de plus, que [`Session::undo`] annule. Rend ce qui a été fait et le
+    /// delta du modèle.
+    pub fn restore(&mut self, expected: &str, version: (&str, &str), author: &str) -> Result<(String, Value)> {
+        self.replace(expected, |s| history::go_back(&s.path, &s.disk, &s.disk_rev, version, author))
+    }
+
+    /// Écrit ce qui attend, puis laisse `f` remplacer le document par un état
+    /// de son historique. Rien ne bouge si le panneau n'affiche pas le
+    /// document tel qu'il est vraiment.
+    fn replace(&mut self, expected: &str, f: impl FnOnce(&Session) -> Result<(String, Docx)>) -> Result<(String, Value)> {
         self.last_use = Instant::now();
         // Une fois écrite, chaque retouche est un pas de l'historique.
         self.flush()?;
@@ -507,10 +518,15 @@ impl Session {
             return err(CONFLICT);
         }
         // Le fichier est celui que la séance tient : inutile de le relire.
-        let (done, docx) = history::step_back(&self.path, &self.disk, &self.disk_rev, redo)?;
+        let (label, docx) = f(self)?;
         let (model, styles) = (self.model.clone(), self.styles.clone());
         self.restart(docx, stamp(&self.path))?;
-        Ok((done.label, delta(&model, &self.model, &styles, &self.styles, expected)))
+        Ok((label, delta(&model, &self.model, &styles, &self.styles, expected)))
+    }
+
+    /// Révision du fichier, une fois les retouches en attente écrites.
+    pub fn disk_revision(&self) -> &str {
+        &self.disk_rev
     }
 
     /// Erreur en attente (retour au dernier état sain), rendue une fois.
@@ -523,7 +539,7 @@ impl Session {
 /// au plus ancien) et note chaque état jusqu'à lui dans l'historique. Rend
 /// le nombre d'états gardés, le document écrit et son modèle ; `None` si
 /// aucun ne passe. Sous le verrou du document.
-fn write_states(path: &Path, disk: &[u8], disk_rev: &str, states: &[Pending]) -> Result<Option<(usize, Docx, DocModel)>> {
+fn write_states(path: &Path, disk: &Arc<Vec<u8>>, disk_rev: &str, states: &[Pending]) -> Result<Option<(usize, Docx, DocModel)>> {
     let mut chosen = None;
     for k in (1..=states.len()).rev() {
         match prepare(&states[k - 1].docx, disk, disk_rev) {
@@ -542,23 +558,23 @@ fn write_states(path: &Path, disk: &[u8], disk_rev: &str, states: &[Pending]) ->
     if jpath.is_file() {
         let mut f = std::fs::OpenOptions::new().append(true).open(&jpath)?;
         f.write_all(format!("{}\n", serde_json::to_string(&Entry::Flush { rev: rev.clone() }).unwrap_or_default()).as_bytes())?;
-        sync_journal(&f)?;
+        crate::sync_light(&f)?;
     }
-    write_atomic(path, &fresh.bytes)?;
-    // Un pas d'annulation par retouche : les états intermédiaires sont
-    // reconstitués depuis la mémoire.
+    // Un pas d'annulation par retouche : les états intermédiaires, jamais
+    // allés sur le disque, sont reconstitués depuis la mémoire.
     let mut bytes: Vec<Vec<u8>> = Vec::with_capacity(k);
     for st in &states[..k - 1] {
         bytes.push(st.docx.to_bytes()?);
     }
-    let mut steps: Vec<Chained> = Vec::with_capacity(k);
-    for (i, st) in states[..k].iter().enumerate() {
-        let (b, r) = if i + 1 == k { (fresh.original_bytes(), rev.clone()) } else { (bytes[i].as_slice(), revision_of(&bytes[i])) };
-        steps.push(Chained { bytes: b, rev: r, origin: Origin { source: "panneau", author: &st.author, label: &st.label } });
-    }
-    if let Err(e) = history::record_steps(path, disk, disk_rev, &steps) {
-        eprintln!("atelier-docx : historique non tenu pour {} : {e}", path.display());
-    }
+    write_known(path, &fresh, disk, disk_rev, |old| {
+        let mut before = old;
+        states[..k].iter().enumerate().map(|(i, st)| {
+            let (bytes, rev) = if i + 1 == k { (fresh.original_bytes(), rev.clone()) } else { (bytes[i].as_slice(), revision_of(&bytes[i])) };
+            let gist = gist::between(before, &st.docx);
+            before = &st.docx;
+            Chained { bytes, rev, origin: Origin { source: "panneau", author: &st.author, label: &st.label }, gist }
+        }).collect()
+    })?;
     // Retouches retirées (refusées par le contrôle) : leur journal est gardé
     // à part, jamais effacé, pour qu'aucune frappe ne se perde.
     if k < states.len() { set_aside(path) } else { drop_journal(path) }
@@ -577,7 +593,7 @@ pub fn settle(path: &Path) -> Result<()> {
     }
     let Some(entries) = read_journal(path) else { return Ok(()) };
     let ops: Vec<&Entry> = entries.iter().filter(|e| matches!(e, Entry::Op { .. })).collect();
-    let bytes = std::fs::read(path)?;
+    let bytes = Arc::new(std::fs::read(path)?);
     let rev = revision_of(&bytes);
     let base = entries.iter().find_map(|e| if let Entry::Base { rev, .. } = e { Some(rev.clone()) } else { None });
     let flushed = matches!(entries.last(), Some(Entry::Flush { rev: r }) if *r == rev);
@@ -590,7 +606,7 @@ pub fn settle(path: &Path) -> Result<()> {
         set_aside(path);
         return Ok(());
     }
-    let mut docx = Docx::from_bytes(bytes.clone())?;
+    let mut docx = Docx::from_shared(bytes.clone())?;
     let mut states: Vec<Pending> = Vec::new();
     let mut set_aside_after = false;
     for e in ops {

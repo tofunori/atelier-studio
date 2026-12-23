@@ -3,6 +3,7 @@ mod bib;
 mod bibcheck;
 mod codes;
 mod docx;
+mod docx_versions;
 mod documents;
 mod feedback;
 mod drafts;
@@ -2904,6 +2905,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/docx/undo", post(docx::undo))
         .route("/docx/history", get(docx::history_status))
         .route("/docx/version", post(docx::version))
+        .route("/docx/versions", get(docx_versions::list))
+        .route("/docx/versions/steps", get(docx_versions::steps))
+        .route("/docx/versions/model", get(docx_versions::model))
+        .route("/docx/versions/name", post(docx_versions::name))
+        .route("/docx/versions/restore", post(docx_versions::restore))
         .route("/docx/prefs", get(docx::get_prefs).post(docx::post_prefs))
         .route("/docx/media", get(docx::media))
         .route("/docx/figures", get(docx::figures))
