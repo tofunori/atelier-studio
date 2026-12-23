@@ -1658,12 +1658,18 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             if t.project_root.is_empty() || sha.is_empty() {
                 return vec![err_thread(thread_id, "snapshot introuvable")];
             }
-            match git_restore(&t.project_root, sha, None) {
-                Ok(()) => {
+            // Comme « revenir avant ce message » : ce qui va être écrasé part
+            // d'abord à la Corbeille, retouches faites depuis le tour comprises.
+            let undone = atelier_workspace::set_aside_before_rewind(&t.project_root, sha, None)
+                .and_then(|kept| git_restore(&t.project_root, sha, None).map(|()| kept));
+            match undone {
+                Ok(kept) => {
                     let mut out = vec![json_msg(json!({
                         "type": "gitUndoLastTurnDone",
                         "threadId": thread_id,
+                        "projectRoot": t.project_root,
                         "sha": sha,
+                        "setAsideTo": kept.map(|path| path.to_string_lossy().into_owned()),
                     }))];
                     out.push(json_msg(json!({
                         "type": "gitChanged",
@@ -4672,6 +4678,40 @@ mod tests {
         assert_eq!(std::fs::read_to_string(kept.join("note.txt")).unwrap(), "Thierry a corrigé\n");
         // Ne pas laisser de trace dans la vraie Corbeille de la machine de test.
         if !kept.canonicalize().unwrap_or(kept.clone()).starts_with(project.canonicalize().unwrap_or(project.clone())) {
+            let _ = std::fs::remove_dir_all(&kept);
+        }
+    }
+
+    /// « Annuler le dernier tour » (surface Git) remettait tout le projet à son
+    /// état d'avant le tour sans rien garder de ce que l'on avait retouché.
+    #[tokio::test]
+    async fn annuler_le_dernier_tour_met_les_retouches_de_cote() {
+        let dir = tempdir().unwrap();
+        let (s, project, sha) = tour_qui_ecrit_note(dir.path(), "undo", true).await;
+        let root = project.to_str().unwrap();
+        s.threads()
+            .lock()
+            .await
+            .upsert(json!({"id":"undo", "provider":"claude", "projectRoot":root, "lastSnapshot":sha}), false)
+            .unwrap();
+        std::fs::write(project.join("note.txt"), "Thierry a corrigé\n").unwrap();
+        let demande = json!({"type":"gitUndoLastTurn","threadId":"undo"}).to_string();
+        let premier = |out: &[String]| serde_json::from_str::<Value>(&out[0]).unwrap();
+
+        // Un fichier neuf : refus, et rien n'a bougé.
+        std::fs::write(project.join("neuf.txt"), "neuf").unwrap();
+        let refus = premier(&route_ws(&s, &demande).await);
+        assert_eq!(refus["type"], "gitUndoLastTurnError", "{refus}");
+        assert_eq!(std::fs::read_to_string(project.join("note.txt")).unwrap(), "Thierry a corrigé\n");
+
+        std::fs::remove_file(project.join("neuf.txt")).unwrap();
+        let fait = premier(&route_ws(&s, &demande).await);
+        assert_eq!(fait["type"], "gitUndoLastTurnDone", "{fait}");
+        assert_eq!(std::fs::read_to_string(project.join("note.txt")).unwrap(), "avant\n");
+        let kept = std::path::PathBuf::from(fait["setAsideTo"].as_str().expect("setAsideTo"));
+        assert_eq!(std::fs::read_to_string(kept.join("note.txt")).unwrap(), "Thierry a corrigé\n");
+        // Ne pas laisser de trace dans la vraie Corbeille de la machine de test.
+        if !kept.canonicalize().unwrap().starts_with(project.canonicalize().unwrap()) {
             let _ = std::fs::remove_dir_all(&kept);
         }
     }

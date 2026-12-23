@@ -145,7 +145,9 @@ fn git_files_bounded(root: &Path) -> Option<Vec<String>> {
     let canonical_root = std::fs::canonicalize(root).ok()?;
     let root = canonical_root.as_path();
     let mut command = Command::new("git");
-    command.args(["ls-files", "--cached", "--others", "--exclude-standard"])
+    // `-z` : sans lui, Git rend un nom accentué entre guillemets, en octal, et
+    // le fichier devient introuvable dans la palette et derrière « @ ».
+    command.args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         .current_dir(root)
         .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap_or(root));
     let output = crate::git::bounded_output(&mut command, Duration::from_secs(5)).ok()?;
@@ -153,8 +155,8 @@ fn git_files_bounded(root: &Path) -> Option<Vec<String>> {
     let bytes = output.stdout;
     Some(
         String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter(|line| !line.is_empty())
+            .split('\0')
+            .filter(|path| !path.is_empty())
             .map(str::to_string)
             .collect(),
     )
@@ -431,8 +433,11 @@ mod tests {
         std::fs::write(root.path().join(".gitignore"), "ignored.tex\n").unwrap();
         std::fs::write(root.path().join("ignored.tex"), "hidden").unwrap();
         std::fs::write(root.path().join("methods.tex"), "Methods").unwrap();
+        std::fs::write(root.path().join("résumé d’été.md"), "accents").unwrap();
         let catalog = list_file_catalog(root.path().to_str().unwrap());
         assert!(catalog.files.contains(&"methods.tex".into()));
+        assert!(catalog.files.contains(&"résumé d’été.md".into()));
+        assert!(catalog.recent_files.contains(&"résumé d’été.md".into()));
         assert!(!catalog.files.contains(&"ignored.tex".into()));
     }
 
