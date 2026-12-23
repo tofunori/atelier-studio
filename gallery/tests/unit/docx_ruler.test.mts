@@ -7,7 +7,7 @@ import type {DocxMark, DocxRulerApi, DocxRulerView} from "../../src/browser/docx
 const source = await readFile(new URL("../../assets/docx_ruler.js", import.meta.url), "utf8");
 const module = {exports: {} as DocxRulerApi};
 vm.runInNewContext(source, {module, exports: module.exports, globalThis: {} as Record<string, unknown>, Math}, {filename: "docx_ruler.js"});
-const {valueAt, spot, moved, grid, measure, caption} = module.exports;
+const {valueAt, spot, moved, grid, measure, caption, write, read, step} = module.exports;
 
 const CM = 72 / 2.54;
 /** Lettre, marges d'un pouce, un point par pixel. */
@@ -102,4 +102,38 @@ test("l'étiquette dit la mesure comme on l'écrit", () => {
   assert.deepEqual([...caption("first", -36)], ["Retrait suspendu", "1,27 cm"]);
   assert.deepEqual([...caption("left", 2 * CM)], ["Retrait gauche", "2 cm"]);
   assert.deepEqual([...caption("marginRight", 72)], ["Marge droite", "2,54 cm"]);
+});
+
+test("une valeur se tape avec une virgule ou un point, et l'unité qu'on veut", () => {
+  near(read("1,25", "cm")!, 1.25 * CM);
+  near(read(" 1.25 cm ", "cm")!, 1.25 * CM);
+  near(read("5mm", "cm")!, CM / 2);
+  near(read("0,5 po", "cm")!, 36);
+  near(read(".5\"", "cm")!, 36);
+  assert.equal(read("12 pt.", "cm"), 12);
+  near(read("1 cm", "pt")!, CM);
+  assert.equal(read("8", "pt"), 8);
+  near(read("−0,5", "cm")!, -CM / 2);
+  assert.equal(read("1,15", "li"), 1.15);
+  // Des points ne sont pas des lignes, et un mot n'est pas une mesure.
+  for (const [text, unit] of [["14 pt", "li"], ["2 li", "pt"], ["", "cm"], ["abc", "cm"], ["1,2,3", "cm"], ["3 km", "cm"], ["-", "pt"]] as const) assert.equal(read(text, unit), null, text);
+});
+
+test("une valeur se récrit comme on la tape, et les flèches vont au pas suivant", () => {
+  assert.equal(write(1.25 * CM, "cm"), "1,25 cm");
+  assert.equal(write(35.45, "cm"), "1,25 cm");
+  // Un quart et trois quarts de pouce, comme Word les dit.
+  assert.deepEqual([write(18, "cm"), write(54, "cm"), write(0, "cm"), write(-0.01, "cm")], ["0,63 cm", "1,9 cm", "0 cm", "0 cm"]);
+  assert.equal(write(8, "pt"), "8 pt");
+  assert.equal(write(1.15, "li"), "1,15");
+  assert.equal(write(step(1.27 * CM, "cm", 1), "cm"), "1,5 cm");
+  assert.equal(write(step(1.27 * CM, "cm", -1), "cm"), "1,25 cm");
+  assert.equal(write(step(1.25 * CM, "cm", 1), "cm"), "1,5 cm");
+  assert.equal(write(step(1.25 * CM, "cm", -1), "cm"), "1 cm");
+  assert.equal(write(step(0, "cm", -1), "cm"), "-0,25 cm");
+  assert.equal(step(8, "pt", 1), 9);
+  assert.equal(step(8.5, "pt", -1), 8);
+  assert.equal(step(1.15, "li", 1), 1.2);
+  assert.equal(step(1.15, "li", -1), 1.1);
+  assert.equal(step(1, "li", 1), 1.05);
 });
