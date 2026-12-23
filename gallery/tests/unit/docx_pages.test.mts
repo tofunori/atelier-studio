@@ -274,36 +274,76 @@ test("sur des documents tirés au hasard, chaque ligne tient dans sa feuille et 
   }
 });
 
-test("une image et les lignes qui la longent changent de feuille ensemble", () => {
-  // 28 lignes, puis un paragraphe dont une image tient les lignes 2 à 6.
-  const beside = {line: 2, top: 48, bottom: 168};
-  assert.deepEqual(cutsOf(run([{n: 28}, {n: 12}])), [[1, 5]], "sans image, la feuille se remplit");
-  const r = run([{n: 28}, {n: 12, hold: [beside]}]);
-  assert.deepEqual(cutsOf(r), [[1, 2]]);
-  assert.equal(placed(r)[1][2][0], TOP(1) + 2);
-  // Seule une ligne resterait au-dessus d'elle : le paragraphe part entier.
-  assert.deepEqual(cutsOf(run([{n: 28}, {n: 12, hold: [{line: 1, top: 24, bottom: 168}]}])), [[1, 0]]);
-  // Elle tient sur la feuille : rien ne change.
-  assert.deepEqual(cutsOf(run([{n: 20}, {n: 20, hold: [beside]}])), [[1, 13]]);
+test("une ligne que son image chasse de la feuille ouvre la suivante", () => {
+  // 28 lignes, puis un paragraphe dont cinq tiendraient encore.
+  assert.deepEqual(cutsOf(run([{n: 28}, {n: 12}])), [[1, 5]]);
+  const r = run([{n: 28}, {n: 12, sent: 3}]);
+  assert.deepEqual(cutsOf(r), [[1, 3]]);
+  assert.equal(placed(r)[1][3][0], TOP(1) + 2);
+  // Seule la première coupure change : la suite se remplit comme d'habitude.
+  assert.deepEqual(cutsOf(run([{n: 80}])), [[0, 33], [0, 66]]);
+  assert.deepEqual(cutsOf(run([{n: 80, sent: 40}])), [[0, 33], [0, 40], [0, 73]]);
 });
 
-test("l'image commence en haut de la feuille, même plus haute que sa ligne", () => {
-  const r = run([{n: 28}, {n: 12, hold: [{line: 2, top: 41, bottom: 168}]}]);
-  assert.deepEqual(cutsOf(r), [[1, 2]]);
-  assert.equal(placed(r)[1][2][0] - 2 - 7, TOP(1));
+test("elle ne laisse pas une ligne seule derrière elle, ni devant", () => {
+  const tail = (sent: number, loose = false) => cutsOf(run([{n: 28}, {n: 5, sent, loose}]));
+  assert.deepEqual(cutsOf(run([{n: 28}, {n: 5}])), [], "sans image, tout tient");
+  assert.deepEqual(tail(4), [[1, 3]], "veuve");
+  assert.deepEqual(tail(4, true), [[1, 4]], "veuve permise");
+  assert.deepEqual(tail(1), [[1, 0]], "orpheline");
+  assert.deepEqual(tail(9), [[1, 3]], "le paragraphe a moins de lignes depuis");
 });
 
-test("une image retient aussi les paragraphes suivants qu'elle longe", () => {
-  assert.deepEqual(cutsOf(run([{n: 26}, {n: 3}, {n: 3}, {n: 3}])), [[3, 0]]);
-  assert.deepEqual(cutsOf(run([{n: 26}, {n: 3, hold: [{line: 0, top: 0, bottom: 200}]}, {n: 3}, {n: 3}])), [[1, 0]]);
-  // Plus haute qu'une feuille, elle ne retient rien : le texte continuerait sans fin.
-  assert.deepEqual(cutsOf(run([{n: 26}, {n: 3, hold: [{line: 0, top: 0, bottom: 900}]}, {n: 3}, {n: 3}])), [[3, 0]]);
+test("un paragraphe que son image chasse part entier, avec son titre", () => {
+  assert.deepEqual(cutsOf(run([{n: 26}, {n: 1, next: true}, {n: 4}])), []);
+  assert.deepEqual(cutsOf(run([{n: 26}, {n: 1, next: true}, {n: 4, sent: 0}])), [[1, 0]]);
+  assert.deepEqual(cutsOf(run([{n: 26}, {n: 1}, {n: 4, sent: 0}])), [[2, 0]]);
+  // Déjà en haut d'une feuille, il y reste.
+  assert.deepEqual(cutsOf(run([{n: 4, sent: 0}])), []);
+  assert.deepEqual(cutsOf(run([{n: 33}, {n: 4, sent: 0}])), [[1, 0]]);
+  // Il se coupe ensuite comme un autre.
+  assert.deepEqual(cutsOf(run([{n: 10}, {n: 40, sent: 0}])), [[1, 0], [1, 33]]);
 });
 
-test("en haut d'une feuille, l'espace avant où se tient une image reste", () => {
-  const top = (r: ReturnType<typeof run>) => r.blocks[1].y + r.shift[1];
-  assert.equal(top(run([{n: 33}, {n: 4, before: 40}])), TOP(1) - 40);
-  assert.equal(top(run([{n: 33}, {n: 4, before: 40, hold: [{line: 0, top: 10, bottom: 100}]}])), TOP(1) - 10);
+test("des lignes chassées partout ne dérèglent pas la coupe", () => {
+  for (let seed = 1; seed <= 60; seed++) {
+    const specs = anyDocument(seed, 60).map((x, k) => (x.row || (seed * 7 + k * 13) % 5 ? x : {...x, sent: (seed + k) % 7}));
+    const r = run(specs);
+    assert.ok(r.cuts.length <= run(anyDocument(seed, 60)).cuts.length + 2 * specs.length, `graine ${seed} : trop de coupures`);
+    for (let k = 1; k < r.cuts.length; k++) {
+      const a = r.cuts[k - 1], z = r.cuts[k];
+      assert.ok(a.b < z.b || (a.b === z.b && a.line < z.line), `graine ${seed} : coupures en désordre`);
+    }
+  }
+});
+
+test("une ligne sous un objet de la feuille suivante l'y emmène au-dessus d'elle", () => {
+  // Un objet du paragraphe d'après monte entre deux lignes de celui-ci, et y prend 60 px.
+  const under = (specs: Spec[], b: number, line: number, air?: number) => {
+    const {blocks, end} = flow(specs);
+    blocks[b].lines = Array.from(blocks[b].lines, (y, k) => (k >= 2 * line ? y + 60 : y));
+    blocks[b].h += 60;
+    for (const bl of blocks.slice(b + 1)) bl.y += 60;
+    if (air) blocks[b].air = [[line, air]];
+    return {...cut(blocks, SHEET, end + 60), blocks};
+  };
+  const at = (r: ReturnType<typeof under>, b: number, line: number) => placed(r)[b][line][0] - TOP(1);
+  const [bare, held] = [under([{n: 28}, {n: 12}, {n: 4}], 1, 5), under([{n: 28}, {n: 12}, {n: 4}], 1, 5, 60)];
+  assert.deepEqual([cutsOf(bare), cutsOf(held)], [[[1, 5]], [[1, 5]]]);
+  assert.deepEqual([at(bare, 1, 5), at(held, 1, 5)], [2, 62], "sa place reste au-dessus de la ligne");
+  assert.equal(held.total, bare.total + 60);
+  // Une ligne ailleurs dans la feuille n'y change rien.
+  assert.deepEqual(cutsOf(under([{n: 10}, {n: 40}], 1, 5, 60)), cutsOf(under([{n: 10}, {n: 40}], 1, 5)));
+
+  // Une rangée de tableau : la place est au-dessus d'elle, hors de sa boîte.
+  const rows = (air?: number) => {
+    const {blocks, end} = flow([{n: 28}, {n: 8, row: true}, {n: 8, row: true}]);
+    for (const bl of blocks.slice(1)) bl.y += 60;
+    if (air) blocks[1].air = [[0, air]];
+    return {...cut(blocks, SHEET, end + 60), blocks};
+  };
+  assert.deepEqual([cutsOf(rows()), cutsOf(rows(60))], [[[1, 0]], [[1, 0]]]);
+  assert.deepEqual([at(rows(), 1, 0), at(rows(60), 1, 0)], [2, 62]);
 });
 
 test("un manuscrit de 10 000 paragraphes se coupe en quelques millisecondes", () => {

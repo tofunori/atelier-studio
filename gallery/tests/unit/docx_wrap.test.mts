@@ -7,7 +7,7 @@ import type {DocxWrapApi, WrapColumn, WrapHole, WrapUnit} from "../../src/browse
 const source = await readFile(new URL("../../assets/docx_wrap.js", import.meta.url), "utf8");
 const module = {exports: {} as DocxWrapApi};
 vm.runInNewContext(source, {module, exports: module.exports, globalThis: {} as Record<string, unknown>, Math}, {filename: "docx_wrap.js"});
-const {slots, lane, fill, steps, floats, indent} = module.exports;
+const {slots, lane, fill, steps, floats, indent, stand, outline} = module.exports;
 /** Le résultat vient d'un autre monde (`vm`) : ses listes se comparent par leur texte. */
 const same = (a: unknown, b: unknown, what?: string) => assert.equal(JSON.stringify(a), JSON.stringify(b), what);
 
@@ -145,4 +145,35 @@ test("à côté d'un objet, la première ligne part de son retrait ou du bord de
   // Un retrait de première ligne ne s'ajoute pas à l'objet.
   assert.equal(indent(150, 0, 36, true), 0);
   assert.equal(indent(20, 0, 36, true), 16);
+});
+
+test("un objet reste sur le papier de sa feuille", () => {
+  // Une feuille de 800 px dont le texte commence à 72 : le haut du papier est à -72.
+  const sheet = {up: -72, down: 728, from: 0, to: 640};
+  assert.equal(stand(100, 120, sheet), 100);
+  assert.equal(stand(650, 120, sheet), 608, "le bord du bas le retient, pas la marge");
+  assert.equal(stand(-90, 120, sheet), -72);
+  assert.equal(stand(300, 900, sheet), -72, "plus haut que la feuille, il part de son haut");
+  assert.equal(stand(5000, 120, null), 5000, "dans une cellule, rien ne le retient");
+});
+
+test("la boîte d'un flottant suit le zoom et les marches de son bord", () => {
+  const px = (v: number) => `calc(var(--pt) * ${v})`;
+  same(outline({side: "left", wide: 400, list: [[0, 50, 200]]}, 1), {w: px(200), h: px(50), shape: "none"});
+  same(outline({side: "left", wide: 400, list: [[10, 50, 200]]}, 2), {w: px(100), h: px(25), shape: `inset(${px(5)} 0 0 0)`});
+  // Large comme la colonne, il lui laisse un pixel : sans lui, ↓ se perd dans WebKit.
+  assert.equal(outline({side: "left", wide: 400, list: [[0, 50, 400]]}, 1).w, px(399));
+  const steps = outline({side: "right", wide: 400, list: [[0, 20, 100], [20, 60, 40]]}, 1);
+  same([steps.w, steps.h], [px(100), px(60)]);
+  assert.equal(steps.shape, `polygon(100% ${px(0)},${px(0)} ${px(0)},${px(0)} ${px(20)},${px(60)} ${px(20)},${px(60)} ${px(60)},100% ${px(60)})`);
+});
+
+test("un flottant qui passe d'une feuille à l'autre ne prend rien entre elles", () => {
+  // 224 px d'intervalle entre 20 et 30, posés avant ce qui commence à 30.
+  const sunk = (y: number, low: boolean) => (low ? y > 30 : y >= 30) ? 224 : 0;
+  const {h, shape} = outline({side: "left", wide: 400, list: [[0, 20, 100], [30, 60, 100]]}, 1, sunk);
+  assert.equal(h, "calc(var(--pt) * 60 + 224px)");
+  assert.match(shape, /^polygon\(/);
+  const edge = shape.slice(8, -1).split(",").filter((x) => x.startsWith("0px"));
+  same(edge, ["0px calc(var(--pt) * 0)", "0px calc(var(--pt) * 20)", "0px calc(var(--pt) * 30 + 224px)", "0px calc(var(--pt) * 60 + 224px)"]);
 });

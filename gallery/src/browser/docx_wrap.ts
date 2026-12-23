@@ -12,6 +12,13 @@
 // (`data-gap`), s'il laisse du texte à côté (`data-wrap`) et de quel côté
 // (`data-side`). Couper en feuilles reste l'affaire de `docx_pages.ts` : ici,
 // les hauteurs se comptent sans les intervalles.
+//
+// Un objet se tient sur la feuille de la ligne où il s'ancre. Il compte sa
+// hauteur depuis le haut de ce que son paragraphe y a, ne sort pas du papier,
+// et n'écarte que les lignes de cette feuille : la suite reprend toute la
+// colonne sur la suivante (comme Word ; 44 cas comparés à LibreOffice,
+// 2026-12-23). Sa feuille dépend des coupures, et elles de lui : le panneau le
+// repose tant qu'elle change (`off`).
 (function (root, factory) {
   "use strict";
   const api = factory();
@@ -29,6 +36,13 @@ export type WrapPiece = { from: number; to: number; l: number; r: number };
 export type WrapRow = { t: number; b: number; pieces: WrapPiece[] };
 /** Colonne d'un paragraphe. `lead` : où sa première ligne commence ; `least` : la plus petite place qui reçoit du texte. */
 export type WrapColumn = { left: number; right: number; lead?: number; least: number };
+/** La feuille où un objet du corps se tient, en hauteurs de sa boîte sans les
+ *  intervalles : les bords du papier, le haut de son texte, et la première
+ *  ligne de la suivante. */
+export type WrapSheet = { up: number; down: number; from: number; to: number };
+/** Bord que suit un flottant : `[haut, bas, largeur]` depuis le haut du
+ *  paragraphe qu'il précède, dans une colonne large de `wide` (px). */
+export type WrapShore = { side: "left" | "right"; list: [number, number, number][]; wide: number };
 /** Ce que le panneau dit de la page. */
 export type WrapPage = {
   /** Un point du document, en px. */
@@ -41,13 +55,14 @@ export type WrapPage = {
   worn?(p: HTMLElement): boolean;
   /** Paragraphe dont les nœuds de texte viennent de se couper ou de se recoller. */
   hurt?(p: HTMLElement): void;
+  /** La feuille d'un objet qui compte sa hauteur depuis `p` ; `null` : il n'est
+   *  pas dans le corps ; `undefined` : elle ne se sait pas encore. */
+  sheet?(el: HTMLElement, p: HTMLElement): WrapSheet | null | undefined;
 };
-/** Ce qu'un objet, ou plusieurs qui se suivent, tient ensemble : `q`, le
- *  premier paragraphe touché, et depuis son haut le haut et le bas de la place
- *  prise, puis ceux de l'objet nu. `over` : ce qu'il lui manque de texte au-dessus
- *  de `q`. `parts` : tout ce qui descend avec, et le paragraphe dont chacun
- *  compte sa hauteur. */
-export type WrapBand = { q: HTMLElement; t: number; b: number; top: number; low: number; over: number; parts: { el: HTMLElement; p: HTMLElement }[] };
+/** Ce qu'un objet, ou plusieurs qui se suivent, écarte : `q`, le premier
+ *  paragraphe touché, le bas de la place prise depuis son haut, et ce qu'il
+ *  manque de texte au-dessus de `q`. */
+export type WrapBand = { q: HTMLElement; b: number; over: number };
 
 function createDocxWrapApi() {
   "use strict";
@@ -57,6 +72,10 @@ function createDocxWrapApi() {
    *  au centième, mais la page arrondit les siennes. Un mot tient dans la
    *  sienne à `FIT` près. Une cale se pose d'abord plus étroite de `SHY` (px). */
   const TOUCH = 0.05, SLACK = 0.5, FIT = 0.2, SHY = 2;
+  /** Le haut d'une ligne, lu sur ses lettres, tombe à moins d'un pixel de sa
+   *  boîte : ce qui s'arrête entre deux feuilles s'arrête un peu avant, pour ne
+   *  toucher ni la dernière ligne de l'une ni la première de l'autre. */
+  const SHEER = 1;
 
   // ------------------------------------------------ le calcul, sans la page
 
@@ -174,17 +193,57 @@ function createDocxWrapApi() {
     return Math.max(pad + own, edge) - (floated ? Math.max(pad, edge) : pad);
   }
 
+  /** Le haut d'un objet haut de `h`, demandé en `y` : il ne sort pas du papier. */
+  function stand(y: number, h: number, sheet: WrapSheet | null | undefined): number {
+    return sheet ? Math.max(sheet.up, Math.min(sheet.down - h, y)) : y;
+  }
+
+  /** Une longueur de la page, qui suit son zoom, et des pixels en plus. */
+  const calc = (v: number, pt: number, px = 0) => `calc(var(--pt) * ${+(v / pt).toFixed(3)}${Math.abs(px) < 0.004 ? "" : ` + ${+px.toFixed(3)}px`})`;
+  /** La boîte d'un flottant et le bord que le texte y suit. `sunk` : ce que les
+   *  intervalles entre les feuilles ajoutent au-dessus d'une hauteur, celle du
+   *  haut d'un objet ou celle de son bas (`low`). */
+  function outline({ side, list, wide }: WrapShore, pt: number, sunk: (y: number, low: boolean) => number = () => 0): { w: string; h: string; shape: string } {
+    // Un flottant large comme la colonne ouvre une ligne sans hauteur, où ↓ se perd dans WebKit.
+    const w = Math.min(Math.max(...list.map((s) => s[2])), wide - 1);
+    const low = list[list.length - 1][1], end = calc(low, pt, sunk(low, true));
+    if (list.length === 1) return { w: calc(w, pt), h: end, shape: list[0][0] > 0 ? `inset(${calc(list[0][0], pt, sunk(list[0][0], false))} 0 0 0)` : "none" };
+    const x = (v: number) => calc(side === "left" ? Math.min(v, w) : w - Math.min(v, w), pt), edge = side === "left" ? "0px" : "100%";
+    const points: string[] = [];
+    let was = 0;
+    list.forEach(([t, b, v], k) => {
+      const by = k ? Math.max(was, sunk(t, false)) : sunk(t, false), top = calc(t, pt, by);
+      // Rien n'est pris entre deux feuilles : la ligne qui s'y étire garde sa largeur.
+      if (k && by > was) points.push(`${edge} ${calc(list[k - 1][1], pt, was)}`);
+      if (!k || by > was) points.push(`${edge} ${top}`);
+      was = sunk(b, true);
+      points.push(`${x(v)} ${top}`, `${x(v)} ${calc(b, pt, was)}`);
+    });
+    points.push(`${edge} ${end}`);
+    return { w: calc(w, pt), h: end, shape: `polygon(${points.join(",")})` };
+  }
+
   // -------------------------------------------------------- dans la page
 
-  type Seat = { el: HTMLElement; p: HTMLElement; box: HTMLElement; w: number; h: number; x: number; y: number; air: number; gap: number[]; side?: WrapSide; whole: boolean };
+  /** Un objet et le paragraphe dont il compte sa hauteur `y`, ou la feuille s'il
+   *  la compte d'elle (`pinned`). `rest` : d'où il se compte quand il dépasse
+   *  au-dessus de ce paragraphe (voir `place`) ; `null`, rien n'est plus haut. */
+  type Seat = {
+    el: HTMLElement; p: HTMLElement; box: HTMLElement; w: number; h: number; x: number; y: number; pinned: boolean; air: number;
+    gap: number[]; side?: WrapSide; whole: boolean; sheet: WrapSheet | null | undefined; rest?: { p: HTMLElement; d: number } | null;
+    /** Bords du texte de `p`, depuis sa gauche. */
+    left: number; right: number;
+  };
   const has = (el: Element | null, name: string) => !!el && el.classList.contains(name);
   const isPara = (el: Element | null) => has(el, "d-p");
   /** Ce que la mise en page ajoute entre les paragraphes, et qui n'en est pas un. */
   const isAside = (el: Element | null) => has(el, "d-ex") || has(el, "d-gap") || has(el, "d-fr");
-  /** Paragraphe voisin dans la même boîte ; `null` : un tableau, ou rien. */
+  /** Montré par la vue : un paragraphe masqué n'a pas de place à lui. */
+  const seen = (p: Element) => p.getClientRects().length > 0;
+  /** Paragraphe voisin qu'on voit dans la même boîte ; `null` : un tableau, ou rien. */
   function next(el: Element, back = false): HTMLElement | null {
     let x = back ? el.previousElementSibling : el.nextElementSibling;
-    while (isAside(x)) x = back ? x!.previousElementSibling : x!.nextElementSibling;
+    while (x && (isAside(x) || (isPara(x) && !seen(x)))) x = back ? x.previousElementSibling : x.nextElementSibling;
     return isPara(x) ? (x as HTMLElement) : null;
   }
 
@@ -193,31 +252,36 @@ function createDocxWrapApi() {
    *  moitié dessous dans la page : le texte y est donc plus bas de cette moitié,
    *  `air`. Tous les objets descendent d'autant (`--h`), et une ligne en touche
    *  un par ses lettres, pas par son blanc. */
-  function seats(root: HTMLElement, pt: number): Seat[] {
-    const out: Seat[] = [];
-    const airs = new Map<HTMLElement, number>();
-    const list: { el: HTMLElement; p: HTMLElement; air: number }[] = [];
+  function seats(root: HTMLElement, page: WrapPage): Seat[] {
+    const pt = page.pt, out: Seat[] = [];
+    type Look = { air: number; left: number; right: number };
+    const looks = new Map<HTMLElement, Look>();
+    const list: { el: HTMLElement; p: HTMLElement; look: Look }[] = [];
     for (const el of Array.from(root.querySelectorAll<HTMLElement>(".fl,.d-fb"))) {
       // Une figure avec sa légende se tient à côté du paragraphe qui la suit.
       const p = has(el, "d-fb") ? next(el.parentElement!) : el.closest<HTMLElement>(".d-p");
       if (!p) continue;
-      let air = airs.get(p);
-      if (air === undefined) {
+      let look = looks.get(p);
+      if (!look) {
         const cs = getComputedStyle(p);
-        airs.set(p, (air = Math.max(0, ((parseFloat(cs.lineHeight) || 0) - 1.15 * parseFloat(cs.fontSize)) / 2)));
+        looks.set(p, (look = {
+          air: Math.max(0, ((parseFloat(cs.lineHeight) || 0) - 1.15 * parseFloat(cs.fontSize)) / 2),
+          left: parseFloat(cs.paddingLeft) || 0, right: p.getBoundingClientRect().width - (parseFloat(cs.paddingRight) || 0),
+        }));
       }
-      list.push({ el, p, air });
+      list.push({ el, p, look });
     }
-    for (const { el, air } of list) {
-      const h = air ? calc(air, pt, false) : "";
+    for (const { el, look: { air } } of list) {
+      const h = air ? calc(air, pt) : "";
       if (el.style.getPropertyValue("--h") !== h) el.style.setProperty("--h", h);
     }
-    for (const { el, p, air } of list) {
-      const q = has(el, "d-wr") && el.getBoundingClientRect();
+    for (const { el, p, look } of list) {
+      const { air } = look, q = has(el, "d-wr") && el.getBoundingClientRect();
       if (!q || !q.width || !q.height) continue;
       out.push({
-        el, p, box: p.parentElement!, w: q.width, h: q.height, x: q.left - p.getBoundingClientRect().left, y: Number(el.dataset.y) * pt + air, air,
+        el, p, box: p.parentElement!, w: q.width, h: q.height, x: q.left - p.getBoundingClientRect().left, y: Number(el.dataset.y) * pt + air, pinned: el.dataset.py !== undefined, ...look,
         gap: (el.dataset.gap || "0 0 0 0").split(" ").map((v) => Number(v) * pt), side: el.dataset.side as WrapSide | undefined, whole: el.dataset.wrap === "topAndBottom",
+        sheet: page.sheet ? page.sheet(el, p) : null,
       });
     }
     return out;
@@ -232,57 +296,157 @@ function createDocxWrapApi() {
     });
     return (y) => gaps.reduce((v, g) => (g.y < y ? v - g.h : v), y - base);
   }
+  /** Le haut d'un paragraphe de `box`, lu une seule fois. */
+  function reader(box: HTMLElement, page: WrapPage): (p: HTMLElement) => number {
+    const flat = flatten(box, page), read = new Map<HTMLElement, number>();
+    return (p) => {
+      let y = read.get(p);
+      if (y === undefined) read.set(p, (y = flat(p.getBoundingClientRect().top)));
+      return y;
+    };
+  }
+  /** Du haut d'un objet à celui de la place qu'il prend. */
+  const brink = (s: Seat) => Math.max(SLACK, s.air) - s.gap[0];
+  /** Dépasse-t-il au-dessus de son paragraphe, dont le haut est en `y`, là où sa feuille a encore du texte ? */
+  const rises = (s: Seat, y: number) => s.sheet !== undefined && !s.pinned && s.y + brink(s) < -TOUCH && (!s.sheet || y > s.sheet.from + 1);
+  /** Où le document veut le haut d'un objet ; `rest` : d'où il se compte s'il dépasse de son paragraphe. */
+  function wish(s: Seat, y: number, rest = y): number {
+    const { sheet } = s;
+    return (rises(s, y) ? rest : !sheet ? y : s.pinned ? sheet.up : Math.max(y, sheet.from)) + s.y;
+  }
+  const topOf = (s: Seat, y: number, rest?: number) => stand(wish(s, y, rest), s.h, s.sheet);
+  /** La place que prend chaque objet, dont le haut est dans `tops`, sur sa
+   *  feuille ; `null` : aucune ligne n'y est, ou le texte se coupe d'abord sans
+   *  lui. Elle s'arrête où la feuille suivante commence, sauf si rien ne passe à
+   *  côté : la ligne d'après est alors sous l'objet, et c'est lui qui l'y met. */
+  function takes(list: Seat[], tops: number[], pt: number): (WrapHole | null)[] {
+    const all = list.map((s, k): WrapHole => {
+      const t = tops[k] + brink(s), b = Math.max(t + 1, tops[k] + s.h + s.gap[2] - Math.max(SLACK, s.air));
+      return s.whole ? { l: -Infinity, r: Infinity, t, b } : { l: s.x - s.gap[3], r: s.x + s.w + s.gap[1], t, b, side: s.side };
+    });
+    return list.map(({ sheet, left, right }, k) => {
+      const h = all[k];
+      if (sheet === undefined) return null;
+      if (!sheet) return h;
+      const t = Math.max(h.t, sheet.from + SHEER), end = sheet.to - SHEER;
+      let b = h.b;
+      if (b > end) {
+        const last = all.filter((x, j) => list[j].sheet && Math.abs(list[j].sheet!.to - sheet.to) < 0.5 && x.t < sheet.to && x.b > end);
+        const shut = h.t < sheet.to && !slots(last.map((x) => ({ ...x, t: 0, b: 1 })), left, right, 0, 1, LEAST * pt).length;
+        b = shut ? Math.min(...last.map((x) => x.b)) : end;
+      }
+      return b - t <= TOUCH ? null : { ...h, t, b };
+    });
+  }
 
-  /** Montré par la vue : un paragraphe masqué n'a pas de place à lui. */
-  const seen = (p: Element) => p.getClientRects().length > 0;
-  type Group = { q: HTMLElement; holes: WrapHole[]; from: number; to: number; seats: Seat[]; tops: number[] };
+  // Un objet qui dépasse au-dessus de son paragraphe repousse des lignes qui le
+  // portent : le paragraphe descend, et l'objet avec lui, sans fin. Word et
+  // LibreOffice le posent une fois, là où il tombe quand rien ne s'écarte encore
+  // de lui ni de ceux d'après, et il y reste (comparé à LibreOffice, 2026-12-23).
+  /** Le paragraphe `p` est à `d` px sous `up`, le premier que l'objet touche, tant que `chain`, de `up` à `p`, ne change pas. */
+  type Rest = { chain: HTMLElement[]; d: number; key: string };
+  /** Par le paragraphe d'au-dessus : celui de l'objet se redessine à chaque lettre qu'on y tape. */
+  const rests = new WeakMap<HTMLElement, Rest[]>();
+  /** Ce dont dépend cette distance, hors du texte : la page, et les objets d'avant. */
+  function restKey(chain: HTMLElement[], d: number, k: number, list: Seat[], tops: number[], topAt: (p: HTMLElement) => number, pt: number): string {
+    const r = (v: number) => (Number.isFinite(v) ? Math.round(v * 4) / 4 : v), up = topAt(chain[0]);
+    const look = chain.map((p) => (p.getAttribute("style") || "").replace(/(?:--in|clip-path):[^;]*;?/g, "").replace(/\s+/g, ""));
+    const before = list.slice(0, k), holes = takes(before, tops, pt);
+    const others = before.map((s, j) => {
+      const at = s.p === list[k].p ? chain.length : chain.indexOf(s.p), h = holes[j];
+      if (at >= 0) return [at, r(s.x), r(s.y), r(s.w), r(s.h), ...s.gap.map(r), s.side, s.whole, ...(h ? [r(h.t - tops[j]), r(h.b - tops[j])] : [])].join();
+      return h && h.b > up && h.t < up + d ? [r(h.l), r(h.t - up), r(h.r), r(h.b - up), h.side].join() : "";
+    });
+    return [pt, list[k].p.getBoundingClientRect().width.toFixed(1), ...look, ...others].join("|");
+  }
+  /** Le haut de chaque objet ; `null` : il a fallu défaire la page pour savoir
+   *  où l'un d'eux tombe, elle se relit. `told` : ceux qu'on vient d'apprendre. */
+  function place(box: HTMLElement, list: Seat[], page: WrapPage, topAt: (p: HTMLElement) => number, told: Set<Seat>): number[] | null {
+    const tops: number[] = [], nth = new Map<HTMLElement, number>();
+    for (let k = 0; k < list.length; k++) {
+      const s = list[k], reach = s.y + brink(s), y = topAt(s.p);
+      const over = rises(s, y), prev = over ? next(s.p, true) : null;
+      s.rest = over ? null : undefined;
+      if (!prev) { tops.push(topOf(s, y)); continue; }
+      const n = nth.get(prev) || 0, all = rests.get(prev) || [], was = all[n];
+      nth.set(prev, n + 1);
+      const good = was && (told.has(s) || (
+        (was.d + reach >= -TOUCH || !next(was.chain[0], true)) && was.chain.every((p, i) => !page.worn?.(p) && next(p) === (was.chain[i + 1] || s.p))
+        && was.key === restKey(was.chain, was.d, k, list, tops, topAt, page.pt)));
+      if (!good) {
+        told.add(s);
+        const before = settle(box, list.slice(0, k), page).stands.map((x) => x.top);
+        const read = reader(box, page), base = read(s.p), chain = [prev];
+        for (let up = next(prev, true); up && read(chain[0]) > base + reach + TOUCH; up = next(up, true)) chain.unshift(up);
+        const d = base - read(chain[0]);
+        all[n] = { chain, d, key: restKey(chain, d, k, list, before, read, page.pt) };
+        rests.set(prev, all);
+        return null;
+      }
+      s.rest = { p: was.chain[0], d: was.d };
+      tops.push(topOf(s, y, topAt(was.chain[0]) + was.d));
+    }
+    return tops;
+  }
+
+  type Group = { q: HTMLElement; p: HTMLElement; holes: WrapHole[]; from: number; to: number };
   const bandsOf = new WeakMap<Element, WrapBand[]>();
+  /** Les objets du corps, tels qu'ils se sont posés : le haut de chacun, de
+   *  combien le bord du papier l'a retenu, et la place qu'il prend. */
+  const laid = new WeakMap<Element, { pt: number; list: { s: Seat; top: number; slip: number; hole: WrapHole | null }[] }>();
   /** Objets d'une même boîte que leurs flottants, posés en haut du premier
    *  paragraphe qu'ils touchent, feraient se gêner : ils se règlent ensemble. */
-  function groups(list: Seat[], holes: WrapHole[], tops: number[], topAt: (p: HTMLElement) => number): Group[] {
+  function groups(list: Seat[], holes: (WrapHole | null)[], topAt: (p: HTMLElement) => number): Group[] {
     const out: Group[] = [];
-    const all = list.map((s, k): Group => {
+    const all = list.flatMap(({ p }, k): Group[] => {
+      const h = holes[k];
+      if (!h) return [];
       // L'objet dépasse au-dessus de son paragraphe : ceux d'avant s'écartent
       // aussi. Il commence plus bas que lui : rien ne sert d'y venir de si haut.
-      let q = s.p, y = topAt(q);
-      for (let up = next(q, true); up && holes[k].t < y - TOUCH; up = next(up, true)) { q = up; y = topAt(q); }
-      for (let on = next(q); on && seen(on) && topAt(on) <= holes[k].t + TOUCH; on = next(on)) { q = on; y = topAt(q); }
-      return { q, holes: [holes[k]], from: y, to: Math.max(y, holes[k].b), seats: [s], tops: [tops[k]] };
+      let q = p, y = topAt(q);
+      for (let up = next(q, true); up && h.t < y - TOUCH; up = next(up, true)) { q = up; y = topAt(q); }
+      for (let on = next(q); on && topAt(on) <= h.t + TOUCH; on = next(on)) { q = on; y = topAt(q); }
+      return [{ q, p, holes: [h], from: y, to: Math.max(y, h.b) }];
     }).sort((a, b) => a.from - b.from);
     for (const g of all) {
       const last = out[out.length - 1];
       if (!last || g.from >= last.to - TOUCH) { out.push(g); continue; }
       last.holes.push(...g.holes);
-      last.seats.push(...g.seats);
-      last.tops.push(...g.tops);
       last.to = Math.max(last.to, g.to);
     }
     return out;
   }
 
-  const calc = (v: number, pt: number, plus = true) => (plus ? `calc(var(--pt) * ${+(v / pt).toFixed(3)} + var(--g, 0px))` : `calc(var(--pt) * ${+(v / pt).toFixed(3)})`);
-  /** Flottant qui tient le texte à distance : `list`, le bord à suivre depuis le haut du paragraphe `y`. */
-  function shore(side: "left" | "right", list: [number, number, number][], y: number, wide: number, pt: number): { w: string; h: string; shape: string } {
-    const most = Math.max(...list.map((s) => s[2]));
-    // Un flottant large comme la colonne ouvre une ligne sans hauteur, où ↓ se perd dans WebKit.
-    const w = Math.min(most, wide - 1);
-    const at = (v: number) => Math.max(0, v - y);
-    const first = list[0], last = list[list.length - 1];
-    const end = calc(at(last[1]), pt);
-    if (list.length === 1) return { w: calc(w, pt, false), h: end, shape: at(first[0]) > 0 ? `inset(${calc(at(first[0]), pt)} 0 0 0)` : "none" };
-    const x = (v: number) => (side === "left" ? calc(Math.min(v, w), pt, false) : calc(w - Math.min(v, w), pt, false));
-    const edge = side === "left" ? "0px" : "100%";
-    const points = [`${edge} ${calc(at(first[0]), pt)}`];
-    for (const [t, b, v] of list) points.push(`${x(v)} ${calc(at(t), pt)}`, `${x(v)} ${calc(at(b), pt)}`);
-    points.push(`${edge} ${end}`);
-    return { w: calc(w, pt, false), h: end, shape: `polygon(${points.join(",")})` };
+  /** Ce que suit chaque flottant posé, le paragraphe `q` qu'il précède, et sa boîte telle qu'écrite. */
+  const shores = new WeakMap<HTMLElement, { shore: WrapShore; q: HTMLElement; pt: number; now: string }>();
+  /** Donne sa boîte à un flottant ; vrai si elle change. */
+  function mold(el: HTMLElement, shore: WrapShore, q: HTMLElement, pt: number, sunk?: (y: number, low: boolean) => number): boolean {
+    const { w, h, shape } = outline(shore, pt, sunk), now = `${w}|${h}|${shape}`, was = shores.get(el)?.now;
+    shores.set(el, { shore, q, pt, now });
+    if (was === now) return false;
+    el.style.width = w;
+    el.style.height = h;
+    el.style.setProperty("shape-outside", shape);
+    return true;
+  }
+  /** Descend les flottants du corps avec les lignes qu'ils écartent. `by` : ce
+   *  que les intervalles posés ajoutent entre le haut de `q` et une hauteur
+   *  comptée de là (voir `outline`) ; sans lui, le texte n'en a plus. Vrai si
+   *  l'un a bougé. */
+  function sink(root: Element, by?: (q: HTMLElement, y: number, low: boolean) => number): boolean {
+    let moved = false;
+    for (const el of Array.from(root.getElementsByClassName("d-ex")) as HTMLElement[]) {
+      const s = el.parentElement === root && shores.get(el);
+      if (s && mold(el, s.shore, s.q, s.pt, by && ((y, low) => by(s.q, y, low)))) moved = true;
+    }
+    return moved;
   }
 
   /** Retrait de première ligne qu'un paragraphe tient du document (points), avant qu'on y touche. */
   const owned = new WeakMap<HTMLElement, number>();
   /** Donne à la première ligne de `p` le retrait `v` (px) ; `null` : le sien. Vrai si elle a bougé. */
   function lead(p: HTMLElement, v: number | null, pt: number): boolean {
-    const to = v === null ? "" : calc(v, pt, false);
+    const to = v === null ? "" : calc(v, pt);
     if (p.style.getPropertyValue("--in") === to) return false;
     if (to) p.style.setProperty("--in", to); else p.style.removeProperty("--in");
     p.classList.toggle("d-in", !!to);
@@ -293,54 +457,48 @@ function createDocxWrapApi() {
 
   /** Écarte le texte des objets de `root`. Rien ne change si tout est déjà à sa place. */
   function around(root: HTMLElement, page: WrapPage): boolean {
-    const list = seats(root, page.pt);
+    const list = seats(root, page);
     const exes = root.getElementsByClassName("d-ex"), pads = root.getElementsByClassName("d-pad"), leads = root.getElementsByClassName("d-in");
-    if (!list.length && !exes.length && !pads.length && !leads.length) { bandsOf.delete(root); return false; }
+    if (!list.length && !exes.length && !pads.length && !leads.length) { bandsOf.delete(root); laid.delete(root); return false; }
     let moved = false;
-    const good = new Set<Element>(), done = new Set<HTMLElement>();
-    const bands: WrapBand[] = [];
-    for (const box of new Set(list.map((s) => s.box))) {
-      const mine = list.filter((s) => s.box === box);
-      const { hit, keep, busy, held } = settle(box, mine, page);
+    const bands: WrapBand[] = [], boxes = new Set<Element | null>(list.map((s) => s.box));
+    for (const box of boxes) {
+      const own = list.filter((s) => s.box === box), { hit, held, stands } = settle(box as HTMLElement, own, page);
       if (hit) moved = true;
-      for (const el of keep) good.add(el);
-      for (const p of busy) done.add(p);
-      if (box === root) bands.push(...held);
+      if (box !== root) continue;
+      bands.push(...held);
+      laid.set(root, { pt: page.pt, list: stands });
     }
-    for (const el of Array.from(exes)) if (!good.has(el)) { el.remove(); moved = true; }
-    for (const p of Array.from(leads) as HTMLElement[]) if (!done.has(p)) { lead(p, null, page.pt); moved = true; }
-    for (const p of new Set(Array.from(pads, (x) => x.closest<HTMLElement>(".d-p")))) if (p && !done.has(p) && p !== page.held && clear(p)) { page.hurt?.(p); moved = true; }
+    if (!boxes.has(root)) laid.delete(root);
+    // Là où plus aucun objet ne se tient, le texte se recolle.
+    for (const el of Array.from(exes)) if (!boxes.has(el.parentElement)) { el.remove(); moved = true; }
+    const stays = (p: HTMLElement) => boxes.has(p.parentElement);
+    if (loosen(root, stays, stays, page)) moved = true;
     bandsOf.set(root, bands);
+    return moved;
+  }
+  /** Rend leur texte aux paragraphes que rien n'écarte plus. `led` et `padded` :
+   *  ceux qui gardent leur première ligne, et leurs cales. */
+  function loosen(root: HTMLElement, led: (p: HTMLElement) => boolean, padded: (p: HTMLElement) => boolean, page: WrapPage): boolean {
+    let moved = false;
+    for (const p of Array.from(root.getElementsByClassName("d-in")) as HTMLElement[]) if (!led(p) && lead(p, null, page.pt)) moved = true;
+    for (const p of new Set(Array.from(root.getElementsByClassName("d-pad"), (x) => x.closest<HTMLElement>(".d-p")))) {
+      if (p && !padded(p) && p !== page.held && clear(p)) { page.hurt?.(p); moved = true; }
+    }
     return moved;
   }
 
   /** Une boîte (le corps, une cellule, une note) : on place, on relit, jusqu'à ce que plus rien ne bouge. */
   function settle(box: HTMLElement, list: Seat[], page: WrapPage) {
-    const pt = page.pt, least = LEAST * pt;
-    let hit = false, keep: Element[] = [], busy: HTMLElement[] = [], held: WrapBand[] = [];
-    // Un objet qui dépasse au-dessus de son paragraphe déplace ce dont il
-    // descend. Passé quelques tours, sa place ne fait plus que grandir.
-    const high = list.map(() => Infinity);
+    const pt = page.pt, least = LEAST * pt, told = new Set<Seat>();
+    let hit = false, held: WrapBand[] = [], tops: number[] = [], holes: (WrapHole | null)[] = [];
     for (let turn = 0; turn < 8; turn++) {
-      const flat = flatten(box, page);
-      const read = new Map<HTMLElement, number>();
-      const topAt = (p: HTMLElement) => {
-        let y = read.get(p);
-        if (y === undefined) read.set(p, (y = flat(p.getBoundingClientRect().top)));
-        return y;
-      };
-      const wide = list[0].p.getBoundingClientRect().width;
-      const tops: number[] = [];
-      const holes = list.map((s, k): WrapHole => {
-        const y = (tops[k] = topAt(s.p) + s.y);
-        const slack = Math.max(SLACK, s.air);
-        let t = y - s.gap[0] + slack;
-        if (turn > 2) t = Math.min(t, high[k]);
-        high[k] = t;
-        const b = Math.max(t + 1, y + s.h + s.gap[2] - slack);
-        return s.whole ? { l: -Infinity, r: Infinity, t, b } : { l: s.x - s.gap[3], r: s.x + s.w + s.gap[1], t, b, side: s.side };
-      });
-      const want: { band: WrapBand; side: "left" | "right"; css: { w: string; h: string; shape: string } }[] = [];
+      const topAt = reader(box, page), at = place(box, list, page, topAt, told);
+      if (!at) { hit = true; turn--; continue; }
+      tops = at;
+      const wide = list.length ? list[0].p.getBoundingClientRect().width : 0;
+      holes = takes(list, tops, pt);
+      const want: { q: HTMLElement; shore: WrapShore }[] = [];
       const rows: Group[] = [];
       const leads = new Map<HTMLElement, number | null>(), sunk = new Set<HTMLElement>();
       /** Ce que le flottant ne règle pas tout seul à la première ligne de `p`, dont le haut est en `y`. */
@@ -355,27 +513,19 @@ function createDocxWrapApi() {
         if ((own || back) && (floated || num) && Math.abs(to - own + back) > TOUCH) leads.set(p, to);
       };
       held = [];
-      for (const g of groups(list, holes, tops, topAt)) {
-        const y = topAt(g.q), cs = getComputedStyle(g.seats[0].p);
+      for (const g of groups(list, holes, topAt)) {
+        const y = topAt(g.q), cs = getComputedStyle(g.p), low = Math.max(...g.holes.map((h) => h.b));
         const two = floats(g.holes, parseFloat(cs.paddingLeft) || 0, wide - (parseFloat(cs.paddingRight) || 0), wide, least);
-        const t = Math.min(...g.holes.map((h) => h.t)) - y;
-        const band: WrapBand = {
-          q: g.q, t: Math.max(0, t), b: Math.max(...g.holes.map((h) => h.b)) - y, over: Math.max(0, -t),
-          top: Math.max(0, Math.min(...g.tops) - y), low: Math.max(...g.tops.map((v, k) => v + g.seats[k].h)) - y,
-          parts: g.seats.map(({ el, p }) => ({ el, p })),
-        };
-        held.push(band);
+        held.push({ q: g.q, b: low - y, over: Math.max(0, y - Math.min(...g.holes.map((h) => h.t))) });
         if (!two) { rows.push(g); continue; }
-        for (const side of ["left", "right"] as const) if (two[side].length) want.push({ band, side, css: shore(side, two[side], y, wide, pt) });
-        const low = Math.max(...g.holes.map((h) => h.b));
+        for (const side of ["left", "right"] as const) if (two[side].length) want.push({ q: g.q, shore: { side, wide, list: two[side].map(([t, b, w]) => [Math.max(0, t - y), Math.max(0, b - y), w]) } });
         for (let p: HTMLElement | null = g.q; p && topAt(p) < low - TOUCH; p = next(p)) starts(p, g.holes, topAt(p));
       }
       let change = false;
-      const old = (Array.from(box.getElementsByClassName("d-ex")) as HTMLElement[]).filter((x) => x.parentElement === box);
-      keep = want.map(({ band, side, css }) => {
-        const q = band.q;
-        const k = old.findIndex((x) => next(x) === q && x.dataset.on === side);
-        const el = k < 0 ? document.createElement("span") : old.splice(k, 1)[0];
+      const old = (Array.from(box.getElementsByClassName("d-ex")) as HTMLElement[]).filter((x) => x.parentElement === box).map((el) => ({ el, q: next(el) }));
+      for (const { q, shore } of want) {
+        const { side } = shore, k = old.findIndex((x) => x.q === q && x.el.dataset.on === side);
+        const el = k < 0 ? document.createElement("span") : old.splice(k, 1)[0].el;
         if (k < 0) {
           el.className = "d-ex";
           el.dataset.on = side;
@@ -385,23 +535,13 @@ function createDocxWrapApi() {
           q.before(el);
           change = true;
         }
-        const key = `${css.w}|${css.h}|${css.shape}`;
-        if (el.dataset.k !== key) {
-          el.dataset.k = key;
-          el.style.width = css.w;
-          el.style.height = css.h;
-          el.style.setProperty("shape-outside", css.shape);
-          change = true;
-        }
-        band.parts.push({ el, p: q });
-        return el;
-      });
-      for (const el of old) { el.remove(); change = true; }
-      busy = [];
+        if (mold(el, shore, q, pt)) change = true;
+      }
+      for (const { el } of old) { el.remove(); change = true; }
+      const padded = new Set(sunk);
       for (const p of sunk) {
         // Une ligne vide tiendrait dans le filet que le flottant laisse à côté de
         // lui : une cale un peu plus large la mène dessous, et le curseur avec.
-        busy.push(p);
         if (has(p.firstElementChild, "d-pad")) continue;
         const el = document.createElement("span");
         el.className = "d-pad";
@@ -416,7 +556,7 @@ function createDocxWrapApi() {
           // Celui d'avant a pu grandir : sa place se relit.
           const y = flatten(box, page)(p.getBoundingClientRect().top);
           if (y >= low - TOUCH) break;
-          busy.push(p);
+          padded.add(p);
           if (has(p, "d-num")) {
             starts(p, g.holes, y, false);
             if (lead(p, leads.get(p) ?? null, pt)) { kept.delete(p); change = true; }
@@ -424,11 +564,42 @@ function createDocxWrapApi() {
           if (flow(p, g.holes.map((h) => ({ ...h, t: h.t - y, b: h.b - y })), page)) change = true;
         }
       }
-      for (const [p, v] of leads) { busy.push(p); if (lead(p, v, pt)) change = true; }
+      for (const [p, v] of leads) if (lead(p, v, pt)) change = true;
+      if (loosen(box, (p) => p.parentElement !== box || leads.has(p), (p) => p.parentElement !== box || padded.has(p), page)) change = true;
       if (!change) break;
       hit = true;
     }
-    return { hit, keep, busy, held };
+    // Il se montre à sa place : son paragraphe a pu descendre, ou le bord du papier le retenir.
+    const topAt = reader(box, page);
+    const stands = list.map((s, k) => {
+      const y = topAt(s.p), top = tops[k], by = top - y - s.y, u = Math.abs(by) > TOUCH ? calc(by, pt) : "";
+      if (s.el.style.getPropertyValue("--u") !== u) s.el.style.setProperty("--u", u);
+      return { s, top, slip: top - wish(s, y, s.rest ? topAt(s.rest.p) + s.rest.d : y), hole: holes[k] };
+    });
+    return { hit, held, stands };
+  }
+
+  /** Les objets du corps : le paragraphe de chacun, si sa feuille se savait
+   *  (`known`), le haut du texte de cette feuille, de combien le bord du papier
+   *  l'a retenu (px), et la place qu'il prend (`hole`, `mark`). */
+  const stays = (root: Element) => (laid.get(root)?.list || []).map(({ s, top, slip, hole: h }) => ({
+    el: s.el, p: s.p, known: !!s.sheet, from: s.sheet ? s.sheet.from : -Infinity, slip, hole: h,
+    mark: [top, ...(h ? [h.l, h.t, h.r, h.b] : [])].map((v) => v.toFixed(1)).join(),
+  }));
+  /** Les feuilles d'aujourd'hui poseraient-elles ailleurs un objet du corps, ou
+   *  écarteraient-elles d'autres lignes ? Rien ne se lit dans la page : `top`
+   *  dit le haut d'un paragraphe. */
+  function off(root: Element, page: { pt: number; sheet(el: HTMLElement, p: HTMLElement): WrapSheet | null | undefined; top(p: HTMLElement): number }): boolean {
+    const was = laid.get(root), far = (a: number, b: number) => Math.abs(a - b) > 0.5;
+    if (!was || was.pt !== page.pt) return false;
+    const list = was.list.map(({ s }): Seat => ({ ...s, sheet: page.sheet(s.el, s.p) }));
+    const tops = list.map((s) => { const y = page.top(s.p); return rises(s, y) && s.rest === undefined ? NaN : topOf(s, y, s.rest ? page.top(s.rest.p) + s.rest.d : y); });
+    if (tops.some((y) => Number.isNaN(y))) return true;
+    const holes = takes(list, tops, page.pt);
+    return was.list.some(({ top, hole: h }, k) => {
+      const x = holes[k];
+      return far(tops[k], top) || !x !== !h || (!!x && !!h && (far(x.t, h.t) || far(x.b, h.b)));
+    });
   }
 
   // ---- du texte des deux côtés : les lignes une à une
@@ -694,6 +865,6 @@ function createDocxWrapApi() {
   /** Ce que les objets de `root` tiennent d'un seul bloc, relevé au dernier passage. */
   const bands = (root: Element): WrapBand[] => bandsOf.get(root) || [];
 
-  return { slots, lane, fill, steps, floats, indent, around, clear, bands, next, LEAST };
+  return { slots, lane, fill, steps, floats, indent, stand, outline, around, sink, stays, off, clear, bands, next, LEAST };
 }
 export type DocxWrapApi = ReturnType<typeof createDocxWrapApi>;

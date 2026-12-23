@@ -9,8 +9,7 @@
 //
 // Règles de Word : veuves et orphelines, « garder avec le suivant », « lignes
 // solidaires », saut avant, sauts forcés, rangées jamais coupées, en-tête de
-// tableau répété, espace avant qui tombe en haut de feuille. Une image et les
-// lignes qui la longent changent de feuille ensemble.
+// tableau répété, espace avant qui tombe en haut de feuille.
 (function (root, factory) {
   "use strict";
   const api = factory();
@@ -19,6 +18,9 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, createDocxPagesApi);
 
 /** Bloc du texte, mesuré sans feuilles. */
+
+
+
 
 
 
@@ -95,14 +97,10 @@ function createDocxPagesApi() {
     let over = 0;
     let force = false;
     const topAt = (b        ) => blocks[b].y + shift[b];
-    /** Haut de la ligne `i`, ou de l'objet qui commence à côté d'elle s'il est plus haut. */
-    const topBy = (bl           , i        , top        ) => (bl.hold || []).reduce((y, h) => (h.line === i ? Math.min(y, h.top) : y), top);
-    /** Bas de ce qui part avec la ligne `i` : elle, et l'objet qui commence là
-     *  avec les lignes qui le longent. Plus haut qu'une feuille, il ne la retient pas. */
-    const lowBy = (bl           , i        ) => (bl.hold || []).reduce((y, h) => (h.line === i && h.bottom - Math.min(h.top, bl.lines[2 * i]) <= room ? Math.max(y, h.bottom) : y), bl.lines[2 * i + 1]);
+    const airOf = (b        , line        ) => blocks[b].air?.find((x) => x[0] === line)?.[1] || 0;
     const turn = (to        ) => { if (to > page) { page = to; over = 0; } };
     // Le bloc ouvre-t-il la feuille courante ?
-    const opens = (b        ) => topAt(b) <= topOf(page) + over + 1;
+    const opens = (b        ) => topAt(b) - airOf(b, 0) <= topOf(page) + over + 1;
     // Rien à l'écran (barré en entier, vu en Lecture) : il ne compte pas, et
     // ne sépare pas un titre du texte qu'il garde avec lui.
     const hidden = (b        ) => !blocks[b].h && !blocks[b].lines.length;
@@ -112,9 +110,7 @@ function createDocxPagesApi() {
     const push = (b        , free         ) => {
       const bl = blocks[b];
       over = free && bl.head && bl.head + bl.h <= room ? bl.head : 0;
-      // Un objet posé dans cet espace le garde : il sortirait de la feuille.
-      const before = free ? Math.max(0, Math.min(bl.before, topBy(bl, 0, Infinity))) : 0;
-      const h = snap(topOf(page + 1) + over - before - (bl.y - bl.lead + shift[b]));
+      const h = snap(topOf(page + 1) + over - (free ? bl.before : 0) - (bl.y - bl.lead - airOf(b, 0) + shift[b]));
       cuts.push(over ? { b, line: 0, h, head: over } : { b, line: 0, h });
       sum = shift[b] + h;
       shift[b] = sum;
@@ -141,6 +137,8 @@ function createDocxPagesApi() {
       return k;
     };
 
+    /** Blocs déjà partis avec leur image : ceux qui les précèdent se reposent d'abord. */
+    const gone = new Set        ();
     for (let b = 0; b < n; b++) {
       const bl = blocks[b];
       shift[b] = sum;
@@ -164,18 +162,29 @@ function createDocxPagesApi() {
       turn(pageAt(topAt(b)));
       if ((force || (bl.fresh && b > 0)) && !opens(b)) push(b, false);
       force = false;
+      if (bl.sent === 0 && !gone.has(b) && !opens(b)) {
+        gone.add(b);
+        const k = chainOf(b);
+        if (!opens(k)) {
+          push(k, true);
+          if (k !== b) { b = k - 1; continue; }
+        }
+      }
       let i = 0;
       // Première ligne du bloc posée sur la feuille courante.
       let head = 0;
       let again = false;
+      // Mieux habillé sur la feuille suivante, le texte peut tenir en moins de lignes.
+      let sent = Math.min(bl.sent || 0, m - 1);
       while (i < m) {
-        const top = bl.y + sum + lines[2 * i], bottom = bl.y + sum + lowBy(bl, i);
+        const top = bl.y + sum + lines[2 * i], bottom = bl.y + sum + lines[2 * i + 1];
         // On ne passe à la feuille suivante sans coupure qu'après une ligne plus
         // haute que la feuille, jamais par la seule grandeur d'un interligne.
         const on = i && bl.y + sum + lines[2 * i - 1] > bottomOf(page) + 0.5 ? pageAt(top) : page;
         if (on > page) { turn(on); head = i; }
-        const must = i > 0 && !!bl.forced && bl.forced.includes(i);
-        if (!must && bottom <= bottomOf(page) + 0.5) { i++; continue; }
+        const must = i > 0 && !!bl.forced && bl.forced.includes(i), out = i > 0 && i === sent;
+        if (out) sent = 0;
+        if (!must && !out && bottom <= bottomOf(page) + 0.5) { i++; continue; }
         let at = i;
         if (!must) {
           if (bl.whole) at = 0;
@@ -201,7 +210,7 @@ function createDocxPagesApi() {
         if (at <= head && !must) { i++; continue; }
         const lt = lines[2 * at], lb = lines[2 * at + 1];
         const lead = Math.max(0, ((bl.lh || lb - lt) - (lb - lt)) / 2);
-        const h = snap(topOf(page + 1) - (bl.y + sum + topBy(bl, at, lt - lead)));
+        const h = snap(topOf(page + 1) - (bl.y + sum + lt - lead - airOf(b, at)));
         cuts.push({ b, line: at, h });
         sum += h;
         page++;

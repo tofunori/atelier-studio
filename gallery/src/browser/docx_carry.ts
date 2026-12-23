@@ -1,10 +1,11 @@
 // Porter un objet de la page Word à la souris : figure, image, tableau,
 // équation, ou fichier venu d'ailleurs.
 //
-// Rien ne se remet en page pendant le geste, comme dans wordcraft : une
-// vignette suit le pointeur, et un seul repère dit où l'objet se poserait, un
-// trait entre deux blocs ou un curseur épais dans une ligne. Près d'un bord,
-// la page défile. Échap annule.
+// Une vignette suit le pointeur, et un seul repère dit où l'objet se poserait,
+// comme dans wordcraft : un trait entre deux blocs, un curseur épais dans une
+// ligne. Rien ne se remet en page pendant le geste, sauf pour une image tenue
+// dans le texte : les mots s'écartent et montrent sa place (docx_nest.ts).
+// Près d'un bord, la page défile. Échap annule.
 (function (root, factory) {
   "use strict";
   const api = factory();
@@ -37,6 +38,8 @@ export type DocxLoad = {
   places?: (home: number) => DocxPlace[];
   /** La place dans une ligne, sous le pointeur ; elle passe avant les autres. */
   spot?: (x: number, y: number) => DocxPlace | null;
+  /** Dans le texte, les mots autour (docx_nest.ts) ; elle passe avant toutes. */
+  nest?: import("./docx_nest").DocxNestHold;
   /** `copy` : lâché avec ⌘, Ctrl ou ⌥. */
   drop: (at: DocxPlace, copy: boolean) => void;
 };
@@ -119,11 +122,16 @@ function createDocxCarryApi() {
     document.body.append(ghost, veil, tip);
 
     // ---- suivre la souris
-    /** Près d'un bord, la page défile ; vrai si elle a bougé. */
-    function edge(y: number): boolean {
-      const o = scroller.getBoundingClientRect(), was = scroller.scrollTop;
+    /** De combien la page défile, le pointeur à cette hauteur : près d'un bord seulement. */
+    function pace(y: number): number {
+      const o = scroller.getBoundingClientRect();
       const v = y < o.top + 56 ? (y - o.top - 56) / 4 : y > o.bottom - 56 ? (y - o.bottom + 56) / 4 : 0;
-      if (v) scroller.scrollTop += Math.max(-24, Math.min(24, Math.round(v)));
+      return Math.max(-24, Math.min(24, Math.round(v)));
+    }
+    /** La fait défiler d'autant ; vrai si elle a bougé. */
+    function edge(y: number): boolean {
+      const was = scroller.scrollTop, v = pace(y);
+      if (v) scroller.scrollTop += v;
       return scroller.scrollTop !== was;
     }
     let going: ((ok: boolean) => void) | null = null;
@@ -179,6 +187,7 @@ function createDocxCarryApi() {
     // ---- porter
     let load: DocxLoad | null = null;
     let places: DocxPlace[] = [], pass = -1, home = -1, at: DocxPlace | null = null;
+    let last = { x: 0, y: 0, free: false };
     /** Prend l'objet ; le pointeur est en (`x`, `y`). */
     function lift(what: DocxLoad, x: number, y: number) {
       put();
@@ -190,10 +199,16 @@ function createDocxCarryApi() {
       document.body.classList.add("fig-drag");
       over(x, y);
     }
-    /** La vignette suit le pointeur ; le repère va à la place la plus proche. */
-    function over(x: number, y: number) {
+    /** La vignette suit le pointeur ; le repère va à la place la plus proche. `free` : ⌥ est tenue. */
+    function over(x: number, y: number, free = false) {
       if (!load) return;
+      last = { x, y, free };
       ghost.style.transform = `translate(${x + 12}px, ${y + 12}px)`;
+      if (load.nest?.over(x, y, free, () => over(last.x, last.y, last.free))) {
+        at = null;
+        for (const el of [bar, cur]) el.classList.remove("on");
+        return;
+      }
       let best: DocxPlace | null = null, inside = 0;
       if (load.spot || load.home) {
         // Le voile laisse voir ce qu'il recouvre.
@@ -222,12 +237,12 @@ function createDocxCarryApi() {
     }
     let roll = 0;
     /** Porté par le système (un fichier) : le repère suit, et la page défile tant que le pointeur reste près d'un bord. */
-    function hover(x: number, y: number) {
-      over(x, y);
+    function hover(x: number, y: number, free = false) {
+      over(x, y, free);
       cancelAnimationFrame(roll);
-      roll = requestAnimationFrame(() => { if (load && edge(y)) hover(x, y); });
+      roll = requestAnimationFrame(() => { if (load && edge(y)) hover(x, y, free); });
     }
-    /** Lâche l'objet ; `ok` : là où dit le repère. */
+    /** Lâche l'objet ; `ok` : là où dit le repère, ou là où le texte lui fait place. */
     function put(ok = false, copy = false) {
       const what = load, to = at;
       load = at = null;
@@ -236,6 +251,8 @@ function createDocxCarryApi() {
       what.from?.forEach((el) => el.classList.remove("fg-from"));
       for (const el of [ghost, bar, cur]) el.classList.remove("on");
       document.body.classList.remove("fig-drag");
+      if (ok && !to && what.nest?.drop()) return;
+      what.nest?.stop();
       if (ok && to) what.drop(to, copy);
     }
     /** Le bouton s'enfonce sur un objet : cinq pixels plus loin, on le porte ; sinon c'était un clic. */
@@ -243,13 +260,14 @@ function createDocxCarryApi() {
       follow(e, {
         cursor: "grabbing", slack: 5, scroll: true, tap,
         start: () => { const what = make(); if (!what) return false; lift(what, e.clientX, e.clientY); },
-        move: (m) => over(m.clientX, m.clientY),
+        move: (m) => over(m.clientX, m.clientY, m.altKey),
         end: (ok, m) => put(ok, m.metaKey || m.ctrlKey || m.altKey),
       });
     }
 
     return {
-      follow, say, grab, lift, over, hover, put,
+      layer, follow, say, grab, lift, over, hover, put,
+      rolls: (y: number) => !!pace(y),
       /** Annule le geste en cours : la page change sous lui. */
       stop: () => { going?.(false); put(); },
       busy: () => !!going || !!load,

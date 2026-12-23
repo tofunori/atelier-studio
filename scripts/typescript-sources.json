@@ -113,6 +113,10 @@
       "output": "gallery/assets/docx_carry.js"
     },
     {
+      "source": "gallery/src/browser/docx_nest.ts",
+      "output": "gallery/assets/docx_nest.js"
+    },
+    {
       "source": "gallery/src/browser/docx_table_mouse.ts",
       "output": "gallery/assets/docx_table_mouse.js"
     },

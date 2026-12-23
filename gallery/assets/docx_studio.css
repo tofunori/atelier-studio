@@ -453,12 +453,15 @@ body.v-original .chip.eq:hover{background:none}
 .chip.fig img{display:block;max-width:100%;height:auto}
 .chip.fig.del img{opacity:.4;outline:2px solid var(--rev-color);outline-offset:2px}
 .chip.fig.ins img{outline:2px solid var(--rev-color);outline-offset:2px}
-/* Hors du fil du texte, les mots autour (docx_wrap.ts). `--y` : la hauteur que dit le document, depuis le haut du paragraphe ; `--h` : ce dont ses lettres y sont plus basses que dans Word ; `--g` : ce que les intervalles entre les feuilles y ajoutent. `.d-fr` : une figure et sa légende, à côté du paragraphe qui les suit ; `.d-ex` : la place qu'un objet garde sur un bord ; `.d-pad` : celle qu'il garde au milieu d'une ligne. */
-.chip.fig.fl{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--g,0px));z-index:1;max-width:none}
+/* Hors du fil du texte, les mots autour (docx_wrap.ts). `--y` : la hauteur que dit le document, depuis le haut du paragraphe ; `--h` : ce dont ses lettres y sont plus basses que dans Word ; `--u` : ce que sa vraie place en change, son paragraphe descendu ou le bord du papier ; `--g` : ce que les intervalles entre les feuilles y ajoutent. `.d-fr` : une figure et sa légende, à côté du paragraphe qui les suit ; `.d-ex` : la place qu'un objet garde sur un bord ; `.d-pad` : celle qu'il garde au milieu d'une ligne. */
+.chip.fig.fl{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--u,0px) + var(--g,0px));z-index:1;max-width:none}
 .chip.fig.fl img{max-width:none}
 .chip.fig.fl.bh{z-index:-1}
 .d-fr{position:relative;z-index:1;height:0}
-.d-fb{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--g,0px));width:max-content;max-width:100%}
+.d-fb{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--u,0px) + var(--g,0px));width:max-content;max-width:100%}
+/* La place d'une image tenue au-dessus du texte, avant qu'on la lâche. */
+.d-hole{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--u,0px) + var(--g,0px));z-index:1;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--doc-sel) 80%,transparent);background:color-mix(in srgb,var(--doc-sel) 8%,transparent);pointer-events:none;animation:d-hole 120ms ease-out}
+@keyframes d-hole{from{opacity:0}}
 .d-ex{pointer-events:none;user-select:none;-webkit-user-select:none}
 .d-pad{display:inline-block;height:0;text-indent:0;pointer-events:none;user-select:none;-webkit-user-select:none}
 .d-pad.d-end{display:inline}
@@ -1032,6 +1035,11 @@ body.blanche #carry{--fg-ink:var(--doc-ink)}
 .fg-bar::before{left:-3px}
 .fg-bar::after{right:-3px}
 .fg-cur{width:3px;border-radius:999px;background:var(--fg-ink)}
+/* Le trait d'une image tenue dans le texte (docx_nest.ts) : elle tombe au
+   milieu, ou sur une marge. */
+.fg-guide{width:0;margin-left:-.5px;border-left:1px dashed var(--doc-sel);opacity:0;transition:opacity 120ms ease-out}
+.fg-guide.on{opacity:1}
+body.fig-free :is(.fg-frame,.fg-box){visibility:visible}
 .fg-veil{position:fixed;inset:0;z-index:var(--z-popover,120)}
 .fg-ghost,.fg-tip{position:fixed;left:0;top:0;z-index:var(--z-popover,120);pointer-events:none;visibility:hidden;opacity:0;transition:opacity 120ms ease-out}
 .fg-ghost.on{visibility:visible;opacity:.92}
@@ -1058,4 +1066,4 @@ body.blanche #carry{--fg-ink:var(--doc-ink)}
 .tu-fit>*{width:max-content!important;white-space:pre!important}
 .tu-mini{overflow:hidden}
 .tu-mini>table{transform:scale(var(--k));transform-origin:0 0}
-@media (prefers-reduced-motion:reduce){#figui,#figui.on,.fg-ghost,.fg-tip,#paper :is(.d-p,table.d-t,.chip).fg-from,.tu-b,.tu-line{transition:none}}
+@media (prefers-reduced-motion:reduce){#figui,#figui.on,.fg-ghost,.fg-tip,#paper :is(.d-p,table.d-t,.chip).fg-from,.fg-guide,.tu-b,.tu-line{transition:none}.d-hole{animation:none}}
