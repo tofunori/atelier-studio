@@ -4,7 +4,7 @@
 //! `.orig.bak` SVG, conflit codesave, `rg` pour findscript).
 
 use atelier_core::{
-    atomic_write, atomic_write_text, ensure_orig_backup, file_mtime_secs, find_tex_root,
+    atomic_replace_text, atomic_write, ensure_orig_backup, file_mtime_secs, find_tex_root,
     safe_project_path, svg_edits,
 };
 use axum::{
@@ -347,11 +347,14 @@ pub async fn code(
             "file not found or outside the project",
         );
     }
+    // La date d'abord : un fichier réécrit entre les deux rend un texte plus
+    // neuf que sa date, que l'éditeur relira. L'inverse le laisserait pour de
+    // bon sur l'ancien texte.
+    let mtime = file_mtime_secs(&path).unwrap_or(0.0);
     let text = match tokio::fs::read(&path).await {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
-    let mtime = file_mtime_secs(&path).unwrap_or(0.0);
     (
         StatusCode::OK,
         Json(json!({
@@ -555,26 +558,26 @@ pub async fn codesave(
     let Ok(path) = safe_project_path(&state.root, &body.path) else {
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
-    let disk_mtime = if path.exists() {
-        file_mtime_secs(&path).unwrap_or(0.0)
-    } else {
-        0.0
-    };
-    if let Some(expected) = body.mtime
-        && (disk_mtime - expected).abs() > 0.001
-    {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({"error": "conflit", "mtime": disk_mtime})),
-        )
-            .into_response();
+    let unchanged = || is_known_version(&path, body.mtime);
+    if !unchanged() {
+        return changed_elsewhere(&path);
     }
-    // Atomic write (improvement over Python's open+truncate) — same response shape.
-    if let Err(error) = atomic_write_text(&path, &body.text) {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+    match atomic_replace_text(&path, &body.text, unchanged) {
+        Ok(Some(mtime)) => (StatusCode::OK, Json(json!({"mtime": mtime}))).into_response(),
+        Ok(None) => changed_elsewhere(&path),
+        Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
-    let mtime = file_mtime_secs(&path).unwrap_or(0.0);
-    (StatusCode::OK, Json(json!({"mtime": mtime}))).into_response()
+}
+
+/// Le fichier est-il encore celui que l'éditeur avait lu (`known`, sa date) ?
+fn is_known_version(path: &Path, known: Option<f64>) -> bool {
+    known.is_none_or(|known| (file_mtime_secs(path).unwrap_or(0.0) - known).abs() <= 0.001)
+}
+
+/// 409 : un autre programme a écrit le fichier, l'éditeur va le relire.
+fn changed_elsewhere(path: &Path) -> axum::response::Response {
+    let mtime = file_mtime_secs(path).unwrap_or(0.0);
+    (StatusCode::CONFLICT, Json(json!({"error": "conflit", "mtime": mtime}))).into_response()
 }
 
 /// Ce que `/save-svg` fait de `<figure>.edits.json` pour un `edits` reçu.
@@ -692,20 +695,18 @@ pub async fn save_svg(
     if !is_svg || !dst.is_file() || dst.is_symlink() {
         return json_error(StatusCode::BAD_REQUEST, "bad/non-svg/symlink path");
     }
-    let disk_mtime = file_mtime_secs(&dst).unwrap_or(0.0);
-    if body.mtime.is_some_and(|opened| (disk_mtime - opened).abs() > 0.001) {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({"error": "conflit", "mtime": disk_mtime})),
-        )
-            .into_response();
+    let unchanged = || is_known_version(&dst, body.mtime);
+    if !unchanged() {
+        return changed_elsewhere(&dst);
     }
     if let Err(error) = ensure_orig_backup(&dst) {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
     }
-    if let Err(error) = atomic_write_text(&dst, &body.svg) {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-    }
+    let mtime = match atomic_replace_text(&dst, &body.svg, unchanged) {
+        Ok(Some(mtime)) => mtime,
+        Ok(None) => return changed_elsewhere(&dst),
+        Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    };
     // Durable edit layer sidecar (same path logic as Python).
     let svg_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if let Some(layer) = body
@@ -734,7 +735,7 @@ pub async fn save_svg(
         Json(json!({
             "ok": true,
             "path": project_rel(&state.root, &dst),
-            "mtime": file_mtime_secs(&dst).unwrap_or(0.0),
+            "mtime": mtime,
         })),
     )
         .into_response()

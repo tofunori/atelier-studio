@@ -3380,3 +3380,128 @@ fn manuscript_counts_words_lists_todos_and_keeps_its_settings() {
     let outside = serde_json::json!({"path": "/etc/passwd"}).to_string();
     assert_eq!(http(srv.port, "POST", "/tex/manuscript", Some(&outside)).0, 403);
 }
+
+/// Enregistre `ours` par `route` pendant qu'un agent guette `file` : dès que `moment` rend `Some(true)`, il
+/// écrit sa version, datée dans une heure ; `Some(false)`, il passe son tour. Rend `true` s'il a écrit, le
+/// statut de l'enregistrement et la date rendue.
+fn save_beside_an_agent(
+    server: &Server,
+    (name, route): (&str, &str),
+    ours: &str,
+    moment: impl Fn() -> Option<bool> + Send + 'static,
+) -> (bool, u16, Option<f64>) {
+    let file = server.root.join(name);
+    fs::write(&file, "<svg/>").unwrap();
+    let known = fs::metadata(&file).unwrap().modified().unwrap();
+    let known = known.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let agent = thread::spawn(move || {
+        let started = Instant::now();
+        loop {
+            match moment() {
+                Some(false) => return false,
+                Some(true) => break,
+                None => assert!(started.elapsed() < Duration::from_secs(20), "rien ne s'est enregistré"),
+            }
+        }
+        fs::write(&file, AGENT).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+        fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        true
+    });
+    let body = serde_json::json!({
+        "path": name, "text": ours, "rel": name, "svg": ours, "mtime": known,
+        "edits": {"version": 2, "texts": [{"text": "a"}]},
+    });
+    let (status, reply) = http(server.port, "POST", route, Some(&body.to_string()));
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
+    (agent.join().unwrap(), status, reply["mtime"].as_f64())
+}
+
+const AGENT: &str = "<svg>agent</svg>";
+const SAVES: [(&str, &str); 2] = [("article.tex", "/codesave"), ("figure.svg", "/save-svg")];
+
+/// Un agent écrit juste après nous : la date rendue reste celle de NOTRE texte. Avec la sienne, l'éditeur se
+/// croit à jour, ne montre jamais sa version, et le ⌘S suivant l'efface.
+#[test]
+fn enregistrer_ne_rend_pas_la_date_d_un_agent_qui_ecrit_juste_apres() {
+    let server = start_server();
+    for round in 0..5 {
+        for save in SAVES {
+            let ours = format!("<svg>Atelier {round}</svg>");
+            let (file, expected) = (server.root.join(save.0), ours.clone());
+            let in_place = move || fs::read_to_string(&file).is_ok_and(|text| text == expected).then_some(true);
+            let (_, status, date) = save_beside_an_agent(&server, save, &ours, in_place);
+            assert_eq!(status, 200, "{}", save.1);
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
+            assert!(date.unwrap() < now + 1800.0, "{}, essai {round} : date de l'agent", save.1);
+        }
+    }
+}
+
+/// Un agent écrit pendant que notre texte part sur le disque : sa version reste, l'éditeur reçoit un 409.
+/// Entre le dernier contrôle et le rename, il reste des microsecondes (plus si le système nous suspend là,
+/// machine chargée) : on compte, au lieu d'exiger zéro. Sans ce contrôle, sa version part à chaque fois.
+#[test]
+fn enregistrer_garde_la_version_qu_un_agent_ecrit_pendant_ce_temps() {
+    const ROUNDS: usize = 12;
+    let server = start_server();
+    let ours = format!("<svg>{}</svg>", "x".repeat(1 << 19));
+    for save in SAVES {
+        let erased = (0..ROUNDS)
+            .filter(|_| {
+                let (root, file, size) = (server.root.clone(), server.root.join(save.0), ours.len() as u64);
+                let temporary = format!(".{}.", save.0);
+                let being_written = move || {
+                    let seen = |entry: fs::DirEntry| entry.file_name().to_string_lossy().starts_with(&temporary);
+                    if fs::read_dir(&root).unwrap().flatten().any(seen) {
+                        return Some(true);
+                    }
+                    fs::metadata(&file).is_ok_and(|meta| meta.len() == size).then_some(false)
+                };
+                let (wrote, ..) = save_beside_an_agent(&server, save, &ours, being_written);
+                wrote && fs::read_to_string(server.root.join(save.0)).unwrap() != AGENT
+            })
+            .count();
+        assert!(erased <= ROUNDS / 2, "{} : version de l'agent effacée {erased} fois sur {ROUNDS}", save.1);
+    }
+}
+
+/// `/code` : la date rendue n'est jamais plus neuve que le texte, sinon l'éditeur garde l'ancien pour de bon.
+#[test]
+fn lire_ne_rend_jamais_une_date_plus_neuve_que_le_texte() {
+    let server = start_server();
+    let file = server.root.join("article.tex");
+    let epoch = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let write = {
+        let (file, tmp) = (file.clone(), server.root.join("article.tmp"));
+        move |version: u64| {
+            fs::write(&tmp, version.to_string()).unwrap();
+            fs::File::options().write(true).open(&tmp).unwrap().set_modified(epoch + Duration::from_secs(version)).unwrap();
+            fs::rename(&tmp, &file).unwrap();
+        }
+    };
+    write(0);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let agent = thread::spawn({
+        let done = done.clone();
+        move || {
+            let mut version = 1;
+            while !done.load(Ordering::Relaxed) {
+                write(version);
+                version += 1;
+            }
+        }
+    });
+    let late = (0..400)
+        .filter(|_| {
+            let (status, reply) = http(server.port, "GET", "/code?path=article.tex", None);
+            assert_eq!(status, 200, "{reply}");
+            let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            let version: f64 = reply["text"].as_str().unwrap().parse().unwrap();
+            reply["mtime"].as_f64().unwrap() > 1_700_000_000.0 + version + 0.5
+        })
+        .count();
+    done.store(true, Ordering::Relaxed);
+    agent.join().unwrap();
+    assert_eq!(late, 0, "lectures datées d'une version plus neuve que leur texte");
+}
