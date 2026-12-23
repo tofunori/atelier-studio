@@ -49,6 +49,7 @@ resvg = "0.48"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 png = "0.17"
 tokio-tungstenite = "0.28"

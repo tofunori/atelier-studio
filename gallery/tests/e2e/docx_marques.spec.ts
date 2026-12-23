@@ -209,6 +209,10 @@ test("docx: les marques suivent ce qu'on écrit, une Entrée, un effacement et u
   await open(page, project);
   await page.click('#btnMarks');
   await caret(page, MARKS.last, 3);
+  // Une lettre pousse la fin de sa ligne : les signes suivent dès l'image d'après.
+  await page.keyboard.type('x');
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  expect(await judge(page), "à l'image suivante").toEqual({lost: [], extra: [], ends: [], some: true});
   await page.keyboard.type('toute une phrase ajoutée avant ');
   await right(page, 'après la frappe');
   await page.keyboard.press('Enter');

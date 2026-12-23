@@ -208,7 +208,8 @@ export function useNotebookAnnotations({
     const paint = () => {
       const byColor = Object.fromEntries(NOTEBOOK_HIGHLIGHT_COLORS.map((c) => [c, new H()]));
       const notes = new H();
-      for (const a of annotsRef.current) {
+      // le passage d'une note qu'on écrit est déjà allumé
+      for (const a of draft?.isNew ? [...annotsRef.current, draft.annotation] : annotsRef.current) {
         const range = annotationRange(scroller, a);
         if (!range) continue;
         byColor[a.color && a.color in byColor ? a.color : "amber"].add(range);
@@ -232,7 +233,7 @@ export function useNotebookAnnotations({
       for (const c of NOTEBOOK_HIGHLIGHT_COLORS) reg.delete(`nb-hl-${c}`);
       reg.delete(NOTE_HIGHLIGHT);
     };
-  }, [annots, enabled, scrollerRef]);
+  }, [annots, draft, enabled, scrollerRef]);
 
   // Un clic sur une marque ouvre sa note (avant que la cellule passe en
   // édition : écouté à la capture, au-dessus des gestionnaires de React).
@@ -301,7 +302,8 @@ export function useNotebookAnnotations({
     };
     const ui = createNoteEditor(host, {
       value: annotation.comment ?? "",
-      onSubmit: (value) => void commit(value),
+      kept: !draft.isNew,
+      onKeep: (value) => void commit(value),
       onDismiss: () => {
         const value = ui.input.value;
         if (value.trim() && value.trim() !== (annotation.comment ?? "")) void commit(value);
@@ -311,7 +313,7 @@ export function useNotebookAnnotations({
         if (draft.isNew) return close();
         if (await persist(annotsRef.current.filter((a) => a.id !== annotation.id))) close();
       },
-      onSendDirect: async (value) => {
+      onChat: async (value) => {
         const next = withComment(value);
         if (next && !(await persist(next))) return;
         const citation = formatNotebookSelectionCitation(

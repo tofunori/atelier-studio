@@ -117,7 +117,7 @@ function installAnnotKitApi() {
       + icon('<path d="m5 12 4 4L19 6"/>', 'ok') + icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 17h.01"/>', 'err')
       + `<span role="status">${SAY.idle}</span></button></div>`);
     const note = element('<div class="atelier-draw-note"></div>');
-    const noteUI = window.AtelierAnnotationUI.createNoteEditor(note, {submitLabel: 'Enregistrer', onSubmit(){ keepNote(); }, onDelete(){ if (editing){ drop(editing); closeNote(); } }});
+    const noteUI = window.AtelierAnnotationUI.createNoteEditor(note, {onKeep(){ keepNote(); }, onDelete(){ if (editing){ drop(editing); closeNote(); } }});
     const input = note.querySelector<HTMLTextAreaElement>('textarea');
     const targets = element('<div class="atelier-draw-targets" role="menu"></div>');
     document.body.append(bar, note, targets);
@@ -249,14 +249,14 @@ function installAnnotKitApi() {
         note.style.left = (cx + w > W - 8 ? Math.max(8, cx - w) : cx) + 'px';
         note.style.top = (top < 8 ? Math.max(8, H - h - 8) : top) + 'px';
       };
-      input.value = s.note || '';
+      noteUI.load(s.note || '', !!s.note);
       input.oninput = () => { noteUI.fit(); place(); };
       noteUI.fit(); place(); input.focus({preventScroll: true}); input.select(); redraw();
     }
     input.onkeydown = e => {
       e.stopPropagation();
       if (e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); keepNote(); if (e.metaKey || e.ctrlKey) void sendAll(); }
-      else if (e.key === 'Escape'){ e.preventDefault(); if (editing && !editing.note) drop(editing); closeNote(); }
+      else if (e.key === 'Escape'){ e.preventDefault(); keepNote(); }
     };
 
     // --- tracer : un glisser dessine la forme, un clic pose un point ---

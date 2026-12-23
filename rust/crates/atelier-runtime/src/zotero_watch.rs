@@ -149,6 +149,9 @@ pub fn spawn_zotero_watcher_with(
                     changed
                 }
                 _ = sleep_until_opt(deadline) => {
+                    // Le front relit la base après ce signal : tout ce qui est
+                    // écrit jusqu'ici est couvert, et n'en demande pas un second.
+                    last_stamp = stamp(&dir);
                     state.publish(json_msg(json!({"type":"zoteroChanged"})));
                     burst = None;
                     continue;
@@ -242,7 +245,9 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    /// Horloge virtuelle : une machine qui s'arrête un instant entre deux
+    /// écritures couperait la rafale en deux, avec deux publications justes.
+    #[tokio::test(start_paused = true)]
     async fn burst_of_wal_writes_publishes_one_zotero_changed() {
         let app_dir = tempdir().unwrap();
         let zotero_dir = tempdir().unwrap();
@@ -250,13 +255,13 @@ mod tests {
         let mut bus = state.subscribe_bus();
 
         let _handle =
-            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(true))
+            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false))
                 .expect("watcher should start on a real directory");
 
         let wal_path = zotero_dir.path().join("zotero.sqlite-wal");
-        for i in 0..3 {
-            fs::write(&wal_path, format!("burst-{i}")).unwrap();
+        for size in 1..=3 {
             tokio::time::sleep(StdDuration::from_millis(30)).await;
+            fs::write(&wal_path, "x".repeat(size)).unwrap();
         }
 
         assert!(
@@ -266,6 +271,63 @@ mod tests {
         assert!(
             !recv_zotero_changed(&mut bus, StdDuration::from_millis(400)).await,
             "no second zoteroChanged should follow within 400ms"
+        );
+    }
+
+    /// Le relevé et l'échéance tombent au même instant, dans un ordre tiré au
+    /// sort : une écriture arrivée juste avant ne doit pas publier deux fois.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_just_before_the_publication_needs_no_second_one() {
+        let app_dir = tempdir().unwrap();
+        let state = test_state(app_dir.path().to_path_buf());
+        for _ in 0..20 {
+            let zotero_dir = tempdir().unwrap();
+            let mut bus = state.subscribe_bus();
+            let handle = spawn_zotero_watcher_with(
+                state.clone(),
+                zotero_dir.path().to_path_buf(),
+                fast(false),
+            )
+            .expect("watcher should start on a real directory");
+
+            let wal_path = zotero_dir.path().join("zotero.sqlite-wal");
+            tokio::time::sleep(StdDuration::from_millis(25)).await;
+            fs::write(&wal_path, "x").unwrap(); // vue à 50 ms, échéance à 250
+            tokio::time::sleep(StdDuration::from_millis(200)).await;
+            fs::write(&wal_path, "xx").unwrap(); // à 225, après le relevé de 200
+
+            assert!(
+                recv_zotero_changed(&mut bus, StdDuration::from_millis(3000)).await,
+                "both writes must be published"
+            );
+            assert!(
+                !recv_zotero_changed(&mut bus, StdDuration::from_millis(1000)).await,
+                "the publication already covers the last write"
+            );
+            handle.abort();
+        }
+    }
+
+    /// `notify` seul, sans l'aide du relevé périodique.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_created_file_is_seen_by_fs_events_alone() {
+        let app_dir = tempdir().unwrap();
+        let zotero_dir = tempdir().unwrap();
+        let state = test_state(app_dir.path().to_path_buf());
+        let mut bus = state.subscribe_bus();
+        let config = WatchConfig {
+            poll_every: StdDuration::from_secs(3600),
+            ..fast(true)
+        };
+
+        let _handle =
+            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), config)
+                .expect("watcher should start on a real directory");
+        fs::write(zotero_dir.path().join("zotero.sqlite-wal"), "wal").unwrap();
+
+        assert!(
+            recv_zotero_changed(&mut bus, StdDuration::from_secs(10)).await,
+            "a created file must trigger zoteroChanged"
         );
     }
 

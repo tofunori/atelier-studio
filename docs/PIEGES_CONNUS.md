@@ -636,6 +636,51 @@ chaque mise à l'échelle : 13 clics sur 60 y étaient perdus.
 Verrouillé par `gallery/tests/e2e/docx_studio.spec.ts` et
 `gallery/tests/unit/docx_versions.test.mts`.
 
+## 24. WebKit peut traiter la réponse du serveur au milieu d'une mise en page
+
+Quand une réponse arrive juste avant une image où rien d'autre n'attend, la suite
+d'un `await fetch` peut tourner entre deux annonces de `ResizeObserver`. Ce
+qu'elle change alors dans la page est annoncé une image trop tard, et WebKit
+lance « ResizeObserver loop completed with undelivered notifications. » Mesuré
+dans WebKitGTK 2.52.6 : 3 réponses sur 18 768. Dans le Word, c'était le pied, qui
+passe de « Enregistrement… » à « Enregistré ».
+
+- Une réponse qui change la page se traite dans une tâche neuve : `freshTask()`,
+  dans `api()` de `docx_studio.ts`. Pas `setTimeout`, qui attend une seconde quand
+  le panneau est caché, ni `requestAnimationFrame`, qui n'y tourne pas.
+- Le message ne nomme personne. Les essais du Word disent quel élément a changé,
+  et ses deux tailles (`nameLateSizes`).
+
+Verrouillé par `gallery/tests/e2e/docx_studio.spec.ts`, qui rend chaque réponse à
+ce moment précis, dans les deux moteurs.
+
+## 25. Le clavier, la sélection et les accents ne suivent pas les mêmes règles dans WebKit
+
+Relevé dans WebKitGTK 2.52.6 avec de vraies touches, pour le Word (PR #307).
+
+- **Poser une sélection dans la page lui donne le clavier**, dans les deux moteurs.
+  La réponse du serveur, ou une retouche d'un agent, ne le reprend donc jamais à un
+  menu ou à un champ ouvert : `holder()` et `yieldTo()` dans `docx_studio.ts`.
+- **WebKit efface la sélection de la page quand un champ, ou une rangée d'un menu
+  ouvert au clavier, prend le clavier.** Ce qui la lit ou la peint après coup passe
+  par la dernière place connue (`heldSel()`). Pour y revenir : placer la sélection
+  d'abord, `focus()` ensuite (`backToText()`). `focus()` seul met le curseur au début.
+- **Un accent en deux temps (^ puis e) est une composition.** Avant d'écrire « ê »,
+  WebKit retire le « ^ », et avec lui un paragraphe qui n'avait rien d'autre : la
+  lettre allait au début du suivant. Un blanc sans largeur l'y retient le temps de
+  la composition. Redessiner le paragraphe pendant ce temps la casse.
+- **⇧Tab arrive sans nom sous Linux** (`key` vaut `Unidentified`, `code` vaut `Tab`).
+  `AtelierStudioRuntime.bootstrap` le nomme pour toutes les pages de la galerie.
+- **Un survol redessiné perd sa sortie** : si l'élément sous le pointeur vient d'être
+  refait et que le pointeur s'en va dans les 150 ms, ni `pointerout` ni `pointerleave`
+  ne partent. Suivre `pointerover` sur tout le document.
+- **Un clic sur un `::before` ou un `::after`** met le curseur au début du paragraphe :
+  leur donner `pointer-events:none`.
+
+Verrouillé, pour le clavier et les accents, par `gallery/tests/e2e/docx_attente.spec.ts`
+et `docx_barre.spec.ts`, dans les deux moteurs ; pour ⇧Tab, par
+`gallery/tests/unit/studio_runtime.test.mts`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 
