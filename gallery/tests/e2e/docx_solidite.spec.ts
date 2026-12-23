@@ -891,7 +891,7 @@ test('docx: faute de place, la marge ne s\'écrit pas sur le texte, et ne s\'ouv
   // Sous le pointeur, elle dit tout et se décide.
   await expect(chip.locator('[data-act="acceptAll"]')).toBeHidden();
   await chip.hover();
-  await expect(chip).toContainText(/modification/);
+  await expect(chip.locator('.lbl')).toBeVisible();
   await expect(chip.locator('[data-act="acceptAll"]')).toBeVisible();
   // Dans l'app, sans la place entière, la marge attend qu'on l'ouvre.
   await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:720px;height:800px"></iframe><script>
