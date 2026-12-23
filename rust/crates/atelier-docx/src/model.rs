@@ -5,6 +5,7 @@ use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
 use crate::format::StyleInfo;
 use crate::layout::{Look, Page, Styles};
+use crate::link::Links;
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
 use crate::walk::{self, Fmt, Kind};
@@ -124,10 +125,13 @@ pub struct Segment {
     pub added: Option<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub editable: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub b: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub i: bool,
+    /// Gras et italique : absent, comme le paragraphe (`Para::look`) ; faux,
+    /// ils sont retirés là où le paragraphe les donne.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub i: Option<bool>,
+    /// Souligné, y compris par un style.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub u: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -144,6 +148,10 @@ pub struct Segment {
     /// Surlignage de Word (`yellow`, `green`…).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// Couleur du texte, `RRGGBB` ; `auto` : l'encre ordinaire dans un
+    /// paragraphe en couleur. Absent : celle du paragraphe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<u32>,
     /// Appel de note : numéro affiché.
@@ -155,6 +163,9 @@ pub struct Segment {
     /// Citation Zotero : son `citationID` (à passer à `edit_citation`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cite: Option<String>,
+    /// Lien : son adresse, ou `#signet` dans le document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     /// Image : relation (`/docx/media?rel=`), taille affichée en pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
@@ -284,34 +295,49 @@ pub(crate) fn heading_levels(styles_xml: Option<&str>) -> HashMap<String, u8> {
     out
 }
 
-/// Un segment sans texte dans cette mise en forme, style de caractère compris.
-fn plain_seg(fmt: Fmt, styles: &Styles) -> Segment {
-    let Fmt { b, i, u, strike, sup, sub, font, size, highlight, style } = fmt;
-    let mut seg = Segment { kind: "text", b, i, u, strike, sup, sub, font, size: size.map(|s| s as f32 / 2.0), highlight, ..Segment::default() };
-    if let Some(cs) = style.as_deref().map(|id| styles.character(id)) {
-        seg.b |= cs.b == Some(true);
-        seg.i |= cs.i == Some(true);
-        seg.size = seg.size.or(cs.size);
-        seg.font = seg.font.or(cs.font);
+/// Un segment sans texte dans cette mise en forme, style de caractère
+/// compris, dans un paragraphe qui a l'apparence `look`.
+pub(crate) fn plain_seg(fmt: Fmt, look: &Look, styles: &Styles) -> Segment {
+    let Fmt { b, i, u, strike, sup, sub, font, size, highlight, color, style } = fmt;
+    let own = style.as_deref().map(|id| styles.character(id)).unwrap_or_default();
+    let given = styles.given(look, &own);
+    // Dit par le passage lui-même, ou retiré à ce que donne le paragraphe.
+    let says = |direct: Option<bool>, own: Option<bool>, given: Option<bool>, para: Option<bool>| {
+        let on = direct.unwrap_or(given == Some(true));
+        (if on { direct.or(own).is_some() } else { para == Some(true) }).then_some(on)
+    };
+    Segment {
+        kind: "text",
+        b: says(b, own.b, given.b, look.b),
+        i: says(i, own.i, given.i, look.i),
+        u: u.or(given.u) == Some(true),
+        strike,
+        sup,
+        sub,
+        font: font.or(own.font),
+        size: size.map(|s| s as f32 / 2.0).or(own.size),
+        highlight,
+        color: color.or(own.color).filter(|c| c != "auto" || look.color.is_some()),
+        ..Segment::default()
     }
-    seg
 }
 
 /// La marque de paragraphe, si sa mise en forme n'est pas celle du dernier
 /// texte (sans suppressions).
-fn mark_of(ppr: Option<roxmltree::Node>, segments: &[Segment], styles: &Styles) -> Option<Segment> {
-    let mark = plain_seg(walk::fmt_of(ppr.and_then(|n| w_child(n, "rPr"))), styles);
+fn mark_of(ppr: Option<roxmltree::Node>, segments: &[Segment], look: &Look, styles: &Styles) -> Option<Segment> {
+    let mark = plain_seg(walk::fmt_of(ppr.and_then(|n| w_child(n, "rPr"))), look, styles);
     let end = segments.iter().rfind(|s| s.kind == "text" && !matches!(s.rev, Some("del" | "moveFrom")));
     let same = match end {
         Some(s) => {
-            (s.b, s.i, s.u, s.strike, s.sup, s.sub) == (mark.b, mark.i, mark.u, mark.strike, mark.sup, mark.sub) && s.font == mark.font && s.size == mark.size && s.highlight == mark.highlight
+            (s.b, s.i, s.u, s.strike, s.sup, s.sub) == (mark.b, mark.i, mark.u, mark.strike, mark.sup, mark.sub)
+                && s.font == mark.font && s.size == mark.size && s.highlight == mark.highlight && s.color == mark.color
         }
-        None => mark == Segment { kind: "text", ..Segment::default() },
+        None => mark == Segment { kind: "text", u: look.u, ..Segment::default() },
     };
     (!same).then_some(mark)
 }
 
-fn seg_of(p: &walk::Piece, styles: &Styles) -> Segment {
+fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segment {
     let (kind, label) = match &p.kind {
         Kind::Text => ("text", None),
         Kind::Tab => ("tab", None),
@@ -319,6 +345,12 @@ fn seg_of(p: &walk::Piece, styles: &Styles) -> Segment {
         Kind::Field(k) => ("field", Some(k.clone())),
         Kind::Object(k) => ("object", Some(k.clone())),
     };
+    let mut fmt = p.fmt.clone();
+    // Une table des matières et un renvoi se lisent comme le texte autour :
+    // Word y tait l'allure du style des liens.
+    if matches!(&p.kind, Kind::Field(k) if k != "hyperlink") && fmt.style.as_deref().is_some_and(|id| styles.is_link(id)) {
+        fmt.style = None;
+    }
     Segment {
         text: p.text.clone(),
         kind,
@@ -331,6 +363,7 @@ fn seg_of(p: &walk::Piece, styles: &Styles) -> Segment {
         comments: p.comments.clone(),
         whole: p.unit.is_some(),
         cite: p.cite.clone(),
+        link: p.link.as_ref().and_then(|l| crate::link::address_of(l, links)),
         media: p.media.as_ref().map(|m| m.rel.clone()),
         width: p.media.as_ref().filter(|m| m.cx > 0).map(|m| (m.cx / 9525) as u32),
         height: p.media.as_ref().filter(|m| m.cy > 0).map(|m| (m.cy / 9525) as u32),
@@ -339,7 +372,7 @@ fn seg_of(p: &walk::Piece, styles: &Styles) -> Segment {
         chart: p.media.as_ref().is_some_and(|m| m.chart),
         latex: p.math.clone(),
         display: p.math_display,
-        ..plain_seg(p.fmt.clone(), styles)
+        ..plain_seg(fmt, look, styles)
     }
 }
 
@@ -358,15 +391,24 @@ pub(crate) struct Sheet {
 
 impl Sheet {
     pub(crate) fn read(styles: Option<&str>, theme: Option<&str>, numbering: Option<&str>) -> Sheet {
-        let (offered, next) = crate::format::offered(styles);
+        let (mut offered, next) = crate::format::offered(styles);
+        let resolved = Styles::parse(styles, theme, numbering);
+        for s in &mut offered {
+            s.look = resolved.received(Some(&s.id), Default::default());
+            s.num = resolved.numbering_of_style(&s.id).and_then(|(num, level)| resolved.lists.first_label(num, level as usize));
+        }
         Sheet {
-            styles: Styles::parse(styles, theme, numbering),
+            styles: resolved,
             palette: shapes::Palette::read(theme),
             levels: heading_levels(styles),
             captions: crate::figure::caption_styles(styles),
             offered,
             next,
         }
+    }
+
+    pub(crate) fn styles(&self) -> &Styles {
+        &self.styles
     }
 
     pub(crate) fn offered(&self) -> &[StyleInfo] {
@@ -389,7 +431,8 @@ struct Acc {
 }
 
 /// Paragraphes d'une histoire (corps, note, en-tête), suivis compris.
-fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, sheet: &Sheet, draw: &shapes::Cx, acc: &mut Acc) -> Result<Vec<Para>> {
+#[allow(clippy::too_many_arguments)]
+fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, sheet: &Sheet, draw: &shapes::Cx, links: &Links, acc: &mut Acc) -> Result<Vec<Para>> {
     let styles = &sheet.styles;
     let Some(root) = crate::story::container(doc, scope) else { return Ok(Vec::new()) };
     // Le corps compte aussi les suivis de sections (sectPr hors de body).
@@ -468,6 +511,7 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
         // Avant ses zones de texte : elles comptent après lui.
         let num = draw.number(p);
         let inline = walk::inline(src, p, &mut state);
+        let look = styles.paragraph(p);
         let ppr = w_child(p, "pPr");
         let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);
         let heading = style.as_ref().and_then(|s| sheet.levels.get(s).copied()).or_else(|| {
@@ -511,7 +555,7 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
                     acc.quotes.entry(*c).or_default().push_str(&piece.text);
                 }
             }
-            let seg = seg_of(piece, styles);
+            let seg = seg_of(piece, &look, styles, links);
             let cut = drawn.iter().any(|(s, at, own)| *at == pi && !own && !s.floats());
             match segments.last_mut() {
                 Some(last) if !cut && last.kind == "text" && seg.kind == "text" && Segment { text: String::new(), ..last.clone() } == Segment { text: String::new(), ..seg.clone() } => {
@@ -550,9 +594,9 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
             no_original: no_original[index],
             mark_change,
             text,
-            mark: mark_of(ppr, &segments, styles),
+            mark: mark_of(ppr, &segments, &look, styles),
             segments,
-            look: styles.paragraph(p),
+            look,
             shapes,
             figure: None,
         });
@@ -596,13 +640,15 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     let mut acc = Acc::default();
     let page = crate::layout::page_in(&body_doc, &sheet.styles);
     let draw = shapes::Cx { styles: &sheet.styles, palette: &sheet.palette, page: page.as_ref(), numbers: Default::default() };
-    let mut paragraphs = story_paragraphs(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &mut acc)?;
+    let links = Links::read(docx, crate::DOCUMENT, &src)?;
+    let mut paragraphs = story_paragraphs(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &links, &mut acc)?;
 
     // Notes, numérotées dans l'ordre de leurs appels dans le corps.
     let mut notes = Vec::new();
     for (part, tag, label, letter) in [(FOOTNOTES, "footnote", "note", 'n'), (ENDNOTES, "endnote", "note de fin", 'e')] {
         let Some(nsrc) = docx.part(part)? else { continue };
         let ndoc = xml::parse(&nsrc)?;
+        let links = Links::read(docx, part, &nsrc)?;
         // Chaque partie compte ses listes pour elle.
         draw.numbers.replace(Numbers::default());
         let mut order: Vec<i64> = Vec::new();
@@ -625,7 +671,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
         for id in ids {
             let prefix = format!("{letter}{id}.");
-            let paras = story_paragraphs(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &mut acc)?;
+            let paras = story_paragraphs(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &links, &mut acc)?;
             let number = order.iter().position(|x| *x == id).map(|i| i + 1);
             notes.push(Note { id: format!("{letter}{id}"), kind: tag, number, paragraphs: paras });
         }
@@ -660,7 +706,8 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         let Some(hsrc) = docx.part(&part)? else { continue };
         let hdoc = xml::parse(&hsrc)?;
         draw.numbers.replace(Numbers::default());
-        let paras = story_paragraphs(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &mut acc)?;
+        let links = Links::read(docx, &part, &hsrc)?;
+        let paras = story_paragraphs(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &links, &mut acc)?;
         headers.push(HeaderFooter { id: name, kind, which, paragraphs: paras });
     }
 
