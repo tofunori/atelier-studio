@@ -278,6 +278,11 @@
     // Ouvrir ailleurs (Microsoft Word).
     ext: '<path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/><path d="m21 3-9 9"/><path d="M15 3h6v6"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    unlink: '<path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><path d="M8 2v3"/><path d="M2 8h3"/><path d="M16 19v3"/><path d="M19 16h3"/>',
+    // Presse-papiers (menu du clic droit).
+    cut: '<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    paste: '<path d="M11 14h10"/><path d="M16 4h2a2 2 0 0 1 2 2v1.344"/><path d="m17 18 4-4-4-4"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
     // Arrêter (brouillon de l'agent) : carré plein, comme l'arrêt du chat.
     again: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
     pen: '<path d="M12 20h9"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.4 18.6a2 2 0 0 1-.9.5l-2.9.8.8-2.9a2 2 0 0 1 .5-.9z"/>',
@@ -4445,11 +4450,12 @@
   }
   function applyRun(props       ) {
     if (waits(() => applyRun(props))) return;
-    let sel = pageSel();
+    const sel = pageSel();
     if (!sel || !model) return;
+    let keep = sel;
     if (collapsed(sel)) {
-      // Comme Word : dans un mot, le mot ; au bout d'un mot, dans un blanc ou
-      // un paragraphe vide, ce qu'on va taper.
+      // Comme Word : dans un mot, le mot, et le curseur reste où il est ; au bout
+      // d'un mot, dans un blanc ou un paragraphe vide, ce qu'on va taper.
       const { idx, off } = sel.a;
       const [s, e] = wordBounds(virtualText(idx), off);
       if (s === off || off === e) {
@@ -4457,9 +4463,8 @@
         syncToolbar();
         return;
       }
-      sel = { a: { idx, off: s }, b: { idx, off: e } };
+      keep = { a: { idx, off: s }, b: { idx, off: e } };
     }
-    const keep = sel;
     // À l'écran tout de suite, puis envoyé (positions inchangées).
     const ranges                                                     = [];
     for (let k = keep.a.idx; k <= keep.b.idx; k++) {
@@ -4470,7 +4475,7 @@
     }
     if (!ranges.length) return;
     pushPend({ k: "fmt", idx: ranges[0].idx, s: 0, e: 0, w: "", expect: ranges[0].t, ranges, props, tracked });
-    setCaret(keep.a, collapsed(keep) ? undefined : keep.b);
+    setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     ship();
     syncToolbar();
   }
@@ -4511,7 +4516,8 @@
   let menuBack                                              = null;
   /** Ce que la barre lève pour un menu ouvert : son bouton, ou le couple qu'il forme avec l'action. */
   const anchor = (trigger             )              => trigger.closest             (".duo") || trigger;
-  function closeMenu(refocus = false) {
+  /** `stay` : un clic dans la capsule ferme le menu du clic droit, et elle reste. */
+  function closeMenu(refocus = false, stay = false) {
     const m = openMenu, trigger = openTrigger, back = menuBack;
     openMenu = null;
     openTrigger = null;
@@ -4527,7 +4533,10 @@
       back.el.focus({ preventScroll: true });
       if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     } else if (!back && (refocus || inside)) trigger?.focus({ preventScroll: true });
+    if (!trigger && !stay) unstack();
   }
+  /** D'où part un menu : un bouton, un point, ou la place que `seat` calcule de sa taille. */
+
 
 
 
@@ -4542,7 +4551,7 @@
   /** Indication grise à droite d'une rangée de menu (raccourci, date). */
   const hint = (text        ) => `<span class="mi-k">${esc(text)}</span>`;
   /** Ouvre un menu sous son bouton, ou là où l'on a cliqué. */
-  function showMenu(at                                        , items        , alignRight = false, width = 0) {
+  function showMenu(at        , items        , alignRight = false, width = 0) {
     const trigger = at instanceof HTMLElement ? at : null;
     if (trigger && openTrigger === trigger) { closeMenu(); return; }
     lastTrigger = trigger;
@@ -4551,7 +4560,9 @@
     const m = document.createElement("div");
     m.className = "menu";
     m.setAttribute("role", "menu");
-    if (width) m.style.width = m.style.minWidth = `${width}px`;
+    // Ouvert d'un point, il s'élargit au besoin : hors du Mac, les raccourcis sont longs.
+    if (width) m.style.minWidth = `${width}px`;
+    if (width && trigger) m.style.width = `${width}px`;
     const button = (it      , cls        , html        , go            ) => {
       const b = document.createElement("button");
       b.className = `mi${cls}${it.danger ? " danger" : ""}`;
@@ -4559,8 +4570,17 @@
       b.disabled = !!it.disabled;
       b.innerHTML = html;
       b.addEventListener("mousedown", (e) => e.preventDefault());
-      b.addEventListener("click", go);
+      // Le second clic d'un double-clic tomberait sur la rangée du menu suivant.
+      b.addEventListener("click", (e) => { if (e.detail < 2) go(); });
       return b;
+    };
+    /** Sous le bouton ; faute de place, au-dessus. Un menu de la capsule part de son bord à elle. */
+    const spot = (w        , h        )                   => {
+      if (!(at instanceof HTMLElement) && at.seat) return at.seat(w, h);
+      const r = at instanceof HTMLElement ? anchor(at).getBoundingClientRect() : new DOMRect(at.x, at.y, 0, 0);
+      const { top, bottom } = trigger && selbar.contains(trigger) ? selbar.getBoundingClientRect() : r, gap = trigger ? 4 : 0;
+      return [Math.max(8, Math.min(innerWidth - w - 8, alignRight ? r.right - w : r.left)),
+        bottom + gap + h <= innerHeight - 8 ? bottom + gap : top - gap - h > 8 ? top - gap - h : Math.max(8, innerHeight - 8 - h)];
     };
     /** Écrit les rangées ; `back` ramène au menu dont elles ont pris la place. */
     const fill = (rows        , from = "", back             ) => {
@@ -4597,14 +4617,9 @@
         m.appendChild(b);
       }
       if (!m.isConnected) document.body.appendChild(m);
-      const r = trigger ? anchor(trigger).getBoundingClientRect() : new DOMRect((at                 ).x, (at                 ).y, 0, 0);
-      // Un menu de la capsule part de son bord à elle, pas de celui du bouton.
-      const { top: over, bottom: under } = trigger && selbar.contains(trigger) ? selbar.getBoundingClientRect() : r;
-      const w = m.offsetWidth, h = m.offsetHeight, gap = trigger ? 4 : 0;
-      // Pas de place dessous : le menu s'ouvre au-dessus de son bouton.
-      const top = under + gap + h <= innerHeight - 8 ? under + gap : over - gap - h > 8 ? over - gap - h : Math.max(8, innerHeight - 8 - h);
+      const [left, top] = spot(m.offsetWidth, m.offsetHeight);
       m.style.top = `${top}px`;
-      m.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, alignRight ? r.right - w : r.left))}px`;
+      m.style.left = `${left}px`;
       m.scrollTop = 0;
       if (inside) m.querySelector             (".mi:not(.mi-back):not(:disabled)")?.focus({ preventScroll: true });
     };
@@ -4667,7 +4682,8 @@
   /** Sans accent ni majuscule. */
   const plainText = (s        ) => s.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   document.addEventListener("mousedown", (e) => {
-    if (openMenu && !openMenu.contains(e.target        ) && !(openTrigger && openTrigger.contains(e.target        ))) closeMenu();
+    const t = e.target        , bar = selbar.contains(t);
+    if (openMenu ? !openMenu.contains(t) && !(openTrigger && openTrigger.contains(t)) : !bar) { if (openMenu) closeMenu(false, bar); else unstack(); }
   });
   // À l'ouverture et dans l'Original, qui ne s'édite pas, rien n'a le curseur :
   // les touches de lecture défilent quand même la page. Depuis un bouton de la
@@ -5220,6 +5236,14 @@
       if (ev.key === "Enter" && !ev.isComposing) save();
       else if (ev.key === "Escape") { ev.stopPropagation(); hidePop(); }
     }));
+  }
+  /** Retire le lien où est le curseur ; son texte reste. */
+  function unlink() {
+    if (waits(unlink)) return;
+    const sel = readSel();
+    if (!sel || locked()) return;
+    const { idx, off } = sel.a, l = linkAt(virtualSegments(idx), off, sel.b.idx === idx ? sel.b.off : off, true);
+    if (l) structural(async () => { await sendOp({ op: "link", paragraph: ref(idx), start: l.s, end: l.e, url: "" }); });
   }
   /** Le lien sous le pointeur, à suivre avec ⌘ (Ctrl hors du Mac). */
   const follows = (e                            ) => (MAC ? e.metaKey : e.ctrlKey);
@@ -6716,7 +6740,7 @@
   });
 
   function decide(ids          , act                     , note         ) {
-    ids = ids.filter((id) => !deciding.has(id));
+    ids = ids.filter((id) => changeMap.has(id) && !deciding.has(id));
     if (!ids.length) return;
     ids.forEach((id) => deciding.add(id));
     hideBubble();
@@ -7137,7 +7161,7 @@
   paper.addEventListener("click", (e) => {
     const t = e.target               ;
     const s = getSelection();
-    if (s && !s.isCollapsed) return;
+    if ((s && !s.isCollapsed) || secondary(e)) return;
     // Une équation s'ouvre en LaTeX (fenêtre de l'équation, plus bas).
     if (eqChip(t)) return;
     const ch = view === "revue" ? t.closest(".ins[data-ch],.del[data-ch]")                       : null;
@@ -7551,15 +7575,16 @@
   }
 
   // Menu de la figure : remplacer, aligner, texte de remplacement, supprimer.
-  function figMenu(trigger             ) {
+  function figMenu(at                                        , more         = []) {
     if (!fig || !model) return;
     const p = model.paragraphs[fig.idx];
     const cur = p.align || p.look?.align || "left";
     const align = (a        ) => () => structural(async () => {
       if (fig) await sendOp({ op: "format_paragraph", paragraph: ref(fig.idx), props: { align: a } }, () => null);
     });
-    showMenu(trigger, [
-      { label: "Remplacer par une figure du projet…", run: () => void figReplace(trigger) },
+    showMenu(at, [
+      ...more,
+      { label: "Remplacer par une figure du projet…", run: () => void figReplace(at) },
       { label: "", sep: true },
       { label: "Aligner à gauche", on: cur === "left" || cur === "both", run: align("left") },
       { label: "Centrer", on: cur === "center", run: align("center") },
@@ -7570,7 +7595,7 @@
       { label: "Supprimer la figure", html: `<span>Supprimer la figure</span>${hint("⌫")}`, danger: true, run: figDelete },
     ]);
   }
-  async function figReplace(trigger             ) {
+  async function figReplace(at                                        ) {
     let list                     = [];
     try { list = (await api("/docx/figures")).figures || []; } catch (err     ) { status(err.message || String(err), true); return; }
     if (!fig) return;
@@ -7584,8 +7609,8 @@
           if (ok) status(tracked ? "Figure remplacée, en suivi" : "Figure remplacée");
         }),
       }))
-      : [{ label: "Aucune image PNG, JPEG ou GIF dans le projet" }];
-    showMenu(trigger, items);
+      : [{ label: "Aucune image PNG, JPEG ou GIF dans le projet", disabled: true }];
+    showMenu(at, items);
   }
   function figAlt() {
     if (!fig || !model) return;
@@ -7621,7 +7646,7 @@
   }
 
   paper.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || locked() || !model) return;
+    if (e.button !== 0 || secondary(e) || locked() || !model) return;
     const chip = figChipAt(e.target);
     const p = chip ? (chip.closest(".d-p")                      ) : null;
     if (!chip || !p || p.dataset.idx === undefined) return;
@@ -7634,7 +7659,7 @@
     figArm(e);
   });
   figLayer.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || !fig) return;
+    if (e.button !== 0 || secondary(e) || !fig) return;
     const t = e.target               ;
     const h = t.closest             (".fg-h");
     e.preventDefault();
@@ -8167,10 +8192,13 @@
   const citeAnchor = document.createElement("span");
   citeAnchor.style.cssText = "position:fixed;width:0;height:0;pointer-events:none";
   document.body.appendChild(citeAnchor);
-  function biblMenu(x        , y        ) {
+  function citeSpot({ x, y }                          )              {
     citeAnchor.style.left = `${x}px`;
     citeAnchor.style.top = `${y}px`;
-    const el = citeAnchor;
+    return citeAnchor;
+  }
+  function biblMenu(x        , y        ) {
+    const el = citeSpot({ x, y });
     showMenu(el, [
       { label: "Bibliographie Zotero", head: true },
       { label: "Actualiser", run: refreshCitations },
@@ -8460,7 +8488,7 @@
     scrolledAt = performance.now();
     if (bub.classList.contains("show")) placeBubble();
     if (document.body.classList.contains("no-lane")) placePop();
-    if (selbarOn) placeSelbar();
+    if (selbarOn || stacked !== null) placeSelbar();
     if (popOn) seatPop();
     if (!spyFrame) spyFrame = requestAnimationFrame(() => { spyFrame = 0; wakeNear(); dealNear(); spy(); });
   }, { passive: true });
@@ -8568,27 +8596,30 @@
   function quoteOf(sel     ) {
     return `${PATH} (${model .paragraphs[sel.a.idx].id}${sel.b.idx !== sel.a.idx ? `-${model .paragraphs[sel.b.idx].id}` : ""}) : « ${selectionText(sel)} »`;
   }
+  /** Le passage à commenter : ce qui est choisi, sinon le mot où est le curseur, comme dans Word ; `null` : rien. */
+  function toComment()                                               {
+    const sel = model && !locked() ? readSel() : null;
+    if (!sel) return null;
+    // Un commentaire Word ne couvre pas plus d'un paragraphe.
+    const { idx, off } = sel.a, text = virtualText(idx);
+    const [s, e] = collapsed(sel) ? wordBounds(text, off) : [off, sel.b.idx === idx ? sel.b.off : cp(text)];
+    return s < e ? { idx, s, e } : null;
+  }
   // Commenter : un brouillon s'ouvre dans la marge (ou en fenêtre sous le
   // passage quand le panneau est étroit) ; il peut aussi partir au chat.
   function askComment() {
-    const sel = readSel();
-    if (!sel || collapsed(sel) || !model) { status("Sélectionne d'abord le passage à commenter."); return; }
     if (locked()) return;
-    {
-      // Brouillon dans la marge, en face du passage (un seul paragraphe :
-      // un commentaire Word ne couvre pas plus).
-      const end = sel.a.idx === sel.b.idx ? sel.b.off : cp(virtualText(sel.a.idx));
-      draft = { idx: sel.a.idx, was: model.paragraphs, s: sel.a.off, e: end, quote: Array.from(virtualText(sel.a.idx)).slice(sel.a.off, end).join("") };
-      // Un nouveau brouillon part d'une zone vide.
-      const old = cardsEl.querySelector('[data-key="draft"] textarea')                              ;
-      if (old) old.value = "";
-      hideSelbar();
-      getSelection()?.removeAllRanges();
-      focusKey = "draft";
-      renderCards();
-      requestAnimationFrame(() => (cardsEl.querySelector('[data-key="draft"] textarea')                              )?.focus());
-      return;
-    }
+    const at = toComment();
+    if (!at) { status("Choisis d'abord le passage à commenter."); return; }
+    draft = { ...at, was: model .paragraphs, quote: Array.from(virtualText(at.idx)).slice(at.s, at.e).join("") };
+    // Un nouveau brouillon part d'une zone vide.
+    const old = cardsEl.querySelector('[data-key="draft"] textarea')                              ;
+    if (old) old.value = "";
+    hideSelbar();
+    getSelection()?.removeAllRanges();
+    focusKey = "draft";
+    renderCards();
+    requestAnimationFrame(() => (cardsEl.querySelector('[data-key="draft"] textarea')                              )?.focus());
   }
 
   // La capsule attend que le geste soit fini : pendant qu'on glisse, elle sautait
@@ -8597,15 +8628,20 @@
   const REST = 200;
   /** Appelée pour la sélection courante ; `selbarOn` : elle a sa place, à l'écran ou non. */
   let selbarOn = false, selbarTimer = 0;
+  /** Posée par un clic droit, au-dessus de son menu, elle y reste : où était la page alors ; `null` : non. */
+  let stacked                = null;
   /** Bouton de la souris enfoncé dans la page : d'où il est parti, s'il a glissé. */
   let press                                                 = null;
   function hideSelbar() {
     clearTimeout(selbarTimer);
     selbarTimer = 0;
     selbarOn = false;
-    selbar.classList.remove("show");
+    stacked = null;
+    selbar.classList.remove("show", "bare");
     if (openTrigger && selbar.contains(openTrigger)) closeMenu();
   }
+  /** Fini avec le clic droit : la capsule s'en va avec son menu. */
+  function unstack() { if (stacked !== null) hideSelbar(); }
   /** Sélection de la page qui a droit à la capsule. */
   function selRange()               {
     const s = getSelection(), at = readSel();
@@ -8615,6 +8651,12 @@
    *  la vue la garde en haut de la page. Hors de la vue, elle s'efface. */
   function placeSelbar() {
     selbarTimer = 0;
+    if (stacked !== null) {
+      // Un cheveu (WebKit recadre la page) ne compte pas ; la page défilée, si.
+      if (Math.abs(scroller.scrollTop - stacked) < 8) return;
+      if (openMenu && !openTrigger) closeMenu(); else unstack();
+      return;
+    }
     const range = selRange(), r = range && selBox(range);
     if (!r) { hideSelbar(); return; }
     // Un double clic dans une modification ouvre sa bulle, puis choisit le mot : la capsule prend la place.
@@ -8635,6 +8677,7 @@
   /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un repos.
    *  D'une cellule à l'autre avec Tab, la cellule choisie est une étape, pas un passage. */
   function askSelbar() {
+    if (stacked !== null) return;
     const at = selRange() && readSel();
     if (!at || (tabbed && tabbed === spanKey(at))) { hideSelbar(); return; }
     tabbed = "";
@@ -8645,7 +8688,7 @@
   }
   scroller.addEventListener("pointerdown", (e) => {
     // La barre de défilement ne rend pas toujours le relâchement.
-    if (e.button || cardsEl.contains(e.target        ) || (e.target === scroller && (e.offsetX >= scroller.clientWidth || e.offsetY >= scroller.clientHeight))) return;
+    if (e.button || secondary(e) || cardsEl.contains(e.target        ) || (e.target === scroller && (e.offsetX >= scroller.clientWidth || e.offsetY >= scroller.clientHeight))) return;
     press = { x: e.clientX, y: e.clientY, drag: false };
     hideSelbar();
   }, true);
@@ -8673,6 +8716,191 @@
   tool("cpNote", () => openNote());
   tool("cpComment", () => askComment());
   tool("cpAsk", askClaude);
+  // ---------------------------------------------------------- clic droit
+  // Ce qu'on peut faire de ce qui est sous la main : l'objet d'abord
+  // (équation, citation, figure), puis le presse-papiers, le commentaire, la
+  // modification, le lien, le tableau. La capsule vient avec le menu, comme la
+  // mini-barre de Word : on s'en sert sans le fermer d'abord. ⇧ laisse venir
+  // le menu du système ; les champs et la marge le gardent.
+  /** Clic droit, ou Ctrl+clic sur le Mac. */
+  function secondary(e            ) { return e.button === 2 || (MAC && e.button === 0 && e.ctrlKey); }
+  /** Le passage choisi au moment d'appuyer : sur le Mac, WebKit choisit le mot sous la main avant de dire « contextmenu ». */
+  let aimed                             = null;
+  document.addEventListener("mousedown", (e) => {
+    aimed = secondary(e) ? { sel: readSel() } : null;
+    // Le navigateur ne déplace pas le curseur : `pickAt` le fait.
+    if (aimed && !e.shiftKey && scroller.contains(e.target        ) && !cardsEl.contains(e.target        )) e.preventDefault();
+  }, true);
+  document.addEventListener("contextmenu", (e) => {
+    const t = e.target           , by = aimed, s = getSelection();
+    aimed = null;
+    // Hors de la page, un texte choisi (d'une bulle, d'une fiche) garde le menu du système, pour le copier.
+    if ((by && e.shiftKey) || t.closest("input, textarea, #cards") || (s && !s.isCollapsed && !paper.contains(s.anchorNode))) return;
+    e.preventDefault();
+    if (by) rightClick(t, { x: e.clientX, y: e.clientY, was: by.sel }); else menuKey();
+  });
+  // La touche Menu et ⇧F10. Chromium demanderait le menu lui-même, mais en faisant défiler la page.
+  document.addEventListener("keydown", (e) => {
+    if ((e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) || (document.activeElement !== paper && !fig)) return;
+    e.preventDefault();
+    if (!openMenu) menuKey();
+  });
+  /** Le menu, sans la souris : sous le curseur ou le passage, ou celui de la figure prise. */
+  function menuKey() {
+    if (!model) return;
+    const more = figCap.querySelector             ('[data-act="more"]');
+    if (fig && more) { figMenu(more, figMore(fig)); return; }
+    const sel = document.activeElement === paper ? readSel() : null, range = sel && rangeOf(sel);
+    if (!sel || !range) return;
+    if (!passBox(sel)?.height) reveal(range);
+    // Un objet choisi au clavier est l'enfant où commence le passage.
+    const { startContainer: n, startOffset: k } = range, at = collapsed(sel) ? null : n.childNodes[k];
+    openStack(at instanceof Element ? at : n instanceof Element ? n : n.parentElement , sel, passBox(sel));
+  }
+  function rightClick(t         , { x, y, was }                                           ) {
+    hideBubble();
+    const f = !model || locked() ? null : figLayer.contains(t) ? fig : figAt(t);
+    if (f) {
+      if (fig?.key !== f.key || fig.index !== f.index) figSelect(f.idx, f.index);
+      figMenu({ x, y }, figMore(f));
+      return;
+    }
+    const sel = model && paper.contains(t) ? pickAt(t, x, y, was) : null;
+    if (!sel) return;
+    // La ligne cliquée reste lisible : la pile se pose dessous.
+    const hit = t.closest(".chip") || document.caretRangeFromPoint(x, y), r = hit instanceof Element ? hit.getBoundingClientRect() : hit && spotBox(hit);
+    openStack(t, sel, r && y > r.top - 4 && y < r.bottom + 4 && r.height < 80 ? new DOMRect(x, r.top, 0, r.height) : new DOMRect(x, y - 8, 0, 16));
+  }
+  /** Ce que le clic droit ajoute au menu d'une figure : la modification qui l'a posée. */
+  function figMore(f        )         {
+    const more = decisions(figChip(f), null);
+    return more.length ? [...more, { label: "", sep: true }] : [];
+  }
+  function openStack(t         , sel     , line                ) {
+    if (!line) return;
+    syncToolbar();
+    const items = pageItems(t, sel);
+    if (items.length) showStack(line, items, !locked() || !collapsed(sel));
+  }
+  /** La figure sous la main. */
+  function figAt(t         )                {
+    const chip = figChipAt(t), p = chip && paraEl(chip), idx = Number(p?.dataset.idx ?? NaN);
+    return p && model .paragraphs[idx] ? { idx, index: figChips(p).indexOf(chip ), key: figKey(idx) } : null;
+  }
+  /** Ce sur quoi porte le menu : le passage choisi si la main est dedans, un
+   *  objet entier (équation, citation, note), sinon le curseur vient là, comme
+   *  dans Word. Où rien ne s'écrit, le mot. */
+  function pickAt(t         , x        , y        , was            )             {
+    const range = document.caretRangeFromPoint(x, y), chip = t.closest             (".chip[data-off]:not([data-del])"), p = chip && paraEl(chip);
+    const at = p ? { idx: Number(p.dataset.idx), off: Number(chip .dataset.off) } : range && paper.contains(range.startContainer) ? posOf(range.startContainer, range.startOffset) : null;
+    if (!at) return was;
+    let to      = { a: at, b: at };
+    if (was && within(was, at, x, y)) to = was;
+    else if (p) to = { a: at, b: { idx: at.idx, off: at.off + Number(chip .dataset.len) } };
+    else if (locked()) { const [s, e] = wordBounds(virtualText(at.idx), at.off); to = { a: { idx: at.idx, off: s }, b: { idx: at.idx, off: e } }; }
+    if (!locked() && document.activeElement !== paper) paper.focus({ preventScroll: true });
+    setCaret(to.a, collapsed(to) ? undefined : to.b);
+    return to;
+  }
+  /** La main est-elle dans le passage `sel` ? À ses deux bouts, c'est la lettre cliquée qui le dit. */
+  function within(sel     , at     , x        , y        )          {
+    const from = at.idx - sel.a.idx || at.off - sel.a.off, to = sel.b.idx - at.idx || sel.b.off - at.off;
+    if (collapsed(sel) || from < 0 || to < 0) return false;
+    if (from && to) return true;
+    const part = rangeOf({ a: at.idx === sel.a.idx ? sel.a : { idx: at.idx, off: 0 }, b: at.idx === sel.b.idx ? sel.b : { idx: at.idx, off: cp(virtualText(at.idx)) } });
+    return !!part && Array.from(part.getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  }
+  /** Les modifications que touche un passage ; d'un geste (figure déplacée, rangées), celle qui le mène. */
+  function changesIn({ a, b }     )           {
+    const out = new Set        (), range = rangeOf({ a, b });
+    const add = (id         ) => { if (id !== undefined && changeMap.has(id)) out.add(headOf(id)); };
+    for (let k = a.idx; k <= b.idx; k++) {
+      const from = k === a.idx ? a.off : 0, to = k === b.idx ? b.off : Infinity;
+      let o = 0;
+      for (const g of virtualSegments(k)) {
+        const n = segLen(g);
+        // Un texte barré n'a pas de longueur : au bord du passage, la page dit s'il est dedans.
+        if (g.change !== undefined && (n ? o < to && o + n > from : o > from && o < to || ((o === from || o === to) && range && passagesOf(g.change).some((el) => range.intersectsNode(el))))) add(g.change);
+        o += n;
+      }
+      if (k < b.idx) add(model .paragraphs[k].mark_change);
+    }
+    return [...out];
+  }
+  /** Accepter ou refuser ce qui est sous la main, ou tout ce que touche le passage choisi. */
+  function decisions(t                , sel            )         {
+    if (view !== "revue") return [];
+    const some = sel && !collapsed(sel) ? changesIn(sel) : [], id = some.length > 1 ? -1 : some[0] ?? chAt(t);
+    // La barre et ses raccourcis visent la même.
+    if (navMode === "ch" && id !== curCh) { setCurCh(id); updateNav(); }
+    const ids = some.length > 1 ? some : id < 0 ? [] : [id];
+    if (!ids.length) return [];
+    const n = ids.length, c = changeMap.get(id), w = c?.group !== undefined ? gestureOf(c) : null, all = `les ${nf(n)} modifications`;
+    return [
+      { label: n > 1 ? `Accepter ${all}` : w?.yes || "Accepter la modification", icon: ic("check", 14), key: n > 1 ? "" : "⌥⌘↩", run: () => decide(ids, "accept", n > 1 ? `${nf(n)} modifications acceptées` : w?.accepted || "Modification acceptée") },
+      { label: n > 1 ? `Refuser ${all}` : w?.no || "Refuser la modification", icon: ic("x", 14), key: n > 1 ? "" : "⌥⌘⌫", run: () => decide(ids, "reject", n > 1 ? `${nf(n)} modifications refusées` : w?.refused || "Modification refusée") },
+    ];
+  }
+  /** L'objet choisi, tel qu'il est dans la page au moment d'agir. */
+  function chipNow(kind        , go                           ) {
+    if (waits(() => chipNow(kind, go))) return;
+    const at = readSel()?.a, el = at && paraNode(at.idx)?.querySelector             (`:scope > .chip.${kind}[data-off="${at.off}"]:not([data-del])`);
+    if (el) go(el);
+  }
+  /** Les rangées du clic droit, par groupes. */
+  function pageItems(t         , sel     )         {
+    const off = locked(), bare = collapsed(sel), { idx } = sel.a, p = model .paragraphs[idx];
+    const link = linkAt(virtualSegments(idx), sel.a.off, sel.b.idx === idx ? sel.b.off : sel.a.off, true);
+    const cite = citeChip(t);
+    if (off && bare && !link) return [];
+    // Dans l'Original, rien ne s'écrit : les rangées qui écrivent n'y sont pas.
+    const groups           = [
+      off ? [] : eqChip(t) ? [{ label: "Modifier l'équation…", icon: ic("pen", 14), run: () => chipNow("eq", openEq) }]
+        : cite?.classList.contains("bibl") ? [
+          { label: "Actualiser la bibliographie", icon: ic("again", 14), run: refreshCitations },
+          { label: "Changer de style…", run: () => void citeStyleMenu(citeSpot(cite.getBoundingClientRect())) },
+        ] : cite ? [{ label: "Modifier la citation…", icon: ic("quote", 14), run: () => chipNow("cite", (el) => void openCite(el)) }] : [],
+      [
+        ...(off ? [] : [{ label: "Couper", icon: ic("cut", 14), key: "⌘X", disabled: bare, run: () => document.execCommand("cut") }]),
+        { label: "Copier", icon: ic("copy", 14), key: "⌘C", disabled: bare, run: () => document.execCommand("copy") },
+      ],
+      [
+        ...(off ? [] : [{ label: "Commenter", icon: ic("msgPlus", 14), key: "⌥⌘A", disabled: !toComment(), run: askComment }]),
+        ...(W.__atelierPost ? [{ label: "Demander à Claude", icon: ic("bot", 14), disabled: bare, run: askClaude }] : []),
+      ],
+      decisions(t, sel),
+      [
+        ...(link && WEB.test(link.url) ? [{ label: "Ouvrir le lien", icon: ic("ext", 14), run: () => openLink(link.url) }] : []),
+        ...(off ? [] : [{ label: link ? "Modifier le lien…" : "Lien…", icon: ic("link", 14), key: "⌘K", run: askLink }]),
+        ...(off || !link ? [] : [{ label: "Retirer le lien", icon: ic("unlink", 14), run: unlink }]),
+        ...(off || !p.cell ? [] : [{ label: "Tableau", icon: ic("table", 14), sub: tableItems }]),
+      ],
+    ];
+    return groups.filter((g) => g.length).flatMap((g, k)         => (k ? [{ label: "", sep: true }, ...g] : g));
+  }
+  /** Le menu du clic droit et, avec `bar`, la capsule au-dessus : sous la ligne `line` ; faute de place, au-dessus d'elle. */
+  function showStack(line         , items        , bar         ) {
+    let over                 = null;
+    const bare = !selRange(), x = line.left;
+    showMenu({ x, y: line.bottom, seat: (w, h) => {
+      if (bar && stacked === null) {
+        stacked = scroller.scrollTop;
+        selbar.classList.toggle("bare", bare);
+        selbar.classList.add("show");
+      }
+      const cap = bar ? selbar.offsetHeight + 8 : 0, all = cap + h;
+      over ??= line.bottom + 8 + all > innerHeight - 8 && line.top - 8 - all >= 8;
+      const top = Math.round(clamp(over ? line.top - 8 - all : line.bottom + 8, 8, Math.max(8, innerHeight - 8 - all)));
+      const left = Math.round(clamp(x, 8, Math.max(8, innerWidth - 8 - Math.max(w, bar ? selbar.offsetWidth : 0))));
+      selbar.style.top = `${top}px`;
+      selbar.style.left = `${left}px`;
+      return [left, top + cap];
+    } }, items, false, 260);
+  }
+  // Toute touche hors du menu en a fini avec la pile du clic droit.
+  document.addEventListener("keydown", (e) => {
+    if (!openMenu && !["Shift", "Alt", "Meta", "Control", "CapsLock"].includes(e.key)) unstack();
+  }, true);
   // Capsule du texte des bulles : celle, commune, d'Atelier (PDF, LaTeX,
   // Markdown). Les gestes vers Claude, pas la mise en forme.
   const bubbar = document.createElement("div");

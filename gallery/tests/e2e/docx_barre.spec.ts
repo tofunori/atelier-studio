@@ -1,5 +1,5 @@
 import {test as base, expect, type Page} from '@playwright/test';
-import {mkdtemp, writeFile} from 'node:fs/promises';
+import {copyFile, mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
@@ -30,16 +30,19 @@ const test = base.extend<{project: Project}>({
   },
 });
 
-async function open(page: Page, project: Project, width = 1200) {
+async function openFile(page: Page, project: Project, name: string, width = 1200) {
   await page.setViewportSize({width, height: 900});
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
-  await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}`);
+  await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, name))}`);
+}
+async function open(page: Page, project: Project, width = 1200) {
+  await openFile(page, project, NAME, width);
   await expect(page.locator(`.d-p[data-idx="${BAR.long}"]`)).toBeVisible();
 }
 
 type Seg = {text: string; b?: boolean; i?: boolean; u?: boolean; color?: string; highlight?: string; size?: number; link?: string; rev?: string};
 type Para = {text: string; style?: string; align?: string; heading?: number; segments: Seg[]; num?: {label: string; bullet?: boolean}; look?: {left?: number; first?: number; right?: number; line?: number; before?: number; after?: number}};
-type Model = {page: {left: number; right: number}; paragraphs: Para[]; changes: {kind: string; author: string}[]; steps: {undo: string | null; redo: string | null}};
+type Model = {page: {left: number; right: number}; paragraphs: Para[]; changes: {kind: string; author: string}[]; comments: {quote: string; text: string}[]; steps: {undo: string | null; redo: string | null}};
 const disk = async (page: Page, project: Project): Promise<Model> =>
   (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(path.join(project.root, NAME))}`)).json();
 /** Dans le fichier, le morceau de `idx` qui contient `needle`. */
@@ -394,6 +397,207 @@ test("docx: dans un volet étroit, la capsule tient sans dépasser", async ({pag
   expect(box.x + box.width).toBeLessThanOrEqual(412);
   for (const id of ['#cpStyle', '#cpInk', '#cpMark']) await expect(page.locator(id)).toBeHidden();
   for (const name of ['Gras', 'Italique', 'Souligné', 'Annoter', 'Commenter']) await expect(capsule.locator(`[aria-label="${name}"]`)).toBeVisible();
+});
+
+/** Le milieu de `needle` dans le paragraphe `idx`, à l'écran. */
+const middle = (page: Page, idx: number, needle: string) => page.evaluate(([i, n]) => {
+  const w = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT);
+  for (let t = w.nextNode() as Text | null; t; t = w.nextNode() as Text | null) {
+    const k = t.data.indexOf(n as string);
+    if (k < 0) continue;
+    const g = document.createRange();
+    g.setStart(t, k);
+    g.setEnd(t, k + (n as string).length);
+    const r = g.getClientRects()[0];
+    return {x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), top: r.top, bottom: r.bottom};
+  }
+  throw new Error(`introuvable : ${n}`);
+}, [idx, needle] as const);
+/** Clic droit au milieu de `needle`. */
+async function rightClick(page: Page, idx: number, needle: string) {
+  const at = await middle(page, idx, needle);
+  await page.mouse.click(at.x, at.y, {button: 'right'});
+  await expect(menu(page)).toBeVisible();
+  return at;
+}
+/** Les rangées du menu ; entre crochets, celles qui sont éteintes. « Demander à Claude » dépend de l'app autour. */
+const rows = (page: Page) => menu(page).evaluate((m) => Array.from(m.children).map((x) => {
+  const label = x.querySelector('span span, span')?.textContent || '';
+  return x.classList.contains('mi-sep') ? '|' : (x as HTMLButtonElement).disabled ? `[${label}]` : label;
+}).filter((label) => !label.includes('Claude')));
+const row = (page: Page, name: string) => menu(page).locator('.mi').filter({hasText: name}).first();
+
+test('docx: le clic droit dans un passage le garde, et la capsule vient avec le menu', async ({page, project}) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, project);
+  const capsule = page.locator('#selbar');
+  await select(page, BAR.color, 'couverts');
+  const at = await rightClick(page, BAR.color, 'couverts');
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
+  expect(await rows(page)).toEqual(['Couper', 'Copier', '|', 'Commenter', '|', 'Lien…']);
+  // La ligne reste lisible : la capsule 8 px dessous, le menu 8 px sous elle, du même bord.
+  const stack = async () => { const c = (await capsule.boundingBox())!, m = (await menu(page).boundingBox())!; return {left: c.x - m.x, gap: Math.round(m.y - c.y - c.height), under: Math.round(c.y - at.bottom)}; };
+  await expect.poll(stack).toEqual({left: 0, gap: 8, under: 8});
+  await row(page, 'Copier').click();
+  await expect(menu(page)).toHaveCount(0);
+  await expect(capsule).not.toHaveClass(/show/);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('couverts');
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
+  // On se sert de la capsule sans fermer le menu d'abord : il part, elle reste, avec son menu à elle.
+  await rightClick(page, BAR.color, 'couverts');
+  await capsule.locator('[data-run="i"]').click();
+  await expect(menu(page)).toHaveCount(0);
+  await expect(capsule).toHaveClass(/show/);
+  expect((await look(page, BAR.color, 'couverts')).italic).toBe(true);
+  await pick(page, '#cpStyle', 'Titre 2');
+  await expect(capsule).toHaveClass(/show/);
+  await expect.poll(async () => (await disk(page, project)).paragraphs[BAR.color].heading).toBe(2);
+  // La première touche dans la page en a fini avec elle.
+  await page.keyboard.press('ArrowRight');
+  await expect(capsule).not.toHaveClass(/show/);
+  await rightClick(page, BAR.one, 'dôme');
+  await row(page, 'Couper').isDisabled();
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);
+  await expect(capsule).not.toHaveClass(/show/);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.one, chars: 0});
+});
+
+test('docx: le clic droit ailleurs amène le curseur, et vaut pour le mot', async ({page, project}) => {
+  await open(page, project);
+  await select(page, BAR.color, 'couverts');
+  await rightClick(page, BAR.two, 'niveau');
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.two, chars: 0});
+  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', '|', 'Commenter', '|', 'Lien…']);
+  // Rien n'est choisi : la capsule n'a que ce qui vaut pour un mot.
+  for (const id of ['#cpNote', '#cpComment']) await expect(page.locator(id)).toBeHidden();
+  await page.locator('#selbar [data-run="b"]').click();
+  expect((await look(page, BAR.two, 'niveau')).bold).toBe(true);
+  expect(await focus(page)).toEqual({on: 'paper', idx: BAR.two, chars: 0});
+  await expect.poll(async () => (await piece(page, project, BAR.two, 'niveau'))?.b).toBe(true);
+  await rightClick(page, BAR.two, 'niveau');
+  await row(page, 'Commenter').click();
+  const draft = page.locator('#cards [data-key="draft"] textarea');
+  await expect(draft).toBeFocused();
+  await draft.fill('Lequel ?');
+  await page.keyboard.press(`${MOD}+Enter`);
+  await expect.poll(async () => (await disk(page, project)).comments.map((c) => [c.quote, c.text])).toEqual([['niveau', 'Lequel ?']]);
+});
+
+test('docx: le clic droit accepte une modification, ou toutes celles du passage', async ({page, project}) => {
+  await open(page, project);
+  await select(page, BAR.long, 'La neige', 2);
+  await page.keyboard.type(' belle');
+  await select(page, BAR.long, 'fraîche', 7);
+  await page.keyboard.type(' et sèche');
+  await expect.poll(async () => (await disk(page, project)).changes.length).toBe(2);
+  await rightClick(page, BAR.long, 'belle');
+  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', '|', 'Commenter', '|', 'Accepter la modification', 'Refuser la modification', '|', 'Lien…']);
+  // La barre vise la même modification.
+  await expect(page.locator('#revMenu')).toHaveText(/1\s*\/\s*2/);
+  await page.keyboard.press('Escape');
+  await select(page, BAR.long, 'La belle neige fraîche et sèche');
+  await rightClick(page, BAR.long, 'belle');
+  await row(page, 'Refuser les 2 modifications').click();
+  await expect.poll(async () => (await disk(page, project)).changes.length).toBe(0);
+  await expect(page.locator(`.d-p[data-idx="${BAR.long}"]`)).toContainText('La neige fraîche renvoie');
+});
+
+test("docx: le clic droit sur un lien l'ouvre, le modifie ou le retire", async ({page, project}) => {
+  await open(page, project);
+  await rightClick(page, BAR.link, 'site');
+  expect(await rows(page)).toEqual(['[Couper]', '[Copier]', '|', 'Commenter', '|', 'Ouvrir le lien', 'Modifier le lien…', 'Retirer le lien']);
+  await row(page, 'Modifier le lien').click();
+  await expect(address(page)).toHaveValue('https://exemple.ca/releve');
+  await page.keyboard.press('Escape');
+  await rightClick(page, BAR.link, 'site');
+  await row(page, 'Retirer le lien').click();
+  await expect.poll(async () => (await piece(page, project, BAR.link, 'site'))?.link).toBeUndefined();
+  await expect(page.locator(`.d-p[data-idx="${BAR.link}"]`)).toContainText('sont sur le site du relevé et dans');
+  await rightClick(page, BAR.link, 'site');
+  expect(await rows(page)).not.toContain('Ouvrir le lien');
+});
+
+test("docx: le clic droit sur un objet le choisit et l'offre en premier", async ({page, project}) => {
+  await copyFile(path.join(import.meta.dirname, 'fixtures', 'christophe.docx'), path.join(project.root, 'Objets.docx'));
+  await openFile(page, project, 'Objets.docx');
+  for (const [css, first] of [['.chip.eq', "Modifier l'équation…"], ['.chip.cite', 'Modifier la citation…']] as const) {
+    await page.locator(`#paper ${css}`).first().click({button: 'right'});
+    await expect(menu(page)).toBeVisible();
+    expect((await rows(page)).slice(0, 4)).toEqual([first, '|', 'Couper', 'Copier']);
+    expect((await focus(page)).chars).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+  }
+  await page.locator('#paper .chip.eq').first().click({button: 'right'});
+  await row(page, "Modifier l'équation").click();
+  await expect(page.locator('.eqpop')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('#paper .chip.fig img').first().click({button: 'right'});
+  await expect(row(page, 'Texte de remplacement')).toBeVisible();
+  await expect(page.locator('#figui')).toHaveClass(/on/);
+  await expect(page.locator('#selbar')).not.toHaveClass(/show/);
+  await page.keyboard.press('Escape');
+  await page.locator('#paper td .d-p').first().click({button: 'right'});
+  await row(page, 'Tableau').click();
+  await expect(row(page, 'Insérer une ligne en dessous')).toBeVisible();
+  // Un double clic sur « Tableau » ne vaut pas un clic sur la rangée qui prend sa place.
+  await page.keyboard.press('Escape');
+  await page.locator('#paper td .d-p').first().click({button: 'right'});
+  const tall = await page.locator('#paper table tr').count();
+  await row(page, 'Tableau').dblclick();
+  await expect(menu(page)).toBeVisible();
+  await expect(page.locator('#paper table tr')).toHaveCount(tall);
+});
+
+test("docx: au bord de la fenêtre, le menu et sa capsule restent en vue et laissent lire la ligne", async ({page, project}) => {
+  await open(page, project);
+  await page.setViewportSize({width: 1200, height: 560});
+  await page.locator('#scroll').evaluate((el) => { el.scrollTop = 0; });
+  const view = (await page.locator('#scroll').boundingBox())!;
+  // La dernière ligne en vue, près du bord droit de la page.
+  const spot = await page.evaluate((bottom) => {
+    for (let y = bottom - 12; y > 0; y -= 4) {
+      const g = document.caretRangeFromPoint(500, y), r = g?.getClientRects()[0];
+      if (r && y > r.top + 4 && y < r.bottom - 4 && g!.startContainer.nodeType === 3) return {y, top: r.top};
+    }
+    throw new Error('aucune ligne');
+  }, view.y + view.height);
+  await page.mouse.click(500, spot.y, {button: 'right'});
+  await expect(menu(page)).toBeVisible();
+  const under = async () => { const m = (await menu(page).boundingBox())!, c = (await page.locator('#selbar').boundingBox())!; return {line: Math.round(spot.top - m.y - m.height), gap: Math.round(m.y - c.y - c.height), high: c.y >= 8}; };
+  await expect.poll(under).toEqual({line: 8, gap: 8, high: true});
+  // La page défile : le menu ne la suit pas, il se ferme.
+  await page.mouse.move(500, 200);
+  await page.mouse.wheel(0, 120);
+  await expect(menu(page)).toHaveCount(0);
+  await expect(page.locator('#selbar')).not.toHaveClass(/show/);
+});
+
+test("docx: la touche Menu ouvre le clic droit sans faire défiler ; dans l'Original, il ne fait que copier", async ({page, project}) => {
+  await open(page, project);
+  const scroll = () => page.locator('#scroll').evaluate((el) => el.scrollTop);
+  await select(page, BAR.color, 'couverts');
+  const before = await scroll();
+  for (const key of ['ContextMenu', 'Shift+F10']) {
+    await page.keyboard.press(key);
+    await expect(row(page, 'Couper')).toBeFocused();
+    expect(await scroll()).toBe(before);
+    await page.keyboard.press('Escape');
+    await expect(menu(page)).toHaveCount(0);
+    expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});
+  }
+  await pick(page, '#ddView', 'Original');
+  await page.evaluate(() => getSelection()!.removeAllRanges());
+  await rightClick(page, BAR.two, 'niveau');
+  expect(await rows(page)).toContain('Copier');
+  for (const name of ['Couper', 'Commenter', 'Lien…']) expect(await rows(page)).not.toContain(name);
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe('niveau');
+  // Sur la barre, le navigateur n'a pas de menu à lui ; dans un champ, si.
+  const native = (css: string) => page.locator(css).evaluate((el) => el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true})));
+  expect(await native('#fmtbar')).toBe(false);
+  await page.keyboard.press('Escape');
+  await page.click('#btnFind');
+  expect(await native('#fQ')).toBe(true);
 });
 
 test("docx: le pied compte les mots choisis, et ceux du document", async ({page, project}) => {
