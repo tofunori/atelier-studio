@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import GitSurface from "./GitSurface";
+import { gitText } from "./git/gitText";
 import { t } from "../lib/i18n";
 import { renderUi, resetTestState } from "../test/render";
 
@@ -29,20 +30,55 @@ function status(
   });
 }
 
-async function openBranchMenu() {
-  fireEvent.click(screen.getByRole("button", { name: t("git.switch-branch", { branch: "main" }) }));
+const text = () => gitText();
+
+async function openMenu(name: string) {
+  // la barre d'abord : une rangée peut porter un menu du même nom
+  fireEvent.click(screen.getAllByRole("button", { name })[0]);
   await act(async () => {
     await vi.dynamicImportSettled();
   });
 }
 
-async function openBranchActions(branch: string) {
-  const trigger = await screen.findByRole("menuitem", { name: branch });
+const openBranchMenu = () => openMenu(text().switched("main"));
+
+/** Choisit une branche dans un sous-menu (« Fusionner dans… », « Supprimer… »). */
+async function chooseBranch(submenu: string, branch: string) {
+  const trigger = await screen.findByRole("menuitem", { name: submenu });
   trigger.focus();
   fireEvent.keyDown(trigger, { key: "ArrowRight" });
-  await act(async () => {
-    await vi.dynamicImportSettled();
-  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: branch }));
+}
+
+function branches(names: string[], files: Array<{ path: string; status: string }> = []) {
+  emit("git-status", { projectRoot, status: { branch: "main", branches: names, ahead: 0, behind: 0, files } });
+}
+
+/** Ce que le pied de la surface dit du dernier geste. */
+const foot = () => document.querySelector(".git-surface > .doc-foot");
+
+const sent = (ws: WebSocket) => (ws.send as ReturnType<typeof vi.fn>).mock.calls.map(([message]) => JSON.parse(message));
+
+const HEAD = "a".repeat(40);
+const OLDER = "b".repeat(40);
+
+/** Ouvre la vue Commits sur un commit donné, comme après un clic sur sa rangée. */
+function openCommit(over: Record<string, unknown> = {}) {
+  openView(t("git.commits"));
+  const details = {
+    sha: OLDER, shortSha: "bbbbbbb", parents: ["c".repeat(40)], author: "Camille", authorEmail: "c@example.com",
+    authoredAt: "2026-07-20T12:00:00Z", subject: "Corrige l’axe des dates", decorations: [], body: "",
+    files: [{ status: "M", path: "figures/albedo.py" }], diff: "", head: HEAD, upstream: null, isHead: false, isPublished: false,
+    ...over,
+  };
+  emit("git-commit-details", { projectRoot, details });
+  return details;
+}
+
+async function chooseOnCommit(gesture: string) {
+  await openMenu(text().commitActions);
+  fireEvent.click(await screen.findByRole("menuitem", { name: `${gesture}…` }));
+  return screen.findByRole("alertdialog");
 }
 
 beforeAll(() => {
@@ -81,14 +117,14 @@ describe("GitSurface staging-first", () => {
   it("affiche les branches, les commits et l’activité directement dans l’en-tête", async () => {
     const ws = makeSocket();
     renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
-    emit("git-status", {
-      projectRoot,
-      status: { branch: "main", branches: ["main", "topic"], ahead: 0, behind: 0, files: [] },
-    });
+    branches(["topic", "main"]);
 
     await openBranchMenu();
-    await openBranchActions("topic");
-    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: t("git.switch-branch", { branch: "topic" }) }));
+    // la branche active d'abord, cochée ; un seul clic passe sur une autre
+    const rows = await screen.findAllByRole("menuitemcheckbox");
+    expect(rows.map((row) => row.textContent)).toEqual(["main", "topic"]);
+    expect(rows[0]).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(rows[1]);
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({
       type: "gitSwitchBranch",
       projectRoot,
@@ -115,18 +151,15 @@ describe("GitSurface staging-first", () => {
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: "gitLog", projectRoot, all: false, query: "", skip: 3, limit: 50 }));
     fireEvent.click(screen.getByRole("button", { name: /Ajoute le log/ }));
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: "gitCommitDetails", projectRoot, sha: "a".repeat(40) }));
-    emit("git-commit-details", { projectRoot, details: { sha: "a".repeat(40), shortSha: "aaaaaaa", parents: ["b".repeat(40), "c".repeat(40)], author: "Thierry", authorEmail: "t@example.com", authoredAt: "2026-07-20T12:00:00Z", subject: "Ajoute le log", decorations: [], body: "", files: [{ status: "M", path: "src/App.tsx" }], diff: "-ancien\n+nouveau", head: "a".repeat(40), upstream: null, isHead: true, isPublished: false } });
+    emit("git-commit-details", { projectRoot, details: { sha: "a".repeat(40), shortSha: "aaaaaaa", parents: ["b".repeat(40), "c".repeat(40)], author: "Thierry", authorEmail: "t@example.com", authoredAt: "2026-07-20T12:00:00Z", subject: "Ajoute le log", decorations: [], body: "", files: [{ status: "M", path: "src/App.tsx" }], diff: "-ancien\n+nouveau", head: "a".repeat(40), upstream: null, isHead: false, isPublished: false } });
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: "gitCommitFileDiff", projectRoot, sha: "a".repeat(40), path: "src/App.tsx" }));
     emit("git-commit-file-diff", { projectRoot, sha: "a".repeat(40), path: "src/App.tsx", before: "const oldValue = 1;\n", after: "const newValue = 2;\n", binary: false });
-    expect(screen.getByRole("button", { name: t("git.branch-from-commit") })).toBeEnabled();
-    expect(screen.getByRole("button", { name: t("git.undo-commit") })).toBeEnabled();
-    expect(screen.getByRole("button", { name: t("git.revert-commit") })).toBeDisabled();
     expect(screen.getByRole("button", { name: t("git.all-branches") })).toHaveAttribute("aria-pressed", "false");
     const diffView = await screen.findByLabelText("Diff src/App.tsx");
     await waitFor(() => expect(diffView.querySelector(".hljs-keyword")).toBeTruthy());
     fireEvent.click(screen.getByRole("radio", { name: t("git.split") }));
     await waitFor(() => expect(diffView).toHaveAttribute("data-layout", "split"));
-    expect(screen.getByRole("button", { name: t("git.restore-file") })).toBeEnabled();
+    expect(screen.getByRole("button", { name: text().restore })).toBeEnabled();
   });
 
   it("montre les branches posées sur un commit, et rien quand il n’en a pas", () => {
@@ -196,51 +229,56 @@ describe("GitSurface staging-first", () => {
     expect((ws.send as ReturnType<typeof vi.fn>).mock.calls.filter(([message]) => JSON.parse(message).type === "gitCommitFileDiff")).toHaveLength(0);
   });
 
-  it("crée, fusionne et supprime une branche depuis ses actions contextuelles", async () => {
+  it("crée, fusionne et supprime une branche, chaque fenêtre se refermant sur son geste", async () => {
     const ws = makeSocket();
     renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
-    emit("git-status", {
-      projectRoot,
-      status: { branch: "main", branches: ["main", "topic"], ahead: 0, behind: 0, files: [] },
-    });
+    branches(["main", "topic"]);
 
     await openBranchMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: t("git.create-branch") }));
-    fireEvent.change(screen.getByRole("textbox", { name: t("git.branch-name") }), {
-      target: { value: "figures-2026" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: t("git.create-branch-title") }));
-    expect(ws.send).toHaveBeenCalledWith(JSON.stringify({
-      type: "gitCreateBranch",
-      projectRoot,
-      branch: "figures-2026",
-    }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: `${text().newBranch}…` }));
+    const name = await screen.findByRole("textbox", { name: text().name });
+    const create = screen.getByRole("button", { name: text().createBranch });
+    expect(create).toBeDisabled();
+    // un nom déjà pris se dit pendant la frappe, pas après l'envoi
+    fireEvent.change(name, { target: { value: "topic" } });
+    expect(screen.getByRole("alert")).toHaveTextContent(text().nameTaken);
+    expect(create).toBeDisabled();
+    // une espace n'existe pas dans un nom de branche
+    fireEvent.change(name, { target: { value: "figures 2026" } });
+    expect(name).toHaveValue("figures-2026");
+    fireEvent.click(create);
+    expect(sent(ws)).toContainEqual({ type: "gitCreateBranch", projectRoot, branch: "figures-2026" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     emit("git-sync-done", { projectRoot, op: "create-branch", out: "figures-2026" });
+    expect(screen.getByRole("status")).toHaveTextContent(text().created("figures-2026"));
     await openBranchMenu();
-    await openBranchActions("topic");
-    fireEvent.click(await screen.findByRole("menuitem", {
-      name: t("git.merge-branch-into", { branch: "topic", current: "main" }),
-    }));
-    expect(screen.getByText(t("git.merge-branch-title", { branch: "topic", current: "main" }))).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: t("git.merge-branch") }));
-    expect(ws.send).toHaveBeenCalledWith(JSON.stringify({
-      type: "gitMergeBranch",
-      projectRoot,
-      branch: "topic",
-    }));
+    await chooseBranch(text().mergeInto("main"), "topic");
+    const merge = await screen.findByRole("alertdialog", { name: text().mergeTitle("topic", "main") });
+    fireEvent.click(within(merge).getByRole("button", { name: text().merge }));
+    expect(sent(ws)).toContainEqual({ type: "gitMergeBranch", projectRoot, branch: "topic" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 
     emit("git-sync-done", { projectRoot, op: "merge-branch", out: "topic" });
     await openBranchMenu();
-    await openBranchActions("topic");
-    fireEvent.click(await screen.findByRole("menuitem", { name: t("git.delete-branch-named", { branch: "topic" }) }));
-    expect(screen.getByText(t("git.delete-branch-title", { branch: "topic" }))).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: t("git.delete-branch-action") }));
-    expect(ws.send).toHaveBeenCalledWith(JSON.stringify({
-      type: "gitDeleteBranch",
-      projectRoot,
-      branch: "topic",
-    }));
+    await chooseBranch(text().deleteOne, "topic");
+    const remove = await screen.findByRole("alertdialog", { name: text().deleteTitle("topic") });
+    fireEvent.click(within(remove).getByRole("button", { name: t("action.delete") }));
+    expect(sent(ws)).toContainEqual({ type: "gitDeleteBranch", projectRoot, branch: "topic" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("ne propose pas de changer de branche tant que des changements sont en cours, et dit pourquoi", async () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    branches(["main", "topic"], [{ path: "changed.ts", status: ".M" }]);
+
+    await openBranchMenu();
+    expect(await screen.findByRole("menuitemcheckbox", { name: "topic" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("menuitem", { name: text().mergeInto("main") })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText(text().pendingSwitch)).toBeInTheDocument();
+    // créer une branche emporte les changements : toujours possible
+    expect(screen.getByRole("menuitem", { name: `${text().newBranch}…` })).not.toHaveAttribute("aria-disabled");
   });
 
   it("dit que tout est enregistré quand le dépôt est propre, sans formulaire à remplir", () => {
@@ -249,7 +287,7 @@ describe("GitSurface staging-first", () => {
     status([]);
 
     expect(screen.getByText(t("git.empty"))).toBeTruthy();
-    expect(screen.getByText(t("git.clean-help", { branch: "main" }))).toBeTruthy();
+    expect(screen.getByText(text().clean("main"))).toBeTruthy();
     expect(screen.queryByRole("button", { name: t("git.generate-ai") })).toBeNull();
     expect(document.querySelector(".git-commit-zone")).toBeNull();
   });
@@ -275,6 +313,65 @@ describe("GitSurface staging-first", () => {
     expect(document.querySelector(".git-surface > .doc-foot")).toHaveTextContent("conflit à résoudre");
   });
 
+  it("garde à l’écran la raison d’un envoi refusé, dite simplement", () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    status([], { ahead: 1 });
+
+    fireEvent.click(screen.getByRole("button", { name: `${t("git.push-short")} 1` }));
+    emit("git-sync-done", { projectRoot, op: "push", error: "! [rejected] main -> main (fetch first)\nerror: failed to push some refs" });
+    // le serveur annonce toujours un changement ensuite, même après un refus
+    emit("git-changed", { type: "gitChanged", projectRoot });
+    expect(screen.getByRole("alert")).toHaveTextContent(text().remoteAhead);
+
+    // changer de vue referme le message
+    openView(t("git.commits"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("permet d’envoyer une branche qui n’existe pas encore à distance", () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    emit("git-status", { projectRoot, status: { branch: "figures", ahead: 0, behind: 0, unsent: false, files: [] } });
+    expect(screen.getByRole("button", { name: t("git.push-short") })).toBeDisabled();
+
+    emit("git-status", { projectRoot, status: { branch: "figures", ahead: 0, behind: 0, unsent: true, files: [] } });
+    const push = screen.getByRole("button", { name: t("git.push-short") });
+    expect(push).toHaveAttribute("title", text().pushFirst);
+    fireEvent.click(push);
+    expect(sent(ws)).toContainEqual({ type: "gitPush", projectRoot });
+    emit("git-sync-done", { projectRoot, op: "push", out: "" });
+    expect(screen.getByRole("status")).toHaveTextContent(text().pushed);
+  });
+
+  it("ne nomme pas de branche quand le dépôt est posé sur un commit", () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    emit("git-status", { projectRoot, status: { branch: "(detached)", branches: ["main"], ahead: 0, behind: 0, files: [] } });
+    expect(screen.getByRole("button", { name: text().switched(text().noBranch) })).toBeInTheDocument();
+    expect(screen.getByText(text().clean(null))).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("(detached)");
+  });
+
+  it("demande avant d’annuler le dernier tour, et prévient de ce qui part avec", async () => {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId="fil-1" />);
+    status([{ path: "changed.ts", status: ".M" }]);
+
+    await openMenu(t("project.actions"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: `${text().undoTurn}…` }));
+    const ask = await screen.findByRole("alertdialog", { name: text().undoTurnTitle });
+    expect(ask).toHaveTextContent(text().undoTurnHelp);
+    expect(sent(ws).some((message) => message.type === "gitUndoLastTurn")).toBe(false);
+    fireEvent.click(within(ask).getByRole("button", { name: text().undoTurnAction }));
+    expect(sent(ws)).toContainEqual({ type: "gitUndoLastTurn", threadId: "fil-1" });
+
+    emit("git-undo-error", { projectRoot, message: "Des fichiers ont été créés depuis ce tour (relevé (1).csv, b.py) : range-les d’abord. Rien n’a été modifié." });
+    expect(screen.getByRole("alert")).toHaveTextContent(text().newFiles("relevé (1).csv, b.py"));
+    emit("git-changed", { type: "gitUndoLastTurnDone", projectRoot });
+    expect(screen.getByRole("status")).toHaveTextContent(text().turnUndone);
+  });
+
   it("ancre le compositeur dans la colonne des fichiers et conserve une seule ligne d’état", () => {
     const ws = makeSocket();
     renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
@@ -292,7 +389,7 @@ describe("GitSurface staging-first", () => {
 
     emit("commit-msg", { projectRoot, message: "Stabilise le compositeur", description: "" });
     expect(document.querySelector(".git-commit-status")).toBe(statusLine);
-    expect(statusLine).toHaveTextContent(t("git.generated-ready"));
+    expect(statusLine).toHaveTextContent(text().generated);
   });
 
   it("indexe les fichiers par groupe et génère uniquement depuis l’index", () => {
@@ -334,7 +431,7 @@ describe("GitSurface staging-first", () => {
       projectRoot,
       scope: "changes",
     }));
-    expect(screen.getByRole("button", { name: t("git.commit-branch", { branch: "main" }) })).toBeDisabled();
+    expect(screen.getByRole("button", { name: text().commitOn("main") })).toBeDisabled();
     expect(screen.getByText(t("git.generation-note"))).toBeTruthy();
     expect(ws.send).not.toHaveBeenCalledWith(expect.stringContaining('"type":"gitCommit"'));
   });
@@ -359,7 +456,7 @@ describe("GitSurface staging-first", () => {
       .toHaveValue("Analyse le diff indexé et décrit la raison du changement.");
     expect(screen.getByRole("button", { name: t("git.regenerate-ai") })).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("button", { name: t("git.commit-branch", { branch: "main" }) }));
+    fireEvent.click(screen.getByRole("button", { name: text().commitOn("main") }));
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({
       type: "gitCommit",
       projectRoot,
@@ -435,7 +532,7 @@ describe("GitSurface staging-first", () => {
     fireEvent.change(screen.getByRole("textbox", { name: t("git.description-placeholder") }), {
       target: { value: "Contexte détaillé" },
     });
-    fireEvent.click(screen.getByRole("button", { name: t("git.commit-branch", { branch: "main" }) }));
+    fireEvent.click(screen.getByRole("button", { name: text().commitOn("main") }));
 
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({
       type: "gitCommit",
@@ -476,5 +573,122 @@ describe("GitSurface staging-first", () => {
 
     fireEvent.click(screen.getByRole("button", { name: `${t("git.push-short")} 2` }));
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: "gitPush", projectRoot }));
+  });
+});
+
+describe("Les gestes sur un commit", () => {
+  function open(files: Array<{ path: string; status: string }> = []) {
+    const ws = makeSocket();
+    renderUi(<GitSurface ws={ws} projectRoot={projectRoot} activeThreadId={null} />);
+    status(files);
+    return ws;
+  }
+  const offered = async () => (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+
+  it("n’offre que ceux qui ont un sens pour ce commit", async () => {
+    open();
+    openCommit();
+    await openMenu(text().commitActions);
+    expect(await offered()).toEqual([`${text().branchHere}…`, `${text().revert}…`, `${text().reset}…`]);
+    expect(screen.queryByText(text().resetSent)).toBeNull();
+  });
+
+  it("le dernier commit se retire, sauf s’il est déjà envoyé", async () => {
+    open();
+    openCommit({ sha: HEAD, isHead: true });
+    await openMenu(text().commitActions);
+    expect(await offered()).toEqual([`${text().branchHere}…`, `${text().undo}…`, `${text().revert}…`]);
+    // la version en place n'a pas à être restaurée
+    expect(screen.queryByRole("button", { name: text().restore })).toBeNull();
+    cleanup();
+
+    open();
+    openCommit({ sha: HEAD, isHead: true, isPublished: true, upstream: HEAD });
+    await openMenu(text().commitActions);
+    expect(await offered()).toEqual([`${text().branchHere}…`, `${text().revert}…`]);
+  });
+
+  it("dit pourquoi la branche ne peut pas revenir sous des commits déjà envoyés", async () => {
+    open();
+    openCommit({ isPublished: true, upstream: HEAD });
+    await openMenu(text().commitActions);
+    expect(await screen.findByRole("menuitem", { name: `${text().reset}…` })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText(text().resetSent)).toBeInTheDocument();
+  });
+
+  it("un commit inverse se confirme, puis la fenêtre et le commit se referment", async () => {
+    const ws = open();
+    openCommit();
+    const ask = await chooseOnCommit(text().revert);
+    expect(ask).toHaveTextContent("Corrige l’axe des dates");
+    const yes = within(ask).getByRole("button", { name: text().revertAction });
+    await waitFor(() => expect(yes).toHaveFocus());
+    fireEvent.click(yes);
+    expect(sent(ws)).toContainEqual({ type: "gitRevertCommit", projectRoot, expectedHead: HEAD, sha: OLDER });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+    emit("git-history-action", { projectRoot, op: "revert", out: "" });
+    expect(screen.getByRole("status")).toHaveTextContent(text().reverted);
+    expect(document.querySelector(".git-panes[data-open]")).toBeNull();
+  });
+
+  it("ramener la branche : trois sorts possibles, le plus prudent d’abord", async () => {
+    const ws = open();
+    openCommit();
+    const ask = await chooseOnCommit(text().reset);
+    const fates = within(ask).getAllByRole("radio");
+    expect(fates).toHaveLength(3);
+    expect(within(ask).getByRole("radio", { name: text().resetMixed })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(within(ask).getByRole("radio", { name: text().resetHard }));
+    fireEvent.click(within(ask).getByRole("button", { name: text().resetAction }));
+    expect(sent(ws)).toContainEqual({ type: "gitResetToCommit", projectRoot, expectedHead: HEAD, sha: OLDER, mode: "hard" });
+  });
+
+  it("un refus laisse le commit ouvert, relu, avec le fichier qu’on regardait", async () => {
+    const ws = open();
+    const details = openCommit({ files: [{ status: "M", path: "a.py" }, { status: "M", path: "b.py" }] });
+    fireEvent.click(screen.getByRole("button", { name: /b\.py/ }));
+    const ask = await chooseOnCommit(text().revert);
+    fireEvent.click(within(ask).getByRole("button", { name: text().revertAction }));
+    emit("git-history-action", { projectRoot, op: "revert", error: "error: could not revert bbbbbbb" });
+    expect(screen.getByRole("alert")).toHaveTextContent(text().cannotRevert);
+    expect(sent(ws).pop()).toEqual({ type: "gitCommitDetails", projectRoot, sha: OLDER });
+
+    emit("git-commit-details", { projectRoot, details: { ...details, isPublished: true } });
+    expect(screen.getByRole("button", { name: /b\.py/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent(text().cannotRevert);
+  });
+
+  it("annonce d’avance qu’il faut d’abord enregistrer ses changements, et y mène", async () => {
+    const ws = open([{ path: "changed.ts", status: ".M" }, { path: "new.ts", status: "?" }]);
+    openCommit();
+    const ask = await chooseOnCommit(text().revert);
+    expect(ask).toHaveTextContent(text().pendingHelp(2));
+    fireEvent.click(within(ask).getByRole("button", { name: text().pendingAction }));
+    expect(screen.getByRole("radio", { name: t("git.group-changes") })).toHaveAttribute("aria-checked", "true");
+    expect(sent(ws).some((message) => message.type === "gitRevertCommit")).toBe(false);
+  });
+
+  it("restaure une version choisie dans un commit", async () => {
+    const ws = open();
+    openCommit();
+    fireEvent.click(screen.getByRole("button", { name: text().restore }));
+    const ask = await screen.findByRole("alertdialog", { name: text().restoreTitle("albedo.py") });
+    fireEvent.click(within(ask).getByRole("button", { name: text().restoreAction }));
+    expect(sent(ws)).toContainEqual({
+      type: "gitRestoreFileFromCommit", projectRoot, expectedHead: HEAD, sha: OLDER, path: "figures/albedo.py",
+    });
+    emit("git-history-action", { projectRoot, op: "restore-file", out: "figures/albedo.py" });
+    expect(foot()).toHaveTextContent(text().restored("figures/albedo.py"));
+    // le commit reste ouvert : on peut en restaurer un autre
+    expect(screen.getByRole("button", { name: text().restore })).toBeInTheDocument();
+  });
+
+  it("après un geste, la liste garde la recherche en cours", async () => {
+    const ws = open();
+    openView(t("git.commits"));
+    fireEvent.change(screen.getByRole("searchbox", { name: t("git.commits-search") }), { target: { value: "axe" } });
+    emit("git-history-action", { projectRoot, op: "revert", out: "" });
+    expect(sent(ws).filter((message) => message.type === "gitLog").pop()).toMatchObject({ query: "axe", skip: 0 });
   });
 });

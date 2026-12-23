@@ -4,6 +4,7 @@ import { GitCommitComposer } from "./git/GitCommitComposer";
 import { GitCommitsView } from "./git/GitCommitsView";
 import { GitDiffPane } from "./git/GitDiffPane";
 import { GitJournalView } from "./git/GitJournalView";
+import { gitText } from "./git/gitText";
 import { GitToolbar } from "./git/GitToolbar";
 import { useGitSurfaceController } from "./git/useGitSurfaceController";
 import { EmptyState } from "./ui/EmptyState";
@@ -36,8 +37,7 @@ export default function GitSurface({
     // Rien n'est encore arrivé : ne pas annoncer un arbre propre.
     if (!status) return <div className="git-panes" />;
     if (!files.length) {
-      return <EmptyState title={t("git.empty")}
-        description={t("git.clean-help", { branch: status.branch ?? t("git.branch-fallback") })} />;
+      return <EmptyState title={t("git.empty")} description={gitText().clean(controller.branch)} />;
     }
     return (
       <div className="git-panes" data-open={controller.selected ? "" : undefined}>

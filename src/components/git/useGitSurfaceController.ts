@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../lib/i18n";
+import { gitDone, gitRefusal, gitText } from "./gitText";
 import {
   filterLedgerEntries,
   groupFiles,
@@ -42,7 +43,7 @@ export function useGitSurfaceController({
   ws: WebSocket | null;
   projectRoot: string;
 }) {
-  const [mode, setMode] = useState<GitMode>("git");
+  const [mode, setModeState] = useState<GitMode>("git");
   const [status, setStatus] = useState<GitStatus | null>(null);
   // Faux quand le serveur répond que ce dossier n'est pas un dépôt Git.
   const [repo, setRepo] = useState(true);
@@ -74,12 +75,14 @@ export function useGitSurfaceController({
   const [historyBusy, setHistoryBusy] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  const generationTimeout = useRef<number | null>(null);
+  const generationTimeout = useRef<number | undefined>(undefined);
+  const noteTimeout = useRef<number | undefined>(undefined);
   const commitInputRef = useRef<HTMLInputElement | null>(null);
   const selectedRef = useRef<SelectedFile | null>(null);
   const modeRef = useRef<GitMode>(mode);
   const commitAndPushRef = useRef(commitAndPush);
   const commitsRef = useRef<GitCommitSummary[]>([]);
+  const commitDetailsRef = useRef<GitCommitDetails | null>(null);
   const selectedCommitFileRef = useRef<GitCommitFile | null>(null);
 
   const setSelected = useCallback((nextSelection: SelectedFile | null) => {
@@ -90,6 +93,23 @@ export function useGitSurfaceController({
   useEffect(() => { modeRef.current = mode; }, [mode]);
   useEffect(() => { commitAndPushRef.current = commitAndPush; }, [commitAndPush]);
   useEffect(() => { commitsRef.current = commits; }, [commits]);
+  useEffect(() => { commitDetailsRef.current = commitDetails; }, [commitDetails]);
+  useEffect(() => () => {
+    window.clearTimeout(generationTimeout.current);
+    window.clearTimeout(noteTimeout.current);
+  }, []);
+
+  /** Ce qui vient d'arriver, le temps de le lire. */
+  const say = useCallback((note: string) => {
+    window.clearTimeout(noteTimeout.current);
+    setSyncNote(note);
+    noteTimeout.current = window.setTimeout(() => setSyncNote(""), 6000);
+  }, []);
+
+  const setMode = useCallback((next: GitMode) => {
+    setCommitError(null);
+    setModeState(next);
+  }, []);
 
   const refreshGit = useCallback(() => send(ws, { type: "gitStatus", projectRoot }), [projectRoot, ws]);
   const refreshLedger = useCallback(() => send(ws, { type: "getLedger", projectRoot, limit: 200 }), [projectRoot, ws]);
@@ -125,9 +145,18 @@ export function useGitSurfaceController({
     }
   }, [projectRoot, ws]);
 
-  useEffect(() => {
-    refreshGit();
+  const closeCommit = useCallback(() => {
+    setCommitError(null);
+    setCommitDetails(null);
+    selectedCommitFileRef.current = null;
+    setSelectedCommitFileState(null);
+    setCommitDiffContents(null);
+    setCommitDiffLoading(false);
+  }, []);
 
+  useEffect(() => { refreshGit(); }, [refreshGit]);
+
+  useEffect(() => {
     const onStatus = (event: Event) => {
       const message = (event as CustomEvent).detail;
       if (message.projectRoot !== projectRoot) return;
@@ -162,15 +191,13 @@ export function useGitSurfaceController({
     const onCommitMessage = (event: Event) => {
       const message = (event as CustomEvent).detail;
       if (message.projectRoot !== projectRoot) return;
-      if (generationTimeout.current != null) window.clearTimeout(generationTimeout.current);
-      generationTimeout.current = null;
+      window.clearTimeout(generationTimeout.current);
       if (message.error) setCommitError(message.error);
       else if (message.message) {
         setCommitMsg(message.message);
         setCommitDescription(typeof message.description === "string" ? message.description : "");
         if (String(message.description ?? "").trim()) setShowDescription(true);
-        setSyncNote(t("git.generated-ready"));
-        window.setTimeout(() => setSyncNote(""), 6000);
+        say(gitText().generated);
         commitInputRef.current?.focus();
       }
       setGenerating(false);
@@ -184,7 +211,7 @@ export function useGitSurfaceController({
       if (message.projectRoot !== projectRoot) return;
       setCommits((current) => message.skip ? [...current, ...(message.commits ?? [])] : (message.commits ?? []));
       setCommitsHasMore(Boolean(message.hasMore)); setCommitsLoading(false);
-      if (message.error) setCommitError(message.error);
+      if (message.error) setCommitError(gitRefusal(message.error));
     };
     const onDetails = (event: Event) => {
       const message = (event as CustomEvent).detail;
@@ -193,10 +220,16 @@ export function useGitSurfaceController({
       if (message.patchOnly) {
         setHistoryBusy(null);
         if (next) setCommitDetails(current => current?.sha === next.sha ? { ...current, diff: next.diff } : current);
-        if (message.error) setCommitError(message.error);
+        if (message.error) setCommitError(gitRefusal(message.error));
         return;
       }
-      setCommitDetails(next); setHistoryBusy(null);
+      setHistoryBusy(null);
+      if (next && next.sha === commitDetailsRef.current?.sha) {
+        // Relu après un geste : seule sa place dans l'historique a pu changer.
+        setCommitDetails((current) => ({ ...next, diff: next.diff || (current?.diff ?? "") }));
+        return;
+      }
+      setCommitDetails(next);
       const first = next?.files?.[0] ?? null;
       if (first && next) requestCommitFile(next.sha, first);
       else {
@@ -205,7 +238,7 @@ export function useGitSurfaceController({
         setCommitDiffContents(null);
         setCommitDiffLoading(false);
       }
-      if (message.error) setCommitError(message.error);
+      if (message.error) setCommitError(gitRefusal(message.error));
     };
     const onCommitFileDiff = (event: Event) => {
       const message = (event as CustomEvent).detail;
@@ -214,7 +247,7 @@ export function useGitSurfaceController({
       setCommitDiffLoading(false);
       if (message.error) {
         setCommitDiffContents(null);
-        setCommitError(message.error);
+        setCommitError(gitRefusal(message.error));
         return;
       }
       setCommitDiffContents({
@@ -226,34 +259,31 @@ export function useGitSurfaceController({
     const onHistoryAction = (event: Event) => {
       const message = (event as CustomEvent).detail;
       if (message.projectRoot !== projectRoot) return;
-      setHistoryBusy(null); setCommitError(message.error ?? null);
-      if (!message.error) {
-        refreshGit(); refreshCommits(false);
-        if (!["fetch", "restore-file"].includes(message.op)) {
-          setCommitDetails(null);
-          selectedCommitFileRef.current = null;
-          setSelectedCommitFileState(null);
-          setCommitDiffContents(null);
-        }
-      }
+      setHistoryBusy(null);
+      refreshGit();
+      refreshCommits(false);
+      if (message.error) setCommitError(gitRefusal(message.error));
+      else say(gitDone(message.op, message.out));
+      const open = commitDetailsRef.current;
+      if (!message.error && !["fetch", "restore-file"].includes(message.op)) closeCommit();
+      // Le commit reste ouvert : le relire, sa place dans l'historique a pu
+      // changer et le prochain geste doit partir de l'historique d'aujourd'hui.
+      else if (open) send(ws, { type: "gitCommitDetails", projectRoot, sha: open.sha });
     };
     const onChanged = (event: Event) => {
       const message = (event as CustomEvent).detail;
       if (message.projectRoot && message.projectRoot !== projectRoot) return;
-      setCommitError(null);
+      // `gitChanged` suit aussi un envoi refusé : il n'en efface pas la raison.
+      if (message.type !== "gitChanged") setCommitError(null);
       refreshGit();
       if (modeRef.current === "journal") refreshLedger();
-      if (message.type === "gitUndoLastTurnDone") {
-        setSyncNote(t("git.undo-done"));
-        window.setTimeout(() => setSyncNote(""), 6000);
-      }
+      if (message.type === "gitUndoLastTurnDone") say(gitText().turnUndone);
       if (message.type === "gitCommitDone") {
         setCommitBusy(false);
         setCommitMsg("");
         setCommitDescription("");
         setShowDescription(false);
-        setSyncNote(t("git.commit-done"));
-        window.setTimeout(() => setSyncNote(""), 6000);
+        say(gitText().committed);
         if (commitAndPushRef.current) {
           commitAndPushRef.current = false;
           setCommitAndPush(false);
@@ -264,10 +294,7 @@ export function useGitSurfaceController({
     };
     const onUndoError = (event: Event) => {
       const message = (event as CustomEvent).detail;
-      if (!message.projectRoot || message.projectRoot === projectRoot) {
-        setSyncNote(t("git.undo-refused", { message: message.message ?? "" }));
-        window.setTimeout(() => setSyncNote(""), 12000);
-      }
+      if (!message.projectRoot || message.projectRoot === projectRoot) setCommitError(gitRefusal(message.message ?? ""));
     };
     const onCommitError = (event: Event) => {
       const message = (event as CustomEvent).detail;
@@ -275,24 +302,20 @@ export function useGitSurfaceController({
         setCommitBusy(false);
         setCommitAndPush(false);
         commitAndPushRef.current = false;
-        setCommitError(message.message ?? null);
+        setCommitError(gitRefusal(message.message ?? ""));
       }
     };
     const onSync = (event: Event) => {
       const message = (event as CustomEvent).detail;
+      if (message.projectRoot && message.projectRoot !== projectRoot) return;
       setSyncBusy(null);
-      setSyncNote(message.error
-        ? `${message.op}: ${message.error}`
-        : message.op === "switch"
-          ? t("git.branch-switched", { branch: message.out ?? "" })
-          : message.op === "create-branch"
-            ? t("git.branch-created", { branch: message.out ?? "" })
-            : message.op === "delete-branch"
-              ? t("git.branch-deleted", { branch: message.out ?? "" })
-              : message.op === "merge-branch"
-                ? t("git.branch-merged", { branch: message.out ?? "" })
-              : (message.out || `${message.op} ✓`));
-      window.setTimeout(() => setSyncNote(""), 6000);
+      if (!message.error) {
+        say(gitDone(message.op, message.out));
+        return;
+      }
+      setCommitError(gitRefusal(message.error));
+      // Une réussite est toujours suivie de `gitChanged`, un refus pas toujours.
+      refreshGit();
     };
 
     window.addEventListener("git-status", onStatus);
@@ -320,9 +343,8 @@ export function useGitSurfaceController({
       window.removeEventListener("git-undo-error", onUndoError);
       window.removeEventListener("git-commit-error", onCommitError);
       window.removeEventListener("git-sync-done", onSync);
-      if (generationTimeout.current != null) window.clearTimeout(generationTimeout.current);
     };
-  }, [projectRoot, refreshGit, refreshLedger, requestCommitFile, requestDiff, setSelected, ws]);
+  }, [closeCommit, projectRoot, refreshCommits, refreshGit, refreshLedger, requestCommitFile, requestDiff, say, setSelected, ws]);
 
   useEffect(() => {
     if (mode === "journal") refreshLedger();
@@ -330,6 +352,8 @@ export function useGitSurfaceController({
   }, [mode, refreshCommits, refreshLedger, repo]);
 
   const files = status?.files ?? EMPTY_FILES;
+  // Sur un commit précis, sans branche, Git répond « (detached) ».
+  const branch = status?.branch && status.branch !== "(detached)" ? status.branch : null;
   const filesByGroup = useMemo(() => groupFiles(files), [files]);
   const stagedCount = filesByGroup.staged.length;
   const generationScope = stagedCount > 0 ? "staged" : files.length > 0 ? "changes" : null;
@@ -374,11 +398,10 @@ export function useGitSurfaceController({
       setCommitError(t("common.offline"));
       return;
     }
-    if (generationTimeout.current != null) window.clearTimeout(generationTimeout.current);
+    window.clearTimeout(generationTimeout.current);
     generationTimeout.current = window.setTimeout(() => {
       setGenerating(false);
       setCommitError(t("git.generation-timeout"));
-      generationTimeout.current = null;
     }, 65_000);
   }
 
@@ -418,7 +441,7 @@ export function useGitSurfaceController({
   function switchBranch(branch: string) {
     if (!branch || branch === status?.branch || syncBusy != null) return;
     if (files.length > 0) {
-      setCommitError(t("git.branch-clean-required"));
+      setCommitError(gitText().pendingRefusal);
       return;
     }
     setSyncBusy("switch");
@@ -453,7 +476,7 @@ export function useGitSurfaceController({
   function mergeBranch(branch: string) {
     if (!branch || branch === status?.branch || syncBusy != null) return;
     if (files.length > 0) {
-      setCommitError(t("git.branch-clean-required"));
+      setCommitError(gitText().pendingRefusal);
       return;
     }
     setSyncBusy("merge-branch");
@@ -462,11 +485,6 @@ export function useGitSurfaceController({
       setSyncBusy(null);
       setCommitError(t("common.offline"));
     }
-  }
-
-  function closeCommit() {
-    setCommitError(null); setCommitDetails(null);
-    selectedCommitFileRef.current = null; setSelectedCommitFileState(null); setCommitDiffContents(null);
   }
 
   function selectCommit(sha: string) {
@@ -495,7 +513,7 @@ export function useGitSurfaceController({
   }
 
   return {
-    mode, setMode, repo, status, files, filesByGroup, stagedCount,
+    mode, setMode, repo, status, branch, files, filesByGroup, stagedCount,
     selected, selectFile, diff, diffContents, diffLoading,
     splitView, setSplitView, closedGroups, toggleGroup,
     syncBusy, syncNote, sync, switchBranch, createBranch, deleteBranch, mergeBranch, refreshGit, refreshLedger,

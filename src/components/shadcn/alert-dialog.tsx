@@ -74,17 +74,23 @@ function AlertDialogHeader({
   )
 }
 
-/** Même pied que les autres fenêtres : renoncer sans fond, agir avec. */
+/** Même pied que les autres fenêtres : à droite, renoncer sans fond puis agir
+ *  avec ; à gauche, `start`, une autre réponse. */
 function AlertDialogFooter({
   className,
+  start,
+  children,
   ...props
-}: React.ComponentProps<"div">) {
+}: React.ComponentProps<"div"> & { start?: React.ReactNode }) {
   return (
     <div
       data-slot="alert-dialog-footer"
       className={cn("tw:flex tw:flex-wrap tw:items-center tw:justify-end tw:gap-2", className)}
       {...props}
-    />
+    >
+      {start && <div className="tw:mr-auto tw:flex tw:min-w-0 tw:items-center tw:[&>button:first-child]:-ml-3">{start}</div>}
+      {children}
+    </div>
   )
 }
 
