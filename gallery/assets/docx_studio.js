@@ -4400,6 +4400,13 @@
     setCaret({ idx, off: s });
     followCaret();
   }
+  /** Des paragraphes pris avec leur marque (trois clics), quand on écrit à leur
+   *  place : la dernière reste, et le suivant demeure à part (`erase.rs`). */
+  function spared(sel     )      {
+    const { a, b } = sel, P = model .paragraphs, k = b.idx - 1;
+    if (a.off || b.off || k < a.idx || !together(P[a.idx], P[b.idx]) || !together(P[a.idx], P[k])) return sel;
+    return { a, b: { idx: k, off: cp(virtualText(k)) } };
+  }
   function cutSel() {
     if (waits(cutSel)) return;
     const sel = readSel();
@@ -4469,7 +4476,12 @@
     if (opened()) { document.execCommand(kind.endsWith("Forward") ? "forwardDelete" : "delete"); return; }
     const sel = readSel();
     if (!sel || !model) return;
-    if (!collapsed(sel)) { eraseSel(sel); return; }
+    if (!collapsed(sel)) {
+      const over = kind === "deleteByComposition" ? spared(sel) : sel;
+      if (collapsed(over)) setCaret(over.a);
+      else eraseSel(over);
+      return;
+    }
     const { idx, off } = sel.a;
     const text = Array.from(virtualText(idx));
     const len = text.length;
@@ -4693,8 +4705,18 @@
     clearFor();
     const pos = readSel()?.a, waiting = structBusy || backlog.length > 0, at = waiting ? whence() : (stay(), null);
     composing = pos ? { ...pos, text: "", slot: backlog.length, at } : null;
+    const p = pos && byRank[pos.idx];
+    if (!p) return;
     // Ses lignes bougent pendant qu'on compose, sa coupure non : rien n'y est masqué.
-    if (pos) byRank[pos.idx]?.style.removeProperty("clip-path");
+    p.style.removeProperty("clip-path");
+    // WebKit retire l'accent avant d'écrire la lettre faite, et avec lui un
+    // paragraphe qui n'avait que cela : « Ê » allait au début du suivant
+    // (2026-12-23). Un blanc sans largeur l'y retient ; la fin redessine tout.
+    const hole = p.querySelector(":scope>br");
+    if (!hole) return;
+    const blank = document.createTextNode("\u200B");
+    hole.replaceWith(blank);
+    getSelection() .collapse(blank, 1);
   });
   paper.addEventListener("compositionupdate", (e                  ) => { if (composing) composing.text = e.data || ""; });
   /** La lettre est finie. Le navigateur est encore dans l'événement qui le dit,
@@ -10694,8 +10716,11 @@
     selFrame = 0;
     const s = getSelection();
     const rects           = [];
-    if (paper.classList.contains("pg") && s && s.rangeCount && !s.isCollapsed && (paper.contains(s.anchorNode) || paper.contains(s.focusNode))) {
-      const range = s.getRangeAt(0);
+    const own = s && s.rangeCount && !s.isCollapsed && (paper.contains(s.anchorNode) || paper.contains(s.focusNode)) ? s.getRangeAt(0) : null;
+    // WebKit efface la sélection quand une rangée de menu prend le clavier : le passage reste peint.
+    const held = !own && openMenu && menuBack === paper ? heldSel() : null;
+    const range = own || (held && !collapsed(held) ? rangeOf(held) : null);
+    if (range && paper.classList.contains("pg")) {
       const host = scroller.getBoundingClientRect();
       const top = host.top - 64, bottom = host.bottom + 64;
       const dx = scroller.scrollLeft - host.left, dy = scroller.scrollTop - host.top;

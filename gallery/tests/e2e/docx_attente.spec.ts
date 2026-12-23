@@ -381,8 +381,9 @@ test("docx: renoncer à un commentaire, quitter une réponse ou régler : le cla
 
 /** Un accent en deux temps, joué comme WebKit l'envoie (relevé dans WebKitGTK, et
  *  lu dans WebCore pour le Mac) : le ^ attend dans la page, puis s'en va quand la
- *  lettre arrive ; sur le Mac, un clic ailleurs l'y laisse. Chromium n'en dit pas
- *  autant : l'essai suit donc ces événements à la main, dans les deux moteurs. */
+ *  lettre arrive, avec le paragraphe s'il n'avait que lui ; sur le Mac, un clic
+ *  ailleurs l'y laisse. Chromium n'en dit pas autant : l'essai suit donc ces
+ *  événements à la main, dans les deux moteurs. */
 const accent = (page: Page, step: '^' | 'Linux' | 'Mac' | 'laissé') => page.evaluate(async (what) => {
   const paper = document.getElementById('paper')!, s = getSelection()!;
   const say = async (type: string, data: string, at: EventTarget = paper) => { at.dispatchEvent(new CompositionEvent(type, {data, bubbles: true, cancelable: true})); await null; };
@@ -399,19 +400,30 @@ const accent = (page: Page, step: '^' | 'Linux' | 'Mac' | 'laissé') => page.eva
     await say('compositionend', '', document.activeElement!);
     return;
   }
-  const t = s.focusNode as Text, k = s.focusOffset;
   if (what === '^') {
     await say('compositionstart', '');
     await say('compositionupdate', '^');
     await input('insertCompositionText', '^', false);
+    if (s.focusNode instanceof Element) {
+      // Un paragraphe vide n'a que son <br> : la lettre prend sa place.
+      const empty = document.createTextNode('');
+      s.focusNode.replaceChildren(empty);
+      s.collapse(empty, 0);
+    }
+    const t = s.focusNode as Text, k = s.focusOffset;
     t.insertData(k, '^');
     s.collapse(t, k + 1);
     return;
   }
+  const t = s.focusNode as Text, k = s.focusOffset;
   s.setBaseAndExtent(t, k - 1, t, k);
   await input('deleteCompositionText', null, false);
   t.deleteData(k - 1, 1);
-  s.collapse(t, k - 1);
+  const p = t.parentElement!, up = p.parentElement!, rank = Array.from(up.childNodes).indexOf(p);
+  if (p.matches('.d-p') && !p.textContent) {
+    p.remove();
+    s.collapse(up, rank);
+  } else s.collapse(t, k - 1);
   if (what === 'Linux') await say('compositionend', '');
   if (await input('insertFromComposition', 'ê', true)) throw new Error("la page n'a pas pris l'accent en charge");
   await say('compositionend', 'ê');
@@ -441,6 +453,32 @@ test("docx: un accent en deux temps arrive une fois, à sa place, même si une r
     expect(await keyboard(page), system).toEqual({on: 'paper', idx, chosen: ''});
   }
   expect(await saved(page, project, BAR.between)).toBe('Au retour, on recommence avec le second capteur.');
+});
+
+test("docx: un accent tapé dans un paragraphe vide y reste, et le suivant garde son texte", async ({page, project}) => {
+  await open(page, project);
+  const texts = async () => (await disk(page, project)).paragraphs.slice(BAR.empty, BAR.empty + 5).map((p) => p.text);
+  await para(page, BAR.empty).click();
+  await accent(page, '^');
+  await expect(para(page, BAR.empty)).toHaveText('^');
+  await accent(page, 'Linux');
+  await page.keyboard.type('tre');
+  // Après Entrée, la ligne est vide aussi.
+  await page.keyboard.press('Enter');
+  await accent(page, '^');
+  await accent(page, 'Mac');
+  await page.keyboard.type('tes');
+  await expect.poll(texts).toEqual(['être', 'êtes', 'Nettoyer le dôme.', 'Vérifier le niveau.', 'Au retour, on recommence avec le second capteur.']);
+  expect(await keyboard(page)).toEqual({on: 'paper', idx: BAR.empty + 1, chosen: ''});
+  // Trois clics, puis l'accent : il remplace le paragraphe comme le ferait une lettre.
+  await page.click('#btnTrack');
+  await para(page, BAR.empty + 3).click({clickCount: 3, position: {x: 40, y: 8}});
+  await accent(page, '^');
+  await accent(page, 'Linux');
+  await page.keyboard.type('tre');
+  await expect.poll(texts).toEqual(['être', 'êtes', 'Nettoyer le dôme.', 'être', 'Au retour, on recommence avec le second capteur.']);
+  // Rien de ce qui retenait le paragraphe ne reste dans la page.
+  expect(await para(page, BAR.empty + 3).evaluate((p) => p.textContent)).toBe('être');
 });
 
 test("docx: un menu ouvert garde le clavier quand la réponse d'une lettre arrive, ou une retouche de Claude", async ({page, project}) => {

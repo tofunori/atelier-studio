@@ -762,6 +762,9 @@ test("docx: la touche Menu ouvre le clic droit sans faire défiler ; dans l'Orig
     await page.keyboard.press(key);
     await expect(row(page, 'Couper')).toBeFocused();
     expect(await scroll()).toBe(before);
+    // WebKit efface la sélection dès que le menu prend le clavier : le passage reste peint, et choisi.
+    await page.evaluate(async () => { getSelection()!.removeAllRanges(); for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame); });
+    await expect(page.locator('#selpaint i')).toHaveCount(1);
     await page.keyboard.press('Escape');
     await expect(menu(page)).toHaveCount(0);
     expect(await focus(page)).toEqual({on: 'paper', idx: BAR.color, chars: 8});

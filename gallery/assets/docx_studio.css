@@ -783,7 +783,7 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 #foot{display:flex;align-items:center;gap:16px;height:28px;padding:0 12px;background:var(--surface-header,transparent);border-top:1px solid var(--border-subtle,var(--border));font-size:11px;color:var(--text-muted);flex-shrink:0;white-space:nowrap;font-variant-numeric:tabular-nums}
 #foot .sp{flex:1}
 #foot>:not(.sp){flex-shrink:0}
-.sv{display:inline-flex;align-items:center;gap:4px}
+.sv{display:inline-flex;align-items:center;gap:4px;line-height:normal}
 .sv svg{color:var(--status-success)}
 #foot .fb{height:20px;margin:0 -6px;padding:0 6px;border:0;border-radius:6px;background:transparent;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
 #foot .fb:hover{background:var(--surface-hover);color:var(--text-primary)}
