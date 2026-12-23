@@ -12,12 +12,13 @@
 //! quand les numéros datent d'avant le texte (`compile`).
 
 use super::desk::{Desk, Refusal};
+use super::notes::text;
 use super::sent::Found;
 use super::start::{Choice, Exchange, last_round};
 use super::{now_ms, project, read_store, round};
 use crate::{documents, drafts};
 use atelier_core::pdf_annots;
-use atelier_docx::feedback::{Left, TexText, carry};
+use atelier_docx::feedback::{Left, TexText, carry, is_mine};
 use atelier_docx::identity::{self, local};
 use atelier_docx::model::DocModel;
 use atelier_docx::{Docx, DocxError, Signature, marks};
@@ -102,11 +103,11 @@ pub fn send(desk: &Desk, order: Order) -> Result<Value, Refusal> {
     }
     let mut from = match order.from {
         From::File(name, bytes) => past.open(name, bytes).map_err(unreadable)?,
-        From::Known(id) => past.chosen(&id).map_err(unreadable)?.ok_or((StatusCode::NOT_FOUND, "Ce fichier n'est plus là.".to_string()))?,
+        From::Known(id) => past.chosen(&id).map_err(unreadable)?.ok_or((StatusCode::NOT_FOUND, "Ce fichier n’est plus là.".to_string()))?,
         From::Find => match past.start(&tex, order.tracked).map_err(unreadable)? {
             Some(Choice::One(start)) => start,
             Some(Choice::Between(two)) => return Ok(json!({"ok": false, "between": two})),
-            None => return Err((StatusCode::NOT_FOUND, "Aucun Word de ce manuscrit n'est connu.".into())),
+            None => return Err((StatusCode::NOT_FOUND, "Aucun Word de ce manuscrit n’est connu.".into())),
         },
     };
     let behind = || documents::compiling(&desk.root) || project::numbers_behind(&desk.project, &desk.root, &tex);
@@ -121,7 +122,7 @@ pub fn send(desk: &Desk, order: Order) -> Result<Value, Refusal> {
     let mut docx = if order.tracked { carried.tracked } else { carried.clean };
     past.threads(&mut docx, &store).map_err(refuse)?;
     identity::sign(&mut docx, &sig).map_err(refuse)?;
-    let (docx, model) = docx.proof().map_err(refuse)?;
+    let (mut docx, model) = docx.proof().map_err(refuse)?;
     let absent = past.absent(&model.comments);
 
     let mut left = carried.left;
@@ -132,7 +133,9 @@ pub fn send(desk: &Desk, order: Order) -> Result<Value, Refusal> {
     let stem = format!("{}_{day}{}", stem(&from.name, &model, &me, &desk.root), if order.tracked { "_suivi" } else { "" });
     let path = write_new(&docx, desk.root.parent().unwrap_or(&desk.project), &stem).map_err(disk)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let rev = docx.revision();
+    let (rev, family, hands) = (docx.revision(), docx.identity().map_err(unreadable)?.family, identity::hands(&path));
+    let reader = last_round(&rounds).map(|r| text(r, "/reviewer"));
+    let commented = hands.iter().filter(|h| !is_mine(&me, &h.author)).max_by_key(|h| &h.last).map(|h| h.author.as_str());
     let copy = Found::new(name, sig.date.clone(), docx, model).keep(&desk.project, false).map_err(disk)?;
     let record = json!({
         "at": now_ms(),
@@ -140,12 +143,14 @@ pub fn send(desk: &Desk, order: Order) -> Result<Value, Refusal> {
         "name": copy["name"],
         "file": desk.relative(&path),
         "rev": rev,
+        "family": family,
+        "hands": hands.iter().map(|h| json!({"author": h.author, "last": h.last})).collect::<Vec<_>>(),
         "print": copy["print"],
         "copy": copy["copy"],
         "tracked": order.tracked,
         "from": {"name": from.name, "at": from.at, "file": from.file},
         "pictures": from.pictures,
-        "to": last_round(&rounds).map(|r| r["reviewer"].clone()),
+        "to": reader.or(commented),
         "counts": {"changed": carried.changed, "added": carried.added, "removed": carried.removed, "listed": carried.listed, "unlisted": carried.unlisted},
         "absent": absent,
         "left": left.iter().map(|l| json!({"why": l.why, "file": l.file.as_deref().map(|f| desk.shown(f)), "line": l.line, "text": l.text})).collect::<Vec<_>>(),
@@ -224,7 +229,6 @@ fn date_in(name: &str) -> Option<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::notes::text;
     use super::super::round::{Against, Ask, receive as receive_as};
     use super::super::samples::{TEX, Word, answered, aside, desk, notes, receive, returned, sent, store, write_at};
     use super::*;

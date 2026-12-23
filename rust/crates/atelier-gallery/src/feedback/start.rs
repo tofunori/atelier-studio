@@ -11,7 +11,7 @@
 //! montrer au relecteur ce qui a changé, on repart de ce qu'il a lu, pas de
 //! cet envoi, sauf si l'auteur y a répondu depuis.
 
-use super::arrival::{families, id_of, returns};
+use super::arrival::{Known, id_of, returns};
 use super::desk::{Desk, NOTES};
 use super::notes::{mark_of, minute, said, text};
 use super::papers::{self, Paper};
@@ -98,14 +98,14 @@ impl Exchange<'_> {
 
     /// Les Word qui viennent après le dernier retour et en gardent les
     /// remarques, du plus récent au plus ancien. Un envoi qu'on n'a pas
-    /// touché n'ajoute rien à celui d'où il vient.
+    /// touché n'ajoute rien à celui d'où il vient ; un retour pas encore lu,
+    /// ou écarté, n'est pas une version de l'auteur.
     fn candidates(&self, tex: &TexText, tracked: bool) -> Vec<Candidate> {
         let Some((round, last)) = last_round(self.rounds).and_then(|r| Some((r, self.kept(r)?))) else { return Vec::new() };
-        let returns = returns(self.desk, self.rounds);
-        let families = families(&returns, self.rounds);
-        let known = |p: &Paper| p.identity().is_some_and(|id| families.contains(id.family.as_str()) && !clearly_after(text(round, "/date"), id.written_at()));
-        let mut all: Vec<Paper> = papers::around(&self.desk.project).into_iter().filter(known).chain([last.clone()]).collect();
-        all.retain(|p| missing(&last, p.said(), self.me) == 0 && self.sent(p).is_none_or(|s| p.revision() != s["rev"].as_str()));
+        let known = Known::new(self.desk, self.rounds, self.sends, self.me);
+        let since = |p: &Paper| p.identity().is_some_and(|id| !clearly_after(text(round, "/date"), id.written_at()));
+        let mut all: Vec<Paper> = papers::around(&self.desk.project).into_iter().filter(|p| known.is_ours(p) && since(p)).chain([last.clone()]).collect();
+        all.retain(|p| known.unread(p).next().is_none() && missing(&last, p.said(), self.me) == 0 && self.sent(p).is_none_or(|s| p.revision() != s["rev"].as_str()));
         all.sort_by_cached_key(|p| Reverse((p.identity().map_or(String::new(), |id| id.written_at().to_string()), p.touched_at())));
         all.truncate(MOST_COMPARED);
         let read = |paper: Paper| {
@@ -296,6 +296,9 @@ mod tests {
         // À discussion égale, le dernier écrit, sauf s'il s'éloigne du .tex.
         Word { saved_at: "2026-12-23T15:00:00Z", ..answered() }.save(&desk.project.join("Article_2.docx"), "2026-12-23T15:00:00Z");
         Word { saved_at: "2026-12-24T15:00:00Z", said: answered().said, ..aside() }.save(&desk.project.join("essais/Article_3.docx"), "2026-12-24T15:00:00Z");
+        assert_eq!(one(&desk).name, "Article_2.docx");
+        // Son retour suivant, une fois lu seulement.
+        again().save(&away.join("Article_CR2.docx"), "2026-12-27T15:00:00Z");
         assert_eq!(one(&desk).name, "Article_2.docx");
         receive(&desk, "Article_CR2.docx", &again()).unwrap();
         assert_eq!(one(&desk).name, "Article_CR2.docx");

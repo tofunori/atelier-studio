@@ -307,8 +307,8 @@ pub async fn refresh(State(state): State<AppState>, headers: HeaderMap, Json(bod
 pub async fn arrival(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
     answer(state, headers, move |project| {
         let desk = Desk::open(project, &q.path)?;
-        let rounds = round::rounds(&read_store(&desk)?, &desk.rounds_key());
-        let found = arrival::waiting(&desk, &rounds, &round::my_names(&desk));
+        let store = read_store(&desk)?;
+        let found = arrival::waiting(&desk, &round::rounds(&store, &desk.rounds_key()), &send::sends(&store, &desk), &round::my_names(&desk));
         Ok(json!({"ok": true, "arrival": found.map(|a| json!({"id": a.id, "name": a.name, "author": a.author, "date": a.date}))}))
     })
     .await
@@ -380,7 +380,7 @@ pub async fn send(
 pub async fn show(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<DeskQuery>) -> impl IntoResponse {
     let found = run(state, headers, move |project| {
         let desk = Desk::open(project, &q.path)?;
-        send::last(&read_store(&desk)?, &desk)["path"].as_str().map(PathBuf::from).ok_or((StatusCode::NOT_FOUND, "Ce fichier n'est plus là.".into()))
+        send::last(&read_store(&desk)?, &desk)["path"].as_str().map(PathBuf::from).ok_or((StatusCode::NOT_FOUND, "Ce fichier n’est plus là.".into()))
     });
     match found.await {
         Ok(path) => {

@@ -2,9 +2,10 @@
 //!
 //! Un .docx de la famille du manuscrit où quelqu'un d'autre a laissé une
 //! marque plus récente que tout ce qu'on a déjà lu de lui, c'est un retour,
-//! sous n'importe quel nom et dans n'importe quel dossier du projet. La
-//! première ronde s'importe à la main : avant elle, rien ne dit quels
-//! documents Word sont ceux du manuscrit.
+//! sous n'importe quel nom et dans n'importe quel dossier du projet. Un
+//! premier retour s'annonce si le Word est parti d'ici ; sinon il s'importe à
+//! la main : avant lui, rien ne dit quels documents Word sont ceux du
+//! manuscrit.
 
 use super::desk::{Desk, Refusal};
 use super::notes::text;
@@ -36,35 +37,59 @@ pub fn returns(desk: &Desk, rounds: &[Value]) -> Vec<Paper> {
     rounds.iter().filter_map(|r| Paper::at(desk.project.join(text(r, "/copy")), true)).collect()
 }
 
-/// Les familles de documents Word de ce manuscrit.
-pub fn families<'a>(returns: &'a [Paper], rounds: &'a [Value]) -> HashSet<&'a str> {
-    let kept = returns.iter().filter_map(|p| Some(p.identity()?.family.as_str()));
-    kept.chain(rounds.iter().map(|r| text(r, "/family"))).filter(|f| !f.is_empty()).collect()
+/// Ce qu'on sait déjà des Word de ce manuscrit, par les retours lus et les
+/// envois.
+pub struct Known<'a> {
+    /// Les signatures de l'auteur.
+    me: &'a [String],
+    families: HashSet<String>,
+    /// La dernière marque connue de chacun.
+    hands: Vec<Hand>,
+    /// Qui n'en a encore aucune a du neuf s'il écrit après.
+    since: &'a str,
+}
+
+impl<'a> Known<'a> {
+    pub fn new(desk: &Desk, rounds: &'a [Value], sends: &'a [Value], me: &'a [String]) -> Self {
+        let read = returns(desk, rounds);
+        let families = read.iter().filter_map(|p| Some(p.identity()?.family.as_str())).chain(rounds.iter().chain(sends).map(|r| text(r, "/family")));
+        let families = families.filter(|f| !f.is_empty()).map(str::to_string).collect();
+        let sent = sends.iter().flat_map(|s| s["hands"].as_array().into_iter().flatten());
+        let sent = sent.map(|h| Hand { author: text(h, "/author").into(), last: text(h, "/last").into(), ..Hand::default() });
+        let hands = read.iter().flat_map(|p| p.hands().iter().cloned()).chain(sent).collect();
+        let date = |list: &'a [Value]| list.iter().map(|r| text(r, "/date")).max();
+        Known { me, families, hands, since: date(rounds).or(date(sends)).unwrap_or("") }
+    }
+
+    /// C'est un Word de ce manuscrit.
+    pub fn is_ours(&self, paper: &Paper) -> bool {
+        paper.identity().is_some_and(|id| self.families.contains(&id.family))
+    }
+
+    /// Ceux qui y ont laissé une marque plus récente que tout ce qu'on a lu
+    /// d'eux ; l'auteur, jamais.
+    pub fn unread<'p>(&self, paper: &'p Paper) -> impl Iterator<Item = &'p Hand> {
+        let seen = |hand: &Hand| self.hands.iter().filter(|h| same_person(&h.author, &hand.author)).map(|h| h.last.as_str()).max();
+        paper.hands().iter().filter(move |hand| !is_mine(self.me, &hand.author) && hand.last.as_str() > seen(hand).unwrap_or(self.since))
+    }
 }
 
 /// Un retour qu'on n'a pas encore lu ; `me` : les signatures de l'auteur.
-pub fn waiting(desk: &Desk, rounds: &[Value], me: &[String]) -> Option<Arrival> {
-    let returns = returns(desk, rounds);
-    let families = families(&returns, rounds);
-    if families.is_empty() {
+pub fn waiting(desk: &Desk, rounds: &[Value], sends: &[Value], me: &[String]) -> Option<Arrival> {
+    let known = Known::new(desk, rounds, sends, me);
+    if known.families.is_empty() {
         return None;
     }
-    let seen: HashSet<&str> = rounds.iter().flat_map(|r| r["passed"].as_array().into_iter().flatten().filter_map(Value::as_str).chain([text(r, "/rev")])).collect();
-    let last_round = rounds.iter().map(|r| text(r, "/date")).max().unwrap_or("");
-    let read: Vec<&Hand> = returns.iter().flat_map(|p| p.hands()).collect();
-    let is_new = |hand: &&Hand| {
-        let known = read.iter().filter(|h| same_person(&h.author, &hand.author)).map(|h| h.last.as_str()).max();
-        !is_mine(me, &hand.author) && hand.last.as_str() > known.unwrap_or(last_round)
-    };
+    let passed = rounds.iter().chain(sends).flat_map(|r| r["passed"].as_array().into_iter().flatten().filter_map(Value::as_str));
+    let seen: HashSet<&str> = passed.chain(rounds.iter().map(|r| text(r, "/rev"))).collect();
     let around = papers::around(&desk.project);
-    let family = around.iter().filter(|p| p.identity().is_some_and(|id| families.contains(id.family.as_str())));
     // Celui qu'il a lui-même enregistré, puis le plus annoté ; à égalité, le
     // plus ancien : les autres en sont des copies.
-    let found = family
+    let found = around.iter().filter(|p| known.is_ours(p))
         .filter_map(|paper| {
             let id = paper.identity()?;
             let weight = |h: &&Hand| (same_person(&id.saved_by, &h.author), h.comments + h.changes);
-            let hand = paper.hands().iter().filter(is_new).max_by_key(weight)?;
+            let hand = known.unread(paper).max_by_key(weight)?;
             Some((weight(&hand), Reverse(id.written_at()), paper, hand))
         })
         .filter(|(.., paper, _)| paper.revision().is_some_and(|rev| !seen.contains(rev)))
@@ -76,19 +101,20 @@ pub fn waiting(desk: &Desk, rounds: &[Value], me: &[String]) -> Option<Arrival> 
 /// Le document Word désigné par `id`, parmi ceux du projet et de ses voisins.
 pub fn find(desk: &Desk, id: &str) -> Result<Paper, Refusal> {
     let found = papers::around(&desk.project).into_iter().find(|p| id_of(&p.path) == id);
-    found.ok_or((StatusCode::NOT_FOUND, "Ce fichier n'est plus là.".into()))
+    found.ok_or((StatusCode::NOT_FOUND, "Ce fichier n’est plus là.".into()))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::round::{my_names, pass, rounds};
     use super::super::samples::{Word, desk, receive, returned, sent, text as words, under};
+    use super::super::send::{From, Numbers, Order, send, sends};
     use super::*;
     use atelier_core::pdf_annots;
 
     fn seen(desk: &Desk) -> Option<(String, String)> {
         let store = pdf_annots::read(&desk.store()).unwrap();
-        let rounds = super::super::round::rounds(&store, &desk.rounds_key());
-        waiting(desk, &rounds, &super::super::round::my_names(desk)).map(|a| (a.name, a.author))
+        waiting(desk, &rounds(&store, &desk.rounds_key()), &sends(&store, desk), &my_names(desk)).map(|a| (a.name, a.author))
     }
 
     fn some(name: &str, author: &str) -> Option<(String, String)> {
@@ -129,6 +155,27 @@ mod tests {
     }
 
     #[test]
+    fn the_first_return_is_seen_when_its_word_left_from_here() {
+        let (dir, desk) = desk();
+        // Le Word choisi porte déjà une question de Lou : elle est connue.
+        let mut base = sent();
+        base.paras[3] = under(&[7], "The model converges in every zone.");
+        base.said.push((7, "Lou Tremblay", "2026-12-10T10:00:00Z", "Which model?", None));
+        let from = From::File("Article.docx".into(), base.bytes());
+        let answer = send(&desk, Order { from, tracked: false, as_saved: false, numbers: Numbers::Check }).ok().unwrap();
+        assert_eq!(answer["sent"]["to"], "Lou Tremblay");
+        assert_eq!(seen(&desk), None, "mon propre envoi, avec sa question, n'est pas un retour");
+        let mut back = base.clone();
+        back.said.push((8, "Lou Tremblay", "2099-01-05T10:00:00Z", "Now I see.", Some(7)));
+        let path = dir.path().join("these/recu/Article_LT.docx");
+        back.save(&path, "2026-12-27T15:00:00Z");
+        assert_eq!(seen(&desk), some("Article_LT.docx", "Lou Tremblay"));
+        let paper = find(&desk, &id_of(&path.canonicalize().unwrap())).ok().unwrap();
+        pass(&desk, paper.revision().unwrap()).ok().unwrap();
+        assert_eq!(seen(&desk), None);
+    }
+
+    #[test]
     fn someone_elses_document_is_not_a_return() {
         let (_dir, desk) = desk();
         receive(&desk, "Article_CR.docx", &returned()).unwrap();
@@ -150,7 +197,7 @@ mod tests {
         second().save(&path, "2026-12-27T15:00:00Z");
         let paper = find(&desk, &id_of(&path.canonicalize().unwrap())).ok().unwrap();
         assert_eq!(paper.name(), "Article_CR2.docx");
-        super::super::round::pass(&desk, paper.revision().unwrap()).ok().unwrap();
+        pass(&desk, paper.revision().unwrap()).ok().unwrap();
         assert_eq!(seen(&desk), None);
         assert!(find(&desk, "0123").is_err());
     }
