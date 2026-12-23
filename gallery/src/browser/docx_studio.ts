@@ -6489,6 +6489,8 @@
     // Même colonne : la marge prend la suite du panneau Versions, et sa place.
     if (verOn) closeVersions(true);
     settleStretch();
+    // Les feuilles d'abord : leur barre de défilement compte dans la place à demander.
+    flushLines();
     const b = document.body.classList;
     laneOff = false;
     laneHere = true;

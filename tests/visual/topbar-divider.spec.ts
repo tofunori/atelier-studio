@@ -127,3 +127,28 @@ test('document tabs shrink together, then overflow into a counter instead of bei
   // rendus : on vérifie l'état final, pas un rendu intermédiaire
   await expect(async () => { await check(); }).toPass({ timeout: 5000 });
 });
+
+test('document tab names are shortened again when the interface font arrives late', async ({ page }) => {
+  await page.setViewportSize({ width: 1260, height: 850 });
+  // Comme sous Linux : pas de SF Pro, donc Inter, que la page doit charger.
+  // Arial est plus étroite : un nom mesuré avec elle ne tient plus ensuite.
+  const fonts = "<style>:root { --ui-font: 'Inter Variable', Arial, sans-serif !important; }</style>";
+  await page.route(url => url.pathname === '/', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('<head>', `<head>${fonts}`) });
+  });
+  // Le moteur de l'app (WebKit) n'envoie jamais « loadingdone » : ici non plus
+  await page.addInitScript(() => document.fonts.addEventListener('loadingdone', event => event.stopImmediatePropagation()));
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/\/inter-latin-wght-normal[^/]*\.woff2/, async route => { await held; await route.continue(); });
+  // `load` attend les polices : la page est déjà dessinée avant lui
+  await page.goto('/#wsbench-topbar-many', { waitUntil: 'commit' });
+  const names = page.locator('.topbar-tab-name');
+  await expect(names.first()).toBeVisible();
+  const loaded = () => page.evaluate(() => [...document.fonts].some(font => font.family.includes('Inter') && font.status === 'loaded'));
+  expect(await loaded()).toBe(false);
+  release();
+  await expect.poll(loaded).toBe(true);
+  await expect.poll(() => names.evaluateAll(nodes => nodes.map(node => node.scrollWidth - node.clientWidth > 1))).not.toContain(true);
+});

@@ -1,4 +1,4 @@
-// Documents ouverts dans un éditeur de l'atelier (LaTeX, Markdown, code) dont
+// Documents ouverts dans un éditeur de l'atelier (LaTeX, Markdown, code, SVG) dont
 // le tampon n'est pas enregistré. L'état « modifié » vit dans l'iframe de
 // l'éditeur ; il est publié ici par postMessage (`atelier-dirty`) pour que
 // l'app demande confirmation avant de fermer l'onglet ou de quitter (audit du
@@ -9,7 +9,7 @@
 export interface UnsavedDocument {
   tabId: string;
   title: string;
-  /** Chemin publié par l'éditeur (paramètre `path` de son URL). */
+  /** Chemin publié par l'éditeur (paramètre `path` ou `file` de son URL). */
   path: string;
   /** URL de l'iframe : origine du serveur galerie qui garde le brouillon. */
   url: string;
@@ -107,14 +107,14 @@ export function resetUnsavedDocumentsForTests(): void {
   requestListeners.clear();
 }
 
-const EDITOR_PAGES = /\/\.fig_thumbs\/(?:latex_studio|code_editor|md_studio|md_viewer)\.html$/;
+const EDITOR_PAGES = /\/\.fig_thumbs\/(?:latex_studio|code_editor|md_studio|md_viewer|svg_viewer)\.html$/;
 
 /** Serveur et chemin du brouillon de secours d'un onglet d'éditeur. */
 export function editorDraftTarget(url: string): { origin: string; path: string } | null {
   try {
     const parsed = new URL(url);
     if (!EDITOR_PAGES.test(parsed.pathname)) return null;
-    const path = parsed.searchParams.get("path");
+    const path = parsed.searchParams.get("path") ?? parsed.searchParams.get("file");   // l'éditeur SVG dit `file`
     return path ? { origin: parsed.origin, path } : null;
   } catch {
     return null;

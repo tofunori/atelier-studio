@@ -29,6 +29,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 /// Dossier des sauvegardes tournantes, à côté du magasin.
 pub const BACKUP_DIR: &str = "backups";
@@ -175,10 +176,30 @@ fn permissions_of(path: &Path) -> Option<fs::Permissions> {
 /// rename, fsync du dossier. En cas d'échec, l'ancien fichier reste intact.
 /// Un fichier existant garde ses droits.
 pub fn write_durable(path: &Path, data: &[u8]) -> io::Result<()> {
-    write_durable_as(path, data, permissions_of(path))
+    replace_durable(path, data, || true).map(drop)
 }
 
-fn write_durable_as(path: &Path, data: &[u8], permissions: Option<fs::Permissions>) -> io::Result<()> {
+/// [`write_durable`] d'un fichier que d'autres programmes écrivent aussi.
+/// `unchanged` est demandé une fois `data` sur le disque, juste avant le
+/// rename : le fsync prend des millisecondes, assez pour qu'un agent écrive sa
+/// version, que le rename effacerait. `false` : rien n'est remplacé, `None`.
+///
+/// Rend la date du fichier écrit. Relue après le rename, ce serait parfois
+/// celle d'une écriture venue juste après, prise alors pour la nôtre.
+pub fn replace_durable(
+    path: &Path,
+    data: &[u8],
+    unchanged: impl FnOnce() -> bool,
+) -> io::Result<Option<SystemTime>> {
+    write_durable_as(path, data, permissions_of(path), unchanged)
+}
+
+fn write_durable_as(
+    path: &Path,
+    data: &[u8],
+    permissions: Option<fs::Permissions>,
+    unchanged: impl FnOnce() -> bool,
+) -> io::Result<Option<SystemTime>> {
     let parent = parent_dir(path);
     fs::create_dir_all(parent)?;
     let tmp = tmp_path(path);
@@ -190,14 +211,19 @@ fn write_durable_as(path: &Path, data: &[u8], permissions: Option<fs::Permission
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, path)
+        let modified = fs::metadata(&tmp)?.modified()?;
+        if !unchanged() {
+            return Ok(None);
+        }
+        fs::rename(&tmp, path)?;
+        Ok(Some(modified))
     })();
-    if let Err(error) = written {
+    if matches!(written, Ok(Some(_))) {
+        sync_dir(parent);
+    } else {
         let _ = fs::remove_file(&tmp);
-        return Err(error);
     }
-    sync_dir(parent);
-    Ok(())
+    written
 }
 
 /// Lit `path` et le décode avec `parse`. Absent : `Ok(None)`. Présent mais
@@ -447,7 +473,7 @@ fn backup_daily_at_in(path: &Path, dir: &Path, today: &str) -> io::Result<Option
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    write_durable_as(&target, &bytes, permissions_of(path))?;
+    write_durable_as(&target, &bytes, permissions_of(path), || true)?;
     prune_backups(dir, &stem, ext.as_deref(), BACKUPS_KEPT);
     Ok(Some(target))
 }
@@ -546,6 +572,24 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    #[test]
+    fn une_ecriture_venue_pendant_la_notre_n_est_pas_effacee() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("article.tex");
+        fs::write(&path, "avant").unwrap();
+        let kept = replace_durable(&path, b"atelier", || {
+            fs::write(&path, "agent").unwrap();
+            false
+        });
+        assert_eq!(kept.unwrap(), None);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "agent");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "pas de fichier temporaire oublié");
+
+        let date = replace_durable(&path, b"atelier", || true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "atelier");
+        assert_eq!(date, fs::metadata(&path).unwrap().modified().ok());
     }
 
     #[test]
