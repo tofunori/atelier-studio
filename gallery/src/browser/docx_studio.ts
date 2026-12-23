@@ -1443,6 +1443,9 @@
     /** Milieu de sa ligne, depuis le haut de la vue, à l'échelle `pt`. */
     y: number;
     pt: number;
+    /** Du haut de son paragraphe à ce milieu, et la hauteur du paragraphe. */
+    deep: number;
+    tall: number;
     /** Hauteur qui ne bouge pas : celle du caractère, sauf s'il est loin du
      *  point voulu (une figure occupe le milieu de la vue). */
     fix: number;
@@ -1496,8 +1499,8 @@
     const r = charRect(p, at);
     const idx = Number(p.dataset.idx);
     if (!r || !model?.paragraphs[idx]) return null;
-    const y = r.top + r.height / 2 - scroller.getBoundingClientRect().top;
-    return { idx, was: model.paragraphs, text: flowString(p), at, y, fix: y, pt: stretchPt || ptPx, from: scroller.scrollTop };
+    const top = scroller.getBoundingClientRect().top, y = r.top + r.height / 2 - top;
+    return { idx, was: model.paragraphs, text: flowString(p), at, y, fix: y, pt: stretchPt || ptPx, deep: y + top - p.getBoundingClientRect().top, tall: p.offsetHeight, from: scroller.scrollTop };
   }
   /** Repère sur un point du DOM (début d'un passage, curseur). */
   function markNode(node: Node, offset: number): Place | null {
@@ -1520,7 +1523,8 @@
     const on = { para: (el: HTMLElement) => { out.push(el); }, row: (tr: HTMLElement) => { out.push(tr); } };
     if (!model?.page) for (const c of chunks) eachBlock(c, on);
     else {
-      const from = chunkFrom((y - paper.getBoundingClientRect().top) / kNow());
+      // Dans le blanc de la dernière feuille, la fin du texte.
+      const from = Math.min(chunkFrom((y - paper.getBoundingClientRect().top) / kNow()), chunks.length - 1);
       for (let i = from, n = 0; i < chunks.length && n < 2; i++) if (!chunks[i].off) { eachBlock(chunks[i], on); n++; }
     }
     return out.filter((x) => x.offsetHeight > 0);
@@ -1554,7 +1558,8 @@
       }
       return markAt(el, at + i);
     }
-    return markAt(el, 0);
+    // Le blanc qui suit un paragraphe est à lui : toutes ses lignes sont au-dessus.
+    return at && blocks[lo + 1] ? markLine(blocks[lo].getBoundingClientRect().bottom) : markAt(el, at);
   }
   /** Rang, dans `now`, du paragraphe qui était au rang `from` de `was` : même
    *  paraId (Word en donne un à chacun, d'autres logiciels non), sinon sa
@@ -1636,18 +1641,32 @@
     const w = s && s.rangeCount && s.focusNode ? markNode(s.focusNode, s.focusOffset) : null;
     return w && w.y >= 0 && w.y <= scroller.clientHeight ? w : null;
   }
-  /** Ce qu'on regarde : la ligne du curseur si elle est à l'écran, sinon celle
-   *  du milieu de la vue ; tout en haut du document, le haut de la page. */
+  /** La ligne qui précède celle du repère `w`, si elle est dessinée. */
+  function lineAbove(w: Place): Place | null {
+    let idx = w.idx!, at = w.at - 1;
+    while (at < 0) {
+      const p = paraNode(--idx);
+      if (!awake(p)) return null;
+      if (p!.offsetHeight) at = flowString(p!).length;
+    }
+    return markAt(paraNode(idx)!, at);
+  }
+  /** Ce qu'on regarde : la ligne du curseur si elle est à l'écran, sinon la
+   *  plus proche du milieu de la vue ; tout en haut du document, le haut de la page. */
   function gaze(): Place | null {
     const w = markCaret();
     if (w) return w;
     const top = scroller.getBoundingClientRect().top;
-    if (paper.getBoundingClientRect().top - top >= paper.offsetTop - 0.5) return { idx: null, was: [], text: "", at: 0, y: 0, fix: 0, pt: ptPx, from: scroller.scrollTop };
+    if (paper.getBoundingClientRect().top - top >= paper.offsetTop - 0.5) return { idx: null, was: [], text: "", at: 0, y: 0, fix: 0, pt: ptPx, deep: 0, tall: 0, from: scroller.scrollTop };
     const mid = scroller.clientHeight / 2;
     const near = (x: Place | null) => !!x && Math.abs(x.y - mid) <= 48;
     let on = kept && Math.abs(scroller.scrollTop - kept.top) < 1 ? remark(kept.on) : null;
     if (on) exact(on, kept!.on);
     if (!near(on)) on = markLine(top + mid);
+    // Entre deux feuilles, la ligne du dessus peut être la plus proche : le blanc
+    // se déplace avec la coupe, et tenir l'autre la faisait partir de sa hauteur.
+    const up = on && !near(on) ? lineAbove(on) : null;
+    if (up && mid - up.y < on!.y - mid) on = up;
     if (on && !near(on)) on.fix = mid;
     return on;
   }
@@ -1661,6 +1680,11 @@
   }
   /** Hauteur que doit avoir le repère `w` à l'échelle `pt`. */
   const dueY = (w: Place, pt: number) => w.fix + (w.y - w.fix) * (pt / w.pt);
+  /** De combien le repère `w`, relevé en `now`, s'est écarté. Une retouche fait
+   *  passer un caractère à la ligne voisine, ou à l'autre feuille : si son paragraphe
+   *  garde sa hauteur, rien n'a bougé autour, et c'est le paragraphe qu'on tient. */
+  const offBy = (w: Place, now: Place) => now.y - dueY(w, ptPx)
+    - (now.was !== w.was && now.pt === w.pt && now.tall === w.tall ? now.deep - w.deep : 0);
   /** `now`, le repère `w` relevé à nouveau : à un pixel près de sa hauteur,
    *  c'est la même. WebKit ne défile que par pixels entiers, et l'écart d'un
    *  pas s'ajoutait au suivant (5 px perdus en dix pas de zoom). */
@@ -1697,7 +1721,7 @@
     if (!w || w.idx === null || !onScreen()) return;
     const now = remark(w);
     if (!now) return;
-    const dy = now.y - dueY(w, ptPx);
+    const dy = offBy(w, now);
     if (w === aim) { glide(dy); return; }
     if (Math.abs(dy) >= 0.5) nudge(dy);
     if (w.left !== undefined) {
@@ -2452,8 +2476,7 @@
     if (!w || w.idx === null || w === aim) return false;
     const now = remark(w);
     if (!now) return false;
-    const was = scroller.scrollTop;
-    const dy = now.y - dueY(w, ptPx);
+    const was = scroller.scrollTop, dy = offBy(w, now);
     if (Math.abs(dy) < 0.5) return false;
     nudge(dy);
     return Math.abs(scroller.scrollTop - was) >= 0.5;
@@ -4763,7 +4786,7 @@
     <span class="vs far2"></span>
     <button class="ib far2" id="btnComment" aria-label="Commenter" data-tooltip="Commenter la sélection (⌥⌘A)">${ic("msgPlus")}</button>
     <button class="track far5 on" id="btnTrack" aria-label="Suivi" aria-pressed="true" data-tooltip="Suivi des modifications (⇧⌘E) : chaque retouche reste visible dans Word"><span class="sw"><i></i></span><span class="far1">Suivi</span></button>
-    <button class="ib far2" id="btnVer" aria-label="Versions" aria-pressed="false" data-tooltip="Versions du document">${ic("hist")}</button>
+    <button class="ib far3" id="btnVer" aria-label="Versions" aria-pressed="false" data-tooltip="Versions du document">${ic("hist")}</button>
     <button class="ib lanebtn" id="btnLane" aria-label="Marge de révision" aria-pressed="false" data-tooltip="Afficher la marge (⇧⌘M)">${ic("marge")}<span class="n" id="laneN"></span></button>
   </div><div class="bar bar2">
     <button class="dd w-style" id="ddStyle" aria-haspopup="menu" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
@@ -5424,7 +5447,7 @@
         { label: "Rechercher", icon: ic("search", 14), key: "⌘F", run: () => openFind() },
         { label: "Commenter la sélection", icon: ic("msgPlus", 14), key: "⌥⌘A", disabled, run: () => askComment() },
         ...(gone("btnTrack") ? [{ label: "Suivi des modifications", icon: ic("pen", 14), key: "⇧⌘E", on: tracked, run: () => $("btnTrack").click() }] : []),
-        { label: "Versions", icon: ic("hist", 14), on: verOn, run: () => verBtn.click() },
+        ...(gone("btnVer") ? [{ label: "Versions", icon: ic("hist", 14), on: verOn, run: () => verBtn.click() }] : []),
       ] : [],
       [
         ...(gone("ddFont") ? [{ label: "Police", icon: ic("face", 14), disabled, sub: fontItems }] : []),

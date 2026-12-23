@@ -105,7 +105,9 @@ body.ver-under .ver{top:auto;left:0;width:auto;height:var(--ver-h);box-shadow:in
 /* Elle prend la place des deux rangées d'outils d'un coup, avec la page : même
    hauteur, rien ne saute. En haut, la version ; en bas, comment la lire. */
 body.ver-past #fmtbar,body:not(.ver-past) .ver-bar,.ver-bar[hidden]{display:none}
-.ver-bar{flex-shrink:0;container-type:inline-size;background:var(--surface-header,transparent)}
+/* WebKit mesure d'abord à vide ce qui porte `container-type` : sans hauteur, la vue
+   grandissait un instant, et tout au bout du document la page glissait de 80 px. */
+.ver-bar{flex-shrink:0;min-height:calc(var(--surface-header-height,44px) + 36px);container-type:inline-size;background:var(--surface-header,transparent)}
 .ver-bar h1{flex:0 1 auto;min-width:64px;margin:0 0 0 4px;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:600;line-height:28px;letter-spacing:-0.01em;color:var(--text-primary);font-variant-numeric:tabular-nums}
 .ver-bar .qui{display:inline-flex;align-items:center;gap:8px;flex:0 1000 auto;min-width:0;margin-left:12px;font-size:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
 .ver-bar .qui i{flex:none;width:7px;height:7px;border-radius:999px;background:var(--who,var(--text-muted))}

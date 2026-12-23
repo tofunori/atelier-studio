@@ -437,8 +437,8 @@ test('docx: au clavier, on va de la page à la liste et on revient au même endr
 test('docx: dans l\'app, le volet s\'élargit pour la liste sans déplacer la page ; sinon la liste passe dessous', async ({page, project}) => {
   const {doc, edited} = await story(page, project);
   await page.setViewportSize({width: 1600, height: 900});
-  // L'hôte élargit le volet comme l'app, en 200 ms, sans dépasser `max`.
-  await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:760px;height:880px"></iframe><script>{
+  // Le volet à côté du chat, où l'horloge se voit encore. L'hôte l'élargit comme l'app, en 200 ms, sans dépasser `max`.
+  await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:600px;height:880px"></iframe><script>{
     window.max = 1600;
     window.asks = [];
     const f = document.getElementById('f');
@@ -458,7 +458,7 @@ test('docx: dans l\'app, le volet s\'élargit pour la liste sans déplacer la pa
       else { const to = back; back = null; go(to, () => say(true)); }
     });
   }</script></body>`);
-  await page.evaluate(() => { (window as unknown as {max: number}).max = 760; });
+  await page.evaluate(() => { (window as unknown as {max: number}).max = 600; });
   await page.locator('#f').evaluate((f: HTMLIFrameElement, url) => { f.src = url; }, `${doc.url}&panel=host`);
   const view = page.frameLocator('#f'), frame = (await (await page.locator('#f').elementHandle())!.contentFrame())!;
   await expect(view.locator('#sheets .sheet').first()).toBeAttached();
@@ -467,7 +467,7 @@ test('docx: dans l\'app, le volet s\'élargit pour la liste sans déplacer la pa
   await bring(frame, edited[0], 40);
   const asks = () => page.evaluate(() => (window as unknown as {asks: string[]}).asks.splice(0).join());
   const wide = () => page.locator('#f').evaluate((f) => (f as HTMLElement).offsetWidth);
-  const m = await mark(frame, [], edited[0]);
+  let m = await mark(frame, [], edited[0]);
   await asks();
 
   // Pas de place : la liste passe sous la page, qui garde la sienne et ne se laisse pas couvrir.
@@ -484,8 +484,12 @@ test('docx: dans l\'app, le volet s\'élargit pour la liste sans déplacer la pa
   await expect(view.locator('#ver')).toBeHidden();
   expect(await asks()).toBe('');
 
-  // De la place : le volet s'élargit, la page ne bouge pas, puis il la rend.
+  // De la place, et une page déjà à une taille lisible (75 %) : le volet s'élargit, la page ne bouge pas, puis il la rend.
   await page.evaluate(() => { (window as unknown as {max: number}).max = 1600; });
+  await page.locator('#f').evaluate((f) => { (f as HTMLElement).style.width = '760px'; });
+  await calm(frame);
+  await bring(frame, edited[0], 40);
+  m = await mark(frame, [], edited[0]);
   expect(await drift(frame, m, () => openList(view)), m.text).toBeLessThan(STILL);
   expect(await asks()).toBe('widen');
   await expect(view.locator('body')).not.toHaveClass(/ver-under|ver-wait/);
@@ -494,6 +498,57 @@ test('docx: dans l\'app, le volet s\'élargit pour la liste sans déplacer la pa
   expect(await drift(frame, m, async () => { await view.locator('#btnVer').click(); await expect.poll(wide).toBe(760); }), m.text).toBeLessThan(STILL);
   expect(await asks()).toBe('restore');
   await expect(view.locator('#ver')).toBeHidden();
+});
+
+test('docx: un mot changé qui n\'allonge pas son paragraphe ne déplace rien autour, à toute hauteur et jusqu\'au bout du document', async ({page, project}) => {
+  const {doc, edited} = await story(page, project);
+  await open(page, doc);
+  await openList(page);
+  const tall = () => page.evaluate((ids) => ids.map((i) => document.querySelector<HTMLElement>(`#paper .d-p[data-idx="${i}"]`)!.offsetHeight), edited);
+  const now = await tall();
+  await look(page, FIRST);
+  const then = await tall();
+  await bar(page, 'back').click();
+  await calm(page);
+  const same = edited.filter((_, k) => now[k] === then[k] && now[k] > 100).slice(0, 2);
+  expect(same.length, 'des paragraphes retouchés de même hauteur').toBeGreaterThan(0);
+  for (const idx of same) {
+    const lines = await page.evaluate((i) => {
+      const r = document.createRange();
+      r.selectNodeContents(document.querySelector(`#paper .d-p[data-idx="${i}"]`)!);
+      return new Set(Array.from(r.getClientRects(), (q) => Math.round(q.bottom))).size;
+    }, idx);
+    for (let k = 0; k < lines; k++) {
+      // La ligne `k` au milieu de la vue, et une lettre du paragraphe d'avant, que personne n'a retouché.
+      await page.evaluate(([i, at, n]) => {
+        const s = document.getElementById('scroll')!, v = s.getBoundingClientRect();
+        const b = document.querySelector(`#paper .d-p[data-idx="${i}"]`)!.getBoundingClientRect();
+        s.scrollTop += b.top + (b.height * (at + 0.5)) / n - v.top - v.height / 2;
+      }, [idx, k, lines] as const);
+      await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+      const m = await mark(page, [], idx - 1);
+      await look(page, FIRST);
+      expect(await away(page, m), `§${idx}, ligne ${k + 1} sur ${lines}, une version : ${m.text}`).toBeLessThan(STILL);
+      await bar(page, 'back').click();
+      await expect(page.locator('body')).not.toHaveClass(past);
+      expect(await away(page, m), `§${idx}, ligne ${k + 1} sur ${lines}, au retour : ${m.text}`).toBeLessThan(STILL);
+    }
+  }
+  // Tout au bout, le milieu de la vue tombe dans le blanc de la dernière feuille : la fin du texte se tient aussi.
+  for (const up of [0, 60, 200]) {
+    const end = await page.evaluate((y) => {
+      const s = document.getElementById('scroll')!;
+      s.scrollTop = s.scrollHeight - s.clientHeight - y;
+      return Number(Array.from(document.querySelectorAll<HTMLElement>('#paper .d-p')).pop()!.dataset.idx);
+    }, up);
+    await calm(page);
+    const m = await mark(page, [], end);
+    await look(page, FIRST);
+    expect(await away(page, m), `à ${up} px du bout, une version : ${m.text}`).toBeLessThan(STILL);
+    await bar(page, 'back').click();
+    await expect(page.locator('body')).not.toHaveClass(past);
+    expect(await away(page, m), `à ${up} px du bout, au retour : ${m.text}`).toBeLessThan(STILL);
+  }
 });
 
 test('docx: dans un long manuscrit, une version et le document gardent à sa place la figure qu\'on regarde', async ({page, project}) => {
