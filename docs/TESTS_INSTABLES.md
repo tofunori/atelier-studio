@@ -300,6 +300,31 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   Chromium avec une horloge qui épuise les 20 ms : 12 échecs sur 12 avant, la
   même erreur, et 12 réussites sur 12 après.
 
+### `rust/crates/atelier-providers` — essais qui lancent un faux programme (`repli_run_un_tour_long_qui_parle_n_est_pas_coupe`)
+
+- **Vu** : run 51350018315 (PR #303, job `linux`), le 2026-12-23.
+- **Symptôme** : `spawn opencode: Text file busy (os error 26)`.
+- **Cause** : l'essai. Il écrivait lui-même le script qu'il lance. Si un essai
+  voisin lance un processus à cet instant, ce processus garde le fichier ouvert
+  en écriture jusqu'à son `exec`, et Linux refuse d'exécuter le script.
+- **Statut** : corrigé le 2026-12-23 dans cette caisse. `faux_programme::ecrire`
+  fait écrire le script par un `sh` déjà terminé. Un essai neuf en lance 320 sur
+  8 fils : il échoue avec l'ancienne écriture (6 fils sur 8), et passe 3 fois
+  sur 3 avec la nouvelle. D'autres caisses écrivent encore leurs faux programmes
+  à l'ancienne ; aucune n'a échoué ainsi à ce jour.
+
+### `gallery/tests/e2e/docx_solidite.spec.ts` — « annuler ramène à l'écran le passage que l'annulation change »
+
+- **Vu** : machine Linux des agents, Chromium, le 2026-12-23 ; jamais signalé en
+  CI. Une fois sur 137 essais, puis 0 sur 100 en le rejouant.
+- **Symptôme** : le passage tapé est encore à l'écran après le défilement.
+- **Cause** : l'essai. Après une frappe, la page ramène le curseur à l'écran à
+  l'image suivante ; l'essai défilait parfois avant elle. Rien à corriger dans
+  la page.
+- **Statut** : corrigé le 2026-12-23. L'essai attend cette image. Preuve,
+  Chromium avec des images retardées de 400 ms : 10 échecs sur 12 avant, 12
+  réussites sur 12 après.
+
 ### `gallery/tests/e2e/docx_studio.spec.ts` — « au zoom, seule la page change de taille, la marge de revue reste en place » (projet `webkit-docx`)
 
 - **Vu** : run 51357163242 (PR #305, 2026-12-23).

@@ -20,6 +20,8 @@ mod codex_rpc;
 mod codex_apps;
 mod codex_supervision;
 mod fake;
+#[cfg(test)]
+mod faux_programme;
 mod grok;
 mod grok_parse;
 mod images;
