@@ -1,13 +1,14 @@
 // Bibliothèque : tout ce que la surface dit. Les textes vivent ICI, dans son
 // chunk paresseux, et non dans i18n.ts : l'entrée JS est pleine.
 import { formatNumber } from "../../lib/formatNumber";
+import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
 import type { SortBy } from "./types";
 
 const fr = (n: number) => formatNumber(n, "fr");
 const en = (n: number) => formatNumber(n, "en");
 
-const FR = {
+const FR = french({
   title: "Bibliothèque",
   tabs: "Bibliothèque et articles ouverts",
   closeTab: (title: string) => `Fermer ${title}`,
@@ -88,7 +89,7 @@ const FR = {
   zoteroOff: "Zotero doit être ouvert pour ajouter des PDF.",
   zoteroTimeout: "Zotero met trop de temps à répondre : vérifie la bibliothèque avant de réessayer.",
   addFailed: (n: number) => (n < 2 ? "1 PDF n’a pas pu être ajouté" : `${n} PDF n’ont pas pu être ajoutés`),
-};
+});
 
 const EN: typeof FR = {
   title: "Library",
@@ -164,9 +165,5 @@ const EN: typeof FR = {
   zoteroTimeout: "Zotero is taking too long to respond: check the library before retrying.",
   addFailed: (n) => (n === 1 ? "1 PDF could not be added" : `${n} PDFs could not be added`),
 };
-
-/** Un titre français garde ses signes avec leur mot : jamais « : » en tête de ligne. */
-export const unbroken = (title: string) =>
-  title.replace(/ (?=[:;?!»])/g, "\u00a0").replace(/« /g, "«\u00a0");
 
 export const strings = () => (getResolvedLanguage() === "en" ? EN : FR);

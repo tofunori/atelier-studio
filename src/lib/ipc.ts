@@ -41,7 +41,7 @@ export type AtelierAddToChatMessage = {
 
 /** Bouton « Joindre le PDF au chat » du lecteur PDF : `rel` est le chemin du
  *  lecteur (`zotero/<clé>/<fichier>` ou relatif au projet) ; l'app résout. */
-/** Panneau Recette de la galerie : « Ouvrir la conversation » du tour qui a
+/** Panneau Recette de la galerie : « Ouvrir le chat » du tour qui a
  *  produit la figure. L'app ignore un fil inconnu. */
 export type AtelierOpenThreadMessage = {
   type: "atelier-open-thread";

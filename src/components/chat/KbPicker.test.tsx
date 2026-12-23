@@ -125,7 +125,7 @@ describe("KbPickerPanel — layout surface (plan 050)", () => {
     renderUi(
       <KbPickerPanel {...panelProps({ layout: "surface", threadTitle: "" })} />,
     );
-    expect(screen.getByText(/Rien n’est attaché à cette conversation/)).toBeTruthy();
+    expect(screen.getByText(/Rien n’est attaché à ce chat/)).toBeTruthy();
     expect(screen.getAllByText("Bibliothèque Ragdoc")).toHaveLength(1);
   });
 

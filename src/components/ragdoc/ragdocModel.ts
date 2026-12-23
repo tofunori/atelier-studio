@@ -3,6 +3,7 @@
 // Connaissances : l'entrée JS est pleine.
 import { fileName, stageLabel, type ArticleJob, type ArticleMetaPayload } from "../../lib/articleImports";
 import { formatNumber } from "../../lib/formatNumber";
+import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
 import type { ZoteroPDF } from "../../lib/ragdocWorkspace";
 import type { RunTone } from "../compute/RunMark";
@@ -13,7 +14,7 @@ export type Converter = "mistral" | "mineru";
 const fr = (n: number) => formatNumber(n, "fr");
 const en = (n: number) => formatNumber(n, "en");
 
-const FR = {
+const FR = french({
   workspace: "Espace Ragdoc",
   sections: "Étapes de Ragdoc",
   import: "Importer",
@@ -153,7 +154,7 @@ const FR = {
   checkZotero: "Vérifier maintenant",
   checkingZotero: "Lecture de Zotero…",
   lastCheck: (time: string) => `Dernière vérification à ${time}`,
-};
+});
 
 const EN: typeof FR = {
   workspace: "Ragdoc workspace",

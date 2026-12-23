@@ -2,6 +2,7 @@
 // `projectHistory` (rust/crates/atelier-runtime/src/project_history.rs),
 // regroupement par jour, libellés. Les textes vivent ICI, dans le chunk
 // paresseux de la surface, et non dans i18n.ts : l'entrée JS est pleine.
+import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
 import { dateLocale } from "../../lib/dateText";
 
@@ -48,7 +49,7 @@ export type HistoryFilter = "all" | "versions" | "agent" | "me" | "commits";
 
 export type HistoryText = { state: "text"; text: string } | { state: "missing" | "binary" | "large" };
 
-const FR = {
+const FR = french({
   title: "Historique",
   all: "Tout",
   versions: "Versions",
@@ -58,10 +59,10 @@ const FR = {
   filters: "Filtrer l’historique",
   allFiles: "Tous les fichiers",
   compare: "Comparer",
-  timeline: "Revenir au fil",
+  timeline: "Revenir à l’historique",
   saveVersion: "Enregistrer une version",
   versionName: "Nom de la version",
-  versionPlaceholder: "Envoyé à Christophe",
+  versionPlaceholder: "Envoyée à la revue",
   versionHelp: "Garde l’état de tout le projet tel qu’il est maintenant.",
   save: "Enregistrer",
   cancel: "Annuler",
@@ -71,7 +72,7 @@ const FR = {
   yourChanges: "Tes modifications",
   saves: (n: number) => `${n} sauvegarde${n > 1 ? "s" : ""}`,
   range: (a: string, b: string) => (a === b ? a : `${a} à ${b}`),
-  conversation: (title: string) => `conversation « ${title} »`,
+  conversation: (title: string) => `chat « ${title} »`,
   commit: "Commit",
   version: "Version",
   filesSincePrevious: (n: number) => `${n} fichier${n > 1 ? "s" : ""} depuis la précédente`,
@@ -81,7 +82,7 @@ const FR = {
   undoRestore: "Annuler cette restauration",
   compareNow: "Comparer avec maintenant",
   thisChange: "Voir ce changement",
-  openConversation: "Ouvrir la conversation",
+  openConversation: "Ouvrir le chat",
   openFile: "Ouvrir le fichier",
   moreFiles: (n: number) => `${n} autre${n > 1 ? "s" : ""} fichier${n > 1 ? "s" : ""}`,
   fileList: "Revenir aux fichiers",
@@ -110,7 +111,7 @@ const FR = {
   compareEmpty: "Aucune différence entre ces deux moments.",
   between: (n: number) => `${n} fichier${n > 1 ? "s" : ""} changé${n > 1 ? "s" : ""}`,
   agentLabel: "Agent",
-};
+});
 
 type Strings = typeof FR;
 
@@ -128,7 +129,7 @@ const EN: Strings = {
   timeline: "Back to timeline",
   saveVersion: "Save version",
   versionName: "Version name",
-  versionPlaceholder: "Sent to supervisor",
+  versionPlaceholder: "Sent to the journal",
   versionHelp: "Keeps the whole project as it is now.",
   save: "Save",
   cancel: "Cancel",
@@ -138,7 +139,7 @@ const EN: Strings = {
   yourChanges: "Your changes",
   saves: (n: number) => `${n} save${n > 1 ? "s" : ""}`,
   range: (a: string, b: string) => (a === b ? a : `${a} to ${b}`),
-  conversation: (title: string) => `conversation “${title}”`,
+  conversation: (title: string) => `chat “${title}”`,
   commit: "Commit",
   version: "Version",
   filesSincePrevious: (n: number) => `${n} file${n > 1 ? "s" : ""} since the previous one`,
@@ -148,7 +149,7 @@ const EN: Strings = {
   undoRestore: "Undo this restore",
   compareNow: "Compare with now",
   thisChange: "Show this change",
-  openConversation: "Open conversation",
+  openConversation: "Open chat",
   openFile: "Open file",
   moreFiles: (n: number) => `${n} more file${n > 1 ? "s" : ""}`,
   fileList: "Back to files",

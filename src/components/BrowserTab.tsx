@@ -16,6 +16,7 @@ import {
 } from "../lib/browserModel";
 import { chatButtonState } from "../lib/browserSelectionAffordance";
 import { startSelectionPoll } from "../lib/browserSelectionPoll";
+import { french } from "../lib/frenchSpaces";
 import { getResolvedLanguage } from "../lib/i18n";
 import { publishSurfaceLiveContext } from "../lib/liveContext";
 import { watchCover } from "../lib/pageCover";
@@ -28,7 +29,7 @@ import { SurfaceBar } from "./ui/SurfaceBar";
 import { TabStrip } from "./ui/SurfaceTabs";
 import "./BrowserTab.css";
 
-const FR = {
+const FR = french({
   tabs: "Onglets du navigateur",
   newTab: "Nouvel onglet",
   close: (name: string) => `Fermer ${name}`,
@@ -50,7 +51,7 @@ const FR = {
   imported: (n: number, engine: string) =>
     `${n === 1 ? "1 favori importé" : `${n} favoris importés`} · recherche avec ${engine}`,
   importFailed: "Les favoris de Vivaldi n’ont pas pu être importés",
-};
+});
 const EN: typeof FR = {
   tabs: "Browser tabs",
   newTab: "New tab",

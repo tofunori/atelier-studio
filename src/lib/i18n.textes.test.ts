@@ -2,7 +2,11 @@
 // mécanisme, et l'app parle partout de la même voix.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import source from "./i18n.ts?raw";
-import { getLanguageSetting, machineText, setLanguage, t } from "./i18n";
+import { french as spaced } from "./frenchSpaces";
+import { getLanguageSetting, machineText, setLanguage, t, type I18nKey } from "./i18n";
+
+// Les autres essais lisent des espaces ordinaires (src/test/setup.ts).
+vi.unmock("./frenchSpaces");
 
 const [french, english] = source.split("\nconst en");
 const texts = (block: string) => [...block.matchAll(/^ {2}"([^"]+)":\s*("(?:[^"\\]|\\.)*")/gm)]
@@ -36,6 +40,23 @@ describe("textes de l'app", () => {
       .filter((key) => !/\b(chez|assez|nez)\b/i.test(FR.find((entry) => entry.key === key)!.text))).toEqual([]);
     expect(slips(FR, /—|\p{L}'\p{L}/u, /^app\.mock-/)).toEqual([]);
     expect(slips(EN, /—|\p{L}'\p{L}/u, /^app\.mock-/)).toEqual([]);
+  });
+
+  it("ne laisse jamais « : », « ? » ni un guillemet seul à la ligne suivante", () => {
+    const loose = / [:;?!»%]|« /;
+    expect(FR.filter(({ key }) => loose.test(t(key as I18nKey))).map(({ key }) => key)).toEqual([]);
+    expect(t("sidebar.delete-many-confirm", { count: 3 })).toBe("Supprimer 3 chats\u00a0?");
+    setLanguage("en");
+    expect(t("sidebar.delete-many-confirm", { count: 3 })).toBe("Delete 3 chats?");
+  });
+
+  it("les surfaces qui gardent leurs textes à part suivent la même règle", () => {
+    const sources = import.meta.glob("../components/**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    const own = Object.entries(sources).filter(([, code]) => /^const FR = /m.test(code));
+    expect(own.length).toBeGreaterThan(8);
+    expect(own.filter(([, code]) => !/^const FR = french\(\{$/m.test(code)).map(([path]) => path)).toEqual([]);
+    const sample = spaced({ a: "Rien ?", b: (n: number) => `« ${n} » : fin`, c: { d: ["50 %"] }, e: 3 });
+    expect([sample.a, sample.b(2), sample.c.d[0], sample.e]).toEqual(["Rien\u00a0?", "«\u00a02\u00a0»\u00a0: fin", "50\u00a0%", 3]);
   });
 
   it("dit la machine et le raccourci de chacun", () => {

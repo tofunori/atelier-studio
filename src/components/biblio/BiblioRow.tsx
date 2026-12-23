@@ -2,12 +2,13 @@
 // rangée ; devant elle, trois places fixes qui ne montrent au repos que ce qui
 // est vrai (lu, favori, un PDF). Le reste vient sous le pointeur.
 import { CheckIcon, FileTextIcon } from "lucide-react";
+import { frenchSpaces } from "../../lib/frenchSpaces";
 import { t } from "../../lib/i18n";
 import { StarIcon } from "../icons";
 import { ContextMenuTrigger } from "../shadcn/context-menu";
 import { IconButton } from "../ui/IconButton";
 import { RowButton } from "../ui/RowButton";
-import { strings, unbroken } from "./biblioModel";
+import { strings } from "./biblioModel";
 import { BiblioRowMenu, type BiblioRowMenuActions } from "./BiblioRowMenu";
 import type { ZoteroItem } from "./types";
 
@@ -49,7 +50,7 @@ export function BiblioRow({ item, selected, position, total, read, actions, onSe
           onClick={() => onSelect(item)}
           onDoubleClick={() => actions.openPdf(item)}
         >
-          <span className="biblio-title">{unbroken(item.title)}</span>
+          <span className="biblio-title">{frenchSpaces(item.title)}</span>
           <span className="biblio-by">{byline(item)}</span>
         </RowButton>
         <span className="biblio-row-side">

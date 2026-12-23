@@ -263,7 +263,7 @@ describe("KernelSurface : preuves et suivi", () => {
     expect(screen.getByText("Repris de « Albédo 2024 »")).toBeTruthy();
     expect(screen.getByText("reprise de [1]").getAttribute("title")).toBe("reprise de « Albédo 2024 », [1]");
     // Une fois des cellules là, la liste se rouvre depuis la cellule libre.
-    fireEvent.click(screen.getByText("Reprendre un fil"));
+    fireEvent.click(screen.getByText("Reprendre un chat"));
     expect(screen.getByText("Reprendre là où tu en étais")).toBeTruthy();
   });
 

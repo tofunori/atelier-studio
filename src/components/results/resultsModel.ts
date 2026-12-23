@@ -4,6 +4,7 @@
 // message « Reproduire ». Les textes vivent ICI, dans le chunk paresseux de la
 // surface, et non dans i18n.ts : l'entrée JS est pleine.
 import { formatFileSize } from "../../lib/fileSize";
+import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
 import { dateLocale } from "../../lib/dateText";
 
@@ -83,7 +84,7 @@ export type ResultDetail = ResultSummary & {
   usedBy: ResultBrief[];
 };
 
-const FR = {
+const FR = french({
   title: "Résultats",
   count: (n: number) => `${n} résultat${n > 1 ? "s" : ""}`,
   staleCount: (n: number) => `${n} périmé${n > 1 ? "s" : ""}`,
@@ -134,7 +135,7 @@ const FR = {
   revealFailed: (error: string) => `Impossible d’afficher le fichier : ${error}`,
   more: "Autres actions",
   openScript: "Ouvrir le script",
-  openConversation: "Ouvrir la conversation",
+  openConversation: "Ouvrir le chat",
   copyPath: "Copier le chemin",
   pathCopied: "Chemin copié.",
   recipe: "Recette",
@@ -163,7 +164,7 @@ const FR = {
   binary: "Fichier binaire : pas de diff texte.",
   large: "Fichier trop volumineux pour le diff.",
   pruned: "Cet état n’est plus disponible dans le dépôt.",
-};
+});
 
 type Strings = typeof FR;
 
@@ -218,7 +219,7 @@ const EN: Strings = {
   revealFailed: (error) => `Could not show the file: ${error}`,
   more: "More actions",
   openScript: "Open script",
-  openConversation: "Open conversation",
+  openConversation: "Open chat",
   copyPath: "Copy path",
   pathCopied: "Path copied.",
   recipe: "Recipe",

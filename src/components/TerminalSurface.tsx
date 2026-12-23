@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Columns2Icon, PlusIcon, Rows2Icon } from "lucide-react";
 import { isDiscussionContext } from "../lib/discussions";
+import { french } from "../lib/frenchSpaces";
 import { getResolvedLanguage } from "../lib/i18n";
 import { terminalShortcutLabel, type TerminalShortcut } from "../lib/terminalShortcuts";
 import { wsSend } from "../lib/wsBus";
@@ -12,14 +13,14 @@ import { BarGap, SurfaceBar } from "./ui/SurfaceBar";
 import { SurfaceTabs } from "./ui/SurfaceTabs";
 import "./TerminalSurface.css";
 
-const FR = {
+const FR = french({
   terminals: "Terminaux",
   name: (n: number) => `Terminal ${n}`,
   close: (name: string) => `Fermer ${name}`,
   add: "Nouveau terminal",
   cols: "Côte à côte",
   rows: "L’un sous l’autre",
-};
+});
 const EN: typeof FR = {
   terminals: "Terminals",
   name: (n) => `Terminal ${n}`,

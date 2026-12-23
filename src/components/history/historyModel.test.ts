@@ -50,7 +50,7 @@ describe("historique du projet : modèle", () => {
   it("dit qui a fait quoi, en clair", () => {
     expect(entryTitle(entries[1])).toBe("Tes modifications");
     expect(entryTitle(entries[4])).toBe("Restauration de methods.tex");
-    expect(entryMeta(entries[0])).toBe("Codex · conversation « Relire la discussion » · results.tex");
+    expect(entryMeta(entries[0])).toBe("Codex · chat « Relire la discussion » · results.tex");
     expect(entryMeta(entries[1])).toMatch(/^results\.tex, references\.bib · 9 sauvegardes, 13 h 50 à 14 h 20$/);
     expect(entryMeta(entries[2])).toBe("Version · 4 fichiers depuis la précédente");
     expect(entryMeta(entries[3])).toBe("Commit a3f91c2 · 1 fichier");

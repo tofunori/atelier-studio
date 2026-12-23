@@ -1,8 +1,9 @@
 // Les textes de la surface Documents : chargés avec elle, pas à l'ouverture de
 // l'app.
+import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
 
-const FR = {
+const FR = french({
   documents: "Documents",
   plan: "Plan",
   comments: "Commentaires",
@@ -32,7 +33,7 @@ const FR = {
   cancel: "Annuler",
   confirm: "Créer",
   failed: (error: string) => `Création impossible : ${error}`,
-};
+});
 
 const EN: typeof FR = {
   documents: "Documents",

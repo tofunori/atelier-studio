@@ -110,7 +110,7 @@ describe("KbSurface", () => {
     // le rail : les vues et les dossiers, visibles sans ouvrir de menu
     const rail = within(screen.getByRole("navigation", { name: "Vues et dossiers" }));
     expect(rail.getByText("Toutes les sources")).toBeTruthy();
-    expect(rail.getByText("Jointes au fil")).toBeTruthy();
+    expect(rail.getByText("Jointes au chat")).toBeTruthy();
     expect(rail.getByText("Dossiers")).toBeTruthy();
   });
 
@@ -226,7 +226,7 @@ describe("KbSurface", () => {
     const onToggle = vi.fn();
     renderUi(<KbSurface {...props({ attached: ["bbbb2222"], onToggle })} />);
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Joindre au fil" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Joindre au chat" })[0]);
     expect(onToggle).toHaveBeenCalledWith("aaaa1111");
 
     // la rangée ouvre le lecteur, sans rien attacher de plus
@@ -235,7 +235,7 @@ describe("KbSurface", () => {
     expect(onToggle).not.toHaveBeenCalled();
     fireEvent.click(screen.getByLabelText("Retour à la base"));
 
-    fireEvent.click(screen.getByText("Jointes au fil"));
+    fireEvent.click(screen.getByText("Jointes au chat"));
     expect(screen.getByText("Albedo feedbacks review")).toBeTruthy();
     expect(screen.queryByText("Cuffey & Paterson ch. 5")).toBeNull();
   });

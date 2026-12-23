@@ -2380,7 +2380,7 @@ function provRenderRich(){
     +(pkgs?'<span class="pvSub pvWrap">'+esc(pkgs)+'</span>':'')+'</div>';
   if(e.prompt) h+='<div class="pvRow"><span class="pvL">Contexte</span><div class="pvQuote">'+esc(e.prompt)+'</div></div>';
   if(e.threadId) h+='<div class="pvRow"><span class="pvL">Conversation</span>'
-    +(EMB?'<button type="button" class="pvLink" data-pvthread="'+escA(e.threadId)+'">'+esc(e.threadTitle||'Ouvrir la conversation')+'</button>'
+    +(EMB?'<button type="button" class="pvLink" data-pvthread="'+escA(e.threadId)+'">'+esc(e.threadTitle||'Ouvrir le chat')+'</button>'
       :'<span class="pvV">'+esc(e.threadTitle||e.threadId)+'</span>')+'</div>';
   if(meta.length) h+='<div class="pvMeta">'+esc(meta.join(' · '))+'</div>';
   h+='<div class="pvAct"><button type="button" class="pvBtn on" data-pvact="repro" title="Prépare le message dans le chat, sans l’envoyer">Reproduire</button>'

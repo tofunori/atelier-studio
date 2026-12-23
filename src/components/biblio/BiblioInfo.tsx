@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckIcon, ChevronLeftIcon, FileTextIcon, PinIcon, QuoteIcon } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { frenchSpaces } from "../../lib/frenchSpaces";
 import { t } from "../../lib/i18n";
 import { doiUrl } from "../../lib/liveContext";
 import { CloseIcon, StarIcon } from "../icons";
@@ -10,7 +11,7 @@ import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { RowButton } from "../ui/RowButton";
 import { BarGap, SurfaceBar } from "../ui/SurfaceBar";
-import { strings, unbroken } from "./biblioModel";
+import { strings } from "./biblioModel";
 import type { ReadMark } from "./BiblioRow";
 import type { BiblioRowMenuActions } from "./BiblioRowMenu";
 import type { ZoteroItem } from "./types";
@@ -73,7 +74,7 @@ export function BiblioInfo({ item, open, read, pinned, actions, onClose }: {
         <IconButton className="biblio-info-close" label={s.closeInfo} title={s.closeInfo} onClick={onClose}><CloseIcon /></IconButton>
       </SurfaceBar>
       <div className="biblio-info-body" ref={body}>
-        <h2>{unbroken(item.title)}</h2>
+        <h2>{frenchSpaces(item.title)}</h2>
         <p>{item.creators || t("common.unknown-author")}</p>
         <p className="biblio-info-source">{[item.publication, item.year].filter(Boolean).join(" · ")}</p>
         {doi && (

@@ -3,6 +3,7 @@
 // première rangée dit ce que fera Entrée.
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { RefreshCwIcon } from "lucide-react";
+import { french } from "../lib/frenchSpaces";
 import { getResolvedLanguage } from "../lib/i18n";
 import { addressFrom, matchingLinks, readableAddress, siteOf, type BrowserLink } from "../lib/browserModel";
 import { Button, IconButton, RowButton } from "./ui";
@@ -11,7 +12,7 @@ export type LocalServer = { port: number; title: string | null };
 
 const SHORT = 8;
 
-const FR = {
+const FR = french({
   bookmarks: "Favoris",
   noBookmarks: "L’étoile de la barre d’adresse garde une page ici.",
   import: "Importer de Vivaldi",
@@ -24,7 +25,7 @@ const FR = {
   less: "Voir moins",
   open: (address: string) => `Ouvrir ${address}`,
   search: (query: string, engine: string) => `Chercher « ${query} » avec ${engine}`,
-};
+});
 const EN: typeof FR = {
   bookmarks: "Bookmarks",
   noBookmarks: "The star in the address bar keeps a page here.",

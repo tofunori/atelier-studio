@@ -2,6 +2,7 @@
 // ce qu'elle dit. Les textes vivent ICI, dans le chunk paresseux de la surface,
 // et non dans i18n.ts : l'entrée JS est pleine.
 import { formatNumber } from "../../lib/formatNumber";
+import { french } from "../../lib/frenchSpaces";
 import { getResolvedLanguage } from "../../lib/i18n";
 import type { KbSource } from "../../lib/kbSources";
 
@@ -13,7 +14,7 @@ export type KbView = "all" | "attached" | "archived" | `coll:${string}`;
 const fr = (n: number) => formatNumber(n, "fr");
 const en = (n: number) => formatNumber(n, "en");
 
-const FR = {
+const FR = french({
   // La barre
   tabs: "Base ou Ragdoc",
   base: "Base",
@@ -39,7 +40,7 @@ const FR = {
   // Le rail
   rail: "Vues et dossiers",
   all: "Toutes les sources",
-  attached: "Jointes au fil",
+  attached: "Jointes au chat",
   archived: "Archivées",
   folders: "Dossiers",
   foldersEmpty: "Aucun dossier. Crée-en un, puis glisse des sources dessus.",
@@ -49,8 +50,8 @@ const FR = {
   // Une rangée
   pick: "Sélectionner",
   pickOne: (title: string) => `Sélectionner : ${title}`,
-  attach: "Joindre au fil",
-  detach: "Retirer du fil",
+  attach: "Joindre au chat",
+  detach: "Retirer du chat",
   actions: "Actions",
   open: "Ouvrir",
   fullOn: "Joindre le texte intégral",
@@ -70,15 +71,15 @@ const FR = {
   emptyText: "Fichiers, dossiers, pages web et notes que tu veux donner à lire aux agents.",
   emptyFolder: "Dossier vide",
   emptyFolderText: "Glisse des sources dessus pour les y ranger.",
-  emptyAttached: "Rien de joint à ce fil",
-  emptyAttachedText: "Le trombone d’une source la joint à la conversation.",
+  emptyAttached: "Rien de joint à ce chat",
+  emptyAttachedText: "Le trombone d’une source la joint au chat.",
   emptyArchived: "Aucune source archivée",
   emptyMatch: "Aucune source ne correspond",
 
   // Le pied et le bandeau d'annulation
   count: (n: number) => (n < 2 ? `${n} source` : `${n} sources`),
   countOf: (n: number, total: number) => `${n} sur ${total}`,
-  joined: (n: number, title: string) => `${n < 2 ? `${n} jointe` : `${n} jointes`} ${title ? `à « ${title} »` : "au fil"}`,
+  joined: (n: number, title: string) => `${n < 2 ? `${n} jointe` : `${n} jointes`} ${title ? `à « ${title} »` : "au chat"}`,
   removed: (n: number) => `${n} sources supprimées`,
   removedOne: (title: string) => `Source supprimée : ${title}`,
   undo: "Annuler",
@@ -118,7 +119,7 @@ const FR = {
   sourceHint: "Source Markdown",
   pinPage: "Épingler dans la base",
   wholeText: "Texte intégral",
-  wholeTextHint: "Joindre tout le texte au fil, plutôt que ses passages utiles",
+  wholeTextHint: "Joindre tout le texte au chat, plutôt que ses passages utiles",
   copy: "Copier le Markdown",
   reading: "Lecture du document…",
   unreadable: "Impossible de lire ce document",
@@ -129,7 +130,7 @@ const FR = {
   charsInContext: (n: number) => `${fr(n)} car. en contexte`,
   files: (n: number) => (n < 2 ? `${fr(n)} fichier` : `${fr(n)} fichiers`),
   convertedBy: (name: string) => `converti par ${name}`,
-};
+});
 
 const EN: typeof FR = {
   tabs: "Base or Ragdoc",
@@ -183,7 +184,7 @@ const EN: typeof FR = {
   emptyFolder: "Empty folder",
   emptyFolderText: "Drag sources onto it to file them here.",
   emptyAttached: "Nothing attached to this chat",
-  emptyAttachedText: "The paperclip on a source attaches it to the conversation.",
+  emptyAttachedText: "The paperclip on a source attaches it to the chat.",
   emptyArchived: "No archived sources",
   emptyMatch: "No source matches",
 

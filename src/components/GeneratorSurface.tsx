@@ -4,6 +4,7 @@
 // « generated » : la galerie la montre ensuite comme toute autre figure.
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { LayoutGridIcon } from "lucide-react";
+import { french } from "../lib/frenchSpaces";
 import { getResolvedLanguage } from "../lib/i18n";
 import { formatNumber } from "../lib/formatNumber";
 import { formatRunDuration } from "../lib/notebookRun";
@@ -24,7 +25,7 @@ const PRICE: Record<Size, number> = { "1K": 0.045, "2K": 0.09 };
 /** Le vrai signal de fin est le message du serveur ; ceci n'est qu'un filet. */
 const GIVE_UP_MS = 480_000;
 
-const FR = {
+const FR = french({
   size: "Taille de l’image",
   price: (n: string) => `≈ ${n} $ US par image`,
   field: "Description de l’image",
@@ -43,7 +44,7 @@ const FR = {
   offline: "Atelier n’est pas connecté à son serveur. Réessaie dans un instant.",
   failed: "La génération a échoué.",
   key: "Il manque la clé BytePlus : variable ARK_API_KEY, ou entrée « byteplus-images » de api_providers.json.",
-};
+});
 
 const EN: typeof FR = {
   size: "Image size",
