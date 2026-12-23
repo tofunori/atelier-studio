@@ -648,22 +648,38 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
    page web. Colonne de 72 caractères, justifiée avec césure, alinéas,
    sections numérotées, citations résolues avec fiche au clic, notes en marge,
    vraies figures, équations numérotées. Aucune couleur d'accent dans la prose. */
-#texread{max-width:72ch;position:relative;counter-reset:tex-sec tex-sub tex-subsub}
+#texread{max-width:72ch;position:relative}
 #texread p,#texread li{text-align:justify;hyphens:auto;-webkit-hyphens:auto;text-wrap:pretty}
 #texread p{margin:0 0 6px}
 #texread p + p{text-indent:1.5em}
-#texread h2:not([data-nonum]){counter-increment:tex-sec;counter-reset:tex-sub tex-subsub}
-#texread h3:not([data-nonum]){counter-increment:tex-sub;counter-reset:tex-subsub}
-#texread h4:not([data-nonum]){counter-increment:tex-subsub}
-#texread h2:not([data-nonum])::before{content:counter(tex-sec);display:inline-block;min-width:1.8em;font-weight:400;color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
-#texread h3:not([data-nonum])::before{content:counter(tex-sec) "." counter(tex-sub);display:inline-block;min-width:2.6em;font-weight:400;color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
-#texread h4:not([data-nonum])::before{content:counter(tex-sec) "." counter(tex-sub) "." counter(tex-subsub);display:inline-block;min-width:3.4em;font-weight:400;color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
-#texread .tex-nonum-doc ~ :is(h2,h3,h4)::before{content:none}
+/* Le numéro d'un titre vient du lecteur (reading_render.ts), qui connaît les
+   chapitres, les annexes et ce que dit le .aux ; un titre étoilé n'en a pas. */
+#texread :is(h1,h2,h3,h4)[data-num]::before{content:attr(data-num);display:inline-block;box-sizing:border-box;padding-right:.5em;font-weight:400;color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
+#texread h1[data-num]::before{min-width:1.3em}
+#texread h2[data-num]::before{min-width:1.8em}
+#texread h3[data-num]::before{min-width:2.6em}
+#texread h4[data-num]::before{min-width:3.4em}
+#texread h1.tex-chapter{text-align:left}
+#texread h1.tex-chapter:not(:first-child){margin-top:56px}
+/* Le reste du texte garde la forme du PDF : listes l'une dans l'autre, puces
+   écrites à la main, citations, code. */
+#texread li > :is(ul,ol){margin:4px 0 0}
+#texread li > p{margin:4px 0 0}
+#texread ol ol:not([type]){list-style-type:lower-alpha}
+#texread ol ol ol:not([type]){list-style-type:lower-roman}
+#texread li.tex-labelled{list-style:none}
+#texread .tex-flush{text-indent:0}
+#texread .tex-quote{padding-inline:2em}
+#texread .tex-center{text-align:center;text-indent:0}
+#texread .tex-verb{margin:12px 0;padding:12px 16px;border-radius:6px;background:var(--tr-code,rgba(255,255,255,.06));text-align:left;text-indent:0;hyphens:none;-webkit-hyphens:none}
+#texread .tex-verb code{padding:0;background:none;white-space:pre-wrap;overflow-wrap:anywhere}
+#texread .tex-sc{font-variant-caps:small-caps}
+#texread :is(sup,sub){line-height:0}
 #texread .tex-cite{color:inherit;font-variant:normal;font-size:1em;text-decoration:none;cursor:pointer;
   border-bottom:1px solid color-mix(in srgb,var(--tr-fg,var(--txt)) 18%,transparent);transition:background-color 120ms ease-out,border-color 120ms ease-out}
 #texread .tex-cite:hover,#texread .tex-cite:focus-visible,#texread .tex-cite.open{background:var(--tr-code);border-bottom-color:color-mix(in srgb,var(--tr-fg,var(--txt)) 45%,transparent);outline:none}
 #texread .tex-cite.unresolved{color:var(--tr-muted,var(--muted));border-bottom-style:dashed}
-#texread .tex-ref{display:inline;padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;border-bottom:1px solid color-mix(in srgb,var(--tr-fg,var(--txt)) 18%,transparent)}
+#texread .tex-ref{display:inline;padding:0;border:0;background:none;font:inherit;line-height:1.2;color:inherit;cursor:pointer;border-bottom:1px solid color-mix(in srgb,var(--tr-fg,var(--txt)) 18%,transparent)}
 #texread .tex-ref:hover,#texread .tex-ref:focus-visible{border-bottom-color:color-mix(in srgb,var(--tr-fg,var(--txt)) 45%,transparent);outline:none}
 #texread sup.tex-fn{font-family:var(--ui-font);font-size:.68em;font-weight:500;line-height:0;margin-left:1px;color:var(--tr-head2,var(--muted));cursor:default;font-variant-numeric:tabular-nums}
 #texread .tex-unsupported{white-space:normal;overflow-wrap:anywhere;color:var(--tr-fg,#e6e8ec);font-size:.85em}
@@ -682,6 +698,10 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
 #texread .tex-eq{display:block;position:relative}
 #texread .tex-eq .katex-display{padding-right:48px}
 #texread .tex-eqno{position:absolute;right:0;top:50%;transform:translateY(-50%);font:400 12px/1 var(--ui-font);color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
+/* Un align porte un numéro par ligne, que KaTeX pose : au même bord, du même trait. */
+#texread .tex-eqrows .katex-html{width:max-content;min-width:100%}
+#texread .tex-eqrows .katex-html > .tag{right:-48px}
+#texread .tex-eqrows .tag .mord{font:400 12px/1 var(--ui-font);color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
 #texread .katex-display{overflow-x:auto;overflow-y:hidden;padding:5px 0}
 /* Chaque bloc est indépendant de ses voisins : quand l'un d'eux raccourcit (un
    paragraphe réécrit, une image introuvable), WebKit remettait en page presque

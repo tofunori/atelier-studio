@@ -190,7 +190,8 @@ function diffIds(a: Int32Array, b: Int32Array, patience: number): TextChange[] {
   return out;
 }
 
-function diffLists(a: readonly string[], b: readonly string[], patience = MAX_EDITS): TextChange[] {
+/** Écart entre deux suites de mots, en rangs. */
+export function diffLists(a: readonly string[], b: readonly string[], patience = MAX_EDITS): TextChange[] {
   const ids = new Map<string, number>();
   const encode = (list: readonly string[]): Int32Array => {
     const out = new Int32Array(list.length);

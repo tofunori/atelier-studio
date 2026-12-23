@@ -91,6 +91,14 @@ export function createProseSelection({prose, pane, window: win, isReading, onCho
     if (isReading() && (target.closest(RAIL) || (target.closest(BAR) && !target.closest(CONTROLS)))) event.preventDefault();
   });
 
+  prose.addEventListener("copy", (event) => {
+    const selection = win.getSelection(), text = selection?.rangeCount && !selection.isCollapsed ? copied(selection.getRangeAt(0)) : null;
+    if (!text || !event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text.plain);
+    event.clipboardData.setData("text/html", text.html);
+    event.preventDefault();
+  });
+
   const keep = (blocks: () => readonly HTMLElement[], redraw: () => void): boolean => {
     const selection = win.getSelection?.();
     const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
@@ -111,6 +119,36 @@ export function createProseSelection({prose, pane, window: win, isReading, onCho
   };
 
   return {choosing: () => field !== null, keep};
+}
+
+/** Ce qui part dans le presse-papiers quand une formule est choisie : elle, comme
+ *  dans le .tex. KaTeX l'écrit deux fois dans la page, pour l'œil et pour la voix,
+ *  et le navigateur copiait les deux ; ou rien, dans un bloc qui dort. */
+function copied(range: Range): {plain: string; html: string} | null {
+  const doc = range.startContainer.ownerDocument!, whole = range.cloneRange();
+  const formulaAt = (node: Node): Element | null | undefined =>
+    (node.nodeType === 1 ? node as Element : node.parentElement)?.closest(".katex-display, .katex");
+  const first = formulaAt(whole.startContainer), last = formulaAt(whole.endContainer);
+  if (first) whole.setStartBefore(first);
+  if (last) whole.setEndAfter(last);
+  const page = doc.createElement("div");
+  page.append(whole.cloneContents());
+  const formulas = [...page.querySelectorAll(".katex")];
+  if (!formulas.length) return null;
+  for (const formula of formulas) {
+    const display = formula.closest(".katex-display"), tex = formula.querySelector("annotation")?.textContent ?? "";
+    (display ?? formula).replaceWith(!display ? `$${tex}$` : /^\\begin\{(?:align|gather)\*/.test(tex) ? tex : `\\[${tex}\\]`);
+  }
+  page.querySelectorAll(".tex-ref").forEach((reference) => reference.replaceWith(...reference.childNodes));
+  page.querySelectorAll("button, img, .tr-cut, .tr-cut-text").forEach((control) => control.remove());
+  const read = (node: Node): string => {
+    if (node.nodeType === 3) return (node.nodeValue ?? "").replace(/\s+/g, " ");
+    const inside = [...node.childNodes].map(read).join("");
+    if (node.nodeName === "BR") return "\n";
+    if (node.nodeName === "LI") return `\n${inside}\n`;
+    return /^(?:P|H\d|[UO]L|FIGURE|FIGCAPTION)$/.test(node.nodeName) ? `\n\n${inside}\n\n` : inside;
+  };
+  return {plain: read(page).replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim(), html: page.innerHTML};
 }
 
 /** Où ces signes de `a` se retrouvent dans `b` : au mot près là où est la

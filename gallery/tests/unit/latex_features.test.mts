@@ -84,62 +84,10 @@ test("LaTeX reading renderer preserves prose structure, source lines, and math",
     "\\end{itemize}",
     "\\end{document}",
   ].join("\n"), {renderToString: (source) => `<math>${source}</math>`});
-  assert.match(html, /<h2 data-line="2">Results<\/h2>/);
+  assert.match(html, /<h2 data-line="2" data-num="1">Results<\/h2>/);
   assert.match(html, /<strong>strong<\/strong>/);
   assert.match(html, /<math>x\^2<\/math>/);
   assert.match(html, /<li data-line="5">First<\/li>/);
-});
-
-test("« 500 m » retrouve « 500~m » : recherche via les substitutions du rendu", () => {
-  // Piège vécu : sélectionner « 500 m » (rendu de « 500~m ») ne faisait rien —
-  // ni le littéral ni le repli blancs ne traversent un tilde. La vue
-  // transformée du source (mêmes substitutions que le rendu, offsets
-  // conservés) doit retrouver la plage réelle.
-  const tex = "old polygons. At 500~m these surfaces cannot be separated.";
-  const editor = {indexFromPos: (p) => p.ch, posFromIndex: (i) => ({line: 0, ch: i})};
-  assert.equal(latex.findAnnotationRange(tex, {text: "500 m", from: {line: 0, ch: 0}}, editor), null);
-  const range = latex.findRenderedText(tex, "500 m", 0, editor);
-  assert.ok(range);
-  assert.equal(tex.slice(range.from.ch, range.to.ch), "500~m");
-  // Plusieurs occurrences : la plus proche de l'indice de départ gagne.
-  const deux = "At 500~m first. Later again at 500~m second.";
-  const loin = latex.findRenderedText(deux, "500 m", deux.length, editor);
-  assert.equal(loin.from.ch, deux.lastIndexOf("500~m"));
-});
-
-test("ancrage par préfixe/suffixe : la prose rendue diffère du source (« \\% » → « % »)", () => {
-  // Cas vécu (methods_en.tex) : la sélection commençait sur « with more than
-  // 80\,% cloud cover » — rendu de « 80\,\% ». Exiger le fragment entier
-  // échouait sur ce seul caractère ; l'ancrage raccourcit mot à mot.
-  const tex = "Scenes with more than 80\\,\\% cloud cover are discarded, and the SCL and QA60 masks of the Level-2A product \\cite{mainknorn2017sen2cor} exclude pixels.";
-  const editor = {indexFromPos: (p) => p.ch, posFromIndex: (i) => ({line: 0, ch: i})};
-  // Le fragment tel que la vue Lecture le voit (vérifié via le rendu réel).
-  const fragment = "with more than 80\\,% cloud cover are discarded, and the SCL and QA60 masks of the Level-2A product";
-  assert.equal(latex.findAnnotationRange(tex, {text: fragment, from: {line: 0, ch: 0}}, editor), null);
-  const range = latex.anchorProseFragments(tex, [fragment], 0, editor);
-  assert.ok(range, "le préfixe raccourci doit s'ancrer malgré « \\% » rendu « % »");
-  const extrait = tex.slice(range.from.ch, range.to.ch);
-  assert.match(extrait, /^with more than/);
-  assert.match(extrait, /Level-2A product$/);
-  assert.match(extrait, /80\\,\\%/, "la plage couvre le passage transformé");
-});
-
-test("le texte RENDU d'une citation n'existe pas dans le source — d'où l'ancrage par fragments", () => {
-  // Piège vécu : en vue Lecture, sélectionner un passage contenant une citation
-  // ne faisait apparaître aucune pastille, alors qu'un passage de prose pure
-  // fonctionnait. `\cite{clé}` est rendu « [clé] » : la sélection brute n'a
-  // aucun équivalent littéral dans le fichier.
-  const src = "The study area covers western North America \\cite{rgi7consortium2023} over 22 melt seasons.";
-  const editor = {indexFromPos: (p) => p.ch, posFromIndex: (i) => ({line: 0, ch: i})};
-  const rendu = "western North America [rgi7consortium2023] over 22 melt";
-  assert.equal(latex.findAnnotationRange(src, {text: rendu, from: {line: 0, ch: 0}}, editor), null);
-  // Les fragments de prose qui l'encadrent, eux, s'ancrent : c'est sur eux que
-  // la vue Lecture borne la sélection.
-  const head = latex.findAnnotationRange(src, {text: "western North America", from: {line: 0, ch: 0}}, editor);
-  const tail = latex.findAnnotationRange(src, {text: "over 22 melt", from: {line: 0, ch: 0}}, editor);
-  assert.ok(head && tail);
-  assert.ok(tail.to.ch > head.from.ch);
-  assert.match(src.slice(head.from.ch, tail.to.ch), /\\cite\{rgi7consortium2023\}/);
 });
 
 test("LaTeX reading renderer drops the loader plumbing of an included fragment", () => {
@@ -527,28 +475,6 @@ test("LaTeX selection pill is centred on the panel, not on the caret", () => {
   ), null);
 });
 
-test("proseRunRanges maps each findable prose run to its own rendered segment", () => {
-  // Texte SOURCE avec une commande au milieu : deux suites de prose.
-  const source = "carbon is the sum of \\citep{Chen2019} secondary organic matter";
-  // Prose RENDUE : la citation devient « [Chen2019] » — introuvable telle quelle.
-  const rendered = "Fire carbon is the sum of [Chen2019] secondary organic matter (POM).";
-  const segments = latex.proseRunRanges(rendered, latex.proseRuns(source));
-  assert.equal(segments.length, 2);
-  assert.equal(rendered.slice(segments[0].start, segments[0].end), "carbon is the sum of");
-  assert.equal(rendered.slice(segments[1].start, segments[1].end), "secondary organic matter");
-  // Les segments progressent strictement (jamais de retour en arrière).
-  assert.ok(segments[1].start >= segments[0].end);
-});
-
-test("proseRunRanges skips runs missing from the rendered block without giving up", () => {
-  const rendered = "alpha beta gamma delta";
-  const segments = latex.proseRunRanges(rendered, ["alpha beta", "absent entirely", "delta long"]);
-  // Array.from LOCAL : segments vient du realm VM (prototype d'Array différent)
-  assert.deepEqual(Array.from(segments, (s: {start:number;end:number}) => rendered.slice(s.start, s.end)), ["alpha beta"]);
-  // tableau issu du realm VM : comparer la longueur, pas le prototype
-  assert.equal(latex.proseRunRanges("rien ici", ["introuvable totalement"]).length, 0);
-});
-
 test("rail : les sections du fichier, tous niveaux confondus", () => {
   const tex = [
     "\\section{Methodes}",
@@ -632,7 +558,7 @@ The paragraph to edit.
   const html = latex.renderLatexReadingHtml(text, katex);
   assert.match(html, /<p data-line="4" data-line-end="4">Before/);
   assert.match(html, /data-line="6" data-line-end="9"/);
-  assert.match(html, /<h2 data-line="11">After/);
+  assert.match(html, /<h2 data-line="11" data-num="1">After/);
   assert.match(html, /<p data-line="12" data-line-end="12">The paragraph to edit/);
   assert.doesNotMatch(html, /katex-error/);
 });
@@ -672,8 +598,8 @@ test("reading keeps sections and equations after the same-line figure in twocol"
   const tex = await readFile(new URL("../../../rust/crates/atelier-gallery/tests/fixtures/reflow/twocol.tex", import.meta.url), "utf8");
   const html = latex.renderLatexReadingHtml(tex, katex);
   assert.match(html, /<figure class="tex-env" data-line="13">/);
-  assert.match(html, /<h2 data-line="14">Methods<\/h2>/);
-  assert.match(html, /<h3 data-line="18">Data<\/h3>/);
+  assert.match(html, /<h2 data-line="14" data-num="2">Methods<\/h2>/);
+  assert.match(html, /<h3 data-line="18" data-num="2.1">Data<\/h3>/);
   const doc = new JSDOM(html).window.document;
   assert.ok(doc.querySelector('[data-line="15"] .katex'));
   assert.equal(doc.querySelector('[data-line="15"]').dataset.lineEnd, "17");
@@ -821,7 +747,7 @@ test("reading annotation opens the shared editor and deletes without switching t
 constructor(...ranges){this.ranges=ranges;}};
   const rect={left:40,right:400,top:100,bottom:125,width:360,height:25};
   win.Range.prototype.getBoundingClientRect=()=>rect;win.Range.prototype.getClientRects=()=>[rect];
-  const editor={getValue:()=>text,getRange:()=>text,refresh(..._args){},charCoords(){throw new Error('hidden source coordinates used');},markText:()=>({clear(){cleared.push(true);},find:()=>({from:annotation.from,to:annotation.to})})};
+  const editor={getValue:()=>text,getRange:()=>text,indexFromPos:({ch}: {ch: number})=>ch,posFromIndex:(ch: number)=>({line:0,ch}),refresh(..._args){},charCoords(){throw new Error('hidden source coordinates used');},markText:()=>({clear(){cleared.push(true);},find:()=>({from:annotation.from,to:annotation.to})})};
   let reader;
   const notes=latex.createLatexAnnotationsController({path:'paper.tex',getEditor:()=>editor,popover:doc.getElementById('pop'),panel:doc.getElementById('panel'),button:doc.getElementById('annotations'),postToHost(..._args){},onMutated:()=>reader?.render(),document:doc,window:win});
   reader=latex.createLatexReadingController({getEditor:()=>editor,right:doc.getElementById('right'),splitButton:doc.getElementById('togglePdf'),setPdfVisible(..._args){},revealLine(..._args){},katex,document:doc,window:win,getAnnotations:()=>notes.annotations(),onAnnotationClick:(id,anchor)=>notes.focus(id,anchor)});
@@ -1371,8 +1297,8 @@ c = d
 \end{document}`, katex, {...context, imageBases: ["/proj"]});
   const doc = new JSDOM(html).window.document;
   assert.equal(doc.querySelector("h2").textContent, "Intro");
-  assert.equal(doc.querySelector("h2").hasAttribute("data-nonum"), false);
-  assert.equal(doc.querySelectorAll("h2")[1].hasAttribute("data-nonum"), true);
+  assert.equal(doc.querySelector("h2").dataset.num, "1");
+  assert.equal(doc.querySelectorAll("h2")[1].hasAttribute("data-num"), false);
   const cites = doc.querySelectorAll(".tex-cite");
   assert.equal(cites[0].textContent, "Liang (2001)");
   assert.equal(cites[1].textContent, "Liang, 2001");
@@ -1381,15 +1307,15 @@ c = d
   const numbers = [...doc.querySelectorAll(".tex-eqno")].map(n => n.textContent);
   assert.deepEqual(numbers, ["(7)"]);
   const figures = [...doc.querySelectorAll(".tex-fignum")].map(n => n.textContent);
-  assert.deepEqual(figures, ["Figure 3", "Figure 2"]);
+  // Le .aux dit « 3 » pour la première : la suivante est la 4.
+  assert.deepEqual(figures, ["Figure 3", "Figure 4"]);
   const image = doc.querySelector("img.tex-figimg");
   assert.deepEqual(JSON.parse(image.dataset.candidates)[0], "/thumb?path=%2Fproj%2Ffigures%2Fmap.pdf&w=1600");
-  assert.equal(doc.querySelector(".tex-nonum-doc"), null);
 });
 
 test("Lecture typographique : un fragment inclus n'invente pas de numéros de section", () => {
   const html = latex.renderLatexReadingHtml("\\section{Study area}\nText.", katex);
-  assert.match(html, /^<div class="tex-nonum-doc" hidden><\/div>/);
+  assert.match(html, /^<h2 data-line="1">Study area<\/h2>/);
 });
 
 test("LaTeX variante A : Échap et un clic à côté enregistrent la note sans rien envoyer au chat", async () => {

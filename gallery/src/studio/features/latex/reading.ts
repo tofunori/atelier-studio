@@ -1,35 +1,32 @@
 import type {StudioEditor, StudioPosition} from "../../core/editor_contract";
 import {findAnnotationRange} from "./annotations";
-import {createProseSelection, rangeOf} from "./prose_selection";
+import {createProseSelection} from "./prose_selection";
+import {escapeHtml} from "./reading_commands";
 import {createReadingPlace} from "./reading_place";
+import {renderLatexReadingBlocks} from "./reading_render";
 import {boxOf, createReadingRest, isResting} from "./reading_rest";
+import {createReadingCuts} from "./reading_cuts";
+import {createReadingWords} from "./reading_words";
 
 export interface KatexRenderer {
   renderToString(source: string, options: Record<string, unknown>): string;
 }
 
-interface ReadingBlock {
-  type: "h" | "p" | "list" | "env";
-  line: number;
-  /** Dernière ligne source du bloc (paragraphes seulement) : porte
-   *  l'édition sur place en vue Lecture. */
-  end?: number;
-  text?: string;
-  tag?: string;
-  ordered?: boolean;
-  items?: Array<{text: string; line: number}>;
-  name?: string;
-  /** \section* et l'abstract : sans numéro. */
-  starred?: boolean;
-}
-
 export interface ReadingContext {
   citations?: Record<string, ReadingCitation>;
   references?: Record<string, string>;
+  /** La page de chaque étiquette, et le titre sous lequel elle est. */
+  places?: Record<string, {page: string; title: string}>;
   referenceTargets?: Record<string, {path: string; line: number; external?: boolean}>;
   macros?: Record<string, string>;
+  /** Environnements déclarés par \newtheorem, et le nom qu'ils impriment. */
+  environments?: Record<string, string>;
   /** Dossiers d'où résoudre \includegraphics (racine compilée, fichier ouvert). */
   imageBases?: string[];
+  /** Ceux que le document nomme lui-même (\graphicspath). */
+  imageFolders?: string[];
+  /** Jusqu'où les titres sont numérotés, quand le document le dit (secnumdepth). */
+  sectionDepth?: number;
 }
 
 export interface ReadingCitation {
@@ -44,6 +41,9 @@ export interface ReadingCitation {
   venue?: string;
   doi?: string;
 }
+
+/** Un écart à montrer dans la prose : `at`, sa place dans le texte lu. */
+export interface ReadingMark {kind: string; line: number; at: number; text: string}
 
 export interface LatexReadingOptions {
   getContext?(): ReadingContext;
@@ -101,450 +101,9 @@ export interface LatexReadingController {
   shownLines(): {from: number; to: number} | null;
   /** Marques du diff en termes de SOURCE, publiées par le moteur de
    *  comparaison. Liste vide = comparaison fermée, la prose redevient calme. */
-  setDiffMarks(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
+  setDiffMarks(marks: readonly ReadingMark[], text: string): void;
   /** Redessine les surlignages d'annotations (appelé quand le jeu change). */
   refreshAnnotations(): void;
-}
-
-function escapeHtml(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-const formulaCaches = new WeakMap<KatexRenderer, Map<string, string>>();
-const MAX_FORMULA_CACHE_CHARACTERS = 2_000_000;
-
-export function renderLatexReadingHtml(source: string, katex: KatexRenderer, context: ReadingContext = {}): string {
-  return renderLatexReadingBlocks(source, katex, context).join("\n");
-}
-
-function renderLatexReadingBlocks(source: string, katex: KatexRenderer, context: ReadingContext = {}): string[] {
-  const fullSource = String(source || "");
-  const documentMatch = /\\begin\{document\}([\s\S]*?)\\end\{document\}/.exec(fullSource);
-  let body = documentMatch
-    ? fullSource.slice(0, documentMatch.index + "\\begin{document}".length).replace(/[^\n]/g, "") + documentMatch[1]
-    : fullSource;
-  body = body.replace(/(^|[^\\])%.*$/gm, "$1");
-  // Plomberie TeX : entre \makeatletter et \makeatother vivent des définitions
-  // de macros, jamais de la prose. Sans ce retrait, un fragment sans
-  // \begin{document} (chapitre inclus par un fichier racine) fait rendre son
-  // préambule de chargement comme un paragraphe — « @path\@undefined@path ».
-  // Vidé ligne à ligne et non supprimé : `data-line` renvoie au source, et
-  // supprimer des lignes ferait sauter tous les ancrages suivants.
-  body = body.replace(/\\makeatletter[\s\S]*?\\makeatother/g, (block: string) => block.replace(/[^\n]/g, ""));
-  // Même famille, mais sur une ligne : chargement conditionnel d'une racine,
-  // définitions et inclusions. Une ligne qui commence par l'une de ces
-  // primitives ne porte pas de texte à lire.
-  body = body.replace(/^[ \t]*\\(?:ifdefined|ifx|else|fi|expandafter|endinput|input|include|def|makeatletter|makeatother)\b.*$/gm, "");
-
-  const math: Array<{source: string; display: boolean; number?: string}> = [];
-  // Numéros d'équation : celui du .aux quand l'étiquette y figure, sinon le
-  // compte des environnements numérotés (equation, multline) dans l'ordre.
-  let equationCount = 0;
-  const stash = (tex: string, display: boolean, original: string, number?: string): string => {
-    math.push({source: tex.trim(), display, number});
-    // Continuation markers retain physical source lines without creating
-    // paragraph boundaries inside an equation or an inline formula.
-    return `\x00M${math.length - 1}\x00` + "\n\x00C\x00".repeat((original.match(/\n/g) || []).length);
-  };
-  body = body.replace(/\$\$([\s\S]+?)\$\$/g, (whole, text: string) => stash(text, true, whole));
-  body = body.replace(/\\\[([\s\S]+?)\\\]/g, (whole, text: string) => stash(text, true, whole));
-  body = body.replace(/\\begin\{(equation\*?|align\*?|gather\*?|multline\*?)\}([\s\S]*?)\\end\{\1\}/g,
-    (whole, environment: string, text: string) => {
-      const name = environment.replace("*", "");
-      const label = /\\label\{([^}]*)\}/.exec(text)?.[1];
-      const inner = text.replace(/\\label\{[^}]*\}/g, "");
-      const wrapper = name === "align" ? "aligned" : name === "gather" || name === "multline" ? "gathered" : "";
-      const numbered = !environment.endsWith("*") && (name === "equation" || name === "multline");
-      const number = numbered ? (++equationCount, (label && context.references?.[label]) || String(equationCount)) : undefined;
-      return stash(wrapper ? `\\begin{${wrapper}}${inner}\\end{${wrapper}}` : inner, true, whole, number);
-    });
-  // Un « $ » échappé n'ouvre ni ne ferme rien, et un « $ » resté seul s'arrête à
-  // la fin de son paragraphe : la suite du texte ne passe pas en formules.
-  body = body.replace(/\\[\s\S]|\$((?:\\[\s\S]|[^\\$\n]|\n(?![ \t]*\n))+)\$/g,
-    (whole, text: string | undefined) => text === undefined ? whole : stash(text, false, whole));
-  body = body.replace(/\\\(([\s\S]+?)\\\)/g, (whole, text: string) => stash(text, false, whole));
-
-  const macros = {...context.macros};
-  const macroKey = JSON.stringify(Object.entries(macros).sort(([a], [b]) => a.localeCompare(b)));
-  // KaTeX's global definitions intentionally mutate macro state. Such formulas
-  // stay uncached, including any formula that follows them in this document.
-  const statefulMath = /\\(?:gdef|def|edef|xdef|let|global)\b/.test(math.map(item => item.source).join("\n") + Object.values(macros).join("\n"));
-  let formulaCache = formulaCaches.get(katex);
-  if (!formulaCache) {formulaCache = new Map(); formulaCaches.set(katex, formulaCache);}
-  let cacheCharacters = [...formulaCache].reduce((total, [key, html]) => total + key.length + html.length, 0);
-  const lines = body.split("\n");
-  const blocks: ReadingBlock[] = [];
-  let paragraph: string[] = [];
-  let paragraphLine = 0;
-  let list: ReadingBlock | null = null;
-  let paragraphEnd = 0;
-  const flushParagraph = (): void => {
-    if (paragraph.length) blocks.push({type: "p", text: paragraph.join(" "), line: paragraphLine, end: paragraphEnd});
-    paragraph = [];
-  };
-  const flushList = (): void => {
-    if (list) blocks.push(list);
-    list = null;
-  };
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const rawLine = (lines[index] || "").trim();
-    if (rawLine === "\x00C\x00") { if (paragraph.length) paragraphEnd = index + 1; continue; }
-    const line = rawLine.replace(/\x00C\x00/g, "");
-    const sourceLine = index + 1;
-    let match: RegExpExecArray | null;
-    if (!line) {
-      flushParagraph();
-      flushList();
-      continue;
-    }
-    // Un \label en fin de titre (« \section{X}\label{sec:x} ») n'appartient
-    // pas au titre : on le retire avant de lire l'argument.
-    match = /^\\(title|section|subsection|subsubsection|paragraph)(\*?)\{([\s\S]*?)\}\s*$/.exec(line.replace(/\s*\\label\{[^}]*\}\s*$/, ""));
-    if (match) {
-      flushParagraph();
-      flushList();
-      const tags: Record<string, string> = {title: "h1", section: "h2", subsection: "h3", subsubsection: "h4", paragraph: "h5"};
-      blocks.push({type: "h", tag: tags[match[1] || ""] || "h2", text: match[3] || "", line: sourceLine, starred: match[2] === "*"});
-      continue;
-    }
-    if (/^\\(begin|end)\{(itemize|enumerate)\}/.test(line)) {
-      flushParagraph();
-      if (/^\\begin/.test(line)) {
-        flushList();
-        list = {type: "list", ordered: /enumerate/.test(line), items: [], line: sourceLine};
-      } else flushList();
-      continue;
-    }
-    match = /^\\item\s*([\s\S]*)$/.exec(line);
-    if (match && list) {
-      list.items?.push({text: match[1] || "", line: sourceLine});
-      continue;
-    }
-    match = /^\\begin\{(figure|table|tabular|tikzpicture|thebibliography|abstract)(\*?)\}/.exec(line);
-    if (match) {
-      flushParagraph();
-      flushList();
-      const environment = match[1] || "";
-      if (environment === "abstract") {
-        blocks.push({type: "h", tag: "h2", text: "Abstract", line: sourceLine, starred: true});
-        continue;
-      }
-      const environmentName = environment + (match[2] || "");
-      let end = index;
-      let depth = 0;
-      // The closing token may be on the opening line. Match the full name
-      // (including *) and balance nested instances before advancing the cursor.
-      for (; end < lines.length; end += 1) {
-        for (const token of (lines[end] || "").matchAll(/\\(begin|end)\{([^}]+)\}/g)) {
-          if (token[2] !== environmentName) continue;
-          depth += token[1] === "begin" ? 1 : -1;
-          if (depth === 0) break;
-        }
-        if (depth === 0) break;
-      }
-      if (environment !== "thebibliography") blocks.push({type: "env", name: environment, text: lines.slice(index, end + 1).join("\n"), line: sourceLine});
-      index = end;
-      continue;
-    }
-    if (/^\\end\{abstract\}/.test(line)) {
-      flushParagraph();
-      flushList();
-      continue;
-    }
-    if (/^\\(maketitle|newpage|clearpage|pagebreak|bibliographystyle|bibliography|input|include|tableofcontents|noindent|centering|raggedright|hline|toprule|midrule|bottomrule)\b/.test(line)) continue;
-    if (!paragraph.length) paragraphLine = sourceLine;
-    paragraphEnd = sourceLine;
-    paragraph.push(line);
-  }
-  flushParagraph();
-  flushList();
-
-  const renderUnit = (unit: string): string => {
-    const symbols: Record<string, string> = {metre:"m", meter:"m", second:"s", gram:"g", kilogram:"kg", kelvin:"K", celsius:"°C", degreeCelsius:"°C", joule:"J", watt:"W", pascal:"Pa", mole:"mol", percent:"%", kilo:"k", milli:"m", micro:"µ", nano:"n", per:"/", squared:"²", cubed:"³"};
-    return unit.replace(/\\([a-zA-Z]+)/g, (full, name: string) => symbols[name] ?? full);
-  };
-  const footnotes: string[] = [];
-  let figureCount = 0;
-  const inline = (value: string): string => {
-    const generated: string[] = [];
-    const protect = (html: string): string => {generated.push(html); return `\x00H${generated.length - 1}\x00`;};
-    let output = escapeHtml(value)
-      .replace(/\{,\}/g, ",")
-      .replace(/\\(?:SI|qty)(?:\[[^\]]*\])?\{([^{}]*)\}\{([^{}]*)\}/g, (_m, n: string, unit: string) => `${n} ${renderUnit(unit)}`)
-      .replace(/\\(?:si|unit)(?:\[[^\]]*\])?\{([^{}]*)\}/g, (_m, unit: string) => renderUnit(unit))
-      .replace(/\\[,;:]/g, " ").replace(/\\!/g, "")
-      .replace(/---/g, "—").replace(/--/g, "–")
-      .replace(/``/g, "“").replace(/''/g, "”").replace(/`/g, "‘")
-      .replace(/~/g, " ")
-      .replace(/\\%/g, "%").replace(/\\&/g, "&amp;").replace(/\\_/g, "_")
-      .replace(/\\#/g, "#").replace(/\\\$/g, "$").replace(/\\ /g, " ")
-      .replace(/\\\\/g, "<br>").replace(/\\newline/g, "<br>")
-      .replace(/\[\[([\s\S]*?)\]\]/g, '<span class="tex-todo">[[$1]]</span>')
-      .replace(/\\todo\{([\s\S]*?)\}/g, '<span class="tex-todo">$1</span>')
-      .replace(/\\textcolor\{[^}]*\}\{([\s\S]*?)\}/g, '<span class="tex-todo">$1</span>');
-    for (let pass = 0; pass < 3; pass += 1) {
-      output = output.replace(/\\textbf\{([^{}]*)\}/g, "<strong>$1</strong>")
-        .replace(/\\(emph|textit|textsl)\{([^{}]*)\}/g, "<em>$2</em>")
-        .replace(/\\texttt\{([^{}]*)\}/g, "<code>$1</code>")
-        .replace(/\\underline\{([^{}]*)\}/g, "<u>$1</u>");
-    }
-    output = output.replace(/\\(cite[a-z]*)(?:\[([^\]]*)\])?(?:\[([^\]]*)\])?\{([^}]*)\}/g,
-      (_match, command: string, first: string, second: string, keys: string) => {
-        const refs = keys.split(",").map(key => {
-          const entry = context.citations?.[key.trim()];
-          // \citet : « Ren et al. (2021) », comme natbib ; sinon « Ren et al., 2021 ».
-          const label = command === "citet" && entry?.names && entry.year ? `${entry.names} (${entry.year})` : entry?.label || key.trim();
-          const title = entry?.title || `Référence non résolue : ${key.trim()}`;
-          const url = entry?.url && /^https?:\/\//i.test(entry.url) ? ` data-url="${escapeHtml(entry.url)}"` : "";
-          // Une fiche s'ouvre au clic (titre, auteurs, revue, DOI) : plus de
-          // départ direct vers le DOI au moindre clic dans la prose.
-          return protect(`<span class="tex-cite${entry ? "" : " unresolved"}" role="button" data-cite="${escapeHtml(key.trim())}"${url} tabindex="0" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`);
-        }).join("; ");
-        return `${second ? first + " " : ""}${command === "citet" ? refs : "(" + refs + ")"}${first ? ", " + (second || first) : ""}`;
-      })
-      .replace(/\\(eqref|ref|autoref|cref|Cref)\{([^}]*)\}/g, (_m, kind: string, key: string) => {
-        const label = context.references?.[key];
-        return protect(`<button type="button" class="tex-ref" data-tex-ref="${escapeHtml(key)}" title="Voir dans le PDF">${escapeHtml(label ? (kind === "eqref" ? `(${label})` : label) : `§${key}`)}</button>`);
-      })
-      .replace(/\\label\{[^}]*\}/g, "")
-      .replace(/\\footnote\{([^{}]*)\}/g, (_m, note: string) => {
-        // Input text is already HTML-escaped. Resolve embedded citations and
-        // math to text before placing it in an attribute, never KaTeX HTML.
-        const resolved = note.replace(/\x00H(\d+)\x00/g, (_h, index: string) => generated[Number(index)] || "");
-        const title = resolved
-          .replace(/<[^>]*>/g, "")
-          .replace(/\x00M(\d+)\x00/g, (_h, index: string) => escapeHtml(math[Number(index)]?.source || ""));
-        // Notes numérotées : la note elle-même va en marge (ou en fin de
-        // document quand la place manque), l'infobulle reste pour le survol.
-        footnotes.push(resolved);
-        const number = footnotes.length;
-        return protect(`<sup class="tex-fn" data-fn="${number}" title="${title}">${number}</sup>`);
-      })
-      .replace(/\\href\{([^}]*)\}\{([^}]*)\}/g, (_m, url: string, label: string) => /^https?:\/\//i.test(url) ? protect(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`) : label)
-      .replace(/\\url\{([^}]*)\}/g, (_m, url: string) => /^https?:\/\//i.test(url) ? protect(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`) : url);
-    // Unsupported commands remain legible and inspectable, never discarded.
-    output = output.replace(/\\([a-zA-Z]+)\*?(?:\{[^{}]*\})*/g, (command, name: string) => {
-      const macro = context.macros?.[`\\${name}`];
-      return macro && !macro.includes("\\") ? escapeHtml(macro) + command.slice(name.length + 1).replace(/[{}]/g, "") : `<code class="tex-unsupported" title="Commande LaTeX — consulter le PDF pour le rendu exact">${command}</code>`;
-    });
-    return output.replace(/\x00H(\d+)\x00/g, (_m, index: string) => generated[Number(index)] || "");
-
-  };
-  const withMath = (html: string): string => html.replace(/\x00M(\d+)\x00/g, (_match, rawIndex: string) => {
-    const item = math[Number(rawIndex)];
-    if (!item) return "";
-    try {
-      const key = JSON.stringify([item.display, macroKey, item.source]);
-      const numbered = (html: string): string => item.number
-        ? `<span class="tex-eq">${html}<span class="tex-eqno">(${escapeHtml(item.number)})</span></span>` : html;
-      const cached = !statefulMath ? formulaCache.get(key) : undefined;
-      if (cached !== undefined) return numbered(cached);
-      const html = katex.renderToString(item.source, {displayMode: item.display, throwOnError: false, errorColor: "#e0726a", macros});
-      if (!statefulMath && key.length + html.length <= MAX_FORMULA_CACHE_CHARACTERS) {
-        formulaCache.set(key, html); cacheCharacters += key.length + html.length;
-        while (cacheCharacters > MAX_FORMULA_CACHE_CHARACTERS || formulaCache.size > 2048) {
-          const first = formulaCache.keys().next().value!;
-          cacheCharacters -= first.length + formulaCache.get(first)!.length;
-          formulaCache.delete(first);
-        }
-      }
-      return numbered(html);
-    } catch {
-      return `<span class="tex-matherr">${escapeHtml(item.source)}</span>`;
-    }
-  });
-  const rendered = blocks.map((block) => {
-    if (block.type === "h") return `<${block.tag} data-line="${block.line}"${block.starred ? " data-nonum" : ""}>${withMath(inline(block.text || ""))}</${block.tag}>`;
-    if (block.type === "p") return `<p data-line="${block.line}" data-line-end="${block.end ?? block.line}">${withMath(inline(block.text || ""))}</p>`;
-    if (block.type === "list") {
-      const tag = block.ordered ? "ol" : "ul";
-      const items = (block.items || []).map((item) => `<li data-line="${item.line}">${withMath(inline(item.text))}</li>`).join("");
-      return `<${tag}>${items}</${tag}>`;
-    }
-    const caption = /\\caption(?:\[[^\]]*\])?\{([^{}]*)\}/.exec(block.text || "")?.[1];
-    // Vraie figure : l'image (vignette du serveur, PDF compris) et « Figure n »
-    // devant la légende — numéro du .aux si l'étiquette y est, sinon l'ordre.
-    let image = "", number = "";
-    if (block.name === "figure") {
-      figureCount += 1;
-      const label = /\\label\{([^}]*)\}/.exec(block.text || "")?.[1];
-      number = (label && context.references?.[label]) || String(figureCount);
-      const graphics = [...(block.text || "").matchAll(/\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}/g)].map(m => m[1]!.trim());
-      const bases = context.imageBases || [];
-      image = graphics.map(rel => {
-        const candidates = readingImageCandidates(rel, bases).map(path => `/thumb?path=${encodeURIComponent(path)}&w=1600`);
-        return candidates.length ? `<img class="tex-figimg" alt="" draggable="false" data-candidates="${escapeHtml(JSON.stringify(candidates))}">` : "";
-      }).join("");
-    }
-    const lead = number ? `<span class="tex-fignum">Figure ${escapeHtml(number)}</span>` : "";
-    return `<figure class="tex-env${image ? " has-image" : ""}" data-line="${block.line}">${image ? `<div class="tex-figimgs">${image}</div>` : ""}${lead}<figcaption>${caption ? withMath(inline(caption)) : block.name}</figcaption><button type="button" data-pdf-line="${block.line}">Voir ${block.name === "figure" ? "la figure" : "le tableau"} dans le PDF</button></figure>`;
-  });
-  // Un fragment inclus (sans \begin{document}) ne connaît pas son numéro de
-  // chapitre : pas de numérotation de sections plutôt qu'une fausse.
-  if (!documentMatch) rendered.unshift('<div class="tex-nonum-doc" hidden></div>');
-  if (footnotes.length) {
-    rendered.push(`<section class="tex-notes" aria-label="Notes"><ol>${footnotes.map((note, index) => `<li data-fn="${index + 1}">${withMath(note)}</li>`).join("")}</ol></section>`);
-  }
-  return rendered;
-}
-
-/** Chemins possibles d'une image \includegraphics, depuis chaque dossier de base. */
-export function readingImageCandidates(rel: string, bases: readonly string[]): string[] {
-  const clean = rel.replace(/^\.\//, "");
-  if (!clean) return [];
-  const names = /\.(pdf|png|jpe?g|gif|svg|webp)$/i.test(clean) ? [clean] : [".pdf", ".png", ".jpg", ".jpeg"].map(ext => clean + ext);
-  const dirs = clean.startsWith("/") ? [""] : bases.map(base => base.replace(/\/+$/, ""));
-  const out = new Set<string>();
-  for (const dir of dirs) for (const name of names) out.add(dir ? `${dir}/${name}` : name);
-  return [...out];
-}
-
-/** Le rendu applique au texte des substitutions déterministes (« ~ » → espace,
- *  « \% » → « % », tirets, guillemets…). Pour retrouver une sélection rendue
- *  dans le fichier, on applique LES MÊMES substitutions au source en gardant,
- *  caractère par caractère, l'offset d'origine — puis on cherche dans ce texte
- *  transformé et on revient aux positions réelles par la carte. Sans ça,
- *  sélectionner « 500 m » ne retrouvait jamais « 500~m » (48 tildes dans un
- *  chapitre de méthodes réel : le cas n'est pas marginal). */
-const RENDER_SUBSTITUTIONS: ReadonlyArray<[string, string]> = [
-  ["{,}", ","],
-  ["---", "—"], ["--", "–"], ["``", "“"], ["''", "”"], ["`", "‘"],
-  ["\\%", "%"], ["\\&", "&"], ["\\_", "_"], ["\\#", "#"], ["\\$", "$"],
-  ["\\ ", " "], ["~", " "],
-];
-export function renderedSourceView(source: string): {text: string; map: number[]} {
-  const text: string[] = [];
-  const map: number[] = [];
-  let index = 0;
-  outer: while (index < source.length) {
-    for (const [needle, replacement] of RENDER_SUBSTITUTIONS) {
-      if (source.startsWith(needle, index)) {
-        for (const ch of replacement) { text.push(ch); map.push(index); }
-        index += needle.length;
-        continue outer;
-      }
-    }
-    text.push(source[index] as string);
-    map.push(index);
-    index += 1;
-  }
-  map.push(source.length);  // borne de fin pour la conversion des plages
-  return {text: text.join(""), map};
-}
-
-const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** Cherche `needle` (texte tel que RENDU, blancs libres) dans le source via la
- *  vue transformée ; renvoie la plage SOURCE la plus proche de `nearIndex`. */
-export function findRenderedText(
-  source: string,
-  needle: string,
-  nearIndex: number,
-  editor: Pick<StudioEditor, "posFromIndex">,
-): {from: StudioPosition; to: StudioPosition} | null {
-  const words = needle.split(/\s+/).filter(Boolean);
-  if (!words.length) return null;
-  const view = renderedSourceView(source);
-  const pattern = new RegExp(words.map(escapeRegExp).join("[\\s]+"), "g");
-  let best: {start: number; end: number} | null = null;
-  for (const match of view.text.matchAll(pattern)) {
-    const start = view.map[match.index as number] as number;
-    const end = view.map[(match.index as number) + match[0].length] as number;
-    if (!best || Math.abs(start - nearIndex) < Math.abs(best.start - nearIndex)) best = {start, end};
-  }
-  return best ? {from: editor.posFromIndex(best.start), to: editor.posFromIndex(best.end)} : null;
-}
-
-/** Borne une sélection de prose rendue dans le texte SOURCE. Les fragments
- *  arrivent dans l'ordre du document, déjà débarrassés des nœuds fabriqués
- *  (citations, refs, math) — mais le rendu retouche aussi la prose elle-même
- *  (« \% » → « % », commandes dépouillées) : aucun fragment n'est garanti
- *  littéral en entier. On ancre donc le début sur le plus long PRÉFIXE du
- *  premier fragment retrouvable dans le source, la fin sur le plus long
- *  SUFFIXE du dernier, en raccourcissant mot à mot. */
-export function anchorProseFragments(
-  source: string,
-  fragments: string[],
-  line: number,
-  editor: Pick<StudioEditor, "indexFromPos" | "posFromIndex">,
-): {from: StudioPosition; to: StudioPosition} | null {
-  const nearIndex = editor.indexFromPos({line, ch: 0} as StudioPosition);
-  const locate = (text: string): ReturnType<typeof findAnnotationRange> => {
-    if (text.length < 4) return null;
-    // 1. Littéral (avec repli blancs) — le chemin des annotations.
-    const direct = findAnnotationRange(source, {text, from: {line, ch: 0}}, editor);
-    if (direct) return direct;
-    // 2. À travers les substitutions du rendu (« ~ » → espace, « \% » → % …).
-    return findRenderedText(source, text, nearIndex, editor);
-  };
-  const shrink = (
-    fragment: string,
-    cut: (words: string[], keep: number) => string,
-  ): ReturnType<typeof findAnnotationRange> => {
-    const words = fragment.split(/\s+/).filter(Boolean);
-    for (let keep = Math.min(words.length, 8); keep >= 1; keep -= 1) {
-      const candidate = cut(words, keep);
-      // Un seul mot très court est trop ambigu pour ancrer.
-      if (keep === 1 && candidate.length < 4) break;
-      const found = locate(candidate);
-      if (found) return found;
-    }
-    return null;
-  };
-  let start: ReturnType<typeof findAnnotationRange> = null;
-  for (const fragment of fragments) {
-    start = shrink(fragment, (words, keep) => words.slice(0, keep).join(" "));
-    if (start) break;
-  }
-  if (!start) return null;
-  let end: ReturnType<typeof findAnnotationRange> = null;
-  for (let index = fragments.length - 1; index >= 0 && !end; index -= 1) {
-    end = shrink(fragments[index] || "", (words, keep) => words.slice(-keep).join(" "));
-  }
-  if (!end) end = start;
-  // Ambiguïté résolue à l'envers (fin trouvée avant le début) : se rabattre
-  // sur la seule borne sûre plutôt que d'envoyer une plage négative.
-  if (editor.indexFromPos(end.to) < editor.indexFromPos(start.from)) end = start;
-  return {from: start.from as StudioPosition, to: end.to as StudioPosition};
-}
-
-/** Séquences de mots d'un texte SOURCE sans aucune commande LaTeX — les seuls
- *  passages garantis identiques dans la prose rendue. Une annotation qui
- *  traverse un \cite{} donne deux séquences : avant et après. */
-export function proseRuns(text: string): string[] {
-  const words = String(text || "").split(/\s+/).filter(Boolean);
-  const runs: string[] = [];
-  let current: string[] = [];
-  for (const word of words) {
-    if (/[\\{}~$%]/.test(word)) {
-      if (current.length) runs.push(current.join(" "));
-      current = [];
-    } else current.push(word);
-  }
-  if (current.length) runs.push(current.join(" "));
-  return runs.filter((run) => run.length >= 4);
-}
-
-/** Apparie CHAQUE suite de prose retrouvable dans le texte rendu, en avançant
- *  strictement (jamais de retour en arrière). Une suite absente du rendu
- *  (contenu transformé : citation, math) est simplement sautée — les suites
- *  suivantes restent appariées. Sert au surlignage du diff en vue Lecture :
- *  un segment par suite, au lieu d'une seule plage première→dernière qui se
- *  tronquait dès qu'une suite manquait. */
-export function proseRunRanges(
-  blockText: string,
-  runs: readonly string[],
-): Array<{start: number; end: number}> {
-  const segments: Array<{start: number; end: number}> = [];
-  let cursor = 0;
-  for (const run of runs) {
-    const at = blockText.indexOf(run, cursor);
-    if (at < 0) continue;
-    segments.push({start: at, end: at + run.length});
-    cursor = at + run.length;
-  }
-  return segments;
 }
 
 /** Chaque bloc porte lui-même ses blancs (latex_studio.css). Celui d'une équation
@@ -777,6 +336,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   const place = createReadingPlace({prose: reading, pane: options.right, getEditor: options.getEditor, blocks: () => lineIndex, attend: (block) => rest.around(block)});
   /** Les blocs qui ont une place dans la page, dans l'ordre. */
   let page: HTMLElement[] = [];
+  const words = createReadingWords({blocks: () => page, source: () => lastSource ?? "", declared: () => options.getContext?.()});
   const rest = createReadingRest({
     prose: reading, pane: options.right, window: win,
     blocks: () => page, isReading: () => enabled, busy: () => prose.choosing(),
@@ -876,7 +436,9 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   // Une figure demande la vignette du serveur, en essayant chaque chemin
   // candidat. Vrai quand elle est là, ou qu'il n'y en a pas.
   const loadImages = (block: HTMLElement): boolean => {
-    const images = block.tagName === "FIGURE" ? [...block.querySelectorAll<HTMLImageElement>("img.tex-figimg[data-candidates]")] : [];
+    // Une liste peut porter des figures.
+    if (block.tagName !== "FIGURE") return [...block.querySelectorAll<HTMLElement>("figure")].map(loadImages).every(Boolean);
+    const images = [...block.querySelectorAll<HTMLImageElement>("img.tex-figimg[data-candidates]")];
     // Ses marges changent : une figure qui dort le fait à son réveil.
     if (!images.length && !isResting(block)) block.classList.remove("has-image");
     for (const image of images) {
@@ -1036,7 +598,6 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     let moved = false, scrolled = false;
     const show = (blocks: string[]): void => {
       scrolled = place.hold(() => {
-        reading.querySelectorAll(".tr-cut, .tr-cut-text").forEach(node => node.remove());
         let rewritten: ReadonlySet<HTMLElement> = new Set();
         moved = prose.keep(() => renderedBlocks.map(({node}) => node), () => { rewritten = updateBlocks(blocks, source); });
         return rewritten;
@@ -1121,67 +682,29 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   });
 
   // ---- sélection de prose : commenter et envoyer au chat depuis la Lecture --
-  // Le rendu perd les commandes LaTeX : impossible de compter les caractères
-  // pour remonter au source. On retrouve donc le passage PAR SON CONTENU, avec
-  // la même primitive que le ré-ancrage des commentaires (piège connu n°6), en
-  // partant de la ligne du bloc — l'ancre `data-line` sert de voisinage.
-  /** Éléments que le rendu a fabriqués : leur texte n'a pas d'équivalent
-   *  littéral dans le source, donc il ne peut pas servir d'ancre. */
-  const RENDERED_ONLY = ".tex-cite, .tex-ref, .tex-fn, .tex-matherr, .katex, .katex-display, .tex-eqno, .tex-fignum, .tex-sidenote, .tex-notes";
-  const literalFragments = (range: Range): string[] => {
-    const root = range.commonAncestorContainer;
-    const host = (root.nodeType === 1 ? root as Element : root.parentElement) || reading;
-    const walker = doc.createTreeWalker(host, 4 /* NodeFilter.SHOW_TEXT */);
-    const out: string[] = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!range.intersectsNode(node)) continue;
-      if (node.parentElement?.closest(RENDERED_ONLY)) continue;
-      const whole = node.textContent || "";
-      const from = node === range.startContainer ? range.startOffset : 0;
-      const to = node === range.endContainer ? range.endOffset : whole.length;
-      const piece = whole.slice(from, to).trim();
-      if (piece) out.push(piece);
-    }
-    return out;
-  };
   const proseSelection = (): void => {
     const selection = win.getSelection();
     const editor = options.getEditor();
     if (!selection || !editor || !options.onProseSelection) return;
-    const text = String(selection.toString() || "").trim();
-    if (!text || selection.isCollapsed || selection.rangeCount === 0) {
+    if (selection.isCollapsed || selection.rangeCount === 0 || !selection.toString().trim()) {
       options.onProseSelectionCleared?.();
       return;
     }
     const range = selection.getRangeAt(0);
     if (!reading.contains(range.commonAncestorContainer)) return;
-    const holder = (range.startContainer.nodeType === 1
-      ? range.startContainer as Element
-      : range.startContainer.parentElement)?.closest<HTMLElement>("[data-line]");
-    const line = Math.max(0, Number.parseInt(holder?.dataset.line || "1", 10) - 1);
-    const source = editor.getValue();
-    // Le rendu fabrique du texte absent du source : « [rgi7consortium2023] »
-    // pour \cite{...}, « §label » pour \ref{...}, les formules KaTeX — mais
-    // aussi des retouches DANS la prose elle-même (« \% » rendu « % »,
-    // commandes dépouillées). Un fragment n'est donc jamais garanti littéral
-    // en entier : on cherche le plus long préfixe du premier fragment et le
-    // plus long suffixe du dernier qui existent dans le source, en
-    // raccourcissant mot à mot.
-    const found = anchorProseFragments(source, literalFragments(range), line, editor);
+    // On envoie le passage SOURCE, pas le rendu : un commentaire se ré-ancre en
+    // cherchant son texte dans le fichier (piège connu n°6).
+    const found = words.sourceOf(range);
     if (!found) {
       options.onProseSelectionCleared?.();
       return;
     }
     const rect = range.getBoundingClientRect();
     if (!rect.width && !rect.height) return;
-    // On envoie le passage SOURCE, pas le rendu : un commentaire se ré-ancre en
-    // recherchant son texte dans le fichier (piège connu n°6). Stocker
-    // « [rgi7consortium2023] » condamnerait l'ancre dès le premier rechargement.
-    const sourceText = source.slice(editor.indexFromPos(found.from), editor.indexFromPos(found.to)) || text;
     options.onProseSelection({
-      text: sourceText,
-      from: found.from as StudioPosition,
-      to: found.to as StudioPosition,
+      text: lastSource!.slice(found.from, found.to),
+      from: editor.posFromIndex(found.from) as StudioPosition,
+      to: editor.posFromIndex(found.to) as StudioPosition,
       anchor: {
         box: reading.getBoundingClientRect(),
         caret: {left: rect.right, top: rect.top, bottom: rect.bottom},
@@ -1192,13 +715,11 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let gesture = 0;
   const chosen = (): void => {
     win.clearTimeout(gesture);
-    gesture = win.setTimeout(() => { if (late) render(); proseSelection(); }, 0);
+    gesture = win.setTimeout(() => { if (late || options.getEditor()?.getValue() !== lastSource) render(); proseSelection(); }, 0);
   };
   const prose = createProseSelection({prose: reading, pane: options.right, window: win, isReading: () => enabled, onChosen: chosen});
   reading.addEventListener("mouseup", chosen);
-  reading.addEventListener("keyup", (event) => {
-    if ((event as KeyboardEvent).shiftKey) win.setTimeout(proseSelection, 0);
-  });
+  reading.addEventListener("keyup", (event) => { if (event.shiftKey) chosen(); });
 
   // ---- surlignage des annotations dans la prose rendue ---------------------
   // API CSS Custom Highlight : aucun nœud ajouté, donc les ancres `data-line`
@@ -1213,29 +734,17 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     }
     return lo ? lineIndex[lo - 1]!.node : null;
   };
-  /** Retrouve un texte SOURCE dans un bloc rendu. Le rendu est irréversible
-   *  mot à mot (citations, math, commandes) : on cherche donc les suites de
-   *  mots de prose, pas la chaîne brute. Sert aux annotations ET au diff. */
-  const locateText = (block: HTMLElement, text: string): Range | null => {
-    const runs = proseRuns(text);
-    if (!runs.length) return null;
-    const blockText = block.textContent || "";
-    let start = -1;
-    for (const run of runs) {
-      start = blockText.indexOf(run);
-      if (start >= 0) break;
-    }
-    if (start < 0) return null;
-    let end = start;
-    for (let index = runs.length - 1; index >= 0; index -= 1) {
-      const at = blockText.indexOf(runs[index] || "", start);
-      if (at >= 0) { end = at + (runs[index] || "").length; break; }
-    }
-    return end > start ? rangeOf([block], {from: start, to: end}) : null;
-  };
+  /** Où se lit une note. Son texte a pu bouger depuis : il se cherche au plus près. */
   const locateAnnotation = (annotation: {text: string; from: StudioPosition}): Range | null => {
-    const block = blockForLine(annotation.from.line + 1);
-    return block ? locateText(block, annotation.text) : null;
+    const editor = options.getEditor();
+    if (!editor || lastSource === null) return null;
+    let at = editor.indexFromPos(annotation.from);
+    if (!lastSource.startsWith(annotation.text, at)) {
+      const found = findAnnotationRange(lastSource, annotation, editor);
+      if (!found) return null;
+      at = editor.indexFromPos(found.from);
+    }
+    return words.rangeOf({from: at, to: at + annotation.text.length});
   };
   const applyAnnotationHighlights = (): void => {
     const registry = (win as unknown as {CSS?: {highlights?: Map<string, unknown>}}).CSS?.highlights;
@@ -1370,9 +879,18 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   // ---- marques du diff dans la prose (liées au bouton comparaison) --------
   // Elles n'apparaissent QUE pendant une comparaison : la Lecture sert aussi à
   // relire au propre, une prose constamment barbouillée ne s'y prête pas.
-  let diffMarks: ReadonlyArray<{kind: string; line: number; text: string}> = [];
+  let diffMarks: readonly ReadingMark[] = [], diffText = "";
+  const cuts = createReadingCuts({document: doc, stayOn: (block) => place.stayOn(block), pointOf: (at) => diffText === lastSource ? words.pointOf(at) : null});
   const applyDiffMarks = (): void => {
-    for (const old of reading.querySelectorAll(".tr-cut, .tr-cut-text")) old.remove();
+    // Faites pour un autre texte que celui de la page : celles qu'on voit y
+    // restent, les bonnes arrivent avec lui.
+    if (enabled && diffMarks.length && diffText !== lastSource) return;
+    const removed = new Map<HTMLElement, ReadingMark[]>();
+    if (enabled) for (const mark of diffMarks) {
+      const block = mark.kind === "del" && (words.blockOf(mark.at) ?? blockForLine(mark.line + 1));
+      if (block) removed.set(block, [...removed.get(block) ?? [], mark]);
+    }
+    cuts.show(removed);
     const registry = (win as unknown as {CSS?: {highlights?: Map<string, unknown>}}).CSS?.highlights;
     const HighlightCtor = (win as unknown as {Highlight?: new (...ranges: Range[]) => unknown}).Highlight;
     registry?.delete("texc-read-diff");
@@ -1380,80 +898,20 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     if (!enabled || !diffMarks.length) return;
     const added: Range[] = [];
     const bridged: Range[] = [];
-    // Les suppressions insérées avant les surlignages : le texte déplié d'une
-    // coupe changerait les offsets des plages déjà calculées dans le même bloc.
-    for (const mark of diffMarks) {
-      if (mark.kind !== "del") continue;
-      // `line` vient de CodeMirror (0-based), les ancres du rendu sont 1-based
-      const block = blockForLine(mark.line + 1);
-      if (!block) continue;
-      // Une suppression n'existe PLUS dans le texte rendu : impossible de la
-      // surligner. La barre de marge devient un bouton : un clic déplie le
-      // texte retiré EN BARRÉ au début du bloc, un second le replie. Le nœud
-      // injecté est retiré au repli (et à chaque re-rendu), donc les ancres
-      // `data-line` et le calcul de sélection restent intacts.
-      const cut = doc.createElement("span");
-      cut.className = "tr-cut";
-      cut.setAttribute("role", "button");
-      cut.tabIndex = 0;
-      cut.setAttribute("aria-expanded", "false");
-      cut.setAttribute("aria-label", `Texte supprimé : ${mark.text}`);
-      cut.title = "Afficher le texte supprimé";
-      const body = doc.createElement("del");
-      body.className = "tr-cut-text";
-      body.textContent = mark.text + " ";
-      // Position réelle de la coupe : la marque porte le début du texte qui la
-      // SUIT dans la source (`next` — remplacement ou commun, donc présent
-      // dans la prose rendue). On insère le barré juste avant ce contexte ;
-      // introuvable (transformé au rendu) = repli en tête de bloc.
-      const insertAtAnchor = (): void => {
-        const context = (mark as {next?: string}).next || "";
-        for (const run of proseRuns(context)) {
-          const at = (block.textContent || "").indexOf(run);
-          if (at < 0) continue;
-          const anchor = rangeOf([block], {from: at, to: at});
-          if (anchor) { anchor.insertNode(body); return; }
-        }
-        block.insertBefore(body, cut.nextSibling);
-      };
-      const toggle = (): void => {
-        const open = !body.parentNode;
-        place.stayOn(block);
-        if (open) insertAtAnchor();
-        else body.remove();
-        cut.classList.toggle("open", open);
-        cut.setAttribute("aria-expanded", open ? "true" : "false");
-        cut.title = open ? "Replier le texte supprimé" : "Afficher le texte supprimé";
-      };
-      cut.addEventListener("click", (event) => { event.stopPropagation(); toggle(); });
-      cut.addEventListener("keydown", (event) => {
-        const key = event as KeyboardEvent;
-        if (key.key === "Enter" || key.key === " ") { key.preventDefault(); toggle(); }
-      });
-      block.insertBefore(cut, block.firstChild);
-    }
     for (const mark of diffMarks) {
       if (mark.kind === "del") continue;
-      const block = blockForLine(mark.line + 1);
-      if (!block) continue;
-      // Un segment par suite de prose retrouvée (les suites transformées au
-      // rendu sont sautées) — le surlignage ne se tronque plus à la première
-      // suite introuvable. Les « ponts » (inchangés absorbés par la fusion)
-      // vont dans un registre à part, peint plus pâle.
-      const blockText = block.textContent || "";
-      const bucket = mark.kind === "bridge" ? bridged : added;
-      for (const segment of proseRunRanges(blockText, proseRuns(mark.text))) {
-        const range = rangeOf([block], {from: segment.start, to: segment.end});
-        if (range) bucket.push(range);
-      }
+      // Les « ponts » (inchangés absorbés par la fusion) vont dans un registre
+      // à part, peint plus pâle.
+      const range = words.rangeOf({from: mark.at, to: mark.at + mark.text.length});
+      if (range) (mark.kind === "bridge" ? bridged : added).push(range);
     }
     if (registry && HighlightCtor) {
       if (added.length) registry.set("texc-read-diff", new HighlightCtor(...added));
       if (bridged.length) registry.set("texc-read-diff-bridge", new HighlightCtor(...bridged));
     }
   };
-  const setDiffMarks = (marks: ReadonlyArray<{kind: string; line: number; text: string}>): void => {
-    diffMarks = marks;
+  const setDiffMarks = (marks: readonly ReadingMark[], text: string): void => {
+    diffMarks = marks; diffText = text;
     applyDiffMarks();
   };
 

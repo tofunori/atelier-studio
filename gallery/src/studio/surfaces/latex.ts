@@ -211,7 +211,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let bibCheck: LatexBibCheckController | null = null;
   let reader: LatexReadingController | null = null;
   let marge: LatexReadingMargeController | null = null;
-  let pendingDiffMarks: ReadonlyArray<{kind: string; line: number; text: string}> = [];
+  let pendingDiffMarks: Parameters<LatexReadingController["setDiffMarks"]> = [[], ""];
   let selectionPill: LatexSelectionPillController | null = null;
   let statusBar: StudioStatusBarController | null = null;
   let manuscriptBar: ManuscriptBarController | null = null;
@@ -526,7 +526,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     // le dossier de la racine compilée, puis celui du fichier ouvert.
     const directory = (file: string | null | undefined): string | null => file && file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : null;
     reader = createLatexReadingController({
-      getContext: () => ({...readingContext, imageBases: [...new Set([directory(readingRoot), directory(path)].filter((base): base is string => Boolean(base)))]}),
+      getContext: () => ({...readingContext, imageBases: [...new Set([directory(readingRoot), directory(path), ...readingContext.imageFolders ?? []].filter((base): base is string => Boolean(base)))]}),
       openPdfAtLine: (line, destination) => {
         if (destination?.external) {
           setState("hint", `Ce renvoi appartient à ${destination.path.split("/").at(-1)} — ouvre son PDF pour le consulter.`);
@@ -572,7 +572,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       storage: win.localStorage,
     });
     // une comparaison déjà ouverte livre ses marques au lecteur qui naît
-    reader.setDiffMarks(pendingDiffMarks);
+    reader.setDiffMarks(...pendingDiffMarks);
     return reader;
   };
   // Marge annotée de la Lecture : le rail vit dans #split, qui ne défile pas —
@@ -1051,7 +1051,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     // ouverte depuis la Lecture ne montrait rien du tout. Et sans le TAMPON,
     // une comparaison ouverte AVANT le premier passage en Lecture publiait
     // vers un lecteur inexistant — puis plus jamais (vécu 2026-08-16).
-    onMarks: (marks) => { pendingDiffMarks = marks; reader?.setDiffMarks(marks); },
+    onMarks: (...marks) => { pendingDiffMarks = marks; reader?.setDiffMarks(...marks); },
     // ⌥↓/⌥↑ en Lecture : suivre le changement dans la PROSE (l'éditeur est
     // masqué, le faire défiler ne montrerait rien) + compteur en barre d'état.
     onNavigate: (line, index, total) => {

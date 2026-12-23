@@ -2055,17 +2055,17 @@ async function readingMarksTests() {
     ok("del non tronqué : marque publiée", !!del, JSON.stringify(published.at(-1)));
     ok("del non tronqué : texte complet (> 160 car., sans ⋯)",
       del && del.text.length > 160 && !del.text.includes("⋯"), del && del.text.length + " car.");
-    // la marque porte le CONTEXTE SUIVANT la coupe : la Lecture y ancre le
-    // barré déplié à sa vraie position dans la prose, pas en tête de bloc
-    ok("del : contexte suivant publié (next)", del && typeof del.next === "string" && del.next.startsWith("fin"), del && JSON.stringify(del.next));
+    // la marque porte sa PLACE dans le texte d'aujourd'hui : la Lecture y déplie
+    // le barré, dans la phrase, pas en tête de bloc
+    ok("del : place publiée", del && longAfter.slice(del.at).startsWith("fin"), del && JSON.stringify(del.at));
     h.tag.onclick();
   }
-  // R3b. remplacement : le contexte suivant d'une suppression = le texte AJOUTÉ
-  // qui la remplace (présent dans la prose rendue, donc ancrable) — les deux
-  // chemins cm5 et cm6 publient le même contrat
+  // R3b. remplacement : la place d'une suppression est celle du texte AJOUTÉ qui
+  // la remplace — les deux chemins cm5 et cm6 publient le même contrat, avec le
+  // texte pour lequel les marques sont faites
   for (const native of [false, true]) {
-    const published = [];
-    const h = makeModuleHarness({ onMarks: (list) => published.push(list) });
+    const published = [], texts = [];
+    const h = makeModuleHarness({ onMarks: (list, text) => { published.push(list); texts.push(text); } });
     if (native) { h.cm.hasNativeMergeDiff = true; h.cm.showMergeDiff = () => []; }
     const b2 = "intro formally RAQDPS-FW with emissions considered here\n";
     const a2 = "intro officially designated RAQDPS-FW with emissions considered here\n";
@@ -2073,10 +2073,31 @@ async function readingMarksTests() {
     h.dv.push(b2, a2);
     h.tag.onclick();
     await sleep(50);
-    const del2 = (published.at(-1) || []).find((m: { kind: string; }) => m.kind === "del");
-    ok(`del remplacement (${native ? "cm6" : "cm5"}) : next ancre sur le texte de remplacement`,
-      del2 && typeof del2.next === "string" && /officially/.test(del2.next), del2 && JSON.stringify(del2));
+    const marks = published.at(-1) || [], del2 = marks.find((m: { kind: string; }) => m.kind === "del");
+    ok(`del remplacement (${native ? "cm6" : "cm5"}) : à la place du texte de remplacement`,
+      del2 && a2.slice(del2.at).startsWith("officially"), del2 && JSON.stringify(del2));
+    ok(`marques (${native ? "cm6" : "cm5"}) : chacune à sa place, dans le texte publié avec elles`,
+      texts.at(-1) === a2 && marks.every((m: { kind: string; at: number; text: string; }) => m.kind === "del" || a2.startsWith(m.text, m.at)), JSON.stringify(marks));
     h.tag.onclick();
+  }
+  // R3c. l'agent écrit encore, comparaison ouverte : les marques laissent la
+  // place aux suivantes, sans un instant sans marque (elles clignotaient)
+  for (const native of [false, true]) {
+    const published: Array<{count: number; text: string}> = [];
+    const h = makeModuleHarness({ onMarks: (list, text) => published.push({count: list.length, text}) });
+    if (native) { h.cm.hasNativeMergeDiff = true; h.cm.showMergeDiff = () => []; }
+    h.cm._v = "un DEUX trois\n";
+    h.dv.push("un deux trois\n", h.cm._v);
+    h.tag.onclick();
+    await sleep(50);
+    const opened = published.length;
+    h.cm._v = "un DEUX TROIS\n";
+    h.dv.push("un DEUX trois\n", h.cm._v);
+    await sleep(50);
+    ok(`marques (${native ? "cm6" : "cm5"}) : pas de clignotement quand l'agent écrit encore`,
+      published.length > opened && published.slice(opened).every(({count}) => count > 0) && published.at(-1).text === h.cm._v, JSON.stringify(published));
+    h.tag.onclick();
+    ok(`marques (${native ? "cm6" : "cm5"}) : retirées en fermant`, published.at(-1).count === 0, JSON.stringify(published.at(-1)));
   }
   // R4. onNavigate : l'hôte peut router ⌥↓/⌥↑ vers la Lecture (retour true =
   // pas de défilement éditeur)

@@ -31,7 +31,8 @@ export interface StudioDiffFactoryOptions {
    *  peut porter un brouillon pas encore enregistré. */
   getSaved?(): string | null;
   /** Marques du diff en termes de source, pour les vues sans éditeur. */
-  onMarks?(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
+  /** `at` : place de la marque dans `text`, le texte comparé. */
+  onMarks?(marks: ReadonlyArray<{kind: string; line: number; at: number; text: string}>, text: string): void;
   /** Navigation entre changements (⌥↓/⌥↑) — true = la vue visible a pris le
    *  changement en charge, l'éditeur masqué ne défile pas. */
   onNavigate?(line: number, index: number, total: number): boolean;
@@ -49,7 +50,8 @@ export interface StudioDiffControllerOptions {
   notify(message: string): void;
   restoreText(text: string): Promise<boolean>;
   getSaved?(): string | null;
-  onMarks?(marks: ReadonlyArray<{kind: string; line: number; text: string}>): void;
+  /** `at` : place de la marque dans `text`, le texte comparé. */
+  onMarks?(marks: ReadonlyArray<{kind: string; line: number; at: number; text: string}>, text: string): void;
   onNavigate?(line: number, index: number, total: number): boolean;
   shownLines?(): {from: number; to: number} | null;
   readReview?(history: ReviewHistory): ReviewReader;

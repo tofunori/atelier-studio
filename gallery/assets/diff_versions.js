@@ -32,13 +32,13 @@
 //   dv.push(before, after, meta) après chaque sauvegarde / rechargement externe
 //   dv.isEquivalent(a, b)     équivalence whitespace adaptée au type de fichier
 //   dv.isShown()            le mode comparaison est-il actif ?
-//     onMarks: (list) => ...,          // OPTIONNEL — publie les marques en
-//       termes de SOURCE : [{kind:'add'|'bridge'|'del', line, text}]. Appelé à
-//       chaque (re)calcul et avec [] à la fermeture. 'bridge' = fragment
-//       inchangé court absorbé par la fusion sémantique (à peindre plus pâle).
-//       Sert aux vues qui n'affichent pas l'éditeur (vue Lecture) : elles ne
-//       peuvent pas lire les marques CodeMirror, mais savent retrouver un
-//       texte source dans leur rendu.
+//     onMarks: (list, text) => ...,    // OPTIONNEL — publie les marques en
+//       termes de SOURCE : [{kind:'add'|'bridge'|'del', line, at, text}], où
+//       `at` est leur place dans `text`, le texte comparé. Appelé à chaque
+//       (re)calcul et avec [] à la fermeture. 'bridge' = fragment inchangé
+//       court absorbé par la fusion sémantique (à peindre plus pâle). Sert aux
+//       vues qui n'affichent pas l'éditeur (vue Lecture) : elles ne peuvent pas
+//       lire les marques CodeMirror.
 //     onNavigate: (line, index, total) => bool, // OPTIONNEL — ⌥↓/⌥↑ et
 //       l'ouverture de la comparaison passent d'abord par l'hôte ; true =
 //       la vue visible (Lecture) a pris le changement en charge, l'éditeur
@@ -452,44 +452,32 @@ const createDiffVersions = function(opts){
     const countNl = (v                 ) => { let n = 0, k = -1; while((k = v.indexOf("\n", k + 1)) >= 0) n++; return n; };
     const skip = new Set();
     const out = [];
-    let line = 0;
+    let line = 0, at = 0;
+    const pass = (value        ) => { line += countNl(value); at += value.length; };
     for(let i = 0; i < parts.length; i++){
       const pt = parts[i];
-      if(skip.has(i)){ if(!pt.removed) line += countNl(pt.value); continue; }
+      if(skip.has(i)){ if(!pt.removed) pass(pt.value); continue; }
       if(pt.removed){
         if(wsn(pt.value)){
           const j = noisePair(i);
           if(j >= 0){ skip.add(j); continue; }
         }
         if(!wsn(pt.value)) continue;
-        // Texte COMPLET : la Lecture le d\u00e9plie sur place (barr\u00e9 repliable),
-        // une troncature ici rendrait la comparaison mot \u00e0 mot impossible.
-        // `next` = d\u00e9but du texte qui SUIT la coupe (remplacement ou commun,
-        // donc pr\u00e9sent dans la prose rendue) : la Lecture y ancre le barr\u00e9
-        // d\u00e9pli\u00e9 \u00e0 sa vraie position au lieu de la t\u00eate de bloc.
-        let next = "";
-        for(let j2 = i + 1; j2 < parts.length; j2++){
-          if(parts[j2].removed) continue;
-          const w2 = wsn(parts[j2].value);
-          if(w2){ next = w2.slice(0, 80); break; }
-        }
-        out.push({kind: "del", line, text: pt.value.replace(/\s+/g, " ").trim(), next});
+        // Texte COMPLET : la Lecture le déplie sur place, une troncature
+        // rendrait la comparaison mot à mot impossible.
+        out.push({kind: "del", line, at, text: pt.value.replace(/\s+/g, " ").trim()});
         continue;
       }
       if(pt.added && wsn(pt.value)){
         const j = noisePair(i);
-        if(j >= 0){ skip.add(j); line += countNl(pt.value); continue; }
-        if(pt.segs && pt.segs.some((sg) => sg.bridge)){
-          let segLine = line;
-          for(const sg of pt.segs){
-            if(wsn(sg.value)) out.push({kind: sg.bridge ? "bridge" : "add", line: segLine, text: sg.value});
-            segLine += countNl(sg.value);
-          }
-        } else {
-          out.push({kind: "add", line, text: pt.value});
+        if(j >= 0){ skip.add(j); pass(pt.value); continue; }
+        for(const sg of pt.segs?.some((part) => part.bridge) ? pt.segs : [pt]){
+          if(wsn(sg.value)) out.push({kind: sg.bridge ? "bridge" : "add", line, at, text: sg.value});
+          pass(sg.value);
         }
+        continue;
       }
-      if(!pt.removed) line += countNl(pt.value);
+      pass(pt.value);
     }
     return out;
   }
@@ -497,18 +485,18 @@ const createDiffVersions = function(opts){
   function clearMarks(){
     marks.forEach(m => { try{ m.clear(); }catch(e){} });
     marks = [];
-    publishMarks([]);
   }
   // Les marques CodeMirror ne valent que pour l'éditeur ; la vue Lecture a
   // besoin des mêmes changements en termes de source pour les retrouver dans
-  // son rendu. Une seule source de vérité : la boucle qui pose les marques.
-  let lastPublished = "";
-  function publishMarks(list){
+  // son rendu. Elle garde les siennes tant que les suivantes se calculent : les
+  // retirer d'abord les faisait clignoter à chaque écriture de l'agent.
+  let published = "[]", publishedText = "";
+  function publishMarks(list, text = ""){
     if(typeof onMarks !== "function") return;
     const signature = JSON.stringify(list);
-    if(signature === lastPublished) return;   // rendu identique : ne pas repeindre
-    lastPublished = signature;
-    try{ onMarks(list); }catch(e){}
+    if(signature === published && text === publishedText) return;   // rendu identique : ne pas repeindre
+    published = signature; publishedText = text;
+    try{ onMarks(list, text); }catch(e){}
   }
   let diffWorker         = null, workerFailed = false, renderRequestId = 0, renderTimer                               = null;
   const LOCAL_WORD_LIMIT = 12000;
@@ -659,7 +647,7 @@ const createDiffVersions = function(opts){
       if(requestId !== renderRequestId || !shown || curVersion() !== v || cm.getValue() !== after) return;
       if(!cached && renderCache.push({before: v.before, after, parts, coarse}) > 8) renderCache.shift();
       reviewWords = coarse ? null : wordStats(parts);
-      if(nativeShown){ publishMarks(computeSrcMarks(parts, after)); updateNav(); return; }
+      if(nativeShown){ publishMarks(computeSrcMarks(parts, after), after); updateNav(); return; }
       applyRender(v, cm, after, parts, coarse, warning, navigate);
     };
     if(cached){ apply(cached.parts, cached.coarse); return; }
@@ -761,14 +749,7 @@ const createDiffVersions = function(opts){
         if(disp.length > 160) w.title = disp;
         const pos = cm.posFromIndex(at);
         marks.push(cm.setBookmark(pos, {widget: w}));
-        // même contrat que computeSrcMarks : `next` = texte suivant la coupe
-        let next = "";
-        for(let j2 = i + 1; j2 < parts.length; j2++){
-          if(parts[j2].removed) continue;
-          const w2 = wsn(parts[j2].value);
-          if(w2){ next = w2.slice(0, 80); break; }
-        }
-        srcMarks.push({kind: "del", line: pos.line, text: disp, next});
+        srcMarks.push({kind: "del", line: pos.line, at, text: disp});
         // un mot remplacé = suppression + ajout à la MÊME position : un seul stop
         if(!pts.length || pts[pts.length - 1].ch !== at) pts.push({pos, ch: at});
         continue;
@@ -783,18 +764,18 @@ const createDiffVersions = function(opts){
           let o = 0;
           for(const sg of pt.segs){
             if(wsn(sg.value))
-              srcMarks.push({kind: sg.bridge ? "bridge" : "add", line: cm.posFromIndex(at + o).line, text: sg.value});
+              srcMarks.push({kind: sg.bridge ? "bridge" : "add", line: cm.posFromIndex(at + o).line, at: at + o, text: sg.value});
             o += sg.value.length;
           }
         } else {
-          srcMarks.push({kind: "add", line: from.line, text: pt.value});
+          srcMarks.push({kind: "add", line: from.line, at, text: pt.value});
         }
         if(!pts.length || pts[pts.length - 1].ch !== at) pts.push({pos: from, ch: at});
       }
       at += pt.value.length;
     }
     changePts = pts;
-    publishMarks(srcMarks);
+    publishMarks(srcMarks, after);
     // initialiser sur le changement le plus proche du curseur (on ouvre souvent
     // la comparaison en plein milieu du document — naviguer à partir d'où on est)
     changeAt = 0;
@@ -1036,7 +1017,7 @@ const createDiffVersions = function(opts){
       ttExit();
       for(const it of list)journal.accept(it);
       persist();reviewUndo=null;
-      toggle(false);navMode=-1;extCmp=null;clearMarks();updateNav();
+      toggle(false);navMode=-1;extCmp=null;clearMarks();publishMarks([]);updateNav();
       hideUndo();
       notify(`${list.length} intervention${list.length>1?"s":""} acceptée${list.length>1?"s":""}`);
     };
@@ -1659,7 +1640,7 @@ const createDiffVersions = function(opts){
         hideUndo();
         ttExit(); // vue historique : TOUJOURS restaurer le buffer réel en sortant
         navMode = -1;
-        extCmp = null; clearMarks();
+        extCmp = null; clearMarks(); publishMarks([]);
         settleRebase();
         if(typeof cm.hideMergeDiff === "function") cm.hideMergeDiff();
         cm.setOption("readOnly", false); cm.refresh(); notify("");
