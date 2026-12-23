@@ -199,3 +199,20 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 - **Statut** : ouvert. Un `console.*` émis après la fin du test (minuterie ou
   promesse non attendue) ; à chercher dans ce fichier.
 - **Propriétaire** : Thierry (proposé). **Échéance** : 2026-11-15.
+
+### `gallery/tests/e2e/docx_studio.spec.ts` — « dans l'app, le bouton Commentaires élargit le panneau… » (projet `webkit-docx`)
+
+- **Vu** : runs 51268274469 (PR #296) et 51294714787 (PR #293), le 2026-12-23.
+- **Symptôme** : `.z-pct` lit « 84 % » au lieu de « 85 % », sans jamais bouger
+  pendant les 5 s d'attente. WebKit seul : dans Chromium, Playwright cache les
+  barres de défilement.
+- **Cause** : un défaut de la page, pas du test. À l'ouverture, `openLane(true)`
+  part d'un `setTimeout(0)` et la coupe des feuilles d'un
+  `requestAnimationFrame` : l'ordre n'est pas garanti. Quand la demande passe la
+  première, la page n'a pas encore sa hauteur, donc pas de barre de défilement ;
+  la place demandée à l'app est trop courte de 6 px, et la page s'ouvre à 84 %.
+  Ne touche que les documents d'une seule feuille.
+- **Statut** : corrigé le 2026-12-23. `openLane` fait la coupe en attente
+  (`flushLines`) avant de mesurer. Le test force maintenant l'ordre
+  défavorable. Preuve, Chromium avec barres visibles : 6 échecs sur 6 avant,
+  12 réussites sur 12 après.

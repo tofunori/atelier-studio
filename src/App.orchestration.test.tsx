@@ -24,7 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialogMock);
-const openerMock = vi.hoisted(() => ({ openPath: vi.fn(async () => {}) }));
+const openerMock = vi.hoisted(() => ({ openPath: vi.fn(async () => {}), openUrl: vi.fn(async (_url: string) => {}) }));
 vi.mock("@tauri-apps/plugin-opener", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/plugin-opener")>()),
   ...openerMock,
@@ -1178,6 +1178,27 @@ describe("orchestration App — caractérisation", () => {
     expect(screen.getByTitle('paper.pdf (p.2) : « Autre passage gardé en brouillon »')).toBeTruthy();
     await push(sock, {type:'event', threadId:'thread-A', event:{kind:'user', text, meta:{messageId:sent.clientMessageId}}});
     expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/pdfannot') && init?.method === 'POST')).toHaveLength(0);
+  });
+
+  it("ouvre le lien d'un document dans le navigateur de l'ordinateur, et dit pourquoi s'il ne s'ouvre pas", async () => {
+    await mountApp();
+    const iframe = document.querySelector("iframe")!;
+    const nonce = new URLSearchParams(new URL(iframe.src).hash.slice(1)).get("atelier_nonce");
+    const follow = (url: string) => act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        origin: "http://127.0.0.1:18790", source: iframe.contentWindow, data: { type: "atelier-open-url", nonce, url },
+      }));
+      await flushMicrotasks(4);
+    });
+    await follow("https://exemple.ca/releve");
+    expect(openerMock.openUrl.mock.calls).toEqual([["https://exemple.ca/releve"]]);
+    // Ni fichier ni programme : un document n'ouvre que le web et le courriel.
+    await follow("file:///etc/passwd");
+    expect(openerMock.openUrl).toHaveBeenCalledTimes(1);
+    const said = vi.spyOn((await import("sonner")).toast, "error");
+    openerMock.openUrl.mockRejectedValueOnce(new Error("aucun navigateur"));
+    await follow("mailto:marie.roy@exemple.ca");
+    expect(said.mock.calls[0]?.[0]).toContain("aucun navigateur");
   });
 
   it("garde le texte de lecture si la mention d'agent est refusée", async () => {

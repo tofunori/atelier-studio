@@ -263,6 +263,7 @@ test('docx: accepter, refuser, commenter, répondre et annuler depuis la marge',
 
   // Annoter depuis la capsule commune d'Atelier : une boîte s'ouvre sous le
   // passage, ⌘Entrée en fait un commentaire Word signé dans la marge.
+  await page.locator('.d-p[data-idx="4"]').scrollIntoViewIfNeeded();
   await select(page, 4, "fin d'été");
   await expect(page.locator('#selbar.atelier-selection')).toBeVisible();
   await page.locator('#selbar [aria-label="Annoter"]').click();
@@ -1388,6 +1389,8 @@ test("docx: une figure prise à la main : taille par un coin, texte de remplacem
   await page.keyboard.press('Enter');
   await expect.poll(async () => (await seg())!.alt).toBe('Fraction de glace par zone, 2019');
   await expect(img).toHaveAttribute('alt', 'Fraction de glace par zone, 2019');
+  // Entrée valide le champ, sans s'écrire dans la page qui reprend le clavier.
+  expect((await disk(page, project)).paragraphs.length).toBe(m0.paragraphs.length);
 
   // Alignement : la coche suit.
   await page.locator('#figui .fg-cap [data-act="more"]').click();
@@ -1411,7 +1414,7 @@ test('docx: lignes et colonnes de tableau depuis la barre', async ({page, projec
   await open(page, project);
   const cells = async () => (await disk(page, project)).paragraphs.filter(p => (p as {cell?: number[]}).cell).length;
   await caretAfter(page, 6, 'Zone');
-  await page.locator('#btnInsert').click();
+  await page.locator('#ddTable').click();
   await page.locator('.menu.show .mi', {hasText: 'Insérer une ligne en dessous'}).click();
   await expect.poll(cells).toBe(6);
   // Le curseur est dans la nouvelle ligne : on y écrit, en suivi.
@@ -1423,11 +1426,11 @@ test('docx: lignes et colonnes de tableau depuis la barre', async ({page, projec
   await expect(page.locator(`#cards .it.grp[data-ids~="${row.id}"]`)).toHaveCount(1);
 
   await caretAfter(page, 8, 'Z4');
-  await page.locator('#btnInsert').click();
+  await page.locator('#ddTable').click();
   await page.locator('.menu.show .mi', {hasText: 'Insérer une colonne à droite'}).click();
   await expect.poll(cells).toBe(9);
   await expect(page.locator('#toast')).toContainText('Word ne suit pas les colonnes');
-  await page.locator('#btnInsert').click();
+  await page.locator('#ddTable').click();
   await page.locator('.menu.show .mi', {hasText: 'Supprimer la colonne'}).click();
   await expect.poll(cells).toBe(6);
 });
@@ -1806,8 +1809,9 @@ test('docx: zoom au curseur et aux touches, retour à la largeur du panneau', as
   await expect.poll(pt).toBeCloseTo((4 / 3) * (before + 10) / 100, 3);
   await page.keyboard.press('ControlOrMeta+Minus');
   await expect(label).toHaveText(`${before} %`);
-  // Le pourcentage remet la page à la largeur du panneau.
+  // Le menu du pourcentage remet la page à la largeur du panneau.
   await label.click();
+  await page.locator('.menu.show .mi', {hasText: 'Largeur de page'}).click();
   await expect(label).toHaveClass(/on/);
 });
 
@@ -1818,7 +1822,7 @@ test('docx: au zoom, seule la page change de taille, la marge de revue reste en 
   await expect(cards).toBeVisible();
   const box = async () => (await cards.boundingBox())!;
   const pageWidth = () => page.locator('#paper').evaluate((el) => el.getBoundingClientRect().width);
-  await page.locator('#foot .z-pct').click();
+  await page.keyboard.press('ControlOrMeta+0');
   await page.locator('#foot [data-z="out"]').click();
   const before = await box();
   const w0 = await pageWidth();
@@ -1869,6 +1873,14 @@ test('docx: le bouton Commentaires ferme la marge, le choix tient au rechargemen
 });
 
 test('docx: dans l\'app, le bouton Commentaires élargit le panneau de la place de la marge et le rend en la fermant', async ({page, project}) => {
+  // L'image qui coupe les feuilles arrive toujours après la demande de place :
+  // l'ordre où la page, encore sans barre de défilement, demandait 6 px de
+  // moins et s'ouvrait à 84 %.
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => cb.name === 'runLines' ? -setTimeout(() => raf(cb), 60) : raf(cb);
+    window.cancelAnimationFrame = (id) => { if (id < 0) clearTimeout(-id); else caf(id); };
+  });
   // L'hôte joue le rôle de l'app : il élargit l'iframe de ce qu'elle demande.
   const src = `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(project.doc)}`;
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});

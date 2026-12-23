@@ -35,8 +35,8 @@ function loadBox(): QaBox | null {
 
 export function useQuickAskBox(frame: RefObject<HTMLElement | null>) {
   const [box, setBox] = useState(loadBox);
+  // Tenue à jour par `place`, seul endroit où la boîte change.
   const latest = useRef(box);
-  latest.current = box;
 
   function place(next: QaBox) {
     latest.current = clampBox(next);

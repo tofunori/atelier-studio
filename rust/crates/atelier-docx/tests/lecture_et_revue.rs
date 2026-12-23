@@ -20,7 +20,7 @@ fn modele_lit_paragraphes_suivis_et_commentaires() {
     let del = p[1].segments.iter().find(|s| s.rev == Some("del")).unwrap();
     assert_eq!((del.text.as_str(), del.change), ("Ensuite, on", Some(101)));
     assert!(p[1].segments.iter().any(|s| s.kind == "object" && s.label.as_deref() == Some("note")));
-    assert!(p[1].segments.iter().any(|s| s.i && s.text == "MOD09GA"));
+    assert!(p[1].segments.iter().any(|s| s.i == Some(true) && s.text == "MOD09GA"));
 
     let kinds: Vec<(u32, &str)> = m.changes.iter().map(|c| (c.id, c.kind.as_str())).collect();
     for want in [(101, "del"), (102, "ins"), (103, "paragraph-del"), (104, "format"), (105, "row-ins"), (106, "ins"), (108, "format"), (110, "moveFrom"), (112, "moveTo")] {
@@ -111,12 +111,12 @@ fn mises_en_forme_lignes_et_deplacements() {
     let mut d = open("christophe");
     decide(&mut d, 104, Decision::Reject).unwrap();
     let m = d.model().unwrap();
-    assert!(m.paragraphs[4].segments.iter().all(|s| !s.b), "le gras ajouté est retiré");
+    assert!(m.paragraphs[4].segments.iter().all(|s| s.b.is_none()), "le gras ajouté est retiré");
 
     let mut d = open("christophe");
     decide(&mut d, 104, Decision::Accept).unwrap();
     let m = d.model().unwrap();
-    assert!(m.paragraphs[4].segments.iter().any(|s| s.b && s.text == "0,04"));
+    assert!(m.paragraphs[4].segments.iter().any(|s| s.b == Some(true) && s.text == "0,04"));
     assert!(!d.document_xml().contains("rPrChange"));
 
     let mut d = open("christophe");

@@ -49,6 +49,14 @@ export type AtelierOpenThreadMessage = {
   threadId: string;
 };
 
+/** Lien d'un document Word qu'on suit : l'app l'ouvre dans le navigateur de
+ *  l'ordinateur, comme ceux du chat. Le web et le courriel, rien d'autre. */
+export type AtelierOpenUrlMessage = {
+  type: "atelier-open-url";
+  nonce: string;
+  url: string;
+};
+
 /** Panneau « À faire » et détail du compte de l'éditeur LaTeX : ouvrir un
  *  autre fichier du manuscrit (un \input) à une ligne. `path` est absolu (ou
  *  relatif au projet) ; l'app le résout comme une pilule fichier du chat. */
@@ -166,6 +174,7 @@ export type AtelierInboundMessage =
   | AtelierAddToChatMessage
   | AtelierAttachPdfMessage
   | AtelierOpenThreadMessage
+  | AtelierOpenUrlMessage
   | AtelierOpenFileMessage
   | AtelierQuickAskMessage
   | AtelierReviewCommentMessage
@@ -206,6 +215,17 @@ function isValidMessageUrl(value: unknown): value is string {
   if (!isBoundedString(value, MAX_URL_LENGTH)) return false;
   try {
     new URL(value, "http://127.0.0.1:18790");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Une adresse complète, du web ou de courriel : tout ce qu'un document peut faire ouvrir. */
+function isOutsideUrl(value: unknown): value is string {
+  if (!isBoundedString(value, MAX_URL_LENGTH) || !/^(https?:\/\/|mailto:)/i.test(value)) return false;
+  try {
+    new URL(value);
     return true;
   } catch {
     return false;
@@ -298,6 +318,8 @@ export function isTrustedAtelierMessage(
         && data.text.length <= MAX_TEXT_LENGTH && isRecord(data.review) && isReviewPayload(data.review);
     case "atelier-open-thread":
       return hasOnlyKeys(data, ["type", "nonce", "threadId"]) && isBoundedString(data.threadId, MAX_TITLE_LENGTH);
+    case "atelier-open-url":
+      return hasOnlyKeys(data, ["type", "nonce", "url"]) && isOutsideUrl(data.url);
     case "atelier-open-file":
       return (
         hasOnlyKeys(data, ["type", "nonce", "path", "line"]) &&
