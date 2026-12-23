@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
+use crate::codex_approvals::both_sides;
+use crate::retry_note::{retry_note, status_cause};
 use crate::tool_output::{bounded_input, readable, ToolOutput};
 
 /// Plafond du diff unifié embarqué sur l'event `edit` (même valeur que le
@@ -25,6 +27,31 @@ pub struct TurnMapState {
     message: OpenMessage,
     /// Sortie du fil avant ce tour : Codex ne compte que le fil entier.
     output_before: Option<u64>,
+    /// Erreur dite en route. La fin du tour la redit : elle attend de savoir.
+    error: Option<String>,
+}
+
+/// Ce que des morceaux ont mis à l'écran, avant que leur texte entier arrive.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum Shown {
+    #[default]
+    Nothing,
+    Written,
+    /// Le flux a cassé et Codex recommence : ceci ne finira pas.
+    Stale,
+}
+
+impl Shown {
+    fn stale(self) -> Self {
+        if self == Shown::Nothing { self } else { Shown::Stale }
+    }
+
+    /// Le morceau suivant. Le premier d'une réponse recommencée remplace ce
+    /// qui en restait.
+    fn next(&mut self, piece: &str, whole: &str, text: &str) -> Value {
+        let kind = if std::mem::replace(self, Shown::Written) == Shown::Stale { whole } else { piece };
+        json!({"kind": kind, "text": text})
+    }
 }
 
 /// Pensée en cours : son item, ce qui la raconte, et où elle en est. Fermée à
@@ -32,6 +59,7 @@ pub struct TurnMapState {
 #[derive(Debug, Default)]
 struct OpenThought {
     item: String,
+    shown: Shown,
     /// Résumé ou texte brut : le premier arrivé garde la place, l'autre
     /// redirait la même pensée.
     summary: Option<bool>,
@@ -46,6 +74,8 @@ struct OpenThought {
 /// l'entoure et le finit juste avant lui, alors que la suite s'écrit déjà.
 #[derive(Debug, Default)]
 struct OpenMessage {
+    item: String,
+    shown: Shown,
     written: String,
     /// Ce qui précède le plan, déjà rendu.
     settled: String,
@@ -54,7 +84,35 @@ struct OpenMessage {
     after_plan: String,
 }
 
+impl OpenThought {
+    /// Une autre pensée commence avant que celle-ci finisse.
+    fn restart(&mut self, item: &str) {
+        *self = OpenThought { item: item.to_string(), shown: self.shown.stale(), ..Default::default() };
+    }
+}
+
+impl OpenMessage {
+    fn restart(&mut self, item: &str) {
+        *self = OpenMessage { item: item.to_string(), shown: self.shown.stale(), ..Default::default() };
+    }
+
+    fn write(&mut self, text: &str) -> Value {
+        self.shown.next("delta", "stream_set", text)
+    }
+
+    /// Le texte entier prend la place des morceaux.
+    fn settle(&mut self, event: Value) -> Value {
+        self.shown = Shown::Nothing;
+        event
+    }
+}
+
 impl TurnMapState {
+    /// L'erreur gardée, si `said` ne la dit pas déjà.
+    pub fn unsaid_error(&mut self, said: &str) -> Option<Value> {
+        self.error.take().filter(|error| error != said).map(|error| notice(&error))
+    }
+
     /// Un tour relu donne d'autres identifiants à ses messages et à ses
     /// pensées : ce qui est déjà arrivé se reconnaît à ses mots.
     pub fn already_said(&mut self, item: &Value) -> bool {
@@ -96,7 +154,7 @@ fn bold_spans(text: &str) -> Vec<String> {
 
 /// La commande telle que l'agent l'a écrite, sans le shell que Codex met devant
 /// (`/bin/zsh -lc '…'`).
-fn script(command: &str) -> String {
+pub(crate) fn script(command: &str) -> String {
     match shell_words::split(command).unwrap_or_default().as_slice() {
         [shell, flag, script] if matches!(flag.as_str(), "-lc" | "-c")
             && matches!(shell.rsplit('/').next(), Some("zsh" | "bash" | "sh")) => script.clone(),
@@ -113,22 +171,27 @@ pub fn command_label(script: &str) -> String {
     }
 }
 
-/// Classify Codex `error` notification — mid-turn never terminal if willRetry.
-pub fn classify_codex_error(params: &Value) -> Option<Value> {
-    if params.get("willRetry").and_then(|v| v.as_bool()) == Some(true) {
-        return None;
+/// Pourquoi Codex refait sa requête. La cause est un mot, ou un objet qui
+/// porte le statut HTTP.
+fn retry_cause(info: &Value) -> &'static str {
+    let (name, status) = match info.as_object().and_then(|info| info.iter().next()) {
+        Some((name, detail)) => (name.as_str(), detail.get("httpStatusCode").and_then(Value::as_u64)),
+        None => (info.as_str().unwrap_or(""), None),
+    };
+    match name {
+        "responseStreamDisconnected" => "Connexion au modèle coupée",
+        "httpConnectionFailed" | "responseStreamConnectionFailed" => status_cause(status),
+        "rateLimitExceeded" => status_cause(Some(429)),
+        "serverOverloaded" => status_cause(Some(529)),
+        _ => status_cause(Some(500)),
     }
-    let message = params
-        .get("message")
-        .or_else(|| params.pointer("/error/message"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("erreur Codex");
-    // Non-terminal diagnostic mid-turn
-    Some(json!({
-        "kind": "tool",
-        "name": "__codex-error",
-        "detail": message,
-    }))
+}
+
+/// Le rang de l'essai, que Codex n'écrit que dans sa phrase
+/// (« Reconnecting... 2/5 »).
+fn retry_rank(message: &str) -> Option<(u64, u64)> {
+    let (rank, max) = message.rsplit(' ').next()?.split_once('/')?;
+    Some((rank.parse().ok()?, max.parse().ok()?))
 }
 
 /// Map one notification method to harness events (core surface).
@@ -142,6 +205,7 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
             state.said.clear();
             state.thought = OpenThought::default();
             state.message = OpenMessage::default();
+            state.error = None;
             state.open_items.clear();
             state.command_outputs.clear();
             state.native_turn_id = params
@@ -157,17 +221,24 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
             events.push(ev);
         }
         "item/started" => {
+            // Le plan garde son identifiant quand sa réponse recommence.
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                state.completed_items.remove(id);
+            }
             let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
             match ty {
                 "reasoning" => events.push(json!({"kind":"tool","name":"__thinking"})),
-                "plan" => events.extend(open_plan(state)),
+                "plan" => {
+                    if state.message.plan {
+                        state.message.restart("");
+                    }
+                    events.extend(open_plan(state));
+                }
                 "webSearch" => {
                     events.push(web_search_update(&item, "inProgress"));
                 }
                 "commandExecution" => events.push(command_event(state, &item, "inProgress")),
-                "fileChange" => {
-                    events.push(file_change_update(&item, "inProgress"));
-                }
+                "fileChange" => events.push(file_change_update(&item, "inProgress")),
                 "mcpToolCall" => {
                     remember(state, &item);
                     events.push(mcp_update(&item));
@@ -250,18 +321,25 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                if state.message.plan {
-                    state.message.after_plan.push_str(delta);
+                let id = params.get("itemId").and_then(Value::as_str).unwrap_or("");
+                let message = &mut state.message;
+                if message.item.is_empty() {
+                    message.item = id.to_string();
+                } else if !id.is_empty() && message.item != id {
+                    message.restart(id);
+                }
+                if message.plan {
+                    message.after_plan.push_str(delta);
                 } else {
-                    state.message.written.push_str(delta);
-                    events.push(json!({"kind":"delta","text": delta}));
+                    message.written.push_str(delta);
+                    events.push(message.write(delta));
                 }
             }
         }
         "item/plan/delta" => {
             events.extend(open_plan(state));
             if let Some(delta) = params.get("delta").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                events.push(json!({"kind":"delta","text": delta}));
+                events.push(state.message.write(delta));
             }
         }
         // Résumé de raisonnement STREAMÉ (2026-08-26). Sans ce bras, la pensée
@@ -321,7 +399,7 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
                 "plan" => {
                     events.extend(open_plan(state));
                     let text = item.get("text").and_then(Value::as_str).unwrap_or("");
-                    events.push(json!({"kind": "text", "text": text, "plan": true}));
+                    events.push(state.message.settle(json!({"kind": "text", "text": text, "plan": true})));
                     events.extend(resume_message(state));
                 }
                 "reasoning" => {
@@ -345,10 +423,9 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
                     if status != "completed" {
                         return events;
                     }
-                    // Le canal `snippets` transporte le diff UNIFIÉ de Codex
-                    // (le protocole ne donne pas d'avant/après séparés) : le
-                    // frontend le rend inline sans git, comme les snippets
-                    // avant/après de Claude/Grok/Kimi. Même plafond.
+                    // Le canal `snippets` transporte le diff de Codex : le
+                    // frontend le rend inline sans git, comme ceux de
+                    // Claude/Grok/Kimi. Même plafond.
                     let mut paths: Vec<String> = Vec::new();
                     let mut snippets = serde_json::Map::new();
                     for ch in item
@@ -357,14 +434,27 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
                         .into_iter()
                         .flatten()
                     {
-                        let Some(path) = ch.get("path").and_then(|p| p.as_str()) else {
+                        let moved_to = ch["kind"]["move_path"].as_str();
+                        let Some(path) = moved_to.or(ch["path"].as_str()) else {
                             continue;
                         };
                         paths.push(path.to_string());
-                        let diff = ch.get("diff").and_then(|d| d.as_str()).unwrap_or("");
-                        if !diff.is_empty() && diff.len() <= SNIPPET_MAX {
-                            snippets.insert(path.to_string(), json!({"unified": diff}));
+                        let diff = ch["diff"].as_str().unwrap_or_default();
+                        // Codex redit le nouveau nom au bout du diff.
+                        let diff = diff.strip_suffix(&format!("\n\nMoved to: {path}")).unwrap_or(diff);
+                        let light = diff.len() <= SNIPPET_MAX;
+                        let mut snippet = match (both_sides(ch), light) {
+                            (Some((before, after)), true) => {
+                                json!({"change": ch["kind"]["type"], "oldText": before, "newText": after})
+                            }
+                            (Some(_), false) => json!({"change": ch["kind"]["type"]}),
+                            (None, true) => json!({"unified": diff}),
+                            (None, false) => json!({}),
+                        };
+                        if moved_to.is_some() {
+                            snippet["from"] = ch["path"].clone();
                         }
+                        snippets.insert(path.to_string(), snippet);
                     }
                     if !paths.is_empty() {
                         let mut edit = json!({"kind":"edit","files": paths});
@@ -428,17 +518,22 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
             } else if matches!(status, "interrupted" | "cancelled" | "canceled") {
                 "tour interrompu".to_string()
             } else {
-                params
-                    .pointer("/turn/error/message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("échec")
-                    .to_string()
+                let reason = params.pointer("/turn/error/message").and_then(Value::as_str);
+                reason.or(state.error.as_deref()).unwrap_or("échec").to_string()
             };
+            events.extend(state.unsaid_error(&result));
             events.push(json!({"kind":"done","ok": ok, "result": result}));
         }
         "error" => {
-            if let Some(ev) = classify_codex_error(params) {
-                events.push(ev);
+            let error = params.get("error").unwrap_or(params);
+            let message = error.get("message").and_then(Value::as_str).unwrap_or("erreur Codex");
+            if params.get("willRetry") == Some(&Value::Bool(true)) {
+                state.thought.restart("");
+                state.message.restart("");
+                events.push(retry_note(retry_cause(&error["codexErrorInfo"]), retry_rank(message), None));
+            } else {
+                events.extend(state.unsaid_error(message));
+                state.error = Some(message.to_string());
             }
         }
         "thread/tokenUsage/updated" => {
@@ -478,7 +573,7 @@ fn thought_delta(state: &mut TurnMapState, params: &Value, summary: bool) -> Vec
     let item = params.get("itemId").and_then(Value::as_str).unwrap_or("");
     let thought = &mut state.thought;
     if thought.item != item {
-        *thought = OpenThought { item: item.to_string(), ..Default::default() };
+        thought.restart(item);
     }
     if delta.is_empty() || *thought.summary.get_or_insert(summary) != summary {
         return Vec::new();
@@ -487,7 +582,7 @@ fn thought_delta(state: &mut TurnMapState, params: &Value, summary: bool) -> Vec
     let paragraph = matches!((thought.part, part), (Some(before), Some(now)) if before != now);
     thought.part = part.or(thought.part);
     let text = if paragraph { format!("\n\n{delta}") } else { delta.to_string() };
-    let mut events = vec![json!({"kind": "thinking_delta", "text": text})];
+    let mut events = vec![thought.shown.next("thinking_delta", "thinking_set", &text)];
     if summary {
         thought.stream.push_str(delta);
         let titles = bold_spans(&thought.stream);
@@ -503,15 +598,16 @@ fn open_plan(state: &mut TurnMapState) -> Option<Value> {
     message.plan = true;
     let before = std::mem::take(&mut message.written);
     message.settled.push_str(&before);
-    (!before.trim().is_empty()).then(|| json!({"kind": "text", "text": before}))
+    (!before.trim().is_empty()).then(|| message.settle(json!({"kind": "text", "text": before})))
 }
 
 /// Le plan est rendu : la suite du message reprend.
 fn resume_message(state: &mut TurnMapState) -> Option<Value> {
     let message = &mut state.message;
     message.plan = false;
-    message.written = std::mem::take(&mut message.after_plan);
-    (!message.written.is_empty()).then(|| json!({"kind": "delta", "text": message.written}))
+    let after = std::mem::take(&mut message.after_plan);
+    message.written = after.clone();
+    (!after.is_empty()).then(|| message.write(&after))
 }
 
 /// Place prise par le dernier appel dans la fenêtre du modèle, et sortie de la
@@ -1201,10 +1297,99 @@ mod tests {
         assert!(bytes < 500_000, "serialized {bytes} bytes for 100 kB of text");
     }
 
+    /// Codex dit son erreur, puis finit le tour avec la même.
     #[test]
-    fn error_will_retry_ignored() {
-        assert!(classify_codex_error(&json!({"willRetry": true})).is_none());
-        assert!(classify_codex_error(&json!({"message": "boom"})).is_some());
+    fn une_erreur_ne_se_dit_qu_une_fois() {
+        let ligne = |texte: &str| json!({"kind": "tool", "name": "__notice", "detail": texte, "tone": "warning"});
+        let echec = |raison: &str| json!({"kind": "done", "ok": false, "result": raison});
+        for (fin, dit) in [
+            (json!({"status": "failed", "error": {"message": "Quota atteint."}}), vec![echec("Quota atteint.")]),
+            (json!({"status": "failed"}), vec![echec("Quota atteint.")]),
+            (json!({"status": "failed", "error": {"message": "Codex s'est arrêté."}}), vec![ligne("Quota atteint."), echec("Codex s'est arrêté.")]),
+            (json!({"status": "interrupted"}), vec![ligne("Quota atteint."), echec("tour interrompu")]),
+            (json!({"status": "completed"}), vec![ligne("Quota atteint."), json!({"kind": "done", "ok": true, "result": ""})]),
+        ] {
+            let mut st = TurnMapState::default();
+            let erreur = json!({"error": {"message": "Quota atteint.", "codexErrorInfo": "usageLimitExceeded"}, "willRetry": false});
+            assert_eq!(map_turn_notification("error", &erreur, &mut st), Vec::<Value>::new());
+            assert_eq!(map_turn_notification("turn/completed", &json!({"turn": fin}), &mut st), dit);
+        }
+        // Deux erreurs différentes : aucune ne se perd, et le tour suivant n'en hérite pas.
+        let mut st = TurnMapState::default();
+        let erreur = |texte: &str| json!({"error": {"message": texte}, "willRetry": false});
+        map_turn_notification("error", &erreur("Compaction ratée."), &mut st);
+        assert_eq!(map_turn_notification("error", &erreur("Quota atteint."), &mut st), vec![ligne("Compaction ratée.")]);
+        map_turn_notification("turn/started", &json!({"turn": {"id": "u"}}), &mut st);
+        assert_eq!(map_turn_notification("turn/completed", &json!({"turn": {"status": "completed"}}), &mut st).len(), 1);
+    }
+
+    fn reconnexion(cause: Value, message: &str) -> Value {
+        json!({"error": {"message": message, "codexErrorInfo": cause, "additionalDetails": null}, "willRetry": true, "threadId": "t", "turnId": "u"})
+    }
+
+    #[test]
+    fn un_nouvel_essai_dit_sa_cause_et_son_rang() {
+        for (cause, message, note) in [
+            (json!({"responseStreamDisconnected": {"httpStatusCode": null}}), "Reconnecting... 2/5", "Connexion au modèle coupée, nouvel essai 2/5"),
+            (json!({"responseStreamConnectionFailed": {"httpStatusCode": null}}), "Reconnecting... 1/5", "Modèle injoignable, nouvel essai 1/5"),
+            (json!({"httpConnectionFailed": {"httpStatusCode": 503}}), "Reconnecting... 1/5", "Modèle surchargé, nouvel essai 1/5"),
+            (json!("serverOverloaded"), "Reconnecting... 3/5", "Modèle surchargé, nouvel essai 3/5"),
+            (json!("rateLimitExceeded"), "Reconnecting... 1/5", "Limite de débit atteinte, nouvel essai 1/5"),
+            (json!("internalServerError"), "Nouvelle tentative", "Erreur du modèle, nouvel essai"),
+            (Value::Null, "", "Erreur du modèle, nouvel essai"),
+        ] {
+            let events = map_turn_notification("error", &reconnexion(cause, message), &mut TurnMapState::default());
+            assert_eq!(events, vec![json!({"kind": "heartbeat", "note": note})]);
+        }
+    }
+
+    /// Le flux casse au milieu d'une phrase : Codex la récrit depuis le début
+    /// dans un autre message. Sans rien annoncer, la première fois.
+    #[test]
+    fn une_reponse_recommencee_remplace_ce_qui_en_restait() {
+        for annonce in [true, false] {
+            let mut st = TurnMapState::default();
+            let mut dire = |method: &str, params: Value| map_turn_notification(method, &params, &mut st);
+            dire("item/reasoning/summaryTextDelta", json!({"itemId": "r1", "delta": "Je lis", "summaryIndex": 0}));
+            if annonce {
+                assert_eq!(dire("error", reconnexion(Value::Null, "")).len(), 1);
+            }
+            assert_eq!(dire("item/reasoning/summaryTextDelta", json!({"itemId": "r2", "delta": "Je", "summaryIndex": 0}))[0], json!({"kind": "thinking_set", "text": "Je"}));
+            assert_eq!(dire("item/reasoning/summaryTextDelta", json!({"itemId": "r2", "delta": " relis", "summaryIndex": 0}))[0], json!({"kind": "thinking_delta", "text": " relis"}));
+            dire("item/completed", json!({"item": {"type": "reasoning", "id": "r2", "summary": ["Je relis"], "content": []}}));
+            assert_eq!(dire("item/agentMessage/delta", json!({"itemId": "m1", "delta": "Le gla"})), vec![json!({"kind": "delta", "text": "Le gla"})]);
+            if annonce {
+                dire("error", reconnexion(Value::Null, ""));
+            }
+            // Une pensée finie ne se remplace pas.
+            assert_eq!(dire("item/reasoning/summaryTextDelta", json!({"itemId": "r3", "delta": "Encore", "summaryIndex": 0}))[0]["kind"], "thinking_delta");
+            assert_eq!(dire("item/agentMessage/delta", json!({"itemId": "m2", "delta": "Le"})), vec![json!({"kind": "stream_set", "text": "Le"})]);
+            assert_eq!(dire("item/agentMessage/delta", json!({"itemId": "m2", "delta": " glacier"})), vec![json!({"kind": "delta", "text": " glacier"})]);
+            assert_eq!(dire("item/completed", json!({"item": {"type": "agentMessage", "id": "m2", "text": "Le glacier"}})), vec![json!({"kind": "text", "text": "Le glacier"})]);
+            // Le message suivant, lui, s'ajoute.
+            assert_eq!(dire("item/agentMessage/delta", json!({"itemId": "m3", "delta": "Fin"})), vec![json!({"kind": "delta", "text": "Fin"})]);
+        }
+    }
+
+    /// Le plan garde le même identifiant d'un essai à l'autre.
+    #[test]
+    fn un_plan_recommence_remplace_ce_qui_en_restait() {
+        for annonce in [true, false] {
+            let mut st = TurnMapState::default();
+            let mut dire = |method: &str, params: Value| map_turn_notification(method, &params, &mut st);
+            let plan = |texte: &str| json!({"item": {"type": "plan", "id": "u-plan", "text": texte}});
+            dire("item/started", plan(""));
+            assert_eq!(dire("item/plan/delta", json!({"itemId": "u-plan", "delta": "# Bi"})), vec![json!({"kind": "delta", "text": "# Bi"})]);
+            if annonce {
+                dire("error", reconnexion(Value::Null, ""));
+            }
+            dire("item/started", plan(""));
+            assert_eq!(dire("item/plan/delta", json!({"itemId": "u-plan", "delta": "# B"})), vec![json!({"kind": "stream_set", "text": "# B"})]);
+            assert_eq!(dire("item/completed", plan("# Bilan")), vec![json!({"kind": "text", "text": "# Bilan", "plan": true})]);
+            // Fini, puis recommencé avec la réponse qui le portait : le dernier compte.
+            dire("item/started", plan(""));
+            assert_eq!(dire("item/completed", plan("# Bilan revu")), vec![json!({"kind": "text", "text": "# Bilan revu", "plan": true})]);
+        }
     }
 
     #[test]
@@ -1455,20 +1640,26 @@ mod tests {
             &json!({"item":{"id":"p1","type":"fileChange","status":"completed","changes":[
                 {"path":"/p/donnees.csv","kind":{"type":"add"},"diff":diff},
                 {"path":"/p/lisez.md","kind":{"type":"update","move_path":null},"diff":"@@ -1 +1 @@\n-a\n+b\n"},
+                {"path":"/p/idee.md","kind":{"type":"update","move_path":"/p/plan.md"},"diff":"@@ -1 +1 @@\n-a\n+b\n\n\nMoved to: /p/plan.md"},
             ]}}),
             &mut st,
         );
         let outil = &evs[0];
         assert!(outil.to_string().len() < 80_000, "{}", outil.to_string().len());
-        assert_eq!(outil["detail"], "donnees.csv, lisez.md");
+        assert_eq!(outil["detail"], "donnees.csv, lisez.md, idee.md");
         assert_eq!(outil["truncated"], true);
         let output = outil["output"].as_str().unwrap();
         assert!(output.starts_with("# /p/donnees.csv\n+0,0.5,0.25\n"));
-        assert!(output.ends_with("# /p/lisez.md\n@@ -1 +1 @@\n-a\n+b\n"));
+        assert!(output.contains("# /p/lisez.md\n@@ -1 +1 @@\n-a\n+b\n"));
         assert_eq!(outil["input"]["changes"][0]["path"], "/p/donnees.csv");
         assert_eq!(outil["input"]["changes"][1]["kind"]["type"], "update");
         assert!(outil["input"]["changes"][1].get("diff").is_none(), "le diff est déjà la sortie");
-        assert_eq!(evs[1]["files"], json!(["/p/donnees.csv", "/p/lisez.md"]));
+        assert_eq!(evs[1]["files"], json!(["/p/donnees.csv", "/p/lisez.md", "/p/plan.md"]));
+        assert_eq!(evs[1]["snippets"], json!({
+            "/p/donnees.csv": {"change": "add"},
+            "/p/lisez.md": {"unified": "@@ -1 +1 @@\n-a\n+b\n"},
+            "/p/plan.md": {"unified": "@@ -1 +1 @@\n-a\n+b\n", "from": "/p/idee.md"},
+        }));
     }
 
     /// Le protocole envoie toujours `error` et `result`, à `null` tant qu'ils

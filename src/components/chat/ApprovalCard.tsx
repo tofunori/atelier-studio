@@ -7,7 +7,7 @@
 // Réponses : choix dynamiques (Claude, Kimi) = optionId OPAQUE, dans l'ordre
 // du provider, touche n = n-ième choix ; sans choix (Codex) = les quatre
 // réponses fixes 1 autoriser · 2 toujours (session) · 3 refuser · 4 arrêter.
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { InteractionResponse } from "../../lib/ws";
@@ -18,8 +18,8 @@ import { LazyDropdownMenu, type LazyDropdownMenuItem } from "../ui/LazyDropdownM
 import type { InteractionEvent } from "./HarnessInteraction";
 import { sendInteractionAnswer } from "./interactionAnswer";
 import { commandLines } from "./commandLines";
-import { EDIT, homePaths, requestTitle, RUN } from "../../lib/requestText";
-import { approvalWords, quoted, withoutYes } from "./approvalWords";
+import { EDIT, homePaths, MORE, requestTitle, RUN } from "../../lib/requestText";
+import { approvalReasons, approvalWords, quoted, withoutYes } from "./approvalWords";
 import "./ApprovalCard.css";
 
 import { BanIcon, ChevronDownIcon, ChevronUpIcon, InfoIcon, PencilIcon, ShieldCheckIcon, SquareTerminalIcon } from "lucide-react";
@@ -35,10 +35,11 @@ const Chevron = ({ open }: { open?: boolean }) => (
   open ? <ChevronUpIcon className="appr-chev" size={12} /> : <ChevronDownIcon className="appr-chev" size={12} />
 );
 
-function CommandBlock({ lines }: { lines: string[] }) {
+function CommandBlock({ lines, command }: { lines: string[]; command: boolean }) {
   return (
     <div className="appr-code">
       {lines.map((line, index) => {
+        if (!command) return <div key={index} className="appr-code-line">{line}</div>;
         const at = line.search(/\s/);
         return (
           <div key={index} className="appr-code-line">
@@ -127,7 +128,7 @@ function DoneLine({ e, lines, verdict }: { e: InteractionEvent; lines: string[];
         {verdict.sub ? <span className="appr-sub">{verdict.sub}</span> : null}
         {body ? <Chevron open={open} /> : null}
       </RowButton>
-      {open && lines.length ? <CommandBlock lines={lines} /> : null}
+      {open && lines.length ? <CommandBlock lines={lines} command={e.title === RUN} /> : null}
       {open && e.markdown ? (
         <div className="int-plan is-final">
           <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{e.markdown}</ReactMarkdown>
@@ -137,13 +138,13 @@ function DoneLine({ e, lines, verdict }: { e: InteractionEvent; lines: string[];
   );
 }
 
-/** Ligne 1 : action + commande sur une ligne ; le chevron la déplie. */
+/** Ligne 1 : action + commande (ou fichiers) sur une ligne ; le chevron la déplie. */
 function CommandHead({ e, detail, lines }: { e: InteractionEvent; detail: string; lines: string[] }) {
   const [open, setOpen] = useState(false);
   const long = lines.length > 1 || detail.length > 72;
   const command = long ? (
-    <RowButton className="appr-cmd" aria-expanded={open} aria-label={t("interaction.show-command")} onClick={() => setOpen(!open)}>
-      <code>{open ? "" : detail.replace(/\s*\n\s*/g, " ")}</code>
+    <RowButton className="appr-cmd" aria-expanded={open} aria-label={t("interaction.show-all")} onClick={() => setOpen(!open)}>
+      <code>{open ? "" : detail.replace(/\s*\n\s*/g, e.title === RUN ? " " : ", ")}</code>
       <Chevron open={open} />
     </RowButton>
   ) : <code className="appr-cmd">{detail}</code>;
@@ -154,13 +155,14 @@ function CommandHead({ e, detail, lines }: { e: InteractionEvent; detail: string
         <span className="appr-title">{requestTitle(e.title)}</span>
         {detail ? command : null}
       </div>
-      {open && long ? <CommandBlock lines={lines} /> : null}
+      {open && long ? <CommandBlock lines={lines} command={e.title === RUN} /> : null}
     </>
   );
 }
 
-/** Contexte facultatif : fil lié, plan à valider, aperçu de modification. */
+/** Contexte facultatif : fil lié, plan à valider, aperçu de chaque fichier. */
 function Context({ e }: { e: InteractionEvent }) {
+  const files = [e.preview ?? []].flat();
   return (
     <>
       {e.forTitle ? <div className="int-for">{t("interaction.for-linked", { title: e.forTitle })}</div> : null}
@@ -169,10 +171,15 @@ function Context({ e }: { e: InteractionEvent }) {
           <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{e.markdown}</ReactMarkdown>
         </div>
       ) : null}
-      {e.preview ? (
+      {files.length ? (
         <div className="int-preview">
           <Suspense fallback={<span className="muted">{t("action.loading")}</span>}>
-            <AtelierDiffView before={e.preview.oldText} after={e.preview.newText} path={e.preview.path} compact />
+            {files.map((file) => (
+              <Fragment key={file.path}>
+                {files.length > 1 ? <div className="int-preview-file">{homePaths(file.path)}</div> : null}
+                <AtelierDiffView before={file.oldText} after={file.newText} path={file.path} compact />
+              </Fragment>
+            ))}
           </Suspense>
         </div>
       ) : null}
@@ -306,8 +313,10 @@ export default function ApprovalCard({ event: e, threadId }: { event: Interactio
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const detail = homePaths(e.detail ?? "");
-  const lines = e.title === RUN ? commandLines(detail) : detail ? [detail] : [];
+  const said = homePaths(e.detail ?? "");
+  const detail = e.title === MORE ? approvalReasons(said) : said;
+  const lines = !detail ? [] : e.title === RUN ? commandLines(detail) : detail.split("\n");
+  const reason = approvalReasons(homePaths(e.reason ?? ""));
   if (final) return <DoneLine e={e} lines={lines} verdict={verdictOf(e, opts, done)} />;
 
   return (
@@ -315,10 +324,10 @@ export default function ApprovalCard({ event: e, threadId }: { event: Interactio
       <CommandHead e={e} detail={detail} lines={lines} />
       <Context e={e} />
       <div className="appr-l2">
-        {e.reason ? (
-          <span className="appr-reason" title={e.reason}>
+        {reason ? (
+          <span className="appr-reason" title={reason}>
             <InfoIcon size={12} />
-            <span>{e.reason}</span>
+            <span>{reason}</span>
           </span>
         ) : null}
         <Actions e={e} opts={opts} run={run} onConsigne={e.feedback && firstReject ? () => setConsigne(true) : null} />

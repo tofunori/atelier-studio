@@ -28,6 +28,8 @@ export type HarnessEventMeta = {
 /** Metadata provisoire d'un événement optimiste local — remplacée par l'ack sidecar. */
 export type ProvisionalEventMeta = { provisional: true; messageId: string };
 
+type FilePreview = { path: string; oldText: string; newText: string };
+
 // meta par intersection : une seule déclaration pour toutes les branches de l'union
 type AgentEventBody =
   | { kind: "user"; text: string; label?: string;
@@ -87,8 +89,11 @@ type AgentEventBody =
       feedback?: boolean;
       /** Pourquoi l'agent demande (decision_reason du CLI, nettoyé). */
       reason?: string;
-      /** Avant/après d'une modification de fichier, montré avant d'autoriser. */
-      preview?: { path: string; oldText: string; newText: string };
+      /** Demande d'un sous-agent : son action n'a pas de rangée dans le chat. */
+      subAgent?: boolean;
+      /** Avant/après d'une modification, montré avant d'autoriser. Codex en
+       * demande plusieurs à la fois. */
+      preview?: FilePreview | FilePreview[];
       state: "pending" | "answered" | "declined" | "expired";
       answerSummary?: string;
       /** Appel d'outil que la demande concerne (tool_use_id de Claude, itemId de Codex). */
@@ -156,6 +161,10 @@ type AgentEventBody =
         oldText?: string; newText?: string;
         /** diff unifié (Codex — le protocole ne sépare pas avant/après) */
         unified?: string;
+        /** Fichier créé ou supprimé, quand l'agent le dit. */
+        change?: "add" | "delete";
+        /** Nom d'avant, pour un fichier déplacé. */
+        from?: string;
       }[];
       ts?: number;
     }

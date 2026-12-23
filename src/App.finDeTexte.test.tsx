@@ -54,3 +54,33 @@ describe("la fin d'une réponse", () => {
     expect(Math.min(...longueurs)).toBe(entier.length);
   });
 });
+
+describe("une réponse que le modèle a dû recommencer", () => {
+  it("le nouveau texte prend la place du début abandonné, sans s'y coller", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await type("explique le bilan de masse");
+    const direct = (sequence: number, event: Record<string, unknown>) =>
+      pushEvent(sock, "thread-A", { ...event, meta: serverMeta(`d-${sequence}`, sequence, { durable: false }) });
+    await direct(10, { kind: "delta", text: "Le bilan de masse mesure ce que le glacier gagne et per" });
+    await attendre(1500);
+    // la connexion au modèle casse : le début reste lisible en attendant la suite
+    await direct(11, { kind: "heartbeat", note: "Connexion au modèle coupée, nouvel essai 1/5" });
+    await attendre(1500);
+    expect(reponse()).toBe("Le bilan de masse mesure ce que le glacier gagne et per");
+
+    const vus: string[] = [];
+    const observer = new MutationObserver(() => vus.push(reponse()));
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+    await direct(12, { kind: "stream_set", text: "Un glacier gagne " });
+    await direct(13, { kind: "delta", text: "de la neige en hiver." });
+    await attendre(1500);
+    await pushEvent(sock, "thread-A", { kind: "text", text: "Un glacier gagne de la neige en hiver.", meta: serverMeta("e-text", 20) });
+    await attendre(1500);
+    observer.disconnect();
+    expect(reponse()).toBe("Un glacier gagne de la neige en hiver.");
+    expect(document.querySelectorAll(".assistant-message .chat-md")).toHaveLength(1);
+    // à aucun moment les deux débuts ne se lisent bout à bout
+    expect(vus.filter((texte) => texte.includes("per") && texte.includes("Un glacier"))).toEqual([]);
+  });
+});

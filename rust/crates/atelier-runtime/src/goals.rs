@@ -25,14 +25,15 @@ pub(crate) async fn emit_native(state: &AppState, thread_id: &str, mut event: Va
             return;
         }
     }
-    if relu && deja_dit(state, thread_id, &event["goal"]).await {
+    if (relu || event["goal"].is_null()) && deja_dit(state, thread_id, &event["goal"]).await {
         return;
     }
     emit(state, thread_id, event).await;
 }
 
-/// Ouvrir une conversation relit son objectif. L'historique le connaît presque
-/// toujours déjà : l'y réécrire l'allongerait d'une ligne à chaque ouverture.
+/// Ouvrir une conversation relit son objectif, et Codex redit à chaque message
+/// qu'il n'y en a pas. L'historique le sait presque toujours déjà : l'y réécrire
+/// l'allongerait d'une ligne à chaque fois.
 async fn deja_dit(state: &AppState, thread_id: &str, goal: &Value) -> bool {
     let (journal, id) = (state.journal().clone(), thread_id.to_string());
     let connu = tokio::task::spawn_blocking(move || {
@@ -84,7 +85,10 @@ mod tests {
             (read(goal("paused")), true),
             (read(Value::Null), true),
             (read(Value::Null), false),
-            // Ce que Codex annonce de lui-même se dit toujours.
+            // Codex annonce de lui-même un objectif qui avance, ou son absence.
+            (serde_json::json!({"kind":"goal","cleared":true,"goal":null}), false),
+            (serde_json::json!({"kind":"goal","cleared":false,"goal":goal("active")}), true),
+            (serde_json::json!({"kind":"goal","cleared":false,"goal":goal("active")}), true),
             (serde_json::json!({"kind":"goal","cleared":true,"goal":null}), true),
         ] {
             emit_native(&state, "t", event.clone()).await;

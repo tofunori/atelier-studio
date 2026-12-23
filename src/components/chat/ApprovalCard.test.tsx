@@ -67,9 +67,49 @@ describe("ApprovalCard — en attente", () => {
 
   it("le chevron déplie la commande, une instruction par ligne", async () => {
     const { container } = render(<HarnessInteraction event={claudeEvent()} threadId={THREAD} />);
-    fireEvent.click(await screen.findByRole("button", { name: t("interaction.show-command") }));
+    fireEvent.click(await screen.findByRole("button", { name: t("interaction.show-all") }));
     const lines = [...container.querySelectorAll(".appr-code-line")].map((l) => l.textContent);
     expect(lines).toEqual(["cd ~/projet", "npm test"]);
+  });
+
+  it("une modification de plusieurs fichiers les nomme tous et montre chacun", async () => {
+    const { container } = render(<HarnessInteraction threadId={THREAD} event={makeEvent({
+      title: "Modification de fichiers",
+      detail: "/Users/camille/these/Mes notes.md\nneuf.py",
+      preview: [
+        { path: "/Users/camille/these/Mes notes.md", oldText: "un\n", newText: "deux\n" },
+        { path: "neuf.py", oldText: "", newText: "x = 1\n" },
+      ],
+    })} />);
+    fireEvent.click(await screen.findByRole("button", { name: t("interaction.show-all") }));
+    const names = ["~/these/Mes notes.md", "neuf.py"];
+    expect([...container.querySelectorAll(".appr-code-line")].map((line) => line.textContent)).toEqual(names);
+    await screen.findByLabelText("Diff neuf.py");
+    expect([...container.querySelectorAll(".int-preview-file")].map((name) => name.textContent)).toEqual(names);
+    expect(container.querySelectorAll(".atelier-diff-view")).toHaveLength(2);
+  });
+
+  it("un seul fichier : son nom est déjà sur la carte", async () => {
+    // Claude, et un serveur plus ancien, envoient l'aperçu seul
+    const { container } = render(<HarnessInteraction threadId={THREAD} event={makeEvent({
+      title: "Modification de fichiers", detail: "a.py", preview: { path: "a.py", oldText: "x = 1\n", newText: "x = 2\n" },
+    })} />);
+    await screen.findByLabelText("Diff a.py");
+    expect(container.querySelector(".int-preview-file")).toBeNull();
+  });
+
+  it("les droits demandés se lisent dans la langue de l'app, jamais la commande", async () => {
+    setLanguage("en");
+    const asked = "Accès au réseau\nÉcrire dans /Volumes/NAS";
+    const { rerender } = render(<HarnessInteraction threadId={THREAD} event={makeEvent({
+      title: "Permissions additionnelles", detail: asked,
+      reason: "Écrire dans /Volumes/NAS jusqu’à la fin de la session · Lire les données du NAS ?",
+    })} />);
+    expect(await screen.findByText("Network access, Write to /Volumes/NAS")).toBeInTheDocument();
+    expect(screen.getByText("Write to /Volumes/NAS until the end of the session · Lire les données du NAS ?")).toBeInTheDocument();
+    rerender(<HarnessInteraction threadId={THREAD} event={makeEvent({ detail: "echo a ; echo b", reason: "Demandé par un sous-agent" })} />);
+    expect(screen.getByText("echo a ; echo b")).toBeInTheDocument();
+    expect(screen.getByText("Asked by a subagent")).toBeInTheDocument();
   });
 
   it("Codex (sans choix) : Autoriser émet {allow:true, scope:'once'} et replie la carte", async () => {

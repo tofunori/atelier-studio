@@ -6,16 +6,20 @@ import type { AgentEvent } from "./ws";
 
 type Request = Extract<AgentEvent, { kind: "interaction" }>;
 
-/** Titres que l'app reconnaît (claude_permissions.rs, antigravity.rs, send.rs). */
+/** Titres que l'app reconnaît (claude_permissions.rs, codex_approvals.rs,
+ *  antigravity.rs, send.rs). */
 export const RUN = "Exécution de commande";
 export const EDIT = "Modification de fichiers";
 export const PLAN = "Plan prêt à exécuter";
+export const MORE = "Permissions additionnelles";
 
 const TITLES: Record<string, I18nKey> = {
   [RUN]: "interaction.run",
   [EDIT]: "interaction.edit",
   [PLAN]: "interaction.title-plan",
-  "Permissions additionnelles": "interaction.title-more",
+  [MORE]: "interaction.title-more",
+  "Accès au réseau": "interaction.title-network",
+  "Saisie dans un terminal": "interaction.title-stdin",
   "Outil MCP": "interaction.title-mcp-tool",
   "L'agent a besoin d'une réponse": "interaction.title-agent-answer",
 };
@@ -39,8 +43,8 @@ export function requestTitle(title: string): string {
 export const homePaths = (text: string) =>
   text.replace(/(?<![\w.~/-])\/(?:Users|home)\/[^/\s'"]+(?=[/\s'"]|$)/g, "~");
 
-/** Ce que l'on autorise en un mot : la commande ou le fichier, sinon le titre. */
+/** Ce que l'on autorise en un mot : la commande ou les fichiers, sinon le titre. */
 export function requestSubject(request: Request): string {
-  const [first = ""] = homePaths(request.detail ?? "").trim().split("\n");
-  return first || requestTitle(request.title);
+  const lines = homePaths(request.detail ?? "").trim().split("\n");
+  return (request.title === EDIT ? lines.join(", ") : lines[0]) || requestTitle(request.title);
 }

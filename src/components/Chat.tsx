@@ -899,7 +899,7 @@ export default function Chat(p: {
     const merged = new Map<number, EditEvent>();
     const turnsWithEdits = new Set<number>();
     for (const turn of turnViewModels) {
-      const files = new Map<string, { path: string; add: number | null; del: number | null; oldText?: string; newText?: string; unified?: string }>();
+      const files = new Map<string, EditEvent["files"][number]>();
       let lastEdit = -1;
       let projectRoot: string | null | undefined;
       let baseSha: string | null | undefined;
@@ -921,8 +921,9 @@ export default function Chat(p: {
             // faux diff — deux éditions du même fichier ⇒ pas de snippet,
             // le clic retombe sur gitDiff qui dit vrai.
             ...(previous == null
-              ? { oldText: file.oldText, newText: file.newText, unified: file.unified }
-              : {}),
+              ? { oldText: file.oldText, newText: file.newText, unified: file.unified, change: file.change, from: file.from }
+              // créé puis repris dans la même réponse : il reste créé
+              : { change: file.change === "delete" ? file.change : previous.change === "add" ? previous.change : undefined, from: previous.from }),
           });
         }
       }

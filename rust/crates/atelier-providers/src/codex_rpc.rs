@@ -36,9 +36,101 @@ struct ConnectionState {
     /// Sessions où Codex a commencé un tour de lui-même (un objectif, une
     /// compaction), et ce qu'il y a dit depuis, jusqu'à ce qu'on le suive.
     seuls: HashMap<String, Vec<(String, Value)>>,
+    /// Dernier tour natif de chaque session.
+    tours: HashMap<String, TourNatif>,
+    /// Modifications en cours, par item : leur session et leurs fichiers.
+    modifications: HashMap<String, (String, Value)>,
+    /// Commandes en cours des réponses ouvertes, par item : leur session et
+    /// leur processus. Ce qu'une réponse finie a laissé tourner n'y est plus.
+    commandes: HashMap<String, (String, String)>,
+}
+
+struct TourNatif {
+    id: String,
+    tourne: bool,
+    /// Session de la réponse qui a lancé ce tour, pour un sous-agent.
+    racine: Option<String>,
 }
 
 impl ConnectionState {
+    /// Retient qui travaille pour qui, sur quels fichiers, et avec quelles
+    /// commandes.
+    fn noter(&mut self, session: &str, method: &str, params: &Value) {
+        let (tour, item) = (&params["turn"], &params["item"]);
+        let id = |value: &Value| value["id"].as_str().unwrap_or_default().to_string();
+        match (method, item["type"].as_str()) {
+            ("turn/started", _) => {
+                let racine = tour["rootTurnId"].as_str().and_then(|racine| {
+                    self.tours.iter().find(|(autre, tour)| autre.as_str() != session && tour.id == racine)
+                });
+                let racine = racine.map(|(session, _)| session.clone());
+                self.tours.insert(session.to_string(), TourNatif { id: id(tour), tourne: true, racine });
+            }
+            ("turn/completed", _) => {
+                if let Some(tour) = self.tours.get_mut(session) {
+                    tour.tourne = false;
+                }
+                self.modifications.retain(|_, (de, _)| de != session);
+            }
+            ("item/started", Some("fileChange")) => {
+                self.modifications.insert(id(item), (session.to_string(), item["changes"].clone()));
+            }
+            ("item/completed", Some("fileChange")) => {
+                self.modifications.remove(&id(item));
+            }
+            ("item/started", Some("commandExecution")) => {
+                if let Some(processus) = item["processId"].as_str() {
+                    self.commandes.insert(id(item), (session.to_string(), processus.to_string()));
+                }
+            }
+            ("item/completed", Some("commandExecution")) => {
+                self.commandes.remove(&id(item));
+            }
+            _ => {}
+        }
+    }
+
+    /// La réponse pour laquelle un sous-agent travaille.
+    fn racine(&self, session: &str) -> Option<&str> {
+        self.tours.get(session)?.racine.as_deref()
+    }
+
+    /// Oublie les commandes d'une réponse et de ses sous-agents, et les rend.
+    fn prendre_commandes(&mut self, reponse: &str) -> Vec<(String, String)> {
+        let (siennes, autres) = std::mem::take(&mut self.commandes)
+            .into_iter()
+            .partition(|(_, (session, _))| session == reponse || self.racine(session) == Some(reponse));
+        self.commandes = autres;
+        siennes.into_values().collect()
+    }
+
+    /// De quoi arrêter ce qu'une réponse a lancé.
+    fn arrets(&mut self, reponse: &str) -> Vec<(&'static str, Value)> {
+        let mut arrets = Vec::new();
+        for (session, tour) in &mut self.tours {
+            if tour.racine.as_deref() == Some(reponse) && std::mem::take(&mut tour.tourne) {
+                arrets.push(("turn/interrupt", json!({"threadId": session, "turnId": tour.id})));
+            }
+        }
+        arrets.extend(self.prendre_commandes(reponse).into_iter().map(|(session, processus)| {
+            ("thread/backgroundTerminals/terminate", json!({"threadId": session, "processId": processus}))
+        }));
+        arrets
+    }
+
+    /// Une demande ne dit ni quels fichiers elle modifie, ni qu'elle vient d'un
+    /// sous-agent.
+    fn completer(&self, session: &str, params: &mut Value) {
+        let Some(params) = params.as_object_mut() else { return };
+        let item = params.get("itemId").and_then(Value::as_str);
+        if let Some((_, changes)) = item.and_then(|item| self.modifications.get(item)) {
+            params.insert("changes".into(), changes.clone());
+        }
+        if self.racine(session).is_some() {
+            params.insert("subAgent".into(), json!(true));
+        }
+    }
+
     /// Garde ce que personne ne suit. Vrai si un tour vient de commencer.
     fn garder(&mut self, session: &str, method: &str, params: &Value) -> bool {
         let commence = method == "turn/started" && !self.seuls.contains_key(session);
@@ -173,13 +265,14 @@ impl Connection {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let params = msg.get("params").cloned().unwrap_or(json!({}));
+            let mut params = msg.get("params").cloned().unwrap_or(json!({}));
             let tid = params
                 .get("threadId")
                 .or_else(|| params.get("conversationId"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let session = tid.to_string();
+            self.state.lock().unwrap().completer(&session, &mut params);
             let connection = Arc::clone(self);
             tokio::spawn(async move {
                 let mut closed = connection.closed.subscribe();
@@ -238,6 +331,7 @@ impl Connection {
                 .or_else(|| params.pointer("/thread/id"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            self.state.lock().unwrap().noter(tid, method, &params);
             // Thread-level goals outlive the per-turn handler and its cleanup.
             if matches!(method, "thread/goal/updated" | "thread/goal/cleared") {
                 self.observe(method, &params);
@@ -291,13 +385,15 @@ impl Connection {
         }
     }
 
-    /// Les droits de la session, et qui répond à ses demandes. Celles d'un tour
-    /// que Codex a commencé seul attendent qu'une réponse le suive.
+    /// Les droits de la session, et qui répond à ses demandes : pour un
+    /// sous-agent, la réponse qui l'a lancé. Celles d'un tour que Codex a
+    /// commencé seul attendent qu'une réponse le suive.
     async fn repondant(&self, session: &str) -> (bool, Option<ServerRequestHandler>) {
         let limite = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             {
                 let state = self.state.lock().unwrap();
+                let session = state.racine(session).unwrap_or(session);
                 let relay = state.request_handlers.get(session).cloned();
                 if relay.is_some() || !state.seuls.contains_key(session) || tokio::time::Instant::now() >= limite {
                     let full = state.sandboxes.get(session).is_some_and(|s| s == "danger-full-access");
@@ -422,16 +518,26 @@ impl ThreadConnection {
         interrupt_on_connection(&self.connection, &self.thread_id, turn_id).await
     }
     pub fn interrupt_on_drop(&self, turn_id: Option<String>) {
-        let connection = Arc::clone(&self.connection);
-        let thread_id = self.thread_id.clone();
+        let (connection, thread_id) = (Arc::clone(&self.connection), self.thread_id.clone());
+        let reste = self.stop_work();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    interrupt_on_connection(&connection, &thread_id, turn_id),
-                )
-                .await;
+                let interruption = interrupt_on_connection(&connection, &thread_id, turn_id);
+                let _ = tokio::time::timeout(Duration::from_secs(10), interruption).await;
+                reste.await;
             });
+        }
+    }
+    /// Arrête ce que la réponse a lancé. Interrompue, elle laisserait ses
+    /// sous-agents et ses commandes continuer sans personne pour les voir ;
+    /// Codex ne les arrête que si on le lui demande.
+    pub fn stop_work(&self) -> impl Future<Output = ()> + Send + 'static {
+        let connection = Arc::clone(&self.connection);
+        let arrets = connection.state.lock().unwrap().arrets(&self.thread_id);
+        async move {
+            for (method, params) in arrets {
+                let _ = tokio::time::timeout(Duration::from_secs(10), connection.request(method, params)).await;
+            }
         }
     }
 }
@@ -481,6 +587,7 @@ impl Drop for ThreadConnection {
         state.handlers.remove(&self.thread_id);
         state.request_handlers.remove(&self.thread_id);
         state.sandboxes.remove(&self.thread_id);
+        state.prendre_commandes(&self.thread_id);
     }
 }
 

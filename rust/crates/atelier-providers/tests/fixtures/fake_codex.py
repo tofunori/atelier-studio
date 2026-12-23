@@ -18,6 +18,9 @@ def emit(value):
     with lock: print(json.dumps(value), flush=True)
 def reply(req, result): emit({'id': req['id'], 'result': result})
 def note(method, tid='native', **params): emit({'method': method, 'params': {'threadId': tid, **params}})
+def commande_native(etat, id, processus, tid='native'):
+    note('item/' + etat, tid, item={'id': id, 'type': 'commandExecution', 'command': id, 'processId': processus,
+        'status': 'inProgress' if etat == 'started' else 'completed'})
 # Un objectif : Codex enchaîne ses tours natifs de lui-même, tant qu'il est actif.
 objectif = {'objective': 'finir', 'status': 'active'}
 natif = None
@@ -107,7 +110,7 @@ for line in sys.stdin:
         fidele.recoit(req, method, p)
         continue
     if method is None:
-        if mode == 'human-wait' and req.get('id') == 77:
+        if mode in ['human-wait', 'accord-patch', 'sous-agent'] and req.get('id') == 77:
             note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
         continue
     if method == 'initialize':
@@ -219,7 +222,37 @@ for line in sys.stdin:
         if mode == 'goal-first-turn': note('thread/goal/updated', goal={'objective':'first turn','status':'active'})
         if mode.startswith('turn-hang'): continue
         if mode == 'turn-failed':
+            note('error', error={'message': 'quota atteint'}, willRetry=False)
             note('turn/completed', turn_thread_id, turn={'id': 'turn', 'status': 'failed', 'error': {'message': 'quota atteint'}})
+            continue
+        if mode == 'flux-casse':
+            note('item/agentMessage/delta', itemId='m1', delta='Un déb')
+            note('error', willRetry=True, error={'message': 'Reconnecting... 1/5',
+                'codexErrorInfo': {'responseStreamDisconnected': {'httpStatusCode': None}}})
+            note('item/agentMessage/delta', itemId='m2', delta='Un début')
+            note('item/completed', item={'id': 'm2', 'type': 'agentMessage', 'text': 'Un début entier.'})
+            note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
+            continue
+        # Une première réponse laisse tourner un serveur. La suivante travaille.
+        if mode == 'laisse-tourner':
+            commande_native('started', 'serveur', '9')
+            mode = 'sous-agent-long'
+            note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
+            continue
+        # Un sous-agent a sa session ; son tour dit de quelle réponse il vient.
+        if mode.startswith('sous-agent'):
+            note('turn/started', 'enfant', turn={'id': 'tour-enfant', 'rootTurnId': 'turn', 'status': 'inProgress'})
+            if mode == 'sous-agent-long':
+                for etat in ['started', 'completed']: commande_native(etat, 'finie', '1')
+                commande_native('started', 'calcul', '2')
+                commande_native('started', 'calcul-enfant', '3', 'enfant')
+                continue
+        if mode in ['accord-patch', 'sous-agent']:
+            qui, tour = ('enfant', 'tour-enfant') if mode == 'sous-agent' else ('native', 'turn')
+            note('item/started', qui, turnId=tour, item={'id': 'p', 'type': 'fileChange', 'status': 'inProgress', 'changes': [
+                {'path': '/tmp/neuf.md', 'kind': {'type': 'add'}, 'diff': 'bonjour\n'}]})
+            emit({'id': 77, 'method': 'item/fileChange/requestApproval', 'params': {
+                'threadId': qui, 'turnId': tour, 'itemId': 'p', 'reason': None, 'grantRoot': None}})
             continue
         if mode == 'human-wait':
             emit({'id':77,'method':'item/tool/requestUserInput','params':{'threadId':'native','turnId':'turn','questions':[]}})
@@ -249,6 +282,6 @@ for line in sys.stdin:
         if mode == 'turn-hang-no-ack': continue
         reply(req, {})
         if mode == 'turn-hang-ack-only': continue
-        note('turn/completed', turn={'id': 'turn', 'status': 'interrupted'})
+        note('turn/completed', p['threadId'], turn={'id': p['turnId'], 'status': 'interrupted'})
     elif 'id' in req: reply(req, {'pid': os.getpid(), 'method': method})
 if commande: commande.kill()

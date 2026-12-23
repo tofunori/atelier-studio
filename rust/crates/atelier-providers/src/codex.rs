@@ -105,9 +105,13 @@ impl CodexProvider {
         let turn = Arc::new(Turn::new(&req, &session, plan, self.active.clone(), self.goals.clone(), self.suite));
         if let Some(relay) = req.on_interaction.clone() {
             let human_activity = turn.activity.clone();
-            let request_handler = Arc::new(move |method: String, params: Value| {
+            let root = req.project_root.clone();
+            let request_handler = Arc::new(move |method: String, mut params: Value| {
                 let relay = Arc::clone(&relay);
                 let wait = human_activity.wait_for_human();
+                if params["changes"].is_array() {
+                    params["cwd"] = json!(root);
+                }
                 Box::pin(async move {
                     let _wait = wait;
                     let response = relay(method.clone(), params.clone()).await;
@@ -754,22 +758,25 @@ async fn read_native_goal(server: &CodexAppServer, session_id: &str) -> Result<V
     unreachable!("last attempt always returns")
 }
 
-async fn open_thread_settings(server: &CodexAppServer, session_id: Option<&str>, mut opts: Value) -> Result<(String, Value), String> {
-    let method = if let Some(sid) = session_id.filter(|s| !s.is_empty()) {
-        opts.as_object_mut().unwrap().insert("threadId".into(), json!(sid));
-        "thread/resume"
-    } else { "thread/start" };
+/// Ouvre une session, ou reprend celle-ci. Codex y joindrait tout son
+/// historique : des mégaoctets à chaque message d'une longue conversation.
+fn opening(session_id: Option<&str>, mut opts: Value) -> (&'static str, Value) {
+    let Some(id) = session_id.filter(|id| !id.is_empty()) else { return ("thread/start", opts) };
+    opts["threadId"] = json!(id);
+    opts["excludeTurns"] = json!(true);
+    ("thread/resume", opts)
+}
+
+async fn open_thread_settings(server: &CodexAppServer, session_id: Option<&str>, opts: Value) -> Result<(String, Value), String> {
+    let (method, opts) = opening(session_id, opts);
     let resp = server.request(method, opts).await?;
     let id = resp.pointer("/thread/id").and_then(Value::as_str).or(session_id)
         .ok_or_else(|| format!("{method} sans id"))?.to_string();
     Ok((id, resp.get("sandbox").cloned().unwrap_or(Value::Null)))
 }
 
-async fn open_bound_thread(server: &CodexAppServer, session_id: Option<&str>, mut opts: Value) -> Result<(String, Value, ThreadConnection), String> {
-    let method = if let Some(id) = session_id.filter(|id| !id.is_empty()) {
-        opts["threadId"] = json!(id);
-        "thread/resume"
-    } else { "thread/start" };
+async fn open_bound_thread(server: &CodexAppServer, session_id: Option<&str>, opts: Value) -> Result<(String, Value, ThreadConnection), String> {
+    let (method, opts) = opening(session_id, opts);
     let (response, connection) = server.open_thread(method, opts).await?;
     let id = response["thread"]["id"].as_str().ok_or("thread sans id")?.to_string();
     Ok((id, response.get("sandbox").cloned().unwrap_or(Value::Null), connection))

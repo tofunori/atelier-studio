@@ -78,6 +78,9 @@ impl Turn {
         match event["kind"].as_str().unwrap_or("") {
             "delta" => EnDirect::ajouter(&mut self.texte, texte, &event["meta"]),
             "thinking_delta" => EnDirect::ajouter(&mut self.pensee, texte, &event["meta"]),
+            // L'agent recommence sa réponse : le début qu'on en gardait est faux.
+            "stream_set" => self.texte = Some(EnDirect::nouveau(texte, &event["meta"])),
+            "thinking_set" => self.pensee = Some(EnDirect::nouveau(texte, &event["meta"])),
             "text" | "proposed_plan" => self.texte = None,
             "thinking" => self.pensee = None,
             "usage" => self.usage = Some(event["usage"].clone()),
@@ -115,13 +118,16 @@ impl Turn {
 }
 
 impl EnDirect {
-    fn ajouter(direct: &mut Option<Self>, morceau: &str, meta: &Value) {
-        let direct = direct.get_or_insert_with(|| EnDirect {
-            texte: String::new(),
+    fn nouveau(texte: &str, meta: &Value) -> Self {
+        EnDirect {
+            texte: texte.to_string(),
             debut: meta["ts"].clone(),
             item: meta["itemId"].as_str().map(str::to_string),
-        });
-        direct.texte.push_str(morceau);
+        }
+    }
+
+    fn ajouter(direct: &mut Option<Self>, morceau: &str, meta: &Value) {
+        direct.get_or_insert_with(|| EnDirect::nouveau("", meta)).texte.push_str(morceau);
     }
 }
 
@@ -915,6 +921,32 @@ mod tests {
         assert_eq!(redit(&mut h)[0]["text"], "Et", "un nouveau texte repart de rien");
         h.terminal(&tour, json!({"kind":"done","ok":true})).unwrap();
         assert!(redit(&mut h).is_empty(), "un tour fini ne redit rien");
+    }
+
+    /// Le flux casse au milieu d'une phrase et l'agent la récrit : le début
+    /// abandonné ne revient ni à qui ouvre le fil, ni dans l'historique.
+    #[test]
+    fn une_reponse_recommencee_oublie_son_premier_debut() {
+        let (_dir, mut h, journal, vus) = banc("codex");
+        let tour = h.start_turn(Some("a"), None, None).unwrap();
+        for (kind, text) in [
+            ("thinking_delta", "Je lis"), ("thinking_set", "Je"), ("thinking_delta", " relis"),
+            ("delta", "Le gla"), ("stream_set", "Le"), ("delta", " glacier"),
+        ] {
+            h.emit(&tour, json!({"kind":kind,"text":text}), None).unwrap();
+        }
+        let avant = vus.lock().unwrap().len();
+        h.redire();
+        let textes = |events: &[Value]| events.iter().filter_map(|e| e["text"].as_str().map(str::to_string)).collect::<Vec<_>>();
+        assert_eq!(textes(&vus.lock().unwrap()[avant..]), ["Je relis", "Le glacier"]);
+        h.terminal(&tour, json!({"kind":"done","ok":false,"stopped":true})).unwrap();
+        assert_eq!(textes(&journal.materialize("t1")), ["Je relis", "Le glacier"]);
+        // Un morceau en retard ne rallume pas le tour fini.
+        let fini = vus.lock().unwrap().len();
+        for kind in ["stream_set", "thinking_set"] {
+            h.emit(&tour, json!({"kind":kind,"text":"tard"}), None).unwrap();
+        }
+        assert_eq!(vus.lock().unwrap().len(), fini);
     }
 
     /// Le chrono d'une commande part de son début, même pour qui ouvre le fil

@@ -17,7 +17,7 @@ import type { ChangedFile } from "./changedFiles";
 import type { TurnEnd } from "../../lib/chat/turnEnd";
 import { countChanges, diffLines, parseUnifiedDiff, type DiffRow } from "../../lib/chat/lineDiff";
 
-import { ExternalLinkIcon, LucideFilePlus, LucidePencil, PinIcon } from "lucide-react";
+import { ExternalLinkIcon, LucideFileMinus, LucideFilePlus, LucidePencil, PinIcon } from "lucide-react";
 const FileDiff = lazy(() => import("./FileDiff"));
 type ChatDiffPayload = { diff: string; before?: string; after?: string; binary?: boolean; error?: string };
 
@@ -269,11 +269,15 @@ function useGitDiffOnDemand(file: EditedFile, event: EditEvent, threadId: string
   return { diff, loading, error, request };
 }
 
+/** L'événement porte son diff. Les anciens historiques de Codex donnaient à sa
+ * place le contenu d'un fichier créé ou supprimé : celui de git dit vrai. */
+const hasDiff = (file: EditedFile) => file.newText !== undefined || /^@@ /m.test(file.unified ?? "");
+
 /** Lignes du diff et numérotation. Un extrait d'Edit (old/new_string) n'a pas
  * les numéros du fichier : on ne les invente pas. */
-function editFileView(file: EditedFile, diff: ChatDiffPayload | null, created: boolean): FileDiffView | null {
-  if (file.newText !== undefined) return { rows: diffLines(file.oldText ?? "", file.newText), numbered: created };
-  if (file.unified !== undefined) return { rows: parseUnifiedDiff(file.unified), numbered: true };
+function editFileView(file: EditedFile, diff: ChatDiffPayload | null, whole: boolean): FileDiffView | null {
+  if (file.newText !== undefined) return { rows: diffLines(file.oldText ?? "", file.newText), numbered: whole };
+  if (hasDiff(file)) return { rows: parseUnifiedDiff(file.unified ?? ""), numbered: true };
   if (!diff || diff.binary) return null;
   if (diff.before !== undefined && diff.after !== undefined) return { rows: diffLines(diff.before, diff.after), numbered: true };
   if (diff.diff.trim()) return { rows: parseUnifiedDiff(diff.diff), numbered: true };
@@ -282,8 +286,9 @@ function editFileView(file: EditedFile, diff: ChatDiffPayload | null, created: b
 
 /** Un fichier neuf (Write sur un chemin absent, ACP avec oldText vide) se lit
  * comme du code, pas comme un mur d'ajouts. */
-const isCreatedFile = (file: EditedFile) =>
-  file.newText !== undefined && !file.oldText && file.unified === undefined;
+const isCreatedFile = (file: EditedFile) => (file.change
+  ? file.change === "add"
+  : file.newText !== undefined && !file.oldText && file.unified === undefined);
 
 /** +N −N : ceux du provider, sinon comptés sur le diff ; jamais de −N pour un
  * fichier créé. */
@@ -299,16 +304,18 @@ function EditFileLine({ file, event, threadId }: {
 }) {
   // avant/après portés par l'événement (input du tool) : diff immédiat, sans
   // aller-retour git. `unified` = variante Codex (diff unifié brut).
-  const hasSnippet = file.newText !== undefined || file.unified !== undefined;
+  const hasSnippet = hasDiff(file);
   // Façon Claude Code desktop (demande Thierry 2026-08-22) : un diff déjà
   // porté par l'événement s'ouvre tout seul ; les autres restent au clic,
   // pour ne pas déclencher une rafale de sous-processus git pendant le tour.
   const [open, setOpen] = useState(hasSnippet);
   const git = useGitDiffOnDemand(file, event, threadId);
   const created = isCreatedFile(file);
-  const view = useMemo(() => editFileView(file, git.diff, created), [file, git.diff, created]);
+  const deleted = file.change === "delete";
+  const view = useMemo(() => editFileView(file, git.diff, created || deleted), [file, git.diff, created, deleted]);
   const { add, del } = editCounts(file, view, created);
   const base = file.path.split("/").pop() || file.path;
+  const was = file.from?.split("/").pop();
 
   const toggle = () => {
     setOpen(!open);
@@ -317,10 +324,12 @@ function EditFileLine({ file, event, threadId }: {
 
   return (
     <div className={`edit-line${open ? " is-open" : ""}`}>
-      <RowButton className="edit-line-head" aria-expanded={open} onClick={toggle} title={file.path}>
-        <span className="edit-line-icon">{created ? <FilePlusIcon /> : <PencilIcon />}</span>
-        <span className="edit-line-verb">{t(created ? "chat.created" : "chat.edited")}</span>
-        <span className="edit-line-file">{base}</span>
+      <RowButton className="edit-line-head" aria-expanded={open} onClick={toggle} title={file.from ? `${file.from} → ${file.path}` : file.path}>
+        <span className="edit-line-icon">
+          {created ? <LucideFilePlus size={14} /> : deleted ? <LucideFileMinus size={14} /> : <PencilIcon />}
+        </span>
+        <span className="edit-line-verb">{t(created ? "chat.created" : deleted ? "chat.deleted" : "chat.edited")}</span>
+        <span className="edit-line-file">{was && was !== base ? `${was} → ${base}` : base}</span>
         <span className="edit-line-counts">
           {add > 0 && <span className="edit-line-add">+{add}</span>}
           {del > 0 && <span className="edit-line-del">−{del}</span>}
@@ -328,7 +337,7 @@ function EditFileLine({ file, event, threadId }: {
         <Tick open={open} />
       </RowButton>
       {open && (
-        <EditLineCard path={file.path} baseSha={event.baseSha} created={created} view={view} git={git} />
+        <EditLineCard path={file.path} baseSha={event.baseSha} created={created} deleted={deleted} view={view} git={git} />
       )}
     </div>
   );
@@ -346,10 +355,11 @@ function DiffStatus({ text, alert = false }: { text: string; alert?: boolean }) 
 }
 
 /** Carte dépliée : chemin complet, Ouvrir, puis le diff ou son état. */
-function EditLineCard({ path, baseSha, created, view, git }: {
+function EditLineCard({ path, baseSha, created, deleted, view, git }: {
   path: string;
   baseSha?: string | null;
   created: boolean;
+  deleted: boolean;
   view: FileDiffView | null;
   git: Pick<ReturnType<typeof useGitDiffOnDemand>, "diff" | "loading" | "error">;
 }) {
@@ -365,14 +375,16 @@ function EditLineCard({ path, baseSha, created, view, git }: {
             {lineCount === 1 ? t("chat.diff-new-file-one") : t("chat.diff-new-file", { count: lineCount })}
           </span>
         )}
-        <RowButton
-          className="edit-line-open"
-          onClick={() => openFileRef(path, { diff: !created, baseSha })}
-          title={t("action.open-file", { ref: path })}
-        >
-          <OpenIcon />
-          <span>{t("chat.diff-open")}</span>
-        </RowButton>
+        {deleted ? null : (
+          <RowButton
+            className="edit-line-open"
+            onClick={() => openFileRef(path, { diff: !created, baseSha })}
+            title={t("action.open-file", { ref: path })}
+          >
+            <OpenIcon />
+            <span>{t("chat.diff-open")}</span>
+          </RowButton>
+        )}
       </div>
       <div className="edit-line-card-body">
         {view && lineCount ? (
@@ -382,12 +394,6 @@ function EditLineCard({ path, baseSha, created, view, git }: {
         ) : <DiffStatus text={diffFallback(git)} alert={!git.loading && git.error != null} />}
       </div>
     </div>
-  );
-}
-
-function FilePlusIcon() {
-  return (
-    <LucideFilePlus size={14} />
   );
 }
 

@@ -463,7 +463,9 @@ async fn resumed_session_is_bound_before_turn_start() {
     let result = provider(&fake).send(req).await;
     assert!(result.ok, "{:?}", result.error);
     let requests = fake.requests();
-    assert_eq!(requests.iter().filter(|request| request["method"] == "thread/resume").count(), 1);
+    let reprises: Vec<_> = requests.iter().filter(|request| request["method"] == "thread/resume").collect();
+    assert_eq!(reprises.len(), 1);
+    assert_eq!(reprises[0]["params"]["excludeTurns"], true, "tout l'historique reviendrait à chaque message");
     assert!(!requests.iter().any(|request| request["method"] == "thread/start"));
 }
 
@@ -632,6 +634,87 @@ async fn human_question_pauses_idle_timeout_and_resumes_after_response() {
     let result = provider.send(req).await;
     assert!(result.ok, "{:?}", result.error);
     assert_eq!(interrupts(&fake), 0);
+}
+
+/// Codex demande l'accord d'une modification sans dire laquelle. Un sous-agent
+/// la demande depuis sa propre session : elle revient à la réponse qui l'a lancé.
+#[tokio::test]
+async fn une_demande_d_accord_dit_ce_qu_elle_modifie() {
+    for (mode, reason) in [("accord-patch", Value::Null), ("sous-agent", json!("Demandé par un sous-agent"))] {
+        let fake = FakeCodex::new(mode);
+        let provider = provider(&fake);
+        let mut req = request(Arc::default(), Arc::default(), Arc::default());
+        let demandes = Arc::new(StdMutex::new(vec![]));
+        let vues = demandes.clone();
+        req.on_interaction = Some(Arc::new(move |method, params| {
+            vues.lock().unwrap().push(crate::codex_approval_spec(&method, &params).unwrap());
+            Box::pin(async { Some(json!({"allow":true})) })
+        }));
+        let result = provider.send(req).await;
+        assert!(result.ok, "{mode} {:?}", result.error);
+        let demandes = demandes.lock().unwrap();
+        assert_eq!(demandes[0]["detail"], "neuf.md", "{mode}");
+        assert_eq!(demandes[0]["preview"], json!([{"path":"neuf.md","oldText":"","newText":"bonjour\n"}]), "{mode}");
+        assert_eq!(demandes[0]["reason"], reason, "{mode}");
+        assert!(fake.requests().iter().any(|r| r["id"] == 77 && r["result"]["decision"] == "accept"), "{mode}");
+    }
+}
+
+/// Codex, qu'on interrompt, laisse finir les sous-agents et les commandes de la
+/// réponse : un calcul de dix minutes irait au bout sans personne pour le voir.
+/// Le serveur qu'une réponse d'avant a laissé tourner, lui, reste.
+#[tokio::test]
+async fn un_stop_arrete_tout_ce_que_la_reponse_a_lance() {
+    // Le serveur interrompt aussi Codex de son côté : sa fin arrive la première.
+    for avec_le_serveur in [false, true] {
+        let fake = FakeCodex::new("laisse-tourner");
+        let provider = Arc::new(provider(&fake));
+        let premiere = provider.send(request(Arc::default(), Arc::default(), Arc::default())).await;
+        assert!(premiere.ok, "{:?}", premiere.error);
+        let arret = Arc::new(AtomicBool::new(false));
+        let req = request(Arc::default(), Arc::default(), arret.clone());
+        let p = provider.clone();
+        let send = tokio::spawn(async move { p.send(req).await });
+        attends("le tour", || provider.active.lock().unwrap().get("ui").is_some_and(|tour| tour.turn_id.is_some())).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        arret.store(true, Ordering::SeqCst);
+        if avec_le_serveur {
+            assert!(provider.interrupt("ui").await);
+        }
+        let result = tokio::time::timeout(Duration::from_secs(1), send).await.unwrap().unwrap();
+        assert!(!result.ok);
+        let demandes = fake.requests();
+        let arretes = |method: &str, id: &str| -> Vec<String> {
+            let params = demandes.iter().filter(|r| r["method"] == method).map(|r| &r["params"]);
+            let mut arretes: Vec<_> = params.map(|p| format!("{} {}", p["threadId"], p[id]).replace('"', "")).collect();
+            arretes.sort();
+            arretes
+        };
+        assert_eq!(arretes("turn/interrupt", "turnId"), ["enfant tour-enfant", "native turn"]);
+        assert_eq!(arretes("thread/backgroundTerminals/terminate", "processId"), ["enfant 3", "native 2"]);
+        let ordre: Vec<_> = demandes.iter().filter_map(|r| r["method"].as_str()).rev().take(4).collect();
+        assert_eq!(ordre[3], "turn/interrupt", "la réponse d'abord : sa commande finie, le modèle repartirait");
+    }
+}
+
+/// Le flux casse au milieu d'une phrase : Codex la recommence, et ce qui en
+/// restait à l'écran cède la place.
+#[tokio::test]
+async fn une_reponse_recommencee_ne_se_colle_pas_a_son_debut() {
+    let fake = FakeCodex::new("flux-casse");
+    let events = Arc::new(StdMutex::new(vec![]));
+    let result = provider(&fake).send(request(events.clone(), Arc::default(), Arc::default())).await;
+    assert!(result.ok, "{:?}", result.error);
+    let events = events.lock().unwrap();
+    let dits: Vec<_> = events.iter()
+        .filter_map(|e| e["text"].as_str().or(e["note"].as_str()).map(|text| (e["kind"].as_str().unwrap(), text)))
+        .collect();
+    assert_eq!(dits, [
+        ("delta", "Un déb"),
+        ("heartbeat", "Connexion au modèle coupée, nouvel essai 1/5"),
+        ("stream_set", "Un début"),
+        ("text", "Un début entier."),
+    ]);
 }
 
 /// Un tour relu donne à ses messages d'autres identifiants qu'en direct.

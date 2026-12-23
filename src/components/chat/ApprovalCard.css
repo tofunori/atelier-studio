@@ -42,6 +42,10 @@
 .int-plan > :first-child { margin-top: 0; }
 .int-plan > :last-child { margin-bottom: 0; }
 .int-preview { margin-top: 8px; max-height: 280px; overflow: auto; border-radius: var(--r-s); background: var(--bg-side); }
+/* un seul défilement, celui de l'aperçu ; le nom du fichier y reste en vue */
+.int-preview .atelier-diff-view.is-compact, .int-preview .atelier-diff-view.is-compact > .cm-editor { max-height: none; }
+.int-preview-file { position: sticky; top: 0; z-index: 1; padding: 4px 12px; font-family: var(--code-font);
+  font-size: var(--fs-s); line-height: 1.5; color: var(--text-muted); background: var(--bg-side); }
 
 /* dire quoi faire à la place */
 .appr-consigne { margin-top: 8px; }

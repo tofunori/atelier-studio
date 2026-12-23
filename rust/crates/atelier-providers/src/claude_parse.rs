@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 
+use crate::retry_note::{retry_note, status_cause};
 use crate::tool_output::{bounded_input, readable, ToolOutput};
 
 /// Avant/après d'un Edit (ou contenu d'un Write de fichier NOUVEAU) porté par
@@ -259,25 +260,12 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
         // Réessai de l'API (surcharge, limite de débit) : le terminal affiche
         // « Retrying in Ns · attempt n/m », le fil restait muet.
         if subtype == "api_retry" {
-            let tentative = msg.get("attempt").and_then(|v| v.as_u64());
-            let max = msg.get("max_retries").and_then(|v| v.as_u64());
-            let delai = msg
-                .get("retry_delay_ms")
-                .and_then(|v| v.as_u64())
-                .map(|ms| ms.div_ceil(1000));
-            let cause = match msg.get("error_status").and_then(|v| v.as_u64()) {
-                Some(429) => "limite de débit",
-                Some(529) => "API surchargée",
-                _ => "erreur de l'API",
-            };
-            let mut note = format!("{cause} — nouvel essai");
-            if let (Some(n), Some(m)) = (tentative, max) {
-                note.push_str(&format!(" {n}/{m}"));
-            }
-            if let Some(s) = delai {
-                note.push_str(&format!(" dans {s} s"));
-            }
-            out.push(json!({"kind":"heartbeat","note": note}));
+            let nombre = |cle: &str| msg.get(cle).and_then(Value::as_u64);
+            out.push(retry_note(
+                status_cause(nombre("error_status")),
+                nombre("attempt").zip(nombre("max_retries")),
+                nombre("retry_delay_ms"),
+            ));
         }
         // Une tâche `ambient` n'est pas de l'activité selon le CLI lui-même
         // (« hosts should exclude them from activity indicators », 2.1.283) :
@@ -1115,10 +1103,12 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                         let new_text =
                             input.get("content").and_then(|v| v.as_str()).unwrap_or("");
                         match edit_path.as_deref() {
+                            Some(p) if !std::path::Path::new(p).exists() => Some(if new_text.len() > SNIPPET_MAX {
+                                json!({"change": "add"})
+                            } else {
+                                json!({"change": "add", "newText": new_text})
+                            }),
                             _ if new_text.len() > SNIPPET_MAX => None,
-                            Some(p) if !std::path::Path::new(p).exists() => {
-                                (!new_text.is_empty()).then(|| json!({"newText": new_text}))
-                            }
                             Some(p) => std::fs::metadata(p)
                                 .ok()
                                 .filter(|m| m.is_file() && m.len() as usize <= SNIPPET_MAX)
@@ -2094,7 +2084,7 @@ mod tests {
             &mut st,
             r#"{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":4200,"error_status":529,"error":"overloaded"}"#,
         );
-        assert_eq!(ev[0]["note"], "API surchargée — nouvel essai 2/10 dans 5 s");
+        assert_eq!(ev[0]["note"], "Modèle surchargé, nouvel essai 2/10 dans 5 s");
         let ev = parse_line(&mut st, r#"{"type":"system","subtype":"status","status":"compacting"}"#);
         assert_eq!(ev[0]["note"], "compaction de la conversation…");
     }
@@ -2333,7 +2323,7 @@ mod tests {
         );
         assert_eq!(
             e[1]["snippets"]["/p/inexistant.py"],
-            serde_json::json!({"newText":"print(1)\n"})
+            serde_json::json!({"change":"add","newText":"print(1)\n"})
         );
 
         // fichier EXISTANT → avant/après, l'avant lu sur disque AVANT
@@ -2371,6 +2361,13 @@ mod tests {
         );
         assert_eq!(e3[1]["kind"], "edit");
         assert!(e3[1].get("snippets").is_none());
+
+        // Un fichier nouveau trop gros reste un fichier créé.
+        parse_message(&mut st3, &json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"t4","name":"Write","input":{"file_path":"/p/inexistant.csv","content":big}}]}}));
+        let e4 = parse_message(&mut st3, &json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"t4","content":"ok"}]}}));
+        assert_eq!(e4[1]["snippets"], json!({"/p/inexistant.csv":{"change":"add"}}));
     }
 
     #[test]

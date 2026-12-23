@@ -1015,6 +1015,54 @@ describe("anatomie du tour — header d'activité", () => {
     expect(document.querySelector(".edit-line-card")).toBeNull();
   });
 
+  it("un fichier créé, supprimé ou déplacé par Codex se dit tel, contenu compris", async () => {
+    const evs: AgentEvent[] = [
+      events.user("Range.", FIXED_TS),
+      { kind: "edit", projectRoot: "/p", files: [
+        { path: "neuf.md", add: null, del: null, change: "add", oldText: "", newText: "bonjour\nmonde\n" },
+        { path: "vieux.md", add: null, del: null, change: "delete", oldText: "adieu\n", newText: "" },
+        { path: "gros.csv", add: null, del: null, change: "add" },
+        { path: "notes/plan.md", add: null, del: null, from: "notes/idee.md", unified: "@@ -1 +1 @@\n-un\n+deux\n" },
+      ] },
+    ] as AgentEvent[];
+    renderUi(<Chat {...chatProps({ events: evs })} />);
+    const lines = [...document.querySelectorAll(".edit-line")];
+    expect(lines.map((line) => line.querySelector(".edit-line-head")!.textContent)).toEqual([
+      `${t("chat.created")}neuf.md+2`, `${t("chat.deleted")}vieux.md−1`, `${t("chat.created")}gros.csv`,
+      `${t("chat.edited")}idee.md → plan.md+1−1`,
+    ]);
+    expect(await within(lines[0] as HTMLElement).findByText("bonjour")).toBeTruthy();
+    // rien à ouvrir : le fichier n'existe plus
+    expect(lines[0].querySelector(".edit-line-open")).toBeTruthy();
+    expect(lines[1].querySelector(".edit-line-open")).toBeNull();
+  });
+
+  it("un fichier créé puis repris dans la même réponse reste créé", () => {
+    const evs: AgentEvent[] = [
+      events.user("Écris puis corrige.", FIXED_TS),
+      { kind: "edit", projectRoot: "/p", files: [{ path: "neuf.md", add: null, del: null, change: "add", oldText: "", newText: "un\n" }] },
+      { kind: "edit", projectRoot: "/p", files: [{ path: "neuf.md", add: null, del: null, unified: "@@ -1 +1 @@\n-un\n+deux\n" }] },
+    ] as AgentEvent[];
+    renderUi(<Chat {...chatProps({ events: evs })} />);
+    expect(document.querySelector(".edit-line-head")?.textContent).toBe(`${t("chat.created")}neuf.md`);
+  });
+
+  // Les historiques d'avant décembre 2026 portent le contenu du fichier.
+  it("un diff de Codex qui n'en est pas un laisse la place à celui de git", () => {
+    const evs: AgentEvent[] = [
+      events.user("Crée.", FIXED_TS),
+      { kind: "edit", projectRoot: "/p", files: [{ path: "neuf.md", add: null, del: null, unified: "bonjour\n" }] },
+    ] as AgentEvent[];
+    renderUi(<Chat {...chatProps({ events: evs })} />);
+    const head = document.querySelector(".edit-line-head") as HTMLButtonElement;
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(head);
+    act(() => window.dispatchEvent(new CustomEvent("git-diff", { detail: {
+      type: "gitDiff", projectRoot: "/p", path: "neuf.md", diff: "@@ -0,0 +1 @@\n+bonjour",
+    } })));
+    expect(document.querySelector(".edit-line-add")?.textContent).toBe("+1");
+  });
+
   it("un edit sans snippet reste fermé par défaut", () => {
     const evs: AgentEvent[] = [
       events.user("Modifie.", FIXED_TS),

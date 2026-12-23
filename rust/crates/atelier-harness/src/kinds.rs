@@ -23,6 +23,7 @@ const EPHEMERAL: &[&str] = &[
     "thinking_progress",
     "thinking_live",
     "stream_set",
+    "thinking_set",
     "streaming",
     "started",
     "heartbeat",

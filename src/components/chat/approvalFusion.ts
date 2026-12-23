@@ -9,7 +9,7 @@ type Approval = Extract<AgentEvent, { kind: "interaction" }>;
  *  rangée de l'action ; tout le reste (refus, règle, expiration) garde sa ligne. */
 export function plainAllowed(e: AgentEvent): e is Approval {
   if (e.kind !== "interaction" || e.interactionType !== "approval" || e.state !== "answered"
-    || e.markdown || e.preview || e.forThreadId) return false;
+    || e.markdown || e.preview || e.forThreadId || e.subAgent) return false;
   if (!e.choices?.length) return e.answerSummary === "autorisé une fois";
   const at = e.choices.findIndex((c) => c.label === e.answerSummary);
   return at >= 0 && (e.choices[at].kind ?? (at ? "" : "allow_once")) === "allow_once";

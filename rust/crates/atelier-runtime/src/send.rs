@@ -886,35 +886,8 @@ fn describe_server_request(method: &str, params: &Value) -> Option<Value> {
     if method == atelier_providers::ANTIGRAVITY_PERMISSION_METHOD {
         return Some(atelier_providers::antigravity_interaction_spec(params));
     }
-    let approval = matches!(
-        method,
-        "execCommandApproval"
-            | "applyPatchApproval"
-            | "item/commandExecution/requestApproval"
-            | "item/fileChange/requestApproval"
-            | "item/permissions/requestApproval"
-    );
-    if approval {
-        let detail = params
-            .get("command")
-            .and_then(Value::as_str)
-            .or_else(|| params.get("path").and_then(Value::as_str))
-            .or_else(|| params.get("file").and_then(Value::as_str))
-            .map(str::to_string)
-            .or_else(|| params.get("permissions").map(Value::to_string))
-            .unwrap_or_default();
-        return Some(json!({
-            "interactionType": "approval",
-            "title": if method.contains("fileChange") || method == "applyPatchApproval" {
-                "Modification de fichiers"
-            } else if method == "item/permissions/requestApproval" {
-                "Permissions additionnelles"
-            } else {
-                "Exécution de commande"
-            },
-            "detail": detail.chars().take(2000).collect::<String>(),
-            "itemId": params.get("itemId").cloned().unwrap_or(Value::Null),
-        }));
+    if let Some(spec) = atelier_providers::codex_approval_spec(method, params) {
+        return Some(spec);
     }
     if method == "item/tool/requestUserInput" {
         let fields = params
@@ -2431,6 +2404,10 @@ fn normalize_provider_event(
     } else {
         Some(format!("{}/", project_root.trim_end_matches('/')))
     };
+    let relative = |path: &str| {
+        let inside = root_prefix.as_deref().and_then(|prefix| path.strip_prefix(prefix));
+        inside.unwrap_or(path).to_string()
+    };
     let files = event
         .get("files")
         .and_then(Value::as_array)
@@ -2442,14 +2419,9 @@ fn normalize_provider_event(
                 Value::Object(obj) => obj.get("path")?.as_str()?.to_string(),
                 _ => return None,
             };
-            let path = root_prefix
-                .as_deref()
-                .and_then(|prefix| original.strip_prefix(prefix))
-                .unwrap_or(&original)
-                .to_string();
             let add = file.get("add").and_then(Value::as_i64);
             let del = file.get("del").and_then(Value::as_i64);
-            let mut entry = json!({"path": path, "add": add, "del": del});
+            let mut entry = json!({"path": relative(&original), "add": add, "del": del});
             // avant/après fournis par le provider (diff immédiat sans git) —
             // clé = chemin ORIGINAL de event.files, porté sur l'entrée normalisée
             if let Some(sn) = event.get("snippets").and_then(|s| s.get(&original)) {
@@ -2460,9 +2432,16 @@ fn normalize_provider_event(
                         obj.insert("oldText".into(), json!(old_text));
                     }
                 }
-                // variante Codex : diff UNIFIÉ (pas d'avant/après séparés)
-                if let Some(unified) = sn.get("unified").and_then(Value::as_str) {
-                    obj.insert("unified".into(), json!(unified));
+                // variante Codex : diff UNIFIÉ (pas d'avant/après séparés) ;
+                // `change` : « add » ou « delete », quand l'agent le sait
+                for key in ["unified", "change"] {
+                    if let Some(text) = sn.get(key).and_then(Value::as_str) {
+                        obj.insert(key.into(), json!(text));
+                    }
+                }
+                // nom d'avant, pour un fichier déplacé
+                if let Some(from) = sn.get("from").and_then(Value::as_str) {
+                    obj.insert("from".into(), json!(relative(from)));
                 }
             }
             Some(entry)
@@ -3574,8 +3553,9 @@ mod tests {
         let event = normalize_provider_event(
             json!({
                 "kind":"edit",
-                "files":["/repo/src/a.py", "/repo/b.md"],
-                "snippets":{"/repo/src/a.py":{"oldText":"x = 1","newText":"x = 2"}}
+                "files":["/repo/src/a.py", "/repo/b.md", "/repo/gros.csv", "/repo/neuf.md"],
+                "snippets":{"/repo/src/a.py":{"oldText":"x = 1","newText":"x = 2"}, "/repo/gros.csv":{"change":"add"},
+                    "/repo/neuf.md":{"unified":"@@ -1 +1 @@","from":"/repo/vieux.md"}}
             }),
             "/repo",
             None,
@@ -3586,7 +3566,9 @@ mod tests {
             event["files"],
             json!([
                 {"path":"src/a.py","add":null,"del":null,"newText":"x = 2","oldText":"x = 1"},
-                {"path":"b.md","add":null,"del":null}
+                {"path":"b.md","add":null,"del":null},
+                {"path":"gros.csv","add":null,"del":null,"change":"add"},
+                {"path":"neuf.md","add":null,"del":null,"unified":"@@ -1 +1 @@","from":"vieux.md"}
             ])
         );
         assert!(

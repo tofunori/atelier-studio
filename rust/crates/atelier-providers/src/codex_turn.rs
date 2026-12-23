@@ -268,9 +268,9 @@ impl Turn {
         true
     }
 
-    /// Un message attend la suite. Un Stop passe avant : il l'a retiré.
+    /// Un message attend la suite.
     fn laisse_la_place(&self) -> bool {
-        verrou(&self.active).get(&self.thread_id).is_some_and(|tour| tour.makes_way) && !(self.is_cancelled)()
+        verrou(&self.active).get(&self.thread_id).is_some_and(|tour| tour.makes_way)
     }
 
     /// La fin d'un tour natif est celle de la réponse, sauf si Codex enchaîne.
@@ -280,10 +280,12 @@ impl Turn {
             return None;
         }
         etat.tourne = false;
-        // Un Stop met l'objectif en pause pendant que Codex enchaîne peut-être.
-        let enchaine = self.goals.is_active(&self.codex_id)
-            || (self.goals.is_alive(&self.codex_id) && (self.is_cancelled)());
-        if fin["ok"] == true && !self.plan && enchaine && !self.laisse_la_place() {
+        // Le Stop finit la réponse lui-même, une fois arrêté ce qu'elle a lancé.
+        if (self.is_cancelled)() {
+            self.viser(None);
+            return None;
+        }
+        if fin["ok"] == true && !self.plan && self.goals.is_active(&self.codex_id) && !self.laisse_la_place() {
             etat.retenue = Some(fin);
             etat.echeance = Some(Instant::now() + self.suite);
             self.viser(None);
@@ -406,6 +408,8 @@ impl Turn {
         } else {
             raison
         };
+        let avis = self.etat().map.unsaid_error(&message);
+        avis.into_iter().for_each(|avis| (self.on_event)(avis));
         (self.on_event)(json!({"kind":"error","message":message}));
         (false, Some(message))
     }
@@ -455,12 +459,12 @@ impl Turn {
     /// Suit Codex d'un tour natif au suivant, jusqu'à la fin de la réponse.
     async fn suivre(&self, connection: &ThreadConnection, silence: Duration) -> Result<Fin, String> {
         loop {
-            let echeance = {
+            let (echeance, tourne) = {
                 let etat = self.etat();
                 if let Some(fin) = &etat.fin {
                     return Ok(fin.clone());
                 }
-                etat.echeance
+                (etat.echeance, etat.tourne)
             };
             let sans_suite = async {
                 match echeance {
@@ -470,7 +474,7 @@ impl Turn {
             };
             tokio::select! {
                 biased;
-                _ = self.attendre(|etat| etat.fin.is_some() || etat.echeance != echeance) => {}
+                _ = self.attendre(|etat| etat.fin.is_some() || (etat.echeance, etat.tourne) != (echeance, tourne)) => {}
                 _ = self.annulation() => return Err(ANNULE.into()),
                 _ = recover_legacy_completion(self, connection) => {}
                 _ = reconcile_native_turn(self, connection, silence), if echeance.is_none() => {}
@@ -511,6 +515,7 @@ impl Turn {
             }
         };
         let _ = tokio::time::timeout(delai, arret).await;
+        let _ = tokio::time::timeout(delai, connection.stop_work()).await;
         let etat = self.etat();
         !etat.tourne && !etat.perdu
     }

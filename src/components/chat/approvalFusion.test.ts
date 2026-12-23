@@ -39,10 +39,11 @@ describe("plainAllowed", () => {
     expect(plainAllowed(appr("a", "refusé", { choices: undefined }))).toBe(false);
   });
 
-  it("un plan validé, un aperçu de modification ou la demande d'un autre fil gardent leur ligne", () => {
+  it("un plan validé, un aperçu de modification, la demande d'un autre fil ou d'un sous-agent gardent leur ligne", () => {
     expect(plainAllowed(appr("a", "Autoriser", { markdown: "# Plan" }))).toBe(false);
     expect(plainAllowed(appr("a", "Autoriser", { preview: { path: "a.tex", oldText: "a", newText: "b" } }))).toBe(false);
     expect(plainAllowed(appr("a", "Autoriser", { forThreadId: "child" }))).toBe(false);
+    expect(plainAllowed(appr("a", "autorisé une fois", { choices: undefined, subAgent: true }))).toBe(false);
   });
 });
 
