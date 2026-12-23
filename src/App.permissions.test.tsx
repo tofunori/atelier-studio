@@ -112,6 +112,52 @@ describe("mode choisi au cadenas", () => {
   });
 });
 
+describe("permis dans ce chat", () => {
+  const READ = "Atelier(lire)";
+  const granted = (rules: string[]) => [{ ...THREAD_A, permissionGrants: { atelier: { rules }, claude: { rules: ["WebSearch"] } } }, THREAD_B];
+  const region = () => document.querySelector<HTMLElement>(".composer-permission-menu .chat-grants");
+  const rows = () => [...(region()?.querySelectorAll("li") ?? [])].map((row) => row.textContent);
+  const remove = (name: string) => act(async () => {
+    fireEvent.click(region()!.querySelector<HTMLElement>(`button[aria-label="Remove: ${name}"]`)!);
+  });
+  /** Ouvre le chat, puis son cadenas, une fois les accords arrivés. */
+  async function openMenu(rules: string[]) {
+    const app = await openChat();
+    await push(app.sock, { type: "threads", threads: granted(rules) });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await act(async () => { fireEvent.click(padlock()); });
+    return app;
+  }
+
+  it("se lit sous les modes, hors de leur liste, et se retire d'un clic, menu ouvert", async () => {
+    const { sock } = await openMenu([READ]);
+    expect(rows()).toEqual(["Atelier’s tools: read and display", "Search the web"]);
+    expect(region()!.closest('[role="listbox"]')).toBeNull();
+    await remove("Atelier’s tools: read and display");
+    expect(sent(sock, "forgetPermission")).toEqual([{ type: "forgetPermission", threadId: "thread-A", rule: READ }]);
+    await push(sock, { type: "threads", threads: granted([]) });
+    expect(rows()).toEqual(["Search the web"]);
+    // retirer n'est pas choisir un mode
+    expect(sent(sock, "setPermissionMode")).toEqual([]);
+    expect(shown()).toBe("Accept edits");
+  });
+
+  it("un retrait qui ne peut pas partir se dit, et l'accord reste écrit", async () => {
+    const { sock } = await openMenu([READ]);
+    await cut(sock);
+    await remove("Search the web");
+    expect(notice()).toBe(t("app.offline-action"));
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("rien de permis : le cadenas ne montre que ses modes", async () => {
+    await openChat();
+    await act(async () => { fireEvent.click(padlock()); });
+    expect(document.querySelectorAll(".composer-permission-menu .custom-select-option").length).toBeGreaterThan(1);
+    expect(region()).toBeNull();
+  });
+});
+
 describe("mode choisi ailleurs", () => {
   it("le cadenas suit ce qu'une carte a changé, et le garde après un redémarrage", async () => {
     const { sock, utils } = await openChat();

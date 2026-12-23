@@ -1,7 +1,8 @@
 /* Autorisation (variante C « compacte », choisie le 2026-11-09) : la carte des
    demandes en deux lignes (action + commande sur une ligne ; raison + Refuser ▾ /
-   Autoriser en relief gris). Répondue = une ligne de 12 px au rang des lignes
-   d'outil, dépliable. Aucun accent hors focus. */
+   Autoriser en relief gris), trois dans un chat étroit, où les réponses passent
+   sous la raison plutôt que de la couper. Répondue = une ligne de 12 px au rang
+   des lignes d'outil, dépliable. Aucun accent hors focus. */
 .int-card.appr { padding: 12px 16px; }
 .appr-l1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .appr-ico { flex: none; color: var(--text-muted); }
@@ -19,12 +20,12 @@
   max-height: 240px; overflow-y: auto; }
 .appr-code-line { min-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .appr-prog { color: var(--text-secondary); font-weight: 500; }
-.appr-l2 { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; }
-.appr-reason { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-s);
+.appr-l2 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; }
+.appr-reason { flex: 1 1 160px; display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-s);
   color: var(--text-muted); }
 .appr-reason svg { flex: none; }
 .appr-reason span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.appr-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.appr-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; min-width: 0; }
 .appr-deny .ui-btn-label, .appr-allow .ui-btn-label { display: inline-flex; align-items: center; gap: 4px; }
 .appr-deny { color: var(--text-muted); }
 .appr-allow .ui-btn-label { gap: 8px; }
@@ -34,6 +35,17 @@
 .appr-allow-more { padding: 0 4px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .appr-key { margin-left: auto; padding-left: 12px; font-size: var(--fs-s); color: var(--text-muted);
   font-variant-numeric: tabular-nums; }
+/* chat au plus étroit : les deux réponses restent côte à côte, sans leur touche */
+@container (max-width: 400px) {
+  .int-card.appr:not(.is-done) { padding: 12px; }
+  .appr-deny { padding: 0 4px; }
+  .appr-allow kbd { display: none; }
+}
+/* « Autoriser ▾ » : chaque choix dit jusqu'où il va */
+.appr-more { width: 320px; max-width: min(320px, var(--available-width)); }
+.appr-more [data-slot="dropdown-menu-item"] { align-items: flex-start; padding: 8px; white-space: normal; }
+.appr-choice { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; overflow-wrap: anywhere; }
+.appr-scope { margin-top: 2px; font-size: var(--fs-s); color: var(--text-muted); }
 /* plan à valider, aperçu de modification */
 .int-plan { margin-top: 8px; padding: 8px 12px; max-height: 360px; overflow-y: auto; border-radius: var(--r-s);
   --shade-bg: var(--bg-side); background: var(--shade-bg); color: var(--text-secondary); font-size: var(--fs-m); line-height: 1.5;
@@ -44,6 +56,7 @@
 .int-preview { margin-top: 8px; max-height: 280px; overflow: auto; border-radius: var(--r-s); background: var(--bg-side); }
 /* un seul défilement, celui de l'aperçu ; le nom du fichier y reste en vue */
 .int-preview .atelier-diff-view.is-compact, .int-preview .atelier-diff-view.is-compact > .cm-editor { max-height: none; }
+.int-preview .atelier-diff-view.is-compact { min-height: 0; }
 .int-preview-file { position: sticky; top: 0; z-index: 1; padding: 4px 12px; font-family: var(--code-font);
   font-size: var(--fs-s); line-height: 1.5; color: var(--text-muted); background: var(--bg-side); }
 

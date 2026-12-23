@@ -35,7 +35,7 @@ use crate::antigravity_map::{
 };
 use crate::failure_text::{empty, no_images, silent, unknown_protocol, working_dir};
 use crate::kimi::compare_kimi_versions as compare_versions;
-use crate::outil_mcp::{Appel, DETAIL_MAX};
+use crate::outil_mcp::{permettre, Appel, DETAIL_MAX, EDITIONS_AUTO, UNE_FOIS};
 use crate::tool_output::shortened;
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, PermissionGrants, Provider,
@@ -608,7 +608,7 @@ pub fn interaction_spec(params: &Value) -> Value {
                 toujours(
                     OPT_ALWAYS_EDITS,
                     "Toujours autoriser les modifications",
-                    "Le chat passe en « Éditions auto »",
+                    EDITIONS_AUTO,
                     json!({"mode": "acceptEdits"}),
                 ),
             )
@@ -622,8 +622,7 @@ pub fn interaction_spec(params: &Value) -> Value {
             (format!("Outil {title}"), String::new(), None)
         }
     };
-    let mut choices = vec![choice(allow, "Autoriser", "Une seule fois", "allow_once")];
-    choices.extend(always);
+    let mut choices = permettre(choice(allow, "Autoriser", UNE_FOIS, "allow_once"), always);
     choices.push(choice(
         deny,
         "Refuser",

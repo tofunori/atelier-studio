@@ -38,6 +38,8 @@ import { compactNumber, formatCost, formatPercent } from "../../lib/formatNumber
 import { PERMISSION_MODES, permissionName } from "../../lib/permissionModes";
 import { OPENCODE_GO_LOGIN_COMMAND, launchAgentSetupCommand } from "../../lib/setupEnvironment";
 import { wsSend } from "../../lib/wsBus";
+import type { GrantId, PermissionGrants } from "../../lib/ws";
+import type ChatGrants from "./ChatGrants";
 import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RefreshCwIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
 import type { DictationPhase } from "./useComposerDictation";
 import { modeApresPlan } from "./modeApresPlan";
@@ -114,6 +116,9 @@ export function ComposerControls(p: {
   setFastMode: (v: boolean) => void;
   permissionMode: string;
   choosePermissionMode: (mode: string) => void;
+  /** Ce que la personne a permis pour tout ce chat, et de quoi le retirer. */
+  permissionGrants?: PermissionGrants;
+  forgetGrant?: (grant: GrantId) => void;
   plusOpen: boolean;
   setPlusOpen: React.Dispatch<React.SetStateAction<boolean>>;
   menuOpen: boolean;
@@ -182,6 +187,13 @@ export function ComposerControls(p: {
     : PERMISSION_MODES.map((m) => m.id);
   // seuls les modes connus du front sont listés, dans l'ordre UI existant
   const permissionOptions = PERMISSION_MODES.filter((m) => allowedPermissionModes.includes(m.id));
+  // Les accords du chat se lisent sous les modes : chargés dès qu'il y en a, pour
+  // que le menu s'ouvre d'emblée à sa taille.
+  const [Grants, setGrants] = useState<typeof ChatGrants | null>(null);
+  const hasGrants = !!p.permissionGrants;
+  useEffect(() => {
+    if (hasGrants) void import("./ChatGrants").then((module) => setGrants(() => module.default));
+  }, [hasGrants]);
   const goalsSupported = caps ? caps.goals === true : provider === "codex";
   const activeProviderInfo = providerInfo();
   const effortTitle = activeProviderInfo?.kind === "api" ? t("chat.thinking") : t("chat.effort");
@@ -368,6 +380,9 @@ export function ComposerControls(p: {
         // déclencheur et dans le menu (App.css, .perm-icon)
         icon: <span className="perm-icon"><PermissionIcon mode={m.id} /></span>,
       }))}
+      footer={Grants && p.permissionGrants && p.forgetGrant
+        ? <Grants grants={p.permissionGrants} provider={provider} onForget={p.forgetGrant} />
+        : null}
     />
   ) : null;
   const ringNode = p.usage ? (

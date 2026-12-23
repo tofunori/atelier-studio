@@ -253,6 +253,30 @@ async fn un_modele_sans_mode_auto_le_dit() {
     }
 }
 
+/// « Passer en mode Auto », choisi sur une carte : la suite ne demande plus. Un
+/// modèle qui ne l'a pas garde son mode, le dit, et ne le propose plus.
+#[tokio::test]
+async fn une_carte_peut_passer_le_chat_en_mode_auto() {
+    for (variante, mode, cartes, modes, avis) in [
+        ("normal", "acceptEdits", vec!["un"], vec!["auto"], 0),
+        ("sans-auto", "default", vec!["un", "deux"], vec![], 1),
+    ] {
+        let chat = Chat::nouveau(variante);
+        let etapes = json!([["Bash", "un"], ["Bash", "deux"]]);
+        let fin = chat.joue(etapes, |req| req.permission_mode = Some(mode.into()), |vise, _| {
+            choix(if vise == "un" { "mode_auto" } else { "allow_once" })
+        })
+        .await;
+        assert!(fin.ok, "{:?}", fin.error);
+        assert_eq!((chat.cartes(), chat.modes()), (cartes.iter().map(|c| c.to_string()).collect(), modes.iter().map(|m| m.to_string()).collect()));
+        assert_eq!(chat.du_genre("tool").iter().filter(|ev| ev["name"] == "__notice").count(), avis, "{variante}");
+        assert!(chat.verdicts().iter().all(|verdict| verdict["behavior"] == "allow" && verdict.get("updatedPermissions").is_none()));
+        let offerts: Vec<bool> =
+            chat.du_genre("carte").iter().map(|carte| carte["carte"]["choices"].to_string().contains("mode_auto")).collect();
+        assert_eq!(offerts, [true, false][..offerts.len()], "{variante}");
+    }
+}
+
 /// Un plan accepté peut reprendre le mode d'avant : la carte le propose en
 /// premier, qu'on ait envoyé le message en Plan ou que l'agent y soit entré.
 #[tokio::test]

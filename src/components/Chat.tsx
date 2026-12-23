@@ -7,7 +7,7 @@ import { groupActivityRows, type ActivityAction } from './chat/groupActivityRows
 import { fuseApprovals } from './chat/approvalFusion';
 import { ToolVerdictsContext, useToolVerdicts } from './chat/toolVerdicts';
 import { open } from "@tauri-apps/plugin-dialog";
-import { AgentEvent } from "../lib/ws";
+import { AgentEvent, type GrantId, type PermissionGrants } from "../lib/ws";
 import { wsSend } from "../lib/wsBus";
 import type { ClockFormat } from "../lib/dateText";
 import { eventLabel, t } from "../lib/i18n";
@@ -182,6 +182,9 @@ export default function Chat(p: {
   /** Mode gardé dans la fiche du chat, et quand il a été choisi (ms). */
   chosenMode?: string;
   chosenModeAt?: number;
+  /** Ce que la personne a permis pour tout le chat (fiche du chat). */
+  permissionGrants?: PermissionGrants;
+  onForgetGrant?: (grant: GrantId) => void;
   highlights: HighlightEntry[];
   defaults: {
     defaultProvider: string;
@@ -1185,6 +1188,7 @@ export default function Chat(p: {
           provider, setProvider, model, setModel, effort, setEffort,
           fastMode, setFastMode,
           permissionMode, setPermissionMode, choosePermissionMode,
+          permissionGrants: p.permissionGrants, forgetGrant: p.onForgetGrant,
         }}
         menus={{
           plusOpen, setPlusOpen, menuOpen, setMenuOpen, effortOpen, setEffortOpen,

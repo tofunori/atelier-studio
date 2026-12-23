@@ -374,6 +374,13 @@ export type ChatFileRef = {
   reply?: import("./docxReplyAsk").DocxReplyAsk;
 };
 
+/** Ce qu'une personne a permis pour tout un chat, sur une carte : sous
+ *  `atelier`, ce qu'Atelier garde pour tout agent ; sous le nom d'un agent, ses
+ *  règles à lui, écrites à sa façon. */
+export type PermissionGrants = Record<string, { rules?: string[]; directories?: string[] } | undefined>;
+/** L'accord que `forgetPermission` retire. */
+export type GrantId = { rule: string } | { directory: string };
+
 export type Thread = {
   id: string;
   projectRoot: string;
@@ -412,6 +419,7 @@ export type Thread = {
   lastTurn?: { permissionMode?: string };
   /** Quand ce mode a été choisi, au cadenas, sur une carte ou par l'agent (ms). */
   permissionModeAt?: number;
+  permissionGrants?: PermissionGrants;
   /** Bifurcation : portée par le fil, jamais par son titre. */
   fork?: {
     parentThreadId: string;

@@ -7,7 +7,11 @@
 // Réponses : choix dynamiques (Claude, Kimi) = optionId OPAQUE, dans l'ordre
 // du provider, touche n = n-ième choix ; sans choix (Codex) = les quatre
 // réponses fixes 1 autoriser · 2 toujours (session) · 3 refuser · 4 arrêter.
-import { Fragment, lazy, Suspense, useEffect, useState } from "react";
+//
+// « Un clic par chat » (2026-12-23) : un outil d'Atelier qui lit ou affiche se
+// permet d'abord pour tout le chat, et le bouton le dit. Sous « Autoriser ▾ »,
+// chaque choix dit jusqu'où il va.
+import { Fragment, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { InteractionResponse } from "../../lib/ws";
 import { t } from "../../lib/i18n";
 import { Input } from "../shadcn/input";
@@ -18,14 +22,17 @@ import { sendInteractionAnswer } from "./interactionAnswer";
 import { commandLines } from "./commandLines";
 import { AgentProse } from "./md";
 import { DROP, EDIT, homePaths, MESSAGE, MORE, NOTES, PACKAGES, PYTHON, requestTitle, RUN, WORD } from "../../lib/requestText";
-import { approvalDetail, approvalReasons, approvalWords, quoted, withoutYes } from "./approvalWords";
+import { approvalDetail, approvalReasons, approvalWords, keptWhere, quoted, withoutYes } from "./approvalWords";
 import "./ApprovalCard.css";
 
 import { BanIcon, ChevronDownIcon, ChevronUpIcon, InfoIcon, PencilIcon, ShieldCheckIcon, SquareTerminalIcon } from "lucide-react";
 const AtelierDiffView = lazy(() => import("../AtelierDiffView"));
 
 type Kind = "allow_once" | "allow_always" | "reject_once" | "reject_always";
-type Opt = { key: string; label: string; kind: Kind; stop: boolean; respond: (message?: string) => InteractionResponse };
+type Opt = { key: string; label: string; scope?: string; kind: Kind; stop: boolean; respond: (message?: string) => InteractionResponse };
+
+/** Le « toujours » qu'Atelier garde lui-même, pour ce chat (outil_mcp.rs). */
+const IN_THIS_CHAT = "atelier_always";
 
 /** Ce que montre la carte : son icône, son verdict, ce qui sépare ses lignes une
  *  fois sur une seule, et celles qui n'y disent rien (un commentaire du code). */
@@ -76,6 +83,7 @@ function buildOptions(e: InteractionEvent): Opt[] {
       return {
         key: c.optionId,
         label: c.label,
+        scope: c.description,
         kind: c.kind ?? (reject ? "reject_once" : index === 0 ? "allow_once" : "allow_always"),
         stop: !!c.cancelTurn || c.kind === "reject_always",
         respond: (message?: string) => ({
@@ -87,7 +95,7 @@ function buildOptions(e: InteractionEvent): Opt[] {
     })
     : [
       { key: "1", label: t("interaction.allow-once"), kind: "allow_once", stop: false, respond: () => ({ allow: true, scope: "once" }) },
-      { key: "2", label: t("interaction.allow-session"), kind: "allow_always", stop: false, respond: () => ({ allow: true, scope: "session" }) },
+      { key: "2", label: t("interaction.allow-session"), scope: t("interaction.allow-session-desc"), kind: "allow_always", stop: false, respond: () => ({ allow: true, scope: "session" }) },
       { key: "3", label: t("interaction.deny"), kind: "reject_once", stop: false, respond: () => ({ allow: false, scope: "once" }) },
       { key: "4", label: t("interaction.cancel-turn"), kind: "reject_always", stop: true, respond: () => ({ allow: false, scope: "once", cancelTurn: true }) },
     ];
@@ -109,7 +117,8 @@ const said = (part: string) => {
 };
 
 /** Verdict d'une carte répondue : autorisée ou non, et ce qui mérite d'être
- *  gardé (règle retenue, consigne, tour arrêté) — jamais une redite. */
+ *  gardé (règle retenue et où elle vaut, consigne, tour arrêté) — jamais une
+ *  redite. */
 function verdictOf(e: InteractionEvent, opts: Opt[], done: Done | null) {
   const primary = opts.find((o) => !isReject(o));
   const firstReject = opts.find((o) => isReject(o) && !o.stop) ?? opts.find(isReject);
@@ -124,8 +133,10 @@ function verdictOf(e: InteractionEvent, opts: Opt[], done: Done | null) {
     : false;
   const rest = local ? (local.message ? quoted(local.message) : "")
     : (picked ? summary.slice(kept(picked).length) : summary).split(" · ").map(said).filter(Boolean).join(" · ");
-  const plain = !picked || picked === primary || picked === firstReject || picked.stop;
-  const sub = [picked && !plain ? withoutYes(picked.label, false) : "", rest].filter(Boolean).join(" · ");
+  const once = picked?.kind === "allow_once" && (picked === primary || primary?.key === IN_THIS_CHAT);
+  const plain = !picked || once || picked === firstReject || picked.stop;
+  const rule = plain ? "" : `${withoutYes(picked.label, false)} ${keptWhere(picked.scope)}`.trim();
+  const sub = [rule, rest].filter(Boolean).join(" · ");
   const label = e.state === "expired" ? t("interaction.expired-title")
     : t(`interaction.${lookOf(e).verdict}-${allowed ? "allowed" : "denied"}`);
   return { allowed, label, sub };
@@ -211,7 +222,8 @@ function Context({ e }: { e: InteractionEvent }) {
 }
 
 /** Ligne 2 à droite : « Refuser ▾ » (refus, consigne, arrêt) et « Autoriser »
- *  en relief, les autorisations durables sous son chevron. */
+ *  en relief, les autorisations durables sous son chevron. « Autoriser dans ce
+ *  chat » s'y relit avec ce qu'il permet, au-dessus de « Cette fois seulement ». */
 function Actions({ e, opts, run, onConsigne }: {
   e: InteractionEvent;
   opts: Opt[];
@@ -220,10 +232,18 @@ function Actions({ e, opts, run, onConsigne }: {
 }) {
   const [menu, setMenu] = useState<"" | "deny" | "allow">("");
   const primary = opts.find((o) => !isReject(o));
-  const allows = opts.filter((o) => o !== primary && !isReject(o));
+  const chatWide = primary?.key === IN_THIS_CHAT;
+  const allows = opts.filter((o) => !isReject(o) && (chatWide || o !== primary));
   const rejects = opts.filter(isReject);
   const keyOf = (o: Opt) => opts.indexOf(o) + 1;
-  const item = (o: Opt, label: string, separatorBefore = false): LazyDropdownMenuItem => ({
+  const allowRow = (o: Opt): ReactNode => {
+    const label = withoutYes(o.label);
+    if (!o.scope) return label;
+    const scope = approvalReasons(o.scope);
+    if (chatWide && o.kind === "allow_once") return scope;
+    return <span className="appr-choice">{label}<span className="appr-scope">{scope}</span></span>;
+  };
+  const item = (o: Opt, label: ReactNode, separatorBefore = false): LazyDropdownMenuItem => ({
     key: o.key,
     label: <>{label}<span className="appr-key">{keyOf(o)}</span></>,
     onSelect: () => run(o),
@@ -253,8 +273,15 @@ function Actions({ e, opts, run, onConsigne }: {
       ) : null}
       {primary ? (
         <span className="appr-split">
-          <Button variant="primary" className="appr-allow" aria-label={approvalWords(primary.label)} onClick={() => run(primary)}>
-            {e.choices?.length ? withoutYes(primary.label) : t("interaction.allow")}<kbd aria-hidden="true">{keyOf(primary)}</kbd>
+          <Button
+            variant="primary"
+            className="appr-allow"
+            aria-label={chatWide ? undefined : approvalWords(primary.label)}
+            title={chatWide && primary.scope ? approvalReasons(primary.scope) : undefined}
+            onClick={() => run(primary)}
+          >
+            {chatWide ? t("interaction.allow-chat") : e.choices?.length ? withoutYes(primary.label) : t("interaction.allow")}
+            <kbd aria-hidden="true">{keyOf(primary)}</kbd>
           </Button>
           {allows.length ? (
             <LazyDropdownMenu
@@ -262,7 +289,8 @@ function Actions({ e, opts, run, onConsigne }: {
               onOpenChange={(next) => setMenu(next ? "allow" : "")}
               align="end"
               label={t("interaction.more-allow")}
-              items={allows.map((o) => item(o, withoutYes(o.label)))}
+              className="appr-more"
+              items={allows.map((o) => item(o, allowRow(o)))}
               trigger={(
                 <Button variant="primary" className="appr-allow-more" aria-label={t("interaction.more-allow")} aria-haspopup="menu">
                   <Chevron />

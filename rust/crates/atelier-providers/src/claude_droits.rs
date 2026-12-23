@@ -44,6 +44,8 @@ struct Etat {
     /// n'existe pas sur tous les modèles.
     voulu: String,
     auto_vu: bool,
+    /// Le CLI a refusé « Auto » pendant cette réponse.
+    auto_refuse: bool,
     /// Le mode d'avant le plan, à reprendre une fois le plan accepté.
     avant_plan: Option<String>,
     /// Seul un processus lancé en accès complet peut y revenir.
@@ -101,6 +103,7 @@ impl Droits {
                 voulu: mode.clone(),
                 mode,
                 auto_vu: false,
+                auto_refuse: false,
                 tout_permis: false,
                 accords: req.permission_grants.clone(),
             }),
@@ -147,6 +150,22 @@ impl Droits {
     /// Le mode d'avant le plan en cours.
     pub(crate) fn mode_avant_plan(&self) -> Option<String> {
         verrou(&self.etat).avant_plan.clone()
+    }
+
+    /// Vrai si une carte peut proposer « Auto » : le chat n'y est pas, il n'a pas
+    /// de plan en cours, et le modèle ne l'a pas refusé.
+    pub(crate) fn peut_passer_en_auto(&self) -> bool {
+        let etat = verrou(&self.etat);
+        !etat.auto_refuse && matches!(etat.mode.as_str(), "default" | "acceptEdits")
+    }
+
+    /// « Passer en mode Auto », choisi sur une carte. Un modèle qui ne l'a pas
+    /// laisse le chat dans son mode : la personne n'en a pas choisi d'autre.
+    pub(crate) async fn passer_en_auto(&self) {
+        let _tour = self.tour_de_role.lock().await;
+        if self.essayer("auto").await != Some(true) {
+            self.avise("Le mode Auto n'est pas disponible ici : le chat garde son mode.");
+        }
     }
 
     /// Change le mode de la réponse en cours. `false` : au prochain message
@@ -248,11 +267,13 @@ impl Droits {
 
     /// Sans le mode Auto, le CLI passe sans un mot au mode qui demande tout.
     async fn sans_auto(&self) {
-        self.dit(json!({
-            "kind": "tool", "name": "__notice", "tone": "info", "status": "completed",
-            "detail": "Ce modèle n'a pas le mode Auto : ce chat passe en Éditions auto.",
-        }));
-        Box::pin(self.changer("acceptEdits")).await;
+        verrou(&self.etat).auto_refuse = true;
+        self.avise("Ce modèle n'a pas le mode Auto : ce chat passe en Éditions auto.");
+        self.essayer("acceptEdits").await;
+    }
+
+    fn avise(&self, texte: &str) {
+        self.dit(json!({"kind": "tool", "name": "__notice", "tone": "info", "status": "completed", "detail": texte}));
     }
 
     /// Le mode du chat vient de changer.
@@ -269,22 +290,29 @@ impl Droits {
     }
 
     async fn changer(&self, mode: &str) -> bool {
-        let voulu = verrou(&self.etat).voulu.clone();
-        let Some(dit) = self.preparer(mode).await else { return false };
-        match self.demander(json!({"subtype": "set_permission_mode", "mode": dit})).await {
-            Some(true) => {
-                self.adopter(mode);
-                true
-            }
+        match self.essayer(mode).await {
             Some(false) if mode == "auto" => {
                 self.sans_auto().await;
                 true
             }
-            _ => {
-                verrou(&self.etat).voulu = voulu;
-                false
-            }
+            passe => passe == Some(true),
         }
+    }
+
+    /// `Some(false)` : le CLI refuse ce mode. `None` : il n'a rien dit. Le chat
+    /// garde alors le sien.
+    async fn essayer(&self, mode: &str) -> Option<bool> {
+        let voulu = verrou(&self.etat).voulu.clone();
+        let dit = self.preparer(mode).await?;
+        let passe = self.demander(json!({"subtype": "set_permission_mode", "mode": dit})).await;
+        if passe == Some(true) {
+            self.adopter(mode);
+        } else {
+            let mut etat = verrou(&self.etat);
+            etat.voulu = voulu;
+            etat.auto_refuse |= mode == "auto" && passe == Some(false);
+        }
+        passe
     }
 
     /// Le nom sous lequel demander ce mode au CLI. Un processus qui n'a pas été

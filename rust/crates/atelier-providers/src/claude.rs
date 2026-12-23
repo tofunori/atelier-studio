@@ -208,6 +208,9 @@ fn handle_control_request(
 
     if request["tool_name"] == "ExitPlanMode" {
         request["mode_before_plan"] = json!(droits.mode_avant_plan());
+    } else {
+        // Le CLI ne le dit que pour un plan.
+        request["auto_mode_offered"] = json!(droits.peut_passer_en_auto());
     }
     let relais = on_interaction.cloned();
     let droits = Arc::clone(droits);
@@ -236,6 +239,9 @@ fn handle_control_request(
                 .unwrap_or(""),
             debut.elapsed().as_millis(),
         );
+        if crate::claude_permissions::choisit_auto(&request, reponse.as_ref()) {
+            droits.passer_en_auto().await;
+        }
         let mut verdict = crate::claude_permissions::verdict(&request, reponse.as_ref());
         droits.retenir(&mut verdict).await;
         let _ = write_line(

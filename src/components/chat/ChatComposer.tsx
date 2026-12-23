@@ -22,6 +22,7 @@ import { Button } from "../ui/Button";
 import { parseNativeSlashCommand, permissionModeFromSlash } from "../../lib/slashCommands";
 import { modePourFournisseur } from "./modeApresPlan";
 import type { FollowUpMode } from "../../lib/chatDraftStore";
+import type { GrantId, PermissionGrants } from "../../lib/ws";
 import { sendMotion } from "../../lib/chat/sendMotion";
 import { codexSupportsFastMode } from "../../lib/modelCatalog";
 import { useComposerDictation } from "./useComposerDictation";
@@ -64,6 +65,8 @@ export type ComposerModel = {
   setPermissionMode: Dispatch<string>;
   /** Le mode du chat, appliqué aussi à la réponse en cours. */
   choosePermissionMode: (mode: string) => void;
+  permissionGrants?: PermissionGrants;
+  forgetGrant?: (grant: GrantId) => void;
 };
 
 /** États d'ouverture des menus/popovers + éditeur d'objectif. */

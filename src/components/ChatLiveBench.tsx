@@ -5,7 +5,7 @@
 // gestes d'un lecteur pendant qu'une réponse s'écrit.
 import { useEffect, useState } from "react";
 import ThreadChat from "./ThreadChat";
-import type { AgentEvent } from "../lib/ws";
+import type { AgentEvent, GrantId, PermissionGrants } from "../lib/ws";
 import type { ProviderInfo } from "../lib/providers";
 import type { TranscriptView } from "../lib/settings";
 import { createThreadEventStore } from "../lib/threadEventStore";
@@ -19,6 +19,8 @@ export type FilPilote = {
   recevoir(...events: AgentEvent[]): void;
   /** Démarre (`Date.now()`) ou arrête (`null`) le chrono du tour. */
   enCours(depuis: number | null): void;
+  /** Ce que le chat permet déjà ; le cadenas l'y retire, comme le serveur. */
+  accorder(accords: PermissionGrants): void;
 };
 declare global { interface Window { __fil?: FilPilote } }
 
@@ -28,7 +30,7 @@ const PROVIDERS: ProviderInfo[] = [{
   models: ["claude-opus-5-6"], defaultModel: "claude-opus-5-6", efforts: ["low", "medium", "high"],
   capabilities: {
     resume: true, steering: true, queue: true, goals: false, tools: true,
-    toolOutput: true, permissions: true, permissionModes: ["default", "acceptEdits"],
+    toolOutput: true, permissions: true, permissionModes: ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
   },
 }];
 
@@ -41,11 +43,19 @@ const lissage = createStreamCoalescer(
   (id, event) => appliquer(id, [event]), undefined, undefined, undefined, appliquer,
 );
 
+const sans = (accords: PermissionGrants, retire: GrantId): PermissionGrants => Object.fromEntries(
+  Object.entries(accords).map(([agent, gardes]) => [agent, {
+    rules: gardes?.rules?.filter((regle) => !("rule" in retire && retire.rule === regle)),
+    directories: gardes?.directories?.filter((dossier) => !("directory" in retire && retire.directory === dossier)),
+  }]),
+);
+
 const vueDemandee = () => (/[?&]vue=(\w+)/u.exec(window.location.hash)?.[1] ?? "normal") as TranscriptView;
 
 export function ChatLiveBench() {
   const [fil, setFil] = useState<string | null>(null);
   const [depuis, setDepuis] = useState<number | null>(null);
+  const [accords, setAccords] = useState<PermissionGrants>();
   useEffect(() => {
     if (window.location.hash.includes("-light")) document.documentElement.setAttribute("data-theme", "light");
     let actif: string | null = null;
@@ -66,6 +76,7 @@ export function ChatLiveBench() {
         }
       },
       enCours: setDepuis,
+      accorder: setAccords,
     };
     return () => { delete window.__fil; document.documentElement.removeAttribute("data-theme"); };
   }, []);
@@ -78,6 +89,8 @@ export function ChatLiveBench() {
         threadId={fil}
         threadTitle="Fil piloté"
         threadProvider="claude"
+        permissionGrants={accords}
+        onForgetGrant={(accord) => setAccords((prev) => prev && sans(prev, accord))}
         workingSince={depuis}
         commands={[]} files={[]} recentFiles={[]} zoteroItems={[]}
         injectText={null} onInjected={noop}

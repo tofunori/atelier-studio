@@ -28,6 +28,7 @@ import {
   AgentEvent,
   Command,
 } from "./lib/ws";
+import { wsSend } from "./lib/wsBus";
 import { failureText, isStoppedTerminal, isTurnEnd, needsLogin, type TurnEnd } from "./lib/chat/turnEnd";
 import { materializeHarnessHistory, mergeHarnessHistory, replaceHarnessHistory, reduceHarnessEvent, reduceHarnessEvents, reconcileWorkingSince, thinkingProgressIsStale } from "./lib/harnessEvents";
 import { rebuildReplayQuotePastes } from "./lib/replayQuotes";
@@ -4999,6 +5000,10 @@ export default function App() {
           threadProvider={activeThreadEntry?.provider ?? ""}
           chosenMode={activeThreadEntry?.lastTurn?.permissionMode}
           chosenModeAt={activeThreadEntry?.permissionModeAt}
+          permissionGrants={activeThreadEntry?.permissionGrants}
+          onForgetGrant={(grant) => {
+            if (!wsSend({ type: "forgetPermission", threadId: activeId, ...grant })) refuseOffline();
+          }}
           kbSourceIds={activeId ? (activeThreadEntry?.kbSourceIds ?? []) : pendingKb.kbSourceIds}
           kbFullContent={activeId ? (activeThreadEntry?.kbFullContent ?? []) : pendingKb.kbFullContent}
           // Le picker peut recevoir `kb-source-added` après un changement de

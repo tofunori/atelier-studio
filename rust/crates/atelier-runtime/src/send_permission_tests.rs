@@ -407,6 +407,31 @@ async fn un_clic_laisse_les_outils_d_atelier_lire_et_afficher() {
     assert_eq!(banc.la_carte().await.1, "Outil d'Atelier");
 }
 
+/// L'iPhone n'a qu'un « Autoriser », sans portée écrite. Sur la carte d'une
+/// lecture, dont le premier choix vaut pour tout le chat, il ne vaut qu'une fois.
+#[tokio::test]
+async fn un_accord_sans_portee_ne_vaut_qu_une_fois() {
+    let lis = |chez: fn(&str, Value) -> (&'static str, Value)| {
+        ["a.docx", "b.docx"].map(|path| chez("atelier_docx", json!({"action":"read", "path":path}))).to_vec()
+    };
+    for (agent, demandes) in [("claude", lis(chez_claude)), ("codex", lis(chez_codex))] {
+        let (banc, _, verdicts) = banc_qui_demande(agent, demandes);
+        banc.envoie("lis", "m1").await;
+        for rang in 1..=2 {
+            let (carte, _) = banc.la_carte().await;
+            assert_eq!(banc.cartes(), rang, "{agent}");
+            let montree = banc.evenements("interaction").into_iter().find(|vue| vue["requestId"] == carte.as_str()).unwrap();
+            assert_eq!(montree["choices"][0]["optionId"], "atelier_always", "{agent}");
+            banc.demande(json!({"type":"interactionResponse", "threadId":"fil", "requestId":carte,
+                "response":{"allow":true, "scope":"once"}})).await;
+            banc.attends("la carte refermée", |b| b.ouvertes().iter().all(|(ouverte, _)| *ouverte != carte)).await;
+        }
+        banc.au_repos().await;
+        assert_eq!(*verdicts.lock().unwrap(), vec![json!({"allow":true, "scope":"once"}); 2], "{agent}");
+        assert_eq!(banc.accords_gardes().await, Value::Null, "{agent}");
+    }
+}
+
 /// Accepter les modifications depuis la carte d'un document Word passe le chat
 /// en « Éditions auto » : les retouches suivantes n'attendent plus.
 #[tokio::test]

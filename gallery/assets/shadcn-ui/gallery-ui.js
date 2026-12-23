@@ -12204,6 +12204,7 @@ const KA = "atelier-studio.settings", QA = {
   "interaction.feedback-open": "Dire quoi faire à la place…",
   "interaction.feedback-hint": "Entrée refuse avec cette consigne · Échap annule",
   "interaction.allow": "Autoriser",
+  "interaction.allow-chat": "Autoriser dans ce chat",
   "interaction.more-allow": "Autres autorisations",
   "interaction.show-all": "Afficher en entier",
   "interaction.run": "Exécuter",
@@ -14507,6 +14508,7 @@ const KA = "atelier-studio.settings", QA = {
   "interaction.feedback-open": "Say what to do instead…",
   "interaction.feedback-hint": "Enter denies with this instruction · Esc cancels",
   "interaction.allow": "Allow",
+  "interaction.allow-chat": "Allow in this chat",
   "interaction.more-allow": "More allow options",
   "interaction.show-all": "Show in full",
   "interaction.run": "Run",
@@ -29835,7 +29837,8 @@ function ip({
   alignItemWithTrigger: p,
   sideOffset: h = 4,
   alignOffset: g,
-  ...f
+  footer: f,
+  ...y
 }) {
   return /* @__PURE__ */ b.jsx(Pj, { container: s, children: /* @__PURE__ */ b.jsx(
     qj,
@@ -29846,7 +29849,7 @@ function ip({
       sideOffset: h,
       alignOffset: g,
       className: Ke("tw:z-[var(--z-popover)]", r),
-      children: /* @__PURE__ */ b.jsx(
+      children: /* @__PURE__ */ b.jsxs(
         Fj,
         {
           "data-slot": "select-content",
@@ -29854,8 +29857,11 @@ function ip({
             "tw:min-w-(--anchor-width) tw:max-h-(--available-height) tw:origin-(--transform-origin) tw:overflow-x-hidden tw:overflow-y-auto tw:rounded-[var(--radius-surface)] tw:bg-popover tw:p-1.5 tw:text-[length:var(--fs-body-s)] tw:text-popover-foreground tw:shadow-[var(--elevation-overlay)] tw:outline-none",
             n
           ),
-          ...f,
-          children: /* @__PURE__ */ b.jsx(Yj, { className: "tw:flex tw:flex-col tw:gap-0.5", children: a })
+          ...y,
+          children: [
+            /* @__PURE__ */ b.jsx(Yj, { className: "tw:flex tw:flex-col tw:gap-0.5", children: a }),
+            f
+          ]
         }
       )
     }

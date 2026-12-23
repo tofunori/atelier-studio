@@ -39,6 +39,17 @@ describe("plainAllowed", () => {
     expect(plainAllowed(appr("a", "refusé", { choices: undefined }))).toBe(false);
   });
 
+  it("répondue depuis l'iPhone, une carte à choix ne vaut aussi qu'une fois", () => {
+    expect(plainAllowed(appr("a", "autorisé une fois"))).toBe(true);
+    expect(plainAllowed(appr("a", "refusé"))).toBe(false);
+  });
+
+  it("« Autoriser dans ce chat » garde sa ligne ; « Cette fois seulement » n'en laisse pas", () => {
+    const choices = [{ optionId: "atelier_always", label: "Oui, et laisser les outils d'Atelier lire et afficher", kind: "allow_always" }, CHOICES[0]];
+    expect(plainAllowed(appr("a", choices[0].label, { choices }))).toBe(false);
+    expect(plainAllowed(appr("a", "Autoriser", { choices }))).toBe(true);
+  });
+
   it("un plan validé, un aperçu de modification, la demande d'un autre fil ou d'un sous-agent gardent leur ligne", () => {
     expect(plainAllowed(appr("a", "Autoriser", { markdown: "# Plan" }))).toBe(false);
     expect(plainAllowed(appr("a", "Autoriser", { preview: { path: "a.tex", oldText: "a", newText: "b" } }))).toBe(false);

@@ -830,7 +830,7 @@ fn la_carte_dit_ce_qui_l_aurait_evitee() {
 fn la_carte_d_un_outil_mcp_dit_ce_qu_il_va_faire() {
     let carte = |nom: &str, args: Value| {
         let spec = interaction_spec(&perm(json!({"name":nom, "kind":"other", "args":args})));
-        let toujours = &spec["choices"][1];
+        let toujours = spec["choices"].as_array().unwrap().iter().find(|c| c["kind"] == "allow_always").unwrap();
         [&spec["title"], &spec["detail"], &toujours["optionId"], &toujours["grants"], &spec["freeIn"]].map(Value::clone)
     };
     assert_eq!(carte("mcp_zotero_search", json!({"query":"albédo"})), [
@@ -845,6 +845,12 @@ fn la_carte_d_un_outil_mcp_dit_ce_qu_il_va_faire() {
         json!("Modification d'un document Word"), json!("a.docx\nTableau retiré"),
         json!("atelier_always"), json!({"mode":"acceptEdits"}), json!(["bypassPermissions", "acceptEdits"]),
     ]);
+    // Ce qui lit se permet d'abord pour tout le chat, ce qui retouche une fois.
+    let premier = |action: &str| {
+        let outil = json!({"name":"mcp_atelier-sessions_atelier_docx", "kind":"other", "args":{"action":action, "path":"a.docx"}});
+        interaction_spec(&perm(outil))["choices"][0]["kind"].clone()
+    };
+    assert_eq!((premier("read"), premier("edit")), (json!("allow_always"), json!("allow_once")));
 }
 
 #[test]

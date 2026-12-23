@@ -8,6 +8,22 @@ use serde_json::{json, Value};
 /// Texte montré sur une carte : du code se lit en entier avant de s'accorder.
 pub(crate) const DETAIL_MAX: usize = 16 * 1024;
 const REASON_MAX: usize = 300;
+/// Portée d'un choix, dite de la même façon chez tous les agents.
+pub(crate) const UNE_FOIS: &str = "Cette fois seulement";
+pub(crate) const EDITIONS_AUTO: &str = "Le chat passe en « Éditions auto »";
+
+/// Les choix qui permettent, dans l'ordre de la carte. Lire et afficher se
+/// permet d'un clic pour tout le chat (choix du 2026-12-23) : ce « toujours »
+/// passe devant, et son bouton le dit.
+pub(crate) fn permettre(une_fois: Value, toujours: Option<Value>) -> Vec<Value> {
+    let lire = toujours.as_ref().is_some_and(|choix| choix["grants"]["rules"] == json!([LIRE]));
+    let mut choix = vec![une_fois];
+    choix.extend(toujours);
+    if lire {
+        choix.reverse();
+    }
+    choix
+}
 
 /// L'appel d'un outil MCP, lu chez un agent.
 pub(crate) struct Appel<'a> {
@@ -88,7 +104,7 @@ impl<'a> Appel<'a> {
             )),
             Portee::Modifie => Some(toujours_ici(
                 "Oui, et accepter toutes les modifications",
-                "Le chat passe en « Éditions auto »",
+                EDITIONS_AUTO,
                 json!({"mode": "acceptEdits"}),
             )),
             Portee::Agit => None,

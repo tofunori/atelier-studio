@@ -16,7 +16,25 @@ const TOOLS = new Map([
   ["annotations", "annotations"],
 ]);
 
-const ENGLISH: [RegExp, string | ((...found: string[]) => string)][] = [
+/** Où vaut une règle retenue. */
+const PLACES = new Map([
+  ["dans ce chat", "in this chat"],
+  ["dans ce projet", "in this project"],
+  ["pour tous tes projets", "in all your projects"],
+]);
+const englishWhere = (where: string) => where.split(", ").map((place) => PLACES.get(place) ?? place).join(", ");
+
+type Rewrites = [RegExp, string | ((...found: string[]) => string)][];
+
+/** L'apostrophe du serveur est droite ; celle de l'app, courbe. Rien d'autre ne
+ *  change : un libellé peut citer une commande ou un chemin. */
+const FRENCH: Rewrites = [
+  [/(laisser les outils )d'(Atelier)/, "$1d’$2"],
+  [/(au chat qui )l'(a lancé)/, "$1l’$2"],
+  [/(passe à )l'(exécution)$/, "$1l’$2"],
+];
+
+const ENGLISH: Rewrites = [
   [/^Autoriser$/, "Allow"],
   [/^Refuser et arrêter/, "Deny and stop"],
   [/^Refuser/, "Deny"],
@@ -31,6 +49,17 @@ const ENGLISH: [RegExp, string | ((...found: string[]) => string)][] = [
   [new RegExp(`ne plus demander pour les (${[...TOOLS.keys()].join("|")})$`), (_, tool: string) => `don’t ask again for ${TOOLS.get(tool)}`],
   [/ne plus demander pour /, "don’t ask again for "],
   [/laisser les outils d'Atelier lire et afficher/, "let Atelier’s tools read and display"],
+  [/^Cette fois seulement$/, "This time only"],
+  [/^Règle retenue (.+)$/, (_, where: string) => `Rule kept ${englishWhere(where)}`],
+  [/^Cette commande exacte ne redemande plus dans ce chat$/, "This exact command won’t ask again in this chat"],
+  [/^Dans ce chat : lire, afficher, te proposer, rendre compte au chat qui l'a lancé\. Rien ne change dans tes fichiers$/,
+    "In this chat: read, display, suggest, report to the chat that started it. Nothing changes in your files"],
+  [/^Le chat passe en « Éditions auto »$/, "The chat switches to “Accept edits”"],
+  [/^Claude agit seul, un contrôle arrête le risqué$/, "Claude acts on its own, a check stops risky steps"],
+  [/^Claude exécute le plan sans redemander pour chaque fichier$/, "Claude carries out the plan without asking for each file"],
+  [/^Claude demande avant chaque modification de fichier$/, "Claude asks before every file edit"],
+  [/^Claude modifie et lance des commandes librement$/, "Claude edits and runs commands freely"],
+  [/^Antigravity passe à l'exécution$/, "Antigravity starts carrying it out"],
   [/^Lit ou affiche, sans rien changer$/, "Reads or displays, changes nothing"],
   [/^Te propose, sans rien changer$/, "Suggests, changes nothing"],
   [/^Rend compte au chat qui l'a lancé$/, "Reports to the chat that started it"],
@@ -52,11 +81,18 @@ const ENGLISH: [RegExp, string | ((...found: string[]) => string)][] = [
   [/«\s(.+?)\s»/g, "“$1”"],
 ];
 
-export const approvalWords = (text: string) => (getResolvedLanguage() === "fr"
-  ? text
-  : ENGLISH.reduce((out, [from, to]) => out.replace(from, to as string), text));
+export const approvalWords = (text: string) => (getResolvedLanguage() === "fr" ? FRENCH : ENGLISH)
+  .reduce((out, [from, to]) => out.replace(from, to as string), text);
 
-/** Les droits demandés, un par ligne, et la raison que l'agent y joint. */
+/** Où vaut le choix qu'on vient de garder : « dans ce chat », « dans ce projet ».
+ *  Rien quand le mode du chat change aussi. */
+export function keptWhere(scope = ""): string {
+  const where = /^Règle retenue ([^·]+)$/.exec(scope)?.[1] ?? (scope.startsWith("Dans ce chat : ") ? "dans ce chat" : "");
+  return getResolvedLanguage() === "fr" ? where : englishWhere(where);
+}
+
+/** Les droits demandés, un par ligne, la raison que l'agent y joint, la portée
+ *  d'un choix. */
 export const approvalReasons = (text: string) => text.split(/(\n| · )/).map(approvalWords).join("");
 
 /** Ce qui arrive à un document Word ou à ses notes : le début d'une ligne du détail. */

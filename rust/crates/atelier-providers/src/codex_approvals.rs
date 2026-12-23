@@ -1,7 +1,7 @@
 //! Ce que montre une demande d'accord de Codex.
 
 use crate::codex_parse::script;
-use crate::outil_mcp::{Appel, DETAIL_MAX};
+use crate::outil_mcp::{permettre, Appel, DETAIL_MAX, UNE_FOIS};
 use crate::tool_output::shortened;
 use serde_json::{json, Value};
 
@@ -22,14 +22,15 @@ pub(crate) fn mcp_call<'a>(method: &str, params: &'a Value) -> Option<Appel<'a>>
 
 /// Réponses à l'accord d'un outil MCP. Codex saurait retenir un « toujours »,
 /// mais pas le rendre : c'est Atelier qui le garde.
-fn choices(appel: &Appel) -> Value {
-    json!([
-        {"optionId": ALLOW_ONCE, "label": "Autoriser", "description": "Cette fois seulement", "kind": "allow_once"},
-        appel.toujours().unwrap_or_else(|| appel.toujours_tout()),
-        {"optionId": "deny", "label": "Refuser", "description": "Codex continue sans cet outil", "kind": "reject_once"},
-        {"optionId": "deny_stop", "label": "Refuser et arrêter", "description": "Arrête le tour en cours",
-         "kind": "reject_always", "cancelTurn": true},
-    ])
+fn choices(appel: &Appel) -> Vec<Value> {
+    let once = json!({"optionId": ALLOW_ONCE, "label": "Autoriser", "description": UNE_FOIS, "kind": "allow_once"});
+    let mut choices = permettre(once, Some(appel.toujours().unwrap_or_else(|| appel.toujours_tout())));
+    choices.extend([
+        json!({"optionId": "deny", "label": "Refuser", "description": "Codex continue sans cet outil", "kind": "reject_once"}),
+        json!({"optionId": "deny_stop", "label": "Refuser et arrêter", "description": "Arrête le tour en cours",
+               "kind": "reject_always", "cancelTurn": true}),
+    ]);
+    choices
 }
 
 /// Carte d'une demande, `None` si la méthode n'en est pas une. `changes`, `cwd`
@@ -90,7 +91,7 @@ pub fn approval_spec(method: &str, params: &Value) -> Option<Value> {
     }
     if let Some(appel) = mcp {
         appel.decrire(&mut spec);
-        spec["choices"] = choices(&appel);
+        spec["choices"] = json!(choices(&appel));
         let mut free = appel.libre_en();
         if free.contains(&"acceptEdits") {
             // « Auto » vaut « Éditions auto » chez Codex.
@@ -330,7 +331,7 @@ mod tests {
         let read = approval_spec(method, &elicitation("atelier_docx", json!({"action": "read", "path": "a.docx"}))).unwrap();
         assert_eq!(read["interactionType"], "approval");
         assert_eq!((&read["title"], &read["detail"]), (&json!("Outil d'Atelier"), &json!("Documents Word · a.docx")));
-        assert_eq!(read["choices"][1]["grants"], json!({"rules": [LIRE]}));
+        assert_eq!((&read["choices"][0]["grants"], &read["choices"][1]["optionId"]), (&json!({"rules": [LIRE]}), &json!(ALLOW_ONCE)));
 
         let mut params = elicitation("atelier_python", json!({"action": "run", "code": "print(1)", "purpose": "Essai"}));
         params["subAgent"] = json!(true);
