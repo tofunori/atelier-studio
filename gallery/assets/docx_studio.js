@@ -31,6 +31,11 @@
 
 
 
+
+
+
+
+
   /** Texte d'une zone de texte : paragraphes et leurs passages mis en forme. */
 
 
@@ -38,6 +43,8 @@
 
 
   /** Numéro ou puce, compté par la base comme Word le ferait. */
+
+
 
 
 
@@ -522,9 +529,12 @@
   /** Texte d'un segment avec sa mise en forme (gras, italique…). */
   function styled(s     )       {
     let inner       = document.createTextNode(s.text);
-    const wrap = (tag        ) => { const w = document.createElement(tag); w.appendChild(inner); inner = w; };
+    const wrap = (tag        , cls = "") => { const w = document.createElement(tag); if (cls) w.className = cls; w.appendChild(inner); inner = w; };
     if (s.b) wrap("b");
     if (s.i) wrap("i");
+    // Retirés là où le style du paragraphe les donne.
+    if (s.b === false) wrap("span", "d-nb");
+    if (s.i === false) wrap("span", "d-ni");
     if (s.u) wrap("u");
     if (s.strike) wrap("s");
     if (s.sup) wrap("sup");
@@ -742,6 +752,19 @@
     if (s.font) el.style.fontFamily = `"${s.font}", ${(paperFace ||= getComputedStyle(paper).fontFamily)}`;
     if (s.size) el.style.fontSize = model .page ? `calc(var(--pt) * ${s.size})` : `${s.size}pt`;
   }
+  /** Couleur franche : ni noir, ni gris, ni presque. */
+  const vivid = (hex        ) => {
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    return Math.max(r, g, b) - Math.min(r, g, b) > 48;
+  };
+  /** Couleur que le document donne à un passage. Le noir est l'encre de la page, qui s'éclaircit dans un thème sombre. */
+  function dressInk(el             , s     ) {
+    if (!s.color) return;
+    if (s.color === "auto" || s.color === "000000") { el.classList.add("d-auto"); return; }
+    el.classList.add("d-ink");
+    if (vivid(s.color)) el.classList.add("d-vif");
+    el.style.setProperty("--ink", `#${s.color}`);
+  }
 
   /** Adresse d'une image : elle nomme l'histoire (corps, note, en-tête), pas
    *  le rang du paragraphe, qu'une Entrée décale. L'image reste la même. */
@@ -861,6 +884,7 @@
           if (s.cite) { node.classList.add("cite"); node.dataset.cite = s.cite; }
           if (label === "zotero-bibliographie") node.classList.add("bibl");
           node.appendChild(styled(s));
+          dressInk(node, s);
         } else {
           node.textContent = isNote && s.number ? String(s.number) : s.text || (label === "image" ? "[figure]" : label === "équation" ? "[équation]" : `[${label || "objet"}]`);
         }
@@ -876,15 +900,20 @@
         node = document.createElement("span");
         node.appendChild(styled(s));
         dressFace(node, s);
+        dressInk(node, s);
         if (s.highlight && s.highlight !== "white" && s.highlight !== "black") node.style.backgroundColor = HIGHLIGHT[s.highlight] || `color-mix(in srgb, ${s.highlight} 40%, transparent)`;
       }
       node.dataset.off = String(off);
       node.dataset.len = String(len);
       if (chip) node.dataset.chip = "1";
       if (s.kind === "field") node.dataset.field = s.label || "";
-      if (s.ghost) {
-        node.classList.add("ins", "pending");
-        node.style.setProperty("--rev-color", authorColor(author));
+      if (s.link) node.dataset.link = s.link;
+      if (s.ghost && s.change === undefined) {
+        // Sans suivi, ce qu'on tape a tout de suite l'air du texte autour.
+        if (s.rev) {
+          node.classList.add("ins", "pending");
+          node.style.setProperty("--rev-color", authorColor(author));
+        }
       } else if (s.gdel) {
         node.classList.add("del", "pending");
         node.style.setProperty("--rev-color", authorColor(author));
@@ -920,7 +949,7 @@
     // Le blanc où la ligne se coupe pend dans la marge, avec son trait ou son
     // fond : on le coupe au bord du texte, à un débord d'italique près. Une
     // figure ou une équation plus large que la page garde son débord.
-    if (!shapes.length && segs.some((s) => s.rev || s.ghost || s.gdel || s.u || s.strike || s.highlight || s.comments?.length) && !segs.some((s) => s.media || s.latex !== undefined || s.shape !== undefined)) {
+    if (!shapes.length && segs.some((s) => s.rev || s.gdel || s.u || s.strike || s.highlight || s.comments?.length) && !segs.some((s) => s.media || s.latex !== undefined || s.shape !== undefined)) {
       el.classList.add("d-trim");
       if (p.look?.i || segs.some((s) => s.i)) el.classList.add("d-lean");
     }
@@ -3005,32 +3034,70 @@
   const removedSeg = (g     ) => g.rev === "del" || g.rev === "moveFrom";
   const segLen = (g     ) => (removedSeg(g) ? 0 : cp(g.text));
   const segsText = (segs       ) => segs.filter((g) => !removedSeg(g)).map((g) => g.text).join("");
-  const FMT = ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight"]         ;
+  const FMT = ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight", "color"]         ;
   /** Mise en forme d'un segment, pour la frappe qui le prolonge. */
   function fmtOf(g             )      {
     const o      = { text: "", kind: "text" };
-    if (g) for (const k of FMT) if (g[k]) (o         )[k] = g[k];
+    if (g) for (const k of FMT) if (g[k] !== undefined) (o         )[k] = g[k];
     return o;
   }
-  /** Le segment avec ces propriétés ; faux ou « none » retire. */
-  function dressed(g     , props        )      {
-    const n = { ...g };
-    for (const [k, v] of Object.entries(props || {})) {
-      if (!v || v === "none") delete (n         )[k];
-      else (n         )[k] = v;
+  /** Le segment avec ces propriétés, dites comme la base les dira : gras,
+   *  italique et couleur seulement s'ils diffèrent de ce que donne le
+   *  paragraphe (`look`). Faux ou « none » retire ; `plain` rend l'allure du
+   *  paragraphe, sauf à un lien qui garde la sienne. */
+  function dressed(g     , props        , look       = {})      {
+    const n      = { ...g }, to = n         ;
+    if (!props) return n;
+    if (props.plain) for (const k of FMT) if (!g.link || (k !== "u" && k !== "color")) delete to[k];
+    for (const [k, v] of Object.entries(props)) {
+      const said = k === "b" || k === "i" ? !!look[k] : k === "color" ? look.color || "auto" : false;
+      const want = k === "b" || k === "i" ? !!v : k === "color" ? (v && v !== "auto" ? String(v).toUpperCase() : "auto") : v && v !== "none" ? v : false;
+      if (k === "plain" || want === said) delete to[k];
+      else to[k] = want;
     }
+    if (props.sup) delete to.sub;
+    else if (props.sub) delete to.sup;
     return n;
   }
-  /** Segment de texte dont la frappe en [s, e) prend la mise en forme : celui
-   *  qui contient la position (en limite, celui de gauche), comme la base. */
-  function hostSeg(segs       , s        , e = s)             {
+  /** Segments de texte que touche [s, e) ; en limite, celui de gauche d'abord. */
+  function textAt(segs       , s        , e = s)        {
+    const out        = [];
     let o = 0;
     for (const g of segs) {
       const len = segLen(g);
-      if (len && g.kind === "text" && o <= s && (s === e ? s <= o + len : s < o + len)) return g;
+      if (len && g.kind === "text" && (s === e ? o <= s && s <= o + len : o < e && s < o + len)) out.push(g);
       o += len;
     }
-    return null;
+    return out;
+  }
+  /** Le lien où se passe ce qui va de `s` à `e`. Il ne grandit que par le
+   *  milieu : à ses bords, on écrit à côté, comme dans Word. */
+  function linkAt(segs       , s        , e = s)                                               {
+    let o = 0, l                                               = null;
+    const holds = () => l && l.s <= s && e <= l.e && (s < e || (l.s < s && s < l.e));
+    for (const g of segs) {
+      const len = segLen(g);
+      if (!len) continue;
+      if (g.link && l && l.e === o && l.url === g.link) l.e += len;
+      else if (holds()) return l;
+      else l = g.link ? { url: g.link, s: o, e: o + len } : null;
+      o += len;
+    }
+    return holds() ? l : null;
+  }
+  /** Mise en forme que prend un texte écrit à la place de [s, e) : celle du
+   *  passage voisin, comme la base. À côté d'un lien, jamais la sienne. */
+  function inkAt(p      , s        , e = s)      {
+    const near = textAt(p.segments, s, e), host = near[0];
+    if (!host?.link) return fmtOf(host || p.mark);
+    const held = linkAt(p.segments, s, e);
+    if (held) return { ...fmtOf(host), link: held.url };
+    const free = near.find((g) => !g.link);
+    if (free) return fmtOf(free);
+    const bare = fmtOf(host);
+    delete bare.u;
+    delete bare.color;
+    return bare;
   }
   const liveText = (segs       ) => segs.filter((g) => g.kind === "text" && segLen(g));
   /** `q`, tiré de `p` par un geste, en garde la marque de paragraphe : dite
@@ -3079,11 +3146,18 @@
     const p = m.paragraphs[x.idx];
     if (!p) return m;
     const chs = new Map(m.changes.map((c) => [c.id, c]         ));
-    const own = (g     ) => !!g.ghost || (g.rev === "ins" && g.change !== undefined && chs.get(g.change)?.author === author);
-    const look = dressed(fmtOf(hostSeg(p.segments, x.s, x.e) || p.mark), x.props);
-    const out        = [];
+    const own = (g     ) => g.rev === "ins" && (g.change === undefined ? !!g.ghost : chs.get(g.change)?.author === author);
+    const look = dressed(inkAt(p, x.s, x.e), x.props, p.look);
+    // Le passage contre lequel il se pose, choisi comme par la base : son
+    // propre ajout, puis le texte ordinaire ; jamais dans un lien qu'on quitte.
+    const all = textAt(p.segments, x.s, x.e), near = all.filter((g) => look.link || !g.link);
+    const host = x.s < x.e ? near[near.length - 1] : near.find(own) || near.find((g) => g.rev !== "ins") || near[0];
+    const spot = host || all.filter((g) => g.link === all[0].link).pop();
+    // Sans suivi, il s'écrit tel quel ; dans un ajout suivi, il en est.
+    const made               = x.tracked ? { rev: "ins" } : host?.rev === "ins" ? { rev: "ins", change: host.change } : {};
+    const out        = [], typed      = { ...look, ...made, text: x.w, ghost: true };
     let placed = !x.w;
-    const put = () => { placed = true; out.push({ ...look, text: x.w, ghost: true, rev: "ins" }); };
+    const put = () => { placed = true; out.push(typed); };
     let off = 0;
     for (const g of p.segments) {
       const len = segLen(g);
@@ -3095,11 +3169,12 @@
       if (b > a && x.tracked && !own(g)) out.push({ ...g, text: chars.slice(a, b).join(""), rev: "del", gdel: true, ghost: undefined });
       // La frappe se pose après le passage effacé (la base écrit la
       // suppression puis l'ajout).
-      if (!placed && g.kind === "text" && off <= x.e && x.e <= off + len) put();
+      if (!placed && (spot ? g === spot : off <= x.e && x.e <= off + len)) put();
       if (b < len) out.push(b === 0 ? g : { ...g, text: chars.slice(b).join("") });
       off += len;
     }
-    if (!placed) put();
+    // Rien où s'accrocher : devant ce qui est barré, comme la base.
+    if (!placed) out.unshift(typed);
     const paragraphs = m.paragraphs.slice();
     paragraphs[x.idx] = keepMark(p, { ...p, segments: out, text: segsText(out) });
     return { ...m, paragraphs };
@@ -3163,7 +3238,7 @@
       const [A, rest] = cutSegs(p.segments, r.s);
       const [B, C] = cutSegs(rest, r.e - r.s);
       const mid = B.map((g) => {
-        return removedSeg(g) || g.kind !== "text" ? g : dressed(g, x.props);
+        return removedSeg(g) || g.kind !== "text" ? g : dressed(g, x.props, p.look);
       });
       const segments = A.concat(mid, C);
       paragraphs[r.idx] = keepMark(p, { ...p, segments, text: segsText(segments) });
@@ -3492,19 +3567,21 @@
   let wish                                   = null;
   const wishAt = (at     ) => (wish && wish.at.idx === at.idx && wish.at.off === at.off ? wish.props : undefined);
   /** Mise en forme que prend le texte tapé à la position `at`. */
-  const typedFmt = (at     )      => dressed(fmtOf(hostSeg(virtualSegments(at.idx), at.off) || model .paragraphs[at.idx].mark), wishAt(at));
+  const typedFmt = (at     )      => {
+    const p = model .paragraphs[at.idx];
+    return dressed(inkAt(p, at.off), wishAt(at), p.look);
+  };
   /** Ce qu'on tape en `at` ressemblera à `want`. */
   function writeLike(at     , want     ) {
     wish = null;
-    const base = typedFmt(at)         ;
+    const look = model .paragraphs[at.idx].look;
+    const base = faceOf(typedFmt(at), look), to = faceOf(want, look);
     const props        = {};
     for (const k of FMT) {
-      const v = (want         )[k];
-      if ((v || null) === (base[k] || null)) continue;
+      const v = to[k];
+      if (v === base[k]) continue;
       // « Sans police » ou « sans taille » ne s'écrit pas : le style décide.
-      if (v) props[k] = v;
-      else if (k === "highlight") props[k] = "none";
-      else if (k !== "font" && k !== "size") props[k] = false;
+      if (v || (k !== "font" && k !== "size")) props[k] = v;
     }
     if (Object.keys(props).length) wish = { at, props };
   }
@@ -4144,18 +4221,47 @@
   }
 
   // ------------------------------------------------------ mise en forme
-  /** Mise en forme au curseur (celle que prendra la frappe), ou celle du
-   *  début de la sélection. */
-  function currentSeg()             {
+  /** Ce qu'on voit d'un passage, ce que donne son paragraphe compris. Dans une
+   *  sélection, `null` : elle y change. */
+
+
+
+
+  const faceOf = (g     , look       = {})       => ({
+    b: !!(g.b ?? look.b), i: !!(g.i ?? look.i), u: !!g.u, strike: !!g.strike, sup: !!g.sup, sub: !!g.sub,
+    font: g.font || look.font, size: g.size || look.size, highlight: g.highlight || "none", color: g.color || look.color || "auto",
+  });
+  /** Ce que deux passages ont en commun : faux ou `null` là où ils diffèrent. */
+  function shared(a             , b             )              {
+    if (!a || !b) return a || b;
+    let out = a;
+    for (const k of FMT) if (out[k] !== b[k]) {
+      if (out === a) out = { ...a };
+      (out         )[k] = typeof a[k] === "boolean" ? false : null;
+    }
+    return out;
+  }
+  /** Ce que tout le texte d'un paragraphe a en commun, retenu tant que le
+   *  paragraphe ne change pas : on le relit à chaque pas d'une sélection. */
+  const faces = new WeakMap                   ();
+  function faceIn(p      , s        , e        )              {
+    const whole = !s && e === Infinity;
+    let out                          = whole ? faces.get(p) : undefined;
+    if (out !== undefined) return out;
+    out = null;
+    for (const g of s < e ? textAt(p.segments, s, e) : []) out = shared(out, faceOf(g, p.look));
+    if (whole) faces.set(p, out);
+    return out;
+  }
+  /** Mise en forme au curseur (celle que prendra la frappe), ou ce que toute la
+   *  sélection a en commun : ⌘B sur un passage à moitié gras le met en gras. */
+  function currentFace()              {
     const sel = readSel();
     if (!sel || !model || !model.paragraphs[sel.b.idx]) return null;
-    if (collapsed(sel)) return typedFmt(sel.a);
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const s = k === sel.a.idx ? sel.a.off : 0;
-      const g = hostSeg(virtualSegments(k), s, s + 1);
-      if (g) return g;
-    }
-    return null;
+    const P = model.paragraphs;
+    let out              = null;
+    if (!collapsed(sel)) for (let k = sel.a.idx; k <= sel.b.idx; k++) out = shared(out, faceIn(P[k], k === sel.a.idx ? sel.a.off : 0, k === sel.b.idx ? sel.b.off : Infinity));
+    return out || faceOf(typedFmt(sel.b), P[sel.b.idx].look);
   }
 
   function runRanges(sel     )       {
@@ -4178,7 +4284,7 @@
       const { idx, off } = sel.a;
       const [s, e] = wordBounds(virtualText(idx), off);
       if (s === off || off === e) {
-        writeLike(sel.a, dressed(typedFmt(sel.a), props));
+        writeLike(sel.a, dressed(typedFmt(sel.a), props, model.paragraphs[idx].look));
         syncToolbar();
         return;
       }
@@ -4209,11 +4315,7 @@
   }
 
   function toggleRun(key        ) {
-    const on = !!(currentSeg()                )?.[key];
-    const props        = { [key]: !on };
-    if (key === "sup" && !on) props.sub = false;
-    if (key === "sub" && !on) props.sup = false;
-    applyRun(props);
+    applyRun({ [key]: !(currentFace()                )?.[key] });
   }
 
   function applyPara(props                         ) {
@@ -4455,7 +4557,7 @@
   }
   $("ddStyle").addEventListener("click", (e) => styleMenu(e.currentTarget               ));
   function fontMenu(trigger             ) {
-    const cur = currentSeg()?.font || currentPara()?.look?.font;
+    const cur = currentFace()?.font;
     const used = new Set        (FONTS);
     model?.paragraphs.forEach((p) => p.segments.forEach((s) => { if (s.font) used.add(s.font); }));
     showMenu(trigger, Array.from(used).sort().map((f) => ({
@@ -4464,7 +4566,7 @@
   }
   $("ddFont").addEventListener("click", (e) => fontMenu(e.currentTarget               ));
   function sizeMenu(trigger             ) {
-    const cur = currentSeg()?.size || currentPara()?.look?.size;
+    const cur = currentFace()?.size;
     showMenu(trigger, SIZES.map((n) => ({ label: String(n).replace(".", ","), on: n === cur, run: () => applyRun({ size: n }) })));
   }
   $("ddSize").addEventListener("click", (e) => sizeMenu(e.currentTarget               ));
@@ -4483,11 +4585,11 @@
   }
   $("btnAlign").addEventListener("click", (e) => paraMenu(e.currentTarget               ));
   function moreMenu(trigger             ) {
-    const seg = currentSeg()                                  ;
+    const seg = currentFace()                                  ;
     showMenu(trigger, [
       ...[["strike", "Barré"], ["sup", "Exposant"], ["sub", "Indice"]].map(([k, label]) => ({ label, on: !!(seg && seg[k]), run: () => toggleRun(k) })),
       { label: "", sep: true },
-      { label: "Effacer la mise en forme", run: () => applyRun({ b: false, i: false, u: false, strike: false, sup: false, sub: false }) },
+      { label: "Effacer la mise en forme", run: () => applyRun({ plain: true }) },
     ]);
   }
   $("btnMore").addEventListener("click", (e) => moreMenu(e.currentTarget               ));
@@ -4706,7 +4808,7 @@
   function overflowMenu(trigger             ) {
     const b = document.body.classList;
     const w1 = b.contains("w1"), w2 = b.contains("w2"), w3 = b.contains("w3");
-    const seg = currentSeg()                                  ;
+    const seg = currentFace()                                  ;
     const items         = [];
     if (w3) items.push({ label: "Style du paragraphe…", run: () => styleMenu(trigger) });
     if (w1) items.push({ label: "Police…", run: () => fontMenu(trigger) }, { label: "Taille…", run: () => sizeMenu(trigger) });
@@ -4769,13 +4871,13 @@
     if (!model) return;
     const sel = readSel();
     const p = sel ? model.paragraphs[sel.a.idx] : null;
-    const seg = currentSeg();
+    const seg = currentFace();
     const style = model.styles.find((s) => s.id === (p?.style || "Normal"));
     // Police et taille du passage, sinon celles que le style donne au paragraphe.
     const label = (id        , name        , v        ) => { ($(id).firstElementChild               ).textContent = v; $(id).setAttribute("aria-label", `${name} : ${v}`); };
-    const size = seg?.size || p?.look?.size;
+    const size = seg?.size;
     label("ddStyle", "Style", styleLabel(style ? style.name : (p?.style || "Normal")));
-    label("ddFont", "Police", seg?.font || p?.look?.font || "Police du style");
+    label("ddFont", "Police", seg?.font === null ? "–" : seg?.font || "Police du style");
     label("ddSize", "Taille", size ? String(size).replace(".", ",") : "–");
     fmtbar.querySelectorAll             ("[data-run]").forEach((b) => {
       const on = !!(seg && (seg                           )[b.dataset.run ]);
@@ -7813,7 +7915,7 @@
       if (!sel || collapsed(sel)) return;
       const word = WORD_COLOR[name] || "yellow";
       // Même teinte déjà posée : on la retire, comme le surligneur de Word.
-      applyRun({ highlight: currentSeg()?.highlight === word ? "none" : word });
+      applyRun({ highlight: currentFace()?.highlight === word ? "none" : word });
     },
     highlightColor: "amber",
     onMark: () => toggleRun("u"),

@@ -215,17 +215,12 @@ impl Ground {
     /// Un style de caractère qui dit ce qu'est le passage (un appel de note,
     /// un lien), pas seulement son allure.
     fn says_what(&self, kids: &[Child]) -> bool {
-        self.says_link(kids) || self.style_name(kids).is_some_and(|n| n.ends_with(" reference"))
+        let styles = self.sheet.styles();
+        val(kids, "rStyle").is_some_and(|id| styles.is_link(&id) || styles.name_of(&id).is_some_and(|n| n.ends_with(" reference")))
     }
 
-    /// Le style des liens, sous l'un de ses noms (« Hyperlink », « Followed
-    /// Hyperlink », « Internet Link » dans LibreOffice).
     fn says_link(&self, kids: &[Child]) -> bool {
-        self.style_name(kids).is_some_and(|n| n.contains("hyperlink") || n.contains("internet link"))
-    }
-
-    fn style_name(&self, kids: &[Child]) -> Option<String> {
-        val(kids, "rStyle").and_then(|id| self.sheet.styles().name_of(&id).map(str::to_string))
+        val(kids, "rStyle").is_some_and(|id| self.sheet.styles().is_link(&id))
     }
 }
 

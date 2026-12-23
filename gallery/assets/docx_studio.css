@@ -192,6 +192,16 @@ body.blanche #sheets .sheet{background:var(--doc-paper);color:var(--doc-ink)}
 #paper.pg .d-gap{display:inline-block;width:100%;vertical-align:top;pointer-events:none;user-select:none;-webkit-user-select:none}
 #paper.pg div.d-gap{display:block}
 body.blanche #paper .d-p.ink{color:var(--ink)}
+/* Un passage, retouché à même le texte ou par son style de caractère. */
+.d-nb{font-weight:normal}
+.d-ni{font-style:normal}
+#paper .d-ink{color:color-mix(in srgb,var(--ink) var(--ink-part,62%),var(--text-primary))}
+#paper .d-auto{color:var(--text-primary)}
+body.blanche #paper{--ink-part:100%}
+/* En Révision, qui a écrit se lit d'abord : un noir ou un gris ajouté prend la
+   teinte de son auteur, une couleur franche se voit. Barré, toujours la teinte. */
+body.v-revue #paper .ins:is(.d-ink:not(.d-vif),.d-auto){color:var(--rev-color)}
+body.v-revue #paper .del:is(.d-ink,.d-auto){color:color-mix(in srgb,var(--rev-color) 58%,var(--paper-bg))}
 #lnums{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;user-select:none;-webkit-user-select:none;color:var(--text-muted);font-family:"Times New Roman",serif}
 body.blanche #lnums{color:var(--doc-ink)}
 #lnums span{position:absolute;line-height:1.15;white-space:nowrap;transform:translateX(-100%);font-variant-numeric:tabular-nums}

@@ -280,6 +280,33 @@ fn un_signet_du_document() {
     assert_eq!(put(&mut d, 0, 9, "#_Ref8", None).unwrap_err(), "aucun signet « _Ref8 » dans le document");
 }
 
+/// Word donne aux lignes d'une table des matières le style des liens, et ne
+/// le montre pas : bleues et soulignées, elles jureraient dans la page.
+#[test]
+fn une_table_des_matieres_n_a_pas_l_allure_des_liens() {
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let code = |text: &str| format!("<w:r><w:instrText xml:space=\"preserve\">{text}</w:instrText></w:r>");
+    let line = |text: &str, page: &str| {
+        let r = |t: &str| format!("<w:r><w:rPr><w:rStyle w:val=\"Lienhypertexte\"/><w:noProof/></w:rPr>{t}</w:r>");
+        let field = |kind: &str| r(&format!("<w:fldChar w:fldCharType=\"{kind}\"/>"));
+        let pageref = format!("{}{}{}{}{}", field("begin"), r("<w:instrText> PAGEREF _Toc1 \\h </w:instrText>"), field("separate"), r(&format!("<w:t>{page}</w:t>")), field("end"));
+        format!("<w:hyperlink w:anchor=\"_Toc1\">{}{}{pageref}</w:hyperlink>", r(&format!("<w:t>{text}</w:t>")), r("<w:tab/>"))
+    };
+    let mut d = doc(&[
+        &format!("{}{}{}{}", mark("begin"), code(" TOC \\o \"1-3\" \\h "), mark("separate"), line("Introduction", "3")),
+        &line("Méthodes", "7"),
+        &mark("end"),
+        &format!("{}{}{}<w:r><w:rPr><w:rStyle w:val=\"Lienhypertexte\"/></w:rPr><w:t>un vrai lien</w:t></w:r>{}", mark("begin"), code(" HYPERLINK \"https://exemple.ca\" "), mark("separate"), mark("end")),
+    ]);
+    let m = d.model().unwrap();
+    let looks = |i: usize| m.paragraphs[i].segments.iter().filter(|s| !s.text.is_empty()).map(|s| (s.label.clone(), s.u, s.color.clone())).collect::<Vec<_>>();
+    for (i, text) in [(0, "Introduction"), (1, "Méthodes")] {
+        assert!(m.paragraphs[i].text.starts_with(text));
+        assert!(looks(i).iter().all(|(kind, u, color)| kind.as_deref() == Some("toc") && !u && color.is_none()), "{:?}", looks(i));
+    }
+    assert_eq!(looks(3), [(Some("hyperlink".to_string()), true, Some("0563C1".to_string()))]);
+}
+
 #[test]
 fn l_agent_lit_et_pose_un_lien() {
     let mut d = doc(&[&format!("{}{}{}", run("Voir "), link("rIdA", "ici"), run(" et exemple.ca, puis ici.")), &format!("<w:hyperlink w:anchor=\"_Ref7\">{}</w:hyperlink>", run("figure 2"))]);

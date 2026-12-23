@@ -342,6 +342,12 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         Kind::Field(k) => ("field", Some(k.clone())),
         Kind::Object(k) => ("object", Some(k.clone())),
     };
+    let mut fmt = p.fmt.clone();
+    // Une table des matières et un renvoi se lisent comme le texte autour :
+    // Word y tait l'allure du style des liens.
+    if matches!(&p.kind, Kind::Field(k) if k != "hyperlink") && fmt.style.as_deref().is_some_and(|id| styles.is_link(id)) {
+        fmt.style = None;
+    }
     Segment {
         text: p.text.clone(),
         kind,
@@ -362,7 +368,7 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         chart: p.media.as_ref().is_some_and(|m| m.chart),
         latex: p.math.clone(),
         display: p.math_display,
-        ..plain_seg(p.fmt.clone(), look, styles)
+        ..plain_seg(fmt, look, styles)
     }
 }
 

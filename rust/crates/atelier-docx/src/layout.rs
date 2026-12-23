@@ -423,6 +423,12 @@ impl Styles {
         self.by_id.get(style).map(|s| s.name.as_str())
     }
 
+    /// Le style des liens, sous l'un de ses noms (« Hyperlink », « Followed
+    /// Hyperlink », « Internet Link » dans LibreOffice).
+    pub(crate) fn is_link(&self, style: &str) -> bool {
+        self.name_of(style).is_some_and(|n| n.contains("hyperlink") || n.contains("internet link"))
+    }
+
     /// Style de paragraphe qui porte ce nom interne.
     pub(crate) fn named(&self, name: &str) -> Option<&str> {
         self.by_id.iter().find(|(_, s)| s.name == name).map(|(id, _)| id.as_str())
