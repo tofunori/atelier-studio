@@ -398,6 +398,11 @@ test("les versions plus anciennes viennent à la demande", async (t) => {
   await settle();
   b.asked();
   assert.equal(b.words(b.$(".ver-end")), "12 versions plus anciennes");
+  const button = b.$('[data-a="more"]');
+  b.panel.saved("d3");
+  await settle();
+  assert.deepEqual(b.asked(), ["liste 200"]);
+  assert.equal(b.$('[data-a="more"]'), button, "le même bouton : refait pendant l'appui, il perdrait le clic");
   b.list.more = 0;
   await b.click(b.$('[data-a="more"]'));
   assert.deepEqual(b.asked(), ["liste 400"]);

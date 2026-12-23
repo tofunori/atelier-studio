@@ -301,6 +301,50 @@ async function annoterFigure(page: import("@playwright/test").Page) {
     (await fig.locator(".nb-figure-sent", { hasText: "2 notes envoyées au chat" }).count()) === 1, 3000));
 }
 
+// Un agent réécrit le fichier pendant qu'une cellule est ouverte : son code
+// arrive dans la cellule, et n'est jamais remplacé sans demander.
+async function campagneAgent(page: Page, nbPath: string) {
+  const read = () => JSON.parse(fs.readFileSync(nbPath, "utf8")).cells[C.after - 1];
+  const inFile = () => [read().source].flat().join("");
+  const agentWrites = (source: string) => {
+    const nb = JSON.parse(fs.readFileSync(nbPath, "utf8"));
+    nb.cells[C.after - 1].source = source;
+    fs.writeFileSync(`${nbPath}.agent`, JSON.stringify(nb, null, 1));
+    fs.renameSync(`${nbPath}.agent`, nbPath);
+  };
+  const save = async () => {
+    await page.keyboard.press("Control+s");
+    return until(async () => (await page.locator('.doc-save[data-state="saved"]').count()) === 1, 5000);
+  };
+  const editor = cell(page, C.after).locator("textarea.nb-code-input");
+  const open = async () => {
+    await place(page, C.after, 200);
+    await cell(page, C.after).locator("pre.nb-well").click();
+    await editor.waitFor({ timeout: 3000 });
+  };
+
+  check("⌘S : enregistré, chaque cellule garde son identité dans le fichier", (await save()) && typeof read().id === "string");
+  await open();
+  agentWrites("print('code de l’agent')");
+  check("agent : son code arrive dans la cellule ouverte", await until(async () => (await editor.inputValue()) === "print('code de l’agent')", 5000));
+  await editor.press("Shift+Enter");
+  check("agent : c'est son code qui s'exécute", await until(async () => (await outputs(page, C.after)).includes("code de l’agent"), 10000));
+
+  await save();
+  await open();
+  await editor.press("End");
+  await page.keyboard.type("  # à moi");
+  agentWrites("print('seconde version')");
+  await page.waitForTimeout(2500); // l'onglet a vu le fichier changer
+  await page.keyboard.press("Control+s");
+  const keepMine = page.getByRole("button", { name: "Garder ma version" });
+  check("agent : Atelier demande quelle version garder, la sienne reste dans le fichier",
+    (await until(async () => (await keepMine.count()) === 1, 5000)) && inFile() === "print('seconde version')", inFile());
+  await keepMine.click();
+  check("« Garder ma version » : le texte tapé est enregistré",
+    await until(async () => inFile() === "print('code de l’agent')  # à moi", 5000), inFile());
+}
+
 async function campagneSecours(browser: import("@playwright/test").Browser, vitePort: number, port: number, work: string, errors: string[]) {
   const project = path.join(work, "projet-secours");
   fs.mkdirSync(project, { recursive: true });
@@ -500,7 +544,10 @@ async function main() {
 
     await page.screenshot({ path: path.join(work, "fin.png") });
 
-    // 10 bis. Surlignage et note dans une cellule (store partagé).
+    // 10 bis. Un agent écrit le fichier du cahier ouvert.
+    await campagneAgent(page, nbPath);
+
+    // 10 ter. Surlignage et note dans une cellule (store partagé).
     await campagneAnnotations(browser, `http://localhost:${vitePort}/tests/notebook-e2e/harness.html?${q}`, project, errors);
 
     // 11. Noyau de secours (.venv sans ipykernel ni IPython, comme chez

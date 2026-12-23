@@ -74,6 +74,19 @@ pas ».
 
 ## Protocole
 
+Dans un worktree neuf, ou quand un `package-lock.json` a changé, installer
+d'abord les dépendances. Il y en a dans cinq dossiers : sans celles de `gallery`,
+`gallery/notes-src` ou `gallery/whiteboard-src`, `scripts/stage-gallery.sh`
+arrête le build ; celles de `packages/atelier-protocol` servent aux contrôles du
+protocole.
+
+```bash
+npm ci
+for dir in gallery gallery/notes-src gallery/whiteboard-src packages/atelier-protocol; do
+  npm --prefix "$dir" ci
+done
+```
+
 ### 1. Contrôles, avant d'arrêter quoi que ce soit
 
 Lancés d'abord pour ne pas couper l'app de Thierry à cause d'une erreur de

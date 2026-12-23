@@ -77,6 +77,15 @@ describe("la révision", () => {
     expect(jobs()[0].phase).toBe("writing");
   });
 
+  it("montre l'original dans un cadre fermé : il ne peut ni ouvrir de fenêtre ni changer de page l'app", async () => {
+    readyJob();
+    vi.mocked(requestRagdoc).mockResolvedValue(review);
+    renderUi(<RagdocWorkspace {...props} />);
+    openReview();
+    const original = await screen.findByTitle("PDF original");
+    expect(original).toHaveAttribute("sandbox", "allow-scripts allow-same-origin");
+  });
+
   it("keeps a missing-PDF extraction readable but blocks approval", async () => {
     readyJob();
     vi.mocked(requestRagdoc).mockResolvedValue({ ...review, pdfAvailable: false });
