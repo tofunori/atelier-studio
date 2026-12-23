@@ -5,8 +5,8 @@
 //! texte neuf suit. Ce que rien ne montre s'écrit à la façon courante, et ce
 //! qui ne s'écrit pas à coup sûr est signalé ([`Voice::write`]).
 
-use super::formula::{canonical, formula_source};
-use super::signs::{Look, Says, Script, Sign, looks};
+use super::formula::{canonical, formula_at};
+use super::signs::{Look, Said, Says, Script, Sign, looks};
 use super::works::{Entry, cited, entries};
 use crate::feedback::bib::Reference;
 use crate::feedback::latex::{Form, Item, Known, command_name, is_worded, label_in};
@@ -114,7 +114,8 @@ pub(super) struct Doubt {
 }
 
 impl<'a, 'p> Voice<'a, 'p> {
-    pub fn learn(page: &'a Page<'p>, script: &Script) -> Voice<'a, 'p> {
+    /// `titles` : les titres qui ouvrent leur paragraphe.
+    pub fn learn(page: &'a Page<'p>, script: &Script, titles: &[Range<usize>]) -> Voice<'a, 'p> {
         let tex = page.tex;
         let linked = |k: usize| page.units.get(&k).filter(|r| page.atom[r.start] == Some(k));
         let raw = |u: usize| script.raw(page.doc.para_of(u), page.doc.spans[u].clone());
@@ -160,6 +161,17 @@ impl<'a, 'p> Voice<'a, 'p> {
                 _ => {}
             }
         }
+        // Un titre au fil du texte : comme Word les montre déjà, sinon en gras.
+        let mut looks = looks(page);
+        let mut shown = Votes::new();
+        for r in titles.iter().flat_map(|t| t.clone()).filter_map(linked) {
+            let (para, at) = (page.doc.para_of(r.start), page.doc.spans[r.start].clone());
+            shown.add((), script.look(&Said { units: r.clone(), para, at }).flat());
+        }
+        let title = shown.settle().remove(&()).unwrap_or(Look { b: true, ..Look::default() });
+        for k in titles.iter().flat_map(|t| t.clone()) {
+            looks[k] = Look { b: title.b || looks[k].b, i: title.i != looks[k].i, u: title.u || looks[k].u, ..looks[k] };
+        }
         let list = entries(page, script.model);
         let mut citing = Citing::learn(page);
         citing.letters(page.tex, &list);
@@ -167,7 +179,7 @@ impl<'a, 'p> Voice<'a, 'p> {
         numbers.extend(tex.labels.iter().map(|l| (l.name.clone(), l.number.clone())));
         Voice {
             page,
-            looks: looks(page),
+            looks,
             signs: signs.settle(),
             blanks: blanks.settle(),
             whole: whole.settle(),
@@ -181,10 +193,18 @@ impl<'a, 'p> Voice<'a, 'p> {
     }
 
     /// Word garde-t-il cette équation d'un seul tenant ? Un nombre s'écrit
-    /// toujours en clair.
+    /// toujours en clair ; une fraction, une racine, un accent, jamais.
     pub fn is_whole(&self, equation: &Range<usize>) -> bool {
-        let build = build(self.page, equation);
-        build > Build::Number && self.whole.get(&build).copied().unwrap_or(build >= Build::Lowered)
+        match build(self.page, equation) {
+            Build::Number => false,
+            Build::Built => true,
+            build => self.whole.get(&build).copied().unwrap_or(build >= Build::Lowered),
+        }
+    }
+
+    /// Une équation qu'on n'écrit pas signe par signe.
+    pub fn is_built(&self, equation: &Range<usize>) -> bool {
+        build(self.page, equation) == Build::Built
     }
 
     /// Ce que Word met entre un signe et celui qui le précède.
@@ -221,8 +241,7 @@ impl<'a, 'p> Voice<'a, 'p> {
             Says::End => vec![Tok { before: String::new(), text: String::new(), look, latex: None, end: true, atom: k, form: (Kind::Silent, "¶".into()), own: false }],
             Says::Literal(text) => toks(text, look, k),
             Says::Equation => {
-                let (a, z) = (&tex.atoms[sign.atoms.start], &tex.atoms[sign.atoms.end - 1]);
-                let latex = formula_source(&tex.files[a.file].text[a.start..z.end]);
+                let latex = formula_at(tex, &sign.atoms);
                 if let Err(why) = math::check_latex(&latex) {
                     doubts.push(Doubt { kind: "math", text: format!("{latex} ({why})"), atom: k });
                     toks(&bare(&latex), look, k)

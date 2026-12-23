@@ -2,12 +2,15 @@
 //! qu'il restera à y faire à la main.
 
 use super::aside::{dates, dropped, names, notes};
-use super::blocks::{Block, What, blocks};
+use super::blocks::{Block, What, blocks, run_in};
+use super::contents::{Line, bare, contents, reworded};
 use super::diff::{Change, Differ, Lead};
-use super::formula::{canonical, formula_source};
-use super::pairs::{Pair, Role, pairs, roles};
+use super::formula::{canonical, formula_at};
+use super::numbers::{Numbers, numeral};
+use super::pairs::{Pair, Pairs, Role, pairs, roles};
 use super::seeds::Seed;
 use super::signs::{Said, Script, label};
+use super::typed::{ended, typed, typed_alone};
 use super::voice::{Voice, is_numbered};
 use super::works::{Works, works};
 use crate::feedback::locate::Finder;
@@ -20,7 +23,7 @@ use crate::model::DocModel;
 use crate::paste::RunIn;
 use crate::{Result, err};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -63,6 +66,9 @@ pub(super) struct Plan {
     pub equations: Vec<(usize, String)>,
     pub changes: Vec<Change>,
     pub leads: Vec<Lead>,
+    /// Dans une ligne du sommaire, des caractères et ce qui les remplace : le
+    /// lien qu'elle est les entoure, on n'en sort pas.
+    pub lines: Vec<(usize, Range<usize>, String)>,
     pub left: Vec<Left>,
     /// Les auteurs et les notes, que rien ici ne récrit.
     pub aside: Vec<Left>,
@@ -76,6 +82,7 @@ struct Planner<'a, 'p> {
     blocks: &'a [Block],
     roles: &'a [Role],
     pairs: &'a [Pair],
+    numbers: &'a Numbers,
     /// Notes que le .tex ne dit plus.
     dropped: Vec<&'a str>,
     differ: Differ<'a, 'p>,
@@ -92,13 +99,17 @@ pub(super) fn plan(model: &DocModel, tex: &TexText, today: &str) -> Result<Plan>
     if is_numbered(&page) {
         return err("ce Word numérote ses citations : pour l'instant, seules celles qui nomment l'auteur et l'année se renvoient");
     }
-    let blocks = blocks(&page);
-    let roles = roles(model, &page, &blocks);
+    let mut blocks = blocks(&page);
+    let titles = run_in(&page, &mut blocks);
+    let mut roles = roles(model, &page, &blocks);
+    let lines = contents(model, &page, &blocks, &roles);
+    lines.iter().for_each(|l| roles[l.para] = Role::Made);
     let found = pairs(model, &page, &blocks, &roles);
-    let script = Script::new(model, &page);
-    let voice = Voice::learn(&page, &script);
+    let numbers = Numbers::read(model, &page, &blocks, &roles, &found.pairs);
+    let script = Script::new(model, &page, &numbers);
+    let voice = Voice::learn(&page, &script, &titles);
     let differ = Differ { page: &page, script: &script, voice: &voice, finder: Finder::new(&doc, tex) };
-    let mut p = Planner { page: &page, blocks: &blocks, roles: &roles, pairs: &found.pairs, dropped: dropped(model, tex), differ, out: Plan::default() };
+    let mut p = Planner { page: &page, blocks: &blocks, roles: &roles, pairs: &found.pairs, numbers: &numbers, dropped: dropped(model, tex), differ, out: Plan::default() };
     for pair in &found.pairs {
         match roles[pair.paras.start] {
             // Word présente les auteurs et la date à sa façon.
@@ -115,15 +126,16 @@ pub(super) fn plan(model: &DocModel, tex: &TexText, today: &str) -> Result<Plan>
             }
         }
     }
-    p.out.removed = p.gone(&found.gone);
+    p.contents(&lines, &found);
+    found.pairs.iter().filter(|pair| roles[pair.paras.start] == Role::Heading).for_each(|pair| p.counted(pair));
+    numbers.doubtful.iter().for_each(|&b| p.leave("number", blocks[b].atoms.clone()));
+    let announced = lines.iter().filter(|l| found.gone.contains(&l.title)).map(|l| l.para);
+    let gone: BTreeSet<usize> = found.gone.iter().copied().chain(announced).collect();
+    p.out.removed = p.gone(&gone);
     for (run, after) in &found.fresh {
         p.fresh(run.clone(), *after);
     }
-    for t in &found.tables {
-        if let Some(cell) = blocks.iter().find(|b| b.cell.is_some_and(|c| c[0] == *t)) {
-            p.leave("table", cell.atoms.clone());
-        }
-    }
+    found.tables.iter().for_each(|atoms| p.leave("table", atoms.clone()));
     let spare = found.kept.iter().filter(|&&k| roles[k] != Role::Front).chain(&found.alone);
     spare.for_each(|&k| p.spare(k));
     p.moved();
@@ -149,16 +161,30 @@ impl Planner<'_, '_> {
     }
 
     fn equation(&mut self, pair: &Pair) {
-        let paragraph = &self.differ.script.model.paragraphs[pair.paras.start];
-        let theirs = paragraph.segments.iter().find_map(|s| s.latex.as_deref()).unwrap_or_default();
+        let (p, doc) = (pair.paras.start, self.page.doc);
         let atoms = self.blocks[pair.blocks.start].atoms.clone();
-        let ours = self.latex(&atoms);
-        if canonical(theirs) == canonical(&ours) {
+        let ours = formula_at(self.page.tex, &atoms);
+        let theirs = self.differ.script.model.paragraphs[p].segments.iter().find_map(|s| s.latex.as_deref());
+        // Tapée au clavier, elle reste tant qu'elle dit la même chose.
+        let units = doc.para_start[p]..doc.para_start[p + 1];
+        let spelled = typed_alone(&doc.units[units.clone()]).filter(|_| theirs.is_none());
+        let same = match &spelled {
+            Some((_, said)) => typed(&ours).is_some_and(|ours| ended(&ours) == said),
+            None => canonical(theirs.unwrap_or_default()) == canonical(&ours),
+        };
+        if same {
             return;
         }
-        match math::check_latex(&ours) {
-            Ok(()) => self.out.equations.push((pair.paras.start, ours)),
-            Err(_) => self.leave("math", atoms),
+        if math::check_latex(&ours).is_err() {
+            return self.leave("math", atoms);
+        }
+        match spelled {
+            Some((at, _)) => {
+                let (from, to) = (doc.spans[units.start + at.start].start, doc.spans[units.start + at.end - 1].end);
+                let new = vec![vec![RunIn { latex: Some(ours), ..RunIn::default() }]];
+                self.push(Change { from: (p, from), to: (p, to), new, atom: Some(atoms.start) });
+            }
+            None => self.out.equations.push((p, ours)),
         }
     }
 
@@ -179,9 +205,79 @@ impl Planner<'_, '_> {
         self.write(p, at, text, Some(atoms.start));
     }
 
+    /// Le numéro d'une section, là où Word le tape.
+    fn counted(&mut self, pair: &Pair) {
+        let (p, b) = (pair.paras.start, pair.blocks.start);
+        let atom = Some(self.blocks[b].atoms.start);
+        match (self.numbers.typed.get(&p), self.numbers.number(b)) {
+            (Some(n), Some(ours)) if n.number != ours => self.write(p, n.at.clone(), ours.into(), atom),
+            (None, Some(_)) => self.write(p, 0..0, self.numbers.whole(b).unwrap_or_default(), atom),
+            _ => {}
+        }
+    }
+
+    /// Un sommaire tapé suit ses titres : leurs mots, leurs numéros, et ceux
+    /// qui arrivent.
+    fn contents(&mut self, lines: &[Line], found: &Pairs) {
+        let model = self.differ.script.model;
+        let mut known: Vec<(usize, usize)> = Vec::new();
+        for l in lines {
+            let Some(b) = found.pairs.iter().find(|p| p.paras.contains(&l.title)).map(|p| p.blocks.start) else { continue };
+            known.push((b, l.para));
+            let text = &model.paragraphs[l.para].text;
+            let number = numeral(text);
+            let theirs = self.numbers.typed.get(&l.title).map(|n| n.number.as_str());
+            if let Some((n, ours)) = number.as_ref().zip(self.numbers.number(b).or(theirs)).filter(|(n, ours)| n.number != *ours) {
+                self.out.lines.push((l.para, n.at.clone(), ours.into()));
+            }
+            let body = number.map_or(0, |n| n.body);
+            let have = bare(text.chars().skip(body).collect());
+            if let Some((at, with)) = self.after(l.title).and_then(|want| reworded(&have, &bare(want))) {
+                self.out.lines.push((l.para, body + at.start..body + at.end, with));
+            }
+        }
+        for (run, _) in &found.fresh {
+            let (b, what) = (run.start, self.blocks[run.start].what);
+            // Un sommaire ne descend pas toujours jusqu'à ce niveau.
+            let same = known.iter().filter(|x| matches!(what, What::Heading(_)) && self.blocks[x.0].what == what);
+            let Some(like) = same.min_by_key(|x| x.0.abs_diff(b)).map(|x| x.1) else { continue };
+            let last = known.iter().filter(|x| x.0 < b).max().map(|x| x.1);
+            let after = last.or_else(|| lines[0].para.checked_sub(1));
+            let (mut text, _) = self.differ.fresh(&self.blocks[run.clone()], like);
+            let number = self.numbers.number(b).and_then(|n| Some(numeral(&model.paragraphs[like].text)?.with(n)));
+            self.lead(&mut text, number, like);
+            self.out.fresh.push((Seed { after, like }, New::Text(text)));
+        }
+    }
+
+    /// Ce que dira ce titre une fois retouché, sans son numéro ; rien s'il se
+    /// coupe ou si une équation y entre.
+    fn after(&self, para: usize) -> Option<Vec<char>> {
+        let script = self.differ.script;
+        let mut changes: Vec<&Change> = self.out.changes.iter().filter(|c| c.from.0 <= para && para <= c.to.0).collect();
+        changes.sort_by_key(|c| c.from);
+        let (mut out, mut at) = (String::new(), script.body(para));
+        for c in changes {
+            let line = c.new.first().filter(|line| c.from.0 == c.to.0 && c.new.len() == 1 && line.iter().all(|r| r.latex.is_none()))?;
+            out.push_str(&script.raw(para, at..c.from.1));
+            line.iter().for_each(|r| out.push_str(&r.text));
+            at = c.to.1;
+        }
+        out.push_str(&script.raw(para, at..script.len(para)));
+        Some(out.chars().collect())
+    }
+
+    /// Un numéro devant ce texte neuf, sur le ton du paragraphe `like`.
+    fn lead(&self, text: &mut [Vec<RunIn>], number: Option<String>, like: usize) {
+        let look = self.differ.script.ground(like);
+        if let Some((line, text)) = text.first_mut().zip(number) {
+            line.insert(0, RunIn { text, b: look.b, i: look.i, u: look.u, ..RunIn::default() });
+        }
+    }
+
     /// Un numéro, une date, à la place de ces caractères.
     fn write(&mut self, para: usize, at: Range<usize>, text: String, atom: Option<usize>) {
-        let look = self.differ.script.look(&Said { units: 0..0, para, at: at.clone() });
+        let look = self.differ.script.look(&Said { units: 0..0, para, at: at.start..at.end.max(at.start + 1) });
         let new = vec![vec![RunIn { text, b: look.b, i: look.i, u: look.u, ..RunIn::default() }]];
         self.push(Change { from: (para, at.start), to: (para, at.end), new, atom });
     }
@@ -226,12 +322,15 @@ impl Planner<'_, '_> {
     /// Celui d'une équation, au bout de sa ligne ou dans la case d'à côté :
     /// « 3 » dans « (3) ».
     fn beside(&self, para: usize) -> Option<(usize, Range<usize>)> {
-        let script = self.differ.script;
+        let (script, doc) = (self.differ.script, self.page.doc);
         self.whole(para).rev().find_map(|p| {
             let text: Vec<char> = script.raw(p, 0..script.len(p)).chars().collect();
             let end = text.iter().rposition(|c| !c.is_whitespace() && *c != ')')? + 1;
             let start = text[..end].iter().rposition(|c| c.is_whitespace() || *c == '(').map_or(0, |k| k + 1);
-            let typed = script.segments(p, start..end).all(|(s, _)| s.latex.is_none());
+            // Après l'équation, si elle est tapée elle aussi.
+            let units = doc.para_start[p]..doc.para_start[p + 1];
+            let body = typed_alone(&doc.units[units.clone()]).filter(|_| p == para).map_or(0, |(at, _)| doc.spans[units.start + at.end - 1].end);
+            let typed = start >= body && script.segments(p, start..end).all(|(s, _)| s.latex.is_none());
             (typed && text[start..end].iter().any(char::is_ascii_digit)).then_some((p, start..end))
         })
     }
@@ -245,7 +344,7 @@ impl Planner<'_, '_> {
     }
 
     fn works(&mut self, list: Works) {
-        self.out.unlisted = self.gone(&list.gone);
+        self.out.unlisted = self.gone(&list.gone.into_iter().collect());
         self.out.fresh.extend(list.fresh.into_iter().map(|(seed, runs)| (seed, New::Work(runs, list.linked))));
         self.out.changes.extend(list.changes);
         for (atom, text) in list.missing {
@@ -256,7 +355,7 @@ impl Planner<'_, '_> {
 
     /// Des paragraphes que le .tex ne dit plus ; ceux qui se suivent partent
     /// ensemble. Rend combien.
-    fn gone(&mut self, gone: &[usize]) -> usize {
+    fn gone(&mut self, gone: &BTreeSet<usize>) -> usize {
         let mut count = 0;
         let model = self.differ.script.model;
         let mut runs: Vec<Range<usize>> = Vec::new();
@@ -300,7 +399,7 @@ impl Planner<'_, '_> {
         let Some(like) = self.like(run.start, after) else { return self.leave("refused", atoms) };
         let seed = Seed { after, like };
         if block.what == What::Display {
-            let latex = self.latex(&atoms);
+            let latex = formula_at(self.page.tex, &atoms);
             if math::check_latex(&latex).is_err() {
                 return self.leave("math", atoms);
             }
@@ -313,9 +412,13 @@ impl Planner<'_, '_> {
         if let (What::Heading(level), Some(shown)) = (block.what, self.differ.script.model.paragraphs[like].heading)
             && self.level(level).is_some_and(|l| l != shown)
         {
-            self.leave("level", atoms);
+            self.leave("level", atoms.clone());
         }
-        let (lines, doubts) = self.differ.fresh(&self.blocks[run], like);
+        if self.numbers.unsure(block.what) {
+            self.leave("number", atoms);
+        }
+        let (mut lines, doubts) = self.differ.fresh(&self.blocks[run], like);
+        self.lead(&mut lines, self.numbers.whole(first), like);
         for d in doubts {
             self.out.left.push(self.at(d.kind, d.atom, d.text));
         }
@@ -376,12 +479,6 @@ impl Planner<'_, '_> {
             }
         };
         (0..self.roles.len()).filter_map(|p| Some((fault(p)?, p.abs_diff(near), p))).min().map(|x| x.2)
-    }
-
-    fn latex(&self, atoms: &Range<usize>) -> String {
-        let tex = self.page.tex;
-        let (a, z) = (&tex.atoms[atoms.start], &tex.atoms[atoms.end - 1]);
-        formula_source(&tex.files[a.file].text[a.start..z.end])
     }
 
     /// Une image, un appel de note dans ce qui part : ils restent.
@@ -467,13 +564,14 @@ pub(super) fn missed(model: &DocModel, tex: &TexText, today: &str) -> Result<Vec
     let changes = again.changes.iter().map(|c| (c.atom, Some(shown(c.from.0)).filter(|t| !t.is_empty()).unwrap_or_else(|| excerpt(&runs(&c.new)))));
     let equations = again.equations.iter().map(|(_, latex)| (None, excerpt(latex)));
     let leads = again.leads.iter().map(|l| (None, l.url.clone()));
+    let lines = again.lines.iter().map(|l| (None, shown(l.0)));
     let fresh = again.fresh.iter().map(|(_, new)| match new {
         New::Text(lines) => (None, excerpt(&runs(lines))),
         New::Work(line, _) => (None, excerpt(&runs(std::slice::from_ref(line)))),
         New::Equation(latex) => (None, excerpt(latex)),
     });
     let mut out: Vec<Left> = Vec::new();
-    for (atom, text) in changes.chain(equations).chain(leads).chain(fresh) {
+    for (atom, text) in changes.chain(equations).chain(leads).chain(lines).chain(fresh) {
         if out.last().is_none_or(|l| l.text != text) {
             out.push(at(tex, "refused", atom, text));
         }

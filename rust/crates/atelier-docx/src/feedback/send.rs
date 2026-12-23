@@ -11,12 +11,16 @@ mod anchors;
 mod aside;
 mod blocks;
 mod chicago;
+mod contents;
 mod diff;
 mod formula;
+mod numbers;
 mod pairs;
 mod plan;
 mod seeds;
 mod signs;
+mod tables;
+mod typed;
 mod voice;
 mod works;
 
@@ -64,7 +68,7 @@ pub fn carry(docx: &Docx, tex: &TexText, sig: &Signature) -> Result<Carried> {
     let mut left = plan.left;
     left.extend(missed(&after, tex, &sig.date)?);
     let listed = plan.fresh.iter().filter(|f| matches!(f.1, New::Work(..))).count();
-    let (changed, added) = (plan.changes.len() + plan.equations.len(), plan.fresh.len() - listed);
+    let (changed, added) = (plan.changes.len() + plan.equations.len() + plan.lines.len(), plan.fresh.len() - listed);
     Ok(Carried { tracked, clean, changed, added, removed: plan.removed, listed, unlisted: plan.unlisted, left })
 }
 
@@ -95,6 +99,10 @@ fn play(docx: &mut Docx, plan: &Plan, sig: &Signature) -> Result<()> {
     }
     for Lead { para, at, url } in &plan.leads {
         steps.push(((sown.old[*para], at.start), vec![Op::Link { paragraph: id(sown.old[*para]), start: at.start, end: at.end, url: url.clone(), text: None }]));
+    }
+    for (p, at, with) in &plan.lines {
+        let line = id(sown.old[*p]);
+        steps.push(((sown.old[*p], at.start), vec![Op::DeleteRange { paragraph: line.clone(), start: at.start, to: line, end: at.end, with: with.clone(), paragraphs: Vec::new() }]));
     }
     for Change { from, to, new, .. } in &plan.changes {
         let at = (sown.old[from.0], from.1);

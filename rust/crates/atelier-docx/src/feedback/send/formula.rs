@@ -1,8 +1,15 @@
 //! Une équation du .tex et celle de Word disent-elles la même chose ?
 
 use crate::feedback::latex::command_name;
-use crate::feedback::tex::plain_letter;
+use crate::feedback::tex::{TexText, plain_letter};
 use crate::math;
+use std::ops::Range;
+
+/// L'équation que tiennent ces atomes.
+pub(super) fn formula_at(tex: &TexText, atoms: &Range<usize>) -> String {
+    let (a, z) = (&tex.atoms[atoms.start], &tex.atoms[atoms.end - 1]);
+    formula_source(&tex.files[a.file].text[a.start..z.end])
+}
 
 /// L'équation d'une source, sans ce qui l'entoure : `$…$`, `\[…\]`, un
 /// environnement et son étiquette.
@@ -50,7 +57,8 @@ pub(super) fn uncommented(line: &str) -> &str {
 
 /// Ce que montre une équation, quelle que soit la façon de l'écrire : une
 /// fraction en ligne ou à étages, des parenthèses qui s'étirent, un accent
-/// large, un blanc de plus.
+/// large, un blanc de plus. Une racine, un accent gardent leurs accolades :
+/// elles disent jusqu'où ils vont.
 pub(super) fn canonical(latex: &str) -> String {
     let omml = math::from_latex(latex);
     let through = roxmltree::Document::parse(&omml).map(|d| math::to_latex(d.root_element())).unwrap_or_else(|_| latex.to_string());
@@ -128,13 +136,22 @@ fn command(rest: &mut &str) -> String {
         // Le gras et le droit sont de la mise en forme.
         "quad" | "qquad" | "mathrm" | "mathit" | "mathbf" | "boldsymbol" | "mathbb" | "mathsf" | "mathtt" | "text" | "operatorname" => String::new(),
         _ if math::is_function(name) => name.into(),
-        _ => math::symbol(name).map_or_else(|| format!("\\{name}"), |sign| sign.chars().map(plain_letter).collect()),
+        _ => {
+            if let Some(sign) = math::symbol(name).or_else(|| math::nary(name)) {
+                return sign.chars().map(plain_letter).collect();
+            }
+            let mut out = format!("\\{name}");
+            while rest.starts_with('{') {
+                out.push_str(&format!("{{{}}}", argument(rest)));
+            }
+            out
+        }
     }
 }
 
 /// Une somme, une égalité : au-dessus d'une barre, elle se passe de
 /// parenthèses.
-fn is_sum(shown: &str) -> bool {
+pub(super) fn is_sum(shown: &str) -> bool {
     let mut depth = 0;
     shown.char_indices().any(|(at, c)| {
         match c {
@@ -147,7 +164,7 @@ fn is_sum(shown: &str) -> bool {
 }
 
 /// Un seul facteur, avec ses indices : « s_{fire} », « 24 », « (a+b) ».
-fn is_factor(shown: &str) -> bool {
+pub(super) fn is_factor(shown: &str) -> bool {
     let end = |open: usize, from: char, to: char| -> usize {
         let mut depth = 0;
         let mut at = open;
@@ -164,7 +181,13 @@ fn is_factor(shown: &str) -> bool {
     let mut at = match shown.chars().next() {
         None => return true,
         Some('(') => end(0, '(', ')'),
-        Some('\\') => 1 + command_name(shown).len(),
+        Some('\\') => {
+            let mut at = 1 + command_name(shown).len();
+            while shown[at..].starts_with('{') {
+                at = end(at, '{', '}');
+            }
+            at
+        }
         Some(_) if number > 0 => number,
         Some(c) => c.len_utf8(),
     };
@@ -203,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_change_in_an_equation_is_seen() {
-        for (a, b) in [(r"T_{s1}", r"T_s1"), (r"\frac{1}{2x}", r"\frac{1}{2}x"), (r"\frac{a+b}{c}", r"a+b/c"), (r"x^2", r"x_2"), (r"\hat{R}", "R"), (r"a-b", r"a+b")] {
+        for (a, b) in [(r"T_{s1}", r"T_s1"), (r"\frac{1}{2x}", r"\frac{1}{2}x"), (r"\frac{a+b}{c}", r"a+b/c"), (r"x^2", r"x_2"), (r"\hat{R}", "R"), (r"a-b", r"a+b"), (r"\sqrt{ab}", r"\sqrt{a}b"), (r"\overline{x}y", r"\overline{xy}")] {
             assert_ne!(canonical(a), canonical(b), "{a}");
         }
     }

@@ -912,10 +912,10 @@ impl<'a> Reader<'a> {
             && last.end == start
             && last.math == math
         {
-            let digits = |t: &str| t.chars().all(char::is_numeric);
+            let made = |t: &str| (t.chars().all(char::is_numeric), t.starts_with(is_greek));
             match kind {
                 // « cl\'e », « \Delta\alpha » : un seul mot.
-                Kind::Word if digits(&last.shown) == digits(shown) => {
+                Kind::Word if made(&last.shown) == made(shown) => {
                     last.shown.push_str(shown);
                     last.end = end;
                     return;
@@ -940,9 +940,10 @@ impl<'a> Reader<'a> {
     /// Un texte fixe imprimé par une commande.
     fn print(&mut self, file: usize, start: usize, end: usize, shown: &str, math: Option<(usize, usize)>) {
         let mut chars = shown.chars();
+        let one = |c: char| c.is_alphabetic() && is_greek(c) == shown.starts_with(is_greek);
         let kind = match (chars.next(), chars.next()) {
             _ if shown.trim().is_empty() => Kind::Space,
-            _ if shown.chars().all(char::is_alphabetic) || shown.chars().all(|c| c.is_ascii_digit()) => Kind::Word,
+            _ if shown.chars().all(one) || shown.chars().all(|c| c.is_ascii_digit()) => Kind::Word,
             (Some(_), None) => Kind::Mark,
             _ => Kind::Ref,
         };
@@ -1015,7 +1016,7 @@ impl<'a> Reader<'a> {
                     i = end;
                 }
                 c if c.is_alphabetic() => {
-                    let end = run(&char::is_alphabetic);
+                    let end = run(&|n| n.is_alphabetic() && is_greek(n) == is_greek(c));
                     self.push(Kind::Word, file, i, end, &text[i..end]);
                     i = end;
                 }
@@ -1580,6 +1581,12 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Une lettre grecque. Un mot s'arrête où l'alphabet change : « ΔT » en fait
+/// deux dans Word comme dans le .tex, où « Δelpd » s'écrit `$\Delta$elpd`.
+pub(super) fn is_greek(c: char) -> bool {
+    matches!(c, '\u{370}'..='\u{3FF}' | '\u{1F00}'..='\u{1FFF}' | '\u{B5}' | '\u{2126}')
+}
+
 /// Une lettre grecque écrite en commande à l'octet `i`.
 fn greek_at(text: &str, i: usize, to: usize) -> bool {
     text[i..to].strip_prefix('\\').is_some_and(|rest| {
@@ -1732,6 +1739,16 @@ mod tests {
                 _ => a.shown.clone(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_word_ends_where_the_alphabet_changes() {
+        let cut = |latex: &str| read_piece(latex).into_iter().filter(Atom::printed).map(|a| (a.kind, a.shown)).collect::<Vec<_>>();
+        let word = |w: &str| (Kind::Word, w.to_string());
+        assert_eq!(cut("Δelpd"), [word("Δ"), word("elpd")]);
+        assert_eq!(cut("$\\Delta T\\alpha\\beta$"), [word("Δ"), word("T"), word("αβ")]);
+        // Imprimé par une commande, il reste d'un seul tenant.
+        assert_eq!(cut("\\si{\\micro\\metre}"), [(Kind::Ref, "\u{3BC}m".to_string())]);
     }
 
     /// Chaque octet appartient à un seul signe, dans l'ordre.

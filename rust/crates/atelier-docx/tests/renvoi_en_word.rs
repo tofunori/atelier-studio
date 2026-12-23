@@ -19,20 +19,26 @@ struct Extras {
     notes: Vec<String>,
 }
 
-/// Ce passage de Word : `/italique/`, `_{indice}`, `$équation$`,
-/// `<adresse>`, `{1:passage}` sous le commentaire 1, `«champ»` (un renvoi, ou
-/// une citation de Zotero), `‹contrôle de contenu›`, où l'on n'écrit pas,
-/// `†note de bas de page†`.
+/// Ce passage de Word : `/italique/`, `‡gras‡`, `_{indice}`, `^{exposant}`,
+/// `$équation$`, `<adresse>`, `<#lien vers un endroit du document>`,
+/// `{1:passage}` sous le commentaire 1, `«champ»` (un renvoi, ou une citation
+/// de Zotero), `‹contrôle de contenu›`, où l'on n'écrit pas, `†note de bas de
+/// page†`.
 fn runs(text: &str, more: &mut Extras) -> String {
-    let run = |look: &str, t: &str| if t.is_empty() { String::new() } else { format!("<w:r><w:rPr>{look}</w:rPr><w:t xml:space=\"preserve\">{t}</w:t></w:r>") };
-    let Some(at) = text.find(['/', '_', '$', '<', '{', '«', '‹', '†']) else { return run("", text) };
+    const TEXT: &str = "<w:t xml:space=\"preserve\">";
+    let run = |look: &str, t: &str| if t.is_empty() { String::new() } else { format!("<w:r><w:rPr>{look}</w:rPr>{TEXT}{}</w:t></w:r>", t.replace('\t', &format!("</w:t><w:tab/>{TEXT}"))) };
+    let Some(at) = text.find(['/', '‡', '_', '^', '$', '<', '{', '«', '‹', '†']) else { return run("", text) };
     let (before, rest) = text.split_at(at);
-    let (open, close) = [("/", "/"), ("_{", "}"), ("$", "$"), ("<", ">"), ("«", "»"), ("‹", "›"), ("†", "†"), ("{", "}")].into_iter().find(|m| rest.starts_with(m.0)).unwrap();
+    let marks = [("/", "/"), ("‡", "‡"), ("_{", "}"), ("^{", "}"), ("$", "$"), ("<", ">"), ("«", "»"), ("‹", "›"), ("†", "†"), ("{", "}")];
+    let (open, close) = marks.into_iter().find(|m| rest.starts_with(m.0)).unwrap();
     let (inner, after) = rest[open.len()..].split_once(close).unwrap();
     let inside = match open {
         "/" => run("<w:i/>", inner),
+        "‡" => run("<w:b/>", inner),
         "_{" => run("<w:vertAlign w:val=\"subscript\"/>", inner),
+        "^{" => run("<w:vertAlign w:val=\"superscript\"/>", inner),
         "$" => format!("<m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">{}</m:oMath>", omml(inner)),
+        "<" if inner.starts_with('#') => format!("<w:hyperlink w:anchor=\"Section\">{}</w:hyperlink>", run("", &inner[1..])),
         "<" => {
             more.links.push(inner.into());
             format!("<w:hyperlink r:id=\"rIdL{}\">{}</w:hyperlink>", more.links.len(), run("", inner))
@@ -102,6 +108,31 @@ fn word(paras: &[&str]) -> Docx {
     let notes = format!("<w:footnotes {NS}>{notes}</w:footnotes>");
     let (said, threads) = (format!("<w:comments {NS}>{said}</w:comments>"), format!("<w15:commentsEx {NS}/>"));
     with_body_and(&body, &[("word/comments.xml", &said), ("word/commentsExtended.xml", &threads), ("word/footnotes.xml", &notes), (RELS, &rels)])
+}
+
+/// Un Word né d'ailleurs que de pandoc : ses sections numérotées au clavier,
+/// et leur sommaire, ligne par ligne.
+const TYPED: [&str; 11] = [
+    "% Smoke over the glaciers of the north",
+    "Contents",
+    "<#1. Study zones>",
+    "<#2. Snow on 1 June>",
+    "<#3. Trends>",
+    "# 1. Study zones",
+    "Six zones cover the glaciers of the north.",
+    "# 2. Snow on 1 June",
+    "Snow covers the ice in early June of every year.",
+    "# 3. Trends",
+    "Smoke arrives earlier in every zone of the north.",
+];
+
+/// Le .tex de [`TYPED`] : ces titres, chacun au-dessus de son texte.
+fn typed(titles: [&str; 3]) -> String {
+    let [zones, snow, trends] = titles;
+    format!(
+        "\\title{{Smoke over the glaciers of the north}}\n\\maketitle\n\\tableofcontents\n\\clearpage\n{zones}\n{}\n\n{snow}\n{}\n\n{trends}\n{}\n",
+        TYPED[6], TYPED[8], TYPED[10]
+    )
 }
 
 /// Le .tex : ce corps, cette bibliographie.
@@ -175,6 +206,8 @@ fn shown(d: &mut Docx) -> Vec<String> {
                 (_, Some(_)) => format!("<{}>", s.text),
                 _ if s.label.as_deref() == Some("note") => format!("†{}†", s.text),
                 _ if s.sub => format!("_{{{}}}", s.text),
+                _ if s.sup => format!("^{{{}}}", s.text),
+                _ if s.b == Some(true) => format!("‡{}‡", s.text),
                 _ if s.i == Some(true) => format!("/{}/", s.text),
                 _ => s.text.clone(),
             });
@@ -304,7 +337,138 @@ The energy left for melt is\n\\begin{equation*}\nE = \\frac{Q}{L_f}\n\\end{equat
     assert!(model.paragraphs[3].segments.iter().any(|s| s.display));
 }
 
+/// Une équation que Word écrit en toutes lettres dit la même chose que celle
+/// du .tex : rien à récrire. Changée, une fraction ou un accent devient une
+/// équation de Word ; le reste s'écrit comme il l'était.
+#[test]
+fn an_equation_typed_as_text_stays_until_it_changes() {
+    let paras = [
+        "# Methods",
+        "The chains agree (R\u{302} ≤ 1.01) and the mean is K = (1∕22) Σ_{y} B_{y} in each zone.",
+        "The gain is Δelpd, with a width of √(w_{a} + w_{b})∕(22 × 1.96) over bare ice at 10^{−3}.",
+    ];
+    let body = "\\section{Methods}\nThe chains agree ($\\hat{R} \\leq 1.01$) and the mean is $K = \\frac{1}{22}\\sum_{y} B_y$ in each zone.\n\n\
+The gain is $\\Delta$elpd, with a width of $\\sqrt{w_a+w_b}/(22\\times1.96)$ over bare ice at $10^{-3}$.\n";
+    let mut c = carry(word(&paras), &tex(body));
+    assert_eq!(shown(&mut c.tracked)[1..], paras[1..]);
+    assert_eq!((c.changed, left(&c)), (0, vec![]));
+
+    let body = body.replace("1.01", "1.02").replace("each zone", "every zone").replace("w_a+w_b", "w_a-w_b").replace("elpd", "loo").replace("10^{-3}", "10^{-4}");
+    let mut c = carry(word(&paras), &tex(&body));
+    assert_eq!(shown(&mut c.tracked)[1..], [
+        "The chains agree ([-R\u{302} ≤ 1.01-][+$\\hat{R}\\leq 1.02$+]) and the mean is K = (1∕22) Σ_{y} B_{y} in [-each-][+every+] zone.",
+        "The gain is [-Δelpd-][+Δloo+], with a width of [-√(w_{a} + w_{b})∕(22 × 1.96)-][+$\\sqrt{w_{a}-w_{b}}/(22\\times 1.96)$+] over bare ice at 10[-^{−3}-][+^{−4}+].",
+    ]);
+    assert_eq!(left(&c), []);
+}
+
+/// `\paragraph` : son titre ouvre le paragraphe, en gras.
+#[test]
+fn a_title_that_opens_its_paragraph_stays_there() {
+    let paras = [
+        "# Limits",
+        "‡Site bias.‡ The northern camp is warmer than the rest of the range.",
+        "‡Cloud bias.‡ Clouds hide the lower zones in most summers.",
+        "Rain falls late.",
+    ];
+    let body = "\\section{Limits}\n\\paragraph{Site bias.} The northern camp is warmer than the rest of the range.\n\n\
+\\paragraph{Cloud bias.}\\label{par:cloud}\nClouds hide the lower zones in most summers.\n\nRain falls late.\n";
+    let mut c = carry(word(&paras), &tex(body));
+    assert_eq!(shown(&mut c.tracked), paras.map(|p| p.trim_start_matches("# ")));
+    assert_eq!(left(&c), []);
+
+    let body = body.replace("{Site bias.}", "{Site and slope bias.}").replace("{Cloud bias.}", "{Fog at night.}").replace("Rain falls", "\\paragraph{Wind bias.} Wind moves the snow between two visits.\n\nRain falls");
+    let mut c = carry(word(&paras), &tex(&body));
+    assert_eq!(shown(&mut c.tracked)[1..], [
+        "‡Site ‡[+‡and slope ‡+]‡bias.‡ The northern camp is warmer than the rest of the range.",
+        "[-‡Cloud bias‡-][+‡Fog at night‡+]‡.‡ Clouds hide the lower zones in most summers.",
+        "[+‡Wind bias.‡ Wind moves the snow between two visits.+][+¶+]",
+        "Rain falls late.",
+    ]);
+}
+
 /// Pandoc fait d'un degré une équation : rien devant, « ° » en exposant.
+#[test]
+fn typed_section_numbers_and_their_contents_stay() {
+    let mut c = carry(word(&TYPED), &tex(&typed(["\\section{Study zones}", "\\section{Snow on 1 June}", "\\section{Trends}"])));
+    assert_eq!(shown(&mut c.tracked), TYPED.map(|p| p.trim_start_matches(['#', '%', ' ']).replace("<#", "<")));
+    assert_eq!(left(&c), []);
+}
+
+#[test]
+fn typed_section_numbers_and_their_contents_follow_the_sections() {
+    // Une section de plus, une autre renommée.
+    let body = typed(["\\section{Study zones}", "\\section{Fog}\nFog hides the ice at night.\n\n\\section{Snow on 1 July and rain}", "\\section{Trends}"]);
+    let mut c = carry(word(&TYPED), &tex(&body));
+    let all = shown(&mut c.tracked);
+    assert_eq!(all[2..6], ["<1. Study zones>", "[+2. Fog+][+¶+]", "[-<2>-][+<3>+]<. Snow on 1 >[-<June>-][+<July and rain>+]", "[-<3>-][+<4>+]<. Trends>"]);
+    assert_eq!(
+        all[6..],
+        ["1. Study zones", TYPED[6], "[+2. Fog+][+¶+]", "[+Fog hides the ice at night.+][+¶+]", "[-2-][+3+]. Snow on 1 [-June-][+July and rain+]", TYPED[8], "[-3-][+4+]. Trends", TYPED[10]]
+    );
+    assert_eq!(left(&c), []);
+    // Une section qui s'en va.
+    let body = typed(["\\section{Study zones}", "\\section{Snow on 1 June}", "\\section{Trends}"]).replace(&format!("\\section{{Snow on 1 June}}\n{}\n", TYPED[8]), "");
+    let mut c = carry(word(&TYPED), &tex(&body));
+    assert_eq!(shown(&mut c.clean)[2..], ["<1. Study zones>", "<2. Trends>", "1. Study zones", TYPED[6], "2. Trends", TYPED[10]]);
+    assert_eq!(left(&c), []);
+    // Un titre que le relecteur a changé sans toucher au sommaire.
+    let mut paras = TYPED;
+    paras[7] = "# 2. Snowpack at the start of summer";
+    let mut c = carry(word(&paras), &tex(&typed(["\\section{Study zones}", "\\section{Snowpack at the start of summer}", "\\section{Trends}"])));
+    assert_eq!(shown(&mut c.clean)[2..5], ["<1. Study zones>", "<2. Snowpack at the start of summer>", "<3. Trends>"]);
+    assert_eq!(left(&c), []);
+}
+
+#[test]
+fn a_number_typed_at_every_level_is_counted_as_latex_counts() {
+    let paras = [
+        "# 1. Study zones", TYPED[6], "# 1.1. Snow on 1 June", TYPED[8], "# 1.2. Trends", TYPED[10], "# 2. Models", "The model converges in every zone.", "# 3. Thanks", "The authors thank the crews of the six zones.",
+    ];
+    let body = format!(
+        "\\section{{Study zones}}\n{}\n\n\\subsection{{Trends}}\n{}\n\n\\section{{Fires}}\nFires start in the south.\n\n\\section{{Models}}\nThe model converges in every zone.\n\n\\section*{{Thanks}}\nThe authors thank the crews of the six zones.\n\n\\appendix\n\\section{{Codes}}\nThe codes are on a public server.\n",
+        paras[1], paras[5]
+    );
+    let mut c = carry(word(&paras), &tex(&body));
+    let titles = |d: &mut Docx| shown(d).into_iter().step_by(2).collect::<Vec<_>>();
+    assert_eq!(titles(&mut c.clean), ["1. Study zones", "1.1. Trends", "2. Fires", "3. Models", "Thanks", "A. Codes"]);
+    assert_eq!(left(&c), []);
+    // Un supplément : « S1 », « S2 ».
+    let paras = ["# S1 Study zones", TYPED[6], "# S2 Trends", TYPED[10]];
+    let mut c = carry(word(&paras), &tex(&format!("\\section{{Study zones}}\n{}\n\n\\section{{Fires}}\nFires start in the south.\n\n\\section{{Trends in snow}}\n{}\n", paras[1], paras[3])));
+    assert_eq!(titles(&mut c.tracked), ["S1 Study zones", "[+S2 Fires+][+¶+]", "S[-2-][+3+] Trends[+ in snow+]"]);
+}
+
+#[test]
+fn numbers_that_latex_does_not_count_stay_and_are_told() {
+    // Le compteur part d'ailleurs : les numéros de Word restent, et un titre
+    // de plus se signale.
+    let paras = ["# 5. Study zones", TYPED[6], "# 6. Trends", TYPED[10]];
+    let body = |more: &str| format!("\\setcounter{{section}}{{4}}\n\\section{{Study zones}}\n{}\n\n{more}\\section{{Trends}}\n{}\n", TYPED[6], TYPED[10]);
+    let mut c = carry(word(&paras), &tex(&body("")));
+    assert_eq!((shown(&mut c.tracked)[2].as_str(), left(&c)), ("6. Trends", vec![]));
+    let mut c = carry(word(&paras), &tex(&body("\\section{Fog}\nFog hides the ice at night.\n\n")));
+    assert_eq!(shown(&mut c.clean), ["5. Study zones", paras[1], "Fog", "Fog hides the ice at night.", "6. Trends", paras[3]]);
+    assert_eq!(left(&c), [("number", "Fog")]);
+    // Un de moins aussi : 7 ne suit pas 5.
+    let mut paras: Vec<&str> = paras.to_vec();
+    paras.splice(2..2, ["# 6. Fog", "Fog hides the ice at night."]);
+    paras[4] = "# 7. Trends";
+    let mut c = carry(word(&paras), &tex(&body("")));
+    assert_eq!(shown(&mut c.clean)[2..], ["7. Trends", TYPED[10]]);
+    assert_eq!(left(&c), [("number", "Trends")]);
+}
+
+#[test]
+fn the_numbers_pandoc_writes_follow_too() {
+    // `pandoc --number-sections` : le numéro, une tabulation, le titre.
+    let paras = ["# 1\tStudy zones", TYPED[6], "# 2\tTrends", TYPED[10]];
+    let mut c = carry(word(&paras), &tex(&format!("\\section{{Study zones}}\n{}\n\n\\section{{Trends}}\n{}\n", paras[1], paras[3])));
+    assert_eq!(shown(&mut c.tracked), ["1\tStudy zones", paras[1], "2\tTrends", paras[3]]);
+    let mut c = carry(word(&paras), &tex(&format!("\\section{{Study zones}}\n{}\n\n\\section{{Fires}}\nFires start in the south.\n\n\\section{{Trends}}\n{}\n", paras[1], paras[3])));
+    assert_eq!(shown(&mut c.clean), ["1\tStudy zones", paras[1], "2\tFires", "Fires start in the south.", "3\tTrends", paras[3]]);
+}
+
 #[test]
 fn an_equation_that_shows_the_same_sign_stays() {
     let t = tex("Summer air warmed by 1.3~$^{\\circ}$C at the camp, or 0.05~$^\\circ$C~yr$^{-1}$.");
@@ -312,17 +476,110 @@ fn an_equation_that_shows_the_same_sign_stays() {
     assert_eq!(shown(&mut c.tracked), ["Summer air warmed by [-1.2-][+1.3+]\u{a0}${}^{\\circ}$C at the camp, or 0.05\u{a0}${}^{\\circ}$C\u{a0}yr${}^{-1}$."]);
 }
 
+/// Un tableau entre deux paragraphes : ses colonnes, ses rangées.
+fn table(columns: &str, rows: &str) -> String {
+    format!("\\section{{Results}}\nThe zones differ, as the table shows for each of them.\n\\begin{{table}}\n\\begin{{tabular}}{{{columns}}}\n\\toprule\n{rows}\\bottomrule\n\\end{{tabular}}\n\\end{{table}}\nMelt starts late in the north of the range.\n")
+}
+
+/// Le même dans Word.
+fn tabled(rows: &[&str]) -> Docx {
+    let paras = [&["# Results", "The zones differ, as the table shows for each of them."], rows, &["Melt starts late in the north of the range."]].concat();
+    word(&paras)
+}
+
+/// Ce que dit le tableau de Word, case par case.
+fn cells(d: &mut Docx) -> Vec<String> {
+    let all = shown(d);
+    all[2..all.len() - 1].to_vec()
+}
+
 #[test]
 fn a_table_of_the_same_shape_is_compared_cell_by_cell() {
-    let table = |v: &str| format!("\\section{{Results}}\nThe zones differ, as the table shows for each of them.\n\\begin{{table}}\n\\begin{{tabular}}{{lr}}\n\\toprule\nZone & Albedo \\\\\n\\midrule\nNorth & {v} \\\\\nSouth & 0.48 \\\\\n\\bottomrule\n\\end{{tabular}}\n\\end{{table}}\nMelt starts late in the north of the range.\n");
-    let paras = ["# Results", "The zones differ, as the table shows for each of them.", "| Zone | Albedo", "| North | 0.61", "| South | 0.48", "Melt starts late in the north of the range."];
-    let mut c = carry(word(&paras), &tex(&table("0.63")));
-    assert_eq!(shown(&mut c.tracked)[2..8], ["Zone", "Albedo", "North", "0.[-61-][+63+]", "South", "0.48"].map(|t| t.replace("0.[-61-][+63+]", "[-0.61-][+0.63+]")));
-    // D'une autre forme, il se signale.
-    let other = table("0.63").replace("South & 0.48", "Centre & 0.52 \\\\\nSouth & 0.48");
-    let mut c = feedback::carry(&word(&paras), &tex(&other), &sig("Alex Martin")).unwrap();
-    assert_eq!(left(&c), [("table", "Zone")]);
-    assert_eq!(shown(&mut c.clean)[5], "0.61");
+    let rows = ["| Zone | Albedo", "| North | 0.61", "| South | 0.48"];
+    let mut c = carry(tabled(&rows), &tex(&table("lr", "Zone & Albedo \\\\\n\\midrule\nNorth & 0.63 \\\\\nSouth & 0.48 \\\\\n")));
+    assert_eq!(cells(&mut c.tracked), ["Zone", "Albedo", "North", "[-0.61-][+0.63+]", "South", "0.48"]);
+    assert_eq!(left(&c), []);
+}
+
+#[test]
+fn a_table_that_gains_or_loses_a_row_is_followed_for_the_others() {
+    let rows = ["| Zone | Albedo", "| North | 0.61", "| Centre | 0.52", "| South | 0.48"];
+    let all = |north: &str, more: &str, south: &str| table("lr", &format!("Zone & Albedo \\\\\n\\midrule\nNorth & {north} \\\\\n{more}{south} & 0.48 \\\\\n"));
+    // Une rangée de plus : elle seule se place à la main.
+    let mut c = carry(tabled(&rows), &tex(&all("0.63", "Centre & 0.52 \\\\\nCoast & 0.33 \\\\\n\\addlinespace\n", "South")));
+    assert_eq!(cells(&mut c.tracked), ["Zone", "Albedo", "North", "[-0.61-][+0.63+]", "Centre", "0.52", "South", "0.48"]);
+    assert_eq!(c.left.iter().map(|l| (l.why, l.text.as_str(), l.line)).collect::<Vec<_>>(), [("table", "Coast 0.33", Some(12))]);
+    // Une de moins, et une autre renommée.
+    let mut c = carry(tabled(&rows), &tex(&all("0.63", "", "Far south")));
+    assert_eq!(cells(&mut c.tracked), ["Zone", "Albedo", "North", "[-0.61-][+0.63+]", "Centre", "0.52", "[-South-][+Far south+]", "0.48"]);
+    assert_eq!(left(&c), [("extra", "Centre")]);
+    // Une colonne de plus : c'est un autre tableau, il se place en entier.
+    let wider = table("lrr", "Zone & Albedo & Slope \\\\\nNorth & 0.63 & 12 \\\\\nCentre & 0.52 & 9 \\\\\nSouth & 0.48 & 7 \\\\\n");
+    let mut c = carry(tabled(&rows), &tex(&wider));
+    assert_eq!((left(&c), c.changed), (vec![("table", "Zone")], 0));
+    assert_eq!(cells(&mut c.clean).len(), 8);
+}
+
+#[test]
+fn a_header_that_word_writes_on_one_row_is_the_same() {
+    let header = |unit: &str| {
+        format!(
+            " & & \\multicolumn{{2}}{{c}}{{Melt of every summer}} \\\\\n\\cmidrule{{3-4}}\nZone & \\shortstack[r]{{Days of\\\\smoke}} & First & Last \\\\\n & & ({unit}) & ({unit}) \\\\\n\\midrule\nNorth & 12 & 3.1 & 4.2 \\\\\n & 9 & 2.5 & 2.6 \\\\\nSouth & 3 & 1.1 & 1.4 \\\\\n"
+        )
+    };
+    let rows = ["|  | Melt of every summer", "| Zone | Days of smoke | First (mm) | Last (mm)", "| North | 12 | 3.1 | 4.2", "|  | 9 | 2.5 | 2.6", "| South | 3 | 1.1 | 1.4"];
+    let c = carry(tabled(&rows), &tex(&table("lrrr", &header("mm"))));
+    assert_eq!((c.changed, left(&c)), (0, vec![]));
+    // L'unité change : la rangée se signale, les autres suivent.
+    let mut c = carry(tabled(&rows), &tex(&table("lrrr", &header("cm").replace("2.6", "2.8"))));
+    assert_eq!((c.changed, left(&c)), (1, vec![("table", "Zone Days of smoke First Last (cm) (cm)")]));
+    assert_eq!(cells(&mut c.tracked)[13], "[-2.6-][+2.8+]");
+}
+
+#[test]
+fn a_supplement_made_by_another_converter_is_left_alone() {
+    // Tout y est tapé : les numéros, le sommaire, l'équation, les titres.
+    let paras = [
+        "% Supplementary information",
+        "Contents",
+        "<#1. Study zones>",
+        "<#2. Melt>",
+        "<#Supplementary References>",
+        "# 1. Study zones",
+        "Six zones cover the glaciers of the north (Martin and Roy 2019).",
+        "‡Mask.‡ Every pixel holds ice in both images of the pair.",
+        "# 2. Melt",
+        "The energy left for melt comes from the balance of each zone.",
+        "| E_{r} = (1 ∕ w_{r}) Σ_{p} f_{p} | (1)",
+        "Equation (1) gives the melt of each zone in the table.",
+        "^ ‡Table 1.‡ Melt by zone.",
+        "| Zone | Days of smoke | Melt (mm)",
+        "| North | 12 | 3.1",
+        "| South | 3 | 1.1",
+        "# Supplementary References",
+        "Alex Martin and Camille Roy. Dark ice in the north. /Annals of Ice/, 7:101–108, 2019.",
+    ];
+    let body = "\\title{Supplementary information}\n\\maketitle\n\\tableofcontents\n\\section{Study zones}\nSix zones cover the glaciers of the north \\citep{martin2019}.\n\n\
+        \\paragraph{Mask.} Every pixel holds ice in both images of the pair.\n\n\\section{Melt}\nThe energy left for melt comes from the balance of each zone.\n\
+        \\begin{equation}\\label{eq:energy}\nE_r = \\frac{1}{w_r} \\sum_p f_p\n\\end{equation}\nEquation~\\eqref{eq:energy} gives the melt of each zone in the table.\n\
+        \\begin{table}\n\\caption{Melt by zone.}\\label{tab:melt}\n\\begin{tabular}{lrr}\n\\toprule\nZone & \\shortstack[r]{Days of\\\\smoke} & Melt \\\\\n & & (mm) \\\\\n\\midrule\n\
+        North & 12 & 3.1 \\\\\nSouth & 3 & 1.1 \\\\\n\\bottomrule\n\\end{tabular}\n\\end{table}\n\\bibliography{refs}\n";
+    let carried = |body: &str, equation: &str| {
+        let mut tex = tex(body);
+        tex.labels = numbers(&[("eq:energy", equation), ("tab:melt", "1")]);
+        carry(word(&paras), &tex)
+    };
+    let c = carried(body, "1");
+    assert_eq!((c.changed, c.added, c.removed, c.listed, c.unlisted, left(&c)), (0, 0, 0, 0, 0, vec![]));
+    // Une section, une équation et une rangée de plus : le reste suit.
+    let more = body
+        .replace("\\section{Melt}\n", "\\section{Snow}\nSnow hides the ice until the end of June.\n\n\\section{Melt}\n")
+        .replace("3.1 \\\\\n", "3.4 \\\\\nCoast & 8 & 2.2 \\\\\n");
+    let mut c = carried(&more, "2");
+    let all = shown(&mut c.clean);
+    assert_eq!(all[2..6], ["<1. Study zones>", "2. Snow", "<3. Melt>", "<Supplementary References>"]);
+    assert_eq!(all[9..16], ["2. Snow", "Snow hides the ice until the end of June.", "3. Melt", "The energy left for melt comes from the balance of each zone.", "E_{r} = (1 ∕ w_{r}) Σ_{p} f_{p}", "(2)", "Equation (2) gives the melt of each zone in the table."]);
+    assert_eq!((&all[17..26].join(" "), left(&c)), (&"Zone Days of smoke Melt (mm) North 12 3.4 South 3 1.1".to_string(), vec![("table", "Coast 8 2.2")]));
 }
 
 #[test]
@@ -484,6 +741,31 @@ fn a_list_composed_another_way_is_not_written_in() {
 }
 
 #[test]
+fn a_list_as_latex_prints_it_stays_under_its_own_title() {
+    // Comme l'écrit « plainnat » : le prénom d'abord, l'année à la fin.
+    let paras = [
+        "Contents",
+        "<#1. Results>",
+        "<#Supplementary References>",
+        "# 1. Results",
+        "Ice was dark in the north (Martin and Roy 2019), and smoke came (Roy 2021).",
+        "# Supplementary References",
+        "Alex Martin and Camille Roy. Dark ice in the north. /Annals of Ice/, 7:101–108, 2019. URL <https://doi.org/10.1000/ice.1>.",
+        "C. Roy. Smoke over glaciers. /Journal of Snow/, 7:101–108, 2021.",
+    ];
+    let body = |cites: &str| format!("\\tableofcontents\n\\section{{Results}}\nIce was dark in the north \\citep{{martin2019}}, and smoke came \\citep{{{cites}}}.\n\\bibliography{{refs}}\n");
+    let c = carry(word(&paras), &tex(&body("roy2021")));
+    assert_eq!((c.changed, c.added, c.removed, c.listed, c.unlisted, left(&c)), (0, 0, 0, 0, 0, vec![]));
+    // Un ouvrage de plus ne sait pas s'y écrire : il est dit, et une seule fois.
+    let c = carry(word(&paras), &tex(&body("roy2021, tremblay2023")));
+    assert_eq!((c.changed, c.listed, c.unlisted, left(&c)), (1, 0, 0, vec![("work", "Tremblay et al. 2023")]));
+    // Un ouvrage que le .tex ne cite plus la quitte, la liste reste.
+    let mut c = carry(word(&paras), &tex(&body("martin2019")));
+    assert_eq!((c.listed, c.unlisted, left(&c)), (0, 1, vec![]));
+    assert_eq!(shown(&mut c.clean)[5..], ["Supplementary References", "Alex Martin and Camille Roy. Dark ice in the north. /Annals of Ice/, 7:101–108, 2019. URL <https://doi.org/10.1000/ice.1>."]);
+}
+
+#[test]
 fn a_cross_reference_takes_its_number_from_the_last_build() {
     let paras = ["# Results", "The albedo falls in the north (Fig. 2), where smoke is common in July.", "Melt starts late in the north."];
     let body = "\\section{Results}\nThe albedo falls in the north (Fig.~\\ref{fig:map}), where smoke is common in July.\n\nMelt starts late in the north, before the rain (Fig.~\\ref{fig:rain}).\n";
@@ -520,7 +802,7 @@ fn what_packages_print_is_not_written_again() {
     let mut c = carry(word(&paras), &tex("1.4", " and \\cref{fig:rain} of \\ce{H2O} at \\degC{5} and \\SI{9}{\\metre\\per\\second}, or \\enquote{ice}"));
     let now = shown(&mut c.tracked);
     assert_eq!(now[1], paras[1].replace("1.3", "[-1.3-][+1.4+]"));
-    assert_eq!(now[2].replace('\u{a0}', " "), paras[2].replace("valley", "valley[+ and Fig. 4 of H_{2}O at 5 °C and 9 m s−1, or “ice”+]"));
+    assert_eq!(now[2].replace('\u{a0}', " "), paras[2].replace("valley", "valley[+ and Fig. 4 of H_{2}O at 5 °C and 9 m s^{−1}, or “ice”+]"));
     assert_eq!(left(&c), []);
 }
 
@@ -624,6 +906,43 @@ The melt of each day follows from it.\n\\begin{equation}\\label{eq:melt}\nM = \\
     tex.labels = numbers(&[("eq:energy", "2"), ("eq:melt", "3")]);
     let mut c = carry(word(&paras), &tex);
     assert_eq!(shown(&mut c.clean)[2..], ["$E=Q-L$", "(2)", "The melt of each day follows from it.", "$M=\\frac{E}{L_{f}}+r$ (3)"]);
+    assert_eq!(left(&c), []);
+}
+
+#[test]
+fn an_equation_typed_alone_stays_until_it_changes() {
+    // Sans éditeur d'équations : tapée dans un tableau d'une rangée, son
+    // numéro à côté, ou au bout de sa ligne.
+    let paras = [
+        "# Methods",
+        "The energy left for melt comes from the balance.",
+        "| E_{r} = (1 ∕ w_{r}) Σ_{p} f_{p} | (1)",
+        "The melt of each day follows from it.",
+        "| M_{r} = [E_{r} D_{r}] ∕ |B̄_{r}|. | ",
+        "Its sum over the summer is a depth of water.",
+        "H_{r} = Σ_{t=1}^{92} M_{r,t} \t(2)",
+        "The depth is in millimetres.",
+    ];
+    let body = |sum: &str| {
+        format!(
+            "\\section{{Methods}}\n{}\n\\begin{{equation}}\\label{{eq:energy}}\nE_r = \\frac{{1}}{{w_r}} \\sum_p f_p{sum},\n\\end{{equation}}\n{}\n\\[\nM_r = \\frac{{E_r D_r}}{{|\\bar{{B}}_r|}}\n\\]\n{}\n\\begin{{equation}}\\label{{eq:depth}}\nH_r = \\sum_{{t=1}}^{{92}} M_{{r,t}}{sum}.\n\\end{{equation}}\n{}\n",
+            paras[1], paras[3], paras[5], paras[7]
+        )
+    };
+    let carried = |sum: &str, labels: [&str; 2]| {
+        let mut tex = tex(&body(sum));
+        tex.labels = numbers(&[("eq:energy", labels[0]), ("eq:depth", labels[1])]);
+        carry(word(&paras), &tex)
+    };
+    let c = carried("", ["1", "2"]);
+    assert_eq!((c.changed, c.added, c.removed, left(&c)), (0, 0, 0, vec![]));
+    // Le numéro seul, puis l'équation : elle devient une vraie équation.
+    let mut c = carried("", ["2", "3"]);
+    assert_eq!((shown(&mut c.clean)[3].as_str(), c.changed), ("(2)", 2));
+    let mut c = carried(" D_p", ["1", "2"]);
+    let all = shown(&mut c.tracked);
+    assert_eq!(all[2..4], ["[-E_{r} = (1 ∕ w_{r}) Σ_{p} f_{p}-][+$E_{r}=\\frac{1}{w_{r}}\\sum_{p} f_{p}D_{p},$+]", "(1)"]);
+    assert_eq!(shown(&mut c.clean)[8], "$H_{r}=\\sum_{t=1}^{92} M_{r,t}D_{p}.$ \t(2)");
     assert_eq!(left(&c), []);
 }
 

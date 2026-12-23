@@ -213,10 +213,12 @@ pub(super) fn blocks(page: &Page) -> Vec<Block> {
         }
         match a.kind {
             Kind::Space if is_break(tex, k) => {
+                // Dans `\shortstack{…}`, la case continue.
+                let inside = |from: usize| (from..k).any(|j| tex.atoms[j].kind == Kind::Open && page.pair[j].is_some_and(|end| end > k));
                 let line = source.contains("\\\\");
                 match &mut c.table {
                     None => c.cut(k, k + 1, line && !source.contains("\n\n")),
-                    Some(t) if line && t.inner == 0 && c.what.is_empty() => {
+                    Some(t) if line && t.inner == 0 && c.what.is_empty() && !inside(c.from) => {
                         c.cut(k, k + 1, false);
                         if let Some(t) = &mut c.table {
                             (t.row, t.cell) = (t.row + 1, 0);
@@ -266,6 +268,34 @@ pub(super) fn blocks(page: &Page) -> Vec<Block> {
     }
     drop_blank_rows(page, &mut out);
     out
+}
+
+/// Le titre d'un `\paragraph` s'imprime au début du texte qui le suit. Word
+/// l'y met aussi, ou le laisse seul au-dessus : ses mots le disent, sinon
+/// l'usage de ce Word. Rend les atomes de ceux qui ouvrent leur paragraphe.
+pub(super) fn run_in(page: &Page, blocks: &mut Vec<Block>) -> Vec<Range<usize>> {
+    let paras = |b: usize| -> Vec<usize> {
+        let here = |k: &Option<usize>| k.is_some_and(|k| blocks[b].atoms.contains(&k));
+        page.atom.iter().enumerate().filter(|(u, k)| here(k) && page.doc.units[*u].is_word()).map(|(u, _)| page.doc.para_of(u)).collect()
+    };
+    let there = |b: usize| -> Option<bool> {
+        let title = paras(b);
+        let words = blocks[b].atoms.clone().filter(|&k| page.tex.atoms[k].kind == Kind::Word).count();
+        let count = |p: usize| title.iter().filter(|q| **q == p).count();
+        let para = title.iter().copied().max_by_key(|p| count(*p))?;
+        (2 * count(para) >= words).then(|| paras(b + 1).contains(&para))
+    };
+    let opens = |b: &usize| blocks[*b].what == What::Heading(4) && blocks.get(b + 1).is_some_and(|n| n.what == What::Text && n.item.is_none());
+    let seen: Vec<(usize, Option<bool>)> = (0..blocks.len()).filter(opens).map(|b| (b, there(b))).collect();
+    let usual = seen.iter().filter(|s| s.1 == Some(true)).count() > seen.iter().filter(|s| s.1 == Some(false)).count();
+    let joined: Vec<usize> = seen.into_iter().filter(|s| s.1.unwrap_or(usual)).map(|s| s.0).collect();
+    let titles = joined.iter().map(|&b| blocks[b].atoms.clone()).collect();
+    for b in joined.into_iter().rev() {
+        let text = blocks.remove(b + 1);
+        let title = &mut blocks[b];
+        *title = Block { atoms: title.atoms.start..text.atoms.end, follows: title.follows, ..text };
+    }
+    titles
 }
 
 /// L'étiquette d'une équation, si elle n'en a qu'une.

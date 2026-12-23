@@ -6,7 +6,7 @@
 //! deux, ou deux phrases réunies, restent une seule retouche. Rien ici ne
 //! regarde le .tex : une retouche garde son rang d'une lecture à l'autre.
 
-use super::tex::{self, Kind, Piece, SUPERSCRIPTS, bare, is_invisible, is_subscript, is_superscript, plain_letter, script_run};
+use super::tex::{self, Kind, Piece, SUPERSCRIPTS, bare, is_greek, is_invisible, is_subscript, is_superscript, plain_letter, script_run};
 use crate::model::{DocModel, Para};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -308,11 +308,11 @@ fn units_of(chars: &[Char], objects: &[Object]) -> Vec<(Unit, Range<usize>)> {
             add(Kind::Math, read(to), bare(&latex), Some(latex), None, to);
             to
         } else if c.c.is_alphabetic() || c.c.is_numeric() {
-            let digits = c.c.is_numeric();
+            let (digits, greek) = (c.c.is_numeric(), is_greek(c.c));
             let accent = |c: char| ('\u{300}'..'\u{370}').contains(&c);
             let same = |n: Char| {
                 let n = n.c;
-                n.is_numeric() == digits && (n.is_alphanumeric() || accent(n)) && !is_superscript(n) && !is_subscript(n) && object_of(n).is_none()
+                n.is_numeric() == digits && (n.is_alphanumeric() && is_greek(n) == greek || accent(n)) && !is_superscript(n) && !is_subscript(n) && object_of(n).is_none()
             };
             let to = run(&|n: Char| n.script.is_none() && same(n)).max(i + 1);
             let text = read(to);
@@ -721,12 +721,40 @@ pub(super) fn read(model: &DocModel, french: bool) -> Doc {
     doc
 }
 
+/// Ce qui accompagne « references » dans le titre d'une liste.
+const AROUND: [&str; 50] = [
+    "supplementary", "supplemental", "supplement", "supporting", "additional", "further", "other", "selected", "cited", "literature", "works", "list", "main", "text", "article",
+    "manuscript", "paper", "methods", "notes", "information", "material", "materials", "appendix", "online", "of", "for", "to", "in", "the", "and", "supplémentaires", "complémentaires",
+    "additionnelles", "citées", "bibliographiques", "liste", "texte", "principal", "manuscrit", "méthodes", "matériel", "annexe", "des", "de", "du", "les", "la", "le", "l'article", "et",
+];
+
+/// Le titre d'une liste de références : « References », « 5. Supplementary
+/// References », « Références citées ».
+pub(super) fn is_list_title(text: &str) -> bool {
+    let text = text.trim().trim_end_matches([':', '.']).replace('’', "'").to_lowercase();
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    // Son numéro : « 5. », « S5 », « IV. »
+    if words.len() > 1 && (words[0].ends_with(['.', ')']) || words[0].contains(|c: char| c.is_ascii_digit())) {
+        words.remove(0);
+    }
+    let has = |names: &[&str]| words.iter().any(|w| names.contains(w));
+    match words.as_slice() {
+        ["reference"] | ["reference", "list"] => true,
+        _ => {
+            let list = ["references", "références", "bibliography", "bibliographie"];
+            (has(&list) || has(&["cited"]) && has(&["literature", "works"])) && words.len() < 7 && words.iter().all(|w| list.contains(w) || AROUND.contains(w))
+        }
+    }
+}
+
 /// Les paragraphes sous le titre « References », jusqu'au titre suivant.
 fn references(paras: &[Para]) -> Range<usize> {
-    const TITLES: [&str; 7] = ["references", "reference", "bibliography", "literature cited", "références", "bibliographie", "références bibliographiques"];
-    // Une colonne de tableau peut s'appeler « Reference ».
-    let named = |p: &Para| p.cell.is_none() && TITLES.contains(&p.text.trim().trim_end_matches([':', '.']).to_lowercase().as_str());
-    let Some(title) = paras.iter().rposition(named) else {
+    // Une colonne de tableau peut s'appeler « Reference », et la ligne d'un
+    // sommaire redire ce titre ; de deux listes, celle qui n'est que
+    // « References ».
+    let rank = |p: &Para| (p.heading.is_some_and(|h| h > 0), p.text.split_whitespace().count() == 1);
+    let titles = paras.iter().enumerate().filter(|(_, p)| p.cell.is_none() && is_list_title(&p.text));
+    let Some((title, _)) = titles.max_by_key(|(k, p)| (rank(p), *k)) else {
         // Sans titre, les paragraphes qui en ont le style.
         let styled = |p: &Para| p.style.as_deref().is_some_and(|s| s.to_lowercase().starts_with("bibliogra"));
         let end = paras.iter().rposition(styled).map_or(0, |n| n + 1);
@@ -856,6 +884,32 @@ pub(super) mod tests {
         assert_eq!(references(&model.paragraphs), 4..5);
         model.paragraphs.truncate(3);
         assert!(references(&model.paragraphs).is_empty());
+    }
+
+    #[test]
+    fn a_list_of_references_goes_by_many_titles() {
+        for title in ["References", "references:", "5. References", "S5 Supplementary References", "Literature cited", "Works Cited", "References and notes", "Reference", "Reference list", "Références citées", "Références de l’article"] {
+            assert!(is_list_title(title), "{title}");
+        }
+        for title in ["", "5.", "Works", "Cited", "Reference run", "Reference material", "References are listed below", "Supplementary methods"] {
+            assert!(!is_list_title(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn the_list_is_under_its_title_not_under_its_line_in_the_contents() {
+        let mut model = model(&["Methods", "References", "Figures", "Methods", "Ice melts.", "Supplementary References", "Ren, S. 2021. Glacier albedo.", "Figures"]);
+        [3, 5, 7].iter().for_each(|&k| model.paragraphs[k].heading = Some(1));
+        assert_eq!(references(&model.paragraphs), 6..7);
+    }
+
+    #[test]
+    fn a_word_ends_where_the_alphabet_changes() {
+        let cut = |text: &str| units_in(text).into_iter().map(|u| u.text).collect::<Vec<_>>();
+        assert_eq!(cut("Δelpd µm αβ R\u{302}T"), ["Δ", "elpd", " ", "µ", "m", " ", "αβ", " ", "R\u{302}T"]);
+        // Collés, ils ne font qu'un mot pour qui aligne ou compte.
+        let units = units_in("a Δelpd");
+        assert_eq!(words_of(&units).iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["a", "δelpd"]);
     }
 
     #[test]

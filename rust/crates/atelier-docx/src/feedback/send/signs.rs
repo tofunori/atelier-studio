@@ -1,16 +1,18 @@
 //! Les deux textes signe par signe : ce que montre Word, ce que dit le .tex.
 
 use super::blocks::Block;
+use super::numbers::Numbers;
 use super::plan::excerpt;
 use crate::feedback::latex::command_name;
 use crate::feedback::merge::Page;
 use crate::feedback::tex::Kind;
 use crate::feedback::word::Unit;
 use crate::model::{DocModel, Para, Segment};
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Gras, italique, souligné, exposant, indice.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct Look {
     pub b: bool,
     pub i: bool,
@@ -53,11 +55,19 @@ pub(super) struct Script<'a> {
     chars: Vec<Vec<char>>,
     /// Ceux que tient chaque champ.
     fields: Vec<Vec<Range<usize>>>,
+    /// Où commence le texte des titres dont Word tape le numéro.
+    typed: HashMap<usize, usize>,
 }
 
 impl<'a> Script<'a> {
-    pub fn new(model: &'a DocModel, page: &'a Page) -> Script<'a> {
-        Script { model, units: &page.doc.units, chars: model.paragraphs.iter().map(|p| p.text.chars().collect()).collect(), fields: model.paragraphs.iter().map(fields).collect() }
+    pub fn new(model: &'a DocModel, page: &'a Page, numbers: &Numbers) -> Script<'a> {
+        let typed = numbers.typed.iter().map(|(p, n)| (*p, n.body)).collect();
+        Script { model, units: &page.doc.units, chars: model.paragraphs.iter().map(|p| p.text.chars().collect()).collect(), fields: model.paragraphs.iter().map(fields).collect(), typed }
+    }
+
+    /// Où commence le texte d'un paragraphe : après son numéro.
+    pub fn body(&self, para: usize) -> usize {
+        self.typed.get(&para).copied().unwrap_or(0)
     }
 
     /// Le champ que touchent ces caractères.
@@ -161,7 +171,7 @@ pub(super) fn said(page: &Page, script: &Script, paras: &Range<usize>) -> Vec<Sa
     let doc = page.doc;
     let mut out: Vec<Said> = Vec::new();
     for p in paras.clone() {
-        for u in (doc.para_start[p]..doc.para_start[p + 1]).filter(|&u| !doc.units[u].blank() && !is_label(page, u)) {
+        for u in (doc.para_start[p]..doc.para_start[p + 1]).filter(|&u| !doc.units[u].blank() && !is_label(page, u) && doc.spans[u].start >= script.body(p)) {
             let (formula, at) = (doc.units[u].formula, doc.spans[u].clone());
             // Un champ se garde ou se récrit en entier.
             let field = script.field(p, &at);

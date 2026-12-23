@@ -6,9 +6,10 @@
 //! lit d'un trait.
 
 use super::blocks::Block;
-use super::formula::{canonical, formula_source};
+use super::formula::{canonical, formula_at, formula_source};
 use super::pairs::Pair;
 use super::signs::{Look, Said, Says, Script, Sign, said, signs};
+use super::typed::{letters, typed, typed_in};
 use super::voice::{Doubt, Tok, Voice, number_in};
 use crate::feedback::latex::{command_name, is_worded};
 use crate::feedback::locate::Finder;
@@ -17,7 +18,7 @@ use crate::feedback::tex::{Kind, target};
 use crate::feedback::word::{exact, text_of};
 use crate::link::address;
 use crate::paste::RunIn;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// Des caractères qui partent, et ce qui vient à leur place.
@@ -119,11 +120,15 @@ impl Differ<'_, '_> {
         let near = || units.clone().filter_map(|u| Some((u, page.atom[u].filter(|k| atoms.contains(k))?))).collect();
         let mut links: HashMap<usize, usize> = self.finder.pairs(units.clone(), &atoms).map_or_else(near, |all| all.into_iter().collect());
         self.surrounded(&units, &atoms, &mut links);
+        let typed = self.typed(&units, &atoms, &mut links);
         let mut back: HashMap<usize, usize> = HashMap::new();
         links.iter().for_each(|(&u, &k)| {
             back.entry(k).and_modify(|v| *v = u.min(*v)).or_insert(u);
         });
-        let whole = |equation: &Range<usize>| equation.clone().find_map(|k| back.get(&k)).map_or_else(|| self.voice.is_whole(equation), |&u| doc.units[u].formula.is_some());
+        let whole = |equation: &Range<usize>| {
+            let there = equation.clone().find_map(|k| back.get(&k));
+            typed.contains(&equation.start) || self.voice.is_built(equation) || there.map_or_else(|| self.voice.is_whole(equation), |&u| doc.units[u].formula.is_some())
+        };
         let joined = |n: usize| {
             let at = blocks[n].atoms.start;
             let left = (atoms.start..at).rev().find_map(|k| back.get(&k));
@@ -189,6 +194,43 @@ impl Differ<'_, '_> {
             links.retain(|_, a| *a != k);
             links.extend(whole.map(|v| (v, k)));
         }
+    }
+
+    /// Les équations que Word écrit en toutes lettres : « R̂ ≤ 1.01 »,
+    /// « (1/22) Σ B_g ». Tous leurs signes leur répondent ; rend où chacune
+    /// commence.
+    fn typed(&self, units: &Range<usize>, atoms: &Range<usize>, links: &mut HashMap<usize, usize>) -> HashSet<usize> {
+        let all = &self.page.doc.units;
+        let mut out = HashSet::new();
+        let (mut k, mut next) = (atoms.start, units.start);
+        while k < atoms.end {
+            let Some(equation) = self.page.equation(k) else {
+                k += 1;
+                continue;
+            };
+            k = equation.end;
+            let Some(form) = typed(&formula_at(self.page.tex, &equation)) else { continue };
+            // Entre ce qui se répond avant elle et après elle.
+            let from = links.iter().filter(|(_, a)| **a < equation.start).map(|(u, _)| u + 1).max().unwrap_or(next).max(next);
+            let to = links.iter().filter(|(_, a)| **a >= equation.end).map(|(u, _)| *u).min().unwrap_or(units.end);
+            let size = letters(&form);
+            let run = |from: usize| {
+                let mut said = 0;
+                let ends = (from..to).take_while(|&u| all[u].formula.is_none()).take_while(|&u| {
+                    said += letters(all[u].latex.as_deref().unwrap_or(&all[u].text));
+                    said <= size
+                });
+                let ends: Vec<usize> = ends.filter(|&u| !all[u].blank()).collect();
+                ends.into_iter().rev().map(|u| from..u + 1).find(|r| typed_in(&all[r.clone()]).as_ref() == Some(&form))
+            };
+            let known = |r: &Range<usize>| r.clone().filter(|u| links.get(u).is_some_and(|a| equation.contains(a))).count();
+            let Some(run) = (from..to).filter(|&u| !all[u].blank()).filter_map(run).rev().max_by_key(known) else { continue };
+            next = run.end;
+            links.retain(|_, a| !equation.contains(a));
+            links.extend(run.map(|u| (u, equation.start)));
+            out.insert(equation.start);
+        }
+        out
     }
 
     /// Deux signes d'une même équation.
@@ -272,7 +314,7 @@ impl Differ<'_, '_> {
         }
         let [sign] = signs else { return false };
         if sign.says == Says::Equation {
-            return false;
+            return typed_in(units).is_some_and(|said| typed(&formula_at(tex, &sign.atoms)) == Some(said));
         }
         let a = &tex.atoms[sign.atoms.start];
         let shown: String = units.iter().map(|u| u.exact.as_str()).collect();

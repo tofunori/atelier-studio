@@ -78,6 +78,16 @@ pub(crate) fn command(sign: char) -> Option<&'static str> {
     SYMBOLS.iter().chain(ALIASES).find(|(u, _)| u.chars().eq([sign])).map(|(_, c)| *c)
 }
 
+/// Le signe d'une somme, d'une intégrale : « sum » → « ∑ ».
+pub(crate) fn nary(command: &str) -> Option<&'static str> {
+    NARY.iter().find(|(_, c)| *c == command).map(|(u, _)| *u)
+}
+
+/// L'accent que pose une commande, en signe combiné : « hat » → « ◌̂ ».
+pub(crate) fn accent(command: &str) -> Option<&'static str> {
+    ACCENTS.iter().find(|(_, c)| *c == command).map(|(u, _)| *u)
+}
+
 /// Fonction écrite en romain par LaTeX (`\log`, `\exp`).
 pub(crate) fn is_function(command: &str) -> bool {
     FUNCS.contains(&command)

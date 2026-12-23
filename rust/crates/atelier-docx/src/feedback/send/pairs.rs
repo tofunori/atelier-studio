@@ -2,14 +2,18 @@
 //!
 //! Les signes alignés d'un bout à l'autre du document en décident ; un
 //! paragraphe coupé en deux, ou deux réunis, restent ensemble. Entre deux
-//! paragraphes sûrs, ceux de même nature vont ensemble dans l'ordre. Un
-//! tableau se compare case par case.
+//! paragraphes sûrs, ceux de même nature vont ensemble dans l'ordre. Les
+//! tableaux ont leur propre règle (`tables`).
 
 use super::aside::front;
 use super::blocks::{Block, What};
+use super::formula::formula_at;
+use super::numbers::numeral;
+use super::tables::tables;
+use super::typed::{ended, kinship, typed, typed_alone};
 use crate::feedback::merge::Page;
 use crate::feedback::tex::Kind;
-use crate::feedback::word::{exact, loose};
+use crate::feedback::word::{exact, is_list_title, loose};
 use crate::model::{DocModel, Para};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -46,9 +50,10 @@ pub(super) struct Pairs {
     pub fresh: Vec<(Range<usize>, Option<usize>)>,
     /// Paragraphes de Word sans réponse qu'on laisse en place.
     pub kept: Vec<usize>,
-    /// Tableaux du .tex que Word n'a pas, ou sous une autre forme.
-    pub tables: Vec<usize>,
-    /// Tableaux de Word qui ne répondent à aucun, par leur premier
+    /// Tableaux et rangées du .tex que Word n'a pas, ou sous une autre forme :
+    /// leurs atomes.
+    pub tables: Vec<Range<usize>>,
+    /// Tableaux et rangées de Word qui ne répondent à aucun, par leur premier
     /// paragraphe qui parle.
     pub alone: Vec<usize>,
 }
@@ -56,19 +61,22 @@ pub(super) struct Pairs {
 /// Styles des paragraphes que Word ou LaTeX compose : une table des matières.
 const BUILT: [&str; 6] = ["toc", "tm ", "table of", "table des", "tdm", "index"];
 
-/// Titres que LaTeX compose sans que le .tex les écrive.
-const MADE: [&str; 14] = [
-    "abstract", "summary", "résumé", "references", "reference", "bibliography", "literature cited", "références", "bibliographie", "références bibliographiques", "keywords", "contents",
-    "figures", "tables",
-];
+/// Titres que LaTeX compose sans que le .tex les écrive, celui de la liste des
+/// références excepté (`is_list_title`).
+const MADE: [&str; 7] = ["abstract", "summary", "résumé", "keywords", "contents", "figures", "tables"];
+
+/// Un paragraphe des listes que Word compose lui-même (sommaire, index).
+pub(super) fn is_built(p: &Para) -> bool {
+    p.style.as_deref().is_some_and(|s| BUILT.iter().any(|n| s.to_lowercase().starts_with(n)))
+}
 
 pub(super) fn roles(model: &DocModel, page: &Page, blocks: &[Block]) -> Vec<Role> {
     let doc = page.doc;
     let named = |text: &str| text.trim().trim_end_matches([':', '.']).to_lowercase();
     let titles: HashSet<String> = blocks.iter().filter(|b| matches!(b.what, What::Heading(_))).map(|b| named(&page.said(b.atoms.clone()))).collect();
-    let made = |p: &Para| MADE.contains(&named(&p.text).as_str()) && !titles.contains(&named(&p.text));
+    let bare = |text: &str| named(&text.chars().skip(numeral(text).map_or(0, |n| n.body)).collect::<String>());
+    let made = |p: &Para| (MADE.contains(&named(&p.text).as_str()) || is_list_title(&p.text)) && !titles.contains(&named(&p.text)) && !titles.contains(&bare(&p.text));
     let styled = |p: &Para, names: &[&str]| p.style.as_deref().is_some_and(|s| names.iter().any(|n| s.to_lowercase().contains(n)));
-    let built = |p: &Para| p.style.as_deref().is_some_and(|s| BUILT.iter().any(|n| s.to_lowercase().starts_with(n)));
     let shows = |k: usize| doc.para_start[k]..doc.para_start[k + 1];
     let number = |text: &str| text.trim_matches(['(', ')']).chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'));
     // Une équation seule sur sa ligne, son numéro au bout ou non.
@@ -80,6 +88,15 @@ pub(super) fn roles(model: &DocModel, page: &Page, blocks: &[Block]) -> Vec<Role
         let numbered = rest.starts_with('(') && rest.ends_with(')') && number(&rest);
         first.is_some() && (numbered || shown && rest.is_empty())
     };
+    // Tapée au clavier : la même que le .tex, ou presque là où un numéro, une
+    // case à elle, disent que c'en est une.
+    let equations: Vec<String> = blocks.iter().filter(|b| b.what == What::Display).filter_map(|b| typed(&formula_at(page.tex, &b.atoms))).collect();
+    let spelled = |k: usize| {
+        let units = &doc.units[shows(k)];
+        let Some((at, said)) = typed_alone(units).filter(|_| !equations.is_empty()) else { return false };
+        let apart = model.paragraphs[k].cell.is_some() || units[at.end..].iter().any(|u| !u.blank());
+        equations.iter().map(|e| ended(e)).any(|e| e == said || apart && kinship(e, &said) >= KIN)
+    };
     let mut out: Vec<Role> = model
         .paragraphs
         .iter()
@@ -88,13 +105,13 @@ pub(super) fn roles(model: &DocModel, page: &Page, blocks: &[Block]) -> Vec<Role
             let empty = shows(k).all(|u| doc.units[u].blank());
             let label = doc.sentences.get(doc.sentence.get(doc.para_start[k]).copied().unwrap_or(usize::MAX)).is_some_and(|s| s.para == k && s.label);
             match p.heading {
-                _ if doc.references.contains(&k) || built(p) => Role::Made,
+                _ if doc.references.contains(&k) || is_built(p) => Role::Made,
                 _ if p.cell.is_some() => Role::Cell,
                 _ if empty => Role::Made,
                 Some(0) => Role::Title,
                 _ if made(p) => Role::Made,
                 Some(_) => Role::Heading,
-                None if alone(k) => Role::Display,
+                None if alone(k) || spelled(k) => Role::Display,
                 None if styled(p, &["caption", "légende", "legende", "lgende"]) || label => Role::Caption,
                 None if styled(p, &["author", "auteur", "date", "affiliation"]) => Role::Front,
                 None => Role::Text,
@@ -120,9 +137,9 @@ pub(super) fn roles(model: &DocModel, page: &Page, blocks: &[Block]) -> Vec<Role
         let to = (from..out.len()).find(|&k| model.paragraphs[k].cell.is_none_or(|c| c[0] != table)).unwrap_or(out.len());
         let full: Vec<usize> = (from..to).filter(|&k| shows(k).any(|u| !doc.units[u].blank())).collect();
         if let [equation, rest @ ..] = full.as_slice()
-            && alone(*equation)
             && rest.len() < 2
             && rest.iter().all(|&k| number(model.paragraphs[k].text.trim()))
+            && (alone(*equation) || spelled(*equation))
         {
             out[from..to].fill(Role::Made);
             out[*equation] = Role::Display;
@@ -131,6 +148,9 @@ pub(super) fn roles(model: &DocModel, page: &Page, blocks: &[Block]) -> Vec<Role
     }
     out
 }
+
+/// Deux équations tapées dont l'une est l'autre, retouchée.
+const KIN: f64 = 0.6;
 
 struct Matching<'a, 'p> {
     page: &'a Page<'p>,
@@ -144,7 +164,7 @@ struct Matching<'a, 'p> {
 /// Au moins cette part des mots du plus court se répondent.
 const SHARED: f64 = 0.4;
 /// Deux paragraphes dont la moitié des mots, ou presque, sont les mêmes.
-const ALIKE: f64 = 0.3;
+pub(super) const ALIKE: f64 = 0.3;
 
 impl Matching<'_, '_> {
     fn fits(&self, p: usize, b: usize) -> bool {
@@ -190,10 +210,6 @@ impl Matching<'_, '_> {
                 *shared.entry((doc.para_of(u), b)).or_default() += 1;
             }
         }
-        // Un titre écrit au fil du texte (`\paragraph`).
-        let run_in = |p: usize, b: usize| {
-            matches!(self.blocks[b].what, What::Heading(4)) && self.roles[p] == Role::Text && shared.contains_key(&(p, b + 1)) && self.blocks.get(b + 1).is_some_and(|n| n.what == What::Text)
-        };
         // Un `\\` laisse le paragraphe continuer : un bout court lui reste.
         let goes_on = |p: usize, b: usize| {
             let joined = |a: usize, b: usize| self.blocks.get(b).is_some_and(|n| n.follows && n.what == self.blocks[a].what) && shared.contains_key(&(p, a)) && shared.contains_key(&(p, b));
@@ -207,7 +223,7 @@ impl Matching<'_, '_> {
                 let strong = n >= 0.6 * said.max(written);
                 let same = matches!(self.roles[*p], Role::Text | Role::Heading | Role::Title) && matches!(self.blocks[*b].what, What::Text | What::Heading(_) | What::Title);
                 let fits = self.fits(*p, *b);
-                n >= 0.6 * written && (run_in(*p, *b) || (fits || same) && goes_on(*p, *b)) || strong && (fits || same) || fits && n >= 3.0 && n >= SHARED * said.min(written)
+                n >= 0.6 * written && (fits || same) && goes_on(*p, *b) || strong && (fits || same) || fits && n >= 3.0 && n >= SHARED * said.min(written)
             })
             .map(|((p, b), n)| (*p, *b, *n))
             .collect();
@@ -352,7 +368,10 @@ pub(super) fn pairs(model: &DocModel, page: &Page, blocks: &[Block], roles: &[Ro
     }
     more.iter().for_each(|p| mark(&mut taken, p));
     out.extend(more);
-    let tables = tables(model, &m, &mut out, &mut taken);
+    let table = |p: usize| model.paragraphs[p].cell.map(|c| c.map(|x| x as usize));
+    let cells = (0..roles.len()).filter(|&p| roles[p] == Role::Cell).filter_map(|p| Some((table(p)?, p)));
+    let tables = tables(cells, page, blocks, &m.said, &m.written);
+    out.extend(tables.pairs);
     out.sort_by_key(|p| p.paras.start);
 
     // Avant le premier paragraphe du texte, Word a ce que LaTeX compose
@@ -362,9 +381,11 @@ pub(super) fn pairs(model: &DocModel, page: &Page, blocks: &[Block], roles: &[Ro
     let free = (0..roles.len()).filter(|&p| !taken[0][p] && !matches!(roles[p], Role::Made | Role::Cell));
     let (gone, kept) = free.partition(|&p| (first..last).contains(&p) && matches!(roles[p], Role::Text | Role::Heading | Role::Display));
     // Un tableau sans un mot ne sert qu'à placer une image.
-    let table = |p: usize| model.paragraphs[p].cell.map(|c| c[0]);
-    let mut alone: Vec<usize> = (0..roles.len()).filter(|&p| roles[p] == Role::Cell && !taken[0][p] && !m.said[p].is_empty()).collect();
-    alone.dedup_by_key(|p| table(*p));
+    let stranger = |p: usize| table(p).is_some_and(|c| !tables.known.contains(&c[0]));
+    let mut alone: Vec<usize> = (0..roles.len()).filter(|&p| roles[p] == Role::Cell && stranger(p) && !m.said[p].is_empty()).collect();
+    alone.dedup_by_key(|p| table(*p).map(|c| c[0]));
+    alone.extend(tables.spare);
+    alone.sort_unstable();
     let seats = seats(&m, &out);
     let mut fresh: Vec<(Range<usize>, Option<usize>)> = Vec::new();
     for b in (0..blocks.len()).filter(|&b| !taken[1][b] && blocks[b].cell.is_none()) {
@@ -373,7 +394,7 @@ pub(super) fn pairs(model: &DocModel, page: &Page, blocks: &[Block], roles: &[Ro
             _ => fresh.push((b..b + 1, seats.range(..b).next_back().map(|(_, p)| *p))),
         }
     }
-    Pairs { pairs: out, gone, fresh, kept, tables, alone }
+    Pairs { pairs: out, gone, fresh, kept, tables: tables.lost, alone }
 }
 
 /// Le paragraphe de Word après lequel vient ce qui suit chaque bloc. Une
@@ -408,57 +429,8 @@ fn below(roles: &[Role], page: &Page, caption: usize) -> usize {
     end - 1
 }
 
-/// Les tableaux qui ont la même forme des deux côtés, case par case ; rend
-/// ceux du .tex qu'on n'a pas su suivre.
-fn tables(model: &DocModel, m: &Matching, out: &mut Vec<Pair>, taken: &mut [Vec<bool>; 2]) -> Vec<usize> {
-    let mut word: BTreeMap<usize, BTreeMap<(usize, usize), Vec<usize>>> = BTreeMap::new();
-    for (p, para) in model.paragraphs.iter().enumerate().filter(|(p, _)| m.roles[*p] == Role::Cell) {
-        if let Some([t, r, c]) = para.cell {
-            word.entry(t as usize).or_default().entry((r as usize, c as usize)).or_default().push(p);
-        }
-    }
-    let mut tex: BTreeMap<usize, BTreeMap<(usize, usize), usize>> = BTreeMap::new();
-    for (b, block) in m.blocks.iter().enumerate() {
-        if let Some([t, r, c]) = block.cell {
-            tex.entry(t).or_default().insert((r, c), b);
-        }
-    }
-    let bag = |cells: Vec<&Vec<String>>| -> Vec<String> { cells.into_iter().flatten().cloned().collect() };
-    let mut lost = Vec::new();
-    let mut free: Vec<usize> = word.keys().copied().collect();
-    for (t, cells) in &tex {
-        let mine = bag(cells.values().map(|&b| &m.written[b]).collect());
-        let near = free
-            .iter()
-            .map(|w| {
-                let theirs = bag(word[w].values().flatten().map(|&p| &m.said[p]).collect());
-                let common = overlap(&mine, &theirs);
-                (common, *w)
-            })
-            .max_by(|x, y| x.0.total_cmp(&y.0).then(y.1.cmp(&x.1)));
-        let Some((_, w)) = near.filter(|x| x.0 >= ALIKE) else {
-            lost.push(*t);
-            continue;
-        };
-        free.retain(|x| *x != w);
-        if !word[&w].keys().eq(cells.keys()) {
-            word[&w].values().flatten().for_each(|&p| taken[0][p] = true);
-            lost.push(*t);
-            continue;
-        }
-        for (at, &b) in cells {
-            let ps = &word[&w][at];
-            let pair = Pair { paras: ps[0]..ps[ps.len() - 1] + 1, blocks: b..b + 1 };
-            taken[0][pair.paras.clone()].fill(true);
-            taken[1][b] = true;
-            out.push(pair);
-        }
-    }
-    lost
-}
-
 /// Part des mots communs, dans n'importe quel ordre.
-fn overlap(a: &[String], b: &[String]) -> f64 {
+pub(super) fn overlap(a: &[String], b: &[String]) -> f64 {
     let mut left: HashMap<&str, i32> = HashMap::new();
     a.iter().for_each(|w| *left.entry(w).or_default() += 1);
     let common = b.iter().filter(|w| left.get_mut(w.as_str()).is_some_and(|n| std::mem::replace(n, *n - 1) > 0)).count();

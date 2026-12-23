@@ -12,7 +12,7 @@ use super::formula::uncommented;
 use super::seeds::Seed;
 use super::signs::Script;
 use super::voice::Voice;
-use crate::feedback::bib::{Reference, plain, printed};
+use crate::feedback::bib::{Name, Reference, plain, printed};
 use crate::feedback::edits::fold;
 use crate::feedback::merge::Page;
 use crate::feedback::tex::{Kind, TexText, is_invisible};
@@ -99,15 +99,23 @@ pub(super) fn entries(page: &Page, model: &DocModel) -> Vec<Entry> {
 struct Card<'a> {
     r: &'a Reference,
     doi: Option<String>,
-    /// Par quoi elle commence : son premier auteur, sinon son titre.
-    opens: String,
+    /// Par quoi elle peut commencer : son premier auteur (« Roy, Camille »,
+    /// « Camille Roy », « C. Roy »), sinon son titre.
+    opens: Vec<String>,
     title: Vec<String>,
 }
 
 impl Card<'_> {
     fn new(r: &Reference) -> Card<'_> {
         let title = titled(r);
-        Card { r, doi: r.doi().map(|d| d.to_lowercase()), opens: fold(r.families.first().unwrap_or(&title)), title: words(&title).into_iter().collect() }
+        let opens = match authors(r).first() {
+            Some(n) => {
+                let initials: String = n.given.split([' ', '-']).filter_map(|w| w.chars().next()).collect();
+                ["", &n.given, &initials].map(|given| fold(&format!("{given}{}", n.family))).into()
+            }
+            None => vec![fold(&title)],
+        };
+        Card { r, doi: r.doi().map(|d| d.to_lowercase()), opens, title: words(&title).into_iter().collect() }
     }
 
     /// Cette entrée commence par son auteur et dit son titre ; son année aussi,
@@ -118,8 +126,14 @@ impl Card<'_> {
         let same = |w: &String| w.strip_prefix(self.r.year.as_str()).is_some_and(lettered);
         let dated = self.r.year.is_empty() || words.iter().any(same) || !words.iter().any(any);
         let told = self.title.iter().filter(|w| words.contains(*w)).count();
-        !self.opens.is_empty() && start.starts_with(&self.opens) && !self.title.is_empty() && told * 10 >= self.title.len() * 9 && dated
+        let opens = self.opens.iter().any(|o| !o.is_empty() && start.starts_with(o));
+        opens && !self.title.is_empty() && told * 10 >= self.title.len() * 9 && dated
     }
+}
+
+/// Ses auteurs ; à défaut, ses éditeurs.
+fn authors(r: &Reference) -> Vec<Name> {
+    r.names(if r.field("author").is_some() { "author" } else { "editor" }).0
 }
 
 fn titled(r: &Reference) -> String {
@@ -170,7 +184,7 @@ fn year_in(text: &str, year: &str) -> Option<String> {
 type Rank = (Vec<String>, String, String);
 
 fn rank(r: &Reference, year: &str) -> Rank {
-    let names = r.names(if r.field("author").is_some() { "author" } else { "editor" }).0;
+    let names = authors(r);
     let title = fold(&titled(r));
     let first = if names.is_empty() { vec![title.clone()] } else { names.iter().flat_map(|n| [fold(&n.family), fold(&n.given)]).collect() };
     (first, year.into(), title)
