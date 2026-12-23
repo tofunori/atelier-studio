@@ -62,8 +62,8 @@ const drawn = (page: Page) => page.evaluate(() => ({
   figures: Array.from(document.querySelectorAll<HTMLImageElement>('#paper .d-p img')).filter((i) => i.src.includes('/docx/media')).length,
 }));
 
-/** Amène à l'écran le paragraphe `idx`, pose le curseur après `at` lettres de son texte. */
-async function caretIn(page: Page, idx: number, at: number) {
+/** Amène le paragraphe `idx` au milieu de l'écran. */
+async function bring(page: Page, idx: number) {
   await page.evaluate(async (i) => {
     const p = document.querySelector<HTMLElement>(`.d-p[data-idx="${i}"]`)!;
     // Un morceau endormi se réveille d'abord, puis le paragraphe trouve sa place.
@@ -76,6 +76,10 @@ async function caretIn(page: Page, idx: number, at: number) {
     p.scrollIntoView({block: 'center'});
   }, idx);
   await calm(page);
+}
+/** Amène à l'écran le paragraphe `idx`, pose le curseur après `at` lettres de son texte. */
+async function caretIn(page: Page, idx: number, at: number) {
+  await bring(page, idx);
   await page.evaluate(([i, n]) => {
     const p = document.querySelector<HTMLElement>(`.d-p[data-idx="${i}"]`)!;
     document.getElementById('paper')!.focus({preventScroll: true});
@@ -196,4 +200,45 @@ test('docx: dans un long manuscrit, accepter une modification ou zoomer ne redes
   expect(now.awake).toBeLessThan(PARAS / 4);
   expect(media.size - seen).toBeLessThan(20);
   expect(await sheets(page)).toBe(pages);
+});
+
+test('docx: dans un long manuscrit, changer de vue laisse à sa place la figure qu\'on regarde', async ({page, project}) => {
+  test.slow();
+  await open(page, project);
+  const top = (idx: number) => page.locator(`.d-p[data-idx="${idx}"] img`).evaluate((i) => i.getBoundingClientRect().top);
+  // Lecture cache les suppressions : le texte remonte, des figures changent de
+  // feuille, et le fond remesure tout le manuscrit. Elles sautaient (860 px).
+  for (const idx of [38, 208, 408, 598, 1008]) {
+    await bring(page, idx);
+    const at = await top(idx);
+    for (const name of ['Lecture', 'Révision']) {
+      await page.locator('#ddView').click();
+      await page.locator('.menu.show .mi', {hasText: name}).click();
+      await calm(page);
+      expect(Math.abs(await top(idx) - at), `figure du paragraphe ${idx}, ${name}`).toBeLessThan(3);
+    }
+  }
+});
+
+test('docx: une feuille ne se coupe jamais au milieu d\'un mot', async ({page, project}) => {
+  await open(page, project);
+  let cuts = 0;
+  for (const part of [0, 0.35, 0.7, 1]) {
+    await page.locator('#scroll').evaluate((s, f) => { s.scrollTop = (s.scrollHeight - s.clientHeight) * f; }, part);
+    await calm(page);
+    // Ce qui précède et ce qui suit chaque saut de page posé dans un paragraphe.
+    const seen = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k:not(.off) .d-p span.d-gap')).map((g) => {
+      const p = g.closest('.d-p')!, r = document.createRange();
+      r.setStart(p, 0);
+      r.setEndBefore(g);
+      const before = r.toString();
+      r.setStartAfter(g);
+      r.setEnd(p, p.childNodes.length);
+      return [before.slice(-12), r.toString().slice(0, 12)];
+    }));
+    cuts += seen.length;
+    // WebKit laissait la première lettre de la ligne sur la feuille d'avant.
+    expect(seen.filter(([a, b]) => /[^\s-]$/.test(a) && /^\S/.test(b)), `à ${part}`).toEqual([]);
+  }
+  expect(cuts).toBeGreaterThan(8);
 });
