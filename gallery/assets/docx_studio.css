@@ -121,8 +121,8 @@ body.hosted #btnNav,body.hosted #btnNav+.vs,.bar2:not(.in-table) .tbl{display:no
 .fold1 .far1,.fold2 .far2,.fold3 .far3,.fold4 .far4,.fold5 .far5,.fold6 .far6,.fold7 .far7,.fold8 .far8{display:none}
 .fold1 .w-style>span{width:64px}.fold1 .w-font>span{width:80px}
 /* Un mot cède la place à son dessin. */
-.dd>.alt,.fold1 #ddTable>span,.fold4 #ddView>span:not(.alt){display:none}
-.fold1 #ddTable>.alt,.fold4 #ddView>.alt{display:flex}
+.dd>.alt,.fold1 #ddTable>span,.fold6 #ddView>span:not(.alt){display:none}
+.fold1 #ddTable>.alt,.fold6 #ddView>.alt{display:flex}
 .dd>.alt svg{color:var(--text-secondary)}
 
 /* ---- boutons ---- */
@@ -859,7 +859,8 @@ body.triage #scroll,body.triage.no-margin #scroll,body.triage.lane-over #scroll{
 .tri-cur{cursor:default}
 .tri-cur .tx{color:var(--text-secondary)}
 /* Passage en revue : la teinte de son auteur, comme une sélection. */
-#paper .tri-on,#paper .nav-on{background:color-mix(in srgb,var(--rev-color,var(--text-muted)) 14%,transparent);box-shadow:0 0 0 2px color-mix(in srgb,var(--rev-color,var(--text-muted)) 14%,transparent);border-radius:0;transition:background-color 120ms ease-out}
+/* Débord en haut et en bas seulement : sur les côtés, le mot barré et celui qui le remplace se couvriraient. */
+#paper .tri-on,#paper .nav-on{--on:color-mix(in srgb,var(--rev-color,var(--text-muted)) 14%,transparent);background:var(--on);box-shadow:0 -2px 0 var(--on),0 2px 0 var(--on);border-radius:0;transition:background-color 120ms ease-out}
 #paper .d-p.tri-on,#paper .d-p.nav-on{box-shadow:none;border-radius:6px}
 .rbar{position:absolute;bottom:16px;left:0;z-index:4;display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font-size:12px;line-height:1.3;color:var(--text-primary);white-space:nowrap;outline:none;animation:rbar-in 140ms ease-out both}
 .rbar[hidden]{display:none}

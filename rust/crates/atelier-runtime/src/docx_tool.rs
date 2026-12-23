@@ -642,7 +642,7 @@ fn cite_action(project_root: &str, provider: &str, action: &str, req: &Value, pa
     let sig = Signature::now(&signer(project_root, path)?);
     let expected = str_arg(req, "revision");
     let origin_label = if action == "cite" { "citation" } else { "bibliographie" };
-    let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: origin_label };
+    let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: origin_label };
     let (result, revision) = if action == "cite" {
         let keys = keys_arg(req).ok_or("keys manquant : clés Zotero à citer (cite_search), [] avec citation pour la retirer")?;
         let mut items: Vec<CiteItem> = keys.iter().map(|k| CiteItem { key: k.clone(), ..Default::default() }).collect();
@@ -784,7 +784,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let sig = Signature::now(&signer(project_root, &path)?);
         let paragraph = str_arg(req, "paragraph").map(str::to_string);
         let occurrence = usize_arg(req, "occurrence");
-        let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: "paragraphe" };
+        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: "paragraphe" };
         let (p, revision) = atelier_docx::edit_file_as(&path, str_arg(req, "revision"), &origin, |d| {
             let (p, at) = ops::place_after(d, paragraph.as_deref(), &find, occurrence)?;
             ops::apply(d, &Op::Split { paragraph: p.clone(), at }, true, &sig)?;
@@ -825,7 +825,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let index = figure_index(req)?;
         let fig = str_arg(req, "figure").ok_or("figure manquant : chemin de la nouvelle image dans le projet")?;
         let bytes = Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?);
-        let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: "image" };
+        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: "image" };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
             let picture = Picture { path: fig.to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: Some(bytes.clone()) };
             let mut r = ops::apply(d, &Op::ReplaceImage { paragraph: paragraph.clone(), index, picture }, true, &sig)?;
@@ -842,7 +842,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
             bytes = Some(Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?));
         }
         let (paragraph, occurrence) = (str_arg(req, "paragraph").map(str::to_string), usize_arg(req, "occurrence"));
-        let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: if action == "insert_note" { "note" } else { "image" } };
+        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: if action == "insert_note" { "note" } else { "image" } };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
             let (p, at) = ops::place_after(d, paragraph.as_deref(), &find, occurrence)?;
             let op = if action == "insert_note" {
@@ -866,7 +866,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         if find.is_none() && !(display && paragraph.is_some()) {
             return Err("find manquant : le texte juste avant l'équation (ou display=true et paragraph = celui après lequel la poser)".into());
         }
-        let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: "équation" };
+        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: "équation" };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
             let (p, at) = match &find {
                 Some(f) => ops::place_after(d, paragraph.as_deref(), f, occurrence)?,
@@ -911,7 +911,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
                 atelier_docx::unread::touch(&path, model, &[m]).map_err(|e| e.0)?;
             }
         }
-        let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: op.label() };
+        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: op.label() };
         let again = req.get("again").and_then(Value::as_bool).unwrap_or(false);
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
             if let Op::Comment { paragraph, find, text, .. } = &op {
@@ -1258,6 +1258,9 @@ mod tests {
         assert!(m.changes.iter().filter(|c| marks.contains_key(&c.id)).all(|c| c.author == "Thierry"));
         assert!(!m.changes.iter().any(|c| c.author == "Claude"));
         assert!(r["now"].as_str().unwrap().contains("[+équilibre+]"), "{r}");
+        // L'historique aussi : « Annuler retouche de Claude », version de Claude.
+        let st = atelier_docx::history::status(&path, r["revision"].as_str().unwrap());
+        assert_eq!(st.undo_label.as_deref(), Some("retouche de Claude"));
         // Version périmée : refusée.
         let e = run(root, "claude", "edit", &json!({"path": "article.docx", "find": "pureté", "with": "netteté", "revision": rev})).unwrap_err();
         assert!(e.contains("conflit"), "{e}");

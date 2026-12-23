@@ -117,6 +117,10 @@
       "output": "gallery/assets/docx_math.js"
     },
     {
+      "source": "gallery/src/browser/docx_versions.ts",
+      "output": "gallery/assets/docx_versions.js"
+    },
+    {
       "source": "gallery/src/browser/docx_studio.ts",
       "output": "gallery/assets/docx_studio.js"
     }
