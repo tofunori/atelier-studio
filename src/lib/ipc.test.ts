@@ -121,6 +121,29 @@ describe("isTrustedAtelierMessage", () => {
     expect(from("https://exemple.ca", { title: "Relevé" })).toBe(false);
   });
 
+  it("accepte le « Coller » du panneau Word, sans rien de plus", () => {
+    const ok = { type: "atelier-paste", nonce };
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", ok), nonce)).toBe(true);
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, text: "x" }), nonce)).toBe(false);
+    expect(isTrustedAtelierMessage(msg("https://exemple.ca", ok), nonce)).toBe(false);
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, nonce: "autre" }), nonce)).toBe(false);
+  });
+
+  it("accepte un mot à corriger dans son texte, et un mot seul pour le dictionnaire", () => {
+    const from = (data: Record<string, unknown>) => isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { nonce, ...data }), nonce);
+    const ask = { type: "atelier-spelling", id: 3, text: "La glasse fond", start: 3, end: 9 };
+    expect(from(ask)).toBe(true);
+    expect(from({ ...ask, end: 15 })).toBe(false);
+    expect(from({ ...ask, start: 9 })).toBe(false);
+    expect(from({ ...ask, start: -1 })).toBe(false);
+    expect(from({ ...ask, path: "/a" })).toBe(false);
+    const learn = { type: "atelier-spelling-learn", word: "névé" };
+    expect(from(learn)).toBe(true);
+    expect(from({ ...learn, word: "" })).toBe(false);
+    expect(from({ ...learn, word: "deux mots" })).toBe(false);
+    expect(from({ ...learn, word: "a".repeat(101) })).toBe(false);
+  });
+
   it("accepte l'ouverture d'un fichier du manuscrit à une ligne, bornée", () => {
     const ok = { type: "atelier-open-file", nonce, path: "/Users/t/these/sections/discussion.tex", line: 18 };
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", ok), nonce)).toBe(true);

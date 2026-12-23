@@ -1,9 +1,10 @@
 import {test as base, expect, type Page} from '@playwright/test';
-import {copyFile, mkdtemp} from 'node:fs/promises';
+import {copyFile, mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
+import {BAR, barDocx} from './bar_docx.ts';
 import {removeTempRoot} from './temp-root.ts';
 
 // Panneau .docx, solidité : la page ne bouge jamais toute seule. Chaque essai
@@ -149,6 +150,23 @@ async function highest(page: Page, run: () => Promise<void>): Promise<number> {
 }
 const middle = (page: Page, part = 0.5) => page.evaluate((f) => { const s = document.getElementById('scroll')!; s.scrollTop = (s.scrollHeight - s.clientHeight) * f; }, part);
 const pt = (page: Page) => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pt')));
+
+test("docx: à l'ouverture, la page se met à sa place d'un seul coup", async ({page, project}) => {
+  // Les échelles écrites dans la page, l'une après l'autre. Le Chromium de Playwright cache les
+  // barres de défilement : c'est WebKit, où elles prennent leur place, qui garde cet essai.
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    Object.assign(window, {scales: seen});
+    new MutationObserver(() => {
+      const pt = document.documentElement.style.getPropertyValue('--pt');
+      if (pt && pt !== seen.at(-1)) seen.push(pt);
+    }).observe(document, {attributes: true, attributeFilter: ['style'], subtree: true});
+  });
+  for (const name of [REVISED, LONG, CITED]) {
+    await open(page, project, name);
+    expect(await page.evaluate(() => (window as unknown as {scales: string[]}).scales), name).toHaveLength(1);
+  }
+});
 
 test('docx: le zoom garde à sa place la ligne qu\'on lit, ou celle du curseur', async ({page, project}) => {
   await page.setViewportSize({width: 1400, height: 900});
@@ -327,10 +345,11 @@ test('docx: passer de Révision à Lecture, puis à Original, garde la ligne lue
     s.scrollTop += b.top + b.height / 2 - h.top - h.height / 2;
   });
   await settled(page);
-  const m = await mark(page);
-  const above = () => page.evaluate((idx) => document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`)!.offsetTop, m.idx);
+  const lead = (await mark(page)).idx, above = () => page.evaluate((idx) => document.querySelector<HTMLElement>(`.d-p[data-idx="${idx}"]`)!.offsetTop, lead);
   const start = await above();
   for (const name of ['Lecture', 'Original', 'Révision']) {
+    // La ligne lue se relève à chaque passage : une fin de feuille peut tomber au milieu de la vue, et une autre ligne s'y trouve ensuite.
+    const m = await mark(page);
     await page.locator('#ddView').click();
     await page.locator('.menu.show .mi', {hasText: name}).click();
     await settled(page);
@@ -519,6 +538,43 @@ test('docx: écrire à la toute fin du document ne fait pas sauter la page', asy
   expect(Math.abs(await yOf(page, m) - m.y), m.text).toBeLessThan(3);
 });
 
+test('docx: couper en deux un long paragraphe qui commence au-dessus de la vue ne fait pas bouger la page', async ({page, project}) => {
+  await page.setViewportSize({width: 900, height: 520});
+  await writeFile(path.join(project.root, 'Barre.docx'), barDocx());
+  await open(page, project, 'Barre.docx');
+  const cut = async (idx: number, act: () => Promise<void>) => {
+    // Le haut de la vue est à la 2e ligne du paragraphe ; on le coupe dans la 4e.
+    const at = await page.evaluate(async (i) => {
+      const host = document.getElementById('scroll')!, top = () => host.getBoundingClientRect().top;
+      const p = document.querySelector<HTMLElement>(`.d-p[data-idx="${i}"]`)!;
+      const text = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode() as Text;
+      const box = (k: number) => { const r = document.createRange(); r.setStart(text, k); r.setEnd(text, k + 1); return r.getClientRects()[0]; };
+      const next = (k: number) => { const y = box(k).top; while (Math.abs(box(k).top - y) < 4) k++; return k; };
+      p.scrollIntoView({block: 'start'});
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const second = next(0);
+      host.scrollTop += box(second).top - top() - 4;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const third = next(second), q = box(next(third) + 8);
+      return {x: q.left + 1, y: q.top + q.height / 2};
+    }, idx);
+    await page.mouse.click(at.x, at.y);
+    await settled(page);
+    const m = await mark(page, 0.08);
+    expect(await worst(page, m, async () => { await act(); await settled(page); }), m.text).toBeLessThan(1.5);
+  };
+  await cut(BAR.links + 2, () => page.keyboard.press('Enter'));
+  await cut(BAR.links + 7, async () => {
+    const saved = page.waitForResponse('**/docx/op');
+    await page.evaluate(() => {
+      const data = new DataTransfer();
+      data.setData('text/plain', 'Un.\nDeux.\nTrois. ');
+      document.getElementById('paper')!.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+    });
+    await (await saved).finished();
+  });
+});
+
 test('docx: annuler ramène à l\'écran le passage que l\'annulation change', async ({page, project}) => {
   await page.setViewportSize({width: 1240, height: 800});
   await open(page, project, LONG);
@@ -659,7 +715,7 @@ const savedParas = async (page: Page, project: Project, name: string) => (await 
 test('docx: ⌘B sans sélection met en gras ce qu\'on va taper, et rien d\'autre', async ({page, project}) => {
   await page.setViewportSize({width: 1600, height: 900});
   await open(page, project, REVISED);
-  const bold = page.locator('[data-run="b"]');
+  const bold = page.locator('#fmtbar [data-run="b"]');
   const idx = await caretIn(page, LINE);
   const text = page.locator(`.d-p[data-idx="${idx}"]`);
   // Au bout d'un mot : le mot reste tel quel, la suite est grasse.
@@ -719,7 +775,7 @@ test('docx: après Entrée, on continue d\'écrire dans la même mise en forme, 
   await page.keyboard.press('ControlOrMeta+KeyB');
   await page.keyboard.type(' Toujours.');
   await page.keyboard.press('Enter');
-  await expect(page.locator('[data-run="b"]')).toHaveClass(/on/);
+  await expect(page.locator('#fmtbar [data-run="b"]')).toHaveClass(/on/);
   await page.keyboard.press('Enter');
   await page.keyboard.type('Encore gras');
   await expect.poll(() => boldOnScreen(page, idx + 2)).toBe('Encore gras');
@@ -730,7 +786,7 @@ test('docx: après Entrée, on continue d\'écrire dans la même mise en forme, 
   await page.keyboard.press('ControlOrMeta+KeyI');
   await page.keyboard.type(' Ou deux');
   await page.keyboard.press('Enter');
-  await expect(page.locator('[data-run="i"]')).not.toHaveClass(/on/);
+  await expect(page.locator('#fmtbar [data-run="i"]')).not.toHaveClass(/on/);
   await page.keyboard.type('Suite');
   await expect.poll(async () => { const p = (await savedParas(page, project, REVISED))[idx + 1]; return [p.style ?? 'Normal', p.text, !!p.segments[0]?.i]; }).toEqual(['Normal', 'Suite', false]);
 });
@@ -800,11 +856,11 @@ test('docx: la capsule attend la fin de la sélection, reste là quand on s\'en 
   expect(a.y + a.h, 'au-dessus du passage').toBeLessThanOrEqual(a.top);
   // Une couleur, puis le gras : la capsule ne clignote pas pendant que la page se redessine.
   await capsules(page);
-  await bar.locator('[aria-label="Surligner"]').click();
+  await bar.locator('[aria-label="Surlignage"]').click();
   await expect(page.locator('#paper [style*="background-color"]').first()).toBeVisible();
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
   await page.keyboard.press('ControlOrMeta+KeyB');
-  await expect(page.locator('[data-run="b"]')).toHaveClass(/on/);
+  await expect(bar.locator('[data-run="b"]')).toHaveClass(/on/);
   await expect(page.locator('#ftSave')).toHaveText(/Enregistré/);
   await settled(page);
   expect(await capsules(page), 'pendant qu\'on met en forme').toEqual([`${Math.round(await page.evaluate(() => parseFloat(document.getElementById('selbar')!.style.left)))},${Math.round(a.y)}`]);

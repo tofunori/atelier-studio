@@ -29,6 +29,8 @@ export type DocxRulerView = {
   /** Retraits du paragraphe ; sans eux, pas de repères. `mixed` : le choix en a de différents. */
   para?: { left: number; first: number; right: number; mixed?: boolean } | null;
 };
+/** Unité d'un champ : longueur, espace, ou interligne en lignes. */
+export type DocxUnit = "cm" | "pt" | "li";
 export type DocxRuler = {
   /** Dessine ; rien ne s'écrit quand rien ne change. `null` : une règle vide. */
   show(view: DocxRulerView | null): void;
@@ -126,7 +128,28 @@ function createDocxRulerApi() {
   }
 
   /** « 1,25 cm » */
-  const measure = (pt: number) => `${String(Math.round(pt / CM * 100) / 100).replace(".", ",")} cm`;
+  const measure = (pt: number) => write(pt, "cm");
+
+  // ------------------------------------------------- valeurs qui se tapent
+  /** Ce que vaut chaque unité telle qu'on la tape : en points, ou en lignes. */
+  const UNITS: Record<string, number> = { cm: CM, mm: CM / 10, pt: 1, po: 72, in: 72, '"': 72, "”": 72, li: 1 };
+  const STEPS: Record<DocxUnit, number> = { cm: STEP, pt: 1, li: 0.05 };
+  /** Une valeur comme on l'écrit : « 1,25 cm », « 12 pt », « 1,15 » (interligne).
+   *  La moitié d'un centième descend : Word dit 0,63 cm d'un quart de pouce. */
+  const write = (value: number, unit: DocxUnit) => `${String(Math.ceil(value / UNITS[unit] * 100 - 0.5 - 1e-6) / 100 + 0).replace(".", ",")}${unit === "li" ? "" : ` ${unit}`}`;
+  /** Une valeur tapée : « 1,25 », « 1.25 cm », « 12 pt », « 5 mm », « 0,5 po ».
+   *  Sans unité, celle du champ ; des lignes ne sont pas une longueur.
+   *  `null` : elle ne se lit pas. */
+  function read(text: string, unit: DocxUnit): number | null {
+    const m = /^([-−–]?)(\d+(?:[.,]\d*)?|[.,]\d+)([a-z"”]*)\.?$/i.exec(text.replace(/\s/g, "")), as = (m?.[3] || unit).toLowerCase();
+    const by = UNITS[as];
+    return !m || !by || (as === "li") !== (unit === "li") ? null : (m[1] ? -1 : 1) * Number(m[2].replace(",", ".")) * by;
+  }
+  /** Le pas suivant (1) ou précédent (-1) : au quart de centimètre, au point, au vingtième de ligne. */
+  function step(value: number, unit: DocxUnit, way: 1 | -1): number {
+    const n = value / STEPS[unit] * way;
+    return Math.round((Math.floor(n + 1e-3) + 1) * way * STEPS[unit] * 1e4) / 1e4;
+  }
   /** Ce que dit l'étiquette. */
   const caption = (kind: DocxMark, value: number): [string, string] => (kind === "first" && value < 0 ? ["Retrait suspendu", measure(-value)] : [NAMES[kind], measure(value)]);
 
@@ -160,6 +183,8 @@ function createDocxRulerApi() {
     let view: DocxRulerView | null = null;
     /** Le geste en cours : le repère, d'où il part, et sa valeur du moment. */
     let grab: { kind: DocxMark; id: number; x: number; at: number; now: number } | null = null;
+    /** Le repère du dernier clic, pour un double-clic. */
+    let last: DocxMark | null = null;
 
     // Ce qui est écrit : une frappe ou un défilement ne touche à rien d'autre.
     const written = new Map<string, string | boolean>();
@@ -219,6 +244,7 @@ function createDocxRulerApi() {
     host.addEventListener("mousedown", (e) => e.preventDefault());
     host.addEventListener("pointerdown", (e) => {
       const el = (e.target as Element).closest<HTMLElement>("[data-mark]"), kind = el?.dataset.mark as DocxMark;
+      last = kind || null;
       if (!el || e.button || grab || !view?.para) return;
       grab = { kind, id: e.pointerId, x: e.clientX, at: spot(kind, view), now: valueOf(kind, view) };
       host.setPointerCapture(e.pointerId);
@@ -246,7 +272,8 @@ function createDocxRulerApi() {
     }, true);
     // Rien à montrer tant que le document n'est pas lu.
     draw(null);
-    host.addEventListener("dblclick", (e) => { if (view?.para && (e.target as Element).closest(".rl-h")) on.open?.(); });
+    // Le geste retient le pointeur : un clic n'arrive plus au repère, mais à la règle.
+    host.addEventListener("dblclick", () => { if (view?.para && last && !isMargin(last)) on.open?.(); });
 
     return {
       show(next) {
@@ -257,6 +284,6 @@ function createDocxRulerApi() {
     };
   }
 
-  return { mount, valueAt, spot, moved, grid, measure, caption };
+  return { mount, valueAt, spot, moved, grid, measure, caption, write, read, step };
 }
 export type DocxRulerApi = ReturnType<typeof createDocxRulerApi>;

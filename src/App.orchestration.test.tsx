@@ -1201,6 +1201,30 @@ describe("orchestration App — caractérisation", () => {
     expect(said.mock.calls[0]?.[0]).toContain("aucun navigateur");
   });
 
+  it("colle pour le panneau Word qui a le clavier, et pour aucune autre page", async () => {
+    await mountApp();
+    const gallery = document.querySelector("iframe")!;
+    const nonce = new URLSearchParams(new URL(gallery.src).hash.slice(1)).get("atelier_nonce");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const pasted = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "clipboard_paste").length;
+    const say = (from: HTMLIFrameElement, data: Record<string, unknown>) => act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { origin: "http://127.0.0.1:18790", source: from.contentWindow, data: { nonce, ...data } }));
+      await flushMicrotasks(4);
+    });
+    gallery.focus();
+    await say(gallery, { type: "atelier-paste" });
+    expect(pasted()).toBe(0);
+    await say(gallery, { type: "atelier-open-tab", url: "/.fig_thumbs/docx_studio.html?path=%2Fd%2Fa.docx", title: "a.docx" });
+    const word = [...document.querySelectorAll("iframe")].find((f) => f.src.includes("docx_studio.html"))!;
+    await say(word, { type: "atelier-paste" });
+    expect(pasted()).toBe(0);
+    word.focus();
+    await say(gallery, { type: "atelier-paste" });
+    expect(pasted()).toBe(0);
+    await say(word, { type: "atelier-paste" });
+    expect(pasted()).toBe(1);
+  });
+
   it("garde le texte de lecture si la mention d'agent est refusée", async () => {
     const {sock}=await mountApp();
     await pushThreads(sock);

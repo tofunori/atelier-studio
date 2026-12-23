@@ -14,6 +14,7 @@ declare global {
     __atelierPost?: (payload: HostPayload) => void;
     __atelierTokenFetchInstalled?: boolean;
     __atelierHostBridgeInstalled?: boolean;
+    __atelierShiftTabNamed?: boolean;
   }
 }
 
@@ -95,6 +96,17 @@ export function installHostBridge(win: Window = window): void {
   win.__atelierHostBridgeInstalled = true;
 }
 
+/** WebKitGTK ne nomme pas ⇧Tab : la touche arrive « Unidentified » (mesuré dans 2.52), et rien de ce qui teste `Tab` ne la reconnaît. */
+export function nameShiftTab(win: Window = window): void {
+  if (win.__atelierShiftTabNamed) return;
+  const name = (e: KeyboardEvent): void => {
+    if (e.key === "Unidentified" && e.code === "Tab") Object.defineProperty(e, "key", {value: "Tab"});
+  };
+  win.addEventListener("keydown", name, true);
+  win.addEventListener("keyup", name, true);
+  win.__atelierShiftTabNamed = true;
+}
+
 export function applyLatexDisplayPolicy(win: Window = window): void {
   try {
     const pdfMode = searchParam(win, "mode") === "pdf";
@@ -136,6 +148,7 @@ export function applyLegacyStoredTheme(
 }
 
 export function bootstrap(options: StudioRuntimeOptions = {}): void {
+  nameShiftTab();
   if (options.tokenFetch !== false) installTokenFetch();
   if (options.hostBridge) installHostBridge();
   if (options.latexDisplayPolicy) applyLatexDisplayPolicy();
