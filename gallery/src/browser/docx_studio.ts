@@ -7913,8 +7913,9 @@
     paper.querySelectorAll(".cmt.hov").forEach((x) => x.classList.remove("hov"));
     if (/^c\d/.test(key)) paper.querySelectorAll(`.cmt[data-c~="${key.slice(1)}"]`).forEach((x) => x.classList.add("hov"));
   };
-  cardsEl.addEventListener("pointerover", (e) => light((e.target as HTMLElement).closest<HTMLElement>(".it")?.dataset.key || ""));
-  cardsEl.addEventListener("pointerleave", () => light(""));
+  // Écouté sur tout le document : WebKit ne dit pas qu'on sort d'une fiche qui vient d'être redessinée sous le pointeur.
+  document.addEventListener("pointerover", (e) => light((e.target as Element).closest<HTMLElement>("#cards .it")?.dataset.key || ""));
+  document.documentElement.addEventListener("pointerleave", () => light(""));
   cardsEl.addEventListener("input", (e) => {
     const ta = e.target as HTMLElement;
     if (ta.classList.contains("c-input")) fitInput(ta as HTMLTextAreaElement);
