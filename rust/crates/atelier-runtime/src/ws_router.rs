@@ -2016,11 +2016,19 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             state.publish(out.clone());
             vec![out]
         }
-        // Accepté pour compatibilité, sans effet : une demande d'accord ne se
-        // rattache plus au « dernier client qui a dit bonjour » (un seul
-        // emplacement pour tout Atelier : l'iPhone qui lisait un fil volait
-        // les accords du bureau, et inversement).
-        "clientHello" => vec![],
+        // Un client ouvre ce fil, ou retrouve sa connexion : si une réponse s'y
+        // écrit, il lui manque ce qui est déjà écrit. Le harnais le redit sur
+        // le bus, seul canal où rien ne double les morceaux suivants.
+        //
+        // Une demande d'accord, elle, ne se rattache pas au « dernier client
+        // qui a dit bonjour » (un seul emplacement pour tout Atelier : l'iPhone
+        // qui lisait un fil volait les accords du bureau, et inversement).
+        "clientHello" => {
+            if let Some(thread_id) = msg.get("threadId").and_then(Value::as_str) {
+                state.harness().redire(thread_id).await;
+            }
+            vec![]
+        }
         "permissionResponse" => vec![],
         "interactionResponse" => {
             let request_id = msg.get("requestId").and_then(Value::as_str).unwrap_or("");

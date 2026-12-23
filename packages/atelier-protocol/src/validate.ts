@@ -77,6 +77,7 @@ export function validateClientHello(msg: Record<string, unknown>): ParseResult<C
   ) {
     hello.clientKind = msg.clientKind;
   }
+  if (typeof msg.threadId === "string" && msg.threadId) hello.threadId = msg.threadId;
   return { ok: true, value: hello };
 }
 

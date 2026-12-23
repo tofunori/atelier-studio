@@ -100,7 +100,9 @@ type AgentEventBody =
       forTitle?: string;
       ts?: number;
     }
-  | { kind: "stream_set"; text: string; ts?: number }
+  /** Le texte ou la pensée qui s'écrit, redits en entier à qui ouvre la
+   * conversation au milieu d'une réponse. `ts` : l'heure du premier morceau. */
+  | { kind: "stream_set" | "thinking_set"; text: string; ts?: number }
   | { kind: "streaming"; text: string; ts?: number }
   | { kind: "started"; ts?: number }
   /** tokens : sortie cumulée du tour (ticker « Ns · Nk tokens ») — éphémère, jamais journalisé */
@@ -609,6 +611,20 @@ export function sendPrompt(ws: WebSocket, t: SendOptions): boolean {
     // the next connection instead of leaving a permanent working spinner.
     return false;
   }
+}
+
+const greetedThreads = new WeakMap<WebSocket, Set<string>>();
+
+/** L'historique d'un fil s'arrête à ce qui est fini : ce qui s'écrit en ce
+ * moment n'y est pas. Le serveur, prié de le redire, le fait sur le canal du
+ * direct, où rien ne le double. Une fois par fil et par connexion : ensuite,
+ * on a tout reçu. Un serveur plus ancien ne dit rien, comme avant. */
+export function greetThread(ws: WebSocket | null, threadId: string): void {
+  if (ws?.readyState !== SOCKET_OPEN) return;
+  const greeted = greetedThreads.get(ws) ?? new Set<string>();
+  if (greeted.has(threadId)) return;
+  greetedThreads.set(ws, greeted.add(threadId));
+  ws.send(JSON.stringify({ type: "clientHello", clientInstanceId: getClientInstanceId(), threadId }));
 }
 
 /** Reconcile a durable send receipt after reconnect without replaying the

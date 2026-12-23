@@ -419,6 +419,23 @@ final class ChatTests: XCTestCase {
         chat.apply(["kind":"tool", "name":"exec_command", "meta":["turnId":"t","itemId":"exec"]])
         XCTAssertEqual(ChatTimelineItem.group(chat.rows).map(\.isActivity), [true, false, true])
     }
+    /// Un téléphone qui ouvre le fil en pleine réponse en reçoit les derniers
+    /// mots, puis le Mac lui redit ce qui les précède.
+    @MainActor func testALatePhoneReadsTheWholeAnswerInOrder() {
+        let chat = RemoteChatModel()
+        func apply(_ kind: String, _ text: String, _ sequence: Int, began: Int? = nil) {
+            var event: [String: Any] = ["kind": kind, "text": text,
+                                        "meta": ["turnId": "t", "eventId": "e\(sequence)", "sequence": sequence, "ts": 100 + sequence]]
+            if let began { event["ts"] = began }
+            chat.apply(event)
+        }
+        apply("delta", "et la neige", 40)
+        apply("thinking_set", "Je compare les deux méthodes.", 41, began: 10)
+        apply("stream_set", "Le bilan compare la fonte et la neige", 42, began: 20)
+        apply("delta", ", bande par bande.", 43)
+        XCTAssertEqual(chat.rows.map(\.kind), ["thinking", "text"])
+        XCTAssertEqual(chat.rows.map(\.text), ["Je compare les deux méthodes.", "Le bilan compare la fonte et la neige, bande par bande."])
+    }
     @MainActor func testDoneEndsBufferedStreamingWithoutInventingToolSuccess() {
         let chat = RemoteChatModel()
         chat.apply(["kind":"thinking_delta", "text":"Lecture", "meta":["turnId":"a"]])

@@ -12,15 +12,18 @@ use serde_json::{json, Value};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 mod cloture;
 mod compose;
 mod coupure;
 pub(crate) mod fin;
+mod flux;
 mod pendant;
 mod reprise;
 
 pub(crate) use coupure::refermer_les_coupures;
+use flux::{provider_event_queue, EventSender, Recu};
 
 fn receipt_message(receipt: &CommandReceipt) -> String {
     crate::ws_router::json_msg(json!({
@@ -1002,105 +1005,6 @@ fn summarize_interaction(spec: &Value, response: &Value) -> String {
     }
 }
 
-// The provider callback is synchronous. A blocking consumer keeps persistence and
-// Git off Tokio's network workers; byte permits live through processing, not just
-// dequeue. One oversized event is admitted alone (it already exists at the API
-// boundary); it cannot multiply the configured queue budget.
-struct EventBudget { bytes: usize, closed: bool, senders: usize, queue: std::collections::VecDeque<(Value,usize)> }
-struct EventQueueBudget { state: std::sync::Mutex<EventBudget>, changed: std::sync::Condvar, max: usize }
-struct EventSender { budget: Arc<EventQueueBudget> }
-impl Clone for EventSender {
-    fn clone(&self) -> Self {
-        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).senders += 1;
-        Self { budget:self.budget.clone() }
-    }
-}
-impl Drop for EventSender {
-    fn drop(&mut self) {
-        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).senders -= 1;
-        self.budget.changed.notify_all();
-    }
-}
-struct QueuedEvent { value: Option<Value>, bytes: usize, budget: Arc<EventQueueBudget> }
-impl Drop for QueuedEvent {
-    fn drop(&mut self) {
-        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).bytes -= self.bytes;
-        self.budget.changed.notify_all();
-    }
-}
-struct EventReceiver { budget: Arc<EventQueueBudget> }
-impl EventReceiver {
-    fn recv(&self) -> Option<QueuedEvent> {
-        let mut state = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some((value, bytes)) = state.queue.pop_front() {
-                self.budget.changed.notify_all();
-                return Some(QueuedEvent { value:Some(value), bytes, budget:self.budget.clone() });
-            }
-            if state.closed || state.senders == 0 { return None; }
-            state = self.budget.changed.wait(state).unwrap_or_else(|e| e.into_inner());
-        }
-    }
-}
-impl Drop for EventReceiver {
-    fn drop(&mut self) {
-        let mut state = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.closed = true;
-        state.queue.clear();
-        self.budget.changed.notify_all();
-    }
-}
-impl EventSender {
-    fn close(&self) {
-        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
-        self.budget.changed.notify_all();
-    }
-    fn send(&self, value: Value) -> Result<(), ()> {
-        struct Counter(usize);
-        impl std::io::Write for Counter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { self.0 += bytes.len(); Ok(bytes.len()) }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
-        let mut counter = Counter(0);
-        let _ = serde_json::to_writer(&mut counter, &value);
-        let bytes = counter.0.max(1);
-        let enqueue = || {
-            let mut state = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
-            while !state.closed && (state.queue.len() >= 128 || (state.bytes > 0 && state.bytes.saturating_add(bytes) > self.budget.max)) {
-                state = self.budget.changed.wait(state).unwrap_or_else(|e| e.into_inner());
-            }
-            if state.closed { return Err(()); }
-            state.bytes += bytes;
-            let merged = state.queue.back_mut().is_some_and(|(previous, previous_bytes)| {
-                if coalesce_provider_delta(previous, &value) { *previous_bytes += bytes; true } else { false }
-            });
-            if !merged { state.queue.push_back((value,bytes)); }
-            tracing::trace!(queued_bytes = state.bytes, queued_events = state.queue.len(), event_bytes = bytes, "provider event queue");
-            self.budget.changed.notify_all();
-            Ok(())
-        };
-        if tokio::runtime::Handle::try_current().is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread) {
-            tokio::task::block_in_place(enqueue)
-        } else { enqueue() }
-    }
-}
-fn coalesce_provider_delta(previous: &mut Value, next: &Value) -> bool {
-    let (Some(left), Some(right)) = (previous.as_object_mut(),next.as_object()) else { return false; };
-    if !matches!(left.get("kind").and_then(Value::as_str),Some("delta" | "thinking_delta"))
-        || left.len() != right.len()
-        || left.iter().any(|(key,value)| key != "text" && right.get(key) != Some(value)) { return false; }
-    let Some(tail) = right.get("text").and_then(Value::as_str) else { return false; };
-    let Some(Value::String(text)) = left.get_mut("text") else { return false; };
-    if text.len().saturating_add(tail.len()) > 64 * 1024 { return false; }
-    text.push_str(tail);
-    true
-}
-
-fn provider_event_queue(max_bytes: usize) -> (EventSender, EventReceiver) {
-    let budget = Arc::new(EventQueueBudget { state:std::sync::Mutex::new(EventBudget { bytes:0, closed:false, senders:1, queue:std::collections::VecDeque::new() }), changed:std::sync::Condvar::new(), max:max_bytes });
-    (EventSender { budget:budget.clone() }, EventReceiver { budget })
-}
-
 fn make_interaction_relay(
     state: AppState,
     thread_id: String,
@@ -1928,7 +1832,27 @@ async fn ouvrir_un_tour(
         let _slot = pump_slot;
         let mut linked_reply_text = String::new();
         let mut finie = None;
-        while let Some(mut queued) = ev_rx.recv() {
+        let mut a_ecrire = None;
+        let abandonner = |error: atelier_store::JournalError| {
+            *persistence_pump.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
+            persistence_cancel.store(true, Ordering::SeqCst);
+        };
+        loop {
+            let mut queued = match ev_rx.recv(a_ecrire) {
+                Recu::Evenement(queued) => queued,
+                // Une commande a écrit puis s'est tue : l'historique le garde.
+                Recu::Silence => match h_pump.blocking_lock().tracer(&turn_pump, Instant::now()) {
+                    Ok(prochaine) => {
+                        a_ecrire = prochaine;
+                        continue;
+                    }
+                    Err(error) => {
+                        abandonner(error);
+                        break;
+                    }
+                },
+                Recu::Fin => break,
+            };
             let ev = queued.value.take().expect("queued event");
             // Avant normalisation : l'événement outil brut porte encore
             // `input.command`, la seule forme exploitable de la commande.
@@ -1995,9 +1919,9 @@ async fn ouvrir_un_tour(
                 }
             }
             let mut g = h_pump.blocking_lock();
-            let persisted = if annonce.is_some() {
+            let ecrit = if annonce.is_some() {
                 finie = annonce;
-                g.terminal(&turn_pump, ev)
+                g.terminal(&turn_pump, ev).map(|_| None)
             } else {
                 // Keep the provider item identity alongside the turn identity
                 // in the durable harness metadata. This matters for image
@@ -2005,12 +1929,14 @@ async fn ouvrir_un_tour(
                 // same item across reconnects) must not collapse into one UI
                 // action or one history record.
                 let item_id = ev.get("id").and_then(Value::as_str).map(str::to_owned);
-                g.emit(&turn_pump, ev, item_id.as_deref()).map(|_| true)
+                g.emit(&turn_pump, ev, item_id.as_deref()).and_then(|()| g.tracer(&turn_pump, Instant::now()))
             };
-            if let Err(error) = persisted {
-                *persistence_pump.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
-                persistence_cancel.store(true, Ordering::SeqCst);
-                break;
+            match ecrit {
+                Ok(prochaine) => a_ecrire = prochaine,
+                Err(error) => {
+                    abandonner(error);
+                    break;
+                }
             }
         }
         finie
@@ -3366,7 +3292,8 @@ mod tests {
             tokio::task::yield_now().await;
         }
         tokio::task::yield_now().await;
-        let mut carte = rx.recv().unwrap().value.take().unwrap();
+        let Recu::Evenement(mut carte) = rx.recv(None) else { panic!("la carte attend dans la file") };
+        let mut carte = carte.value.take().unwrap();
         assert_eq!(carte["state"], "pending");
         carte["meta"] = json!({"threadId":"fil", "turnId":"tour", "sequence":1, "eventId":"e1", "ts":1});
         state.journal().try_append(&carte).unwrap();
@@ -3381,51 +3308,6 @@ mod tests {
         }
         assert_eq!(etat(), "expired");
         assert!(state.interaction_waiters().lock().await.is_empty());
-    }
-
-    #[test]
-    fn event_queue_only_merges_adjacent_compatible_deltas() {
-        let (sender,receiver) = provider_event_queue(4096);
-        for ev in [json!({"kind":"delta","id":"a","text":"one"}),json!({"kind":"delta","id":"a","text":"two"}),json!({"kind":"delta","id":"b","text":"other"}),json!({"kind":"tool","name":"barrier"}),json!({"kind":"delta","id":"b","text":"last"}),json!({"kind":"done"})] { sender.send(ev).unwrap(); }
-        sender.close();
-        let mut events = Vec::new();
-        while let Some(mut event) = receiver.recv() { events.push(event.value.take().unwrap()); }
-        assert_eq!(events.len(),5);
-        assert_eq!(events[0]["text"],"onetwo");
-        assert_eq!(events[1]["text"],"other");
-        assert_eq!(events[2]["kind"],"tool");
-        assert_eq!(events[3]["text"],"last");
-        assert_eq!(events[4]["kind"],"done");
-    }
-
-    #[test]
-    fn event_queue_backpressures_bytes_until_processing_finishes() {
-        let (sender, receiver) = provider_event_queue(64);
-        let event = json!({"kind":"delta","text":"a".repeat(30)});
-        sender.send(event.clone()).unwrap();
-        let first = receiver.recv().unwrap();
-        let (signal, received) = std::sync::mpsc::channel();
-        let second = sender.clone();
-        let producer = std::thread::spawn(move || { second.send(event).unwrap(); signal.send(()).unwrap(); });
-        assert!(received.recv_timeout(std::time::Duration::from_millis(30)).is_err(), "dequeue alone must not release the byte budget");
-        drop(first);
-        received.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
-        drop(receiver.recv());
-        producer.join().unwrap();
-        sender.send(json!({"kind":"done"})).unwrap();
-        sender.close();
-        assert_eq!(receiver.recv().unwrap().value.as_ref().unwrap()["kind"], "done");
-        assert!(receiver.recv().is_none());
-        assert!(sender.send(json!({"kind":"delta","text":"late"})).is_err());
-    }
-
-    #[test]
-    fn event_queue_consumer_failure_releases_blocked_producer() {
-        let (sender, receiver) = provider_event_queue(1);
-        sender.send(json!({"text":"oversized event admitted alone"})).unwrap();
-        let producer = std::thread::spawn(move || sender.send(json!({"kind":"done"})));
-        drop(receiver);
-        assert!(producer.join().unwrap().is_err());
     }
 
     #[tokio::test]

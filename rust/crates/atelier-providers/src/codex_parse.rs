@@ -293,11 +293,7 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
             }
             let fallback = json!({"id": id, "command": "", "cwd": null, "commandActions": []});
             let command = state.command_items.get(id).unwrap_or(&fallback);
-            let mut ev = command_update(command, "inProgress", Some(output));
-            ev.as_object_mut()
-                .expect("command update object")
-                .insert("__ephemeral".into(), json!(true));
-            events.push(ev);
+            events.push(command_update(command, "inProgress", Some(output)));
         }
         "item/completed" => {
             if let Some(id) = item.get("id").and_then(Value::as_str) {
@@ -464,7 +460,6 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
                         "turns": Value::Null,
                         "window": info.get("model_context_window"),
                     },
-                    "__ephemeral": true,
                 }));
             }
         }
@@ -1669,7 +1664,6 @@ mod tests {
         assert_eq!(e[0]["usage"]["window"], 200000);
         assert_eq!(e[0]["usage"]["cost"], Value::Null);
         assert_eq!(e[0]["usage"]["turns"], Value::Null);
-        assert_eq!(e[0]["__ephemeral"], true);
     }
 
     #[test]

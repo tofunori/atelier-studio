@@ -33,6 +33,10 @@ const titre = (seq: number, detail: string) => signe(seq, { kind: "tool", name: 
 const commande = (seq: number, status: string, id = "cmd") =>
   signe(seq, { kind: "tool_update", id, name: id, status, output: "" }, { itemId: id });
 const fin = (seq: number) => signe(seq, { kind: "done", ok: true, result: "" });
+/** Ce qui s'écrit, redit en entier. `debut` : la séquence de son premier morceau. */
+const redit = (kind: "stream_set" | "thinking_set") => (seq: number, debut: number, text: string) =>
+  signe(seq, { kind, text, ts: 1_000 + debut }, { durable: false, origin: "atelier" });
+const [texteRedit, penseeRedite] = [redit("stream_set"), redit("thinking_set")];
 
 const direct = (events: AgentEvent[], depart: AgentEvent[] = []) => events.reduce(reduceHarnessEvent, depart);
 
@@ -154,5 +158,53 @@ describe("l'historique complet qui remplace la conversation", () => {
   it("garde le texte d'une réponse coupée sans texte final", () => {
     const vu = direct([question(1), ecrit(25, "La répon")]);
     expect(lu(replaceHarnessHistory(vu, [question(1), fin(40)], 40))).toEqual(["user Lis", "text La répon", "done"]);
+  });
+});
+
+describe("ce que le serveur redit d'une réponse qui s'écrit", () => {
+  it("ouvrir la conversation au milieu d'une réponse montre tout ce qui est déjà écrit", () => {
+    const enCours = direct([penseeRedite(40, 2, "Je cherche. "), texteRedit(41, 3, "Voici ")], [question(1)]);
+    expect(lu(enCours)).toEqual(["user Lis", "thinking_live Je cherche. ", "streaming Voici "]);
+    const finis = [ecrit(42, "la réponse."), pensee(43, "Je cherche."), texte(44, "Voici la réponse.")];
+    expect(lu(direct(finis, enCours))).toEqual(["user Lis", "thinking Je cherche.", "text Voici la réponse."]);
+  });
+
+  it("qui arrive en cours de phrase en retrouve le début, chaque chose à sa place", () => {
+    const vu = direct([question(1), ecrit(30, "réponse."), pense(31, "Je vérifie.")]);
+    expect(lu(direct([penseeRedite(40, 2, "Je cherche. Je vérifie."), texteRedit(41, 3, "Voici la réponse.")], vu)))
+      .toEqual(["user Lis", "thinking_live Je cherche. Je vérifie.", "streaming Voici la réponse."]);
+  });
+
+  it("un trou laissé par une coupure se comble, la suite s'y ajoute", () => {
+    const vu = direct([question(1), ecrit(2, "Un, "), ecrit(9, "quatre, ")]);
+    const comble = direct([texteRedit(10, 2, "Un, deux, trois, quatre, "), ecrit(11, "cinq.")], vu);
+    expect(lu(comble)).toEqual(["user Lis", "streaming Un, deux, trois, quatre, cinq."]);
+  });
+
+  it("qui n'a rien manqué ne voit rien bouger", () => {
+    const vu = direct([question(1), pense(2, "Je cherche. "), ecrit(3, "Voici "), pense(4, "Je vérifie."), ecrit(5, "la réponse.")]);
+    const apres = direct([penseeRedite(10, 2, "Je cherche. Je vérifie."), texteRedit(11, 3, "Voici la réponse.")], vu);
+    expect(lu(apres)).toEqual(lu(vu));
+    expect(apres.map((row, index) => row === vu[index])).toEqual([true, true, false, false]);
+    expect(lu(direct([pense(12, " Encore.")], apres))[3]).toBe("thinking_live Je vérifie. Encore.");
+  });
+
+  it("le texte d'avant une coupure ne reste pas collé à celui d'après", () => {
+    const vu = direct([question(1), ecrit(2, "Voici le "), ecrit(61, "Et maintenant ")]);
+    const manque = [question(1), texte(40, "Voici le plan."), commande(41, "running"), commande(50, "completed")];
+    const suite = texteRedit(62, 60, "Et maintenant ");
+    const attendu = ["user Lis", "text Voici le plan.", "cmd completed", "streaming Et maintenant "];
+    expect(lu(direct([suite], mergeHarnessHistory(vu, manque)))).toEqual(attendu);
+    expect(lu(mergeHarnessHistory(direct([suite], vu), manque))).toEqual(attendu);
+    expect(lu(replaceHarnessHistory(direct([suite], vu), manque, 50))).toEqual(attendu);
+  });
+
+  it("une commande redite avant l'historique garde sa place et son chrono", () => {
+    const etat = { ...commande(50, "running"), output: "12 %", startedAt: 1_005 } as AgentEvent;
+    const journal = [question(1), commande(5, "running"), texte(30, "Je relis pendant ce temps.")];
+    for (const list of [mergeHarnessHistory([etat], journal), direct([etat], materializeHarnessHistory(journal))]) {
+      expect(lu(list)).toEqual(["user Lis", "cmd running", "text Je relis pendant ce temps."]);
+      expect(list[1]).toMatchObject({ output: "12 %", startedAt: 1_005 });
+    }
   });
 });

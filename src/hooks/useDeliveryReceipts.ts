@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { requestReceiptStatus, sendPrompt } from "../lib/ws";
 import type { AppBanner } from "../lib/appBanner";
@@ -47,7 +47,7 @@ export function useDeliveryReceipts(
 ) {
   // toujours les gestionnaires du dernier rendu, même depuis une minuterie
   const handlersRef = useRef(handlers);
-  handlersRef.current = handlers;
+  useLayoutEffect(() => { handlersRef.current = handlers; });
   const [deliveryStates, setDeliveryStates] = useState<Record<string, DeliveryState>>({});
   const deliveryStatesRef = useRef(new Map<string, DeliveryState>());
   const pendingReceiptIdsRef = useRef(loadPendingReceiptIds());

@@ -30,7 +30,11 @@ pub(crate) fn classify(kind: &str) -> Class {
         }
         "termOpen" | "termInput" | "termResize" | "termClose" => Class::Terminal,
         "providerStatus" | "status" | "receiptStatus" | "setupStatus" | "listThreads"
-        | "getSettings" | "listHighlights" | "listAutomations" => Class::FastRead,
+        | "getSettings" | "listHighlights" | "listAutomations"
+        // Un bonjour ne change rien. L'iPhone en dit un à chaque lecture : en
+        // barrière globale, chacun retenait tous les envois derrière l'action
+        // la plus lente du moment.
+        | "clientHello" => Class::FastRead,
         "getHistory" | "getAgentHistory" => Class::History,
         "articleImport" | "articleImportDoi" | "articleWrite" | "kbRagdocPromote" => Class::Corpus,
         // Lit la base de Claude Science (plusieurs Go) : ne doit pas tenir
@@ -699,7 +703,6 @@ mod tests {
             "setLinkedThreadPaused",
             "unlinkThread",
             "revert",
-            "clientHello",
             "retitleAll",
             "requestReview",
             "quickAsk",

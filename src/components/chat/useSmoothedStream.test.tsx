@@ -401,3 +401,30 @@ it("le double rendu StrictMode conserve le même relais vers la finition", () =>
   expect(view.result.current).toBe(text.slice(0, 15));
   view.unmount();
 });
+
+it("une réponse rattrapée en plein milieu ne se retape pas depuis son début", async () => {
+  // Les derniers mots d'abord (le direct), puis tout ce que le serveur redit.
+  const debut = "Le glacier recule. ".repeat(120);
+  const lus: string[] = [];
+  const view = renderHook(({ text }) => {
+    const lu = useSmoothedStream(text, true, "rattrapage");
+    lus.push(lu);
+    return lu;
+  }, { initialProps: { text: "depuis 1984" } });
+  await waitFor(() => expect(view.result.current).toBe("depuis 1984"));
+  lus.length = 0;
+  const entier = `${debut}depuis 1984 au moins`;
+  view.rerender({ text: entier });
+  // jamais une image où le texte rétrécit à ses premiers mots
+  expect(view.result.current.length).toBeGreaterThan(entier.length - 700);
+  await waitFor(() => expect(view.result.current).toBe(entier), { timeout: 3000 });
+  view.unmount();
+});
+
+it("une pensée rattrapée se montre entière tout de suite", () => {
+  const entiere = "Je compare d'abord les deux méthodes, puis je regarde les stations.";
+  const view = renderHook(({ text }) => useSmoothedStream(text, true), { initialProps: { text: "les stations." } });
+  view.rerender({ text: entiere });
+  expect(view.result.current).toBe(entiere);
+  view.unmount();
+});

@@ -157,6 +157,7 @@ function contentHint(event: AgentEvent): string {
     case "thinking":
     case "thinking_live":
     case "stream_set":
+    case "thinking_set":
     case "streaming":
       return event.text;
     default:

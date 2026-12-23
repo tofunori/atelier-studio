@@ -574,7 +574,6 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                     &task_id,
                     "inProgress",
                     description.map(|d| json!(d)),
-                    false,
                     activity,
                 ));
             }
@@ -631,7 +630,6 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                     &task_id,
                     "inProgress",
                     detail.map(|d| json!(d)),
-                    true,
                     activity,
                 ));
             }
@@ -677,7 +675,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                 } else {
                     "inProgress"
                 };
-                out.push(subagent_event(&task_id, tool_status, None, false, activity));
+                out.push(subagent_event(&task_id, tool_status, None, activity));
             }
         }
         if subtype == "task_notification" {
@@ -727,7 +725,6 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                     &task_id,
                     tool_status,
                     detail.map(|d| json!(d)),
-                    false,
                     activity,
                 ));
             }
@@ -910,7 +907,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                         activity.insert("agentThreadId".into(), json!(task_id.clone()));
                         activity.insert("activityKind".into(), json!("interacted"));
                         with_subagent_identity(state, &task_id, &mut activity);
-                        out.push(subagent_event(&task_id, "inProgress", None, true, activity));
+                        out.push(subagent_event(&task_id, "inProgress", None, activity));
                     }
                 }
             }
@@ -939,7 +936,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                 // Barre de contexte en direct : le CLI ne redonne le vrai
                 // total qu'au `result` final, mais l'input_tokens de CHAQUE
                 // message assistant suffit à faire vivre la barre pendant le
-                // tour. Éphémère : jamais journalisé, remplacé au prochain.
+                // tour.
                 out.push(json!({
                     "kind": "usage",
                     "usage": {
@@ -948,7 +945,6 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                         "cost": null,
                         "turns": null,
                     },
-                    "__ephemeral": true,
                 }));
             }
         }
@@ -1474,7 +1470,6 @@ fn subagent_event(
     task_id: &str,
     status: &str,
     detail: Option<Value>,
-    ephemeral: bool,
     activity: serde_json::Map<String, Value>,
 ) -> Value {
     let mut ev = json!({
@@ -1490,9 +1485,6 @@ fn subagent_event(
         obj.insert("detail".into(), d);
     }
     obj.insert("agentActivity".into(), Value::Object(activity));
-    if ephemeral {
-        obj.insert("__ephemeral".into(), json!(true));
-    }
     ev
 }
 
@@ -2711,7 +2703,6 @@ mod tests {
         assert_eq!(usage_ev["usage"]["context"], 700);
         assert_eq!(usage_ev["usage"]["cost"], serde_json::Value::Null);
         assert_eq!(usage_ev["usage"]["turns"], serde_json::Value::Null);
-        assert_eq!(usage_ev["__ephemeral"], true);
 
         // ctx == 0 (pas de bloc usage) : aucun événement usage.
         let mut st2 = ClaudeStreamState::default();
@@ -2860,7 +2851,6 @@ mod tests {
         assert_eq!(child_tool.len(), 1);
         assert_eq!(child_tool[0]["kind"], "tool_update");
         assert_eq!(child_tool[0]["id"], "subagent:a927b98e");
-        assert_eq!(child_tool[0]["__ephemeral"], true);
         assert_eq!(
             child_tool[0]["agentActivity"]["agentsStates"]["a927b98e"]["message"],
             "src/x.rs"

@@ -155,6 +155,8 @@ import SwiftUI
         NativeNotifications.received(thread: thread.id, title: thread.title, approval: true)
     }
     private var liveRows: [String: String] = [:]
+    /// Quand ce qui s'écrit a commencé, par rangée.
+    @ObservationIgnored private var liveStarts: [String: Int] = [:]
     private var completedTurns: Set<String> = []
     private var cachedTranscript: ChatTranscriptSnapshot?
     private var drafts: [String: String] = [:]
@@ -547,7 +549,7 @@ import SwiftUI
             self.error = text.isEmpty ? "Le travail s’est interrompu. La file est en pause." : text
         }
         if ["heartbeat", "usage"].contains(kind) { return }
-        if ["delta", "stream_set", "streaming", "thinking_delta", "thinking_live"].contains(kind) {
+        if ["delta", "stream_set", "streaming", "thinking_delta", "thinking_set", "thinking_live"].contains(kind) {
             guard !completedTurns.contains(turn) else { return }
             activeTurns.insert(turn); running = true
             let thinking = kind.hasPrefix("thinking")
@@ -557,7 +559,17 @@ import SwiftUI
             if let index = replayRowIndex(id) {
                 if kind == "delta" || kind == "thinking_delta" { rows[index].text += text }
                 else { rows[index].text = text }
-            } else { rows.append(Row(id: id, kind: thinking ? "thinking" : "text", text: text, turn: turn, isStreaming: true)) }
+            } else {
+                // Arrivé en pleine réponse, on en reçoit les derniers mots, puis
+                // le Mac redit tout : ce qui a commencé avant se lit avant.
+                let row = Row(id: id, kind: thinking ? "thinking" : "text", text: text, turn: turn, isStreaming: true)
+                let start = event["ts"] as? Int ?? meta["ts"] as? Int
+                liveStarts[id] = start
+                if let start, let other = liveRows["\(turn):\(thinking ? "text" : "thinking")"],
+                   let otherStart = liveStarts[other], start < otherStart, let index = replayRowIndex(other) {
+                    rows.insert(row, at: index)
+                } else { rows.append(row) }
+            }
             return
         }
         if kind == "user", let message = meta["messageId"] as? String {

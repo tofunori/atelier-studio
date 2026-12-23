@@ -263,6 +263,33 @@ function findThinkingLiveIndexes(list: AgentEvent[], ev: AgentEvent, replay?: Hi
   return indexes;
 }
 
+type LiveRow = Extract<AgentEvent, { kind: "streaming" | "thinking_live" }>;
+
+/** Le serveur redit en entier ce qui s'écrit, à qui ouvre la conversation ou
+ * retrouve la connexion au milieu d'une réponse. Qui n'a rien manqué garde ses
+ * rangées. Sinon le texte entier remplace ce qu'on en avait : sur place s'il
+ * commence au même endroit, à l'heure où il a commencé sinon. */
+function rewriteLive(list: AgentEvent[], ev: Extract<AgentEvent, { kind: "stream_set" | "thinking_set" }>, replay?: HistoryReplayIndex): void {
+  // du dernier morceau au premier
+  const pieces = ev.kind === "thinking_set" ? findThinkingLiveIndexes(list, ev, replay)
+    : [findStreamingIdx(list, ev, replay)].filter((index) => index >= 0);
+  const rows = pieces.map((index) => list[index] as LiveRow);
+  if (rows.length && rows.map((row) => row.text).reverse().join("") === ev.text) {
+    putHistoryRow(list, pieces[0], { ...rows[0], meta: ev.meta ?? rows[0].meta }, replay);
+    return;
+  }
+  const row: LiveRow = { kind: ev.kind === "thinking_set" ? "thinking_live" : "streaming", text: ev.text, ts: stamp(ev), meta: ev.meta };
+  const first = pieces.pop();
+  const inPlace = first != null && (!harnessMeta(ev) || rows[rows.length - 1].ts === row.ts);
+  for (const index of pieces) removeHistoryRow(list, index, replay);
+  if (inPlace) {
+    putHistoryRow(list, first, row, replay);
+    return;
+  }
+  if (first != null) removeHistoryRow(list, first, replay);
+  insertHistoryRow(list, placeOf(list, row), row, replay);
+}
+
 /** Indices des marqueurs de progression éphémères rattachés au terminal. */
 function findThinkingProgressIndexes(list: AgentEvent[], ev: AgentEvent, replay?: HistoryReplayIndex): number[] {
   const indexes: number[] = [];
@@ -291,9 +318,9 @@ export function thinkingProgressIsStale(events: AgentEvent[], ev: AgentEvent): b
   });
 }
 
-type StreamEvent = Extract<AgentEvent, { kind: "delta" | "stream_set" | "thinking_delta" }>;
-function isStreamEvent(ev: AgentEvent): ev is StreamEvent {
-  return ev.kind === "delta" || ev.kind === "stream_set" || ev.kind === "thinking_delta";
+type StreamFragment = Extract<AgentEvent, { kind: "delta" | "thinking_delta" }>;
+function isStreamFragment(ev: AgentEvent): ev is StreamFragment {
+  return ev.kind === "delta" || ev.kind === "thinking_delta";
 }
 
 /**
@@ -385,7 +412,7 @@ export function reduceHarnessEvents(list: AgentEvent[], events: readonly AgentEv
   let out = list;
   for (let start = 0; start < events.length;) {
     const first = events[start];
-    if (!isStreamEvent(first)) {
+    if (!isStreamFragment(first)) {
       out = reduceHarnessEvent(out, first);
       start += 1;
       continue;
@@ -414,7 +441,7 @@ export function reduceHarnessEvents(list: AgentEvent[], events: readonly AgentEv
       ? (lastIsAttachableThinking(out, first) ? out.length - 1 : -1)
       : findStreamingIdx(out, first);
     for (let i = start; i < end; i += 1) {
-      const ev = events[i] as StreamEvent;
+      const ev = events[i] as StreamFragment;
       const meta = harnessMeta(ev);
       if (meta && ids.has(meta.eventId)) continue;
       if (next === out) next = [...out];
@@ -429,8 +456,7 @@ export function reduceHarnessEvents(list: AgentEvent[], events: readonly AgentEv
           const count = ids.get(oldId)!;
           if (count === 1) ids.delete(oldId); else ids.set(oldId, count - 1);
         }
-        next[index] = { ...row, text: ev.kind === "stream_set" ? ev.text : row.text + ev.text,
-          meta: ev.meta ?? row.meta };
+        next[index] = { ...row, text: row.text + ev.text, meta: ev.meta ?? row.meta };
       }
       const newId = harnessMeta(next[index])?.eventId;
       if (newId != null) ids.set(newId, (ids.get(newId) ?? 0) + 1);
@@ -684,17 +710,18 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     return next;
   }
 
-  // texte en cours de frappe : accumuler (delta) ou remplacer (stream_set),
-  // puis le bloc final "text" remplace la bulle streaming
-  if (ev.kind === "delta" || ev.kind === "stream_set") {
+  if (ev.kind === "stream_set" || ev.kind === "thinking_set") {
+    rewriteLive(next, ev, replay);
+    return next;
+  }
+
+  // texte en cours de frappe : accumuler, puis le bloc final "text" remplace
+  // la bulle streaming
+  if (ev.kind === "delta") {
     const sIdx = findStreamingIdx(next, ev, replay);
     if (sIdx >= 0) {
       const sb = next[sIdx] as Extract<AgentEvent, { kind: "streaming" }>;
-      putHistoryRow(next, sIdx, {
-        ...sb,
-        text: ev.kind === "delta" ? sb.text + ev.text : ev.text,
-        meta: ev.meta ?? sb.meta,
-      }, replay);
+      putHistoryRow(next, sIdx, { ...sb, text: sb.text + ev.text, meta: ev.meta ?? sb.meta }, replay);
     } else {
       putHistoryRow(next, next.length, { kind: "streaming", text: ev.text, ts: stamp(ev), meta: ev.meta }, replay);
     }
@@ -933,7 +960,7 @@ export function mergeHarnessHistory(current: AgentEvent[], incoming: AgentEvent[
     // `known`, although their content is already present in `current`.
     // Do not replay those fragments into a second bubble. A newer fragment
     // (or any non-stream event) remains eligible for interleaving.
-    if (isStreamEvent(ev) && streamFragmentAlreadyMaterialized(current, ev, history)) return false;
+    if (isStreamFragment(ev) && streamFragmentAlreadyMaterialized(current, ev, history)) return false;
     return true;
   });
   if (!missing.length) return current;
@@ -960,18 +987,30 @@ function startOf(ev: AgentEvent, around: AgentEvent[]): number | null {
   return repris ? null : ev.ts ?? null;
 }
 
+/** Qui se lit avant qui, entre deux rangées signées de `around`. */
+function readingOrder(around: AgentEvent[]): (a: AgentEvent, b: AgentEvent) => boolean {
+  const starts = new Map(around.filter(harnessMeta).map((ev) => [ev, startOf(ev, around)]));
+  return (a, b) => {
+    const [ma, mb, sa, sb] = [harnessMeta(a)!, harnessMeta(b)!, starts.get(a), starts.get(b)];
+    const [ta, tb] = [sa ?? ma.ts, sb ?? mb.ts];
+    return (sa != null || sb != null) && ta !== tb ? ta < tb : ma.sequence < mb.sequence;
+  };
+}
+
+/** Où se lit une rangée dans une liste : à la fin si elle n'est pas signée. */
+function placeOf(list: AgentEvent[], row: AgentEvent): number {
+  if (!harnessMeta(row)) return list.length;
+  const precedes = readingOrder([...list, row]);
+  const next = list.findIndex((other) => harnessMeta(other) && precedes(row, other));
+  return next < 0 ? list.length : next;
+}
+
 /** Interclasse des événements signés dans une liste, chacun à sa place : une
  * commande commencée avant la coupure et finie après garde la sienne, et ce
  * qui s'est écrit entre les deux se lit dessous. Les rangées de la liste qui
  * ne sont pas signées (bulle optimiste, ancien journal) ne bougent pas. */
 function interleave(rows: AgentEvent[], added: AgentEvent[]): AgentEvent[] {
-  const around = [...rows, ...added];
-  const starts = new Map(around.filter(harnessMeta).map((ev) => [ev, startOf(ev, around)]));
-  const precedes = (a: AgentEvent, b: AgentEvent): boolean => {
-    const [ma, mb, sa, sb] = [harnessMeta(a)!, harnessMeta(b)!, starts.get(a), starts.get(b)];
-    const [ta, tb] = [sa ?? ma.ts, sb ?? mb.ts];
-    return (sa != null || sb != null) && ta !== tb ? ta < tb : ma.sequence < mb.sequence;
-  };
+  const precedes = readingOrder([...rows, ...added]);
   const late = [...added].sort((a, b) => (precedes(a, b) ? -1 : 1));
   const timeline: AgentEvent[] = [];
   let next = 0;

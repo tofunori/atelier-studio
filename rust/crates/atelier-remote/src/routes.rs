@@ -1637,17 +1637,24 @@ async fn send_receipt(state: &GatewayState, device: &str, message_id: &str) -> O
     Some(value["accepted"].as_bool() == Some(true))
 }
 
-async fn read_socket(state: &GatewayState, device: &str) -> ApiResult<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
+/// `thread_id` : le fil qu'on ouvre. Le moteur redit alors ce qui s'y écrit.
+fn hello(client: &str, thread_id: Option<&str>) -> Message {
+    let mut hello = json!({"type":"clientHello","clientInstanceId":client});
+    if let Some(thread_id) = thread_id { hello["threadId"] = json!(thread_id); }
+    Message::Text(hello.to_string().into())
+}
+
+async fn read_socket(state: &GatewayState, client: &str, thread_id: Option<&str>) -> ApiResult<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
     let mut socket = connect_upstream(state).await
         .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY,"offline","Atelier est déconnecté"))?;
-    socket.send(Message::Text(json!({"type":"clientHello","clientInstanceId":device}).to_string().into())).await
+    socket.send(hello(client, thread_id)).await
         .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY,"offline","Connexion impossible"))?;
     Ok(socket)
 }
 
 async fn query_readonly(state: &GatewayState, device: &str, query: Value, expected: &str) -> ApiResult<Value> {
     let _slot = state.read_calls.clone().try_acquire_owned().map_err(|_| ApiError::rate_limited())?;
-    let mut socket = tokio::time::timeout(std::time::Duration::from_secs(5),read_socket(state,device)).await
+    let mut socket = tokio::time::timeout(std::time::Duration::from_secs(5),read_socket(state,device,None)).await
         .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY,"offline","Connexion indisponible"))??;
     socket.send(Message::Text(query.to_string().into())).await
         .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY,"offline","Lecture indisponible"))?;
@@ -1693,25 +1700,35 @@ async fn live_events(State(state): State<GatewayState>, headers: HeaderMap, Path
         channels.retain(|_,channel| channel.strong_count()>0);
         channels.get(&thread_id).and_then(std::sync::Weak::upgrade)
     };
-    let receiver = if let Some(channel) = channel { channel.subscribe() }
-    else {
-        let socket = tokio::time::timeout(std::time::Duration::from_secs(5), read_socket(&state,&format!("{}-live",device.device_id))).await
+    let receiver = if let Some(channel) = channel {
+        let receiver = channel.events.subscribe();
+        channel.arrivals.notify_one();
+        receiver
+    } else {
+        let client = format!("{}-live",device.device_id);
+        let socket = tokio::time::timeout(std::time::Duration::from_secs(5), read_socket(&state,&client,Some(&thread_id))).await
             .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY,"offline","Connexion indisponible"))??;
-        let channel = std::sync::Arc::new(tokio::sync::broadcast::channel::<Option<Bytes>>(128).0);
-        let receiver = channel.subscribe();
+        let channel = std::sync::Arc::new(crate::state::LiveChannel {
+            events: tokio::sync::broadcast::channel(128).0,
+            arrivals: tokio::sync::Notify::new(),
+        });
+        let receiver = channel.events.subscribe();
         state.live_channels.lock().await.insert(thread_id.clone(),std::sync::Arc::downgrade(&channel));
         tokio::spawn(async move {
             let mut socket = socket;
             let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(1));
             loop {
                 tokio::select! {
-                    _ = heartbeat.tick() => { if channel.receiver_count()==0 { break; } },
+                    _ = heartbeat.tick() => { if channel.events.receiver_count()==0 { break; } },
+                    _ = channel.arrivals.notified() => {
+                        if socket.send(hello(&client,Some(&thread_id))).await.is_err() { break; }
+                    },
                     frame = socket.next() => match frame {
                         Some(Ok(Message::Text(text))) => {
                             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                                 if value["type"]=="event" && value["threadId"]==thread_id {
                                     let event = value.get("event").cloned().unwrap_or(Value::Null);
-                                    let _ = channel.send(Some(Bytes::from(format!("{event}\n"))));
+                                    let _ = channel.events.send(Some(Bytes::from(format!("{event}\n"))));
                                 }
                             }
                         },
@@ -1720,7 +1737,7 @@ async fn live_events(State(state): State<GatewayState>, headers: HeaderMap, Path
                     }
                 }
             }
-            let _ = channel.send(None);
+            let _ = channel.events.send(None);
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1),socket.close(None)).await;
         });
         receiver

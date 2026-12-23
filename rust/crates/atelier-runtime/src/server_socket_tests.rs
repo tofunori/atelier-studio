@@ -870,3 +870,54 @@ async fn coller_une_image_n_attend_ni_ne_retient_aucune_conversation() {
     fixture.gate.add_permits(1);
     assert_eq!(receive(&mut client).await["requestId"], "a");
 }
+
+/// L'iPhone dit bonjour à chaque lecture : ce bonjour ne met aucune
+/// conversation en attente derrière l'action lente d'une autre.
+#[tokio::test]
+async fn un_bonjour_ne_retient_aucune_conversation() {
+    let (mut client, fixture) = fixture(Duration::from_secs(15)).await;
+    send(&mut client, json!({"type":"upsertThread","thread":{"id":"a"},"requestId":"a","probe":true,"testGate":true})).await;
+    wait_active(&fixture, 1).await;
+    send(&mut client, json!({"type":"clientHello","clientInstanceId":"telephone-live"})).await;
+    send(&mut client, json!({"type":"upsertThread","thread":{"id":"b"},"requestId":"b","probe":true})).await;
+    assert_eq!(receive(&mut client).await["requestId"], "b");
+    fixture.gate.add_permits(1);
+    assert_eq!(receive(&mut client).await["requestId"], "a");
+}
+
+/// Qui ouvre une conversation, ou retrouve sa connexion, pendant qu'une réponse
+/// s'écrit reçoit ce qui est déjà écrit, puis la suite, sans trou.
+#[tokio::test]
+async fn ouvrir_un_fil_pendant_une_reponse_montre_ce_qui_est_deja_ecrit() {
+    let (_bureau, fixture) = fixture(Duration::from_secs(15)).await;
+    let emit = crate::send::make_emit(fixture.state.clone(), "fil".into());
+    let harnais = fixture.state.harness().harness_for("fil", "claude", emit).await;
+    let ecrit = |event: Value| {
+        let harnais = harnais.clone();
+        async move {
+            let mut harnais = harnais.lock().await;
+            let tour = harnais.active_turn_id().unwrap().to_string();
+            harnais.emit(&tour, event, None).unwrap();
+        }
+    };
+    harnais.lock().await.start_turn(None, None, Some(json!({"kind":"user","text":"Raconte."}))).unwrap();
+    ecrit(json!({"kind":"thinking_delta","text":"Par où commencer"})).await;
+    ecrit(json!({"kind":"delta","text":"Le glacier "})).await;
+    ecrit(json!({"kind":"delta","text":"recule "})).await;
+
+    let (mut telephone, _) = connect_async(&fixture.url).await.unwrap();
+    // Un autre fil n'a rien à redire, un bonjour sans fil non plus.
+    send(&mut telephone, json!({"type":"clientHello","clientInstanceId":"t"})).await;
+    send(&mut telephone, json!({"type":"clientHello","clientInstanceId":"t","threadId":"autre"})).await;
+    send(&mut telephone, json!({"type":"clientHello","clientInstanceId":"t","threadId":"fil"})).await;
+    let pensee = receive(&mut telephone).await;
+    assert_eq!((pensee["threadId"].as_str(), pensee["event"]["kind"].as_str()), (Some("fil"), Some("thinking_set")), "{pensee}");
+    assert_eq!(pensee["event"]["text"], "Par où commencer");
+    let texte = receive(&mut telephone).await;
+    assert_eq!((texte["event"]["kind"].as_str(), texte["event"]["text"].as_str()), (Some("stream_set"), Some("Le glacier recule ")));
+    ecrit(json!({"kind":"delta","text":"depuis 1984."})).await;
+    let suite = receive(&mut telephone).await;
+    assert_eq!((suite["event"]["kind"].as_str(), suite["event"]["text"].as_str()), (Some("delta"), Some("depuis 1984.")));
+    let rang = |message: &Value| message.pointer("/event/meta/sequence").and_then(Value::as_u64).unwrap();
+    assert!(rang(&pensee) < rang(&texte) && rang(&texte) < rang(&suite));
+}

@@ -21,11 +21,11 @@ vi.mock("./lib/notify", () => ({
 import { fmtClock } from "./components/chat/clock";
 import { t } from "./lib/i18n";
 import {
-  THREAD_A, THREAD_B, bubbles, click, installAppHarness, mountApp, openThread, push, pushEvent, selectThread, sent,
-  serverMeta, settle, type, waiting,
+  THREAD_A, THREAD_B, bubbles, click, comeBack, cut, installAppHarness, mountApp, openThread, parsed, push, pushEvent,
+  selectThread, sent, serverMeta, settle, type, waiting,
 } from "./test/appHarness";
 import { events } from "./test/fixtures";
-import { flushMicrotasks } from "./test/fixtures/sidecar";
+import { flushMicrotasks, type FakeWS } from "./test/fixtures/sidecar";
 
 installAppHarness();
 
@@ -116,5 +116,70 @@ describe("rouvrir l'app pendant une réponse", () => {
     ] });
     await settle();
     expect(stop()).not.toBeNull();
+  });
+});
+
+describe("ouvrir une conversation pendant qu'une réponse s'écrit", () => {
+  const attendre = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); await flushMicrotasks(4); });
+  /** Ce que le serveur diffuse sans l'écrire dans le journal. */
+  const direct = (sock: FakeWS, sequence: number, event: Record<string, unknown>) =>
+    pushEvent(sock, "thread-A", { ...event, meta: serverMeta(`d-${sequence}`, sequence, { durable: false, ts: Date.now() }) });
+  const question = { ...events.user("explique le bilan de masse"), meta: serverMeta("e-1", 1, { ts: Date.now() - 9_000 }) };
+  const historique = (sock: FakeWS) => push(sock, { type: "history", threadId: "thread-A", events: [question] });
+  const reponse = () => [...document.querySelectorAll(".assistant-message .chat-md")].map((node) => node.textContent?.trim());
+  const pensee = () => document.querySelector(".activity-thought-preview")?.textContent ?? "";
+  /** Les fils dont on a demandé au serveur ce qui s'y écrit, sur cette connexion. */
+  const salues = (sock: FakeWS) => sent(sock, "clientHello").map((hello) => hello.threadId).filter(Boolean);
+
+  it("ce qui est déjà écrit se montre, puis la suite, sans rien répéter", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock, THREAD_A, [enMarche(9_000), THREAD_B]);
+    await historique(sock);
+    // demandé après l'historique, qui s'arrête à ce qui est fini
+    expect(salues(sock)).toEqual(["thread-A"]);
+    await direct(sock, 40, { kind: "delta", text: "la neige au sol" });
+    await direct(sock, 41, { kind: "thinking_set", text: "Je pèse les deux méthodes." });
+    await direct(sock, 42, { kind: "stream_set", text: "Le bilan compare la fonte et la neige au sol" });
+    await direct(sock, 43, { kind: "delta", text: ", bande par bande." });
+    await attendre(2_000);
+    expect(reponse()).toEqual(["Le bilan compare la fonte et la neige au sol, bande par bande."]);
+    expect(pensee()).toContain("Je pèse les deux méthodes.");
+    expect(bubbles()).toHaveLength(1);
+  });
+
+  it("une coupure en pleine réponse ne laisse pas de trou dans le texte", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock, THREAD_A, [enMarche(9_000), THREAD_B]);
+    await historique(sock);
+    await direct(sock, 10, { kind: "stream_set", text: "Le bilan compare " });
+    await cut(sock);
+    // « la fonte » s'écrit pendant ce temps
+    const neuve = await comeBack([enMarche(12_000), THREAD_B]);
+    await historique(neuve);
+    expect(salues(neuve)).toEqual(["thread-A"]);
+    await direct(neuve, 20, { kind: "stream_set", text: "Le bilan compare la fonte " });
+    await direct(neuve, 21, { kind: "delta", text: "et la neige." });
+    await attendre(2_000);
+    expect(reponse()).toEqual(["Le bilan compare la fonte et la neige."]);
+  });
+
+  it("le serveur n'a à le redire qu'une fois par conversation et par connexion", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock, THREAD_A, [enMarche(9_000), THREAD_B]);
+    await historique(sock);
+    // les relectures d'un tour silencieux ne le redemandent pas
+    await attendre(60_000);
+    const lectures = sent(sock, "getHistory").length;
+    expect(lectures).toBeGreaterThan(1);
+    for (const { requestId } of sent(sock, "getHistory")) {
+      await push(sock, { type: "history", threadId: "thread-A", requestId, events: [question] });
+    }
+    await selectThread(THREAD_B.title);
+    await push(sock, { type: "history", threadId: "thread-B", events: [] });
+    await selectThread(THREAD_A.title);
+    await historique(sock);
+    expect(salues(sock)).toEqual(["thread-A", "thread-B"]);
+    const hellos = parsed(sock).filter((message) => message.type === "clientHello");
+    expect(hellos.every((hello) => hello.clientInstanceId === hellos[0].clientInstanceId)).toBe(true);
   });
 });

@@ -21,6 +21,7 @@ import { useDocxPaneRequests } from "./hooks/useDocxPaneRequests";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  greetThread,
   sendPrompt,
   getClientInstanceId,
   Thread,
@@ -2105,6 +2106,9 @@ export default function App() {
           if (next == null) confirmedRunsRef.current.delete(msg.threadId);
           return next === since ? p : { ...p, [msg.threadId]: next };
         });
+        // Après l'historique, jamais avant : le texte en cours se montrait
+        // seul le temps que le reste arrive.
+        greetThread(ws.current, msg.threadId);
       }
       if (msg.type === "agentHistory" && typeof msg.agentThreadId === "string") {
         // Les rollouts natifs ne portent pas tous la meta durable des events

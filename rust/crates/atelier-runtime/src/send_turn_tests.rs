@@ -1133,3 +1133,53 @@ async fn la_fermeture_d_atelier_conclut_les_reponses_et_n_en_ouvre_plus() {
     assert_eq!((&refus["type"], &refus["clientMessageId"]), (&json!("error"), &json!("m3")));
     assert_eq!((banc.recu("m3"), banc.fournisseur.appels()), (String::new(), 1));
 }
+
+/// Une commande qui écrit sans arrêt (26 Mo ici) : l'agent n'attend pas,
+/// l'écran reçoit quelques états au lieu d'être noyé, et l'historique garde le
+/// dernier.
+#[tokio::test(flavor = "multi_thread")]
+async fn une_commande_bavarde_ne_noie_ni_l_ecran_ni_l_historique() {
+    let etat = |n: usize, status: &str| {
+        json!({"kind":"tool_update", "id":"a", "name":"Bash", "status":status,
+            "output":format!("{}\nligne {n}", "x".repeat(64 * 1024))})
+    };
+    let banc = Banc::nouveau(Scripte::nouveau("codex", move |_, req| {
+        Box::pin(async move {
+            (req.on_event)(json!({"kind":"tool_update", "id":"a", "name":"Bash", "status":"running", "detail":"make"}));
+            for n in 0..400 {
+                (req.on_event)(etat(n, "running"));
+            }
+            (req.on_event)(etat(400, "completed"));
+            (req.on_event)(json!({"kind":"text", "text":"C'est compilé."}));
+            reussi("s1")
+        })
+    }));
+    let mut bus = banc.state.subscribe_bus();
+    banc.envoie("compile", "m1").await;
+    banc.attends("la fin", |b| b.recu("m1") == "completed").await;
+
+    let mut etats = Vec::new();
+    // `try_recv` échoue aussi si le bus a débordé : c'est ce qui coupait la connexion.
+    loop {
+        match bus.try_recv() {
+            Ok(trame) => {
+                let trame: Value = serde_json::from_str(&trame).unwrap();
+                if trame["event"]["kind"] == "tool_update" {
+                    etats.push(trame["event"].clone());
+                }
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+            Err(erreur) => panic!("le bus a débordé : {erreur}"),
+        }
+    }
+    assert!(etats.len() < 40, "{} états envoyés à l'écran", etats.len());
+    let dernier = etats.last().unwrap();
+    assert_eq!(dernier["status"], "completed");
+    assert!(dernier["output"].as_str().unwrap().ends_with("ligne 400"));
+
+    let ecrits: Vec<Value> = banc.evenements("tool_update");
+    assert_eq!((ecrits.len(), &ecrits[0]["status"], &ecrits[0]["output"]), (1, &json!("completed"), &dernier["output"]));
+    let poids: u64 = std::fs::read_dir(banc._dir.path().join("harness-history")).unwrap()
+        .map(|fichier| fichier.unwrap().metadata().unwrap().len()).sum();
+    assert!(poids < 1024 * 1024, "{poids} octets d'historique");
+}

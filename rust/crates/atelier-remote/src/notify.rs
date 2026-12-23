@@ -601,9 +601,9 @@ async fn connect(state: &GatewayState) -> Option<RuntimeSocket> {
     Some(socket)
 }
 
-/// Le runtime ne rejoue rien sur `clientHello` : il ne relaie que les
-/// trames publiées après l'abonnement. `is_stale` protège quand même d'un
-/// rejeu futur.
+/// Le runtime ne redit jamais une fin ni une demande d'accord : un
+/// `clientHello` ne fait redire que le texte et les commandes en cours.
+/// `is_stale` protège quand même d'un rejeu futur.
 async fn pump(state: &GatewayState, mut socket: RuntimeSocket, connected_at_ms: i64, dedupe: &mut Dedupe) {
     while let Some(frame) = socket.next().await {
         let text = match frame {

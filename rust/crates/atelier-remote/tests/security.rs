@@ -1621,6 +1621,43 @@ async fn scripted_runtime(
     (port, seen)
 }
 
+/// Le moteur redit ce qui s'écrit à qui ouvre le fil. Un deuxième téléphone
+/// partage la connexion du premier : la passerelle le redemande pour lui.
+#[tokio::test]
+async fn every_phone_opening_a_thread_gets_what_is_being_written() {
+    let (port, seen) = scripted_runtime(|value| {
+        if value["type"] == "clientHello" && value["threadId"].is_string() {
+            vec![json!({"type":"event","threadId":value["threadId"],"event":{"kind":"stream_set","text":"déjà écrit"}})]
+        } else { vec![] }
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = test_config(dir.path());
+    config.sidecar_base = Some(format!("http://127.0.0.1:{port}"));
+    let (h, admin, host) = boot_with_config(config).await;
+    let base = h.base_url();
+    let mut phones = Vec::new();
+    for name in ["premier", "second"] {
+        let (_, token) = pair_device(&base, &admin, &host, name).await;
+        let mut live = client().get(format!("{base}/remote/v1/threads/fil/live")).header("host", &host)
+            .header("x-atelier-device-token", &token).send().await.unwrap();
+        let mut lu = String::new();
+        while !lu.contains("déjà écrit") {
+            let morceau = tokio::time::timeout(Duration::from_secs(3), live.chunk()).await
+                .unwrap_or_else(|_| panic!("le {name} téléphone n'a rien reçu"));
+            lu.push_str(&String::from_utf8_lossy(&morceau.unwrap().unwrap()));
+        }
+        phones.push(live);
+    }
+    let bonjours: Vec<(Value, Value)> = seen.lock().unwrap().iter()
+        .filter(|(_, value)| value["type"] == "clientHello" && value["threadId"].is_string())
+        .map(|(_, value)| (value["threadId"].clone(), value["clientInstanceId"].clone()))
+        .collect();
+    assert_eq!(bonjours.len(), 2, "{bonjours:?}");
+    assert_eq!(bonjours[0], bonjours[1], "une seule connexion pour les deux");
+    drop(phones);
+    h.shutdown().await;
+}
+
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }

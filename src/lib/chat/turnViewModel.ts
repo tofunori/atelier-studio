@@ -71,6 +71,7 @@ const NON_VISUAL_TIMELINE_KINDS = new Set<AgentEvent["kind"]>([
   "thinking_delta",
   "thinking_progress",
   "stream_set",
+  "thinking_set",
   "started",
   "heartbeat",
   "usage",
