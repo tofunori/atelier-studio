@@ -44,22 +44,9 @@
   font-size: var(--fs-display); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; margin-bottom: 4px;
 }
 .settings-refined .set-sub { font-size: var(--settings-small); line-height: 1.5; margin-bottom: 24px; color: var(--text-muted); }
-.settings-refined .set-group { margin-bottom: 32px; }
-/* UN intitulé de groupe (SET-03) : 12/500 --text-muted, 8 px en dessous ;
-   les h2 de section (Modèles) prennent le même traitement */
-.settings-refined .set-group-label, .settings-refined .set-body h2 { margin: 0 0 8px; font-size: var(--settings-small); font-weight: 500; line-height: 1.3; letter-spacing: 0; text-transform: none; color: var(--text-muted); }
-.set-group-desc { margin: -4px 0 8px; color: var(--text-muted); font-size: var(--settings-small); line-height: 1.5; }
-.settings-refined .set-card { border: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
-.settings-refined .set-row { min-height: 48px; gap: 20px; padding: 12px 0; }
-.settings-refined .set-row-txt { min-width: 0; }
-.settings-refined .set-row-title { font-size: var(--settings-label); font-weight: 400; }
-.settings-refined .set-row-desc { max-width: 440px; font-size: var(--settings-small); line-height: 1.5; margin-top: 4px; overflow-wrap: anywhere; }
-/* un chemin, une adresse : une ligne, coupée au bout ; l'entier est dans la bulle */
-.set-row-detail { max-width: 440px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-muted); font-family: var(--code-font); font-size: var(--fs-s); line-height: 1.5;
-  user-select: text; -webkit-user-select: text; }
-.settings-refined .set-row-ctl { flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 58%; gap: 8px; }
-.settings-refined .set-row-ctl > .custom-select { max-width: 100%; }
+/* les h2 de section (Modèles) ont le dessin d'un intitulé de groupe
+   (primitives/primitives.css) */
+.settings-refined .set-body h2 { margin: 0 0 8px; font-size: var(--settings-small); font-weight: 500; line-height: 1.3; letter-spacing: 0; text-transform: none; color: var(--text-muted); }
 .settings-refined .set-row .custom-select-trigger { min-height: var(--control-height); width: auto; border-color: transparent; box-shadow: none; font-size: var(--settings-small); }
 /* une action sans fond finit au bord de la colonne par son texte, pas par sa marge */
 .settings-refined :is(.set-row-ctl, .set-headline, .set-headline-actions) > .set-btn.quiet:last-child { margin-right: calc(-1 * var(--set-quiet-pad, 12px)); }

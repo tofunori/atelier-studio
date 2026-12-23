@@ -740,11 +740,12 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    allouée entre son plus long mot et son texte complet (calcul automatique).
    `break-word` ne coupe un mot que s'il dépasse seul sa cellule : jamais
    « Cou-che » au milieu d'une colonne étroite (CHAT-12, GAP-29). Le défilement
-   et ses ombres ne restent qu'en filet de sécurité (mot géant, formule). */
+   et ses ombres ne restent qu'en filet de sécurité (mot géant, formule).
+   --shade-bg : le fond réel derrière le tableau, sinon le couvercle se voit. */
 .md-table { max-width: 100%; overflow-x: auto;
   background:
-    linear-gradient(to right, var(--bg) 40%, transparent) left / 28px 100% no-repeat local,
-    linear-gradient(to left, var(--bg) 40%, transparent) right / 28px 100% no-repeat local,
+    linear-gradient(to right, var(--shade-bg, var(--bg)) 40%, transparent) left / 28px 100% no-repeat local,
+    linear-gradient(to left, var(--shade-bg, var(--bg)) 40%, transparent) right / 28px 100% no-repeat local,
     radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--text-primary) 18%, transparent), transparent) left / 10px 100% no-repeat scroll,
     radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--text-primary) 18%, transparent), transparent) right / 10px 100% no-repeat scroll; }
 .chat-md .md-table { container-type: inline-size; }
@@ -2365,19 +2366,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .set-sub ~ .set-sub { margin: 24px 0 8px; font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
   letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
 .set-headline { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
-/* groupes de réglages : étiquette discrète + carte arrondie, filets internes */
-.set-group { margin-bottom: 28px; }
-.set-group-label { margin: 0 2px 8px; font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
-.set-card { background: var(--bg-card); border: none;
-  border-radius: var(--r-m); overflow: hidden; }
-.set-row { display: flex; align-items: center; gap: 20px; padding: 12px 16px; }
-.set-card > .set-row + .set-row { border-top: 1px solid var(--border); }
 .set-empty { color: var(--text-muted); font-size: var(--fs-m); margin: 4px 2px; }
-.set-row-txt { flex: 1; }
-.set-row-title { font-size: var(--fs-l); }
-.set-row-desc { font-size: var(--fs-m); color: var(--text-muted); margin-top: 2px; }
-.set-row-ctl { display: flex; align-items: center; gap: 8px; }
 .set-val { color: var(--text-muted); font-size: var(--fs-m); width: 52px; text-align: right; }
 
 /* ---- Section Consignes (tâche 9) : deux volets, liste + formulaire -----
@@ -2406,27 +2395,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .set-consignes-reformuler { flex-shrink: 0; }
 .set-consignes-assist { max-width: 320px; }
 
-.setup-model-count, .setup-version { color: var(--text-muted); font-size: var(--fs-m); white-space: nowrap; }
-.setup-version { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
-/* Premier lancement (Réglages > Environnement, fenêtre de bienvenue) : sans
-   terminal intégré (aucun projet ouvert), la commande s'affiche sous sa
-   rangée, à coller dans Terminal de macOS. */
-.setup-fallback { display: flex; flex-direction: column; gap: 8px; padding: 0 16px 16px;
-  animation: disclose-in var(--motion-standard) var(--ease-out); }
-.settings-refined .setup-fallback { padding-inline: 0; }
-.setup-fallback-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; }
-.setup-fallback-line { display: flex; align-items: flex-start; gap: 8px; }
-.setup-fallback-cmd { flex: 1; min-width: 0; padding: 8px 12px; border-radius: var(--radius-control);
-  background: var(--surface-inset); color: var(--text-primary); font-family: var(--font-mono);
-  font-size: var(--fs-body-s); line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
-.setup-fallback-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.set-card > .setup-fallback + .set-row { border-top: 1px solid var(--border-subtle); }
-.setup-inline-term-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-/* position: relative : .term-host est en absolu (inset 0) ; sans ancêtre
-   positionné ici, le terminal couvrait toute la fenêtre de bienvenue. */
-.setup-inline-term-box { position: relative; height: 212px; border-radius: var(--radius-control); overflow: hidden;
-  border: 1px solid var(--border-subtle); background: var(--surface-inset); }
-@media (prefers-reduced-motion: reduce) { .setup-fallback { animation: none; } }
 /* Boutons des Réglages = variantes de Button, sans géométrie locale (rayon 6,
    12 px, poids 500) : l'ancien .set-btn (rayon 10, 13 px, plein bordé)
    donnait deux dessins pour un même rôle (audit SET-12, GAP-14). Seul reste
@@ -2490,7 +2458,6 @@ pre, code, .msg pre, .msg code { font-family: var(--code-font); }
    vivait ici : sa spécificité (0,1,1) écrasait silencieusement
    `.pnav-row-main { padding: 0 }` et le padding des primitives ui/ — retiré au
    profit du reset ciblé du haut de fichier. */
-.set-row { padding: calc(var(--pad-y, 6px) + 8px) 16px; }
 .seg { display: inline-flex; background: var(--bg-ctl); border-radius: var(--r-m); padding: 4px; gap: 2px; }
 .seg button { background: transparent; border: none; color: var(--text-muted); padding: 4px 12px;
   border-radius: var(--r-s); cursor: pointer; font-size: var(--fs-m); }
@@ -4169,16 +4136,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .lazy-error { flex-wrap: wrap; }
 .lazy-error-detail { flex-basis: 100%; font-size: var(--fs-s); color: var(--text-muted); }
 .lazy-error-detail pre { margin: 4px 0 0; font: var(--fs-s)/1.5 var(--code-font); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-
-/* Fenêtre de bienvenue (premier lancement) : surface élevée = fond + ombre,
- * sans bordure ; les rangées sont celles de Réglages > Environnement. */
-.setup-welcome-dialog { width: min(600px, calc(100vw - 32px)); max-width: min(600px, calc(100vw - 32px));
-  max-height: min(720px, calc(100vh - 48px)); padding: 20px; gap: 16px; overflow-y: auto;
-  background: var(--surface-overlay); box-shadow: var(--elevation-overlay); }
-.setup-welcome-body { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.setup-welcome-body .set-group { margin-bottom: 0; }
-.setup-welcome-body .set-row-ctl { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.setup-welcome-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 /* ---------- Base de connaissances (plan 049 T3) ---------- */
 .kb-trigger { position: relative; }

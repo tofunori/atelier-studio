@@ -29,9 +29,14 @@ export function FormRow({ label, hint, htmlFor, className, children }: {
 }
 
 /** Un champ sur toute la largeur, son mot au-dessus. */
-export function FormField({ label, htmlFor, children }: { label: ReactNode; htmlFor: string; children: ReactNode }) {
+export function FormField({ label, htmlFor, className, children }: {
+  label: ReactNode;
+  htmlFor: string;
+  className?: string;
+  children: ReactNode;
+}) {
   return (
-    <div className="form-field">
+    <div className={cx("form-field", className)}>
       <label htmlFor={htmlFor}>{label}</label>
       {children}
     </div>

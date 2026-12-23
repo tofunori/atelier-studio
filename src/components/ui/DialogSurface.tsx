@@ -1,5 +1,5 @@
 // Une fenêtre, partout la même : un titre, au besoin de quoi filtrer, un corps
-// qui défile seul, un pied.
+// qui défile seul, puis ce qui a échoué et le pied.
 // `onSubmit` en fait un formulaire : Entrée vaut alors l'action du pied.
 import type { ReactNode } from "react"
 import {
@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "../shadcn/dialog"
 import { cn } from "../../lib/utils"
+import { InlineNotice } from "./InlineNotice"
 import "./DialogSurface.css"
 
 export type DialogSurfaceProps = {
@@ -25,6 +26,8 @@ export type DialogSurfaceProps = {
   /** ce qui filtre ou choisit la liste : reste en place quand elle défile */
   toolbar?: ReactNode
   children?: ReactNode
+  /** pourquoi l'action n'a pas abouti : reste en vue, au-dessus du pied */
+  error?: ReactNode
   /** à droite du pied : renoncer, puis une seule action pleine */
   footer?: ReactNode
   /** à gauche du pied : ce qui n'engage à rien */
@@ -36,7 +39,8 @@ export function DialogSurface(props: DialogSurfaceProps) {
   const content = (
     <>
       {props.children != null && <div className="ui-window-body">{props.children}</div>}
-      {(props.footer != null || props.footerStart != null) && (
+      {props.error && <InlineNotice tone="error" className="ui-window-error">{props.error}</InlineNotice>}
+      {(props.footer || props.footerStart) && (
         <DialogFooter start={props.footerStart}>{props.footer}</DialogFooter>
       )}
     </>
@@ -50,7 +54,7 @@ export function DialogSurface(props: DialogSurfaceProps) {
             <DialogDescription>{props.description}</DialogDescription>
           )}
         </DialogHeader>
-        {props.toolbar != null && <div className="ui-window-bar">{props.toolbar}</div>}
+        {props.toolbar && <div className="ui-window-bar">{props.toolbar}</div>}
         {props.onSubmit ? (
           <form
             className="ui-window-form"

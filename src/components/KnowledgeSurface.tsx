@@ -21,17 +21,16 @@ import {
   subscribeKbSources,
   type KbBinding,
 } from "../lib/kbSources";
+import { ArticleExcerpt, ArticleTarget } from "./chat/ArticleReview";
 import type { ArticleRow, GbrainResult, GbrainSectionProps } from "./chat/KbPicker";
 import KbSurface from "./chat/KbSurface";
 import { useKbActions } from "./chat/kbActions";
 import { strings } from "./chat/knowledgeModel";
 import RagdocWorkspace from "./RagdocWorkspace";
-import { DialogFooter } from "./shadcn/dialog";
 import { Button } from "./ui/Button";
 import { DialogSurface } from "./ui/DialogSurface";
 import { InlineNotice } from "./ui/InlineNotice";
 import { showSuccess } from "./ui/toast";
-import "./KnowledgeSurface.css";
 
 /** Page de la base sur le point d'entrer dans Ragdoc : rien ne s'écrit avant
  *  que l'on ait vu l'aperçu et confirmé. */
@@ -40,7 +39,9 @@ type PageDraft = {
   slug: string;
   exists: boolean;
   title: string;
+  /** le début du texte ; `chars` dit la longueur du tout */
   preview: string;
+  chars?: number;
   writing: boolean;
 };
 
@@ -138,7 +139,7 @@ export default function KnowledgeSurface(p: {
   useEffect(() => {
     const onPreview = (e: Event) => {
       const detail = (e as CustomEvent).detail as
-        | { id?: string; slug?: string; exists?: boolean; title?: string; preview?: string }
+        | { id?: string; slug?: string; exists?: boolean; title?: string; preview?: string; chars?: number }
         | undefined;
       if (!detail?.id || !visibleRef.current) return;
       setPageDraft({
@@ -147,6 +148,7 @@ export default function KnowledgeSurface(p: {
         exists: Boolean(detail.exists),
         title: detail.title ?? "",
         preview: detail.preview ?? "",
+        chars: detail.chars,
         writing: false,
       });
     };
@@ -273,30 +275,33 @@ export default function KnowledgeSurface(p: {
           />
         ) : undefined}
       />
-      <DialogSurface
-        open={pageDraft !== null}
-        onOpenChange={(open) => { if (!open) setPageDraft(null); }}
-        title={t("kb.page-direct")}
-        description={pageDraft?.title}
-        className="ksurface-page"
-      >
-        {pageDraft && (
-          <>
-            <pre>{pageDraft.preview}</pre>
-            <p>{t("article.slug")}<code>{pageDraft.slug}</code></p>
-            {pageDraft.exists && <InlineNotice tone="info">{t("kb.page-exists")}</InlineNotice>}
-            {actions.error && <InlineNotice tone="error">{actions.error}</InlineNotice>}
-            <DialogFooter>
+      {pageDraft && (
+        <DialogSurface
+          open
+          onOpenChange={(open) => { if (!open) setPageDraft(null); }}
+          title={t("kb.page-direct")}
+          description={pageDraft.title}
+          size="l"
+          error={actions.error}
+          footer={
+            <>
               <Button variant="ghost" onClick={() => setPageDraft(null)}>{t("action.cancel")}</Button>
-              <Button disabled={pageDraft.writing || !pageDraft.slug.trim()} onClick={confirmPageWrite}>
-                {pageDraft.writing
-                  ? t("kb.page-writing")
-                  : t(pageDraft.exists ? "kb.page-update" : "kb.page-write")}
+              <Button
+                variant="primary"
+                loading={pageDraft.writing}
+                disabled={!pageDraft.slug.trim()}
+                onClick={confirmPageWrite}
+              >
+                {t(pageDraft.exists ? "kb.page-update" : "kb.page-write")}
               </Button>
-            </DialogFooter>
-          </>
-        )}
-      </DialogSurface>
+            </>
+          }
+        >
+          {pageDraft.exists && <InlineNotice tone="info">{t("kb.page-exists")}</InlineNotice>}
+          <ArticleTarget slug={pageDraft.slug} />
+          <ArticleExcerpt text={pageDraft.preview} chars={pageDraft.chars} />
+        </DialogSurface>
+      )}
     </div>
   );
 }

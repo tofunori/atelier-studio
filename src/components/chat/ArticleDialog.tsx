@@ -4,9 +4,8 @@
 // lib/articleImports, en PLURIEL. On peut donc en déposer un pendant qu'un
 // autre convertit, et un échec ne bloque jamais le suivant. Ce qu'on corrige
 // ici est corrigé dans l'espace Ragdoc aussi : c'est la même fiche.
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { formatNumber } from "../../lib/formatNumber";
 import { t } from "../../lib/i18n";
 import { splitFrontMatter } from "../../lib/mineruTables";
 import { wsSend } from "../../lib/wsBus";
@@ -15,19 +14,18 @@ import {
   approveArticleJob, articleImportSnapshot, backgroundArticleDialog, dismissArticleImport, elapsedSeconds,
   fileName, focusedJob, isAutoWrite, openArticleDialog, openGbrainPage, setAutoWrite, stageLabel,
   startArticleImport, startDoiImport, subscribeArticleImport, updateArticleMetadata,
-  type ArticleImported, type ArticleJob, type ArticleMetaPayload,
+  type ArticleImported, type ArticleJob,
 } from "../../lib/articleImports";
 import { RunIdentity } from "../compute/RunList";
 import { RunMark } from "../compute/RunMark";
 import { doiOf, jobTone } from "../ragdoc/ragdocModel";
-import { DialogFooter } from "../shadcn/dialog";
-import { Input } from "../shadcn/input";
 import { Switch } from "../shadcn/switch";
 import { Button } from "../ui/Button";
 import { DialogSurface } from "../ui/DialogSurface";
+import { FormRow } from "../ui/FormRow";
 import { InlineNotice } from "../ui/InlineNotice";
 import { RowButton } from "../ui/RowButton";
-import { ArticleText } from "./ArticleText";
+import { ArticleExcerpt, ArticleFields, ArticleTarget } from "./ArticleReview";
 import "./ArticleDialog.css";
 
 export function duplicateReason(why?: string) {
@@ -39,14 +37,6 @@ function metaOrigin(source?: string | null) {
     : source === "crossref" ? "article.meta-from-crossref"
       : "article.meta-from-text");
 }
-
-const FIELDS = [
-  ["title", "article.meta-title"],
-  ["authors", "article.meta-authors"],
-  ["year", "article.meta-year"],
-  ["journal", "article.meta-journal"],
-  ["doi", "article.meta-doi"],
-] as const satisfies readonly (readonly [keyof ArticleMetaPayload, string])[];
 
 /** Où en est un import qui n'attend rien de personne, en une phrase. */
 function jobSentence(job: ArticleJob, now: number) {
@@ -62,52 +52,65 @@ function jobSentence(job: ArticleJob, now: number) {
   }
 }
 
+/** Le début du texte arrive avec la fiche ; le reste se demande une fois. */
+function ConvertedText({ imported, onError }: { imported: ArticleImported; onError: (message: string) => void }) {
+  const { draftId = "", preview = "", chars = 0 } = imported;
+  const [whole, setWhole] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const cut = useMemo(() => [...preview].length < chars, [preview, chars]);
+  const text = useMemo(() => splitFrontMatter(whole ?? preview).body.trim(), [whole, preview]);
+  const requestId = `artd-${draftId}`;
+
+  useEffect(() => {
+    const onText = (event: Event) => {
+      const detail = (event as CustomEvent).detail as { draftId?: string; markdown?: string } | undefined;
+      if (detail?.draftId && detail.draftId === draftId) setWhole(String(detail.markdown ?? ""));
+    };
+    const onRefused = (event: Event) => {
+      const detail = (event as CustomEvent).detail as { requestId?: string; message?: string } | undefined;
+      if (detail?.requestId !== requestId) return;
+      setAsking(false);
+      onError(String(detail.message ?? ""));
+    };
+    window.addEventListener("article-draft-text", onText);
+    window.addEventListener("article-error", onRefused);
+    return () => {
+      window.removeEventListener("article-draft-text", onText);
+      window.removeEventListener("article-error", onRefused);
+    };
+  }, [draftId, requestId, onError]);
+
+  function ask() {
+    if (wsSend({ type: "articleDraft", draftId, requestId })) setAsking(true);
+    else onError(t("ragdoc.offline"));
+  }
+
+  if (!text) return null;
+  return (
+    <ArticleExcerpt text={text} chars={chars}>
+      {cut && draftId && whole === null && (
+        <Button variant="ghost" loading={asking} onClick={ask}>{t("action.load-more")}</Button>
+      )}
+    </ArticleExcerpt>
+  );
+}
+
 /** La fiche d'un article converti : la notice, les doublons, le texte. */
 function Review({ job, imported, onError }: {
   job: ArticleJob;
   imported: ArticleImported;
   onError: (message: string) => void;
 }) {
-  // Le début arrive avec la fiche ; le texte entier se demande une fois.
-  const [full, setFull] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const { draftId = "", slug = "", warning } = imported;
-  const meta = imported.meta ?? {};
+  const { slug = "", warning } = imported;
   const duplicates = Array.isArray(imported.duplicates) ? imported.duplicates : [];
-  const start = useMemo(() => splitFrontMatter(imported.preview ?? "").body.trim(), [imported.preview]);
-  const loading = expanded && full === null && draftId !== "";
-  const text = expanded && full !== null ? splitFrontMatter(full).body : start;
-
-  useEffect(() => {
-    const onDraft = (event: Event) => {
-      const detail = (event as CustomEvent).detail as { draftId?: string; markdown?: string } | undefined;
-      if (detail?.draftId && detail.draftId === draftId) setFull(String(detail.markdown ?? ""));
-    };
-    window.addEventListener("article-draft-text", onDraft);
-    return () => window.removeEventListener("article-draft-text", onDraft);
-  }, [draftId]);
-
-  function toggle() {
-    if (expanded || !draftId || full !== null
-      || wsSend({ type: "articleDraft", draftId, requestId: `artd-${draftId}` })) setExpanded(!expanded);
-    else onError(t("ragdoc.offline"));
-  }
-
   return (
     <>
-      <div className="article-fields">
-        {FIELDS.map(([key, label]) => (
-          <label key={key} data-field={key}>
-            <span>{t(label)}</span>
-            <Input
-              value={String(meta[key] ?? "")}
-              onChange={(event) => updateArticleMetadata(job.requestId, { ...meta, [key]: event.target.value })}
-            />
-          </label>
-        ))}
-        <label data-field="slug"><span>{t("article.slug")}</span><Input readOnly value={slug} /></label>
-      </div>
-
+      {imported.exists === true && <InlineNotice tone="info">{t("article.exists")}</InlineNotice>}
+      {(warning || imported.converter === "local") && (
+        <InlineNotice tone="warning">{warning || t("article.converter-local")}</InlineNotice>
+      )}
+      <ArticleFields meta={imported.meta ?? {}} onChange={(meta) => updateArticleMetadata(job.requestId, meta)} />
+      <ArticleTarget slug={slug} />
       {duplicates.length > 0 && (
         <section className="article-dups">
           <h3>{t("article.dup-title-head", { n: duplicates.length })}</h3>
@@ -127,23 +130,7 @@ function Review({ job, imported, onError }: {
           ))}
         </section>
       )}
-      {imported.exists === true && <InlineNotice tone="info">{t("article.exists")}</InlineNotice>}
-      {(warning || imported.converter === "local") && (
-        <InlineNotice tone="warning">{warning || t("article.converter-local")}</InlineNotice>
-      )}
-
-      <section className="article-preview" data-expanded={expanded || undefined}>
-        <header>
-          <h3>{t(expanded ? "article.full-text" : "article.preview")}</h3>
-          <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={toggle}>
-            {loading
-              ? t("article.full-loading")
-              : t(expanded ? "article.collapse" : "article.expand", { n: formatNumber(imported.chars ?? 0) })}
-          </Button>
-        </header>
-        {text && <ArticleText text={text} />}
-      </section>
-      <p className="article-note">{t("article.confirm-hint")}</p>
+      <ConvertedText imported={imported} onError={onError} />
     </>
   );
 }
@@ -154,14 +141,16 @@ export default function ArticleDialog() {
   const ragdocOn = useIntegrations().effective.ragdoc;
   const [error, setError] = useState<{ id: string; text: string } | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const autoId = useId();
 
   const job = focusedJob(shared);
   const id = job?.requestId ?? "";
   const imported = job?.phase === "ready" ? job.imported : null;
   const converting = shared.jobs.some((entry) => entry.phase === "converting");
+  const several = shared.jobs.length > 1;
   // Ce que la fiche a à dire : son échec d'écriture, ou un envoi impossible.
   const message = (error?.id === id ? error.text : null) ?? job?.message;
-  const fail = (text: string) => setError({ id, text });
+  const fail = useMemo(() => (text: string) => setError({ id, text }), [id]);
 
   // Le serveur ne sait pas où en est la conversion dans le nuage : les secondes
   // se comptent depuis le dépôt, dialogue fermé compris.
@@ -191,55 +180,60 @@ export default function ArticleDialog() {
     else startArticleImport(job.path, { converter: job.converter, zotero: job.zotero });
   }
 
-  const dismiss = (label: string) => (
-    <Button variant="ghost" onClick={() => dismissArticleImport(id)}>{label}</Button>
+  const quiet = (label: string, onClick: () => void) => <Button variant="ghost" onClick={onClick}>{label}</Button>;
+  const act = (label: string, onClick: () => void, disabled?: boolean) => (
+    <Button variant="primary" disabled={disabled} onClick={onClick}>{label}</Button>
   );
-  const page = job?.writtenSlug;
-  const actions = !job ? null
-    : imported ? (
-      <>
-        {dismiss(t("article.dismiss"))}
-        <Button variant="ghost" onClick={pinOnly}>{t("article.pin-only")}</Button>
-        <Button
-          disabled={!imported.slug?.trim() || !imported.draftId}
-          onClick={() => { setError(null); if (!approveArticleJob(id)) fail(t("ragdoc.offline")); }}
-        >
-          {t(imported.exists === true ? "article.replace" : "article.write")}
-        </Button>
-      </>
-    )
-      : job.phase === "converting" ? (
+
+  function actions() {
+    if (!job) {
+      return <>{quiet(t("action.cancel"), backgroundArticleDialog)}{act(t("article.pick"), () => { void pick(); })}</>;
+    }
+    const dismiss = (label: string) => quiet(label, () => dismissArticleImport(id));
+    if (imported) {
+      return (
         <>
-          {dismiss(t("article.abandon"))}
-          <Button onClick={backgroundArticleDialog}>{t("article.background")}</Button>
+          {dismiss(t("article.dismiss"))}
+          {quiet(t("article.pin-only"), pinOnly)}
+          {act(
+            t(imported.exists === true ? "article.replace" : "article.write"),
+            () => { setError(null); if (!approveArticleJob(id)) fail(t("ragdoc.offline")); },
+            !imported.slug?.trim() || !imported.draftId,
+          )}
         </>
-      )
-        : job.phase === "error" ? (
-          <>
-            {dismiss(t("article.dismiss"))}
-            <Button onClick={retry}>{t("article.retry")}</Button>
-          </>
-        )
-          : job.phase === "done" || job.phase === "duplicate" ? (
-            <>
-              {dismiss(t("kbs.job-clear"))}
-              {page && <Button onClick={() => { void openGbrainPage(page); }}>{t("kbs.job-open")}</Button>}
-            </>
-          )
-            : <Button onClick={backgroundArticleDialog}>{t("action.close")}</Button>;
+      );
+    }
+    switch (job.phase) {
+      case "converting":
+        return <>{dismiss(t("article.abandon"))}{act(t("article.background"), backgroundArticleDialog)}</>;
+      case "error":
+        return <>{dismiss(t("article.dismiss"))}{act(t("article.retry"), retry)}</>;
+      case "done":
+      case "duplicate": {
+        const page = job.writtenSlug;
+        return <>{dismiss(t("kbs.job-clear"))}{page && act(t("kbs.job-open"), () => { void openGbrainPage(page); })}</>;
+      }
+      default:
+        return quiet(t("action.close"), backgroundArticleDialog);
+    }
+  }
+
+  function subtitle() {
+    if (!job) return t("article.pick-hint");
+    if (imported) return `${fileName(job.path)} · ${metaOrigin(imported.metaSource)}`;
+    return job.phase === "converting" ? t("article.background-hint") : undefined;
+  }
 
   return (
     <DialogSurface
       open={shared.open && ragdocOn}
       onOpenChange={(open) => { if (!open) backgroundArticleDialog(); }}
-      className="article-dialog"
+      size={imported || several ? "l" : "m"}
       title={t(imported ? "article.converted" : "article.title")}
-      description={imported && job
-        ? `${t("article.source", { file: fileName(job.path), n: formatNumber(imported.chars ?? 0) })} · ${metaOrigin(imported.metaSource)}`
-        : undefined}
-    >
-      {/* Chaque import reste atteignable, quel que soit son sort. */}
-      {shared.jobs.length > 1 && (
+      description={subtitle()}
+      error={imported && message}
+      // Chaque import reste atteignable, quel que soit son sort.
+      toolbar={several && (
         <div className="article-jobs" role="tablist" aria-label={t("article.jobs-label")}>
           {shared.jobs.map((entry) => (
             <RowButton
@@ -257,35 +251,19 @@ export default function ArticleDialog() {
           ))}
         </div>
       )}
-
+      footerStart={job && quiet(t("article.add-more"), () => { void pick(); })}
+      footer={actions()}
+    >
       {!job && (
-        <>
-          <div className="article-drop">
-            <Button onClick={() => { void pick(); }}>{t("article.pick")}</Button>
-            <p>{t("article.pick-hint")}</p>
-          </div>
-          <label className="article-auto">
-            <span>{t("article.auto")}<small>{t("article.auto-hint")}</small></span>
-            <Switch checked={isAutoWrite()} onCheckedChange={setAutoWrite} />
-          </label>
-        </>
+        <FormRow label={t("article.auto")} hint={t("article.auto-hint")} htmlFor={autoId}>
+          <Switch id={autoId} checked={isAutoWrite()} onCheckedChange={setAutoWrite} />
+        </FormRow>
       )}
-
       {job && imported && <Review key={id} job={job} imported={imported} onError={fail} />}
-      {imported && message && <InlineNotice tone="error">{message}</InlineNotice>}
-
       {job && !imported && (
         <div className="article-state" role="status">
           <RunIdentity tone={jobTone(job)} name={fileName(job.path)} meta={jobSentence(job, now)} />
         </div>
-      )}
-      {job?.phase === "converting" && <p className="article-note">{t("article.background-hint")}</p>}
-
-      {job && (
-        <DialogFooter className="article-foot">
-          <Button variant="ghost" className="article-more" onClick={() => { void pick(); }}>{t("article.add-more")}</Button>
-          {actions}
-        </DialogFooter>
       )}
     </DialogSurface>
   );

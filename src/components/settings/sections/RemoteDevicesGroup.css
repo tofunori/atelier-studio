@@ -2,9 +2,9 @@
    code d'un nouvel iPhone. Les rangées sont celles des Réglages. */
 .devices-notice { width: auto; margin: 0 0 12px; }
 
-.pairing { max-width: min(460px, calc(100vw - 32px)); }
-.pairing-wait { display: grid; place-items: center; height: 72px; }
-.pairing-words { margin: 0; border-radius: var(--r-s); background: var(--bg-ctl); transition: opacity var(--motion-fast) var(--ease-out); }
+/* aussi haut que les deux lignes attendues : la fenêtre ne bouge pas */
+.pairing-wait { display: grid; place-items: center; height: 73px; }
+.pairing-words { margin: 0; border-radius: var(--r-s); background: var(--fill-secondary); transition: opacity var(--motion-fast) var(--ease-out); }
 .pairing-words[data-expired] { opacity: .5; }
 .pairing-words > div { display: flex; align-items: baseline; gap: 12px; min-height: 36px; padding: 8px 12px; }
 .pairing-words > div + div { border-top: 1px solid var(--border-subtle); }
@@ -12,6 +12,5 @@
 .pairing-words dd { min-width: 0; margin: 0; color: var(--text-primary); font-family: var(--font-mono); font-size: var(--fs-m);
   overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
 .pairing-words .pairing-code { font-size: var(--fs-xl); font-variant-numeric: tabular-nums; letter-spacing: .08em; }
-.pairing-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
 .pairing-left { color: var(--text-muted); font-size: var(--fs-m); font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .pairing-words { transition: none; } }

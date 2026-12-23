@@ -21,6 +21,7 @@ import {
 } from "../../lib/setupEnvironment";
 import { AgentSetupRow, ToolSetupRow } from "./SetupRows";
 import { offerGuidedTour } from "../../lib/guidedTour";
+import "./SetupWelcomeDialog.css";
 
 // LaTeX n'y figure plus : faute de MacTeX, la première compilation télécharge
 // tectonic d'elle-même. Les PDF se lisent sans rien installer.
@@ -39,6 +40,11 @@ export default function SetupWelcomeDialog(p: { open: boolean }) {
       : readyAgent.label)
     : "";
   const optional = (env.tools ?? []).filter((tool) => OPTIONAL_TOOLS.has(tool.id));
+  const recheck = (
+    <Button variant={ready ? "ghost" : "primary"} loading={env.rechecking} onClick={() => { recheckAll(); }}>
+      {t("settings.providers-recheck")}
+    </Button>
+  );
 
   return (
     <DialogSurface
@@ -47,51 +53,46 @@ export default function SetupWelcomeDialog(p: { open: boolean }) {
       title={t("setup.welcome-title")}
       description={t("setup.welcome-intro")}
       closeLabel={t("action.close")}
-      className="setup-welcome-dialog"
+      size="l"
+      className="setup-welcome"
+      // Une seule action principale, jamais grisée à l'ouverture (audit
+      // GAP-14) : tant qu'aucun agent n'est prêt, c'est « Revérifier » ;
+      // « Terminer » n'apparaît qu'une fois un agent prêt.
+      footerStart={ready && recheck}
+      footer={
+        <>
+          <Button variant="ghost" onClick={closeSetupWelcome}>{t("setup.later")}</Button>
+          {ready ? (
+            <Button
+              variant="primary"
+              onClick={() => {
+                markWelcomeDone();
+                closeSetupWelcome();
+                // la visite guidée se propose une fois, juste après
+                offerGuidedTour();
+              }}
+            >
+              {t("setup.finish")}
+            </Button>
+          ) : recheck}
+        </>
+      }
     >
-      <div className="setup-welcome-body">
-        {ready && (
-          <InlineNotice tone="success">{t("setup.welcome-ready", { agent: readyName })}</InlineNotice>
-        )}
-        <Group label={t("settings.group.agents")}>
-          {SETUP_AGENTS.map((id) => (
-            <AgentSetupRow key={id} id={id} providers={env.providers} tools={env.tools} origin="welcome" />
+      {ready && (
+        <InlineNotice tone="success">{t("setup.welcome-ready", { agent: readyName })}</InlineNotice>
+      )}
+      <Group label={t("settings.group.agents")}>
+        {SETUP_AGENTS.map((id) => (
+          <AgentSetupRow key={id} id={id} providers={env.providers} tools={env.tools} origin="welcome" />
+        ))}
+      </Group>
+      {optional.length > 0 && (
+        <Group label={t("setup.welcome-optional")}>
+          {optional.map((tool) => (
+            <ToolSetupRow key={tool.id} tool={tool} tools={env.tools} origin="welcome" />
           ))}
         </Group>
-        {optional.length > 0 && (
-          <Group label={t("setup.welcome-optional")}>
-            {optional.map((tool) => (
-              <ToolSetupRow key={tool.id} tool={tool} tools={env.tools} origin="welcome" />
-            ))}
-          </Group>
-        )}
-      </div>
-      {/* Une seule action principale, jamais grisée à l'ouverture (audit
-          GAP-14) : tant qu'aucun agent n'est prêt, c'est « Revérifier » ;
-          « Terminer » n'apparaît qu'une fois un agent prêt. */}
-      <div className="setup-welcome-foot">
-        <Button variant="ghost" onClick={closeSetupWelcome}>{t("setup.later")}</Button>
-        <Button
-          variant={ready ? "secondary" : "primary"}
-          disabled={env.rechecking}
-          onClick={() => { recheckAll(); }}
-        >
-          {env.rechecking ? t("settings.checking") : t("settings.providers-recheck")}
-        </Button>
-        {ready && (
-          <Button
-            variant="primary"
-            onClick={() => {
-              markWelcomeDone();
-              closeSetupWelcome();
-              // la visite guidée se propose une fois, juste après
-              offerGuidedTour();
-            }}
-          >
-            {t("setup.finish")}
-          </Button>
-        )}
-      </div>
+      )}
     </DialogSurface>
   );
 }

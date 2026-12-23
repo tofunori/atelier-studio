@@ -1,7 +1,7 @@
-// Groupe = étiquette discrète + carte arrondie contenant des rangées
-// séparées par des filets.
+// Groupe = étiquette discrète + rangées séparées par des filets.
 import React from "react";
 import { useSettingsTarget } from "../searchTarget";
+import "./primitives.css";
 
 export function Group(p: { label?: string; desc?: string; children: React.ReactNode }) {
   const { ref, matches } = useSettingsTarget(p.label ? `group:${p.label}` : undefined);

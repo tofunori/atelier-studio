@@ -90,18 +90,7 @@
 
 .rd-record > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.rd-fields {
-  flex: none;
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: var(--sp-3);
-  padding: var(--sp-1) var(--sp-4) var(--sp-4);
-}
-
-.rd-fields label { min-width: 0; grid-column: span 2; display: flex; flex-direction: column; gap: var(--sp-1); color: var(--text-muted); font-size: var(--fs-s); }
-.rd-fields :is([data-field="title"], [data-field="authors"]) { grid-column: 1 / -1; }
-.rd-fields [data-field="year"] { grid-column: span 1; }
-.rd-fields [data-field="journal"] { grid-column: span 3; }
+.rd-fields { flex: none; padding: var(--sp-1) var(--sp-5) var(--sp-4); }
 
 /* L'original et son extraction : deux colonnes que sépare un filet, chacune
    défile seule. L'extraction se plie à SA largeur. */
@@ -204,7 +193,8 @@
 @container pane (max-width: 460px) {
   .rd-record { padding-inline: var(--sp-4); }
   .rd-job-converter, .rd-pdf-facts, .rd-index { display: none; }
-  .rd-fields label { grid-column: 1 / -1; }
+  .rd-fields { padding-inline: var(--sp-4); }
+  .rd-fields > .form-field { grid-column: 1 / -1; }
 }
 
 @media (prefers-reduced-motion: reduce) {

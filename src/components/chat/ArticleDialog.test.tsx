@@ -81,7 +81,7 @@ async function toReview(over: Record<string, unknown> = {}) {
     ...over,
   });
   await screen.findByText("Article converti");
-  await screen.findByDisplayValue(String(over.slug ?? "articles/aoki-2011-snow-albedo-model"));
+  await screen.findByText(String(over.slug ?? "articles/aoki-2011-snow-albedo-model"));
   sent.mockClear();
 }
 
@@ -121,7 +121,7 @@ describe("ArticleDialog", () => {
     expect(screen.getByDisplayValue("Physically based snow albedo model")).toBeTruthy();
     expect(screen.getByDisplayValue("2011")).toBeTruthy();
     expect(screen.getByDisplayValue("10.1029/2010JD015507")).toBeTruthy();
-    expect(screen.getByDisplayValue("articles/aoki-2011-snow-albedo-model")).toBeTruthy();
+    expect(screen.getByText("articles/aoki-2011-snow-albedo-model")).toBeTruthy();
     // l'aperçu ne garde que le corps converti, sans son en-tête
     expect(screen.getByText(/A physically based snow albedo model/)).toBeTruthy();
     expect(screen.queryByText(/year: 2011/)).toBeNull();
@@ -169,15 +169,15 @@ describe("ArticleDialog", () => {
 
     fireEvent.click(screen.getAllByText("Consulter le document")[0]);
     expect(lastSent()).toMatchObject({type:"kbAdd",kind:"ragdoc",origin:"papers/aoki-2011"});
-    expect(screen.getByDisplayValue("articles/aoki-2011-snow-albedo-model")).toHaveAttribute("readonly");
     fireEvent.click(screen.getByText("Ajouter à Ragdoc"));
     expect(lastSent().slug).toBe("articles/aoki-2011-snow-albedo-model");
   });
 
-  it("conserve le nom du document pendant la révision", async () => {
+  it("dit qu'un document existe déjà, et son nom n'est pas un champ", async () => {
     await toReview({ exists: true });
     expect(screen.getByText(/existe déjà/)).toBeTruthy();
-    expect(screen.getByDisplayValue("articles/aoki-2011-snow-albedo-model")).toHaveAttribute("readonly");
+    expect(screen.queryByDisplayValue("articles/aoki-2011-snow-albedo-model")).toBeNull();
+    expect(screen.getAllByRole("textbox")).toHaveLength(5);
   });
 
   it("transmet les métadonnées corrigées et l'option ragdoc", async () => {
@@ -206,8 +206,11 @@ describe("ArticleDialog", () => {
     expect(screen.getByText(/MinerU indisponible/)).toBeTruthy();
     fireEvent.click(screen.getByText("Ajouter à Ragdoc"));
     emit("article-error", { requestId: lastRequestId(), message: "gbrain: disque plein" });
-    await screen.findByText("gbrain: disque plein");
-    expect(screen.getByDisplayValue("articles/aoki-2011-snow-albedo-model")).toBeTruthy();
+    // au-dessus du pied, hors de ce qui défile : l'échec ne se cherche pas
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("gbrain: disque plein");
+    expect(failure.closest(".ui-window-body")).toBeNull();
+    expect(screen.getByText("articles/aoki-2011-snow-albedo-model")).toBeTruthy();
     expect(screen.getByText("Ajouter à Ragdoc")).toBeTruthy();
   });
 
@@ -220,7 +223,7 @@ describe("ArticleDialog", () => {
     // la fiche est retirée (le conteneur de dialogue peut survivre le temps de
     // son animation de fermeture — c'est son contenu qui fait foi)
     await waitFor(() => {
-      expect(screen.queryByDisplayValue("articles/aoki-2011-snow-albedo-model")).toBeNull();
+      expect(screen.queryByText("articles/aoki-2011-snow-albedo-model")).toBeNull();
     });
     expect(screen.queryByText("Ajouter à Ragdoc")).toBeNull();
   });
@@ -312,12 +315,13 @@ describe("mode automatique", () => {
   });
 });
 
-describe("texte complet", () => {
-  it("demande le brouillon entier et le remplace dans l'aperçu", async () => {
+describe("la suite du texte", () => {
+  it("la demande une fois, et la met à la suite", async () => {
     await toReview();
-    // l'aperçu tronqué est là d'abord
+    // le début est là d'abord, et la longueur du tout
     expect(screen.getByText(/A physically based snow albedo model/)).toBeTruthy();
-    fireEvent.click(screen.getByText(/Tout voir/));
+    expect(screen.getByText("61 240 caractères")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Afficher la suite" }));
     const msg = lastSent();
     expect(msg.type).toBe("articleDraft");
     expect(msg.draftId).toBe("a8023bcc8c7f");
@@ -328,13 +332,23 @@ describe("texte complet", () => {
       markdown: "## Abstract\n\nTexte intégral de l'article, section par section.",
     });
     expect(await screen.findByText(/Texte intégral de l'article/)).toBeTruthy();
-    expect(screen.getByText("Texte complet converti")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Afficher la suite" })).toBeNull();
+  });
 
-    // réduire ne redemande rien
-    sent.mockClear();
-    fireEvent.click(screen.getByText("Réduire l’aperçu"));
-    expect(screen.getByText(/A physically based snow albedo model/)).toBeTruthy();
-    expect(sent).not.toHaveBeenCalled();
+  it("n'offre pas de suite à un texte déjà entier", async () => {
+    await toReview({ chars: PREVIEW.length });
+    expect(screen.queryByRole("button", { name: "Afficher la suite" })).toBeNull();
+  });
+
+  it("un brouillon disparu se dit, et la fiche reste", async () => {
+    await toReview();
+    const more = screen.getByRole("button", { name: "Afficher la suite" });
+    fireEvent.click(more);
+    expect(more).toHaveAttribute("aria-busy", "true");
+    emit("article-error", { requestId: lastRequestId(), message: "brouillon introuvable" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("brouillon introuvable");
+    expect(more).not.toHaveAttribute("aria-busy");
+    expect(screen.getByText("Ajouter à Ragdoc")).toBeTruthy();
   });
 });
 
@@ -380,7 +394,7 @@ describe("plusieurs imports à la fois", () => {
       meta: { title: "Sublimation" }, slug: "articles/box-2001", preview: PREVIEW, duplicates: [],
     });
     // la fiche sous les doigts ne bouge pas ; un toast propose l'autre
-    expect(screen.getByDisplayValue("articles/aoki-2011-snow-albedo-model")).toBeTruthy();
+    expect(screen.getByText("articles/aoki-2011-snow-albedo-model")).toBeTruthy();
     expect(undo).toHaveBeenCalledTimes(1);
   });
 });

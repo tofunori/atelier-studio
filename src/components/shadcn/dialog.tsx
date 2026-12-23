@@ -125,7 +125,8 @@ function DialogFooter({
       className={cn("tw:flex tw:flex-wrap tw:items-center tw:justify-end tw:gap-2", className)}
       {...props}
     >
-      {start != null && <div className="tw:mr-auto tw:-ml-3 tw:flex tw:min-w-0 tw:items-center">{start}</div>}
+      {/* le mot d'un bouton fantôme tombe sur le bord du texte, pas son retrait */}
+      {start && <div className="tw:mr-auto tw:flex tw:min-w-0 tw:items-center tw:[&>button:first-child]:-ml-3">{start}</div>}
       {children}
     </div>
   )
@@ -152,7 +153,7 @@ function DialogDescription({
     <DialogPrimitive.Description
       data-slot="dialog-description"
       className={cn(
-        "tw:text-[length:var(--fs-body-s)] tw:text-muted-foreground tw:*:[a]:underline tw:*:[a]:underline-offset-3 tw:*:[a]:hover:text-foreground",
+        "tw:text-[length:var(--fs-body-s)] tw:leading-[1.5] tw:text-pretty tw:text-muted-foreground tw:*:[a]:underline tw:*:[a]:underline-offset-3 tw:*:[a]:hover:text-foreground",
         className
       )}
       {...props}

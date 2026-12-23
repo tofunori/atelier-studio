@@ -88,28 +88,26 @@ function PairingDialog({ open, pairing, failure, onRenew, onClose }: {
 
   return (
     <DialogSurface open={open} onOpenChange={(next) => { if (!next) onClose(); }}
-      title={text.pairTitle} description={text.pairText} className="pairing">
-      {failure && <InlineNotice tone="error">{failure}</InlineNotice>}
-      {!failure && !pairing && <div className="pairing-wait"><Spinner /></div>}
-      {pairing && (
+      title={text.pairTitle} description={text.pairText} error={failure}
+      footerStart={pairing && (
+        <span className="pairing-left" role={expired ? "status" : "timer"}>
+          {expired ? text.expired : text.expiresIn(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`)}
+        </span>
+      )}
+      footer={expired || failure
+        ? <Button variant="primary" onClick={onRenew}>{failure ? t("action.retry") : text.newCode}</Button>
+        // sans adresse, il n'y a pas de lien : le code se tape à la main
+        : (!pairing || link) && (
+          <Button variant="primary" disabled={!pairing} onClick={() => void copy()}>
+            {link && copied === link ? text.linkCopied : text.copyLink}
+          </Button>
+        )}>
+      {pairing ? (
         <dl className="pairing-words" data-expired={expired || undefined}>
           {pairing.gatewayUrl && <div><dt>{text.address}</dt><dd>{pairing.gatewayUrl}</dd></div>}
           <div><dt>{text.code}</dt><dd className="pairing-code">{pairing.code}</dd></div>
         </dl>
-      )}
-      <div className="pairing-foot">
-        <span className="pairing-left" role={expired ? "status" : "timer"}>
-          {expired && text.expired}
-          {pairing && !expired && text.expiresIn(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`)}
-        </span>
-        {expired || failure
-          ? <Button variant="primary" onClick={onRenew}>{failure ? t("action.retry") : text.newCode}</Button>
-          : link && (
-            <Button variant="primary" onClick={() => void copy()}>
-              {copied === link ? text.linkCopied : text.copyLink}
-            </Button>
-          )}
-      </div>
+      ) : !failure && <div className="pairing-wait"><Spinner /></div>}
     </DialogSurface>
   );
 }

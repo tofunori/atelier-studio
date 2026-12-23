@@ -31,6 +31,8 @@ import {
   type SetupOrigin,
   type SetupProviderStatus,
 } from "../../lib/setupEnvironment";
+import { BookIcon, ProviderIcon } from "../icons";
+import "./SetupRows.css";
 
 const LazyTerminal = lazy(() => import("../Terminal"));
 
@@ -216,7 +218,8 @@ export function AgentSetupRow(p: {
 
   return (
     <>
-      <Row title={agentLabel(p.id, provider)} desc={t(AGENT_DESC[p.id])}>
+      <Row title={agentLabel(p.id, provider)} desc={t(AGENT_DESC[p.id])}
+        icon={p.origin === "welcome" && <ProviderIcon provider={p.id} size={16} />}>
         {provider?.version && provider.auth !== "not_installed" && (
           <span className="setup-version">{provider.version}</span>
         )}
@@ -308,7 +311,8 @@ export function ToolSetupRow(p: {
   const download = !tool.found && !tool.installCommand && !onDemand(tool) ? tool.installUrl : null;
   return (
     <>
-      <Row title={toolTitle(tool.id)} desc={toolDesc(tool)} detail={(tool.found && tool.path) || undefined}>
+      <Row title={toolTitle(tool.id)} desc={toolDesc(tool)} detail={(tool.found && tool.path) || undefined}
+        icon={p.origin === "welcome" && <BookIcon size={16} />}>
         <StatusBadge status={badge.status}>{badge.label}</StatusBadge>
         {texUpgrade && (
           <Button

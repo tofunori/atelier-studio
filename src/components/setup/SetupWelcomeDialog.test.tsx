@@ -121,7 +121,11 @@ describe("accueil — contenu et pied de fenêtre", () => {
 
     fireEvent.click(within(dialog).getByRole("button", { name: t("settings.providers-recheck") }));
     expect(ws.sentTypes()).toEqual(["refreshProviders", "environmentStatus"]);
-    expect(within(dialog).getByRole("button", { name: t("settings.checking") })).toBeDisabled();
+    // elle tourne sur place : le bouton garde son mot et ne part pas deux fois
+    const checking = within(dialog).getByRole("button", { name: t("settings.providers-recheck") });
+    expect(checking).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(checking);
+    expect(ws.sentTypes()).toEqual(["refreshProviders", "environmentStatus"]);
 
     relay(setupStatus([CLAUDE_READY, CODEX_MISSING]));
     relay({ type: "environmentStatus", tools: TOOLS });
@@ -134,7 +138,7 @@ describe("accueil — contenu et pied de fenêtre", () => {
     expect(finish).not.toBeDisabled();
     expect(finish).toHaveClass("ui-btn--primary");
     expect(within(dialog).getByRole("button", { name: t("settings.providers-recheck") }))
-      .toHaveClass("ui-btn--secondary");
+      .toHaveClass("ui-btn--ghost");
     fireEvent.click(finish);
     expect(localStorage.getItem(WELCOME_DONE_KEY)).toBe("1");
     expect(setupEnvironmentSnapshot().welcomeOpen).toBe(false);

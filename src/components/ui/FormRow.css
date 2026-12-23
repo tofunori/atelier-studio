@@ -41,6 +41,6 @@
 .form-row-ctl > [data-slot="input"][type="number"] { width: 64px; }
 .form-row-ctl [data-slot="input"]:is([type="number"], [type="date"], [type="time"]) { font-variant-numeric: tabular-nums; }
 
-.form-field { display: flex; flex-direction: column; gap: 6px; }
+.form-field { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .form-field > label { color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.3; }
 .form-field > [data-slot="textarea"] { line-height: 1.5; }

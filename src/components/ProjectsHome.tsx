@@ -16,7 +16,7 @@ import { onMac, shortcutLabel } from "../lib/shortcutLabel";
 import { wsSend } from "../lib/wsBus";
 import { projectActivity, projectName, type ProjectDue } from "../lib/projectsHome";
 import { activityText, dueText } from "../lib/projectsHomeText";
-import { Button, IconButton, InlineNotice, RowButton, Select } from "./ui";
+import { Button, IconButton, RowButton, Select } from "./ui";
 import { FormRow, FormRows } from "./ui/FormRow";
 import { LazyDialog } from "./ui/LazyDialog";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
@@ -312,6 +312,7 @@ function NewProjectDialog(p: {
       closeLabel={t("action.close")}
       onOpenChange={(v) => { if (!v) p.onClose(); }}
       onSubmit={() => void choose()}
+      error={error}
       footer={
         <>
           <Button variant="ghost" onClick={p.onClose}>{t("action.cancel")}</Button>
@@ -341,7 +342,6 @@ function NewProjectDialog(p: {
           <Input id="ph-due" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
         </FormRow>
       </FormRows>
-      {error && <InlineNotice tone="error">{error}</InlineNotice>}
     </LazyDialog>
   );
 }

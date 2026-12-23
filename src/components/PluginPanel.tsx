@@ -34,7 +34,6 @@ const FR = french({
   connect: "Connecter",
   connectTo: (name: string) => `Connecter ${name}`,
   connected: "Connectée",
-  more: "Afficher la suite",
   failed: "Codex n’a pas pu donner la liste de ses plugins.",
   linkFailed: "La page de connexion ne s’est pas ouverte.",
 });
@@ -60,7 +59,6 @@ const EN: typeof FR = {
   connect: "Connect",
   connectTo: (name) => `Connect ${name}`,
   connected: "Connected",
-  more: "Show more",
   failed: "Codex could not list its plugins.",
   linkFailed: "The connection page did not open.",
 };
@@ -233,7 +231,7 @@ export default function PluginPanel({ plugins, loading = false, error = null, so
           </div>
         ))}
         {view === "catalog" && !busy && catalog.cursor && (
-          <Button variant="ghost" className="plugin-more" onClick={() => catalog.load(catalog.cursor)}>{text.more}</Button>
+          <Button variant="ghost" className="plugin-more" onClick={() => catalog.load(catalog.cursor)}>{t("action.load-more")}</Button>
         )}
         {shown === 0 && busy && <span className="plugin-wait"><Spinner label={text.loading} /></span>}
         {shown === 0 && !busy && !failure && (needle ? (

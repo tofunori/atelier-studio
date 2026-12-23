@@ -4,12 +4,12 @@ import { useEffect, useState, type ReactNode } from "react";
 import { CodeIcon, ImageIcon, PencilIcon, Table2Icon, TypeIcon } from "lucide-react";
 import {
   approveArticleJob, markArticleRecovered, rejectArticleJob, updateArticleMetadata,
-  type ArticleJob, type ArticleMetaPayload,
+  type ArticleJob,
 } from "../../lib/articleImports";
 import { draftAssetUrl, draftViewerUrl, requestRagdoc, type RagdocReview } from "../../lib/ragdocWorkspace";
+import { ArticleFields } from "../chat/ArticleReview";
 import { ArticleSource, ArticleText } from "../chat/ArticleText";
 import { Select } from "../Select";
-import { Input } from "../shadcn/input";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { IconButton } from "../ui/IconButton";
@@ -28,8 +28,6 @@ type View = (typeof VIEWS)[number]["value"];
 
 /** Au-delà, une seule page rendue suffirait à figer la fenêtre. */
 const PREVIEW_LIMIT = 200_000;
-
-const FIELDS = ["title", "authors", "year", "journal", "doi"] as const satisfies readonly (keyof ArticleMetaPayload)[];
 
 function Extraction({ review, galleryUrl, page, onPage }: {
   review: RagdocReview;
@@ -125,17 +123,7 @@ function Draft({ job, review, galleryUrl, page, onPage }: {
         </IconButton>
       </div>
       {editing && (
-        <div className="rd-fields" role="group" aria-label={s.record}>
-          {FIELDS.map((key) => (
-            <label key={key} data-field={key}>
-              <span>{s.fields[key]}</span>
-              <Input
-                value={String(meta[key] ?? "")}
-                onChange={(event) => updateArticleMetadata(job.requestId, { ...meta, [key]: event.target.value })}
-              />
-            </label>
-          ))}
-        </div>
+        <ArticleFields className="rd-fields" meta={meta} onChange={(next) => updateArticleMetadata(job.requestId, next)} />
       )}
       {job.message && <InlineNotice tone="error" className="rd-notice">{job.message}</InlineNotice>}
       {missing && <InlineNotice tone={missing.tone} className="rd-notice">{missing.text}</InlineNotice>}

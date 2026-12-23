@@ -5,6 +5,7 @@
   flex-direction: column;
   width: 100%;
   max-width: 480px;
+  --shade-bg: var(--surface-overlay);
 }
 
 .ui-window[data-size="s"] { max-width: 400px; }
@@ -29,3 +30,4 @@
 }
 
 .ui-window-body > * { flex: none; }
+.ui-window-error { flex: none; }

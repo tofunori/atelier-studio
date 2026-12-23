@@ -6,7 +6,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Folder, Plus } from "lucide-react";
 import { LazyDialog } from "./ui/LazyDialog";
 import { FormRow, FormRows } from "./ui/FormRow";
-import { Button, CloseIcon, IconButton, InlineNotice, Select } from "./ui";
+import { Button, CloseIcon, IconButton, Select } from "./ui";
 import { Input } from "./shadcn/input";
 import { Switch } from "./shadcn/switch";
 import { normalizeProjectFolders, type ProjectFolders, type ProjectFolder } from "../lib/projectFolders";
@@ -99,7 +99,8 @@ export default function ProjectFoldersDialog({ root, value, onChange, onClose, l
   }
 
   return (
-    <LazyDialog open title={t("projects.settings")} closeLabel={t("action.close")} onOpenChange={(next) => { if (!next) onClose(); }}>
+    <LazyDialog open title={t("projects.settings")} closeLabel={t("action.close")} error={error}
+      onOpenChange={(next) => { if (!next) onClose(); }}>
       {onCardChange && <CardFields root={root} card={card} onChange={onCardChange} />}
       <table className="project-folders">
         <thead>
@@ -164,7 +165,6 @@ export default function ProjectFoldersDialog({ root, value, onChange, onClose, l
       </Button>
       {config.folders.length > 0 && <p className="project-folders-note">{t("project.folders-note")}</p>}
       {locked && <p role="status" className="project-folders-note">{t("project.folders-running")}</p>}
-      {error && <InlineNotice tone="error">{error}</InlineNotice>}
     </LazyDialog>
   );
 }
