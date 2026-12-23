@@ -279,7 +279,10 @@ pub fn reread(desk: &Desk, round: &Value, against: Against, buffer: Option<&str>
 
 /// Ce fichier n'apporte rien : ne plus l'annoncer.
 pub fn pass(desk: &Desk, rev: &str) -> Result<(), Refusal> {
-    let done = pdf_annots::with_store(&desk.store(), |store| -> Result<((), bool), String> { Ok(((), pass_in(store, &desk.rounds_key(), rev))) });
+    // Avant le premier retour lu, c'est l'envoi qui le retient.
+    let done = pdf_annots::with_store(&desk.store(), |store| -> Result<((), bool), String> {
+        Ok(((), pass_in(store, &desk.rounds_key(), rev) || pass_in(store, &desk.sends_key(), rev)))
+    });
     done.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 

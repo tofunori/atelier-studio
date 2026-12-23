@@ -815,28 +815,7 @@ pub async fn export(
         }
     };
 
-    // Reveal in Finder / file manager (best-effort, same as Python).
-    #[cfg(target_os = "macos")]
-    let mut open_cmd = {
-        let mut cmd = Command::new("open");
-        if out.is_file() {
-            cmd.args(["-R"]).arg(&out);
-        } else {
-            cmd.arg(&out);
-        }
-        cmd
-    };
-    #[cfg(not(target_os = "macos"))]
-    let mut open_cmd = {
-        let mut cmd = Command::new("xdg-open");
-        if out.is_file() {
-            cmd.arg(out.parent().unwrap_or(&out));
-        } else {
-            cmd.arg(&out);
-        }
-        cmd
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(10), open_cmd.output()).await;
+    reveal(&out).await;
 
     let rel = project_rel(&state.root, &out);
     (
@@ -844,6 +823,27 @@ pub async fn export(
         Json(json!({"ok": true, "path": rel, "count": files.len()})),
     )
         .into_response()
+}
+
+/// Montre ce fichier dans le Finder, ou son dossier ailleurs ; si rien ne
+/// s'ouvre, tant pis.
+pub async fn reveal(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let mut open = {
+        let mut cmd = Command::new("open");
+        if path.is_file() {
+            cmd.arg("-R");
+        }
+        cmd.arg(path);
+        cmd
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut open = {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(if path.is_file() { path.parent().unwrap_or(path) } else { path });
+        cmd
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(10), open.output()).await;
 }
 
 fn write_zip(out: &Path, files: &[(String, PathBuf)]) -> Result<(), String> {

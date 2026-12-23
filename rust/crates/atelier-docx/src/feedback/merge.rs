@@ -7,9 +7,10 @@
 //! compris. Le résultat est relu avant d'être proposé : s'il ne dit pas
 //! exactement ce qu'on attend, on y renonce.
 
-use super::{Why, align_within};
+use super::{Overlap, Why, align_within};
 use super::latex::{Known, Rendered, command_name, ends_with_command, is_year, render, said_cite, said_of};
 use super::locate::{Located, is_break, locate};
+use super::packages::with_number;
 use super::round::{Hunk, hunks};
 use super::tex::{Atom, Kind, TexText};
 use super::word::{Doc, Unit, is_abbreviation, is_closer, is_panel, pretty, text_of, words_of};
@@ -24,13 +25,13 @@ pub(super) struct Page<'a> {
     /// Atome de chaque signe de Word.
     pub atom: Vec<Option<usize>>,
     /// Signes de Word de chaque atome.
-    units: HashMap<usize, Range<usize>>,
+    pub units: HashMap<usize, Range<usize>>,
     /// Atomes qui s'impriment, blancs exceptés.
     pub signs: Vec<usize>,
     /// Rang, dans `signs`, du premier signe à partir de chaque atome.
     pub rank: Vec<usize>,
     /// L'autre bout de chaque groupe.
-    pair: Vec<Option<usize>>,
+    pub pair: Vec<Option<usize>>,
     /// Groupes ouverts devant chaque atome, puis à la fin.
     depth: Vec<usize>,
     /// Phrase de Word qui se lit dans chaque atome.
@@ -38,7 +39,7 @@ pub(super) struct Page<'a> {
 }
 
 /// Commandes dont le texte fait un bloc : une phrase n'en sort pas.
-const BLOCKS: [&str; 16] = [
+pub(super) const BLOCKS: [&str; 16] = [
     "part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph", "title", "author", "date", "affil", "abstract", "keywords", "caption", "captionof",
     "subcaption",
 ];
@@ -85,7 +86,12 @@ impl<'a> Page<'a> {
         page
     }
 
-    fn is_sign(&self, k: usize) -> bool {
+    pub fn overlap(&self) -> Overlap {
+        let words = || (0..self.doc.units.len()).filter(|&u| self.doc.units[u].is_word());
+        Overlap { shared: words().filter(|&u| self.atom[u].is_some()).count(), word: words().count(), tex: self.tex.tokens.len() }
+    }
+
+    pub fn is_sign(&self, k: usize) -> bool {
         let a = &self.tex.atoms[k];
         a.printed() && a.kind != Kind::Space
     }
@@ -257,7 +263,7 @@ impl<'a> Page<'a> {
     }
 
     /// Ce que dit un passage du .tex.
-    fn said(&self, atoms: impl IntoIterator<Item = usize>) -> String {
+    pub fn said(&self, atoms: impl IntoIterator<Item = usize>) -> String {
         said_of(atoms.into_iter().map(|k| &self.tex.atoms[k]), |a| self.tex.source(a))
     }
 
@@ -699,11 +705,22 @@ impl<'a> Merger<'a> {
     }
 
     /// Une citation remplacée par une autre de la même forme : la commande et
-    /// ses options restent, les clés changent.
+    /// ses options restent, les clés changent. De même un nombre dans son
+    /// unité : « \SI{1.3}{\celsius} ».
     fn recited(&self, h: &Hunk, from: usize, to: usize) -> Option<Rendered> {
         let known = &self.page.known;
-        let atom = Some(&self.page.tex.atoms[from]).filter(|a| from == to && a.kind == Kind::Cite)?;
+        let atom = Some(&self.page.tex.atoms[from]).filter(|_| from == to)?;
         let (old, new) = (self.old.span(&h.old), self.new.span(&h.new));
+        if atom.kind == Kind::Ref && !atom.shown.is_empty() {
+            let now: String = self.new.units[new].iter().map(|u| u.exact.as_str()).collect();
+            let number = now.find(|c: char| !c.is_ascii_digit() && !matches!(c, '-' | '.')).map_or(now.as_str(), |at| &now[..at]);
+            let latex = with_number(self.page.tex.source(atom), number)?;
+            let said = said_of(&self.page.tex.reread(&latex), |_| "");
+            return (said == now).then_some(Rendered { latex, said, tied: false });
+        }
+        if atom.kind != Kind::Cite {
+            return None;
+        }
         let units = &self.old.units[old.clone()];
         let (was, _) = known.citations(units).into_iter().find(|(r, _)| r.units == (0..units.len()))?;
         let (run, cite) = known.citations(self.new.units).into_iter().find(|(r, _)| r.units == new)?;
@@ -966,6 +983,18 @@ mod tests {
         assert_eq!(merged(&said("Fig. [-1b-][+2a+]"), tex), tex.replace("\\ref{fig:map}b", "\\ref{fig:dose}a"));
         assert_eq!(merged(&said("Fig. 1[-b-][+c+]"), tex), tex.replace("}b", "}c"));
         assert_eq!(merged(&said("Fig. [-1-][+9+]b"), tex), "=ref Fig. 9");
+    }
+
+    #[test]
+    fn a_changed_value_stays_in_its_command() {
+        let tex = "Ice warms by \\SI{1.3}{\\celsius} in \\cref{fig:a} and \\SI[x]{12}{\\metre\\per\\second} in \\cref{fig:b}.";
+        let said = |value: &str, figure: &str, wind: &str| merged(&format!("Ice warms by {value} in {figure} and {wind} in Fig. 2."), tex);
+        assert_eq!(said("[-1.3-][+1.4+]\u{a0}°C", "Fig. 1", "12 m s⁻¹"), tex.replace("1.3", "1.4"));
+        assert_eq!(said("1.3 °C", "Fig. 1", "[-12-][+−9.5+] m s⁻¹"), tex.replace("12", "-9.5"));
+        assert_eq!(said("1.3 [-°C-][+K+]", "Fig. 1", "12 m s⁻¹"), tex.replace("\\SI{1.3}{\\celsius}", "1.3 K"));
+        assert_eq!(said("1.3 °C[+ or more+]", "Fig. 1", "12 m s⁻¹"), tex.replace("celsius}", "celsius} or more"));
+        assert_eq!(said("1.3 °C", "Fig. [-1-][+2+]", "12 m s⁻¹"), tex.replace("fig:a", "fig:b"));
+        assert_eq!(said("1.3 °C", "[-Fig. 1-][+the north+]", "12 m s⁻¹"), tex.replace("\\cref{fig:a}", "the north"));
     }
 
     /// Un paragraphe signe par signe : ce que lit Word, et son .tex.

@@ -6,7 +6,7 @@
 //! deux, ou deux phrases réunies, restent une seule retouche. Rien ici ne
 //! regarde le .tex : une retouche garde son rang d'une lecture à l'autre.
 
-use super::tex::{self, Kind, Piece, bare, is_invisible, is_subscript, is_superscript, plain_letter, script_run};
+use super::tex::{self, Kind, Piece, SUPERSCRIPTS, bare, is_greek, is_invisible, is_subscript, is_superscript, plain_letter, script_run};
 use crate::model::{DocModel, Para};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -57,6 +57,8 @@ pub(super) fn exact(kind: Kind, shown: &str) -> String {
             "º" | "∘" => "°".into(),
             _ => shown.into(),
         },
+        // Un texte d'un seul tenant (une adresse, « 5 m s⁻¹ »), signe par signe.
+        Kind::Ref => units_in(shown).into_iter().map(|u| u.exact).collect(),
         _ => shown.chars().map(plain_letter).collect(),
     }
 }
@@ -126,6 +128,8 @@ pub(super) struct Sentence {
 #[derive(Debug, Default)]
 pub(super) struct Doc {
     pub units: Vec<Unit>,
+    /// Caractères de chaque signe dans `Para::text`.
+    pub spans: Vec<Range<usize>>,
     /// Phrase de chaque signe.
     pub sentence: Vec<usize>,
     /// Premier signe de chaque paragraphe, puis la fin.
@@ -178,6 +182,8 @@ struct Char {
     rev: Rev,
     change: Option<u32>,
     segment: usize,
+    /// Où il commence et finit dans `Para::text`.
+    at: (usize, usize),
 }
 
 /// Les caractères d'un paragraphe, et celui où commence chaque segment.
@@ -185,6 +191,7 @@ fn chars_of(p: &Para, objects: &mut Vec<Object>) -> (Vec<Char>, Vec<usize>) {
     let mut out: Vec<Char> = Vec::new();
     let mut starts = Vec::with_capacity(p.segments.len());
     let mut field: Option<(&Option<String>, &Option<String>, Rev)> = None;
+    let mut next = 0;
     for (segment, s) in p.segments.iter().enumerate() {
         starts.push(out.len());
         let rev = match s.rev {
@@ -192,12 +199,16 @@ fn chars_of(p: &Para, objects: &mut Vec<Object>) -> (Vec<Char>, Vec<usize>) {
             Some("del" | "moveFrom") => Rev::Del,
             _ => Rev::Kept,
         };
+        // `Para::text` ne garde pas ce qui est barré.
+        let start = next;
+        next += if rev == Rev::Del { 0 } else { s.text.chars().count() };
         // Ajouté puis retiré par lui : personne ne l'a lu.
         if rev == Rev::Del && s.no_original {
             continue;
         }
         let script = if s.sup { Some('^') } else { s.sub.then_some('_') };
-        let mut push = |c: char, script: Option<char>| out.push(Char { c, script, rev, change: s.change, segment });
+        let whole = (start, next);
+        let mut push = |c: char, script: Option<char>, at: (usize, usize)| out.push(Char { c, script, rev, change: s.change, segment, at });
         let last = field.take();
         let object = match (s.kind, s.label.as_deref()) {
             ("field", Some("zotero" | "endnote")) => {
@@ -207,25 +218,29 @@ fn chars_of(p: &Para, objects: &mut Vec<Object>) -> (Vec<Char>, Vec<usize>) {
                 match objects.last_mut() {
                     Some(Object::Citation(text)) if last == Some(here) => {
                         text.push_str(&s.text);
+                        if let Some(c) = out.last_mut() {
+                            c.at.1 = next;
+                        }
                         continue;
                     }
                     _ => Object::Citation(s.text.clone()),
                 }
             }
             ("text" | "field", _) => {
-                s.text.chars().filter(|c| !is_invisible(*c)).for_each(|c| push(c, script));
+                let at = |k: usize| if rev == Rev::Del { whole } else { (start + k, start + k + 1) };
+                s.text.chars().enumerate().filter(|(_, c)| !is_invisible(*c)).for_each(|(k, c)| push(c, script, at(k)));
                 continue;
             }
             ("object", Some("note" | "note de fin")) => continue,
             ("object", _) if s.latex.is_some() => Object::Formula(tex::formula(s.latex.as_deref().unwrap_or_default())),
             _ => {
-                push(' ', None);
+                push(' ', None, whole);
                 continue;
             }
         };
         if let Some(c) = char::from_u32(OBJECT + objects.len() as u32) {
             objects.push(object);
-            push(c, None);
+            push(c, None, whole);
         }
     }
     (out, starts)
@@ -236,7 +251,7 @@ pub(super) fn pretty(bare: &str) -> String {
     if bare.contains('\\') || bare.chars().count() > 16 {
         return "[équation]".into();
     }
-    let raised = |c: char| "0123456789−+".chars().position(|d| d == c).and_then(|k| "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺".chars().nth(k));
+    let raised = |c: char| "0123456789−+".chars().position(|d| d == c).and_then(|k| SUPERSCRIPTS.chars().nth(k));
     match bare.strip_prefix('^') {
         Some(rest) if !rest.is_empty() => rest.chars().map(raised).collect::<Option<String>>().unwrap_or_else(|| rest.into()),
         _ => bare.trim_start_matches('_').into(),
@@ -293,11 +308,11 @@ fn units_of(chars: &[Char], objects: &[Object]) -> Vec<(Unit, Range<usize>)> {
             add(Kind::Math, read(to), bare(&latex), Some(latex), None, to);
             to
         } else if c.c.is_alphabetic() || c.c.is_numeric() {
-            let digits = c.c.is_numeric();
+            let (digits, greek) = (c.c.is_numeric(), is_greek(c.c));
             let accent = |c: char| ('\u{300}'..'\u{370}').contains(&c);
             let same = |n: Char| {
                 let n = n.c;
-                n.is_numeric() == digits && (n.is_alphanumeric() || accent(n)) && !is_superscript(n) && !is_subscript(n) && object_of(n).is_none()
+                n.is_numeric() == digits && (n.is_alphanumeric() && is_greek(n) == greek || accent(n)) && !is_superscript(n) && !is_subscript(n) && object_of(n).is_none()
             };
             let to = run(&|n: Char| n.script.is_none() && same(n)).max(i + 1);
             let text = read(to);
@@ -320,7 +335,7 @@ fn units_of(chars: &[Char], objects: &[Object]) -> Vec<(Unit, Range<usize>)> {
 
 /// Les signes d'un texte sans mise en forme.
 pub(super) fn units_in(text: &str) -> Vec<Unit> {
-    let chars: Vec<Char> = text.chars().map(|c| Char { c, script: None, rev: Rev::Kept, change: None, segment: 0 }).collect();
+    let chars: Vec<Char> = text.chars().map(|c| Char { c, script: None, rev: Rev::Kept, change: None, segment: 0, at: (0, 0) }).collect();
     units_of(&chars, &[]).into_iter().map(|(u, _)| u).collect()
 }
 
@@ -421,6 +436,12 @@ fn split(text: &[Char]) -> Vec<Range<usize>> {
         out.push(start..text.len());
     }
     out.into_iter().filter_map(|r| trimmed(text, r)).collect()
+}
+
+/// Les phrases d'un texte en clair, en caractères.
+pub(super) fn sentences_in(text: &str) -> Vec<Range<usize>> {
+    let chars: Vec<Char> = text.chars().enumerate().map(|(k, c)| Char { c, script: None, rev: Rev::Kept, change: None, segment: 0, at: (k, k + 1) }).collect();
+    split(&chars)
 }
 
 /// Ces caractères sans leurs blancs de tête et de queue ; `None` s'il n'y a
@@ -665,6 +686,7 @@ pub(super) fn read(model: &DocModel, french: bool) -> Doc {
                     }
                 }
                 placed.push(d.old.at[chars.start]);
+                doc.spans.push(d.old.chars[chars.start].at.0..d.old.chars[chars.end - 1].at.1);
                 doc.units.push(unit);
                 doc.sentence.push(rank);
             }
@@ -699,12 +721,45 @@ pub(super) fn read(model: &DocModel, french: bool) -> Doc {
     doc
 }
 
+/// Ce qui accompagne « references » dans le titre d'une liste.
+const AROUND: [&str; 50] = [
+    "supplementary", "supplemental", "supplement", "supporting", "additional", "further", "other", "selected", "cited", "literature", "works", "list", "main", "text", "article",
+    "manuscript", "paper", "methods", "notes", "information", "material", "materials", "appendix", "online", "of", "for", "to", "in", "the", "and", "supplémentaires", "complémentaires",
+    "additionnelles", "citées", "bibliographiques", "liste", "texte", "principal", "manuscrit", "méthodes", "matériel", "annexe", "des", "de", "du", "les", "la", "le", "l'article", "et",
+];
+
+/// Le titre d'une liste de références : « References », « 5. Supplementary
+/// References », « Références citées ».
+pub(super) fn is_list_title(text: &str) -> bool {
+    let text = text.trim().trim_end_matches([':', '.']).replace('’', "'").to_lowercase();
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    // Son numéro : « 5. », « S5 », « IV. »
+    if words.len() > 1 && (words[0].ends_with(['.', ')']) || words[0].contains(|c: char| c.is_ascii_digit())) {
+        words.remove(0);
+    }
+    let has = |names: &[&str]| words.iter().any(|w| names.contains(w));
+    match words.as_slice() {
+        ["reference"] | ["reference", "list"] => true,
+        _ => {
+            let list = ["references", "références", "bibliography", "bibliographie"];
+            (has(&list) || has(&["cited"]) && has(&["literature", "works"])) && words.len() < 7 && words.iter().all(|w| list.contains(w) || AROUND.contains(w))
+        }
+    }
+}
+
 /// Les paragraphes sous le titre « References », jusqu'au titre suivant.
 fn references(paras: &[Para]) -> Range<usize> {
-    const TITLES: [&str; 7] = ["references", "reference", "bibliography", "literature cited", "références", "bibliographie", "références bibliographiques"];
-    // Une colonne de tableau peut s'appeler « Reference ».
-    let named = |p: &Para| p.cell.is_none() && TITLES.contains(&p.text.trim().trim_end_matches([':', '.']).to_lowercase().as_str());
-    let Some(title) = paras.iter().rposition(named) else { return 0..0 };
+    // Une colonne de tableau peut s'appeler « Reference », et la ligne d'un
+    // sommaire redire ce titre ; de deux listes, celle qui n'est que
+    // « References ».
+    let rank = |p: &Para| (p.heading.is_some_and(|h| h > 0), p.text.split_whitespace().count() == 1);
+    let titles = paras.iter().enumerate().filter(|(_, p)| p.cell.is_none() && is_list_title(&p.text));
+    let Some((title, _)) = titles.max_by_key(|(k, p)| (rank(p), *k)) else {
+        // Sans titre, les paragraphes qui en ont le style.
+        let styled = |p: &Para| p.style.as_deref().is_some_and(|s| s.to_lowercase().starts_with("bibliogra"));
+        let end = paras.iter().rposition(styled).map_or(0, |n| n + 1);
+        return (0..end).rev().take_while(|&n| styled(&paras[n])).last().unwrap_or(end)..end;
+    };
     let next = paras[title + 1..].iter().position(|p| p.heading.is_some_and(|h| h > 0)).map_or(paras.len(), |n| title + 1 + n);
     title + 1..next
 }
@@ -829,6 +884,32 @@ pub(super) mod tests {
         assert_eq!(references(&model.paragraphs), 4..5);
         model.paragraphs.truncate(3);
         assert!(references(&model.paragraphs).is_empty());
+    }
+
+    #[test]
+    fn a_list_of_references_goes_by_many_titles() {
+        for title in ["References", "references:", "5. References", "S5 Supplementary References", "Literature cited", "Works Cited", "References and notes", "Reference", "Reference list", "Références citées", "Références de l’article"] {
+            assert!(is_list_title(title), "{title}");
+        }
+        for title in ["", "5.", "Works", "Cited", "Reference run", "Reference material", "References are listed below", "Supplementary methods"] {
+            assert!(!is_list_title(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn the_list_is_under_its_title_not_under_its_line_in_the_contents() {
+        let mut model = model(&["Methods", "References", "Figures", "Methods", "Ice melts.", "Supplementary References", "Ren, S. 2021. Glacier albedo.", "Figures"]);
+        [3, 5, 7].iter().for_each(|&k| model.paragraphs[k].heading = Some(1));
+        assert_eq!(references(&model.paragraphs), 6..7);
+    }
+
+    #[test]
+    fn a_word_ends_where_the_alphabet_changes() {
+        let cut = |text: &str| units_in(text).into_iter().map(|u| u.text).collect::<Vec<_>>();
+        assert_eq!(cut("Δelpd µm αβ R\u{302}T"), ["Δ", "elpd", " ", "µ", "m", " ", "αβ", " ", "R\u{302}T"]);
+        // Collés, ils ne font qu'un mot pour qui aligne ou compte.
+        let units = units_in("a Δelpd");
+        assert_eq!(words_of(&units).iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["a", "δelpd"]);
     }
 
     #[test]

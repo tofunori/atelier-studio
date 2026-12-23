@@ -2,7 +2,8 @@
 //! qui l'a enregistré, qui y a laissé quoi. Les figures d'un manuscrit pèsent
 //! des mégaoctets ; ici, seules quelques parties de texte sont décompressées.
 
-use crate::{COMMENTS, DOCUMENT, xml};
+use crate::model::{Comment, read_comments};
+use crate::{COMMENTS, COMMENTS_EXT, DOCUMENT, Docx, Result, Signature, xml};
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
@@ -10,6 +11,11 @@ use zip::ZipArchive;
 
 const SETTINGS: &str = "word/settings.xml";
 const CORE: &str = "docProps/core.xml";
+const CT_CORE: &str = "application/vnd.openxmlformats-package.core-properties+xml";
+const REL_CORE: &str = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+const CP: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+const TERMS: &str = "http://purl.org/dc/terms/";
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 /// Une partie de texte plus lourde n'est pas un manuscrit.
 const MAX_PART: u64 = 256 * 1024 * 1024;
 
@@ -96,6 +102,38 @@ fn saved(core: &str) -> (String, String) {
     (text("lastModifiedBy"), at)
 }
 
+/// Le document vient d'être écrit par `sig` : ses propriétés le disent, comme
+/// après un enregistrement dans Word.
+pub fn sign(docx: &mut Docx, sig: &Signature) -> Result<()> {
+    let author = xml::escape_text(&sig.author);
+    // Une propriété neuve porte son espace de noms : le document peut
+    // l'appeler autrement.
+    let facts = [
+        ("lastModifiedBy", CP, &author, format!("<cp:lastModifiedBy xmlns:cp=\"{CP}\">{author}</cp:lastModifiedBy>")),
+        (
+            "modified",
+            TERMS,
+            &sig.date_utc,
+            format!("<dcterms:modified xmlns:dcterms=\"{TERMS}\" xmlns:xsi=\"{XSI}\" xsi:type=\"dcterms:W3CDTF\">{}</dcterms:modified>", sig.date_utc),
+        ),
+    ];
+    let src = docx.part(CORE)?.unwrap_or_default();
+    let doc = xml::parse(&src).ok();
+    let inside = doc.as_ref().and_then(|d| Some((d.root_element(), xml::inner_range(d.root_element())?.end)));
+    let out = match inside {
+        Some((root, end)) => {
+            let edits = facts.into_iter().map(|(name, space, value, whole)| match root.children().find(|n| n.has_tag_name((space, name))) {
+                Some(n) => xml::inner_range(n).map_or((n.range(), whole), |r| (r, value.clone())),
+                None => (end..end, whole),
+            });
+            xml::splice(&src, edits.collect())?
+        }
+        None => format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<cp:coreProperties xmlns:cp=\"{CP}\">{}</cp:coreProperties>", facts.map(|f| f.3).concat()),
+    };
+    drop(doc);
+    docx.create_package_part(CORE, CT_CORE, REL_CORE, out)
+}
+
 /// Une date comme Word les écrit : l'heure locale, suivie d'un « Z ».
 pub fn local(at: std::time::SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(at).format("%Y-%m-%dT%H:%M:%SZ").to_string()
@@ -127,6 +165,13 @@ pub fn hands(path: &Path) -> Vec<Hand> {
         }
     }
     by.into_values().collect()
+}
+
+/// Les commentaires de ce .docx, sans le passage qu'ils visent.
+pub fn said(path: &Path) -> Vec<Comment> {
+    let Some(mut archive) = open(path) else { return Vec::new() };
+    let (comments, threads) = (part(&mut archive, COMMENTS), part(&mut archive, COMMENTS_EXT));
+    read_comments(comments.as_deref(), threads.as_deref(), &Default::default(), &Default::default()).unwrap_or_default()
 }
 
 /// Les balises signées d'une partie : (nom sans préfixe, auteur, date).
@@ -192,6 +237,27 @@ mod tests {
         let id = identity(package_at(at, &[(DOCUMENT, format!("<w:document {NS}/>")), (CORE, core.into())]).path()).unwrap();
         assert!(id.saved_at.starts_with("2026-12-04"), "{id:?}");
         assert_eq!(id.written_at(), "2026-12-19T17:17:04Z");
+    }
+
+    #[test]
+    fn a_document_says_who_wrote_it_last() {
+        let sig = Signature { author: "Alex & Co".into(), initials: "A".into(), date: String::new(), date_utc: "2026-12-23T17:00:00Z".into() };
+        let utc = chrono::DateTime::parse_from_rfc3339(&sig.date_utc).unwrap();
+        let types = ("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"></Types>".to_string());
+        let rels = ("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>".to_string());
+        let old = "<c:coreProperties xmlns:c=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:d=\"http://purl.org/dc/terms/\"><c:lastModifiedBy/><c:revision>4</c:revision><d:modified>2026-12-04T18:05:00Z</d:modified></c:coreProperties>";
+        for core in [Some(old), None, Some("<c:coreProperties xmlns:c=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\"/>")] {
+            let parts: Vec<(&str, String)> = [types.clone(), rels.clone(), (DOCUMENT, format!("<w:document {NS}/>"))].into_iter().chain(core.map(|c| (CORE, c.to_string()))).collect();
+            let mut docx = Docx::open(package(&parts).path()).unwrap();
+            sign(&mut docx, &sig).unwrap();
+            sign(&mut docx, &sig).unwrap();
+            let mut again = Docx::from_bytes(docx.to_bytes().unwrap()).unwrap();
+            let id = again.identity().unwrap();
+            assert_eq!((id.saved_by.as_str(), id.saved_at.as_str()), ("Alex & Co", local(utc.into()).as_str()));
+            let text = again.part(CORE).unwrap().unwrap();
+            assert_eq!((text.matches("lastModifiedBy>").count(), text.matches("modified>").count()), if core == Some(old) { (1, 2) } else { (1, 1) }, "{text}");
+            assert_eq!(text.contains("<c:revision>4</c:revision><d:modified>2026-12-23T17:00:00Z</d:modified>"), core == Some(old), "{text}");
+        }
     }
 
     #[test]

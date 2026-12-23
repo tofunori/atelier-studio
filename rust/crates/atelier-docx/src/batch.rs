@@ -33,6 +33,12 @@ pub(crate) const FEW: usize = 4;
 
 /// Les retouches `ops` l'une après l'autre, tout ou rien.
 pub(crate) fn run(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature) -> Result<Vec<Value>> {
+    steps(docx, ops, tracked, sig).map_err(|(k, e)| DocxError(ops.get(k).map_or(e.0.clone(), |op| format!("étape {} ({}) : {}", k + 1, op.label(), e.0))))
+}
+
+/// [`run`], qui dit le rang de l'étape refusée.
+pub(crate) fn steps(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature) -> std::result::Result<Vec<Value>, (usize, DocxError)> {
+    let whole = |e: DocxError| (ops.len(), e);
     // Sur une copie : une étape qui échoue n'en laisse aucune à moitié.
     let mut work = docx.clone();
     let mut body: Option<Body> = None;
@@ -49,7 +55,7 @@ pub(crate) fn run(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature) -
         let quick = match aim(op).filter(|_| many) {
             Some(at) => {
                 if body.is_none() {
-                    body = Body::cut(&mut work)?;
+                    body = Body::cut(&mut work).map_err(whole)?;
                 }
                 body.as_mut().and_then(|b| b.play(at, op, tracked, sig))
             }
@@ -58,19 +64,19 @@ pub(crate) fn run(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature) -
         let r = match quick {
             Some(r) => r,
             None => {
-                close(&mut body, &mut work)?;
-                ops::apply(&mut work, op, tracked, sig).map_err(|e| DocxError(format!("étape {} ({}) : {}", k + 1, op.label(), e.0)))?
+                close(&mut body, &mut work).map_err(whole)?;
+                ops::apply(&mut work, op, tracked, sig).map_err(|e| (k, e))?
             }
         };
         // Une note partie avec son appel rend ses identifiants : la suite les
         // recompte.
         if body.as_ref().and_then(|b| b.small.census.as_ref()).is_some_and(|c| c.orphans) {
-            close(&mut body, &mut work)?;
+            close(&mut body, &mut work).map_err(whole)?;
         }
         decided.extend(r.get("decided").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
         results.push(r);
     }
-    close(&mut body, &mut work)?;
+    close(&mut body, &mut work).map_err(whole)?;
     *docx = work;
     Ok(results)
 }

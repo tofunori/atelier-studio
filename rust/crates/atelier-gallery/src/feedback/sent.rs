@@ -55,6 +55,11 @@ pub struct Found {
 }
 
 impl Found {
+    /// La copie qu'Atelier vient d'écrire.
+    pub fn new(name: String, at: String, docx: Docx, model: DocModel) -> Found {
+        Found { name, at, docx, model, exact: true, kept: None }
+    }
+
     /// Ce qu'une ronde retient de la copie. Son texte est gardé à part, sans
     /// ses images : de quoi relire le retour plus tard, même si la copie
     /// change ou disparaît. `chosen` : l'auteur l'a désignée lui-même.
