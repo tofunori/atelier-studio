@@ -166,6 +166,13 @@ pub(super) fn label(page: &Page, para: usize) -> Option<Range<usize>> {
     Some(doc.spans[units().next()?].start..doc.spans[units().next_back()?].end)
 }
 
+/// Est-ce la légende d'un tableau ? D'après son étiquette (« Table 2 »).
+pub(super) fn is_table_label(model: &DocModel, page: &Page, para: usize) -> Option<bool> {
+    let at = label(page, para)?;
+    let said: String = model.paragraphs[para].text.chars().skip(at.start).take(at.len()).collect();
+    Some(said.to_lowercase().contains("tab"))
+}
+
 /// Les signes de ces paragraphes, et la fin de chacun sauf le dernier.
 pub(super) fn said(page: &Page, script: &Script, paras: &Range<usize>) -> Vec<Said> {
     let doc = page.doc;

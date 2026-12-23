@@ -5,6 +5,7 @@
 use super::pairs::Role;
 use super::plan::{Left, at_byte, excerpt};
 use crate::feedback::latex::command_name;
+use crate::feedback::merge::Page;
 use crate::feedback::tex::{Kind, TexText, group_end};
 use crate::feedback::word::{exact, loose, units_in};
 use crate::model::{DocModel, Note, Para};
@@ -71,13 +72,20 @@ fn read(tex: &TexText, latex: &str) -> String {
     excerpt(&tex.reread(latex).iter().map(|a| a.shown.as_str()).collect::<String>())
 }
 
-/// Les notes que l'un des deux n'a pas, ou pas ainsi : celles du .tex, puis
-/// celles de Word.
-fn unmatched<'t, 'm>(model: &'m DocModel, tex: &'t TexText) -> (Vec<Held<'t>>, Vec<&'m Note>) {
+/// Les notes que l'un des deux n'a pas, ou pas ainsi, et celles qui se
+/// répondent.
+#[derive(Default)]
+struct Notes<'t, 'm> {
+    ours: Vec<Held<'t>>,
+    theirs: Vec<&'m Note>,
+    both: Vec<(Held<'t>, &'m Note)>,
+}
+
+fn compared<'t, 'm>(model: &'m DocModel, tex: &'t TexText) -> Notes<'t, 'm> {
     let words = |p: &Para| -> String { units_in(&p.text).iter().filter(|u| u.kind == Kind::Word).map(|u| u.loose()).collect() };
     let mut theirs: Vec<(String, &Note)> = model.notes.iter().filter(|n| n.number.is_some()).map(|n| (n.paragraphs.iter().map(words).collect(), n)).collect();
-    let mut ours = held(tex, &["footnote", "footnotetext", "endnote", "thanks"]);
-    ours.retain(|&(file, at, latex)| {
+    let mut out = Notes::default();
+    for (file, at, latex) in held(tex, &["footnote", "footnotetext", "endnote", "thanks"]) {
         let pieces = letters(tex, latex);
         let same = |said: &str| match pieces.as_slice() {
             [one] => said == one,
@@ -86,27 +94,52 @@ fn unmatched<'t, 'm>(model: &'m DocModel, tex: &'t TexText) -> (Vec<Held<'t>>, V
                 all.iter().all(|piece| said[from..].find(piece.as_str()).map(|k| from += k + piece.len()).is_some())
             }
         };
-        let hit = theirs.iter().position(|(said, _)| same(said));
         // Celle d'un auteur : Word la présente à sa façon.
-        hit.map(|k| theirs.remove(k)).is_none() && !tex.files[file].text[at..].starts_with("\\thanks")
-    });
-    (ours, theirs.into_iter().map(|t| t.1).collect())
+        let author = tex.files[file].text[at..].starts_with("\\thanks");
+        match theirs.iter().position(|(said, _)| same(said)).map(|k| theirs.remove(k).1) {
+            Some(note) if !author => out.both.push(((file, at, latex), note)),
+            None if !author => out.ours.push((file, at, latex)),
+            _ => {}
+        }
+    }
+    out.theirs = theirs.into_iter().map(|t| t.1).collect();
+    out
 }
 
 /// Les notes de Word que le .tex ne dit plus : elles partent avec leur
 /// passage. Corrigées dans le .tex, elles restent.
 pub(super) fn dropped<'m>(model: &'m DocModel, tex: &TexText) -> Vec<&'m str> {
-    let (ours, theirs) = unmatched(model, tex);
+    let Notes { ours, theirs, .. } = compared(model, tex);
     theirs.iter().filter(|_| ours.is_empty()).map(|n| n.id.as_str()).collect()
 }
 
 /// Ce qu'il reste à faire aux notes de Word.
-pub(super) fn notes(model: &DocModel, tex: &TexText) -> Vec<Left> {
-    let (ours, theirs) = unmatched(model, tex);
+pub(super) fn notes(model: &DocModel, page: &Page) -> Vec<Left> {
+    let tex = page.tex;
+    let Notes { ours, theirs, both } = compared(model, tex);
     let text = |n: &Note| excerpt(&n.paragraphs.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" "));
     // Une note corrigée ne se compte qu'une fois.
     let extra = theirs.iter().skip(ours.len()).map(|n| Left { why: "extra", file: None, line: None, text: text(n) });
-    ours.iter().map(|(file, at, latex)| at_byte(tex, "note", *file, *at, read(tex, latex))).chain(extra).collect()
+    let astray = both.into_iter().filter(|(held, note)| is_astray(model, page, held, note)).map(|x| x.0);
+    ours.iter().copied().chain(astray).map(|(file, at, latex)| at_byte(tex, "note", file, at, read(tex, latex))).chain(extra).collect()
+}
+
+/// L'appel de cette note suit-il, dans Word, un autre mot que dans le .tex ?
+fn is_astray(model: &DocModel, page: &Page, &(file, at, _): &Held, note: &Note) -> bool {
+    let label = if note.kind == "endnote" { "note de fin" } else { "note" };
+    let call = model.paragraphs.iter().enumerate().find_map(|(p, para)| {
+        let mut end = 0;
+        para.segments.iter().find(|s| {
+            end += s.text.chars().count();
+            s.kind == "object" && s.label.as_deref() == Some(label) && s.number == note.number
+        })?;
+        Some((p, end))
+    });
+    let Some((p, end)) = call else { return false };
+    let doc = page.doc;
+    let said = (doc.para_start[p]..doc.para_start[p + 1]).rev().find(|&u| doc.units[u].is_word() && doc.spans[u].end <= end);
+    let written = |k: &usize| page.tex.atoms[*k].file == file && page.tex.atoms[*k].end <= at && page.is_sign(*k) && page.tex.atoms[*k].kind != Kind::Mark;
+    said.and_then(|u| page.atom[u]) != (0..page.tex.atoms.len()).rev().find(written)
 }
 
 const NAMES: [&str; 5] = ["author", "affil", "affiliation", "address", "institute"];

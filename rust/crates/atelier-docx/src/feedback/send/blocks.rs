@@ -130,12 +130,14 @@ impl Cutter<'_, '_> {
         let full = (self.from..k).any(|j| self.page.is_sign(j));
         let cell = self.table.as_ref().filter(|_| what == What::Cell).map(|t| [t.rank, t.row, t.cell]);
         let label = self.label.take();
-        if full || cell.is_some() {
+        // Un tableau pas encore fermé finit avec le texte, sans une case de plus.
+        if full || cell.is_some() && self.from < self.page.tex.atoms.len() {
             let item = self.lists.last().copied().flatten().filter(|_| what == What::Text && std::mem::take(&mut self.item));
             if what != What::Cell {
                 self.caption = (what == What::Caption).then_some(self.out.len());
             }
-            self.out.push(Block { atoms: self.from..k, what, cell, follows: self.follows, item, label });
+            // Dans `a && b`, une case vide finit là où elle commence.
+            self.out.push(Block { atoms: self.from..k.max(self.from), what, cell, follows: self.follows, item, label });
             self.follows = false;
         }
         self.follows = follows && (self.follows || full);
@@ -296,6 +298,17 @@ pub(super) fn run_in(page: &Page, blocks: &mut Vec<Block>) -> Vec<Range<usize>> 
         *title = Block { atoms: title.atoms.start..text.atoms.end, follows: title.follows, ..text };
     }
     titles
+}
+
+/// Est-ce la légende d'un tableau ? D'après ce qui la tient dans le .tex.
+pub(super) fn is_of_table(page: &Page, block: &Block) -> Option<bool> {
+    let a = &page.tex.atoms[block.atoms.start];
+    let before = &page.tex.files[a.file].text[..a.start];
+    before.rmatch_indices("\\begin{").find_map(|(k, begin)| {
+        let env = before[k + begin.len()..].split('}').next()?;
+        let open = !before[k..].contains(&format!("\\end{{{env}}}"));
+        (open && (env.contains("figure") || env.contains("table"))).then(|| env.contains("table"))
+    })
 }
 
 /// L'étiquette d'une équation, si elle n'en a qu'une.

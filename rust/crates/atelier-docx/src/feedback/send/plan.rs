@@ -7,9 +7,9 @@ use super::contents::{Line, bare, contents, reworded};
 use super::diff::{Change, Differ, Lead};
 use super::formula::{canonical, formula_at};
 use super::numbers::{Numbers, numeral};
-use super::pairs::{Pair, Pairs, Role, pairs, roles};
+use super::pairs::{Pair, Pairs, Role, in_order, pairs, roles};
 use super::seeds::Seed;
-use super::signs::{Said, Script, label};
+use super::signs::{Said, Script, is_table_label, label};
 use super::typed::{ended, typed, typed_alone};
 use super::voice::{Voice, is_numbered};
 use super::works::{Works, works};
@@ -17,6 +17,7 @@ use crate::feedback::locate::Finder;
 use crate::feedback::merge::Page;
 use crate::feedback::tex::TexText;
 use crate::feedback::word;
+use crate::format::StyleInfo;
 use crate::list_edit::ListSet;
 use crate::math;
 use crate::model::DocModel;
@@ -63,6 +64,9 @@ pub(super) struct Plan {
     /// Ceux de `fresh` qui entrent dans une liste que leur modèle n'a pas,
     /// liste par liste.
     pub lists: BTreeMap<usize, (ListSet, Vec<usize>)>,
+    /// Ceux de `fresh` qui sont des titres d'un niveau que leur modèle n'a
+    /// pas, et le style de ce niveau.
+    pub styles: Vec<(usize, String)>,
     pub equations: Vec<(usize, String)>,
     pub changes: Vec<Change>,
     pub leads: Vec<Lead>,
@@ -79,6 +83,8 @@ pub(super) struct Plan {
 
 struct Planner<'a, 'p> {
     page: &'a Page<'p>,
+    /// Les styles de paragraphe de ce Word.
+    styles: &'a [StyleInfo],
     blocks: &'a [Block],
     roles: &'a [Role],
     pairs: &'a [Pair],
@@ -90,7 +96,7 @@ struct Planner<'a, 'p> {
 }
 
 /// `today` : la date qu'on écrit, « 2026-12-23… ».
-pub(super) fn plan(model: &DocModel, tex: &TexText, today: &str) -> Result<Plan> {
+pub(super) fn plan(model: &DocModel, styles: &[StyleInfo], tex: &TexText, today: &str) -> Result<Plan> {
     let doc = word::read(model, word::is_french(tex.tokens.iter().map(|t| t.word.as_str())));
     let page = Page::new(&doc, tex);
     if page.overlap().is_stranger() {
@@ -109,7 +115,7 @@ pub(super) fn plan(model: &DocModel, tex: &TexText, today: &str) -> Result<Plan>
     let script = Script::new(model, &page, &numbers);
     let voice = Voice::learn(&page, &script, &titles);
     let differ = Differ { page: &page, script: &script, voice: &voice, finder: Finder::new(&doc, tex) };
-    let mut p = Planner { page: &page, blocks: &blocks, roles: &roles, pairs: &found.pairs, numbers: &numbers, dropped: dropped(model, tex), differ, out: Plan::default() };
+    let mut p = Planner { page: &page, styles, blocks: &blocks, roles: &roles, pairs: &found.pairs, numbers: &numbers, dropped: dropped(model, tex), differ, out: Plan::default() };
     for pair in &found.pairs {
         match roles[pair.paras.start] {
             // Word présente les auteurs et la date à sa façon.
@@ -127,7 +133,10 @@ pub(super) fn plan(model: &DocModel, tex: &TexText, today: &str) -> Result<Plan>
         }
     }
     p.contents(&lines, &found);
-    found.pairs.iter().filter(|pair| roles[pair.paras.start] == Role::Heading).for_each(|pair| p.counted(pair));
+    for pair in found.pairs.iter().filter(|pair| roles[pair.paras.start] == Role::Heading) {
+        p.counted(pair);
+        p.nested(pair);
+    }
     numbers.doubtful.iter().for_each(|&b| p.leave("number", blocks[b].atoms.clone()));
     let announced = lines.iter().filter(|l| found.gone.contains(&l.title)).map(|l| l.para);
     let gone: BTreeSet<usize> = found.gone.iter().copied().chain(announced).collect();
@@ -143,7 +152,7 @@ pub(super) fn plan(model: &DocModel, tex: &TexText, today: &str) -> Result<Plan>
         p.write(para, at, text, None);
     }
     p.works(works(&page, &script, &voice));
-    p.out.aside = names(model, &roles, tex).into_iter().chain(notes(model, tex)).collect();
+    p.out.aside = names(model, &roles, tex).into_iter().chain(notes(model, &page)).collect();
     p.out.left.extend(tex.lost.iter().map(|name| Left { why: "file", file: None, line: None, text: name.clone() }));
     Ok(p.out)
 }
@@ -192,6 +201,10 @@ impl Planner<'_, '_> {
     /// l'écrit à l'endroit `written`.
     fn number(&mut self, pair: &Pair, written: Option<(usize, Range<usize>)>) {
         let blocks = &self.blocks[pair.blocks.clone()];
+        // Une équation qui n'a de numéro que d'un côté.
+        if blocks[0].what == What::Display && self.is_counted(pair.blocks.start) != written.is_some() && (written.is_some() || self.counts() == Some(true)) {
+            return self.leave("number", blocks[0].atoms.clone());
+        }
         let ours = blocks.iter().find_map(|b| b.label.as_deref()).and_then(|name| self.page.tex.labels.iter().find(|l| l.name == name));
         let Some((ours, (p, at))) = ours.zip(written) else { return };
         let script = self.differ.script;
@@ -203,6 +216,18 @@ impl Planner<'_, '_> {
             return self.leave("number", atoms);
         }
         self.write(p, at, text, Some(atoms.start));
+    }
+
+    /// LaTeX donne-t-il un numéro à cette équation ?
+    fn is_counted(&self, block: usize) -> bool {
+        self.blocks[block].what == What::Display && numbered(self.page.tex.source(&self.page.tex.atoms[self.blocks[block].atoms.start]))
+    }
+
+    /// Ce Word montre-t-il les numéros de ses équations ? Rien s'il n'en a
+    /// aucune que LaTeX numérote.
+    fn counts(&self) -> Option<bool> {
+        let shown: Vec<bool> = self.pairs.iter().filter(|p| self.is_counted(p.blocks.start)).map(|p| self.beside(p.paras.start).is_some()).collect();
+        (!shown.is_empty()).then(|| shown.contains(&true))
     }
 
     /// Le numéro d'une section, là où Word le tape.
@@ -285,24 +310,12 @@ impl Planner<'_, '_> {
     /// Les figures, puis les tableaux, qui ne se suivent plus dans Word comme
     /// dans le .tex : le moins possible, les autres étant à leur place.
     fn moved(&mut self) {
-        let script = self.differ.script;
         let captions = || self.pairs.iter().filter(|p| self.roles[p.paras.start] == Role::Caption);
-        let table = |p: &Pair| label(self.page, p.paras.start).is_some_and(|at| script.raw(p.paras.start, at).to_lowercase().contains("tab"));
+        let table = |p: &Pair| is_table_label(self.differ.script.model, self.page, p.paras.start) == Some(true);
         let mut out = Vec::new();
         for kind in [false, true] {
             let all: Vec<&Pair> = captions().filter(|p| table(p) == kind).collect();
-            // La plus longue suite encore dans l'ordre, jusqu'à chacune.
-            let mut best: Vec<(usize, Option<usize>)> = Vec::new();
-            for (k, p) in all.iter().enumerate() {
-                let last = (0..k).filter(|&j| all[j].blocks.start < p.blocks.start).max_by_key(|&j| best[j].0);
-                best.push((last.map_or(1, |j| best[j].0 + 1), last));
-            }
-            let mut at = (0..all.len()).max_by_key(|&k| best[k].0);
-            let mut still = vec![false; all.len()];
-            while let Some(k) = at {
-                still[k] = true;
-                at = best[k].1;
-            }
+            let still = in_order(&all.iter().map(|p| (p.blocks.start, 1)).collect::<Vec<_>>());
             out.extend(all.iter().zip(still).filter(|x| !x.1).map(|(p, _)| self.blocks[p.blocks.start].atoms.clone()));
         }
         out.into_iter().for_each(|atoms| self.leave("place", atoms));
@@ -358,7 +371,9 @@ impl Planner<'_, '_> {
     fn gone(&mut self, gone: &BTreeSet<usize>) -> usize {
         let mut count = 0;
         let model = self.differ.script.model;
+        let len = |p: usize| self.differ.script.len(p);
         let mut runs: Vec<Range<usize>> = Vec::new();
+        let mut called: Vec<usize> = Vec::new();
         for &p in gone {
             // Un fichier du .tex n'a pas été lu : ils y sont peut-être.
             if self.page.doc.has_image[p] || !self.page.tex.lost.is_empty() {
@@ -366,6 +381,11 @@ impl Planner<'_, '_> {
                 continue;
             }
             count += 1;
+            // L'appel d'une note que le .tex dit encore garde sa ligne.
+            if model.paragraphs[p].cell.is_none() && !self.fixed((p, 0), (p, len(p))).is_empty() {
+                called.push(p);
+                continue;
+            }
             // Une équation numérotée part avec son tableau.
             let r = self.whole(p);
             match runs.last_mut() {
@@ -373,7 +393,8 @@ impl Planner<'_, '_> {
                 _ => runs.push(r),
             }
         }
-        let len = |p: usize| self.differ.script.len(p);
+        let empty = |from, to| Change { from, to, new: vec![Vec::new()], atom: None };
+        let mut out: Vec<Change> = called.into_iter().map(|p| empty((p, 0), (p, len(p)))).collect();
         for r in runs {
             let (from, to) = if r.end < self.roles.len() {
                 ((r.start, 0), (r.end, 0))
@@ -382,8 +403,9 @@ impl Planner<'_, '_> {
             } else {
                 ((r.start, 0), (r.end - 1, len(r.end - 1)))
             };
-            self.push(Change { from, to, new: vec![Vec::new()], atom: None });
+            out.push(empty(from, to));
         }
+        out.into_iter().for_each(|c| self.push(c));
         count
     }
 
@@ -403,16 +425,19 @@ impl Planner<'_, '_> {
             if math::check_latex(&latex).is_err() {
                 return self.leave("math", atoms);
             }
-            if numbered(self.page.tex.source(&self.page.tex.atoms[atoms.start])) {
+            if self.is_counted(first) && self.counts() != Some(false) {
                 self.leave("number", atoms);
             }
             self.out.fresh.push((seed, New::Equation(latex)));
             return;
         }
         if let (What::Heading(level), Some(shown)) = (block.what, self.differ.script.model.paragraphs[like].heading)
-            && self.level(level).is_some_and(|l| l != shown)
+            && let Some(wanted) = self.level(level).filter(|l| *l != shown)
         {
-            self.leave("level", atoms.clone());
+            match self.styled(wanted) {
+                Some(style) => self.out.styles.push((self.out.fresh.len(), style)),
+                None => self.leave("level", atoms.clone()),
+            }
         }
         if self.numbers.unsure(block.what) {
             self.leave("number", atoms);
@@ -432,6 +457,26 @@ impl Planner<'_, '_> {
     /// Ce paragraphe de Word est-il dans une liste de ce genre ?
     fn listed(&self, para: usize, numbered: bool) -> bool {
         self.differ.script.model.paragraphs[para].num.as_ref().is_some_and(|n| n.bullet != numbered)
+    }
+
+    /// Un titre que Word met au niveau de celui qui le contient, faute d'un
+    /// style pour le sien.
+    fn nested(&mut self, pair: &Pair) {
+        let model = self.differ.script.model;
+        let seen = |p: &Pair| match self.blocks[p.blocks.start].what {
+            What::Heading(l) => model.paragraphs[p.paras.start].heading.map(|h| (l, h)),
+            _ => None,
+        };
+        let Some((level, shown)) = seen(pair) else { return };
+        let above = self.pairs.iter().filter_map(seen).find(|x| x.0 < level);
+        if above.is_some_and(|(l, h)| h >= shown && self.styled(h + level - l).is_none()) {
+            self.leave("level", self.blocks[pair.blocks.start].atoms.clone());
+        }
+    }
+
+    /// Le style des titres de ce niveau.
+    fn styled(&self, level: u8) -> Option<String> {
+        self.styles.iter().find(|s| s.heading == Some(level)).map(|s| s.id.clone())
     }
 
     /// Le niveau de titre que Word donne à ceux de ce niveau du .tex.
@@ -485,18 +530,12 @@ impl Planner<'_, '_> {
     fn push(&mut self, change: Change) {
         let Change { mut from, to, new, atom } = change;
         let mut new = Some(new);
-        let mut notes = false;
-        for (p, at, note) in self.fixed(from, to) {
+        for (p, at) in self.fixed(from, to) {
             let here = Change { from, to: (p, at.start), new: new.take().unwrap_or_else(|| vec![Vec::new()]), atom };
             if here.from < here.to || !here.is_blank() {
                 self.out.changes.push(here);
             }
             from = (p, at.end);
-            notes |= note;
-        }
-        if notes {
-            let text = self.differ.script.excerpt(to.0);
-            self.out.left.push(Left { why: "note", file: None, line: None, text });
         }
         let rest = Change { from, to, new: new.unwrap_or_else(|| vec![Vec::new()]), atom };
         if from < to || !rest.is_blank() {
@@ -505,7 +544,7 @@ impl Planner<'_, '_> {
     }
 
     /// Les images et les appels de note entre ces deux endroits.
-    fn fixed(&self, from: (usize, usize), to: (usize, usize)) -> Vec<(usize, Range<usize>, bool)> {
+    fn fixed(&self, from: (usize, usize), to: (usize, usize)) -> Vec<(usize, Range<usize>)> {
         let script = self.differ.script;
         let mut out = Vec::new();
         for p in from.0..=to.0 {
@@ -514,11 +553,11 @@ impl Planner<'_, '_> {
             for (s, at) in script.segments(p, start..end) {
                 match s.label.as_deref() {
                     _ if s.kind != "object" || s.latex.is_some() => {}
-                    Some("image" | "objet") => out.push((p, at, false)),
+                    Some("image" | "objet") => out.push((p, at)),
                     Some(kind @ ("note" | "note de fin")) => {
                         let id = format!("{}{}", if kind == "note" { "n" } else { "e" }, s.text.trim());
                         if !self.dropped.contains(&id.as_str()) {
-                            out.push((p, at, true));
+                            out.push((p, at));
                         }
                     }
                     _ => {}
@@ -533,8 +572,11 @@ impl Planner<'_, '_> {
     }
 
     fn leave(&mut self, why: &'static str, atoms: Range<usize>) {
+        let tex = self.page.tex;
         let first = atoms.clone().find(|&k| self.page.is_sign(k)).unwrap_or(atoms.start);
-        let text = excerpt(&self.page.said(atoms));
+        // Une équation se cite en LaTeX, comme on l'a écrite.
+        let whole = tex.atoms[atoms.start].math.is_some_and(|m| tex.atoms[atoms.end - 1].math == Some(m));
+        let text = excerpt(&if whole { formula_at(tex, &atoms) } else { self.page.said(atoms) });
         self.out.left.push(self.at(why, first, text));
     }
 
@@ -557,8 +599,8 @@ pub(super) fn at_byte(tex: &TexText, why: &'static str, file: usize, byte: usize
 
 /// Ce qui manque au Word d'arrivée : ce qu'il n'a pas laissé faire, qu'un
 /// renvoi parti de lui trouverait encore à changer, les auteurs et les notes.
-pub(super) fn missed(model: &DocModel, tex: &TexText, today: &str) -> Result<Vec<Left>> {
-    let again = plan(model, tex, today)?;
+pub(super) fn missed(model: &DocModel, styles: &[StyleInfo], tex: &TexText, today: &str) -> Result<Vec<Left>> {
+    let again = plan(model, styles, tex, today)?;
     let shown = |p: usize| excerpt(&model.paragraphs[p].text);
     let runs = |lines: &[Vec<RunIn>]| -> String { lines.iter().flatten().map(|r| r.latex.as_deref().unwrap_or(&r.text)).collect() };
     let changes = again.changes.iter().map(|c| (c.atom, Some(shown(c.from.0)).filter(|t| !t.is_empty()).unwrap_or_else(|| excerpt(&runs(&c.new)))));

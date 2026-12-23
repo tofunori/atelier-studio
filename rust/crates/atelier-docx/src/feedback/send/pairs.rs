@@ -6,9 +6,10 @@
 //! tableaux ont leur propre règle (`tables`).
 
 use super::aside::front;
-use super::blocks::{Block, What};
-use super::formula::formula_at;
+use super::blocks::{Block, What, is_of_table};
+use super::formula::{canonical, formula_at};
 use super::numbers::numeral;
+use super::signs::is_table_label;
 use super::tables::tables;
 use super::typed::{ended, kinship, typed, typed_alone};
 use crate::feedback::merge::Page;
@@ -153,6 +154,7 @@ pub(super) fn roles(model: &DocModel, page: &Page, blocks: &[Block]) -> Vec<Role
 const KIN: f64 = 0.6;
 
 struct Matching<'a, 'p> {
+    model: &'a DocModel,
     page: &'a Page<'p>,
     blocks: &'a [Block],
     roles: &'a [Role],
@@ -165,6 +167,10 @@ struct Matching<'a, 'p> {
 const SHARED: f64 = 0.4;
 /// Deux paragraphes dont la moitié des mots, ou presque, sont les mêmes.
 pub(super) const ALIKE: f64 = 0.3;
+/// Le même paragraphe, à peine retouché.
+const SAME: f64 = 0.8;
+/// Ce que pèse une équation, en mots de texte.
+const HEAVY: usize = 100;
 
 impl Matching<'_, '_> {
     fn fits(&self, p: usize, b: usize) -> bool {
@@ -179,8 +185,32 @@ impl Matching<'_, '_> {
         )
     }
 
+    /// Ces deux-là, que leurs mots ne suffisent pas à lier, peuvent-ils aller
+    /// ensemble ? La légende d'une figure n'est pas celle d'un tableau.
+    fn goes(&self, p: usize, b: usize) -> bool {
+        let table = || is_table_label(self.model, self.page, p).zip(is_of_table(self.page, &self.blocks[b]));
+        self.fits(p, b) && (self.roles[p] != Role::Caption || table().is_none_or(|(theirs, ours)| theirs == ours))
+    }
+
+    /// À quel point deux équations se ressemblent, de 0 à 1.
+    fn akin(&self, p: usize, b: usize) -> f64 {
+        let ours = formula_at(self.page.tex, &self.blocks[b].atoms);
+        let score = match self.model.paragraphs[p].segments.iter().find_map(|s| s.latex.as_deref()) {
+            Some(theirs) => kinship(&canonical(theirs), &canonical(&ours)),
+            None => {
+                let doc = self.page.doc;
+                let said = typed_alone(&doc.units[doc.para_start[p]..doc.para_start[p + 1]]);
+                typed(&ours).zip(said).map_or(0.0, |(ours, (_, said))| kinship(ended(&ours), &said))
+            }
+        };
+        if score < KIN { 0.0 } else { score }
+    }
+
     /// Combien de mots en commun, dans n'importe quel ordre, de 0 à 1.
     fn alike(&self, p: usize, b: usize) -> f64 {
+        if self.roles[p] == Role::Display {
+            return self.akin(p, b);
+        }
         let weight = |w: &str| if w.chars().count() > 3 { 1.0 } else { 0.2 };
         let total = |words: &[String]| words.iter().map(|w| weight(w)).sum::<f64>();
         let mut left: HashMap<&str, i32> = HashMap::new();
@@ -223,7 +253,7 @@ impl Matching<'_, '_> {
                 let strong = n >= 0.6 * said.max(written);
                 let same = matches!(self.roles[*p], Role::Text | Role::Heading | Role::Title) && matches!(self.blocks[*b].what, What::Text | What::Heading(_) | What::Title);
                 let fits = self.fits(*p, *b);
-                n >= 0.6 * written && (fits || same) && goes_on(*p, *b) || strong && (fits || same) || fits && n >= 3.0 && n >= SHARED * said.min(written)
+                n >= 0.6 * written && (fits || same) && goes_on(*p, *b) || strong && (fits || same) || self.goes(*p, *b) && n >= 3.0 && n >= SHARED * said.min(written)
             })
             .map(|((p, b), n)| (*p, *b, *n))
             .collect();
@@ -264,9 +294,10 @@ impl Matching<'_, '_> {
     }
 
     /// Entre deux couples sûrs : les plus ressemblants d'abord, dans l'ordre,
-    /// puis ceux de même nature quand il y en a autant des deux côtés.
-    fn fill(&self, paras: Range<usize>, blocks: Range<usize>, taken: &[Vec<bool>; 2], out: &mut Vec<Pair>) {
-        let free: Vec<usize> = paras.clone().filter(|&p| !taken[0][p] && !matches!(self.roles[p], Role::Made | Role::Cell)).collect();
+    /// puis, sauf `text`, ceux de même nature quand il y en a autant des deux
+    /// côtés. `text` : sans les légendes.
+    fn fill(&self, paras: Range<usize>, blocks: Range<usize>, taken: &[Vec<bool>; 2], text: bool, out: &mut Vec<Pair>) {
+        let free: Vec<usize> = paras.clone().filter(|&p| !taken[0][p] && !matches!(self.roles[p], Role::Made | Role::Cell) && !(text && self.roles[p] == Role::Caption)).collect();
         let open: Vec<usize> = blocks.clone().filter(|&b| !taken[1][b] && self.blocks[b].cell.is_none()).collect();
         if free.is_empty() || open.is_empty() {
             return;
@@ -275,7 +306,7 @@ impl Matching<'_, '_> {
         let mut best = vec![vec![0.0f64; m + 1]; n + 1];
         for i in (0..n).rev() {
             for j in (0..m).rev() {
-                let here = if self.fits(free[i], open[j]) { self.alike(free[i], open[j]) } else { 0.0 };
+                let here = if self.goes(free[i], open[j]) { self.alike(free[i], open[j]) } else { 0.0 };
                 let with = if here >= ALIKE { here + best[i + 1][j + 1] } else { 0.0 };
                 best[i][j] = with.max(best[i + 1][j]).max(best[i][j + 1]);
             }
@@ -283,7 +314,7 @@ impl Matching<'_, '_> {
         let mut cuts = vec![(0, 0)];
         let (mut i, mut j) = (0, 0);
         while i < n && j < m {
-            let here = if self.fits(free[i], open[j]) { self.alike(free[i], open[j]) } else { 0.0 };
+            let here = if self.goes(free[i], open[j]) { self.alike(free[i], open[j]) } else { 0.0 };
             if here >= ALIKE && (best[i][j] - here - best[i + 1][j + 1]).abs() < 1e-9 {
                 out.push(Pair { paras: free[i]..free[i] + 1, blocks: open[j]..open[j] + 1 });
                 (i, j) = (i + 1, j + 1);
@@ -294,10 +325,14 @@ impl Matching<'_, '_> {
                 j += 1;
             }
         }
+        if text {
+            return;
+        }
         // Ce qui reste entre deux ressemblants.
         cuts.push((n + 1, m + 1));
         for w in cuts.windows(2) {
             let (left, right) = (&free[w[0].0.min(n)..(w[1].0 - 1).clamp(w[0].0.min(n), n)], &open[w[0].1.min(m)..(w[1].1 - 1).clamp(w[0].1.min(m), m)]);
+            let mut like: Vec<(usize, usize)> = Vec::new();
             for kind in [What::Title, What::Heading(1), What::Text, What::Caption, What::Display, What::Front] {
                 let role = |p: usize| match self.roles[p] {
                     Role::Title => What::Title,
@@ -311,11 +346,35 @@ impl Matching<'_, '_> {
                 let ps: Vec<usize> = left.iter().copied().filter(|&p| role(p) == kind).collect();
                 let bs: Vec<usize> = right.iter().copied().filter(|&b| what(b) == kind).collect();
                 if ps.len() == bs.len() {
-                    out.extend(ps.into_iter().zip(bs).map(|(p, b)| Pair { paras: p..p + 1, blocks: b..b + 1 }));
+                    like.extend(ps.into_iter().zip(bs).filter(|&(p, b)| self.goes(p, b)));
                 }
             }
+            // Le texte garde l'ordre du .tex ; une figure peut avoir bougé.
+            like.sort_unstable();
+            let (floats, flow): (Vec<_>, Vec<_>) = like.into_iter().partition(|x| self.roles[x.0] == Role::Caption);
+            let still = in_order(&flow.iter().map(|x| (x.1, 1)).collect::<Vec<_>>());
+            let flow = flow.into_iter().zip(still).filter(|x| x.1).map(|x| x.0);
+            out.extend(flow.chain(floats).map(|(p, b)| Pair { paras: p..p + 1, blocks: b..b + 1 }));
         }
     }
+}
+
+/// Ceux qui se suivent encore, quand on en retire le moins possible : la place
+/// de chacun, et ce qu'il pèse.
+pub(super) fn in_order(all: &[(usize, usize)]) -> Vec<bool> {
+    // La suite la plus lourde, jusqu'à chacun.
+    let mut best: Vec<(usize, Option<usize>)> = Vec::new();
+    for (k, (at, weight)) in all.iter().enumerate() {
+        let last = (0..k).filter(|&j| all[j].0 < *at).max_by_key(|&j| best[j].0);
+        best.push((last.map_or(0, |j| best[j].0) + weight, last));
+    }
+    let mut at = (0..all.len()).max_by_key(|&k| best[k].0);
+    let mut still = vec![false; all.len()];
+    while let Some(k) = at {
+        still[k] = true;
+        at = best[k].1;
+    }
+    still
 }
 
 fn words(page: &Page, blocks: &[Block]) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
@@ -332,7 +391,7 @@ fn words(page: &Page, blocks: &[Block]) -> (Vec<Vec<String>>, Vec<Vec<String>>) 
 
 pub(super) fn pairs(model: &DocModel, page: &Page, blocks: &[Block], roles: &[Role]) -> Pairs {
     let (said, written) = words(page, blocks);
-    let m = Matching { page, blocks, roles, said, written };
+    let m = Matching { model, page, blocks, roles, said, written };
     let mut out = m.linked();
     let mut taken = [vec![false; roles.len()], vec![false; blocks.len()]];
     let mark = |taken: &mut [Vec<bool>; 2], pair: &Pair| {
@@ -340,34 +399,48 @@ pub(super) fn pairs(model: &DocModel, page: &Page, blocks: &[Block], roles: &[Ro
         taken[1][pair.blocks.clone()].fill(true);
     };
     out.iter().for_each(|p| mark(&mut taken, p));
-    // Une légende peut changer de place : on la reconnaît à ses mots.
-    let captions: Vec<usize> = (0..roles.len()).filter(|&p| roles[p] == Role::Caption && !taken[0][p]).collect();
-    for p in captions {
-        let near = (0..blocks.len()).filter(|&b| blocks[b].what == What::Caption && !taken[1][b]).map(|b| (m.alike(p, b), b)).max_by(|x, y| x.0.total_cmp(&y.0));
+    // Une légende, une équation peuvent changer de place : on les reconnaît.
+    for p in (0..roles.len()).filter(|&p| matches!(roles[p], Role::Caption | Role::Display)) {
+        if taken[0][p] {
+            continue;
+        }
+        // De deux pareilles, la première.
+        let near = (0..blocks.len()).rev().filter(|&b| m.goes(p, b) && !taken[1][b]).map(|b| (m.alike(p, b), b)).max_by(|x, y| x.0.total_cmp(&y.0));
         if let Some((score, b)) = near
-            && score >= 0.5
+            && score >= if roles[p] == Role::Display { SAME } else { 0.5 }
         {
             let pair = Pair { paras: p..p + 1, blocks: b..b + 1 };
             mark(&mut taken, &pair);
             out.push(pair);
         }
     }
-    // Entre les couples qui se suivent des deux côtés.
+    // Le texte suit l'ordre du .tex ; de deux paragraphes qui se croisent, le
+    // plus court s'écrit ailleurs. Une équation y perdrait son numéro.
+    let is_float = |p: &Pair| roles[p.paras.start] == Role::Caption;
+    let weight = |p: &Pair| if roles[p.paras.start] == Role::Display { HEAVY } else { m.said[p.paras.clone()].iter().map(Vec::len).sum::<usize>().max(1) };
+    let still = |pairs: &[&Pair]| in_order(&pairs.iter().map(|p| (p.blocks.start, weight(p))).collect::<Vec<_>>());
     out.sort_by_key(|p| p.paras.start);
-    let mut anchors: Vec<Pair> = Vec::new();
-    for pair in &out {
-        if anchors.last().is_none_or(|l| l.blocks.end <= pair.blocks.start) {
-            anchors.push(pair.clone());
+    let (floats, flow): (Vec<Pair>, Vec<Pair>) = out.into_iter().partition(is_float);
+    let kept = still(&flow.iter().collect::<Vec<_>>());
+    out = flow.into_iter().zip(kept).filter(|x| x.1).map(|x| x.0).chain(floats).collect();
+    taken = [vec![false; roles.len()], vec![false; blocks.len()]];
+    out.iter().for_each(|p| mark(&mut taken, p));
+    // Entre deux couples qui se suivent : le texte d'abord, une figure peut
+    // avoir changé de place.
+    for text in [true, false] {
+        out.sort_by_key(|p| p.paras.start);
+        let sure: Vec<&Pair> = out.iter().filter(|p| !text || !is_float(p)).collect();
+        let kept = still(&sure);
+        let anchors = sure.into_iter().zip(kept).filter(|x| x.1).map(|x| x.0.clone());
+        let (mut p, mut b) = (0, 0);
+        let mut more = Vec::new();
+        for next in anchors.chain([Pair { paras: roles.len()..roles.len(), blocks: blocks.len()..blocks.len() }]) {
+            m.fill(p..next.paras.start, b..next.blocks.start, &taken, text, &mut more);
+            (p, b) = (next.paras.end, next.blocks.end);
         }
+        more.iter().for_each(|p| mark(&mut taken, p));
+        out.extend(more);
     }
-    let (mut p, mut b) = (0, 0);
-    let mut more = Vec::new();
-    for next in anchors.iter().map(|a| (a.paras.clone(), a.blocks.clone())).chain([(roles.len()..roles.len(), blocks.len()..blocks.len())]) {
-        m.fill(p..next.0.start, b..next.1.start, &taken, &mut more);
-        (p, b) = (next.0.end, next.1.end);
-    }
-    more.iter().for_each(|p| mark(&mut taken, p));
-    out.extend(more);
     let table = |p: usize| model.paragraphs[p].cell.map(|c| c.map(|x| x as usize));
     let cells = (0..roles.len()).filter(|&p| roles[p] == Role::Cell).filter_map(|p| Some((table(p)?, p)));
     let tables = tables(cells, page, blocks, &m.said, &m.written);
@@ -375,11 +448,12 @@ pub(super) fn pairs(model: &DocModel, page: &Page, blocks: &[Block], roles: &[Ro
     out.sort_by_key(|p| p.paras.start);
 
     // Avant le premier paragraphe du texte, Word a ce que LaTeX compose
-    // lui-même.
+    // lui-même ; ce que le .tex dit ailleurs n'a que changé de place.
+    let moved = |p: usize| (0..blocks.len()).any(|b| !taken[1][b] && m.goes(p, b) && m.alike(p, b) >= SAME);
     let first = out.iter().find(|p| !matches!(blocks[p.blocks.start].what, What::Title | What::Front)).map_or(0, |p| p.paras.start);
     let last = out.iter().map(|p| p.paras.end).max().unwrap_or(0);
     let free = (0..roles.len()).filter(|&p| !taken[0][p] && !matches!(roles[p], Role::Made | Role::Cell));
-    let (gone, kept) = free.partition(|&p| (first..last).contains(&p) && matches!(roles[p], Role::Text | Role::Heading | Role::Display));
+    let (gone, kept) = free.partition(|&p| matches!(roles[p], Role::Text | Role::Heading | Role::Display) && ((first..last).contains(&p) || moved(p)));
     // Un tableau sans un mot ne sert qu'à placer une image.
     let stranger = |p: usize| table(p).is_some_and(|c| !tables.known.contains(&c[0]));
     let mut alone: Vec<usize> = (0..roles.len()).filter(|&p| roles[p] == Role::Cell && stranger(p) && !m.said[p].is_empty()).collect();
@@ -399,13 +473,14 @@ pub(super) fn pairs(model: &DocModel, page: &Page, blocks: &[Block], roles: &[Ro
 
 /// Le paragraphe de Word après lequel vient ce qui suit chaque bloc. Une
 /// figure ou un tableau ne donne le sien que s'il se trouve, dans Word aussi,
-/// entre le texte d'avant et celui d'après.
+/// entre le texte d'avant et celui d'après, et si les figures s'y suivent.
 fn seats(m: &Matching, pairs: &[Pair]) -> BTreeMap<usize, usize> {
     let flows = |p: &&Pair| matches!(m.roles[p.paras.start], Role::Text | Role::Heading | Role::Display | Role::Title | Role::Front);
     let mut out: BTreeMap<usize, usize> = pairs.iter().filter(flows).map(|p| (p.blocks.end - 1, p.paras.end - 1)).collect();
     let first: BTreeMap<usize, usize> = pairs.iter().filter(flows).map(|p| (p.blocks.start, p.paras.start)).collect();
     let floats: Vec<(usize, usize)> = pairs.iter().filter(|p| !flows(p)).map(|p| (p.blocks.end - 1, below(m.roles, m.page, p.paras.end - 1))).collect();
-    for (b, p) in floats {
+    let still = in_order(&floats.iter().map(|x| (x.0, 1)).collect::<Vec<_>>());
+    for (b, p) in floats.into_iter().zip(still).filter(|x| x.1).map(|x| x.0) {
         let before = out.range(..b).next_back().map(|x| *x.1);
         let after = first.range(b..).next().map(|x| *x.1);
         if before.is_none_or(|q| q < p) && after.is_none_or(|q| p < q) {

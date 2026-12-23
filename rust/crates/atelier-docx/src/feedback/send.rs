@@ -27,6 +27,7 @@ mod works;
 pub use plan::Left;
 
 use super::tex::TexText;
+use crate::format::{self, ParaProps};
 use crate::model::DocModel;
 use crate::ops::Op;
 use crate::paste::RunIn;
@@ -58,7 +59,8 @@ pub fn carry(docx: &Docx, tex: &TexText, sig: &Signature) -> Result<Carried> {
     let mut tracked = docx.clone();
     review::decide_all(&mut tracked, Decision::Accept, None)?;
     let base = tracked.model()?;
-    let plan = plan(&base, tex, &sig.date)?;
+    let styles = format::styles(&mut tracked)?;
+    let plan = plan(&base, &styles, tex, &sig.date)?;
     play(&mut tracked, &plan, sig)?;
     anchors::settle(&base, &mut tracked)?;
     let mut clean = tracked.clone();
@@ -66,7 +68,7 @@ pub fn carry(docx: &Docx, tex: &TexText, sig: &Signature) -> Result<Carried> {
     let after = clean.model()?;
     check(&base, &tracked, &after)?;
     let mut left = plan.left;
-    left.extend(missed(&after, tex, &sig.date)?);
+    left.extend(missed(&after, &styles, tex, &sig.date)?);
     let listed = plan.fresh.iter().filter(|f| matches!(f.1, New::Work(..))).count();
     let (changed, added) = (plan.changes.len() + plan.equations.len() + plan.lines.len(), plan.fresh.len() - listed);
     Ok(Carried { tracked, clean, changed, added, removed: plan.removed, listed, unlisted: plan.unlisted, left })
@@ -125,7 +127,12 @@ fn play(docx: &mut Docx, plan: &Plan, sig: &Signature) -> Result<()> {
         };
         steps.push((at, ops));
     }
-    // Ceux d'une même liste ensemble, une fois leur texte écrit.
+    // Un titre, puis ceux d'une même liste ensemble, une fois leur texte
+    // écrit.
+    for (k, style) in &plan.styles {
+        let props = ParaProps { style: Some(style.clone()), ..ParaProps::default() };
+        steps.push(((sown.new[*k], 0), vec![Op::FormatParagraph { paragraph: id(sown.new[*k]), props }]));
+    }
     for (set, items) in plan.lists.values() {
         let paragraphs = items.iter().map(|&k| id(sown.new[k])).collect();
         steps.push(((sown.new[items[0]], 0), vec![Op::List { paragraphs, set: *set }]));

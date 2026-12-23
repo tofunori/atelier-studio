@@ -153,28 +153,37 @@ fn tex(body: &str) -> TexText {
 }
 
 fn carry(word: Docx, tex: &TexText) -> Carried {
-    let mut out = feedback::carry(&word, tex, &sig("Alex Martin")).unwrap();
-    // Relus par l'éditeur, sans défaut que Word réparerait.
-    for d in [&mut out.tracked, &mut out.clean] {
-        *d = reopen(d);
-        assert!(check::problems(d).unwrap().is_empty(), "{:?}", check::problems(d).unwrap());
-    }
-    // Tout refusé, le Word du relecteur revient.
-    let mut back = reopen(&out.tracked);
-    decide_all(&mut back, Decision::Reject, None).unwrap();
-    assert_eq!(bare(&mut back), bare(&mut word.clone()));
-    // Refait depuis la version propre, il n'y a plus rien à changer.
-    let again = feedback::carry(&out.clean, tex, &sig("Alex Martin")).unwrap();
-    assert_eq!((again.changed, again.added, again.removed, again.listed, again.unlisted), (0, 0, 0, 0, 0), "{:?}", shown(&mut again.tracked.clone()));
+    let out = feedback::carry(&word, tex, &sig("Alex Martin")).unwrap();
+    let (out, again) = twice(word, tex, out);
     // Ce qui n'a pas pu s'écrire se signale encore ; un champ devenu du texte,
     // non.
-    let sorted = |c: &Carried| {
+    let doubts = |c: &Carried| {
         let mut all: Vec<(&'static str, Option<usize>, String)> = c.left.iter().filter(|l| l.why != "field").map(|l| (l.why, l.line, l.text.clone())).collect();
         all.sort();
         all
     };
-    assert_eq!(sorted(&again), sorted(&out));
+    assert_eq!(doubts(&again), doubts(&out));
     out
+}
+
+/// Ce que tout renvoi garantit, même au milieu d'une frappe : un fichier que
+/// Word n'a pas à réparer, et tout refusé, le Word du relecteur.
+fn sound(word: &Docx, out: &mut Carried) {
+    for d in [&mut out.tracked, &mut out.clean] {
+        *d = reopen(d);
+        assert!(check::problems(d).unwrap().is_empty(), "{:?}", check::problems(d).unwrap());
+    }
+    let mut back = reopen(&out.tracked);
+    decide_all(&mut back, Decision::Reject, None).unwrap();
+    assert_eq!(bare(&mut back), bare(&mut word.clone()));
+}
+
+/// Refait depuis la version propre, un renvoi n'a plus rien à changer.
+fn twice(word: Docx, tex: &TexText, mut out: Carried) -> (Carried, Carried) {
+    sound(&word, &mut out);
+    let again = feedback::carry(&out.clean, tex, &sig("Alex Martin")).unwrap();
+    assert_eq!((again.changed, again.added, again.removed, again.listed, again.unlisted), (0, 0, 0, 0, 0), "{:?}", shown(&mut again.tracked.clone()));
+    (out, again)
 }
 
 fn bare(d: &mut Docx) -> Vec<String> {
@@ -502,6 +511,18 @@ fn a_table_of_the_same_shape_is_compared_cell_by_cell() {
 }
 
 #[test]
+fn a_cell_left_empty_without_even_a_space_is_a_cell() {
+    let rows = ["| Zone | Albedo | Slope", "| North | 0.61 | 12", "| South |  | 7"];
+    let all = |south: &str| tex(&table("lrr", &format!("Zone&Albedo&Slope\\\\\nNorth&0.61&12\\\\\nSouth&{south}\\\\\n")));
+    let c = carry(tabled(&rows), &all("&7"));
+    assert_eq!((c.changed, left(&c)), (0, vec![]));
+    let mut c = carry(tabled(&rows), &all("&9"));
+    assert_eq!((cells(&mut c.tracked)[6..].join(" | "), left(&c)), ("South |  | [-7-][+9+]".into(), vec![]));
+    let mut c = carry(tabled(&rows), &all("0.48&7"));
+    assert_eq!((cells(&mut c.tracked)[6..].join(" | "), left(&c)), ("South | [+0.48+] | 7".into(), vec![]));
+}
+
+#[test]
 fn a_table_that_gains_or_loses_a_row_is_followed_for_the_others() {
     let rows = ["| Zone | Albedo", "| North | 0.61", "| Centre | 0.52", "| South | 0.48"];
     let all = |north: &str, more: &str, south: &str| table("lr", &format!("Zone & Albedo \\\\\n\\midrule\nNorth & {north} \\\\\n{more}{south} & 0.48 \\\\\n"));
@@ -536,43 +557,47 @@ fn a_header_that_word_writes_on_one_row_is_the_same() {
     assert_eq!(cells(&mut c.tracked)[13], "[-2.6-][+2.8+]");
 }
 
+/// Un supplément où tout est tapé : les numéros, le sommaire, l'équation, les
+/// titres au fil du texte.
+const SUPPLEMENT: [&str; 18] = [
+    "% Supplementary information",
+    "Contents",
+    "<#1. Study zones>",
+    "<#2. Melt>",
+    "<#Supplementary References>",
+    "# 1. Study zones",
+    "Six zones cover the glaciers of the north (Martin and Roy 2019).",
+    "‡Mask.‡ Every pixel holds ice in both images of the pair.",
+    "# 2. Melt",
+    "The energy left for melt comes from the balance of each zone.",
+    "| E_{r} = (1 ∕ w_{r}) Σ_{p} f_{p} | (1)",
+    "Equation (1) gives the melt of each zone in the table.",
+    "^ ‡Table 1.‡ Melt by zone.",
+    "| Zone | Days of smoke | Melt (mm)",
+    "| North | 12 | 3.1",
+    "| South | 3 | 1.1",
+    "# Supplementary References",
+    "Alex Martin and Camille Roy. Dark ice in the north. /Annals of Ice/, 7:101–108, 2019.",
+];
+
+/// Son .tex.
+const SUPPLEMENT_BODY: &str = "\\title{Supplementary information}\n\\maketitle\n\\tableofcontents\n\\section{Study zones}\nSix zones cover the glaciers of the north \\citep{martin2019}.\n\n\
+    \\paragraph{Mask.} Every pixel holds ice in both images of the pair.\n\n\\section{Melt}\nThe energy left for melt comes from the balance of each zone.\n\
+    \\begin{equation}\\label{eq:energy}\nE_r = \\frac{1}{w_r} \\sum_p f_p\n\\end{equation}\nEquation~\\eqref{eq:energy} gives the melt of each zone in the table.\n\
+    \\begin{table}\n\\caption{Melt by zone.}\\label{tab:melt}\n\\begin{tabular}{lrr}\n\\toprule\nZone & \\shortstack[r]{Days of\\\\smoke} & Melt \\\\\n & & (mm) \\\\\n\\midrule\n\
+    North & 12 & 3.1 \\\\\nSouth & 3 & 1.1 \\\\\n\\bottomrule\n\\end{tabular}\n\\end{table}\n\\bibliography{refs}\n";
+
 #[test]
 fn a_supplement_made_by_another_converter_is_left_alone() {
-    // Tout y est tapé : les numéros, le sommaire, l'équation, les titres.
-    let paras = [
-        "% Supplementary information",
-        "Contents",
-        "<#1. Study zones>",
-        "<#2. Melt>",
-        "<#Supplementary References>",
-        "# 1. Study zones",
-        "Six zones cover the glaciers of the north (Martin and Roy 2019).",
-        "‡Mask.‡ Every pixel holds ice in both images of the pair.",
-        "# 2. Melt",
-        "The energy left for melt comes from the balance of each zone.",
-        "| E_{r} = (1 ∕ w_{r}) Σ_{p} f_{p} | (1)",
-        "Equation (1) gives the melt of each zone in the table.",
-        "^ ‡Table 1.‡ Melt by zone.",
-        "| Zone | Days of smoke | Melt (mm)",
-        "| North | 12 | 3.1",
-        "| South | 3 | 1.1",
-        "# Supplementary References",
-        "Alex Martin and Camille Roy. Dark ice in the north. /Annals of Ice/, 7:101–108, 2019.",
-    ];
-    let body = "\\title{Supplementary information}\n\\maketitle\n\\tableofcontents\n\\section{Study zones}\nSix zones cover the glaciers of the north \\citep{martin2019}.\n\n\
-        \\paragraph{Mask.} Every pixel holds ice in both images of the pair.\n\n\\section{Melt}\nThe energy left for melt comes from the balance of each zone.\n\
-        \\begin{equation}\\label{eq:energy}\nE_r = \\frac{1}{w_r} \\sum_p f_p\n\\end{equation}\nEquation~\\eqref{eq:energy} gives the melt of each zone in the table.\n\
-        \\begin{table}\n\\caption{Melt by zone.}\\label{tab:melt}\n\\begin{tabular}{lrr}\n\\toprule\nZone & \\shortstack[r]{Days of\\\\smoke} & Melt \\\\\n & & (mm) \\\\\n\\midrule\n\
-        North & 12 & 3.1 \\\\\nSouth & 3 & 1.1 \\\\\n\\bottomrule\n\\end{tabular}\n\\end{table}\n\\bibliography{refs}\n";
     let carried = |body: &str, equation: &str| {
         let mut tex = tex(body);
         tex.labels = numbers(&[("eq:energy", equation), ("tab:melt", "1")]);
-        carry(word(&paras), &tex)
+        carry(word(&SUPPLEMENT), &tex)
     };
-    let c = carried(body, "1");
+    let c = carried(SUPPLEMENT_BODY, "1");
     assert_eq!((c.changed, c.added, c.removed, c.listed, c.unlisted, left(&c)), (0, 0, 0, 0, 0, vec![]));
     // Une section, une équation et une rangée de plus : le reste suit.
-    let more = body
+    let more = SUPPLEMENT_BODY
         .replace("\\section{Melt}\n", "\\section{Snow}\nSnow hides the ice until the end of June.\n\n\\section{Melt}\n")
         .replace("3.1 \\\\\n", "3.4 \\\\\nCoast & 8 & 2.2 \\\\\n");
     let mut c = carried(&more, "2");
@@ -1081,4 +1106,279 @@ fn a_web_address_stays_and_its_link_follows_it() {
     assert_eq!(said("\\url{https://example.org/~alex/snow\\_line%20map}", &format!("<{map}>")), [&format!("<{map}>"), map]);
     assert_eq!(said("\\url{https://example.org/new}", "<https://example.org/old>"), ["<https://example.org/>[-<old>-][+<new>+]", "https://example.org/new"]);
     assert_eq!(said("\\href{https://example.org/new}{this page}", "<that page>"), ["[-<that>-][+<this>+]< page>", "https://example.org/new"]);
+}
+
+/// Un article comme pandoc le met en Word, et son .tex, un élément par ligne.
+const ARTICLE: [&str; 16] = [
+    "% Smoke over the glaciers of the north",
+    "# Introduction",
+    "Glaciers darken in summer when {1:smoke arrives} (Roy 2021). Dust adds to it.",
+    "Snow covers the ice in early June. Melt starts late in the north.†Not in every year.†",
+    "# Methods",
+    "The model converges in every zone, with $\\alpha = 0.3$ on the ice, as Martin and Roy (2019) found.",
+    "The daily maps are free at <https://example.org/maps> since 2021.",
+    "| $E = mc^{2}$ | (1)",
+    "^ Figure 1: Albedo of the six zones, by year.",
+    "^ Table 1: Albedo of the ice in July.",
+    "| Zone | Albedo",
+    "| North | 0.61",
+    "| South | 0.48",
+    "# References",
+    MARTIN,
+    ROY,
+];
+const ARTICLE_BODY: [&str; 12] = [
+    "\\title{Smoke over the glaciers of the north}",
+    "\\maketitle",
+    "\\section{Introduction}",
+    "Glaciers darken in summer when smoke arrives \\citep{roy2021}. Dust adds to it.",
+    "Snow covers the ice in early June. Melt starts late in the north.\\footnote{Not in every year.}",
+    "\\section{Methods}",
+    "The model converges in every zone, with $\\alpha = 0.3$ on the ice, as \\citet{martin2019} found.",
+    "The daily maps are free at \\url{https://example.org/maps} since 2021.",
+    "\\begin{equation}\nE = mc^2\n\\end{equation}",
+    "\\begin{figure}\n\\includegraphics{map}\n\\caption{Albedo of the six zones, by year.}\n\\end{figure}",
+    "\\begin{table}\n\\caption{Albedo of the ice in July.}\n\\begin{tabular}{lr}\nZone & Albedo \\\\\nNorth & 0.61 \\\\\nSouth & 0.48 \\\\\n\\end{tabular}\n\\end{table}",
+    "\\bibliography{refs}",
+];
+
+/// L'article une fois ses éléments retouchés.
+fn reworked(edit: impl Fn(&mut Vec<&'static str>)) -> Carried {
+    let mut all = ARTICLE_BODY.to_vec();
+    edit(&mut all);
+    carry(word(&ARTICLE), &tex(&all.join("\n\n")))
+}
+
+const MELT: &str = "\\begin{equation}\nM = \\frac{Q}{\\rho L}\n\\end{equation}";
+
+#[test]
+fn text_keeps_the_order_of_the_tex_around_what_moved() {
+    let place = |all: &[String], said: &str| all.iter().position(|t| t.starts_with(said)).unwrap();
+    // Le dernier paragraphe passe devant : il s'écrit là, et quitte sa place.
+    let mut c = reworked(|all| {
+        let maps = all.remove(7);
+        all.insert(3, maps);
+    });
+    assert_eq!(left(&c), []);
+    assert_eq!(shown_at(&mut c, 2), "[+The daily maps are free at https://example.org/maps since 2021.+][+¶+]");
+    assert_eq!(bare(&mut c.clean).iter().filter(|t| t.starts_with("The daily maps")).count(), 1);
+    // Une figure et un tableau échangent leur place, un paragraphe après
+    // chacun : la figure se déplace à la main, le texte se suit.
+    let mut c = reworked(|all| {
+        all.swap(9, 10);
+        all.insert(11, "Smoke comes from the west.");
+        all.insert(10, "Ice darkens in July.");
+    });
+    let all = bare(&mut c.clean);
+    assert!(place(&all, "Ice darkens") < place(&all, "Smoke comes"), "{all:?}");
+}
+
+#[test]
+fn an_equation_that_moved_keeps_its_number() {
+    // Une autre a pris sa place : elle n'en prend pas le numéro.
+    let mut c = reworked(|all| {
+        let energy = std::mem::replace(&mut all[8], "\\[ a_t = a_0 + b t \\]");
+        all.push(energy);
+    });
+    let all = shown(&mut c.clean);
+    let at = all.iter().position(|t| t == "(1)").unwrap();
+    assert_eq!(all[at - 1], "$E=mc^{2}$");
+}
+
+#[test]
+fn a_new_equation_without_its_number_is_told() {
+    let mut c = reworked(|all| all.insert(9, MELT));
+    assert_eq!(left(&c), [("number", "M = \\frac{Q}{\\rho L}")]);
+    assert!(shown(&mut c.clean).contains(&"$M=\\frac{Q}{\\rho L}$".to_string()));
+}
+
+#[test]
+fn a_figure_caption_never_becomes_that_of_a_table() {
+    // La figure est partie, un tableau de plus est arrivé.
+    let mut c = reworked(|all| {
+        all[9] = "\\begin{table}\n\\caption{Days of smoke.}\n\\begin{tabular}{lr}\nZone & Days \\\\\nNorth & 12 \\\\\n\\end{tabular}\n\\end{table}";
+    });
+    assert!(bare(&mut c.clean).contains(&"Figure 1: Albedo of the six zones, by year.".to_string()));
+    assert_eq!(left(&c), [("figure", "Days of smoke."), ("table", "Zone"), ("extra", "Figure 1: Albedo of the six zones, by year.")]);
+}
+
+#[test]
+fn a_new_subtitle_takes_the_style_of_its_level() {
+    let mut c = reworked(|all| all.insert(6, "\\subsection{Ice of July}"));
+    let all = c.clean.model().unwrap().paragraphs;
+    let new = all.iter().find(|p| p.text == "Ice of July").unwrap();
+    assert_eq!((new.heading, left(&c)), (Some(2), vec![]));
+}
+
+#[test]
+fn a_footnote_whose_text_went_elsewhere_keeps_its_place_and_is_told() {
+    let mut c = reworked(|all| {
+        let snow = all.remove(4);
+        all.insert(6, snow);
+    });
+    assert_eq!(left(&c), [("note", "Not in every year.")]);
+    assert_eq!(bare(&mut c.clean)[3], "1");
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn pick(&mut self, all: &[&'static str]) -> &'static str {
+        all[self.below(all.len())]
+    }
+}
+
+/// L'article que l'on vient de retravailler : des éléments ajoutés, retirés,
+/// déplacés, des mots changés. Il se compile encore.
+fn edited(rng: &mut Rng) -> String {
+    const NEW: [&str; 12] = [
+        "Thin clouds stay in the images of every summer.",
+        "\\section{Trends}",
+        "\\subsection{Ice of July}",
+        "\\paragraph{Ash.} It falls for a few days and stays until the snow.",
+        "\\begin{itemize}\n\\item The lower zone, bare in July.\n\\item The upper zone, under snow.\n\\end{itemize}",
+        "\\begin{enumerate}\n\\item Read the images.\n\\item Mask the clouds.\n\\end{enumerate}",
+        "\\begin{equation}\nM = \\frac{Q}{\\rho L}\n\\end{equation}",
+        "\\[ a_t = a_0 + b t \\]",
+        "\\begin{quote}\nIce never sleeps, says the guide.\n\\end{quote}",
+        "\\begin{table}\n\\caption{Days of smoke.}\n\\begin{tabular}{lr}\nZone & Days \\\\\nNorth & 12 \\\\\n\\end{tabular}\n\\end{table}",
+        "\\begin{figure}\n\\includegraphics{days}\n\\caption{Days of smoke in every zone.}\n\\end{figure}",
+        "\\clearpage",
+    ];
+    const INLINE: [&str; 20] = [
+        "very", "\\emph{dark}", "\\textbf{red}", "$x$", "$\\beta_1 = 0.5$", "\\SI{1.3}{\\kilo\\metre}", "\\citep{tremblay2023}", "\\citet{roy2021}", "\\footnote{A wet snow.}", "(see \\url{https://example.org/a})", "30--40\\%",
+        "12~km", "---", "``dark''", "\\'ecole", "CO\\textsubscript{2}", "m\\textsuperscript{2}", "and\\ldots{}", "\\og glace \\fg{}", "% to check\n",
+    ];
+    let mut all: Vec<String> = ARTICLE_BODY.iter().map(|e| e.to_string()).collect();
+    for _ in 0..=rng.below(4) {
+        // Le titre, la première section et la bibliographie restent en place.
+        let (k, to) = (3 + rng.below(all.len() - 4), 3 + rng.below(all.len() - 3));
+        let prose = |e: &str| !e.starts_with('\\');
+        match rng.below(9) {
+            0 => all.insert(to, all[k].clone()),
+            1 if all.len() > 6 => drop(all.remove(k)),
+            2 => {
+                let e = all.remove(k);
+                all.insert(to.min(all.len() - 1), e);
+            }
+            3 => all.insert(to, rng.pick(&NEW).into()),
+            4 if all[k].contains("\\\\\n") => {
+                let mut rows: Vec<String> = all[k].split_inclusive("\\\\\n").map(Into::into).collect();
+                let (from, to) = (rng.below(rows.len() - 1), rng.below(rows.len() - 1));
+                match rng.below(3) {
+                    0 if from > 0 => rows.insert(to.max(1), rows[from].clone()),
+                    1 if from > 0 => drop(rows.remove(from)),
+                    _ => rows[to] = rows[to].replace("0.61", "0.63").replace("South", "Far south"),
+                }
+                all[k] = rows.concat();
+            }
+            // Un paragraphe coupé en deux, ou joint à celui d'avant.
+            5 if prose(&all[k]) => all[k] = all[k].replacen(". ", ".\n\n", 1),
+            6 if prose(&all[k]) && prose(&all[k - 1]) => {
+                let e = all.remove(k);
+                all[k - 1] = format!("{} {e}", all[k - 1]);
+            }
+            _ if prose(&all[k]) => {
+                let mut words: Vec<&str> = all[k].split(' ').collect();
+                let at = rng.below(words.len());
+                let end = (at + rng.below(4)).min(words.len());
+                let inside = words[..at].concat().matches('$').count() % 2 == 1;
+                if !inside && !words[at..end].concat().contains(['\\', '$', '{', '}']) {
+                    let new = (rng.below(3) > 0).then(|| rng.pick(&INLINE));
+                    words.splice(at..end, new);
+                    all[k] = words.join(" ");
+                }
+            }
+            _ => {}
+        }
+    }
+    all.join("\n\n")
+}
+
+/// L'article au milieu d'une frappe : une accolade, une équation, un tableau
+/// restés ouverts, une ligne en double. Il ne se compile pas toujours.
+fn unfinished(rng: &mut Rng) -> String {
+    const BITS: [&str; 40] = [
+        "é", "{", "}", "[", "]", "$", "\\", "^", "_", "%", "~", "&", "&&", "\n\n", "\\\\\n", "\\cite{", "\\citep{roy2021}", "\\ref{", "\\SI{1.3}{", "\\text{é", "\\begin{figure}", "\\end{figure}", "\\begin{equation}",
+        "\\end{equation}", "\\begin{tabular}{ll}", "\\end{tabular}", "\\begin{itemize}", "\\end{itemize}", "\\item ", "\\caption{", "\\footnote{", "\\section{", "\\subsection{Ice}\n", "\\paragraph{", "\\shortstack{a\\\\",
+        "\\multicolumn{2}{c}{", "\\frac{1}{", "\\[", "\\url{", "\\input{",
+    ];
+    let mut text = ARTICLE_BODY.join("\n\n");
+    for _ in 0..=rng.below(4) {
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        let (k, to) = (rng.below(lines.len()), rng.below(lines.len()));
+        match rng.below(6) {
+            0 => lines.insert(to, lines[k]),
+            1 => drop(lines.remove(k)),
+            _ => {
+                let chars: Vec<char> = text.chars().collect();
+                let at = rng.below(chars.len());
+                let (gone, new) = if rng.below(3) == 0 { (rng.below(60), "") } else { (0, rng.pick(&BITS)) };
+                text = chars[..at].iter().chain(&new.chars().collect::<Vec<_>>()).chain(chars.iter().skip(at + gone)).collect();
+                continue;
+            }
+        }
+        text = lines.join("\n");
+    }
+    text
+}
+
+/// Renvoie des .tex tirés au hasard ; en cas d'échec, le .tex fautif.
+fn by_chance(rounds: usize, seed: u64, body: fn(&mut Rng) -> String, check: fn(Docx, &TexText, Carried)) {
+    let (word, mut rng) = (word(&ARTICLE), Rng(seed));
+    for _ in 0..rounds {
+        let body = body(&mut rng);
+        let sent = std::panic::catch_unwind(|| match feedback::carry(&word, &tex(&body), &sig("Alex Martin")) {
+            Ok(out) => check(word.clone(), &tex(&body), out),
+            Err(e) => assert!(["ne ressemble pas", "numérote ses citations"].iter().any(|why| e.to_string().contains(why)), "{e}"),
+        });
+        assert!(sent.is_ok(), "ce .tex, graine {seed} :\n{body}");
+    }
+}
+
+/// Le texte s'écrit en entier du premier coup, et ce qui n'a pas pu s'écrire
+/// se redit.
+fn written_whole(word: Docx, tex: &TexText, out: Carried) {
+    let (mut out, again) = twice(word, tex, out);
+    // Sauf une équation devenue du texte, et le numéro d'une équation dans un
+    // Word qui n'en montre plus aucun.
+    let numbered = bare(&mut out.clean).iter().any(|t| t == "(1)");
+    let doubts = |c: &Carried| {
+        let told = c.left.iter().filter(|l| l.why != "math" && (numbered || l.why != "number"));
+        let mut all: Vec<(&'static str, String)> = told.map(|l| (l.why, l.text.clone())).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(doubts(&again), doubts(&out));
+}
+
+fn kept_sound(word: Docx, _: &TexText, mut out: Carried) {
+    sound(&word, &mut out);
+}
+
+#[test]
+fn a_reworked_article_is_written_whole() {
+    by_chance(60, 304, edited, written_whole);
+}
+
+#[test]
+fn an_unfinished_article_never_breaks_the_word() {
+    by_chance(60, 304, unfinished, kept_sound);
+}
+
+/// `RENVOIS=20000 cargo test --release -p atelier-docx --test renvoi_en_word -- --ignored`
+#[test]
+#[ignore = "exploration longue, lancée à la main"]
+fn thousands_of_articles() {
+    let read = |name: &str| std::env::var(name).ok().and_then(|v| v.parse().ok());
+    let (rounds, seed) = (read("RENVOIS").unwrap_or(5000), read("GRAINE").unwrap_or(1) as u64);
+    by_chance(rounds, seed, edited, written_whole);
+    by_chance(rounds, seed, unfinished, kept_sound);
 }
