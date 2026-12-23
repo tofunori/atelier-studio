@@ -100,6 +100,9 @@
 
 
 
+
+
+
   /** `group` : meneur d'un geste fait de plusieurs suivis (figure déplacée :
    *  ancienne place barrée, nouvelle ajoutée) ; ils se décident ensemble. */
 
@@ -276,6 +279,16 @@
     split: '<path d="M12 15V9"/><path d="M3 15h18"/><path d="M3 9h18"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
     borders: '<path d="M12 3v18"/><path d="M3 12h18"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
     tableLook: '<path d="M15 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/>',
+    // Équation (Lucide : radical, sigma, parentheses, omega ; les autres sont à nous).
+    fraction: '<rect x="9" y="3" width="6" height="6" rx="1"/><path d="M4 12h16"/><rect x="9" y="15" width="6" height="6" rx="1"/>',
+    puissance: '<rect x="4" y="9" width="10" height="10" rx="1.5"/><rect x="16" y="4" width="5" height="5" rx="1"/>',
+    radical: '<path d="M3 12h3.28a1 1 0 0 1 .948.684l2.298 7.934a.5.5 0 0 0 .96-.044L13.82 4.771A1 1 0 0 1 14.792 4H21"/>',
+    sigma: '<path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/>',
+    integrale: '<path d="M16.5 5.2C14.6 3 12.5 4 12.2 7l-.4 10c-.3 3-2.4 4-4.3 1.8"/>',
+    parentheses: '<path d="M8 21s-4-3-4-9 4-9 4-9"/><path d="M16 3s4 3 4 9-4 9-4 9"/>',
+    accent: '<path d="m8 6 4-3 4 3"/><path d="M16 11v9"/><circle cx="12" cy="15.5" r="4.3"/>',
+    matrice: '<path d="M6 4H4v16h2M18 4h2v16h-2"/><path d="M9 9h.01M15 9h.01M9 15h.01M15 15h.01" stroke-width="2.4"/>',
+    omega: '<path d="M3 20h4.5a.5.5 0 0 0 .5-.5v-.282a.52.52 0 0 0-.247-.437 8 8 0 1 1 8.494-.001.52.52 0 0 0-.247.438v.282a.5.5 0 0 0 .5.5H21"/>',
     image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
     images: '<path d="m22 11-1.296-1.296a2.4 2.4 0 0 0-3.408 0L11 16"/><path d="M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2"/><circle cx="13" cy="7" r="1" fill="currentColor"/><rect x="8" y="2" width="14" height="14" rx="2"/>',
     quote: '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
@@ -624,9 +637,20 @@
     }
     return true;
   }
+  /** Dessine l'équation qu'on écrit : les numéros de son LaTeX disent à
+   *  docx_equation.ts où est chaque signe. Rien d'autre n'y est permis. */
+  function drawOpen(node             , marks        , display         )          {
+    node.classList.remove("raw");
+    katexLib?.render(marks, node, {
+      displayMode: display, throwOnError: false, errorColor: "currentColor", output: "html", strict: "ignore",
+      trust: (c                     ) => c.command === "\\htmlData" || c.command === "\\htmlClass",
+    });
+    return !!katexLib;
+  }
   /** Les équations dessinées avant l'arrivée de KaTeX, redessinées ; leur
    *  paragraphe repasse à la mise en page (hauteur mesurée après rendu). */
   function upgradeEquations() {
+    if (!katexLib) return;
     holdPlace(true);
     const touched = new Set        ();
     for (const el of Array.from(document.querySelectorAll             (".chip.eq[data-wait]"))) {
@@ -637,6 +661,7 @@
       if (p && p.dataset.idx !== undefined) touched.add(Number(p.dataset.idx));
     }
     for (const idx of touched) scheduleLines(idx);
+    Equation.refresh();
     if (!linesFrame) restorePlace();
   }
 
@@ -2586,7 +2611,7 @@
     }
     const now = performance.now();
     const going = aim && aim.idx !== null && now < aimUntil ? byRank[homeOf(aim.was, model .paragraphs, aim.idx)] : null;
-    for (const el of [home, going, fig ? byRank[fig.idx] : null]) { const c = chunkOf(el); if (c) out.add(c); }
+    for (const el of [home, going, fig ? byRank[fig.idx] : null, Equation.busy ? byRank[eqSpot() .a.idx] : null]) { const c = chunkOf(el); if (c) out.add(c); }
     for (const [c, until] of extra) if (c.el.isConnected && until > now) out.add(c); else extra.delete(c);
     return out;
   }
@@ -2741,6 +2766,7 @@
     rest();
     later();
     TableMouse.refresh();
+    Equation.refresh();
   }
   /** Rendort ce que la vue a quitté depuis longtemps : rien ne bouge, sa hauteur est connue. */
   function rest(on = wanted(reach())) {
@@ -3083,6 +3109,8 @@
   }
 
   function setCaret(pos     , end      ) {
+    // Une équation ouverte a le clavier : la page n'a pas de curseur à poser.
+    if (Equation.busy) return;
     const a = domOf(onView(pos));
     if (!a) return;
     const r = document.createRange();
@@ -3132,7 +3160,8 @@
   /** Passe la page à `next`, déjà normalisé : seul ce qui change se redessine. */
   function drawModel(next       , caret                      , outside = false) {
     const prev = model, plan = ghost;
-    const sel = caret === "keep" ? (plan ? selFrom(plan.base.paragraphs, next.paragraphs, plan.sel) : selIn(next)) : caret;
+    const kept = plan && selFrom(plan.base.paragraphs, next.paragraphs, plan.sel), held = plan && !plan.loose ? readSel() : null;
+    const sel = caret === "keep" ? (plan ? (plan.loose ? kept : null) : selIn(next)) : caret;
     endGhost();
     if (prev && !outside) holdFor(prev, next); else holdPlace(!outside);
     changeById();
@@ -3156,8 +3185,14 @@
     }
     triSync();
     if (!linesFrame) restorePlace();
-    // Rien à voir avec le tableau en projet : il se redessine sur le document à jour.
-    if (plan && !plan.done) { showGhost(plan.size); if (plan.sent) keepGhost(); }
+    // Rien à voir avec l'objet en projet : il se redessine sur le document à
+    // jour, et le curseur reste où on l'a mis entre-temps.
+    if (plan && !plan.done) {
+      showGhost(plan.make, plan.loose, kept);
+      const to = held && (ghost ? selFrom(prev .paragraphs, model .paragraphs, held) : kept);
+      if (to) setCaret(to.a, collapsed(to) ? undefined : to.b);
+    }
+    Equation.refresh();
   }
 
   /** État d'enregistrement dans le pied ; tout autre message passe en toast. */
@@ -3244,7 +3279,8 @@
     return op;
   }
 
-  async function sendOp(op    , caret                                        )                   {
+  /** `trace` : le suivi, tel qu'il était au moment du geste. */
+  async function sendOp(op    , caret                                        , trace = tracked)                   {
     if (peek) { refuse(); return false; }
     op = withExpect(op);
     return enqueue(async () => {
@@ -3253,7 +3289,7 @@
         for (let attempt = 0; attempt < 3; attempt++) {
           const base = real();
           try {
-            const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked, op });
+            const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked: trace, op });
             const fresh = modelFromResponse(r, model) ;
             const sel = caret ? caret(fresh, r.result) : "keep";
             applyModel(fresh, sel);
@@ -3287,7 +3323,7 @@
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF                           = {
-    insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], split: ["at"],
+    insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], insert_math: ["at"], split: ["at"],
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"], link: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
@@ -3340,12 +3376,12 @@
     }
     if (op.expect) return op; // visé par identifiant : le serveur vérifie la cible
     if (op.over) {
-      // Des images à la place d'un passage : il se retrouve comme celui qu'on efface.
+      // Des images, une équation à la place d'un passage : il se retrouve comme celui qu'on efface.
       const { to, end } = op.over                               , cut = moveOp({ op: "delete_range", paragraph: op.paragraph, start: op.at, to, end }, base, fresh);
       return cut && { ...op, paragraph: cut.paragraph, at: cut.start, over: { to: cut.to, end: cut.end } };
     }
     const keys = POS_OF[op.op          ];
-    if (!keys && !WHOLE_PARA.has(op.op          ) && op.op !== "join" && op.op !== "delete_range") return null;
+    if (!keys && !WHOLE_PARA.has(op.op          ) && !["join", "delete_range", "replace_math"].includes(op.op          )) return null;
     const i = idxOfRef(base, String(op.paragraph || "")), j = foundAgain(base, fresh, i);
     if (j < 0) return null;
     const p = base.paragraphs[i], f = fresh.paragraphs[j];
@@ -3358,6 +3394,13 @@
       const s = Number(op.start), e = Number(op.end);
       const head = movedIn(base, fresh, i, j, s, n ? cp(p.text) : e), tail = n ? movedIn(base, fresh, to, end, 0, e) : head;
       return head && tail && { ...out, start: head[0], to: refFor(fresh, end), end: tail[1] };
+    }
+    if (op.op === "replace_math") {
+      // La même équation, seule de son espèce si l'autre a changé ses voisines.
+      const [was, now] = [p, f].map((q) => q.segments.filter((g) => g.latex !== undefined && !removedSeg(g)).map((g) => g.latex));
+      if (was.length === now.length && was.every((tex, k) => tex === now[k])) return out;
+      const k = now.indexOf(was[Number(op.index)]);
+      return k >= 0 && now.lastIndexOf(now[k]) === k ? { ...out, index: k } : null;
     }
     if (op.op === "join") {
       const a = base.paragraphs[i - 1], b = fresh.paragraphs[j - 1];
@@ -3652,11 +3695,13 @@
     if (!linesFrame) restorePlace();
   }
 
-  // ---- un tableau montré avant d'être posé
+  // ---- un objet montré avant d'être posé
+  /** Un document avec un objet de plus, et où cet objet commence. */
+
   /** `m` avec un tableau vide là où la base le poserait (table_edit.rs) :
    *  devant le paragraphe, après lui, ou entre ses deux moitiés. `null` : dans
    *  une cellule ou une note, on n'en montre pas d'avance. */
-  function withTable(m       , { idx, off }     , { rows, cols }           )                                        {
+  function withTable(m       , { idx, off }     , { rows, cols }           )              {
     const neu = m.new_table, p = m.paragraphs[idx];
     if (!neu || !p || p.cell || p.story) return null;
     const len = cp(p.text), inside = off > 0 && off < len;
@@ -3673,40 +3718,50 @@
       grid: Array(cols).fill(neu.width / cols), indent: neu.indent || undefined, looks: [{ top: line, right: line, bottom: line, left: line, pad: [0, 5.4, 0, 5.4] }],
       rows: Array.from({ length: rows }, () => ({ cells: Array.from({ length: cols }, () => ({})) })),
     });
-    return { next: { ...withParas(m, paragraphs.concat(P.slice(at)), from, from - at, "", 1), tables }, first };
+    return { next: { ...withParas(m, paragraphs.concat(P.slice(at)), from, from - at, "", 1), tables }, at: { idx: first, off: 0 }, table: true };
   }
-  /** Le tableau de la grille d'insertion, dans la page pendant qu'on en
-   *  choisit la taille : `model` le contient, `base` est le vrai document.
-   *  `sent` : choisi, il reste là jusqu'à ce que la base donne le vrai
-   *  (`done`), qui prend sa place trait pour trait. */
-  let ghost                                                                                                   = null;
+  /** `m` avec cette équation à la place d'un passage d'un seul paragraphe. */
+  function withEquation(m       , { a, b }     , latex        , display         )              {
+    const p = m.paragraphs[a.idx], OBJ = "\uFFFC";
+    if (!p || a.idx !== b.idx) return null;
+    const next = applyText(m, { k: "text", idx: a.idx, s: a.off, e: b.off, w: OBJ, expect: p.text, tracked }), q = next.paragraphs[a.idx];
+    next.paragraphs[a.idx] = { ...q, segments: q.segments.map((g)      => (g.ghost && g.text === OBJ
+      ? { text: OBJ, kind: "object", label: "équation", whole: true, latex, display: display || undefined, rev: g.rev, change: g.change, ghost: true } : g)) };
+    return { next, at: a };
+  }
+  /** L'objet qu'on ajoute, dans la page avant que la base l'ait écrit :
+   *  `model` le contient, `base` est le vrai document. Un tableau dont on
+   *  choisit la taille n'y est que le temps du menu (`loose`) ; choisi, il
+   *  reste jusqu'à ce que la base donne le vrai (`done`), qui prend sa place
+   *  trait pour trait. Une équation y est dès qu'on l'écrit. */
+
+  let ghost               = null;
   /** Le document tel que la base le connaît. */
   const real = ()        => ghost?.base || model ;
-  /** Montre un tableau de cette taille là où est le curseur. */
-  function showGhost(size           ) {
-    const base = real(), sel = ghost ? ghost.sel : readSel();
-    const made = sel && !ghost?.sent && withTable(base, sel.b, size);
+  /** Montre un objet là où est le curseur, ou à la place de celui qu'on montrait. */
+  function showGhost(make               , loose         , sel = ghost ? ghost.sel : readSel()) {
+    const base = real(), made = sel && make(base, sel);
     if (!made) return;
-    ghost = { base, sel, size, first: made.first };
-    document.body.classList.add("ghosting");
+    ghost = { base, sel, make, at: made.at, loose };
+    document.body.classList.toggle("ghosting", loose);
     paint(made.next);
-    paraNode(made.first)?.closest("table")?.classList.add("d-ghost");
+    if (made.table) paraNode(made.at.idx)?.closest("table")?.classList.add("d-ghost");
   }
   /** Le tableau en projet est choisi : le curseur est déjà dans sa première case. */
   function keepGhost() {
     if (!ghost) return;
-    ghost.sent = true;
+    ghost.loose = false;
     document.body.classList.remove("ghosting");
-    setCaret({ idx: ghost.first, off: 0 });
+    setCaret(ghost.at);
   }
-  /** Le tableau en projet n'en est plus un : le document qu'on va dessiner dit ce qu'il devient. */
+  /** L'objet en projet n'en est plus un : le document qu'on va dessiner dit ce qu'il devient. */
   function endGhost() {
     if (!ghost) return;
     ghost = null;
     document.body.classList.remove("ghosting");
     paper.querySelector("table.d-ghost")?.classList.remove("d-ghost");
   }
-  /** Renonce au tableau en projet : la page et le curseur reviennent à ce qu'ils étaient. */
+  /** Renonce à l'objet en projet : la page et le curseur reviennent à ce qu'ils étaient. */
   function dropGhost() {
     if (!ghost) return;
     const { base, sel } = ghost;
@@ -4065,7 +4120,7 @@
    *  déchargement de la page. */
   function flushOnExit() {
     clearTimeout(idleTimer);
-    if (!model || !pend.length) return;
+    if (!model) return;
     const ops       = [];
     pend.forEach((x, k) => {
       if (x.flying || x.gone) return;
@@ -4073,19 +4128,24 @@
       const op = opOf(x, k ? stages[k - 1] : confirmed );
       if (op) ops.push(op);
     });
+    // L'équation qu'on écrivait part avec, si Word sait l'écrire.
+    const eq = Equation.now(), at = eq && eq.latex && !eq.same && !eq.bad ? (eqAt ? eqSpot() : ghost?.sel) : null;
+    if (at) ops.push(eqOp(real(), at, eq , eqAt));
     if (!ops.length) return;
     const op = ops.length === 1 ? ops[0] : { op: "batch", ops };
     // Une retouche est encore en vol : sa révision n'est pas connue ici, on
     // laisse alors le serveur appliquer à la suite sans contrôle.
-    const body = JSON.stringify({ path: PATH, revision: inflight ? undefined : confirmed .revision, author, tracked, op });
+    const body = JSON.stringify({ path: PATH, revision: inflight ? undefined : (pend.length ? confirmed  : real()).revision, author, tracked, op });
     try {
       void fetch("/docx/op", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: body.length < 60000 }).catch(() => undefined);
     } catch { /* page déjà déchargée */ }
   }
 
   /** Un geste attend-il sa réponse ? `again` se fera alors à son tour. Tout
-   *  ce qui part de la sélection le demande d'abord : la réponse la change. */
-  const waits = (again            ) => structBusy && backlog.push(again) > 0;
+   *  ce qui part de la sélection le demande d'abord : la réponse la change.
+   *  Une équation qu'on écrivait se termine avant ; si elle ne peut pas, elle
+   *  garde la page, et le geste n'a pas lieu. */
+  const waits = (again            ) => !Equation.finish("away") || (structBusy && backlog.push(again) > 0);
   /** Un geste que la page ne sait pas montrer d'avance (collage, plusieurs
    *  paragraphes, revue…) : les gestes en attente partent d'abord, et les
    *  suivants attendent son résultat (les positions en dépendent). */
@@ -4421,6 +4481,13 @@
   paper.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
     ahead = e.key === "Delete";
+    // Insérer une équation : ⌃= sur le Mac, Alt+= ailleurs, comme dans Word.
+    if (e.key === "=" && !e.metaKey && !e.shiftKey && (MAC ? e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey) && !locked()) {
+      e.preventDefault();
+      e.stopPropagation();
+      insertEquation();
+      return;
+    }
     if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && !locked()) {
       const eq = selectedEq();
       if (eq) { e.preventDefault(); openEq(eq); return; }
@@ -4819,7 +4886,7 @@
   /** Ce que la barre lève pour un menu ouvert : son bouton, ou le couple qu'il forme avec l'action. */
   const anchor = (trigger             )              => trigger.closest             (".duo") || trigger;
   function closeMenu(refocus = false) {
-    if (!ghost?.sent) dropGhost();
+    if (ghost?.loose) dropGhost();
     const m = openMenu, trigger = openTrigger, back = menuBack;
     openMenu = null;
     openTrigger = null;
@@ -5076,8 +5143,9 @@
   const [row1, row2] = Array.from(fmtbar.children)                 ;
   // La barre ne prend jamais le clavier : la sélection reste dans la page.
   fmtbar.addEventListener("mousedown", (e) => e.preventDefault());
-  /** `go` reçoit le bouton, sous lequel s'ouvre son menu. */
-  const tool = (id        , go                           ) => $(id).addEventListener("click", () => go($(id)));
+  /** `go` reçoit le bouton, sous lequel s'ouvre son menu. Une équation
+   *  ouverte se termine d'abord : le menu parle du curseur de la page. */
+  const tool = (id        , go                           ) => $(id).addEventListener("click", () => { if (Equation.finish("away")) go($(id)); });
   fmtbar.querySelectorAll             ("[data-run]").forEach((b) => b.addEventListener("click", () => toggleRun(b.dataset.run )));
   tool("btnUndo", () => undo(false));
   tool("btnRedo", () => undo(true));
@@ -5436,7 +5504,7 @@
     awake: (el) => awake(el),
     above: (el) => !!el.closest("#cards,#figui"),
     quiet: (sel) => { tabbed = spanKey(sel); },
-    free: () => !locked() && !openMenu && !ghost && !stretch,
+    free: () => !locked() && !openMenu && !ghost && !stretch && !Equation.busy,
     node: (idx) => paraNode(idx),
     copy: copyOf,
     pt: () => ptPx,
@@ -5577,10 +5645,13 @@
     Carry.put();
     if (!locked()) status("Seules les images se déposent dans la page : PNG, JPEG, GIF, WebP, SVG ou TIFF.", true);
   });
+  const sizeTable = (size           ) => showGhost((m, sel) => withTable(m, sel.b, size), true);
   /** Pose un tableau de cette taille ; le curseur va dans sa première case. */
   function insertTable(size           ) {
-    showGhost(size);
-    if (ghost) ghost.sent = true;
+    // L'objet d'avant n'est pas encore écrit : il finit d'abord.
+    if (ghost && !ghost.loose && waits(() => insertTable(size))) { closeMenu(); return; }
+    sizeTable(size);
+    if (ghost) ghost.loose = false;
     closeMenu();
     paper.focus({ preventScroll: true });
     keepGhost();
@@ -5596,15 +5667,17 @@
   /** Le menu « Insérer ». */
   function insertItems()         {
     const off = locked() || !readSel(), p = currentPara(), note = !!p?.story, cell = !!p?.cell;
+    if (!off) void loadKatex();
     return [
       off || cell ? { label: "Tableau", icon: ic("table", 14), disabled: true, html: `<span>Tableau</span>${cell ? hint("déjà dans un tableau") : ""}` }
         : { label: "Tableau", row: [], grid: "tb-ins", make: (row) => AtelierDocxTableUi.sizeGrid(row, (size) => {
-          if (!openMenu?.contains(row)) return;
-          if (size) showGhost(size); else dropGhost();
+          if (!openMenu?.contains(row) || (ghost && !ghost.loose)) return;
+          if (size) sizeTable(size); else dropGhost();
         }, insertTable) },
       { label: "", sep: true },
       { label: "Image…", icon: ic("image", 14), disabled: off, run: insertPictures },
       { label: "Figure du projet…", icon: ic("images", 14), disabled: off, run: insertFigure },
+      { label: "Équation", icon: ic("sigma", 14), key: EQ_KEY, disabled: off, run: insertEquation },
       { label: "", sep: true },
       { label: "Lien…", icon: ic("link", 14), key: "⌘K", disabled: off, run: askLink },
       { label: "Note de bas de page", icon: ic("footnote", 14), disabled: off || note, run: insertNote },
@@ -5741,6 +5814,7 @@
     if (dv.textContent !== label) dv.textContent = label;
   }
   function setView(next      ) {
+    if (!Equation.finish("away")) return;
     holdPlace();
     dressView(next);
     // L'original ne s'écrit pas : la page y perd le clavier. Elle le retrouve
@@ -8147,178 +8221,186 @@
     placeCaret();
   }, true);
 
-  // ------------------------------------------------- équation en LaTeX
-  // Un clic sur une équation (ou Entrée quand elle est sélectionnée) ouvre sa
-  // source LaTeX : aperçu KaTeX pendant la frappe, Remplacer (⌘↵) écrit la
-  // nouvelle équation Word native, en suivi si le Suivi est allumé.
+  // ------------------------------------------------- équations
+  // Une équation s'écrit dans la page, à sa place (docx_equation.ts) : on
+  // l'ouvre d'un clic, ou d'Entrée quand elle est choisie, et on en ajoute une
+  // au curseur. Le document ne change qu'à la fin, d'un seul geste : l'équation
+  // finie se montre aussitôt, comme un tableau qu'on insère.
+  const EQ_KEY = MAC ? "⌃=" : "⌥=";
   const eqChip = (t                    )                     => {
     const el = t instanceof Element ? t.closest(".chip.eq")                       : null;
     return el && paper.contains(el) && !el.classList.contains("del") && !el.dataset.del ? el : null;
   };
-  const eqPop = document.createElement("div");
-  eqPop.className = "pop eqpop";
-  eqPop.id = "eqpop";
-  eqPop.setAttribute("role", "dialog");
-  eqPop.setAttribute("aria-labelledby", "eqH");
-  // Variante B « Ligne » (Thierry, 2026-11-16) : l'aperçu en haut, « en
-  // suivi » en gris à sa droite, un champ d'une ligne et une coche. Pas de
-  // bouton Annuler : Échap ou un clic à côté ; les touches en gris dessous.
-  eqPop.innerHTML = `<span class="eq-vh" id="eqH"></span>
-    <div class="eq-top"><div class="eq-prev" id="eqPrev" aria-hidden="true"></div><span class="eq-tag" id="eqTag">en suivi</span></div>
-    <div class="eq-row"><textarea class="eq-src" id="eqSrc" rows="1" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Source LaTeX" aria-describedby="eqErr"></textarea><button type="button" class="eq-ok" id="eqOk" title="Remplacer (⌘↵)" aria-label="Remplacer">${ic("check", 14)}</button></div>
-    <div class="eq-err" id="eqErr" role="alert"></div>
-    <div class="eq-hint" aria-hidden="true">⌘↵ remplace · Échap annule</div>`;
-  document.body.appendChild(eqPop);
-  const eqSrc = eqPop.querySelector("#eqSrc")                       ;
-  const eqPrev = eqPop.querySelector("#eqPrev")               ;
-  const eqErr = eqPop.querySelector("#eqErr")               ;
-  const eqOk = eqPop.querySelector("#eqOk")                     ;
+  /** Les équations d'un paragraphe, sans celles qui sont barrées. */
+  const eqsIn = (idx        ) => Array.from(paraNode(idx)?.querySelectorAll             (":scope > .chip.eq") || []).filter((el) => eqChip(el));
+  /** L'équation du document qu'on a ouverte : sa place, dans les paragraphes d'alors. */
 
-  let eqAt                  = null;
-  let eqFrame = 0;
-  /** L'équation `index` du paragraphe `idx` dans la page (après un redessin). */
-  const eqEl = (t          ) => (Array.from(paraNode(t.idx)?.querySelectorAll(":scope > .chip.eq") || [])                 ).filter((e) => !e.classList.contains("del"))[t.index] || null;
-  function previewEq() {
-    eqFrame = 0;
-    const tex = eqSrc.value;
-    eqPrev.classList.remove("bad");
-    if (!katexLib) { eqPrev.textContent = ""; return; }
-    try {
-      // renderToString puis échange : katex.render vide la cible AVANT de
-      // lever, l'aperçu disparaissait à la première accolade ouverte.
-      eqPrev.innerHTML = katexLib.renderToString(decimalComma(tex) || "\\;", { displayMode: true, throwOnError: true, output: "html", strict: "ignore" });
-    } catch {
-      // Frappe en cours : le dernier aperçu valide reste, estompé.
-      eqPrev.classList.add("bad");
+  let eqAt              = null;
+  /** Rouverte une fois après un refus de la base ; au second, on la rend à coller. */
+  let eqBack                  = null;
+  /** Où est en ce moment l'équation qu'on écrit. */
+  function eqSpot()             {
+    if (!eqAt) return ghost && { a: ghost.at, b: { idx: ghost.at.idx, off: ghost.at.off + 1 } };
+    const now = model .paragraphs;
+    if (eqAt.was !== now) { eqAt.sel = selFrom(eqAt.was, now, eqAt.sel); eqAt.was = now; }
+    return eqAt.sel;
+  }
+  /** Son dessin ; rien si elle a disparu, ou si l'agent l'a changée. */
+  function eqNode()                     {
+    const at = eqSpot()?.a, el = at && eqsIn(at.idx).find((x) => Number(x.dataset.off) === at.off);
+    return el && (!eqAt || el.dataset.latex === eqAt.latex) ? el : null;
+  }
+  const giveBack = (eq             , why        ) => rescue([eq.latex || eq.math.source()], why);
+  const Equation = AtelierDocxEquation.mount({
+    Maths: AtelierDocxMath, mac: MAC, scroller,
+    chip: eqNode,
+    draw: drawOpen,
+    html: (latex, display) => (katexLib ? katexLib.renderToString(latex, { displayMode: display, throwOnError: false, output: "html", strict: "ignore" }) : esc(latex)),
+    resized: () => { const at = eqSpot(); if (at) scheduleLines(at.a.idx); },
+    menu: (at, items, width) => showMenu(at, items, false, width),
+    opened: () => openMenu,
+    shut: () => closeMenu(),
+    icon: (name, size) => ic(name, size),
+    follow: followCaret,
+    done: endEq,
+    lost(eq) {
+      eqAt = null;
+      dropGhost();
+      giveBack(eq, "L'équation n'est plus dans le document.");
+    },
+  });
+  /** Rang, parmi les équations non barrées du paragraphe, de celle qui commence en `off`. */
+  function eqRank(p      , off        )         {
+    let at = 0, k = 0;
+    for (const g of p.segments) {
+      if (at < off && g.latex !== undefined && !removedSeg(g)) k++;
+      at += segLen(g);
     }
+    return k;
   }
-  function placeEq() {
-    if (!eqAt) return;
-    const el = eqEl(eqAt);
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const w = Math.min(380, innerWidth - 32);
-    eqPop.style.width = `${w}px`;
-    eqPop.style.left = `${Math.round(Math.max(16, Math.min(innerWidth - w - 16, r.left + r.width / 2 - w / 2)))}px`;
-    const h = eqPop.offsetHeight;
-    const below = r.bottom + 8;
-    eqPop.style.top = `${Math.round(below + h > innerHeight - 8 && r.top - 8 - h > 8 ? r.top - 8 - h : Math.min(below, innerHeight - h - 8))}px`;
+  /** La retouche qui écrit cette équation dans `m` : à la place de `from`, sinon à celle de `sel`. */
+  function eqOp(m       , sel     , eq                                     , from             )     {
+    const { a, b } = sel, paragraph = refFor(m, a.idx);
+    if (from) return { op: "replace_math", paragraph, index: eqRank(m.paragraphs[a.idx], a.off), latex: eq.latex, ...(eq.display === from.display ? {} : { display: eq.display }) };
+    return { op: "insert_math", paragraph, at: a.off, latex: eq.latex, display: eq.display, ...(collapsed(sel) ? {} : { over: { to: refFor(m, b.idx), end: b.off } }) };
   }
-  function openEq(el             ) {
-    if (!model || locked()) return;
-    const p = el.closest(".d-p")                      ;
-    if (!p || p.dataset.idx === undefined) return;
-    const idx = Number(p.dataset.idx);
-    const mine = (Array.from(p.querySelectorAll(":scope > .chip.eq"))                 ).filter((e) => !e.classList.contains("del"));
-    const index = mine.indexOf(el);
-    if (index < 0) return;
-    // Numéro dans le document : comme le compte Word, à la lecture.
-    const all = (Array.from(paper.querySelectorAll(".chip.eq"))                 ).filter((e) => !e.classList.contains("del"));
-    const n = all.indexOf(el) + 1;
-    for (const o of Array.from(paper.querySelectorAll(".chip.eq.on"))) o.classList.remove("on");
-    el.classList.add("on");
+  /** Le reste de la page se tait pendant qu'on écrit une équation. */
+  function hush() {
     hideBubble();
-    eqAt = { idx, index, latex: el.dataset.latex || "", display: el.classList.contains("disp"), off: Number(el.dataset.off), len: Number(el.dataset.len) };
-    ($("eqH")               ).textContent = `Équation ${nf(n)}`;
-    ($("eqTag")               ).hidden = !tracked;
-    eqSrc.value = eqAt.latex;
-    eqErr.textContent = "";
-    eqOk.disabled = false;
-    previewEq();
-    if (!katexLib) void loadKatex().then(() => { if (eqAt) previewEq(); });
-    eqPop.classList.add("show");
-    autoSize();
-    placeEq();
-    eqSrc.focus();
-    eqSrc.setSelectionRange(eqSrc.value.length, eqSrc.value.length);
+    closeMenu();
+    hideSelbar();
+    figClear();
   }
-  function autoSize() {
-    eqSrc.style.height = "auto";
-    eqSrc.style.height = `${Math.min(eqSrc.scrollHeight, 160)}px`;
+  function openEq(el             , click                           ) {
+    const idx = Number((el.closest(".d-p")               ).dataset.idx), off = Number(el.dataset.off);
+    editEq({ was: model .paragraphs, sel: { a: { idx, off }, b: { idx, off: off + Number(el.dataset.len) } }, latex: el.dataset.latex , display: el.classList.contains("disp") }, click);
   }
-  /** Ferme la fenêtre ; `back` remet le curseur juste après l'équation. */
-  function closeEq(back         ) {
-    const t = eqAt;
-    if (!t) return;
+  /** Ouvre une équation du document, le curseur où l'on a cliqué. */
+  function editEq(at      , click                           , math           ) {
+    if (waits(() => editEq(at, click, math)) || locked()) return;
+    eqAt = at;
+    if (eqNode()) { hush(); Equation.open({ latex: at.latex, display: at.display, at: click, math }); }
+    if (!Equation.busy) eqAt = null;
+  }
+  /** Ouvre une équation neuve à la place de `sel`, relevée dans les paragraphes `was`. */
+  function newEq(sel     , eq                                                                     , was = model .paragraphs) {
+    if (waits(() => newEq(sel, eq, was))) return;
+    hush();
+    showGhost((m, s) => withEquation(m, s, eq.latex, eq.display), false, selFrom(was, model .paragraphs, sel));
+    if (!ghost) return;
+    Equation.open({ ...eq, fresh: true });
+    if (!Equation.busy) dropGhost();
+  }
+  /** Le passage choisi, sans les blancs du bord, quand il peut devenir une
+   *  équation : court, dans un seul paragraphe, fait de texte et d'équations. */
+  function mathIn({ a, b }     )                                    {
+    if (a.idx !== b.idx || b.off - a.off > 120) return null;
+    const chars = Array.from(virtualText(a.idx));
+    let s = a.off, e = b.off;
+    while (s < e && /\s/.test(chars[s])) s++;
+    while (s < e && /\s/.test(chars[e - 1])) e--;
+    const mid = cutSegs(cutSegs(model .paragraphs[a.idx].segments, s)[1], e - s)[0].filter(segLen);
+    if (!mid.length || !mid.every((g) => g.latex !== undefined || (g.kind === "text" && !/[\t\v]/.test(g.text)))) return null;
+    return { sel: { a: { idx: a.idx, off: s }, b: { idx: a.idx, off: e } }, text: mid.map((g) => g.latex ?? (g.sup ? `^{${g.text}}` : g.sub ? `_{${g.text}}` : g.text)).join("") };
+  }
+  /** « Équation » : une case à remplir au curseur, ou le passage choisi, qui en devient une. */
+  function insertEquation() {
+    if (waits(insertEquation)) return;
+    const sel = pageSel() && writeSel();
+    if (!sel) return;
+    const passage = mathIn(wholeSel(sel)), at = passage?.sel || { a: sel.b, b: sel.b }, p = model .paragraphs[at.a.idx];
+    // Seule dans un paragraphe du corps, elle se centre ; dans une cellule, une note ou une liste, elle reste dans la ligne.
+    newEq(at, { latex: "", display: !p.cell && !p.story && !p.num && cp(p.text) === at.b.off - at.a.off, text: passage?.text });
+  }
+  /** L'équation est finie : la page la montre, le clavier revient au texte, et la base l'écrit. */
+  function endEq(eq             , way             ) {
+    const from = eqAt, spot = eqSpot(), was = model .paragraphs, on = document.activeElement                      ;
     eqAt = null;
-    eqPop.classList.remove("show");
-    for (const o of Array.from(paper.querySelectorAll(".chip.eq.on"))) o.classList.remove("on");
-    if (back) {
+    if (!spot) { giveBack(eq, "L'équation n'est plus dans le document."); return; }
+    // Un clic dans la page a déjà posé le curseur ; un autre champ garde le clavier.
+    const clicked = way === "away" && on === paper ? readSel() : null, elsewhere = way === "away" && !!on?.matches("input,textarea") && !on.closest("#eqcard,.eq-field");
+    const write = !!eq.latex && !eq.bad && !eq.same, sel = from ? spot : ghost .sel, rest = cp(real().paragraphs[sel.b.idx].text) > sel.b.off;
+    if (write) showGhost((m, s) => withEquation(m, s, eq.latex, eq.display), false, sel);
+    else if (from) repaint(spot.a.idx);
+    else dropGhost();
+    if (clicked) {
+      const to = selFrom(was, model .paragraphs, clicked);
+      setCaret(to.a, collapsed(to) ? undefined : to.b);
+    } else if (!elsewhere) {
+      const first = write ? ghost .at : sel.a, last = write ? { idx: first.idx, off: first.off + 1 } : sel.b;
       paper.focus({ preventScroll: true });
-      setCaret({ idx: t.idx, off: t.off + t.len });
+      if (write || from) setCaret(way === "before" || way === "up" ? first : last); else setCaret(first, collapsed(sel) ? undefined : last);
+      if (way === "up" || way === "down") getSelection() .modify("move", way === "up" ? "backward" : "forward", "line");
+      followCaret();
     }
-  }
-  function submitEq() {
-    const t = eqAt;
-    if (!t || !model || eqOk.disabled) return;
-    const latex = eqSrc.value.trim();
-    if (!latex) { eqErr.textContent = "Équation vide : Annuler pour la garder."; return; }
-    if (latex === t.latex.trim()) { closeEq(true); return; }
-    eqOk.disabled = true;
-    eqErr.textContent = "";
-    structural(() => enqueue(async () => {
-      saving(1);
-      try {
-        const r = await api("/docx/op", { path: PATH, revision: model .revision, author, tracked, op: { op: "replace_math", paragraph: ref(t.idx), index: t.index, latex } });
-        if (eqAt === t) closeEq(false);
-        applyModel(normalize(r.model), null);
-        // Curseur après la nouvelle équation (la dernière de ce rang).
-        const p = model .paragraphs[t.idx];
-        let off = 0, after = t.off + t.len;
-        let k = -1;
-        for (const g of p ? p.segments : []) {
-          const removed = g.rev === "del" || g.rev === "moveFrom";
-          if (g.latex !== undefined && !removed && ++k === t.index) { after = off + cp(g.text); break; }
-          off += removed ? 0 : cp(g.text);
-        }
-        paper.focus({ preventScroll: true });
-        setCaret({ idx: t.idx, off: after });
-      } catch (e     ) {
-        if (e.status === 409) {
-          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message suffit */ }
-          if (eqAt === t) eqErr.textContent = "Le document a changé entre-temps : vérifie l'équation, puis Remplacer.";
-        } else if (eqAt === t) {
-          eqErr.textContent = sentence(e.message || String(e));
-        } else status(e.message || String(e), true);
-        if (eqAt === t) { eqOk.disabled = false; eqSrc.focus(); }
-      } finally {
-        saving(-1);
-      }
-    })                 );
-  }
-  eqSrc.addEventListener("input", () => {
-    eqErr.textContent = "";
-    autoSize();
-    if (!eqFrame) eqFrame = requestAnimationFrame(previewEq);
-  });
-  eqPop.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeEq(true); return; }
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitEq(); return; }
-    if (e.key === "Tab") {
-      // Le focus reste dans la fenêtre : champ et coche.
-      const f = [eqSrc, eqOk].filter((x) => !(x                     ).disabled)                 ;
-      const k = f.indexOf(document.activeElement               );
-      e.preventDefault();
-      f[(k + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
+    if (eq.bad) giveBack(eq, `Word n'a pas la commande \\${eq.bad}.`);
+    if (from && !eq.latex) {
+      // Vidée : elle s'efface, comme n'importe quel passage.
+      const gone = () => eraseSel(selFrom(was, model .paragraphs, spot));
+      if (!waits(gone)) gone();
     }
-  });
-  eqOk.addEventListener("click", submitEq);
+    if (!write) return;
+    const trace = tracked, now = readSel(), still = /^(done|after|before)$/.test(way) && now ? spanKey(now) : "";
+    structural(async () => {
+      const at = ghost?.sel;
+      const ok = at && await sendOp(eqOp(real(), at, eq, from), (next, r) => {
+        if (ghost) ghost.done = true;
+        const s = readSel();
+        return s && (spanKey(s) === still ? eqCaret(next, r, eq.display && rest, way) : selFrom(model .paragraphs, next.paragraphs, s));
+      }, trace);
+      if (ok) { eqBack = null; return; }
+      const to = ghost?.sel;
+      dropGhost();
+      // La base a refusé : l'équation se rouvre telle qu'on l'écrivait, sauf si l'on est passé à autre chose.
+      if (to && eqBack !== eq.math && !backlog.length) {
+        eqBack = eq.math;
+        if (from) editEq({ ...from, was: model .paragraphs, sel: to }, undefined, eq.math);
+        else newEq(to, { latex: eq.latex, display: eq.display, math: eq.math });
+      } else giveBack(eq, "L'équation n'a pas pu s'écrire dans le document.");
+    });
+  }
+  /** Où va le curseur une fois l'équation écrite : contre elle, ou au début de
+   *  la ligne qui la suit quand elle a coupé un texte (`split`). */
+  function eqCaret(m       , r                                      , split         , way             )             {
+    const idx = idxOfRef(m, r.paragraph), p = m.paragraphs[idx];
+    if (!p) return null;
+    let off = 0, len = 0, k = 0;
+    for (const g of p.segments) {
+      if (g.latex !== undefined && !removedSeg(g) && k++ === r.index) { len = segLen(g); break; }
+      off += segLen(g);
+    }
+    const to = way === "before" ? { idx, off } : split && off + len === cp(p.text) && together(p, m.paragraphs[idx + 1]) ? { idx: idx + 1, off: 0 } : { idx, off: off + len };
+    return { a: to, b: to };
+  }
   paper.addEventListener("click", (e) => {
-    const el = eqChip(e.target);
-    if (el) { e.preventDefault(); openEq(el); }
+    const el = e.shiftKey ? null : eqChip(e.target);
+    if (el && !el.classList.contains("open")) { e.preventDefault(); openEq(el, { x: e.clientX, y: e.clientY }); }
   });
-  document.addEventListener("mousedown", (e) => {
-    if (eqAt && !(e.target               ).closest("#eqpop") && !eqChip(e.target)) closeEq(false);
-  });
-  scroller.addEventListener("scroll", () => { if (eqAt) placeEq(); }, { passive: true });
-  window.addEventListener("resize", () => { if (eqAt) placeEq(); });
   /** Équation exactement sélectionnée (Maj+flèche) : Entrée l'ouvre. */
   function selectedEq()                     {
     const sel = readSel();
     if (!sel || collapsed(sel) || sel.a.idx !== sel.b.idx) return null;
-    const p = paraNode(sel.a.idx);
-    const el = p ? (Array.from(p.querySelectorAll(":scope > .chip.eq"))                 ).find((x) => !x.classList.contains("del") && Number(x.dataset.off) === sel.a.off && Number(x.dataset.off) + Number(x.dataset.len) === sel.b.off) : null;
-    return el || null;
+    return eqsIn(sel.a.idx).find((x) => Number(x.dataset.off) === sel.a.off && Number(x.dataset.off) + Number(x.dataset.len) === sel.b.off) || null;
   }
 
   // ------------------------------------------------- citations Zotero
@@ -9554,14 +9636,14 @@
     if (linesFrame || stretch) { chase = true; return; }
     chase = false;
     undoReveal();
-    const c = caretNow();
-    if (!c) return;
+    const r = Equation.busy ? Equation.at() : caretNow()?.r;
+    if (!r) return;
     const host = scroller.getBoundingClientRect();
     const slip = (from        , to        , size        , edge        ) => (from < edge ? from - edge : to > size - edge ? to - size + edge : 0);
-    let dy = slip(c.r.top - host.top, c.r.bottom - host.top, scroller.clientHeight, EDGE);
+    let dy = slip(r.top - host.top, r.bottom - host.top, scroller.clientHeight, EDGE);
     // Loin de la vue : la ligne revient au tiers, avec ce qui l'entoure.
-    if (Math.abs(dy) > scroller.clientHeight) dy = c.r.top - host.top - scroller.clientHeight / 3;
-    const dx = slip(c.r.left - host.left, c.r.right - host.left, scroller.clientWidth, EDGE);
+    if (Math.abs(dy) > scroller.clientHeight) dy = r.top - host.top - scroller.clientHeight / 3;
+    const dx = slip(r.left - host.left, r.right - host.left, scroller.clientWidth, EDGE);
     if (Math.abs(dy) >= 1) nudge(dy);
     if (Math.abs(dx) >= 1) { scroller.scrollLeft += dx; if (still) still.x = scroller.scrollLeft; }
   }
@@ -9712,7 +9794,7 @@
   cardsEl.addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "a") draftSelSync(); });
   cardsEl.addEventListener("focusout", () => requestAnimationFrame(() => { if (!bubbleSelAt() && !bubbar.matches(":hover")) bubbar.classList.remove("show"); }));
   document.addEventListener("selectionchange", () => {
-    if (ghost && !ghost.sent) return;
+    if (ghost?.loose) return;
     // Le curseur change de morceau : ses voisins se réveillent avant que les flèches y mènent.
     const on = chunkOf(getSelection()?.focusNode);
     if (on !== caretIn) { caretIn = on; if (on) wakeNear(); }
@@ -10353,6 +10435,8 @@
   /** Attend que tout ce qui est écrit soit enregistré : une version prend la
    *  place d'un document au repos, et une copie comprend ce qu'on vient de taper. */
   async function quiet(end = performance.now() + 4000)                {
+    // Une équation mal écrite n'arrête pas : elle va dans le presse-papiers.
+    if (!Equation.finish("away")) Equation.finish("away");
     await ship();
     if (!pend.length && !inflight && !structBusy) return;
     if (performance.now() > end) throw new Error("des retouches ne sont pas encore enregistrées, réessaie dans un instant");

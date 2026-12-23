@@ -381,9 +381,9 @@ body.d-follow #paper [data-link]{cursor:pointer}
 .chip.obj{font:400 12px/1.5 var(--ui-font);color:var(--text-muted)}
 .chip.note{font-size:10px;vertical-align:super;padding:0 2px}
 /* Équations (KaTeX) : police, taille et encre de la page ; les symboles
-   seuls gardent les fontes de KaTeX. Un clic ouvre leur LaTeX. */
+   seuls gardent les fontes de KaTeX. Un clic ouvre l'équation sur place. */
 .chip.eq{padding:0;border-radius:6px;background:none;color:inherit;cursor:pointer;transition:background-color 120ms ease-out}
-.chip.eq:hover,.chip.eq.on{background:color-mix(in srgb,currentColor 7%,transparent)}
+.chip.eq:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
 .chip.eq.disp{display:block;text-align:center;white-space:normal}
 .chip.eq .katex{font-family:inherit;font-size:1.05em;line-height:1.2;color:inherit}
 .chip.eq .katex .mathnormal{font-family:inherit;font-style:italic}
@@ -391,10 +391,24 @@ body.d-follow #paper [data-link]{cursor:pointer}
 /* Des lettres qui se suivent sont des variables : ni ligature, ni crénage. */
 .chip.eq .katex :is(.mathnormal,.mathrm){font-kerning:none;font-variant-ligatures:none}
 .chip.eq .katex-display{margin:0}
+/* L'équation qu'on écrit (docx_equation.ts) : le cadre, la sélection, les cases vides et le curseur se posent dessous ou dessus sans rien déplacer. */
+.chip.eq.open{position:relative;isolation:isolate;background:none;cursor:text;user-select:none;-webkit-user-select:none}
+.chip.eq.open .rule{border-color:transparent}
+.eq-ink{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none}
+.eq-ink>i{position:absolute;z-index:-1;box-sizing:border-box}
+.eq-frame{border:1px solid color-mix(in srgb,var(--doc-sel) 80%,transparent);border-radius:6px;background:color-mix(in srgb,var(--doc-sel) 6%,transparent)}
+.eq-pick{background:color-mix(in srgb,var(--doc-sel) 34%,transparent)}
+.eq-hole{border:1px dashed color-mix(in srgb,var(--text-primary) 45%,transparent);border-radius:2px}
+.eq-hole.here{border-color:var(--doc-sel);background:color-mix(in srgb,var(--doc-sel) 24%,transparent)}
+.eq-ink>.eq-caret{z-index:1;background:var(--text-primary);animation:caret-blink 1s steps(1) infinite}
+.eq-field{position:fixed;width:1px;margin:0;padding:0;border:0;outline:0;resize:none;overflow:hidden;white-space:pre;opacity:0;pointer-events:none;background:var(--paper-bg);color:var(--text-primary);font:italic 400 15px/1.2 'Times New Roman','Tinos',Georgia,serif}
+body.blanche .eq-field{color:var(--doc-ink)}
+/* Un accent à composer se voit en attendant sa lettre. */
+.eq-field.live{opacity:1}
 .chip.eq.raw{font:400 .8em/1.5 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);color:var(--text-muted)}
 /* Ajout et suppression en suivi : le soulignement et le trait ne
    traversent pas les boîtes de KaTeX, on les dessine sur la puce. */
-.chip.eq.ins{box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
+.chip.eq.ins:not(.open){box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
 .chip.eq.del{position:relative;cursor:default}
 .chip.eq.del::after{content:'';position:absolute;left:0;right:0;top:50%;height:1px;background:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
 body.v-final .chip.eq.ins{box-shadow:none}
@@ -451,7 +465,7 @@ body.v-final .fmt,body.v-original .fmt{text-decoration:none}
 /* Lecture : le texte nu ; seul le passage du commentaire ouvert reste marqué. */
 body.v-final .cmt:not(.on){background:none;box-shadow:none}
 body.v-final .d-p.changed:not(.d-num)::before,body.v-original .d-p.changed:not(.d-num)::before,body.v-revue:not(.no-lane) .d-p.changed:not(.d-num)::before,body.v-final .d-p[class*="mark-"]::after,body.v-original .d-p[class*="mark-"]::after{display:none}
-.ins.pending{color:var(--rev-color)}
+.ins.pending:not(.chip){color:var(--rev-color)}
 
 
 /* ---- marge de revue ---- */
@@ -721,29 +735,30 @@ body.blanche .mi-row.tb-b{--auto:var(--doc-ink)}
 .p-count td{text-align:right;font-variant-numeric:tabular-nums}
 .p-count .n td{color:var(--text-primary)}
 .pop input{width:100%;height:28px;margin-top:4px;padding:0 8px;border:0;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary);font:400 12px var(--ui-font)}
-/* Équation en LaTeX : titre, source, aperçu, deux boutons. */
-/* Équation (variante B « Ligne », 2026-11-16) : aperçu, champ d'une ligne et coche */
-.pop.eqpop{display:flex;flex-direction:column;width:380px;padding:8px;font:400 12px/1.5 var(--ui-font);color:var(--text-primary)}
-.eq-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.eq-top{display:flex;align-items:center;gap:8px;padding:4px 4px 8px 8px}
-.eq-prev{flex:1;min-width:0;min-height:24px;overflow-x:auto;overflow-y:hidden;text-align:center;font:400 15px/1.5 'Times New Roman','Tinos',Georgia,serif;color:var(--text-primary);transition:opacity 120ms ease-out}
-.eq-prev.bad{opacity:.4}
-.eq-prev .katex{font-family:inherit;font-size:1.05em}
-.eq-prev .katex .mathnormal{font-family:inherit;font-style:italic}
-.eq-prev .katex .mathrm{font-family:inherit}
-.eq-prev .katex-display{margin:0}
-.eq-tag{flex:none;font-size:11px;color:var(--text-muted);white-space:nowrap}
-.eq-tag[hidden]{display:none}
-.eq-row{display:flex;align-items:flex-start;gap:4px}
-.eq-src{display:block;flex:1;min-width:0;min-height:28px;padding:4px 8px;border:0;border-radius:6px;outline:0;resize:none;background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary);font:400 12px/1.6 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);overflow-wrap:anywhere}
-.pop.eqpop textarea.eq-src:focus-visible{outline:0;box-shadow:none}
-.eq-ok{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--text-secondary);cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
-.eq-ok:hover:not(:disabled){background:var(--surface-hover);color:var(--text-primary)}
-.eq-ok:focus-visible{outline:0;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text-primary) 24%,transparent)}
-.eq-ok:disabled{opacity:.45;cursor:default}
-.eq-err{padding:8px 8px 0;font-size:12px;color:var(--status-error)}
-.eq-err:empty{display:none}
-.eq-hint{padding:8px 8px 0;font-size:11px;color:var(--text-disabled,var(--text-muted));font-variant-numeric:tabular-nums}
+/* Équation : ses structures, sa place dans le texte et sa ligne LaTeX, sous celle qu'on écrit dans la page. */
+.pop.eqcard{width:452px;max-width:calc(100vw - 16px);padding:8px;font:400 12px/1.5 var(--ui-font);color:var(--text-primary)}
+.eqcard.far{visibility:hidden;opacity:0;pointer-events:none}
+.eq-l1,.eq-l2,.eq-tools{display:flex;align-items:center}
+.eq-l1{flex-wrap:wrap;gap:8px 4px;margin-bottom:8px}
+.eq-tools{gap:2px}
+.eq-l2{gap:4px}
+.eq-seg{display:inline-flex;margin-left:auto;padding:2px;border-radius:6px;background:var(--bg-ctl)}
+.eq-seg button{height:24px;padding:0 8px;border:0;border-radius:6px;background:transparent;font:400 11px/24px var(--ui-font);color:var(--text-secondary);white-space:nowrap;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+.eq-seg button:hover{color:var(--text-primary)}
+.eq-seg button[aria-checked="true"]{background:var(--bg-pop,var(--surface-overlay));color:var(--text-primary);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.eq-seg button:disabled{color:var(--text-disabled,var(--text-muted));cursor:default}
+.pop .eq-src{flex:1;min-width:0;margin:0;font:400 12px/28px var(--code-font,ui-monospace,'SF Mono',Menlo,monospace)}
+.eq-note{padding:8px 8px 0;font-size:11px;color:var(--text-muted)}
+.eq-note.err{color:var(--status-error)}
+.mi .katex svg{width:100%;height:inherit;color:inherit}
+.mi-row.eq-tiles{display:grid;grid-template-columns:repeat(4,52px);padding:4px 6px}
+.eq-tiles .mi.mi-cell{width:52px;height:48px;overflow:hidden;box-shadow:inset 0 0 0 1px var(--border-default,var(--border));transition:background-color 120ms ease-out}
+.eq-tiles .mi.mi-cell:is(:hover,:focus-visible){box-shadow:none}
+.eq-tiles .katex{font-size:.95em}
+.eq-tiles .katex-display{margin:0}
+.mi-row.eq-signs{display:grid;grid-template-columns:repeat(8,28px);gap:0;padding:0 6px 4px}
+.eq-signs .mi.mi-cell{font-size:13px}
+.eq-signs .katex{font-size:1.08em}
 
 .pop.citepal{display:flex;flex-direction:column;width:420px;padding:0;overflow:hidden;font:400 12px/1.5 var(--ui-font);color:var(--text-secondary)}
 .citepal .cq{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-height:40px;padding:6px 12px;border-bottom:1px solid var(--border-subtle,var(--border))}
