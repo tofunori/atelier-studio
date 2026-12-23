@@ -186,7 +186,7 @@ async function campagneAnnotations(browser: import("@playwright/test").Browser, 
     const bar = page.locator(".sel-toolbar.nb-selection");
     await bar.waitFor({ timeout: 3000 }).catch(() => {});
     const has = async (label: string) => (await bar.locator(`button[aria-label="${label}"]`).count()) > 0;
-    check("bulle du cahier : surligneur, couleurs et note", (await has("Surligner")) && (await has("Choisir la couleur du surlignage")) && (await has("Annoter")) && (await has("Ajouter au chat")));
+    check("bulle du cahier : surligneur, couleurs et note", (await has("Surligner")) && (await has("Choisir la couleur du surlignage")) && (await has("Annoter")) && (await has("Joindre au chat")));
     await bar.locator('button[aria-label="Choisir la couleur du surlignage"]').click();
     await bar.locator('button[aria-label="Surligner en vert"]').click();
     check("surligner : passage peint", await until(async () => (await highlightSizes(page)).green === 1, 5000), JSON.stringify(await highlightSizes(page)));
@@ -445,7 +445,7 @@ async function main() {
     await page.mouse.move(box.x + 200, box.y + 70, { steps: 5 });
     await page.mouse.up();
     await page.waitForTimeout(300);
-    const bubble = page.locator('.sel-toolbar.atelier-selection button[aria-label="Ajouter au chat"]');
+    const bubble = page.locator('.sel-toolbar.atelier-selection button[aria-label="Joindre au chat"]');
     if (await bubble.count()) {
       await bubble.click();
       const sent = await page.evaluate(() => ((window as unknown as { __chat: string[] }).__chat ?? []).at(-1) ?? "");

@@ -262,16 +262,16 @@ test('docx: accepter, refuser, commenter, répondre et annuler depuis la marge',
   await expect(page.locator('#paper .cmt:not(.done)')).toHaveCount(0);
 
   // Annoter depuis la capsule commune d'Atelier : une boîte s'ouvre sous le
-  // passage, ⌘Entrée en fait un commentaire Word signé dans la marge.
+  // passage, Entrée en fait un commentaire Word signé dans la marge.
   await page.locator('.d-p[data-idx="4"]').scrollIntoViewIfNeeded();
   await select(page, 4, "fin d'été");
   await expect(page.locator('#selbar.atelier-selection')).toBeVisible();
   await page.locator('#selbar [aria-label="Annoter"]').click();
   const note = page.locator('.nbox.show textarea');
   await expect(note).toBeFocused();
-  await expect(page.locator('.nbox .nb-src')).toContainText("fin d'été");
+  await expect(note).toHaveAttribute('aria-label', "Ta note sur « fin d'été »");
   await note.fill('Préciser la date.');
-  await note.press('ControlOrMeta+Enter');
+  await note.press('Enter');
   await expect.poll(async () => (await disk(page, project)).comments.some(c => c.quote === "fin d'été" && c.text === 'Préciser la date.' && c.author === 'Thierry')).toBe(true);
   await expect(page.locator('.nbox.show')).toHaveCount(0);
 
@@ -429,7 +429,7 @@ test("docx: taper et commenter pendant que l'agent retouche le même paragraphe,
   await page.locator('#selbar [aria-label="Annoter"]').click();
   const note = page.locator('.nbox.show textarea');
   await note.fill('Préciser la date.');
-  await note.press('ControlOrMeta+Enter');
+  await note.press('Enter');
   await expect.poll(async () => (await disk(page, project)).comments.find(c => c.text === 'Préciser la date.')?.quote).toBe("fin d'été");
 
   // Réouverture : le fichier et le panneau ont tout.
@@ -591,20 +591,24 @@ test("docx: une note sur un passage part dans la boîte du chat, le passage gard
     w.AtelierStudioCore = {...(w.AtelierStudioCore || {}), requestChatAttachment: (o: {payload: Record<string, unknown>}) => { w.__sent!.push(o.payload); return Promise.resolve(); }};
   });
   const before = (await disk(page, project)).comments.length;
-  // Ajouter au chat ouvre la même boîte ; Entrée envoie au chat.
+  // Une ligne, deux icônes ; ⌘Entrée joint le passage et sa note au chat.
   await select(page, 2, 'compromis');
-  await page.locator('#selbar [aria-label="Ajouter au chat"]').click();
+  await page.locator('#selbar [aria-label="Annoter"]').click();
   const note = page.locator('.nbox.show textarea');
   await expect(note).toBeFocused();
+  await expect(page.locator('.nbox.show button:visible')).toHaveCount(2);
+  expect((await page.locator('.nbox.show').boundingBox())!.height).toBeLessThanOrEqual(40);
   await note.fill('Trop vague, lequel ?');
-  await note.press('Enter');
+  await note.press('ControlOrMeta+Enter');
   await expect(page.locator('.nbox.show')).toHaveCount(0);
-  // Une deuxième, sans note.
+  // Une deuxième, sans note : « ⋯ », Joindre au chat, sans passer par la boîte.
   await select(page, 4, "fin d'été");
-  await page.locator('#selbar [aria-label="Annoter"]').click();
-  await page.locator('.nbox.show [data-act="chat"]').click();
-  const sent = await page.evaluate(() => (window as unknown as {__sent: {text: string; path: string; type: string}[]}).__sent);
+  await page.locator('#selbar [aria-label="Autres actions"]').click();
+  await page.locator('#selbar [role="menuitem"][aria-label="Joindre au chat"]').click();
+  await expect(page.locator('.nbox.show')).toHaveCount(0);
+  const sent = await page.evaluate(() => (window as unknown as {__sent: {text: string; path: string; type: string; direct?: boolean}[]}).__sent);
   expect(sent).toHaveLength(2);
+  expect(sent[0].direct).toBeUndefined();
   expect(sent[0].type).toBe('atelier-add-to-chat');
   expect(sent[0].path).toBe(project.doc);
   expect(sent[0].text).toMatch(/\(p\d+\) : « compromis »\nCommentaire : Trop vague, lequel \?$/);
@@ -622,13 +626,86 @@ test("docx: une note sur un passage part dans la boîte du chat, le passage gard
   await expect(page.locator('#chatnums i')).toHaveCount(1);
   await page.evaluate(() => window.postMessage({type: 'atelier-chat-pending', texts: []}, '*'));
   await expect(page.locator('#chatnums i')).toHaveCount(0);
-  // Échap referme la boîte sans rien envoyer.
+  // Échap sur une boîte vide la referme, sans rien laisser.
   await select(page, 2, 'compromis');
   await page.locator('#selbar [aria-label="Annoter"]').click();
   await page.locator('.nbox.show textarea').press('Escape');
   await expect(page.locator('.nbox.show')).toHaveCount(0);
   expect((await page.evaluate(() => (window as unknown as {__sent: unknown[]}).__sent)).length).toBe(2);
+  expect((await disk(page, project)).comments.length).toBe(before);
   expect(errors).toEqual([]);
+});
+
+// Thierry, 2026-12-23 : « une boîte, deux sorties ». Avant, un clic à côté ou
+// Échap jetait la note.
+test("docx: une note écrite ne se perd pas, ni par Échap, ni par un clic à côté, ni dans une vue qui n'écrit pas", async ({page, project}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await open(page, project);
+  const texts = async () => (await disk(page, project)).comments.map(c => c.text);
+  const annotate = async (idx: number, words: string) => {
+    await select(page, idx, words);
+    await page.locator('#selbar [aria-label="Annoter"]').click();
+    await expect(page.locator('.nbox.show textarea')).toBeFocused();
+  };
+  const note = page.locator('.nbox.show textarea');
+  await annotate(2, 'compromis');
+  await note.fill('Gardée par Échap');
+  await note.press('Escape');
+  await expect(page.locator('.nbox.show')).toHaveCount(0);
+  await expect.poll(texts).toContain('Gardée par Échap');
+  // On est parti ailleurs : sa fiche ne s'ouvre pas d'elle-même.
+  await expect(page.locator('#toast')).toContainText('Note gardée');
+  await expect(page.locator('#cards .it.on')).toHaveCount(0);
+  await annotate(4, "fin d'été");
+  await note.fill('Gardée par le clic');
+  await page.locator('.d-p[data-idx="0"]').click();
+  await expect(page.locator('.nbox.show')).toHaveCount(0);
+  await expect.poll(texts).toContain('Gardée par le clic');
+  // Une réponse à un relecteur ne part pas toute seule : elle attend son passage.
+  const before = (await disk(page, project)).comments.length;
+  const thread = page.locator('#cards .it[data-key="c1"]');
+  await thread.locator('.cc').click();
+  await expect(thread).toHaveClass(/\bon\b/);
+  const pick = () => thread.locator('.cc > .tx').evaluate((el) => {
+    const t = el.firstChild as Text, k = t.data.indexOf('0,6 et pas 0,5');
+    const r = document.createRange();
+    r.setStart(t, k); r.setEnd(t, k + '0,6 et pas 0,5'.length);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+  });
+  await pick();
+  await page.locator('#bubbar [aria-label="Annoter"]').click();
+  await note.fill('Pas encore prête');
+  await note.press('Escape');
+  await expect(page.locator('#toast')).toContainText('Note mise de côté');
+  expect((await disk(page, project)).comments.length).toBe(before);
+  if (!(await thread.evaluate(el => el.classList.contains('on')))) await thread.locator('.cc').click();
+  await pick();
+  await page.locator('#bubbar [aria-label="Annoter"]').click();
+  await expect(note).toHaveValue('Pas encore prête');
+  await note.press('Enter');
+  await expect.poll(texts).toContain('« 0,6 et pas 0,5 » : Pas encore prête');
+  expect(errors).toEqual([]);
+});
+
+test("docx: une note que le disque refuse revient avec son passage", async ({page, project}) => {
+  await open(page, project);
+  let refuse = true;
+  await page.route('**/docx/op', async (route) => refuse && route.request().postData()?.includes('comment_range')
+    ? route.fulfill({status: 500, contentType: 'application/json', body: '{"error":"disque plein"}'}) : route.fallback());
+  await select(page, 2, 'compromis');
+  await page.locator('#selbar [aria-label="Annoter"]').click();
+  const note = page.locator('.nbox.show textarea');
+  await note.fill('À ne pas perdre');
+  await note.press('Enter');
+  await expect(page.locator('#toast.err')).toHaveCount(1);
+  refuse = false;
+  await select(page, 2, 'compromis');
+  await page.locator('#selbar [aria-label="Annoter"]').click();
+  await expect(note).toHaveValue('À ne pas perdre');
+  await note.press('Enter');
+  await expect.poll(async () => (await disk(page, project)).comments.some(c => c.text === 'À ne pas perdre' && c.quote === 'compromis')).toBe(true);
 });
 
 test("docx: le texte d'une bulle s'annote comme la page : au chat avec son repère, ou en réponse qui cite le passage", async ({page, project}) => {
@@ -671,13 +748,12 @@ test("docx: le texte d'une bulle s'annote comme la page : au chat avec son repè
   await expect(page.locator('#selbar')).toBeHidden();
   // Ni surligneur ni soulignement : une bulle n'est pas le texte du document.
   await expect(bar.locator('[aria-label="Surligner"], [data-mark]')).toHaveCount(0);
-  await bar.locator('[aria-label="Ajouter au chat"]').click();
+  await bar.locator('[aria-label="Annoter"]').click();
   const note = page.locator('.nbox.show textarea');
   await expect(note).toBeFocused();
-  await expect(page.locator('.nbox .nb-src')).toContainText('Bulle de Thierry');
-  await expect(page.locator('.nbox .nb-src')).toContainText("« je l'ajoute en annexe »");
+  await expect(note).toHaveAttribute('aria-label', "Ta note sur « je l'ajoute en annexe »");
   await note.fill('Quelle annexe ?');
-  await note.press('Enter');
+  await note.press('ControlOrMeta+Enter');
   await expect(page.locator('.nbox.show')).toHaveCount(0);
   const sent = await page.evaluate(() => (window as unknown as {__sent: {text: string; path: string}[]}).__sent);
   expect(sent).toHaveLength(1);
@@ -688,7 +764,7 @@ test("docx: le texte d'une bulle s'annote comme la page : au chat avec son repè
   await page.evaluate(() => window.postMessage({type: 'atelier-chat-pending', texts: []}, '*'));
   await expect(page.locator('#chatnums i')).toHaveCount(0);
 
-  // Dans la bulle de Christophe : ⌘Entrée répond dans le fil en citant le passage.
+  // Dans la bulle de Christophe : Entrée répond dans le fil en citant le passage.
   const before = (await disk(page, project)).comments.length;
   await thread.locator('.cc > .tx').evaluate((el) => {
     const t = el.firstChild as Text;
@@ -699,9 +775,9 @@ test("docx: le texte d'une bulle s'annote comme la page : au chat avec son repè
     getSelection()!.addRange(r);
   });
   await bar.locator('[aria-label="Annoter"]').click();
-  await expect(page.locator('.nbox .nb-src')).toContainText('Bulle de Christophe');
+  await expect(page.locator('.nbox.show .note-keep')).toHaveAttribute('aria-label', 'Répondre à Christophe');
   await page.locator('.nbox.show textarea').fill('Testé : 0,5 garde trop de pixels mixtes.');
-  await page.locator('.nbox.show textarea').press('ControlOrMeta+Enter');
+  await page.locator('.nbox.show textarea').press('Enter');
   await expect.poll(async () => (await disk(page, project)).comments.some(c => c.parent === 1 && c.author === 'Thierry' && c.text.trim() === '« 0,6 et pas 0,5 » : Testé : 0,5 garde trop de pixels mixtes.')).toBe(true);
   expect((await disk(page, project)).comments.length).toBe(before + 1);
   expect((await page.evaluate(() => (window as unknown as {__sent: unknown[]}).__sent)).length).toBe(1);
@@ -734,6 +810,7 @@ test('docx: la capsule surligne et souligne en suivi', async ({page, project}) =
   await expect.poll(async () => (await disk(page, project)).paragraphs[2].segments.find(s => s.text === 'compromis')?.highlight).toBe('green');
   await expect(page.locator('.d-p[data-idx="2"] span', {hasText: /^compromis$/})).toHaveCSS('background-color', 'rgba(120, 220, 140, 0.4)');
   await select(page, 2, 'compromis');
+  await page.locator('#selbar [aria-label="Autres actions"]').click();
   await page.locator('#selbar [aria-label="Souligner"]').click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[2].segments.find(s => s.text === 'compromis')?.u).toBe(true);
   // Même teinte une seconde fois : le surlignage part.
@@ -1029,13 +1106,12 @@ test("docx: Proposer demande au chat un brouillon de réponse, que l'on relit et
   const [bb, fb] = await Promise.all([bar.boundingBox(), field.boundingBox()]);
   expect(bb!.y + bb!.height).toBeLessThanOrEqual(fb!.y + fb!.height);
   expect(bb!.y + bb!.height).toBeGreaterThan(fb!.y - 48);
-  await bar.locator('[aria-label="Ajouter au chat"]').click();
-  // Une ligne et deux icônes : ni ligne d'origine ni boutons écrits.
+  await bar.locator('[aria-label="Annoter"]').click();
+  // Une ligne et deux icônes, comme partout ; le robot remplace ✓.
   const line = page.locator('.nbox.line.show');
   await expect(line).toBeVisible();
-  await expect(line.locator('.nb-src, .btn, kbd')).toHaveCount(0);
   await expect(line.locator('textarea')).toHaveAttribute('aria-label', 'Ta note sur « annexe B »');
-  await expect(line.locator('[data-act="doc"]')).toHaveAttribute('aria-label', 'Faire retoucher par Claude');
+  await expect(line.locator('[data-act="doc"]')).toHaveAttribute('aria-label', "Faire retoucher par l'agent");
   // La ligne se pose sous le champ du brouillon, sans le couvrir.
   const [lb, fb2] = await Promise.all([line.boundingBox(), field.boundingBox()]);
   expect(lb!.y).toBeGreaterThanOrEqual(fb2!.y + fb2!.height);

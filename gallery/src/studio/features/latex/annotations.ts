@@ -1,4 +1,4 @@
-import {createNoteCard, pdfAnnotationColors} from "../annotation_ui";
+import {createNoteEditor, pdfAnnotationColors} from "../annotation_ui";
 import {
   anchorPdfQuote, columnItemHtml, isPdfNote, noteColorName, pdfNoteId, pdfNoteText, reviewRequestKey,
   type ColumnNote, type StoredPdfAnnotation,
@@ -224,18 +224,14 @@ export function createLatexAnnotationsController(
 ): LatexAnnotationsController {
   const doc = options.document || document;
   const win = options.window || window;
-  // Variante A (Thierry 2026-11-09), la même fiche que dans le PDF : Entrée,
-  // Échap ou un clic à côté enregistrent la note (elle attend la prochaine
-  // ronde) ; seule la pilule « Envoyer au chat » l'envoie tout de suite.
-  const noteUI = createNoteCard(options.popover, {
-    onSave(){}, onDelete(){}, onSend(){void persistCurrent(true);}, head:{title:"Note"},
-    placeholder:"Ta note sur ce passage…",
+  // La boîte commune : Entrée, Échap ou un clic à côté gardent la note (elle
+  // attend la prochaine ronde) ; la bulle la joint à la boîte du chat.
+  const noteUI = createNoteEditor(options.popover, {
+    onKeep(){void persistCurrent();}, // même vide : le passage est marqué pour la ronde
+    onChat(){void persistCurrent(true);},
+    onDismiss(){leave();}, onDelete(){void deleteCurrent();},
   });
   const textarea = noteUI.input;
-  const saveButton = options.popover.querySelector<HTMLButtonElement>(".send2")!;
-  const chatButton = saveButton;
-  const deleteButton = options.popover.querySelector<HTMLButtonElement>(".delete-note")!;
-  const colorButtons: HTMLButtonElement[] = [];
   const relation = `tex-comments:${options.path}`;
   let all: LatexAnnotation[] = [];
   let marks: Record<string, StudioTextMarker> = {};
@@ -1618,26 +1614,39 @@ export function createLatexAnnotationsController(
     clearMark(id);
     refreshNumbers();
     save();
+    closeNote();
+  };
+  // Le passage reste allumé pendant qu'on écrit sa première note : le champ
+  // prend le clavier et la sélection s'efface.
+  let lit: {clear(): void} | null = null;
+  const readingRegistry = (): Map<string, unknown> | undefined =>
+    (win as unknown as {CSS?: {highlights?: Map<string, unknown>}}).CSS?.highlights;
+  const closeNote = (): void => {
+    lit?.clear(); lit = null;
+    readingRegistry()?.delete("texc-read-draft");
     options.popover.style.display = "none";
     current = null;
+  };
+  const light = (annotation: LatexAnnotation, inReading: boolean): void => {
+    lit?.clear();
+    try { lit = editor()?.markText(annotation.from, annotation.to, {className: "texc-draft"}) || null; } catch { lit = null; }
+    const Painted = (win as unknown as {Highlight?: new (...ranges: Range[]) => unknown}).Highlight;
+    const picked = inReading ? win.getSelection() : null;
+    if (Painted && picked?.rangeCount) readingRegistry()?.set("texc-read-draft", new Painted(picked.getRangeAt(0).cloneRange()));
   };
   const show = (annotation: LatexAnnotation, isNew: boolean, anchor?: {left:number;top:number;bottom:number}): void => {
     const activeEditor = editor();
     if (!activeEditor) return;
-    noteUI.status.textContent="";
     openedAt = Date.now();
-    textarea.value = annotation.comment || "";
-    deleteButton.style.display = "";
+    noteUI.load(annotation.comment || "", !isNew);
     // Numéro qu'elle aura dans l'ordre du document, page (SyncTeX) et ligne.
     const number = isNew
       ? 1 + notes().filter(n => !n.loose && (n.from.line < annotation.from.line
         || (n.from.line === annotation.from.line && n.from.ch < annotation.from.ch))).length
       : numberOf(annotation);
     const page = annotation.pdf?.page ?? pages.get(annotation.id);
-    noteUI.setHead({number, color: noteColorName(annotation.color), title: `Note ${number}`,
-      meta: [page ? `p. ${page}` : "", annotation.loose ? "" : `ligne ${annotation.from.line + 1}`].filter(Boolean).join(" · "),
-      quote: annotation.pdf?.quote || annotation.text});
-    colorButtons.forEach((button) => button.classList.toggle("on", button.dataset.color === (annotation.color || "amber")));
+    textarea.setAttribute("aria-label", [`Note ${number}`, page ? `p. ${page}` : "",
+      annotation.loose ? "" : `ligne ${annotation.from.line + 1}`].filter(Boolean).join(", "));
     const coordinates = anchor || activeEditor.charCoords(annotation.to, "window");
     options.popover.style.display = "block";
     noteUI.fit(); // hauteur finale avant de placer la bulle
@@ -1655,10 +1664,11 @@ export function createLatexAnnotationsController(
       text: String(selection.text), comment: "", kind:"comment",
       number:1 + Math.max(0,...all.map(a=>a.number || 0)),
     };
+    light(current, Boolean(selection.anchor));
     show(current, true, selection.anchor);
   };
   let saving = false;
-  const persistCurrent = async (direct = false): Promise<void> => {
+  const persistCurrent = async (chat = false): Promise<void> => {
     if(!current || saving) return;
     const annotation=current;
     annotation.comment=textarea.value.trim();
@@ -1671,52 +1681,33 @@ export function createLatexAnnotationsController(
     saving=false;noteUI.busy(false);
     if(!saved) return;
     if (options.panel.classList.contains("open")) buildPanel();
-    // Entrée garde la note pour la prochaine ronde ; seule la bulle « Envoyer
-    // au chat » l'envoie tout de suite (le chat la retire en la consommant).
-    if(direct) options.postToHost({type:"atelier-add-to-chat", direct,
+    // Entrée garde la note pour la prochaine ronde ; la bulle la joint à la
+    // boîte du chat, qui la retire du document quand le message part.
+    if(chat) options.postToHost({type:"atelier-add-to-chat",
       text:`${options.path} (L${annotation.from.line+1}-${annotation.to.line+1}) : « ${annotation.text} »\nCommentaire : ${annotation.comment || "(voir passage)"}`,
       pdfAnnotation:{rel:relation,id:annotation.id}});
-    if(current===annotation){options.popover.style.display="none";current=null;}
+    if(current===annotation) closeNote();
   };
   // Quitter la fiche (Échap, clic à côté) garde une note changée, jamais au chat.
   const leave = (): void => {
     if(current && textarea.value.trim() && textarea.value.trim() !== (current.comment || "")) void persistCurrent();
-    else {options.popover.style.display="none";current=null;}
+    else closeNote();
   };
-  textarea.onkeydown=event=>{
-    event.stopPropagation();
-    if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();void persistCurrent();}
-    // Échap enregistre ce qui a été écrit ; une note neuve restée vide s'en va.
-    if(event.key==="Escape"){event.preventDefault();leave();}
-  };
-  chatButton.onclick=()=>{void persistCurrent();};
-  deleteButton.onclick=async()=>{
+  const deleteCurrent=async():Promise<void>=>{
     if(!current || saving) return;
     const annotation=current, index=all.findIndex(a=>a.id===annotation.id);
     all=all.filter(a=>a.id!==annotation.id);saving=true;noteUI.busy(true);
     const saved=await save();saving=false;noteUI.busy(false);
     if(!saved){if(index>=0)all.splice(index,0,annotation);options.onMutated?.();return;}
-    clearMark(annotation.id);current=null;options.popover.style.display="none";refreshNumbers();buildPanel();
+    clearMark(annotation.id);closeNote();refreshNumbers();buildPanel();
   };
   win.addEventListener("message",event=>{
     const data=event.data;
     if(event.source!==win.parent || data?.type!=="atelier-pdf-annotation-consumed" || data.rel!==relation ||
       data.nonce!==(win as Window & {__atelierNonce?:string}).__atelierNonce) return;
     all=all.filter(a=>a.id!==data.id);clearMark(data.id);refreshNumbers();
-    if(current?.id===data.id){current=null;options.popover.style.display="none";}
+    if(current?.id===data.id) closeNote();
     void save();buildPanel();
-  });
-  colorButtons.forEach((button) => {
-    button.onclick = () => {
-      if (!current) return;
-      current.color = button.dataset.color;
-      colorButtons.forEach((candidate) => candidate.classList.toggle("on", candidate === button));
-      if (all.some((annotation) => annotation.id === current?.id)) {
-        clearMark(current.id);
-        mark(current);
-        save();
-      }
-    };
   });
   doc.addEventListener("click", (event) => {
     const target = event.target as Element | null;
@@ -1725,6 +1716,9 @@ export function createLatexAnnotationsController(
       const annotation = all.find((item) => item.id === highlight.getAttribute("data-texc"));
       if (annotation && isAgentNote(annotation)) { activeId = annotation.id; markSeen(annotation.id); return; }
       if (annotation && isReviewerNote(annotation)) { if (activeId !== annotation.id) activateReviewer(annotation.id); return; }
+      // Un passage choisi dans une note a droit à sa capsule, pas à la boîte.
+      const picked = win.getSelection();
+      if (picked && !picked.isCollapsed) return;
       if (annotation && !saving) {
         current = annotation;
         show(annotation, false);

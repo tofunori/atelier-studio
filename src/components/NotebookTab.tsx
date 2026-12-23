@@ -227,11 +227,13 @@ function NotebookSelectionBar({
         finish();
       },
       // Même bulle que les fichiers Python : surligneur et couleurs, note.
-      onAnnotate: () => {
-        if (!picked.passage || !onAnnotate) return;
-        onAnnotate(picked.passage, { x: picked.caret.left, y: picked.caret.bottom + 8 });
-        finish();
-      },
+      onAnnotate:
+        picked.passage && onAnnotate
+          ? () => {
+              onAnnotate(picked.passage!, { x: picked.caret.left, y: picked.caret.bottom + 8 });
+              finish();
+            }
+          : undefined,
       onHighlight:
         picked.passage && onHighlight
           ? (color) => {

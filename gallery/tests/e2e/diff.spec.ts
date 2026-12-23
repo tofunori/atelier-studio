@@ -656,7 +656,7 @@ for (const engine of ['cm6']) {
           from: {line: 2, ch: 29}, to: {line: 2, ch: 37}, text: 'moderate',
         }));
         await page.locator('#texcPop textarea').fill('anchor survives');
-        await page.locator('#texcPop .send2').click();
+        await page.locator('#texcPop .note-keep').click();
         await page.evaluate(() => {
           wrapSel.value = '50';
           window.__rewrapAll();

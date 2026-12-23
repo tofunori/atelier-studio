@@ -371,6 +371,8 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
   /* EDIT-13 : une palette d'annotation — remplissage à 40 %, pastille à 85 %
      de la même teinte (celles d'annotation_ui.ts et du lecteur PDF). */
   :root{--annot-amber:255,213,74;--annot-red:255,140,160;--annot-blue:120,170,255;--annot-green:120,220,140;--annot-purple:185,150,255}
+  .texc-draft{background:rgba(var(--annot-amber),.40)}
+  ::highlight(texc-read-draft){background:rgba(var(--annot-amber),.40)}
   .texc-c-amber{background:rgba(var(--annot-amber),.40);border-bottom-color:rgba(var(--annot-amber),.9)}
   .texc-c-red{background:rgba(var(--annot-red),.40);border-bottom-color:rgba(var(--annot-red),.9)}
   .texc-c-blue{background:rgba(var(--annot-blue),.40);border-bottom-color:rgba(var(--annot-blue),.9)}

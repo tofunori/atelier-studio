@@ -120,15 +120,17 @@ test('mode lecture : colonne, découpe, taille, recherche, annotation aller-reto
   await expect(page.locator('#readBody mark.pdfhl')).toHaveCount(1);
   await expect(page.locator('#readBody mark.pdfhl')).toHaveText(picked);
 
-  // PDF du projet : un commentaire tout frais s'ouvre en carte façon Word dans
-  // la colonne, prête à écrire ; Entrée l'enregistre (vide, il disparaîtrait).
-  const draft = page.locator('#annPane .pc-list .cc.on textarea.c-edit');
-  await expect(draft).toBeVisible();
+  // PDF du projet : la note s'écrit au passage, dans la boîte commune ; la
+  // colonne ne s'ouvre pas, la page garde sa largeur (2026-12-23). Entrée la
+  // garde (vide, elle disparaîtrait).
+  const draft = page.locator('#annotPop textarea.atelier-note-input');
+  await expect(draft).toBeFocused();
+  await expect(page.locator('#annPane .pc-list textarea.c-edit')).toHaveCount(0);
   await draft.fill('note e2e');
   const posted = page.waitForResponse(r => r.url().includes('/pdfannot') && r.request().method() === 'POST');
   await draft.press('Enter');
   expect((await posted).ok()).toBe(true);
-  await expect(page.locator('#annPane .pc-list .cc.on .tx')).toHaveText('note e2e');
+  await expect(page.locator('#annotPop')).toBeHidden();
 
   // --- retour en vue pages : le surlignage est au bon endroit ------------
   await page.click('#readBtn');

@@ -785,21 +785,21 @@ test("LaTeX notes persist exact passages, keep their mark until authenticated de
   await new Promise(r=>setTimeout(r,0));
   assert.equal(sends.length,0);assert.equal(writes.length,1);assert.equal(notes.annotations().length,1);
   assert.equal(doc.getElementById('pop').style.display,'none');
-  // La bulle « Envoyer au chat » l'envoie tout de suite ; le chat la retire en la consommant.
-  notes.focus(notes.annotations()[0].id);doc.querySelector('.send-direct').click();
+  // La bulle la joint à la boîte du chat, sans rien envoyer ; le chat la retire en la consommant.
+  notes.focus(notes.annotations()[0].id);doc.querySelector('.note-chat').click();
   await new Promise(r=>setTimeout(r,0));
-  assert.equal(sends.length,1);assert.ok(sends[0].text.includes(passage));assert.equal(sends[0].direct,true);assert.equal(notes.annotations().length,1);
+  assert.equal(sends.length,1);assert.ok(sends[0].text.includes(passage));assert.equal(sends[0].direct,undefined);assert.equal(notes.annotations().length,1);
   const identity=sends[0].pdfAnnotation;
   win.dispatchEvent(new win.MessageEvent('message',{source:win,data:{type:'atelier-pdf-annotation-consumed',...identity,nonce:'wrong'}}));
   assert.equal(notes.annotations().length,1);
   win.dispatchEvent(new win.MessageEvent('message',{source:win,data:{type:'atelier-pdf-annotation-consumed',...identity,nonce:'test-nonce'}}));
   assert.equal(notes.annotations().length,0);await new Promise(r=>setTimeout(r,0));
-  fail=true;notes.open({text:passage,from,to});input.value='Garder ce brouillon';doc.querySelector('.send2').click();await new Promise(r=>setTimeout(r,0));
+  fail=true;notes.open({text:passage,from,to});input.value='Garder ce brouillon';doc.querySelector('.note-keep').click();await new Promise(r=>setTimeout(r,0));
   assert.equal(sends.length,1);assert.equal(input.value,'Garder ce brouillon');assert.equal(doc.getElementById('pop').style.display,'block');assert.match(doc.querySelector('[role=status]').textContent,/impossible/);
   dom.window.close();
 });
 
-test("LaTeX direct chat icon waits for persistence and preserves draft actions", async () => {
+test("LaTeX: the chat icon waits for persistence and preserves draft actions", async () => {
   const dom = new JSDOM('<div id="pop"></div><div id="panel"></div><button id="notes"></button>', {url:'http://localhost'});
   const win=dom.window, doc=win.document, sends=[];
   let finish;
@@ -809,12 +809,11 @@ test("LaTeX direct chat icon waits for persistence and preserves draft actions",
   const notes=latex.createLatexAnnotationsController({path:'paper.tex',getEditor:()=>editor,popover:doc.getElementById('pop'),panel:doc.getElementById('panel'),button:doc.getElementById('notes'),postToHost:(p)=>sends.push(p),document:doc,window:win});
   const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   await notes.load();
-  const direct=doc.querySelector('.send-direct');
-  // Variante A : une pilule « Envoyer au chat » et « ↵ Enregistrer », lisibles.
-  assert.equal(direct.textContent,'Envoyer au chat');
-  assert.equal(doc.querySelector('.send2').textContent,'Enregistrer');
-  assert.ok(doc.getElementById('pop').classList.contains('is-card'));
-  for (const [selector,ok] of [['.send-direct',true],['.send2',true],['.send-direct',false]]) {
+  const direct=doc.querySelector('.note-chat');
+  // Une ligne, deux icônes : le nom et la touche sont dans l'infobulle.
+  assert.equal(direct.textContent,'');assert.match(direct.title,/^Joindre au chat \(.+↵\)$/);
+  assert.equal(doc.querySelector('.note-keep').title,'Garder la note (↵)');
+  for (const [selector,ok] of [['.note-chat',true],['.note-keep',true],['.note-chat',false]]) {
     notes.open({text:'Passage',from,to});
     doc.querySelector('textarea').value='Question';
     const before=sends.length;
@@ -825,9 +824,9 @@ test("LaTeX direct chat icon waits for persistence and preserves draft actions",
     assert.equal(sends.length,before);
     finish(ok);await tick();
     assert.equal(direct.disabled,false);
-    // Entrée / ↑ enregistre seulement ; seule l'icône directe envoie au chat.
-    assert.equal(sends.length,before+(ok&&selector==='.send-direct'?1:0));
-    if(ok&&selector==='.send-direct'){assert.equal(sends.at(-1).direct,true);assert.ok(sends.at(-1).text.includes('Question'));assert.equal(sends.at(-1).pdfAnnotation.rel,'tex-comments:paper.tex');}
+    // Entrée et ✓ gardent seulement ; la bulle joint au chat, sans envoyer.
+    assert.equal(sends.length,before+(ok&&selector==='.note-chat'?1:0));
+    if(ok&&selector==='.note-chat'){assert.equal(sends.at(-1).direct,undefined);assert.ok(sends.at(-1).text.includes('Question'));assert.equal(sends.at(-1).pdfAnnotation.rel,'tex-comments:paper.tex');}
     else if(ok){assert.equal(doc.getElementById('pop').style.display,'none');assert.equal(notes.annotations().at(-1).comment,'Question');}
     else {assert.equal(doc.getElementById('pop').style.display,'block');assert.equal(doc.querySelector('textarea').value,'Question');}
   }
@@ -840,12 +839,13 @@ test("LaTeX: a fresh Annoter left empty and closed via Escape leaves no mark, no
   win.fetch = async (_url, options?: { body: string; }) => { if (!options) return {ok: true, json: async () => ({annots: []})}; writes.push(JSON.parse(options.body)); return {ok: true, json: async () => ({ok: true})}; };
   const passage = 'Un passage à annoter puis abandonner.', from = {line: 2, ch: 0}, to = {line: 2, ch: passage.length};
   let marked = 0;
-  const editor = {charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => { marked += 1; return {clear(..._args){}, find: () => ({from, to})}; }};
+  const editor = {charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => { marked += 1; return {clear(..._args){ marked -= 1; }, find: () => ({from, to})}; }};
   const notes = latex.createLatexAnnotationsController({path: 'paper.tex', getEditor: () => editor, popover: doc.getElementById('pop'), panel: doc.getElementById('panel'), button: doc.getElementById('notes'), postToHost(..._args){}, document: doc, window: win});
   notes.open({text: passage, from, to});
   assert.equal(doc.getElementById('pop').style.display, 'block');
   const input = doc.querySelector('textarea');
   assert.equal(input.value, '');
+  assert.equal(marked, 1, 'le passage est allumé pendant qu\'on écrit');
   input.dispatchEvent(new win.KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
   await new Promise(r => setTimeout(r, 0));
   assert.equal(notes.annotations().length, 0);
@@ -1202,7 +1202,7 @@ test("Lecture typographique : un fragment inclus n'invente pas de numéros de se
   assert.match(html, /^<div class="tex-nonum-doc" hidden><\/div>/);
 });
 
-test("LaTeX variante A : Échap et un clic à côté enregistrent la note sans rien envoyer au chat", async () => {
+test("LaTeX : Échap et un clic à côté gardent la note sans rien mettre dans le chat", async () => {
   const dom = new JSDOM('<div id="pop"></div><div id="panel"></div><button id="notes"></button><p id="away">x</p>', {url:'http://localhost'});
   const win=dom.window, doc=win.document, sends=[], writes=[];
   win.fetch=async(_url,options?: {body: string})=>{ if(!options) return {ok:true,json:async()=>({annots:[]})}; writes.push(JSON.parse(options.body)); return {ok:true,json:async()=>({ok:true})}; };
@@ -1212,17 +1212,19 @@ test("LaTeX variante A : Échap et un clic à côté enregistrent la note sans r
   const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   await notes.load();
   notes.open({text:'Passage',from,to});
-  // en-tête : anneau, « Note 1 », la ligne, le passage cité
-  assert.equal(doc.querySelector('.atelier-note-title').textContent,'Note 1');
-  assert.equal(doc.querySelector('.atelier-note-meta').textContent,'ligne 5');
-  assert.equal(doc.querySelector('.atelier-note-quote').textContent,'Passage');
+  // Rien au-dessus du champ : la note et sa ligne se disent au lecteur d'écran.
   const textarea=doc.querySelector('textarea');
+  assert.equal(doc.getElementById('pop').textContent,'');
+  assert.equal(textarea.getAttribute('aria-label'),'Note 1, ligne 5');
+  assert.equal(doc.querySelector('.delete-note').hidden,true);
   textarea.value='Juste pour moi';
   textarea.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
   await tick();await tick();
   assert.equal(notes.annotations().at(-1).comment,'Juste pour moi');
   assert.equal(sends.length,0);
   assert.ok(writes.length>=1);
+  notes.focus(notes.annotations()[0].id);
+  assert.equal(doc.querySelector('.delete-note').hidden,false,'une note gardée peut se supprimer');
   dom.window.close();
 });
 
