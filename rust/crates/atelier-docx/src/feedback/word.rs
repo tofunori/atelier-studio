@@ -702,7 +702,8 @@ pub(super) fn read(model: &DocModel, french: bool) -> Doc {
 /// Les paragraphes sous le titre « References », jusqu'au titre suivant.
 fn references(paras: &[Para]) -> Range<usize> {
     const TITLES: [&str; 7] = ["references", "reference", "bibliography", "literature cited", "références", "bibliographie", "références bibliographiques"];
-    let named = |p: &Para| TITLES.contains(&p.text.trim().trim_end_matches([':', '.']).to_lowercase().as_str());
+    // Une colonne de tableau peut s'appeler « Reference ».
+    let named = |p: &Para| p.cell.is_none() && TITLES.contains(&p.text.trim().trim_end_matches([':', '.']).to_lowercase().as_str());
     let Some(title) = paras.iter().rposition(named) else { return 0..0 };
     let next = paras[title + 1..].iter().position(|p| p.heading.is_some_and(|h| h > 0)).map_or(paras.len(), |n| title + 1 + n);
     title + 1..next
@@ -819,6 +820,15 @@ pub(super) mod tests {
 
     fn owned(list: &[(Shape, &str, &str)]) -> Vec<(Shape, String, String)> {
         list.iter().map(|(s, a, b)| (*s, a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn a_column_called_reference_does_not_open_the_list() {
+        let mut model = model(&["Reference", "Ren 2021", "Ice melts.", "References", "Ren, S. 2021. Glacier albedo."]);
+        (0..2).for_each(|k| model.paragraphs[k].cell = Some([0, k as u32, 0]));
+        assert_eq!(references(&model.paragraphs), 4..5);
+        model.paragraphs.truncate(3);
+        assert!(references(&model.paragraphs).is_empty());
     }
 
     #[test]
