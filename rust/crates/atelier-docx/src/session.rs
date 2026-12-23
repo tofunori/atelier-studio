@@ -246,6 +246,15 @@ impl Session {
         self.pending.len()
     }
 
+    /// Ce qu'Annuler et Rétablir feraient maintenant (`None` : rien).
+    pub fn steps(&self) -> (Option<String>, Option<String>) {
+        if let Some(last) = self.pending.last() {
+            return (Some(last.label.clone()), None);
+        }
+        let h = history::status(&self.path, &self.disk_rev);
+        (h.undo_label, h.redo_label)
+    }
+
     /// Des retouches attendent et c'est le moment de les écrire.
     pub fn due(&self, now: Instant) -> bool {
         !self.pending.is_empty()

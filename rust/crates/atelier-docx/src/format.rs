@@ -104,6 +104,11 @@ pub struct StyleInfo {
     /// change (un titre rend la main au texte courant).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// Allure d'un paragraphe de ce style, sans aucun réglage à lui.
+    pub look: Look,
+    /// Le premier numéro que donne le style (`1.1`), ou sa puce.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num: Option<String>,
 }
 
 /// Enfant de propriétés : (nom local, XML brut, espace de noms W ?).
@@ -684,7 +689,8 @@ pub(crate) fn next_style(docx: &mut Docx, style: &str) -> Result<Option<String>>
 
 /// Les styles de paragraphe à proposer, et celui qui suit chaque style.
 pub(crate) fn offered(styles_xml: Option<&str>) -> (Vec<StyleInfo>, HashMap<String, String>) {
-    let normal = || StyleInfo { id: "Normal".into(), name: "Normal".into(), heading: None, next: None };
+    let named = |id: &str, name: &str| StyleInfo { id: id.into(), name: name.into(), heading: None, next: None, look: Look::default(), num: None };
+    let normal = || named("Normal", "Normal");
     let read = styles_xml.and_then(|text| Some((text, xml::parse(text).ok()?)));
     let Some((text, doc)) = read else { return (vec![normal()], HashMap::new()) };
     let levels = crate::model::heading_levels(Some(text));
@@ -698,8 +704,8 @@ pub(crate) fn offered(styles_xml: Option<&str>) -> (Vec<StyleInfo>, HashMap<Stri
         .filter(|(n, _)| w_attr(*n, "type") == Some("paragraph"))
         .filter(|(n, _)| w_child(*n, "semiHidden").is_none() || w_child(*n, "qFormat").is_some())
         .map(|(n, id)| {
-            let name = w_child(n, "name").and_then(|x| w_attr(x, "val")).unwrap_or(&id).to_string();
-            StyleInfo { heading: levels.get(&id).copied(), next: next_of(n, &id), id, name }
+            let name = w_child(n, "name").and_then(|x| w_attr(x, "val")).unwrap_or(&id);
+            StyleInfo { heading: levels.get(&id).copied(), next: next_of(n, &id), ..named(&id, &name) }
         })
         .collect();
     if !out.iter().any(|s| s.id == "Normal") {

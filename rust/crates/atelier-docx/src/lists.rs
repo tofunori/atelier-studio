@@ -436,6 +436,13 @@ struct Count {
     seen: HashSet<(u32, usize)>,
 }
 
+impl Lists {
+    /// Ce qu'écrit cette liste devant son premier élément, au niveau `level`.
+    pub(crate) fn first_label(&self, id: u32, level: usize) -> Option<String> {
+        Count::default().next(self, id, level).filter(|l| !l.trim().is_empty())
+    }
+}
+
 impl Count {
     /// Compte un paragraphe de la liste `id` au niveau `level`, et rend son numéro.
     fn next(&mut self, lists: &Lists, id: u32, level: usize) -> Option<String> {

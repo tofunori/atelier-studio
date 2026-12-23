@@ -182,6 +182,25 @@ fn les_titres_numerotes_par_leur_style_ont_leur_numero() {
     assert_eq!((p[4].look.left, p[4].look.first), (None, None), "la liste retirée à la main emporte ses retraits");
 }
 
+/// Le menu des styles les dessine tels qu'ils sont, même ceux que rien
+/// n'emploie encore.
+#[test]
+fn chaque_style_dit_son_allure_et_son_premier_numero() {
+    let n = numbering(&[&(lvl(0, "decimal", "%1", "") + &lvl(1, "decimal", "%1.%2", "")), &lvl(0, "bullet", "–", "")], &[(4, 0, ""), (5, 1, "")]);
+    let own = |id: &str, name: &str, num: &str, rpr: &str| format!(r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{name}"/><w:basedOn w:val="Normal"/><w:pPr>{num}</w:pPr><w:rPr>{rpr}</w:rPr></w:style>"#);
+    let list = |level: u8, id: u8| format!(r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{id}"/></w:numPr>"#);
+    let extra = own("Titre1", "heading 1", &list(0, 4), r#"<w:b/><w:sz w:val="36"/>"#) + &own("Titre2", "heading 2", &list(1, 4), "<w:i/>") + &own("Tiret", "Tiret", &list(0, 5), "") + &own("Legende", "caption", "", r#"<w:color w:val="44546A"/>"#);
+    let mut d = with_body_and(&[plain("Un.")], &[("word/numbering.xml", &n), ("word/styles.xml", &styles(&extra))]);
+    let all = atelier_docx::format::styles(&mut d).unwrap();
+    let seen = |id: &str| all.iter().find(|s| s.id == id).map(|s| (s.look.b, s.look.i, s.look.size, s.look.color.as_deref(), s.num.as_deref())).unwrap();
+    // Dix points : la taille de Word quand rien ne la dit.
+    assert_eq!(seen("Normal"), (None, None, Some(10.0), None, None));
+    assert_eq!(seen("Titre1"), (Some(true), None, Some(18.0), None, Some("1")));
+    assert_eq!(seen("Titre2"), (None, Some(true), Some(10.0), None, Some("1.1")));
+    assert_eq!(seen("Tiret").4, Some("–"));
+    assert_eq!(seen("Legende"), (None, None, Some(10.0), Some("44546A"), None));
+}
+
 #[test]
 fn les_retraits_du_paragraphe_l_emportent_sur_ceux_de_sa_liste() {
     let n = numbering(&[&ordinary()], &[(1, 0, "")]);

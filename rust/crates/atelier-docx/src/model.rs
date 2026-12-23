@@ -387,9 +387,14 @@ pub(crate) struct Sheet {
 
 impl Sheet {
     pub(crate) fn read(styles: Option<&str>, theme: Option<&str>, numbering: Option<&str>) -> Sheet {
-        let (offered, next) = crate::format::offered(styles);
+        let (mut offered, next) = crate::format::offered(styles);
+        let resolved = Styles::parse(styles, theme, numbering);
+        for s in &mut offered {
+            s.look = resolved.received(Some(&s.id), Default::default());
+            s.num = resolved.numbering_of_style(&s.id).and_then(|(num, level)| resolved.lists.first_label(num, level as usize));
+        }
         Sheet {
-            styles: Styles::parse(styles, theme, numbering),
+            styles: resolved,
             palette: shapes::Palette::read(theme),
             levels: heading_levels(styles),
             captions: crate::figure::caption_styles(styles),
