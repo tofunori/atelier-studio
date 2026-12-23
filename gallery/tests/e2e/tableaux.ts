@@ -85,6 +85,8 @@ export async function tableMenu(page: Page, ...names: string[]) {
   for (const name of names) await page.locator('.menu.show').getByRole('menuitem', {name, exact: true}).click();
 }
 export const card = (page: Page, name: string) => page.locator('#cards .ch.mv', {hasText: name});
+/** Ce que dit le signe de sa fiche : ajouté (+), retiré (−), changé (±). */
+export const sign = (page: Page, name: string) => card(page, name).first().locator('.k');
 /** Le texte des cellules choisies, telles que la page les teinte. */
 export const picked = (page: Page) => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('#paper td.d-cs')).map((td) => td.innerText.trim()));
 /** Glisse d'une cellule à l'autre, en passant par le milieu. */

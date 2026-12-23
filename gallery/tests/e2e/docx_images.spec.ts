@@ -1,7 +1,7 @@
 import {expect, type Page} from '@playwright/test';
 import path from 'node:path';
 import {png} from './png.ts';
-import {ALL, MOD, NAME, card, caret, open, places, seen, select, settled, test, view, type Project} from './tableaux.ts';
+import {ALL, MOD, NAME, card, caret, open, places, seen, select, settled, sign, test, view, type Project} from './tableaux.ts';
 
 // Panneau .docx, les images qu'on ajoute : déposées dans la page, choisies dans
 // un fichier ou collées, puis glissées d'une place à l'autre. Rien ne bouge
@@ -313,6 +313,7 @@ test('docx: une petite image se glisse entre deux mots, se copie, ou change de c
   await page.mouse.up();
   await expect.poll(() => images(page)).toEqual(['12 24×24']);
   await expect(card(page, 'Image déplacée')).toHaveCount(1);
+  await expect(sign(page, 'Image déplacée')).toHaveText('±');
   await expect(taken(page)).toHaveCount(1);
   await card(page, 'Image déplacée').hover();
   await card(page, 'Image déplacée').getByRole('button', {name: 'Remettre à sa place'}).click();

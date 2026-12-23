@@ -1,7 +1,7 @@
 import {expect, type Page} from '@playwright/test';
 import path from 'node:path';
 import {png} from './png.ts';
-import {ALL, MOD, NAME, card, caret, open, places, seen, select, settled, test, view, type Project} from './tableaux.ts';
+import {ALL, MOD, NAME, card, caret, open, places, seen, select, settled, sign, test, view, type Project} from './tableaux.ts';
 
 // Panneau .docx, les équations qu'on écrit dans la page : une neuve au curseur,
 // ou une du document qu'on ouvre. La page la montre telle qu'elle sera, rien ne
@@ -104,6 +104,7 @@ test('docx: une équation s\'écrit au curseur, telle qu\'elle sera, et ne fait 
   const now = (await chip(page).boundingBox())!;
   for (const k of ['x', 'y', 'width', 'height'] as const) expect(Math.abs(now[k] - wide[k]), k).toBeLessThan(1);
   await expect(card(page, 'Équation ajoutée')).toHaveCount(1);
+  await expect(sign(page, 'Équation ajoutée')).toHaveText('+');
   await expect(page.locator('#cards .ch')).toHaveCount(3);
 
   // Le curseur est juste après, et l'on continue sa phrase.
@@ -191,10 +192,17 @@ test('docx: une équation du document s\'ouvre d\'un clic ou d\'Entrée ; intact
   await expect.poll(() => ops).toEqual([expect.objectContaining({op: 'replace_math', index: 0, latex: 'E=mc^{2}+T', tracked: true})]);
   await expect.poll(() => equations(page)).toEqual([`${LINE} E=mc^{2}, barrée`, `${LINE} E=mc^{2}+T, ajoutée`]);
   await expect(card(page, 'Équation modifiée')).toHaveCount(1);
+  await expect(sign(page, 'Équation modifiée')).toHaveText('±');
   expect(await after(page, LINE)).toBe(true);
   await page.keyboard.press(`${MOD}+z`);
   await expect.poll(() => equations(page)).toEqual([`${LINE} E=mc^{2}`]);
   await expect.poll(() => places(page)).toEqual(was);
+
+  // Effacée comme une lettre, elle reste barrée, et sa fiche le dit.
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('Backspace');
+  await expect.poll(() => equations(page)).toEqual([`${LINE} E=mc^{2}, barrée`]);
+  await expect(sign(page, 'Équation supprimée')).toHaveText('−');
 });
 
 test('docx: une commande que Word n\'a pas garde l\'équation ouverte, puis la rend à coller', async ({page, project, context, browserName}) => {
