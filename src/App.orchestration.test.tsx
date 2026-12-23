@@ -1068,13 +1068,20 @@ describe("orchestration App — caractérisation", () => {
       await flushMicrotasks(4);
     });
 
-    // la pilule du composer affiche le nom sans extension (citeLabel) ;
-    // l'image ne s'affiche plus en vignette mais via le zoom (plan 050 P2)
+    // la pilule du composer affiche le nom sans extension (citeLabel) ; un
+    // clic ouvre la figure en grand dans la visionneuse de l'app
     expect(screen.getByText("fig3_spatial")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: t("context.preview-image", { name: "fig3_spatial.png" }) }));
-    const preview = screen.getByRole("img", { name: "fig3_spatial.png" }) as HTMLImageElement;
-    expect(preview.src).toBe("http://127.0.0.1:18790/fig3_spatial.png");
-    fireEvent.click(screen.getByRole("button", { name: t("context.close-image-preview") }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: t("picture.enlarge-name", { name: "fig3_spatial.png" }) }));
+      await vi.dynamicImportSettled();
+      await flushMicrotasks(4);
+    });
+    expect(screen.getByTestId("picture-viewer").querySelector("img")!.src).toBe("http://127.0.0.1:18790/fig3_spatial.png");
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(screen.queryByTestId("picture-viewer")).toBeNull();
     expect(postMessage).toHaveBeenCalledWith({
       type: "atelier-add-to-chat-ack",
       nonce,
@@ -2105,7 +2112,7 @@ describe("orchestration App — caractérisation", () => {
     expect(document.querySelector(".user-message [data-slot='message-footer']")).toBeNull();
     const cancelButton = document.querySelector(".edit-cancel") as HTMLButtonElement;
     expect(cancelButton.dataset.slot).toBe("button");
-    expect(cancelButton.className).toContain("tw:border-border");
+    expect(cancelButton.className).not.toContain("tw:border-border");
     expect(cancelButton.className).toContain("tw:rounded-[var(--radius-control)]");
     const sendButton = document.querySelector(".edit-send") as HTMLButtonElement;
     expect(sendButton.dataset.slot).toBe("button");

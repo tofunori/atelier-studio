@@ -357,7 +357,7 @@ describe("composer — caractérisation", () => {
     expect(ta().value).toBe("");
   });
 
-  it("collage image : transmet le data URL au contexte", () => {
+  it("collage image : transmet le data URL au contexte", async () => {
     const onPasteImage = vi.fn();
     class TestFileReader {
       result: string | ArrayBuffer | null = null;
@@ -375,7 +375,7 @@ describe("composer — caractérisation", () => {
         getData: () => "",
       },
     });
-    expect(onPasteImage).toHaveBeenCalledWith("data:image/png;base64,atelier");
+    await waitFor(() => expect(onPasteImage).toHaveBeenCalledWith("data:image/png;base64,atelier"));
   });
 });
 

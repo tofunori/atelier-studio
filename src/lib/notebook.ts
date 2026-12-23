@@ -26,6 +26,13 @@ export type UiOutput =
 
 export type OmittedMime = { mime: string; bytes: number };
 
+/** Rang d'une sortie parmi les figures de sa cellule, à partir de 1 : deux
+ *  figures d'une même cellule s'enregistrent sous deux noms. */
+export function figureRank(outputs: UiOutput[], at: number): number {
+  return outputs.slice(0, at + 1).filter((output) =>
+    output.kind === "data" && Boolean(output.imageSvg || output.imagePng || output.imageJpeg)).length;
+}
+
 export type UiCell = {
   index: number;
   id: string;

@@ -14,6 +14,7 @@ import { AnnotatedBubble } from "./chat/AnnotatedBubble";
 import { LiveClock } from "./chat/LiveClock";
 import { MD_COMPONENTS, MD_COMPONENTS_STREAMING, MdBody, useMdPlugins } from "./chat/md";
 import { CopyMessageAction, MessageAction, TurnActivityStatus } from "./chat/turns";
+import { PicturePill, PictureThumbs } from "./Pictures";
 import { QuickAskModelPicker } from "./QuickAskModelPicker";
 import { Bubble, BubbleContent } from "./shadcn/bubble";
 import { Dialog, DialogDescription, DialogFooter, DialogOverlay, DialogPortal, DialogTitle } from "./shadcn/dialog";
@@ -25,6 +26,8 @@ import { parseAnnotationBlock } from "../lib/annotations";
 import { agoText } from "../lib/dateText";
 import { t } from "../lib/i18n";
 import { normalizeMathDelimiters } from "../lib/markdown";
+import { readPastedImages } from "../lib/pastedImages";
+import type { Picture } from "../lib/pictures";
 import { orderedVisibleProviders, type ProviderInfo } from "../lib/providers";
 import type { ResizeEdge } from "../lib/quickAskBox";
 import { buildQuickAskPrompt, quotedQuestion, type QaContext } from "../lib/quickAskContext";
@@ -290,11 +293,12 @@ export default function QuickAsk({
       focusInput();
     };
     const onSaved = (e: Event) => {
-      const { path, dataURL } = (e as CustomEvent).detail ?? {};
-      if (typeof path !== "string") return;
-      setImages((prev) => prev.map((image) => (
-        image.path === null && (dataURL == null || image.dataURL === dataURL) ? { ...image, path } : image
-      )));
+      const { path, dataURL } = (e as CustomEvent<{ path?: string; dataURL: string }>).detail;
+      const waiting = (image: QaImage) => image.path === null && image.dataURL === dataURL;
+      setImages((prev) => path
+        ? prev.map((image) => (waiting(image) ? { ...image, path } : image))
+        : prev.filter((image) => !waiting(image)));
+      if (!path) setFailure(t("context.paste-failed"));
     };
     window.addEventListener("qa-add-context", onAdd);
     window.addEventListener("qa-image-saved", onSaved);
@@ -355,18 +359,13 @@ export default function QuickAsk({
     focusInput();
   }
 
-  function pasteImage(event: ClipboardEvent) {
-    const file = Array.from(event.clipboardData.items)
-      .find((item) => item.type.startsWith("image/"))?.getAsFile();
-    if (!file) return;
-    event.preventDefault();
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataURL = String(reader.result);
+  function pasteImages(event: ClipboardEvent) {
+    const found = readPastedImages(event.clipboardData, (dataURL) => {
+      setFailure(null);
       setImages((prev) => [...prev, { dataURL, path: null }]);
       window.dispatchEvent(new CustomEvent("qa-paste-image", { detail: { dataURL } }));
-    };
-    reader.readAsDataURL(file);
+    });
+    if (found) event.preventDefault();
   }
 
   function onInputKey(event: KeyboardEvent) {
@@ -496,16 +495,10 @@ export default function QuickAsk({
               </div>
             )}
             {images.length > 0 && (
-              <div className="chips-row context-pills">
+              <div className="chips-row context-pills" data-pictures="">
                 {images.map((image, index) => (
-                  <span key={index} className="chip context-pill" data-pending={image.path ? undefined : ""}>
-                    <img className="context-pill-thumb" src={image.dataURL} alt="" />
-                    <span className="chip-label">{t("context.pasted-image")}</span>
-                    <IconButton size="s" className="ghost" label={t("action.remove")} title={t("action.remove")}
-                      onClick={() => setImages((prev) => prev.filter((other) => other !== image))}>
-                      <CloseIcon />
-                    </IconButton>
-                  </span>
+                  <PicturePill key={index} picture={pastedPicture(image.dataURL)} data-pending={image.path ? undefined : ""}
+                    onRemove={() => setImages((prev) => prev.filter((other) => other !== image))} />
                 ))}
               </div>
             )}
@@ -518,7 +511,7 @@ export default function QuickAsk({
               placeholder={t("qa.placeholder")}
               aria-label={t("qa.title")}
               onChange={(event) => setText(event.target.value)}
-              onPaste={pasteImage}
+              onPaste={pasteImages}
               onKeyDown={onInputKey}
             />
             <div className="composer-bar">
@@ -576,6 +569,10 @@ export default function QuickAsk({
   );
 }
 
+function pastedPicture(src: string): Picture {
+  return { name: t("context.pasted-image"), src, threadId: null };
+}
+
 function QaMessage({ msg, index, plugins, onInject }: {
   msg: QaMsg;
   index: number;
@@ -585,8 +582,8 @@ function QaMessage({ msg, index, plugins, onInject }: {
   if (msg.role === "user") {
     const quoted = msg.context && parseAnnotationBlock(quotedQuestion(msg.text, msg.context));
     return (
-      <div className="qa-msg user" data-qa-msg={index}>
-        {msg.images?.map((image, at) => <img key={at} className="user-img" src={image} alt="" />)}
+      <div className="qa-msg user" data-qa-msg={index} data-pictures="">
+        {msg.images && <PictureThumbs pictures={msg.images.map(pastedPicture)} whole end />}
         <Bubble variant="secondary" align="end" className="user-bubble-shell">
           <BubbleContent className="user-bubble tw:rounded-[var(--radius-surface)]">
             {quoted ? <AnnotatedBubble parsed={quoted} /> : msg.text}
@@ -603,7 +600,7 @@ function QaMessage({ msg, index, plugins, onInject }: {
     );
   }
   return (
-    <div className="qa-msg assistant msg-wrap" data-qa-msg={index}>
+    <div className="qa-msg assistant msg-wrap" data-qa-msg={index} data-pictures="">
       {msg.text && (
         <div className={`msg chat-md${msg.streaming ? " is-streaming" : ""}`}>
           <MdBody

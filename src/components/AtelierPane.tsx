@@ -1318,7 +1318,6 @@ export default function AtelierPane({
                 path={notebookPath}
                 projectRoot={current.projectRoot ?? projectRoot}
                 visible={active && layout !== "chat" && !overlayOpen}
-                galleryDir={galleryDir}
                 paneControls={renderPaneControls(paneNode, ref)}
               />
             </LazyBoundary>

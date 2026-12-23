@@ -4,8 +4,10 @@
 // quand l'un d'eux recouvre `area` : la page s'efface le temps qu'il est là.
 //
 // Menus, listes, popovers et dialogues (avec leur voile) sont tous des portails
-// posés dans <body> par Base UI : seuls ceux-là sont suivis, et seulement tant
-// qu'ils existent. Une infobulle ne compte pas : elle ne se choisit pas.
+// posés dans <body> par Base UI ; la visionneuse d'images s'y pose elle-même
+// (`data-page-cover`). Seuls ceux-là sont suivis, et seulement tant qu'ils
+// existent. Une infobulle ne compte pas : elle ne se choisit pas.
+const PORTAL = "[data-base-ui-portal], [data-page-cover]";
 const POPUP = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [data-slot$="-overlay"]';
 
 const overlaps = (a: DOMRect, b: DOMRect) =>
@@ -17,16 +19,16 @@ export function watchCover(area: Element, onChange: (covered: boolean) => void):
 
   const measure = () => {
     const page = area.getBoundingClientRect();
+    const shown = (popup: Element) => !popup.closest("[data-closed]") && overlaps(popup.getBoundingClientRect(), page);
     const next = [...portals.keys()].some((portal) =>
-      [...portal.querySelectorAll(POPUP)].some((popup) =>
-        !popup.closest("[data-closed]") && overlaps(popup.getBoundingClientRect(), page)));
+      (portal.matches(POPUP) && shown(portal)) || [...portal.querySelectorAll(POPUP)].some(shown));
     if (next === covered) return;
     covered = next;
     onChange(covered);
   };
 
   const follow = () => {
-    const current = new Set([...document.body.children].filter((node) => node.hasAttribute("data-base-ui-portal")));
+    const current = new Set([...document.body.children].filter((node) => node.matches(PORTAL)));
     for (const [portal, observer] of portals) {
       if (current.has(portal)) continue;
       observer.disconnect();

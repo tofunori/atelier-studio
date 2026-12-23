@@ -63,8 +63,10 @@ import { SetupWelcomeHost } from "./components/setup/SetupWelcomeHost";
 import { launchGuidedTour, provideTourContext, useGuidedTourActive } from "./lib/guidedTour";
 import type { TourAppContext } from "./lib/tourDriver";
 import { usageFromHistory } from "./lib/historyUsage";
+import { resentMessage } from "./lib/sentMessage";
 import {
   archivedUserEvent,
+  messageSubject,
   parseGoalCommand,
   promptWithAttachments,
   providerTurnOptions,
@@ -179,8 +181,10 @@ import {
 import { type ZoteroPaletteItem, buildZoteroReferenceText } from "./lib/zoteroReference";
 import {
   addAttachment, fileAttachment, folderAttachment, galleryFileContext, parseAttachment, pastedTextAttachment,
-  quoteAttachment, webExcerptAttachment, withZoteroDigest, zoteroAttachment, zoteroLabel, pdfChatTarget,
+  quoteAttachment, savedImageAttachment, webExcerptAttachment, withZoteroDigest, zoteroAttachment, zoteroLabel, pdfChatTarget,
 } from "./lib/composerAttachments";
+import { saveImageRequest, takeSavedImage } from "./lib/pastedImages";
+import type { NotebookFigureToChat } from "./components/notebook/figureMarks";
 import { playAppSnapSound } from "./lib/appSnapSound";
 import { arrivalAttachments, arrivalFilesToOpen, drainInbox, onInboxArrival, type InboxArrival } from "./lib/inbox";
 import { type PendingGoal, type PendingResend, type PendingRevert, createThreadActions } from "./lib/threadActions";
@@ -197,6 +201,7 @@ import { buildHighlightsMarkdown, migrateLocalMarks } from "./lib/highlightsStor
 import { applyAppearance, themeMessage } from "./lib/appTheme";
 import { DeliveryStatusAnnouncer } from "./components/DeliveryStatusAnnouncer";
 import { NewChatProviderDialog } from "./components/NewChatProviderDialog";
+import { PictureHost } from "./components/PictureHost";
 import { UnsavedDocumentsGuard } from "./components/UnsavedDocumentsGuard";
 import { pruneUnsavedDocuments } from "./lib/unsavedDocuments";
 // tokens → shadcn/Typeset → primitives → App.css : les alias sémantiques et les classes ui-*
@@ -390,13 +395,6 @@ export default function App() {
   const lastInjected = useRef<string | null>(null);
   const pdfAnnotationDelivery = useRef(new PdfAnnotationDelivery());
   const cliBannerText = useRef<string | null>(null); // bandeau « CLI manquant » actif
-  const pendingPaste = useRef<string | null>(null); // dataURL en attente de sauvegarde
-  // Qui a collé : le composeur du chat ou celui du Quick Ask. Le protocole
-  // `saveImage` ne porte pas de corrélation — un seul collage est en vol à la
-  // fois, comme pour `pendingPaste` juste au-dessus.
-  const pendingPasteOrigin = useRef<"chat" | "qa">("chat");
-  // Figure annotée d'un cahier : la même sauvegarde que le collage, avec ses notes.
-  const pendingFigure = useRef<{ name: string; text: string } | null>(null);
   const pendingZoteroDigest = useRef(new Map<string, ZoteroPaletteItem>()); // clé Zotero -> item en attente du digest
   const pendingAgentMentions = useRef(new Map<string, { threadId: string; provider: string }>());
   const pendingLinkedCreations = useRef(new Map<string, {
@@ -1489,7 +1487,7 @@ export default function App() {
         id,
         projectRoot,
         title: title || t("app.context-chat-title"),
-        provider: "claude" as const,
+        provider: settingsRef.current.defaultProvider,
         sessionId: null,
         status: "idle" as const,
         updatedAt: new Date().toISOString(),
@@ -1530,7 +1528,7 @@ export default function App() {
           kind: "file",
           imageUrl: file.previewUrl,
         }
-      : parsed;
+      : { ...parsed, name: file?.name || parsed.name };
     if (file?.pdfAnnotation) attachment.pdfAnnotation = file.pdfAnnotation;
     const threadId = ensureThreadForContext(attachment.name || t("app.context-chat-title"));
     lastInjected.current = text;
@@ -2065,53 +2063,48 @@ export default function App() {
         const pr = pendingResend.current;
         if (pr && pr.threadId === msg.threadId) {
           pendingResend.current = null;
+          const { bubble, attachments } = resentMessage(pr.snapshot[pr.index], pr.prompt, pr.ts);
           setEvents((p) => ({
             ...p,
             [pr.threadId]: [...pr.snapshot.slice(0, pr.index), {
-              kind: "user",
-              text: pr.prompt,
-              ts: pr.ts,
+              ...bubble,
               meta: { provisional: true, messageId: pr.clientMessageId },
             }],
           }));
           setWorkingSince((p) => ({ ...p, [pr.threadId]: Date.now() }));
           const th = threadsRef.current.find((t) => t.id === pr.threadId);
           if (ws.current?.readyState === 1) {
+            const projectRoot = th?.projectRoot ?? "";
+            const provider = th?.provider ?? "claude";
+            const prompt = promptWithAttachments(pr.prompt, attachments);
+            const imagePaths = localImagePathsForAttachments(attachments, projectRoot);
+            const inputs = structuredTurnInputs(
+              supportsStructuredInputs(providerList.find((entry) => entry.id === provider)?.capabilities, provider),
+              prompt, imagePaths, [], null,
+            );
             sendPrompt(ws.current, {
-        autoReview: settingsRef.current.autoReview,
+              autoReview: settingsRef.current.autoReview,
               threadId: pr.threadId,
-              projectRoot: th?.projectRoot ?? "",
-              provider: th?.provider ?? "claude",
-              prompt: pr.prompt,
+              projectRoot,
+              provider,
+              prompt,
               clientMessageId: pr.clientMessageId,
-              displayEvent: { kind: "user", text: pr.prompt, ts: pr.ts },
+              displayEvent: archivedUserEvent(bubble, imagePaths),
+              ...(inputs ? { inputs } : {}),
+              ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
             });
           }
         }
       }
       if (msg.type === "imageSaved") {
-        const name = msg.path.split("/").pop() ?? "image.png";
-        if (pendingPasteOrigin.current === "qa") {
-          const dataURL = pendingPaste.current ?? undefined;
-          pendingPasteOrigin.current = "chat";
-          pendingPaste.current = null;
-          window.dispatchEvent(new CustomEvent("qa-image-saved", {
-            detail: { path: msg.path, name, dataURL },
+        const image = takeSavedImage(msg.requestId);
+        if (image?.draft === null) {
+          window.dispatchEvent(new CustomEvent("qa-image-saved", { detail: { path: msg.path, dataURL: image.dataURL } }));
+        } else if (image && msg.path) {
+          updateComposerDraft(image.draft, (draft) => ({
+            ...draft, attachments: addAttachment(draft.attachments, savedImageAttachment(image, msg.path)),
           }));
-          return;
-        }
-        const fig = pendingFigure.current;
-        pendingFigure.current = null;
-        setAttachments((l) =>
-          addAttachment(l, {
-            name: fig?.name ?? name,
-            lines: null,
-            text: `${fig ? `${fig.text}\nFigure annotée` : "Image collée par l'utilisateur"} : ${msg.path}\nLis ce fichier image (outil Read) avant de répondre.`,
-            imageUrl: pendingPaste.current ?? undefined,
-            path: msg.path,
-          }),
-        );
-        pendingPaste.current = null;
+        } else if (image) void showError(t("context.paste-failed"));
       }
       if (msg.type === "zoteroItems") {
         setZoteroItems(msg.items ?? []);
@@ -2358,8 +2351,8 @@ export default function App() {
     const onKernelPanel = () => switchToSurface("noyau");
     // Sélection dans la surface Noyau → contexte du chat, comme le lecteur PDF.
     const onKernelAddToChat = (e: Event) => {
-      const text = (e as CustomEvent).detail?.text;
-      if (typeof text === "string" && text.trim()) attachContextToChat(text);
+      const { text, name } = (e as CustomEvent<{ text?: string; name?: string } | undefined>).detail ?? {};
+      if (typeof text === "string" && text.trim()) attachContextToChat(text, { name });
     };
     const onAutoReviewToggle = () => {
       setSettings((s) => ({ ...s, autoReview: { ...s.autoReview, enabled: !s.autoReview.enabled } }));
@@ -2445,20 +2438,20 @@ export default function App() {
       setQaMode("open");
     };
     const onQaPasteImage = (e: Event) => {
-      const dataURL = (e as CustomEvent).detail?.dataURL;
-      if (typeof dataURL !== "string" || ws.current?.readyState !== 1) return;
-      pendingPaste.current = dataURL;
-      pendingPasteOrigin.current = "qa";
-      ws.current.send(JSON.stringify({ type: "saveImage", dataURL }));
+      const { dataURL } = (e as CustomEvent<{ dataURL: string }>).detail;
+      if (ws.current?.readyState === 1) ws.current.send(JSON.stringify(saveImageRequest({ dataURL, draft: null })));
+      else window.dispatchEvent(new CustomEvent("qa-image-saved", { detail: { dataURL } }));
     };
     const onNotebookFigure = (e: Event) => {
-      const d = (e as CustomEvent).detail ?? {};
-      if (typeof d.dataURL !== "string" || ws.current?.readyState !== 1) return;
-      pendingPaste.current = d.dataURL;
-      pendingPasteOrigin.current = "chat";
-      pendingFigure.current = { name: String(d.name ?? ""), text: String(d.text ?? "") };
-      ws.current.send(JSON.stringify({ type: "saveImage", dataURL: d.dataURL }));
-      d.accepted = true;
+      const detail = (e as CustomEvent<NotebookFigureToChat>).detail;
+      if (ws.current?.readyState !== 1) return;
+      const { dataURL, name, text, notes } = detail;
+      ws.current.send(JSON.stringify(saveImageRequest({
+        dataURL,
+        draft: composerDraftKey(activeIdRef.current, activeProjectRef.current),
+        figure: { name, text, notes },
+      })));
+      detail.accepted = true;
     };
     const onOpenPalette = () => setPaletteOpen(true);
     const onUsageToggle = () => setUsageOpen((v) => !v);
@@ -3508,6 +3501,8 @@ export default function App() {
     };
     const displayPrompt = prompt;
     const transcriptText = annotationDisplayText(displayPrompt, attachments);
+    const subject = displayPrompt.trim() ? "" : messageSubject(attachments);
+    const provisionalTitle = (subject || displayPrompt).slice(0, 40);
     let optimisticGoal: AgentEvent | null = null;
     const activeThread = allThreadsRef.current.find((t) => t.id === activeId);
     const threadRoot = activeThread ? activeThread.projectRoot : (activeProject ?? "");
@@ -3808,7 +3803,7 @@ export default function App() {
       setDraftThreads((current) => [{
         id: targetId,
         projectRoot: activeThread.projectRoot ?? threadRoot,
-        title: `↪ ${activeThread.title || displayPrompt.slice(0, 40)}`,
+        title: `↪ ${activeThread.title || provisionalTitle}`,
         provider,
         sessionId: null,
         status: "idle",
@@ -3832,7 +3827,7 @@ export default function App() {
       text: transcriptText,
       ts: Date.now(),
       meta: { provisional: true as const, messageId: clientMessageId },
-      ...userBubbleAttachmentFields(attachments),
+      ...userBubbleAttachmentFields(attachments, threadRoot),
       ...(liveTrace ? { liveContext: liveTrace } : {}),
       // méta KB fidèle à l'envoi (plan 049) : sources attachées à CE moment,
       // titres depuis le cache kbSources (repli sur l'id si pas encore chargé)
@@ -3874,14 +3869,14 @@ export default function App() {
       const consigneAttente = managedDiscussion ? null : consumePendingConsigne();
       // sélection KB « en attente » (accueil/boot) adoptée par ce fil
       const kbInit = managedDiscussion ? {} : consumePendingKb({
-        id, provider, projectRoot: activeProject ?? "", title: displayPrompt.slice(0, 40),
+        id, provider, projectRoot: activeProject ?? "", title: provisionalTitle,
         ...(consigneAttente ? { consigne: consigneAttente } : {}),
       });
       setDraftThreads((p) => [
         {
           id: id as string,
           projectRoot: activeProject ?? "",
-          title: displayPrompt.slice(0, 40),
+          title: provisionalTitle,
           provider,
           sessionId: null,
           status: "idle" as const,
@@ -3909,7 +3904,7 @@ export default function App() {
     if (mock) {
       setDraftThreads((p) =>
         p.map((t) =>
-          t.id === id ? { ...t, title: displayPrompt.slice(0, 40), status: "running" } : t,
+          t.id === id ? { ...t, title: provisionalTitle, status: "running" } : t,
         ),
       );
       setTimeout(() => {
@@ -3948,7 +3943,7 @@ export default function App() {
     }
     if (ws.current) {
       const displayEvent = {
-        ...archivedUserEvent(userEvent, attachments, imagePaths),
+        ...archivedUserEvent(userEvent, imagePaths),
         ...(liveTrace ? { liveContext: liveTrace } : {}),
       };
       // Consigne (plan 2026-09-01) : rafraîchir la copie AVANT le tour, sur le
@@ -3978,6 +3973,7 @@ export default function App() {
         prompt: fullPrompt,
         clientMessageId,
         displayEvent,
+        ...(subject ? { subject } : {}),
         ...(codexInputs ? { inputs: codexInputs } : {}),
         ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
         ...providerTurnOptions({
@@ -4037,6 +4033,7 @@ export default function App() {
       activeIdRef.current = targetId;
     }
     const fullPrompt = promptWithAttachments(queued.prompt, queuedAttachments);
+    const subject = queued.prompt.trim() ? "" : messageSubject(queuedAttachments);
     const clientMessageId = crypto.randomUUID();
     const imagePaths = localImagePathsForAttachments(queuedAttachments, thread.projectRoot ?? "");
     const pluginSkills = revalidateQueuedPluginSkills(queued.pluginSkills,
@@ -4057,7 +4054,7 @@ export default function App() {
       text: annotationDisplayText(queued.prompt, queuedAttachments),
       ts: Date.now(),
       meta: { provisional: true as const, messageId: clientMessageId },
-      ...userBubbleAttachmentFields(queuedAttachments),
+      ...userBubbleAttachmentFields(queuedAttachments, thread.projectRoot ?? ""),
       ...(queuedTrace ? { liveContext: queuedTrace } : {}),
     };
     setEvents((current) => ({
@@ -4080,9 +4077,10 @@ export default function App() {
       prompt: fullPrompt,
       clientMessageId,
       displayEvent: {
-        ...archivedUserEvent(userEvent, queuedAttachments, imagePaths),
+        ...archivedUserEvent(userEvent, imagePaths),
         ...(queuedTrace ? { liveContext: queuedTrace } : {}),
       },
+      ...(subject ? { subject } : {}),
       ...(codexInputs ? { inputs: codexInputs } : {}),
       ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
       ...providerTurnOptions(queued),
@@ -4525,7 +4523,7 @@ export default function App() {
   const threadActions = createThreadActions({
     ws, activeId, activeProject, allThreads,
     activeIdRef, activeProjectRef, allThreadsRef, eventsRef,
-    pendingRevert, pendingResend, pendingGoal, pendingPaste,
+    pendingRevert, pendingResend, pendingGoal,
     setActiveId, setEvents, setDraftThreads, setInjectText, requestHistory,
   });
 
@@ -4901,15 +4899,10 @@ export default function App() {
   // barre du haut — le compter comme surcouche cacherait le
   // navigateur/terminal sans raison.
   //
-  // Passés en revue et ÉCARTÉS (même voile Base UI plein écran, mais état
-  // profondément local, pas branché ici — voir fix-finale-report.md pour le
-  // détail) : les dialogues de `git/GitCommitsView.tsx` et
-  // `git/GitToolbar.tsx` (5+ booléons `useState` par fichier), le
-  // `pageDraft` de `KnowledgeSurface.tsx`, et `expandedIndex` dans
-  // `chat/ImageViewPreview.tsx` (une instance par message affiché).
-  // `RemoteDevicesGroup` est écarté aussi, mais pour une autre raison :
-  // il ne se rend que sous `settings/sections/General.tsx`, donc déjà
-  // couvert par `showSettings`.
+  // Les fenêtres dont l'état reste local (dialogues de Git, brouillon de page,
+  // image en grand) ne sont pas listées : la page du navigateur les suit
+  // elle-même (lib/pageCover.ts). `RemoteDevicesGroup` ne se rend que dans les
+  // réglages, déjà couverts par `showSettings`.
   const overlayOpen = galleryFullscreen || showSettings || paletteOpen || qaMode === "open" || pluginsOpen
     || newChatRequest != null || articleDialogOpen || projectSettingsRoot != null || setupWelcomeOpen
     || projectsHome != null;
@@ -4980,6 +4973,7 @@ export default function App() {
         </LazyBoundary>
       )}
       <UnsavedDocumentsGuard />
+      <PictureHost />
       {paletteOpen && (
         <LazyBoundary fallback={null}>
           <CommandPalette context={paletteContext} onClose={() => setPaletteOpen(false)} />

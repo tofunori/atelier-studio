@@ -4,6 +4,7 @@
 import React, { useEffect, useRef, type MutableRefObject } from "react";
 import { BotIcon, ChartSplineIcon, PlugIcon } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { readPastedImages } from "../../lib/pastedImages";
 import { ProviderIcon } from "../icons";
 import { FileTypeIcon } from "./toolPresentation";
 import { ANY_MENTION, isValidSkill, MENTION_PILL, mentionLabel, PILLS } from "./mentions";
@@ -129,16 +130,9 @@ export function PromptTextarea(p: {
             if (bd) bd.scrollTop = e.currentTarget.scrollTop;
           }}
           onPaste={(e) => {
-            for (const item of e.clipboardData.items) {
-              if (item.type.startsWith("image/")) {
-                e.preventDefault();
-                const file = item.getAsFile();
-                if (!file) continue;
-                const reader = new FileReader();
-                reader.onload = () => p.onPasteImage(String(reader.result));
-                reader.readAsDataURL(file);
-                return;
-              }
+            if (readPastedImages(e.clipboardData, p.onPasteImage)) {
+              e.preventDefault();
+              return;
             }
             // long collage de texte → chip compact au lieu de gonfler le champ
             const pasted = e.clipboardData.getData("text/plain");

@@ -352,30 +352,8 @@
 @media (max-width: 650px), (pointer: coarse) { .ui-activity-trigger { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .ui-activity-trigger, .ui-activity-icon, .ui-activity-trigger > .tool-tick { transition: none; } }
 
-/* Image view — même grammaire que Codex : vignette 80 px, neutre et sans
-   carte colorée. La couleur du glyphe de résumé reste celle du texte courant. */
-.image-view-thumbnails { display: flex; max-width: 100%; gap: 8px; padding: 2px 0 4px; overflow-x: auto; scrollbar-width: none; }
-.image-view-thumbnails::-webkit-scrollbar { display: none; }
-.image-view-thumbnail { width: 80px; height: 80px; flex: 0 0 80px; display: grid; place-items: center; padding: 0;
-  overflow: hidden; border: 1px solid var(--border-default); border-radius: var(--radius-surface); background: var(--surface-inset);
-  color: var(--text-muted); cursor: zoom-in; }
-.image-view-thumbnail:disabled { cursor: default; opacity: 1; }
-.image-view-thumbnail:not(:disabled):hover { border-color: var(--border-strong); }
-/* anneau de focus : mêmes tokens que le groupe .ui-focusable — `--focus-ring`
-   n'existe pas dans src/ (uniquement dans le template galerie), la déclaration
-   était invalide et donc jetée : aucun focus visible sur les vignettes. */
-.image-view-thumbnail:not(:disabled):focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
-}
-.image-view-thumbnail img { width: 100%; height: 100%; display: block; object-fit: cover; }
-.image-view-thumbnail > svg { width: 18px; height: 18px; stroke-width: 1.35; }
-.image-view-loading { width: 22px; height: 22px; border: 1px solid var(--border-default); border-top-color: var(--text-muted);
-  border-radius: 50%; animation: ui-spin var(--motion-spin) linear infinite; }
-
 @media (prefers-reduced-motion: reduce) {
   .working-label::before { animation: none; }
-  .image-view-loading { animation: none; }
 }
 
 /* ---- ScrollToBottom — bouton contextuel compact, façon Codex ---------- */

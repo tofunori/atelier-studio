@@ -30,18 +30,17 @@ export type ProvisionalEventMeta = { provisional: true; messageId: string };
 
 // meta par intersection : une seule déclaration pour toutes les branches de l'union
 type AgentEventBody =
-  | { kind: "user"; text: string; imageUrl?: string; label?: string;
+  | { kind: "user"; text: string; label?: string;
       context?: TurnContext;
       /* pastes locaux = texte complet ; restaurés (UserDisplayEvent archivé) = name+lines,
          plus le texte depuis 2026-09-14 — les archives antérieures n'en ont pas */
       pastes?: { name: string; text?: string; lines?: number }[];
       /* sources KB attachées AU MOMENT de l'envoi (plan 049) — méta fidèle à l'historique */
       kb?: { count: number; titles: string[] };
-      /* figure annotée (galerie) : badges numérotés dessinés sur l'image, rendus
-         sous la vignette — sans eux, le fil n'affichait qu'un nom de fichier */
-      notes?: { n: number; text: string }[];
-      /* images locales jointes (UserDisplayEvent archivé) : vignette d'une
-         figure annotée quand le tour revient de l'historique */
+      /* toutes les images du message, aperçu compris tant que l'app est ouverte */
+      images?: SentImage[];
+      /* fichiers image donnés à l'agent : la seule trace des images dans les
+         archives d'avant le 2026-12-23 et dans les messages de l'iPhone */
       imagePaths?: string[];
       /* cartes « article » des pièces jointes (2026-11-02), alignées sur `label` */
       files?: ChatFileRef[];
@@ -321,9 +320,20 @@ export type UserDisplayEvent = {
   ts?: number;
   label?: string;
   pastes?: { name: string; lines: number; text?: string }[];
+  images?: Omit<SentImage, "src">[];
   imagePaths?: string[];
   files?: ChatFileRef[];
   liveContext?: LiveContextTrace;
+};
+
+/** Image d'un message envoyé. `path` suffit à la revoir après un redémarrage ;
+ *  `src`, l'aperçu déjà en main, ne s'archive jamais. `notes` : les badges
+ *  numérotés d'une figure annotée. */
+export type SentImage = {
+  name: string;
+  path?: string;
+  src?: string;
+  notes?: { n: number; text: string }[];
 };
 
 /** Pièce jointe d'un message envoyé, rendue en carte « article ». `path` :
@@ -557,6 +567,8 @@ export type SendOptions = {
   mode?: "steer" | "queue";
   clientMessageId?: string;
   displayEvent?: UserDisplayEvent;
+  /** Ce dont parle un message sans un mot : le titre provisoire du chat. */
+  subject?: string;
   webSearch?: boolean;
   additionalDirectories?: string[];
   autoReview?: { enabled: boolean; provider: string; model: string; effort: string; trigger: string; autofix?: boolean };

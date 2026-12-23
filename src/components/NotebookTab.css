@@ -526,13 +526,7 @@
 }
 
 .nb-figure-stage {
-  display: block;
   width: 100%;
-  cursor: zoom-in;
-}
-
-.nb-figure-stage.is-annotating {
-  cursor: default;
 }
 
 .nb-figure-media {
@@ -828,53 +822,6 @@
   justify-content: space-between;
   font-size: var(--fs-body-s);
   color: var(--text-muted);
-}
-
-/* Table lumineuse plein panneau */
-.nb-lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  background: var(--scrim-viewer);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-6);
-}
-
-.nb-lightbox-dialog {
-  width: min(860px, 100%);
-  max-height: 90vh;
-  overflow: auto;
-  padding: var(--sp-5);
-  border-radius: var(--radius-surface);
-  background: var(--surface-app);
-  box-shadow: var(--elevation-overlay);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-}
-
-.nb-lightbox-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--fs-body-s);
-  color: var(--text-secondary);
-}
-
-.nb-lightbox-body {
-  padding: var(--sp-4);
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-}
-
-.nb-lightbox-body img,
-.nb-lightbox-body svg {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  margin: 0 auto;
 }
 
 /* Bandeaux d'état (fichier modifié ailleurs, copie de secours, noyau arrêté) */

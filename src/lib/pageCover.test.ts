@@ -42,6 +42,21 @@ describe("watchCover : ce qui s'ouvre au-dessus de la page native", () => {
     stop();
   });
 
+  it("la visionneuse d'images, posée d'un bloc sur la fenêtre, compte aussi", async () => {
+    const { onChange, stop } = watchPage();
+    const viewer = document.createElement("div");
+    viewer.setAttribute("role", "dialog");
+    viewer.setAttribute("data-page-cover", "");
+    place(viewer, 0, 0, 1512, 900);
+    document.body.append(viewer);
+    await settle();
+    expect(onChange.mock.calls).toEqual([[true]]);
+    viewer.remove();
+    await settle();
+    expect(onChange.mock.calls).toEqual([[true], [false]]);
+    stop();
+  });
+
   it("un menu ouvert ailleurs, ou une infobulle, n'y change rien", async () => {
     const { onChange, stop } = watchPage();
     openMenu("menu", 20, 40, 220, 400);

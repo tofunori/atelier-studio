@@ -22,8 +22,6 @@ import {
   CpuIcon,
   HistoryIcon,
   MessageSquareIcon,
-  MessageSquarePlusIcon,
-  DownloadIcon,
   NotebookIcon,
   PencilIcon,
   PlayIcon,
@@ -55,6 +53,7 @@ import {
   type NotebookKernelStatus,
   type NotebookSnapshot,
   type UiCell,
+  figureRank,
   type UiOutput,
 } from "../lib/notebook";
 import { setDocumentUnsaved } from "../lib/unsavedDocuments";
@@ -71,6 +70,7 @@ import {
 } from "../lib/notebookRun";
 import { caretOffsetAt } from "../lib/caretOffset";
 import { passageFromRange, useNotebookAnnotations, type NotebookPassage } from "./notebook/notebookAnnotations";
+import type { NotebookFigureData } from "./notebook/figureMarks";
 import { NotebookFigure } from "./notebook/NotebookFigure";
 import { NotebookCodeEditor } from "./NotebookCodeEditor";
 import { MD_COMPONENTS, MdBody, highlightCode, useMdPlugins } from "./chat/md";
@@ -103,15 +103,7 @@ export type NotebookTabProps = {
   path: string;
   projectRoot: string;
   visible: boolean;
-  galleryDir?: string;
   paneControls?: ReactNode;
-};
-
-type LightboxFigure = {
-  cellIndex: number;
-  format: "svg" | "png" | "jpeg";
-  payload: string;
-  safeSvg?: string;
 };
 
 type CompletionState = {
@@ -682,24 +674,25 @@ function ErrorOutput({
 const OutputBlock = memo(function OutputBlock({
   output,
   cellIndex,
+  rank,
   cellCount,
   notebookName,
   mdRemark,
   mdRehype,
-  onOpenLightbox,
   onSaveFigure,
-  savedKeySet,
+  savedPayloads,
 }: {
   output: UiOutput;
   cellIndex: number;
+  /** Rang de cette figure parmi celles de la cellule. */
+  rank: number;
   /** Numéro d'exécution de la cellule : celui de « Out[n] » dans Jupyter. */
   cellCount?: number | null;
   notebookName: string;
   mdRemark: any[];
   mdRehype: any[];
-  onOpenLightbox: (fig: LightboxFigure) => void;
-  onSaveFigure: (fig: LightboxFigure, figKey: string) => unknown;
-  savedKeySet: ReadonlySet<string>;
+  onSaveFigure: (figure: NotebookFigureData, cellIndex: number, rank: number) => Promise<boolean>;
+  savedPayloads: ReadonlySet<string>;
 }) {
   // Hooks avant tout retour anticipé (règles des hooks).
   const rawHtml = output.kind === "data" ? output.textHtml : undefined;
@@ -738,23 +731,20 @@ const OutputBlock = memo(function OutputBlock({
     );
   }
 
-  const hasFigure = Boolean(safeSvg || output.imagePng || output.imageJpeg);
-  const figure: LightboxFigure | null = safeSvg
-    ? { cellIndex, format: "svg", payload: output.imageSvg ?? safeSvg, safeSvg }
+  const figure: NotebookFigureData | null = safeSvg
+    ? { format: "svg", payload: output.imageSvg ?? safeSvg, safeSvg }
     : output.imagePng
-      ? { cellIndex, format: "png", payload: output.imagePng }
+      ? { format: "png", payload: output.imagePng }
       : output.imageJpeg
-        ? { cellIndex, format: "jpeg", payload: output.imageJpeg }
+        ? { format: "jpeg", payload: output.imageJpeg }
         : null;
-  const figKey = figure ? `${cellIndex}:${figure.format}:${figure.payload.slice(0, 32)}` : "";
-  const isSaved = figKey ? savedKeySet.has(figKey) : false;
 
   const outLabel = `Out[${output.executionCount ?? cellCount ?? cellIndex}]`;
   const citeFigure = () => {
-    const label = `${notebookName} · ${outLabel}`;
+    const name = `${notebookName} · ${outLabel}`;
     window.dispatchEvent(
       new CustomEvent("kernel-add-to-chat", {
-        detail: { text: `${t("notebook.figure-cite", { label })}\n` },
+        detail: { text: `${t("notebook.figure-cite", { label: name })}\n`, name },
       }),
     );
   };
@@ -801,20 +791,19 @@ const OutputBlock = memo(function OutputBlock({
         </div>
       ) : null}
 
-      {hasFigure && figure ? (
+      {figure ? (
         <NotebookFigure
           figure={figure}
-          label={`${notebookName} · ${outLabel}`}
+          notebook={notebookName}
           outLabel={outLabel}
           alt={t("notebook.figure-alt", { n: cellIndex })}
-          saved={isSaved}
-          onExpand={() => onOpenLightbox(figure)}
-          onSave={() => onSaveFigure(figure, figKey)}
+          saved={savedPayloads.has(figure.payload)}
+          onSave={() => onSaveFigure(figure, cellIndex, rank)}
           onCite={citeFigure}
         />
       ) : null}
 
-      {!safeHtml && !output.textMarkdown && !output.textLatex && !hasFigure && output.textPlain ? (
+      {!safeHtml && !output.textMarkdown && !output.textLatex && !figure && output.textPlain ? (
         <pre className="nb-plain-out" data-part="output">
           {output.textPlain}
         </pre>
@@ -830,7 +819,6 @@ export default function NotebookTab({
   path,
   projectRoot,
   visible,
-  galleryDir,
   paneControls,
 }: NotebookTabProps) {
   const mdPlugins = useMdPlugins();
@@ -856,8 +844,9 @@ export default function NotebookTab({
   const [diffUntracked, setDiffUntracked] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
 
-  const [lightbox, setLightbox] = useState<LightboxFigure | null>(null);
-  const [savedFigures, setSavedFigures] = useState<ReadonlySet<string>>(() => new Set());
+  // Contenu des figures déjà enregistrées : deux figures de même taille ont le
+  // même début, seul le tout les distingue.
+  const [savedPayloads, setSavedPayloads] = useState<ReadonlySet<string>>(() => new Set());
   const [picked, setPicked] = useState<PickedSelection | null>(null);
   // Où poser le curseur quand une cellule passe en édition (point cliqué).
   const [editCaret, setEditCaret] = useState<number | null>(null);
@@ -1165,19 +1154,6 @@ export default function NotebookTab({
     };
   }, []);
 
-  // Fermeture de la table lumineuse par Échap.
-  useEffect(() => {
-    if (!lightbox) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        setLightbox(null);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [lightbox]);
-
   const commitActiveEdit = useCallback(async (): Promise<NotebookSnapshot | null> => {
     if (!editingCellId) return snapshotRef.current;
     const cellId = editingCellId;
@@ -1425,23 +1401,25 @@ export default function NotebookTab({
   );
 
   const handleSaveFigure = useCallback(
-    async (fig: LightboxFigure, figKey: string) => {
+    async (figure: NotebookFigureData, cellIndex: number, rank: number) => {
       try {
         const res = await notebookCommand<{ savedRel: string }>("saveFigure", {
           path,
           projectRoot,
-          galleryDir,
-          cellIndex: fig.cellIndex,
-          format: fig.format,
-          payload: fig.payload,
+          cellIndex,
+          figureRank: rank,
+          format: figure.format,
+          payload: figure.payload,
         });
-        setSavedFigures((prev) => new Set(prev).add(figKey));
-        void showSuccess(`${t("notebook.saved-fig")} · ${res.savedRel}`);
+        setSavedPayloads((prev) => new Set(prev).add(figure.payload));
+        void showSuccess(`${t("kernel.figure-saved")} · ${res.savedRel}`);
+        return true;
       } catch (err) {
         void showError((err as Error).message);
+        return false;
       }
     },
-    [path, projectRoot, galleryDir],
+    [path, projectRoot],
   );
 
   const applyCompletion = useCallback(
@@ -1784,6 +1762,7 @@ export default function NotebookTab({
 
       <div
         className="nb-scroll"
+        data-pictures=""
         ref={scrollerRef}
         onScroll={() => {
           if (picked) setPicked(null);
@@ -1913,7 +1892,7 @@ export default function NotebookTab({
                                 {isEditing ? <CheckIcon size={14} /> : <PencilIcon size={14} />}
                               </IconButton>
                               <IconButton size="s" label={t("notebook.cite")} title={t("notebook.cite")} onClick={() => citeCell(cell)}>
-                                <MessageSquarePlusIcon size={14} />
+                                <MessageSquareIcon size={14} />
                               </IconButton>
                               <IconButton
                                 size="s"
@@ -2060,7 +2039,7 @@ export default function NotebookTab({
                             {copiedCellId === cell.id ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
                           </IconButton>
                           <IconButton size="s" label={t("notebook.cite")} title={t("notebook.cite")} onClick={() => citeCell(cell)}>
-                            <MessageSquarePlusIcon size={14} />
+                            <MessageSquareIcon size={14} />
                           </IconButton>
                           {mode === "live" ? (
                             <IconButton
@@ -2178,13 +2157,13 @@ export default function NotebookTab({
                                     key={oi}
                                     output={out}
                                     cellIndex={cell.index}
+                                    rank={figureRank(cell.outputs, oi)}
                                     cellCount={cell.executionCount}
                                     notebookName={title}
                                     mdRemark={mdPlugins.remark}
                                     mdRehype={mdPlugins.rehype}
-                                    onOpenLightbox={setLightbox}
                                     onSaveFigure={handleSaveFigure}
-                                    savedKeySet={savedFigures}
+                                    savedPayloads={savedPayloads}
                                   />
                                   ),
                                 )}
@@ -2270,57 +2249,6 @@ export default function NotebookTab({
             </span>
           ) : null}
         </SurfaceFoot>
-      ) : null}
-
-      {lightbox ? (
-        <div
-          className="nb-lightbox"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("notebook.figure-of", { n: lightbox.cellIndex })}
-          onClick={() => setLightbox(null)}
-        >
-          <div className="nb-lightbox-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="nb-lightbox-head">
-              <span>
-                {title} · Out[{lightbox.cellIndex}]
-              </span>
-              <div className="nb-toolbar-group">
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  onClick={() =>
-                    void handleSaveFigure(
-                      lightbox,
-                      `${lightbox.cellIndex}:${lightbox.format}:${lightbox.payload.slice(0, 32)}`,
-                    )
-                  }
-                >
-                  <DownloadIcon size={12} />
-                  <span>{t("notebook.save-fig")}</span>
-                </Button>
-                <IconButton
-                  size="s"
-                  label={t("notebook.close-viewer")}
-                  title={t("notebook.close-viewer")}
-                  onClick={() => setLightbox(null)}
-                >
-                  <XIcon size={14} />
-                </IconButton>
-              </div>
-            </div>
-            <div className="nb-lightbox-body">
-              {lightbox.format === "svg" && lightbox.safeSvg ? (
-                <div dangerouslySetInnerHTML={{ __html: lightbox.safeSvg }} />
-              ) : (
-                <img
-                  src={`data:image/${lightbox.format};base64,${lightbox.payload}`}
-                  alt={t("notebook.figure-of", { n: lightbox.cellIndex })}
-                />
-              )}
-            </div>
-          </div>
-        </div>
       ) : null}
     </div>
   );

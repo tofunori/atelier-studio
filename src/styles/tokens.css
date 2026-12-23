@@ -258,11 +258,6 @@
   --elevation-overlay: var(--elev);
   /* voile derrière un tiroir superposé — même famille que l'ombre douce */
   --scrim: rgba(0, 0, 0, 0.25);
-  /* Visionneuse d'images (CHAT-22) : voile sombre de « table lumineuse »,
-   * identique dans les deux thèmes, et le texte clair qui s'y pose. */
-  --scrim-viewer: rgba(0, 0, 0, 0.75);
-  --on-scrim-viewer: rgba(255, 255, 255, 0.82);
-  --on-scrim-viewer-hover: rgba(255, 255, 255, 0.1);
 
   /* -- z-index --------------------------------------------------------------
    * échelle unique ; les valeurs historiques (30/50/60/90/120/260) migrent

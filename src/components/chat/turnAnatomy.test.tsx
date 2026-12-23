@@ -14,6 +14,7 @@ import { renderUi, resetTestState } from "../../test/render";
 import { events, FIXED_TS } from "../../test/fixtures";
 import { setWs } from "../../lib/wsBus";
 import { setLanguage, t } from "../../lib/i18n";
+import { onOpenPicture } from "../../lib/pictures";
 import type { AgentEvent } from "../../lib/ws";
 
 function chatProps(
@@ -560,7 +561,7 @@ describe("anatomie du tour — header d'activité", () => {
 
     expect(document.querySelector(".ui-activity.is-summary")).toBeTruthy();
     await waitFor(() => {
-      expect(document.querySelector(".image-view-thumbnails img")).toBeTruthy();
+      expect(document.querySelector(".picture-thumbs img")).toBeTruthy();
     });
     expect(document.querySelector(".ui-activity:not(.is-summary)")).toBeNull();
   });
@@ -933,10 +934,12 @@ describe("anatomie du tour — header d'activité", () => {
     expect(icon).toHaveAttribute("stroke", "currentColor");
 
     fireEvent.click(activity.querySelector(".tool-output-head") as HTMLButtonElement);
-    const thumbnail = await screen.findByRole("button", { name: /Aperçu de/i });
-    expect(thumbnail).toHaveClass("image-view-thumbnail");
+    const thumbnail = await screen.findByRole("button", { name: "Agrandir Image" });
+    const opened = vi.fn();
+    const stop = onOpenPicture(opened);
     fireEvent.click(thumbnail);
-    expect(screen.getByRole("dialog", { name: "Aperçu agrandi de l’image" })).toBeInTheDocument();
+    stop();
+    expect(opened.mock.calls[0][0]).toMatchObject({ start: 0, pictures: [{ name: "Image", src: imageUrl }] });
   });
 
   it("garde imageView autonome entre deux groupes de commandes", () => {
@@ -1180,26 +1183,28 @@ describe("figure annotée envoyée depuis la galerie", () => {
   });
   // 2026-09-04 : le fil n'affichait que le nom du fichier généré (horodaté)
   // au-dessus d'une bulle vide — vignette absente, notes jamais rendues.
-  it("montre la vignette, la figure source et les badges numérotés", () => {
+  it("montre la vignette, la figure source et les badges numérotés", async () => {
     const evenements: AgentEvent[] = [
       {
         kind: "user",
         text: "",
         ts: FIXED_TS,
-        imageUrl: "data:image/png;base64,iVBORw0KGgo=",
-        label: "fig3_regional_years.png",
-        notes: [
-          { n: 1, text: "déplacer la carte" },
-          { n: 2, text: "l'axe des années déborde" },
-        ],
-      } as AgentEvent,
+        images: [{
+          name: "fig3_regional_years.png",
+          src: "data:image/png;base64,iVBORw0KGgo=",
+          notes: [
+            { n: 1, text: "déplacer la carte" },
+            { n: 2, text: "l'axe des années déborde" },
+          ],
+        }],
+      },
     ];
     renderUi(<Chat {...chatProps({ events: evenements })} />);
     // vignette discrète, jamais l'image en grand : Thierry a la figure sous
     // les yeux dans la galerie, le fil n'a besoin que du rappel
-    expect(document.querySelector(".user-annot-thumb")).toBeTruthy();
-    expect(document.querySelector(".user-img")).toBeNull();
-    expect(screen.getByText("fig3_regional_years.png")).toBeTruthy();
+    expect(await screen.findByText("fig3_regional_years.png")).toBeTruthy();
+    expect(document.querySelector(".user-annot-thumb img")).toBeTruthy();
+    expect(document.querySelector(".picture-thumb")).toBeNull();
     expect(screen.getByText("déplacer la carte")).toBeTruthy();
     expect(screen.getByText("l'axe des années déborde")).toBeTruthy();
     const badges = [...document.querySelectorAll(".user-annot-badge")].map((b) => b.textContent);
@@ -1208,13 +1213,42 @@ describe("figure annotée envoyée depuis la galerie", () => {
     expect(document.querySelector(".user-bubble")).toBeNull();
   });
 
-  it("un message image sans notes garde le rendu d'avant", () => {
-    const evenements: AgentEvent[] = [
-      { kind: "user", text: "regarde", ts: FIXED_TS,
-        imageUrl: "data:image/png;base64,iVBORw0KGgo=" } as AgentEvent,
-    ];
-    renderUi(<Chat {...chatProps({ events: evenements })} />);
+  it("un message sans notes montre chacune de ses images, et ses fichiers en cartes", async () => {
+    const src = "data:image/png;base64,iVBORw0KGgo=";
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "regarde", ts: FIXED_TS,
+      images: [{ name: "coller-1787605830634.png", src }, { name: "carte.png", src }],
+      label: "obs.csv", files: [{ name: "obs.csv" }] }] })} />);
+    expect(document.querySelectorAll(".picture-thumb img")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: t("picture.enlarge-name", { name: t("context.pasted-image") }) })).toBeTruthy();
+    await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("obs.csv"));
     expect(document.querySelector(".user-annots")).toBeNull();
+  });
+
+  it("un message fait d'une image peut repartir sans un mot, un message de mots non", () => {
+    const onEditSend = vi.fn();
+    const image = { name: "carte.png", src: "data:image/png;base64,iVBORw0KGgo=" };
+    renderUi(<Chat {...chatProps({ onEditSend, events: [
+      { kind: "user", text: "", ts: FIXED_TS, images: [image] },
+      { kind: "user", text: "et ceci", ts: FIXED_TS + 1 },
+    ] })} />);
+    const [picture, words] = screen.getAllByRole("button", { name: t("action.edit-resend") });
+    const field = () => document.querySelector(".edit-box textarea") as HTMLTextAreaElement;
+    fireEvent.click(words);
+    fireEvent.change(field(), { target: { value: " " } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(onEditSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: t("action.cancel") }));
+    fireEvent.click(picture);
+    expect(field().placeholder).toBe(t("chat.placeholder"));
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(onEditSend).toHaveBeenCalledWith(0, "", "");
+    expect(field()).toBeNull();
+  });
+
+  it("dit en une ligne qu'une automatisation a écrit le message, sans carte de fichier", () => {
+    renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "Résume la nuit", ts: FIXED_TS, label: "Automatisation" }] })} />);
+    expect(screen.getByText(t("chat.sent-by-automation"))).toBeTruthy();
+    expect(document.querySelector(".user-file-attachment")).toBeNull();
   });
 });
 

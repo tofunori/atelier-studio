@@ -2,11 +2,11 @@
 // depuis le dispatcher de Chat.tsx. Chaque composant est memoizable : état
 // (editing, plis) et callbacks restent dans Chat, passés en props.
 // Clés et classes inchangées : le streaming et l'ancrage ne bougent pas.
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeTurnStatus } from "./activeTurnStatus";
 import { useSmoothedStream } from "./useSmoothedStream";
 import { useLiveTailText } from "../../hooks/useThreadEvents";
-import { BookIcon, CheckIcon, EyeIcon, FileTextIcon, Undo2Icon, XIcon } from "lucide-react";
+import { BookIcon, CheckIcon, ClockIcon, EyeIcon, FileTextIcon, Undo2Icon, XIcon } from "lucide-react";
 import { AgentEvent } from "../../lib/ws";
 import { isStoppedTerminal, type ChatTurnViewModel, type ToolAction } from "../../lib/chat/turnViewModel";
 import type { PluginCatalogEntry } from "../../lib/plugins";
@@ -27,10 +27,9 @@ import { ActivityDisclosure, Button, EmptyState, IconButton, RowButton, Tooltip,
 import { Bubble, BubbleContent } from "../shadcn/bubble";
 import { Message, MessageContent, MessageFooter } from "../shadcn/message";
 import { Textarea } from "../shadcn/textarea";
-import { annotationCards, isAnnotationLabel } from "../../lib/annotationCards";
+import { rewordedText, sentMessage, sentMessageName, type UserEvent } from "../../lib/sentMessage";
 import { AnnotationCard } from "./AnnotationCard";
-import { splitFigureEnvelopes } from "../../lib/figureEnvelope";
-import { chatFileLabel } from "../../lib/turnPayload";
+import { PictureThumbs } from "../Pictures";
 import { sendMotion } from "../../lib/chat/sendMotion";
 // Chunk à part : le budget de l'entrée (scripts/check_entry_budget.mts) est
 // plein, et la carte ne sert qu'aux tours qui portent une figure annotée.
@@ -38,7 +37,6 @@ const FigureAnnotationCard = lazy(() => import("./FigureAnnotationCard").then((m
 const ChatFileCards = lazy(() => import("./ChatFileCards").then((m) => ({ default: m.ChatFileCards })));
 import { RevertConfirmDialog } from "./RevertConfirmDialog";
 
-type UserEvent = Extract<AgentEvent, { kind: "user" }>;
 type DoneEvent = Extract<AgentEvent, { kind: "done" }>;
 export function MessageAction(p: {
   label: string;
@@ -147,22 +145,7 @@ export const UserTurn = memo(function UserTurn(p: {
 }) {
   const e = p.event;
   const i = p.index;
-  // Figure annotée : l'enveloppe destinée à l'agent devient une carte ; la
-  // bulle ne garde que le texte tapé (2026-10-20).
-  const figureView = splitFigureEnvelopes(e.text);
-  const figures = figureView.figures;
-  const bubbleText = figureView.prompt;
-  const annotationView = !e.imageUrl && !e.notes?.length && !figures.length ? annotationCards(e.text) : { prompt: bubbleText, cards: [] };
-  const figureNames = new Set(figures.flatMap((figure) => [figure.name, figure.preview.split("/").pop() ?? ""]));
-  const keepLabel = (label: string) => p.editingText != null ||
-    (!isAnnotationLabel(label, annotationView.cards) && !figureNames.has(label));
-  const attachmentLabels = e.label?.split(" · ").filter(keepLabel) ?? [];
-  // Cartes « article » HORS de la bulle (2026-11-02) : `files` porte chemin
-  // et notice ; un message plus ancien n'a que les noms de `label`.
-  const fileItems = e.files?.filter((file) => keepLabel(chatFileLabel(file))) ?? attachmentLabels;
-  const fileAttachments = e.label && !e.imageUrl && !e.notes?.length && fileItems.length ? (
-    <Suspense fallback={null}><ChatFileCards items={fileItems} /></Suspense>
-  ) : null;
+  const sent = useMemo(() => sentMessage(e), [e]);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   // Envoi « B · Envol » (2026-11-09) : la bulle d'un message qu'on vient
   // d'envoyer reçoit le texte qui vole depuis le composeur. Au montage
@@ -184,44 +167,23 @@ export const UserTurn = memo(function UserTurn(p: {
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(Math.max(textarea.scrollHeight, 48), 160)}px`;
   }, [p.editingText]);
+  // Un message garde ce qu'il joint : il peut repartir sans un mot.
+  const resendable = Boolean(p.editingText?.trim() || sentMessageName({ ...sent, text: "" }) || e.pastes?.length);
   const submitEdit = () => {
-    if (!p.editingText?.trim()) return;
-    p.onEditSend(i, e.text, p.editingText);
+    if (!resendable || p.editingText == null) return;
+    p.onEditSend(i, e.text, rewordedText(e.text, p.editingText));
     p.onEditingChange(null);
   };
+  const passages = sent.passages.map((passage, index) => <AnnotationCard key={index} annotation={passage} />);
   return (
-    <Message id={`msg-${i}`} align="end" className="chat-message user-message">
+    <Message id={`msg-${i}`} align="end" className="chat-message user-message" data-pictures="">
     <MessageContent className="user-wrap">
-      {figures.length > 0 ? <Suspense fallback={null}>{figures.map((figure, index) => (
-        <FigureAnnotationCard key={figure.preview} envelope={figure}
-          imageUrl={index === 0 ? e.imageUrl : undefined}
-          imagePath={e.imagePaths?.find((path) => path.endsWith(`/${figure.preview}`))
-            ?? (figures.length === 1 && e.imagePaths?.length === 1 ? e.imagePaths[0] : undefined)} />
-      ))}</Suspense> : e.notes && e.notes.length > 0 ? (
-        // Figure annotée : vignette DISCRÈTE (Thierry a déjà la figure sous les
-        // yeux dans la galerie), nom de la figure source, et les badges dessinés
-        // sur l'image en clair. Largeur explicite : dans une bulle en
-        // shrink-to-fit, une liste sans largeur s'empilait lettre par lettre.
-        <div className="user-annot">
-          {e.imageUrl && <img className="user-annot-thumb" src={e.imageUrl} alt="" />}
-          <div className="user-annot-body">
-            {e.label && <div className="user-annot-title">{e.label}</div>}
-            <ul className="user-annots">
-              {e.notes.map((note) => (
-                <li key={note.n}>
-                  <span className="user-annot-badge">{note.n}</span>
-                  <span>{note.text}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      ) : (
-        <>
-          {e.imageUrl && <img className="user-img" src={e.imageUrl} alt="" />}
-          {e.label && e.imageUrl && <div className="user-label">{e.label}</div>}
-        </>
+      {sent.figures.length > 0 && (
+        <Suspense fallback={null}>
+          {sent.figures.map((figure, index) => <FigureAnnotationCard key={index} figure={figure} />)}
+        </Suspense>
       )}
+      <PictureThumbs pictures={sent.pictures} whole end />
       {e.kb && e.kb.count > 0 && (
         <div className="user-kb-meta">
           <BookIcon size={12} />
@@ -248,7 +210,8 @@ export const UserTurn = memo(function UserTurn(p: {
         </RowButton>
         );
       })}
-      {fileAttachments}
+      {/* Cartes « article » HORS de la bulle (2026-11-02). */}
+      {sent.files.length > 0 && <Suspense fallback={null}><ChatFileCards items={sent.files} /></Suspense>}
       {p.editingText != null ? (
         <div className="edit-box-shell">
           <form className="edit-box" onSubmit={(ev) => { ev.preventDefault(); submitEdit(); }}>
@@ -262,6 +225,7 @@ export const UserTurn = memo(function UserTurn(p: {
                 variant="bare"
                 className="edit-message-textarea tw:min-h-12 tw:max-h-40 tw:resize-none"
                 autoFocus
+                placeholder={t("chat.placeholder")}
                 value={p.editingText}
                 rows={1}
                 onChange={(ev) => p.onEditingChange(ev.target.value)}
@@ -275,11 +239,12 @@ export const UserTurn = memo(function UserTurn(p: {
                   }
                 }}
               />
+              {passages}
             </div>
             <div className="edit-actions">
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="sm"
                 className="edit-cancel tw:rounded-[var(--radius-control)] tw:px-3"
                 onClick={() => p.onEditingChange(null)}
@@ -291,23 +256,29 @@ export const UserTurn = memo(function UserTurn(p: {
                 variant="primary"
                 size="sm"
                 className="edit-send tw:rounded-[var(--radius-control)] tw:px-3"
-                disabled={!p.editingText.trim()}
+                disabled={!resendable}
               >
                 {t("action.send")}
               </Button>
             </div>
           </form>
         </div>
-      ) : bubbleText.trim() ? (
+      ) : passages.length > 0 || sent.text.trim() ? (
         <Bubble ref={bubbleShellRef} variant="secondary" align="end" className="user-bubble-shell">
           <BubbleContent className="user-bubble tw:rounded-[var(--radius-surface)]">
-            {annotationView.cards.length ? <>
-              {annotationView.prompt && <div className="chat-annotation-prompt">{p.renderBubbleText(annotationView.prompt)}</div>}
-              {annotationView.cards.map((annotation, index) => <AnnotationCard key={index} annotation={annotation} />)}
-            </> : p.renderBubbleText(bubbleText)}
+            {passages.length > 0 ? <>
+              {sent.text && <div className="chat-annotation-prompt">{p.renderBubbleText(sent.text)}</div>}
+              {passages}
+            </> : p.renderBubbleText(sent.text)}
           </BubbleContent>
         </Bubble>
       ) : null /* pièces jointes seules : leurs cartes, pas de bulle vide */}
+      {sent.automated && (
+        <div className="user-live-context" role="note">
+          <ClockIcon className="user-live-context-glyph" aria-hidden="true" />
+          {t("chat.sent-by-automation")}
+        </div>
+      )}
       {p.editingText == null && e.liveContext?.name && !e.files?.some((file) => file.reply) && (() => {
         // Contexte vivant parti avec ce message : trace grise, sans le texte.
         const where = liveContextWhere(e.liveContext);
@@ -326,14 +297,14 @@ export const UserTurn = memo(function UserTurn(p: {
             {clockText(e.ts, p.timeFormat)}
           </span>
         )}
-        <CopyMessageAction text={e.text} />
-        <MessageAction label={t("action.edit-resend")} onClick={() => p.onEditingChange(e.text)}>
+        {e.text.trim() && <CopyMessageAction text={e.text} />}
+        <MessageAction label={t("action.edit-resend")} onClick={() => p.onEditingChange(sent.text)}>
           <PencilIcon />
         </MessageAction>
         <MessageAction label={t("chat.revert-title")} onClick={() => setRevertAsked(true)}>
           <Undo2Icon size={12} />
         </MessageAction>
-        <PinBtn pinned={p.pinned} onClick={() => p.onTogglePin(i, (figures.length && !bubbleText ? figures[0].name : bubbleText || e.text).slice(0, 44))} />
+        <PinBtn pinned={p.pinned} onClick={() => p.onTogglePin(i, sentMessageName(sent).slice(0, 44))} />
       </MessageFooter>}
       {revertAsked && (
         <RevertConfirmDialog
@@ -369,7 +340,7 @@ export function StreamingText(p: { text: string; working: boolean; streamKey?: s
   const text = useSmoothedStream(liveText, p.working, p.streamKey);
   const kbCiteSources = useKbCiteSources(text);
   return (
-    <Message align="start" className="chat-message assistant-message">
+    <Message align="start" className="chat-message assistant-message" data-pictures="">
     <MessageContent className="msg-wrap">
       <Bubble variant="ghost" className="tw:w-full">
       <BubbleContent className="msg chat-md is-streaming tw:w-full">
@@ -428,7 +399,7 @@ export const AssistantText = memo(function AssistantText(p: {
     </MessageFooter>
   );
   return (
-    <Message id={`msg-${i}`} align="start" className="chat-message assistant-message">
+    <Message id={`msg-${i}`} align="start" className="chat-message assistant-message" data-pictures="">
     <MessageContent className="msg-wrap">
       <Bubble variant="ghost" className="tw:w-full">
       <BubbleContent className="msg chat-md tw:w-full">

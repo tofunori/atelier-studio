@@ -11,6 +11,8 @@ vi.mock("../lib/wsBus", () => ({
 }));
 
 import KernelSurface from "./KernelSurface";
+import { PictureHost } from "./PictureHost";
+import { PictureButton, PictureThumbs } from "./Pictures";
 
 const DIR = "/app/kernel/figures/0123456789abcdef0123456789abcdef";
 const RUNNING = { running: true, kernel: { pid: 1, pythonVersion: "3.12.4", env: { name: "pymc-albedo" }, cwd: "/p", startedAt: "" } };
@@ -25,7 +27,7 @@ function emit(name: string, detail: unknown) {
 
 /** Deux cellules, trois figures, comme un fil où l'on itère sur une figure. */
 async function openWithFigures() {
-  renderUi(<KernelSurface threadId="fil" enabled projectRoot="/p" visible />);
+  renderUi(<><KernelSurface threadId="fil" enabled projectRoot="/p" visible /><PictureHost /></>);
   const req = sent.find((m) => m.type === "kernelCells");
   emit("kernel-cells", {
     requestId: req.requestId, threadId: "fil", status: RUNNING,
@@ -35,13 +37,19 @@ async function openWithFigures() {
   await act(async () => {});
 }
 
+/** La visionneuse se charge au premier clic. */
+async function open(label: string, at = 0) {
+  fireEvent.click(screen.getAllByLabelText(label)[at]);
+  return screen.findByTestId("picture-viewer");
+}
+
 function loaded(img: HTMLImageElement, w = 1600, h = 1000) {
   Object.defineProperty(img, "naturalWidth", { value: w, configurable: true });
   Object.defineProperty(img, "naturalHeight", { value: h, configurable: true });
   fireEvent.load(img);
 }
 
-describe("Visionneuse des figures du noyau", () => {
+describe("Visionneuse d'images, sur les figures du noyau", () => {
   beforeEach(() => {
     resetTestState();
     setLanguage("fr");
@@ -54,8 +62,7 @@ describe("Visionneuse des figures du noyau", () => {
   it("un clic sur l'aperçu ouvre la figure en grand, Échap la ferme et rend le focus", async () => {
     await openWithFigures();
     const thumb = screen.getByLabelText("Agrandir cellule-38-1.png");
-    fireEvent.click(thumb);
-    const viewer = screen.getByTestId("figure-viewer");
+    const viewer = await open("Agrandir cellule-38-1.png");
     expect(viewer.getAttribute("role")).toBe("dialog");
     expect(within(viewer).getByText("cellule-38-1.png")).toBeTruthy();
     expect(within(viewer).getByText("Cellule 38")).toBeTruthy();
@@ -63,15 +70,14 @@ describe("Visionneuse des figures du noyau", () => {
     // La figure n'est pas copiée dans le projet en l'ouvrant.
     expect(sent.some((m) => m.op === "link")).toBe(false);
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByTestId("figure-viewer")).toBeNull();
+    expect(screen.queryByTestId("picture-viewer")).toBeNull();
     expect(document.activeElement).toBe(thumb);
   });
 
   it("Tab reste dans la visionneuse", async () => {
     await openWithFigures();
-    fireEvent.click(screen.getByLabelText("Agrandir cellule-38-1.png"));
-    const viewer = screen.getByTestId("figure-viewer");
-    const close = within(viewer).getByLabelText("Fermer", { selector: "button:not(.figure-viewer-scrim)" });
+    const viewer = await open("Agrandir cellule-38-1.png");
+    const close = within(viewer).getByLabelText("Fermer", { selector: "button:not(.picture-viewer-scrim)" });
     close.focus();
     fireEvent.keyDown(window, { key: "Tab" });
     expect(viewer.contains(document.activeElement)).toBe(true);
@@ -82,17 +88,16 @@ describe("Visionneuse des figures du noyau", () => {
 
   it("le bouton « Agrandir » de la barre de survol ouvre aussi la visionneuse", async () => {
     await openWithFigures();
-    fireEvent.click(screen.getAllByLabelText("Agrandir")[0]);
-    expect(within(screen.getByTestId("figure-viewer")).getByText("1 / 3")).toBeTruthy();
+    const viewer = await open("Agrandir");
+    expect(within(viewer).getByText("1 / 3")).toBeTruthy();
   });
 
   it("← → parcourent les figures du fil, en boucle", async () => {
     await openWithFigures();
-    fireEvent.click(screen.getByLabelText("Agrandir cellule-37-1.png"));
-    const viewer = screen.getByTestId("figure-viewer");
+    const viewer = await open("Agrandir cellule-37-1.png");
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(within(viewer).getByText("cellule-38-1.png")).toBeTruthy();
-    fireEvent.click(within(viewer).getByLabelText("Figure suivante"));
+    fireEvent.click(within(viewer).getByLabelText("Image suivante"));
     expect(within(viewer).getByText("3 / 3")).toBeTruthy();
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(within(viewer).getByText("1 / 3")).toBeTruthy();
@@ -102,19 +107,17 @@ describe("Visionneuse des figures du noyau", () => {
 
   it("un clic à côté de la figure ferme, un clic sur la figure non", async () => {
     await openWithFigures();
-    fireEvent.click(screen.getByLabelText("Agrandir cellule-37-1.png"));
-    const viewer = screen.getByTestId("figure-viewer");
-    fireEvent.click(viewer.querySelector("img.figure-viewer-img")!);
-    expect(screen.getByTestId("figure-viewer")).toBeTruthy();
-    fireEvent.click(viewer.querySelector(".figure-viewer-scrim")!);
-    expect(screen.queryByTestId("figure-viewer")).toBeNull();
+    const viewer = await open("Agrandir cellule-37-1.png");
+    fireEvent.click(viewer.querySelector("img.picture-viewer-img")!);
+    expect(screen.getByTestId("picture-viewer")).toBeTruthy();
+    fireEvent.click(viewer.querySelector(".picture-viewer-scrim")!);
+    expect(screen.queryByTestId("picture-viewer")).toBeNull();
   });
 
   it("zoom : double-clic, boutons et touches, puis retour à « Ajustée »", async () => {
     await openWithFigures();
-    fireEvent.click(screen.getByLabelText("Agrandir cellule-37-1.png"));
-    const viewer = screen.getByTestId("figure-viewer");
-    const img = viewer.querySelector<HTMLImageElement>("img.figure-viewer-img")!;
+    const viewer = await open("Agrandir cellule-37-1.png");
+    const img = viewer.querySelector<HTMLImageElement>("img.picture-viewer-img")!;
     loaded(img);
     const fit = within(viewer).getByLabelText("Ajuster à la fenêtre (0)");
     expect(fit.textContent).toBe("Ajustée");
@@ -135,19 +138,76 @@ describe("Visionneuse des figures du noyau", () => {
 
   it("« Citer dans le chat » ajoute la figure au brouillon et ferme", async () => {
     await openWithFigures();
-    fireEvent.click(screen.getByLabelText("Agrandir cellule-38-2.png"));
+    const viewer = await open("Agrandir cellule-38-2.png");
     const appended = vi.fn();
     window.addEventListener("chat-compose-append", (e) => appended((e as CustomEvent).detail));
-    fireEvent.click(within(screen.getByTestId("figure-viewer")).getByLabelText("Citer dans le chat"));
+    fireEvent.click(within(viewer).getByLabelText("Citer dans le chat"));
     expect(appended).toHaveBeenCalledWith({ text: `Figure de la cellule [38] : ${DIR}/cellule-38-2.png`, threadId: "fil" });
-    expect(screen.queryByTestId("figure-viewer")).toBeNull();
+    expect(screen.queryByTestId("picture-viewer")).toBeNull();
   });
 
   it("la visionneuse reprend les actions galerie de l'aperçu", async () => {
     await openWithFigures();
-    fireEvent.click(screen.getByLabelText("Agrandir cellule-37-1.png"));
-    const viewer = screen.getByTestId("figure-viewer");
+    const viewer = await open("Agrandir cellule-37-1.png");
     expect(within(viewer).getByLabelText("Ouvrir dans la galerie")).toBeTruthy();
     expect(within(viewer).getByLabelText("Enregistrer dans la galerie")).toBeTruthy();
+  });
+});
+
+describe("Visionneuse d'images, sur les aperçus du chat", () => {
+  beforeEach(() => {
+    resetTestState();
+    setLanguage("fr");
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} }));
+  });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("une image seule n'a ni compteur ni « suivante », et rien à enregistrer sans fichier", async () => {
+    renderUi(<><PictureThumbs pictures={[{ name: "capture.png", src: "data:image/png;base64,AA" }]} /><PictureHost /></>);
+    const viewer = await open("Agrandir capture.png");
+    expect(within(viewer).queryByLabelText("Image suivante")).toBeNull();
+    expect(within(viewer).queryByText("1 / 1")).toBeNull();
+    expect(within(viewer).queryByLabelText("Enregistrer dans la galerie")).toBeNull();
+    expect(within(viewer).queryByLabelText("Citer dans le chat")).toBeNull();
+    expect(viewer.textContent).not.toContain("← →");
+  });
+
+  it("passe d'une image à l'autre d'un même message, et montre deux fois la même image", async () => {
+    const same = "data:image/png;base64,AA";
+    renderUi(<><div data-pictures="">
+      <PictureButton picture={{ name: "figure annotée", src: same }}><img src={same} alt="" /></PictureButton>
+      <PictureThumbs end pictures={[{ name: "a.png", src: same }, { name: "b.png", src: "data:image/png;base64,BB" }]} />
+    </div><PictureHost /></>);
+    const viewer = await open("Agrandir figure annotée");
+    expect(within(viewer).getByText("1 / 3")).toBeTruthy();
+    loaded(viewer.querySelector<HTMLImageElement>("img.picture-viewer-img")!);
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    // Même adresse que la précédente : l'image se recharge et se montre.
+    const next = viewer.querySelector<HTMLImageElement>("img.picture-viewer-img")!;
+    expect(next.style.visibility).toBe("hidden");
+    loaded(next);
+    expect(next.style.visibility).toBe("visible");
+    expect(within(viewer).getByText("a.png")).toBeTruthy();
+  });
+
+  it("dit qu'une image est introuvable au lieu de rester vide", async () => {
+    renderUi(<><PictureThumbs pictures={[{ name: "perdue.png", src: "data:image/png;base64,AA" }]} /><PictureHost /></>);
+    const viewer = await open("Agrandir perdue.png");
+    fireEvent.error(viewer.querySelector("img.picture-viewer-img")!);
+    expect(within(viewer).getByText("Image introuvable : perdue.png")).toBeTruthy();
+    expect(viewer.getAttribute("data-state")).toBe("open");
+  });
+
+  it("les gestes propres à une surface remplacent ceux d'un fichier", async () => {
+    const kept = vi.fn();
+    renderUi(<><PictureButton picture={{
+      name: "cahier.ipynb", meta: "Out[3]", src: "data:image/png;base64,AA",
+      actions: (close) => <button type="button" onClick={() => { kept(); close(); }}>Garder</button>,
+    }}><img src="data:image/png;base64,AA" alt="" /></PictureButton><PictureHost /></>);
+    const viewer = await open("Agrandir cahier.ipynb");
+    expect(within(viewer).getByText("Out[3]")).toBeTruthy();
+    fireEvent.click(within(viewer).getByText("Garder"));
+    expect(kept).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("picture-viewer")).toBeNull();
   });
 });

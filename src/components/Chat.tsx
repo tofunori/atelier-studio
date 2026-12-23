@@ -25,8 +25,9 @@ import { classifyPaste, pasteMetaLabel } from "../lib/pasteView";
 import { IconButton, RowButton } from "./ui";
 import { ProviderInfo, providerAllowsCommand } from "../lib/providers";
 import { effortLevelsFor } from "../lib/effortOrder";
-import { ImageViewPreview } from "./chat/ImageViewPreviewLazy";
 import { MdThreadContext } from "./chat/mdThread";
+import { PictureThumbs } from "./Pictures";
+import { pictureAt } from "../lib/pictures";
 import { ToolOutputLine, distinctToolActions, imagePathsForActions, isSummarizableTool, Tick, toolCategory } from "./chat/toolPresentation";
 import { fmtClock } from "./chat/clock";
 import { ChatTimeline } from "./chat/ChatTimeline";
@@ -1059,27 +1060,25 @@ export default function Chat(p: {
   const quoteCtx = quoteContext(quote, p.events, p.threadTitle ?? "");
 
   function renderToolLine(e: Extract<AgentEvent, { kind: "tool" | "tool_update" }>, key: React.Key) {
-    const imagePaths = imagePathsForActions([e]);
+    const pictures = imagePathsForActions([e]).map(pictureAt);
     const receipt = e.kind === "tool_update" ? fused.shields.get(e.id) : undefined;
     const authorized = receipt && t(receipt.title === "Exécution de commande" ? "interaction.cmd-allowed" : "interaction.req-allowed");
     const detailKey = `${p.threadId}:${actionId(e, Number(key) || 0)}`;
-    if (imagePaths.length > 0 && e.kind === "tool_update") {
+    if (pictures.length > 0 && e.kind === "tool_update") {
       if (isImageGenerationAction(e)) {
-        return <div key={key} className="tool-image-deliverable">
-          <ImageViewPreview paths={imagePaths} projectRoot={p.imageProjectRoot ?? undefined} threadId={p.threadId ?? undefined} />
-        </div>;
+        return <div key={key} className="tool-image-deliverable"><PictureThumbs pictures={pictures} whole /></div>;
       }
       return <ToolOutputLine key={detailKey} event={e} expanded={toolDetails[detailKey]}
         compact={p.defaults.transcriptView !== 'detaille'} authorized={authorized}
-        preview={<ImageViewPreview paths={imagePaths} projectRoot={p.imageProjectRoot ?? undefined} threadId={p.threadId ?? undefined} />}
+        preview={<PictureThumbs pictures={pictures} />}
         onExpandedChange={(expanded) => {
           setToolDetails(prev => ({ ...prev, [detailKey]: expanded }));
         }} />;
     }
-    if (imagePaths.length > 0) {
+    if (pictures.length > 0) {
       return <div key={key} className="tool tool-image-line">
         <Tick /> <span>{eventLabel(e.name)}</span>
-        <ImageViewPreview paths={imagePaths} projectRoot={p.imageProjectRoot ?? undefined} threadId={p.threadId ?? undefined} />
+        <PictureThumbs pictures={pictures} />
       </div>;
     }
     // Annotation de fin de tour « bloqué » (`__waiting`) : la question de
@@ -1236,6 +1235,7 @@ export default function Chat(p: {
           attachments: p.attachments, onRemoveAttachment: p.onRemoveAttachment,
           liveContext: p.liveContext,
           onOpenPaste: setPasteView,
+          projectRoot: p.imageProjectRoot,
           annotations: marks, onRemoveAnnotation: removeAnnotation, onClearAnnotations: clearAnnotations,
         }}
         kb={p.onKbChange ? {

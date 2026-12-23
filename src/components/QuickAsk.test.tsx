@@ -569,6 +569,21 @@ describe("capture collée", () => {
     expect(container.querySelector(".context-pill")).toBeNull();
     expect(container.querySelector<HTMLImageElement>('[data-qa-msg="0"] img')?.src).toBe(dataURL);
   });
+
+  it("dit que la capture n'a pas pu être enregistrée, et la retire au lieu de bloquer l'envoi", async () => {
+    const { container } = renderQuickAsk();
+    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
+    coller(input, shot());
+    await waitFor(() => expect(container.querySelector(".context-pill")).toBeTruthy());
+    const dataURL = (container.querySelector(".context-pill img") as HTMLImageElement).src;
+    act(() => { window.dispatchEvent(new CustomEvent("qa-image-saved", { detail: { dataURL } })); });
+
+    expect(container.querySelector(".context-pill")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toBe("The pasted image could not be saved.");
+    fireEvent.change(input, { target: { value: "et sans l'image ?" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(wsSendMock).toHaveBeenCalled());
+  });
 });
 
 describe("injection dans le chat", () => {

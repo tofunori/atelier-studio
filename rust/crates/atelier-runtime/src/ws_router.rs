@@ -1175,20 +1175,21 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             vec![json_msg(json!({"type":"pastedCleared","removed": removed}))]
         }
         "saveImage" => {
+            // La réponse porte le numéro de la demande, refus compris : l'app
+            // retrouve l'aperçu, même quand deux images partent ensemble.
             let data_url = msg.get("dataURL").and_then(|v| v.as_str()).unwrap_or("");
-            let re = data_url.strip_prefix("data:image/").and_then(|rest| {
-                let (ext, b64) = rest.split_once(";base64,")?;
-                Some((ext, b64))
-            });
-            match re {
-                Some((ext, b64)) => match save_image(state.app_dir(), ext, b64) {
-                    Ok(path) => {
-                        vec![json_msg(json!({"type":"imageSaved","path": path}))]
-                    }
-                    Err(e) => vec![err(e)],
-                },
-                None => vec![err("dataURL d'image invalide")],
-            }
+            let parts = data_url
+                .strip_prefix("data:image/")
+                .and_then(|rest| rest.split_once(";base64,"));
+            let saved = match parts {
+                Some((ext, b64)) => save_image(state.app_dir(), ext, b64),
+                None => Err("dataURL d'image invalide".into()),
+            };
+            let request_id = msg.get("requestId").cloned().unwrap_or(Value::Null);
+            vec![json_msg(match saved {
+                Ok(path) => json!({"type":"imageSaved","requestId":request_id,"path":path}),
+                Err(error) => json!({"type":"imageSaved","requestId":request_id,"error":error}),
+            })]
         }
         "kbAdd" => handle_kb_add(state, &msg).await,
         "kbGbrainPage" | "kbRagdocPage" => handle_kb_gbrain_page(state, &msg).await,

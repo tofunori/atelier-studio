@@ -7,7 +7,9 @@
 // lecteur PDF et l'éditeur LaTeX.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { createSelectionActions } from "../../gallery/src/studio/features/annotation_ui";
+import { useLocalImage } from "../hooks/useLocalImage";
 import { clockText, dayText } from "../lib/dateText";
+import { useGalleryCopy } from "../lib/galleryCopies";
 import { getResolvedLanguage, t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import {
@@ -15,9 +17,9 @@ import {
   type ChainCheck, type KernelCell, type KernelEnv, type KernelStatus, type KernelVariable, type ProjectThread,
   type ReplayState, type ResumeState,
 } from "../lib/kernel";
-import { localImagePreviewUrl } from "../lib/localImage";
 import { formatRunDuration } from "../lib/notebookRun";
 import { FigureGalleryBar } from "./FigureGalleryBar";
+import { EnlargeButton, PictureButton } from "./Pictures";
 import { highlightCode } from "./chat/md";
 import {
   Button, EmptyState, IconButton, InlineNotice, Popover, PopoverContent, PopoverTitle, PopoverTrigger, RowButton, Spinner,
@@ -25,12 +27,10 @@ import {
 } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import { BarGap, SurfaceBar, SurfaceFoot } from "./ui/SurfaceBar";
-import { FigureViewer } from "./FigureViewer";
-import { FIGURE_SAVED_EVENT, figuresIn, rememberSavedFigure, savedFigure, type ShownFigure } from "../lib/kernelFigures";
 import "./KernelSurface.css";
 
 import {
-  CheckIcon, ChevronDownIcon, CircleAlertIcon, CopyIcon, DownloadIcon, ListRestartIcon, Maximize2Icon, PencilIcon, PlayIcon,
+  CheckIcon, ChevronDownIcon, CircleAlertIcon, CopyIcon, DownloadIcon, ListRestartIcon, PencilIcon, PlayIcon,
   RotateCwIcon, SquareIcon,
 } from "lucide-react";
 const Icon = {
@@ -41,7 +41,6 @@ const Icon = {
   edit: <PencilIcon size={14} />,
   play: <PlayIcon size={14} />,
   warn: <CircleAlertIcon size={12} />,
-  expand: <Maximize2Icon size={14} />,
 };
 
 function clock(iso?: string): string {
@@ -113,56 +112,23 @@ function useElapsed(startedAt: string | undefined, running: boolean): number {
 /** Figure captée : aperçu qui s'agrandit au clic, et au survol « agrandir »,
  *  « ouvrir » ou « enregistrer » dans la galerie. */
 export function KernelFigure({ path, threadId, cell }: { path: string; threadId: string; cell?: number | null }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [saved, setSaved] = useState(() => savedFigure(path));
-  const [viewer, setViewer] = useState<{ figures: ShownFigure[]; start: number } | null>(null);
-  const thumb = useRef<HTMLButtonElement | null>(null);
-  // La visionneuse peut enregistrer cette figure pendant qu'on en regarde une autre.
-  useEffect(() => {
-    const onSaved = (event: Event) => {
-      const detail = (event as CustomEvent<{ path: string; rel: string }>).detail;
-      if (detail?.path === path) setSaved(detail.rel);
-    };
-    window.addEventListener(FIGURE_SAVED_EVENT, onSaved);
-    return () => window.removeEventListener(FIGURE_SAVED_EVENT, onSaved);
-  }, [path]);
-  const openViewer = () => {
-    const figures = figuresIn(thumb.current?.closest(".kernel-scroll") ?? document);
-    const start = figures.findIndex((f) => f.path === path);
-    setViewer(start < 0 ? { figures: [{ path, cell: cell ?? null, thumb: thumb.current?.querySelector("img") ?? null }], start: 0 } : { figures, start });
-  };
-  useEffect(() => {
-    let disposed = false;
-    let owned: string | undefined;
-    // Chaque figure a sa clé (son chemin) : pas d'état à remettre à zéro ici.
-    void localImagePreviewUrl(path).then((next) => {
-      if (next.startsWith("blob:")) owned = next;
-      if (disposed) { if (owned) URL.revokeObjectURL(owned); return; }
-      setUrl(next);
-    }).catch(() => { if (!disposed) setFailed(true); });
-    return () => { disposed = true; if (owned) URL.revokeObjectURL(owned); };
-  }, [path]);
-
-  if (failed) return <p className="kernel-figure-missing">{t("kernel.figure-missing", { name: baseName(path) })}</p>;
+  const { url, failed, broken } = useLocalImage(path);
+  const saved = useGalleryCopy(threadId, path);
+  const name = baseName(path);
+  if (failed) return <p className="kernel-figure-missing">{t("kernel.figure-missing", { name })}</p>;
   return (
-    <figure className="kernel-figure" data-testid="kernel-figure" data-path={path} data-cell={cell ?? undefined}>
+    <figure className="kernel-figure" data-testid="kernel-figure">
       <div className="kernel-figure-frame">
         {url ? (
-          <RowButton ref={thumb} className="kernel-figure-zoom" aria-label={t("kernel.figure-expand-name", { name: baseName(path) })} onClick={openViewer}>
-            <img src={url} alt={baseName(path)} draggable={false} />
-          </RowButton>
+          <PictureButton picture={{ name, path, threadId, cell, ...(cell != null ? { meta: t("kernel.cell-n", { n: cell }) } : {}) }}>
+            <img src={url} alt={name} draggable={false} onError={broken} />
+          </PictureButton>
         ) : <span className="kernel-figure-loading" aria-hidden="true" />}
-        {/* Remontée quand la figure entre au projet : la barre relit la copie faite. */}
-        <FigureGalleryBar key={saved ?? ""} path={path} threadId={threadId} cell={cell} saved={saved}
-          onSaved={(rel) => { rememberSavedFigure(path, rel); setSaved(rel); }}>
-          {url ? <IconButton size="s" label={t("kernel.figure-expand")} title={t("kernel.figure-expand")}
-            onClick={openViewer}>{Icon.expand}</IconButton> : null}
+        <FigureGalleryBar path={path} threadId={threadId} cell={cell}>
+          {url ? <EnlargeButton /> : null}
         </FigureGalleryBar>
       </div>
       <figcaption>{saved ? t("kernel.figure-in-project", { path: saved }) : t("kernel.figure-temp")}</figcaption>
-      {viewer ? <FigureViewer threadId={threadId} figures={viewer.figures} start={viewer.start}
-        onClose={() => { setViewer(null); thumb.current?.focus(); }} /> : null}
     </figure>
   );
 }
@@ -1048,7 +1014,7 @@ function KernelThread({ threadId, enabled, projectRoot, visible }: SurfaceProps 
         replay={replay} resume={resume} variables={variables} varsOpen={varsOpen} onToggleVars={() => setVarsOpen((v) => !v)} />
       {running && varsOpen ? <Variables variables={variables} /> : null}
       <KernelNotices replay={replay} chain={chain} resume={resume} threads={threads} />
-      <div className="kernel-scroll" ref={scroller}
+      <div className="kernel-scroll" data-pictures="" ref={scroller}
         onScroll={(e) => {
           const el = e.currentTarget;
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;

@@ -1,33 +1,36 @@
-// Visionneuse d'une figure du noyau (piste A choisie par Thierry le
-// 2026-10-21) : la figure grandit depuis son aperçu sur un voile givré qui
-// couvre la fenêtre, barre en verre en haut. Échap, clic à côté ou ✕
-// ferment ; ← → parcourent les figures affichées du fil ; molette (ou
-// pincement) zoome vers le pointeur, glisser déplace, double-clic bascule
-// entre « ajusté » et 100 %. Rien n'est copié dans le projet sans le bouton
-// « enregistrer ».
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+// La visionneuse d'images de l'app (piste A choisie par Thierry le
+// 2026-10-21 pour le noyau, étendue à toutes les images) : l'image grandit
+// depuis son aperçu sur un voile givré qui couvre la fenêtre, barre en verre en
+// haut. Échap, clic à côté ou ✕ ferment ; ← → parcourent les images du même
+// ensemble ; molette (ou pincement) zoome vers le pointeur, glisser déplace,
+// double-clic bascule entre « ajustée » et 100 %. Rien n'est copié dans le
+// projet sans le bouton « enregistrer ».
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { t } from "../lib/i18n";
-import { baseName } from "../lib/kernel";
-import { FIGURE_SAVED_EVENT, rememberSavedFigure, savedFigure, type ShownFigure } from "../lib/kernelFigures";
-import { localImagePreviewUrl } from "../lib/localImage";
-import { FigureGalleryBar } from "./FigureGalleryBar";
-import { IconButton, RowButton } from "./ui";
-import "./FigureViewer.css";
-
 import { ChevronLeftIcon, ChevronRightIcon, MessageSquareIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react";
+import { useLocalImage } from "../hooks/useLocalImage";
+import type { OpenedPictures, ShownPicture } from "../lib/pictures";
+import { FigureGalleryBar } from "./FigureGalleryBar";
+import { pictureText } from "./pictureText";
+import { IconButton, RowButton } from "./ui";
+import "./PictureViewer.css";
+
 type View = { scale: number; x: number; y: number };
+type Size = { w: number; h: number };
 
 const Icon = {
-  prev: <ChevronLeftIcon size={12} />,
-  next: <ChevronRightIcon size={12} />,
-  minus: <MinusIcon size={14} />,
-  plus: <PlusIcon size={14} />,
-  chat: <MessageSquareIcon size={14} />,
-  close: <XIcon size={12} />,
+  prev: <ChevronLeftIcon size={16} />,
+  next: <ChevronRightIcon size={16} />,
+  minus: <MinusIcon size={16} />,
+  plus: <PlusIcon size={16} />,
+  chat: <MessageSquareIcon size={16} />,
+  close: <XIcon size={16} />,
 };
 
 const STEP = 1.25;
+// Une petite capture ne remplit pas la fenêtre : au-delà du double de sa
+// taille, on n'agrandit que du flou. Une image vectorielle reste nette.
+const LARGEST_FIT = 2;
 // Sortie : --motion-fast (120 ms) ; la fermeture attend la fin du fondu.
 const OUT_MS = 120;
 
@@ -54,18 +57,42 @@ function reducedMotion(): boolean {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
-export function FigureViewer({ threadId, figures, start, onClose }: {
-  threadId: string;
-  figures: ShownFigure[];
-  start: number;
+/** L'image dessinée dans l'aperçu : c'est d'elle que l'agrandissement part. */
+function drawnIn(thumb: HTMLElement): Element {
+  return thumb.querySelector("img, svg") ?? thumb;
+}
+
+/** L'aperçu a déjà l'image en mémoire : on la lui emprunte. */
+function borrowedFrom(picture: ShownPicture): string | null {
+  if (picture.src) return picture.src;
+  const drawn = picture.thumb.isConnected ? drawnIn(picture.thumb) : null;
+  return drawn instanceof HTMLImageElement ? drawn.currentSrc || drawn.src || null : null;
+}
+
+function isVector(picture: ShownPicture, url: string | null): boolean {
+  return /^data:image\/svg/iu.test(url ?? "") || /\.svg(?:$|[?#])/iu.test(picture.path ?? picture.src ?? picture.name);
+}
+
+/** Une image vectorielle peut ne pas dire sa taille : l'aperçu donne alors ses
+ *  proportions. */
+function sizeOf(img: HTMLImageElement, thumb: HTMLElement): Size {
+  if (img.naturalWidth && img.naturalHeight) return { w: img.naturalWidth, h: img.naturalHeight };
+  const r = drawnIn(thumb).getBoundingClientRect();
+  return { w: 1200, h: Math.round(1200 * (r.width && r.height ? r.height / r.width : 2 / 3)) };
+}
+
+export function PictureViewer({ pictures, start, over, onClose }: Pick<OpenedPictures, "pictures" | "start"> & {
+  /** Ouverte depuis Question rapide : elle passe devant sa fenêtre. */
+  over?: boolean;
   onClose: () => void;
 }) {
   const [index, setIndex] = useState(start);
-  const figure = figures[index] ?? figures[0];
-  const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
-  const [box, setBox] = useState<{ w: number; h: number } | null>(null);
+  const picture = pictures[index] ?? pictures[0];
+  // Une fois par image : l'aperçu peut quitter l'écran pendant qu'on la regarde.
+  const [borrowed, setBorrowed] = useState(() => borrowedFrom(picture));
+  const { url, failed, broken } = useLocalImage(picture.path, borrowed);
+  const [natural, setNatural] = useState<Size | null>(null);
+  const [box, setBox] = useState<Size | null>(null);
   // null = ajustée à la fenêtre et centrée.
   const [view, setView] = useState<View | null>(null);
   const [animate, setAnimate] = useState(false);
@@ -74,22 +101,6 @@ export function FigureViewer({ threadId, figures, start, onClose }: {
   const root = useRef<HTMLDivElement | null>(null);
   const stage = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ id: number; x: number; y: number; view: View } | null>(null);
-
-  // L'aperçu a déjà l'image en mémoire : on la reprend, sinon on la relit.
-  useEffect(() => {
-    setNatural(null);
-    setFailed(false);
-    const src = figure?.thumb?.isConnected ? figure.thumb.currentSrc || figure.thumb.src : "";
-    if (src || !figure) { setUrl(src || null); return; }
-    let disposed = false;
-    let owned: string | undefined;
-    void localImagePreviewUrl(figure.path).then((next) => {
-      if (next.startsWith("blob:")) owned = next;
-      if (disposed) { if (owned) URL.revokeObjectURL(owned); return; }
-      setUrl(next);
-    }).catch(() => { if (!disposed) setFailed(true); });
-    return () => { disposed = true; if (owned) URL.revokeObjectURL(owned); };
-  }, [figure]);
 
   useLayoutEffect(() => {
     const el = stage.current;
@@ -104,29 +115,30 @@ export function FigureViewer({ threadId, figures, start, onClose }: {
 
   useEffect(() => { root.current?.focus(); }, []);
 
-  const fit = natural && box && box.w > 0 && box.h > 0 ? Math.min(box.w / natural.w, box.h / natural.h) : 1;
+  const room = natural && box && box.w > 0 && box.h > 0 ? Math.min(box.w / natural.w, box.h / natural.h) : 1;
+  const fit = isVector(picture, url) ? room : Math.min(room, LARGEST_FIT);
   const current: View = view ?? { scale: fit, x: 0, y: 0 };
-  const minScale = fit;
   const maxScale = Math.max(fit, 1) * 8;
 
-  /** Position de l'aperçu, dans le repère du centre de la scène. */
-  const fromThumb = useCallback((thumb: HTMLImageElement | null): View | null => {
+  /** Position de l'aperçu, dans le repère du centre de la scène. Un aperçu
+   *  recadré (vignette carrée) se couvre en entier, comme il se voit. */
+  const fromThumb = useCallback((): View | null => {
     const host = stage.current;
-    if (!thumb?.isConnected || !host || !natural) return null;
-    const r = thumb.getBoundingClientRect();
+    if (!picture.thumb.isConnected || !host || !natural) return null;
+    const r = drawnIn(picture.thumb).getBoundingClientRect();
     const s = host.getBoundingClientRect();
     if (r.width === 0) return null;
     return {
-      scale: r.width / natural.w,
+      scale: Math.max(r.width / natural.w, r.height / natural.h),
       x: r.left + r.width / 2 - (s.left + s.width / 2),
       y: r.top + r.height / 2 - (s.top + s.height / 2),
     };
-  }, [natural]);
+  }, [picture, natural]);
 
-  // Ouverture : la figure part de son aperçu et grandit jusqu'à la fenêtre.
+  // Ouverture : l'image part de son aperçu et grandit jusqu'à la fenêtre.
   useLayoutEffect(() => {
-    if (phase !== "enter" || !natural || !box) return;
-    const origin = reducedMotion() ? null : fromThumb(figure?.thumb ?? null);
+    if (phase !== "enter" || !box || (!natural && !failed)) return;
+    const origin = reducedMotion() ? null : fromThumb();
     if (!origin) { setPhase("open"); return; }
     setAnimate(false);
     setView(origin);
@@ -135,33 +147,36 @@ export function FigureViewer({ threadId, figures, start, onClose }: {
       second = requestAnimationFrame(() => { setAnimate(true); setView(null); setPhase("open"); });
     });
     return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
-  }, [phase, natural, box, figure, fromThumb]);
+  }, [phase, natural, failed, box, fromThumb]);
 
   const close = useCallback(() => {
     if (phase === "closing") return;
     if (reducedMotion()) { onClose(); return; }
-    const origin = fromThumb(figure?.thumb ?? null);
+    const origin = fromThumb();
     setAnimate(true);
     if (origin) setView(origin);
     setPhase("closing");
     window.setTimeout(onClose, OUT_MS);
-  }, [phase, figure, fromThumb, onClose]);
+  }, [phase, fromThumb, onClose]);
 
   const zoomTo = useCallback((scale: number, px = 0, py = 0, smooth = true) => {
-    const next = Math.min(maxScale, Math.max(minScale, scale));
+    const next = Math.min(maxScale, Math.max(fit, scale));
     setAnimate(smooth);
-    if (next - minScale < 1e-3) { setView(null); return; }
-    const from = view ?? { scale: minScale, x: 0, y: 0 };
+    if (next - fit < 1e-3) { setView(null); return; }
+    const from = view ?? { scale: fit, x: 0, y: 0 };
     const k = next / from.scale;
     setView({ scale: next, x: px - (px - from.x) * k, y: py - (py - from.y) * k });
-  }, [view, minScale, maxScale]);
+  }, [view, fit, maxScale]);
 
   const go = useCallback((delta: number) => {
-    if (figures.length < 2) return;
+    if (pictures.length < 2) return;
+    const next = (index + delta + pictures.length) % pictures.length;
     setAnimate(false);
     setView(null);
-    setIndex((i) => (i + delta + figures.length) % figures.length);
-  }, [figures.length]);
+    setNatural(null);
+    setBorrowed(borrowedFrom(pictures[next]));
+    setIndex(next);
+  }, [pictures, index]);
 
   // Les écouteurs natifs lisent toujours la dernière version des actions.
   const latest = useRef({ close, zoomTo, go, current, natural });
@@ -225,26 +240,34 @@ export function FigureViewer({ threadId, figures, start, onClose }: {
   };
   const endDrag = () => { drag.current = null; setDragging(false); };
 
+  const text = pictureText();
+  const { name, path, threadId, cell } = picture;
   const cite = () => {
-    if (!figure) return;
-    const text = figure.cell != null ? t("kernel.viewer-cite", { n: figure.cell, path: figure.path }) : figure.path;
-    window.dispatchEvent(new CustomEvent("chat-compose-append", { detail: { text, threadId } }));
+    window.dispatchEvent(new CustomEvent("chat-compose-append", {
+      detail: { text: cell != null ? text.cite(cell, path ?? "") : path, threadId },
+    }));
     close();
   };
 
   const fitted = view == null;
-  const zoomLabel = fitted ? t("kernel.viewer-fit") : `${Math.round(current.scale * 100)} %`;
-  const name = figure ? baseName(figure.path) : "";
+  const several = pictures.length > 1;
+  const zoomLabel = fitted ? text.fit : `${Math.round(current.scale * 100)} %`;
+  const actions = picture.actions ? picture.actions(close) : path && threadId ? (
+    <>
+      <IconButton label={text.chat} title={text.chat} onClick={cite}>{Icon.chat}</IconButton>
+      <FigureGalleryBar path={path} threadId={threadId} cell={cell} size="m" onOpened={close} />
+    </>
+  ) : null;
 
   return createPortal(
-    <div ref={root} className="figure-viewer" data-state={phase} data-zoomed={!fitted || undefined} role="dialog" aria-modal="true"
-      aria-label={t("kernel.viewer", { name })} tabIndex={-1} data-testid="figure-viewer">
-      <RowButton className="figure-viewer-scrim" aria-label={t("kernel.viewer-close")} tabIndex={-1} onClick={close} />
-      <div ref={stage} className="figure-viewer-stage">
-        {failed ? <p className="figure-viewer-missing">{t("kernel.figure-missing", { name })}</p> : url ? (
+    <div ref={root} className="picture-viewer" data-state={phase} data-zoomed={!fitted || undefined} data-over={over || undefined}
+      data-page-cover="" role="dialog" aria-modal="true" aria-label={text.viewer(name)} tabIndex={-1} data-testid="picture-viewer">
+      <RowButton className="picture-viewer-scrim" aria-label={text.close} tabIndex={-1} onClick={close} />
+      <div ref={stage} className="picture-viewer-stage">
+        {failed ? <p className="picture-viewer-missing">{text.missing(name)}</p> : url ? (
           <img
-            key={url}
-            className="figure-viewer-img"
+            key={`${index}:${url}`}
+            className="picture-viewer-img"
             src={url}
             alt={name}
             draggable={false}
@@ -256,10 +279,10 @@ export function FigureViewer({ threadId, figures, start, onClose }: {
               height: natural?.h,
               visibility: natural ? "visible" : "hidden",
               transform: `translate(-50%, -50%) translate(${current.x}px, ${current.y}px) scale(${current.scale})`,
-              ["--figure-scale" as string]: current.scale,
+              ["--picture-scale" as string]: current.scale,
             }}
-            onLoad={(event) => setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
-            onError={() => setFailed(true)}
+            onLoad={(event) => setNatural(sizeOf(event.currentTarget, picture.thumb))}
+            onError={broken}
             onDoubleClick={onDoubleClick}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
@@ -268,32 +291,28 @@ export function FigureViewer({ threadId, figures, start, onClose }: {
           />
         ) : null}
       </div>
-      <div className="figure-viewer-bar" role="toolbar" aria-label={t("kernel.viewer-tools")}>
-        <span className="figure-viewer-name" title={figure?.path}>{name}</span>
-        {figure?.cell != null ? <span className="figure-viewer-meta">{t("kernel.cell-n", { n: figure.cell })}</span> : null}
-        <span className="figure-viewer-sep" aria-hidden="true" />
-        {figures.length > 1 ? <>
-          <IconButton label={t("kernel.viewer-prev")} title={t("kernel.viewer-prev")} onClick={() => go(-1)}>{Icon.prev}</IconButton>
-          <span className="figure-viewer-count">{index + 1} / {figures.length}</span>
-          <IconButton label={t("kernel.viewer-next")} title={t("kernel.viewer-next")} onClick={() => go(1)}>{Icon.next}</IconButton>
-          <span className="figure-viewer-sep" aria-hidden="true" />
+      <div className="picture-viewer-bar" role="toolbar" aria-label={text.tools}>
+        <span className="picture-viewer-name" title={path ?? name}>{name}</span>
+        {picture.meta ? <span className="picture-viewer-meta">{picture.meta}</span> : null}
+        <span className="picture-viewer-sep" aria-hidden="true" />
+        {several ? <>
+          <IconButton label={text.previous} title={text.previous} onClick={() => go(-1)}>{Icon.prev}</IconButton>
+          <span className="picture-viewer-count">{index + 1} / {pictures.length}</span>
+          <IconButton label={text.next} title={text.next} onClick={() => go(1)}>{Icon.next}</IconButton>
+          <span className="picture-viewer-sep" aria-hidden="true" />
         </> : null}
-        <IconButton label={t("kernel.viewer-zoom-out")} title={t("kernel.viewer-zoom-out")} disabled={fitted}
+        <IconButton label={text.zoomOut} title={text.zoomOut} disabled={fitted}
           onClick={() => zoomTo(current.scale / STEP)}>{Icon.minus}</IconButton>
-        <RowButton className="figure-viewer-zoom" title={t("kernel.viewer-fit-title")} aria-label={t("kernel.viewer-fit-title")}
+        <RowButton className="picture-viewer-zoom" title={text.fitTitle} aria-label={text.fitTitle}
           onClick={() => zoomTo(0)}>{zoomLabel}</RowButton>
-        <IconButton label={t("kernel.viewer-zoom-in")} title={t("kernel.viewer-zoom-in")} disabled={current.scale >= maxScale}
+        <IconButton label={text.zoomIn} title={text.zoomIn} disabled={current.scale >= maxScale}
           onClick={() => zoomTo(current.scale * STEP)}>{Icon.plus}</IconButton>
-        <span className="figure-viewer-sep" aria-hidden="true" />
-        <IconButton label={t("kernel.viewer-chat")} title={t("kernel.viewer-chat")} onClick={cite}>{Icon.chat}</IconButton>
-        {figure ? <FigureGalleryBar key={figure.path} path={figure.path} threadId={threadId} cell={figure.cell}
-          saved={savedFigure(figure.path)} onSaved={(rel) => {
-            rememberSavedFigure(figure.path, rel);
-            window.dispatchEvent(new CustomEvent(FIGURE_SAVED_EVENT, { detail: { path: figure.path, rel } }));
-          }} /> : null}
-        <IconButton label={t("kernel.viewer-close")} title={t("kernel.viewer-close")} onClick={close}>{Icon.close}</IconButton>
+        <span className="picture-viewer-sep" aria-hidden="true" />
+        {/* Une image ne reprend pas l'état des boutons de la précédente. */}
+        <Fragment key={index}>{actions}</Fragment>
+        <IconButton label={text.close} title={text.close} onClick={close}>{Icon.close}</IconButton>
       </div>
-      <p className="figure-viewer-hint">{t("kernel.viewer-hint")}</p>
+      <p className="picture-viewer-hint">{several ? text.hintSeveral : text.hint}</p>
     </div>,
     document.body,
   );
