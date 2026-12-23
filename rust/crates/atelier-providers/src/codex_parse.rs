@@ -15,20 +15,64 @@ const SNIPPET_MAX: usize = 24 * 1024;
 pub struct TurnMapState {
     pub native_turn_id: Option<String>,
     completed_items: HashSet<String>,
-    pub last_agent_text: Option<String>,
+    /// Messages et pensées déjà rendus, par leurs mots.
+    said: Vec<(String, String)>,
     /// Commandes et appels MCP en cours, tels que Codex les a décrits : les
     /// notifications de leur avancement n'en redonnent que l'identifiant.
     open_items: HashMap<String, Value>,
     command_outputs: HashMap<String, ToolOutput>,
-    /// Partie de résumé de raisonnement en cours (`summaryIndex`). Sert
-    /// uniquement à savoir quand insérer le saut de paragraphe entre deux
-    /// parties ; remis à zéro à chaque `turn/started`.
-    reasoning_summary_index: Option<u64>,
-    /// Flux de résumé accumulé pour l'extraction des titres `**gras**`
-    /// (étapes façon Codex desktop) + nombre de titres déjà émis. Fermé à
-    /// chaque fin d'item de raisonnement : deux items ne s'apparient jamais.
-    reasoning_stream: String,
-    reasoning_steps_emitted: usize,
+    thought: OpenThought,
+    message: OpenMessage,
+    /// Sortie du fil avant ce tour : Codex ne compte que le fil entier.
+    output_before: Option<u64>,
+}
+
+/// Pensée en cours : son item, ce qui la raconte, et où elle en est. Fermée à
+/// chaque fin d'item : les titres de deux pensées ne s'apparient jamais.
+#[derive(Debug, Default)]
+struct OpenThought {
+    item: String,
+    /// Résumé ou texte brut : le premier arrivé garde la place, l'autre
+    /// redirait la même pensée.
+    summary: Option<bool>,
+    part: Option<u64>,
+    /// Flux du résumé, d'où sortent les titres `**gras**` (étapes façon Codex
+    /// desktop), et nombre de titres déjà émis.
+    stream: String,
+    steps: usize,
+}
+
+/// Réponse en cours. En mode plan, Codex détache le plan du message qui
+/// l'entoure et le finit juste avant lui, alors que la suite s'écrit déjà.
+#[derive(Debug, Default)]
+struct OpenMessage {
+    written: String,
+    /// Ce qui précède le plan, déjà rendu.
+    settled: String,
+    plan: bool,
+    /// Suite du message, reçue pendant que le plan est ouvert.
+    after_plan: String,
+}
+
+impl TurnMapState {
+    /// Un tour relu donne d'autres identifiants à ses messages et à ses
+    /// pensées : ce qui est déjà arrivé se reconnaît à ses mots.
+    pub fn already_said(&mut self, item: &Value) -> bool {
+        let known = words(item).and_then(|item| self.said.iter().position(|said| *said == item));
+        known.map(|index| self.said.remove(index)).is_some()
+    }
+}
+
+/// Type et mots d'un item qui se lit. Les outils, eux, gardent leur identifiant.
+fn words(item: &Value) -> Option<(String, String)> {
+    let kind = item.get("type").and_then(Value::as_str)?;
+    let words = match kind {
+        "agentMessage" | "plan" => item.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+        "reasoning" => format!("{}{}", item["summary"], item["content"]),
+        "contextCompaction" => String::new(),
+        _ => return None,
+    };
+    Some((kind.to_string(), words))
 }
 
 /// Les spans `**…**` COMPLETS d'un flux markdown, dans l'ordre. Appariement
@@ -50,29 +94,22 @@ fn bold_spans(text: &str) -> Vec<String> {
     spans
 }
 
-pub fn command_name(item: &Value) -> String {
-    let mut cmd = item
-        .get("command")
-        .and_then(|v| v.as_str())
-        .unwrap_or("commande")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    // strip `/bin/zsh -lc '…'` wrapper
-    if let Some(rest) = cmd
-        .strip_prefix("zsh -lc ")
-        .or_else(|| cmd.strip_prefix("bash -lc "))
-        .or_else(|| cmd.strip_prefix("sh -c "))
-    {
-        let r = rest.trim();
-        if (r.starts_with('\'') && r.ends_with('\'')) || (r.starts_with('"') && r.ends_with('"')) {
-            cmd = r[1..r.len() - 1].to_string();
-        }
+/// La commande telle que l'agent l'a écrite, sans le shell que Codex met devant
+/// (`/bin/zsh -lc '…'`).
+fn script(command: &str) -> String {
+    match shell_words::split(command).unwrap_or_default().as_slice() {
+        [shell, flag, script] if matches!(flag.as_str(), "-lc" | "-c")
+            && matches!(shell.rsplit('/').next(), Some("zsh" | "bash" | "sh")) => script.clone(),
+        _ => command.to_string(),
     }
-    if cmd.chars().count() > 64 {
-        format!("{}…", cmd.chars().take(64).collect::<String>())
-    } else {
-        cmd
+}
+
+/// Une commande en une ligne courte.
+pub fn command_label(script: &str) -> String {
+    let line = script.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(64) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
     }
 }
 
@@ -102,10 +139,10 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
     match method {
         "turn/started" => {
             state.completed_items.clear();
-            state.last_agent_text = None;
-            state.reasoning_summary_index = None;
-            state.reasoning_stream.clear();
-            state.reasoning_steps_emitted = 0;
+            state.said.clear();
+            state.thought = OpenThought::default();
+            state.message = OpenMessage::default();
+            state.output_before = None;
             state.open_items.clear();
             state.command_outputs.clear();
             state.native_turn_id = params
@@ -124,6 +161,7 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
             let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
             match ty {
                 "reasoning" => events.push(json!({"kind":"tool","name":"__thinking"})),
+                "plan" => events.extend(open_plan(state)),
                 "webSearch" => {
                     events.push(web_search_update(&item, "inProgress"));
                 }
@@ -213,6 +251,17 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
+                if state.message.plan {
+                    state.message.after_plan.push_str(delta);
+                } else {
+                    state.message.written.push_str(delta);
+                    events.push(json!({"kind":"delta","text": delta}));
+                }
+            }
+        }
+        "item/plan/delta" => {
+            events.extend(open_plan(state));
+            if let Some(delta) = params.get("delta").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 events.push(json!({"kind":"delta","text": delta}));
             }
         }
@@ -226,37 +275,9 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
         // `supports_reasoning_summaries: false` et n'envoient JAMAIS ces
         // notifications, seulement un item `reasoning` vide. Rien à afficher
         // pour eux : ce n'est pas un défaut d'Atelier.
-        "item/reasoning/summaryTextDelta" => {
-            let delta = params.get("delta").and_then(Value::as_str).unwrap_or("");
-            if !delta.is_empty() {
-                let index = params.get("summaryIndex").and_then(Value::as_u64);
-                // changement de partie = nouveau paragraphe. Coller les parties
-                // bout à bout donnait un pavé illisible.
-                let saut = matches!((state.reasoning_summary_index, index),
-                    (Some(precedent), Some(courant)) if precedent != courant);
-                state.reasoning_summary_index = index.or(state.reasoning_summary_index);
-                let text = if saut {
-                    format!("\n\n{delta}")
-                } else {
-                    delta.to_string()
-                };
-                events.push(json!({"kind":"thinking_delta","text": text}));
-                // Étapes : chaque titre `**gras**` qui vient de SE FERMER
-                // devient une action __thinking-step — la rangée d'étape que
-                // le ticker empile (façon Codex desktop). Jamais de fragment :
-                // un titre coupé entre deux deltas attend son étoile fermante.
-                state.reasoning_stream.push_str(delta);
-                let titres = bold_spans(&state.reasoning_stream);
-                for titre in titres.iter().skip(state.reasoning_steps_emitted) {
-                    events.push(json!({
-                        "kind": "tool",
-                        "name": "__thinking-step",
-                        "detail": titre,
-                    }));
-                }
-                state.reasoning_steps_emitted = titres.len();
-            }
-        }
+        "item/reasoning/summaryTextDelta" => events.extend(thought_delta(state, params, true)),
+        // Texte brut de la pensée : les modèles qui n'ont pas de résumé.
+        "item/reasoning/textDelta" => events.extend(thought_delta(state, params, false)),
         "item/commandExecution/outputDelta" => {
             let id = params.get("itemId").and_then(Value::as_str).unwrap_or("");
             // Un morceau en retard rouvrirait une commande déjà finie.
@@ -283,48 +304,48 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
                     return events;
                 }
             }
+            state.said.extend(words(&item));
             let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
             match ty {
                 "agentMessage" => {
-                    state.last_agent_text = item.get("text").and_then(Value::as_str).map(str::to_string);
-                    events.push(json!({
-                        "kind": "text",
-                        "text": item.get("text").and_then(|v| v.as_str()).unwrap_or(""),
-                    }));
+                    let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+                    let settled = std::mem::take(&mut state.message).settled;
+                    let before = settled.trim();
+                    let rest = match before {
+                        "" => text,
+                        _ => text.trim_start().strip_prefix(before).map_or(text, str::trim_start),
+                    };
+                    if before.is_empty() || !rest.is_empty() {
+                        events.push(json!({"kind": "text", "text": rest}));
+                    }
+                }
+                "plan" => {
+                    events.extend(open_plan(state));
+                    let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+                    events.push(json!({"kind": "text", "text": text, "plan": true}));
+                    events.extend(resume_message(state));
                 }
                 "reasoning" => {
-                    // ferme le flux de titres : une `**` orpheline de cet item
-                    // ne doit jamais s'apparier avec celle de l'item suivant
-                    state.reasoning_stream.clear();
-                    state.reasoning_steps_emitted = 0;
-                    let mut parts = Vec::new();
-                    if let Some(arr) = item.get("content").and_then(|v| v.as_array()) {
-                        for p in arr {
-                            if let Some(s) = p.as_str() {
-                                parts.push(s.to_string());
-                            }
-                        }
-                    }
-                    if let Some(arr) = item.get("summary").and_then(|v| v.as_array()) {
-                        for p in arr {
-                            if let Some(s) = p.as_str() {
-                                parts.push(s.to_string());
-                            }
-                        }
-                    }
-                    let text = parts.join("\n\n");
+                    let shown = std::mem::take(&mut state.thought).summary;
+                    let parts = |key: &str| {
+                        item.get(key).and_then(Value::as_array).into_iter().flatten()
+                            .filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")
+                    };
+                    let (summary, content) = (parts("summary"), parts("content"));
+                    // Ce qui s'est lu en direct est ce qui reste.
+                    let text = if summary.is_empty() || (shown == Some(false) && !content.is_empty()) { content } else { summary };
                     if !text.is_empty() {
                         events.push(json!({"kind":"thinking","text": text}));
                     }
                 }
                 "commandExecution" => events.push(command_event(state, &item, "completed")),
                 "fileChange" => {
-                    events.push(file_change_update(
-                        &item,
-                        item.get("status")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("completed"),
-                    ));
+                    let status = item.get("status").and_then(Value::as_str).unwrap_or("completed");
+                    events.push(file_change_update(&item, status));
+                    // Refusée ou ratée, elle n'a rien changé sur le disque.
+                    if status != "completed" {
+                        return events;
+                    }
                     // Le canal `snippets` transporte le diff UNIFIÉ de Codex
                     // (le protocole ne donne pas d'avant/après séparés) : le
                     // frontend le rend inline sans git, comme les snippets
@@ -396,6 +417,8 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
             }
         }
         "turn/completed" => {
+            // Coupé avant la fin du plan : la suite déjà reçue n'est pas perdue.
+            events.extend(resume_message(state));
             let status = params
                 .pointer("/turn/status")
                 .and_then(|v| v.as_str())
@@ -420,27 +443,98 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
             }
         }
         "thread/tokenUsage/updated" => {
-            // Snapshot d'usage optionnel. Contrat `src/lib/ws.ts:139` +
-            // `App.tsx` (`msg.event.usage`) : les champs doivent être
-            // imbriqués sous `usage`, jamais à plat — la forme à plat
-            // n'était jamais lue côté harnais.
-            if let Some(info) = params.get("info").or_else(|| params.get("tokenUsage")) {
-                events.push(json!({
-                    "kind": "usage",
-                    "usage": {
-                        "context": info.pointer("/last_token_usage/total_tokens")
-                            .or_else(|| info.get("totalTokens")),
-                        "output": info.pointer("/total_token_usage/output_tokens"),
-                        "cost": Value::Null,
-                        "turns": Value::Null,
-                        "window": info.get("model_context_window"),
-                    },
-                }));
+            if let Some(usage) = params.get("info").or_else(|| params.get("tokenUsage")).and_then(|info| usage(state, info)) {
+                events.push(json!({"kind": "usage", "usage": usage}));
+            }
+        }
+        "turn/plan/updated" => events.push(crate::acp_map::todos_event(params)),
+        "model/rerouted" => {
+            let model = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("?").to_string();
+            events.push(notice(&format!("Codex répond avec {} au lieu de {}.", model("toModel"), model("fromModel"))));
+        }
+        "warning" | "guardianWarning" => {
+            let message = params.get("message").and_then(Value::as_str).unwrap_or("");
+            if params.get("threadId").is_some_and(Value::is_string) && !message.is_empty() {
+                events.push(notice(message));
             }
         }
         _ => {}
     }
     events
+}
+
+fn notice(text: &str) -> Value {
+    json!({"kind": "tool", "name": "__notice", "detail": text, "tone": "warning"})
+}
+
+/// Résumé (ou texte brut) d'une pensée, mot à mot : le front attend un
+/// incrément. Changer de partie ouvre un paragraphe. Chaque titre `**gras**`
+/// qui vient de se fermer devient une étape, jamais un fragment : coupé entre
+/// deux morceaux, il attend son étoile fermante.
+///
+/// Les modèles « Flash » d'OpenCodex n'envoient jamais de résumé, seulement un
+/// item `reasoning` vide : rien à montrer pour eux.
+fn thought_delta(state: &mut TurnMapState, params: &Value, summary: bool) -> Vec<Value> {
+    let delta = params.get("delta").and_then(Value::as_str).unwrap_or("");
+    let item = params.get("itemId").and_then(Value::as_str).unwrap_or("");
+    let thought = &mut state.thought;
+    if thought.item != item {
+        *thought = OpenThought { item: item.to_string(), ..Default::default() };
+    }
+    if delta.is_empty() || *thought.summary.get_or_insert(summary) != summary {
+        return Vec::new();
+    }
+    let part = params.get(if summary { "summaryIndex" } else { "contentIndex" }).and_then(Value::as_u64);
+    let paragraph = matches!((thought.part, part), (Some(before), Some(now)) if before != now);
+    thought.part = part.or(thought.part);
+    let text = if paragraph { format!("\n\n{delta}") } else { delta.to_string() };
+    let mut events = vec![json!({"kind": "thinking_delta", "text": text})];
+    if summary {
+        thought.stream.push_str(delta);
+        let titles = bold_spans(&thought.stream);
+        events.extend(titles.iter().skip(thought.steps).map(|title| json!({"kind": "tool", "name": "__thinking-step", "detail": title})));
+        thought.steps = titles.len();
+    }
+    events
+}
+
+/// Le plan commence : ce que le message disait avant lui est fini.
+fn open_plan(state: &mut TurnMapState) -> Option<Value> {
+    let message = &mut state.message;
+    message.plan = true;
+    let before = std::mem::take(&mut message.written);
+    message.settled.push_str(&before);
+    (!before.trim().is_empty()).then(|| json!({"kind": "text", "text": before}))
+}
+
+/// Le plan est rendu : la suite du message reprend.
+fn resume_message(state: &mut TurnMapState) -> Option<Value> {
+    let message = &mut state.message;
+    message.plan = false;
+    message.written = std::mem::take(&mut message.after_plan);
+    (!message.written.is_empty()).then(|| json!({"kind": "delta", "text": message.written}))
+}
+
+/// Place prise par le dernier appel dans la fenêtre du modèle, et sortie du
+/// tour. Les anciens Codex écrivaient les mêmes comptes en `snake_case`.
+fn usage(state: &mut TurnMapState, info: &Value) -> Option<Value> {
+    let read = |paths: &[&str]| paths.iter().find_map(|path| info.pointer(path)?.as_u64());
+    let context = read(&["/last/totalTokens", "/last_token_usage/total_tokens", "/totalTokens"])?;
+    let last = read(&["/last/outputTokens", "/last_token_usage/output_tokens"]);
+    let output = match read(&["/total/outputTokens", "/total_token_usage/output_tokens"]) {
+        Some(total) => {
+            let before = *state.output_before.get_or_insert(total.saturating_sub(last.unwrap_or(total)));
+            Some(total.saturating_sub(before))
+        }
+        None => last,
+    };
+    Some(json!({
+        "context": context,
+        "output": output,
+        "cost": null,
+        "turns": null,
+        "window": read(&["/modelContextWindow", "/model_context_window"]),
+    }))
 }
 
 fn item_id(item: &Value, fallback: &str) -> Value {
@@ -477,14 +571,15 @@ fn command_event(state: &mut TurnMapState, item: &Value, default_status: &str) -
 }
 
 fn command_update(item: &Value, status: &str, output: &ToolOutput) -> Value {
+    let command = script(item.get("command").and_then(Value::as_str).unwrap_or(""));
     let mut event = json!({
         "kind": "tool_update",
         "id": item_id(item, "command"),
         "name": "Bash",
         "status": status,
-        "detail": command_name(item),
+        "detail": if command.is_empty() { "commande".to_string() } else { command_label(&command) },
         "input": bounded_input(&json!({
-            "command": item.get("command").cloned().unwrap_or_else(|| json!("")),
+            "command": command,
             "cwd": item.get("cwd").cloned().unwrap_or(Value::Null),
             "source": item.get("source").cloned().unwrap_or(Value::Null),
             "commandActions": item.get("commandActions").cloned().unwrap_or_else(|| json!([])),
@@ -1729,34 +1824,169 @@ mod tests {
         assert_eq!(e2["input"]["queries"][0], "albedo MODIS");
     }
 
-    /// Contrat `src/lib/ws.ts:139` (+ `App.tsx` qui lit `msg.event.usage`) :
-    /// l'événement doit imbriquer les champs sous `usage`, jamais à plat —
-    /// sinon la barre de contexte ne se met jamais à jour (jamais vu, jamais
-    /// appliqué avant ce correctif).
+    fn usage_apres(st: &mut TurnMapState, params: Value) -> Value {
+        let events = map_turn_notification("thread/tokenUsage/updated", &params, st);
+        events.into_iter().next().map_or(Value::Null, |event| event["usage"].clone())
+    }
+
+    /// La jauge lit ce que le dernier appel occupe, jamais le total du fil, qui
+    /// ne redescend pas. La sortie est celle du tour, appel après appel.
     #[test]
-    fn thread_token_usage_updated_imbrique_sous_usage() {
+    fn la_jauge_lit_le_dernier_appel_et_la_sortie_du_tour() {
         let mut st = TurnMapState::default();
-        let e = map_turn_notification(
-            "thread/tokenUsage/updated",
-            &json!({"info": {
-                "last_token_usage": {"total_tokens": 12345},
+        let compte = |total: u64, sorti: u64, last: u64, dernier: u64| json!({"threadId": "t", "turnId": "u", "tokenUsage": {
+            "total": {"totalTokens": total, "inputTokens": total - sorti, "cachedInputTokens": 0,
+                "cacheWriteInputTokens": 0, "outputTokens": sorti, "reasoningOutputTokens": 0},
+            "last": {"totalTokens": last, "inputTokens": last - dernier, "cachedInputTokens": 0,
+                "cacheWriteInputTokens": 0, "outputTokens": dernier, "reasoningOutputTokens": 0},
+            "modelContextWindow": 272000}});
+        map_turn_notification("turn/started", &json!({"turn": {"id": "u"}}), &mut st);
+        assert_eq!(usage_apres(&mut st, compte(912_000, 9_000, 61_000, 400)),
+            json!({"context": 61_000, "output": 400, "cost": null, "turns": null, "window": 272_000}));
+        assert_eq!(usage_apres(&mut st, compte(975_000, 9_700, 63_000, 700))["output"], 1_100);
+        // Une fenêtre inconnue ne s'invente pas ; un compte absent ne vide pas la jauge.
+        let mut sans = compte(976_000, 9_800, 64_000, 100);
+        sans["tokenUsage"]["modelContextWindow"] = Value::Null;
+        assert_eq!(usage_apres(&mut st, sans)["window"], Value::Null);
+        assert_eq!(usage_apres(&mut st, json!({"tokenUsage": {"total": {}, "last": {}}})), Value::Null);
+    }
+
+    #[test]
+    fn la_jauge_d_un_ancien_codex() {
+        let mut st = TurnMapState::default();
+        assert_eq!(
+            usage_apres(&mut st, json!({"info": {
+                "last_token_usage": {"total_tokens": 12345, "output_tokens": 78},
                 "total_token_usage": {"output_tokens": 678},
                 "model_context_window": 200000,
-            }}),
-            &mut st,
+            }})),
+            json!({"context": 12345, "output": 78, "cost": null, "turns": null, "window": 200000}),
         );
-        assert_eq!(e.len(), 1);
-        assert_eq!(e[0]["kind"], "usage");
-        assert!(
-            e[0].get("context").is_none(),
-            "les champs ne doivent plus être à plat, reçu {:?}",
-            e[0]
-        );
-        assert_eq!(e[0]["usage"]["context"], 12345);
-        assert_eq!(e[0]["usage"]["output"], 678);
-        assert_eq!(e[0]["usage"]["window"], 200000);
-        assert_eq!(e[0]["usage"]["cost"], Value::Null);
-        assert_eq!(e[0]["usage"]["turns"], Value::Null);
+    }
+
+    #[test]
+    fn la_liste_de_taches_de_codex_devient_celle_du_fil() {
+        let mut st = TurnMapState::default();
+        let events = map_turn_notification("turn/plan/updated", &json!({"threadId": "t", "turnId": "u", "explanation": null, "plan": [
+            {"step": "Lire les bilans", "status": "completed"},
+            {"step": "Ajuster le modèle", "status": "inProgress"},
+            {"step": "Écrire", "status": "pending"},
+        ]}), &mut st);
+        assert_eq!(events, vec![json!({"kind": "todos", "items": [
+            {"text": "Lire les bilans", "completed": true, "active": false},
+            {"text": "Ajuster le modèle", "completed": false, "active": true},
+            {"text": "Écrire", "completed": false, "active": false},
+        ]})]);
+    }
+
+    /// Codex détache le plan du message qui le contient et le finit en premier.
+    #[test]
+    fn le_plan_de_codex_s_ecrit_en_direct_et_reste_a_sa_place() {
+        let mut st = TurnMapState::default();
+        let mut vus = Vec::new();
+        let mut dire = |method: &str, params: Value| vus.extend(map_turn_notification(method, &params, &mut st));
+        dire("item/started", json!({"item": {"type": "agentMessage", "id": "m", "text": ""}}));
+        dire("item/agentMessage/delta", json!({"itemId": "m", "delta": "Voici le plan.\n\n"}));
+        dire("item/started", json!({"item": {"type": "plan", "id": "p", "text": ""}}));
+        dire("item/plan/delta", json!({"itemId": "p", "delta": "# Bilan\n"}));
+        dire("item/plan/delta", json!({"itemId": "p", "delta": "1. Lire"}));
+        dire("item/agentMessage/delta", json!({"itemId": "m", "delta": "On y va ?"}));
+        dire("item/completed", json!({"item": {"type": "plan", "id": "p", "text": "# Bilan\n1. Lire\n"}}));
+        dire("item/completed", json!({"item": {"type": "agentMessage", "id": "m", "text": "Voici le plan.\n\nOn y va ?"}}));
+        assert_eq!(vus, vec![
+            json!({"kind": "delta", "text": "Voici le plan.\n\n"}),
+            json!({"kind": "text", "text": "Voici le plan.\n\n"}),
+            json!({"kind": "delta", "text": "# Bilan\n"}),
+            json!({"kind": "delta", "text": "1. Lire"}),
+            json!({"kind": "text", "text": "# Bilan\n1. Lire\n", "plan": true}),
+            json!({"kind": "delta", "text": "On y va ?"}),
+            json!({"kind": "text", "text": "On y va ?"}),
+        ]);
+    }
+
+    #[test]
+    fn un_plan_coupe_ne_perd_rien_de_ce_qui_est_arrive() {
+        let mut st = TurnMapState::default();
+        map_turn_notification("item/plan/delta", &json!({"itemId": "p", "delta": "# Bilan"}), &mut st);
+        assert!(map_turn_notification("item/agentMessage/delta", &json!({"itemId": "m", "delta": "\n\nOn y va ?"}), &mut st).is_empty());
+        let fin = map_turn_notification("turn/completed", &json!({"turn": {"id": "u", "status": "interrupted"}}), &mut st);
+        assert_eq!(fin[0], json!({"kind": "delta", "text": "\n\nOn y va ?"}));
+        assert_eq!(fin[1]["kind"], "done");
+    }
+
+    /// Un plan seul : Codex n'envoie alors aucun message.
+    #[test]
+    fn un_plan_seul_est_une_reponse() {
+        let mut st = TurnMapState::default();
+        let plan = json!({"item": {"type": "plan", "id": "p", "text": "# Bilan"}});
+        map_turn_notification("item/started", &json!({"item": {"type": "plan", "id": "p", "text": ""}}), &mut st);
+        assert_eq!(map_turn_notification("item/completed", &plan, &mut st), vec![json!({"kind": "text", "text": "# Bilan", "plan": true})]);
+        assert!(map_turn_notification("item/completed", &plan, &mut st).is_empty());
+    }
+
+    /// Certains modèles n'ont pas de résumé et montrent leur pensée brute.
+    #[test]
+    fn la_pensee_brute_s_ecrit_en_direct_sauf_si_un_resume_la_remplace() {
+        let mut st = TurnMapState::default();
+        let brut = |texte: &str, index: u64| json!({"itemId": "r", "delta": texte, "contentIndex": index});
+        let resume = |texte: &str| json!({"itemId": "r", "delta": texte, "summaryIndex": 0});
+        let finie = |contenu: Value, resume: Value| json!({"item": {"type": "reasoning", "id": "r", "content": contenu, "summary": resume}});
+        assert_eq!(map_turn_notification("item/reasoning/textDelta", &brut("Je lis", 0), &mut st), vec![json!({"kind": "thinking_delta", "text": "Je lis"})]);
+        assert_eq!(map_turn_notification("item/reasoning/textDelta", &brut("puis", 1), &mut st), vec![json!({"kind": "thinking_delta", "text": "\n\npuis"})]);
+        // Ce qui s'est lu en direct est ce qui reste.
+        assert!(map_turn_notification("item/reasoning/summaryTextDelta", &resume("**Lecture**"), &mut st).is_empty());
+        assert_eq!(map_turn_notification("item/completed", &finie(json!(["Je lis", "puis"]), json!(["**Lecture**"])), &mut st),
+            vec![json!({"kind": "thinking", "text": "Je lis\n\npuis"})]);
+
+        let mut st = TurnMapState::default();
+        assert_eq!(map_turn_notification("item/reasoning/summaryTextDelta", &resume("Lecture"), &mut st).len(), 1);
+        assert!(map_turn_notification("item/reasoning/textDelta", &brut("Je lis", 0), &mut st).is_empty());
+        assert_eq!(map_turn_notification("item/completed", &finie(json!(["Je lis"]), json!(["Lecture"])), &mut st),
+            vec![json!({"kind": "thinking", "text": "Lecture"})]);
+    }
+
+    #[test]
+    fn une_modification_refusee_ou_ratee_par_codex_ne_compte_pas() {
+        for status in ["declined", "failed"] {
+            let mut st = TurnMapState::default();
+            let events = map_turn_notification("item/completed", &json!({"item": {"type": "fileChange", "id": "f", "status": status,
+                "changes": [{"path": "/p/a.py", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-a\n+b"}]}}), &mut st);
+            assert_eq!(events.len(), 1, "{status} : {events:?}");
+            assert_eq!(events[0]["status"], status);
+        }
+    }
+
+    #[test]
+    fn une_commande_se_lit_sans_le_shell_qui_la_lance() {
+        for (lancee, lue) in [
+            ("/bin/zsh -lc 'git status --short'", "git status --short"),
+            (r#"bash -lc "rg -n \"albedo\" src""#, r#"rg -n "albedo" src"#),
+            (r#"/usr/bin/bash -c 'echo '"'"'été'"'"''"#, "echo 'été'"),
+            (r"/bin/sh -c 'echo '\''été'\'''", "echo 'été'"),
+            ("/bin/zsh -lc ls", "ls"),
+            ("git commit -m 'bash -lc'", "git commit -m 'bash -lc'"),
+            ("bash analyse.sh", "bash analyse.sh"),
+            ("/bin/zsh -lc 'cd a' && ls 'b'", "/bin/zsh -lc 'cd a' && ls 'b'"),
+        ] {
+            let mut st = TurnMapState::default();
+            let event = &map_turn_notification("item/started", &json!({"item": {"type": "commandExecution", "id": "c", "command": lancee}}), &mut st)[0];
+            assert_eq!(event["input"]["command"], lue, "{lancee}");
+            assert_eq!(event["detail"], lue, "{lancee}");
+        }
+    }
+
+    /// Un autre modèle a répondu, ou Codex avertit : ça se dit dans le fil.
+    #[test]
+    fn un_changement_de_modele_et_un_avertissement_se_disent() {
+        let mut st = TurnMapState::default();
+        let dit = |method: &str, params: Value, st: &mut TurnMapState| map_turn_notification(method, &params, st)
+            .into_iter().map(|e| (e["name"].as_str().unwrap().to_string(), e["detail"].as_str().unwrap().to_string(), e["tone"].as_str().unwrap().to_string()))
+            .collect::<Vec<_>>();
+        assert_eq!(dit("model/rerouted", json!({"threadId": "t", "turnId": "u", "fromModel": "gpt-a", "toModel": "gpt-b", "reason": "x"}), &mut st),
+            vec![("__notice".into(), "Codex répond avec gpt-b au lieu de gpt-a.".into(), "warning".into())]);
+        assert_eq!(dit("warning", json!({"threadId": "t", "message": "Fil très long."}), &mut st),
+            vec![("__notice".into(), "Fil très long.".into(), "warning".into())]);
+        assert!(dit("warning", json!({"threadId": null, "message": "Global."}), &mut st).is_empty());
     }
 
     #[test]

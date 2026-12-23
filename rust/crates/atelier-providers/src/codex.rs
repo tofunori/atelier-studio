@@ -74,53 +74,6 @@ impl CodexProvider {
         })
     }
 
-    async fn run_native_review(&self, codex_id: &str) -> Result<Value, String> {
-        let (tx, rx) = oneshot::channel::<String>();
-        let tx = Arc::new(StdMutex::new(Some(tx)));
-        let tx_handler = Arc::clone(&tx);
-        let handler = Arc::new(move |method: &str, params: &Value| {
-            if method != "item/completed" {
-                return;
-            }
-            let item = params.get("item").unwrap_or(&Value::Null);
-            if item.get("type").and_then(Value::as_str) != Some("exitedReviewMode") {
-                return;
-            }
-            let review = item
-                .get("review")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if let Ok(mut slot) = tx_handler.lock() {
-                if let Some(sender) = slot.take() {
-                    let _ = sender.send(review);
-                }
-            }
-        });
-        self.server.set_handler(codex_id, handler).await;
-        let started = self
-            .server
-            .request(
-                "review/start",
-                json!({
-                    "threadId": codex_id,
-                    "target": {"type": "uncommittedChanges"},
-                    "delivery": "inline",
-                }),
-            )
-            .await;
-        if let Err(error) = started {
-            self.server.clear_handler(codex_id).await;
-            return Err(error);
-        }
-        let review = tokio::time::timeout(std::time::Duration::from_secs(600), rx).await;
-        self.server.clear_handler(codex_id).await;
-        let review = review
-            .map_err(|_| "review Codex: délai dépassé".to_string())?
-            .map_err(|_| "review Codex annulée".to_string())?;
-        Ok(json!({"review": review}))
-    }
-
     /// Relecture isolée (plan 080 A2), distincte de `review/start` qui ne
     /// regarde que le worktree : fil éphémère en lecture seule, sans la
     /// session du fil relu. On rend le dernier message de l'agent tel quel ;
@@ -698,7 +651,7 @@ fn steer_refus_definitif(err: &str) -> bool {
         || e.contains("not steerable")
 }
 
-/// Options d'ouverture d'une COMMANDE NATIVE (compact, goalSet, review…).
+/// Options d'ouverture d'une COMMANDE NATIVE (compact, goalSet…).
 /// Portent la config MCP quand l'appelant la fournit : l'app-server applique
 /// `config.mcp_servers` UNIQUEMENT à la PREMIÈRE ouverture d'une session —
 /// tout resume ultérieur avec config est accepté puis ignoré (sondes du
@@ -706,11 +659,14 @@ fn steer_refus_definitif(err: &str) -> bool {
 /// tour : sans config ici,
 /// la session naît sans serveurs MCP et aucun tour ne peut plus les lui
 /// donner. `thread/settings/update` ne guérit pas non plus (sondé).
-fn native_open_opts(cwd: &str, sandbox: &str, params: &Value) -> Value {
+fn native_open_opts(cwd: &str, params: &Value) -> Value {
+    // Un objectif fait travailler Codex tout seul : il garde les droits choisis
+    // pour la conversation.
+    let (sandbox, approval) = codex_safety(params.get("permissionMode").and_then(Value::as_str));
     let mut opts = json!({
         "cwd": if cwd.is_empty() { Value::Null } else { json!(cwd) },
         "sandbox": sandbox,
-        "approvalPolicy": "never",
+        "approvalPolicy": approval,
     });
     if let Some(m) = params.get("atelierMcp") {
         let (Some(command), Some(server_name)) = (
@@ -1554,11 +1510,6 @@ impl Provider for CodexProvider {
             .get("projectRoot")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let sandbox = if name == "review" {
-            "read-only"
-        } else {
-            "danger-full-access"
-        };
         if name == "goalGet" {
             if let Some(owner) = params.get("threadId").and_then(Value::as_str) {
                 self.goal_owners.lock().unwrap().insert(session_id.to_string(), owner.to_string());
@@ -1568,7 +1519,7 @@ impl Provider for CodexProvider {
         let codex_id = open_thread(
             &self.server,
             Some(session_id),
-            native_open_opts(cwd, sandbox, &params),
+            native_open_opts(cwd, &params),
         )
         .await?;
         if let Some(owner) = params.get("threadId").and_then(Value::as_str) {
@@ -1597,7 +1548,6 @@ impl Provider for CodexProvider {
                     .request("thread/goal/clear", json!({"threadId": codex_id}))
                     .await
             }
-            "review" => self.run_native_review(&codex_id).await,
             _ => Err(format!("commande Codex inconnue: {name}")),
         }
     }
@@ -2291,7 +2241,7 @@ mod native_open_mcp_tests {
             "serverName": "atelier-sessions",
             "env": {"ATELIER_MCP_CAPABILITY": "jeton"},
         }});
-        let opts = native_open_opts("/proj", "read-only", &params);
+        let opts = native_open_opts("/proj", &params);
         let serveur = &opts["config"]["mcp_servers"]["atelier-sessions"];
         assert_eq!(serveur["command"], json!("/x/atelier-agent-mcp"));
         assert_eq!(serveur["env"]["ATELIER_MCP_CAPABILITY"], json!("jeton"));
@@ -2299,7 +2249,7 @@ mod native_open_mcp_tests {
 
     #[test]
     fn sans_capacite_aucune_config_nest_declaree() {
-        let opts = native_open_opts("", "read-only", &json!({}));
+        let opts = native_open_opts("", &json!({}));
         assert!(opts.get("config").is_none());
         assert_eq!(opts["cwd"], serde_json::Value::Null);
     }

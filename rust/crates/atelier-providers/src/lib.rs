@@ -45,7 +45,7 @@ pub use claude_history::{claude_subagent_events, load_claude_subagent_history};
 pub use claude_parse::{parse_line, parse_message, ClaudeStreamState};
 pub use claude_permissions::interaction_spec as claude_interaction_spec;
 pub use codex::CodexProvider;
-pub use codex_parse::{command_name, map_turn_notification, TurnMapState};
+pub use codex_parse::{command_label, map_turn_notification, TurnMapState};
 pub use fake::FakeProvider;
 pub use grok::GrokProvider;
 pub use grok_parse::{

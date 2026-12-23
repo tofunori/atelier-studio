@@ -2088,6 +2088,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                         "threadId": thread_id,
                         "sessionId": thread.session_id,
                         "projectRoot": thread.project_root,
+                        "permissionMode": crate::thread_settings::permission_mode(&thread),
                         "atelierMcp": mcp,
                     }),
                 )
@@ -2131,6 +2132,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 "threadId": thread_id,
                 "sessionId": thread.session_id,
                 "projectRoot": thread.project_root,
+                "permissionMode": crate::thread_settings::permission_mode(&thread),
                 "atelierMcp": atelier_mcp_param(state, &thread).await,
             });
             if command == "goalSet" {
@@ -2332,7 +2334,7 @@ fn term_events(state: &AppState) -> Vec<String> {
         .collect()
 }
 
-/// Capacité MCP pour une COMMANDE NATIVE codex (compact, goal, review).
+/// Capacité MCP pour une COMMANDE NATIVE codex (compact, goal).
 /// L'app-server n'applique `config.mcp_servers` qu'à la PREMIÈRE ouverture
 /// d'une session (sondes 2026-08-31) — or ces commandes partent dès
 /// l'ouverture d'un fil, AVANT le premier tour : sans capacité ici, la

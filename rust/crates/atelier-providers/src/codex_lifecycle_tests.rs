@@ -66,6 +66,27 @@ async fn reading_three_goals_does_not_open_sessions_or_start_tools() {
         Some("thread/start" | "thread/resume" | "turn/start"))));
 }
 
+/// Un objectif ou une compaction n'ouvre pas la session avec plus de droits que
+/// ceux de la conversation.
+#[tokio::test]
+async fn native_commands_keep_the_permission_mode_of_the_conversation() {
+    for (mode, sandbox, approval) in [
+        (json!("default"), "workspace-write", "untrusted"),
+        (json!("plan"), "read-only", "never"),
+        (json!("bypassPermissions"), "danger-full-access", "never"),
+        (Value::Null, "read-only", "on-request"),
+    ] {
+        let fake = FakeCodex::new("normal");
+        let provider = provider(&fake);
+        provider.native_command("goalSet", json!({
+            "threadId": "ui", "sessionId": "native", "projectRoot": "/tmp", "objective": "o", "permissionMode": mode,
+        })).await.unwrap();
+        let requests = fake.requests();
+        let opened = &requests.iter().find(|r| r["method"] == "thread/resume").unwrap()["params"];
+        assert_eq!((opened["sandbox"].as_str(), opened["approvalPolicy"].as_str()), (Some(sandbox), Some(approval)), "{mode}");
+    }
+}
+
 #[tokio::test]
 async fn goal_read_recovers_empty_new_session_without_replaying_mutations() {
     let fake = FakeCodex::new("goal-empty-once");
@@ -619,6 +640,7 @@ async fn human_question_pauses_idle_timeout_and_resumes_after_response() {
     assert_eq!(interrupts(&fake), 0);
 }
 
+/// Un tour relu donne à ses messages d'autres identifiants qu'en direct.
 #[tokio::test]
 async fn quiet_completed_snapshot_backfills_final_text_without_duplicate_items() {
     let fake = FakeCodex::new("silent-completed");
@@ -628,8 +650,8 @@ async fn quiet_completed_snapshot_backfills_final_text_without_duplicate_items()
     let result = tokio::time::timeout(Duration::from_secs(25), provider.send(request(events.clone(), Arc::default(), Arc::default()))).await.unwrap();
     assert!(result.ok, "{:?}", result.error);
     let events = events.lock().unwrap();
-    assert_eq!(events.iter().filter(|event| event["kind"] == "text" && event["text"] == "OK").count(), 1);
-    assert_eq!(events.iter().filter(|event| event["kind"] == "text" && event["text"] == "Recovered final").count(), 1);
+    let texts: Vec<_> = events.iter().filter(|event| event["kind"] == "text").map(|event| event["text"].as_str().unwrap()).collect();
+    assert_eq!(texts, ["OK", "Recovered final", "OK"]);
     assert_eq!(events.last().unwrap()["kind"], "done");
     assert_eq!(interrupts(&fake), 0);
 }

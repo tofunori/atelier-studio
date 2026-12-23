@@ -106,7 +106,7 @@ for line in sys.stdin:
             {'id': 'first', 'status': 'completed', 'items': [{'type': 'userMessage'}, {'type': 'userMessage'}]},
             {'id': 'second', 'status': 'inProgress' if mode == 'rewind-active' else 'completed', 'items': [{'type': 'userMessage'}]}]}})
     elif method == 'thread/read' and mode == 'silent-completed':
-        reply(req, {'thread': {'id': 'native', 'turns': [{'id': 'turn', 'status': 'completed', 'items': [{'id':'m','type':'agentMessage','text':'OK'},{'id':'final','type':'agentMessage','text':'Recovered final'}]}]}})
+        reply(req, {'thread': {'id': 'native', 'turns': [{'id': 'turn', 'status': 'completed', 'items': [{'id':'item-1','type':'agentMessage','text':'OK'},{'id':'item-2','type':'agentMessage','text':'Recovered final'},{'id':'item-3','type':'agentMessage','text':'OK'}]}]}})
     elif method == 'thread/read' and mode == 'turn-hang-read-unavailable':
         continue
     elif method == 'thread/read':

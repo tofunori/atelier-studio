@@ -56,14 +56,13 @@ pub async fn recover_legacy_completion(
                             "thread/read", json!({"threadId":thread_id,"includeTurns":true}),
                         )).await {
                             if let Some(turn) = terminal_snapshot(&snapshot, thread_id, &id) {
-                                deliver_snapshot(turn, &id, &handler);
+                                deliver_snapshot(turn, &id, map, &handler);
                                 return;
                             }
                         }
                         if let Some(text) = final_text.as_deref() {
-                            let already_received = map.lock().ok().is_some_and(|state| state.last_agent_text.as_deref() == Some(text));
-                            if !already_received && !text.is_empty() {
-                                handler("item/completed", &json!({"turnId":id,"item":{"id":format!("legacy-final:{id}"),"type":"agentMessage","text":text}}));
+                            if !text.is_empty() {
+                                deliver_missing(&json!({"id":format!("legacy-final:{id}"),"type":"agentMessage","text":text}), &id, map, &handler);
                             }
                             handler("turn/completed", &json!({"turn":{"id":id,"status":"completed"},"recoveredFrom":"task_complete"}));
                             return;
@@ -78,11 +77,15 @@ pub async fn recover_legacy_completion(
     }
 }
 
-fn deliver_snapshot(turn: &Value, id: &str, handler: &Handler) {
-    if let Some(items) = turn["items"].as_array() {
-        for item in items {
-            handler("item/completed", &json!({"turnId":id,"item":item}));
-        }
+fn deliver_missing(item: &Value, id: &str, map: &Mutex<TurnMapState>, handler: &Handler) {
+    if !map.lock().is_ok_and(|mut state| state.already_said(item)) {
+        handler("item/completed", &json!({"turnId":id,"item":item}));
+    }
+}
+
+fn deliver_snapshot(turn: &Value, id: &str, map: &Mutex<TurnMapState>, handler: &Handler) {
+    for item in turn["items"].as_array().into_iter().flatten() {
+        deliver_missing(item, id, map, handler);
     }
     handler("turn/completed", &json!({"turn":turn,"recoveredFrom":"thread/read"}));
 }
@@ -169,7 +172,7 @@ pub async fn reconcile_native_turn(
         };
         if activity.ticks() != current || activity.awaiting_human() { continue; }
         if let Some(turn) = terminal_snapshot(&snapshot, thread_id, &id) {
-            deliver_snapshot(turn, &id, &handler);
+            deliver_snapshot(turn, &id, map, &handler);
             return;
         }
         let in_progress = snapshot.pointer("/thread/id").and_then(Value::as_str) == Some(thread_id)

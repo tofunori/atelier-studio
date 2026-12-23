@@ -40,7 +40,7 @@ pub(crate) fn todos_event(update: &Value) -> Value {
             json!({
                 "text": text.unwrap_or(""),
                 "completed": entry["status"] == "completed",
-                "active": entry["status"] == "in_progress",
+                "active": entry["status"] == "in_progress" || entry["status"] == "inProgress",
             })
         })
         .filter(|item| item["text"] != "")

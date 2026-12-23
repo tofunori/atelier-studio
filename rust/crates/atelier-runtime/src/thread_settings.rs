@@ -18,6 +18,11 @@ const DE_LA_CONVERSATION: [&str; 5] = [
 /// d'envoi, que reprend un message parti sans réglage (iPhone).
 const DE_L_AGENT: [&str; 3] = ["model", "effort", "lastTurn"];
 
+/// Droits choisis au dernier envoi de la conversation.
+pub(crate) fn permission_mode(thread: &Thread) -> Option<&str> {
+    thread.extra.get("lastTurn")?.get("permissionMode")?.as_str()
+}
+
 /// Ajoute à `patch`, la fiche de la copie, les réglages de `source`.
 pub(crate) fn transmettre(source: &Thread, patch: &mut Value) {
     let meme_agent = patch.get("provider").and_then(Value::as_str) == Some(source.provider.as_str());

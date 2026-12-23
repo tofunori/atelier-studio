@@ -4,7 +4,7 @@
 //! Atelier les lit en lecture seule : l'import crée seulement un pointeur vers
 //! l'identifiant natif, puis les prochains tours passent par `thread/resume`.
 
-use atelier_providers::{bounded_input, command_name, readable_output, ToolOutput};
+use atelier_providers::{bounded_input, command_label, readable_output, ToolOutput};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -637,7 +637,7 @@ fn tool_update_event(
         event["agentActivity"] = agent_activity(name, input, output);
     } else if let Some(call) = shell_call(name, input) {
         event["name"] = json!("Bash");
-        event["detail"] = json!(command_name(&call));
+        event["detail"] = json!(command_label(call["command"].as_str().unwrap_or("")));
         event["input"] = bounded_input(&call);
         let (exit_code, text) = split_shell_header(output);
         output = text;
