@@ -1048,17 +1048,18 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .custom-select { display: inline-flex; min-width: 0; color: var(--text-secondary); font-size: var(--fs-l); }
 .custom-select-trigger { display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px;
   width: auto; max-width: 100%; min-width: 0; height: auto; min-height: var(--control-height);
-  background: var(--surface-hover); border: 1px solid transparent;
+  background: var(--fill-secondary); border: 1px solid transparent;
   border-radius: var(--r-s); color: inherit; padding: 4px 8px; font: inherit;
-  font-size: var(--fs-body-s); font-weight: 400; line-height: 1.4;
+  font-size: var(--fs-body-s); font-weight: 400; line-height: normal;
   cursor: pointer; outline: none; transition: background var(--ease), color var(--ease), border-color var(--ease), box-shadow var(--ease); }
 .custom-select.compact .custom-select-trigger { min-width: 0; min-height: var(--control-height-compact); background: transparent;
   border-color: transparent; padding: 2px 4px; }
-.custom-select-trigger:hover, .custom-select-trigger[aria-expanded="true"] { background: var(--bg-ctl); color: var(--text-primary); }
+.custom-select-trigger:hover, .custom-select-trigger[aria-expanded="true"] { background: var(--fill-secondary-hover); color: var(--text-primary); }
+.custom-select.compact .custom-select-trigger:is(:hover, [aria-expanded="true"]) { background: var(--bg-ctl); }
 .custom-select-trigger:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
 .custom-select-label { min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; }
 .custom-select-label span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.custom-select-icon, .custom-select-option-icon { display: inline-flex; align-items: center; justify-content: center;
+.custom-select-icon, .custom-select-option-icon, .custom-select-trigger-icon { display: inline-flex; align-items: center; justify-content: center;
   flex: none; color: var(--text-muted); }
 .custom-select-chevron { flex: none; color: var(--text-muted); }
 .custom-select-chevron svg { width: 12px; height: 12px; stroke-width: 1.5; }
@@ -1259,7 +1260,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .composer-tray .ctx-ring-wrap { height: var(--composer-ctl-h); padding: 0 8px; }
 .composer-tray .composer-turn-clock { padding: 0 8px; }
 .composer-tray .composer-dictation[aria-pressed="true"] { color: var(--status-error); }
-.send { width: 30px; height: 30px; border-radius: var(--r-s); border: none;
+.send { width: 30px; height: 30px; padding: 0; border-radius: var(--r-s); border: none;
   background: var(--bg-ctl); color: var(--text-secondary); font-size: var(--fs-xl); cursor: pointer;
   transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
 .send:hover:not(:disabled) { background: var(--border2); color: var(--text-primary); }

@@ -1050,7 +1050,7 @@ export function ComposerControls(p: {
                   disabled={p.disabled || !p.hasContent}
                   aria-label={followUpLabel(preferredFollowUpMode)}
                 >
-                  <ArrowUpIcon data-icon="inline-start" aria-hidden="true" />
+                  <ArrowUpIcon aria-hidden="true" />
                 </Button>
               </Tooltip>
             ) : (
@@ -1064,7 +1064,7 @@ export function ComposerControls(p: {
                 aria-label={t("action.interrupt")}
                 onClick={p.onStop}
               >
-                <SquareIcon data-icon="inline-start" aria-hidden="true" />
+                <SquareIcon aria-hidden="true" />
               </Button>
             )
           ) : (
@@ -1075,7 +1075,7 @@ export function ComposerControls(p: {
               disabled={p.disabled || !p.hasContent}
               title={t("action.send")}
             >
-              <ArrowUpIcon data-icon="inline-start" aria-hidden="true" />
+              <ArrowUpIcon aria-hidden="true" />
             </Button>
           )}
         </div>
